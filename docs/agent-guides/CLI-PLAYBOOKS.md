@@ -615,16 +615,17 @@ Playbooks are stored in `<config-dir>/playbooks/<session-id>.json`:
 ### Playbook Resolution
 
 ```typescript
-import { readPlaybooks, getPlaybook, resolvePlaybookId } from './playbooks';
+import { readPlaybooks, findPlaybookById, listAllPlaybooks } from './playbooks';
 
 // Read all playbooks for a session
 const playbooks = readPlaybooks(sessionId);
 
-// Get a specific playbook (exact or prefix match)
-const playbook = getPlaybook(sessionId, 'abc123');
+// Resolve an ID across all agents, exact or unique prefix (for `maestro-cli playbook <id>`);
+// throws on an ambiguous or unknown ID
+const { playbook, agentId } = findPlaybookById('abc123');
 
-// Resolve across all sessions (for `maestro-cli playbook <id>`)
-const { playbook, sessionId } = findPlaybookAcrossAgents(playbookId);
+// Every playbook, each tagged with its sessionId
+const all = listAllPlaybooks();
 ```
 
 ---

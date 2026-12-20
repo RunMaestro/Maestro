@@ -340,7 +340,7 @@ Route those launchers through `launchFromSettings()` in
 `src/renderer/utils/launchFromSettings.ts`:
 
 ```tsx
-onClick={() => launchFromSettings(() => getModalActions().setPianolaModalOpen(true))}
+onClick={() => launchFromSettings(() => useModalStore.getState().openModal('pianolaModal'))}
 ```
 
 It closes Settings and then runs the launcher, in that order. Keeping the order
