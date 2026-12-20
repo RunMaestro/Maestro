@@ -1,3 +1,4 @@
+import nodePath from 'node:path';
 import { describe, it, expect } from 'vitest';
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
@@ -8,6 +9,11 @@ import {
 	preprocessMarkdown,
 } from '../../../../renderer/components/Markdown/preprocess';
 import { remarkFileLinks } from '../../../../renderer/utils/remarkFileLinks';
+
+// Hosted files use the remote host's POSIX paths on every conductor OS.
+const REMOTE_PROJECT_ROOT = nodePath.posix.join(nodePath.posix.sep, 'srv', 'project');
+const REMOTE_REPORT_RELATIVE_PATH = nodePath.posix.join('.maestro', 'release', 'pilot.md');
+const REMOTE_REPORT_PATH = nodePath.posix.join(REMOTE_PROJECT_ROOT, REMOTE_REPORT_RELATIVE_PATH);
 
 describe('fixMarkdownLinkSpaces', () => {
 	it('leaves links without spaces untouched', () => {
@@ -34,84 +40,102 @@ describe('fixMarkdownLinkSpaces', () => {
 	});
 
 	it('keeps a parenthesized folder suffix in a path containing spaces', () => {
-		expect(fixMarkdownLinkSpaces('[folder]( /path/my folder (copy) )')).toBe(
-			'[folder](</path/my folder (copy)>)'
-		);
+		expect(
+			fixMarkdownLinkSpaces(
+				`[folder]( ${nodePath.posix.join(nodePath.posix.sep, 'path', 'my folder (copy)')} )`
+			)
+		).toBe(`[folder](<${nodePath.posix.join(nodePath.posix.sep, 'path', 'my folder (copy)')}>)`);
 	});
 
 	it.each([
-		'[report](</srv/project/report [draft](final proof).md>)',
-		'[report](/srv/project/report.md "[draft](final proof)")',
+		`[report](<${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'report [draft](final proof).md')}>)`,
+		`[report](${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'report.md')} "[draft](final proof)")`,
 	])('preserves nested link-like text in %s', (input) => {
 		expect(fixMarkdownLinkSpaces(input)).toBe(input);
 	});
 
-	it.each(['/a/file (1)', '/projects/Archive (2024)'])(
-		'preserves a parenthesized filename suffix in %s',
-		(path) => {
-			expect(fixMarkdownLinkSpaces(`[report](${path})`)).toBe(`[report](<${path}>)`);
-		}
-	);
+	it.each([
+		nodePath.posix.join(nodePath.posix.sep, 'a', 'file (1)'),
+		nodePath.posix.join(nodePath.posix.sep, 'projects', 'Archive (2024)'),
+	])('preserves a parenthesized filename suffix in %s', (path) => {
+		expect(fixMarkdownLinkSpaces(`[report](${path})`)).toBe(`[report](<${path}>)`);
+	});
 
 	it('normalizes the next link after an angle destination containing an unmatched parenthesis', () => {
 		expect(
-			fixMarkdownLinkSpaces('See ([a](</srv/project/a(>) and [b](/srv/project/bar baz.md))')
-		).toBe('See ([a](</srv/project/a(>) and [b](</srv/project/bar baz.md>))');
+			fixMarkdownLinkSpaces(
+				`See ([a](<${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'a')}(>) and [b](${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'bar baz.md')}))`
+			)
+		).toBe(
+			`See ([a](<${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'a')}(>) and [b](<${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'bar baz.md')}>))`
+		);
 	});
 
 	it.each(['"t)"', "'t)'", '"t( [draft](final proof)"'])(
 		'preserves a quoted title containing parentheses: %s',
 		(title) => {
-			const input = `[f](/srv/project/a.md ${title}) and [next](/srv/project/bar baz.md)`;
+			const input = `[f](${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'a.md')} ${title}) and [next](${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'bar baz.md')})`;
 			expect(fixMarkdownLinkSpaces(input)).toBe(
-				`[f](/srv/project/a.md ${title}) and [next](</srv/project/bar baz.md>)`
+				`[f](${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'a.md')} ${title}) and [next](<${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'bar baz.md')}>)`
 			);
 		}
 	);
 
 	it('keeps apostrophes in separate filenames instead of joining links', () => {
 		expect(
-			fixMarkdownLinkSpaces("[a](/srv/project/my file 'draft.md) and [b](/srv/project/notes')")
-		).toBe("[a](</srv/project/my file 'draft.md>) and [b](/srv/project/notes')");
+			fixMarkdownLinkSpaces(
+				`[a](${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'my file')} 'draft.md) and [b](${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'notes')}')`
+			)
+		).toBe(
+			`[a](<${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'my file')} 'draft.md>) and [b](${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'notes')}')`
+		);
 	});
 
 	it('continues normalizing bare links after repeated unterminated angle destinations', () => {
 		const malformed = '[x](<bad) '.repeat(4000);
-		expect(fixMarkdownLinkSpaces(`${malformed}[report](/srv/project/my report.md)`)).toBe(
-			`${malformed}[report](</srv/project/my report.md>)`
-		);
+		expect(
+			fixMarkdownLinkSpaces(
+				`${malformed}[report](${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'my report.md')})`
+			)
+		).toBe(`${malformed}[report](<${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'my report.md')}>)`);
 	});
 
 	it.each(['\n\n', '<'])(
 		'keeps later report links after an invalid angle destination ending at %j',
 		(boundary) => {
 			const prefix = `[bad](<bad)${boundary}`;
-			expect(fixMarkdownLinkSpaces(`${prefix}[report](/srv/project/my report.md)\n>)`)).toBe(
-				`${prefix}[report](</srv/project/my report.md>)\n>)`
+			expect(
+				fixMarkdownLinkSpaces(
+					`${prefix}[report](${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'my report.md')})\n>)`
+				)
+			).toBe(
+				`${prefix}[report](<${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'my report.md')}>)\n>)`
 			);
 		}
 	);
 
 	it('bounds malformed angle candidates even when a final terminator exists', () => {
 		const prefix = '[x](<bad) '.repeat(4000);
-		expect(fixMarkdownLinkSpaces(`${prefix}> [report](/srv/project/my report.md)`)).toBe(
-			`${prefix}> [report](</srv/project/my report.md>)`
-		);
+		expect(
+			fixMarkdownLinkSpaces(
+				`${prefix}> [report](${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'my report.md')})`
+			)
+		).toBe(`${prefix}> [report](<${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'my report.md')}>)`);
 	});
 
 	it('keeps escaped spaces from enabling a title that joins separate filenames', () => {
-		const input = String.raw`[a](/srv/project/my\ file 'draft.md) and [b](/srv/project/notes')`;
+		const input = String.raw`[a](${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'my\\ file')} 'draft.md) and [b](${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'notes')}')`;
 		expect(fixMarkdownLinkSpaces(input)).toBe(
-			String.raw`[a](</srv/project/my\ file 'draft.md>) and [b](/srv/project/notes')`
+			String.raw`[a](<${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'my\\ file')} 'draft.md>) and [b](${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'notes')}')`
 		);
 	});
 
 	it.each(['\n\n', '\r\n\r\n', '\r\r', '\\\n\n', '\n \t\n'])(
 		'keeps title lookahead within a paragraph at %j',
 		(boundary) => {
-			const input = `[a](/a 'draft.md)${boundary}[b](/srv/project/my notes')`;
+			const input = `[a](${nodePath.posix.join(nodePath.posix.sep, 'a')} 'draft.md)${boundary}[b](${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'my notes')}')`;
 			expect(fixMarkdownLinkSpaces(input)).toBe(
-				`[a](</a 'draft.md>)${boundary}[b](</srv/project/my notes'>)`
+				`[a](<${nodePath.posix.join(nodePath.posix.sep, 'a')} 'draft.md>)${boundary}[b](<${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'my notes')}'>)`
 			);
 		}
 	);
@@ -119,7 +143,7 @@ describe('fixMarkdownLinkSpaces', () => {
 	it.each(['\n', '\r\n', '\r', '\\\n'])(
 		'preserves valid single-line-ending titles at %j',
 		(ending) => {
-			const input = `[a](/a 'first${ending}second')`;
+			const input = `[a](${nodePath.posix.join(nodePath.posix.sep, 'a')} 'first${ending}second')`;
 			expect(fixMarkdownLinkSpaces(input)).toBe(input);
 		}
 	);
@@ -128,14 +152,16 @@ describe('fixMarkdownLinkSpaces', () => {
 		'keeps malformed angle continuations local: %s',
 		(candidate) => {
 			const prefix = candidate.repeat(4000);
-			expect(fixMarkdownLinkSpaces(`${prefix}[report](/srv/project/my report.md)`)).toBe(
-				`${prefix}[report](</srv/project/my report.md>)`
-			);
+			expect(
+				fixMarkdownLinkSpaces(
+					`${prefix}[report](${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'my report.md')})`
+				)
+			).toBe(`${prefix}[report](<${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'my report.md')}>)`);
 		}
 	);
 
 	it('preserves parenthesized titles after angle destinations', () => {
-		const input = '[a](</srv/project/my report.md> (Proof))';
+		const input = `[a](<${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'my report.md')}> (Proof))`;
 		expect(fixMarkdownLinkSpaces(input)).toBe(input);
 	});
 
@@ -143,19 +169,21 @@ describe('fixMarkdownLinkSpaces', () => {
 		'keeps unfinished escaped candidates from obscuring a later report: %s',
 		(candidate) => {
 			const prefix = candidate.repeat(4000);
-			expect(fixMarkdownLinkSpaces(`${prefix}[report](/srv/project/my report.md)`)).toBe(
-				`${prefix}[report](</srv/project/my report.md>)`
-			);
+			expect(
+				fixMarkdownLinkSpaces(
+					`${prefix}[report](${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'my report.md')})`
+				)
+			).toBe(`${prefix}[report](<${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'my report.md')}>)`);
 		}
 	);
 
 	it('preserves a quoted title with unmatched parentheses after a balanced URL path', () => {
-		const input = '[a](/srv/a(foo).md "title(")';
+		const input = `[a](${nodePath.posix.join(nodePath.posix.sep, 'srv', 'a(foo).md')} "title(")`;
 		expect(fixMarkdownLinkSpaces(input)).toBe(input);
 	});
 
 	it('preserves Unicode whitespace inside filename boundaries', () => {
-		const path = '/srv/project/my report.md\u00a0';
+		const path = `${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'my report.md')}\u00a0`;
 		expect(fixMarkdownLinkSpaces(`[report]( ${path} )`)).toBe(`[report](<${path}>)`);
 	});
 
@@ -177,60 +205,60 @@ describe('preprocessMarkdown', () => {
 	it.each([
 		{
 			name: 'the remote report link with a leading space',
-			destination: ' /srv/project/.maestro/release/pilot.md',
-			relativePath: '.maestro/release/pilot.md',
+			destination: ` ${REMOTE_REPORT_PATH}`,
+			relativePath: REMOTE_REPORT_RELATIVE_PATH,
 		},
 		{
 			name: 'a trailing space',
-			destination: '/srv/project/.maestro/release/pilot.md ',
-			relativePath: '.maestro/release/pilot.md',
+			destination: `${REMOTE_REPORT_PATH} `,
+			relativePath: REMOTE_REPORT_RELATIVE_PATH,
 		},
 		{
 			name: 'padding on both sides',
-			destination: ' \t/srv/project/.maestro/release/pilot.md\t ',
-			relativePath: '.maestro/release/pilot.md',
+			destination: ` \t${REMOTE_REPORT_PATH}\t `,
+			relativePath: REMOTE_REPORT_RELATIVE_PATH,
 		},
 		{
 			name: 'padding around a path containing a space',
-			destination: ' /srv/project/.maestro/release proof/pilot.md ',
-			relativePath: '.maestro/release proof/pilot.md',
+			destination: ` ${nodePath.posix.join(REMOTE_PROJECT_ROOT, '.maestro', 'release proof', 'pilot.md')} `,
+			relativePath: nodePath.posix.join('.maestro', 'release proof', 'pilot.md'),
 		},
 		{
 			name: 'an already bracketed destination containing a space',
-			destination: '</srv/project/.maestro/release proof/pilot.md>',
-			relativePath: '.maestro/release proof/pilot.md',
+			destination: `<${nodePath.posix.join(REMOTE_PROJECT_ROOT, '.maestro', 'release proof', 'pilot.md')}>`,
+			relativePath: nodePath.posix.join('.maestro', 'release proof', 'pilot.md'),
 		},
 		{
 			name: 'a Unicode filename suffix',
-			destination: ' /srv/project/my report.md\u00a0 ',
+			destination: ` ${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'my report.md')}\u00a0 `,
 			relativePath: 'my report.md\u00a0',
 		},
 		{
 			name: 'link-like text inside an angle-bracketed destination',
-			destination: '</srv/project/report [draft](final proof).md>',
+			destination: `<${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'report [draft](final proof).md')}>`,
 			relativePath: 'report [draft](final proof).md',
 		},
 		{
 			name: 'a double-quoted title',
-			destination: '/srv/project/.maestro/release/pilot.md "Proof"',
-			relativePath: '.maestro/release/pilot.md',
+			destination: `${REMOTE_REPORT_PATH} "Proof"`,
+			relativePath: REMOTE_REPORT_RELATIVE_PATH,
 			title: 'Proof',
 		},
 		{
 			name: 'a single-quoted title',
-			destination: "/srv/project/.maestro/release/pilot.md 'Proof'",
-			relativePath: '.maestro/release/pilot.md',
+			destination: `${REMOTE_REPORT_PATH} 'Proof'`,
+			relativePath: REMOTE_REPORT_RELATIVE_PATH,
 			title: 'Proof',
 		},
 		{
 			name: 'a parenthesized filename suffix',
-			destination: '/srv/project/.maestro/release/pilot.md (Proof)',
-			relativePath: '.maestro/release/pilot.md (Proof)',
+			destination: `${REMOTE_REPORT_PATH} (Proof)`,
+			relativePath: nodePath.posix.join('.maestro', 'release', 'pilot.md (Proof)'),
 		},
 		{
 			name: 'padding around an already bracketed destination and title',
-			destination: ' </srv/project/.maestro/release proof/pilot.md> "Proof" ',
-			relativePath: '.maestro/release proof/pilot.md',
+			destination: ` <${nodePath.posix.join(REMOTE_PROJECT_ROOT, '.maestro', 'release proof', 'pilot.md')}> "Proof" `,
+			relativePath: nodePath.posix.join('.maestro', 'release proof', 'pilot.md'),
 			title: 'Proof',
 		},
 	])(
@@ -239,7 +267,7 @@ describe('preprocessMarkdown', () => {
 			const processor = unified().use(remarkParse).use(remarkFileLinks, {
 				fileTree: [],
 				cwd: '',
-				projectRoot: '/srv/project',
+				projectRoot: REMOTE_PROJECT_ROOT,
 			});
 			const content = preprocessMarkdown(`[Ausführlicher Prüfbeleg](${destination})`);
 			const tree = await processor.run(processor.parse(content));

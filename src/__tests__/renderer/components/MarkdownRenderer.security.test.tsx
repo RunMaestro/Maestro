@@ -1,3 +1,4 @@
+import nodePath from 'node:path';
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
@@ -45,6 +46,11 @@ vi.mock('../../../renderer/stores/fileExplorerStore', () => ({
 	},
 }));
 
+// Hosted files use the remote host's POSIX paths on every conductor OS.
+const REMOTE_PROJECT_ROOT = nodePath.posix.join(nodePath.posix.sep, 'srv', 'project');
+const REMOTE_REPORT_RELATIVE_PATH = nodePath.posix.join('.maestro', 'release', 'pilot.md');
+const REMOTE_REPORT_PATH = nodePath.posix.join(REMOTE_PROJECT_ROOT, REMOTE_REPORT_RELATIVE_PATH);
+
 const defaultProps = {
 	content: '',
 	theme: mockTheme,
@@ -57,13 +63,16 @@ function renderMd(content: string, extra: Record<string, unknown> = {}) {
 
 describe('MarkdownRenderer file links', () => {
 	it.each([
-		['angle brackets', '[Report](</srv/project/my report.md >)'],
-		['percent encoding', '[Report](/srv/project/my%20report.md%20)'],
+		['angle brackets', `[Report](<${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'my report.md')} >)`],
+		[
+			'percent encoding',
+			`[Report](${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'my%20report.md%20')})`,
+		],
 	])(
 		'preserves a literal trailing filename space through %s at the click boundary',
 		async (_name, content) => {
 			const onFileClick = vi.fn();
-			renderMd(content, { projectRoot: '/srv/project', fileTree: [], onFileClick });
+			renderMd(content, { projectRoot: REMOTE_PROJECT_ROOT, fileTree: [], onFileClick });
 
 			fireEvent.click(await screen.findByRole('link', { name: 'Report' }));
 
@@ -73,8 +82,8 @@ describe('MarkdownRenderer file links', () => {
 
 	it('opens a hosted report with destination padding before the file tree has loaded', async () => {
 		const onFileClick = vi.fn();
-		renderMd('[Ausführlicher Prüfbeleg]( /srv/project/.maestro/release/pilot.md)', {
-			projectRoot: '/srv/project',
+		renderMd(`[Ausführlicher Prüfbeleg]( ${REMOTE_REPORT_PATH})`, {
+			projectRoot: REMOTE_PROJECT_ROOT,
 			fileTree: [],
 			sshRemoteId: 'report-host',
 			onFileClick,
@@ -82,7 +91,7 @@ describe('MarkdownRenderer file links', () => {
 
 		fireEvent.click(await screen.findByRole('link', { name: 'Ausführlicher Prüfbeleg' }));
 
-		expect(onFileClick).toHaveBeenCalledWith('.maestro/release/pilot.md');
+		expect(onFileClick).toHaveBeenCalledWith(REMOTE_REPORT_RELATIVE_PATH);
 	});
 });
 
