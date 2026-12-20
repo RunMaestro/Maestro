@@ -12,6 +12,7 @@ import type { Theme } from '../../types';
 import { theatreGoldOn } from '../../utils/theatrePalette';
 import { MarqueeSign } from './MarqueeSign';
 import { TheatreButton } from './TheatreButton';
+import { FittingLabel } from './FittingLabel';
 import './TheatreModal.css';
 import './CelebrationPlaybill.css';
 
@@ -120,12 +121,15 @@ export function PlaybillActions({
 			{onJoinLeaderboard && (
 				<TheatreButton
 					tone="gold"
-					className="w-full"
+					className="w-full px-3"
 					onClick={onJoinLeaderboard}
 					disabled={isClosing}
 				>
-					<Trophy className="w-4 h-4" />
-					Join Global Leaderboard
+					<FittingLabel
+						label="Join Global Leaderboard"
+						shortLabel="Leaderboard"
+						icon={<Trophy className="w-4 h-4" />}
+					/>
 				</TheatreButton>
 			)}
 			<p className="text-xs text-center m-0" style={{ color: theme.colors.textDim }}>

@@ -6,7 +6,7 @@
  */
 
 import { fireEvent, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { StandingOvationOverlay } from '../../../renderer/components/StandingOvationOverlay';
 import { CONDUCTOR_BADGES } from '../../../renderer/constants/conductorBadges';
 import { mockTheme } from '../../helpers/mockTheme';
@@ -100,5 +100,42 @@ describe('StandingOvationOverlay', () => {
 			expect.stringContaining('https://runmaestro.ai/swag/')
 		);
 		expect(onClose).not.toHaveBeenCalled();
+	});
+
+	it('swaps the secondary action labels to their short forms instead of wrapping', () => {
+		// A narrow card under a wide font: every label row "wants" 10px per
+		// character but has only 120px, so the full labels would wrap.
+		const scrollWidth = vi
+			.spyOn(HTMLElement.prototype, 'scrollWidth', 'get')
+			.mockImplementation(function (this: HTMLElement) {
+				return this.hasAttribute('data-label-fits') ? (this.textContent ?? '').length * 10 : 0;
+			});
+		const clientWidth = vi
+			.spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+			.mockImplementation(function (this: HTMLElement) {
+				return this.hasAttribute('data-label-fits') ? 120 : 0;
+			});
+		onTestFinished(() => {
+			scrollWidth.mockRestore();
+			clientWidth.mockRestore();
+		});
+
+		renderWithLayerStack(
+			<StandingOvationOverlay
+				theme={mockTheme}
+				themeMode="dark"
+				badge={CONDUCTOR_BADGES[2]}
+				cumulativeTimeMs={CONDUCTOR_BADGES[2].requiredTimeMs + HOUR}
+				onClose={vi.fn()}
+				onOpenLeaderboardRegistration={vi.fn()}
+				disableConfetti
+			/>
+		);
+
+		const actions = screen.getByTestId('standing-ovation-actions');
+		expect(actions).toContainElement(screen.getByText('Leaderboard'));
+		expect(actions).toContainElement(screen.getByText('Share'));
+		expect(screen.queryByText('Join Global Leaderboard')).not.toBeInTheDocument();
+		expect(screen.queryByText('Share Achievement')).not.toBeInTheDocument();
 	});
 });
