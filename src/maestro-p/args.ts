@@ -171,6 +171,8 @@ const KNOWN_CLAUDE_BOOLEAN_LONG_FLAGS = new Set([
 	'--ide',
 	'--strict-mcp-config',
 	'--dangerously-skip-permissions',
+	'--fork-session',
+	'--no-session-persistence',
 ]);
 
 function defaultReadStdin(): string {

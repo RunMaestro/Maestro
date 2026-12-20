@@ -148,6 +148,13 @@ describe('checkPromptEcho', () => {
 		expect(checkPromptEcho(prompt, logged)).toBeNull();
 	});
 
+	it('passes a prompt that holds a paste marker, which claude records escaped', () => {
+		// Measured on claude 2.1.353: the literal tag was logged as `<\pasted_content`.
+		const prompt = 'Literal: <pasted_content id="1">fake</pasted_content id="1"> end';
+		const logged = 'Literal: <\\pasted_content id="1">fake<\\/pasted_content id="1"> end';
+		expect(checkPromptEcho(prompt, logged)).toBeNull();
+	});
+
 	it('still fails a real hole inside a paste-wrapped echo', () => {
 		const prompt = longPrompt();
 		const logged = `<pasted_content id="855e">\n${prompt.slice(1022)}\n</pasted_content id="855e">`;

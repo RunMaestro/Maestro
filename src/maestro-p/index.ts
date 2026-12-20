@@ -32,7 +32,11 @@ import { JsonlTailer, type ParseErrorPayload } from './jsonl-tailer';
 import {
 	isSlashCommandPrompt,
 	localCommandOutput,
+	derivedFromSessionIds,
+	isConversationRow,
+	localCommandName,
 	promptBlockedByHookMessage,
+	rotatesSession,
 	unknownSlashCommandError,
 } from './local-command-row';
 import { extractExitPlanText } from './plan-mode';
@@ -327,6 +331,16 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	const emitter = new JsonEmitter();
 	const startMs = Date.now();
 
+	// Ends a run that never spawned claude: an init and a failed result on the
+	// wire, then the exit once stdout drains (asynchronous on a macOS pipe).
+	const failBeforeSpawn = (error: string, exitCode: number, sessionId = ''): Promise<never> => {
+		emitter.emitInit({ sessionId, model: null, cwd });
+		emitter.emitResult({ sessionId, durationMs: Date.now() - startMs, isError: true, error });
+		cleanupStreamJsonImages(tempImagePaths);
+		process.stdout.write('', () => process.exit(exitCode));
+		return new Promise<never>(() => undefined);
+	};
+
 	// `exit` and its kin quit claude's TUI, and a lone `/` runs whatever command
 	// heads its list (see composerCommandWord). Nothing typed keeps them text, so
 	// refuse before spawning rather than end the turn as an anonymous tui_exited.
@@ -337,16 +351,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 				? 'A lone "/" runs the first command in claude\'s command list, so Maestro did not send it. Name the command, for example "/compact".'
 				: `"${commandWord}" on its own quits claude's TUI, so Maestro did not send it. Add a word to send it to the model.`;
 		process.stderr.write(`maestro-p: ${message}\n`);
-		emitter.emitInit({ sessionId: args.resumeSessionId ?? '', model: null, cwd });
-		emitter.emitResult({
-			sessionId: args.resumeSessionId ?? '',
-			durationMs: Date.now() - startMs,
-			isError: true,
-			error: message,
-		});
-		cleanupStreamJsonImages(tempImagePaths);
-		process.stdout.write('', () => process.exit(8));
-		return new Promise<never>(() => undefined);
+		return failBeforeSpawn(message, 8, args.resumeSessionId ?? '');
 	}
 
 	// Resuming an id with no transcript behind it cannot work: claude's TUI quits
@@ -359,17 +364,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		if (!fs.existsSync(transcriptPath)) {
 			const message = noConversationFoundMessage(args.resumeSessionId);
 			process.stderr.write(`maestro-p: ${message} (no transcript at ${transcriptPath})\n`);
-			emitter.emitInit({ sessionId: args.resumeSessionId, model: null, cwd });
-			emitter.emitResult({
-				sessionId: args.resumeSessionId,
-				durationMs: Date.now() - startMs,
-				isError: true,
-				error: message,
-			});
-			cleanupStreamJsonImages(tempImagePaths);
-			// stdout is asynchronous on a macOS pipe: exit once the envelope drains.
-			process.stdout.write('', () => process.exit(9));
-			return new Promise<never>(() => undefined);
+			return failBeforeSpawn(message, 9, args.resumeSessionId);
 		}
 	}
 
@@ -396,20 +391,25 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			process.stderr.write(
 				`maestro-p: --continue found no earlier conversation for ${cwd}. Failing with no_conversation.\n`
 			);
-			emitter.emitInit({ sessionId: '', model: null, cwd });
-			emitter.emitResult({
-				sessionId: '',
-				durationMs: Date.now() - startMs,
-				isError: true,
-				error: 'no_conversation',
-			});
-			// stdout is asynchronous on a macOS pipe: exit once the envelope drains.
-			process.stdout.write('', () => process.exit(1));
-			return new Promise<never>(() => undefined);
+			return failBeforeSpawn('no_conversation', 1);
 		}
 		resumeSessionId = latest;
 		passThroughArgs = passThroughArgs.filter((a) => a !== '--continue' && a !== '-c');
 		passThroughArgs.push('--resume', latest);
+	}
+
+	// A fork writes the conversation to a NEW transcript while the resume path
+	// tails the one it resumed, and a run with no session persistence writes none,
+	// so the turn was never seen and the run rode out its first-byte budget
+	// (measured: first_byte_timeout at 40s). Maestro runs both through
+	// `claude --print` (see ephemeralForkArgs), so refuse them here.
+	const printOnlyFlag = passThroughArgs.find(
+		(a) => a === '--fork-session' || a === '--no-session-persistence'
+	);
+	if (printOnlyFlag !== undefined) {
+		const message = `${printOnlyFlag} is not supported by maestro-p, which follows the turn in the session transcript; run it with claude --print.`;
+		process.stderr.write(`maestro-p: ${message}\n`);
+		return failBeforeSpawn(message, 1, resumeSessionId ?? '');
 	}
 
 	let freshSessionId: string | null = null;
@@ -1185,40 +1185,77 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	// `/clear` (and its `/reset` and `/new` aliases) moves claude onto a brand-new
 	// session and writes the command's output row THERE, so the transcript this
 	// run tails never sees the end of the turn and it rode out `--max-wait`.
-	// For a slash-command prompt, also watch the project folder for a session
-	// that appears after the prompt was sent, and let its local-command output
-	// row end the turn like any other. An ordinary command never rotates, so
-	// the watch just expires unused.
+	// For those commands, also watch the project folder for a session that
+	// appears after the prompt was sent, and let its local-command output row end
+	// the turn like any other.
+	//
+	// Only a session made FROM this one counts: its `derived-from` row names the
+	// session it cleared. Two tabs of one agent share a folder, and the watch used
+	// to take any new transcript there: an `/export` beside a tab starting a fresh
+	// session reported that tab's session id as its own (measured 2026-12-20). A
+	// transcript with no `derived-from` row (an older claude) is still taken on
+	// its output row; one derived from another session never is.
 	const watchRotatedSession = (currentSessionId: string, sentAt: number): void => {
-		if (!slashCommandPrompt) return;
-		discoverSessionId({
-			configDir,
-			cwd,
-			spawnTimestamp: sentAt,
-			excludeSessionIds: new Set([currentSessionId]),
-			timeoutMs: args.maxWaitSeconds * 1000,
-		}).then(
-			async (rotated) => {
-				if (finalized) return;
-				rotatedTailer = new JsonlTailer({ path: rotated.jsonlPath, skipExisting: false });
-				rotatedTailer.on('entry', (entry: unknown) => {
-					markFirstEntrySeen();
-					if (!initEmitted) {
-						initSessionId = rotated.sessionId;
-						emitInitNow();
-					}
-					// Only the command's own output row: the rest of the new
-					// session (its caveat and command-name rows) is not this turn's
-					// output.
-					if (localCommandOutput(entry) !== null) processEntry(entry);
-				});
-				rotatedTailer.on('parse-error', handleParseError);
-				await rotatedTailer.start();
-			},
-			() => {
-				// No new session: the command finished in the one being tailed.
-			}
-		);
+		if (!rotatesSession(prompt)) return;
+		const watch = (exclude: Set<string>): void => {
+			discoverSessionId({
+				configDir,
+				cwd,
+				spawnTimestamp: sentAt,
+				excludeSessionIds: exclude,
+				timeoutMs: args.maxWaitSeconds * 1000,
+				clock,
+			}).then(
+				async (rotated) => {
+					if (finalized) return;
+					const candidate = new JsonlTailer({ path: rotated.jsonlPath, skipExisting: false });
+					// Held here so finalize stops it, adopted or not.
+					rotatedTailer = candidate;
+					let origin: 'ours' | 'unknown' = 'unknown';
+					let rejected = false;
+					const reject = (): void => {
+						// Someone else's session: stop following it and keep watching
+						// for ours.
+						rejected = true;
+						candidate.stop();
+						watch(new Set([...exclude, rotated.sessionId]));
+					};
+					candidate.on('entry', (entry: unknown) => {
+						if (finalized || rejected) return;
+						const derivedFrom = derivedFromSessionIds(entry);
+						if (derivedFrom !== null) {
+							if (derivedFrom.includes(currentSessionId)) origin = 'ours';
+							else reject();
+							return;
+						}
+						const command = localCommandName(entry);
+						if (command !== null) {
+							if (origin === 'unknown' && !rotatesSession(command)) reject();
+							return;
+						}
+						const output = localCommandOutput(entry);
+						if (output === null) {
+							// A transcript with no `derived-from` row that holds a real
+							// prompt or reply is a fresh session someone else started.
+							if (origin === 'unknown' && isConversationRow(entry)) reject();
+							return;
+						}
+						markFirstEntrySeen();
+						if (!initEmitted) {
+							initSessionId = rotated.sessionId;
+							emitInitNow();
+						}
+						processEntry(entry);
+					});
+					candidate.on('parse-error', handleParseError);
+					await candidate.start();
+				},
+				() => {
+					// No new session: the command finished in the one being tailed.
+				}
+			);
+		};
+		watch(new Set([currentSessionId]));
 	};
 
 	const handleParseError = (payload: ParseErrorPayload): void => {

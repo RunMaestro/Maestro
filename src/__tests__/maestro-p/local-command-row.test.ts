@@ -12,6 +12,10 @@
 import { describe, it, expect } from 'vitest';
 
 import {
+	derivedFromSessionIds,
+	isConversationRow,
+	localCommandName,
+	rotatesSession,
 	isSlashCommandPrompt,
 	localCommandOutput,
 	promptBlockedByHookMessage,
@@ -207,6 +211,47 @@ describe('promptBlockedByHookMessage', () => {
 		).toBeNull();
 		expect(promptBlockedByHookMessage({ ...blockedRow, subtype: 'local_command' })).toBeNull();
 		expect(promptBlockedByHookMessage(null)).toBeNull();
+	});
+});
+
+describe('session rotation rows', () => {
+	it('names the commands that move claude onto a new session', () => {
+		expect(rotatesSession('/clear')).toBe(true);
+		expect(rotatesSession('  /new')).toBe(true);
+		expect(rotatesSession('/reset now')).toBe(true);
+		expect(rotatesSession('/export notes.md')).toBe(false);
+		expect(rotatesSession('/compact')).toBe(false);
+	});
+
+	it('reads the cleared session from a derived-from row', () => {
+		// The shape claude 2.1.353 writes at the top of a /clear's new transcript.
+		const row = {
+			type: 'derived-from',
+			v: 1,
+			sessionId: 'new',
+			sessions: [{ type: 'claude_code_session', id: 'old', via: 'clear' }],
+		};
+		expect(derivedFromSessionIds(row)).toEqual(['old']);
+		expect(derivedFromSessionIds({ type: 'mode', mode: 'normal' })).toBeNull();
+	});
+
+	it('reads the command a command-name row announces', () => {
+		const row = {
+			type: 'user',
+			message: {
+				role: 'user',
+				content: '<command-name>/clear</command-name>\n<command-message>clear</command-message>',
+			},
+		};
+		expect(localCommandName(row)).toBe('/clear');
+		expect(localCommandName({ type: 'user', message: { role: 'user', content: 'hi' } })).toBeNull();
+	});
+
+	it('tells conversation rows from meta rows', () => {
+		expect(isConversationRow({ type: 'assistant', message: {} })).toBe(true);
+		expect(isConversationRow({ type: 'user', message: {} })).toBe(true);
+		expect(isConversationRow({ type: 'user', isMeta: true, message: {} })).toBe(false);
+		expect(isConversationRow({ type: 'attachment' })).toBe(false);
 	});
 });
 
