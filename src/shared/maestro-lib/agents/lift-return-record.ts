@@ -651,11 +651,11 @@ export function withReturnedFromHost<T extends Record<string, unknown>>(
 		hostCopyLeft: _hostCopyLeft,
 		...rest
 	} = record;
-	// Ownership is local again, so a missing folder may now receive the legacy default
-	// without creating a shared settings edit while the agent still belongs to its host.
+	// Only an actual ownership return receives the local default. A stale-copy merge
+	// during lift planning also calls this helper, but must preserve an unset folder.
 	const root = record.projectRoot || record.cwd;
 	const folderDefault =
-		!record.autoRunFolderPath && typeof root === 'string' && root
+		readLiftedTo(record.liftedTo) && !record.autoRunFolderPath && typeof root === 'string' && root
 			? { autoRunFolderPath: `${root}/${PLAYBOOKS_DIR}` }
 			: {};
 	return {
