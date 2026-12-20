@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { LiveOverlayPanel } from '../../../../renderer/components/SessionList/LiveOverlayPanel';
 import type { Theme } from '../../../../renderer/types';
+import type { StableLinkSummary } from '../../../../shared/stableLink';
 
 import { mockTheme } from '../../../helpers/mockTheme';
 // ---------------------------------------------------------------------------
@@ -437,6 +438,59 @@ describe('LiveOverlayPanel', () => {
 	});
 
 	describe('persistent web link', () => {
+		const LINK: StableLinkSummary = {
+			url: 'https://runmaestro.ai/r/slug#tok',
+			slug: 'slug',
+			blocker: null,
+			lastPublish: null,
+			addressPending: false,
+		};
+
+		it('sits above the Stable Link, which locks it on', async () => {
+			const setPersistentWebLink = vi.fn().mockResolvedValue(undefined);
+			render(
+				<LiveOverlayPanel
+					{...createDefaultProps({
+						stableLink: LINK,
+						persistentWebLink: true,
+						setPersistentWebLink,
+					})}
+				/>
+			);
+
+			const persist = screen.getByRole('switch', { name: 'Persistent Web Link' });
+			const stable = screen.getByRole('switch', { name: 'Stable Link' });
+			expect(
+				persist.compareDocumentPosition(stable) & Node.DOCUMENT_POSITION_FOLLOWING
+			).toBeTruthy();
+			expect(screen.getByText('Stable Link requires Persistent Web Link.')).toBeInTheDocument();
+			expect(persist).toBeDisabled();
+			expect(persist).toHaveAttribute('title', 'Stable Link requires Persistent Web Link');
+			await act(async () => {
+				fireEvent.click(persist);
+			});
+			expect(setPersistentWebLink).not.toHaveBeenCalled();
+		});
+
+		it('stays usable with a stable link while it is off', () => {
+			const setPersistentWebLink = vi.fn().mockResolvedValue(undefined);
+			render(
+				<LiveOverlayPanel
+					{...createDefaultProps({
+						stableLink: { ...LINK, blocker: 'persistent-link-off' },
+						persistentWebLink: false,
+						setPersistentWebLink,
+					})}
+				/>
+			);
+
+			const persist = screen.getByRole('switch', { name: 'Persistent Web Link' });
+			expect(persist).not.toBeDisabled();
+			expect(screen.queryByText('Stable Link requires Persistent Web Link.')).toBeNull();
+			fireEvent.click(persist);
+			expect(setPersistentWebLink).toHaveBeenCalledWith(true);
+		});
+
 		it('renders the toggle as a switch reflecting the current value', () => {
 			render(<LiveOverlayPanel {...createDefaultProps({ persistentWebLink: true })} />);
 			const toggle = screen.getByRole('switch', { name: 'Persistent Web Link' });

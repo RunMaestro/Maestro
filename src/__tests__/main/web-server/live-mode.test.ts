@@ -808,10 +808,24 @@ describe('stable link (one fixed address through runmaestro.ai)', () => {
 	}
 
 	function makeSettings(values: Record<string, unknown> = { persistentWebLink: true }) {
+		const data = { ...values };
 		return {
-			get: vi.fn((key: string, fallback?: unknown) => values[key] ?? fallback),
-			set: vi.fn(),
+			get: vi.fn((key: string, fallback?: unknown) => data[key] ?? fallback),
+			set: vi.fn((key: string, value: unknown) => {
+				data[key] = value;
+			}),
 		};
+	}
+
+	/** A window whose settings broadcasts the test can read. */
+	function watchWindow() {
+		const win = {
+			isDestroyed: () => false,
+			webContents: { isDestroyed: () => false, send: vi.fn() },
+		};
+		vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([win] as never);
+		return () =>
+			win.webContents.send.mock.calls.filter(([channel]) => channel === 'settings:externalChange');
 	}
 
 	function makeDeps(store: ReturnType<typeof makeMachineStore>, settings = makeSettings()) {
@@ -830,6 +844,7 @@ describe('stable link (one fixed address through runmaestro.ai)', () => {
 		vi.clearAllMocks();
 		resetStableLinkForTests();
 		fetchMock.mockResolvedValue({ ok: true, status: 200 } as Response);
+		vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([]);
 	});
 
 	it('reports nothing while the stable link is off', () => {
@@ -901,6 +916,112 @@ describe('stable link (one fixed address through runmaestro.ai)', () => {
 			method: 'PUT',
 			body: { key: saved.key, origin: 'https://brave-fox.trycloudflare.com' },
 		});
+	});
+
+	it('turning on also turns on the Persistent Web Link, keeping the running token', async () => {
+		const settingsBroadcasts = watchWindow();
+		const settings = makeSettings({ persistentWebLink: false });
+
+		const result = await setStableLink(
+			'on',
+			liveServer() as never,
+			makeTunnel(),
+			makeDeps(makeMachineStore(), settings)
+		);
+
+		expect(settings.get('persistentWebLink', false)).toBe(true);
+		expect(settings.get('webAuthToken', null)).toBe('tok');
+		expect(settingsBroadcasts()).toEqual([
+			['settings:externalChange', { key: 'persistentWebLink', value: true }],
+		]);
+		expect(result).toMatchObject({ success: true, stableLink: { blocker: null } });
+		expect(result.stableLink?.url).toContain('#tok');
+	});
+
+	it('turning on while Live is off sets only the flag: the next start mints the token', async () => {
+		const settings = makeSettings({ persistentWebLink: false });
+
+		await setStableLink('on', null, makeTunnel(), makeDeps(makeMachineStore(), settings));
+
+		expect(settings.get('persistentWebLink', false)).toBe(true);
+		expect(settings.set).not.toHaveBeenCalledWith('webAuthToken', expect.anything());
+	});
+
+	it('never saves the loopback CLI server token', async () => {
+		const settings = makeSettings({ persistentWebLink: false });
+		const cliServer = makeServer({
+			isLanAccessible: vi.fn(() => false),
+			getSecurityToken: vi.fn(() => 'cli-tok'),
+		});
+
+		await setStableLink(
+			'on',
+			cliServer as never,
+			makeTunnel(),
+			makeDeps(makeMachineStore(), settings)
+		);
+
+		expect(settings.get('persistentWebLink', false)).toBe(true);
+		expect(settings.set).not.toHaveBeenCalledWith('webAuthToken', expect.anything());
+	});
+
+	it('does not turn on the stable link when the Persistent Web Link cannot be saved', async () => {
+		const settingsBroadcasts = watchWindow();
+		const store = makeMachineStore();
+		const settings = makeSettings({ persistentWebLink: false });
+		settings.set.mockImplementationOnce(() => {
+			throw new Error('disk full');
+		});
+
+		const result = await setStableLink(
+			'on',
+			liveServer() as never,
+			makeTunnel(),
+			makeDeps(store, settings)
+		);
+
+		expect(result).toMatchObject({ success: false, error: expect.stringMatching(/disk full/) });
+		expect(store.set).not.toHaveBeenCalledWith(REMOTE_CONTROL_STABLE_LINK_KEY, expect.anything());
+		expect(settings.get('persistentWebLink', false)).toBe(false);
+		expect(settingsBroadcasts()).toEqual([]);
+	});
+
+	it('leaves an already-on Persistent Web Link and its token alone', async () => {
+		const settingsBroadcasts = watchWindow();
+		const settings = makeSettings();
+
+		await setStableLink(
+			'on',
+			liveServer() as never,
+			makeTunnel(),
+			makeDeps(makeMachineStore(), settings)
+		);
+
+		expect(settings.set).not.toHaveBeenCalled();
+		expect(settingsBroadcasts()).toEqual([]);
+	});
+
+	it('at launch, turns on the Persistent Web Link for a link saved without one', async () => {
+		const settingsBroadcasts = watchWindow();
+		const settings = makeSettings({ persistentWebLink: false });
+
+		await restorePersistentLiveMode(
+			{
+				getWebServer: () => null,
+				setWebServer: vi.fn(),
+				createWebServer: vi.fn(),
+				settingsStore: settings,
+				machineLocalStore: makeMachineStore({
+					[REMOTE_CONTROL_STABLE_LINK_KEY]: { slug: SLUG, key: KEY },
+				}),
+			} as unknown as LiveModeDependencies,
+			makeTunnel()
+		);
+
+		expect(settings.get('persistentWebLink', false)).toBe(true);
+		expect(settingsBroadcasts()).toEqual([
+			['settings:externalChange', { key: 'persistentWebLink', value: true }],
+		]);
 	});
 
 	it('turning on again keeps the same link', async () => {

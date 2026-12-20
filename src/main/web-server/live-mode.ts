@@ -16,7 +16,7 @@
 
 import { app, BrowserWindow } from 'electron';
 import { logger } from '../utils/logger';
-import { isWebContentsAvailable } from '../utils/safe-send';
+import { createSafeSend, isWebContentsAvailable } from '../utils/safe-send';
 import { tunnelManager as defaultTunnelManager } from '../tunnel-manager';
 import type { TunnelResult, TunnelStatus } from '../tunnel-manager';
 import type { WebServer, WebServerOptions } from './WebServer';
@@ -412,6 +412,31 @@ function rememberLiveMode(settingsStore: SettingsStoreInterface, port: number): 
 }
 
 /**
+ * Turn the Persistent Web Link on. With a token (the running Live server's),
+ * that token is kept, so the link in use stays valid; without one the factory
+ * mints and stores a token at the next start. The flag is written first: a
+ * crash between the two writes leaves the flag on with a missing or stale
+ * token, which the factory replaces. A failed write rolls the flag back so the
+ * factory never reads it on with a missing token, and is raised.
+ */
+export function enablePersistentWebLink(
+	settingsStore: SettingsStoreInterface,
+	token: string | null
+): void {
+	try {
+		settingsStore.set('persistentWebLink', true);
+		if (token) settingsStore.set('webAuthToken', token);
+	} catch (err) {
+		try {
+			settingsStore.set('persistentWebLink', false);
+		} catch {
+			// Best-effort rollback: the disk may be unavailable.
+		}
+		throw err;
+	}
+}
+
+/**
  * Record that the user turned Live Mode off, so launch leaves it off. Remote
  * Control cannot outlive Live, so it is forgotten too.
  */
@@ -505,6 +530,10 @@ export async function restorePersistentLiveMode(
 	tunnel: TunnelManagerLike = defaultTunnelManager
 ): Promise<{ restored: boolean; error?: string }> {
 	const { settingsStore } = deps;
+	// A stable link saved before it required the Persistent Web Link gets one now.
+	if (readStableLink(deps.machineLocalStore)) {
+		ensurePersistentWebLink(deps.getWebServer(), settingsStore);
+	}
 	if (!settingsStore.get<boolean>('persistentWebLink', false)) return { restored: false };
 	if (!settingsStore.get<boolean>(LIVE_MODE_WAS_ON_KEY, false)) return { restored: false };
 	if (settingsStore.get<boolean>('webInterfaceAutoStart', false)) return { restored: false };
@@ -979,6 +1008,43 @@ export function markStableLinkOffline(
 	void publishStableLink(machineLocalStore, null);
 }
 
+/**
+ * Tell every window (and web-desktop client) a setting main wrote itself: the
+ * settings file watcher ignores main's own writes, so without this the LIVE
+ * panel would keep showing the old value.
+ */
+const notifySettingChanged = createSafeSend(() => BrowserWindow.getAllWindows());
+
+/**
+ * A stable link needs the Persistent Web Link: without it the token, and so
+ * the link, changes at the next restart. Turn it on when it is off. While Live
+ * is on, the running LAN server's token is kept so the link in use stays
+ * valid; the loopback CLI server's token is never saved. Returns an error
+ * message, or null.
+ */
+function ensurePersistentWebLink(
+	webServer: WebServer | null,
+	settingsStore: SettingsStoreInterface
+): string | null {
+	if (settingsStore.get<boolean>('persistentWebLink', false)) return null;
+	try {
+		enablePersistentWebLink(
+			settingsStore,
+			isLiveModeOn(webServer) ? webServer.getSecurityToken() || null : null
+		);
+	} catch (err: any) {
+		const message = err?.message ?? String(err);
+		logger.error(
+			`Failed to turn on the Persistent Web Link for the stable link: ${message}`,
+			'Live'
+		);
+		return `Could not turn on the Persistent Web Link: ${message}`;
+	}
+	logger.info('Persistent Web Link turned on for the stable link', 'Live');
+	notifySettingChanged('settings:externalChange', { key: 'persistentWebLink', value: true });
+	return null;
+}
+
 /** The access token the stable link carries, or null when there is none to give. */
 function stableLinkToken(webServer: WebServer | null, settingsStore?: SettingsStoreInterface) {
 	if (isLiveModeOn(webServer)) return webServer.getSecurityToken() || null;
@@ -1047,6 +1113,19 @@ export async function setStableLink(
 			error: `Unknown stable link action: ${String(action)}`,
 			stableLink: getStableLinkSummary(webServer, deps),
 		};
+	}
+
+	// One path for the LIVE panel and `maestro-cli live stable-link`: a link
+	// that cannot survive a restart is not made at all.
+	if (action !== 'off') {
+		const persistError = ensurePersistentWebLink(webServer, deps.settingsStore);
+		if (persistError) {
+			return {
+				success: false,
+				error: persistError,
+				stableLink: getStableLinkSummary(webServer, deps),
+			};
+		}
 	}
 
 	const existing = readStableLink(store);

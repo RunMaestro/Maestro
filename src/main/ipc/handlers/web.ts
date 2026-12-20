@@ -32,6 +32,7 @@ import {
 	startLiveServer,
 	stopLiveServer,
 	disableAllLive,
+	enablePersistentWebLink,
 	isLiveModeOn,
 	type LiveModeDependencies,
 } from '../../web-server/live-mode';
@@ -326,31 +327,19 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 	ipcMain.handle('live:stopServer', async () => stopLiveServer(deps));
 
 	// Persist the current web server's security token and enable persistent web link.
-	// Flag is written first: a crash between the two writes leaves
-	// persistentWebLink=true with a missing/stale token, which the factory
-	// handles by generating and persisting a fresh UUID on next startup.
 	ipcMain.handle('live:persistCurrentToken', async () => {
 		const webServer = getWebServer();
 		if (!webServer || !webServer.isActive()) {
 			return { success: false, message: 'Web server is not running.' };
 		}
 		try {
-			const currentToken = webServer.getSecurityToken();
-			settingsStore.set('persistentWebLink', true);
-			settingsStore.set('webAuthToken', currentToken);
+			enablePersistentWebLink(settingsStore, webServer.getSecurityToken());
 			logger.info(
 				'Persisted current web server token and enabled persistent web link',
 				'WebServer'
 			);
 			return { success: true };
 		} catch (error: any) {
-			// Rollback the flag so the factory doesn't read persistentWebLink=true
-			// with a missing token on next startup, which would silently change the URL.
-			try {
-				settingsStore.set('persistentWebLink', false);
-			} catch {
-				// Best-effort rollback - disk may be completely unavailable
-			}
 			logger.error(`Failed to persist web server token: ${error.message}`, 'WebServer');
 			return { success: false, message: error.message };
 		}
