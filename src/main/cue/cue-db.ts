@@ -1595,6 +1595,43 @@ export function getCueRunTotals(sinceMs = 0): { count: number; durationMs: numbe
 }
 
 /**
+ * Every finished Cue run that overlaps `[sinceMs, now)`, as a busy interval on
+ * the agent it ran on. Any terminal status counts: a run that failed or timed
+ * out still kept its agent busy. In-flight runs (no `completed_at`) are left
+ * for a later read. Only what retention still holds is returned
+ * (`resolveCueHistoryRetentionDays()`, 14 days by default), so older weeks
+ * read low; the leaderboard keeps the highest value it saw per week.
+ *
+ * Returns an empty list when the DB hasn't been initialized.
+ */
+export function getCueRunIntervals(
+	sinceMs: number
+): Array<{ agentKey: string; startMs: number; endMs: number }> {
+	if (!db) return [];
+	const rows = db
+		.prepare(
+			`SELECT session_id, created_at, completed_at
+			 FROM cue_events
+			 WHERE created_at >= ?
+			   AND completed_at IS NOT NULL
+			   AND completed_at > created_at
+			   AND completed_at > ?`
+		)
+		// A day of slack lets the created_at index bound the scan while still
+		// finding a run that started before the window and ran into it.
+		.all(sinceMs - 24 * 60 * 60 * 1000, sinceMs) as Array<{
+		session_id: string;
+		created_at: number;
+		completed_at: number;
+	}>;
+	return rows.map((row) => ({
+		agentKey: row.session_id,
+		startMs: row.created_at,
+		endMs: row.completed_at,
+	}));
+}
+
+/**
  * The same completed-run totals, bucketed by local-time day so the delegation
  * trend chart can lay Cue runs alongside the per-day query series.
  *

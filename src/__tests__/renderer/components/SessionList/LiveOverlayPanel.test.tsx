@@ -175,6 +175,39 @@ describe('LiveOverlayPanel', () => {
 			});
 			expect(screen.getByText('maestro.example.com/tok')).toBeTruthy();
 		});
+
+		it('sits below the Persistent Web Link, which it locks on', async () => {
+			const setPersistentWebLink = vi.fn().mockResolvedValue(undefined);
+			renderPanel({ stableLink: LINK, persistentWebLink: true, setPersistentWebLink });
+
+			const persist = screen.getByRole('switch', { name: 'Persistent Web Link' });
+			const stable = screen.getByRole('switch', { name: 'Stable Link' });
+			expect(
+				persist.compareDocumentPosition(stable) & Node.DOCUMENT_POSITION_FOLLOWING
+			).toBeTruthy();
+			expect(screen.getByText('Stable Link requires Persistent Web Link.')).toBeInTheDocument();
+			expect(persist).toBeDisabled();
+			expect(persist).toHaveAttribute('title', 'Stable Link requires Persistent Web Link');
+			await act(async () => {
+				fireEvent.click(persist);
+			});
+			expect(setPersistentWebLink).not.toHaveBeenCalled();
+		});
+
+		it('leaves the Persistent Web Link usable while it is off', () => {
+			const setPersistentWebLink = vi.fn().mockResolvedValue(undefined);
+			renderPanel({
+				stableLink: { ...LINK, blocker: 'persistent-link-off' },
+				persistentWebLink: false,
+				setPersistentWebLink,
+			});
+
+			const persist = screen.getByRole('switch', { name: 'Persistent Web Link' });
+			expect(persist).not.toBeDisabled();
+			expect(screen.queryByText('Stable Link requires Persistent Web Link.')).toBeNull();
+			fireEvent.click(persist);
+			expect(setPersistentWebLink).toHaveBeenCalledWith(true);
+		});
 	});
 
 	describe('your own domain (named tunnel)', () => {

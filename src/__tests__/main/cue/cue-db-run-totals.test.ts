@@ -24,6 +24,7 @@ import {
 	updateCueEventStatus,
 	getCueRunTotals,
 	getCueRunTotalsByDay,
+	getCueRunIntervals,
 } from '../../../main/cue/cue-db';
 // After the helpers import: the hoisted mock factory above reads it.
 import Database from 'better-sqlite3';
@@ -82,6 +83,28 @@ describe.skipIf(!canLoadNodeSqlite())('Cue run totals (real SQLite)', () => {
 		expect(getCueRunTotals(BASE_MS)).toEqual({ count: 2, durationMs: 5_000 });
 		expect(getCueRunTotalsByDay(BASE_MS)).toEqual([
 			{ date: expect.any(String), count: 2, durationMs: 5_000 },
+		]);
+	});
+
+	it('returns every finished run overlapping the window as a busy interval', () => {
+		seedRun('long-ago', BASE_MS - 3 * 24 * 60 * 60_000, 'completed', 1_000);
+		seedRun('reaches-in', BASE_MS - 5_000, 'completed', 10_000);
+		seedRun('ended-before', BASE_MS - 10_000, 'completed', 5_000);
+		seedRun('failed', BASE_MS + 20_000, 'failed', 50_000);
+		vi.setSystemTime(BASE_MS + 30_000);
+		recordCueEvent({
+			id: 'in-flight',
+			type: 'time.heartbeat',
+			triggerName: 'trigger',
+			sessionId: 'agent-2',
+			subscriptionName: 'sub',
+			status: 'running',
+		});
+
+		const intervals = getCueRunIntervals(BASE_MS).sort((a, b) => a.startMs - b.startMs);
+		expect(intervals).toEqual([
+			{ agentKey: 'agent-1', startMs: BASE_MS - 5_000, endMs: BASE_MS + 5_000 },
+			{ agentKey: 'agent-1', startMs: BASE_MS + 20_000, endMs: BASE_MS + 70_000 },
 		]);
 	});
 

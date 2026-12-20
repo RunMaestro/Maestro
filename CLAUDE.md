@@ -88,6 +88,7 @@ Some domains keep their index lines in their own guide, under `## Commonly-reimp
 - **Format a calendar day:** `formatCalendarDay()` in `src/shared/formatters.ts`
 - **How long the app has been up:** `describeAppUptime()` in `src/shared/appUptime.ts`, `getAppStartedAt()` in `src/main/utils/app-uptime.ts`, `useAppStartedAt()` in `src/renderer/hooks/ui/useAppStartedAt.ts`
 - **Local calendar day keys:** `toLocalYmd()`, `parseLocalYmd()`, `addLocalDays()`, `startOfLocalDay()` in `src/shared/localDay.ts`
+- **ISO week keys:** `toLocalIsoWeek()`, `startOfLocalIsoWeek()`, `addLocalIsoWeeks()` in `src/shared/localDay.ts`
 - **Format an hour of day:** `formatHourOfDay()` in `src/shared/formatters.ts`
 - **Format cost:** `formatCost()` in `src/shared/formatters.ts`
 - **Format a large cost compactly:** `formatCostCompact()`, `COMPACT_COST_THRESHOLD_USD` in `src/shared/formatters.ts`

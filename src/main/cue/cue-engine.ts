@@ -179,6 +179,7 @@ import type {
 } from '../../shared/cue/policy-contracts';
 import { getCueBoundaryPresetConfig } from '../../shared/cue/policy-registry';
 import { formatCueStartFailureReason } from '../../shared/cue/lease-reason';
+import { recordActivityCounter } from '../stats/record-activity';
 
 const MAX_CHAIN_DEPTH = 10;
 /**
@@ -748,6 +749,8 @@ export class CueEngine {
 			getBoundaryPresetConfig,
 			maxChainDepth: MAX_CHAIN_DEPTH,
 			onRunStarted: (info) => {
+				// Lifetime Cue run count (leaderboard delegation stats). Never throws.
+				recordActivityCounter('cueRuns');
 				const session = deps.getSessions().find((s) => s.id === info.sessionId);
 				if (session?.projectRoot) {
 					this.activeRunRoots.set(info.runId, session.projectRoot);

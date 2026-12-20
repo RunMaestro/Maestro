@@ -16,14 +16,17 @@ const mockDb = {
 	getShortcutUsageByShortcut: vi.fn(() => []),
 	getAutoRunTurnsByHour: vi.fn(() => []),
 	getSessionLifecycleEvents: vi.fn(() => []),
+	getQueryBusyIntervals: vi.fn(() => []),
 };
 vi.mock('../../../main/stats/singleton', () => ({ getStatsDB: () => mockDb }));
 
 const mockGetCueRunTotals = vi.fn();
 const mockGetCueRunTotalsByDay = vi.fn();
+const mockGetCueRunIntervals = vi.fn((): unknown[] => []);
 vi.mock('../../../main/cue/cue-db', () => ({
 	getCueRunTotals: (...args: unknown[]) => mockGetCueRunTotals(...args),
 	getCueRunTotalsByDay: (...args: unknown[]) => mockGetCueRunTotalsByDay(...args),
+	getCueRunIntervals: (...args: unknown[]) => mockGetCueRunIntervals(...args),
 }));
 
 const mockGetCueStatsAggregation = vi.fn();
@@ -55,6 +58,7 @@ vi.mock('../../../main/stores/quotaAccountsStore', () => ({
 }));
 
 import {
+	getAgentActivityWeeks,
 	getAgentCountStats,
 	getDelegationByDay,
 	getDelegationStats,
@@ -226,6 +230,30 @@ describe('getPlanUsageReport', () => {
 					{ name: 'Weekly', percent: 50, resetsAt: '2026-11-18T00:00:00Z' },
 				],
 			}),
+		]);
+	});
+});
+
+describe('getAgentActivityWeeks', () => {
+	it('puts turns and Cue runs on one timeline, so an agent busy in both counts once', () => {
+		const HOUR = 60 * 60 * 1000;
+		const start = new Date(2026, 10, 12, 9, 0).getTime();
+		mockDb.getQueryBusyIntervals.mockReturnValueOnce([
+			{ agentKey: 'agent-1', startMs: start, endMs: start + 2 * HOUR },
+		]);
+		mockGetCueRunIntervals.mockReturnValueOnce([
+			{ agentKey: 'agent-1', startMs: start + HOUR, endMs: start + 3 * HOUR },
+			{ agentKey: 'agent-2', startMs: start + HOUR, endMs: start + 2 * HOUR },
+		]);
+
+		const weeks = getAgentActivityWeeks(8, NOW);
+
+		// The window opens on the local Monday seven weeks before NOW's week.
+		const windowStart = new Date(2026, 8, 21).getTime();
+		expect(mockDb.getQueryBusyIntervals).toHaveBeenCalledWith(windowStart);
+		expect(mockGetCueRunIntervals).toHaveBeenCalledWith(windowStart);
+		expect(weeks).toEqual([
+			{ week: '2026-W46', busyMs: 3 * HOUR, agentBusyMs: 4 * HOUR, peakConcurrentAgents: 2 },
 		]);
 	});
 });

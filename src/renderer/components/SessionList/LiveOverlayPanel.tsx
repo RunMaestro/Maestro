@@ -126,6 +126,10 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 	// tunnel already has a fixed address of its own.
 	const useStableLink = !!stableLink?.url && !namedTunnel;
 	const remoteUrl = useStableLink ? stableLink!.url : tunnelUrl;
+	// The stable link needs the Persistent Web Link, so main turns it on with
+	// the link and the toggle stays on while the link does. Locked only while it
+	// really is on: a link left without one keeps the toggle usable.
+	const persistLocked = !!stableLink && persistentWebLink;
 
 	const handlePersistToggle = useCallback(async () => {
 		setIsPersistPending(true);
@@ -299,6 +303,49 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 						)}
 					</div>
 
+					{/* Persistent Web Link Toggle. Locked on while the stable link is on:
+					    main turns it on with the stable link, which needs it. */}
+					<div
+						className="flex items-center justify-between gap-2"
+						style={persistLocked ? { opacity: 0.5 } : undefined}
+					>
+						<div>
+							<div className="text-2xs uppercase font-bold" style={{ color: theme.colors.textDim }}>
+								Persistent Web Link
+							</div>
+							<div
+								className="text-3xs mt-0.5"
+								style={{ color: theme.colors.textDim, opacity: 0.7 }}
+							>
+								{persistLocked
+									? 'Stable Link requires Persistent Web Link.'
+									: namedTunnel
+										? 'Same local and remote URL after restarts and updates.'
+										: stableLink
+											? 'Same local URL and stable link after restarts and updates.'
+											: 'Same local URL after restarts and updates. The remote URL still changes unless you turn on Stable Link or use your own domain.'}
+							</div>
+						</div>
+
+						{/* Toggle Switch */}
+						<ToggleSwitch
+							checked={persistentWebLink}
+							onChange={() => void handlePersistToggle()}
+							theme={theme}
+							activeColor={LIVE_ON_COLOR}
+							disabled={persistLocked}
+							busy={isPersistPending}
+							ariaLabel="Persistent Web Link"
+							title={
+								persistLocked
+									? 'Stable Link requires Persistent Web Link'
+									: persistentWebLink
+										? 'Disable persistent link'
+										: 'Enable persistent link'
+							}
+						/>
+					</div>
+
 					{/* Stable Link: one fixed remote address through runmaestro.ai */}
 					{cloudflaredInstalled !== false && (!namedTunnel || stableLink) && (
 						<StableLinkSection
@@ -309,36 +356,6 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 							setCopyFlash={setCopyFlash}
 						/>
 					)}
-
-					{/* Persistent Web Link Toggle */}
-					<div className="flex items-center justify-between gap-2">
-						<div>
-							<div className="text-2xs uppercase font-bold" style={{ color: theme.colors.textDim }}>
-								Persistent Web Link
-							</div>
-							<div
-								className="text-3xs mt-0.5"
-								style={{ color: theme.colors.textDim, opacity: 0.7 }}
-							>
-								{namedTunnel
-									? 'Same local and remote URL after restarts and updates.'
-									: stableLink
-										? 'Same local URL and stable link after restarts and updates.'
-										: 'Same local URL after restarts and updates. The remote URL still changes unless you turn on Stable Link or use your own domain.'}
-							</div>
-						</div>
-
-						{/* Toggle Switch */}
-						<ToggleSwitch
-							checked={persistentWebLink}
-							onChange={() => void handlePersistToggle()}
-							theme={theme}
-							activeColor={LIVE_ON_COLOR}
-							busy={isPersistPending}
-							ariaLabel="Persistent Web Link"
-							title={persistentWebLink ? 'Disable persistent link' : 'Enable persistent link'}
-						/>
-					</div>
 
 					{/* Custom Port Toggle */}
 					<div>

@@ -35,11 +35,18 @@ import type {
 	ResendConfirmationResponse,
 } from '../../../shared/ipcContractTypes';
 import type { LeaderboardStandingResponse } from '../../../shared/leaderboardStanding';
-import { getDelegationTotals } from '../../stats/usage-dashboard-reads';
+import { getAgentActivityWeeks, getDelegationTotals } from '../../stats/usage-dashboard-reads';
+import { getStatsDB } from '../../stats/singleton';
 import {
 	leaderboardDelegationFields,
 	type LeaderboardDelegationFields,
 } from '../../../shared/delegation';
+import {
+	LEADERBOARD_ACTIVITY_WEEKS,
+	leaderboardActivityWeeks,
+	leaderboardTokenUsage,
+	type LeaderboardActivityFields,
+} from '../../../shared/leaderboardActivity';
 
 export type {
 	AuthStatusResponse,
@@ -104,6 +111,47 @@ export function readLeaderboardDelegationFields(
 	}
 }
 
+/**
+ * Run one read for a submission field group; a failure omits that group only.
+ * Same contract as `readLeaderboardDelegationFields`: a stats problem is logged
+ * and never fails the submission.
+ */
+function readActivityGroup<T>(group: string, read: () => T): T | undefined {
+	try {
+		return read();
+	} catch (error) {
+		logger.warn(`Leaderboard ${group} unavailable; submitting without it`, 'Leaderboard', {
+			error: error instanceof Error ? error.message : String(error),
+		});
+		return undefined;
+	}
+}
+
+/**
+ * This install's conductor activity for a submission: lifetime tokens per
+ * provider, busy time and concurrency for the last
+ * `LEADERBOARD_ACTIVITY_WEEKS` ISO weeks, and lifetime delegation counts.
+ * Read here, beside `readLeaderboardDelegationFields`, so every path that
+ * POSTs a submission carries the same figures. Each group is read on its own:
+ * one that fails or holds nothing is omitted and the rest still go.
+ */
+export function readLeaderboardActivityFields(now: number = Date.now()): LeaderboardActivityFields {
+	const fields: LeaderboardActivityFields = {};
+	const tokenUsage = readActivityGroup('token usage', () =>
+		leaderboardTokenUsage(getStatsDB().getTokenTotalsByAgentType())
+	);
+	if (tokenUsage) fields.tokenUsage = tokenUsage;
+	const activityWeeks = readActivityGroup('activity weeks', () =>
+		leaderboardActivityWeeks(getAgentActivityWeeks(LEADERBOARD_ACTIVITY_WEEKS, now))
+	);
+	if (activityWeeks && activityWeeks.length > 0) fields.activityWeeks = activityWeeks;
+	const delegationCounts = readActivityGroup('delegation counts', () =>
+		getStatsDB().getActivityCounts()
+	);
+	if (delegationCounts) fields.delegationCounts = delegationCounts;
+	return fields;
+}
+
 // ==========================================================================
 // Handler Registration
 // ==========================================================================
@@ -140,14 +188,18 @@ export function registerLeaderboardHandlers(deps: LeaderboardHandlerDependencies
 
 				// Prepare submission data with server-expected field names
 				// Server expects 'installId' not 'installationId'. The delegation
-				// pair is cleared and then set from this install's stats, so a
-				// caller value can never travel without its partner (JSON drops
-				// the undefined keys).
+				// pair and the activity groups are cleared and then set from this
+				// install's stats, so a caller value can never travel without its
+				// partner (JSON drops the undefined keys).
 				const submissionData = {
 					...data,
 					interactiveTimeMs: undefined,
 					delegatedTimeMs: undefined,
+					tokenUsage: undefined,
+					activityWeeks: undefined,
+					delegationCounts: undefined,
 					...readLeaderboardDelegationFields(settingsStore),
+					...readLeaderboardActivityFields(),
 					installId: installationId,
 				};
 

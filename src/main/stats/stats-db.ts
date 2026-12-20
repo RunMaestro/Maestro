@@ -78,6 +78,16 @@ import {
 } from './shortcut-usage';
 import { recordTokenSpeedSample, getTokenSpeedSources, clearTokenSpeedCache } from './token-speed';
 import type { TokenSpeedSample, TokenSpeedSource } from '../../shared/tokenSpeed';
+import {
+	getTokenTotalsByAgentType,
+	getQueryBusyIntervals,
+	incrementActivityCounter,
+	getActivityCounts,
+	clearConductorActivityCache,
+} from './conductor-activity';
+import type { AgentTypeTokenTotals } from '../../shared/leaderboardActivity';
+import type { ActivityCounter, ActivityCounts } from '../../shared/activityCounters';
+import type { AgentBusyInterval } from '../../shared/agentActivityWeeks';
 import { recordWindowOpened, getMultiWindowUsage } from './multi-window-usage';
 import type {
 	ShortcutUsageDay,
@@ -353,6 +363,7 @@ export class StatsDB {
 	private clearStatementCaches(db?: Database.Database | null): void {
 		clearDatabaseStatements(db);
 		clearTokenSpeedCache();
+		clearConductorActivityCache();
 		clearAggregationCache();
 		clearDelegationCache();
 	}
@@ -1212,6 +1223,30 @@ export class StatsDB {
 
 	getMultiWindowUsage(range: StatsTimeRange): MultiWindowUsage {
 		return getMultiWindowUsage(this.database, range);
+	}
+
+	// ============================================================================
+	// Conductor Activity (delegated)
+	// ============================================================================
+
+	/** Lifetime token and cost totals per provider, over every recorded turn. */
+	getTokenTotalsByAgentType(): AgentTypeTokenTotals[] {
+		return getTokenTotalsByAgentType(this.database);
+	}
+
+	/** Recorded turns overlapping `[sinceMs, now)`, as busy intervals per agent. */
+	getQueryBusyIntervals(sinceMs: number): AgentBusyInterval[] {
+		return getQueryBusyIntervals(this.database, sinceMs);
+	}
+
+	/** Add one to a lifetime activity counter (`activity_counters`). */
+	incrementActivityCounter(counter: ActivityCounter, at?: number): void {
+		incrementActivityCounter(this.database, counter, at);
+	}
+
+	/** Every lifetime activity counter. */
+	getActivityCounts(): ActivityCounts {
+		return getActivityCounts(this.database);
 	}
 
 	// ============================================================================

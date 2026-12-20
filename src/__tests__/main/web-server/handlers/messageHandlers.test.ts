@@ -110,6 +110,11 @@ import { generateDebugPackage } from '../../../../main/debug-package';
 
 // The export reads a Codex install and writes a file; only the request that
 // reaches it and the reply matter here.
+const mockRecordActivityCounter = vi.fn();
+vi.mock('../../../../main/stats/record-activity', () => ({
+	recordActivityCounter: (...args: unknown[]) => mockRecordActivityCounter(...args),
+}));
+
 vi.mock('../../../../main/codex-visualization', () => ({
 	exportCodexVisualization: vi.fn().mockResolvedValue({
 		ok: true,
@@ -1039,10 +1044,12 @@ describe('WebSocketMessageHandler', () => {
 				targetTabId: 'target-tab',
 				prompt: 'Take care of the advisory bug',
 			});
+			expect(mockRecordActivityCounter).toHaveBeenCalledWith('dispatches');
 			expect(response.success).toBe(true);
 		});
 
 		it('does not mark a dispatch the renderer rejected, or one with no caller', async () => {
+			mockRecordActivityCounter.mockClear();
 			(callbacks.executeCommand as any).mockResolvedValueOnce(false);
 			await sendAndAwaitReply({
 				type: 'send_command',
@@ -1059,9 +1066,11 @@ describe('WebSocketMessageHandler', () => {
 			});
 
 			expect(callbacks.noteAgentDelegation).not.toHaveBeenCalled();
+			expect(mockRecordActivityCounter).not.toHaveBeenCalledWith('dispatches');
 		});
 
 		it('does not mark an agent dispatching into its own conversation', async () => {
+			mockRecordActivityCounter.mockClear();
 			await sendAndAwaitReply({
 				type: 'send_command',
 				sessionId: 'session-1',
@@ -1071,6 +1080,7 @@ describe('WebSocketMessageHandler', () => {
 				fromTabId: 'tab-a',
 			});
 			expect(callbacks.noteAgentDelegation).not.toHaveBeenCalled();
+			expect(mockRecordActivityCounter).not.toHaveBeenCalledWith('dispatches');
 		});
 
 		it('answers a renderer refusal as a command_result error the caller can match', async () => {
