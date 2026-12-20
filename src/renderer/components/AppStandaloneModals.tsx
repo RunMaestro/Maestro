@@ -37,6 +37,7 @@ import {
 import { useWizard } from './Wizard/WizardContext';
 import { fileOpRemoteId, pathPickerRemoteId, UnresolvedRemoteError } from '../services/pathPicker';
 import { closeAutoRunReview } from '../services/autoRunProgramme';
+import { useAutoRunReviewAutoOpen } from '../hooks/batch/useAutoRunReviewAutoOpen';
 import type { GistInfo } from './GistPublishModal';
 import type { SymphonyContributionData } from './SymphonyModal';
 import type { MindMapLayoutType } from './DocumentGraph/mindMapLayouts';
@@ -441,6 +442,8 @@ function AppStandaloneModalsInner({
 	const didYouKnowData = useModalStore(selectModalData('didYouKnow'));
 	const crewHqOpen = useModalStore(selectModalOpen('crewHq'));
 	const autoRunProgrammeOpen = useModalStore(selectModalOpen('autoRunProgramme'));
+	// A finished run's review opens by itself, once the user is not typing.
+	useAutoRunReviewAutoOpen();
 	const widgetGalleryOpen = useModalStore(selectModalOpen('widgetGallery'));
 	const agentExportOpen = useModalStore(selectModalOpen('agentExport'));
 	const agentImportOpen = useModalStore(selectModalOpen('agentImport'));
@@ -609,7 +612,7 @@ function AppStandaloneModalsInner({
 				)}
 			</LazyBoundary>
 
-			{/* --- AUTO RUN PROGRAMME (opened on request only) --- */}
+			{/* --- AUTO RUN PROGRAMME (opens when a run finishes and the user is free, or on request) --- */}
 			<LazyBoundary
 				errorFallback={
 					autoRunProgrammeOpen

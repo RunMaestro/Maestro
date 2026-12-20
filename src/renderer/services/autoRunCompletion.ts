@@ -86,7 +86,8 @@ export function resolveAutoRunGroupName(
  * Raise the "Auto-Run Complete" toast for a finished run, and queue its review.
  * Each run gets its own toast (and inbox entry) carrying its own run id, and
  * its own place in the review queue: runs that finish together never replace
- * one another. Nothing opens here; the programme opens on request.
+ * one another. Nothing opens here: the queue opens by itself once the user is
+ * not typing or dictating (`useAutoRunReviewAutoOpen()`).
  */
 export function notifyAutoRunComplete(info: AutoRunCompleteToastInfo): void {
 	if (info.programmeEntryId) {
@@ -111,7 +112,7 @@ export function notifyAutoRunComplete(info: AutoRunCompleteToastInfo): void {
 		project: info.sessionName,
 		taskDuration: info.elapsedTimeMs,
 		sessionId: info.sessionId,
-		// The programme never opens by itself; this link is one of its ways in.
+		// Another way into the programme, for when its automatic open was dismissed.
 		...(info.programmeEntryId
 			? {
 					actionLabel: 'View programme',

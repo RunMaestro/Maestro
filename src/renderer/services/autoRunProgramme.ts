@@ -4,8 +4,10 @@
  * the CLI.
  *
  * Every way in lands here. A run's end queues its review
- * (`queueAutoRunReview()`, from the finished notice) without opening anything.
- * The finished notice's "View programme" (a `ToastClickAction`), the History
+ * (`queueAutoRunReview()`, from the finished notice) and asks for the queue to
+ * open by itself; `useAutoRunReviewAutoOpen()` opens it
+ * (`openPendingAutoRunReview()`) once the user is not typing, dictating, or in
+ * another modal. The finished notice's "View programme" (a `ToastClickAction`), the History
  * entry's button, the palette command and its hotkey all open the queue on
  * their run (`showAutoRunReview()`); the modal's buttons call
  * `stepAutoRunReview()`, `dismissAutoRunReview()`, `dismissAllAutoRunReviews()`,
@@ -92,15 +94,33 @@ function reviewOf(
  * open moves to this run, since the user asked for it.
  */
 export function showAutoRunReview(programme: AutoRunProgramme, sessionId?: string): void {
-	useAutoRunReviewStore.getState().focus(reviewOf(programme, sessionId, true), programme);
+	const store = useAutoRunReviewStore.getState();
+	store.focus(reviewOf(programme, sessionId, true), programme);
+	store.setAutoOpenPending(false);
 	useModalStore.getState().openModal('autoRunProgramme');
 }
 
 /**
- * A run just finished: queue its review, never open it (the programme opens on
- * request only). The same completion twice queues it once. The programme is
- * built now, while the run is fresh in History, so the queue can name it; the
- * modal builds it again on demand if this load fails.
+ * Open the queue by itself, on the review it holds as current (the oldest one
+ * not yet seen; later finishes wait behind it). Called by
+ * `useAutoRunReviewAutoOpen()` once the user is free. `false` when there was
+ * nothing to open.
+ */
+export function openPendingAutoRunReview(): boolean {
+	const store = useAutoRunReviewStore.getState();
+	store.setAutoOpenPending(false);
+	if (store.queue.reviews.length === 0) return false;
+	useModalStore.getState().openModal('autoRunProgramme');
+	return true;
+}
+
+/**
+ * A run just finished: queue its review and ask for the queue to open by
+ * itself. Nothing opens here: `useAutoRunReviewAutoOpen()` waits until the user
+ * is not typing, dictating, or in another modal. A queue already on screen just
+ * grows. The same completion twice queues it once. The programme is built now,
+ * while the run is fresh in History, so the queue can name it; the modal
+ * builds it again on demand if this load fails.
  */
 export function queueAutoRunReview(target: {
 	sessionId: string;
@@ -113,6 +133,7 @@ export function queueAutoRunReview(target: {
 		sessionId: target.sessionId,
 		finishedAt: target.finishedAt ?? Date.now(),
 	});
+	if (!useModalStore.getState().isOpen('autoRunProgramme')) store.setAutoOpenPending(true);
 	void loadQueuedReview({ entryId: target.entryId, sessionId: target.sessionId });
 }
 

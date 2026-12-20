@@ -194,6 +194,7 @@ export const rendererJsdomTs: string[] = [
 	'src/__tests__/renderer/utils/search.test.ts',
 	'src/__tests__/renderer/utils/shortcutRecorder.test.ts',
 	'src/__tests__/renderer/utils/textHighlight.test.ts',
+	'src/__tests__/renderer/utils/userInputActivity.test.ts',
 	'src/__tests__/renderer/utils/xyChartAxisLabels.test.ts',
 	'src/__tests__/renderer/curtainUpScript.test.ts',
 	'src/__tests__/renderer/windowModeScript.test.ts',

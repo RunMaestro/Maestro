@@ -431,7 +431,9 @@ Each completed task is logged to the History panel with:
 
 A finished Auto Run can be shown as a printed theatre programme. The title is the playbook name; a run without one takes a name from its documents (the subfolder they share, or the heading of a single document). Each document is one act, billed by its first heading, with its running time and how many of its tasks were done. The Programme Notes paragraph says what the run did, in the words of the agent's task summaries, and one short line names any task left undone. The footer gives the provider (the Conductor), the run's total time, and its cost when it is known.
 
-The programme never opens by itself. Open it in one of these ways:
+When a run finishes, its programme opens by itself, but never while you are working. It waits while you type or dictate (and for a few seconds after your last keystroke), while the text field you are in holds a message you have not sent, and while another window such as Settings is open. It opens as soon as none of those holds.
+
+You can also open it in one of these ways:
 
 - **View programme** on the Auto Run finished notification (also in the Notification Center).
 - **View programme** on the run's final entry in the History panel.
@@ -445,13 +447,13 @@ In the programme:
 
 ### When several runs finish together
 
-Each finished run keeps its own programme. The runs wait in a review queue, oldest finish first, until you dismiss them. Nothing opens by itself: open any of them in the usual ways, and the programme opens on that run with the others one step away.
+Each finished run keeps its own programme. The runs wait in a review queue, oldest finish first, until you dismiss them. The programme opens by itself on the first run to finish, with the others one step away. Open any of them in the usual ways to go straight to that run.
 
 - The strip at the top reads **Auto Run 2 of 5**. The arrows beside it, or the `Left` and `Right` keys, step to the previous and next run. They stop at the first and the last run.
 - **Dismiss** takes the run on screen out of the queue and shows the next one. After the last run, the programme closes.
 - **Dismiss all** empties the queue and closes the programme.
 - A run that finishes while the programme is open joins the queue. The counter grows; the run you are reading stays on screen.
-- The **X** and `Esc` close the programme and keep the queue. Open any programme again to go on where the queue stands.
+- The **X** and `Esc` close the programme and keep the queue. It opens by itself again when the next run finishes; open any programme to go on sooner.
 - A run you open from History that is not in the queue joins it only while the programme is open, and leaves when it closes. A single run opened this way shows no strip.
 
 The queue lasts while Maestro runs. After a restart, each run's History entry still has its **View programme** button.
