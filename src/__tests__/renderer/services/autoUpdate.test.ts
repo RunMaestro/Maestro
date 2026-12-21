@@ -1227,8 +1227,9 @@ describe('performDeferredRestart (relaunch)', () => {
 		useSettingsStore.setState({
 			encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, maestroCue: true },
 		});
-		let elapsed = performance.now();
-		let wall = Date.now();
+		// Whole numbers, so the deadline sum is exact at the margin's edge.
+		let elapsed = 1_000_000;
+		let wall = 1_800_000_000_000;
 		const monotonic = vi.spyOn(performance, 'now').mockImplementation(() => elapsed);
 		const clock = vi.spyOn(Date, 'now').mockImplementation(() => wall);
 		try {
@@ -1267,8 +1268,8 @@ describe('performDeferredRestart (relaunch)', () => {
 		useSettingsStore.setState({
 			encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, maestroCue: true },
 		});
-		let elapsed = performance.now();
-		let wall = Date.now();
+		let elapsed = 1_000_000;
+		let wall = 1_800_000_000_000;
 		const monotonic = vi.spyOn(performance, 'now').mockImplementation(() => elapsed);
 		const clock = vi.spyOn(Date, 'now').mockImplementation(() => wall);
 		try {
