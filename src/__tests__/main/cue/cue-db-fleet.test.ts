@@ -528,6 +528,33 @@ describe.skipIf(!canLoadNodeSqlite())('Cue fleet reads (real SQLite)', () => {
 			]);
 		});
 
+		it('keeps a follow-up the user named `<name>:output`: only the marker makes an output phase', () => {
+			seed({ id: 'p', at: BASE_MS, finalStatus: 'completed' });
+			seed({
+				id: 'follow',
+				at: BASE_MS + 1 * MIN,
+				subscriptionName: 'Nightly Digest:output',
+				parentEventId: 'p',
+				finalStatus: 'completed',
+			});
+			seed({
+				id: 'broken',
+				at: BASE_MS + 2 * MIN,
+				subscriptionName: 'Nightly Digest:output',
+				payload: '{not json',
+				parentEventId: 'p',
+				finalStatus: 'completed',
+			});
+
+			expect(getCueObservedChainEdges(BASE_MS)).toEqual([
+				expect.objectContaining({
+					parentSubscription: 'Nightly Digest',
+					childSubscription: 'Nightly Digest:output',
+					runs: 2,
+				}),
+			]);
+		});
+
 		it('returns [] when the database is not open', () => {
 			closeCueDb();
 			expect(getCueObservedChainEdges(0)).toEqual([]);

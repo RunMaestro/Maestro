@@ -81,6 +81,10 @@ export function WhenItRunsPanel({
 	const futureBars = bars.filter((b) => b.kind === 'future');
 	const heartbeatShare = summary.totals.heartbeat.runs;
 	const historyUnavailable = summary.historyAvailable === false;
+	// A bar's past part is unknown, not zero, without history. What is still due
+	// in the current hour comes from the schedules and stays.
+	const pastUnknown = (bar: Pick<FleetChartBar, 'kind'>) =>
+		historyUnavailable && bar.kind !== 'future';
 	// Heartbeats in the SELECTED hour, ran or due: the day's total says nothing
 	// about why one hour's list is empty.
 	const selectedHeartbeats = !selected
@@ -189,10 +193,9 @@ export function WhenItRunsPanel({
 				onClick={() => setSelectedStart(isSelected ? null : bar.startMs)}
 				onMouseMove={(e) => setHover({ bar, x: e.clientX, y: e.clientY })}
 				onMouseLeave={() => setHover(null)}
-				aria-label={`${bar.kind === 'future' ? 'Due' : 'Ran'} ${rangeLabel(bar)}: ${formatValue(
-					bar.value,
-					metric
-				)}`}
+				aria-label={`${bar.kind === 'future' ? 'Due' : 'Ran'} ${rangeLabel(bar)}: ${
+					pastUnknown(bar) ? 'unknown, run history unavailable' : formatValue(bar.value, metric)
+				}`}
 				aria-pressed={isSelected}
 				data-testid={`cue-fleet-bar-${bar.kind}-${bar.hour}`}
 			>
@@ -280,7 +283,11 @@ export function WhenItRunsPanel({
 				<label
 					className="flex items-center gap-1.5 text-xs cursor-pointer select-none"
 					style={{ color: theme.colors.textDim }}
-					title={`time.heartbeat runs: ${formatCount(heartbeatShare)} in the last 24h`}
+					title={
+						historyUnavailable
+							? 'time.heartbeat runs: unknown, run history unavailable'
+							: `time.heartbeat runs: ${formatCount(heartbeatShare)} in the last 24h`
+					}
 				>
 					<input
 						type="checkbox"
@@ -350,9 +357,15 @@ export function WhenItRunsPanel({
 						<span style={{ color: theme.colors.textDim }}>
 							{selected.kind === 'future'
 								? `${formatValue(selected.value, metric)} ${metric === 'runs' ? 'fires' : 'estimated'}`
-								: `${formatValue(selected.value + selected.pending, metric)}${
-										selected.current && selected.pending > 0 ? ' incl. still to come' : ''
-									}`}
+								: pastUnknown(selected)
+									? `unknown${
+											selected.pending > 0
+												? `, ${formatValue(selected.pending, metric)} still due`
+												: ''
+										}`
+									: `${formatValue(selected.value + selected.pending, metric)}${
+											selected.current && selected.pending > 0 ? ' incl. still to come' : ''
+										}`}
 						</span>
 						<span className="flex-1" />
 						<button
@@ -448,11 +461,15 @@ export function WhenItRunsPanel({
 							{hover.bar.kind === 'future' ? 'Due ' : ''}
 							{rangeLabel(hover.bar)}
 						</div>
-						<div>
-							{formatValue(hover.bar.value, metric)}{' '}
-							{metric === 'runs' ? (hover.bar.kind === 'future' ? 'fires' : 'runs') : ''}
-							{hover.bar.failed > 0 ? ` · ${hover.bar.failed} failed` : ''}
-						</div>
+						{pastUnknown(hover.bar) ? (
+							<div>Run history unavailable</div>
+						) : (
+							<div>
+								{formatValue(hover.bar.value, metric)}{' '}
+								{metric === 'runs' ? (hover.bar.kind === 'future' ? 'fires' : 'runs') : ''}
+								{hover.bar.failed > 0 ? ` · ${hover.bar.failed} failed` : ''}
+							</div>
+						)}
 						{hover.bar.pending > 0 && (
 							<div>+{formatValue(hover.bar.pending, metric)} still due this hour</div>
 						)}

@@ -63,6 +63,10 @@ export function createCueQueryService(deps: CueQueryServiceDeps): CueQueryServic
 			if (ownerId === sessionId) continue;
 			for (const sub of other.config.subscriptions) {
 				if (sub.enabled === false || !sub.fan_out?.length) continue;
+				// Only a fan-out that agent actually wires, by the runtime's rule:
+				// its own `agent_id`, or an unowned one on the config's owner.
+				const wired = sub.agent_id ? sub.agent_id === ownerId : !other.ownershipWarning;
+				if (!wired) continue;
 				if (fanOutTargetIds(sub, allSessions).includes(sessionId)) live.add(sub.name);
 			}
 		}

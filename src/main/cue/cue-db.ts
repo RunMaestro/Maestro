@@ -1233,6 +1233,18 @@ function isRunSql(alias?: string): string {
 }
 const CUE_EVENT_IS_RUN_SQL = isRunSql();
 
+/**
+ * A generated output-phase row: the second row of a two-phase run, named
+ * `<name>:output` AND carrying the `outputPromptPhase` marker the run manager
+ * writes. The name alone is not enough: a user may name a subscription
+ * `x:output`, and that is an ordinary run. CASE, not AND: SQLite does not
+ * promise to short-circuit AND, and json_extract raises on a malformed payload.
+ */
+function isOutputPhaseSql(alias?: string): string {
+	const c = alias ? `${alias}.` : '';
+	return `(CASE WHEN ${c}subscription_name LIKE '%:output' AND json_valid(${c}payload) THEN COALESCE(json_extract(${c}payload, '$.outputPromptPhase'), 0) ELSE 0 END <> 0)`;
+}
+
 /** Wall-clock time of a finished run, 0 while it is still running. */
 const CUE_EVENT_RUNTIME_SQL = `CASE WHEN completed_at IS NOT NULL AND completed_at >= created_at THEN completed_at - created_at ELSE 0 END`;
 
@@ -1355,8 +1367,8 @@ export function getCueFleetSubscriptionRuns(options: {
  *
  * Only children that are runs count: a queued item a cleanup discarded also
  * carries a `parent_event_id`, and counting it would confirm a step that never
- * ran. A two-phase run's output row (`<name>:output`, same agent, parented to
- * the main run) is one run in two rows, not a chain step, so it is left out.
+ * ran. A two-phase run's generated output row (see {@link isOutputPhaseSql}) is
+ * one run in two rows, not a chain step, so it is left out.
  */
 export function getCueObservedChainEdges(sinceMs: number): Array<{
 	parentSessionId: string;
@@ -1377,7 +1389,7 @@ export function getCueObservedChainEdges(sinceMs: number): Array<{
 			JOIN cue_events p ON p.id = c.parent_event_id
 			WHERE c.created_at >= ? AND c.parent_event_id IS NOT NULL
 				AND ${isRunSql('c')}
-				AND NOT (c.session_id = p.session_id AND c.subscription_name = p.subscription_name || ':output')
+				AND NOT ${isOutputPhaseSql('c')}
 			GROUP BY p.session_id, p.subscription_name, c.session_id, c.subscription_name`
 		)
 		.all(sinceMs) as Array<{
@@ -1585,19 +1597,13 @@ export interface CueFailureStreakRecord {
 export function getCueFailureStreakRecords(orphanedMessage: string): CueFailureStreakRecord[] {
 	const reader = historyDb();
 	if (!reader) return [];
-	// CASE, not AND: SQLite does not promise to short-circuit AND, and
-	// json_extract raises on a malformed payload.
 	const rows = reader
 		.prepare(
 			`WITH runs AS (
 			   SELECT rowid AS seq, session_id, subscription_name, status, error_message,
 			          COALESCE(completed_at, created_at) AS ended_at
 			   FROM cue_events
-			   WHERE CASE
-			           WHEN subscription_name LIKE '%:output' AND json_valid(payload)
-			             THEN COALESCE(json_extract(payload, '$.outputPromptPhase'), 0)
-			           ELSE 0
-			         END = 0
+			   WHERE NOT ${isOutputPhaseSql()}
 			 ),
 			 last_ok AS (
 			   SELECT session_id, subscription_name, MAX(ended_at) AS ok_at

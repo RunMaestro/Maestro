@@ -249,7 +249,9 @@ export function getCueFleetHourRuns(
 		sessionName: agents.find((a) => a.id === row.sessionId)?.name ?? row.sessionId,
 		subscriptionName: row.subscriptionName,
 		pipelineName:
-			pipelineOf.get(cueRunKey(row.sessionId, baseSubscriptionName(row.subscriptionName))) ?? '',
+			pipelineOf.get(cueRunKey(row.sessionId, row.subscriptionName)) ??
+			pipelineOf.get(cueRunKey(row.sessionId, baseSubscriptionName(row.subscriptionName))) ??
+			'',
 		eventType: row.eventType,
 		heartbeat: row.eventType === HEARTBEAT_EVENT,
 		runs: row.runs,

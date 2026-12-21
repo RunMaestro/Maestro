@@ -657,6 +657,28 @@ describe('getCueFleetHourRuns', () => {
 		});
 	});
 
+	it('files a subscription the user named `<name>:output` under its own pipeline', () => {
+		db.getCueFleetSubscriptionRuns.mockReturnValue([
+			row({ sessionId: 'alpha', subscriptionName: 'report:output' }),
+		]);
+		const report = sub({ name: 'report', pipeline_name: 'Weekly', agent_id: 'alpha' });
+		const follow = sub({
+			name: 'report:output',
+			event: 'agent.completed',
+			pipeline_name: 'Daily',
+			agent_id: 'alpha',
+			source_session: 'Alpha',
+			source_sub: 'report',
+		});
+
+		const runs = getCueFleetHourRuns(
+			makeSources({ getGraphData: () => [graphSession('alpha', 'Alpha', [report, follow])] }),
+			{ startMs: CURRENT_HOUR, endMs: CURRENT_HOUR + HOUR, includeHeartbeats: true }
+		);
+
+		expect(runs[0]).toMatchObject({ subscriptionName: 'report:output', pipelineName: 'Daily' });
+	});
+
 	it('names a fan-out target that has no cue.yaml of its own', () => {
 		db.getCueFleetSubscriptionRuns.mockReturnValue([
 			row({ sessionId: 'charlie', subscriptionName: 'Night Shift' }),

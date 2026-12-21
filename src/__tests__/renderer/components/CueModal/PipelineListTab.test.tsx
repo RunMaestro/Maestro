@@ -1279,6 +1279,34 @@ describe('PipelineListTab By agent headers', () => {
 			expect(scrollIntoView.mock.contexts[0]).toBe(section('bravo'));
 		});
 
+		it('scrolls to the agent once the list replaces the loading view', () => {
+			const props = {
+				theme,
+				graphSessions: graphSessions as never,
+				agents: [],
+				groups: [],
+				activeRuns: [],
+				activityLog: [],
+				error: null,
+				onRetry,
+				onViewInGraph,
+				onTriggerSubscription,
+				onPipelinesChanged,
+				cueAgents: [alpha, bravo, charlie],
+				queueStatus: {},
+				focusAgent: { sessionId: 'bravo' },
+				onEditYaml,
+				onRemoveCue,
+				onViewAgentInGraph,
+			};
+			const view = render(<PipelineListTab {...props} pipelines={[]} loading={true} />);
+			expect(scrollIntoView).not.toHaveBeenCalled();
+
+			view.rerender(<PipelineListTab {...props} pipelines={pipelines} loading={false} />);
+			expect(scrollIntoView).toHaveBeenCalledOnce();
+			expect(scrollIntoView.mock.contexts[0]).toBe(section('bravo'));
+		});
+
 		it('marks nothing when opened without an agent', () => {
 			renderByAgent();
 			expect(document.querySelector('[data-focused]')).toBeNull();

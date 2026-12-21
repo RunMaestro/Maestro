@@ -30,6 +30,9 @@ function parseScheduleTime(time: string): [number, number] | null {
 	return [hour, min];
 }
 
+/** How many days either way the next / previous slot search covers. */
+const SEARCH_DAYS = 14;
+
 /** Every slot on the calendar day `dayOffset` days from `fromMs`, honoring the day filter. */
 function slotsOnDay(
 	times: string[],
@@ -59,8 +62,9 @@ function slotsOnDay(
 /**
  * The next occurrence after `fromMs` of any `HH:MM` in `times`, optionally
  * limited to `days`. Returns ms-since-epoch, or `null` if `times` is empty or
- * every entry is unparseable. Looks up to 8 days ahead so that a day-of-week
- * subscription with today already past still finds next week's slot.
+ * every entry is unparseable. Looks two weeks ahead: a day-of-week
+ * subscription with today already past needs next week's slot, and a weekly
+ * slot a DST gap removes needs the week after that.
  */
 export function calculateNextScheduledTime(
 	times: string[],
@@ -69,8 +73,7 @@ export function calculateNextScheduledTime(
 ): number | null {
 	if (times.length === 0) return null;
 	let best: number | null = null;
-	// 0..7 covers same-day-next-week when today's slot has passed.
-	for (let dayOffset = 0; dayOffset <= 7; dayOffset++) {
+	for (let dayOffset = 0; dayOffset <= SEARCH_DAYS; dayOffset++) {
 		for (const slot of slotsOnDay(times, days, fromMs, dayOffset)) {
 			if (slot > fromMs && (best === null || slot < best)) best = slot;
 		}
@@ -79,7 +82,8 @@ export function calculateNextScheduledTime(
 }
 
 /**
- * The most recent occurrence at or before `fromMs`, looking back up to 8 days.
+ * The most recent occurrence at or before `fromMs`, looking back two weeks
+ * (for the same reason {@link calculateNextScheduledTime} looks ahead two).
  * `null` when no slot falls in that range. The fleet summary compares this to
  * a subscription's last run to tell "missed its own schedule" from "not due".
  */
@@ -90,7 +94,7 @@ export function calculatePreviousScheduledTime(
 ): number | null {
 	if (times.length === 0) return null;
 	let best: number | null = null;
-	for (let dayOffset = 0; dayOffset >= -7; dayOffset--) {
+	for (let dayOffset = 0; dayOffset >= -SEARCH_DAYS; dayOffset--) {
 		for (const slot of slotsOnDay(times, days, fromMs, dayOffset)) {
 			if (slot <= fromMs && (best === null || slot > best)) best = slot;
 		}

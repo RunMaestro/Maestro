@@ -253,6 +253,33 @@ describe('getStatus', () => {
 			expect(s1).not.toHaveProperty('failingSubscriptions');
 		});
 
+		it('ignores a fan-out another cue.yaml holds but that agent never wires', () => {
+			// s2's cue.yaml carries a fan-out owned by another agent, and an
+			// unowned one s2 does not run because it is not the config's owner.
+			const foreign = sub('foreign', { agent_id: 's9', fan_out: ['Session-s1'] });
+			const unowned = sub('unowned', { fan_out: ['Session-s1'] });
+			const svc = createCueQueryService(
+				makeDeps({
+					getAllSessions: () => [makeSession('s1'), makeSession('s2')],
+					getSessionStates: () =>
+						new Map([
+							['s1', makeState(makeConfig([sub('own')]))],
+							[
+								's2',
+								{
+									...makeState(makeConfig([foreign, unowned])),
+									ownershipWarning: 'another agent owns this cue.yaml',
+								},
+							],
+						]),
+					getFailureStreaks: (sessionId) =>
+						sessionId === 's1' ? [streak('foreign', true), streak('unowned', true)] : [],
+				})
+			);
+			const s1 = svc.getStatus().find((s) => s.sessionId === 's1')!;
+			expect(s1).not.toHaveProperty('failingSubscriptions');
+		});
+
 		it('omits the field when nothing is failing', () => {
 			const svc = createCueQueryService(
 				makeDeps({

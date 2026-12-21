@@ -440,7 +440,7 @@ describe('CueModal', () => {
 			mockGetGraphData.mockResolvedValue([]);
 		});
 
-		it('keeps the pipeline a panel names when the graph fetch failed, until a fetch succeeds', async () => {
+		it('opens the named pipeline from the next graph read when the one before it failed', async () => {
 			mockGetGraphData.mockRejectedValueOnce(new Error('graph read failed'));
 			let resolveGraph: (value: unknown) => void = () => {};
 			mockGetGraphData.mockReturnValueOnce(new Promise((resolve) => (resolveGraph = resolve)));
@@ -452,9 +452,8 @@ describe('CueModal', () => {
 			render(<CueModal theme={mockTheme} onClose={mockOnClose} />);
 			await waitFor(() => expect(mockGetGraphData).toHaveBeenCalledTimes(1));
 			await act(async () => {});
-			// The first graph read failed (the service reports it as an empty
-			// graph): the name cannot resolve, and the graph tab's refetch is still
-			// in flight after the click.
+			// The mount read failed (the service reports it as an empty graph), so
+			// the name cannot resolve; the graph tab's refetch is still in flight.
 			fireEvent.click((await screen.findAllByTestId('cue-chain-node'))[0]);
 			expect(screen.getByTestId('cue-pipeline-editor')).toBeInTheDocument();
 			await act(async () => {});
@@ -485,6 +484,45 @@ describe('CueModal', () => {
 			await waitFor(() =>
 				expect(capturedEditorProps.initialGraphTarget?.id).toBe('pipeline-Nightly Digest')
 			);
+			mockGetGraphData.mockResolvedValue([]);
+		});
+
+		it('drops a pipeline it was waiting for when the user leaves the graph tab', async () => {
+			let resolveGraph: (value: unknown) => void = () => {};
+			mockGetGraphData.mockReturnValue(new Promise((resolve) => (resolveGraph = resolve)));
+			mockUseCueReturn = { ...defaultUseCueReturn, sessions: [mockSession] };
+			mockGetFleetSummary.mockResolvedValue(
+				makeFleet({ chains: { chains: [makeChain()], chainingPipelines: 1, totalPipelines: 1 } })
+			);
+
+			render(<CueModal theme={mockTheme} onClose={mockOnClose} />);
+			fireEvent.click((await screen.findAllByTestId('cue-chain-node'))[0]);
+			expect(screen.getByTestId('cue-pipeline-editor')).toBeInTheDocument();
+			fireEvent.click(screen.getByText('Activity Log'));
+
+			await act(async () => {
+				resolveGraph([
+					{
+						sessionId: 'sess-1',
+						sessionName: 'Test Session',
+						toolType: 'claude-code',
+						subscriptions: [
+							{
+								name: 'nightly-digest',
+								event: 'time.heartbeat',
+								enabled: true,
+								prompt: '',
+								agent_id: 'sess-1',
+								pipeline_name: 'Nightly Digest',
+								interval_minutes: 5,
+								action: 'command',
+								command: { mode: 'shell', shell: 'echo hi' },
+							},
+						],
+					},
+				]);
+			});
+			expect(screen.queryByTestId('cue-pipeline-editor')).not.toBeInTheDocument();
 			mockGetGraphData.mockResolvedValue([]);
 		});
 

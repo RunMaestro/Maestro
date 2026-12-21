@@ -487,6 +487,21 @@ describe('WhenItRunsPanel', () => {
 			expect(getFleetHourRuns()).not.toHaveBeenCalled();
 		});
 
+		it('reads a past bar as unknown, never 0, in its label, heading and tooltip', () => {
+			renderPanel(makeEmptyFleet({ historyAvailable: false }));
+			const past = bar('past', 11);
+			expect(past).toHaveAccessibleName(/unknown, run history unavailable/);
+			expect(past.getAttribute('aria-label')).not.toMatch(/: 0$/);
+
+			fireEvent.click(past);
+			const heading = within(screen.getByTestId('cue-fleet-hour-detail')).getByText(/^unknown/);
+			expect(heading).toBeInTheDocument();
+
+			fireEvent.mouseMove(past, { clientX: 10, clientY: 10 });
+			expect(screen.getByTestId('cue-fleet-tooltip')).toHaveTextContent('Run history unavailable');
+			expect(screen.getByTestId('cue-fleet-tooltip')).not.toHaveTextContent('0 runs');
+		});
+
 		it('shows no notice while history reads', () => {
 			renderPanel();
 			expect(screen.queryByTestId('cue-fleet-history-unavailable')).not.toBeInTheDocument();

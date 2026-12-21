@@ -35,14 +35,21 @@ function isRealDateTime(y: number, m: number, d: number, hh = 0, mm = 0, ss = 0)
 	return d <= daysInMonth && hh <= 23 && mm <= 59 && ss <= 59;
 }
 
-/** Local hour start of the most recent instant at or before `nowMs` whose local hour is `hour`. */
+/** First instant of the most recent local hour `hour` at or before `nowMs`. */
 function mostRecentLocalHour(hour: number, nowMs: number): number | null {
 	// Walk back in quarter hours rather than whole hours: a zone whose DST
 	// shift is 30 minutes (Lord Howe) has hours that start on the half hour
 	// in UTC terms, and an hour-sized step would land mid-hour or skip one.
 	const step = 15 * 60_000;
 	for (let t = nowMs; t > nowMs - 25 * HOUR_MS; t -= step) {
-		if (new Date(t).getHours() === hour) return startOfLocalHour(t);
+		if (new Date(t).getHours() !== hour) continue;
+		// Minutes back from `t` is the hour's start, except in an hour a
+		// spring-forward cut short (Lord Howe skips 02:00-02:30): there the
+		// minutes land in the hour before, and the hour starts at the first
+		// minute after the gap.
+		let start = startOfLocalHour(t);
+		while (new Date(start).getHours() !== hour && start < t) start += 60_000;
+		return start;
 	}
 	return null;
 }
@@ -202,6 +209,12 @@ export async function cueFleet(options: CueFleetOptions): Promise<void> {
 				options.heartbeats ? '' : ' (heartbeats hidden; --heartbeats shows them)'
 			}`
 		);
+		if (reply.summary.historyAvailable === false) {
+			console.log(
+				'  Run history is unavailable: the Cue database could not be read, so what ran in this hour is unknown.'
+			);
+			return;
+		}
 		if (runs.length === 0) console.log('  Nothing ran.');
 		for (const run of runs) {
 			const failed = run.failed > 0 ? `  ${run.failed} failed` : '';

@@ -534,8 +534,11 @@ export function PipelineListTab({
 		groupMode === 'agent' && focusAgent && sections
 			? sections.findIndex((s) => s.key === `id:${focusAgent.sessionId}`)
 			: -1;
+	// Off while the loading view stands in for the list: the sections have no
+	// elements yet, and once they render nothing else would change to re-run it.
+	const showingLoadingView = loading && pipelines.length === 0;
 	const sectionRefs = useScrollIntoView<HTMLElement>(
-		focusedSectionIndex >= 0,
+		focusedSectionIndex >= 0 && !showingLoadingView,
 		focusedSectionIndex,
 		sections?.length ?? 0,
 		'auto',
@@ -561,7 +564,7 @@ export function PipelineListTab({
 		/>
 	);
 
-	if (loading && pipelines.length === 0) {
+	if (showingLoadingView) {
 		return (
 			<div className="flex-1 text-center py-12 text-sm" style={{ color: theme.colors.textDim }}>
 				Loading pipelines...

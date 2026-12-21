@@ -91,6 +91,14 @@ describe('resolveFleetHourStart', () => {
 			expect(start).toBe(Date.UTC(2026, 9, 3, 14, 30));
 			expect(new Date(start).getHours()).toBe(1);
 			expect(new Date(start).getMinutes()).toBe(0);
+
+			// Hour 2 that day starts at 02:30 (02:00-02:30 does not exist).
+			// Minutes back from 03:15 would give 02:00, which is 01:30 local.
+			const late = Date.UTC(2026, 9, 3, 16, 15);
+			const two = resolveFleetHourStart('2', late)!;
+			expect(two).toBe(Date.UTC(2026, 9, 3, 15, 30));
+			expect(new Date(two).getHours()).toBe(2);
+			expect(new Date(two).getMinutes()).toBe(30);
 		} finally {
 			if (original === undefined) delete process.env.TZ;
 			else process.env.TZ = original;
@@ -382,6 +390,19 @@ describe('cue fleet', () => {
 			const out = logged();
 			expect(out).toContain('Nothing ran.');
 			expect(out).not.toContain('heartbeats hidden');
+		});
+
+		it('says an hour is unknown, not empty, when run history is unavailable', async () => {
+			mockBridge({
+				type: 'cue_fleet',
+				summary: makeSummary({ engineEnabled: false, historyAvailable: false }),
+				hourRuns: [],
+			});
+			await cueFleet({ hour: '9' });
+
+			const out = logged();
+			expect(out).toContain('what ran in this hour is unknown');
+			expect(out).not.toContain('Nothing ran.');
 		});
 	});
 

@@ -96,6 +96,20 @@ describe('calculateNextScheduledTime', () => {
 		expect(new Date(next).getHours()).toBe(2);
 		expect(new Date(next).getMinutes()).toBe(30);
 	});
+
+	it('finds the week after a weekly slot the gap removes', () => {
+		// Sundays at 02:30: March 8 has none, so from March 1 03:00 it is March 15.
+		const next = calculateNextScheduledTime(['02:30'], ['sun'], local(3, 1, 3))!;
+		expect(new Date(next).getMonth()).toBe(2);
+		expect(new Date(next).getDate()).toBe(15);
+		expect(new Date(next).getHours()).toBe(2);
+		expect(new Date(next).getMinutes()).toBe(30);
+
+		// And looking back from March 14, the last one was March 1.
+		const previous = calculatePreviousScheduledTime(['02:30'], ['sun'], local(3, 14, 12))!;
+		expect(new Date(previous).getDate()).toBe(1);
+		expect(new Date(previous).getHours()).toBe(2);
+	});
 });
 
 describe('calculatePreviousScheduledTime', () => {
