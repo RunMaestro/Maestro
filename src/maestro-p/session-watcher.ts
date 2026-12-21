@@ -28,6 +28,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { promises as fsp } from 'fs';
 import type { AwakeClock } from '../shared/awakeClock';
+import { CLAUDE_PROJECT_DIR_MAX, encodeClaudeProjectPath } from '../shared/pathUtils';
 
 /**
  * Measures a discovery timeout. Run mode passes its awake clock so a Mac that
@@ -79,46 +80,33 @@ export const DEFAULT_DISCOVERY_TIMEOUT_MS = 10000;
 export const DEFAULT_DISCOVERY_POLL_INTERVAL_MS = 75;
 
 /**
- * Encode `cwd` the same way claude does when naming its per-project
- * transcript directory: every non-alphanumeric character collapses to
- * `-`. The canonical implementation lives in `src/shared/pathUtils.ts`
- * as `encodeClaudeProjectPath`; we inline the rule here because the
- * maestro-p bundle is intentionally lean and the shared module pulls in
- * Electron-adjacent helpers we don't need. The duplication is kept honest by
- * a parity test in src/__tests__/maestro-p/session-watcher.test.ts that asserts
- * this function and encodeClaudeProjectPath() agree on every input - if you
- * change the rule here, change it there too or that test will tell you.
+ * The folder name claude gives the transcripts of a project rooted at `cwd`. One rule with
+ * the desktop's, so maestro-p and the app look in the same folder.
  */
 export function cwdSlug(cwd: string): string {
-	// Strip trailing separators first, matching the canonical helper: a cwd saved
-	// as "/path/to/repo/" would otherwise slug to a directory claude never writes.
-	const trimmed = cwd.replace(/[/\\]+$/, '');
-	const normalized = trimmed === '' || /^[a-zA-Z]:$/.test(trimmed) ? cwd : trimmed;
-	return normalized.replace(/[^a-zA-Z0-9]/g, '-');
+	return encodeClaudeProjectPath(cwd);
 }
-
-// claude caps a project folder's name: past 200 characters it keeps the first
-// 200 and appends `-` and a base-36 hash of the cwd (claude 2.1.353), a hash
-// Node does not have. So the folder of a long cwd is found by that prefix. Two
-// long cwds can share it, so there may be more than one.
-export const CLAUDE_PROJECT_SLUG_MAX = 200;
 
 /** Every folder that can hold the transcripts of a project rooted at `cwd`. */
 export function projectDirsFor(configDir: string, cwd: string): string[] {
 	const root = path.join(configDir, 'projects');
 	const slug = cwdSlug(cwd);
-	if (slug.length <= CLAUDE_PROJECT_SLUG_MAX) return [path.join(root, slug)];
-	const prefix = `${slug.slice(0, CLAUDE_PROJECT_SLUG_MAX)}-`;
-	let names: string[];
+	if (slug.length <= CLAUDE_PROJECT_DIR_MAX) return [path.join(root, slug)];
+	// A long cwd's folder is the capped name and a hash of the cwd. Its exact name comes first;
+	// another folder under the same capped name is a claude that hashes differently, or a second
+	// long cwd that shares the first 200 characters, and comes after it.
+	const prefix = `${slug.slice(0, CLAUDE_PROJECT_DIR_MAX)}-`;
+	let names: string[] = [];
 	try {
 		names = fs.readdirSync(root);
 	} catch (err) {
-		if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
-		throw err;
+		if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
 	}
-	return names
-		.filter((name) => name.startsWith(prefix) && /^[a-z0-9]+$/.test(name.slice(prefix.length)))
-		.map((name) => path.join(root, name));
+	const others = names.filter(
+		(name) =>
+			name !== slug && name.startsWith(prefix) && /^[a-z0-9]+$/.test(name.slice(prefix.length))
+	);
+	return [slug, ...others].map((name) => path.join(root, name));
 }
 
 /**
@@ -129,8 +117,7 @@ export function sessionTranscriptPath(configDir: string, cwd: string, sessionId:
 	const file = `${sessionId}.jsonl`;
 	const dirs = projectDirsFor(configDir, cwd);
 	const found = dirs.find((dir) => fs.existsSync(path.join(dir, file)));
-	const dir = found ?? dirs[0] ?? path.join(configDir, 'projects', cwdSlug(cwd));
-	return path.join(dir, file);
+	return path.join(found ?? dirs[0], file);
 }
 
 /**
@@ -158,8 +145,8 @@ export async function discoverSessionId(
 
 	// Scan immediately so a file already on disk (claude wrote it before
 	// we started polling) is picked up without waiting a full interval. The
-	// folders are listed again each pass: claude creates a long cwd's folder
-	// under a name only a listing finds (see projectDirsFor).
+	// folders are listed again each pass: a claude that hashes a long cwd
+	// differently makes a folder only a listing finds (see projectDirsFor).
 	for (;;) {
 		const dirs = projectDirsFor(options.configDir, options.cwd);
 		let candidate: Candidate | null = null;
@@ -171,7 +158,12 @@ export async function discoverSessionId(
 						options.spawnTimestamp,
 						options.excludeSessionIds
 					);
-			if (found && (!candidate || found.createdMs < candidate.createdMs)) candidate = found;
+			// The exact folder comes first: a transcript there is this project's, never a sibling's
+			// that shares the capped name.
+			if (found) {
+				candidate = found;
+				break;
+			}
 		}
 		if (candidate) {
 			return { sessionId: candidate.sessionId, jsonlPath: candidate.jsonlPath };
@@ -182,8 +174,7 @@ export async function discoverSessionId(
 			const detail = options.expectSessionId
 				? `session ${options.expectSessionId}.jsonl did not appear`
 				: 'no new .jsonl appeared';
-			const where = dirs[0] ?? path.join(options.configDir, 'projects', cwdSlug(options.cwd));
-			throw new Error(`session-watcher: ${detail} in ${where} within ${timeoutMs}ms`);
+			throw new Error(`session-watcher: ${detail} in ${dirs[0]} within ${timeoutMs}ms`);
 		}
 		await sleep(pollIntervalMs);
 	}
@@ -265,25 +256,25 @@ const SESSION_JSONL = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
  * `--session-id`.
  */
 export async function findLatestSessionId(configDir: string, cwd: string): Promise<string | null> {
-	let latest: { sessionId: string; mtimeMs: number } | null = null;
+	// The exact folder first: a sibling project that shares a long cwd's capped name is not this one.
 	for (const projectsDir of projectDirsFor(configDir, cwd)) {
-		latest = await latestSessionIn(projectsDir, latest);
+		const latest = await latestSessionIn(projectsDir);
+		if (latest) return latest.sessionId;
 	}
-	return latest?.sessionId ?? null;
+	return null;
 }
 
 async function latestSessionIn(
-	projectsDir: string,
-	latestSoFar: { sessionId: string; mtimeMs: number } | null
+	projectsDir: string
 ): Promise<{ sessionId: string; mtimeMs: number } | null> {
 	let entries: string[];
 	try {
 		entries = await fsp.readdir(projectsDir);
 	} catch (err) {
-		if ((err as NodeJS.ErrnoException).code === 'ENOENT') return latestSoFar;
+		if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
 		throw err;
 	}
-	let latest = latestSoFar;
+	let latest: { sessionId: string; mtimeMs: number } | null = null;
 	for (const name of entries) {
 		if (!SESSION_JSONL.test(name)) continue;
 		let stat;

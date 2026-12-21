@@ -468,6 +468,23 @@ describe('encodeClaudeProjectPath', () => {
 	it('should handle an empty path', () => {
 		expect(encodeClaudeProjectPath('')).toBe('');
 	});
+
+	// Measured on claude 2.1.353: a 311-character cwd got the folder of the first 200 encoded
+	// characters, `-`, and `m86g1`. Every reader of a long project's transcripts needs that name.
+	it('cuts a long name at 200 characters and adds the hash Claude Code adds', () => {
+		const cwd = `/private/tmp/claude-501/s/315797646752/scratchpad/longpath/${Array.from(
+			{ length: 14 },
+			(_, i) => `segment-number-${String(i + 1).padStart(2, '0')}`
+		).join('/')}`;
+		const encoded = encodeClaudeProjectPath(cwd);
+		expect(encoded).toBe(`${cwd.replace(/[^a-zA-Z0-9]/g, '-').slice(0, 200)}-m86g1`);
+		expect(encodeClaudeProjectPath(`${cwd}/`)).toBe(encoded);
+	});
+
+	it('keeps a name of exactly 200 characters whole', () => {
+		const cwd = `/${'a'.repeat(199)}`;
+		expect(encodeClaudeProjectPath(cwd)).toBe(`-${'a'.repeat(199)}`);
+	});
 });
 
 describe('realpathThroughAncestor and realpathThroughAncestorStrict', () => {
