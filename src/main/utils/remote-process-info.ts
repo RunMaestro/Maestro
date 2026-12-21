@@ -15,12 +15,15 @@ export const REMOTE_CHILD_PROCESS_TIMEOUT_MS = 5_000;
 /**
  * Read `pgrep -l -P <pid>` output. pgrep exits 0 when it matched and 1 when
  * nothing matched; any other exit (no pgrep, ssh could not connect, a timeout)
- * means the remote did not answer, which is `null`, not "no children".
+ * means the remote did not answer, which is `null`, not "no children". So does
+ * an ssh client killed by a signal: it has no exit code, and the exec helper
+ * reports it as exit 1 with the signal alongside.
  */
 export function parseRemoteChildProcesses(
-	result: Pick<ExecResult, 'exitCode' | 'stdout'>
+	result: Pick<ExecResult, 'exitCode' | 'stdout' | 'signal'>
 ): ChildProcessInfo[] | null {
 	const stdout = result.stdout ?? '';
+	if (result.signal) return null;
 	if (result.exitCode === 1 && stdout.trim() === '') return [];
 	if (result.exitCode !== 0) return null;
 	const children: ChildProcessInfo[] = [];

@@ -59,6 +59,8 @@ describe('parseRemoteChildProcesses', () => {
 		['the check timed out', { exitCode: 'ETIMEDOUT' as unknown as number, stdout: '' }],
 		['exit 0 with no pid line', { exitCode: 0, stdout: 'motd only\n' }],
 		['exit 1 with output', { exitCode: 1, stdout: 'pgrep: bad option\n' }],
+		// No exit code, so the exec helper reports 1: the signal is what says pgrep never answered.
+		['an ssh client killed by a signal', { exitCode: 1, stdout: '', signal: 'SIGKILL' }],
 	])('reads %s as unknown', (_label, result) => {
 		expect(parseRemoteChildProcesses(result)).toBeNull();
 	});
@@ -89,6 +91,17 @@ describe('getRemoteChildProcesses', () => {
 			timeout: REMOTE_CHILD_PROCESS_TIMEOUT_MS,
 		});
 		expect(children).toEqual([{ pid: 5100, command: 'make' }]);
+	});
+
+	it('reads an ssh client killed by a signal as unknown, not as no children', async () => {
+		vi.mocked(execFileNoThrow).mockResolvedValue({
+			stdout: '',
+			stderr: '',
+			exitCode: 1,
+			signal: 'SIGKILL',
+		});
+
+		expect(await getRemoteChildProcesses(remote, 4242)).toBeNull();
 	});
 
 	it.each([0, -1, 1.5, Number.NaN])('reads pid %s as unknown without asking', async (pid) => {
