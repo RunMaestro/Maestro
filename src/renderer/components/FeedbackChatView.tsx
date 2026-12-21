@@ -195,6 +195,8 @@ export function FeedbackChatView({
 		() => resumeDraft?.attachments ?? []
 	);
 	const [isDragging, setIsDragging] = useState(false);
+	// Image reads still running: each adds to the draft when it finishes.
+	const [attachmentReads, setAttachmentReads] = useState(0);
 	const [includeDebugPackage, setIncludeDebugPackage] = useState(
 		() => resumeDraft?.includeDebugPackage ?? false
 	);
@@ -787,6 +789,8 @@ export function FeedbackChatView({
 				.filter((f) => f.type.startsWith('image/') && f.size <= MAX_ATTACHMENT_BYTES)
 				.slice(0, remaining);
 
+			if (toAdd.length === 0) return;
+			setAttachmentReads((n) => n + 1);
 			const newAttachments: FeedbackAttachment[] = [];
 			for (const file of toAdd) {
 				try {
@@ -801,9 +805,12 @@ export function FeedbackChatView({
 					// Skip failed reads
 				}
 			}
+			// In the same render as the new images, so the draft is published with
+			// them before it stops counting as busy.
 			if (newAttachments.length > 0) {
 				setAttachments((prev) => [...prev, ...newAttachments]);
 			}
+			setAttachmentReads((n) => n - 1);
 		},
 		[attachments.length]
 	);
@@ -956,13 +963,22 @@ export function FeedbackChatView({
 
 	// Keep a live snapshot in the store so FeedbackModal can persist on
 	// minimize/close without reaching into this component's local state.
+	// Whether a reply or image is still on its way is published in the same
+	// call: work clears only with the snapshot that holds its result, so a
+	// restart that sees it clear also sees the result. Such work starts only
+	// from a discrete input (send, paste, drop, file pick), whose effects React
+	// runs before the event returns, so a restart cannot miss it starting.
+	// Closing the editor clears it with the rest of the store (`reset()`).
+	const draftWorkPending = isLoading || attachmentReads > 0;
 	useEffect(() => {
 		const hasContent =
 			messages.some((m) => m.role === 'user') ||
 			attachments.length > 0 ||
 			inputValue.trim().length > 0;
-		useFeedbackDraftStore.getState().setActiveDraft(hasContent ? serializeDraft() : null);
-	}, [serializeDraft, messages, attachments, inputValue]);
+		const store = useFeedbackDraftStore.getState();
+		store.setActiveDraft(hasContent ? serializeDraft() : null);
+		store.setDraftWorkPending(draftWorkPending);
+	}, [serializeDraft, messages, attachments, inputValue, draftWorkPending]);
 
 	const handleSaveDraft = useCallback(async () => {
 		setIsSavingDraft(true);

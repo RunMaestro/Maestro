@@ -18,6 +18,7 @@ import type {
 } from '../../feedback';
 import {
 	checkFeedbackDraftsForRestart,
+	readOwnDraftId,
 	readSavedRevisions,
 	releaseFeedbackDraftsForRestart,
 	saveFeedbackDraftsForRestart,
@@ -179,9 +180,11 @@ export function registerFeedbackHandlers(deps: FeedbackHandlerDependencies): voi
 	// The window that starts a restart saves its own Feedback draft; these
 	// reach every OTHER app window's draft. The first saves them before the
 	// restart goes further; the second, near the point of no return, asks
-	// whether any changed since and pauses those editors; the third lifts the
-	// pause when the restart does not go ahead. None throws: a window that
-	// fails or stays silent comes back as a result that holds the restart.
+	// whether any changed since or is still being written to, confirms every
+	// draft an editor holds (the starting window's too) is still stored, and
+	// pauses those editors; the third lifts the pause when the restart does not
+	// go ahead. None throws: a window that fails or stays silent comes back as
+	// a result that holds the restart.
 	const otherAppWindows = (sender: WebContents | undefined) =>
 		deps
 			.getAppWindows()
@@ -191,11 +194,17 @@ export function registerFeedbackHandlers(deps: FeedbackHandlerDependencies): voi
 	ipcMain.handle('feedback:drafts:saveOpenForRestart', (event) =>
 		saveFeedbackDraftsForRestart(otherAppWindows(event?.sender))
 	);
-	ipcMain.handle('feedback:drafts:checkOpenForRestart', (event, savedRevisions: unknown) =>
-		checkFeedbackDraftsForRestart(
-			otherAppWindows(event?.sender),
-			readSavedRevisions(savedRevisions)
-		)
+	ipcMain.handle(
+		'feedback:drafts:checkOpenForRestart',
+		(event, savedRevisions: unknown, ownDraftId: unknown) =>
+			checkFeedbackDraftsForRestart(
+				otherAppWindows(event?.sender),
+				readSavedRevisions(savedRevisions),
+				{
+					ownDraftId: readOwnDraftId(ownDraftId),
+					storedDraftIds: async () => (await loadFeedback()).storedFeedbackDraftIds(),
+				}
+			)
 	);
 	ipcMain.handle('feedback:drafts:releaseOpenForRestart', (event) =>
 		releaseFeedbackDraftsForRestart(otherAppWindows(event?.sender))

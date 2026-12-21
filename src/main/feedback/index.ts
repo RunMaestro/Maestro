@@ -60,6 +60,7 @@ import {
 	type FeedbackDraftAttachment,
 	type FeedbackDraftMessage,
 	type FeedbackDraftResponse,
+	type FeedbackDraftSaveResult,
 	type FeedbackIssueSearchResponse,
 	type FeedbackSubmissionPayload as FeedbackSubmitPayload,
 	type FeedbackSubmitResponse,
@@ -1844,18 +1845,23 @@ export async function listFeedbackDrafts(): Promise<{ drafts: FeedbackDraft[] }>
  * trimmed, most-recent-first list. With `baseUpdatedAt`, a stored draft that
  * changed since the copy the editor started from is kept, and this save
  * becomes a new draft beside it: two windows can hold the same draft, and the
- * one saving second must not put its older text over the other's.
+ * one saving second must not put its older text over the other's. With
+ * `ifMissing`, a draft still stored is left as it is (see
+ * `FeedbackDraftSaveOptions.ifMissing`). Rejects, writing nothing, when the
+ * draft would not survive the trim.
  */
 export async function saveFeedbackDraft(
 	draft: unknown,
 	options?: unknown
-): Promise<{ draft: FeedbackDraft }> {
+): Promise<FeedbackDraftSaveResult<FeedbackDraft>> {
 	const incoming = normalizeDraft(draft);
 	const baseUpdatedAt = readBaseUpdatedAt(options);
+	const ifMissing = readIfMissing(options);
 	return enqueueDraftWrite(async () => {
 		const drafts = await readDrafts();
 		const now = Date.now();
 		let index = drafts.findIndex((d) => d.id === incoming.id);
+		if (ifMissing && index >= 0) return { draft: drafts[index], kept: true };
 		if (index >= 0 && baseUpdatedAt !== undefined && drafts[index].updatedAt !== baseUpdatedAt) {
 			incoming.id = generateUUID();
 			index = -1;
@@ -1872,11 +1878,28 @@ export async function saveFeedbackDraft(
 			};
 			drafts[index] = saved;
 		} else {
-			saved = { ...incoming, createdAt: now, updatedAt: now };
+			// Past every stored stamp, so the trim below cannot drop the draft this
+			// call adds when the stored stamps run ahead of the clock (it was set
+			// back after they were written).
+			const newest = drafts.reduce(
+				(max, d) =>
+					typeof d.updatedAt === 'number' && Number.isFinite(d.updatedAt)
+						? Math.max(max, d.updatedAt)
+						: max,
+				-Infinity
+			);
+			saved = { ...incoming, createdAt: now, updatedAt: Math.max(now, newest + 1) };
 			drafts.push(saved);
 		}
 		drafts.sort((a, b) => b.updatedAt - a.updatedAt);
-		await writeDrafts(drafts.slice(0, MAX_DRAFTS));
+		const retained = drafts.slice(0, MAX_DRAFTS);
+		// A draft reported as saved must be on disk. The stamps above keep it in
+		// the newest MAX_DRAFTS; a stored stamp that is not a number can still
+		// sort it out, and then the save fails rather than claim text it dropped.
+		if (!retained.some((d) => d.id === saved.id)) {
+			throw new Error('The Feedback draft could not be kept within the saved-draft limit.');
+		}
+		await writeDrafts(retained);
 		return { draft: saved };
 	});
 }
@@ -1886,6 +1909,24 @@ function readBaseUpdatedAt(options: unknown): number | undefined {
 	if (!options || typeof options !== 'object') return undefined;
 	const value = (options as { baseUpdatedAt?: unknown }).baseUpdatedAt;
 	return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+/** Whether the caller asked for an `ifMissing` save. */
+function readIfMissing(options: unknown): boolean {
+	return (
+		!!options &&
+		typeof options === 'object' &&
+		(options as { ifMissing?: unknown }).ifMissing === true
+	);
+}
+
+/**
+ * The ids of the stored drafts, read in turn with the writes so a save still
+ * queued lands first. A restart's last check uses it to confirm that every
+ * draft an open editor holds is still stored.
+ */
+export async function storedFeedbackDraftIds(): Promise<Set<string>> {
+	return enqueueDraftWrite(async () => new Set((await readDrafts()).map((d) => d.id)));
 }
 
 /** Delete a draft by id, then persist the remaining list. */

@@ -5,11 +5,13 @@
  * every window. The window that starts the restart (always the primary, since
  * restarts run only in the lifecycle owner) saves its own draft; this asks
  * every OTHER app window to save its draft too, then asks them again near
- * the point of no return whether a draft changed since. That second question
- * also pauses each window's Feedback editor, so a draft that has not changed
- * by then cannot change before the restart commits; a restart that does not
- * happen releases the pause. Windows are asked in parallel, so the
- * worst-case wait is one timeout.
+ * the point of no return whether a draft changed since, whether a reply or
+ * image is still on its way into one, and which stored draft each editor
+ * holds, which must still be on disk. That second question also pauses each
+ * window's Feedback editor, so a draft that has not changed by then cannot
+ * change before the restart commits; a restart that does not happen releases
+ * the pause. Windows are asked in parallel, so the worst-case wait is one
+ * timeout.
  *
  * Fails closed and never throws. A window that reports a failed save, or does
  * not answer in time, holds the restart. A window that is closed or has
@@ -51,16 +53,33 @@ const NO_REPLY = Symbol('no-reply');
 
 function parseReply(raw: unknown): FeedbackRestartDraftReply {
 	const reply = raw as
-		| { ok?: unknown; revision?: unknown; hasDraft?: unknown; error?: unknown }
+		| {
+				ok?: unknown;
+				revision?: unknown;
+				hasDraft?: unknown;
+				draftId?: unknown;
+				busy?: unknown;
+				error?: unknown;
+		  }
 		| null
 		| undefined;
 	if (
 		reply?.ok === true &&
 		typeof reply.revision === 'number' &&
 		Number.isFinite(reply.revision) &&
-		typeof reply.hasDraft === 'boolean'
+		typeof reply.hasDraft === 'boolean' &&
+		(reply.draftId === undefined ||
+			reply.draftId === null ||
+			(typeof reply.draftId === 'string' && reply.draftId !== '')) &&
+		(reply.busy === undefined || typeof reply.busy === 'boolean')
 	) {
-		return { ok: true, revision: reply.revision, hasDraft: reply.hasDraft };
+		return {
+			ok: true,
+			revision: reply.revision,
+			hasDraft: reply.hasDraft,
+			draftId: typeof reply.draftId === 'string' ? reply.draftId : null,
+			busy: reply.busy === true,
+		};
 	}
 	if (reply?.ok === false && typeof reply.error === 'string') {
 		return { ok: false, error: reply.error };
@@ -125,20 +144,55 @@ export async function saveFeedbackDraftsForRestart(
 	return hold ? { ok: false, reason: hold } : { ok: true, revisions };
 }
 
+/** What {@link checkFeedbackDraftsForRestart} needs besides the windows. */
+export interface FeedbackDraftCheckOptions {
+	/**
+	 * The stored draft the restarting window's own editor holds, or null. Its
+	 * stored copy can be dropped by the other windows' saves, so it is
+	 * confirmed with theirs.
+	 */
+	ownDraftId: string | null;
+	/** The ids of the drafts on disk, read after every window has answered. */
+	storedDraftIds: () => Promise<ReadonlySet<string>>;
+	timeoutMs?: number;
+}
+
+/** How the check reports each hold, most telling first. */
+const CHECK_RESULT_RANK: Record<FeedbackRestartDraftCheckResult, number> = {
+	unchanged: 0,
+	'no-answer': 1,
+	missing: 2,
+	changed: 3,
+	busy: 4,
+};
+
 /**
  * Ask each window again, near the point of no return, whether its Feedback
  * draft changed since {@link saveFeedbackDraftsForRestart}; each window pauses
  * its Feedback editor as it answers. A window that was not asked to save
- * (opened since) counts as changed when its editor holds a draft. `changed`
- * is reported over a silent window; a window that closed since is skipped.
+ * (opened since) counts as changed when its editor holds a draft. A window
+ * with a reply or image still on its way into its draft is `busy`: the pause
+ * stops typing, not work already running. Last, every stored draft an editor
+ * holds, the restarting window's own included, must still be on disk: a save
+ * that added a draft can trim another out at the draft limit, and the editor
+ * that holds it has nothing new to save, so it would not write it back. A
+ * window that closed since is skipped.
  */
 export async function checkFeedbackDraftsForRestart(
 	windows: readonly FeedbackDraftWindow[],
 	savedRevisions: Readonly<Record<string, number>>,
-	timeoutMs = FEEDBACK_RESTART_DRAFT_TIMEOUT_MS
+	{
+		ownDraftId,
+		storedDraftIds,
+		timeoutMs = FEEDBACK_RESTART_DRAFT_TIMEOUT_MS,
+	}: FeedbackDraftCheckOptions
 ): Promise<FeedbackRestartDraftCheckResult> {
 	const outcomes = await Promise.all(windows.map((win) => askWindow(win, 'check', timeoutMs)));
 	let result: FeedbackRestartDraftCheckResult = 'unchanged';
+	const report = (next: FeedbackRestartDraftCheckResult) => {
+		if (CHECK_RESULT_RANK[next] > CHECK_RESULT_RANK[result]) result = next;
+	};
+	const heldDraftIds = ownDraftId ? [ownDraftId] : [];
 	for (const outcome of outcomes) {
 		if (outcome.kind === 'gone') continue;
 		// A check reads the store and cannot fail, so a reply that is not ok is
@@ -147,8 +201,14 @@ export async function checkFeedbackDraftsForRestart(
 			logger.warn('A window did not answer the restart Feedback draft check', LOG_CONTEXT, {
 				windowId: outcome.windowId,
 			});
-			if (result === 'unchanged') result = 'no-answer';
+			report('no-answer');
 			continue;
+		}
+		if (outcome.reply.busy) {
+			logger.info('A Feedback draft is still being written to', LOG_CONTEXT, {
+				windowId: outcome.windowId,
+			});
+			report('busy');
 		}
 		const saved = Object.hasOwn(savedRevisions, outcome.windowId)
 			? savedRevisions[outcome.windowId]
@@ -158,10 +218,34 @@ export async function checkFeedbackDraftsForRestart(
 			logger.info('A Feedback draft changed while the restart prepared', LOG_CONTEXT, {
 				windowId: outcome.windowId,
 			});
-			result = 'changed';
+			report('changed');
+		}
+		if (outcome.reply.draftId) heldDraftIds.push(outcome.reply.draftId);
+	}
+	if (heldDraftIds.length > 0) {
+		let stored: ReadonlySet<string> | null = null;
+		try {
+			stored = await storedDraftIds();
+		} catch (error) {
+			// Unconfirmed is as unsafe as gone: hold.
+			logger.warn('Could not read the stored Feedback drafts for a restart', LOG_CONTEXT, {
+				error: String(error),
+			});
+		}
+		const missing = heldDraftIds.filter((id) => !stored?.has(id));
+		if (missing.length > 0) {
+			logger.info('A Feedback draft an editor holds is not confirmed stored', LOG_CONTEXT, {
+				draftIds: missing,
+			});
+			report('missing');
 		}
 	}
 	return result;
+}
+
+/** The restarting window's own draft id as the renderer sent it, or null. */
+export function readOwnDraftId(raw: unknown): string | null {
+	return typeof raw === 'string' && raw !== '' ? raw : null;
 }
 
 /**

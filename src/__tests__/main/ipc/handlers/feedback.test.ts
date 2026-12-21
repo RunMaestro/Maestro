@@ -1683,6 +1683,130 @@ describe('feedback drafts handlers', () => {
 		expect(result.draft.lastResponse).toBeNull();
 	});
 
+	describe('the 30-draft limit', () => {
+		/** A drafts file that keeps each write, holding `drafts` to start. */
+		function draftsFile(drafts: Array<Record<string, unknown>>) {
+			const state = { file: JSON.stringify({ drafts }), writes: 0 };
+			vi.mocked(fs.readFile).mockImplementation(async () => state.file as any);
+			vi.mocked(fs.writeFile).mockImplementation(async (p, data) => {
+				if (String(p).includes('feedback-drafts.json')) {
+					state.file = String(data);
+					state.writes++;
+				}
+			});
+			vi.mocked(fs.rename).mockResolvedValue(undefined);
+			const stored = () =>
+				JSON.parse(state.file).drafts as Array<{ id: string; summary: string; updatedAt: number }>;
+			return { state, stored };
+		}
+		const fullOf = (count: number, stamp: (i: number) => unknown) =>
+			Array.from({ length: count }, (_, i) => ({
+				...sampleDraft,
+				id: `old-${i}`,
+				summary: `Old ${i}`,
+				createdAt: 1,
+				updatedAt: stamp(i),
+			}));
+
+		it('keeps a new draft when the stored stamps run ahead of the clock', async () => {
+			// The clock was set back after these were written: 30 drafts stamped
+			// an hour ahead. A new draft stamped `now` would sort last and be cut.
+			const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+			try {
+				const { stored } = draftsFile(fullOf(30, (i) => 1_000_000 + 3_600_000 + i));
+				const save = registeredHandlers.get('feedback:drafts:save')!;
+
+				const result = await save({}, { ...sampleDraft, id: 'brand-new', summary: 'New' });
+
+				expect(stored().map((d) => d.id)).toContain('brand-new');
+				expect(stored()).toHaveLength(30);
+				expect(result.draft.updatedAt).toBe(1_000_000 + 3_600_000 + 29 + 1);
+				// The oldest stored draft made room.
+				expect(stored().map((d) => d.id)).not.toContain('old-0');
+			} finally {
+				now.mockRestore();
+			}
+		});
+
+		it('keeps the conflict copy when the stored stamps run ahead of the clock', async () => {
+			const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+			try {
+				const ahead = fullOf(30, (i) => 1_000_000 + 3_600_000 + i);
+				ahead[0] = { ...ahead[0], id: 'draft-1', summary: 'Other window text' };
+				const { stored } = draftsFile(ahead);
+				const save = registeredHandlers.get('feedback:drafts:save')!;
+
+				// This window started from an older copy of draft-1 (stamp 1000), so
+				// its text becomes a new draft beside the other window's.
+				const result = await save(
+					{},
+					{ ...sampleDraft, summary: 'This window text' },
+					{ baseUpdatedAt: 1000 }
+				);
+
+				expect(result.draft.id).not.toBe('draft-1');
+				const summaries = stored().map((d) => d.summary);
+				expect(summaries).toContain('This window text');
+				expect(stored()).toHaveLength(30);
+			} finally {
+				now.mockRestore();
+			}
+		});
+
+		it('fails the save, writing nothing, when the draft would still be cut', async () => {
+			// Stamps stored as text are not counted when the new draft is stamped,
+			// yet the sort still reads these as far ahead of the clock, so the new
+			// draft sorts past the limit: never report it saved.
+			const { state, stored } = draftsFile(fullOf(30, (i) => String(9_000_000_000_000 + i)));
+			const before = stored();
+			const save = registeredHandlers.get('feedback:drafts:save')!;
+
+			await expect(save({}, { ...sampleDraft, id: 'brand-new', summary: 'New' })).rejects.toThrow(
+				/saved-draft limit/
+			);
+			expect(state.writes).toBe(0);
+			expect(stored()).toEqual(before);
+		});
+
+		it('leaves a stored draft as it is for an ifMissing save', async () => {
+			const { state, stored } = draftsFile([
+				{ ...sampleDraft, summary: 'Newer text from another window', updatedAt: 7000 },
+			]);
+			const save = registeredHandlers.get('feedback:drafts:save')!;
+
+			const result = await save(
+				{},
+				{ ...sampleDraft, summary: 'This editor copy', updatedAt: 1000 },
+				{ ifMissing: true }
+			);
+
+			expect(result).toEqual({
+				draft: expect.objectContaining({
+					id: 'draft-1',
+					summary: 'Newer text from another window',
+				}),
+				kept: true,
+			});
+			expect(state.writes).toBe(0);
+			expect(stored()[0].summary).toBe('Newer text from another window');
+		});
+
+		it('puts a draft the limit dropped back under the same id for an ifMissing save', async () => {
+			// Another window's new draft pushed draft-1 out of a full list; its
+			// editor still holds it unchanged and saves it back for the restart.
+			const { stored } = draftsFile(fullOf(30, (i) => 2000 + i));
+			const save = registeredHandlers.get('feedback:drafts:save')!;
+
+			const result = await save({}, { ...sampleDraft, summary: 'Held text' }, { ifMissing: true });
+
+			expect(result.kept).toBeUndefined();
+			expect(result.draft.id).toBe('draft-1');
+			expect(stored()).toHaveLength(30);
+			expect(stored()[0]).toEqual(expect.objectContaining({ id: 'draft-1', summary: 'Held text' }));
+			expect(stored()[0].updatedAt).toBeGreaterThan(2029);
+		});
+	});
+
 	it('serializes overlapping saves so neither draft is lost (read-modify-write race)', async () => {
 		// Back the mocked fs with an in-memory file so an unserialized
 		// read-modify-write would clobber: both saves would read the empty base
@@ -1999,11 +2123,19 @@ describe('feedback restart draft handlers', () => {
 
 		const result = await registeredHandlers.get('feedback:drafts:checkOpenForRestart')!(
 			senderOf(primary),
-			{ second: 4, bogus: 'x', nan: Number.NaN }
+			{ second: 4, bogus: 'x', nan: Number.NaN },
+			'own-draft'
 		);
 
 		expect(result).toBe('changed');
-		expect(checkFeedbackDraftsForRestart).toHaveBeenCalledWith([second], { second: 4 });
+		expect(checkFeedbackDraftsForRestart).toHaveBeenCalledWith(
+			[second],
+			{ second: 4 },
+			{
+				ownDraftId: 'own-draft',
+				storedDraftIds: expect.any(Function),
+			}
+		);
 	});
 
 	it('asks every app window when the caller is not one of them', async () => {
@@ -2012,8 +2144,35 @@ describe('feedback restart draft handlers', () => {
 		appWindows = [primary, second];
 		vi.mocked(checkFeedbackDraftsForRestart).mockResolvedValue('unchanged');
 
-		await registeredHandlers.get('feedback:drafts:checkOpenForRestart')!(undefined, null);
+		await registeredHandlers.get('feedback:drafts:checkOpenForRestart')!(undefined, null, 42);
 
-		expect(checkFeedbackDraftsForRestart).toHaveBeenCalledWith([primary, second], {});
+		expect(checkFeedbackDraftsForRestart).toHaveBeenCalledWith(
+			[primary, second],
+			{},
+			{
+				ownDraftId: null,
+				storedDraftIds: expect.any(Function),
+			}
+		);
+	});
+
+	it('confirms held drafts against the drafts file, after a save still queued lands', async () => {
+		appWindows = [];
+		let file = JSON.stringify({ drafts: [{ id: 'kept', updatedAt: 1 }] });
+		vi.mocked(fs.readFile).mockImplementation(async () => file as any);
+		vi.mocked(fs.writeFile).mockImplementation(async (p, data) => {
+			if (String(p).includes('feedback-drafts.json')) file = String(data);
+		});
+		vi.mocked(fs.rename).mockResolvedValue(undefined);
+		vi.mocked(checkFeedbackDraftsForRestart).mockResolvedValue('unchanged');
+
+		await registeredHandlers.get('feedback:drafts:checkOpenForRestart')!(undefined, {}, 'kept');
+		const { storedDraftIds } = vi.mocked(checkFeedbackDraftsForRestart).mock.calls[0][2];
+
+		// A save queued first is on disk by the time the ids are read.
+		const save = registeredHandlers.get('feedback:drafts:save')!({}, { id: 'added', summary: 'x' });
+		const ids = await storedDraftIds();
+		await save;
+		expect([...ids].sort()).toEqual(['added', 'kept']);
 	});
 });

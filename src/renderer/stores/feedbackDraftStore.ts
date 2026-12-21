@@ -70,9 +70,18 @@ interface FeedbackDraftState {
 	 * commits. Lifted by `releaseRestartPause`, or on its own when it runs out.
 	 */
 	restartPaused: boolean;
+	/**
+	 * A reply or image is on its way into the open editor's draft, so the draft
+	 * will change with no one typing. FeedbackChatView publishes it together
+	 * with the snapshot that holds that work's result, so a restart that sees
+	 * it cleared also sees the result. A restart's pause stops typing, not this
+	 * work, so a restart waits while it is set.
+	 */
+	draftWorkPending: boolean;
 	setMinimized: (minimized: boolean) => void;
 	setHasDraft: (hasDraft: boolean) => void;
 	setActiveDraft: (draft: FeedbackDraft | null) => void;
+	setDraftWorkPending: (pending: boolean) => void;
 	/** Refresh the persisted drafts list from disk */
 	loadDrafts: () => Promise<void>;
 	/** Upsert a draft, refresh the list, and return its persisted id */
@@ -85,12 +94,15 @@ interface FeedbackDraftState {
 	 */
 	saveActiveDraft: () => Promise<string | null>;
 	/**
-	 * Persist the open editor for a restart, only if it holds changes it has
-	 * not written yet: otherwise the stored copy is this one, or newer text
-	 * another window saved over it, and writing again could only put older
-	 * text back. Another window may hold the same draft, so the write is
-	 * guarded by the stored copy this editor started from (see
-	 * `FeedbackDraftSaveOptions.baseUpdatedAt`). Resolves false when the write
+	 * Persist the open editor for a restart. An editor with changes it has not
+	 * written saves them; another window may hold the same draft, so the write
+	 * is guarded by the stored copy this editor started from (see
+	 * `FeedbackDraftSaveOptions.baseUpdatedAt`). An editor with nothing new
+	 * leaves the stored copy as it is: that is this one, or newer text another
+	 * window saved over it, and writing again could only put older text back.
+	 * Its copy goes back only if the stored one is gone, dropped by the draft
+	 * limit when another save added a draft (see
+	 * `FeedbackDraftSaveOptions.ifMissing`). Resolves false when the write
 	 * failed.
 	 */
 	saveActiveDraftForRestart: () => Promise<boolean>;
@@ -177,6 +189,17 @@ export function hasUnsavedFeedbackDraft(
 	return state.activeDraft !== null && !matchesStoredDraft(state.activeDraft, state.persistedDraft);
 }
 
+/**
+ * The id of the stored draft the open editor holds, or null when it holds no
+ * draft or has not read or written one yet. A restart confirms this draft is
+ * still stored before it commits.
+ */
+export function heldStoredDraftId(
+	state: Pick<FeedbackDraftState, 'activeDraft' | 'persistedDraft'>
+): string | null {
+	return state.activeDraft ? (state.persistedDraft?.id ?? null) : null;
+}
+
 export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 	isMinimized: false,
 	hasDraft: false,
@@ -188,6 +211,7 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 	saveError: null,
 	persistedDraft: null,
 	restartPaused: false,
+	draftWorkPending: false,
 	setMinimized: (minimized) => set({ isMinimized: minimized }),
 	setHasDraft: (hasDraft) => set({ hasDraft }),
 	setActiveDraft: (draft) =>
@@ -199,6 +223,7 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 				? state.draftRevision
 				: state.draftRevision + 1,
 		})),
+	setDraftWorkPending: (pending) => set({ draftWorkPending: pending }),
 	loadDrafts: async () => {
 		try {
 			const { drafts } = await window.maestro.feedback.drafts.list();
@@ -220,9 +245,15 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 		const generation = editorGeneration;
 		const run = async (target: FeedbackDraft): Promise<string | null> => {
 			try {
-				const { draft: saved } = options
+				const { draft: saved, kept } = options
 					? await window.maestro.feedback.drafts.save(target, options)
 					: await window.maestro.feedback.drafts.save(target);
+				// An `ifMissing` save found the draft still stored and wrote nothing:
+				// the stored copy this editor started from is still its base.
+				if (kept) {
+					if (generation === editorGeneration) set({ saveError: null });
+					return saved.id;
+				}
 				await get().loadDrafts();
 				// The editor this save belonged to is gone: the draft is on disk, but
 				// the editor open now is a different one.
@@ -275,7 +306,15 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 	},
 	saveActiveDraftForRestart: async () => {
 		const state = get();
-		if (!state.activeDraft || !hasUnsavedFeedbackDraft(state)) return true;
+		if (!state.activeDraft) return true;
+		const stored = state.persistedDraft;
+		if (stored && !hasUnsavedFeedbackDraft(state)) {
+			const keptId = await get().saveDraft(
+				{ ...state.activeDraft, id: stored.id },
+				{ ifMissing: true }
+			);
+			return keptId !== null;
+		}
 		const id = state.activeDraft.id || state.activeDraftId || '';
 		const base = id && state.persistedDraft?.id === id ? state.persistedDraft.updatedAt : undefined;
 		const savedId = await get().saveDraft(
@@ -326,6 +365,8 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 			resumeDraftId: null,
 			saveError: null,
 			persistedDraft: null,
+			// The closed editor's work can no longer reach a draft.
+			draftWorkPending: false,
 			// `restartPaused` stays: the pause belongs to the window, so an editor
 			// opened while it holds is paused too.
 		}));
