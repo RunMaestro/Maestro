@@ -202,20 +202,23 @@ export async function forEachJsonlLine(
 /**
  * The first non-blank line of a file, or null when it has none. Reads only as
  * far as that line, so finding a transcript by its header does not load the
- * whole transcript.
+ * whole transcript. With `maxBytes`, a first line past the bound is also null;
+ * `onOverLimit` is called then, so a caller can tell it from an empty file.
  */
 export async function readFirstJsonlLine(
 	filePath: string,
-	options: { maxBytes?: number } = {}
+	options: { maxBytes?: number; onOverLimit?: () => void } = {}
 ): Promise<string | null> {
 	if (options.maxBytes !== undefined && !isZstdTranscript(filePath)) {
-		return readFirstLineWithin(filePath, options.maxBytes);
+		return readFirstLineWithin(filePath, options.maxBytes, options.onOverLimit);
 	}
 	// A compressed file has no byte span to read raw: stream it, and keep the
 	// same bound on the decompressed first line.
 	if (options.maxBytes !== undefined) {
 		for await (const line of jsonlLines(filePath)) {
-			return Buffer.byteLength(line, 'utf8') <= options.maxBytes ? line : null;
+			if (Buffer.byteLength(line, 'utf8') <= options.maxBytes) return line;
+			options.onOverLimit?.();
+			return null;
 		}
 		return null;
 	}
@@ -226,8 +229,13 @@ export async function readFirstJsonlLine(
 /**
  * The first non-blank line that ends within the first `maxBytes` of a file, or null when none
  * does. A file with no newline in that span (one huge header line) is never read further.
+ * `onOverLimit` is called when the file goes on past the span, so its first line may lie beyond.
  */
-async function readFirstLineWithin(filePath: string, maxBytes: number): Promise<string | null> {
+async function readFirstLineWithin(
+	filePath: string,
+	maxBytes: number,
+	onOverLimit?: () => void
+): Promise<string | null> {
 	const handle = await fsp.open(filePath, 'r');
 	try {
 		const buffer = Buffer.alloc(Math.max(0, Math.floor(maxBytes)));
@@ -243,12 +251,13 @@ async function readFirstLineWithin(filePath: string, maxBytes: number): Promise<
 		while (start < text.length) {
 			const newline = text.indexOf(0x0a, start);
 			// The last line counts only when the whole file fit: else it may go on past the span.
-			if (newline === -1 && !atEnd) return null;
+			if (newline === -1 && !atEnd) break;
 			const end = newline === -1 ? text.length : newline;
 			const line = text.subarray(start, end).toString('utf8').replace(/\r$/, '');
 			if (line.trim()) return line;
 			start = end + 1;
 		}
+		if (!atEnd) onOverLimit?.();
 		return null;
 	} finally {
 		await handle.close();

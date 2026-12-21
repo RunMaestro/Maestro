@@ -175,9 +175,14 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'View Execution Queue',
 		keys: ['Meta', 'Shift', 'x'],
 	},
-	// Unbound by default: no chord was asked for, and every free one near the
-	// queue shortcuts is taken. Bind it in Settings -> Shortcuts.
-	sendAllDrafts: { id: 'sendAllDrafts', label: 'Send All Draft Messages', keys: [] },
+	// Opt+Cmd+Shift+D: D for Drafts. Cmd+Shift+D is the git diff and Ctrl+Cmd+D
+	// splits a pane (Win+Ctrl+D also opens a virtual desktop on Windows), and
+	// Opt+Cmd+D is the macOS Dock toggle, which never reaches the app.
+	sendAllDrafts: {
+		id: 'sendAllDrafts',
+		label: 'Send All Draft Messages',
+		keys: ['Alt', 'Meta', 'Shift', 'd'],
+	},
 	editLastQueuedMessage: {
 		id: 'editLastQueuedMessage',
 		label: 'Edit Last Queued Message',

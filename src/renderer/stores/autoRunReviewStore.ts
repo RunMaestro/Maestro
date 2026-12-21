@@ -8,6 +8,10 @@
  *
  * Every write goes through `src/renderer/services/autoRunProgramme.ts`, which
  * also opens and closes the modal; nothing else should call these actions.
+ *
+ * `autoOpenPending` says a run finished since the modal last opened, so it
+ * should open by itself once the user is not typing or dictating
+ * (`useAutoRunReviewAutoOpen()` waits for that moment).
  * The queue lives as long as the window: after a reload, each run's History
  * entry still has its View programme button.
  */
@@ -31,6 +35,8 @@ interface AutoRunReviewState {
 	queue: AutoRunReviewQueue;
 	/** Programmes already built, by entry id. Only queued runs keep one. */
 	programmes: Record<string, AutoRunProgramme>;
+	/** A run finished since the modal last opened: open it when the user is free. */
+	autoOpenPending: boolean;
 }
 
 interface AutoRunReviewActions {
@@ -41,6 +47,7 @@ interface AutoRunReviewActions {
 	dismiss: (entryId: string) => void;
 	dismissAll: () => void;
 	close: () => void;
+	setAutoOpenPending: (pending: boolean) => void;
 }
 
 export type AutoRunReviewStore = AutoRunReviewState & AutoRunReviewActions;
@@ -63,6 +70,7 @@ function withQueue(
 export const useAutoRunReviewStore = create<AutoRunReviewStore>()((set) => ({
 	queue: EMPTY_REVIEW_QUEUE,
 	programmes: {},
+	autoOpenPending: false,
 
 	enqueue: (review) => set((state) => withQueue(state, enqueueReview(state.queue, review))),
 
@@ -88,4 +96,7 @@ export const useAutoRunReviewStore = create<AutoRunReviewStore>()((set) => ({
 	dismissAll: () => set((state) => withQueue(state, dismissAllReviews(state.queue))),
 
 	close: () => set((state) => withQueue(state, closeReviewQueue(state.queue))),
+
+	setAutoOpenPending: (pending) =>
+		set((state) => (state.autoOpenPending === pending ? state : { autoOpenPending: pending })),
 }));

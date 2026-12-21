@@ -6,7 +6,7 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
-import { screen, fireEvent, act } from '@testing-library/react';
+import { screen, fireEvent, act, within } from '@testing-library/react';
 import { QueuedItemsList } from '../../../renderer/components/QueuedItemsList';
 import type { ForceSendEligibility } from '../../../renderer/utils/executionQueue';
 import type { QueuedItem } from '../../../renderer/types';
@@ -50,11 +50,9 @@ function renderQueue(onForceSend = vi.fn()) {
 	return onForceSend;
 }
 
-/** The confirmation modal's Force Send: portaled, so outside the queued list. */
+/** The confirmation modal's Force Send, not a card's. */
 const confirmButton = () =>
-	screen
-		.getAllByRole('button', { name: 'Force Send' })
-		.find((button) => !button.closest('[data-queued-list]'))!;
+	within(screen.getByRole('dialog')).getByRole('button', { name: 'Force Send' });
 
 describe('QueuedItemsList Force Send on a forced message still waiting', () => {
 	it('offers Force Send on both cards, and the forced one sends', () => {

@@ -30,6 +30,7 @@ import {
 	CREATE_SHORTCUT_USAGE_BY_ID_SQL,
 	CREATE_QUERY_START_SESSION_INDEX_SQL,
 	CREATE_TOKEN_SPEED_HOURLY_SQL,
+	CREATE_ACTIVITY_COUNTERS_SQL,
 	CREATE_MULTI_WINDOW_USAGE_DAILY_SQL,
 	ADD_QUERY_EVENT_TOKEN_COLUMNS,
 	CREATE_RESILIENCE_EVENTS_SQL,
@@ -236,6 +237,16 @@ function getMigrations(): Migration[] {
 				ADD_PROXY_REQUEST_TELEMETRY_COLUMNS.every(({ name }) =>
 					hasColumn(db, 'proxy_requests', name)
 				),
+		},
+		{
+			// main ships this as v16 and rc as v17; this branch already used
+			// v17-v24. Every entry declares isApplied, so a database stamped by any
+			// of those builds is healed by the repair pass, in whichever order.
+			version: 25,
+			description:
+				'Add activity_counters table (lifetime consult, dispatch, group chat and Cue run counts)',
+			up: (db) => migrateV25(db),
+			isApplied: (db) => hasTable(db, 'activity_counters'),
 		},
 	];
 }
@@ -734,6 +745,18 @@ function rebuildLocalModelRuns(db: Database.Database): void {
 
 function countRows(db: Database.Database, table: string): number {
 	return (db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get() as { count: number }).count;
+}
+
+/**
+ * Migration v25: activity_counters, the lifetime delegation counts the
+ * leaderboard sends. main ships it as v16 and rc as v17; this branch had
+ * already used v17-v24, so here it is v25. CREATE IF NOT EXISTS, and
+ * `isApplied` reads the table, so a database another branch took to it under
+ * any of those numbers is left as is.
+ */
+function migrateV25(db: Database.Database): void {
+	db.prepare(CREATE_ACTIVITY_COUNTERS_SQL).run();
+	logger.debug('Created activity_counters table', LOG_CONTEXT);
 }
 
 /**

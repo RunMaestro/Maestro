@@ -139,6 +139,7 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	delegationMilestone: 0,
 	lifetimeCostAdjustmentUsd: 0,
 	lastSelectedPromptId: null,
+	profilingStartChoice: null,
 	modalSizes: {},
 	// Delegation Graph: the layout and agent positions the user left, per scope.
 	// Sparse (empty = every scope on the default layout). The renderer owns the

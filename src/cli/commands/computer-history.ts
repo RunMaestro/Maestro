@@ -794,8 +794,9 @@ export async function computerHistoryClear(
 // ----------------------------------------------------------------------------
 
 /**
- * Re-redact stored text with the current rules (the desktop also does this
- * once per rules version at start). `--dry-run` only counts, straight from
+ * Re-redact stored text with the current rules and remove the events of apps
+ * the built-in exclusions now cover (the desktop also does this at start, once
+ * per rules version and once per exclusion list). `--dry-run` only counts, straight from
  * disk, so it works with the app closed; the rewrite goes through the app so
  * it can skip the segment being written.
  */
@@ -821,6 +822,8 @@ export async function computerHistoryRedact(
 				segments: counts.segments,
 				changedSegments: counts.changedSegments,
 				changedEvents: counts.changedEvents,
+				removedEvents: counts.removedEvents,
+				deletedSegments: counts.deletedSegments,
 				skippedOpen: counts.skippedOpen,
 			})
 		);
@@ -829,9 +832,13 @@ export async function computerHistoryRedact(
 	const verb = counts.dryRun ? 'Would re-redact' : 'Re-redacted';
 	const skipped = counts.skippedOpen > 0 ? `; skipped the open segment` : '';
 	const last = lastVersion === null ? 'never' : `v${lastVersion}`;
+	const removed =
+		counts.removedEvents > 0
+			? `; ${counts.dryRun ? 'would remove' : 'removed'} ${counts.removedEvents} event(s) of excluded apps (${counts.deletedSegments} segment(s) emptied)`
+			: '';
 	console.log(
 		formatSuccess(
-			`${verb} ${counts.changedEvents} event(s) in ${counts.changedSegments} of ${counts.segments} segment(s) with rules v${counts.version}${skipped}. Store last re-redacted: ${last}.`
+			`${verb} ${counts.changedEvents} event(s) in ${counts.changedSegments} of ${counts.segments} segment(s) with rules v${counts.version}${removed}${skipped}. Store last re-redacted: ${last}.`
 		)
 	);
 }

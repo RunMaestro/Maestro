@@ -5,7 +5,7 @@
  */
 
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { FirstRunCelebration } from '../../../renderer/components/FirstRunCelebration';
 import { mockTheme } from '../../helpers/mockTheme';
 
@@ -98,5 +98,29 @@ describe('FirstRunCelebration', () => {
 	it('hides the Leaderboard button from a registered user', () => {
 		renderCelebration({ onOpenLeaderboardRegistration: vi.fn(), isLeaderboardRegistered: true });
 		expect(screen.queryByRole('button', { name: 'Join Global Leaderboard' })).toBeNull();
+	});
+
+	it('shortens the Leaderboard button label instead of wrapping it', () => {
+		// A narrow card under a wide font: the label row "wants" 10px per
+		// character but has only 120px, so the full label would wrap.
+		const scrollWidth = vi
+			.spyOn(HTMLElement.prototype, 'scrollWidth', 'get')
+			.mockImplementation(function (this: HTMLElement) {
+				return this.hasAttribute('data-label-fits') ? (this.textContent ?? '').length * 10 : 0;
+			});
+		const clientWidth = vi
+			.spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+			.mockImplementation(function (this: HTMLElement) {
+				return this.hasAttribute('data-label-fits') ? 120 : 0;
+			});
+		onTestFinished(() => {
+			scrollWidth.mockRestore();
+			clientWidth.mockRestore();
+		});
+
+		renderCelebration({ onOpenLeaderboardRegistration: vi.fn() });
+
+		expect(screen.getByRole('button', { name: 'Leaderboard' })).toBeInTheDocument();
+		expect(screen.queryByText('Join Global Leaderboard')).toBeNull();
 	});
 });

@@ -29,14 +29,19 @@
 // email pulled into a Pedsidian command-bus prompt carried one U+200B, and the
 // same prompt failed as "truncated" on every retry (2026-11-22). Format
 // characters carry no content, so they are ignored like whitespace.
+//
+// A prompt that itself holds a paste marker is recorded with the tag escaped
+// (`<\pasted_content id="1">`, claude 2.1.353), so the record differs from what
+// was typed by a backslash. The escape is undone before the markers go.
 
 const IGNORED_CHARS = /[\s\p{Cc}\p{Cf}]+/gu;
 const IGNORED_CHAR = /[\s\p{Cc}\p{Cf}]/u;
 const PASTE_MARKERS = /<\/?pasted_content id="[^"]*">/g;
+const ESCAPED_PASTE_MARKER = /<\\(\/?pasted_content id=")/g;
 const MISSING_SNIPPET_CHARS = 80;
 
 function stripPasteMarkers(text: string): string {
-	return text.replace(PASTE_MARKERS, '');
+	return text.replace(ESCAPED_PASTE_MARKER, '<$1').replace(PASTE_MARKERS, '');
 }
 
 export function normalizePromptForEcho(text: string): string {
@@ -105,6 +110,23 @@ export function checkPromptEcho(sent: string, received: string): PromptEchoMisma
 			.replace(/\s+/g, ' ')
 			.trim(),
 	};
+}
+
+// A damaged prompt only LOSES characters, so what claude recorded is still drawn
+// from what was typed, in order. A row holding characters that were never typed
+// is someone else's prompt: two runs resuming one session at once both tail the
+// same transcript, and the first one to read a prompt row checks it (measured
+// 2026-12-20: the loser failed as prompt_truncated while nothing was lost).
+export function echoHasUntypedText(sent: string, received: string): boolean {
+	const want = normalizePromptForEcho(sent);
+	const got = normalizePromptForEcho(received);
+	let w = 0;
+	for (const char of got) {
+		w = want.indexOf(char, w);
+		if (w < 0) return true;
+		w += char.length;
+	}
+	return false;
 }
 
 // Map an offset in the normalized text back to the original text.

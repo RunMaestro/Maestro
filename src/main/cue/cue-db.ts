@@ -69,7 +69,7 @@ export interface CueEventRecord {
 	 * maestro-p this is the distinguishing signal (3 = idle timeout, 4 =
 	 * ready_timeout, 5 = first_byte_timeout, 6 = prompt_truncated, 7 =
 	 * workspace_untrusted, 8 = terminal API error such as an unknown model, 9 =
-	 * resumed session has no transcript on this host, 10 = add_dir_untrusted, 11 = startup_dialog_blocked, 1 =
+	 * resumed session has no transcript on this host, 10 = add_dir_untrusted, 11 = startup_dialog_blocked, 12 = prompt_replaced, 1 =
 	 * tui_exited, 2 = limit, 0 = success). NULL when the run never produced an exit code (spawn error,
 	 * still running) or for status flips that aren't run completions.
 	 */
@@ -155,8 +155,15 @@ const CUE_EVENTS_ADDITIVE_COLUMNS: readonly SqliteColumnSpec[] = [
 	{ name: 'policy_id', definition: 'TEXT' },
 ];
 
+// `idx_cue_events_run_totals` covers every column getCueRunTotals() and
+// getCueRunTotalsByDay() read, so those sums never touch the table rows.
+// Without it the planner walks idx_cue_events_created and reads each row to
+// test status and completed_at: 927 ms on a 199k-row field database, against
+// 9 ms with it. IF NOT EXISTS, like every index here, so a database opened by
+// any branch or build ends up with it.
 const CREATE_CUE_EVENTS_INDEXES_SQL = `
   CREATE INDEX IF NOT EXISTS idx_cue_events_created ON cue_events(created_at);
+  CREATE INDEX IF NOT EXISTS idx_cue_events_run_totals ON cue_events(status, created_at, completed_at);
   CREATE INDEX IF NOT EXISTS idx_cue_events_session ON cue_events(session_id);
   CREATE INDEX IF NOT EXISTS idx_cue_events_pipeline ON cue_events(pipeline_id);
   CREATE INDEX IF NOT EXISTS idx_cue_events_chain_root ON cue_events(chain_root_id);
@@ -1595,6 +1602,43 @@ export function getCueRunTotals(sinceMs = 0): { count: number; durationMs: numbe
 			   AND created_at >= ?`
 	).get(sinceMs) as { count: number; duration_ms: number } | undefined;
 	return { count: row?.count ?? 0, durationMs: Math.max(0, row?.duration_ms ?? 0) };
+}
+
+/**
+ * Every finished Cue run that overlaps `[sinceMs, now)`, as a busy interval on
+ * the agent it ran on. Any terminal status counts: a run that failed or timed
+ * out still kept its agent busy. In-flight runs (no `completed_at`) are left
+ * for a later read. Only what retention still holds is returned
+ * (`resolveCueHistoryRetentionDays()`, 14 days by default), so older weeks
+ * read low; the leaderboard keeps the highest value it saw per week.
+ *
+ * Returns an empty list when the DB hasn't been initialized.
+ */
+export function getCueRunIntervals(
+	sinceMs: number
+): Array<{ agentKey: string; startMs: number; endMs: number }> {
+	if (!db) return [];
+	const rows = db
+		.prepare(
+			`SELECT session_id, created_at, completed_at
+			 FROM cue_events
+			 WHERE created_at >= ?
+			   AND completed_at IS NOT NULL
+			   AND completed_at > created_at
+			   AND completed_at > ?`
+		)
+		// A day of slack lets the created_at index bound the scan while still
+		// finding a run that started before the window and ran into it.
+		.all(sinceMs - 24 * 60 * 60 * 1000, sinceMs) as Array<{
+		session_id: string;
+		created_at: number;
+		completed_at: number;
+	}>;
+	return rows.map((row) => ({
+		agentKey: row.session_id,
+		startMs: row.created_at,
+		endMs: row.completed_at,
+	}));
 }
 
 /**

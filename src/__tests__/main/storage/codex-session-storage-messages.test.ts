@@ -890,7 +890,10 @@ describe('CodexSessionStorage - readSessionMessages', () => {
 		);
 
 		expect(result.total).toBeGreaterThan(0);
-		expect(readFirstJsonlLine).toHaveBeenCalledWith(other, { maxBytes: 64 * 1024 });
+		expect(readFirstJsonlLine).toHaveBeenCalledWith(
+			other,
+			expect.objectContaining({ maxBytes: 64 * 1024 })
+		);
 		// The only whole read is the transcript stream of the match.
 		expect(vi.mocked(fs.readFile).mock.calls.map(([p]) => p)).toEqual([target]);
 	});

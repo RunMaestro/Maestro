@@ -163,7 +163,7 @@ Types for context merge/transfer operations between sessions:
 - `DuplicateInfo` / `DuplicateDetectionResult` - Duplicate detection across contexts
 - `SummarizeRequest` / `SummarizeResult` / `SummarizeProgress` - Context summarization
 
-### layer.ts (107 lines)
+### layer.ts (125 lines)
 
 Type system for the LayerStackContext:
 
@@ -172,7 +172,6 @@ Type system for the LayerStackContext:
 - `BaseLayer`, `ModalLayer`, `OverlayLayer` - Layer hierarchy
 - `Layer` = discriminated union
 - `LayerInput` = `ModalLayerInput | OverlayLayerInput` (discriminated union of `Omit<Layer, 'id'>` variants)
-- Type guards: `isModalLayer()`, `isOverlayLayer()`
 
 ### fileTree.ts (7 lines)
 

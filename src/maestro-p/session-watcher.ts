@@ -25,7 +25,20 @@
 // directory not existing yet.
 
 import * as path from 'path';
+import * as fs from 'fs';
 import { promises as fsp } from 'fs';
+import type { AwakeClock } from '../shared/awakeClock';
+import { CLAUDE_PROJECT_DIR_MAX, encodeClaudeProjectPath } from '../shared/pathUtils';
+
+/**
+ * Measures a discovery timeout. Run mode passes its awake clock so a Mac that
+ * sleeps mid-discovery does not time out on wake; plain wall time otherwise.
+ */
+type DiscoveryClock = Pick<AwakeClock, 'awakeSince'>;
+
+function elapsedSince(startedAt: number, clock: DiscoveryClock | undefined): number {
+	return clock ? clock.awakeSince(startedAt) : Date.now() - startedAt;
+}
 
 export interface DiscoverSessionIdOptions {
 	/** Resolved Claude config dir (caller already applied env fallback). */
@@ -55,6 +68,7 @@ export interface DiscoverSessionIdOptions {
 	 * TUI rotated onto (`/clear`).
 	 */
 	excludeSessionIds?: ReadonlySet<string>;
+	clock?: DiscoveryClock;
 }
 
 export interface DiscoverSessionIdResult {
@@ -66,27 +80,44 @@ export const DEFAULT_DISCOVERY_TIMEOUT_MS = 10000;
 export const DEFAULT_DISCOVERY_POLL_INTERVAL_MS = 75;
 
 /**
- * Encode `cwd` the same way claude does when naming its per-project
- * transcript directory: every non-alphanumeric character collapses to
- * `-`. The canonical implementation lives in `src/shared/pathUtils.ts`
- * as `encodeClaudeProjectPath`; we inline the rule here because the
- * maestro-p bundle is intentionally lean and the shared module pulls in
- * Electron-adjacent helpers we don't need. The duplication is kept honest by
- * a parity test in src/__tests__/maestro-p/session-watcher.test.ts that asserts
- * this function and encodeClaudeProjectPath() agree on every input - if you
- * change the rule here, change it there too or that test will tell you.
+ * The folder name claude gives the transcripts of a project rooted at `cwd`. One rule with
+ * the desktop's, so maestro-p and the app look in the same folder.
  */
 export function cwdSlug(cwd: string): string {
-	// Strip trailing separators first, matching the canonical helper: a cwd saved
-	// as "/path/to/repo/" would otherwise slug to a directory claude never writes.
-	const trimmed = cwd.replace(/[/\\]+$/, '');
-	const normalized = trimmed === '' || /^[a-zA-Z]:$/.test(trimmed) ? cwd : trimmed;
-	return normalized.replace(/[^a-zA-Z0-9]/g, '-');
+	return encodeClaudeProjectPath(cwd);
 }
 
-/** Where claude keeps the transcript of `sessionId` for a project rooted at `cwd`. */
+/** Every folder that can hold the transcripts of a project rooted at `cwd`. */
+export function projectDirsFor(configDir: string, cwd: string): string[] {
+	const root = path.join(configDir, 'projects');
+	const slug = cwdSlug(cwd);
+	if (slug.length <= CLAUDE_PROJECT_DIR_MAX) return [path.join(root, slug)];
+	// A long cwd's folder is the capped name and a hash of the cwd. Its exact name comes first;
+	// another folder under the same capped name is a claude that hashes differently, or a second
+	// long cwd that shares the first 200 characters, and comes after it.
+	const prefix = `${slug.slice(0, CLAUDE_PROJECT_DIR_MAX)}-`;
+	let names: string[] = [];
+	try {
+		names = fs.readdirSync(root);
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+	}
+	const others = names.filter(
+		(name) =>
+			name !== slug && name.startsWith(prefix) && /^[a-z0-9]+$/.test(name.slice(prefix.length))
+	);
+	return [slug, ...others].map((name) => path.join(root, name));
+}
+
+/**
+ * Where claude keeps the transcript of `sessionId` for a project rooted at
+ * `cwd`: the first of projectDirsFor() that holds it, else where it would be.
+ */
 export function sessionTranscriptPath(configDir: string, cwd: string, sessionId: string): string {
-	return path.join(configDir, 'projects', cwdSlug(cwd), `${sessionId}.jsonl`);
+	const file = `${sessionId}.jsonl`;
+	const dirs = projectDirsFor(configDir, cwd);
+	const found = dirs.find((dir) => fs.existsSync(path.join(dir, file)));
+	return path.join(found ?? dirs[0], file);
 }
 
 /**
@@ -110,25 +141,40 @@ export async function discoverSessionId(
 ): Promise<DiscoverSessionIdResult> {
 	const timeoutMs = options.timeoutMs ?? DEFAULT_DISCOVERY_TIMEOUT_MS;
 	const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_DISCOVERY_POLL_INTERVAL_MS;
-	const projectsDir = path.join(options.configDir, 'projects', cwdSlug(options.cwd));
-	const deadline = Date.now() + timeoutMs;
+	const startedAt = Date.now();
 
 	// Scan immediately so a file already on disk (claude wrote it before
-	// we started polling) is picked up without waiting a full interval.
+	// we started polling) is picked up without waiting a full interval. The
+	// folders are listed again each pass: a claude that hashes a long cwd
+	// differently makes a folder only a listing finds (see projectDirsFor).
 	for (;;) {
-		const candidate = options.expectSessionId
-			? await findExpectedJsonl(projectsDir, options.expectSessionId)
-			: await findEarliestNewJsonl(projectsDir, options.spawnTimestamp, options.excludeSessionIds);
+		const dirs = projectDirsFor(options.configDir, options.cwd);
+		let candidate: Candidate | null = null;
+		for (const projectsDir of dirs) {
+			const found = options.expectSessionId
+				? await findExpectedJsonl(projectsDir, options.expectSessionId)
+				: await findEarliestNewJsonl(
+						projectsDir,
+						options.spawnTimestamp,
+						options.excludeSessionIds
+					);
+			// The exact folder comes first: a transcript there is this project's, never a sibling's
+			// that shares the capped name.
+			if (found) {
+				candidate = found;
+				break;
+			}
+		}
 		if (candidate) {
 			return { sessionId: candidate.sessionId, jsonlPath: candidate.jsonlPath };
 		}
-		if (Date.now() >= deadline) {
+		if (elapsedSince(startedAt, options.clock) >= timeoutMs) {
 			// Preserve the legacy wording for the earliest-new path (callers and
 			// tests match on it); use a distinct message for the expected-id path.
 			const detail = options.expectSessionId
 				? `session ${options.expectSessionId}.jsonl did not appear`
 				: 'no new .jsonl appeared';
-			throw new Error(`session-watcher: ${detail} in ${projectsDir} within ${timeoutMs}ms`);
+			throw new Error(`session-watcher: ${detail} in ${dirs[0]} within ${timeoutMs}ms`);
 		}
 		await sleep(pollIntervalMs);
 	}
@@ -210,7 +256,17 @@ const SESSION_JSONL = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
  * `--session-id`.
  */
 export async function findLatestSessionId(configDir: string, cwd: string): Promise<string | null> {
-	const projectsDir = path.join(configDir, 'projects', cwdSlug(cwd));
+	// The exact folder first: a sibling project that shares a long cwd's capped name is not this one.
+	for (const projectsDir of projectDirsFor(configDir, cwd)) {
+		const latest = await latestSessionIn(projectsDir);
+		if (latest) return latest.sessionId;
+	}
+	return null;
+}
+
+async function latestSessionIn(
+	projectsDir: string
+): Promise<{ sessionId: string; mtimeMs: number } | null> {
 	let entries: string[];
 	try {
 		entries = await fsp.readdir(projectsDir);
@@ -233,7 +289,7 @@ export async function findLatestSessionId(configDir: string, cwd: string): Promi
 			latest = { sessionId: name.slice(0, -'.jsonl'.length), mtimeMs: stat.mtimeMs };
 		}
 	}
-	return latest?.sessionId ?? null;
+	return latest;
 }
 
 // How much of a candidate transcript findForkedSession reads. The copied rows
@@ -287,6 +343,7 @@ export interface FindForkedSessionOptions {
 	since: number;
 	timeoutMs?: number;
 	pollIntervalMs?: number;
+	clock?: DiscoveryClock;
 }
 
 /**
@@ -303,40 +360,51 @@ export async function findForkedSession(
 ): Promise<DiscoverSessionIdResult | null> {
 	const timeoutMs = options.timeoutMs ?? DEFAULT_DISCOVERY_TIMEOUT_MS;
 	const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_DISCOVERY_POLL_INTERVAL_MS;
-	const projectsDir = path.join(options.configDir, 'projects', cwdSlug(options.cwd));
-	const deadline = Date.now() + timeoutMs;
+	const startedAt = Date.now();
 	for (;;) {
-		let entries: string[] = [];
-		try {
-			entries = await fsp.readdir(projectsDir);
-		} catch (err) {
-			if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-		}
 		let best: Candidate | null = null;
-		for (const name of entries) {
-			if (!SESSION_JSONL.test(name)) continue;
-			const sessionId = name.slice(0, -'.jsonl'.length);
-			if (sessionId === options.fromSessionId) continue;
-			const jsonlPath = path.join(projectsDir, name);
-			let stat;
-			try {
-				stat = await fsp.stat(jsonlPath);
-			} catch (err) {
-				if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
-				throw err;
-			}
-			if (!stat.isFile()) continue;
-			const createdMs = stat.birthtimeMs && stat.birthtimeMs > 0 ? stat.birthtimeMs : stat.mtimeMs;
-			if (createdMs < options.since) continue;
-			if (best && createdMs <= best.createdMs) continue;
-			if (await transcriptForkedFrom(jsonlPath, options.fromSessionId)) {
-				best = { sessionId, jsonlPath, createdMs };
-			}
+		for (const projectsDir of projectDirsFor(options.configDir, options.cwd)) {
+			best = await newestForkIn(projectsDir, options, best);
 		}
 		if (best) return { sessionId: best.sessionId, jsonlPath: best.jsonlPath };
-		if (Date.now() >= deadline) return null;
+		if (elapsedSince(startedAt, options.clock) >= timeoutMs) return null;
 		await sleep(pollIntervalMs);
 	}
+}
+
+async function newestForkIn(
+	projectsDir: string,
+	options: FindForkedSessionOptions,
+	bestSoFar: Candidate | null
+): Promise<Candidate | null> {
+	let entries: string[] = [];
+	try {
+		entries = await fsp.readdir(projectsDir);
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+	}
+	let best = bestSoFar;
+	for (const name of entries) {
+		if (!SESSION_JSONL.test(name)) continue;
+		const sessionId = name.slice(0, -'.jsonl'.length);
+		if (sessionId === options.fromSessionId) continue;
+		const jsonlPath = path.join(projectsDir, name);
+		let stat;
+		try {
+			stat = await fsp.stat(jsonlPath);
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
+			throw err;
+		}
+		if (!stat.isFile()) continue;
+		const createdMs = stat.birthtimeMs && stat.birthtimeMs > 0 ? stat.birthtimeMs : stat.mtimeMs;
+		if (createdMs < options.since) continue;
+		if (best && createdMs <= best.createdMs) continue;
+		if (await transcriptForkedFrom(jsonlPath, options.fromSessionId)) {
+			best = { sessionId, jsonlPath, createdMs };
+		}
+	}
+	return best;
 }
 
 function sleep(ms: number): Promise<void> {

@@ -210,11 +210,12 @@ Each iteration spawns a fresh agent that makes one increment of real progress to
 
 ### Configuring a Goal Run
 
-Three inputs configure a run:
+Three inputs configure a run, plus an optional persistence window:
 
 - **Goal** - what you want accomplished, in plain language (e.g., "Migrate the settings store from Redux to Zustand and keep all tests green").
 - **Exit Criteria** - what "done" looks like and when the agent should declare a deadlock instead of spinning. This guides the agent; it is **not** matched automatically.
 - **Iteration Limit** - a cap on how many iterations may run, or **Infinite** to run until the goal is reached or a deadlock is detected.
+- **Persistence** - turn this on to keep the run going for a set time whatever the agent reports. Choose 1 to 7 days with the slider. Inside the window, a completion, a deadlock or a stall does not stop the run: the next iteration hardens the work, or tries a different approach. A persisting run has no iteration limit, and the deadline is fixed when the run starts, so a restart does not extend it. Press **Stop** to end it early. From the CLI, pass `--persist-days <n>` to `maestro-cli goal-run`.
 
 Like Spec-Driven runs, a goal run can be [dispatched into an isolated git worktree](#run-in-worktree) so your main working tree stays clean.
 
@@ -230,16 +231,17 @@ The `| rationale` note after the number is optional but shows up in the progress
 
 ### How a Goal Run Stops
 
-A goal run ends on any of four conditions:
+A goal run ends on any of these conditions:
 
 - **Completed** - the agent reports `progress 100`, or emits the explicit marker `<!-- maestro:goal-complete -->`.
 - **Deadlock** - the agent hits a true blocker it cannot work around and declares it with `<!-- maestro:deadlock: brief reason you cannot proceed -->`.
 - **Max iterations** - a finite iteration limit is reached before the goal completes.
 - **Stalled** - progress doesn't move upward for three iterations in a row, so the run stops instead of spinning.
+- **Persisted** - a run with **Persistence** on reached the end of its window without a completion on the last iteration. A persisting run ignores the other conditions until its window closes. If the last iteration reports the goal complete, the run ends as **Completed** instead.
 
 The stop reason and final progress are recorded in the **History** panel.
 
-While a goal run is active, the Auto Run card shows momentum instead of an ETA, because a goal has no task count to project from. **Progress** names the loop in flight (`loop 4 of 10`), **Elapsed** shows the average active time per finished loop, and **Last loop** shows what the last finished loop gained (`+6%`). Below that, `stall 1 of 2` counts the finished loops in a row that gained nothing. When it reaches the limit, the run stops as **Stalled**.
+While a goal run is active, the Auto Run card shows momentum instead of an ETA, because a goal has no task count to project from. **Progress** names the loop in flight (`loop 4 of 10`), **Elapsed** shows the average active time per finished loop, and **Last loop** shows what the last finished loop gained (`+6%`). Below that, `stall 1 of 2` counts the finished loops in a row that gained nothing. When it reaches the limit, the run stops as **Stalled**. A persisting run shows `persists until <time>` there instead, because a stall does not stop it.
 
 ## Progress Tracking
 
@@ -250,6 +252,10 @@ The runner will:
 - Show progress: "Document X of Y" and "Task X of Y"
 - Mark tasks as complete (`- [x]`) when done
 - Log each completion to the **History** panel
+
+### Run Book
+
+Click **Run Book** in the top right of the Auto Run card to open a full-size view of the running Auto Run. The document picker lists only the documents in this run, in run order. Under the header are the run's progress, elapsed and remaining time, the document in progress with its own progress bar, and a **Follow active task** toggle that keeps the view on the task the agent is working. The Auto Run card is the only way to open the Run Book. When the run ends, the view becomes the normal expanded Auto Run.
 
 ## Thought Stream
 
@@ -433,7 +439,9 @@ Each completed task is logged to the History panel with:
 
 A finished Auto Run can be shown as a printed theatre programme. The title is the playbook name; a run without one takes a name from its documents (the subfolder they share, or the heading of a single document). Each document is one act, billed by its first heading, with its running time and how many of its tasks were done. The Programme Notes paragraph says what the run did, in the words of the agent's task summaries, and one short line names any task left undone. The footer gives the provider (the Conductor), the run's total time, and its cost when it is known.
 
-The programme never opens by itself. Open it in one of these ways:
+When a run finishes, its programme opens by itself, but never while you are working. It waits while you type or dictate (and for a few seconds after your last keystroke), while the text field you are in holds a message you have not sent, and while another window such as Settings is open. It opens as soon as none of those holds.
+
+You can also open it in one of these ways:
 
 - **View programme** on the Auto Run finished notification (also in the Notification Center).
 - **View programme** on the run's final entry in the History panel.
@@ -447,13 +455,13 @@ In the programme:
 
 ### When several runs finish together
 
-Each finished run keeps its own programme. The runs wait in a review queue, oldest finish first, until you dismiss them. Nothing opens by itself: open any of them in the usual ways, and the programme opens on that run with the others one step away.
+Each finished run keeps its own programme. The runs wait in a review queue, oldest finish first, until you dismiss them. The programme opens by itself on the first run to finish, with the others one step away. Open any of them in the usual ways to go straight to that run.
 
 - The strip at the top reads **Auto Run 2 of 5**. The arrows beside it, or the `Left` and `Right` keys, step to the previous and next run. They stop at the first and the last run.
 - **Dismiss** takes the run on screen out of the queue and shows the next one. After the last run, the programme closes.
 - **Dismiss all** empties the queue and closes the programme.
 - A run that finishes while the programme is open joins the queue. The counter grows; the run you are reading stays on screen.
-- The **X** and `Esc` close the programme and keep the queue. Open any programme again to go on where the queue stands.
+- The **X** and `Esc` close the programme and keep the queue. It opens by itself again when the next run finishes; open any programme to go on sooner.
 - A run you open from History that is not in the queue joins it only while the programme is open, and leaves when it closes. A single run opened this way shows no strip.
 
 The queue lasts while Maestro runs. After a restart, each run's History entry still has its **View programme** button.

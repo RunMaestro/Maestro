@@ -21,7 +21,9 @@
 // Test folders are created under --root, which must be inside a folder claude
 // already trusts on that account: claude inherits trust from a parent folder,
 // and an untrusted folder parks the TUI on its "trust this folder?" dialog.
-// T16/T17 test that dialog on purpose, in an untrusted temp folder.
+// T16/T17 test that dialog on purpose, in an untrusted temp folder, and T25
+// in a folder inside an untrusted git checkout, which claude asks about by
+// another name.
 //
 // T23 runs plain `claude -p` (no maestro-p) on the plan login. It is the
 // tripwire for Anthropic making `--bare` the default for `-p`: bare mode never
@@ -31,6 +33,7 @@
 // Exit: 0 all pass, 2 only known-issue failures, 1 any unexpected failure.
 
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
+import * as crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -170,7 +173,7 @@ function which(name) {
 // ── trust preflight ──────────────────────────────────────────────────────
 
 // Cases that run in an untrusted temp folder instead of under --root.
-const UNTRUSTED_CASES = new Set(['T16', 'T17']);
+const UNTRUSTED_CASES = new Set(['T16', 'T17', 'T25']);
 
 // claude records folder trust in the account's .claude.json and inherits it
 // from any parent folder. Returns true/false, or null when it cannot tell.
@@ -430,6 +433,13 @@ async function parallelCases(s, want) {
 			untrusted: true,
 			env: { MAESTRO_P_ACCEPT_WORKSPACE_TRUST: '1' },
 		},
+		T25: {
+			prompt: 'Reply with exactly: REPO-TRUST-OK',
+			extra: ['--max-wait', '60'],
+			untrusted: true,
+			gitCheckout: true,
+			env: { MAESTRO_P_ACCEPT_WORKSPACE_TRUST: '1' },
+		},
 		T19: { prompt: 'Reply with exactly: READY-OK', extra: ['--ready-timeout', '1'] },
 		T21: { prompt: 'Reply with exactly: PROMPT-FLAG-OK', viaPromptFlag: true },
 	};
@@ -438,8 +448,15 @@ async function parallelCases(s, want) {
 	const ids = Object.keys(jobs).filter((k) => want(k) || (k === 'T01' && needT01));
 	const results = await pool(
 		ids.map((id) => () => {
-			const { untrusted, viaPromptFlag, ...kw } = jobs[id];
+			const { untrusted, gitCheckout, viaPromptFlag, ...kw } = jobs[id];
 			if (untrusted) kw.cwd = s.mkdir(id, { trusted: false });
+			if (gitCheckout) {
+				// claude 2.1.353 asks about the checkout's root, not the cwd.
+				execFileSync('git', ['init', '-q'], { cwd: kw.cwd });
+				kw.cwd = path.join(kw.cwd, 'sub');
+				fs.mkdirSync(kw.cwd);
+				s.dirs.push(kw.cwd);
+			}
 			if (viaPromptFlag) {
 				kw.extra = ['--prompt', kw.prompt];
 				delete kw.prompt;
@@ -643,6 +660,16 @@ function judge(s, R, want) {
 			[r]
 		);
 	}
+	if (R.T25) {
+		const r = R.T25;
+		s.verdict(
+			'T25',
+			'folder in an untrusted git checkout with MAESTRO_P_ACCEPT_WORKSPACE_TRUST=1 runs',
+			r.rc === EXIT.ok && r.text.includes('REPO-TRUST-OK'),
+			`error=${r.error} text=${clip(r.text)}`,
+			[r]
+		);
+	}
 	if (R.T19) {
 		// A ceiling below a cold boot must fail as ready_timeout with the
 		// screen on stderr, never hang or report a generic exit (#1765).
@@ -787,6 +814,7 @@ async function serialCases(s, R, want) {
 
 	if (want('T22')) await caseT22(s);
 	if (want('T23')) await caseT23(s);
+	if (want('T26')) await caseT26(s);
 }
 
 /** SIGTERM mid-turn must take claude and the tool it is running down too. */
@@ -875,6 +903,158 @@ async function caseT22(s) {
 		title,
 		r.status === 0 && text.includes('CLI-SEND-OK') && !/node-pty|posix_spawn/.test(text + r.stderr),
 		`rc=${r.status} secs=${Math.round((Date.now() - t0) / 1000)} out=${clip(text, 120)}`
+	);
+}
+
+/** The JSONL path of a session in the suite's config dir, or null. */
+function transcriptPath(s, sid) {
+	const projects = path.join(s.opts.configDir, 'projects');
+	let dirs = [];
+	try {
+		dirs = fs.readdirSync(projects);
+	} catch {
+		return null;
+	}
+	for (const d of dirs) {
+		const file = path.join(projects, d, `${sid}.jsonl`);
+		if (fs.existsSync(file)) return file;
+	}
+	return null;
+}
+
+/**
+ * A Stop over SSH leaves the remote claude dying while the synopsis resume
+ * starts, and as it dies it writes a "this command was cut off" tool result and
+ * a few attachments, stamped after the resume began. The resume took those rows
+ * as its own turn starting and failed `ready_timeout` with nothing sent.
+ *
+ * Replayed here without SSH: a turn is stopped mid-tool (a local stop writes no
+ * cut-off result), and the rows the dying remote claude writes are appended
+ * while the resume's TUI is still booting.
+ */
+async function caseT26(s) {
+	const title = 'rows a stopped claude writes as it dies do not start the next turn';
+	if (process.platform === 'win32') {
+		s.verdict('T26', title, true, 'skipped on Windows (no process groups)');
+		return;
+	}
+	const marker = 'sleep 96';
+	const cwd = s.mkdir('T26');
+	const stopped = spawn(
+		s.cmd.argv[0],
+		[
+			...s.cmd.argv.slice(1),
+			...BASE,
+			...s.model,
+			'--',
+			`Use the Bash tool to run: ${marker}. Then reply done.`,
+		],
+		{ cwd, env: s.env, stdio: ['ignore', 'pipe', 'ignore'], detached: true }
+	);
+	let out = '';
+	stopped.stdout.on('data', (d) => (out += d));
+	const exited = new Promise((resolve) => stopped.on('exit', resolve));
+	let started = false;
+	for (let i = 0; i < 60 && stopped.exitCode === null; i++) {
+		if (pgrep(['-fx', marker]).length) {
+			started = true;
+			break;
+		}
+		await sleep(1000);
+	}
+	stopped.kill('SIGTERM');
+	await Promise.race([exited, sleep(20_000)]);
+	for (const pid of pgrep(['-fx', marker])) {
+		try {
+			process.kill(Number(pid), 'SIGKILL');
+		} catch {
+			// already gone
+		}
+	}
+	const sid = out.match(/"session_id":"([0-9a-f-]{36})"/)?.[1] ?? null;
+	const file = sid ? transcriptPath(s, sid) : null;
+	const rows = file
+		? fs
+				.readFileSync(file, 'utf8')
+				.split('\n')
+				.flatMap((line) => {
+					try {
+						return [JSON.parse(line)];
+					} catch {
+						return [];
+					}
+				})
+		: [];
+	const call = rows.findLast(
+		(row) => row.type === 'assistant' && row.message?.content?.[0]?.type === 'tool_use'
+	);
+	if (!started || !call) {
+		s.verdict('T26', title, false, `tool_started=${started} sid=${sid} tool_call=${Boolean(call)}`);
+		return;
+	}
+	// The rows a remote claude writes as a hang-up kills it mid-tool (claude
+	// 2.1.353, trimmed): the cut-off result, then an attachment chained to it.
+	// The window is between the resume tailing the transcript (right after it
+	// spawns claude) and the TUI reaching its editor, a few hundred ms later.
+	const replay = (async () => {
+		const claudeUp = () =>
+			spawnSync('ps', ['-axo', 'command'], { encoding: 'utf8' })
+				.stdout.split('\n')
+				.some((cmd) => cmd.includes(`--resume ${sid}`) && !cmd.includes('maestro-p'));
+		for (let i = 0; i < 200 && !claudeUp(); i++) await sleep(25);
+		await sleep(Number(process.env.T26_DELAY_MS ?? 60));
+
+		const timestamp = new Date().toISOString();
+		const result = {
+			parentUuid: call.uuid,
+			isSidechain: false,
+			type: 'user',
+			message: {
+				role: 'user',
+				content: [
+					{
+						type: 'tool_result',
+						tool_use_id: call.message.content[0].id,
+						is_error: true,
+						content:
+							'Exit code 137\n\nThis command was cut off: it was killed while Claude Code was shutting down.',
+					},
+				],
+			},
+			uuid: crypto.randomUUID(),
+			timestamp,
+			sourceToolAssistantUUID: call.uuid,
+			sessionId: sid,
+		};
+		const attachment = {
+			parentUuid: result.uuid,
+			isSidechain: false,
+			attachment: { type: 'total_tokens_reminder' },
+			type: 'attachment',
+			uuid: crypto.randomUUID(),
+			timestamp,
+			sessionId: sid,
+		};
+		fs.appendFileSync(file, `${JSON.stringify(result)}\n${JSON.stringify(attachment)}\n`);
+	})();
+	const r = await s.run('T26', {
+		prompt: 'Reply with exactly: T26-OK',
+		extra: ['--resume', sid, '--max-wait', '120'],
+		cwd,
+	});
+	await replay;
+	const strayResult = r.rows.some(
+		(row) =>
+			row?.type === 'user' &&
+			Array.isArray(row.message?.content) &&
+			row.message.content.some((b) => b?.type === 'tool_result')
+	);
+	s.verdict(
+		'T26',
+		title,
+		r.rc === EXIT.ok && r.text.includes('T26-OK') && !strayResult,
+		`rc=${r.rc} stray_tool_result=${strayResult} text=${clip(r.text)}`,
+		[r]
 	);
 }
 

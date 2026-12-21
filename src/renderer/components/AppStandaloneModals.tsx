@@ -38,6 +38,7 @@ import {
 import { useWizard } from './Wizard/WizardContext';
 import { fileOpRemoteId, pathPickerRemoteId, UnresolvedRemoteError } from '../services/pathPicker';
 import { closeAutoRunReview } from '../services/autoRunProgramme';
+import { useAutoRunReviewAutoOpen } from '../hooks/batch/useAutoRunReviewAutoOpen';
 import type { GistInfo } from './GistPublishModal';
 import type { SymphonyContributionData } from './SymphonyModal';
 import type { MindMapLayoutType } from './DocumentGraph/mindMapLayouts';
@@ -59,6 +60,9 @@ const WidgetGallery = createRetryableLazy(async () => ({
 }));
 const ProfilingCaptureModal = createRetryableLazy(async () => ({
 	default: (await import('./ProfilingCaptureModal')).ProfilingCaptureModal,
+}));
+const ProfilingStartModal = createRetryableLazy(async () => ({
+	default: (await import('./ProfilingStartModal')).ProfilingStartModal,
 }));
 const WindowsWarningModal = createRetryableLazy(async () => ({
 	default: (await import('./WindowsWarningModal')).WindowsWarningModal,
@@ -414,6 +418,7 @@ function AppStandaloneModalsInner({
 	const debugApplicationStatsOpen = useModalStore(selectModalOpen('debugApplicationStats'));
 	const debugAgentProbeOpen = useModalStore(selectModalOpen('debugAgentProbe'));
 	const profilingCaptureOpen = useModalStore(selectModalOpen('profilingCapture'));
+	const profilingStartOpen = useModalStore(selectModalOpen('profilingStart'));
 	const playgroundOpen = useModalStore(selectModalOpen('playground'));
 	const marketplaceModalOpen = useModalStore(selectModalOpen('marketplace'));
 	const symphonyModalOpen = useModalStore(selectModalOpen('symphony'));
@@ -435,6 +440,8 @@ function AppStandaloneModalsInner({
 	const didYouKnowData = useModalStore(selectModalData('didYouKnow'));
 	const crewHqOpen = useModalStore(selectModalOpen('crewHq'));
 	const autoRunProgrammeOpen = useModalStore(selectModalOpen('autoRunProgramme'));
+	// A finished run's review opens by itself, once the user is not typing.
+	useAutoRunReviewAutoOpen();
 	const widgetGalleryOpen = useModalStore(selectModalOpen('widgetGallery'));
 	const agentExportOpen = useModalStore(selectModalOpen('agentExport'));
 	const agentImportOpen = useModalStore(selectModalOpen('agentImport'));
@@ -590,7 +597,7 @@ function AppStandaloneModalsInner({
 				)}
 			</LazyBoundary>
 
-			{/* --- AUTO RUN PROGRAMME (opened on request only) --- */}
+			{/* --- AUTO RUN PROGRAMME (opens when a run finishes and the user is free, or on request) --- */}
 			<LazyBoundary
 				errorFallback={
 					autoRunProgrammeOpen
@@ -725,6 +732,23 @@ function AppStandaloneModalsInner({
 				}
 			>
 				{widgetGalleryOpen && <WidgetGallery theme={theme} />}
+			</LazyBoundary>
+
+			{/* --- PERFORMANCE PROFILING: START (time cap, target agent) --- */}
+			<LazyBoundary
+				errorFallback={
+					profilingStartOpen
+						? renderLazyModalErrorFallback(
+								theme,
+								'Start Performance Profiling',
+								modalCloser('profilingStart')
+							)
+						: null
+				}
+			>
+				{profilingStartOpen && (
+					<ProfilingStartModal theme={theme} onClose={modalCloser('profilingStart')} />
+				)}
 			</LazyBoundary>
 
 			{/* --- PERFORMANCE PROFILING: STOP + BUNDLE PROGRESS --- */}

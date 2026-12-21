@@ -52,7 +52,13 @@
  * previous digest (digestRepeatsPrevious) is asked for again without it. Both
  * writers go through this one guard: a small writer (the local model above
  * all) otherwise copies the fuller digest into a quiet window, and the
- * roll-up built from those copies reports work that did not happen.
+ * roll-up built from those copies reports work that did not happen. A
+ * thread kept alive under the previous digest's name with nothing in this
+ * window behind it is dropped (pruneCarriedThreads); when that leaves no
+ * thread, the digest is asked for again without the previous one.
+ *
+ * Length: writers overrun the bullet limit the prompt sets, so every digest
+ * is held to it in code (capDigestBullets) before it is written.
  */
 
 import * as fs from 'fs/promises';
@@ -69,17 +75,24 @@ import {
 	rollupBlockStartMs,
 	rollupDigestRelativePath,
 } from '../../shared/computer-history/paths';
-import { readIndex } from '../../shared/computer-history/reader';
+import { eventSearchFields, readIndex, readSegment } from '../../shared/computer-history/reader';
 import type { ComputerHistoryConfig, SegmentIndexEntry } from '../../shared/computer-history/types';
 import {
 	DIGEST_ACCURACY_RULES,
+	MAX_DIGEST_BULLETS,
+	MAX_ROLLUP_BULLETS,
 	MIN_EVENTS_FOR_PREVIOUS_DIGEST,
 	PREVIOUS_DIGEST_LOOKBACK_WINDOWS,
 	PREVIOUS_DIGEST_RULE,
 	digestFormatInstructions,
 	formatDigestSources,
 } from '../../shared/computer-history/digestFormat';
-import { digestRepeatsPrevious, splitDigestBody } from '../../shared/computer-history/digestBody';
+import {
+	capDigestBullets,
+	digestRepeatsPrevious,
+	pruneCarriedThreads,
+	splitDigestBody,
+} from '../../shared/computer-history/digestBody';
 import { SCREEN_REDACTION_OPTIONS, redactSecrets } from '../../shared/redactSecrets';
 import type { DigestStatus } from '../../shared/computer-history/status';
 import type { HistoryDigestRequest, HistoryDigestWriter } from '../local-models/history-digests';
@@ -176,15 +189,13 @@ export function buildRollupPrompt(opts: {
 	].join('\n');
 }
 
-/** Whether `answer` restates the digest file at `previousPath` (unreadable = no). */
-async function repeatsDigestFile(previousPath: string, answer: string): Promise<boolean> {
-	let previous: string;
+/** The summary of the digest file at `path`, or null when it is gone. */
+async function readDigestSummary(digestPath: string): Promise<string | null> {
 	try {
-		previous = await fs.readFile(previousPath, 'utf-8');
+		return splitDigestBody(await fs.readFile(digestPath, 'utf-8')).summary;
 	} catch {
-		return false; // cleared or pruned since it was picked: nothing to compare
+		return null; // cleared or pruned since it was picked: nothing to compare
 	}
-	return digestRepeatsPrevious(splitDigestBody(previous).summary, answer);
 }
 
 async function exists(abs: string): Promise<boolean> {
@@ -507,18 +518,34 @@ export class DigestScheduler {
 				? await this.previousDigestPath(startMs)
 				: null;
 		let written = await this.ask(digests, request(previousDigestPath));
-		if (
-			written !== null &&
-			previousDigestPath &&
-			(await repeatsDigestFile(previousDigestPath, written.answer))
-		) {
-			this.deps.log?.(
-				'info',
-				`Computer History digest for ${windowStartIso} restated the previous digest; asking again without it`
+		const previous =
+			written !== null && previousDigestPath ? await readDigestSummary(previousDigestPath) : null;
+		if (written !== null && previous !== null) {
+			const events = await readSegment(this.deps.storeDir, entry.file);
+			const pruned = pruneCarriedThreads(
+				previous,
+				written.answer,
+				events.flatMap(eventSearchFields).join('\n')
 			);
-			written = await this.ask(digests, request(null));
+			if (
+				digestRepeatsPrevious(previous, written.answer) ||
+				(pruned.dropped.length > 0 && pruned.threadsLeft === 0)
+			) {
+				this.deps.log?.(
+					'info',
+					`Computer History digest for ${windowStartIso} restated the previous digest; asking again without it`
+				);
+				written = await this.ask(digests, request(null));
+			} else if (pruned.dropped.length > 0) {
+				this.deps.log?.(
+					'info',
+					`Computer History digest for ${windowStartIso} carried ${pruned.dropped.length} thread(s) over from the previous digest with nothing in this window; dropped them`
+				);
+				written = { ...written, answer: pruned.summary };
+			}
 		}
 		if (written === null) return;
+		const answer = capDigestBullets(written.answer, MAX_DIGEST_BULLETS).summary;
 		// The writer can take minutes. Re-check right before writing: the user
 		// may have stopped the feature, cleared this window, or the segment may
 		// be gone (retention, clear --all). A digest must never outlive it.
@@ -532,7 +559,7 @@ export class DigestScheduler {
 				'',
 				`Segment: \`${entry.file}\` (${entry.events} events). Written by ${written.writtenBy}.`,
 			],
-			written.answer
+			answer
 		);
 		this.last15mFile = rel;
 		this.last15mAt = new Date(this.now()).toISOString();
@@ -564,7 +591,7 @@ export class DigestScheduler {
 				'',
 				`From ${inputs.length} ${SEGMENT_MINUTES}-minute digest(s). Written by ${written.writtenBy}.`,
 			],
-			written.answer,
+			capDigestBullets(written.answer, MAX_ROLLUP_BULLETS).summary,
 			formatDigestSources(
 				inputs.map((abs) => path.relative(this.deps.storeDir, abs).split(path.sep).join('/'))
 			)

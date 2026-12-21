@@ -14,8 +14,10 @@ import {
 	stopProfiling,
 	getProfilingStatus,
 	finalizeCapture,
+	handOffProfileToAgent,
 } from '../../../profiling';
 import type { MessageHandlerFn } from './shared';
+import { readProfilingStartOptions } from '../../../../shared/profilingOptions';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
 /**
@@ -32,12 +34,18 @@ export async function handleProfilingStart(
 	message: WebClientMessage
 ): Promise<void> {
 	try {
-		// 'cli' origin: the buffer watchdog must NOT end this recording through
-		// the desktop UI. That flow raises a save dialog and writes wherever the
-		// user picks, which would hijack an unattended capture loop and put the
-		// bundle somewhere the caller never looks. A CLI capture sees
-		// `autoStopRequested` in `profiling status` and stops itself.
-		const status = await startProfiling(undefined, 'cli');
+		// `--max` and `--send-to` carry the same options the desktop start dialog
+		// does, and they stay with the recording, so every stop path honors them.
+		const options = readProfilingStartOptions(message);
+		// A plain CLI capture is 'cli' origin: the buffer watchdog must NOT end it
+		// through the desktop flow, which would write the bundle somewhere the
+		// caller never looks. It sees `autoStopRequested` in `profiling status` and
+		// stops itself. With a time cap or a target agent the caller has asked the
+		// APP to finish the capture (the cap ends it; the bundle goes to an agent,
+		// not to a script), so it ends through the same auto-stop path a desktop
+		// capture uses: saved to the Desktop, then handed off.
+		const appFinished = options.maxDurationMs !== null || options.sendTo !== null;
+		const status = await startProfiling(undefined, appFinished ? 'desktop' : 'cli', options);
 		ctx.send(client, {
 			type: 'profiling_start_result',
 			success: true,
@@ -45,6 +53,8 @@ export async function handleProfilingStart(
 			startedAt: status.startedAt,
 			categories: status.categories,
 			bufferSizeKb: status.bufferSizeKb,
+			maxDurationMs: status.maxDurationMs,
+			sendTo: status.sendTo,
 			requestId: message.requestId,
 		});
 	} catch (error) {
@@ -82,6 +92,10 @@ export function handleProfilingStatus(
 		peakBufferPercent: status.peakBufferPercent,
 		bufferSizeKb: status.bufferSizeKb,
 		autoStopRequested: status.autoStopRequested,
+		autoStopReason: status.autoStopReason,
+		maxDurationMs: status.maxDurationMs,
+		remainingMs: status.remainingMs,
+		sendTo: status.sendTo,
 		requestId: message.requestId,
 	});
 }
@@ -136,6 +150,18 @@ export async function handleProfilingStop(
 		await fs.mkdir(path.dirname(outputPath), { recursive: true });
 		const finalized = await finalizeCapture(tracePath, outputPath, outcome);
 		logger.info(`[Profiling] CLI capture saved: ${finalized.path} (${durationMs}ms trace)`);
+		// A target chosen at start is honored when the CLI stops, too.
+		const sendNewTab = ctx.callbacks.newAITabWithPrompt;
+		const handoff =
+			outcome.sendTo && sendNewTab
+				? await handOffProfileToAgent(finalized.path, outcome.sendTo, sendNewTab)
+				: outcome.sendTo
+					? {
+							...outcome.sendTo,
+							delivered: false,
+							error: 'Maestro desktop cannot open agent tabs right now',
+						}
+					: null;
 		// An unattended capture -> analyze loop has nobody watching a modal, so
 		// completeness travels in the result. A caller that keeps analyzing
 		// truncated bundles without knowing it is the failure mode this whole
@@ -147,7 +173,9 @@ export async function handleProfilingStop(
 			durationMs,
 			peakBufferPercent: outcome.peakBufferPercent,
 			autoStopped: outcome.autoStopped,
+			autoStopReason: outcome.autoStopReason,
 			bufferExhausted: outcome.bufferExhausted,
+			handoff,
 		});
 	} catch (error) {
 		const errMsg = error instanceof Error ? error.message : String(error);

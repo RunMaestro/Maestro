@@ -112,12 +112,13 @@ vi.mock('../../../../shared/platformDetection', () => ({
 }));
 
 // Mock fs.existsSync so the shared Claude spawn-mode resolver's maestro-p binary
-// existence check passes.
+// existence check passes. No app.asar: a dev layout, as a desktop main process
+// (which sets process.resourcesPath) never looks for one beside maestro-p.
 vi.mock('fs', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('fs')>();
 	return {
 		...actual,
-		existsSync: vi.fn(() => true),
+		existsSync: vi.fn((p: unknown) => !String(p).includes('app.asar')),
 	};
 });
 

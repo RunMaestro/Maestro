@@ -280,4 +280,11 @@ export const FEATURES_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: null,
 		category: 'internal',
 	},
+	profilingStartChoice: {
+		description:
+			'Last choices in the Start Performance Profiling dialog: how long a capture runs (maxDuration: 30s, 1m, 2m, 5m, or full) and whether the saved profile is sent to an agent (sendTo, agentId). The dialog opens on them. Null until the dialog is first used.',
+		type: 'object',
+		default: null,
+		category: 'internal',
+	},
 };

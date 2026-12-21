@@ -98,9 +98,9 @@ describe.skipIf(!canLoadNodeSqlite())('s1_decisions', () => {
 				'tab_id',
 				'cached',
 			]);
-			expect(getCurrentVersion(db)).toBe(24);
-			expect(getTargetVersion()).toBe(24);
-			expect(STATS_DB_VERSION).toBe(24);
+			expect(getCurrentVersion(db)).toBe(25);
+			expect(getTargetVersion()).toBe(25);
+			expect(STATS_DB_VERSION).toBe(25);
 		});
 
 		it('indexes the two columns a read filters on', () => {
@@ -130,7 +130,7 @@ describe.skipIf(!canLoadNodeSqlite())('s1_decisions', () => {
 
 			runMigrations(older);
 
-			expect(getCurrentVersion(older)).toBe(24);
+			expect(getCurrentVersion(older)).toBe(25);
 			expect(columnNames(older, 's1_decisions')).toContain('outcome');
 			expect(older.prepare('SELECT COUNT(*) AS n FROM local_model_runs').get()).toEqual({ n: 1 });
 		});

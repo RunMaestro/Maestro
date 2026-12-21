@@ -76,6 +76,12 @@ const ALLOWED: Record<string, Array<{ line: string; why: string }>> = {
 			why: 'A cache key, so one path on two machines is two images.',
 		},
 	],
+	'ProfilingStartModal.tsx': [
+		{
+			line: "hint: isSessionRemote(a) ? 'file is on this Mac' : undefined,",
+			why: 'Every agent is listed in every mode; the hint states a fact: the hand-off prompt names a bundle path on this machine.',
+		},
+	],
 	'FilePreview/MediaViewer.tsx': [
 		{
 			line: "{isRemote ? 'Cannot Play This Stream' : 'Cannot Play This File'}",

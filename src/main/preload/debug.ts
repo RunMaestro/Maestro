@@ -13,6 +13,12 @@ import {
 	type AutoRunSnapshotReply,
 	type DebugPackageOptions,
 } from '../../shared/debugPackage';
+import type {
+	ProfilingAutoStopReason,
+	ProfilingHandoffResult,
+	ProfilingSendTarget,
+	ProfilingStartOptions,
+} from '../../shared/profilingOptions';
 
 import type { AppStatsSnapshot } from '../../shared/appStats';
 import type { VoiceSelfTestReport } from '../acappella/voice-self-test';
@@ -70,18 +76,26 @@ export interface ProfilingStatusResponse {
 	bufferPercent: number;
 	peakBufferPercent: number;
 	bufferSizeKb: number;
-	/** True once the watchdog has asked for the recording to end. */
+	/** True once the watchdog or the time cap has asked for the recording to end. */
 	autoStopRequested: boolean;
+	/** Which of the two asked; null until one does. */
+	autoStopReason?: ProfilingAutoStopReason | null;
+	/** Time cap chosen at start, in ms; null runs until the buffer fills. */
+	maxDurationMs?: number | null;
+	/** Ms left before the cap ends the recording; null with no cap. */
+	remainingMs?: number | null;
+	/** Agent that receives the saved bundle; null when none was chosen. */
+	sendTo?: ProfilingSendTarget | null;
 	error?: string;
 }
 
 /**
- * Emitted when the buffer watchdog ends a recording (debug:profilingAutoStopped).
- * The renderer responds by opening the capture modal, which runs the ordinary
- * stop-and-save flow.
+ * Emitted when the buffer watchdog or the time cap ends a recording
+ * (debug:profilingAutoStopped). The renderer responds by running the ordinary
+ * stop-and-save flow in the background.
  */
 export interface ProfilingAutoStoppedEvent extends Omit<ProfilingStatusResponse, 'success'> {
-	reason: 'buffer-full';
+	reason: ProfilingAutoStopReason;
 }
 
 /**
@@ -96,10 +110,14 @@ export interface StopProfilingResponse {
 	durationMs: number;
 	/** Highest trace-buffer usage the recording reached, 0-1. */
 	peakBufferPercent?: number;
-	/** The buffer watchdog ended the recording rather than the user. */
+	/** The buffer watchdog or the time cap ended the recording rather than the user. */
 	autoStopped?: boolean;
+	/** Which one ended it; null for a stop the user asked for. */
+	autoStopReason?: ProfilingAutoStopReason | null;
 	/** Usage hit the stop threshold; the trace may be missing events. */
 	bufferExhausted?: boolean;
+	/** What became of handing the bundle to the agent chosen at start; null when none was. */
+	handoff?: ProfilingHandoffResult | null;
 	error?: string;
 }
 
@@ -157,8 +175,8 @@ export function createDebugApi() {
 		getProfilingStatus: (): Promise<ProfilingStatusResponse> =>
 			ipcRenderer.invoke('debug:getProfilingStatus'),
 
-		startProfiling: (): Promise<ProfilingStatusResponse> =>
-			ipcRenderer.invoke('debug:startProfiling'),
+		startProfiling: (options?: ProfilingStartOptions): Promise<ProfilingStatusResponse> =>
+			ipcRenderer.invoke('debug:startProfiling', options),
 
 		stopProfiling: (): Promise<StopProfilingResponse> => ipcRenderer.invoke('debug:stopProfiling'),
 

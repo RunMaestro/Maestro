@@ -346,6 +346,24 @@ describe('exclusions, time parsing, kinds', () => {
 		expect(isBuiltInBlockedApp({ id: 'com.sparrowwallet.sparrow', name: 'S' })).toBe(true);
 	});
 
+	it('blocks the macOS admin-password sheet (SecurityAgentHelper) by id and by name', () => {
+		expect(builtInBlockedApps('macos')).toContain('com.apple.securityagenthelper.arm64');
+		expect(builtInBlockedApps('macos')).toContain('com.apple.securityagenthelper.x86_64');
+		// The helper reports the id with its original case; the re-check folds it.
+		expect(isBuiltInBlockedApp({ id: 'com.apple.SecurityAgentHelper.arm64', name: 'Other' })).toBe(
+			true
+		);
+		expect(isBuiltInBlockedApp({ id: 'com.example.unknown', name: 'SecurityAgentHelper' })).toBe(
+			true
+		);
+	});
+
+	it('blocks the macOS lock and login screen (loginwindow) by id and by name', () => {
+		expect(builtInBlockedApps('macos')).toContain('com.apple.loginwindow');
+		expect(isBuiltInBlockedApp({ id: 'com.apple.loginwindow', name: 'loginwindow' })).toBe(true);
+		expect(isBuiltInBlockedApp({ id: 'com.example.unknown', name: 'loginwindow' })).toBe(true);
+	});
+
 	it('lists the built-ins that apply on a platform, by name and category', () => {
 		const mac = builtInExclusions('macos');
 		expect(mac).toContainEqual({ label: 'Keychain Access', category: 'password-manager' });

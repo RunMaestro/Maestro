@@ -291,6 +291,17 @@ describe('filterTextByLinesHelper', () => {
 // ============================================================================
 
 describe('stripMarkdown', () => {
+	it('strips HTML tags and comments only when asked, keeping their text', () => {
+		const input = '<svg width="60"><text x="16">Draft</text><!-- note --></svg> a < b';
+		expect(stripMarkdown(input)).toBe(input);
+		const stripped = stripMarkdown(input, { htmlTags: 'strip' });
+		expect(stripped.replace(/\s+/g, ' ').trim()).toBe('Draft a < b');
+	});
+
+	it('keeps HTML tags inside code when stripping tags', () => {
+		expect(stripMarkdown('use `<div>` here', { htmlTags: 'strip' })).toBe('use <div> here');
+	});
+
 	it('strips code blocks keeping content', () => {
 		const input = '```javascript\nconst x = 1;\nconsole.log(x);\n```';
 		expect(stripMarkdown(input)).toBe('const x = 1;\nconsole.log(x);');

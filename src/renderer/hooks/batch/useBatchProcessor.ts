@@ -38,6 +38,7 @@ import type { AutoRunRemoteControl } from '../../../shared/autoRunRemote';
 import type { AutoRunControl } from '../../../shared/maestro-lib/client/peer-actions';
 import {
 	controlHostedAutoRun,
+	HostedAutoRunNotStartedError,
 	hostedTargetOf,
 	startHostedAutoRun,
 } from '../../services/hostedTurns';
@@ -433,8 +434,11 @@ export function useBatchProcessor({
 			}
 			// A hosted agent's run is driven by its host; its progress draws here as this record's run.
 			const session = sessionOf(sessionId);
+			// It resolves once the host took the run and rejects when the host refused it.
 			if (hostedTargetOf(session) && session) {
-				await startHostedAutoRun(session, config, folderPath);
+				if (!(await startHostedAutoRun(session, config, folderPath))) {
+					throw new HostedAutoRunNotStartedError();
+				}
 				return;
 			}
 			if (config.goalConfig) {

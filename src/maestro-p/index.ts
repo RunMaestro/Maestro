@@ -32,12 +32,28 @@ import { JsonlTailer, type ParseErrorPayload } from './jsonl-tailer';
 import {
 	isSlashCommandPrompt,
 	localCommandOutput,
+	derivedFromSessionIds,
+	isConversationRow,
+	localCommandName,
+	promptBlockedByHookMessage,
+	rotatesSession,
 	unknownSlashCommandError,
 } from './local-command-row';
 import { extractExitPlanText } from './plan-mode';
 import { extractAskUserQuestionText } from './ask-user-question';
-import { checkPromptEcho, isPromptEchoVerifiable, promptEchoText } from './prompt-echo';
-import { isRowFromBeforeRun, provesTurnStarted, rowTimestampMs } from './turn-start';
+import {
+	checkPromptEcho,
+	echoHasUntypedText,
+	isPromptEchoVerifiable,
+	promptEchoText,
+} from './prompt-echo';
+import {
+	answersEarlierRun,
+	isRowFromBeforeRun,
+	provesTurnStarted,
+	rowTimestampMs,
+	toolUseIds,
+} from './turn-start';
 import { collectAssistantText, ReplyText } from './reply-text';
 import {
 	discoverSessionId,
@@ -55,6 +71,7 @@ import {
 	type SteeringResultFrame,
 } from '../shared/chatSteering';
 import { expandTilde } from '../shared/pathUtils';
+import { createAwakeClock, type AwakeTimer } from '../shared/awakeClock';
 import {
 	ensureSteeringSocketDir,
 	startSteeringServer,
@@ -74,7 +91,14 @@ import {
 	readyTimeoutMessage,
 	startupDialogBlockedMessage,
 } from './timeout-report';
-import { PROMPT_TAB_SPACES, TuiDriver } from './tui-driver';
+import {
+	PROMPT_TAB_SPACES,
+	TuiDriver,
+	composerCommandWord,
+	escapeComposerModeKey,
+	expandPromptTabs,
+	normalizeInjectedText,
+} from './tui-driver';
 import { OpenToolCalls, skipsPermissionPrompts, withPermissionBypass } from './open-tool-calls';
 import { parseStreamTokenCount, StreamProgress } from './stream-progress';
 import {
@@ -83,7 +107,7 @@ import {
 	readLastClaudeCostState,
 	type ClaudeCostState,
 } from '../shared/claudeCostTracker';
-import { TurnUsage } from './turn-usage';
+import { TurnUsage, turnLimitStop, type TurnLimitStop } from './turn-usage';
 import { hasBlockOfType, SubagentStream, SubagentWatcher } from './subagent-watcher';
 import { initModelFromEntry, lastModelAttachment, resolveInitModel } from './init-model';
 import { parseUsage } from './usage-parser';
@@ -188,9 +212,12 @@ program
 			'Argument handling:',
 			'  - Prompt-input flags (consumed): -p, --print, --prompt',
 			'  - maestro-p flags (consumed):    --status, --stream-thinking, --max-wait, --first-byte-timeout, --ready-timeout, --help, --version',
+			'  - Limits (consumed, enforced):   --max-turns, --max-budget-usd; the TUI ignores them, so maestro-p stops',
+			'    the turn at one and reports it as `claude -p` does (error_max_turns, error_max_budget_usd).',
 			'  - Stripped (dropped with warning): --output-format, --input-format, --verbose',
 			'  - Permissions: --dangerously-skip-permissions is added, as `claude -p` never stops on a',
-			'    permission prompt; an explicit --permission-mode (e.g. plan, for read-only) is kept.',
+			'    permission prompt; an explicit --permission-mode (e.g. plan, for read-only) is kept, and a',
+			'    permission prompt on such a turn is refused with a reason, as claude -p refuses it.',
 			'  - Everything else is forwarded verbatim to the spawned `claude` TUI.',
 			'',
 			'Environment:',
@@ -288,12 +315,48 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			`maestro-p: warning: the prompt contains tab characters; claude's TUI input cannot hold a literal tab, so each one is sent as ${PROMPT_TAB_SPACES} spaces.\n`
 		);
 	}
+	// Typed raw, a CR is the Enter key (a Windows CRLF paste submits its first
+	// line alone) and every other control byte is a keystroke: the ESC opening a
+	// pasted color code interrupts, Ctrl+C quits. A leading `!` would open shell
+	// mode and run the prompt as a command. Steering already types its text
+	// through normalizeInjectedText; the prompt goes the same way, and the echo
+	// check compares against what was typed, not the raw input.
+	const typedPrompt = normalizeInjectedText(prompt);
+	if (typedPrompt !== escapeComposerModeKey(expandPromptTabs(prompt.replace(/\r\n?/g, '\n')))) {
+		process.stderr.write(
+			"maestro-p: warning: the prompt contains terminal control characters or escape sequences; they are keystrokes to claude's TUI, so they were removed.\n"
+		);
+	}
+	prompt = typedPrompt;
 
 	const cwd = process.cwd();
 	const configDir = resolveConfigDir();
 	const binPath = resolveBinPath();
 	const emitter = new JsonEmitter();
 	const startMs = Date.now();
+
+	// Ends a run that never spawned claude: an init and a failed result on the
+	// wire, then the exit once stdout drains (asynchronous on a macOS pipe).
+	const failBeforeSpawn = (error: string, exitCode: number, sessionId = ''): Promise<never> => {
+		emitter.emitInit({ sessionId, model: null, cwd });
+		emitter.emitResult({ sessionId, durationMs: Date.now() - startMs, isError: true, error });
+		cleanupStreamJsonImages(tempImagePaths);
+		process.stdout.write('', () => process.exit(exitCode));
+		return new Promise<never>(() => undefined);
+	};
+
+	// `exit` and its kin quit claude's TUI, and a lone `/` runs whatever command
+	// heads its list (see composerCommandWord). Nothing typed keeps them text, so
+	// refuse before spawning rather than end the turn as an anonymous tui_exited.
+	const commandWord = composerCommandWord(prompt);
+	if (commandWord !== null) {
+		const message =
+			commandWord === '/'
+				? 'A lone "/" runs the first command in claude\'s command list, so Maestro did not send it. Name the command, for example "/compact".'
+				: `"${commandWord}" on its own quits claude's TUI, so Maestro did not send it. Add a word to send it to the model.`;
+		process.stderr.write(`maestro-p: ${message}\n`);
+		return failBeforeSpawn(message, 8, args.resumeSessionId ?? '');
+	}
 
 	// Resuming an id with no transcript behind it cannot work: claude's TUI quits
 	// on it and the turn dies as an anonymous `tui_exited`. That is every tab of
@@ -305,17 +368,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		if (!fs.existsSync(transcriptPath)) {
 			const message = noConversationFoundMessage(args.resumeSessionId);
 			process.stderr.write(`maestro-p: ${message} (no transcript at ${transcriptPath})\n`);
-			emitter.emitInit({ sessionId: args.resumeSessionId, model: null, cwd });
-			emitter.emitResult({
-				sessionId: args.resumeSessionId,
-				durationMs: Date.now() - startMs,
-				isError: true,
-				error: message,
-			});
-			cleanupStreamJsonImages(tempImagePaths);
-			// stdout is asynchronous on a macOS pipe: exit once the envelope drains.
-			process.stdout.write('', () => process.exit(9));
-			return new Promise<never>(() => undefined);
+			return failBeforeSpawn(message, 9, args.resumeSessionId);
 		}
 	}
 
@@ -342,20 +395,25 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			process.stderr.write(
 				`maestro-p: --continue found no earlier conversation for ${cwd}. Failing with no_conversation.\n`
 			);
-			emitter.emitInit({ sessionId: '', model: null, cwd });
-			emitter.emitResult({
-				sessionId: '',
-				durationMs: Date.now() - startMs,
-				isError: true,
-				error: 'no_conversation',
-			});
-			// stdout is asynchronous on a macOS pipe: exit once the envelope drains.
-			process.stdout.write('', () => process.exit(1));
-			return new Promise<never>(() => undefined);
+			return failBeforeSpawn('no_conversation', 1);
 		}
 		resumeSessionId = latest;
 		passThroughArgs = passThroughArgs.filter((a) => a !== '--continue' && a !== '-c');
 		passThroughArgs.push('--resume', latest);
+	}
+
+	// A fork writes the conversation to a NEW transcript while the resume path
+	// tails the one it resumed, and a run with no session persistence writes none,
+	// so the turn was never seen and the run rode out its first-byte budget
+	// (measured: first_byte_timeout at 40s). Maestro runs both through
+	// `claude --print` (see ephemeralForkArgs), so refuse them here.
+	const printOnlyFlag = passThroughArgs.find(
+		(a) => a === '--fork-session' || a === '--no-session-persistence'
+	);
+	if (printOnlyFlag !== undefined) {
+		const message = `${printOnlyFlag} is not supported by maestro-p, which follows the turn in the session transcript; run it with claude --print.`;
+		process.stderr.write(`maestro-p: ${message}\n`);
+		return failBeforeSpawn(message, 1, resumeSessionId ?? '');
 	}
 
 	let freshSessionId: string | null = null;
@@ -374,13 +432,25 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	// otherwise leaves this off, so it is enabled exactly when a steering socket was
 	// named rather than unconditionally: the capture is bounded but not free.
 	const steeringEnabled = !!process.env[STEERING_SOCKET_ENV_VAR]?.trim();
+	// Every budget below (ready, first byte, silence) is measured in awake time:
+	// a Mac that sleeps mid-turn must not have the turn killed on its next wake.
+	const clock = createAwakeClock();
+	// A turn that keeps its own `--permission-mode` (read-only is `plan`) can meet
+	// a permission prompt mid-turn, which `claude -p` would refuse; the driver
+	// refuses it off the screen (see permission-prompt.ts).
+	const permissionsBypassed = skipsPermissionPrompts(passThroughArgs);
+	const refusePermissionPrompts = !permissionsBypassed;
 	const driver = new TuiDriver({
 		binPath,
 		args: withEnvApiKeyHelper(passThroughArgs, childEnv),
 		cwd,
 		env: childEnv,
-		captureScreen: steeringEnabled,
+		// A slash command's Enter retries need the screen as proof (see
+		// SLASH_RETRY_QUIET_MS); such a turn is short, so its capture stays small.
+		captureScreen: steeringEnabled || isSlashCommandPrompt(prompt) || refusePermissionPrompts,
+		refusePermissionPrompts,
 		readyTimeoutMs: args.readyTimeoutSeconds * 1000,
+		clock,
 		dialogRules: dialogRules.rules,
 	});
 
@@ -423,17 +493,30 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	let resultEmitted = false;
 	let watchdogTimer: NodeJS.Timeout | null = null;
 	let graceTimer: NodeJS.Timeout | null = null;
+	// A slash-command prompt's output row arrived: the turn ends with its grace.
+	let localCommandEnded = false;
+	// True once this turn wrote an assistant row; see promptBlockedByHookMessage.
+	let assistantRowSeen = false;
+	// claude put the prompt back in its editor (see promptBlockedByHookMessage),
+	// where `/quit` would be appended to it and submitted.
+	let promptBackInComposer = false;
 	// Fires if no JSONL entry has arrived within firstByteTimeoutSeconds of the
 	// TUI starting. Distinct from the idle watchdog: this catches a turn that
 	// NEVER produces output (prompt lost to a startup modal, claude wedged
 	// pre-turn), failing fast instead of riding the full idle budget. Cleared
 	// the moment the first entry lands (see handleEntry).
-	let firstByteTimer: NodeJS.Timeout | null = null;
+	let firstByteTimer: AwakeTimer | null = null;
 	// Re-presses Enter on an interval until the first transcript byte lands, so
 	// a prompt parked behind slow MCP/plugin init still gets submitted. Cleared
 	// the instant the turn starts (markFirstEntrySeen) and on any finalize.
 	let resubmitTimer: NodeJS.Timeout | null = null;
 	let firstEntrySeen = false;
+	// Set as the prompt starts going in. On --resume the tailer runs from spawn,
+	// and a row before this cannot be the turn starting: claude has nothing to
+	// answer yet. A stopped remote claude still dying writes stamped rows then
+	// (see answersEarlierRun), and taking one as the turn starting let go of the
+	// startup screen before `ready` read the input editor off it.
+	let promptSendStarted = false;
 	// Set once the first prompt-echo row has been compared with what we typed.
 	let promptEchoChecked = false;
 	// That first prompt-echo row, so its replay from pendingEntries is not read
@@ -441,7 +524,9 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	let promptEchoRow: unknown = null;
 	// Tool calls claude has issued and not yet answered; see the idle watchdog.
 	const openToolCalls = new OpenToolCalls();
-	const permissionsBypassed = skipsPermissionPrompts(passThroughArgs);
+	// Every tool call this run saw claude make, to tell an earlier run's tool
+	// result from this turn's (see answersEarlierRun).
+	const toolCallsMade = new Set<string>();
 	const slashCommandPrompt = isSlashCommandPrompt(prompt);
 	let limitHit = false;
 	const reply = new ReplyText();
@@ -544,7 +629,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			graceTimer = null;
 		}
 		if (firstByteTimer) {
-			clearTimeout(firstByteTimer);
+			firstByteTimer.clear();
 			firstByteTimer = null;
 		}
 		if (resubmitTimer) {
@@ -564,7 +649,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		// stray tap would land inside a half-typed steer.
 		driver.noteTurnStarted();
 		if (firstByteTimer) {
-			clearTimeout(firstByteTimer);
+			firstByteTimer.clear();
 			firstByteTimer = null;
 		}
 		if (resubmitTimer) {
@@ -621,6 +706,8 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		isError: boolean;
 		error?: string;
 		exitCode: number;
+		// The turn stopped at a `claude -p` limit (`--max-turns`, `--max-budget-usd`).
+		limit?: TurnLimitStop;
 		// A Stop keeps its own exit code even after a quota limit: exit 2 makes
 		// the desktop replay the prompt through the API, which is the opposite of
 		// what the user just asked for.
@@ -708,11 +795,15 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			};
 			if (finalError !== undefined) resultOpts.error = finalError;
 			if (options.isError && options.screen) resultOpts.lastScreen = options.screen;
+			if (options.limit) resultOpts.limit = options.limit;
 			// Carry aggregated text/usage on success and on the limit-drain path
 			// (assistant emitted text BEFORE the limit was hit). Pure error paths
 			// (timeout, tui_exited) omit them.
 			if (!options.isError || errorIsLimit) {
 				resultOpts.result = reply.text;
+				resultOpts.usage = turnUsage.totals();
+			} else if (options.limit) {
+				// `claude -p` reports a limit stop's usage, not its text.
 				resultOpts.usage = turnUsage.totals();
 			}
 			// Spend is reported on every path, as `claude -p` does: a turn that
@@ -751,7 +842,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		// session. The next turn to resume it then reads that row as its own
 		// echo and fails with prompt_truncated. So a turn that never started
 		// is ended without typing anything (see TuiDriver.quit).
-		const quitOptions = { discardTypedInput: !firstEntrySeen };
+		const quitOptions = { discardTypedInput: !firstEntrySeen || promptBackInComposer };
 
 		if (options.stopped) {
 			stopTailers();
@@ -841,6 +932,20 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			return;
 		}
 
+		// A UserPromptSubmit hook blocked the prompt, so no turn is coming: end
+		// as `claude -p` does, with the hook's notice as a successful result, rather
+		// than waiting out `--max-wait` and failing as a timeout. Only before the
+		// turn's first reply: a steer the hook blocks mid-turn writes the same row,
+		// and that turn goes on.
+		const blockedByHook = assistantRowSeen ? null : promptBlockedByHookMessage(e);
+		if (blockedByHook !== null) {
+			process.stderr.write(`maestro-p: a UserPromptSubmit hook blocked the prompt.\n`);
+			promptBackInComposer = true;
+			reply.setIfEmpty(blockedByHook);
+			finalize({ isError: false, exitCode: 0 });
+			return;
+		}
+
 		// A local slash command (`/compact`, `/clear`) ends with its output row
 		// instead of an `end_turn`, so that row is the end of the turn (see
 		// local-command-row.ts). The result carries the session id the row was
@@ -858,6 +963,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			}
 			const commandOutput = localCommandOutput(e);
 			if (commandOutput !== null) {
+				localCommandEnded = true;
 				if (graceTimer) clearTimeout(graceTimer);
 				reply.setIfEmpty(commandOutput);
 				if (typeof e.sessionId === 'string' && e.sessionId) resolvedSessionId = e.sessionId;
@@ -886,6 +992,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		if (message && message.model === '<synthetic>') return;
 
 		if (e.type === 'assistant' && message) {
+			assistantRowSeen = true;
 			// Any new entry invalidates a pending end_turn grace timer.
 			if (graceTimer) {
 				clearTimeout(graceTimer);
@@ -895,6 +1002,18 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			turnUsage.note(message);
 			emitter.emitAssistantMessage(message);
 			openToolCalls.noteAssistant(message);
+
+			// The TUI ignores `claude -p`'s `--max-turns` and `--max-budget-usd`, so a turn that
+			// calls a tool past one is stopped here, before the tool's result feeds another reply,
+			// and reported as `claude -p` reports it (exit 1, as `claude -p` exits).
+			if (toolUseIds(e).length > 0) {
+				const limit = turnLimitStop(turnUsage, args);
+				if (limit) {
+					process.stderr.write(`maestro-p: ${limit.error}\n`);
+					finalize({ isError: true, exitCode: 1, limit });
+					return;
+				}
+			}
 
 			// Plan/read-only mode (`--permission-mode plan`) ends the turn with an
 			// ExitPlanMode tool call that parks the TUI on a blocking approval
@@ -924,6 +1043,11 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			if (message.stop_reason === 'end_turn') armEndTurnGrace();
 			return;
 		}
+
+		// What a local command writes after its output row is its own record for
+		// the model (`/context` logs its table again as a meta user row), not a
+		// new turn, so it must not reopen the turn its output row ended.
+		if (e.type === 'user' && message && localCommandEnded && e.isMeta === true) return;
 
 		if (e.type === 'user' && message) {
 			// A user entry after end_turn is typically a tool_result row;
@@ -973,6 +1097,14 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		promptEchoChecked = true;
 		promptEchoRow = e;
 		const mismatch = isPromptEchoVerifiable(prompt) ? checkPromptEcho(prompt, echo) : null;
+		if (mismatch && echoHasUntypedText(prompt, echo)) {
+			process.stderr.write(
+				'maestro-p: claude recorded a prompt this run did not type. Another turn is most likely running in the same session at the same time. Stopping the turn and failing with prompt_replaced.\n'
+			);
+			driver.kill('SIGTERM');
+			finalize({ isError: true, error: 'prompt_replaced', exitCode: 12 });
+			return;
+		}
 		if (mismatch) {
 			process.stderr.write(
 				`maestro-p: claude received a damaged prompt (${mismatch.receivedBytes} of ${mismatch.sentBytes} bytes; first missing text: "${mismatch.missingFrom}"). The terminal dropped part of the input. Stopping the turn and failing with prompt_truncated.\n`
@@ -1062,13 +1194,20 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			costState = cost;
 			return;
 		}
-		// A stamped row from this run means claude started the turn - cancel the
+		for (const id of toolUseIds(entry)) toolCallsMade.add(id);
+		// A result for a call this run never saw made closes a tool call of a run
+		// a stop cut short: claude's own `end_unknown` close at resume, or the
+		// result a stopped remote claude writes as it dies. It is not this turn
+		// starting, and on the wire it would answer a call this turn never made.
+		if (answersEarlierRun(entry, toolCallsMade)) return;
+		// A stamped row from this run, once the prompt is going in (see
+		// promptSendStarted), means claude started the turn - cancel the
 		// first-byte timer before the init-gating buffer logic so a pre-init
 		// entry still counts as "first byte". A SessionStart hook row does not
 		// (claude writes it at boot), and neither does an unstamped bookkeeping
 		// row: it may be the previous claude's exit flush, and on --resume those
 		// arrive while the TUI is still booting. See provesTurnStarted.
-		if (provesTurnStarted(entry, startMs)) markFirstEntrySeen();
+		if (promptSendStarted && provesTurnStarted(entry, startMs)) markFirstEntrySeen();
 		if (!initEmitted) {
 			if (entry && typeof entry === 'object') {
 				checkPromptEchoRow(entry as Record<string, unknown>);
@@ -1086,40 +1225,77 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	// `/clear` (and its `/reset` and `/new` aliases) moves claude onto a brand-new
 	// session and writes the command's output row THERE, so the transcript this
 	// run tails never sees the end of the turn and it rode out `--max-wait`.
-	// For a slash-command prompt, also watch the project folder for a session
-	// that appears after the prompt was sent, and let its local-command output
-	// row end the turn like any other. An ordinary command never rotates, so
-	// the watch just expires unused.
+	// For those commands, also watch the project folder for a session that
+	// appears after the prompt was sent, and let its local-command output row end
+	// the turn like any other.
+	//
+	// Only a session made FROM this one counts: its `derived-from` row names the
+	// session it cleared. Two tabs of one agent share a folder, and the watch used
+	// to take any new transcript there: an `/export` beside a tab starting a fresh
+	// session reported that tab's session id as its own (measured 2026-12-20). A
+	// transcript with no `derived-from` row (an older claude) is still taken on
+	// its output row; one derived from another session never is.
 	const watchRotatedSession = (currentSessionId: string, sentAt: number): void => {
-		if (!slashCommandPrompt) return;
-		discoverSessionId({
-			configDir,
-			cwd,
-			spawnTimestamp: sentAt,
-			excludeSessionIds: new Set([currentSessionId]),
-			timeoutMs: args.maxWaitSeconds * 1000,
-		}).then(
-			async (rotated) => {
-				if (finalized) return;
-				rotatedTailer = new JsonlTailer({ path: rotated.jsonlPath, skipExisting: false });
-				rotatedTailer.on('entry', (entry: unknown) => {
-					markFirstEntrySeen();
-					if (!initEmitted) {
-						initSessionId = rotated.sessionId;
-						emitInitNow();
-					}
-					// Only the command's own output row: the rest of the new
-					// session (its caveat and command-name rows) is not this turn's
-					// output.
-					if (localCommandOutput(entry) !== null) processEntry(entry);
-				});
-				rotatedTailer.on('parse-error', handleParseError);
-				await rotatedTailer.start();
-			},
-			() => {
-				// No new session: the command finished in the one being tailed.
-			}
-		);
+		if (!rotatesSession(prompt)) return;
+		const watch = (exclude: Set<string>): void => {
+			discoverSessionId({
+				configDir,
+				cwd,
+				spawnTimestamp: sentAt,
+				excludeSessionIds: exclude,
+				timeoutMs: args.maxWaitSeconds * 1000,
+				clock,
+			}).then(
+				async (rotated) => {
+					if (finalized) return;
+					const candidate = new JsonlTailer({ path: rotated.jsonlPath, skipExisting: false });
+					// Held here so finalize stops it, adopted or not.
+					rotatedTailer = candidate;
+					let origin: 'ours' | 'unknown' = 'unknown';
+					let rejected = false;
+					const reject = (): void => {
+						// Someone else's session: stop following it and keep watching
+						// for ours.
+						rejected = true;
+						candidate.stop();
+						watch(new Set([...exclude, rotated.sessionId]));
+					};
+					candidate.on('entry', (entry: unknown) => {
+						if (finalized || rejected) return;
+						const derivedFrom = derivedFromSessionIds(entry);
+						if (derivedFrom !== null) {
+							if (derivedFrom.includes(currentSessionId)) origin = 'ours';
+							else reject();
+							return;
+						}
+						const command = localCommandName(entry);
+						if (command !== null) {
+							if (origin === 'unknown' && !rotatesSession(command)) reject();
+							return;
+						}
+						const output = localCommandOutput(entry);
+						if (output === null) {
+							// A transcript with no `derived-from` row that holds a real
+							// prompt or reply is a fresh session someone else started.
+							if (origin === 'unknown' && isConversationRow(entry)) reject();
+							return;
+						}
+						markFirstEntrySeen();
+						if (!initEmitted) {
+							initSessionId = rotated.sessionId;
+							emitInitNow();
+						}
+						processEntry(entry);
+					});
+					candidate.on('parse-error', handleParseError);
+					await candidate.start();
+				},
+				() => {
+					// No new session: the command finished in the one being tailed.
+				}
+			);
+		};
+		watch(new Set([currentSessionId]));
 	};
 
 	const handleParseError = (payload: ParseErrorPayload): void => {
@@ -1265,6 +1441,31 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			screen: driver.getFailureScreen(),
 		});
 	});
+	// The screen side of the transcript's unknown-command row (see handleEntry): on
+	// a fresh session claude only paints the refusal, so without this the run
+	// waited out its whole first-byte budget.
+	driver.on('unknown-command', (refusal: string) => {
+		if (finalized || !slashCommandPrompt) return;
+		process.stderr.write(`maestro-p: claude refused the slash command: ${refusal}\n`);
+		finalize({ isError: true, error: refusal, exitCode: 8 });
+	});
+	// A slash command that opens a panel or picker (`/help`, a bare `/model`)
+	// never starts a turn, and an Enter would choose for the user. Close it
+	// unanswered and say why, instead of waiting out the first-byte budget.
+	driver.on('permission-refused', (heading: string) => {
+		process.stderr.write(
+			`maestro-p: refused a permission prompt mid-turn, as claude -p would: ${heading}\n`
+		);
+	});
+
+	driver.on('panel-opened', () => {
+		if (finalized || !slashCommandPrompt) return;
+		driver.closePanel();
+		const command = prompt.trim().split(/\s+/, 1)[0];
+		const message = `${command} opened an interactive panel that only works in a terminal, so Maestro closed it without choosing anything. If it takes an argument, give it one (for example "/export notes.md"); otherwise run it in a terminal.`;
+		process.stderr.write(`maestro-p: ${message}\n`);
+		finalize({ isError: true, error: message, exitCode: 8 });
+	});
 
 	// A Stop (SIGINT from the desktop's interrupt, or SIGTERM) ends the turn like
 	// any other ending: result envelope, `/quit`, then exit. Installed before
@@ -1306,7 +1507,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	// covers a TUI that never reaches its prompt; this covers a TUI that reaches
 	// the prompt but never starts a turn.
 	const firstByteTimeoutMs = args.firstByteTimeoutSeconds * 1000;
-	firstByteTimer = setTimeout(() => {
+	firstByteTimer = clock.setTimeout(() => {
 		if (finalized || firstEntrySeen) return;
 		// Dump the last screenful so the failure is diagnosable from stderr
 		// alone: an MCP-connecting banner, a blocking modal, or un-submitted
@@ -1345,6 +1546,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 				cwd,
 				fromSessionId: resumeSessionId,
 				since: accountSwitchAnsweredAt,
+				clock,
 			});
 			if (finalized) return settled();
 			if (fork) {
@@ -1375,6 +1577,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		watchSubagents(jsonlPath);
 		armInit(sessionId);
 		watchRotatedSession(sessionId, Date.now());
+		promptSendStarted = true;
 		// Await the whole paced prompt before the resubmit loop can press Enter.
 		await driver.send(prompt);
 		if (finalized) return settled();
@@ -1399,8 +1602,10 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			// "no first byte" - both should fail fast rather than ride the full
 			// --max-wait window. The FLOOR still covers a slow cold start.
 			timeoutMs: Math.max(DISCOVERY_TIMEOUT_FLOOR_MS, firstByteTimeoutMs),
+			clock,
 		});
 		if (freshSessionId) watchRotatedSession(freshSessionId, Date.now());
+		promptSendStarted = true;
 		// Await the whole paced prompt before the resubmit loop can press Enter.
 		await driver.send(prompt);
 		if (finalized) return settled();
@@ -1440,7 +1645,8 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	}
 	if (finalized) return settled();
 
-	// Watchdog: trips when no JSONL bytes have arrived for maxWaitSeconds.
+	// Watchdog: trips when no JSONL bytes have arrived for maxWaitSeconds of
+	// awake time (time the machine slept is not the turn's silence).
 	// JsonlTailer seeds lastByteAt at start() time, so a fresh tailer with
 	// no data still gets the full window before timeout.
 	const streamProgress = new StreamProgress();
@@ -1462,7 +1668,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			streamProgress.observe(parseStreamTokenCount(driver.getLiveScreen()), now);
 		}
 		const lastByteAt = Math.max(transcriptAt, streamProgress.getLastProgressAt());
-		const idleMs = now - lastByteAt;
+		const idleMs = clock.awakeSince(lastByteAt);
 		if (idleMs > args.maxWaitSeconds * 1000) {
 			// A tool still running unattended (a long `npm test`, a subagent) is
 			// expected silence, not a stall, up to the ceiling (see open-tool-calls.ts).

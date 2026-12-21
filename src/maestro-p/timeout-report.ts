@@ -6,7 +6,9 @@
 // API call each look different), and it is gone the moment finalize() quits
 // the TUI. So every timeout path writes the last screenful to stderr before
 // finalizing, which makes the failure diagnosable from the caller's log alone.
-// All of them share this one format so a log scraper matches a single header.
+// A startup dialog that blocks the run and a TUI that exits early report the
+// same way. All of them share this one format so a log scraper matches a
+// single header, which names no cause: most of these are not timeouts.
 
 /**
  * Build a stderr report: the failure message, then the ANSI-stripped screen
@@ -14,8 +16,7 @@
  */
 export function formatScreenTailReport(message: string, screenTail: string): string {
 	return (
-		`maestro-p: ${message}\n` +
-		`maestro-p: last screen at timeout (ANSI-stripped tail):\n${screenTail}\n`
+		`maestro-p: ${message}\n` + `maestro-p: last screen (ANSI-stripped tail):\n${screenTail}\n`
 	);
 }
 

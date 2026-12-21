@@ -71,7 +71,8 @@ export class ProviderTranslationService extends NativeTranslationService {
 					);
 				return isAgentBusy({ ...agent, aiTabs: translationSessionTabs(agent, tabId) }, manager);
 			},
-			findCodexSessionFile: (id, root) => new CodexSessionStorage().findSessionFile(id, root),
+			findCodexSessionFile: (id, root, unreadable) =>
+				new CodexSessionStorage().findSessionFile(id, root, undefined, unreadable),
 			history: (id) => getHistoryManager().getEntries(id),
 			execGit: execGitReadOnly,
 			execFile: execFileNoThrow,

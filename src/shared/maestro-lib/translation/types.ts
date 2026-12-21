@@ -295,6 +295,14 @@ export class TranslationSourceBusyError extends Error {
 	}
 }
 
+/** The provider confirmed the selected native session is absent (never raised for an unreadable one). */
+export class NativeSessionMissingError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'NativeSessionMissingError';
+	}
+}
+
 export interface TranslationAdapter extends TranslationVersionSupport {
 	provider: ToolType;
 	extract(

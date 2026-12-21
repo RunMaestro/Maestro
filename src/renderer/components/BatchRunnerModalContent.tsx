@@ -493,6 +493,8 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 		setExitCriteria,
 		maxIterations,
 		setMaxIterations,
+		persistDays,
+		setPersistDays,
 		flushGoalConfig,
 	} = useGoalDrivenConfig({ sessionId, activeSession });
 
@@ -876,7 +878,12 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 						prompt: crewDraftPreamble ?? '',
 						loopEnabled: false,
 						maxLoops: null,
-						goalConfig: { goal: goal.trim(), exitCriteria: exitCriteria.trim(), maxIterations },
+						goalConfig: {
+							goal: goal.trim(),
+							exitCriteria: exitCriteria.trim(),
+							maxIterations,
+							...(persistDays !== null && { persistDays }),
+						},
 						...(worktreeTarget && { worktreeTarget }),
 						...(effectiveRunModel && { model: effectiveRunModel }),
 						...(runRunOn && { runOn: runRunOn }),
@@ -1237,9 +1244,11 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 							goal={goal}
 							exitCriteria={exitCriteria}
 							maxIterations={maxIterations}
+							persistDays={persistDays}
 							onGoalChange={setGoal}
 							onExitCriteriaChange={setExitCriteria}
 							onMaxIterationsChange={setMaxIterations}
+							onPersistDaysChange={setPersistDays}
 						/>
 					) : (
 						<DocumentsPanel

@@ -2864,6 +2864,13 @@ describe('createWsMaestroClient', () => {
 				effort: 'low',
 			});
 			expect(message).not.toHaveProperty('model');
+			expect(message).not.toHaveProperty('persistDays');
+		});
+
+		it('sends a persistence window in days', async () => {
+			setReply('launch_goal_run', { tabId: A1_TAB });
+			await client.autoRun.launchGoal(A1, { goal: 'g', persistDays: 7 });
+			expect(bridge.sent('launch_goal_run')[0]).toMatchObject({ persistDays: 7 });
 		});
 
 		it('says a busy agent is rejected', async () => {

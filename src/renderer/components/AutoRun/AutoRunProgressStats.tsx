@@ -74,7 +74,22 @@ function goalColumns(
 	const inFlight = goalLoopInFlight(finished, max);
 	const avgLoopMs = loops && finished > 0 ? loops.completedActiveMs / finished : 0;
 	const delta = loops?.lastDelta ?? null;
-	const nearStall = loops !== undefined && loops.flatStreak > 0;
+	// A persisting run does not stop on a stall, so the stall count would mislead:
+	// the column names the window's end instead.
+	const persistUntil = loops?.persistUntil ?? null;
+	const nearStall = persistUntil === null && loops !== undefined && loops.flatStreak > 0;
+	const lastLoopSub =
+		persistUntil !== null
+			? `persists until ${formatTimestamp(persistUntil, 'smart')}`
+			: delta === null || !loops
+				? 'after loop 1'
+				: `stall ${loops.flatStreak} of ${loops.flatLimit}`;
+	const lastLoopTitle =
+		persistUntil !== null
+			? `Progress the last finished loop gained. Persistence keeps this run going until ${formatTimestamp(persistUntil, 'full')}, whatever the agent reports; Stop ends it sooner.`
+			: loops
+				? `Progress the last finished loop gained. The run stops as stalled after ${loops.flatLimit} loops in a row with no gain.`
+				: undefined;
 
 	return [
 		{
@@ -96,10 +111,7 @@ function goalColumns(
 			id: 'remaining',
 			label: 'Last loop',
 			value: delta === null ? '-' : formatGoalDelta(delta),
-			sub:
-				delta === null || !loops
-					? 'after loop 1'
-					: `stall ${loops.flatStreak} of ${loops.flatLimit}`,
+			sub: lastLoopSub,
 			valueColor:
 				delta === null || delta === 0
 					? theme.colors.textMain
@@ -107,9 +119,7 @@ function goalColumns(
 						? theme.colors.success
 						: theme.colors.error,
 			subColor: nearStall ? theme.colors.warning : undefined,
-			title: loops
-				? `Progress the last finished loop gained. The run stops as stalled after ${loops.flatLimit} loops in a row with no gain.`
-				: undefined,
+			title: lastLoopTitle,
 		},
 	];
 }

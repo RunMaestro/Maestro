@@ -54,6 +54,17 @@ const LEADING_NON_ALPHANUMERIC = /^[^\p{L}\p{N}]+/u;
 export const stripLeadingEmojis = (str: string): string =>
 	str.replace(LEADING_EMOJI_RUN, '').trim();
 
+/** Every emoji-cluster character and every whitespace run, anywhere in a string. */
+const ANY_EMOJI_OR_SPACE = new RegExp(`(?:[${EMOJI_CLUSTER_CHARS}]|${EMOJI_JOINERS}|\\s)+`, 'gu');
+
+/**
+ * The key two agent names are compared by when "the agent called X" is meant:
+ * emoji and whitespace removed wherever they sit, case folded. "🎼 Maestro" and
+ * "maestro" match; "Maestro Cue" does not.
+ */
+export const agentNameMatchKey = (str: string): string =>
+	str.replace(ANY_EMOJI_OR_SPACE, '').toLowerCase();
+
 /**
  * The key a name is alphabetized by: the name from its first alphanumeric
  * character onward. Emojis, punctuation, and whitespace ahead of that character

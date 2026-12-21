@@ -572,6 +572,7 @@ export type ModalId =
 	| 'debugAgentProbe'
 	| 'widgetGallery'
 	| 'profilingCapture'
+	| 'profilingStart'
 	| 'playground'
 	| 'logViewer'
 	| 'processMonitor'

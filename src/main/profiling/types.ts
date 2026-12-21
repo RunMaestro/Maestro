@@ -10,6 +10,8 @@
  * https://ui.perfetto.dev. See CLAUDE-PERFORMANCE.md.
  */
 
+import type { ProfilingAutoStopReason, ProfilingSendTarget } from '../../shared/profilingOptions';
+
 /** Live recording status, surfaced to the renderer so the palette can toggle. */
 export interface ProfilingStatus {
 	active: boolean;
@@ -32,8 +34,16 @@ export interface ProfilingStatus {
 	peakBufferPercent: number;
 	/** Per-process buffer size the percentages are measured against. */
 	bufferSizeKb: number;
-	/** True once the buffer watchdog has asked for the recording to end. */
+	/** True once the buffer watchdog or the time cap has asked for the recording to end. */
 	autoStopRequested: boolean;
+	/** Which of the two asked; null until one does. */
+	autoStopReason: ProfilingAutoStopReason | null;
+	/** Time cap chosen at start, in ms; null runs until the buffer fills. */
+	maxDurationMs: number | null;
+	/** Ms left before the cap ends the recording; null with no cap. */
+	remainingMs: number | null;
+	/** Agent that receives the saved bundle; null when none was chosen. */
+	sendTo: ProfilingSendTarget | null;
 }
 
 /**
@@ -46,8 +56,12 @@ export interface StopProfilingOutcome {
 	categories: string[];
 	/** Highest trace-buffer usage sampled during the recording, 0-1. */
 	peakBufferPercent: number;
-	/** True when the buffer watchdog ended the recording rather than the user. */
+	/** True when the buffer watchdog or the time cap ended the recording rather than the user. */
 	autoStopped: boolean;
+	/** Which one ended it; null for a stop the user asked for. */
+	autoStopReason: ProfilingAutoStopReason | null;
+	/** Agent the bundle goes to once saved; null when none was chosen. */
+	sendTo: ProfilingSendTarget | null;
 	/**
 	 * True when buffer usage reached the stop threshold, meaning events may have
 	 * been dropped and the trace may cover less time than it ran for.

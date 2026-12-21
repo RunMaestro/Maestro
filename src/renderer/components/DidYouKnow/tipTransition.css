@@ -64,14 +64,10 @@
 	}
 }
 
-/* The reading card's footer is a grid; the framed gallery's is a flex row. */
-.dyk-overlay[data-reading='false'] .dyk-dismiss {
-	order: -1;
-	margin-right: auto;
-}
-
-.dyk-overlay[data-reading='false'] .dyk-action {
-	margin-left: 0.25rem;
+/* The reading card's footer is a grid; the framed gallery's is a flex row that
+   reads left to right (stop, Read more, arrows), with Show me pushed right. */
+.dyk-overlay[data-reading='false'] .dyk-show-me {
+	margin-left: auto;
 }
 
 /* One positioned shell interpolates between the gallery and its reading controller. */
@@ -235,10 +231,8 @@
 		);
 }
 
-/* The counter and the controls can land on the bright side of a painting, so each
-   sits on its own frosted chip of the veil. */
-.dyk-pane .dyk-count,
-.dyk-pane .dyk-esc-hint,
+/* The controls can land on the bright side of a painting, so each sits on its
+   own frosted chip of the veil. */
 .dyk-pane .dyk-close,
 .dyk-pane .dyk-dismiss,
 .dyk-pane .dyk-show-me,
@@ -266,12 +260,6 @@
 	color: var(--dyk-ink);
 }
 
-.dyk-pane .dyk-esc-hint {
-	border-radius: 0.25rem;
-	padding: 0.125rem 0.5rem;
-	color: var(--dyk-ink);
-}
-
 .dyk-pane {
 	container-type: inline-size;
 	container-name: dyk-pane;
@@ -288,13 +276,6 @@
 .dyk-pane .dyk-header {
 	font-size: clamp(0.8rem, 1.45cqw, 0.875rem);
 	letter-spacing: 0.04em;
-}
-
-.dyk-pane .dyk-count {
-	border-radius: 0.25rem;
-	padding: 0.125rem 0.5rem;
-	font-size: inherit;
-	color: var(--dyk-ink);
 }
 
 /* Only the copy scrolls when a small window squeezes the frame: the header and the
@@ -382,12 +363,5 @@
 @container dyk-pane (max-width: 34rem) {
 	.dyk-pane .dyk-copy-stack {
 		max-width: 100%;
-	}
-}
-
-/* A very narrow frame keeps the X and drops its "esc to close" hint. */
-@container dyk-pane (max-width: 24rem) {
-	.dyk-pane .dyk-esc-hint {
-		display: none;
 	}
 }

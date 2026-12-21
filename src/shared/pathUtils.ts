@@ -64,9 +64,28 @@ export function expandTilde(filePath: string, homeDir?: string): string {
  * trailing slash (e.g. "/path/to/repo/"). Encoding that verbatim yields a
  * "...-repo-" directory that never exists, so every lookup silently comes back
  * empty. See: https://github.com/RunMaestro/Maestro/issues/1409
+ *
+ * A name longer than {@link CLAUDE_PROJECT_DIR_MAX} is cut there and given `-` and a hash of
+ * the path, as Claude Code 2.1.353 names it (measured: a 311-character cwd).
  */
 export function encodeClaudeProjectPath(projectPath: string): string {
-	return stripTrailingSeparators(projectPath).replace(/[^a-zA-Z0-9]/g, '-');
+	const trimmed = stripTrailingSeparators(projectPath);
+	const encoded = trimmed.replace(/[^a-zA-Z0-9]/g, '-');
+	if (encoded.length <= CLAUDE_PROJECT_DIR_MAX) return encoded;
+	return `${encoded.slice(0, CLAUDE_PROJECT_DIR_MAX)}-${claudeProjectPathHash(trimmed)}`;
+}
+
+/** The longest project folder name Claude Code writes in full. */
+export const CLAUDE_PROJECT_DIR_MAX = 200;
+
+/** Claude Code's hash for a long project path: a 32-bit string hash, its magnitude in base 36. */
+function claudeProjectPathHash(projectPath: string): string {
+	let hash = 0;
+	for (let i = 0; i < projectPath.length; i++) {
+		hash = (hash << 5) - hash + projectPath.charCodeAt(i);
+		hash |= 0;
+	}
+	return Math.abs(hash).toString(36);
 }
 
 /**

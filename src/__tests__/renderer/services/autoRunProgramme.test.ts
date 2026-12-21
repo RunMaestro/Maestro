@@ -48,6 +48,7 @@ import {
 	openAutoRunProgramme,
 	openAutoRunProgrammeForEntry,
 	openLastAutoRunProgramme,
+	openPendingAutoRunReview,
 	queueAutoRunReview,
 	runRemoteAutoRunProgrammeCommand,
 	saveAutoRunProgrammeImage,
@@ -322,17 +323,61 @@ describe('the review queue', () => {
 		queueAutoRunReview({ sessionId: 'agent-2', entryId: 'run-b', finishedAt: 200 });
 	}
 
-	it('queues one review per finished run, in finish order, and opens nothing', async () => {
+	it('queues one review per finished run, in finish order, and asks to open without opening', async () => {
 		finishAll();
 		await settle();
 		expect(queuedIds()).toEqual(['run-a', 'run-b', 'run-c']);
+		// The open waits for the user to be free (useAutoRunReviewAutoOpen).
 		expect(useModalStore.getState().isOpen('autoRunProgramme')).toBe(false);
+		expect(useAutoRunReviewStore.getState().autoOpenPending).toBe(true);
 		// Each programme was built at its finish, so the queue can name it.
 		expect(Object.keys(useAutoRunReviewStore.getState().programmes).sort()).toEqual([
 			'run-a',
 			'run-b',
 			'run-c',
 		]);
+	});
+
+	it('the automatic open shows the run reported first, with the others stacked in the queue', async () => {
+		finishAll();
+		await settle();
+		expect(openPendingAutoRunReview()).toBe(true);
+		expect(useModalStore.getState().isOpen('autoRunProgramme')).toBe(true);
+		expect(openedProgramme()?.entryId).toBe('run-c');
+		expect(counter()).toBe('Auto Run 3 of 3');
+		expect(useAutoRunReviewStore.getState().autoOpenPending).toBe(false);
+	});
+
+	it('a run finishing while the review is open does not ask to open again', async () => {
+		finishAll();
+		await settle();
+		openPendingAutoRunReview();
+		queueAutoRunReview({ sessionId: 'agent-3', entryId: 'run-d', finishedAt: 400 });
+		expect(useAutoRunReviewStore.getState().autoOpenPending).toBe(false);
+	});
+
+	it('Escape keeps the queue without reopening it, until the next run finishes', async () => {
+		finishAll();
+		await settle();
+		openPendingAutoRunReview();
+		closeAutoRunReview();
+		expect(queuedIds()).toEqual(['run-a', 'run-b', 'run-c']);
+		expect(useAutoRunReviewStore.getState().autoOpenPending).toBe(false);
+
+		queueAutoRunReview({ sessionId: 'agent-3', entryId: 'run-d', finishedAt: 400 });
+		expect(useAutoRunReviewStore.getState().autoOpenPending).toBe(true);
+	});
+
+	it('opening a run on request settles the pending automatic open', async () => {
+		finishAll();
+		await settle();
+		await openAutoRunProgramme({ sessionId: 'agent-2', entryId: 'run-b' });
+		expect(useAutoRunReviewStore.getState().autoOpenPending).toBe(false);
+	});
+
+	it('an automatic open with an empty queue opens nothing', () => {
+		expect(openPendingAutoRunReview()).toBe(false);
+		expect(useModalStore.getState().isOpen('autoRunProgramme')).toBe(false);
 	});
 
 	it('queues a duplicate completion once', async () => {

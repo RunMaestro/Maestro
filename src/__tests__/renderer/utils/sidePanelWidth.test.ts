@@ -111,6 +111,23 @@ describe('sidePanelWidth', () => {
 			expect(selector).not.toContain("[data-bp='xs']");
 		});
 
+		it('sizes the Right Bar drawer above sm from the published variable, in every runtime', () => {
+			// md and compact lg (data-right-drawer) used to stay pinned at 340px: the
+			// grip showed, the drag was saved, and the drawer never moved.
+			const decl = `width: min(85vw, var(${SIDE_PANEL_WIDTH_CSS_VAR}, 340px)) !important;`;
+			const at = css.indexOf(decl);
+			expect(at).toBeGreaterThan(-1);
+			const rule = css.slice(0, at);
+			const selector = rule.slice(rule.lastIndexOf('*/') + 2);
+			expect(selector).toContain(
+				":root[data-right-drawer='true']:not([data-bp='xs'], [data-bp='sm']) [data-panel='right']"
+			);
+			expect(selector).not.toContain('data-runtime');
+			expect(selector).not.toContain("[data-panel='left']");
+			// It must come after the base drawer rule it overrides (same specificity).
+			expect(at).toBeGreaterThan(css.indexOf('width: min(85vw, 340px) !important;'));
+		});
+
 		it('hides the grip on every drawer whose width is pinned, and only those', () => {
 			const end = css.indexOf('.resize-handle {\n\tdisplay: none;');
 			expect(end).toBeGreaterThan(-1);
@@ -121,6 +138,9 @@ describe('sidePanelWidth', () => {
 			);
 			// Web-desktop at sm is the drawer that resizes: its grip stays.
 			expect(selector).not.toMatch(/\[data-bp='sm'\] \[data-panel/);
+			// The md / compact-lg Right Bar drawer resizes, so its grip stays too.
+			expect(selector).not.toContain('data-right-drawer');
+			expect(selector).not.toContain("[data-bp='md']");
 		});
 	});
 });

@@ -226,6 +226,12 @@ describe('keyboard shortcut registry wiring', () => {
 		}
 	});
 
+	// Opt+Cmd+D is the macOS Dock toggle and Ctrl+Cmd+D is Win+Ctrl+D (new
+	// virtual desktop) on Windows, so Draft Messages takes the Shift variant.
+	it('opens Draft Messages on Opt+Cmd+Shift+D', () => {
+		expect(DEFAULT_SHORTCUTS.sendAllDrafts.keys).toEqual(['Alt', 'Meta', 'Shift', 'd']);
+	});
+
 	/**
 	 * Two global shortcuts on the same combination is a SILENT failure: the
 	 * keyboard handler is an if/else-if chain, so whichever branch is written

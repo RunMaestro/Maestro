@@ -20,7 +20,7 @@ import { nativeRecordKey, nativeTranscriptRoot, recordKey, translationHash } fro
 import { TranslationRegistry } from './registry';
 import { TRANSLATION_DIRECTIONS, TRANSLATION_PROVIDER_VERSIONS } from './support';
 import { assertTranslationTarget } from './resource-projections';
-import { TranslationSourceBusyError } from './types';
+import { NativeSessionMissingError, TranslationSourceBusyError } from './types';
 import type {
 	PortableConversation,
 	PortableRecord,
@@ -430,6 +430,8 @@ export async function readGrokSessionSnapshot(
 		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
 	}
 	const found: string[] = [];
+	// Absence is confirmed only by a supported folder that was looked at and was not there.
+	let checked = 0;
 	for (const cwd of cwds) {
 		const folder = encodeGrokCwdDirname(cwd);
 		if (!folder) continue;
@@ -437,16 +439,27 @@ export async function readGrokSessionSnapshot(
 		await assertTranslationTarget(path.join(dir, 'summary.json'), confinement, nativeFs);
 		try {
 			const stat = await nativeFs.lstat(dir);
-			if (stat.isDirectory()) found.push(dir);
+			if (!stat.isDirectory())
+				throw new Error(
+					'Selected Grok session folder is not a plain directory; it cannot be read as the session'
+				);
+			found.push(dir);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
 		}
+		checked++;
 	}
-	if (found.length !== 1)
+	if (checked === 0)
 		throw new Error(
-			found.length
-				? 'Selected Grok session exists under more than one project folder; ownership is ambiguous'
-				: 'Selected Grok session is missing under the selected account and project'
+			'Selected Grok project path has no supported session folder layout; the session cannot be located'
+		);
+	if (found.length === 0)
+		throw new NativeSessionMissingError(
+			'Selected Grok session is missing under the selected account and project'
+		);
+	if (found.length > 1)
+		throw new Error(
+			'Selected Grok session exists under more than one project folder; ownership is ambiguous'
 		);
 	const sessionDir = found[0];
 	const summaryPath = path.join(sessionDir, 'summary.json');

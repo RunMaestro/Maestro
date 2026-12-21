@@ -25,9 +25,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ipcMain, ipcRenderer } from 'electron';
 
-const { invokeHandlers } = vi.hoisted(() => ({
-	invokeHandlers: new Map<string, (event: unknown, ...args: unknown[]) => Promise<unknown>>(),
-}));
+const { invokeHandlers, mockRecordActivityCounter, mockStartReleasedQueueConsult } = vi.hoisted(
+	() => ({
+		invokeHandlers: new Map<string, (event: unknown, ...args: unknown[]) => Promise<unknown>>(),
+		mockRecordActivityCounter: vi.fn(),
+		mockStartReleasedQueueConsult: vi.fn(),
+	})
+);
 
 vi.mock('electron', () => ({
 	ipcMain: {
@@ -48,6 +52,14 @@ vi.mock('../../../../main/cross-agent/cross-agent-router', () => ({
 
 vi.mock('../../../../main/peer-consults/consult-budget', () => ({
 	readConsultBudgetStatus: vi.fn(),
+}));
+
+vi.mock('../../../../main/stats/record-activity', () => ({
+	recordActivityCounter: (...args: unknown[]) => mockRecordActivityCounter(...args),
+}));
+
+vi.mock('../../../../main/pianola/pianola-queue-routing', () => ({
+	startReleasedQueueConsult: (...args: unknown[]) => mockStartReleasedQueueConsult(...args),
 }));
 
 import {
@@ -91,6 +103,7 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	invokeHandlers.clear();
 	settings = {};
+	mockStartReleasedQueueConsult.mockResolvedValue({ requestId: 'queued-1' });
 });
 
 describe('cross-agent:send', () => {
@@ -345,5 +358,52 @@ describe('resolveCrossAgentWritable', () => {
 	it('treats an empty answer as a hand-off, not a consult', () => {
 		// The field's presence is the marker; an agent can legitimately answer with "".
 		expect(resolveCrossAgentWritable({ handoffAnswer: '' }, store({}))).toBe(true);
+	});
+});
+
+describe('cross-agent:send counts consults', () => {
+	const deps = {
+		getProcessManager: () => ({}) as never,
+		getAgentDetector: () => ({}) as never,
+	};
+	const payload = {
+		sourceSessionId: 'source',
+		sourceAgentName: 'Source',
+		targetSessionId: 'target',
+		userPrompt: 'what changed?',
+		transcript: [],
+		strategy: 'recent',
+	};
+
+	it('counts every consult it starts in the lifetime consults counter', async () => {
+		vi.mocked(startCrossAgentRequest).mockResolvedValue(undefined as never);
+		const result = await registerAndGetHandler('cross-agent:send', deps)({}, payload);
+
+		expect(result).toEqual({ requestId: expect.any(String) });
+		expect(startCrossAgentRequest).toHaveBeenCalledTimes(1);
+		expect(mockRecordActivityCounter).toHaveBeenCalledWith('consults');
+	});
+
+	it('counts a consult released from the queue once it starts, and not one refused', async () => {
+		const sender = { isDestroyed: () => false };
+		const send = registerAndGetHandler('cross-agent:send', {
+			...deps,
+			getWindowForSession: () => ({ webContents: sender }) as never,
+		});
+		const queued = {
+			...payload,
+			sourceTabId: 'tab-1',
+			managedQueue: { dispatchId: 'd-1', generation: 'g-1' },
+		};
+
+		mockStartReleasedQueueConsult.mockRejectedValueOnce(
+			new Error('DispatchRoutingReleaseUnavailable')
+		);
+		await expect(send({ sender }, queued)).rejects.toThrow('DispatchRoutingReleaseUnavailable');
+		expect(mockRecordActivityCounter).not.toHaveBeenCalled();
+
+		await expect(send({ sender }, queued)).resolves.toEqual({ requestId: 'queued-1' });
+		expect(mockRecordActivityCounter).toHaveBeenCalledTimes(1);
+		expect(mockRecordActivityCounter).toHaveBeenCalledWith('consults');
 	});
 });

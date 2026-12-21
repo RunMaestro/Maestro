@@ -148,8 +148,10 @@ vi.mock('../../../main/stores/claudeUsageStore', () => ({
 vi.mock('fs', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('fs')>();
 	// Make the resolved maestro-p script read as present; leave every other fs
-	// function untouched so the rest of the import graph behaves normally.
-	return { ...actual, existsSync: () => true };
+	// function untouched so the rest of the import graph behaves normally. No
+	// app.asar: a dev layout, as a desktop main process (which sets
+	// process.resourcesPath) never looks for one beside maestro-p.
+	return { ...actual, existsSync: (p: unknown) => !String(p).includes('app.asar') };
 });
 
 // Real platform detection, but `isWindows` is a spy so the system-prompt tests

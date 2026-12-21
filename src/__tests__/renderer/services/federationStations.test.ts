@@ -14,7 +14,12 @@ import {
 	sendHostedTurn,
 } from '../../../renderer/services/hostedTurns';
 import { startLiftedAgentSettingsSync } from '../../../renderer/services/liftedAgentSettingsSync';
-import { projectStationSidebar } from '../../../renderer/hooks/federation/useStationSidebar';
+import {
+	projectStationSidebar,
+	setStationGroupCollapsed,
+	stationGroupCollapsed,
+	stationRemoteOfGroup,
+} from '../../../renderer/hooks/federation/useStationSidebar';
 import { useHostedAgentSettingsStore } from '../../../renderer/stores/hostedAgentSettingsStore';
 import {
 	clearHostReportRequests,
@@ -32,7 +37,7 @@ import {
 } from '../../../shared/maestro-lib/client/peer-mirror';
 import type { AgentRecord } from '../../../shared/maestro-lib/store/records';
 import { createMockSession, resetStores } from '../../helpers';
-import { createMockAITab } from '../../helpers/mockTab';
+import { createMockAITab, createMockGroup } from '../../helpers/mockTab';
 
 const agent = (id: string, liftedTo?: AgentRecord['liftedTo']): AgentRecord => ({
 	id,
@@ -51,6 +56,235 @@ const rows = () => useSessionStore.getState().sessions;
 const hydrate = (...peers: MirroredPeer[]) => usePeerMirrorStore.getState().hydrate(peers);
 const ready = (sessions: Session[] = []) =>
 	useSessionStore.setState({ sessions, sessionsLoaded: true, sessionsReadOk: true });
+
+describe('linked station sidebar hierarchy', () => {
+	const stationLink = (peer: MirroredPeer) => ({
+		remoteId: peer.remoteId,
+		peerId: peer.peerId,
+		name: peer.name,
+		linked: true,
+	});
+	const stationRow = (peer: MirroredPeer, hostAgentId: string, localId: string) =>
+		createMockSession({
+			id: localId,
+			liftedTo: {
+				peer: peer.peerId,
+				agentId: hostAgentId,
+				at: 1,
+				stationRemoteId: peer.remoteId,
+			},
+		});
+
+	it('projects host groups and worktrees with local parent IDs while preserving the original rows', () => {
+		const peer = {
+			...report('ssh:build', [
+				{ ...agent('parent'), groupId: 'sub:group' },
+				{
+					...agent('tree'),
+					groupId: 'projects',
+					parentSessionId: 'parent',
+					worktreeBranch: 'feature/tree',
+				},
+				agent('ungrouped'),
+			]),
+			groups: [
+				{ id: 'projects', name: 'Projects', emoji: '💻' },
+				{ id: 'sub:group', parentGroupId: 'projects', name: 'Services', emoji: '🔧' },
+			],
+		};
+		const sessions = [
+			stationRow(peer, 'tree', 'local-tree'),
+			stationRow(peer, 'parent', 'local-parent'),
+			stationRow(peer, 'ungrouped', 'local-ungrouped'),
+		];
+		const groups = [createMockGroup({ id: 'projects', name: 'Local Projects' })];
+		const original = structuredClone({ sessions, groups, peer });
+		const projected = projectStationSidebar(
+			sessions,
+			groups,
+			[stationLink(peer)],
+			[peer],
+			true,
+			false
+		);
+		const stationId = 'federation-station:ssh:build';
+		const projects = projected.groups.find((group) => group.name === 'Projects')!;
+		const services = projected.groups.find((group) => group.name === 'Services')!;
+
+		expect([...projected.stationsByGroupId.keys()]).toEqual([stationId]);
+		expect(projects).toMatchObject({ parentGroupId: stationId, emoji: '💻' });
+		expect(projects.id).not.toBe(groups[0].id);
+		expect(services).toMatchObject({ parentGroupId: projects.id, emoji: '🔧' });
+		expect(stationRemoteOfGroup(projects.id)).toBe(peer.remoteId);
+		expect(stationRemoteOfGroup(services.id)).toBe(peer.remoteId);
+		expect(stationRemoteOfGroup(stationId)).toBe(peer.remoteId);
+		expect(projected.groups).toContain(groups[0]);
+		expect(projected.sessions).toEqual([
+			expect.objectContaining({
+				id: 'local-tree',
+				groupId: services.id,
+				parentSessionId: 'local-parent',
+				worktreeBranch: 'feature/tree',
+			}),
+			expect.objectContaining({ id: 'local-parent', groupId: services.id }),
+			expect.objectContaining({ id: 'local-ungrouped', groupId: stationId }),
+		]);
+		expect({ sessions, groups, peer }).toEqual(original);
+	});
+
+	it('isolates host IDs between stations and attaches worktrees to the preferred existing row', () => {
+		const hostAgents = [
+			{ ...agent('parent'), groupId: 'shared-group' },
+			{ ...agent('tree'), parentSessionId: 'parent', worktreeBranch: 'feature/tree' },
+			{ ...agent('orphan'), parentSessionId: 'absent-parent', worktreeBranch: 'feature/orphan' },
+		];
+		const hostGroups = [{ id: 'shared-group', name: 'Shared' }];
+		const first = { ...report('ssh-first', hostAgents), groups: hostGroups };
+		const second = { ...report('ssh-second', hostAgents), groups: hostGroups };
+		const manual = createMockSession({
+			id: 'manual-parent',
+			groupId: 'original-group',
+			liftedTo: { peer: first.peerId, agentId: 'parent', at: 1, hostRemoteId: first.remoteId },
+		});
+		const localTree = createMockSession({ id: 'local-child', parentSessionId: manual.id });
+		const sessions = [
+			stationRow(first, 'parent', 'duplicate-parent'),
+			stationRow(first, 'tree', 'first-tree'),
+			manual,
+			localTree,
+			stationRow(second, 'parent', 'second-parent'),
+			stationRow(second, 'tree', 'second-tree'),
+			stationRow(second, 'orphan', 'second-orphan'),
+		];
+		const groups = [createMockGroup({ id: 'original-group' })];
+		const peers = [first, second];
+		const links = peers.map(stationLink);
+		const projected = projectStationSidebar(sessions, groups, links, peers, true, false);
+		const firstGroup = projected.groups.find(
+			(group) => group.name === 'Shared' && stationRemoteOfGroup(group.id) === first.remoteId
+		)!;
+		const secondGroup = projected.groups.find(
+			(group) => group.name === 'Shared' && stationRemoteOfGroup(group.id) === second.remoteId
+		)!;
+
+		expect(firstGroup.id).not.toBe(secondGroup.id);
+		expect(projected.sessions.map((session) => session.id)).toEqual([
+			'first-tree',
+			'manual-parent',
+			'local-child',
+			'second-parent',
+			'second-tree',
+			'second-orphan',
+		]);
+		expect(projected.sessions[0]).toMatchObject({
+			parentSessionId: manual.id,
+			groupId: firstGroup.id,
+		});
+		expect(projected.sessions[1].groupId).toBe(firstGroup.id);
+		expect(projected.sessions[2].parentSessionId).toBeUndefined();
+		expect(projected.sessions[4]).toMatchObject({
+			parentSessionId: 'second-parent',
+			groupId: secondGroup.id,
+		});
+		expect(projected.sessions[5].parentSessionId).toBeUndefined();
+		expect(stationRemoteOfGroup(projected.sessions[5].groupId)).toBe(second.remoteId);
+
+		// A secondary window can own a worktree without owning the parent row.
+		const secondary = projectStationSidebar([sessions[1]], groups, links, peers, true, true);
+		expect([...secondary.stationsByGroupId.keys()]).toEqual(['federation-station:ssh-first']);
+		expect(secondary.sessions[0].parentSessionId).toBeUndefined();
+		expect(secondary.sessions[0].groupId).toBe(firstGroup.id);
+
+		// Unlinking restores the manually added row's existing local placement.
+		const unlinked = projectStationSidebar(sessions, groups, [links[1]], peers, true, false);
+		expect(unlinked.sessions.find((session) => session.id === manual.id)).toBe(manual);
+		expect(unlinked.sessions.find((session) => session.id === localTree.id)).toBe(localTree);
+	});
+
+	it('uses the last known hierarchy while disconnected and follows host changes on reconnect', () => {
+		const connected = {
+			...report('ssh-build', [
+				{ ...agent('parent'), groupId: 'initial-group' },
+				{ ...agent('tree'), parentSessionId: 'parent', worktreeBranch: 'feature/tree' },
+			]),
+			groups: [{ id: 'initial-group', name: 'Initial' }],
+		};
+		const links = [stationLink(connected)];
+		const sessions = [
+			stationRow(connected, 'parent', 'local-parent'),
+			stationRow(connected, 'tree', 'local-tree'),
+		];
+		const offline = projectStationSidebar(
+			sessions,
+			[],
+			links,
+			[{ ...connected, connection: 'lost', reportedSinceLink: false }],
+			true,
+			false
+		);
+		const previousGroup = offline.groups.find((group) => group.name === 'Initial')!;
+		expect(offline.sessions[1]).toMatchObject({
+			parentSessionId: 'local-parent',
+			groupId: previousGroup.id,
+		});
+
+		const refreshed = projectStationSidebar(
+			sessions,
+			[],
+			links,
+			[
+				{
+					...connected,
+					agents: [{ ...connected.agents[0], groupId: 'new-group' }, connected.agents[1]],
+					groups: [{ id: 'new-group', name: 'New' }],
+				},
+			],
+			true,
+			false
+		);
+		const newGroup = refreshed.groups.find((group) => group.name === 'New')!;
+		expect(refreshed.groups).not.toContainEqual(previousGroup);
+		expect(refreshed.sessions.map((session) => session.groupId)).toEqual([
+			newGroup.id,
+			newGroup.id,
+		]);
+		expect(refreshed.sessions[1].parentSessionId).toBe('local-parent');
+	});
+
+	it('keeps projected group collapse state local to the conductor', () => {
+		resetStores(usePeerMirrorStore, useSettingsStore, useFederationStationStore);
+		useSettingsStore.setState({ federationHostedAgents: true });
+		const peer = {
+			...report('ssh-collapse', [{ ...agent('parent'), groupId: 'projects' }]),
+			groups: [{ id: 'projects', name: 'Projects', collapsed: false }],
+		};
+		hydrate(peer);
+		expect(linkFederationStation(peer.remoteId)).toBe(true);
+		const sessions = [stationRow(peer, 'parent', 'local-parent')];
+		const project = () => {
+			const { links, collapsedGroups } = useFederationStationStore.getState();
+			return projectStationSidebar(sessions, [], links, [peer], true, false, collapsedGroups);
+		};
+		const projects = project().groups.find((group) => group.name === 'Projects')!;
+		const stationId = 'federation-station:ssh-collapse';
+		expect(stationGroupCollapsed(projects.id)).toBe(false);
+		expect(setStationGroupCollapsed(projects.id, true)).toBe(true);
+		expect(stationGroupCollapsed(projects.id)).toBe(true);
+		expect(stationGroupCollapsed(stationId)).toBe(false);
+		expect(project().groups.find((group) => group.id === projects.id)?.collapsed).toBe(true);
+		expect(peer.groups[0].collapsed).toBe(false);
+
+		resetStores(useFederationStationStore);
+		const stopFollowing = followFederationStationLinks();
+		try {
+			expect(stationGroupCollapsed(projects.id)).toBe(true);
+			expect(setStationGroupCollapsed(projects.id, false)).toBe(true);
+			expect(project().groups.find((group) => group.id === projects.id)?.collapsed).toBe(false);
+		} finally {
+			stopFollowing();
+		}
+	});
+});
 
 describe('linked station membership', () => {
 	let stop: () => void;

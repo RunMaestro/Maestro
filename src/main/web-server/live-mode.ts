@@ -92,6 +92,31 @@ const STABLE_LINK_QUEUE_KEY = 'stable-link';
 // ============================================================================
 
 /**
+ * Turn the Persistent Web Link on. With a token (the running Live server's),
+ * that token is kept, so the link in use stays valid; without one the factory
+ * mints and stores a token at the next start. The flag is written first: a
+ * crash between the two writes leaves the flag on with a missing or stale
+ * token, which the factory replaces. A failed write rolls the flag back so the
+ * factory never reads it on with a missing token, and is raised.
+ */
+export function enablePersistentWebLink(
+	settingsStore: SettingsStoreInterface,
+	token: string | null
+): void {
+	try {
+		settingsStore.set('persistentWebLink', true);
+		if (token) settingsStore.set('webAuthToken', token);
+	} catch (err) {
+		try {
+			settingsStore.set('persistentWebLink', false);
+		} catch {
+			// Best-effort rollback: the disk may be unavailable.
+		}
+		throw err;
+	}
+}
+
+/**
  * Settings key: whether Live Mode was on when Maestro last ran. With a
  * Persistent Web Link, launch turns Live back on so the link keeps working
  * across a restart or an update. Quitting does not clear it; only turning
@@ -261,6 +286,12 @@ export interface LiveModeControllerDeps {
 	machineLocalStore?: MachineLocalStore;
 	/** Tell every window the new state. */
 	onStateChanged: (state: LiveModeStateEvent) => void;
+	/**
+	 * Tell every window (and web-desktop client) a setting the controller wrote
+	 * itself: the settings file watcher ignores main's own writes, so without
+	 * this the LIVE panel would keep showing the old value.
+	 */
+	onSettingChanged?: (change: { key: string; value: unknown }) => void;
 }
 
 export interface LiveModeController {
@@ -434,6 +465,37 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 			lastPublish: getLastStableLinkPublish(config.slug),
 			addressPending: isStableLinkAddressPending(),
 		};
+	}
+
+	/**
+	 * A stable link needs the Persistent Web Link: without it the token, and so
+	 * the link, changes at the next restart. Turn it on when it is off. While Live
+	 * is on, the running LAN server's token is kept so the link in use stays
+	 * valid; the loopback CLI server's token is never saved. Returns an error
+	 * message, or null.
+	 */
+	function ensurePersistentWebLink(): string | null {
+		if (settingsStore.get<boolean>('persistentWebLink', false)) return null;
+		try {
+			enablePersistentWebLink(
+				settingsStore,
+				isLive() ? getWebServer()?.getSecurityToken() || null : null
+			);
+		} catch (err) {
+			const message = errorText(err);
+			logger.error(
+				`Failed to turn on the Persistent Web Link for the stable link: ${message}`,
+				LOG_CONTEXT
+			);
+			return `Could not turn on the Persistent Web Link: ${message}`;
+		}
+		logger.info('Persistent Web Link turned on for the stable link', LOG_CONTEXT);
+		try {
+			deps.onSettingChanged?.({ key: 'persistentWebLink', value: true });
+		} catch (error) {
+			logger.warn(`Failed to announce the Persistent Web Link: ${errorText(error)}`, LOG_CONTEXT);
+		}
+		return null;
 	}
 
 	function markStableLinkOffline(): void {
@@ -883,6 +945,15 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 			};
 		}
 		return queue.enqueue(STABLE_LINK_QUEUE_KEY, async () => {
+			// One path for the LIVE panel and `maestro-cli live stable-link`: a link
+			// that cannot survive a restart is not made at all.
+			if (action !== 'off') {
+				const persistError = ensurePersistentWebLink();
+				if (persistError) {
+					return { success: false, error: persistError, stableLink: getStableLink() };
+				}
+			}
+
 			const existing = readStableLink(store);
 			if (action !== 'on' && existing) {
 				cancelStableLinkPublish();
@@ -924,6 +995,8 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 	}
 
 	async function restorePersistent(): Promise<{ restored: boolean; error?: string }> {
+		// A stable link saved before it required the Persistent Web Link gets one now.
+		if (readStableLink(deps.machineLocalStore)) ensurePersistentWebLink();
 		if (!settingsStore.get<boolean>('persistentWebLink', false)) return { restored: false };
 		if (!settingsStore.get<boolean>(LIVE_MODE_WAS_ON_KEY, false)) return { restored: false };
 		// The renderer makes the auto-start (`live:set`), on this same queue.

@@ -14,7 +14,7 @@ import {
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { useAppStartedAt } from '../../hooks/ui/useAppStartedAt';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
-import { captureException } from '../../utils/sentry';
+import { resetProfilingCapture } from '../../services/profilingCapture';
 import { openUiSurface } from '../../utils/openUiSurface';
 import {
 	getModalActions,
@@ -543,36 +543,18 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 			cancelled = true;
 		};
 	}, [setProfilingActive, setProfilingBufferPercent]);
-	const handleStartProfiling = useCallback(async () => {
-		try {
-			const res = await window.maestro.debug.startProfiling();
-			if (res?.success && res.active) {
-				setProfilingActive(true);
-				setProfilingBufferPercent(0);
-				notifyCenterFlash({
-					message: 'Performance profiling started',
-					color: 'green',
-					// No duration advice here on purpose. The limit is trace-buffer
-					// pressure, which nobody can estimate by watching the app, so the
-					// recording now ends itself before data is lost.
-					detail: 'Reproduce the lag. Ends automatically if the trace buffer fills.',
-				});
-			} else {
-				notifyToast({
-					color: 'red',
-					title: 'Profiling',
-					message: res?.error || 'Failed to start profiling',
-				});
-			}
-		} catch (err) {
-			notifyToast({ color: 'red', title: 'Profiling', message: 'Failed to start profiling' });
-			captureException(err);
-		}
-	}, [setProfilingActive, setProfilingBufferPercent]);
+	// Starting opens a small dialog first (time cap, agent that receives the
+	// result); the dialog starts the recording through profilingCapture.
+	const handleStartProfiling = useCallback(() => {
+		openModal('profilingStart');
+	}, [openModal]);
 	// Stopping is slow (flush + zip compression can take tens of seconds), so we
 	// hand off to the profilingCapture service, which owns the stop-and-bundle
 	// flow and clears the wand indicator when it finishes. The modal only shows it.
 	const handleStopProfiling = useCallback(() => {
+		// A recording is live, so any finished run still parked in the capture
+		// store is an older one; clear it so the modal stops THIS recording.
+		resetProfilingCapture();
 		openModal('profilingCapture');
 	}, [openModal]);
 

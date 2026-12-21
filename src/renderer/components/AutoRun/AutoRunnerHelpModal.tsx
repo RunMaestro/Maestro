@@ -451,6 +451,13 @@ export function AutoRunnerHelpModal({ theme, onClose, zIndex = 50 }: AutoRunnerH
 								<strong style={{ color: theme.colors.textMain }}>Infinite</strong> to run until the
 								goal is reached or a deadlock is detected.
 							</li>
+							<li>
+								<strong style={{ color: theme.colors.textMain }}>Persistence</strong> - keep the run
+								going for 1 to 7 days whatever the agent reports. Inside the window, a completion, a
+								deadlock or a stall does not stop it: the next iteration hardens the work or tries a
+								different approach. A persisting run has no iteration limit. Press Stop to end it
+								early.
+							</li>
 						</ul>
 						<p>
 							<strong style={{ color: theme.colors.textMain }}>Progress marker.</strong> At the end
@@ -473,7 +480,7 @@ export function AutoRunnerHelpModal({ theme, onClose, zIndex = 50 }: AutoRunnerH
 						</p>
 						<p>
 							<strong style={{ color: theme.colors.textMain }}>
-								A goal run stops on any of four conditions:
+								A goal run stops on any of these conditions:
 							</strong>
 						</p>
 						<ul className="list-disc ml-4 space-y-1">
@@ -510,6 +517,11 @@ export function AutoRunnerHelpModal({ theme, onClose, zIndex = 50 }: AutoRunnerH
 							<li>
 								<strong style={{ color: theme.colors.textMain }}>Stalled</strong> - progress doesn't
 								move upward for three iterations in a row, so the run stops instead of spinning.
+							</li>
+							<li>
+								<strong style={{ color: theme.colors.textMain }}>Persisted</strong> - a run with
+								Persistence on reached the end of its window. Until then it ignores the conditions
+								above. If the last iteration reports the goal complete, the run ends as Completed.
 							</li>
 						</ul>
 						<p>

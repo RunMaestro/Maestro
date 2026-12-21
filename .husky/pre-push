@@ -160,4 +160,68 @@ unset $(git rev-parse --local-env-vars)
 # a regression; name the cause up front instead. See the script for details.
 node scripts/check-fsevents-latency.mjs || exit 1
 
-npm run validate:push
+# Validate the PUSHED COMMITS, not the working tree. Several agents share one
+# checkout, so the working tree carries other agents' uncommitted files; checked
+# in place, those failed pushes that never contained them, and agents pushed with
+# --no-verify (seen repeatedly on rc through 2026-12). The checks themselves are
+# unchanged: the same validate:push runs, only against the tree of each commit.
+#
+# When the working tree is clean and HEAD is the pushed commit, the two are the
+# same content, so validate in place exactly as before. Otherwise check the
+# commit out into a temporary detached worktree that shares this node_modules,
+# validate there, and remove it on exit, pass or fail.
+validate_shas=""
+while read -r local_ref local_sha remote_ref remote_sha; do
+	[ -z "$local_ref$remote_ref" ] && continue
+	case "$local_sha" in "$z40" | "") continue ;; esac
+	commit=$(git rev-parse --verify --quiet "$local_sha^{commit}") || continue
+	case "$remote_ref" in
+		refs/tags/*)
+			# Same rule as the tag-only skip above: a tag on an already-pushed commit adds nothing new.
+			[ -n "$(git branch -r --contains "$commit" 2>/dev/null)" ] && continue
+			;;
+	esac
+	case " $validate_shas " in *" $commit "*) continue ;; esac
+	validate_shas="$validate_shas $commit"
+done <"$refs_file"
+
+repo_root=$(git rev-parse --show-toplevel)
+head_sha=$(git rev-parse --verify --quiet HEAD)
+tree_dirty=$(git status --porcelain --untracked-files=all 2>/dev/null)
+validate_dir=""
+
+remove_validate_dir() {
+	[ -n "$validate_dir" ] || return 0
+	# Drop the node_modules link first so nothing below can reach the shared install.
+	rm -f "$validate_dir/node_modules"
+	git -C "$repo_root" worktree remove --force "$validate_dir" >/dev/null 2>&1 || rm -rf "$validate_dir"
+	git -C "$repo_root" worktree prune >/dev/null 2>&1
+	validate_dir=""
+}
+trap 'remove_validate_dir; rm -f "$refs_file"' EXIT
+trap 'exit 130' INT TERM HUP
+
+# A pushed ref that does not resolve to a commit should never mean "nothing to
+# check": fall back to the working tree, as the hook always did.
+if [ -z "$validate_shas" ]; then
+	npm run validate:push || exit 1
+fi
+
+for sha in $validate_shas; do
+	if [ -z "$tree_dirty" ] && [ "$sha" = "$head_sha" ]; then
+		echo "[pre-push] Validating $sha in place (working tree is clean and at HEAD)."
+		npm run validate:push || exit 1
+		continue
+	fi
+
+	echo "[pre-push] Validating $sha in a temporary checkout; uncommitted files in this tree are not part of the push."
+	validate_dir=$(mktemp -d "${TMPDIR:-/tmp}/maestro-pre-push.XXXXXX") || exit 1
+	rmdir "$validate_dir"
+	if ! git -C "$repo_root" worktree add --quiet --detach "$validate_dir" "$sha"; then
+		echo "[pre-push] Could not check out $sha into $validate_dir."
+		exit 1
+	fi
+	ln -s "$repo_root/node_modules" "$validate_dir/node_modules"
+	(cd "$validate_dir" && npm run validate:push) || exit 1
+	remove_validate_dir
+done

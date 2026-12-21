@@ -340,9 +340,9 @@ selectModalData(id); // (state) => ModalDataFor<T> | undefined
 selectModal(id); // (state) => ModalEntry<ModalDataFor<T>> | undefined
 ```
 
-### ModalContext Compatibility
+### Opening and Closing
 
-`getModalActions()` returns a compatibility layer with the old ModalContext API shape (e.g., `setSettingsModalOpen(true)`). `useModalActions()` hook provides the same reactive API for components still using the old pattern.
+Call the store's own actions: `useModalStore.getState().openModal('settings')` from a handler, or `openModal` / `closeModal` read through `useModalStore` in a component. The old ModalContext compatibility layer (`getModalActions()`, `useModalActions()`, the `set*Open` setters) was retired in dedup-r3 wave A; do not bring it back.
 
 ---
 

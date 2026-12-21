@@ -41,6 +41,7 @@ SCHEMA.md                       this file
 config.json                     retention, rules, pause state (written by Maestro only)
 index.jsonl                     one line per CLOSED segment
 redaction.json                  redaction-rules version stored text was last re-scrubbed with
+purged-built-ins.json           built-in app exclusions whose already-stored events were removed
 segments/YYYY-MM-DD/HHMMZ.jsonl one ${SEGMENT_MINUTES}-minute UTC window of events
 digests/YYYY-MM-DD/HHMMZ.md     ${SEGMENT_MINUTES}-minute digest of that segment (only when digests are on)
 digests/YYYY-MM-DD/${ROLLUP_HOURS}h-HHMMZ.md  ${ROLLUP_HOURS}-hour roll-up of that block's ${SEGMENT_MINUTES}-minute digests

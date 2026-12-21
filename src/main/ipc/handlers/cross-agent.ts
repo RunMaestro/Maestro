@@ -41,6 +41,7 @@ import {
 	cancelCrossAgentRequestsForSource,
 	type CrossAgentTargetSession,
 } from '../../cross-agent/cross-agent-router';
+import { recordActivityCounter } from '../../stats/record-activity';
 
 const LOG_CONTEXT = '[CrossAgent]';
 
@@ -237,7 +238,7 @@ export function registerCrossAgentHandlers(deps: CrossAgentHandlerDependencies):
 								opts: Parameters<typeof startReleasedQueueConsult>[4]
 							) => start(source, tab, locator, target, opts)
 						: startReleasedQueueConsult;
-					return nativeStart(
+					const started = await nativeStart(
 						payload.managedQueue,
 						payload.sourceSessionId,
 						payload.sourceTabId,
@@ -260,6 +261,10 @@ export function registerCrossAgentHandlers(deps: CrossAgentHandlerDependencies):
 							onChunk: (chunk) => safeSend('cross-agent:chunk', chunk),
 						}
 					);
+					// A consult released from the queue is counted once it starts, like
+					// the direct path below (leaderboard delegation stats).
+					recordActivityCounter('consults');
+					return started;
 				}
 				const requestId = generateUUID();
 				const request: CrossAgentRequest = {
@@ -299,6 +304,10 @@ export function registerCrossAgentHandlers(deps: CrossAgentHandlerDependencies):
 					transcriptEntries: payload.transcript.length,
 					writable,
 				});
+
+				// Lifetime consult count (leaderboard delegation stats). Every
+				// consult, typed `@mention` or `maestro-cli ask`, passes here once.
+				recordActivityCounter('consults');
 
 				// Fire-and-forget: startCrossAgentRequest resolves once the spawn is
 				// initiated; response chunks arrive over time via onChunk. Any error

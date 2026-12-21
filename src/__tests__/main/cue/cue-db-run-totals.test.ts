@@ -1,0 +1,120 @@
+// @vitest-environment node
+/**
+ * Real-SQLite tests for the completed-run totals behind the delegation split
+ * (`getCueRunTotals()` / `getCueRunTotalsByDay()`). They run on every leaderboard
+ * and Usage Dashboard read, so their plan matters as much as their result: on a
+ * 199k-row field database a table walk cost 927 ms of main-thread time, and the
+ * covering index brings it to 9 ms.
+ */
+
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import * as os from 'os';
+import { canLoadNodeSqlite, nodeSqliteBetterSqlite3Mock } from '../../helpers/nodeSqlite';
+
+vi.mock('better-sqlite3', () => nodeSqliteBetterSqlite3Mock());
+
+vi.mock('electron', () => ({
+	app: { getPath: vi.fn(() => os.tmpdir()) },
+}));
+
+import {
+	initCueDb,
+	closeCueDb,
+	recordCueEvent,
+	updateCueEventStatus,
+	getCueRunTotals,
+	getCueRunTotalsByDay,
+	getCueRunIntervals,
+} from '../../../main/cue/cue-db';
+// After the helpers import: the hoisted mock factory above reads it.
+import Database from 'better-sqlite3';
+
+const BASE_MS = 1_700_000_000_000;
+
+function seedRun(id: string, createdAt: number, status: 'completed' | 'failed', ms: number): void {
+	vi.setSystemTime(createdAt);
+	recordCueEvent({
+		id,
+		type: 'time.heartbeat',
+		triggerName: 'trigger',
+		sessionId: 'agent-1',
+		subscriptionName: 'sub',
+		status: 'running',
+	});
+	vi.setSystemTime(createdAt + ms);
+	updateCueEventStatus(id, status);
+}
+
+/**
+ * Run `read`, capture the SQL it prepares, and return SQLite's plan for it on
+ * the same connection. Reads the real query, so the test cannot drift from it.
+ */
+function planOf(read: () => void): string {
+	const prepare = vi.spyOn(Database.prototype, 'prepare');
+	read();
+	const call = prepare.mock.calls.findIndex(([sql]) => /FROM cue_events/.test(String(sql)));
+	expect(call).toBeGreaterThanOrEqual(0);
+	const sql = String(prepare.mock.calls[call][0]);
+	const db = prepare.mock.contexts[call] as InstanceType<typeof Database>;
+	prepare.mockRestore();
+	const rows = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(0) as Array<{ detail: string }>;
+	return rows.map((r) => r.detail).join('\n');
+}
+
+describe.skipIf(!canLoadNodeSqlite())('Cue run totals (real SQLite)', () => {
+	beforeEach(() => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		vi.setSystemTime(BASE_MS);
+		closeCueDb();
+		initCueDb(undefined, ':memory:');
+	});
+
+	afterEach(() => {
+		closeCueDb();
+		vi.useRealTimers();
+	});
+
+	it('counts only completed runs since the cutoff', () => {
+		seedRun('old', BASE_MS - 60_000, 'completed', 1_000);
+		seedRun('a', BASE_MS, 'completed', 2_000);
+		seedRun('b', BASE_MS + 10_000, 'completed', 3_000);
+		seedRun('failed', BASE_MS + 20_000, 'failed', 50_000);
+
+		expect(getCueRunTotals(BASE_MS)).toEqual({ count: 2, durationMs: 5_000 });
+		expect(getCueRunTotalsByDay(BASE_MS)).toEqual([
+			{ date: expect.any(String), count: 2, durationMs: 5_000 },
+		]);
+	});
+
+	it('returns every finished run overlapping the window as a busy interval', () => {
+		seedRun('long-ago', BASE_MS - 3 * 24 * 60 * 60_000, 'completed', 1_000);
+		seedRun('reaches-in', BASE_MS - 5_000, 'completed', 10_000);
+		seedRun('ended-before', BASE_MS - 10_000, 'completed', 5_000);
+		seedRun('failed', BASE_MS + 20_000, 'failed', 50_000);
+		vi.setSystemTime(BASE_MS + 30_000);
+		recordCueEvent({
+			id: 'in-flight',
+			type: 'time.heartbeat',
+			triggerName: 'trigger',
+			sessionId: 'agent-2',
+			subscriptionName: 'sub',
+			status: 'running',
+		});
+
+		const intervals = getCueRunIntervals(BASE_MS).sort((a, b) => a.startMs - b.startMs);
+		expect(intervals).toEqual([
+			{ agentKey: 'agent-1', startMs: BASE_MS - 5_000, endMs: BASE_MS + 5_000 },
+			{ agentKey: 'agent-1', startMs: BASE_MS + 20_000, endMs: BASE_MS + 70_000 },
+		]);
+	});
+
+	it('reads the totals from the covering index, never the table rows', () => {
+		const plan = planOf(() => getCueRunTotals(0));
+		expect(plan).toContain('USING COVERING INDEX idx_cue_events_run_totals');
+	});
+
+	it('reads the per-day totals from the covering index too', () => {
+		const plan = planOf(() => getCueRunTotalsByDay(0));
+		expect(plan).toContain('USING COVERING INDEX idx_cue_events_run_totals');
+	});
+});

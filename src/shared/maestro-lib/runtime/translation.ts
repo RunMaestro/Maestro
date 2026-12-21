@@ -73,7 +73,8 @@ export function createRuntimeTranslationService(
 				: {};
 		},
 		isBusy: (agent, tabId) => registry.isBusy(agent.id, tabId),
-		findCodexSessionFile,
+		// The shared finder's third parameter is a filesystem port, not the unreadable counter.
+		findCodexSessionFile: (id, root) => findCodexSessionFile(id, root),
 		history: async (id) => {
 			const read = readHistory(paths, id, { limit: Number.MAX_SAFE_INTEGER });
 			if (read.status === 'corrupt' || read.status === 'unreadable') throw new Error(read.reason);

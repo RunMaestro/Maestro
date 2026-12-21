@@ -11,10 +11,20 @@ vi.mock('electron', async () =>
 	(await import('../../../helpers/mockElectron')).createMockElectron()
 );
 
-// Mock the stats read the submit handler takes its delegation split from
+// Mock the stats reads the submit handler takes its delegation split and
+// conductor activity from
 const mockGetDelegationTotals = vi.fn();
+const mockGetAgentActivityWeeks = vi.fn();
 vi.mock('../../../../main/stats/usage-dashboard-reads', () => ({
 	getDelegationTotals: (...args: unknown[]) => mockGetDelegationTotals(...args),
+	getAgentActivityWeeks: (...args: unknown[]) => mockGetAgentActivityWeeks(...args),
+}));
+const mockStatsDb = {
+	getTokenTotalsByAgentType: vi.fn(),
+	getActivityCounts: vi.fn(),
+};
+vi.mock('../../../../main/stats/singleton', () => ({
+	getStatsDB: () => mockStatsDb,
 }));
 
 // Mock global fetch
@@ -275,6 +285,159 @@ describe('Leaderboard IPC Handlers', () => {
 
 				expect(body).not.toHaveProperty('interactiveTimeMs');
 				expect(body).not.toHaveProperty('delegatedTimeMs');
+			});
+		});
+
+		describe('conductor activity', () => {
+			const tokenRows = [
+				{
+					agentType: 'claude-code',
+					inputTokens: 1_000,
+					outputTokens: 500,
+					cacheReadTokens: 20_000,
+					cacheCreationTokens: 3_000,
+					costUsd: 1.25,
+					pricedTurns: 12,
+				},
+				{
+					agentType: 'codex',
+					inputTokens: 400,
+					outputTokens: 100,
+					cacheReadTokens: 0,
+					cacheCreationTokens: 0,
+					costUsd: 0.05,
+					pricedTurns: 3,
+				},
+			];
+			const weeks = [
+				{ week: '2026-W50', busyMs: 3_600_000, agentBusyMs: 7_200_000, peakConcurrentAgents: 3 },
+				{ week: '2026-W51', busyMs: 1_800_000, agentBusyMs: 1_800_000, peakConcurrentAgents: 1 },
+			];
+			const counts = { consults: 4, dispatches: 2, groupChatRounds: 7, cueRuns: 31 };
+
+			afterEach(() => {
+				mockStatsDb.getTokenTotalsByAgentType.mockReset();
+				mockStatsDb.getActivityCounts.mockReset();
+				mockGetAgentActivityWeeks.mockReset();
+			});
+
+			const submitAndReadBody = async (data: Record<string, unknown> = mockSubmitData) => {
+				mockFetch.mockResolvedValue({
+					ok: true,
+					json: () => Promise.resolve({ success: true, message: 'OK' }),
+				});
+				const handler = handlers.get('leaderboard:submit')!;
+				const result = await handler({}, data);
+				return { result, body: JSON.parse(mockFetch.mock.calls[0][1].body) };
+			};
+
+			it('sends lifetime tokens, the last eight ISO weeks and the delegation counts', async () => {
+				mockStatsDb.getTokenTotalsByAgentType.mockReturnValue(tokenRows);
+				mockGetAgentActivityWeeks.mockReturnValue(weeks);
+				mockStatsDb.getActivityCounts.mockReturnValue(counts);
+
+				const { body } = await submitAndReadBody();
+
+				expect(body.tokenUsage).toEqual({
+					inputTokens: 1_400,
+					outputTokens: 600,
+					cacheReadTokens: 20_000,
+					cacheCreationTokens: 3_000,
+					costUsd: 1.3,
+					pricedTurns: 15,
+					byProvider: [
+						{
+							agentType: 'claude-code',
+							inputTokens: 1_000,
+							outputTokens: 500,
+							cacheReadTokens: 20_000,
+							cacheCreationTokens: 3_000,
+							costUsd: 1.25,
+						},
+						{
+							agentType: 'codex',
+							inputTokens: 400,
+							outputTokens: 100,
+							cacheReadTokens: 0,
+							cacheCreationTokens: 0,
+							costUsd: 0.05,
+						},
+					],
+				});
+				expect(mockGetAgentActivityWeeks).toHaveBeenCalledWith(8, expect.any(Number));
+				expect(body.activityWeeks).toEqual(weeks);
+				expect(body.delegationCounts).toEqual(counts);
+			});
+
+			it('omits a group that holds nothing and keeps the rest', async () => {
+				mockStatsDb.getTokenTotalsByAgentType.mockReturnValue([]);
+				mockGetAgentActivityWeeks.mockReturnValue([]);
+				mockStatsDb.getActivityCounts.mockReturnValue(counts);
+
+				const { body } = await submitAndReadBody();
+
+				expect(body).not.toHaveProperty('tokenUsage');
+				expect(body).not.toHaveProperty('activityWeeks');
+				expect(body.delegationCounts).toEqual(counts);
+			});
+
+			it('sends activity weeks in the shape the site accepts', async () => {
+				const WEEK = 7 * 24 * 60 * 60 * 1000;
+				const HOUR = 60 * 60 * 1000;
+				mockStatsDb.getTokenTotalsByAgentType.mockReturnValue([]);
+				mockStatsDb.getActivityCounts.mockReturnValue(counts);
+				mockGetAgentActivityWeeks.mockReturnValue([
+					// The autumn DST week runs 169 h; the site caps a week at 168 h.
+					{
+						week: '2026-W44',
+						busyMs: WEEK + HOUR,
+						agentBusyMs: WEEK + HOUR,
+						peakConcurrentAgents: 1,
+					},
+					{ week: '2026-W45', busyMs: 0.4, agentBusyMs: 0.4, peakConcurrentAgents: 1 },
+				]);
+
+				const { body } = await submitAndReadBody();
+
+				expect(body.activityWeeks).toEqual([
+					{ week: '2026-W44', busyMs: WEEK, agentBusyMs: WEEK, peakConcurrentAgents: 1 },
+				]);
+			});
+
+			it('still submits when every activity read throws', async () => {
+				const fail = () => {
+					throw new Error('stats DB not initialized');
+				};
+				mockStatsDb.getTokenTotalsByAgentType.mockImplementation(fail);
+				mockGetAgentActivityWeeks.mockImplementation(fail);
+				mockStatsDb.getActivityCounts.mockImplementation(fail);
+
+				const { result, body } = await submitAndReadBody();
+
+				expect(result.success).toBe(true);
+				expect(body).not.toHaveProperty('tokenUsage');
+				expect(body).not.toHaveProperty('activityWeeks');
+				expect(body).not.toHaveProperty('delegationCounts');
+				expect(body.email).toBe('test@example.com');
+			});
+
+			it('never forwards caller-supplied activity', async () => {
+				mockStatsDb.getTokenTotalsByAgentType.mockReturnValue([]);
+				mockGetAgentActivityWeeks.mockReturnValue([]);
+				mockStatsDb.getActivityCounts.mockImplementation(() => {
+					throw new Error('stats DB not initialized');
+				});
+
+				const { body } = await submitAndReadBody({
+					...mockSubmitData,
+					tokenUsage: { inputTokens: 1 },
+					activityWeeks: [{ week: '2026-W01', busyMs: 1 }],
+					delegationCounts: { consults: 999 },
+				});
+
+				expect(body).not.toHaveProperty('tokenUsage');
+				expect(body).not.toHaveProperty('activityWeeks');
+				expect(body).not.toHaveProperty('delegationCounts');
 			});
 		});
 	});

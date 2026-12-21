@@ -26,6 +26,7 @@ import {
 	listSegmentFilesIn,
 	parseIndexText,
 } from '../../shared/computer-history/reader';
+import type { SegmentIndexEntry } from '../../shared/computer-history/types';
 import { atomicWriteFile, type KeyedWriteQueue } from '../utils/atomic-json-store';
 import { INDEX_QUEUE_KEY, STORE_FILE_MODE } from './segment-writer';
 
@@ -137,6 +138,34 @@ export async function deleteSegments(
 	});
 	await removeEmptyDayFolders(storeDir);
 	return freed;
+}
+
+/**
+ * Put fresh index lines in place of the ones for the same files (a purge
+ * rewrote those segments). Same queue key and atomic rewrite as
+ * `deleteSegments`, so a segment closing meanwhile keeps its line.
+ */
+export async function replaceIndexEntries(
+	storeDir: string,
+	entries: readonly SegmentIndexEntry[],
+	queue: KeyedWriteQueue
+): Promise<void> {
+	if (entries.length === 0) return;
+	const replaced = new Map(entries.map((e) => [e.file, e]));
+	await queue.enqueue(INDEX_QUEUE_KEY, async () => {
+		const indexAbs = resolveStorePath(storeDir, INDEX_FILE);
+		let text: string;
+		try {
+			text = await fs.readFile(indexAbs, 'utf-8');
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+			throw err;
+		}
+		const lines = parseIndexText(text).map((e) => JSON.stringify(replaced.get(e.file) ?? e));
+		await atomicWriteFile(indexAbs, lines.length > 0 ? lines.join('\n') + '\n' : '', {
+			mode: STORE_FILE_MODE,
+		});
+	});
 }
 
 /** Delete digests whose window is older than the cutoff (their segment may be gone). */

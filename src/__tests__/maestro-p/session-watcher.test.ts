@@ -25,10 +25,11 @@ import {
 	findLatestSessionId,
 	isForkedFromRow,
 	noConversationFoundMessage,
+	projectDirsFor,
 	sessionTranscriptPath,
 } from '../../maestro-p/session-watcher';
 import { getErrorPatterns, matchErrorPattern } from '../../shared/agentErrorPatterns';
-import { encodeClaudeProjectPath } from '../../shared/pathUtils';
+import { CLAUDE_PROJECT_DIR_MAX, encodeClaudeProjectPath } from '../../shared/pathUtils';
 
 const FAST_POLL_MS = 10;
 
@@ -123,37 +124,10 @@ describe('session-watcher', () => {
 			expect(cwdSlug('C:\\')).toBe('C--');
 		});
 
-		// cwdSlug deliberately inlines the encoding rule instead of importing
-		// src/shared/pathUtils.ts, because the maestro-p bundle stays lean and
-		// that module pulls in fs/os helpers it has no other use for. The cost
-		// of that choice is drift: if one side learns a normalization the other
-		// doesn't, maestro-p and the desktop app look in different directories
-		// for the same project and session discovery silently returns nothing.
-		// This test is what makes the duplication safe - it fails the moment
-		// the two implementations disagree on any input.
-		it('stays byte-for-byte identical to the canonical encodeClaudeProjectPath()', () => {
-			const paths = [
-				'/Users/test/example-proj',
-				'/Users/test/example-proj/',
-				'/Users/test/example-proj///',
-				'C:\\Users\\test\\repo',
-				'C:\\Users\\test\\repo\\',
-				'C:\\Users\\test\\repo\\\\',
-				'/Users/foo/.claude-mem/observer',
-				'/Users/foo/.claude-mem-observer',
-				'/path/with spaces/and_underscores',
-				'/',
-				'//',
-				'C:\\',
-				'---',
-				'',
-			];
-			for (const input of paths) {
-				expect(
-					cwdSlug(input),
-					`cwdSlug drifted from encodeClaudeProjectPath for ${JSON.stringify(input)}`
-				).toBe(encodeClaudeProjectPath(input));
-			}
+		it('names the folder the desktop reads, for a long cwd too', () => {
+			const longCwd = `/Users/test/${'x'.repeat(250)}`;
+			expect(cwdSlug(longCwd)).toBe(encodeClaudeProjectPath(longCwd));
+			expect(cwdSlug(longCwd).length).toBeGreaterThan(CLAUDE_PROJECT_DIR_MAX);
 		});
 	});
 
@@ -161,6 +135,82 @@ describe('session-watcher', () => {
 		it('points at <configDir>/projects/<slug>/<id>.jsonl, where claude writes it', () => {
 			const written = writeJsonl('abc-123');
 			expect(sessionTranscriptPath(configDir, cwd, 'abc-123')).toBe(written);
+		});
+	});
+
+	describe('a cwd whose slug is longer than claude keeps', () => {
+		// Measured on claude 2.1.353: a long cwd's folder is the first 200 slug characters, `-`,
+		// and a hash of the cwd. maestro-p once crashed on ENAMETOOLONG looking for the full slug.
+		const longCwd = `/Users/test/${'x'.repeat(80)}/${'y'.repeat(80)}/${'z'.repeat(80)}/end`;
+		const exact = cwdSlug(longCwd);
+		const capped = exact.slice(0, CLAUDE_PROJECT_DIR_MAX);
+
+		function writeLongJsonl(name: string, sessionId: string): string {
+			const dir = path.join(configDir, 'projects', name);
+			fs.mkdirSync(dir, { recursive: true });
+			const full = path.join(dir, `${sessionId}.jsonl`);
+			fs.writeFileSync(full, '');
+			return full;
+		}
+
+		it('lists the exact folder first, then other hash-suffixed folders under the capped name', () => {
+			writeLongJsonl(`${capped}-attqyc`, 's1');
+			fs.mkdirSync(path.join(configDir, 'projects', `${capped}-x-other`), { recursive: true });
+			expect(projectDirsFor(configDir, longCwd)).toEqual([
+				path.join(configDir, 'projects', exact),
+				path.join(configDir, 'projects', `${capped}-attqyc`),
+			]);
+		});
+
+		it('names the exact folder before claude has made any', () => {
+			expect(projectDirsFor(path.join(configDir, 'missing'), longCwd)).toEqual([
+				path.join(configDir, 'missing', 'projects', exact),
+			]);
+		});
+
+		it('resolves a resumed transcript in whichever capped folder holds it', () => {
+			writeLongJsonl(`${capped}-aaaa1`, 'other');
+			const written = writeLongJsonl(`${capped}-bbbb2`, 'wanted');
+			expect(sessionTranscriptPath(configDir, longCwd, 'wanted')).toBe(written);
+		});
+
+		it('takes a new session from the exact folder over a sibling that shares the capped name', async () => {
+			const spawnTimestamp = Date.now();
+			await sleep(5);
+			writeLongJsonl(`${capped}-sibling1`, 'sibling');
+			await sleep(5);
+			const ours = writeLongJsonl(exact, 'ours');
+			await expect(
+				discoverSessionId({
+					configDir,
+					cwd: longCwd,
+					spawnTimestamp,
+					pollIntervalMs: FAST_POLL_MS,
+					timeoutMs: 1000,
+				})
+			).resolves.toEqual({ sessionId: 'ours', jsonlPath: ours });
+		});
+
+		it("continues the exact folder's latest session, not a newer sibling's", async () => {
+			const ours = '11111111-1111-4111-8111-111111111111';
+			writeLongJsonl(exact, ours);
+			await sleep(20);
+			writeLongJsonl(`${capped}-sibling1`, '22222222-2222-4222-8222-222222222222');
+			await expect(findLatestSessionId(configDir, longCwd)).resolves.toBe(ours);
+		});
+
+		it('discovers a session whose folder appears after discovery starts', async () => {
+			const discovering = discoverSessionId({
+				configDir,
+				cwd: longCwd,
+				spawnTimestamp: Date.now() - 1000,
+				expectSessionId: 'late',
+				pollIntervalMs: FAST_POLL_MS,
+				timeoutMs: 2000,
+			});
+			await sleep(FAST_POLL_MS * 3);
+			const written = writeLongJsonl(`${capped}-cccc3`, 'late');
+			await expect(discovering).resolves.toEqual({ sessionId: 'late', jsonlPath: written });
 		});
 	});
 

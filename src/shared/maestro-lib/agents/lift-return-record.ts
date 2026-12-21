@@ -9,6 +9,7 @@
 import { canonicalJson } from '../../canonicalJson';
 import { sessionImageRefSha256 } from '../../sessionImageRefs';
 import { collapseWhitespace } from '../../stringUtils';
+import { PLAYBOOKS_DIR } from '../../maestro-paths';
 import type { QueuedTurn } from '../client/types';
 import type { AITabRecord } from '../store/records';
 import { isStationPointer, readLiftedTo, type LiftedToPointer } from './lift-pointer';
@@ -650,8 +651,16 @@ export function withReturnedFromHost<T extends Record<string, unknown>>(
 		hostCopyLeft: _hostCopyLeft,
 		...rest
 	} = record;
+	// Only an actual ownership return receives the local default. A stale-copy merge
+	// during lift planning also calls this helper, but must preserve an unset folder.
+	const root = record.projectRoot || record.cwd;
+	const folderDefault =
+		readLiftedTo(record.liftedTo) && !record.autoRunFolderPath && typeof root === 'string' && root
+			? { autoRunFolderPath: `${root}/${PLAYBOOKS_DIR}` }
+			: {};
 	return {
 		...rest,
+		...folderDefault,
 		...(returned.hostCopyLeft
 			? {
 					hostCopyLeft: {

@@ -787,6 +787,8 @@ export function createRuntimeAutoRun(options: RuntimeAutoRunOptions): RuntimeAut
 			// Absent: the panel's default cap. `null` is a real answer (no cap).
 			maxIterations:
 				input.maxIterations === undefined ? DEFAULT_GOAL_MAX_ITERATIONS : input.maxIterations,
+			// The runner fixes the deadline (and drops the cap) when the run starts.
+			...(typeof input.persistDays === 'number' ? { persistDays: input.persistDays } : {}),
 		};
 		const startedAt = now();
 		const controller = newController();

@@ -1022,4 +1022,4 @@ export interface UsageExportResult {
 /**
  * Database schema version for migrations
  */
-export const STATS_DB_VERSION = 24;
+export const STATS_DB_VERSION = 25;

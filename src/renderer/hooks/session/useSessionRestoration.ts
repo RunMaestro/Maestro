@@ -33,6 +33,7 @@ import { useGroupChatStore } from '../../stores/groupChatStore';
 import { loadAllSettings, useSettingsStore } from '../../stores/settingsStore';
 import { isAgentDormant } from '../../../shared/agentVisibility';
 import { isPairedStationRemoteId, isPairedStationSession } from '../../../shared/executionTarget';
+import { readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { gitService } from '../../services/git';
 import { generateId } from '../../utils/ids';
 import { isEphemeralBrowserTab, rehydrateBrowserTab } from '../../utils/browserTabPersistence';
@@ -936,8 +937,9 @@ export function useSessionRestoration(): SessionRestorationReturn {
 				session = { ...session, projectRoot: session.cwd };
 			}
 
-			// Migration: default autoRunFolderPath for sessions that don't have one
-			if (!session.autoRunFolderPath && session.projectRoot) {
+			// A hosted agent's folder belongs to its host. Inventing a default here would
+			// turn restoration into a shared settings edit on the next Federation sync.
+			if (!session.autoRunFolderPath && session.projectRoot && !readLiftedTo(session.liftedTo)) {
 				session = {
 					...session,
 					autoRunFolderPath: `${session.projectRoot}/${PLAYBOOKS_DIR}`,

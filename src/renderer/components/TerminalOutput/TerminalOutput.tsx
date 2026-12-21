@@ -1921,7 +1921,6 @@ export const TerminalOutput = memo(
 								onOpenLightbox={setLightboxImage}
 								waitingNote={queueWaitNote}
 								onReviewTranslation={handleReviewTranslation}
-								hideInStudio
 							/>
 						)}
 					</div>

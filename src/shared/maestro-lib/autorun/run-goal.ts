@@ -12,9 +12,18 @@
 
 import { getErrorTitleForType } from '../../agentErrorTitles';
 import { hasCapability } from '../providers/capabilities';
-import { GOAL_RUN_HARD_ITERATION_CAP } from '../../goalDriven/types';
 import type { GoalExitReason, GoalIterationRecord, GoalRunConfig } from '../../goalDriven/types';
-import { evaluateGoalExit, resolveGoalIterationProgress } from '../../goalDriven/goalExitEvaluator';
+import {
+	evaluateGoalExit,
+	goalSafetyCapDecision,
+	isSuccessfulGoalExit,
+	resolveGoalIterationProgress,
+} from '../../goalDriven/goalExitEvaluator';
+import {
+	formatGoalPersistenceBrief,
+	goalPersistUntil,
+	resolveGoalPersistence,
+} from '../../goalDriven/goalPersistence';
 import {
 	GOAL_SYNOPSIS_REQUEST_PROMPT,
 	formatPredecessorHandoff,
@@ -114,7 +123,7 @@ async function requestHandoffBlurb(
  */
 export async function* runGoal(
 	session: SessionInfo,
-	goalConfig: GoalRunConfig,
+	launchGoalConfig: GoalRunConfig,
 	options: RunGoalOptions,
 	deps: AutoRunDeps
 ): AsyncGenerator<AutoRunEvent> {
@@ -130,6 +139,8 @@ export async function* runGoal(
 	const policy = deps.policy ?? CLI_AUTORUN_POLICY;
 	const pauseOnError = policy.onAgentError === 'pause' && controller !== undefined;
 	const runStartTime = clock.now();
+	// Persistence fixes its deadline once, at the start (a no-op without it).
+	const goalConfig = resolveGoalPersistence(launchGoalConfig, runStartTime);
 
 	const gitBranch = await deps.environment.gitBranch(session.cwd);
 	const isGit = await deps.environment.isGitRepo(session.cwd);
@@ -153,6 +164,7 @@ export async function* runGoal(
 			goal: goalConfig.goal,
 			exitCriteria: goalConfig.exitCriteria,
 			maxIterations: goalConfig.maxIterations,
+			persistUntil: goalPersistUntil(goalConfig),
 			session: { id: session.id, name: session.name, cwd: session.cwd },
 		};
 
@@ -194,10 +206,12 @@ export async function* runGoal(
 		let exitDetail = 'Stopped before any iteration completed.';
 
 		while (true) {
-			// Absolute safety bound for infinite runs (matches the desktop cap).
-			if (goalConfig.maxIterations === null && iteration >= GOAL_RUN_HARD_ITERATION_CAP) {
-				exitReason = 'max-iterations';
-				exitDetail = `Safety limit reached: stopped after ${GOAL_RUN_HARD_ITERATION_CAP} iterations without completion, deadlock, or stall.`;
+			// Absolute safety bound for infinite runs (matches the desktop cap). A
+			// persistence window is bounded by its deadline instead.
+			const safetyStop = goalSafetyCapDecision(goalConfig, iteration);
+			if (safetyStop?.action === 'stop') {
+				exitReason = safetyStop.reason;
+				exitDetail = safetyStop.detail;
 				break;
 			}
 
@@ -220,6 +234,7 @@ export async function* runGoal(
 				goal: goalConfig.goal,
 				goalExitCriteria: goalConfig.exitCriteria,
 				predecessorHandoff: formatPredecessorHandoff(predecessorBlurb),
+				goalPersistence: formatGoalPersistenceBrief(goalConfig, clock.now()),
 			};
 			// Each goal iteration spawns a fresh provider session, so prefix the
 			// agent's New Session Message onto every spawn (matches interactive behavior).
@@ -395,8 +410,8 @@ export async function* runGoal(
 				usageStats: result.usageStats,
 			};
 
-			// Pure decision: completion / deadlock / max-iterations / stall.
-			const decision = evaluateGoalExit(history, goalConfig);
+			// Pure decision: persistence / completion / deadlock / max-iterations / stall.
+			const decision = evaluateGoalExit(history, goalConfig, { now: clock.now() });
 			if (decision.action === 'stop') {
 				exitReason = decision.reason;
 				exitDetail = decision.detail;
@@ -445,7 +460,7 @@ export async function* runGoal(
 
 		// Paused time is waiting on a person, not work (AE10).
 		const totalElapsedMs = clock.now() - runStartTime - (controller?.pausedMs() ?? 0);
-		const isSuccess = exitReason === 'completed';
+		const isSuccess = isSuccessfulGoalExit(exitReason);
 		if (statsRunId && deps.stats) {
 			try {
 				await deps.stats.endRun(statsRunId, totalElapsedMs, finalProgress);

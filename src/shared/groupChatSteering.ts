@@ -26,7 +26,7 @@
 
 import {
 	parseQueueSteerResult,
-	startsWithTuiCommandPrefix,
+	readsAsTuiCommand,
 	steeringTextTooLong,
 	STEERING_TOO_LONG_DETAIL,
 	type QueueSteerResult,
@@ -60,7 +60,7 @@ export const GROUP_CHAT_STEER_BLOCKED_DETAILS: Record<GroupChatSteerBlockedReaso
 		'Images cannot be typed into a running turn. The message sends when the round ends.',
 	'too-long': `${STEERING_TOO_LONG_DETAIL}. It sends when the round ends.`,
 	'command-prefix':
-		'A message that starts with / or ! would run as a command in the running turn. It sends when the round ends.',
+		'A message that starts with / or !, or is only exit or quit, would run as a command in the running turn. It sends when the round ends.',
 	sending: 'This message is already on its way to the moderator.',
 	held: 'This message is held after a send or steer that may not have arrived. Resume the queue to send it.',
 	'steer-in-flight': 'A message is being handed to this room already. Try again in a moment.',
@@ -97,7 +97,7 @@ export function groupChatSteerBlockedReason(input: {
 	if (steeringTextTooLong(text)) return 'too-long';
 	// Also catches the room's own `!autorun` / `!commit` directives, which are for
 	// the moderator to read, not for a TUI to run.
-	if (startsWithTuiCommandPrefix(text)) return 'command-prefix';
+	if (readsAsTuiCommand(text)) return 'command-prefix';
 	return null;
 }
 

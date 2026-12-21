@@ -9,7 +9,8 @@ import {
 	MAX_ACCESS_RESTARTS,
 	type ObserverSupervisorLike,
 } from '../../../main/computer-history/computer-history-service';
-import { parseSegmentText } from '../../../shared/computer-history/reader';
+import { parseIndexText, parseSegmentText } from '../../../shared/computer-history/reader';
+import { allBuiltInValues } from '../../../shared/computer-history/exclusions';
 import { SCREEN_REDACTION_VERSION } from '../../../shared/redactSecrets';
 import type { HelperCommand } from '../../../shared/computer-history/types';
 import type { ObserverSupervisorDeps } from '../../../main/computer-history/observer-supervisor';
@@ -603,6 +604,21 @@ describe('re-redaction of stored text', () => {
 		await service.stop();
 	});
 
+	// stop() used to return with the startup pass still rewriting the store, so
+	// its files and markers landed after Computer History was off.
+	it('stops the startup pass before stop() returns', async () => {
+		seedOldCode();
+		const service = makeService();
+		await service.start();
+		await service.stop();
+		const listStore = () => fs.readdirSync(storeFile(), { recursive: true }).sort();
+		const atStop = listStore();
+		const segmentAtStop = fs.readFileSync(storeFile(...OLD_SEGMENT), 'utf-8');
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(listStore()).toEqual(atStop);
+		expect(fs.readFileSync(storeFile(...OLD_SEGMENT), 'utf-8')).toBe(segmentAtStop);
+	});
+
 	it('skips the segment being written', async () => {
 		// Marked current, so no start-time pass races the explicit one.
 		fs.mkdirSync(storeFile(), { recursive: true });
@@ -610,6 +626,7 @@ describe('re-redaction of stored text', () => {
 			storeFile('redaction.json'),
 			JSON.stringify({ version: SCREEN_REDACTION_VERSION })
 		);
+		fs.writeFileSync(storeFile('purged-built-ins.json'), JSON.stringify(allBuiltInValues()));
 		const service = makeService();
 		await service.start();
 		await service.ingest(textEvent('hello'));
@@ -617,6 +634,50 @@ describe('re-redaction of stored text', () => {
 		const counts = await service.redactStored();
 		expect(counts).toMatchObject({ skippedOpen: 1, changedEvents: 1, segments: 1 });
 		expect(segmentEvents().map((e) => e.text)).toEqual(['hello']);
+		await service.stop();
+	});
+
+	it('removes events of apps excluded after they were recorded, once per exclusion list', async () => {
+		// Rules current, exclusion list never purged: the pass is due for the purge alone.
+		fs.mkdirSync(storeFile(), { recursive: true });
+		fs.writeFileSync(
+			storeFile('redaction.json'),
+			JSON.stringify({ version: SCREEN_REDACTION_VERSION })
+		);
+		const prompt = { app: { id: 'com.apple.SecurityAgent', name: 'SecurityAgent' } };
+		const at = (ms: number, seq: number, text: string, extra = {}) =>
+			JSON.stringify({ ...textEvent(text, extra), ts: new Date(ms).toISOString(), seq });
+		const mixed = ['segments', '2026-10-03', '1400Z.jsonl'] as const;
+		const onlyPrompt = ['segments', '2026-10-03', '1345Z.jsonl'] as const;
+		fs.mkdirSync(path.dirname(storeFile(...mixed)), { recursive: true });
+		const keep = at(T0 - 60_000, 1, 'hello');
+		fs.writeFileSync(storeFile(...mixed), `${at(T0 - 120_000, 0, 'Password:', prompt)}\n${keep}\n`);
+		fs.writeFileSync(storeFile(...onlyPrompt), `${at(T0 - 1_000_000, 0, 'Touch ID', prompt)}\n`);
+		const entry = (file: string) =>
+			JSON.stringify({ file, start: 's', end: 'e', events: 2, bytes: 9, apps: {} });
+		fs.writeFileSync(
+			storeFile('index.jsonl'),
+			`${entry(onlyPrompt.join('/'))}\n${entry(mixed.join('/'))}\n`
+		);
+		const logs: string[] = [];
+		const service = makeService({ log: (_level, message) => logs.push(message) });
+		await service.start();
+		await vi.waitFor(() => expect(logs.some((l) => l.includes('re-redaction'))).toBe(true), {
+			interval: 5,
+		});
+
+		expect(fs.readFileSync(storeFile(...mixed), 'utf-8')).toBe(`${keep}\n`);
+		expect(fs.existsSync(storeFile(...onlyPrompt))).toBe(false);
+		const index = parseIndexText(fs.readFileSync(storeFile('index.jsonl'), 'utf-8'));
+		expect(index).toHaveLength(1);
+		expect(index[0]).toMatchObject({ file: mixed.join('/'), events: 1 });
+		expect(Object.keys(index[0].apps)).not.toContain('com.apple.SecurityAgent');
+		const logLine = logs.find((l) => l.includes('re-redaction'));
+		expect(logLine).toContain('2 excluded-app event(s) removed, 1 segment(s) deleted');
+		expect(logLine).not.toContain('Password');
+		expect(JSON.parse(fs.readFileSync(storeFile('purged-built-ins.json'), 'utf-8'))).toEqual(
+			allBuiltInValues()
+		);
 		await service.stop();
 	});
 });

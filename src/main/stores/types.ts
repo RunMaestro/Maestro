@@ -151,6 +151,8 @@ export interface MaestroSettings {
 	lifetimeCostAdjustmentUsd: number;
 	// Last prompt edited in Settings → Maestro Prompts (restored on reopen)
 	lastSelectedPromptId: string | null;
+	// Last choices in the Start Performance Profiling dialog (null until first used)
+	profilingStartChoice: import('../../shared/profilingOptions').ProfilingStartChoice | null;
 	// Spell check in input areas
 	spellCheck: boolean;
 	// Record the User Journey (src/main/user-journey-manager.ts). Off stops recording.

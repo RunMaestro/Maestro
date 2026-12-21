@@ -58,6 +58,19 @@ export class TurnUsage {
 		});
 	}
 
+	/** How many model replies the turn has had: `claude -p`'s turns, for `--max-turns`. */
+	replies(): number {
+		return this.messages.size;
+	}
+
+	/** What the turn's main thread has cost so far, priced as {@link estimatedModelUsage}. */
+	estimatedCostUsd(): number {
+		return Object.values(this.estimatedModelUsage()).reduce(
+			(total, entry) => total + entry.costUSD,
+			0
+		);
+	}
+
 	/** The turn's summed usage, the result envelope's `usage`. */
 	totals(): AggregateUsage {
 		const total = emptyUsage();
@@ -106,4 +119,41 @@ export class TurnUsage {
 		}
 		return byModel;
 	}
+}
+
+/** The `claude -p` limits a turn runs under (`--max-turns`, `--max-budget-usd`). */
+export interface TurnLimits {
+	maxTurns: number | null;
+	maxBudgetUsd: number | null;
+}
+
+/** A limit the turn reached, in the shape the result envelope reports it. */
+export interface TurnLimitStop {
+	subtype: 'error_max_turns' | 'error_max_budget_usd';
+	error: string;
+	numTurns: number;
+}
+
+/**
+ * Whether the turn must stop at a limit, asked as the model calls a tool: the point where the
+ * turn would go on to another reply. `claude -p` stops there with these subtypes and words; its
+ * `num_turns` counts the reply it refused for `--max-turns` (measured on claude 2.1.353).
+ */
+export function turnLimitStop(usage: TurnUsage, limits: TurnLimits): TurnLimitStop | null {
+	const replies = usage.replies();
+	if (limits.maxBudgetUsd !== null && usage.estimatedCostUsd() >= limits.maxBudgetUsd) {
+		return {
+			subtype: 'error_max_budget_usd',
+			error: `Reached maximum budget ($${limits.maxBudgetUsd})`,
+			numTurns: replies,
+		};
+	}
+	if (limits.maxTurns !== null && replies >= limits.maxTurns) {
+		return {
+			subtype: 'error_max_turns',
+			error: `Reached maximum number of turns (${limits.maxTurns})`,
+			numTurns: replies + 1,
+		};
+	}
+	return null;
 }

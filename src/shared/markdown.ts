@@ -44,7 +44,18 @@ export interface StripMarkdownOptions {
 	 * whose whole answer may be a table.
 	 */
 	tables?: 'drop' | 'flatten';
+	/**
+	 * What happens to raw HTML tags and comments outside code. `'keep'` (the
+	 * default) leaves them. `'strip'` replaces each with a space and keeps the
+	 * text between them, for a snippet of a message that embeds inline SVG or
+	 * HTML. Callers that strip should collapse whitespace afterwards.
+	 */
+	htmlTags?: 'keep' | 'strip';
 }
+
+// An HTML comment, or an opening, closing or self-closing tag. The name must
+// start with a letter, so prose like `a < b` or `<-` is left alone.
+const HTML_TAG = /<!--[\s\S]*?-->|<\/?[a-zA-Z][\w:-]*(?:\s[^<>]*)?\/?>/g;
 
 /**
  * Strip markdown formatting to plain text.
@@ -76,7 +87,11 @@ export const stripMarkdown = (text: string, options: StripMarkdownOptions = {}):
 		// Remove inline code backticks
 		.replace(/`([^`]+)`/g, (_match, inner: string) => stash(inner));
 
-	const unwrapped = shielded
+	// Tags are removed while code is shielded, so `<div>` inside a code span or
+	// fence survives as the literal text the author meant.
+	const detagged = options.htmlTags === 'strip' ? shielded.replace(HTML_TAG, ' ') : shielded;
+
+	const unwrapped = detagged
 		// Remove bold/italic (___text___, __text__, _text_, ***text***, **text**, *text*).
 		// Evaluate underscore emphasis boundaries BEFORE stripping asterisks so
 		// adjacent runs like `**bold**_italic_` and `_italic_**bold**` unwrap cleanly

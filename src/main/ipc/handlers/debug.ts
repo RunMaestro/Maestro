@@ -18,6 +18,12 @@ import type { DebugPackageOptions, DebugPackageDependencies } from '../../debug-
 import type { AgentDetector } from '../../agents';
 import type { ProcessManager } from '../../process-manager';
 import type { WebServer } from '../../web-server';
+import { requestNewAITabWithPrompt } from '../../utils/new-ai-tab-request';
+import {
+	readProfilingStartOptions,
+	type ProfilingHandoffResult,
+	type ProfilingSendTarget,
+} from '../../../shared/profilingOptions';
 
 type DebugPackageModule = typeof import('../../debug-package');
 type ProfilingModule = typeof import('../../profiling');
@@ -207,6 +213,21 @@ export function registerDebugHandlers(deps: DebugHandlerDependencies): void {
 	// Off by default with zero steady-state cost: Chromium's trace points are
 	// dormant until a recording enables their category.
 
+	// After a bundle is saved, give it to the agent picked at start (if any) in a
+	// new background tab. The file is kept whatever happens. Not done for the
+	// Feedback flow's temp bundle below: feedback submission consumes and
+	// deletes that file.
+	const handOffSavedProfile = async (
+		bundlePath: string,
+		sendTo: ProfilingSendTarget | null
+	): Promise<ProfilingHandoffResult | null> => {
+		if (!sendTo) return null;
+		const { handOffProfileToAgent } = await loadProfiling();
+		return handOffProfileToAgent(bundlePath, sendTo, (sessionId, prompt, background) =>
+			requestNewAITabWithPrompt(getMainWindow, sessionId, prompt, background)
+		);
+	};
+
 	const profilingStatusPayload = async () => {
 		const { getProfilingStatus } = await loadProfiling();
 		const s = getProfilingStatus();
@@ -219,6 +240,10 @@ export function registerDebugHandlers(deps: DebugHandlerDependencies): void {
 			peakBufferPercent: s.peakBufferPercent,
 			bufferSizeKb: s.bufferSizeKb,
 			autoStopRequested: s.autoStopRequested,
+			autoStopReason: s.autoStopReason,
+			maxDurationMs: s.maxDurationMs,
+			remainingMs: s.remainingMs,
+			sendTo: s.sendTo,
 		};
 	};
 
@@ -266,13 +291,15 @@ export function registerDebugHandlers(deps: DebugHandlerDependencies): void {
 		createIpcHandler(handlerOpts('getProfilingStatus', false), async () => profilingStatusPayload())
 	);
 
-	// Begin capturing a trace across all Electron processes.
+	// Begin capturing a trace across all Electron processes. The start dialog
+	// passes a time cap and the agent that receives the bundle; both stay with the
+	// recording in the main process so every stop path honors them.
 	ipcMain.handle(
 		'debug:startProfiling',
-		createIpcHandler(handlerOpts('startProfiling'), async () => {
+		createIpcHandler(handlerOpts('startProfiling'), async (options?: unknown) => {
 			const profilingMod = await loadProfiling();
 			ensureAutoStopHandler(profilingMod);
-			await profilingMod.startProfiling();
+			await profilingMod.startProfiling(undefined, 'desktop', readProfilingStartOptions(options));
 			return profilingStatusPayload();
 		})
 	);
@@ -319,6 +346,13 @@ export function registerDebugHandlers(deps: DebugHandlerDependencies): void {
 			sendProgress({ phase: 'stopping' });
 			const outcome = await profilingMod.stopProfiling(tracePath);
 			const { durationMs } = outcome;
+			const stopFacts = {
+				durationMs,
+				peakBufferPercent: outcome.peakBufferPercent,
+				autoStopped: outcome.autoStopped,
+				autoStopReason: outcome.autoStopReason,
+				bufferExhausted: outcome.bufferExhausted,
+			};
 
 			const defaultPath = path.join(app.getPath('desktop'), `maestro-profile-${timestamp}.zip`);
 			let result: { canceled: boolean; filePath?: string };
@@ -341,10 +375,8 @@ export function registerDebugHandlers(deps: DebugHandlerDependencies): void {
 					cancelled: true,
 					bundleSizeBytes: 0,
 					traceSizeBytes: 0,
-					durationMs,
-					peakBufferPercent: outcome.peakBufferPercent,
-					autoStopped: outcome.autoStopped,
-					bufferExhausted: outcome.bufferExhausted,
+					...stopFacts,
+					handoff: null,
 				};
 			}
 
@@ -358,6 +390,7 @@ export function registerDebugHandlers(deps: DebugHandlerDependencies): void {
 						sendProgress({ phase: 'compressing', percent, bytesProcessed, totalBytes })
 				);
 				logger.info(`${LOG_CONTEXT} Performance profile saved: ${finalized.path}`);
+				const handoff = await handOffSavedProfile(finalized.path, outcome.sendTo);
 				sendProgress({
 					phase: 'done',
 					percent: 100,
@@ -369,10 +402,8 @@ export function registerDebugHandlers(deps: DebugHandlerDependencies): void {
 					cancelled: false,
 					bundleSizeBytes: finalized.bundleSizeBytes,
 					traceSizeBytes: finalized.traceSizeBytes,
-					durationMs,
-					peakBufferPercent: outcome.peakBufferPercent,
-					autoStopped: outcome.autoStopped,
-					bufferExhausted: outcome.bufferExhausted,
+					...stopFacts,
+					handoff,
 				};
 			} catch (err) {
 				sendProgress({

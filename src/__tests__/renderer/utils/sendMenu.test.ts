@@ -277,6 +277,19 @@ describe('buildSendMenuModel', () => {
 		expect(ssh.rows).toEqual(local.rows);
 	});
 
+	it("offers Steer on a hosted TUI agent whose record keeps this machine's creation stamp", () => {
+		// Its turns never spawn here, so `claudeInteractive` stays the `api` it was created with.
+		const hosted = buildSendMenuModel(
+			workingSession({
+				sshRemoteId: 'remote-1',
+				claudeInteractive: { mode: 'api', modeReason: 'auto' },
+			}),
+			{ text: 'also check the retry path', imageCount: 0 },
+			{ forcedParallelEnabled: true, hosted: true }
+		);
+		expect(hosted.steerSupport).toEqual({ kind: 'supported' });
+	});
+
 	it.each(AGENT_MODES)('keeps the Steer row in the menu for a %s agent', (mode) => {
 		const session = workingSession(agentModeFields(mode));
 		const model = buildSendMenuModel(
@@ -300,7 +313,11 @@ describe('buildSendMenuModel', () => {
 			const cases: Array<Partial<Session>> = [
 				{ toolType: 'opencode' },
 				{ toolType: 'codex' },
-				{ claudeInteractive: { mode: 'api', modeReason: 'auto' }, maestroPMode: undefined },
+				{
+					claudeInteractive: { mode: 'api', modeReason: 'auto' },
+					enableMaestroP: false,
+					maestroPMode: undefined,
+				},
 			];
 			for (const blocked of cases) {
 				const local = buildSendMenuModel(

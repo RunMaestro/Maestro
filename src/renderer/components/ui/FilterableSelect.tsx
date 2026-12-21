@@ -16,7 +16,9 @@
  * surfaces that must not register a layer (Design Mode's pick card: a layer
  * there makes the browser tab inactive and unmounts the card). Inside a modal
  * that IS registered with the layer stack, the stack sees Escape first at
- * capture and closes the modal; add layer support here before using it there.
+ * capture and would close the modal: pass `layerPriority` (above the modal's)
+ * there. The open menu then registers its own layer, so Escape closes only the
+ * menu, and it stacks above the modal (whose z-index is 9999).
  *
  * Every key the menu handles is stopped at the menu, so a host's own handlers
  * (Enter to submit, Escape to close a card) never see it.
@@ -40,6 +42,7 @@ import { Check, ChevronDown } from 'lucide-react';
 import type { Theme } from '../../types';
 import { FilterInput } from './FilterInput';
 import { useAnchoredMenuPosition } from '../../hooks/ui/useAnchoredMenuPosition';
+import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useClickOutside } from '../../hooks/ui/useClickOutside';
 import { useScrollIntoView } from '../../hooks/ui/useScrollIntoView';
 import { useListNavigation } from '../../hooks/keyboard/useListNavigation';
@@ -84,6 +87,11 @@ export interface FilterableSelectProps {
 	focusOnClose?: () => void;
 	/** Test id of the trigger; the menu gets `${testId}-menu`, each row `${testId}-option`. */
 	testId?: string;
+	/**
+	 * Inside a layered modal only: the layer priority the open menu registers at
+	 * (above the modal's), so Escape closes the menu rather than the modal.
+	 */
+	layerPriority?: number;
 }
 
 interface Match {
@@ -119,6 +127,7 @@ export function FilterableSelect({
 	placement = 'below',
 	focusOnClose,
 	testId,
+	layerPriority,
 }: FilterableSelectProps) {
 	const [open, setOpen] = useState(false);
 	const triggerRef = useRef<HTMLButtonElement>(null);
@@ -174,6 +183,7 @@ export function FilterableSelect({
 					filterPlaceholder={filterPlaceholder}
 					ariaLabel={ariaLabel}
 					testId={testId}
+					layerPriority={layerPriority}
 					onPick={pick}
 					onClose={close}
 					onDismiss={dismiss}
@@ -192,6 +202,7 @@ interface FilterableSelectMenuProps {
 	filterPlaceholder: string;
 	ariaLabel: string;
 	testId?: string;
+	layerPriority?: number;
 	onPick: (value: string) => void;
 	/** Close from the keyboard (Escape, Tab): focus goes back to the trigger. */
 	onClose: () => void;
@@ -208,11 +219,17 @@ function FilterableSelectMenu({
 	filterPlaceholder,
 	ariaLabel,
 	testId,
+	layerPriority,
 	onPick,
 	onClose,
 	onDismiss,
 }: FilterableSelectMenuProps) {
 	const menuRef = useRef<HTMLDivElement>(null);
+	const inLayeredModal = layerPriority !== undefined;
+	useModalLayer(layerPriority ?? 0, ariaLabel, onClose, {
+		enabled: inLayeredModal,
+		focusTrap: 'none',
+	});
 	const [query, setQuery] = useState('');
 	const matches = useMemo(() => matchOptions(options, query), [options, query]);
 	const { left, top, maxHeight, ready } = useAnchoredMenuPosition(menuRef, anchorRef, {
@@ -281,6 +298,8 @@ function FilterableSelectMenu({
 				maxHeight,
 				opacity: ready ? 1 : 0,
 				width: '18rem',
+				// Above a Modal (z-index 9999), below toasts.
+				...(inLayeredModal ? { zIndex: 10000 } : null),
 				...elevatedSurfaceStyle(theme),
 			}}
 			// Clicks in the menu stay in the menu: a host underneath (a card that

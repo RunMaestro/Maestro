@@ -285,6 +285,12 @@ describe('parseArgs', () => {
 		// --verbose as its prompt value and the real positional prompt was
 		// dropped into passthrough - the TUI then received "--verbose" as the
 		// user message.
+		it('keeps --fork-session and --no-session-persistence from taking the prompt as a value', () => {
+			const result = callArgs(['--fork-session', '--no-session-persistence', 'real prompt']);
+			expect(result.prompt).toBe('real prompt');
+			expect(result.passThroughArgs).toEqual(['--fork-session', '--no-session-persistence']);
+		});
+
 		it('does not consume a flag-looking next token as the prompt value for --print', () => {
 			const result = callArgs([
 				'--print',
@@ -360,6 +366,31 @@ describe('parseArgs', () => {
 			const result = callArgs(['--', 'first prompt', 'extra', 'more']);
 			expect(result.prompt).toBe('first prompt');
 			expect(result.passThroughArgs).toEqual(['extra', 'more']);
+		});
+	});
+
+	// The TUI ignores `claude -p`'s limits (measured on claude 2.1.353), so maestro-p takes
+	// them off the command line and enforces them itself.
+	describe('--max-turns and --max-budget-usd', () => {
+		it('consumes both, in either form, and never forwards them to the TUI', () => {
+			const result = callArgs(['--max-turns', '3', '--max-budget-usd=0.25', '-p', 'hi']);
+			expect(result.maxTurns).toBe(3);
+			expect(result.maxBudgetUsd).toBe(0.25);
+			expect(result.passThroughArgs).toEqual([]);
+		});
+
+		it('leaves both unset when absent', () => {
+			const result = callArgs(['-p', 'hi']);
+			expect(result.maxTurns).toBeNull();
+			expect(result.maxBudgetUsd).toBeNull();
+		});
+
+		it('warns and ignores a value that is not a positive number', () => {
+			const result = callArgs(['--max-turns', '1.5', '--max-budget-usd', '0', '-p', 'hi']);
+			expect(result.maxTurns).toBeNull();
+			expect(result.maxBudgetUsd).toBeNull();
+			expect(warnSpy).toHaveBeenCalledTimes(2);
+			expect(result.passThroughArgs).toEqual([]);
 		});
 	});
 

@@ -627,6 +627,7 @@ Launch a Goal-Driven Auto Run: pursue a free-text goal until done
 | --------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------- |
 | `--exit-criteria <text>`          | What "done" looks like and when to declare a deadlock                                                      | -       |
 | `--max-iterations <n>`            | Cap iterations (default: infinite)                                                                         | -       |
+| `--persist-days <n>`              | Keep the run going for 1-7 days whatever the agent reports (no iteration cap)                              | -       |
 | `--no-history`                    | Do not write history entries                                                                               | -       |
 | `--json`                          | Output as JSON lines (for scripting)                                                                       | -       |
 | `--verbose`                       | Show full prompt sent to agent on each iteration                                                           | -       |
@@ -3755,7 +3756,7 @@ Manage the desktop's linked station groups
 
 ## `maestro-cli federation station list`
 
-List linked stations with their SSH remote IDs and connection and collapse state
+List linked stations and host groups with their IDs and connection and collapse state
 
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |
@@ -3793,9 +3794,10 @@ maestro-cli federation station unlink <remote-id>
 
 Collapse a station's group in the Left Bar
 
-| Option   | Description                                    | Default |
-| -------- | ---------------------------------------------- | ------- |
-| `--json` | Output linked stations as JSON (for scripting) | -       |
+| Option                    | Description                                    | Default |
+| ------------------------- | ---------------------------------------------- | ------- |
+| `--group <host-group-id>` | Target a group on the station                  | -       |
+| `--json`                  | Output linked stations as JSON (for scripting) | -       |
 
 ```bash
 maestro-cli federation station collapse <remote-id>
@@ -3805,9 +3807,10 @@ maestro-cli federation station collapse <remote-id>
 
 Expand a station's group in the Left Bar
 
-| Option   | Description                                    | Default |
-| -------- | ---------------------------------------------- | ------- |
-| `--json` | Output linked stations as JSON (for scripting) | -       |
+| Option                    | Description                                    | Default |
+| ------------------------- | ---------------------------------------------- | ------- |
+| `--group <host-group-id>` | Target a group on the station                  | -       |
+| `--json`                  | Output linked stations as JSON (for scripting) | -       |
 
 ```bash
 maestro-cli federation station expand <remote-id> --json
@@ -5695,7 +5698,7 @@ maestro-cli computer-history clear --since 1h
 
 ## `maestro-cli computer-history redact`
 
-Re-redact stored history with the current rules (one-time codes, secrets). Counts only, never text
+Re-redact stored history with the current rules (one-time codes, secrets) and remove events of apps the built-in exclusions now cover. Counts only, never text
 
 | Option      | Description                                                                  | Default |
 | ----------- | ---------------------------------------------------------------------------- | ------- |
@@ -8197,9 +8200,11 @@ Start/stop a Chromium performance capture in the desktop app (for perf iteration
 
 Begin a performance capture (no-ops if one is already recording)
 
-| Option   | Description                    | Default |
-| -------- | ------------------------------ | ------- |
-| `--json` | Output as JSON (for scripting) | -       |
+| Option              | Description                                                                                                                 | Default |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `--max <duration>`  | Stop after 30s, 1m, 2m, or 5m (or "full": run until the trace buffer fills). The app then ends and saves the capture itself | -       |
+| `--send-to <agent>` | Agent (name or ID) that gets the saved profile in a new tab for analysis, however the capture ends                          | -       |
+| `--json`            | Output as JSON (for scripting)                                                                                              | -       |
 
 ```bash
 maestro-cli profiling start
@@ -8220,7 +8225,7 @@ maestro-cli profiling stop --output ./trace.json
 
 ## `maestro-cli profiling status`
 
-Report whether a capture is currently recording
+Report whether a capture is recording, its buffer use, time cap, time left, and target agent
 
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |

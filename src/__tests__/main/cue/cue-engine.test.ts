@@ -67,6 +67,10 @@ vi.mock('../../../main/cue/cue-task-scanner', async () => {
 vi.mock('../../../main/cue/cue-engine-lock', () => cueMocks.engineLock);
 vi.mock('../../../main/cue/cue-db', () => cueMocks.cueDb);
 vi.mock('crypto', () => cueMocks.crypto);
+const mockRecordActivityCounter = vi.fn();
+vi.mock('../../../main/stats/record-activity', () => ({
+	recordActivityCounter: (...args: unknown[]) => mockRecordActivityCounter(...args),
+}));
 vi.mock('../../../main/cue/config/cue-config-repository', async () => {
 	const actual = await vi.importActual<
 		typeof import('../../../main/cue/config/cue-config-repository')
@@ -4139,6 +4143,8 @@ describe('CueEngine', () => {
 				subscriptionName: 'periodic',
 			});
 			expect(started.payload).toHaveProperty('runId');
+			// Every started run is one Cue run in the lifetime activity counter.
+			expect(mockRecordActivityCounter).toHaveBeenCalledWith('cueRuns');
 
 			const finished = emitPluginEvent.mock.calls.find((c) => c[0].topic === 'cue.runFinished')![0];
 			expect(finished.payload).toMatchObject({

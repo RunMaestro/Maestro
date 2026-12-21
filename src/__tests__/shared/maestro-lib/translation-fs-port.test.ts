@@ -436,11 +436,19 @@ describe('translation filesystem boundary', () => {
 				destination: 'codex',
 				action: 'plan',
 			});
-			if (['missing', 'permission', 'escape'].includes(scenario)) {
-				expect(report.success).toBe(false);
-				expect(report.error).toContain(
-					scenario === 'missing' ? 'ENOENT' : scenario === 'permission' ? 'denied' : 'escapes'
+			if (scenario === 'missing') {
+				// No live transcript and no backup: the provider no longer has the session. That is a
+				// warning on this tab, never a refused review (#2406), and nothing is read in its place.
+				expect(report.error).toBeUndefined();
+				expect(report.plan?.limitations).toContainEqual(
+					expect.objectContaining({ code: 'native-session-missing', severity: 'warning' })
 				);
+				expect(nativeFs.readFile).not.toHaveBeenCalledWith(backupPath);
+				return;
+			}
+			if (['permission', 'escape'].includes(scenario)) {
+				expect(report.success).toBe(false);
+				expect(report.error).toContain(scenario === 'permission' ? 'denied' : 'escapes');
 				if (scenario === 'permission')
 					expect(nativeFs.readFile).not.toHaveBeenCalledWith(backupPath);
 				return;

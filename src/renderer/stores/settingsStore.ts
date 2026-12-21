@@ -16,6 +16,10 @@
 
 import { create } from 'zustand';
 import { markTipSeen } from '../../shared/didYouKnow';
+import {
+	parseProfilingStartChoice,
+	type ProfilingStartChoice,
+} from '../../shared/profilingOptions';
 import type { BrowserConfirmPolicy } from '../../shared/coworkingBrowser';
 import {
 	HARNESS_RULE_UPDATES_DEFAULT,
@@ -760,6 +764,10 @@ const corePersistedSettings = createPersistedSettings({
 	openspecEnabled: true,
 	bmadEnabled: true,
 	lastSelectedPromptId: persistedSetting<string | null>(null),
+	/** Last choices in the performance-profiling start dialog; null until first used. */
+	profilingStartChoice: persistedSetting<ProfilingStartChoice | null>(null, {
+		hydrate: parseProfilingStartChoice,
+	}),
 	spellCheck: false,
 	// Ask before quitting or closing the main window while agents are working.
 	confirmQuitWhileBusy: true,

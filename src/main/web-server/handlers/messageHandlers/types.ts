@@ -8,6 +8,8 @@ import type {
 	NotificationInboxRequest,
 	NotificationInboxResult,
 } from '../../../../shared/notificationInbox';
+import type { GoalRunLaunchInput } from '../../../../shared/maestro-lib/autorun/launch';
+
 /**
  * Shared types for WebSocket message handlers.
  *
@@ -391,14 +393,7 @@ export interface MessageHandlerCallbacks {
 	 */
 	launchGoalRun: (
 		sessionId: string,
-		config: {
-			goal: string;
-			exitCriteria?: string;
-			maxIterations?: number | null;
-			model?: string;
-			effort?: string;
-			runOn?: import('../../../../shared/local-models/run-on').RunOnTarget;
-		}
+		config: GoalRunLaunchInput
 	) => Promise<{ success: boolean; tabId?: string; code?: string; error?: string }>;
 	setSessionAutoRunFolder: (
 		sessionId: string,

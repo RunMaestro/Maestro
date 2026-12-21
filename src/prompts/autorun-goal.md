@@ -31,6 +31,8 @@ The synopsis is displayed in the History panel and must describe the actual work
 
 {{GOAL_EXIT_CRITERIA}}
 
+{{GOAL_PERSISTENCE}}
+
 {{PREDECESSOR_HANDOFF}}
 
 ---

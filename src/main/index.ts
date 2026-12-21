@@ -3181,6 +3181,12 @@ app
 			logger.warn('Continuing without stats - usage tracking will be unavailable', 'Startup');
 		};
 		statsDb.armDeferredInitialize(handleStatsInitError);
+		// Persist the leaderboard's lifetime activity counters. Lazy like the
+		// singleton above: the sink keeps stats.db off the hot path and its
+		// `isReady()` check opens the database on the first bump.
+		const { wireActivityCounters } =
+			require('./stats/activity-counter-sink') as typeof import('./stats/activity-counter-sink');
+		wireActivityCounters(store);
 
 		// Move model and runtime installs out of the legacy A Cappella roots before
 		// any IPC handler can read the stores. Runs whether or not voice is enabled:

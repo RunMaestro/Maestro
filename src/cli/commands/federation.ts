@@ -116,8 +116,22 @@ export async function federationStation(
 	station: FederationStationRequest,
 	options: FederationOptions
 ): Promise<void> {
-	const extra = station.action === 'stations' ? undefined : { remoteId: station.remoteId };
-	const reply = await request(station.action, options, extra);
+	const extra =
+		station.action === 'stations'
+			? undefined
+			: {
+					remoteId: station.remoteId,
+					...(station.group !== undefined ? { group: station.group } : {}),
+				};
+	// Older desktops ignore unknown fields on the root actions. Subgroups use distinct
+	// wire actions so an older desktop refuses the request before changing any collapse state.
+	const action =
+		station.action !== 'stations' &&
+		station.group !== undefined &&
+		(station.action === 'collapse-station' || station.action === 'expand-station')
+			? (`${station.action}-group` as const)
+			: station.action;
+	const reply = await request(action, options, extra);
 	if (!reply.success || !reply.stations) {
 		failCommand(reply.error || 'The desktop did not report its linked stations', options.json);
 	}
@@ -129,8 +143,14 @@ export async function federationStation(
 		console.log('No linked stations.');
 		return;
 	}
-	for (const { name, remoteId, connection, collapsed } of reply.stations) {
+	for (const { name, remoteId, connection, collapsed, groups } of reply.stations) {
 		console.log(`${name} (${remoteId})  ${connection}  ${collapsed ? 'collapsed' : 'expanded'}`);
+		for (const group of groups ?? []) {
+			const parent = group.parentGroupId === undefined ? '' : `  parent: ${group.parentGroupId}`;
+			console.log(
+				`  ${group.name} (${group.id})  ${group.collapsed ? 'collapsed' : 'expanded'}${parent}`
+			);
+		}
 	}
 }
 

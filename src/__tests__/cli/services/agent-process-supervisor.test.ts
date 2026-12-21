@@ -424,7 +424,8 @@ describe('headless process supervision', () => {
 		supervision.modelActivity();
 		await vi.advanceTimersByTimeAsync(CODEX_STARTUP_TIMEOUT_MS);
 		expect(onStop).not.toHaveBeenCalled();
-		expect(vi.getTimerCount()).toBe(1);
+		// The lifetime budget and the heartbeat of the awake clock it runs on.
+		expect(vi.getTimerCount()).toBe(2);
 		supervision.dispose();
 		expect(vi.getTimerCount()).toBe(0);
 	});

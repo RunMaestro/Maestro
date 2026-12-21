@@ -35,7 +35,7 @@ export type DialogShapeRead =
 export const DIALOG_FOOTER_ROW_REGEX = /Enter\s*to\s*confirm|Esc\s*to\s*(?:cancel|exit)/i;
 
 // A selector or the input editor's prompt.
-const SELECTOR_ROW_REGEX = /^[\s│]*[›❯]/;
+export const SELECTOR_ROW_REGEX = /^[\s│]*[›❯]/;
 
 // The rule claude draws right above a dialog's heading, as wide as the dialog.
 const DIALOG_TOP_RULE_REGEX = /^─{40,}/;

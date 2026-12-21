@@ -39,6 +39,8 @@ export const STORE_DIR_MODE = 0o700;
 export const STORE_FILE_MODE = 0o600;
 /** Which screen-rules version stored text was last re-redacted with. */
 export const REDACTION_MARKER_FILE = 'redaction.json';
+/** The built-in exclusions whose already-stored events were purged. */
+export const PURGED_BUILT_INS_FILE = 'purged-built-ins.json';
 export const SEGMENTS_DIR = 'segments';
 export const DIGESTS_DIR = 'digests';
 

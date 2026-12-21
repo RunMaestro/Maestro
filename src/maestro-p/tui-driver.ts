@@ -28,6 +28,7 @@ import * as pty from 'node-pty';
 import type { IDisposable, IPty } from 'node-pty';
 
 import { stripAnsiCodes } from '../shared/stringUtils';
+import { createAwakeClock, type AwakeClock, type AwakeTimer } from '../shared/awakeClock';
 import { killPty } from '../shared/ptyKill';
 import { showsApiUsageBilling } from './billing-mode';
 import { BUILT_IN_HARNESS_RULES } from '../shared/harness-rules/builtInRules';
@@ -40,11 +41,19 @@ import {
 } from './dialog-shape';
 import { replayTerminalScreen } from './screen-replay';
 import {
+	mayShowPermissionPrompt,
+	PERMISSION_PROMPT_SHAPE,
+	PERMISSION_REFUSAL_REASON,
+	permissionPromptHeading,
+	permissionRefusalTyped,
+	readPermissionPrompt,
+} from './permission-prompt';
+import {
 	describeBlockingDialog,
 	editorIsAcceptingInput,
 	editorShowsTypedText,
 } from './steering-screen';
-import type { SteeringRefusal } from '../shared/chatSteering';
+import { readsAsTuiCommand, TUI_EXIT_WORDS, type SteeringRefusal } from '../shared/chatSteering';
 
 export interface TuiDriverOptions {
 	binPath: string;
@@ -65,10 +74,19 @@ export interface TuiDriverOptions {
 	// READY_TIMEOUT_MS. Run mode raises it (`--ready-timeout`) because a loaded
 	// host can take well past 8s to boot claude with its MCP servers and plugins.
 	readyTimeoutMs?: number;
+	// Measures the ready ceiling in awake time, so a Mac that sleeps mid-startup
+	// does not fail the turn on wake (see src/shared/awakeClock.ts). Run mode
+	// shares its own; the driver makes one when none is given.
+	clock?: AwakeClock;
 	// The startup dialogs the driver answers (see src/shared/harness-rules/):
 	// the built-ins, merged with a downloaded pack's rules. Defaults to the
 	// built-ins alone.
 	dialogRules?: readonly HarnessDialogRule[];
+	// Refuse a tool permission prompt that appears mid-turn, as `claude -p`
+	// refuses what it cannot ask about (see permission-prompt.ts). Set for a turn
+	// that keeps its own `--permission-mode`; it needs `captureScreen`, since the
+	// prompt is read off the replayed grid.
+	refusePermissionPrompts?: boolean;
 }
 
 export const DEFAULT_COLS = 200;
@@ -109,6 +127,27 @@ export const SEND_ENTER_DELAY_MS = 80;
 // cold spawn submits, while an 80ms-only Enter does not.
 export const SUBMIT_ENTER_RETRIES = 4;
 export const SUBMIT_ENTER_RETRY_INTERVAL_MS = 750;
+
+// A prompt that ends in a `:` word (see EMOJI_PICKER_TAIL) gets one Escape
+// before its Enter, to close the emoji picker the word opened: Escape closes it
+// and leaves the text, and with no picker open it does nothing. The Escape waits
+// PICKER_ESCAPE_SETTLE_MS for the picker to open, and the Enter taps wait
+// PICKER_ESCAPE_GAP_MS more, as a terminal reads an ESC directly followed by CR
+// as Alt+Enter. Never before a slash command: there the Escape submitted nothing
+// (claude 2.1.353).
+export const PICKER_ESCAPE_SETTLE_MS = 300;
+export const PICKER_ESCAPE_GAP_MS = 300;
+
+// A slash command's Enter retries go only on proof the previous Enter was
+// dropped: the screen has been quiet this long, and the editor still shows the
+// command. An Enter on the panel some commands open CHOOSES its highlighted
+// option (see PANEL_SCREEN), and under load the panel can paint later
+// than the next tap, so the footer check never sees it first: a bare `/model`,
+// sent with 18 turns running, saved the session's model as the user's global
+// default. A submit that went through always clears the editor, and a TUI that
+// took the Enter repaints within this window. Without a captured screen there is
+// no proof, so a slash command gets no retries.
+export const SLASH_RETRY_QUIET_MS = 1000;
 
 // How many unread input bytes a macOS PTY holds. Every prompt loss seen in the
 // field has been an exact multiple of it. Named so the chunk budget below can
@@ -215,6 +254,84 @@ export const PROMPT_MAX_RETYPES = 2;
 // of a tab is not possible through the TUI; run mode warns when this applies.
 export const PROMPT_TAB_SPACES = 4;
 
+// The keys claude's editor reads as a MODE when they are the first thing typed
+// into an empty composer: `!` opens shell mode, so the rest of the prompt runs
+// as a shell command in the agent's folder, and `?` opens the shortcuts panel
+// and is never typed at all. `claude -p` sends both to the model as text. A
+// leading space keeps the composer non-empty when the key lands, so claude takes
+// it as text. The message it records keeps the space (measured on claude
+// 2.1.353), which the echo and steer checks ignore as whitespace.
+const COMPOSER_MODE_KEYS = /^[!?]/;
+
+// Submitted alone, an exit word (see TUI_EXIT_WORDS) quits claude's TUI instead
+// of reaching the model, and a lone `/` runs the first command of the
+// autocomplete list. `claude -p` sends either as text. No keystroke keeps them
+// text: spaces are trimmed, and a zero-width space did not help (claude 2.1.353).
+// See composerCommandWord().
+
+// claude's editor opens its emoji picker on a `:` word at the cursor (a `:` at
+// the start or after whitespace, then at least one more character), and Enter
+// then CHOOSES the highlighted emoji: "about :qa" was sent as "about " plus the
+// Qatar flag (claude 2.1.353). Only the last word is at risk, as the cursor sits
+// at the end on submit. See PICKER_ESCAPE_SETTLE_MS.
+const EMOJI_PICKER_TAIL = /(?:^|\s):[^\s:]+$/;
+// A row of that picker on the replayed screen: an emoji, then its `:name:`.
+const EMOJI_PICKER_ROW = /^\s*\S+\s+:[a-z0-9_+-]+:\s*$/im;
+
+// claude's refusal of a slash command it does not have. On a fresh session it is
+// only painted, never written to the transcript (claude 2.1.353), so the run
+// would wait out its whole first-byte budget for a turn that is not coming.
+const UNKNOWN_COMMAND_SCREEN = /Unknown command: \/[^\s.?]+(?:\. Did you mean \/[^\s?]+\?)?/;
+// What a panel or picker a slash command opens in place of a turn paints: its
+// footer (`/help`: "esc to close", `/model`: "enter to save · esc to cancel",
+// `/config` and `/hooks`: "esc to go back"), or, for a list with no footer
+// (`/release-notes`, `/resume`), its search line "type to search" (claude
+// 2.1.353). Nothing reaches the transcript while one is up, and an Enter, such
+// as send()'s submit retries, CHOOSES its highlighted option: a bare `/model`
+// saved the session's model as the user's global default. "esc to interrupt" is
+// a running turn's footer, not a panel's. Matched loosely: the stripped stream
+// of a repaint drops the cells that did not change, so `/help`'s footer arrived
+// as "esc to cloe" and `/hooks`'s as "escgo back".
+const PANEL_SCREEN = /\besc\s*(?:to\s*)?(?:can|clo|go\s*ba|exi)|\btype to sea/i;
+// Bound on afterPromptScreen; the refusal is one short line.
+const AFTER_PROMPT_SCREEN_CAP = 4096;
+
+// claude's editor reads an Enter right after a `\` as its line-break shortcut: it
+// drops the `\`, adds a newline and submits nothing, and the next Enter submits
+// the prompt without its last backslash, which the echo check fails as
+// prompt_truncated (claude 2.1.353). Ctrl+A first moves the cursor to the start
+// of the line, where Enter submits the whole text. Both keys can share a write.
+const LINE_START_KEY = '\u0001';
+const ENDS_WITH_BACKSLASH = /\\\s*$/;
+
+/** The keys that submit `typed` from claude's editor (see LINE_START_KEY). */
+export function submitKeystrokes(typed: string): string {
+	return ENDS_WITH_BACKSLASH.test(typed) ? `${LINE_START_KEY}\r` : '\r';
+}
+
+export function escapeComposerModeKey(text: string): string {
+	return COMPOSER_MODE_KEYS.test(text) ? ` ${text}` : text;
+}
+
+/**
+ * The prompt itself when it is one of the words claude's TUI runs as its own
+ * command when submitted alone (an exit word or a lone `/`), else null.
+ */
+export function composerCommandWord(text: string): string | null {
+	const word = text.trim();
+	return word === '/' || TUI_EXIT_WORDS.has(word) ? word : null;
+}
+
+/** True when the replayed screen shows claude's emoji picker. */
+export function screenShowsEmojiPicker(screen: string): boolean {
+	return EMOJI_PICKER_ROW.test(screen);
+}
+
+/** True when submitting `text` would choose an emoji (see EMOJI_PICKER_TAIL). */
+export function opensEmojiPicker(text: string): boolean {
+	return !text.trimStart().startsWith('/') && EMOJI_PICKER_TAIL.test(text.trimEnd());
+}
+
 export function expandPromptTabs(text: string): string {
 	return text.replace(/\t/g, ' '.repeat(PROMPT_TAB_SPACES));
 }
@@ -240,12 +357,15 @@ export interface InjectOutcome {
 // whole instead of leaving `[31m` behind once its ESC is dropped; then the
 // remaining C0 controls (all but LF), DEL, and the C1 range go. The result is
 // what gets typed AND what the verdict is matched against, so a steer carrying
-// controls still recognizes its own transcript row.
+// controls still recognizes its own transcript row. A leading `!` or `?` is
+// escaped last (see escapeComposerModeKey), once the controls before it are gone.
 const INJECT_CONTROL_CHARS_RE = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g;
 
 export function normalizeInjectedText(text: string): string {
 	const withoutCr = text.replace(/\r\n?/g, '\n');
-	return expandPromptTabs(stripAnsiCodes(withoutCr)).replace(INJECT_CONTROL_CHARS_RE, '');
+	return escapeComposerModeKey(
+		expandPromptTabs(stripAnsiCodes(withoutCr)).replace(INJECT_CONTROL_CHARS_RE, '')
+	);
 }
 
 // Ctrl+U: claude's editor clears the current line on it. quit() uses it to empty
@@ -481,6 +601,14 @@ const ARROW_DOWN = '\x1b[B';
 // selector (see readDialogTargetDirection).
 const ARROW_UP = '\x1b[A';
 
+// Refusing a mid-turn permission prompt: how long each key may take to show on
+// screen before the refusal gives up (the prompt then stays up and the idle
+// timeout reports it), how far the selector may be moved to reach "No", and how
+// long output must pause before the screen is read for a prompt.
+export const PERMISSION_REFUSAL_STEP_MS = 3_000;
+const PERMISSION_REFUSAL_MAX_MOVES = 6;
+export const PERMISSION_CHECK_SETTLE_MS = 150;
+
 // Periodic blind-Enter taps that accept the highlighted default of any
 // startup-blocking modal Claude renders. Text-agnostic: works for the
 // trust prompt today, and for whatever Anthropic ships next without code
@@ -536,6 +664,13 @@ export class TuiDriver extends EventEmitter {
 	/** Set once send() starts typing; the billing check reads the screen only before that. */
 	private inputTyped = false;
 	/**
+	 * What claude painted since send() finished typing, until the turn starts:
+	 * where an unknown slash command's refusal shows (see UNKNOWN_COMMAND_SCREEN).
+	 * Null outside that window. Starts after the typing so the prompt's own text,
+	 * echoed in the composer, is never read as the refusal.
+	 */
+	private afterPromptScreen: string | null = null;
+	/**
 	 * An unknown startup dialog is parked on a refusing option (see
 	 * blockRefusingDialog). Terminal: no Enter is ever written after this, since
 	 * any Enter would confirm the refusal and claude would quit with nothing to
@@ -583,14 +718,22 @@ export class TuiDriver extends EventEmitter {
 	private injectionsInFlight = 0;
 	/** send()'s pending submit taps; see cancelSubmitRetries(). */
 	private submitTapTimers: Array<ReturnType<typeof setTimeout>> = [];
+	/** What send()'s taps and resubmit() write; see submitKeystrokes(). */
+	private submitKeys = '\r';
 	private tapsSent = 0;
 	/** Date.now() when confirmHeldDialog last answered a dialog; see DIALOG_ANSWER_TAP_QUIET_MS. */
 	private lastDialogAnswerAt: number | null = null;
 	private tapTimer: ReturnType<typeof setInterval> | null = null;
-	private readyTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+	private readyTimeoutTimer: AwakeTimer | null = null;
+	private readonly clock: AwakeClock;
+	// Stopped on exit only when the driver made it; a shared one is its owner's.
+	private readonly ownsClock: boolean;
 	/** See RESUME_READY_QUIET_MS. */
 	private readonly resumed: boolean;
 	private resumeReadyTimer: ReturnType<typeof setTimeout> | null = null;
+	// A mid-turn permission prompt being refused, and the pending check for one.
+	private permissionRefusal: Promise<void> | null = null;
+	private permissionCheckTimer: ReturnType<typeof setTimeout> | null = null;
 	/** Date.now() past which a pending resume ready check is no longer pushed back. */
 	private resumeReadyDeadline = 0;
 
@@ -600,6 +743,8 @@ export class TuiDriver extends EventEmitter {
 	constructor(options: TuiDriverOptions) {
 		super();
 		this.options = options;
+		this.ownsClock = !options.clock;
+		this.clock = options.clock ?? createAwakeClock();
 		this.resumed = resumesConversation(options.args);
 		this.heldDialogRules = (options.dialogRules ?? BUILT_IN_HARNESS_RULES).map((rule) => ({
 			rule,
@@ -671,7 +816,7 @@ export class TuiDriver extends EventEmitter {
 		// Hard ceiling. If neither READY_REGEX nor any number of blind taps
 		// gets us to ready, fail loudly via 'ready-timeout' so the runner
 		// finalizes with a distinguishable error instead of hanging silently.
-		this.readyTimeoutTimer = setTimeout(() => {
+		this.readyTimeoutTimer = this.clock.setTimeout(() => {
 			if (this.readyEmitted || this.exited) return;
 			this.clearReadyTimers();
 			this.emit('ready-timeout');
@@ -1048,7 +1193,7 @@ export class TuiDriver extends EventEmitter {
 			this.tapTimer = null;
 		}
 		if (this.readyTimeoutTimer) {
-			clearTimeout(this.readyTimeoutTimer);
+			this.readyTimeoutTimer.clear();
 			this.readyTimeoutTimer = null;
 		}
 		this.clearHeldDialogSettleTimer();
@@ -1161,8 +1306,11 @@ export class TuiDriver extends EventEmitter {
 			}
 			process.stderr.write('maestro-p: typing the prompt again after the dialog.\n');
 		}
-		const sendEnter = () => {
+		const slashCommand = typed.trimStart().startsWith('/');
+		this.submitKeys = submitKeystrokes(typed);
+		const sendEnter = (tap: number) => {
 			if (this.exited) return;
+			if (tap > 0 && slashCommand && !this.slashRetryIsSafe(typed)) return;
 			// An Enter on a dialog confirms its highlighted option. And one that took
 			// the keyboard after the last pass began may hold part of the prompt, so
 			// the composer is not submitted here; resubmit() presses Enter later,
@@ -1171,17 +1319,37 @@ export class TuiDriver extends EventEmitter {
 				return;
 			}
 			try {
-				this.ptyProcess?.write('\r');
+				this.ptyProcess?.write(this.submitKeys);
 			} catch {
 				// PTY may have torn down between writes; the exit/quit path will
 				// surface it.
 			}
 		};
+		if (!this.turnStarted) this.afterPromptScreen = '';
+		let firstEnterAt = SEND_ENTER_DELAY_MS;
+		if (opensEmojiPicker(typed)) {
+			// See PICKER_ESCAPE_SETTLE_MS. On a dialog the Escape would cancel it.
+			this.submitTapTimers.push(
+				setTimeout(() => {
+					if (this.exited || this.dialogOwnsKeyboard()) return;
+					this.writeKey(ESCAPE);
+				}, PICKER_ESCAPE_SETTLE_MS)
+			);
+			firstEnterAt = PICKER_ESCAPE_SETTLE_MS + PICKER_ESCAPE_GAP_MS;
+		}
 		for (let tap = 0; tap <= SUBMIT_ENTER_RETRIES; tap += 1) {
 			this.submitTapTimers.push(
-				setTimeout(sendEnter, SEND_ENTER_DELAY_MS + tap * SUBMIT_ENTER_RETRY_INTERVAL_MS)
+				setTimeout(() => sendEnter(tap), firstEnterAt + tap * SUBMIT_ENTER_RETRY_INTERVAL_MS)
 			);
 		}
+	}
+
+	// See SLASH_RETRY_QUIET_MS.
+	private slashRetryIsSafe(typed: string): boolean {
+		if (!this.options.captureScreen) return false;
+		if (Date.now() - this.lastDataAt < SLASH_RETRY_QUIET_MS) return false;
+		const screen = this.readScreen();
+		return editorShowsTypedText(screen, typed) && !PANEL_SCREEN.test(screen);
 	}
 
 	/**
@@ -1382,6 +1550,17 @@ export class TuiDriver extends EventEmitter {
 		const gate = this.readScreen();
 		if (!editorIsAcceptingInput(gate)) return this.editorRefusal(gate);
 
+		// Callers hold these back (see readsAsTuiCommand); this is the last check
+		// before the keyboard, for a caller that did not. `exit` alone quits the TUI
+		// and the turn with it. Judged on the text as sent: typing escapes a leading
+		// `!`, which would hide it here.
+		if (readsAsTuiCommand(text)) {
+			return {
+				submitted: false,
+				refusal: 'editor-unavailable',
+				detail: "the message would run as a command in claude's TUI, so it was not typed",
+			};
+		}
 		const typed = normalizeInjectedText(text);
 		if (typed.replace(/\s+/g, '').length === 0) {
 			// Nothing printable survived normalization (a steer of only control
@@ -1444,8 +1623,22 @@ export class TuiDriver extends EventEmitter {
 			};
 		}
 
+		// A steer ending in a `:` word opens the emoji picker, and the Enter would
+		// choose an emoji instead of submitting, losing the steer (see
+		// EMOJI_PICKER_TAIL). Escape closes the picker without interrupting the turn
+		// (claude 2.1.353), but with no picker open it interrupts, so it is sent only
+		// when the picker is on screen. See PICKER_ESCAPE_GAP_MS for the wait.
+		if (opensEmojiPicker(typed) && screenShowsEmojiPicker(beforeEnter)) {
+			this.writeKey(ESCAPE);
+			await new Promise<void>((resolve) => setTimeout(resolve, PICKER_ESCAPE_GAP_MS));
+			if (this.exited) return { submitted: false, refusal: 'tui-exited' };
+			if (this.shuttingDown) return this.shutdownRefusal();
+			const afterEscape = this.readScreen();
+			if (!editorIsAcceptingInput(afterEscape)) return this.editorRefusal(afterEscape);
+		}
+
 		try {
-			this.ptyProcess.write('\r');
+			this.ptyProcess.write(submitKeystrokes(typed));
 		} catch {
 			return { submitted: false, refusal: 'tui-exited' };
 		}
@@ -1518,7 +1711,7 @@ export class TuiDriver extends EventEmitter {
 		// An Enter on a dialog confirms its highlighted option. Its rule answers it.
 		if (this.dialogOwnsKeyboard()) return;
 		try {
-			this.ptyProcess.write('\r');
+			this.ptyProcess.write(this.submitKeys);
 		} catch {
 			// PTY may already be tearing down; exit/quit path will surface it.
 		}
@@ -1751,6 +1944,127 @@ export class TuiDriver extends EventEmitter {
 		}
 	}
 
+	// Between the typed prompt and the start of the turn, reports what a slash
+	// command did instead of starting one: 'unknown-command' with claude's refusal
+	// (see UNKNOWN_COMMAND_SCREEN), or 'panel-opened' when a panel took over (see
+	// PANEL_SCREEN). Once each run; the caller decides, as only it knows
+	// whether the prompt was a slash command.
+	private watchAfterPrompt(stripped: string): void {
+		if (this.afterPromptScreen === null) return;
+		if (this.turnStarted) {
+			this.afterPromptScreen = null;
+			return;
+		}
+		this.afterPromptScreen = (this.afterPromptScreen + stripped).slice(-AFTER_PROMPT_SCREEN_CAP);
+		const refusal = UNKNOWN_COMMAND_SCREEN.exec(this.afterPromptScreen);
+		if (refusal) {
+			this.afterPromptScreen = null;
+			this.emit('unknown-command', refusal[0]);
+			return;
+		}
+		const panel = PANEL_SCREEN.exec(this.afterPromptScreen);
+		if (panel) {
+			this.afterPromptScreen = null;
+			this.emit('panel-opened');
+		}
+	}
+
+	/**
+	 * Close a panel a slash command opened (see 'panel-opened') without choosing
+	 * anything: the submit retries are cancelled first, since an Enter would
+	 * choose, then one Esc, which every such panel reads as cancel. Only one: two
+	 * in a row on the composer open claude's rewind menu.
+	 */
+	closePanel(): void {
+		this.cancelSubmitRetries();
+		this.writeKey(ESCAPE);
+	}
+
+	/**
+	 * Once output pauses, look for a permission prompt to refuse. Only on a turn
+	 * that keeps its own `--permission-mode`, only once the turn has started (the
+	 * startup dialogs have their own rules), and only while the newest output
+	 * shows a prompt's amendment hint, so a turn with no prompt never replays the
+	 * screen for it.
+	 */
+	private schedulePermissionCheck(): void {
+		if (!this.options.refusePermissionPrompts || !this.turnStarted || this.shuttingDown) return;
+		if (this.permissionRefusal || !mayShowPermissionPrompt(this.rollingBuffer)) return;
+		if (this.permissionCheckTimer) clearTimeout(this.permissionCheckTimer);
+		this.permissionCheckTimer = setTimeout(() => {
+			this.permissionCheckTimer = null;
+			void this.refusePermissionPrompt();
+		}, PERMISSION_CHECK_SETTLE_MS);
+	}
+
+	/**
+	 * Refuse the permission prompt on screen and tell claude why, so the model
+	 * carries on as it does after `claude -p` refuses: move the selector to "No",
+	 * open its amendment with Tab, type the reason, press Enter. Each key waits
+	 * until the screen shows it took, and nothing is sent unless the prompt still
+	 * reads as expected, so a failure leaves the prompt up (never approved) for the
+	 * idle timeout to report.
+	 */
+	private async refusePermissionPrompt(): Promise<void> {
+		if (this.permissionRefusal || this.exited || this.shuttingDown) return;
+		const shape = PERMISSION_PROMPT_SHAPE;
+		const run = async (): Promise<void> => {
+			let screen = this.readScreen();
+			if (readPermissionPrompt(screen) !== 'offered') return;
+			const heading = permissionPromptHeading(screen);
+			for (let moves = 0; readDialogSelection(screen, shape) !== 'target'; moves += 1) {
+				if (readDialogSelection(screen, shape) === null || moves >= PERMISSION_REFUSAL_MAX_MOVES) {
+					return;
+				}
+				const row = readDialogSelectorRow(screen, shape);
+				this.writeKey(readDialogTargetDirection(screen, shape) === 'up' ? ARROW_UP : ARROW_DOWN);
+				const moved = await this.waitForScreen((s) => readDialogSelectorRow(s, shape) !== row);
+				if (moved === null) return;
+				screen = moved;
+			}
+			if (readPermissionPrompt(screen) !== 'offered') return;
+			this.writeKey('\t');
+			if ((await this.waitForScreen((s) => readPermissionPrompt(s) === 'amending')) === null)
+				return;
+			this.writeKey(PERMISSION_REFUSAL_REASON);
+			const typed = await this.waitForScreen(permissionRefusalTyped);
+			if (typed === null || readPermissionPrompt(typed) !== 'amending') return;
+			this.writeKey('\r');
+			this.emit('permission-refused', heading ?? 'a permission prompt');
+		};
+		const refusal = run();
+		this.permissionRefusal = refusal;
+		try {
+			await refusal;
+		} finally {
+			this.permissionRefusal = null;
+		}
+		// Another prompt may have painted while this one was answered.
+		this.schedulePermissionCheck();
+	}
+
+	/** The replayed screen once `predicate` holds, or null if it did not within a step. */
+	private async waitForScreen(predicate: (screen: string) => boolean): Promise<string | null> {
+		const deadline = Date.now() + PERMISSION_REFUSAL_STEP_MS;
+		for (;;) {
+			if (this.exited || this.shuttingDown) return null;
+			const screen = this.readScreen();
+			if (predicate(screen)) return screen;
+			const left = deadline - Date.now();
+			if (left <= 0) return null;
+			await this.waitForPaint(left);
+		}
+	}
+
+	private writeKey(key: string): void {
+		if (this.exited) return;
+		try {
+			this.ptyProcess?.write(key);
+		} catch {
+			// The PTY may have torn down; the exit path reports it.
+		}
+	}
+
 	private handleData(data: string): void {
 		if (this.exited) return;
 		this.lastDataAt = Date.now();
@@ -1780,6 +2094,7 @@ export class TuiDriver extends EventEmitter {
 		if (this.rollingBuffer.length > ROLLING_BUFFER_CAP) {
 			this.rollingBuffer = this.rollingBuffer.slice(-ROLLING_BUFFER_CAP);
 		}
+		this.watchAfterPrompt(stripped);
 		// Billing mode is read off the startup header only. Once input is typed the
 		// screen carries the prompt and then the reply, and either can quote the
 		// header text.
@@ -1804,6 +2119,7 @@ export class TuiDriver extends EventEmitter {
 			this.answerHeldDialogs();
 		}
 		this.maybeEmitReady();
+		this.schedulePermissionCheck();
 
 		this.lineBuffer += stripped;
 		let nlIndex = this.lineBuffer.indexOf('\n');
@@ -1881,8 +2197,11 @@ export class TuiDriver extends EventEmitter {
 		// on the exit rather than sitting out its drain timeout.
 		this.notifyPaint();
 		this.clearReadyTimers();
+		if (this.ownsClock) this.clock.stop();
 		this.clearTrustSelectionTimers();
 		this.cancelSubmitRetries();
+		if (this.permissionCheckTimer) clearTimeout(this.permissionCheckTimer);
+		this.permissionCheckTimer = null;
 		// Flush any trailing partial line so consumers (notably the /usage
 		// panel parser in --status mode) don't lose the last row.
 		if (this.lineBuffer.length > 0) {

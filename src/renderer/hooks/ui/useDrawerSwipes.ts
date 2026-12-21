@@ -66,7 +66,10 @@ export interface DrawerSwipeHandlers {
 	leftPanel: Partial<TouchHandlers>;
 	/** Spread on the Right Bar's host: swipe right to close it. */
 	rightPanel: Partial<TouchHandlers>;
-	/** Spread on the narrow-viewport backdrop: closes whichever drawer is open. */
+	/**
+	 * Spread on the backdrop: closes whichever drawer is open, and in columns the
+	 * Right Bar drawer, never the Left Bar column.
+	 */
 	backdrop: Partial<TouchHandlers>;
 }
 
@@ -142,12 +145,18 @@ export function useDrawerSwipes({
 		edge,
 		leftPanel: leftOpen ? gated(closeLeftSwipe.handlers, 'left') : NO_HANDLERS,
 		rightPanel: rightOpen ? gated(closeRightSwipe.handlers, 'right') : NO_HANDLERS,
-		// The backdrop is bare: nothing to scroll or type into, and it only
-		// exists while exactly one drawer is open.
-		backdrop: leftOpen
-			? closeLeftSwipe.handlers
-			: rightOpen
-				? closeRightSwipe.handlers
-				: NO_HANDLERS,
+		// The backdrop is bare: nothing to scroll or type into. On a narrow
+		// viewport it exists while exactly one drawer is open. In columns it is the
+		// Right Bar drawer's, so it closes that, never the Left Bar column; the
+		// left gesture is the fallback for a phone held sideways, whose Left Bar is
+		// a drawer above the narrow line.
+		backdrop:
+			isNarrowViewport && leftOpen
+				? closeLeftSwipe.handlers
+				: rightOpen
+					? closeRightSwipe.handlers
+					: leftOpen
+						? closeLeftSwipe.handlers
+						: NO_HANDLERS,
 	};
 }

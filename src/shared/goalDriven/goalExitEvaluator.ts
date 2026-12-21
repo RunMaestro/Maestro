@@ -13,12 +13,14 @@
 
 import type {
 	GoalExitDecision,
+	GoalExitReason,
 	GoalIterationRecord,
 	GoalLoopStats,
 	GoalMarkers,
 	GoalRunConfig,
 } from './types';
-import { STALL_THRESHOLD } from './types';
+import { GOAL_RUN_HARD_ITERATION_CAP, STALL_THRESHOLD } from './types';
+import { describeGoalPersistence, goalPersistUntil, isGoalPersisting } from './goalPersistence';
 
 /**
  * Resolve one iteration's progress for both consumers of it.
@@ -130,9 +132,10 @@ export function goalLoopInFlight(
  */
 export function summarizeGoalLoops(
 	history: GoalIterationRecord[],
-	maxIterations: number | null,
+	config: Pick<GoalRunConfig, 'maxIterations' | 'persistUntil'>,
 	completedActiveMs: number
 ): GoalLoopStats {
+	const maxIterations = config.maxIterations;
 	const series = normalizeProgressSeries(history);
 	const n = series.length;
 	let flatStreak = 0;
@@ -145,13 +148,49 @@ export function summarizeGoalLoops(
 		flatStreak,
 		flatLimit: GOAL_STALL_FLAT_LIMIT,
 		completedActiveMs,
+		persistUntil: goalPersistUntil(config),
+	};
+}
+
+/**
+ * Whether a goal run that stopped for `reason` did what was asked: it met the
+ * goal, or it persisted for the whole window the person set. Shared by every
+ * runner and History writer so the success flag cannot drift between them.
+ */
+export function isSuccessfulGoalExit(reason: GoalExitReason): boolean {
+	return reason === 'completed' || reason === 'persisted';
+}
+
+/**
+ * The engine's last-resort stop for a run with no iteration cap: after
+ * `GOAL_RUN_HARD_ITERATION_CAP` finished iterations with no completion,
+ * deadlock, or stall, it stops rather than spin forever. A run with a
+ * persistence window is exempt: its deadline already bounds it, and stopping
+ * it early is exactly what the person turned persistence on to prevent.
+ * Shared by the desktop runner and the CLI / hosted runner.
+ */
+export function goalSafetyCapDecision(
+	config: GoalRunConfig,
+	completedIterations: number
+): GoalExitDecision | null {
+	if (config.maxIterations !== null || goalPersistUntil(config) !== null) return null;
+	if (completedIterations < GOAL_RUN_HARD_ITERATION_CAP) return null;
+	return {
+		action: 'stop',
+		reason: 'max-iterations',
+		detail: `Safety limit reached: stopped after ${GOAL_RUN_HARD_ITERATION_CAP} iterations without completion, deadlock, or stall.`,
 	};
 }
 
 /**
  * Evaluate whether a goal-driven run should continue or stop.
  *
- * Stop conditions are checked in strict priority order; the first match wins:
+ * While the run's persistence window is open (`isGoalPersisting` at
+ * `context.now`), nothing below stops it: it continues. Once the window has
+ * closed, a completion still reads as `completed`; anything else stops as
+ * `persisted` (the window ran its full length).
+ *
+ * Otherwise stop conditions are checked in strict priority order; the first match wins:
  *   1. Completion    - latest `complete` (or `progress === 100`), unless work the
  *                      run delegated is still running: a goal is not done while
  *                      its delegates are mid-work, so the run waits for them and
@@ -166,10 +205,16 @@ export function summarizeGoalLoops(
 export function evaluateGoalExit(
 	history: GoalIterationRecord[],
 	config: GoalRunConfig,
-	context: { pendingDelegations?: number } = {}
+	context: { pendingDelegations?: number; now?: number } = {}
 ): GoalExitDecision {
 	// Nothing has run yet - keep going.
 	if (history.length === 0) {
+		return { action: 'continue' };
+	}
+
+	// Persistence: inside the window the run does not exit on anything it reports.
+	const now = context.now ?? Date.now();
+	if (isGoalPersisting(config, now)) {
 		return { action: 'continue' };
 	}
 
@@ -182,6 +227,18 @@ export function evaluateGoalExit(
 			action: 'stop',
 			reason: 'completed',
 			detail: `Agent self-reported the goal is complete (${latest.progress}%).`,
+		};
+	}
+
+	// A persistence window that has closed ends the run: the person asked for this
+	// long and no longer, so the normal rules below do not extend it.
+	const persistence = describeGoalPersistence(config);
+	if (persistence !== null) {
+		return {
+			action: 'stop',
+			reason: 'persisted',
+			// The percent the user saw: the whole-percent high-water mark.
+			detail: `Persisted for the full window (${persistence}); progress ${stalledAtPercent(normalizeProgressSeries(history))}%.`,
 		};
 	}
 

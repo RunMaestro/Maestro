@@ -10,7 +10,7 @@
 
 import { getStatsDB } from './singleton';
 import { getTimeRangeStart } from './utils';
-import { getCueRunTotals, getCueRunTotalsByDay } from '../cue/cue-db';
+import { getCueRunIntervals, getCueRunTotals, getCueRunTotalsByDay } from '../cue/cue-db';
 import { getCueStatsAggregation } from '../cue/stats/cue-stats-query';
 import { getGroupsStore, getSessionsStore } from '../stores/getters';
 import {
@@ -33,6 +33,11 @@ import {
 	type DelegationDay,
 	type DelegationTotals,
 } from '../../shared/delegation';
+import {
+	summarizeAgentActivityWeeks,
+	type AgentActivityWeek,
+} from '../../shared/agentActivityWeeks';
+import { addLocalIsoWeeks, startOfLocalIsoWeek } from '../../shared/localDay';
 import {
 	buildAgentCountTimeline,
 	buildAgentLifespans,
@@ -78,6 +83,29 @@ export function getDelegationTotals(range: StatsTimeRange = 'all'): DelegationTo
 		autoRun: querySources.autoRun,
 		cue: getCueRunTotals(getTimeRangeStart(range)),
 	};
+}
+
+/**
+ * Agent busy time and concurrency per local ISO week, for the last `weeks`
+ * weeks including the current one. Joins the two stats systems the same way
+ * `getDelegationTotals` does: typed and Auto Run turns from the stats DB, Cue
+ * runs from the Cue DB, all on one timeline keyed by agent id, so an agent
+ * running a turn and a Cue run at once counts once.
+ *
+ * Cue rows past retention are gone, so weeks older than it read low for a
+ * Cue-heavy install. Group chat turns record no interval anywhere and are not
+ * included.
+ */
+export function getAgentActivityWeeks(
+	weeks: number,
+	now: number = Date.now()
+): AgentActivityWeek[] {
+	const windowStart = addLocalIsoWeeks(startOfLocalIsoWeek(now), -(Math.max(1, weeks) - 1));
+	const intervals = [
+		...getStatsDB().getQueryBusyIntervals(windowStart),
+		...getCueRunIntervals(windowStart),
+	];
+	return summarizeAgentActivityWeeks(intervals, now, weeks);
 }
 
 /**

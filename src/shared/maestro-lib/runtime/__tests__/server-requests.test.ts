@@ -1274,6 +1274,21 @@ describe('live tab state and the host queue', () => {
 		expect((reply.sessions[0].aiTabs as unknown[])[1]).not.toHaveProperty('thinkingStartTime');
 	});
 
+	it('reports worktree placement in the projected headless roster', async () => {
+		const { client } = hostClient();
+		const placement = { groupId: 'g1', parentSessionId: 'a1', worktreeBranch: 'feature/tree' };
+		const child = { ...stored, id: 'a2', ...placement };
+		const handle = createRequestHandler({
+			...client,
+			agents: { ...client.agents, list: async () => ok([stored, child]) },
+		});
+		const reply = (await handle({ type: 'get_sessions' })) as {
+			sessions: Array<Record<string, unknown>>;
+		};
+		expect(reply.sessions[0]).toMatchObject({ parentSessionId: null, worktreeBranch: null });
+		expect(reply.sessions[1]).toMatchObject(placement);
+	});
+
 	it('sends no tab list for an agent whose tabs could not be listed, never an empty one', async () => {
 		const { client } = hostClient();
 		const failing = {

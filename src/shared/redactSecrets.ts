@@ -190,11 +190,11 @@ const HEX_BLOB_RULE: Rule = { kind: 'secret', pattern: /\b[A-Fa-f0-9]{40,}\b/g }
 const NOT_AUTH_CODE_WORD =
 	'(?!(?:status|exit|error|zip|postal|area|country|promo|coupon|discount|source|response|return|tracking|reference|qr|bar)\\b)';
 /**
- * Up to two words between "your" and "code": "your Uber code", "your one-time
- * code", "your Luma sign-in code". A word may carry one hyphen, each part
- * bounded, so the rule stays linear.
+ * Up to three words between "your" and "code": "your Uber code", "your one-time
+ * code", "your Luma sign-in code", "your Amex SafeKey Verification Code". A
+ * word may carry one hyphen, each part bounded, so the rule stays linear.
  */
-const CODE_FILLER = `(?:\\s{1,3}${NOT_AUTH_CODE_WORD}[A-Za-z]{1,20}(?:-[A-Za-z]{1,20})?){0,2}`;
+const CODE_FILLER = `(?:\\s{1,3}${NOT_AUTH_CODE_WORD}[A-Za-z]{1,20}(?:-[A-Za-z]{1,20})?){0,3}`;
 const CODE_KEYWORD = `(?:(?:verification|security|login|sign[- ]?in|confirmation|access|auth(?:entication)?|one[- ]time|2fa|mfa|device|user|activation|pairing|your${CODE_FILLER})\\s{1,3}code|(?:one[- ]time|temporary|verification|security|login)\\s{1,3}(?:password|pin)|passcode|otp)`;
 
 /** A device-login code ("WDJB-MJHT"): upper case, checked case-sensitively. */
@@ -281,7 +281,7 @@ export const SCREEN_REDACTION_OPTIONS: Readonly<RedactSecretsOptions> = {
  * Computer History already stored: the store is re-redacted once per version
  * (`redactStoredSegments` in `src/shared/computer-history/reredact.ts`).
  */
-export const SCREEN_REDACTION_VERSION = 1;
+export const SCREEN_REDACTION_VERSION = 2;
 
 // ReDoS audit (every rule is exercised on 64 KB adversarial inputs in
 // redactSecrets.test.ts): the remaining unbounded quantifiers either start at

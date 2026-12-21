@@ -39,7 +39,10 @@ import {
 import * as translationResources from '../../shared/maestro-lib/translation/resources';
 import { captureMessage } from '../../main/utils/sentry';
 import { capabilitySnapshots } from '../../main/agents/capability-snapshot';
-import { extractNativeConversation } from '../../shared/maestro-lib/translation/native-records';
+import {
+	encodeGrokCwdDirname,
+	extractNativeConversation,
+} from '../../shared/maestro-lib/translation/native-records';
 import { projectConversation } from '../../shared/maestro-lib/translation/adapters';
 import { canonicalJson } from '../../shared/canonicalJson';
 import { estimateTokenCount } from '../../shared/formatters';
@@ -53,6 +56,7 @@ import type { TranslationRpc } from '../../shared/maestro-lib/translation/types'
 import type { SshRemoteConfig } from '../../shared/types';
 import { TRANSLATION_PROVIDER_VERSIONS } from '../../shared/maestro-lib/translation/support';
 import { TranslationSourceBusyError } from '../../shared/maestro-lib/translation/types';
+import { CodexSessionStorage } from '../../main/storage/codex-session-storage';
 
 vi.mock('node:fs/promises', async (importOriginal) => ({
 	...(await importOriginal<typeof import('node:fs/promises')>()),
@@ -1535,6 +1539,134 @@ describe('provider translation read scope', () => {
 			await fs.rm(root, { recursive: true, force: true });
 		}
 	});
+	it('reports a Codex session whose rollout file is gone as a limitation, not a thrown error (#2406)', async () => {
+		const findSessionFile = vi.fn(async () => null);
+		vi.mocked(CodexSessionStorage).mockImplementation(function () {
+			return { findSessionFile } as unknown as CodexSessionStorage;
+		});
+		const service = new ProviderTranslationService({} as ProviderTranslationDependencies);
+		const identity = {
+			provider: 'codex' as const,
+			version: '0.0.0',
+			accountRoot: '/isolated/codex',
+			projectRoot: '/isolated/project',
+		};
+		const conversation = await (service as any).conversation(identity, 'tab', 'gone-session');
+		expect(findSessionFile).toHaveBeenCalledWith('gone-session', '/isolated/codex', undefined, {
+			dirs: 0,
+			files: 0,
+		});
+		expect(conversation).toMatchObject({
+			tabId: 'tab',
+			nativeSessionId: 'gone-session',
+			records: [],
+			artifacts: [],
+		});
+		expect(conversation.limitations).toEqual([
+			expect.objectContaining({
+				code: 'native-session-missing',
+				severity: 'warning',
+				tabId: 'tab',
+			}),
+		]);
+	});
+	it('refuses a Codex lookup that could not read every session folder, never calling it missing (#2406)', async () => {
+		const findSessionFile = vi.fn(
+			async (_id: string, _root: string, _ssh: unknown, unreadable: { dirs: number }) => {
+				unreadable.dirs++;
+				return null;
+			}
+		);
+		vi.mocked(CodexSessionStorage).mockImplementation(function () {
+			return { findSessionFile } as unknown as CodexSessionStorage;
+		});
+		const service = new ProviderTranslationService({} as ProviderTranslationDependencies);
+		const identity = {
+			provider: 'codex' as const,
+			version: '0.0.0',
+			accountRoot: '/isolated/codex',
+			projectRoot: '/isolated/project',
+		};
+		await expect((service as any).conversation(identity, 'tab', 'hidden-session')).rejects.toThrow(
+			'could not be fully read'
+		);
+	});
+	it('reports a Grok session whose folder is gone as a limitation, not a thrown error (#2406)', async () => {
+		const root = await fs.realpath(
+			await fs.mkdtemp(path.join(os.tmpdir(), 'translation-grok-gone-'))
+		);
+		try {
+			const accountRoot = path.join(root, 'grok');
+			const projectRoot = path.join(root, 'project');
+			await fs.mkdir(path.join(accountRoot, 'sessions'), { recursive: true });
+			await fs.mkdir(projectRoot);
+			const service = new ProviderTranslationService({} as ProviderTranslationDependencies);
+			const identity = {
+				provider: 'grok' as const,
+				version: TRANSLATION_PROVIDER_VERSIONS.grok[0],
+				accountRoot,
+				projectRoot,
+			};
+			const conversation = await (service as any).conversation(identity, 'tab', 'gone-session');
+			expect(conversation.records).toEqual([]);
+			expect(conversation.limitations).toEqual([
+				expect.objectContaining({ code: 'native-session-missing', severity: 'warning' }),
+			]);
+		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
+	});
+	it('refuses a Grok session folder that is a symlink, never calling it missing (#2406)', async () => {
+		const root = await fs.realpath(
+			await fs.mkdtemp(path.join(os.tmpdir(), 'translation-grok-link-'))
+		);
+		try {
+			const accountRoot = path.join(root, 'grok');
+			const projectRoot = path.join(root, 'project');
+			const projectFolder = path.join(accountRoot, 'sessions', encodeGrokCwdDirname(projectRoot)!);
+			const elsewhere = path.join(accountRoot, 'sessions', 'elsewhere');
+			await fs.mkdir(projectFolder, { recursive: true });
+			await fs.mkdir(elsewhere);
+			await fs.mkdir(projectRoot);
+			await fs.symlink(elsewhere, path.join(projectFolder, 'linked-session'), 'dir');
+			const service = new ProviderTranslationService({} as ProviderTranslationDependencies);
+			const identity = {
+				provider: 'grok' as const,
+				version: TRANSLATION_PROVIDER_VERSIONS.grok[0],
+				accountRoot,
+				projectRoot,
+			};
+			await expect(
+				(service as any).conversation(identity, 'tab', 'linked-session')
+			).rejects.toThrow('not a plain directory');
+		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
+	});
+	it('refuses a Grok project whose folder name is too long to look up, never calling it missing (#2406)', async () => {
+		const root = await fs.realpath(
+			await fs.mkdtemp(path.join(os.tmpdir(), 'translation-grok-long-'))
+		);
+		try {
+			const accountRoot = path.join(root, 'grok');
+			// Each segment is a legal name, but encoded as one Grok folder it passes 255 bytes.
+			const projectRoot = path.join(root, 'p'.repeat(100), 'q'.repeat(100), 'r'.repeat(100));
+			await fs.mkdir(path.join(accountRoot, 'sessions'), { recursive: true });
+			expect(encodeGrokCwdDirname(projectRoot)).toBeNull();
+			const service = new ProviderTranslationService({} as ProviderTranslationDependencies);
+			const identity = {
+				provider: 'grok' as const,
+				version: TRANSLATION_PROVIDER_VERSIONS.grok[0],
+				accountRoot,
+				projectRoot,
+			};
+			await expect((service as any).conversation(identity, 'tab', 'any-session')).rejects.toThrow(
+				'no supported session folder layout'
+			);
+		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
+	});
 	it.each([
 		{
 			oversized: false,
@@ -2505,6 +2637,161 @@ describe('provider translation Grok boundary', () => {
 			// A plan is a preview: the stored agent is never switched by it.
 			expect(fixture.sessionsStore.set).not.toHaveBeenCalled();
 			expect(fixture.stored().toolType).toBe('claude-code');
+		} finally {
+			await fixture.cleanup();
+		}
+	});
+
+	it('plans a tab whose native transcript is gone as a warning, never an error (#2406)', async () => {
+		const fixture = await claudeToGrok();
+		try {
+			await fs.unlink(fixture.transcript);
+			const report = await fixture.service.run({
+				agentId: 'agent',
+				destination: 'grok',
+				action: 'plan',
+			});
+			expect(report.success).toBe(true);
+			const plan = report.plan!;
+			expect(plan.status).toBe('ready');
+			expect(plan.limitations).toContainEqual(
+				expect.objectContaining({
+					code: 'native-session-missing',
+					severity: 'warning',
+					tabId: 'tab',
+				})
+			);
+			expect(plan.tabs).toEqual([
+				expect.objectContaining({ tabId: 'tab', sourceSessionId: 'native-one', records: 0 }),
+			]);
+		} finally {
+			await fixture.cleanup();
+		}
+	});
+
+	it('plans a missing transcript the checkpoint already observed as a warning, not truncated history (#2406)', async () => {
+		const fixture = await claudeToGrok();
+		try {
+			const first = await fixture.service.run({
+				agentId: 'agent',
+				destination: 'grok',
+				action: 'plan',
+			});
+			expect(first.plan!.tabs[0].records).toBeGreaterThan(0);
+			const written = vi.mocked(TranslationArchive.prototype.write).mock.calls.at(-1)![0];
+			// The checkpoint a previous translation of this tab left behind.
+			vi.mocked(TranslationArchive.prototype.checkpoint).mockResolvedValue({
+				...written.checkpoint!,
+				conversations: written.conversations,
+			});
+			expect(Object.keys(written.checkpoint!.observed).length).toBeGreaterThan(0);
+			await fs.unlink(fixture.transcript);
+			const report = await fixture.service.run({
+				agentId: 'agent',
+				destination: 'grok',
+				action: 'plan',
+			});
+			expect(report.success).toBe(true);
+			const plan = report.plan!;
+			expect(plan.status).toBe('ready');
+			expect(plan.limitations).not.toContainEqual(
+				expect.objectContaining({ code: 'truncated-native-history' })
+			);
+			expect(plan.limitations).toContainEqual(
+				expect.objectContaining({ code: 'native-session-missing', tabId: 'tab' })
+			);
+			expect(plan.tabs).toEqual([expect.objectContaining({ tabId: 'tab', records: 0 })]);
+		} finally {
+			await fixture.cleanup();
+		}
+	});
+
+	it('carries a tab whose parked transcript is gone without re-reading that file at apply (#2406)', async () => {
+		const fixture = await claudeToGrok();
+		try {
+			const root = path.resolve(fixture.transcript, '../../../..');
+			const agent = fixture.stored();
+			fixture.setStored({
+				...agent,
+				aiTabs: [
+					{ ...agent.aiTabs[0], providerSessions: { grok: { agentSessionId: 'parked-grok' } } },
+				],
+			} as typeof agent);
+			// A previous migration of this tab archived the parked Grok transcript; its file is gone now.
+			const archived = {
+				...translationArtifact(
+					'transcript',
+					'grok:parked-grok',
+					'parked-grok/chat_history.jsonl',
+					Buffer.from('SYNTHETIC-parked')
+				),
+				sourcePath: path.join(
+					root,
+					'grok',
+					'sessions',
+					'gone',
+					'parked-grok',
+					'chat_history.jsonl'
+				),
+			};
+			// An older round's transcript of this tab, archived the same way; its file is gone too.
+			const older = translationArtifact(
+				'transcript',
+				path.join(path.dirname(fixture.transcript), 'older-claude.jsonl'),
+				'older-claude.jsonl',
+				Buffer.from('SYNTHETIC-older')
+			);
+			vi.mocked(TranslationArchive.prototype.checkpoint).mockResolvedValue({
+				observed: {},
+				lineage: {},
+				conversations: [
+					{
+						tabId: 'tab',
+						nativeSessionId: 'native-one',
+						identity: { provider: 'claude-code' },
+						records: [],
+						artifacts: [older, archived],
+						limitations: [],
+					},
+				],
+				resources: [],
+				resourceBases: {},
+				providerRoots: {},
+			} as any);
+			const report = await fixture.service.run({
+				agentId: 'agent',
+				destination: 'grok',
+				action: 'plan',
+			});
+			expect(report.success).toBe(true);
+			expect(report.plan!.status).toBe('ready');
+			expect(report.plan!.limitations).toContainEqual(
+				expect.objectContaining({
+					code: 'native-session-missing',
+					tabId: 'tab',
+					message: expect.stringContaining('The source conversation is still carried'),
+				})
+			);
+			const journal = await new TranslationArchive('/unused').read('agent', report.plan!.id);
+			// Every inherited transcript keeps its archived bytes, marked so apply does not look
+			// for its file; the source transcript this plan read is still checked at apply.
+			const artifacts = journal.conversations[0].artifacts;
+			for (const inherited of [archived, older])
+				expect(artifacts).toContainEqual(
+					expect.objectContaining({
+						id: inherited.id,
+						bytesBase64: inherited.bytesBase64,
+						metadata: { archivedOnly: true },
+					})
+				);
+			const source = artifacts.find((artifact) => artifact.sourcePath === fixture.transcript);
+			expect(source?.metadata?.archivedOnly).toBeUndefined();
+			const host = (fixture.service as any).host(journal);
+			await expect(host.assertSourceUnchanged(journal)).resolves.toBeUndefined();
+			await fs.appendFile(fixture.transcript, '\n');
+			await expect(host.assertSourceUnchanged(journal)).rejects.toThrow(
+				'Native source changed since preflight'
+			);
 		} finally {
 			await fixture.cleanup();
 		}

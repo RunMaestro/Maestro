@@ -100,6 +100,16 @@ function parseHeaderSessionId(firstLine: string | null | undefined): string | nu
 	}
 }
 
+/** Whether a rollout's first line parses as JSON at all (a header naming no session still does). */
+function isJsonText(line: string): boolean {
+	try {
+		JSON.parse(line);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 /**
  * Get Codex sessions base directory (platform-specific)
  * - Linux/macOS: ~/.codex/sessions
@@ -992,7 +1002,12 @@ export class CodexSessionStorage extends BaseSessionStorage {
 	async findSessionFile(
 		sessionId: string,
 		accountDir?: string,
-		sshConfig?: SshRemoteConfig
+		sshConfig?: SshRemoteConfig,
+		/**
+		 * Local only: counts folders that could not be listed and rollouts whose header could not
+		 * be read. A null result with a nonzero count is not proof the session is absent.
+		 */
+		unreadable?: { dirs: number; files: number }
 	): Promise<string | null> {
 		const cached = await this.lookupCachedSessionFilePath(sessionId, accountDir, sshConfig);
 		if (cached) return cached;
@@ -1000,7 +1015,7 @@ export class CodexSessionStorage extends BaseSessionStorage {
 		const remoteFiles = sshConfig
 			? await this.findAllRemoteSessionFilesWithStats(accountDir, sshConfig)
 			: null;
-		const allFiles = remoteFiles ?? (await this.findAllSessionFiles(accountDir, undefined));
+		const allFiles = remoteFiles ?? (await this.findAllSessionFiles(accountDir, unreadable));
 
 		for (const { filePath, filename } of allFiles) {
 			const fileSessionId = extractSessionIdFromFilename(filename);
@@ -1026,14 +1041,23 @@ export class CodexSessionStorage extends BaseSessionStorage {
 		}
 		for (const { filePath } of allFiles) {
 			try {
+				let overLimit = false;
 				const firstLine = await readFirstJsonlLine(filePath, {
 					maxBytes: FALLBACK_HEADER_LINE_MAX_BYTES,
+					onOverLimit: () => {
+						overLimit = true;
+					},
 				});
 				if (parseHeaderSessionId(firstLine) === sessionId) {
 					return filePath;
 				}
-			} catch {
-				// Skip files that can't be read
+				// An empty rollout, or a JSON header naming no or another session, proves this rollout
+				// is not the session. A header past the bound, or one that is not JSON, proves nothing.
+				if (unreadable && (overLimit || (firstLine !== null && !isJsonText(firstLine))))
+					unreadable.files++;
+			} catch (error) {
+				// Skip files that can't be read; a caller that asked is told one was skipped.
+				if (unreadable && (error as NodeJS.ErrnoException)?.code !== 'ENOENT') unreadable.files++;
 			}
 		}
 

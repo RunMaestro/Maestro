@@ -2,8 +2,7 @@
  * Keeps the Left Bar and Right Bar from both being open when they cannot fit.
  *
  * See `sidePanelFit.ts` for the failure this prevents. The rule, applied only
- * in the web-desktop bundle and only above the drawer breakpoints (below them
- * the drawers have their own mutual exclusion in App.tsx):
+ * in the web-desktop bundle and only where BOTH panels are columns:
  *
  * - Opening the Right Bar when both will not fit folds the Left Bar to its
  *   strip. Opening the Left Bar closes the Right Bar. The panel the user just
@@ -13,6 +12,12 @@
  *
  * Web-desktop only because that is where small touch screens are; a desktop
  * window keeps the layout it has always had.
+ *
+ * Not while the Right Bar is a drawer (below 1200px, `isRightDrawer`): a
+ * drawer floats over the main panel and takes no room from the row, so there
+ * is nothing to fit. Applying the column rule there folded the Left Bar column
+ * every time the Right Bar drawer opened on an upright iPad (820pt). The
+ * narrow drawers have their own mutual exclusion in App.tsx.
  */
 
 import { useEffect, useRef, useState } from 'react';
@@ -22,8 +27,8 @@ import { isWebDesktop } from '../../utils/runtimeContext';
 import { sidePanelsFit } from '../../utils/sidePanelFit';
 import { useEventListener } from '../utils/useEventListener';
 
-export function useSidePanelFit(isNarrowViewport: boolean): void {
-	const active = isWebDesktop() && !isNarrowViewport;
+export function useSidePanelFit(rightIsDrawer: boolean): void {
+	const active = isWebDesktop() && !rightIsDrawer;
 	const leftOpen = useUIStore((s) => s.leftSidebarOpen && !s.leftSidebarHidden);
 	const rightOpen = useUIStore((s) => s.rightPanelOpen);
 	const leftWidth = useSettingsStore((s) => s.leftSidebarWidth);

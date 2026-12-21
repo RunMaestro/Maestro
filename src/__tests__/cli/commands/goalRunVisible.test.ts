@@ -201,6 +201,33 @@ describe('goal-run --visible', () => {
 		expect(sendCommand.mock.calls[0][0]).toMatchObject({ maxIterations: null });
 	});
 
+	it('forwards --persist-days so the desktop run persists for that many days', async () => {
+		const sendCommand = mockDesktop({ success: true, tabId: 'tab-9' });
+
+		await goalRun('agent-123', 'keep going', { visible: true, persistDays: '3' });
+
+		expect(sendCommand.mock.calls[0][0]).toMatchObject({ persistDays: 3 });
+		const output = consoleSpy.mock.calls.map((c) => String(c[0])).join('\n');
+		expect(output).toContain('Persistence: 3 days (no iteration cap)');
+	});
+
+	it('refuses --persist-days out of bounds and with --max-iterations, before contacting the desktop', async () => {
+		const sendCommand = mockDesktop({ success: true });
+		// The code of the first error each refusal prints. A real process.exit ends
+		// there; this stub returns into goalRun's catch, which prints a second one.
+		const refusalCode = async (options: Partial<Parameters<typeof goalRun>[2]>) => {
+			consoleSpy.mockClear();
+			await expectExit(goalRun('agent-123', 'ship it', { visible: true, json: true, ...options }));
+			return jsonLines(consoleSpy).find((e) => e.type === 'error')?.code;
+		};
+
+		expect(await refusalCode({ persistDays: '9' })).toBe('INVALID_PERSIST_DAYS');
+		expect(await refusalCode({ persistDays: '2', maxIterations: '5' })).toBe(
+			'PERSIST_WITH_MAX_ITERATIONS'
+		);
+		expect(sendCommand).not.toHaveBeenCalled();
+	});
+
 	it('returns stable identifiers and a deep link with --json', async () => {
 		mockDesktop({ success: true, tabId: 'tab-9' });
 

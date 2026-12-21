@@ -40,7 +40,7 @@
  * - Proper cleanup on unmount
  */
 
-import { useRef, useEffect, useCallback } from 'react';
+import { useRef, useEffect, useCallback, useState } from 'react';
 import { onSystemSleep, sleepAwareElapsedSince } from '../../services/systemSleep';
 import type { BatchRunState } from '../../types';
 
@@ -64,6 +64,79 @@ export function autoRunActiveElapsedMs(
 	}
 	const live = lastActiveTimestamp !== undefined ? Math.max(0, now - lastActiveTimestamp) : 0;
 	return (accumulatedElapsedMs ?? 0) + live;
+}
+
+/**
+ * Live active elapsed time of a running Auto Run, ticking once a second.
+ * Null while the run is not running (or has no start time yet). Every surface
+ * that shows a run's Elapsed column reads it here, so they tick together and
+ * agree with the duration the run records.
+ *
+ * Call it from the small component that draws the number, never from a big
+ * parent: each tick re-renders the caller. The tick pauses while the window is
+ * hidden or `active` is false (a collapsed Right Bar), and the value is
+ * recomputed the moment it shows again.
+ */
+export function useAutoRunElapsedMs(
+	state:
+		| Pick<
+				BatchRunState,
+				'isRunning' | 'startTime' | 'accumulatedElapsedMs' | 'lastActiveTimestamp'
+		  >
+		| null
+		| undefined,
+	{ active = true }: { active?: boolean } = {}
+): number | null {
+	const isRunning = state?.isRunning ?? false;
+	const startTime = state?.startTime;
+	const accumulatedElapsedMs = state?.accumulatedElapsedMs;
+	const lastActiveTimestamp = state?.lastActiveTimestamp;
+
+	const compute = useCallback(
+		(): number | null =>
+			isRunning && startTime
+				? autoRunActiveElapsedMs({ startTime, accumulatedElapsedMs, lastActiveTimestamp })
+				: null,
+		[isRunning, startTime, accumulatedElapsedMs, lastActiveTimestamp]
+	);
+	const [elapsedMs, setElapsedMs] = useState<number | null>(compute);
+
+	useEffect(() => {
+		// Always compute at once, so the value is fresh on every state change.
+		setElapsedMs(compute());
+		if (!isRunning || !startTime) return;
+
+		const shouldTick = () => active && !document.hidden;
+		let interval: ReturnType<typeof setInterval> | null = null;
+		const start = () => {
+			if (interval === null && shouldTick()) {
+				interval = setInterval(() => setElapsedMs(compute()), 1000);
+			}
+		};
+		const stop = () => {
+			if (interval !== null) {
+				clearInterval(interval);
+				interval = null;
+			}
+		};
+		const handleVisibilityChange = () => {
+			if (shouldTick()) {
+				setElapsedMs(compute());
+				start();
+			} else {
+				stop();
+			}
+		};
+
+		start();
+		document.addEventListener('visibilitychange', handleVisibilityChange);
+		return () => {
+			stop();
+			document.removeEventListener('visibilitychange', handleVisibilityChange);
+		};
+	}, [compute, isRunning, startTime, active]);
+
+	return elapsedMs;
 }
 
 /**

@@ -126,8 +126,9 @@ describe('notifyAutoRunComplete: runs that finish together', () => {
 		expect(useAutoRunReviewStore.getState().queue.reviews.map((review) => review.entryId)).toEqual(
 			runs
 		);
-		// The programme opens on request only.
+		// Nothing opens here: the queue asks to open once the user is free.
 		expect(useModalStore.getState().isOpen('autoRunProgramme')).toBe(false);
+		expect(useAutoRunReviewStore.getState().autoOpenPending).toBe(true);
 	});
 
 	it('queues nothing for a run with no programme (a hosted run, or one from before programmes)', () => {

@@ -36,7 +36,7 @@ import { INSERT_QUERY_EVENT_SQL } from '../../../main/stats/query-event-insert';
 import { logger } from '../../../main/utils/logger';
 
 /** rc's highest stats migration. Bump alongside a new entry in getMigrations(). */
-const RC_TARGET_VERSION = 24;
+const RC_TARGET_VERSION = 25;
 
 function openDb(): Database.Database {
 	const raw = new DatabaseSync(':memory:');
@@ -410,6 +410,27 @@ describe('runMigrations repairs schema skipped by a cross-branch user_version', 
 		expect(hasTable(db, 'token_speed_hourly')).toBe(true);
 		expect(logger.warn).toHaveBeenCalledTimes(1);
 		expect(vi.mocked(logger.warn).mock.calls[0][0]).toContain('v16');
+		expect(getCurrentVersion(db)).toBe(RC_TARGET_VERSION);
+	});
+
+	it("gives a main database stamped v16 (activity_counters, no token_speed_hourly) rc's v16", () => {
+		// main ships activity_counters as v16, the number rc gave token_speed_hourly.
+		// Such a database must get token_speed_hourly by repair, and activity_counters (v25 here) must leave
+		// the existing activity_counters rows in place.
+		const db = openDb();
+		runMigrations(db);
+		db.exec('DROP TABLE token_speed_hourly');
+		db.exec("INSERT INTO activity_counters (counter, count, updated_at) VALUES ('consults', 3, 0)");
+		db.pragma('user_version = 16');
+
+		runMigrations(db);
+
+		expect(hasTable(db, 'token_speed_hourly')).toBe(true);
+		expect(logger.warn).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(logger.warn).mock.calls[0][0]).toContain('v16');
+		expect(
+			(db.prepare('SELECT COUNT(*) AS n FROM activity_counters').get() as { n: number }).n
+		).toBe(1);
 		expect(getCurrentVersion(db)).toBe(RC_TARGET_VERSION);
 	});
 });
