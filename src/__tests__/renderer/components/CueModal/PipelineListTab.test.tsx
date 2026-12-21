@@ -1200,11 +1200,24 @@ describe('PipelineListTab By agent headers', () => {
 			expect(header('charlie').getByText('0 pipelines')).toBeInTheDocument();
 			expect(
 				header('charlie').getByText(
-					'Owns no pipeline: its cue.yaml declares no subscription for this agent.'
+					'Owns no pipeline: its cue.yaml has no active subscription for this agent.'
 				)
 			).toBeInTheDocument();
 			// Actions still reach an agent with nothing to list.
 			expect(header('charlie').getByTestId('pipeline-section-edit-yaml')).toBeInTheDocument();
+		});
+
+		it('do not claim the cue.yaml is empty when its subscriptions sit in a pipeline another agent owns', () => {
+			// Charlie declares subscriptions, but each belongs to a pipeline listed
+			// under Alpha, so Charlie's own section is still empty.
+			renderByAgent({ cueAgents: [alpha, bravo, { ...charlie, subscriptionCount: 2 }] });
+			expect(header('charlie').getByText('0 pipelines')).toBeInTheDocument();
+			expect(
+				header('charlie').getByText(
+					'Owns no pipeline: its subscriptions run in pipelines another agent owns.'
+				)
+			).toBeInTheDocument();
+			expect(header('charlie').queryByText(/no active subscription/)).not.toBeInTheDocument();
 		});
 
 		it('are hidden while a search is on', () => {

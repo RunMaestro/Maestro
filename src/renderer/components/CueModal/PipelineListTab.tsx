@@ -63,6 +63,7 @@ import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { cueService } from '../../services/cue';
 import { notifyToast } from '../../stores/notificationStore';
 import { PipelineDot, StatusDot } from './StatusDot';
+import { CueErrorBanner } from './CueErrorBanner';
 import {
 	AGENT_CUE_STATE_LABELS,
 	agentCueState,
@@ -135,6 +136,22 @@ const HEALTH_RANK: Record<CuePipelineHealthStatus, number> = {
 /** Stable empty set, so a row without an index entry doesn't get a new identity
  *  on every render. */
 const EMPTY_NAMES: ReadonlySet<string> = new Set();
+
+/**
+ * Why an agent's section lists nothing. A section lists the pipelines the agent
+ * OWNS, so an agent whose subscriptions sit in a pipeline another agent owns
+ * still has an empty section. Only a count of zero says the file has nothing
+ * active for it; the count leaves switched-off subscriptions out.
+ */
+function emptySectionText(
+	status: Pick<CueSessionStatus, 'ownershipWarning' | 'subscriptionCount'>
+): string {
+	if (status.ownershipWarning) return 'Owns no pipeline: another agent owns this cue.yaml.';
+	if (status.subscriptionCount > 0) {
+		return 'Owns no pipeline: its subscriptions run in pipelines another agent owns.';
+	}
+	return 'Owns no pipeline: its cue.yaml has no active subscription for this agent.';
+}
 
 function healthColor(status: CuePipelineHealthStatus, theme: Theme): string {
 	switch (status) {
@@ -574,26 +591,7 @@ export function PipelineListTab({
 
 	return (
 		<div className="flex-1 min-h-0 flex flex-col px-5 py-4">
-			{error && (
-				<div
-					className="flex items-center gap-2 px-3 py-2 rounded-md text-xs mb-3"
-					style={{
-						backgroundColor: `${theme.colors.error}15`,
-						border: `1px solid ${theme.colors.error}40`,
-						color: theme.colors.error,
-					}}
-				>
-					<AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
-					<span className="flex-1">{error}</span>
-					<button
-						onClick={onRetry}
-						className="px-2 py-0.5 rounded text-xs hover:opacity-80"
-						style={{ color: theme.colors.textMain }}
-					>
-						Retry
-					</button>
-				</div>
-			)}
+			{error && <CueErrorBanner theme={theme} message={error} onRetry={onRetry} className="mb-3" />}
 
 			{/* Toolbar */}
 			<div className="flex items-center justify-between gap-3 mb-3 flex-wrap">
@@ -967,9 +965,7 @@ function PipelineSectionBlock({
 			</div>
 			{count === 0 && agent && (
 				<div className="text-xs pl-1 pb-1" style={{ color: theme.colors.textDim }}>
-					{agent.status.ownershipWarning
-						? 'Owns no pipeline: another agent owns this cue.yaml.'
-						: 'Owns no pipeline: its cue.yaml declares no subscription for this agent.'}
+					{emptySectionText(agent.status)}
 				</div>
 			)}
 			{children}
