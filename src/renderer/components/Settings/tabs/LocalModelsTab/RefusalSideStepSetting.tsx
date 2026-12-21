@@ -2,9 +2,8 @@ import { isModelMapSlotSet } from '../../../../../shared/local-models/model-map'
 import { useSettingsStore } from '../../../../stores/settingsStore';
 import type { LocalModelEndpoint } from '../../../../../shared/local-models/endpoints';
 import type { Theme } from '../../../../types';
-import { CardWarning } from './CardParts';
+import { CardWarning, SOURCE_COLUMN_CLASS } from './CardParts';
 import { modelMapOptionLabel } from './assignmentOptions';
-import { SOURCE_COLUMN_CLASS } from './LocalModelsAssignmentsSection';
 
 const SELECT_ID = 'local-models-refusal-side-step-source';
 

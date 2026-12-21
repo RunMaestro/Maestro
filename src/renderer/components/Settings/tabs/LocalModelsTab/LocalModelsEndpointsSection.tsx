@@ -32,6 +32,7 @@ import { HeaderActionButton } from '../../../ui/HeaderActionButton';
 import { MiniBadge } from '../../../ui/MiniBadge';
 import { ToggleSwitch } from '../../../ui/ToggleSwitch';
 import { SectionCard } from '../DisplayTab/components/SectionCard';
+import { CardButton } from './CardButton';
 import { EndpointTestVerdictLine } from './EndpointTestVerdictLine';
 import { LocalModelEndpointForm } from './LocalModelEndpointForm';
 import { RemoveInUseWarning } from './RemoveInUseWarning';
@@ -261,11 +262,10 @@ function EndpointRow({
 	onEdit: () => void;
 	onRemove: () => void;
 }) {
-	const buttonStyle = { borderColor: theme.colors.border, color: theme.colors.textMain };
 	return (
 		<div className="space-y-2" data-testid={`local-model-endpoint-${endpoint.id}`}>
 			<div className="flex items-center gap-2">
-				<span className="font-medium truncate" style={{ color: theme.colors.textMain }}>
+				<span className="text-sm font-medium truncate" style={{ color: theme.colors.textMain }}>
 					{endpoint.name}
 				</span>
 				<MiniBadge theme={theme} label={LOCAL_MODEL_ENDPOINT_KIND_LABELS[endpoint.kind]} />
@@ -287,46 +287,35 @@ function EndpointRow({
 			)}
 			<EndpointModelList theme={theme} enabled={endpoint.enabled} models={models} />
 			<div className="flex flex-wrap gap-2">
-				<button
-					type="button"
+				<CardButton
+					theme={theme}
+					icon={Plug}
+					label="Test"
 					onClick={onTest}
-					className="px-2 py-1 rounded border text-xs flex items-center gap-1.5"
-					style={buttonStyle}
-					data-testid={`local-model-endpoint-test-${endpoint.id}`}
-				>
-					<Plug className="w-3 h-3" />
-					Test
-				</button>
-				<button
-					type="button"
+					testId={`local-model-endpoint-test-${endpoint.id}`}
+				/>
+				<CardButton
+					theme={theme}
+					icon={RefreshCw}
+					label="Refresh models"
 					onClick={onRefresh}
-					className="px-2 py-1 rounded border text-xs flex items-center gap-1.5"
-					style={buttonStyle}
 					title="List the models this server serves now"
-				>
-					<RefreshCw className="w-3 h-3" />
-					Refresh models
-				</button>
-				<button
-					type="button"
+				/>
+				<CardButton
+					theme={theme}
+					icon={Pencil}
+					label="Edit"
 					onClick={onEdit}
-					className="px-2 py-1 rounded border text-xs flex items-center gap-1.5"
-					style={buttonStyle}
-					data-testid={`local-model-endpoint-edit-${endpoint.id}`}
-				>
-					<Pencil className="w-3 h-3" />
-					Edit
-				</button>
-				<button
-					type="button"
+					testId={`local-model-endpoint-edit-${endpoint.id}`}
+				/>
+				<CardButton
+					theme={theme}
+					icon={Trash2}
+					label="Remove"
 					onClick={onRemove}
-					className="px-2 py-1 rounded border text-xs flex items-center gap-1.5"
-					style={{ borderColor: theme.colors.border, color: theme.colors.error }}
-					data-testid={`local-model-endpoint-remove-${endpoint.id}`}
-				>
-					<Trash2 className="w-3 h-3" />
-					Remove
-				</button>
+					danger
+					testId={`local-model-endpoint-remove-${endpoint.id}`}
+				/>
 			</div>
 		</div>
 	);

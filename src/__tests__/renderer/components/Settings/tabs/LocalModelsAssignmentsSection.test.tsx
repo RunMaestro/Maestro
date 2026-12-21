@@ -410,6 +410,14 @@ describe('LocalModelsAssignmentsSection', () => {
 				detail: `${guardName} is not downloaded.`,
 				suggestedAction: 'Download it in Settings -> Local Models.',
 			},
+			{
+				taskId: 'cue-gate',
+				label: 'Cue gate',
+				needs: LOCAL_MODEL_TASKS['cue-gate'].needs,
+				assignment: { type: 'off' },
+				state: 'off',
+				detail: 'Cue gate is off.',
+			},
 		];
 		api().taskReadiness.mockResolvedValue(verdicts);
 		render(<Section />);
@@ -418,6 +426,12 @@ describe('LocalModelsAssignmentsSection', () => {
 			'Ready'
 		);
 		expect(ready).toBeInTheDocument();
+		// A task left Off says so in its picker: no second line repeats it under the row.
+		expect(
+			within(screen.getByTestId('local-models-task-cue-gate')).queryByTestId(
+				'local-models-task-readiness'
+			)
+		).toBeNull();
 
 		const row = screen.getByTestId('local-models-task-injection-screen');
 		expect(await within(row).findByText(`${guardName} is not downloaded.`)).toBeInTheDocument();

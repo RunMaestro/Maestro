@@ -71,6 +71,7 @@ import { TokenProxyModeField, tokenProxyModeBlocker } from '../../../shared/Toke
 import { EnvVarList } from '../../../ui/EnvVarList';
 import { GhostIconButton } from '../../../ui/GhostIconButton';
 import { SectionCard } from '../DisplayTab/components/SectionCard';
+import { CardDisclosure, CardRowTitle } from './CardParts';
 import { LocalModelsProxyUsage } from './LocalModelsProxyUsage';
 import { SegmentedControl } from '../../../ui/SegmentedControl';
 
@@ -158,34 +159,41 @@ export function LocalModelsGatewaySection({ theme }: LocalModelsGatewaySectionPr
 			: '';
 
 	return (
-		<div className="space-y-3" data-testid="local-models-gateway-section">
-			<SectionCard theme={theme} className="space-y-3">
-				<p className="text-xs opacity-70 select-text">
-					A gateway is an HTTP proxy, such as Headroom or LiteLLM, that an agent's requests go
-					through on the way to its provider. Maestro sets it as the provider's base-URL variable
-					when the agent starts. A variable you set in the agent's own environment wins over the
-					gateway. If a gateway cannot be used, the agent does not start and says why: it is never
-					sent to another endpoint.
-				</p>
-				<p className="text-xs opacity-70 select-text">
-					An agent on a subscription login (Claude or Codex) saves quota, not dollars. Sending its
-					traffic through a proxy is your choice for each agent, and you are responsible for your
-					provider's terms.
-				</p>
-				<p className="text-xs opacity-70 select-text">
-					Maestro has a proxy of its own. Passthrough forwards every request unchanged and counts
-					it. Compress also shortens large tool results (file reads, command output) in the requests
-					an agent sends, keeps every original on this machine, and marks each block it changed.
-					Choosing either one sets the agent's gateway to the proxy; Off clears it.
-				</p>
-				<div>
-					<div className="text-sm font-medium">Maestro proxy default</div>
-					<p className="text-xs opacity-70 mt-0.5 mb-2 select-text">
-						Every agent follows this default unless it is listed below as an override. Changing it
-						moves every agent that follows it, and new agents start on it.
-						{directAgentCount > 0 &&
-							` ${directAgentCount} agent${directAgentCount === 1 ? '' : 's'} cannot use the proxy (SSH remote, model source, or a provider without gateway support) and ${directAgentCount === 1 ? 'goes' : 'go'} direct.`}
+		<div className="space-y-5" data-testid="local-models-gateway-section">
+			<SectionCard theme={theme} divided>
+				<div className="space-y-1">
+					<p className="text-xs opacity-70 select-text">
+						An agent on a subscription login (Claude or Codex) saves quota, not dollars. Sending its
+						traffic through a proxy is your choice for each agent, and you are responsible for your
+						provider's terms.
 					</p>
+					<CardDisclosure theme={theme} title="How gateways work" testId="gateway-explainer">
+						<p className="opacity-70">
+							A gateway is an HTTP proxy, such as Headroom or LiteLLM, that an agent's requests go
+							through on the way to its provider. Maestro sets it as the provider's base-URL
+							variable when the agent starts. A variable you set in the agent's own environment wins
+							over the gateway. If a gateway cannot be used, the agent does not start and says why:
+							it is never sent to another endpoint.
+						</p>
+						<p className="opacity-70">
+							Maestro has a proxy of its own. Passthrough forwards every request unchanged and
+							counts it. Compress also shortens large tool results (file reads, command output) in
+							the requests an agent sends, keeps every original on this machine, and marks each
+							block it changed. Choosing either one sets the agent's gateway to the proxy; Off
+							clears it.
+						</p>
+					</CardDisclosure>
+				</div>
+				<div className="space-y-2">
+					<div>
+						<CardRowTitle theme={theme}>Maestro proxy default</CardRowTitle>
+						<p className="text-xs opacity-70 mt-0.5 select-text">
+							Every agent follows this default unless it is listed below as an override. Changing it
+							moves every agent that follows it, and new agents start on it.
+							{directAgentCount > 0 &&
+								` ${directAgentCount} agent${directAgentCount === 1 ? '' : 's'} cannot use the proxy (SSH remote, model source, or a provider without gateway support) and ${directAgentCount === 1 ? 'goes' : 'go'} direct.`}
+						</p>
+					</div>
 					<fieldset disabled={defaultBusy} className="min-w-0">
 						<SegmentedControl
 							theme={theme}
@@ -202,11 +210,8 @@ export function LocalModelsGatewaySection({ theme }: LocalModelsGatewaySectionPr
 							testId="gateway-proxy-default"
 						/>
 					</fieldset>
-					<p className="text-xs opacity-70 mt-1 select-text">
-						{TOKEN_PROXY_MODE_DESCRIPTIONS[defaultMode]}
-					</p>
-					<p className="text-xs opacity-70 mt-1" role="status">
-						{defaultStatus}
+					<p className="text-xs opacity-70 select-text">
+						{TOKEN_PROXY_MODE_DESCRIPTIONS[defaultMode]} <span role="status">{defaultStatus}</span>
 					</p>
 					{defaultError && (
 						<p className="text-xs select-text" style={{ color: theme.colors.error }} role="alert">
@@ -220,9 +225,9 @@ export function LocalModelsGatewaySection({ theme }: LocalModelsGatewaySectionPr
 					</p>
 				) : (
 					<>
-						<fieldset disabled={defaultBusy} className="space-y-3">
+						<fieldset disabled={defaultBusy} className="space-y-2">
 							<div>
-								<div className="text-sm font-medium">Overrides</div>
+								<CardRowTitle theme={theme}>Overrides</CardRowTitle>
 								<p className="text-xs opacity-70 mt-0.5 select-text">
 									{listedAgents.length === 0
 										? 'No overrides. Every agent follows the default.'

@@ -60,6 +60,11 @@ export interface FormInputProps {
 	className?: string;
 	/** Custom input height class. Defaults to standard padding */
 	heightClass?: string;
+	/**
+	 * `compact` is the scale of a row in a Settings card: the padding and text
+	 * size of the themed selects beside it. Defaults to the modal form scale.
+	 */
+	density?: 'default' | 'compact';
 	/** Content to render on the right side of the input (icons, buttons) */
 	addon?: React.ReactNode;
 	/** Whether the input should auto-focus on mount */
@@ -97,6 +102,7 @@ export const FormInput = forwardRef<HTMLInputElement, FormInputProps>(
 			monospace = false,
 			className = '',
 			heightClass = '',
+			density = 'default',
 			addon,
 			autoFocus = false,
 			onKeyDown,
@@ -158,8 +164,8 @@ export const FormInput = forwardRef<HTMLInputElement, FormInputProps>(
 						maxLength={maxLength}
 						className={`
               ${addon ? 'flex-1' : 'w-full'}
-              p-3 rounded border bg-transparent outline-none
-              ${monospace ? 'font-mono text-sm' : ''}
+              ${density === 'compact' ? 'px-2 py-1.5 text-xs' : 'p-3'} rounded border bg-transparent outline-none
+              ${monospace ? (density === 'compact' ? 'font-mono' : 'font-mono text-sm') : ''}
               ${heightClass}
               ${disabled ? 'opacity-50 cursor-not-allowed' : ''}
               ${className}

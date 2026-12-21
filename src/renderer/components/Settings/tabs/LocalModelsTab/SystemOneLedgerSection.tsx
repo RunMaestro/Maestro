@@ -62,7 +62,7 @@ import { ToggleSwitch } from '../../../ui/ToggleSwitch';
 import { SettingsSectionHeading } from '../../SettingsSectionHeading';
 import { SectionCard } from '../DisplayTab/components/SectionCard';
 import { CardButton } from './CardButton';
-import { CardRowTitle, CardWarning } from './CardParts';
+import { CardFacts, CardRowTitle, CardWarning } from './CardParts';
 
 /** The picker value that narrows nothing. */
 const ALL = '';
@@ -129,7 +129,7 @@ export function SystemOneLedgerSection({ theme, systemOne }: SystemOneLedgerSect
 			>
 				Decision ledger
 			</SettingsSectionHeading>
-			<SectionCard theme={theme} className="space-y-3">
+			<SectionCard theme={theme} divided>
 				<div
 					className="flex items-start justify-between gap-3"
 					data-testid="system-one-keep-inputs"
@@ -150,124 +150,126 @@ export function SystemOneLedgerSection({ theme, systemOne }: SystemOneLedgerSect
 					/>
 				</div>
 
-				<div className="flex flex-wrap items-center gap-2">
-					<select
-						aria-label="Show decisions for task"
-						value={filters.taskId ?? ALL}
-						onChange={(event) => {
-							const { value } = event.target;
-							setFilters((current) => ({
-								...(current.outcome !== undefined ? { outcome: current.outcome } : {}),
-								...(isLocalModelTaskId(value) ? { taskId: value } : {}),
-							}));
-						}}
-						className="p-1.5 rounded border bg-transparent outline-none text-xs"
-						style={selectStyle}
-						data-testid="system-one-ledger-task"
-					>
-						<option value={ALL}>All tasks</option>
-						{LEDGER_TASKS.map((task) => (
-							<option key={task.id} value={task.id}>
-								{task.label}
-							</option>
-						))}
-					</select>
-					<select
-						aria-label="Show decisions with outcome"
-						value={filters.outcome ?? ALL}
-						onChange={(event) => {
-							const { value } = event.target;
-							setFilters((current) => ({
-								...(current.taskId !== undefined ? { taskId: current.taskId } : {}),
-								...(isSystemOneLedgerOutcomeFilter(value) ? { outcome: value } : {}),
-							}));
-						}}
-						className="p-1.5 rounded border bg-transparent outline-none text-xs"
-						style={selectStyle}
-						data-testid="system-one-ledger-outcome"
-					>
-						<option value={ALL}>All outcomes</option>
-						{SYSTEM_ONE_LEDGER_OUTCOME_FILTERS.map((outcome) => (
-							<option key={outcome} value={outcome}>
-								{SYSTEM_ONE_LEDGER_OUTCOME_LABELS[outcome]}
-							</option>
-						))}
-					</select>
-					<div className="flex-1 min-w-[12rem]" data-testid="system-one-ledger-text">
-						<FilterInput
-							theme={theme}
-							value={text}
-							onChange={(value) => setText(value.slice(0, SYSTEM_ONE_LEDGER_MAX_TEXT_CHARS))}
-							placeholder="Filter decisions..."
-							ariaLabel="Filter decisions by text"
-							title="Matches the subject, question, answer, model, outcome and agent"
-							width="100%"
-							resultLabel={
-								settledText && page ? formatCountNoun(page.total, 'match', 'matches') : undefined
-							}
-						/>
-					</div>
-					<div className="ml-auto">
-						<CardButton
-							theme={theme}
-							icon={RefreshCw}
-							label={ledger.loading ? 'Reading...' : 'Refresh'}
-							onClick={() => void ledger.refresh()}
-							disabled={ledger.loading}
-							testId="system-one-ledger-refresh"
-						/>
-					</div>
-				</div>
-
-				{ledger.error && (
-					<p
-						className="text-xs select-text"
-						style={{ color: theme.colors.error }}
-						data-testid="system-one-ledger-error"
-					>
-						{ledger.error}
-					</p>
-				)}
-				{page?.notice && (
-					<div data-testid="system-one-ledger-notice">
-						<CardWarning theme={theme}>{page.notice}</CardWarning>
-					</div>
-				)}
-
-				{page && page.entries.length === 0 && (
-					<p className="text-xs opacity-70" data-testid="system-one-ledger-empty">
-						{filtered
-							? 'No decisions match.'
-							: `No decisions in the last ${page.retentionDays} days. A task assigned to System One adds one each time it runs.`}
-					</p>
-				)}
-
-				{page && page.entries.length > 0 && (
-					<ul
-						className="space-y-1 max-h-[28rem] overflow-y-auto pr-1"
-						data-testid="system-one-ledger-list"
-					>
-						{page.entries.map((entry) => (
-							<LedgerRow
-								key={entry.id}
+				<div className="space-y-3">
+					<div className="flex flex-wrap items-center gap-2">
+						<select
+							aria-label="Show decisions for task"
+							value={filters.taskId ?? ALL}
+							onChange={(event) => {
+								const { value } = event.target;
+								setFilters((current) => ({
+									...(current.outcome !== undefined ? { outcome: current.outcome } : {}),
+									...(isLocalModelTaskId(value) ? { taskId: value } : {}),
+								}));
+							}}
+							className="p-1.5 rounded border bg-transparent outline-none text-xs"
+							style={selectStyle}
+							data-testid="system-one-ledger-task"
+						>
+							<option value={ALL}>All tasks</option>
+							{LEDGER_TASKS.map((task) => (
+								<option key={task.id} value={task.id}>
+									{task.label}
+								</option>
+							))}
+						</select>
+						<select
+							aria-label="Show decisions with outcome"
+							value={filters.outcome ?? ALL}
+							onChange={(event) => {
+								const { value } = event.target;
+								setFilters((current) => ({
+									...(current.taskId !== undefined ? { taskId: current.taskId } : {}),
+									...(isSystemOneLedgerOutcomeFilter(value) ? { outcome: value } : {}),
+								}));
+							}}
+							className="p-1.5 rounded border bg-transparent outline-none text-xs"
+							style={selectStyle}
+							data-testid="system-one-ledger-outcome"
+						>
+							<option value={ALL}>All outcomes</option>
+							{SYSTEM_ONE_LEDGER_OUTCOME_FILTERS.map((outcome) => (
+								<option key={outcome} value={outcome}>
+									{SYSTEM_ONE_LEDGER_OUTCOME_LABELS[outcome]}
+								</option>
+							))}
+						</select>
+						<div className="flex-1 min-w-[12rem]" data-testid="system-one-ledger-text">
+							<FilterInput
 								theme={theme}
-								entry={entry}
-								agentName={
-									entry.agentId === undefined
-										? null
-										: (agentNames[entry.agentId] ?? `Removed agent ${entry.agentId.slice(0, 8)}`)
+								value={text}
+								onChange={(value) => setText(value.slice(0, SYSTEM_ONE_LEDGER_MAX_TEXT_CHARS))}
+								placeholder="Filter decisions..."
+								ariaLabel="Filter decisions by text"
+								title="Matches the subject, question, answer, model, outcome and agent"
+								width="100%"
+								resultLabel={
+									settledText && page ? formatCountNoun(page.total, 'match', 'matches') : undefined
 								}
 							/>
-						))}
-					</ul>
-				)}
+						</div>
+						<div className="ml-auto">
+							<CardButton
+								theme={theme}
+								icon={RefreshCw}
+								label={ledger.loading ? 'Reading...' : 'Refresh'}
+								onClick={() => void ledger.refresh()}
+								disabled={ledger.loading}
+								testId="system-one-ledger-refresh"
+							/>
+						</div>
+					</div>
 
-				{page && page.total > page.entries.length && (
-					<p className="text-xs opacity-70" data-testid="system-one-ledger-more">
-						Showing the newest {formatCount(page.entries.length)} of {formatCount(page.total)}. Read
-						the rest with: maestro-cli s1 ledger --limit {page.total}
-					</p>
-				)}
+					{ledger.error && (
+						<p
+							className="text-xs select-text"
+							style={{ color: theme.colors.error }}
+							data-testid="system-one-ledger-error"
+						>
+							{ledger.error}
+						</p>
+					)}
+					{page?.notice && (
+						<div data-testid="system-one-ledger-notice">
+							<CardWarning theme={theme}>{page.notice}</CardWarning>
+						</div>
+					)}
+
+					{page && page.entries.length === 0 && (
+						<p className="text-xs opacity-70" data-testid="system-one-ledger-empty">
+							{filtered
+								? 'No decisions match.'
+								: `No decisions in the last ${page.retentionDays} days. A task assigned to System One adds one each time it runs.`}
+						</p>
+					)}
+
+					{page && page.entries.length > 0 && (
+						<ul
+							className="space-y-1 max-h-[28rem] overflow-y-auto pr-1"
+							data-testid="system-one-ledger-list"
+						>
+							{page.entries.map((entry) => (
+								<LedgerRow
+									key={entry.id}
+									theme={theme}
+									entry={entry}
+									agentName={
+										entry.agentId === undefined
+											? null
+											: (agentNames[entry.agentId] ?? `Removed agent ${entry.agentId.slice(0, 8)}`)
+									}
+								/>
+							))}
+						</ul>
+					)}
+
+					{page && page.total > page.entries.length && (
+						<p className="text-xs opacity-70" data-testid="system-one-ledger-more">
+							Showing the newest {formatCount(page.entries.length)} of {formatCount(page.total)}.
+							Read the rest with: maestro-cli s1 ledger --limit {page.total}
+						</p>
+					)}
+				</div>
 			</SectionCard>
 		</div>
 	);
@@ -376,12 +378,7 @@ function LedgerRow({ theme, entry, agentName }: LedgerRowProps) {
 					className="pl-6 pb-2 space-y-1 text-xs select-text"
 					data-testid="system-one-ledger-detail"
 				>
-					{detail.map(([label, value]) => (
-						<div key={label} className="flex gap-2">
-							<span className="opacity-70 w-24 flex-shrink-0">{label}</span>
-							<span className="min-w-0 break-words">{value}</span>
-						</div>
-					))}
+					<CardFacts theme={theme} facts={detail.map(([label, value]) => ({ label, value }))} />
 					{entry.input === undefined ? (
 						<p className="opacity-70">The input was not kept for this run.</p>
 					) : (

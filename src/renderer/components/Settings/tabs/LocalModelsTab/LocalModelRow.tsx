@@ -27,7 +27,7 @@ import {
 import type { DownloadProgress } from '../../../../../main/local-models/model-downloader';
 import type { LocalModelListing } from '../../../../../main/local-models/service';
 import type { VerifyResult } from '../../../../../main/local-models/model-store';
-import { formatSize } from '../../../../../shared/formatters';
+import { formatCountNoun, formatSize } from '../../../../../shared/formatters';
 import { formatDurationHuman } from '../../../../../shared/duration';
 import { localModelRoleBadges } from '../../../../../shared/local-models/library';
 import {
@@ -42,6 +42,7 @@ import {
 import type { Theme } from '../../../../types';
 import { MiniBadge } from '../../../ui/MiniBadge';
 import { HoverTooltip } from '../../../ui/HoverTooltip';
+import { summarizeInstallPaths } from './installPathSummary';
 
 export interface LocalModelRowProps {
 	theme: Theme;
@@ -125,6 +126,7 @@ function LocalModelRowInner({
 	const paused = progress?.phase === 'paused';
 	const percent = downloadPercent(progress);
 	const roleBadges = showRoles ? localModelRoleBadges(entry) : [];
+	const location = summarizeInstallPaths(installPaths);
 
 	return (
 		<div
@@ -182,11 +184,18 @@ function LocalModelRowInner({
 							{entry.license.spdx}
 						</a>
 					</div>
-					{installPaths.map((installPath) => (
-						<div key={installPath} className="break-all">
-							{installPath}
+					{location ? (
+						<div className="break-all" data-testid={`local-model-location-${entry.id}`}>
+							{location.location}
+							{location.fileCount > 1 && ` (${formatCountNoun(location.fileCount, 'file')})`}
 						</div>
-					))}
+					) : (
+						installPaths.map((installPath) => (
+							<div key={installPath} className="break-all">
+								{installPath}
+							</div>
+						))
+					)}
 				</div>
 			)}
 

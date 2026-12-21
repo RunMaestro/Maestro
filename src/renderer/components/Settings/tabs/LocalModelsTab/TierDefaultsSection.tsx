@@ -54,7 +54,6 @@ import {
 import { useHarnessTierOptions, useLocalModelsHardware } from '../../../../hooks/localModels';
 import { useSettingsStore } from '../../../../stores/settingsStore';
 import type { Theme } from '../../../../types';
-import { FormFieldLabel } from '../../../ui/FormFieldLabel';
 import { MiniBadge } from '../../../ui/MiniBadge';
 import { SectionCard } from '../DisplayTab/components/SectionCard';
 import { AssignmentOptionElements } from './AssignmentOptionElements';
@@ -126,7 +125,7 @@ export function TierDefaultsSection({ theme, endpoints }: TierDefaultsSectionPro
 
 	return (
 		<div className="select-none space-y-3" data-testid="tier-defaults-section">
-			<SectionCard theme={theme} className="space-y-4">
+			<SectionCard theme={theme} divided>
 				<div className="flex items-start justify-between gap-3">
 					<p className="text-xs opacity-70">
 						A task that asks for a tier launches on the model set here. An agent that sets the tier
@@ -165,12 +164,8 @@ export function TierDefaultsSection({ theme, endpoints }: TierDefaultsSectionPro
 					</p>
 				)}
 
-				{(options ?? []).map((row, index) => (
-					<div
-						key={row.harness}
-						className={index === 0 ? '' : 'pt-4 border-t'}
-						style={{ borderColor: theme.colors.border }}
-					>
+				{(options ?? []).map((row) => (
+					<div key={row.harness}>
 						<TierDefaultsRow
 							theme={theme}
 							options={row}
@@ -193,15 +188,19 @@ export function TierDefaultsSection({ theme, endpoints }: TierDefaultsSectionPro
 					</div>
 				))}
 
-				{sourceProblems.map((problem) => (
-					<p
-						key={problem.endpointId}
-						className="text-xs opacity-70 select-text"
-						data-testid="tier-defaults-source-problem"
-					>
-						{problem.name}: {problem.message}
-					</p>
-				))}
+				{sourceProblems.length > 0 && (
+					<div className="space-y-1">
+						{sourceProblems.map((problem) => (
+							<p
+								key={problem.endpointId}
+								className="text-xs opacity-70 select-text"
+								data-testid="tier-defaults-source-problem"
+							>
+								{problem.name}: {problem.message}
+							</p>
+						))}
+					</div>
+				)}
 			</SectionCard>
 		</div>
 	);
@@ -363,9 +362,13 @@ function TierDefaultsRow({
 					return (
 						<div key={tier} className="min-w-0 space-y-1">
 							<div className="flex items-center justify-between gap-1">
-								<FormFieldLabel theme={theme} htmlFor={selectId}>
+								<label
+									htmlFor={selectId}
+									className="text-xs font-medium capitalize"
+									style={{ color: theme.colors.textMain }}
+								>
 									{tier}
-								</FormFieldLabel>
+								</label>
 								<MiniBadge
 									label={sourceLabel}
 									theme={theme}

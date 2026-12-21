@@ -21,6 +21,7 @@ import type { Theme } from '../../../../types';
 import { SettingsSectionHeading } from '../../SettingsSectionHeading';
 import { SectionCard } from '../DisplayTab/components/SectionCard';
 import { AssignmentOptionElements } from './AssignmentOptionElements';
+import { CardWarning, SOURCE_COLUMN_CLASS } from './CardParts';
 import { buildModelMapSlotOptionGroups } from './assignmentOptions';
 
 export interface ModelMapSettingsProps {
@@ -107,7 +108,7 @@ export function ModelMapSettings({ theme, models, endpoints }: ModelMapSettingsP
 			>
 				Model Map
 			</SettingsSectionHeading>
-			<SectionCard theme={theme}>
+			<SectionCard theme={theme} divided>
 				{MODEL_MAP_ROLES.map((role) => (
 					<ModelMapSlotField
 						key={role}
@@ -121,7 +122,7 @@ export function ModelMapSettings({ theme, models, endpoints }: ModelMapSettingsP
 						usage={usage(role)}
 					/>
 				))}
-				<p className="text-xs opacity-70">
+				<p className="text-xs-plus opacity-55">
 					Context grooming and transfer need tools, so they use the Housekeeping model only while it
 					is a provider, and the session provider otherwise.
 				</p>
@@ -194,73 +195,84 @@ function ModelMapSlotField({
 	const label = MODEL_MAP_ROLE_LABELS[role];
 	const isTaskSlot = isModelMapTaskRole(role);
 	return (
-		<div className="space-y-1" data-testid={`model-map-${role}`}>
-			<label className="text-sm block" style={{ color: theme.colors.textMain }} htmlFor={selectId}>
-				{label}
-			</label>
-			<p className="text-xs opacity-70">{MODEL_MAP_ROLE_DESCRIPTIONS[role]}</p>
-			<select
-				id={selectId}
-				value={selected}
-				onChange={(e) => choose(e.target.value)}
-				className="w-full p-2 rounded border bg-transparent outline-none text-sm"
-				style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
-			>
-				<option value={formatModelMapSlotSpec(SESSION_PROVIDER_SLOT)}>
-					{isTaskSlot ? 'Session provider (same as the tab)' : 'Not set'}
-				</option>
-				<optgroup label="Providers">
-					{providers.agents.map((agent) => (
-						<option key={agent.id} value={`provider:${agent.id}`}>
-							{agent.name}
+		<div className="space-y-1.5" data-testid={`model-map-${role}`}>
+			<div className="flex items-start justify-between gap-3">
+				<div className="min-w-0">
+					<label
+						className="text-sm font-medium block"
+						style={{ color: theme.colors.textMain }}
+						htmlFor={selectId}
+					>
+						{label}
+					</label>
+					<p className="text-xs opacity-70 mt-0.5">{MODEL_MAP_ROLE_DESCRIPTIONS[role]}</p>
+					<p className="text-xs-plus opacity-55 mt-1" data-testid={`model-map-${role}-used-by`}>
+						{usage}
+					</p>
+				</div>
+				<div className={`${SOURCE_COLUMN_CLASS} space-y-1.5`}>
+					<select
+						id={selectId}
+						value={selected}
+						onChange={(e) => choose(e.target.value)}
+						className="w-full p-1.5 rounded border bg-transparent outline-none text-xs"
+						style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
+					>
+						<option value={formatModelMapSlotSpec(SESSION_PROVIDER_SLOT)}>
+							{isTaskSlot ? 'Session provider (same as the tab)' : 'Not set'}
 						</option>
-					))}
-					{unmatchedAgentId && (
-						<option value={`provider:${unmatchedAgentId}`}>
-							{unmatchedAgentId} {missingAgentId ? '(not installed)' : '(unverified)'}
-						</option>
+						<optgroup label="Providers">
+							{providers.agents.map((agent) => (
+								<option key={agent.id} value={`provider:${agent.id}`}>
+									{agent.name}
+								</option>
+							))}
+							{unmatchedAgentId && (
+								<option value={`provider:${unmatchedAgentId}`}>
+									{unmatchedAgentId} {missingAgentId ? '(not installed)' : '(unverified)'}
+								</option>
+							)}
+						</optgroup>
+						<AssignmentOptionElements groups={groups} />
+					</select>
+					{slot.type === 'provider' && agentId && (
+						<input
+							aria-label={`${label} model override`}
+							type="text"
+							value={slot.modelId ?? ''}
+							onChange={(e) =>
+								onChange({
+									type: 'provider',
+									agentId,
+									...(e.target.value.trim() ? { modelId: e.target.value } : {}),
+								})
+							}
+							placeholder="Model override (optional)"
+							title="A model of this agent to use instead of its default, such as haiku or gpt-4o-mini."
+							className="w-full px-2 py-1.5 rounded border bg-transparent outline-none text-xs"
+							style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
+						/>
 					)}
-				</optgroup>
-				<AssignmentOptionElements groups={groups} />
-			</select>
+				</div>
+			</div>
 			{missingAgentId && (
-				<div className="text-xs" style={{ color: theme.colors.warning }}>
+				<CardWarning theme={theme}>
 					This agent is no longer available.{' '}
 					{isTaskSlot
 						? `Tasks on the ${label} will fail until you pick another.`
 						: 'A refused message cannot be asked again until you pick another.'}
-				</div>
+				</CardWarning>
 			)}
 			{!missingAgentId && unverifiedAgentId && (
-				<div className="text-xs" style={{ color: theme.colors.warning }}>
+				<CardWarning theme={theme}>
 					Could not check installed agents. This selection is still in use.
-				</div>
+				</CardWarning>
 			)}
 			{problem && (
 				<p className="text-xs" style={{ color: theme.colors.error }}>
 					{problem}
 				</p>
 			)}
-			{slot.type === 'provider' && agentId && (
-				<input
-					aria-label={`${label} model override`}
-					type="text"
-					value={slot.modelId ?? ''}
-					onChange={(e) =>
-						onChange({
-							type: 'provider',
-							agentId,
-							...(e.target.value.trim() ? { modelId: e.target.value } : {}),
-						})
-					}
-					placeholder="Model override, e.g. haiku or gpt-4o-mini (empty for the agent default)"
-					className="w-full p-2 rounded border bg-transparent outline-none text-sm"
-					style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
-				/>
-			)}
-			<p className="text-xs opacity-70" data-testid={`model-map-${role}-used-by`}>
-				{usage}
-			</p>
 		</div>
 	);
 }

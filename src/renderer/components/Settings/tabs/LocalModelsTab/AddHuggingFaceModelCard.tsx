@@ -28,10 +28,10 @@ import {
 import type { HuggingFaceModelPreview } from '../../../../../main/local-models/user-models';
 import type { Theme } from '../../../../types';
 import { ipcErrorMessage } from '../../../../utils/ipcErrorMessage';
-import { FormInput } from '../../../ui/FormInput';
 import { MiniBadge } from '../../../ui/MiniBadge';
-import { SectionCard } from '../DisplayTab/components/SectionCard';
+import { FieldSettingRow, SectionCard } from '../../primitives';
 import { CardButton } from './CardButton';
+import { CardRowTitle } from './CardParts';
 
 export interface AddHuggingFaceModelCardProps {
 	theme: Theme;
@@ -116,19 +116,18 @@ export function AddHuggingFaceModelCard({
 	const fit = entry && hardware ? modelFit(entry, hardware) : null;
 
 	return (
-		<SectionCard theme={theme}>
+		<SectionCard theme={theme} divided>
 			<div data-setting-id="local-models-add-hf" data-testid="local-models-add-hf">
-				<div className="font-medium" style={{ color: theme.colors.textMain }}>
-					Add from Hugging Face
-				</div>
+				<CardRowTitle theme={theme}>Add from Hugging Face</CardRowTitle>
 				<p className="text-xs opacity-70 mt-0.5">
 					Add a GGUF text model the Library does not list. Maestro pins the revision and checks the
 					download against the hash Hugging Face reports, but has not tested the model.
 				</p>
 			</div>
-			<FormInput
+			<FieldSettingRow
 				theme={theme}
-				label="Repo id"
+				title="Repo id"
+				description="The owner and repository on Hugging Face."
 				value={repo}
 				onChange={editRepo}
 				onSubmit={() => void lookUp()}
@@ -137,105 +136,109 @@ export function AddHuggingFaceModelCard({
 				monospace
 				testId="local-models-add-hf-repo"
 			/>
-			<FormInput
+			<FieldSettingRow
 				theme={theme}
-				label="File name"
+				title="File name"
+				description="One part of a split GGUF adds every part."
 				value={file}
 				onChange={editFile}
 				onSubmit={() => void lookUp()}
 				submitEnabled={ready}
 				placeholder="Qwen3.5-2B-Q4_K_M.gguf"
-				helperText="One part of a split GGUF adds every part."
 				monospace
 				testId="local-models-add-hf-file"
 			/>
 
-			{entry && (
-				<div
-					className="rounded border p-3 space-y-1 text-xs select-text"
-					style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgActivity }}
-					data-testid="local-models-add-hf-preview"
-				>
-					<div className="flex flex-wrap items-center gap-1.5">
-						<span className="font-medium text-sm" style={{ color: theme.colors.textMain }}>
-							{entry.displayName}
-						</span>
-						<MiniBadge
-							theme={theme}
-							label={USER_MODEL_UNVERIFIED_LABEL}
-							color={theme.colors.warning}
-							title={USER_MODEL_UNVERIFIED_DETAIL}
-						/>
-					</div>
-					<div>
-						License:{' '}
-						<a
-							href={entry.license.url}
-							target="_blank"
-							rel="noreferrer"
-							style={{ color: theme.colors.accent }}
-							data-testid="local-models-add-hf-license"
-						>
-							{entry.license.spdx}
-						</a>
-					</div>
-					<div className="opacity-70">
-						{formatSize(entry.bytes)} in{' '}
-						{entry.files.length === 1 ? '1 file' : `${entry.files.length} files`} &middot;{' '}
-						{entry.source.repo}@{entry.source.revision.slice(0, 7)}
-					</div>
-					{fit && (
-						<div className="opacity-70" data-testid="local-models-add-hf-fit">
-							{MODEL_FIT_LABELS[fit.fit]}: {fit.reason}
+			<div className="space-y-2">
+				{entry && (
+					<div
+						className="rounded border p-3 space-y-1 text-xs select-text"
+						style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgActivity }}
+						data-testid="local-models-add-hf-preview"
+					>
+						<div className="flex flex-wrap items-center gap-1.5">
+							<span className="font-medium text-sm" style={{ color: theme.colors.textMain }}>
+								{entry.displayName}
+							</span>
+							<MiniBadge
+								theme={theme}
+								label={USER_MODEL_UNVERIFIED_LABEL}
+								color={theme.colors.warning}
+								title={USER_MODEL_UNVERIFIED_DETAIL}
+							/>
 						</div>
+						<div>
+							License:{' '}
+							<a
+								href={entry.license.url}
+								target="_blank"
+								rel="noreferrer"
+								style={{ color: theme.colors.accent }}
+								data-testid="local-models-add-hf-license"
+							>
+								{entry.license.spdx}
+							</a>
+						</div>
+						<div className="opacity-70">
+							{formatSize(entry.bytes)} in{' '}
+							{entry.files.length === 1 ? '1 file' : `${entry.files.length} files`} &middot;{' '}
+							{entry.source.repo}@{entry.source.revision.slice(0, 7)}
+						</div>
+						{fit && (
+							<div className="opacity-70" data-testid="local-models-add-hf-fit">
+								{MODEL_FIT_LABELS[fit.fit]}: {fit.reason}
+							</div>
+						)}
+						{preview.alreadyAdded && (
+							<div style={{ color: theme.colors.warning }}>
+								This model is already in the Library.
+							</div>
+						)}
+					</div>
+				)}
+
+				{error && (
+					<p
+						className="text-xs select-text"
+						style={{ color: theme.colors.error }}
+						data-testid="local-models-add-hf-error"
+					>
+						{error}
+					</p>
+				)}
+				{notice && (
+					<p
+						className="text-xs"
+						style={{ color: theme.colors.success }}
+						data-testid="local-models-add-hf-notice"
+					>
+						{notice}
+					</p>
+				)}
+
+				<div className="flex flex-wrap gap-2">
+					{(!preview || preview.alreadyAdded) && (
+						<CardButton
+							theme={theme}
+							icon={Search}
+							label={busy === 'lookup' ? 'Looking up...' : 'Look up'}
+							disabled={!ready}
+							onClick={() => void lookUp()}
+							testId="local-models-add-hf-lookup"
+						/>
 					)}
-					{preview.alreadyAdded && (
-						<div style={{ color: theme.colors.warning }}>This model is already in the Library.</div>
+					{preview && !preview.alreadyAdded && (
+						<CardButton
+							theme={theme}
+							icon={Plus}
+							label={busy === 'add' ? 'Adding...' : 'Add to Library'}
+							disabled={busy !== null}
+							primary
+							onClick={() => void add()}
+							testId="local-models-add-hf-add"
+						/>
 					)}
 				</div>
-			)}
-
-			{error && (
-				<p
-					className="text-xs select-text"
-					style={{ color: theme.colors.error }}
-					data-testid="local-models-add-hf-error"
-				>
-					{error}
-				</p>
-			)}
-			{notice && (
-				<p
-					className="text-xs"
-					style={{ color: theme.colors.success }}
-					data-testid="local-models-add-hf-notice"
-				>
-					{notice}
-				</p>
-			)}
-
-			<div className="flex flex-wrap gap-2">
-				{(!preview || preview.alreadyAdded) && (
-					<CardButton
-						theme={theme}
-						icon={Search}
-						label={busy === 'lookup' ? 'Looking up...' : 'Look up'}
-						disabled={!ready}
-						onClick={() => void lookUp()}
-						testId="local-models-add-hf-lookup"
-					/>
-				)}
-				{preview && !preview.alreadyAdded && (
-					<CardButton
-						theme={theme}
-						icon={Plus}
-						label={busy === 'add' ? 'Adding...' : 'Add to Library'}
-						disabled={busy !== null}
-						primary
-						onClick={() => void add()}
-						testId="local-models-add-hf-add"
-					/>
-				)}
 			</div>
 		</SectionCard>
 	);

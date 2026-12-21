@@ -17,7 +17,7 @@
  * function.
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Brain, Check, KeyRound, Trash2, Zap } from 'lucide-react';
 
 import {
@@ -47,12 +47,11 @@ import {
 import { LOCAL_JUDGE_TASK_ID, LOCAL_MODEL_TASKS } from '../../../../../shared/local-models/tasks';
 import type { SystemOneHookState } from '../../../../hooks/localModels';
 import type { Theme } from '../../../../types';
-import { FormInput } from '../../../ui/FormInput';
 import { isWebDesktop } from '../../../../utils/runtimeContext';
 import { SettingsSectionHeading } from '../../SettingsSectionHeading';
-import { SectionCard } from '../DisplayTab/components/SectionCard';
+import { FieldSettingRow, SectionCard } from '../../primitives';
 import { CardButton } from './CardButton';
-import { CardRowTitle, CardWarning } from './CardParts';
+import { CardRowTitle, CardWarning, SOURCE_COLUMN_CLASS } from './CardParts';
 
 /** Whether a key source is weaker than a sealed key, or cannot be used at all. */
 function keyNeedsWarning(info: SystemOneKeyInfo): boolean {
@@ -90,7 +89,7 @@ export function SystemOneEngineCard({ theme, systemOne }: SystemOneEngineCardPro
 	const acting = busy !== null;
 
 	return (
-		<SectionCard theme={theme}>
+		<SectionCard theme={theme} divided>
 			{/* Engine and where the text goes */}
 			<div className="space-y-2" data-testid="system-one-engine">
 				<div className="flex items-start justify-between gap-3">
@@ -112,7 +111,7 @@ export function SystemOneEngineCard({ theme, systemOne }: SystemOneEngineCardPro
 							}
 						}}
 						disabled={acting}
-						className="w-56 flex-shrink-0 p-1.5 rounded border bg-transparent outline-none text-xs"
+						className={`${SOURCE_COLUMN_CLASS} p-1.5 rounded border bg-transparent outline-none text-xs`}
 						style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 						data-testid="system-one-engine-select"
 					>
@@ -123,9 +122,10 @@ export function SystemOneEngineCard({ theme, systemOne }: SystemOneEngineCardPro
 						))}
 					</select>
 				</div>
+				{/* On the hosted engine this sentence is the disclosure, so it reads as a warning. */}
 				<p
-					className="text-xs select-text"
-					style={{ color: engine === 'jev-cloud' ? theme.colors.warning : theme.colors.textDim }}
+					className={`text-xs select-text ${engine === 'jev-cloud' ? '' : 'opacity-70'}`}
+					style={engine === 'jev-cloud' ? { color: theme.colors.warning } : undefined}
 					data-testid="system-one-disclosure"
 				>
 					{report.disclosure}
@@ -178,27 +178,27 @@ export function SystemOneEngineCard({ theme, systemOne }: SystemOneEngineCardPro
 						{report.modelLabel ? `${report.modelLabel}. ` : 'No model is assigned yet. '}
 						Choose it on the {LOCAL_MODEL_TASKS[LOCAL_JUDGE_TASK_ID].label} row below.
 					</p>
+					<p className="text-xs opacity-70">
+						The local judge gets {LOCAL_JUDGE_DEFAULT_TIMEOUT_MS / 1000} seconds for a request: its
+						first answer after an idle spell loads the model.
+					</p>
 				</div>
 			)}
 
 			{remote && (
 				<TimeoutRow theme={theme} report={report} systemOne={systemOne} disabled={acting} />
 			)}
-			{engine === 'local-judge' && (
-				<p className="text-xs opacity-70">
-					The local judge gets {LOCAL_JUDGE_DEFAULT_TIMEOUT_MS / 1000} seconds for a request: its
-					first answer after an idle spell loads the model.
-				</p>
-			)}
 
 			{/* Test */}
 			{engine !== 'off' && (
 				<div className="space-y-2" data-testid="system-one-test">
-					<CardRowTitle theme={theme}>Test</CardRowTitle>
-					<p className="text-xs opacity-70">
-						Asks one fixed yes or no question about a fixed sentence. Nothing of yours is sent.
-					</p>
-					<div className="flex flex-wrap items-center gap-2">
+					<div className="flex items-start justify-between gap-3">
+						<div className="min-w-0">
+							<CardRowTitle theme={theme}>Test</CardRowTitle>
+							<p className="text-xs opacity-70 mt-0.5">
+								Asks one fixed yes or no question about a fixed sentence. Nothing of yours is sent.
+							</p>
+						</div>
 						<CardButton
 							theme={theme}
 							icon={Zap}
@@ -247,29 +247,31 @@ function OpenJevUrlRow({ theme, report, systemOne, disabled }: RowProps) {
 	};
 
 	return (
-		<div className="space-y-2" data-testid="system-one-openjev-url">
-			<FormInput
+		<div data-testid="system-one-openjev-url">
+			<FieldSettingRow
 				theme={theme}
-				label="OpenJev server URL"
+				title="OpenJev server URL"
+				description="OpenJev needs a CUDA GPU, so on a Mac this is a server on another machine."
 				value={draft}
 				onChange={setDraft}
 				onSubmit={save}
 				submitEnabled={changed && !disabled}
 				placeholder="https://jev.example.com"
 				error={problem ?? undefined}
-				helperText="OpenJev needs a CUDA GPU, so on a Mac this is a server on another machine."
 				monospace
 				disabled={disabled}
 				testId="system-one-openjev-url-input"
-			/>
-			<CardButton
-				theme={theme}
-				icon={Check}
-				label="Save"
-				onClick={save}
-				disabled={!changed || disabled}
-				primary
-				testId="system-one-openjev-url-save"
+				actions={
+					<CardButton
+						theme={theme}
+						icon={Check}
+						label="Save"
+						onClick={save}
+						disabled={!changed || disabled}
+						primary
+						testId="system-one-openjev-url-save"
+					/>
+				}
 			/>
 		</div>
 	);
@@ -284,39 +286,48 @@ interface KeyRowProps {
 }
 
 function KeyRow({ theme, engine, info, systemOne, disabled }: KeyRowProps) {
-	const stored = info.source === 'stored';
+	const warned = keyNeedsWarning(info);
+	const source = warned ? undefined : (
+		<span data-testid="system-one-key-source">
+			{describeSystemOneKey(info)}
+			{info.source === 'none' && engine === 'openjev'
+				? ' Only a server that asks for one needs it.'
+				: ''}
+			{info.source === 'env' || info.source === 'file'
+				? ' Store a key here to use that one instead.'
+				: ''}
+		</span>
+	);
+	const warning = warned ? (
+		<CardWarning theme={theme}>{describeSystemOneKey(info)}</CardWarning>
+	) : undefined;
 
 	return (
-		<div className="space-y-2" data-testid="system-one-key">
-			<CardRowTitle theme={theme}>API key</CardRowTitle>
-			{keyNeedsWarning(info) ? (
-				<CardWarning theme={theme}>{describeSystemOneKey(info)}</CardWarning>
-			) : (
-				<p className="text-xs opacity-70 select-text" data-testid="system-one-key-source">
-					{describeSystemOneKey(info)}
-					{info.source === 'none' && engine === 'openjev'
-						? ' Only a server that asks for one needs it.'
-						: ''}
-					{info.source === 'env' || info.source === 'file'
-						? ' Store a key here to use that one instead.'
-						: ''}
-				</p>
-			)}
+		<div data-testid="system-one-key">
 			{isWebDesktop() ? (
 				// Keys are credentials, and the web bridge carries no credential
 				// writes (see bridgeDenyList.ts). Say where the key is set instead.
-				<p className="text-xs opacity-70" data-testid="system-one-key-host-only">
-					Keys are stored on the computer running Maestro: set this one in its Settings, or there
-					with <code>pbpaste | maestro-cli s1 key set</code> (macOS),{' '}
-					<code>Get-Clipboard | maestro-cli s1 key set</code> (Windows PowerShell), or{' '}
-					<code>wl-paste | maestro-cli s1 key set</code> (Linux; or{' '}
-					<code>xclip -selection clipboard -o</code>).
-				</p>
+				<div className="space-y-1.5">
+					<div>
+						<CardRowTitle theme={theme}>API key</CardRowTitle>
+						{source && <p className="text-xs opacity-70 mt-0.5 select-text">{source}</p>}
+					</div>
+					{warning}
+					<p className="text-xs opacity-70" data-testid="system-one-key-host-only">
+						Keys are stored on the computer running Maestro: set this one in its Settings, or there
+						with <code>pbpaste | maestro-cli s1 key set</code> (macOS),{' '}
+						<code>Get-Clipboard | maestro-cli s1 key set</code> (Windows PowerShell), or{' '}
+						<code>wl-paste | maestro-cli s1 key set</code> (Linux; or{' '}
+						<code>xclip -selection clipboard -o</code>).
+					</p>
+				</div>
 			) : (
 				<KeyEditor
 					theme={theme}
 					engine={engine}
-					stored={stored}
+					stored={info.source === 'stored'}
+					source={source}
+					warning={warning}
 					systemOne={systemOne}
 					disabled={disabled}
 				/>
@@ -329,9 +340,17 @@ function KeyEditor({
 	theme,
 	engine,
 	stored,
+	source,
+	warning,
 	systemOne,
 	disabled,
-}: Omit<KeyRowProps, 'info'> & { stored: boolean }) {
+}: Omit<KeyRowProps, 'info'> & {
+	stored: boolean;
+	/** Where the key in force comes from, as the row's description. */
+	source: ReactNode;
+	/** Shown in place of `source` when the stored key is weak or unusable. */
+	warning: ReactNode;
+}) {
 	const [draft, setDraft] = useState('');
 	// A key typed for one engine is not offered to another.
 	useEffect(() => setDraft(''), [engine]);
@@ -345,42 +364,45 @@ function KeyEditor({
 	};
 
 	return (
-		<>
-			<FormInput
-				theme={theme}
-				type="password"
-				value={draft}
-				onChange={setDraft}
-				onSubmit={() => void save()}
-				submitEnabled={ready && !disabled}
-				placeholder={stored ? 'Paste a new key to replace the stored one' : 'Paste a key'}
-				error={problem ?? undefined}
-				monospace
-				disabled={disabled}
-				testId="system-one-key-input"
-			/>
-			<div className="flex flex-wrap gap-2">
-				<CardButton
-					theme={theme}
-					icon={KeyRound}
-					label={stored ? 'Replace' : 'Save'}
-					onClick={() => void save()}
-					disabled={!ready || disabled}
-					primary
-					testId="system-one-key-save"
-				/>
-				{stored && (
+		<FieldSettingRow
+			theme={theme}
+			title="API key"
+			description={source}
+			warning={warning}
+			type="password"
+			value={draft}
+			onChange={setDraft}
+			onSubmit={() => void save()}
+			submitEnabled={ready && !disabled}
+			placeholder={stored ? 'Paste a new key to replace the stored one' : 'Paste a key'}
+			error={problem ?? undefined}
+			monospace
+			disabled={disabled}
+			testId="system-one-key-input"
+			actions={
+				<>
 					<CardButton
 						theme={theme}
-						icon={Trash2}
-						label="Clear"
-						onClick={() => void systemOne.clearKey(engine)}
-						disabled={disabled}
-						testId="system-one-key-clear"
+						icon={KeyRound}
+						label={stored ? 'Replace' : 'Save'}
+						onClick={() => void save()}
+						disabled={!ready || disabled}
+						primary
+						testId="system-one-key-save"
 					/>
-				)}
-			</div>
-		</>
+					{stored && (
+						<CardButton
+							theme={theme}
+							icon={Trash2}
+							label="Clear"
+							onClick={() => void systemOne.clearKey(engine)}
+							disabled={disabled}
+							testId="system-one-key-clear"
+						/>
+					)}
+				</>
+			}
+		/>
 	);
 }
 
@@ -403,10 +425,15 @@ function PinnedModelRow({
 	};
 
 	return (
-		<div className="space-y-2" data-testid="system-one-model">
-			<FormInput
+		<div data-testid="system-one-model">
+			<FieldSettingRow
 				theme={theme}
-				label="Pinned model (optional)"
+				title="Pinned model (optional)"
+				description={
+					engine === 'jev-cloud'
+						? `Empty uses ${JEV_DEFAULT_MODEL}, which moves to each new release. Pin a version where a threshold was tuned against one.`
+						: 'Empty sends no model, and the server answers on the one it was started with.'
+				}
 				value={draft}
 				onChange={setDraft}
 				onSubmit={save}
@@ -415,23 +442,20 @@ function PinnedModelRow({
 					engine === 'jev-cloud' ? JEV_DEFAULT_MODEL : 'the one the server was started with'
 				}
 				error={problem ?? undefined}
-				helperText={
-					engine === 'jev-cloud'
-						? `Empty uses ${JEV_DEFAULT_MODEL}, which moves to each new release. Pin a version where a threshold was tuned against one.`
-						: 'Empty sends no model, and the server answers on the one it was started with.'
-				}
 				monospace
 				disabled={disabled}
 				testId="system-one-model-input"
-			/>
-			<CardButton
-				theme={theme}
-				icon={Check}
-				label="Save"
-				onClick={save}
-				disabled={!changed || disabled}
-				primary
-				testId="system-one-model-save"
+				actions={
+					<CardButton
+						theme={theme}
+						icon={Check}
+						label="Save"
+						onClick={save}
+						disabled={!changed || disabled}
+						primary
+						testId="system-one-model-save"
+					/>
+				}
 			/>
 		</div>
 	);
@@ -450,10 +474,11 @@ function TimeoutRow({ theme, report, systemOne, disabled }: RowProps) {
 	};
 
 	return (
-		<div className="space-y-2" data-testid="system-one-timeout">
-			<FormInput
+		<div data-testid="system-one-timeout">
+			<FieldSettingRow
 				theme={theme}
-				label="Timeout (ms)"
+				title="Timeout (ms)"
+				description={`How long one request may take, from ${SYSTEM_ONE_MIN_TIMEOUT_MS} to ${SYSTEM_ONE_MAX_TIMEOUT_MS}. With no answer in time, the task applies its fail policy.`}
 				type="number"
 				value={draft}
 				onChange={setDraft}
@@ -461,18 +486,20 @@ function TimeoutRow({ theme, report, systemOne, disabled }: RowProps) {
 				submitEnabled={changed && !disabled}
 				placeholder={String(SYSTEM_ONE_DEFAULT_TIMEOUT_MS)}
 				error={draft.trim() === saved ? undefined : (problem ?? undefined)}
-				helperText={`How long one request may take, from ${SYSTEM_ONE_MIN_TIMEOUT_MS} to ${SYSTEM_ONE_MAX_TIMEOUT_MS}. With no answer in time, the task applies its fail policy.`}
 				disabled={disabled}
+				width="narrow"
 				testId="system-one-timeout-input"
-			/>
-			<CardButton
-				theme={theme}
-				icon={Check}
-				label="Save"
-				onClick={save}
-				disabled={!changed || disabled}
-				primary
-				testId="system-one-timeout-save"
+				actions={
+					<CardButton
+						theme={theme}
+						icon={Check}
+						label="Save"
+						onClick={save}
+						disabled={!changed || disabled}
+						primary
+						testId="system-one-timeout-save"
+					/>
+				}
 			/>
 		</div>
 	);

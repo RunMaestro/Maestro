@@ -15,7 +15,7 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
-import { Download, FileText, Play, RefreshCw, Server, Square } from 'lucide-react';
+import { Copy, Download, FileText, Play, RefreshCw, Server, Square } from 'lucide-react';
 
 import { formatSize } from '../../../../../shared/formatters';
 import {
@@ -39,6 +39,7 @@ import { MiniBadge } from '../../../ui/MiniBadge';
 import { ProgressBar } from '../../../ui/ProgressBar';
 import { SettingsSectionHeading } from '../../SettingsSectionHeading';
 import { SectionCard } from '../DisplayTab/components/SectionCard';
+import { CardButton } from './CardButton';
 import { CardRowTitle, CardWarning } from './CardParts';
 import { getModalActions } from '../../../../stores/modalStore';
 
@@ -90,34 +91,6 @@ function stateColor(theme: Theme, state: ModelServerState): string {
 	return theme.colors.warning;
 }
 
-interface CardButtonProps {
-	theme: Theme;
-	onClick: () => void;
-	disabled?: boolean;
-	primary?: boolean;
-	children: React.ReactNode;
-	testId?: string;
-}
-
-function CardButton({ theme, onClick, disabled, primary, children, testId }: CardButtonProps) {
-	return (
-		<button
-			type="button"
-			onClick={onClick}
-			disabled={disabled}
-			className="px-2 py-1 rounded border text-xs flex items-center gap-1.5 disabled:opacity-50"
-			style={{
-				borderColor: primary ? theme.colors.accent : theme.colors.border,
-				backgroundColor: primary ? theme.colors.accentDim : 'transparent',
-				color: theme.colors.textMain,
-			}}
-			data-testid={testId}
-		>
-			{children}
-		</button>
-	);
-}
-
 export interface LocalModelsServerCardProps {
 	theme: Theme;
 	/** The card's state. The section passes its own `useModelServer()`; tests pass a fake. */
@@ -161,7 +134,7 @@ export function LocalModelsServerCard({ theme, server }: LocalModelsServerCardPr
 	const cpuBuild = engine.builds.find((option) => option.choice === 'cpu');
 
 	return (
-		<SectionCard theme={theme}>
+		<SectionCard theme={theme} divided>
 			{/* State, Start / Stop, log */}
 			<div className="space-y-2" data-testid="model-server-status">
 				<div className="flex items-center gap-2">
@@ -174,12 +147,10 @@ export function LocalModelsServerCard({ theme, server }: LocalModelsServerCardPr
 					/>
 				</div>
 				<p className="text-xs opacity-70">
-					Lets other apps use the text models in your Library over HTTP: agent harnesses such as
-					Claude Code, Codex and OpenCode, or any tool that speaks the OpenAI or Anthropic API.
-					Maestro's own tasks run models in its built-in engine and do not need this server. It
-					starts when you press Start or when an agent or task set to use it needs it, and it stops
-					when Maestro quits. A server you started runs again when Maestro starts, until you press
-					Stop.
+					Serves the text models in your Library over HTTP to agent harnesses such as Claude Code,
+					Codex and OpenCode, or any tool that speaks the OpenAI or Anthropic API. It starts when
+					you press Start or when an agent or task set to use it needs it, and it stops when Maestro
+					quits.
 				</p>
 				{status.lastError && (
 					<p className="text-xs select-text" style={{ color: theme.colors.error }}>
@@ -195,29 +166,30 @@ export function LocalModelsServerCard({ theme, server }: LocalModelsServerCardPr
 					{canStart ? (
 						<CardButton
 							theme={theme}
+							icon={Play}
+							label={busy === 'start' ? 'Starting...' : 'Start'}
 							primary
 							onClick={() => void server.start()}
 							disabled={acting || !engine.installed}
 							testId="model-server-start"
-						>
-							<Play className="w-3 h-3" />
-							{busy === 'start' ? 'Starting...' : 'Start'}
-						</CardButton>
+						/>
 					) : (
 						<CardButton
 							theme={theme}
+							icon={Square}
+							label={busy === 'stop' ? 'Stopping...' : 'Stop'}
 							onClick={() => void server.stop()}
 							disabled={acting || status.state === 'stopping'}
 							testId="model-server-stop"
-						>
-							<Square className="w-3 h-3" />
-							{busy === 'stop' ? 'Stopping...' : 'Stop'}
-						</CardButton>
+						/>
 					)}
-					<CardButton theme={theme} onClick={openServerLog} testId="model-server-open-log">
-						<FileText className="w-3 h-3" />
-						Open log
-					</CardButton>
+					<CardButton
+						theme={theme}
+						icon={FileText}
+						label="Open log"
+						onClick={openServerLog}
+						testId="model-server-open-log"
+					/>
 				</div>
 			</div>
 
@@ -246,13 +218,12 @@ export function LocalModelsServerCard({ theme, server }: LocalModelsServerCardPr
 						{engine.accelerator?.offerCpuBuild && cpuBuild && engine.choice !== 'cpu' && (
 							<CardButton
 								theme={theme}
+								icon={Download}
+								label={`Install the CPU build (${formatSize(cpuBuild.downloadBytes)})`}
 								onClick={() => void server.installEngine('cpu')}
 								disabled={acting || installing}
 								testId="model-server-install-cpu"
-							>
-								<Download className="w-3 h-3" />
-								Install the CPU build ({formatSize(cpuBuild.downloadBytes)})
-							</CardButton>
+							/>
 						)}
 					</div>
 				)}
@@ -287,18 +258,13 @@ export function LocalModelsServerCard({ theme, server }: LocalModelsServerCardPr
 							</select>
 							<CardButton
 								theme={theme}
+								icon={engine.installed ? RefreshCw : Download}
+								label={engine.installed ? 'Install again' : 'Install hosting engine'}
 								primary={!engine.installed || engine.stale}
 								onClick={() => void server.installEngine(build)}
 								disabled={acting || !selectedBuild}
 								testId="model-server-install"
-							>
-								{engine.installed ? (
-									<RefreshCw className="w-3 h-3" />
-								) : (
-									<Download className="w-3 h-3" />
-								)}
-								{engine.installed ? 'Install again' : 'Install hosting engine'}
-							</CardButton>
+							/>
 						</div>
 					)
 				)}
@@ -369,33 +335,41 @@ export function LocalModelsServerCard({ theme, server }: LocalModelsServerCardPr
 						models.
 					</CardWarning>
 				)}
-				<ToggleButtonGroup<ModelServerBind>
-					theme={theme}
-					options={[
-						{ value: 'local', label: 'Local only' },
-						{ value: 'network', label: 'Network' },
-					]}
-					value={status.bind}
-					onChange={(bind) => {
-						if (bind !== status.bind) void server.setBind(bind);
-					}}
-					disabled={acting}
-				/>
+				{/* The group takes its type size from its parent and fills its row, so a
+				    two-word choice is held to the size of the card's other controls. */}
+				<div className="max-w-sm text-xs">
+					<ToggleButtonGroup<ModelServerBind>
+						theme={theme}
+						options={[
+							{ value: 'local', label: 'Local only' },
+							{ value: 'network', label: 'Network' },
+						]}
+						value={status.bind}
+						onChange={(bind) => {
+							if (bind !== status.bind) void server.setBind(bind);
+						}}
+						disabled={acting}
+					/>
+				</div>
 			</div>
 
 			{/* Models loaded at once */}
-			<div className="space-y-2">
-				<CardRowTitle theme={theme}>Models loaded at once</CardRowTitle>
-				<p className="text-xs opacity-70">
-					Loading one more unloads the least recently used. Each loaded model holds its weights in
-					memory.
-				</p>
+			<div className="flex items-start justify-between gap-3">
+				<div className="min-w-0">
+					<label htmlFor="model-server-max-models">
+						<CardRowTitle theme={theme}>Models loaded at once</CardRowTitle>
+					</label>
+					<p className="text-xs opacity-70 mt-0.5">
+						Loading one more unloads the least recently used. Each loaded model holds its weights in
+						memory.
+					</p>
+				</div>
 				<select
-					aria-label="Models loaded at once"
+					id="model-server-max-models"
 					value={status.maxModels}
 					onChange={(event) => void server.setMaxModels(Number(event.target.value))}
 					disabled={acting}
-					className="w-full p-1.5 rounded border bg-transparent outline-none text-xs"
+					className="w-16 flex-shrink-0 p-1.5 rounded border bg-transparent outline-none text-xs"
 					style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 					data-testid="model-server-max-models"
 				>
@@ -432,13 +406,18 @@ export function LocalModelsServerCard({ theme, server }: LocalModelsServerCardPr
 				)}
 				<div className="flex items-center gap-2">
 					<code className="text-xs opacity-70 flex-1">{MODEL_SERVER_KEY_PLACEHOLDER}</code>
-					<CardButton theme={theme} onClick={() => void copyKey()} testId="model-server-copy-key">
-						Copy
-					</CardButton>
+					<CardButton
+						theme={theme}
+						icon={Copy}
+						label="Copy"
+						onClick={() => void copyKey()}
+						testId="model-server-copy-key"
+					/>
 					{confirmingRotate ? (
 						<>
 							<CardButton
 								theme={theme}
+								label="Rotate"
 								primary
 								onClick={() => {
 									setConfirmingRotate(false);
@@ -446,23 +425,18 @@ export function LocalModelsServerCard({ theme, server }: LocalModelsServerCardPr
 								}}
 								disabled={acting}
 								testId="model-server-rotate-confirm"
-							>
-								Rotate
-							</CardButton>
-							<CardButton theme={theme} onClick={() => setConfirmingRotate(false)}>
-								Keep
-							</CardButton>
+							/>
+							<CardButton theme={theme} label="Keep" onClick={() => setConfirmingRotate(false)} />
 						</>
 					) : (
 						<CardButton
 							theme={theme}
+							icon={RefreshCw}
+							label={busy === 'rotate' ? 'Rotating...' : 'Rotate'}
 							onClick={() => setConfirmingRotate(true)}
 							disabled={acting}
 							testId="model-server-rotate"
-						>
-							<RefreshCw className="w-3 h-3" />
-							{busy === 'rotate' ? 'Rotating...' : 'Rotate'}
-						</CardButton>
+						/>
 					)}
 				</div>
 			</div>

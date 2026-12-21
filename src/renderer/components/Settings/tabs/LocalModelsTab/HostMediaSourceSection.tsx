@@ -10,11 +10,10 @@ import { AudioLines, Check, RefreshCw } from 'lucide-react';
 import type { MediaToolStatus } from '../../../../../shared/plugins/media-tools';
 import { useSettingsStore } from '../../../../stores/settingsStore';
 import type { Theme } from '../../../../types';
-import { FormInput } from '../../../ui/FormInput';
 import { SettingsSectionHeading } from '../../SettingsSectionHeading';
-import { SectionCard } from '../../primitives';
+import { FieldSettingRow, SectionCard } from '../../primitives';
 import { CardButton } from './CardButton';
-import { CardWarning } from './CardParts';
+import { CardFacts, CardRowTitle, CardWarning } from './CardParts';
 
 export function HostMediaSourceSection({ theme }: { theme: Theme }) {
 	const directory = useSettingsStore((s) => s.mediaModelDirectory);
@@ -74,12 +73,12 @@ export function HostMediaSourceSection({ theme }: { theme: Theme }) {
 			>
 				Whisper models
 			</SettingsSectionHeading>
-			<SectionCard theme={theme}>
-				<FormInput
+			<SectionCard theme={theme} divided>
+				<FieldSettingRow
 					id="host-media-directory"
 					theme={theme}
-					label="Whisper model directory"
-					helperText="The local folder that holds multilingual ggml-<model>.bin files, such as ggml-base.bin. This setting takes precedence over MAESTRO_MEDIA_MODEL_DIR. Leave it empty to use that variable."
+					title="Whisper model directory"
+					description="The local folder that holds multilingual ggml-<model>.bin files, such as ggml-base.bin. This setting takes precedence over MAESTRO_MEDIA_MODEL_DIR. Leave it empty to use that variable."
 					value={draft}
 					onChange={setDraft}
 					onSubmit={() => void save()}
@@ -89,49 +88,60 @@ export function HostMediaSourceSection({ theme }: { theme: Theme }) {
 					monospace
 					placeholder="Absolute path to local Whisper models"
 					testId="host-media-directory"
-				/>
-				<div className="flex flex-wrap gap-2">
-					<CardButton
-						theme={theme}
-						icon={Check}
-						label={saving ? 'Saving...' : 'Save directory'}
-						onClick={() => void save()}
-						disabled={saving || !supported}
-						primary
-						testId="host-media-save"
-					/>
-					<CardButton
-						theme={theme}
-						icon={RefreshCw}
-						label="Check status"
-						onClick={() => setRefresh((n) => n + 1)}
-						disabled={saving || !supported}
-						testId="host-media-check"
-					/>
-				</div>
-				<div role="status" aria-live="polite" className="text-xs space-y-1 select-text">
-					{!supported ? (
-						<p>Host media status is available in the desktop app.</p>
-					) : statusError ? (
-						<CardWarning theme={theme}>{statusError}</CardWarning>
-					) : status ? (
+					actions={
 						<>
-							<p className="font-medium">
-								Host media status: {status.profiles.length ? 'Ready' : 'Unavailable'}
-							</p>
-							<p>Available profiles: {status.profiles.join(', ') || 'None'}</p>
-							<p>Available models: {status.models.join(', ') || 'None'}</p>
-							<p>Missing prerequisites: {status.missing.join(', ') || 'None'}</p>
+							<CardButton
+								theme={theme}
+								icon={Check}
+								label={saving ? 'Saving...' : 'Save directory'}
+								onClick={() => void save()}
+								disabled={saving || !supported}
+								primary
+								testId="host-media-save"
+							/>
+							<CardButton
+								theme={theme}
+								icon={RefreshCw}
+								label="Check status"
+								onClick={() => setRefresh((n) => n + 1)}
+								disabled={saving || !supported}
+								testId="host-media-check"
+							/>
 						</>
-					) : (
-						<p>Checking host media status...</p>
-					)}
+					}
+				/>
+				<div className="space-y-2">
+					<CardRowTitle theme={theme}>Host media status</CardRowTitle>
+					<div role="status" aria-live="polite" className="text-xs">
+						{!supported ? (
+							<p className="opacity-70">Host media status is available in the desktop app.</p>
+						) : statusError ? (
+							<CardWarning theme={theme}>{statusError}</CardWarning>
+						) : status ? (
+							<CardFacts
+								theme={theme}
+								testId="host-media-status"
+								facts={[
+									{
+										label: 'Status',
+										value: status.profiles.length ? 'Ready' : 'Unavailable',
+										color: status.profiles.length ? theme.colors.success : theme.colors.warning,
+									},
+									{ label: 'Available profiles', value: status.profiles.join(', ') || 'None' },
+									{ label: 'Available models', value: status.models.join(', ') || 'None' },
+									{ label: 'Missing prerequisites', value: status.missing.join(', ') || 'None' },
+								]}
+							/>
+						) : (
+							<p className="opacity-70">Checking host media status...</p>
+						)}
+					</div>
+					<p className="text-xs opacity-70">
+						The plugin must select an available model. If only base is listed, select base in Relay;
+						small requires ggml-small.bin in this folder. Model-directory means no allowed, readable
+						model file was found.
+					</p>
 				</div>
-				<p className="text-xs opacity-70">
-					The plugin must select an available model. If only base is listed, select base in Relay;
-					small requires ggml-small.bin in this folder. Model-directory means no allowed, readable
-					model file was found.
-				</p>
 			</SectionCard>
 		</div>
 	);

@@ -30,7 +30,10 @@ describe('VoiceStudio source card', () => {
 		render(<VoiceStudioSourceSection theme={mockTheme} />);
 		await waitFor(() => expect(screen.getByTestId('voice-studio-check')).not.toBeDisabled());
 		fireEvent.click(screen.getByTestId('voice-studio-check'));
-		await screen.findByText(/Profiles: Pedram VoxCPM2/);
+		// The verdict is a list of facts: the connection, then the profiles it found.
+		expect(await screen.findByRole('status')).toHaveTextContent(
+			'ConnectionConnectedProfilesPedram VoxCPM2'
+		);
 		expect(window.maestro.settings.set).not.toHaveBeenCalled();
 		expect(window.maestro.voice.previewVoice).not.toHaveBeenCalled();
 	});

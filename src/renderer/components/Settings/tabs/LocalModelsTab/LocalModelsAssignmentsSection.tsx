@@ -32,7 +32,7 @@
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { getLocalModel } from '../../../../../shared/local-models/model-catalog';
 import { ToggleButtonGroup } from '../../../ToggleButtonGroup';
-import { AlertTriangle, Download, Loader2, Power, RefreshCw } from 'lucide-react';
+import { AlertTriangle, Download, Power, RefreshCw } from 'lucide-react';
 
 import {
 	formatLocalModelAssignmentSpec,
@@ -66,8 +66,11 @@ import {
 import { useSettingsStore } from '../../../../stores/settingsStore';
 import type { Theme } from '../../../../types';
 import { widestLabelWidth } from '../../../../utils/labelWidth';
+import { Spinner } from '../../../ui/Spinner';
 import { SectionCard } from '../DisplayTab/components/SectionCard';
 import { AssignmentOptionElements } from './AssignmentOptionElements';
+import { CardButton } from './CardButton';
+import { CardWarning, SOURCE_COLUMN_CLASS } from './CardParts';
 import { buildAssignmentOptionGroups } from './assignmentOptions';
 import { downloadPercent, isActive } from './LocalModelRow';
 import { SemanticIndexSettings } from './SemanticIndexSettings';
@@ -126,8 +129,6 @@ const FAIL_POLICY_COLUMN_STYLE = {
 	),
 };
 const FAIL_POLICY_COLUMN_CLASS = 'flex-shrink-0';
-/** The width of a row's source picker, shared by every row of the card so the pickers line up. */
-export const SOURCE_COLUMN_CLASS = 'w-56 flex-shrink-0';
 
 export function LocalModelsAssignmentsSection({
 	theme,
@@ -189,10 +190,10 @@ export function LocalModelsAssignmentsSection({
 
 	return (
 		<div
-			className="select-none space-y-3"
+			className="select-none space-y-5"
 			data-testid={`local-models-assignments-section-${system}`}
 		>
-			<SectionCard theme={theme} className="space-y-4">
+			<SectionCard theme={theme} divided>
 				{readiness.error && (
 					<div
 						className="flex items-start gap-1.5 text-xs select-text"
@@ -204,7 +205,7 @@ export function LocalModelsAssignmentsSection({
 				)}
 				{failPolicies && (
 					<div
-						className="flex items-end justify-end gap-3 text-xs opacity-70"
+						className="flex items-end justify-end gap-3 text-xs font-medium opacity-70"
 						data-testid="local-models-assignments-columns"
 						data-setting-id="local-models-system-one-fail-policy"
 					>
@@ -312,21 +313,19 @@ function TaskAssignmentRow({
 
 	return (
 		<div className="space-y-1.5" data-testid={`local-models-task-${task.id}`}>
-			{caution && (
-				<p className="text-xs" style={{ color: theme.colors.warning }}>
-					{caution}
-				</p>
-			)}
 			<div className="flex items-start justify-between gap-3">
-				<div className="min-w-0">
-					<label
-						htmlFor={selectId}
-						className="text-sm font-medium block"
-						style={{ color: theme.colors.textMain }}
-					>
-						{task.label}
-					</label>
-					<p className="text-xs opacity-70 mt-0.5">{task.description}</p>
+				<div className="min-w-0 space-y-1">
+					<div>
+						<label
+							htmlFor={selectId}
+							className="text-sm font-medium block"
+							style={{ color: theme.colors.textMain }}
+						>
+							{task.label}
+						</label>
+						<p className="text-xs opacity-70 mt-0.5">{task.description}</p>
+					</div>
+					{caution && <CardWarning theme={theme}>{caution}</CardWarning>}
 				</div>
 				<div className="flex items-start gap-3 flex-shrink-0">
 					{failPolicyColumn &&
@@ -390,14 +389,16 @@ function TaskAssignmentRow({
 					{problem}
 				</p>
 			)}
-			<TaskReadinessLine
-				theme={theme}
-				readiness={readiness}
-				checking={checking}
-				models={models}
-				endpoints={endpoints}
-				onRecheck={onRecheck}
-			/>
+			{assignment.type !== 'off' && (
+				<TaskReadinessLine
+					theme={theme}
+					readiness={readiness}
+					checking={checking}
+					models={models}
+					endpoints={endpoints}
+					onRecheck={onRecheck}
+				/>
+			)}
 		</div>
 	);
 }
@@ -517,9 +518,6 @@ function RecoveryButton({ theme, readiness, models, endpoints, onRecheck }: Reco
 	const [rechecking, setRechecking] = useState(false);
 	const { assignment, reason } = readiness;
 
-	const buttonClass = 'px-2 py-1 rounded border text-xs flex items-center gap-1.5';
-	const buttonStyle = { borderColor: theme.colors.border, color: theme.colors.textMain };
-
 	if (
 		assignment.type === 'local' &&
 		(reason === 'model-not-installed' || reason === 'model-corrupt')
@@ -531,27 +529,26 @@ function RecoveryButton({ theme, readiness, models, endpoints, onRecheck }: Reco
 		if (isActive(progress)) {
 			return (
 				<span className="text-xs flex items-center gap-1.5 opacity-70">
-					<Loader2 className="w-3 h-3 animate-spin" />
+					<Spinner size={12} />
 					Downloading {name} ({downloadPercent(progress)}%)
 				</span>
 			);
 		}
 		const paused = progress?.phase === 'paused';
 		return (
-			<button
-				type="button"
-				className={buttonClass}
-				style={buttonStyle}
+			<CardButton
+				theme={theme}
+				icon={Download}
+				label={
+					paused
+						? `Resume ${name}`
+						: reason === 'model-corrupt'
+							? `Re-download ${name}`
+							: `Download ${name}`
+				}
 				onClick={() => void (paused ? models.resume(modelId) : models.download(modelId))}
-				data-testid="local-models-task-recovery"
-			>
-				<Download className="w-3 h-3" />
-				{paused
-					? `Resume ${name}`
-					: reason === 'model-corrupt'
-						? `Re-download ${name}`
-						: `Download ${name}`}
-			</button>
+				testId="local-models-task-recovery"
+			/>
 		);
 	}
 
@@ -561,16 +558,13 @@ function RecoveryButton({ theme, readiness, models, endpoints, onRecheck }: Reco
 		);
 		if (!endpoint) return null;
 		return (
-			<button
-				type="button"
-				className={buttonClass}
-				style={buttonStyle}
+			<CardButton
+				theme={theme}
+				icon={Power}
+				label={`Enable ${endpoint.name}`}
 				onClick={() => endpoints.setEnabled(endpoint.id, true)}
-				data-testid="local-models-task-recovery"
-			>
-				<Power className="w-3 h-3" />
-				Enable {endpoint.name}
-			</button>
+				testId="local-models-task-recovery"
+			/>
 		);
 	}
 
@@ -585,17 +579,14 @@ function RecoveryButton({ theme, readiness, models, endpoints, onRecheck }: Reco
 			}
 		};
 		return (
-			<button
-				type="button"
-				className={buttonClass}
-				style={buttonStyle}
+			<CardButton
+				theme={theme}
+				icon={RefreshCw}
+				label={rechecking ? 'Checking...' : 'Check again'}
 				onClick={() => void recheck()}
 				disabled={rechecking}
-				data-testid="local-models-task-recovery"
-			>
-				<RefreshCw className={`w-3 h-3${rechecking ? ' animate-spin' : ''}`} />
-				Check again
-			</button>
+				testId="local-models-task-recovery"
+			/>
 		);
 	}
 

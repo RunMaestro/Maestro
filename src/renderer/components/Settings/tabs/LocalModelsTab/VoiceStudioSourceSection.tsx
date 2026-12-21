@@ -13,11 +13,10 @@ import {
 	readVoiceSettingsBlob,
 } from '../../../../services/voiceSettings';
 import type { Theme } from '../../../../types';
-import { FormInput } from '../../../ui/FormInput';
 import { SettingsSectionHeading } from '../../SettingsSectionHeading';
-import { SectionCard } from '../DisplayTab/components/SectionCard';
+import { FieldSettingRow, SectionCard } from '../../primitives';
 import { CardButton } from './CardButton';
-import { CardWarning } from './CardParts';
+import { CardFacts, CardWarning } from './CardParts';
 
 export function VoiceStudioSourceSection({ theme }: { theme: Theme }) {
 	const [config, setConfig] = useState(() => readVoiceStudioConfig(undefined));
@@ -97,28 +96,31 @@ export function VoiceStudioSourceSection({ theme }: { theme: Theme }) {
 			>
 				VoiceStudio
 			</SettingsSectionHeading>
-			<SectionCard theme={theme}>
-				<FormInput
+			<SectionCard theme={theme} divided>
+				<FieldSettingRow
 					theme={theme}
-					label="Local service URL"
+					title="Local service URL"
+					description="Where VoiceStudio listens on this computer."
 					value={config.baseUrl}
 					onChange={(value) => change('baseUrl', value)}
 					disabled={!loaded || busy}
 					monospace
 					testId="voice-studio-url"
 				/>
-				<FormInput
+				<FieldSettingRow
 					theme={theme}
-					label="Speech engine"
+					title="Speech engine"
+					description="The engine id installed in VoiceStudio, such as voxcpm2 or omnivoice."
 					value={config.engine}
 					onChange={(value) => change('engine', value)}
-					helperText="Use the engine id installed in VoiceStudio, such as voxcpm2 or omnivoice."
 					disabled={!loaded || busy}
+					width="narrow"
 					testId="voice-studio-engine"
 				/>
-				<FormInput
+				<FieldSettingRow
 					theme={theme}
-					label="Sampling seed"
+					title="Sampling seed"
+					description="Keeps the voice repeatable. Use the seed chosen with your voice profile."
 					value={seed}
 					onChange={(value) => {
 						setSeed(value);
@@ -126,44 +128,58 @@ export function VoiceStudioSourceSection({ theme }: { theme: Theme }) {
 						setMessage(null);
 						setError(null);
 					}}
-					helperText="Keeps the voice repeatable. Use the seed chosen with your voice profile."
 					disabled={!loaded || busy}
+					width="narrow"
 					testId="voice-studio-seed"
 				/>
-				<div className="flex flex-wrap gap-2">
-					<CardButton
-						theme={theme}
-						icon={Check}
-						label="Save source"
-						onClick={() => void run(true)}
-						disabled={!loaded || busy}
-						primary
-						testId="voice-studio-save"
-					/>
-					<CardButton
-						theme={theme}
-						icon={Plug}
-						label={busy ? 'Working...' : 'Check connection'}
-						onClick={() => void run(false)}
-						disabled={!loaded || busy}
-						testId="voice-studio-check"
-					/>
+				<div className="space-y-2">
+					<div className="flex flex-wrap gap-2">
+						<CardButton
+							theme={theme}
+							icon={Check}
+							label="Save source"
+							onClick={() => void run(true)}
+							disabled={!loaded || busy}
+							primary
+							testId="voice-studio-save"
+						/>
+						<CardButton
+							theme={theme}
+							icon={Plug}
+							label={busy ? 'Working...' : 'Check connection'}
+							onClick={() => void run(false)}
+							disabled={!loaded || busy}
+							testId="voice-studio-check"
+						/>
+					</div>
+					{status?.connected && (
+						<div role="status">
+							<CardFacts
+								theme={theme}
+								facts={[
+									{
+										label: 'Connection',
+										value: `Connected${status.version ? ` to VoiceStudio ${status.version}` : ''}`,
+										color: theme.colors.success,
+									},
+									{
+										label: 'Profiles',
+										value: status.profiles.length
+											? status.profiles.map(({ name }) => name).join(', ')
+											: 'No voice profiles available. Create a profile in VoiceStudio.',
+									},
+								]}
+							/>
+						</div>
+					)}
+					{status && !status.connected && <CardWarning theme={theme}>{status.message}</CardWarning>}
+					{message && (
+						<p className="text-xs opacity-70" role="status">
+							{message}
+						</p>
+					)}
+					{error && <CardWarning theme={theme}>{error}</CardWarning>}
 				</div>
-				{status?.connected && (
-					<p className="text-xs opacity-70 select-text" role="status">
-						Connected{status.version ? ` to VoiceStudio ${status.version}` : ''}.{' '}
-						{status.profiles.length
-							? `Profiles: ${status.profiles.map(({ name }) => name).join(', ')}.`
-							: 'No voice profiles available. Create a profile in VoiceStudio.'}
-					</p>
-				)}
-				{status && !status.connected && <CardWarning theme={theme}>{status.message}</CardWarning>}
-				{message && (
-					<p className="text-xs opacity-70" role="status">
-						{message}
-					</p>
-				)}
-				{error && <CardWarning theme={theme}>{error}</CardWarning>}
 			</SectionCard>
 		</div>
 	);

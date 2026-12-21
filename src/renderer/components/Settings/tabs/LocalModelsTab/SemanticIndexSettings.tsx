@@ -9,6 +9,7 @@ import { useSemanticIndexStatus } from '../../../../hooks/localModels';
 import { useSettingsStore } from '../../../../stores/settingsStore';
 import type { Theme } from '../../../../types';
 import { ProgressBar } from '../../../ui/ProgressBar';
+import { SettingsSectionHeading } from '../../SettingsSectionHeading';
 import { SectionCard } from '../DisplayTab/components/SectionCard';
 import { ToggleSettingRow } from '../DisplayTab/components/ToggleSettingRow';
 import { ConfirmModal } from '../../../ConfirmModal';
@@ -66,19 +67,13 @@ export function SemanticIndexSettings({ theme }: SemanticIndexSettingsProps) {
 
 	return (
 		<div data-setting-id="local-models-semantic-index" data-testid="semantic-index-settings">
-			<SectionCard theme={theme}>
-				<div
-					className="flex items-center gap-2 font-medium"
-					style={{ color: theme.colors.textMain }}
-				>
-					<Search className="w-4 h-4" />
-					Semantic index
-				</div>
-				<div className="text-xs opacity-70">
-					History entries, Director's Notes, and tab transcripts are indexed in the background so
-					they can be found by meaning. Indexing waits while another task is using the model.
-				</div>
-
+			<SettingsSectionHeading
+				icon={Search}
+				description="History entries, Director's Notes, and tab transcripts are indexed in the background so they can be found by meaning. Indexing waits while another task is using the model."
+			>
+				Semantic index
+			</SettingsSectionHeading>
+			<SectionCard theme={theme} divided>
 				{error && (
 					<div className="text-xs select-text" style={{ color: theme.colors.error }}>
 						Could not read the index status: {error}
@@ -89,6 +84,7 @@ export function SemanticIndexSettings({ theme }: SemanticIndexSettingsProps) {
 					<div className="space-y-1.5" data-testid="semantic-index-status">
 						<div className="flex items-baseline justify-between gap-3 text-sm">
 							<span
+								className="font-medium"
 								style={{
 									color:
 										progress.state === 'unavailable' ? theme.colors.warning : theme.colors.textMain,
@@ -117,8 +113,12 @@ export function SemanticIndexSettings({ theme }: SemanticIndexSettingsProps) {
 					</div>
 				)}
 
-				<div className="space-y-2 border-t pt-3" style={{ borderColor: theme.colors.border }}>
-					<div className="text-sm font-medium" data-testid="semantic-index-storage">
+				<div className="space-y-2">
+					<div
+						className="text-sm font-medium"
+						style={{ color: theme.colors.textMain }}
+						data-testid="semantic-index-storage"
+					>
 						{storage
 							? `${formatSize(storage.diskBytes)} on disk · ${formatCount(storage.totalChunks)} searchable chunks`
 							: 'Measuring index storage...'}
@@ -158,14 +158,14 @@ export function SemanticIndexSettings({ theme }: SemanticIndexSettingsProps) {
 							testId="semantic-index-clear"
 						/>
 					</div>
+					{exploring && storage && storage.totalChunks > 0 && !clearing && (
+						<SemanticIndexExplorer
+							theme={theme}
+							storage={storage}
+							activeModelId={progress?.modelId}
+						/>
+					)}
 				</div>
-				{exploring && storage && storage.totalChunks > 0 && !clearing && (
-					<SemanticIndexExplorer
-						theme={theme}
-						storage={storage}
-						activeModelId={progress?.modelId}
-					/>
-				)}
 
 				<ToggleSettingRow
 					theme={theme}
@@ -174,7 +174,7 @@ export function SemanticIndexSettings({ theme }: SemanticIndexSettingsProps) {
 					checked={semanticIndexCue}
 					onChange={setSemanticIndexCue}
 					ariaLabel="Index Cue runs"
-					borderTop
+					titleClassName="text-sm font-medium"
 					clickableRow
 				/>
 			</SectionCard>

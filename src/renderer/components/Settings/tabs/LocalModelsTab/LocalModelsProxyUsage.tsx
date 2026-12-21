@@ -26,8 +26,8 @@
  * again. The mode control is in the Gateway table.
  */
 
-import { useCallback, useId, useMemo, useState, type ReactNode } from 'react';
-import { ChevronRight } from 'lucide-react';
+import { useCallback, useMemo, useState, type ReactNode } from 'react';
+import { Activity, RefreshCw } from 'lucide-react';
 
 import { formatCount, formatRelativeTime } from '../../../../../shared/formatters';
 import { ipcErrorMessage } from '../../../../../shared/serializeError';
@@ -61,7 +61,10 @@ import { ProxyReportLines } from '../../../shared/ProxyReportLines';
 import { TokenProxyObservations } from '../../../shared/TokenProxyObservations';
 import { CopyIconButton } from '../../../ui/CopyIconButton';
 import { TextDiff } from '../../../ui/TextDiff';
+import { SettingsSectionHeading } from '../../SettingsSectionHeading';
 import { SectionCard } from '../DisplayTab/components/SectionCard';
+import { CardButton } from './CardButton';
+import { CardDisclosure, CardRowTitle } from './CardParts';
 
 export interface LocalModelsProxyUsageProps {
 	theme: Theme;
@@ -89,50 +92,6 @@ export function describeProxyListener(report: TokenProxyReport): string {
 	}
 	if (status.lastError) return `Could not start on ${address}: ${status.lastError}.`;
 	return `Stopped. It starts on ${address} when an agent uses it.`;
-}
-
-interface DisclosureProps {
-	theme: Theme;
-	title: string;
-	/** What span the figures inside cover. */
-	scope: string;
-	testId: string;
-	children: ReactNode;
-}
-
-/**
- * A title that opens a body. The body is not drawn while closed, so a closed
- * disclosure costs the card nothing and reads nothing.
- */
-function Disclosure({ theme, title, scope, testId, children }: DisclosureProps) {
-	const [open, setOpen] = useState(false);
-	const bodyId = useId();
-	return (
-		<div data-testid={testId}>
-			<button
-				type="button"
-				className="w-full text-left text-xs flex items-baseline gap-2 py-1 rounded focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2"
-				style={{ color: theme.colors.textMain, outlineColor: theme.colors.accent }}
-				onClick={() => setOpen((current) => !current)}
-				aria-expanded={open}
-				aria-controls={open ? bodyId : undefined}
-				data-testid={`${testId}-toggle`}
-			>
-				<ChevronRight
-					className={`w-3.5 h-3.5 shrink-0 self-center transition-transform ${open ? 'rotate-90' : ''}`}
-					style={{ color: theme.colors.accent }}
-					aria-hidden="true"
-				/>
-				<span className="font-medium">{title}</span>
-				<span className="opacity-70">{scope}</span>
-			</button>
-			{open && (
-				<div id={bodyId} className="mt-1 ml-5 space-y-2 text-xs select-text">
-					{children}
-				</div>
-			)}
-		</div>
-	);
 }
 
 /**
@@ -251,176 +210,178 @@ export function LocalModelsProxyUsage({
 	);
 
 	return (
-		<SectionCard theme={theme} className="space-y-3">
-			<div className="flex items-start justify-between gap-3">
-				<div className="min-w-0">
-					<div className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
-						Maestro token proxy
+		<div data-testid="token-proxy-usage-section">
+			<SettingsSectionHeading
+				icon={Activity}
+				description="What Maestro's own proxy carried and shortened. The figures change when Refresh reads the report again."
+			>
+				Maestro token proxy
+			</SettingsSectionHeading>
+			<SectionCard theme={theme} className="space-y-3">
+				<div className="flex items-start justify-between gap-3">
+					<div className="min-w-0">
+						<CardRowTitle theme={theme}>Listener</CardRowTitle>
+						<p className="text-xs opacity-70 mt-0.5 select-text" data-testid="token-proxy-listener">
+							{report ? describeProxyListener(report) : loading ? 'Loading...' : 'No report.'}
+						</p>
 					</div>
-					<p className="text-xs opacity-70 select-text" data-testid="token-proxy-listener">
-						{report ? describeProxyListener(report) : loading ? 'Loading...' : 'No report.'}
-					</p>
-				</div>
-				<button
-					type="button"
-					className="text-xs underline flex-shrink-0 disabled:opacity-40"
-					style={{ color: theme.colors.textMain }}
-					onClick={onRefresh}
-					disabled={loading}
-					data-testid="token-proxy-refresh"
-				>
-					Refresh
-				</button>
-			</div>
-
-			{error && (
-				<p
-					className="text-xs select-text"
-					style={{ color: theme.colors.error }}
-					data-testid="token-proxy-error"
-				>
-					{error}
-				</p>
-			)}
-
-			{report && usage === null && (
-				<p className="text-xs opacity-70" data-testid="token-proxy-usage-unavailable">
-					Usage statistics are not available.
-				</p>
-			)}
-
-			{usage && usage.totals.requests === 0 && (
-				<p className="text-xs opacity-70" data-testid="token-proxy-usage-empty">
-					No requests in the last 30 days.
-				</p>
-			)}
-
-			{usage && usage.totals.requests > 0 && (
-				<table className="w-full text-xs select-text" data-testid="token-proxy-usage-table">
-					<thead>
-						<tr>
-							<th className="text-left font-medium opacity-70 pb-2 pr-3">Last 30 days</th>
-							<th className="text-right font-medium opacity-70 pb-2 pr-3">Requests</th>
-							<th
-								className="text-right font-medium opacity-70 pb-2 pr-3"
-								title={TOKEN_PROXY_ESTIMATE_NOTE}
-							>
-								Tokens saved (est.)
-							</th>
-							<th className="text-right font-medium opacity-70 pb-2">Average added latency</th>
-						</tr>
-					</thead>
-					<tbody>
-						<tr data-testid="token-proxy-usage-total">
-							<UsageCells theme={theme} label="All agents" totals={usage.totals} strong />
-						</tr>
-						{usage.byAgent.map((row) => (
-							<tr
-								key={row.agentId ?? 'no-agent'}
-								data-testid="token-proxy-usage-agent"
-								data-agent-id={row.agentId ?? ''}
-							>
-								<UsageCells theme={theme} label={nameOf(row.agentId)} totals={row} />
-							</tr>
-						))}
-					</tbody>
-					{usage.byMode && usage.byMode.length > 0 && (
-						<UsageGroup title="By request mode (what each request was carried as)">
-							{usage.byMode.map((row) => (
-								<tr
-									key={row.effectiveMode ?? 'not-recorded'}
-									data-testid="token-proxy-usage-mode"
-									data-mode={row.effectiveMode ?? ''}
-								>
-									<UsageCells
-										theme={theme}
-										label={describeProxyMode(row.effectiveMode)}
-										totals={row}
-									/>
-								</tr>
-							))}
-						</UsageGroup>
-					)}
-					{usage.byRoute && usage.byRoute.length > 0 && (
-						<UsageGroup title="By provider route">
-							{usage.byRoute.map((row) => (
-								<tr key={row.route} data-testid="token-proxy-usage-route" data-route={row.route}>
-									<UsageCells theme={theme} label={describeProxyRoute(row.route)} totals={row} />
-								</tr>
-							))}
-						</UsageGroup>
-					)}
-				</table>
-			)}
-
-			{usage && usage.totals.compressRequests > 0 && (
-				<p className="text-xs opacity-70" data-testid="token-proxy-estimate-note">
-					{TOKEN_PROXY_ESTIMATE_NOTE}
-				</p>
-			)}
-
-			{providerUsage && providerUsage.lines.length > 0 && (
-				<div className="space-y-1 text-xs select-text" data-testid="token-proxy-provider-usage">
-					<p className="opacity-70">{providerUsage.note}</p>
-					<ProxyReportLines lines={providerUsage.lines} />
-				</div>
-			)}
-
-			{usage && usage.totals.requests > 0 && (
-				<p className="text-xs opacity-70" data-testid="token-proxy-results-note">
-					{TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE}
-				</p>
-			)}
-
-			{usage && usage.totals.requests > 0 && (
-				<Disclosure
-					theme={theme}
-					title="Diagnostics"
-					scope="last 30 days: how the proxy handled these requests"
-					testId="token-proxy-diagnostics"
-				>
-					<ProxyDiagnostics usage={usage} />
-				</Disclosure>
-			)}
-
-			{report && report.recentCompressions.length > 0 && (
-				<div className="space-y-1" data-testid="token-proxy-recent">
-					<div className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
-						Recent compressions
-					</div>
-					<ul className="space-y-1">
-						{report.recentCompressions.map((entry) => (
-							<CompressionRow
-								key={entry.hash}
-								theme={theme}
-								entry={entry}
-								agentName={nameOf(entry.agentId)}
-							/>
-						))}
-					</ul>
-				</div>
-			)}
-
-			{report && report.status.port !== null && (
-				<Disclosure
-					theme={theme}
-					title="Recovery and read opportunities"
-					scope="since the app started, all agents; not part of the last 30 days"
-					testId="token-proxy-observations-disclosure"
-				>
-					<p className="opacity-70">
-						A diff opened under Recent compressions is read through the same path as the CLI, so it
-						counts as one of the other reads. Refresh to see the count change.
-					</p>
-					<TokenProxyObservations
+					<CardButton
 						theme={theme}
-						opportunities={report.readOpportunities}
-						recovery={report.recovery}
-						nameOf={nameOf}
+						icon={RefreshCw}
+						label={loading ? 'Reading...' : 'Refresh'}
+						onClick={onRefresh}
+						disabled={loading}
+						testId="token-proxy-refresh"
 					/>
-				</Disclosure>
-			)}
-		</SectionCard>
+				</div>
+
+				{error && (
+					<p
+						className="text-xs select-text"
+						style={{ color: theme.colors.error }}
+						data-testid="token-proxy-error"
+					>
+						{error}
+					</p>
+				)}
+
+				{report && usage === null && (
+					<p className="text-xs opacity-70" data-testid="token-proxy-usage-unavailable">
+						Usage statistics are not available.
+					</p>
+				)}
+
+				{usage && usage.totals.requests === 0 && (
+					<p className="text-xs opacity-70" data-testid="token-proxy-usage-empty">
+						No requests in the last 30 days.
+					</p>
+				)}
+
+				{usage && usage.totals.requests > 0 && (
+					<table className="w-full text-xs select-text" data-testid="token-proxy-usage-table">
+						<thead>
+							<tr>
+								<th className="text-left font-medium opacity-70 pb-2 pr-3">Last 30 days</th>
+								<th className="text-right font-medium opacity-70 pb-2 pr-3">Requests</th>
+								<th
+									className="text-right font-medium opacity-70 pb-2 pr-3"
+									title={TOKEN_PROXY_ESTIMATE_NOTE}
+								>
+									Tokens saved (est.)
+								</th>
+								<th className="text-right font-medium opacity-70 pb-2">Average added latency</th>
+							</tr>
+						</thead>
+						<tbody>
+							<tr data-testid="token-proxy-usage-total">
+								<UsageCells theme={theme} label="All agents" totals={usage.totals} strong />
+							</tr>
+							{usage.byAgent.map((row) => (
+								<tr
+									key={row.agentId ?? 'no-agent'}
+									data-testid="token-proxy-usage-agent"
+									data-agent-id={row.agentId ?? ''}
+								>
+									<UsageCells theme={theme} label={nameOf(row.agentId)} totals={row} />
+								</tr>
+							))}
+						</tbody>
+						{usage.byMode && usage.byMode.length > 0 && (
+							<UsageGroup title="By request mode (what each request was carried as)">
+								{usage.byMode.map((row) => (
+									<tr
+										key={row.effectiveMode ?? 'not-recorded'}
+										data-testid="token-proxy-usage-mode"
+										data-mode={row.effectiveMode ?? ''}
+									>
+										<UsageCells
+											theme={theme}
+											label={describeProxyMode(row.effectiveMode)}
+											totals={row}
+										/>
+									</tr>
+								))}
+							</UsageGroup>
+						)}
+						{usage.byRoute && usage.byRoute.length > 0 && (
+							<UsageGroup title="By provider route">
+								{usage.byRoute.map((row) => (
+									<tr key={row.route} data-testid="token-proxy-usage-route" data-route={row.route}>
+										<UsageCells theme={theme} label={describeProxyRoute(row.route)} totals={row} />
+									</tr>
+								))}
+							</UsageGroup>
+						)}
+					</table>
+				)}
+
+				{usage && usage.totals.compressRequests > 0 && (
+					<p className="text-xs opacity-70" data-testid="token-proxy-estimate-note">
+						{TOKEN_PROXY_ESTIMATE_NOTE}
+					</p>
+				)}
+
+				{providerUsage && providerUsage.lines.length > 0 && (
+					<div className="space-y-1 text-xs select-text" data-testid="token-proxy-provider-usage">
+						<p className="opacity-70">{providerUsage.note}</p>
+						<ProxyReportLines lines={providerUsage.lines} />
+					</div>
+				)}
+
+				{usage && usage.totals.requests > 0 && (
+					<p className="text-xs opacity-70" data-testid="token-proxy-results-note">
+						{TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE}
+					</p>
+				)}
+
+				{usage && usage.totals.requests > 0 && (
+					<CardDisclosure
+						theme={theme}
+						title="Diagnostics"
+						scope="last 30 days: how the proxy handled these requests"
+						testId="token-proxy-diagnostics"
+					>
+						<ProxyDiagnostics usage={usage} />
+					</CardDisclosure>
+				)}
+
+				{report && report.recentCompressions.length > 0 && (
+					<div className="space-y-1" data-testid="token-proxy-recent">
+						<CardRowTitle theme={theme}>Recent compressions</CardRowTitle>
+						<ul className="space-y-1">
+							{report.recentCompressions.map((entry) => (
+								<CompressionRow
+									key={entry.hash}
+									theme={theme}
+									entry={entry}
+									agentName={nameOf(entry.agentId)}
+								/>
+							))}
+						</ul>
+					</div>
+				)}
+
+				{report && report.status.port !== null && (
+					<CardDisclosure
+						theme={theme}
+						title="Recovery and read opportunities"
+						scope="since the app started, all agents; not part of the last 30 days"
+						testId="token-proxy-observations-disclosure"
+					>
+						<p className="opacity-70">
+							A diff opened under Recent compressions is read through the same path as the CLI, so
+							it counts as one of the other reads. Refresh to see the count change.
+						</p>
+						<TokenProxyObservations
+							theme={theme}
+							opportunities={report.readOpportunities}
+							recovery={report.recovery}
+							nameOf={nameOf}
+						/>
+					</CardDisclosure>
+				)}
+			</SectionCard>
+		</div>
 	);
 }
 

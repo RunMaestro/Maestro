@@ -30,9 +30,10 @@ import type { EndpointTestState, EndpointTestVerdict } from '../../../../hooks/l
 import type { Theme } from '../../../../types';
 import { generateId } from '../../../../utils/ids';
 import { EnvVarKeyInput } from '../../../shared/EnvVarKeyInput';
-import { FormFieldLabel } from '../../../ui/FormFieldLabel';
-import { FormInput } from '../../../ui/FormInput';
 import { SegmentedControl } from '../../../ui/SegmentedControl';
+import { FieldSettingRow } from '../../primitives';
+import { CardButton } from './CardButton';
+import { CardRowTitle } from './CardParts';
 import { EndpointTestVerdictLine } from './EndpointTestVerdictLine';
 
 export interface LocalModelEndpointFormProps {
@@ -132,18 +133,19 @@ export function LocalModelEndpointForm({
 				ariaLabel="Endpoint kind"
 				testId="local-model-endpoint-kind"
 			/>
-			<FormInput
+			<FieldSettingRow
 				theme={theme}
-				label="Name"
+				title="Name"
 				value={name}
 				onChange={setName}
 				onSubmit={handleSave}
 				error={issues.name}
+				width="narrow"
 				testId="local-model-endpoint-name"
 			/>
-			<FormInput
+			<FieldSettingRow
 				theme={theme}
-				label="Base URL"
+				title="Base URL"
 				value={baseUrl}
 				onChange={setBaseUrl}
 				onSubmit={handleSave}
@@ -152,29 +154,33 @@ export function LocalModelEndpointForm({
 				monospace
 				testId="local-model-endpoint-url"
 			/>
-			<div>
-				<FormFieldLabel theme={theme}>API key variable (optional)</FormFieldLabel>
+			<div className="space-y-1.5">
+				<div>
+					<CardRowTitle theme={theme}>API key variable (optional)</CardRowTitle>
+					<p className="text-xs opacity-70 mt-0.5">
+						The name of a variable in Settings &gt; Environment that holds the key. A local server
+						usually needs none.
+					</p>
+				</div>
 				<EnvVarKeyInput
 					theme={theme}
 					value={apiKeyEnvVar}
 					onChange={setApiKeyEnvVar}
 					knownEnvVarKeys={knownEnvVarKeys}
 					placeholder="OPENAI_API_KEY"
-					containerClassName="relative w-full"
-					className="w-full p-3 rounded border bg-transparent outline-none font-mono text-sm"
+					containerClassName="relative max-w-xs"
+					className="w-full px-2 py-1.5 rounded border bg-transparent outline-none font-mono text-xs"
 					style={{
 						borderColor: issues.apiKeyEnvVar ? theme.colors.error : theme.colors.border,
 						color: theme.colors.textMain,
 					}}
 					data-testid="local-model-endpoint-api-key-var"
 				/>
-				<p
-					className="text-xs mt-1"
-					style={{ color: issues.apiKeyEnvVar ? theme.colors.error : theme.colors.textDim }}
-				>
-					{issues.apiKeyEnvVar ??
-						'The name of a variable in Settings > Environment that holds the key. A local server usually needs none.'}
-				</p>
+				{issues.apiKeyEnvVar && (
+					<p className="text-xs" style={{ color: theme.colors.error }}>
+						{issues.apiKeyEnvVar}
+					</p>
+				)}
 			</div>
 
 			{testState && <EndpointTestVerdictLine theme={theme} state={testState} />}
@@ -189,36 +195,23 @@ export function LocalModelEndpointForm({
 			)}
 
 			<div className="flex flex-wrap gap-2">
-				<button
-					type="button"
+				<CardButton
+					theme={theme}
+					icon={Check}
+					label={initial ? 'Save' : 'Add endpoint'}
 					onClick={handleSave}
-					className="px-2 py-1 rounded text-xs flex items-center gap-1.5"
-					style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
-					data-testid="local-model-endpoint-save"
-				>
-					<Check className="w-3 h-3" />
-					{initial ? 'Save' : 'Add endpoint'}
-				</button>
-				<button
-					type="button"
+					primary
+					testId="local-model-endpoint-save"
+				/>
+				<CardButton
+					theme={theme}
+					icon={Plug}
+					label="Test"
 					onClick={() => void handleTest()}
 					disabled={testState !== null && 'status' in testState}
-					className="px-2 py-1 rounded border text-xs flex items-center gap-1.5 disabled:opacity-50"
-					style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
-					data-testid="local-model-endpoint-form-test"
-				>
-					<Plug className="w-3 h-3" />
-					Test
-				</button>
-				<button
-					type="button"
-					onClick={onCancel}
-					className="px-2 py-1 rounded border text-xs flex items-center gap-1.5"
-					style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
-				>
-					<X className="w-3 h-3" />
-					Cancel
-				</button>
+					testId="local-model-endpoint-form-test"
+				/>
+				<CardButton theme={theme} icon={X} label="Cancel" onClick={onCancel} />
 			</div>
 		</div>
 	);

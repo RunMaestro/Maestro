@@ -2805,6 +2805,8 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **A conductor level's portrait (painting, or the silhouette fallback):** `<ConductorPortrait>` in `src/renderer/components/ConductorPortrait.tsx`, `getConductorPortraitSrc()` in `src/renderer/utils/conductorPortraits.ts`
 - **The title band at the top of a right-click menu:** `<ContextMenuHeader>`, `contextMenuHeaderForeground()`, `contextMenuIconStyle()` in `src/renderer/components/ui/ContextMenuHeader.tsx`
 - **Tabs across the top of a modal:** `<ModalTabStrip>`, `useModalTabs()`, `useModalTabCycling()`, `tabPanelProps()` in `src/renderer/components/ui/ModalTabStrip.tsx`
+- **A free-text setting in a Settings card:** `<FieldSettingRow>` in `src/renderer/components/Settings/primitives/FieldSettingRow.tsx`; `density="compact"` on `<FormInput>` in `src/renderer/components/ui/FormInput.tsx`
+- **A Settings card of several settings (dividers, facts, disclosure, buttons):** `divided` on `<SectionCard>` in `src/renderer/components/Settings/primitives/SectionCard.tsx`; `<CardFacts>`, `<CardDisclosure>`, `<CardButton>`, `SOURCE_COLUMN_CLASS` in `src/renderer/components/Settings/tabs/LocalModelsTab/`
 - **Compact chat presentation:** `<ChatComposerSurface>`, `<ChatSendButton>`, `<ChatUserMessage>`, `<ChatTooltip>`, `<ChatIconButton>`, `<ChatThinkingButton>` in `src/renderer/components/ui/ChatSurface.tsx`
 - **Live chat progress:** `<ChatWorkingLine>` in `src/renderer/components/ui/ChatWorkingLine.tsx`
 - **Compact chat image drafts:** `useChatImageDraft()` in `src/renderer/hooks/input/useChatImageDraft.ts`

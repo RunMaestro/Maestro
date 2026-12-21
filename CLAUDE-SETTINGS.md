@@ -96,13 +96,14 @@ The outer `<div>` carries `data-setting-id` and nothing else. Do not put padding
 
 All four already exist. Hand-rolling them is the root cause of the drift this guide exists to stop.
 
-| Need                                | Use                      | Import from                                               |
-| ----------------------------------- | ------------------------ | --------------------------------------------------------- |
-| Uppercase section heading + icon    | `SettingsSectionHeading` | `src/renderer/components/Settings/SettingsSectionHeading` |
-| The bordered card body              | `SectionCard`            | `.../tabs/DisplayTab/components/SectionCard`              |
-| A labelled on/off row               | `ToggleSettingRow`       | `.../tabs/DisplayTab/components/ToggleSettingRow`         |
-| A 2-4 way choice                    | `ToggleButtonGroup`      | `src/renderer/components/ToggleButtonGroup`               |
-| A bare switch (inside a custom row) | `ToggleSwitch`           | `src/renderer/components/ui/ToggleSwitch`                 |
+| Need                                 | Use                      | Import from                                               |
+| ------------------------------------ | ------------------------ | --------------------------------------------------------- |
+| Uppercase section heading + icon     | `SettingsSectionHeading` | `src/renderer/components/Settings/SettingsSectionHeading` |
+| The bordered card body               | `SectionCard`            | `.../tabs/DisplayTab/components/SectionCard`              |
+| A labelled on/off row                | `ToggleSettingRow`       | `.../tabs/DisplayTab/components/ToggleSettingRow`         |
+| A 2-4 way choice                     | `ToggleButtonGroup`      | `src/renderer/components/ToggleButtonGroup`               |
+| A bare switch (inside a custom row)  | `ToggleSwitch`           | `src/renderer/components/ui/ToggleSwitch`                 |
+| A free-text row (title, field, Save) | `FieldSettingRow`        | `src/renderer/components/Settings/primitives`             |
 
 Current adoption:
 
@@ -133,6 +134,32 @@ It takes a `ReactNode`, so state-dependent copy and inline `<kbd>` still work. T
 ### `SectionCard` note
 
 `SectionCard` defaults to `className="space-y-3"`, which spaces its children. If you pass a custom `className` you lose that default, so re-add `space-y-3` unless you deliberately want tight packing.
+
+**A card of several settings is `divided`.** With three or more rows, `space-y-3` alone leaves one block of text: where a setting ends and the next begins is a guess. `<SectionCard divided>` draws a hairline between its direct children and spaces them, so each child reads as one setting. Two rules follow from "direct children":
+
+- One setting is ONE child. A row and its own warning, status line, or buttons go inside one wrapper, or a hairline lands between them.
+- Do not add your own `border-t pt-3` (or `ToggleSettingRow`'s `borderTop`) inside a divided card: the card already drew that line.
+
+A card that holds one setting, or one list, stays undivided.
+
+### `FieldSettingRow` note
+
+A free-text setting is `FieldSettingRow`, not a bare `FormInput` under a paragraph. The row title is the input's label (so there is no second, uppercase form label), the description sits above the field, and the buttons that act on the value (`actions`: Save, Check) share the field's line. Pass `width="narrow"` for a short value such as a number or an id. It draws `FormInput` at `density="compact"`, the size of the card's selects and `CardButton`s; the default `FormInput` density is for modal forms.
+
+```tsx
+<FieldSettingRow
+	theme={theme}
+	title="Timeout (ms)"
+	description="How long one request may take."
+	value={draft}
+	onChange={setDraft}
+	onSubmit={save}
+	submitEnabled={changed}
+	error={problem}
+	width="narrow"
+	actions={<CardButton theme={theme} icon={Check} label="Save" onClick={save} primary />}
+/>
+```
 
 ---
 
@@ -189,13 +216,14 @@ A warning is an icon plus text, colored with `theme.colors.warning`, placed **ab
 
 ## 6. Spacing and order
 
-| Level                  | Rule                                           |
-| ---------------------- | ---------------------------------------------- |
-| Between sections       | `space-y-5` on the tab root (owned by the tab) |
-| Between rows in a card | `space-y-3` (the `SectionCard` default)        |
-| Heading -> card        | `mb-2` (baked into `SettingsSectionHeading`)   |
-| Title -> description   | `mt-0.5`                                       |
-| Description -> control | `mb-2`                                         |
+| Level                      | Rule                                           |
+| -------------------------- | ---------------------------------------------- |
+| Between sections           | `space-y-5` on the tab root (owned by the tab) |
+| Between rows in a card     | `space-y-3` (the `SectionCard` default)        |
+| Between settings in a card | a hairline, from `<SectionCard divided>`       |
+| Heading -> card            | `mb-2` (baked into `SettingsSectionHeading`)   |
+| Title -> description       | `mt-0.5`                                       |
+| Description -> control     | `mb-2`                                         |
 
 `space-y-5` is the rhythm for **every** tab, including `EncoreTab`, which used to run at `space-y-6`. Sections carry no margins of their own, so the tab root is the only place that gap is decided and one tab at a different value reads as a different density inside the same modal. `settingsStyleGuide.test.ts` asserts it per tab root.
 
@@ -205,20 +233,24 @@ A warning is an icon plus text, colored with `theme.colors.warning`, placed **ab
 
 Controls go last and full width. Do not put a wide control in a `justify-between` header row beside the title: it renders narrow and right-aligned, which reads as a different design language from every other section. A `ToggleSwitch` is the one exception - it is small and belongs inline on the right, which is exactly what `ToggleSettingRow` does.
 
-`ToggleButtonGroup` buttons are `flex-1`, so they span the container automatically. The component does **not** accept a `className` prop; wrap it in a spacing div if you need margin.
+`ToggleButtonGroup` buttons are `flex-1`, so they span the container automatically. The component does **not** accept a `className` prop; wrap it in a spacing div if you need margin. It also takes its type size from its parent: inside a card of compact controls, wrap it in `<div className="max-w-sm text-xs">`, or two words become two full-width slabs at body size.
+
+**A card that is a table of same-shaped rows** (a task and its source, a Model Map slot and its model) is the second exception to "controls go last". Each row puts its one short `<select>` on the right in a fixed column (`SOURCE_COLUMN_CLASS` in `LocalModelsTab/CardParts.tsx`), so the pickers line up and the column reads top to bottom. This holds only when every row of the card has the same single control. A row with a text field, or more than one control, goes back to the fixed order.
+
+**Status is a list, not a sentence.** Read-only facts about a setting (connected or not, what was found, what is missing) are `CardFacts` label and value pairs, never a paragraph of `Label: value. Label: value.` Explanation that most readers need once goes in a `CardDisclosure`, closed by default, with the one sentence everybody must read left outside it. Both are in `LocalModelsTab/CardParts.tsx`.
 
 ---
 
 ## 7. Choosing a control
 
-| Situation                      | Control                                                 |
-| ------------------------------ | ------------------------------------------------------- |
-| Boolean                        | `ToggleSettingRow` (with `clickableRow`)                |
-| 2-4 mutually exclusive options | `ToggleButtonGroup`                                     |
-| 5+ options                     | Native `<select>`, themed                               |
-| Bounded numeric with feel      | `<input type="range">`                                  |
-| Precise numeric                | `<input type="number">` in a themed wrapper             |
-| Free text / paths              | `FormInput` from `src/renderer/components/ui/FormInput` |
+| Situation                      | Control                                                         |
+| ------------------------------ | --------------------------------------------------------------- |
+| Boolean                        | `ToggleSettingRow` (with `clickableRow`)                        |
+| 2-4 mutually exclusive options | `ToggleButtonGroup`                                             |
+| 5+ options                     | Native `<select>`, themed                                       |
+| Bounded numeric with feel      | `<input type="range">`                                          |
+| Precise numeric                | `<input type="number">` in a themed wrapper                     |
+| Free text / paths              | `FieldSettingRow` (it draws `FormInput` at its compact density) |
 
 Set `clickableRow` on `ToggleSettingRow` so the whole row is a hit target. It already wires `role="button"`, `tabIndex`, and Enter/Space handling; do not re-implement that.
 
@@ -283,6 +315,7 @@ Before you call a settings change done:
 | **`ThemeTab` / `ShortcutsTab` headings** | The three mode headings and the two shortcut-group headings were hand-rolled at full brightness with `textDim` and no icon. All five migrated to `SettingsSectionHeading`, which also brought them onto the `opacity-70` dim channel.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | **Tab rhythm**                           | `EncoreTab` (`space-y-6`), `ShortcutsTab` (`space-y-4`) and `ThemeTab`'s picker block (`space-y-6`) unified on `space-y-5`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | **Opacity scale**                        | 84 sites collapsed from five values (`40/50/60/70/80`) toward two: `opacity-70` for descriptions, `opacity-55` for micro-notes. The test bans `opacity-60` only; the five remaining `opacity-50` / `opacity-40` text sites are listed in §4.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| **Models panes**                         | Every card under Settings > Models with more than one setting is `divided`; free-text settings are `FieldSettingRow` with their Save on the field's line; hand-rolled buttons moved to `CardButton`; status blocks moved to `CardFacts`; the Gateway explainer moved into a `CardDisclosure`; the Semantic index card took a `SettingsSectionHeading`; description text that used `textDim` moved to the `opacity-70` channel; a multi-file model shows its folder once instead of every file path.                                                                                                                                                                                                                                                                                 |
 | **Low-contrast themes**                  | `solarized-light`'s `textMain` raised from `#5f737b` (4.61:1) to Solarized base02 `#073642` (12.05:1). With `opacity-70`, **every theme clears 3:1** (worst: `ayu-light` at 3.12:1), and the test re-measures on every run.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 Note on the theme fix: the original plan was to brighten all six failing themes, but the measurement showed no theme's `textDim` was ever below 3:1 and five of the six failures were _light_ themes, where an opacity utility blends text toward the background and even pure-black `textMain` caps near 3.9:1. That is a property of the dimming approach, not of the themes, so raising the description opacity was the actual fix. Only `solarized-light` additionally needed a theme edit.

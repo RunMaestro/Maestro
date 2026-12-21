@@ -37,10 +37,9 @@ import {
 } from '../../../../../shared/local-models/system-one-spend';
 import { useSystemOneUsage, type SystemOneHookState } from '../../../../hooks/localModels';
 import type { Theme } from '../../../../types';
-import { FormInput } from '../../../ui/FormInput';
 import { ToggleSwitch } from '../../../ui/ToggleSwitch';
 import { SettingsSectionHeading } from '../../SettingsSectionHeading';
-import { SectionCard } from '../DisplayTab/components/SectionCard';
+import { FieldSettingRow, SectionCard } from '../../primitives';
 import { CardButton } from './CardButton';
 import { CardRowTitle, CardWarning } from './CardParts';
 
@@ -111,79 +110,86 @@ export function SystemOneAgentsSection({ theme, systemOne }: SystemOneAgentsSect
 			>
 				System One for agents
 			</SettingsSectionHeading>
-			<SectionCard theme={theme} className="space-y-3">
-				<div className="flex items-start justify-between gap-3" data-testid="system-one-agents-use">
-					<div className="min-w-0">
-						<CardRowTitle theme={theme}>Let agents use System One</CardRowTitle>
-						<p className="text-xs opacity-70 mt-0.5">
-							{SYSTEM_ONE_AGENT_USE_DESCRIPTIONS[enabled ? 'on' : 'off']} One agent is switched off
-							on the Models tab of its own settings.
-						</p>
+			<SectionCard theme={theme} divided>
+				<div className="space-y-2">
+					<div
+						className="flex items-start justify-between gap-3"
+						data-testid="system-one-agents-use"
+					>
+						<div className="min-w-0">
+							<CardRowTitle theme={theme}>Let agents use System One</CardRowTitle>
+							<p className="text-xs opacity-70 mt-0.5">
+								{SYSTEM_ONE_AGENT_USE_DESCRIPTIONS[enabled ? 'on' : 'off']} One agent is switched
+								off on the Models tab of its own settings.
+							</p>
+						</div>
+						<ToggleSwitch
+							theme={theme}
+							checked={enabled}
+							onChange={(next) => void systemOne.set({ agents: { enabled: next } })}
+							disabled={disabled}
+							size="sm"
+							ariaLabel="Let agents use System One"
+						/>
 					</div>
-					<ToggleSwitch
-						theme={theme}
-						checked={enabled}
-						onChange={(next) => void systemOne.set({ agents: { enabled: next } })}
-						disabled={disabled}
-						size="sm"
-						ariaLabel="Let agents use System One"
-					/>
+					{blocker && (
+						<div data-testid="system-one-agents-blocker">
+							<CardWarning theme={theme}>{blocker}</CardWarning>
+						</div>
+					)}
 				</div>
-				{blocker && (
-					<div data-testid="system-one-agents-blocker">
-						<CardWarning theme={theme}>{blocker}</CardWarning>
-					</div>
-				)}
 
 				{report && <BudgetRows theme={theme} report={report} systemOne={systemOne} />}
 
 				<SpendToday theme={theme} usage={usage.report} />
 
-				<div className="flex flex-wrap items-center gap-2">
-					<CardRowTitle theme={theme}>Spend per agent</CardRowTitle>
-					<select
-						aria-label="Show spend since"
-						value={windowId}
-						onChange={(event) => {
-							if (isUsageWindowId(event.target.value)) setWindowId(event.target.value);
-						}}
-						className="p-1.5 rounded border bg-transparent outline-none text-xs"
-						style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
-						data-testid="system-one-agents-window"
-					>
-						{USAGE_WINDOWS.map((choice) => (
-							<option key={choice.id} value={choice.id}>
-								{choice.label}
-							</option>
-						))}
-					</select>
-					<div className="ml-auto">
-						<CardButton
-							theme={theme}
-							icon={RefreshCw}
-							label={usage.loading ? 'Reading...' : 'Refresh'}
-							onClick={() => void usage.refresh()}
-							disabled={usage.loading}
-							testId="system-one-agents-refresh"
-						/>
+				<div className="space-y-2">
+					<div className="flex flex-wrap items-center gap-2">
+						<CardRowTitle theme={theme}>Spend per agent</CardRowTitle>
+						<div className="ml-auto flex items-center gap-2">
+							<select
+								aria-label="Show spend since"
+								value={windowId}
+								onChange={(event) => {
+									if (isUsageWindowId(event.target.value)) setWindowId(event.target.value);
+								}}
+								className="p-1.5 rounded border bg-transparent outline-none text-xs"
+								style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
+								data-testid="system-one-agents-window"
+							>
+								{USAGE_WINDOWS.map((choice) => (
+									<option key={choice.id} value={choice.id}>
+										{choice.label}
+									</option>
+								))}
+							</select>
+							<CardButton
+								theme={theme}
+								icon={RefreshCw}
+								label={usage.loading ? 'Reading...' : 'Refresh'}
+								onClick={() => void usage.refresh()}
+								disabled={usage.loading}
+								testId="system-one-agents-refresh"
+							/>
+						</div>
 					</div>
-				</div>
 
-				{usage.error && (
-					<p
-						className="text-xs select-text"
-						style={{ color: theme.colors.error }}
-						data-testid="system-one-agents-error"
-					>
-						{usage.error}
-					</p>
-				)}
-				{usage.report?.notice && (
-					<div data-testid="system-one-agents-notice">
-						<CardWarning theme={theme}>{usage.report.notice}</CardWarning>
-					</div>
-				)}
-				{usage.report && <SpendTable theme={theme} usage={usage.report} />}
+					{usage.error && (
+						<p
+							className="text-xs select-text"
+							style={{ color: theme.colors.error }}
+							data-testid="system-one-agents-error"
+						>
+							{usage.error}
+						</p>
+					)}
+					{usage.report?.notice && (
+						<div data-testid="system-one-agents-notice">
+							<CardWarning theme={theme}>{usage.report.notice}</CardWarning>
+						</div>
+					)}
+					{usage.report && <SpendTable theme={theme} usage={usage.report} />}
+				</div>
 			</SectionCard>
 		</div>
 	);
@@ -231,53 +237,59 @@ function BudgetRows({ theme, report, systemOne }: BudgetRowsProps) {
 
 	return (
 		<>
-			<div className="space-y-2" data-testid="system-one-agents-daily-budget">
-				<FormInput
+			<div data-testid="system-one-agents-daily-budget">
+				<FieldSettingRow
 					theme={theme}
-					label="Daily budget (US dollars, all agents)"
+					title="Daily budget (US dollars, all agents)"
+					description={`The most all agents together may spend in a local day, from 0 to ${SYSTEM_ONE_MAX_DAILY_BUDGET_USD}. A request over it is refused by name and sends nothing. 0 refuses every agent request.${unpriced ? ' The engine in force has no price, so a budget above 0 never binds.' : ''}`}
 					value={daily}
 					onChange={setDaily}
 					onSubmit={saveDaily}
 					submitEnabled={dailyChanged && !disabled}
 					placeholder="1"
 					error={dailyParse.ok ? undefined : dailyParse.message}
-					helperText={`The most all agents together may spend in a local day, from 0 to ${SYSTEM_ONE_MAX_DAILY_BUDGET_USD}. A request over it is refused by name and sends nothing. 0 refuses every agent request.${unpriced ? ' The engine in force has no price, so a budget above 0 never binds.' : ''}`}
 					disabled={disabled}
+					width="narrow"
 					testId="system-one-agents-daily-budget-input"
-				/>
-				<CardButton
-					theme={theme}
-					icon={Check}
-					label="Save"
-					onClick={saveDaily}
-					disabled={!dailyChanged || disabled}
-					primary
-					testId="system-one-agents-daily-budget-save"
+					actions={
+						<CardButton
+							theme={theme}
+							icon={Check}
+							label="Save"
+							onClick={saveDaily}
+							disabled={!dailyChanged || disabled}
+							primary
+							testId="system-one-agents-daily-budget-save"
+						/>
+					}
 				/>
 			</div>
 
-			<div className="space-y-2" data-testid="system-one-agents-own-budget">
-				<FormInput
+			<div data-testid="system-one-agents-own-budget">
+				<FieldSettingRow
 					theme={theme}
-					label="Budget per agent (optional)"
+					title="Budget per agent (optional)"
+					description="The most one agent may spend in a local day. Empty means an agent is held only by the daily budget."
 					value={own}
 					onChange={setOwn}
 					onSubmit={saveOwn}
 					submitEnabled={ownChanged && !disabled}
 					placeholder="no cap of its own"
 					error={ownParse && !ownParse.ok ? ownParse.message : undefined}
-					helperText="The most one agent may spend in a local day. Empty means an agent is held only by the daily budget."
 					disabled={disabled}
+					width="narrow"
 					testId="system-one-agents-own-budget-input"
-				/>
-				<CardButton
-					theme={theme}
-					icon={Check}
-					label="Save"
-					onClick={saveOwn}
-					disabled={!ownChanged || disabled}
-					primary
-					testId="system-one-agents-own-budget-save"
+					actions={
+						<CardButton
+							theme={theme}
+							icon={Check}
+							label="Save"
+							onClick={saveOwn}
+							disabled={!ownChanged || disabled}
+							primary
+							testId="system-one-agents-own-budget-save"
+						/>
+					}
 				/>
 			</div>
 		</>
@@ -293,8 +305,8 @@ function SpendToday({ theme, usage }: { theme: Theme; usage: SystemOneUsageRepor
 		<div className="space-y-1" data-testid="system-one-agents-today">
 			<CardRowTitle theme={theme}>Spent today</CardRowTitle>
 			<p
-				className="text-xs select-text"
-				style={{ color: spent ? theme.colors.warning : theme.colors.textDim }}
+				className={`text-xs select-text ${spent ? '' : 'opacity-70'}`}
+				style={spent ? { color: theme.colors.warning } : undefined}
 			>
 				{formatSystemOneCost(budget.spentTodayUsd)} of {formatSystemOneCost(budget.dailyBudgetUsd)}{' '}
 				by all agents, {formatSystemOneCost(budget.remainingTodayUsd)} left.{' '}
