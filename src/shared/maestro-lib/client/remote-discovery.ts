@@ -32,7 +32,17 @@ import { resolveSshPath } from '../launch/ssh-path';
 /** Where Maestro.app keeps the CLI bundle on a Mac remote with no `maestro-cli` on PATH. */
 export const MAC_APP_CLI_PATH = '/Applications/Maestro.app/Contents/Resources/maestro-cli.js';
 
-/** How the remote ran `maestro-cli`: the command on PATH, or `node` on the Maestro.app bundle. */
+/**
+ * The app binary that runs {@link MAC_APP_CLI_PATH} as Node (`ELECTRON_RUN_AS_NODE=1`), as the
+ * `maestro-cli` shim the app installs does. Only this runtime loads the app's better-sqlite3 and
+ * node-pty: a host started under a system `node` ran with no Cue and no stats (2026-12-21).
+ */
+export const MAC_APP_BINARY_PATH = '/Applications/Maestro.app/Contents/MacOS/Maestro';
+
+/**
+ * How the remote ran `maestro-cli`: the command on PATH, or the Maestro.app bundle (under the app
+ * binary, else `node`).
+ */
 export type RemoteCliLauncher = 'path' | 'app-bundle';
 
 /**
@@ -121,16 +131,28 @@ const NO_NODE_FIX =
 
 /**
  * A POSIX shell script that finds the remote's `maestro-cli` (PATH first, then the Maestro.app
- * bundle under `node`), prints which one and its version, then runs each invocation in turn with
- * it. Exits 127 with a `none` / `no-node` marker when there is no usable CLI. Exported so the
- * `remote-host` verbs run their own CLI calls through the same lookup.
+ * bundle under the app binary, or under `node` when the binary is missing), prints which one and
+ * its version, then runs each invocation in turn with it. Exits 127 with a `none` / `no-node`
+ * marker when there is no usable CLI. Exported so the `remote-host` verbs run their own CLI calls
+ * through the same lookup.
  */
 export function buildRemoteMaestroCliScript(...invocations: string[][]): string {
-	const app = shellEscape(MAC_APP_CLI_PATH);
+	return buildRemoteMaestroCliScriptFor(MAC_APP_CLI_PATH, MAC_APP_BINARY_PATH, invocations);
+}
+
+/** {@link buildRemoteMaestroCliScript} with the app bundle paths given (tests pass their own). */
+export function buildRemoteMaestroCliScriptFor(
+	appCli: string,
+	appBinary: string,
+	invocations: string[][]
+): string {
+	const app = shellEscape(appCli);
+	const bin = shellEscape(appBinary);
 	const lookup =
 		'if command -v maestro-cli >/dev/null 2>&1; then _via=path; _mc() { maestro-cli "$@"; }; ' +
 		`elif [ -f ${app} ]; then ` +
-		`if command -v node >/dev/null 2>&1; then _via=app-bundle; _mc() { node ${app} "$@"; }; ` +
+		`if [ -x ${bin} ]; then _via=app-bundle; _mc() { ELECTRON_RUN_AS_NODE=1 ${bin} ${app} "$@"; }; ` +
+		`elif command -v node >/dev/null 2>&1; then _via=app-bundle; _mc() { node ${app} "$@"; }; ` +
 		`else echo "${LAUNCHER_MARKER}${NO_NODE}"; exit 127; fi; ` +
 		`else echo "${LAUNCHER_MARKER}${NOT_FOUND}"; exit 127; fi`;
 	const announce = `echo "${LAUNCHER_MARKER}$_via"; echo "${VERSION_MARKER}$(_mc --version 2>/dev/null | head -n 1)"`;
