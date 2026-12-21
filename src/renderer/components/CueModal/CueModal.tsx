@@ -32,6 +32,7 @@ import { cueService } from '../../services/cue';
 import { useCueDirtyStore } from '../../stores/cueDirtyStore';
 import { useCueGraphData } from '../../hooks/cue/useCueGraphData';
 import { useCueToggle } from '../../hooks/cue/useCueToggle';
+import { useCueFleetSummary } from '../../hooks/cue/useCueFleetSummary';
 import { CueModalHeader, CUE_MODAL_TAB_IDS, type CueModalTab } from './CueModalHeader';
 import { CueDashboard } from './CueDashboard';
 import { ActivityLog } from './ActivityLog';
@@ -67,7 +68,6 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 		activeRuns,
 		activityLog,
 		queueStatus,
-		eventCount,
 		loading,
 		error,
 		leaseBlockedReason,
@@ -188,6 +188,22 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 		};
 	}, []);
 
+	// The fleet panels are only fetched while the Dashboard tab is showing: the
+	// summary is a few aggregate queries, but there is no reason to poll them
+	// behind another tab.
+	const {
+		summary: fleetSummary,
+		error: fleetError,
+		refresh: refreshFleet,
+	} = useCueFleetSummary(activeTab === 'dashboard');
+
+	// Which agent's Pipeline List section to show: from a right-click "open
+	// Cue" on that agent, or from a Needs attention row. A new object per
+	// request, so asking for the same agent twice still scrolls to it.
+	const [focusAgent, setFocusAgent] = useState<{ sessionId: string } | null>(() =>
+		cueModalData?.focusSessionId ? { sessionId: cueModalData.focusSessionId } : null
+	);
+
 	const handleEditYaml = useCallback((session: CueSessionStatus) => {
 		getModalActions().openCueYamlEditor(session.sessionId, session.projectRoot);
 	}, []);
@@ -295,10 +311,40 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 	// Wrap tab switching so navigating away from the pipeline tab clears the
 	// pending selection token - prevents a stale nonce from re-snapping the editor
 	// to the "View in Graph" target on the next remount.
+	// Leaving Pipeline List likewise drops a consumed agent focus, so coming back
+	// keeps the user's own grouping, filter and search.
 	const handleSetActiveTab = useCallback((tab: CueModalTab) => {
 		if (tab !== 'pipeline') setPendingGraphTarget(null);
+		if (tab !== 'pipeline-list') setFocusAgent(null);
 		setActiveTab(tab);
 	}, []);
+
+	// A right-click "open Cue" on another agent while the modal is already open
+	// replaces the modal data without remounting: apply its tab and focus too.
+	const appliedModalDataRef = useRef(cueModalData);
+	useEffect(() => {
+		if (cueModalData === appliedModalDataRef.current) return;
+		appliedModalDataRef.current = cueModalData;
+		if (!cueModalData?.focusSessionId) return;
+		setFocusAgent({ sessionId: cueModalData.focusSessionId });
+		if (cueModalData.initialTab) handleSetActiveTab(cueModalData.initialTab);
+	}, [cueModalData, handleSetActiveTab]);
+
+	const handleOpenAgent = useCallback(
+		(sessionId: string) => {
+			setFocusAgent({ sessionId });
+			handleSetActiveTab('pipeline-list');
+		},
+		[handleSetActiveTab]
+	);
+
+	// Fleet panels name pipelines; the graph selects them by id.
+	const handleOpenPipelineByName = useCallback(
+		(pipelineName: string) => {
+			handleViewInGraph(dashboardPipelines.find((p) => p.name === pipelineName)?.id ?? null);
+		},
+		[dashboardPipelines, handleViewInGraph]
+	);
 
 	// Cmd/Ctrl+Shift+[/] cycles between tabs. Disabled while help is open
 	// so the help view's keyboard handlers stay in charge.
@@ -313,11 +359,13 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 	const handleCloseHelp = useCallback(() => setShowHelp(false), []);
 
 	// Retry re-fetches both streams so a transient graph-fetch failure and a
-	// main Cue status failure both clear on one click.
+	// main Cue status failure both clear on one click. The fleet summary only
+	// matters on the Dashboard, which fetches it again whenever it is shown.
 	const handleRetry = useCallback(() => {
 		refresh();
 		refreshGraphData();
-	}, [refresh, refreshGraphData]);
+		if (activeTab === 'dashboard') void refreshFleet();
+	}, [refresh, refreshGraphData, refreshFleet, activeTab]);
 	const resizableModal = useResizableModal({
 		resizeKey: 'cue',
 		defaultSize: { width: 1200, height: 760 },
@@ -381,21 +429,17 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 									onRetry={handleRetry}
 									sessions={sessions}
 									activeRuns={activeRuns}
-									activityLog={activityLog}
 									queueStatus={queueStatus}
-									graphSessions={graphSessions}
 									dashboardPipelines={dashboardPipelines}
 									subscriptionPipelineMap={subscriptionPipelineMap}
-									executionCount={eventCount}
+									fleet={fleetSummary}
+									fleetError={fleetError}
 									activeRunsExpanded={activeRunsExpanded}
 									setActiveRunsExpanded={setActiveRunsExpanded}
-									onViewInGraph={handleViewInGraphFromSession}
-									onEditYaml={handleEditYaml}
-									onRemoveCue={handleRemoveCue}
-									onTriggerSubscription={triggerSubscription}
+									onOpenPipeline={handleOpenPipelineByName}
+									onOpenAgent={handleOpenAgent}
 									onStopRun={stopRun}
 									onStopAll={stopAll}
-									focusSessionId={cueModalData?.focusSessionId}
 								/>
 							</div>
 						) : activeTab === 'scheduled' ? (
@@ -420,6 +464,12 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 								onViewInGraph={handleViewInGraph}
 								onTriggerSubscription={triggerSubscription}
 								onPipelinesChanged={handleRetry}
+								cueAgents={sessions}
+								queueStatus={queueStatus}
+								focusAgent={focusAgent}
+								onEditYaml={handleEditYaml}
+								onRemoveCue={handleRemoveCue}
+								onViewAgentInGraph={handleViewInGraphFromSession}
 							/>
 						) : activeTab === 'activity' ? (
 							<div className="flex-1 min-h-0 px-5 py-4 select-text">

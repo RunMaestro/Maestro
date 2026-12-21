@@ -20,12 +20,13 @@
  * is one set in both places.
  */
 
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
 	AlertTriangle,
 	Bot,
 	ChevronDown,
 	ChevronRight,
+	FileCode,
 	GitFork,
 	PauseCircle,
 	Pencil,
@@ -33,12 +34,13 @@ import {
 	PlayCircle,
 	Search,
 	Terminal,
+	Trash2,
 	X,
 	Zap,
 } from 'lucide-react';
 import type { Group, Theme } from '../../types';
 import type { CuePipeline, CueGraphSession } from '../../../shared/cue-pipeline-types';
-import type { CueRunResult } from '../../../shared/cue/contracts';
+import type { CueRunResult, CueSessionStatus } from '../../../shared/cue/contracts';
 import {
 	describePipeline,
 	derivePipelineHealth,
@@ -60,8 +62,14 @@ import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { cueService } from '../../services/cue';
 import { notifyToast } from '../../stores/notificationStore';
-import { PipelineDot } from './StatusDot';
-import { formatDuration, formatRelativeTime } from './cueModalUtils';
+import { PipelineDot, StatusDot } from './StatusDot';
+import {
+	AGENT_CUE_STATE_LABELS,
+	agentCueState,
+	agentRunNowPlan,
+	formatDuration,
+	formatRelativeTime,
+} from './cueModalUtils';
 
 export interface PipelineListTabProps {
 	theme: Theme;
@@ -82,6 +90,31 @@ export interface PipelineListTabProps {
 	onTriggerSubscription: (subscriptionName: string) => void;
 	/** Refetch graph data after a rename or a suspend lands on disk. */
 	onPipelinesChanged: () => void;
+	/**
+	 * Every agent with a cue.yaml. Feeds the By agent headers, including agents
+	 * that own no pipeline (a cue.yaml with nothing they run, or a shared one
+	 * they do not own).
+	 */
+	cueAgents: CueSessionStatus[];
+	/** Queued events per agent id. */
+	queueStatus: Record<string, number>;
+	/**
+	 * Show this agent's section: set when Cue was opened from one agent's
+	 * right-click menu. A new object per request, so asking twice re-applies.
+	 */
+	focusAgent?: { sessionId: string } | null;
+	onEditYaml: (agent: CueSessionStatus) => void;
+	onRemoveCue: (agent: CueSessionStatus) => void;
+	/** Open the Pipeline Graph scoped to this agent's pipelines. */
+	onViewAgentInGraph: (agent: CueSessionStatus) => void;
+}
+
+/** What a By agent header knows about its agent beyond the rows under it. */
+interface AgentSectionInfo {
+	status: CueSessionStatus;
+	queued: number;
+	runNow: ReturnType<typeof agentRunNowPlan>;
+	focused: boolean;
 }
 
 type StatusFilter = 'all' | 'attention' | 'running' | 'quiet';
@@ -142,7 +175,9 @@ const UNFILED_SECTION_KEY = 'unfiled';
 function groupRows(
 	rows: PipelineRow[],
 	mode: Exclude<GroupMode, 'none'>,
-	groups: Group[]
+	groups: Group[],
+	/** By agent only: agents to show a section for even with no row under them. */
+	emptyAgents: ReadonlyArray<{ id: string; name: string }> = []
 ): PipelineSection[] {
 	const groupLabel = new Map(
 		groups.map((group) => [group.id, `${group.emoji ? `${group.emoji} ` : ''}${group.name}`])
@@ -161,6 +196,12 @@ function groupRows(
 		const section = sections.get(key) ?? { key, label, rows: [] };
 		section.rows.push(row);
 		sections.set(key, section);
+	}
+	if (mode === 'agent') {
+		for (const agent of emptyAgents) {
+			const key = `id:${agent.id}`;
+			if (!sections.has(key)) sections.set(key, { key, label: agent.name, rows: [] });
+		}
 	}
 	return Array.from(sections.values()).sort((a, b) => {
 		if (a.key === UNFILED_SECTION_KEY) return 1;
@@ -188,11 +229,28 @@ export function PipelineListTab({
 	onViewInGraph,
 	onTriggerSubscription,
 	onPipelinesChanged,
+	cueAgents,
+	queueStatus,
+	focusAgent,
+	onEditYaml,
+	onRemoveCue,
+	onViewAgentInGraph,
 }: PipelineListTabProps) {
 	const [query, setQuery] = useState('');
 	const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
 	const [sortMode, setSortMode] = useState<SortMode>('health');
-	const [groupMode, setGroupMode] = useState<GroupMode>('none');
+	// Opened for one agent: start grouped by agent, so its section is there to land on.
+	const [groupMode, setGroupMode] = useState<GroupMode>(() => (focusAgent ? 'agent' : 'none'));
+
+	// A focus request lands on the agent's section: grouped by agent, with no
+	// search or filter that could hide it. Keyed on the request object, which is
+	// new on every request, so asking twice for one agent still works.
+	useEffect(() => {
+		if (!focusAgent) return;
+		setGroupMode('agent');
+		setStatusFilter('all');
+		setQuery('');
+	}, [focusAgent]);
 	// Pipelines with a suspend/resume write in flight, so their buttons cannot
 	// be clicked twice while the first write is still landing.
 	const [pendingNames, setPendingNames] = useState<ReadonlySet<string>>(() => new Set());
@@ -441,10 +499,32 @@ export function PipelineListTab({
 		});
 	}, [rows, query, statusFilter, sortMode]);
 
-	const sections = useMemo<PipelineSection[] | null>(
-		() => (groupMode === 'none' ? null : groupRows(visibleRows, groupMode, groups)),
-		[visibleRows, groupMode, groups]
-	);
+	// Agents with no pipeline under them only appear in the unfiltered view:
+	// with a search or filter on, an empty section matches nothing.
+	const unfiltered = query.trim() === '' && statusFilter === 'all';
+	const sections = useMemo<PipelineSection[] | null>(() => {
+		if (groupMode === 'none') return null;
+		const emptyAgents = unfiltered
+			? cueAgents.map((a) => ({ id: a.sessionId, name: a.sessionName }))
+			: [];
+		return groupRows(visibleRows, groupMode, groups, emptyAgents);
+	}, [visibleRows, groupMode, groups, unfiltered, cueAgents]);
+
+	const agentInfoFor = (sectionKey: string): AgentSectionInfo | undefined => {
+		if (groupMode !== 'agent' || !sectionKey.startsWith('id:')) return undefined;
+		const sessionId = sectionKey.slice(3);
+		const status = cueAgents.find((a) => a.sessionId === sessionId);
+		if (!status) return undefined;
+		return {
+			status,
+			queued: queueStatus[sessionId] ?? 0,
+			runNow: agentRunNowPlan(
+				graphSessions.find((gs) => gs.sessionId === sessionId),
+				status.enabled
+			),
+			focused: focusAgent?.sessionId === sessionId,
+		};
+	};
 
 	const renderRow = (row: PipelineRow) => (
 		<PipelineListRow
@@ -598,11 +678,11 @@ export function PipelineListTab({
 
 			{/* Body */}
 			<div className="flex-1 min-h-0 overflow-y-auto space-y-2 select-text">
-				{pipelines.length === 0 ? (
+				{pipelines.length === 0 && !sections?.length ? (
 					<div className="text-sm py-8 text-center" style={{ color: theme.colors.textDim }}>
 						No pipelines yet. Build one on the Pipeline Graph tab.
 					</div>
-				) : visibleRows.length === 0 ? (
+				) : visibleRows.length === 0 && !sections?.length ? (
 					<div className="text-xs py-8 text-center" style={{ color: theme.colors.textDim }}>
 						No pipelines match the current search and filter.
 					</div>
@@ -614,6 +694,12 @@ export function PipelineListTab({
 							theme={theme}
 							pendingNames={pendingNames}
 							onSetEnabled={setPipelinesEnabled}
+							agent={agentInfoFor(section.key)}
+							focusRequest={focusAgent}
+							onTriggerSubscription={onTriggerSubscription}
+							onEditYaml={onEditYaml}
+							onRemoveCue={onRemoveCue}
+							onViewAgentInGraph={onViewAgentInGraph}
 						>
 							{section.rows.map(renderRow)}
 						</PipelineSectionBlock>
@@ -739,14 +825,35 @@ function PipelineSectionBlock({
 	theme,
 	pendingNames,
 	onSetEnabled,
+	agent,
+	focusRequest,
+	onTriggerSubscription,
+	onEditYaml,
+	onRemoveCue,
+	onViewAgentInGraph,
 	children,
 }: {
 	section: PipelineSection;
 	theme: Theme;
 	pendingNames: ReadonlySet<string>;
 	onSetEnabled: (names: string[], enabled: boolean) => void;
+	/** Set on a By agent section whose agent has a cue.yaml. */
+	agent?: AgentSectionInfo;
+	focusRequest?: object | null;
+	onTriggerSubscription: (subscriptionName: string) => void;
+	onEditYaml: (agent: CueSessionStatus) => void;
+	onRemoveCue: (agent: CueSessionStatus) => void;
+	onViewAgentInGraph: (agent: CueSessionStatus) => void;
 	children: React.ReactNode;
 }) {
+	const sectionRef = useRef<HTMLElement>(null);
+	const focused = agent?.focused ?? false;
+	// Bring the right-clicked agent into view. `nearest` so a section already on
+	// screen does not jump; keyed on the request so a repeat request re-scrolls.
+	useEffect(() => {
+		if (focused) sectionRef.current?.scrollIntoView?.({ block: 'nearest' });
+	}, [focused, focusRequest]);
+
 	// Only pipelines with members on disk can be switched; an unsaved one has
 	// nothing to flip.
 	const toSuspend: string[] = [];
@@ -764,8 +871,37 @@ function PipelineSectionBlock({
 		'flex items-center gap-1 px-2 py-0.5 rounded text-xs hover:opacity-80 transition-opacity disabled:opacity-40 disabled:cursor-default';
 
 	return (
-		<section className="space-y-2" data-testid={`pipeline-section-${section.key}`}>
-			<div className="flex items-center gap-2 pt-1">
+		<section
+			ref={sectionRef}
+			className="space-y-2 rounded-md"
+			style={
+				focused
+					? {
+							backgroundColor: `${theme.colors.accent}1a`,
+							boxShadow: `0 0 0 6px ${theme.colors.accent}1a`,
+						}
+					: undefined
+			}
+			data-testid={`pipeline-section-${section.key}`}
+			data-focused={focused || undefined}
+		>
+			<div className="flex items-center gap-2 pt-1 flex-wrap">
+				{agent?.status.ownershipWarning && (
+					<span
+						role="img"
+						tabIndex={0}
+						title={agent.status.ownershipWarning}
+						aria-label={agent.status.ownershipWarning}
+						className="inline-flex focus:outline-none focus-visible:ring-1 focus-visible:ring-current rounded"
+						data-testid="pipeline-section-ownership-warning"
+					>
+						<AlertTriangle
+							className="w-3.5 h-3.5 flex-shrink-0"
+							style={{ color: theme.colors.error }}
+							aria-hidden="true"
+						/>
+					</span>
+				)}
 				<h4
 					className="text-xs font-bold uppercase tracking-wider truncate"
 					style={{ color: theme.colors.textMain }}
@@ -776,6 +912,7 @@ function PipelineSectionBlock({
 				<span className="text-xs flex-shrink-0" style={{ color: theme.colors.textDim }}>
 					{plural(count)}
 				</span>
+				{agent && <AgentStateBadge agent={agent} theme={theme} />}
 				<span className="flex-1" />
 				{toResume.length > 0 && (
 					<button
@@ -801,9 +938,128 @@ function PipelineSectionBlock({
 						Suspend all
 					</button>
 				)}
+				{agent && (
+					<AgentActions
+						agent={agent}
+						theme={theme}
+						className={actionClass}
+						onTriggerSubscription={onTriggerSubscription}
+						onEditYaml={onEditYaml}
+						onRemoveCue={onRemoveCue}
+						onViewAgentInGraph={onViewAgentInGraph}
+					/>
+				)}
 			</div>
+			{count === 0 && agent && (
+				<div className="text-xs pl-1 pb-1" style={{ color: theme.colors.textDim }}>
+					{agent.status.ownershipWarning
+						? 'Owns no pipeline: another agent owns this cue.yaml.'
+						: 'No pipeline runs on this agent. Its cue.yaml has no subscription for it.'}
+				</div>
+			)}
 			{children}
 		</section>
+	);
+}
+
+/** "Active", "Failing: name (3x)", "Paused" or "No Config", plus the queue depth. */
+function AgentStateBadge({ agent, theme }: { agent: AgentSectionInfo; theme: Theme }) {
+	const state = agentCueState(agent.status);
+	const failing = state === 'failing' ? (agent.status.failingSubscriptions ?? []) : [];
+	return (
+		<span
+			className="flex items-center gap-1.5 text-xs min-w-0"
+			data-testid="pipeline-section-agent-state"
+			title={
+				failing.length > 0
+					? failing
+							.map((f) => `${f.subscriptionName}: ${f.consecutiveFailures} failed in a row`)
+							.join('\n')
+					: undefined
+			}
+		>
+			<StatusDot status={state} theme={theme} />
+			<span
+				className="truncate"
+				style={{ color: state === 'failing' ? theme.colors.error : theme.colors.textDim }}
+			>
+				{state === 'failing'
+					? `Failing: ${failing.map((f) => `${f.subscriptionName} (${f.consecutiveFailures}x)`).join(', ')}`
+					: AGENT_CUE_STATE_LABELS[state]}
+			</span>
+			{agent.queued > 0 && (
+				<span className="flex-shrink-0" style={{ color: theme.colors.textDim }}>
+					· {agent.queued} queued
+				</span>
+			)}
+		</span>
+	);
+}
+
+/** Run Now for the whole agent, Edit YAML, the agent-scoped graph, and Remove cue.yaml. */
+function AgentActions({
+	agent,
+	theme,
+	className,
+	onTriggerSubscription,
+	onEditYaml,
+	onRemoveCue,
+	onViewAgentInGraph,
+}: {
+	agent: AgentSectionInfo;
+	theme: Theme;
+	className: string;
+	onTriggerSubscription: (subscriptionName: string) => void;
+	onEditYaml: (agent: CueSessionStatus) => void;
+	onRemoveCue: (agent: CueSessionStatus) => void;
+	onViewAgentInGraph: (agent: CueSessionStatus) => void;
+}) {
+	const { status, runNow } = agent;
+	return (
+		<>
+			{runNow && (
+				<button
+					onClick={() => runNow.subscriptionNames.forEach((name) => onTriggerSubscription(name))}
+					className={className}
+					style={{ color: theme.colors.success }}
+					title={runNow.tooltip}
+					data-testid="pipeline-section-run-now"
+				>
+					<Play className="w-3 h-3" />
+					Run Now
+				</button>
+			)}
+			<button
+				onClick={() => onEditYaml(status)}
+				className={className}
+				style={{ color: theme.colors.textDim }}
+				title="Edit cue.yaml"
+				data-testid="pipeline-section-edit-yaml"
+			>
+				<FileCode className="w-3 h-3" />
+				Edit YAML
+			</button>
+			<button
+				onClick={() => onViewAgentInGraph(status)}
+				className={className}
+				style={{ color: theme.colors.textDim }}
+				title="Open this agent's pipelines on the Pipeline Graph tab"
+				data-testid="pipeline-section-graph"
+			>
+				<GitFork className="w-3 h-3" />
+				Graph
+			</button>
+			<button
+				onClick={() => onRemoveCue(status)}
+				className={className}
+				style={{ color: theme.colors.error }}
+				title="Remove cue.yaml"
+				aria-label="Remove cue.yaml"
+				data-testid="pipeline-section-remove-cue"
+			>
+				<Trash2 className="w-3 h-3" />
+			</button>
+		</>
 	);
 }
 

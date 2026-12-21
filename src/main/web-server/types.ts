@@ -4,6 +4,7 @@
  */
 
 import type { AutoRunBroadcastState } from '../../shared/autoRunBroadcast';
+import type { CueFleetRequest, CueFleetResponse } from '../../shared/cue/fleet-summary';
 import type { DesktopTabEntry } from '../../shared/desktopTabs';
 import type { SnoozeCommandRequest, SnoozeCommandResult } from '../../shared/snoozeCommands';
 import type { DraftCommandRequest, DraftCommandResult } from '../../shared/draftCommands';
@@ -1618,6 +1619,7 @@ export type ToggleCueSubscriptionCallback = (
 	subscriptionId: string,
 	enabled: boolean
 ) => Promise<boolean>;
+export type GetCueFleetCallback = (request: CueFleetRequest) => Promise<CueFleetResponse | null>;
 export type GetCueActivityCallback = (
 	sessionId?: string,
 	limit?: number

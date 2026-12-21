@@ -4784,7 +4784,12 @@ interface MaestroAPI {
 		getActiveRuns: () => Promise<CueRunResult[]>;
 		getRunLiveOutput: (runId: string) => Promise<{ stdout: string; stderr: string } | null>;
 		getActivityLog: (limit?: number) => Promise<CueRunResult[]>;
-		getEventCount: () => Promise<number>;
+		getFleetSummary: () => Promise<import('../shared/cue/fleet-summary').CueFleetSummary>;
+		getFleetHourRuns: (options: {
+			startMs: number;
+			endMs: number;
+			includeHeartbeats: boolean;
+		}) => Promise<import('../shared/cue/fleet-summary').CueFleetRunGroup[]>;
 		enable: () => Promise<void>;
 		disable: () => Promise<void>;
 		/**

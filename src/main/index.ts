@@ -38,6 +38,7 @@ import {
 import { CueEngine } from './cue/cue-engine';
 import { createCueEngineLease } from './cue/cue-engine-lease';
 import { getCueSubscriptionTriggerStats } from './cue/cue-db';
+import { HOUR_MS } from '../shared/cue/fleet-summary';
 import { createCueSupervisorHooks } from './cue/cue-first-party';
 import { PianolaSupervisor } from './pianola/pianola-supervisor';
 import { PianolaRelearnScheduler } from './pianola/pianola-relearn-scheduler';
@@ -759,6 +760,19 @@ const createWebServer = createWebServerFactory({
 	getCueFailureStreaks: () => {
 		if (!cueEngine) return [];
 		return cueEngine.getFailureStreaks();
+	},
+	getCueFleet: (request) => {
+		if (!cueEngine) return null;
+		const summary = cueEngine.getFleetSummary();
+		if (request.hourStartMs === undefined) return { summary };
+		return {
+			summary,
+			hourRuns: cueEngine.getFleetHourRuns({
+				startMs: request.hourStartMs,
+				endMs: request.hourStartMs + HOUR_MS,
+				includeHeartbeats: request.includeHeartbeats === true,
+			}),
+		};
 	},
 	addGroupChatParticipant: async (chatId, agentId) => {
 		if (!processManager) return { success: false, error: 'Process manager not initialized' };

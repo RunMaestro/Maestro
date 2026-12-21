@@ -2,11 +2,12 @@
  * Tests for PipelineListTab - the Cue Pipeline List tab.
  *
  * Covers what the list promises the user: a prose description of each
- * pipeline, a health badge, search + filter + sort, the row actions, and
- * suspending pipelines one at a time or by owning agent / Left Bar group.
+ * pipeline, a health badge, search + filter + sort, the row actions,
+ * suspending pipelines one at a time or by owning agent / Left Bar group, and
+ * the By agent headers that carry each agent's Cue state and actions.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, within, waitFor, act } from '@testing-library/react';
 import { PipelineListTab } from '../../../../renderer/components/CueModal/PipelineListTab';
 
@@ -55,7 +56,12 @@ function pressEscape() {
 import { MODAL_PRIORITIES } from '../../../../renderer/constants/modalPriorities';
 import type { Theme } from '../../../../renderer/types';
 import type { CuePipeline, PipelineNode } from '../../../../shared/cue-pipeline-types';
-import type { CueRunResult } from '../../../../shared/cue/contracts';
+import type {
+	CueGraphSession,
+	CueRunResult,
+	CueSessionStatus,
+	CueSubscription,
+} from '../../../../shared/cue/contracts';
 
 const theme = {
 	colors: {
@@ -151,6 +157,9 @@ const onViewInGraph = vi.fn();
 const onTriggerSubscription = vi.fn();
 const onRetry = vi.fn();
 const onPipelinesChanged = vi.fn();
+const onEditYaml = vi.fn();
+const onRemoveCue = vi.fn();
+const onViewAgentInGraph = vi.fn();
 
 function renderList(overrides: Partial<React.ComponentProps<typeof PipelineListTab>> = {}) {
 	return render(
@@ -168,6 +177,11 @@ function renderList(overrides: Partial<React.ComponentProps<typeof PipelineListT
 			onViewInGraph={onViewInGraph}
 			onTriggerSubscription={onTriggerSubscription}
 			onPipelinesChanged={onPipelinesChanged}
+			cueAgents={[]}
+			queueStatus={{}}
+			onEditYaml={onEditYaml}
+			onRemoveCue={onRemoveCue}
+			onViewAgentInGraph={onViewAgentInGraph}
 			{...overrides}
 		/>
 	);
@@ -868,5 +882,478 @@ describe('PipelineListTab suspend and resume', () => {
 				expect.objectContaining({ type: 'info', title: '"Tasks" already suspended' })
 			)
 		);
+	});
+});
+
+// The per-agent actions that used to live in the Dashboard's sessions table
+// (Run Now, Edit YAML, the agent-scoped graph, Remove cue.yaml, queue depth,
+// the ownership warning) now ride on the By agent section headers.
+describe('PipelineListTab By agent headers', () => {
+	function sub(name: string, extras: Partial<CueSubscription> = {}): CueSubscription {
+		return {
+			name,
+			event: 'time.scheduled',
+			enabled: true,
+			prompt: 'go',
+			schedule_times: ['09:00'],
+			...extras,
+		};
+	}
+
+	function graphSession(
+		sessionId: string,
+		sessionName: string,
+		subscriptions: CueSubscription[]
+	): CueGraphSession {
+		return { sessionId, sessionName, toolType: 'claude-code', subscriptions };
+	}
+
+	function status(
+		sessionId: string,
+		sessionName: string,
+		overrides: Partial<CueSessionStatus> = {}
+	): CueSessionStatus {
+		return {
+			sessionId,
+			sessionName,
+			toolType: 'claude-code',
+			projectRoot: '/projects/shared',
+			enabled: true,
+			subscriptionCount: 1,
+			activeRuns: 0,
+			...overrides,
+		};
+	}
+
+	function failingStreak(subscriptionName: string, consecutiveFailures: number) {
+		return {
+			sessionId: 'alpha',
+			sessionName: 'Alpha',
+			subscriptionName,
+			consecutiveFailures,
+			firstFailedAt: '2026-12-20T03:00:00.000Z',
+			lastFailedAt: '2026-12-20T10:00:00.000Z',
+			lastStatus: 'failed' as const,
+			lastError: 'exit 1',
+			alertThreshold: 3,
+			failing: true,
+		};
+	}
+
+	// Alpha owns both pipelines. Nightly Digest's two subscriptions share one
+	// trigger, so the engine fires them together; Inbox Sweep's two do not.
+	// Bravo shares Alpha's cue.yaml without owning it; Charlie has a cue.yaml
+	// with nothing in it for Charlie.
+	const alphaSubs = [
+		sub('Nightly Digest', { pipeline_name: 'Nightly Digest' }),
+		sub('Nightly Digest-chain-1', { pipeline_name: 'Nightly Digest' }),
+		sub('Nightly Digest-paused', { pipeline_name: 'Nightly Digest', enabled: false }),
+		sub('Inbox Sweep', {
+			pipeline_name: 'Inbox Sweep',
+			event: 'time.heartbeat',
+			schedule_times: undefined,
+			interval_minutes: 30,
+		}),
+		sub('Inbox Sweep-files', {
+			pipeline_name: 'Inbox Sweep',
+			event: 'file.changed',
+			schedule_times: undefined,
+			watch: 'inbox/**',
+		}),
+	];
+	const graphSessions = [graphSession('alpha', 'Alpha', alphaSubs)];
+	const pipelines = [makePipeline('Nightly Digest'), makePipeline('Inbox Sweep')];
+	const alpha = status('alpha', 'Alpha', { subscriptionCount: alphaSubs.length });
+	const bravo = status('bravo', 'Bravo', {
+		subscriptionCount: 0,
+		ownershipWarning: 'Alpha owns this cue.yaml; its unowned subscriptions do not run here.',
+	});
+	const charlie = status('charlie', 'Charlie', { subscriptionCount: 0 });
+
+	function renderByAgent(overrides: Partial<React.ComponentProps<typeof PipelineListTab>> = {}) {
+		const view = renderList({
+			pipelines,
+			graphSessions: graphSessions as never,
+			cueAgents: [alpha, bravo, charlie],
+			queueStatus: { alpha: 3 },
+			...overrides,
+		});
+		if (!overrides.focusAgent) {
+			fireEvent.click(within(screen.getByTestId('pipeline-list-group')).getByText('By agent'));
+		}
+		return view;
+	}
+
+	const section = (id: string) => screen.getByTestId(`pipeline-section-id:${id}`);
+	const header = (id: string) => within(section(id));
+
+	describe('Run Now', () => {
+		it('fires each planned subscription exactly once, one per pipeline trigger', () => {
+			renderByAgent();
+			fireEvent.click(header('alpha').getByTestId('pipeline-section-run-now'));
+			// The chain-1 sibling shares Nightly Digest's trigger, so the engine
+			// already fires it with the first; the switched-off one never runs.
+			expect(onTriggerSubscription.mock.calls.map(([name]) => name)).toEqual([
+				'Nightly Digest',
+				'Inbox Sweep',
+				'Inbox Sweep-files',
+			]);
+		});
+
+		it('fires each subscription without a pipeline on its own', () => {
+			renderByAgent({
+				graphSessions: [
+					graphSession('alpha', 'Alpha', [sub('digest-a'), sub('digest-b')]),
+				] as never,
+			});
+			fireEvent.click(header('alpha').getByTestId('pipeline-section-run-now'));
+			expect(onTriggerSubscription).toHaveBeenCalledTimes(2);
+			expect(onTriggerSubscription).toHaveBeenCalledWith('digest-a');
+			expect(onTriggerSubscription).toHaveBeenCalledWith('digest-b');
+		});
+
+		it('fires both subscriptions of one pipeline whose heartbeats differ in interval', () => {
+			renderByAgent({
+				graphSessions: [
+					graphSession('alpha', 'Alpha', [
+						sub('fast', {
+							pipeline_name: 'Inbox Sweep',
+							event: 'time.heartbeat',
+							schedule_times: undefined,
+							interval_minutes: 5,
+						}),
+						sub('slow', {
+							pipeline_name: 'Inbox Sweep',
+							event: 'time.heartbeat',
+							schedule_times: undefined,
+							interval_minutes: 60,
+						}),
+					]),
+				] as never,
+			});
+			fireEvent.click(header('alpha').getByTestId('pipeline-section-run-now'));
+			expect(onTriggerSubscription.mock.calls.map(([name]) => name)).toEqual(['fast', 'slow']);
+		});
+
+		it('names the fan-out in its tooltip', () => {
+			renderByAgent({
+				graphSessions: [
+					graphSession('alpha', 'Alpha', [
+						sub('Nightly Digest', {
+							pipeline_name: 'Nightly Digest',
+							fan_out: ['Alpha', 'Bravo', 'Charlie'],
+						}),
+					]),
+				] as never,
+			});
+			expect(header('alpha').getByTestId('pipeline-section-run-now')).toHaveAttribute(
+				'title',
+				'Run Nightly Digest now - fans out to 3 agents'
+			);
+		});
+
+		it('counts the subscriptions it runs in its tooltip', () => {
+			renderByAgent();
+			// Every enabled subscription runs, including the ones the engine
+			// fires as part of a sibling's trigger group.
+			expect(header('alpha').getByTestId('pipeline-section-run-now')).toHaveAttribute(
+				'title',
+				'Run all 4 subscription(s) now'
+			);
+		});
+
+		it('is not offered while Cue is off for the agent', () => {
+			renderByAgent({ cueAgents: [{ ...alpha, enabled: false }, bravo, charlie] });
+			expect(header('alpha').queryByTestId('pipeline-section-run-now')).not.toBeInTheDocument();
+		});
+
+		it('is not offered for an agent with nothing to run', () => {
+			renderByAgent();
+			expect(header('bravo').queryByTestId('pipeline-section-run-now')).not.toBeInTheDocument();
+			expect(header('charlie').queryByTestId('pipeline-section-run-now')).not.toBeInTheDocument();
+		});
+	});
+
+	it('opens the agent cue.yaml in the editor', () => {
+		renderByAgent();
+		fireEvent.click(header('alpha').getByTestId('pipeline-section-edit-yaml'));
+		expect(onEditYaml).toHaveBeenCalledOnce();
+		expect(onEditYaml).toHaveBeenCalledWith(alpha);
+	});
+
+	it('asks to remove the agent cue.yaml', () => {
+		renderByAgent();
+		fireEvent.click(header('charlie').getByRole('button', { name: 'Remove cue.yaml' }));
+		expect(onRemoveCue).toHaveBeenCalledOnce();
+		expect(onRemoveCue).toHaveBeenCalledWith(charlie);
+	});
+
+	it('opens the graph scoped to the agent', () => {
+		renderByAgent();
+		fireEvent.click(header('alpha').getByTestId('pipeline-section-graph'));
+		expect(onViewAgentInGraph).toHaveBeenCalledOnce();
+		expect(onViewAgentInGraph).toHaveBeenCalledWith(alpha);
+		// The agent button is not a pipeline row's View in Graph.
+		expect(onViewInGraph).not.toHaveBeenCalled();
+	});
+
+	describe('state badge', () => {
+		const badge = (id: string) => header(id).getByTestId('pipeline-section-agent-state');
+
+		it('reads Active with its queue depth', () => {
+			renderByAgent();
+			expect(badge('alpha')).toHaveTextContent('Active· 3 queued');
+			expect(within(badge('alpha')).getByTestId('cue-status-dot-active')).toBeInTheDocument();
+		});
+
+		it('leaves the queue depth out when nothing is queued', () => {
+			renderByAgent();
+			expect(badge('charlie')).toHaveTextContent(/^No Config$/);
+		});
+
+		it('reads No Config for a cue.yaml with nothing for the agent', () => {
+			renderByAgent();
+			expect(within(badge('charlie')).getByTestId('cue-status-dot-none')).toBeInTheDocument();
+		});
+
+		it('reads Paused when Cue is off for the agent', () => {
+			renderByAgent({ cueAgents: [{ ...alpha, enabled: false }, bravo, charlie] });
+			expect(badge('alpha')).toHaveTextContent('Paused');
+		});
+
+		it('names each failing subscription, in red, with its streak in the tooltip', () => {
+			renderByAgent({
+				cueAgents: [
+					{
+						...alpha,
+						failingSubscriptions: [
+							failingStreak('Nightly Digest', 134),
+							failingStreak('Inbox Sweep', 3),
+						],
+					},
+					bravo,
+					charlie,
+				],
+			});
+			expect(badge('alpha')).toHaveTextContent(
+				'Failing: Nightly Digest (134x), Inbox Sweep (3x)· 3 queued'
+			);
+			expect(badge('alpha')).toHaveAttribute(
+				'title',
+				'Nightly Digest: 134 failed in a row\nInbox Sweep: 3 failed in a row'
+			);
+			expect(within(badge('alpha')).getByTestId('cue-status-dot-failing')).toHaveStyle({
+				backgroundColor: theme.colors.error,
+			});
+			expect(within(badge('alpha')).getByText(/^Failing:/)).toHaveStyle({
+				color: theme.colors.error,
+			});
+		});
+
+		it('keeps a paused agent Paused even with a leftover streak', () => {
+			renderByAgent({
+				cueAgents: [
+					{ ...alpha, enabled: false, failingSubscriptions: [failingStreak('Nightly Digest', 5)] },
+					bravo,
+					charlie,
+				],
+			});
+			expect(badge('alpha')).toHaveTextContent('Paused');
+			expect(badge('alpha')).not.toHaveTextContent('Failing');
+		});
+	});
+
+	describe('ownership warning', () => {
+		it('flags an agent that shares a cue.yaml it does not own, with the reason', () => {
+			renderByAgent();
+			const warning = header('bravo').getByTestId('pipeline-section-ownership-warning');
+			expect(warning).toHaveAttribute('title', bravo.ownershipWarning);
+			expect(warning).toHaveAccessibleName(bravo.ownershipWarning!);
+			expect(
+				header('bravo').getByText('Owns no pipeline: another agent owns this cue.yaml.')
+			).toBeInTheDocument();
+		});
+
+		it('does not flag an owner', () => {
+			renderByAgent();
+			expect(
+				header('alpha').queryByTestId('pipeline-section-ownership-warning')
+			).not.toBeInTheDocument();
+			expect(
+				header('charlie').queryByTestId('pipeline-section-ownership-warning')
+			).not.toBeInTheDocument();
+		});
+	});
+
+	describe('agents with no pipeline', () => {
+		it('get an empty section in the unfiltered view', () => {
+			renderByAgent();
+			const ids = screen.getAllByTestId(/^pipeline-section-/).map((el) => el.dataset.testid);
+			expect(ids).toEqual(
+				expect.arrayContaining([
+					'pipeline-section-id:alpha',
+					'pipeline-section-id:bravo',
+					'pipeline-section-id:charlie',
+				])
+			);
+			expect(header('alpha').getByText('2 pipelines')).toBeInTheDocument();
+			expect(header('charlie').getByText('0 pipelines')).toBeInTheDocument();
+			expect(
+				header('charlie').getByText(
+					'No pipeline runs on this agent. Its cue.yaml has no subscription for it.'
+				)
+			).toBeInTheDocument();
+			// Actions still reach an agent with nothing to list.
+			expect(header('charlie').getByTestId('pipeline-section-edit-yaml')).toBeInTheDocument();
+		});
+
+		it('are hidden while a search is on', () => {
+			renderByAgent();
+			fireEvent.change(screen.getByPlaceholderText('Search pipelines...'), {
+				target: { value: 'Nightly' },
+			});
+			expect(screen.getByTestId('pipeline-section-id:alpha')).toBeInTheDocument();
+			expect(screen.queryByTestId('pipeline-section-id:bravo')).not.toBeInTheDocument();
+			expect(screen.queryByTestId('pipeline-section-id:charlie')).not.toBeInTheDocument();
+		});
+
+		it('are hidden while a health filter is on', () => {
+			renderByAgent();
+			fireEvent.click(within(screen.getByTestId('pipeline-list-filter')).getByText('Quiet'));
+			expect(screen.queryByTestId('pipeline-section-id:bravo')).not.toBeInTheDocument();
+			expect(screen.queryByTestId('pipeline-section-id:charlie')).not.toBeInTheDocument();
+		});
+
+		it('keep the list from reading as empty when no pipeline exists yet', () => {
+			renderByAgent({ pipelines: [], graphSessions: [] as never });
+			expect(screen.getByTestId('pipeline-section-id:charlie')).toBeInTheDocument();
+			expect(screen.queryByText(/No pipelines yet/)).not.toBeInTheDocument();
+		});
+
+		it('are not listed in the flat view', () => {
+			renderList({ pipelines, graphSessions: graphSessions as never, cueAgents: [alpha, charlie] });
+			expect(screen.queryByTestId(/^pipeline-section-/)).not.toBeInTheDocument();
+			expect(screen.queryByText('Charlie')).not.toBeInTheDocument();
+		});
+	});
+
+	it('puts no agent actions on By group headers', () => {
+		renderList({
+			pipelines,
+			graphSessions: graphSessions as never,
+			agents: [{ id: 'alpha', groupId: 'g-ops' }] as never,
+			groups: [{ id: 'g-ops', name: 'Ops', emoji: '', collapsed: false }],
+			cueAgents: [alpha],
+		});
+		fireEvent.click(within(screen.getByTestId('pipeline-list-group')).getByText('By group'));
+		expect(screen.getByTestId('pipeline-section-id:g-ops')).toBeInTheDocument();
+		expect(screen.queryByTestId('pipeline-section-run-now')).not.toBeInTheDocument();
+		expect(screen.queryByTestId('pipeline-section-edit-yaml')).not.toBeInTheDocument();
+		expect(screen.queryByTestId('pipeline-section-agent-state')).not.toBeInTheDocument();
+	});
+
+	describe('focusAgent', () => {
+		let scrollIntoView: ReturnType<typeof vi.fn>;
+		const originalScrollIntoView = Element.prototype.scrollIntoView;
+
+		beforeEach(() => {
+			// jsdom does not implement scrollIntoView.
+			scrollIntoView = vi.fn();
+			Element.prototype.scrollIntoView = scrollIntoView as never;
+		});
+
+		afterEach(() => {
+			Element.prototype.scrollIntoView = originalScrollIntoView;
+		});
+
+		it('lands grouped by agent with that agent section marked and scrolled to', () => {
+			renderByAgent({ focusAgent: { sessionId: 'bravo' } });
+			expect(
+				within(screen.getByTestId('pipeline-list-group')).getByRole('radio', { name: 'By agent' })
+			).toHaveAttribute('aria-checked', 'true');
+			expect(section('bravo')).toHaveAttribute('data-focused', 'true');
+			expect(section('alpha')).not.toHaveAttribute('data-focused');
+			expect(section('charlie')).not.toHaveAttribute('data-focused');
+			expect(scrollIntoView).toHaveBeenCalledOnce();
+			expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+			expect(scrollIntoView.mock.contexts[0]).toBe(section('bravo'));
+		});
+
+		it('marks nothing when opened without an agent', () => {
+			renderByAgent();
+			expect(document.querySelector('[data-focused]')).toBeNull();
+			expect(scrollIntoView).not.toHaveBeenCalled();
+		});
+
+		it('clears a search and filter that would hide the agent, and re-groups', () => {
+			const view = renderList({
+				pipelines,
+				graphSessions: graphSessions as never,
+				cueAgents: [alpha, bravo, charlie],
+			});
+			fireEvent.change(screen.getByPlaceholderText('Search pipelines...'), {
+				target: { value: 'Inbox' },
+			});
+			fireEvent.click(within(screen.getByTestId('pipeline-list-filter')).getByText('Quiet'));
+			expect(screen.queryByTestId(/^pipeline-section-/)).not.toBeInTheDocument();
+
+			view.rerender(
+				<PipelineListTab
+					theme={theme}
+					pipelines={pipelines}
+					graphSessions={graphSessions as never}
+					agents={[]}
+					groups={[]}
+					activeRuns={[]}
+					activityLog={[]}
+					loading={false}
+					error={null}
+					onRetry={onRetry}
+					onViewInGraph={onViewInGraph}
+					onTriggerSubscription={onTriggerSubscription}
+					onPipelinesChanged={onPipelinesChanged}
+					cueAgents={[alpha, bravo, charlie]}
+					queueStatus={{}}
+					focusAgent={{ sessionId: 'charlie' }}
+					onEditYaml={onEditYaml}
+					onRemoveCue={onRemoveCue}
+					onViewAgentInGraph={onViewAgentInGraph}
+				/>
+			);
+
+			expect(screen.getByPlaceholderText('Search pipelines...')).toHaveValue('');
+			expect(
+				within(screen.getByTestId('pipeline-list-filter')).getByRole('radio', { name: 'All' })
+			).toHaveAttribute('aria-checked', 'true');
+			expect(section('charlie')).toHaveAttribute('data-focused', 'true');
+		});
+
+		it('scrolls again when the same agent is asked for twice', () => {
+			const props = {
+				theme,
+				pipelines,
+				graphSessions: graphSessions as never,
+				agents: [],
+				groups: [],
+				activeRuns: [],
+				activityLog: [],
+				loading: false,
+				error: null,
+				onRetry,
+				onViewInGraph,
+				onTriggerSubscription,
+				onPipelinesChanged,
+				cueAgents: [alpha, bravo, charlie],
+				queueStatus: {},
+				onEditYaml,
+				onRemoveCue,
+				onViewAgentInGraph,
+			};
+			const view = render(<PipelineListTab {...props} focusAgent={{ sessionId: 'alpha' }} />);
+			expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+			view.rerender(<PipelineListTab {...props} focusAgent={{ sessionId: 'alpha' }} />);
+			expect(scrollIntoView).toHaveBeenCalledTimes(2);
+		});
 	});
 });

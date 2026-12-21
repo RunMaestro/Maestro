@@ -50,8 +50,11 @@ export function registerCueCallbacks(
 		| 'triggerCueSubscription'
 		| 'getCueSubscriptionTriggerStats'
 		| 'getCueFailureStreaks'
+		| 'getCueFleet'
 	>
 ): void {
+	server.setGetCueFleetCallback(async (request) => deps.getCueFleet?.(request) ?? null);
+
 	server.setGetCueStatusCallback(async () => {
 		if (!deps.getCueStatus) {
 			return { enabled: false, leaseBlockedReason: null };

@@ -725,17 +725,6 @@ export function safeUpdateCueEventStatus(
 	}
 }
 
-/**
- * Count all Cue events in the journal - lifetime total used by the dashboard.
- * Returns 0 if the database isn't initialized yet so the UI can render the
- * stats row before the engine boots, instead of throwing.
- */
-export function countCueEvents(): number {
-	if (!db) return 0;
-	const row = db.prepare(`SELECT COUNT(*) AS c FROM cue_events`).get() as { c: number } | undefined;
-	return row?.c ?? 0;
-}
-
 /** Raw `SELECT * FROM cue_events` row shape, before camelCase mapping. */
 interface CueEventRow {
 	id: string;
@@ -1162,6 +1151,170 @@ export function getCueEventBucketCounts(options: {
 }
 
 /**
+ * A row that is a run, for the fleet summary. Status must be one this build
+ * writes for a run (a row from a newer build with a status it does not know is
+ * not counted as something it cannot describe), and queue cleanups that
+ * discarded work are left out the same way {@link getCueSubscriptionTriggerStats}
+ * leaves them out.
+ */
+const CUE_EVENT_IS_RUN_SQL = `(status IN ('running','completed','failed','timeout','stopped') AND (status != 'timeout' OR NOT ${CUE_EVENT_DROPPED_FROM_QUEUE_SQL}))`;
+
+/** Wall-clock time of a finished run, 0 while it is still running. */
+const CUE_EVENT_RUNTIME_SQL = `CASE WHEN completed_at IS NOT NULL AND completed_at >= created_at THEN completed_at - created_at ELSE 0 END`;
+
+/**
+ * Runs in `[sinceMs, untilMs)`, counted per `bucketMs` bucket and split into
+ * heartbeats and everything else. Feeds the "When it runs" chart.
+ *
+ * Bounded by the window on `idx_cue_events_created` and grouped in SQL, so a
+ * day of a busy install (16k rows, nearly all heartbeats) comes back as at most
+ * 192 rows. Buckets are aligned to the epoch, not to local hours: the caller
+ * folds them into local hours, which works because every real UTC offset is a
+ * multiple of the 15-minute bucket.
+ */
+export function getCueFleetRunBuckets(options: {
+	sinceMs: number;
+	untilMs: number;
+	bucketMs: number;
+}): Array<{
+	bucketStart: number;
+	heartbeat: boolean;
+	runs: number;
+	runtimeMs: number;
+	failed: number;
+}> {
+	if (!db) return [];
+	const bucketMs = Math.max(1, Math.floor(options.bucketMs));
+	const rows = db
+		.prepare(
+			`SELECT CAST(created_at / ${bucketMs} AS INTEGER) * ${bucketMs} AS bucket_start,
+				type = 'time.heartbeat' AS heartbeat,
+				COUNT(*) AS runs,
+				COALESCE(SUM(${CUE_EVENT_RUNTIME_SQL}), 0) AS runtime_ms,
+				SUM(CASE WHEN status IN ('failed','timeout') THEN 1 ELSE 0 END) AS failed
+			FROM cue_events
+			WHERE created_at >= ? AND created_at < ? AND ${CUE_EVENT_IS_RUN_SQL}
+			GROUP BY bucket_start, heartbeat
+			ORDER BY bucket_start ASC`
+		)
+		.all(options.sinceMs, options.untilMs) as Array<{
+		bucket_start: number;
+		heartbeat: number;
+		runs: number;
+		runtime_ms: number;
+		failed: number;
+	}>;
+	return rows.map((row) => ({
+		bucketStart: row.bucket_start,
+		heartbeat: row.heartbeat === 1,
+		runs: row.runs,
+		runtimeMs: Math.max(0, row.runtime_ms),
+		failed: row.failed,
+	}));
+}
+
+/**
+ * Runs in `[sinceMs, untilMs)` per agent and subscription: "what ran in this
+ * hour", and each subscription's average runtime for the upcoming-fires
+ * estimate. Grouped in SQL and capped, never raw rows.
+ */
+export function getCueFleetSubscriptionRuns(options: {
+	sinceMs: number;
+	untilMs: number;
+	includeHeartbeats: boolean;
+	limit?: number;
+}): Array<{
+	sessionId: string;
+	subscriptionName: string;
+	eventType: string;
+	runs: number;
+	runtimeMs: number;
+	finished: number;
+	failed: number;
+	lastAtMs: number;
+}> {
+	if (!db) return [];
+	const heartbeatClause = options.includeHeartbeats ? '' : `AND type != 'time.heartbeat'`;
+	const rows = db
+		.prepare(
+			`SELECT session_id, subscription_name, MAX(type) AS event_type,
+				COUNT(*) AS runs,
+				COALESCE(SUM(${CUE_EVENT_RUNTIME_SQL}), 0) AS runtime_ms,
+				SUM(CASE WHEN completed_at IS NOT NULL AND completed_at >= created_at THEN 1 ELSE 0 END) AS finished,
+				SUM(CASE WHEN status IN ('failed','timeout') THEN 1 ELSE 0 END) AS failed,
+				MAX(created_at) AS last_at
+			FROM cue_events
+			WHERE created_at >= ? AND created_at < ? AND ${CUE_EVENT_IS_RUN_SQL} ${heartbeatClause}
+			GROUP BY session_id, subscription_name
+			ORDER BY runs DESC, last_at DESC
+			LIMIT ?`
+		)
+		.all(options.sinceMs, options.untilMs, options.limit ?? 500) as Array<{
+		session_id: string;
+		subscription_name: string;
+		event_type: string;
+		runs: number;
+		runtime_ms: number;
+		finished: number;
+		failed: number;
+		last_at: number;
+	}>;
+	return rows.map((row) => ({
+		sessionId: row.session_id,
+		subscriptionName: row.subscription_name,
+		eventType: row.event_type,
+		runs: row.runs,
+		runtimeMs: Math.max(0, row.runtime_ms),
+		finished: row.finished,
+		failed: row.failed,
+		lastAtMs: row.last_at,
+	}));
+}
+
+/**
+ * Recorded chain steps since `sinceMs`: each child run joined to the run named
+ * by its `parent_event_id`, grouped by the parent and child subscriptions.
+ * Confirms the declared "what triggers what" edges. The child side is bounded
+ * by `idx_cue_events_created` and the parent side is a primary-key lookup.
+ */
+export function getCueObservedChainEdges(sinceMs: number): Array<{
+	parentSessionId: string;
+	parentSubscription: string;
+	childSessionId: string;
+	childSubscription: string;
+	runs: number;
+	lastAtMs: number;
+}> {
+	if (!db) return [];
+	const rows = db
+		.prepare(
+			`SELECT p.session_id AS parent_session, p.subscription_name AS parent_sub,
+				c.session_id AS child_session, c.subscription_name AS child_sub,
+				COUNT(*) AS runs, MAX(c.created_at) AS last_at
+			FROM cue_events c
+			JOIN cue_events p ON p.id = c.parent_event_id
+			WHERE c.created_at >= ? AND c.parent_event_id IS NOT NULL
+			GROUP BY p.session_id, p.subscription_name, c.session_id, c.subscription_name`
+		)
+		.all(sinceMs) as Array<{
+		parent_session: string;
+		parent_sub: string;
+		child_session: string;
+		child_sub: string;
+		runs: number;
+		last_at: number;
+	}>;
+	return rows.map((row) => ({
+		parentSessionId: row.parent_session,
+		parentSubscription: row.parent_sub,
+		childSessionId: row.child_session,
+		childSubscription: row.child_sub,
+		runs: row.runs,
+		lastAtMs: row.last_at,
+	}));
+}
+
+/**
  * Cheap change-detector for Cue history, used as the Cue half of the
  * activity-graph cache fingerprint. `sessionId` scopes to one agent; omit it
  * for the fleet-wide graph Director's Notes draws.
@@ -1208,8 +1361,8 @@ export function getCueEventHistoryStamp(sessionId?: string): CueEventHistoryStam
 /**
  * Retrieve recent Cue events created after a given timestamp.
  *
- * Returns `[]` if the DB hasn't been initialized yet. Mirrors the tolerance of
- * `countCueEvents`: read paths can be hit from IPC (stats UI, activity panel)
+ * Returns `[]` if the DB hasn't been initialized yet. Like every read here,
+ * read paths can be hit from IPC (stats UI, activity panel)
  * before/after the engine's start/stop lifecycle has touched the DB, e.g. when
  * boot-time `initCueDb()` failed but the user's encore flags are still on. The
  * UI renders empty results instead of crashing.

@@ -159,6 +159,8 @@ Grep-verified 2026-11-05 (`npm run docs:verify` re-checks every path). This is t
 - **Whether a modal takes the window over:** `DESTINATION_MODALS` + `DESTINATION_SHORTCUT_IDS` + `registerExternalDestination()` in `src/renderer/stores/modalStore.ts`.
 - **Toggling the unread filters:** `toggleAllUnreadFilters()` / `toggleTabUnreadFilter()` in `src/renderer/services/unreadFilters.ts`, with `areUnreadFiltersActive()` beside them.
 - **Scheduled Tasks (clock-driven Cue subs):** types and pure helpers in `src/shared/cue/scheduled-tasks.ts`, filesystem work in `src/main/cue/cue-scheduled-tasks.ts`.
+- **When a Cue schedule fires next or last fired:** `calculateNextScheduledTime()`, `calculatePreviousScheduledTime()` in `src/shared/cue/schedule-math.ts`.
+- **Cue fleet view (runs per hour, upcoming fires, chains, needs attention):** `buildCueFleetHours()`, `projectCueFleetUpcoming()` in `src/shared/cue/fleet-summary.ts`, `buildCueFleetChains()` in `src/shared/cue/fleet-chains.ts`, `deriveCueAttention()` in `src/shared/cue/fleet-attention.ts`, assembled by `getCueFleetSummary()` in `src/main/cue/cue-fleet-summary.ts`.
 - **Editing one Cue subscription in place:** `patchSubscriptionInYaml()`, `setSubscriptionTurnSettings()`, `findSubscriptionsByName()` in `src/main/cue/cue-subscription-edit.ts`.
 - **Coordinating a cue.yaml read-modify-write (any writer):** `guardedCueYamlWriteSync()` (every checked write goes through it; an unchecked `cue:writeYaml` save uses `lockedCueYamlWriteSync()`, the same lock without the check), `updateCueYaml()`, `withCueYamlLock()`, `CueYamlConflictError` in `src/main/cue/cue-yaml-write.ts`
 - **Whether two subscriptions are the same visual trigger:** `triggerGroupKey(sub)` in `src/shared/cue/trigger-group-key.ts`.

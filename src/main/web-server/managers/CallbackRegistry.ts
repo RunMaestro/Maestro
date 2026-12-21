@@ -5,6 +5,7 @@
  * This separates callback management from the core WebServer logic.
  */
 
+import type { CueFleetRequest, CueFleetResponse } from '../../../shared/cue/fleet-summary';
 import type {
 	NotificationInboxRequest,
 	NotificationInboxResult,
@@ -145,6 +146,7 @@ import type {
 	GetCueSubscriptionsCallback,
 	ToggleCueSubscriptionCallback,
 	GetCueActivityCallback,
+	GetCueFleetCallback,
 	TriggerCueSubscriptionCallback,
 	CueSubscriptionInfo,
 	CueActivityEntry,
@@ -306,6 +308,7 @@ export interface WebServerCallbacks {
 	getCueSubscriptions: GetCueSubscriptionsCallback | null;
 	toggleCueSubscription: ToggleCueSubscriptionCallback | null;
 	getCueActivity: GetCueActivityCallback | null;
+	getCueFleet: GetCueFleetCallback | null;
 	triggerCueSubscription: TriggerCueSubscriptionCallback | null;
 	getAchievements: GetAchievementsCallback | null;
 	generateDirectorNotesSynopsis: GenerateDirectorNotesSynopsisCallback | null;
@@ -424,6 +427,7 @@ export class CallbackRegistry {
 		getCueSubscriptions: null,
 		toggleCueSubscription: null,
 		getCueActivity: null,
+		getCueFleet: null,
 		triggerCueSubscription: null,
 		getAchievements: null,
 		generateDirectorNotesSynopsis: null,
@@ -1124,6 +1128,11 @@ export class CallbackRegistry {
 		return this.callbacks.toggleCueSubscription(subscriptionId, enabled);
 	}
 
+	async getCueFleet(request: CueFleetRequest): Promise<CueFleetResponse | null> {
+		if (!this.callbacks.getCueFleet) return null;
+		return this.callbacks.getCueFleet(request);
+	}
+
 	async getCueActivity(sessionId?: string, limit?: number): Promise<CueActivityEntry[]> {
 		if (!this.callbacks.getCueActivity) return [];
 		return this.callbacks.getCueActivity(sessionId, limit);
@@ -1630,6 +1639,10 @@ export class CallbackRegistry {
 
 	setToggleCueSubscriptionCallback(callback: ToggleCueSubscriptionCallback): void {
 		this.callbacks.toggleCueSubscription = callback;
+	}
+
+	setGetCueFleetCallback(callback: GetCueFleetCallback): void {
+		this.callbacks.getCueFleet = callback;
 	}
 
 	setGetCueActivityCallback(callback: GetCueActivityCallback): void {

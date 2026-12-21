@@ -67,6 +67,7 @@ import { autoRun } from './commands/auto-run';
 import { cueTrigger } from './commands/cue-trigger';
 import { cueList } from './commands/cue-list';
 import { cueStatus } from './commands/cue-status';
+import { cueFleet } from './commands/cue-fleet';
 import { cueEnable, cueDisable, cueActivity } from './commands/cue-control';
 import { cuePipelines, cueSuspend, cueResume } from './commands/cue-suspend';
 import { marketplaceList, marketplaceShow, marketplaceImport } from './commands/marketplace';
@@ -1625,6 +1626,16 @@ cue
 	.option('--dry-run', 'Show which pipelines would change without writing anything')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(cueResume);
+
+cue
+	.command('fleet')
+	.description(
+		'The Cue Dashboard: runs per hour over the last day, the next fires, what triggers what, and what needs attention'
+	)
+	.option('--hour <hour>', 'List what ran in one local hour (0-23, or a timestamp)')
+	.option('--heartbeats', 'Count time.heartbeat runs too (hidden by default, like the Dashboard)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(cueFleet);
 
 cue
 	.command('activity')

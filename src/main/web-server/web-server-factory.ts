@@ -16,6 +16,7 @@ import type { DebugPackageDependencies } from '../debug-package';
 import type { CueGraphSession, CueRunResult } from '../../shared/cue/contracts';
 import type { CueSubscriptionTriggerStat } from '../cue/cue-db';
 import type { CueFailureStreak } from '../../shared/cue/failure-streak';
+import type { CueFleetRequest, CueFleetResponse } from '../../shared/cue/fleet-summary';
 import type { CadenzaPayload } from '../../shared/cadenza-types';
 import type { AddGroupChatParticipantCallback } from './types';
 import { registerSessionCallbacks } from './callbacks/sessionCallbacks';
@@ -113,6 +114,9 @@ export interface WebServerFactoryDependencies {
 	 *  `health` / `failureStreak` fields of `cue list`. Absent = every
 	 *  subscription reports `health: 'ok'`. */
 	getCueFailureStreaks?: () => CueFailureStreak[];
+	/** The Cue fleet summary (and one hour's runs) for `maestro-cli cue fleet`.
+	 *  `null` while the engine is not initialized. */
+	getCueFleet?: (request: CueFleetRequest) => CueFleetResponse | null;
 	/** Collectors for a support package (`maestro-cli support-package`,
 	 *  `feedback submit --support-package`). Absent = the CLI reports the
 	 *  feature as unconfigured instead of shipping a hollow zip. */

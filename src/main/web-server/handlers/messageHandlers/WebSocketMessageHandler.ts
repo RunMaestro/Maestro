@@ -189,6 +189,7 @@ import {
 	handleGetCueSubscriptions,
 	handleToggleCueSubscription,
 	handleGetCueActivity,
+	handleGetCueFleet,
 	handleTriggerCueSubscription,
 	handleCuePipelineList,
 	handleCuePipelineGet,
@@ -668,6 +669,10 @@ export class WebSocketMessageHandler {
 
 			case 'get_cue_activity':
 				handleGetCueActivity(this.ctx, client, message);
+				break;
+
+			case 'get_cue_fleet':
+				handleGetCueFleet(this.ctx, client, message);
 				break;
 
 			case 'trigger_cue_subscription':

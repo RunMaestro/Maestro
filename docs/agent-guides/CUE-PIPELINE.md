@@ -298,16 +298,17 @@ Registered in `src/main/ipc/handlers/cue.ts` via `registerCueHandlers()`.
 
 Dashboard modal for monitoring and controlling Cue.
 
-| File                    | Purpose                                         |
-| ----------------------- | ----------------------------------------------- |
-| `CueModal.tsx`          | Main modal shell with tabs                      |
-| `SessionsTable.tsx`     | Table of Cue-enabled sessions with status       |
-| `ActiveRunsList.tsx`    | Currently running executions with stop controls |
-| `ActivityLog.tsx`       | History of completed/failed runs                |
-| `ActivityLogDetail.tsx` | Detailed view of a single run result            |
-| `PipelineListTab.tsx`   | Pipeline List tab - prose + health, read-only   |
-| `StatusDot.tsx`         | Color-coded status indicator                    |
-| `cueModalUtils.ts`      | Utility functions for the modal                 |
+| File                    | Purpose                                                                                        |
+| ----------------------- | ---------------------------------------------------------------------------------------------- |
+| `CueModal.tsx`          | Main modal shell with tabs                                                                     |
+| `CueDashboard.tsx`      | Dashboard tab: stat strip, fleet panels, runs                                                  |
+| `fleet/`                | When it runs, What triggers what, Needs attention                                              |
+| `ActiveRunsList.tsx`    | Currently running executions with stop controls                                                |
+| `ActivityLog.tsx`       | History of completed/failed runs                                                               |
+| `ActivityLogDetail.tsx` | Detailed view of a single run result                                                           |
+| `PipelineListTab.tsx`   | Pipeline List tab - prose + health; By agent headers carry Run Now, Edit YAML, Remove cue.yaml |
+| `StatusDot.tsx`         | Color-coded status indicator                                                                   |
+| `cueModalUtils.ts`      | Utility functions for the modal                                                                |
 
 **Tabs.** `CueModalTab` in `CueModalHeader.tsx` is the tab union, and it must stay
 in sync with `CUE_MODAL_TABS` in `src/shared/uiSurfaces.ts` - that registry is what

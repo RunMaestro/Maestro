@@ -1,0 +1,87 @@
+/**
+ * One line of fleet numbers across the top of the Dashboard tab.
+ *
+ * "Runs, last 24h" and not a lifetime total: run history is pruned (14 days by
+ * default), so a lifetime count would be the size of the retention window
+ * dressed up as all-time.
+ */
+
+import type { Theme } from '../../../types';
+import { formatCount, formatNumber } from '../../../../shared/formatters';
+
+/** GitHub-stars style magnitude for a count that is only read roughly: 16.2k. */
+function formatCompactCount(n: number): string {
+	return formatNumber(n).replace('K', 'k');
+}
+
+export interface FleetStatStripProps {
+	theme: Theme;
+	pipelineCount: number;
+	agentCount: number | null;
+	runs24h: number | null;
+	heartbeatRuns24h: number | null;
+	running: number;
+	queued: number;
+	failing: number | null;
+}
+
+export function FleetStatStrip({
+	theme,
+	pipelineCount,
+	agentCount,
+	runs24h,
+	heartbeatRuns24h,
+	running,
+	queued,
+	failing,
+}: FleetStatStripProps) {
+	const plural = (n: number, one: string, many = `${one}s`) =>
+		`${formatCount(n)} ${n === 1 ? one : many}`;
+	const item = 'whitespace-nowrap';
+	return (
+		<div
+			className="flex items-center gap-x-8 gap-y-1 flex-wrap px-4 py-2.5 rounded-lg text-sm"
+			style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textMain }}
+			data-testid="cue-fleet-strip"
+		>
+			<span className={item}>{plural(pipelineCount, 'pipeline')}</span>
+			{agentCount !== null && <span className={item}>{plural(agentCount, 'agent')}</span>}
+			{runs24h !== null && (
+				<span
+					className={item}
+					title={
+						heartbeatRuns24h !== null
+							? `${formatCount(heartbeatRuns24h)} heartbeat runs, ${formatCount(
+									runs24h - heartbeatRuns24h
+								)} other runs. Counted over the last 24 local hours.`
+							: undefined
+					}
+				>
+					{formatCompactCount(runs24h)} {runs24h === 1 ? 'run' : 'runs'}, last 24h
+				</span>
+			)}
+			<span
+				className={item}
+				style={{ color: running > 0 ? theme.colors.accent : theme.colors.textDim }}
+			>
+				{running > 0 ? '● ' : ''}
+				{formatCount(running)} running now
+			</span>
+			<span
+				className={item}
+				style={{ color: queued > 0 ? theme.colors.textMain : theme.colors.textDim }}
+			>
+				{formatCount(queued)} queued
+			</span>
+			<span className="flex-1" />
+			{failing !== null && (
+				<span
+					className={`${item} font-semibold`}
+					style={{ color: failing > 0 ? theme.colors.error : theme.colors.textDim }}
+				>
+					{formatCount(failing)} failing
+				</span>
+			)}
+		</div>
+	);
+}

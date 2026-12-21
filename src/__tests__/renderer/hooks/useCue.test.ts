@@ -15,7 +15,6 @@ const mockGetStatus = vi.fn();
 const mockGetActiveRuns = vi.fn();
 const mockGetActivityLog = vi.fn();
 const mockGetQueueStatus = vi.fn();
-const mockGetEventCount = vi.fn();
 const mockGetLeaseBlockedReason = vi.fn();
 const mockEnable = vi.fn();
 const mockDisable = vi.fn();
@@ -41,7 +40,6 @@ beforeEach(() => {
 	mockGetActiveRuns.mockResolvedValue([]);
 	mockGetActivityLog.mockResolvedValue([]);
 	mockGetQueueStatus.mockResolvedValue({});
-	mockGetEventCount.mockResolvedValue(0);
 	mockGetLeaseBlockedReason.mockResolvedValue(null);
 	mockEnable.mockResolvedValue(undefined);
 	mockDisable.mockResolvedValue(undefined);
@@ -56,7 +54,6 @@ beforeEach(() => {
 			getActiveRuns: mockGetActiveRuns,
 			getActivityLog: mockGetActivityLog,
 			getQueueStatus: mockGetQueueStatus,
-			getEventCount: mockGetEventCount,
 			getLeaseBlockedReason: mockGetLeaseBlockedReason,
 			enable: mockEnable,
 			disable: mockDisable,

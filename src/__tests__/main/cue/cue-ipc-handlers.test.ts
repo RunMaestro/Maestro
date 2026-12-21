@@ -125,7 +125,8 @@ function createMockEngine() {
 		getStatus: vi.fn().mockReturnValue([]),
 		getActiveRuns: vi.fn().mockReturnValue([]),
 		getActivityLog: vi.fn().mockReturnValue([]),
-		getEventCount: vi.fn().mockReturnValue(0),
+		getFleetSummary: vi.fn().mockReturnValue(null),
+		getFleetHourRuns: vi.fn().mockReturnValue([]),
 		start: vi.fn(),
 		stop: vi.fn(),
 		stopRun: vi.fn().mockReturnValue(true),
@@ -180,6 +181,8 @@ describe('Cue IPC Handlers', () => {
 				'cue:getStatus',
 				'cue:getActiveRuns',
 				'cue:getActivityLog',
+				'cue:getFleetSummary',
+				'cue:getFleetHourRuns',
 				'cue:enable',
 				'cue:disable',
 				'cue:stopRun',
@@ -265,6 +268,36 @@ describe('Cue IPC Handlers', () => {
 			await handler(null, {});
 			expect(mockEngine.getActivityLog).toHaveBeenCalledWith(undefined);
 		});
+	});
+
+	describe('cue:getFleetSummary', () => {
+		it('delegates to engine.getFleetSummary() and returns its summary', async () => {
+			const summary = { generatedAtMs: 1, pipelineCount: 2, agentCount: 2 };
+			mockEngine.getFleetSummary.mockReturnValue(summary);
+
+			const handler = registerAndGetHandler('cue:getFleetSummary');
+			const result = await handler(null);
+			expect(result).toEqual(summary);
+			expect(mockEngine.getFleetSummary).toHaveBeenCalledOnce();
+		});
+	});
+
+	describe('cue:getFleetHourRuns', () => {
+		it('forwards the window and heartbeat flag to engine.getFleetHourRuns()', async () => {
+			const runs = [{ sessionId: 'alpha', subscriptionName: 'Nightly Digest', runs: 2 }];
+			mockEngine.getFleetHourRuns.mockReturnValue(runs);
+			const options = { startMs: 1_000, endMs: 3_601_000, includeHeartbeats: false };
+
+			const handler = registerAndGetHandler('cue:getFleetHourRuns');
+			const result = await handler(null, options);
+			expect(result).toEqual(runs);
+			expect(mockEngine.getFleetHourRuns).toHaveBeenCalledWith(options);
+		});
+	});
+
+	it('does not register the removed cue:getEventCount channel', () => {
+		registerCueHandlers({ getCueEngine: () => mockEngine as any });
+		expect(registeredHandlers.has('cue:getEventCount')).toBe(false);
 	});
 
 	describe('cue:enable', () => {

@@ -2,7 +2,7 @@
  * Cue domain WebSocket message handlers.
  *
  * Extracted from WebSocketMessageHandler.ts. Handles: get_cue_subscriptions,
- * toggle_cue_subscription, get_cue_activity, trigger_cue_subscription,
+ * toggle_cue_subscription, get_cue_activity, get_cue_fleet, trigger_cue_subscription,
  * cue_pipeline_list, cue_pipeline_get, cue_pipeline_set, cue_pipeline_remove.
  */
 
@@ -145,6 +145,52 @@ export function handleGetCueActivity(
 		})
 		.catch((error) => {
 			ctx.sendError(client, `Failed to get Cue activity: ${error.message}`, {
+				requestId: message.requestId,
+			});
+		});
+}
+
+/**
+ * Handle get_cue_fleet message - the Cue Dashboard's fleet summary, and the runs
+ * of one hour when `hourStartMs` is set (`maestro-cli cue fleet`)
+ */
+export function handleGetCueFleet(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): void {
+	const hourStartMs = message.hourStartMs;
+	if (
+		hourStartMs !== undefined &&
+		(typeof hourStartMs !== 'number' || !Number.isFinite(hourStartMs))
+	) {
+		ctx.sendError(client, 'Invalid hourStartMs: must be a number', {
+			requestId: message.requestId,
+		});
+		return;
+	}
+	if (!ctx.callbacks.getCueFleet) {
+		ctx.sendError(client, 'Cue fleet summary not available', { requestId: message.requestId });
+		return;
+	}
+	ctx.callbacks
+		.getCueFleet({ hourStartMs, includeHeartbeats: message.includeHeartbeats === true })
+		.then((result) => {
+			if (!result) {
+				ctx.sendError(client, 'Cue engine is not running in the app', {
+					requestId: message.requestId,
+				});
+				return;
+			}
+			ctx.send(client, {
+				type: 'cue_fleet',
+				...result,
+				requestId: message.requestId,
+				timestamp: Date.now(),
+			});
+		})
+		.catch((error) => {
+			ctx.sendError(client, `Failed to get Cue fleet summary: ${error.message}`, {
 				requestId: message.requestId,
 			});
 		});
