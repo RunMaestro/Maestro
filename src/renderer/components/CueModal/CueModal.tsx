@@ -176,6 +176,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 		graphSessions,
 		graphError,
 		initialLoading: graphInitialLoading,
+		loadCount: graphLoadCount,
 		dashboardPipelines,
 		subscriptionPipelineMap,
 		refreshGraphData,
@@ -213,7 +214,10 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 	// Every tab change goes through here, so a focus or graph target meant for
 	// one tab never outlives a move to another (the graph links included).
 	const handleSetActiveTab = useCallback((tab: CueModalTab) => {
-		if (tab !== 'pipeline') setPendingGraphTarget(null);
+		if (tab !== 'pipeline') {
+			setPendingGraphTarget(null);
+			setPipelineNameToOpen(null);
+		}
 		if (tab !== 'pipeline-list') setFocusAgent(null);
 		setActiveTab(tab);
 	}, []);
@@ -346,28 +350,35 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 	);
 
 	// Fleet panels name pipelines; the graph selects them by id.
-	// A Dashboard link names a pipeline; the graph knows it by id. Until the
-	// graph has loaded the name cannot resolve, so it waits rather than opening
-	// the unfiltered view. Once loaded, a name the graph lacks (a pipeline
+	// A Dashboard link names a pipeline; the graph knows it by id. A name that
+	// does not resolve yet (the graph is still loading, or its last read failed,
+	// which the cue service reports as an empty graph) waits for the next
+	// successful load, which switching to the graph tab starts, rather than
+	// opening the unfiltered view. A name that load still lacks (a pipeline
 	// removed since the summary was read) falls back to All Pipelines.
-	const [pipelineNameToOpen, setPipelineNameToOpen] = useState<string | null>(null);
+	const [pipelineNameToOpen, setPipelineNameToOpen] = useState<{
+		name: string;
+		afterLoad: number;
+	} | null>(null);
 	const handleOpenPipelineByName = useCallback(
 		(pipelineName: string) => {
 			const id = dashboardPipelines.find((p) => p.name === pipelineName)?.id;
-			if (id === undefined && graphInitialLoading) {
-				setPipelineNameToOpen(pipelineName);
+			if (id === undefined) {
 				handleSetActiveTab('pipeline');
+				setPipelineNameToOpen({ name: pipelineName, afterLoad: graphLoadCount });
 				return;
 			}
 			handleViewInGraph(id ?? null);
 		},
-		[dashboardPipelines, graphInitialLoading, handleSetActiveTab, handleViewInGraph]
+		[dashboardPipelines, graphLoadCount, handleSetActiveTab, handleViewInGraph]
 	);
 	useEffect(() => {
-		if (pipelineNameToOpen === null || graphInitialLoading) return;
+		if (pipelineNameToOpen === null || graphLoadCount <= pipelineNameToOpen.afterLoad) return;
 		setPipelineNameToOpen(null);
-		handleViewInGraph(dashboardPipelines.find((p) => p.name === pipelineNameToOpen)?.id ?? null);
-	}, [pipelineNameToOpen, graphInitialLoading, dashboardPipelines, handleViewInGraph]);
+		handleViewInGraph(
+			dashboardPipelines.find((p) => p.name === pipelineNameToOpen.name)?.id ?? null
+		);
+	}, [pipelineNameToOpen, graphLoadCount, dashboardPipelines, handleViewInGraph]);
 
 	// Cmd/Ctrl+Shift+[/] cycles between tabs. Disabled while help is open
 	// so the help view's keyboard handlers stay in charge.

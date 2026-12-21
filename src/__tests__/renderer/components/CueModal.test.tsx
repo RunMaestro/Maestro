@@ -440,6 +440,54 @@ describe('CueModal', () => {
 			mockGetGraphData.mockResolvedValue([]);
 		});
 
+		it('keeps the pipeline a panel names when the graph fetch failed, until a fetch succeeds', async () => {
+			mockGetGraphData.mockRejectedValueOnce(new Error('graph read failed'));
+			let resolveGraph: (value: unknown) => void = () => {};
+			mockGetGraphData.mockReturnValueOnce(new Promise((resolve) => (resolveGraph = resolve)));
+			mockUseCueReturn = { ...defaultUseCueReturn, sessions: [mockSession] };
+			mockGetFleetSummary.mockResolvedValue(
+				makeFleet({ chains: { chains: [makeChain()], chainingPipelines: 1, totalPipelines: 1 } })
+			);
+
+			render(<CueModal theme={mockTheme} onClose={mockOnClose} />);
+			await waitFor(() => expect(mockGetGraphData).toHaveBeenCalledTimes(1));
+			await act(async () => {});
+			// The first graph read failed (the service reports it as an empty
+			// graph): the name cannot resolve, and the graph tab's refetch is still
+			// in flight after the click.
+			fireEvent.click((await screen.findAllByTestId('cue-chain-node'))[0]);
+			expect(screen.getByTestId('cue-pipeline-editor')).toBeInTheDocument();
+			await act(async () => {});
+			expect(capturedEditorProps.initialGraphTarget).toBeUndefined();
+
+			await act(async () => {
+				resolveGraph([
+					{
+						sessionId: 'sess-1',
+						sessionName: 'Test Session',
+						toolType: 'claude-code',
+						subscriptions: [
+							{
+								name: 'nightly-digest',
+								event: 'time.heartbeat',
+								enabled: true,
+								prompt: '',
+								agent_id: 'sess-1',
+								pipeline_name: 'Nightly Digest',
+								interval_minutes: 5,
+								action: 'command',
+								command: { mode: 'shell', shell: 'echo hi' },
+							},
+						],
+					},
+				]);
+			});
+			await waitFor(() =>
+				expect(capturedEditorProps.initialGraphTarget?.id).toBe('pipeline-Nightly Digest')
+			);
+			mockGetGraphData.mockResolvedValue([]);
+		});
+
 		it('opens a not-owner agent from Needs attention on its Pipeline List section', async () => {
 			mockUseCueReturn = {
 				...defaultUseCueReturn,
