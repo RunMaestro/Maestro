@@ -6874,6 +6874,117 @@ describe('WebSocketMessageHandler', () => {
 		});
 	});
 
+	describe('get_cue_fleet (maestro-cli cue fleet)', () => {
+		const summary = { generatedAtMs: 1, pipelineCount: 2, agentCount: 2 };
+		const hourRuns = [{ sessionId: 'alpha', subscriptionName: 'Nightly Digest', runs: 3 }];
+
+		it('replies cue_fleet with the summary and hour runs, forwarding the request', async () => {
+			callbacks.getCueFleet = vi.fn().mockResolvedValue({ summary, hourRuns });
+			handler.setCallbacks(callbacks);
+
+			handler.handleMessage(client, {
+				type: 'get_cue_fleet',
+				hourStartMs: 1_700_000_000_000,
+				includeHeartbeats: true,
+				requestId: 'req-fleet',
+			});
+
+			await vi.waitFor(() => {
+				expect((client.socket.send as any).mock.calls.length).toBeGreaterThan(0);
+			});
+			expect(callbacks.getCueFleet).toHaveBeenCalledWith({
+				hourStartMs: 1_700_000_000_000,
+				includeHeartbeats: true,
+			});
+			const response = JSON.parse((client.socket.send as any).mock.calls.at(-1)[0]);
+			expect(response).toMatchObject({
+				type: 'cue_fleet',
+				summary,
+				hourRuns,
+				requestId: 'req-fleet',
+			});
+		});
+
+		it('treats a missing hour as the summary only and heartbeats as off', async () => {
+			callbacks.getCueFleet = vi.fn().mockResolvedValue({ summary });
+			handler.setCallbacks(callbacks);
+
+			handler.handleMessage(client, { type: 'get_cue_fleet', includeHeartbeats: 'yes' });
+
+			await vi.waitFor(() => {
+				expect((client.socket.send as any).mock.calls.length).toBeGreaterThan(0);
+			});
+			expect(callbacks.getCueFleet).toHaveBeenCalledWith({
+				hourStartMs: undefined,
+				includeHeartbeats: false,
+			});
+			const response = JSON.parse((client.socket.send as any).mock.calls.at(-1)[0]);
+			expect(response.type).toBe('cue_fleet');
+			expect(response.summary).toEqual(summary);
+			expect(response.hourRuns).toBeUndefined();
+		});
+
+		it.each([['10'], [Number.NaN], [Number.POSITIVE_INFINITY], [null]])(
+			'rejects hourStartMs %s without calling the engine',
+			(hourStartMs) => {
+				callbacks.getCueFleet = vi.fn().mockResolvedValue({ summary });
+				handler.setCallbacks(callbacks);
+
+				handler.handleMessage(client, {
+					type: 'get_cue_fleet',
+					hourStartMs,
+					requestId: 'req-bad',
+				});
+
+				expect(callbacks.getCueFleet).not.toHaveBeenCalled();
+				const response = JSON.parse((client.socket.send as any).mock.calls.at(-1)[0]);
+				expect(response.type).toBe('error');
+				expect(response.message).toContain('Invalid hourStartMs');
+				expect(response.requestId).toBe('req-bad');
+			}
+		);
+
+		it('errors when the engine is not running (callback returns null)', async () => {
+			callbacks.getCueFleet = vi.fn().mockResolvedValue(null);
+			handler.setCallbacks(callbacks);
+
+			handler.handleMessage(client, { type: 'get_cue_fleet', requestId: 'req-null' });
+
+			await vi.waitFor(() => {
+				expect((client.socket.send as any).mock.calls.length).toBeGreaterThan(0);
+			});
+			const response = JSON.parse((client.socket.send as any).mock.calls.at(-1)[0]);
+			expect(response.type).toBe('error');
+			expect(response.message).toContain('Cue engine is not running');
+			expect(response.requestId).toBe('req-null');
+		});
+
+		it('errors when the callback rejects', async () => {
+			callbacks.getCueFleet = vi.fn().mockRejectedValue(new Error('db closed'));
+			handler.setCallbacks(callbacks);
+
+			handler.handleMessage(client, { type: 'get_cue_fleet' });
+
+			await vi.waitFor(() => {
+				expect((client.socket.send as any).mock.calls.length).toBeGreaterThan(0);
+			});
+			const response = JSON.parse((client.socket.send as any).mock.calls.at(-1)[0]);
+			expect(response.type).toBe('error');
+			expect(response.message).toContain('Failed to get Cue fleet summary: db closed');
+		});
+
+		it('errors when no fleet callback is registered', () => {
+			callbacks.getCueFleet = undefined;
+			handler.setCallbacks(callbacks);
+
+			handler.handleMessage(client, { type: 'get_cue_fleet' });
+
+			const response = JSON.parse((client.socket.send as any).mock.calls.at(-1)[0]);
+			expect(response.type).toBe('error');
+			expect(response.message).toContain('Cue fleet summary not available');
+		});
+	});
+
 	describe('Unknown Message Types', () => {
 		it('should echo unknown message types for debugging', () => {
 			handler.handleMessage(client, {

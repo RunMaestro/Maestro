@@ -1,22 +1,31 @@
 /**
- * CueDashboard - Dashboard tab body. Top-row stats, sessions table, and
- * collapsible active runs. The Activity Log lives on its own tab.
+ * CueDashboard - Dashboard tab body: the fleet questions no other tab answers.
  *
- * Pure presentational. Parent CueModal owns all data + callbacks.
+ *   - a one-line stat strip,
+ *   - When it runs (runs per hour, the next fires),
+ *   - What triggers what (chains, loops in red),
+ *   - Needs attention (failing, late, never fired, unowned, off, spent),
+ *   - Active Runs with Stop.
+ *
+ * Per-agent rows and their actions (Edit YAML, Remove cue.yaml, Run Now, queue
+ * depth, the ownership warning) live on the Pipeline List tab's By agent
+ * headers. Pure presentational: CueModal owns the data and the callbacks.
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import type { Theme } from '../../types';
 import type { CueSessionStatus } from '../../hooks/useCue';
-import type { CuePipeline, CueGraphSession } from '../../../shared/cue-pipeline-types';
-import { isCueRunSkipped, type CueRunResult } from '../../../shared/cue/contracts';
+import type { CuePipeline } from '../../../shared/cue-pipeline-types';
+import type { CueRunResult } from '../../../shared/cue/contracts';
+import type { CueFleetSummary } from '../../../shared/cue/fleet-summary';
 import { CUE_COLOR } from '../../../shared/cue-pipeline-types';
-import { compareNamesIgnoringEmojis } from '../../../shared/emojiUtils';
 import { isCueStartFailureReason, isUnreadableLeaseReason } from '../../../shared/cue/lease-reason';
-import { SessionsTable } from './SessionsTable';
 import { ActiveRunsList } from './ActiveRunsList';
-import { CueDashboardStats } from './CueDashboardStats';
+import { FleetStatStrip } from './fleet/FleetStatStrip';
+import { WhenItRunsPanel } from './fleet/WhenItRunsPanel';
+import { ChainsPanel } from './fleet/ChainsPanel';
+import { AttentionPanel } from './fleet/AttentionPanel';
 import { CueStatusBanner } from './shared';
 
 export interface CueDashboardProps {
@@ -29,29 +38,22 @@ export interface CueDashboardProps {
 	onRetry: () => void;
 	sessions: CueSessionStatus[];
 	activeRuns: CueRunResult[];
-	/** Recent completed/failed runs - used to compute average runtime stat. */
-	activityLog: CueRunResult[];
 	queueStatus: Record<string, number>;
-	graphSessions: CueGraphSession[];
 	dashboardPipelines: CuePipeline[];
 	subscriptionPipelineMap: Map<string, { name: string; color: string }>;
-	/** Lifetime count of Cue events from the on-disk journal. */
-	executionCount: number;
+	/** Null until the first fleet summary arrives. */
+	fleet: CueFleetSummary | null;
+	fleetError: string | null;
 	activeRunsExpanded: boolean;
 	setActiveRunsExpanded: (expanded: boolean) => void;
-	onViewInGraph: (session: CueSessionStatus) => void;
-	onEditYaml: (session: CueSessionStatus) => void;
-	onRemoveCue: (session: CueSessionStatus) => void;
-	onTriggerSubscription: (subscriptionName: string) => void;
+	/** Open a pipeline, by name, on the Pipeline Graph tab. */
+	onOpenPipeline: (pipelineName: string) => void;
+	/** Show one agent on the Pipeline List tab, grouped by agent. */
+	onOpenAgent: (sessionId: string) => void;
 	/** Fire-and-forget - matches ActiveRunsList's onClick invocation. Any returned
 	 *  promise is discarded; errors should be surfaced via toasts in the caller. */
 	onStopRun: (runId: string) => void;
 	onStopAll: () => void;
-	/**
-	 * Agent to highlight and scroll to, set when the dashboard was opened from
-	 * one agent's right-click menu. Undefined for the global entry points.
-	 */
-	focusSessionId?: string;
 }
 
 export function CueDashboard({
@@ -63,84 +65,27 @@ export function CueDashboard({
 	onRetry,
 	sessions,
 	activeRuns,
-	activityLog,
 	queueStatus,
-	graphSessions,
 	dashboardPipelines,
 	subscriptionPipelineMap,
-	executionCount,
+	fleet,
+	fleetError,
 	activeRunsExpanded,
 	setActiveRunsExpanded,
-	onViewInGraph,
-	onEditYaml,
-	onRemoveCue,
-	onTriggerSubscription,
+	onOpenPipeline,
+	onOpenAgent,
 	onStopRun,
 	onStopAll,
-	focusSessionId,
 }: CueDashboardProps) {
-	// Average runtime across the loaded activity log. Excludes still-running
-	// entries (durationMs is final-state only). null when no finished runs are
-	// available so the stat card can render an em dash instead of "0ms".
-	const averageRuntimeMs = useMemo(() => {
-		// A gated entry is an event its gate skipped, not a run: its duration
-		// is the gate check, which would drag the average toward zero.
-		const finished = activityLog.filter(
-			(r) => r.status !== 'running' && !isCueRunSkipped(r.status)
-		);
-		if (finished.length === 0) return null;
-		const total = finished.reduce((sum, r) => sum + r.durationMs, 0);
-		return total / finished.length;
-	}, [activityLog]);
-
-	// Hide sessions flagged with an ownershipWarning by default - these are
-	// non-owners of a shared cue.yaml (e.g. a Codex / OpenCode agent sitting
-	// at the same cwd as the agent that actually owns the subs). They add
-	// visual noise to a dashboard a user normally only cares about for the
-	// agents that ARE wired into a pipeline. Toggle reveals them when
-	// debugging shared-cwd ownership.
-	const [showWarningSessions, setShowWarningSessions] = useState(false);
-
-	// A focused agent that carries an ownershipWarning is filtered out by
-	// default, so highlighting it would scroll to a row that is not rendered.
-	// Reveal the flagged rows when the dashboard was opened FOR one of them.
-	// Runs as an effect rather than in the initial state so it still fires when
-	// the status query resolves after mount.
-	useEffect(() => {
-		if (!focusSessionId) return;
-		const focused = sessions.find((s) => s.sessionId === focusSessionId);
-		if (focused?.ownershipWarning) setShowWarningSessions(true);
-	}, [focusSessionId, sessions]);
-
-	// Sort alphabetically (ignoring leading emojis so 🧠 Substrate sorts as
-	// "Substrate", not by emoji codepoint) then optionally drop ownership-
-	// warning rows. Done in one memo so a sort + filter swap doesn't re-render
-	// twice.
-	const visibleSessions = useMemo(() => {
-		const sorted = [...sessions].sort((a, b) =>
-			compareNamesIgnoringEmojis(a.sessionName, b.sessionName)
-		);
-		return showWarningSessions ? sorted : sorted.filter((s) => !s.ownershipWarning);
-	}, [sessions, showWarningSessions]);
-
-	const hiddenWarningCount = useMemo(
-		() => sessions.filter((s) => s.ownershipWarning).length,
-		[sessions]
+	const pipelineColors = useMemo(
+		() => new Map(dashboardPipelines.map((p) => [p.name, p.color])),
+		[dashboardPipelines]
 	);
-
-	// Distinct agents referenced by any pipeline's agent nodes - "agents
-	// associated with Cue" in the dashboard sense.
-	const agentCount = useMemo(() => {
-		const ids = new Set<string>();
-		for (const pipeline of dashboardPipelines) {
-			for (const node of pipeline.nodes) {
-				if (node.type === 'agent' && 'sessionId' in node.data) {
-					ids.add(node.data.sessionId);
-				}
-			}
-		}
-		return ids.size;
-	}, [dashboardPipelines]);
+	const queued = useMemo(
+		() => Object.values(queueStatus).reduce((sum, n) => sum + n, 0),
+		[queueStatus]
+	);
+	const bannerError = error || graphError || fleetError;
 
 	const isStartFailure = Boolean(leaseBlockedReason && isCueStartFailureReason(leaseBlockedReason));
 
@@ -154,7 +99,7 @@ export function CueDashboard({
 
 	return (
 		<>
-			{(error || graphError) && (
+			{bannerError && (
 				<CueStatusBanner
 					theme={theme}
 					tone="error"
@@ -169,7 +114,7 @@ export function CueDashboard({
 						</button>
 					}
 				>
-					{error || graphError}
+					{bannerError}
 				</CueStatusBanner>
 			)}
 
@@ -195,57 +140,57 @@ export function CueDashboard({
 				</CueStatusBanner>
 			)}
 
-			{/* Top-row stats */}
-			<CueDashboardStats
+			<FleetStatStrip
 				theme={theme}
 				pipelineCount={dashboardPipelines.length}
-				executionCount={executionCount}
-				averageRuntimeMs={averageRuntimeMs}
-				agentCount={agentCount}
+				agentCount={fleet?.agentCount ?? null}
+				runs24h={
+					fleet && fleet.historyAvailable !== false
+						? fleet.totals.work.runs + fleet.totals.heartbeat.runs
+						: null
+				}
+				heartbeatRuns24h={
+					fleet && fleet.historyAvailable !== false ? fleet.totals.heartbeat.runs : null
+				}
+				historyUnavailable={fleet?.historyAvailable === false}
+				running={activeRuns.length}
+				queued={queued}
+				failing={
+					fleet ? (fleet.attention.find((g) => g.kind === 'failing')?.items.length ?? 0) : null
+				}
 			/>
 
-			{/* Sessions with Cue */}
-			<div>
-				<div className="flex items-center justify-between mb-3">
-					<h3
-						className="text-xs font-bold uppercase tracking-wider"
-						style={{ color: theme.colors.textDim }}
-					>
-						Sessions with Cue
-					</h3>
-					{hiddenWarningCount > 0 && (
-						<label
-							className="flex items-center gap-1.5 text-xs cursor-pointer select-none hover:opacity-80 transition-opacity"
-							style={{ color: theme.colors.textDim }}
-							title="Show sessions flagged with an ownership warning (non-owners of a shared cue.yaml)."
-						>
-							<input
-								type="checkbox"
-								checked={showWarningSessions}
-								onChange={(e) => setShowWarningSessions(e.target.checked)}
-								className="cursor-pointer"
-								style={{ accentColor: theme.colors.accent }}
-							/>
-							<span>
-								Show {hiddenWarningCount} flagged session
-								{hiddenWarningCount === 1 ? '' : 's'}
-							</span>
-						</label>
-					)}
-				</div>
-				<SessionsTable
-					sessions={visibleSessions}
-					focusSessionId={focusSessionId}
-					theme={theme}
-					onViewInGraph={onViewInGraph}
-					onEditYaml={onEditYaml}
-					onRemoveCue={onRemoveCue}
-					onTriggerSubscription={onTriggerSubscription}
-					queueStatus={queueStatus}
-					pipelines={dashboardPipelines}
-					graphSessions={graphSessions}
-				/>
-			</div>
+			{fleet ? (
+				<>
+					<WhenItRunsPanel
+						theme={theme}
+						summary={fleet}
+						pipelineColors={pipelineColors}
+						onOpenPipeline={onOpenPipeline}
+					/>
+					<div className="flex flex-wrap gap-4 items-start">
+						<ChainsPanel
+							theme={theme}
+							chains={fleet.chains}
+							pipelineColors={pipelineColors}
+							onOpenPipeline={onOpenPipeline}
+						/>
+						<AttentionPanel
+							theme={theme}
+							groups={fleet.attention}
+							onOpenPipeline={onOpenPipeline}
+							onOpenAgent={onOpenAgent}
+							historyUnavailable={fleet.historyAvailable === false}
+						/>
+					</div>
+				</>
+			) : (
+				!fleetError && (
+					<div className="text-center py-8 text-sm" style={{ color: theme.colors.textDim }}>
+						Loading the fleet summary...
+					</div>
+				)
+			)}
 
 			{/* Active Runs */}
 			<div>

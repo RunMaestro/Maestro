@@ -131,12 +131,12 @@ import {
 	type DurableRestoreState,
 } from './cue-queue-persistence';
 import {
-	countCueEvents,
 	getCueFailureStreakRecords,
 	getCueRuntimeGuardHistory,
 	getRecentCueEvents,
 	isCueDbReady,
 	listWebhookPendingScores,
+	isCueHistoryReadable,
 	type CueSusFactorBlock,
 } from './cue-db';
 import { CUE_ACTIVITY_LOG_MAX, cueEventRecordsToRunResults } from './cue-activity-entries';
@@ -146,6 +146,9 @@ import {
 	replayPendingWebhookScores,
 	settleWebhookAsyncScores,
 } from './cue-webhook-server';
+import { getCueFleetHourRuns, getCueFleetSummary, type CueFleetSources } from './cue-fleet-summary';
+import type { CueFleetRunGroup, CueFleetSummary } from '../../shared/cue/fleet-summary';
+import { resolveCueHistoryRetentionDays } from '../../shared/cue/retention';
 import { readCueConfigFile, writeCueConfigFile } from './config/cue-config-repository';
 import { normalizeSettings } from './config/cue-config-normalizer';
 import { validateSettings } from './config/cue-config-validator';
@@ -2473,9 +2476,41 @@ export class CueEngine {
 		return names;
 	}
 
-	/** Returns the lifetime count of Cue events recorded in the journal. */
-	getEventCount(): number {
-		return countCueEvents();
+	/**
+	 * The fleet summary behind the Dashboard tab and `maestro-cli cue fleet`:
+	 * runs by hour, upcoming fires, chains and what needs attention.
+	 */
+	getFleetSummary(nowMs: number = Date.now()): CueFleetSummary {
+		return getCueFleetSummary(this.fleetSources(), nowMs);
+	}
+
+	/** What ran in one window of the fleet chart, per agent and subscription. */
+	getFleetHourRuns(options: {
+		startMs: number;
+		endMs: number;
+		includeHeartbeats: boolean;
+	}): CueFleetRunGroup[] {
+		return getCueFleetHourRuns(this.fleetSources(), options);
+	}
+
+	private fleetSources(): CueFleetSources {
+		return {
+			isEnabled: () => this.isEnabled(),
+			getStatus: () => this.getStatus(),
+			getGraphData: () => this.getGraphData(),
+			getQueueStatus: () => this.getQueueStatus(),
+			getActiveRunCount: () => this.getActiveRuns().length,
+			getRetentionDays: () =>
+				resolveCueHistoryRetentionDays(this.deps.getCueHistoryRetentionDays?.()),
+			getFailureStreaks: () => this.getFailureStreaks(),
+			getAgents: () => this.deps.getSessions(),
+			getNextFireAt: (sessionId, subscriptionName) =>
+				this.registry
+					.get(sessionId)
+					?.sourcesBySubscription?.get(subscriptionName)
+					?.nextTriggerAt() ?? null,
+			isHistoryAvailable: () => isCueHistoryReadable(),
+		};
 	}
 
 	/** Stops a specific running execution */

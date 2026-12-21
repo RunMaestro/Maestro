@@ -154,6 +154,8 @@ describe('CLI interval hot reload in a running desktop runtime', SUITE_OPTIONS, 
 		expect(registry.get('other')?.triggerSources).toHaveLength(0);
 		const source = registry.get('target')!.triggerSources[0];
 		expect(source.nextTriggerAt()).toBeGreaterThan(Date.now());
+		// The fleet chart asks one subscription for its own next fire.
+		expect(registry.get('target')!.sourcesBySubscription?.get('completion')).toBe(source);
 		// Drive the callback of the actual registered timer without waiting 15m.
 		const heartbeat = intervals.mock.calls.find(([, delay]) => delay === 15 * 60_000);
 		expect(heartbeat).toBeDefined();

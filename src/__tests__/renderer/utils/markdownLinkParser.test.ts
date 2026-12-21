@@ -1102,3 +1102,45 @@ describe('resolveWikiLinkTarget', () => {
 		);
 	});
 });
+
+describe('links into a note (#heading, #^block)', () => {
+	const allFiles = ['Labs/Readiness.md', 'Notes/Today.md', 'C#.md'];
+
+	it('records the note for a heading, nested heading or block wiki link', () => {
+		const content = '[[Readiness#Fixes landed (2026-10-27)]] [[Today#H1#H2]] [[Today#^abc]]';
+		const result = parseMarkdownLinks(content, 'Index.md', { allFiles });
+		expect(result.internalLinks).toEqual(['Labs/Readiness.md', 'Notes/Today.md']);
+	});
+
+	it('records no edge for a same-note heading link', () => {
+		const result = parseMarkdownLinks('[[#Heading]] and [[#^abc]]', 'Index.md', { allFiles });
+		expect(result.internalLinks).toEqual([]);
+	});
+
+	it('records the note for a heading wiki link without a file tree', () => {
+		const result = parseMarkdownLinks('[[Other#Heading]]', 'docs/Index.md');
+		expect(result.internalLinks).toEqual(['docs/Other.md']);
+	});
+
+	it('still prefers a file whose name contains #', () => {
+		const result = parseMarkdownLinks('[[C#]]', 'Index.md', { allFiles });
+		expect(result.internalLinks).toEqual(['C#.md']);
+	});
+
+	it('strips the fragment from a markdown link', () => {
+		const result = parseMarkdownLinks('[a](other.md#section) [b](../up.md#x)', 'docs/Index.md');
+		expect(result.internalLinks).toEqual(['docs/other.md', 'up.md']);
+	});
+
+	it('keeps an encoded # in a markdown link file name', () => {
+		const result = parseMarkdownLinks('[c](C%23.md)', 'Index.md', { allFiles });
+		expect(result.internalLinks).toEqual(['C#.md']);
+	});
+
+	it('resolveWikiLinkTarget resolves a heading reference to its note', () => {
+		expect(resolveWikiLinkTarget('[[Readiness#Gaps|gaps]]', 'Index.md', allFiles)).toBe(
+			'Labs/Readiness.md'
+		);
+		expect(resolveWikiLinkTarget('#Gaps', 'Index.md', allFiles)).toBeNull();
+	});
+});

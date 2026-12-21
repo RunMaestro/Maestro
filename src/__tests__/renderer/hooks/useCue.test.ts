@@ -15,7 +15,6 @@ const mockGetStatus = vi.mocked(window.maestro.cue.getStatus);
 const mockGetActiveRuns = vi.mocked(window.maestro.cue.getActiveRuns);
 const mockGetActivityLog = vi.mocked(window.maestro.cue.getActivityLog);
 const mockGetQueueStatus = vi.mocked(window.maestro.cue.getQueueStatus);
-const mockGetEventCount = vi.mocked(window.maestro.cue.getEventCount);
 const mockGetLeaseBlockedReason = vi.mocked(window.maestro.cue.getLeaseBlockedReason);
 const mockEnable = vi.mocked(window.maestro.cue.enable);
 const mockDisable = vi.mocked(window.maestro.cue.disable);
@@ -41,7 +40,6 @@ beforeEach(() => {
 	mockGetActiveRuns.mockReset().mockResolvedValue([] as never);
 	mockGetActivityLog.mockReset().mockResolvedValue([] as never);
 	mockGetQueueStatus.mockReset().mockResolvedValue({} as never);
-	mockGetEventCount.mockReset().mockResolvedValue(0 as never);
 	mockGetLeaseBlockedReason.mockReset().mockResolvedValue(null as never);
 	mockEnable.mockReset().mockResolvedValue(undefined as never);
 	mockDisable.mockReset().mockResolvedValue(undefined as never);

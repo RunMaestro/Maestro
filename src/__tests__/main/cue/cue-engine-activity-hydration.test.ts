@@ -38,7 +38,6 @@ vi.mock('../../../main/cue/cue-db', () => ({
 	clearPersistedQueue: vi.fn(),
 	safePersistQueuedEvent: vi.fn(),
 	safeRemoveQueuedEvent: vi.fn(),
-	countCueEvents: vi.fn(() => 2),
 	getRecentCueEvents: vi.fn(() => [
 		{
 			id: 'in-flight',

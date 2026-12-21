@@ -12,6 +12,7 @@
 
 import { ipcRenderer } from 'electron';
 import { bindInvoke, subscribeIpc } from './ipc-helpers';
+import type { CueFleetRunGroup, CueFleetSummary } from '../../shared/cue/fleet-summary';
 import type {
 	ClearableCueSettingKey,
 	CueAutoRunCompletion,
@@ -94,8 +95,14 @@ export function createCueApi() {
 		getActivityLog: (limit?: number): Promise<CueRunResult[]> =>
 			ipcRenderer.invoke('cue:getActivityLog', { limit }),
 
-		// Lifetime count of Cue events (dashboard stats)
-		getEventCount: invoke<[], number>('getEventCount'),
+		// Fleet summary for the Dashboard tab (runs by hour, upcoming, chains, attention)
+		getFleetSummary: invoke<[], CueFleetSummary>('getFleetSummary'),
+
+		// What ran in one window of the fleet chart
+		getFleetHourRuns: invoke<
+			[options: { startMs: number; endMs: number; includeHeartbeats: boolean }],
+			CueFleetRunGroup[]
+		>('getFleetHourRuns'),
 
 		// Enable the Cue engine (runtime control)
 		enable: invoke<[], void>('enable'),

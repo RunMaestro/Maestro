@@ -34,6 +34,7 @@ import {
 	TILDE_PATH_PATTERN,
 	WIKI_LINK_PATTERN,
 } from './fileLinks/patterns';
+import { resolveWikiLink, stripLinkFragment } from './fileLinks/wikiReference';
 
 // Re-export the shared core so existing callers don't need to learn a new
 // import path. New code should import from `./fileLinks/matcher` directly.
@@ -174,16 +175,17 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 				);
 				if (isInsideExisting) continue;
 
-				const resolvedPath = findClosestMatch(reference);
+				const resolved = resolveWikiLink(reference, displayText, resolvedIndices, cwd);
 
-				if (resolvedPath) {
+				if (resolved) {
 					matches.push({
 						start: wikiMatch.index,
 						end: wikiMatch.index + wikiMatch[0].length,
-						// Use display text if provided, otherwise use the reference
-						display: displayText || reference,
-						resolvedPath,
+						display: resolved.display,
+						resolvedPath: resolved.kind === 'file' ? resolved.path : resolved.href,
 						type: 'link',
+						// A same-note `[[#Heading]]` is an in-page anchor, not a file.
+						...(resolved.kind === 'anchor' ? { absoluteUrl: resolved.href } : {}),
 					});
 				}
 			}
@@ -428,20 +430,22 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 			// First try wiki-style
 			const wikiMatch = code.match(/^\[\[([^\]|]+)(?:\|([^\]]+))?\]\]$/);
 			if (wikiMatch) {
-				const reference = wikiMatch[1];
-				const displayText = wikiMatch[2];
-				const resolvedPath = findClosestMatch(reference);
-				if (resolvedPath) {
-					const link: Link = {
-						type: 'link',
-						url: `maestro-file://${resolvedPath}`,
-						data: {
-							hProperties: {
-								'data-maestro-file': resolvedPath,
-							},
-						},
-						children: [{ type: 'text', value: displayText || reference }],
-					};
+				const resolved = resolveWikiLink(wikiMatch[1], wikiMatch[2], resolvedIndices, cwd);
+				if (resolved) {
+					const children: Link['children'] = [{ type: 'text', value: resolved.display }];
+					const link: Link =
+						resolved.kind === 'anchor'
+							? { type: 'link', url: resolved.href, children }
+							: {
+									type: 'link',
+									url: `maestro-file://${resolved.path}`,
+									data: {
+										hProperties: {
+											'data-maestro-file': resolved.path,
+										},
+									},
+									children,
+								};
 					parent.children.splice(index, 1, link);
 					return index + 1;
 				}
@@ -590,6 +594,16 @@ export function remarkFileLinks(options: RemarkFileLinksOptions) {
 			// Fall back to file tree search for relative references
 			if (!resolvedPath) {
 				resolvedPath = findClosestMatch(decodedHref);
+			}
+
+			// `[text](Note.md#heading)`: the fragment names a spot inside the file,
+			// not part of its name. Retry on the path alone (exact match first, so
+			// a real `#` in a file name still wins).
+			if (!resolvedPath) {
+				const withoutFragment = stripLinkFragment(href);
+				if (withoutFragment) {
+					resolvedPath = findClosestMatch(safeDecodeURIComponent(withoutFragment));
+				}
 			}
 
 			if (resolvedPath) {

@@ -129,6 +129,7 @@ import type {
 	SetCueSubscriptionGateCallback,
 	SetCueSubscriptionInjectionScreenCallback,
 	GetCueActivityCallback,
+	GetCueFleetCallback,
 	TriggerCueSubscriptionCallback,
 	CueParityActionCallback,
 	GetAchievementsCallback,
@@ -300,6 +301,7 @@ export interface WebServerCallbacks {
 	setCueSubscriptionGate: SetCueSubscriptionGateCallback | null;
 	setCueSubscriptionInjectionScreen: SetCueSubscriptionInjectionScreenCallback | null;
 	getCueActivity: GetCueActivityCallback | null;
+	getCueFleet: GetCueFleetCallback | null;
 	triggerCueSubscription: TriggerCueSubscriptionCallback | null;
 	cueParityAction: CueParityActionCallback | null;
 	getAchievements: GetAchievementsCallback | null;
@@ -553,6 +555,7 @@ const ASYNC_CALLBACK_FALLBACKS: {
 		error: 'Cue injection screen editing is not available.',
 	}),
 	getCueActivity: () => [],
+	getCueFleet: () => null,
 	triggerCueSubscription: () => false,
 	getAchievements: () => [],
 	generateDirectorNotesSynopsis: () => ({

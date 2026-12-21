@@ -9,8 +9,6 @@ export interface UseCueReturn {
 	activeRuns: CueRunResult[];
 	activityLog: CueRunResult[];
 	queueStatus: Record<string, number>;
-	/** Lifetime count of Cue events from the on-disk journal. */
-	eventCount: number;
 	loading: boolean;
 	error: string | null;
 	/**
@@ -53,7 +51,6 @@ export function useCue(options?: UseCueOptions): UseCueReturn {
 	const [activeRuns, setActiveRuns] = useState<CueRunResult[]>([]);
 	const [activityLog, setActivityLog] = useState<CueRunResult[]>([]);
 	const [queueStatus, setQueueStatus] = useState<Record<string, number>>({});
-	const [eventCount, setEventCount] = useState(0);
 	const [leaseBlockedReason, setLeaseBlockedReason] = useState<string | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
@@ -80,7 +77,6 @@ export function useCue(options?: UseCueOptions): UseCueReturn {
 					window.maestro.cue.getActiveRuns(),
 					window.maestro.cue.getActivityLog(1000),
 					window.maestro.cue.getQueueStatus(),
-					window.maestro.cue.getEventCount(),
 				]),
 				window.maestro.cue.getLeaseBlockedReason(),
 			]);
@@ -93,12 +89,11 @@ export function useCue(options?: UseCueOptions): UseCueReturn {
 				}
 			}
 			if (core.status === 'rejected') throw core.reason;
-			const [statusData, runsData, logData, queueData, eventCountData] = core.value;
+			const [statusData, runsData, logData, queueData] = core.value;
 			setSessions(statusData);
 			setActiveRuns(runsData);
 			setActivityLog(logData);
 			setQueueStatus(queueData);
-			setEventCount(eventCountData);
 			if (blocked.status === 'rejected') {
 				const reason = blocked.reason;
 				setError(reason instanceof Error ? reason.message : 'Failed to fetch Cue lease status');
@@ -223,7 +218,6 @@ export function useCue(options?: UseCueOptions): UseCueReturn {
 		activeRuns,
 		activityLog,
 		queueStatus,
-		eventCount,
 		loading,
 		error,
 		leaseBlockedReason,

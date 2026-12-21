@@ -18,6 +18,7 @@ import type { GoalRunLaunchInput } from '../../shared/maestro-lib/autorun/launch
 
 import type { AutoRunBroadcastState } from '../../shared/autoRunBroadcast';
 import type { GroupSeededCreateReport } from '../../shared/groupAgentDefaults';
+import type { CueFleetRequest, CueFleetResponse } from '../../shared/cue/fleet-summary';
 import type { QueueSteerResult } from '../../shared/chatSteering';
 import type { RemoteAskerContext } from '../../shared/crossAgentTypes';
 import type { InterruptTurnResult } from '../../shared/turnInterrupt';
@@ -1976,6 +1977,7 @@ export type SetCueSubscriptionInjectionScreenCallback = (
 	subscriptionId: string,
 	setting: CueInjectionScreenSetting
 ) => Promise<CueInjectionScreenWriteResult>;
+export type GetCueFleetCallback = (request: CueFleetRequest) => Promise<CueFleetResponse | null>;
 export type GetCueActivityCallback = (
 	sessionId?: string,
 	limit?: number

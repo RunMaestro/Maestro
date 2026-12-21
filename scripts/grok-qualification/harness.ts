@@ -17685,6 +17685,7 @@ const UNDER_TEST_RUNNER = Boolean(process.env.VITEST);
 /** The desktop's Cue modules, loaded together as one module graph. */
 interface CueDesktopModules {
 	engine: typeof import('../../src/main/cue/cue-engine');
+	cueDb: typeof import('../../src/main/cue/cue-db');
 	router: typeof import('../../src/main/cue/cue-run-router');
 	executor: typeof import('../../src/main/cue/cue-executor');
 	shellExec: typeof import('../../src/main/cue/cue-shell-executor');
@@ -17718,6 +17719,7 @@ async function loadCueDesktopModules(
 		const native = (spec: string) => import(/* @vite-ignore */ spec);
 		const [
 			engine,
+			cueDb,
 			router,
 			executor,
 			shellExec,
@@ -17730,6 +17732,7 @@ async function loadCueDesktopModules(
 		] = await Promise.all(
 			[
 				'../../src/main/cue/cue-engine',
+				'../../src/main/cue/cue-db',
 				'../../src/main/cue/cue-run-router',
 				'../../src/main/cue/cue-executor',
 				'../../src/main/cue/cue-shell-executor',
@@ -17743,6 +17746,7 @@ async function loadCueDesktopModules(
 		);
 		return {
 			engine,
+			cueDb,
 			router,
 			executor,
 			shellExec,
@@ -17761,6 +17765,8 @@ async function loadCueDesktopModules(
 		'qualify-cue-desktop.ts',
 		[
 			`export * as engine from ${src('main/cue/cue-engine.ts')};`,
+			// In the engine's bundle, so the counts read the database the engine writes.
+			`export * as cueDb from ${src('main/cue/cue-db.ts')};`,
 			`export * as router from ${src('main/cue/cue-run-router.ts')};`,
 			`export * as executor from ${src('main/cue/cue-executor.ts')};`,
 			`export * as shellExec from ${src('main/cue/cue-shell-executor.ts')};`,
@@ -17884,6 +17890,7 @@ async function runCueLeg(
 			const [
 				{
 					engine: engineModule,
+					cueDb,
 					router,
 					executor,
 					shellExec,
@@ -18201,7 +18208,7 @@ async function runCueLeg(
 					engine.getActivityLog().find((x) => x.subscriptionName === CUE_SUBSCRIPTIONS.shell)
 						?.stdout ?? ''
 				).slice(0, 512);
-				const eventsBefore = engine.getEventCount();
+				const eventsBefore = cueDb.countCueEvents();
 				const dispatchesBefore = promptRuns.length;
 				const actionsBefore = actionRuns.length;
 				engine.stop();
@@ -18211,7 +18218,7 @@ async function runCueLeg(
 				restarted.start('system-boot');
 				const restartStarted = restarted.isEnabled();
 				await new Promise((resolve) => setTimeout(resolve, CUE_RESTART_SETTLE_MS));
-				const eventsAfter = restartStarted ? restarted.getEventCount() : -1;
+				const eventsAfter = restartStarted ? cueDb.countCueEvents() : -1;
 				const hydrated = restartStarted ? restarted.getActivityLog().map(cueRunFacts) : [];
 				restarted.stop();
 				restarted = null;

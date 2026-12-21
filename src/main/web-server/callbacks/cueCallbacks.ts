@@ -51,6 +51,7 @@ export function registerCueCallbacks(
 		| 'triggerCueSubscription'
 		| 'getCueSubscriptionTriggerStats'
 		| 'getCueFailureStreaks'
+		| 'getCueFleet'
 	>
 ): void {
 	server.registerCallbacks({
@@ -113,6 +114,9 @@ export function registerCueCallbacks(
 			}
 			return toCueActivityEntries(deps.getCueActivityLog(), { sessionId, limit });
 		},
+
+		// The Cue Dashboard's fleet summary (and one hour's runs) for `maestro-cli cue fleet`.
+		getCueFleet: async (request) => deps.getCueFleet?.(request) ?? null,
 
 		// Trigger a Cue subscription by name - calls engine directly in the main process.
 		triggerCueSubscription: async (

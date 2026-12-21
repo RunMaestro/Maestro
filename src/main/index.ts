@@ -25,6 +25,7 @@ import type { WebServer } from './web-server';
 import type { AgentDetector } from './agents';
 import { getBuildProvenance } from './utils/build-provenance';
 import type { CueEngine } from './cue/cue-engine';
+import { HOUR_MS } from '../shared/cue/fleet-summary';
 import type { SshRemoteConfig, ToolType } from '../shared/types';
 import type { PianolaSupervisor } from './pianola/pianola-supervisor';
 import type { PianolaRelearnScheduler } from './pianola/pianola-relearn-scheduler';
@@ -921,6 +922,19 @@ const webServerFactoryDeps: WebServerFactoryDependencies = {
 	getCueFailureStreaks: () => {
 		if (!cueEngine) return [];
 		return cueEngine.getFailureStreaks();
+	},
+	getCueFleet: (request) => {
+		if (!cueEngine) return null;
+		const summary = cueEngine.getFleetSummary();
+		if (request.hourStartMs === undefined) return { summary };
+		return {
+			summary,
+			hourRuns: cueEngine.getFleetHourRuns({
+				startMs: request.hourStartMs,
+				endMs: request.hourStartMs + HOUR_MS,
+				includeHeartbeats: request.includeHeartbeats === true,
+			}),
+		};
 	},
 	addGroupChatParticipant: async (chatId, agentId) => {
 		try {

@@ -4,10 +4,12 @@
  * Formatting functions, pipeline mapping helpers.
  */
 
-import type { CuePipeline } from '../../../shared/cue-pipeline-types';
+import type { CuePipeline, CueGraphSession } from '../../../shared/cue-pipeline-types';
+import type { CueSessionStatus } from '../../../shared/cue/contracts';
 import { formatDurationHuman } from '../../../shared/formatters';
 import { CUE_GATE_PAYLOAD_KEY } from '../../../shared/cue/gate';
 import { CUE_INJECTION_PAYLOAD_KEY } from '../../../shared/cue/injection-screen';
+import { triggerGroupKey } from '../../../shared/cue/trigger-group-key';
 
 export function formatRelativeTime(dateStr?: string): string {
 	if (!dateStr) return '-';
@@ -103,4 +105,60 @@ export function formatPayloadEntries(payload: Record<string, unknown>): Array<[s
 		entries.push([key, strValue.length > 500 ? strValue.slice(0, 500) + '…' : strValue]);
 	}
 	return entries;
+}
+
+/** One agent's Cue state, as its Pipeline List header shows it. */
+export type AgentCueState = 'active' | 'failing' | 'paused' | 'none';
+
+export const AGENT_CUE_STATE_LABELS: Record<AgentCueState, string> = {
+	active: 'Active',
+	failing: 'Failing',
+	paused: 'Paused',
+	none: 'No Config',
+};
+
+/**
+ * `paused`: the engine has not loaded the agent (Cue off). `failing`: a failure
+ * streak at its threshold. `none`: a cue.yaml with nothing this agent runs.
+ */
+export function agentCueState(
+	status: Pick<CueSessionStatus, 'enabled' | 'failingSubscriptions' | 'subscriptionCount'>
+): AgentCueState {
+	if (!status.enabled) return 'paused';
+	if ((status.failingSubscriptions ?? []).length > 0) return 'failing';
+	return status.subscriptionCount > 0 ? 'active' : 'none';
+}
+
+/**
+ * What "Run Now" fires for a whole agent: one representative subscription per
+ * (pipeline_name, trigger config) pair. The engine fires every sibling sharing
+ * both the pipeline and the trigger config (its anchor group), so firing each
+ * sibling would run the group several times; keying on the pipeline alone
+ * would drop distinct trigger groups inside one pipeline (a heartbeat and a
+ * file watcher). Subscriptions without a pipeline fire one by one.
+ *
+ * Null when there is nothing to run: no enabled subscription, or Cue is off.
+ */
+export function agentRunNowPlan(
+	graphSession: Pick<CueGraphSession, 'subscriptions'> | undefined,
+	cueEnabled: boolean
+): { subscriptionNames: string[]; tooltip: string } | null {
+	const subs = graphSession?.subscriptions.filter((sub) => sub.enabled !== false) ?? [];
+	if (subs.length === 0 || !cueEnabled) return null;
+	const seenGroups = new Set<string>();
+	const subscriptionNames: string[] = [];
+	for (const sub of subs) {
+		if (sub.pipeline_name) {
+			const key = `${sub.pipeline_name}\u0000${triggerGroupKey(sub)}`;
+			if (seenGroups.has(key)) continue;
+			seenGroups.add(key);
+		}
+		subscriptionNames.push(sub.name);
+	}
+	// Name the fan-out: Run Now on one participant runs every target.
+	const fanOutSub = subs.find((sub) => sub.fan_out && sub.fan_out.length > 1);
+	const tooltip = fanOutSub
+		? `Run ${fanOutSub.name} now - fans out to ${fanOutSub.fan_out!.length} agents`
+		: `Run all ${subs.length} subscription(s) now`;
+	return { subscriptionNames, tooltip };
 }

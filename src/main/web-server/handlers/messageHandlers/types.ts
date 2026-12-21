@@ -88,6 +88,7 @@ import type {
 	CueBundleImportOutcome,
 	CueBundleImportRequest,
 } from '../../../cue-bundle-service';
+import type { CueFleetRequest, CueFleetResponse } from '../../../../shared/cue/fleet-summary';
 import type { MediaOpenMode } from '../../../../shared/mediaTypes';
 import type { GroupSeededCreateReport } from '../../../../shared/groupAgentDefaults';
 import type { OpenUiSurfaceRequest } from '../../../../shared/uiSurfaces';
@@ -540,6 +541,7 @@ export interface MessageHandlerCallbacks {
 		setting: CueInjectionScreenSetting
 	) => Promise<CueInjectionScreenWriteResult>;
 	getCueActivity: (sessionId?: string, limit?: number) => Promise<CueActivityEntry[]>;
+	getCueFleet?: (request: CueFleetRequest) => Promise<CueFleetResponse | null>;
 	triggerCueSubscription: (
 		subscriptionName: string,
 		prompt?: string,

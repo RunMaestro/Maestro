@@ -508,6 +508,7 @@ export function createCueSessionRuntimeService(
 			config,
 			configRoot: undefined,
 			triggerSources: [],
+			sourcesBySubscription: new Map(),
 			ownershipWarning,
 		};
 
@@ -605,6 +606,7 @@ export function createCueSessionRuntimeService(
 				source.start();
 				state.triggerSources.push(source);
 				if (source.scheduleCarry) sessionCarryable.set(scheduleCarryKey(sub), source);
+				state.sourcesBySubscription?.set(sub.name, source);
 			}
 		}
 
@@ -672,6 +674,7 @@ export function createCueSessionRuntimeService(
 			source.stop();
 		}
 		state.triggerSources = [];
+		state.sourcesBySubscription?.clear();
 
 		deps.clearFanInState(sessionId);
 		// A reload settles the queue itself once it knows what survived

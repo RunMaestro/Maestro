@@ -225,6 +225,7 @@ const autoRun = lazyFn('extra', 'autoRun');
 const cueTrigger = lazyFn('cue', 'cueTrigger');
 const cueList = lazyFn('cue', 'cueList');
 const cueStatus = lazyFn('cue', 'cueStatus');
+const cueFleet = lazyFn('cue', 'cueFleet');
 const cueCtrlCmd = lazyNs('cue', 'cueCtrlCmd');
 const cueSuspendCmd = lazyNs('cue', 'cueSuspendCmd');
 const marketplaceCmd = lazyNs('extra', 'marketplaceCmd');
@@ -1976,6 +1977,15 @@ registerSubcommands(
 				'--dry-run': 'Show which pipelines would change without writing anything',
 			},
 			cueSuspendCmd.cueResume,
+		],
+		fleet: [
+			'The Cue Dashboard: runs per hour over the last day, the next fires, what triggers what, and what needs attention',
+			{
+				'--hour <hour>': 'List what ran in one local hour (0-23, or a timestamp)',
+				'--heartbeats': 'Count time.heartbeat runs too (hidden by default, like the Dashboard)',
+			},
+			cueFleet,
+			{ dataDir: false },
 		],
 		activity: [
 			'Show recent Cue runs, newest first',

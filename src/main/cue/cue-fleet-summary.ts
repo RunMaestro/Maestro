@@ -1,0 +1,262 @@
+/**
+ * Assembles the Cue fleet summary (`src/shared/cue/fleet-summary.ts`) from the
+ * engine's live state and bounded SQL aggregates over `cue_events`.
+ *
+ * One implementation for both readers: the Dashboard tab (IPC
+ * `cue:getFleetSummary`) and `maestro-cli cue fleet` (WebSocket
+ * `get_cue_fleet`). Never ships raw run rows: every read is grouped in SQL and
+ * bounded by its window.
+ */
+
+import type { CueGraphSession, CueSessionStatus } from '../../shared/cue/contracts';
+import type { CueFailureStreak } from '../../shared/cue/failure-streak';
+import {
+	CUE_FLEET_OBSERVED_EDGE_DAYS,
+	CUE_FLEET_PAST_HOURS,
+	CUE_FLEET_SQL_BUCKET_MS,
+	HEARTBEAT_EVENT,
+	buildCueFleetHours,
+	cueFleetWindow,
+	cueRunKey,
+	lastRunOf,
+	projectCueFleetUpcoming,
+	resolveCueFleetSubscriptions,
+	sumCueFleetHours,
+	type CueFleetAgent,
+	type CueFleetRunGroup,
+	type CueFleetSubscription,
+	type CueFleetSummary,
+} from '../../shared/cue/fleet-summary';
+import { buildCueFleetChains } from '../../shared/cue/fleet-chains';
+import { deriveCueAttention } from '../../shared/cue/fleet-attention';
+import { pipelineKeyForSubscription } from '../../shared/cue/subscription-id';
+import {
+	getCueFleetRunBuckets,
+	getCueFleetSubscriptionRuns,
+	getCueObservedChainEdges,
+	getCueSubscriptionTriggerStats,
+} from './cue-db';
+
+const DAY_MS = 24 * 3_600_000;
+
+/** The engine reads the summary needs; a narrow surface so tests can fake it. */
+export interface CueFleetSources {
+	isEnabled: () => boolean;
+	getStatus: () => CueSessionStatus[];
+	getGraphData: () => CueGraphSession[];
+	getQueueStatus: () => Map<string, number>;
+	getActiveRunCount: () => number;
+	getRetentionDays: () => number;
+	/** Every current failure streak, failing or not (the engine's `getFailureStreaks()`). */
+	getFailureStreaks: () => CueFailureStreak[];
+	/**
+	 * Every agent in Maestro, Cue or not: the list the dispatcher resolves
+	 * fan-out targets against. A target with no cue.yaml of its own appears in
+	 * neither the status nor the graph, yet runs (and fails) the fan-out.
+	 */
+	getAgents: () => ReadonlyArray<{ id: string; name: string; projectRoot?: string }>;
+	/** The engine's next fire for one subscription on its owner, or null when it has none. */
+	getNextFireAt: (sessionId: string, subscriptionName: string) => number | null;
+	/** Whether run history can be read (the engine's connection, or a read-only one while Cue is off). */
+	isHistoryAvailable: () => boolean;
+}
+
+function fleetAgents(
+	statuses: readonly CueSessionStatus[],
+	graph: readonly CueGraphSession[],
+	all: ReadonlyArray<{ id: string; name: string; projectRoot?: string }>
+) {
+	const agents: CueFleetAgent[] = statuses.map((s) => ({
+		id: s.sessionId,
+		name: s.sessionName,
+		...(s.projectRoot ? { projectRoot: s.projectRoot } : {}),
+		...(s.ownershipWarning ? { ownershipWarning: s.ownershipWarning } : {}),
+	}));
+	const known = new Set(agents.map((a) => a.id));
+	for (const gs of graph) {
+		if (known.has(gs.sessionId)) continue;
+		known.add(gs.sessionId);
+		agents.push({ id: gs.sessionId, name: gs.sessionName });
+	}
+	for (const a of all) {
+		if (known.has(a.id)) continue;
+		known.add(a.id);
+		agents.push({
+			id: a.id,
+			name: a.name,
+			...(a.projectRoot ? { projectRoot: a.projectRoot } : {}),
+		});
+	}
+	return agents;
+}
+
+/** A two-phase run's output row is the same run: it belongs to the subscription without the suffix. */
+const OUTPUT_PHASE_SUFFIX = ':output';
+function baseSubscriptionName(name: string): string {
+	return name.endsWith(OUTPUT_PHASE_SUFFIX) ? name.slice(0, -OUTPUT_PHASE_SUFFIX.length) : name;
+}
+
+export function getCueFleetSummary(
+	sources: CueFleetSources,
+	nowMs: number = Date.now()
+): CueFleetSummary {
+	const statuses = sources.getStatus();
+	const graph = sources.getGraphData();
+	const agents = fleetAgents(statuses, graph, sources.getAgents());
+	const historyAvailable = sources.isHistoryAvailable();
+	const fleetSubs = resolveCueFleetSubscriptions(graph, agents);
+	const engineEnabled = sources.isEnabled();
+	const liveAgentIds = new Set(statuses.filter((s) => s.enabled).map((s) => s.sessionId));
+
+	// Runs, last 24 local hours.
+	const window = cueFleetWindow(nowMs, CUE_FLEET_PAST_HOURS);
+	const hours = buildCueFleetHours(
+		getCueFleetRunBuckets({
+			sinceMs: window.startMs,
+			untilMs: window.endMs,
+			bucketMs: CUE_FLEET_SQL_BUCKET_MS,
+		}),
+		nowMs
+	);
+
+	// Average runtime per agent and subscription over the last day, for the estimate.
+	const avgRuntime = new Map<string, number>();
+	for (const row of getCueFleetSubscriptionRuns({
+		sinceMs: nowMs - DAY_MS,
+		untilMs: nowMs + 1,
+		includeHeartbeats: true,
+	})) {
+		if (row.finished > 0) {
+			avgRuntime.set(cueRunKey(row.sessionId, row.subscriptionName), row.runtimeMs / row.finished);
+		}
+	}
+	// One fire costs a run on every agent it lands on, the same agent time the
+	// past bars add up. A fan-out records its runs under each target, never the
+	// owner, so the owner alone would estimate nothing.
+	const estimatePerFire = (fs: CueFleetSubscription): number | undefined => {
+		let total: number | undefined;
+		for (const sessionId of fs.runsOn) {
+			const avg = avgRuntime.get(cueRunKey(sessionId, fs.sub.name));
+			if (avg !== undefined) total = (total ?? 0) + avg;
+		}
+		return total;
+	};
+
+	const lastRuns = new Map<string, number>();
+	for (const stat of getCueSubscriptionTriggerStats()) {
+		lastRuns.set(cueRunKey(stat.sessionId, stat.subscriptionName), stat.lastTriggered);
+	}
+
+	const { upcoming, fires } = projectCueFleetUpcoming(
+		engineEnabled
+			? fleetSubs
+					.filter((fs) => liveAgentIds.has(fs.ownerId))
+					.map((fs) => ({
+						fleetSub: fs,
+						sessionName: fs.ownerName,
+						lastRunMs: lastRunOf(fs, lastRuns),
+						nextFireMs: sources.getNextFireAt(fs.ownerId, fs.sub.name) ?? undefined,
+						avgRuntimeMs: estimatePerFire(fs),
+					}))
+			: [],
+		nowMs
+	);
+
+	// Read the streaks directly rather than each agent's `failingSubscriptions`:
+	// that list only keeps subscriptions in the agent's OWN cue.yaml, so a
+	// fan-out target failing a subscription declared in the source agent's file
+	// never shows there. Matched against the resolved fleet subscriptions, whose
+	// `runsOn` includes fan-out targets, so a deleted or switched-off
+	// subscription still drops out.
+	const failing = sources
+		.getFailureStreaks()
+		.filter(
+			(streak) =>
+				streak.failing &&
+				fleetSubs.some(
+					(fs) =>
+						fs.sub.enabled !== false &&
+						fs.sub.name === streak.subscriptionName &&
+						fs.runsOn.includes(streak.sessionId)
+				)
+		);
+	const queueStatus = sources.getQueueStatus();
+	let queued = 0;
+	for (const count of queueStatus.values()) queued += count;
+
+	return {
+		generatedAtMs: nowMs,
+		engineEnabled,
+		historyAvailable,
+		retentionDays: sources.getRetentionDays(),
+		pipelineCount: new Set(fleetSubs.map((fs) => fs.pipelineName)).size,
+		agentCount: new Set(fleetSubs.flatMap((fs) => [fs.ownerId, ...fs.runsOn])).size,
+		queued,
+		running: sources.getActiveRunCount(),
+		hours,
+		totals: sumCueFleetHours(hours),
+		upcoming,
+		upcomingFires: fires,
+		chains: buildCueFleetChains(
+			fleetSubs,
+			agents,
+			getCueObservedChainEdges(nowMs - CUE_FLEET_OBSERVED_EDGE_DAYS * DAY_MS)
+		),
+		attention: deriveCueAttention({
+			nowMs,
+			fleetSubs,
+			agents,
+			liveAgentIds,
+			lastRuns,
+			historyAvailable,
+			failing,
+			retentionDays: sources.getRetentionDays(),
+		}),
+	};
+}
+
+/**
+ * What ran in `[startMs, endMs)`, one row per agent and subscription, with the
+ * pipeline and agent names resolved. "Click an hour" on the chart.
+ */
+export function getCueFleetHourRuns(
+	sources: Pick<CueFleetSources, 'getStatus' | 'getGraphData' | 'getAgents'>,
+	options: { startMs: number; endMs: number; includeHeartbeats: boolean }
+): CueFleetRunGroup[] {
+	const graph = sources.getGraphData();
+	const agents = fleetAgents(sources.getStatus(), graph, sources.getAgents());
+	// Keyed by every agent that lists a subscription (a legacy unowned one is
+	// listed under each agent sharing the cue.yaml) and by every fan-out
+	// target, which records its runs under its own id but lists nothing.
+	const pipelineOf = new Map<string, string>();
+	for (const fs of resolveCueFleetSubscriptions(graph, agents)) {
+		for (const sessionId of fs.runsOn) {
+			pipelineOf.set(cueRunKey(sessionId, fs.sub.name), fs.pipelineName);
+		}
+	}
+	for (const gs of graph) {
+		for (const sub of gs.subscriptions) {
+			pipelineOf.set(cueRunKey(gs.sessionId, sub.name), pipelineKeyForSubscription(sub));
+		}
+	}
+	return getCueFleetSubscriptionRuns({
+		sinceMs: options.startMs,
+		untilMs: options.endMs,
+		includeHeartbeats: options.includeHeartbeats,
+		limit: 200,
+	}).map((row) => ({
+		sessionId: row.sessionId,
+		sessionName: agents.find((a) => a.id === row.sessionId)?.name ?? row.sessionId,
+		subscriptionName: row.subscriptionName,
+		pipelineName:
+			pipelineOf.get(cueRunKey(row.sessionId, row.subscriptionName)) ??
+			pipelineOf.get(cueRunKey(row.sessionId, baseSubscriptionName(row.subscriptionName))) ??
+			'',
+		eventType: row.eventType,
+		heartbeat: row.eventType === HEARTBEAT_EVENT,
+		runs: row.runs,
+		runtimeMs: row.runtimeMs,
+		failed: row.failed,
+		lastAtMs: row.lastAtMs,
+	}));
+}

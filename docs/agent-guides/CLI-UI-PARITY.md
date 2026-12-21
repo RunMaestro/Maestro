@@ -844,6 +844,8 @@ No real host dialog is exercised by the fixture composition tests.
 | Voice dictation mode: taking back the last dictated line ("scratch that") | `nav erase <text>` (erases only when the focused box, or the composer when none has focus, still ends with exactly that text; refuses otherwise and never guesses; refused to a remote web client) |
 | Voice dictation mode: "start dictating", "dictation mode" or "dictate" arms it; "stop dictating", "dictation off" or "end dictation" disarms it; the HUD shows "Dictating" | `voice dictate on\|off` (answers whether a session took it and the flag; read: `voice status`, which says "dictating"; refused for a paired device) |
 | Agent switcher (Cmd+O) | `open agent-switcher` |
+| Cue dashboard: stat strip, When it runs (and an hour's runs), What triggers what, Needs attention | `cue fleet [--hour <HH\|ISO>] [--heartbeats] [--json]` |
+| Cue Pipeline List, By agent header: Run Now (whole agent), queue depth, ownership warning | `cue trigger <sub>`, one per trigger group; read: `cue fleet --json` (attention), `cue status` |
 | Codex Cyber Access Program (Daybreak), New / Edit Agent | `create-agent`, `update-agent --cyber-access-program`; read: `show agent` |
 | Confirm before quitting while agents are working (Settings -> General -> Quit Confirmation; a setting, no new verb) | `settings set confirmQuitWhileBusy true\|false`; read: `settings get confirmQuitWhileBusy` |
 

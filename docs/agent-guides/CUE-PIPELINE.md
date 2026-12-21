@@ -365,38 +365,39 @@ All entry surfaces (Desktop IPC, `maestro-cli`, WebSocket bridge, standalone eng
 
 ### Core Cue (`src/main/ipc/handlers/cue.ts`, `registerCueHandlers()`)
 
-| Channel                   | Description                                            |
-| ------------------------- | ------------------------------------------------------ |
-| `cue:getSettings`         | Get merged global Cue settings                         |
-| `cue:saveSettings`        | Validate and persist global Cue settings across roots  |
-| `cue:getStatus`           | Get status of all Cue-enabled sessions                 |
-| `cue:getActiveRuns`       | Get currently running executions                       |
-| `cue:getRunLiveOutput`    | Get bounded live stdout/stderr tail for an active run  |
-| `cue:getActivityLog`      | Get recent completed/failed/policy runs                |
-| `cue:getEventCount`       | Get lifetime Cue event count                           |
-| `cue:enable`              | Start the Cue engine                                   |
-| `cue:disable`             | Stop the Cue engine                                    |
-| `cue:setActive`           | Visibility-aware pause/resume for background scanners  |
-| `cue:stopRun`             | Stop a specific running execution                      |
-| `cue:stopAll`             | Stop all running executions                            |
-| `cue:triggerSubscription` | Manual "Run Now" by name                               |
-| `cue:getQueueStatus`      | Get queue depth per session                            |
-| `cue:getMetrics`          | Get engine metrics snapshot                            |
-| `cue:getFanInHealth`      | Get stalled fan-in tracker diagnostics                 |
-| `cue:refreshSession`      | Re-read YAML for a session                             |
-| `cue:removeSession`       | Remove a session from tracking                         |
-| `cue:getGraphData`        | Get sessions+subscriptions for graph visualization     |
-| `cue:listScheduledTasks`  | List all clock-driven scheduled tasks                  |
-| `cue:createScheduledTask` | Create a scheduled task (`time.once`/`scheduled`/etc.) |
-| `cue:updateScheduledTask` | Update a scheduled task in place                       |
-| `cue:cancelScheduledTask` | Cancel/remove a scheduled task                         |
-| `cue:readYaml`            | Read raw YAML content                                  |
-| `cue:writeYaml`           | Validate and atomically write YAML + prompt files      |
-| `cue:deleteYaml`          | Delete cue config file and prune orphaned prompts      |
-| `cue:renamePipeline`      | Rename a pipeline across all participating YAML files  |
-| `cue:validateYaml`        | Validate YAML as Cue config                            |
-| `cue:savePipelineLayout`  | Save visual pipeline editor layout                     |
-| `cue:loadPipelineLayout`  | Load saved pipeline layout                             |
+| Channel                   | Description                                                          |
+| ------------------------- | -------------------------------------------------------------------- |
+| `cue:getSettings`         | Get merged global Cue settings                                       |
+| `cue:saveSettings`        | Validate and persist global Cue settings across roots                |
+| `cue:getStatus`           | Get status of all Cue-enabled sessions                               |
+| `cue:getActiveRuns`       | Get currently running executions                                     |
+| `cue:getRunLiveOutput`    | Get bounded live stdout/stderr tail for an active run                |
+| `cue:getActivityLog`      | Get recent completed/failed/policy runs                              |
+| `cue:getFleetSummary`     | Dashboard fleet summary: runs by hour, next fires, chains, attention |
+| `cue:getFleetHourRuns`    | What ran in one window of the fleet chart                            |
+| `cue:enable`              | Start the Cue engine                                                 |
+| `cue:disable`             | Stop the Cue engine                                                  |
+| `cue:setActive`           | Visibility-aware pause/resume for background scanners                |
+| `cue:stopRun`             | Stop a specific running execution                                    |
+| `cue:stopAll`             | Stop all running executions                                          |
+| `cue:triggerSubscription` | Manual "Run Now" by name                                             |
+| `cue:getQueueStatus`      | Get queue depth per session                                          |
+| `cue:getMetrics`          | Get engine metrics snapshot                                          |
+| `cue:getFanInHealth`      | Get stalled fan-in tracker diagnostics                               |
+| `cue:refreshSession`      | Re-read YAML for a session                                           |
+| `cue:removeSession`       | Remove a session from tracking                                       |
+| `cue:getGraphData`        | Get sessions+subscriptions for graph visualization                   |
+| `cue:listScheduledTasks`  | List all clock-driven scheduled tasks                                |
+| `cue:createScheduledTask` | Create a scheduled task (`time.once`/`scheduled`/etc.)               |
+| `cue:updateScheduledTask` | Update a scheduled task in place                                     |
+| `cue:cancelScheduledTask` | Cancel/remove a scheduled task                                       |
+| `cue:readYaml`            | Read raw YAML content                                                |
+| `cue:writeYaml`           | Validate and atomically write YAML + prompt files                    |
+| `cue:deleteYaml`          | Delete cue config file and prune orphaned prompts                    |
+| `cue:renamePipeline`      | Rename a pipeline across all participating YAML files                |
+| `cue:validateYaml`        | Validate YAML as Cue config                                          |
+| `cue:savePipelineLayout`  | Save visual pipeline editor layout                                   |
+| `cue:loadPipelineLayout`  | Load saved pipeline layout                                           |
 
 ### Policy & SusFactor (`src/main/ipc/handlers/cue-policy.ts`, `registerCuePolicyHandlers()`)
 
@@ -459,16 +460,17 @@ Desktop/CLI-only mutating channels are marked desktop-only and guard synchronous
 
 Dashboard modal for monitoring and controlling Cue.
 
-| File                    | Purpose                                         |
-| ----------------------- | ----------------------------------------------- |
-| `CueModal.tsx`          | Main modal shell with tabs                      |
-| `SessionsTable.tsx`     | Table of Cue-enabled sessions with status       |
-| `ActiveRunsList.tsx`    | Currently running executions with stop controls |
-| `ActivityLog.tsx`       | History of completed/failed runs                |
-| `ActivityLogDetail.tsx` | Detailed view of a single run result            |
-| `PipelineListTab.tsx`   | Pipeline List tab - prose + health, read-only   |
-| `StatusDot.tsx`         | Color-coded status indicator                    |
-| `cueModalUtils.ts`      | Utility functions for the modal                 |
+| File                    | Purpose                                                                                        |
+| ----------------------- | ---------------------------------------------------------------------------------------------- |
+| `CueModal.tsx`          | Main modal shell with tabs                                                                     |
+| `CueDashboard.tsx`      | Dashboard tab: stat strip, fleet panels, runs                                                  |
+| `fleet/`                | When it runs, What triggers what, Needs attention                                              |
+| `ActiveRunsList.tsx`    | Currently running executions with stop controls                                                |
+| `ActivityLog.tsx`       | History of completed/failed runs                                                               |
+| `ActivityLogDetail.tsx` | Detailed view of a single run result                                                           |
+| `PipelineListTab.tsx`   | Pipeline List tab - prose + health; By agent headers carry Run Now, Edit YAML, Remove cue.yaml |
+| `StatusDot.tsx`         | Color-coded status indicator                                                                   |
+| `cueModalUtils.ts`      | Utility functions for the modal                                                                |
 
 **Tabs.** `CueModalTab` in `CueModalHeader.tsx` is the tab union, and it must stay
 in sync with `CUE_MODAL_TABS` in `src/shared/uiSurfaces.ts` - that registry is what
@@ -762,6 +764,9 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Stopping a headless Cue engine without losing work:** `CueEngine.drain()` / `forceStop()` in `src/main/cue/cue-engine.ts` (never `stop()`, which deletes the persisted queue)
 - **Whether a data dir can run Cue unattended:** `checkCueReadiness()`, `formatCueReadiness()` in `src/main/cue/cue-readiness.ts` (behind `cue engine check`, `--require-ready`, and `/readyz`)
 - **Scheduled Tasks (clock-driven Cue subs):** types and pure helpers in `src/shared/cue/scheduled-tasks.ts`, filesystem work in `src/main/cue/cue-scheduled-tasks.ts`
+- **When a Cue schedule fires next or last fired:** `calculateNextScheduledTime()`, `calculatePreviousScheduledTime()` in `src/shared/cue/schedule-math.ts`.
+- **Cue fleet view (runs per hour, upcoming fires, chains, needs attention):** `buildCueFleetHours()`, `projectCueFleetUpcoming()` in `src/shared/cue/fleet-summary.ts`; `buildCueFleetChains()` in `src/shared/cue/fleet-chains.ts`; `deriveCueAttention()` in `src/shared/cue/fleet-attention.ts`
+- **Which agents a Cue fan-out runs on:** `resolveFanOutTargets()`, `fanOutTargetIds()` in `src/shared/cue/fan-out-targets.ts` (the dispatcher, the fleet view and the Pipeline List badges all resolve through it).
 - **Editing one Cue subscription in place:** `patchSubscriptionInYaml()`, `setSubscriptionTurnSettings()`, `findSubscriptionsByName()` in `src/main/cue/cue-subscription-edit.ts`; `applyCueTurnSettingsPatch()` in `src/shared/cue/turn-settings.ts`
 - **The allowed range of a Cue setting or subscription field:** `CUE_TIMEOUT_MINUTES_BOUNDS`, `CUE_QUEUE_SIZE_BOUNDS`, `CUE_MAX_CONCURRENT_BOUNDS`, `CUE_CHAIN_DEPTH_BOUNDS`, `CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS`, `CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS` and siblings in `src/shared/cue/policy-registry.ts`
 - **Whether two subscriptions are the same visual trigger:** `triggerGroupKey(sub)` in `src/shared/cue/trigger-group-key.ts`

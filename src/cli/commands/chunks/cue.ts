@@ -3,6 +3,7 @@
 export { cueTrigger } from '../cue-trigger';
 export { cueList } from '../cue-list';
 export { cueStatus } from '../cue-status';
+export { cueFleet } from '../cue-fleet';
 export * as cueCtrlCmd from '../cue-control';
 export * as cueSuspendCmd from '../cue-suspend';
 export { cueSchedule } from '../cue-schedule';

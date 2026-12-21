@@ -257,3 +257,50 @@ describe('applyFileLinks - edge cases', () => {
 		expect(after).toEqual(cloned);
 	});
 });
+
+describe('applyFileLinks - links into a note (#heading, #^block)', () => {
+	const readiness = 'NorseStar Golden Path - Run Readiness and Gaps';
+	const heading = 'Fixes landed (2026-10-27, the answer key is sealed at rest)';
+	const indices = indicesFor([`Labs/${readiness}.md`, 'Notes.md', 'C#.md']);
+
+	it('links a heading reference to its note (the reported case)', () => {
+		const html = render(`Source: [[${readiness}#${heading}]].`, { indices });
+		expect(html).toContain(`data-maestro-file="Labs/${readiness}.md"`);
+		expect(html).toContain(`>${readiness} &gt; ${heading}</a>`);
+		expect(html).not.toContain('[[');
+	});
+
+	it('uses the alias as the label', () => {
+		const html = render('[[Notes#Today|today]]', { indices });
+		expect(html).toContain('data-maestro-file="Notes.md"');
+		expect(html).toContain('>today</a>');
+	});
+
+	it('links a block reference to the note', () => {
+		const html = render('[[Notes#^abc]]', { indices });
+		expect(html).toContain('data-maestro-file="Notes.md"');
+		expect(html).toContain('>Notes &gt; ^abc</a>');
+	});
+
+	it('turns a same-note heading into an in-page anchor with no file attribute', () => {
+		const html = render(`[[#${heading}]]`, { indices });
+		expect(html).toContain('href="#fixes-landed-2026-10-27-the-answer-key-is-sealed-at-rest"');
+		expect(html).not.toContain('data-maestro-file');
+	});
+
+	it('still prefers a file whose name contains #', () => {
+		expect(render('[[C#]]', { indices })).toContain('data-maestro-file="C#.md"');
+	});
+
+	it('leaves a heading reference to a missing note as text', () => {
+		const html = render('[[Missing#Heading]]', { indices });
+		expect(html).toContain('[[Missing#Heading]]');
+		expect(html).not.toContain('<a');
+	});
+
+	it('resolves a markdown link with a #fragment to its file', () => {
+		const html = render('[n](Notes.md#today)', { indices });
+		expect(html).toContain('href="maestro-file://Notes.md"');
+		expect(html).toContain('data-maestro-file="Notes.md"');
+	});
+});
