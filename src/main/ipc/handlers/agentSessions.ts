@@ -561,7 +561,8 @@ export async function readOwnedAgentSessionMessages(
 				includeNativeRecords: options.includeNativeRecords,
 			}
 		);
-		if (local) return local;
+		// A second read, so it gets the same text-only treatment as the first.
+		if (local) return options?.omitToolUse ? withoutToolUse(local) : local;
 	}
 	logger.info(
 		`Read ${result.messages.length} messages for session ${sessionId} (agent: ${agentId})${sshRemoteId ? ' (remote via SSH)' : ''}`,

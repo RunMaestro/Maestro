@@ -742,7 +742,10 @@ describe('agentSessions IPC handlers', () => {
 				hasMore: false,
 			};
 
-			const readWith = async (readSessionMessages: ReturnType<typeof vi.fn>) => {
+			const readWith = async (
+				readSessionMessages: ReturnType<typeof vi.fn>,
+				options: Record<string, unknown> = { offset: 0, limit: 20 }
+			) => {
 				vi.mocked(stores.getSshRemoteById).mockReturnValue(sshRemote);
 				vi.mocked(agentSessionStorage.getSessionStorage).mockReturnValue({
 					agentId: 'claude-code',
@@ -753,7 +756,7 @@ describe('agentSessions IPC handlers', () => {
 					'claude-code',
 					'/test',
 					'session-1',
-					{ offset: 0, limit: 20 },
+					options,
 					'ssh-remote-1'
 				);
 			};
@@ -776,6 +779,21 @@ describe('agentSessions IPC handlers', () => {
 				);
 				expect(read).toHaveBeenNthCalledWith(2, '/test', 'session-1', { offset: 0, limit: 20 });
 				expect(result).toEqual(local);
+			});
+
+			it('leaves tool output out of a text-only read from the local disk', async () => {
+				const toolUse = [{ name: 'shell', state: { output: 'x'.repeat(50_000) } }];
+				const message = { type: 'assistant', content: 'Ran the tests.' };
+				const read = vi
+					.fn()
+					.mockResolvedValueOnce(empty)
+					.mockResolvedValueOnce({ messages: [{ ...message, toolUse }], total: 1, hasMore: false });
+
+				const result = await readWith(read, { offset: 0, limit: 20, omitToolUse: true });
+
+				// The local read gets the window only, never the flag.
+				expect(read).toHaveBeenNthCalledWith(2, '/test', 'session-1', { offset: 0, limit: 20 });
+				expect(result).toEqual({ messages: [message], total: 1, hasMore: false });
 			});
 
 			it('keeps the empty result when the local disk has none either', async () => {
