@@ -30,6 +30,9 @@ const target = {
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	// clearAllMocks keeps implementations: one test's assertion inside
+	// `respond` must not fire in the next.
+	respond.mockReset();
 	windowContext.current = null;
 	useSessionStore.setState({
 		sessions: [
