@@ -185,6 +185,9 @@ export function GoalConfigPanel({
 					>
 						<button
 							type="button"
+							// The fieldset disables these in the app; each says so itself too, so
+							// a runtime that ignores fieldset disabling (jsdom) cannot click them.
+							disabled={isPersisting}
 							onClick={() => onMaxIterationsChange(null)}
 							className={`flex items-center gap-1 px-2.5 py-1 text-xs font-medium transition-colors ${
 								isInfinite ? 'bg-white/10' : 'hover:bg-white/5'
@@ -197,6 +200,7 @@ export function GoalConfigPanel({
 						</button>
 						<button
 							type="button"
+							disabled={isPersisting}
 							onClick={() => {
 								if (isInfinite) {
 									onMaxIterationsChange(DEFAULT_MAX_ITERATIONS);
@@ -220,6 +224,7 @@ export function GoalConfigPanel({
 						<input
 							type="number"
 							min={1}
+							disabled={isPersisting}
 							value={maxIterations ?? DEFAULT_MAX_ITERATIONS}
 							onChange={(e) => {
 								const parsed = parseInt(e.target.value, 10);
