@@ -71,6 +71,15 @@ vi.mock('../../../../main/profiling/feedback-trace', () => ({
 	forgetFeedbackTraceBundle: vi.fn(),
 }));
 
+// The window round trip has its own tests (feedback/restart-drafts.test.ts).
+// Here the two restart calls are switches, so these tests pin which windows and
+// revisions the handlers hand them; the revision reader stays real.
+vi.mock('../../../../main/feedback/restart-drafts', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../../main/feedback/restart-drafts')>()),
+	saveFeedbackDraftsForRestart: vi.fn(),
+	checkFeedbackDraftsForRestart: vi.fn(),
+}));
+
 import fs from 'fs/promises';
 import os from 'os';
 import {
@@ -93,6 +102,11 @@ import {
 } from '../../../../main/profiling/feedback-trace';
 import { clearFeedbackRepoVerdicts, resetFeedbackSubmissionGuard } from '../../../../main/feedback';
 import { feedbackReportFingerprint } from '../../../../shared/feedback';
+import {
+	checkFeedbackDraftsForRestart,
+	saveFeedbackDraftsForRestart,
+	type FeedbackDraftWindow,
+} from '../../../../main/feedback/restart-drafts';
 
 /** `gh auth status` for a signed-in account, in gh 2.40+ wording. */
 const statusOk = () => ({
@@ -170,6 +184,9 @@ function mockConversationGh(options?: MockConversationGhOptions): void {
 const ipc = createIpcMainHarness(ipcMain);
 const registeredHandlers = ipc.handlers;
 
+/** The app windows the handlers see; a restart's draft tests fill it. */
+let appWindows: FeedbackDraftWindow[] = [];
+
 describe('feedback handlers', () => {
 	beforeEach(() => {
 		clearFeedbackRepoVerdicts();
@@ -179,6 +196,7 @@ describe('feedback handlers', () => {
 		mockProcessManager.write.mockReset();
 		registerFeedbackHandlers({
 			getProcessManager: () => mockProcessManager as any,
+			getAppWindows: () => appWindows,
 		});
 	});
 
@@ -1346,6 +1364,7 @@ describe('feedback handlers', () => {
 			registeredHandlers.clear();
 			registerFeedbackHandlers({
 				getProcessManager: () => mockProcessManager as any,
+				getAppWindows: () => appWindows,
 				getMaestroCliManager: () =>
 					({
 						checkStatus: vi.fn().mockResolvedValue({
@@ -1365,6 +1384,7 @@ describe('feedback handlers', () => {
 			registeredHandlers.clear();
 			registerFeedbackHandlers({
 				getProcessManager: () => mockProcessManager as any,
+				getAppWindows: () => appWindows,
 				getMaestroCliManager: () =>
 					({
 						checkStatus: vi.fn().mockResolvedValue({ installed: false, commandPath: null }),
@@ -1381,6 +1401,7 @@ describe('feedback handlers', () => {
 			registeredHandlers.clear();
 			registerFeedbackHandlers({
 				getProcessManager: () => mockProcessManager as any,
+				getAppWindows: () => appWindows,
 				getMaestroCliManager: () =>
 					({
 						checkStatus: vi.fn().mockRejectedValue(new Error('probe blew up')),
@@ -1419,6 +1440,7 @@ describe('feedback drafts handlers', () => {
 		registeredHandlers.clear();
 		registerFeedbackHandlers({
 			getProcessManager: () => mockProcessManager as any,
+			getAppWindows: () => appWindows,
 		});
 	});
 
@@ -1782,5 +1804,94 @@ describe('feedback drafts handlers', () => {
 		expect(written.issues[0].number).toBe(456);
 		expect(written.issues[0].state).toBe('open');
 		expect(written.issues[0].url).toBe('https://github.com/RunMaestro/Maestro/issues/456');
+	});
+});
+
+describe('feedback restart draft handlers', () => {
+	/** A registered app window whose renderer is `webContents`. */
+	const appWindow = (id: string, { destroyed = false } = {}): FeedbackDraftWindow => {
+		const webContents = { id: `${id}-contents` };
+		return {
+			id,
+			browserWindow: {
+				isDestroyed: () => destroyed,
+				get webContents() {
+					if (destroyed) throw new Error('Object has been destroyed');
+					return webContents;
+				},
+			} as unknown as FeedbackDraftWindow['browserWindow'],
+		};
+	};
+	const senderOf = (win: FeedbackDraftWindow) => ({ sender: win.browserWindow.webContents });
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		registeredHandlers.clear();
+		appWindows = [];
+		registerFeedbackHandlers({
+			getProcessManager: () => mockProcessManager as any,
+			getAppWindows: () => appWindows,
+		});
+	});
+
+	it('registers the save and check handlers', () => {
+		expect(ipcMain.handle).toHaveBeenCalledWith(
+			'feedback:drafts:saveOpenForRestart',
+			expect.any(Function)
+		);
+		expect(ipcMain.handle).toHaveBeenCalledWith(
+			'feedback:drafts:checkOpenForRestart',
+			expect.any(Function)
+		);
+	});
+
+	it('asks every app window but the one that started the restart to save', async () => {
+		const primary = appWindow('primary');
+		const second = appWindow('second');
+		const closed = appWindow('closed', { destroyed: true });
+		appWindows = [primary, second, closed];
+		vi.mocked(saveFeedbackDraftsForRestart).mockResolvedValue({
+			ok: true,
+			revisions: { second: 4 },
+		});
+
+		const result = await registeredHandlers.get('feedback:drafts:saveOpenForRestart')!(
+			senderOf(primary)
+		);
+
+		expect(result).toEqual({ ok: true, revisions: { second: 4 } });
+		// The closed window is passed on, and its webContents never read (they
+		// throw once destroyed): the round trip skips it as gone. Compared by
+		// identity, since a deep compare would read them.
+		const [asked] = vi.mocked(saveFeedbackDraftsForRestart).mock.calls[0];
+		expect(asked).toHaveLength(2);
+		expect(asked[0]).toBe(second);
+		expect(asked[1]).toBe(closed);
+	});
+
+	it('checks the same windows against the revisions the renderer sends back', async () => {
+		const primary = appWindow('primary');
+		const second = appWindow('second');
+		appWindows = [primary, second];
+		vi.mocked(checkFeedbackDraftsForRestart).mockResolvedValue('changed');
+
+		const result = await registeredHandlers.get('feedback:drafts:checkOpenForRestart')!(
+			senderOf(primary),
+			{ second: 4, bogus: 'x', nan: Number.NaN }
+		);
+
+		expect(result).toBe('changed');
+		expect(checkFeedbackDraftsForRestart).toHaveBeenCalledWith([second], { second: 4 });
+	});
+
+	it('asks every app window when the caller is not one of them', async () => {
+		const primary = appWindow('primary');
+		const second = appWindow('second');
+		appWindows = [primary, second];
+		vi.mocked(checkFeedbackDraftsForRestart).mockResolvedValue('unchanged');
+
+		await registeredHandlers.get('feedback:drafts:checkOpenForRestart')!(undefined, null);
+
+		expect(checkFeedbackDraftsForRestart).toHaveBeenCalledWith([primary, second], {});
 	});
 });

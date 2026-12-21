@@ -126,6 +126,7 @@ import { useAgentListeners } from './hooks/agent/useAgentListeners';
 import { useSshReachability } from './hooks/remote/useSshReachability';
 import { installFeedbackLiveStateHook } from './services/feedbackLiveState';
 import { installAutoRunSnapshotResponder } from './services/debugPackage';
+import { installFeedbackDraftRestartResponder } from './services/autoUpdate';
 import { useSessionRecovery } from './hooks/agent/useSessionRecovery';
 import { useAutoResumeCoordinator } from './hooks/agent/useAutoResumeCoordinator';
 import { useAutoRunRestartResume } from './hooks/batch/useAutoRunRestartResume';
@@ -1144,6 +1145,10 @@ function MaestroConsoleInner() {
 	// Hand this window's Auto Run state to a package main builds on its own
 	// (`maestro-cli support-package`, Feedback's support package).
 	useEffect(() => installAutoRunSnapshotResponder(), []);
+
+	// Save this window's Feedback draft when a restart started in another window
+	// asks, so the restart never ends a window holding an unsaved draft.
+	useEffect(() => installFeedbackDraftRestartResponder(), []);
 
 	// Expose debug helpers and toast testers on window for console debugging
 	useEffect(() => {

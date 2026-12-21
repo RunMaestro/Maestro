@@ -19,11 +19,17 @@ const PRELOAD_PATH = path.join(SRC, 'main/preload/feedback.ts');
 const HANDLERS_PATH = path.join(SRC, 'main/ipc/handlers/feedback.ts');
 
 /**
- * Feedback channels a browser must not reach, each with the reason. Empty
- * today: every step of the dialog runs on the host and is safe to drive
- * remotely. A channel added here must still leave the dialog usable.
+ * Feedback channels a browser must not reach, each with the reason. Every step
+ * of the dialog runs on the host and is safe to drive remotely; what is listed
+ * here is host lifecycle the dialog never calls. A channel added here must
+ * still leave the dialog usable.
  */
-const DESKTOP_ONLY_FEEDBACK_CHANNELS: Record<string, string> = {};
+const DESKTOP_ONLY_FEEDBACK_CHANNELS: Record<string, string> = {
+	'feedback:drafts:saveOpenForRestart':
+		'Host lifecycle: a restart starts only in the desktop primary window, which has every other window save its draft.',
+	'feedback:drafts:checkOpenForRestart':
+		'Host lifecycle: the same restart asks whether those drafts changed right before it commits.',
+};
 
 function feedbackChannelsIn(filePath: string): string[] {
 	const source = fs.readFileSync(filePath, 'utf-8');

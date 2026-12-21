@@ -40,6 +40,12 @@ import {
 } from '../../shared/autoUpdatePolicy';
 import { compareVersions } from '../../shared/pathUtils';
 import { ipcErrorMessage } from '../../shared/serializeError';
+import type {
+	FeedbackRestartDraftCheckResult,
+	FeedbackRestartDraftHoldReason,
+	FeedbackRestartDraftReply,
+	FeedbackRestartDraftSaveResult,
+} from '../../shared/feedback';
 
 const LOG_CONTEXT = '[AutoUpdate]';
 
@@ -235,6 +241,88 @@ export async function saveActiveFeedbackDraftForRestart(): Promise<
 	return { ok: true, revision };
 }
 
+/**
+ * Answer main when a restart started in another window reaches this window's
+ * Feedback draft: `save` saves it the way the starting window saves its own,
+ * and `check` reports the draft revision, so main can tell whether the draft
+ * changed after that save. Installed once per app window; returns the
+ * unsubscribe.
+ */
+export function installFeedbackDraftRestartResponder(): () => void {
+	return window.maestro.feedback.drafts.onRestartRequest(async (request, responseChannel) => {
+		let reply: FeedbackRestartDraftReply;
+		if (request === 'save') {
+			const saved = await saveActiveFeedbackDraftForRestart();
+			reply = saved.ok
+				? {
+						ok: true,
+						revision: saved.revision,
+						hasDraft: useFeedbackDraftStore.getState().activeDraft !== null,
+					}
+				: { ok: false, error: saved.message };
+		} else {
+			const { draftRevision, activeDraft } = useFeedbackDraftStore.getState();
+			reply = { ok: true, revision: draftRevision, hasDraft: activeDraft !== null };
+		}
+		window.maestro.feedback.drafts.sendRestartResponse(responseChannel, reply);
+	});
+}
+
+/** What a restart held by another window's Feedback draft tells the user. */
+const OTHER_WINDOW_DRAFT_MESSAGE: Record<FeedbackRestartDraftHoldReason, string> = {
+	'save-failed':
+		'Could not save the Feedback draft open in another Maestro window. Save it there, then try again.',
+	'no-answer': 'Another Maestro window did not respond about its Feedback draft. Try again.',
+};
+
+/**
+ * Have every other app window save its open Feedback draft. Never throws: a
+ * call that fails holds the restart as a window that did not answer would.
+ */
+async function saveOtherWindowFeedbackDrafts(): Promise<FeedbackRestartDraftSaveResult> {
+	try {
+		return await window.maestro.feedback.drafts.saveOpenForRestart();
+	} catch (error) {
+		logger.warn(`${LOG_CONTEXT} Could not ask other windows to save Feedback drafts`, undefined, {
+			error: String(error),
+		});
+		return { ok: false, reason: 'no-answer' };
+	}
+}
+
+/**
+ * Whether any other window's Feedback draft changed since
+ * {@link saveOtherWindowFeedbackDrafts}. Never throws: a call that fails counts
+ * as a window that did not answer.
+ */
+async function checkOtherWindowFeedbackDrafts(
+	savedRevisions: Record<string, number>
+): Promise<FeedbackRestartDraftCheckResult> {
+	try {
+		return await window.maestro.feedback.drafts.checkOpenForRestart(savedRevisions);
+	} catch (error) {
+		logger.warn(`${LOG_CONTEXT} Could not check other windows' Feedback drafts`, undefined, {
+			error: String(error),
+		});
+		return 'no-answer';
+	}
+}
+
+/**
+ * A restart another window's Feedback draft holds back. One the user forced
+ * stops and says why; an unattended one returns to waiting and tries again,
+ * carrying the reason for the Update dialog to show.
+ */
+function otherWindowDraftHold(force: boolean, message: string): DeferredRestartResult {
+	if (force) return { ok: false, stage: 'draft', message };
+	return {
+		ok: false,
+		stage: 'busy',
+		decision: { action: 'wait', reason: 'interactive-work', sessionIds: [] },
+		reason: message,
+	};
+}
+
 async function discardAttemptCheckpoints(
 	attemptId: string,
 	savedAutoRuns: boolean
@@ -405,8 +493,11 @@ async function performDeferredRestartExclusive(
 		}
 	}
 
-	// Save any live Feedback draft before touching checkpoints or quitting so a
-	// deferred restart never discards an unsaved draft.
+	const force = options?.force === true;
+
+	// Save every window's live Feedback draft before touching checkpoints or
+	// quitting so a deferred restart never discards an unsaved draft. This
+	// window saves its own; main asks each other app window to save its own.
 	const draftResult = await saveActiveFeedbackDraftForRestart();
 	if (!draftResult.ok) {
 		logger.warn(
@@ -419,6 +510,18 @@ async function performDeferredRestartExclusive(
 		return { ok: false, stage: 'draft', message: draftResult.message };
 	}
 	const savedDraftRevision = draftResult.revision;
+	if (options?.isCancelled?.()) {
+		return { ok: false, stage: 'cancelled' };
+	}
+	const otherDrafts = await saveOtherWindowFeedbackDrafts();
+	if (!otherDrafts.ok) {
+		logger.warn(
+			`${LOG_CONTEXT} Could not save a Feedback draft in another window; ${mode} restart postponed`,
+			undefined,
+			{ reason: otherDrafts.reason }
+		);
+		return otherWindowDraftHold(force, OTHER_WINDOW_DRAFT_MESSAGE[otherDrafts.reason]);
+	}
 	if (options?.isCancelled?.()) {
 		return { ok: false, stage: 'cancelled' };
 	}
@@ -474,8 +577,6 @@ async function performDeferredRestartExclusive(
 		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
 		return { ok: false, stage: 'cancelled' };
 	}
-
-	const force = options?.force === true;
 
 	// Re-evaluate idle state for BOTH update and relaunch after async saves/flushes
 	// unless this is an explicit force restart from the dialog.
@@ -588,6 +689,11 @@ async function performDeferredRestartExclusive(
 		return { ok: false, stage: 'busy', decision: waitDecision, work: true };
 	}
 
+	// The other windows' drafts get the same guard as this window's, below. Asked
+	// here, as the last await, so nothing is awaited between the synchronous
+	// checks and the install or relaunch call.
+	const otherDraftsCheck = await checkOtherWindowFeedbackDrafts(otherDrafts.revisions);
+
 	// Final synchronous check with zero awaits between decision and IPC call.
 	if (options?.isCancelled?.()) {
 		disarmQuitSave();
@@ -595,10 +701,19 @@ async function performDeferredRestartExclusive(
 		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
 		return { ok: false, stage: 'cancelled' };
 	}
-	if (useFeedbackDraftStore.getState().draftRevision !== savedDraftRevision) {
+	const draftChanged =
+		useFeedbackDraftStore.getState().draftRevision !== savedDraftRevision ||
+		otherDraftsCheck === 'changed';
+	if (draftChanged || otherDraftsCheck === 'no-answer') {
 		disarmQuitSave();
 		const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
 		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
+		if (!draftChanged) {
+			logger.info(
+				`${LOG_CONTEXT} Another window did not confirm its Feedback draft; returning to waiting`
+			);
+			return otherWindowDraftHold(force, OTHER_WINDOW_DRAFT_MESSAGE['no-answer']);
+		}
 		logger.info(`${LOG_CONTEXT} Feedback draft edited during preparation; returning to waiting`);
 		if (force) {
 			return {

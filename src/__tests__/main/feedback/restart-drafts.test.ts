@@ -1,0 +1,258 @@
+/**
+ * Tests for the restart's reach into the other app windows' Feedback drafts:
+ * main asking each window to save its draft, then asking again right before the
+ * point of no return whether a draft changed since.
+ *
+ * The real `requestFromRenderer` runs against a fake `ipcMain`, so these pin the
+ * whole round trip: the reply, a failed save, the timeout, a closed window, and
+ * how a window opened after the save is judged.
+ */
+
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import type { BrowserWindow } from 'electron';
+import {
+	FEEDBACK_RESTART_DRAFT_REQUEST_CHANNEL,
+	type FeedbackRestartDraftReply,
+	type FeedbackRestartDraftRequest,
+} from '../../../shared/feedback';
+
+const listeners = vi.hoisted(
+	() => new Map<string, (event: { sender: unknown }, raw: unknown) => void>()
+);
+
+vi.mock('electron', () => ({
+	ipcMain: {
+		on: vi.fn((channel: string, listener: (event: { sender: unknown }, raw: unknown) => void) => {
+			listeners.set(channel, listener);
+		}),
+		removeListener: vi.fn((channel: string) => {
+			listeners.delete(channel);
+		}),
+	},
+}));
+
+vi.mock('../../../main/utils/safe-send', () => ({
+	isWebContentsAvailable: (win: BrowserWindow | null | undefined) =>
+		!!(win && !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed()),
+}));
+
+vi.mock('../../../main/utils/logger', () => ({
+	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+}));
+
+import {
+	checkFeedbackDraftsForRestart,
+	FEEDBACK_RESTART_DRAFT_TIMEOUT_MS,
+	readSavedRevisions,
+	saveFeedbackDraftsForRestart,
+	type FeedbackDraftWindow,
+} from '../../../main/feedback/restart-drafts';
+
+type Answer =
+	| FeedbackRestartDraftReply
+	| 'silent'
+	| 'destroy-on-send'
+	| ((request: FeedbackRestartDraftRequest) => unknown);
+
+/**
+ * A fake app window. `answer` decides what it does with a request: reply at
+ * once (a fixed reply, or one built from the request), stay silent, or tear
+ * itself down. `destroyed` makes it a closed window.
+ */
+function fakeWindow(
+	id: string,
+	answer: Answer,
+	{ destroyed = false } = {}
+): FeedbackDraftWindow & { send: ReturnType<typeof vi.fn> } {
+	let isDestroyed = destroyed;
+	const webContents = {
+		isDestroyed: () => isDestroyed,
+		send: vi.fn(),
+	};
+	webContents.send.mockImplementation(
+		(channel: string, request: FeedbackRestartDraftRequest, responseChannel: string) => {
+			expect(channel).toBe(FEEDBACK_RESTART_DRAFT_REQUEST_CHANNEL);
+			if (answer === 'silent') return;
+			if (answer === 'destroy-on-send') {
+				isDestroyed = true;
+				throw new Error('Object has been destroyed');
+			}
+			const reply = typeof answer === 'function' ? answer(request) : answer;
+			listeners.get(responseChannel)?.({ sender: webContents }, reply);
+		}
+	);
+	const browserWindow = {
+		isDestroyed: () => isDestroyed,
+		webContents,
+	} as unknown as BrowserWindow;
+	return { id, browserWindow, send: webContents.send };
+}
+
+const saved = (revision: number, hasDraft = true): FeedbackRestartDraftReply => ({
+	ok: true,
+	revision,
+	hasDraft,
+});
+
+describe('saveFeedbackDraftsForRestart', () => {
+	beforeEach(() => {
+		listeners.clear();
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it('asks every window to save and returns each draft revision by window', async () => {
+		const first = fakeWindow('w1', saved(3));
+		const second = fakeWindow('w2', saved(0, false));
+
+		const result = await saveFeedbackDraftsForRestart([first, second]);
+
+		expect(result).toEqual({ ok: true, revisions: { w1: 3, w2: 0 } });
+		expect(first.send).toHaveBeenCalledWith(
+			FEEDBACK_RESTART_DRAFT_REQUEST_CHANNEL,
+			'save',
+			expect.any(String)
+		);
+		expect(second.send).toHaveBeenCalledTimes(1);
+		expect(listeners.size).toBe(0);
+	});
+
+	it('resolves at once with nothing to save when there are no other windows', async () => {
+		expect(await saveFeedbackDraftsForRestart([])).toEqual({ ok: true, revisions: {} });
+	});
+
+	it('holds the restart when a window reports a failed save', async () => {
+		const ok = fakeWindow('w1', saved(3));
+		const failed = fakeWindow('w2', { ok: false, error: 'disk full' });
+
+		expect(await saveFeedbackDraftsForRestart([ok, failed])).toEqual({
+			ok: false,
+			reason: 'save-failed',
+		});
+	});
+
+	it('holds the restart when a reply is malformed', async () => {
+		const garbled = fakeWindow('w1', () => ({ ok: true, revision: 'three' }));
+
+		expect(await saveFeedbackDraftsForRestart([garbled])).toEqual({
+			ok: false,
+			reason: 'save-failed',
+		});
+	});
+
+	it('holds the restart when a window does not answer in time', async () => {
+		vi.useFakeTimers();
+		const silent = fakeWindow('w1', 'silent');
+
+		const pending = saveFeedbackDraftsForRestart([silent]);
+		await vi.advanceTimersByTimeAsync(FEEDBACK_RESTART_DRAFT_TIMEOUT_MS);
+
+		expect(await pending).toEqual({ ok: false, reason: 'no-answer' });
+		expect(listeners.size).toBe(0);
+	});
+
+	it('reports a failed save over a silent window', async () => {
+		vi.useFakeTimers();
+		const silent = fakeWindow('w1', 'silent');
+		const failed = fakeWindow('w2', { ok: false, error: 'disk full' });
+
+		const pending = saveFeedbackDraftsForRestart([silent, failed]);
+		await vi.advanceTimersByTimeAsync(FEEDBACK_RESTART_DRAFT_TIMEOUT_MS);
+
+		expect(await pending).toEqual({ ok: false, reason: 'save-failed' });
+	});
+
+	it('skips a window that is closed, or closes as it is asked', async () => {
+		const closed = fakeWindow('w1', saved(1), { destroyed: true });
+		const closing = fakeWindow('w2', 'destroy-on-send');
+		const open = fakeWindow('w3', saved(2));
+
+		const result = await saveFeedbackDraftsForRestart([closed, closing, open]);
+
+		expect(result).toEqual({ ok: true, revisions: { w3: 2 } });
+		expect(closed.send).not.toHaveBeenCalled();
+	});
+});
+
+describe('checkFeedbackDraftsForRestart', () => {
+	beforeEach(() => {
+		listeners.clear();
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it('is unchanged when every window still has the revision it saved at', async () => {
+		const first = fakeWindow('w1', saved(3));
+		const second = fakeWindow('w2', saved(0, false));
+
+		const result = await checkFeedbackDraftsForRestart([first, second], { w1: 3, w2: 0 });
+
+		expect(result).toBe('unchanged');
+		expect(first.send).toHaveBeenCalledWith(
+			FEEDBACK_RESTART_DRAFT_REQUEST_CHANNEL,
+			'check',
+			expect.any(String)
+		);
+	});
+
+	it('is changed when a window was edited after its save', async () => {
+		const edited = fakeWindow('w1', saved(4));
+
+		expect(await checkFeedbackDraftsForRestart([edited], { w1: 3 })).toBe('changed');
+	});
+
+	it('judges a window opened after the save by whether it holds a draft', async () => {
+		const emptyNew = fakeWindow('w-new', saved(0, false));
+		const draftingNew = fakeWindow('w-new2', saved(2, true));
+
+		expect(await checkFeedbackDraftsForRestart([emptyNew], {})).toBe('unchanged');
+		expect(await checkFeedbackDraftsForRestart([draftingNew], {})).toBe('changed');
+	});
+
+	it('ignores a window that closed since the save', async () => {
+		const closed = fakeWindow('w1', saved(9), { destroyed: true });
+
+		expect(await checkFeedbackDraftsForRestart([closed], { w1: 3 })).toBe('unchanged');
+	});
+
+	it('reports no-answer for a silent window or a malformed reply', async () => {
+		vi.useFakeTimers();
+		const silent = fakeWindow('w1', 'silent');
+		const pending = checkFeedbackDraftsForRestart([silent], { w1: 3 });
+		await vi.advanceTimersByTimeAsync(FEEDBACK_RESTART_DRAFT_TIMEOUT_MS);
+		expect(await pending).toBe('no-answer');
+		vi.useRealTimers();
+
+		const garbled = fakeWindow('w2', () => ({ nope: true }));
+		expect(await checkFeedbackDraftsForRestart([garbled], { w2: 3 })).toBe('no-answer');
+	});
+
+	it('reports changed over a silent window', async () => {
+		vi.useFakeTimers();
+		const silent = fakeWindow('w1', 'silent');
+		const edited = fakeWindow('w2', saved(4));
+
+		const pending = checkFeedbackDraftsForRestart([silent, edited], { w1: 3, w2: 3 });
+		await vi.advanceTimersByTimeAsync(FEEDBACK_RESTART_DRAFT_TIMEOUT_MS);
+
+		expect(await pending).toBe('changed');
+	});
+});
+
+describe('readSavedRevisions', () => {
+	it('keeps only finite numeric revisions', () => {
+		expect(
+			readSavedRevisions({ w1: 3, w2: '4', w3: Number.NaN, w4: Infinity, w5: null, w6: 0 })
+		).toEqual({ w1: 3, w6: 0 });
+	});
+
+	it('reads anything that is not a plain object as no revisions', () => {
+		expect(readSavedRevisions(null)).toEqual({});
+		expect(readSavedRevisions('w1')).toEqual({});
+		expect(readSavedRevisions([3, 4])).toEqual({});
+	});
+});

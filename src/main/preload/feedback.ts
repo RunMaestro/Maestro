@@ -8,17 +8,23 @@
 
 import { ipcRenderer } from 'electron';
 
-import type {
-	FeedbackAttachmentPayload,
-	FeedbackAuthResponse,
-	FeedbackConversationSubmitPayload,
-	FeedbackDraft,
-	FeedbackGhLoginCommand,
-	FeedbackIssueSearchResponse,
-	FeedbackSubmissionPayload,
-	FeedbackSubmitResponse,
-	SubmittedIssue,
+import {
+	FEEDBACK_RESTART_DRAFT_REQUEST_CHANNEL,
+	type FeedbackAttachmentPayload,
+	type FeedbackAuthResponse,
+	type FeedbackConversationSubmitPayload,
+	type FeedbackDraft,
+	type FeedbackGhLoginCommand,
+	type FeedbackIssueSearchResponse,
+	type FeedbackRestartDraftCheckResult,
+	type FeedbackRestartDraftReply,
+	type FeedbackRestartDraftRequest,
+	type FeedbackRestartDraftSaveResult,
+	type FeedbackSubmissionPayload,
+	type FeedbackSubmitResponse,
+	type SubmittedIssue,
 } from '../../shared/feedback';
+import { subscribeIpcWithFallback } from './ipc-helpers';
 import type { FeedbackAccountsResponse } from '../../shared/feedbackAccounts';
 
 export type {
@@ -82,6 +88,27 @@ export interface FeedbackApi {
 		list: () => Promise<{ drafts: FeedbackDraft[] }>;
 		save: (draft: FeedbackDraft) => Promise<{ draft: FeedbackDraft }>;
 		delete: (id: string) => Promise<Record<string, never>>;
+		/**
+		 * During a restart: have every other app window save its open draft.
+		 * Resolves with each window's draft revision, or why the restart waits.
+		 */
+		saveOpenForRestart: () => Promise<FeedbackRestartDraftSaveResult>;
+		/**
+		 * Right before the restart commits: did any of those drafts change since
+		 * the save that returned `savedRevisions`?
+		 */
+		checkOpenForRestart: (
+			savedRevisions: Record<string, number>
+		) => Promise<FeedbackRestartDraftCheckResult>;
+		/**
+		 * Answer main's request about this window's draft during a restart
+		 * started in another window. A callback that throws still answers, with
+		 * a failure. Returns the unsubscribe.
+		 */
+		onRestartRequest: (
+			callback: (request: FeedbackRestartDraftRequest, responseChannel: string) => Promise<void>
+		) => () => void;
+		sendRestartResponse: (responseChannel: string, reply: FeedbackRestartDraftReply) => void;
 	};
 	/** Persisted history of issues the user has submitted (list / delete / refresh state) */
 	issues: {
@@ -141,6 +168,21 @@ export function createFeedbackApi(): FeedbackApi {
 				ipcRenderer.invoke('feedback:drafts:save', draft),
 			delete: (id: string): Promise<Record<string, never>> =>
 				ipcRenderer.invoke('feedback:drafts:delete', { id }),
+			saveOpenForRestart: (): Promise<FeedbackRestartDraftSaveResult> =>
+				ipcRenderer.invoke('feedback:drafts:saveOpenForRestart'),
+			checkOpenForRestart: (
+				savedRevisions: Record<string, number>
+			): Promise<FeedbackRestartDraftCheckResult> =>
+				ipcRenderer.invoke('feedback:drafts:checkOpenForRestart', savedRevisions),
+			onRestartRequest: (callback) =>
+				subscribeIpcWithFallback<[FeedbackRestartDraftRequest, string]>(
+					FEEDBACK_RESTART_DRAFT_REQUEST_CHANNEL,
+					{ ok: false, error: 'The window failed to answer about its Feedback draft.' },
+					callback
+				),
+			sendRestartResponse: (responseChannel: string, reply: FeedbackRestartDraftReply): void => {
+				ipcRenderer.send(responseChannel, reply);
+			},
 		},
 		issues: {
 			list: (): Promise<{ issues: SubmittedIssue[] }> => ipcRenderer.invoke('feedback:issues:list'),

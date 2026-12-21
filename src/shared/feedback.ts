@@ -282,3 +282,37 @@ export interface SubmittedIssue {
 	state: 'open' | 'closed';
 	lastCheckedAt: number;
 }
+
+/**
+ * Main asks an app window about its Feedback draft while a restart started in
+ * another window (always the primary) prepares. `save` saves the window's open
+ * draft now; `check` reports the draft's revision, so main can tell whether it
+ * changed after that save. See `src/main/feedback/restart-drafts.ts`.
+ */
+export const FEEDBACK_RESTART_DRAFT_REQUEST_CHANNEL = 'feedback:restartDraftRequest';
+
+export type FeedbackRestartDraftRequest = 'save' | 'check';
+
+/**
+ * A window's answer to {@link FEEDBACK_RESTART_DRAFT_REQUEST_CHANNEL}.
+ * `revision` is the draft revision read before the save (for `save`) or now
+ * (for `check`); `hasDraft` says whether the editor holds anything. `ok: false`
+ * is a save that failed.
+ */
+export type FeedbackRestartDraftReply =
+	| { ok: true; revision: number; hasDraft: boolean }
+	| { ok: false; error: string };
+
+/**
+ * Why the other windows' drafts hold a restart: one reported a failed save, or
+ * one did not answer in time.
+ */
+export type FeedbackRestartDraftHoldReason = 'save-failed' | 'no-answer';
+
+/** What a restart learns from asking every other app window to save its draft. */
+export type FeedbackRestartDraftSaveResult =
+	| { ok: true; revisions: Record<string, number> }
+	| { ok: false; reason: FeedbackRestartDraftHoldReason };
+
+/** What a restart learns from asking those windows again right before it commits. */
+export type FeedbackRestartDraftCheckResult = 'unchanged' | 'changed' | 'no-answer';
