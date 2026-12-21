@@ -1133,3 +1133,99 @@ describe('remarkFileLinks', () => {
 		});
 	});
 });
+
+describe('remarkFileLinks - links into a note (#heading, #^block)', () => {
+	const readiness = 'NorseStar Golden Path - Run Readiness and Gaps';
+	const heading = 'Fixes landed (2026-10-27, the answer key is sealed at rest)';
+	const tree: FileNode[] = [
+		{
+			name: 'Labs',
+			type: 'folder',
+			children: [{ name: `${readiness}.md`, type: 'file' }],
+		},
+		{ name: 'Notes.md', type: 'file' },
+		{ name: 'C#.md', type: 'file' },
+	];
+	const target = `maestro-file://Labs/${readiness}.md`;
+
+	it('links a heading reference to its note (the reported case)', async () => {
+		const result = await processMarkdown(
+			`The correction supersedes it. Source: [[${readiness}#${heading}]].`,
+			tree,
+			''
+		);
+		expect(result).toContain(target);
+		expect(result).toContain(`[${readiness} > ${heading}]`);
+		expect(result).not.toContain('\\[\\[');
+	});
+
+	it('uses the alias as the label', async () => {
+		const result = await processMarkdown(`See [[${readiness}#${heading}|the fix]].`, tree, '');
+		expect(result).toContain(`[the fix](<${target}>)`);
+	});
+
+	it('links nested headings and block references to the note', async () => {
+		const result = await processMarkdown('A [[Notes#H1#H2]] and B [[Notes#^abc]].', tree, '');
+		expect(result).toContain('[Notes > H1 > H2](maestro-file://Notes.md)');
+		expect(result).toContain('[Notes > ^abc](maestro-file://Notes.md)');
+	});
+
+	it('links a heading reference inside a table cell', async () => {
+		const { default: remarkGfm } = await import('remark-gfm');
+		const result = await unified()
+			.use(remarkParse)
+			.use(remarkGfm)
+			.use(remarkFileLinks, { fileTree: tree, cwd: '' })
+			.use(remarkStringify)
+			.process(`| Source |\n| --- |\n| [[Notes#Today\\|today]] |\n`);
+		expect(String(result)).toContain('maestro-file://Notes.md');
+	});
+
+	it('turns a same-note heading into an in-page anchor', async () => {
+		const result = await processMarkdown(`Jump to [[#${heading}]].`, tree, '');
+		expect(result).toContain(
+			`[${heading}](#fixes-landed-2026-10-27-the-answer-key-is-sealed-at-rest)`
+		);
+		expect(result).not.toContain('maestro-file://');
+	});
+
+	it('leaves a same-note block reference as text', async () => {
+		const result = await processMarkdown('See [[#^abc]].', tree, '');
+		expect(result).not.toContain('](');
+	});
+
+	it('leaves a heading reference to a missing note as text', async () => {
+		const result = await processMarkdown('See [[Missing#Heading]].', tree, '');
+		expect(result).not.toContain('maestro-file://');
+	});
+
+	it('still prefers a file whose name contains #', async () => {
+		const result = await processMarkdown('See [[C#]].', tree, '');
+		expect(result).toContain('[C#](maestro-file://C#.md)');
+	});
+
+	it('links a heading reference in inline code', async () => {
+		const result = await processMarkdown('See `[[Notes#Today]]`.', tree, '');
+		expect(result).toContain('[Notes > Today](maestro-file://Notes.md)');
+	});
+
+	it('turns a same-note heading in inline code into an anchor', async () => {
+		const result = await processMarkdown('See `[[#Today]]`.', tree, '');
+		expect(result).toContain('[Today](#today)');
+	});
+
+	it('resolves a markdown link with a #fragment to its file', async () => {
+		const result = await processMarkdown(
+			`[fix](Labs/${encodeURI(readiness)}.md#fixes-landed) and [n](Notes.md#today)`,
+			tree,
+			''
+		);
+		expect(result).toContain(`[fix](<${target}>)`);
+		expect(result).toContain('[n](maestro-file://Notes.md)');
+	});
+
+	it('leaves a markdown link to a missing file with a #fragment untouched', async () => {
+		const result = await processMarkdown('[x](Missing.md#today)', tree, '');
+		expect(result).toContain('[x](Missing.md#today)');
+	});
+});

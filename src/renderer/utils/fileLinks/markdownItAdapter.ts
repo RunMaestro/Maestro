@@ -12,6 +12,7 @@ import {
 	PATH_PATTERN,
 	WIKI_LINK_PATTERN,
 } from './patterns';
+import { resolveWikiLink, stripLinkFragment } from './wikiReference';
 
 type ParserToken = ReturnType<MarkdownIt['parse']>[number];
 
@@ -119,6 +120,13 @@ function rewriteStandardLinks(
 		if (!resolved) {
 			resolved = findClosestMatch(decoded, indices, cwd);
 		}
+		// `[text](Note.md#heading)`: retry on the path alone, as remarkFileLinks does.
+		if (!resolved) {
+			const withoutFragment = stripLinkFragment(hrefAttr);
+			if (withoutFragment) {
+				resolved = findClosestMatch(safeDecodeURIComponent(withoutFragment), indices, cwd);
+			}
+		}
 		if (!resolved) continue;
 
 		token.attrSet('href', `maestro-file://${resolved}`);
@@ -181,8 +189,12 @@ function rewriteInlineWikiAndImageEmbeds(
 interface InlineMatch {
 	start: number;
 	end: number;
-	kind: 'wiki' | 'image' | 'deep-link';
-	/** For wiki/image: relative path resolved against the file tree. For deep-link: the full `maestro://` URL. */
+	kind: 'wiki' | 'image' | 'deep-link' | 'anchor';
+	/**
+	 * For wiki/image: relative path resolved against the file tree. For
+	 * deep-link: the full `maestro://` URL. For anchor (a same-note
+	 * `[[#Heading]]`): the `#slug` href.
+	 */
 	resolvedPath: string;
 	display: string;
 	imageWidth?: number;
@@ -225,7 +237,7 @@ function expandTextToken(
 			out.push(before);
 		}
 
-		if (match.kind === 'deep-link') {
+		if (match.kind === 'deep-link' || match.kind === 'anchor') {
 			const open = newToken('link_open', 'a', 1);
 			open.attrSet('href', match.resolvedPath);
 			const label = newToken('text', '', 0);
@@ -315,17 +327,15 @@ function collectInlineMatches(text: string, indices: FileTreeIndices, cwd: strin
 		const inside = matches.some((m) => wikiMatch!.index >= m.start && wikiMatch!.index < m.end);
 		if (inside) continue;
 
-		const reference = wikiMatch[1];
-		const displayText = wikiMatch[2];
-		const resolved = findClosestMatch(reference, indices, cwd);
+		const resolved = resolveWikiLink(wikiMatch[1], wikiMatch[2], indices, cwd);
 		if (!resolved) continue;
 
 		matches.push({
 			start: wikiMatch.index,
 			end: wikiMatch.index + wikiMatch[0].length,
-			kind: 'wiki',
-			resolvedPath: resolved,
-			display: displayText || reference,
+			kind: resolved.kind === 'anchor' ? 'anchor' : 'wiki',
+			resolvedPath: resolved.kind === 'anchor' ? resolved.href : resolved.path,
+			display: resolved.display,
 		});
 	}
 
