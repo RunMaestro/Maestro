@@ -54,7 +54,6 @@ import {
 	resolveSemanticChunkBudget,
 	SEMANTIC_INDEX_TASK_ID,
 	semanticIndexProgress,
-	type ChunkBudget,
 } from './semantic-indexer';
 import {
 	historyGroupEntries,
@@ -65,8 +64,8 @@ import {
 	type SemanticSourceItem,
 } from './semantic-sources';
 import { localModelSourceKey, type LocalModelSource } from './sources';
+import type { ChunkBudget } from './text-chunker';
 import { runEmbeddingTask, type EmbeddingTaskResult } from './task-router';
-import { chunkText } from './text-chunker';
 
 const LOG_CONTEXT = '[WorkSearch]';
 
@@ -351,7 +350,7 @@ async function searchByMeaning(
 		const document = (await corpus.group(candidate.sourceType, groupKey)).get(candidate.sourceId);
 		if (!document) continue;
 
-		const chunks = chunkText(document.item.text, budget);
+		const chunks = await budget.chunk(document.item.text);
 		// A source that changed since it was indexed may have fewer windows now.
 		const chunk = chunks[candidate.chunkIndex] ?? chunks[0] ?? document.item.text;
 		hits.push(

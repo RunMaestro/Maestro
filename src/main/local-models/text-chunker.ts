@@ -16,10 +16,12 @@
  *   - **Windows end at sentence and line ends.** A unit is only split mid-way
  *     when it is longer than a whole window by itself (a minified line, a
  *     pasted blob), and then at whitespace when there is any.
- *   - **Work is bounded per text.** Counting runs on the main thread, so a text
- *     is cut to what {@link MAX_CHUNKS_PER_SOURCE} windows could hold before
- *     anything is tokenized. The tail of a 2 MB response is not searchable; a
- *     frozen app while it was tokenized would be worse.
+ *   - **Work is bounded per text.** A text is cut to what
+ *     {@link MAX_CHUNKS_PER_SOURCE} windows could hold before anything is
+ *     tokenized. The tail of a 2 MB response is not searchable; minutes of
+ *     tokenizer work per source would be worse. A tokenizer still counts on a
+ *     worker thread (`text-chunker-worker`), never the main thread: one bounded
+ *     text cost hundreds of milliseconds there.
  *
  * Pure: no model, no disk. The same text and counter always produce the same
  * chunks, which is what lets the indexer tell "unchanged" from a hash.
@@ -50,6 +52,27 @@ export interface ChunkTextOptions {
 	overlapTokens?: number;
 	/** Defaults to {@link MAX_CHUNKS_PER_SOURCE}. */
 	maxChunks?: number;
+}
+
+/**
+ * How a source's text is cut into the windows it is embedded as. The semantic
+ * index and work search both take one, so a hit is cut exactly the way it was
+ * embedded. Async because a local model's tokenizer counts on a worker thread
+ * (`text-chunker-host`), never on the Electron main thread.
+ */
+export interface ChunkBudget {
+	chunk: (text: string) => Promise<string[]>;
+}
+
+/**
+ * A budget that chunks on the calling thread. Only for a counter cheap enough
+ * to run there (a character estimate, a test's word count), never a tokenizer.
+ */
+export function inlineChunkBudget(
+	countTokens: (text: string) => number,
+	maxTokens: number
+): ChunkBudget {
+	return { chunk: async (text) => chunkText(text, { countTokens, maxTokens }) };
 }
 
 interface Unit {

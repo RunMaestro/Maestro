@@ -12,9 +12,9 @@
  *     Local Models task to finish (`whenNoInteractiveLocalTask`), and its own
  *     calls are marked `background` so they never hold each other up. A search
  *     waits behind at most the one batch already in flight.
- *   - **It never blocks the UI.** Text is read one group at a time, a text is
- *     bounded before it is tokenized (`chunkText`), and the event loop gets a
- *     turn between sources.
+ *   - **It never blocks the UI.** Text is read one group at a time, a local
+ *     model's tokenizer loads and counts on a worker thread
+ *     (`text-chunker-host`), and the event loop gets a turn between sources.
  *   - **Unchanged text is never embedded twice.** A source is compared with the
  *     store by its chunks' text hashes, position by position, and only a
  *     position that differs reaches the model. An immutable source (a History
@@ -89,8 +89,8 @@ import {
 	whenNoInteractiveLocalTask,
 	type EmbeddingTaskResult,
 } from './task-router';
-import { CHUNK_TARGET_TOKENS, chunkText } from './text-chunker';
-import { loadTokenizer } from './tokenizer';
+import { CHUNK_TARGET_TOKENS, inlineChunkBudget, type ChunkBudget } from './text-chunker';
+import { chunkTextOffThread, loadTokenizerOffThread } from './text-chunker-host';
 
 const LOG_CONTEXT = '[SemanticIndexer]';
 
@@ -134,12 +134,6 @@ const PROGRESS_EMIT_INTERVAL_MS = 250;
  * model's special tokens and its document prefix.
  */
 const WINDOW_RESERVE_TOKENS = 24;
-
-/** How a source's text is measured and how long a window may be. */
-export interface ChunkBudget {
-	countTokens: (text: string) => number;
-	maxTokens: number;
-}
 
 /** The store calls the indexer makes. `EmbeddingStore` satisfies it. */
 export type SemanticIndexStore = Pick<
@@ -451,9 +445,8 @@ export class SemanticIndexer {
 						}
 						const known = stored.get(item.sourceId);
 						if (known && known.length > 0 && !item.mutable) continue;
-						const plan = this.plan(item, known, budget);
+						const plan = await this.plan(item, known, budget);
 						if (plan) plans.push(plan);
-						// Chunking ran on this thread; let something else have it.
 						await this.yieldTurn();
 					}
 					await this.embedPlans(plans, modelId, controller.signal, done);
@@ -538,7 +531,7 @@ export class SemanticIndexer {
 				const known = stored.get(item.sourceId);
 				let upToDate = false;
 				if (known && known.length > 0) {
-					upToDate = !item.mutable || this.plan(item, known, budget) === null;
+					upToDate = !item.mutable || (await this.plan(item, known, budget)) === null;
 					if (item.mutable) await this.yieldTurn();
 				}
 				if (upToDate) {
@@ -577,13 +570,13 @@ export class SemanticIndexer {
 	 * immutable source that has any is done without its text being chunked;
 	 * everything else is chunked and compared position by position.
 	 */
-	private plan(
+	private async plan(
 		item: SemanticSourceItem,
 		stored: readonly string[] | undefined,
 		budget: ChunkBudget
-	): SourcePlan | null {
+	): Promise<SourcePlan | null> {
 		if (stored && stored.length > 0 && !item.mutable) return null;
-		const chunks = chunkText(item.text, budget);
+		const chunks = await budget.chunk(item.text);
 		if (chunks.length === 0) return null;
 		const hashes = chunks.map(embeddingTextHash);
 		if (stored && sameHashes(stored, hashes)) return null;
@@ -772,7 +765,7 @@ export class SemanticIndexer {
 				if (seen.has(key)) continue;
 				seen.add(key);
 				if (store.hasSource(modelId, item.sourceType, item.sourceId)) continue;
-				const plan = this.plan(item, undefined, budget);
+				const plan = await this.plan(item, undefined, budget);
 				if (!plan) continue;
 				this.count(item.sourceType, 'total');
 				plans.push(plan);
@@ -808,22 +801,25 @@ export function resolveSemanticIndexSource(): LocalModelSource | null {
  * A local model is measured with its own tokenizer, resolved WITHOUT opening
  * the ONNX session: the check that the model is installed is the same one a
  * run would make, so a model that is not downloaded is refused here, by name,
- * before any file is read. An endpoint model's tokenizer is not visible to
- * this process, so its text is estimated at about four characters a token.
+ * before any file is read. The tokenizer loads and counts on a worker thread
+ * (`text-chunker-host`): parsing it and running its BPE over a long text took
+ * hundreds of milliseconds of main-thread time per source. An endpoint model's
+ * tokenizer is not visible to this process, so its text is estimated at about
+ * four characters a token, which is cheap enough to run inline.
  */
 export async function resolveSemanticChunkBudget(source: LocalModelSource): Promise<ChunkBudget> {
 	if (source.type === 'endpoint') {
-		return { countTokens: estimateTokenCount, maxTokens: CHUNK_TARGET_TOKENS };
+		return inlineChunkBudget(estimateTokenCount, CHUNK_TARGET_TOKENS);
 	}
 	const installed = await resolveInstalledEncoder(source.modelId, 'embedding', CONSUMER_ID);
-	const tokenizer = await loadTokenizer(installed.tokenizerDir);
-	return {
-		countTokens: (text) => tokenizer.countTokens(text),
-		maxTokens: Math.max(
-			1,
-			Math.min(CHUNK_TARGET_TOKENS, installed.spec.maxTokens - WINDOW_RESERVE_TOKENS)
-		),
-	};
+	const { tokenizerDir } = installed;
+	// Loaded on the worker now, so a broken tokenizer fails here, before any file is read.
+	await loadTokenizerOffThread(tokenizerDir);
+	const maxTokens = Math.max(
+		1,
+		Math.min(CHUNK_TARGET_TOKENS, installed.spec.maxTokens - WINDOW_RESERVE_TOKENS)
+	);
+	return { chunk: (text) => chunkTextOffThread(tokenizerDir, text, maxTokens) };
 }
 
 let instance: SemanticIndexer | null = null;

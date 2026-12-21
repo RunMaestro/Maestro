@@ -24,6 +24,27 @@ vi.mock('../../../main/utils/sentry', () => ({
 	captureException: vi.fn(async () => {}),
 }));
 
+// A local model's tokenizer must load and count on the chunker worker, never
+// here: in-process it cost ~0.5 s of main-thread time a second while indexing.
+const chunkerHost = vi.hoisted(() => ({
+	loadTokenizerOffThread: vi.fn(async (_dir: string) => {}),
+	chunkTextOffThread: vi.fn(async (_dir: string, text: string, _max: number) => [text]),
+}));
+vi.mock('../../../main/local-models/text-chunker-host', () => chunkerHost);
+vi.mock('../../../main/local-models/tokenizer', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../main/local-models/tokenizer')>()),
+	loadTokenizer: vi.fn(() => {
+		throw new Error('tokenizer loaded on the main thread');
+	}),
+}));
+vi.mock('../../../main/local-models/onnx-encoder', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../main/local-models/onnx-encoder')>()),
+	resolveInstalledEncoder: vi.fn(async () => ({
+		tokenizerDir: '/models/bge/tokenizer',
+		spec: { maxTokens: 256 },
+	})),
+}));
+
 import {
 	INDEX_BATCH_CHUNKS,
 	INDEX_MIN_BATCH_REST_MS,
@@ -32,6 +53,7 @@ import {
 	INDEX_REFRESH_DELAY_MS,
 	INDEX_REPASS_INTERVAL_MS,
 	INDEX_STARTUP_DELAY_MS,
+	resolveSemanticChunkBudget,
 	SemanticIndexer,
 	type SemanticIndexerDeps,
 	type SemanticIndexStore,
@@ -41,6 +63,7 @@ import {
 	type EmbeddingChunkInput,
 } from '../../../main/local-models/embedding-store';
 import { LocalModelError } from '../../../main/local-models/errors';
+import { inlineChunkBudget } from '../../../main/local-models/text-chunker';
 import {
 	createHistoryReader,
 	historyEntryItem,
@@ -59,10 +82,7 @@ const NOMIC: LocalModelSource = { type: 'endpoint', endpointId: 'ep-1', model: '
 const NOMIC_KEY = 'endpoint:ep-1:nomic';
 
 /** One token per word, windows of 4 words: short texts make several chunks. */
-const BUDGET = {
-	countTokens: (text: string) => text.split(/\s+/).filter(Boolean).length,
-	maxTokens: 4,
-};
+const BUDGET = inlineChunkBudget((text) => text.split(/\s+/).filter(Boolean).length, 4);
 
 /** An in-memory stand-in for the embedding store, with the same replace-by-id rule. */
 class FakeStore implements SemanticIndexStore {
@@ -1045,6 +1065,35 @@ describe('SemanticIndexer', () => {
 			await indexer.runPass();
 			expect(heard).not.toHaveBeenCalled();
 			indexer.stop();
+		});
+	});
+
+	describe('resolveSemanticChunkBudget', () => {
+		it('counts a local model on the chunker worker, clamped to its window', async () => {
+			const budget = await resolveSemanticChunkBudget(BGE);
+			expect(chunkerHost.loadTokenizerOffThread).toHaveBeenCalledWith('/models/bge/tokenizer');
+
+			await expect(budget.chunk('one window')).resolves.toEqual(['one window']);
+			// 256-token window less the 24 reserved for special tokens and prefix.
+			expect(chunkerHost.chunkTextOffThread).toHaveBeenCalledWith(
+				'/models/bge/tokenizer',
+				'one window',
+				232
+			);
+		});
+
+		it('refuses a tokenizer the worker cannot load before any text is chunked', async () => {
+			chunkerHost.loadTokenizerOffThread.mockRejectedValueOnce(new Error('bad tokenizer.json'));
+			chunkerHost.chunkTextOffThread.mockClear();
+			await expect(resolveSemanticChunkBudget(BGE)).rejects.toThrow('bad tokenizer.json');
+			expect(chunkerHost.chunkTextOffThread).not.toHaveBeenCalled();
+		});
+
+		it('estimates an endpoint model inline, without the worker', async () => {
+			chunkerHost.loadTokenizerOffThread.mockClear();
+			const budget = await resolveSemanticChunkBudget(NOMIC);
+			await expect(budget.chunk('  short text  ')).resolves.toEqual(['short text']);
+			expect(chunkerHost.loadTokenizerOffThread).not.toHaveBeenCalled();
 		});
 	});
 });

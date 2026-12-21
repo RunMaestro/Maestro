@@ -50,7 +50,7 @@ import {
 	historyEntryText,
 	TRANSCRIPT_SETTLE_MS,
 } from '../../../main/local-models/semantic-sources';
-import { chunkText } from '../../../main/local-models/text-chunker';
+import { chunkText, inlineChunkBudget } from '../../../main/local-models/text-chunker';
 import {
 	emptySemanticIndexProgress,
 	transcriptSourceId,
@@ -174,7 +174,7 @@ function makeDeps(overrides: Partial<WorkSearchDeps> = {}) {
 			source: SOURCE,
 			durationMs: 1,
 		})),
-		resolveChunkBudget: vi.fn(async () => ({ countTokens, maxTokens: 4 })),
+		resolveChunkBudget: vi.fn(async () => inlineChunkBudget(countTokens, 4)),
 		store: () => ({ search }),
 		history: {
 			listSessions: async () => Object.keys(HISTORY),
@@ -322,7 +322,7 @@ describe('semantic mode', () => {
 	it('resolves a transcript hit to its tab and the turn to jump to', async () => {
 		// A window wide enough to hold the whole turn.
 		const { deps, search } = makeDeps({
-			resolveChunkBudget: vi.fn(async () => ({ countTokens, maxTokens: 100 })),
+			resolveChunkBudget: vi.fn(async () => inlineChunkBudget(countTokens, 100)),
 		});
 		search.mockReturnValue([
 			hit({ sourceType: 'transcript', sourceId: transcriptSourceId('tab-1', 'u1'), score: 0.7 }),
