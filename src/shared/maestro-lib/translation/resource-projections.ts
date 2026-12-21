@@ -125,7 +125,7 @@ export async function planResourceProjections(
 		limitations.push({
 			code: 'instruction-semantics-unverified',
 			severity: 'warning',
-			message: `Distinct project instructions are retained at their authored paths: ${instructions.map((a) => paths.join(destination.projectRoot, a.relativePath)).join(', ')}. The destination receives these paths through the launch knowledge binding. Translation reconciles bytes, not natural-language rules: it cannot prove compatibility, interpret conditional references or resolve contradictory instructions. Review the applicable rules before accepting this limitation. No instruction body is merged and no precedence is assigned.`,
+			message: `Distinct project instructions are retained at their authored paths: ${instructions.map((a) => paths.join(destination.projectRoot, a.relativePath)).join(', ')}. The destination receives these paths through the launch knowledge binding. Translation reconciles bytes, not natural-language rules: it cannot prove compatibility, interpret conditional references or resolve contradictory instructions. Review the applicable rules if they may conflict. No instruction body is merged and no precedence is assigned.`,
 		});
 	/**
 	 * A destination inside a folder the user linked in from outside the project is not written:

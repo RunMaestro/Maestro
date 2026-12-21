@@ -673,17 +673,33 @@ describe('all-tabs migration journal', () => {
 			}
 		}
 	);
-	it('stores only warnings when a mixed-tier plan is deferred', async () => {
+	it('applies an advisory warning without acceptance, so it never holds a send', async () => {
+		const s = await scenario();
+		try {
+			s.journal.plan.limitations = [
+				{ code: 'untested-version', severity: 'warning', message: 'codex 9.9.9 is untested' },
+				{ code: 'unverified-native-resume', severity: 'warning', message: 'Unverified' },
+			];
+			expect(limitationsNeedingAcceptance(s.journal.plan.limitations)).toEqual([]);
+			const result = await applyTranslation(s.archive, s.registry, s.journal, s.host);
+			expect(result.state).toBe('committed');
+			expect(s.host.commit).toHaveBeenCalledTimes(1);
+		} finally {
+			await rm(s.root, { recursive: true, force: true });
+		}
+	});
+	it('stores only consent-required warnings when a mixed-tier plan is deferred', async () => {
 		const s = await scenario();
 		try {
 			s.journal.plan.status = 'deferred';
 			const warning = {
-				code: 'unverified-native-resume',
+				code: 'uncertified-payload',
 				severity: 'warning' as const,
-				message: 'Unverified',
+				message: 'Uncertified payload',
 			};
 			s.journal.plan.limitations = [
 				{ code: 'native-cwd-drift', severity: 'info', message: 'Source evidence' },
+				{ code: 'unverified-native-resume', severity: 'warning', message: 'Advisory' },
 				warning,
 			];
 			expect((await applyTranslation(s.archive, s.registry, s.journal, s.host, true)).state).toBe(

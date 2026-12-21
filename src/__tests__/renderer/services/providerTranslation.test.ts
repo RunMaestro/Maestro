@@ -312,9 +312,9 @@ describe('deferred provider translation client', () => {
 		'ignores changed and new notes after deferral with warnings=%s',
 		async (withWarning) => {
 			const warning: TranslationLimitation = {
-				code: 'unverified-native-resume',
+				code: 'uncertified-payload',
 				severity: 'warning',
-				message: 'Unverified',
+				message: 'Uncertified payload',
 			};
 			const warnings = withWarning ? [warning] : [];
 			const deferredPlan: TranslationPlan = {

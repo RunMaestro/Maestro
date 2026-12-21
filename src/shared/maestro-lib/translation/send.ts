@@ -1,6 +1,6 @@
 import type { ToolType } from '../../types';
 import { resolveTabProvider } from '../agents/providerSwap';
-import { translationWarningsAccepted } from './limitations';
+import { limitationsNeedingAcceptance, translationWarningsAccepted } from './limitations';
 import { migrationHoldsTurns, translationSessionTabs, type TranslatableSession } from './session';
 import type { TranslationReport, TranslationRequest } from './types';
 
@@ -163,10 +163,10 @@ export async function prepareTabForSend(
 			!translationWarningsAccepted(plan, host.getSession().providerMigration)
 		)
 			throw new TranslationSendHeldError(
-				`Review context translation before sending this message. ${plan.limitations
-					.filter(
-						(limitation) => limitation.severity === 'block' || limitation.severity === 'warning'
-					)
+				`Review context translation before sending this message. ${[
+					...plan.limitations.filter((limitation) => limitation.severity === 'block'),
+					...limitationsNeedingAcceptance(plan.limitations),
+				]
 					.map((limitation) => `${limitation.code}: ${limitation.message}`)
 					.join(' ')}`.trim(),
 				false,

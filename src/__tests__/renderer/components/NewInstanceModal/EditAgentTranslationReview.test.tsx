@@ -22,7 +22,7 @@ import { mockTheme } from '../../../helpers/mockTheme';
 import { resetStores } from '../../../helpers/resetStores';
 
 const HOLD_REASON =
-	'Review context translation before sending this message. native-project-memory-unavailable: Codex account memory is excluded.';
+	'Review context translation before sending this message. uncertified-payload: Native acceptance evidence does not cover selected payload classes: image.';
 
 const plan = {
 	schemaVersion: 1,
@@ -36,14 +36,14 @@ const plan = {
 	verification: 'unverified',
 	limitations: [
 		{
-			code: 'native-project-memory-unavailable',
+			code: 'uncertified-payload',
 			severity: 'warning',
-			message: 'Codex account memory is excluded.',
+			message: 'Native acceptance evidence does not cover selected payload classes: image.',
 		},
 		{
-			code: 'native-project-memory-unavailable',
+			code: 'uncertified-payload',
 			severity: 'warning',
-			message: 'Codex account memory is excluded.',
+			message: 'Native acceptance evidence does not cover selected payload classes: image.',
 		},
 		{ code: 'tools', severity: 'info', message: 'Tool output is kept as context.' },
 	],
@@ -142,7 +142,11 @@ describe('Edit Agent as the context translation review', () => {
 		expect(screen.getByText(HOLD_REASON)).toBeInTheDocument();
 		// The plan names the source once it loads; its repeated warning is listed once.
 		expect(await screen.findByText(/The Codex conversation in tab "Refactor"/)).toBeInTheDocument();
-		expect(screen.getAllByText('Codex account memory is excluded.')).toHaveLength(1);
+		expect(
+			screen.getAllByText(
+				'Native acceptance evidence does not cover selected payload classes: image.'
+			)
+		).toHaveLength(1);
 		expect(screen.getByText('Tool output is kept as context.')).toBeInTheDocument();
 		expect(screen.getByText('Ready to translate.')).toBeInTheDocument();
 		expect(translateProvider).toHaveBeenCalledWith(

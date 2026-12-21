@@ -145,6 +145,31 @@ describe('translate at send', () => {
 		expect(session.aiTabs[0].agentSessionId).toBeNull();
 		expect(host.onProgress).toHaveBeenLastCalledWith(undefined);
 	});
+	it('never holds a send on advisory warnings, even with no consent on record', async () => {
+		// The 2026-12-21 repro: a Codex -> Claude swap after a CLI update parked the first send.
+		const { session, host, plan } = scenario();
+		plan.limitations = [
+			{ code: 'untested-version', severity: 'warning', message: 'codex 0.179.0 is untested.' },
+			{ code: 'unverified-native-resume', severity: 'warning', message: 'Unverified.' },
+			{ code: 'native-project-memory-unavailable', severity: 'warning', message: 'Excluded.' },
+			{ code: 'linked-resource-target', severity: 'warning', message: 'Archived as a link.' },
+			{ code: 'instruction-semantics-unverified', severity: 'warning', message: 'Distinct.' },
+		];
+		expect(session.providerMigration).toBeUndefined();
+		expect(await prepareTabForSend('tab', 'codex', host)).toBe('translated');
+		expect(host.translate).toHaveBeenCalledTimes(2);
+	});
+	it('names only the limitations that hold a send, not the advisory ones beside them', async () => {
+		const { host, plan } = scenario();
+		plan.limitations = [
+			{ code: 'untested-version', severity: 'warning', message: 'Untested.' },
+			{ code: 'uncertified-payload', severity: 'warning', message: 'Uncovered payload.' },
+		];
+		const held = await prepareTabForSend('tab', 'codex', host).catch((error: unknown) => error);
+		expect(held).toBeInstanceOf(TranslationSendHeldError);
+		expect((held as Error).message).toContain('uncertified-payload: Uncovered payload.');
+		expect((held as Error).message).not.toContain('untested-version');
+	});
 	it('reuses exact accepted warnings for this direction and version, ignoring new info', async () => {
 		const { host, plan, accept } = scenario();
 		plan.limitations = [{ code: 'unverified', severity: 'warning', message: 'Not certified' }];

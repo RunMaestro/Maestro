@@ -1200,6 +1200,29 @@ describe('tab translate', () => {
 		expect(processExitSpy).not.toHaveBeenCalled();
 	});
 
+	it('still lists advisory warnings but needs no acceptance to apply them', async () => {
+		mockTranslate(
+			{
+				success: true,
+				plan: {
+					...PLAN,
+					limitations: [
+						{ code: 'untested-version', severity: 'warning', message: 'codex 9.9.9 is untested.' },
+						{ code: 'unverified-native-resume', severity: 'warning', message: 'Unverified.' },
+					],
+				},
+			},
+			[]
+		);
+		await tabTranslate('tab-cccc', {});
+		expect(printed()).toContain('[warning] untested-version: codex 9.9.9 is untested.');
+		expect(printed()).toContain('[warning] unverified-native-resume: Unverified.');
+		expect(printed()).toContain(
+			'To apply: maestro-cli tab translate tab-cccc --apply --migration-plan plan-1'
+		);
+		expect(printed()).not.toContain('--accept-translation-limitations');
+	});
+
 	it('--apply sends the reviewed plan and acceptance, and reports the released queue', async () => {
 		const sent = mockTranslate({ success: true, plan: PLAN, result: { state: 'committed' } }, []);
 		await tabTranslate('tab-cccc', {
