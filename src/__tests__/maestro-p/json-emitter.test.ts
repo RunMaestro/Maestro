@@ -91,6 +91,30 @@ describe('JsonEmitter', () => {
 			]);
 		});
 
+		it("reports a limit stop with claude -p's subtype, errors and num_turns", () => {
+			const emitter = new JsonEmitter();
+			emitter.emitInit({ sessionId: 's', model: null, cwd: '/cwd' });
+			emitter.emitResult({
+				sessionId: 's',
+				durationMs: 5,
+				isError: true,
+				limit: {
+					subtype: 'error_max_turns',
+					error: 'Reached maximum number of turns (1)',
+					numTurns: 2,
+				},
+			});
+			const events = parseEmissions() as Array<Record<string, unknown>>;
+			expect(events[1]).toMatchObject({
+				type: 'result',
+				subtype: 'error_max_turns',
+				is_error: true,
+				num_turns: 2,
+				errors: ['Reached maximum number of turns (1)'],
+			});
+			expect(events[1]).not.toHaveProperty('error');
+		});
+
 		it('names the resumed session on init and result when the run followed a copy of it', () => {
 			const emitter = new JsonEmitter();
 			emitter.setCopiedFromSessionId('resumed-id');

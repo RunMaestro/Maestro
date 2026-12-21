@@ -331,6 +331,31 @@ describe('parseArgs', () => {
 		});
 	});
 
+	// The TUI ignores `claude -p`'s limits (measured on claude 2.1.353), so maestro-p takes
+	// them off the command line and enforces them itself.
+	describe('--max-turns and --max-budget-usd', () => {
+		it('consumes both, in either form, and never forwards them to the TUI', () => {
+			const result = callArgs(['--max-turns', '3', '--max-budget-usd=0.25', '-p', 'hi']);
+			expect(result.maxTurns).toBe(3);
+			expect(result.maxBudgetUsd).toBe(0.25);
+			expect(result.passThroughArgs).toEqual([]);
+		});
+
+		it('leaves both unset when absent', () => {
+			const result = callArgs(['-p', 'hi']);
+			expect(result.maxTurns).toBeNull();
+			expect(result.maxBudgetUsd).toBeNull();
+		});
+
+		it('warns and ignores a value that is not a positive number', () => {
+			const result = callArgs(['--max-turns', '1.5', '--max-budget-usd', '0', '-p', 'hi']);
+			expect(result.maxTurns).toBeNull();
+			expect(result.maxBudgetUsd).toBeNull();
+			expect(warnSpy).toHaveBeenCalledTimes(2);
+			expect(result.passThroughArgs).toEqual([]);
+		});
+	});
+
 	describe('--max-wait', () => {
 		it('parses an integer value and returns it in seconds', () => {
 			const result = callArgs(['--max-wait', '60', '-p', 'hi']);

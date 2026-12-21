@@ -3,7 +3,9 @@
 // Walks argv once and partitions tokens into three buckets:
 //   (a) consumed   - maestro-p's own flags (-p/--print/--prompt, --status,
 //                    --stream-thinking, --max-wait, --first-byte-timeout,
-//                    --ready-timeout, --help, --version) and their values.
+//                    --ready-timeout, --help, --version) and their values,
+//                    and the `claude -p` limits the TUI ignores, which
+//                    maestro-p enforces itself (--max-turns, --max-budget-usd).
 //   (b) stripped   - headless-mode flags that would corrupt the TUI spawn
 //                    (--output-format, --input-format, --verbose, and the
 //                    --print-only --include-partial-messages and
@@ -83,6 +85,13 @@ export interface ParsedArgs {
 	 * JSON+base64 blob into the TUI.
 	 */
 	streamJsonInput: boolean;
+	/**
+	 * `--max-turns`: how many model replies the turn may have. `claude -p` stops the turn with
+	 * `error_max_turns` past it; the TUI ignores the flag, so maestro-p stops it instead.
+	 */
+	maxTurns: number | null;
+	/** `--max-budget-usd`: what the turn may spend, enforced the same way (`error_max_budget_usd`). */
+	maxBudgetUsd: number | null;
 }
 
 export interface ParseArgsOptions {
@@ -238,6 +247,8 @@ export function parseArgs(argv: string[], options: ParseArgsOptions = {}): Parse
 	let readyTimeoutSeconds = DEFAULT_READY_TIMEOUT_SECONDS;
 	let resumeSessionId: string | null = null;
 	let streamJsonInput = false;
+	let maxTurns: number | null = null;
+	let maxBudgetUsd: number | null = null;
 	const passThroughArgs: string[] = [];
 
 	let i = 0;
@@ -325,6 +336,26 @@ export function parseArgs(argv: string[], options: ParseArgsOptions = {}): Parse
 						`maestro-p: --max-wait "${value}" is not a positive integer; using default ${DEFAULT_MAX_WAIT_SECONDS}s.`
 					);
 				}
+			}
+			i += 1;
+			continue;
+		}
+
+		// `claude -p` limits the TUI takes without a word and never applies (measured on claude
+		// 2.1.353: a two-tool turn ran to the end under `--max-turns 1`). maestro-p applies them.
+		if (flag === '--max-turns' || flag === '--max-budget-usd') {
+			const value = consumeValue();
+			const parsed = value === undefined ? Number.NaN : Number(value);
+			const valid =
+				flag === '--max-turns'
+					? Number.isInteger(parsed) && parsed > 0
+					: Number.isFinite(parsed) && parsed > 0;
+			if (!valid) {
+				warn(`maestro-p: ${flag} "${value ?? ''}" is not a positive number; ignoring it.`);
+			} else if (flag === '--max-turns') {
+				maxTurns = parsed;
+			} else {
+				maxBudgetUsd = parsed;
 			}
 			i += 1;
 			continue;
@@ -517,5 +548,7 @@ export function parseArgs(argv: string[], options: ParseArgsOptions = {}): Parse
 		readyTimeoutSeconds,
 		resumeSessionId,
 		streamJsonInput,
+		maxTurns,
+		maxBudgetUsd,
 	};
 }

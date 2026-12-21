@@ -107,7 +107,7 @@ import {
 	readLastClaudeCostState,
 	type ClaudeCostState,
 } from '../shared/claudeCostTracker';
-import { TurnUsage } from './turn-usage';
+import { TurnUsage, turnLimitStop, type TurnLimitStop } from './turn-usage';
 import { hasBlockOfType, SubagentStream, SubagentWatcher } from './subagent-watcher';
 import { initModelFromEntry, lastModelAttachment, resolveInitModel } from './init-model';
 import { parseUsage } from './usage-parser';
@@ -212,6 +212,8 @@ program
 			'Argument handling:',
 			'  - Prompt-input flags (consumed): -p, --print, --prompt',
 			'  - maestro-p flags (consumed):    --status, --stream-thinking, --max-wait, --first-byte-timeout, --ready-timeout, --help, --version',
+			'  - Limits (consumed, enforced):   --max-turns, --max-budget-usd; the TUI ignores them, so maestro-p stops',
+			'    the turn at one and reports it as `claude -p` does (error_max_turns, error_max_budget_usd).',
 			'  - Stripped (dropped with warning): --output-format, --input-format, --verbose',
 			'  - Permissions: --dangerously-skip-permissions is added, as `claude -p` never stops on a',
 			'    permission prompt; an explicit --permission-mode (e.g. plan, for read-only) is kept.',
@@ -698,6 +700,8 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		isError: boolean;
 		error?: string;
 		exitCode: number;
+		// The turn stopped at a `claude -p` limit (`--max-turns`, `--max-budget-usd`).
+		limit?: TurnLimitStop;
 		// A Stop keeps its own exit code even after a quota limit: exit 2 makes
 		// the desktop replay the prompt through the API, which is the opposite of
 		// what the user just asked for.
@@ -785,11 +789,15 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			};
 			if (finalError !== undefined) resultOpts.error = finalError;
 			if (options.isError && options.screen) resultOpts.lastScreen = options.screen;
+			if (options.limit) resultOpts.limit = options.limit;
 			// Carry aggregated text/usage on success and on the limit-drain path
 			// (assistant emitted text BEFORE the limit was hit). Pure error paths
 			// (timeout, tui_exited) omit them.
 			if (!options.isError || errorIsLimit) {
 				resultOpts.result = reply.text;
+				resultOpts.usage = turnUsage.totals();
+			} else if (options.limit) {
+				// `claude -p` reports a limit stop's usage, not its text.
 				resultOpts.usage = turnUsage.totals();
 			}
 			// Spend is reported on every path, as `claude -p` does: a turn that
@@ -988,6 +996,18 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			turnUsage.note(message);
 			emitter.emitAssistantMessage(message);
 			openToolCalls.noteAssistant(message);
+
+			// The TUI ignores `claude -p`'s `--max-turns` and `--max-budget-usd`, so a turn that
+			// calls a tool past one is stopped here, before the tool's result feeds another reply,
+			// and reported as `claude -p` reports it (exit 1, as `claude -p` exits).
+			if (toolUseIds(e).length > 0) {
+				const limit = turnLimitStop(turnUsage, args);
+				if (limit) {
+					process.stderr.write(`maestro-p: ${limit.error}\n`);
+					finalize({ isError: true, exitCode: 1, limit });
+					return;
+				}
+			}
 
 			// Plan/read-only mode (`--permission-mode plan`) ends the turn with an
 			// ExitPlanMode tool call that parks the TUI on a blocking approval

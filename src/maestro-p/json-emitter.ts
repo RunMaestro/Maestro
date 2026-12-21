@@ -50,6 +50,11 @@ export interface EmitResultOptions {
 	 * to the result envelope; `claude -p` never sends it.
 	 */
 	lastScreen?: string;
+	/**
+	 * A turn stopped at a limit `claude -p` enforces: its subtype, `errors` and `num_turns`, in
+	 * the words `claude -p` uses (measured on claude 2.1.353).
+	 */
+	limit?: { subtype: 'error_max_turns' | 'error_max_budget_usd'; error: string; numTurns: number };
 }
 
 // The /usage parser produces this shape and emitStatus() ships it to stdout
@@ -198,7 +203,7 @@ export class JsonEmitter {
 		this.finalEmitted = true;
 		const envelope: Record<string, unknown> = {
 			type: 'result',
-			subtype: options.isError ? 'error_during_execution' : 'success',
+			subtype: options.limit?.subtype ?? (options.isError ? 'error_during_execution' : 'success'),
 			session_id: options.sessionId,
 			duration_ms: options.durationMs,
 			is_error: options.isError,
@@ -211,6 +216,10 @@ export class JsonEmitter {
 		if (options.modelUsage !== undefined) envelope.modelUsage = options.modelUsage;
 		if (options.totalCostUsd !== undefined) envelope.total_cost_usd = options.totalCostUsd;
 		if (options.lastScreen) envelope.last_screen = options.lastScreen;
+		if (options.limit) {
+			envelope.num_turns = options.limit.numTurns;
+			envelope.errors = [options.limit.error];
+		}
 		if (this.harnessRulesSerial !== undefined)
 			envelope.harness_rules_serial = this.harnessRulesSerial;
 		if (this.copiedFromSessionId) envelope.copied_from_session_id = this.copiedFromSessionId;
