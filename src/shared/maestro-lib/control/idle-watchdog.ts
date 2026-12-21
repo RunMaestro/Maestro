@@ -23,7 +23,20 @@
  * that already resolves a session id to a room and a participant), and pushing
  * that decision into the watchdog would force one of them to fake the other's
  * event shape.
+ *
+ * Both budgets count time the machine was awake (`createAwakeClock()`): a Node timer keeps
+ * running while macOS sleeps, so a wall-clock budget fires on the wake and blames the agent
+ * for the time the lid was shut.
  */
+
+import { createAwakeClock, type AwakeClock, type AwakeTimer } from '../../awakeClock';
+
+/**
+ * The heartbeat of a watchdog's own clock. Its budgets run for minutes, so a sleep shorter
+ * than this tick and the clock's slack can go uncounted; a finer tick would only cost a wakeup
+ * a second for every watched run.
+ */
+export const IDLE_WATCHDOG_CLOCK_TICK_MS = 10_000;
 
 export interface IdleWatchdogOptions {
 	/**
@@ -44,6 +57,11 @@ export interface IdleWatchdogOptions {
 	 * that treats the two the same does not have to pass the handler twice.
 	 */
 	onMax?: () => void;
+	/**
+	 * The clock the budgets run on; injectable for tests. Omitted, the watchdog runs its own
+	 * awake clock and stops it once it settles or is disarmed.
+	 */
+	clock?: Pick<AwakeClock, 'setTimeout'>;
 }
 
 export interface IdleWatchdog {
@@ -67,19 +85,24 @@ export interface IdleWatchdog {
  */
 export function createIdleWatchdog(options: IdleWatchdogOptions): IdleWatchdog {
 	const { idleMs, maxMs, onIdle, onMax } = options;
+	const ownClock = options.clock
+		? undefined
+		: createAwakeClock({ tickMs: IDLE_WATCHDOG_CLOCK_TICK_MS });
+	const clock = options.clock ?? (ownClock as AwakeClock);
 
-	let idleTimer: ReturnType<typeof setTimeout> | undefined;
-	let maxTimer: ReturnType<typeof setTimeout> | undefined;
+	let idleTimer: AwakeTimer | undefined;
+	let maxTimer: AwakeTimer | undefined;
 	// One flag guards both callbacks. A run that goes silent exactly as it hits
 	// its ceiling must report one outcome, not two, and both handlers below tend
 	// to kill the same process.
 	let settled = false;
 
 	const clearTimers = (): void => {
-		if (idleTimer) clearTimeout(idleTimer);
-		if (maxTimer) clearTimeout(maxTimer);
+		idleTimer?.clear();
+		maxTimer?.clear();
 		idleTimer = undefined;
 		maxTimer = undefined;
+		ownClock?.stop();
 	};
 
 	const settle = (fire: () => void): void => {
@@ -91,12 +114,12 @@ export function createIdleWatchdog(options: IdleWatchdogOptions): IdleWatchdog {
 
 	const armIdle = (): void => {
 		if (settled) return;
-		if (idleTimer) clearTimeout(idleTimer);
-		idleTimer = setTimeout(() => settle(onIdle), idleMs);
+		idleTimer?.clear();
+		idleTimer = clock.setTimeout(() => settle(onIdle), idleMs);
 	};
 
 	if (maxMs !== undefined) {
-		maxTimer = setTimeout(() => settle(onMax ?? onIdle), maxMs);
+		maxTimer = clock.setTimeout(() => settle(onMax ?? onIdle), maxMs);
 	}
 	armIdle();
 
