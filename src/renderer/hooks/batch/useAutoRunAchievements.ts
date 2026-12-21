@@ -17,6 +17,7 @@ import { useEffect, useRef } from 'react';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useModalStore } from '../../stores/modalStore';
+import { isMirroredBatchRun } from '../../stores/batchStore';
 import { CONDUCTOR_BADGES } from '../../constants/conductorBadges';
 import type { AchievementTimeSource } from '../../types';
 import { cueService } from '../../services/cue';
@@ -29,7 +30,7 @@ import type { SleepAwareSpan } from '../../services/systemSleep';
 // ============================================================================
 
 export interface UseAutoRunAchievementsDeps {
-	/** IDs of sessions with active batch runs */
+	/** IDs of sessions with active batch runs, including display-only mirrors */
 	activeBatchSessionIds: string[];
 	/**
 	 * Whether this renderer owns app-wide side effects (`useIsLifecycleOwner`).
@@ -46,6 +47,11 @@ export interface UseAutoRunAchievementsDeps {
 
 export function useAutoRunAchievements(deps: UseAutoRunAchievementsDeps): void {
 	const { activeBatchSessionIds, isLifecycleOwner = true } = deps;
+	// Mirrors belong to another renderer or Linked Station. Their owner records
+	// achievement time; observing their progress must not credit this install.
+	const ownedBatchSessionCount = activeBatchSessionIds.filter(
+		(sessionId) => !isMirroredBatchRun(sessionId)
+	).length;
 
 	// PERF: Peak-stats signature only - do not subscribe to full sessions[]. Streaming
 	// log/token flushes must not wake App; re-run when agent/busy/queue counts shift.
@@ -108,8 +114,8 @@ export function useAutoRunAchievements(deps: UseAutoRunAchievementsDeps): void {
 	// Track elapsed time for active auto-runs and update achievement stats every minute
 	// This allows badges to be unlocked during an auto-run, not just when it completes
 	useEffect(() => {
-		// Only set up timer if there are active batch runs
-		if (activeBatchSessionIds.length === 0) {
+		// Only the renderer that owns a run may credit its achievement time.
+		if (ownedBatchSessionCount === 0) {
 			autoRunProgressRef.current.lastUpdateSpan = null;
 			return;
 		}
@@ -128,7 +134,7 @@ export function useAutoRunAchievements(deps: UseAutoRunAchievementsDeps): void {
 
 			// Multiply by number of concurrent sessions so each active Auto Run contributes its time
 			// e.g., 2 sessions running for 1 minute = 2 minutes toward cumulative achievement time
-			const deltaMs = elapsedMs * activeBatchSessionIds.length;
+			const deltaMs = elapsedMs * ownedBatchSessionCount;
 
 			// Update achievement stats with the delta (raises ovation on badge unlock)
 			creditAchievementTime(deltaMs, 'autoRun');
@@ -143,7 +149,7 @@ export function useAutoRunAchievements(deps: UseAutoRunAchievementsDeps): void {
 		return () => {
 			clearInterval(intervalId);
 		};
-	}, [activeBatchSessionIds.length]);
+	}, [ownedBatchSessionCount]);
 
 	// Credit autonomous Cue AI time toward the Conductor level. The main-process
 	// Cue engine emits `conductorTimeCredit` once per naturally-completed agent
