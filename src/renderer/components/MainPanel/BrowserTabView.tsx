@@ -45,6 +45,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { RemoteBrowserTabView } from './RemoteBrowserTabView';
 import { useSessionStore } from '../../stores/sessionStore';
 import { createHostBrowserPageView } from '../../utils/browserPageView';
+import { handBrowserTabBackToDesktop } from '../../services/browserTabHandBack';
 import { sanitizeJourneyUrl } from '../../../shared/userJourney';
 import { recordJourney } from '../../services/userJourney';
 import {
@@ -439,6 +440,14 @@ const NativeBrowserTabView = React.memo(
 		useEffect(() => {
 			webviewRef.current?.setActive?.(isActive);
 		}, [isActive, tab.id, tab.remotePage]);
+		// A streamed page is for a remote client only. Once the user looks at the
+		// tab here, it goes back to a real webview (see browserTabHandBack.ts).
+		useEffect(() => {
+			if (!tab.remotePage || !isCurrent) return;
+			const sessionId = findBrowserTabOwnerId(tab.id);
+			if (!sessionId) return;
+			void handBrowserTabBackToDesktop({ sessionId, tabId: tab.id });
+		}, [isCurrent, tab.id, tab.remotePage]);
 		// Design Mode needs a live page to pick from: not the blank tab, and not a
 		// remotely streamed page, which has no guest to script or capture.
 		// This guard only hides the overlay; it never turns Design Mode off, so a

@@ -31,7 +31,10 @@ export interface BrowserTab {
 	 */
 	viewportPreset?: BrowserViewportPreset;
 	webContentsId?: number;
-	/** Runtime only: this tab was opened remotely without a mounted native guest. */
+	/**
+	 * Runtime only: this tab was opened remotely without a mounted native guest,
+	 * and the desktop has not looked at it since (it then goes back to native).
+	 */
 	remotePage?: boolean;
 }
 export interface BrowserTabCreationOptions {
