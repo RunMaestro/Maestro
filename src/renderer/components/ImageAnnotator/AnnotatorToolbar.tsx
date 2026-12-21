@@ -39,7 +39,11 @@ import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import { readableTextOn } from '../../../shared/colorContrast';
-import type { AnnotatorTool, UseAnnotatorStateReturn } from './useAnnotatorState';
+import {
+	isFillableShapeTool,
+	type AnnotatorTool,
+	type UseAnnotatorStateReturn,
+} from './useAnnotatorState';
 import { ANNOTATOR_PALETTE, paletteHotkeyIndex } from './annotatorConstants';
 import { isAnnotatorTextEntry } from './annotatorKeyboard';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
@@ -68,7 +72,7 @@ export const AnnotatorToolbar = memo(function AnnotatorToolbar({
 	onApplyCrop,
 	onCancel,
 }: AnnotatorToolbarProps) {
-	const { tool, setTool, strokes, shapes, texts, cropCount, undo, clear } = state;
+	const { tool, activateTool, shapeFilled, strokes, shapes, texts, cropCount, undo, clear } = state;
 	const [confirmingClear, setConfirmingClear] = useState(false);
 	const confirmWrapRef = useRef<HTMLDivElement>(null);
 	const [colorPickerOpen, setColorPickerOpen] = useState(false);
@@ -220,6 +224,8 @@ export const AnnotatorToolbar = memo(function AnnotatorToolbar({
 	const ICON_CLASS = 'w-5 h-5';
 	const BUTTON_PADDING = 'p-2';
 
+	// Square and Circle show the fill mode on their icon and in their label, so
+	// the S / C toggle (and a second click on the active button) is visible.
 	const renderToolButton = (
 		value: AnnotatorTool,
 		Icon: LucideIcon,
@@ -227,16 +233,18 @@ export const AnnotatorToolbar = memo(function AnnotatorToolbar({
 		shortcut: string
 	) => {
 		const active = tool === value;
+		const fillable = isFillableShapeTool(value);
+		const fullLabel = fillable ? `${label} (${shapeFilled ? 'filled' : 'border'})` : label;
 		return (
-			<HoverTooltip label={label} shortcut={shortcut} theme={theme} placement="left">
+			<HoverTooltip label={fullLabel} shortcut={shortcut} theme={theme} placement="left">
 				<GhostIconButton
-					onClick={() => setTool(value)}
+					onClick={() => activateTool(value)}
 					ariaLabel={label}
 					padding={BUTTON_PADDING}
 					color={active ? theme.colors.accent : theme.colors.textMain}
 					style={active ? { backgroundColor: `${theme.colors.accent}26` } : undefined}
 				>
-					<Icon className={ICON_CLASS} />
+					<Icon className={ICON_CLASS} fill={fillable && shapeFilled ? 'currentColor' : 'none'} />
 				</GhostIconButton>
 			</HoverTooltip>
 		);

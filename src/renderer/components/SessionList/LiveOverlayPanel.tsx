@@ -86,6 +86,7 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 	const [isPersistPending, setIsPersistPending] = useState(false);
 	const [isOpeningPairing, setIsOpeningPairing] = useState(false);
 	const [pairingError, setPairingError] = useState('');
+	const [editingNamedTunnel, setEditingNamedTunnel] = useState(false);
 	const [position, setPosition] = useState<{
 		top: number;
 		left: number;
@@ -214,11 +215,22 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 								>
 									Remote Control
 								</div>
-								<div
-									className="text-3xs mt-0.5"
-									style={{ color: theme.colors.textDim, opacity: 0.7 }}
-								>
-									Uses Cloudflare tunnel for access outside your network
+								<div className="text-3xs mt-0.5">
+									<span style={{ color: theme.colors.textDim, opacity: 0.7 }}>
+										Uses Cloudflare tunnel for access outside your network.
+									</span>
+									{cloudflaredInstalled && !namedTunnel && !editingNamedTunnel && (
+										<>
+											{' '}
+											<button
+												type="button"
+												onClick={() => setEditingNamedTunnel(true)}
+												className="text-blue-400 hover:underline"
+											>
+												Use your own domain
+											</button>
+										</>
+									)}
 								</div>
 								{cloudflaredInstalled === false && (
 									<div className="text-3xs mt-1" style={{ color: theme.colors.warning }}>
@@ -277,6 +289,8 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 								saveNamedTunnel={saveNamedTunnel}
 								persistentWebLink={persistentWebLink}
 								setCopyFlash={setCopyFlash}
+								editing={editingNamedTunnel}
+								onEditingChange={setEditingNamedTunnel}
 							/>
 						)}
 

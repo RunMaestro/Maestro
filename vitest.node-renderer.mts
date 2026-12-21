@@ -31,6 +31,7 @@ export const rendererJsdomTs: string[] = [
 	'src/__tests__/renderer/components/FilePreview/shared/headings.test.ts',
 	'src/__tests__/renderer/components/FilePreview/shared/lazyShikiObserver.test.ts',
 	'src/__tests__/renderer/components/FilePreview/textFast/codeHighlighter.test.ts',
+	'src/__tests__/renderer/components/ImageAnnotator/useAnnotatorState.shapeFill.test.ts',
 	'src/__tests__/renderer/components/InputArea/hooks/useAiTabToolbarBinding.test.ts',
 	'src/__tests__/renderer/components/Markdown/renderedCopy.test.ts',
 	'src/__tests__/renderer/components/PianolaDashboard/usePianolaSupervisor.test.ts',

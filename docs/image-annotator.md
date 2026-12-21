@@ -28,8 +28,8 @@ The vertical toolbar lives on the right edge of the modal. Click an icon to swit
 | **Pen**       | `D` | Freehand strokes (Draw) powered by [perfect-freehand](https://github.com/steveruizok/perfect-freehand) for natural, pressure-aware lines. Hold `Shift` while drawing to constrain the stroke to a straight line. |
 | **Eraser**    | `E` | Click any stroke to remove it. Strokes are erased atomically - there's no per-pixel scrubbing.                                                                                                                   |
 | **Pan**       | `P` | Click and drag to reposition the image. You can also hold `Space` while using any other tool, or `Shift` with any tool except the Pen.                                                                           |
-| **Rectangle** | `S` | Drag to draw a bounding box (Square). Toggle the fill handle to switch between outline and filled.                                                                                                               |
-| **Ellipse**   | `C` | Drag to draw an oval (Circle) - useful for circling specific regions.                                                                                                                                            |
+| **Rectangle** | `S` | Drag to draw a bounding box (Square). Draws as a border by default; press `S` again to toggle filled / border.                                                                                                   |
+| **Ellipse**   | `C` | Drag to draw an oval (Circle). Draws as a border by default; press `C` again to toggle filled / border.                                                                                                          |
 | **Arrow**     | `A` | Drag from the tail to the head. Direction is preserved.                                                                                                                                                          |
 | **Text**      | `T` | Click to place a text label and type inline. Click an existing label to drag it; double-click empty area to place another.                                                                                       |
 | **Crop**      | `R` | Drag out the area to keep, then press `Enter` (or the scissors icon) to cut the image down to it. Annotations stay editable - they move with the new frame instead of being flattened.                           |
@@ -102,6 +102,7 @@ When you open the annotator from the **File Preview** pane, saving opens a desti
 | `Delete` / `Backspace`            | Delete the selected shape or text label                                  |
 | `Cmd/Ctrl+Enter` (in text editor) | Commit the text label and exit the editor                                |
 | `D` `E` `P` `S` `C` `A` `T` `R`   | Select tool: Draw / Eraser / Pan / Square / Circle / Arrow / Text / Crop |
+| `S` / `C` again                   | Toggle filled / border for new squares or circles (and the selected one) |
 | `1` - `8`                         | Pick that color from the palette (the number is shown on each swatch)    |
 | `0`                               | Reset zoom and pan                                                       |
 | `f`                               | Fit image to viewport                                                    |
