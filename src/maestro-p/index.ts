@@ -132,9 +132,10 @@ const WATCHDOG_INTERVAL_MS = 1000;
 // unattended. Claude bounds its own Bash calls well under this; the ceiling
 // is for a call nothing else bounds, such as a hung MCP tool.
 const OPEN_TOOL_SILENCE_CEILING_MS = 60 * 60 * 1000;
-// How long a permission prompt waits for its call's transcript row, and how
-// often it looks (see findPromptedCall).
-const PROMPTED_CALL_WAIT_MS = 2_000;
+// How long a permission prompt waits for its call's transcript row, how long
+// before a match is taken, and how often it looks (see findPromptedCall).
+const PROMPTED_CALL_WAIT_MS = 3_000;
+const PROMPTED_CALL_SETTLE_MS = 600;
 const PROMPTED_CALL_POLL_MS = 100;
 // Reasons the model reads when a prompt is refused for want of a decision.
 const PERMISSION_UNMATCHED_REASON =
@@ -487,12 +488,20 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	let permissionDecisionPending = false;
 	let permissionAnsweredAt = 0;
 	const findPromptedCall = async (body: string): Promise<PromptedToolCall | null> => {
-		// claude writes the call's row as it shows the prompt; give it a moment.
+		// claude writes a call's row before it asks about the call, so once every
+		// transcript (the session's and each subagent's) is read to its end, the
+		// prompt's own call is among the open calls, and another call that also
+		// fits makes the match ambiguous (refused) rather than wrong. A match is
+		// taken only after a settle, which outlasts a subagent found late.
+		const settled = Date.now() + PROMPTED_CALL_SETTLE_MS;
 		const deadline = Date.now() + PROMPTED_CALL_WAIT_MS;
 		for (;;) {
+			tailer?.drain();
+			subagents?.drain();
 			const open = openToolCalls.calls().filter((call) => !permissionAnsweredCalls.has(call.id));
 			const call = matchPromptedCall(open, body);
-			if (call || Date.now() >= deadline) return call;
+			if (call && Date.now() >= settled) return call;
+			if (Date.now() >= deadline) return null;
 			await new Promise((resolve) => setTimeout(resolve, PROMPTED_CALL_POLL_MS));
 		}
 	};

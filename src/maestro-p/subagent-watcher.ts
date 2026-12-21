@@ -125,8 +125,9 @@ export class SubagentWatcher extends EventEmitter {
 		return latest;
 	}
 
-	/** Read whatever the subagent transcripts hold right now. */
+	/** Read whatever the subagent transcripts hold right now, a new subagent's too. */
 	drain(): void {
+		if (!this.stopped) this.poll();
 		for (const tailer of this.tailers) tailer.drain();
 	}
 

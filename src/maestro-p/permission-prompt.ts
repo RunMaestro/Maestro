@@ -21,8 +21,6 @@
 // The prompt is read by its SHAPE on a replayed grid (see dialog-shape.ts), so a
 // conversation that quotes a prompt's wording is never answered.
 
-import * as path from 'path';
-
 import { canonicalJson } from '../shared/canonicalJson';
 import { readDialogShape, SELECTOR_ROW_REGEX, type DialogShape } from './dialog-shape';
 
@@ -163,71 +161,134 @@ export interface PromptedToolCall {
 // Calls that never ask for permission themselves: a Task's own tool calls ask.
 const NEVER_PROMPTING_TOOLS = new Set(['Task', 'Agent']);
 
-const PATH_INPUT_KEYS = ['file_path', 'notebook_path', 'path'];
-// A Bash prompt shows the call's description as well as its command. A
-// PreToolUse hook can rewrite the command the prompt shows (RTK turns
-// `cat f` into `rtk read f`) while the transcript keeps the model's, so the
-// description, which hooks leave alone, still ties the prompt to its call.
-const TEXT_INPUT_KEYS = ['command', 'description', 'url'];
-const FINGERPRINT_MAX_CHARS = 60;
-const FINGERPRINT_MIN_CHARS = 3;
+// The title rows claude draws at the top of a tool's box, and the tools each
+// may be for. A box with another title is for any tool not named here.
+const BASH_TITLE_ROW_REGEX = /^\s*Bash command\s*$/;
+// A subagent's call carries its agent in the title: "Bash command · from the
+// general-purpose agent".
+const SUBAGENT_TITLE_SUFFIX_REGEX = /\s+·\s+from the .+ agent\s*$/;
+const FILE_WRITE_TITLE_ROW_REGEX = /^\s*(?:Create|Edit|Overwrite) file\s*$/;
+const FILE_WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+// An MCP tool's box: "<server> <em dash> <Tool> Tool: (MCP)" over one
+// "key: value" row per argument.
+const MCP_TITLE_ROW_REGEX = /^\s*(.+?)\s+\u2014\s+(.+?)(?:\s+Tool:)?\s*\(MCP\)\s*$/;
+const MCP_TOOL_NAME_REGEX = /^mcp__(.+?)__(.+)$/;
+const FILE_INPUT_KEYS = ['file_path', 'notebook_path', 'path'];
+const TARGET_INPUT_KEYS = ['url', 'query', 'pattern'];
+
+// The dashed rules that split a prompt's box into sections: the title and
+// what the call acts on, then the command, the arguments or a diff.
+const SECTION_RULE_ROW_REGEX = /^\s*╌{5,}/;
 
 function flatPromptText(text: string): string {
 	return text.replace(/[\s│]+/g, '');
 }
 
-/**
- * What of a call the prompt shows: its command, description or URL (the start
- * of it, since a long one wraps), or its file's name (the heading names the
- * file). Empty for a call whose prompt shows none of these (an MCP tool).
- */
-function callFingerprints(call: PromptedToolCall): string[] {
-	const prints: string[] = [];
-	for (const key of PATH_INPUT_KEYS) {
-		const value = call.input[key];
-		if (typeof value === 'string') prints.push(flatPromptText(path.basename(value)));
+function alnumLower(text: string): string {
+	return text.toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+
+/** The box's sections, split at its dashed rules. */
+function boxSections(rows: readonly string[]): string[][] {
+	const sections: string[][] = [[]];
+	for (const row of rows) {
+		if (SECTION_RULE_ROW_REGEX.test(row)) sections.push([]);
+		else sections[sections.length - 1].push(row);
 	}
-	for (const key of TEXT_INPUT_KEYS) {
+	return sections;
+}
+
+/**
+ * Whether the prompt's body shows this call, on positive evidence only, every
+ * comparison whole (never a substring or a prefix: `make` is not
+ * `rm -rf out && make`):
+ * - The box's kind agrees both ways: a "Bash command" box is for Bash alone, a
+ *   box titled "(MCP)" for an MCP tool alone, a file box for a file tool.
+ * - Bash: the command is a section of the box, or the description is the rest
+ *   of the top section. A PreToolUse hook can rewrite the command the prompt
+ *   shows (RTK turns `cat f` into `rtk read f`) while the transcript keeps the
+ *   model's; the description is left alone.
+ * - MCP: the title names the call's server and tool, and every argument of the
+ *   call has its row.
+ * - A file tool: the row under the title is the file's path (relative to the
+ *   working directory, so the end of the call's absolute path).
+ * - Any other tool: a row of the box is its URL, query or pattern.
+ * Run on a call list read to the end of the transcript (see findPromptedCall),
+ * where the prompt's own call is always present, so a second call that also
+ * fits makes the match ambiguous rather than wrong.
+ */
+function promptShowsCall(call: PromptedToolCall, rows: readonly string[]): boolean {
+	const sections = boxSections(rows);
+	const top = sections[0].filter((row) => row.trim() !== '');
+	const title = (top[0] ?? '').replace(SUBAGENT_TITLE_SUFFIX_REGEX, '');
+	const isBash = call.name === 'Bash';
+	const mcpName = MCP_TOOL_NAME_REGEX.exec(call.name);
+	const mcpTitle = top.map((row) => MCP_TITLE_ROW_REGEX.exec(row)).find((m) => m !== null);
+	if (BASH_TITLE_ROW_REGEX.test(title) !== isBash) return false;
+	if ((mcpTitle !== undefined) !== (mcpName !== null)) return false;
+	if (FILE_WRITE_TITLE_ROW_REGEX.test(title) && !FILE_WRITE_TOOLS.has(call.name)) return false;
+
+	if (mcpName && mcpTitle) {
+		if (alnumLower(mcpTitle[1]) !== alnumLower(mcpName[1])) return false;
+		if (alnumLower(mcpTitle[2]) !== alnumLower(mcpName[2])) return false;
+		const argRows = (sections[1] ?? []).map((row) => row.trim());
+		return Object.keys(call.input).every((key) => argRows.some((row) => row.startsWith(`${key}:`)));
+	}
+
+	if (isBash) {
+		const { command, description } = call.input;
+		if (typeof command === 'string' && flatPromptText(command).length > 0) {
+			const flat = flatPromptText(command);
+			if (sections.slice(1).some((rowsOf) => flatPromptText(rowsOf.join('')) === flat)) return true;
+		}
+		if (typeof description === 'string' && flatPromptText(description).length > 0) {
+			return flatPromptText(top.slice(1).join('')) === flatPromptText(description);
+		}
+		return false;
+	}
+
+	const shown = top.slice(1).map((row) => flatPromptText(row));
+	for (const key of FILE_INPUT_KEYS) {
 		const value = call.input[key];
-		if (typeof value === 'string') {
-			prints.push(
-				flatPromptText(value.replace(/^https?:\/\//, '')).slice(0, FINGERPRINT_MAX_CHARS)
-			);
+		if (typeof value !== 'string') continue;
+		const file = flatPromptText(value);
+		if (shown.some((row) => row.length > 0 && (file === row || file.endsWith(`/${row}`)))) {
+			return true;
 		}
 	}
-	return prints.filter((print) => print.length >= FINGERPRINT_MIN_CHARS);
+	const boxRows = rows.map((row) => flatPromptText(row));
+	return TARGET_INPUT_KEYS.some((key) => {
+		const value = call.input[key];
+		if (typeof value !== 'string') return false;
+		const target = flatPromptText(value);
+		const bare = flatPromptText(value.replace(/^https?:\/\//, ''));
+		return target.length > 0 && boxRows.some((row) => row === target || row === bare);
+	});
 }
 
 /**
  * The open call a prompt asks about, or null when the screen does not say which.
  *
- * A call matches when what the prompt shows of it (see callFingerprints) is in
- * the prompt's body. One match is the call; several are only one call when they
- * are the same call twice (same tool, same input). With no match, a lone open
- * call that shows nothing checkable (an MCP tool) is the call. Every other case
- * is null, and the prompt is refused: asking the user about the wrong call would
- * approve a call they never saw.
+ * A call matches only on positive evidence that the prompt shows it (see
+ * promptShowsCall). One match is the call; several are only one call when they
+ * are the same call twice (same tool, same input). Every other case is null,
+ * and the prompt is refused: the prompt's own call may not be in the transcript
+ * yet, and asking the user about another call would approve one they never saw.
  */
 export function matchPromptedCall(
 	calls: readonly PromptedToolCall[],
 	body: string
 ): PromptedToolCall | null {
-	const candidates = calls.filter((call) => !NEVER_PROMPTING_TOOLS.has(call.name));
-	const flatBody = flatPromptText(body);
-	const matched = candidates.filter((call) =>
-		callFingerprints(call).some((print) => flatBody.includes(print))
+	const rows = body.split('\n');
+	const matched = calls.filter(
+		(call) => !NEVER_PROMPTING_TOOLS.has(call.name) && promptShowsCall(call, rows)
 	);
-	if (matched.length > 0) {
-		const first = matched[0];
-		const same = matched.every(
-			(call) => call.name === first.name && canonicalJson(call.input) === canonicalJson(first.input)
-		);
-		return same ? first : null;
-	}
-	if (candidates.length === 1 && callFingerprints(candidates[0]).length === 0) {
-		return candidates[0];
-	}
-	return null;
+	if (matched.length === 0) return null;
+	const first = matched[0];
+	const same = matched.every(
+		(call) => call.name === first.name && canonicalJson(call.input) === canonicalJson(first.input)
+	);
+	return same ? first : null;
 }
 
 function withoutWhitespace(text: string): string {

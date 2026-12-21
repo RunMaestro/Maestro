@@ -82,6 +82,22 @@ describe('SubagentWatcher', () => {
 		expect(seen[0]).toEqual({ entry: row, toolUseId: 'toolu_task_1' });
 	});
 
+	// A permission prompt drains the transcripts before it looks for its call,
+	// and its call may be in a subagent the next poll would only find later.
+	it('finds and reads a new subagent on drain, without waiting for a poll', async () => {
+		const seen: Array<{ entry: unknown; toolUseId: string }> = [];
+		watcher = new SubagentWatcher({ sessionTranscriptPath: transcript, pollIntervalMs: 60_000 });
+		watcher.on('entry', (entry: unknown, toolUseId: string) => seen.push({ entry, toolUseId }));
+		watcher.start();
+		const row = { type: 'assistant', isSidechain: true, message: { content: [] } };
+		writeSubagent('a1', 'toolu_task_1', [row]);
+
+		watcher.drain();
+		await new Promise((resolve) => setImmediate(resolve));
+		watcher.drain();
+		expect(seen).toEqual([{ entry: row, toolUseId: 'toolu_task_1' }]);
+	});
+
 	it('keeps following a subagent transcript as it grows', async () => {
 		const seen = startWatcher();
 		writeSubagent('a1', 'toolu_task_1', [{ type: 'user', n: 1 }]);
