@@ -24,7 +24,7 @@ describe('formatScreenTailReport', () => {
 		);
 		expect(report).toBe(
 			'maestro-p: something stalled.\n' +
-				'maestro-p: last screen at timeout (ANSI-stripped tail):\n' +
+				'maestro-p: last screen (ANSI-stripped tail):\n' +
 				'Do you want to proceed?\n❯ 1. Yes\n'
 		);
 	});
