@@ -287,17 +287,36 @@ export interface SubmittedIssue {
  * Main asks an app window about its Feedback draft while a restart started in
  * another window (always the primary) prepares. `save` saves the window's open
  * draft now; `check` reports the draft's revision, so main can tell whether it
- * changed after that save. See `src/main/feedback/restart-drafts.ts`.
+ * changed after that save, and pauses the window's Feedback editor so it cannot
+ * change before the restart commits; `release` lifts that pause when the
+ * restart does not happen. See `src/main/feedback/restart-drafts.ts`.
  */
 export const FEEDBACK_RESTART_DRAFT_REQUEST_CHANNEL = 'feedback:restartDraftRequest';
 
-export type FeedbackRestartDraftRequest = 'save' | 'check';
+export type FeedbackRestartDraftRequest = 'save' | 'check' | 'release';
+
+/**
+ * How long a `check` pauses a window's Feedback editor when no `release`
+ * comes. The restarting window commits only while every pause it asked for is
+ * still in place, so it gives up a few seconds before this runs out.
+ */
+export const FEEDBACK_RESTART_DRAFT_PAUSE_MS = 30_000;
+
+/** Options for saving a Feedback draft. */
+export interface FeedbackDraftSaveOptions {
+	/**
+	 * The `updatedAt` of the stored copy the editor started from. When the
+	 * stored draft has changed since (another window saved over it), the save
+	 * is kept beside it as a new draft instead of replacing the newer text.
+	 */
+	baseUpdatedAt?: number;
+}
 
 /**
  * A window's answer to {@link FEEDBACK_RESTART_DRAFT_REQUEST_CHANNEL}.
  * `revision` is the draft revision read before the save (for `save`) or now
- * (for `check`); `hasDraft` says whether the editor holds anything. `ok: false`
- * is a save that failed.
+ * (for `check` and `release`); `hasDraft` says whether the editor holds
+ * anything. `ok: false` is a save that failed.
  */
 export type FeedbackRestartDraftReply =
 	| { ok: true; revision: number; hasDraft: boolean }

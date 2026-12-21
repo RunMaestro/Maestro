@@ -8,6 +8,7 @@
  */
 
 import { create } from 'zustand';
+import type { FeedbackDraftSaveOptions } from '../../shared/feedback';
 import type { FeedbackMessage, FeedbackParsedResponse } from '../services/feedbackConversation';
 
 export type FeedbackDraftCategory =
@@ -57,13 +58,25 @@ interface FeedbackDraftState {
 	draftRevision: number;
 	/** Last draft-save error, surfaced by the editor; null when the last save succeeded */
 	saveError: string | null;
+	/**
+	 * The stored copy the open editor last resumed or wrote, with its stored
+	 * `updatedAt`; null until the editor has read or written the disk. The
+	 * editor holds unsaved changes when its live snapshot differs from this.
+	 */
+	persistedDraft: FeedbackDraft | null;
+	/**
+	 * A restart started in another window has paused this window's Feedback
+	 * editor: its draft was checked, and must not change before the restart
+	 * commits. Lifted by `releaseRestartPause`, or on its own when it runs out.
+	 */
+	restartPaused: boolean;
 	setMinimized: (minimized: boolean) => void;
 	setHasDraft: (hasDraft: boolean) => void;
 	setActiveDraft: (draft: FeedbackDraft | null) => void;
 	/** Refresh the persisted drafts list from disk */
 	loadDrafts: () => Promise<void>;
 	/** Upsert a draft, refresh the list, and return its persisted id */
-	saveDraft: (draft: FeedbackDraft) => Promise<string | null>;
+	saveDraft: (draft: FeedbackDraft, options?: FeedbackDraftSaveOptions) => Promise<string | null>;
 	/**
 	 * Persist whatever the open editor currently holds. Called on the way out of
 	 * the app so an unsaved draft survives a quit; a no-op when the editor is
@@ -71,6 +84,22 @@ interface FeedbackDraftState {
 	 * or the write failed.
 	 */
 	saveActiveDraft: () => Promise<string | null>;
+	/**
+	 * Persist the open editor for a restart, only if it holds changes it has
+	 * not written yet: otherwise the stored copy is this one, or newer text
+	 * another window saved over it, and writing again could only put older
+	 * text back. Another window may hold the same draft, so the write is
+	 * guarded by the stored copy this editor started from (see
+	 * `FeedbackDraftSaveOptions.baseUpdatedAt`). Resolves false when the write
+	 * failed.
+	 */
+	saveActiveDraftForRestart: () => Promise<boolean>;
+	/** Bind the editor to a draft it resumed from disk. */
+	markResumed: (draft: FeedbackDraft) => void;
+	/** Pause the Feedback editor for another window's restart, for at most `ms`. */
+	pauseForRestart: (ms: number) => void;
+	/** Lift the pause `pauseForRestart` set. */
+	releaseRestartPause: () => void;
 	/** Delete a draft by id and refresh the list */
 	deleteDraft: (id: string) => Promise<void>;
 	requestResume: (id: string) => void;
@@ -82,6 +111,10 @@ interface FeedbackDraftState {
 // Tracks the in-flight save of a brand-new (unsaved) draft so concurrent first
 // saves reuse the minted id instead of each creating a duplicate draft row.
 let pendingNewDraftSave: Promise<string | null> | null = null;
+
+// Lifts a restart pause that no release reached (the restarting window went
+// away mid-attempt), so the editor never stays paused for good.
+let restartPauseTimer: ReturnType<typeof setTimeout> | null = null;
 
 // Bumped by reset(), which runs whenever the editor closes or is replaced. A save
 // that started for one editor must not stamp its id onto the next: that editor's
@@ -112,6 +145,38 @@ function sameDraftContent(a: FeedbackDraft | null, b: FeedbackDraft | null): boo
 	);
 }
 
+/**
+ * Whether the editor's snapshot holds what the stored copy it resumed or wrote
+ * holds. Only the editor's own state counts: the conversation, images, input
+ * box, debug-package choice, confidence and last AI reply. The editor resumes
+ * those from the stored copy as they are, keeping the stored arrays, so a
+ * resume it has not changed matches. The name, category and summary are worked
+ * out from that state, and main cleans the stored name differently, so they
+ * are left out; so is the provider, which the editor picks again on resume.
+ */
+function matchesStoredDraft(editor: FeedbackDraft, stored: FeedbackDraft | null): boolean {
+	if (!stored) return false;
+	return (
+		editor.messages === stored.messages &&
+		editor.attachments === stored.attachments &&
+		editor.inputDraft === stored.inputDraft &&
+		editor.includeDebugPackage === stored.includeDebugPackage &&
+		editor.confidence === stored.confidence &&
+		// A draft stored before this field existed has none; the editor holds null.
+		(editor.lastResponse ?? null) === (stored.lastResponse ?? null)
+	);
+}
+
+/**
+ * Whether the open editor holds anything it has not written to disk: content
+ * that differs from the copy it last resumed or saved.
+ */
+export function hasUnsavedFeedbackDraft(
+	state: Pick<FeedbackDraftState, 'activeDraft' | 'persistedDraft'>
+): boolean {
+	return state.activeDraft !== null && !matchesStoredDraft(state.activeDraft, state.persistedDraft);
+}
+
 export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 	isMinimized: false,
 	hasDraft: false,
@@ -121,6 +186,8 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 	activeDraft: null,
 	draftRevision: 0,
 	saveError: null,
+	persistedDraft: null,
+	restartPaused: false,
 	setMinimized: (minimized) => set({ isMinimized: minimized }),
 	setHasDraft: (hasDraft) => set({ hasDraft }),
 	setActiveDraft: (draft) =>
@@ -140,7 +207,7 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 			// Leave the existing list in place if the read fails.
 		}
 	},
-	saveDraft: async (draft) => {
+	saveDraft: async (draft, options) => {
 		// A brand-new draft (no persisted id yet) can be saved from several
 		// paths at once - the Save Draft button plus minimize/Save & Close -
 		// before the first save resolves and patches the active id. Each such
@@ -153,7 +220,9 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 		const generation = editorGeneration;
 		const run = async (target: FeedbackDraft): Promise<string | null> => {
 			try {
-				const { draft: saved } = await window.maestro.feedback.drafts.save(target);
+				const { draft: saved } = options
+					? await window.maestro.feedback.drafts.save(target, options)
+					: await window.maestro.feedback.drafts.save(target);
 				await get().loadDrafts();
 				// The editor this save belonged to is gone: the draft is on disk, but
 				// the editor open now is a different one.
@@ -165,6 +234,9 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 					activeDraft: state.activeDraft
 						? { ...state.activeDraft, id: saved.id }
 						: state.activeDraft,
+					// What is on disk now: the editor's own content (so an unchanged
+					// snapshot still compares equal) under the stored id and stamp.
+					persistedDraft: { ...target, id: saved.id, updatedAt: saved.updatedAt },
 					saveError: null,
 				}));
 				return saved.id;
@@ -201,6 +273,31 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 		if (!draft) return null;
 		return get().saveDraft(draft);
 	},
+	saveActiveDraftForRestart: async () => {
+		const state = get();
+		if (!state.activeDraft || !hasUnsavedFeedbackDraft(state)) return true;
+		const id = state.activeDraft.id || state.activeDraftId || '';
+		const base = id && state.persistedDraft?.id === id ? state.persistedDraft.updatedAt : undefined;
+		const savedId = await get().saveDraft(
+			{ ...state.activeDraft, id },
+			base === undefined ? undefined : { baseUpdatedAt: base }
+		);
+		return savedId !== null;
+	},
+	markResumed: (draft) => set({ activeDraftId: draft.id, persistedDraft: draft }),
+	pauseForRestart: (ms) => {
+		if (restartPauseTimer) clearTimeout(restartPauseTimer);
+		restartPauseTimer = setTimeout(() => {
+			restartPauseTimer = null;
+			set({ restartPaused: false });
+		}, ms);
+		set({ restartPaused: true });
+	},
+	releaseRestartPause: () => {
+		if (restartPauseTimer) clearTimeout(restartPauseTimer);
+		restartPauseTimer = null;
+		set({ restartPaused: false });
+	},
 	deleteDraft: async (id) => {
 		try {
 			await window.maestro.feedback.drafts.delete(id);
@@ -210,6 +307,7 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 		await get().loadDrafts();
 		set((state) => ({
 			activeDraftId: state.activeDraftId === id ? null : state.activeDraftId,
+			persistedDraft: state.persistedDraft?.id === id ? null : state.persistedDraft,
 		}));
 	},
 	requestResume: (id) => set({ resumeDraftId: id }),
@@ -227,6 +325,9 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 			activeDraftId: null,
 			resumeDraftId: null,
 			saveError: null,
+			persistedDraft: null,
+			// `restartPaused` stays: the pause belongs to the window, so an editor
+			// opened while it holds is paused too.
 		}));
 	},
 }));

@@ -19,6 +19,7 @@ import type {
 import {
 	checkFeedbackDraftsForRestart,
 	readSavedRevisions,
+	releaseFeedbackDraftsForRestart,
 	saveFeedbackDraftsForRestart,
 	type FeedbackDraftWindow,
 } from '../../feedback/restart-drafts';
@@ -170,16 +171,17 @@ export function registerFeedbackHandlers(deps: FeedbackHandlerDependencies): voi
 
 	ipcMain.handle(
 		'feedback:drafts:save',
-		withIpcErrorLogging(handlerOpts('drafts-save'), async (draft: unknown) =>
-			(await loadFeedback()).saveFeedbackDraft(draft)
+		withIpcErrorLogging(handlerOpts('drafts-save'), async (draft: unknown, options?: unknown) =>
+			(await loadFeedback()).saveFeedbackDraft(draft, options)
 		)
 	);
 
-	// The window that starts a restart saves its own Feedback draft; these two
+	// The window that starts a restart saves its own Feedback draft; these
 	// reach every OTHER app window's draft. The first saves them before the
-	// restart goes further; the second, right before the point of no return,
-	// asks whether any changed since. Neither throws: a window that fails or
-	// stays silent comes back as a result that holds the restart.
+	// restart goes further; the second, near the point of no return, asks
+	// whether any changed since and pauses those editors; the third lifts the
+	// pause when the restart does not go ahead. None throws: a window that
+	// fails or stays silent comes back as a result that holds the restart.
 	const otherAppWindows = (sender: WebContents | undefined) =>
 		deps
 			.getAppWindows()
@@ -194,6 +196,9 @@ export function registerFeedbackHandlers(deps: FeedbackHandlerDependencies): voi
 			otherAppWindows(event?.sender),
 			readSavedRevisions(savedRevisions)
 		)
+	);
+	ipcMain.handle('feedback:drafts:releaseOpenForRestart', (event) =>
+		releaseFeedbackDraftsForRestart(otherAppWindows(event?.sender))
 	);
 
 	ipcMain.handle(

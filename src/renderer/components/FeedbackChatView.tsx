@@ -226,6 +226,17 @@ export function FeedbackChatView({
 	// draft-save failures.
 	const activeDraftId = useFeedbackDraftStore((s) => s.activeDraftId);
 	const saveError = useFeedbackDraftStore((s) => s.saveError);
+	const restartPaused = useFeedbackDraftStore((s) => s.restartPaused);
+	// A restart started in another window pauses this editor once it has
+	// checked the draft: nothing in it may change before the restart commits.
+	// `inert` is set from the store subscription, in the same call as the
+	// pause, so no keystroke lands between the check and a React render.
+	const pauseRef = useRef<HTMLDivElement>(null);
+	useEffect(() => {
+		const apply = (paused: boolean) => pauseRef.current?.toggleAttribute('inert', paused);
+		apply(useFeedbackDraftStore.getState().restartPaused);
+		return useFeedbackDraftStore.subscribe((state) => apply(state.restartPaused));
+	}, []);
 	// Diagnostics the agent ran on this machine during the current turn. Cleared
 	// at the start of each send so the list always describes the turn in flight.
 	const [diagnostics, setDiagnostics] = useState<FeedbackDiagnostic[]>([]);
@@ -373,7 +384,7 @@ export function FeedbackChatView({
 	//     saves upsert (not duplicate), and consume the one-shot resume flag.
 	useEffect(() => {
 		if (!resumeDraft) return;
-		useFeedbackDraftStore.setState({ activeDraftId: resumeDraft.id });
+		useFeedbackDraftStore.getState().markResumed(resumeDraft);
 		useFeedbackDraftStore.getState().clearResume();
 	}, [resumeDraft]);
 
@@ -976,7 +987,9 @@ export function FeedbackChatView({
 	// is showing: the gh check, or the chat whose submit gh refused.
 	return (
 		<>
-			{renderStep()}
+			<div ref={pauseRef} className="contents">
+				{renderStep()}
+			</div>
 			{ghLogin && (
 				<GitHubLoginModal
 					theme={theme}
@@ -1430,6 +1443,20 @@ export function FeedbackChatView({
 			<div className="flex flex-col h-full min-h-0 relative feedback-chat">
 				{/* Prose styles for markdown rendering */}
 				<style>{proseStyles}</style>
+
+				{restartPaused && (
+					<div
+						role="status"
+						className="shrink-0 px-4 py-2 text-xs"
+						style={{
+							backgroundColor: theme.colors.bgActivity,
+							color: theme.colors.textMain,
+							borderBottom: `1px solid ${theme.colors.border}`,
+						}}
+					>
+						Maestro is getting ready to restart. Editing is paused for a moment.
+					</div>
+				)}
 
 				{/* ── TOP: Fixed confidence bar ── */}
 				<div

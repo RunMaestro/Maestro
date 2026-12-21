@@ -1,7 +1,8 @@
 /**
  * Tests for the restart's reach into the other app windows' Feedback drafts:
- * main asking each window to save its draft, then asking again right before the
- * point of no return whether a draft changed since.
+ * main asking each window to save its draft, then asking again near the point
+ * of no return whether a draft changed since (which pauses each editor), and
+ * lifting that pause when the restart does not go ahead.
  *
  * The real `requestFromRenderer` runs against a fake `ipcMain`, so these pin the
  * whole round trip: the reply, a failed save, the timeout, a closed window, and
@@ -44,9 +45,11 @@ import {
 	checkFeedbackDraftsForRestart,
 	FEEDBACK_RESTART_DRAFT_TIMEOUT_MS,
 	readSavedRevisions,
+	releaseFeedbackDraftsForRestart,
 	saveFeedbackDraftsForRestart,
 	type FeedbackDraftWindow,
 } from '../../../main/feedback/restart-drafts';
+import { logger } from '../../../main/utils/logger';
 
 type Answer =
 	| FeedbackRestartDraftReply
@@ -240,6 +243,45 @@ describe('checkFeedbackDraftsForRestart', () => {
 		await vi.advanceTimersByTimeAsync(FEEDBACK_RESTART_DRAFT_TIMEOUT_MS);
 
 		expect(await pending).toBe('changed');
+	});
+});
+
+describe('releaseFeedbackDraftsForRestart', () => {
+	beforeEach(() => {
+		listeners.clear();
+		vi.mocked(logger.warn).mockClear();
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it('asks every open window to release, skipping a closed one', async () => {
+		const first = fakeWindow('w1', saved(3));
+		const closed = fakeWindow('w2', saved(1), { destroyed: true });
+
+		await releaseFeedbackDraftsForRestart([first, closed]);
+
+		expect(first.send).toHaveBeenCalledTimes(1);
+		expect(first.send.mock.calls[0][1]).toBe('release');
+		expect(closed.send).not.toHaveBeenCalled();
+		expect(logger.warn).not.toHaveBeenCalled();
+	});
+
+	it('resolves after the timeout for a silent window, which lifts its own pause later', async () => {
+		vi.useFakeTimers();
+		const silent = fakeWindow('w1', 'silent');
+
+		const pending = releaseFeedbackDraftsForRestart([silent]);
+		await vi.advanceTimersByTimeAsync(FEEDBACK_RESTART_DRAFT_TIMEOUT_MS);
+
+		await expect(pending).resolves.toBeUndefined();
+		expect(logger.warn).toHaveBeenCalledWith(
+			'A window did not answer the restart Feedback draft release',
+			'Feedback',
+			{ windowId: 'w1' }
+		);
+		expect(listeners.size).toBe(0);
 	});
 });
 

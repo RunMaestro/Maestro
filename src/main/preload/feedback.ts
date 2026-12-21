@@ -14,6 +14,7 @@ import {
 	type FeedbackAuthResponse,
 	type FeedbackConversationSubmitPayload,
 	type FeedbackDraft,
+	type FeedbackDraftSaveOptions,
 	type FeedbackGhLoginCommand,
 	type FeedbackIssueSearchResponse,
 	type FeedbackRestartDraftCheckResult,
@@ -86,7 +87,10 @@ export interface FeedbackApi {
 	 */
 	drafts: {
 		list: () => Promise<{ drafts: FeedbackDraft[] }>;
-		save: (draft: FeedbackDraft) => Promise<{ draft: FeedbackDraft }>;
+		save: (
+			draft: FeedbackDraft,
+			options?: FeedbackDraftSaveOptions
+		) => Promise<{ draft: FeedbackDraft }>;
 		delete: (id: string) => Promise<Record<string, never>>;
 		/**
 		 * During a restart: have every other app window save its open draft.
@@ -94,12 +98,14 @@ export interface FeedbackApi {
 		 */
 		saveOpenForRestart: () => Promise<FeedbackRestartDraftSaveResult>;
 		/**
-		 * Right before the restart commits: did any of those drafts change since
-		 * the save that returned `savedRevisions`?
+		 * Near the point of no return: did any of those drafts change since the
+		 * save that returned `savedRevisions`? Pauses those Feedback editors.
 		 */
 		checkOpenForRestart: (
 			savedRevisions: Record<string, number>
 		) => Promise<FeedbackRestartDraftCheckResult>;
+		/** Lift that pause, for a restart that is not going ahead. */
+		releaseOpenForRestart: () => Promise<void>;
 		/**
 		 * Answer main's request about this window's draft during a restart
 		 * started in another window. A callback that throws still answers, with
@@ -164,8 +170,11 @@ export function createFeedbackApi(): FeedbackApi {
 
 		drafts: {
 			list: (): Promise<{ drafts: FeedbackDraft[] }> => ipcRenderer.invoke('feedback:drafts:list'),
-			save: (draft: FeedbackDraft): Promise<{ draft: FeedbackDraft }> =>
-				ipcRenderer.invoke('feedback:drafts:save', draft),
+			save: (
+				draft: FeedbackDraft,
+				options?: FeedbackDraftSaveOptions
+			): Promise<{ draft: FeedbackDraft }> =>
+				ipcRenderer.invoke('feedback:drafts:save', draft, options),
 			delete: (id: string): Promise<Record<string, never>> =>
 				ipcRenderer.invoke('feedback:drafts:delete', { id }),
 			saveOpenForRestart: (): Promise<FeedbackRestartDraftSaveResult> =>
@@ -174,6 +183,8 @@ export function createFeedbackApi(): FeedbackApi {
 				savedRevisions: Record<string, number>
 			): Promise<FeedbackRestartDraftCheckResult> =>
 				ipcRenderer.invoke('feedback:drafts:checkOpenForRestart', savedRevisions),
+			releaseOpenForRestart: (): Promise<void> =>
+				ipcRenderer.invoke('feedback:drafts:releaseOpenForRestart'),
 			onRestartRequest: (callback) =>
 				subscribeIpcWithFallback<[FeedbackRestartDraftRequest, string]>(
 					FEEDBACK_RESTART_DRAFT_REQUEST_CHANNEL,

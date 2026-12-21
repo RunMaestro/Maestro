@@ -21,6 +21,7 @@ import {
 	performDeferredRestart,
 } from '../../../renderer/services/autoUpdate';
 import { createMockSession } from '../../helpers/mockSession';
+import { FEEDBACK_RESTART_DRAFT_PAUSE_MS } from '../../../shared/feedback';
 
 const HOUR = 60 * 60 * 1000;
 const NOW = 1_000_000_000;
@@ -133,6 +134,9 @@ beforeEach(() => {
 	vi.mocked(window.maestro.feedback.drafts.checkOpenForRestart)
 		.mockReset()
 		.mockResolvedValue('unchanged');
+	vi.mocked(window.maestro.feedback.drafts.releaseOpenForRestart)
+		.mockReset()
+		.mockResolvedValue(undefined);
 });
 
 describe('isForwardUpdate', () => {
@@ -927,10 +931,10 @@ describe('performDeferredRestart (relaunch)', () => {
 	});
 
 	it('saves an active Feedback draft before restart and aborts with stage draft when saving fails', async () => {
-		const saveActiveDraft = vi.fn().mockResolvedValue('draft-1');
+		const saveActiveDraftForRestart = vi.fn().mockResolvedValue(true);
 		useFeedbackDraftStore.setState({
 			activeDraft: { id: '', summary: 'unsaved' } as never,
-			saveActiveDraft,
+			saveActiveDraftForRestart,
 			saveError: null,
 		});
 
@@ -939,17 +943,17 @@ describe('performDeferredRestart (relaunch)', () => {
 			resumeSessionIds: [],
 		});
 		expect(okRes).toEqual({ ok: true });
-		expect(saveActiveDraft).toHaveBeenCalledTimes(1);
+		expect(saveActiveDraftForRestart).toHaveBeenCalledTimes(1);
 
 		const failSave = vi.fn().mockImplementation(async () => {
 			useFeedbackDraftStore.setState({
 				saveError: 'Could not save your draft. Your changes are still here; try again.',
 			});
-			return null;
+			return false;
 		});
 		useFeedbackDraftStore.setState({
 			activeDraft: { id: '', summary: 'unsaved' } as never,
-			saveActiveDraft: failSave,
+			saveActiveDraftForRestart: failSave,
 			saveError: null,
 		});
 		relaunch.mockClear();
@@ -967,11 +971,11 @@ describe('performDeferredRestart (relaunch)', () => {
 	});
 
 	it('returns busy and discards checkpoints when Feedback draft is edited during preparation', async () => {
-		const saveActiveDraft = vi.fn().mockResolvedValue('draft-1');
+		const saveActiveDraftForRestart = vi.fn().mockResolvedValue(true);
 		useFeedbackDraftStore.setState({
 			activeDraft: { id: 'draft-1', summary: 'v1' } as never,
 			draftRevision: 1,
-			saveActiveDraft,
+			saveActiveDraftForRestart,
 			saveError: null,
 		});
 		trackAutoRunLaunch('agent-a', docConfig, '/f');
@@ -992,7 +996,10 @@ describe('performDeferredRestart (relaunch)', () => {
 		expect(relaunch).not.toHaveBeenCalled();
 	});
 
-	it('has the other windows save their Feedback drafts first and checks them right before relaunch', async () => {
+	it('has the other windows save their Feedback drafts first, and checks them before the Cue check that stays last', async () => {
+		useSettingsStore.setState({
+			encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, maestroCue: true },
+		});
 		const order: string[] = [];
 		const { drafts } = window.maestro.feedback;
 		trackAutoRunLaunch('agent-a', docConfig, '/f');
@@ -1012,6 +1019,10 @@ describe('performDeferredRestart (relaunch)', () => {
 			order.push('check-other-drafts');
 			return 'unchanged';
 		});
+		vi.mocked(window.maestro.cue.getActiveRuns).mockImplementation(async () => {
+			order.push('cue-check');
+			return [];
+		});
 		relaunch.mockImplementation(async () => {
 			order.push('relaunch');
 			return { success: true };
@@ -1023,14 +1034,19 @@ describe('performDeferredRestart (relaunch)', () => {
 		});
 
 		expect(result).toEqual({ ok: true });
-		expect(order).toEqual([
+		// The Cue check may also run while the restart prepares; the one that
+		// counts is the last await before the commit, after the draft check.
+		expect(order.filter((step) => step !== 'cue-check')).toEqual([
 			'save-other-drafts',
 			'save-autorun',
 			'flush-sessions',
 			'check-other-drafts',
 			'relaunch',
 		]);
+		expect(order.slice(-3)).toEqual(['check-other-drafts', 'cue-check', 'relaunch']);
 		expect(drafts.checkOpenForRestart).toHaveBeenCalledWith({ 'window-2': 7 });
+		// A restart that commits leaves the pause in place: the windows close.
+		expect(drafts.releaseOpenForRestart).not.toHaveBeenCalled();
 	});
 
 	it('returns to waiting when another window cannot save its Feedback draft, and stops a forced restart', async () => {
@@ -1159,6 +1175,85 @@ describe('performDeferredRestart (relaunch)', () => {
 		expect(discardRestartResume).toHaveBeenCalledTimes(2);
 		expect(relaunch).not.toHaveBeenCalled();
 		expect(updates.install).not.toHaveBeenCalled();
+	});
+
+	it("lifts the other windows' pause on every way out after the check but the commit", async () => {
+		const { drafts } = window.maestro.feedback;
+		const run = (mode: 'relaunch' | 'update' = 'relaunch') =>
+			performDeferredRestart(mode, { action: 'restart', resumeSessionIds: [] });
+
+		// The check found a changed draft.
+		vi.mocked(drafts.checkOpenForRestart).mockResolvedValueOnce('changed');
+		expect(await run()).toMatchObject({ ok: false, stage: 'busy' });
+		expect(drafts.releaseOpenForRestart).toHaveBeenCalledTimes(1);
+
+		// Cue work started after the check (the Cue check also runs earlier, so
+		// the run appears only once the draft check has answered).
+		useSettingsStore.setState({
+			encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, maestroCue: true },
+		});
+		vi.mocked(drafts.checkOpenForRestart).mockImplementationOnce(async () => {
+			vi.mocked(window.maestro.cue.getActiveRuns).mockResolvedValueOnce([{} as never]);
+			return 'unchanged';
+		});
+		expect(await run()).toMatchObject({ ok: false, stage: 'busy', work: true });
+		expect(drafts.releaseOpenForRestart).toHaveBeenCalledTimes(2);
+
+		// Main refused the install at the commit.
+		updates.install.mockResolvedValueOnce({ accepted: false, error: 'refused' });
+		expect(await run('update')).toMatchObject({ ok: false, stage: 'install' });
+		expect(drafts.releaseOpenForRestart).toHaveBeenCalledTimes(3);
+
+		// The relaunch threw.
+		relaunch.mockRejectedValueOnce(new Error('ipc gone'));
+		await expect(run()).rejects.toThrow('ipc gone');
+		expect(drafts.releaseOpenForRestart).toHaveBeenCalledTimes(4);
+
+		// Held before the check: nothing was paused, so nothing to lift.
+		vi.mocked(drafts.saveOpenForRestart).mockResolvedValueOnce({
+			ok: false,
+			reason: 'save-failed',
+		});
+		expect(await run()).toMatchObject({ ok: false, stage: 'busy' });
+		expect(drafts.releaseOpenForRestart).toHaveBeenCalledTimes(4);
+	});
+
+	it('holds instead of committing when the other windows may no longer be paused', async () => {
+		// The pauses run out on their own; past the margin before that, the
+		// restart cannot count on them and must not commit.
+		useSettingsStore.setState({
+			encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, maestroCue: true },
+		});
+		let now = Date.now();
+		const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+		try {
+			vi.mocked(window.maestro.feedback.drafts.checkOpenForRestart).mockImplementation(async () => {
+				// The Cue check that follows the draft check stalls past the margin.
+				vi.mocked(window.maestro.cue.getActiveRuns).mockImplementationOnce(async () => {
+					now += FEEDBACK_RESTART_DRAFT_PAUSE_MS - 5_000;
+					return [];
+				});
+				return 'unchanged';
+			});
+
+			const result = await performDeferredRestart('relaunch', {
+				action: 'restart',
+				resumeSessionIds: [],
+			});
+
+			expect(result).toEqual({
+				ok: false,
+				stage: 'busy',
+				decision: { action: 'wait', reason: 'interactive-work', sessionIds: [] },
+				reason:
+					'The restart took too long to get ready, so the other windows are no longer held. Try again.',
+			});
+			expect(relaunch).not.toHaveBeenCalled();
+			expect(cancelQuitSave).toHaveBeenCalled();
+			expect(window.maestro.feedback.drafts.releaseOpenForRestart).toHaveBeenCalledTimes(1);
+		} finally {
+			clock.mockRestore();
+		}
 	});
 
 	it('returns busy and discards attempt when commitRestartResume does not promote every saved run', async () => {
@@ -1430,17 +1525,17 @@ describe('installFeedbackDraftRestartResponder', () => {
 	});
 
 	it("saves this window's draft when asked and reports the revision it saved at", async () => {
-		const saveActiveDraft = vi.fn().mockResolvedValue('draft-1');
+		const saveActiveDraftForRestart = vi.fn().mockResolvedValue(true);
 		useFeedbackDraftStore.setState({
 			activeDraft: { id: '', summary: 'unsaved' } as never,
 			draftRevision: 5,
-			saveActiveDraft,
+			saveActiveDraftForRestart,
 			saveError: null,
 		});
 
 		await installAndCapture()('save', 'response-1');
 
-		expect(saveActiveDraft).toHaveBeenCalledTimes(1);
+		expect(saveActiveDraftForRestart).toHaveBeenCalledTimes(1);
 		expect(window.maestro.feedback.drafts.sendRestartResponse).toHaveBeenCalledWith('response-1', {
 			ok: true,
 			revision: 5,
@@ -1451,9 +1546,9 @@ describe('installFeedbackDraftRestartResponder', () => {
 	it('reports a failed save with the reason', async () => {
 		useFeedbackDraftStore.setState({
 			activeDraft: { id: '', summary: 'unsaved' } as never,
-			saveActiveDraft: vi.fn().mockImplementation(async () => {
+			saveActiveDraftForRestart: vi.fn().mockImplementation(async () => {
 				useFeedbackDraftStore.setState({ saveError: 'disk full' });
-				return null;
+				return false;
 			}),
 			saveError: null,
 		});
@@ -1466,13 +1561,42 @@ describe('installFeedbackDraftRestartResponder', () => {
 		});
 	});
 
+	it('pauses the Feedback editor when it answers a check, and lifts the pause on release', async () => {
+		useFeedbackDraftStore.setState({
+			activeDraft: { id: 'd1', summary: 'kept' } as never,
+			draftRevision: 4,
+			restartPaused: false,
+		});
+		const respond = installAndCapture();
+
+		await respond('check', 'response-4');
+		expect(useFeedbackDraftStore.getState().restartPaused).toBe(true);
+		expect(window.maestro.feedback.drafts.sendRestartResponse).toHaveBeenCalledWith('response-4', {
+			ok: true,
+			revision: 4,
+			hasDraft: true,
+		});
+
+		await respond('release', 'response-5');
+		expect(useFeedbackDraftStore.getState().restartPaused).toBe(false);
+		expect(window.maestro.feedback.drafts.sendRestartResponse).toHaveBeenCalledWith('response-5', {
+			ok: true,
+			revision: 4,
+			hasDraft: true,
+		});
+	});
+
 	it('reports the current revision for a check without saving', async () => {
-		const saveActiveDraft = vi.fn();
-		useFeedbackDraftStore.setState({ activeDraft: null, draftRevision: 9, saveActiveDraft });
+		const saveActiveDraftForRestart = vi.fn();
+		useFeedbackDraftStore.setState({
+			activeDraft: null,
+			draftRevision: 9,
+			saveActiveDraftForRestart,
+		});
 
 		await installAndCapture()('check', 'response-3');
 
-		expect(saveActiveDraft).not.toHaveBeenCalled();
+		expect(saveActiveDraftForRestart).not.toHaveBeenCalled();
 		expect(window.maestro.feedback.drafts.sendRestartResponse).toHaveBeenCalledWith('response-3', {
 			ok: true,
 			revision: 9,

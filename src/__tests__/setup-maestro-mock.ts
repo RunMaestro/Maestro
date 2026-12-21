@@ -132,6 +132,7 @@ export function createMockMaestro() {
 				delete: vi.fn().mockResolvedValue({}),
 				saveOpenForRestart: vi.fn().mockResolvedValue({ ok: true, revisions: {} }),
 				checkOpenForRestart: vi.fn().mockResolvedValue('unchanged'),
+				releaseOpenForRestart: vi.fn().mockResolvedValue(undefined),
 				onRestartRequest: vi.fn(() => () => {}),
 				sendRestartResponse: vi.fn(),
 			},

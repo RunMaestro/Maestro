@@ -473,13 +473,13 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 	});
 
 	it('re-checks activity after Feedback draft save in Restart to Update and shows busy warning instead of installing', async () => {
-		let resolveDraft!: (id: string | null) => void;
+		let resolveDraft!: (saved: boolean) => void;
 		useFeedbackDraftStore.setState({
 			activeDraft: { id: 'd1', summary: 'draft' } as never,
 			draftRevision: 1,
-			saveActiveDraft: vi.fn(
+			saveActiveDraftForRestart: vi.fn(
 				() =>
-					new Promise<string | null>((resolve) => {
+					new Promise<boolean>((resolve) => {
 						resolveDraft = resolve;
 					})
 			),
@@ -495,7 +495,7 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 			useSessionStore.setState({
 				sessions: [createMockSession({ id: 'a', state: 'busy' })],
 			});
-			resolveDraft('d1');
+			resolveDraft(true);
 		});
 
 		await waitFor(() => {
@@ -527,11 +527,11 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 			useFeedbackDraftStore.setState({
 				saveError: 'Could not save your draft. Your changes are still here; try again.',
 			});
-			return null;
+			return false;
 		});
 		useFeedbackDraftStore.setState({
 			activeDraft: { id: '', summary: 'unsaved' } as never,
-			saveActiveDraft: failSave,
+			saveActiveDraftForRestart: failSave,
 			saveError: null,
 		});
 		await renderDownloaded();
@@ -549,12 +549,12 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		useSessionStore.setState({
 			sessions: [createMockSession({ id: 'agent-busy', state: 'busy' })],
 		});
-		let resolveDraft!: (id: string | null) => void;
+		let resolveDraft!: (saved: boolean) => void;
 		useFeedbackDraftStore.setState({
 			activeDraft: { id: 'd1', summary: 'draft' } as never,
-			saveActiveDraft: vi.fn(
+			saveActiveDraftForRestart: vi.fn(
 				() =>
-					new Promise<string | null>((resolve) => {
+					new Promise<boolean>((resolve) => {
 						resolveDraft = resolve;
 					})
 			),
@@ -570,7 +570,7 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		await vi.waitFor(() => expect(resolveDraft).toBeDefined(), { interval: 5 });
 
 		act(() => {
-			resolveDraft('d1');
+			resolveDraft(true);
 		});
 
 		await waitFor(() => {
@@ -587,12 +587,12 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		(window.maestro.autorun as any).discardRestartResume = vi
 			.fn()
 			.mockRejectedValueOnce(new Error('EACCES disk'));
-		let resolveDraft!: (id: string | null) => void;
+		let resolveDraft!: (saved: boolean) => void;
 		useFeedbackDraftStore.setState({
 			activeDraft: { id: 'd1', summary: 'draft' } as never,
-			saveActiveDraft: vi.fn(
+			saveActiveDraftForRestart: vi.fn(
 				() =>
-					new Promise<string | null>((resolve) => {
+					new Promise<boolean>((resolve) => {
 						resolveDraft = resolve;
 					})
 			),
@@ -612,7 +612,7 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 			useFeedbackDraftStore
 				.getState()
 				.setActiveDraft({ id: 'd1', summary: 'edited draft' } as never);
-			resolveDraft('d1');
+			resolveDraft(true);
 		});
 
 		await waitFor(() => {
@@ -690,12 +690,12 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 	});
 
 	it('passes expectedVersion captured at click from handleInstallUpdate even if downloaded version changes during draft save', async () => {
-		let resolveDraft!: (id: string | null) => void;
+		let resolveDraft!: (saved: boolean) => void;
 		useFeedbackDraftStore.setState({
 			activeDraft: { id: 'd1', summary: 'draft' } as never,
-			saveActiveDraft: vi.fn(
+			saveActiveDraftForRestart: vi.fn(
 				() =>
-					new Promise<string | null>((resolve) => {
+					new Promise<boolean>((resolve) => {
 						resolveDraft = resolve;
 					})
 			),
@@ -727,7 +727,7 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		// A rollback finishes downloading while the Feedback draft save is in flight.
 		act(() => {
 			statusCallback!({ status: 'downloaded', info: { version: '1.0.3' } });
-			resolveDraft('d1');
+			resolveDraft(true);
 		});
 
 		await waitFor(() => {
@@ -747,12 +747,12 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 	it('passes expectedVersion captured at click from handleRestartNow and discards checkpoints if main refuses', async () => {
 		startResumableRun();
 		(window.maestro.autorun as any).discardRestartResume = vi.fn().mockResolvedValue(undefined);
-		let resolveDraft!: (id: string | null) => void;
+		let resolveDraft!: (saved: boolean) => void;
 		useFeedbackDraftStore.setState({
 			activeDraft: { id: 'd1', summary: 'draft' } as never,
-			saveActiveDraft: vi.fn(
+			saveActiveDraftForRestart: vi.fn(
 				() =>
-					new Promise<string | null>((resolve) => {
+					new Promise<boolean>((resolve) => {
 						resolveDraft = resolve;
 					})
 			),
@@ -788,7 +788,7 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		// A rollback finishes downloading while the Feedback draft save is in flight.
 		act(() => {
 			statusCallback!({ status: 'downloaded', info: { version: '1.0.3' } });
-			resolveDraft('d1');
+			resolveDraft(true);
 		});
 
 		await waitFor(() => {

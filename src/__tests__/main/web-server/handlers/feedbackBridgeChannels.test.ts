@@ -28,7 +28,9 @@ const DESKTOP_ONLY_FEEDBACK_CHANNELS: Record<string, string> = {
 	'feedback:drafts:saveOpenForRestart':
 		'Host lifecycle: a restart starts only in the desktop primary window, which has every other window save its draft.',
 	'feedback:drafts:checkOpenForRestart':
-		'Host lifecycle: the same restart asks whether those drafts changed right before it commits.',
+		'Host lifecycle: the same restart asks whether those drafts changed, and pauses their editors, before it commits.',
+	'feedback:drafts:releaseOpenForRestart':
+		'Host lifecycle: the same restart lifts that pause when it does not go ahead.',
 };
 
 function feedbackChannelsIn(filePath: string): string[] {

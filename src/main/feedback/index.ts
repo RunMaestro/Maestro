@@ -1841,21 +1841,34 @@ export async function listFeedbackDrafts(): Promise<{ drafts: FeedbackDraft[] }>
 
 /**
  * Upsert a draft by id (a new one is minted when missing), then persist the
- * trimmed, most-recent-first list.
+ * trimmed, most-recent-first list. With `baseUpdatedAt`, a stored draft that
+ * changed since the copy the editor started from is kept, and this save
+ * becomes a new draft beside it: two windows can hold the same draft, and the
+ * one saving second must not put its older text over the other's.
  */
-export async function saveFeedbackDraft(draft: unknown): Promise<{ draft: FeedbackDraft }> {
+export async function saveFeedbackDraft(
+	draft: unknown,
+	options?: unknown
+): Promise<{ draft: FeedbackDraft }> {
 	const incoming = normalizeDraft(draft);
+	const baseUpdatedAt = readBaseUpdatedAt(options);
 	return enqueueDraftWrite(async () => {
 		const drafts = await readDrafts();
 		const now = Date.now();
-		const index = drafts.findIndex((d) => d.id === incoming.id);
+		let index = drafts.findIndex((d) => d.id === incoming.id);
+		if (index >= 0 && baseUpdatedAt !== undefined && drafts[index].updatedAt !== baseUpdatedAt) {
+			incoming.id = generateUUID();
+			index = -1;
+		}
 		let saved: FeedbackDraft;
 		if (index >= 0) {
 			saved = {
 				...drafts[index],
 				...incoming,
 				createdAt: drafts[index].createdAt,
-				updatedAt: now,
+				// Past the stored stamp even within one millisecond, so every save
+				// leaves a stamp that `baseUpdatedAt` can tell apart.
+				updatedAt: Math.max(now, drafts[index].updatedAt + 1),
 			};
 			drafts[index] = saved;
 		} else {
@@ -1866,6 +1879,13 @@ export async function saveFeedbackDraft(draft: unknown): Promise<{ draft: Feedba
 		await writeDrafts(drafts.slice(0, MAX_DRAFTS));
 		return { draft: saved };
 	});
+}
+
+/** The `baseUpdatedAt` save option, when the caller sent a usable one. */
+function readBaseUpdatedAt(options: unknown): number | undefined {
+	if (!options || typeof options !== 'object') return undefined;
+	const value = (options as { baseUpdatedAt?: unknown }).baseUpdatedAt;
+	return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
 /** Delete a draft by id, then persist the remaining list. */

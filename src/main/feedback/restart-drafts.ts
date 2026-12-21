@@ -4,9 +4,12 @@
  * Each app window keeps its own Feedback editor in memory, and a restart ends
  * every window. The window that starts the restart (always the primary, since
  * restarts run only in the lifecycle owner) saves its own draft; this asks
- * every OTHER app window to save its draft too, then asks them again right
- * before the point of no return whether a draft changed since. Windows are
- * asked in parallel, so the worst-case wait is one timeout.
+ * every OTHER app window to save its draft too, then asks them again near
+ * the point of no return whether a draft changed since. That second question
+ * also pauses each window's Feedback editor, so a draft that has not changed
+ * by then cannot change before the restart commits; a restart that does not
+ * happen releases the pause. Windows are asked in parallel, so the
+ * worst-case wait is one timeout.
  *
  * Fails closed and never throws. A window that reports a failed save, or does
  * not answer in time, holds the restart. A window that is closed or has
@@ -123,11 +126,11 @@ export async function saveFeedbackDraftsForRestart(
 }
 
 /**
- * Ask each window again, right before the restart commits, whether its
- * Feedback draft changed since {@link saveFeedbackDraftsForRestart}. A window
- * that was not asked to save (opened since) counts as changed when its editor
- * holds a draft. `changed` is reported over a silent window; a window that
- * closed since is skipped.
+ * Ask each window again, near the point of no return, whether its Feedback
+ * draft changed since {@link saveFeedbackDraftsForRestart}; each window pauses
+ * its Feedback editor as it answers. A window that was not asked to save
+ * (opened since) counts as changed when its editor holds a draft. `changed`
+ * is reported over a silent window; a window that closed since is skipped.
  */
 export async function checkFeedbackDraftsForRestart(
 	windows: readonly FeedbackDraftWindow[],
@@ -159,6 +162,25 @@ export async function checkFeedbackDraftsForRestart(
 		}
 	}
 	return result;
+}
+
+/**
+ * Lift the pause {@link checkFeedbackDraftsForRestart} put on each window's
+ * Feedback editor, for a restart that is not going ahead. A window that does
+ * not answer lifts it on its own once the pause runs out.
+ */
+export async function releaseFeedbackDraftsForRestart(
+	windows: readonly FeedbackDraftWindow[],
+	timeoutMs = FEEDBACK_RESTART_DRAFT_TIMEOUT_MS
+): Promise<void> {
+	const outcomes = await Promise.all(windows.map((win) => askWindow(win, 'release', timeoutMs)));
+	for (const outcome of outcomes) {
+		if (outcome.kind === 'no-answer') {
+			logger.warn('A window did not answer the restart Feedback draft release', LOG_CONTEXT, {
+				windowId: outcome.windowId,
+			});
+		}
+	}
 }
 
 /**

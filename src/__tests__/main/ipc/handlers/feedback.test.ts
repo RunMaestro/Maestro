@@ -72,12 +72,13 @@ vi.mock('../../../../main/profiling/feedback-trace', () => ({
 }));
 
 // The window round trip has its own tests (feedback/restart-drafts.test.ts).
-// Here the two restart calls are switches, so these tests pin which windows and
+// Here the restart calls are switches, so these tests pin which windows and
 // revisions the handlers hand them; the revision reader stays real.
 vi.mock('../../../../main/feedback/restart-drafts', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../../main/feedback/restart-drafts')>()),
 	saveFeedbackDraftsForRestart: vi.fn(),
 	checkFeedbackDraftsForRestart: vi.fn(),
+	releaseFeedbackDraftsForRestart: vi.fn(),
 }));
 
 import fs from 'fs/promises';
@@ -104,6 +105,7 @@ import { clearFeedbackRepoVerdicts, resetFeedbackSubmissionGuard } from '../../.
 import { feedbackReportFingerprint } from '../../../../shared/feedback';
 import {
 	checkFeedbackDraftsForRestart,
+	releaseFeedbackDraftsForRestart,
 	saveFeedbackDraftsForRestart,
 	type FeedbackDraftWindow,
 } from '../../../../main/feedback/restart-drafts';
@@ -1513,6 +1515,111 @@ describe('feedback drafts handlers', () => {
 		expect(written.drafts[0].createdAt).toBe(1000);
 	});
 
+	it("keeps a stored draft another window saved over the editor's copy, and saves this one beside it", async () => {
+		// The stored draft changed (stamp 5000) after the copy this editor
+		// started from (stamp 1000): replacing it would put older text back.
+		const newer = { ...sampleDraft, summary: 'Newer text from another window', updatedAt: 5000 };
+		vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify({ drafts: [newer] }) as any);
+		vi.mocked(fs.writeFile).mockResolvedValue(undefined);
+
+		const handler = registeredHandlers.get('feedback:drafts:save');
+		const result = await handler!(
+			{},
+			{ ...sampleDraft, summary: 'This window text' },
+			{ baseUpdatedAt: 1000 }
+		);
+
+		expect(result.draft.id).not.toBe('draft-1');
+		expect(result.draft.summary).toBe('This window text');
+		const writeCall = vi
+			.mocked(fs.writeFile)
+			.mock.calls.find(([p]) => String(p).includes('feedback-drafts.json'));
+		const written = JSON.parse(String(writeCall?.[1]));
+		expect(written.drafts).toHaveLength(2);
+		expect(written.drafts.find((d: { id: string }) => d.id === 'draft-1').summary).toBe(
+			'Newer text from another window'
+		);
+		expect(written.drafts.find((d: { id: string }) => d.id === result.draft.id).summary).toBe(
+			'This window text'
+		);
+	});
+
+	it('keeps the text of both windows that resumed one draft and both save it for a restart', async () => {
+		// One draft file that keeps each write, so the second save sees the first.
+		let file = JSON.stringify({ drafts: [{ ...sampleDraft, updatedAt: 1000 }] });
+		vi.mocked(fs.readFile).mockImplementation(async () => file as any);
+		vi.mocked(fs.writeFile).mockImplementation(async (p, data) => {
+			if (String(p).includes('feedback-drafts.json')) file = String(data);
+		});
+		vi.mocked(fs.rename).mockResolvedValue(undefined);
+		const handler = registeredHandlers.get('feedback:drafts:save');
+
+		// Both windows resumed the stored copy (stamp 1000). The window that
+		// starts the restart saves first, then main saves the other window's.
+		const first = await handler!(
+			{},
+			{ ...sampleDraft, summary: 'Window 1 text' },
+			{ baseUpdatedAt: 1000 }
+		);
+		const second = await handler!(
+			{},
+			{ ...sampleDraft, summary: 'Window 2 text' },
+			{ baseUpdatedAt: 1000 }
+		);
+
+		expect(first.draft.id).toBe('draft-1');
+		expect(second.draft.id).not.toBe('draft-1');
+		const stored = JSON.parse(file).drafts.map((d: { id: string; summary: string }) => [
+			d.id === 'draft-1',
+			d.summary,
+		]);
+		expect(stored).toEqual(
+			expect.arrayContaining([
+				[true, 'Window 1 text'],
+				[false, 'Window 2 text'],
+			])
+		);
+		expect(stored).toHaveLength(2);
+	});
+
+	it("replaces the stored draft when it is still the editor's copy", async () => {
+		vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify({ drafts: [sampleDraft] }) as any);
+		vi.mocked(fs.writeFile).mockResolvedValue(undefined);
+
+		const handler = registeredHandlers.get('feedback:drafts:save');
+		const result = await handler!(
+			{},
+			{ ...sampleDraft, summary: 'Edited' },
+			{ baseUpdatedAt: sampleDraft.updatedAt }
+		);
+
+		expect(result.draft.id).toBe('draft-1');
+		const writeCall = vi
+			.mocked(fs.writeFile)
+			.mock.calls.find(([p]) => String(p).includes('feedback-drafts.json'));
+		const written = JSON.parse(String(writeCall?.[1]));
+		expect(written.drafts).toHaveLength(1);
+		expect(written.drafts[0].summary).toBe('Edited');
+	});
+
+	it('moves the stored stamp forward even when a save lands in the same millisecond', async () => {
+		// Two saves stamped alike would look like the same copy to `baseUpdatedAt`.
+		const now = vi.spyOn(Date, 'now').mockReturnValue(5000);
+		try {
+			vi.mocked(fs.readFile).mockResolvedValue(
+				JSON.stringify({ drafts: [{ ...sampleDraft, updatedAt: 5000 }] }) as any
+			);
+			vi.mocked(fs.writeFile).mockResolvedValue(undefined);
+
+			const handler = registeredHandlers.get('feedback:drafts:save');
+			const result = await handler!({}, { ...sampleDraft, summary: 'Same millisecond' });
+
+			expect(result.draft.updatedAt).toBe(5001);
+		} finally {
+			now.mockRestore();
+		}
+	});
+
 	it('deletes a draft by id and writes the remaining list', async () => {
 		vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify({ drafts: [sampleDraft] }) as any);
 		vi.mocked(fs.writeFile).mockResolvedValue(undefined);
@@ -1834,7 +1941,7 @@ describe('feedback restart draft handlers', () => {
 		});
 	});
 
-	it('registers the save and check handlers', () => {
+	it('registers the save, check and release handlers', () => {
 		expect(ipcMain.handle).toHaveBeenCalledWith(
 			'feedback:drafts:saveOpenForRestart',
 			expect.any(Function)
@@ -1843,6 +1950,21 @@ describe('feedback restart draft handlers', () => {
 			'feedback:drafts:checkOpenForRestart',
 			expect.any(Function)
 		);
+		expect(ipcMain.handle).toHaveBeenCalledWith(
+			'feedback:drafts:releaseOpenForRestart',
+			expect.any(Function)
+		);
+	});
+
+	it('releases the pause in every app window but the one that started the restart', async () => {
+		const primary = appWindow('primary');
+		const second = appWindow('second');
+		appWindows = [primary, second];
+		vi.mocked(releaseFeedbackDraftsForRestart).mockResolvedValue(undefined);
+
+		await registeredHandlers.get('feedback:drafts:releaseOpenForRestart')!(senderOf(primary));
+
+		expect(releaseFeedbackDraftsForRestart).toHaveBeenCalledWith([second]);
 	});
 
 	it('asks every app window but the one that started the restart to save', async () => {
