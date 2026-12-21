@@ -121,6 +121,11 @@ describe('original audio through the production spawner and supervisor', () => {
 				revokeRunToken: vi.fn(),
 				cliScriptPath: () => '/fixture/cli',
 				audit: vi.fn(),
+				// The fixture agent has no Auto model, so the router is never consulted.
+				resolveAutoTurn: async () => {
+					throw new Error('resolveAutoTurn is unreachable for a non-Auto fixture agent');
+				},
+				noteAutoSessionLaunch: vi.fn(),
 			});
 			let settled = false;
 			const send = tools
@@ -261,7 +266,10 @@ describe('original audio through the production spawner and supervisor', () => {
 				native.spawn.mockClear();
 				child.removeAllListeners();
 			}
-		}
+		},
+		// The timeout cause advances through the 6-hour run ceiling in 5-minute steps;
+		// under a full-suite run that exceeds the 10s default before it asserts anything.
+		60_000
 	);
 
 	it('denies export before any production spawn and releases the downloaded job on close', async () => {
