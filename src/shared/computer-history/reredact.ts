@@ -94,6 +94,12 @@ export interface RedactStoredSegmentsOptions {
 	 */
 	onPurged?: (purged: PurgedSegments) => Promise<void>;
 	now?: () => number;
+	/**
+	 * Asked before each file. Once true the pass ends there: the files it
+	 * already rewrote are reindexed, but no marker is written, so the pass is
+	 * still due and runs again from the start next time.
+	 */
+	shouldStop?: () => boolean;
 }
 
 export interface RedactedSegmentText {
@@ -230,7 +236,12 @@ export async function redactStoredSegments(
 	const indexed = new Map((await readIndex(storeDir)).map((e) => [e.file, e]));
 	const purged: PurgedSegments = { reindexed: [], emptied: [] };
 	const files = await listSegmentFilesIn(storeDir, await listDayFolders(storeDir));
+	let stopped = false;
 	for (const rel of files.reverse()) {
+		if (options.shouldStop?.()) {
+			stopped = true;
+			break;
+		}
 		await exclusive(async () => {
 			if (options.openFile?.() === rel) {
 				counts.skippedOpen += 1;
@@ -272,6 +283,7 @@ export async function redactStoredSegments(
 		if (purged.reindexed.length > 0 || purged.emptied.length > 0) {
 			await options.onPurged?.(purged);
 		}
+		if (stopped) return counts;
 		// The list first: `redaction.json` is the one a caller waits on.
 		await atomicWriteFile(
 			resolveStorePath(storeDir, PURGED_BUILT_INS_FILE),

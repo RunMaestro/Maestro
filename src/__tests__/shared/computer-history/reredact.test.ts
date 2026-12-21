@@ -132,6 +132,28 @@ describe('redactStoredSegments', () => {
 		expect(again.changedEvents).toBe(0);
 	});
 
+	// The startup pass ends early when Computer History stops; the next start
+	// must run it again, not trust a marker for a pass that never finished.
+	it('ends between files once asked to stop, and stays due', async () => {
+		write(OLD, `${line(0, 'Your code is 123456')}\n`);
+		write(NEW, `${line(0, 'Your code is 654321')}\n`);
+		let files = 0;
+		const counts = await redactStoredSegments({
+			storeDir,
+			exclusive: (fn) => {
+				files += 1;
+				return fn();
+			},
+			shouldStop: () => files >= 1,
+		});
+
+		expect(counts.segments).toBe(1);
+		expect(read(NEW)).not.toContain('654321');
+		expect(read(OLD)).toContain('123456');
+		expect(await readRedactionMarker(storeDir)).toBeNull();
+		expect(await isStoredRedactionDue(storeDir)).toBe(true);
+	});
+
 	it('skips the open segment and checks it inside the exclusive slot', async () => {
 		write(OLD, `${line(0, 'Your code is 123456')}\n`);
 		write(NEW, `${line(0, 'Your code is 654321')}\n`);

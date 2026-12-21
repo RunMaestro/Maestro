@@ -604,6 +604,21 @@ describe('re-redaction of stored text', () => {
 		await service.stop();
 	});
 
+	// stop() used to return with the startup pass still rewriting the store, so
+	// its files and markers landed after Computer History was off.
+	it('stops the startup pass before stop() returns', async () => {
+		seedOldCode();
+		const service = makeService();
+		await service.start();
+		await service.stop();
+		const listStore = () => fs.readdirSync(storeFile(), { recursive: true }).sort();
+		const atStop = listStore();
+		const segmentAtStop = fs.readFileSync(storeFile(...OLD_SEGMENT), 'utf-8');
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(listStore()).toEqual(atStop);
+		expect(fs.readFileSync(storeFile(...OLD_SEGMENT), 'utf-8')).toBe(segmentAtStop);
+	});
+
 	it('skips the segment being written', async () => {
 		// Marked current, so no start-time pass races the explicit one.
 		fs.mkdirSync(storeFile(), { recursive: true });

@@ -184,6 +184,8 @@ export class ComputerHistoryService {
 	private eventsStored = 0;
 	private eventsDropped = 0;
 	private lastEventAt: string | null = null;
+	/** The startup redaction pass and digest catch-up, which stop() waits for. */
+	private startupWork: Promise<unknown> = Promise.resolve();
 	private rolloverTimer: ReturnType<typeof setInterval> | undefined;
 	private retentionTimer: ReturnType<typeof setInterval> | undefined;
 	private pauseTimer: ReturnType<typeof setTimeout> | undefined;
@@ -261,9 +263,12 @@ export class ComputerHistoryService {
 		if (!this.running) return;
 		// Text stored under older rules is re-redacted once per rules version.
 		// Started before the helper, so the newest file goes first (see reredact.ts).
-		void this.redactStoredIfDue().catch((err) => this.logError('redactStored', err));
 		// Queue digests a previous run missed (bounded; no-op when digests are off).
-		void this.digests.catchUp().catch((err) => this.logError('digestCatchUp', err));
+		// stop() waits for both: neither may touch the store once it has returned.
+		this.startupWork = Promise.all([
+			this.redactStoredIfDue().catch((err) => this.logError('redactStored', err)),
+			this.digests.catchUp().catch((err) => this.logError('digestCatchUp', err)),
+		]);
 		this.rolloverTimer = setInterval(() => {
 			void this.writer
 				.closeIfExpired()
@@ -294,6 +299,9 @@ export class ComputerHistoryService {
 		this.helperStatus = null;
 		this.accessRestarts = 0;
 		this.syncAccessRecheck();
+		// The startup pass rewrites segments through the writer: let it see the
+		// stop and end before the writer closes.
+		await this.startupWork;
 		await this.writer.close();
 		this.notify(true);
 	}
@@ -882,11 +890,14 @@ export class ComputerHistoryService {
 	 * events of built-in excluded apps (the CLI's `computer-history redact`).
 	 * Skips the open segment; never logs text.
 	 */
-	redactStored(options: { dryRun?: boolean } = {}): Promise<StoredRedactionCounts> {
+	redactStored(
+		options: { dryRun?: boolean; shouldStop?: () => boolean } = {}
+	): Promise<StoredRedactionCounts> {
 		return this.queue.enqueue(MAINTENANCE_QUEUE_KEY, async () => {
 			const counts = await redactStoredSegments({
 				storeDir: this.storeDir,
 				dryRun: options.dryRun,
+				shouldStop: options.shouldStop,
 				exclusive: (fn) => this.writer.exclusive(fn),
 				openFile: () => this.writer.currentInfo()?.file ?? null,
 				onPurged: async ({ reindexed, emptied }) => {
@@ -906,7 +917,11 @@ export class ComputerHistoryService {
 	}
 
 	private async redactStoredIfDue(): Promise<void> {
-		if (await isStoredRedactionDue(this.storeDir)) await this.redactStored();
+		// Ends early when the service stops, so a large store never holds up a
+		// quit; the pass stays due and runs again at the next start.
+		if (await isStoredRedactionDue(this.storeDir)) {
+			await this.redactStored({ shouldStop: () => !this.running });
+		}
 	}
 
 	private runRetentionSafely(): Promise<void> {
