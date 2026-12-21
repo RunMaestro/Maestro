@@ -596,6 +596,13 @@ export function usePipelinePersistence({
 			setValidationErrors([]);
 		} catch (err: unknown) {
 			captureException(err, { extra: { operation: 'cue.pipelineDiscard' } });
+			// The edits and the dirty flag stay as they were, so Discard can be retried.
+			const message = err instanceof Error ? err.message : String(err);
+			notifyToast({
+				type: 'error',
+				title: 'Cue discard failed',
+				message: `Could not reload the saved pipelines, so your edits are still here. ${message}`,
+			});
 		}
 	}, [sessions, setPipelineState, setIsDirty, savedStateRef, lastWrittenRootsRef]);
 
