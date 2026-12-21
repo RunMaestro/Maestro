@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+	answersEarlierRun,
 	isPreTurnRow,
 	isRowFromBeforeRun,
 	provesTurnStarted,
 	rowTimestampMs,
+	toolUseIds,
 } from '../../maestro-p/turn-start';
 
 describe('isPreTurnRow', () => {
@@ -242,5 +244,52 @@ describe('provesTurnStarted', () => {
 		]) {
 			expect(provesTurnStarted(row, runStartedAt)).toBe(false);
 		}
+	});
+});
+
+describe('answersEarlierRun', () => {
+	const result = (...ids: string[]) => ({
+		type: 'user',
+		message: {
+			role: 'user',
+			content: ids.map((id) => ({ type: 'tool_result', tool_use_id: id, content: '' })),
+		},
+	});
+
+	it('claims the result a stopped claude writes for a call this run never saw made', () => {
+		const made = new Set(['toolu_this_run']);
+		expect(answersEarlierRun(result('toolu_previous_run'), made)).toBe(true);
+	});
+
+	it('leaves a result for a call this run made, alone or beside an earlier one, as this turn', () => {
+		const made = new Set(['toolu_this_run']);
+		expect(answersEarlierRun(result('toolu_this_run'), made)).toBe(false);
+		expect(answersEarlierRun(result('toolu_previous_run', 'toolu_this_run'), made)).toBe(false);
+	});
+
+	it('only judges user rows that carry a tool result', () => {
+		const made = new Set<string>();
+		expect(
+			answersEarlierRun({ type: 'user', message: { role: 'user', content: 'hi' } }, made)
+		).toBe(false);
+		expect(answersEarlierRun({ type: 'assistant', message: { content: [] } }, made)).toBe(false);
+	});
+
+	it('recognises the calls an assistant row makes', () => {
+		const made = new Set(
+			toolUseIds({
+				type: 'assistant',
+				message: {
+					content: [
+						{ type: 'text', text: 'running' },
+						{ type: 'tool_use', id: 'toolu_a', name: 'Bash' },
+						{ type: 'tool_use', id: 'toolu_b', name: 'Read' },
+					],
+				},
+			})
+		);
+		expect([...made]).toEqual(['toolu_a', 'toolu_b']);
+		expect(answersEarlierRun(result('toolu_b'), made)).toBe(false);
+		expect(toolUseIds(result('toolu_a'))).toEqual([]);
 	});
 });

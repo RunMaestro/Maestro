@@ -48,10 +48,11 @@ import {
 	promptEchoText,
 } from './prompt-echo';
 import {
-	closesUnfinishedToolCall,
+	answersEarlierRun,
 	isRowFromBeforeRun,
 	provesTurnStarted,
 	rowTimestampMs,
+	toolUseIds,
 } from './turn-start';
 import { collectAssistantText, ReplyText } from './reply-text';
 import {
@@ -501,6 +502,12 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	// the instant the turn starts (markFirstEntrySeen) and on any finalize.
 	let resubmitTimer: NodeJS.Timeout | null = null;
 	let firstEntrySeen = false;
+	// Set as the prompt starts going in. On --resume the tailer runs from spawn,
+	// and a row before this cannot be the turn starting: claude has nothing to
+	// answer yet. A stopped remote claude still dying writes stamped rows then
+	// (see answersEarlierRun), and taking one as the turn starting let go of the
+	// startup screen before `ready` read the input editor off it.
+	let promptSendStarted = false;
 	// Set once the first prompt-echo row has been compared with what we typed.
 	let promptEchoChecked = false;
 	// That first prompt-echo row, so its replay from pendingEntries is not read
@@ -508,6 +515,9 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	let promptEchoRow: unknown = null;
 	// Tool calls claude has issued and not yet answered; see the idle watchdog.
 	const openToolCalls = new OpenToolCalls();
+	// Every tool call this run saw claude make, to tell an earlier run's tool
+	// result from this turn's (see answersEarlierRun).
+	const toolCallsMade = new Set<string>();
 	const permissionsBypassed = skipsPermissionPrompts(passThroughArgs);
 	const slashCommandPrompt = isSlashCommandPrompt(prompt);
 	let limitHit = false;
@@ -1158,16 +1168,20 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			costState = cost;
 			return;
 		}
-		// A stamped row from this run means claude started the turn - cancel the
+		for (const id of toolUseIds(entry)) toolCallsMade.add(id);
+		// A result for a call this run never saw made closes a tool call of a run
+		// a stop cut short: claude's own `end_unknown` close at resume, or the
+		// result a stopped remote claude writes as it dies. It is not this turn
+		// starting, and on the wire it would answer a call this turn never made.
+		if (answersEarlierRun(entry, toolCallsMade)) return;
+		// A stamped row from this run, once the prompt is going in (see
+		// promptSendStarted), means claude started the turn - cancel the
 		// first-byte timer before the init-gating buffer logic so a pre-init
 		// entry still counts as "first byte". A SessionStart hook row does not
 		// (claude writes it at boot), and neither does an unstamped bookkeeping
 		// row: it may be the previous claude's exit flush, and on --resume those
 		// arrive while the TUI is still booting. See provesTurnStarted.
-		if (provesTurnStarted(entry, startMs)) markFirstEntrySeen();
-		// It closes a tool call of the turn a stop cut short; on the wire it would
-		// be a result for a call this turn never made.
-		if (closesUnfinishedToolCall(entry)) return;
+		if (promptSendStarted && provesTurnStarted(entry, startMs)) markFirstEntrySeen();
 		if (!initEmitted) {
 			if (entry && typeof entry === 'object') {
 				checkPromptEchoRow(entry as Record<string, unknown>);
@@ -1531,6 +1545,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		watchSubagents(jsonlPath);
 		armInit(sessionId);
 		watchRotatedSession(sessionId, Date.now());
+		promptSendStarted = true;
 		// Await the whole paced prompt before the resubmit loop can press Enter.
 		await driver.send(prompt);
 		if (finalized) return settled();
@@ -1558,6 +1573,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			clock,
 		});
 		if (freshSessionId) watchRotatedSession(freshSessionId, Date.now());
+		promptSendStarted = true;
 		// Await the whole paced prompt before the resubmit loop can press Enter.
 		await driver.send(prompt);
 		if (finalized) return settled();

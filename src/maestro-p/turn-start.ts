@@ -10,6 +10,8 @@
 // fired, or until a Stop typed `/quit` onto the end of it and submitted
 // "<prompt>/quit" into the session (rc synopsis runs, 2026-10-20).
 
+import { contentBlocks } from './open-tool-calls';
+
 // The same holds for the reply claude makes up as it loads a session whose last
 // row is a user message nothing answered: the meta row a local command such as
 // `/context` leaves, or a prompt whose turn was stopped. It closes that message
@@ -37,6 +39,41 @@ export function closesUnfinishedToolCall(entry: unknown): boolean {
 	if (!entry || typeof entry !== 'object') return false;
 	const row = entry as { type?: unknown; toolCallEnded?: unknown };
 	return row.type === 'user' && row.toolCallEnded === 'end_unknown';
+}
+
+// A tool result can also come from the previous run. Stopped over SSH, the
+// remote claude dies after the desktop has moved on, and as it exits it writes
+// a result for the tool it was running ("this command was cut off"), stamped
+// after the next run started. The synopsis resume that follows a Stop then took
+// that row as its own turn starting: it let go of the startup screen before the
+// input editor was read off it, never saw the editor, and failed `ready_timeout`
+// with nothing sent (2 of 3 Stops over SSH, measured 2026-12-21). A result that
+// answers no call this run saw claude make belongs to an earlier run.
+
+/** The ids of the tool calls an assistant row makes. */
+export function toolUseIds(entry: unknown): string[] {
+	if (!entry || typeof entry !== 'object') return [];
+	const row = entry as { type?: unknown; message?: unknown };
+	if (row.type !== 'assistant') return [];
+	return contentBlocks(row.message)
+		.filter((block) => block.type === 'tool_use' && typeof block.id === 'string')
+		.map((block) => block.id as string);
+}
+
+/**
+ * True for a user row whose tool results all answer calls outside `callsMade`,
+ * the ids of every call this run saw claude make (see {@link toolUseIds}).
+ */
+export function answersEarlierRun(entry: unknown, callsMade: ReadonlySet<string>): boolean {
+	if (!entry || typeof entry !== 'object') return false;
+	const row = entry as { type?: unknown; message?: unknown };
+	if (row.type !== 'user') return false;
+	const answered = contentBlocks(row.message)
+		.filter((block) => block.type === 'tool_result')
+		.map((block) => block.tool_use_id);
+	return (
+		answered.length > 0 && answered.every((id) => typeof id !== 'string' || !callsMade.has(id))
+	);
 }
 
 /** True for a row claude writes before it has read the prompt. */

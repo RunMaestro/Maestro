@@ -82,7 +82,8 @@ export function withPermissionBypass(claudeArgs: readonly string[]): string[] {
 	return args;
 }
 
-function contentBlocks(message: unknown): Record<string, unknown>[] {
+/** The object blocks of a message's content array, or none. */
+export function contentBlocks(message: unknown): Record<string, unknown>[] {
 	if (!message || typeof message !== 'object') return [];
 	const content = (message as { content?: unknown }).content;
 	if (!Array.isArray(content)) return [];
