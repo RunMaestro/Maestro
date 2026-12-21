@@ -104,6 +104,13 @@ describe('redactSecrets - typed placeholders', () => {
 		expect(redactSecrets('123456 is your Luma sign-in code', otp).text).toBe(
 			'[REDACTED_CODE] is your Luma sign-in code'
 		);
+		// Three words between "your" and "code" (a real capture the store kept).
+		expect(redactSecrets('482913 is your Amex SafeKey Verification Code', otp).text).toBe(
+			'[REDACTED_CODE] is your Amex SafeKey Verification Code'
+		);
+		expect(redactSecrets('Your Amex SafeKey Verification Code is 482913', otp).text).toBe(
+			'Your Amex SafeKey Verification Code is [REDACTED_CODE]'
+		);
 		expect(redactSecrets('Use G-482913 to verify', otp).text).toBe('Use [REDACTED_CODE] to verify');
 		expect(redactSecrets('Security code 482-913', otp).text).toBe('Security code [REDACTED_CODE]');
 		expect(redactSecrets('Your one-time password is 482913', otp).text).toBe(
@@ -127,6 +134,10 @@ describe('redactSecrets - typed placeholders', () => {
 			'94110 is your new zip code',
 			'4040 is your follow-up status code',
 			'5023 is your error-page code',
+			// Three filler words still stop at the not-a-credential guard.
+			'94110 is your new home zip code',
+			'Your old billing zip code is 94110',
+			'4040 is your last HTTP status code',
 		]) {
 			expect(redactSecrets(clean, otp).text).toBe(clean);
 		}

@@ -3796,7 +3796,7 @@ Delete recorded history: everything since a time, or all of it
 
 ## `maestro-cli computer-history redact`
 
-Re-redact stored history with the current rules (one-time codes, secrets). Counts only, never text
+Re-redact stored history with the current rules (one-time codes, secrets) and remove events of apps the built-in exclusions now cover. Counts only, never text
 
 | Option      | Description                                                                  | Default |
 | ----------- | ---------------------------------------------------------------------------- | ------- |

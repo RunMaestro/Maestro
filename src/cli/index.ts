@@ -3492,7 +3492,7 @@ registerSubcommands(
 		],
 		redact: [
 			// Scrubbing a recording only takes a footprint away, so it runs with the feature switched off.
-			'Re-redact stored history with the current rules (one-time codes, secrets). Counts only, never text',
+			'Re-redact stored history with the current rules (one-time codes, secrets) and remove events of apps the built-in exclusions now cover. Counts only, never text',
 			{
 				'--dry-run': 'Count what would change without writing (reads the store; app may be closed)',
 			},

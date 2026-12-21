@@ -362,6 +362,15 @@ const ALL_BUILT_IN_NAMES: ReadonlySet<string> = new Set(
 );
 
 /**
+ * Every built-in id and name on every platform, sorted: what a purge of the
+ * stored record covers. A list that gains an entry makes the purge due again
+ * (`isStoredRedactionDue` in reredact.ts, marker `purged-built-ins.json`).
+ */
+export function allBuiltInValues(): string[] {
+	return [...new Set([...ALL_BUILT_IN_IDS, ...ALL_BUILT_IN_NAMES])].sort();
+}
+
+/**
  * The ingest re-check, a platform-agnostic backstop behind the helper: the
  * app's id is a built-in id on ANY platform, or its display name is any
  * built-in name. Ids never match names, so a Linux id that is a plain word

@@ -92,7 +92,7 @@ import type {
 import { atomicWriteFile, createKeyedWriteQueue } from '../utils/atomic-json-store';
 import { captureException } from '../utils/sentry';
 import { SegmentWriter, INDEX_QUEUE_KEY, STORE_DIR_MODE, STORE_FILE_MODE } from './segment-writer';
-import { deleteSegments, listSegmentFiles, runRetention } from './retention';
+import { deleteSegments, listSegmentFiles, replaceIndexEntries, runRetention } from './retention';
 import {
 	isStoredRedactionDue,
 	redactStoredSegments,
@@ -878,8 +878,9 @@ export class ComputerHistoryService {
 	}
 
 	/**
-	 * Rewrite stored segments through the current redaction (the CLI's
-	 * `computer-history redact`). Skips the open segment; never logs text.
+	 * Rewrite stored segments through the current redaction and drop the
+	 * events of built-in excluded apps (the CLI's `computer-history redact`).
+	 * Skips the open segment; never logs text.
 	 */
 	redactStored(options: { dryRun?: boolean } = {}): Promise<StoredRedactionCounts> {
 		return this.queue.enqueue(MAINTENANCE_QUEUE_KEY, async () => {
@@ -888,12 +889,16 @@ export class ComputerHistoryService {
 				dryRun: options.dryRun,
 				exclusive: (fn) => this.writer.exclusive(fn),
 				openFile: () => this.writer.currentInfo()?.file ?? null,
+				onPurged: async ({ reindexed, emptied }) => {
+					await replaceIndexEntries(this.storeDir, reindexed, this.queue);
+					await deleteSegments(this.storeDir, emptied, this.queue);
+				},
 				now: this.now,
 			});
 			if (!counts.dryRun) {
 				this.deps.log?.(
 					'info',
-					`Computer History re-redaction (rules v${counts.version}): ${counts.changedEvents} event(s) in ${counts.changedSegments} of ${counts.segments} segment(s), ${counts.skippedOpen} open segment(s) skipped`
+					`Computer History re-redaction (rules v${counts.version}): ${counts.changedEvents} event(s) in ${counts.changedSegments} of ${counts.segments} segment(s), ${counts.removedEvents} excluded-app event(s) removed, ${counts.deletedSegments} segment(s) deleted, ${counts.skippedOpen} open segment(s) skipped`
 				);
 			}
 			return counts;

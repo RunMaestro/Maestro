@@ -183,7 +183,7 @@ maestro-cli computer-history digests --since 1d --kind 6h
 maestro-cli computer-history enable-accessibility
 ```
 
-`redact` rewrites stored history through the current redaction rules, so a rule added later also scrubs what was recorded before it. Maestro does this by itself once each time the rules change, at start. It prints counts only, never captured text, and `--dry-run` writes nothing.
+`redact` rewrites stored history through the current redaction rules, so a rule added later also scrubs what was recorded before it. It also removes events of apps a built-in exclusion now covers but did not when they were recorded (such as the system password prompts). Maestro does this by itself at start, once each time the rules or the built-in exclusion list change. It prints counts only, never captured text, and `--dry-run` writes nothing.
 
 `apps` lists the apps used in the range, by foreground time and event count. With `--by-window`, it lists one entry per 15-minute window instead, newest first, each with its apps.
 

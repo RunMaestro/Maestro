@@ -360,6 +360,8 @@ describe('writes (over WS)', () => {
 			segments: 4,
 			changedSegments: 2,
 			changedEvents: 3,
+			removedEvents: 31,
+			deletedSegments: 5,
 			skippedOpen: 1,
 		});
 		await computerHistoryRedact({});
@@ -368,6 +370,7 @@ describe('writes (over WS)', () => {
 			'computer_history_command_result'
 		);
 		expect(output()).toContain('Re-redacted 3 event(s) in 2 of 4 segment(s)');
+		expect(output()).toContain('removed 31 event(s) of excluded apps (5 segment(s) emptied)');
 	});
 
 	it('clear needs --since or --all, and resolves --since to an instant', async () => {
