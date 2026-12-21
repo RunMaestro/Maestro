@@ -2320,6 +2320,70 @@ describe('process IPC handlers', () => {
 				expect(spawnCall.customEnvVars?.NODE_PATH).toBeUndefined();
 			});
 
+			// The TUI ignores `--permission-prompt-tool`, so maestro-p calls the relay
+			// itself; without the flag it bypasses permissions, and a Standard-mode
+			// turn would run every tool unasked.
+			it('hands a Standard-mode TUI turn the permission relay instead of a bypass', async () => {
+				vi.mocked(preparePermissionRelayArgs).mockResolvedValueOnce([
+					'--permission-prompt-tool',
+					'mcp__maestro_permissions__approve',
+					'--mcp-config',
+					'/data/relay.json',
+				]);
+				setInteractiveSession();
+				const spawnCall = await spawnAndCapture(
+					{ ...claudeCodeAgent, interactiveModeArgs: [] },
+					{
+						sessionId: 'session-tui-ai-tab-1',
+						toolType: 'claude-code',
+						command: '/usr/local/bin/claude',
+						args: claudeCodeAgent.args,
+						prompt: 'hi',
+						permissionMode: 'standard',
+					}
+				);
+
+				expect(spawnCall.args[0]).toBe(MAESTRO_P_PATH);
+				expect(spawnCall.args).toEqual(
+					expect.arrayContaining([
+						'--permission-prompt-tool',
+						'mcp__maestro_permissions__approve',
+						'--mcp-config',
+						'/data/relay.json',
+					])
+				);
+				expect(spawnCall.args).not.toContain('--dangerously-skip-permissions');
+			});
+
+			it('refuses a Standard-mode Claude turn over SSH on the TUI path too', async () => {
+				setSettings({ sshRemotes: [{ ...DEFAULT_SSH_REMOTE, privateKeyPath: '' }] });
+				setInteractiveSession();
+				mockAgentDetector.getAgent.mockResolvedValue({
+					...claudeCodeAgent,
+					interactiveModeArgs: [],
+				});
+				const result = await invokeSpawn({
+					sessionId: 'session-tui-ai-tab-1',
+					toolType: 'claude-code',
+					cwd: '/test',
+					command: 'claude',
+					args: claudeCodeAgent.args,
+					prompt: 'hi',
+					permissionMode: 'standard',
+					sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+				});
+
+				expect(result).toMatchObject({ success: false, pid: 0 });
+				expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+				expect(mainWindowSend()).toHaveBeenCalledWith(
+					'process:stderr',
+					'session-tui-ai-tab-1',
+					expect.stringContaining(
+						'Standard permission mode is not available for Claude Code over SSH'
+					)
+				);
+			});
+
 			// Maestro always answers a directory-trust question "Yes" (#1872).
 			it.each([['/projects/app'], ['/Users/me']])(
 				"accepts claude's folder trust when the TUI spawn cwd is %s",

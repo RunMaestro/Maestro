@@ -8,9 +8,11 @@
 //
 // A silent screen does not tell a running tool from a turn parked on a
 // permission dialog: claude keeps animating its spinner in both. So a running
-// tool only holds the watchdog off when nothing can be waiting on the user:
-// claude was launched with permissions bypassed, and no open call is a tool
-// that asks the user something (AskUserQuestion).
+// tool only holds the watchdog off when nothing can be waiting on the user: no
+// permission prompt is on screen (none can be, with permissions bypassed), and
+// no open call is a tool that asks the user something (AskUserQuestion).
+
+import type { PromptedToolCall } from './permission-prompt';
 
 // Tools that park the TUI on a question to the user. ExitPlanMode is not here:
 // run mode finalizes on it directly (see plan-mode.ts). Run mode finalizes on a
@@ -19,15 +21,29 @@
 const USER_BLOCKING_TOOLS = new Set(['AskUserQuestion']);
 
 export class OpenToolCalls {
-	private readonly open = new Map<string, string>();
+	// Insertion order is call order, which a permission prompt follows.
+	private readonly open = new Map<string, PromptedToolCall>();
 
 	/** Record every tool_use block of an assistant message. */
 	noteAssistant(message: unknown): void {
 		for (const block of contentBlocks(message)) {
 			if (block.type === 'tool_use' && typeof block.id === 'string') {
-				this.open.set(block.id, typeof block.name === 'string' ? block.name : '');
+				const input = block.input;
+				this.open.set(block.id, {
+					id: block.id,
+					name: typeof block.name === 'string' ? block.name : '',
+					input:
+						input && typeof input === 'object' && !Array.isArray(input)
+							? (input as Record<string, unknown>)
+							: {},
+				});
 			}
 		}
+	}
+
+	/** The open calls, in call order. */
+	calls(): PromptedToolCall[] {
+		return [...this.open.values()];
 	}
 
 	/** Close every call a tool_result row answers. */
@@ -41,12 +57,12 @@ export class OpenToolCalls {
 
 	/**
 	 * True when a tool call is open and none of the open calls can be waiting on
-	 * the user. `permissionsBypassed` comes from {@link skipsPermissionPrompts}.
+	 * the user. `promptWaiting` is whether a permission prompt is on screen.
 	 */
-	runningUnattended(permissionsBypassed: boolean): boolean {
-		if (!permissionsBypassed || this.open.size === 0) return false;
-		for (const name of this.open.values()) {
-			if (USER_BLOCKING_TOOLS.has(name)) return false;
+	runningUnattended(promptWaiting: boolean): boolean {
+		if (promptWaiting || this.open.size === 0) return false;
+		for (const call of this.open.values()) {
+			if (USER_BLOCKING_TOOLS.has(call.name)) return false;
 		}
 		return true;
 	}
@@ -64,18 +80,29 @@ export function skipsPermissionPrompts(claudeArgs: readonly string[]): boolean {
 }
 
 /**
- * Claude's flags with permission prompts bypassed, as maestro-p always runs.
+ * Claude's flags with permission prompts bypassed, unless the caller said how
+ * prompts are to be handled.
  *
  * `claude -p` cannot show a permission dialog, so it never stops on one. The
- * TUI can, and nothing answers it: the turn sat on the dialog until the idle
- * watchdog failed it. Bypassing makes a TUI turn run tools the way a print turn
- * does. An explicit `--permission-mode` is left alone, because `plan` is how a
- * caller asks for a read-only turn, and bypassing would lift that.
+ * TUI can, and the turn sat on the dialog until the idle watchdog failed it, so
+ * maestro-p bypasses by default. Two flags are left alone: an explicit
+ * `--permission-mode` (`plan` is how a caller asks for a read-only turn, and
+ * bypassing would lift that), and a `--permission-prompt-tool` (Maestro's
+ * Standard mode: the tool decides each call, see permission-tool.ts). The driver
+ * answers the prompts such a turn meets (see permission-prompt.ts).
  */
 export function withPermissionBypass(claudeArgs: readonly string[]): string[] {
 	const args = [...claudeArgs];
 	if (skipsPermissionPrompts(args)) return args;
-	if (args.some((arg) => arg === '--permission-mode' || arg.startsWith('--permission-mode='))) {
+	if (
+		args.some(
+			(arg) =>
+				arg === '--permission-mode' ||
+				arg.startsWith('--permission-mode=') ||
+				arg === '--permission-prompt-tool' ||
+				arg.startsWith('--permission-prompt-tool=')
+		)
+	) {
 		return args;
 	}
 	args.push('--dangerously-skip-permissions');

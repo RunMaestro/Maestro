@@ -1027,21 +1027,18 @@ async function handleProcessSpawnImpl(
 	}
 
 	// ========================================================================
-	// Standard permission mode (Claude Code, API/print path): route tool
-	// permission prompts through the Maestro relay. Without this, Claude
-	// aborts the whole run on the first non-allowed tool call. The relay
-	// injects `--permission-prompt-tool` + `--mcp-config` pointing at a
-	// stdio bridge that dials Maestro's loopback socket for a user
-	// decision. Not applicable to full/read-only modes, non-claude agents,
-	// or the interactive (maestro-p/TUI) path, which renders its own
-	// native prompts.
+	// Standard permission mode (Claude Code): route tool permission prompts
+	// through the Maestro relay. The relay injects `--permission-prompt-tool` +
+	// `--mcp-config` pointing at a stdio bridge that dials Maestro's loopback
+	// socket for a user decision. On the API/print path claude calls the tool
+	// itself; without it, claude refuses every non-allowed tool call. On the
+	// TUI path claude ignores the flag and shows its own prompt, which nobody
+	// at the terminal answers: maestro-p calls the same tool and answers the
+	// prompt with the decision (src/maestro-p/permission-tool.ts), and without
+	// the flag it bypasses permissions, so a Standard-mode turn would run every
+	// tool unasked. Not applicable to full/read-only modes or non-claude agents.
 	// ========================================================================
-	if (
-		harnessControlMode !== 'native' &&
-		isClaudeCode &&
-		claudeResolvedMode === 'api' &&
-		config.permissionMode === 'standard'
-	) {
+	if (harnessControlMode !== 'native' && isClaudeCode && config.permissionMode === 'standard') {
 		if (isSshEnabled) {
 			return refuseSpawn(
 				'Standard permission mode is not available for Claude Code over SSH. ' +
