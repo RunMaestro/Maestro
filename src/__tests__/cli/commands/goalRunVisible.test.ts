@@ -159,23 +159,18 @@ describe('goal-run --visible', () => {
 
 	it('refuses --persist-days out of bounds and with --max-iterations, before contacting the desktop', async () => {
 		const sendCommand = mockDesktop({ success: true });
+		// The code of the first error each refusal prints. A real process.exit ends
+		// there; this stub returns into goalRun's catch, which prints a second one.
+		const refusalCode = async (options: Partial<Parameters<typeof goalRun>[2]>) => {
+			consoleSpy.mockClear();
+			await expectExit(goalRun('agent-123', 'ship it', { visible: true, json: true, ...options }));
+			return jsonLines(consoleSpy).find((e) => e.type === 'error')?.code;
+		};
 
-		await expectExit(
-			goalRun('agent-123', 'ship it', { visible: true, json: true, persistDays: '9' })
+		expect(await refusalCode({ persistDays: '9' })).toBe('INVALID_PERSIST_DAYS');
+		expect(await refusalCode({ persistDays: '2', maxIterations: '5' })).toBe(
+			'PERSIST_WITH_MAX_ITERATIONS'
 		);
-		await expectExit(
-			goalRun('agent-123', 'ship it', {
-				visible: true,
-				json: true,
-				persistDays: '2',
-				maxIterations: '5',
-			})
-		);
-
-		const codes = jsonLines(consoleSpy)
-			.filter((e) => e.type === 'error')
-			.map((e) => e.code);
-		expect(codes).toEqual(['INVALID_PERSIST_DAYS', 'PERSIST_WITH_MAX_ITERATIONS']);
 		expect(sendCommand).not.toHaveBeenCalled();
 	});
 

@@ -26,7 +26,7 @@ vi.mock('../../../cli/services/prompt-loader', () => ({
 	getCliPrompt: vi
 		.fn()
 		.mockResolvedValue(
-			'Goal: {{GOAL}}\nExit: {{GOAL_EXIT_CRITERIA}}\nN: {{LOOP_NUMBER}}\n{{PREDECESSOR_HANDOFF}}'
+			'Goal: {{GOAL}}\nExit: {{GOAL_EXIT_CRITERIA}}\nN: {{LOOP_NUMBER}}\n{{PREDECESSOR_HANDOFF}}\n{{GOAL_PERSISTENCE}}'
 		),
 }));
 
