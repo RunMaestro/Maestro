@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render, renderHook, screen } from '@testing-library/react';
 
-import { CountdownBar } from '../../../../renderer/components/ui/CountdownBar';
+import { CountdownBar, CountdownRing } from '../../../../renderer/components/ui/CountdownBar';
 import { useCountdown } from '../../../../renderer/hooks/ui/useCountdown';
 import { mockTheme } from '../../../helpers/mockTheme';
 
@@ -36,6 +36,24 @@ describe('CountdownBar', () => {
 		render(<CountdownBar endsAt={NOW - 1} startsAt={NOW - 10_000} theme={mockTheme} />);
 
 		expect(screen.getByTestId('countdown-bar').style.transform).toBe('scaleX(0)');
+	});
+});
+
+describe('CountdownRing', () => {
+	it('starts with the share of the wait still left drawn, the share gone as dash offset', () => {
+		render(
+			<div className="relative">
+				<CountdownRing endsAt={NOW + 5_000} startsAt={NOW - 15_000} theme={mockTheme} />
+			</div>
+		);
+
+		expect(screen.getByTestId('countdown-ring').style.strokeDashoffset).toBe('75');
+	});
+
+	it('is gone once the moment has passed', () => {
+		render(<CountdownRing endsAt={NOW - 1} theme={mockTheme} />);
+
+		expect(screen.getByTestId('countdown-ring').style.strokeDashoffset).toBe('100');
 	});
 });
 

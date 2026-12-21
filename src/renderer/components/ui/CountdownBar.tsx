@@ -12,11 +12,58 @@
  * Animated by the compositor through Web Animations, not by re-renders, so it
  * is smooth at any length. Where Web Animations is missing (a test DOM) the bar
  * stays as drawn and the words still count.
+ *
+ * `<CountdownRing>` is the same countdown drawn round, for a control too small
+ * to carry a bar or words (the Left Bar's voice button): it wraps its parent and
+ * drains clockwise from the top.
  */
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 
 import type { Theme } from '../../types';
+
+/** The share of the wait still left, 0 to 1, and the ms until it runs out. */
+function countdownStart(endsAt: number, startsAt: number | undefined) {
+	const remainingMs = endsAt - Date.now();
+	const totalMs = startsAt !== undefined ? endsAt - startsAt : remainingMs;
+	const from = totalMs > 0 ? Math.min(1, Math.max(0, remainingMs / totalMs)) : 0;
+	return { from, remainingMs };
+}
+
+/**
+ * Drains `ref` from the share still left to empty by the deadline, restarting
+ * whenever the deadline moves. `frame(share)` is the keyframe for a share.
+ */
+function useDrainAnimation(
+	ref: RefObject<Element | null>,
+	endsAt: number,
+	startsAt: number | undefined,
+	frame: (share: number) => Keyframe
+) {
+	const frameRef = useRef(frame);
+	frameRef.current = frame;
+
+	useEffect(() => {
+		const element = ref.current as (Element & ElementCSSInlineStyle) | null;
+		if (!element) return;
+		const { from, remainingMs } = countdownStart(endsAt, startsAt);
+		const toFrame = frameRef.current;
+		if (!element.animate || remainingMs <= 0) {
+			Object.assign(element.style, toFrame(from));
+			return;
+		}
+		const animation = element.animate([toFrame(from), toFrame(0)], {
+			duration: remainingMs,
+			easing: 'linear',
+			fill: 'forwards',
+		});
+		return () => animation.cancel();
+	}, [ref, endsAt, startsAt]);
+}
+
+const barFrame = (share: number): Keyframe => ({ transform: `scaleX(${share})` });
+/** The ring's circle has `pathLength` 100, so its dash offset is the share gone. */
+const ringFrame = (share: number): Keyframe => ({ strokeDashoffset: `${100 * (1 - share)}` });
 
 export function CountdownBar({
 	endsAt,
@@ -38,25 +85,7 @@ export function CountdownBar({
 	className?: string;
 }) {
 	const fillRef = useRef<HTMLDivElement>(null);
-
-	useEffect(() => {
-		const fill = fillRef.current;
-		const now = Date.now();
-		const remainingMs = endsAt - now;
-		const totalMs = startsAt !== undefined ? endsAt - startsAt : remainingMs;
-		const from = totalMs > 0 ? Math.min(1, Math.max(0, remainingMs / totalMs)) : 0;
-		if (!fill) return;
-		if (!fill.animate || remainingMs <= 0) {
-			fill.style.transform = `scaleX(${from})`;
-			return;
-		}
-		const animation = fill.animate([{ transform: `scaleX(${from})` }, { transform: 'scaleX(0)' }], {
-			duration: remainingMs,
-			easing: 'linear',
-			fill: 'forwards',
-		});
-		return () => animation.cancel();
-	}, [endsAt, startsAt]);
+	useDrainAnimation(fillRef, endsAt, startsAt, barFrame);
 
 	return (
 		<div
@@ -71,5 +100,54 @@ export function CountdownBar({
 				style={{ backgroundColor: color ?? theme.colors.accent }}
 			/>
 		</div>
+	);
+}
+
+/**
+ * The countdown drawn as a ring around its parent, which must be positioned
+ * (`relative`). Drains clockwise from twelve o'clock; no track, so at rest the
+ * control looks exactly as it does without one.
+ */
+export function CountdownRing({
+	endsAt,
+	startsAt,
+	theme,
+	color,
+	strokeWidth = 2,
+}: {
+	/** Epoch ms the ring is gone. */
+	endsAt: number;
+	/** Epoch ms the wait began; see `CountdownBar`. */
+	startsAt?: number;
+	theme: Theme;
+	/** The stroke. Defaults to the theme accent. */
+	color?: string;
+	/** Stroke width in px. */
+	strokeWidth?: number;
+}) {
+	const arcRef = useRef<SVGCircleElement>(null);
+	useDrainAnimation(arcRef, endsAt, startsAt, ringFrame);
+
+	return (
+		<svg
+			className="absolute inset-0 w-full h-full pointer-events-none overflow-visible -rotate-90"
+			viewBox="0 0 100 100"
+			aria-hidden="true"
+		>
+			<circle
+				ref={arcRef}
+				data-testid="countdown-ring"
+				cx="50"
+				cy="50"
+				r="48"
+				fill="none"
+				stroke={color ?? theme.colors.accent}
+				strokeWidth={strokeWidth}
+				strokeLinecap="round"
+				pathLength={100}
+				strokeDasharray="100"
+				vectorEffect="non-scaling-stroke"
+			/>
+		</svg>
 	);
 }

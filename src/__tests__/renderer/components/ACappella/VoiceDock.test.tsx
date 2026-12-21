@@ -121,6 +121,24 @@ describe('VoiceDockButton (the footer microphone)', () => {
 		expect(halo.querySelector('svg')).not.toBeNull();
 	});
 
+	it('rings the glyph with the send countdown only while a sentence waits to be sent', () => {
+		render(<VoiceDockButton theme={mockTheme} />);
+		const button = screen.getByTestId('voice-dock-button');
+		expect(button.querySelector('[data-testid="countdown-ring"]')).toBeNull();
+
+		act(() => {
+			useVoiceSessionStore.setState({
+				heldUtterance: { settlesAt: Date.now() + 3_000, sendPhrases: [] },
+			});
+		});
+		expect(button.querySelector('[data-testid="countdown-ring"]')).not.toBeNull();
+
+		act(() => {
+			useVoiceSessionStore.setState({ heldUtterance: null });
+		});
+		expect(button.querySelector('[data-testid="countdown-ring"]')).toBeNull();
+	});
+
 	it('renders nothing when the Encore Feature is off', () => {
 		seed({ enabled: false, state: 'idle' });
 		render(<VoiceDockButton theme={mockTheme} />);

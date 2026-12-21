@@ -37,6 +37,7 @@ import { shortcutSuffix } from '../ui/ShortcutHint';
 import { useOwnsVoiceSession } from './useOwnsVoiceSession';
 import { useVoiceScope } from './useVoiceScope';
 import { VOICE_STATE_GLYPHS, VoiceIndicator } from './VoiceIndicator';
+import { CountdownRing } from '../ui/CountdownBar';
 import { Spinner } from '../ui/Spinner';
 import { VoiceLevelHalo } from './VoiceLevelHalo';
 import { VoiceModeSwitch } from './VoiceModeSwitch';
@@ -134,9 +135,21 @@ function DockGlyph({ theme, model, size }: { theme: Theme; model: VoiceDockModel
 }
 
 /**
+ * The send countdown around a dock control: while a finished sentence waits to
+ * be sent, a ring drains to the moment it goes, and refills when a sound holds
+ * it (`VoiceCountdown.tsx`). Reads only the deadline, so it never ticks.
+ */
+function HeldSendRing({ theme }: { theme: Theme }) {
+	const settlesAt = useVoiceSessionStore((s) => s.heldUtterance?.settlesAt);
+	if (settlesAt === undefined) return null;
+	return <CountdownRing endsAt={settlesAt} theme={theme} />;
+}
+
+/**
  * The footer's glyph: a bare outline icon like every other icon in that row,
- * never a ring or a filled disc. The state shows in the glyph and its colour,
- * and the level rings swell around it while the microphone is open.
+ * never a filled disc, and ringed only by the send countdown. The state shows
+ * in the glyph and its colour, and the level rings swell around it while the
+ * microphone is open.
  */
 function OutlineDockGlyph({ theme, model }: { theme: Theme; model: VoiceDockModel }) {
 	const state = model.visualState;
@@ -186,6 +199,7 @@ export const VoiceDockButton = memo(function VoiceDockButton({
 			aria-pressed={model.active}
 		>
 			<OutlineDockGlyph theme={theme} model={model} />
+			<HeldSendRing theme={theme} />
 		</button>
 	);
 });
@@ -214,7 +228,7 @@ export const VoiceDock = memo(function VoiceDock({
 					type="button"
 					data-testid="voice-dock-toggle"
 					onClick={model.toggleSession}
-					className="flex items-center justify-center w-8 h-8 rounded-full border transition-colors hover:bg-white/5"
+					className="relative flex items-center justify-center w-8 h-8 rounded-full border transition-colors hover:bg-white/5"
 					style={{
 						borderColor: active ? theme.colors.accent : theme.colors.border,
 						color: theme.colors.textDim,
@@ -224,6 +238,7 @@ export const VoiceDock = memo(function VoiceDock({
 					aria-pressed={active}
 				>
 					<DockGlyph theme={theme} model={model} size={18} />
+					<HeldSendRing theme={theme} />
 				</button>
 				{active && (
 					<button
@@ -296,12 +311,13 @@ export const VoiceDock = memo(function VoiceDock({
 					type="button"
 					data-testid="voice-dock-mic"
 					onClick={model.toggleMic}
-					className="flex items-center justify-center w-16 h-16 rounded-full"
+					className="relative flex items-center justify-center w-16 h-16 rounded-full"
 					title={model.micTitle}
 					aria-label={model.micTitle}
 					aria-pressed={model.micOpen}
 				>
 					<DockGlyph theme={theme} model={model} size={36} />
+					<HeldSendRing theme={theme} />
 				</button>
 				<div
 					data-testid="voice-dock-status"
