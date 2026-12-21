@@ -53,7 +53,10 @@ export const cueService = {
 		return createIpcMethod({
 			call: () => window.maestro.cue.getGraphData(),
 			errorContext: 'Cue getGraphData',
-			defaultValue: [],
+			// An empty graph is a real answer (no cue.yaml anywhere). A failed
+			// read must not look like one: the graph view would count it as a
+			// finished load, and Discard would reset the editor to nothing.
+			rethrow: true,
 		});
 	},
 

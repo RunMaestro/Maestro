@@ -452,8 +452,8 @@ describe('CueModal', () => {
 			render(<CueModal theme={mockTheme} onClose={mockOnClose} />);
 			await waitFor(() => expect(mockGetGraphData).toHaveBeenCalledTimes(1));
 			await act(async () => {});
-			// The mount read failed (the service reports it as an empty graph), so
-			// the name cannot resolve; the graph tab's refetch is still in flight.
+			// The mount read failed, so the name cannot resolve; the graph tab's
+			// refetch is still in flight.
 			fireEvent.click((await screen.findAllByTestId('cue-chain-node'))[0]);
 			expect(screen.getByTestId('cue-pipeline-editor')).toBeInTheDocument();
 			await act(async () => {});
@@ -481,6 +481,55 @@ describe('CueModal', () => {
 					},
 				]);
 			});
+			await waitFor(() =>
+				expect(capturedEditorProps.initialGraphTarget?.id).toBe('pipeline-Nightly Digest')
+			);
+			mockGetGraphData.mockResolvedValue([]);
+		});
+
+		it('keeps waiting for the named pipeline when the graph tab refetch fails too', async () => {
+			const graph = [
+				{
+					sessionId: 'sess-1',
+					sessionName: 'Test Session',
+					toolType: 'claude-code',
+					subscriptions: [
+						{
+							name: 'nightly-digest',
+							event: 'time.heartbeat',
+							enabled: true,
+							prompt: '',
+							agent_id: 'sess-1',
+							pipeline_name: 'Nightly Digest',
+							interval_minutes: 5,
+							action: 'command',
+							command: { mode: 'shell', shell: 'echo hi' },
+						},
+					],
+				},
+			];
+			// The mount read and the graph tab's refetch both fail.
+			mockGetGraphData.mockRejectedValue(new Error('graph read failed'));
+			mockUseCueReturn = { ...defaultUseCueReturn, sessions: [mockSession] };
+			mockGetFleetSummary.mockResolvedValue(
+				makeFleet({ chains: { chains: [makeChain()], chainingPipelines: 1, totalPipelines: 1 } })
+			);
+
+			render(<CueModal theme={mockTheme} onClose={mockOnClose} />);
+			await waitFor(() => expect(mockGetGraphData).toHaveBeenCalledTimes(1));
+			fireEvent.click((await screen.findAllByTestId('cue-chain-node'))[0]);
+			await waitFor(() => expect(mockGetGraphData).toHaveBeenCalledTimes(2));
+			await act(async () => {});
+			// A failed read is not a load: the editor is not sent to All Pipelines,
+			// and the graph tab says the read failed instead of drawing nothing.
+			expect(screen.getByTestId('cue-pipeline-editor')).toBeInTheDocument();
+			expect(capturedEditorProps.initialGraphTarget).toBeUndefined();
+			const banner = screen.getByRole('alert');
+			expect(banner).toHaveTextContent('graph read failed');
+
+			// Retry succeeds: the pipeline the panel named opens.
+			mockGetGraphData.mockResolvedValue(graph);
+			fireEvent.click(within(banner).getByRole('button', { name: 'Retry' }));
 			await waitFor(() =>
 				expect(capturedEditorProps.initialGraphTarget?.id).toBe('pipeline-Nightly Digest')
 			);
