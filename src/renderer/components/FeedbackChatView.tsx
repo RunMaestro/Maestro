@@ -51,7 +51,12 @@ import {
 } from '../services/feedbackConversation';
 import { openUrl } from '../utils/openUrl';
 import { captureException } from '../utils/sentry';
-import { useFeedbackDraftStore, type FeedbackDraft } from '../stores/feedbackDraftStore';
+import {
+	isRestartPaused,
+	useFeedbackDraftStore,
+	useRestartPauseInert,
+	type FeedbackDraft,
+} from '../stores/feedbackDraftStore';
 import { useAutosizeTextarea } from '../hooks/ui/useAutosizeTextarea';
 import { KEYSTROKE_TEXTAREA_MAX_HEIGHT } from '../utils/textareaSizing';
 import {
@@ -231,14 +236,7 @@ export function FeedbackChatView({
 	const restartPaused = useFeedbackDraftStore((s) => s.restartPaused);
 	// A restart started in another window pauses this editor once it has
 	// checked the draft: nothing in it may change before the restart commits.
-	// `inert` is set from the store subscription, in the same call as the
-	// pause, so no keystroke lands between the check and a React render.
-	const pauseRef = useRef<HTMLDivElement>(null);
-	useEffect(() => {
-		const apply = (paused: boolean) => pauseRef.current?.toggleAttribute('inert', paused);
-		apply(useFeedbackDraftStore.getState().restartPaused);
-		return useFeedbackDraftStore.subscribe((state) => apply(state.restartPaused));
-	}, []);
+	const pauseRef = useRestartPauseInert<HTMLDivElement>();
 	// Diagnostics the agent ran on this machine during the current turn. Cleared
 	// at the start of each send so the list always describes the turn in flight.
 	const [diagnostics, setDiagnostics] = useState<FeedbackDiagnostic[]>([]);
@@ -784,6 +782,9 @@ export function FeedbackChatView({
 	// --- Attachment handling ---
 	const addFiles = useCallback(
 		async (files: File[]) => {
+			// A file picker opened before the pause can still hand over its
+			// selection; adding it now would change a draft already checked.
+			if (isRestartPaused()) return;
 			const remaining = MAX_ATTACHMENTS - attachments.length;
 			const toAdd = files
 				.filter((f) => f.type.startsWith('image/') && f.size <= MAX_ATTACHMENT_BYTES)
@@ -981,6 +982,7 @@ export function FeedbackChatView({
 	}, [serializeDraft, messages, attachments, inputValue, draftWorkPending]);
 
 	const handleSaveDraft = useCallback(async () => {
+		if (isRestartPaused()) return;
 		setIsSavingDraft(true);
 		try {
 			const savedId = await useFeedbackDraftStore.getState().saveDraft(serializeDraft());

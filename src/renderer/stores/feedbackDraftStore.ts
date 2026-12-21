@@ -7,6 +7,7 @@
  * (messages, attachments, input, conversation manager) is preserved.
  */
 
+import { useCallback, useRef } from 'react';
 import { create } from 'zustand';
 import type { FeedbackDraftSaveOptions } from '../../shared/feedback';
 import type { FeedbackMessage, FeedbackParsedResponse } from '../services/feedbackConversation';
@@ -372,3 +373,35 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 		}));
 	},
 }));
+
+/**
+ * Whether a restart started in another window has paused this window's
+ * Feedback draft. Every action that saves, deletes, switches or closes the
+ * draft checks it, because Escape, a backdrop click or a reply to an earlier
+ * click reach those actions without passing through an `inert` element.
+ */
+export function isRestartPaused(): boolean {
+	return useFeedbackDraftStore.getState().restartPaused;
+}
+
+/**
+ * A callback ref that keeps its element `inert` while the restart pause holds.
+ * The attribute is set from the store subscription, in the same call as the
+ * pause, so no click or keystroke lands between the restart's check and a
+ * React render. An element that mounts during the pause starts inert.
+ *
+ * The ref alone subscribes and unsubscribes (React hands it `null` when the
+ * element goes). An effect cleanup must not: StrictMode runs it on its trial
+ * unmount without attaching the ref again, which would drop the subscription.
+ */
+export function useRestartPauseInert<T extends HTMLElement>(): (element: T | null) => void {
+	const unsubscribe = useRef<(() => void) | null>(null);
+	return useCallback((element: T | null) => {
+		unsubscribe.current?.();
+		unsubscribe.current = null;
+		if (!element) return;
+		const apply = (paused: boolean) => element.toggleAttribute('inert', paused);
+		apply(useFeedbackDraftStore.getState().restartPaused);
+		unsubscribe.current = useFeedbackDraftStore.subscribe((state) => apply(state.restartPaused));
+	}, []);
+}

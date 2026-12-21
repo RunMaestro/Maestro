@@ -10,6 +10,7 @@
  *   the moment it starts until the draft it publishes holds the result.
  */
 
+import { StrictMode } from 'react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { FeedbackChatView } from '../../../renderer/components/FeedbackChatView';
@@ -179,6 +180,62 @@ describe('FeedbackChatView in a restart started in another window', () => {
 		expect(cleared[0]?.attachments).toEqual([expect.objectContaining({ name: 'shot.png' })]);
 	});
 
+	it('refuses a file selection that arrives while paused, and takes one after release', async () => {
+		const reads: string[] = [];
+		vi.stubGlobal(
+			'FileReader',
+			class {
+				result: string | null = null;
+				onload: (() => void) | null = null;
+				onerror: (() => void) | null = null;
+				readAsDataURL(file: File) {
+					reads.push(file.name);
+					this.result = 'data:image/png;base64,eA==';
+					queueMicrotask(() => this.onload?.());
+				}
+			}
+		);
+		const { container } = await renderResumedEditor();
+		const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+		const choose = (name: string) =>
+			fireEvent.change(input, {
+				target: { files: [new File(['x'], name, { type: 'image/png' })] },
+			});
+
+		// A picker opened before the pause hands its selection over after it.
+		useFeedbackDraftStore.getState().pauseForRestart(30_000);
+		choose('late.png');
+		await act(async () => {});
+		expect(reads).toEqual([]);
+		expect(useFeedbackDraftStore.getState().draftWorkPending).toBe(false);
+		expect(useFeedbackDraftStore.getState().activeDraft?.attachments).toEqual([]);
+
+		useFeedbackDraftStore.getState().releaseRestartPause();
+		choose('after.png');
+		await waitFor(() =>
+			expect(useFeedbackDraftStore.getState().activeDraft?.attachments).toEqual([
+				expect.objectContaining({ name: 'after.png' }),
+			])
+		);
+		expect(reads).toEqual(['after.png']);
+	});
+
+	it('takes no Save draft while paused, and saves after release', async () => {
+		await renderResumedEditor();
+		const saveDraft = vi.fn(async () => 'd1');
+		useFeedbackDraftStore.setState({ saveDraft });
+		const saveButton = screen.getByRole('button', { name: /Save draft/ });
+
+		useFeedbackDraftStore.getState().pauseForRestart(30_000);
+		fireEvent.click(saveButton);
+		await act(async () => {});
+		expect(saveDraft).not.toHaveBeenCalled();
+
+		useFeedbackDraftStore.getState().releaseRestartPause();
+		fireEvent.click(saveButton);
+		await waitFor(() => expect(saveDraft).toHaveBeenCalledTimes(1));
+	});
+
 	it('stops reporting pending work when the editor closes', async () => {
 		const { textarea, unmount } = await renderResumedEditor();
 		await waitFor(() =>
@@ -206,6 +263,23 @@ describe('FeedbackChatView in a restart started in another window', () => {
 		useFeedbackDraftStore.getState().releaseRestartPause();
 		expect(inertRoot(container)).toBeNull();
 		await waitFor(() => expect(screen.queryByText(PAUSE_NOTICE)).toBeNull());
+	});
+
+	it('stays inert under StrictMode, which mounts everything twice in development', async () => {
+		useFeedbackDraftStore.setState({ drafts: [storedDraft] });
+		const { container } = render(
+			<StrictMode>
+				<FeedbackChatView theme={mockTheme} onCancel={() => {}} resumeDraftId="d1" />
+			</StrictMode>
+		);
+		const textarea = await waitFor(() => {
+			const found = container.querySelector('textarea');
+			if (!found) throw new Error('chat screen not shown yet');
+			return found;
+		});
+
+		useFeedbackDraftStore.getState().pauseForRestart(30_000);
+		expect(inertRoot(container)?.contains(textarea)).toBe(true);
 	});
 
 	it('opens paused when the pause began before the editor did', async () => {

@@ -7,7 +7,11 @@ import { GhostIconButton } from './ui/GhostIconButton';
 import { FeedbackChatView } from './FeedbackChatView';
 import { FeedbackDraftsList } from './FeedbackDraftsList';
 import { FeedbackIssueHistoryList } from './FeedbackIssueHistoryList';
-import { useFeedbackDraftStore } from '../stores/feedbackDraftStore';
+import {
+	isRestartPaused,
+	useFeedbackDraftStore,
+	useRestartPauseInert,
+} from '../stores/feedbackDraftStore';
 import { useFeedbackIssueHistoryStore } from '../stores/feedbackIssueHistoryStore';
 import { useUIStore } from '../stores/uiStore';
 import { notifyCenterFlash } from '../stores/centerFlashStore';
@@ -121,8 +125,17 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 		}
 	}, []);
 
+	// A restart started in another window pauses this window's draft once it
+	// has been checked. Until the restart commits or lifts the pause, nothing
+	// here may save, delete, switch or close that draft: the header and the
+	// drafts list go inert, and each action below also checks the pause, since
+	// Escape, a backdrop click or an earlier click's reply reach it directly.
+	const headerActionsRef = useRestartPauseInert<HTMLDivElement>();
+	const draftsListRef = useRestartPauseInert<HTMLDivElement>();
+
 	// --- Minimize handler ---
 	const handleMinimize = useCallback(async () => {
+		if (isRestartPaused()) return;
 		// Persist the in-flight draft so it survives an app restart, not just the
 		// in-memory minimized state. If the write fails, do NOT minimize (which
 		// would hide the failure); keep the modal open so the error surfaces.
@@ -202,6 +215,7 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 	// own explicit action (the trash button below), never a side effect of
 	// wanting to look at something else.
 	const handleCloseRequest = useCallback(() => {
+		if (isRestartPaused()) return;
 		if (hasDraft) {
 			handleMinimize();
 			flashDraftKept();
@@ -215,6 +229,7 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 	}, []);
 
 	const handleSaveAndClose = useCallback(async () => {
+		if (isRestartPaused()) return;
 		setConfirmCloseOpen(false);
 		const { activeDraft, saveDraft } = useFeedbackDraftStore.getState();
 		if (activeDraft) {
@@ -230,11 +245,13 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 		// "Discard" abandons the unsaved in-progress edits and closes. It must NOT
 		// delete an already-saved draft: a resumed draft keeps its last saved
 		// state, and deletion is an explicit action from the Drafts list.
+		if (isRestartPaused()) return;
 		setConfirmCloseOpen(false);
 		onClose();
 	}, [onClose]);
 
 	const handleResume = useCallback(async (id: string) => {
+		if (isRestartPaused()) return;
 		const { activeDraft, activeDraftId, saveDraft } = useFeedbackDraftStore.getState();
 		// Clicking the already-active draft is a no-op: remounting the editor from
 		// the persisted copy would silently discard the user's unsaved in-progress
@@ -260,6 +277,7 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 	}, []);
 
 	const handleDeleteDraft = useCallback((id: string) => {
+		if (isRestartPaused()) return;
 		void useFeedbackDraftStore.getState().deleteDraft(id);
 	}, []);
 
@@ -298,7 +316,7 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 							<h2 className="text-sm font-bold" style={{ color: theme.colors.textMain }}>
 								Send Feedback
 							</h2>
-							<div className="flex items-center gap-1">
+							<div ref={headerActionsRef} className="flex items-center gap-1">
 								{hasDraft && (
 									<GhostIconButton
 										onClick={handleDiscardRequest}
@@ -384,6 +402,7 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 						/>
 						{showDrafts && (
 							<div
+								ref={draftsListRef}
 								className="absolute inset-0 z-10 flex flex-col"
 								style={{ backgroundColor: theme.colors.bgSidebar }}
 							>
