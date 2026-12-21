@@ -48,6 +48,7 @@ import { remapTranslationFs } from '../helpers/translationFs';
 import { createSshTranslationFs } from '../../main/provider-translation-fs';
 import * as remoteFs from '../../main/utils/remote-fs';
 import { localTranslationFs } from '../../shared/maestro-lib/translation/local-fs';
+import { limitationsNeedingAcceptance } from '../../shared/maestro-lib/translation/limitations';
 import type { TranslationRpc } from '../../shared/maestro-lib/translation/types';
 import type { SshRemoteConfig } from '../../shared/types';
 import { TRANSLATION_PROVIDER_VERSIONS } from '../../shared/maestro-lib/translation/support';
@@ -913,9 +914,7 @@ describe('single-tab provider translation service', () => {
 							sourceVersion: source.version,
 							destinationVersion: destination.version,
 							warnings: expect.arrayContaining(
-								preflight
-									.plan!.limitations.filter((l) => l.severity === 'warning')
-									.map(canonicalJson)
+								limitationsNeedingAcceptance(preflight.plan!.limitations).map(canonicalJson)
 							),
 						}),
 					]);

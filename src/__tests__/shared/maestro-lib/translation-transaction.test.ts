@@ -814,7 +814,9 @@ describe('all-tabs migration journal', () => {
 				expect.objectContaining({
 					state: 'deferred',
 					acceptLimitations: true,
-					acceptedLimitationCodes: s.journal.plan.limitations.map(canonicalJson),
+					acceptedLimitationCodes: limitationsNeedingAcceptance(s.journal.plan.limitations).map(
+						canonicalJson
+					),
 				})
 			);
 			expect(s.host.commit).not.toHaveBeenCalled();
