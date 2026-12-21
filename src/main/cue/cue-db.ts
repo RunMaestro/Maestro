@@ -1319,13 +1319,16 @@ export function getCueFleetSubscriptionRuns(options: {
 	finished: number;
 	failed: number;
 	lastAtMs: number;
+	/** A two-phase run's generated output rows, kept apart from a subscription the user named `x:output`. */
+	outputPhase: boolean;
 }> {
 	const reader = historyDb();
 	if (!reader) return [];
 	const heartbeatClause = options.includeHeartbeats ? '' : `AND type != 'time.heartbeat'`;
 	const rows = reader
 		.prepare(
-			`SELECT session_id, subscription_name, MAX(type) AS event_type,
+			`SELECT session_id, subscription_name, ${isOutputPhaseSql()} AS output_phase,
+				MAX(type) AS event_type,
 				COUNT(*) AS runs,
 				COALESCE(SUM(${CUE_EVENT_RUNTIME_SQL}), 0) AS runtime_ms,
 				SUM(CASE WHEN completed_at IS NOT NULL AND completed_at >= created_at THEN 1 ELSE 0 END) AS finished,
@@ -1333,13 +1336,14 @@ export function getCueFleetSubscriptionRuns(options: {
 				MAX(created_at) AS last_at
 			FROM cue_events
 			WHERE created_at >= ? AND created_at < ? AND ${CUE_EVENT_IS_RUN_SQL} ${heartbeatClause}
-			GROUP BY session_id, subscription_name
+			GROUP BY session_id, subscription_name, output_phase
 			ORDER BY runs DESC, last_at DESC
 			LIMIT ?`
 		)
 		.all(options.sinceMs, options.untilMs, options.limit ?? 500) as Array<{
 		session_id: string;
 		subscription_name: string;
+		output_phase: number;
 		event_type: string;
 		runs: number;
 		runtime_ms: number;
@@ -1356,6 +1360,7 @@ export function getCueFleetSubscriptionRuns(options: {
 		finished: row.finished,
 		failed: row.failed,
 		lastAtMs: row.last_at,
+		outputPhase: row.output_phase !== 0,
 	}));
 }
 

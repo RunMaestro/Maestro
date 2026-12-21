@@ -513,6 +513,7 @@ const row = (overrides: Record<string, unknown>) => ({
 	finished: 1,
 	failed: 0,
 	lastAtMs: at(10, 5),
+	outputPhase: false,
 	...overrides,
 });
 
@@ -570,6 +571,7 @@ describe('getCueFleetHourRuns', () => {
 				runtimeMs: 9_000,
 				failed: 1,
 				lastAtMs: at(10, 5),
+				outputPhase: false,
 			},
 			{
 				sessionId: 'bravo',
@@ -582,6 +584,7 @@ describe('getCueFleetHourRuns', () => {
 				runtimeMs: 1_000,
 				failed: 0,
 				lastAtMs: at(10, 5),
+				outputPhase: false,
 			},
 		]);
 	});
@@ -642,7 +645,7 @@ describe('getCueFleetHourRuns', () => {
 
 	it("files a two-phase run's output row under its subscription's pipeline", () => {
 		db.getCueFleetSubscriptionRuns.mockReturnValue([
-			row({ sessionId: 'bravo', subscriptionName: 'Nightly Digest:output' }),
+			row({ sessionId: 'bravo', subscriptionName: 'Nightly Digest:output', outputPhase: true }),
 		]);
 
 		const runs = getCueFleetHourRuns(makeSources(), {
@@ -677,6 +680,37 @@ describe('getCueFleetHourRuns', () => {
 		);
 
 		expect(runs[0]).toMatchObject({ subscriptionName: 'report:output', pipelineName: 'Daily' });
+	});
+
+	it('files a generated output row and a same-named subscription each under its own pipeline', () => {
+		db.getCueFleetSubscriptionRuns.mockReturnValue([
+			row({ sessionId: 'alpha', subscriptionName: 'report:output', outputPhase: true }),
+			row({ sessionId: 'alpha', subscriptionName: 'report:output', runs: 2 }),
+		]);
+		const report = sub({
+			name: 'report',
+			pipeline_name: 'Weekly',
+			agent_id: 'alpha',
+			output_prompt: 'summarize',
+		});
+		const follow = sub({
+			name: 'report:output',
+			event: 'agent.completed',
+			pipeline_name: 'Daily',
+			agent_id: 'alpha',
+			source_session: 'Alpha',
+			source_sub: 'report',
+		});
+
+		const runs = getCueFleetHourRuns(
+			makeSources({ getGraphData: () => [graphSession('alpha', 'Alpha', [report, follow])] }),
+			{ startMs: CURRENT_HOUR, endMs: CURRENT_HOUR + HOUR, includeHeartbeats: true }
+		);
+
+		expect(runs).toEqual([
+			expect.objectContaining({ outputPhase: true, pipelineName: 'Weekly' }),
+			expect.objectContaining({ outputPhase: false, pipelineName: 'Daily', runs: 2 }),
+		]);
 	});
 
 	it('names a fan-out target that has no cue.yaml of its own', () => {
@@ -771,6 +805,23 @@ describe('fan-out targets outside Cue', () => {
 		const summary = getCueFleetSummary(sources(), NOW);
 		const fire = summary.upcomingFires.find((f) => f.subscriptionName === 'Night Shift');
 		expect(fire?.estRuntimeMs).toBe(60_000);
+	});
+
+	it("never estimates a subscription from another subscription's generated output phase", () => {
+		// Night Shift's runs on Charlie are all generated output phases of some
+		// other subscription that happen to carry the same key.
+		db.getCueFleetSubscriptionRuns.mockReturnValue([
+			row({
+				sessionId: 'charlie',
+				subscriptionName: 'Night Shift',
+				finished: 2,
+				runtimeMs: 120_000,
+				outputPhase: true,
+			}),
+		]);
+		const summary = getCueFleetSummary(sources(), NOW);
+		const fire = summary.upcomingFires.find((f) => f.subscriptionName === 'Night Shift');
+		expect(fire?.estRuntimeMs).toBe(0);
 	});
 });
 

@@ -159,7 +159,7 @@ export function WhenItRunsPanel({
 		if (!pastRuns?.rows) return null;
 		return [
 			...pastRuns.rows.map((run) => ({
-				key: `${run.sessionId}\u0000${run.subscriptionName}`,
+				key: `${run.sessionId}\u0000${run.subscriptionName}\u0000${run.outputPhase ? 'output' : 'run'}`,
 				pipelineName: run.pipelineName,
 				subscriptionName: run.subscriptionName,
 				sessionName: run.sessionName,

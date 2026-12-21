@@ -126,7 +126,9 @@ export function getCueFleetSummary(
 		untilMs: nowMs + 1,
 		includeHeartbeats: true,
 	})) {
-		if (row.finished > 0) {
+		// A generated output phase is keyed `x:output`, which would be read as
+		// the estimate of a subscription the user named `x:output`.
+		if (row.finished > 0 && !row.outputPhase) {
 			avgRuntime.set(cueRunKey(row.sessionId, row.subscriptionName), row.runtimeMs / row.finished);
 		}
 	}
@@ -248,10 +250,16 @@ export function getCueFleetHourRuns(
 		sessionId: row.sessionId,
 		sessionName: agents.find((a) => a.id === row.sessionId)?.name ?? row.sessionId,
 		subscriptionName: row.subscriptionName,
+		// A generated output row belongs to the subscription that ran it; any
+		// other row to the subscription of its own name.
 		pipelineName:
-			pipelineOf.get(cueRunKey(row.sessionId, row.subscriptionName)) ??
-			pipelineOf.get(cueRunKey(row.sessionId, baseSubscriptionName(row.subscriptionName))) ??
-			'',
+			pipelineOf.get(
+				cueRunKey(
+					row.sessionId,
+					row.outputPhase ? baseSubscriptionName(row.subscriptionName) : row.subscriptionName
+				)
+			) ?? '',
+		outputPhase: row.outputPhase,
 		eventType: row.eventType,
 		heartbeat: row.eventType === HEARTBEAT_EVENT,
 		runs: row.runs,

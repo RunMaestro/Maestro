@@ -108,6 +108,11 @@ export interface CueFleetRunGroup extends CueFleetRunTally {
 	eventType: string;
 	heartbeat: boolean;
 	lastAtMs: number;
+	/**
+	 * The generated output phase of a two-phase run (named `<subscription>:output`),
+	 * listed apart from a subscription the user named `x:output` on the same agent.
+	 */
+	outputPhase: boolean;
 }
 
 /** A recorded chain step: a run whose `parent_event_id` names another run. */
