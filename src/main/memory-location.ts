@@ -22,6 +22,11 @@ import {
 import { assertTranslationTarget } from '../shared/maestro-lib/translation/resource-projections';
 import { parseCustomArgs } from '../shared/maestro-lib/launch/agent-args';
 import { resolveHermesHome } from '../shared/maestro-lib/providers/hermes-home';
+import {
+	resolveQwenMemoryBaseDir,
+	resolveQwenProjectMemoryDir,
+	type QwenMemoryInput,
+} from '../shared/maestro-lib/providers/qwen-memory';
 import { resolveAgentAccountDir, resolveLiveAgentEnvValue } from './agents/provider-account-dirs';
 import { memoryLayoutFor, type MemoryLayout } from './memory-manager';
 import { isInitialized } from './stores/instances';
@@ -59,6 +64,17 @@ export async function resolveMemoryLayout(target: MemoryTarget): Promise<MemoryL
 
 	if (toolType === 'hermes') {
 		return memoryLayoutFor('hermes', { projectPath, accountDir: resolveAgentHermesHome(session) });
+	}
+
+	if (toolType === 'qwen3-coder') {
+		const input = resolveAgentQwenMemoryInput(session, projectPath);
+		return {
+			...memoryLayoutFor('qwen3-coder', {
+				projectPath,
+				accountDir: resolveQwenMemoryBaseDir(input),
+			}),
+			directoryPath: resolveQwenProjectMemoryDir(input),
+		};
 	}
 
 	const config = getProviderProfileConfig(toolType);
@@ -116,4 +132,31 @@ function resolveAgentHermesHome(session: Record<string, unknown> | undefined): s
 			}
 		},
 	});
+}
+
+/**
+ * What decides where a Qwen Code agent's project memory lives, from the env
+ * layers its spawn uses. With no stored agent, Maestro's own environment decides.
+ */
+function resolveAgentQwenMemoryInput(
+	session: Record<string, unknown> | undefined,
+	projectPath: string
+): QwenMemoryInput {
+	const agent = {
+		toolType: 'qwen3-coder',
+		customEnvVars:
+			session?.customEnvVars && typeof session.customEnvVars === 'object'
+				? (session.customEnvVars as Record<string, string>)
+				: undefined,
+	};
+	return {
+		projectRoot: projectPath,
+		memoryBaseDir: resolveLiveAgentEnvValue(agent, 'QWEN_CODE_MEMORY_BASE_DIR'),
+		memoryLocal: resolveLiveAgentEnvValue(agent, 'QWEN_CODE_MEMORY_LOCAL'),
+		runtimeDir: resolveLiveAgentEnvValue(agent, 'QWEN_RUNTIME_DIR'),
+		qwenHome: resolveLiveAgentEnvValue(agent, 'QWEN_HOME'),
+		homeDir: os.homedir(),
+		platform: process.platform,
+		exists: (p) => fs.existsSync(p),
+	};
 }

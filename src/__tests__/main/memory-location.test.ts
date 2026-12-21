@@ -28,6 +28,10 @@ vi.mock('../../main/utils/remote-git', () => ({
 import { resolveMemoryLayout } from '../../main/memory-location';
 import { encodeClaudeProjectPath } from '../../shared/pathUtils';
 import { getProviderProfileConfig } from '../../shared/providerProfiles';
+import {
+	qwenLegacyProjectKey,
+	qwenProjectKey,
+} from '../../shared/maestro-lib/providers/qwen-memory';
 
 let tempDir: string;
 
@@ -238,6 +242,49 @@ describe('resolveMemoryLayout', () => {
 
 		it('is not a provider account, so Hermes folders never show up as accounts', () => {
 			expect(getProviderProfileConfig('hermes')).toBeUndefined();
+		});
+	});
+
+	describe('Qwen Code', () => {
+		const projectPath = () => path.join(tempDir, 'repo', 'app');
+		const qwenAgent = (fields: Record<string, unknown> = {}) => [
+			{ id: 'q1', toolType: 'qwen3-coder', projectRoot: projectPath(), ...fields },
+		];
+		const resolveQwen = () =>
+			resolveMemoryLayout({ projectPath: projectPath(), toolType: 'qwen3-coder', agentId: 'q1' });
+
+		it("reads the project's store under the agent's QWEN_CODE_MEMORY_BASE_DIR", async () => {
+			const base = path.join(tempDir, 'qwen-mem');
+			sessions = qwenAgent({ customEnvVars: { QWEN_CODE_MEMORY_BASE_DIR: base } });
+			const layout = await resolveQwen();
+			expect(layout.directoryPath).toBe(
+				path.join(base, 'projects', qwenProjectKey(projectPath(), process.platform), 'memory')
+			);
+			expect(layout.scope).toBe('project');
+			expect(layout.nested).toBe(true);
+			expect(layout.isProtected('MEMORY.md')).toBe(true);
+			expect(layout.isProtected('pinned/MEMORY.md')).toBe(false);
+		});
+
+		it('keeps the store in the project when Settings -> Environment sets QWEN_CODE_MEMORY_LOCAL=1', async () => {
+			shellEnvVars = { QWEN_CODE_MEMORY_LOCAL: '1' };
+			sessions = qwenAgent();
+			expect((await resolveQwen()).directoryPath).toBe(path.join(projectPath(), '.qwen', 'memory'));
+		});
+
+		it('opens the store an older Qwen release keyed by the git root', async () => {
+			const base = path.join(tempDir, 'qwen-home');
+			const repo = path.join(tempDir, 'repo');
+			const legacy = path.join(
+				base,
+				'projects',
+				qwenLegacyProjectKey(repo, process.platform),
+				'memory'
+			);
+			fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+			fs.mkdirSync(legacy, { recursive: true });
+			sessions = qwenAgent({ customEnvVars: { QWEN_HOME: base } });
+			expect((await resolveQwen()).directoryPath).toBe(legacy);
 		});
 	});
 });

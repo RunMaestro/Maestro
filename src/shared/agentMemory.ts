@@ -9,7 +9,7 @@
 export interface MemoryTarget {
 	/** The agent's project root. Claude keys its memory store by it. */
 	projectPath: string;
-	/** Provider id (`claude-code`, `codex`, `hermes`). */
+	/** Provider id (`claude-code`, `codex`, `hermes`, `qwen3-coder`). */
 	toolType: string;
 	/**
 	 * The Maestro agent id. Resolves the account dir the agent actually runs
