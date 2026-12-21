@@ -262,6 +262,8 @@ describe('resolveMemoryLayout', () => {
 			);
 			expect(layout.scope).toBe('project');
 			expect(layout.nested).toBe(true);
+			// Qwen writes MEMORY.md itself, so the viewer never offers it as a new file.
+			expect(layout.generatedIndex).toBe(true);
 			expect(layout.isProtected('MEMORY.md')).toBe(true);
 			expect(layout.isProtected('pinned/MEMORY.md')).toBe(false);
 		});

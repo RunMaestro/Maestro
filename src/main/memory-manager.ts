@@ -202,6 +202,7 @@ export function memoryLayoutFor(
 				tracksLinks: true,
 				allowsNewEntries: true,
 				// Qwen rebuilds the index from the entries after every memory write.
+				generatedIndex: true,
 				isProtected: (name) => name === MEMORY_INDEX_FILE,
 			};
 		case 'grok':
@@ -221,6 +222,7 @@ function layoutInfo(layout: MemoryLayout): MemoryLayoutInfo {
 		newEntryDir: layout.newEntryDir,
 		tracksLinks: layout.tracksLinks,
 		allowsNewEntries: layout.allowsNewEntries,
+		...(layout.generatedIndex ? { generatedIndex: true } : {}),
 	};
 }
 

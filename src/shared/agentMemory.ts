@@ -63,6 +63,12 @@ export interface MemoryLayoutInfo {
 	 * of files (Hermes: `MEMORY.md` and `USER.md`), so a new one would never load.
 	 */
 	allowsNewEntries: boolean;
+	/**
+	 * Whether the provider writes the `MEMORY.md` index itself (Qwen rebuilds it
+	 * after every memory write), so the viewer never suggests it as a new file:
+	 * notes typed into it would be overwritten.
+	 */
+	generatedIndex?: boolean;
 }
 
 export interface MemoryListResponse {
