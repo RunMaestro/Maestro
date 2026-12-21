@@ -65,6 +65,7 @@ import { OmpOutputParser } from '../../../../shared/maestro-lib/parsers/omp-outp
 import { PiOutputParser } from '../../../../shared/maestro-lib/parsers/pi-output-parser';
 import type { ManagedProcess } from '../../../../main/process-manager/types';
 import { logger } from '../../../../main/utils/logger';
+import { REFUSAL_LOG_CONTEXT } from '../../../../shared/modelRefusal';
 import type { AgentOutputParser } from '../../../../main/parsers/agent-output-parser';
 import {
 	setOmpModelCatalog,
@@ -1081,6 +1082,12 @@ describe('StdoutHandler', () => {
 				expect.objectContaining({ model: 'claude-opus-5-5', category: 'cyber' })
 			);
 			expect(heard[0]).toBe('refusal');
+			// Findable in the System Logs under one context, side-stepped or not.
+			expect(logger.info).toHaveBeenCalledWith(
+				'Model refused the turn',
+				REFUSAL_LOG_CONTEXT,
+				expect.objectContaining({ sessionId, model: 'claude-opus-5-5', category: 'cyber' })
+			);
 		});
 
 		it('reports nothing for a turn the user stopped', () => {
@@ -1092,6 +1099,11 @@ describe('StdoutHandler', () => {
 			sendJsonLine(handler, sessionId, refusedResult);
 
 			expect(refusalSpy).not.toHaveBeenCalled();
+			expect(logger.info).not.toHaveBeenCalledWith(
+				'Model refused the turn',
+				expect.anything(),
+				expect.anything()
+			);
 		});
 	});
 

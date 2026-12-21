@@ -80,7 +80,7 @@ import {
 	restoreRefusedMessage,
 	type RefusalSideStep,
 } from '../services/refusalSideStep';
-import type { ModelRefusal } from '../../shared/modelRefusal';
+import { REFUSAL_LOG_CONTEXT, type ModelRefusal } from '../../shared/modelRefusal';
 import { registerStuckTabReader } from '../utils/stuckTabs';
 import { dropRecoveredOutageNotices } from '../utils/logEntries';
 import { logger } from '../utils/logger';
@@ -1170,8 +1170,12 @@ async function fireRetry(key: string): Promise<void> {
 		if (!stopped()) {
 			// Another provider's model can need the tab's context translated first. The message
 			// then waits in the queue, where its card says so, and nothing was lost.
-			if (entry.refusal && isItemQueued(entry.sessionId, item.id)) removeEntry(key);
-			else reportUndeliverableRetry(entry, snapshot.item);
+			if (entry.refusal && isItemQueued(entry.sessionId, item.id)) {
+				logger.info('Refused message waits in the queue for translation', REFUSAL_LOG_CONTEXT, {
+					key,
+				});
+				removeEntry(key);
+			} else reportUndeliverableRetry(entry, snapshot.item);
 		} else if (getOutageRecord(entry.outageId)?.status === 'stopped') {
 			// Stop landed after we released the held copy: park it paused so the user can Force Send.
 			holdFailedItemInQueue(entry.sessionId, entry.tabId, { ...snapshot.item, paused: true });
@@ -1306,11 +1310,20 @@ export function scheduleRefusalSideStep(
 	const key = keyFor(sessionId, tabId);
 	const snapshot = snapshots.get(key);
 	const prior = getRetry(key);
-	if (!snapshot || prior?.status === 'scheduled') return false;
+	const leaveStanding = (reason: string) => {
+		logger.info('Refusal left as written', REFUSAL_LOG_CONTEXT, { key, reason });
+		return false;
+	};
+	if (!snapshot) return leaveStanding('No record of the refused message to send again');
+	if (prior?.status === 'scheduled') return leaveStanding('A retry is already scheduled');
 
 	const decision = decideRefusalSideStep(sessionId, tabId, snapshot.item, refusal);
-	if (decision.kind === 'ignore') return false;
+	if (decision.kind === 'ignore') return leaveStanding(decision.reason);
 	if (decision.kind === 'blocked') {
+		logger.warn('Refusal could not be side-stepped', REFUSAL_LOG_CONTEXT, {
+			key,
+			reason: decision.message,
+		});
 		toastRefusalNotSideStepped(sessionId, tabId, decision.message);
 		return false;
 	}
@@ -1337,9 +1350,11 @@ export function scheduleRefusalSideStep(
 	});
 	holdFailedItemInQueue(sessionId, tabId, snapshot.item);
 
-	logger.info('[retry] Message refused; asking the Refusal model', undefined, {
+	logger.info('Side-stepping a refusal once the turn ends', REFUSAL_LOG_CONTEXT, {
 		key,
 		category: refusal.category,
+		from: decision.step.pill.fromModel,
+		to: decision.step.pill.toModel,
 	});
 	armRepairExitTimer(key);
 	return true;
@@ -1371,6 +1386,13 @@ async function removeRefusalBeforeReask(
 	if (!current?.refusal || current.outageId !== entry.outageId) {
 		// Stop landed during the delete. The message is the person's: it stays in the tab.
 		if (removal.ok) restoreRefusedMessage(sessionId, tabId, removal.message);
+		logger.info(
+			'Stop pressed during the side-step; message kept, nothing sent',
+			REFUSAL_LOG_CONTEXT,
+			{
+				key,
+			}
+		);
 		return false;
 	}
 	if (!removal.ok) {
@@ -1386,13 +1408,17 @@ async function removeRefusalBeforeReask(
 		itemId ? { itemId, pill: step.pill } : undefined
 	);
 	setRetry(key, { ...current, refusal: { ...current.refusal, removed: true } });
+	logger.info('Refused exchange removed; asking the Refusal model', REFUSAL_LOG_CONTEXT, {
+		key,
+		to: step.pill.toModel,
+	});
 	return true;
 }
 
 /** Leave the refusal standing, with the error it masked and the reason it stands. */
 function abandonRefusalSideStep(entry: RetryEntry, reason: string): void {
 	const { sessionId, tabId } = entry;
-	logger.warn('[retry] Refusal could not be side-stepped', undefined, { key: entry.key, reason });
+	logger.warn('Refusal could not be side-stepped', REFUSAL_LOG_CONTEXT, { key: entry.key, reason });
 	settleTab(sessionId, tabId);
 	if (entry.heldItemId) releaseHeldItemFromQueue(sessionId, entry.heldItemId);
 	// Gone before the error is raised, or `noteRefusedTurnError` would mask it again.

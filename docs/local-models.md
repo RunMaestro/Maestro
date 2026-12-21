@@ -332,6 +332,12 @@ What to know:
 - **A message is asked again once.** If the Refusal model declines too, you see its refusal.
 - **Chat tabs only.** Auto Run tasks, group chats and agents hosted on another Maestro keep their usual behavior.
 - If the exchange cannot be removed, or other messages arrived during the turn, the refusal stays and a notice says why.
+- **Every refusal is in the [System Logs](./troubleshooting#system-logs) under the context `Refusal`**, with the switch on or off. Each entry names the model, the provider's category and its explanation, then each step Maestro took: side-stepped, removed, asked again, or left as written and why.
+
+```bash
+maestro-cli logs --context Refusal              # every refusal and what Maestro did with it
+maestro-cli logs --context Refusal --since 1d
+```
 
 ### The tasks
 

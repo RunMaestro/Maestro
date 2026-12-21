@@ -21,6 +21,13 @@
  * Pure and dependency-free.
  */
 
+/**
+ * The System Log context of every refusal entry: the refusal itself (main) and
+ * each step of side-stepping it (renderer). `maestro-cli logs --context Refusal`
+ * lists them all.
+ */
+export const REFUSAL_LOG_CONTEXT = 'Refusal';
+
 export interface ModelRefusal {
 	/** The model that refused, as the provider names it. */
 	model?: string;

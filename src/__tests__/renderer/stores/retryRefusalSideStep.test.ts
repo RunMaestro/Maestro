@@ -34,6 +34,8 @@ import type { ModelRefusal } from '../../../shared/modelRefusal';
 import type { DeleteMessagePairResult } from '../../../main/agents/session-storage';
 import { createMockSession } from '../../helpers/mockSession';
 import { createMockAITab } from '../../helpers/mockTab';
+import { logger } from '../../../renderer/utils/logger';
+import { REFUSAL_LOG_CONTEXT } from '../../../shared/modelRefusal';
 import type { AgentError, LogEntry, QueuedItem, Session } from '../../../renderer/types';
 
 const NOW = 1_700_000_000_000;
@@ -102,6 +104,18 @@ function deferredDelete() {
 }
 
 let dispatched: QueuedItem[];
+let info: ReturnType<typeof vi.spyOn<typeof logger, 'info'>>;
+let warn: ReturnType<typeof vi.spyOn<typeof logger, 'warn'>>;
+
+/** The reason the System Log gives for leaving a refusal as written. */
+function leftStandingReasons(): unknown[] {
+	return info.mock.calls
+		.filter(
+			([message, context]) =>
+				message === 'Refusal left as written' && context === REFUSAL_LOG_CONTEXT
+		)
+		.map(([, , data]) => (data as { reason: string }).reason);
+}
 let surfaced: ReturnType<typeof vi.fn<(processSessionId: string, error: AgentError) => void>>;
 
 beforeEach(() => {
@@ -151,10 +165,14 @@ beforeEach(() => {
 	} as never);
 	surfaced = vi.fn<(processSessionId: string, error: AgentError) => void>();
 	registerAgentErrorSurfacer(surfaced);
+	info = vi.spyOn(logger, 'info');
+	warn = vi.spyOn(logger, 'warn');
 });
 
 afterEach(() => {
 	registerAgentErrorSurfacer(null);
+	info.mockRestore();
+	warn.mockRestore();
 	vi.clearAllTimers();
 	vi.useRealTimers();
 });
@@ -214,6 +232,15 @@ describe('automatic refusal side-stepping', () => {
 		clearRetryIfSettled(SESSION, TAB);
 		expect(hasPendingRetry(SESSION, TAB)).toBe(false);
 		expect(surfaced).not.toHaveBeenCalled();
+
+		// Every step is in the System Logs under one context.
+		const steps = info.mock.calls
+			.filter(([, context]) => context === REFUSAL_LOG_CONTEXT)
+			.map(([message]) => message);
+		expect(steps).toEqual([
+			'Side-stepping a refusal once the turn ends',
+			'Refused exchange removed; asking the Refusal model',
+		]);
 	});
 
 	it('starts a fresh provider session when the refused message was the only one', async () => {
@@ -230,6 +257,7 @@ describe('automatic refusal side-stepping', () => {
 		expect(refuse(queuedItem({ refusalReask: true }))).toBe(false);
 		expect(hasPendingRetry(SESSION, TAB)).toBe(false);
 		expect(toasts()).toEqual([]);
+		expect(leftStandingReasons()).toEqual(['The Refusal model refused the message too']);
 	});
 
 	it('does nothing while the switch is off', () => {
@@ -237,6 +265,8 @@ describe('automatic refusal side-stepping', () => {
 		expect(refuse()).toBe(false);
 		expect(tab().logs).toHaveLength(4);
 		expect(toasts()).toEqual([]);
+		// Silent in the tab, but the System Logs say why.
+		expect(leftStandingReasons()).toEqual(['Side-step refusals is off']);
 	});
 
 	it('leaves the refusal, and says why, when no Refusal model is set', () => {
@@ -244,6 +274,11 @@ describe('automatic refusal side-stepping', () => {
 		expect(refuse()).toBe(false);
 		expect(tab().logs).toHaveLength(4);
 		expect(toasts()).toEqual([expect.stringMatching(/No Refusal model is set/)]);
+		expect(warn).toHaveBeenCalledWith(
+			'Refusal could not be side-stepped',
+			REFUSAL_LOG_CONTEXT,
+			expect.objectContaining({ reason: expect.stringMatching(/No Refusal model is set/) })
+		);
 	});
 
 	it("never deletes a consulted agent's reply along with the refusal", () => {

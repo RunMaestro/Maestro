@@ -41,13 +41,16 @@ export interface RefusalSideStep {
 }
 
 export type RefusalSideStepDecision =
-	/** Not this feature's turn: it is off, or the turn is not one Maestro can ask again. */
-	| { kind: 'ignore' }
+	/**
+	 * Not this feature's turn: it is off, or the turn is not one Maestro can ask
+	 * again. `reason` is for the System Log; the user is told nothing.
+	 */
+	| { kind: 'ignore'; reason: string }
 	/** The user turned it on and it cannot work here. `message` says why. */
 	| { kind: 'blocked'; message: string }
 	| { kind: 'go'; step: RefusalSideStep };
 
-const IGNORE: RefusalSideStepDecision = { kind: 'ignore' };
+const ignore = (reason: string): RefusalSideStepDecision => ({ kind: 'ignore', reason });
 
 /** Whether `entry` is the transcript's record of the dispatched `item`. */
 function isEntryOfItem(entry: LogEntry, item: QueuedItem): boolean {
@@ -69,15 +72,19 @@ export function decideRefusalSideStep(
 	refusal: ModelRefusal
 ): RefusalSideStepDecision {
 	const settings = useSettingsStore.getState();
-	if (!settings.refusalSideStepEnabled || item.refusalReask) return IGNORE;
+	if (!settings.refusalSideStepEnabled) return ignore('Side-step refusals is off');
+	if (item.refusalReask) return ignore('The Refusal model refused the message too');
 	const session = getSessionById(sessionId);
 	const tab = getSessionAiTab(sessionId, tabId);
+	if (!session || !tab) return ignore('The tab is gone');
 	// A hosted agent's turn and its recovery belong to its host.
-	if (!session || !tab || hostedTargetOf(session)) return IGNORE;
+	if (hostedTargetOf(session)) return ignore('The agent is hosted; its host handles the refusal');
 
 	const index = runningTurnMessageIndex(tab.logs);
 	const message = index === -1 ? undefined : tab.logs[index];
-	if (!message || !isEntryOfItem(message, item)) return IGNORE;
+	if (!message || !isEntryOfItem(message, item)) {
+		return ignore("The refused turn is not the tab's newest message");
+	}
 	const reply = tab.logs.slice(index + 1);
 	if (
 		messageDeletionSpan(tab.logs, index).to !== tab.logs.length ||

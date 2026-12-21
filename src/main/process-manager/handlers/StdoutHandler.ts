@@ -37,6 +37,7 @@ import type { ManagedProcess, UsageStats, AgentError } from '../types';
 import type { DataBufferManager } from './DataBufferManager';
 import type { ParsedEvent } from '../../parsers/agent-output-parser';
 import { parseSteeringResult } from '../../../shared/chatSteering';
+import { REFUSAL_LOG_CONTEXT } from '../../../shared/modelRefusal';
 import type { OmpWorkbenchRuntimeEvent } from '../../../shared/ompWorkbench';
 
 export interface UniversalWorkbenchObserver {
@@ -779,6 +780,12 @@ export class StdoutHandler {
 		if (parsed !== null) {
 			const refusal = outputParser?.extractRefusal?.(parsed);
 			if (refusal && !managedProcess.interrupted) {
+				// Every refusal, side-stepped or not: what to search the System Logs for.
+				logger.info('Model refused the turn', REFUSAL_LOG_CONTEXT, {
+					sessionId,
+					toolType,
+					...refusal,
+				});
 				this.emitter.emit('model-refusal', sessionId, refusal);
 			}
 		}

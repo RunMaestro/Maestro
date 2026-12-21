@@ -37,6 +37,8 @@ The **System Log Viewer** shows:
 - Real-time updates as new logs are generated
 - Detail view with full message content and source module
 
+Each entry also names a **context**: the part of Maestro that wrote it, such as `ProcessManager` or `Refusal`. Search the context's name in the viewer, or pass it to `maestro-cli logs --context <name>` to list that part's entries alone. The match is the whole name, in any case. Some features name the context to search in their own pages, for example [model refusals](./local-models#side-step-refusals).
+
 **Log levels** can be configured in **Settings** → **General** → **System Log Level**. Higher levels show fewer logs - Debug shows all logs, Error shows only errors.
 
 ## Process Monitor
