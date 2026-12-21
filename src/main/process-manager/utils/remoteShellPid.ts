@@ -12,8 +12,13 @@
  * terminal output and removes it before the output reaches xterm.js.
  *
  * The report goes through `sh -c` with single quotes so it works whatever the
- * user's login shell is (fish has no `$$`). No backslash in it is followed by a
- * double quote, so the Windows argv quoting of the ssh arguments leaves it intact.
+ * user's login shell is (fish has no `$$`). It names `/bin/sh` by its full path:
+ * the env exports before it can set a PATH without the system folders, and a
+ * bare `sh` would then fail and stop the `&&` chain before `exec "$SHELL"`.
+ * `printf` is built into sh, so nothing in it needs PATH. It is not wrapped in
+ * `( ... || true)`: that subshell forks, and `$PPID` would name the subshell
+ * instead of the shell `exec` keeps. No backslash in it is followed by a double
+ * quote, so the Windows argv quoting of the ssh arguments leaves it intact.
  */
 
 const MARKER_PREFIX = '\x1b]7737;maestro-shell-pid=';
@@ -28,7 +33,7 @@ const MARKER_MAX_LENGTH = MARKER_PREFIX.length + 11;
 const SCAN_LIMIT_CHARS = 64 * 1024;
 
 /** The remote command step that reports the shell's pid. Goes right before `exec "$SHELL"`. */
-export const REMOTE_SHELL_PID_REPORT = String.raw`sh -c 'printf "\033]7737;maestro-shell-pid=%s\007" "$PPID"'`;
+export const REMOTE_SHELL_PID_REPORT = String.raw`/bin/sh -c 'printf "\033]7737;maestro-shell-pid=%s\007" "$PPID"'`;
 
 /** Whether `tail` could be the start of a report split across output chunks. */
 function couldStartMarker(tail: string): boolean {

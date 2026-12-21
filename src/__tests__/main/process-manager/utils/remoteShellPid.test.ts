@@ -67,7 +67,7 @@ describe('REMOTE_SHELL_PID_REPORT', () => {
 	});
 
 	it('runs in its own sh, so it does not depend on the login shell knowing $$', () => {
-		expect(REMOTE_SHELL_PID_REPORT.startsWith("sh -c '")).toBe(true);
+		expect(REMOTE_SHELL_PID_REPORT.startsWith("/bin/sh -c '")).toBe(true);
 		expect(REMOTE_SHELL_PID_REPORT.endsWith("'")).toBe(true);
 		expect(REMOTE_SHELL_PID_REPORT).not.toContain('$$');
 	});
@@ -87,6 +87,25 @@ describe('REMOTE_SHELL_PID_REPORT', () => {
 			expect(shellPid).toBeGreaterThan(0);
 			expect(onPid).toHaveBeenCalledWith(shellPid);
 			expect(rest).toBe(`shell=${shellPid}\n`);
+		}
+	);
+
+	it.skipIf(process.platform === 'win32')(
+		'does not depend on the PATH the env exports set before it',
+		() => {
+			// A custom PATH without the system folders must not stop the chain before
+			// `exec "$SHELL"`: a bare `sh` is not found here and the step exits 127.
+			const output = execFileSync(
+				'/bin/sh',
+				['-c', `export PATH=/nonexistent && ${REMOTE_SHELL_PID_REPORT} && echo "shell=$$"`],
+				{ encoding: 'utf8' }
+			);
+			const onPid = vi.fn();
+			const rest = createRemoteShellPidReader(onPid)(output);
+			const shellPid = Number(/shell=(\d+)/.exec(rest)?.[1]);
+
+			expect(shellPid).toBeGreaterThan(0);
+			expect(onPid).toHaveBeenCalledWith(shellPid);
 		}
 	);
 });
