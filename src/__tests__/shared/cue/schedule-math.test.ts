@@ -88,6 +88,14 @@ describe('calculateNextScheduledTime', () => {
 		expect(new Date(after).getHours()).toBe(9);
 		expect(after - before).toBe(25 * HOUR_MS);
 	});
+
+	it('skips a slot the spring-forward gap removes, as the minute-matching trigger does', () => {
+		// 2026-03-08: 02:00 jumps to 03:00 in Chicago, so 02:30 never shows on the clock.
+		const next = calculateNextScheduledTime(['02:30'], undefined, local(3, 8, 0))!;
+		expect(new Date(next).getDate()).toBe(9);
+		expect(new Date(next).getHours()).toBe(2);
+		expect(new Date(next).getMinutes()).toBe(30);
+	});
 });
 
 describe('calculatePreviousScheduledTime', () => {
@@ -107,6 +115,13 @@ describe('calculatePreviousScheduledTime', () => {
 	it('honors the day filter, including the same weekday last week', () => {
 		expect(calculatePreviousScheduledTime(['15:00'], ['mon'], NOW)).toBe(local(6, 8, 15));
 		expect(calculatePreviousScheduledTime(['18:00'], ['wed'], NOW)).toBe(local(6, 3, 18));
+	});
+
+	it('does not report a slot the spring-forward gap removed as missed', () => {
+		// Without the check, 02:30 on 2026-03-08 becomes 03:30 and reads as a slot.
+		const prev = calculatePreviousScheduledTime(['02:30'], undefined, local(3, 8, 5))!;
+		expect(new Date(prev).getDate()).toBe(7);
+		expect(new Date(prev).getHours()).toBe(2);
 	});
 
 	it('returns null with no times or only unparseable ones', () => {

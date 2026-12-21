@@ -26,6 +26,10 @@ export function useCueFleetSummary(enabled: boolean = true): UseCueFleetSummaryR
 	const [summary, setSummary] = useState<CueFleetSummary | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const mountedRef = useRef(true);
+	// Read by the throttled refresh: its trailing call can land after the
+	// Dashboard tab was left, and must not query for a hidden view.
+	const enabledRef = useRef(enabled);
+	enabledRef.current = enabled;
 
 	const refresh = useCallback(async () => {
 		try {
@@ -40,7 +44,7 @@ export function useCueFleetSummary(enabled: boolean = true): UseCueFleetSummaryR
 	}, []);
 
 	const throttledRefresh = useThrottledCallback(() => {
-		void refresh();
+		if (enabledRef.current) void refresh();
 	}, ACTIVITY_THROTTLE_MS);
 
 	useEffect(() => {

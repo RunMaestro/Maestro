@@ -210,12 +210,23 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 
 	const [pendingGraphTarget, setPendingGraphTarget] = useState<CueGraphTarget | null>(null);
 
+	// Every tab change goes through here, so a focus or graph target meant for
+	// one tab never outlives a move to another (the graph links included).
+	const handleSetActiveTab = useCallback((tab: CueModalTab) => {
+		if (tab !== 'pipeline') setPendingGraphTarget(null);
+		if (tab !== 'pipeline-list') setFocusAgent(null);
+		setActiveTab(tab);
+	}, []);
+
 	// Jump to the graph tab with a specific pipeline pre-selected. The nonce is
 	// what lets the editor re-apply the same target on a repeat click.
-	const handleViewInGraph = useCallback((pipelineId: string | null) => {
-		setPendingGraphTarget({ id: pipelineId, nonce: generateId() });
-		setActiveTab('pipeline');
-	}, []);
+	const handleViewInGraph = useCallback(
+		(pipelineId: string | null) => {
+			handleSetActiveTab('pipeline');
+			setPendingGraphTarget({ id: pipelineId, nonce: generateId() });
+		},
+		[handleSetActiveTab]
+	);
 
 	const handleViewInGraphFromSession = useCallback(
 		(session: CueSessionStatus) => {
@@ -231,6 +242,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 			// More than one: stay in the All Pipelines view but scope it to this
 			// agent's pipelines, so the user sees their fleet instead of everyone's.
 			// Zero: no scope to apply - fall through to the unfiltered view.
+			handleSetActiveTab('pipeline');
 			setPendingGraphTarget({
 				id: null,
 				nonce: generateId(),
@@ -243,9 +255,8 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 							}
 						: undefined,
 			});
-			setActiveTab('pipeline');
 		},
-		[dashboardPipelines, graphSessions, handleViewInGraph]
+		[dashboardPipelines, graphSessions, handleViewInGraph, handleSetActiveTab]
 	);
 
 	const handleRemoveCue = useCallback(
@@ -273,6 +284,8 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 						});
 						return;
 					}
+					// The graph drives the pipeline list and count, so it goes stale too.
+					refreshGraphData();
 					try {
 						await refresh();
 					} catch (err) {
@@ -288,7 +301,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 				}
 			);
 		},
-		[refresh]
+		[refresh, refreshGraphData]
 	);
 
 	// Close with unsaved changes confirmation. A save in flight bypasses the
@@ -313,12 +326,6 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 	// to the "View in Graph" target on the next remount.
 	// Leaving Pipeline List likewise drops a consumed agent focus, so coming back
 	// keeps the user's own grouping, filter and search.
-	const handleSetActiveTab = useCallback((tab: CueModalTab) => {
-		if (tab !== 'pipeline') setPendingGraphTarget(null);
-		if (tab !== 'pipeline-list') setFocusAgent(null);
-		setActiveTab(tab);
-	}, []);
-
 	// A right-click "open Cue" on another agent while the modal is already open
 	// replaces the modal data without remounting: apply its tab and focus too.
 	const appliedModalDataRef = useRef(cueModalData);
@@ -339,12 +346,28 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 	);
 
 	// Fleet panels name pipelines; the graph selects them by id.
+	// A Dashboard link names a pipeline; the graph knows it by id. Until the
+	// graph has loaded the name cannot resolve, so it waits rather than opening
+	// the unfiltered view. Once loaded, a name the graph lacks (a pipeline
+	// removed since the summary was read) falls back to All Pipelines.
+	const [pipelineNameToOpen, setPipelineNameToOpen] = useState<string | null>(null);
 	const handleOpenPipelineByName = useCallback(
 		(pipelineName: string) => {
-			handleViewInGraph(dashboardPipelines.find((p) => p.name === pipelineName)?.id ?? null);
+			const id = dashboardPipelines.find((p) => p.name === pipelineName)?.id;
+			if (id === undefined && graphInitialLoading) {
+				setPipelineNameToOpen(pipelineName);
+				handleSetActiveTab('pipeline');
+				return;
+			}
+			handleViewInGraph(id ?? null);
 		},
-		[dashboardPipelines, handleViewInGraph]
+		[dashboardPipelines, graphInitialLoading, handleSetActiveTab, handleViewInGraph]
 	);
+	useEffect(() => {
+		if (pipelineNameToOpen === null || graphInitialLoading) return;
+		setPipelineNameToOpen(null);
+		handleViewInGraph(dashboardPipelines.find((p) => p.name === pipelineNameToOpen)?.id ?? null);
+	}, [pipelineNameToOpen, graphInitialLoading, dashboardPipelines, handleViewInGraph]);
 
 	// Cmd/Ctrl+Shift+[/] cycles between tabs. Disabled while help is open
 	// so the help view's keyboard handlers stay in charge.

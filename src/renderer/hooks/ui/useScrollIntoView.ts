@@ -13,13 +13,17 @@ import { useEffect, useRef, MutableRefObject } from 'react';
  *   scroll animates, so every repeat cancels the animation in flight and the
  *   list lurches and stalls instead of stepping. An instant scroll per keypress
  *   is what reads as smooth under key repeat.
+ * @param requestKey - Optional. A new value re-scrolls even when the index is
+ *   unchanged, for a list that jumps to an item on request (asking for the
+ *   same item twice, after the user scrolled away, should bring it back).
  * @returns A ref array to assign to each list item
  */
 export function useScrollIntoView<T extends HTMLElement = HTMLDivElement>(
 	isOpen: boolean,
 	selectedIndex: number,
 	itemCount: number,
-	behavior: ScrollBehavior = 'smooth'
+	behavior: ScrollBehavior = 'smooth',
+	requestKey?: unknown
 ): MutableRefObject<(T | null)[]> {
 	const itemRefs = useRef<(T | null)[]>([]);
 
@@ -36,7 +40,7 @@ export function useScrollIntoView<T extends HTMLElement = HTMLDivElement>(
 				block: 'nearest',
 			});
 		}
-	}, [isOpen, selectedIndex, behavior]);
+	}, [isOpen, selectedIndex, behavior, requestKey]);
 
 	return itemRefs;
 }

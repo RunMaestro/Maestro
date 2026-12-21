@@ -77,7 +77,12 @@ import {
 import { createCueCleanupService, type CueCleanupService } from './cue-cleanup-service';
 import { createCueMetrics, type CueMetrics, type CueMetricsCollector } from './cue-metrics';
 import { createCueQueuePersistence, type CueQueuePersistence } from './cue-queue-persistence';
-import { getCueFailureStreakRecords, getRecentCueEvents, type CueEventRecord } from './cue-db';
+import {
+	getCueFailureStreakRecords,
+	getRecentCueEvents,
+	isCueHistoryReadable,
+	type CueEventRecord,
+} from './cue-db';
 import { loadCueConfigDetailed } from './cue-yaml-loader';
 import { getCueFleetHourRuns, getCueFleetSummary, type CueFleetSources } from './cue-fleet-summary';
 import type { CueFleetRunGroup, CueFleetSummary } from '../../shared/cue/fleet-summary';
@@ -1133,6 +1138,13 @@ export class CueEngine {
 			getRetentionDays: () =>
 				resolveCueHistoryRetentionDays(this.deps.getCueHistoryRetentionDays?.()),
 			getFailureStreaks: () => this.getFailureStreaks(),
+			getAgents: () => this.deps.getSessions(),
+			getNextFireAt: (sessionId, subscriptionName) =>
+				this.registry
+					.get(sessionId)
+					?.sourcesBySubscription?.get(subscriptionName)
+					?.nextTriggerAt() ?? null,
+			isHistoryAvailable: () => isCueHistoryReadable(),
 		};
 	}
 

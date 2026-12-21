@@ -37,6 +37,8 @@ function fs(
 	const s = sub(name, { pipeline_name: pipeline, ...extra });
 	return {
 		key: cueFleetSubscriptionKey(ownerId, s),
+		// One shared cue.yaml unless a test says otherwise.
+		scope: '/p/shared',
 		pipelineName: pipeline,
 		ownerId,
 		ownerName: AGENTS.find((a) => a.id === ownerId)?.name ?? ownerId,
@@ -177,15 +179,42 @@ describe('buildCueFleetChains', () => {
 		expect(buildCueFleetChains([follow], AGENTS).chains).toEqual([]);
 	});
 
-	it('resolves source_session_ids by id', () => {
+	it('matches source_session by id as well as name, as the completion service does', () => {
 		const digest = fs('digest', 'Nightly Digest', 'c');
 		const follow = fs('follow', 'Inbox Sweep', 'b', {
 			event: 'agent.completed',
-			source_session_ids: ['c'],
+			source_session: 'c',
 			source_sub: 'digest',
 		});
 		const { chains } = buildCueFleetChains([digest, follow], AGENTS);
 		expect(edgePairs(chains[0])).toEqual([[digest.key, follow.key]]);
+	});
+
+	it('ignores source_session_ids, which the completion service never matches on', () => {
+		// The ids mirror is only read by the fan-in health check; a completion
+		// whose agent is not in source_session does not start the listener.
+		const digest = fs('digest', 'Nightly Digest', 'c');
+		const follow = fs('follow', 'Inbox Sweep', 'b', {
+			event: 'agent.completed',
+			source_session: 'Alpha',
+			source_session_ids: ['c'],
+			source_sub: 'digest',
+		});
+		const { chains } = buildCueFleetChains([digest, follow], AGENTS);
+		expect(chains.flatMap((c) => c.edges)).toEqual([]);
+	});
+
+	it('counts same-named pipelines in two cue.yaml files as two', () => {
+		const here = { ...fs('beat', 'Pipeline 1', 'a'), scope: '/p/one' };
+		const there = { ...fs('beat', 'Pipeline 1', 'b'), scope: '/p/two' };
+		here.key = `/p/one\u0000Pipeline 1\u0000beat`;
+		there.key = `/p/two\u0000Pipeline 1\u0000beat`;
+		const fan = { ...fs('fan', 'Pipeline 1', 'a', {}, ['b', 'c']), scope: '/p/one' };
+		fan.key = `/p/one\u0000Pipeline 1\u0000fan`;
+		const { totalPipelines, chainingPipelines } = buildCueFleetChains([here, there, fan], AGENTS);
+		expect(totalPipelines).toBe(2);
+		// Only the first project's Pipeline 1 has a chain (the fan-out).
+		expect(chainingPipelines).toBe(1);
 	});
 
 	it('shows a fan-out on its own as a one-node chain naming every target', () => {

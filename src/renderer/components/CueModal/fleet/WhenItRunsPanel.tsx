@@ -80,15 +80,23 @@ export function WhenItRunsPanel({
 	const pastBars = bars.filter((b) => b.kind === 'past');
 	const futureBars = bars.filter((b) => b.kind === 'future');
 	const heartbeatShare = summary.totals.heartbeat.runs;
+	const historyUnavailable = summary.historyAvailable === false;
+	// Heartbeats in the SELECTED hour, ran or due: the day's total says nothing
+	// about why one hour's list is empty.
+	const selectedHeartbeats = !selected
+		? 0
+		: selected.kind === 'past'
+			? (summary.hours.find((h) => h.startMs === selected.startMs)?.heartbeat.runs ?? 0)
+			: (summary.upcoming.find((h) => h.startMs === selected.startMs)?.heartbeat.fires ?? 0);
 
 	// The runs of a past hour come from the database on demand, grouped there.
-	// The current hour is still filling, so it refetches with each summary
-	// refresh; the rows already shown stay until the new ones arrive.
-	const selectedPastStart = selected?.kind === 'past' ? selected.startMs : null;
-	const liveRefreshKey =
-		selectedPastStart !== null && selectedPastStart + HOUR_MS > summary.generatedAtMs
-			? summary.generatedAtMs
-			: 0;
+	// They refetch with each summary refresh, a closed hour too: a run that
+	// started in it can finish or fail later. The rows already shown stay until
+	// the new ones arrive.
+	// No history to read: nothing to ask for (the detail says it is unknown).
+	const selectedPastStart =
+		selected?.kind === 'past' && !historyUnavailable ? selected.startMs : null;
+	const refreshKey = summary.generatedAtMs;
 	const shownQueryRef = useRef<string | null>(null);
 	useEffect(() => {
 		if (selectedPastStart === null) {
@@ -121,7 +129,7 @@ export function WhenItRunsPanel({
 		return () => {
 			cancelled = true;
 		};
-	}, [selectedPastStart, hideHeartbeats, liveRefreshKey]);
+	}, [selectedPastStart, hideHeartbeats, refreshKey]);
 
 	const hourRows: HourRow[] | null = useMemo(() => {
 		if (!selected) return null;
@@ -176,7 +184,7 @@ export function WhenItRunsPanel({
 			<button
 				key={bar.key}
 				type="button"
-				className="flex-1 min-w-0 flex flex-col items-stretch justify-end outline-none group"
+				className="flex-1 min-w-0 flex flex-col items-stretch justify-end focus-ring-inset rounded-sm group"
 				style={{ height: CHART_HEIGHT + 18 }}
 				onClick={() => setSelectedStart(isSelected ? null : bar.startMs)}
 				onMouseMove={(e) => setHover({ bar, x: e.clientX, y: e.clientY })}
@@ -286,8 +294,21 @@ export function WhenItRunsPanel({
 				</label>
 			</div>
 
+			{historyUnavailable && (
+				<div
+					className="text-xs mb-2"
+					style={{ color: theme.colors.warning }}
+					data-testid="cue-fleet-history-unavailable"
+				>
+					Run history is unavailable: the Cue database could not be read. Past hours are not
+					counted, so an empty bar does not mean nothing ran.
+				</div>
+			)}
 			<div className="flex items-end gap-0">
-				<div className="flex items-end" style={{ flex: `${pastBars.length} 1 0` }}>
+				<div
+					className="flex items-end"
+					style={{ flex: `${pastBars.length} 1 0`, opacity: historyUnavailable ? 0.35 : 1 }}
+				>
 					{pastBars.map(renderBar)}
 				</div>
 				<div
@@ -343,7 +364,11 @@ export function WhenItRunsPanel({
 							<X className="w-3.5 h-3.5" />
 						</button>
 					</div>
-					{pastRuns?.error && selected.kind === 'past' ? (
+					{historyUnavailable && selected.kind === 'past' ? (
+						<div className="text-xs py-2" style={{ color: theme.colors.textDim }}>
+							Run history is unavailable, so what ran in this hour is unknown.
+						</div>
+					) : pastRuns?.error && selected.kind === 'past' ? (
 						<div
 							className="text-xs py-2"
 							style={{ color: theme.colors.error }}
@@ -358,8 +383,10 @@ export function WhenItRunsPanel({
 					) : hourRows.length === 0 ? (
 						<div className="text-xs py-2" style={{ color: theme.colors.textDim }}>
 							{selected.kind === 'future'
-								? 'Nothing on a schedule in this hour.'
-								: hideHeartbeats && heartbeatShare > 0
+								? hideHeartbeats && selectedHeartbeats > 0
+									? 'Only heartbeats are due in this hour.'
+									: 'Nothing on a schedule in this hour.'
+								: hideHeartbeats && selectedHeartbeats > 0
 									? 'Nothing but heartbeats ran in this hour.'
 									: 'Nothing ran in this hour.'}
 						</div>

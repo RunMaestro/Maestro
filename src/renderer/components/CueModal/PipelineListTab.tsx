@@ -70,6 +70,7 @@ import {
 	formatDuration,
 	formatRelativeTime,
 } from './cueModalUtils';
+import { useScrollIntoView } from '../../hooks/ui/useScrollIntoView';
 
 export interface PipelineListTabProps {
 	theme: Theme;
@@ -526,6 +527,21 @@ export function PipelineListTab({
 		};
 	};
 
+	// Bring the focused agent's section into view. `nearest` (inside the hook)
+	// so a section already on screen does not jump; keyed on the request object
+	// so asking for the same agent again re-scrolls after the user moved away.
+	const focusedSectionIndex =
+		groupMode === 'agent' && focusAgent && sections
+			? sections.findIndex((s) => s.key === `id:${focusAgent.sessionId}`)
+			: -1;
+	const sectionRefs = useScrollIntoView<HTMLElement>(
+		focusedSectionIndex >= 0,
+		focusedSectionIndex,
+		sections?.length ?? 0,
+		'auto',
+		focusAgent
+	);
+
 	const renderRow = (row: PipelineRow) => (
 		<PipelineListRow
 			key={row.pipeline.id}
@@ -687,7 +703,7 @@ export function PipelineListTab({
 						No pipelines match the current search and filter.
 					</div>
 				) : sections ? (
-					sections.map((section) => (
+					sections.map((section, index) => (
 						<PipelineSectionBlock
 							key={section.key}
 							section={section}
@@ -695,7 +711,9 @@ export function PipelineListTab({
 							pendingNames={pendingNames}
 							onSetEnabled={setPipelinesEnabled}
 							agent={agentInfoFor(section.key)}
-							focusRequest={focusAgent}
+							sectionRef={(el) => {
+								sectionRefs.current[index] = el;
+							}}
 							onTriggerSubscription={onTriggerSubscription}
 							onEditYaml={onEditYaml}
 							onRemoveCue={onRemoveCue}
@@ -826,7 +844,7 @@ function PipelineSectionBlock({
 	pendingNames,
 	onSetEnabled,
 	agent,
-	focusRequest,
+	sectionRef,
 	onTriggerSubscription,
 	onEditYaml,
 	onRemoveCue,
@@ -839,20 +857,14 @@ function PipelineSectionBlock({
 	onSetEnabled: (names: string[], enabled: boolean) => void;
 	/** Set on a By agent section whose agent has a cue.yaml. */
 	agent?: AgentSectionInfo;
-	focusRequest?: object | null;
+	sectionRef?: React.Ref<HTMLElement>;
 	onTriggerSubscription: (subscriptionName: string) => void;
 	onEditYaml: (agent: CueSessionStatus) => void;
 	onRemoveCue: (agent: CueSessionStatus) => void;
 	onViewAgentInGraph: (agent: CueSessionStatus) => void;
 	children: React.ReactNode;
 }) {
-	const sectionRef = useRef<HTMLElement>(null);
 	const focused = agent?.focused ?? false;
-	// Bring the right-clicked agent into view. `nearest` so a section already on
-	// screen does not jump; keyed on the request so a repeat request re-scrolls.
-	useEffect(() => {
-		if (focused) sectionRef.current?.scrollIntoView?.({ block: 'nearest' });
-	}, [focused, focusRequest]);
 
 	// Only pipelines with members on disk can be switched; an unsaved one has
 	// nothing to flip.
@@ -954,7 +966,7 @@ function PipelineSectionBlock({
 				<div className="text-xs pl-1 pb-1" style={{ color: theme.colors.textDim }}>
 					{agent.status.ownershipWarning
 						? 'Owns no pipeline: another agent owns this cue.yaml.'
-						: 'No pipeline runs on this agent. Its cue.yaml has no subscription for it.'}
+						: 'Owns no pipeline: its cue.yaml declares no subscription for this agent.'}
 				</div>
 			)}
 			{children}

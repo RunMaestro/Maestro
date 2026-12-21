@@ -164,6 +164,22 @@ describe('useCueFleetSummary', () => {
 			expect(getFleetSummary()).toHaveBeenCalledTimes(3);
 		});
 
+		it('drops a trailing activity refetch that lands after the tab is left', async () => {
+			const { rerender } = renderHook(({ enabled }) => useCueFleetSummary(enabled), {
+				initialProps: { enabled: true },
+			});
+			await flush();
+			act(() => activityListener!());
+			await flush();
+			expect(getFleetSummary()).toHaveBeenCalledTimes(2);
+
+			// A burst schedules a trailing refetch, then the user leaves the tab.
+			act(() => activityListener!());
+			rerender({ enabled: false });
+			await advance(5_000);
+			expect(getFleetSummary()).toHaveBeenCalledTimes(2);
+		});
+
 		it('stops listening on unmount', async () => {
 			const { unmount } = renderHook(() => useCueFleetSummary());
 			await flush();

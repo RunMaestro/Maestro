@@ -77,6 +77,7 @@ const nightlyDigest = sub({
 	event: 'time.scheduled',
 	schedule_times: ['14:00'],
 	agent_id: 'alpha',
+	fan_out: ['Bravo'],
 	fan_out_ids: ['bravo'],
 });
 /** Legacy unowned subscription listed under every agent that shares the cue.yaml. */
@@ -102,6 +103,12 @@ function makeSources(overrides: Partial<CueFleetSources> = {}): CueFleetSources 
 		getActiveRunCount: () => 0,
 		getRetentionDays: () => 7,
 		getFailureStreaks: () => [],
+		getAgents: () => [
+			{ id: 'alpha', name: 'Alpha', projectRoot: '/projects/shared' },
+			{ id: 'bravo', name: 'Bravo', projectRoot: '/projects/shared' },
+		],
+		getNextFireAt: () => null,
+		isHistoryAvailable: () => true,
 		...overrides,
 	};
 }
@@ -497,19 +504,19 @@ describe('getCueFleetSummary', () => {
 	});
 });
 
-describe('getCueFleetHourRuns', () => {
-	const row = (overrides: Record<string, unknown>) => ({
-		sessionId: 'alpha',
-		subscriptionName: 'Nightly Digest',
-		eventType: 'time.scheduled',
-		runs: 1,
-		runtimeMs: 1_000,
-		finished: 1,
-		failed: 0,
-		lastAtMs: at(10, 5),
-		...overrides,
-	});
+const row = (overrides: Record<string, unknown>) => ({
+	sessionId: 'alpha',
+	subscriptionName: 'Nightly Digest',
+	eventType: 'time.scheduled',
+	runs: 1,
+	runtimeMs: 1_000,
+	finished: 1,
+	failed: 0,
+	lastAtMs: at(10, 5),
+	...overrides,
+});
 
+describe('getCueFleetHourRuns', () => {
 	it('names the pipeline of a fan-out target run declared only in the source agent file', () => {
 		// Bravo has no graph entry of its own for Nightly Digest; its runs still
 		// belong to that pipeline because it is a fan-out target.
@@ -605,6 +612,7 @@ describe('getCueFleetHourRuns', () => {
 					graphSession('alpha', 'Alpha', [nightlyDigest]),
 					graphSession('bravo', 'Bravo', [inboxSweep]),
 				],
+				getAgents: () => [],
 			},
 			{ startMs: CURRENT_HOUR, endMs: CURRENT_HOUR + HOUR, includeHeartbeats: true }
 		);
@@ -630,5 +638,199 @@ describe('getCueFleetHourRuns', () => {
 		});
 
 		expect(runs[0]).toMatchObject({ sessionName: 'Bravo', pipelineName: 'Nightly Digest' });
+	});
+
+	it("files a two-phase run's output row under its subscription's pipeline", () => {
+		db.getCueFleetSubscriptionRuns.mockReturnValue([
+			row({ sessionId: 'bravo', subscriptionName: 'Nightly Digest:output' }),
+		]);
+
+		const runs = getCueFleetHourRuns(makeSources(), {
+			startMs: CURRENT_HOUR,
+			endMs: CURRENT_HOUR + HOUR,
+			includeHeartbeats: true,
+		});
+
+		expect(runs[0]).toMatchObject({
+			subscriptionName: 'Nightly Digest:output',
+			pipelineName: 'Nightly Digest',
+		});
+	});
+
+	it('names a fan-out target that has no cue.yaml of its own', () => {
+		db.getCueFleetSubscriptionRuns.mockReturnValue([
+			row({ sessionId: 'charlie', subscriptionName: 'Night Shift' }),
+		]);
+		const nightShift = sub({
+			name: 'Night Shift',
+			pipeline_name: 'Night Shift',
+			agent_id: 'alpha',
+			fan_out: ['Charlie'],
+		});
+
+		const runs = getCueFleetHourRuns(
+			makeSources({
+				getGraphData: () => [graphSession('alpha', 'Alpha', [nightShift])],
+				getAgents: () => [
+					{ id: 'alpha', name: 'Alpha' },
+					{ id: 'charlie', name: 'Charlie' },
+				],
+			}),
+			{ startMs: CURRENT_HOUR, endMs: CURRENT_HOUR + HOUR, includeHeartbeats: true }
+		);
+
+		expect(runs[0]).toMatchObject({ sessionName: 'Charlie', pipelineName: 'Night Shift' });
+	});
+});
+
+describe('fan-out targets outside Cue', () => {
+	// Charlie has no cue.yaml: it is in neither the status nor the graph, only
+	// in the full agent list the dispatcher resolves fan-out against.
+	const nightShift = sub({
+		name: 'Night Shift',
+		pipeline_name: 'Night Shift',
+		event: 'time.scheduled',
+		schedule_times: ['14:00'],
+		agent_id: 'alpha',
+		fan_out: ['Charlie'],
+	});
+	const sources = (overrides: Partial<CueFleetSources> = {}) =>
+		makeSources({
+			getStatus: () => [status('alpha', 'Alpha')],
+			getGraphData: () => [graphSession('alpha', 'Alpha', [nightShift])],
+			getAgents: () => [
+				{ id: 'alpha', name: 'Alpha', projectRoot: '/projects/shared' },
+				{ id: 'charlie', name: 'Charlie', projectRoot: '/projects/charlie' },
+			],
+			...overrides,
+		});
+
+	it('counts the target among the agents and its failures as failing', () => {
+		const summary = getCueFleetSummary(
+			sources({
+				getFailureStreaks: () => [
+					{
+						sessionId: 'charlie',
+						sessionName: 'Charlie',
+						subscriptionName: 'Night Shift',
+						consecutiveFailures: 4,
+						firstFailedAt: new Date(NOW - 4 * DAY).toISOString(),
+						lastFailedAt: new Date(NOW - DAY).toISOString(),
+						lastStatus: 'failed',
+						alertThreshold: 3,
+						failing: true,
+					},
+				],
+			}),
+			NOW
+		);
+
+		expect(summary.agentCount).toBe(2);
+		const failing = summary.attention.find((g) => g.kind === 'failing');
+		expect(failing?.items).toEqual([
+			expect.objectContaining({
+				sessionId: 'charlie',
+				subscriptionName: 'Night Shift',
+				pipelineName: 'Night Shift',
+			}),
+		]);
+	});
+
+	it('estimates the next fire from the runs on every target, not the owner alone', () => {
+		// A fan-out records its runs under each target; the owner has none.
+		db.getCueFleetSubscriptionRuns.mockReturnValue([
+			row({
+				sessionId: 'charlie',
+				subscriptionName: 'Night Shift',
+				finished: 2,
+				runtimeMs: 120_000,
+			}),
+		]);
+		const summary = getCueFleetSummary(sources(), NOW);
+		const fire = summary.upcomingFires.find((f) => f.subscriptionName === 'Night Shift');
+		expect(fire?.estRuntimeMs).toBe(60_000);
+	});
+});
+
+describe('heartbeat phase', () => {
+	it("projects a heartbeat from the engine's own next fire, not the last (manual) run", () => {
+		const beat = sub({
+			name: 'Pulse',
+			pipeline_name: 'Pulse',
+			agent_id: 'alpha',
+			interval_minutes: 60,
+		});
+		// A manual run at 10:25 would put the next fire at 11:25; the timer says 10:50.
+		db.getCueSubscriptionTriggerStats.mockReturnValue([
+			{ sessionId: 'alpha', subscriptionName: 'Pulse', triggerCount: 3, lastTriggered: at(10, 25) },
+		]);
+		const getNextFireAt = vi.fn((sessionId: string, name: string) =>
+			sessionId === 'alpha' && name === 'Pulse' ? at(10, 50) : null
+		);
+		const summary = getCueFleetSummary(
+			makeSources({
+				getStatus: () => [status('alpha', 'Alpha')],
+				getGraphData: () => [graphSession('alpha', 'Alpha', [beat])],
+				getNextFireAt,
+			}),
+			NOW
+		);
+		const fires = summary.upcomingFires.filter((f) => f.subscriptionName === 'Pulse');
+		expect(fires[0]).toMatchObject({ hourStartMs: CURRENT_HOUR, firstAtMs: at(10, 50) });
+		expect(getNextFireAt).toHaveBeenCalledWith('alpha', 'Pulse');
+	});
+});
+
+describe('history availability', () => {
+	it('passes through whether history could be read, and judges nothing by it when not', () => {
+		const lonely = sub({
+			name: 'Lonely',
+			pipeline_name: 'Lonely',
+			agent_id: 'alpha',
+			interval_minutes: 30,
+		});
+		const summary = getCueFleetSummary(
+			makeSources({
+				getStatus: () => [status('alpha', 'Alpha')],
+				getGraphData: () => [graphSession('alpha', 'Alpha', [lonely])],
+				isHistoryAvailable: () => false,
+			}),
+			NOW
+		);
+		expect(summary.historyAvailable).toBe(false);
+		// No history is not the same as no runs: nothing is called "never fired".
+		expect(summary.attention.find((g) => g.kind === 'never-fired')).toBeUndefined();
+	});
+});
+
+describe('pipelines per cue.yaml', () => {
+	it('counts same-named pipelines in two projects as two', () => {
+		const here = sub({
+			name: 'beat',
+			pipeline_name: 'Pipeline 1',
+			agent_id: 'alpha',
+			interval_minutes: 30,
+		});
+		const there = sub({
+			name: 'beat',
+			pipeline_name: 'Pipeline 1',
+			agent_id: 'charlie',
+			interval_minutes: 30,
+		});
+		const summary = getCueFleetSummary(
+			makeSources({
+				getStatus: () => [
+					status('alpha', 'Alpha'),
+					status('charlie', 'Charlie', { projectRoot: '/projects/other' }),
+				],
+				getGraphData: () => [
+					graphSession('alpha', 'Alpha', [here]),
+					graphSession('charlie', 'Charlie', [there]),
+				],
+			}),
+			NOW
+		);
+		expect(summary.pipelineCount).toBe(2);
+		expect(summary.chains.totalPipelines).toBe(2);
 	});
 });

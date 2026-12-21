@@ -66,6 +66,37 @@ describe('resolveFleetHourStart', () => {
 		expect(resolveFleetHourStart('9am', NOW)).toBeNull();
 	});
 
+	it('rejects a date or time that does not exist instead of rolling it over', () => {
+		// V8 reads 2026-02-30 as March 2 and 2026-04-31 as May 1.
+		expect(resolveFleetHourStart('2026-13-01', NOW)).toBeNull();
+		expect(resolveFleetHourStart('2026-02-29', NOW)).toBeNull();
+		expect(resolveFleetHourStart('2026-02-30T15:00:00', NOW)).toBeNull();
+		expect(resolveFleetHourStart('2026-04-31T10:00:00+02:00', NOW)).toBeNull();
+		expect(resolveFleetHourStart('2026-12-20T24:00', NOW)).toBeNull();
+		expect(resolveFleetHourStart('2026-12-20T10:60', NOW)).toBeNull();
+		// A leap day that exists still parses.
+		expect(resolveFleetHourStart('2028-02-29', NOW)).toBe(new Date(2028, 1, 29).getTime());
+	});
+
+	it('finds the hour start in a zone with a 30-minute DST shift', () => {
+		const original = process.env.TZ;
+		process.env.TZ = 'Australia/Lord_Howe';
+		try {
+			// 2026-10-04: clocks jump from 02:00 (+10:30) to 02:30 (+11:00).
+			// Now is 03:10 local, 16:10 UTC the day before.
+			const now = Date.UTC(2026, 9, 3, 16, 10);
+			// 01:00 local is 14:30 UTC. Stepping back whole hours from 03:00
+			// lands on 15:00 UTC, which is 01:30 local: mid-hour.
+			const start = resolveFleetHourStart('1', now)!;
+			expect(start).toBe(Date.UTC(2026, 9, 3, 14, 30));
+			expect(new Date(start).getHours()).toBe(1);
+			expect(new Date(start).getMinutes()).toBe(0);
+		} finally {
+			if (original === undefined) delete process.env.TZ;
+			else process.env.TZ = original;
+		}
+	});
+
 	it('returns null for input V8 leniently reads as a year-2001 date', () => {
 		// `Date.parse('-1')` and `Date.parse('abc 12')` are finite in V8 (2001-01-01
 		// and 2001-12-01), so without a format check `--hour -1` lists an hour from 2001.
@@ -95,6 +126,7 @@ function makeSummary(overrides: Partial<CueFleetSummary> = {}): CueFleetSummary 
 	return {
 		generatedAtMs: NOW,
 		engineEnabled: true,
+		historyAvailable: true,
 		retentionDays: 7,
 		pipelineCount: 2,
 		agentCount: 2,
@@ -315,6 +347,19 @@ describe('cue fleet', () => {
 			expect(out).toContain('Next 8h, from schedules: nothing scheduled');
 			expect(out).toContain('All good.');
 			expect(out).toContain('· 0 failing');
+		});
+
+		it('says run history is unavailable instead of printing 0 runs', async () => {
+			mockBridge({
+				type: 'cue_fleet',
+				summary: makeSummary({ engineEnabled: false, historyAvailable: false }),
+			});
+			await cueFleet({});
+
+			const out = logged();
+			expect(out).toContain('run history unavailable');
+			expect(out).toContain('Run history is unavailable: the Cue database could not be read.');
+			expect(out).not.toMatch(/\d+ runs, last 24h/);
 		});
 
 		it('lists what ran in one hour, naming runs no cue.yaml declares any more', async () => {

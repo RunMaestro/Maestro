@@ -20,6 +20,7 @@ import { pipelineKeyForSubscription } from './subscription-id';
 import { calculateNextScheduledTime } from './schedule-math';
 import type { CueFleetChains } from './fleet-chains';
 import type { CueAttentionGroup } from './fleet-attention';
+import { fanOutTargetIds } from './fan-out-targets';
 
 export const HOUR_MS = 3_600_000;
 
@@ -123,6 +124,13 @@ export interface CueFleetSummary {
 	generatedAtMs: number;
 	/** False when the engine is off: nothing in `upcoming` will fire. */
 	engineEnabled: boolean;
+	/**
+	 * False when run history could not be read (no database file yet, or it
+	 * would not open). Every run count, the chart, last runs and the history
+	 * rules in `attention` are then unknown, not zero: a reader must say so
+	 * instead of drawing empty bars.
+	 */
+	historyAvailable: boolean;
 	/** Days of run history the database keeps; older runs are pruned. */
 	retentionDays: number;
 	pipelineCount: number;
@@ -235,12 +243,18 @@ export function sumCueFleetHours(hours: readonly CueFleetHour[]): CueFleetSummar
  * that shares the cue.yaml, so the raw graph would count them several times.
  */
 export interface CueFleetSubscription {
-	/** `pipeline \0 name`: names are unique within a pipeline. */
+	/** {@link cueFleetSubscriptionKey}: scope, pipeline and name. */
 	key: string;
+	/** The cue.yaml it is declared in (its project root, else the listing agent's id). */
+	scope: string;
 	pipelineName: string;
 	ownerId: string;
 	ownerName: string;
-	/** Agents a fire runs on: the fan-out targets, else the owner. */
+	/**
+	 * Agents a fire runs on: the fan-out targets the dispatcher resolves, else
+	 * the owner. Empty when a fan-out names no agent that exists: the dispatcher
+	 * then runs nothing.
+	 */
 	runsOn: string[];
 	sub: CueSubscription;
 }
@@ -321,18 +335,28 @@ export function resolveCueFleetSubscriptions(
 				agents.find((a) => a.id === ownerId)?.name ??
 				graphSessions.find((candidate) => candidate.sessionId === ownerId)?.sessionName ??
 				ownerId;
-			const targets = resolveAgentIds(sub.fan_out_ids ?? sub.fan_out, agents);
 			byKey.set(key, {
 				key,
+				scope,
 				pipelineName: pipelineKeyForSubscription(sub),
 				ownerId,
 				ownerName,
-				runsOn: targets.length > 0 ? targets : [ownerId],
+				runsOn: sub.fan_out?.length ? fanOutTargetIds(sub, agents) : [ownerId],
 				sub,
 			});
 		}
 	}
 	return Array.from(byKey.values());
+}
+
+/**
+ * A pipeline as the fleet counts it: its name within the cue.yaml that
+ * declares it. Two projects that each have a "Pipeline 1" are two pipelines.
+ */
+export function cueFleetPipelineKey(
+	fleetSub: Pick<CueFleetSubscription, 'scope' | 'pipelineName'>
+) {
+	return `${fleetSub.scope}\u0000${fleetSub.pipelineName}`;
 }
 
 /** `sessionId \0 subscriptionName`: how `cue_events` rows are keyed. */
@@ -362,6 +386,12 @@ export interface CueFleetUpcomingInput {
 	/** Display name of the owner. */
 	sessionName: string;
 	lastRunMs?: number;
+	/**
+	 * The engine's own next fire for this subscription, when it has one. For a
+	 * heartbeat this is the truth: its timer keeps the phase it started with,
+	 * and a manual run does not re-arm it, so the last run is only a fallback.
+	 */
+	nextFireMs?: number;
 	/** Average runtime over the last 24 hours, for the runtime view. */
 	avgRuntimeMs?: number;
 }
@@ -378,16 +408,23 @@ export function projectFireTimes(
 	sub: CueSubscription,
 	fromMs: number,
 	untilMs: number,
-	lastRunMs?: number
+	lastRunMs?: number,
+	nextFireMs?: number
 ): number[] {
 	if (sub.enabled === false) return [];
 	const fires: number[] = [];
 	if (sub.event === 'time.heartbeat') {
 		const intervalMs = (sub.interval_minutes ?? 0) * 60_000;
 		if (intervalMs <= 0) return [];
-		// The source re-arms `interval` after each fire, so the phase comes from
-		// the last run. Never run: it fires on start, so assume one interval out.
-		let next = lastRunMs !== undefined ? lastRunMs + intervalMs : fromMs + intervalMs;
+		// The engine's next fire carries the timer's real phase. Without it, the
+		// last run is the best guess (wrong after a manual run, which does not
+		// move the timer). Never run: it fires on start, so one interval out.
+		let next =
+			nextFireMs !== undefined
+				? nextFireMs
+				: lastRunMs !== undefined
+					? lastRunMs + intervalMs
+					: fromMs + intervalMs;
 		if (next <= fromMs) next += Math.ceil((fromMs - next) / intervalMs + 1e-9) * intervalMs;
 		while (next <= untilMs && fires.length < MAX_FIRES_PER_SUBSCRIPTION) {
 			if (next > fromMs) fires.push(next);
@@ -432,7 +469,7 @@ export function projectCueFleetUpcoming(
 
 	for (const input of inputs) {
 		const { sub } = input.fleetSub;
-		const times = projectFireTimes(sub, nowMs, untilMs - 1, input.lastRunMs);
+		const times = projectFireTimes(sub, nowMs, untilMs - 1, input.lastRunMs, input.nextFireMs);
 		if (times.length === 0) continue;
 		const heartbeat = sub.event === HEARTBEAT_EVENT;
 		const perHour = new Map<number, CueFleetUpcomingFire>();

@@ -214,6 +214,24 @@ describe('CueDashboard', () => {
 		});
 	});
 
+	describe('when run history cannot be read', () => {
+		it('never shows a zero run count or an unqualified all good', () => {
+			render(
+				<CueDashboard
+					{...makeProps({
+						fleet: makeEmptyFleet({ engineEnabled: false, historyAvailable: false }),
+					})}
+				/>
+			);
+			const strip = screen.getByTestId('cue-fleet-strip');
+			expect(strip).toHaveTextContent('run history unavailable');
+			expect(strip).not.toHaveTextContent(/runs, last 24h/);
+			expect(screen.getByTestId('cue-fleet-history-unavailable')).toBeInTheDocument();
+			expect(screen.getByTestId('cue-fleet-attention-history-unavailable')).toBeInTheDocument();
+			expect(screen.getByTestId('cue-fleet-all-good')).not.toHaveTextContent('All good');
+		});
+	});
+
 	describe('before the fleet summary arrives', () => {
 		it('shows a loading line in place of the panels and leaves summary figures out', () => {
 			render(<CueDashboard {...makeProps({ fleet: null })} />);

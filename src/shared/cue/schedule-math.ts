@@ -46,6 +46,11 @@ function slotsOnDay(
 		if (!parsed) continue;
 		const target = new Date(candidate);
 		target.setHours(parsed[0], parsed[1], 0, 0);
+		// A wall-clock time the spring-forward gap skips (02:30 on the night
+		// clocks jump from 02:00 to 03:00) does not exist that day. setHours
+		// pushes it into the next hour, but the trigger source matches the
+		// clock's HH:MM each minute, so it never fires then: no slot that day.
+		if (target.getHours() !== parsed[0] || target.getMinutes() !== parsed[1]) continue;
 		slots.push(target.getTime());
 	}
 	return slots;

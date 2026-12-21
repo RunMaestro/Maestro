@@ -5,9 +5,13 @@
  *
  * - failing: a failure streak at or past its alert threshold.
  * - overdue: a time trigger that has fired before but missed its last slot.
- * - never fired: enabled, live, and no run in the history the database keeps.
- *   A one-shot is never in this group: a future one is not due yet, and a
- *   past one is spent.
+ * - never fired: a heartbeat or scheduled trigger, enabled and live, with no
+ *   run in the history the database keeps. Its clock has come round, so the
+ *   silence is a fault. A one-shot is never in this group: a future one is not
+ *   due yet, and a past one is spent.
+ * - waiting for an event: the same silence on an event trigger (file, webhook,
+ *   GitHub, task, chain, CLI). Not a fault: the event may simply not have
+ *   happened. Shown muted, after the problems.
  * - not the owner: an agent sharing a cue.yaml it does not own. The engine
  *   ignores that file's unowned subscriptions on it.
  * - switched off: `enabled: false` in cue.yaml.
@@ -28,7 +32,8 @@ export type CueAttentionKind =
 	| 'never-fired'
 	| 'not-owner'
 	| 'switched-off'
-	| 'spent-once';
+	| 'spent-once'
+	| 'awaiting-event';
 
 export type CueAttentionSeverity = 'error' | 'warning' | 'muted';
 
@@ -60,6 +65,7 @@ export const CUE_ATTENTION_LABELS: Record<CueAttentionKind, string> = {
 	'not-owner': 'shared cue.yaml, not the owner',
 	'switched-off': 'switched off',
 	'spent-once': 'one-shot already spent',
+	'awaiting-event': 'waiting for its first event',
 };
 
 const SEVERITY: Record<CueAttentionKind, CueAttentionSeverity> = {
@@ -69,6 +75,7 @@ const SEVERITY: Record<CueAttentionKind, CueAttentionSeverity> = {
 	'not-owner': 'warning',
 	'switched-off': 'muted',
 	'spent-once': 'muted',
+	'awaiting-event': 'muted',
 };
 
 const ORDER: CueAttentionKind[] = [
@@ -78,7 +85,11 @@ const ORDER: CueAttentionKind[] = [
 	'not-owner',
 	'switched-off',
 	'spent-once',
+	'awaiting-event',
 ];
+
+/** Triggers driven by a clock: silence from one of these means it is broken. */
+const CLOCK_EVENTS = new Set(['time.heartbeat', 'time.scheduled']);
 
 /** A heartbeat is late once it misses two beats plus this much slack. */
 export const HEARTBEAT_OVERDUE_SLACK_MS = 5 * 60_000;
@@ -97,6 +108,13 @@ export interface CueAttentionInput {
 	liveAgentIds: ReadonlySet<string>;
 	/** Newest run per `cueRunKey(sessionId, subscriptionName)`. */
 	lastRuns: ReadonlyMap<string, number>;
+	/**
+	 * False when run history could not be read. The rules that judge by the
+	 * last run (never fired, waiting, overdue) then have nothing to judge by and
+	 * are skipped: an empty `lastRuns` would otherwise call everything silent.
+	 * Defaults to true.
+	 */
+	historyAvailable?: boolean;
 	/** Streaks at or past their threshold, on subscriptions the agents still run. */
 	failing: readonly CueFailureStreak[];
 	retentionDays: number;
@@ -138,6 +156,7 @@ export function deriveCueAttention(input: CueAttentionInput): CueAttentionGroup[
 	const groups = new Map<CueAttentionKind, CueAttentionItem[]>(ORDER.map((k) => [k, []]));
 	const push = (kind: CueAttentionKind, item: CueAttentionItem) => groups.get(kind)!.push(item);
 	const agentName = (id: string) => input.agents.find((a) => a.id === id)?.name ?? id;
+	const historyKnown = input.historyAvailable !== false;
 	const pipelineOf = new Map<string, string>();
 	for (const fs of input.fleetSubs) {
 		for (const id of fs.runsOn) pipelineOf.set(`${id}\u0000${fs.sub.name}`, fs.pipelineName);
@@ -180,19 +199,24 @@ export function deriveCueAttention(input: CueAttentionInput): CueAttentionGroup[
 			if (lastRunMs === undefined && input.nowMs - fireAt <= graceMs) continue;
 			push('spent-once', {
 				...base,
-				detail: lastRunMs !== undefined ? 'fired, still in cue.yaml' : 'missed, never fired',
+				detail: !historyKnown
+					? 'its time has passed'
+					: lastRunMs !== undefined
+						? 'fired, still in cue.yaml'
+						: 'missed, never fired',
 				lastRunMs,
 				dueAtMs: fireAt,
 			});
 			continue;
 		}
 
-		if (!input.liveAgentIds.has(fleetSub.ownerId)) continue;
+		if (!historyKnown || !input.liveAgentIds.has(fleetSub.ownerId)) continue;
 
 		if (lastRunMs === undefined) {
-			push('never-fired', {
+			const clock = CLOCK_EVENTS.has(sub.event);
+			push(clock ? 'never-fired' : 'awaiting-event', {
 				...base,
-				detail: `${describeTimeTrigger(fleetSub)}, no run in the last ${input.retentionDays} days`,
+				detail: `${describeTimeTrigger(fleetSub)}, no ${clock ? 'run' : 'event'} in the last ${input.retentionDays} days`,
 			});
 			continue;
 		}

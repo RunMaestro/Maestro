@@ -231,6 +231,13 @@ describe('WhenItRunsPanel', () => {
 			).toBeInTheDocument();
 		});
 
+		it('judges heartbeats by the selected hour, not by the whole day', async () => {
+			// The day had heartbeats (09:00, 11:00), but 10:00 had none.
+			renderPanel();
+			fireEvent.click(bar('past', 10));
+			expect(await screen.findByText('Nothing ran in this hour.')).toBeInTheDocument();
+		});
+
 		it('says nothing ran when the fleet ran no heartbeats either', async () => {
 			renderPanel(makeEmptyFleet());
 			fireEvent.click(bar('past', 11));
@@ -301,7 +308,7 @@ describe('WhenItRunsPanel', () => {
 			expect(within(detail).getByText('Nightly Digest / second-run')).toBeInTheDocument();
 		});
 
-		it('does not refetch a closed hour when the summary refreshes', async () => {
+		it('refetches a closed hour when the summary refreshes: a run in it can finish later', async () => {
 			const { rerender } = renderPanel();
 			fireEvent.click(bar('past', 9));
 			await waitFor(() => expect(getFleetHourRuns()).toHaveBeenCalledTimes(1));
@@ -313,8 +320,7 @@ describe('WhenItRunsPanel', () => {
 					onOpenPipeline={onOpenPipeline}
 				/>
 			);
-			await act(async () => {});
-			expect(getFleetHourRuns()).toHaveBeenCalledTimes(1);
+			await waitFor(() => expect(getFleetHourRuns()).toHaveBeenCalledTimes(2));
 		});
 
 		it('counts the fires still to come in the current hour', async () => {
@@ -406,6 +412,15 @@ describe('WhenItRunsPanel', () => {
 			expect(rows[1]).toHaveTextContent('4x');
 		});
 
+		it('says only heartbeats are due in a future hour that has nothing else', () => {
+			const fleet = makeFleet();
+			// Slot 4 is 18:00.
+			fleet.upcoming[4].heartbeat = { fires: 2, estRuntimeMs: 1_000 };
+			renderPanel(fleet);
+			fireEvent.click(bar('future', 18));
+			expect(screen.getByText('Only heartbeats are due in this hour.')).toBeInTheDocument();
+		});
+
 		it('says nothing is on a schedule for an empty hour', () => {
 			renderPanel();
 			fireEvent.click(bar('future', 18));
@@ -451,5 +466,37 @@ describe('WhenItRunsPanel', () => {
 
 		fireEvent.mouseLeave(bar('past', 9));
 		expect(screen.queryByTestId('cue-fleet-tooltip')).not.toBeInTheDocument();
+	});
+
+	describe('history unavailable', () => {
+		it('says so above the chart instead of drawing empty past bars as zero', () => {
+			renderPanel(makeEmptyFleet({ historyAvailable: false }));
+			expect(screen.getByTestId('cue-fleet-history-unavailable')).toHaveTextContent(
+				'Run history is unavailable'
+			);
+		});
+
+		it('says what ran in a past hour is unknown, without asking the database', async () => {
+			renderPanel(makeEmptyFleet({ historyAvailable: false }));
+			fireEvent.click(bar('past', 11));
+			expect(
+				screen.getByText('Run history is unavailable, so what ran in this hour is unknown.')
+			).toBeInTheDocument();
+			expect(screen.queryByText('Nothing ran in this hour.')).not.toBeInTheDocument();
+			await act(async () => {});
+			expect(getFleetHourRuns()).not.toHaveBeenCalled();
+		});
+
+		it('shows no notice while history reads', () => {
+			renderPanel();
+			expect(screen.queryByTestId('cue-fleet-history-unavailable')).not.toBeInTheDocument();
+		});
+	});
+
+	it('gives every bar a keyboard focus ring', () => {
+		renderPanel();
+		expect(bar('past', 9)).toHaveClass('focus-ring-inset');
+		expect(bar('future', 16)).toHaveClass('focus-ring-inset');
+		expect(bar('past', 9)).not.toHaveClass('outline-none');
 	});
 });

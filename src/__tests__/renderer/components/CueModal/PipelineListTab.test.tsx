@@ -1200,7 +1200,7 @@ describe('PipelineListTab By agent headers', () => {
 			expect(header('charlie').getByText('0 pipelines')).toBeInTheDocument();
 			expect(
 				header('charlie').getByText(
-					'No pipeline runs on this agent. Its cue.yaml has no subscription for it.'
+					'Owns no pipeline: its cue.yaml declares no subscription for this agent.'
 				)
 			).toBeInTheDocument();
 			// Actions still reach an agent with nothing to list.
@@ -1275,7 +1275,7 @@ describe('PipelineListTab By agent headers', () => {
 			expect(section('alpha')).not.toHaveAttribute('data-focused');
 			expect(section('charlie')).not.toHaveAttribute('data-focused');
 			expect(scrollIntoView).toHaveBeenCalledOnce();
-			expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+			expect(scrollIntoView).toHaveBeenCalledWith({ behavior: 'auto', block: 'nearest' });
 			expect(scrollIntoView.mock.contexts[0]).toBe(section('bravo'));
 		});
 

@@ -270,6 +270,13 @@ const CREATE_CUE_TELEMETRY_OUTBOX_INDEX_SQL = `
 
 let db: Database.Database | null = null;
 let logFn: ((level: string, message: string) => void) | null = null;
+/** The file the engine last opened, so the history reader follows a path override. */
+let lastDbPath: string | null = null;
+/**
+ * A read-only connection onto the same file, opened only while the engine's
+ * own connection is closed (Cue switched off). See {@link historyDb}.
+ */
+let historyReader: Database.Database | null = null;
 
 function log(level: string, message: string): void {
 	if (logFn) {
@@ -293,7 +300,11 @@ export function initCueDb(
 
 	if (onLog) logFn = onLog;
 
+	// The engine's own connection takes over; the stand-in reader is not needed.
+	closeHistoryReader();
+
 	const dbPath = resolveCueDbPath(dbPathOverride);
+	lastDbPath = dbPath;
 	const dir = path.dirname(dbPath);
 	if (!fs.existsSync(dir)) {
 		fs.mkdirSync(dir, { recursive: true });
@@ -368,6 +379,7 @@ export function closeCueDb(): void {
 		db = null;
 		log('info', 'Cue database closed');
 	}
+	closeHistoryReader();
 }
 
 /**
@@ -375,6 +387,58 @@ export function closeCueDb(): void {
  */
 export function isCueDbReady(): boolean {
 	return db !== null;
+}
+
+function closeHistoryReader(): void {
+	if (!historyReader) return;
+	try {
+		historyReader.close();
+	} catch {
+		// Already unusable; nothing else holds it.
+	}
+	historyReader = null;
+}
+
+/**
+ * The connection history reads go through: the engine's own while Cue is on,
+ * else a lazily opened READ-ONLY connection onto the same file. Stopping the
+ * engine closes its connection, and without this every history read returned
+ * empty, so the Dashboard drew zero runs over history that was still on disk.
+ *
+ * Read-only on purpose: it never creates the file, runs a migration or takes
+ * a write lock, so it cannot race the engine when Cue comes back on (which
+ * closes it first, in {@link initCueDb}). Returns null when there is no
+ * history to read (the file is missing, or not a Cue database), so a caller
+ * can say "unavailable" rather than show an empty history as zero.
+ */
+function historyDb(): Database.Database | null {
+	if (db) return db;
+	if (historyReader) return historyReader;
+	const dbPath = lastDbPath ?? resolveCueDbPath();
+	if (dbPath === ':memory:' || !fs.existsSync(dbPath)) return null;
+	let reader: Database.Database | null = null;
+	try {
+		reader = new Database(dbPath, { readonly: true, fileMustExist: true });
+		reader.prepare('SELECT 1 FROM cue_events LIMIT 1').get();
+	} catch (err) {
+		try {
+			reader?.close();
+		} catch {
+			// Opening failed; nothing to release.
+		}
+		log('warn', `Cue history unreadable while Cue is off: ${errorMessage(err)}`);
+		return null;
+	}
+	historyReader = reader;
+	return historyReader;
+}
+
+/**
+ * Whether Cue run history can be read right now: always while Cue is on, and
+ * while it is off when the database file exists and opens read-only.
+ */
+export function isCueHistoryReadable(): boolean {
+	return historyDb() !== null;
 }
 
 /**
@@ -413,6 +477,7 @@ export function isCueDbCorruptionError(err: unknown): boolean {
  *   file is then put back, because a fresh database would replay that WAL)
  */
 export function quarantineCorruptCueDb(dbPathOverride?: string): string | null {
+	closeHistoryReader();
 	if (db) {
 		try {
 			db.close();
@@ -933,7 +998,11 @@ export interface CueSubscriptionTriggerStat {
  * payload that is not JSON, and `IS 1` (not `= 1`) keeps rows with no flag:
  * `= 1` on a missing key is NULL, and `NOT NULL` would drop the row.
  */
-const CUE_EVENT_DROPPED_FROM_QUEUE_SQL = `(payload IS NOT NULL AND json_valid(payload) AND json_extract(payload, '$.droppedFromQueue') IS 1)`;
+function droppedFromQueueSql(alias?: string): string {
+	const payload = alias ? `${alias}.payload` : 'payload';
+	return `(${payload} IS NOT NULL AND json_valid(${payload}) AND json_extract(${payload}, '$.droppedFromQueue') IS 1)`;
+}
+const CUE_EVENT_DROPPED_FROM_QUEUE_SQL = droppedFromQueueSql();
 
 /**
  * Per-subscription trigger counts and last-trigger times across all retained
@@ -954,8 +1023,9 @@ const CUE_EVENT_DROPPED_FROM_QUEUE_SQL = `(payload IS NOT NULL AND json_valid(pa
  * parsed every payload: about 600ms of main-process block on a 200k-row DB.
  */
 export function getCueSubscriptionTriggerStats(): CueSubscriptionTriggerStat[] {
-	if (!db) return [];
-	const rows = db
+	const reader = historyDb();
+	if (!reader) return [];
+	const rows = reader
 		.prepare(
 			`SELECT session_id, subscription_name,
 				COUNT(*) AS trigger_count,
@@ -1157,7 +1227,11 @@ export function getCueEventBucketCounts(options: {
  * discarded work are left out the same way {@link getCueSubscriptionTriggerStats}
  * leaves them out.
  */
-const CUE_EVENT_IS_RUN_SQL = `(status IN ('running','completed','failed','timeout','stopped') AND (status != 'timeout' OR NOT ${CUE_EVENT_DROPPED_FROM_QUEUE_SQL}))`;
+function isRunSql(alias?: string): string {
+	const status = alias ? `${alias}.status` : 'status';
+	return `(${status} IN ('running','completed','failed','timeout','stopped') AND (${status} != 'timeout' OR NOT ${droppedFromQueueSql(alias)}))`;
+}
+const CUE_EVENT_IS_RUN_SQL = isRunSql();
 
 /** Wall-clock time of a finished run, 0 while it is still running. */
 const CUE_EVENT_RUNTIME_SQL = `CASE WHEN completed_at IS NOT NULL AND completed_at >= created_at THEN completed_at - created_at ELSE 0 END`;
@@ -1183,9 +1257,10 @@ export function getCueFleetRunBuckets(options: {
 	runtimeMs: number;
 	failed: number;
 }> {
-	if (!db) return [];
+	const reader = historyDb();
+	if (!reader) return [];
 	const bucketMs = Math.max(1, Math.floor(options.bucketMs));
-	const rows = db
+	const rows = reader
 		.prepare(
 			`SELECT CAST(created_at / ${bucketMs} AS INTEGER) * ${bucketMs} AS bucket_start,
 				type = 'time.heartbeat' AS heartbeat,
@@ -1233,9 +1308,10 @@ export function getCueFleetSubscriptionRuns(options: {
 	failed: number;
 	lastAtMs: number;
 }> {
-	if (!db) return [];
+	const reader = historyDb();
+	if (!reader) return [];
 	const heartbeatClause = options.includeHeartbeats ? '' : `AND type != 'time.heartbeat'`;
-	const rows = db
+	const rows = reader
 		.prepare(
 			`SELECT session_id, subscription_name, MAX(type) AS event_type,
 				COUNT(*) AS runs,
@@ -1276,6 +1352,11 @@ export function getCueFleetSubscriptionRuns(options: {
  * by its `parent_event_id`, grouped by the parent and child subscriptions.
  * Confirms the declared "what triggers what" edges. The child side is bounded
  * by `idx_cue_events_created` and the parent side is a primary-key lookup.
+ *
+ * Only children that are runs count: a queued item a cleanup discarded also
+ * carries a `parent_event_id`, and counting it would confirm a step that never
+ * ran. A two-phase run's output row (`<name>:output`, same agent, parented to
+ * the main run) is one run in two rows, not a chain step, so it is left out.
  */
 export function getCueObservedChainEdges(sinceMs: number): Array<{
 	parentSessionId: string;
@@ -1285,8 +1366,9 @@ export function getCueObservedChainEdges(sinceMs: number): Array<{
 	runs: number;
 	lastAtMs: number;
 }> {
-	if (!db) return [];
-	const rows = db
+	const reader = historyDb();
+	if (!reader) return [];
+	const rows = reader
 		.prepare(
 			`SELECT p.session_id AS parent_session, p.subscription_name AS parent_sub,
 				c.session_id AS child_session, c.subscription_name AS child_sub,
@@ -1294,6 +1376,8 @@ export function getCueObservedChainEdges(sinceMs: number): Array<{
 			FROM cue_events c
 			JOIN cue_events p ON p.id = c.parent_event_id
 			WHERE c.created_at >= ? AND c.parent_event_id IS NOT NULL
+				AND ${isRunSql('c')}
+				AND NOT (c.session_id = p.session_id AND c.subscription_name = p.subscription_name || ':output')
 			GROUP BY p.session_id, p.subscription_name, c.session_id, c.subscription_name`
 		)
 		.all(sinceMs) as Array<{
@@ -1495,13 +1579,15 @@ export interface CueFailureStreakRecord {
  *
  * Unlike the activity log's 1000-row window, this covers the whole retention
  * period, so a busy agent cannot push a failing subscription out of view.
- * Returns `[]` when the DB is not initialized.
+ * Returns `[]` when there is no history to read. While Cue is off it reads
+ * through the read-only history connection (see `historyDb()`).
  */
 export function getCueFailureStreakRecords(orphanedMessage: string): CueFailureStreakRecord[] {
-	if (!db) return [];
+	const reader = historyDb();
+	if (!reader) return [];
 	// CASE, not AND: SQLite does not promise to short-circuit AND, and
 	// json_extract raises on a malformed payload.
-	const rows = db
+	const rows = reader
 		.prepare(
 			`WITH runs AS (
 			   SELECT rowid AS seq, session_id, subscription_name, status, error_message,

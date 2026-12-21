@@ -20,6 +20,8 @@ export interface FleetStatStripProps {
 	agentCount: number | null;
 	runs24h: number | null;
 	heartbeatRuns24h: number | null;
+	/** Run history could not be read: say so where the run count would be. */
+	historyUnavailable?: boolean;
 	running: number;
 	queued: number;
 	failing: number | null;
@@ -31,6 +33,7 @@ export function FleetStatStrip({
 	agentCount,
 	runs24h,
 	heartbeatRuns24h,
+	historyUnavailable = false,
 	running,
 	queued,
 	failing,
@@ -46,6 +49,16 @@ export function FleetStatStrip({
 		>
 			<span className={item}>{plural(pipelineCount, 'pipeline')}</span>
 			{agentCount !== null && <span className={item}>{plural(agentCount, 'agent')}</span>}
+			{historyUnavailable && (
+				<span
+					className={item}
+					style={{ color: theme.colors.warning }}
+					title="The Cue database could not be read, so past runs are not counted."
+					data-testid="cue-fleet-strip-history-unavailable"
+				>
+					run history unavailable
+				</span>
+			)}
 			{runs24h !== null && (
 				<span
 					className={item}

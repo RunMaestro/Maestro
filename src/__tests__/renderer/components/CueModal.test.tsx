@@ -398,6 +398,48 @@ describe('CueModal', () => {
 			expect(screen.getByTestId('cue-pipeline-editor')).toBeInTheDocument();
 		});
 
+		it('waits for the graph to load before opening a pipeline a panel names', async () => {
+			let resolveGraph: (value: unknown) => void = () => {};
+			mockGetGraphData.mockReturnValue(new Promise((resolve) => (resolveGraph = resolve)));
+			mockUseCueReturn = { ...defaultUseCueReturn, sessions: [mockSession] };
+			mockGetFleetSummary.mockResolvedValue(
+				makeFleet({ chains: { chains: [makeChain()], chainingPipelines: 1, totalPipelines: 1 } })
+			);
+
+			render(<CueModal theme={mockTheme} onClose={mockOnClose} />);
+			// Clicked before the graph data arrives: the name cannot resolve yet.
+			fireEvent.click((await screen.findAllByTestId('cue-chain-node'))[0]);
+			expect(screen.getByTestId('cue-pipeline-editor')).toBeInTheDocument();
+			expect(capturedEditorProps.initialGraphTarget).toBeUndefined();
+
+			await act(async () => {
+				resolveGraph([
+					{
+						sessionId: 'sess-1',
+						sessionName: 'Test Session',
+						toolType: 'claude-code',
+						subscriptions: [
+							{
+								name: 'nightly-digest',
+								event: 'time.heartbeat',
+								enabled: true,
+								prompt: '',
+								agent_id: 'sess-1',
+								pipeline_name: 'Nightly Digest',
+								interval_minutes: 5,
+								action: 'command',
+								command: { mode: 'shell', shell: 'echo hi' },
+							},
+						],
+					},
+				]);
+			});
+			await waitFor(() =>
+				expect(capturedEditorProps.initialGraphTarget?.id).toBe('pipeline-Nightly Digest')
+			);
+			mockGetGraphData.mockResolvedValue([]);
+		});
+
 		it('opens a not-owner agent from Needs attention on its Pipeline List section', async () => {
 			mockUseCueReturn = {
 				...defaultUseCueReturn,
@@ -474,6 +516,43 @@ describe('CueModal', () => {
 
 			expect(screen.getByRole('radio', { name: 'Flat' })).toHaveAttribute('aria-checked', 'true');
 			expect(document.querySelector('[data-focused]')).toBeNull();
+		});
+
+		it('drops the focus when an agent section jumps to the graph', async () => {
+			mockUseCueReturn = {
+				...defaultUseCueReturn,
+				sessions: [mockSession, { ...mockSession, sessionId: 'sess-2', sessionName: 'Bravo' }],
+			};
+			mockCueModalData.value = { initialTab: 'pipeline-list', focusSessionId: 'sess-2' };
+			render(<CueModal theme={mockTheme} onClose={mockOnClose} />);
+			const section = await agentSection('sess-2');
+			expect(section.getAttribute('data-focused')).toBe('true');
+
+			fireEvent.click(within(section).getByTestId('pipeline-section-graph'));
+			expect(screen.getByTestId('cue-pipeline-editor')).toBeInTheDocument();
+			fireEvent.click(screen.getByText('Pipeline List'));
+
+			await waitFor(() =>
+				expect(screen.getByRole('radiogroup', { name: 'Group pipelines' })).toBeInTheDocument()
+			);
+			expect(document.querySelector('[data-focused]')).toBeNull();
+		});
+
+		it('refreshes the graph data after Remove cue.yaml, not only the agent list', async () => {
+			mockUseCueReturn = { ...defaultUseCueReturn, sessions: [mockSession] };
+			mockShowConfirmation.mockImplementationOnce((_msg: string, onConfirm: () => void) => {
+				void onConfirm();
+			});
+			render(<CueModal theme={mockTheme} onClose={mockOnClose} />);
+			await openPipelineListByAgent();
+			const section = await agentSection('sess-1');
+			const graphFetches = mockGetGraphData.mock.calls.length;
+
+			fireEvent.click(within(section).getByTestId('pipeline-section-remove-cue'));
+
+			await waitFor(() => expect(mockDeleteYaml).toHaveBeenCalled());
+			await waitFor(() => expect(mockGetGraphData.mock.calls.length).toBeGreaterThan(graphFetches));
+			expect(mockRefresh).toHaveBeenCalled();
 		});
 
 		it('marks nothing when opened without an agent', async () => {

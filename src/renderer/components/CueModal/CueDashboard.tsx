@@ -151,8 +151,15 @@ export function CueDashboard({
 				theme={theme}
 				pipelineCount={dashboardPipelines.length}
 				agentCount={fleet?.agentCount ?? null}
-				runs24h={fleet ? fleet.totals.work.runs + fleet.totals.heartbeat.runs : null}
-				heartbeatRuns24h={fleet?.totals.heartbeat.runs ?? null}
+				runs24h={
+					fleet && fleet.historyAvailable !== false
+						? fleet.totals.work.runs + fleet.totals.heartbeat.runs
+						: null
+				}
+				heartbeatRuns24h={
+					fleet && fleet.historyAvailable !== false ? fleet.totals.heartbeat.runs : null
+				}
+				historyUnavailable={fleet?.historyAvailable === false}
 				running={activeRuns.length}
 				queued={queued}
 				failing={
@@ -180,6 +187,7 @@ export function CueDashboard({
 							groups={fleet.attention}
 							onOpenPipeline={onOpenPipeline}
 							onOpenAgent={onOpenAgent}
+							historyUnavailable={fleet.historyAvailable === false}
 						/>
 					</div>
 				</>

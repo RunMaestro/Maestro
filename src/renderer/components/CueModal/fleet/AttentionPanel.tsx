@@ -22,6 +22,8 @@ export interface AttentionPanelProps {
 	groups: CueAttentionGroup[];
 	onOpenPipeline: (pipelineName: string) => void;
 	onOpenAgent: (sessionId: string) => void;
+	/** Run history could not be read: the late and silent checks were skipped. */
+	historyUnavailable?: boolean;
 }
 
 function severityColor(severity: CueAttentionSeverity, theme: Theme): string {
@@ -45,6 +47,7 @@ export function AttentionPanel({
 	groups,
 	onOpenPipeline,
 	onOpenAgent,
+	historyUnavailable = false,
 }: AttentionPanelProps) {
 	const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
 	const toggle = (kind: string) =>
@@ -66,6 +69,15 @@ export function AttentionPanel({
 			>
 				Needs attention
 			</h3>
+			{historyUnavailable && (
+				<div
+					className="text-xs mb-2"
+					style={{ color: theme.colors.textDim }}
+					data-testid="cue-fleet-attention-history-unavailable"
+				>
+					Run history is unavailable, so late and silent triggers are not checked.
+				</div>
+			)}
 			{groups.length === 0 ? (
 				<div
 					className="flex items-center gap-2 py-4 text-sm"
@@ -73,7 +85,11 @@ export function AttentionPanel({
 					data-testid="cue-fleet-all-good"
 				>
 					<CheckCircle2 className="w-4 h-4 flex-shrink-0" />
-					<span>All good. Nothing failing, late, unowned or switched off.</span>
+					<span>
+						{historyUnavailable
+							? 'Nothing failing, unowned or switched off.'
+							: 'All good. Nothing failing, late, unowned or switched off.'}
+					</span>
 				</div>
 			) : (
 				<ul className="max-h-[340px] overflow-y-auto pr-1">

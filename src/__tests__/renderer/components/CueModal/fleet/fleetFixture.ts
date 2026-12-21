@@ -78,6 +78,7 @@ export function makeEmptyFleet(overrides: Partial<CueFleetSummary> = {}): CueFle
 	return {
 		generatedAtMs: FLEET_NOW_MS,
 		engineEnabled: true,
+		historyAvailable: true,
 		retentionDays: 14,
 		pipelineCount: 0,
 		agentCount: 0,

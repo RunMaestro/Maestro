@@ -211,6 +211,48 @@ describe('getStatus', () => {
 			expect(status.failingSubscriptions?.map((f) => f.subscriptionName)).toEqual(['broken']);
 		});
 
+		it("counts a failing fan-out that another agent's cue.yaml sends to this agent", () => {
+			// s2 owns "release" and fans it out to s1 by id; s1's own cue.yaml does
+			// not mention it. The dispatcher records the run (and its failure) on s1.
+			const release = sub('release', {
+				agent_id: 's2',
+				fan_out: ['Old Name'],
+				fan_out_ids: ['s1'],
+			});
+			const svc = createCueQueryService(
+				makeDeps({
+					getAllSessions: () => [makeSession('s1'), makeSession('s2')],
+					getSessionStates: () =>
+						new Map([
+							['s1', makeState(makeConfig([sub('own')]))],
+							['s2', makeState(makeConfig([release]))],
+						]),
+					getFailureStreaks: (sessionId) => (sessionId === 's1' ? [streak('release', true)] : []),
+				})
+			);
+			const s1 = svc.getStatus().find((s) => s.sessionId === 's1')!;
+			expect(s1.failingSubscriptions?.map((f) => f.subscriptionName)).toEqual(['release']);
+		});
+
+		it('ignores a fan-out from another cue.yaml that does not land on this agent, or is switched off', () => {
+			const elsewhere = sub('elsewhere', { agent_id: 's2', fan_out: ['Session-s3'] });
+			const off = sub('off', { agent_id: 's2', fan_out: ['Session-s1'], enabled: false });
+			const svc = createCueQueryService(
+				makeDeps({
+					getAllSessions: () => [makeSession('s1'), makeSession('s2'), makeSession('s3')],
+					getSessionStates: () =>
+						new Map([
+							['s1', makeState(makeConfig([sub('own')]))],
+							['s2', makeState(makeConfig([elsewhere, off]))],
+						]),
+					getFailureStreaks: (sessionId) =>
+						sessionId === 's1' ? [streak('elsewhere', true), streak('off', true)] : [],
+				})
+			);
+			const s1 = svc.getStatus().find((s) => s.sessionId === 's1')!;
+			expect(s1).not.toHaveProperty('failingSubscriptions');
+		});
+
 		it('omits the field when nothing is failing', () => {
 			const svc = createCueQueryService(
 				makeDeps({

@@ -234,6 +234,7 @@ export function createCueSessionRuntimeService(
 			config,
 			configRoot: undefined,
 			triggerSources: [],
+			sourcesBySubscription: new Map(),
 			ownershipWarning,
 		};
 
@@ -306,6 +307,7 @@ export function createCueSessionRuntimeService(
 			if (source) {
 				source.start();
 				state.triggerSources.push(source);
+				state.sourcesBySubscription?.set(sub.name, source);
 			}
 		}
 
@@ -368,6 +370,7 @@ export function createCueSessionRuntimeService(
 			source.stop();
 		}
 		state.triggerSources = [];
+		state.sourcesBySubscription?.clear();
 
 		deps.clearFanInState(sessionId);
 		deps.clearQueue(sessionId, true);

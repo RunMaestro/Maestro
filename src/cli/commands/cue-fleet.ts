@@ -22,7 +22,30 @@ interface CueFleetOptions {
 
 /** `2026-12-21`, `2026-12-21T14:30`, `2026-12-21 14:30:00Z`, `...+01:00`. */
 const ISO_TIMESTAMP =
-	/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?(?:Z|[+-]\d{2}:?\d{2})?$/i;
+	/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?)?(?:Z|[+-]\d{2}:?\d{2})?$/i;
+
+/**
+ * Whether the parts name a real calendar day and clock time. V8's Date.parse
+ * rolls an impossible one over ("2026-02-30" is March 2), which would list a
+ * different hour than the one asked for.
+ */
+function isRealDateTime(y: number, m: number, d: number, hh = 0, mm = 0, ss = 0): boolean {
+	if (m < 1 || m > 12 || d < 1) return false;
+	const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+	return d <= daysInMonth && hh <= 23 && mm <= 59 && ss <= 59;
+}
+
+/** Local hour start of the most recent instant at or before `nowMs` whose local hour is `hour`. */
+function mostRecentLocalHour(hour: number, nowMs: number): number | null {
+	// Walk back in quarter hours rather than whole hours: a zone whose DST
+	// shift is 30 minutes (Lord Howe) has hours that start on the half hour
+	// in UTC terms, and an hour-sized step would land mid-hour or skip one.
+	const step = 15 * 60_000;
+	for (let t = nowMs; t > nowMs - 25 * HOUR_MS; t -= step) {
+		if (new Date(t).getHours() === hour) return startOfLocalHour(t);
+	}
+	return null;
+}
 
 /**
  * The local hour `--hour` names: `HH` (0-23) is the most recent such hour in
@@ -34,19 +57,18 @@ export function resolveFleetHourStart(input: string, nowMs: number = Date.now())
 	if (/^\d{1,2}$/.test(trimmed)) {
 		const hour = Number(trimmed);
 		if (hour > 23) return null;
-		let start = startOfLocalHour(nowMs);
-		for (let i = 0; i < 25 && new Date(start).getHours() !== hour; i++) start -= HOUR_MS;
-		return new Date(start).getHours() === hour ? start : null;
+		return mostRecentLocalHour(hour, nowMs);
 	}
 	// ISO-shaped only: V8's Date.parse reads loose input such as "-1" or
 	// "abc 12" as dates in 2001, which would list the wrong hour silently.
-	if (!ISO_TIMESTAMP.test(trimmed)) return null;
+	const iso = ISO_TIMESTAMP.exec(trimmed);
+	if (!iso) return null;
+	const [y, m, d] = [iso[1], iso[2], iso[3]].map(Number);
+	const [hh, mm, ss] = [iso[4], iso[5], iso[6]].map((part) => (part ? Number(part) : 0));
+	if (!isRealDateTime(y, m, d, hh, mm, ss)) return null;
 	// A bare date is local midnight; Date.parse would read it as UTC midnight.
-	const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
-	if (dateOnly) {
-		const [, y, m, d] = dateOnly.map(Number);
-		const local = new Date(y, m - 1, d);
-		return local.getDate() === d ? local.getTime() : null;
+	if (iso[4] === undefined && /^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+		return new Date(y, m - 1, d).getTime();
 	}
 	const ms = Date.parse(trimmed);
 	return Number.isFinite(ms) ? startOfLocalHour(ms) : null;
@@ -61,14 +83,21 @@ function fail(error: unknown, json?: boolean): never {
 
 function printSummary(summary: CueFleetSummary, heartbeats: boolean): void {
 	const { totals } = summary;
+	const historyUnavailable = summary.historyAvailable === false;
 	const runs = totals.work.runs + (heartbeats ? totals.heartbeat.runs : 0);
 	const failing = summary.attention.find((g) => g.kind === 'failing')?.items.length ?? 0;
+	const runsPart = historyUnavailable
+		? 'run history unavailable'
+		: `${runs} runs, last 24h${heartbeats ? '' : ` (+${totals.heartbeat.runs} heartbeats)`}`;
 	console.log(
-		`${summary.pipelineCount} pipelines · ${summary.agentCount} agents · ${runs} runs, last 24h${
-			heartbeats ? '' : ` (+${totals.heartbeat.runs} heartbeats)`
-		} · ${summary.running} running · ${summary.queued} queued · ${failing} failing`
+		`${summary.pipelineCount} pipelines · ${summary.agentCount} agents · ${runsPart} · ${summary.running} running · ${summary.queued} queued · ${failing} failing`
 	);
 	if (!summary.engineEnabled) console.log('Cue engine is off: nothing below will fire.');
+	if (historyUnavailable) {
+		console.log(
+			'Run history is unavailable: the Cue database could not be read. Past hours below are not counted.'
+		);
+	}
 
 	console.log('\nWhen it runs (last 24h, local time)');
 	for (const hour of summary.hours) {

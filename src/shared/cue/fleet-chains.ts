@@ -4,7 +4,9 @@
  * An edge is DECLARED when a subscription's `agent.completed` trigger matches
  * another subscription's runs, by the same rule the engine applies
  * (`cue-completion-service.ts`): the upstream runs on one of the
- * `source_session` agents and, when `source_sub` is set, has one of those
+ * `source_session` agents (each entry an agent name or id; the
+ * `source_session_ids` mirror is not consulted there, so it is not here
+ * either) and, when `source_sub` is set, has one of those
  * names. Without `source_sub` every run on that agent counts, including the
  * listener's own runs, which is exactly the self-loop `source_sub` exists to
  * prevent. Such a loop is drawn as one.
@@ -19,6 +21,7 @@
  */
 
 import {
+	cueFleetPipelineKey,
 	resolveAgentIds,
 	type CueFleetAgent,
 	type CueFleetObservedEdge,
@@ -222,10 +225,7 @@ export function buildCueFleetChains(
 	for (const listener of fleetSubs) {
 		const { sub } = listener;
 		if (sub.event === 'agent.completed') {
-			const sources = resolveAgentIds(
-				[...asList(sub.source_session_ids), ...asList(sub.source_session)],
-				agents
-			);
+			const sources = resolveAgentIds(asList(sub.source_session), agents);
 			const sourceSubs = asList(sub.source_sub);
 			for (const sourceId of sources) {
 				const upstream = fleetSubs.filter(
@@ -325,7 +325,13 @@ export function buildCueFleetChains(
 			a.id.localeCompare(b.id)
 	);
 
-	const chaining = new Set(chains.flatMap((c) => c.pipelineNames));
-	const total = new Set(fleetSubs.map((s) => s.pipelineName));
+	// Counted per cue.yaml: two projects that each have a "Pipeline 1" are two.
+	const pipelineOfNode = new Map(fleetSubs.map((s) => [s.key, cueFleetPipelineKey(s)]));
+	const chaining = new Set(
+		chains.flatMap((c) =>
+			c.nodes.map((n) => pipelineOfNode.get(n.id)).filter((k) => k !== undefined)
+		)
+	);
+	const total = new Set(fleetSubs.map(cueFleetPipelineKey));
 	return { chains, chainingPipelines: chaining.size, totalPipelines: total.size };
 }

@@ -52,6 +52,7 @@ function sub(name: string, extra: Partial<CueSubscription> = {}): CueSubscriptio
 function fs(s: CueSubscription, ownerId = 'a', runsOn: string[] = [ownerId]): CueFleetSubscription {
 	return {
 		key: cueFleetSubscriptionKey(ownerId, s),
+		scope: ownerId,
 		pipelineName: s.pipeline_name ?? s.name,
 		ownerId,
 		ownerName: AGENTS.find((a) => a.id === ownerId)?.name ?? ownerId,
@@ -253,13 +254,32 @@ describe('deriveCueAttention', () => {
 			]);
 		});
 
-		it('describes a non-time trigger by its event', () => {
-			const watcher = fs(
-				sub('watch', { event: 'file.changed', interval_minutes: undefined, watch: '**/*.md' })
+		it('keeps a scheduled trigger that never ran in the warning group', () => {
+			const daily = fs(
+				sub('daily', {
+					event: 'time.scheduled',
+					interval_minutes: undefined,
+					schedule_times: ['09:00'],
+				})
 			);
-			const [group] = deriveCueAttention(input({ fleetSubs: [watcher] }));
-			expect(group.items[0].detail).toBe('file.changed, no run in the last 30 days');
+			const [group] = deriveCueAttention(input({ fleetSubs: [daily] }));
+			expect(group.kind).toBe('never-fired');
+			expect(group.severity).toBe('warning');
 		});
+
+		it.each(['file.changed', 'webhook', 'github.pull_request', 'task.pending', 'agent.completed'])(
+			'puts a silent %s trigger in the neutral waiting group, not never fired',
+			(event) => {
+				const listener = fs(
+					sub('listen', { event, interval_minutes: undefined } as Partial<CueSubscription>)
+				);
+				const groups = deriveCueAttention(input({ fleetSubs: [listener] }));
+				expect(kinds(groups)).toEqual(['awaiting-event']);
+				expect(groups[0].severity).toBe('muted');
+				expect(groups[0].label).toBe('waiting for its first event');
+				expect(groups[0].items[0].detail).toBe(`${event}, no event in the last 30 days`);
+			}
+		);
 
 		it('only counts live owners', () => {
 			const groups = deriveCueAttention(
@@ -423,6 +443,7 @@ describe('deriveCueAttention', () => {
 					),
 					fs(sub('off', { enabled: false })),
 					fs(sub('never')),
+					fs(sub('watch', { event: 'file.changed', interval_minutes: undefined })),
 					fs(sub('late')),
 				],
 				lastRuns: runs([['a', 'late', NOW - 5 * HOUR_MS]]),
@@ -448,12 +469,14 @@ describe('deriveCueAttention', () => {
 			'not-owner',
 			'switched-off',
 			'spent-once',
+			'awaiting-event',
 		]);
 		expect(groups.map((g) => g.severity)).toEqual([
 			'error',
 			'warning',
 			'warning',
 			'warning',
+			'muted',
 			'muted',
 			'muted',
 		]);

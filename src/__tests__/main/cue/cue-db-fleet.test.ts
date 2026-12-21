@@ -11,7 +11,9 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import * as fs from 'fs';
 import * as os from 'os';
+import * as path from 'path';
 import { canLoadNodeSqlite, nodeSqliteBetterSqlite3Mock } from '../../helpers/nodeSqlite';
 
 vi.mock('better-sqlite3', () => nodeSqliteBetterSqlite3Mock());
@@ -28,6 +30,8 @@ import {
 	getCueFleetRunBuckets,
 	getCueFleetSubscriptionRuns,
 	getCueObservedChainEdges,
+	getCueSubscriptionTriggerStats,
+	isCueHistoryReadable,
 } from '../../../main/cue/cue-db';
 // After the helpers import: the hoisted mock factory above reads it.
 import Database from 'better-sqlite3';
@@ -484,9 +488,118 @@ describe.skipIf(!canLoadNodeSqlite())('Cue fleet reads (real SQLite)', () => {
 			]);
 		});
 
+		it('leaves out a dropped queue item and a two-phase run output row', () => {
+			seed({ id: 'p', at: BASE_MS, finalStatus: 'completed' });
+			// A cleanup discarded the queued child: it never ran.
+			seed({
+				id: 'dropped',
+				at: BASE_MS + 1 * MIN,
+				sessionId: 'bravo',
+				subscriptionName: 'Inbox Sweep',
+				status: 'timeout',
+				payload: DROPPED_PAYLOAD,
+				parentEventId: 'p',
+			});
+			// The parent's own output phase: same agent, `<name>:output`.
+			seed({
+				id: 'p-output',
+				at: BASE_MS + 2 * MIN,
+				subscriptionName: 'Nightly Digest:output',
+				payload: JSON.stringify({ outputPromptPhase: true }),
+				parentEventId: 'p',
+				finalStatus: 'completed',
+			});
+			seed({
+				id: 'real',
+				at: BASE_MS + 3 * MIN,
+				sessionId: 'bravo',
+				subscriptionName: 'Inbox Sweep',
+				parentEventId: 'p',
+				finalStatus: 'failed',
+			});
+
+			expect(getCueObservedChainEdges(BASE_MS)).toEqual([
+				expect.objectContaining({
+					parentSubscription: 'Nightly Digest',
+					childSessionId: 'bravo',
+					childSubscription: 'Inbox Sweep',
+					runs: 1,
+				}),
+			]);
+		});
+
 		it('returns [] when the database is not open', () => {
 			closeCueDb();
 			expect(getCueObservedChainEdges(0)).toEqual([]);
 		});
+	});
+});
+
+describe.skipIf(!canLoadNodeSqlite())('Cue history while Cue is off (real SQLite file)', () => {
+	let dir: string;
+	let dbPath: string;
+
+	beforeEach(() => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		vi.setSystemTime(BASE_MS);
+		closeCueDb();
+		dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-history-'));
+		dbPath = path.join(dir, 'cue.db');
+	});
+
+	afterEach(() => {
+		closeCueDb();
+		vi.useRealTimers();
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	it('still reads the history on disk after the engine closes its connection', () => {
+		initCueDb(undefined, dbPath);
+		seed({ id: 'p', at: BASE_MS, finalStatus: 'completed', durationMs: 2_000 });
+		seed({
+			id: 'c',
+			at: BASE_MS + 1 * MIN,
+			sessionId: 'bravo',
+			subscriptionName: 'Inbox Sweep',
+			parentEventId: 'p',
+			finalStatus: 'completed',
+		});
+		closeCueDb();
+
+		expect(isCueHistoryReadable()).toBe(true);
+		const window = { sinceMs: BASE_MS - HOUR, untilMs: BASE_MS + HOUR };
+		expect(
+			getCueFleetRunBuckets({ ...window, bucketMs: BUCKET_MS }).reduce((n, b) => n + b.runs, 0)
+		).toBe(2);
+		expect(
+			getCueFleetSubscriptionRuns({ ...window, includeHeartbeats: true }).map((r) => r.runs)
+		).toEqual([1, 1]);
+		expect(getCueObservedChainEdges(BASE_MS - HOUR)).toHaveLength(1);
+		expect(getCueSubscriptionTriggerStats()).toHaveLength(2);
+	});
+
+	it('hands the file back to the engine when Cue comes back on', () => {
+		initCueDb(undefined, dbPath);
+		seed({ id: 'first', at: BASE_MS, finalStatus: 'completed' });
+		closeCueDb();
+		expect(getCueSubscriptionTriggerStats()).toHaveLength(1);
+
+		// Reopening for writes must not trip over the read-only stand-in.
+		initCueDb(undefined, dbPath);
+		seed({ id: 'second', at: BASE_MS + MIN, sessionId: 'bravo', finalStatus: 'completed' });
+		expect(getCueSubscriptionTriggerStats()).toHaveLength(2);
+	});
+
+	it('says history is unavailable when there is no database file, instead of reading it as empty', () => {
+		initCueDb(undefined, dbPath);
+		closeCueDb();
+		fs.rmSync(dbPath, { force: true });
+		fs.rmSync(`${dbPath}-wal`, { force: true });
+		fs.rmSync(`${dbPath}-shm`, { force: true });
+
+		expect(isCueHistoryReadable()).toBe(false);
+		expect(getCueSubscriptionTriggerStats()).toEqual([]);
+		// Never created as a side effect of the read.
+		expect(fs.existsSync(dbPath)).toBe(false);
 	});
 });

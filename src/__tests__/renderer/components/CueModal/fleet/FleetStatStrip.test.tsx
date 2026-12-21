@@ -85,6 +85,15 @@ describe('FleetStatStrip', () => {
 		expect(strip).toHaveTextContent('0 queued');
 	});
 
+	it('says run history is unavailable where the run count would be', () => {
+		renderStrip({ runs24h: null, heartbeatRuns24h: null, historyUnavailable: true });
+		const strip = screen.getByTestId('cue-fleet-strip');
+		expect(screen.getByTestId('cue-fleet-strip-history-unavailable')).toHaveTextContent(
+			'run history unavailable'
+		);
+		expect(strip).not.toHaveTextContent(/runs, last 24h/);
+	});
+
 	it('marks running work with the accent and a dot, and dims an idle fleet', () => {
 		const { rerender } = renderStrip({ running: 2 });
 		expect(screen.getByText(/2 running now/)).toHaveTextContent('● 2 running now');

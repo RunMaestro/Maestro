@@ -64,6 +64,7 @@ function fleetSub(
 ): CueFleetSubscription {
 	return {
 		key: cueFleetSubscriptionKey(ownerId, s),
+		scope: ownerId,
 		pipelineName: s.pipeline_name ?? s.name,
 		ownerId,
 		ownerName,
@@ -326,21 +327,28 @@ describe('resolveCueFleetSubscriptions', () => {
 
 	it('resolves fan-out targets by name or id into runsOn', () => {
 		const byName = sub('fan', { pipeline_name: 'Inbox Sweep', fan_out: ['Bravo', 'Charlie'] });
+		// The dispatcher walks `fan_out` by index: `fan_out_ids[i]` first, then
+		// the name. A stale id falls back to the name; extra ids are ignored.
 		const byId = sub('fan2', {
 			pipeline_name: 'Inbox Sweep',
-			fan_out: ['Bravo'],
-			fan_out_ids: ['c', 'a', 'zz'],
+			fan_out: ['Old Name', 'Bravo'],
+			fan_out_ids: ['c', 'zz', 'a'],
 		});
 		const result = resolveCueFleetSubscriptions([session('a', 'Alpha', [byName, byId])], AGENTS);
 		expect(result.find((r) => r.sub.name === 'fan')!.runsOn).toEqual(['b', 'c']);
-		// `fan_out_ids` wins over names; unknown ids are dropped.
-		expect(result.find((r) => r.sub.name === 'fan2')!.runsOn).toEqual(['c', 'a']);
+		expect(result.find((r) => r.sub.name === 'fan2')!.runsOn).toEqual(['c', 'b']);
 	});
 
-	it('falls back to the owner when no fan-out target resolves', () => {
+	it('runs a fan-out on nothing when no target resolves, as the dispatcher does', () => {
 		const s = sub('fan', { fan_out: ['Nobody'] });
 		const [r] = resolveCueFleetSubscriptions([session('a', 'Alpha', [s])], AGENTS);
-		expect(r.runsOn).toEqual(['a']);
+		expect(r.runsOn).toEqual([]);
+		expect(r.ownerId).toBe('a');
+	});
+
+	it('records the declaring cue.yaml as the scope', () => {
+		const [r] = resolveCueFleetSubscriptions([session('a', 'Alpha', [sub('beat')])], AGENTS);
+		expect(r.scope).toBe('/p/shared');
 	});
 
 	it('derives the pipeline from the subscription name when pipeline_name is unset', () => {
