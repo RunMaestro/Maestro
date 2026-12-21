@@ -849,7 +849,11 @@ describe('usePipelinePersistence', () => {
 			expect(h.setPipelineState).not.toHaveBeenCalled();
 			expect(h.setIsDirty).not.toHaveBeenCalled();
 			expect(mockNotifyToast).toHaveBeenCalledWith(
-				expect.objectContaining({ type: 'error', title: 'Cue discard failed' })
+				expect.objectContaining({
+					type: 'error',
+					title: 'Cue discard failed',
+					flashWhenToastsOff: true,
+				})
 			);
 		});
 

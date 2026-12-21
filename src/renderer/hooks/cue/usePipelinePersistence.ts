@@ -602,6 +602,9 @@ export function usePipelinePersistence({
 				type: 'error',
 				title: 'Cue discard failed',
 				message: `Could not reload the saved pipelines, so your edits are still here. ${message}`,
+				// The user pressed Discard and is waiting on it: say why nothing
+				// changed even with toasts off.
+				flashWhenToastsOff: true,
 			});
 		}
 	}, [sessions, setPipelineState, setIsDirty, savedStateRef, lastWrittenRootsRef]);
