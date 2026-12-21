@@ -245,8 +245,6 @@ export function sumCueFleetHours(hours: readonly CueFleetHour[]): CueFleetSummar
 export interface CueFleetSubscription {
 	/** {@link cueFleetSubscriptionKey}: scope, pipeline and name. */
 	key: string;
-	/** The cue.yaml it is declared in (its project root, else the listing agent's id). */
-	scope: string;
 	pipelineName: string;
 	ownerId: string;
 	ownerName: string;
@@ -337,7 +335,6 @@ export function resolveCueFleetSubscriptions(
 				ownerId;
 			byKey.set(key, {
 				key,
-				scope,
 				pipelineName: pipelineKeyForSubscription(sub),
 				ownerId,
 				ownerName,
@@ -347,16 +344,6 @@ export function resolveCueFleetSubscriptions(
 		}
 	}
 	return Array.from(byKey.values());
-}
-
-/**
- * A pipeline as the fleet counts it: its name within the cue.yaml that
- * declares it. Two projects that each have a "Pipeline 1" are two pipelines.
- */
-export function cueFleetPipelineKey(
-	fleetSub: Pick<CueFleetSubscription, 'scope' | 'pipelineName'>
-) {
-	return `${fleetSub.scope}\u0000${fleetSub.pipelineName}`;
 }
 
 /** `sessionId \0 subscriptionName`: how `cue_events` rows are keyed. */

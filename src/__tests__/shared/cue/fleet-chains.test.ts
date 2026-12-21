@@ -37,8 +37,6 @@ function fs(
 	const s = sub(name, { pipeline_name: pipeline, ...extra });
 	return {
 		key: cueFleetSubscriptionKey(ownerId, s),
-		// One shared cue.yaml unless a test says otherwise.
-		scope: '/p/shared',
 		pipelineName: pipeline,
 		ownerId,
 		ownerName: AGENTS.find((a) => a.id === ownerId)?.name ?? ownerId,
@@ -204,16 +202,18 @@ describe('buildCueFleetChains', () => {
 		expect(chains.flatMap((c) => c.edges)).toEqual([]);
 	});
 
-	it('counts same-named pipelines in two cue.yaml files as two', () => {
-		const here = { ...fs('beat', 'Pipeline 1', 'a'), scope: '/p/one' };
-		const there = { ...fs('beat', 'Pipeline 1', 'b'), scope: '/p/two' };
-		here.key = `/p/one\u0000Pipeline 1\u0000beat`;
-		there.key = `/p/two\u0000Pipeline 1\u0000beat`;
-		const fan = { ...fs('fan', 'Pipeline 1', 'a', {}, ['b', 'c']), scope: '/p/one' };
-		fan.key = `/p/one\u0000Pipeline 1\u0000fan`;
-		const { totalPipelines, chainingPipelines } = buildCueFleetChains([here, there, fan], AGENTS);
-		expect(totalPipelines).toBe(2);
-		// Only the first project's Pipeline 1 has a chain (the fan-out).
+	it('counts a pipeline that spans two cue.yaml files once, as the Pipeline Graph does', () => {
+		const start = { ...fs('start', 'Pipeline 1', 'a'), key: `/p/one\u0000Pipeline 1\u0000start` };
+		const next = {
+			...fs('next', 'Pipeline 1', 'b', {
+				event: 'agent.completed',
+				source_session: 'Alpha',
+				source_sub: 'start',
+			}),
+			key: `/p/two\u0000Pipeline 1\u0000next`,
+		};
+		const { totalPipelines, chainingPipelines } = buildCueFleetChains([start, next], AGENTS);
+		expect(totalPipelines).toBe(1);
 		expect(chainingPipelines).toBe(1);
 	});
 

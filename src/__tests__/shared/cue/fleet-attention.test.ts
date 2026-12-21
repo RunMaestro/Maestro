@@ -52,7 +52,6 @@ function sub(name: string, extra: Partial<CueSubscription> = {}): CueSubscriptio
 function fs(s: CueSubscription, ownerId = 'a', runsOn: string[] = [ownerId]): CueFleetSubscription {
 	return {
 		key: cueFleetSubscriptionKey(ownerId, s),
-		scope: ownerId,
 		pipelineName: s.pipeline_name ?? s.name,
 		ownerId,
 		ownerName: AGENTS.find((a) => a.id === ownerId)?.name ?? ownerId,

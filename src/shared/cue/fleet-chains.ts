@@ -21,7 +21,6 @@
  */
 
 import {
-	cueFleetPipelineKey,
 	resolveAgentIds,
 	type CueFleetAgent,
 	type CueFleetObservedEdge,
@@ -325,13 +324,10 @@ export function buildCueFleetChains(
 			a.id.localeCompare(b.id)
 	);
 
-	// Counted per cue.yaml: two projects that each have a "Pipeline 1" are two.
-	const pipelineOfNode = new Map(fleetSubs.map((s) => [s.key, cueFleetPipelineKey(s)]));
-	const chaining = new Set(
-		chains.flatMap((c) =>
-			c.nodes.map((n) => pipelineOfNode.get(n.id)).filter((k) => k !== undefined)
-		)
-	);
-	const total = new Set(fleetSubs.map(cueFleetPipelineKey));
+	// Counted by pipeline name, as the Pipeline Graph and List draw them: one
+	// pipeline may span several agents' cue.yaml files (a chain from one agent
+	// to the next), and it is still one pipeline.
+	const chaining = new Set(chains.flatMap((c) => c.pipelineNames));
+	const total = new Set(fleetSubs.map((s) => s.pipelineName));
 	return { chains, chainingPipelines: chaining.size, totalPipelines: total.size };
 }

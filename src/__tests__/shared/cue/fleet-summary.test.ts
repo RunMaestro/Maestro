@@ -64,7 +64,6 @@ function fleetSub(
 ): CueFleetSubscription {
 	return {
 		key: cueFleetSubscriptionKey(ownerId, s),
-		scope: ownerId,
 		pipelineName: s.pipeline_name ?? s.name,
 		ownerId,
 		ownerName,
@@ -344,11 +343,6 @@ describe('resolveCueFleetSubscriptions', () => {
 		const [r] = resolveCueFleetSubscriptions([session('a', 'Alpha', [s])], AGENTS);
 		expect(r.runsOn).toEqual([]);
 		expect(r.ownerId).toBe('a');
-	});
-
-	it('records the declaring cue.yaml as the scope', () => {
-		const [r] = resolveCueFleetSubscriptions([session('a', 'Alpha', [sub('beat')])], AGENTS);
-		expect(r.scope).toBe('/p/shared');
 	});
 
 	it('derives the pipeline from the subscription name when pipeline_name is unset', () => {

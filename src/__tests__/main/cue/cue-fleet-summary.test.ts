@@ -803,19 +803,21 @@ describe('history availability', () => {
 	});
 });
 
-describe('pipelines per cue.yaml', () => {
-	it('counts same-named pipelines in two projects as two', () => {
-		const here = sub({
-			name: 'beat',
+describe('pipelines across cue.yaml files', () => {
+	it('counts a pipeline that chains from one cue.yaml to another once', () => {
+		const start = sub({
+			name: 'start',
 			pipeline_name: 'Pipeline 1',
 			agent_id: 'alpha',
 			interval_minutes: 30,
 		});
-		const there = sub({
-			name: 'beat',
+		const next = sub({
+			name: 'next',
+			event: 'agent.completed',
 			pipeline_name: 'Pipeline 1',
 			agent_id: 'charlie',
-			interval_minutes: 30,
+			source_session: 'Alpha',
+			source_sub: 'start',
 		});
 		const summary = getCueFleetSummary(
 			makeSources({
@@ -824,13 +826,14 @@ describe('pipelines per cue.yaml', () => {
 					status('charlie', 'Charlie', { projectRoot: '/projects/other' }),
 				],
 				getGraphData: () => [
-					graphSession('alpha', 'Alpha', [here]),
-					graphSession('charlie', 'Charlie', [there]),
+					graphSession('alpha', 'Alpha', [start]),
+					graphSession('charlie', 'Charlie', [next]),
 				],
 			}),
 			NOW
 		);
-		expect(summary.pipelineCount).toBe(2);
-		expect(summary.chains.totalPipelines).toBe(2);
+		expect(summary.pipelineCount).toBe(1);
+		expect(summary.chains.totalPipelines).toBe(1);
+		expect(summary.chains.chainingPipelines).toBe(1);
 	});
 });
