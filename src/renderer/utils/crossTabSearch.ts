@@ -13,6 +13,7 @@
 import type { AITab, LogEntry } from '../types';
 import { compileSearchRegex } from '../components/FilePreview/search/queryMatch';
 import { getTabDisplayName } from './tabHelpers';
+import { stripMarkdown } from '../../shared/markdown';
 
 /** Characters of surrounding context kept on each side of a match in a snippet. */
 const SNIPPET_CONTEXT = 70;
@@ -27,7 +28,7 @@ export interface CrossTabSearchMatch {
 	logId: string;
 	timestamp: number;
 	source: LogEntry['source'];
-	/** Whitespace-collapsed text around the first match in this entry. */
+	/** Plain text (markdown removed, whitespace collapsed) around the first match in this entry. */
 	snippet: string;
 	/** `[start, end)` offsets of the match inside `snippet`. */
 	range: [number, number];
@@ -108,6 +109,27 @@ function buildSnippet(
 	};
 }
 
+/**
+ * Build the snippet a result row shows. Messages are markdown, and a row is
+ * plain text, so the snippet is cut from the message with its markdown, table
+ * pipes and HTML tags removed. When the match exists only in the raw source
+ * (the query targets the syntax itself, such as `**` or `|---|`), the raw
+ * text is used, so a hit never shows a snippet without its highlight.
+ */
+function buildReadableSnippet(
+	regex: RegExp,
+	text: string,
+	rawMatch: RegExpExecArray
+): ReturnType<typeof buildSnippet> {
+	const plain = stripMarkdown(text, { tables: 'flatten', htmlTags: 'strip' });
+	regex.lastIndex = 0;
+	const hit = regex.exec(plain);
+	if (hit && hit[0].length > 0) {
+		return buildSnippet(plain, hit.index, hit.index + hit[0].length);
+	}
+	return buildSnippet(text, rawMatch.index, rawMatch.index + rawMatch[0].length);
+}
+
 /** Count matches in `text`, stopping early once `limit` is reached. */
 function countMatches(regex: RegExp, text: string, limit: number): number {
 	regex.lastIndex = 0;
@@ -174,7 +196,7 @@ export function searchTabsMessages(
 				timestamp: log.timestamp,
 				source: log.source,
 				matchCount: countMatches(regex, text, 100),
-				...buildSnippet(text, first.index, first.index + first[0].length),
+				...buildReadableSnippet(regex, text, first),
 			});
 			emitted++;
 		}

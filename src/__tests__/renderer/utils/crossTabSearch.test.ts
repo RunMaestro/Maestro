@@ -94,6 +94,33 @@ describe('searchTabsMessages', () => {
 		expect(match.snippet.slice(start, end)).toBe('NEEDLE');
 	});
 
+	it('shows the snippet without markdown, table pipes or HTML tags', () => {
+		const text = [
+			'**4 commits came in from main:**',
+			'',
+			'| Commit | Change |',
+			'|---|---|',
+			'| 60659e5938 | **Draft Messages** opens on `Opt+Cmd+Shift+D` |',
+			'',
+			'<svg><text x="16">Draft Messages</text></svg>',
+		].join('\n');
+		const tabs = [createMockAITab({ id: 't1', logs: [log({ id: 'a', text })] })];
+		const [match] = searchTabsMessages(tabs, 'draft message').tabs[0].matches;
+		const [start, end] = match.range;
+		expect(match.snippet.slice(start, end)).toBe('Draft Message');
+		expect(match.snippet).not.toMatch(/\*\*|\||`|<\/?\w/);
+		expect(match.snippet).toContain('60659e5938 · Draft Messages opens on Opt+Cmd+Shift+D');
+	});
+
+	it('falls back to the raw text when only the markdown syntax matches', () => {
+		const tabs = [
+			createMockAITab({ id: 't1', logs: [log({ id: 'a', text: 'some **bold** words' })] }),
+		];
+		const [match] = searchTabsMessages(tabs, '**bold**').tabs[0].matches;
+		const [start, end] = match.range;
+		expect(match.snippet.slice(start, end)).toBe('**bold**');
+	});
+
 	it('marks snippets truncated when the entry is longer than the context window', () => {
 		const filler = 'x'.repeat(500);
 		const tabs = [
