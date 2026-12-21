@@ -1,6 +1,10 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { readFirstJsonlLine, transcriptFileStem } from '../storage/jsonl-stream';
+import {
+	readFirstJsonlLine,
+	transcriptFileStem,
+	uniqueTranscriptFiles,
+} from '../storage/jsonl-stream';
 import type { TranslationFs } from '../translation/fs-port';
 import { assertTranslationTarget } from '../translation/resource-projections';
 
@@ -99,15 +103,18 @@ export async function listCodexSessionFiles(
 					const dayStat = await (nativeFs ? nativeFs.lstat(dayDir) : fs.stat(dayDir));
 					if (!dayStat.isDirectory()) continue;
 
-					// Find session files
+					// Plain rollouts, and locally the ones Codex compressed (`.jsonl.zst`),
+					// one per session. A filesystem port reads raw bytes only, so it keeps
+					// to the plain ones.
 					const files = await filesystem.readdir(dayDir);
-					for (const file of files) {
-						if (file.endsWith('.jsonl')) {
-							sessionFiles.push({
-								filePath: paths.join(dayDir, file),
-								filename: file,
-							});
-						}
+					const rollouts = nativeFs
+						? files.filter((file) => file.endsWith('.jsonl'))
+						: uniqueTranscriptFiles(files);
+					for (const file of rollouts) {
+						sessionFiles.push({
+							filePath: paths.join(dayDir, file),
+							filename: file,
+						});
 					}
 				} catch (error) {
 					if (nativeFs) throw error;

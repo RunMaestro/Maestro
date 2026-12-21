@@ -159,7 +159,12 @@ afterEach(async () => {
 async function startEngine(extra: Record<string, unknown> = {}) {
 	const port = await freePort();
 	void cueEngineStart({ dataDir: tmp, statusPort: port, ...extra });
-	await vi.waitFor(() => expect(startCueTriggerInbox).toHaveBeenCalled());
+	// The first start in a file pays the engine's dynamic imports cold, which can pass
+	// vi.waitFor's 1s default on its own; the startup gets its own budget.
+	await vi.waitFor(() => expect(startCueTriggerInbox).toHaveBeenCalled(), {
+		timeout: 15_000,
+		interval: 5,
+	});
 	return `http://127.0.0.1:${port}`;
 }
 
