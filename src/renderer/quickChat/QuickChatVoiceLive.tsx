@@ -18,8 +18,9 @@
 import { QUICK_CHAT_SEND_COUNTDOWN_MS } from '../../shared/acappella/quick-chat-scope';
 import { VOICE_HUD_STATE_DESCRIPTIONS } from '../../shared/acappella/hud-state';
 import { humanizeDuration } from '../../shared/duration';
-import { useHeldCountdown, VoiceCountdownBar } from '../components/ACappella/VoiceCountdown';
+import { useHeldCountdown } from '../components/ACappella/VoiceCountdown';
 import { VoiceSendNowButton } from '../components/ACappella/VoiceHeldNotice';
+import { CountdownBar } from '../components/ui/CountdownBar';
 import type { QuickChatVoice } from '../hooks/voice/useQuickChatVoice';
 import type { Theme } from '../types';
 
@@ -67,11 +68,7 @@ export function QuickChatVoiceLive({
 				</div>
 				{countdown ? (
 					<div className="flex flex-col gap-1.5" data-testid="quick-chat-voice-countdown">
-						<VoiceCountdownBar
-							settlesAt={countdown.settlesAt}
-							color={c.accent}
-							trackColor={c.border}
-						/>
+						<CountdownBar endsAt={countdown.settlesAt} theme={theme} />
 						<div className="flex items-center gap-2 text-2xs" style={{ color: c.textDim }}>
 							<span className="flex-1">
 								Sends in{' '}

@@ -48,6 +48,7 @@ import { FILE_TREE_SINGLE_MIME, FILE_TREE_MULTI_MIME } from './types';
 
 // Sub-components
 import { RetryCountdown } from './components/RetryCountdown';
+import { FILE_TREE_RETRY_DELAY_MS } from '../../hooks/git/useFileTreeManagement';
 import { FileTreeLoadingProgress } from './components/FileTreeLoadingProgress';
 import {
 	FileTreeTruncatedBanner,
@@ -862,6 +863,7 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 					{session.fileTreeRetryAt && session.fileTreeRetryAt > Date.now() ? (
 						<RetryCountdown
 							retryAt={session.fileTreeRetryAt}
+							retryArmedAt={session.fileTreeRetryAt - FILE_TREE_RETRY_DELAY_MS}
 							theme={theme}
 							onRetryNow={() => {
 								setSessions((prev) =>

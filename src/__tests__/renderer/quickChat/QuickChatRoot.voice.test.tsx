@@ -206,7 +206,7 @@ describe('a live voice session', () => {
 		expect(countdown).toHaveTextContent('Sends in 3s');
 		expect(countdown).toHaveTextContent('Make a sound to wait');
 		expect(countdown).toHaveTextContent('send it');
-		expect(screen.getByTestId('voice-countdown-bar')).toBeInTheDocument();
+		expect(screen.getByTestId('countdown-bar')).toBeInTheDocument();
 		expect(screen.getByTestId('voice-hud-send-now')).toBeInTheDocument();
 	});
 

@@ -12,7 +12,8 @@
 import { Send } from 'lucide-react';
 
 import type { Theme } from '../../types';
-import { useHeldCountdown, VoiceCountdownBar } from './VoiceCountdown';
+import { CountdownBar } from '../ui/CountdownBar';
+import { useHeldCountdown } from './VoiceCountdown';
 
 export function VoiceHeldNotice({ theme, onSend }: { theme: Theme; onSend?: () => void }) {
 	const countdown = useHeldCountdown();
@@ -34,11 +35,7 @@ export function VoiceHeldNotice({ theme, onSend }: { theme: Theme; onSend?: () =
 				</span>
 				<VoiceSendNowButton theme={theme} onSend={onSend} />
 			</div>
-			<VoiceCountdownBar
-				settlesAt={settlesAt}
-				color={theme.colors.accent}
-				trackColor={theme.colors.border}
-			/>
+			<CountdownBar endsAt={settlesAt} theme={theme} />
 		</div>
 	);
 }

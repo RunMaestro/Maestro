@@ -177,6 +177,8 @@ describe('scheduleRetryForError - classification gating', () => {
 		expect(entry?.status).toBe('scheduled');
 		expect(entry?.attempt).toBe(0);
 		expect(entry?.nextRetryAt).toBe(NOW + availabilityDelayMs(0));
+		// The card's countdown bar measures the share of THIS wait left from it.
+		expect(getOutage(entry!.outageId)?.retryArmedAt).toBe(NOW);
 	});
 
 	it('schedules a token-exhaustion retry for quota messages', () => {
@@ -601,6 +603,8 @@ describe('firing the retry', () => {
 		const entry = getRetryEntry('s9f', 't1')!;
 		expect(entry.status).toBe('scheduled');
 		expect(entry.nextRetryAt).toBe(Date.now() + 10 * 1000);
+		// The short re-wait is a new wait: its bar starts over from now.
+		expect(getOutage(entry.outageId)?.retryArmedAt).toBe(Date.now());
 		expect(entry.attempt).toBe(0);
 		expect(useSessionStore.getState().sessions[0].executionQueue.map((i) => i.id)).toEqual([
 			'item-1',

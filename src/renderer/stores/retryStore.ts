@@ -231,6 +231,12 @@ export interface OutageRecord {
 	attempts: number;
 	/** Epoch ms the next resend fires (meaningful only while `status==='active'`). */
 	nextRetryAt: number;
+	/**
+	 * Epoch ms the wait for {@link nextRetryAt} began, so the card's countdown
+	 * bar shows the share of THIS wait left, even when the card mounts partway
+	 * through it. Absent on records written before it existed.
+	 */
+	retryArmedAt?: number;
 	status: OutageStatus;
 	/** Epoch ms the outage resolved (set when status leaves 'active'). */
 	resolvedAt?: number;
@@ -908,6 +914,7 @@ function armRetry(
 		startedAt,
 		attempts: attempt,
 		nextRetryAt,
+		retryArmedAt: now,
 		status: 'active',
 		resolvedAt: undefined,
 		lastMessage: error.message,
@@ -1045,7 +1052,8 @@ function rescheduleAfterFailedDispatch(key: string, reason: string): void {
 	const entry = getRetry(key);
 	if (!entry) return;
 
-	const nextRetryAt = Date.now() + DISPATCH_FAILURE_RETRY_DELAY_MS;
+	const retryArmedAt = Date.now();
+	const nextRetryAt = retryArmedAt + DISPATCH_FAILURE_RETRY_DELAY_MS;
 	logger.warn('[retry] Resend could not be dispatched; rescheduling', undefined, {
 		key,
 		reason,
@@ -1053,7 +1061,7 @@ function rescheduleAfterFailedDispatch(key: string, reason: string): void {
 	});
 
 	setRetry(key, { ...entry, status: 'scheduled', nextRetryAt });
-	patchOutageRecord(entry.outageId, { nextRetryAt });
+	patchOutageRecord(entry.outageId, { nextRetryAt, retryArmedAt });
 	scheduleTimer(key, DISPATCH_FAILURE_RETRY_DELAY_MS);
 }
 

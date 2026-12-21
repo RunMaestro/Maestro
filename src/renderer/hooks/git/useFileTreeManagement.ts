@@ -50,7 +50,7 @@ import {
  * Retry delay for file tree errors (20 seconds).
  * After an error, we wait this long before attempting to reload.
  */
-const FILE_TREE_RETRY_DELAY_MS = 20000;
+export const FILE_TREE_RETRY_DELAY_MS = 20000;
 
 /**
  * Maximum number of sessions whose fileTree stays resident in renderer RAM.
