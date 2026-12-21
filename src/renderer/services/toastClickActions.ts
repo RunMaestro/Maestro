@@ -77,9 +77,9 @@ export function dispatchToastClickAction(
 				return false;
 			}
 			switchToSession(session.id);
+			// Edit Agent opens as the review alone, with no settings tab, so no tab is asked for.
 			useModalStore.getState().openModal('editAgent', {
 				session,
-				initialTab: 'provider',
 				translationReview: { tabId: action.tabId, provider: action.provider },
 			});
 			return true;

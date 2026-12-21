@@ -9,8 +9,6 @@ import { Info, Copy, Check, X } from 'lucide-react';
 import { GhostIconButton } from '../ui/GhostIconButton';
 import { isCotExportAvailable } from './AgentCotExportSection';
 import { MiniBadge } from '../ui/MiniBadge';
-import { Spinner } from '../ui/Spinner';
-import { StatCardGrid } from '../widgets';
 import { resilienceEnabled } from '../../../shared/agentConstants';
 import { claudeTurnMayUseTui } from '../../../shared/claudeTokenMode';
 import { normalizeAdditionalDirectories } from '../../../shared/additionalDirectories';
@@ -22,8 +20,8 @@ import {
 	type PeerGrantAccessMap,
 	type PeerGrantField,
 } from '../../../shared/peerAgents';
-import { formatCount, formatTokensCompact } from '../../../shared/formatters';
-import { getActiveTab } from '../../utils/tabHelpers';
+import { formatTokensCompact } from '../../../shared/formatters';
+import { getActiveTab, getTabDisplayName } from '../../utils/tabHelpers';
 import { useSessionStore, selectSessionById } from '../../stores/sessionStore';
 import { useSettingsStore, selectACappellaEnabled } from '../../stores/settingsStore';
 import { useModalStore, selectModalData } from '../../stores/modalStore';
@@ -66,6 +64,7 @@ import {
 	AuditLogTab,
 	BrowseFolderButton,
 	buildAgentSettingsTabs,
+	ContextTranslationReview,
 	EDIT_AGENT_TAB_IDS,
 	ProviderEnvironmentSection,
 	firstTabWithError,
@@ -75,6 +74,7 @@ import {
 	ProviderTab,
 	RunsOnChip,
 	SshTab,
+	TranslationPlanSummary,
 } from '../AgentSettings';
 import { AgentSystemOneControl } from './AgentSystemOneControl';
 import {
@@ -269,13 +269,14 @@ export function EditAgentModal({
 		initialTab: 'general',
 		rememberKey: 'edit-agent',
 		requestedTab,
-		enabled: isOpen,
+		// A review draws no tab strip: the cycling chords would switch tabs nobody sees.
+		enabled: isOpen && !translationReview,
 	});
 	useModalTabCycling({
 		tabs: tabIds,
 		activeTab,
 		onSelect: setActiveTab,
-		enabled: isOpen && !!session,
+		enabled: isOpen && !!session && !translationReview,
 		shift: false,
 	});
 
@@ -352,16 +353,6 @@ export function EditAgentModal({
 		currentMigration?.operationId === migrationPlan?.id
 			? currentMigration?.state
 			: migrationPlan?.status;
-	const migrationBlockers = useMemo(
-		() => [
-			...new Map(
-				(migrationLoading ? [] : (migrationPlan?.limitations ?? []))
-					.filter((limit) => limit.severity === 'block')
-					.map((limit) => [`${limit.severity}:${limit.code}:${limit.message}`, limit])
-			).values(),
-		],
-		[migrationPlan, migrationLoading]
-	);
 	const needsTranslationAcceptance =
 		!!migrationPlan &&
 		!migrationLoading &&
@@ -1465,11 +1456,51 @@ export function EditAgentModal({
 			} satisfies AgentConfigOptionsProps)
 		: null;
 
+	// A held message's Review Translation button opens this form as the review alone: accepting
+	// it translates the tab and saves nothing else, so no settings tab is drawn beside it where an
+	// edit would be dropped unseen.
+	const modalTitle = translationReview ? 'Review Context Translation' : 'Edit Agent';
+	const shownTab = translationReview ? undefined : activeTab;
+	const reviewedAgent = liveSession ?? session;
+	const reviewedTab = translationReview
+		? [...reviewedAgent.aiTabs, ...(reviewedAgent.orphanedThinkingTabs ?? [])].find(
+				(tab) => tab.id === translationReview.tabId
+			)
+		: undefined;
+	const heldForReview = translationReview
+		? (reviewedAgent.executionQueue ?? []).filter(
+				(item) => item.tabId === translationReview.tabId && item.translationHold
+			)
+		: [];
+	const translationPlanStatus = conversionFailed
+		? 'Saving switches without converting.'
+		: migrationError || migrationPlan?.status === 'blocked'
+			? translationReview
+				? 'Resolve the issue to translate this tab.'
+				: 'Resolve the issue below to switch providers.'
+			: migrationPlan?.status === 'deferred'
+				? `Ready. The ${translationReview ? 'translation' : 'switch'} will wait for the current turn to finish.`
+				: translationReview
+					? 'Ready to translate.'
+					: 'Ready to switch providers.';
+	const translationPlanSummary = (
+		<TranslationPlanSummary
+			theme={theme}
+			plan={migrationPlan}
+			loading={migrationLoading}
+			saving={migrationSaving}
+			activity={migrationActivity}
+			status={translationPlanStatus}
+			projectResourcesIntoRepo={projectResourcesIntoRepo}
+			onProjectResourcesIntoRepoChange={setProjectResourcesIntoRepo}
+		/>
+	);
+
 	return (
 		<FederationFieldsProvider value={federation}>
 			<Modal
 				theme={theme}
-				title={`Edit Agent: ${session.name}`}
+				title={`${modalTitle}: ${session.name}`}
 				priority={MODAL_PRIORITIES.NEW_INSTANCE}
 				onClose={onClose}
 				resizable
@@ -1485,7 +1516,7 @@ export function EditAgentModal({
 						style={{ borderColor: theme.colors.border }}
 					>
 						<h2 className="text-sm font-bold" style={{ color: theme.colors.textMain }}>
-							Edit Agent: {session.name}
+							{modalTitle}: {session.name}
 						</h2>
 						<div className="flex items-center gap-2">
 							<RunsOnChip theme={theme} sshRemoteHost={sshRemoteName} idPrefix="edit-agent" />
@@ -1533,7 +1564,11 @@ export function EditAgentModal({
 								) : conversionFailed ? (
 									'Saving switches without converting.'
 								) : migrationError || migrationPlan?.status === 'blocked' ? (
-									'Provider switch blocked. Review the Harness tab.'
+									translationReview ? (
+										'Translation blocked.'
+									) : (
+										'Provider switch blocked. Review the Harness tab.'
+									)
 								) : null}
 							</div>
 						)}
@@ -1546,24 +1581,47 @@ export function EditAgentModal({
 									? migrationState === 'deferred'
 										? 'Waiting for current turn'
 										: 'Translating provider'
-									: 'Save Changes'
+									: translationReview
+										? heldForReview.length > 0
+											? 'Translate and Send'
+											: 'Translate Context'
+										: 'Save Changes'
 							}
 							confirmDisabled={!isFormValid}
 						/>
 					</>
 				}
 			>
-				<ModalTabStrip
-					theme={theme}
-					tabs={tabs}
-					activeTab={activeTab}
-					onChange={setActiveTab}
-					label="Agent settings"
-					idPrefix="edit-agent"
-					className="px-6 pt-4"
-				/>
+				{!translationReview && (
+					<ModalTabStrip
+						theme={theme}
+						tabs={tabs}
+						activeTab={activeTab}
+						onChange={setActiveTab}
+						label="Agent settings"
+						idPrefix="edit-agent"
+						className="px-6 pt-4"
+					/>
+				)}
 				<div className="flex-1 min-h-0 overflow-y-auto p-6" data-testid="edit-agent-tab-body">
-					{activeTab === 'general' && (
+					{translationReview && (
+						<ContextTranslationReview
+							theme={theme}
+							tabName={reviewedTab ? getTabDisplayName(reviewedTab) : 'closed tab'}
+							heldCount={heldForReview.length}
+							reason={heldForReview[0]?.translationHold?.reason}
+							source={migrationPlan?.source.provider}
+							destination={translationReview.provider}
+						>
+							{translationPlanSummary}
+							{migrationError && (
+								<div role="alert" className="break-words" style={{ color: theme.colors.error }}>
+									{migrationError}
+								</div>
+							)}
+						</ContextTranslationReview>
+					)}
+					{shownTab === 'general' && (
 						<GeneralTab
 							theme={theme}
 							idPrefix="edit-agent"
@@ -1629,7 +1687,7 @@ export function EditAgentModal({
 						/>
 					)}
 
-					{activeTab === 'provider' && (
+					{shownTab === 'provider' && (
 						<ProviderTab
 							theme={theme}
 							idPrefix="edit-agent"
@@ -1638,8 +1696,8 @@ export function EditAgentModal({
 									<FederatedSetting field="provider">
 										<AgentProviderSelect
 											theme={theme}
-											value={translationReview ? translationDestination : selectedToolType}
-											disabled={migrationSaving || !!translationReview}
+											value={selectedToolType}
+											disabled={migrationSaving}
 											options={providerOptions}
 											onChange={(providerId) => {
 												setProjectResourcesIntoRepo(false);
@@ -1653,7 +1711,7 @@ export function EditAgentModal({
 												subagents, etc between them. They are denoted as {carryOverBadge} in the
 												list.
 											</div>
-											{(providerChanged || translationReview) && (
+											{providerChanged && (
 												<div
 													className="mt-2 p-2 rounded border text-xs space-y-2"
 													style={{
@@ -1665,12 +1723,12 @@ export function EditAgentModal({
 													<div className="flex items-start gap-2">
 														<Info className="w-3.5 h-3.5 mt-0.5 shrink-0" />
 														<span>
-															{translationRequested
+															{convertingProvider
 																? 'Tabs, transcripts, drafts, queue and file previews are preserved. Native conversion remains unverified until resume and round-trip acceptance are proved.'
 																: `Tabs, transcripts, drafts, queue and file previews are kept. Each tab that follows the agent starts a new ${agentName} conversation; switching back to ${getAgentDisplayName(session.toolType)} resumes where it left off. Explicitly pinned tabs keep their provider.`}
 														</span>
 													</div>
-													{canConvertProvider && !translationReview && (
+													{canConvertProvider && (
 														<label className="flex items-center gap-2">
 															<input
 																type="checkbox"
@@ -1683,72 +1741,7 @@ export function EditAgentModal({
 															Convert memory and session history
 														</label>
 													)}
-													{translationRequested && (
-														<>
-															<label className="flex items-center gap-2">
-																<input
-																	type="checkbox"
-																	checked={projectResourcesIntoRepo}
-																	disabled={migrationSaving}
-																	onChange={(e) => setProjectResourcesIntoRepo(e.target.checked)}
-																/>
-																Also install skills and subagents into the project (git-excluded)
-															</label>
-															{migrationPlan && !migrationLoading && (
-																<StatCardGrid
-																	theme={theme}
-																	minColumnWidth={120}
-																	cards={[
-																		{ label: 'Sessions', value: migrationPlan.tabs.length },
-																		{
-																			label:
-																				migrationPlan.counts.messages === undefined
-																					? 'Records'
-																					: 'Messages',
-																			value:
-																				migrationPlan.counts.messages ??
-																				migrationPlan.counts.records,
-																			displayValue: formatCount(
-																				migrationPlan.counts.messages ??
-																					migrationPlan.counts.records
-																			),
-																		},
-																		{
-																			label: 'On next use',
-																			value: migrationPlan.deferredTabs?.length ?? 0,
-																		},
-																	]}
-																/>
-															)}
-															<div
-																role="status"
-																aria-live="polite"
-																className="flex items-center gap-2"
-															>
-																{migrationActivity && (
-																	<Spinner size={14} color={theme.colors.accent} decorative />
-																)}
-																<span>
-																	{migrationActivity ??
-																		(conversionFailed
-																			? 'Saving switches without converting.'
-																			: migrationError || migrationPlan?.status === 'blocked'
-																				? 'Resolve the issue below to switch providers.'
-																				: migrationPlan?.status === 'deferred'
-																					? 'Ready. The switch will wait for the current turn to finish.'
-																					: 'Ready to switch providers.')}
-																</span>
-															</div>
-															{migrationBlockers.map((limit) => (
-																<div
-																	key={`${limit.severity}-${limit.code}-${limit.message}`}
-																	style={{ color: theme.colors.error }}
-																>
-																	{limit.message}
-																</div>
-															))}
-														</>
-													)}
+													{convertingProvider && translationPlanSummary}
 												</div>
 											)}
 											{migrationError && (
@@ -1839,7 +1832,7 @@ export function EditAgentModal({
 						/>
 					)}
 
-					{activeTab === 'models' && (
+					{shownTab === 'models' && (
 						<ModelsTab
 							theme={theme}
 							idPrefix="edit-agent"
@@ -1950,7 +1943,7 @@ export function EditAgentModal({
 						/>
 					)}
 
-					{activeTab === 'peers' && (
+					{shownTab === 'peers' && (
 						<PeersTab
 							theme={theme}
 							idPrefix="edit-agent"
@@ -1967,7 +1960,7 @@ export function EditAgentModal({
 						/>
 					)}
 
-					{activeTab === 'ssh' &&
+					{shownTab === 'ssh' &&
 						(stationOwned ? (
 							<p className="text-sm" style={{ color: theme.colors.textDim }}>
 								This agent runs on its Federation station. Change its SSH settings there.
@@ -1995,7 +1988,7 @@ export function EditAgentModal({
 							</FederatedSetting>
 						))}
 
-					{activeTab === AUDIT_LOG_TAB_ID && (
+					{shownTab === AUDIT_LOG_TAB_ID && (
 						// The tab saves its own changes the moment they are made, into the
 						// feature's own store. It hands this dialog no state on purpose:
 						// nothing of it may reach `onSave`, and through that the Session

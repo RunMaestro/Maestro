@@ -474,10 +474,13 @@ conversation is checked then and does not block the initial switch.
 During conversion, the Thinking pill reads **Translating context from
 &lt;provider&gt;**. A running source turn is allowed to finish first. Info passes
 without review. A new warning holds the message and raises a yellow **Context
-translation needs review** toast. Click it to open the tab's conversion review
-in Edit Agent: the provider list is locked to the destination, and **Save
-Changes** applies the reviewed plan for that tab. Blocking limitations must be
-resolved before sending. Previously accepted warnings carry forward only when
+translation needs review** toast, and the queued card shows **Needs Translation
+Review**. Click the toast or the card's **Review Translation** button to open
+the tab's review: it says which tab and messages are held and why, and lists
+the plan with every warning. Check **Allow experimental carry-over** to accept
+the warnings, then **Translate and Send** translates that tab and sends the
+held messages. The review saves no other agent setting. Blocking limitations
+must be resolved before sending. Previously accepted warnings carry forward only when
 the direction, both provider versions and the warnings themselves match. Held
 messages stay in the draft or queue, and queued messages keep the provider,
 model and effort selected when queued.

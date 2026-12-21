@@ -11,3 +11,4 @@ export * from './ProviderEnvironmentSection';
 export * from './PeersTab';
 export * from './SshTab';
 export * from './AuditLogTab';
+export * from './ContextTranslationReview';

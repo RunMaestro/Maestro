@@ -2,6 +2,7 @@ import { ArrowRightLeft } from 'lucide-react';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import type { ContextTranslationRecord } from '../../shared/maestro-lib/translation/types';
 import type { Theme } from '../types';
+import { TranslationLimitationList } from './TranslationLimitationList';
 
 /** Uses the compaction/delegation pill treatment with native keyboard and touch disclosure. */
 export function ContextTranslationCard({
@@ -13,12 +14,6 @@ export function ContextTranslationCard({
 }): React.ReactElement {
 	const source = getAgentDisplayName(translation.source.provider);
 	const destination = getAgentDisplayName(translation.destination.provider);
-	const warnings = translation.limitations.filter(
-		(limitation) => limitation.severity === 'warning'
-	);
-	const information = translation.limitations.filter(
-		(limitation) => limitation.severity === 'info'
-	);
 	const detail = `${source} ${translation.source.version} to ${destination} ${translation.destination.version}. Native translation ${translation.verification}.`;
 	const accent = theme.colors.accent;
 
@@ -42,25 +37,13 @@ export function ContextTranslationCard({
 					{translation.counts.records} records, {translation.counts.artifacts} resources
 				</p>
 				<p>Plan: {translation.operationId}</p>
-				{warnings.length > 0 && (
-					<div>
-						<p className="font-semibold" style={{ color: theme.colors.warning }}>
-							Accepted warnings
-						</p>
-						<ul className="list-disc pl-5">
-							{warnings.map((warning, index) => (
-								<li key={`${warning.code}:${index}`}>{warning.message}</li>
-							))}
-						</ul>
-					</div>
-				)}
-				{information.length > 0 && (
-					<ul className="list-disc pl-5" aria-label="Translation information">
-						{information.map((limitation, index) => (
-							<li key={`${limitation.code}:${index}`}>{limitation.message}</li>
-						))}
-					</ul>
-				)}
+				<TranslationLimitationList
+					limitations={translation.limitations.filter(
+						(limitation) => limitation.severity !== 'block'
+					)}
+					theme={theme}
+					titles={{ warning: 'Accepted warnings' }}
+				/>
 			</div>
 		</details>
 	);
