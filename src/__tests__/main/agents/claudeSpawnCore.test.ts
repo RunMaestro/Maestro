@@ -15,6 +15,7 @@ import os from 'os';
 import {
 	resolveClaudeSpawnModeCore,
 	findPackagedAppHost,
+	packagedAppHostOutsideApp,
 	isMaestroPBinaryPath,
 	resolveConfigDirKeyFromEnv,
 	mergeClaudeSpawnEnvLayers,
@@ -296,6 +297,48 @@ describe('findPackagedAppHost (#1770)', () => {
 		expect(
 			findPackagedAppHost(resources, 'darwin', existsAmong(path.join(resources, 'app.asar')))
 		).toBeNull();
+	});
+
+	it('looks beside the maestro-p script only when this process is not the app binary', () => {
+		const resources = path.join('/Applications', 'Maestro.app', 'Contents', 'Resources');
+		const binary = path.join('/Applications', 'Maestro.app', 'Contents', 'MacOS', 'Maestro');
+		const exists = existsAmong(path.join(resources, 'app.asar'), binary);
+		const script = path.join(resources, 'maestro-p.js');
+		expect(packagedAppHostOutsideApp(script, 'darwin', exists, undefined)).toEqual({
+			execPath: binary,
+			resourcesPath: resources,
+		});
+		expect(packagedAppHostOutsideApp(script, 'darwin', exists, resources)).toBeNull();
+	});
+
+	describe('a TUI spawn from a process outside the app (a host under node)', () => {
+		let appRoot: string;
+		beforeEach(() => {
+			appRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mp-app-'));
+			fs.mkdirSync(path.join(appRoot, 'Resources', 'app.asar'), { recursive: true });
+			fs.mkdirSync(path.join(appRoot, 'MacOS'));
+			for (const bin of [path.join('MacOS', 'Maestro'), 'Maestro.exe', 'maestro']) {
+				fs.writeFileSync(path.join(appRoot, bin), '');
+			}
+		});
+		afterEach(() => fs.rmSync(appRoot, { recursive: true, force: true }));
+
+		it('runs maestro-p under the app that ships it, with its node-pty', () => {
+			const resources = path.join(appRoot, 'Resources');
+			const applied = applyClaudeSpawnDecision({
+				decision: {
+					mode: 'interactive',
+					reason: 'auto',
+					maestroPBinPath: path.join(resources, 'maestro-p.js'),
+				},
+				command: 'claude',
+				args: ['--print', '--', 'hi'],
+			});
+			expect(path.dirname(applied.command).startsWith(appRoot)).toBe(true);
+			expect(applied.customEnvVars?.NODE_PATH?.split(path.delimiter)[0]).toBe(
+				path.join(resources, 'app.asar', 'node_modules')
+			);
+		});
 	});
 });
 
