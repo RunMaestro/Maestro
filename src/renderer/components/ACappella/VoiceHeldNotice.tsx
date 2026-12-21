@@ -9,59 +9,55 @@
  * itself as a button.
  */
 
-import { useEffect, useState } from 'react';
 import { Send } from 'lucide-react';
 
-import { humanizeDuration } from '../../../shared/duration';
-import { useVoiceSessionStore } from '../../stores/voiceSessionStore';
 import type { Theme } from '../../types';
-
-/** How often the countdown redraws. A second is the unit it shows. */
-const TICK_MS = 1000;
+import { useHeldCountdown, VoiceCountdownBar } from './VoiceCountdown';
 
 export function VoiceHeldNotice({ theme, onSend }: { theme: Theme; onSend?: () => void }) {
-	const held = useVoiceSessionStore((s) => s.heldUtterance);
-	const [now, setNow] = useState(() => Date.now());
-
-	useEffect(() => {
-		if (!held) return;
-		setNow(Date.now());
-		const timer = setInterval(() => setNow(Date.now()), TICK_MS);
-		return () => clearInterval(timer);
-	}, [held]);
-
-	if (!held) return null;
-
-	const remainingMs = Math.max(0, held.settlesAt - now);
-	const phrase = held.sendPhrases[0];
-	// Rounded up: "sends in 0s" while a second is still left reads as broken.
-	const countdown = humanizeDuration(remainingMs, { round: 'ceil', fallback: '0s' });
+	const countdown = useHeldCountdown();
+	if (!countdown) return null;
+	const { phrase, label, settlesAt } = countdown;
 
 	return (
 		<div
 			data-testid="voice-hud-held"
-			className="flex items-center gap-2 px-3 py-1.5 text-2xs border-b"
+			className="flex flex-col gap-1 px-3 py-1.5 text-2xs border-b"
 			style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
 		>
-			<span className="flex-1">
-				{phrase ? <>Say &ldquo;{phrase}&rdquo; to send, or it sends in </> : <>Sends in </>}
-				<span className="tabular-nums" style={{ color: theme.colors.textMain }}>
-					{countdown}
+			<div className="flex items-center gap-2">
+				<span className="flex-1">
+					{phrase ? <>Say &ldquo;{phrase}&rdquo; to send, or it sends in </> : <>Sends in </>}
+					<span className="tabular-nums" style={{ color: theme.colors.textMain }}>
+						{label}
+					</span>
 				</span>
-			</span>
-			<button
-				type="button"
-				data-testid="voice-hud-send-now"
-				onClick={() => {
-					if (onSend) onSend();
-					else void window.maestro.voice.endUtterance();
-				}}
-				className="shrink-0 flex items-center gap-1 px-1.5 py-0.5 rounded border text-2xs hover:opacity-80 focus:outline-none focus-visible:ring-2"
-				style={{ borderColor: theme.colors.accent, color: theme.colors.textMain }}
-			>
-				<Send className="w-3 h-3" aria-hidden="true" />
-				Send now
-			</button>
+				<VoiceSendNowButton theme={theme} onSend={onSend} />
+			</div>
+			<VoiceCountdownBar
+				settlesAt={settlesAt}
+				color={theme.colors.accent}
+				trackColor={theme.colors.border}
+			/>
 		</div>
+	);
+}
+
+/** Sends the held sentence now, without waiting out the countdown. */
+export function VoiceSendNowButton({ theme, onSend }: { theme: Theme; onSend?: () => void }) {
+	return (
+		<button
+			type="button"
+			data-testid="voice-hud-send-now"
+			onClick={() => {
+				if (onSend) onSend();
+				else void window.maestro.voice.endUtterance();
+			}}
+			className="shrink-0 flex items-center gap-1 px-1.5 py-0.5 rounded border text-2xs hover:opacity-80 focus:outline-none focus-visible:ring-2"
+			style={{ borderColor: theme.colors.accent, color: theme.colors.textMain }}
+		>
+			<Send className="w-3 h-3" aria-hidden="true" />
+			Send now
+		</button>
 	);
 }

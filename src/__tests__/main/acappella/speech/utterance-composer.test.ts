@@ -914,4 +914,154 @@ describe('UtteranceComposer', () => {
 			expect(settled).toHaveLength(1);
 		});
 	});
+
+	describe('a sound while a thought waits', () => {
+		function makeListening(overrides: { maxHoldMs?: number; minSettleMs?: number } = {}) {
+			const settled: ComposedUtterance[] = [];
+			const holds: Array<number | null> = [];
+			const composer = new UtteranceComposer({
+				settleMs: SETTLE,
+				maxHoldMs: overrides.maxHoldMs ?? 30_000,
+				minSettleMs:
+					overrides.minSettleMs === undefined ? undefined : () => overrides.minSettleMs ?? 0,
+				onSettled: (utterance) => settled.push(utterance),
+				onComposing: (_text, hold) => holds.push(hold ? hold.settlesInMs : null),
+			});
+			return { composer, settled, holds };
+		}
+
+		it('stops the countdown while the microphone hears sound, and tells the HUD', () => {
+			// The bug: the clock ran on through the start of the next sentence and
+			// sent the first half while the user was still talking.
+			const { composer, settled, holds } = makeListening();
+
+			composer.add('look at the auth module', 0.9);
+			vi.advanceTimersByTime(SETTLE - 100);
+			composer.noteSpeech(true);
+			vi.advanceTimersByTime(SETTLE * 5);
+
+			expect(settled).toHaveLength(0);
+			expect(holds).toEqual([SETTLE, null]);
+		});
+
+		it('restarts the FULL wait once the sound stops, even with no words in it', () => {
+			// A "hmm" is the speaker asking for more time: it produces no final, so
+			// the quiet that follows is what has to restart the clock.
+			const { composer, settled, holds } = makeListening();
+
+			composer.add('look at the auth module', 0.9);
+			vi.advanceTimersByTime(SETTLE - 100);
+			composer.noteSpeech(true);
+			vi.advanceTimersByTime(2000);
+			composer.noteSpeech(false);
+
+			expect(holds).toEqual([SETTLE, null, SETTLE]);
+			vi.advanceTimersByTime(SETTLE - 1);
+			expect(settled).toHaveLength(0);
+			vi.advanceTimersByTime(1);
+			expect(settled.map((u) => u.text)).toEqual(['look at the auth module']);
+		});
+
+		it('holds a fragment that lands while the sound goes on until the sound stops', () => {
+			const { composer, settled } = makeListening();
+
+			composer.noteSpeech(true);
+			composer.add('look at the auth module', 0.9);
+			vi.advanceTimersByTime(SETTLE * 3);
+			expect(settled).toHaveLength(0);
+
+			composer.noteSpeech(false);
+			vi.advanceTimersByTime(SETTLE);
+			expect(settled).toHaveLength(1);
+		});
+
+		it('still ends the thought at the hold cap, so a noisy room cannot wait forever', () => {
+			const { composer, settled } = makeListening({ maxHoldMs: 4000 });
+
+			composer.add('look at the auth module', 0.9);
+			composer.noteSpeech(true);
+			vi.advanceTimersByTime(4000);
+
+			expect(settled).toHaveLength(1);
+		});
+
+		it('leaves a push-to-talk thought alone: its release ends it', () => {
+			const { composer, settled, holds } = makeListening();
+
+			composer.holdOpen();
+			composer.add('look at the auth module', 0.9);
+			composer.noteSpeech(true);
+			composer.noteSpeech(false);
+			vi.advanceTimersByTime(SETTLE * 5);
+
+			expect(settled).toHaveLength(0);
+			expect(holds).toEqual([null]);
+		});
+
+		it('forgets the sound when the thought is cancelled, so the next one counts down', () => {
+			// A session that ends mid-sound sends no "stopped".
+			const { composer, settled } = makeListening();
+
+			composer.noteSpeech(true);
+			composer.cancel();
+			composer.add('look at the auth module', 0.9);
+			vi.advanceTimersByTime(SETTLE);
+
+			expect(settled).toHaveLength(1);
+		});
+	});
+
+	describe('a floor under the wait', () => {
+		const FLOOR = 3000;
+
+		function makeFloored() {
+			const settled: ComposedUtterance[] = [];
+			const holds: number[] = [];
+			const composer = new UtteranceComposer({
+				settleMs: SETTLE,
+				minSettleMs: () => FLOOR,
+				onSettled: (utterance) => settled.push(utterance),
+				onComposing: (_text, hold) => {
+					if (hold) holds.push(hold.settlesInMs);
+				},
+			});
+			return { composer, settled, holds };
+		}
+
+		it('lifts a shorter wait to the floor, and the HUD counts down the floor', () => {
+			const { composer, settled, holds } = makeFloored();
+
+			composer.add('look at the auth module', 0.9);
+
+			expect(holds).toEqual([FLOOR]);
+			vi.advanceTimersByTime(FLOOR - 1);
+			expect(settled).toHaveLength(0);
+			vi.advanceTimersByTime(1);
+			expect(settled).toHaveLength(1);
+		});
+
+		it('is not undercut by a wait moved after the fragment landed', () => {
+			const { composer, settled } = makeFloored();
+
+			composer.add('look at the auth module', 0.9);
+			composer.retime(100, 'look at the auth module');
+			vi.advanceTimersByTime(FLOOR - 1);
+
+			expect(settled).toHaveLength(0);
+		});
+
+		it('still lets a send phrase send at once', () => {
+			const settled: ComposedUtterance[] = [];
+			const composer = new UtteranceComposer({
+				settleMs: SETTLE,
+				sendPhrases: ['send it'],
+				minSettleMs: () => FLOOR,
+				onSettled: (utterance) => settled.push(utterance),
+			});
+
+			composer.add('look at the auth module send it', 0.9);
+
+			expect(settled.map((u) => u.text)).toEqual(['look at the auth module']);
+		});
+	});
 });

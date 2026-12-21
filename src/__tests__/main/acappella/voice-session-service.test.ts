@@ -87,6 +87,7 @@ import type { VoiceReadiness, VoiceSlotReadiness } from '../../../shared/acappel
 import type { RouteDecision } from '../../../shared/acappella/route-decision';
 import type { TabBriefing } from '../../../shared/acappella/tab-briefing';
 import { splitIntoSpokenSentences } from '../../../shared/acappella/sentences';
+import { QUICK_CHAT_SEND_COUNTDOWN_MS } from '../../../shared/acappella/quick-chat-scope';
 import { WAKE_LISTEN_WINDOW_MS, type VoiceListenMode } from '../../../shared/acappella/listen-mode';
 import {
 	InvalidVoiceStateTransitionError,
@@ -1936,6 +1937,62 @@ describe('VoiceSessionService bound to Quick Chat', () => {
 
 		expect(h.types()).not.toContain('scope-change');
 		expect(h.service.getSnapshot().scope).toEqual({ kind: 'conductor' });
+	});
+
+	describe('the send countdown', () => {
+		/** A recogniser that listens to a room, which is what holds a sentence. */
+		function roomHarness() {
+			const h = makeHarness({ getUtteranceComposerConfig: () => ({ settleMs: 40 }) });
+			(h.stt as unknown as { acceptsAudio: boolean }).acceptsAudio = true;
+			return h;
+		}
+		const callbacks = (h: Harness) =>
+			h.stt.callbacks as {
+				onFinal: (t: string, c: number) => void;
+				onPartial: (t: string, s: number) => void;
+			};
+		const lastPartial = (h: Harness) => {
+			const partial = h.events.filter((e) => e.type === 'partial-transcript').at(-1);
+			return partial?.type === 'partial-transcript' ? partial : undefined;
+		};
+
+		it('holds a sentence for the Quick Chat countdown, not the shorter base wait', async () => {
+			const h = roomHarness();
+			await startQuickChat(h);
+
+			callbacks(h).onFinal('what day is it', 0.9);
+
+			expect(lastPartial(h)?.held?.settlesInMs).toBe(QUICK_CHAT_SEND_COUNTDOWN_MS);
+			await new Promise((resolve) => setTimeout(resolve, 100));
+			expect(h.executor).not.toHaveBeenCalled();
+			await h.service.stopSession('user');
+		});
+
+		it('stops the countdown on a sound and starts it over once it is quiet', async () => {
+			const h = roomHarness();
+			await startQuickChat(h);
+
+			callbacks(h).onFinal('what day is it', 0.9);
+			h.service.noteSpeechStart();
+			// The HUD stops counting: a live partial carries no hold.
+			expect(lastPartial(h)?.held).toBeUndefined();
+
+			h.service.noteSpeechEnd('silence');
+			expect(lastPartial(h)?.held?.settlesInMs).toBe(QUICK_CHAT_SEND_COUNTDOWN_MS);
+			await h.service.stopSession('user');
+		});
+
+		it('shows the words already held ahead of the ones being heard', async () => {
+			// Alone, the new fragment replaced the held sentence on screen.
+			const h = roomHarness();
+			await startQuickChat(h);
+
+			callbacks(h).onFinal('what day is it', 0.9);
+			callbacks(h).onPartial('and the weather', 0.5);
+
+			expect(lastPartial(h)?.text).toBe('what day is it and the weather');
+			await h.service.stopSession('user');
+		});
 	});
 });
 

@@ -151,6 +151,12 @@ export interface AudioPipelineOptions {
 	 */
 	onSpeechEnd?: (ending: SpeechEnding) => void;
 	/**
+	 * The detector confirmed sound the recogniser is being fed: the start of an
+	 * utterance, which may turn out to have no words in it (a "hmm"). Paired with
+	 * {@link onSpeechEnd}, which fires for every start that was fed.
+	 */
+	onSpeechStart?: () => void;
+	/**
 	 * The early look at a pause inside an utterance.
 	 *
 	 * Called on `speech-pause`, only when the recogniser can `peek`, with that peek
@@ -544,6 +550,7 @@ export class AudioPipeline {
 		if (result.event?.type === 'speech-start') {
 			this.stats.speechStarts += 1;
 			logger.debug('Speech started', LOG_CONTEXT);
+			this.options.onSpeechStart?.();
 		}
 		if (
 			result.event?.type === 'speech-pause' &&

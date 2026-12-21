@@ -66,7 +66,11 @@ import {
 	type OperatorTerminalTarget,
 } from '../../shared/acappella/operator';
 import { getTerminalSessionId } from '../../shared/terminalScrollback';
-import { isQuickChatScope, scopeRebindBlocker } from '../../shared/acappella/quick-chat-scope';
+import {
+	QUICK_CHAT_SEND_COUNTDOWN_MS,
+	isQuickChatScope,
+	scopeRebindBlocker,
+} from '../../shared/acappella/quick-chat-scope';
 import {
 	applyAgentScope,
 	isAgentModeScope,
@@ -937,6 +941,11 @@ export class VoiceSessionService {
 			// "next unread" said five times in a row must not wait out the settle
 			// window five times.
 			completesThought: (pending) => this.isStandaloneCommand(pending),
+			// Quick Chat shows the countdown under the words it heard, and the
+			// speaker reads it and makes a sound to buy more time. Under a second it
+			// is gone before it can be read. Dictation types each line as it ends.
+			minSettleMs: () =>
+				isQuickChatScope(this.scope) && !this.dictating ? QUICK_CHAT_SEND_COUNTDOWN_MS : 0,
 			// The wait follows the sentence: "... and then" waits longer, "that's it"
 			// less. The base is the wait in force right now, HUD override included,
 			// so the adaptive wait moves the user's choice rather than replacing it.
@@ -1629,6 +1638,14 @@ export class VoiceSessionService {
 	// -- Turn pipeline -------------------------------------------------------
 
 	/**
+	 * The detector heard sound start. Words or not, it holds the countdown of a
+	 * thought waiting to be sent: a "hmm" is how a speaker asks for more time.
+	 */
+	noteSpeechStart(): void {
+		this.composer.noteSpeech(true);
+	}
+
+	/**
 	 * The detector heard the user stop talking.
 	 *
 	 * The zero point for the turn's timings. Wired from the audio pipeline, which
@@ -1639,6 +1656,8 @@ export class VoiceSessionService {
 	 *   pause, `silence` when the detector heard the full endpoint silence.
 	 */
 	noteSpeechEnd(ending: SpeechEnding): void {
+		// Quiet again: a thought held for sending counts down from here.
+		this.composer.noteSpeech(false);
 		const peekMs = this.takeUtterancePeek();
 		if (this.state !== 'listening') return;
 		this.utteranceEnding = ending;
@@ -1753,7 +1772,14 @@ export class VoiceSessionService {
 				if (this.state !== 'listening') return;
 				this.partialInFlight = text.trim().length > 0;
 				this.timer?.mark('firstPartial');
-				this.emit('partial-transcript', { text, stability });
+				// The whole thought so far: the held words and the ones arriving.
+				// Alone, the new fragment replaced the held sentence on screen, and a
+				// thought that was growing looked like one that had been dropped.
+				const pending = this.composer.pending;
+				this.emit('partial-transcript', {
+					text: pending && text.trim() ? `${pending} ${text.trim()}` : pending || text,
+					stability,
+				});
 			},
 			onFinal: (rawText, confidence, durationMs) => {
 				const admitted = this.admitSpeech(rawText, true);

@@ -43,6 +43,7 @@ function makeVoice(overrides: Partial<QuickChatVoice> = {}): QuickChatVoice {
 		active: false,
 		visualState: 'idle-armed',
 		partialTranscript: '',
+		hearing: false,
 		error: null,
 		holdThresholdMs: 250,
 		toggle: vi.fn(),
@@ -134,8 +135,15 @@ describe('a live voice session', () => {
 
 		expect(window.maestro.quickChat.setLayout).toHaveBeenLastCalledWith('expanded');
 		expect(screen.getByTestId('quick-chat-voice-status')).toHaveTextContent(
-			'Listening. The microphone is open.'
+			'Listening. The microphone is open. Pause for 3 seconds to send.'
 		);
+	});
+
+	it('says it hears sound before the recogniser has a word to show', async () => {
+		voice = makeVoice({ active: true, visualState: 'listening', hearing: true });
+		await renderRoot();
+
+		expect(screen.getByTestId('quick-chat-voice-status')).toHaveTextContent('Hearing you');
 	});
 
 	it('draws what is being heard where the sent message will land', async () => {
@@ -182,14 +190,23 @@ describe('a live voice session', () => {
 		expect(screen.queryByTestId('quick-chat-voice-status')).toBeNull();
 	});
 
-	it('shows a held sentence and how to send it, so a hold never reads as a dead session', async () => {
-		voice = makeVoice({ active: true, visualState: 'listening' });
+	it('counts a held sentence down under its words, and says how to wait or send now', async () => {
+		voice = makeVoice({
+			active: true,
+			visualState: 'listening',
+			partialTranscript: 'what day is it',
+		});
 		useVoiceSessionStore.setState({
-			heldUtterance: { settlesAt: Date.now() + 30_000, sendPhrases: ['send it'] },
+			heldUtterance: { settlesAt: Date.now() + 3_000, sendPhrases: ['send it'] },
 		} as never);
 		await renderRoot();
 
-		expect(screen.getByTestId('voice-hud-held')).toHaveTextContent('send it');
+		const countdown = screen.getByTestId('quick-chat-voice-countdown');
+		expect(screen.getByTestId('quick-chat-voice-partial')).toContainElement(countdown);
+		expect(countdown).toHaveTextContent('Sends in 3s');
+		expect(countdown).toHaveTextContent('Make a sound to wait');
+		expect(countdown).toHaveTextContent('send it');
+		expect(screen.getByTestId('voice-countdown-bar')).toBeInTheDocument();
 		expect(screen.getByTestId('voice-hud-send-now')).toBeInTheDocument();
 	});
 
@@ -199,7 +216,7 @@ describe('a live voice session', () => {
 		} as never);
 		await renderRoot(snapshot({ tabId: 'tab-1', messages: [] }));
 
-		expect(screen.queryByTestId('voice-hud-held')).toBeNull();
+		expect(screen.queryByTestId('quick-chat-voice-countdown')).toBeNull();
 		expect(screen.queryByTestId('quick-chat-voice-status')).toBeNull();
 	});
 

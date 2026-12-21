@@ -706,6 +706,24 @@ describe('early look', () => {
 		expect(h.pipeline.getStats()).toMatchObject({ speechEnds: 1, earlyEndpoints: 0 });
 	});
 
+	it('reports the start of the sound it feeds, once per utterance, before its end', () => {
+		// The session holds a waiting thought's send countdown on this.
+		const calls: string[] = [];
+		const { h } = looking(
+			vi.fn<SpeechPauseHandler>(async () => false),
+			{
+				onSpeechStart: () => calls.push('start'),
+				onSpeechEnd: () => calls.push('end'),
+			}
+		);
+
+		h.push(tone(), 6);
+		expect(calls).toEqual(['start']);
+		h.push(tone(), 6);
+		h.push(silence(), ENDPOINT_FRAMES);
+		expect(calls).toEqual(['start', 'end']);
+	});
+
 	it('drops a yes that arrives after the speaker went on', async () => {
 		const answer = deferred<boolean>();
 		const onSpeechPause = vi

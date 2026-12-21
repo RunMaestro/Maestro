@@ -20,6 +20,7 @@ function makeVoice(overrides: Partial<QuickChatVoice> = {}): QuickChatVoice {
 		active: false,
 		visualState: 'idle-armed',
 		partialTranscript: '',
+		hearing: false,
 		error: null,
 		holdThresholdMs: HOLD_MS,
 		toggle: vi.fn(),

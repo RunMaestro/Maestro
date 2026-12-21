@@ -63,6 +63,8 @@ export interface AudioBridgeSession {
 	publishAudioLevel(level: number, speech: boolean): void;
 	publishMicState(state: MicState): void;
 	reportAudioCaptureFailure(code: AudioHostErrorCode, message: string): void;
+	/** The detector heard sound start, words or not. */
+	noteSpeechStart(): void;
 	/** The detector ended an utterance, on its silence or at a pause the early look chose. */
 	noteSpeechEnd(ending: SpeechEnding): void;
 	/** The early look at a pause: true ends the utterance now. See `AudioPipelineOptions.onSpeechPause`. */
@@ -127,6 +129,7 @@ export class VoiceAudioBridge {
 				const update = this.meter.push(result.rms, result.active);
 				if (update) options.session.publishAudioLevel(update.level, update.speech);
 			},
+			onSpeechStart: () => options.session.noteSpeechStart(),
 			onSpeechEnd: (ending) => options.session.noteSpeechEnd(ending),
 			onSpeechPause: (peek) => options.session.endsAtPause(peek),
 		});

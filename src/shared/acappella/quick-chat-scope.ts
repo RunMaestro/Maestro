@@ -26,6 +26,15 @@ import type { QuickChatVoiceScope, VoiceScope } from './protocol';
 /** The one Quick Chat scope. It carries no ids, so every instance is equal. */
 export const QUICK_CHAT_VOICE_SCOPE: Readonly<QuickChatVoiceScope> = { kind: 'quick-chat' };
 
+/**
+ * The shortest wait before a spoken sentence is sent from Quick Chat.
+ *
+ * The window draws it as a countdown under the words it heard. Any sound the
+ * speaker makes holds it, and it starts over once they are quiet, so this is
+ * the silence that ends a message, not a deadline on talking.
+ */
+export const QUICK_CHAT_SEND_COUNTDOWN_MS = 3000;
+
 /** What a surface calls this binding. */
 export const QUICK_CHAT_VOICE_LABEL = 'Quick Chat';
 

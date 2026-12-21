@@ -103,6 +103,7 @@ class FakeSession implements AudioBridgeSession {
 	readonly micStates: MicState[] = [];
 	readonly failures: Array<{ code: AudioHostErrorCode; message: string }> = [];
 	readonly endings: SpeechEnding[] = [];
+	speechStarts = 0;
 	/** What each early look read, in order. */
 	readonly peeked: Array<string | null> = [];
 	/** The early look's answer. */
@@ -134,6 +135,9 @@ class FakeSession implements AudioBridgeSession {
 	}
 	reportAudioCaptureFailure(code: AudioHostErrorCode, message: string): void {
 		this.failures.push({ code, message });
+	}
+	noteSpeechStart(): void {
+		this.speechStarts += 1;
 	}
 	noteSpeechEnd(ending: SpeechEnding): void {
 		this.endings.push(ending);
@@ -765,6 +769,7 @@ describe('VoiceAudioBridge early look', () => {
 
 		// The session was asked at the pause, said no, and heard the endpoint.
 		expect(h.session.peeked).toEqual(['next tab']);
+		expect(h.session.speechStarts).toBe(1);
 		expect(h.session.endings).toEqual(['silence']);
 		expect(h.stt.flushes).toBe(1);
 	});

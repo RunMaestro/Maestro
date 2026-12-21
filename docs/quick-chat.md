@@ -134,7 +134,9 @@ With [A Cappella](./voice-mode) turned on, the composer has a microphone beside 
 | Click   | Starts the session with the microphone open. Click again to end it                      |
 | Hold    | Push-to-talk: the microphone is open while you hold, and letting go sends what you said |
 
-While a session is running, the microphone shows what it is doing (listening, working, speaking), and what it hears appears in the window before it is sent. Spoken and typed messages land in the same conversation, so you can mix them.
+While a session is running, the microphone shows what it is doing (listening, working, speaking), and what it hears appears in the window as you speak. Spoken and typed messages land in the same conversation, so you can mix them.
+
+When you stop talking, a 3-second countdown runs under your words before they are sent. Any sound you make (a word, a "hmm") holds the countdown, and it starts over once you are quiet, so you can pause to think without the sentence going early. **Send now**, or a send phrase, sends at once.
 
 A spoken message is routed like a typed one: it continues the conversation it belongs to, or starts a new tab. When that tab is still answering an earlier message, the spoken one waits in the queue, and its reply is spoken once the tab answers it.
 

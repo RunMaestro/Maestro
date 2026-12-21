@@ -46,6 +46,12 @@ export interface QuickChatVoice {
 	visualState: VoiceHudVisualState;
 	/** What is being heard right now, or an empty string. */
 	partialTranscript: string;
+	/**
+	 * The microphone hears sound right now (the detector's verdict, ahead of any
+	 * words). What tells the speaker they are being heard before the recogniser
+	 * has a word to show, and that a noise is holding the send countdown.
+	 */
+	hearing: boolean;
 	/** Why the session did not start, or failed. Null when there is nothing to say. */
 	error: string | null;
 	/** Tap-vs-hold threshold, the one the HUD and the voice hotkey use. */
@@ -72,6 +78,7 @@ export function useQuickChatVoice(): QuickChatVoice {
 	const state = useVoiceSessionStore((s) => s.state);
 	const listenPaused = useVoiceSessionStore((s) => s.listenPaused);
 	const partialTranscript = useVoiceSessionStore((s) => s.partialTranscript);
+	const speechDetected = useVoiceSessionStore((s) => s.speechDetected);
 	const sessionError = useVoiceSessionStore((s) => s.error);
 	const holdThresholdMs = useVoiceUiStore((s) => s.holdThresholdMs);
 
@@ -114,6 +121,7 @@ export function useQuickChatVoice(): QuickChatVoice {
 		active,
 		visualState: voiceHudVisualState(state, listenPaused),
 		partialTranscript: active ? partialTranscript : '',
+		hearing: active && speechDetected,
 		// A session error names the session that carried it, so it is shown only
 		// for a Quick Chat one: another window's failure is not this window's news.
 		error: startError ?? (enabled && bound ? (sessionError?.message ?? null) : null),

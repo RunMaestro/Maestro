@@ -40,7 +40,6 @@ import {
 	type QuickChatRoute,
 	type QuickChatSnapshot,
 } from '../../shared/quickChat';
-import { VOICE_HUD_STATE_DESCRIPTIONS } from '../../shared/acappella/hud-state';
 import { useWindowSettingsSync } from '../hooks/settings/useWindowSettingsSync';
 import { useResolvedTheme } from '../hooks/ui/useResolvedTheme';
 import { useStickToBottomState } from '../hooks/ui/useStickToBottom';
@@ -53,7 +52,6 @@ import {
 	ChatTooltip as QuickChatTooltip,
 	ChatIconButton as IconButton,
 } from '../components/ui/ChatSurface';
-import { VoiceHeldNotice } from '../components/ACappella/VoiceHeldNotice';
 import { useElementHeight } from '../hooks/ui/useElementWidth';
 import { FontScaleControl } from '../components/ui/FontScaleControl';
 import type { UseFontScaleReturn } from '../hooks/ui/useFontScale';
@@ -75,6 +73,7 @@ import { LayerStackProvider } from '../contexts/LayerStackContext';
 import type { Theme } from '../types';
 import { QuickChatAgentPicker } from './QuickChatAgentPicker';
 import { QuickChatVoiceButton } from './QuickChatVoiceButton';
+import { QuickChatVoiceLive } from './QuickChatVoiceLive';
 import { QuickChatTabPicker, tabChoiceFromPickerId } from './QuickChatTabPicker';
 import { QuickChatHistoryPicker } from './QuickChatHistoryPicker';
 import { QuickChatRouteLine } from './QuickChatRouteLine';
@@ -1139,29 +1138,9 @@ function QuickChatWindow() {
 								);
 							})}
 						</DataviewSourceProvider>
-						{voice.active &&
-							(voice.partialTranscript ? (
-								// What is being heard, drawn where the sent message will land.
-								// Dashed and dim: it is a hypothesis, not yet a message.
-								<div className="flex justify-end" data-testid="quick-chat-voice-partial">
-									<div
-										className="max-w-[85%] rounded-2xl px-4 py-2 whitespace-pre-wrap break-words italic"
-										style={{ border: `1px dashed ${c.border}`, color: c.textDim }}
-									>
-										{voice.partialTranscript}
-									</div>
-								</div>
-							) : (
-								!snapshot.busy && (
-									<div
-										className="text-sm"
-										style={{ color: c.textDim }}
-										data-testid="quick-chat-voice-status"
-									>
-										{VOICE_HUD_STATE_DESCRIPTIONS[voice.visualState]}
-									</div>
-								)
-							))}
+						{voice.active && (
+							<QuickChatVoiceLive theme={theme} voice={voice} busy={snapshot.busy} />
+						)}
 					</div>
 					{!isAtBottom && (
 						<div
@@ -1185,11 +1164,6 @@ function QuickChatWindow() {
 							</QuickChatTooltip>
 						</div>
 					)}
-				</div>
-			)}
-			{voice.active && !pickerOpen && (
-				<div className="px-2 shrink-0" style={NO_DRAG_REGION}>
-					<VoiceHeldNotice theme={theme} />
 				</div>
 			)}
 			{shownError && (

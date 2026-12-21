@@ -141,6 +141,17 @@ export interface UtteranceComposerOptions extends Partial<UtteranceComposerConfi
 	 * asking, and `maxHoldMs` still caps the thought whatever this returns.
 	 */
 	settleMsFor?: (pending: string) => number;
+	/**
+	 * The shortest settle wait in force right now, read each time a clock is
+	 * armed. Absent or zero, no floor.
+	 *
+	 * For a surface that shows the countdown and wants it long enough to read and
+	 * answer (Quick Chat). It lifts every wait this class runs, including a
+	 * {@link UtteranceComposer.retime} and a {@link UtteranceComposer.rearm}, so
+	 * no path shortens the countdown below what the surface promised. A send
+	 * phrase, a release and a standalone command still end the thought at once.
+	 */
+	minSettleMs?: () => number;
 }
 
 /**
@@ -180,8 +191,21 @@ export class UtteranceComposer {
 	private readonly onComposing?: (text: string, hold: ComposerHold | null) => void;
 	private readonly completesThought?: (pending: string) => boolean;
 	private readonly settleMsFor?: (pending: string) => number;
+	private readonly minSettleMs?: () => number;
 
 	private buffer: Buffered | null = null;
+	/**
+	 * Set by {@link noteSpeech}: the microphone hears sound, so no settle clock
+	 * runs. A countdown that fires while the user is still talking sends half a
+	 * sentence; one that fires over a "hmm" ignores the user asking for time.
+	 */
+	private speaking = false;
+	/**
+	 * The settle wait worked out for the pending text, kept so a resume after
+	 * {@link noteSpeech} runs the same wait without asking `settleMsFor` again
+	 * (it starts a model call for some sentences).
+	 */
+	private pendingSettleMs = 0;
 	/** Set by {@link armImmediateSettle}: the next fragment ends the thought. */
 	private immediateSettle = false;
 	/** Set by {@link holdOpen}: only a release (or a send phrase) ends the thought. */
@@ -204,6 +228,7 @@ export class UtteranceComposer {
 		this.onComposing = options.onComposing;
 		this.completesThought = options.completesThought;
 		this.settleMsFor = options.settleMsFor;
+		this.minSettleMs = options.minSettleMs;
 	}
 
 	/** True while a thought is being assembled. */
@@ -287,13 +312,42 @@ export class UtteranceComposer {
 
 		// The wait for THIS text. The HUD counts down to the same number the timer
 		// runs, so a stretched wait is never shown as the base one.
-		const settleMs = this.readSettleMs();
-		this.onComposing?.(this.pending, {
-			settlesInMs: settleMs,
-			sendPhrases: [...this.config.sendPhrases],
-		});
-		this.restartSettleTimer(settleMs);
+		this.pendingSettleMs = this.readSettleMs();
 		this.startHoldTimer();
+		// Still making sound (the recogniser endpointed ahead of the detector): the
+		// clock starts when the sound stops, from {@link noteSpeech}.
+		if (this.speaking) {
+			this.onComposing?.(this.pending, null);
+			return;
+		}
+		this.armSettle(this.pendingSettleMs);
+	}
+
+	/**
+	 * The microphone started or stopped hearing sound (the detector's verdict,
+	 * not the recogniser's: a cough or a "hmm" counts, which is the point).
+	 *
+	 * Sound pauses the countdown of a pending thought and tells the HUD nothing is
+	 * counting down; silence restarts the FULL wait from now. So a held sentence
+	 * is sent only after the user has been quiet for the whole countdown, and any
+	 * noise buys another one. A final that arrives with the sound restarts the
+	 * clock anyway, through {@link add}. The hold cap still ends every thought.
+	 */
+	noteSpeech(active: boolean): void {
+		if (this.disposed || active === this.speaking) return;
+		this.speaking = active;
+		// A push-to-talk thought runs no clock, and an empty buffer has none to move.
+		if (!this.buffer || this.heldOpen) return;
+		if (active) {
+			if (this.settleTimer === null) return;
+			clearTimeout(this.settleTimer);
+			this.settleTimer = null;
+			this.onComposing?.(this.pending, null);
+			return;
+		}
+		if (this.settleTimer !== null) return;
+		this.lastFragmentAt = Date.now();
+		this.armSettle(this.pendingSettleMs);
 	}
 
 	/**
@@ -368,13 +422,9 @@ export class UtteranceComposer {
 	rearm(ms: number): boolean {
 		if (this.disposed || !this.buffer || this.settleTimer === null) return false;
 		if (!Number.isFinite(ms) || ms < 0) return false;
-		const settleMs = Math.round(ms);
 		this.lastFragmentAt = Date.now();
-		this.onComposing?.(this.pending, {
-			settlesInMs: settleMs,
-			sendPhrases: [...this.config.sendPhrases],
-		});
-		this.restartSettleTimer(settleMs);
+		this.pendingSettleMs = Math.round(ms);
+		this.armSettle(this.pendingSettleMs);
 		return true;
 	}
 
@@ -394,16 +444,13 @@ export class UtteranceComposer {
 	retime(ms: number, forPending: string): boolean {
 		if (this.disposed || !this.buffer || this.settleTimer === null) return false;
 		if (forPending !== this.pending || !Number.isFinite(ms) || ms < 0) return false;
-		const remaining = Math.round(this.lastFragmentAt + ms - Date.now());
+		this.pendingSettleMs = Math.round(ms);
+		const remaining = Math.round(this.lastFragmentAt + this.floored(ms) - Date.now());
 		if (remaining <= 0) {
 			this.settle();
 			return true;
 		}
-		this.onComposing?.(this.pending, {
-			settlesInMs: remaining,
-			sendPhrases: [...this.config.sendPhrases],
-		});
-		this.restartSettleTimer(remaining);
+		this.armSettle(remaining);
 		return true;
 	}
 
@@ -413,6 +460,10 @@ export class UtteranceComposer {
 		this.buffer = null;
 		this.immediateSettle = false;
 		this.heldOpen = false;
+		// A session that ends mid-sound sends no "stopped": left set, the next
+		// session's first thought would wait out the hold cap instead of the
+		// countdown.
+		this.speaking = false;
 	}
 
 	/**
@@ -492,6 +543,25 @@ export class UtteranceComposer {
 		if (!this.settleMsFor) return this.config.settleMs;
 		const ms = this.settleMsFor(this.pending);
 		return Number.isFinite(ms) && ms >= 0 ? Math.round(ms) : this.config.settleMs;
+	}
+
+	/** `ms` lifted to the floor in force ({@link UtteranceComposerOptions.minSettleMs}). */
+	private floored(ms: number): number {
+		const floor = this.minSettleMs?.() ?? 0;
+		return Number.isFinite(floor) && floor > ms ? Math.round(floor) : ms;
+	}
+
+	/**
+	 * Start the settle clock at `ms` (floored) and tell the HUD the same number,
+	 * so the countdown it draws is the timer that runs.
+	 */
+	private armSettle(ms: number): void {
+		const settleMs = this.floored(ms);
+		this.onComposing?.(this.pending, {
+			settlesInMs: settleMs,
+			sendPhrases: [...this.config.sendPhrases],
+		});
+		this.restartSettleTimer(settleMs);
 	}
 
 	private restartSettleTimer(settleMs: number): void {
