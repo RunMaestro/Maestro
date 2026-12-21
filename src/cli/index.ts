@@ -538,6 +538,8 @@ registerSubcommands(program, {
 		{
 			'--exit-criteria <text>': 'What "done" looks like and when to declare a deadlock',
 			'--max-iterations <n>': 'Cap iterations (default: infinite)',
+			'--persist-days <n>':
+				'Keep the run going for 1-7 days whatever the agent reports (no iteration cap)',
 			'--no-history': 'Do not write history entries',
 			'--json': JSONL_DESC,
 			'--verbose': 'Show full prompt sent to agent on each iteration',

@@ -7,14 +7,20 @@ import type {
 	GoalExitReason,
 	GoalRunConfig,
 } from '../../../../shared/goalDriven/types';
-import { GOAL_RUN_HARD_ITERATION_CAP } from '../../../../shared/goalDriven/types';
 import { isLimitError } from '../../../../shared/types';
 import { parseGoalMarkers, stripMaestroMarkers } from '../../../../shared/goalDriven/goalMarkers';
 import {
 	evaluateGoalExit,
+	goalSafetyCapDecision,
+	isSuccessfulGoalExit,
 	resolveGoalIterationProgress,
 	summarizeGoalLoops,
 } from '../../../../shared/goalDriven/goalExitEvaluator';
+import {
+	describeGoalPersistence,
+	formatGoalPersistenceBrief,
+	resolveGoalPersistence,
+} from '../../../../shared/goalDriven/goalPersistence';
 import { formatGoalRunDocumentPath } from '../../../../shared/goalDriven/goalRunLabel';
 import {
 	GOAL_SYNOPSIS_REQUEST_PROMPT,
@@ -46,6 +52,7 @@ import {
 } from '../../../services/autoRunRestartResume';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { extractGoalSynopsis } from '../../../../shared/maestro-lib/autorun/synopsis';
+import { formatGoalStartDetails } from '../../../../shared/maestro-lib/autorun/history-entries';
 import type { BatchAction } from '../batchReducer';
 import type { ErrorResolutionAction, ErrorResolutionEntry } from './useBatchControlActions';
 import { claimFlushState, type AutoRunFlushStateRefs } from './batchFlushState';
@@ -174,6 +181,8 @@ function exitReasonLabel(reason: GoalExitReason): string {
 			return 'Goal run reached its iteration limit';
 		case 'stalled':
 			return 'Goal run stalled';
+		case 'persisted':
+			return 'Goal run persisted for its full window';
 		case 'stopped-by-user':
 			return 'Goal run stopped by user';
 	}
@@ -241,7 +250,12 @@ export function useGoalRunner({
 						}
 					: undefined;
 
-			const goalConfig: GoalRunConfig | undefined = config.goalConfig;
+			// Persistence fixes its deadline here, once: the run config the start claim and
+			// the restart tracker record carries it, so a resumed run keeps the same window.
+			const goalConfig: GoalRunConfig | undefined =
+				config.goalConfig && resolveGoalPersistence(config.goalConfig, Date.now());
+			const runConfig: BatchRunConfig =
+				goalConfig === config.goalConfig ? config : { ...config, goalConfig };
 			if (!goalConfig) {
 				// The router only delegates here when goalConfig is present; guard anyway.
 				window.maestro.logger.log('error', 'startGoalRun called without goalConfig', 'GoalRunner', {
@@ -334,7 +348,7 @@ export function useGoalRunner({
 				// page reloads mid-run (#1470).
 				claimedStart = await window.maestro.web.claimAutoRunStart(sessionId, {
 					instanceId: getClientInstanceId(),
-					config,
+					config: runConfig,
 					folderPath,
 				});
 			} catch (error) {
@@ -358,7 +372,7 @@ export function useGoalRunner({
 			let startPublished = false;
 			try {
 				// Report the launch so an update restart can save this run's place.
-				trackAutoRunLaunch(sessionId, config, folderPath);
+				trackAutoRunLaunch(sessionId, runConfig, folderPath);
 
 				// A steering note belongs to the run it was typed during. Anything left
 				// over from a previous run must not open this run's first iteration.
@@ -399,7 +413,7 @@ export function useGoalRunner({
 							goalMode: true,
 							goalProgress: 0,
 							goalIteration: 0,
-							goalLoops: summarizeGoalLoops([], goalConfig.maxIterations, 0),
+							goalLoops: summarizeGoalLoops([], goalConfig, 0),
 							goalRationale: undefined,
 							goalExitReason: undefined,
 						},
@@ -427,6 +441,7 @@ export function useGoalRunner({
 			window.maestro.logger.autorun('Goal-Driven Auto Run started', session.name, {
 				goal: goalConfig.goal,
 				maxIterations: goalConfig.maxIterations ?? 'unlimited',
+				persistence: describeGoalPersistence(goalConfig) ?? 'off',
 			});
 
 			// Keep the toast compact: goals / exit criteria can be many paragraphs,
@@ -449,19 +464,11 @@ export function useGoalRunner({
 			// records the two driving prompts (goal + exit criteria) up front, so the
 			// run's inputs are captured even if it's killed before the first iteration
 			// finishes. No success flag - this is a start marker, not a pass/fail.
-			const trimmedExitCriteria = goalConfig.exitCriteria.trim();
 			void onAddHistoryEntry({
 				type: 'AUTO',
 				timestamp: goalStartTime,
 				summary: 'Goal-Driven Auto Run started',
-				fullResponse: [
-					`**Goal-Driven Auto Run Started**`,
-					``,
-					`- **Goal:** ${goalConfig.goal}`,
-					`- **Exit Criteria:** ${trimmedExitCriteria || '_(none specified)_'}`,
-					`- **Iteration Limit:** ${goalConfig.maxIterations ?? 'Infinite'}`,
-					`- **Started:** ${new Date(goalStartTime).toLocaleString()}`,
-				].join('\n'),
+				fullResponse: formatGoalStartDetails(goalConfig, goalStartTime),
 				projectPath: effectiveCwd,
 				sessionId,
 			});
@@ -570,10 +577,12 @@ export function useGoalRunner({
 				// Absolute safety bound for infinite runs: a buggy/adversarial agent can
 				// defeat stall detection indefinitely without ever completing or
 				// deadlocking, which would otherwise spin forever. `iteration` here is the
-				// count already completed, so this stops after exactly the cap.
-				if (goalConfig.maxIterations === null && iteration >= GOAL_RUN_HARD_ITERATION_CAP) {
-					exitReason = 'max-iterations';
-					exitDetail = `Safety limit reached: stopped after ${GOAL_RUN_HARD_ITERATION_CAP} iterations without completion, deadlock, or stall.`;
+				// count already completed, so this stops after exactly the cap. A
+				// persistence window is bounded by its deadline instead.
+				const safetyStop = goalSafetyCapDecision(goalConfig, iteration);
+				if (safetyStop?.action === 'stop') {
+					exitReason = safetyStop.reason;
+					exitDetail = safetyStop.detail;
 					break;
 				}
 
@@ -606,6 +615,7 @@ export function useGoalRunner({
 					goal: goalConfig.goal,
 					goalExitCriteria: goalConfig.exitCriteria,
 					predecessorHandoff: formatPredecessorHandoff(predecessorBlurb),
+					goalPersistence: formatGoalPersistenceBrief(goalConfig, Date.now()),
 				};
 				// Each goal iteration spawns a fresh provider session, so prefix the
 				// agent's New Session Message onto every spawn (matches interactive behavior).
@@ -782,7 +792,7 @@ export function useGoalRunner({
 				// Snapshot now: the updater may run after `history` grows.
 				const goalLoops = summarizeGoalLoops(
 					history,
-					goalConfig.maxIterations,
+					goalConfig,
 					timeTracking.getElapsedTime(sessionId)
 				);
 
@@ -907,6 +917,7 @@ export function useGoalRunner({
 				// run: the next iteration waits for it and judges the goal again.
 				const decision = evaluateGoalExit(history, goalConfig, {
 					pendingDelegations: countPendingAutoRunDelegations(delegationRunId),
+					now: Date.now(),
 				});
 				if (decision.action === 'stop') {
 					exitReason = decision.reason;
@@ -1015,7 +1026,7 @@ export function useGoalRunner({
 
 			const totalElapsedMs = timeTracking.getElapsedTime(sessionId);
 			const wasStopped = exitReason === 'stopped-by-user';
-			const isSuccess = exitReason === 'completed';
+			const isSuccess = isSuccessfulGoalExit(exitReason);
 
 			const finalSummary = `${exitReasonLabel(exitReason)} (${finalProgress}%)`;
 			const finalDetails = [

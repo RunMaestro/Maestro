@@ -1037,6 +1037,10 @@ export function createRequestHandler(
 					...(message.maxIterations === null || num(message.maxIterations) !== undefined
 						? { maxIterations: message.maxIterations as number | null }
 						: {}),
+					// Checked by the launch rule (`validateGoalRunLaunch`) the runtime applies.
+					...(num(message.persistDays) !== undefined
+						? { persistDays: message.persistDays as number }
+						: {}),
 					...(str(message.model) ? { model: str(message.model) } : {}),
 					...(str(message.effort) ? { effort: str(message.effort) } : {}),
 				});

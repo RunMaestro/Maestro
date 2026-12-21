@@ -1,6 +1,7 @@
 import { ipcRenderer } from 'electron';
 import { errorText } from '../../../shared/serializeError';
 import { subscribeIpc, subscribeIpcWithFallback } from '../ipc-helpers';
+import type { GoalRunLaunchInput } from '../../../shared/maestro-lib/autorun/launch';
 
 export function createAutoRunConfigRemoteApi() {
 	return {
@@ -34,17 +35,7 @@ export function createAutoRunConfigRemoteApi() {
 		 * of a document list.
 		 */
 		onRemoteLaunchGoalRun: (
-			callback: (
-				sessionId: string,
-				config: {
-					goal: string;
-					exitCriteria?: string;
-					maxIterations?: number | null;
-					model?: string;
-					effort?: string;
-				},
-				responseChannel: string
-			) => void
+			callback: (sessionId: string, config: GoalRunLaunchInput, responseChannel: string) => void
 		): (() => void) =>
 			subscribeIpcWithFallback(
 				'remote:launchGoalRun',

@@ -139,4 +139,26 @@ describe('ClaudeSdkSpawner results flagged as errors', () => {
 		expect(turn.errors).toHaveLength(1);
 		expect(turn.exitCode).toBe(1);
 	});
+
+	it('reports the plan-limit notice claude exited on, not a transport crash', async () => {
+		const limitNotice = {
+			type: 'assistant',
+			message: {
+				role: 'assistant',
+				model: '<synthetic>',
+				content: [
+					{ type: 'text', text: "You've hit your weekly limit · resets 1am (America/New_York)" },
+				],
+			},
+			parent_tool_use_id: null,
+			session_id: 'claude-session',
+		};
+		const turn = await runTurn([limitNotice], new Error('Claude Code process exited with code 1'));
+
+		expect(turn.errors).toHaveLength(1);
+		expect(turn.errors[0].type).toBe('rate_limited');
+		expect(turn.errors[0].message).toContain('weekly limit');
+		expect(turn.exitCode).toBe(1);
+		expect(captureException).not.toHaveBeenCalled();
+	});
 });

@@ -1453,6 +1453,7 @@ export async function startHostedAutoRun(
 				goal: goal.goal,
 				...(goal.exitCriteria.trim() ? { exitCriteria: goal.exitCriteria } : {}),
 				maxIterations: goal.maxIterations,
+				...(typeof goal.persistDays === 'number' ? { persistDays: goal.persistDays } : {}),
 				...(config.model ? { model: config.model } : {}),
 				...(config.effort ? { effort: config.effort } : {}),
 			},

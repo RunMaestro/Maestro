@@ -427,4 +427,20 @@ describe('validateGoalRunLaunch', () => {
 			value: { goal: 'g', exitCriteria: 'done when green', maxIterations: 5, model: 'm' },
 		});
 	});
+	it('carries persistence in whole days and refuses anything else', () => {
+		expect(validateGoalRunLaunch({ goal: 'g', persistDays: 3 })).toEqual({
+			ok: true,
+			value: { goal: 'g', persistDays: 3 },
+		});
+		expect(validateGoalRunLaunch({ goal: 'g', persistDays: null })).toEqual({
+			ok: true,
+			value: { goal: 'g' },
+		});
+		for (const persistDays of [0, 8, 1.5]) {
+			expect(validateGoalRunLaunch({ goal: 'g', persistDays })).toMatchObject({
+				ok: false,
+				reason: expect.stringMatching(/whole number of days/),
+			});
+		}
+	});
 });

@@ -10,6 +10,8 @@ import type {
 	TurnAgentText,
 	TurnOverrides,
 } from '../../shared/maestro-lib/client/types';
+import type { GoalRunLaunchInput } from '../../shared/maestro-lib/autorun/launch';
+
 /**
  * Shared type definitions for the web server module.
  * All web server components should import types from this file to avoid duplication.
@@ -1235,14 +1237,7 @@ export type ConfigureAutoRunCallback = (
  */
 export type LaunchGoalRunCallback = (
 	sessionId: string,
-	config: {
-		goal: string;
-		exitCriteria?: string;
-		maxIterations?: number | null;
-		/** Per-run model/effort override - wins over the session model for this run only. */
-		model?: string;
-		effort?: string;
-	}
+	config: GoalRunLaunchInput
 ) => Promise<{
 	success: boolean;
 	/** Id of the AI tab the run surfaces on, for the `maestro://` deep link. */

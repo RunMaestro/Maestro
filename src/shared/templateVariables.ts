@@ -37,6 +37,7 @@ import { resolveEncoreFeatures, type EncoreFeatureDefaults } from './encoreFeatu
  *   {{LOOP_NUMBER}}       - Current loop iteration (5-digit padded, e.g., 00001)
  *   {{GOAL}}              - Goal-Driven Auto Run: the free-text objective the agent pursues
  *   {{GOAL_EXIT_CRITERIA}} - Goal-Driven Auto Run: free-text description of what "done" looks like
+ *   {{GOAL_PERSISTENCE}}  - Goal-Driven Auto Run: the persistence window brief (empty when persistence is off)
  *
  * Date/Time Variables:
  *   {{DATE}}              - Current date (YYYY-MM-DD)
@@ -224,6 +225,11 @@ export interface TemplateContext {
 	 * src/shared/goalDriven/goalHandoff.ts). Empty on the first iteration.
 	 */
 	predecessorHandoff?: string;
+	/**
+	 * Pre-formatted persistence window brief (see
+	 * src/shared/goalDriven/goalPersistence.ts). Empty when persistence is off.
+	 */
+	goalPersistence?: string;
 	// History file path for task recall
 	historyFilePath?: string;
 	/**
@@ -594,6 +600,12 @@ export const TEMPLATE_VARIABLES = [
 		autoRunOnly: true,
 	},
 	{
+		variable: '{{GOAL_PERSISTENCE}}',
+		description:
+			'Goal-Driven Auto Run: the persistence window brief (empty when persistence is off)',
+		autoRunOnly: true,
+	},
+	{
 		variable: '{{PREDECESSOR_HANDOFF}}',
 		description: "Goal-Driven Auto Run: previous iteration's handoff note (empty on the first)",
 		autoRunOnly: true,
@@ -797,6 +809,7 @@ export function substituteTemplateVariables(
 		goal,
 		goalExitCriteria,
 		predecessorHandoff,
+		goalPersistence,
 		historyFilePath,
 		journeyFilePath,
 		computerHistoryDir,
@@ -860,6 +873,8 @@ export function substituteTemplateVariables(
 		GOAL_EXIT_CRITERIA: goalExitCriteria || '',
 		// Pre-formatted handoff from the prior iteration; empty when there is none.
 		PREDECESSOR_HANDOFF: predecessorHandoff || '',
+		// Pre-formatted persistence brief; empty when the run does not persist.
+		GOAL_PERSISTENCE: goalPersistence || '',
 
 		// Loop tracking (1-indexed, defaults to 1 if not in loop mode, 5-digit padded)
 		LOOP_NUMBER: String(loopNumber ?? 1).padStart(5, '0'),

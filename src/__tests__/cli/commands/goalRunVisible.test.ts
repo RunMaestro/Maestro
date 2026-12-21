@@ -147,6 +147,38 @@ describe('goal-run --visible', () => {
 		expect(sendCommand.mock.calls[0][0]).toMatchObject({ maxIterations: null });
 	});
 
+	it('forwards --persist-days so the desktop run persists for that many days', async () => {
+		const sendCommand = mockDesktop({ success: true, tabId: 'tab-9' });
+
+		await goalRun('agent-123', 'keep going', { visible: true, persistDays: '3' });
+
+		expect(sendCommand.mock.calls[0][0]).toMatchObject({ persistDays: 3 });
+		const output = consoleSpy.mock.calls.map((c) => String(c[0])).join('\n');
+		expect(output).toContain('Persistence: 3 days (no iteration cap)');
+	});
+
+	it('refuses --persist-days out of bounds and with --max-iterations, before contacting the desktop', async () => {
+		const sendCommand = mockDesktop({ success: true });
+
+		await expectExit(
+			goalRun('agent-123', 'ship it', { visible: true, json: true, persistDays: '9' })
+		);
+		await expectExit(
+			goalRun('agent-123', 'ship it', {
+				visible: true,
+				json: true,
+				persistDays: '2',
+				maxIterations: '5',
+			})
+		);
+
+		const codes = jsonLines(consoleSpy)
+			.filter((e) => e.type === 'error')
+			.map((e) => e.code);
+		expect(codes).toEqual(['INVALID_PERSIST_DAYS', 'PERSIST_WITH_MAX_ITERATIONS']);
+		expect(sendCommand).not.toHaveBeenCalled();
+	});
+
 	it('returns stable identifiers and a deep link with --json', async () => {
 		mockDesktop({ success: true, tabId: 'tab-9' });
 

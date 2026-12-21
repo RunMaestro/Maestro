@@ -208,11 +208,12 @@ Each iteration spawns a fresh agent that makes one increment of real progress to
 
 ### Configuring a Goal Run
 
-Three inputs configure a run:
+Three inputs configure a run, plus an optional persistence window:
 
 - **Goal** - what you want accomplished, in plain language (e.g., "Migrate the settings store from Redux to Zustand and keep all tests green").
 - **Exit Criteria** - what "done" looks like and when the agent should declare a deadlock instead of spinning. This guides the agent; it is **not** matched automatically.
 - **Iteration Limit** - a cap on how many iterations may run, or **Infinite** to run until the goal is reached or a deadlock is detected.
+- **Persistence** - turn this on to keep the run going for a set time whatever the agent reports. Choose 1 to 7 days with the slider. Inside the window, a completion, a deadlock or a stall does not stop the run: the next iteration hardens the work, or tries a different approach. A persisting run has no iteration limit, and the deadline is fixed when the run starts, so a restart does not extend it. Press **Stop** to end it early. From the CLI, pass `--persist-days <n>` to `maestro-cli goal-run`.
 
 Like Spec-Driven runs, a goal run can be [dispatched into an isolated git worktree](#run-in-worktree) so your main working tree stays clean.
 
@@ -228,16 +229,17 @@ The `| rationale` note after the number is optional but shows up in the progress
 
 ### How a Goal Run Stops
 
-A goal run ends on any of four conditions:
+A goal run ends on any of these conditions:
 
 - **Completed** - the agent reports `progress 100`, or emits the explicit marker `<!-- maestro:goal-complete -->`.
 - **Deadlock** - the agent hits a true blocker it cannot work around and declares it with `<!-- maestro:deadlock: brief reason you cannot proceed -->`.
 - **Max iterations** - a finite iteration limit is reached before the goal completes.
 - **Stalled** - progress doesn't move upward for three iterations in a row, so the run stops instead of spinning.
+- **Persisted** - a run with **Persistence** on reached the end of its window without a completion on the last iteration. A persisting run ignores the other conditions until its window closes. If the last iteration reports the goal complete, the run ends as **Completed** instead.
 
 The stop reason and final progress are recorded in the **History** panel.
 
-While a goal run is active, the Auto Run card shows momentum instead of an ETA, because a goal has no task count to project from. **Progress** names the loop in flight (`loop 4 of 10`), **Elapsed** shows the average active time per finished loop, and **Last loop** shows what the last finished loop gained (`+6%`). Below that, `stall 1 of 2` counts the finished loops in a row that gained nothing. When it reaches the limit, the run stops as **Stalled**.
+While a goal run is active, the Auto Run card shows momentum instead of an ETA, because a goal has no task count to project from. **Progress** names the loop in flight (`loop 4 of 10`), **Elapsed** shows the average active time per finished loop, and **Last loop** shows what the last finished loop gained (`+6%`). Below that, `stall 1 of 2` counts the finished loops in a row that gained nothing. When it reaches the limit, the run stops as **Stalled**. A persisting run shows `persists until <time>` there instead, because a stall does not stop it.
 
 ## Progress Tracking
 

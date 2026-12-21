@@ -249,6 +249,15 @@ export abstract class NativeTurnBase<Ctx extends NativeTurnContext = NativeTurnC
 			return;
 		}
 		opts.onBeforeError?.();
+		// The CLI exited on an in-turn API error notice still held (a plan limit,
+		// an overloaded API): that notice is the failure. The exit settles it (see
+		// ExitHandler), where a transport error here would report a crash in its
+		// place: a Group Chat moderator past its weekly limit showed "process
+		// exited with code 1" and no limit (2026-12-21).
+		if (this.managedProcess.provisionalError && !this.managedProcess.interrupted) {
+			finishFn(1);
+			return;
+		}
 		void captureException(error);
 		this.emitAgentError(error, opts.errorPrefix);
 		finishFn(1);

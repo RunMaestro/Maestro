@@ -111,6 +111,7 @@ import {
 	type TabContextOpHandlers,
 } from '../../services/tabContextOps';
 import { isArchivedConversation, isConversationSession } from '../../utils/studioThreads';
+import type { GoalRunLaunchInput } from '../../../shared/maestro-lib/autorun/launch';
 
 // ============================================================================
 // Pure & Shared Helpers
@@ -1079,13 +1080,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			responseChannel,
 		}: {
 			sessionId: string;
-			config: {
-				goal: string;
-				exitCriteria?: string;
-				maxIterations?: number | null;
-				model?: string;
-				effort?: string;
-			};
+			config: GoalRunLaunchInput;
 			responseChannel: string;
 		}) => {
 			const reply = makeResultResponder<{
@@ -1130,6 +1125,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 						goal,
 						exitCriteria: config.exitCriteria?.trim() ?? '',
 						maxIterations: config.maxIterations ?? null,
+						...(typeof config.persistDays === 'number' && { persistDays: config.persistDays }),
 					},
 					...(config.model && { model: config.model }),
 					...(config.effort && { effort: config.effort }),
