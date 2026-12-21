@@ -216,7 +216,8 @@ program
 			'    the turn at one and reports it as `claude -p` does (error_max_turns, error_max_budget_usd).',
 			'  - Stripped (dropped with warning): --output-format, --input-format, --verbose',
 			'  - Permissions: --dangerously-skip-permissions is added, as `claude -p` never stops on a',
-			'    permission prompt; an explicit --permission-mode (e.g. plan, for read-only) is kept.',
+			'    permission prompt; an explicit --permission-mode (e.g. plan, for read-only) is kept, and a',
+			'    permission prompt on such a turn is refused with a reason, as claude -p refuses it.',
 			'  - Everything else is forwarded verbatim to the spawned `claude` TUI.',
 			'',
 			'Environment:',
@@ -434,6 +435,11 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	// Every budget below (ready, first byte, silence) is measured in awake time:
 	// a Mac that sleeps mid-turn must not have the turn killed on its next wake.
 	const clock = createAwakeClock();
+	// A turn that keeps its own `--permission-mode` (read-only is `plan`) can meet
+	// a permission prompt mid-turn, which `claude -p` would refuse; the driver
+	// refuses it off the screen (see permission-prompt.ts).
+	const permissionsBypassed = skipsPermissionPrompts(passThroughArgs);
+	const refusePermissionPrompts = !permissionsBypassed;
 	const driver = new TuiDriver({
 		binPath,
 		args: withEnvApiKeyHelper(passThroughArgs, childEnv),
@@ -441,7 +447,8 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		env: childEnv,
 		// A slash command's Enter retries need the screen as proof (see
 		// SLASH_RETRY_QUIET_MS); such a turn is short, so its capture stays small.
-		captureScreen: steeringEnabled || isSlashCommandPrompt(prompt),
+		captureScreen: steeringEnabled || isSlashCommandPrompt(prompt) || refusePermissionPrompts,
+		refusePermissionPrompts,
 		readyTimeoutMs: args.readyTimeoutSeconds * 1000,
 		clock,
 		dialogRules: dialogRules.rules,
@@ -520,7 +527,6 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	// Every tool call this run saw claude make, to tell an earlier run's tool
 	// result from this turn's (see answersEarlierRun).
 	const toolCallsMade = new Set<string>();
-	const permissionsBypassed = skipsPermissionPrompts(passThroughArgs);
 	const slashCommandPrompt = isSlashCommandPrompt(prompt);
 	let limitHit = false;
 	const reply = new ReplyText();
@@ -1446,6 +1452,12 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	// A slash command that opens a panel or picker (`/help`, a bare `/model`)
 	// never starts a turn, and an Enter would choose for the user. Close it
 	// unanswered and say why, instead of waiting out the first-byte budget.
+	driver.on('permission-refused', (heading: string) => {
+		process.stderr.write(
+			`maestro-p: refused a permission prompt mid-turn, as claude -p would: ${heading}\n`
+		);
+	});
+
 	driver.on('panel-opened', () => {
 		if (finalized || !slashCommandPrompt) return;
 		driver.closePanel();

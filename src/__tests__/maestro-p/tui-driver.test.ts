@@ -74,6 +74,8 @@ vi.mock('../../shared/platformDetection', async (importOriginal) => ({
 
 import {
 	ADD_DIR_SETTLE_MS,
+	PERMISSION_CHECK_SETTLE_MS,
+	PERMISSION_REFUSAL_STEP_MS,
 	chunkPromptForPty,
 	DIALOG_ANSWER_TAP_QUIET_MS,
 	INJECT_ECHO_SETTLE_MS,
@@ -2754,6 +2756,140 @@ describe('TuiDriver', () => {
 			mockPtyProcess.kill.mockClear();
 			driver.kill();
 			expect(mockPtyProcess.kill).not.toHaveBeenCalled();
+		});
+	});
+
+	// A turn that keeps its own --permission-mode (read-only is `plan`) can meet a
+	// permission prompt mid-turn. claude -p refuses what it cannot ask about and the
+	// model carries on; a plain "No" in the TUI would end the turn with no reply.
+	describe('mid-turn permission prompt (a turn that keeps its own --permission-mode)', () => {
+		const RULE = '╌'.repeat(80);
+		const OPTION_1 = '1. Yes';
+		const OPTION_2 = '2. Yes, and always allow access to plans/ for this session (shift+tab)';
+		const FOOTER = 'tab to amend · ctrl+x r to report unwanted prompt · esc to cancel';
+		const options = (selected: number, third = '3. No', footer = FOOTER) =>
+			[OPTION_1, OPTION_2, third]
+				.map((o, i) => (i + 1 === selected ? `❯ ${o}` : `  ${o}`))
+				.concat(footer);
+		const PROMPT = inkFrame([
+			'⏺ Updated plan',
+			RULE,
+			'   1 # Plan',
+			RULE,
+			'Do you want to create plan.md?',
+			...options(1),
+		]);
+		const REASON =
+			'This turn runs with no one to approve tool calls, so this call was refused. Do not retry it; continue without it.';
+
+		useFakeTimersLifecycle();
+
+		async function makeRefusingDriver(refusePermissionPrompts = true): Promise<TuiDriver> {
+			const driver = new TuiDriver({
+				binPath: 'claude',
+				args: ['--permission-mode', 'plan'],
+				cwd: '/work',
+				env: {},
+				captureScreen: true,
+				refusePermissionPrompts,
+			});
+			await driver.start();
+			driver.noteTurnStarted();
+			mockPtyProcess.write.mockClear();
+			return driver;
+		}
+
+		it('moves to "No", opens the amendment, types the reason and sends it', async () => {
+			const driver = await makeRefusingDriver();
+			const refused = onEvent(driver, 'permission-refused');
+
+			feed(PROMPT);
+			await vi.advanceTimersByTimeAsync(PERMISSION_CHECK_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b[B']);
+			feed(inkRepaint(4, options(2)));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B']);
+			feed(inkRepaint(4, options(3)));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\t']);
+			feed(
+				inkRepaint(4, options(3, '3. No, and tell Claude what to do differently', 'esc to cancel'))
+			);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\t', REASON]);
+			expect(refused).not.toHaveBeenCalled();
+			feed(inkRepaint(4, options(3, `3. No, ${REASON}`, 'esc to cancel')));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\t', REASON, '\r']);
+			expect(refused).toHaveBeenCalledWith('Do you want to create plan.md?');
+		});
+
+		// Tab on a "Yes" opens an amendment to an APPROVAL. The selector must be seen
+		// on "No" before Tab, so a key claude never showed taking ends the attempt.
+		it('never presses Tab before the screen shows the selector on "No"', async () => {
+			await makeRefusingDriver();
+			feed(PROMPT);
+			await vi.advanceTimersByTimeAsync(PERMISSION_CHECK_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b[B']);
+			await vi.advanceTimersByTimeAsync(PERMISSION_REFUSAL_STEP_MS);
+			expect(writes()).toEqual(['\x1b[B']);
+		});
+
+		it('never presses Enter before the whole reason shows in the field', async () => {
+			const driver = await makeRefusingDriver();
+			const refused = onEvent(driver, 'permission-refused');
+			feed(
+				inkFrame([
+					'Do you want to create plan.md?',
+					'  1. Yes',
+					'  2. Yes, always',
+					'❯ 3. No',
+					FOOTER,
+				])
+			);
+			await vi.advanceTimersByTimeAsync(PERMISSION_CHECK_SETTLE_MS);
+			expect(writes()).toEqual(['\t']);
+			feed(
+				inkRepaint(4, ['  1. Yes', '  2. Yes, always', '❯ 3. No, and tell Claude', 'esc to cancel'])
+			);
+			await vi.advanceTimersByTimeAsync(0);
+			feed(
+				inkRepaint(4, ['  1. Yes', '  2. Yes, always', '❯ 3. No, This turn runs', 'esc to cancel'])
+			);
+			await vi.advanceTimersByTimeAsync(PERMISSION_REFUSAL_STEP_MS);
+			expect(writes()).toEqual(['\t', REASON]);
+			expect(refused).not.toHaveBeenCalled();
+		});
+
+		it('leaves a prompt alone on a turn that bypasses permissions', async () => {
+			await makeRefusingDriver(false);
+			feed(PROMPT);
+			await vi.advanceTimersByTimeAsync(PERMISSION_CHECK_SETTLE_MS + PERMISSION_REFUSAL_STEP_MS);
+			expect(writes()).toEqual([]);
+		});
+
+		it('leaves a prompt that offers no amendment alone', async () => {
+			await makeRefusingDriver();
+			feed(inkFrame(['Do you want to proceed?', '❯ 1. Yes', '  2. No', 'esc to cancel']));
+			await vi.advanceTimersByTimeAsync(PERMISSION_CHECK_SETTLE_MS + PERMISSION_REFUSAL_STEP_MS);
+			expect(writes()).toEqual([]);
+		});
+
+		it('never answers a prompt the conversation only quotes', async () => {
+			await makeRefusingDriver();
+			feed(
+				inkFrame([
+					'⏺ The dialog read:',
+					'  Do you want to create plan.md?',
+					'  ❯ 3. No',
+					'  tab to amend · esc to cancel',
+					EDITOR_RULE,
+					'❯ ',
+					EDITOR_RULE,
+				])
+			);
+			await vi.advanceTimersByTimeAsync(PERMISSION_CHECK_SETTLE_MS + PERMISSION_REFUSAL_STEP_MS);
+			expect(writes()).toEqual([]);
 		});
 	});
 

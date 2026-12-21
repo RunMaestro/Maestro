@@ -41,6 +41,14 @@ import {
 } from './dialog-shape';
 import { replayTerminalScreen } from './screen-replay';
 import {
+	mayShowPermissionPrompt,
+	PERMISSION_PROMPT_SHAPE,
+	PERMISSION_REFUSAL_REASON,
+	permissionPromptHeading,
+	permissionRefusalTyped,
+	readPermissionPrompt,
+} from './permission-prompt';
+import {
 	describeBlockingDialog,
 	editorIsAcceptingInput,
 	editorShowsTypedText,
@@ -74,6 +82,11 @@ export interface TuiDriverOptions {
 	// the built-ins, merged with a downloaded pack's rules. Defaults to the
 	// built-ins alone.
 	dialogRules?: readonly HarnessDialogRule[];
+	// Refuse a tool permission prompt that appears mid-turn, as `claude -p`
+	// refuses what it cannot ask about (see permission-prompt.ts). Set for a turn
+	// that keeps its own `--permission-mode`; it needs `captureScreen`, since the
+	// prompt is read off the replayed grid.
+	refusePermissionPrompts?: boolean;
 }
 
 export const DEFAULT_COLS = 200;
@@ -588,6 +601,14 @@ const ARROW_DOWN = '\x1b[B';
 // selector (see readDialogTargetDirection).
 const ARROW_UP = '\x1b[A';
 
+// Refusing a mid-turn permission prompt: how long each key may take to show on
+// screen before the refusal gives up (the prompt then stays up and the idle
+// timeout reports it), how far the selector may be moved to reach "No", and how
+// long output must pause before the screen is read for a prompt.
+export const PERMISSION_REFUSAL_STEP_MS = 3_000;
+const PERMISSION_REFUSAL_MAX_MOVES = 6;
+export const PERMISSION_CHECK_SETTLE_MS = 150;
+
 // Periodic blind-Enter taps that accept the highlighted default of any
 // startup-blocking modal Claude renders. Text-agnostic: works for the
 // trust prompt today, and for whatever Anthropic ships next without code
@@ -710,6 +731,9 @@ export class TuiDriver extends EventEmitter {
 	/** See RESUME_READY_QUIET_MS. */
 	private readonly resumed: boolean;
 	private resumeReadyTimer: ReturnType<typeof setTimeout> | null = null;
+	// A mid-turn permission prompt being refused, and the pending check for one.
+	private permissionRefusal: Promise<void> | null = null;
+	private permissionCheckTimer: ReturnType<typeof setTimeout> | null = null;
 	/** Date.now() past which a pending resume ready check is no longer pushed back. */
 	private resumeReadyDeadline = 0;
 
@@ -1956,6 +1980,82 @@ export class TuiDriver extends EventEmitter {
 		this.writeKey(ESCAPE);
 	}
 
+	/**
+	 * Once output pauses, look for a permission prompt to refuse. Only on a turn
+	 * that keeps its own `--permission-mode`, only once the turn has started (the
+	 * startup dialogs have their own rules), and only while the newest output
+	 * shows a prompt's amendment hint, so a turn with no prompt never replays the
+	 * screen for it.
+	 */
+	private schedulePermissionCheck(): void {
+		if (!this.options.refusePermissionPrompts || !this.turnStarted || this.shuttingDown) return;
+		if (this.permissionRefusal || !mayShowPermissionPrompt(this.rollingBuffer)) return;
+		if (this.permissionCheckTimer) clearTimeout(this.permissionCheckTimer);
+		this.permissionCheckTimer = setTimeout(() => {
+			this.permissionCheckTimer = null;
+			void this.refusePermissionPrompt();
+		}, PERMISSION_CHECK_SETTLE_MS);
+	}
+
+	/**
+	 * Refuse the permission prompt on screen and tell claude why, so the model
+	 * carries on as it does after `claude -p` refuses: move the selector to "No",
+	 * open its amendment with Tab, type the reason, press Enter. Each key waits
+	 * until the screen shows it took, and nothing is sent unless the prompt still
+	 * reads as expected, so a failure leaves the prompt up (never approved) for the
+	 * idle timeout to report.
+	 */
+	private async refusePermissionPrompt(): Promise<void> {
+		if (this.permissionRefusal || this.exited || this.shuttingDown) return;
+		const shape = PERMISSION_PROMPT_SHAPE;
+		const run = async (): Promise<void> => {
+			let screen = this.readScreen();
+			if (readPermissionPrompt(screen) !== 'offered') return;
+			const heading = permissionPromptHeading(screen);
+			for (let moves = 0; readDialogSelection(screen, shape) !== 'target'; moves += 1) {
+				if (readDialogSelection(screen, shape) === null || moves >= PERMISSION_REFUSAL_MAX_MOVES) {
+					return;
+				}
+				const row = readDialogSelectorRow(screen, shape);
+				this.writeKey(readDialogTargetDirection(screen, shape) === 'up' ? ARROW_UP : ARROW_DOWN);
+				const moved = await this.waitForScreen((s) => readDialogSelectorRow(s, shape) !== row);
+				if (moved === null) return;
+				screen = moved;
+			}
+			if (readPermissionPrompt(screen) !== 'offered') return;
+			this.writeKey('\t');
+			if ((await this.waitForScreen((s) => readPermissionPrompt(s) === 'amending')) === null)
+				return;
+			this.writeKey(PERMISSION_REFUSAL_REASON);
+			const typed = await this.waitForScreen(permissionRefusalTyped);
+			if (typed === null || readPermissionPrompt(typed) !== 'amending') return;
+			this.writeKey('\r');
+			this.emit('permission-refused', heading ?? 'a permission prompt');
+		};
+		const refusal = run();
+		this.permissionRefusal = refusal;
+		try {
+			await refusal;
+		} finally {
+			this.permissionRefusal = null;
+		}
+		// Another prompt may have painted while this one was answered.
+		this.schedulePermissionCheck();
+	}
+
+	/** The replayed screen once `predicate` holds, or null if it did not within a step. */
+	private async waitForScreen(predicate: (screen: string) => boolean): Promise<string | null> {
+		const deadline = Date.now() + PERMISSION_REFUSAL_STEP_MS;
+		for (;;) {
+			if (this.exited || this.shuttingDown) return null;
+			const screen = this.readScreen();
+			if (predicate(screen)) return screen;
+			const left = deadline - Date.now();
+			if (left <= 0) return null;
+			await this.waitForPaint(left);
+		}
+	}
+
 	private writeKey(key: string): void {
 		if (this.exited) return;
 		try {
@@ -2019,6 +2119,7 @@ export class TuiDriver extends EventEmitter {
 			this.answerHeldDialogs();
 		}
 		this.maybeEmitReady();
+		this.schedulePermissionCheck();
 
 		this.lineBuffer += stripped;
 		let nlIndex = this.lineBuffer.indexOf('\n');
@@ -2099,6 +2200,8 @@ export class TuiDriver extends EventEmitter {
 		if (this.ownsClock) this.clock.stop();
 		this.clearTrustSelectionTimers();
 		this.cancelSubmitRetries();
+		if (this.permissionCheckTimer) clearTimeout(this.permissionCheckTimer);
+		this.permissionCheckTimer = null;
 		// Flush any trailing partial line so consumers (notably the /usage
 		// panel parser in --status mode) don't lose the last row.
 		if (this.lineBuffer.length > 0) {
