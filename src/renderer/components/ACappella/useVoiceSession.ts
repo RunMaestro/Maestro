@@ -17,7 +17,11 @@
 
 import { useCallback, useEffect } from 'react';
 import type { VoiceScope } from '../../../shared/acappella/protocol';
-import { beginVoiceSession, useVoiceSessionStore } from '../../stores/voiceSessionStore';
+import {
+	beginVoiceSession,
+	stopVoiceSession,
+	useVoiceSessionStore,
+} from '../../stores/voiceSessionStore';
 
 export interface VoiceSessionActions {
 	/** Open a session. Omit the scope for conductor scope. */
@@ -73,9 +77,7 @@ export function useVoiceSession(enabled: boolean, replica = false): VoiceSession
 	// `beginVoiceSession` rather than here.
 	const start = useCallback((scope?: VoiceScope) => beginVoiceSession(scope), []);
 
-	const stop = useCallback(async () => {
-		await window.maestro.voice.stop();
-	}, []);
+	const stop = useCallback(() => stopVoiceSession(), []);
 
 	const submitUtterance = useCallback(
 		(text: string) => window.maestro.voice.submitUtterance(text),

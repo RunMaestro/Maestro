@@ -115,6 +115,23 @@ describe('with A Cappella on', () => {
 		expect(window.maestro.voice.start).not.toHaveBeenCalled();
 	});
 
+	it('a tap switches off a microphone whose session main already ended', async () => {
+		// The window's mirror missed the end: it still draws a live microphone, but
+		// main is idle, so the stop finds nothing to end and emits no event.
+		const { result } = render();
+		setSession({ sessionId: 'voice-1', state: 'listening', scope: QUICK_CHAT });
+		vi.mocked(window.maestro.voice.getState).mockResolvedValue(null);
+		expect(result.current.active).toBe(true);
+
+		await act(async () => {
+			result.current.toggle();
+		});
+
+		await waitFor(() => expect(result.current.active).toBe(false));
+		expect(window.maestro.voice.stop).toHaveBeenCalledTimes(1);
+		expect(result.current.error).toBeNull();
+	});
+
 	it('does not take a session another window opened for its own', async () => {
 		// Every window mirrors the one session. This one belongs to the main
 		// window's composer.

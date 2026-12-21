@@ -29,7 +29,11 @@ import type { VoiceScope } from '../../shared/acappella/protocol';
 import { isVoiceSessionActive } from '../../shared/acappella/session-state';
 import { isSameVoiceScope } from '../../shared/acappella/voice-mode';
 import { notifyToast } from '../stores/notificationStore';
-import { beginVoiceSession, useVoiceSessionStore } from '../stores/voiceSessionStore';
+import {
+	beginVoiceSession,
+	stopVoiceSession,
+	useVoiceSessionStore,
+} from '../stores/voiceSessionStore';
 import { useVoiceUiStore } from '../stores/voiceUiStore';
 
 const queue = createKeyedWriteQueue();
@@ -128,7 +132,7 @@ export function closeVoiceMic(
 			return;
 		}
 		if (options.endSession) {
-			await window.maestro.voice.stop().catch(() => undefined);
+			await stopVoiceSession().catch(() => undefined);
 			return;
 		}
 		// False (no session) is fine: a microphone with no session is already shut.

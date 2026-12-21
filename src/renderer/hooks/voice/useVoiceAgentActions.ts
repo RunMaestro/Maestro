@@ -16,7 +16,11 @@
 import { useCallback, useMemo } from 'react';
 import { updateSessionWith, useSessionStore } from '../../stores/sessionStore';
 import { selectACappellaEnabled, useSettingsStore } from '../../stores/settingsStore';
-import { beginVoiceSession, useVoiceSessionStore } from '../../stores/voiceSessionStore';
+import {
+	beginVoiceSession,
+	stopVoiceSession,
+	useVoiceSessionStore,
+} from '../../stores/voiceSessionStore';
 import { useVoiceUiStore } from '../../stores/voiceUiStore';
 import { notifyVoiceStartFailed } from '../../services/voiceListening';
 import { talkWithDocument } from '../../services/documentVoice';
@@ -143,7 +147,7 @@ export function useVoiceAgentActions(session: Session | undefined): VoiceAgentAc
 	}, [enabled, setDismissed]);
 
 	const endVoiceSession = useCallback(async () => {
-		await window.maestro.voice.stop().catch(() => undefined);
+		await stopVoiceSession().catch(() => undefined);
 	}, []);
 
 	const showHud = useCallback(() => {

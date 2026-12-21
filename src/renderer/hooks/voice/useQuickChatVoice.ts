@@ -33,7 +33,7 @@ import { isVoiceSessionActive } from '../../../shared/acappella/session-state';
 import { useVoiceSession } from '../../components/ACappella/useVoiceSession';
 import { closeVoiceMic, openVoiceMic } from '../../services/voiceListening';
 import { selectACappellaEnabled, useSettingsStore } from '../../stores/settingsStore';
-import { useVoiceSessionStore } from '../../stores/voiceSessionStore';
+import { stopVoiceSession, useVoiceSessionStore } from '../../stores/voiceSessionStore';
 import { useVoiceUiStore } from '../../stores/voiceUiStore';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
 
@@ -100,7 +100,7 @@ export function useQuickChatVoice(): QuickChatVoice {
 		if (!enabled) return;
 		setStartError(null);
 		if (active) {
-			void window.maestro.voice.stop().catch(reportStartError);
+			void stopVoiceSession().catch(reportStartError);
 			return;
 		}
 		void openVoiceMic({ scope: QUICK_CHAT_VOICE_SCOPE, onError: reportStartError });

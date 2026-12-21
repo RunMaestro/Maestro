@@ -6,12 +6,13 @@
  * rewind.
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { VoiceEvent } from '../../../shared/acappella/protocol';
 import {
 	selectVoiceAudioLevel,
 	selectVoiceMicIssue,
 	selectVoiceScopeLabel,
+	stopVoiceSession,
 	useVoiceSessionStore,
 	VOICE_FEED_LIMIT,
 } from '../../../renderer/stores/voiceSessionStore';
@@ -407,6 +408,53 @@ describe('voiceSessionStore snapshot catch-up', () => {
 	it('ignores a null snapshot while a session is live', () => {
 		apply(wake(), listenStart());
 		useVoiceSessionStore.getState().applySnapshot(null);
+		expect(useVoiceSessionStore.getState().state).toBe('listening');
+	});
+});
+
+describe('stopVoiceSession (a stop reconciles this window with main)', () => {
+	it('ends a projected session main no longer has, keeping what was said', async () => {
+		// The mirror missed the end: main is idle, so the stop emits nothing.
+		apply(
+			wake(),
+			listenStart(),
+			event('partial-transcript', { text: 'half a thought', stability: 0.5 })
+		);
+		vi.mocked(window.maestro.voice.stop).mockResolvedValue(undefined);
+		vi.mocked(window.maestro.voice.getState).mockResolvedValue(null);
+
+		await stopVoiceSession();
+
+		const s = useVoiceSessionStore.getState();
+		expect(s.state).toBe('idle');
+		expect(s.partialTranscript).toBe('');
+		expect(s.sessionId).toBe(SESSION);
+	});
+
+	it('projects a session that started after the stop instead of ending it', async () => {
+		apply(wake(), listenStart());
+		vi.mocked(window.maestro.voice.stop).mockResolvedValue(undefined);
+		vi.mocked(window.maestro.voice.getState).mockResolvedValue({
+			sessionId: 'voice-session-2',
+			state: 'listening',
+			scope: { kind: 'conductor' },
+			seq: 2,
+			providerIds: { stt: 'mock-stt', tts: 'mock-tts', brain: 'mock-brain' },
+		} as never);
+
+		await stopVoiceSession();
+
+		const s = useVoiceSessionStore.getState();
+		expect(s.sessionId).toBe('voice-session-2');
+		expect(s.state).toBe('listening');
+	});
+
+	it('rejects a refused stop and leaves the projection alone', async () => {
+		apply(wake(), listenStart());
+		vi.mocked(window.maestro.voice.stop).mockRejectedValueOnce(new Error('boom'));
+
+		await expect(stopVoiceSession()).rejects.toThrow('boom');
+
 		expect(useVoiceSessionStore.getState().state).toBe('listening');
 	});
 });

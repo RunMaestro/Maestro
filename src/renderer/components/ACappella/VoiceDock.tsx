@@ -28,7 +28,7 @@ import { isVoiceSessionActive } from '../../../shared/acappella/session-state';
 import { voiceHudStateLabel, voiceHudVisualState } from '../../../shared/acappella/hud-state';
 import { VOICE_CONDUCTOR_HOTKEY_ID } from '../../../shared/global-hotkeys';
 import { selectACappellaEnabled, useSettingsStore } from '../../stores/settingsStore';
-import { useVoiceSessionStore } from '../../stores/voiceSessionStore';
+import { stopVoiceSession, useVoiceSessionStore } from '../../stores/voiceSessionStore';
 import { useVoiceUiStore } from '../../stores/voiceUiStore';
 import { useModalStore } from '../../stores/modalStore';
 import { closeVoiceMic, openVoiceMic } from '../../services/voiceListening';
@@ -66,7 +66,7 @@ function useVoiceDockModel(theme: Theme, shortcuts?: Record<string, Shortcut>) {
 			return;
 		}
 		if (active) {
-			void window.maestro.voice.stop().catch(() => undefined);
+			void stopVoiceSession().catch(() => undefined);
 			return;
 		}
 		// The front door is the Operator. Through the mic queue, so a press made

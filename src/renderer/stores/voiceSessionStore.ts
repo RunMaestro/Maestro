@@ -87,6 +87,14 @@ interface VoiceSessionStoreActions {
 	applyEvent: (event: VoiceEvent) => void;
 	/** Catch-up from `acappella:get-state`. Null means the service never ran. */
 	applySnapshot: (snapshot: VoiceSnapshotLike | null) => void;
+	/**
+	 * Main CONFIRMED there is no session (a stop that has settled, then a read).
+	 * Unlike {@link applySnapshot}'s idle branch, this drops a projected session:
+	 * it is what corrects a window whose mirror missed the session's end, which
+	 * otherwise draws a live microphone that no stop can switch off (the stop
+	 * finds main idle, emits nothing, and the mirror never hears otherwise).
+	 */
+	applySessionEnded: () => void;
 	setSubstitutions: (substitutions: VoiceProviderSubstitution[]) => void;
 	setDismissed: (dismissed: boolean) => void;
 	/**
@@ -192,6 +200,35 @@ function freshSessionFields(sessionId: string): Partial<VoiceSessionStoreState> 
 		wakeWait: null,
 		// Dictation belongs to the session that armed it.
 		dictating: false,
+	};
+}
+
+/**
+ * What a session that has ENDED looks like: idle, nothing heard, nothing
+ * pending. The session's id, transcript and feed stay, so a HUD left open still
+ * shows what was said.
+ */
+function endedSessionFields(): Partial<VoiceSessionStoreState> {
+	return {
+		state: 'idle',
+		partialTranscript: '',
+		heldUtterance: null,
+		// The floor closed, so nothing is arriving to move the meter. Leaving the
+		// last level on screen would draw a bar for a microphone no longer read.
+		audioLevel: 0,
+		speechDetected: false,
+		sendState: { forceSend: false, pending: [] },
+		// The gate belongs to the session that just ended.
+		listenPaused: false,
+		wakeWait: null,
+		dictating: false,
+		// An error describes the session that carried it. A refusal from a session
+		// the user has since ended is describing nothing, and the HUD renders
+		// whenever `error` is set - so keeping it here left a voice panel on screen
+		// indefinitely that nobody had opened. The error still outlives a session
+		// that FAILED (no `listen-stop` is emitted for that, which is how the user
+		// gets to read why).
+		error: null,
 	};
 }
 
@@ -305,21 +342,8 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 					// `stopped` is the end of the session; `error` parks it. Anything
 					// else (endpoint, interrupted) is mid-conversation and the state
 					// belongs to whichever event comes next.
-					if (event.reason === 'stopped') {
-						patch.sendState = { forceSend: false, pending: [] };
-						patch.state = 'idle';
-						// The gate belongs to the session that just ended.
-						patch.listenPaused = false;
-						patch.wakeWait = null;
-						patch.dictating = false;
-						// An error describes the session that carried it. A refusal from a
-						// session the user has since ended is describing nothing, and the
-						// HUD renders whenever `error` is set - so keeping it here left a
-						// voice panel on screen indefinitely that nobody had opened. The
-						// error still outlives a session that FAILED (no `listen-stop` is
-						// emitted for that, which is how the user gets to read why).
-						patch.error = null;
-					} else if (event.reason === 'error') patch.state = 'error';
+					if (event.reason === 'stopped') Object.assign(patch, endedSessionFields());
+					else if (event.reason === 'error') patch.state = 'error';
 					break;
 				case 'partial-transcript':
 					patch.partialTranscript = event.text;
@@ -500,6 +524,9 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 			};
 		}),
 
+	applySessionEnded: () =>
+		set((prev) => (isVoiceSessionActive(prev.state) ? { ...prev, ...endedSessionFields() } : prev)),
+
 	setSubstitutions: (substitutions) => set({ substitutions }),
 
 	// Closing is what ends `surfaced`; un-dismissing must not invent a HUD for a
@@ -549,6 +576,27 @@ export async function beginVoiceSession(
 	const store = useVoiceSessionStore.getState();
 	store.applySnapshot(result.snapshot);
 	store.setSubstitutions(result.substitutions);
+}
+
+/**
+ * End the voice session and make this window agree with main about it.
+ *
+ * The one way any surface ends a session. The stop alone is not enough: a
+ * window's mirror can miss a session's end, and then its microphone stays drawn
+ * live. Every press of it calls a stop that finds main already idle, which emits
+ * nothing (no session id is left to stamp an event with), so the window never
+ * learns and the microphone can never be switched off. Reading main's state once
+ * the stop has settled closes that loop: no session there means none here.
+ *
+ * Rejects when the stop itself does; the read after it never makes a stop fail.
+ */
+export async function stopVoiceSession(): Promise<void> {
+	await window.maestro.voice.stop();
+	const snapshot = await window.maestro.voice.getState().catch(() => null);
+	const store = useVoiceSessionStore.getState();
+	// A session started in the meantime is projected like any catch-up read.
+	if (snapshot?.sessionId) store.applySnapshot(snapshot);
+	else store.applySessionEnded();
 }
 
 // ============================================================================
