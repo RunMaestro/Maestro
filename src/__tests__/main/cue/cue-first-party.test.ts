@@ -82,7 +82,6 @@ vi.mock('../../../main/cue/cue-db', () => ({
 	getLastHeartbeat: vi.fn(() => null),
 	updateHeartbeat: vi.fn(),
 	getRecentCueEvents: vi.fn(() => []),
-	countCueEvents: vi.fn(() => 0),
 }));
 
 import { parsePermissions, grantsFromRequests } from '../../../shared/plugins/permissions';

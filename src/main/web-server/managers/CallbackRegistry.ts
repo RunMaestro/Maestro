@@ -125,6 +125,7 @@ import type {
 	GetCueSubscriptionsCallback,
 	ToggleCueSubscriptionCallback,
 	GetCueActivityCallback,
+	GetCueFleetCallback,
 	TriggerCueSubscriptionCallback,
 	CueParityActionCallback,
 	GetAchievementsCallback,
@@ -292,6 +293,7 @@ export interface WebServerCallbacks {
 	getCueSubscriptions: GetCueSubscriptionsCallback | null;
 	toggleCueSubscription: ToggleCueSubscriptionCallback | null;
 	getCueActivity: GetCueActivityCallback | null;
+	getCueFleet: GetCueFleetCallback | null;
 	triggerCueSubscription: TriggerCueSubscriptionCallback | null;
 	cueParityAction: CueParityActionCallback | null;
 	getAchievements: GetAchievementsCallback | null;
@@ -535,6 +537,7 @@ const ASYNC_CALLBACK_FALLBACKS: {
 	getCueSubscriptions: () => [],
 	toggleCueSubscription: () => false,
 	getCueActivity: () => [],
+	getCueFleet: () => null,
 	triggerCueSubscription: () => false,
 	getAchievements: () => [],
 	generateDirectorNotesSynopsis: () => ({

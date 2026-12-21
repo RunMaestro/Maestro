@@ -10,10 +10,10 @@ import type {
 	CueSubscription,
 } from './cue-types';
 import { recordTriggerFired } from './cue-telemetry';
-import { findFanOutTarget } from '../../shared/cue/fan-out-target';
 import { cueTurnSettingsOf, type CueTurnSettings } from '../../shared/cue/turn-settings';
 import { resolveSourceOutputMaxChars } from './cue-output-filter';
 import type { CueDispatchPolicyContext } from './cue-queue-persistence';
+import { resolveFanOutTargets } from '../../shared/cue/fan-out-targets';
 
 export type { CueDispatchPolicyContext };
 
@@ -175,10 +175,13 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 
 				let dispatched = 0;
 				const skippedTargets: string[] = [];
-				for (let i = 0; i < sub.fan_out.length; i++) {
-					const targetName = sub.fan_out[i];
-					const targetSession = findFanOutTarget(allSessions, targetName, sub.fan_out_ids?.[i]);
-
+				// Prefer the stable id when present so a renamed agent still
+				// resolves. Falls back to name-or-id match for legacy YAML
+				// written before `fan_out_ids` existed.
+				for (const { index: i, name: targetName, agent: targetSession } of resolveFanOutTargets(
+					sub,
+					allSessions
+				)) {
 					if (!targetSession) {
 						deps.onLog('cue', `[CUE] Fan-out target not found: "${targetName}" - skipping`);
 						skippedTargets.push(`${targetName} (not found)`);

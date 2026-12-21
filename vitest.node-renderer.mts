@@ -58,6 +58,7 @@ export const rendererJsdomTs: string[] = [
 	'src/__tests__/renderer/hooks/composerKeyDown.test.ts',
 	'src/__tests__/renderer/hooks/computerHistory/useComputerHistoryStatus.test.ts',
 	'src/__tests__/renderer/hooks/coworking/applyBrowserOp.test.ts',
+	'src/__tests__/renderer/hooks/cue/useCueFleetSummary.test.ts',
 	'src/__tests__/renderer/hooks/cue/useCuePolicy.test.ts',
 	'src/__tests__/renderer/hooks/cue/useCueSettings.test.ts',
 	'src/__tests__/renderer/hooks/cue/usePipelineCrud.test.ts',

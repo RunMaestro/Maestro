@@ -17725,6 +17725,7 @@ async function runCueLeg(
 		await withLegProcess(legEnv, courier, async () => {
 			const [
 				engineModule,
+				cueDb,
 				router,
 				executor,
 				shellExec,
@@ -17737,6 +17738,7 @@ async function runCueLeg(
 				standalone,
 			] = await Promise.all([
 				import('../../src/main/cue/cue-engine'),
+				import('../../src/main/cue/cue-db'),
 				import('../../src/main/cue/cue-run-router'),
 				import('../../src/main/cue/cue-executor'),
 				import('../../src/main/cue/cue-shell-executor'),
@@ -18050,7 +18052,7 @@ async function runCueLeg(
 					engine.getActivityLog().find((x) => x.subscriptionName === CUE_SUBSCRIPTIONS.shell)
 						?.stdout ?? ''
 				).slice(0, 512);
-				const eventsBefore = engine.getEventCount();
+				const eventsBefore = cueDb.countCueEvents();
 				const dispatchesBefore = promptRuns.length;
 				const actionsBefore = actionRuns.length;
 				engine.stop();
@@ -18060,7 +18062,7 @@ async function runCueLeg(
 				restarted.start('system-boot');
 				const restartStarted = restarted.isEnabled();
 				await new Promise((resolve) => setTimeout(resolve, CUE_RESTART_SETTLE_MS));
-				const eventsAfter = restartStarted ? restarted.getEventCount() : -1;
+				const eventsAfter = restartStarted ? cueDb.countCueEvents() : -1;
 				const hydrated = restartStarted ? restarted.getActivityLog().map(cueRunFacts) : [];
 				restarted.stop();
 				restarted = null;

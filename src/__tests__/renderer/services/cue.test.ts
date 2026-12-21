@@ -19,7 +19,8 @@ const mockCue = {
 	getGraphData: vi.fn(),
 	getActiveRuns: vi.fn(),
 	getActivityLog: vi.fn(),
-	getEventCount: vi.fn(),
+	getFleetSummary: vi.fn(),
+	getFleetHourRuns: vi.fn(),
 	getQueueStatus: vi.fn(),
 	getMetrics: vi.fn(),
 	getFanInHealth: vi.fn(),
@@ -122,6 +123,21 @@ describe('cueService - read methods', () => {
 		it('returns [] on error', async () => {
 			mockCue.getActivityLog.mockRejectedValue(new Error('fail'));
 			expect(await cueService.getActivityLog()).toEqual([]);
+		});
+	});
+
+	describe('getFleetHourRuns', () => {
+		const options = { startMs: 1_000, endMs: 3_601_000, includeHeartbeats: false };
+
+		it('passes the hour window through', async () => {
+			mockCue.getFleetHourRuns.mockResolvedValue([]);
+			await cueService.getFleetHourRuns(options);
+			expect(mockCue.getFleetHourRuns).toHaveBeenCalledWith(options);
+		});
+
+		it('rethrows a failure, so the hour list can tell it from "nothing ran"', async () => {
+			mockCue.getFleetHourRuns.mockRejectedValue(new Error('fail'));
+			await expect(cueService.getFleetHourRuns(options)).rejects.toThrow('fail');
 		});
 	});
 

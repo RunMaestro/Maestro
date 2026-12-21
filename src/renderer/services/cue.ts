@@ -22,6 +22,7 @@ import type {
 	ScheduledTaskUpdateInput,
 } from '../../shared/cue/scheduled-tasks';
 import { createIpcMethod } from './ipcWrapper';
+import type { CueFleetRunGroup } from '../../shared/cue/fleet-summary';
 
 function cueRead<T>(name: string, call: () => Promise<T>, defaultValue: T): Promise<T> {
 	return createIpcMethod({ call, errorContext: `Cue ${name}`, defaultValue });
@@ -52,8 +53,14 @@ export const cueService = {
 		cueRead('getActiveRuns', () => window.maestro.cue.getActiveRuns(), []),
 	getActivityLog: (limit?: number): Promise<CueRunResult[]> =>
 		cueRead('getActivityLog', () => window.maestro.cue.getActivityLog(limit), []),
-	getEventCount: (): Promise<number> =>
-		cueRead('getEventCount', () => window.maestro.cue.getEventCount(), 0),
+	// Rethrow: the hour list says "Nothing ran" for an empty answer, so a failed
+	// query must not read the same.
+	getFleetHourRuns: (options: {
+		startMs: number;
+		endMs: number;
+		includeHeartbeats: boolean;
+	}): Promise<CueFleetRunGroup[]> =>
+		cueWrite('getFleetHourRuns', () => window.maestro.cue.getFleetHourRuns(options)),
 	getQueueStatus: (): Promise<Record<string, number>> =>
 		cueRead('getQueueStatus', () => window.maestro.cue.getQueueStatus(), {}),
 	getMetrics: (): Promise<import('../../main/cue/cue-metrics').CueMetrics | null> =>

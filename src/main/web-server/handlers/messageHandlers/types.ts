@@ -87,6 +87,7 @@ import type {
 	CueBundleImportOutcome,
 	CueBundleImportRequest,
 } from '../../../cue-bundle-service';
+import type { CueFleetRequest, CueFleetResponse } from '../../../../shared/cue/fleet-summary';
 import type { MediaOpenMode } from '../../../../shared/mediaTypes';
 import type { AgentDelegationNotice } from '../../../../shared/agentDelegation';
 import type { MentionRouting } from '../../../../shared/crossAgentContext';
@@ -509,6 +510,7 @@ export interface MessageHandlerCallbacks {
 	getCueSubscriptions: (sessionId?: string) => Promise<CueSubscriptionInfo[]>;
 	toggleCueSubscription: (subscriptionId: string, enabled: boolean) => Promise<boolean>;
 	getCueActivity: (sessionId?: string, limit?: number) => Promise<CueActivityEntry[]>;
+	getCueFleet?: (request: CueFleetRequest) => Promise<CueFleetResponse | null>;
 	triggerCueSubscription: (
 		subscriptionName: string,
 		prompt?: string,

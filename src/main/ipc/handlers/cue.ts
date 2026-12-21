@@ -39,6 +39,7 @@ import type {
 	CueSettings,
 } from '../../cue/cue-types';
 import type { ClearableCueSettingKey, CueSaveSettingsResult } from '../../../shared/cue/contracts';
+import type { CueFleetRunGroup, CueFleetSummary } from '../../../shared/cue/fleet-summary';
 import type { PipelineLayoutState } from '../../../shared/cue-pipeline-types';
 import type {
 	ScheduledTask,
@@ -220,12 +221,28 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 		)
 	);
 
-	// Get lifetime count of Cue events (dashboard stats card)
+	// Fleet summary for the Dashboard tab: runs by hour, upcoming fires,
+	// chains and what needs attention. Same call as `maestro-cli cue fleet`.
 	ipcMain.handle(
-		'cue:getEventCount',
-		withIpcErrorLogging(handlerOpts('getEventCount'), async (): Promise<number> => {
-			return requireEngine().getEventCount();
+		'cue:getFleetSummary',
+		withIpcErrorLogging(handlerOpts('getFleetSummary'), async (): Promise<CueFleetSummary> => {
+			return requireEngine().getFleetSummary();
 		})
+	);
+
+	// What ran in one window of the fleet chart ("click an hour").
+	ipcMain.handle(
+		'cue:getFleetHourRuns',
+		withIpcErrorLogging(
+			handlerOpts('getFleetHourRuns'),
+			async (options: {
+				startMs: number;
+				endMs: number;
+				includeHeartbeats: boolean;
+			}): Promise<CueFleetRunGroup[]> => {
+				return requireEngine().getFleetHourRuns(options);
+			}
+		)
 	);
 
 	// Enable the Cue engine (runtime control)

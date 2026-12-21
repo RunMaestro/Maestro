@@ -45,6 +45,7 @@ import {
 	cueBannerAttentionKeys,
 	hasUnacknowledgedAttention,
 } from '../../utils/cueSafetyAttention';
+import { useCueFleetSummary } from '../../hooks/cue/useCueFleetSummary';
 import { CueModalHeader, CUE_MODAL_TAB_IDS, type CueModalTab } from './CueModalHeader';
 import { CueDashboard } from './CueDashboard';
 import { ActivityLog } from './ActivityLog';
@@ -82,7 +83,6 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 		activeRuns,
 		activityLog,
 		queueStatus,
-		eventCount,
 		loading,
 		error,
 		leaseBlockedReason,
@@ -263,6 +263,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 		graphSessions,
 		graphError,
 		initialLoading: graphInitialLoading,
+		loadCount: graphLoadCount,
 		dashboardPipelines,
 		subscriptionPipelineMap,
 		refreshGraphData,
@@ -275,6 +276,22 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 		};
 	}, []);
 
+	// The fleet panels are only fetched while the Dashboard tab is showing: the
+	// summary is a few aggregate queries, but there is no reason to poll them
+	// behind another tab.
+	const {
+		summary: fleetSummary,
+		error: fleetError,
+		refresh: refreshFleet,
+	} = useCueFleetSummary(activeTab === 'dashboard');
+
+	// Which agent's Pipeline List section to show: from a right-click "open
+	// Cue" on that agent, or from a Needs attention row. A new object per
+	// request, so asking for the same agent twice still scrolls to it.
+	const [focusAgent, setFocusAgent] = useState<{ sessionId: string } | null>(() =>
+		cueModalData?.focusSessionId ? { sessionId: cueModalData.focusSessionId } : null
+	);
+
 	const handleEditYaml = useCallback((session: CueSessionStatus) => {
 		useModalStore.getState().openModal('cueYamlEditor', {
 			sessionId: session.sessionId,
@@ -284,12 +301,26 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 
 	const [pendingGraphTarget, setPendingGraphTarget] = useState<CueGraphTarget | null>(null);
 
+	// Every tab change goes through here, so a focus or graph target meant for
+	// one tab never outlives a move to another (the graph links included).
+	const handleSetActiveTab = useCallback((tab: CueModalTab) => {
+		if (tab !== 'pipeline') {
+			setPendingGraphTarget(null);
+			setPipelineNameToOpen(null);
+		}
+		if (tab !== 'pipeline-list') setFocusAgent(null);
+		setActiveTab(tab);
+	}, []);
+
 	// Jump to the graph tab with a specific pipeline pre-selected. The nonce is
 	// what lets the editor re-apply the same target on a repeat click.
-	const handleViewInGraph = useCallback((pipelineId: string | null) => {
-		setPendingGraphTarget({ id: pipelineId, nonce: generateId() });
-		setActiveTab('pipeline');
-	}, []);
+	const handleViewInGraph = useCallback(
+		(pipelineId: string | null) => {
+			handleSetActiveTab('pipeline');
+			setPendingGraphTarget({ id: pipelineId, nonce: generateId() });
+		},
+		[handleSetActiveTab]
+	);
 
 	const handleViewInGraphFromSession = useCallback(
 		(session: CueSessionStatus) => {
@@ -305,6 +336,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 			// More than one: stay in the All Pipelines view but scope it to this
 			// agent's pipelines, so the user sees their fleet instead of everyone's.
 			// Zero: no scope to apply - fall through to the unfiltered view.
+			handleSetActiveTab('pipeline');
 			setPendingGraphTarget({
 				id: null,
 				nonce: generateId(),
@@ -317,9 +349,8 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 							}
 						: undefined,
 			});
-			setActiveTab('pipeline');
 		},
-		[dashboardPipelines, graphSessions, handleViewInGraph]
+		[dashboardPipelines, graphSessions, handleViewInGraph, handleSetActiveTab]
 	);
 
 	const handleRemoveCue = useCallback(
@@ -350,6 +381,8 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 						});
 						return;
 					}
+					// The graph drives the pipeline list and count, so it goes stale too.
+					refreshGraphData();
 					try {
 						await refresh();
 					} catch (err) {
@@ -365,7 +398,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 				}
 			);
 		},
-		[refresh]
+		[refresh, refreshGraphData]
 	);
 
 	// Close with unsaved changes confirmation. A save in flight bypasses the
@@ -407,10 +440,57 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 	// Wrap tab switching so navigating away from the pipeline tab clears the
 	// pending selection token - prevents a stale nonce from re-snapping the editor
 	// to the "View in Graph" target on the next remount.
-	const handleSetActiveTab = useCallback((tab: CueModalTab) => {
-		if (tab !== 'pipeline') setPendingGraphTarget(null);
-		setActiveTab(tab);
-	}, []);
+	// Leaving Pipeline List likewise drops a consumed agent focus, so coming back
+	// keeps the user's own grouping, filter and search.
+	// A right-click "open Cue" on another agent while the modal is already open
+	// replaces the modal data without remounting: apply its tab and focus too.
+	const appliedModalDataRef = useRef(cueModalData);
+	useEffect(() => {
+		if (cueModalData === appliedModalDataRef.current) return;
+		appliedModalDataRef.current = cueModalData;
+		if (!cueModalData?.focusSessionId) return;
+		setFocusAgent({ sessionId: cueModalData.focusSessionId });
+		if (cueModalData.initialTab) handleSetActiveTab(cueModalData.initialTab);
+	}, [cueModalData, handleSetActiveTab]);
+
+	const handleOpenAgent = useCallback(
+		(sessionId: string) => {
+			setFocusAgent({ sessionId });
+			handleSetActiveTab('pipeline-list');
+		},
+		[handleSetActiveTab]
+	);
+
+	// Fleet panels name pipelines; the graph selects them by id.
+	// A Dashboard link names a pipeline; the graph knows it by id. A name that
+	// does not resolve yet (the graph is still loading, or its last read failed,
+	// which the cue service reports as an empty graph) waits for the next
+	// successful load, which switching to the graph tab starts, rather than
+	// opening the unfiltered view. A name that load still lacks (a pipeline
+	// removed since the summary was read) falls back to All Pipelines.
+	const [pipelineNameToOpen, setPipelineNameToOpen] = useState<{
+		name: string;
+		afterLoad: number;
+	} | null>(null);
+	const handleOpenPipelineByName = useCallback(
+		(pipelineName: string) => {
+			const id = dashboardPipelines.find((p) => p.name === pipelineName)?.id;
+			if (id === undefined) {
+				handleSetActiveTab('pipeline');
+				setPipelineNameToOpen({ name: pipelineName, afterLoad: graphLoadCount });
+				return;
+			}
+			handleViewInGraph(id ?? null);
+		},
+		[dashboardPipelines, graphLoadCount, handleSetActiveTab, handleViewInGraph]
+	);
+	useEffect(() => {
+		if (pipelineNameToOpen === null || graphLoadCount <= pipelineNameToOpen.afterLoad) return;
+		setPipelineNameToOpen(null);
+		handleViewInGraph(
+			dashboardPipelines.find((p) => p.name === pipelineNameToOpen.name)?.id ?? null
+		);
+	}, [pipelineNameToOpen, graphLoadCount, dashboardPipelines, handleViewInGraph]);
 
 	// Cmd/Ctrl+Shift+[/] cycles between tabs. Disabled while help or the escalation
 	// drawer is open, and ignored while a higher-priority policy/confirmation modal
@@ -490,11 +570,13 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 	);
 
 	// Retry re-fetches both streams so a transient graph-fetch failure and a
-	// main Cue status failure both clear on one click.
+	// main Cue status failure both clear on one click. The fleet summary only
+	// matters on the Dashboard, which fetches it again whenever it is shown.
 	const handleRetry = useCallback(() => {
 		refresh();
 		refreshGraphData();
-	}, [refresh, refreshGraphData]);
+		if (activeTab === 'dashboard') void refreshFleet();
+	}, [refresh, refreshGraphData, refreshFleet, activeTab]);
 	const resizableModal = useResizableModal({
 		resizeKey: 'cue',
 		defaultSize: { width: 1200, height: 760 },
@@ -579,21 +661,17 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 									onRetry={handleRetry}
 									sessions={sessions}
 									activeRuns={activeRuns}
-									activityLog={activityLog}
 									queueStatus={queueStatus}
-									graphSessions={graphSessions}
 									dashboardPipelines={dashboardPipelines}
 									subscriptionPipelineMap={subscriptionPipelineMap}
-									executionCount={eventCount}
+									fleet={fleetSummary}
+									fleetError={fleetError}
 									activeRunsExpanded={activeRunsExpanded}
 									setActiveRunsExpanded={setActiveRunsExpanded}
-									onViewInGraph={handleViewInGraphFromSession}
-									onEditYaml={handleEditYaml}
-									onRemoveCue={handleRemoveCue}
-									onTriggerSubscription={triggerSubscription}
+									onOpenPipeline={handleOpenPipelineByName}
+									onOpenAgent={handleOpenAgent}
 									onStopRun={stopRun}
 									onStopAll={stopAll}
-									focusSessionId={cueModalData?.focusSessionId}
 								/>
 							</div>
 						) : activeTab === 'scheduled' ? (
@@ -618,6 +696,12 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 								onViewInGraph={handleViewInGraph}
 								onTriggerSubscription={triggerSubscription}
 								onPipelinesChanged={handleRetry}
+								cueAgents={sessions}
+								queueStatus={queueStatus}
+								focusAgent={focusAgent}
+								onEditYaml={handleEditYaml}
+								onRemoveCue={handleRemoveCue}
+								onViewAgentInGraph={handleViewInGraphFromSession}
 							/>
 						) : activeTab === 'activity' ? (
 							<div className="flex-1 min-h-0 px-5 py-4 select-text">

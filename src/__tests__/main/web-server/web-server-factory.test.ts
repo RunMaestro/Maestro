@@ -1718,6 +1718,33 @@ describe('web-server/web-server-factory', () => {
 		});
 	});
 
+	describe('Cue fleet callback', () => {
+		// `maestro-cli cue fleet` reads the engine directly through this dep; the
+		// WebSocket handler turns a null answer into "engine is not running".
+		it('answers with the engine summary for the request it is given', async () => {
+			const response = { summary: { pipelineCount: 2 }, hourRuns: [] };
+			const getCueFleet = vi.fn().mockReturnValue(response);
+			const callback = callbackOf('getCueFleet', { getCueFleet });
+			const request = { hourStartMs: 1_700_000_000_000, includeHeartbeats: true };
+
+			await expect(callback(request)).resolves.toEqual(response);
+			expect(getCueFleet).toHaveBeenCalledWith(request);
+		});
+
+		it('answers null when the engine is not initialized', async () => {
+			const getCueFleet = vi.fn().mockReturnValue(null);
+			const callback = callbackOf('getCueFleet', { getCueFleet });
+
+			await expect(callback({ includeHeartbeats: false })).resolves.toBeNull();
+		});
+
+		it('answers null when the dependency is missing', async () => {
+			const callback = callbackOf('getCueFleet', { getCueFleet: undefined });
+
+			await expect(callback({ includeHeartbeats: false })).resolves.toBeNull();
+		});
+	});
+
 	describe('Cue activity callback', () => {
 		const sampleRun = {
 			runId: 'run-1',

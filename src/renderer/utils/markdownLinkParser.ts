@@ -1,4 +1,5 @@
 import { logger } from './logger';
+import { parseWikiReference, stripLinkFragment } from './fileLinks/wikiReference';
 /**
  * markdownLinkParser - Utility for extracting links and metadata from markdown files.
  *
@@ -322,6 +323,10 @@ function resolveRelativePath(linkPath: string, currentFilePath: string): string 
 		return null;
 	}
 
+	// `other.md#section` points into other.md; the fragment is not part of
+	// the file name. Strip it before decoding, so an encoded `%23` survives.
+	linkPath = stripLinkFragment(linkPath) ?? linkPath;
+
 	// Get the directory of the current file
 	const currentDir = dirname(currentFilePath || '');
 
@@ -360,6 +365,22 @@ function resolveRelativePath(linkPath: string, currentFilePath: string): string 
  * whether it sits in a document body or in a front matter value.
  */
 function resolveWikiReference(
+	linkPath: string,
+	filePath: string,
+	filenameIndex: Map<string, string[]> | null,
+	allFilesSet: Set<string> | null
+): string | null {
+	const literal = resolveWikiReferenceExact(linkPath, filePath, filenameIndex, allFilesSet);
+	// `[[Note#Heading]]` / `[[Note#^block]]` link to Note. Exact first, so a
+	// file whose name really contains `#` keeps resolving.
+	if ((literal && allFilesSet?.has(literal)) || !linkPath.includes('#')) return literal;
+	const { target } = parseWikiReference(linkPath);
+	// `[[#Heading]]` points into the same note: no edge.
+	if (!target) return null;
+	return resolveWikiReferenceExact(target, filePath, filenameIndex, allFilesSet);
+}
+
+function resolveWikiReferenceExact(
 	linkPath: string,
 	filePath: string,
 	filenameIndex: Map<string, string[]> | null,

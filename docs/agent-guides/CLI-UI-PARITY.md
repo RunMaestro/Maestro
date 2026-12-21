@@ -661,6 +661,8 @@ No real host dialog is exercised by the fixture composition tests.
 | Switch Account modal (list provider accounts, switch the agent to one) | `account list --agent`, `account switch --agent --to` |
 | Codex visualization frame: Open in browser | `open-visualization <path> [--agent] [-o <file>] [--no-open] [--json]` (read: the written path) |
 | Cue dashboard: engine status and lease-blocked notice | `cue status [--json]` (also shown in `cue list` text output) |
+| Cue dashboard: stat strip, When it runs (and an hour's runs), What triggers what, Needs attention | `cue fleet [--hour <HH\|ISO>] [--heartbeats] [--json]` |
+| Cue Pipeline List, By agent header: Run Now (whole agent), queue depth, ownership warning | `cue trigger <sub>`, one per trigger group; read: `cue fleet --json` (attention), `cue status` |
 | Codex Cyber Access Program (Daybreak), New / Edit Agent | `create-agent`, `update-agent --cyber-access-program`; read: `show agent` |
 | Confirm before quitting while agents are working (Settings -> General -> Quit Confirmation; a setting, no new verb) | `settings set confirmQuitWhileBusy true\|false`; read: `settings get confirmQuitWhileBusy` |
 

@@ -16,6 +16,12 @@ export interface SessionState {
 	 *  correct location. Undefined when the config lives at the session's own root. */
 	configRoot?: string;
 	triggerSources: CueTriggerSource[];
+	/**
+	 * The same sources keyed by subscription name, so a reader can ask one
+	 * subscription for its own next fire (the fleet chart). Optional so test
+	 * doubles that build a bare state still type-check.
+	 */
+	sourcesBySubscription?: Map<string, CueTriggerSource>;
 	lastTriggered?: string;
 	/** Non-empty when this session's unowned subscriptions are suppressed because
 	 *  ownership of the cue.yaml is contested or unresolvable. Used by the Cue

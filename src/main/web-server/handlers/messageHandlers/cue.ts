@@ -2,7 +2,7 @@
  * Cue domain WebSocket message handlers.
  *
  * Handles: get_cue_status, get_cue_subscriptions, toggle_cue_subscription,
- * get_cue_activity, trigger_cue_subscription, cue_pipeline_*, cue_bundle_*,
+ * get_cue_activity, get_cue_fleet, trigger_cue_subscription, cue_pipeline_*, cue_bundle_*,
  * cue_policy_*, cue_susfactor_*, and Cue CLI parity messages.
  */
 
@@ -110,6 +110,52 @@ export function handleGetCueActivity(
 		errorPrefix: 'Failed to get Cue activity',
 		errorExtra: { requestId: message.requestId },
 	});
+}
+
+/**
+ * Handle get_cue_fleet message - the Cue Dashboard's fleet summary, and the runs
+ * of one hour when `hourStartMs` is set (`maestro-cli cue fleet`)
+ */
+export function handleGetCueFleet(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): void {
+	const hourStartMs = message.hourStartMs;
+	if (
+		hourStartMs !== undefined &&
+		(typeof hourStartMs !== 'number' || !Number.isFinite(hourStartMs))
+	) {
+		ctx.sendError(client, 'Invalid hourStartMs: must be a number', {
+			requestId: message.requestId,
+		});
+		return;
+	}
+	if (!ctx.callbacks.getCueFleet) {
+		ctx.sendError(client, 'Cue fleet summary not available', { requestId: message.requestId });
+		return;
+	}
+	ctx.callbacks
+		.getCueFleet({ hourStartMs, includeHeartbeats: message.includeHeartbeats === true })
+		.then((result) => {
+			if (!result) {
+				ctx.sendError(client, 'Cue engine is not running in the app', {
+					requestId: message.requestId,
+				});
+				return;
+			}
+			ctx.send(client, {
+				type: 'cue_fleet',
+				...result,
+				requestId: message.requestId,
+				timestamp: Date.now(),
+			});
+		})
+		.catch((error) => {
+			ctx.sendError(client, `Failed to get Cue fleet summary: ${error.message}`, {
+				requestId: message.requestId,
+			});
+		});
 }
 
 export function handleTriggerCueSubscription(
@@ -450,6 +496,7 @@ export const CUE_HANDLERS: Record<string, MessageHandlerFn> = {
 	get_cue_subscriptions: handleGetCueSubscriptions,
 	toggle_cue_subscription: handleToggleCueSubscription,
 	get_cue_activity: handleGetCueActivity,
+	get_cue_fleet: handleGetCueFleet,
 	trigger_cue_subscription: handleTriggerCueSubscription,
 	cue_pipeline_list: handleCuePipelineList,
 	cue_pipeline_get: handleCuePipelineGet,
