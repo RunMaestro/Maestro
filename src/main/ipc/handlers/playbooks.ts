@@ -9,8 +9,22 @@ import { createIpcHandler, createHandlerOpts } from '../../utils/ipcHandler';
 
 const LOG_CONTEXT = '[Playbooks]';
 
+const EXPECTED_PLAYBOOK_ERRORS = new Set([
+	'Playbook not found',
+	'Export cancelled',
+	'Import cancelled',
+	'Invalid playbook file: missing manifest.json',
+	'Invalid playbook manifest',
+]);
+
+function isExpectedPlaybookError(error: unknown): boolean {
+	return error instanceof Error && EXPECTED_PLAYBOOK_ERRORS.has(error.message);
+}
+
 // Helper to create handler options with consistent context
-const handlerOpts = createHandlerOpts(LOG_CONTEXT);
+const handlerOpts = createHandlerOpts(LOG_CONTEXT, true, {
+	isExpectedError: isExpectedPlaybookError,
+});
 
 /**
  * Dependencies required for playbooks handler registration

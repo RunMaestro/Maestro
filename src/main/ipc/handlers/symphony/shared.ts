@@ -54,8 +54,13 @@ function requireSymphony(): void {
 	if (!isSymphonyEnabled()) throw new Error('SymphonyDisabled');
 }
 
+function isExpectedSymphonyError(error: unknown): boolean {
+	return error instanceof Error && error.message === 'SymphonyDisabled';
+}
+
 export const handlerOpts = createHandlerOpts(LOG_CONTEXT, true, {
 	precondition: requireSymphony,
+	isExpectedError: isExpectedSymphonyError,
 });
 
 /**

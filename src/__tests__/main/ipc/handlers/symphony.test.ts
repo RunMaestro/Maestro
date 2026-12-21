@@ -57,6 +57,10 @@ vi.mock('../../../../main/utils/cliDetection', () => ({
 	resolveGhPath: vi.fn().mockResolvedValue('gh'),
 }));
 
+vi.mock('../../../../main/utils/sentry', () => ({
+	captureException: vi.fn(),
+}));
+
 // Mock the logger
 vi.mock('../../../../main/utils/logger', () => ({
 	logger: {
@@ -74,6 +78,7 @@ global.fetch = mockFetch;
 // Import mocked functions
 import { execFileNoThrow } from '../../../../main/utils/execFile';
 import { ensureForkSetup } from '../../../../main/utils/symphony-fork';
+import { captureException } from '../../../../main/utils/sentry';
 
 describe('Symphony IPC handlers', () => {
 	const ipc = createIpcMainHarness(ipcMain);
@@ -153,6 +158,26 @@ describe('Symphony IPC handlers', () => {
 			expect(global.fetch).not.toHaveBeenCalled();
 			expect(execFileNoThrow).not.toHaveBeenCalled();
 			expect(fs.writeFile).not.toHaveBeenCalled();
+			expect(captureException).not.toHaveBeenCalled();
+		});
+
+		it('still reports unexpected errors to Sentry when Symphony is enabled', async () => {
+			const boom = new Error('Unexpected registry settings crash');
+			mockDeps.settingsStore.get = vi.fn().mockImplementation((key: string, def: unknown) => {
+				if (key === 'symphonyEnabled' || key === 'encoreFeatures') return { symphony: true };
+				if (key === 'symphonyRegistryUrls') throw boom;
+				return def;
+			});
+			ipc.clear();
+			registerSymphonyHandlers(mockDeps);
+			const getRegistry = handlers.get('symphony:getRegistry');
+			const res = await getRegistry!({});
+			expect(res.success).toBe(false);
+			expect(captureException).toHaveBeenCalledTimes(1);
+			expect(captureException).toHaveBeenCalledWith(boom, {
+				context: '[Symphony]',
+				operation: 'getRegistry',
+			});
 		});
 	});
 

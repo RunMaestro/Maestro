@@ -1004,6 +1004,37 @@ describe('ipcHandler.ts', () => {
 			});
 			expect(captureException).toHaveBeenCalledTimes(1);
 		});
+
+		it('logs and reports original error when isExpectedError throws instead of rejecting', async () => {
+			const original = new Error('Handler boom');
+			const predicateError = new Error('Classifier boom');
+			const handler = createIpcHandler(
+				{
+					context: '[Test]',
+					operation: 'flakyClassifier',
+					isExpectedError: () => {
+						throw predicateError;
+					},
+				},
+				async () => {
+					throw original;
+				}
+			);
+
+			const result = await handler({});
+
+			expect(result).toEqual({ success: false, error: 'Error: Handler boom' });
+			expect(logger.error).toHaveBeenCalledWith(
+				'flakyClassifier isExpectedError error',
+				'[Test]',
+				expect.objectContaining({ message: 'Classifier boom' })
+			);
+			expect(captureException).toHaveBeenCalledTimes(1);
+			expect(captureException).toHaveBeenCalledWith(original, {
+				context: '[Test]',
+				operation: 'flakyClassifier',
+			});
+		});
 	});
 
 	describe('integration patterns', () => {

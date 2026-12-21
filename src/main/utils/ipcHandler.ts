@@ -141,7 +141,19 @@ export function createHandler<TArgs extends unknown[], TResult extends Record<st
 			return { success: true, ...result };
 		} catch (error) {
 			logger.error(`${operation} error`, context, serializeError(error));
-			if (!(error instanceof ExpectedIpcError) && !isExpectedError?.(error)) {
+			let expected = error instanceof ExpectedIpcError;
+			if (!expected && isExpectedError) {
+				try {
+					expected = isExpectedError(error);
+				} catch (classifierError) {
+					logger.error(
+						`${operation} isExpectedError error`,
+						context,
+						serializeError(classifierError)
+					);
+				}
+			}
+			if (!expected) {
 				void captureException(error, { context, operation });
 			}
 			return { success: false, error: String(error) };

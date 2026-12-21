@@ -20,6 +20,12 @@ import {
 	PlaybooksHandlerDependencies,
 } from '../../../../main/ipc/handlers/playbooks';
 
+vi.mock('../../../../main/utils/sentry', () => ({
+	captureException: vi.fn(),
+}));
+
+import { captureException } from '../../../../main/utils/sentry';
+
 // Mock electron's ipcMain
 vi.mock('electron', async () =>
 	(await import('../../../helpers/mockElectron')).createMockElectron()
@@ -692,6 +698,28 @@ describe('playbooks IPC handlers', () => {
 			await handler!({} as any, 'session-123', '/autorun/path');
 
 			expect(fs.mkdir).toHaveBeenCalledWith('/autorun/path', { recursive: true });
+		});
+
+		it('does not report cancelled import to Sentry, but reports unexpected errors', async () => {
+			vi.mocked(dialog.showOpenDialog).mockResolvedValue({
+				canceled: true,
+				filePaths: [],
+			});
+
+			const handler = handlers.get('playbooks:import');
+			const cancelled = await handler!({} as any, 'session-123', '/autorun/path');
+			expect(cancelled).toEqual({ success: false, error: 'Error: Import cancelled' });
+			expect(captureException).not.toHaveBeenCalled();
+
+			const boom = new Error('Zip library crash');
+			vi.mocked(dialog.showOpenDialog).mockRejectedValue(boom);
+			const unexpected = await handler!({} as any, 'session-123', '/autorun/path');
+			expect(unexpected).toEqual({ success: false, error: 'Error: Zip library crash' });
+			expect(captureException).toHaveBeenCalledTimes(1);
+			expect(captureException).toHaveBeenCalledWith(boom, {
+				context: '[Playbooks]',
+				operation: 'import',
+			});
 		});
 	});
 });
