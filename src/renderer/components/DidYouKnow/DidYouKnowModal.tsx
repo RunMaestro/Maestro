@@ -4,20 +4,15 @@ import type { DidYouKnowTip } from '../../../shared/didYouKnow';
 import './tipTransition.css';
 import { createPortal } from 'react-dom';
 import { ArrowLeft, ArrowRight, Lightbulb } from 'lucide-react';
-import { resolveEncoreFeatures } from '../../../shared/encoreFeatureDefaults';
-import { resolveUiSurface } from '../../../shared/uiSurfaces';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useIsTopLayer } from '../../hooks/ui/useIsTopLayer';
 import { useFocusOnMount } from '../../hooks/utils/useFocusAfterRender';
-import { selectActiveSession, useSessionStore } from '../../stores/sessionStore';
-import { notifyToast } from '../../stores/notificationStore';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import { isImeComposing } from '../../utils/ime';
 import { isEditingTextTarget } from '../../utils/editableTarget';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useSwipeNavigation } from '../../hooks/ui/useSwipeNavigation';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { openUiSurface } from '../../utils/openUiSurface';
 import type { Theme } from '../../types';
 import { EscCloseButton } from '../ui/EscCloseButton';
 import { OrnateFrame } from './OrnateFrame';
@@ -39,18 +34,8 @@ export function DidYouKnowModal(props: DidYouKnowModalProps) {
 }
 
 function DidYouKnowModalContent({ theme, startTipId, onClose }: DidYouKnowModalProps) {
-	const {
-		tip,
-		index,
-		total,
-		canGoBack,
-		goNext,
-		goBack,
-		dismissForever,
-		isReading,
-		openDocs,
-		exitReading,
-	} = useDidYouKnowRotation({ startTipId });
+	const { tip, canGoBack, goNext, goBack, dismissForever, isReading, openDocs, exitReading } =
+		useDidYouKnowRotation({ startTipId });
 	const cardRef = useRef<HTMLDivElement>(null);
 	const [spotlightRect, setSpotlightRect] = useState<DOMRect | null>(null);
 	const [showSpotlight, setShowSpotlight] = useState(false);
@@ -207,49 +192,6 @@ function DidYouKnowModalContent({ theme, startTipId, onClose }: DidYouKnowModalP
 		},
 		{ enabled: isTopLayer && !passive }
 	);
-	const surface = tip?.surface ? resolveUiSurface(tip.surface) : null;
-	const enabledFeatures = resolveEncoreFeatures(encoreFeatures);
-	const needsEncore = tip?.encore && !enabledFeatures[tip.encore];
-	// A tip may only offer a gated surface if this action can enable its gate.
-	const canOpenSurface =
-		surface &&
-		(!surface.encore || enabledFeatures[surface.encore] || surface.encore === tip?.encore);
-	const openSurface = () => {
-		if (!tip || !canOpenSurface) return;
-		if (surface.modal === 'marketplace') {
-			const session = selectActiveSession(useSessionStore.getState());
-			if (!session?.autoRunFolderPath) {
-				notifyToast({
-					color: 'theme',
-					title: 'Playbook Exchange unavailable',
-					message: session
-						? 'Configure an Auto Run folder for the selected agent to open Playbook Exchange.'
-						: 'Select or create an agent and configure its Auto Run folder to open Playbook Exchange.',
-					skipOsNotification: true,
-					skipCustomNotification: true,
-				});
-				return;
-			}
-		}
-		if (tip.encore) {
-			const { encoreFeatures: currentFeatures, setEncoreFeatures } = useSettingsStore.getState();
-			if (!resolveEncoreFeatures(currentFeatures)[tip.encore]) {
-				setEncoreFeatures({ ...currentFeatures, [tip.encore]: true });
-			}
-		}
-		onClose();
-		// The same path as the palette and `maestro-cli open`, so a surface with its
-		// own opener (Cue, a Settings tab, the Usage Dashboard) opens as it does there.
-		const result = openUiSurface(surface.id);
-		if (!result.ok) {
-			notifyToast({
-				color: 'yellow',
-				title: `Could not open ${surface.label}`,
-				message: result.error ?? 'Unknown error',
-			});
-		}
-	};
-
 	useEventListener(
 		'keydown',
 		(event) => {
@@ -290,19 +232,6 @@ function DidYouKnowModalContent({ theme, startTipId, onClose }: DidYouKnowModalP
 			} else if (e.key === 'ArrowLeft') {
 				e.preventDefault();
 				navigate('back');
-			} else if (
-				// Enter opens a surface, never turns a feature on. The card can take
-				// focus at launch while someone is typing in the composer, so a stray
-				// Enter must not flip an Encore Feature: that takes a click (or Enter
-				// on the focused "Turn on" button).
-				e.key === 'Enter' &&
-				!isReading &&
-				canOpenSurface &&
-				!needsEncore &&
-				!(e.target instanceof Element && e.target.closest('button, a, [role="button"]'))
-			) {
-				e.preventDefault();
-				openSurface();
 			}
 		},
 		{ enabled: isTopLayer && !!tip }
@@ -310,23 +239,18 @@ function DidYouKnowModalContent({ theme, startTipId, onClose }: DidYouKnowModalP
 
 	if (!tip) return null;
 
-	// The gallery paints its chrome in its own tone (dark velvet, or ivory for a
-	// light theme); the compact reading card is an ordinary themed surface.
-	const dimColor = isReading ? theme.colors.textDim : undefined;
 	const header = (
 		<header className="dyk-header flex items-center gap-2 text-sm">
 			<Lightbulb className="h-4 w-4" style={{ color: theme.colors.accent }} aria-hidden />
 			<h1 className="min-w-0 truncate font-semibold">Did You Know?</h1>
-			<span className="dyk-count ml-auto shrink-0 text-xs" style={{ color: dimColor }}>
-				{index} of {total}
-			</span>
-			{/* The gallery paints the X and the hint in its own tone (velvet or ivory). */}
+			{/* The gallery paints the X in its own tone (velvet or ivory). Escape
+			    closes through the layer stack, so the X needs no hint beside it. */}
 			<EscCloseButton
 				theme={theme}
 				onClose={onClose}
 				variant="close"
-				className="dyk-close"
-				hintClassName="dyk-esc-hint"
+				showHint={false}
+				className="dyk-close ml-auto"
 				unstyled={!isReading}
 			/>
 		</header>
@@ -335,22 +259,9 @@ function DidYouKnowModalContent({ theme, startTipId, onClose }: DidYouKnowModalP
 		<footer
 			className={`dyk-footer items-center gap-2 text-sm ${isReading ? 'grid' : 'flex flex-wrap'}`}
 		>
-			{spotlightRect && (
-				<button
-					type="button"
-					className="dyk-show-me rounded px-2 py-2 hover:bg-white/10"
-					onClick={() => {
-						const rect = readSpotlightRect();
-						setSpotlightRect(rect);
-						setSpotlightPosition(undefined);
-						setShowSpotlight(!!rect);
-					}}
-				>
-					Show me
-				</button>
-			)}
 			{/* A real button in both modes: the way to stop these must be as easy to
-			    find as the tips themselves. */}
+			    find as the tips themselves. In the gallery, Read more and the arrows
+			    follow it on the left. */}
 			<button
 				type="button"
 				className="dyk-dismiss rounded border px-3 py-2 font-medium hover:bg-white/10"
@@ -392,17 +303,18 @@ function DidYouKnowModalContent({ theme, startTipId, onClose }: DidYouKnowModalP
 			>
 				<ArrowRight className="h-4 w-4" aria-hidden />
 			</button>
-			{!isReading && canOpenSurface && (
+			{spotlightRect && (
 				<button
 					type="button"
-					onClick={openSurface}
-					className="dyk-action rounded px-3 py-2 font-medium hover:opacity-90"
-					style={{
-						backgroundColor: theme.colors.accent,
-						color: theme.colors.accentForeground,
+					className="dyk-show-me rounded px-2 py-2 hover:bg-white/10"
+					onClick={() => {
+						const rect = readSpotlightRect();
+						setSpotlightRect(rect);
+						setSpotlightPosition(undefined);
+						setShowSpotlight(!!rect);
 					}}
 				>
-					{needsEncore ? 'Turn on' : 'Open'} {surface.label}
+					Show me
 				</button>
 			)}
 		</footer>

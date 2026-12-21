@@ -966,3 +966,54 @@ describe('transcript publish coalescing and zero-subscriber bypass', () => {
 		}
 	});
 });
+
+// #2291: a host announces a steered message (`steerQueuedItem()`). It joins the running turn, so a
+// window watching that turn draws the bubble without restarting the turn's clock or counters.
+describe('a steered message from another window', () => {
+	it('draws the bubble into the running turn and takes its stamp in place', async () => {
+		const answer: LogEntry = { id: 'answer', timestamp: 100, source: 'stdout', text: 'working' };
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({
+					id: 'session',
+					state: 'busy',
+					busySource: 'ai',
+					thinkingStartTime: 100,
+					currentCycleTokens: 42,
+					activeTabId: 'tab',
+					aiTabs: [
+						createMockAITab({ id: 'tab', state: 'busy', thinkingStartTime: 100, logs: [answer] }),
+					],
+				}),
+			],
+		});
+		renderHook(() => useAgentUserInputListener());
+		const steered: LogEntry = {
+			id: 'steer-bubble',
+			timestamp: 500,
+			source: 'user',
+			text: 'go left instead',
+			steered: true,
+			steerState: 'pending',
+		};
+		const send = (entry: LogEntry) =>
+			act(() =>
+				user({
+					originId: 'host-origin',
+					sessionId: 'session',
+					tabId: 'tab',
+					inputMode: 'ai',
+					entry,
+				})
+			);
+
+		send(steered);
+		send({ ...steered, steerState: 'absorbed' });
+
+		const session = useSessionStore.getState().sessions[0];
+		expect(session.aiTabs[0].logs).toEqual([answer, { ...steered, steerState: 'absorbed' }]);
+		expect(session.aiTabs[0].thinkingStartTime).toBe(100);
+		expect(session.thinkingStartTime).toBe(100);
+		expect(session.currentCycleTokens).toBe(42);
+	});
+});

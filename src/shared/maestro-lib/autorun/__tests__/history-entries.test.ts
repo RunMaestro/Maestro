@@ -103,5 +103,27 @@ describe('Auto Run History rows', () => {
 		});
 		expect(row.fullResponse).toContain('- **Exit Criteria:** _(none specified)_');
 		expect(row.fullResponse).toContain('- **Iteration Limit:** Infinite');
+		expect(row.fullResponse).not.toContain('Persistence');
+	});
+
+	it('records a persistence window on the start row and counts a full window as success', () => {
+		const row = buildGoalStartEntry(agent, 0, {
+			goal: 'g',
+			exitCriteria: '',
+			maxIterations: null,
+			persistDays: 3,
+			persistUntil: 3 * 86_400_000,
+		});
+		expect(row.fullResponse).toMatch(/- \*\*Persistence:\*\* 3 days, until /);
+		const persisted = buildGoalFinalEntry(agent, 1, {
+			exitDetail: 'why',
+			finalProgress: 70,
+			iterations: 40,
+			totalElapsedMs: 0,
+			goal: 'g',
+			exitReason: 'persisted',
+		});
+		expect(persisted.success).toBe(true);
+		expect(persisted.summary).toBe('Goal run persisted for its full window (70%)');
 	});
 });

@@ -1899,6 +1899,18 @@ html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
 }
 
 /*
+ * Above sm the Left Bar is a column, not a drawer, so a backdrop on the screen
+ * there belongs to the Right Bar drawer. The backdrop covers the whole window
+ * (fixed, inset 0, z-40), which dimmed the Left Bar column and took every tap
+ * meant for it. Lift the column over the backdrop; the drawer (z-50) stays on
+ * top of both, so a drawer dragged wide still covers the column.
+ */
+:root:not([data-bp='xs'], [data-bp='sm'], [data-phone='true']):has(.maestro-mobile-backdrop)
+	[data-panel='left'] {
+	z-index: 45;
+}
+
+/*
  * Edge-swipe drawer openers have no element. They used to be two invisible
  * fixed strips here, which sat in the hit-test order above the tab bar and
  * swallowed taps on its magnifier and first chip. The gesture now rides the
@@ -2182,6 +2194,18 @@ html[data-runtime='web-desktop'][data-bp='sm']
 	[data-panel='left'][data-collapsed='false'][data-hidden='false'],
 html[data-runtime='web-desktop'][data-bp='sm'] [data-panel='right'] {
 	width: min(85vw, var(--maestro-side-panel-width, 320px)) !important;
+}
+
+/*
+ * The Right Bar drawer above sm (md, compact lg, a landscape phone) takes the
+ * dragged width too, in every runtime. The base drawer rule pinned it at
+ * `min(85vw, 340px) !important`: on a landscape iPad mini or an upright iPad the
+ * grip was there, the drawer never moved, and each drag still rewrote the stored
+ * width with the clamped rendered one. A window this wide has room for a wider
+ * drawer, so Electron keeps a working grip rather than a hidden one.
+ */
+:root[data-right-drawer='true']:not([data-bp='xs'], [data-bp='sm']) [data-panel='right'] {
+	width: min(85vw, var(--maestro-side-panel-width, 340px)) !important;
 }
 
 /*

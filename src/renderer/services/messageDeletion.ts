@@ -84,15 +84,25 @@ async function removeFromProviderSession(
 	}
 }
 
-/** Drop `ids` from the tab and name them on it, and drop the message from up-arrow recall. */
-function removeFromTab(sessionId: string, tabId: string, ids: readonly string[], text: string) {
+/**
+ * Drop `ids` from the tab and name them on it, and drop the message (`text`, when this machine
+ * drew it) from up-arrow recall.
+ */
+function removeFromTab(
+	sessionId: string,
+	tabId: string,
+	ids: readonly string[],
+	text: string | undefined
+) {
 	const gone = new Set(ids);
-	const commandText = text.trim();
+	const commandText = text?.trim();
 	// By id against the CURRENT tab: output may have streamed in while the delete was awaited, and
 	// a snapshot would drop it.
 	updateSessionWith(sessionId, (s) => ({
 		...s,
-		aiCommandHistory: (s.aiCommandHistory || []).filter((cmd) => cmd !== commandText),
+		aiCommandHistory: commandText
+			? (s.aiCommandHistory || []).filter((cmd) => cmd !== commandText)
+			: s.aiCommandHistory,
 		aiTabs: mapSessionTab(s.aiTabs, tabId, (tab) => ({
 			...tab,
 			logs: tab.logs.filter((entry) => !gone.has(entry.id)),
@@ -118,7 +128,12 @@ export async function deleteTabMessage(
 	if (!tab) return { ok: false, title: NOT_DELETED, color: 'red', message: `No tab ${tabId}.` };
 	const logs = tab.logs ?? [];
 	const index = logs.findIndex((log) => log.id === messageId);
-	if (index === -1) {
+	const log = index === -1 ? undefined : logs[index];
+	const host = hostedTargetOf(session);
+	// A hosted tab's logs here hold only what this machine drew (none for a tab it has not shown):
+	// the host holds the record, so it decides whether the message exists.
+	const hostTarget = host && isHostTab(host, tabId) ? host : null;
+	if (!log && !hostTarget) {
 		return {
 			ok: false,
 			title: NOT_DELETED,
@@ -126,9 +141,8 @@ export async function deleteTabMessage(
 			message: `No message ${messageId} in this tab.`,
 		};
 	}
-	const log = logs[index];
 
-	if (log.shellCommand) {
+	if (log?.shellCommand) {
 		useSessionStore.getState().setSessions((prev: Session[]) =>
 			deleteShellCommandLog(prev, {
 				sessionId,
@@ -140,7 +154,7 @@ export async function deleteTabMessage(
 		return { ok: true, removedIds: [messageId] };
 	}
 
-	if (log.source !== 'user') {
+	if (log && log.source !== 'user') {
 		return {
 			ok: false,
 			title: NOT_DELETED,
@@ -159,14 +173,13 @@ export async function deleteTabMessage(
 		};
 	}
 
-	const span = messageDeletionSpan(logs, index);
-	const spanIds = logs.slice(span.from, span.to).map((entry) => entry.id);
+	const span = log ? messageDeletionSpan(logs, index) : null;
+	const spanIds = span ? logs.slice(span.from, span.to).map((entry) => entry.id) : [];
 
-	const host = hostedTargetOf(session);
-	if (host && isHostTab(host, tabId)) {
+	if (hostTarget) {
 		// The host owns the provider session and the tab: it deletes for every client. What this
 		// machine drew in the span goes too (a row only this machine holds).
-		const answer = await actOnMirroredAgentQuietly(host.tabPeer, host.agentId, {
+		const answer = await actOnMirroredAgentQuietly(hostTarget.tabPeer, hostTarget.agentId, {
 			kind: 'delete-message',
 			tabId,
 			messageId,
@@ -181,9 +194,11 @@ export async function deleteTabMessage(
 		}
 		const hostIds = answer.result.kind === 'delete-message' ? answer.result.removedIds : [];
 		const removedIds = [...new Set([...hostIds, ...spanIds])];
-		removeFromTab(sessionId, tabId, removedIds, log.text);
+		removeFromTab(sessionId, tabId, removedIds, log?.text);
 		return { ok: true, removedIds };
 	}
+	if (!log)
+		return { ok: false, title: NOT_DELETED, color: 'red', message: `No message ${messageId}.` };
 
 	const refused = await removeFromProviderSession(session, tab, messageId, log.text);
 	if (refused) {

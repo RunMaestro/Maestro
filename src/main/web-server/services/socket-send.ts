@@ -1,6 +1,14 @@
 import { WebSocket } from 'ws';
 
 export const WEB_CLIENT_MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
+/**
+ * Solicited replies (`priority` sends) queued behind a transfer on a chunked
+ * socket. Chunk ACKs pace them and CHUNK_ACK_TIMEOUT_MS drops a reader that
+ * stops acknowledging, so they do not share the 8 MiB backlog meant for
+ * unsolicited broadcasts: a client's first reads (bootstrap plus the Federation
+ * snapshot) together exceed it on a large host (#2411).
+ */
+export const WEB_CLIENT_MAX_QUEUED_REPLY_BYTES = 64 * 1024 * 1024;
 export const WEB_CLIENT_CHUNK_SIZE = 65_536;
 export const WEB_CLIENT_CHUNK_WINDOW_BYTES = 512 * 1024;
 export const CHUNK_ACK_TIMEOUT_MS = 45_000;
@@ -54,6 +62,8 @@ interface PendingMessage {
 	bytes: number;
 	offset: number;
 	compress?: boolean;
+	/** Counted against `replyQueuedBytes`, not the broadcast backlog. */
+	reply?: boolean;
 	chunks?: Generator<string>;
 	nextChunk?: string;
 	finished?: boolean;
@@ -68,6 +78,7 @@ interface FragmentedOutput {
 	queue: PendingMessage[];
 	normalQueuedBytes: number;
 	oversizedQueued: number;
+	replyQueuedBytes: number;
 	writePending?: boolean;
 	continuation?: ReturnType<typeof setImmediate>;
 	burst: number;
@@ -132,7 +143,8 @@ function sendFragment(socket: WebSocket, output: FragmentedOutput): void {
 	if (current.finished) {
 		if (output.unacknowledged.length > 0) return;
 		output.current = output.queue.shift();
-		if (output.current) {
+		if (output.current?.reply) output.replyQueuedBytes -= output.current.bytes;
+		else if (output.current) {
 			if (output.current.bytes > WEB_CLIENT_MAX_BUFFERED_BYTES) output.oversizedQueued--;
 			else output.normalQueuedBytes -= output.current.bytes;
 		}
@@ -256,6 +268,15 @@ export function sendBounded(
 	const interleave = chunked.has(socket) && priority && bytes <= WEB_CLIENT_CHUNK_SIZE;
 	if (output?.current && !interleave) {
 		const buffered = socket.bufferedAmount ?? 0;
+		if (chunked.has(socket) && priority) {
+			if (output.replyQueuedBytes + buffered > WEB_CLIENT_MAX_QUEUED_REPLY_BYTES - bytes) {
+				disconnectSlowClient(socket);
+				return false;
+			}
+			output.queue.push({ data, bytes, offset: 0, compress, reply: true });
+			output.replyQueuedBytes += bytes;
+			return true;
+		}
 		if (bytes > WEB_CLIENT_MAX_BUFFERED_BYTES) {
 			// Only chunked sockets enforce CHUNK_ACK_TIMEOUT_MS on active transfers; legacy
 			// sockets keep the strict 8 MiB ceiling so a stalled peer cannot pin >8 MiB.
@@ -286,6 +307,7 @@ export function sendBounded(
 				burst: 0,
 				normalQueuedBytes: 0,
 				oversizedQueued: 0,
+				replyQueuedBytes: 0,
 				acknowledgedOffset: 0,
 				unacknowledged: [],
 				unacknowledgedBytes: 0,
@@ -297,7 +319,7 @@ export function sendBounded(
 				fragmented.delete(socket);
 			});
 		}
-		// Keep one result, at most 8 MiB queued behind it and a bounded wire window.
+		// Keep one result, a bounded backlog behind it and a bounded wire window.
 		output.current = { data, bytes, offset: 0, compress };
 		sendFragment(socket, output);
 		return !closing.has(socket);

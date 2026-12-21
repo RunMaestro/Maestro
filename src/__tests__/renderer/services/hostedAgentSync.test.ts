@@ -360,8 +360,33 @@ describe('hostedAgentSync', () => {
 				...extra,
 			});
 			let stop: () => void = () => undefined;
-			beforeEach(() => toastMock.mockClear());
+			const cueReport = vi.fn().mockResolvedValue(0);
+			beforeEach(() => {
+				toastMock.mockClear();
+				cueReport.mockClear();
+				maestro.cue = { notifyAutoRunCompleted: cueReport };
+			});
 			afterEach(() => stop());
+
+			it('reports the run to Cue once, so autorun.completed fires for a hosted agent', () => {
+				stop = startHostedAgentSync({ announcesRunEnds: true });
+				pushRun(across(2, { isStopping: true }) as never);
+				syncHostedAgents();
+				expect(cueReport).not.toHaveBeenCalled();
+				pushRun(null);
+				syncHostedAgents();
+				syncHostedAgents();
+				expect(cueReport).toHaveBeenCalledTimes(1);
+				expect(cueReport).toHaveBeenCalledWith(
+					expect.objectContaining({
+						sessionId: 'row',
+						documents: ['phase-1'],
+						completedTasks: 2,
+						totalTasks: 4,
+						status: 'stopped',
+					})
+				);
+			});
 
 			it('raises the same Auto-Run Complete toast a local run raises', () => {
 				stop = startHostedAgentSync({ announcesRunEnds: true });
@@ -415,6 +440,7 @@ describe('hostedAgentSync', () => {
 				useSessionStore.setState({ sessions: [{ ...row(), liftedTo: undefined }] });
 				syncHostedAgents();
 				expect(toastMock).not.toHaveBeenCalled();
+				expect(cueReport).not.toHaveBeenCalled();
 			});
 		});
 

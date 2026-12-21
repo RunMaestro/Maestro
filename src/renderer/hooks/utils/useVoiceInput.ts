@@ -26,6 +26,7 @@
 import { useRef, useState, useCallback, useEffect } from 'react';
 import { logger } from '../../utils/logger';
 import { triggerHaptic, HAPTIC_PATTERNS } from '../../utils/touch';
+import { setVoiceDictationActive } from '../../utils/userInputActivity';
 
 /**
  * Web Speech API type declarations. TypeScript's lib.dom does not ship these,
@@ -283,6 +284,18 @@ export function useVoiceInput({
 			startVoiceInput();
 		}
 	}, [isListening, startVoiceInput, stopVoiceInput]);
+
+	/**
+	 * Tell the window this input is dictating, so a surface that would open by
+	 * itself waits (`userInputHold()`). The transcript lands without input
+	 * events, so the keystroke tracker cannot see it.
+	 */
+	useEffect(() => {
+		if (!isListening) return;
+		const source = {};
+		setVoiceDictationActive(source, true);
+		return () => setVoiceDictationActive(source, false);
+	}, [isListening]);
 
 	/** Cleanup recognition on unmount. */
 	useEffect(() => {

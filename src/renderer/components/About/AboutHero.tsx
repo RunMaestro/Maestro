@@ -1,6 +1,8 @@
 import type { CSSProperties } from 'react';
 import { MarqueeSign } from '../ui/MarqueeSign';
 import { copyAppDiagnostics } from '../../services/copyDiagnostics';
+import { useAppStartedAt } from '../../hooks/ui/useAppStartedAt';
+import { describeAppUptime } from '../../../shared/appUptime';
 import { ABOUT_MEDALLION_MIN, aboutHeroMinHeight, aboutHeroOverlap } from './aboutLayout';
 import '../ui/TheatreModal.css';
 import './AboutTheatre.css';
@@ -15,13 +17,16 @@ interface AboutHeroProps {
  * About Maestro's hero: the concert hall, darkened, between two velvet legs,
  * with the house marquee over the version plate. The hall is as tall as its
  * floor for the medallion, and the sign follows its height. Stage dressing in
- * fixed colours; a click on the version copies what a bug report needs.
+ * fixed colours; a click on the version copies what a bug report needs. The
+ * plate ends with how long this Maestro has been up.
  */
 export function AboutHero({ medallion = ABOUT_MEDALLION_MIN }: AboutHeroProps) {
 	const style = {
 		minHeight: aboutHeroMinHeight(medallion),
 		'--about-hero-overlap': `${aboutHeroOverlap(medallion)}px`,
 	} as CSSProperties;
+	const appStartedAt = useAppStartedAt();
+	const uptime = appStartedAt === undefined ? null : describeAppUptime(appStartedAt);
 
 	return (
 		<div className="about-hero" style={style} data-testid="about-hero">
@@ -49,6 +54,20 @@ export function AboutHero({ medallion = ABOUT_MEDALLION_MIN }: AboutHeroProps) {
 						v{__APP_VERSION__}
 						{__COMMIT_HASH__ && ` (${__COMMIT_HASH__})`}
 					</button>
+					{uptime && (
+						<>
+							<span className="about-hero-plate-dot" aria-hidden="true">
+								·
+							</span>
+							<span
+								className="theatre-mono"
+								title={`Running since ${uptime.since}`}
+								data-testid="about-uptime"
+							>
+								up {uptime.duration}
+							</span>
+						</>
+					)}
 				</div>
 			</div>
 		</div>

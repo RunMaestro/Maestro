@@ -302,9 +302,9 @@ List resources
 
 List all session groups
 
-| Option   | Description                          | Default |
-| -------- | ------------------------------------ | ------- |
-| `--json` | Output as JSON lines (for scripting) | -       |
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
 
 ## `maestro-cli list agents`
 
@@ -317,7 +317,7 @@ List all agents
 | `--all-peers`      | List local agents, then the agents on every SSH remote that runs a Federation host | -       |
 | `--visible-only`   | Only agents whose group is not hidden from the Left Bar                            | -       |
 | `--hidden-only`    | Only agents in a hidden group                                                      | -       |
-| `--json`           | Output as JSON lines (for scripting)                                               | -       |
+| `--json`           | Output as JSON (for scripting)                                                     | -       |
 
 ## `maestro-cli list playbooks`
 
@@ -326,7 +326,7 @@ List playbooks (optionally filter by agent)
 | Option             | Description                           | Default |
 | ------------------ | ------------------------------------- | ------- |
 | `-a, --agent <id>` | Agent ID (shows all if not specified) | -       |
-| `--json`           | Output as JSON lines (for scripting)  | -       |
+| `--json`           | Output as JSON (for scripting)        | -       |
 
 ## `maestro-cli list sessions <agent-id>`
 
@@ -421,6 +421,7 @@ Launch a Goal-Driven Auto Run: pursue a free-text goal until done
 | ------------------------ | ----------------------------------------------------------------------------- | ------- |
 | `--exit-criteria <text>` | What "done" looks like and when to declare a deadlock                         | -       |
 | `--max-iterations <n>`   | Cap iterations (default: infinite)                                            | -       |
+| `--persist-days <n>`     | Keep the run going for 1-7 days whatever the agent reports (no iteration cap) | -       |
 | `--no-history`           | Do not write history entries                                                  | -       |
 | `--json`                 | Output as JSON lines (for scripting)                                          | -       |
 | `--verbose`              | Show full prompt sent to agent on each iteration                              | -       |
@@ -1364,11 +1365,15 @@ Read finished Auto Runs
 
 Show a finished Auto Run as a theatre programme (the newest run when no id is given)
 
-| Option               | Description                                                                         | Default |
-| -------------------- | ----------------------------------------------------------------------------------- | ------- |
-| `-a, --agent <id>`   | Only runs of this agent (default: every agent)                                      | -       |
-| `-o, --output <png>` | Also draw the programme image and write it to this PNG path (needs Maestro running) | -       |
-| `--json`             | Output the programme as JSON                                                        | -       |
+| Option               | Description                                                                                            | Default |
+| -------------------- | ------------------------------------------------------------------------------------------------------ | ------- |
+| `-a, --agent <id>`   | Only runs of this agent (default: every agent)                                                         | -       |
+| `-o, --output <png>` | Also draw the programme image and write it to this PNG path (needs Maestro running)                    | -       |
+| `--queue`            | List the finished runs waiting in the review queue, with the one on screen (needs Maestro running)     | -       |
+| `--step <direction>` | Move the review to the next or prev run in the queue, as the arrows do (needs Maestro running)         | -       |
+| `--dismiss`          | Take the run out of the review queue (the one under review when no id is given; needs Maestro running) | -       |
+| `--dismiss-all`      | Empty the review queue (needs Maestro running)                                                         | -       |
+| `--json`             | Output the programme as JSON                                                                           | -       |
 
 ## `maestro-cli steer-auto-run`
 
@@ -2394,11 +2399,11 @@ Generate AI synopsis of recent activity (requires running Maestro app)
 
 ## `maestro-cli status`
 
-Check if the Maestro desktop app is running and reachable
+Check if the Maestro desktop app is running and reachable, and how long it has been up
 
 ## `maestro-cli version`
 
-Show the running Maestro app's version and build commit hash
+Show the running Maestro app's version, build commit hash, and uptime
 
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |
@@ -2557,7 +2562,7 @@ Manage the desktop's linked station groups
 
 ## `maestro-cli federation station list`
 
-List linked stations with their SSH remote IDs and connection and collapse state
+List linked stations and host groups with their IDs and connection and collapse state
 
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |
@@ -2583,17 +2588,19 @@ Remove a station group and its automatically added rows from this desktop
 
 Collapse a station's group in the Left Bar
 
-| Option   | Description                                    | Default |
-| -------- | ---------------------------------------------- | ------- |
-| `--json` | Output linked stations as JSON (for scripting) | -       |
+| Option                    | Description                                    | Default |
+| ------------------------- | ---------------------------------------------- | ------- |
+| `--group <host-group-id>` | Target a group on the station                  | -       |
+| `--json`                  | Output linked stations as JSON (for scripting) | -       |
 
 ## `maestro-cli federation station expand <remote-id>`
 
 Expand a station's group in the Left Bar
 
-| Option   | Description                                    | Default |
-| -------- | ---------------------------------------------- | ------- |
-| `--json` | Output linked stations as JSON (for scripting) | -       |
+| Option                    | Description                                    | Default |
+| ------------------------- | ---------------------------------------------- | ------- |
+| `--group <host-group-id>` | Target a group on the station                  | -       |
+| `--json`                  | Output linked stations as JSON (for scripting) | -       |
 
 ## `maestro-cli federation auto`
 
@@ -2818,7 +2825,7 @@ Create a new agent in the Maestro desktop app
 
 ## `maestro-cli duplicate-agent <agent>`
 
-Duplicate an agent with the same settings the Left Bar "Duplicate..." copies (read back with show-agent)
+Duplicate an agent with the same settings the Left Bar "Duplicate..." copies (read back with show agent &lt;id>)
 
 | Option              | Description                                                                                  | Default |
 | ------------------- | -------------------------------------------------------------------------------------------- | ------- |
@@ -3790,7 +3797,7 @@ Delete recorded history: everything since a time, or all of it
 
 ## `maestro-cli computer-history redact`
 
-Re-redact stored history with the current rules (one-time codes, secrets). Counts only, never text
+Re-redact stored history with the current rules (one-time codes, secrets) and remove events of apps the built-in exclusions now cover. Counts only, never text
 
 | Option      | Description                                                                  | Default |
 | ----------- | ---------------------------------------------------------------------------- | ------- |
@@ -4358,9 +4365,11 @@ Start/stop a Chromium performance capture in the desktop app (for perf iteration
 
 Begin a performance capture (no-ops if one is already recording)
 
-| Option   | Description                    | Default |
-| -------- | ------------------------------ | ------- |
-| `--json` | Output as JSON (for scripting) | -       |
+| Option              | Description                                                                                                                 | Default |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `--max <duration>`  | Stop after 30s, 1m, 2m, or 5m (or "full": run until the trace buffer fills). The app then ends and saves the capture itself | -       |
+| `--send-to <agent>` | Agent (name or ID) that gets the saved profile in a new tab for analysis, however the capture ends                          | -       |
+| `--json`            | Output as JSON (for scripting)                                                                                              | -       |
 
 ## `maestro-cli profiling stop`
 
@@ -4373,7 +4382,7 @@ Stop the capture and write the compressed .zip bundle to --output
 
 ## `maestro-cli profiling status`
 
-Report whether a capture is currently recording
+Report whether a capture is recording, its buffer use, time cap, time left, and target agent
 
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |

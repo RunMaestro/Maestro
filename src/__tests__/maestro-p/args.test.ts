@@ -247,6 +247,12 @@ describe('parseArgs', () => {
 		// --verbose as its prompt value and the real positional prompt was
 		// dropped into passthrough - the TUI then received "--verbose" as the
 		// user message.
+		it('keeps --fork-session and --no-session-persistence from taking the prompt as a value', () => {
+			const result = callArgs(['--fork-session', '--no-session-persistence', 'real prompt']);
+			expect(result.prompt).toBe('real prompt');
+			expect(result.passThroughArgs).toEqual(['--fork-session', '--no-session-persistence']);
+		});
+
 		it('does not consume a flag-looking next token as the prompt value for --print', () => {
 			const result = callArgs([
 				'--print',

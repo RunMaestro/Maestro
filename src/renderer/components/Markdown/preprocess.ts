@@ -51,24 +51,127 @@ export function fixMarkdownLinkSpaces(text: string): string {
 	let result = '';
 	let lastEnd = 0;
 	let m;
+	let angleTerminatorMissing = false;
+
+	// Raw parenthesis matches are shared by all candidates. A failed bare
+	// destination must not repeatedly walk the same unbalanced suffix.
+	const balancedOpenings = new Set<number>();
+	const openings: number[] = [];
+	for (let offset = 0; offset < text.length; offset++) {
+		if (text[offset] === '\\') offset++;
+		else if (text[offset] === '(') openings.push(offset);
+		else if (text[offset] === ')') {
+			const opening = openings.pop();
+			if (opening !== undefined) balancedOpenings.add(opening);
+		}
+	}
 
 	LINK_LABEL_REGEX.lastIndex = 0;
 	while ((m = LINK_LABEL_REGEX.exec(text)) !== null) {
 		const label = m[1];
 		const urlStart = m.index + m[0].length;
 
-		// Walk forward to find the closing ) with balanced parens
+		// Padding is Markdown syntax; Unicode spaces remain filename characters.
+		let destinationStart = urlStart;
+		while (destinationStart < text.length && /[ \t\r\n]/.test(text[destinationStart])) {
+			destinationStart++;
+		}
+
 		let depth = 1;
-		let i = urlStart;
+		let i = destinationStart;
+		// Parentheses inside <...> do not balance the surrounding link.
+		const angleDestination = text[i] === '<';
+		if (angleDestination) {
+			if (angleTerminatorMissing) continue;
+			i++;
+			while (i < text.length && text[i] !== '>' && text[i] !== '<' && !/[\r\n]/.test(text[i])) {
+				i += text[i] === '\\' && !/[\r\n]/.test(text[i + 1] ?? '') ? 2 : 1;
+			}
+			if (i >= text.length) {
+				// Every later angle candidate shares this terminator-free suffix.
+				angleTerminatorMissing = true;
+				continue;
+			}
+			if (text[i] !== '>') continue;
+			i++;
+			let continuation = i;
+			while (continuation < text.length && /[ \t\r\n]/.test(text[continuation])) continuation++;
+			if (
+				text[continuation] !== ')' &&
+				(continuation === i || !['"', "'", '('].includes(text[continuation]))
+			)
+				continue;
+		}
+		let titlePadding = false;
+		let titlePrefixValid = true;
+		let hasTitle = false;
 		while (i < text.length && depth > 0) {
-			if (text[i] === '(') depth++;
-			else if (text[i] === ')') depth--;
+			if (!angleDestination && !titlePrefixValid && !balancedOpenings.has(urlStart - 1)) break;
+			if (text[i] === '\\') {
+				if (titlePadding || /[ \t\r\n]/.test(text[i + 1] ?? '')) titlePrefixValid = false;
+				i += 2;
+				continue;
+			}
+			// A complete quoted title can contain unbalanced parentheses. Only
+			// recognize it when its closing quote is followed by the link's ).
+			if (
+				titlePrefixValid &&
+				titlePadding &&
+				depth === 1 &&
+				(text[i] === '"' || text[i] === "'" || (angleDestination && text[i] === '(')) &&
+				i > destinationStart &&
+				/[ \t\r\n]/.test(text[i - 1])
+			) {
+				const delimiter = text[i] === '(' ? ')' : text[i];
+				let quoteEnd = i + 1;
+				while (
+					quoteEnd < text.length &&
+					text[quoteEnd] !== delimiter &&
+					(delimiter !== ')' || text[quoteEnd] !== '(')
+				) {
+					quoteEnd += text[quoteEnd] === '\\' ? 2 : 1;
+				}
+				let close = quoteEnd + 1;
+				while (close < text.length && /[ \t\r\n]/.test(text[close])) close++;
+				if (
+					quoteEnd < text.length &&
+					text[quoteEnd] === delimiter &&
+					text[close] === ')' &&
+					!/(?:\r?\n|\r(?!\n))[ \t]*(?:\r?\n|\r)/.test(text.slice(destinationStart, quoteEnd))
+				) {
+					hasTitle = true;
+					i = close + 1;
+					depth = 0;
+					break;
+				}
+				if (angleDestination) break;
+			}
+			if (/[ \t\r\n]/.test(text[i])) titlePadding = true;
+			else if (titlePadding) titlePrefixValid = false;
+			if (text[i] === '(') {
+				if (!balancedOpenings.has(i)) break;
+				depth++;
+			} else if (text[i] === ')') depth--;
 			i++;
 		}
 
 		if (depth !== 0) continue; // Unbalanced - skip
 
-		const url = text.slice(urlStart, i - 1); // Exclude closing )
+		// CommonMark permits padding around a destination. Moving that padding
+		// inside <...> makes it part of the path, so absolute file links stop
+		// matching their project root. Already bracketed destinations keep their
+		// own path boundaries and any title that follows them.
+		LINK_LABEL_REGEX.lastIndex = i;
+		let destinationEnd = i - 1;
+		while (destinationEnd > destinationStart && /[ \t\r\n]/.test(text[destinationEnd - 1])) {
+			destinationEnd--;
+		}
+		const destination = text.slice(destinationStart, destinationEnd);
+		// These destinations already have valid boundaries; filenames with a
+		// parenthesized suffix still follow the normal space-wrapping path.
+		if (destination.startsWith('<') || hasTitle) continue;
+
+		const url = destination;
 
 		if (url.includes(' ')) {
 			result += text.slice(lastEnd, m.index);
@@ -79,7 +182,6 @@ export function fixMarkdownLinkSpaces(text: string): string {
 				result += `[${label}](<${url}>)`;
 			}
 			lastEnd = i;
-			LINK_LABEL_REGEX.lastIndex = i;
 		}
 	}
 

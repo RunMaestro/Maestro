@@ -19,6 +19,7 @@
  */
 
 import { collapseWhitespace } from '../stringUtils';
+import { DIGEST_SECTIONS } from './digestFormat';
 
 /** A digest body split into its header and the writer's answer. */
 export interface DigestBodyParts {
@@ -112,14 +113,89 @@ export function splitDigestSummary(summary: string): DigestSummaryParts {
 	};
 }
 
+/** One top-level bullet of a digest summary, with its continuation lines. */
+interface DigestBullet {
+	/** The `### ` heading the bullet sits under, or null above the first heading. */
+	section: string | null;
+	/** The `- ` line first, then any indented lines that continue it. */
+	lines: string[];
+}
+
+type DigestLine = { text: string } | { bullet: DigestBullet };
+
+const HEADING_RE = /^###\s+(.+?)\s*$/;
+const TOP_BULLET_RE = /^[-*+] /;
+const THREAD_NAME_RE = /^[-*+] \*\*(.+?)\*\*/;
+
+/** A digest summary as lines, with each top-level bullet grouped under its section. */
+function parseDigestLines(summary: string): DigestLine[] {
+	const out: DigestLine[] = [];
+	let section: string | null = null;
+	let open: DigestBullet | null = null;
+	for (const line of summary.replace(/\r\n/g, '\n').split('\n')) {
+		const heading = HEADING_RE.exec(line);
+		if (heading) {
+			section = heading[1];
+			open = null;
+		} else if (TOP_BULLET_RE.test(line)) {
+			open = { section, lines: [line] };
+			out.push({ bullet: open });
+			continue;
+		} else if (open && line.trim() !== '' && /^\s/.test(line)) {
+			open.lines.push(line);
+			continue;
+		} else {
+			open = null;
+		}
+		out.push({ text: line });
+	}
+	return out;
+}
+
+/** The summary again, without the bullets `keep` refuses. */
+function joinDigestLines(lines: DigestLine[], keep: (bullet: DigestBullet) => boolean): string {
+	return lines
+		.flatMap((line) => ('text' in line ? [line.text] : keep(line.bullet) ? line.bullet.lines : []))
+		.join('\n');
+}
+
+function digestBullets(lines: DigestLine[]): DigestBullet[] {
+	return lines.flatMap((line) => ('bullet' in line ? [line.bullet] : []));
+}
+
+function inSection(bullet: DigestBullet, heading: string): boolean {
+	return bullet.section?.trim().toLowerCase() === heading.toLowerCase();
+}
+
+function normalizedBullet(bullet: DigestBullet): string {
+	return collapseWhitespace(bullet.lines[0]).toLowerCase();
+}
+
+/** The "- None seen." an empty Open items section holds: a placeholder, not content. */
+function isPlaceholder(bullet: DigestBullet): boolean {
+	return normalizedBullet(bullet).slice(2) === 'none seen.';
+}
+
+/** A thread bullet's bold name, lower-cased, or null for a bullet without one. */
+function threadName(bullet: DigestBullet): string | null {
+	const name = THREAD_NAME_RE.exec(bullet.lines[0])?.[1].replace(/:\s*$/, '');
+	return name ? collapseWhitespace(name).toLowerCase() : null;
+}
+
 /** Share of a digest's bullets found word for word in the previous digest that marks a copy. */
 const REPEAT_BULLET_SHARE = 0.6;
 
-function normalizedBullets(details: string): string[] {
-	return details
-		.split('\n')
-		.map((line) => collapseWhitespace(line).toLowerCase())
-		.filter((line) => /^[-*+] /.test(line) && line.slice(2) !== 'none seen.');
+function normalizedBullets(details: string, section?: string): string[] {
+	return digestBullets(parseDigestLines(details))
+		.filter((b) => !isPlaceholder(b) && (section === undefined || inSection(b, section)))
+		.map(normalizedBullet);
+}
+
+/** Whether at least REPEAT_BULLET_SHARE of `next` (two bullets or more) is in `previous`. */
+function mostlyCopied(previous: string[], next: string[]): boolean {
+	if (next.length < 2) return false;
+	const seen = new Set(previous);
+	return next.filter((bullet) => seen.has(bullet)).length / next.length >= REPEAT_BULLET_SHARE;
 }
 
 /**
@@ -127,7 +203,9 @@ function normalizedBullets(details: string): string[] {
  * own window. A small model handed the previous digest "for continuity" on a
  * window with little activity copies it: the same lead sentence, the same
  * bullets. Thread names and titles may repeat when the work continues, so
- * those alone are not a copy. Both arguments are summaries
+ * those alone are not a copy. The thread bullets are also checked on their
+ * own, so new Open items and Context bullets cannot dilute a copied Threads
+ * section under the share. Both arguments are summaries
  * (`splitDigestBody().summary`), not whole files.
  */
 export function digestRepeatsPrevious(previousSummary: string, nextSummary: string): boolean {
@@ -140,9 +218,137 @@ export function digestRepeatsPrevious(previousSummary: string, nextSummary: stri
 			return true;
 		}
 	}
-	const nextBullets = normalizedBullets(next.details);
-	if (nextBullets.length < 2) return false;
-	const previous = new Set(normalizedBullets(prev.details));
-	const copied = nextBullets.filter((bullet) => previous.has(bullet)).length;
-	return copied / nextBullets.length >= REPEAT_BULLET_SHARE;
+	if (mostlyCopied(normalizedBullets(prev.details), normalizedBullets(next.details))) return true;
+	const threads = DIGEST_SECTIONS.threads;
+	return mostlyCopied(
+		normalizedBullets(prev.details, threads),
+		normalizedBullets(next.details, threads)
+	);
+}
+
+/** Words too common to show that a thread's subject appears in a window. */
+const SUPPORT_STOP_WORDS = new Set(
+	'the this that these those and for with from into onto about after before other person user users their they his her its was were has have had are not but all any each more most some such than then also via per one two new old own same'.split(
+		' '
+	)
+);
+const SUPPORT_TOKEN_RE = /[\p{L}\p{N}][\p{L}\p{N}._@/-]*[\p{L}\p{N}]/gu;
+
+/**
+ * The words of a thread bullet that name its subject: every word of the
+ * thread name, and in the text the proper names (capitalized past a
+ * sentence's first word) and identifiers (a digit, dot, `@`, or slash). Lower
+ * cased, three characters or more. A word that also names something common
+ * can only keep a thread, never drop one, so the list errs toward keeping.
+ */
+function supportTokens(name: string, bullet: DigestBullet): string[] {
+	const out = new Set<string>();
+	const add = (word: string) => {
+		const lower = word.toLowerCase();
+		if (word.length >= 3 && !SUPPORT_STOP_WORDS.has(lower)) out.add(lower);
+	};
+	for (const word of name.match(SUPPORT_TOKEN_RE) ?? []) add(word);
+	const text = bullet.lines.join(' ').replace(THREAD_NAME_RE, '').replace(/[*`]/g, '');
+	for (const sentence of text.split(/(?<=[.!?;:])\s+/)) {
+		const words = sentence.match(SUPPORT_TOKEN_RE) ?? [];
+		words.forEach((word, i) => {
+			if (/[\d.@/]/.test(word) || (i > 0 && /^\p{Lu}/u.test(word))) add(word);
+		});
+	}
+	return [...out];
+}
+
+/** What `pruneCarriedThreads` kept and dropped. */
+export interface PrunedDigest {
+	/** The summary without the dropped threads. */
+	summary: string;
+	/** The first line of each dropped thread bullet. */
+	dropped: string[];
+	/** Thread bullets left after the drop. */
+	threadsLeft: number;
+}
+
+/**
+ * Drop the threads a digest carried over from the previous one with nothing
+ * in its own window behind them. A writer handed the previous digest keeps
+ * its threads alive under the same names ("Continued troubleshooting...",
+ * or "No activity.") after the work has stopped. A thread is dropped only
+ * when its name is one the previous digest used (never "Other") and none of
+ * the words naming its subject appear anywhere in `windowText`, the window's
+ * recorded text, titles, URLs, labels, and app names. A thread whose name is
+ * new is the writer's own reading of this window and is left alone.
+ */
+export function pruneCarriedThreads(
+	previousSummary: string,
+	nextSummary: string,
+	windowText: string
+): PrunedDigest {
+	const threads = DIGEST_SECTIONS.threads;
+	const previousNames = new Set(
+		digestBullets(parseDigestLines(previousSummary))
+			.filter((b) => inSection(b, threads))
+			.map(threadName)
+			.filter((name): name is string => name !== null && name !== 'other')
+	);
+	const haystack = windowText.toLowerCase();
+	const lines = parseDigestLines(nextSummary);
+	const dropped: string[] = [];
+	let threadsLeft = 0;
+	const summary = joinDigestLines(lines, (bullet) => {
+		if (!inSection(bullet, threads) || isPlaceholder(bullet)) return true;
+		const name = threadName(bullet);
+		if (name && previousNames.has(name)) {
+			const tokens = supportTokens(name, bullet);
+			if (tokens.length > 0 && !tokens.some((token) => haystack.includes(token))) {
+				dropped.push(bullet.lines[0]);
+				return false;
+			}
+		}
+		threadsLeft++;
+		return true;
+	});
+	return { summary, dropped, threadsLeft };
+}
+
+/** Bullets each of Open items and Context to keep holds on to while a cap trims Threads. */
+const CAP_SECTION_FLOOR = 2;
+
+/**
+ * Hold a digest to `max` bullets. Writers overrun the limit the prompt sets,
+ * most of all in roll-ups. Threads are kept first, then Open items, then
+ * Context to keep, but each of the last two keeps up to CAP_SECTION_FLOOR
+ * bullets so no section is emptied by the cap. Within a section the first
+ * bullets are kept. "- None seen." is not counted and never dropped; a
+ * bullet under any other heading, or above the first, counts as a thread.
+ */
+export function capDigestBullets(
+	summary: string,
+	max: number
+): { summary: string; dropped: number } {
+	const lines = parseDigestLines(summary);
+	const groupOf = (bullet: DigestBullet): 'threads' | 'open' | 'context' =>
+		inSection(bullet, DIGEST_SECTIONS.open)
+			? 'open'
+			: inSection(bullet, DIGEST_SECTIONS.context)
+				? 'context'
+				: 'threads';
+	const counts = { threads: 0, open: 0, context: 0 };
+	const counted = digestBullets(lines).filter((b) => !isPlaceholder(b));
+	for (const bullet of counted) counts[groupOf(bullet)]++;
+	if (counted.length <= max) return { summary, dropped: 0 };
+	const reserve = (n: number) => Math.min(n, CAP_SECTION_FLOOR);
+	const keep = { threads: 0, open: 0, context: 0 };
+	keep.threads = Math.max(
+		0,
+		Math.min(counts.threads, max - reserve(counts.open) - reserve(counts.context))
+	);
+	keep.open = Math.max(0, Math.min(counts.open, max - keep.threads - reserve(counts.context)));
+	keep.context = Math.max(0, Math.min(counts.context, max - keep.threads - keep.open));
+	const used = { threads: 0, open: 0, context: 0 };
+	const out = joinDigestLines(lines, (bullet) => {
+		if (isPlaceholder(bullet)) return true;
+		const group = groupOf(bullet);
+		return ++used[group] <= keep[group];
+	});
+	return { summary: out, dropped: counted.length - (keep.threads + keep.open + keep.context) };
 }

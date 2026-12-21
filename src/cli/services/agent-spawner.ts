@@ -93,10 +93,8 @@ import {
 	resolveClaudeSpawnModeCore,
 	applyClaudeSpawnDecision,
 	buildRemoteInteractiveSpawn,
-	findPackagedAppHost,
 	createStandaloneClaudeSpawnCoreDeps,
 	type ClaudeSpawnCoreDeps,
-	type PackagedAppHost,
 } from '../../shared/maestro-lib/launch/interactive-mode';
 import {
 	resolveHarnessControlMode,
@@ -139,17 +137,6 @@ function getCliMaestroPBinPath(): string | null {
 		}
 	}
 	return null;
-}
-
-/**
- * The packaged app to run maestro-p under when this CLI was started by a plain
- * `node` rather than the app binary (#1770). Under the app binary (the shim
- * MaestroCliManager installs) `process.resourcesPath` is already set and the
- * spawn core handles it, so this only fills the gap for a system `node`.
- */
-function getCliPackagedAppHost(): PackagedAppHost | null {
-	if (typeof process.resourcesPath === 'string' && process.resourcesPath.length > 0) return null;
-	return findPackagedAppHost(__dirname);
 }
 
 /**
@@ -1255,15 +1242,14 @@ async function spawnClaudeAgent(
 		if (!wrapped.sshRemoteUsed) return sshUnresolvedFailure(sshRemoteConfig);
 		({ spawnCommand, spawnArgs, spawnCwd, spawnEnv, sshStdinScript } = applySshWrapResult(wrapped));
 	} else if (spawnDecision.mode === 'interactive' && spawnDecision.maestroPBinPath) {
-		const packagedHost = getCliPackagedAppHost();
+		// Under a system `node`, applyClaudeSpawnDecision runs maestro-p under the
+		// packaged app that ships it (#1770).
 		const applied = applyClaudeSpawnDecision({
 			decision: spawnDecision,
 			interactiveModeArgs: def?.interactiveModeArgs,
 			command: claudeCommand,
 			args: plan.args,
 			customEnvVars: {},
-			execPath: packagedHost?.execPath,
-			resourcesPath: packagedHost?.resourcesPath,
 			maxWaitSeconds: overrides.maestroPMaxWaitSeconds,
 		});
 		spawnCommand = applied.command;

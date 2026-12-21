@@ -21,6 +21,7 @@ import {
 	type GroupChatTurnMeasurement,
 } from '../../shared/maestro-lib/groupchat/turn-metrics';
 import type { UsageStats } from '../../shared/types';
+import { recordActivityCounter } from '../stats/record-activity';
 
 export { resolveGroupChatTurnKey, GROUP_CHAT_MODERATOR_NAME };
 export type { GroupChatTurnMeasurement as GroupChatTurnMetrics };
@@ -28,6 +29,8 @@ export type { GroupChatTurnMeasurement as GroupChatTurnMetrics };
 /** The one instance the desktop's group chat engine and spawn path share. */
 export const desktopTurnMetrics = createGroupChatTurnMetrics({
 	spans: { begin: beginSleepAwareSpan, elapsedMs: sleepAwareElapsedMs },
+	// One moderator turn is one round of the chat (leaderboard delegation stats).
+	onRoundStart: () => recordActivityCounter('groupChatRounds'),
 });
 
 /** Start measuring a turn. Called from the single spawn choke point. */

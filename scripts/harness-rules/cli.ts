@@ -68,7 +68,7 @@ const PUBLISH_SCRIPT = path.join(
 const CLAUDE_VERSIONS_DIR = path.join(os.homedir(), '.local/share/claude/versions');
 const CLAUDE_NPM_PACKAGE = '@anthropic-ai/claude-code';
 /** maestro-p-suite cases that drive Claude's startup dialogs. */
-const DEFAULT_SUITE_CASES = 'T16,T17';
+const DEFAULT_SUITE_CASES = 'T16,T17,T25';
 const CANARY_TIMEOUT_MS = 3 * 60 * 1000;
 /** The account the resume checks start from when neither --config-dir nor CLAUDE_CONFIG_DIR names one. */
 const DEFAULT_PRIMARY_CONFIG_DIR = path.join(os.homedir(), '.claude-gmail');
@@ -1138,7 +1138,7 @@ const USAGE = `usage: harness-rules <command> [options]
   refresh  [--days 14]                re-sign the live pack with a new expiry (then publish)
   preflight                           step 0: git pull --ff-only on rc; exit 1 when it cannot,
                                       and the first stalled run notifies the Maestro agent
-  cycle    [--claude-bin p] [--config-dir d] [--second-config-dir d] [--suite-cases T16,T17]
+  cycle    [--claude-bin p] [--config-dir d] [--second-config-dir d] [--suite-cases T16,T17,T25]
            [--no-install] [--data-dir d] [--replay-since t]
                                       newest Claude Code vs the TUI canary, a resumed turn on the
                                       same account and on a second one, the maestro-p dialog

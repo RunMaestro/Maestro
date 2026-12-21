@@ -1,13 +1,19 @@
 /**
- * The Auto Run programme's actions: open it, save it as an image, finish the
- * tasks a run left, and draw it for the CLI.
+ * The Auto Run programme's actions: queue it, open it, step through the
+ * queue, dismiss, save it as an image, finish the tasks a run left, and answer
+ * the CLI.
  *
- * Every way in lands here. The finished notice's "View programme" (a
- * `ToastClickAction`), the History entry's button, the palette command and its
- * hotkey all call `openAutoRunProgramme()`; the modal's buttons call
+ * Every way in lands here. A run's end queues its review
+ * (`queueAutoRunReview()`, from the finished notice) and asks for the queue to
+ * open by itself; `useAutoRunReviewAutoOpen()` opens it
+ * (`openPendingAutoRunReview()`) once the user is not typing, dictating, or in
+ * another modal. The finished notice's "View programme" (a `ToastClickAction`), the History
+ * entry's button, the palette command and its hotkey all open the queue on
+ * their run (`showAutoRunReview()`); the modal's buttons call
+ * `stepAutoRunReview()`, `dismissAutoRunReview()`, `dismissAllAutoRunReviews()`,
  * `saveAutoRunProgrammeImage()` and `finishProgrammeTasks()`; and
- * `maestro-cli autorun programme --output` reaches `renderAutoRunProgrammeImage()`
- * through `runRemoteAutoRunProgrammeCommand()`. The data is always the run's own
+ * `maestro-cli autorun programme` reaches the image and the queue through
+ * `runRemoteAutoRunProgrammeCommand()`. The data is always the run's own
  * History entry (`HistoryEntry.autoRunProgramme`), built by
  * `buildAutoRunProgramme()` in shared code the CLI also uses.
  */
@@ -21,13 +27,21 @@ import {
 import type {
 	ProgrammeCommandRequest,
 	ProgrammeCommandResult,
+	ProgrammeQueueSnapshot,
 } from '../../shared/autoRunProgrammeCommands';
+import {
+	currentReview,
+	reviewCounterText,
+	type AutoRunReview,
+	type ReviewStep,
+} from '../../shared/autoRunReviewQueue';
 import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
 import { normalizeRootRelativePath } from '../../shared/pathContainment';
 import { isSameDirectory } from '../../shared/sameDirectory';
 import type { HistoryEntry } from '../../shared/types';
 import { renderAutoRunProgrammeImage } from '../components/AutoRunProgramme/programmeImage';
 import { DEFAULT_BATCH_PROMPT } from '../hooks/batch/batchUtils';
+import { useAutoRunReviewStore } from '../stores/autoRunReviewStore';
 import { useModalStore } from '../stores/modalStore';
 import { notifyToast } from '../stores/notificationStore';
 import { selectActiveSession, useSessionStore } from '../stores/sessionStore';
@@ -59,6 +73,142 @@ export async function loadAutoRunProgramme(target: {
 	return entry ? buildAutoRunProgramme(entry, entries) : null;
 }
 
+/** The queue entry for a built programme. */
+function reviewOf(
+	programme: AutoRunProgramme,
+	sessionId?: string,
+	transient?: boolean
+): AutoRunReview {
+	const owner = programme.sessionId ?? sessionId;
+	return {
+		entryId: programme.entryId,
+		...(owner ? { sessionId: owner } : {}),
+		finishedAt: programme.finishedAt,
+		...(transient ? { transient: true } : {}),
+	};
+}
+
+/**
+ * Show one run's programme: the queue opens on it. A run its completion did not
+ * queue (an older History row) joins for this viewing only. A modal already
+ * open moves to this run, since the user asked for it.
+ */
+export function showAutoRunReview(programme: AutoRunProgramme, sessionId?: string): void {
+	const store = useAutoRunReviewStore.getState();
+	store.focus(reviewOf(programme, sessionId, true), programme);
+	store.setAutoOpenPending(false);
+	useModalStore.getState().openModal('autoRunProgramme');
+}
+
+/**
+ * Open the queue by itself, on the review it holds as current (the oldest one
+ * not yet seen; later finishes wait behind it). Called by
+ * `useAutoRunReviewAutoOpen()` once the user is free. `false` when there was
+ * nothing to open.
+ */
+export function openPendingAutoRunReview(): boolean {
+	const store = useAutoRunReviewStore.getState();
+	store.setAutoOpenPending(false);
+	if (store.queue.reviews.length === 0) return false;
+	useModalStore.getState().openModal('autoRunProgramme');
+	return true;
+}
+
+/**
+ * A run just finished: queue its review and ask for the queue to open by
+ * itself. Nothing opens here: `useAutoRunReviewAutoOpen()` waits until the user
+ * is not typing, dictating, or in another modal. A queue already on screen just
+ * grows. The same completion twice queues it once. The programme is built now,
+ * while the run is fresh in History, so the queue can name it; the modal
+ * builds it again on demand if this load fails.
+ */
+export function queueAutoRunReview(target: {
+	sessionId: string;
+	entryId: string;
+	finishedAt?: number;
+}): void {
+	const store = useAutoRunReviewStore.getState();
+	store.enqueue({
+		entryId: target.entryId,
+		sessionId: target.sessionId,
+		finishedAt: target.finishedAt ?? Date.now(),
+	});
+	if (!useModalStore.getState().isOpen('autoRunProgramme')) store.setAutoOpenPending(true);
+	void loadQueuedReview({ entryId: target.entryId, sessionId: target.sessionId });
+}
+
+/**
+ * Build a queued run's programme when the queue has none for it yet. `null`
+ * when its History entry is gone or has no programme.
+ */
+export async function loadQueuedReview(
+	review: Pick<AutoRunReview, 'entryId' | 'sessionId'>
+): Promise<AutoRunProgramme | null> {
+	const cached = useAutoRunReviewStore.getState().programmes[review.entryId];
+	if (cached) return cached;
+	try {
+		const programme = await loadAutoRunProgramme(review);
+		if (programme) useAutoRunReviewStore.getState().cacheProgramme(programme);
+		return programme;
+	} catch (error) {
+		captureException(error, { extra: { area: 'autoRunProgramme', action: 'loadQueuedReview' } });
+		return null;
+	}
+}
+
+/** Prev / Next in the open review. */
+export function stepAutoRunReview(step: ReviewStep): void {
+	useAutoRunReviewStore.getState().step(step);
+}
+
+/** Close the modal when the queue it shows is empty. */
+function closeWhenEmpty(): void {
+	if (useAutoRunReviewStore.getState().queue.reviews.length === 0) {
+		useModalStore.getState().closeModal('autoRunProgramme');
+	}
+}
+
+/** Dismiss one run's review; the next one shows, and the modal closes after the last. */
+export function dismissAutoRunReview(entryId: string): boolean {
+	const store = useAutoRunReviewStore.getState();
+	const queued = store.queue.reviews.some((review) => review.entryId === entryId);
+	if (queued) store.dismiss(entryId);
+	closeWhenEmpty();
+	return queued;
+}
+
+/** Dismiss every queued review and close the modal. */
+export function dismissAllAutoRunReviews(): void {
+	useAutoRunReviewStore.getState().dismissAll();
+	useModalStore.getState().closeModal('autoRunProgramme');
+}
+
+/**
+ * The modal closed (Escape, the X): the queued completions stay for later; a
+ * run opened only to look at it leaves.
+ */
+export function closeAutoRunReview(): void {
+	useAutoRunReviewStore.getState().close();
+	useModalStore.getState().closeModal('autoRunProgramme');
+}
+
+/** The queue as the CLI reads it. */
+export function autoRunReviewSnapshot(): ProgrammeQueueSnapshot {
+	const { queue, programmes } = useAutoRunReviewStore.getState();
+	const current = currentReview(queue);
+	return {
+		open: useModalStore.getState().isOpen('autoRunProgramme'),
+		counter: reviewCounterText(queue),
+		reviews: queue.reviews.map((review) => ({
+			entryId: review.entryId,
+			...(review.sessionId ? { sessionId: review.sessionId } : {}),
+			finishedAt: review.finishedAt,
+			...(programmes[review.entryId] ? { title: programmes[review.entryId].title } : {}),
+			current: review === current,
+		})),
+	};
+}
+
 /** Open the programme of one run (or the newest run of one agent). */
 export async function openAutoRunProgramme(target: {
 	sessionId?: string;
@@ -76,7 +226,7 @@ export async function openAutoRunProgramme(target: {
 		});
 		return false;
 	}
-	useModalStore.getState().openModal('autoRunProgramme', { programme });
+	showAutoRunReview(programme, target.sessionId);
 	return true;
 }
 
@@ -95,7 +245,7 @@ export async function openAutoRunProgrammeForEntry(entry: HistoryEntry): Promise
 		: [];
 	const programme = buildAutoRunProgramme(entry, runEntries);
 	if (!programme) return false;
-	useModalStore.getState().openModal('autoRunProgramme', { programme });
+	showAutoRunReview(programme, entry.sessionId);
 	return true;
 }
 
@@ -108,7 +258,7 @@ export async function openLastAutoRunProgramme(): Promise<boolean> {
 	if (active) {
 		const programme = await loadAutoRunProgramme({ sessionId: active.id });
 		if (programme) {
-			useModalStore.getState().openModal('autoRunProgramme', { programme });
+			showAutoRunReview(programme, active.id);
 			return true;
 		}
 	}
@@ -225,16 +375,38 @@ export async function finishProgrammeTasks(programme: AutoRunProgramme): Promise
 	return true;
 }
 
-/** `maestro-cli autorun programme --output`: draw one run's programme for the CLI. */
+/**
+ * `maestro-cli autorun programme`: draw one run's programme (`--output`), read
+ * the review queue (`--queue`), step through it (`--step`), or dismiss from it
+ * (`--dismiss`, `--dismiss-all`), through the same functions the modal's
+ * buttons call.
+ */
 export async function runRemoteAutoRunProgrammeCommand(
 	request: ProgrammeCommandRequest
 ): Promise<ProgrammeCommandResult> {
-	const programme = await loadAutoRunProgramme({
-		sessionId: request.sessionId,
-		entryId: request.entryId,
-	});
-	if (!programme) {
-		return { success: false, error: `No Auto Run programme for run ${request.entryId}` };
+	switch (request.action) {
+		case 'render': {
+			const programme = await loadAutoRunProgramme({
+				sessionId: request.sessionId,
+				entryId: request.entryId,
+			});
+			if (!programme) {
+				return { success: false, error: `No Auto Run programme for run ${request.entryId}` };
+			}
+			return { success: true, dataUrl: await renderAutoRunProgrammeImage(programme) };
+		}
+		case 'queue':
+			return { success: true, queue: autoRunReviewSnapshot() };
+		case 'step':
+			stepAutoRunReview(request.direction);
+			return { success: true, queue: autoRunReviewSnapshot() };
+		case 'dismiss':
+			if (!dismissAutoRunReview(request.entryId)) {
+				return { success: false, error: `Run ${request.entryId} is not in the review queue` };
+			}
+			return { success: true, queue: autoRunReviewSnapshot() };
+		case 'dismiss-all':
+			dismissAllAutoRunReviews();
+			return { success: true, queue: autoRunReviewSnapshot() };
 	}
-	return { success: true, dataUrl: await renderAutoRunProgrammeImage(programme) };
 }

@@ -137,6 +137,7 @@ function harness(
 			}),
 		},
 		onStateChanged: vi.fn(),
+		onSettingChanged: vi.fn(),
 	};
 	const controller = createLiveModeController(deps);
 	return {
@@ -1054,6 +1055,74 @@ describe('stable link (one fixed address through runmaestro.ai)', () => {
 				),
 			{ interval: 5 }
 		);
+	});
+
+	it('turning on also turns on the Persistent Web Link, keeping the running token', async () => {
+		const server = fakeServer(true, true);
+		const settings: Record<string, unknown> = { persistentWebLink: false };
+		const { controller, deps } = harness(server, settings);
+
+		const result = await controller.setStableLink('on');
+
+		expect(settings.persistentWebLink).toBe(true);
+		expect(settings.webAuthToken).toBe(server.token);
+		expect(deps.onSettingChanged.mock.calls).toEqual([[{ key: 'persistentWebLink', value: true }]]);
+		expect(result).toMatchObject({ success: true, stableLink: { blocker: null } });
+		expect(result.stableLink?.url).toContain(`#${server.token}`);
+	});
+
+	it('turning on while Live is off sets only the flag: the next start mints the token', async () => {
+		const settings: Record<string, unknown> = { persistentWebLink: false };
+		const { controller, deps } = harness(null, settings);
+
+		await controller.setStableLink('on');
+
+		expect(settings.persistentWebLink).toBe(true);
+		expect(deps.settingsStore.set).not.toHaveBeenCalledWith('webAuthToken', expect.anything());
+	});
+
+	it('never saves the loopback CLI server token', async () => {
+		const settings: Record<string, unknown> = { persistentWebLink: false };
+		const { controller, deps } = harness(fakeServer(false, true), settings);
+
+		await controller.setStableLink('on');
+
+		expect(settings.persistentWebLink).toBe(true);
+		expect(deps.settingsStore.set).not.toHaveBeenCalledWith('webAuthToken', expect.anything());
+	});
+
+	it('does not turn on the stable link when the Persistent Web Link cannot be saved', async () => {
+		const settings: Record<string, unknown> = { persistentWebLink: false };
+		const { controller, deps, machine } = harness(fakeServer(true, true), settings);
+		vi.mocked(deps.settingsStore.set).mockImplementationOnce(() => {
+			throw new Error('disk full');
+		});
+
+		const result = await controller.setStableLink('on');
+
+		expect(result).toMatchObject({ success: false, error: expect.stringMatching(/disk full/) });
+		expect(machine[REMOTE_CONTROL_STABLE_LINK_KEY]).toBeUndefined();
+		expect(settings.persistentWebLink).toBe(false);
+		expect(deps.onSettingChanged).not.toHaveBeenCalled();
+	});
+
+	it('leaves an already-on Persistent Web Link and its token alone', async () => {
+		const { controller, deps } = harness(fakeServer(true, true), { ...persistent });
+
+		await controller.setStableLink('on');
+
+		expect(deps.settingsStore.set).not.toHaveBeenCalled();
+		expect(deps.onSettingChanged).not.toHaveBeenCalled();
+	});
+
+	it('at launch, turns on the Persistent Web Link for a link saved without one', async () => {
+		const settings: Record<string, unknown> = { persistentWebLink: false };
+		const { controller, deps } = harness(null, settings, saved());
+
+		await controller.restorePersistent();
+
+		expect(settings.persistentWebLink).toBe(true);
+		expect(deps.onSettingChanged.mock.calls).toEqual([[{ key: 'persistentWebLink', value: true }]]);
 	});
 
 	it('turning on again keeps the same link', async () => {

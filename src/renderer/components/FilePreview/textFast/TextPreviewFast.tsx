@@ -18,6 +18,7 @@ import {
 } from '../shared/lazyShikiObserver';
 import { findTextHits } from './searchHits';
 import { buildRangeAtOffset, scrollRangeIntoView } from '../search/scrollToOffset';
+import { offsetLineIndices } from '../../../utils/searchScrollMarkers';
 import { FLOATING_CONTROLS_CLEARANCE_PX } from '../shared/floatingControls';
 import {
 	TEXT_PAGE_CLASS,
@@ -408,6 +409,19 @@ export const TextPreviewFast = forwardRef<TextPreviewFastHandle, TextPreviewFast
 						const range = buildRangeAtOffset(contentEl, hit.offsetWithinBlock, hit.length);
 						scrollRangeIntoView(range);
 					});
+				},
+				getScrollElement: () => scrollRef.current,
+				// Same constant line height as getTopLine below, so a tick sits
+				// exactly where its line scrolls to, mounted page or not.
+				hitScrollFractions: (hits) => {
+					const root = scrollRef.current;
+					if (!root || !(root.scrollHeight > 0)) return [];
+					const lineHeight = pageHeightRef.current / DEFAULT_LINES_PER_PAGE;
+					const { lines } = offsetLineIndices(
+						contentRef.current,
+						hits.map((hit) => hit.sourceOffset)
+					);
+					return lines.map((line) => Math.min(1, (line * lineHeight) / root.scrollHeight));
 				},
 				// Fixed-size virtualization (every page is one page-height tall,
 				// holding up to DEFAULT_LINES_PER_PAGE lines) makes the line ⇄ pixel

@@ -282,6 +282,12 @@ export function reducePeerMirrorPush(state: PeerMirrorData, push: MirrorPush): P
 				next.agents.map((agent) => agent.id)
 			);
 		}
+		case 'peer.groups':
+			return settlePeer(
+				state,
+				peerId,
+				applyPeerEvent(peer, { type: 'groups.changed', groups: event.groups }, foldContext).peer
+			);
 		case 'agent.updated':
 			return settlePeer(
 				state,

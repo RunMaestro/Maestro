@@ -23,6 +23,20 @@ export interface GoalRunConfig {
 	exitCriteria: string;
 	/** Maximum iterations before forcing a stop. `null` = run indefinitely. */
 	maxIterations: number | null;
+	/**
+	 * Persistence: keep the run going for this many days, whatever the agent
+	 * reports. Inside the window a completion, a deadlock, a stall and the
+	 * iteration cap do not end the run; only Stop and the window's end do.
+	 * Absent or `null` = off. Bounds in `goalPersistence.ts`.
+	 */
+	persistDays?: number | null;
+	/**
+	 * The wall-clock instant (epoch ms) the persistence window closes. Resolved
+	 * once from `persistDays` when the run starts (`resolveGoalPersistence`) and
+	 * carried from then on, so a run resumed after a restart keeps its original
+	 * deadline instead of starting a fresh window.
+	 */
+	persistUntil?: number | null;
 }
 
 /**
@@ -77,6 +91,7 @@ export type GoalExitReason =
 	| 'deadlock'
 	| 'max-iterations'
 	| 'stalled'
+	| 'persisted'
 	| 'stopped-by-user';
 
 /** The evaluator's decision after an iteration: keep going or stop (and why). */
@@ -100,6 +115,8 @@ export interface GoalLoopStats {
 	flatLimit: number;
 	/** Active run time (sleep and paused spans excluded) when the last loop finished. */
 	completedActiveMs: number;
+	/** When the run's persistence window closes (epoch ms); `null` when persistence is off. */
+	persistUntil: number | null;
 }
 
 /**

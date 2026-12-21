@@ -1,6 +1,10 @@
 import type React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { IME_COMPOSITION_END_GRACE_MS, isImeComposing } from '../../../renderer/utils/ime';
+import {
+	IME_COMPOSITION_END_GRACE_MS,
+	isImeComposing,
+	resetImeCompositionTracking,
+} from '../../../renderer/utils/ime';
 import { beginImeComposition, endImeComposition } from '../../helpers/ime';
 
 const CHROMIUM_COMPOSING = { nativeEvent: { isComposing: true } };
@@ -21,6 +25,10 @@ function keyEvent(props: {
 describe('isImeComposing', () => {
 	afterEach(() => {
 		vi.restoreAllMocks();
+		// Composition state is module-global. A test that ends a composition at a
+		// mocked clock time (9000ms) must not leak it: once the real clock is back,
+		// a run that happens to be ~9s in would read "just ended" in the next test.
+		resetImeCompositionTracking();
 	});
 
 	it('trusts isComposing with or without a tracked composition', () => {

@@ -1,5 +1,6 @@
 import { useState, useCallback } from 'react';
 import { captureException } from '../../../utils/sentry';
+import { persistSessionStarred } from '../../../utils/starredSessions';
 import type { Session } from '../../../types';
 
 interface UseAgentSessionsStarArgs {
@@ -41,20 +42,10 @@ export function useAgentSessionsStar({
 
 			if (activeSession?.projectRoot) {
 				try {
-					if (agentId === 'claude-code') {
-						await window.maestro.claude.updateSessionStarred(
-							activeSession.projectRoot,
-							sessionId,
-							isNowStarred
-						);
-					} else {
-						await window.maestro.agentSessions.setSessionStarred(
-							agentId,
-							activeSession.projectRoot,
-							sessionId,
-							isNowStarred
-						);
-					}
+					await persistSessionStarred(
+						{ agentId, projectPath: activeSession.projectRoot, agentSessionId: sessionId },
+						isNowStarred
+					);
 				} catch (error) {
 					// Revert optimistic update on IPC failure
 					setStarredSessions((prev) => {

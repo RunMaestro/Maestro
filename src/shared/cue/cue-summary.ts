@@ -26,6 +26,7 @@ export const CUE_EVENT_LABELS: Record<CueEventType, string> = {
 	'time.once': 'One-Time',
 	'file.changed': 'File Change',
 	'agent.completed': 'Agent Completed',
+	'autorun.completed': 'Auto Run Completed',
 	'github.pull_request': 'Pull Request',
 	'github.issue': 'GitHub Issue',
 	'github.label': 'GitHub Label',
@@ -108,6 +109,13 @@ export function getCueEventDetail(event: CueEvent): string | undefined {
 		case 'agent.completed': {
 			const src = payload.sourceSession;
 			return src ? `from ${String(src)}` : undefined;
+		}
+
+		case 'autorun.completed': {
+			const src = payload.sourceSession;
+			if (!src) return undefined;
+			const status = payload.status ? `${String(payload.status)}, ` : '';
+			return `from ${String(src)} (${status}${Number(payload.completedTasks ?? 0)}/${Number(payload.totalTasks ?? 0)} tasks)`;
 		}
 
 		case 'cli.trigger': {

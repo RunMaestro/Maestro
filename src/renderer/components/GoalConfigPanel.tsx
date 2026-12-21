@@ -1,8 +1,18 @@
 import { useState } from 'react';
-import { Target, Flag, Infinity as InfinityIcon, Maximize2 } from 'lucide-react';
+import { Target, Flag, Infinity as InfinityIcon, Maximize2, Hourglass } from 'lucide-react';
 import type { Theme } from '../types';
 import { useResizableTextarea } from '../hooks/ui/useResizableTextarea';
 import { AgentPromptComposerModal } from './AgentPromptComposerModal';
+import { ToggleSwitch } from './ui/ToggleSwitch';
+import { Slider } from './widgets/input/Slider';
+import { DURATION_MS } from '../../shared/duration';
+import { formatTimestamp } from '../../shared/formatters';
+import {
+	GOAL_PERSIST_DEFAULT_DAYS,
+	GOAL_PERSIST_MAX_DAYS,
+	GOAL_PERSIST_MIN_DAYS,
+	formatGoalPersistDays,
+} from '../../shared/goalDriven/goalPersistence';
 
 interface GoalConfigPanelProps {
 	theme: Theme;
@@ -12,9 +22,12 @@ interface GoalConfigPanelProps {
 	exitCriteria: string;
 	/** Maximum iterations before forcing a stop. `null` = run indefinitely. */
 	maxIterations: number | null;
+	/** Days the run persists whatever the agent reports. `null` = persistence off. */
+	persistDays: number | null;
 	onGoalChange: (value: string) => void;
 	onExitCriteriaChange: (value: string) => void;
 	onMaxIterationsChange: (value: number | null) => void;
+	onPersistDaysChange: (value: number | null) => void;
 }
 
 // Default iteration cap applied when the user turns OFF "Infinite". Picking a
@@ -31,18 +44,24 @@ const EXIT_CRITERIA_MIN_HEIGHT = 80;
  * for the three inputs that feed the goal engine (see
  * src/shared/goalDriven/types.ts → GoalRunConfig): a free-text goal, free-text
  * exit criteria, and an iteration cap with an "Infinite" escape hatch that
- * mirrors the loop "∞ / max" affordance in DocumentsPanel.
+ * mirrors the loop "∞ / max" affordance in DocumentsPanel. Below them,
+ * Persistence keeps the run going for a chosen number of days whatever the
+ * agent reports (src/shared/goalDriven/goalPersistence.ts); while it is on the
+ * iteration cap does not apply, so its control is disabled.
  */
 export function GoalConfigPanel({
 	theme,
 	goal,
 	exitCriteria,
 	maxIterations,
+	persistDays,
 	onGoalChange,
 	onExitCriteriaChange,
 	onMaxIterationsChange,
+	onPersistDaysChange,
 }: GoalConfigPanelProps) {
 	const isInfinite = maxIterations === null;
+	const isPersisting = persistDays !== null;
 
 	// Which free-text field (if any) is open in the full-screen editor. Both the
 	// goal and exit criteria reuse AgentPromptComposerModal for a large editor,
@@ -144,14 +163,19 @@ export function GoalConfigPanel({
 				</div>
 			</div>
 
-			{/* Iteration limit */}
-			<div className="flex flex-col gap-2">
+			{/* Iteration limit (no cap applies while the run persists) */}
+			<fieldset
+				disabled={isPersisting}
+				className="flex flex-col gap-2"
+				style={{ opacity: isPersisting ? 0.5 : 1 }}
+			>
 				<label className="text-xs font-bold uppercase" style={{ color: theme.colors.textDim }}>
 					Iteration Limit
 				</label>
 				<p className="text-xs" style={{ color: theme.colors.textDim }}>
-					Maximum agent iterations before the run stops. Choose Infinite to run until the goal is
-					reached or a deadlock is detected.
+					{isPersisting
+						? 'Persistence is on, so the run has no iteration cap: it runs until the window closes.'
+						: 'Maximum agent iterations before the run stops. Choose Infinite to run until the goal is reached or a deadlock is detected.'}
 				</p>
 				<div className="flex items-center gap-2">
 					{/* Infinite / numeric segmented toggle - mirrors the loop ∞/max control */}
@@ -161,6 +185,9 @@ export function GoalConfigPanel({
 					>
 						<button
 							type="button"
+							// The fieldset disables these in the app; each says so itself too, so
+							// a runtime that ignores fieldset disabling (jsdom) cannot click them.
+							disabled={isPersisting}
 							onClick={() => onMaxIterationsChange(null)}
 							className={`flex items-center gap-1 px-2.5 py-1 text-xs font-medium transition-colors ${
 								isInfinite ? 'bg-white/10' : 'hover:bg-white/5'
@@ -173,6 +200,7 @@ export function GoalConfigPanel({
 						</button>
 						<button
 							type="button"
+							disabled={isPersisting}
 							onClick={() => {
 								if (isInfinite) {
 									onMaxIterationsChange(DEFAULT_MAX_ITERATIONS);
@@ -196,6 +224,7 @@ export function GoalConfigPanel({
 						<input
 							type="number"
 							min={1}
+							disabled={isPersisting}
 							value={maxIterations ?? DEFAULT_MAX_ITERATIONS}
 							onChange={(e) => {
 								const parsed = parseInt(e.target.value, 10);
@@ -207,6 +236,48 @@ export function GoalConfigPanel({
 						/>
 					)}
 				</div>
+			</fieldset>
+
+			{/* Persistence */}
+			<div className="flex flex-col gap-2">
+				<div className="flex items-center justify-between gap-3">
+					<div className="flex items-center gap-2">
+						<Hourglass className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
+						<label className="text-xs font-bold uppercase" style={{ color: theme.colors.textDim }}>
+							Persistence
+						</label>
+					</div>
+					<ToggleSwitch
+						checked={isPersisting}
+						onChange={(on) => onPersistDaysChange(on ? GOAL_PERSIST_DEFAULT_DAYS : null)}
+						theme={theme}
+						size="sm"
+						ariaLabel="Persist the run for a number of days"
+					/>
+				</div>
+				<p className="text-xs" style={{ color: theme.colors.textDim }}>
+					Keep the run going for a set number of days, whatever the agent reports. A finished goal
+					turns into hardening and a stall into a new approach. Only Stop or the end of the window
+					ends the run.
+				</p>
+				{isPersisting && (
+					<div className="flex flex-col gap-1">
+						<Slider
+							theme={theme}
+							label="Persist for"
+							value={persistDays}
+							onChange={onPersistDaysChange}
+							min={GOAL_PERSIST_MIN_DAYS}
+							max={GOAL_PERSIST_MAX_DAYS}
+							step={1}
+							formatValue={formatGoalPersistDays}
+						/>
+						<p className="text-xs" style={{ color: theme.colors.textDim }}>
+							Runs until about {formatTimestamp(Date.now() + persistDays * DURATION_MS.day, 'full')}{' '}
+							if started now.
+						</p>
+					</div>
+				)}
 			</div>
 
 			{/* Full-screen editor for whichever free-text field was expanded. */}

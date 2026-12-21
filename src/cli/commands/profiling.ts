@@ -5,8 +5,17 @@
 // contentTracing is an Electron main-process API; the CLI has no Electron, so
 // every subcommand routes through the desktop app over the WS bridge.
 
+import { readSessions, resolveAgentId } from '../services/storage';
 import { resolveCliPath } from '../utils/parse';
 import { failPlain, runDesktopCommand } from '../services/session-command';
+import {
+	parseProfilingMaxDuration,
+	profilingMaxDurationMs,
+	type ProfilingAutoStopReason,
+	type ProfilingHandoffResult,
+	type ProfilingSendTarget,
+	type ProfilingStartOptions,
+} from '../../shared/profilingOptions';
 
 /**
  * Stopping a capture compresses the raw trace (can be hundreds of MB) into the
@@ -16,6 +25,8 @@ import { failPlain, runDesktopCommand } from '../services/session-command';
 const STOP_TIMEOUT_MS = 180_000;
 
 interface StartOptions {
+	max?: string;
+	sendTo?: string;
 	json?: boolean;
 }
 
@@ -28,21 +39,82 @@ interface StatusOptions {
 	json?: boolean;
 }
 
+/** Seconds as the dialog writes them: "30s", "2m". */
+function formatCap(ms: number): string {
+	const seconds = Math.round(ms / 1000);
+	return seconds < 60 ? `${seconds}s` : `${Math.round(seconds / 60)}m`;
+}
+
+/**
+ * Turn `--max` / `--send-to` into the options the desktop start dialog sends.
+ * Throws with a user-facing message on a bad value or an unknown agent.
+ */
+export function resolveProfilingStartOptions(options: StartOptions): ProfilingStartOptions {
+	let maxDurationMs: number | null = null;
+	if (options.max !== undefined) {
+		const parsed = parseProfilingMaxDuration(options.max);
+		if ('error' in parsed) throw new Error(parsed.error);
+		maxDurationMs = profilingMaxDurationMs(parsed.id);
+	}
+	let sendTo: ProfilingSendTarget | null = null;
+	if (options.sendTo !== undefined) {
+		const agentId = resolveAgentId(options.sendTo);
+		const agentName = readSessions().find((s) => s.id === agentId)?.name || agentId;
+		sendTo = { agentId, agentName };
+	}
+	return { maxDurationMs, sendTo };
+}
+
 export async function profilingStart(options: StartOptions): Promise<void> {
+	let startOptions: ProfilingStartOptions;
+	try {
+		startOptions = resolveProfilingStartOptions(options);
+	} catch (error) {
+		return failPlain(error instanceof Error ? error.message : String(error), options.json);
+	}
+	// Either option hands the END of the capture to the app: the cap (or a full
+	// buffer) ends it, and it is saved to the Desktop and given to the agent.
+	const appFinished = startOptions.maxDurationMs !== null || startOptions.sendTo !== null;
+
 	await runDesktopCommand<{
 		success: boolean;
 		active?: boolean;
 		startedAt?: number;
 		categories?: string[];
+		maxDurationMs?: number | null;
+		sendTo?: ProfilingSendTarget | null;
 		error?: string;
 	}>({
-		payload: { type: 'profiling_start' },
+		payload: {
+			type: 'profiling_start',
+			maxDurationMs: startOptions.maxDurationMs,
+			sendTo: startOptions.sendTo,
+		},
 		responseType: 'profiling_start_result',
 		json: options.json,
 		fallbackError: 'Failed to start profiling',
 		onSuccess: (result) => {
 			if (options.json) {
-				console.log(JSON.stringify({ success: true, active: result.active }));
+				console.log(
+					JSON.stringify({
+						success: true,
+						active: result.active,
+						maxDurationMs: result.maxDurationMs ?? null,
+						sendTo: result.sendTo ?? null,
+					})
+				);
+			} else if (appFinished) {
+				console.log('Performance profiling started. Reproduce the slowness.');
+				console.log(
+					startOptions.maxDurationMs !== null
+						? `  Ends after ${formatCap(startOptions.maxDurationMs)}, or sooner if the trace buffer fills.`
+						: '  Ends when the trace buffer fills.'
+				);
+				console.log('  The app saves the profile to your Desktop when it ends.');
+				if (startOptions.sendTo) {
+					console.log(`  Then ${startOptions.sendTo.agentName} gets it in a new tab for analysis.`);
+				}
+				console.log('  Stop sooner with: maestro-cli profiling stop --output <path.zip>');
 			} else {
 				console.log('Performance profiling started. Reproduce the slowness, then run:');
 				console.log('  maestro-cli profiling stop --output <path.zip>');
@@ -74,6 +146,7 @@ export async function profilingStop(options: StopOptions): Promise<void> {
 		peakBufferPercent?: number;
 		autoStopped?: boolean;
 		bufferExhausted?: boolean;
+		handoff?: ProfilingHandoffResult | null;
 		error?: string;
 	}>({
 		payload: { type: 'profiling_stop', outputPath },
@@ -92,6 +165,7 @@ export async function profilingStop(options: StopOptions): Promise<void> {
 						durationMs: result.durationMs,
 						peakBufferPercent: result.peakBufferPercent,
 						bufferExhausted: result.bufferExhausted,
+						handoff: result.handoff ?? null,
 					})
 				);
 			} else {
@@ -111,6 +185,13 @@ export async function profilingStop(options: StopOptions): Promise<void> {
 				} else if (typeof result.peakBufferPercent === 'number') {
 					console.log(`  Complete: peak trace-buffer usage ${peakPct}%, no events dropped.`);
 				}
+				if (result.handoff) {
+					console.log(
+						result.handoff.delivered
+							? `  Sent to ${result.handoff.agentName} for analysis in a new tab.`
+							: `  Not sent to ${result.handoff.agentName}: ${result.handoff.error || 'the agent did not accept it'}. The file is kept.`
+					);
+				}
 			}
 		},
 	});
@@ -126,6 +207,10 @@ export async function profilingStatus(options: StatusOptions): Promise<void> {
 		bufferPercent?: number;
 		peakBufferPercent?: number;
 		autoStopRequested?: boolean;
+		autoStopReason?: ProfilingAutoStopReason | null;
+		maxDurationMs?: number | null;
+		remainingMs?: number | null;
+		sendTo?: ProfilingSendTarget | null;
 		error?: string;
 	}>({
 		payload: { type: 'profiling_status' },
@@ -143,6 +228,10 @@ export async function profilingStatus(options: StatusOptions): Promise<void> {
 						// recording is at the edge of dropping events and should be stopped.
 						bufferPercent: result.bufferPercent ?? 0,
 						autoStopRequested: result.autoStopRequested ?? false,
+						autoStopReason: result.autoStopReason ?? null,
+						maxDurationMs: result.maxDurationMs ?? null,
+						remainingMs: result.remainingMs ?? null,
+						sendTo: result.sendTo ?? null,
 					})
 				);
 			} else if (result.active) {
@@ -151,8 +240,21 @@ export async function profilingStatus(options: StatusOptions): Promise<void> {
 				console.log(
 					`Profiling is ACTIVE (recording for ${secs}s, trace buffer ${bufferPct}% full)`
 				);
+				if (typeof result.maxDurationMs === 'number') {
+					const left = Math.ceil((result.remainingMs ?? 0) / 1000);
+					console.log(`  Time cap ${formatCap(result.maxDurationMs)}, ${left}s left`);
+				} else {
+					console.log('  No time cap: runs until the trace buffer fills');
+				}
+				if (result.sendTo) {
+					console.log(`  Result goes to ${result.sendTo.agentName}`);
+				}
 				if (result.autoStopRequested) {
-					console.log('  STOP NOW: the buffer is full enough that events are about to be dropped.');
+					console.log(
+						result.autoStopReason === 'time-limit'
+							? '  Time cap reached: the app is ending and saving the capture.'
+							: '  STOP NOW: the buffer is full enough that events are about to be dropped.'
+					);
 				}
 			} else {
 				console.log('Profiling is not active');

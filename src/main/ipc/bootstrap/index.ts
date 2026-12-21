@@ -149,6 +149,7 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 		readSessions: () => deps.sessionsStore.get('sessions', []),
 		readSshRemotes: () => deps.settingsStore.get('sshRemotes', []),
 		readAgentConfigs: () => deps.agentConfigsStore.get('configs', {}),
+		readShellEnvVars: () => deps.settingsStore.get('shellEnvVars', {}),
 		getMainWindow: deps.getMainWindow,
 		getProcessManager: deps.getProcessManager,
 		// With hosted agents off, nothing moves onto a host on its own either. Both switches read

@@ -96,6 +96,7 @@ const providerWallRetryTabs = new Set<string>();
 let mockRetries: Record<string, unknown> = {};
 
 const mockRegisterDispatchDepsProvider = vi.fn();
+const mockPrunePersistedSnapshots = vi.fn(async () => {});
 
 vi.mock('../../../renderer/stores/retryStore', () => ({
 	queueRetryHolds: () =>
@@ -104,6 +105,7 @@ vi.mock('../../../renderer/stores/retryStore', () => ({
 			...[...providerWallRetryTabs].map((tabId) => [tabId, 'agent'] as const),
 		]),
 	registerDispatchDepsProvider: (...args: unknown[]) => mockRegisterDispatchDepsProvider(...args),
+	prunePersistedSnapshots: () => mockPrunePersistedSnapshots(),
 	useRetryStore: Object.assign(
 		(selector: (s: Record<string, unknown>) => unknown) => selector({ retries: mockRetries }),
 		{
@@ -1732,6 +1734,14 @@ describe('Agent Resilience deps provider', () => {
 		const later = [{ command: '/later', description: 'Later', prompt: 'later' }] as never;
 		customAICommandsRef.current = later;
 		expect(provider().customAICommands).toBe(later);
+	});
+
+	it('prunes expired auth replay snapshots from disk once on mount', () => {
+		mockPrunePersistedSnapshots.mockClear();
+		const { rerender } = renderHook(() => useQueueProcessing(createDeps()));
+		rerender();
+
+		expect(mockPrunePersistedSnapshots).toHaveBeenCalledTimes(1);
 	});
 
 	it('unregisters on unmount so a stale closure never supplies deps', () => {

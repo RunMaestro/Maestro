@@ -827,7 +827,7 @@ The flag table below covers `create-agent`:
 | `--focus`                         | Select the new agent after creating it (default)                                                                         | -                          |
 | `--json`                          | Machine-readable JSON output                                                                                             | -                          |
 
-`duplicate-agent <agent>` copies what the Left Bar's **Duplicate...** copies, through the same rules the New Agent modal prefills from: provider, working directory, group, additional directories, nudge and new session messages, custom path, args, env vars, model, effort, context window and provider path, Adaptive Mode, Agent Resilience, Codex automatic resets and transport, and the SSH remote. It does not copy tabs, history, the Auto Run folder (the copy gets `<cwd>/.maestro/playbooks`), or SSH history-sync flags. A name already in use is refused, as in the modal; sharing the source's directory prints a warning. The Pianola manager cannot be duplicated. Read the copy back with `show-agent <new-id>`.
+`duplicate-agent <agent>` copies what the Left Bar's **Duplicate...** copies, through the same rules the New Agent modal prefills from: provider, working directory, group, additional directories, nudge and new session messages, custom path, args, env vars, model, effort, context window and provider path, Adaptive Mode, Agent Resilience, Codex automatic resets and transport, and the SSH remote. It does not copy tabs, history, the Auto Run folder (the copy gets `<cwd>/.maestro/playbooks`), or SSH history-sync flags. A name already in use is refused, as in the modal; sharing the source's directory prints a warning. The Pianola manager cannot be duplicated. Read the copy back with `show agent <new-id> --json`: the text view shortens the nudge and new session messages and leaves out the SSH remote. Additional directories are not in either view yet.
 
 | Flag                | Description                                                                     | Default                |
 | ------------------- | ------------------------------------------------------------------------------- | ---------------------- |
@@ -1272,6 +1272,9 @@ maestro-cli goal-run <agent-id> "Improve test coverage" \
 # Cap the number of iterations
 maestro-cli goal-run <agent-id> "Refactor the auth module" --max-iterations 10
 
+# Keep going for three days whatever the agent reports (no iteration cap)
+maestro-cli goal-run <agent-id> "Harden the parser against malformed input" --persist-days 3
+
 # Machine-parseable JSON lines for scripting / CI
 maestro-cli goal-run <agent-id> "Fix all lint errors" --json
 
@@ -1295,6 +1298,7 @@ maestro-cli goal-run <agent-id> "Migrate the settings store" --visible --wait --
 | ------------------------ | --------------------------------------------------------------------------------- | ------------- |
 | `--exit-criteria <text>` | What "done" looks like and when to declare a deadlock                             | _(none)_      |
 | `--max-iterations <n>`   | Cap the number of iterations                                                      | Infinite      |
+| `--persist-days <n>`     | Keep the run going for 1-7 days whatever the agent reports (no iteration cap)     | Off           |
 | `--no-history`           | Do not write history entries                                                      | Writes        |
 | `--json`                 | Output as JSON lines (for scripting)                                              | Human text    |
 | `--verbose`              | Show the full prompt sent to the agent on each iteration                          | Off           |

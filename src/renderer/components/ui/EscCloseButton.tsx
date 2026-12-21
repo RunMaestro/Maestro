@@ -14,7 +14,8 @@
  *   - `close` is a modal header's way out for people who do not know the
  *     ESC pill means "close": a full-size X button with an "esc to close"
  *     hint beside it. Only the hint carries `data-shortcut-hint`, so a phone
- *     drops the dead key and keeps the X.
+ *     drops the dead key and keeps the X. `showHint={false}` draws the X alone,
+ *     for a surface with no room for the hint.
  *
  * Usage:
  * ```tsx
@@ -44,6 +45,12 @@ export interface EscCloseButtonProps {
 	/** `close` only: extra class names on the "esc to close" hint. */
 	hintClassName?: string;
 	/**
+	 * `close` only: draw the "esc to close" hint beside the X. Defaults to true.
+	 * Without it the X is the whole control, so `className` lands on the element
+	 * the host lays out.
+	 */
+	showHint?: boolean;
+	/**
 	 * Draw no theme colors, so the host stylesheet paints the control (a surface
 	 * with its own palette, such as the Did You Know gallery).
 	 */
@@ -67,6 +74,7 @@ export function EscCloseButton({
 	label,
 	className = '',
 	hintClassName = '',
+	showHint = true,
 	unstyled = false,
 	style,
 	testId,
@@ -93,6 +101,31 @@ export function EscCloseButton({
 			};
 
 	if (variant === 'close') {
+		const closeButton = (
+			<button
+				type="button"
+				onClick={handleClick}
+				onMouseDown={(e) => e.stopPropagation()}
+				onMouseEnter={() => setHovered(true)}
+				onMouseLeave={() => setHovered(false)}
+				title={label ?? 'Close'}
+				aria-label={label ?? 'Close'}
+				aria-keyshortcuts="Escape"
+				data-testid={testId}
+				className={`inline-flex items-center justify-center rounded-md shrink-0 transition-colors cursor-pointer ${
+					isTouch ? 'h-10 w-10' : 'h-8 w-8'
+				} ${className}`.trim()}
+				style={{
+					...colors,
+					// Outlined so it reads as a button, not a stray glyph.
+					...(unstyled ? {} : { border: `1px solid ${theme.colors.border}` }),
+					...style,
+				}}
+			>
+				<X className="w-5 h-5" aria-hidden />
+			</button>
+		);
+		if (!showHint) return closeButton;
 		return (
 			<span className="inline-flex items-center gap-2 shrink-0">
 				{/* Decorative for assistive tech: the button announces its key. */}
@@ -105,28 +138,7 @@ export function EscCloseButton({
 					<ShortcutKeys theme={theme} keys={['Escape']} />
 					to close
 				</span>
-				<button
-					type="button"
-					onClick={handleClick}
-					onMouseDown={(e) => e.stopPropagation()}
-					onMouseEnter={() => setHovered(true)}
-					onMouseLeave={() => setHovered(false)}
-					title={label ?? 'Close'}
-					aria-label={label ?? 'Close'}
-					aria-keyshortcuts="Escape"
-					data-testid={testId}
-					className={`inline-flex items-center justify-center rounded-md shrink-0 transition-colors cursor-pointer ${
-						isTouch ? 'h-10 w-10' : 'h-8 w-8'
-					} ${className}`.trim()}
-					style={{
-						...colors,
-						// Outlined so it reads as a button, not a stray glyph.
-						...(unstyled ? {} : { border: `1px solid ${theme.colors.border}` }),
-						...style,
-					}}
-				>
-					<X className="w-5 h-5" aria-hidden />
-				</button>
+				{closeButton}
 			</span>
 		);
 	}

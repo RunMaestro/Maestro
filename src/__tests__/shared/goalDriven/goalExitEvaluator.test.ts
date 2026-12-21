@@ -8,11 +8,13 @@ import { describe, it, expect } from 'vitest';
 import {
 	GOAL_STALL_FLAT_LIMIT,
 	goalLoopInFlight,
+	goalSafetyCapDecision,
 	evaluateGoalExit,
+	isSuccessfulGoalExit,
 	resolveGoalIterationProgress,
 	summarizeGoalLoops,
 } from '../../../shared/goalDriven/goalExitEvaluator';
-import { STALL_THRESHOLD } from '../../../shared/goalDriven/types';
+import { GOAL_RUN_HARD_ITERATION_CAP, STALL_THRESHOLD } from '../../../shared/goalDriven/types';
 import type { GoalIterationRecord, GoalRunConfig } from '../../../shared/goalDriven/types';
 
 // Local factory keeps each record construction terse. `progress` accepts
@@ -353,17 +355,18 @@ describe('goalLoopInFlight', () => {
 
 describe('summarizeGoalLoops', () => {
 	it('reports no delta and no streak before any loop finishes', () => {
-		expect(summarizeGoalLoops([], 10, 0)).toEqual({
+		expect(summarizeGoalLoops([], { maxIterations: 10 }, 0)).toEqual({
 			maxIterations: 10,
 			lastDelta: null,
 			flatStreak: 0,
 			flatLimit: GOAL_STALL_FLAT_LIMIT,
 			completedActiveMs: 0,
+			persistUntil: null,
 		});
 	});
 
 	it('measures the first loop against a 0% start', () => {
-		const stats = summarizeGoalLoops([rec(1, 12)], null, 60_000);
+		const stats = summarizeGoalLoops([rec(1, 12)], { maxIterations: null }, 60_000);
 		expect(stats.lastDelta).toBe(12);
 		expect(stats.flatStreak).toBe(0);
 		expect(stats.maxIterations).toBeNull();
@@ -371,17 +374,27 @@ describe('summarizeGoalLoops', () => {
 	});
 
 	it('reports the raw gain of the last loop, including a dip', () => {
-		expect(summarizeGoalLoops([rec(1, 30), rec(2, 36)], null, 0).lastDelta).toBe(6);
-		expect(summarizeGoalLoops([rec(1, 30), rec(2, 27)], null, 0).lastDelta).toBe(-3);
+		expect(summarizeGoalLoops([rec(1, 30), rec(2, 36)], { maxIterations: null }, 0).lastDelta).toBe(
+			6
+		);
+		expect(summarizeGoalLoops([rec(1, 30), rec(2, 27)], { maxIterations: null }, 0).lastDelta).toBe(
+			-3
+		);
 	});
 
 	it('counts trailing loops that did not raise progress and resets on a rise', () => {
-		expect(summarizeGoalLoops([rec(1, 10), rec(2, 20), rec(3, 20)], null, 0).flatStreak).toBe(1);
-		expect(summarizeGoalLoops([rec(1, 20), rec(2, 20), rec(3, 25)], null, 0).flatStreak).toBe(0);
+		expect(
+			summarizeGoalLoops([rec(1, 10), rec(2, 20), rec(3, 20)], { maxIterations: null }, 0)
+				.flatStreak
+		).toBe(1);
+		expect(
+			summarizeGoalLoops([rec(1, 20), rec(2, 20), rec(3, 25)], { maxIterations: null }, 0)
+				.flatStreak
+		).toBe(0);
 	});
 
 	it('carries a silent loop forward as flat, the way the evaluator does', () => {
-		const stats = summarizeGoalLoops([rec(1, 40), rec(2, null)], null, 0);
+		const stats = summarizeGoalLoops([rec(1, 40), rec(2, null)], { maxIterations: null }, 0);
 		expect(stats.lastDelta).toBe(0);
 		expect(stats.flatStreak).toBe(1);
 	});
@@ -389,10 +402,84 @@ describe('summarizeGoalLoops', () => {
 	it('reaches the flat limit exactly when the evaluator stops the run as stalled', () => {
 		const history = [rec(1, 50)];
 		for (let i = 2; i <= STALL_THRESHOLD + 1; i++) {
-			const stats = summarizeGoalLoops(history, null, 0);
+			const stats = summarizeGoalLoops(history, { maxIterations: null }, 0);
 			const stalled = evaluateGoalExit(history, config()).action === 'stop';
 			expect(stats.flatStreak >= stats.flatLimit).toBe(stalled);
 			history.push(rec(i, 50));
+		}
+	});
+});
+
+describe('persistence window', () => {
+	const NOW = 1_800_000_000_000;
+	const persisting = config({ persistDays: 3, persistUntil: NOW + 60_000 });
+	const closed = config({ persistDays: 3, persistUntil: NOW - 1 });
+
+	it('continues inside the window on a completion, a deadlock, a stall, and a reached cap', () => {
+		const complete = [rec(1, 100, { complete: true })];
+		const deadlock = [rec(1, 40, { deadlock: true, deadlockReason: 'no creds' })];
+		const stalled = Array.from({ length: STALL_THRESHOLD }, (_, i) => rec(i + 1, 50));
+		const capped = { ...persisting, maxIterations: 1 };
+		for (const [history, cfg] of [
+			[complete, persisting],
+			[deadlock, persisting],
+			[stalled, persisting],
+			[[rec(1, 10)], capped],
+		] as const) {
+			expect(evaluateGoalExit([...history], cfg, { now: NOW })).toEqual({ action: 'continue' });
+		}
+	});
+
+	it('stops as persisted once the window closes, naming the percent the user saw', () => {
+		const decision = evaluateGoalExit([rec(1, 62), rec(2, 58)], closed, { now: NOW });
+		expect(decision.action).toBe('stop');
+		if (decision.action === 'stop') {
+			expect(decision.reason).toBe('persisted');
+			expect(decision.detail).toContain('progress 62%');
+			expect(decision.detail).toContain('3 days');
+		}
+	});
+
+	it('still reports a goal met when the window closes on it', () => {
+		const decision = evaluateGoalExit([rec(1, 100, { complete: true })], closed, { now: NOW });
+		expect(decision).toMatchObject({ action: 'stop', reason: 'completed' });
+	});
+
+	it('does not let a closed window fall back to the stall rule', () => {
+		const stalled = Array.from({ length: STALL_THRESHOLD }, (_, i) => rec(i + 1, 50));
+		expect(evaluateGoalExit(stalled, closed, { now: NOW })).toMatchObject({ reason: 'persisted' });
+	});
+
+	it('publishes the deadline on the loop readout', () => {
+		expect(summarizeGoalLoops([], persisting, 0).persistUntil).toBe(NOW + 60_000);
+	});
+});
+
+describe('goalSafetyCapDecision', () => {
+	it('stops an uncapped run at the hard cap', () => {
+		expect(goalSafetyCapDecision(config(), GOAL_RUN_HARD_ITERATION_CAP - 1)).toBeNull();
+		expect(goalSafetyCapDecision(config(), GOAL_RUN_HARD_ITERATION_CAP)).toMatchObject({
+			action: 'stop',
+			reason: 'max-iterations',
+		});
+	});
+
+	it('leaves a capped run to the evaluator', () => {
+		expect(goalSafetyCapDecision(config({ maxIterations: 5 }), 10_000)).toBeNull();
+	});
+
+	it('exempts a persisting run: its deadline is the bound', () => {
+		const cfg = config({ persistDays: 7, persistUntil: Date.now() + 1000 });
+		expect(goalSafetyCapDecision(cfg, GOAL_RUN_HARD_ITERATION_CAP * 4)).toBeNull();
+	});
+});
+
+describe('isSuccessfulGoalExit', () => {
+	it('counts a met goal and a full persistence window as success, nothing else', () => {
+		expect(isSuccessfulGoalExit('completed')).toBe(true);
+		expect(isSuccessfulGoalExit('persisted')).toBe(true);
+		for (const reason of ['deadlock', 'max-iterations', 'stalled', 'stopped-by-user'] as const) {
+			expect(isSuccessfulGoalExit(reason)).toBe(false);
 		}
 	});
 });

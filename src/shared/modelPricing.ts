@@ -251,7 +251,7 @@ function familyFallbackKey(id: string): string | null {
 		if (id.includes('mini')) return 'gpt-5.4-mini';
 		if (/-luna\b/.test(id)) return 'gpt-6-luna';
 		if (/-terra\b/.test(id)) return 'gpt-6.1-terra';
-		if (/-astra\b/.test(id)) return 'gpt-6.2-astra';
+		if (/-astra\b/.test(id)) return 'gpt-6.3-astra';
 		return 'gpt-6.2-sol';
 	}
 	if (id.startsWith('gemini')) {

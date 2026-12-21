@@ -26,7 +26,7 @@ vi.mock('../../../cli/services/prompt-loader', () => ({
 	getCliPrompt: vi
 		.fn()
 		.mockResolvedValue(
-			'Goal: {{GOAL}}\nExit: {{GOAL_EXIT_CRITERIA}}\nN: {{LOOP_NUMBER}}\n{{PREDECESSOR_HANDOFF}}'
+			'Goal: {{GOAL}}\nExit: {{GOAL_EXIT_CRITERIA}}\nN: {{LOOP_NUMBER}}\n{{PREDECESSOR_HANDOFF}}\n{{GOAL_PERSISTENCE}}'
 		),
 }));
 
@@ -272,6 +272,63 @@ describe('goal-runner (runGoal)', () => {
 		const iterationCompletes = events.filter((e) => e.type === 'goal_iteration_complete');
 		expect(iterationCompletes).toHaveLength(3);
 		expect(events.find((e) => e.type === 'goal_complete')?.exitReason).toBe('max-iterations');
+	});
+
+	describe('persistence window', () => {
+		it('keeps iterating past a reported completion until the window closes, then ends as persisted', async () => {
+			const start = 1_800_000_000_000;
+			let now = start;
+			vi.spyOn(Date, 'now').mockImplementation(() => now);
+			let iterations = 0;
+			vi.mocked(spawnAgent).mockImplementation(async (_tool, _cwd, _prompt, agentSessionId) => {
+				if (agentSessionId) return { success: true, response: 'handoff note', agentSessionId };
+				iterations++;
+				// Each iteration takes a day: the third one ends after a 2-day window.
+				now += 86_400_000;
+				return {
+					success: true,
+					response: `${progressResponse(100, 'done')}\n<!-- maestro:goal-complete -->`,
+					agentSessionId: 'agent-1',
+				};
+			});
+
+			const events = await collectEvents(
+				runGoal(mockSession(), goalConfig({ maxIterations: 1, persistDays: 2 }))
+			);
+
+			expect(iterations).toBe(2);
+			const startEvent = events.find((e) => e.type === 'goal_start');
+			expect(startEvent?.persistUntil).toBe(start + 2 * 86_400_000);
+			// The window drops the cap, and a completion reported inside it does not end the run.
+			expect(startEvent?.maxIterations).toBeNull();
+			const done = events.find((e) => e.type === 'goal_complete');
+			expect(done?.exitReason).toBe('completed');
+			expect(done?.success).toBe(true);
+			const firstPrompt = vi.mocked(spawnAgent).mock.calls[0][2];
+			expect(firstPrompt).toContain('### Persistence window');
+		});
+
+		it('ends as persisted when the window closes on unfinished work', async () => {
+			let now = 1_800_000_000_000;
+			vi.spyOn(Date, 'now').mockImplementation(() => now);
+			vi.mocked(spawnAgent).mockImplementation(async (_tool, _cwd, _prompt, agentSessionId) => {
+				if (agentSessionId) return { success: true, response: 'handoff note', agentSessionId };
+				now += 86_400_000;
+				// Flat progress: a stall would stop a normal run after three of these.
+				return {
+					success: true,
+					response: progressResponse(40, 'stuck'),
+					agentSessionId: 'agent-1',
+				};
+			});
+
+			const events = await collectEvents(runGoal(mockSession(), goalConfig({ persistDays: 5 })));
+
+			expect(events.filter((e) => e.type === 'goal_iteration_complete')).toHaveLength(5);
+			const done = events.find((e) => e.type === 'goal_complete');
+			expect(done?.exitReason).toBe('persisted');
+			expect(done?.success).toBe(true);
+		});
 	});
 
 	describe('operator stop', () => {

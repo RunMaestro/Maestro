@@ -1534,6 +1534,62 @@ describe('app-lifecycle/quit-handler', () => {
 			vi.useRealTimers();
 		});
 
+		it('quits without relaunching when a user quit arrived during restart preparation', async () => {
+			vi.useFakeTimers();
+			const spawnRelaunch = vi.fn();
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler({
+				...(deps as Parameters<typeof createQuitHandler>[0]),
+				checkRelaunchTarget: () => ({ success: true }),
+				spawnRelaunch,
+			});
+			quitHandler.setup();
+
+			// Restart prep is saving when the user presses Cmd+Q: the quit is queued.
+			ipcHandlers.get('app:quitSavePending')!({ sender: { id: 1 } }, { restartPrep: true });
+			const queuedQuit = { preventDefault: vi.fn() };
+			beforeQuitHandler!(queuedQuit);
+			expect(queuedQuit.preventDefault).toHaveBeenCalledTimes(1);
+			expect(mockMainWindow.webContents.send).not.toHaveBeenCalled();
+
+			// The restart then commits: the queued quit wins, so the app quits only.
+			const result = ipcInvokeHandlers.get('app:relaunch')!();
+			expect(result).toEqual({ success: true });
+			expect(mockQuit).toHaveBeenCalledTimes(1);
+			expect(quitHandler.isQuitConfirmed()).toBe(true);
+
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+			vi.advanceTimersByTime(750);
+			expect(spawnRelaunch).not.toHaveBeenCalled();
+			expect(mockReleaseSingleInstanceLock).not.toHaveBeenCalled();
+			expect(process.kill).toHaveBeenCalled();
+			expect(mockMainWindow.webContents.send).not.toHaveBeenCalled();
+
+			vi.useRealTimers();
+		});
+
+		it('still relaunches when only a main-window close arrived during restart preparation', async () => {
+			vi.useFakeTimers();
+			const spawnRelaunch = vi.fn();
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler({
+				...(deps as Parameters<typeof createQuitHandler>[0]),
+				checkRelaunchTarget: () => ({ success: true }),
+				spawnRelaunch,
+			});
+			quitHandler.setup();
+
+			ipcHandlers.get('app:quitSavePending')!({ sender: { id: 1 } }, { restartPrep: true });
+			quitHandler.handleMainWindowClose({ preventDefault: vi.fn() });
+
+			expect(ipcInvokeHandlers.get('app:relaunch')!()).toEqual({ success: true });
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+			vi.advanceTimersByTime(750);
+			expect(spawnRelaunch).toHaveBeenCalledTimes(1);
+
+			vi.useRealTimers();
+		});
+
 		it('disarms the save deadline when app:quitSaveCancelled arrives', async () => {
 			vi.useFakeTimers();
 			const { createQuitHandler, QUIT_SAVE_TIMEOUT_MS } =

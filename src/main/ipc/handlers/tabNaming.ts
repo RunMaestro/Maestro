@@ -296,8 +296,9 @@ export async function generateTabName(
 			prompt: fullPrompt,
 			cwd: effectiveCwd,
 			readOnlyMode,
-			// Only apply the model override when a utility agent is actually in use.
-			modelId: utilityAgentId ? (utilityModelId ?? undefined) : undefined,
+			// No `modelId`: a chosen utility model goes in once, as
+			// `sessionCustomModel` below. Both paths append a model flag, and Codex
+			// refuses `-m` given twice.
 		});
 
 		// Apply config overrides from store.
@@ -311,11 +312,10 @@ export async function generateTabName(
 		// the provider's own default (for Codex, the model in config.toml),
 		// which the account may refuse, and every tab name failed. An unmapped
 		// effort still falls through to the agent's configured value.
-		// File turns must use the selected utility provider's ladder, never a
-		// model or effort inherited from a different triggering provider.
-		const cheapSettings = cheapTurnSettings(
-			(agent.promptFile ? effectiveAgentType : config.agentType) as ToolType
-		);
+		// The ladder is the provider's that runs the turn (a utility agent's when
+		// one is set), never a model or effort from the provider of the agent
+		// being named.
+		const cheapSettings = cheapTurnSettings(effectiveAgentType as ToolType);
 		// The cheap effort is a value MAESTRO picked off a static ladder, and
 		// a provider can retire a rung without notice. When it has refused
 		// this one, the retry below runs again with the effort left to the
@@ -327,8 +327,10 @@ export async function generateTabName(
 		const configResolution = applyAgentConfigOverrides(agent, finalArgs, {
 			agentConfigValues,
 			readOnlyMode,
-			sessionCustomModel:
-				agent.promptFile && utilityModelId ? utilityModelId : (cheapNaming.model ?? chatModel),
+			// A utility model the user chose always decides, for every provider: a
+			// cheap tier never replaces it, and this is the one model flag the turn
+			// gets, so the agent's configured model cannot follow and replace it.
+			sessionCustomModel: utilityModelId || (cheapNaming.model ?? chatModel),
 			...(chatModel !== undefined && config.sessionCustomArgs !== undefined
 				? { sessionCustomArgs: config.sessionCustomArgs }
 				: {}),

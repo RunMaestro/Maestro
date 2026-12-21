@@ -684,6 +684,54 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 		expect(summary.fullResponse).toContain('Safety limit reached');
 	}, 30000);
 
+	it('persists past completions and flat loops until the window closes, with no cap', async () => {
+		const DAY = 86_400_000;
+		const start = Date.now();
+		let now = start;
+		const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+		// Every iteration claims the goal is met, then a day passes.
+		mockOnSpawnAgent.mockImplementation(async () => {
+			now += DAY;
+			return {
+				success: true,
+				agentSessionId: 'goal-agent',
+				response: `${progressResponse(100, 'done')}\n<!-- maestro:goal-complete -->`,
+			};
+		});
+		vi.mocked(window.maestro.prompts.get).mockResolvedValue({
+			success: true,
+			content: 'Goal: {{GOAL}}\n{{GOAL_PERSISTENCE}}',
+		} as never);
+
+		const { result } = renderProcessor([createMockSession()], [createMockGroup()]);
+		const config = goalConfig('Keep hardening', 'Done when X', 1);
+		config.goalConfig = { ...config.goalConfig!, persistDays: 3 };
+
+		try {
+			await act(async () => {
+				await result.current.startBatchRun(SESSION_ID, config, '/test/folder');
+			});
+		} finally {
+			nowSpy.mockRestore();
+		}
+
+		// The cap of 1 does not apply: the run went the full three days.
+		expect(mockOnSpawnAgent).toHaveBeenCalledTimes(3);
+		expect(mockOnSpawnAgent.mock.calls[0][1]).toContain('### Persistence window');
+		// The deadline is fixed at start and recorded with the run, so a restart keeps it.
+		const claimed = vi.mocked(window.maestro.web.claimAutoRunStart).mock.calls.at(-1)?.[1] as {
+			config: BatchRunConfig;
+		};
+		expect(claimed.config.goalConfig).toMatchObject({
+			persistDays: 3,
+			persistUntil: start + 3 * DAY,
+			maxIterations: null,
+		});
+		const startEntry = mockOnAddHistoryEntry.mock.calls[0][0];
+		expect(startEntry.fullResponse).toContain('**Persistence:** 3 days, until');
+		expect(finalSummaryEntry().summary).toContain('Goal completed');
+	});
+
 	it('fires the run lifecycle: START_BATCH, power, stats, then COMPLETE_BATCH', async () => {
 		// Hold the first spawn so we can observe the running state mid-iteration.
 		let resolveAgent: (value: {
@@ -1071,6 +1119,85 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 		);
 
 		useSessionStore.setState({ sessions: [] } as any);
+	});
+
+	it('reports failed when the run runs out with an agent error that is not a limit still standing', async () => {
+		// Only a limit error parks the goal loop. Any other agent error pauses the
+		// batch state while the loop goes on to its exit, so the run ends with the
+		// error unresolved: that is not a completed run.
+		let pause: ((err: AgentError) => void) | undefined;
+		mockOnSpawnAgent.mockImplementation(async () => {
+			pause?.({
+				type: 'agent_crashed',
+				message: 'boom',
+				recoverable: false,
+				agentId: 'claude-code',
+				timestamp: Date.now(),
+			});
+			return { success: false, error: 'boom' };
+		});
+
+		const { result } = renderProcessor([createMockSession()], [createMockGroup()]);
+		pause = (err) => result.current.pauseBatchOnError(SESSION_ID, err, 0);
+
+		await act(async () => {
+			await result.current.startBatchRun(
+				SESSION_ID,
+				goalConfig('Capped goal', 'Done when X', 1),
+				'/test/folder'
+			);
+		});
+
+		expect(mockOnSpawnAgent).toHaveBeenCalledTimes(1);
+		expect(mockOnComplete).toHaveBeenCalledWith(
+			expect.objectContaining({ wasStopped: false, failed: true })
+		);
+	});
+
+	it('does not report failed for a run whose error pause was resumed', async () => {
+		let pause: ((err: AgentError) => void) | undefined;
+		let spawnCalls = 0;
+		mockOnSpawnAgent.mockImplementation(async () => {
+			spawnCalls++;
+			if (spawnCalls === 1) {
+				pause?.({
+					type: 'rate_limited',
+					message: 'Usage limit reached',
+					recoverable: true,
+					agentId: 'claude-code',
+					timestamp: Date.now(),
+				});
+				return { success: false, error: 'Usage limit reached' };
+			}
+			return {
+				success: true,
+				agentSessionId: 'goal-agent',
+				response: progressResponse(100, 'done'),
+			};
+		});
+
+		const { result } = renderProcessor([createMockSession()], [createMockGroup()]);
+		pause = (err) => result.current.pauseBatchOnError(SESSION_ID, err, 0);
+
+		let finished = false;
+		act(() => {
+			void result.current
+				.startBatchRun(SESSION_ID, goalConfig('Ship it', 'Done when X', null), '/test/folder')
+				.then(() => {
+					finished = true;
+				});
+		});
+		await waitFor(() => {
+			expect(result.current.getBatchState(SESSION_ID).errorPaused).toBe(true);
+		});
+		act(() => {
+			result.current.resumeAfterError(SESSION_ID);
+		});
+		await waitFor(() => {
+			expect(finished).toBe(true);
+		});
+
+		expect(mockOnComplete).toHaveBeenCalledWith(expect.objectContaining({ failed: false }));
 	});
 
 	it('pauses on a limit error parked only on the batch state (#1804)', async () => {

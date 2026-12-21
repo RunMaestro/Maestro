@@ -39,6 +39,7 @@ import { INSTALL_DIR_SYNC_PATH_ERROR, isInsideInstallDir } from '../../../shared
 import { isMacOS } from '../../../shared/platformDetection';
 import { openLocalPath } from '../../utils/open-local-path';
 import { getAppDiagnostics } from '../../utils/app-diagnostics';
+import { getAppStartedAt } from '../../utils/app-uptime';
 import { evaluateHostDeletePathSafety } from './ompWorkbench';
 
 /** Answered while startup has not registered the Live mode controller yet. */
@@ -412,6 +413,9 @@ export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
 			logger.warn(`shell:openPath failed for ${absolutePath}: ${errorMessage}`, 'Shell');
 		}
 	});
+
+	// When the app started (ms), for the uptime the About modal and palette show.
+	ipcMain.handle('app:getStartedAt', () => getAppStartedAt());
 
 	// Clipboard operations - copy text/image to system clipboard via Electron native API
 	ipcMain.handle('clipboard:writeText', async (_event, text: string) => {

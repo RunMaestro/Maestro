@@ -421,14 +421,16 @@ registerGroup(
 	{ json: true }
 );
 
-// List commands
+// List commands. `--json` help names the shape printed: JSON_DESC for one
+// document, JSONL_DESC for one value per line (command-tree.test.ts pins which).
+const JSON_DESC = 'Output as JSON (for scripting)';
 const JSONL_DESC = 'Output as JSON lines (for scripting)';
 registerGroup(
 	program,
 	'list',
 	'List resources',
 	{
-		groups: ['List all session groups', undefined, listGroups, { json: JSONL_DESC }],
+		groups: ['List all session groups', undefined, listGroups, { json: JSON_DESC }],
 		agents: [
 			'List all agents',
 			{
@@ -440,13 +442,13 @@ registerGroup(
 				'--hidden-only': 'Only agents in a hidden group',
 			},
 			listAgents,
-			{ json: JSONL_DESC },
+			{ json: JSON_DESC },
 		],
 		playbooks: [
 			'List playbooks (optionally filter by agent)',
 			{ '-a, --agent <id>': 'Agent ID (shows all if not specified)' },
 			listPlaybooks,
-			{ json: JSONL_DESC },
+			{ json: JSON_DESC },
 		],
 		'sessions <agent-id>': [
 			'List agent sessions (most recent first)',
@@ -536,6 +538,8 @@ registerSubcommands(program, {
 		{
 			'--exit-criteria <text>': 'What "done" looks like and when to declare a deadlock',
 			'--max-iterations <n>': 'Cap iterations (default: infinite)',
+			'--persist-days <n>':
+				'Keep the run going for 1-7 days whatever the agent reports (no iteration cap)',
 			'--no-history': 'Do not write history entries',
 			'--json': JSONL_DESC,
 			'--verbose': 'Show full prompt sent to agent on each iteration',
@@ -1395,6 +1399,13 @@ registerGroup(program, 'autorun', 'Read finished Auto Runs', {
 			...agentOpt('Only runs of this agent (default: every agent)'),
 			'-o, --output <png>':
 				'Also draw the programme image and write it to this PNG path (needs Maestro running)',
+			'--queue':
+				'List the finished runs waiting in the review queue, with the one on screen (needs Maestro running)',
+			'--step <direction>':
+				'Move the review to the next or prev run in the queue, as the arrows do (needs Maestro running)',
+			'--dismiss':
+				'Take the run out of the review queue (the one under review when no id is given; needs Maestro running)',
+			'--dismiss-all': 'Empty the review queue (needs Maestro running)',
 		},
 		autoRunProgramme,
 		{ json: 'Output the programme as JSON' },
@@ -2231,9 +2242,12 @@ registerSubcommands(
 
 // Status, version, and doctor commands
 registerSubcommands(program, {
-	status: ['Check if the Maestro desktop app is running and reachable', status],
+	status: [
+		'Check if the Maestro desktop app is running and reachable, and how long it has been up',
+		status,
+	],
 	version: [
-		"Show the running Maestro app's version and build commit hash",
+		"Show the running Maestro app's version, build commit hash, and uptime",
 		undefined,
 		(options) => version(cliVersion, options),
 		{ json: true },
@@ -2401,7 +2415,7 @@ registerGroup(
 	"Manage the desktop's linked station groups",
 	{
 		list: [
-			'List linked stations with their SSH remote IDs and connection and collapse state',
+			'List linked stations and host groups with their IDs and connection and collapse state',
 			undefined,
 			(options) => fedCmd.federationStation({ action: 'stations' }, options),
 			{ json: true },
@@ -2418,8 +2432,15 @@ registerGroup(
 				`${verb} <remote-id>`,
 				[
 					desc,
+					verb === 'collapse' || verb === 'expand'
+						? { '--group <host-group-id>': 'Target a group on the station' }
+						: undefined,
 					(remoteId: string, options) =>
-						fedCmd.federationStation({ action: `${verb}-station`, remoteId }, options),
+						fedCmd.federationStation(
+							{ action: `${verb}-station`, remoteId, group: options.group },
+							options
+						),
+					{},
 				],
 			])
 		),
@@ -2636,7 +2657,7 @@ registerSubcommands(
 			createAgent,
 		],
 		'duplicate-agent <agent>': [
-			'Duplicate an agent with the same settings the Left Bar "Duplicate..." copies (read back with show-agent)',
+			'Duplicate an agent with the same settings the Left Bar "Duplicate..." copies (read back with show agent <id>)',
 			{
 				'-n, --name <name>': 'Name for the copy (default: "<source name> (Copy)")',
 				'-g, --group <id>': "Group ID or prefix for the copy (default: the source agent's group)",
@@ -3473,7 +3494,7 @@ registerSubcommands(
 		],
 		redact: [
 			// Scrubbing a recording only takes a footprint away, so it runs with the feature switched off.
-			'Re-redact stored history with the current rules (one-time codes, secrets). Counts only, never text',
+			'Re-redact stored history with the current rules (one-time codes, secrets) and remove events of apps the built-in exclusions now cover. Counts only, never text',
 			{
 				'--dry-run': 'Count what would change without writing (reads the store; app may be closed)',
 			},
@@ -3959,6 +3980,12 @@ registerGroup(
 	{
 		start: [
 			'Begin a performance capture (no-ops if one is already recording)',
+			{
+				'--max <duration>':
+					'Stop after 30s, 1m, 2m, or 5m (or "full": run until the trace buffer fills). The app then ends and saves the capture itself',
+				'--send-to <agent>':
+					'Agent (name or ID) that gets the saved profile in a new tab for analysis, however the capture ends',
+			},
 			profilingCmd.profilingStart,
 		],
 		stop: [
@@ -3969,7 +3996,10 @@ registerGroup(
 			},
 			profilingCmd.profilingStop,
 		],
-		status: ['Report whether a capture is currently recording', profilingCmd.profilingStatus],
+		status: [
+			'Report whether a capture is recording, its buffer use, time cap, time left, and target agent',
+			profilingCmd.profilingStatus,
+		],
 	},
 	{ json: true }
 );

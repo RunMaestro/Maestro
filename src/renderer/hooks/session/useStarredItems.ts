@@ -23,10 +23,7 @@ import { isPhoneLayout } from '../ui/useViewportBreakpoint';
 import { useGroupChatStore } from '../../stores/groupChatStore';
 import { updateSessionWith } from '../../stores/sessionStore';
 import { focusAiTabInSession, getTabDisplayName } from '../../utils/tabHelpers';
-import {
-	notifyStarredSessionsChanged,
-	onStarredSessionsChanged,
-} from '../../utils/starredSessions';
+import { onStarredSessionsChanged, persistSessionStarred } from '../../utils/starredSessions';
 import { captureException } from '../../utils/sentry';
 import { filterSessionsVisibleInSidebar } from '../../utils/sessionVisibility';
 
@@ -285,14 +282,8 @@ export function useStarredItems(deps: UseStarredItemsDeps): UseStarredItemsRetur
 				showConfirmation?.(
 					`"${item.sessionName}" is no longer available. It has aged out and its conversation could not be loaded. Remove the star?`,
 					async () => {
-						await window.maestro.agentSessions.setSessionStarred(
-							item.agentId,
-							item.projectPath,
-							item.agentSessionId,
-							false
-						);
-						// Drop it from the local list so the section updates immediately,
-						// and broadcast so any other starred views refresh too.
+						await persistSessionStarred(item, false);
+						// Drop it from the local list so the section updates immediately.
 						setStarredNamedSessions((prev) =>
 							prev.filter(
 								(s) =>
@@ -303,7 +294,6 @@ export function useStarredItems(deps: UseStarredItemsDeps): UseStarredItemsRetur
 									)
 							)
 						);
-						notifyStarredSessionsChanged();
 					}
 				);
 			}

@@ -6,6 +6,8 @@ import {
 	linkFederationStationAsync,
 	refreshFederationStationLinks,
 	setFederationStationCollapsed,
+	stationGroupCollapsed,
+	stationGroupId,
 	unlinkFederationStation,
 	unlinkFederationStationAsync,
 	useFederationStationStore,
@@ -150,6 +152,94 @@ describe('federationStations main-process sync', () => {
 		]);
 
 		stop();
+	});
+
+	it('answers subgroup collapse and expansion using the same local preference as the station tree', async () => {
+		const remoteId = 'ssh-alpha';
+		mainRecords = [{ remoteId, name: 'Alpha', linked: true }];
+		const groups = [
+			{ id: 'parent', name: 'Work', collapsed: true },
+			{ id: 'child', name: 'Research', parentGroupId: 'parent' },
+		];
+		usePeerMirrorStore.getState().hydrate([{ ...connectedPeer(remoteId, 'Alpha'), groups }]);
+		await refreshFederationStationLinks();
+
+		const request = { remoteId, group: 'child' };
+		const collapsed = await answerFederationStationRequest({
+			...request,
+			action: 'collapse-station',
+		});
+		expect(collapsed).toMatchObject({
+			success: true,
+			stations: [
+				{
+					remoteId,
+					collapsed: false,
+					groups: [
+						{ id: 'parent', name: 'Work', collapsed: false },
+						{ id: 'child', name: 'Research', parentGroupId: 'parent', collapsed: true },
+					],
+				},
+			],
+		});
+		expect(stationGroupCollapsed(stationGroupId(remoteId, 'child'))).toBe(true);
+		const expanded = await answerFederationStationRequest({ ...request, action: 'expand-station' });
+		expect(expanded.stations?.[0].groups?.[1].collapsed).toBe(false);
+		expect(stationGroupCollapsed(stationGroupId(remoteId, 'child'))).toBe(false);
+		expect(
+			await answerFederationStationRequest({
+				...request,
+				action: 'collapse-station',
+				group: 'missing',
+			})
+		).toMatchObject({ success: false });
+	});
+
+	it('settles a subgroup collapse request against storage before a sibling window event arrives', async () => {
+		const remoteId = 'ssh-alpha';
+		const group = { id: 'group', name: 'Work' };
+		const groupId = stationGroupId(remoteId, group.id);
+		const key = 'maestro.federation.station.group.collapsed:' + groupId;
+		mainRecords = [{ remoteId, name: 'Alpha', linked: true }];
+		usePeerMirrorStore
+			.getState()
+			.hydrate([{ ...connectedPeer(remoteId, 'Alpha'), groups: [group] }]);
+		window.localStorage.setItem(key, 'true');
+		const stop = followFederationStationLinks();
+		try {
+			await flushMicrotasks();
+			const request = { remoteId, group: group.id };
+			expect(stationGroupCollapsed(groupId)).toBe(true);
+
+			// Simulate a sibling's expansion write while its storage event is still queued.
+			window.localStorage.setItem(key, 'false');
+			expect(stationGroupCollapsed(groupId)).toBe(true);
+			const reply = await answerFederationStationRequest({
+				...request,
+				action: 'collapse-station',
+			});
+			expect(reply.success).toBe(true);
+			expect(window.localStorage.getItem(key)).toBe('true');
+
+			// An old storage event must read the latest value rather than replay the old one.
+			window.dispatchEvent(
+				Object.assign(new Event('storage'), { key, oldValue: 'true', newValue: 'false' })
+			);
+			expect(stationGroupCollapsed(groupId)).toBe(true);
+
+			// If storage already matches the request, repair the stale cache without a redundant write.
+			window.localStorage.setItem(key, 'false');
+			const write = vi.spyOn(window.localStorage, 'setItem');
+			const expanded = await answerFederationStationRequest({
+				...request,
+				action: 'expand-station',
+			});
+			expect(expanded.success).toBe(true);
+			expect(stationGroupCollapsed(groupId)).toBe(false);
+			expect(write).not.toHaveBeenCalled();
+		} finally {
+			stop();
+		}
 	});
 
 	it('performs idempotent one-time migration of legacy localStorage entries and preserves collapsed state', async () => {

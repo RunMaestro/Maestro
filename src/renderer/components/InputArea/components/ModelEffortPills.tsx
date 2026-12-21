@@ -17,6 +17,7 @@ function AnchoredDropdownPortal({
 	contentKey,
 	ariaLabel,
 	portalAttr,
+	placement = 'above',
 	className,
 	children,
 }: {
@@ -25,6 +26,8 @@ function AnchoredDropdownPortal({
 	contentKey: number;
 	ariaLabel: string;
 	portalAttr: 'model' | 'effort';
+	/** Which side of the pill the menu opens on (see `menuPlacement`). */
+	placement?: 'above' | 'below';
 	className?: string;
 	children: ReactNode;
 }) {
@@ -33,7 +36,7 @@ function AnchoredDropdownPortal({
 	const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1280;
 	const align = anchorLeft < viewportW * 0.45 ? 'start' : 'end';
 	const { left, top, maxHeight, ready } = useAnchoredMenuPosition(menuRef, anchorRef, {
-		placement: 'above',
+		placement,
 		align,
 		gap: 6,
 		contentKey,
@@ -93,6 +96,21 @@ interface ModelEffortPillsProps {
 	onRefreshModels?: () => void;
 	/** Spins the Refresh icon and blocks a second click while one is running. */
 	refreshingModels?: boolean;
+	/**
+	 * Which side of the pill the dropdowns open on. The composer sits at the
+	 * bottom of its pane, so `above` is the default; a pill near the top of a
+	 * surface (the wizard's planner line) opens `below`.
+	 */
+	menuPlacement?: 'above' | 'below';
+	/** Tooltip for the model pill, where "Change model" undersells what it changes. */
+	modelPillTitle?: string;
+	/**
+	 * Show the model pill even when discovery listed nothing (it failed, or the
+	 * agent lives only on an SSH host). The dropdown then still offers the
+	 * default row, Refresh, and the typed model ID. The composer hides it, since
+	 * an agent with no model list there usually has no model selection at all.
+	 */
+	showModelPillWhenEmpty?: boolean;
 	modelMenuOpen: boolean;
 	setModelMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
 	modelMenuRef: React.RefObject<HTMLDivElement>;
@@ -116,6 +134,9 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	onEffortChange,
 	onRefreshModels,
 	refreshingModels = false,
+	menuPlacement = 'above',
+	modelPillTitle = 'Change model',
+	showModelPillWhenEmpty = false,
 	modelMenuOpen,
 	setModelMenuOpen,
 	modelMenuRef,
@@ -218,7 +239,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 
 	return (
 		<>
-			{onModelChange && availableModels.length > 0 && (
+			{onModelChange && (availableModels.length > 0 || showModelPillWhenEmpty) && (
 				<div className="relative" ref={modelMenuRef} data-tour="model-selector">
 					<button
 						ref={modelTriggerRef}
@@ -235,7 +256,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							color: theme.colors.accent,
 							border: `1px solid ${theme.colors.accent}25`,
 						}}
-						title={`Change model${studio && displayedModel ? `: ${displayedModel}` : ''}${shortcutSuffix(shortcutKeys)}`}
+						title={`${modelPillTitle}${studio && displayedModel ? `: ${displayedModel}` : ''}${shortcutSuffix(shortcutKeys)}`}
 					>
 						<Sparkles className="w-3 h-3 shrink-0" />
 						{suffixLength ? (
@@ -254,6 +275,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							contentKey={displayedModels.length}
 							ariaLabel="Choose model"
 							portalAttr="model"
+							placement={menuPlacement}
 							className={
 								studio ? 'w-[min(404px,calc(100vw-24px))]' : 'w-[min(340px,calc(100vw-24px))]'
 							}
@@ -448,6 +470,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							contentKey={availableEfforts.length}
 							ariaLabel="Choose effort level"
 							portalAttr="effort"
+							placement={menuPlacement}
 							className={studio ? 'w-[244px]' : 'w-[196px]'}
 						>
 							<ShortcutHint

@@ -76,6 +76,13 @@ const TRIGGER_ITEMS: TriggerItem[] = [
 		color: EVENT_COLORS['task.pending'],
 	},
 	{
+		eventType: 'autorun.completed',
+		label: 'Auto Run Done',
+		description: "An agent's Auto Run finished",
+		icon: EVENT_ICONS['autorun.completed'],
+		color: EVENT_COLORS['autorun.completed'],
+	},
+	{
 		eventType: 'cli.trigger',
 		label: 'CLI Trigger',
 		description: 'Triggered via maestro-cli',

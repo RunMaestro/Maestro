@@ -1895,7 +1895,11 @@ html[data-studio]:not([data-phone]) [data-composer]:has([data-composer-actions])
 	max-width: min(var(--studio-measure), 100%);
 }
 
-html[data-studio]:not([data-phone]) [data-composer-card] textarea {
+/* The mention decoration mirrors the native textarea's text layout. Keep
+   Studio's font metrics and padding identical on both layers. */
+html[data-studio]:not([data-phone])
+	[data-composer-card]
+	:is(textarea, .maestro-input-text-overlay) {
 	padding: 14px 16px 6px !important;
 }
 
@@ -1964,7 +1968,7 @@ html[data-studio] [data-composer-card][data-queueing] {
 	border-color: color-mix(in srgb, var(--warning) 55%, transparent) !important;
 }
 
-html[data-studio] [data-composer-card] textarea {
+html[data-studio] [data-composer-card] :is(textarea, .maestro-input-text-overlay) {
 	font-size: max(15px, 1rem) !important;
 	font-family: var(--studio-ui);
 	line-height: 1.45 !important;
@@ -2053,6 +2057,12 @@ html[data-studio]
 
 html[data-studio] [data-composer-card] [data-studio-composer-menu] {
 	order: 0;
+}
+
+/* The inner toggle row becomes a toolbar item when its parent dissolves.
+   Leave the spare space to the picker dock instead of splitting it here. */
+html[data-studio] [data-composer-card] [data-testid='toolbar-toggle-group'] > div {
+	margin-left: 0;
 }
 
 html[data-studio] [data-composer-card] [data-permission-mode] {
@@ -2340,10 +2350,6 @@ html[data-studio] .header-cost-widget {
 	display: none !important;
 }
 
-html[data-studio] [data-testid='git-change-counts'] > span {
-	color: var(--studio-muted) !important;
-}
-
 html[data-studio] .header-context-widget {
 	gap: 0.375rem;
 	padding: 0.25rem 0.375rem;
@@ -2437,13 +2443,6 @@ html[data-studio] [data-modal-resize-key='git-diff'] > div:not([class*='absolute
    from the quick actions and conversation lists below. */
 html[data-studio] [data-panel='left'] [data-panel-header] {
 	border-bottom-color: var(--studio-line) !important;
-}
-
-/* Held and queued agent messages live in the strip above the composer (which
-   opens the queue browser to edit, reorder, or send them); Group Chat keeps its
-   inline queue list visible because it has no replacement strip. */
-html[data-studio] [data-queued-list='studio-replaced'] {
-	display: none !important;
 }
 
 /* A folded run of tool calls (StudioToolRunSummary) and the call that is
@@ -4333,7 +4332,12 @@ html[data-studio][data-runtime='web-desktop'][data-bp='xs'] .terminal-output .co
 
 /* Prevent iOS Safari auto-zoom and unify placeholder typography across all mobile inputs. */
 html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
-	:is(input:not([type='checkbox']):not([type='radio']), textarea, select) {
+	:is(
+		input:not([type='checkbox']):not([type='radio']),
+		textarea,
+		select,
+		.maestro-input-text-overlay
+	) {
 	font-size: 16px !important;
 	line-height: 1.45;
 	font-family: var(--studio-mobile-sans) !important;
@@ -4997,12 +5001,17 @@ html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='tr
    never slices against the rounded top border while scrolled. */
 html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
 	[data-composer-card]
-	textarea {
+	:is(textarea, .maestro-input-text-overlay) {
 	font-size: 16px !important;
 	line-height: 1.35 !important;
+	padding: 10px 14px 4px !important;
+}
+
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	[data-composer-card]
+	textarea {
 	min-height: 40px !important;
 	max-height: 124px !important;
-	padding: 10px 14px 4px !important;
 	scroll-padding-top: 8px;
 }
 

@@ -1,25 +1,67 @@
 /**
- * The "Auto-Run Complete" toast, for every run this window draws.
+ * What the end of an Auto Run raises, for every run this window draws: the
+ * "Auto-Run Complete" toast, and the report that fires Cue's
+ * `autorun.completed` subscriptions (`reportAutoRunCompletedToCue()`).
  *
  * A run this window drives raises it from its own end (`onComplete` in `useBatchHandlers`). A run a
  * Federation host drives for a hosted agent is drawn here as a mirror (`applyAutoRunMirrorFrame()`),
  * and its end is the host's last frame: the host sync (`hostedAgentSync.ts`) raises the same toast,
- * with the same words, from the last state the mirror drew. Only the toast: a desktop host credits
- * its own run (achievements, leaderboard), so this window must not count it a second time.
+ * with the same words, from the last state the mirror drew. Only the toast and the Cue report: a
+ * desktop host credits its own run (achievements, leaderboard), so this window must not count it a
+ * second time.
  */
 
+import type { CueAutoRunEndStatus } from '../../shared/cue/contracts';
 import type { BatchRunState } from '../types';
 import type { BatchCompleteInfo } from '../hooks/batch/useBatchProcessor';
 import { autoRunActiveElapsedMs } from '../hooks/batch/useTimeTracking';
 import { notifyToast } from '../stores/notificationStore';
 import { useSessionStore } from '../stores/sessionStore';
+import { queueAutoRunReview } from './autoRunProgramme';
+import { cueService } from './cue';
 
-/** What the toast reads off a finished run. */
+/** What the toast and the Cue report read off a finished run. */
 export type AutoRunCompleteToastInfo = Pick<
 	BatchCompleteInfo,
-	'sessionId' | 'sessionName' | 'completedTasks' | 'totalTasks' | 'wasStopped' | 'elapsedTimeMs'
+	| 'sessionId'
+	| 'sessionName'
+	| 'completedTasks'
+	| 'totalTasks'
+	| 'wasStopped'
+	| 'elapsedTimeMs'
+	| 'documents'
+	| 'failed'
+	| 'halted'
 > &
-	Partial<Pick<BatchCompleteInfo, 'programmeEntryId'>>;
+	Partial<Pick<BatchCompleteInfo, 'programmeEntryId' | 'cueRunId'>>;
+
+/**
+ * How a finished run reads to Cue: ended on an agent error, ended early (Stop, Kill, or the
+ * agent's own halt marker), or ran out.
+ */
+export function autoRunEndStatus(
+	info: Pick<BatchCompleteInfo, 'wasStopped' | 'failed' | 'halted'>
+): CueAutoRunEndStatus {
+	if (info.failed) return 'failed';
+	return info.wasStopped || info.halted ? 'stopped' : 'completed';
+}
+
+/**
+ * Tell Cue an Auto Run ended, so `autorun.completed` subscriptions fire. Once per run, from the
+ * same two places that raise the toast: a run this window drives, and a hosted run's last frame.
+ * Fire and forget: the answer (how many subscriptions fired) is nothing the run's end waits on.
+ */
+export function reportAutoRunCompletedToCue(info: AutoRunCompleteToastInfo): void {
+	void cueService.notifyAutoRunCompleted({
+		sessionId: info.sessionId,
+		documents: info.documents ?? [],
+		completedTasks: info.completedTasks,
+		totalTasks: info.totalTasks,
+		status: autoRunEndStatus(info),
+		elapsedTimeMs: info.elapsedTimeMs,
+		...(info.cueRunId ? { cueRunId: info.cueRunId } : {}),
+	});
+}
 
 /**
  * The group a toast names for an agent, falling back to the parent's group for a worktree child
@@ -40,8 +82,17 @@ export function resolveAutoRunGroupName(
 	return group?.name || 'Ungrouped';
 }
 
-/** Raise the "Auto-Run Complete" toast for a finished run. */
+/**
+ * Raise the "Auto-Run Complete" toast for a finished run, and queue its review.
+ * Each run gets its own toast (and inbox entry) carrying its own run id, and
+ * its own place in the review queue: runs that finish together never replace
+ * one another. Nothing opens here: the queue opens by itself once the user is
+ * not typing or dictating (`useAutoRunReviewAutoOpen()`).
+ */
 export function notifyAutoRunComplete(info: AutoRunCompleteToastInfo): void {
+	if (info.programmeEntryId) {
+		queueAutoRunReview({ sessionId: info.sessionId, entryId: info.programmeEntryId });
+	}
 	const { sessions, groups } = useSessionStore.getState();
 	const allDone = info.completedTasks === info.totalTasks;
 	const type = info.wasStopped ? 'warning' : allDone ? 'success' : 'info';
@@ -61,7 +112,7 @@ export function notifyAutoRunComplete(info: AutoRunCompleteToastInfo): void {
 		project: info.sessionName,
 		taskDuration: info.elapsedTimeMs,
 		sessionId: info.sessionId,
-		// The programme never opens by itself; this link is one of its ways in.
+		// Another way into the programme, for when its automatic open was dismissed.
 		...(info.programmeEntryId
 			? {
 					actionLabel: 'View programme',
@@ -95,6 +146,7 @@ export function mirroredRunCompleteInfo(
 			totalTasks: 100,
 			wasStopped: last.isStopping === true,
 			elapsedTimeMs,
+			documents: [],
 		};
 	}
 	const completedTasks = Math.max(
@@ -108,5 +160,6 @@ export function mirroredRunCompleteInfo(
 		totalTasks: Math.max(last.totalTasksAcrossAllDocs, completedTasks),
 		wasStopped: last.isStopping === true,
 		elapsedTimeMs,
+		documents: last.documents,
 	};
 }

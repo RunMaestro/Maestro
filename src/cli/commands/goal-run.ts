@@ -21,10 +21,16 @@ import { ExitCode } from '../exit-codes';
 import { MaestroNotRunningError } from '../services/maestro-not-running';
 import { CallerRunUnavailableError } from '../services/caller-run-unavailable';
 import type { GoalRunConfig } from '../../shared/goalDriven/types';
+import {
+	formatGoalPersistDays,
+	goalPersistDaysProblem,
+} from '../../shared/goalDriven/goalPersistence';
 
 interface GoalRunOptions {
 	exitCriteria?: string;
 	maxIterations?: string; // commander passes option values as strings
+	/** Days the run persists whatever the agent reports (`--persist-days`). */
+	persistDays?: string;
 	json?: boolean;
 	verbose?: boolean;
 	history?: boolean; // --no-history -> history: false
@@ -64,6 +70,39 @@ function parseMaxIterations(raw: string | undefined, useJson: boolean): number |
 }
 
 /**
+ * Parse --persist-days into whole days inside the persistence bounds, or null
+ * when the flag is omitted. Persistence runs with no iteration cap, so asking
+ * for both is refused rather than one silently winning.
+ */
+function parsePersistDays(options: GoalRunOptions, useJson: boolean): number | null {
+	const raw = options.persistDays;
+	if (raw === undefined) return null;
+	const parsed = /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : NaN;
+	const problem = goalPersistDaysProblem(parsed);
+	if (problem) {
+		failJsonl(`--persist-days: ${problem} (got "${raw}")`, 'INVALID_PERSIST_DAYS', useJson);
+	}
+	if (options.maxIterations !== undefined) {
+		failJsonl(
+			'--persist-days runs until its window closes, with no iteration cap. Drop --max-iterations.',
+			'PERSIST_WITH_MAX_ITERATIONS',
+			useJson
+		);
+	}
+	return parsed;
+}
+
+/**
+ * The banner line for the run's limits: the persistence window, or the cap.
+ */
+function describeRunLimit(goalConfig: GoalRunConfig): string {
+	if (typeof goalConfig.persistDays === 'number') {
+		return `Persistence: ${formatGoalPersistDays(goalConfig.persistDays)} (no iteration cap)`;
+	}
+	return `Iterations: ${goalConfig.maxIterations === null ? '∞ (infinite)' : `max ${goalConfig.maxIterations}`}`;
+}
+
+/**
  * Assemble the run config from parsed options. Shared by the headless and
  * `--visible` paths so a goal launched either way is described identically -
  * same trimming, same infinite-iteration default.
@@ -73,10 +112,12 @@ function buildGoalConfig(
 	options: GoalRunOptions,
 	useJson: boolean
 ): GoalRunConfig {
+	const persistDays = parsePersistDays(options, useJson);
 	return {
 		goal: trimmedGoal,
 		exitCriteria: options.exitCriteria?.trim() ?? '',
 		maxIterations: parseMaxIterations(options.maxIterations, useJson),
+		...(persistDays !== null && { persistDays }),
 	};
 }
 
@@ -134,11 +175,7 @@ async function runVisibleGoalRun(
 		if (goalConfig.exitCriteria) {
 			console.log(formatInfo(`Exit criteria: ${goalConfig.exitCriteria}`));
 		}
-		console.log(
-			formatInfo(
-				`Iterations: ${goalConfig.maxIterations === null ? '∞ (infinite)' : `max ${goalConfig.maxIterations}`}`
-			)
-		);
+		console.log(formatInfo(describeRunLimit(goalConfig)));
 		console.log('');
 	}
 
@@ -152,6 +189,9 @@ async function runVisibleGoalRun(
 					goal: goalConfig.goal,
 					exitCriteria: goalConfig.exitCriteria || undefined,
 					maxIterations: goalConfig.maxIterations,
+					...(typeof goalConfig.persistDays === 'number' && {
+						persistDays: goalConfig.persistDays,
+					}),
 					...(options.model?.trim() && { model: options.model.trim() }),
 					...(options.effort?.trim() && { effort: options.effort.trim() }),
 				},
@@ -270,7 +310,6 @@ export async function goalRun(
 		await requireRunnableAgent(agent, { wait: false, useJson, busyWaitHint: false });
 
 		const goalConfig = buildGoalConfig(trimmedGoal, options, useJson);
-		const maxIterations = goalConfig.maxIterations;
 
 		if (!useJson) {
 			console.log(formatInfo(`Goal-Driven Auto Run`));
@@ -279,11 +318,7 @@ export async function goalRun(
 			if (goalConfig.exitCriteria) {
 				console.log(formatInfo(`Exit criteria: ${goalConfig.exitCriteria}`));
 			}
-			console.log(
-				formatInfo(
-					`Iterations: ${maxIterations === null ? '∞ (infinite)' : `max ${maxIterations}`}`
-				)
-			);
+			console.log(formatInfo(describeRunLimit(goalConfig)));
 			printRunOverrideInfo({ model: options.model, effort: options.effort });
 			console.log('');
 		}

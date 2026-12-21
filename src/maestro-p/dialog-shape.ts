@@ -99,6 +99,18 @@ export function readDialogSelection(screen: string, shape: DialogShape): 'target
 }
 
 /**
+ * The row, counted from the heading, of the selector of a dialog that is
+ * `shown`; null when no selector is drawn. A key the driver sent has been read
+ * only once this changes: claude may repaint the dialog unchanged meanwhile.
+ */
+export function readDialogSelectorRow(screen: string, shape: DialogShape): number | null {
+	const read = readDialogShape(screen, shape);
+	if (read.kind !== 'shown') return null;
+	const selector = newestSelectorRow(read.rows);
+	return selector < 0 ? null : selector;
+}
+
+/**
  * Which way the selector of a `shown` dialog must move to reach its target:
  * `up` when the target is drawn above the newest selector row, else `down`.
  * Claude does not always wrap its selector at the ends of a list (2.1.347 lists

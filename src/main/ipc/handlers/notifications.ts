@@ -19,6 +19,10 @@ import { parseDeepLink, dispatchDeepLink } from '../../deep-links';
 import { buildSessionDeepLink } from '../../../shared/deep-link-urls';
 import { captureException } from '../../utils/sentry';
 import { parseToastClickAction, type ToastClickAction } from '../../../shared/toastClickAction';
+import {
+	INTERACTIVE_STOP_GRACE_MS,
+	stopProcess,
+} from '../../../shared/maestro-lib/control/termination';
 import type { WindowRegistry } from '../../window-registry';
 
 // ==========================================================================
@@ -638,8 +642,12 @@ export function registerNotificationsHandlers(deps?: NotificationsHandlerDepende
 			}
 
 			try {
-				// Kill the process and all its children
-				notificationProcess.process.kill('SIGTERM');
+				// Stop the shell and every process its command started. SIGTERM to the
+				// shell alone leaves a piped command ("tee ~/log.txt | say") running.
+				stopProcess(
+					{ child: notificationProcess.process },
+					{ from: 'terminate', graceMs: INTERACTIVE_STOP_GRACE_MS, label: 'notification' }
+				);
 				activeNotificationProcesses.delete(notificationId);
 
 				logger.info('Notification process stopped', 'Notification', {

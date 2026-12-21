@@ -115,9 +115,31 @@ async function readHostedTabLogs(
 ): Promise<Array<Record<string, any>>> {
 	const service = getPeerMirrorService();
 	if (!service) throw new Error(FEDERATION_NOT_RUNNING_MESSAGE);
-	const peer = pointer.stationRemoteId ? { remoteId: pointer.stationRemoteId } : pointer.peer;
-	const logs = await service.transcript(peer, pointer.agentId, tabId, { tail });
+	const logs = await service.transcript(mirrorAddressOf(pointer), pointer.agentId, tabId, { tail });
 	return logs as unknown as Array<Record<string, any>>;
+}
+
+/** The mirror's address for a hosted agent's host: its station's remote, or its peer. */
+function mirrorAddressOf(pointer: LiftedToPointer): string | { remoteId: string } {
+	return pointer.stationRemoteId ? { remoteId: pointer.stationRemoteId } : pointer.peer;
+}
+
+/**
+ * A hosted tab's state as its host reports it through the mirror. Its turns run on the host, so
+ * no process here says whether it is busy (`reportedAiTabState()` would always answer idle).
+ * Undefined for a tab of an agent that is not hosted, or when the host cannot be read.
+ */
+function hostedTabState(
+	pointer: LiftedToPointer | undefined,
+	tabId: string
+): 'busy' | 'idle' | undefined {
+	if (!pointer) return undefined;
+	const busy = getPeerMirrorService()?.hostedTabBusy(
+		mirrorAddressOf(pointer),
+		pointer.agentId,
+		tabId
+	);
+	return busy === undefined ? undefined : busy ? 'busy' : 'idle';
 }
 
 export function registerSessionCallbacks(
@@ -126,6 +148,8 @@ export function registerSessionCallbacks(
 		Partial<Pick<WebServerFactoryDependencies, 'settingsStore'>>
 ): void {
 	const { sessionsStore, groupsStore, getProcessManager, settingsStore } = deps;
+	const hostingOn = () =>
+		!!settingsStore && readHostingSwitches(settingsStore)[HOSTED_AGENTS_SETTING];
 
 	// Live agents only: a dormant Pianola (flag off) is neither listed nor
 	// targetable from the web client.
@@ -466,6 +490,7 @@ export function registerSessionCallbacks(
 						.filter((ref) => ref?.type === 'ai')
 						.map((ref) => ref.id)
 				);
+				const pointer = hostedPointer({ liftedTo: s.liftedTo }, hostingOn);
 				for (const tab of aiTabs) {
 					if (!tab || typeof tab.id !== 'string') {
 						complete = false;
@@ -480,13 +505,15 @@ export function registerSessionCallbacks(
 						tab.id,
 						isActiveTab
 					);
-					const reported = reportedAiTabState(
-						processManager,
-						s.id,
-						{ id: tab.id, state: tab.state },
-						isActiveTab,
-						cliBusy
-					);
+					const reported =
+						hostedTabState(pointer, tab.id) ??
+						reportedAiTabState(
+							processManager,
+							s.id,
+							{ id: tab.id, state: tab.state },
+							isActiveTab,
+							cliBusy
+						);
 					const state =
 						reported === 'busy' || reported === 'idle' ? reported : ('unknown' as const);
 					entries.push({
@@ -673,8 +700,6 @@ export function registerSessionCallbacks(
 		// transcripts; this machine's record holds only what the Left Bar last drew (often
 		// nothing), so read the host's, as the tab itself does (`federation:transcript`).
 		getHostedSessionHistory: (tabId, options) => {
-			const hostingOn = () =>
-				!!settingsStore && readHostingSwitches(settingsStore)[HOSTED_AGENTS_SETTING];
 			for (const s of readLiveSessions()) {
 				const tab = findStoredAiTab(s, tabId) as Record<string, any> | undefined;
 				if (!tab) continue;

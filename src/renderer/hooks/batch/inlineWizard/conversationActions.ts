@@ -365,7 +365,7 @@ export function useInlineWizardConversationActions({
 				// Call the AI service. The agent's turn is wizard time in full; the
 				// finally below hands the clock back to the user however it ends.
 				setWizardAgentWorking(tabId, true);
-				const result = await sendWizardMessage(session, content, currentHistory, callbacks);
+				const result = await sendWizardMessage(session, content, currentHistory, callbacks, images);
 
 				// The user stopped this turn while it was running. cancelTurn already cleared
 				// isWaiting and wrote the "stopped" note, and the agent was killed - so the

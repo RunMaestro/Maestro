@@ -28,13 +28,11 @@ export interface DidYouKnowTip {
 	icon: string;
 	/** Live element CSS selector, reusing data-tour attributes when a static image is less helpful. */
 	spotlightSelector?: string;
-	/** UiSurface.id used by the primary button. */
-	surface?: string;
 	/** Key in DEFAULT_SHORTCUTS / TAB_SHORTCUTS / FIXED_SHORTCUTS for the keystroke chip. */
 	shortcutId?: string;
 	/** Page under docs/ without .md, opened by the in-app Read more action. */
 	docsSlug?: string;
-	/** When disabled, the card offers Turn it on instead of Open it. */
+	/** The Encore Feature the tip belongs to; the placard flags it while it is off. */
 	encore?: UiSurfaceEncoreFlag;
 }
 
@@ -58,7 +56,6 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 			'Cue sends a prompt when a file changes, a schedule fires, a pull request opens, or another agent finishes.',
 		ask: 'When a pull request opens here, have the Review agent check it',
 		icon: 'Zap',
-		surface: 'cue',
 		shortcutId: 'openCue',
 		docsSlug: 'maestro-cue',
 		encore: 'maestroCue',
@@ -134,7 +131,6 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 			'Run a prompt once at a set time or on repeat: in 20 minutes, every weekday at 9am, or every half hour.',
 		ask: 'In 20 minutes, check whether the deploy finished',
 		icon: 'AlarmClock',
-		surface: 'cue',
 		shortcutId: 'openCue',
 		docsSlug: 'maestro-cue',
 		encore: 'maestroCue',
@@ -179,7 +175,6 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 			'Send while an agent is busy and your message waits its turn. Reorder, hold, or edit it in the queue.',
 		ask: 'Queue the docs update to run after this turn',
 		icon: 'ListOrdered',
-		surface: 'queue-browser',
 		shortcutId: 'executionQueue',
 	},
 	{
@@ -200,7 +195,6 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 			'One narrative across all your agents: what shipped, what stalled, and what needs you.',
 		ask: 'What did my agents get done since yesterday?',
 		icon: 'ClipboardEdit',
-		surface: 'director-notes',
 		shortcutId: 'directorNotes',
 		docsSlug: 'director-notes',
 		encore: 'directorNotes',
@@ -213,7 +207,6 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 			'Tokens, cost, and activity by agent, day, and provider account, plus the shortcuts you never use.',
 		ask: 'How much did I spend on tokens this week, by agent?',
 		icon: 'BarChart3',
-		surface: 'usage-dashboard',
 		shortcutId: 'usageDashboard',
 		docsSlug: 'usage-dashboard',
 		encore: 'usageStats',
@@ -226,7 +219,6 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 			"Pick an open-source project's playbook and let your agent work it. Your first commit opens a draft pull request.",
 		ask: 'Open Maestro Symphony so I can pick a project to help',
 		icon: 'Music',
-		surface: 'symphony',
 		shortcutId: 'openSymphony',
 		docsSlug: 'symphony',
 		encore: 'symphony',
@@ -248,7 +240,6 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 		summary: 'A snoozed tab leaves the tab strip and comes back when you said, transcript intact.',
 		ask: 'Snooze this tab until Monday morning',
 		icon: 'Clock',
-		surface: 'snoozed-tabs',
 		shortcutId: 'snoozeTab',
 		spotlightSelector: '[data-tour="tab-bar"]',
 	},
@@ -270,7 +261,6 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 		summary: 'Browse community Auto Run playbooks, preview them, and import one into your folder.',
 		ask: 'Find a security audit playbook in the Playbook Exchange and import it',
 		icon: 'Store',
-		surface: 'marketplace',
 		docsSlug: 'playbook-exchange',
 	},
 	{
@@ -291,7 +281,6 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 			'Find any action by name in the Command Palette, and rebind the shortcuts you use most.',
 		ask: 'Show me the shortcuts I never use',
 		icon: 'Keyboard',
-		surface: 'shortcuts',
 		shortcutId: 'help',
 		docsSlug: 'keyboard-shortcuts',
 	},

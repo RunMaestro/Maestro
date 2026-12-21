@@ -16,6 +16,7 @@ import { invokeCallbackReply, LOG_CONTEXT, type MessageHandlerFn } from './share
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 import { readBackgroundField } from '../../../../shared/focusPlacement';
 import { isTaskSelectionMode, type TaskSelectionMode } from '../../../../shared/types';
+import { goalPersistDaysProblem } from '../../../../shared/goalDriven/goalPersistence';
 
 /**
  * Validate that a filename is safe for Auto Run read/save operations.
@@ -310,6 +311,14 @@ export function handleLaunchGoalRun(
 		maxIterations = message.maxIterations === null ? null : undefined;
 	}
 
+	// Persistence in whole days; absent or null leaves it off.
+	const persistProblem = goalPersistDaysProblem(message.persistDays);
+	if (persistProblem) {
+		ctx.sendError(client, persistProblem);
+		return;
+	}
+	const persistDays = typeof message.persistDays === 'number' ? message.persistDays : undefined;
+
 	// Same rule as configure_auto_run: an empty override would pin the run to a
 	// nonexistent model instead of falling back to the agent default.
 	if (
@@ -337,6 +346,7 @@ export function handleLaunchGoalRun(
 			goal,
 			exitCriteria: (message.exitCriteria as string | undefined)?.trim() || undefined,
 			maxIterations,
+			...(persistDays !== undefined && { persistDays }),
 			model: message.model as string | undefined,
 			effort: message.effort as string | undefined,
 		})

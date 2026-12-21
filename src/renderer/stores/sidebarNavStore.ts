@@ -14,7 +14,7 @@ import type { SidebarNavigationSection, SidebarRow } from '../utils/sidebarRowOr
 import { useGroupChatStore } from './groupChatStore';
 import { useSessionStore, updateSessionWith } from './sessionStore';
 import { useUIStore } from './uiStore';
-import { notifyStarredSessionsChanged } from '../utils/starredSessions';
+import { persistSessionStarred } from '../utils/starredSessions';
 
 export type JumpToStarredSessionFn = (
 	agentId: string,
@@ -131,12 +131,7 @@ export const useSidebarNavStore = create<SidebarNavStore>()((set, get) => ({
 			showConfirmation?.(
 				`"${item.sessionName}" is no longer available. It has aged out and its conversation could not be loaded. Remove the star?`,
 				async () => {
-					await window.maestro.agentSessions.setSessionStarred(
-						item.agentId,
-						item.projectPath,
-						item.agentSessionId,
-						false
-					);
+					await persistSessionStarred(item, false);
 					set({
 						starredItems: get().starredItems.filter(
 							(s) =>
@@ -148,7 +143,6 @@ export const useSidebarNavStore = create<SidebarNavStore>()((set, get) => ({
 								)
 						),
 					});
-					notifyStarredSessionsChanged();
 				}
 			);
 		}

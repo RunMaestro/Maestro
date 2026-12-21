@@ -1,6 +1,7 @@
+import nodePath from 'node:path';
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { MarkdownRenderer } from '../../../renderer/components/MarkdownRenderer';
 import { mockTheme } from '../../helpers/mockTheme';
 
@@ -45,6 +46,11 @@ vi.mock('../../../renderer/stores/fileExplorerStore', () => ({
 	},
 }));
 
+// Hosted files use the remote host's POSIX paths on every conductor OS.
+const REMOTE_PROJECT_ROOT = nodePath.posix.join(nodePath.posix.sep, 'srv', 'project');
+const REMOTE_REPORT_RELATIVE_PATH = nodePath.posix.join('.maestro', 'release', 'pilot.md');
+const REMOTE_REPORT_PATH = nodePath.posix.join(REMOTE_PROJECT_ROOT, REMOTE_REPORT_RELATIVE_PATH);
+
 const defaultProps = {
 	content: '',
 	theme: mockTheme,
@@ -54,6 +60,40 @@ const defaultProps = {
 function renderMd(content: string, extra: Record<string, unknown> = {}) {
 	return render(<MarkdownRenderer {...defaultProps} content={content} {...extra} />);
 }
+
+describe('MarkdownRenderer file links', () => {
+	it.each([
+		['angle brackets', `[Report](<${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'my report.md')} >)`],
+		[
+			'percent encoding',
+			`[Report](${nodePath.posix.join(REMOTE_PROJECT_ROOT, 'my%20report.md%20')})`,
+		],
+	])(
+		'preserves a literal trailing filename space through %s at the click boundary',
+		async (_name, content) => {
+			const onFileClick = vi.fn();
+			renderMd(content, { projectRoot: REMOTE_PROJECT_ROOT, fileTree: [], onFileClick });
+
+			fireEvent.click(await screen.findByRole('link', { name: 'Report' }));
+
+			expect(onFileClick).toHaveBeenCalledWith('my report.md ');
+		}
+	);
+
+	it('opens a hosted report with destination padding before the file tree has loaded', async () => {
+		const onFileClick = vi.fn();
+		renderMd(`[Ausführlicher Prüfbeleg]( ${REMOTE_REPORT_PATH})`, {
+			projectRoot: REMOTE_PROJECT_ROOT,
+			fileTree: [],
+			sshRemoteId: 'report-host',
+			onFileClick,
+		});
+
+		fireEvent.click(await screen.findByRole('link', { name: 'Ausführlicher Prüfbeleg' }));
+
+		expect(onFileClick).toHaveBeenCalledWith(REMOTE_REPORT_RELATIVE_PATH);
+	});
+});
 
 describe('MarkdownRenderer XSS and HTML sanitization', () => {
 	describe('raw HTML sanitization with allowRawHtml', () => {

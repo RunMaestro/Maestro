@@ -135,6 +135,22 @@ function deps(agent: AgentRecord, client = hostClient()) {
 }
 
 describe('withReturnedFromHost', () => {
+	it.each([
+		[undefined, '/project', '/project/.maestro/playbooks'],
+		['', undefined, '/home/me/docs/.maestro/playbooks'],
+		['/shared/playbooks', '/project', '/shared/playbooks'],
+	])(
+		'restores the local Auto Run folder after returning ownership (%s)',
+		(folder, root, expected) => {
+			const record = hostedAgent({ autoRunFolderPath: folder, projectRoot: root });
+			const merged = withReturnedFromHost(record as unknown as Record<string, unknown>, {
+				tabs: [],
+			});
+			expect(merged.liftedTo).toBeUndefined();
+			expect(merged.autoRunFolderPath).toBe(expected);
+		}
+	);
+
 	it('drops the pointer, opts out of automatic moves, and merges the host tabs by id', () => {
 		const record = hostedAgent() as unknown as Record<string, unknown>;
 		const merged = withReturnedFromHost(record, {

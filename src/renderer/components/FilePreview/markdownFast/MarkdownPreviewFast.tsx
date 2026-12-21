@@ -16,6 +16,7 @@ import { createLazyShikiObserver } from '../shared/lazyShikiObserver';
 import { createMermaidRenderer } from './mermaidRenderer';
 import { findHits } from './searchHits';
 import { buildRangeAtOffset, scrollRangeIntoView } from '../search/scrollToOffset';
+import { offsetLineFractions } from '../../../utils/searchScrollMarkers';
 import { FAST_BLOCK_CLASS, generateProseCss } from './proseStyles';
 import { ACTIVE_HEADING_FOLD_PX } from '../shared/headings';
 import { FLOATING_CONTROLS_CLEARANCE_PX } from '../shared/floatingControls';
@@ -66,6 +67,8 @@ export const MarkdownPreviewFast = forwardRef<MarkdownPreviewFastHandle, Markdow
 		ref
 	) {
 		const virtuosoRef = useRef<VirtuosoHandle>(null);
+		// Virtuoso's own scroller, which carries the scrollbar the find ticks sit on.
+		const scrollerRef = useRef<HTMLElement | null>(null);
 		const containerRef = useRef<HTMLDivElement | null>(null);
 		const [blocks, setBlocks] = useState<MarkdownBlock[]>([]);
 		const blocksRef = useRef<MarkdownBlock[]>([]);
@@ -151,6 +154,15 @@ export const MarkdownPreviewFast = forwardRef<MarkdownPreviewFastHandle, Markdow
 						scrollRangeIntoView(range);
 					});
 				},
+				getScrollElement: () => scrollerRef.current,
+				// Blocks off screen are unmeasured, so a block's pixel offset is
+				// unknown until it mounts; the source line share is the steadier
+				// estimate of where a hit sits in the whole document.
+				hitScrollFractions: (hits) =>
+					offsetLineFractions(
+						contentRef.current,
+						hits.map((hit) => hit.sourceOffset)
+					),
 			}),
 			[]
 		);
@@ -338,6 +350,9 @@ export const MarkdownPreviewFast = forwardRef<MarkdownPreviewFastHandle, Markdow
 				) : (
 					<Virtuoso
 						ref={virtuosoRef}
+						scrollerRef={(el) => {
+							scrollerRef.current = el instanceof HTMLElement ? el : null;
+						}}
 						data={blocks}
 						itemContent={renderBlock}
 						components={VIRTUOSO_COMPONENTS}

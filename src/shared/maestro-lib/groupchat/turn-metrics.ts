@@ -101,8 +101,16 @@ export function resolveGroupChatTurnKey(sessionId: string): GroupChatTurnOwner |
 	return null;
 }
 
-export function createGroupChatTurnMetrics(options: { spans: GroupChatTurnSpans }) {
-	const { spans } = options;
+export function createGroupChatTurnMetrics(options: {
+	spans: GroupChatTurnSpans;
+	/**
+	 * Called once per round of a chat: a moderator turn that is not a respawn.
+	 * A respawn retries the same round, so it does not call this again. The
+	 * desktop counts rounds here for the leaderboard's delegation stats.
+	 */
+	onRoundStart?: () => void;
+}) {
+	const { spans, onRoundStart } = options;
 	/** turnKey -> the turn currently running for that participant. */
 	const inFlight = new Map<string, InFlightTurn>();
 
@@ -120,7 +128,11 @@ export function createGroupChatTurnMetrics(options: { spans: GroupChatTurnSpans 
 			// the abandoned one can no longer produce a history entry to claim it.
 			const mapKey = turnKey(key.groupChatId, key.participantName);
 			const previous = inFlight.get(mapKey);
-			if (previous) drainTurnUsage(previous.sessionId);
+			if (previous) {
+				drainTurnUsage(previous.sessionId);
+			} else if (key.participantName === GROUP_CHAT_MODERATOR_NAME) {
+				onRoundStart?.();
+			}
 
 			if (inFlight.size >= MAX_TRACKED_TURNS) {
 				const oldest = inFlight.keys().next();

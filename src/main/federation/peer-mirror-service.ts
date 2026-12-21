@@ -545,6 +545,25 @@ export class PeerMirrorService {
 	}
 
 	/**
+	 * Whether the host runs a turn on one of its agent's tabs, as this mirror last heard it: the
+	 * tab's state in the host's record, or a live turn the host streams. Undefined when the peer is
+	 * not mirrored or not connected, or the host has no such tab: this machine cannot tell.
+	 */
+	hostedTabBusy(peer: MirroredPeerAddress, agentId: string, tabId: string): boolean | undefined {
+		let entry: PeerEntry;
+		try {
+			entry = this.entryForPeer(peer);
+		} catch {
+			return undefined;
+		}
+		if (entry.state.connection !== 'connected') return undefined;
+		if (entry.state.liveTurns[liveTurnKey(agentId, tabId)]?.busy) return true;
+		const agent = entry.state.agents.find((candidate) => candidate.id === agentId);
+		const tab = agent?.aiTabs?.find((candidate) => candidate.id === tabId);
+		return tab ? tab.state === 'busy' : undefined;
+	}
+
+	/**
 	 * A tab's transcript as the host persisted it, newest `tail` entries. Clears the tab's stale
 	 * mark. A peer that is not attached is an error that names it.
 	 */

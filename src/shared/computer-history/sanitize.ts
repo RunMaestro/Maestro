@@ -250,11 +250,11 @@ export function isOneTimeCodeEntry(event: ObservedEvent): boolean {
 }
 
 /** Redact secrets in every free-text field and re-apply the byte caps. */
-export function redactObservedEvent(
-	event: ObservedEvent,
+export function redactObservedEvent<T extends ObservedEvent>(
+	event: T,
 	caps: { maxTextBytes?: number; maxSnapshotBytes?: number } = {}
-): ObservedEvent {
-	const out: ObservedEvent = { ...event };
+): T {
+	const out: T = { ...event };
 	if (event.window) {
 		out.window = { ...event.window };
 		if (out.window.title) {

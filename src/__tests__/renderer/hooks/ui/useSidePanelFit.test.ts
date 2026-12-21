@@ -28,14 +28,17 @@ const panels = () => {
 describe('useSidePanelFit', () => {
 	beforeEach(() => {
 		vi.mocked(isWebDesktop).mockReturnValue(true);
-		useSettingsStore.setState({ leftSidebarWidth: 256 });
+		useSettingsStore.setState({ leftSidebarWidth: 600 });
 		useUIStore.setState({ leftSidebarOpen: true, leftSidebarHidden: false, rightPanelOpen: false });
 	});
 
 	afterEach(() => setViewport(originalInnerWidth));
 
-	describe('on a screen too small for both (upright iPad Air, 820pt)', () => {
-		beforeEach(() => setViewport(820));
+	// Both panels are columns only at 1200px and up (below that the Right Bar is
+	// a drawer). A 600px Left Bar, the 300px main floor and the 360px Right Bar
+	// need 1260px.
+	describe('on a screen too small for both columns (1200px, a 600px Left Bar)', () => {
+		beforeEach(() => setViewport(1200));
 
 		it('folds the Left Bar when the Right Bar opens', () => {
 			renderHook(() => useSidePanelFit(false));
@@ -63,8 +66,8 @@ describe('useSidePanelFit', () => {
 		});
 	});
 
-	describe('on a screen with room (iPad mini on its side, 1133pt)', () => {
-		beforeEach(() => setViewport(1133));
+	describe('on a screen with room (1440px)', () => {
+		beforeEach(() => setViewport(1440));
 
 		it('keeps both panels open', () => {
 			renderHook(() => useSidePanelFit(false));
@@ -72,37 +75,43 @@ describe('useSidePanelFit', () => {
 			expect(panels()).toEqual({ left: true, right: true });
 		});
 
-		it('closes the Right Bar when the device rotates and the room goes away', () => {
+		it('closes the Right Bar when the window narrows and the room goes away', () => {
 			useUIStore.setState({ rightPanelOpen: true });
 			renderHook(() => useSidePanelFit(false));
 			expect(panels()).toEqual({ left: true, right: true });
-			setViewport(820, true);
+			setViewport(1200, true);
 			expect(panels()).toEqual({ left: true, right: false });
 		});
 
 		it('closes the Right Bar when the Left Bar is dragged too wide for both', () => {
 			useUIStore.setState({ rightPanelOpen: true });
 			renderHook(() => useSidePanelFit(false));
-			act(() => useSettingsStore.setState({ leftSidebarWidth: 600 }));
+			act(() => useSettingsStore.setState({ leftSidebarWidth: 800 }));
 			expect(panels()).toEqual({ left: true, right: false });
 		});
 	});
 
 	describe('where the rule does not apply', () => {
-		beforeEach(() => {
-			setViewport(820);
-			useUIStore.setState({ rightPanelOpen: true });
-		});
-
 		it('does nothing in the desktop app', () => {
+			setViewport(1200);
+			useUIStore.setState({ rightPanelOpen: true });
 			vi.mocked(isWebDesktop).mockReturnValue(false);
 			renderHook(() => useSidePanelFit(false));
 			expect(panels()).toEqual({ left: true, right: true });
 		});
 
-		it('does nothing at drawer widths, which have their own exclusion', () => {
-			renderHook(() => useSidePanelFit(true));
-			expect(panels()).toEqual({ left: true, right: true });
+		it('keeps the Left Bar column open while the Right Bar is a drawer (iPad, 820pt and 1133pt)', () => {
+			// The drawer floats over the main panel, so it takes no room from the
+			// row. Folding the Left Bar here lost it every time the drawer opened.
+			useSettingsStore.setState({ leftSidebarWidth: 256 });
+			for (const width of [820, 1133]) {
+				setViewport(width);
+				useUIStore.setState({ leftSidebarOpen: true, rightPanelOpen: false });
+				const { unmount } = renderHook(() => useSidePanelFit(true));
+				act(() => useUIStore.getState().setRightPanelOpen(true));
+				expect(panels()).toEqual({ left: true, right: true });
+				unmount();
+			}
 		});
 	});
 });

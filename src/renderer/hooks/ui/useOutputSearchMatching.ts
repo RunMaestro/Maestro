@@ -9,6 +9,7 @@ import {
 	setNamedHighlight,
 	supportsNamedHighlights,
 } from '../../utils/textHighlight';
+import { rectScrollFractions } from '../../utils/searchScrollMarkers';
 
 const HIGHLIGHT_ALL = 'terminal-search-all';
 const HIGHLIGHT_CURRENT = 'terminal-search-current';
@@ -69,6 +70,12 @@ export function useOutputSearchMatching({
 	const [totalMatches, setTotalMatches] = useState(0);
 	const [regexError, setRegexError] = useState<string | null>(null);
 	const matchRangesRef = useRef<Range[]>([]);
+	// Bumped on every scan, so the scrollbar markers re-measure even when a new
+	// query happens to find the same number of hits.
+	const [matchesRevision, setMatchesRevision] = useState(0);
+	// Bumped by goToMatch, so picking the hit that is already current scrolls
+	// back to it (the user may have scrolled away since).
+	const [jumpNonce, setJumpNonce] = useState(0);
 
 	useEffect(() => {
 		const query = debouncedSearchQuery.trim();
@@ -114,6 +121,7 @@ export function useOutputSearchMatching({
 		for (const range of ranges) revealCollapsedAncestors(range);
 
 		matchRangesRef.current = ranges;
+		setMatchesRevision((r) => r + 1);
 		setTotalMatches(ranges.length);
 		setCurrentMatchIndex((prev) => (ranges.length === 0 ? 0 : Math.min(prev, ranges.length - 1)));
 
@@ -174,7 +182,7 @@ export function useOutputSearchMatching({
 			const targetScroll = offset - scrollParent.clientHeight / 2 + rect.height / 2;
 			scrollParent.scrollTo({ top: Math.max(0, targetScroll), behavior: 'smooth' });
 		}
-	}, [currentMatchIndex, totalMatches, containerRef]);
+	}, [currentMatchIndex, totalMatches, containerRef, jumpNonce]);
 
 	const goToNextMatch = useCallback(() => {
 		setCurrentMatchIndex((i) => {
@@ -190,11 +198,25 @@ export function useOutputSearchMatching({
 		});
 	}, [totalMatches]);
 
+	const goToMatch = useCallback((index: number) => {
+		setCurrentMatchIndex(index);
+		setJumpNonce((n) => n + 1);
+	}, []);
+
+	/** Each hit's place along the scroller, for `<SearchScrollMarkers measure>`. */
+	const measureMatchPositions = useCallback(
+		(scroller: HTMLElement) => rectScrollFractions(matchRangesRef.current, scroller),
+		[]
+	);
+
 	return {
 		currentMatchIndex,
 		totalMatches,
 		regexError,
 		goToNextMatch,
 		goToPrevMatch,
+		goToMatch,
+		matchesRevision,
+		measureMatchPositions,
 	};
 }

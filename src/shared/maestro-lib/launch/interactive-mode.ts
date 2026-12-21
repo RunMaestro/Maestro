@@ -455,13 +455,15 @@ export interface ApplyClaudeSpawnInput {
 	 */
 	args: string[];
 	customEnvVars?: Record<string, string>;
-	/** Defaults to process.execPath; injectable for tests. */
+	/**
+	 * Defaults to process.execPath, or to the packaged app's binary when this
+	 * process runs outside the app (see {@link packagedAppHostOutsideApp}).
+	 */
 	execPath?: string;
 	/**
 	 * Resources dir of the packaged app whose `node-pty` maestro-p should load.
-	 * Defaults to `process.resourcesPath`, which only the app binary sets; a
-	 * caller running OUTSIDE the app (the CLI under a system `node`) passes the
-	 * one {@link findPackagedAppHost} found.
+	 * Defaults to `process.resourcesPath`, which only the app binary sets, or,
+	 * outside the app, to the packaged app that ships the maestro-p script.
 	 */
 	resourcesPath?: string;
 	/**
@@ -492,6 +494,10 @@ export function applyClaudeSpawnDecision(input: ApplyClaudeSpawnInput): ApplyCla
 
 	if (decision.mode === 'interactive' && decision.maestroPBinPath) {
 		const realBin = decision.claudeRealBinPath ?? command;
+		const outside =
+			input.execPath === undefined && input.resourcesPath === undefined
+				? packagedAppHostOutsideApp(decision.maestroPBinPath)
+				: null;
 		const env: Record<string, string> = {
 			...(customEnvVars ?? {}),
 			MAESTRO_CLAUDE_BIN: realBin,
@@ -517,7 +523,7 @@ export function applyClaudeSpawnDecision(input: ApplyClaudeSpawnInput): ApplyCla
 		// the app binary can read inside an asar, so a caller outside the app must
 		// also pass that binary as `execPath`. In dev `resourcesPath` is empty, so
 		// this is skipped and node-pty resolves from the surrounding node_modules.
-		const resourcesPath = input.resourcesPath ?? process.resourcesPath;
+		const resourcesPath = input.resourcesPath ?? outside?.resourcesPath ?? process.resourcesPath;
 		if (typeof resourcesPath === 'string' && resourcesPath.length > 0) {
 			const asarModules = path.join(resourcesPath, 'app.asar', 'node_modules');
 			const existing = env.NODE_PATH ?? process.env.NODE_PATH;
@@ -531,7 +537,7 @@ export function applyClaudeSpawnDecision(input: ApplyClaudeSpawnInput): ApplyCla
 				? ['--max-wait', String(Math.ceil(input.maxWaitSeconds))]
 				: [];
 		return {
-			command: input.execPath ?? process.execPath,
+			command: input.execPath ?? outside?.execPath ?? process.execPath,
 			args: [decision.maestroPBinPath, ...maxWaitArgs, ...(interactiveModeArgs ?? []), ...args],
 			customEnvVars: env,
 		};
@@ -580,6 +586,25 @@ export function findPackagedAppHost(
 				: [path.join(appRoot, 'maestro'), path.join(appRoot, 'Maestro')];
 	const execPath = candidates.find((candidate) => exists(candidate));
 	return execPath ? { execPath, resourcesPath: scriptDir } : null;
+}
+
+/**
+ * The packaged app to run `maestroPBinPath` under when this process is not the
+ * app binary: a `maestro-cli` (a host, a CLI turn) started by a system `node`
+ * (#1770). The app binary sets `process.resourcesPath`, and then the spawn
+ * needs nothing found here. Every Claude TUI spawn on this machine goes
+ * through {@link applyClaudeSpawnDecision}, which asks this, so a hosted turn
+ * and a CLI turn load node-pty the same way: a host started under `node`
+ * failed every TUI turn with "Cannot find module 'node-pty'" (2026-12-21).
+ */
+export function packagedAppHostOutsideApp(
+	maestroPBinPath: string,
+	platform: NodeJS.Platform = process.platform,
+	exists: (p: string) => boolean = fs.existsSync,
+	resourcesPath: string | undefined = process.resourcesPath
+): PackagedAppHost | null {
+	if (typeof resourcesPath === 'string' && resourcesPath.length > 0) return null;
+	return findPackagedAppHost(path.dirname(maestroPBinPath), platform, exists);
 }
 
 /**

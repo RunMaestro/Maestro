@@ -29,7 +29,7 @@ import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsS
 import { shortcutSuffix } from '../../ui/ShortcutHint';
 import { SkeletonBox } from '../../ui/SkeletonBox';
 import { isCoarsePointer } from '../../../utils/touch';
-import { useViewportBreakpoint } from '../../../hooks/ui';
+import { useOptionalContentFits, useViewportBreakpoint } from '../../../hooks/ui';
 import { usePhoneLayout } from '../../../hooks/ui/useViewportBreakpoint';
 import { nextPermissionMode } from '../../../utils/tabHelpers';
 import { ImageAttachInput, type ComposerCapabilities } from '../../ChatComposer';
@@ -251,6 +251,20 @@ export const ToolbarControls = memo(function ToolbarControls({
 	// non-functional mode.
 	const currentPermissionMode: 'full' | 'standard' | 'readonly' =
 		rawPermissionMode === 'standard' && !hasStandardCapability ? 'full' : rawPermissionMode;
+
+	// The toggle pills drop their labels to icons when the row is too narrow for
+	// them, instead of wrapping or painting over the model and effort pills.
+	// `toggleCount` reserves the icon row so the group never clips an action.
+	const toggleGroupRef = useRef<HTMLDivElement>(null);
+	const showSaveToHistoryToggle = capabilities.saveToHistory && !!onToggleTabSaveToHistory;
+	const showPermissionToggle = capabilities.permission;
+	const showThinkingToggle = capabilities.thinking && !!onToggleTabShowThinking;
+	const toggleCount =
+		Number(showSaveToHistoryToggle) + Number(showPermissionToggle) + Number(showThinkingToggle);
+	const toggleLabelsFit = useOptionalContentFits(toggleGroupRef, {
+		contentKey: `${showToggleGroup}:${showSaveToHistoryToggle}:${showPermissionToggle}:${showThinkingToggle}:${agentId}:${currentPermissionMode}:${tabShowThinking}`,
+	});
+	const togglePillClass = `inline-flex h-7 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap text-2xs rounded-full cursor-pointer transition-all ${toggleLabelsFit ? 'px-2' : 'w-7'}`;
 
 	// Advertise the full-screen model/effort switcher from inside the dropdowns
 	// the user already opened, which is where they are thinking about the
@@ -599,10 +613,14 @@ export const ToolbarControls = memo(function ToolbarControls({
 	return (
 		<div className="flex min-w-0 flex-wrap items-center gap-1 px-2 pb-2 pt-1">
 			{/* The pills must not shrink below their labels: with `min-w-0` here they
-			    overflowed under the toggle group instead of letting the row wrap,
-			    which painted "default" through "History" on a narrow main panel.
-			    Terminal mode keeps `min-w-0` so a long cwd truncates. */}
-			<div className={`flex flex-1 gap-1 items-center ${isTerminalMode ? 'min-w-0' : 'shrink-0'}`}>
+			    overflowed under the toggle group, which painted "default" through
+			    "History" on a narrow main panel. The toggle group beside it takes
+			    what is left and drops its labels to icons instead. Terminal mode
+			    keeps `min-w-0 flex-1` so a long cwd truncates. */}
+			<div
+				className={`flex gap-1 items-center ${isTerminalMode ? 'min-w-0 flex-1' : 'shrink-0'}`}
+				data-testid="toolbar-primary-group"
+			>
 				{isTerminalMode && (
 					<div
 						className="text-xs font-mono opacity-60 px-2 truncate"
@@ -739,125 +757,139 @@ export const ToolbarControls = memo(function ToolbarControls({
 			)}
 
 			<div
-				className={`flex items-center gap-2 ${isNarrowViewport ? '' : 'ml-auto'} ${showToggleGroup ? '' : 'hidden'}`}
+				ref={toggleGroupRef}
+				className={`ml-auto min-w-0 flex-1 overflow-hidden ${showToggleGroup ? '' : 'hidden'}`}
+				// Reserve the icon row so wrapping never clips an action. The rest
+				// of the available space decides whether the full labels fit.
+				style={{ minWidth: `${toggleCount * 1.75 + Math.max(0, toggleCount - 1) * 0.25}rem` }}
 				data-tour="toolbar-toggles"
+				data-testid="toolbar-toggle-group"
 			>
-				{capabilities.saveToHistory && onToggleTabSaveToHistory && (
-					<button
-						onClick={onToggleTabSaveToHistory}
-						data-composer-toggle="history"
-						aria-pressed={tabSaveToHistory}
-						className={`flex items-center gap-1.5 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all whitespace-nowrap ${
-							tabSaveToHistory ? '' : 'opacity-40 hover:opacity-70'
-						}`}
-						style={{
-							backgroundColor: tabSaveToHistory ? `${theme.colors.accent}25` : 'transparent',
-							color: tabSaveToHistory ? theme.colors.accent : theme.colors.textDim,
-							border: tabSaveToHistory
-								? `1px solid ${theme.colors.accent}50`
-								: '1px solid transparent',
-						}}
-						title={`Save to History${shortcutSuffix(tabShortcuts.toggleSaveToHistory?.keys)} - Synopsis added after each completion`}
-					>
-						<History className="w-3 h-3" />
-						<span>History</span>
-					</button>
-				)}
-				{capabilities.permission && (
-					<button
-						onClick={() =>
-							onPermissionModeChange(
-								nextPermissionMode(currentPermissionMode, hasStandardCapability)
-							)
-						}
-						data-permission-mode={currentPermissionMode}
-						className={`flex items-center gap-1.5 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all whitespace-nowrap ${
-							currentPermissionMode === 'standard' ? 'opacity-40 hover:opacity-70' : ''
-						}`}
-						style={{
-							backgroundColor:
-								currentPermissionMode === 'readonly'
-									? `${theme.colors.warning}25`
-									: currentPermissionMode === 'full'
-										? `${theme.colors.accent}25`
-										: 'transparent',
-							color:
-								currentPermissionMode === 'readonly'
-									? theme.colors.warning
-									: currentPermissionMode === 'full'
-										? theme.colors.accent
-										: theme.colors.textDim,
-							border:
-								currentPermissionMode === 'readonly'
-									? `1px solid ${theme.colors.warning}50`
-									: currentPermissionMode === 'full'
-										? `1px solid ${theme.colors.accent}50`
-										: '1px solid transparent',
-						}}
-						title={`${getPermissionModeTooltip(
-							currentPermissionMode,
-							agentId
-						)}${shortcutSuffix(tabShortcuts.toggleReadOnlyMode?.keys)}`}
-					>
-						<Eye className="w-3 h-3" />
-						<span>{getPermissionModeLabel(currentPermissionMode, agentId)}</span>
-					</button>
-				)}
-				{capabilities.thinking && onToggleTabShowThinking && (
-					<button
-						onClick={onToggleTabShowThinking}
-						data-composer-toggle="thinking"
-						aria-label="Thinking"
-						data-thinking-active={tabShowThinking !== 'off' ? 'true' : undefined}
-						data-thinking-mode={tabShowThinking}
-						aria-pressed={tabShowThinking !== 'off'}
-						className={`flex items-center gap-1.5 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all whitespace-nowrap ${
-							tabShowThinking !== 'off' ? '' : 'opacity-40 hover:opacity-70'
-						}`}
-						style={{
-							backgroundColor:
-								tabShowThinking === 'sticky'
-									? `${theme.colors.warning}30`
+				<div className="ml-auto flex w-max items-center gap-1">
+					{showSaveToHistoryToggle && (
+						<button
+							onClick={onToggleTabSaveToHistory}
+							data-composer-toggle="history"
+							aria-label={`Save to History: ${tabSaveToHistory ? 'on' : 'off'}`}
+							aria-pressed={tabSaveToHistory}
+							className={`${togglePillClass} ${tabSaveToHistory ? '' : 'opacity-40 hover:opacity-70'}`}
+							style={{
+								backgroundColor: tabSaveToHistory ? `${theme.colors.accent}25` : 'transparent',
+								color: tabSaveToHistory ? theme.colors.accent : theme.colors.textDim,
+								border: tabSaveToHistory
+									? `1px solid ${theme.colors.accent}50`
+									: '1px solid transparent',
+							}}
+							title={`Save to History${shortcutSuffix(tabShortcuts.toggleSaveToHistory?.keys)} - Synopsis added after each completion`}
+						>
+							<History className="w-3.5 h-3.5" />
+							{toggleLabelsFit && <span>History</span>}
+						</button>
+					)}
+					{showPermissionToggle && (
+						<button
+							onClick={() =>
+								onPermissionModeChange(
+									nextPermissionMode(currentPermissionMode, hasStandardCapability)
+								)
+							}
+							data-permission-mode={currentPermissionMode}
+							aria-label={getPermissionModeLabel(currentPermissionMode, agentId)}
+							className={`${togglePillClass} ${
+								currentPermissionMode === 'standard' ? 'opacity-40 hover:opacity-70' : ''
+							}`}
+							style={{
+								backgroundColor:
+									currentPermissionMode === 'readonly'
+										? `${theme.colors.warning}25`
+										: currentPermissionMode === 'full'
+											? `${theme.colors.accent}25`
+											: 'transparent',
+								color:
+									currentPermissionMode === 'readonly'
+										? theme.colors.warning
+										: currentPermissionMode === 'full'
+											? theme.colors.accent
+											: theme.colors.textDim,
+								border:
+									currentPermissionMode === 'readonly'
+										? `1px solid ${theme.colors.warning}50`
+										: currentPermissionMode === 'full'
+											? `1px solid ${theme.colors.accent}50`
+											: '1px solid transparent',
+							}}
+							title={`${getPermissionModeTooltip(
+								currentPermissionMode,
+								agentId
+							)}${shortcutSuffix(tabShortcuts.toggleReadOnlyMode?.keys)}`}
+						>
+							<Eye className="w-3.5 h-3.5" />
+							{toggleLabelsFit && (
+								<span>{getPermissionModeLabel(currentPermissionMode, agentId)}</span>
+							)}
+						</button>
+					)}
+					{showThinkingToggle && (
+						<button
+							onClick={onToggleTabShowThinking}
+							data-composer-toggle="thinking"
+							aria-label={`Thinking: ${tabShowThinking === 'on' ? 'temporary' : tabShowThinking}`}
+							data-thinking-active={tabShowThinking !== 'off' ? 'true' : undefined}
+							data-thinking-mode={tabShowThinking}
+							aria-pressed={tabShowThinking !== 'off'}
+							className={`relative ${togglePillClass} ${
+								tabShowThinking !== 'off' ? '' : 'opacity-40 hover:opacity-70'
+							}`}
+							style={{
+								backgroundColor:
+									tabShowThinking === 'sticky'
+										? `${theme.colors.warning}30`
+										: tabShowThinking === 'on'
+											? `${theme.colors.accentText}25`
+											: 'transparent',
+								color:
+									tabShowThinking === 'sticky'
+										? theme.colors.warning
+										: tabShowThinking === 'on'
+											? theme.colors.accentText
+											: theme.colors.textDim,
+								border:
+									tabShowThinking === 'sticky'
+										? `1px solid ${theme.colors.warning}50`
+										: tabShowThinking === 'on'
+											? `1px solid ${theme.colors.accentText}50`
+											: '1px solid transparent',
+							}}
+							title={`${
+								tabShowThinking === 'off'
+									? 'Show Thinking - Click to stream AI reasoning'
 									: tabShowThinking === 'on'
-										? `${theme.colors.accentText}25`
-										: 'transparent',
-							color:
-								tabShowThinking === 'sticky'
-									? theme.colors.warning
-									: tabShowThinking === 'on'
-										? theme.colors.accentText
-										: theme.colors.textDim,
-							border:
-								tabShowThinking === 'sticky'
-									? `1px solid ${theme.colors.warning}50`
-									: tabShowThinking === 'on'
-										? `1px solid ${theme.colors.accentText}50`
-										: '1px solid transparent',
-						}}
-						title={`${
-							tabShowThinking === 'off'
-								? 'Show Thinking - Click to stream AI reasoning'
-								: tabShowThinking === 'on'
-									? 'Thinking (temporary) - Click for sticky mode'
-									: 'Thinking (sticky) - Click to turn off'
-						}${shortcutSuffix(tabShortcuts.toggleShowThinking?.keys)}`}
-					>
-						<Brain className="w-3 h-3" />
-						<span>Thinking</span>
-						{tabShowThinking === 'sticky' && <Pin className="w-2.5 h-2.5" />}
-					</button>
-				)}
-				{toolbarExtras}
-				<button
-					onClick={() => setEnterToSend(!enterToSend)}
-					data-composer-toggle="enter"
-					className="flex items-center gap-1 text-2xs opacity-50 hover:opacity-100 px-2 py-1 rounded hover:bg-white/5"
-					title={formatEnterToSendTooltip(enterToSend)}
-				>
-					<Keyboard className="w-3 h-3" />
-					{formatEnterToSend(enterToSend)}
-				</button>
+										? 'Thinking (temporary) - Click for sticky mode'
+										: 'Thinking (sticky) - Click to turn off'
+							}${shortcutSuffix(tabShortcuts.toggleShowThinking?.keys)}`}
+						>
+							<Brain className="w-3.5 h-3.5" />
+							{toggleLabelsFit && <span>Thinking</span>}
+							{tabShowThinking === 'sticky' && (
+								<Pin className={`w-2.5 h-2.5 ${toggleLabelsFit ? '' : 'absolute right-0 top-0'}`} />
+							)}
+						</button>
+					)}
+				</div>
 			</div>
+
+			{/* Surface extras and the Enter toggle sit outside the collapsing pill
+			    group: they have no icon-only form, so they must never be clipped. */}
+			{showToggleGroup && toolbarExtras}
+			<button
+				onClick={() => setEnterToSend(!enterToSend)}
+				data-composer-toggle="enter"
+				className={`flex shrink-0 items-center gap-1 text-2xs opacity-50 hover:opacity-100 px-2 py-1 rounded hover:bg-white/5 whitespace-nowrap ${showToggleGroup ? '' : 'hidden'}`}
+				title={formatEnterToSendTooltip(enterToSend)}
+			>
+				<Keyboard className="w-3 h-3" />
+				{formatEnterToSend(enterToSend)}
+			</button>
 		</div>
 	);
 });

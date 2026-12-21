@@ -37,6 +37,14 @@ if (typeof document !== 'undefined') {
 	document.addEventListener('compositionend', onComposition, true);
 }
 
+/**
+ * Whether an IME composition is in progress anywhere in the window. macOS
+ * Dictation writes through one, so this is also "the user is dictating".
+ */
+export function isImeCompositionActive(): boolean {
+	return compositionActive;
+}
+
 function compositionActiveOrJustEnded(): boolean {
 	return (
 		compositionActive || performance.now() - compositionEndedAt <= IME_COMPOSITION_END_GRACE_MS

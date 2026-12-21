@@ -50,6 +50,10 @@ interface HostHandle {
 	goToPrevMatch: () => void;
 	getTotalMatches: () => number;
 	getCurrentMatchIndex: () => number;
+	// Exposed by the main Host only (the scrollbar-marker tests read them).
+	goToMatch?: (index: number) => void;
+	getMatchesRevision?: () => number;
+	measureMatchPositions?: (scroller: HTMLElement) => readonly number[];
 }
 
 function makeAdapter(
@@ -104,6 +108,9 @@ function Host(props: {
 		goToPrevMatch: hook.goToPrevMatch,
 		getTotalMatches: () => hook.totalMatches,
 		getCurrentMatchIndex: () => hook.currentMatchIndex,
+		goToMatch: hook.goToMatch,
+		getMatchesRevision: () => hook.matchesRevision,
+		measureMatchPositions: hook.measureMatchPositions,
 	});
 
 	return (
@@ -157,6 +164,9 @@ function renderHost(props: Omit<Parameters<typeof Host>[0], 'expose'>) {
 		goToPrevMatch: () => ref.current!.goToPrevMatch(),
 		getTotalMatches: () => ref.current!.getTotalMatches(),
 		getCurrentMatchIndex: () => ref.current!.getCurrentMatchIndex(),
+		goToMatch: (index) => ref.current!.goToMatch!(index),
+		getMatchesRevision: () => ref.current!.getMatchesRevision!(),
+		measureMatchPositions: (scroller) => ref.current!.measureMatchPositions!(scroller),
 	};
 	return { ...utils, handle };
 }
@@ -1259,6 +1269,7 @@ describe('useFilePreviewSearch - Shiki code fence re-indexing in Rich Markdown',
 				editorRef.current = {
 					setSearchMatches,
 					scrollToLine,
+					getScrollEl: () => null,
 				} as unknown as MarkdownEditorHandle;
 				setEditorMountCount((c) => c + 1);
 			};
@@ -1291,5 +1302,72 @@ describe('useFilePreviewSearch - Shiki code fence re-indexing in Rich Markdown',
 			],
 			0
 		);
+	});
+});
+
+describe('useFilePreviewSearch - scrollbar markers', () => {
+	const hits: SearchHit[] = [
+		{ sourceOffset: 0, length: 5, blockIndex: 0, offsetWithinBlock: 0 },
+		{ sourceOffset: 12, length: 5, blockIndex: 1, offsetWithinBlock: 0 },
+		{ sourceOffset: 24, length: 5, blockIndex: 2, offsetWithinBlock: 0 },
+	];
+
+	it('goToMatch makes a hit current and reveals it, even when it is current already', async () => {
+		const adapter = makeAdapter(hits);
+		const { handle } = renderHost({ adapter });
+		await act(async () => {
+			handle.setSearchQuery('hello');
+		});
+		const scrollToMatch = adapter.scrollToMatch as ReturnType<typeof vi.fn>;
+		scrollToMatch.mockClear();
+
+		await act(async () => {
+			handle.goToMatch!(2);
+		});
+		expect(handle.getCurrentMatchIndex()).toBe(2);
+		expect(scrollToMatch).toHaveBeenLastCalledWith(hits[2]);
+
+		// The user scrolled away and clicked the same tick: it must scroll back.
+		await act(async () => {
+			handle.goToMatch!(2);
+		});
+		expect(scrollToMatch).toHaveBeenCalledTimes(2);
+	});
+
+	it('ignores an index outside the hits', async () => {
+		const { handle } = renderHost({ adapter: makeAdapter(hits) });
+		await act(async () => {
+			handle.setSearchQuery('hello');
+		});
+		await act(async () => {
+			handle.goToMatch!(7);
+		});
+		expect(handle.getCurrentMatchIndex()).toBe(0);
+	});
+
+	it('places Fast/Giant hits with the tier, and bumps the revision per recount', async () => {
+		const adapter: FilePreviewSearchAdapter = {
+			...makeAdapter(hits),
+			hitScrollFractions: vi.fn((h: readonly SearchHit[]) => h.map((_, i) => i / 10)),
+		};
+		const { handle } = renderHost({ adapter });
+		const before = handle.getMatchesRevision!();
+		await act(async () => {
+			handle.setSearchQuery('hello');
+		});
+		expect(handle.getMatchesRevision!()).toBeGreaterThan(before);
+		expect(handle.measureMatchPositions!(document.createElement('div'))).toEqual([0, 0.1, 0.2]);
+	});
+
+	it('falls back to the source line share for a tier that cannot place hits', async () => {
+		const { handle } = renderHost({
+			adapter: makeAdapter(hits),
+			fileContent: 'line one\nline two\nline three\nline four',
+		});
+		await act(async () => {
+			handle.setSearchQuery('hello');
+		});
+		// Offsets 0, 12, 24 sit on lines 0, 1, 2 of 4.
+		expect(handle.measureMatchPositions!(document.createElement('div'))).toEqual([0, 0.25, 0.5]);
 	});
 });

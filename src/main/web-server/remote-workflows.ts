@@ -34,6 +34,7 @@ export const REMOTE_WORKFLOWS = {
 			'git:diff',
 			'git:runCommand',
 			'autorun:listDocs',
+			'autorun:countTasks',
 			'autorun:readDoc',
 			'autorun:writeDoc',
 			'web:startAutoRun',

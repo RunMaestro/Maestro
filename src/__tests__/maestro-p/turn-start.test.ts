@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+	answersEarlierRun,
 	isPreTurnRow,
 	isRowFromBeforeRun,
 	provesTurnStarted,
 	rowTimestampMs,
+	toolUseIds,
 } from '../../maestro-p/turn-start';
 
 describe('isPreTurnRow', () => {
@@ -38,6 +40,55 @@ describe('isPreTurnRow', () => {
 	it('counts the prompt echo and the reply as the turn starting', () => {
 		expect(isPreTurnRow({ type: 'user', message: { role: 'user', content: 'hi' } })).toBe(false);
 		expect(isPreTurnRow({ type: 'assistant', message: { content: [] } })).toBe(false);
+	});
+
+	it('treats the reply claude makes up for an unanswered message at resume as pre-turn', () => {
+		// Written as a session whose last row is a /context meta row (or a stopped
+		// prompt) loads, before claude reads the new prompt (claude 2.1.353).
+		expect(
+			isPreTurnRow({
+				type: 'assistant',
+				message: {
+					model: '<synthetic>',
+					stop_reason: 'stop_sequence',
+					content: [{ type: 'text', text: 'No response requested.' }],
+				},
+			})
+		).toBe(true);
+	});
+
+	it('treats the result claude makes up at resume for a call a stop cut short as pre-turn', () => {
+		expect(
+			isPreTurnRow({
+				type: 'user',
+				toolCallEnded: 'end_unknown',
+				toolDenialKind: 'interrupted',
+				message: {
+					role: 'user',
+					content: [{ type: 'tool_result', tool_use_id: 'toolu_1', is_error: true, content: '' }],
+				},
+			})
+		).toBe(true);
+		// An ordinary tool result is this turn's work.
+		expect(
+			isPreTurnRow({
+				type: 'user',
+				message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_2' }] },
+			})
+		).toBe(false);
+	});
+
+	it('counts any other synthetic reply, such as an API error, as the turn starting', () => {
+		expect(
+			isPreTurnRow({
+				type: 'assistant',
+				message: {
+					model: '<synthetic>',
+					stop_reason: 'stop_sequence',
+					content: [{ type: 'text', text: 'API Error: 529 Overloaded' }],
+				},
+			})
+		).toBe(false);
 	});
 
 	it('counts attachments from other hooks as the turn starting', () => {
@@ -193,5 +244,52 @@ describe('provesTurnStarted', () => {
 		]) {
 			expect(provesTurnStarted(row, runStartedAt)).toBe(false);
 		}
+	});
+});
+
+describe('answersEarlierRun', () => {
+	const result = (...ids: string[]) => ({
+		type: 'user',
+		message: {
+			role: 'user',
+			content: ids.map((id) => ({ type: 'tool_result', tool_use_id: id, content: '' })),
+		},
+	});
+
+	it('claims the result a stopped claude writes for a call this run never saw made', () => {
+		const made = new Set(['toolu_this_run']);
+		expect(answersEarlierRun(result('toolu_previous_run'), made)).toBe(true);
+	});
+
+	it('leaves a result for a call this run made, alone or beside an earlier one, as this turn', () => {
+		const made = new Set(['toolu_this_run']);
+		expect(answersEarlierRun(result('toolu_this_run'), made)).toBe(false);
+		expect(answersEarlierRun(result('toolu_previous_run', 'toolu_this_run'), made)).toBe(false);
+	});
+
+	it('only judges user rows that carry a tool result', () => {
+		const made = new Set<string>();
+		expect(
+			answersEarlierRun({ type: 'user', message: { role: 'user', content: 'hi' } }, made)
+		).toBe(false);
+		expect(answersEarlierRun({ type: 'assistant', message: { content: [] } }, made)).toBe(false);
+	});
+
+	it('recognises the calls an assistant row makes', () => {
+		const made = new Set(
+			toolUseIds({
+				type: 'assistant',
+				message: {
+					content: [
+						{ type: 'text', text: 'running' },
+						{ type: 'tool_use', id: 'toolu_a', name: 'Bash' },
+						{ type: 'tool_use', id: 'toolu_b', name: 'Read' },
+					],
+				},
+			})
+		);
+		expect([...made]).toEqual(['toolu_a', 'toolu_b']);
+		expect(answersEarlierRun(result('toolu_b'), made)).toBe(false);
+		expect(toolUseIds(result('toolu_a'))).toEqual([]);
 	});
 });

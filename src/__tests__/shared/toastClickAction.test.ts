@@ -7,7 +7,11 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { parseToastClickAction, TOAST_CLICK_ACTION_KINDS } from '../../shared/toastClickAction';
+import {
+	parseToastActionButtons,
+	parseToastClickAction,
+	TOAST_CLICK_ACTION_KINDS,
+} from '../../shared/toastClickAction';
 
 describe('parseToastClickAction', () => {
 	it('returns nothing for an absent action', () => {
@@ -173,5 +177,48 @@ describe('parseToastClickAction', () => {
 				parseToastClickAction({ kind: 'open-autorun-programme', entryId: 'e1' }).error
 			).toContain('requires sessionId and entryId');
 		});
+	});
+
+	describe('copy-text', () => {
+		it('accepts text and requires it', () => {
+			expect(parseToastClickAction({ kind: 'copy-text', text: '/a/b.zip' })).toEqual({
+				action: { kind: 'copy-text', text: '/a/b.zip' },
+			});
+			expect(parseToastClickAction({ kind: 'copy-text' }).error).toContain('requires text');
+		});
+	});
+
+	describe('reveal-path', () => {
+		it('accepts a path and requires it', () => {
+			expect(parseToastClickAction({ kind: 'reveal-path', path: '/a/b.zip' })).toEqual({
+				action: { kind: 'reveal-path', path: '/a/b.zip' },
+			});
+			expect(parseToastClickAction({ kind: 'reveal-path' }).error).toContain('requires path');
+		});
+	});
+});
+
+describe('parseToastActionButtons', () => {
+	it('returns nothing for absent buttons', () => {
+		expect(parseToastActionButtons(undefined)).toEqual({});
+	});
+
+	it('accepts labeled buttons with valid actions', () => {
+		const actions = [
+			{ label: 'Copy path', action: { kind: 'copy-text', text: '/p.zip' } },
+			{ label: 'Reveal', action: { kind: 'reveal-path', path: '/p.zip' } },
+		];
+		expect(parseToastActionButtons(actions)).toEqual({ actions });
+	});
+
+	it('rejects a button with no label, a bad action, or a non-array', () => {
+		expect(parseToastActionButtons({}).error).toBe('actions must be an array');
+		expect(parseToastActionButtons([{ action: { kind: 'open-url', url: 'x' } }]).error).toContain(
+			'label'
+		);
+		expect(parseToastActionButtons([{ label: 'Go', action: { kind: 'nope' } }]).error).toContain(
+			'Invalid clickAction kind'
+		);
+		expect(parseToastActionButtons([{ label: 'Go' }]).error).toContain('needs an action');
 	});
 });

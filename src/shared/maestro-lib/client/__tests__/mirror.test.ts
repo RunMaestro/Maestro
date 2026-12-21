@@ -233,6 +233,21 @@ describe('ClientMirror', () => {
 			expect(merged && 'groupId' in merged).toBe(false);
 		});
 
+		it('reconciles worktree placement and preserves it when an older host omits the fields', () => {
+			const placement = { parentSessionId: 'b', worktreeBranch: 'feature/tree' };
+			const result = mirror.reconcile([{ id: 'a', ...placement }, { id: 'b' }], clock);
+			expect(types(result.events)).toEqual(['agent.updated']);
+			expect(mirror.getAgent('a')).toMatchObject(placement);
+			expect(mirror.reconcile([{ id: 'a' }, { id: 'b' }], clock).events).toEqual([]);
+			expect(mirror.getAgent('a')).toMatchObject(placement);
+			mirror.reconcile(
+				[{ id: 'a', parentSessionId: null, worktreeBranch: null }, { id: 'b' }],
+				clock
+			);
+			expect(mirror.getAgent('a')).not.toHaveProperty('parentSessionId');
+			expect(mirror.getAgent('a')).not.toHaveProperty('worktreeBranch');
+		});
+
 		it('asks for a read when the projection names an agent or tab the mirror lacks', () => {
 			expect(mirror.reconcile([{ id: 'a' }, { id: 'b' }, { id: 'new' }], clock).needsRead).toBe(
 				true

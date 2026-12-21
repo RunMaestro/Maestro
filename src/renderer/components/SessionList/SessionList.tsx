@@ -52,6 +52,8 @@ import { orderLeftBarGroups } from '../../utils/leftBarOrder';
 import { resolveGroupAppearance } from '../ui/groupAppearanceOptions';
 import { SafeSvgIcon } from '../ui/SafeSvgIcon';
 import { getBadgeForTime } from '../../constants/conductorBadges';
+import { COLORBLIND_STATUS_COLORS } from '../../constants/colorblindPalettes';
+import { getConnectingColor } from '../../utils/theme';
 import { SessionItem, selectSessionItemDisplayPrefs } from '../SessionItem';
 import { LongPressable, longPressMouseEvent } from '../shared/LongPressable';
 import { GroupChatList } from '../GroupChatList';
@@ -93,8 +95,10 @@ import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
 import { BusyWand } from './BusyWand';
 import { HamburgerMenuContent } from './HamburgerMenuContent';
 import { requestUnlinkStation } from '../LinkStationModal';
-import { setFederationStationCollapsed } from '../../services/federationStations';
-import { stationRemoteOfGroup } from '../../hooks/federation/useStationSidebar';
+import {
+	setStationGroupCollapsed,
+	stationRemoteOfGroup,
+} from '../../hooks/federation/useStationSidebar';
 import { usePeerMirrorStore } from '../../stores/peerMirrorStore';
 import { CollapsedSessionPillRows } from './CollapsedSessionPill';
 import { EscCloseButton } from '../ui/EscCloseButton';
@@ -1183,7 +1187,7 @@ function SessionListInner(props: SessionListProps) {
 		void window.maestro.settings.set('leftSidebarGroupingMode', id);
 	}, []);
 
-	const { orderedGroups, groupById, childrenByParentId } = useMemo(() => {
+	const { orderedGroups, childrenByParentId } = useMemo(() => {
 		// `groupById` stays COMPLETE - it resolves a nested group's parent, and a
 		// child whose parent is suppressed still has to find it to know it is
 		// nested. Only the rendered list is narrowed.
@@ -1192,8 +1196,8 @@ function SessionListInner(props: SessionListProps) {
 			hiddenGroupIds.size > 0
 				? sortedGroups.filter((group) => !hiddenGroupIds.has(group.id))
 				: sortedGroups;
-		return { ...orderLeftBarGroups(visibleGroups, groupById, groupsPlusEnabled), groupById };
-	}, [groupsPlusEnabled, sortedGroups, hiddenGroupIds]);
+		return orderLeftBarGroups(visibleGroups, groupById, groupsPlusEnabled, stationsByGroupId);
+	}, [groupsPlusEnabled, sortedGroups, hiddenGroupIds, stationsByGroupId]);
 
 	const hiddenGroupCount = useMemo(() => countHiddenGroups(sortedGroups), [sortedGroups]);
 
@@ -1211,13 +1215,16 @@ function SessionListInner(props: SessionListProps) {
 	// the flat focused list.
 	const displayGroups = useMemo(() => {
 		if (!isSecondaryWindow) return orderedGroups;
-		const holdsOwned = (groupId: string) => (sortedGroupSessionsById.get(groupId)?.length ?? 0) > 0;
-		return orderedGroups.filter(
-			(group) =>
+		const ownedGroupIds = new Set<string>();
+		for (const group of [...orderedGroups].reverse()) {
+			if (
 				stationsByGroupId.has(group.id) ||
-				holdsOwned(group.id) ||
-				(childrenByParentId.get(group.id) ?? []).some((child) => holdsOwned(child.id))
-		);
+				sortedGroupSessionsById.get(group.id)?.length ||
+				(childrenByParentId.get(group.id) ?? []).some((child) => ownedGroupIds.has(child.id))
+			)
+				ownedGroupIds.add(group.id);
+		}
+		return orderedGroups.filter((group) => ownedGroupIds.has(group.id));
 	}, [
 		isSecondaryWindow,
 		orderedGroups,
@@ -1376,13 +1383,11 @@ function SessionListInner(props: SessionListProps) {
 		() =>
 			layoutGroupSections(
 				activeVirtualGrouping
-					? displayGroups.filter((group) => stationsByGroupId.has(group.id))
+					? displayGroups.filter((group) => !!stationRemoteOfGroup(group.id))
 					: displayGroups,
 				{
 					sessionsByGroupId: sortedGroupSessionsById,
-					groupById,
 					childrenByParentId,
-					groupsPlusEnabled,
 					showUnreadAgentsOnly,
 					alwaysShowGroupIds: stationsByGroupId,
 				}
@@ -1390,9 +1395,7 @@ function SessionListInner(props: SessionListProps) {
 		[
 			displayGroups,
 			sortedGroupSessionsById,
-			groupById,
 			childrenByParentId,
-			groupsPlusEnabled,
 			showUnreadAgentsOnly,
 			activeVirtualGrouping,
 			stationsByGroupId,
@@ -1431,12 +1434,11 @@ function SessionListInner(props: SessionListProps) {
 
 	const setSidebarGroupCollapsed = useCallback(
 		(groupId: string, collapsed: boolean) => {
-			const station = stationsByGroupId.get(groupId);
-			if (station) return setFederationStationCollapsed(station.remoteId, collapsed);
+			if (stationRemoteOfGroup(groupId)) return setStationGroupCollapsed(groupId, collapsed);
 			toggleGroup(groupId);
 			return true;
 		},
-		[stationsByGroupId, toggleGroup]
+		[toggleGroup]
 	);
 	const setVirtualGroupCollapsed = useCallback((groupId: string, collapsed: boolean) => {
 		setVirtualCollapsed((previous) => ({ ...previous, [groupId]: collapsed }));
@@ -1471,12 +1473,11 @@ function SessionListInner(props: SessionListProps) {
 				drawnWorktreeChildren,
 				groupChats: [],
 			});
-			const controlIds =
-				extraControlIds && extraControlIds.length > 0
-					? [`sidebar-header:${id}`, ...extraControlIds]
-					: setCollapsed && rows.length === 0
-						? [`sidebar-header:${id}`]
-						: undefined;
+			const controlIds = extraControlIds
+				? [`sidebar-header:${id}`, ...extraControlIds]
+				: setCollapsed && rows.length === 0
+					? [`sidebar-header:${id}`]
+					: undefined;
 			sections.push({ id, parentSectionId, rows, collapsed, setCollapsed, controlIds });
 		};
 		if (pianolaRowDrawn && pianolaSession) {
@@ -1514,20 +1515,22 @@ function SessionListInner(props: SessionListProps) {
 				parent ? `group:${parent.id}` : undefined
 			);
 		}
-		for (const { group, nested, expanded, sessions } of groupSectionLayouts) {
+		for (const { group, parentGroupId, expanded, sessions } of groupSectionLayouts) {
 			const station = stationsByGroupId.get(group.id);
 			addAgentSection(
 				`group:${group.id}`,
 				{ variant: 'group', groupId: group.id, sessions },
 				!expanded,
 				(next) => setSidebarGroupCollapsed(group.id, next),
-				nested ? `group:${group.parentGroupId}` : undefined,
+				parentGroupId ? `group:${parentGroupId}` : undefined,
 				station
 					? [
 							...(station.status === 'Connected' ? [`sidebar-new-agent:${group.id}`] : []),
 							`sidebar-unlink:${group.id}`,
 						]
-					: undefined
+					: stationRemoteOfGroup(group.id)
+						? []
+						: undefined
 			);
 		}
 		if (ungroupedLayout === 'flat') {
@@ -2621,12 +2624,29 @@ function SessionListInner(props: SessionListProps) {
 					    agents (see `displayGroups`). */}
 					{groupSectionLayouts.length > 0 &&
 						groupSectionLayouts.map((layout) => {
-							const { group, sessions: groupSessions, nested: isNestedGroup, expanded } = layout;
+							const { group, sessions: groupSessions, depth, expanded } = layout;
 							const station = stationsByGroupId.get(group.id);
+							const stationGroup = !!stationRemoteOfGroup(group.id);
 							const toggle = () => setSidebarGroupCollapsed(group.id, expanded);
 							const groupCollapsedPills = groupSessions.filter(
 								(session) => !session.parentSessionId
 							);
+							const groupMemberCount = groupCollapsedPills.length;
+							if (stationGroup && !expanded) {
+								// The station's collapsed status strip summarizes the whole station,
+								// including agents in its host groups and their worktrees.
+								const appendDescendantPills = (parentId: string) => {
+									for (const child of childrenByParentId.get(parentId) ?? []) {
+										groupCollapsedPills.push(
+											...(sortedGroupSessionsById.get(child.id) ?? []).filter(
+												(session) => !session.parentSessionId
+											)
+										);
+										appendDescendantPills(child.id);
+									}
+								};
+								appendDescendantPills(group.id);
+							}
 							const rows = expanded ? (
 								<div
 									className="flex flex-col border-l ml-4"
@@ -2650,6 +2670,22 @@ function SessionListInner(props: SessionListProps) {
 								const isPairingRevoked = isPaired && peerMeta?.connection === 'pairing-revoked';
 								const isTemporary = isPaired && peerMeta?.temporary === true;
 								const stationConnected = station.status === 'Connected';
+								const stationConnecting =
+									station.status === 'Connecting' || station.status === 'Reconnecting';
+								const statusColors = sessionItemDisplayPrefs.colorBlindMode
+									? COLORBLIND_STATUS_COLORS
+									: theme.colors;
+								const statusColor = isPairingRevoked
+									? statusColors.warning
+									: stationConnected
+										? statusColors.success
+										: stationConnecting
+											? sessionItemDisplayPrefs.colorBlindMode
+												? COLORBLIND_STATUS_COLORS.connecting
+												: getConnectingColor(theme)
+											: station.status === 'Federation off'
+												? theme.colors.textDim
+												: statusColors.error;
 								const statusDisplay = isPairingRevoked
 									? 'Pairing revoked - re-pair to reconnect'
 									: station.status;
@@ -2700,11 +2736,13 @@ function SessionListInner(props: SessionListProps) {
 													</span>
 												)}
 												<span
-													className="ml-auto shrink-0 normal-case font-normal truncate max-w-[140px]"
-													style={isPairingRevoked ? { color: theme.colors.warning } : undefined}
-												>
-													{statusDisplay}
-												</span>
+													className={`ml-auto shrink-0 w-2 h-2 rounded-full${stationConnecting ? ' animate-pulse' : ''}`}
+													style={{
+														backgroundColor: statusColor,
+													}}
+													title={statusDisplay}
+													aria-hidden="true"
+												/>
 											</button>
 											{stationConnected && (
 												<GhostIconButton
@@ -2732,15 +2770,69 @@ function SessionListInner(props: SessionListProps) {
 								);
 							}
 							const appearance = resolveGroupAppearance(
-								groupsPlusEnabled ? group.icon : undefined,
-								groupsPlusEnabled ? group.color : undefined,
-								groupsPlusEnabled ? (pluginContributions.iconPacks ?? []) : []
+								groupsPlusEnabled || stationGroup ? group.icon : undefined,
+								groupsPlusEnabled || stationGroup ? group.color : undefined,
+								groupsPlusEnabled || stationGroup ? (pluginContributions.iconPacks ?? []) : []
 							);
+							const groupIcon = appearance.icon ? (
+								appearance.icon.kind === 'plugin' ? (
+									<SafeSvgIcon
+										className="w-4 h-4"
+										path={appearance.icon.path}
+										viewBox={appearance.icon.viewBox}
+										style={{ color: appearance.color || theme.colors.textDim }}
+									/>
+								) : (
+									<appearance.icon.Icon
+										className="w-4 h-4"
+										style={{ color: appearance.color || theme.colors.textDim }}
+									/>
+								)
+							) : group.emoji ? (
+								<span className="text-sm">{group.emoji}</span>
+							) : (
+								<Folder className="w-4 h-4" />
+							);
+							if (stationGroup) {
+								return (
+									<div
+										key={group.id}
+										data-group-depth={depth}
+										className="mb-1 rounded"
+										style={{ marginLeft: `${depth}rem` }}
+									>
+										<button
+											id={`sidebar-header:group:${group.id}`}
+											type="button"
+											className="w-full px-3 py-1.5 flex items-center gap-2 text-xs font-bold uppercase tracking-wider row-hover"
+											style={{ color: theme.colors.textDim }}
+											title={group.name}
+											aria-expanded={expanded}
+											onClick={toggle}
+										>
+											{expanded ? (
+												<ChevronDown className="w-3 h-3 shrink-0" />
+											) : (
+												<ChevronRight className="w-3 h-3 shrink-0" />
+											)}
+											{groupIcon}
+											<span className="truncate" style={{ color: appearance.color || undefined }}>
+												{group.name}
+											</span>
+											{showLeftPanelGroupMemberCount && groupMemberCount > 0 && (
+												<span className="shrink-0 opacity-60">({groupMemberCount})</span>
+											)}
+										</button>
+										{rows}
+									</div>
+								);
+							}
+
 							return (
 								<div
 									key={group.id}
-									data-group-depth={isNestedGroup ? 1 : 0}
-									className={`${isNestedGroup ? 'ml-4 ' : ''}mb-1 rounded`}
+									data-group-depth={depth}
+									className={`${depth ? 'ml-4 ' : ''}mb-1 rounded`}
 									style={{
 										// A parked group only reaches this list while "Show Hidden" is on
 										// (or while it holds the active agent), so it is drawn faded:
@@ -2785,7 +2877,7 @@ function SessionListInner(props: SessionListProps) {
 											if (e.target !== e.currentTarget) return;
 											if (e.key === 'Enter' || e.key === ' ') {
 												e.preventDefault();
-												toggleGroup(group.id);
+												toggle();
 											}
 										}}
 										className="px-3 py-1.5 flex items-center justify-between cursor-pointer row-hover group"
@@ -2794,7 +2886,7 @@ function SessionListInner(props: SessionListProps) {
 												? { backgroundColor: `${theme.colors.accent}33` }
 												: undefined
 										}
-										onClick={() => toggleGroup(group.id)}
+										onClick={toggle}
 										onContextMenu={(e) => handleGroupContextMenu(e, group.id)}
 										// Touch: a long-press opens the same group context menu right-click opens.
 										onLongPress={(rect) =>
@@ -2812,25 +2904,7 @@ function SessionListInner(props: SessionListProps) {
 											) : (
 												<ChevronDown className="w-3 h-3" />
 											)}
-											{appearance.icon ? (
-												appearance.icon.kind === 'plugin' ? (
-													<SafeSvgIcon
-														className="w-4 h-4"
-														path={appearance.icon.path}
-														viewBox={appearance.icon.viewBox}
-														style={{ color: appearance.color || theme.colors.textDim }}
-													/>
-												) : (
-													<appearance.icon.Icon
-														className="w-4 h-4"
-														style={{ color: appearance.color || theme.colors.textDim }}
-													/>
-												)
-											) : group.emoji ? (
-												<span className="text-sm">{group.emoji}</span>
-											) : (
-												<Folder className="w-4 h-4" />
-											)}
+											{groupIcon}
 											{editingGroupId === group.id ? (
 												<input
 													autoFocus
@@ -3181,7 +3255,7 @@ function SessionListInner(props: SessionListProps) {
 					sortedSessions={railSessions}
 					projectThreads={renderStudioThreadsSection}
 					activeSessionId={activeSessionId}
-					groups={groups}
+					groups={sortedGroups}
 					activeBatchSessionIds={activeBatchSessionIds}
 					contextWarningYellowThreshold={contextWarningYellowThreshold}
 					contextWarningRedThreshold={contextWarningRedThreshold}

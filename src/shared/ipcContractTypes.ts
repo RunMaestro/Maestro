@@ -7,6 +7,7 @@ import type { AutoRunKind } from './stats-types';
 import type { AgentRunStatus } from './agent-run';
 import type { CampaignStatus } from './campaign';
 import type { SessionSshRemoteConfig } from './processConfigTypes';
+import type { LeaderboardActivityFields } from './leaderboardActivity';
 
 // ============================================================================
 // Side Question (`/btw`)
@@ -106,6 +107,15 @@ export interface LeaderboardSubmitData {
 	interactiveTimeMs?: number;
 	/** Lifetime Auto Run plus Cue time, THIS install only. Pairs with `interactiveTimeMs`. */
 	delegatedTimeMs?: number;
+	/**
+	 * Conductor activity for internal ranking, THIS install only: lifetime
+	 * tokens, the last weeks of busy time and concurrency, and lifetime
+	 * delegation counts. Set by the handler, never by the caller (see
+	 * `readLeaderboardActivityFields`); each group is sent or omitted alone.
+	 */
+	tokenUsage?: LeaderboardActivityFields['tokenUsage'];
+	activityWeeks?: LeaderboardActivityFields['activityWeeks'];
+	delegationCounts?: LeaderboardActivityFields['delegationCounts'];
 }
 
 /** Response from leaderboard submission. */

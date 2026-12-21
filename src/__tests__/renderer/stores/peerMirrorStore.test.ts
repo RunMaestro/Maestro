@@ -99,6 +99,18 @@ describe('peerMirrorStore', () => {
 			expect(usePeerMirrorStore.getState().peers.buildbox.agents.map((a) => a.id)).toEqual(['a1']);
 		});
 
+		it('updates the host groups without invalidating agent History on peer.groups', () => {
+			const store = usePeerMirrorStore.getState();
+			store.hydrate([peerWith('buildbox', [agent('a1')])]);
+			const before = usePeerMirrorStore.getState();
+			const groups = [{ id: 'group', name: 'Renamed', emoji: '🌲' }];
+			store.applyPush(push('buildbox', { type: 'peer.groups', groups }));
+			const after = usePeerMirrorStore.getState();
+			expect(after.peers.buildbox.groups).toEqual(groups);
+			expect(after.peers.buildbox.agents).toBe(before.peers.buildbox.agents);
+			expect(after.historyVersions).toBe(before.historyVersions);
+		});
+
 		it('upserts on agent.updated and drops the agent on agent.removed', () => {
 			const store = usePeerMirrorStore.getState();
 			store.hydrate([peerWith('buildbox', [agent('a1')])]);

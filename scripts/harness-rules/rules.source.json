@@ -10,6 +10,15 @@
 			"target": "^[\\s│]*(?:[›❯]\\s*)?(?:\\d+\\.\\s*)?Continue[\\s│]*$",
 			"flags": "i",
 			"note": "Claude 2.1.341 confirms the account-switch copy with a second dialog whose selector starts on Go Back. Maestro already chose to carry the conversation to the account it switched the agent to."
+		},
+		{
+			"from": "workspace-trust",
+			"id": "workspace-trust-question",
+			"claude": ">=2.1.353",
+			"heading": "^[\\s│]*(?:Accessing\\s*workspace|Quick\\s*safety\\s*check|Trust\\s*this\\s*(?:folder|repository)\\s*\\?)",
+			"option": "^[\\s│]*(?:[›❯]\\s*)?(?:\\d+\\.\\s*)?(?:Yes,?\\s*I\\s*trust\\s*this\\s*(?:folder|repository)|No,?\\s*exit)[\\s│]*$",
+			"target": "^[\\s│]*(?:[›❯]\\s*)?(?:\\d+\\.\\s*)?Yes,?\\s*I\\s*trust\\s*this\\s*(?:folder|repository)[\\s│]*$",
+			"note": "Claude 2.1.353 heads the folder-trust dialog with a one-line question, and names the folder a repository when it is inside a git checkout. Maestro always trusts the folder an agent works in."
 		}
 	]
 }

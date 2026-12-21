@@ -1418,6 +1418,18 @@ export function starHostedTab(
 }
 
 /**
+ * A hosted agent's host did not start the Auto Run: `startBatchRun()` rejects with it, so a caller
+ * that must answer someone (a browser client, the CLI) can say so. `startHostedAutoRun()` already
+ * showed the host's own reason in a red toast, so a caller that toasts its failures skips this one.
+ */
+export class HostedAutoRunNotStartedError extends Error {
+	constructor() {
+		super("The agent's host did not start the Auto Run.");
+		this.name = 'HostedAutoRunNotStartedError';
+	}
+}
+
+/**
  * Start an Auto Run on the host: the Auto Run panel's Run for a hosted agent. The host runs the
  * loop, as it does for `maestro-cli auto-run`, over the same documents (the folder the panel
  * reads on the host's machine over SSH), prompt, loop, model, and effort. True when the host took it;
@@ -1441,6 +1453,7 @@ export async function startHostedAutoRun(
 				goal: goal.goal,
 				...(goal.exitCriteria.trim() ? { exitCriteria: goal.exitCriteria } : {}),
 				maxIterations: goal.maxIterations,
+				...(typeof goal.persistDays === 'number' ? { persistDays: goal.persistDays } : {}),
 				...(config.model ? { model: config.model } : {}),
 				...(config.effort ? { effort: config.effort } : {}),
 			},

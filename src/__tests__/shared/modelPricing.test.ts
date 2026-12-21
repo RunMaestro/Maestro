@@ -330,7 +330,7 @@ describe('OpenAI (Codex) pricing', () => {
 		expect(resolvePriceKey('gpt-6.3-sol')).toBe('gpt-6.2-sol');
 		expect(resolvePriceKey('gpt-6.3-terra')).toBe('gpt-6.1-terra');
 		expect(resolvePriceKey('gpt-6.3-luna')).toBe('gpt-6-luna');
-		expect(resolvePriceKey('gpt-6.3-astra')).toBe('gpt-6.2-astra');
+		expect(resolvePriceKey('gpt-6.4-astra')).toBe('gpt-6.3-astra');
 		expect(resolvePriceKey('gpt-6.3-mini')).toBe('gpt-5.4-mini');
 		expect(resolvePriceKey('gpt-6.3-nano')).toBe('gpt-5.4-nano');
 		expect(resolvePriceKey('gpt-reserve')).toBe('gpt-6.2-sol');

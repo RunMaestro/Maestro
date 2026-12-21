@@ -7,8 +7,10 @@ import {
 	CHUNK_ACK_TIMEOUT_MS,
 	enableWebSocketChunks,
 	sendBounded,
+	WEB_CLIENT_CHUNK_SIZE,
 	WEB_CLIENT_CHUNK_WINDOW_BYTES,
 	WEB_CLIENT_MAX_BUFFERED_BYTES,
+	WEB_CLIENT_MAX_QUEUED_REPLY_BYTES,
 } from '../../../../main/web-server/services/socket-send';
 
 describe('bounded WebSocket output', () => {
@@ -132,6 +134,107 @@ describe('bounded WebSocket output', () => {
 		await new Promise<void>((resolve) => setImmediate(resolve));
 		expect(socket.send).toHaveBeenCalledOnce();
 		socket.emit('close');
+	});
+
+	describe('solicited replies queued behind a chunked transfer (#2411)', () => {
+		const SLOW_CLIENT_CLOSE = [
+			1013,
+			'Client output backlog exceeded; reconnect to resynchronize',
+		] as const;
+		const broadcast = JSON.stringify({ type: 'tabs_changed', tabs: 'b'.repeat(180_000) });
+		const reply = (requestId: number, size: number) =>
+			JSON.stringify({ type: 'bridge.response', requestId, ok: true, result: 'r'.repeat(size) });
+
+		function stalledSocket(): WebSocket {
+			return Object.assign(new EventEmitter(), {
+				readyState: WebSocket.OPEN,
+				bufferedAmount: 0,
+				send: vi.fn((_data: string, _options: unknown, callback?: () => void) => callback?.()),
+				close: vi.fn(),
+				terminate: vi.fn(),
+			}) as unknown as WebSocket;
+		}
+
+		it('delivers a bootstrap and a snapshot reply over 8 MiB together without closing', async () => {
+			const frames: Array<{ data: string; offset: number; final: boolean }> = [];
+			const socket = Object.assign(new EventEmitter(), {
+				readyState: WebSocket.OPEN,
+				bufferedAmount: 0,
+				send: vi.fn((data: string, _options: unknown, callback: () => void) => {
+					const frame = JSON.parse(data);
+					frames.push(frame);
+					process.nextTick(() => {
+						acknowledgeWebSocketChunk(socket, frame.offset + frame.data.length);
+						callback();
+					});
+				}),
+				close: vi.fn(),
+				terminate: vi.fn(),
+			}) as unknown as WebSocket;
+			enableWebSocketChunks(socket);
+			const bootstrap = reply(1, 4_000_000);
+			const snapshot = reply(2, 5_300_000);
+			expect(bootstrap.length + snapshot.length).toBeGreaterThan(WEB_CLIENT_MAX_BUFFERED_BYTES);
+			try {
+				expect(sendBounded(socket, broadcast)).toBe(true);
+				expect(sendBounded(socket, bootstrap, undefined, true)).toBe(true);
+				expect(sendBounded(socket, snapshot, undefined, true)).toBe(true);
+				await vi.waitFor(() => expect(frames.filter((frame) => frame.final)).toHaveLength(3), {
+					timeout: 10_000,
+					interval: 5,
+				});
+				expect(socket.close).not.toHaveBeenCalled();
+				const messages: string[] = [];
+				let current = '';
+				for (const frame of frames) {
+					current += frame.data;
+					if (frame.final) {
+						messages.push(current);
+						current = '';
+					}
+				}
+				expect(messages).toEqual([broadcast, bootstrap, snapshot]);
+			} finally {
+				socket.emit('close');
+			}
+		});
+
+		it('still closes a client that stops acknowledging while replies wait', () => {
+			vi.useFakeTimers();
+			const socket = stalledSocket();
+			try {
+				enableWebSocketChunks(socket);
+				expect(sendBounded(socket, broadcast)).toBe(true);
+				expect(sendBounded(socket, reply(1, 4_000_000), undefined, true)).toBe(true);
+				expect(sendBounded(socket, reply(2, 5_300_000), undefined, true)).toBe(true);
+				expect(socket.close).not.toHaveBeenCalled();
+				vi.advanceTimersByTime(CHUNK_ACK_TIMEOUT_MS);
+				expect(socket.close).toHaveBeenCalledExactlyOnceWith(...SLOW_CLIENT_CLOSE);
+			} finally {
+				socket.emit('close');
+				vi.clearAllTimers();
+				vi.useRealTimers();
+			}
+		});
+
+		it('bounds queued replies separately from the broadcast backlog', () => {
+			const socket = stalledSocket();
+			try {
+				enableWebSocketChunks(socket);
+				expect(sendBounded(socket, broadcast)).toBe(true);
+				const full = 'r'.repeat(WEB_CLIENT_MAX_QUEUED_REPLY_BYTES);
+				expect(sendBounded(socket, full, undefined, true)).toBe(true);
+				// Broadcasts keep their own 8 MiB budget, untouched by the queued reply.
+				expect(sendBounded(socket, 'e'.repeat(WEB_CLIENT_CHUNK_SIZE + 1))).toBe(true);
+				expect(socket.close).not.toHaveBeenCalled();
+				expect(sendBounded(socket, 's'.repeat(WEB_CLIENT_CHUNK_SIZE + 1), undefined, true)).toBe(
+					false
+				);
+				expect(socket.close).toHaveBeenCalledExactlyOnceWith(...SLOW_CLIENT_CLOSE);
+			} finally {
+				socket.emit('close');
+			}
+		});
 	});
 
 	it('cleans up a failed write and ignores later acknowledgements', async () => {

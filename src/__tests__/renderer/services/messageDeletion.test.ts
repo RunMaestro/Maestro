@@ -115,6 +115,25 @@ describe('deleteTabMessage', () => {
 		expect(tabOf().deletedEntryIds).toEqual(['m1', 'r1', 'host-only']);
 	});
 
+	it('asks the host for a hosted message this machine never drew (the CLI, an unopened tab)', async () => {
+		vi.mocked(hostedTargetOf).mockReturnValue({ peerId: 'box', agentId: 'h1', tabPeer: '' });
+		vi.mocked(actOnMirroredAgentQuietly).mockResolvedValue({
+			result: { kind: 'delete-message', tabId: 't1', removedIds: ['host-m', 'host-r'] },
+		});
+
+		const outcome = await deleteTabMessage('a1', 't1', 'host-m');
+
+		expect(actOnMirroredAgentQuietly).toHaveBeenCalledWith('', 'h1', {
+			kind: 'delete-message',
+			tabId: 't1',
+			messageId: 'host-m',
+		});
+		expect(outcome).toEqual({ ok: true, removedIds: ['host-m', 'host-r'] });
+		expect(tabOf().logs).toHaveLength(3);
+		expect(tabOf().deletedEntryIds).toEqual(['host-m', 'host-r']);
+		expect(useSessionStore.getState().sessions[0].aiCommandHistory).toEqual(['first', 'second']);
+	});
+
 	it('keeps a hosted message the host did not delete, with the reason', async () => {
 		vi.mocked(hostedTargetOf).mockReturnValue({ peerId: 'box', agentId: 'h1', tabPeer: '' });
 		vi.mocked(actOnMirroredAgentQuietly).mockResolvedValue({
