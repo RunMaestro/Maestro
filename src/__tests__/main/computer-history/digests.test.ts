@@ -6,6 +6,7 @@ import { DigestScheduler } from '../../../main/computer-history/digests';
 import { defaultComputerHistoryConfig } from '../../../shared/computer-history/config';
 import {
 	DIGEST_ACCURACY_RULES,
+	MAX_DIGEST_BULLETS,
 	MIN_EVENTS_FOR_PREVIOUS_DIGEST,
 	PREVIOUS_DIGEST_RULE,
 	digestFormatInstructions,
@@ -164,6 +165,60 @@ describe('DigestScheduler', () => {
 		const written = fs.readFileSync(out, 'utf-8');
 		expect(written).toContain('Calendar Check');
 		expect(written).not.toContain('Bounty Review');
+	});
+
+	it('drops a thread carried over from the previous digest that the window does not mention', async () => {
+		config.digests = { enabled: true, agentId: 'agent-1' };
+		const earlier = path.join(dir, 'digests', '2026-10-03', '1400Z.md');
+		fs.mkdirSync(path.dirname(earlier), { recursive: true });
+		fs.writeFileSync(
+			earlier,
+			'# 15-minute digest x - y\n\nSegment: `s` (40 events). Written by agent `a`.\n\n**Zoom**\n\nThe person fixed audio.\n\n### Threads\n- **Zoom Audio Issues:** fixed the microphone.\n'
+		);
+		fs.writeFileSync(
+			path.join(dir, 'segments', '2026-10-03', '1415Z.jsonl'),
+			JSON.stringify({
+				kind: 'app.activated',
+				ts: '2026-10-03T14:16:00.000Z',
+				seq: 0,
+				app: { id: 'com.google.Chrome', name: 'Chrome' },
+				window: { title: 'Invoices - Gmail' },
+			}) + '\n'
+		);
+		const answer = [
+			'**Invoices**',
+			'',
+			'The person paid invoices.',
+			'',
+			'### Threads',
+			'- **Zoom Audio Issues:** Continued troubleshooting the microphone in Zoom.',
+			'- **Invoices:** paid two invoices in Gmail.',
+		].join('\n');
+		const consult = vi.fn(async () => ({ success: true, answer }));
+		const s = scheduler(consult);
+		s.onSegmentClosed(entry, T0);
+		const out = path.join(dir, 'digests', '2026-10-03', '1415Z.md');
+		await vi.waitFor(() => expect(fs.existsSync(out)).toBe(true));
+		expect(consult).toHaveBeenCalledTimes(1);
+		const written = fs.readFileSync(out, 'utf-8');
+		expect(written).not.toContain('Zoom Audio Issues');
+		expect(written).toContain('paid two invoices');
+	});
+
+	it('holds a digest to the bullet limit', async () => {
+		config.digests = { enabled: true, agentId: 'agent-1' };
+		const threads = Array.from({ length: 14 }, (_, i) => `- **Thread ${i + 1}:** work.`);
+		const consult = vi.fn(async () => ({
+			success: true,
+			answer: ['**Busy**', '', 'Lots.', '', '### Threads', ...threads].join('\n'),
+		}));
+		const s = scheduler(consult);
+		s.onSegmentClosed(entry, T0);
+		const out = path.join(dir, 'digests', '2026-10-03', '1415Z.md');
+		await vi.waitFor(() => expect(fs.existsSync(out)).toBe(true));
+		const written = fs.readFileSync(out, 'utf-8');
+		expect(written).toContain(`**Thread ${MAX_DIGEST_BULLETS}:**`);
+		expect(written).not.toContain(`**Thread ${MAX_DIGEST_BULLETS + 1}:**`);
 	});
 
 	it('scrubs a password the writer quoted in prose', async () => {

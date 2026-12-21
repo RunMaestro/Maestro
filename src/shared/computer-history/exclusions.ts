@@ -305,6 +305,14 @@ const BUILT_IN_EXCLUSIONS: readonly BuiltInExclusion[] = [
 		},
 	},
 	{
+		// The lock and login screen: it records nothing but a sign-in, which a
+		// digest then reports as a thread of work.
+		label: 'macOS lock and login screen',
+		category: 'system-auth',
+		names: ['loginwindow'],
+		ids: { macos: ['com.apple.loginwindow'] },
+	},
+	{
 		label: 'Windows sign-in and UAC prompts',
 		category: 'system-auth',
 		ids: { windows: ['credentialuibroker.exe', 'consent.exe', 'logonui.exe'] },

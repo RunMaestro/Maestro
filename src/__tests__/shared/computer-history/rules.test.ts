@@ -296,6 +296,12 @@ describe('exclusions, time parsing, kinds', () => {
 		);
 	});
 
+	it('blocks the macOS lock and login screen (loginwindow) by id and by name', () => {
+		expect(builtInBlockedApps('macos')).toContain('com.apple.loginwindow');
+		expect(isBuiltInBlockedApp({ id: 'com.apple.loginwindow', name: 'loginwindow' })).toBe(true);
+		expect(isBuiltInBlockedApp({ id: 'com.example.unknown', name: 'loginwindow' })).toBe(true);
+	});
+
 	it('lists the built-ins that apply on a platform, by name and category', () => {
 		const mac = builtInExclusions('macos');
 		expect(mac).toContainEqual({ label: 'Keychain Access', category: 'password-manager' });
