@@ -885,6 +885,9 @@ describe('steering a hosted agent', () => {
 			// The record keeps its SSH remote; the host runs the turn on its own machine.
 			sshRemoteId: 'remote-1',
 			liftedTo: { peer: 'box', agentId: 'h1', at: 1 },
+			// Its TUI is the token source it is set to: no spawn here stamps a hosted agent's mode.
+			enableMaestroP: true,
+			maestroPMode: 'interactive',
 		} as Session;
 	}
 

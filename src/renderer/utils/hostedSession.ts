@@ -36,6 +36,7 @@ import type { AgentRecord, AITabRecord } from '../../shared/maestro-lib/store/re
 import type { LogEntryRecord } from '../../shared/maestro-lib/store/transcript';
 import { HAND_OVER_MAX_MS } from '../../shared/maestro-lib/turns/queue';
 import { logsKeptAtTurnEnd, logsShownMidTurn, type AgentError } from '../../shared/types';
+import { getClaudeTokenMode } from '../../shared/claudeTokenMode';
 import type { AITab, LogEntry, QueuedItem, Session, UnifiedTabRef } from '../types';
 import { mirrorLogEntry, mirrorQueuedItem, mirrorTab, mirrorUsageStats } from './peerMirrorView';
 import { isAiTabHidden } from './unifiedTabOrderUtils';
@@ -927,12 +928,33 @@ function projectTab(
  * that run from this machine, but the host spawns each AI turn on its own machine: no SSH hop. A
  * check about the turn itself (can it be steered) reads this view, so a hosted agent answers as a
  * local agent on the host would, never as an SSH agent.
+ *
+ * A Claude agent's `claudeInteractive.mode` is what a spawn on THIS machine resolved, and a hosted
+ * agent's turns never spawn here: the record keeps the `api` it was created with, which refused
+ * every Steer of a hosted TUI turn (2026-12-21). The view takes the configured token source
+ * instead, as the host does; a dynamic agent reads as interactive, and the host refuses a steer of
+ * a turn that fell back to API with its own reason.
  */
-export function hostRunView<T extends Pick<Session, 'sshRemoteId' | 'sessionSshRemoteConfig'>>(
-	session: T
-): T {
-	if (!session.sshRemoteId && !session.sessionSshRemoteConfig) return session;
-	return { ...session, sshRemoteId: undefined, sessionSshRemoteConfig: undefined };
+export function hostRunView<
+	T extends Pick<
+		Session,
+		| 'sshRemoteId'
+		| 'sessionSshRemoteConfig'
+		| 'toolType'
+		| 'claudeInteractive'
+		| 'enableMaestroP'
+		| 'maestroPMode'
+	>,
+>(session: T): T {
+	const view: T = { ...session, sshRemoteId: undefined, sessionSshRemoteConfig: undefined };
+	if (session.toolType !== 'claude-code') return view;
+	return {
+		...view,
+		claudeInteractive: {
+			mode: getClaudeTokenMode(session) === 'api' ? 'api' : 'interactive',
+			modeReason: 'auto',
+		},
+	};
 }
 
 /**

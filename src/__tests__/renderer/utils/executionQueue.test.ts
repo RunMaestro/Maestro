@@ -1024,6 +1024,8 @@ describe('getSteerEligibility', () => {
 			toolType: 'claude-code',
 			aiTabs: [createMockAITab({ id: 'tab-1', state: 'busy' })],
 			activeTabId: 'tab-1',
+			enableMaestroP: true,
+			maestroPMode: 'interactive',
 			claudeInteractive: { mode: 'interactive', modeReason: 'auto' },
 			...overrides,
 		} as Partial<Session>);
@@ -1305,6 +1307,28 @@ describe('getSteerEligibility', () => {
 			getSteerEligibility(local, item)
 		);
 		expect(getSteerEligibility(hosted, { ...item, hostQueued: true }).canSteer).toBe(true);
+	});
+
+	// No spawn on this machine ever resolves a hosted agent's mode: its record keeps the `api`
+	// it was created with, so the configured token source decides, as on the host.
+	it("judges a hosted Claude agent by its token source, not this machine's stale stamp", () => {
+		const hostedOn = (fields: Partial<Session>) =>
+			steerableSession({
+				sshRemoteId: 'r1',
+				claudeInteractive: { mode: 'api', modeReason: 'auto' },
+				...fields,
+			} as Partial<Session>);
+		const queued = { ...item, hostQueued: true };
+		expect(
+			getSteerEligibility(hostedOn({ enableMaestroP: true, maestroPMode: 'interactive' }), queued)
+		).toEqual({ canSteer: true });
+		expect(
+			getSteerEligibility(hostedOn({ enableMaestroP: true, maestroPMode: 'dynamic' }), queued)
+				.canSteer
+		).toBe(true);
+		expect(getSteerEligibility(hostedOn({ enableMaestroP: false }), queued).blockedReason).toBe(
+			'api-token-source'
+		);
 	});
 
 	it('steers an SSH Codex agent on app-server, and names the transport for one on exec', () => {
