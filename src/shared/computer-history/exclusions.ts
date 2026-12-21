@@ -293,8 +293,16 @@ const BUILT_IN_EXCLUSIONS: readonly BuiltInExclusion[] = [
 	{
 		label: 'Touch ID and password prompts',
 		category: 'system-auth',
-		names: ['coreautha', 'securityagent'],
-		ids: { macos: ['com.apple.localauthentication.uiagent', 'com.apple.securityagent'] },
+		names: ['coreautha', 'securityagent', 'securityagenthelper'],
+		ids: {
+			// SecurityAgentHelper draws the admin-password sheet; its id carries the arch suffix.
+			macos: [
+				'com.apple.localauthentication.uiagent',
+				'com.apple.securityagent',
+				'com.apple.securityagenthelper.arm64',
+				'com.apple.securityagenthelper.x86_64',
+			],
+		},
 	},
 	{
 		label: 'Windows sign-in and UAC prompts',
