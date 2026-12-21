@@ -11,6 +11,7 @@
  */
 
 import { ipcRenderer } from 'electron';
+import type { CueFleetRunGroup, CueFleetSummary } from '../../shared/cue/fleet-summary';
 import type {
 	CueGraphSession,
 	CueRunResult,
@@ -84,8 +85,15 @@ export function createCueApi() {
 		getActivityLog: (limit?: number): Promise<CueRunResult[]> =>
 			ipcRenderer.invoke('cue:getActivityLog', { limit }),
 
-		// Lifetime count of Cue events (dashboard stats)
-		getEventCount: (): Promise<number> => ipcRenderer.invoke('cue:getEventCount'),
+		// Fleet summary for the Dashboard tab (runs by hour, upcoming, chains, attention)
+		getFleetSummary: (): Promise<CueFleetSummary> => ipcRenderer.invoke('cue:getFleetSummary'),
+
+		// What ran in one window of the fleet chart
+		getFleetHourRuns: (options: {
+			startMs: number;
+			endMs: number;
+			includeHeartbeats: boolean;
+		}): Promise<CueFleetRunGroup[]> => ipcRenderer.invoke('cue:getFleetHourRuns', options),
 
 		// Enable the Cue engine (runtime control)
 		enable: (): Promise<void> => ipcRenderer.invoke('cue:enable'),

@@ -36,6 +36,12 @@ export interface UseCueGraphDataReturn {
 	 * every refresh.
 	 */
 	initialLoading: boolean;
+	/**
+	 * How many fetches have succeeded. A caller waiting for FRESH graph data
+	 * (not the data, or the error, it already saw) records this and waits for it
+	 * to grow: `graphError` clears when a refetch starts, before any data lands.
+	 */
+	loadCount: number;
 	dashboardPipelines: ReturnType<typeof graphSessionsToPipelines>;
 	subscriptionPipelineMap: ReturnType<typeof buildSubscriptionPipelineMap>;
 	refreshGraphData: () => void;
@@ -48,6 +54,7 @@ export function useCueGraphData({
 	const [graphSessions, setGraphSessions] = useState<CueGraphSession[]>([]);
 	const [graphError, setGraphError] = useState<string | null>(null);
 	const [initialLoading, setInitialLoading] = useState(true);
+	const [loadCount, setLoadCount] = useState(0);
 
 	// Monotonic request id so older in-flight fetches cannot overwrite a newer one.
 	// Each fetch captures the id at start and bails out if a newer request began
@@ -73,6 +80,7 @@ export function useCueGraphData({
 				if (myId !== fetchIdRef.current) return;
 				setGraphSessions(data);
 				setInitialLoading(false);
+				setLoadCount((n) => n + 1);
 			})
 			.catch((err: unknown) => {
 				if (!mountedRef.current) return;
@@ -101,6 +109,7 @@ export function useCueGraphData({
 		graphSessions,
 		graphError,
 		initialLoading,
+		loadCount,
 		dashboardPipelines,
 		subscriptionPipelineMap,
 		refreshGraphData: runFetch,

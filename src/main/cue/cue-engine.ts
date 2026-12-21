@@ -78,12 +78,15 @@ import { createCueCleanupService, type CueCleanupService } from './cue-cleanup-s
 import { createCueMetrics, type CueMetrics, type CueMetricsCollector } from './cue-metrics';
 import { createCueQueuePersistence, type CueQueuePersistence } from './cue-queue-persistence';
 import {
-	countCueEvents,
 	getCueFailureStreakRecords,
 	getRecentCueEvents,
+	isCueHistoryReadable,
 	type CueEventRecord,
 } from './cue-db';
 import { loadCueConfigDetailed } from './cue-yaml-loader';
+import { getCueFleetHourRuns, getCueFleetSummary, type CueFleetSources } from './cue-fleet-summary';
+import type { CueFleetRunGroup, CueFleetSummary } from '../../shared/cue/fleet-summary';
+import { resolveCueHistoryRetentionDays } from '../../shared/cue/retention';
 import { readCueConfigFile, writeCueConfigFile } from './config/cue-config-repository';
 import { removeSubscriptionFromYaml, type SelfDestructResult } from './cue-self-destruct';
 import { CueYamlConflictError, guardedCueYamlWriteSync, updateCueYaml } from './cue-yaml-write';
@@ -1108,9 +1111,41 @@ export class CueEngine {
 		return true;
 	}
 
-	/** Returns the lifetime count of Cue events recorded in the journal. */
-	getEventCount(): number {
-		return countCueEvents();
+	/**
+	 * The fleet summary behind the Dashboard tab and `maestro-cli cue fleet`:
+	 * runs by hour, upcoming fires, chains and what needs attention.
+	 */
+	getFleetSummary(nowMs: number = Date.now()): CueFleetSummary {
+		return getCueFleetSummary(this.fleetSources(), nowMs);
+	}
+
+	/** What ran in one window of the fleet chart, per agent and subscription. */
+	getFleetHourRuns(options: {
+		startMs: number;
+		endMs: number;
+		includeHeartbeats: boolean;
+	}): CueFleetRunGroup[] {
+		return getCueFleetHourRuns(this.fleetSources(), options);
+	}
+
+	private fleetSources(): CueFleetSources {
+		return {
+			isEnabled: () => this.isEnabled(),
+			getStatus: () => this.getStatus(),
+			getGraphData: () => this.getGraphData(),
+			getQueueStatus: () => this.getQueueStatus(),
+			getActiveRunCount: () => this.getActiveRuns().length,
+			getRetentionDays: () =>
+				resolveCueHistoryRetentionDays(this.deps.getCueHistoryRetentionDays?.()),
+			getFailureStreaks: () => this.getFailureStreaks(),
+			getAgents: () => this.deps.getSessions(),
+			getNextFireAt: (sessionId, subscriptionName) =>
+				this.registry
+					.get(sessionId)
+					?.sourcesBySubscription?.get(subscriptionName)
+					?.nextTriggerAt() ?? null,
+			isHistoryAvailable: () => isCueHistoryReadable(),
+		};
 	}
 
 	/** Stops a specific running execution */

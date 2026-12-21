@@ -137,6 +137,7 @@ vi.mock('../../../main/web-server/WebServer', () => {
 			setGetCueSubscriptionsCallback = vi.fn();
 			setToggleCueSubscriptionCallback = vi.fn();
 			setGetCueActivityCallback = vi.fn();
+			setGetCueFleetCallback = vi.fn();
 			setTriggerCueSubscriptionCallback = vi.fn();
 			setGetUsageDashboardCallback = vi.fn();
 			setGetAchievementsCallback = vi.fn();
@@ -2112,6 +2113,41 @@ describe('web-server/web-server-factory', () => {
 				expect.stringContaining('setCueSubscriptionEnabled dependency not available'),
 				'WebServer'
 			);
+		});
+	});
+
+	describe('Cue fleet callback', () => {
+		// `maestro-cli cue fleet` reads the engine directly through this dep; the
+		// WebSocket handler turns a null answer into "engine is not running".
+		it('answers with the engine summary for the request it is given', async () => {
+			const response = { summary: { pipelineCount: 2 }, hourRuns: [] };
+			const getCueFleet = vi.fn().mockReturnValue(response);
+			const createWebServer = createWebServerFactory({ ...deps, getCueFleet });
+			const server = createWebServer() as any;
+
+			expect(server.setGetCueFleetCallback).toHaveBeenCalledTimes(1);
+			const callback = server.setGetCueFleetCallback.mock.calls[0][0];
+			const request = { hourStartMs: 1_700_000_000_000, includeHeartbeats: true };
+
+			await expect(callback(request)).resolves.toEqual(response);
+			expect(getCueFleet).toHaveBeenCalledWith(request);
+		});
+
+		it('answers null when the engine is not initialized', async () => {
+			const getCueFleet = vi.fn().mockReturnValue(null);
+			const createWebServer = createWebServerFactory({ ...deps, getCueFleet });
+			const server = createWebServer() as any;
+
+			const callback = server.setGetCueFleetCallback.mock.calls[0][0];
+			await expect(callback({ includeHeartbeats: false })).resolves.toBeNull();
+		});
+
+		it('answers null when the dependency is missing', async () => {
+			const createWebServer = createWebServerFactory({ ...deps, getCueFleet: undefined });
+			const server = createWebServer() as any;
+
+			const callback = server.setGetCueFleetCallback.mock.calls[0][0];
+			await expect(callback({ includeHeartbeats: false })).resolves.toBeNull();
 		});
 	});
 

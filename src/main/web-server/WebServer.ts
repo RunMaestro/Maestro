@@ -25,6 +25,7 @@
  *   it knows the URL
  */
 
+import type { CueFleetRequest } from '../../shared/cue/fleet-summary';
 import type {
 	NotificationInboxRequest,
 	NotificationInboxResult,
@@ -192,6 +193,7 @@ import type {
 	ToggleCueSubscriptionCallback,
 	TriggerCueSubscriptionCallback,
 	GetCueActivityCallback,
+	GetCueFleetCallback,
 	CueActivityEntry,
 	CueSubscriptionInfo,
 	GetAchievementsCallback,
@@ -934,6 +936,10 @@ export class WebServer {
 		this.callbackRegistry.setGetCueActivityCallback(callback);
 	}
 
+	setGetCueFleetCallback(callback: GetCueFleetCallback): void {
+		this.callbackRegistry.setGetCueFleetCallback(callback);
+	}
+
 	setGetAchievementsCallback(callback: GetAchievementsCallback): void {
 		this.callbackRegistry.setGetAchievementsCallback(callback);
 	}
@@ -1468,6 +1474,7 @@ export class WebServer {
 				this.callbackRegistry.toggleCueSubscription(subscriptionId, enabled),
 			getCueActivity: async (sessionId?: string, limit?: number) =>
 				this.callbackRegistry.getCueActivity(sessionId, limit),
+			getCueFleet: async (request: CueFleetRequest) => this.callbackRegistry.getCueFleet(request),
 			triggerCueSubscription: async (
 				subscriptionName: string,
 				prompt?: string,

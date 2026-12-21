@@ -20,6 +20,7 @@ import type {
 	ScheduledTaskUpdateInput,
 } from '../../shared/cue/scheduled-tasks';
 import { createIpcMethod } from './ipcWrapper';
+import type { CueFleetRunGroup } from '../../shared/cue/fleet-summary';
 
 export const cueService = {
 	// ── Read methods (return default on error) ────────────────────────────────
@@ -72,11 +73,17 @@ export const cueService = {
 		});
 	},
 
-	async getEventCount(): Promise<number> {
+	async getFleetHourRuns(options: {
+		startMs: number;
+		endMs: number;
+		includeHeartbeats: boolean;
+	}): Promise<CueFleetRunGroup[]> {
 		return createIpcMethod({
-			call: () => window.maestro.cue.getEventCount(),
-			errorContext: 'Cue getEventCount',
-			defaultValue: 0,
+			call: () => window.maestro.cue.getFleetHourRuns(options),
+			errorContext: 'Cue getFleetHourRuns',
+			// The hour list says "Nothing ran" for an empty answer; a failed
+			// query must not read the same.
+			rethrow: true,
 		});
 	},
 

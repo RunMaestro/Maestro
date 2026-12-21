@@ -573,21 +573,22 @@ export function useModalHandlers(
 
 	const handleConfigureCue = useCallback(async (session: Session) => {
 		// Pick the initial tab from whether THIS agent already has Cue config:
-		// an agent that is already wired up lands on the Dashboard, one that is
-		// not lands in the Pipeline Graph where its first pipeline gets built.
-		// Asking "does *any* agent have config" instead dumps someone who just
-		// right-clicked a fresh agent onto a dashboard that says nothing about
-		// it. Falls back to 'pipeline' if the status query fails - first-run is
-		// the safer landing for a user who has nothing configured yet.
-		let initialTab: 'dashboard' | 'pipeline' = 'pipeline';
+		// an agent that is already wired up lands on its own section of Pipeline
+		// List (grouped by agent, with its Edit YAML / Run Now / Remove actions),
+		// one that is not lands in the Pipeline Graph where its first pipeline
+		// gets built. Asking "does *any* agent have config" instead dumps someone
+		// who just right-clicked a fresh agent onto a view that says nothing
+		// about it. Falls back to 'pipeline' if the status query fails - first-run
+		// is the safer landing for a user who has nothing configured yet.
+		let initialTab: 'pipeline-list' | 'pipeline' = 'pipeline';
 		try {
 			const sessions = await cueService.getStatus();
-			if (sessions.some((s) => s.sessionId === session.id)) initialTab = 'dashboard';
+			if (sessions.some((s) => s.sessionId === session.id)) initialTab = 'pipeline-list';
 		} catch {
 			initialTab = 'pipeline';
 		}
-		// The dashboard lists every Cue-enabled agent. Carrying the id through is
-		// what lets it mark the row the user actually right-clicked.
+		// Carrying the id through is what lets Pipeline List scroll to and mark
+		// the agent the user actually right-clicked.
 		getModalActions().openCueModalWithTab(initialTab, session.id);
 	}, []);
 

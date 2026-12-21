@@ -188,6 +188,22 @@ describe('useScrollIntoView', () => {
 			expect(mockScrollIntoView).toHaveBeenCalledTimes(1);
 		});
 
+		it('scrolls again for a new request key at the same index', () => {
+			const { result, rerender } = renderHook(
+				({ requestKey }) => useScrollIntoView(true, 0, 3, 'auto', requestKey),
+				{ initialProps: { requestKey: {} as object } }
+			);
+			result.current.current[0] = document.createElement('div');
+			mockScrollIntoView.mockClear();
+
+			const sameRequest = {};
+			rerender({ requestKey: sameRequest });
+			expect(mockScrollIntoView).toHaveBeenCalledTimes(1);
+			// Re-rendering with the same request does not scroll again.
+			rerender({ requestKey: sameRequest });
+			expect(mockScrollIntoView).toHaveBeenCalledTimes(1);
+		});
+
 		it('does not scroll when isOpen stays false', () => {
 			const { result, rerender } = renderHook(({ isOpen }) => useScrollIntoView(isOpen, 0, 3), {
 				initialProps: { isOpen: false },

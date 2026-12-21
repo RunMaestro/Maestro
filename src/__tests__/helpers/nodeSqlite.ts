@@ -22,6 +22,7 @@
  * `cue-db.test.ts` is still the lighter tool.
  */
 
+import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 
 /**
@@ -46,8 +47,12 @@ export function canLoadNodeSqlite(): boolean {
 class NodeSqliteDatabaseShim {
 	private readonly db: DatabaseSync;
 
-	constructor(filename: string) {
-		this.db = new DatabaseSync(filename);
+	/** Honors the two better-sqlite3 options `cue-db.ts` passes for its read-only history reader. */
+	constructor(filename: string, options: { readonly?: boolean; fileMustExist?: boolean } = {}) {
+		if (options.fileMustExist && filename !== ':memory:' && !existsSync(filename)) {
+			throw new Error(`unable to open database file: ${filename}`);
+		}
+		this.db = new DatabaseSync(filename, { readOnly: options.readonly === true });
 	}
 
 	/**

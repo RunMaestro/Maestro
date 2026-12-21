@@ -8,7 +8,7 @@
  *  - `yamlToPipeline.ts` collapses matching subs onto one trigger node on load.
  *  - `cue-engine.ts` fires every sibling sub when the user clicks Play, so a
  *    manual run matches what a scheduled tick would do.
- *  - `SessionsTable.tsx` picks one representative per group for Run Now.
+ *  - `agentRunNowPlan()` (CueModal/cueModalUtils.ts) picks one representative per group for an agent's Run Now.
  *
  * They previously carried three hand-mirrored copies of this function, and the
  * two runtime copies had already drifted from the editor's (missing the
