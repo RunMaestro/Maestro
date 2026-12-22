@@ -33,6 +33,7 @@
 import * as os from 'os';
 
 import { logger } from '../utils/logger';
+import { collapseWhitespace } from '../../shared/stringUtils';
 import { generateUUID } from '../../shared/uuid';
 import { isPairedStationRemoteId } from '../../shared/executionTarget';
 import { withOwnHostAsLocal } from '../../shared/history';
@@ -1438,9 +1439,10 @@ export class PeerMirrorService {
 			entry.queueVersions.set(event.agentId, (entry.queueVersions.get(event.agentId) ?? 0) + 1);
 		}
 		if (event.type === 'host.reconnecting') {
-			logger.debug(
-				`${peerLabel(entry.state)} reconnect attempt ${event.attempt} in ${event.delayMs} ms${event.reason ? `, last one failed: ${event.reason}` : ''}`,
-				LOG_CONTEXT
+			this.log(
+				'debug',
+				entry,
+				`reconnect attempt ${event.attempt} in ${event.delayMs} ms${event.reason ? `, last one failed: ${event.reason}` : ''}`
 			);
 		} else if (event.type === 'turn') {
 			this.logTurn(entry, event.agentId, event.tabId, event.event);
@@ -1489,13 +1491,22 @@ export class PeerMirrorService {
 		}
 	}
 
+	/** Every line about a peer goes through here: it can quote the peer's own text, so it is kept to one line. */
+	private log(level: 'debug' | 'info' | 'warn', entry: PeerEntry, text: string): void {
+		logger[level](collapseWhitespace(`${peerLabel(entry.state)} ${text}`), LOG_CONTEXT);
+	}
+
 	/** One line when a turn starts and one when it ends, with how many events came: none per event. */
 	private logTurn(entry: PeerEntry, agentId: string, tabId: string, event: TurnEvent): void {
 		const key = liveTurnKey(agentId, tabId);
 		const where = `on tab ${tabId} of agent ${agentId}`;
 		if (event.kind === 'started') {
 			entry.turnEvents.set(key, 0);
-			logger.debug(`${peerLabel(entry.state)} turn started ${where}`, LOG_CONTEXT);
+			this.log('debug', entry, `turn started ${where}`);
+			return;
+		}
+		if (event.kind === 'gap' && event.transcriptChanged) {
+			this.log('debug', entry, `transcript changed outside a turn ${where}`);
 			return;
 		}
 		// No count yet: the turn was already running when this peer was attached.
@@ -1505,9 +1516,10 @@ export class PeerMirrorService {
 			return;
 		}
 		entry.turnEvents.delete(key);
-		logger.debug(
-			`${peerLabel(entry.state)} turn ${event.kind === 'gap' ? 'cut short by a reload' : 'ended'} ${where}, events received: ${received}`,
-			LOG_CONTEXT
+		this.log(
+			'debug',
+			entry,
+			`turn ${event.kind === 'gap' ? 'cut short by a reload' : 'ended'} ${where}, events received: ${received}`
 		);
 	}
 
@@ -1519,15 +1531,15 @@ export class PeerMirrorService {
 		const { connection, error } = entry.state;
 		if (connection === before.connection && error === before.error) return;
 		if (connection === 'reconnecting') return;
-		const message = `${peerLabel(entry.state)} ${connection}${attach ? ` (${attach})` : ''}${error ? `: ${error}` : ''}`;
+		const text = `${connection}${attach ? ` (${attach})` : ''}${error ? `: ${error}` : ''}`;
 		if (connection === 'connected') {
 			entry.warnedFailures.clear();
-			logger.info(message, LOG_CONTEXT);
-		} else if (connection === 'connecting' || entry.warnedFailures.has(message)) {
-			logger.debug(message, LOG_CONTEXT);
+			this.log('info', entry, text);
+		} else if (connection === 'connecting' || entry.warnedFailures.has(text)) {
+			this.log('debug', entry, text);
 		} else {
-			entry.warnedFailures.add(message);
-			logger.warn(message, LOG_CONTEXT);
+			entry.warnedFailures.add(text);
+			this.log('warn', entry, text);
 		}
 	}
 
@@ -1541,9 +1553,10 @@ export class PeerMirrorService {
 		}
 		for (const event of step.push) {
 			if (event.type === 'tab.stale') {
-				logger.debug(
-					`${peerLabel(entry.state)} transcript of tab ${event.tabId} of agent ${event.agentId} is stale`,
-					LOG_CONTEXT
+				this.log(
+					'debug',
+					entry,
+					`transcript of tab ${event.tabId} of agent ${event.agentId} is stale`
 				);
 				this.forgetTranscript(entry, event.agentId, event.tabId);
 				// A turn ended: it wrote a History entry on the host.
@@ -1558,7 +1571,7 @@ export class PeerMirrorService {
 				this.forgetHistory(entry, event.agentId);
 			} else if (event.type === 'peer.stale' || event.type === 'peer.agents') {
 				if (event.type === 'peer.stale') {
-					logger.debug(`${peerLabel(entry.state)} every transcript is stale`, LOG_CONTEXT);
+					this.log('debug', entry, 'every transcript is stale');
 				}
 				this.forgetTranscripts(entry);
 				this.forgetHistory(entry);
@@ -1700,7 +1713,7 @@ export class PeerMirrorService {
 		for (const key of [...this.turnBuffer.keys()]) {
 			if (key.startsWith(`${entry.state.peerId}\u0000`)) this.turnBuffer.delete(key);
 		}
-		logger.info(`${peerLabel(entry.state)} is no longer mirrored`, LOG_CONTEXT);
+		this.log('info', entry, 'is no longer mirrored');
 		this.emit(entry, { type: 'peer.removed' });
 		void this.detach(entry);
 	}

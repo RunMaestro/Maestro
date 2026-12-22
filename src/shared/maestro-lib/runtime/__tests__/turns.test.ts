@@ -877,7 +877,13 @@ describe('runtime turns', () => {
 				expect(lines[1][1]).toContain('| **notes** |');
 				expect(argvFiles).toEqual([]);
 				// The clients are told to read the tab again; no turn started.
-				expect(turn.kinds()).toEqual(['gap', 'gap']);
+				const reread = { kind: 'gap', at: expect.any(Number), transcriptChanged: true };
+				expect(turn.events).toEqual([reread, reread]);
+
+				// So is a deleted message.
+				const [sent] = value(await runtime.tabs.transcript('a1', 't1'));
+				value(await runtime.tabs.deleteMessage!('a1', 't1', sent.id));
+				expect(turn.events).toEqual([reread, reread, reread]);
 			});
 
 			it('hands a busy tab its /skills rows as live entries of the running turn, not a re-read (M13)', async () => {

@@ -1035,7 +1035,7 @@ describe('createWsMaestroClient', () => {
 		it('reads a transcript-changed frame for an idle tab as a gap, so the tab is read again (M13)', async () => {
 			bridge.pushBridgeEvent(TRANSCRIPT_CHANGED_CHANNEL, PID, A1, A1_TAB);
 			await vi.waitFor(() => expect(turnKinds()).toEqual(['gap']));
-			expect(turnEvents()[0]).toMatchObject({ kind: 'gap' });
+			expect(turnEvents()[0]).toMatchObject({ kind: 'gap', transcriptChanged: true });
 			expect(events.find((event) => event.type === 'turn')).toMatchObject({
 				agentId: A1,
 				tabId: A1_TAB,
@@ -3141,7 +3141,7 @@ describe('createWsMaestroClient', () => {
 			expect(snapshot?.type === 'snapshot' && snapshot.agents.map((a) => a.name)).toEqual([
 				'After restart',
 			]);
-			expect(turnEvents().at(-1)).toMatchObject({ kind: 'gap' });
+			expect(turnEvents().at(-1)).toEqual({ kind: 'gap', at: expect.any(Number) });
 			// The client asked to resume the old epoch; the restarted host said it could not.
 			expect(bridge.connections.at(-1)!.url).toContain('epoch=epoch-1');
 		});

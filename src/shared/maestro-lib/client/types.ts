@@ -850,8 +850,11 @@ export type TurnEvent =
 			exitCode: number | null;
 			error?: AgentError;
 	  }
-	/** Events were missed (the host was lost and could not replay). Re-read the tab and its transcript. */
-	| { kind: 'gap'; at: number };
+	/**
+	 * Re-read the tab and its transcript. Events were missed (the host was lost and could not replay)
+	 * or, with `transcriptChanged`, the transcript changed outside a turn (`/skills`, a deleted message).
+	 */
+	| { kind: 'gap'; at: number; transcriptChanged?: true };
 
 export interface TurnsApi {
 	/** CH-2, CH-4. Runs now when the agent is idle; otherwise queues behind its current turn. */

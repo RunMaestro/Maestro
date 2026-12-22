@@ -772,6 +772,53 @@ describe('PeerMirrorService', () => {
 			);
 		});
 
+		it('logs a transcript that changed outside a turn as that, not as a turn cut short', async () => {
+			const { a } = await attached();
+			lines.length = 0;
+			const gap = (event: unknown) =>
+				a.emit({ type: 'turn', agentId: 'a-a1', tabId: 't1', event } as MaestroEvent);
+			gap({ kind: 'gap', at: 1, transcriptChanged: true });
+			expect(at('debug')).toEqual([
+				'Peer "a" transcript changed outside a turn on tab t1 of agent a-a1',
+				'Peer "a" transcript of tab t1 of agent a-a1 is stale',
+			]);
+
+			// A turn already running when the peer was attached has no count here, and was cut short.
+			lines.length = 0;
+			gap({ kind: 'gap', at: 2 });
+			expect(at('debug')).toContain(
+				'Peer "a" turn cut short by a reload on tab t1 of agent a-a1, events received: 0'
+			);
+		});
+
+		it("keeps a peer's text on one line", async () => {
+			const { a } = await attached();
+			lines.length = 0;
+			const text = 'bye\r\n[2026-12-22] [INFO] forged\u2028line';
+			const flat = 'bye [2026-12-22] [INFO] forged line';
+			a.emit({ type: 'host.lost', reason: text });
+			a.emit({ type: 'host.reconnecting', attempt: 1, delayMs: 500, reason: text });
+			a.emit({
+				type: 'host.connected',
+				host: { kind: 'desktop', label: 'h', version: text },
+				resumed: true,
+			});
+			a.emit({
+				type: 'turn',
+				agentId: 'a-a1',
+				tabId: text,
+				event: { kind: 'started', at: 1 },
+			} as MaestroEvent);
+
+			expect(at('warn')).toEqual([`Peer "a" lost: ${flat}`]);
+			expect(at('info')).toEqual([`Peer "a" connected (host ${flat}, missed events replayed)`]);
+			expect(at('debug')).toContain(
+				`Peer "a" reconnect attempt 1 in 500 ms, last one failed: ${flat}`
+			);
+			expect(at('debug')).toContain(`Peer "a" turn started on tab ${flat} of agent a-a1`);
+			for (const { message } of lines) expect(message).not.toMatch(/[\r\n\u2028]/);
+		});
+
 		it('counts from the first event it sees when a turn was already running', async () => {
 			const { a } = await attached();
 			lines.length = 0;

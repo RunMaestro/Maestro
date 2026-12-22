@@ -500,7 +500,12 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 		paths,
 		repository,
 		transcriptChanged: (agentId, tabId) =>
-			bus.emit({ type: 'turn', agentId, tabId, event: { kind: 'gap', at: Date.now() } }),
+			bus.emit({
+				type: 'turn',
+				agentId,
+				tabId,
+				event: { kind: 'gap', at: Date.now(), transcriptChanged: true },
+			}),
 	});
 
 	const client = createRuntimeClient({

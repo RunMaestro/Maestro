@@ -1456,7 +1456,11 @@ class WsMaestroClient implements MaestroClient {
 					// A running turn's own end reads the tab again, so its live text is never dropped.
 					return;
 				}
-				this.emitTurn(resolved.agentId, resolved.tabId, { kind: 'gap', at: this.now() });
+				this.emitTurn(resolved.agentId, resolved.tabId, {
+					kind: 'gap',
+					at: this.now(),
+					transcriptChanged: true,
+				});
 				return;
 			}
 			default: {
