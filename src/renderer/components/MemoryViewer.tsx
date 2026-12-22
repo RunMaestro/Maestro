@@ -126,9 +126,12 @@ function nextSelectionAfterDelete(visibleNames: string[], deleted: string): stri
 
 function suggestNewFilename(existing: Set<string>, layout: MemoryLayoutInfo | null): string {
 	// A flat store's first file should always be MEMORY.md (the index that points
-	// at every other entry). A store with a notes directory has its index
-	// written by the agent, so the user only ever adds notes.
-	if (existing.size === 0 && !layout?.newEntryDir) return MEMORY_INDEX_FILE;
+	// at every other entry). A store with a notes directory, or one whose provider
+	// rebuilds the index itself (Qwen), has its index written by the agent, so the
+	// user only ever adds entries.
+	if (existing.size === 0 && !layout?.newEntryDir && !layout?.generatedIndex) {
+		return MEMORY_INDEX_FILE;
+	}
 	const base = layout?.newEntryDir ? 'new-note' : 'new-memory';
 	let candidate = `${base}.md`;
 	let n = 2;

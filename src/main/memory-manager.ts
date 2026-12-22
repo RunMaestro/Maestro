@@ -1,7 +1,7 @@
 /**
  * Memory Manager - read/write a provider's persistent memory files.
  *
- * Three providers keep a memory store Maestro can browse, and they lay it out
+ * Four providers keep a memory store Maestro can browse, and they lay it out
  * differently, so every operation here runs against a `MemoryLayout` rather
  * than a hard-coded path:
  *
@@ -31,6 +31,16 @@
  *     under a lock and renaming a new copy into place, which keeps a hand edit
  *     made between its writes (see `resolveHermesHome` for which home).
  *
+ *   Qwen Code - one store PER PROJECT, nested, written by Qwen's managed memory:
+ *     <QWEN_CODE_MEMORY_BASE_DIR or ~/.qwen>/projects/<key>/memory/
+ *       ├── MEMORY.md                 (index, rebuilt by Qwen from the entries)
+ *       ├── <name>.md                 (individual entries)
+ *       ├── pinned/*.md               (entries the person curates; Qwen never edits them)
+ *       └── archive/*.md
+ *     where <key> is the encoded project path plus a short hash of it (see
+ *     `resolveQwenProjectMemoryDir` for the key, the base dir and the in-repo
+ *     store `QWEN_CODE_MEMORY_LOCAL=1` selects).
+ *
  * Every provider also writes its own store, so a save carries the version the
  * viewer read (`readMemoryEntryWithVersion`) and is refused when the file on
  * disk is no longer that version: the agent's write since then would be lost.
@@ -48,6 +58,7 @@ import {
 } from '../shared/maestro-lib/translation/memory';
 import { assertTranslationTarget } from '../shared/maestro-lib/translation/resource-projections';
 import { atomicWriteFile } from '../shared/maestro-lib/store/atomic-write';
+import { qwenProjectMemoryDir } from '../shared/maestro-lib/providers/qwen-memory';
 import { isWindows } from '../shared/platformDetection';
 import {
 	ABSENT_MEMORY_VERSION,
@@ -178,6 +189,22 @@ export function memoryLayoutFor(
 				// Deleting either file only empties what Hermes remembers; editing does that visibly.
 				isProtected: (name) => HERMES_MEMORY_FILES.includes(name),
 			};
+		case 'qwen3-coder':
+			return {
+				directoryPath: qwenProjectMemoryDir(
+					options.accountDir,
+					options.projectPath,
+					process.platform
+				),
+				scope: 'project',
+				nested: true,
+				newEntryDir: '',
+				tracksLinks: true,
+				allowsNewEntries: true,
+				// Qwen rebuilds the index from the entries after every memory write.
+				generatedIndex: true,
+				isProtected: (name) => name === MEMORY_INDEX_FILE,
+			};
 		case 'grok':
 			// Explicitly bound translation knowledge is separate from native provider memory.
 			throw new Error(
@@ -195,6 +222,7 @@ function layoutInfo(layout: MemoryLayout): MemoryLayoutInfo {
 		newEntryDir: layout.newEntryDir,
 		tracksLinks: layout.tracksLinks,
 		allowsNewEntries: layout.allowsNewEntries,
+		...(layout.generatedIndex ? { generatedIndex: true } : {}),
 	};
 }
 
