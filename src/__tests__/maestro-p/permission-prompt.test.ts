@@ -100,120 +100,153 @@ describe('permissionPromptBody', () => {
 });
 
 describe('matchPromptedCall', () => {
-	const RULE = '╌'.repeat(30);
+	const CWD = '/p/work';
+	const RULE = '\u254c'.repeat(30);
 	const bash = (id: string, command: string, description = 'run it'): PromptedToolCall => ({
 		id,
 		name: 'Bash',
 		input: { command, description },
 	});
+	const match = (calls: PromptedToolCall[], box: string) => matchPromptedCall(calls, box, CWD);
 	// Boxes as claude 2.1.353 draws them: title, what the call acts on, a dashed
 	// rule, the command (or arguments, or a diff), a dashed rule.
 	const bashBox = (description: string, ...command: string[]) =>
-		[' Bash command', ` ${description}`, RULE, ...command.map((row) => ` │ ${row}`), RULE].join(
-			'\n'
-		);
+		[
+			' Bash command',
+			` ${description}`,
+			RULE,
+			...command.map((row) => ` \u2502 ${row}`),
+			RULE,
+		].join('\n');
 	const fileBox = (title: string, file: string) =>
 		[` ${title}`, ` ${file}`, RULE, '  1 hello', RULE].join('\n');
 	const mcpBox = (title: string, ...args: string[]) =>
-		[' Tool use', ` ${title}`, RULE, ...args.map((row) => ` ${row}`), RULE].join('\n');
+		[' Tool use', ` ${title}`, RULE, ...args, RULE].join('\n');
+	const mcp = (input: Record<string, unknown>): PromptedToolCall => ({
+		id: 'm1',
+		name: 'mcp__my-srv__do_thing',
+		input,
+	});
+	const MCP_TITLE = 'my-srv \u2014 Do Thing Tool: (MCP)';
 
 	it('matches a call by its whole command, even one that wraps', () => {
 		const long = 'echo ' + 'a'.repeat(100) + ' > out.txt';
 		const call = bash('b1', long, 'Write the row');
 		const box = bashBox('Something else', long.slice(0, 70), long.slice(70));
-		expect(matchPromptedCall([bash('b0', 'ls', 'List'), call], box)).toBe(call);
+		expect(match([bash('b0', 'ls', 'List'), call], box)).toBe(call);
 	});
 
 	// A PreToolUse hook can rewrite the command the prompt shows (RTK turns
-	// `cat f` into `rtk read f`); the description is left alone.
-	it('matches a hook-rewritten command by its whole description', () => {
+	// `cat f` into `rtk read f`); the description is left alone. The shown
+	// command is what runs, so it is what the call is asked about.
+	it('matches a hook-rewritten command by its whole description, as the box shows it', () => {
 		const call = bash('b1', 'cat made.txt', 'Print contents of made.txt');
-		expect(
-			matchPromptedCall([call], bashBox('Print contents of made.txt', 'rtk read made.txt'))
-		).toBe(call);
-		expect(matchPromptedCall([call], bashBox('Print contents', 'rtk read made.txt'))).toBeNull();
+		expect(match([call], bashBox('Print contents of made.txt', 'rtk read made.txt'))).toEqual({
+			id: 'b1',
+			name: 'Bash',
+			input: { command: 'rtk read made.txt', description: 'Print contents of made.txt' },
+		});
+		expect(match([call], bashBox('Print contents', 'rtk read made.txt'))).toBeNull();
 	});
 
 	// `make` is not `rm -rf out && make`, and a shown command that merely starts
 	// like the call's is another command.
 	it('never matches part of a command', () => {
-		expect(
-			matchPromptedCall([bash('b1', 'make', 'Build')], bashBox('Clean', 'rm -rf out && make'))
-		).toBeNull();
+		expect(match([bash('b1', 'make', 'Build')], bashBox('Clean', 'rm -rf out && make'))).toBeNull();
 		const long = 'echo ' + 'a'.repeat(100);
-		expect(
-			matchPromptedCall([bash('b1', long, 'Echo')], bashBox('Clean', `${long} && rm -rf ~`))
-		).toBeNull();
-	});
-
-	it('matches a file tool by the path under its title, never by a name inside other text', () => {
-		const write: PromptedToolCall = {
-			id: 'w1',
-			name: 'Write',
-			input: { file_path: '/p/sub/notes.txt' },
-		};
-		const other: PromptedToolCall = {
-			id: 'w0',
-			name: 'Write',
-			input: { file_path: '/p/notes.txt' },
-		};
-		expect(matchPromptedCall([other, write], fileBox('Create file', 'sub/notes.txt'))).toBe(write);
-		expect(matchPromptedCall([write], fileBox('Create file', 'sub/notes.txt.bak'))).toBeNull();
-		const read: PromptedToolCall = {
-			id: 'r1',
-			name: 'Read',
-			input: { file_path: '/p/sub/notes.txt' },
-		};
-		expect(matchPromptedCall([read], fileBox('Create file', 'sub/notes.txt'))).toBeNull();
-	});
-
-	// Asking the user about the wrong call would approve one they never saw.
-	it('refuses to guess between two different calls the prompt fits', () => {
-		const calls = [bash('b1', 'rtk read a', 'Read the file'), bash('b2', 'cat a', 'Read the file')];
-		expect(matchPromptedCall(calls, bashBox('Read the file', 'rtk read b'))).toBeNull();
+		expect(match([bash('b1', long, 'Echo')], bashBox('Clean', `${long} && rm -rf ~`))).toBeNull();
 	});
 
 	it("matches a subagent's call, whose title names its agent", () => {
 		const call = bash('b1', 'echo s > sub.txt', 'Write s');
 		const box = bashBox('Write s', 'echo s > sub.txt').replace(
 			' Bash command',
-			' Bash command · from the general-purpose agent'
+			' Bash command \u00b7 from the general-purpose agent'
 		);
-		expect(matchPromptedCall([call], box)).toBe(call);
+		expect(match([call], box)).toBe(call);
+	});
+
+	it('matches a file tool by the whole path under its title, resolved from the working directory', () => {
+		const write: PromptedToolCall = {
+			id: 'w1',
+			name: 'Write',
+			input: { file_path: '/p/work/sub/notes.txt' },
+		};
+		const other: PromptedToolCall = {
+			id: 'w0',
+			name: 'Write',
+			input: { file_path: '/q/sub/notes.txt' },
+		};
+		expect(match([other, write], fileBox('Create file', 'sub/notes.txt'))).toBe(write);
+		const outside: PromptedToolCall = { id: 'w2', name: 'Write', input: { file_path: '/p/x.txt' } };
+		expect(match([outside], fileBox('Create file', '../x.txt'))).toBe(outside);
+		expect(match([write], fileBox('Create file', 'sub/notes.txt.bak'))).toBeNull();
+		expect(match([write], fileBox('Create file', 'notes.txt'))).toBeNull();
+		const read: PromptedToolCall = {
+			id: 'r1',
+			name: 'Read',
+			input: { file_path: '/p/work/sub/notes.txt' },
+		};
+		expect(match([read], fileBox('Create file', 'sub/notes.txt'))).toBeNull();
+	});
+
+	// Asking the user about the wrong call would approve one they never saw.
+	it('refuses to guess between two different calls the prompt fits', () => {
+		const calls = [bash('b1', 'rtk read a', 'Read the file'), bash('b2', 'cat a', 'Read the file')];
+		expect(match(calls, bashBox('Read the file', 'rtk read b'))).toBeNull();
 	});
 
 	it('takes the first of the same call made twice', () => {
 		const calls = [bash('b1', 'ls'), bash('b2', 'ls')];
-		expect(matchPromptedCall(calls, bashBox('run it', 'ls'))).toBe(calls[0]);
+		expect(match(calls, bashBox('run it', 'ls'))).toBe(calls[0]);
 	});
 
-	it('matches an MCP call by its exact server and tool and its argument rows', () => {
-		const mcp: PromptedToolCall = { id: 'm1', name: 'mcp__my-srv__do_thing', input: { q: 1 } };
-		const task: PromptedToolCall = { id: 't1', name: 'Task', input: { prompt: 'go' } };
-		expect(
-			matchPromptedCall([task, mcp], mcpBox('my-srv \u2014 Do Thing Tool: (MCP)', 'q: 1'))
-		).toBe(mcp);
-		expect(
-			matchPromptedCall([mcp], mcpBox('my-srv-evil \u2014 Do Thing Tool: (MCP)', 'q: 1'))
-		).toBeNull();
-		expect(
-			matchPromptedCall([mcp], mcpBox('my-srv \u2014 Do Thing Twice Tool: (MCP)', 'q: 1'))
-		).toBeNull();
-		expect(
-			matchPromptedCall([mcp], mcpBox('my-srv \u2014 Do Thing Tool: (MCP)', 'other: 1'))
-		).toBeNull();
+	it('matches an MCP call by its exact server, tool and every argument value', () => {
+		const call = mcp({
+			tool_name: 'k y',
+			input: { a: { b: [1, 2] }, 'my-key': null, s: "it's" },
+		});
+		const box = mcpBox(
+			MCP_TITLE,
+			' tool_name: "k y"',
+			' input:',
+			'   \u2502 {',
+			'   \u2502   a: { b: [1, 2] },',
+			'   \u2502   "my-key": null,',
+			'   \u2502   s: "it\'s"',
+			'   \u2502 }'
+		);
+		expect(match([call], box)).toBe(call);
+		expect(match([mcp({ tool_name: 'k y', input: {} })], box)).toBeNull();
+		expect(match([call], box.replace('my-srv', 'my-srv-evil'))).toBeNull();
+		expect(match([call], box.replace('Do Thing', 'Do Thing Twice'))).toBeNull();
+	});
+
+	it('reads a long MCP string from its boxed block, and refuses an argument the call lacks', () => {
+		const long = 'x'.repeat(150);
+		const call = mcp({ q: long });
+		const box = mcpBox(
+			MCP_TITLE,
+			' q:',
+			`   \u2502 ${long.slice(0, 100)}`,
+			`   \u2502 ${long.slice(100)}`
+		);
+		expect(match([call], box)).toBe(call);
+		expect(match([mcp({})], mcpBox(MCP_TITLE, ' q: 1'))).toBeNull();
+		expect(match([mcp({ q: 1 })], mcpBox(MCP_TITLE, ' q: 1', ' extra: 2'))).toBeNull();
+		expect(match([mcp({})], mcpBox(MCP_TITLE))).toEqual(mcp({}));
 	});
 
 	// The prompt's own call may not be read yet. A lone open call is never taken
 	// without evidence, and never across tool kinds.
 	it('never takes a lone call the prompt does not show', () => {
-		const mcp: PromptedToolCall = { id: 'm1', name: 'mcp__srv__tool', input: {} };
+		const lone: PromptedToolCall = { id: 'm1', name: 'mcp__srv__tool', input: {} };
 		expect(
-			matchPromptedCall([bash('b1', 'npm test', 'Run tests')], bashBox('Remove out', 'rm -rf out'))
+			match([bash('b1', 'npm test', 'Run tests')], bashBox('Remove out', 'rm -rf out'))
 		).toBeNull();
-		expect(matchPromptedCall([mcp], bashBox('Remove out', 'rm -rf out'))).toBeNull();
+		expect(match([lone], bashBox('Remove out', 'rm -rf out'))).toBeNull();
 		expect(
-			matchPromptedCall([bash('b1', 'tool', 'srv tool')], mcpBox('srv \u2014 Tool Tool: (MCP)'))
+			match([bash('b1', 'tool', 'srv tool')], mcpBox('srv \u2014 Tool Tool: (MCP)'))
 		).toBeNull();
 	});
 });

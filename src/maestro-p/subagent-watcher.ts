@@ -111,10 +111,17 @@ export class SubagentWatcher extends EventEmitter {
 
 	/**
 	 * Start watching. Subagents an earlier turn of a resumed session started are
-	 * skipped: their rows were that turn's output, not this one's.
+	 * followed from their current end: their rows so far were that turn's
+	 * output, but one still running (a background agent) can make a call this
+	 * turn, and its permission prompt must find that call.
 	 */
 	start(): void {
-		for (const name of this.listMetaFiles()) this.seen.add(name);
+		for (const name of this.listMetaFiles()) {
+			const toolUseId = readSubagentToolUseId(path.join(this.dir, name));
+			if (toolUseId === null) continue;
+			this.seen.add(name);
+			this.follow(this.transcriptPathFor(name), toolUseId, true);
+		}
 		this.schedule();
 	}
 
@@ -155,14 +162,18 @@ export class SubagentWatcher extends EventEmitter {
 			const toolUseId = readSubagentToolUseId(path.join(this.dir, name));
 			if (toolUseId === null) continue;
 			this.seen.add(name);
-			this.follow(path.join(this.dir, `${name.slice(0, -META_SUFFIX.length)}.jsonl`), toolUseId);
+			this.follow(this.transcriptPathFor(name), toolUseId, false);
 		}
 	}
 
-	private follow(transcriptPath: string, toolUseId: string): void {
+	private transcriptPathFor(metaName: string): string {
+		return path.join(this.dir, `${metaName.slice(0, -META_SUFFIX.length)}.jsonl`);
+	}
+
+	private follow(transcriptPath: string, toolUseId: string, fromEnd: boolean): void {
 		const tailer = new JsonlTailer({
 			path: transcriptPath,
-			skipExisting: false,
+			skipExisting: fromEnd,
 			existsTimeoutMs: TRANSCRIPT_WAIT_MS,
 		});
 		tailer.on('entry', (entry: unknown) => this.emit('entry', entry, toolUseId));

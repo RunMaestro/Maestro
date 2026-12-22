@@ -112,8 +112,9 @@ describe('SubagentWatcher', () => {
 		expect(watcher?.getLastByteAt()).toBeGreaterThan(0);
 	});
 
-	// A resumed session's earlier subagents were an earlier turn's output.
-	it('skips subagents that existed before it started', async () => {
+	// A resumed session's earlier subagents wrote an earlier turn's output; one
+	// still running (a background agent) can make a call this turn.
+	it('follows subagents that existed before it started from their end', async () => {
 		writeSubagent('old', 'toolu_old', [{ type: 'assistant', old: true }]);
 		const seen = startWatcher();
 		writeSubagent('new', 'toolu_new', [{ type: 'assistant', old: false }]);
@@ -121,6 +122,13 @@ describe('SubagentWatcher', () => {
 		await waitUntil(() => seen.length === 1);
 		await new Promise<void>((resolve) => setTimeout(resolve, 50));
 		expect(seen.map((s) => s.toolUseId)).toEqual(['toolu_new']);
+
+		fs.appendFileSync(
+			path.join(dir, 'agent-old.jsonl'),
+			JSON.stringify({ type: 'assistant', late: true }) + '\n'
+		);
+		await waitUntil(() => seen.length === 2);
+		expect(seen[1]).toEqual({ entry: { type: 'assistant', late: true }, toolUseId: 'toolu_old' });
 	});
 
 	it('waits for a meta file that is not readable yet', async () => {

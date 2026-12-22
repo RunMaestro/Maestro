@@ -21,6 +21,8 @@
 // The prompt is read by its SHAPE on a replayed grid (see dialog-shape.ts), so a
 // conversation that quotes a prompt's wording is never answered.
 
+import * as os from 'os';
+import * as path from 'path';
 import { canonicalJson } from '../shared/canonicalJson';
 import { readDialogShape, SELECTOR_ROW_REGEX, type DialogShape } from './dialog-shape';
 
@@ -170,11 +172,14 @@ const SUBAGENT_TITLE_SUFFIX_REGEX = /\s+·\s+from the .+ agent\s*$/;
 const FILE_WRITE_TITLE_ROW_REGEX = /^\s*(?:Create|Edit|Overwrite) file\s*$/;
 const FILE_WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 // An MCP tool's box: "<server> <em dash> <Tool> Tool: (MCP)" over one
-// "key: value" row per argument.
+// "key: value" row per argument (a long value continues on boxed rows).
 const MCP_TITLE_ROW_REGEX = /^\s*(.+?)\s+\u2014\s+(.+?)(?:\s+Tool:)?\s*\(MCP\)\s*$/;
 const MCP_TOOL_NAME_REGEX = /^mcp__(.+?)__(.+)$/;
+const MCP_ARG_ROW_REGEX = /^ (?![\s│])("[^"]*"|[^\s:"]+):(?:\s(.*))?$/;
 const FILE_INPUT_KEYS = ['file_path', 'notebook_path', 'path'];
 const TARGET_INPUT_KEYS = ['url', 'query', 'pattern'];
+// What sits in front of a command row: one space, or " │ ".
+const COMMAND_ROW_PREFIX_REGEX = /^\s?(?:\s*│\s?)?/;
 
 // The dashed rules that split a prompt's box into sections: the title and
 // what the call acts on, then the command, the arguments or a diff.
@@ -199,96 +204,158 @@ function boxSections(rows: readonly string[]): string[][] {
 }
 
 /**
- * Whether the prompt's body shows this call, on positive evidence only, every
- * comparison whole (never a substring or a prefix: `make` is not
- * `rm -rf out && make`):
+ * An MCP box's arguments, key to flattened value, or null when a row is not an
+ * argument or its continuation.
+ */
+function mcpArgumentRows(rows: readonly string[]): Map<string, string> | null {
+	const args = new Map<string, string>();
+	let key: string | null = null;
+	for (const row of rows) {
+		if (row.trim() === '') continue;
+		const m = MCP_ARG_ROW_REGEX.exec(row);
+		if (m) {
+			key = m[1].replace(/^"(.*)"$/, '$1');
+			if (args.has(key)) return null;
+			args.set(key, flatPromptText(m[2] ?? ''));
+		} else if (key !== null && /^\s{2,}/.test(row)) {
+			args.set(key, args.get(key) + flatPromptText(row));
+		} else {
+			return null;
+		}
+	}
+	return args;
+}
+
+/**
+ * The ways claude draws an MCP argument's value, flattened: as JavaScript (bare
+ * identifier keys), and a string also bare (a long one sits in a boxed block).
+ */
+function mcpValueForms(value: unknown): string[] {
+	const json = JSON.stringify(value);
+	if (json === undefined) return [];
+	const forms = [flatPromptText(json.replace(/"([A-Za-z_$][\w$]*)":/g, '$1:'))];
+	if (typeof value === 'string') forms.push(flatPromptText(value));
+	return forms;
+}
+
+/** A path as the box shows it, resolved the way claude shortens it. */
+function resolveShownPath(shown: string, cwd: string): string {
+	const expanded = shown.startsWith('~/') ? path.join(os.homedir(), shown.slice(2)) : shown;
+	return path.resolve(cwd, expanded);
+}
+
+/**
+ * How the prompt's body shows this call: as it is, or as the command a
+ * PreToolUse hook rewrote it to; null when the body does not show it. Positive
+ * evidence only, every comparison whole (never a substring or a prefix:
+ * `make` is not `rm -rf out && make`):
  * - The box's kind agrees both ways: a "Bash command" box is for Bash alone, a
  *   box titled "(MCP)" for an MCP tool alone, a file box for a file tool.
- * - Bash: the command is a section of the box, or the description is the rest
- *   of the top section. A PreToolUse hook can rewrite the command the prompt
- *   shows (RTK turns `cat f` into `rtk read f`) while the transcript keeps the
- *   model's; the description is left alone.
- * - MCP: the title names the call's server and tool, and every argument of the
- *   call has its row.
- * - A file tool: the row under the title is the file's path (relative to the
- *   working directory, so the end of the call's absolute path).
+ * - Bash: a section of the box is the command, or the rest of the top section
+ *   is the description. A hook can rewrite the command the prompt shows (RTK
+ *   turns `cat f` into `rtk read f`) while the transcript keeps the model's,
+ *   and the description is left alone; then the shown command is what runs,
+ *   so it is what the call is asked about.
+ * - MCP: the title names the call's server and tool, and the box shows each
+ *   argument, no other, with its value.
+ * - A file tool: the row under the title is the file's path, resolved from
+ *   the working directory as claude shortens it.
  * - Any other tool: a row of the box is its URL, query or pattern.
- * Run on a call list read to the end of the transcript (see findPromptedCall),
- * where the prompt's own call is always present, so a second call that also
- * fits makes the match ambiguous rather than wrong.
  */
-function promptShowsCall(call: PromptedToolCall, rows: readonly string[]): boolean {
+function promptShows(
+	call: PromptedToolCall,
+	rows: readonly string[],
+	cwd: string
+): PromptedToolCall | null {
 	const sections = boxSections(rows);
 	const top = sections[0].filter((row) => row.trim() !== '');
 	const title = (top[0] ?? '').replace(SUBAGENT_TITLE_SUFFIX_REGEX, '');
 	const isBash = call.name === 'Bash';
 	const mcpName = MCP_TOOL_NAME_REGEX.exec(call.name);
 	const mcpTitle = top.map((row) => MCP_TITLE_ROW_REGEX.exec(row)).find((m) => m !== null);
-	if (BASH_TITLE_ROW_REGEX.test(title) !== isBash) return false;
-	if ((mcpTitle !== undefined) !== (mcpName !== null)) return false;
-	if (FILE_WRITE_TITLE_ROW_REGEX.test(title) && !FILE_WRITE_TOOLS.has(call.name)) return false;
+	if (BASH_TITLE_ROW_REGEX.test(title) !== isBash) return null;
+	if ((mcpTitle !== undefined) !== (mcpName !== null)) return null;
+	if (FILE_WRITE_TITLE_ROW_REGEX.test(title) && !FILE_WRITE_TOOLS.has(call.name)) return null;
 
 	if (mcpName && mcpTitle) {
-		if (alnumLower(mcpTitle[1]) !== alnumLower(mcpName[1])) return false;
-		if (alnumLower(mcpTitle[2]) !== alnumLower(mcpName[2])) return false;
-		const argRows = (sections[1] ?? []).map((row) => row.trim());
-		return Object.keys(call.input).every((key) => argRows.some((row) => row.startsWith(`${key}:`)));
+		if (alnumLower(mcpTitle[1]) !== alnumLower(mcpName[1])) return null;
+		if (alnumLower(mcpTitle[2]) !== alnumLower(mcpName[2])) return null;
+		const shown = mcpArgumentRows(sections[1] ?? []);
+		const keys = Object.keys(call.input);
+		if (!shown || shown.size !== keys.length) return null;
+		const same = keys.every((key) => {
+			const value = shown.get(key);
+			return value !== undefined && mcpValueForms(call.input[key]).includes(value);
+		});
+		return same ? call : null;
 	}
 
 	if (isBash) {
 		const { command, description } = call.input;
-		if (typeof command === 'string' && flatPromptText(command).length > 0) {
-			const flat = flatPromptText(command);
-			if (sections.slice(1).some((rowsOf) => flatPromptText(rowsOf.join('')) === flat)) return true;
+		const commandRows = sections[1] ?? [];
+		const shownCommand = flatPromptText(commandRows.join(''));
+		if (typeof command === 'string' && shownCommand.length > 0) {
+			if (shownCommand === flatPromptText(command)) return call;
 		}
-		if (typeof description === 'string' && flatPromptText(description).length > 0) {
-			return flatPromptText(top.slice(1).join('')) === flatPromptText(description);
-		}
-		return false;
+		if (typeof description !== 'string' || flatPromptText(description).length === 0) return null;
+		if (flatPromptText(top.slice(1).join('')) !== flatPromptText(description)) return null;
+		if (shownCommand.length === 0) return null;
+		const rewritten = commandRows
+			.filter((row) => row.trim() !== '')
+			.map((row) => row.replace(COMMAND_ROW_PREFIX_REGEX, '').trimEnd())
+			.join('\n');
+		return { ...call, input: { ...call.input, command: rewritten } };
 	}
 
-	const shown = top.slice(1).map((row) => flatPromptText(row));
+	const pathRow = top[1]?.trim() ?? '';
 	for (const key of FILE_INPUT_KEYS) {
 		const value = call.input[key];
-		if (typeof value !== 'string') continue;
-		const file = flatPromptText(value);
-		if (shown.some((row) => row.length > 0 && (file === row || file.endsWith(`/${row}`)))) {
-			return true;
-		}
+		if (typeof value !== 'string' || value === '' || pathRow === '') continue;
+		if (resolveShownPath(pathRow, cwd) === resolveShownPath(value, cwd)) return call;
 	}
 	const boxRows = rows.map((row) => flatPromptText(row));
-	return TARGET_INPUT_KEYS.some((key) => {
+	const shownTarget = TARGET_INPUT_KEYS.some((key) => {
 		const value = call.input[key];
 		if (typeof value !== 'string') return false;
 		const target = flatPromptText(value);
 		const bare = flatPromptText(value.replace(/^https?:\/\//, ''));
 		return target.length > 0 && boxRows.some((row) => row === target || row === bare);
 	});
+	return shownTarget ? call : null;
 }
 
 /**
- * The open call a prompt asks about, or null when the screen does not say which.
+ * The open call a prompt asks about, as the prompt shows it, or null when the
+ * screen does not say which.
  *
- * A call matches only on positive evidence that the prompt shows it (see
- * promptShowsCall). One match is the call; several are only one call when they
- * are the same call twice (same tool, same input). Every other case is null,
- * and the prompt is refused: the prompt's own call may not be in the transcript
- * yet, and asking the user about another call would approve one they never saw.
+ * Run on a call list read to the end of every transcript (see
+ * findPromptedCall in index.ts), where the prompt's own call is always
+ * present: a call matches only on positive evidence (see promptShows), one
+ * match is the call, and several are only one call when they are the same
+ * call twice (same tool, same input). Every other case is null, and the
+ * prompt is refused: asking the user about another call would approve one
+ * they never saw. A Bash call whose command a hook rewrote comes back with
+ * the shown command, which is what runs.
  */
 export function matchPromptedCall(
 	calls: readonly PromptedToolCall[],
-	body: string
+	body: string,
+	cwd: string
 ): PromptedToolCall | null {
 	const rows = body.split('\n');
-	const matched = calls.filter(
-		(call) => !NEVER_PROMPTING_TOOLS.has(call.name) && promptShowsCall(call, rows)
-	);
+	const matched: Array<{ call: PromptedToolCall; shown: PromptedToolCall }> = [];
+	for (const call of calls) {
+		if (NEVER_PROMPTING_TOOLS.has(call.name)) continue;
+		const shown = promptShows(call, rows, cwd);
+		if (shown) matched.push({ call, shown });
+	}
 	if (matched.length === 0) return null;
 	const first = matched[0];
 	const same = matched.every(
-		(call) => call.name === first.name && canonicalJson(call.input) === canonicalJson(first.input)
+		({ call }) =>
+			call.name === first.call.name && canonicalJson(call.input) === canonicalJson(first.call.input)
 	);
-	return same ? first : null;
+	return same ? first.shown : null;
 }
 
 function withoutWhitespace(text: string): string {
