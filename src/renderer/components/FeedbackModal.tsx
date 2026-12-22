@@ -63,6 +63,8 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 	const [phase, setPhase] = useState<AnimPhase>('open');
 	const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
 	const cardRef = useRef<HTMLDivElement>(null);
+	const mountedRef = useRef(false);
+	const restoreGenerationRef = useRef(0);
 	const [showDrafts, setShowDrafts] = useState(false);
 	const [showHistory, setShowHistory] = useState(false);
 	const [resumeNonce, setResumeNonce] = useState(0);
@@ -130,46 +132,95 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 	// here may save, delete, switch or close that draft: the header and the
 	// drafts list go inert, and each action below also checks the pause, since
 	// Escape, a backdrop click or an earlier click's reply reach it directly.
+	// An action that saves first checks again once the save lands, because the
+	// pause can start in between: the text is on disk by then, so staying open
+	// loses nothing and the user can act again once the pause lifts.
 	const headerActionsRef = useRestartPauseInert<HTMLDivElement>();
 	const draftsListRef = useRestartPauseInert<HTMLDivElement>();
 
+	// Save & Close or Discard can unmount the modal while an earlier action still
+	// waits on its save, or a minimize on a frame or the animation. Set in the
+	// effect body, not only cleared, because StrictMode runs the cleanup once right
+	// after mounting.
+	useLayoutEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+		};
+	}, []);
+
 	// --- Minimize handler ---
-	const handleMinimize = useCallback(async () => {
-		if (isRestartPaused()) return;
+	// Resolves once the modal is put away (true) or has stopped short of that
+	// (false), so a caller only says the feedback was kept when it was.
+	const handleMinimize = useCallback(async (): Promise<boolean> => {
+		if (isRestartPaused()) return false;
+		const generation = restoreGenerationRef.current;
 		// Persist the in-flight draft so it survives an app restart, not just the
 		// in-memory minimized state. If the write fails, do NOT minimize (which
 		// would hide the failure); keep the modal open so the error surfaces.
 		const { activeDraft, saveDraft } = useFeedbackDraftStore.getState();
 		if (activeDraft) {
 			const savedId = await saveDraft(activeDraft);
-			if (savedId === null) return;
+			if (savedId === null || isRestartPaused() || !mountedRef.current) return false;
+			// Another close put the modal away meanwhile, and the user has reopened it.
+			if (restoreGenerationRef.current !== generation) return false;
 		}
 
 		// Make sure the Feedback button is in the DOM so we have a target.
 		setLeftSidebarOpen(true);
 
-		// Defer to next frame to give the sidebar a chance to render before we
-		// measure the button's position.
-		requestAnimationFrame(() => {
-			const anchor = readMinimizeAnchor(cardRef.current);
-			if (!anchor) {
-				// No button to anchor to - fall back to instant minimize.
-				setMinimized(true);
-				return;
-			}
-			// Drop focus before animating so the (now-disabled) layer doesn't
-			// hold focus inside an invisible modal.
-			(document.activeElement as HTMLElement | null)?.blur?.();
-			setPhase('minimizing');
-			// Force layout, then transition.
-			applyTransform(null, false);
+		return new Promise((resolve) => {
+			// Defer to next frame to give the sidebar a chance to render before we
+			// measure the button's position.
 			requestAnimationFrame(() => {
-				applyTransform(anchor, true);
-				window.setTimeout(() => {
+				// A closed modal left minimized would swallow the next click on Feedback.
+				// One that another close has put away stays as it is, reopened or not.
+				if (
+					!mountedRef.current ||
+					isRestartPaused() ||
+					restoreGenerationRef.current !== generation ||
+					useFeedbackDraftStore.getState().isMinimized
+				) {
+					resolve(false);
+					return;
+				}
+				// Drop focus first so the (soon disabled) layer doesn't hold focus
+				// inside an invisible modal.
+				(document.activeElement as HTMLElement | null)?.blur?.();
+				const anchor = readMinimizeAnchor(cardRef.current);
+				if (!anchor) {
+					// No button to anchor to - fall back to instant minimize.
 					setPhase('minimized');
 					setMinimized(true);
-					applyTransform(null, false);
-				}, ANIMATION_MS);
+					resolve(true);
+					return;
+				}
+				setPhase('minimizing');
+				// Force layout, then transition.
+				applyTransform(null, false);
+				requestAnimationFrame(() => {
+					applyTransform(anchor, true);
+					window.setTimeout(() => {
+						// The user has reopened it: the restore owns the card now.
+						if (!mountedRef.current || restoreGenerationRef.current !== generation) {
+							resolve(false);
+							return;
+						}
+						// Unless an earlier close has already put the modal away, a pause brings
+						// it back. Cleared here too: with two closes animating, the first may
+						// have set `open` already, and the layout effect below runs on a change.
+						if (isRestartPaused() && !useFeedbackDraftStore.getState().isMinimized) {
+							setPhase('open');
+							applyTransform(null, false);
+							resolve(false);
+							return;
+						}
+						setPhase('minimized');
+						setMinimized(true);
+						applyTransform(null, false);
+						resolve(true);
+					}, ANIMATION_MS);
+				});
 			});
 		});
 	}, [applyTransform, setLeftSidebarOpen, setMinimized]);
@@ -179,6 +230,7 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 	useEffect(() => {
 		if (isMinimized) return;
 		if (phase !== 'minimized') return;
+		restoreGenerationRef.current += 1;
 		// Make sure the sidebar is visible so the animation has somewhere to
 		// originate from.
 		setLeftSidebarOpen(true);
@@ -190,6 +242,8 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 			requestAnimationFrame(() => {
 				applyTransform(null, true);
 				window.setTimeout(() => {
+					// Closed again before this ended: `open` would show it while minimized.
+					if (useFeedbackDraftStore.getState().isMinimized) return;
 					applyTransform(null, false);
 					setPhase('open');
 				}, ANIMATION_MS);
@@ -217,8 +271,9 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 	const handleCloseRequest = useCallback(() => {
 		if (isRestartPaused()) return;
 		if (hasDraft) {
-			handleMinimize();
-			flashDraftKept();
+			void handleMinimize().then((putAway) => {
+				if (putAway) flashDraftKept();
+			});
 			return;
 		}
 		onClose();
@@ -231,12 +286,15 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 	const handleSaveAndClose = useCallback(async () => {
 		if (isRestartPaused()) return;
 		setConfirmCloseOpen(false);
+		const generation = restoreGenerationRef.current;
 		const { activeDraft, saveDraft } = useFeedbackDraftStore.getState();
 		if (activeDraft) {
 			const savedId = await saveDraft(activeDraft);
 			// Persist failed: keep the modal open (the editor surfaces the error)
 			// instead of closing and losing the in-memory draft.
-			if (savedId === null) return;
+			if (savedId === null || isRestartPaused() || !mountedRef.current) return;
+			// An X put the modal away meanwhile, and the user has reopened it.
+			if (restoreGenerationRef.current !== generation) return;
 		}
 		onClose();
 	}, [onClose]);
@@ -252,6 +310,7 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 
 	const handleResume = useCallback(async (id: string) => {
 		if (isRestartPaused()) return;
+		const generation = restoreGenerationRef.current;
 		const { activeDraft, activeDraftId, saveDraft } = useFeedbackDraftStore.getState();
 		// Clicking the already-active draft is a no-op: remounting the editor from
 		// the persisted copy would silently discard the user's unsaved in-progress
@@ -268,6 +327,16 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 				// Saving the current draft failed; stay on the editor and surface
 				// the error rather than dropping the user's work.
 				setShowDrafts(false);
+				return;
+			}
+			if (isRestartPaused() || !mountedRef.current) return;
+			// An X put the modal away meanwhile. Switching now would change the draft
+			// in a modal the user has reopened, or bring a minimized one back: the
+			// editor it remounts resets the store, `isMinimized` included.
+			if (
+				restoreGenerationRef.current !== generation ||
+				useFeedbackDraftStore.getState().isMinimized
+			) {
 				return;
 			}
 		}
@@ -292,6 +361,9 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 					transition: isHidden ? 'none' : undefined,
 				}}
 				aria-hidden={isHidden}
+				// Opacity alone leaves the editor in the Tab order and able to take focus
+				// when a reply arrives.
+				{...(isHidden && { inert: '' as unknown as boolean })}
 			>
 				<Modal
 					theme={theme}
