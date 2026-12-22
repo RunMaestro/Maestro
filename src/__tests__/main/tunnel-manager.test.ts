@@ -23,7 +23,18 @@ const mocks = vi.hoisted(() => ({
 	mockGetExpandedEnv: vi.fn(),
 	mockLoggerInfo: vi.fn(),
 	mockLoggerError: vi.fn(),
+	// Health probes: unknown by default, so the watchdog never acts (and never
+	// touches the network) unless a test says otherwise.
+	probes: {
+		ready: vi.fn(),
+		publicUrl: vi.fn(),
+	},
 }));
+
+vi.mock('../../main/tunnel-health', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../../main/tunnel-health')>();
+	return { ...actual, defaultTunnelHealthProbes: mocks.probes };
+});
 
 // Mock child_process using dynamic import for the original
 vi.mock('child_process', async (importOriginal) => {
@@ -89,6 +100,8 @@ describe('TunnelManager', () => {
 		mocks.mockIsCloudflaredInstalled.mockResolvedValue(true);
 		mocks.mockGetCloudflaredPath.mockReturnValue('/usr/local/bin/cloudflared');
 		mocks.mockGetExpandedEnv.mockReturnValue({ PATH: '/usr/bin' });
+		mocks.probes.ready.mockResolvedValue({ verdict: 'unknown', detail: null, connections: null });
+		mocks.probes.publicUrl.mockResolvedValue({ verdict: 'unknown', detail: null });
 
 		// Import fresh module
 		const module = await import('../../main/tunnel-manager');
@@ -525,6 +538,8 @@ describe('TunnelManager', () => {
 			const [, args, options] = mocks.mockSpawn.mock.calls[0];
 			expect(args).toEqual([
 				'tunnel',
+				'--metrics',
+				'127.0.0.1:0',
 				'--protocol',
 				'http2',
 				'run',
@@ -542,6 +557,8 @@ describe('TunnelManager', () => {
 			const [, args, options] = mocks.mockSpawn.mock.calls[0];
 			expect(args).toEqual([
 				'tunnel',
+				'--metrics',
+				'127.0.0.1:0',
 				'--protocol',
 				'http2',
 				'run',
@@ -577,6 +594,7 @@ describe('TunnelManager', () => {
 				isRunning: true,
 				url: 'https://maestro.example.com',
 				error: null,
+				health: expect.objectContaining({ state: 'checking' }),
 			});
 		});
 
@@ -669,11 +687,134 @@ describe('TunnelManager', () => {
 			await new Promise((resolve) => setImmediate(resolve));
 			expect(mocks.mockSpawn.mock.calls[1][1]).toEqual([
 				'tunnel',
+				'--metrics',
+				'127.0.0.1:0',
 				'--url',
 				'http://127.0.0.1:3000',
 				'--protocol',
 				'http2',
 			]);
+		});
+	});
+
+	// =============================================================================
+	// HEALTH WATCHDOG (issue #2422: cloudflared alive, edge lost)
+	// =============================================================================
+
+	describe('health watchdog', () => {
+		beforeEach(() => {
+			// The watchdog measures its down streak with Date.now, so fake the clock too.
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+		});
+
+		const establishQuickTunnel = async (
+			proc: ReturnType<typeof createMockProcess>,
+			host: string
+		) => {
+			proc.stderr.emit(
+				'data',
+				Buffer.from(
+					`INF Starting metrics server on 127.0.0.1:53552/metrics\nINF |  https://${host}.trycloudflare.com  |\n`
+				)
+			);
+		};
+
+		it('restarts a quick tunnel that stays alive but unreachable, and reports the new URL', async () => {
+			const listener = vi.fn();
+			tunnelManager.onEstablished(listener);
+			const startPromise = tunnelManager.start(3000);
+			await new Promise((resolve) => setImmediate(resolve));
+			await establishQuickTunnel(mockProcess, 'dead-host');
+			await startPromise;
+
+			// The process never exits: only the probes can see it is dead.
+			mocks.probes.ready.mockResolvedValue({
+				verdict: 'down',
+				detail: 'cloudflared has no connection to the Cloudflare edge',
+				connections: 0,
+			});
+			mocks.probes.publicUrl.mockResolvedValue({
+				verdict: 'down',
+				detail: 'dead-host.trycloudflare.com does not resolve (NXDOMAIN)',
+			});
+
+			// First check at 30s; restart needs 60s of down checks (30s, 50s, 70s, 90s).
+			await vi.advanceTimersByTimeAsync(70_000);
+			expect(mockProcess.kill).not.toHaveBeenCalled();
+			expect(tunnelManager.getStatus().health).toMatchObject({
+				state: 'unreachable',
+				edgeConnections: 0,
+			});
+
+			await vi.advanceTimersByTimeAsync(20_000);
+			expect(mockProcess.kill).toHaveBeenCalledWith('SIGTERM');
+			expect(mocks.probes.ready).toHaveBeenCalledWith('127.0.0.1:53552');
+			expect(mocks.probes.publicUrl).toHaveBeenCalledWith('https://dead-host.trycloudflare.com', {
+				nxdomainIsDown: true,
+			});
+
+			const replacement = createMockProcess();
+			mocks.mockSpawn.mockReturnValueOnce(replacement);
+			mockProcess.emit('exit', null);
+			expect(tunnelManager.getStatus().error).toMatch(/Tunnel stopped answering .*NXDOMAIN/);
+
+			await vi.advanceTimersByTimeAsync(1000);
+			expect(mocks.mockSpawn).toHaveBeenCalledTimes(2);
+			await establishQuickTunnel(replacement, 'fresh-host');
+			expect(listener).toHaveBeenLastCalledWith('https://fresh-host.trycloudflare.com');
+			expect(tunnelManager.getStatus()).toMatchObject({
+				isRunning: true,
+				url: 'https://fresh-host.trycloudflare.com',
+				error: null,
+				health: { state: 'checking' },
+			});
+		});
+
+		it('does not restart while cloudflared still reports live edge connections', async () => {
+			const startPromise = tunnelManager.start(3000);
+			await new Promise((resolve) => setImmediate(resolve));
+			await establishQuickTunnel(mockProcess, 'busy-host');
+			await startPromise;
+
+			mocks.probes.ready.mockResolvedValue({ verdict: 'up', detail: null, connections: 4 });
+			mocks.probes.publicUrl.mockResolvedValue({ verdict: 'down', detail: 'Cloudflare 530' });
+
+			await vi.advanceTimersByTimeAsync(300_000);
+			expect(mockProcess.kill).not.toHaveBeenCalled();
+			expect(tunnelManager.getStatus().health).toMatchObject({
+				state: 'healthy',
+				edgeConnections: 4,
+			});
+		});
+
+		it('does not restart when the probes cannot tell (offline machine)', async () => {
+			const startPromise = tunnelManager.start(3000);
+			await new Promise((resolve) => setImmediate(resolve));
+			await establishQuickTunnel(mockProcess, 'offline-host');
+			await startPromise;
+
+			mocks.probes.ready.mockResolvedValue({ verdict: 'down', detail: 'no edge', connections: 0 });
+			mocks.probes.publicUrl.mockResolvedValue({
+				verdict: 'unknown',
+				detail: 'DNS lookup failed (ECONNREFUSED)',
+			});
+
+			await vi.advanceTimersByTimeAsync(300_000);
+			expect(mockProcess.kill).not.toHaveBeenCalled();
+		});
+
+		it('stop() ends the watchdog', async () => {
+			const startPromise = tunnelManager.start(3000);
+			await new Promise((resolve) => setImmediate(resolve));
+			await establishQuickTunnel(mockProcess, 'stopped-host');
+			await startPromise;
+
+			const stopPromise = tunnelManager.stop();
+			mockProcess.emit('exit', 0);
+			await stopPromise;
+			await vi.advanceTimersByTimeAsync(300_000);
+			expect(mocks.probes.publicUrl).not.toHaveBeenCalled();
+			expect(tunnelManager.getStatus().health).toBeUndefined();
 		});
 	});
 });

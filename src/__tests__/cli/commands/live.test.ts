@@ -89,11 +89,43 @@ describe('live commands', () => {
 				success: true,
 				live: true,
 				url: 'http://192.168.1.5:8080/tok',
-				tunnel: { running: true, url: 'https://abc.trycloudflare.com/tok', error: null },
+				tunnel: {
+					running: true,
+					url: 'https://abc.trycloudflare.com/tok',
+					error: null,
+					health: null,
+				},
 				namedTunnel: null,
 				stableLink: null,
 				cloudflaredInstalled: true,
 			});
+		});
+
+		it("shows the tunnel's health, so a dead quick tunnel is not reported as fine (#2422)", async () => {
+			const health = {
+				state: 'unreachable',
+				lastCheckedAt: 1,
+				downSince: 1,
+				edgeConnections: 0,
+				detail: 'abc.trycloudflare.com does not resolve (NXDOMAIN)',
+			};
+			const tunnel = { ...ON_TUNNEL.tunnel, health };
+			route({
+				live_status: [
+					{ ...ON_TUNNEL, tunnel },
+					{ ...ON_TUNNEL, tunnel },
+				],
+			});
+			await liveStatus({ json: true });
+			expect(lastJson(logSpy)).toMatchObject({ tunnel: { running: true, health } });
+
+			await liveStatus({});
+			const lines = logSpy.mock.calls.map((call) => String(call[0]));
+			expect(lines).toContainEqual(
+				expect.stringMatching(
+					/^ {2}Tunnel health: unreachable for .* \(0 edge connections\) - abc\.trycloudflare\.com does not resolve \(NXDOMAIN\)$/
+				)
+			);
 		});
 	});
 

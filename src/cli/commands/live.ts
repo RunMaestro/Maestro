@@ -14,7 +14,11 @@ import { sendSimpleCommand, failCommand } from '../services/session-command';
 import { formatSuccess } from '../output/formatter';
 import { isQuiet } from '../output/verbosity';
 import { resolveCliPath } from '../utils/parse';
-import type { LiveModeState, NamedTunnelSummary } from '../../shared/liveMode';
+import {
+	describeTunnelHealth,
+	type LiveModeState,
+	type NamedTunnelSummary,
+} from '../../shared/liveMode';
 import {
 	describeStableLinkBlocker,
 	isStableLinkAction,
@@ -110,6 +114,7 @@ function toJson(status: LiveStatusResult): Record<string, unknown> {
 			running: status.tunnel?.isRunning ?? false,
 			url: status.tunnel?.url ?? null,
 			error: status.tunnel?.error ?? null,
+			health: status.tunnel?.health ?? null,
 		},
 		namedTunnel: status.namedTunnel ?? null,
 		stableLink: status.stableLink ?? null,
@@ -130,6 +135,7 @@ function printStatus(status: LiveStatusResult, options: LiveOptions, headline?: 
 	const tunnel = status.tunnel;
 	if (tunnel?.isRunning && tunnel.url) {
 		console.log(`  Tunnel: ${tunnel.url}`);
+		if (tunnel.health) console.log(`  Tunnel health: ${describeTunnelHealth(tunnel.health)}`);
 	} else if (tunnel?.error) {
 		console.log(`  Tunnel: error - ${tunnel.error}`);
 	} else {

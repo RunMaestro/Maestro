@@ -1,4 +1,5 @@
 import type { StableLinkSummary } from './stableLink';
+import { formatDurationCompact } from './duration';
 
 /**
  * Live Mode state as main reports it: to `maestro-cli live status`, and to
@@ -14,6 +15,8 @@ export interface LiveModeState {
 		isRunning: boolean;
 		url: string | null;
 		error: string | null;
+		/** The health watchdog's view while the tunnel runs. Optional so older pushes still parse. */
+		health?: TunnelHealth;
 	};
 	/**
 	 * The user's own Cloudflare tunnel (fixed hostname), or null when Remote
@@ -25,6 +28,45 @@ export interface LiveModeState {
 	 * older pushes still parse.
 	 */
 	stableLink?: StableLinkSummary | null;
+}
+
+/** Where the tunnel health watchdog stands (see `src/main/tunnel-health.ts`). */
+export type TunnelHealthState = 'checking' | 'healthy' | 'unreachable' | 'restarting';
+
+/** The watchdog's view of a running tunnel, reported with the tunnel status. */
+export interface TunnelHealth {
+	state: TunnelHealthState;
+	/** Epoch ms of the last finished check, or null before the first. */
+	lastCheckedAt: number | null;
+	/** Epoch ms of the first check of the current down streak, or null. */
+	downSince: number | null;
+	/** cloudflared's edge connection count at the last check, when known. */
+	edgeConnections: number | null;
+	/** Why the tunnel is unreachable, or null while healthy. */
+	detail: string | null;
+}
+
+/** One line on the tunnel's health, for `maestro-cli live status`. */
+export function describeTunnelHealth(health: TunnelHealth, now: number = Date.now()): string {
+	const edges =
+		health.edgeConnections === null
+			? ''
+			: ` (${health.edgeConnections} edge connection${health.edgeConnections === 1 ? '' : 's'})`;
+	switch (health.state) {
+		case 'checking':
+			return `checking${health.detail ? ` - ${health.detail}` : ''}`;
+		case 'healthy':
+			return `healthy${edges}`;
+		case 'unreachable': {
+			const since =
+				health.downSince === null
+					? ''
+					: ` for ${formatDurationCompact(Math.max(0, now - health.downSince))}`;
+			return `unreachable${since}${edges}${health.detail ? ` - ${health.detail}` : ''}`;
+		}
+		case 'restarting':
+			return `restarting${health.detail ? ` - ${health.detail}` : ''}`;
+	}
 }
 
 // ============================================================================

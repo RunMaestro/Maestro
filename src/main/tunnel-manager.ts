@@ -3,12 +3,30 @@ import { logger } from './utils/logger';
 import { getCloudflaredPath, isCloudflaredInstalled, getExpandedEnv } from './utils/cliDetection';
 import { isWindows } from '../shared/platformDetection';
 import { isTunnelToken, type NamedTunnelConfig } from '../shared/liveMode';
+import {
+	TunnelHealthMonitor,
+	defaultTunnelHealthProbes,
+	parseMetricsAddress,
+	type TunnelHealth,
+	type TunnelHealthProbes,
+} from './tunnel-health';
+
+export type { TunnelHealth } from './tunnel-health';
 
 export interface TunnelStatus {
 	isRunning: boolean;
 	url: string | null;
 	error: string | null;
+	/** The health watchdog's view while the tunnel runs; absent otherwise. */
+	health?: TunnelHealth;
 }
+
+/**
+ * Loopback metrics server for cloudflared, on a port the OS picks. Its `/ready`
+ * endpoint reports the edge connection count to the health watchdog; the
+ * address cloudflared bound is read back from its log.
+ */
+const CLOUDFLARED_METRICS_ARGS = ['--metrics', '127.0.0.1:0'];
 
 export interface TunnelResult {
 	success: boolean;
@@ -78,21 +96,46 @@ export function buildCloudflaredInvocation(
 	// `localhost` can resolve to ::1 first.
 	const origin = `http://127.0.0.1:${port}`;
 	if (!named) {
-		return { args: ['tunnel', '--url', origin, '--protocol', 'http2'], env: baseEnv };
+		return {
+			args: ['tunnel', ...CLOUDFLARED_METRICS_ARGS, '--url', origin, '--protocol', 'http2'],
+			env: baseEnv,
+		};
 	}
 	const tunnel = named.tunnel.trim();
-	const runArgs = ['tunnel', '--protocol', 'http2', 'run', '--url', origin];
+	const runArgs = [
+		'tunnel',
+		...CLOUDFLARED_METRICS_ARGS,
+		'--protocol',
+		'http2',
+		'run',
+		'--url',
+		origin,
+	];
 	if (isTunnelToken(tunnel)) {
 		return { args: runArgs, env: { ...baseEnv, TUNNEL_TOKEN: tunnel } };
 	}
 	return { args: [...runArgs, tunnel], env: baseEnv };
 }
 
-class TunnelManager {
+export interface TunnelManagerOptions {
+	/** Health probes (tests pass fakes); defaults to the real loopback, DNS and HTTP probes. */
+	healthProbes?: TunnelHealthProbes;
+}
+
+export class TunnelManager {
 	private process: ChildProcess | null = null;
 	private url: string | null = null;
 	private error: string | null = null;
 	private stopping = false;
+
+	// Health watchdog for the current connection (null until it connects). It
+	// catches a cloudflared that stays alive but lost the edge, which exit
+	// supervision cannot see.
+	private health: TunnelHealthMonitor | null = null;
+	// Set when the watchdog kills cloudflared, so the exit reports why.
+	private healthRestartReason: string | null = null;
+
+	constructor(private readonly options: TunnelManagerOptions = {}) {}
 
 	// Supervision state. When `supervise` is true, an unexpected process exit
 	// triggers an automatic restart. `stop()` clears it so a user-initiated stop
@@ -186,6 +229,22 @@ class TunnelManager {
 			// Set when cloudflared reports a problem no restart can fix.
 			let fatalError: string | null = null;
 
+			// cloudflared can print its metrics address before or after the tunnel
+			// URL, so read it with its own listener that stays until it is found.
+			const proc = this.process;
+			let metricsAddress: string | null = null;
+			let metricsBuffer = '';
+			const handleMetricsOutput = (data: Buffer) => {
+				metricsBuffer = (metricsBuffer + data.toString()).slice(-4096);
+				metricsAddress = parseMetricsAddress(metricsBuffer);
+				if (metricsAddress) {
+					proc.stderr?.off('data', handleMetricsOutput);
+					proc.stdout?.off('data', handleMetricsOutput);
+				}
+			};
+			proc.stderr?.on('data', handleMetricsOutput);
+			proc.stdout?.on('data', handleMetricsOutput);
+
 			// Timeout after STARTUP_TIMEOUT_MS
 			const timeout = setTimeout(() => {
 				if (!resolved) {
@@ -242,6 +301,7 @@ class TunnelManager {
 					this.process?.stderr?.off('data', handleOutput);
 					this.process?.stdout?.off('data', handleOutput);
 					logger.info(`Tunnel established: ${this.url}`, 'TunnelManager');
+					this.startHealthMonitor(establishedUrl, () => metricsAddress, !named);
 					for (const listener of this.establishedListeners) listener(establishedUrl);
 					resolve({ success: true, url: this.url });
 				}
@@ -264,7 +324,14 @@ class TunnelManager {
 
 			this.process.on('exit', (code) => {
 				logger.info(`cloudflared exited with code ${code}`, 'TunnelManager');
-				const exitError = fatalError ?? `cloudflared exited unexpectedly (code ${code})`;
+				// A replacement process may already own the watchdog; stop it only
+				// when this process is still the current one.
+				if (this.process === proc) this.stopHealthMonitor();
+				const exitError =
+					fatalError ??
+					this.healthRestartReason ??
+					`cloudflared exited unexpectedly (code ${code})`;
+				this.healthRestartReason = null;
 				if (!resolved) {
 					resolved = true;
 					clearTimeout(timeout);
@@ -324,6 +391,39 @@ class TunnelManager {
 		}, delay);
 	}
 
+	/**
+	 * Watch the connection that just came up. When it stays unreachable, kill
+	 * cloudflared: the exit handler then restarts it under supervision, and the
+	 * new connection's URL reaches every `onEstablished` listener (the Stable
+	 * Link relay among them).
+	 */
+	private startHealthMonitor(
+		url: string,
+		metricsAddress: () => string | null,
+		nxdomainIsDown: boolean
+	): void {
+		this.stopHealthMonitor();
+		const monitor = new TunnelHealthMonitor({
+			url,
+			metricsAddress,
+			nxdomainIsDown,
+			probes: this.options.healthProbes ?? defaultTunnelHealthProbes,
+			onUnhealthy: (health) => {
+				if (this.health !== monitor || !this.supervise || this.stopping) return;
+				this.healthRestartReason = `Tunnel stopped answering (${health.detail ?? 'unreachable'}); restarting`;
+				logger.error(this.healthRestartReason, 'TunnelManager');
+				this.killCurrentProcess();
+			},
+		});
+		this.health = monitor;
+		monitor.start();
+	}
+
+	private stopHealthMonitor(): void {
+		this.health?.stop();
+		this.health = null;
+	}
+
 	/** Kill the current cloudflared process without touching supervision state. */
 	private killCurrentProcess(): void {
 		const proc = this.process;
@@ -355,6 +455,8 @@ class TunnelManager {
 			clearTimeout(this.restartTimer);
 			this.restartTimer = null;
 		}
+		this.stopHealthMonitor();
+		this.healthRestartReason = null;
 
 		if (this.process) {
 			logger.info('Stopping tunnel', 'TunnelManager');
@@ -404,10 +506,12 @@ class TunnelManager {
 	}
 
 	getStatus(): TunnelStatus {
+		const isRunning = this.process !== null && this.url !== null;
 		return {
-			isRunning: this.process !== null && this.url !== null,
+			isRunning,
 			url: this.url,
 			error: this.error,
+			...(isRunning && this.health ? { health: this.health.getHealth() } : {}),
 		};
 	}
 }
