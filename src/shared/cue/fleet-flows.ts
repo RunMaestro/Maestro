@@ -30,9 +30,9 @@
  * the two panels cannot disagree.
  */
 
-import type { CueEventType } from './contracts';
+import type { CueEventType, CueRunStatus } from './contracts';
 import type { CueFailureStreak } from './failure-streak';
-import type { CueAttentionGroup } from './fleet-attention';
+import type { CueAttentionGroup, CueAttentionKind } from './fleet-attention';
 import type { CueFleetChains } from './fleet-chains';
 import { formatDurationCompact } from '../duration';
 import { parseSubscriptionName } from './cue-summary';
@@ -111,13 +111,25 @@ const GROUP_OF_EVENT: Record<Exclude<CueEventType, 'agent.completed'>, CueFlowGr
 };
 
 /**
- * - ok: the newest run finished.
- * - failed: the newest run failed (an open failure streak).
- * - not-reached: the step above ran after this step's newest run, so the
- *   newest pass of the flow stopped before it (or has not got there yet).
+ * - ok: the newest run completed.
+ * - failed: the newest run failed (an open failure streak, the same one Needs
+ *   Attention lists).
+ * - running: the newest run has started and not ended.
+ * - stopped: the newest run ended without completing and is not part of a
+ *   failure streak (stopped by hand, or cut short when the app quit).
+ * - not-reached: the newest pass of the flow has not got here: a step above
+ *   ran after this step's newest run.
  * - never: no run in the history the database keeps.
+ * - unknown: run history could not be read, or a run carries no status.
  */
-export type CueFlowStepStatus = 'ok' | 'failed' | 'not-reached' | 'never';
+export type CueFlowStepStatus =
+	| 'ok'
+	| 'failed'
+	| 'running'
+	| 'stopped'
+	| 'not-reached'
+	| 'never'
+	| 'unknown';
 
 export interface CueFlowStep {
 	/** The subscription's fleet key. */
@@ -167,8 +179,12 @@ export interface CueFlow {
 	/** Top-level steps. One, except an agent's turns feeding several followers. */
 	steps: CueFlowStep[];
 	stepCount: number;
-	/** Number of the first step whose newest run failed, depth first. */
-	stoppedAtStep?: number;
+	/**
+	 * Number of the first step whose newest run failed, depth first. Where it
+	 * failed, not where the flow stopped: a child with no status filter still
+	 * runs after a failed step.
+	 */
+	failedAtStep?: number;
 	/** The root is switched off: nothing in the flow runs. */
 	enabled: boolean;
 	pipelineNames: string[];
@@ -198,6 +214,13 @@ export interface CueFlowsInput {
 	chains: CueFleetChains;
 	/** Newest run per `cueRunKey(sessionId, subscriptionName)`. */
 	lastRuns: ReadonlyMap<string, number>;
+	/** Status of that newest run, by the same key. A step is `ok` only on `completed`. */
+	lastStatuses: ReadonlyMap<string, CueRunStatus>;
+	/**
+	 * False when run history could not be read: a step with no run is then
+	 * `unknown`, not `never`. Defaults to true.
+	 */
+	historyAvailable?: boolean;
 	/**
 	 * Every open failure streak, at its alert threshold or not: the same list
 	 * Needs Attention reads, so each red step is one of its items.
@@ -337,8 +360,26 @@ function sameAgents(a: readonly string[], b: readonly string[]): boolean {
 	return a.length === b.length && a.every((id) => b.includes(id));
 }
 
+/** Status of the run `lastRunOf()` picks: the newest across the owner and its targets. */
+function newestRunStatus(
+	fs: CueFleetSubscription,
+	lastRuns: ReadonlyMap<string, number>,
+	lastStatuses: ReadonlyMap<string, CueRunStatus>
+): CueRunStatus | undefined {
+	let newest: { at: number; status?: CueRunStatus } | undefined;
+	for (const id of new Set([...fs.runsOn, fs.ownerId])) {
+		const key = cueRunKey(id, fs.sub.name);
+		const at = lastRuns.get(key);
+		if (at !== undefined && (newest === undefined || at > newest.at)) {
+			newest = { at, status: lastStatuses.get(key) };
+		}
+	}
+	return newest?.status;
+}
+
 export function buildCueFleetFlows(input: CueFlowsInput): CueFleetFlows {
-	const { fleetSubs, agents, chains, lastRuns, streaks } = input;
+	const { fleetSubs, agents, chains, lastRuns, lastStatuses, streaks } = input;
+	const historyKnown = input.historyAvailable !== false;
 	const agentName = (id: string) => agents.find((a) => a.id === id)?.name ?? id;
 	const ordered = [...fleetSubs].sort(
 		(a, b) => a.pipelineName.localeCompare(b.pipelineName) || a.sub.name.localeCompare(b.sub.name)
@@ -377,6 +418,8 @@ export function buildCueFleetFlows(input: CueFlowsInput): CueFleetFlows {
 		);
 
 	const placed = new Set<string>();
+	/** Set once every triggered flow is walked: what some trigger reaches. */
+	let reachable: ReadonlySet<string> | null = null;
 
 	/**
 	 * Walk one flow from its top-level steps. `trigger` names what starts the
@@ -392,11 +435,17 @@ export function buildCueFleetFlows(input: CueFlowsInput): CueFleetFlows {
 		const parentOf = new Map<string, string | null>();
 		let counter = 0;
 
+		/**
+		 * `passStart` is when the newest pass reached the step above: a step
+		 * whose newest run is older has not been reached by that pass. A step
+		 * the pass has not reached hands the same boundary down, so its own
+		 * older run never makes a step below it look current.
+		 */
 		const visit = (
 			key: string,
 			parentKey: string | null,
 			parentAgents: readonly string[] | null,
-			parentLastRun: number | undefined,
+			passStart: number | undefined,
 			path: readonly string[]
 		): CueFlowStep => {
 			const fs = byKey.get(key)!;
@@ -404,14 +453,24 @@ export function buildCueFleetFlows(input: CueFlowsInput): CueFleetFlows {
 			const { label, detail } = stepLabel(fs, number);
 			const lastRunMs = lastRunOf(fs, lastRuns);
 			const consecutiveFailures = failuresOf(fs);
+			const runStatus = newestRunStatus(fs, lastRuns, lastStatuses);
 			const status: CueFlowStepStatus =
 				consecutiveFailures > 0
 					? 'failed'
 					: lastRunMs === undefined
-						? 'never'
-						: parentLastRun !== undefined && lastRunMs < parentLastRun
+						? historyKnown
+							? 'never'
+							: 'unknown'
+						: passStart !== undefined && lastRunMs < passStart
 							? 'not-reached'
-							: 'ok';
+							: runStatus === 'completed'
+								? 'ok'
+								: runStatus === 'running'
+									? 'running'
+									: runStatus === undefined
+										? 'unknown'
+										: 'stopped';
+			const reached = lastRunMs !== undefined && status !== 'not-reached';
 			const step: CueFlowStep = {
 				key,
 				number,
@@ -439,16 +498,24 @@ export function buildCueFleetFlows(input: CueFlowsInput): CueFleetFlows {
 			const onPath = [...path, key];
 			for (const child of downstream.get(key) ?? []) {
 				if (!byKey.has(child)) continue;
+				// An orphan row stops where a trigger already reaches: that step
+				// is not orphaned, and its own row shows it.
+				if (trigger === 'orphan' && reachable?.has(child)) continue;
 				if (onPath.includes(child)) {
 					step.loopsBackTo.push(inFlow.get(child)!.label);
 				} else if (!inFlow.has(child)) {
-					step.children.push(visit(child, key, fs.runsOn, lastRunMs, onPath));
+					step.children.push(visit(child, key, fs.runsOn, reached ? lastRunMs : passStart, onPath));
 				}
 			}
 			return step;
 		};
 
-		const steps = tops.map((key) => visit(key, null, parentAgentIds, undefined, []));
+		// A top an earlier top already reached (it listens to both) is drawn
+		// once, under that top.
+		const steps: CueFlowStep[] = [];
+		for (const key of tops) {
+			if (!inFlow.has(key)) steps.push(visit(key, null, parentAgentIds, undefined, []));
+		}
 
 		// Other sources of each step, now that every step has its number.
 		for (const step of inFlow.values()) {
@@ -493,7 +560,7 @@ export function buildCueFleetFlows(input: CueFlowsInput): CueFleetFlows {
 			...(lastRunMs !== undefined ? { lastRunMs } : {}),
 			steps,
 			stepCount: all.length,
-			...(firstFailed ? { stoppedAtStep: firstFailed.number } : {}),
+			...(firstFailed ? { failedAtStep: firstFailed.number } : {}),
 			enabled: steps.some((s) => s.enabled),
 			pipelineNames: Array.from(new Set(all.map((s) => s.pipelineName))).sort((a, b) =>
 				a.localeCompare(b)
@@ -536,6 +603,8 @@ export function buildCueFleetFlows(input: CueFlowsInput): CueFleetFlows {
 			walk(tops, [node.agentId], nodeId)
 		);
 	}
+
+	reachable = new Set(placed);
 
 	// 3. Whatever no trigger reaches. Entry points first (steps whose sources
 	// are all placed, off or missing), then any loop nothing enters.
@@ -593,6 +662,8 @@ export function buildCueFleetFlows(input: CueFlowsInput): CueFleetFlows {
 	};
 }
 
+const FAILURE_KINDS: ReadonlySet<CueAttentionKind> = new Set(['failing', 'failed-last-run']);
+
 /**
  * Mark each flow that has a step in a Needs Attention group that is not
  * muted: the "Needs attention" filter then shows exactly the rows that panel
@@ -608,8 +679,14 @@ export function applyCueAttentionToFlows(
 	for (const group of attention) {
 		if (group.severity === 'muted') continue;
 		for (const item of group.items) {
-			keys.add(item.key);
-			if (item.subscriptionName) runKeys.add(cueRunKey(item.sessionId, item.subscriptionName));
+			// A failure item names the agent the run happened on; every other item
+			// names one subscription by its fleet key. Matching those by name too
+			// would flag a different subscription that shares the name.
+			if (FAILURE_KINDS.has(group.kind) && item.subscriptionName) {
+				runKeys.add(cueRunKey(item.sessionId, item.subscriptionName));
+			} else {
+				keys.add(item.key);
+			}
 		}
 	}
 	const flagged = (step: CueFlowStep): boolean =>

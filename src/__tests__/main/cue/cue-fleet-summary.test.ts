@@ -105,6 +105,7 @@ function makeSources(overrides: Partial<CueFleetSources> = {}): CueFleetSources 
 		getActiveRunCount: () => 0,
 		getRetentionDays: () => 7,
 		getFailureStreaks: () => [],
+		getStoredFailureStreaks: () => [],
 		getAgents: () => [
 			{ id: 'alpha', name: 'Alpha', projectRoot: '/projects/shared' },
 			{ id: 'bravo', name: 'Bravo', projectRoot: '/projects/shared' },
@@ -128,12 +129,14 @@ beforeEach(() => {
 			subscriptionName: 'Inbox Sweep',
 			triggerCount: 12,
 			lastTriggered: NOW - 30 * MIN,
+			lastStatus: 'completed',
 		},
 		{
 			sessionId: 'bravo',
 			subscriptionName: 'Nightly Digest',
 			triggerCount: 3,
 			lastTriggered: at(9, 5),
+			lastStatus: 'completed',
 		},
 	]);
 });
@@ -840,7 +843,13 @@ describe('heartbeat phase', () => {
 		});
 		// A manual run at 10:25 would put the next fire at 11:25; the timer says 10:50.
 		db.getCueSubscriptionTriggerStats.mockReturnValue([
-			{ sessionId: 'alpha', subscriptionName: 'Pulse', triggerCount: 3, lastTriggered: at(10, 25) },
+			{
+				sessionId: 'alpha',
+				subscriptionName: 'Pulse',
+				triggerCount: 3,
+				lastTriggered: at(10, 25),
+				lastStatus: 'completed',
+			},
 		]);
 		const getNextFireAt = vi.fn((sessionId: string, name: string) =>
 			sessionId === 'alpha' && name === 'Pulse' ? at(10, 50) : null
@@ -931,12 +940,19 @@ describe('pipelines across cue.yaml files', () => {
 			source_sub: 'start',
 		});
 		db.getCueSubscriptionTriggerStats.mockReturnValue([
-			{ sessionId: 'alpha', subscriptionName: 'start', triggerCount: 4, lastTriggered: NOW - HOUR },
+			{
+				sessionId: 'alpha',
+				subscriptionName: 'start',
+				triggerCount: 4,
+				lastTriggered: NOW - HOUR,
+				lastStatus: 'completed',
+			},
 			{
 				sessionId: 'bravo',
 				subscriptionName: 'next',
 				triggerCount: 4,
 				lastTriggered: NOW - 50 * MIN,
+				lastStatus: 'failed',
 			},
 		]);
 		const summary = getCueFleetSummary(
@@ -973,7 +989,7 @@ describe('pipelines across cue.yaml files', () => {
 			nextFireMs: NOW + 10 * MIN,
 			lastRunMs: NOW - HOUR,
 			stepCount: 2,
-			stoppedAtStep: 2,
+			failedAtStep: 2,
 			needsAttention: true,
 		});
 		expect(flow.steps[0].status).toBe('ok');
@@ -1080,6 +1096,78 @@ describe('pipelines across cue.yaml files', () => {
 				)
 				.map((f) => f.id)
 		);
+	});
+
+	it('keeps a failed step failed while Cue is off, from the streaks history still holds', () => {
+		const sweep = { ...inboxSweep, agent_id: 'alpha' };
+		const stored: CueFailureStreak = {
+			sessionId: 'alpha',
+			sessionName: 'Alpha',
+			subscriptionName: 'Inbox Sweep',
+			consecutiveFailures: 3,
+			firstFailedAt: new Date(NOW - 2 * HOUR).toISOString(),
+			lastFailedAt: new Date(NOW - 30 * MIN).toISOString(),
+			lastStatus: 'failed',
+			alertThreshold: 3,
+			failing: true,
+		};
+		db.getCueSubscriptionTriggerStats.mockReturnValue([
+			{
+				sessionId: 'alpha',
+				subscriptionName: 'Inbox Sweep',
+				triggerCount: 3,
+				lastTriggered: NOW - 30 * MIN,
+				lastStatus: 'failed',
+			},
+		]);
+		const summary = getCueFleetSummary(
+			makeSources({
+				isEnabled: () => false,
+				getGraphData: () => [graphSession('alpha', 'Alpha', [sweep])],
+				// Stopping the engine cleared its live streaks.
+				getFailureStreaks: () => [],
+				getStoredFailureStreaks: () => [stored],
+			}),
+			NOW
+		);
+		const step = summary.flows.flows[0].steps[0];
+		expect(step.status).toBe('failed');
+		expect(summary.attention.find((g) => g.kind === 'failing')?.items).toEqual([
+			expect.objectContaining({ sessionId: 'alpha', subscriptionName: 'Inbox Sweep' }),
+		]);
+	});
+
+	it('reads the newest run status from history: a run still going is running, not ok', () => {
+		const sweep = { ...inboxSweep, agent_id: 'alpha' };
+		db.getCueSubscriptionTriggerStats.mockReturnValue([
+			{
+				sessionId: 'alpha',
+				subscriptionName: 'Inbox Sweep',
+				triggerCount: 1,
+				lastTriggered: NOW - MIN,
+				lastStatus: 'running',
+			},
+		]);
+		const summary = getCueFleetSummary(
+			makeSources({ getGraphData: () => [graphSession('alpha', 'Alpha', [sweep])] }),
+			NOW
+		);
+		expect(summary.flows.flows[0].steps[0].status).toBe('running');
+	});
+
+	it('gives a one-shot task its date however far ahead it is', () => {
+		const fireAt = NOW + 20 * 24 * HOUR;
+		const once = sub({
+			name: 'Launch',
+			event: 'time.once',
+			fire_at: new Date(fireAt).toISOString(),
+			agent_id: 'alpha',
+		});
+		const summary = getCueFleetSummary(
+			makeSources({ getGraphData: () => [graphSession('alpha', 'Alpha', [once])] }),
+			NOW
+		);
+		expect(summary.flows.flows[0]).toMatchObject({ kind: 'once', nextFireMs: fireAt });
 	});
 
 	it('leaves the next fire out while the engine is off', () => {

@@ -195,6 +195,7 @@ describe('deriveCueAttention', () => {
 				agents: AGENTS,
 				chains: buildCueFleetChains(fleetSubs, AGENTS),
 				lastRuns: new Map(),
+				lastStatuses: new Map(),
 				streaks: [],
 			}).flows;
 

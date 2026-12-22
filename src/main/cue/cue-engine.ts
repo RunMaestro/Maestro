@@ -44,6 +44,7 @@ import { createCueActivityLog } from './cue-activity-log';
 import {
 	createCueFailureStreakTracker,
 	failureStreakPayload,
+	type CueFailureStreakSeed,
 	type CueFailureStreakTracker,
 } from './cue-failure-streak';
 import {
@@ -1138,6 +1139,7 @@ export class CueEngine {
 			getRetentionDays: () =>
 				resolveCueHistoryRetentionDays(this.deps.getCueHistoryRetentionDays?.()),
 			getFailureStreaks: () => this.getFailureStreaks(),
+			getStoredFailureStreaks: () => this.getStoredFailureStreaks(),
 			getAgents: () => this.deps.getSessions(),
 			getNextFireAt: (sessionId, subscriptionName) =>
 				this.registry
@@ -1795,22 +1797,38 @@ export class CueEngine {
 	 */
 	private seedFailureStreaks(): void {
 		try {
-			const sessionNamesById = new Map(this.deps.getSessions().map((s) => [s.id, s.name]));
-			this.failureStreaks.seed(
-				getCueFailureStreakRecords(ORPHANED_RUN_MESSAGE).map((record) => ({
-					sessionId: record.sessionId,
-					sessionName: sessionNamesById.get(record.sessionId) ?? record.sessionId,
-					subscriptionName: record.subscriptionName,
-					consecutiveFailures: record.consecutiveFailures,
-					firstFailedAt: new Date(record.firstFailedAt).toISOString(),
-					lastFailedAt: new Date(record.lastFailedAt).toISOString(),
-					lastStatus: record.lastStatus,
-					lastError: record.lastError ?? undefined,
-				}))
-			);
+			this.failureStreaks.seed(this.readStoredFailureStreaks());
 		} catch (err) {
 			captureException(err, { operation: 'cue:failureStreakSeed' });
 		}
+	}
+
+	/** Open failure streaks as `cue_events` records them: what a start seeds from. */
+	private readStoredFailureStreaks(): CueFailureStreakSeed[] {
+		const sessionNamesById = new Map(this.deps.getSessions().map((s) => [s.id, s.name]));
+		return getCueFailureStreakRecords(ORPHANED_RUN_MESSAGE).map((record) => ({
+			sessionId: record.sessionId,
+			sessionName: sessionNamesById.get(record.sessionId) ?? record.sessionId,
+			subscriptionName: record.subscriptionName,
+			consecutiveFailures: record.consecutiveFailures,
+			firstFailedAt: new Date(record.firstFailedAt).toISOString(),
+			lastFailedAt: new Date(record.lastFailedAt).toISOString(),
+			lastStatus: record.lastStatus,
+			lastError: record.lastError ?? undefined,
+		}));
+	}
+
+	/**
+	 * The streaks a start would seed, judged against the thresholds in force,
+	 * without touching the live tracker. For the Dashboard while Cue is off:
+	 * stopping clears the live streaks, but the runs still failed.
+	 */
+	getStoredFailureStreaks(): CueFailureStreak[] {
+		const tracker = createCueFailureStreakTracker((sessionId) =>
+			this.failureAlertThresholdFor(sessionId)
+		);
+		tracker.seed(this.readStoredFailureStreaks());
+		return tracker.list();
 	}
 
 	/**

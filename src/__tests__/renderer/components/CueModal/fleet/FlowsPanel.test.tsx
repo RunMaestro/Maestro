@@ -39,18 +39,34 @@ function withSingles(): CueFleetFlows {
 	};
 }
 
-function renderPanel(flows: CueFleetFlows = makeFlows(), onOpenPipeline = vi.fn()) {
-	render(
+function panel(
+	flows: CueFleetFlows,
+	onOpenPipeline: (name: string) => void,
+	historyAvailable?: boolean
+) {
+	return (
 		<LayerStackProvider>
 			<FlowsPanel
 				theme={mockTheme}
 				flows={flows}
 				nowMs={FLEET_NOW_MS}
+				historyAvailable={historyAvailable}
 				onOpenPipeline={onOpenPipeline}
 			/>
 		</LayerStackProvider>
 	);
-	return { onOpenPipeline };
+}
+
+function renderPanel(
+	flows: CueFleetFlows = makeFlows(),
+	onOpenPipeline = vi.fn(),
+	historyAvailable?: boolean
+) {
+	const { rerender } = render(panel(flows, onOpenPipeline, historyAvailable));
+	return {
+		onOpenPipeline,
+		rerender: (next: CueFleetFlows) => rerender(panel(next, onOpenPipeline, historyAvailable)),
+	};
 }
 
 const rowPipelines = () =>
@@ -98,7 +114,7 @@ describe('FlowsPanel', () => {
 				.map((c) => c.textContent)
 		).toEqual(['Alpha', 'Bravo']);
 		expect(row).toHaveTextContent('2 steps');
-		expect(row).toHaveTextContent('stopped at step 1');
+		expect(row).toHaveTextContent('failed at step 1');
 	});
 
 	it('marks a loop, a second source, and a switched-off step', () => {
@@ -202,6 +218,47 @@ describe('FlowsPanel', () => {
 		const rows = screen.getAllByTestId('cue-flow-row');
 		// The digest chain hands off to Bravo; the heartbeat runs on Bravo.
 		expect(rows.map((r) => r.getAttribute('data-kind'))).toEqual(['schedule', 'heartbeat']);
+	});
+
+	it('drops an agent pick once that agent has no flow left, instead of hiding every row', () => {
+		const { rerender } = renderPanel();
+		fireEvent.click(screen.getByTestId('cue-flows-agent'));
+		fireEvent.click(
+			screen.getAllByTestId('cue-flows-agent-option').find((o) => o.textContent?.includes('Bravo'))!
+		);
+		const without = makeFlows();
+		without.flows = without.flows.filter((f) => !f.agentIds.includes('bravo'));
+		without.totalPipelines = new Set(without.flows.flatMap((f) => f.pipelineNames)).size;
+		expect(without.flows.length).toBeGreaterThan(0);
+		rerender(without);
+		expect(screen.getAllByTestId('cue-flow-row')).toHaveLength(without.flows.length);
+		expect(screen.queryByText('No flow matches this filter.')).not.toBeInTheDocument();
+	});
+
+	it('lets a step row wrap, so several agent chips never squeeze the step name away', () => {
+		renderPanel();
+		for (const step of screen.getAllByTestId('cue-flow-step')) {
+			expect(step.className).toContain('flex-wrap');
+		}
+	});
+
+	it('does not say never ran or never fired when run history could not be read', () => {
+		const flows = makeFlows();
+		renderPanel(flows, vi.fn(), false);
+		const quiet = screen.getAllByTestId('cue-flow-row').find((r) => r.dataset.kind === 'file')!;
+		expect(quiet).not.toHaveTextContent(/never (ran|fired)/);
+		expect(quiet).toHaveTextContent('run history unavailable');
+	});
+
+	it('shows a running step and a stopped one in their own words', () => {
+		const flows = makeFlows();
+		const [first] = flows.flows[0].steps;
+		first.status = 'running';
+		first.children[0].status = 'stopped';
+		renderPanel(flows);
+		const steps = within(screen.getAllByTestId('cue-flow-row')[0]).getAllByTestId('cue-flow-step');
+		expect(steps[0]).toHaveTextContent('running');
+		expect(steps[1]).toHaveTextContent('stopped before it finished');
 	});
 
 	it('says so when no flow matches, and keeps the legend', () => {

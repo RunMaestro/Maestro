@@ -214,7 +214,7 @@ export function makeFlows(): CueFleetFlows {
 				event: 'time.scheduled',
 				trigger: 'Daily 02:00',
 				nextFireMs: FLEET_NOW_MS + 11 * HOUR_MS + 40 * 60_000,
-				stoppedAtStep: 1,
+				failedAtStep: 1,
 				needsAttention: true,
 				steps: [
 					makeStep({

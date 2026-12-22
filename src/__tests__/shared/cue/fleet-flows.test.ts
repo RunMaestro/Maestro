@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { CueSubscription } from '../../../shared/cue/contracts';
+import type { CueRunStatus, CueSubscription } from '../../../shared/cue/contracts';
 import type { CueFailureStreak } from '../../../shared/cue/failure-streak';
 import type { CueAttentionGroup } from '../../../shared/cue/fleet-attention';
 import { buildCueFleetChains } from '../../../shared/cue/fleet-chains';
@@ -79,12 +79,15 @@ function build(
 	fleetSubs: CueFleetSubscription[],
 	overrides: Partial<Omit<CueFlowsInput, 'fleetSubs' | 'chains'>> = {}
 ) {
+	const lastRuns = overrides.lastRuns ?? new Map<string, number>();
 	return buildCueFleetFlows({
 		nowMs: NOW,
 		fleetSubs,
 		agents: AGENTS,
 		chains: buildCueFleetChains(fleetSubs, AGENTS),
-		lastRuns: new Map(),
+		lastRuns,
+		// Every recorded run completed, unless a test says otherwise.
+		lastStatuses: new Map(Array.from(lastRuns.keys(), (key) => [key, 'completed' as const])),
 		streaks: [],
 		...overrides,
 	});
@@ -306,7 +309,7 @@ describe('buildCueFleetFlows', () => {
 		const flow = result.flows[0];
 		expect(allSteps(flow).map((s) => s.status)).toEqual(['ok', 'ok', 'failed', 'not-reached']);
 		expect(allSteps(flow)[2].consecutiveFailures).toBe(2);
-		expect(flow.stoppedAtStep).toBe(3);
+		expect(flow.failedAtStep).toBe(3);
 		expect(flow.lastRunMs).toBe(NOW - 2 * HOUR);
 		// Needs Attention decides that, after it reads these rows.
 		expect(flow.needsAttention).toBe(false);
@@ -327,7 +330,7 @@ describe('buildCueFleetFlows', () => {
 		];
 		const group = (severity: CueAttentionGroup['severity']): CueAttentionGroup[] => [
 			{
-				kind: severity === 'muted' ? 'awaiting-event' : 'overdue',
+				kind: severity === 'muted' ? 'awaiting-event' : 'failed-last-run',
 				label: 'x',
 				severity,
 				items: [
@@ -377,6 +380,103 @@ describe('buildCueFleetFlows', () => {
 		expect(result.totalPipelines).toBe(7);
 		const placed = new Set(result.flows.flatMap((f) => allSteps(f).map((s) => s.key)));
 		expect(placed.size).toBe(fleetSubs.length);
+	});
+});
+
+describe('review fixes', () => {
+	it('reports a run that has not completed as running or stopped, never ok', () => {
+		const flows = [fs('root', 'Runs', 'a', { event: 'cli.trigger' })];
+		const lastRuns = new Map([[cueRunKey('a', 'root'), NOW - HOUR]]);
+		const statusWith = (status: CueRunStatus | undefined) =>
+			allSteps(
+				build(flows, {
+					lastRuns,
+					lastStatuses: new Map(status ? [[cueRunKey('a', 'root'), status]] : []),
+				}).flows[0]
+			)[0].status;
+		expect(statusWith('completed')).toBe('ok');
+		expect(statusWith('running')).toBe('running');
+		expect(statusWith('stopped')).toBe('stopped');
+		// Ended badly with no open streak (cut short when the app quit).
+		expect(statusWith('failed')).toBe('stopped');
+		expect(statusWith(undefined)).toBe('unknown');
+	});
+
+	it('says unknown, not never, when run history could not be read', () => {
+		const flows = [fs('root', 'Runs', 'a', { event: 'cli.trigger' })];
+		expect(allSteps(build(flows, { historyAvailable: false }).flows[0])[0].status).toBe('unknown');
+		expect(allSteps(build(flows).flows[0])[0].status).toBe('never');
+	});
+
+	it('keeps the newest pass boundary through a step it has not reached', () => {
+		const flows = [
+			fs('root', 'Pass', 'a', { event: 'cli.trigger' }),
+			listener('middle', 'Pass', 'a', 'Alpha', 'root'),
+			listener('tail', 'Pass', 'a', 'Alpha', 'middle'),
+		];
+		// The old pass ran root, middle, tail at 0, 10, 20; the new one has
+		// started the root at 100 and reached neither step below it.
+		const lastRuns = new Map([
+			[cueRunKey('a', 'root'), NOW + 100],
+			[cueRunKey('a', 'middle'), NOW + 10],
+			[cueRunKey('a', 'tail'), NOW + 20],
+		]);
+		expect(allSteps(build(flows, { lastRuns }).flows[0]).map((s) => s.status)).toEqual([
+			'ok',
+			'not-reached',
+			'not-reached',
+		]);
+	});
+
+	it('draws a top-level step once when an earlier top already reaches it', () => {
+		// Delta (outside Cue) starts left on Alpha; merge on Bravo listens to
+		// Delta and to any Alpha run, so left also reaches it.
+		const left = listener('left', 'Join', 'a', 'Delta');
+		const merge = listener('merge', 'Join', 'b', ['Delta', 'Alpha']);
+		const result = build([left, merge]);
+		const flow = result.flows.find((f) => f.kind === 'agent')!;
+		expect(outline(flow)).toEqual(['left', '  merge']);
+		expect(flow.stepCount).toBe(2);
+		expect(allSteps(flow)).toHaveLength(flow.stepCount);
+	});
+
+	it('stops an orphan row at a step a trigger already reaches', () => {
+		const a = fs('a', 'Mixed', 'a', { event: 'cli.trigger', enabled: false });
+		const d = fs('d', 'Mixed', 'a', { event: 'cli.trigger' });
+		const b = listener('b', 'Mixed', 'a', 'Alpha', 'a');
+		// Runs after any Alpha completion: d reaches it, so does b.
+		const c = listener('c', 'Mixed', 'b', 'Alpha');
+		const result = build([a, d, b, c]);
+		const orphan = result.flows.find((f) => f.kind === 'orphan')!;
+		expect(outline(orphan)).toEqual(['b']);
+		const fromD = result.flows.find((f) => f.id.endsWith(d.key))!;
+		expect(outline(fromD)).toEqual(['d', '  c']);
+	});
+
+	it('matches a non-failure attention item by its key, not by a shared name', () => {
+		// Alpha owns an orphan `sync`; Bravo owns a healthy `sync` that fans out to Alpha.
+		const orphanSync = listener('sync', 'Orphan Sync', 'a', 'Alpha', 'gone');
+		const healthy = fs('sync', 'Healthy Sync', 'b', { event: 'cli.trigger' }, ['a']);
+		const built = build([orphanSync, healthy]);
+		const unreachable: CueAttentionGroup[] = [
+			{
+				kind: 'unreachable',
+				label: 'x',
+				severity: 'warning',
+				items: [
+					{
+						key: orphanSync.key,
+						sessionId: 'a',
+						sessionName: 'Alpha',
+						subscriptionName: 'sync',
+						detail: '',
+					},
+				],
+			},
+		];
+		const flagged = applyCueAttentionToFlows(built, unreachable).flows;
+		expect(flagged.find((f) => f.kind === 'orphan')!.needsAttention).toBe(true);
+		expect(flagged.find((f) => f.kind === 'cli')!.needsAttention).toBe(false);
 	});
 });
 

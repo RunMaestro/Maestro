@@ -168,6 +168,7 @@ export function CueDashboard({
 						theme={theme}
 						flows={fleet.flows}
 						nowMs={fleet.generatedAtMs}
+						historyAvailable={fleet.historyAvailable !== false}
 						onOpenPipeline={onOpenPipeline}
 					/>
 				</>

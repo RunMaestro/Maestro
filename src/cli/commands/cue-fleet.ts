@@ -98,8 +98,11 @@ function fail(error: unknown, json?: boolean): never {
 const STEP_MARK: Record<CueFlowStep['status'], string> = {
 	ok: 'ok  ',
 	failed: 'FAIL',
+	running: 'RUN ',
+	stopped: 'STOP',
 	'not-reached': '--  ',
 	never: '--  ',
+	unknown: '??  ',
 };
 
 function stepLine(step: CueFlowStep): string {
@@ -130,23 +133,27 @@ function printFlows(summary: CueFleetSummary): void {
 		if (group.length === 0) continue;
 		console.log(`  ${CUE_FLOW_GROUP_LABELS[kind]}`);
 		for (const flow of group) {
+			// With no run history there is no last fire to tell, and no "never".
 			const when =
 				flow.nextFireMs !== undefined
 					? describeNextFire(flow.nextFireMs, summary.generatedAtMs)
 					: flow.lastRunMs !== undefined
 						? `last ${formatDurationCompact(summary.generatedAtMs - flow.lastRunMs)} ago`
-						: kind === 'orphan'
+						: kind === 'orphan' || summary.historyAvailable === false
 							? undefined
 							: 'never fired';
 			const head = [flow.trigger, flow.triggerDetail, when, flow.enabled ? undefined : 'off']
 				.filter(Boolean)
 				.join(' · ');
-			const stopped =
-				flow.stoppedAtStep !== undefined && flow.stepCount > 1
-					? `, stopped at step ${flow.stoppedAtStep}`
+			const failed =
+				flow.failedAtStep !== undefined && flow.stepCount > 1
+					? `, failed at step ${flow.failedAtStep}`
 					: '';
+			// Step labels can be custom words; the pipeline names say which
+			// pipelines the row is, as the old chain list did.
+			const pipelines = `${flow.pipelineNames.length === 1 ? 'pipeline' : 'pipelines'} ${flow.pipelineNames.join(', ')}`;
 			console.log(
-				`    ${head}  (${flow.stepCount} step${flow.stepCount === 1 ? '' : 's'}${stopped})`
+				`    ${head}  (${flow.stepCount} step${flow.stepCount === 1 ? '' : 's'}${failed}) · ${pipelines}`
 			);
 			for (const step of flow.steps) printStep(step, 0);
 		}

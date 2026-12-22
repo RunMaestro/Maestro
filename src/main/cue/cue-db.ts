@@ -12,6 +12,7 @@ import * as fs from 'fs';
 import { resolveUserDataDir } from '../../shared/userDataDir';
 import { fileTimestampSlug } from '../../shared/formatters';
 import { captureException } from '../utils/sentry';
+import type { CueRunStatus } from '../../shared/cue/contracts';
 
 const LOG_CONTEXT = '[CueDB]';
 
@@ -987,6 +988,8 @@ export interface CueSubscriptionTriggerStat {
 	triggerCount: number;
 	/** `created_at` of the newest run (epoch ms). */
 	lastTriggered: number;
+	/** Status of that newest run: `completed`, `failed`, `running`, ... */
+	lastStatus: CueRunStatus;
 }
 
 /**
@@ -1029,7 +1032,9 @@ export function getCueSubscriptionTriggerStats(): CueSubscriptionTriggerStat[] {
 		.prepare(
 			`SELECT session_id, subscription_name,
 				COUNT(*) AS trigger_count,
-				MAX(created_at) AS last_triggered
+				MAX(created_at) AS last_triggered,
+				-- SQLite takes a bare column from the row MAX() picked: the newest run.
+				status AS last_status
 			FROM cue_events
 			WHERE status != 'timeout' OR NOT ${CUE_EVENT_DROPPED_FROM_QUEUE_SQL}
 			GROUP BY session_id, subscription_name`
@@ -1039,12 +1044,14 @@ export function getCueSubscriptionTriggerStats(): CueSubscriptionTriggerStat[] {
 		subscription_name: string;
 		trigger_count: number;
 		last_triggered: number;
+		last_status: CueRunStatus;
 	}>;
 	return rows.map((row) => ({
 		sessionId: row.session_id,
 		subscriptionName: row.subscription_name,
 		triggerCount: row.trigger_count,
 		lastTriggered: row.last_triggered,
+		lastStatus: row.last_status,
 	}));
 }
 

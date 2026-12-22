@@ -230,7 +230,7 @@ function makeSummary(overrides: Partial<CueFleetSummary> = {}): CueFleetSummary 
 						},
 					],
 					stepCount: 2,
-					stoppedAtStep: 2,
+					failedAtStep: 2,
 					enabled: true,
 					pipelineNames: ['Inbox Sweep', 'Nightly Digest'],
 					agentIds: ['alpha', 'bravo'],
@@ -396,14 +396,17 @@ describe('cue fleet', () => {
 			expect(out).not.toMatch(/Inbox Sweep \/ Inbox Sweep$/m);
 			expect(out).toContain('Flows: 3 pipelines · 2 chain');
 			expect(out).toContain('  On a schedule');
-			expect(out).toContain('    Daily 14:00 · next in 3h 30m  (2 steps, stopped at step 2)');
+			// The pipelines it is made of, as the old chain list printed them.
+			expect(out).toContain(
+				'    Daily 14:00 · next in 3h 30m  (2 steps, failed at step 2) · pipelines Inbox Sweep, Nightly Digest'
+			);
 			expect(out).toContain('      ok   [Alpha] Nightly Digest · "pull overnight mail"');
 			expect(out).toContain(
 				'      FAIL -> [Bravo] step 2 · failed 3 runs · hands off to another agent'
 			);
 			// The orphan group is listed last, with why nothing reaches it.
 			expect(out).toMatch(
-				/No trigger reaches it\n {4}Source switched off · waits on "draft", which is off {2}\(1 step\)/
+				/No trigger reaches it\n {4}Source switched off · waits on "draft", which is off {2}\(1 step\) · pipeline Weekly Notes/
 			);
 			expect(out).not.toContain('What triggers what');
 			expect(out).toContain('Needs attention');
@@ -475,6 +478,32 @@ describe('cue fleet', () => {
 			expect(out).toContain('run history unavailable');
 			expect(out).toContain('Run history is unavailable: the Cue database could not be read.');
 			expect(out).not.toMatch(/\d+ runs, last 24h/);
+		});
+
+		it('does not say never fired when run history could not be read', async () => {
+			const quiet = (historyAvailable: boolean) => {
+				const summary = makeSummary({ historyAvailable });
+				summary.flows.flows.push({
+					...summary.flows.flows[0],
+					id: 'quiet',
+					kind: 'cli',
+					trigger: 'From CLI',
+					triggerDetail: undefined,
+					nextFireMs: undefined,
+					lastRunMs: undefined,
+					failedAtStep: undefined,
+				});
+				return summary;
+			};
+			mockBridge({ type: 'cue_fleet', summary: quiet(true) });
+			await cueFleet({});
+			expect(logged()).toMatch(/ {4}From CLI · never fired {2}\(/);
+
+			logSpy.mockClear();
+			mockBridge({ type: 'cue_fleet', summary: quiet(false) });
+			await cueFleet({});
+			expect(logged()).toMatch(/ {4}From CLI {2}\(/);
+			expect(logged()).not.toContain('never fired');
 		});
 
 		it('lists what ran in one hour, naming runs no cue.yaml declares any more', async () => {

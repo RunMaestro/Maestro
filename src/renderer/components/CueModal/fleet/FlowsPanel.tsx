@@ -34,6 +34,7 @@ import {
 	type CueFlow,
 	type CueFlowGroupKind,
 	type CueFlowStep,
+	type CueFlowStepStatus,
 } from '../../../../shared/cue/fleet-flows';
 import type { CueEventType } from '../../../../shared/cue/contracts';
 import { formatCount } from '../../../../shared/formatters';
@@ -78,14 +79,39 @@ function iconFor(kind: CueFlowGroupKind, event?: CueEventType): LucideIcon {
 
 const ago = (ms: number) => formatRelativeTime(new Date(ms).toISOString());
 
-/** The line under a trigger: when it fires next, or when it last fired. */
-function triggerWhen(flow: CueFlow, nowMs: number): string | undefined {
+/**
+ * The line under a trigger: when it fires next, or when it last fired. With
+ * no run history there is no last fire to tell, and no "never" either.
+ */
+function triggerWhen(flow: CueFlow, nowMs: number, historyKnown: boolean): string | undefined {
 	if (flow.nextFireMs !== undefined) {
 		return describeNextFire(flow.nextFireMs, nowMs);
 	}
 	if (flow.kind === 'orphan') return undefined;
-	return flow.lastRunMs !== undefined ? `last ${ago(flow.lastRunMs)}` : 'never fired';
+	if (flow.lastRunMs !== undefined) return `last ${ago(flow.lastRunMs)}`;
+	return historyKnown ? 'never fired' : undefined;
 }
+
+const STEP_STATUS_WORDS: Record<CueFlowStepStatus, string> = {
+	ok: 'completed',
+	failed: 'failed',
+	running: 'running now',
+	stopped: 'stopped before it finished',
+	'not-reached': 'not reached by the newest pass',
+	never: 'never ran',
+	unknown: 'unknown',
+};
+
+/** The dot for a step: green ok, red failed, yellow running, grey for the rest. */
+const STEP_DOT: Record<CueFlowStepStatus, 'active' | 'failing' | 'paused' | 'none'> = {
+	ok: 'active',
+	failed: 'failing',
+	running: 'paused',
+	stopped: 'none',
+	'not-reached': 'none',
+	never: 'none',
+	unknown: 'none',
+};
 
 function countPipelines(flows: readonly CueFlow[]): number {
 	return new Set(flows.flatMap((f) => f.pipelineNames)).size;
@@ -98,13 +124,24 @@ export interface FlowsPanelProps {
 	flows: CueFleetFlows;
 	/** Clock the relative times read against; defaults to now. */
 	nowMs?: number;
+	/**
+	 * False when run history could not be read: no "never ran" or "never
+	 * fired", since there is nothing to judge by. Defaults to true.
+	 */
+	historyAvailable?: boolean;
 	onOpenPipeline: (pipelineName: string) => void;
 }
 
-export function FlowsPanel({ theme, flows, nowMs, onOpenPipeline }: FlowsPanelProps) {
+export function FlowsPanel({
+	theme,
+	flows,
+	nowMs,
+	historyAvailable = true,
+	onOpenPipeline,
+}: FlowsPanelProps) {
 	const colorBlindMode = useSettingsStore((s) => s.colorBlindMode);
 	const [filter, setFilter] = useState<FlowFilter>('all');
-	const [agentFilter, setAgentFilter] = useState<string>(ANY_AGENT);
+	const [pickedAgent, setAgentFilter] = useState<string>(ANY_AGENT);
 	const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<CueFlowGroupKind>>(
 		() => new Set()
 	);
@@ -122,6 +159,9 @@ export function FlowsPanel({ theme, flows, nowMs, onOpenPipeline }: FlowsPanelPr
 			a.name.localeCompare(b.name)
 		);
 	}, [flows]);
+	// An agent picked before its last flow went away filters nothing in: read
+	// it as "any", so a stale pick can never hide every row.
+	const agentFilter = agents.some((a) => a.id === pickedAgent) ? pickedAgent : ANY_AGENT;
 	const agentColor = useMemo(() => {
 		const colors = new Map<string, string>();
 		agents.forEach((a, i) => colors.set(a.id, getSeriesColor(i, theme, colorBlindMode)));
@@ -257,6 +297,7 @@ export function FlowsPanel({ theme, flows, nowMs, onOpenPipeline }: FlowsPanelPr
 										flow={flow}
 										theme={theme}
 										nowMs={now}
+										historyKnown={historyAvailable}
 										agentColor={agentColor}
 										onOpenPipeline={onOpenPipeline}
 									/>
@@ -298,15 +339,16 @@ interface FlowRowProps {
 	flow: CueFlow;
 	theme: Theme;
 	nowMs: number;
+	historyKnown: boolean;
 	agentColor: ReadonlyMap<string, string>;
 	onOpenPipeline: (pipelineName: string) => void;
 }
 
-function FlowRow({ flow, theme, nowMs, agentColor, onOpenPipeline }: FlowRowProps) {
+function FlowRow({ flow, theme, nowMs, historyKnown, agentColor, onOpenPipeline }: FlowRowProps) {
 	const Icon = iconFor(flow.kind, flow.event);
-	const when = triggerWhen(flow, nowMs);
+	const when = triggerWhen(flow, nowMs, historyKnown);
 	const dim = theme.colors.textDim;
-	const failedStep = flow.stoppedAtStep;
+	const failedStep = flow.failedAtStep;
 	return (
 		<div
 			className="grid gap-3 py-2 text-xs"
@@ -375,10 +417,12 @@ function FlowRow({ flow, theme, nowMs, agentColor, onOpenPipeline }: FlowRowProp
 						? 'off'
 						: flow.lastRunMs !== undefined
 							? `last run ${ago(flow.lastRunMs)}`
-							: 'never ran'}
+							: historyKnown
+								? 'never ran'
+								: 'run history unavailable'}
 				</div>
 				{failedStep !== undefined && flow.stepCount > 1 && (
-					<div style={{ color: theme.colors.error }}>stopped at step {failedStep}</div>
+					<div style={{ color: theme.colors.error }}>failed at step {failedStep}</div>
 				)}
 			</div>
 		</div>
@@ -399,14 +443,17 @@ function StepTree({ step, depth, theme, agentColor, onOpenPipeline }: StepTreePr
 		`${step.pipelineName} / ${step.subscriptionName}`,
 		step.detail,
 		`Runs on ${step.agentNames.join(', ') || 'no agent'}`,
+		`Last run: ${STEP_STATUS_WORDS[step.status]}`,
 		step.enabled ? undefined : 'Switched off',
 	]
 		.filter(Boolean)
 		.join('\n');
 	return (
 		<>
+			{/* Wraps rather than shrinking the label away: several agent chips or
+			    badges move to the next line, so the step name always shows. */}
 			<div
-				className="flex items-center gap-1.5 min-w-0"
+				className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0"
 				style={{ paddingLeft: depth * STEP_INDENT_PX, opacity: step.enabled ? 1 : 0.5 }}
 				data-testid="cue-flow-step"
 				data-status={step.status}
@@ -415,10 +462,7 @@ function StepTree({ step, depth, theme, agentColor, onOpenPipeline }: StepTreePr
 				{depth > 0 && (
 					<CornerDownRight className="w-3.5 h-3.5 flex-shrink-0" style={{ color: dim }} />
 				)}
-				<StatusDot
-					status={step.status === 'ok' ? 'active' : step.status === 'failed' ? 'failing' : 'none'}
-					theme={theme}
-				/>
+				<StatusDot status={STEP_DOT[step.status]} theme={theme} />
 				{step.agentIds.map((id, i) => (
 					<AgentChip
 						key={id}
@@ -450,6 +494,16 @@ function StepTree({ step, depth, theme, agentColor, onOpenPipeline }: StepTreePr
 				{step.status === 'failed' && (
 					<span className="flex-shrink-0" style={{ color: theme.colors.error }}>
 						· failed {plural(step.consecutiveFailures, 'run')}
+					</span>
+				)}
+				{step.status === 'running' && (
+					<span className="flex-shrink-0" style={{ color: theme.colors.warning }}>
+						· running
+					</span>
+				)}
+				{step.status === 'stopped' && (
+					<span className="flex-shrink-0" style={{ color: dim }}>
+						· stopped before it finished
 					</span>
 				)}
 				{step.handsOff && (
@@ -528,7 +582,10 @@ function FlowsLegend({ theme }: { theme: Theme }) {
 				<StatusDot status="failing" theme={theme} /> last run failed
 			</span>
 			<span className="flex items-center gap-1">
-				<StatusDot status="none" theme={theme} /> not reached yet / never ran
+				<StatusDot status="paused" theme={theme} /> running now
+			</span>
+			<span className="flex items-center gap-1">
+				<StatusDot status="none" theme={theme} /> not reached yet, never ran or stopped
 			</span>
 			<span className="flex items-center gap-1">
 				<CornerDownRight className="w-3 h-3" /> runs when the step above finishes

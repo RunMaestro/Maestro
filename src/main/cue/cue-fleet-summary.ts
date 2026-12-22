@@ -8,7 +8,7 @@
  * bounded by its window.
  */
 
-import type { CueGraphSession, CueSessionStatus } from '../../shared/cue/contracts';
+import type { CueGraphSession, CueRunStatus, CueSessionStatus } from '../../shared/cue/contracts';
 import type { CueFailureStreak } from '../../shared/cue/failure-streak';
 import {
 	CUE_FLEET_OBSERVED_EDGE_DAYS,
@@ -54,6 +54,11 @@ export interface CueFleetSources {
 	getRetentionDays: () => number;
 	/** Every current failure streak, failing or not (the engine's `getFailureStreaks()`). */
 	getFailureStreaks: () => CueFailureStreak[];
+	/**
+	 * The same streaks rebuilt from run history, for while Cue is off: stopping
+	 * the engine clears its live streaks, but a run that failed still failed.
+	 */
+	getStoredFailureStreaks: () => CueFailureStreak[];
 	/**
 	 * Every agent in Maestro, Cue or not: the list the dispatcher resolves
 	 * fan-out targets against. A target with no cue.yaml of its own appears in
@@ -150,8 +155,11 @@ export function getCueFleetSummary(
 	};
 
 	const lastRuns = new Map<string, number>();
+	const lastStatuses = new Map<string, CueRunStatus>();
 	for (const stat of getCueSubscriptionTriggerStats()) {
-		lastRuns.set(cueRunKey(stat.sessionId, stat.subscriptionName), stat.lastTriggered);
+		const key = cueRunKey(stat.sessionId, stat.subscriptionName);
+		lastRuns.set(key, stat.lastTriggered);
+		lastStatuses.set(key, stat.lastStatus);
 	}
 
 	const { upcoming, fires } = projectCueFleetUpcoming(
@@ -169,7 +177,8 @@ export function getCueFleetSummary(
 		nowMs
 	);
 
-	const streaks = sources.getFailureStreaks();
+	// Stopping the engine clears its live streaks; history still has them.
+	const streaks = engineEnabled ? sources.getFailureStreaks() : sources.getStoredFailureStreaks();
 	// Read the streaks directly rather than each agent's `failingSubscriptions`:
 	// that list only keeps subscriptions in the agent's OWN cue.yaml, so a
 	// fan-out target failing a subscription declared in the source agent's file
@@ -192,6 +201,11 @@ export function getCueFleetSummary(
 	// without its 8-hour horizon, so a weekly schedule still says when.
 	const nextFireOf = (fs: CueFleetSubscription): number | undefined => {
 		if (!engineEnabled || !liveAgentIds.has(fs.ownerId)) return undefined;
+		// A one-shot has one date, however far ahead: no horizon to project to.
+		if (fs.sub.event === 'time.once') {
+			const fireAt = fs.sub.fire_at ? Date.parse(fs.sub.fire_at) : NaN;
+			return Number.isFinite(fireAt) && fireAt > nowMs ? fireAt : undefined;
+		}
 		return projectFireTimes(
 			fs.sub,
 			nowMs,
@@ -216,6 +230,8 @@ export function getCueFleetSummary(
 		agents,
 		chains,
 		lastRuns,
+		lastStatuses,
+		historyAvailable,
 		streaks: openStreaks,
 		nextFireAt: nextFireOf,
 	});
