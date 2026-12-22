@@ -24,6 +24,7 @@
  *     closed app should not silently burn quota/hours in the background.
  */
 
+import { useMemo } from 'react';
 import { create } from 'zustand';
 
 import {
@@ -540,12 +541,18 @@ export function useIsHeldRetryItem(itemId: string): boolean {
 }
 
 /**
- * Whether this tab has a provider retry pending, for any item. A follow-up queued
- * behind the retry is held by its tab, not by the failed item, so
- * useIsHeldRetryItem misses it. Tab ids are unique across agents.
+ * A reactive form of hasPendingRetry: a predicate over tab ids that changes
+ * identity whenever a retry is scheduled or settles, so a queue view re-renders.
+ * It answers for ANY tab, because a retry on another tab can hold an item too
+ * (the queue head's retry freezes the whole queue). Tab ids are unique across
+ * agents, so no session is needed.
  */
-export function useIsRetryHeldTab(tabId: string): boolean {
-	return useRetryStore((s) => Object.values(s.retries).some((e) => e.tabId === tabId));
+export function useRetryPendingTabPredicate(): (tabId: string) => boolean {
+	const retries = useRetryStore((s) => s.retries);
+	return useMemo(() => {
+		const tabIds = new Set(Object.values(retries).map((entry) => entry.tabId));
+		return (tabId: string) => tabIds.has(tabId);
+	}, [retries]);
 }
 
 /**

@@ -470,10 +470,20 @@ export interface BusyTabSummary {
 }
 
 export interface QueueBusyContext {
+	/**
+	 * The tab the item would actually run on (resolveQueuedItemTarget): its own tab,
+	 * a closed-but-draining orphan, or the active tab when its tab is gone.
+	 */
+	targetTabId: string | undefined;
 	/** The item's own target tab is already running a turn. */
 	targetTabBusy: boolean;
 	/** Other tabs in the same agent that are mid-turn right now. */
 	otherBusyTabs: BusyTabSummary[];
+	/**
+	 * The tab of the queue's next runnable item. A provider retry pending there
+	 * freezes the whole queue (queueIsHeldByRetry in exitDequeue).
+	 */
+	queueHeadTabId: string | undefined;
 	/**
 	 * The item's own tab is held by an earlier consult: its turn is waiting on a
 	 * reply, so every message queued behind it stays put regardless of other tabs.
@@ -499,20 +509,26 @@ export function getQueueBusyContext(
 	// A closed tab that is still working lives in orphanedThinkingTabs. It still
 	// blocks write-mode dispatch, so it counts as busy here too.
 	const tabs = [...(session.aiTabs ?? []), ...(session.orphanedThinkingTabs ?? [])];
-	const targetTab = tabs.find((t) => t.id === item.tabId);
+	// Resolve the way dispatch does: an item whose tab closed runs on the active
+	// tab, so that tab is its target, never an "other" tab it waits on.
+	const targetTabId = resolveQueuedItemTarget(session, item)?.tabId;
+	const targetTab = tabs.find((t) => t.id === targetTabId);
 	const queue = session.executionQueue ?? [];
 	const position = queue.findIndex((queued) => queued.id === item.id);
 	// A consult hold only blocks items queued behind it (firstRunnableQueueIndex), so
 	// an item ahead of its tab's hold is not held by it.
 	const holdScope = position >= 0 ? queue.slice(0, position) : queue;
 	return {
+		targetTabId,
 		targetTabBusy: targetTab?.state === 'busy',
+		// Keyed on the STORED tabId: firstRunnableQueueIndex matches holds by it.
 		targetTabConsultHeld: hasConsultHoldForTab(holdScope, item.tabId),
 		precedingConnectionHold:
 			position > 0 && queue.slice(0, position).some((queued) => queued.waitingForConnection),
 		otherBusyTabs: tabs
-			.filter((t) => t.id !== item.tabId && t.state === 'busy')
+			.filter((t) => t.id !== targetTabId && t.state === 'busy')
 			.map((t) => ({ id: t.id, displayName: getTabDisplayName(t) })),
+		queueHeadTabId: nextRunnableQueueItem(queue)?.tabId,
 	};
 }
 
@@ -629,18 +645,37 @@ export const WAITING_FOR_OTHER_TAB_LABEL = 'WAITING FOR OTHER TAB';
  * Returns null when another reason already explains the wait (held, waiting for
  * the connection or a consult, an earlier item waits for the connection, or its
  * tab is held by an earlier consult), when
- * the item was force-sent (it waits only for its own tab), and when its own tab
- * is the busy one (the ordinary case). A pending provider retry on the item's tab
- * is handled by the caller, which knows the retry store's reactive state.
+ * the item was force-sent (it waits only for its own tab), when its own tab
+ * is the busy one (the ordinary case), and when a provider retry holds it.
+ *
+ * `isRetryPending` reports whether a tab has an Agent Resilience retry pending.
+ * Callers pass a REACTIVE reader (useRetryPendingTabPredicate) so the badge
+ * updates when a retry is scheduled or settles.
  */
 export function getWaitingForOtherTabTitle(
 	item: Pick<
 		QueuedItem,
-		'paused' | 'waitingForConnection' | 'awaitingConsult' | 'forceParallel' | 'readOnlyMode'
+		| 'tabId'
+		| 'paused'
+		| 'waitingForConnection'
+		| 'awaitingConsult'
+		| 'forceParallel'
+		| 'readOnlyMode'
 	>,
-	busy: QueueBusyContext | null | undefined
+	busy: QueueBusyContext | null | undefined,
+	isRetryPending: (tabId: string) => boolean
 ): string | null {
 	if (!busy || busy.targetTabBusy || busy.otherBusyTabs.length === 0) return null;
+	// A pending retry is the reason, not another tab: on the item's own tab it waits
+	// out that outage (the failed turn parked there included), and on the queue
+	// head's tab it freezes the whole queue (queueIsHeldByRetry in exitDequeue).
+	if (
+		[item.tabId, busy.targetTabId, busy.queueHeadTabId].some(
+			(tabId) => !!tabId && isRetryPending(tabId)
+		)
+	) {
+		return null;
+	}
 	// Read-only messages run beside a working write tab, so another tab never holds them.
 	if (item.readOnlyMode) return null;
 	// An earlier connection barrier holds the whole queue, whatever the other tabs do.

@@ -500,6 +500,39 @@ describe('QueuedItemsList force send', () => {
 		expect(screen.queryByText('WAITING FOR OTHER TAB')).toBeNull();
 	});
 
+	it('drops the other-tab badge while a retry holds the failed item at the queue head', () => {
+		// queueIsHeldByRetry: a retry on the head item's tab (tab-3) freezes the whole
+		// queue, so this card waits on that retry, not on the busy tab.
+		withForceSend(
+			eligibility({
+				otherBusyTabs: [{ id: 'tab-2', displayName: 'Other' }],
+				queueHeadTabId: 'tab-3',
+				requiresParallel: true,
+				canForce: false,
+				blockedReason: 'needs-forced-parallel',
+			})
+		);
+		expect(screen.getByText('WAITING FOR OTHER TAB')).toBeTruthy();
+		const entry = {
+			sessionId: 's1',
+			tabId: 'tab-3',
+			key: 's1:tab-3',
+			outageId: 'o1',
+			strategy: 'token-exhaustion',
+			mode: 'resend',
+			status: 'scheduled',
+			attempt: 0,
+			startedAt: 0,
+			nextRetryAt: 1,
+			lastMessage: 'limit',
+			heldItemId: 'failed-head',
+		} as RetryEntry;
+		act(() => useRetryStore.setState({ retries: { [entry.key]: entry } }));
+		expect(screen.queryByText('WAITING FOR OTHER TAB')).toBeNull();
+		act(() => useRetryStore.setState({ retries: {} }));
+		expect(screen.getByText('WAITING FOR OTHER TAB')).toBeTruthy();
+	});
+
 	it('clicking the dimmed Force Send explains the block and links to the setting', () => {
 		const onForceSendQueuedItem = vi.fn();
 		withForceSend(

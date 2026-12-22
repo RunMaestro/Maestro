@@ -328,6 +328,7 @@ describe('getWaitingForOtherTabTitle', () => {
 	const session = (tabs: AITab[]) => ({ aiTabs: tabs }) as unknown as Session;
 	const queued: QueuedItem = tabItem('q1', 'tab-1');
 	const busy = (tabs: AITab[]) => getQueueBusyContext(session(tabs), queued);
+	const NO_RETRY = () => false;
 	const CONSULT_HOLD = {
 		pending: [{ targetSessionId: 's-b', targetAgentName: 'Backend' }],
 		replies: [],
@@ -336,7 +337,8 @@ describe('getWaitingForOtherTabTitle', () => {
 	it('names the other tab when the own tab is idle and another is working', () => {
 		const title = getWaitingForOtherTabTitle(
 			queued,
-			busy([tab('tab-1', 'idle'), tab('tab-2', 'busy', 'Refactor')])
+			busy([tab('tab-1', 'idle'), tab('tab-2', 'busy', 'Refactor')]),
+			NO_RETRY
 		);
 		expect(title).toContain('"Refactor" is working');
 	});
@@ -349,19 +351,24 @@ describe('getWaitingForOtherTabTitle', () => {
 				tab('tab-2', 'busy', 'A'),
 				tab('tab-3', 'busy', 'B'),
 				tab('tab-4', 'busy', 'C'),
-			])
+			]),
+			NO_RETRY
 		);
 		expect(title).toContain('"A" and 2 other tabs are working');
 	});
 
 	it("is null when the item's own tab is the busy one", () => {
 		expect(
-			getWaitingForOtherTabTitle(queued, busy([tab('tab-1', 'busy'), tab('tab-2', 'busy')]))
+			getWaitingForOtherTabTitle(
+				queued,
+				busy([tab('tab-1', 'busy'), tab('tab-2', 'busy')]),
+				NO_RETRY
+			)
 		).toBeNull();
 	});
 
 	it('is null when no other tab is working', () => {
-		expect(getWaitingForOtherTabTitle(queued, busy([tab('tab-1', 'idle')]))).toBeNull();
+		expect(getWaitingForOtherTabTitle(queued, busy([tab('tab-1', 'idle')]), NO_RETRY)).toBeNull();
 	});
 
 	it('is null when another reason already explains the wait', () => {
@@ -372,18 +379,22 @@ describe('getWaitingForOtherTabTitle', () => {
 			{ awaitingConsult: CONSULT_HOLD },
 			{ forceParallel: true },
 		]) {
-			expect(getWaitingForOtherTabTitle({ ...queued, ...patch }, busy(tabs))).toBeNull();
+			expect(getWaitingForOtherTabTitle({ ...queued, ...patch }, busy(tabs), NO_RETRY)).toBeNull();
 		}
 	});
 
 	it('is null when no busy context was computed', () => {
-		expect(getWaitingForOtherTabTitle(queued, null)).toBeNull();
+		expect(getWaitingForOtherTabTitle(queued, null, NO_RETRY)).toBeNull();
 	});
 
 	it('is null for a read-only message, which runs beside a working write tab', () => {
 		const readOnly = { ...queued, readOnlyMode: true };
 		expect(
-			getWaitingForOtherTabTitle(readOnly, busy([tab('tab-1', 'idle'), tab('tab-2', 'busy')]))
+			getWaitingForOtherTabTitle(
+				readOnly,
+				busy([tab('tab-1', 'idle'), tab('tab-2', 'busy')]),
+				NO_RETRY
+			)
 		).toBeNull();
 	});
 
@@ -393,7 +404,11 @@ describe('getWaitingForOtherTabTitle', () => {
 			aiTabs: [tab('tab-1', 'idle')],
 			orphanedThinkingTabs: [closed],
 		} as unknown as Session;
-		const title = getWaitingForOtherTabTitle(queued, getQueueBusyContext(withOrphan, queued));
+		const title = getWaitingForOtherTabTitle(
+			queued,
+			getQueueBusyContext(withOrphan, queued),
+			NO_RETRY
+		);
 		expect(title).toContain('"Closed" is working');
 	});
 
@@ -406,7 +421,7 @@ describe('getWaitingForOtherTabTitle', () => {
 			executionQueue: [held, followUp],
 		} as unknown as Session;
 		expect(
-			getWaitingForOtherTabTitle(followUp, getQueueBusyContext(sessionWithHold, followUp))
+			getWaitingForOtherTabTitle(followUp, getQueueBusyContext(sessionWithHold, followUp), NO_RETRY)
 		).toBeNull();
 	});
 
@@ -419,7 +434,7 @@ describe('getWaitingForOtherTabTitle', () => {
 			executionQueue: [followUp, held],
 		} as unknown as Session;
 		expect(
-			getWaitingForOtherTabTitle(followUp, getQueueBusyContext(sessionAhead, followUp))
+			getWaitingForOtherTabTitle(followUp, getQueueBusyContext(sessionAhead, followUp), NO_RETRY)
 		).toContain('"Refactor" is working');
 	});
 
@@ -434,7 +449,11 @@ describe('getWaitingForOtherTabTitle', () => {
 			executionQueue: [heldElsewhere, followUp],
 		} as unknown as Session;
 		expect(
-			getWaitingForOtherTabTitle(followUp, getQueueBusyContext(sessionElsewhere, followUp))
+			getWaitingForOtherTabTitle(
+				followUp,
+				getQueueBusyContext(sessionElsewhere, followUp),
+				NO_RETRY
+			)
 		).toContain('"Refactor" is working');
 	});
 
@@ -446,7 +465,9 @@ describe('getWaitingForOtherTabTitle', () => {
 			aiTabs: [tab('tab-1', 'idle'), tab('tab-2', 'busy', 'Refactor'), tab('tab-3', 'idle')],
 			executionQueue: [barrier, followUp],
 		} as unknown as Session;
-		expect(getWaitingForOtherTabTitle(followUp, getQueueBusyContext(session, followUp))).toBeNull();
+		expect(
+			getWaitingForOtherTabTitle(followUp, getQueueBusyContext(session, followUp), NO_RETRY)
+		).toBeNull();
 	});
 
 	it('still names the other tab for an item ahead of a connection barrier', () => {
@@ -456,9 +477,62 @@ describe('getWaitingForOtherTabTitle', () => {
 			aiTabs: [tab('tab-1', 'idle'), tab('tab-2', 'busy', 'Refactor'), tab('tab-3', 'idle')],
 			executionQueue: [first, barrier],
 		} as unknown as Session;
-		expect(getWaitingForOtherTabTitle(first, getQueueBusyContext(session, first))).toContain(
-			'"Refactor" is working'
+		expect(
+			getWaitingForOtherTabTitle(first, getQueueBusyContext(session, first), NO_RETRY)
+		).toContain('"Refactor" is working');
+	});
+
+	it('treats the active tab as the target of an item whose tab closed, not as an other tab', () => {
+		// Dispatch falls back to the active tab (resolveQueuedItemTarget), so a busy
+		// active tab is the item's own target: it waits for its own turn, not another tab.
+		const orphanedItem = tabItem('q1', 'tab-gone');
+		const session = {
+			aiTabs: [tab('tab-1', 'busy', 'Active'), tab('tab-2', 'idle')],
+			activeTabId: 'tab-1',
+			executionQueue: [orphanedItem],
+		} as unknown as Session;
+		const ctx = getQueueBusyContext(session, orphanedItem);
+		expect(ctx.targetTabId).toBe('tab-1');
+		expect(ctx.targetTabBusy).toBe(true);
+		expect(ctx.otherBusyTabs).toEqual([]);
+		expect(getWaitingForOtherTabTitle(orphanedItem, ctx, NO_RETRY)).toBeNull();
+	});
+
+	it('names only genuinely other tabs for an item whose tab closed onto an idle active tab', () => {
+		const orphanedItem = tabItem('q1', 'tab-gone');
+		const session = {
+			aiTabs: [tab('tab-1', 'idle', 'Active'), tab('tab-2', 'busy', 'Refactor')],
+			activeTabId: 'tab-1',
+			executionQueue: [orphanedItem],
+		} as unknown as Session;
+		expect(
+			getWaitingForOtherTabTitle(orphanedItem, getQueueBusyContext(session, orphanedItem), NO_RETRY)
+		).toContain('"Refactor" is working');
+	});
+
+	it("is null when a provider retry is pending on the item's own tab", () => {
+		const title = getWaitingForOtherTabTitle(
+			queued,
+			busy([tab('tab-1', 'idle'), tab('tab-2', 'busy')]),
+			(tabId) => tabId === 'tab-1'
 		);
+		expect(title).toBeNull();
+	});
+
+	it('is null when a failed item at the queue head has a retry pending on another tab', () => {
+		// queueIsHeldByRetry: a retry on the next runnable item's tab freezes the
+		// whole queue, so a later item on an idle tab waits on that retry.
+		const failedHead = tabItem('failed', 'tab-3');
+		const followUp = tabItem('q2', 'tab-1');
+		const session = {
+			aiTabs: [tab('tab-1', 'idle'), tab('tab-2', 'busy', 'Refactor'), tab('tab-3', 'idle')],
+			executionQueue: [failedHead, followUp],
+		} as unknown as Session;
+		const ctx = getQueueBusyContext(session, followUp);
+		expect(ctx.queueHeadTabId).toBe('tab-3');
+		expect(getWaitingForOtherTabTitle(followUp, ctx, (tabId) => tabId === 'tab-3')).toBeNull();
+		// Once the retry settles, the other tab is the reason again.
+		expect(getWaitingForOtherTabTitle(followUp, ctx, NO_RETRY)).toContain('"Refactor" is working');
 	});
 });
 

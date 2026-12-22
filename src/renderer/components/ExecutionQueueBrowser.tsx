@@ -40,7 +40,7 @@ import { TurnSettingPills } from './ui/TurnSettingPills';
 import { FITTING_PILL_GRID, FittingPillRow } from './ui/FittingPillRow';
 import { MiniBadge } from './ui/MiniBadge';
 import { HeldForRetryBadge } from './HeldForRetryBadge';
-import { useIsHeldRetryItem, useIsRetryHeldTab } from '../stores/retryStore';
+import { useIsHeldRetryItem, useRetryPendingTabPredicate } from '../stores/retryStore';
 import {
 	useQueueReorder,
 	useQueueRowDrag,
@@ -683,7 +683,7 @@ function QueueItemRow({
 	const isWaitingForConnection = !!item.waitingForConnection;
 	const isAwaitingConsult = !!item.awaitingConsult;
 	const isHeldForRetry = useIsHeldRetryItem(item.id);
-	const isTabRetryHeld = useIsRetryHeldTab(item.tabId);
+	const isRetryPending = useRetryPendingTabPredicate();
 	// Read up to the first 4k characters and let CSS line-clamp cap the card at
 	// three lines. The native ellipsis fills the space without wrapping past the
 	// card, so longer messages show as much as fits rather than a hard 100-char cut.
@@ -699,8 +699,7 @@ function QueueItemRow({
 	const canForceSend = !!forceSend?.canForce && !!onForceSend;
 	const showForceSend = shouldOfferForceSend(forceSend);
 	const forceSendTitle = forceSend ? getForceSendTitle(forceSend) : undefined;
-	const waitingForOtherTabTitle =
-		isHeldForRetry || isTabRetryHeld ? null : getWaitingForOtherTabTitle(item, busy);
+	const waitingForOtherTabTitle = getWaitingForOtherTabTitle(item, busy, isRetryPending);
 
 	// Cleanup copy-feedback timer on unmount
 	useEffect(() => {

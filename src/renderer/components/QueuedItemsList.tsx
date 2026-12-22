@@ -31,7 +31,7 @@ import { TurnSettingPills } from './ui/TurnSettingPills';
 import { FITTING_PILL_GRID, FittingPillRow } from './ui/FittingPillRow';
 import { MiniBadge } from './ui/MiniBadge';
 import { HeldForRetryBadge } from './HeldForRetryBadge';
-import { useIsHeldRetryItem, useIsRetryHeldTab } from '../stores/retryStore';
+import { useIsHeldRetryItem, useRetryPendingTabPredicate } from '../stores/retryStore';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { useEventListener } from '../hooks/utils/useEventListener';
 import { useUIStore } from '../stores/uiStore';
@@ -128,6 +128,8 @@ export const QueuedItemsList = memo(
 		const filteredQueue = activeTabId
 			? executionQueue.filter((item) => item.tabId === activeTabId)
 			: executionQueue;
+		// Reactive retry reader for the WAITING FOR OTHER TAB rule (see getWaitingForOtherTabTitle).
+		const isRetryPending = useRetryPendingTabPredicate();
 		// Queue removal confirmation state
 		const [queueRemoveConfirmId, setQueueRemoveConfirmId] = useState<string | null>(null);
 
@@ -341,7 +343,11 @@ export const QueuedItemsList = memo(
 									showForceSendButton={showForceSendButton}
 									canForceSend={canForceSend}
 									forceSendTitle={forceSendTitle}
-									waitingForOtherTabTitle={getWaitingForOtherTabTitle(item, forceSendContext)}
+									waitingForOtherTabTitle={getWaitingForOtherTabTitle(
+										item,
+										forceSendContext,
+										isRetryPending
+									)}
 									onForceSend={() =>
 										canForceSend
 											? setForceSendConfirmId(item.id)
@@ -558,8 +564,7 @@ function QueuedItemRow({
 	const isWaitingForConnection = !!item.waitingForConnection;
 	const isAwaitingConsult = !!item.awaitingConsult;
 	const isHeldForRetry = useIsHeldRetryItem(item.id);
-	const isTabRetryHeld = useIsRetryHeldTab(item.tabId);
-	const isWaitingForOtherTab = !!waitingForOtherTabTitle && !isHeldForRetry && !isTabRetryHeld;
+	const isWaitingForOtherTab = !!waitingForOtherTabTitle;
 	const displayText = isCommand ? (item.command ?? '') : (item.text ?? '');
 	const hiddenChars = Math.max(0, displayText.length - QUEUE_PREVIEW_CHARS);
 	// Only collapse when collapsing actually buys back screen: a message that is a
