@@ -30,6 +30,8 @@ import type {
 	DataviewQueryRequest,
 	DataviewReadInRootRequest,
 	DataviewRebuildRequest,
+	DataviewRenderCacheKey,
+	DataviewRenderCachePutRequest,
 	DataviewStatusRequest,
 	DataviewTrustRequest,
 } from '../../../shared/dataview';
@@ -123,6 +125,20 @@ export function registerDataviewHandlers(deps: DataviewHandlerDependencies): voi
 		'dataview:rebuild',
 		withIpcErrorLogging(opts('rebuild'), async (request: DataviewRebuildRequest) =>
 			(await ensureDataviewService()).rebuildIndex(request)
+		)
+	);
+	// The render cache: desktop only, so neither channel is on the web bridge's allowlist. A cached
+	// `dataviewjs` output is HTML the desktop paints into its guest, which a browser client must not write.
+	ipcMain.handle(
+		'dataview:renderCacheGet',
+		withIpcErrorLogging(opts('renderCacheGet'), async (request: DataviewRenderCacheKey) =>
+			(await ensureDataviewService()).renderCacheGet(request)
+		)
+	);
+	ipcMain.handle(
+		'dataview:renderCachePut',
+		withIpcErrorLogging(opts('renderCachePut'), async (request: DataviewRenderCachePutRequest) =>
+			(await ensureDataviewService()).renderCachePut(request)
 		)
 	);
 	// DataviewJS (D4): desktop only, so neither channel is on the web bridge's allowlist. The service

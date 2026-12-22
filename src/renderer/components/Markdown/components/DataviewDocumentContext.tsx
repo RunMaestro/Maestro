@@ -15,7 +15,8 @@
  * stale, while a context value change re-renders the blocks in place.
  */
 
-import { createContext, useContext } from 'react';
+import { createContext, useContext, useMemo } from 'react';
+import { dataviewContentHash } from '../../../../shared/dataview/renderCache';
 import { useSettingsStore } from '../../../stores/settingsStore';
 
 export interface DataviewDocumentScope {
@@ -41,6 +42,12 @@ export interface DataviewDocumentScope {
 	scripts?: boolean;
 	/** The color behind the note, where it is not the theme's `bgMain`. The DataviewJS guest paints it. */
 	background?: string;
+	/**
+	 * `dataviewContentHash()` of the note's text as it renders. Set, it keys the on-disk render cache: a block
+	 * of a note that opens unchanged shows its last output without running. Unset (an agent's message), blocks
+	 * always run.
+	 */
+	contentHash?: string;
 }
 
 export const DataviewDocumentContext = createContext<DataviewDocumentScope | null>(null);
@@ -48,6 +55,11 @@ export const DataviewDocumentContext = createContext<DataviewDocumentScope | nul
 /** The surrounding document scope, or null outside a Dataview surface. */
 export function useDataviewDocument(): DataviewDocumentScope | null {
 	return useContext(DataviewDocumentContext);
+}
+
+/** The note's {@link DataviewDocumentScope.contentHash}, recomputed only when its text changes. */
+export function useDataviewContentHash(content: string, enabled: boolean): string | undefined {
+	return useMemo(() => (enabled ? dataviewContentHash(content) : undefined), [content, enabled]);
 }
 
 /** Whether the Dataview Encore Feature is on. */

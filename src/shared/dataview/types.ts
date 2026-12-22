@@ -116,11 +116,19 @@ export interface DataviewQueryRequest {
 	 * note (an agent's chat message): the query runs in the agent's own vault with an empty `this`.
 	 */
 	filePath?: string | null;
-	/** The block's DQL source. */
+	/** The block's source: DQL, or an Obsidian Tasks query when `language` is `tasks`. */
 	source: string;
+	/**
+	 * The fence language. `tasks` translates the source with `translateTasksQuery()` (the vault's Tasks plugin
+	 * settings applied) and runs the resulting `TASK` query. Default `dataview`.
+	 */
+	language?: DataviewQueryLanguage;
 	/** The agent the note belongs to: its cwd is the fallback root (DV-4), its SSH remote the host (DV-6). */
 	agentId: string;
 }
+
+/** The fence languages `dataview:query` runs. */
+export type DataviewQueryLanguage = 'dataview' | 'tasks';
 
 /** Evaluate one inline `` `= expr` `` (`dataview:queryInline`). */
 export interface DataviewInlineQueryRequest {
@@ -202,8 +210,8 @@ export interface DataviewFileQueryRequest {
 
 /** One fence of a note and what it rendered to. */
 export interface DataviewFileBlock<V = DataviewWireValue> {
-	language: 'dataview' | 'dataviewjs';
-	/** 1-based position among the note's `dataview` fences; null for a `dataviewjs` fence. */
+	language: 'dataview' | 'dataviewjs' | 'tasks';
+	/** 1-based position among the note's `dataview` and `tasks` fences; null for a `dataviewjs` fence. */
 	block: number | null;
 	/** 1-based line of the opening fence. */
 	line: number;

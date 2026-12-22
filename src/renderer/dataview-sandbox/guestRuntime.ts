@@ -7,7 +7,11 @@
  *   resolution `VaultIndex` runs), gives the script a fresh `dv`
  *   object and container, runs it (`./inlineScript`, DEV-6), waits for the views it started, and answers
  *   `render.done` with the block's height, or `render.error` with upstream's `Evaluation Error:` text.
- *   After a run it sends `render.done` again whenever the block's height changes.
+ *   After a run it sends `render.done` again whenever the block's height changes. The first `render.done` of a
+ *   run carries the output's HTML (when it fits the message cap), which the host caches for the next time the
+ *   note opens unchanged.
+ * - A `paint` message shows such cached HTML without running anything, and answers `render.done`. Its task
+ *   checkboxes toggle through the attributes `renderDom` puts on each task.
  * - An `eval` message evaluates the inline `` `$= expr` `` spans of one note (DEV-5), one after another, each
  *   with a fresh `dv` as its only scope, and answers `eval.result` per expression: the value in the wire form
  *   the host renders with the DQL value renderer, nothing for `undefined`, or the error text.
@@ -37,6 +41,7 @@ import {
 	type SandboxEvalOutcome,
 	type SandboxGuestMessage,
 	type SandboxHostMessage,
+	type SandboxPaintMessage,
 	type SandboxRunMessage,
 	type SandboxSnapshotPayload,
 } from '../../shared/dataview';
@@ -44,7 +49,15 @@ import { serializedJsonByteLength } from '../../shared/jsonUtils';
 import { normalizeRootRelativePath } from '../../shared/pathContainment';
 import { createDvApi, obsidianApiUnavailable } from './dvApi';
 import { compileInlineScript } from './inlineScript';
-import { LINK_PATH_ATTRIBUTE, LINK_URL_ATTRIBUTE, type GuestRenderContext } from './renderDom';
+import { PAINTED_ATTRIBUTE, paintedContainer } from './paintedHtml';
+import {
+	LINK_PATH_ATTRIBUTE,
+	LINK_URL_ATTRIBUTE,
+	TASK_LINE_ATTRIBUTE,
+	TASK_PATH_ATTRIBUTE,
+	TASK_TEXT_ATTRIBUTE,
+	type GuestRenderContext,
+} from './renderDom';
 
 /** The element of `guest.html` that holds the blocks. */
 export const GUEST_ROOT_ID = 'dataview-root';
@@ -198,12 +211,27 @@ export function createDataviewGuest(options: DataviewGuestOptions): DataviewGues
 		throw new Error(reply.type === 'request.failed' ? reply.message : 'The host sent no file.');
 	};
 
-	const reportHeight = (blockId: string, block: Block, force: boolean): void => {
+	const reportHeight = (blockId: string, block: Block, force: boolean, withHtml = false): void => {
 		if (!block.done || block.runId === null) return;
 		const height = Math.max(0, Math.ceil(block.element.getBoundingClientRect().height));
 		if (!force && height === block.height) return;
 		block.height = height;
-		send({ type: 'render.done', blockId, runId: block.runId, height });
+		const message: SandboxGuestMessage = {
+			type: 'render.done',
+			blockId,
+			runId: block.runId,
+			height,
+		};
+		if (withHtml) {
+			// Output over the bridge's cap is simply not cached: the next open runs the script again.
+			const withOutput = { ...message, html: block.element.innerHTML };
+			const size = serializedJsonByteLength(withOutput);
+			if (size !== null && size <= SANDBOX_MAX_GUEST_MESSAGE_BYTES) {
+				send(withOutput);
+				return;
+			}
+		}
+		send(message);
 	};
 
 	const blockFor = (blockId: string): Block => {
@@ -301,7 +329,7 @@ export function createDataviewGuest(options: DataviewGuestOptions): DataviewGues
 		if (block.runId !== message.runId) return;
 		if (error === null) {
 			block.done = true;
-			reportHeight(message.blockId, block, true);
+			reportHeight(message.blockId, block, true, true);
 			return;
 		}
 		container.replaceChildren();
@@ -311,6 +339,15 @@ export function createDataviewGuest(options: DataviewGuestOptions): DataviewGues
 			runId: message.runId,
 			message: error.slice(0, MAX_ERROR_MESSAGE_LENGTH),
 		});
+	};
+
+	const paint = (message: SandboxPaintMessage): void => {
+		const block = blockFor(message.blockId);
+		block.runId = message.runId;
+		block.element.replaceChildren(paintedContainer(doc, message.html));
+		block.done = true;
+		block.height = null;
+		reportHeight(message.blockId, block, true);
 	};
 
 	const NodeCtor = doc.defaultView?.Node;
@@ -373,7 +410,26 @@ export function createDataviewGuest(options: DataviewGuestOptions): DataviewGues
 
 	// Links never navigate the guest: their targets go to the host, which opens them the way the preview does.
 	doc.addEventListener('click', (event) => {
-		const anchor = (event.target as Element | null)?.closest?.('a');
+		const target = event.target as Element | null;
+		// A painted task has no listener of its own: toggle it from the source its `li` records.
+		const checkbox = target?.closest?.(`[${PAINTED_ATTRIBUTE}] input.task-list-item-checkbox`);
+		if (checkbox) {
+			const entry = checkbox.closest(`li[${TASK_LINE_ATTRIBUTE}]`);
+			const path = normalizeRootRelativePath(entry?.getAttribute(TASK_PATH_ATTRIBUTE) ?? '');
+			const line = Number(entry?.getAttribute(TASK_LINE_ATTRIBUTE));
+			if (!entry || !path || !Number.isSafeInteger(line) || line < 1) return;
+			const checked = (checkbox as HTMLInputElement).checked;
+			entry.setAttribute('data-task', checked ? 'x' : ' ');
+			entry.classList.toggle('is-checked', checked);
+			send({
+				type: 'toggle.task',
+				path,
+				line,
+				text: entry.getAttribute(TASK_TEXT_ATTRIBUTE) ?? '',
+			});
+			return;
+		}
+		const anchor = target?.closest?.('a');
 		if (!anchor) return;
 		const newTab = event.metaKey || event.ctrlKey;
 		const path = anchor.getAttribute(LINK_PATH_ATTRIBUTE);
@@ -398,6 +454,10 @@ export function createDataviewGuest(options: DataviewGuestOptions): DataviewGues
 			}
 			const message = parsed.message;
 			if (message.type === 'run') return run(message);
+			if (message.type === 'paint') {
+				paint(message);
+				return Promise.resolve();
+			}
 			if (message.type === 'eval') return evaluate(message);
 			const settle = replies.get(message.requestId);
 			if (settle) {

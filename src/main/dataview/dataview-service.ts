@@ -70,6 +70,25 @@ import {
 	withTrustedRoot,
 	withoutTrustedRoot,
 } from '../../shared/dataview/trust';
+import {
+	TASKS_PLUGIN_SETTINGS_PATH,
+	TASKS_QUERY_LANGUAGE,
+	parseTasksPluginSettings,
+	tasksUnsupportedWarning,
+	translateTasksQuery,
+	type TasksPluginSettings,
+} from '../../shared/dataview/tasksQuery';
+import type {
+	DataviewRenderCacheKey,
+	DataviewRenderCachePutRequest,
+	DataviewRenderKind,
+} from '../../shared/dataview/renderCache';
+import {
+	DATAVIEW_RENDER_CACHE_DIR_NAME,
+	createDataviewRenderCache,
+	type DataviewRenderCache,
+	type DataviewRenderCacheEntryKey,
+} from './render-cache';
 import { normalizeRootRelativePath } from '../../shared/pathContainment';
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
@@ -127,6 +146,11 @@ export type DataviewChangeListener = (event: DataviewChangeEvent) => void;
 export interface DataviewServiceOptions {
 	/** The folder holding cache files. Null keeps nothing on disk. Defaults to `<userData>/dataview-cache`. */
 	cacheDir?: () => string | null;
+	/**
+	 * The folder of the render cache (`render-cache.ts`). Null keeps nothing. Defaults to
+	 * `dataview-render-cache` beside `cacheDir`.
+	 */
+	renderCacheDir?: () => string | null;
 	/** Defaults to `resolveVaultRoot`. */
 	resolveRoot?: typeof resolveVaultRoot;
 	/** Defaults to a local `VaultFs`, or a remote one for a configured SSH remote. */
@@ -158,6 +182,10 @@ interface IndexEntry {
 	ready: Promise<void>;
 	idleTimer: ReturnType<typeof setTimeout> | null;
 	unsubscribe: () => void;
+}
+
+function isRenderKind(value: unknown): value is DataviewRenderKind {
+	return value === 'dataview' || value === 'tasks' || value === 'dataviewjs';
 }
 
 function defaultCacheDir(): string {
@@ -210,6 +238,7 @@ export class DataviewService {
 	private readonly revisionFloors = new Map<string, number>();
 	private readonly listeners = new Set<DataviewChangeListener>();
 	private readonly cacheDir: () => string | null;
+	private readonly renderCache: DataviewRenderCache;
 	private readonly resolveRoot: typeof resolveVaultRoot;
 	private readonly createVaultFs: (root: string, sshRemoteId: string | null) => VaultFs;
 	private readonly watch: boolean;
@@ -225,6 +254,15 @@ export class DataviewService {
 
 	constructor(options: DataviewServiceOptions = {}) {
 		this.cacheDir = options.cacheDir ?? defaultCacheDir;
+		this.renderCache = createDataviewRenderCache(
+			options.renderCacheDir ??
+				(() => {
+					const cacheDir = this.cacheDir();
+					return cacheDir
+						? path.join(path.dirname(cacheDir), DATAVIEW_RENDER_CACHE_DIR_NAME)
+						: null;
+				})
+		);
 		this.resolveRoot = options.resolveRoot ?? resolveVaultRoot;
 		this.createVaultFs = options.createVaultFs ?? defaultVaultFs;
 		this.watch = options.watch ?? true;
@@ -263,14 +301,17 @@ export class DataviewService {
 	}
 
 	/**
-	 * Run one `dataview` block with `this` bound to the note at `filePath` (`dataview:query`). Query
-	 * problems come back as an error result (DV-9); a bad request, an unknown agent, an unresolvable SSH
-	 * remote, or a root that cannot be opened throws.
+	 * Run one `dataview` block, or an Obsidian Tasks `tasks` block (`language: 'tasks'`), with `this` bound to
+	 * the note at `filePath` (`dataview:query`). Query problems come back as an error result (DV-9); a bad
+	 * request, an unknown agent, an unresolvable SSH remote, or a root that cannot be opened throws.
 	 */
 	async query(request: DataviewQueryRequest): Promise<DataviewQueryResponse<DataviewResult>> {
 		this.requireEnabled();
 		const source = requireString(request?.source, 'source');
-		return this.runForNote(request, ({ runner }, thisPath) => runner.dql(source, thisPath));
+		const tasks = request?.language === TASKS_QUERY_LANGUAGE;
+		return this.runForNote(request, (entry, thisPath) =>
+			tasks ? runTasksQuery(entry, source, thisPath) : entry.runner.dql(source, thisPath)
+		);
 	}
 
 	/** Evaluate one inline `` `= expr` `` against the note at `filePath` (`dataview:queryInline`). */
@@ -307,13 +348,15 @@ export class DataviewService {
 				const blocks: DataviewFileBlock[] = [];
 				let position = 0;
 				for (const fence of fences) {
-					const block = fence.language === 'dataview' ? ++position : null;
+					const block = fence.language === 'dataviewjs' ? null : ++position;
 					if (wanted !== undefined && block !== wanted) continue;
-					blocks.push({
-						...fence,
-						block,
-						...(block === null ? {} : { result: await runner.dql(fence.source, thisPath) }),
-					});
+					const result =
+						block === null
+							? undefined
+							: fence.language === TASKS_QUERY_LANGUAGE
+								? await runTasksQuery({ index, runner }, fence.source, thisPath)
+								: await runner.dql(fence.source, thisPath);
+					blocks.push({ ...fence, block, ...(result ? { result } : {}) });
 				}
 				return { kind: 'blocks', blockCount: position, blocks };
 			}
@@ -471,6 +514,21 @@ export class DataviewService {
 		return status ? [status] : [];
 	}
 
+	/**
+	 * A block's last output for exactly this content of the note (`dataview:renderCacheGet`), or null. Never
+	 * opens an index: a hit costs one small file read.
+	 */
+	async renderCacheGet(request: DataviewRenderCacheKey): Promise<unknown> {
+		this.requireEnabled();
+		return this.renderCache.get(this.renderCacheKey(request));
+	}
+
+	/** Keep a block's output for this content of the note (`dataview:renderCachePut`). False when too large. */
+	async renderCachePut(request: DataviewRenderCachePutRequest): Promise<boolean> {
+		this.requireEnabled();
+		return this.renderCache.put(this.renderCacheKey(request), request.value);
+	}
+
 	/** Rebuild one root from scratch (`dataview:rebuild`). */
 	async rebuildIndex(request: DataviewRebuildRequest): Promise<DataviewIndexStatus> {
 		this.requireEnabled();
@@ -505,6 +563,8 @@ export class DataviewService {
 			this.trackClosing(key, () => this.dropCache(key));
 		}
 		await this.closing.get(key);
+		// Outputs cached under this vault may rest on the index being rebuilt.
+		await this.renderCache.clearUnder(normalized, sshRemoteId);
 		return statusOf(await this.openRoot(normalized, sshRemoteId));
 	}
 
@@ -622,6 +682,20 @@ export class DataviewService {
 			revision,
 			path: thisPath,
 			result: await run(entry, thisPath),
+		};
+	}
+
+	/** A render-cache request as the cache keys it: the note's host resolved from its agent. */
+	private renderCacheKey(request: DataviewRenderCacheKey): DataviewRenderCacheEntryKey {
+		const kind = request?.kind;
+		if (!isRenderKind(kind))
+			throw new Error('Dataview: kind must be dataview, tasks, or dataviewjs');
+		return {
+			filePath: requireAbsolutePath(request.filePath, 'filePath'),
+			sshRemoteId: this.remoteIdFor(requireString(request.agentId, 'agentId')),
+			contentHash: requireString(request.contentHash, 'contentHash'),
+			kind,
+			source: requireString(request.source, 'source'),
 		};
 	}
 
@@ -775,6 +849,40 @@ export class DataviewService {
 }
 
 /** Why a note outside its vault root has no page to bind `this` to. */
+/**
+ * The vault's Tasks plugin settings (global filter and global query). A vault without the plugin, or with
+ * settings that are not JSON, has none: the query then runs on its own instructions only.
+ */
+async function readTasksPluginSettings(index: VaultIndex): Promise<TasksPluginSettings> {
+	let text: string;
+	try {
+		text = await index.fs.readText(TASKS_PLUGIN_SETTINGS_PATH);
+	} catch {
+		// Expected: most vaults have no Tasks plugin, so a missing file is the common case on every host.
+		return parseTasksPluginSettings(null);
+	}
+	try {
+		return parseTasksPluginSettings(JSON.parse(text));
+	} catch {
+		logger.warn(`Tasks plugin settings in ${index.root} are not JSON; ignoring them`, LOG_CONTEXT);
+		return parseTasksPluginSettings(null);
+	}
+}
+
+/** Run one Obsidian Tasks query: translated to a `TASK` query, with any instruction it left out noted. */
+async function runTasksQuery(
+	{ index, runner }: Pick<IndexEntry, 'index' | 'runner'>,
+	source: string,
+	thisPath: string
+): Promise<DataviewResult> {
+	const { dql, unsupported } = translateTasksQuery(source, await readTasksPluginSettings(index));
+	const result = await runner.dql(dql, thisPath);
+	if (unsupported.length === 0 || result.kind === 'error' || result.kind === 'unsupported') {
+		return result;
+	}
+	return { ...result, warnings: [...result.warnings, tasksUnsupportedWarning(unsupported)] };
+}
+
 function outsideRootMessage(filePath: string, root: string): string {
 	return `Dataview: ${filePath} is outside the vault root ${root}`;
 }

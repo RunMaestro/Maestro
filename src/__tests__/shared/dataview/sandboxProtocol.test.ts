@@ -121,6 +121,7 @@ const VALID_HOST: Record<SandboxHostMessage['type'], Raw> = {
 	},
 	'io.load.result': { type: 'io.load.result', requestId: 'r1', text: 'console.log(1)' },
 	'request.failed': { type: 'request.failed', requestId: 'r1', message: 'refused' },
+	paint: { type: 'paint', runId: 'run-1', blockId: 'b-1', html: '<p>cached</p>' },
 };
 
 describe('parseSandboxMessage: valid guest messages', () => {
@@ -315,6 +316,23 @@ describe('parseSandboxMessage: unknown and malformed messages', () => {
 			);
 		}
 	);
+
+	it('accepts the rendered HTML on render.done (kept for the render cache), and refuses a non-string', () => {
+		const raw = { ...VALID_GUEST['render.done'], html: '<div class="table-view">x</div>' };
+		expect(guestOk(raw)).toEqual(raw);
+		expect(guestReason({ ...VALID_GUEST['render.done'], html: 3 })).toBe(
+			'render.done.html is not a string'
+		);
+	});
+
+	it('refuses a paint with a bad id or non-string HTML', () => {
+		expect(hostReason({ ...VALID_HOST.paint, html: { toString: '<p>' } })).toBe(
+			'paint.html is not a string'
+		);
+		expect(hostReason({ ...VALID_HOST.paint, blockId: 'b 1' })).toBe(
+			'paint.blockId is not a valid id'
+		);
+	});
 
 	it.each([-1, Number.POSITIVE_INFINITY, Number.NaN, '240'])('refuses the height %j', (height) => {
 		expect(guestReason({ ...VALID_GUEST['render.done'], height })).toBe(

@@ -1,5 +1,5 @@
 /**
- * remarkOpenDataviewFence - marks a `dataview` or `dataviewjs` fence whose closing line has not arrived.
+ * remarkOpenDataviewFence - marks a `dataview`, `dataviewjs`, or `tasks` fence whose closing line has not arrived.
  *
  * A reply streams in, so its fence grows line by line. Without the mark, every flush would run the half-written
  * query (or, in a trusted vault, the half-written script). The code-block renderers keep a marked fence as plain
@@ -10,7 +10,7 @@ import { visit } from 'unist-util-visit';
 import type { Code, Root } from 'mdast';
 import type { VFile } from 'vfile';
 
-const DATAVIEW_LANGUAGES = new Set(['dataview', 'dataviewjs']);
+const DATAVIEW_LANGUAGES = new Set(['dataview', 'dataviewjs', 'tasks']);
 
 /** The hast property; `sanitizeSchema.ts` lets it through. */
 export const OPEN_FENCE_PROPERTY = 'dataMaestroOpenFence';

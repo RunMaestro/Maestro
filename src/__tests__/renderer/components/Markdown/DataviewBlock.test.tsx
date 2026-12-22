@@ -1,7 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, cleanup, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { DateTime } from 'luxon';
-import { DataviewBlock } from '../../../../renderer/components/Markdown/components/DataviewBlock';
+import {
+	DataviewBlock,
+	TasksBlock,
+} from '../../../../renderer/components/Markdown/components/DataviewBlock';
 import { DATAVIEW_LOADING_PILL_DELAY_MS } from '../../../../renderer/components/Markdown/components/DataviewLoading';
 import {
 	DataviewDocumentContext,
@@ -16,7 +19,10 @@ import {
 	type DataviewResult,
 	type Literal,
 } from '../../../../shared/dataview';
-import { DATAVIEW_REFRESH_DEBOUNCE_MS } from '../../../../renderer/hooks/file/useLiveDataviewResult';
+import {
+	DATAVIEW_REFRESH_DEBOUNCE_MS,
+	clearAnsweredDataviewVersions,
+} from '../../../../renderer/hooks/file/useLiveDataviewResult';
 import { clearCachedResources } from '../../../../renderer/hooks/utils/useCachedResource';
 import { mockTheme } from '../../../helpers/mockTheme';
 
@@ -60,8 +66,12 @@ function wire(values: Literal[]) {
 	return values.map((value) => toWireValue(value));
 }
 
-function renderBlock(code: string, doc: DataviewDocumentScope | null = scope()) {
-	const block = <DataviewBlock code={code} theme={mockTheme} />;
+function renderBlock(
+	code: string,
+	doc: DataviewDocumentScope | null = scope(),
+	Block: typeof DataviewBlock = DataviewBlock
+) {
+	const block = <Block code={code} theme={mockTheme} />;
 	return render(
 		doc ? (
 			<DataviewDocumentContext.Provider value={doc}>{block}</DataviewDocumentContext.Provider>
@@ -82,6 +92,7 @@ describe('DataviewBlock', () => {
 		vi.clearAllMocks();
 		// Results live in a module-level cache; a test must not see another's answer.
 		clearCachedResources();
+		clearAnsweredDataviewVersions();
 		setDataviewEnabled(true);
 	});
 
@@ -126,6 +137,7 @@ describe('DataviewBlock', () => {
 				filePath: NOTE,
 				source: 'LIST',
 				agentId: 'agent-1',
+				language: 'dataview',
 			});
 		} finally {
 			vi.useRealTimers();
@@ -441,5 +453,126 @@ describe('DataviewBlock', () => {
 		await screen.findByText('Dataview: No results to show for table query.');
 		expect(container.querySelector('table')).toBeNull();
 		expect(container.querySelector('[data-dataview-count]')).toBeNull();
+	});
+
+	describe('Obsidian Tasks blocks', () => {
+		const tasks: DataviewResult = {
+			kind: 'task',
+			groups: [
+				{ text: 'fix roof', line: 2, path: 'Investments/House.md', task: true, checked: false },
+			],
+			idMeaning: { type: 'path' },
+			warnings: [],
+		};
+
+		it('runs the fence as a tasks query and follows each task with its note', async () => {
+			respond(tasks);
+			const { container } = renderBlock('not done', scope(), TasksBlock);
+
+			await screen.findByText('fix roof');
+			expect(window.maestro.dataview.query).toHaveBeenCalledWith(
+				expect.objectContaining({ source: 'not done', language: 'tasks' })
+			);
+			expect(container.querySelector('[data-dataview-task-source]')?.textContent).toContain(
+				'House'
+			);
+		});
+
+		it('renders the fence as ordinary code outside a Dataview surface', () => {
+			const { container } = renderBlock('not done', null, TasksBlock);
+			expect(container.textContent).toContain('not done');
+			expect(window.maestro.dataview.query).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('the render cache', () => {
+		beforeEach(() => {
+			// A hit set by one test must not answer the next.
+			vi.mocked(window.maestro.dataview.renderCacheGet).mockResolvedValue(null);
+		});
+
+		const hashed = (contentHash = 'hash-1') => scope({ contentHash });
+		const cached = (names: string[]) => ({
+			root: ROOT,
+			sshRemoteId: null,
+			revision: 4,
+			path: 'People/Ada.md',
+			result: listOf(names),
+		});
+
+		it('shows the output kept for this content of the note without running the query', async () => {
+			vi.mocked(window.maestro.dataview.renderCacheGet).mockResolvedValue(cached(['kept']));
+			renderBlock('LIST', hashed());
+
+			await screen.findByText('kept');
+			expect(window.maestro.dataview.renderCacheGet).toHaveBeenCalledWith({
+				filePath: NOTE,
+				agentId: 'agent-1',
+				contentHash: 'hash-1',
+				kind: 'dataview',
+				source: 'LIST',
+			});
+			expect(window.maestro.dataview.query).not.toHaveBeenCalled();
+		});
+
+		it('runs on a miss and keeps the answer, but never keeps an error', async () => {
+			respond(listOf(['fresh']));
+			renderBlock('LIST', hashed());
+
+			await screen.findByText('fresh');
+			await waitFor(() =>
+				expect(window.maestro.dataview.renderCachePut).toHaveBeenCalledWith(
+					expect.objectContaining({ contentHash: 'hash-1', kind: 'dataview', source: 'LIST' })
+				)
+			);
+			cleanup();
+			clearCachedResources();
+			clearAnsweredDataviewVersions();
+			vi.mocked(window.maestro.dataview.renderCachePut).mockClear();
+
+			respond({ kind: 'error', message: 'Dataview: Error parsing query' });
+			const { container } = renderBlock('TABLE WHERE', hashed());
+			await waitFor(() => expect(container.querySelector('[data-dataview-error]')).not.toBeNull());
+			expect(window.maestro.dataview.renderCachePut).not.toHaveBeenCalled();
+		});
+
+		it('does not run again on a remount of the same note content', async () => {
+			respond(listOf(['once']));
+			renderBlock('LIST', hashed());
+			await screen.findByText('once');
+			cleanup();
+
+			renderBlock('LIST', hashed());
+			await screen.findByText('once');
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			expect(window.maestro.dataview.query).toHaveBeenCalledTimes(1);
+		});
+
+		it('runs again once the note changes, keeping the old answer on screen meanwhile', async () => {
+			respond(listOf(['before']));
+			const { rerender } = renderBlock('LIST', hashed('hash-1'));
+			await screen.findByText('before');
+
+			respond(listOf(['after']));
+			rerender(
+				<DataviewDocumentContext.Provider value={hashed('hash-2')}>
+					<DataviewBlock code="LIST" theme={mockTheme} />
+				</DataviewDocumentContext.Provider>
+			);
+			await screen.findByText('after');
+			expect(window.maestro.dataview.query).toHaveBeenCalledTimes(2);
+		});
+
+		it('re-runs a cached answer on any change to its root', async () => {
+			const emit = captureChanges();
+			vi.mocked(window.maestro.dataview.renderCacheGet).mockResolvedValue(cached(['kept']));
+			respond(listOf(['live']));
+			renderBlock('LIST', hashed());
+			await screen.findByText('kept');
+
+			// A revision the cached answer cannot have seen: the index revision restarts each session.
+			emit({ root: ROOT, sshRemoteId: null, revision: 1, changedPaths: ['People/Ada.md'] });
+			await screen.findByText('live', undefined, { timeout: DATAVIEW_REFRESH_DEBOUNCE_MS * 4 });
+		});
 	});
 });

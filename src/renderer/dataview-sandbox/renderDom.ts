@@ -34,6 +34,14 @@ export const LINK_PATH_ATTRIBUTE = 'data-dataview-path';
 /** The http or https URL a link opens, on its anchor. */
 export const LINK_URL_ATTRIBUTE = 'data-dataview-url';
 
+/**
+ * A task's source on its `li`: the vault path, the 1-based line, and the text. A painted block (cached output
+ * shown without running its script) has no listeners, so its checkboxes toggle through these.
+ */
+export const TASK_PATH_ATTRIBUTE = 'data-dataview-task-path';
+export const TASK_LINE_ATTRIBUTE = 'data-dataview-task-line';
+export const TASK_TEXT_ATTRIBUTE = 'data-dataview-task-text';
+
 export interface GuestRenderContext {
 	document: Document;
 	/** The note the run belongs to. Links in values resolve from it. */
@@ -299,6 +307,9 @@ function renderTaskItem(ctx: GuestRenderContext, item: SListItem): HTMLLIElement
 		const checked = item.status !== ' ';
 		entry.className = checked ? 'dataview task-list-item is-checked' : 'dataview task-list-item';
 		entry.setAttribute('data-task', item.status);
+		entry.setAttribute(TASK_PATH_ATTRIBUTE, item.path);
+		entry.setAttribute(TASK_LINE_ATTRIBUTE, String(item.line + 1));
+		entry.setAttribute(TASK_TEXT_ATTRIBUTE, item.text);
 		const checkbox = element(doc, 'input', 'dataview task-list-item-checkbox');
 		checkbox.type = 'checkbox';
 		checkbox.checked = checked;

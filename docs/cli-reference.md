@@ -4424,13 +4424,13 @@ Dataview: run a note's Dataview queries, manage the vault index, and choose the 
 
 ## `maestro-cli dataview query <file>`
 
-Run a note's dataview blocks with `this` bound to the note (DataviewJS blocks are desktop-only)
+Run a note's dataview and Obsidian Tasks blocks with `this` bound to the note (DataviewJS blocks are desktop-only)
 
-| Option         | Description                                                               | Default |
-| -------------- | ------------------------------------------------------------------------- | ------- |
-| `--block <n>`  | Run only the n-th dataview block (1-based; dataviewjs fences not counted) | -       |
-| `--agent <id>` | Agent the note belongs to (default: the agent whose folder holds it)      | -       |
-| `--json`       | Output as JSON (for scripting)                                            | -       |
+| Option         | Description                                                                        | Default |
+| -------------- | ---------------------------------------------------------------------------------- | ------- |
+| `--block <n>`  | Run only the n-th dataview or tasks block (1-based; dataviewjs fences not counted) | -       |
+| `--agent <id>` | Agent the note belongs to (default: the agent whose folder holds it)               | -       |
+| `--json`       | Output as JSON (for scripting)                                                     | -       |
 
 ## `maestro-cli dataview eval <file> <dql>`
 

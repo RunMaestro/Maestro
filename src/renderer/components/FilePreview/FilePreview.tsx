@@ -131,6 +131,7 @@ import {
 } from './lineSync';
 import { rehypeSourceLine } from '../Markdown/rehypeSourceLine';
 import {
+	useDataviewContentHash,
 	useDataviewEnabled,
 	type DataviewDocumentScope,
 } from '../Markdown/components/DataviewDocumentContext';
@@ -1334,6 +1335,7 @@ export const FilePreview = React.memo(
 			};
 		}, [dataviewEnabled, dataviewSurface]);
 		const dataviewFilePath = file?.path;
+		const dataviewContentHash = useDataviewContentHash(markdownSource, dataviewEnabled);
 		const dataviewScope = useMemo<DataviewDocumentScope | null>(() => {
 			if (!dataviewEnabled || !sessionId || !dataviewFilePath) return null;
 			return {
@@ -1342,6 +1344,7 @@ export const FilePreview = React.memo(
 				sshRemoteId: sshRemoteId ?? null,
 				openLink: (absolutePath, options) => onFileClick?.(absolutePath, options),
 				toggleOwnTask: onSave ? stableToggleTask : undefined,
+				contentHash: dataviewContentHash,
 			};
 		}, [
 			dataviewEnabled,
@@ -1351,6 +1354,7 @@ export const FilePreview = React.memo(
 			onFileClick,
 			onSave,
 			stableToggleTask,
+			dataviewContentHash,
 		]);
 
 		// Memoize ReactMarkdown components to prevent infinite render loops

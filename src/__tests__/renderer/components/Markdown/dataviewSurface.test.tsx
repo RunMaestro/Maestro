@@ -20,7 +20,10 @@ import {
 	withDataviewLanguageRenderers,
 	type LanguageRenderers,
 } from '../../../../renderer/components/Markdown/components/dataviewSurface';
-import { DataviewBlock } from '../../../../renderer/components/Markdown/components/DataviewBlock';
+import {
+	DataviewBlock,
+	TasksBlock,
+} from '../../../../renderer/components/Markdown/components/DataviewBlock';
 import { DataviewJsBlock } from '../../../../renderer/components/Markdown/components/DataviewJsBlock';
 import {
 	DataviewDocumentContext,
@@ -129,9 +132,11 @@ describe('dataviewSurface', () => {
 			expect(on.mermaid).toBe(base.mermaid);
 			expect(on.dataview).toBe(DataviewBlock);
 			expect(on.dataviewjs).toBe(DataviewJsBlock);
+			expect(on.tasks).toBe(TasksBlock);
 			expect(DATAVIEW_LANGUAGE_RENDERERS).toEqual({
 				dataview: DataviewBlock,
 				dataviewjs: DataviewJsBlock,
+				tasks: TasksBlock,
 			});
 		});
 
@@ -159,7 +164,19 @@ describe('dataviewSurface', () => {
 				filePath: doc.filePath,
 				source: 'LIST FROM "People"',
 				agentId: 'agent-1',
+				language: 'dataview',
 			});
+		});
+
+		it('renders an Obsidian Tasks fence as a block that runs a tasks query', () => {
+			const { container } = renderDocumentSurface('```tasks\nnot done\n```', {
+				enabled: true,
+				doc: scope(),
+			});
+			expect(container.querySelector('[data-dataview-block]')).toBeTruthy();
+			expect(window.maestro.dataview.query).toHaveBeenCalledWith(
+				expect.objectContaining({ source: 'not done', language: 'tasks' })
+			);
 		});
 
 		it('keeps the fence line on a wrapper around the block, and none inside it', () => {

@@ -5,9 +5,9 @@
 // WS message to the SAME DataviewService request methods the `dataview:*` IPC
 // handlers call, so the app must be running and the answer is the preview's.
 //
-// - `query <file>` runs the note's `dataview` blocks (main reads the note, so an
-//   SSH agent's note is read on its remote). `--block n` counts `dataview`
-//   fences only, 1-based. A `dataviewjs` block is never run here.
+// - `query <file>` runs the note's `dataview` and Obsidian Tasks `tasks` blocks
+//   (main reads the note, so an SSH agent's note is read on its remote).
+//   `--block n` counts those fences, 1-based. A `dataviewjs` block is never run here.
 // - `eval <file> "<dql>"` runs an ad-hoc query with `this` bound to the file;
 //   input that starts with `=` is an inline expression.
 // - `index status [<root>]` and `index rebuild <root>` read and reset an index.
@@ -51,7 +51,7 @@ const DATAVIEW_TIMEOUT_MS = 2 * 60_000;
 export interface DataviewCliOptions {
 	/** The agent whose cwd roots a note outside any vault, and whose SSH remote holds the file. */
 	agent?: string;
-	/** `query`: 1-based position among the note's `dataview` fences. */
+	/** `query`: 1-based position among the note's `dataview` and `tasks` fences. */
 	block?: string;
 	json?: boolean;
 }

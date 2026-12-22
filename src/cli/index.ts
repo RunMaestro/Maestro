@@ -4045,9 +4045,10 @@ registerSubcommands(
 	dataviewCmd,
 	{
 		'query <file>': [
-			"Run a note's dataview blocks with `this` bound to the note (DataviewJS blocks are desktop-only)",
+			"Run a note's dataview and Obsidian Tasks blocks with `this` bound to the note (DataviewJS blocks are desktop-only)",
 			{
-				'--block <n>': 'Run only the n-th dataview block (1-based; dataviewjs fences not counted)',
+				'--block <n>':
+					'Run only the n-th dataview or tasks block (1-based; dataviewjs fences not counted)',
 				'--agent <id>': 'Agent the note belongs to (default: the agent whose folder holds it)',
 			},
 			(file, options) => dataviewCmdMod.dataviewQuery(file, options),
