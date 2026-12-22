@@ -428,6 +428,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	],
 	'cue resume': ['maestro-cli cue resume --group <group-id>'],
 	'cue activity': ['maestro-cli cue activity --agent <agent-id> --limit 20'],
+	'cue fleet': ['maestro-cli cue fleet', 'maestro-cli cue fleet --hour 14 --heartbeats --json'],
 	'cue schedule': [
 		'maestro-cli cue schedule --in 20m --agent <agent-id> --prompt "Check the deploy status"',
 		'maestro-cli cue schedule --daily-at 09:00 --days mon,tue,wed,thu,fri --agent <agent-id> --prompt "Draft the standup"',
