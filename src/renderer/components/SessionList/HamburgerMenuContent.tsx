@@ -498,7 +498,7 @@ export function HamburgerMenuContent({
 							Recall
 						</div>
 						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							Search every agent's conversations
+							Search all conversations
 						</div>
 					</div>
 					{shortcuts.recall && <ShortcutHint theme={theme} keys={shortcuts.recall.keys} />}
