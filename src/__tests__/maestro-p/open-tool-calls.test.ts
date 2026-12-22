@@ -25,10 +25,10 @@ const toolResult = (id: string) => ({
 });
 
 describe('OpenToolCalls', () => {
-	it('is unattended while a Bash call is open and permissions are bypassed', () => {
+	it('is unattended while a Bash call is open and no permission prompt waits', () => {
 		const calls = new OpenToolCalls();
 		calls.noteAssistant(toolUse('t1'));
-		expect(calls.runningUnattended(true)).toBe(true);
+		expect(calls.runningUnattended(false)).toBe(true);
 	});
 
 	it('is not unattended once every call has its result', () => {
@@ -36,22 +36,39 @@ describe('OpenToolCalls', () => {
 		calls.noteAssistant(toolUse('t1'));
 		calls.noteAssistant(toolUse('t2', 'Agent'));
 		calls.noteToolResult(toolResult('t1'));
-		expect(calls.runningUnattended(true)).toBe(true);
+		expect(calls.runningUnattended(false)).toBe(true);
 		calls.noteToolResult(toolResult('t2'));
+		expect(calls.runningUnattended(false)).toBe(false);
+	});
+
+	it('never holds off while a permission prompt waits, since the call is parked on it', () => {
+		const calls = new OpenToolCalls();
+		calls.noteAssistant(toolUse('t1'));
 		expect(calls.runningUnattended(true)).toBe(false);
 	});
 
-	it('never holds off when permissions can prompt, since the call may be parked on a dialog', () => {
+	// A permission prompt is matched to its call by what the call asked to do.
+	it('lists the open calls with their input, in call order', () => {
 		const calls = new OpenToolCalls();
-		calls.noteAssistant(toolUse('t1'));
-		expect(calls.runningUnattended(false)).toBe(false);
+		calls.noteAssistant({
+			content: [
+				{ type: 'tool_use', id: 'a', name: 'Read', input: { file_path: '/x' } },
+				{ type: 'tool_use', id: 'b', name: 'Bash', input: { command: 'ls' } },
+				{ type: 'tool_use', id: 'c', name: 'Bash', input: 'not an object' },
+			],
+		});
+		calls.noteToolResult(toolResult('a'));
+		expect(calls.calls()).toEqual([
+			{ id: 'b', name: 'Bash', input: { command: 'ls' } },
+			{ id: 'c', name: 'Bash', input: {} },
+		]);
 	});
 
 	it('never holds off while a call is asking the user something', () => {
 		const calls = new OpenToolCalls();
 		calls.noteAssistant(toolUse('t1'));
 		calls.noteAssistant(toolUse('q1', 'AskUserQuestion'));
-		expect(calls.runningUnattended(true)).toBe(false);
+		expect(calls.runningUnattended(false)).toBe(false);
 	});
 
 	it('ignores rows with no tool blocks', () => {
@@ -59,7 +76,7 @@ describe('OpenToolCalls', () => {
 		calls.noteAssistant({ content: 'plain text' });
 		calls.noteAssistant(null);
 		calls.noteToolResult({ content: [{ type: 'text', text: 'hi' }] });
-		expect(calls.runningUnattended(true)).toBe(false);
+		expect(calls.runningUnattended(false)).toBe(false);
 	});
 });
 
@@ -105,6 +122,16 @@ describe('withPermissionBypass', () => {
 			'plan',
 		]);
 		expect(withPermissionBypass(['--permission-mode=plan'])).toEqual(['--permission-mode=plan']);
+	});
+
+	// Maestro's Standard mode: its relay decides each call, and a bypass would
+	// run every tool unasked.
+	it('keeps a permission prompt tool in charge', () => {
+		const relay = ['--permission-prompt-tool', 'mcp__maestro_permissions__approve'];
+		expect(withPermissionBypass(relay)).toEqual(relay);
+		expect(withPermissionBypass(['--permission-prompt-tool=mcp__x__y'])).toEqual([
+			'--permission-prompt-tool=mcp__x__y',
+		]);
 	});
 
 	it('does not modify the array it is given', () => {

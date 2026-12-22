@@ -76,6 +76,8 @@ import {
 	ADD_DIR_SETTLE_MS,
 	PERMISSION_CHECK_SETTLE_MS,
 	PERMISSION_REFUSAL_STEP_MS,
+	type PermissionPromptAnswer,
+	type PermissionPromptView,
 	chunkPromptForPty,
 	DIALOG_ANSWER_TAP_QUIET_MS,
 	INJECT_ECHO_SETTLE_MS,
@@ -2821,7 +2823,7 @@ describe('TuiDriver', () => {
 			feed(inkRepaint(4, options(3, `3. No, ${REASON}`, 'esc to cancel')));
 			await vi.advanceTimersByTimeAsync(0);
 			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\t', REASON, '\r']);
-			expect(refused).toHaveBeenCalledWith('Do you want to create plan.md?');
+			expect(refused).toHaveBeenCalledWith('Do you want to create plan.md?', REASON, undefined);
 		});
 
 		// Tab on a "Yes" opens an amendment to an APPROVAL. The selector must be seen
@@ -2890,6 +2892,109 @@ describe('TuiDriver', () => {
 			);
 			await vi.advanceTimersByTimeAsync(PERMISSION_CHECK_SETTLE_MS + PERMISSION_REFUSAL_STEP_MS);
 			expect(writes()).toEqual([]);
+		});
+
+		// Standard mode: the caller's permission prompt tool decides each prompt.
+		async function makeDecidingDriver(
+			answerPermissionPrompt: (view: PermissionPromptView) => Promise<PermissionPromptAnswer>
+		): Promise<TuiDriver> {
+			const driver = new TuiDriver({
+				binPath: 'claude',
+				args: [],
+				cwd: '/work',
+				env: {},
+				captureScreen: true,
+				refusePermissionPrompts: true,
+				answerPermissionPrompt,
+			});
+			await driver.start();
+			driver.noteTurnStarted();
+			mockPtyProcess.write.mockClear();
+			return driver;
+		}
+
+		it('approves with plain "1. Yes" and Enter when the decision allows', async () => {
+			const answer = vi.fn(async () => ({ approve: true as const, callId: 'c1' }));
+			const driver = await makeDecidingDriver(answer);
+			const approved = onEvent(driver, 'permission-approved');
+
+			feed(PROMPT);
+			await vi.advanceTimersByTimeAsync(PERMISSION_CHECK_SETTLE_MS);
+			expect(answer).toHaveBeenCalledWith({
+				heading: 'Do you want to create plan.md?',
+				body: expect.stringContaining('1 # Plan'),
+			});
+			expect(writes()).toEqual(['\r']);
+			expect(approved).toHaveBeenCalledWith('Do you want to create plan.md?', 'c1');
+		});
+
+		// "2. Yes, and always allow..." would also approve later calls.
+		it('walks up to "1. Yes" and never presses Enter on another "Yes"', async () => {
+			const driver = await makeDecidingDriver(async () => ({ approve: true }));
+			const approved = onEvent(driver, 'permission-approved');
+
+			feed(inkFrame(['⏺ Updated plan', RULE, 'Do you want to create plan.md?', ...options(3)]));
+			await vi.advanceTimersByTimeAsync(PERMISSION_CHECK_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b[A']);
+			feed(inkRepaint(4, options(2)));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(writes()).toEqual(['\x1b[A', '\x1b[A']);
+			expect(approved).not.toHaveBeenCalled();
+			feed(inkRepaint(4, options(1)));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(writes()).toEqual(['\x1b[A', '\x1b[A', '\r']);
+			expect(approved).toHaveBeenCalled();
+		});
+
+		it("refuses with the decision's own reason", async () => {
+			const reason = 'The user refused this tool call.';
+			const driver = await makeDecidingDriver(async () => ({
+				approve: false,
+				reason,
+				callId: 'c1',
+			}));
+			const refused = onEvent(driver, 'permission-refused');
+
+			feed(PROMPT);
+			await vi.advanceTimersByTimeAsync(PERMISSION_CHECK_SETTLE_MS);
+			feed(inkRepaint(4, options(2)));
+			await vi.advanceTimersByTimeAsync(0);
+			feed(inkRepaint(4, options(3)));
+			await vi.advanceTimersByTimeAsync(0);
+			feed(
+				inkRepaint(4, options(3, '3. No, and tell Claude what to do differently', 'esc to cancel'))
+			);
+			await vi.advanceTimersByTimeAsync(0);
+			feed(inkRepaint(4, options(3, `3. No, ${reason}`, 'esc to cancel')));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\t', reason, '\r']);
+			expect(refused).toHaveBeenCalledWith('Do you want to create plan.md?', reason, 'c1');
+		});
+
+		// The decision belongs to the prompt it was asked about. A person can
+		// take minutes; by then claude may show another prompt.
+		it('sends no key for a decision once its prompt has been replaced', async () => {
+			let decide!: (answer: PermissionPromptAnswer) => void;
+			const answer = vi.fn(
+				() =>
+					new Promise<PermissionPromptAnswer>((resolve) => {
+						decide = resolve;
+					})
+			);
+			await makeDecidingDriver(answer);
+
+			feed(PROMPT);
+			await vi.advanceTimersByTimeAsync(PERMISSION_CHECK_SETTLE_MS);
+			expect(answer).toHaveBeenCalledTimes(1);
+			feed(inkFrame(['⏺ Updated plan', RULE, 'Do you want to create other.md?', ...options(1)]));
+			decide({ approve: true });
+			await vi.advanceTimersByTimeAsync(0);
+			expect(writes()).toEqual([]);
+			await vi.advanceTimersByTimeAsync(PERMISSION_CHECK_SETTLE_MS);
+			expect(answer).toHaveBeenCalledTimes(2);
+			expect(answer).toHaveBeenLastCalledWith(
+				expect.objectContaining({ heading: 'Do you want to create other.md?' })
+			);
 		});
 	});
 

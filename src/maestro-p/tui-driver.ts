@@ -44,6 +44,9 @@ import {
 	mayShowPermissionPrompt,
 	PERMISSION_PROMPT_SHAPE,
 	PERMISSION_REFUSAL_REASON,
+	permissionAmendmentText,
+	permissionApproveSelected,
+	permissionPromptBody,
 	permissionPromptHeading,
 	permissionRefusalTyped,
 	readPermissionPrompt,
@@ -82,12 +85,27 @@ export interface TuiDriverOptions {
 	// the built-ins, merged with a downloaded pack's rules. Defaults to the
 	// built-ins alone.
 	dialogRules?: readonly HarnessDialogRule[];
-	// Refuse a tool permission prompt that appears mid-turn, as `claude -p`
-	// refuses what it cannot ask about (see permission-prompt.ts). Set for a turn
-	// that keeps its own `--permission-mode`; it needs `captureScreen`, since the
-	// prompt is read off the replayed grid.
+	// Answer a tool permission prompt that appears mid-turn (see
+	// permission-prompt.ts). Set for a turn that does not bypass permissions; it
+	// needs `captureScreen`, since the prompt is read off the replayed grid.
 	refusePermissionPrompts?: boolean;
+	// Decides each such prompt. Without it every prompt is refused, as `claude -p`
+	// refuses what it cannot ask about.
+	answerPermissionPrompt?: (prompt: PermissionPromptView) => Promise<PermissionPromptAnswer>;
 }
+
+/** A mid-turn permission prompt, as the driver read it off the screen. */
+export interface PermissionPromptView {
+	/** The prompt's heading row ("Do you want to proceed?"). */
+	heading: string;
+	/** The rows of its box above the heading (see permissionPromptBody). */
+	body: string;
+}
+
+/** How to answer a permission prompt. `callId` names the tool call it was for. */
+export type PermissionPromptAnswer =
+	| { approve: true; callId?: string }
+	| { approve: false; reason: string; callId?: string };
 
 export const DEFAULT_COLS = 200;
 export const DEFAULT_ROWS = 50;
@@ -1998,39 +2016,38 @@ export class TuiDriver extends EventEmitter {
 	}
 
 	/**
-	 * Refuse the permission prompt on screen and tell claude why, so the model
-	 * carries on as it does after `claude -p` refuses: move the selector to "No",
-	 * open its amendment with Tab, type the reason, press Enter. Each key waits
-	 * until the screen shows it took, and nothing is sent unless the prompt still
-	 * reads as expected, so a failure leaves the prompt up (never approved) for the
-	 * idle timeout to report.
+	 * Answer the permission prompt on screen: approve it, or refuse it with a
+	 * reason the model reads, as `claude -p` does with its prompt tool's decision
+	 * or with no tool. Each key waits until the screen shows it took, and nothing
+	 * is sent unless the prompt still reads as expected, so a failure leaves the
+	 * prompt up (never approved) for the idle timeout to report.
 	 */
 	private async refusePermissionPrompt(): Promise<void> {
 		if (this.permissionRefusal || this.exited || this.shuttingDown) return;
-		const shape = PERMISSION_PROMPT_SHAPE;
 		const run = async (): Promise<void> => {
 			let screen = this.readScreen();
 			if (readPermissionPrompt(screen) !== 'offered') return;
-			const heading = permissionPromptHeading(screen);
-			for (let moves = 0; readDialogSelection(screen, shape) !== 'target'; moves += 1) {
-				if (readDialogSelection(screen, shape) === null || moves >= PERMISSION_REFUSAL_MAX_MOVES) {
-					return;
-				}
-				const row = readDialogSelectorRow(screen, shape);
-				this.writeKey(readDialogTargetDirection(screen, shape) === 'up' ? ARROW_UP : ARROW_DOWN);
-				const moved = await this.waitForScreen((s) => readDialogSelectorRow(s, shape) !== row);
-				if (moved === null) return;
-				screen = moved;
-			}
-			if (readPermissionPrompt(screen) !== 'offered') return;
-			this.writeKey('\t');
-			if ((await this.waitForScreen((s) => readPermissionPrompt(s) === 'amending')) === null)
-				return;
-			this.writeKey(PERMISSION_REFUSAL_REASON);
-			const typed = await this.waitForScreen(permissionRefusalTyped);
-			if (typed === null || readPermissionPrompt(typed) !== 'amending') return;
-			this.writeKey('\r');
-			this.emit('permission-refused', heading ?? 'a permission prompt');
+			const view: PermissionPromptView = {
+				heading: permissionPromptHeading(screen) ?? 'a permission prompt',
+				body: permissionPromptBody(screen) ?? '',
+			};
+			const answer: PermissionPromptAnswer = this.options.answerPermissionPrompt
+				? await this.options.answerPermissionPrompt(view)
+				: { approve: false, reason: PERMISSION_REFUSAL_REASON };
+			if (this.exited || this.shuttingDown) return;
+			// The answer is for the prompt it was asked about. One that has gone or
+			// changed while the answer was decided is asked about afresh.
+			screen = this.readScreen();
+			if (!this.showsSamePermissionPrompt(screen, view)) return;
+			const answered = answer.approve
+				? await this.approvePermissionPromptKeys(screen)
+				: await this.refusePermissionPromptKeys(screen, permissionAmendmentText(answer.reason));
+			if (!answered) return;
+			if (answer.approve) this.emit('permission-approved', view.heading, answer.callId);
+			else this.emit('permission-refused', view.heading, answer.reason, answer.callId);
+			// Hold the next check until this prompt has left the screen, so a frame
+			// painted before the keys took is never answered a second time.
+			await this.waitForScreen((s) => !this.showsSamePermissionPrompt(s, view));
 		};
 		const refusal = run();
 		this.permissionRefusal = refusal;
@@ -2041,6 +2058,77 @@ export class TuiDriver extends EventEmitter {
 		}
 		// Another prompt may have painted while this one was answered.
 		this.schedulePermissionCheck();
+	}
+
+	private showsSamePermissionPrompt(screen: string, view: PermissionPromptView): boolean {
+		if (readPermissionPrompt(screen) === 'none') return false;
+		const flat = (text: string) => text.replace(/[\s│]+/g, '');
+		return (
+			permissionPromptHeading(screen) === view.heading &&
+			flat(permissionPromptBody(screen) ?? '') === flat(view.body)
+		);
+	}
+
+	/**
+	 * Approve the prompt on `screen` for this one call: move the selector to
+	 * plain "1. Yes" and press Enter. Enter is pressed only with the selector seen
+	 * there, never on an option that also allows later calls.
+	 */
+	private async approvePermissionPromptKeys(screen: string): Promise<boolean> {
+		const shape = PERMISSION_PROMPT_SHAPE;
+		for (let moves = 0; !permissionApproveSelected(screen); moves += 1) {
+			if (readDialogSelection(screen, shape) === null || moves >= PERMISSION_REFUSAL_MAX_MOVES) {
+				return false;
+			}
+			const row = readDialogSelectorRow(screen, shape);
+			this.writeKey(ARROW_UP);
+			const moved = await this.waitForScreen((s) => readDialogSelectorRow(s, shape) !== row);
+			if (moved === null) return false;
+			screen = moved;
+		}
+		if (readPermissionPrompt(screen) !== 'offered') return false;
+		this.writeKey('\r');
+		return true;
+	}
+
+	/**
+	 * Refuse the prompt on `screen` and tell claude why: move the selector to
+	 * "No", open its amendment with Tab, type `reason`, press Enter. Tab is pressed
+	 * only with the selector seen on "No" (Tab on a "Yes" amends an approval), and
+	 * Enter only once the whole reason shows in the field.
+	 */
+	private async refusePermissionPromptKeys(screen: string, reason: string): Promise<boolean> {
+		const shape = PERMISSION_PROMPT_SHAPE;
+		for (let moves = 0; readDialogSelection(screen, shape) !== 'target'; moves += 1) {
+			if (readDialogSelection(screen, shape) === null || moves >= PERMISSION_REFUSAL_MAX_MOVES) {
+				return false;
+			}
+			const row = readDialogSelectorRow(screen, shape);
+			this.writeKey(readDialogTargetDirection(screen, shape) === 'up' ? ARROW_UP : ARROW_DOWN);
+			const moved = await this.waitForScreen((s) => readDialogSelectorRow(s, shape) !== row);
+			if (moved === null) return false;
+			screen = moved;
+		}
+		if (readPermissionPrompt(screen) !== 'offered') return false;
+		this.writeKey('\t');
+		if ((await this.waitForScreen((s) => readPermissionPrompt(s) === 'amending')) === null) {
+			return false;
+		}
+		this.writeKey(reason);
+		const typed = await this.waitForScreen((s) => permissionRefusalTyped(s, reason));
+		if (typed === null || readPermissionPrompt(typed) !== 'amending') return false;
+		this.writeKey('\r');
+		return true;
+	}
+
+	/**
+	 * Whether a permission prompt is on screen. The idle watchdog asks it: a turn
+	 * may sit silent while a tool runs, never while a prompt waits.
+	 */
+	showsPermissionPrompt(): boolean {
+		if (!this.options.captureScreen) return false;
+		if (this.permissionRefusal !== null) return true;
+		return readDialogShape(this.readScreen(), PERMISSION_PROMPT_SHAPE).kind !== 'none';
 	}
 
 	/** The replayed screen once `predicate` holds, or null if it did not within a step. */

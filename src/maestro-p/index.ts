@@ -98,8 +98,19 @@ import {
 	escapeComposerModeKey,
 	expandPromptTabs,
 	normalizeInjectedText,
+	type PermissionPromptAnswer,
+	type PermissionPromptView,
 } from './tui-driver';
 import { OpenToolCalls, skipsPermissionPrompts, withPermissionBypass } from './open-tool-calls';
+import { matchPromptedCall, type PromptedToolCall } from './permission-prompt';
+import {
+	PermissionToolClient,
+	readMcpConfigValues,
+	readPermissionPromptTool,
+	resolvePermissionToolServer,
+	type PermissionToolDecision,
+} from './permission-tool';
+import { canonicalJson } from '../shared/canonicalJson';
 import { parseStreamTokenCount, StreamProgress } from './stream-progress';
 import {
 	addToCostState,
@@ -121,6 +132,17 @@ const WATCHDOG_INTERVAL_MS = 1000;
 // unattended. Claude bounds its own Bash calls well under this; the ceiling
 // is for a call nothing else bounds, such as a hung MCP tool.
 const OPEN_TOOL_SILENCE_CEILING_MS = 60 * 60 * 1000;
+// How long a permission prompt waits for its call's transcript row, how long
+// before a match is taken, and how often it looks (see findPromptedCall).
+const PROMPTED_CALL_WAIT_MS = 3_000;
+const PROMPTED_CALL_SETTLE_MS = 600;
+const PROMPTED_CALL_POLL_MS = 100;
+// Reasons the model reads when a prompt is refused for want of a decision.
+const PERMISSION_UNMATCHED_REASON =
+	'This call was refused because its permission prompt could not be matched to one tool call. Make the call again on its own.';
+const PERMISSION_DENIED_REASON = 'The user refused this tool call.';
+const PERMISSION_INPUT_CHANGED_REASON =
+	"The approval changed this call's input, which this turn cannot apply, so the call was refused. Make the call again with the changed input.";
 
 // Transcript silence after which the watchdog starts reading claude's live
 // token counter, and how often it reads it (see stream-progress.ts). Well under
@@ -216,8 +238,9 @@ program
 			'    the turn at one and reports it as `claude -p` does (error_max_turns, error_max_budget_usd).',
 			'  - Stripped (dropped with warning): --output-format, --input-format, --verbose',
 			'  - Permissions: --dangerously-skip-permissions is added, as `claude -p` never stops on a',
-			'    permission prompt; an explicit --permission-mode (e.g. plan, for read-only) is kept, and a',
-			'    permission prompt on such a turn is refused with a reason, as claude -p refuses it.',
+			'    permission prompt, unless --permission-mode or --permission-prompt-tool is given. With',
+			'    --permission-prompt-tool, each prompt is answered as that MCP tool (from --mcp-config)',
+			'    decides; otherwise it is refused with a reason, as claude -p refuses it.',
 			'  - Everything else is forwarded verbatim to the spawned `claude` TUI.',
 			'',
 			'Environment:',
@@ -380,8 +403,8 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	// its id, so we leave that path untouched. claude 2.1.x honours
 	// `--session-id` in interactive/TUI mode (verified: it writes exactly the
 	// requested `<uuid>.jsonl`).
-	// Always bypass permission prompts, as `claude -p` cannot stop on one (see
-	// withPermissionBypass for the read-only exception).
+	// Bypass permission prompts, as `claude -p` cannot stop on one, unless the
+	// caller said how they are handled (see withPermissionBypass).
 	let passThroughArgs = withPermissionBypass(args.passThroughArgs);
 	let resumeSessionId = args.resumeSessionId;
 
@@ -435,11 +458,86 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	// Every budget below (ready, first byte, silence) is measured in awake time:
 	// a Mac that sleeps mid-turn must not have the turn killed on its next wake.
 	const clock = createAwakeClock();
-	// A turn that keeps its own `--permission-mode` (read-only is `plan`) can meet
-	// a permission prompt mid-turn, which `claude -p` would refuse; the driver
-	// refuses it off the screen (see permission-prompt.ts).
+	// A turn that does not bypass permissions (read-only `plan`, or Standard mode
+	// with its `--permission-prompt-tool`) meets permission prompts mid-turn. The
+	// driver answers each off the screen (see permission-prompt.ts): as the
+	// caller's prompt tool decides, or refused, as `claude -p` refuses with none.
 	const permissionsBypassed = skipsPermissionPrompts(passThroughArgs);
 	const refusePermissionPrompts = !permissionsBypassed;
+	// Tool calls claude has issued and not yet answered; see the idle watchdog
+	// and the permission prompt answers below.
+	const openToolCalls = new OpenToolCalls();
+	const permissionToolName = refusePermissionPrompts
+		? readPermissionPromptTool(passThroughArgs)
+		: null;
+	const permissionToolServer = permissionToolName
+		? resolvePermissionToolServer(permissionToolName, readMcpConfigValues(passThroughArgs), cwd)
+		: null;
+	if (permissionToolName && !permissionToolServer) {
+		process.stderr.write(
+			`maestro-p: warning: --permission-prompt-tool ${permissionToolName} names no stdio server in --mcp-config, so permission prompts are refused.\n`
+		);
+	}
+	const permissionTool = permissionToolServer
+		? new PermissionToolClient(permissionToolServer, { cwd, env: childEnv })
+		: null;
+	// Calls already answered, so a later prompt is never matched to one of them.
+	const permissionAnsweredCalls = new Set<string>();
+	// While the prompt tool waits on a person, the turn's silence is theirs, not
+	// claude's; the watchdog counts from the answer.
+	let permissionDecisionPending = false;
+	let permissionAnsweredAt = 0;
+	const findPromptedCall = async (body: string): Promise<PromptedToolCall | null> => {
+		// claude writes a call's row before it asks about the call, so once every
+		// transcript (the session's and each subagent's) is read to its end, the
+		// prompt's own call is among the open calls, and another call that also
+		// fits makes the match ambiguous (refused) rather than wrong. A match is
+		// taken only after a settle, which outlasts a subagent found late.
+		const settled = Date.now() + PROMPTED_CALL_SETTLE_MS;
+		const deadline = Date.now() + PROMPTED_CALL_WAIT_MS;
+		for (;;) {
+			tailer?.drain();
+			subagents?.drain();
+			const open = openToolCalls.calls().filter((call) => !permissionAnsweredCalls.has(call.id));
+			const call = matchPromptedCall(open, body);
+			if (call && Date.now() >= settled) return call;
+			if (Date.now() >= deadline) return null;
+			await new Promise((resolve) => setTimeout(resolve, PROMPTED_CALL_POLL_MS));
+		}
+	};
+	const answerPermissionPrompt = permissionTool
+		? async (view: PermissionPromptView): Promise<PermissionPromptAnswer> => {
+				const call = await findPromptedCall(view.body);
+				if (!call) return { approve: false, reason: PERMISSION_UNMATCHED_REASON };
+				permissionDecisionPending = true;
+				let decision: PermissionToolDecision;
+				try {
+					decision = await permissionTool.decide({
+						tool_name: call.name,
+						input: call.input,
+						tool_use_id: call.id,
+					});
+				} finally {
+					permissionDecisionPending = false;
+					permissionAnsweredAt = Date.now();
+				}
+				if (decision.behavior === 'deny') {
+					return {
+						approve: false,
+						reason: decision.message || PERMISSION_DENIED_REASON,
+						callId: call.id,
+					};
+				}
+				// The TUI runs the call as it was made; a changed input cannot be applied.
+				if (
+					decision.updatedInput &&
+					canonicalJson(decision.updatedInput) !== canonicalJson(call.input)
+				) {
+					return { approve: false, reason: PERMISSION_INPUT_CHANGED_REASON, callId: call.id };
+				}
+				return { approve: true, callId: call.id };
+			}
+		: undefined;
 	const driver = new TuiDriver({
 		binPath,
 		args: withEnvApiKeyHelper(passThroughArgs, childEnv),
@@ -449,6 +547,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		// SLASH_RETRY_QUIET_MS); such a turn is short, so its capture stays small.
 		captureScreen: steeringEnabled || isSlashCommandPrompt(prompt) || refusePermissionPrompts,
 		refusePermissionPrompts,
+		answerPermissionPrompt,
 		readyTimeoutMs: args.readyTimeoutSeconds * 1000,
 		clock,
 		dialogRules: dialogRules.rules,
@@ -522,8 +621,6 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	// That first prompt-echo row, so its replay from pendingEntries is not read
 	// as a steered message.
 	let promptEchoRow: unknown = null;
-	// Tool calls claude has issued and not yet answered; see the idle watchdog.
-	const openToolCalls = new OpenToolCalls();
 	// Every tool call this run saw claude make, to tell an earlier run's tool
 	// result from this turn's (see answersEarlierRun).
 	const toolCallsMade = new Set<string>();
@@ -771,6 +868,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			tailer?.stop();
 			rotatedTailer?.stop();
 			subagents?.stop();
+			permissionTool?.close();
 		};
 
 		const emitFinalResult = (): void => {
@@ -1120,6 +1218,10 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	const subagentStream = new SubagentStream();
 	const processSubagentEntry = (entry: unknown, parentToolUseId: string): void => {
 		if (finalized || !initEmitted) return;
+		// A subagent's tool calls ask for permission on the main screen too.
+		const row = entry as { type?: unknown; message?: unknown } | null;
+		if (row?.type === 'assistant') openToolCalls.noteAssistant(row.message);
+		else if (row?.type === 'user') openToolCalls.noteToolResult(row.message);
 		const forwarded = subagentStream.forward(entry, parentToolUseId);
 		if (forwarded?.type === 'assistant') {
 			emitter.emitAssistantMessage(forwarded.message, parentToolUseId);
@@ -1452,9 +1554,18 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	// A slash command that opens a panel or picker (`/help`, a bare `/model`)
 	// never starts a turn, and an Enter would choose for the user. Close it
 	// unanswered and say why, instead of waiting out the first-byte budget.
-	driver.on('permission-refused', (heading: string) => {
+	driver.on('permission-refused', (heading: string, _reason: string, callId?: string) => {
+		if (callId) permissionAnsweredCalls.add(callId);
 		process.stderr.write(
-			`maestro-p: refused a permission prompt mid-turn, as claude -p would: ${heading}\n`
+			permissionTool
+				? `maestro-p: refused a permission prompt mid-turn, as the permission prompt tool decided: ${heading}\n`
+				: `maestro-p: refused a permission prompt mid-turn, as claude -p would: ${heading}\n`
+		);
+	});
+	driver.on('permission-approved', (heading: string, callId?: string) => {
+		if (callId) permissionAnsweredCalls.add(callId);
+		process.stderr.write(
+			`maestro-p: approved a permission prompt mid-turn, as the permission prompt tool decided: ${heading}\n`
 		);
 	});
 
@@ -1667,14 +1778,21 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			lastStreamSampleAt = now;
 			streamProgress.observe(parseStreamTokenCount(driver.getLiveScreen()), now);
 		}
-		const lastByteAt = Math.max(transcriptAt, streamProgress.getLastProgressAt());
+		// A person deciding a permission prompt is not claude stalling. The prompt
+		// tool bounds that wait itself (Maestro's relay denies after 5 minutes).
+		if (permissionDecisionPending) return;
+		const lastByteAt = Math.max(
+			transcriptAt,
+			streamProgress.getLastProgressAt(),
+			permissionAnsweredAt
+		);
 		const idleMs = clock.awakeSince(lastByteAt);
 		if (idleMs > args.maxWaitSeconds * 1000) {
 			// A tool still running unattended (a long `npm test`, a subagent) is
 			// expected silence, not a stall, up to the ceiling (see open-tool-calls.ts).
 			if (
 				idleMs < OPEN_TOOL_SILENCE_CEILING_MS &&
-				openToolCalls.runningUnattended(permissionsBypassed)
+				openToolCalls.runningUnattended(!permissionsBypassed && driver.showsPermissionPrompt())
 			) {
 				return;
 			}
