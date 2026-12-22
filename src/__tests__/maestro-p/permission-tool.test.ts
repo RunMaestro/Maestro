@@ -5,6 +5,7 @@
  */
 
 import { EventEmitter } from 'events';
+import * as path from 'path';
 import { PassThrough } from 'stream';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -62,7 +63,7 @@ describe('resolvePermissionToolServer', () => {
 			env: { TOKEN: 't' },
 			tool: 'approve',
 		});
-		expect(readFile).toHaveBeenCalledWith('/work/relay.json');
+		expect(readFile).toHaveBeenCalledWith(path.resolve('/work', 'relay.json'));
 	});
 
 	// Claude turns every character of a server name outside [A-Za-z0-9_-] into `_`.
