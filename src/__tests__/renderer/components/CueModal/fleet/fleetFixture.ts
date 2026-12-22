@@ -359,6 +359,7 @@ export function makeFleet(overrides: Partial<CueFleetSummary> = {}): CueFleetSum
 			},
 		],
 		chains: { chains: [makeChain()], chainingPipelines: 2, totalPipelines: 3 },
+		flows: makeFlows(),
 		attention: makeAttention(),
 		...overrides,
 	});
