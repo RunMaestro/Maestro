@@ -629,6 +629,46 @@ describe('persistence IPC handlers', () => {
 			});
 		});
 
+		// keyboardMasteryStats is the lifetime list of fired shortcuts. A first
+		// press in an unhydrated renderer once replaced 113 shortcuts with one.
+		describe('keyboardMasteryStats progress', () => {
+			const stored = {
+				usedShortcuts: ['help', 'viewGitDiff', 'renameTab'],
+				currentLevel: 3,
+				lastLevelUpTimestamp: 1_783_036_126_393,
+				lastAcknowledgedLevel: 3,
+			};
+
+			it('refuses a write from a caller whose copy was empty', async () => {
+				mockSettingsStore.get.mockReturnValue(stored);
+
+				const handler = handlers.get('settings:set');
+				await handler!({} as any, 'keyboardMasteryStats', {
+					usedShortcuts: ['renameTab'],
+					currentLevel: 0,
+					lastLevelUpTimestamp: 0,
+					lastAcknowledgedLevel: 0,
+				});
+
+				expect(mockSettingsStore.set).toHaveBeenCalledWith('keyboardMasteryStats', stored);
+			});
+
+			it('takes a newly fired shortcut', async () => {
+				mockSettingsStore.get.mockReturnValue(stored);
+
+				const handler = handlers.get('settings:set');
+				await handler!({} as any, 'keyboardMasteryStats', {
+					...stored,
+					usedShortcuts: [...stored.usedShortcuts, 'newTab'],
+				});
+
+				expect(mockSettingsStore.set).toHaveBeenCalledWith('keyboardMasteryStats', {
+					...stored,
+					usedShortcuts: [...stored.usedShortcuts, 'newTab'],
+				});
+			});
+		});
+
 		it('should handle nested keys', async () => {
 			const handler = handlers.get('settings:set');
 			const result = await handler!({} as any, 'shortcuts.newTab', { ctrl: true, key: 't' });

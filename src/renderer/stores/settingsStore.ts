@@ -1893,6 +1893,12 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		},
 
 		recordShortcutUsage: (shortcutId) => {
+			// Until loadAllSettings resolves, the copy here is the empty default, so
+			// a press now would compute Beginner and persist a one-item list. The
+			// main process refuses that regression (mergeKeyboardMasteryStats); this
+			// keeps the displayed level and the level-up fanfare honest as well.
+			if (!get().settingsLoaded) return { newLevel: null };
+
 			const currentStats = get().keyboardMasteryStats;
 
 			// Skip if already tracked

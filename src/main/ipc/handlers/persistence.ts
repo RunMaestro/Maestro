@@ -43,6 +43,7 @@ import { createKeyedWriteQueue } from '../../utils/atomic-json-store';
 import { clearGhCache } from '../../utils/cliDetection';
 import { mergeUsagePeaks, type UsagePeaks } from '../../../shared/usagePeaks';
 import { mergeAutoRunStats } from '../../../shared/autoRunStatsMerge';
+import { mergeKeyboardMasteryStats } from '../../../shared/keyboardMasteryMerge';
 import { dropOrphanedTabs } from '../../../shared/tabStripMembership';
 import { compactSessionToolOutputs } from '../../../shared/toolOutput';
 import {
@@ -452,6 +453,8 @@ export function registerPersistenceHandlers(
 		// client. See src/shared/usagePeaks.ts for the incidents this prevents.
 		// `autoRunStats` (Conductor time, runs, badges) is the same shape of
 		// invariant and was lost the same way - see src/shared/autoRunStatsMerge.ts.
+		// So was `keyboardMasteryStats` (used shortcuts, levels) - see
+		// src/shared/keyboardMasteryMerge.ts.
 		const toPersist =
 			key === 'usageStats'
 				? mergeUsagePeaks(
@@ -460,7 +463,9 @@ export function registerPersistenceHandlers(
 					)
 				: key === 'autoRunStats'
 					? mergeAutoRunStats(settingsStore.get('autoRunStats'), value)
-					: value;
+					: key === 'keyboardMasteryStats'
+						? mergeKeyboardMasteryStats(settingsStore.get('keyboardMasteryStats'), value)
+						: value;
 		try {
 			settingsStore.set(key, toPersist);
 		} catch (err) {
