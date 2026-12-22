@@ -7,7 +7,7 @@
  * saved, after the restart already counted the newer text as kept.
  */
 
-import { StrictMode } from 'react';
+import { StrictMode, useState } from 'react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { FeedbackModal } from '../../../renderer/components/FeedbackModal';
@@ -312,6 +312,99 @@ describe('FeedbackModal while a restart has paused this window', () => {
 			resumeOther();
 			await waitFor(() => expect(useFeedbackDraftStore.getState().resumeDraftId).toBe('d2'));
 		});
+	});
+
+	describe('when Save & Close closes the modal while an X save is in flight', () => {
+		const saves: Array<(savedId: string | null) => void> = [];
+
+		/** Unmounts the modal on close, the way the app does. */
+		function Host() {
+			const [open, setOpen] = useState(true);
+			return open ? (
+				<FeedbackModal theme={mockTheme} sessions={[]} onClose={() => setOpen(false)} />
+			) : null;
+		}
+
+		beforeEach(() => {
+			saves.length = 0;
+			saveDraft.mockImplementation(() => new Promise((resolve) => saves.push(resolve)));
+		});
+
+		afterEach(() => {
+			document.querySelector('[data-feedback-button]')?.remove();
+		});
+
+		async function clickXThenSaveAndClose() {
+			renderWithLayerStack(<Host />);
+			fireEvent.click(closeButton());
+			fireEvent.click(screen.getByRole('button', { name: 'Discard feedback' }));
+			fireEvent.click(screen.getByRole('button', { name: 'Save & Close' }));
+			await waitFor(() => expect(saves).toHaveLength(2));
+		}
+
+		/** Past every frame and the animation timer a minimize would still run. */
+		const settle = () => new Promise((resolve) => setTimeout(resolve, 400));
+		const isClosed = () => screen.queryByRole('dialog', { name: 'Send Feedback' }) === null;
+
+		it('does not minimize a modal that closed before the X save landed', async () => {
+			await clickXThenSaveAndClose();
+
+			saves[1]('d1');
+			await waitFor(() => expect(isClosed()).toBe(true));
+			saves[0]('d1');
+			await settle();
+
+			// Left minimized with no modal, the next click on Feedback opens nothing.
+			expect(useFeedbackDraftStore.getState().isMinimized).toBe(false);
+			expect(useCenterFlashStore.getState().active).toBeNull();
+		});
+
+		it('does not minimize a modal that closed right after the X save landed', async () => {
+			await clickXThenSaveAndClose();
+
+			saves[0]('d1');
+			saves[1]('d1');
+			await waitFor(() => expect(isClosed()).toBe(true));
+			await settle();
+
+			expect(useFeedbackDraftStore.getState().isMinimized).toBe(false);
+		});
+
+		it('does not minimize a modal that closed during the minimize animation', async () => {
+			// The animation needs a Feedback button and real sizes, which jsdom lacks.
+			const button = document.createElement('button');
+			button.setAttribute('data-feedback-button', '');
+			document.body.appendChild(button);
+			const rect = vi
+				.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+				.mockReturnValue(new DOMRect(0, 0, 100, 100));
+			try {
+				await clickXThenSaveAndClose();
+
+				saves[0]('d1');
+				await waitFor(() => expect(document.querySelector('[style*="translate("]')).not.toBeNull());
+				expect(useFeedbackDraftStore.getState().isMinimized).toBe(false);
+				saves[1]('d1');
+				await waitFor(() => expect(isClosed()).toBe(true));
+				await settle();
+
+				expect(useFeedbackDraftStore.getState().isMinimized).toBe(false);
+			} finally {
+				rect.mockRestore();
+			}
+		});
+	});
+
+	it('minimizes on X under StrictMode, which mounts everything twice in development', async () => {
+		renderWithLayerStack(
+			<StrictMode>
+				<FeedbackModal theme={mockTheme} sessions={[]} onClose={onClose} />
+			</StrictMode>
+		);
+
+		fireEvent.click(closeButton());
+
+		await waitFor(() => expect(useFeedbackDraftStore.getState().isMinimized).toBe(true));
 	});
 
 	it('says the draft was kept once X has put the modal away', async () => {

@@ -63,6 +63,7 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 	const [phase, setPhase] = useState<AnimPhase>('open');
 	const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
 	const cardRef = useRef<HTMLDivElement>(null);
+	const mountedRef = useRef(false);
 	const [showDrafts, setShowDrafts] = useState(false);
 	const [showHistory, setShowHistory] = useState(false);
 	const [resumeNonce, setResumeNonce] = useState(0);
@@ -136,6 +137,16 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 	const headerActionsRef = useRestartPauseInert<HTMLDivElement>();
 	const draftsListRef = useRestartPauseInert<HTMLDivElement>();
 
+	// Save & Close can unmount the modal while an earlier minimize still waits on
+	// its save, a frame or the animation. Set in the effect body, not only cleared,
+	// because StrictMode runs the cleanup once right after mounting.
+	useLayoutEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+		};
+	}, []);
+
 	// --- Minimize handler ---
 	// Resolves to whether the modal is on its way out, so a caller only says the
 	// feedback was kept when it was.
@@ -147,7 +158,7 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 		const { activeDraft, saveDraft } = useFeedbackDraftStore.getState();
 		if (activeDraft) {
 			const savedId = await saveDraft(activeDraft);
-			if (savedId === null || isRestartPaused()) return false;
+			if (savedId === null || isRestartPaused() || !mountedRef.current) return false;
 		}
 
 		// Make sure the Feedback button is in the DOM so we have a target.
@@ -156,6 +167,8 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 		// Defer to next frame to give the sidebar a chance to render before we
 		// measure the button's position.
 		requestAnimationFrame(() => {
+			// A closed modal left minimized would swallow the next click on Feedback.
+			if (!mountedRef.current) return;
 			const anchor = readMinimizeAnchor(cardRef.current);
 			if (!anchor) {
 				// No button to anchor to - fall back to instant minimize.
@@ -171,6 +184,7 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 			requestAnimationFrame(() => {
 				applyTransform(anchor, true);
 				window.setTimeout(() => {
+					if (!mountedRef.current) return;
 					setPhase('minimized');
 					setMinimized(true);
 					applyTransform(null, false);
