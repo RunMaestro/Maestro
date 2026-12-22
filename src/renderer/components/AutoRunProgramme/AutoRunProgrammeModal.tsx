@@ -55,6 +55,7 @@ import { isTextEntryTarget } from '../../utils/messageScrollNavigation';
 import { GhostIconButton } from '../ui/GhostIconButton';
 import { Modal } from '../ui/Modal';
 import { Pager } from '../ui/Pager';
+import { ScrollingText } from '../ui/ScrollingText';
 import { TheatreButton } from '../ui/TheatreButton';
 import {
 	PROGRAMME_BANNER_FILLS,
@@ -336,7 +337,7 @@ function ProgrammeSheet({ programme }: { programme: AutoRunProgramme }) {
 			<header className="shrink-0 text-center mt-3 relative pb-3 mb-3">
 				<p style={smallCaps()}>{PROGRAMME_KICKER}</p>
 				<h2
-					className="mt-1.5 mb-1 truncate select-text"
+					className="mt-1.5 mb-1 select-text"
 					style={{
 						fontSize: 30,
 						lineHeight: 1.15,
@@ -344,9 +345,8 @@ function ProgrammeSheet({ programme }: { programme: AutoRunProgramme }) {
 						textTransform: 'uppercase',
 						color: C.ink,
 					}}
-					title={programme.title}
 				>
-					{programme.title}
+					<ScrollingText text={programme.title} />
 				</h2>
 				<p style={smallCaps(13)}>{programmeSubLine(programme)}</p>
 				<div

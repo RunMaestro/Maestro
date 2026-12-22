@@ -1,0 +1,60 @@
+/* ---- Text that scrolls when it does not fit (ScrollingText.tsx) ---------- */
+
+.scrolling-text {
+	--scrolling-text-gap: 2em;
+	display: block;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+/* Inline-block, so the track is as wide as its text and not as its box. */
+.scrolling-text-track,
+.scrolling-text-copy {
+	display: inline-block;
+	vertical-align: top;
+}
+
+.scrolling-text-copy--repeat {
+	padding-left: var(--scrolling-text-gap);
+	user-select: none;
+}
+
+/* Paused under `html.motion-paused` by the list in index.css. */
+.scrolling-text[data-overflows='true'] > .scrolling-text-track {
+	animation: scrolling-text-loop var(--scrolling-text-duration) linear infinite;
+}
+
+.scrolling-text:hover > .scrolling-text-track {
+	animation-play-state: paused;
+}
+
+/* It rests on the start of the text, then travels one copy plus the gap, which
+   puts the second copy exactly where the first began. */
+@keyframes scrolling-text-loop {
+	0%,
+	15% {
+		transform: translateX(0);
+	}
+	100% {
+		transform: translateX(calc(-50% - var(--scrolling-text-gap) / 2));
+	}
+}
+
+/* `text-overflow` only cuts inline content, so the boxes go back to inline. */
+@media (prefers-reduced-motion: reduce) {
+	.scrolling-text-track,
+	.scrolling-text-copy {
+		display: inline;
+		vertical-align: baseline;
+	}
+
+	.scrolling-text[data-overflows='true'] > .scrolling-text-track {
+		animation: none;
+	}
+
+	.scrolling-text-copy--repeat {
+		display: none;
+	}
+}
