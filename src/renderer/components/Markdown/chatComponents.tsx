@@ -26,6 +26,7 @@ import { CodexVisualizationFrame } from './components/CodexVisualizationFrame';
 import { CodeCommentCard } from './components/CodeCommentCard';
 import { GitActionCard, isGitDirectiveName } from './components/GitActionCard';
 import { alertTypeFromClassName } from './remarkAlert';
+import { tableCellWhiteSpace } from './tableCells';
 import { readCodexDirectiveProps } from './remarkCodexDirectives';
 import { requestCodexFollowup } from '../../services/codexFollowup';
 import {
@@ -211,7 +212,7 @@ export function createChatMarkdownComponents(
 				{withReadableTransforms(children)}
 			</th>
 		),
-		td: ({ node: _node, style, children, ...props }: JSX.IntrinsicElements['td'] & ExtraProps) => (
+		td: ({ node, style, children, ...props }: JSX.IntrinsicElements['td'] & ExtraProps) => (
 			<td
 				{...props}
 				style={{
@@ -219,7 +220,7 @@ export function createChatMarkdownComponents(
 					borderBottom: `1px solid ${theme.colors.border}`,
 					wordWrap: 'break-word',
 					overflowWrap: 'break-word',
-					whiteSpace: 'normal',
+					whiteSpace: tableCellWhiteSpace(node),
 					verticalAlign: 'top',
 					...(style || {}),
 				}}

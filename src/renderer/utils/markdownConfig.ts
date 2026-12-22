@@ -27,6 +27,7 @@ import { AlertCallout } from '../components/Markdown/components/AlertCallout';
 import { alertTypeFromClassName } from '../components/Markdown/remarkAlert';
 import { TaskCheckbox } from '../components/Markdown/components/TaskCheckbox';
 import { MarkerPill } from '../components/Markdown/components/MarkerPill';
+import { tableCellWhiteSpace } from '../components/Markdown/tableCells';
 import {
 	INLINE_CODE_CLICK_PROPS,
 	INLINE_CODE_CLICK_STYLE,
@@ -459,8 +460,14 @@ export function createMarkdownComponents(options: MarkdownComponentsOptions): Pa
 		li: ({ children, node: _node, ...props }: any) =>
 			React.createElement('li', props, withReadableTransforms(children)),
 
-		// Override table cells to apply search highlighting
-		td: ({ children }: any) => React.createElement('td', null, withReadableTransforms(children)),
+		// Override table cells to apply search highlighting. Short cells stay on
+		// one line so a prose column gives up the width, not a `12-14` column.
+		td: ({ children, node, style, ...props }: any) =>
+			React.createElement(
+				'td',
+				{ ...props, style: { whiteSpace: tableCellWhiteSpace(node), ...(style || {}) } },
+				withReadableTransforms(children)
+			),
 		th: ({ children }: any) => React.createElement('th', null, withReadableTransforms(children)),
 
 		// Override blockquote to apply search highlighting; render GitHub
