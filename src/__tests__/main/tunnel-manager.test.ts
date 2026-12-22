@@ -770,6 +770,8 @@ describe('TunnelManager', () => {
 			await new Promise((resolve) => setImmediate(resolve));
 			expect(mocks.mockSpawn.mock.calls[1][1]).toEqual([
 				'tunnel',
+				'--metrics',
+				'127.0.0.1:0',
 				'--url',
 				'http://127.0.0.1:3000',
 				'--protocol',

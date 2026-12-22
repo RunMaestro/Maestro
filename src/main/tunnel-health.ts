@@ -244,7 +244,8 @@ export class TunnelHealthMonitor {
 		this.intervalMs = options.intervalMs ?? TUNNEL_HEALTH_INTERVAL_MS;
 		this.graceMs = options.graceMs ?? TUNNEL_HEALTH_GRACE_MS;
 		this.minDownProbes = options.minDownProbes ?? TUNNEL_HEALTH_MIN_DOWN_PROBES;
-		this.now = options.now ?? Date.now;
+		// Read the clock on each call, so a clock swapped in later (a test) is honored.
+		this.now = options.now ?? (() => Date.now());
 	}
 
 	/** Start probing a freshly established tunnel. */
