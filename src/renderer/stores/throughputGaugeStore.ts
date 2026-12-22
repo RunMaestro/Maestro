@@ -16,9 +16,11 @@
  * hook calls `restartReadings()` when the scope or the rolling window changes,
  * and when it stops (the feature turned off), so a later start begins clean.
  *
- * `visible` is the user's close/open latch and is remembered across launches.
- * It is separate from the Encore flag: the flag decides whether the gauge
- * exists at all, `visible` whether its card is on screen.
+ * `placement` is where the user put the gauge (floating card, docked in the
+ * Left Bar header, or hidden) and is remembered across launches. It is
+ * separate from the Encore flag: the flag decides whether the gauge exists at
+ * all, `placement` where it is drawn. One field rather than two booleans, so a
+ * card that is both docked and floating cannot be stored.
  *
  * `rects` is where the card sits and how big it is, one rect per layout,
  * remembered across launches. It is written when a drag or resize ENDS, never
@@ -26,7 +28,11 @@
  */
 
 import { create } from 'zustand';
-import type { ThroughputLayout } from '../../shared/throughputGauge';
+import {
+	isThroughputGaugePlacement,
+	type ThroughputGaugePlacement,
+	type ThroughputLayout,
+} from '../../shared/throughputGauge';
 import {
 	EMPTY_THROUGHPUT_HISTORY,
 	ZERO_THROUGHPUT_RATES,
@@ -41,7 +47,12 @@ import {
 } from '../components/ThroughputGauge/gaugeGeometry';
 import { safeStorageGet, safeStorageSet } from '../utils/safeLocalStorage';
 
-/** localStorage key for the card's open/closed latch. */
+/** localStorage key for where the gauge is drawn ({@link ThroughputGaugePlacement}). */
+export const THROUGHPUT_GAUGE_PLACEMENT_KEY = 'throughputGauge.placement';
+/**
+ * The open/closed latch from before docking existed. Read only when no
+ * placement is stored, so an upgrade keeps a gauge the user had closed closed.
+ */
 export const THROUGHPUT_GAUGE_VISIBLE_KEY = 'throughputGauge.visible';
 /** localStorage key for the card's per-layout position and size. */
 export const THROUGHPUT_GAUGE_RECTS_KEY = 'throughputGauge.rects';
@@ -53,9 +64,10 @@ export type { ThroughputHistory };
 
 const METRICS: readonly ThroughputMetric[] = ['in', 'out', 'combined'];
 
-function loadVisible(): boolean {
-	const raw = safeStorageGet(THROUGHPUT_GAUGE_VISIBLE_KEY);
-	return raw === null ? true : raw === 'true';
+function loadPlacement(): ThroughputGaugePlacement {
+	const stored = safeStorageGet(THROUGHPUT_GAUGE_PLACEMENT_KEY);
+	if (isThroughputGaugePlacement(stored)) return stored;
+	return safeStorageGet(THROUGHPUT_GAUGE_VISIBLE_KEY) === 'false' ? 'hidden' : 'floating';
 }
 
 function loadRects(): GaugeRects {
@@ -88,8 +100,8 @@ function isIdle(rates: ThroughputRates): boolean {
 }
 
 export interface ThroughputGaugeState {
-	/** Whether the floating card is on screen. Persisted; defaults to true. */
-	visible: boolean;
+	/** Where the gauge is drawn. Persisted; defaults to `floating`. */
+	placement: ThroughputGaugePlacement;
 	/** Latest published rates, tokens per second. */
 	rates: ThroughputRates;
 	/** Highest reading per metric since the last `resetPeak()`. */
@@ -101,8 +113,13 @@ export interface ThroughputGaugeState {
 }
 
 export interface ThroughputGaugeActions {
+	/** Float the full card (from hidden or docked). */
 	show: () => void;
+	/** Take the gauge off screen entirely. */
 	hide: () => void;
+	/** Collapse the card to its pill in the Left Bar header. */
+	dock: () => void;
+	/** The hotkey: hide a floating card, float a hidden or docked one. */
 	toggle: () => void;
 	/** Start the peak again from the current reading (the user's Reset peak). */
 	resetPeak: () => void;
@@ -117,21 +134,22 @@ export interface ThroughputGaugeActions {
 export type ThroughputGaugeStore = ThroughputGaugeState & ThroughputGaugeActions;
 
 export const useThroughputGaugeStore = create<ThroughputGaugeStore>()((set, get) => {
-	const setVisible = (visible: boolean) => {
-		safeStorageSet(THROUGHPUT_GAUGE_VISIBLE_KEY, String(visible));
-		set({ visible });
+	const setPlacement = (placement: ThroughputGaugePlacement) => {
+		safeStorageSet(THROUGHPUT_GAUGE_PLACEMENT_KEY, placement);
+		set({ placement });
 	};
 
 	return {
-		visible: loadVisible(),
+		placement: loadPlacement(),
 		rates: ZERO_THROUGHPUT_RATES,
 		peak: ZERO_THROUGHPUT_RATES,
 		history: EMPTY_THROUGHPUT_HISTORY,
 		rects: loadRects(),
 
-		show: () => setVisible(true),
-		hide: () => setVisible(false),
-		toggle: () => setVisible(!get().visible),
+		show: () => setPlacement('floating'),
+		hide: () => setPlacement('hidden'),
+		dock: () => setPlacement('docked'),
+		toggle: () => setPlacement(get().placement === 'floating' ? 'hidden' : 'floating'),
 
 		resetPeak: () => set({ peak: get().rates }),
 
@@ -167,3 +185,11 @@ export const useThroughputGaugeStore = create<ThroughputGaugeStore>()((set, get)
 		},
 	};
 });
+
+/** Whether the full card is on screen (its own window, or the in-app card). */
+export const selectThroughputGaugeFloating = (s: ThroughputGaugeState): boolean =>
+	s.placement === 'floating';
+
+/** Whether the gauge is collapsed to its pill in the Left Bar header. */
+export const selectThroughputGaugeDocked = (s: ThroughputGaugeState): boolean =>
+	s.placement === 'docked';

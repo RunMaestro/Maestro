@@ -3706,9 +3706,10 @@ describe('useRemoteIntegration', () => {
 	});
 
 	describe('remote Recall command', () => {
-		// `maestro-cli recall search` / `recall open` block on this reply. The
-		// service is covered with the Recall service tests; this pins the wiring.
-		it('answers on its response channel (the service refuses while the flag is off)', async () => {
+		// `maestro-cli recall search` / `recall open` block on this reply. Recall is
+		// the built-in Search (no Encore flag), so the reply is the search result.
+		// The service is covered with the Recall service tests; this pins the wiring.
+		it('answers on its response channel with the search result', async () => {
 			renderHook(() => useRemoteIntegration(createDeps({ sessions: [createMockSession()] })));
 
 			act(() => {
@@ -3722,8 +3723,8 @@ describe('useRemoteIntegration', () => {
 				expect(send).toHaveBeenCalledWith(
 					'recall-response',
 					expect.objectContaining({
-						success: false,
-						error: expect.stringContaining('Recall is off'),
+						success: true,
+						hits: [],
 					})
 				)
 			);

@@ -779,6 +779,14 @@ Take the gauge off screen
 | -------- | ------------------------------- | ------- |
 | `--json` | Output the gauge status as JSON | -       |
 
+## `maestro-cli throughput-gauge dock`
+
+Collapse the gauge to a pill in the Left Bar header (hover it to peek, click to float it)
+
+| Option   | Description                     | Default |
+| -------- | ------------------------------- | ------- |
+| `--json` | Output the gauge status as JSON | -       |
+
 ## `maestro-cli throughput-gauge toggle`
 
 Flip the gauge on or off screen, like the hotkey (scripts should prefer show / hide)
@@ -810,11 +818,11 @@ Start the peak mark again from the current reading
 
 ## `maestro-cli throughput-gauge status`
 
-Read visibility, settings, live rates, and peaks
+Read placement, settings, live rates, and peaks
 
-| Option   | Description                                                        | Default |
-| -------- | ------------------------------------------------------------------ | ------- |
-| `--json` | Output as JSON (enabled, visible, settings, rates, peak, windowMs) | -       |
+| Option   | Description                                                                   | Default |
+| -------- | ----------------------------------------------------------------------------- | ------- |
+| `--json` | Output as JSON (enabled, visible, placement, settings, rates, peak, windowMs) | -       |
 
 ## `maestro-cli curtains`
 

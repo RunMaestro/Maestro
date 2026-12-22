@@ -230,7 +230,7 @@ export const MODAL_PRIORITIES = {
 	RECALL_ACTIONS: 716,
 
 	/** Tasks: every task in the active agent's vault (Opt+Cmd+K, Dataview) */
-	TASK_BROWSER: 713,
+	TASK_BROWSER: 724,
 
 	/** OMP Workbench Background Jobs & Workers drawer (Alt+Meta+Shift+J) */
 	OMP_BACKGROUND_JOBS: 717,

@@ -17,6 +17,12 @@ describe('buildTaskBrowserQuery', () => {
 		);
 	});
 
+	it('keeps the default for a field passed as undefined (an unset CLI flag)', () => {
+		expect(buildTaskBrowserQuery({ sort: undefined, group: undefined, status: 'done' })).toBe(
+			['done', 'sort by due', 'sort by path', 'group by filename'].join('\n')
+		);
+	});
+
 	it('emits only instructions the Tasks translator supports, for every filter combination', () => {
 		for (const status of TASK_BROWSER_STATUSES) {
 			for (const due of TASK_BROWSER_DUE_RANGES) {

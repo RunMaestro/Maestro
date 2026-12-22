@@ -27,6 +27,7 @@ import { usePeerMirrorStore } from '../../../../renderer/stores/peerMirrorStore'
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import { resetStores } from '../../../helpers';
+import { installLocalStorageMock } from '../../../helpers/mockLocalStorage';
 import { createMockSession } from '../../../helpers/mockSession';
 import { createMockAITab } from '../../../helpers/mockTab';
 import { createMockMaestro } from '../../../setup-maestro-mock';
@@ -212,7 +213,7 @@ describe('usePeerMirrorBridge authoritative reconnect recovery', () => {
 			useFederationStationStore,
 			useBatchStore
 		);
-		localStorage.clear();
+		installLocalStorageMock();
 	});
 
 	afterEach(() => {

@@ -114,9 +114,19 @@ function queryArgument(value: string | undefined): string {
 	return (value ?? '').replace(/[{}]/g, '').replace(/\s+/g, ' ').trim();
 }
 
+/**
+ * `filters` without its unset fields. An explicit `undefined` (a flag the user
+ * did not pass) must keep the default, and a spread would let it overwrite it.
+ */
+function setFilterFields(filters: Partial<TaskBrowserFilters>): Partial<TaskBrowserFilters> {
+	return Object.fromEntries(
+		Object.entries(filters).filter(([, value]) => value !== undefined)
+	) as Partial<TaskBrowserFilters>;
+}
+
 /** The Obsidian Tasks query for `filters`, one instruction per line. */
 export function buildTaskBrowserQuery(filters: Partial<TaskBrowserFilters> = {}): string {
-	const f = { ...DEFAULT_TASK_BROWSER_FILTERS, ...filters };
+	const f = { ...DEFAULT_TASK_BROWSER_FILTERS, ...setFilterFields(filters) };
 	const lines: string[] = [];
 	const status = STATUS_LINES[f.status];
 	if (status) lines.push(status);

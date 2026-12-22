@@ -20,6 +20,8 @@
  * card. The card is focusable but out of the tab order and never takes focus on
  * its own, so showing it from the hotkey, palette, or menu leaves the caret in
  * the composer, and an always-visible widget never swallows Escape app-wide.
+ * The minus button beside the X collapses the card to its pill in the Left Bar
+ * header instead of closing it.
  */
 
 import {
@@ -32,7 +34,7 @@ import {
 	type CSSProperties,
 } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
-import { Gauge, GripVertical, Settings, X } from 'lucide-react';
+import { Gauge, GripVertical, Minus, Settings, X } from 'lucide-react';
 
 import {
 	fitGaugeRect,
@@ -46,6 +48,7 @@ import {
 import { ThroughputGaugeBody } from './ThroughputGaugeBody';
 import { ThroughputGaugeSettingsPopover } from './ThroughputGaugeSettingsPopover';
 import { GhostIconButton } from '../ui/GhostIconButton';
+import { THROUGHPUT_GAUGE_DOCK_LABEL } from '../../../shared/throughputGauge';
 import { shortcutSuffix } from '../ui/ShortcutHint';
 import { ModalResizeGrip } from '../ui/ModalResizeGrip';
 import { usePointerDrag } from '../../hooks/utils/usePointerDrag';
@@ -74,6 +77,7 @@ export const FloatingThroughputGauge = memo(function FloatingThroughputGauge({
 	const peak = useThroughputGaugeStore((s) => s.peak);
 	const history = useThroughputGaugeStore((s) => s.history);
 	const hide = useThroughputGaugeStore((s) => s.hide);
+	const dock = useThroughputGaugeStore((s) => s.dock);
 	const toggleKeys = useSettingsStore((s) => s.shortcuts.toggleThroughputGauge?.keys);
 	const saveRect = useThroughputGaugeStore((s) => s.setRect);
 	const activeAgentName = useSessionStore((s) =>
@@ -303,6 +307,15 @@ export const FloatingThroughputGauge = memo(function FloatingThroughputGauge({
 					testId="throughput-gauge-settings-button"
 				>
 					<Settings className="w-3.5 h-3.5" />
+				</GhostIconButton>
+				<GhostIconButton
+					onClick={dock}
+					title={THROUGHPUT_GAUGE_DOCK_LABEL}
+					ariaLabel={THROUGHPUT_GAUGE_DOCK_LABEL}
+					color={theme.colors.textDim}
+					testId="throughput-gauge-dock"
+				>
+					<Minus className="w-3.5 h-3.5" />
 				</GhostIconButton>
 				<GhostIconButton
 					onClick={hide}

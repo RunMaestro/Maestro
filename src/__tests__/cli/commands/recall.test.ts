@@ -143,9 +143,11 @@ describe('recall commands', () => {
 		it('passes --in, --since and --until, and refuses bad ones before sending', async () => {
 			const send = mockBridge({ success: true, hits: [] });
 			const before = Date.now();
-			await recallSearch(['deploy'], { in: 'Tabs', since: '2h', until: '2026-12-01T00:00:00Z' });
+			// Far enough ahead that "2h ago" is always before it, whatever day the suite runs.
+			const UNTIL = '2100-01-01T00:00:00Z';
+			await recallSearch(['deploy'], { in: 'Tabs', since: '2h', until: UNTIL });
 			const request = send.mock.calls[0][0];
-			expect(request).toMatchObject({ scope: 'tabs', until: Date.parse('2026-12-01T00:00:00Z') });
+			expect(request).toMatchObject({ scope: 'tabs', until: Date.parse(UNTIL) });
 			expect(request.since).toBeGreaterThanOrEqual(before - 2 * 3_600_000);
 			expect(request.since).toBeLessThanOrEqual(Date.now() - 2 * 3_600_000);
 

@@ -54,7 +54,7 @@ describe('openUiSurface - throughput-gauge', () => {
 		}));
 
 	beforeEach(() => {
-		useThroughputGaugeStore.setState({ visible: false });
+		useThroughputGaugeStore.setState({ placement: 'hidden' });
 	});
 
 	afterEach(() => {
@@ -64,13 +64,13 @@ describe('openUiSurface - throughput-gauge', () => {
 	it('shows the floating gauge through its own store, not as a modal', () => {
 		setGaugeFlag(true);
 		expect(openUiSurface('throughput-gauge')).toEqual({ ok: true });
-		expect(useThroughputGaugeStore.getState().visible).toBe(true);
+		expect(useThroughputGaugeStore.getState().placement).toBe('floating');
 	});
 
 	it('resolves the gauge by its aliases', () => {
 		setGaugeFlag(true);
 		expect(openUiSurface('tps')).toEqual({ ok: true });
-		expect(useThroughputGaugeStore.getState().visible).toBe(true);
+		expect(useThroughputGaugeStore.getState().placement).toBe('floating');
 	});
 
 	it('refuses while the Encore Feature is off, reporting to the caller only', () => {
@@ -79,7 +79,7 @@ describe('openUiSurface - throughput-gauge', () => {
 		const result = openUiSurface('throughput-gauge');
 		expect(result.ok).toBe(false);
 		expect(result.error).toContain('Settings → Plugins');
-		expect(useThroughputGaugeStore.getState().visible).toBe(false);
+		expect(useThroughputGaugeStore.getState().placement).toBe('hidden');
 		// No in-app toast advertising the disabled feature.
 		expect(useNotificationStore.getState().toasts.length).toBe(toastsBefore);
 	});

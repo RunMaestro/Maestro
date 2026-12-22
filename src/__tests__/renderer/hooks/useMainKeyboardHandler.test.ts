@@ -2401,7 +2401,7 @@ describe('useMainKeyboardHandler', () => {
 			dispatchKey({ key: 'T', code: 'KeyT', altKey: true, metaKey: true, shiftKey: true });
 
 		beforeEach(() => {
-			useThroughputGaugeStore.setState({ visible: false });
+			useThroughputGaugeStore.setState({ placement: 'hidden' });
 		});
 
 		it('toggles the gauge on Opt+Cmd+Shift+T while the Encore Feature is on', () => {
@@ -2411,9 +2411,9 @@ describe('useMainKeyboardHandler', () => {
 			});
 
 			pressGaugeChord();
-			expect(useThroughputGaugeStore.getState().visible).toBe(true);
+			expect(useThroughputGaugeStore.getState().placement).toBe('floating');
 			pressGaugeChord();
-			expect(useThroughputGaugeStore.getState().visible).toBe(false);
+			expect(useThroughputGaugeStore.getState().placement).toBe('hidden');
 		});
 
 		it('does nothing while the Encore Feature is off', () => {
@@ -2423,7 +2423,7 @@ describe('useMainKeyboardHandler', () => {
 			});
 
 			pressGaugeChord();
-			expect(useThroughputGaugeStore.getState().visible).toBe(false);
+			expect(useThroughputGaugeStore.getState().placement).toBe('hidden');
 		});
 	});
 

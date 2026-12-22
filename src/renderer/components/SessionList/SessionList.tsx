@@ -35,6 +35,7 @@ import {
 import { GhostIconButton } from '../ui/GhostIconButton';
 import { HamburgerDropdown } from './HamburgerDropdown';
 import { NowPlayingIndicator } from '../MediaPlayback/NowPlayingIndicator';
+import { ThroughputGaugeDockedPill } from '../ThroughputGauge/ThroughputGaugeDockedPill';
 import { isImeComposing } from '../../utils/ime';
 import { NotificationCenter } from '../NotificationCenter';
 import {
@@ -45,6 +46,10 @@ import {
 	takeLeftBarPointerInput,
 } from '../../utils/sidebarReveal';
 import { useMediaPlaybackStore, selectNowPlayingVisible } from '../../stores/mediaPlaybackStore';
+import {
+	selectThroughputGaugeDocked,
+	useThroughputGaugeStore,
+} from '../../stores/throughputGaugeStore';
 import type { Session, Group, Theme } from '../../types';
 import { isWorktreeGroup } from '../../../shared/types';
 import { canSetGroupParent, removeGroupAndPromoteChildren } from '../../../shared/groupHierarchy';
@@ -202,6 +207,11 @@ const HEADER_BADGE_WIDTH = 39;
  * wordmark first.
  */
 const HEADER_BELL_WIDTH = 30;
+/**
+ * Room the docked Throughput Gauge pill takes: a bordered icon button plus the
+ * band's gap. Charged like the bell, against the wordmark first.
+ */
+const HEADER_GAUGE_WIDTH = 32;
 /**
  * Width the header's left cluster needs before the MAESTRO wordmark is drawn:
  * the wand, the wordmark itself, the hamburger, and the row's own padding.
@@ -476,9 +486,12 @@ function SessionListInner(props: SessionListProps) {
 	// The badge pill and the notification bell occupy part of the indicator
 	// band, so both label thresholds below shift by the same amount when either
 	// is showing. Their boxes are rem-built, so they grow with the root size.
+	const gaugeDocked = useThroughputGaugeStore(selectThroughputGaugeDocked);
+	const gaugeEnabled = useSettingsStore((s) => s.encoreFeatures?.throughputGauge === true);
 	const headerBadgeWidth =
 		(hasAchievementBadge ? HEADER_BADGE_WIDTH : 0) * headerTextDelta.remScale +
-		(notificationCenterEnabled ? HEADER_BELL_WIDTH * headerTextDelta.remScale : 0);
+		(notificationCenterEnabled ? HEADER_BELL_WIDTH * headerTextDelta.remScale : 0) +
+		(gaugeEnabled && gaugeDocked ? HEADER_GAUGE_WIDTH * headerTextDelta.remScale : 0);
 	// Whether the now-playing pill is on screen, and in which form. Read from the
 	// store's own selector rather than re-derived here, so the reserve below
 	// cannot end up describing a header nobody is looking at.
@@ -2112,6 +2125,9 @@ function SessionListInner(props: SessionListProps) {
 							    the widget back with one click. Sheds its label on a narrow
 							    sidebar, the same way the LIVE pill below does. */}
 							<NowPlayingIndicator theme={theme} compact={nowPlayingCompact} />
+							{/* Docked Throughput Gauge - self-gating (Encore flag on and
+							    docked). Hover peeks at the reading, click floats the card. */}
+							<ThroughputGaugeDockedPill theme={theme} />
 							{/* Global LIVE Toggle - hidden in the web-desktop bundle, where
 							    toggling it would kill the webserver the user's browser is
 							    currently connected to. */}
@@ -2242,9 +2258,9 @@ function SessionListInner(props: SessionListProps) {
 						</div>
 					</>
 				) : (
-					// The collapsed rail carries no media pill. The rail is an icon strip
-					// for agents, and a minimized player is restored by expanding the Left
-					// Bar, where the full pill lives.
+					// The collapsed rail carries no media pill and no docked gauge. The
+					// rail is an icon strip for agents; both are restored by expanding
+					// the Left Bar, where their pills live.
 					<div className="w-full flex flex-col items-center gap-2 relative z-30" ref={menuRef}>
 						<GhostIconButton onClick={() => setMenuOpen(!menuOpen)} padding="p-2" title="Menu">
 							<BusyWand

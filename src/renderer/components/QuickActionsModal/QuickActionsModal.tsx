@@ -402,7 +402,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		[]
 	);
 	const throughputGaugeEnabled = useSettingsStore((s) => s.encoreFeatures.throughputGauge === true);
-	const throughputGaugeVisible = useThroughputGaugeStore((s) => s.visible);
+	const throughputGaugePlacement = useThroughputGaugeStore((s) => s.placement);
 	const throughputGaugeSettings = useSettingsStore((s) => s.throughputGaugeSettings);
 	const setThroughputGaugeSettings = useSettingsStore((s) => s.setThroughputGaugeSettings);
 	const applyThroughputGaugeSettings = useCallback(
@@ -844,10 +844,12 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 			}),
 			...buildThroughputGaugeCommands({
 				gaugeEnabled: throughputGaugeEnabled,
-				gaugeVisible: throughputGaugeVisible,
+				gaugePlacement: throughputGaugePlacement,
 				settings: throughputGaugeSettings,
 				toggleGauge: () => useThroughputGaugeStore.getState().toggle(),
 				showGauge: () => useThroughputGaugeStore.getState().show(),
+				hideGauge: () => useThroughputGaugeStore.getState().hide(),
+				dockGauge: () => useThroughputGaugeStore.getState().dock(),
 				resetPeak: () => useThroughputGaugeStore.getState().resetPeak(),
 				applySettings: applyThroughputGaugeSettings,
 				setQuickActionOpen,
@@ -962,7 +964,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		toggleCrewFloating,
 		runCrewChaosDrill,
 		throughputGaugeEnabled,
-		throughputGaugeVisible,
+		throughputGaugePlacement,
 		throughputGaugeSettings,
 		applyThroughputGaugeSettings,
 		visibleToastCount,
