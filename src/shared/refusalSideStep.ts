@@ -12,8 +12,11 @@
  * is nothing to switch back.
  */
 
+import type { AgentCapabilitiesSnapshot } from './agentCapabilities';
+import { getContextWindowForAgent } from './agentConstants';
 import { isValidAgentId, type AgentId } from './agentIds';
 import { getAgentDisplayName } from './agentMetadata';
+import { formatContextWindow, formatTokensCompact } from './formatters';
 import { MODEL_SERVER_ENDPOINT_ID } from './local-models/model-server';
 import {
 	isModelMapSlotSet,
@@ -143,4 +146,50 @@ export function wouldSideStepRefusal(
 	if (read(REFUSAL_SIDE_STEP_SETTING_KEY) !== true) return false;
 	const runOn = parseRunOnTarget(turn.runOn);
 	return runOn.ok && planRefusalSideStep(readModelMap(read), { ...turn, runOn: runOn.target }).ok;
+}
+
+/**
+ * The share of the Refusal model's window the conversation may already fill
+ * when the message is asked again. The re-ask resumes the whole provider
+ * session, and the harness needs the rest for the message, its tool calls and
+ * the reply: Claude Code holds back an output budget (`runOnOutputTokens`) and
+ * a compaction buffer, about half of a 40K window. Past this, Claude Code
+ * compacts on every request ("Autocompact is thrashing") and the turn ends
+ * "Prompt is too long": measured 2026-12-21, a 26K-45K session re-asked on a
+ * 40K Ollama model thrashed for 15 minutes.
+ */
+export const REFUSAL_REASK_MAX_CONTEXT_FILL = 0.5;
+
+/**
+ * The window the re-asked turn runs in: the size a model source is launched at,
+ * else the provider's window for the model (`getContextWindowForAgent`). Zero
+ * when unknown.
+ */
+export function refusalTargetContextWindow(
+	target: RefusalTurnTarget,
+	snapshot?: AgentCapabilitiesSnapshot
+): number {
+	if (target.runOn.type === 'source') {
+		return target.runOn.contextTokens ?? runOnDefaultContextTokens(target.runOn);
+	}
+	return getContextWindowForAgent(target.provider, snapshot, { model: target.model });
+}
+
+/**
+ * Why the conversation cannot be asked again on the Refusal model, or null when
+ * it fits. `context` is the tab's context reading (the gauge's); a missing
+ * reading or an unknown window is no evidence of a misfit, so it passes.
+ */
+export function refusalContextMisfit(
+	context: { tokens: number; window?: number } | null | undefined,
+	targetWindow: number
+): string | null {
+	if (!context || !(context.tokens > 0) || !(targetWindow > 0)) return null;
+	if (context.tokens <= targetWindow * REFUSAL_REASK_MAX_CONTEXT_FILL) return null;
+	const own = context.window ? ` of its ${formatContextWindow(context.window)} window` : '';
+	return (
+		`The conversation fills ${formatTokensCompact(context.tokens)} tokens${own}, too much for ` +
+		`the Refusal model's ${formatContextWindow(targetWindow)} window. Pick a Refusal model ` +
+		'with a larger window, or ask the message in a new tab.'
+	);
 }

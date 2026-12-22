@@ -15,15 +15,22 @@
 
 import { modelMapSlotLabel } from '../../shared/local-models/model-map';
 import type { ModelRefusal } from '../../shared/modelRefusal';
-import { planRefusalSideStep } from '../../shared/refusalSideStep';
+import {
+	planRefusalSideStep,
+	refusalContextMisfit,
+	refusalTargetContextWindow,
+} from '../../shared/refusalSideStep';
 import { runningTurnMessageIndex } from '../../shared/maestro-lib/agents/rules';
 import { messageDeletionSpan } from '../../shared/messageDeletion';
+import { useAgentStore } from '../stores/agentStore';
 import { getSessionAiTab, getSessionById, updateAiTab } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import type { LogEntry, QueuedItem, QueuedTurnSettings } from '../types';
+import { readTabContextUsage } from '../utils/contextUsage';
 import { generateId } from '../utils/ids';
 import { formatModelDisplayName } from '../utils/modelFamily';
 import { resolveTurnProvider } from '../utils/providerTabSessions';
+import { getSessionSshRemoteId } from '../utils/sessionHelpers';
 import { hostedTargetOf } from './hostedTurns';
 import { deleteTabMessage } from './messageDeletion';
 import { flushBatchedOutputNow } from './sessionPersistenceFlush';
@@ -63,7 +70,8 @@ function isEntryOfItem(entry: LogEntry, item: QueuedItem): boolean {
  * Whether the turn that ran `item` on this tab, and was just refused, is asked
  * again. Only the tab's newest message qualifies, and only when nothing but the
  * model answered it: a message steered into the turn, or a consulted agent's
- * reply, would be deleted with the refusal.
+ * reply, would be deleted with the refusal. The conversation must also fit the
+ * Refusal model's window, since the re-ask resumes all of it.
  */
 export function decideRefusalSideStep(
 	sessionId: string,
@@ -105,6 +113,19 @@ export function decideRefusalSideStep(
 	if (!plan.ok) return { kind: 'blocked', message: plan.message };
 
 	const { target } = plan;
+	// The re-ask resumes the whole session: a window too small for it compacts on
+	// every request and never answers.
+	const misfit = refusalContextMisfit(
+		readTabContextUsage(tab.usageStats, provider),
+		refusalTargetContextWindow(
+			target,
+			useAgentStore
+				.getState()
+				.getCapabilitySnapshot(target.provider, getSessionSshRemoteId(session))
+		)
+	);
+	if (misfit) return { kind: 'blocked', message: misfit };
+
 	// An effort level belongs to the provider it was picked for.
 	const effort =
 		target.provider === provider && target.runOn.type === 'provider' ? tab.turnEffort : undefined;

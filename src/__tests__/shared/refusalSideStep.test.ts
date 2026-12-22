@@ -11,6 +11,8 @@ import { MODEL_SERVER_ENDPOINT_ID } from '../../shared/local-models/model-server
 import {
 	REFUSAL_SIDE_STEP_SETTING_KEY,
 	planRefusalSideStep,
+	refusalContextMisfit,
+	refusalTargetContextWindow,
 	wouldSideStepRefusal,
 } from '../../shared/refusalSideStep';
 
@@ -105,5 +107,37 @@ describe('wouldSideStepRefusal', () => {
 				model: 'sonnet',
 			})
 		).toBe(false);
+	});
+});
+
+describe('refusalContextMisfit', () => {
+	it('passes when there is no reading or no window to compare with', () => {
+		expect(refusalContextMisfit(null, 40_960)).toBeNull();
+		expect(refusalContextMisfit({ tokens: 0, window: 200_000 }, 40_960)).toBeNull();
+		expect(refusalContextMisfit({ tokens: 150_000, window: 200_000 }, 0)).toBeNull();
+	});
+
+	it("keeps half the Refusal model's window free for the re-asked turn", () => {
+		expect(refusalContextMisfit({ tokens: 20_480 }, 40_960)).toBeNull();
+		expect(refusalContextMisfit({ tokens: 20_481 }, 40_960)).toMatch(/40K window/);
+	});
+});
+
+describe('refusalTargetContextWindow', () => {
+	it('is the size a model source is launched at', () => {
+		expect(
+			refusalTargetContextWindow({
+				provider: 'claude-code',
+				runOn: { type: 'source', endpointId: 'ollama', model: 'm', contextTokens: 65_536 },
+			})
+		).toBe(65_536);
+	});
+
+	it("is the provider's window for a provider slot, from its capability snapshot", () => {
+		expect(
+			refusalTargetContextWindow({ provider: 'codex', runOn: { type: 'provider' } }, {
+				contextWindow: 272_000,
+			} as never)
+		).toBe(272_000);
 	});
 });

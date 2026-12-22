@@ -26,6 +26,7 @@ import {
 	useRetryStore,
 } from '../../../renderer/stores/retryStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from '../../../renderer/stores/agentStore';
+import { decideRefusalSideStep } from '../../../renderer/services/refusalSideStep';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
@@ -352,5 +353,66 @@ describe('automatic refusal side-stepping', () => {
 		expect(last).toMatchObject({ source: 'user', text: 'explain' });
 		expect(last.queuedItemId).toBeUndefined();
 		expect(tab().logs.some((entry) => entry.refusalSideStep)).toBe(false);
+	});
+});
+
+describe('the Refusal model must hold the conversation', () => {
+	/** The Refusal slot of the 2026-12-21 incident: a model source the harness runs at 40,960 tokens. */
+	const SMALL_SOURCE = {
+		type: 'endpoint',
+		endpointId: 'ollama',
+		model: 'deepseek-v4.1-flash:cloud',
+	} as const;
+
+	/** The tab's last turn, as the gauge reads it: `tokens` sent in the newest request. */
+	function lastTurnUsed(tokens: number) {
+		const usageStats = {
+			inputTokens: 900_000,
+			outputTokens: 500,
+			cacheReadInputTokens: 0,
+			cacheCreationInputTokens: 0,
+			totalCostUsd: 0,
+			contextWindow: 200_000,
+			absoluteUsage: {
+				inputTokens: 1_000,
+				cacheReadInputTokens: tokens - 1_000,
+				cacheCreationInputTokens: 0,
+			},
+		};
+		useSessionStore.setState({
+			sessions: [{ ...session(), aiTabs: [{ ...tab(), usageStats }] }],
+		} as never);
+	}
+
+	beforeEach(() => {
+		useSettingsStore.setState({ modelMap: { ...DEFAULT_MODEL_MAP, refusal: SMALL_SOURCE } });
+	});
+
+	it('refuses to resume a session too big for the Refusal model, naming both windows', () => {
+		lastTurnUsed(45_500);
+		const decision = decideRefusalSideStep(SESSION, TAB, queuedItem(), REFUSAL);
+		expect(decision.kind).toBe('blocked');
+		expect(decision.kind === 'blocked' && decision.message).toMatch(
+			/45\.5K tokens of its 200K window.*Refusal model's 40K window/
+		);
+
+		// Through the recovery: nothing is deleted or sent, and the user is told why.
+		expect(refuse()).toBe(false);
+		expect(deleteMessagePair()).not.toHaveBeenCalled();
+		expect(toasts()).toEqual([expect.stringMatching(/too much for the Refusal model/)]);
+	});
+
+	it('still asks again when the session fits', () => {
+		lastTurnUsed(12_000);
+		const decision = decideRefusalSideStep(SESSION, TAB, queuedItem(), REFUSAL);
+		expect(decision).toMatchObject({
+			kind: 'go',
+			step: {
+				settings: {
+					provider: 'claude-code',
+					runOn: { type: 'source', endpointId: 'ollama', contextTokens: 40_960 },
+				},
+			},
+		});
 	});
 });
