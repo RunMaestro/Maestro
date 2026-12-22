@@ -325,10 +325,12 @@ beforeEach(() => {
 
 	// Default: maestroCue disabled. Shortcut usage resets too: every test that
 	// opens the search with Cmd+F records `searchDirectorNotes`, and the test
-	// that asserts the first recording must not inherit one.
+	// that asserts the first recording must not inherit one. Settings count as
+	// loaded: recordShortcutUsage records nothing until they are.
 	useSettingsStore.setState({
 		encoreFeatures: { directorNotes: false, usageStats: false, symphony: false, maestroCue: false },
 		keyboardMasteryStats: initialKeyboardMasteryStats,
+		settingsLoaded: true,
 	});
 });
 

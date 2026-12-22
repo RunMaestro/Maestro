@@ -961,6 +961,8 @@ describe('Forced parallel send shortcut', () => {
 	it('records forcedParallelSend shortcut usage when the shortcut fires', () => {
 		setActiveSession({ inputMode: 'ai' });
 		useSettingsStore.setState({
+			// recordShortcutUsage records nothing until settings have loaded.
+			settingsLoaded: true,
 			forcedParallelExecution: true,
 			shortcuts: {
 				...useSettingsStore.getState().shortcuts,
@@ -996,6 +998,8 @@ describe('Forced parallel send shortcut', () => {
 	it('records forcedParallelSend usage on empty-input force-send-queued path', () => {
 		setActiveSession({ inputMode: 'ai' });
 		useSettingsStore.setState({
+			// recordShortcutUsage records nothing until settings have loaded.
+			settingsLoaded: true,
 			forcedParallelExecution: true,
 			shortcuts: {
 				...useSettingsStore.getState().shortcuts,
