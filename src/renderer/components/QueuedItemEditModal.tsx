@@ -298,6 +298,7 @@ export function QueuedItemEditModal({
 								currentModel={turnSettings.model ?? providerOptions.defaultModel}
 								currentEffort={turnSettings.effort ?? providerOptions.defaultEffort}
 								availableModels={providerOptions.models}
+								hiddenModelsNote={providerOptions.hiddenModelsNote}
 								availableEfforts={providerOptions.efforts}
 								onModelChange={(model) =>
 									setTurnSettings((prev) => ({ ...prev, model: model || undefined }))

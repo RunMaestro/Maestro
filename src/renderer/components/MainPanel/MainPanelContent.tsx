@@ -309,6 +309,7 @@ export interface MainPanelContentProps {
 	currentModel?: string;
 	currentEffort?: string;
 	availableModels?: string[];
+	hiddenModelsNote?: string | null;
 	availableEfforts?: string[];
 	onModelChange?: (model: string) => void;
 	onEffortChange?: (effort: string) => void;
@@ -475,6 +476,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 		currentModel,
 		currentEffort,
 		availableModels,
+		hiddenModelsNote,
 		availableEfforts,
 		onModelChange,
 		onEffortChange,
@@ -1173,6 +1175,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 						currentModel={currentModel}
 						currentEffort={currentEffort}
 						availableModels={availableModels}
+						hiddenModelsNote={hiddenModelsNote}
 						availableEfforts={availableEfforts}
 						onModelChange={onModelChange}
 						onEffortChange={onEffortChange}

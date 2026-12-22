@@ -50,6 +50,15 @@ describe('ModelEffortPills', () => {
 		expect(setEffortMenuOpen).toHaveBeenCalledWith(false);
 	});
 
+	it('says why models are missing from the menu, and nothing when none are', () => {
+		const { unmount } = renderPills({ modelMenuOpen: true, hiddenModelsNote: '2 models hidden' });
+		expect(screen.getByTestId('hidden-models-note')).toHaveTextContent('2 models hidden');
+		unmount();
+
+		renderPills({ modelMenuOpen: true, hiddenModelsNote: null });
+		expect(screen.queryByTestId('hidden-models-note')).not.toBeInTheDocument();
+	});
+
 	it('renders default model option and selects a model', () => {
 		const onModelChange = vi.fn();
 		const setModelMenuOpen = vi.fn();

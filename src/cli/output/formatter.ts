@@ -517,6 +517,7 @@ export interface AgentDetailDisplay {
 	customEffort?: string | null;
 	cyberAccessProgram?: string | null;
 	codexModelWarning?: string | null;
+	codexHiddenModels?: { models: string[]; note: string } | null;
 	customContextWindow?: number | null;
 	tokenSource?: string | null;
 	stats: {
@@ -605,6 +606,7 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 		'Model warning',
 		agent.codexModelWarning ? c('yellow', agent.codexModelWarning) : undefined
 	);
+	addConfig('Hidden models', agent.codexHiddenModels?.note);
 	addConfig(
 		'Context window',
 		typeof agent.customContextWindow === 'number' ? String(agent.customContextWindow) : undefined

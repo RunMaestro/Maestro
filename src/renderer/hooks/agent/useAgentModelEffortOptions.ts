@@ -19,6 +19,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { readEffortFromConfig } from '../../utils/agentEffort';
 import {
+	describeHiddenCodexModels,
 	filterModelsForCyberProgram,
 	isCodexCyberAccessProgram,
 } from '../../../shared/codexCyberAccess';
@@ -29,6 +30,8 @@ import { describeModelsRefresh, summarizeModelsRefresh } from '../../../shared/a
 export interface AgentModelEffortOptions {
 	/** Model ids the agent offers. Empty when the agent has no model selection. */
 	models: string[];
+	/** Why some models are missing from `models` (Codex Cyber Access), or null when none are. */
+	hiddenModelsNote: string | null;
 	/** Effort levels the agent offers. Empty when the agent has no effort knob. */
 	efforts: string[];
 	/** Agent-level default model, used when neither tab nor session overrides it. */
@@ -192,20 +195,23 @@ export function useAgentModelEffortOptions(
 		agent?.customEnvVars,
 		!!agent?.sessionSshRemoteConfig?.enabled
 	);
-	const offeredModels = useMemo(
-		() =>
-			filterModelsForCyberProgram(
-				models,
-				codexAccess?.models,
-				program,
-				undefined,
-				codexAccess?.daybreakDefault ?? false
-			),
-		[models, codexAccess, program]
-	);
+	const { offeredModels, hiddenModelsNote } = useMemo(() => {
+		const args = [
+			models,
+			codexAccess?.models,
+			program,
+			undefined,
+			codexAccess?.daybreakDefault ?? false,
+		] as const;
+		return {
+			offeredModels: filterModelsForCyberProgram(...args),
+			hiddenModelsNote: describeHiddenCodexModels(...args)?.note ?? null,
+		};
+	}, [models, codexAccess, program]);
 
 	return {
 		models: offeredModels,
+		hiddenModelsNote,
 		efforts,
 		defaultModel,
 		defaultEffort,

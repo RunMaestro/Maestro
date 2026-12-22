@@ -157,6 +157,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		currentModel,
 		currentEffort,
 		availableModels = [],
+		hiddenModelsNote,
 		availableEfforts = [],
 		onModelChange,
 		onEffortChange,
@@ -783,6 +784,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 							currentModel={currentModel}
 							currentEffort={currentEffort}
 							availableModels={availableModels}
+							hiddenModelsNote={hiddenModelsNote}
 							availableEfforts={availableEfforts}
 							onModelChange={onModelChange}
 							onEffortChange={onEffortChange}

@@ -1543,12 +1543,18 @@ describe('EditAgentModal', () => {
 				expect(args[args.length - 1]).toBe('daybreak_red');
 			});
 
-			it("warns when the saved model is not in the agent's Codex cache", async () => {
+			it("warns when the saved model is not in the agent's Codex cache, and says what it hid", async () => {
 				(window.maestro.agents as Record<string, unknown>).getCodexModelAccess = vi
 					.fn()
 					.mockResolvedValue({
 						models: [
 							{ slug: 'gpt-6-sol', hidden: false, cyberPrograms: ['standard', 'daybreak_blue'] },
+							{
+								slug: 'gpt-6-astra',
+								hidden: false,
+								cyberPrograms: ['standard'],
+								daybreakAvailability: 'unavailable_for_model',
+							},
 						],
 						daybreakDefault: true,
 						defaultModel: 'gpt-6-sol',
@@ -1578,6 +1584,9 @@ describe('EditAgentModal', () => {
 
 					expect(await screen.findByTestId('codex-model-warning')).toHaveTextContent(
 						'gpt-daybreak-blue-latest is not in this account'
+					);
+					expect(screen.getByTestId('hidden-models-note')).toHaveTextContent(
+						'1 model hidden because Daybreak is on'
 					);
 				} finally {
 					delete (window.maestro.agents as Record<string, unknown>).getCodexModelAccess;

@@ -64,6 +64,7 @@ interface ToolbarControlsProps {
 	currentModel?: string;
 	currentEffort?: string;
 	availableModels: string[];
+	hiddenModelsNote?: string | null;
 	availableEfforts: string[];
 	onModelChange?: (model: string) => void;
 	onEffortChange?: (effort: string) => void;
@@ -107,6 +108,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 	currentModel,
 	currentEffort,
 	availableModels,
+	hiddenModelsNote,
 	availableEfforts,
 	onModelChange,
 	onEffortChange,
@@ -361,6 +363,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 						onThinkingModeChange={onToggleTabShowThinking ? handleThinkingModeChange : undefined}
 						currentModel={currentModel}
 						availableModels={availableModels}
+						hiddenModelsNote={hiddenModelsNote}
 						onModelChange={onModelChange}
 						currentEffort={currentEffort}
 						availableEfforts={availableEfforts}
@@ -436,6 +439,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 					currentModel={currentModel}
 					currentEffort={currentEffort}
 					availableModels={availableModels}
+					hiddenModelsNote={hiddenModelsNote}
 					availableEfforts={availableEfforts}
 					onModelChange={onModelChange}
 					onEffortChange={onEffortChange}

@@ -296,6 +296,7 @@ export function ConversationScreen({
 						onUseAgentDefault={plannerModel.useAgentDefault}
 						modelPicker={{
 							availableModels: modelOptions.models,
+							hiddenModelsNote: modelOptions.hiddenModelsNote,
 							onSelectModel: handleSelectPlannerModel,
 							onRefreshModels: modelOptions.refreshModels,
 							refreshingModels: modelOptions.refreshingModels,

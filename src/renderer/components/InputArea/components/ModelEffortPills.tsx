@@ -22,6 +22,8 @@ interface ModelEffortPillsProps {
 	currentModel?: string;
 	currentEffort?: string;
 	availableModels: string[];
+	/** Why some models are missing from the list; drawn under it. */
+	hiddenModelsNote?: string | null;
 	availableEfforts: string[];
 	onModelChange?: (model: string) => void;
 	onEffortChange?: (effort: string) => void;
@@ -63,6 +65,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	currentModel,
 	currentEffort,
 	availableModels,
+	hiddenModelsNote,
 	availableEfforts,
 	onModelChange,
 	onEffortChange,
@@ -107,7 +110,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 					</button>
 					{modelMenuOpen && (
 						<div
-							className={`absolute ${menuPositionClass} left-0 rounded z-50`}
+							className={`absolute ${menuPositionClass} left-0 rounded z-50 ${hiddenModelsNote ? 'min-w-[16rem]' : ''}`}
 							style={{
 								...elevatedSurfaceStyle(theme),
 							}}
@@ -158,6 +161,16 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 									)
 								)}
 							</div>
+							{/* w-0 + min-w-full: the note wraps to the menu's width instead of setting it. */}
+							{hiddenModelsNote && (
+								<p
+									className="w-0 min-w-full border-t px-3 py-1.5 text-2xs"
+									style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
+									data-testid="hidden-models-note"
+								>
+									{hiddenModelsNote}
+								</p>
+							)}
 							{/*
 							 * Escape hatch for a model discovery cannot know about: a preview or
 							 * limited-access model that the CLI's published catalog does not list

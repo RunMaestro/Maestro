@@ -411,6 +411,7 @@ export const MainPanel = React.memo(
 		// queued-message edit modal, so all three show the same truth.
 		const {
 			models: pillModels,
+			hiddenModelsNote: pillHiddenModelsNote,
 			efforts: pillEfforts,
 			defaultModel: agentDefaultModel,
 			defaultEffort: agentDefaultEffort,
@@ -1539,6 +1540,7 @@ export const MainPanel = React.memo(
 									currentModel={resolvedModel}
 									currentEffort={resolvedEffort}
 									availableModels={pillModels}
+									hiddenModelsNote={pillHiddenModelsNote}
 									availableEfforts={pillEfforts}
 									onModelChange={handleModelChange}
 									onEffortChange={handleEffortChange}

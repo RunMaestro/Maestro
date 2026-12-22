@@ -10,6 +10,7 @@ export interface PlannerModelPickerProps {
 	/** What the run is about to use; empty when the agent's own default applies. */
 	currentModel: string;
 	availableModels: string[];
+	hiddenModelsNote?: string | null;
 	/** `''` hands the choice back to the agent's configured model. */
 	onSelectModel: (model: string) => void;
 	onRefreshModels?: () => void;
@@ -36,6 +37,7 @@ export function PlannerModelPicker({
 	theme,
 	currentModel,
 	availableModels,
+	hiddenModelsNote,
 	onSelectModel,
 	onRefreshModels,
 	refreshingModels,
@@ -88,6 +90,7 @@ export function PlannerModelPicker({
 				currentModel={currentModel}
 				currentEffort=""
 				availableModels={availableModels}
+				hiddenModelsNote={hiddenModelsNote}
 				availableEfforts={[]}
 				onModelChange={onSelectModel}
 				onRefreshModels={onRefreshModels}

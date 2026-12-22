@@ -169,8 +169,16 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 	const tab = activeSession?.aiTabs.find((t) => t.id === tabId);
 	const agentId = activeSession?.toolType;
 
-	const { models, efforts, defaultModel, defaultEffort, loaded, refreshModels, refreshingModels } =
-		useAgentModelEffortOptions(agentId, activeSession);
+	const {
+		models,
+		hiddenModelsNote,
+		efforts,
+		defaultModel,
+		defaultEffort,
+		loaded,
+		refreshModels,
+		refreshingModels,
+	} = useAgentModelEffortOptions(agentId, activeSession);
 	const { model: currentModel, effort: currentEffort } = resolveModelEffort(tab, activeSession, {
 		defaultModel,
 		defaultEffort,
@@ -632,6 +640,15 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 								>
 									{wheelCaption}
 								</div>
+								{hiddenModelsNote && (
+									<p
+										className="text-xs text-center max-w-md"
+										style={{ color: theme.colors.textDim }}
+										data-testid="hidden-models-note"
+									>
+										{hiddenModelsNote}
+									</p>
+								)}
 							</div>
 						)}
 

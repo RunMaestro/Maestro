@@ -4,10 +4,12 @@ import {
 	CODEX_CYBER_ACCESS_OPTIONS,
 	codexCyberAccessArgs,
 	codexCyberAccessLabel,
+	codexListedModels,
 	codexModelStatus,
 	codexModelsForProgram,
 	describeCodexModelIssue,
 	describeCodexModelReroute,
+	describeHiddenCodexModels,
 	extractCodexCyberAccessFromArgs,
 	filterModelsForCyberProgram,
 	isCodexCyberAccessProgram,
@@ -288,6 +290,69 @@ describe('model lists', () => {
 			'gpt-6.3-astra',
 		]);
 		expect(filterModelsForCyberProgram(['a'], null, 'daybreak_blue')).toEqual(['a']);
+	});
+});
+
+describe('describeHiddenCodexModels', () => {
+	const listed = () => codexListedModels(catalog());
+
+	it('names config.toml when daybreak = true hides models on an unset agent', () => {
+		expect(describeHiddenCodexModels(listed(), catalog(), null, undefined, true)).toEqual({
+			models: ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6-luna'],
+			note:
+				"3 models hidden because Daybreak is on (daybreak = true in this agent's config.toml): " +
+				'gpt-6.3-astra, gpt-6.2-sol, gpt-6-luna. Set Cyber Access to Standard to use them.',
+		});
+	});
+
+	it("names the agent's own setting, whatever config.toml says", () => {
+		for (const daybreakDefault of [false, true]) {
+			const hidden = describeHiddenCodexModels(
+				listed(),
+				catalog(),
+				'daybreak_blue',
+				undefined,
+				daybreakDefault
+			);
+			expect(hidden?.models).toEqual(['gpt-6.3-astra', 'gpt-6.2-sol']);
+			expect(hidden?.note).toContain("this agent's Cyber Access is Daybreak Blue");
+			expect(hidden?.note).not.toContain('config.toml');
+		}
+	});
+
+	it('uses the singular for one model and leaves out the selected one', () => {
+		const hidden = describeHiddenCodexModels(listed(), catalog(), 'daybreak_blue', 'gpt-6.3-astra');
+		expect(hidden?.models).toEqual(['gpt-6.2-sol']);
+		expect(hidden?.note).toMatch(/^1 model hidden .* to use it\.$/);
+	});
+
+	it('does not send the user to Standard when Standard is what hides the model', () => {
+		const models: CodexModelAccess[] = [
+			{ slug: 'blue-only', hidden: false, cyberPrograms: ['daybreak_blue'] },
+			{ slug: 'plain', hidden: false, cyberPrograms: ['standard'] },
+		];
+		const hidden = describeHiddenCodexModels(['blue-only', 'plain'], models, 'standard');
+		expect(hidden?.models).toEqual(['blue-only']);
+		expect(hidden?.note).toContain('Cyber Access is Standard');
+		expect(hidden?.note).toContain('Change Cyber Access to use it.');
+	});
+
+	it('does not count a model Codex itself hides', () => {
+		const models = catalog().map((m) => (m.slug === 'gpt-6.2-sol' ? { ...m, hidden: true } : m));
+		const hidden = describeHiddenCodexModels(
+			catalog().map((m) => m.slug),
+			models,
+			'daybreak_blue'
+		);
+		expect(hidden?.models).toEqual(['gpt-6.3-astra']);
+	});
+
+	it('is null when the filter drops nothing', () => {
+		expect(describeHiddenCodexModels(listed(), catalog(), null)).toBeNull();
+		expect(describeHiddenCodexModels(listed(), catalog(), 'standard', undefined, true)).toBeNull();
+		expect(describeHiddenCodexModels(listed(), null, 'daybreak_blue')).toBeNull();
+		// The filter returns the whole list when nothing would be left.
+		expect(describeHiddenCodexModels(['gpt-6.3-astra'], catalog(), 'daybreak_blue')).toBeNull();
 	});
 });
 

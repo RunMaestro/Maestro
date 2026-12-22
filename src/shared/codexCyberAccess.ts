@@ -310,6 +310,56 @@ export function filterModelsForCyberProgram(
 	return kept.some((m) => m !== keep) ? kept : [...models];
 }
 
+/** The account's models a picker lists before the Cyber Access filter runs. */
+export function codexListedModels(catalog: readonly CodexModelAccess[]): string[] {
+	return catalog.filter((m) => !m.hidden).map((m) => m.slug);
+}
+
+/** What `filterModelsForCyberProgram` took out of a picker, and the text that says why. */
+export interface CodexHiddenModels {
+	models: string[];
+	note: string;
+}
+
+/**
+ * The models `filterModelsForCyberProgram` drops for these same arguments, with
+ * a note naming them, the setting responsible, and the way out; `null` when it
+ * drops none. Without the note a dropped model reads as a stale list, and
+ * Refresh cannot bring it back. Models Codex itself hides (`visibility:
+ * "hide"`) are not counted: no setting would list them.
+ */
+export function describeHiddenCodexModels(
+	models: readonly string[],
+	catalog: readonly CodexModelAccess[] | null | undefined,
+	program: CodexCyberAccessProgram | null | undefined,
+	keep?: string,
+	daybreakDefault = false
+): CodexHiddenModels | null {
+	if (!catalog) return null;
+	const offered = new Set(
+		filterModelsForCyberProgram(models, catalog, program, keep, daybreakDefault)
+	);
+	const listed = new Set(codexListedModels(catalog));
+	const hidden = models.filter((m) => !offered.has(m) && listed.has(m));
+	if (hidden.length === 0) return null;
+
+	const one = hidden.length === 1;
+	let reason = "Daybreak is on (daybreak = true in this agent's config.toml)";
+	if (program === 'standard') {
+		reason = `Cyber Access is ${codexCyberAccessLabel(program)}`;
+	} else if (program) {
+		reason = `Daybreak is on (this agent's Cyber Access is ${codexCyberAccessLabel(program)})`;
+	}
+	const standardFixesAll = hidden.every(
+		(m) => codexModelStatus(catalog, m, 'standard') === 'compatible'
+	);
+	const fix = standardFixesAll ? 'Set Cyber Access to Standard' : 'Change Cyber Access';
+	return {
+		models: hidden,
+		note: `${hidden.length} ${one ? 'model' : 'models'} hidden because ${reason}: ${hidden.join(', ')}. ${fix} to use ${one ? 'it' : 'them'}.`,
+	};
+}
+
 function supportedList(
 	catalog: readonly CodexModelAccess[],
 	program: CodexCyberAccessProgram | null | undefined,

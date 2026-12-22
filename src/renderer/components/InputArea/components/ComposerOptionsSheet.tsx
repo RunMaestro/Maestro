@@ -52,6 +52,8 @@ interface ComposerOptionsSheetProps {
 	onThinkingModeChange?: (mode: ThinkingMode) => void;
 	currentModel?: string;
 	availableModels: string[];
+	/** Why some models are missing from the list; drawn under it. */
+	hiddenModelsNote?: string | null;
 	onModelChange?: (model: string) => void;
 	currentEffort?: string;
 	availableEfforts: string[];
@@ -80,6 +82,7 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 	onThinkingModeChange,
 	currentModel,
 	availableModels,
+	hiddenModelsNote,
 	onModelChange,
 	currentEffort,
 	availableEfforts,
@@ -232,6 +235,15 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 							theme={theme}
 						/>
 					))}
+					{hiddenModelsNote && (
+						<p
+							className="px-4 py-2 text-xs"
+							style={{ color: theme.colors.textDim }}
+							data-testid="hidden-models-note"
+						>
+							{hiddenModelsNote}
+						</p>
+					)}
 				</PhoneSheetSection>
 			)}
 		</PhoneBottomSheet>

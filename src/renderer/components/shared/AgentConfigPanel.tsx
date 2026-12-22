@@ -46,6 +46,8 @@ import {
 	CODEX_DAYBREAK_APPLY_URL,
 	CODEX_DAYBREAK_HELP_URL,
 	describeCodexModelIssue,
+	codexListedModels,
+	describeHiddenCodexModels,
 	filterModelsForCyberProgram,
 	isCodexCyberAccessProgram,
 	type CodexAccountAccess,
@@ -511,14 +513,16 @@ export function AgentConfigPanel({
 	const currentModel = typeof agentConfig.model === 'string' ? agentConfig.model : '';
 	const codexCatalog = codexModelAccess?.models ?? null;
 	const daybreakDefault = codexModelAccess?.daybreakDefault ?? false;
-	const modelOptions = useMemo(() => {
-		if (!isCodex) return availableModels;
+	const { modelOptions, hiddenModelsNote } = useMemo(() => {
+		if (!isCodex) return { modelOptions: availableModels, hiddenModelsNote: null };
 		// The agent's own account list when we have it: `availableModels` is read
 		// from Maestro's default CODEX_HOME, which may be a different account.
-		const base = codexCatalog
-			? codexCatalog.filter((m) => !m.hidden).map((m) => m.slug)
-			: availableModels;
-		return filterModelsForCyberProgram(base, codexCatalog, program, currentModel, daybreakDefault);
+		const base = codexCatalog ? codexListedModels(codexCatalog) : availableModels;
+		const args = [base, codexCatalog, program, currentModel, daybreakDefault] as const;
+		return {
+			modelOptions: filterModelsForCyberProgram(...args),
+			hiddenModelsNote: describeHiddenCodexModels(...args)?.note ?? null,
+		};
 	}, [isCodex, availableModels, codexCatalog, program, currentModel, daybreakDefault]);
 	const codexModelIssue = isCodex
 		? describeCodexModelIssue(codexModelAccess, currentModel, program)
@@ -1229,6 +1233,15 @@ export function AgentConfigPanel({
 								data-testid="codex-model-warning"
 							>
 								{codexModelIssue}
+							</p>
+						)}
+						{option.key === 'model' && hiddenModelsNote && (
+							<p
+								className="text-xs mt-2"
+								style={{ color: theme.colors.textDim }}
+								data-testid="hidden-models-note"
+							>
+								{hiddenModelsNote}
 							</p>
 						)}
 						<p className="text-xs opacity-50 mt-2">{option.description}</p>

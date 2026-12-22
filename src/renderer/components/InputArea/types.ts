@@ -118,6 +118,8 @@ export interface InputAreaProps {
 	currentModel?: string;
 	currentEffort?: string;
 	availableModels?: string[];
+	/** Why some models are missing from the list; drawn under it. */
+	hiddenModelsNote?: string | null;
 	availableEfforts?: string[];
 	onModelChange?: (model: string) => void;
 	onEffortChange?: (effort: string) => void;

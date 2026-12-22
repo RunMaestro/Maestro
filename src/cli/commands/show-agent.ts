@@ -12,18 +12,30 @@ import {
 import { formatAgentDetail, formatError } from '../output/formatter';
 import { getClaudeTokenMode } from '../../shared/claudeTokenMode';
 import { resolveAgentAccountDir } from '../../shared/agentAccountDir';
-import { describeCodexModelIssue } from '../../shared/codexCyberAccess';
+import {
+	codexListedModels,
+	describeCodexModelIssue,
+	describeHiddenCodexModels,
+	type CodexHiddenModels,
+} from '../../shared/codexCyberAccess';
 import { readCodexAccountAccess } from '../../main/agents/codex-model-access';
 import type { SessionInfo } from '../../shared/types';
 
 /**
- * The model warning the Edit Agent modal would show for a Codex agent, read
- * from the agent's own account cache (`$CODEX_HOME/models_cache.json`): the
- * model is missing (retired) or does not accept the agent's Daybreak program.
- * `null` when there is nothing to warn about or nothing can be known (SSH).
+ * What the model pickers would say about a Codex agent, read from the agent's
+ * own account cache (`$CODEX_HOME/models_cache.json`):
+ * - `warning`: the model is missing (retired) or does not accept the agent's
+ *   Daybreak program.
+ * - `hiddenModels`: the models the pickers leave out under the agent's Cyber
+ *   Access setting, and why. The agent's own model is listed too when it cannot run.
+ * Each is `null` when there is nothing to say or nothing can be known (SSH).
  */
-function codexModelWarning(agent: SessionInfo): string | null {
-	if (agent.toolType !== 'codex' || agent.sessionSshRemoteConfig?.enabled) return null;
+function codexModelNotes(agent: SessionInfo): {
+	warning: string | null;
+	hiddenModels: CodexHiddenModels | null;
+} {
+	const none = { warning: null, hiddenModels: null };
+	if (agent.toolType !== 'codex' || agent.sessionSshRemoteConfig?.enabled) return none;
 	const agentConfig = readAgentConfig('codex');
 	const codexHome = resolveAgentAccountDir(
 		{ toolType: 'codex', customEnvVars: agent.customEnvVars },
@@ -34,14 +46,21 @@ function codexModelWarning(agent: SessionInfo): string | null {
 			homeDir: os.homedir(),
 		}
 	);
-	if (!codexHome) return null;
+	if (!codexHome) return none;
 	const model =
 		agent.customModel || (typeof agentConfig.model === 'string' ? agentConfig.model : '');
-	return describeCodexModelIssue(
-		readCodexAccountAccess(codexHome),
-		model,
-		agent.cyberAccessProgram ?? null
-	);
+	const access = readCodexAccountAccess(codexHome);
+	const program = agent.cyberAccessProgram ?? null;
+	return {
+		warning: describeCodexModelIssue(access, model, program),
+		hiddenModels: describeHiddenCodexModels(
+			codexListedModels(access.models ?? []),
+			access.models,
+			program,
+			undefined,
+			access.daybreakDefault
+		),
+	};
 }
 
 interface ShowAgentOptions {
@@ -102,6 +121,8 @@ export function showAgent(agentId: string, options: ShowAgentOptions): void {
 			{ sshEnabled: agent.sessionSshRemoteConfig?.enabled === true }
 		);
 
+		const codexNotes = codexModelNotes(agent);
+
 		const output = {
 			id: agent.id,
 			name: agent.name,
@@ -129,7 +150,9 @@ export function showAgent(agentId: string, options: ShowAgentOptions): void {
 			// Codex Daybreak program (`null` = Off), and the warning for a model that
 			// is retired or does not accept that program on this account.
 			cyberAccessProgram: agent.cyberAccessProgram ?? null,
-			codexModelWarning: codexModelWarning(agent),
+			codexModelWarning: codexNotes.warning,
+			// Models the pickers leave out under that program: `{ models, note }`.
+			codexHiddenModels: codexNotes.hiddenModels,
 			customContextWindow: agent.customContextWindow ?? null,
 			// Claude token source: friendly tri-state plus the raw stored pair.
 			tokenSource: agent.toolType === 'claude-code' ? tokenSource : null,
