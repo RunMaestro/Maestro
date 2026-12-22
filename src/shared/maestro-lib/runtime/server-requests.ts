@@ -519,6 +519,9 @@ async function projectSessions(client: MaestroClient, live: LiveAgent): Promise<
 								...(tab.hasUnread !== undefined ? { hasUnread: tab.hasUnread } : {}),
 								...(tab.usageStats !== undefined ? { usageStats: tab.usageStats } : {}),
 								...(tab.createdAt !== undefined ? { createdAt: tab.createdAt } : {}),
+								// The list holds only tabs with a chip: a consult a client drew hidden is
+								// shown once this host reveals it.
+								hidden: tab.hidden === true,
 							})),
 						}
 					: {}),

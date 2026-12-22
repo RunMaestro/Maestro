@@ -373,6 +373,7 @@ function broadcastTabInventory(
 		state: tab.state,
 		thinkingStartTime: tab.thinkingStartTime,
 		hasUnread: tab.hasUnread,
+		hidden: tab.hidden === true,
 	}));
 	void Promise.resolve(
 		window.maestro.web.broadcastTabsChange(
@@ -995,6 +996,9 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 								state: remoteTab.state,
 								thinkingStartTime: remoteTab.thinkingStartTime ?? undefined,
 								hasUnread: remoteTab.hasUnread,
+								// A consult the desktop holds with no chip has none here, and shows once
+								// the desktop reveals it. An older desktop sends no flag: drawn, as before.
+								hidden: remoteTab.hidden === true ? true : undefined,
 							};
 
 							// Desktop snapshots intentionally exclude draft changes from their

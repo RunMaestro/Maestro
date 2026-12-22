@@ -346,6 +346,9 @@ export function registerSessionCallbacks(
 							? { deletedEntryIds: tab.deletedEntryIds }
 							: {}),
 						hasUnread: tab.hasUnread ?? false,
+						// Every tab, hidden or not: a Federation client that drew a consult with no chip
+						// shows it once it is revealed here.
+						hidden: tab.hidden === true,
 					};
 				}) || [];
 
