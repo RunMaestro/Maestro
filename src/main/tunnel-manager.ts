@@ -51,6 +51,8 @@ const CLOUDFLARED_METRICS_ADDRESS = '127.0.0.1:0';
 
 /** Log tail kept while waiting for the metrics address line. */
 const METRICS_LOG_TAIL_BYTES = 4096;
+/** How long cloudflared gets to exit on SIGTERM before it is SIGKILLed (POSIX). */
+const SIGTERM_GRACE_MS = 3000;
 
 /**
  * cloudflared output that no retry can fix: a wrong token, a deleted tunnel, or
@@ -243,9 +245,14 @@ class TunnelManager {
 			let metricsAddress: string | null = null;
 			let metricsTail = '';
 			const handleMetricsOutput = (data: Buffer) => {
-				metricsTail = (metricsTail + data.toString()).slice(-METRICS_LOG_TAIL_BYTES);
-				const match = metricsTail.match(CLOUDFLARED_METRICS_PATTERN);
-				if (!match) return;
+				// Match before trimming: one chunk can hold the address line plus more
+				// than the retained tail.
+				const combined = metricsTail + data.toString();
+				const match = combined.match(CLOUDFLARED_METRICS_PATTERN);
+				if (!match) {
+					metricsTail = combined.slice(-METRICS_LOG_TAIL_BYTES);
+					return;
+				}
 				metricsAddress = match[1];
 				proc.stderr?.off('data', handleMetricsOutput);
 				proc.stdout?.off('data', handleMetricsOutput);
@@ -265,8 +272,9 @@ class TunnelManager {
 					logger.error('Tunnel startup timed out', 'TunnelManager');
 					// Kill just this process; the exit handler decides whether to
 					// schedule a supervised restart. Do NOT call stop() here - that
-					// would cancel supervision.
-					this.killCurrentProcess();
+					// would cancel supervision. A predecessor that outlived stop() must
+					// not kill its replacement.
+					if (this.process === proc) this.killCurrentProcess();
 					resolve({ success: false, error: 'Tunnel startup timed out (30s)' });
 				}
 			}, STARTUP_TIMEOUT_MS);
@@ -314,7 +322,7 @@ class TunnelManager {
 					this.process?.stderr?.off('data', handleOutput);
 					this.process?.stdout?.off('data', handleOutput);
 					logger.info(`Tunnel established: ${this.url}`, 'TunnelManager');
-					this.health.watch({ url: establishedUrl, metricsAddress });
+					this.health.watch({ url: establishedUrl, metricsAddress, named: named !== null });
 					for (const listener of this.establishedListeners) listener(establishedUrl);
 					resolve({ success: true, url: this.url });
 				}
@@ -337,6 +345,17 @@ class TunnelManager {
 
 			this.process.on('exit', (code) => {
 				logger.info(`cloudflared exited with code ${code}`, 'TunnelManager');
+				// A predecessor that outlived stop() (its SIGKILL fallback) exits after
+				// a replacement took over. Settle only its own attempt; the process,
+				// URL, health and supervision state belong to the replacement.
+				if (this.process !== proc) {
+					clearTimeout(timeout);
+					if (!resolved) {
+						resolved = true;
+						resolve({ success: false, error: `cloudflared exited unexpectedly (code ${code})` });
+					}
+					return;
+				}
 				const healthRestartReason = this.healthRestartReason;
 				this.healthRestartReason = null;
 				const exitError =
@@ -421,6 +440,16 @@ class TunnelManager {
 			} catch {
 				// Already dead - fine.
 			}
+			// A wedged cloudflared can ignore SIGTERM and never exit, and the
+			// supervised restart waits on that exit. Escalate, as stop() does.
+			const escalate = setTimeout(() => {
+				try {
+					proc.kill('SIGKILL');
+				} catch {
+					// Already dead - fine.
+				}
+			}, SIGTERM_GRACE_MS);
+			proc.once('exit', () => clearTimeout(escalate));
 		}
 	}
 
@@ -471,7 +500,7 @@ class TunnelManager {
 						}
 					}
 					resolve();
-				}, 3000);
+				}, SIGTERM_GRACE_MS);
 
 				proc.once('exit', () => {
 					clearTimeout(timeout);

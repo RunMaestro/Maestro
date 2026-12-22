@@ -162,6 +162,19 @@ describe('live commands', () => {
 				/^healthy \(4 edge connections; public URL answered\); restarted 2x while unreachable, last 5s ago$/
 			);
 		});
+
+		it('says when the latest check could not confirm a healthy tunnel, with the reason', () => {
+			expect(
+				describeTunnelHealth({
+					...base,
+					state: 'healthy',
+					connections: 4,
+					detail: '4 edge connections; public URL answered HTTP 502',
+					lastCheckedAt: 1,
+					unconfirmed: true,
+				})
+			).toBe('healthy, last check unconfirmed (4 edge connections; public URL answered HTTP 502)');
+		});
 	});
 
 	describe('on', () => {

@@ -26,6 +26,7 @@ import {
 import { TUNNEL_HEALTH_GRACE_MS } from '../../shared/liveMode';
 
 const QUICK_URL = 'https://abc-def.trycloudflare.com';
+const NAMED_URL = 'https://maestro.example.com';
 
 function jsonResponse(status: number, body: unknown): Response {
 	return new Response(JSON.stringify(body), {
@@ -113,6 +114,19 @@ describe('probePublicUrl', () => {
 		expect(deps.fetch).not.toHaveBeenCalled();
 	});
 
+	it('is inconclusive when a named hostname is NXDOMAIN: its DNS route is missing, a restart cannot fix it', async () => {
+		const lookup = vi.fn(async (host: string) => {
+			if (host === TUNNEL_EDGE_HOST) return { address: '198.41.200.53', family: 4 };
+			throw nxdomain();
+		});
+		await expect(probePublicUrl(NAMED_URL, makeDeps({ lookup }), { named: true })).resolves.toEqual(
+			{
+				verdict: 'unknown',
+				detail: 'maestro.example.com does not resolve; check its DNS route in Cloudflare',
+			}
+		);
+	});
+
 	it('is offline when nothing resolves, so a restart is not attempted', async () => {
 		const deps = makeDeps({
 			lookup: vi.fn(async () => {
@@ -165,6 +179,18 @@ describe('combineTunnelProbes', () => {
 	it('is unknown when neither probe is conclusive', () => {
 		expect(combineTunnelProbes(null, { verdict: 'unknown', detail: 'x' }).verdict).toBe('unknown');
 	});
+
+	it('marks up as unconfirmed when only cloudflared vouches for it', () => {
+		expect(combineTunnelProbes(up, { verdict: 'unknown', detail: 'HTTP 502' })).toEqual({
+			verdict: 'up',
+			connections: 4,
+			detail: '4 edge connections; HTTP 502',
+			unconfirmed: true,
+		});
+		expect(combineTunnelProbes(up, { verdict: 'up', detail: 'ok' })).not.toHaveProperty(
+			'unconfirmed'
+		);
+	});
 });
 
 describe('probeTunnelHealth', () => {
@@ -181,6 +207,27 @@ describe('probeTunnelHealth', () => {
 			deps
 		);
 		expect(result).toMatchObject({ verdict: 'down', connections: 0 });
+	});
+
+	it('keeps a named tunnel up, with its DNS-route detail, while its connector is ready', async () => {
+		const deps = makeDeps({
+			fetch: vi.fn(async () => jsonResponse(200, { status: 200, readyConnections: 4 })),
+			lookup: vi.fn(async (host: string) => {
+				if (host === TUNNEL_EDGE_HOST) return { address: '198.41.200.53', family: 4 };
+				throw nxdomain();
+			}),
+		});
+		const result = await probeTunnelHealth(
+			{ url: NAMED_URL, metricsAddress: '127.0.0.1:20241', named: true },
+			deps
+		);
+		expect(result).toEqual({
+			verdict: 'up',
+			connections: 4,
+			detail:
+				'4 edge connections; maestro.example.com does not resolve; check its DNS route in Cloudflare',
+			unconfirmed: true,
+		});
 	});
 
 	it('probes only the public URL until the metrics address is known', async () => {
@@ -244,6 +291,30 @@ describe('TunnelHealthMonitor', () => {
 
 		await vi.advanceTimersByTimeAsync(INTERVAL);
 		expect(probe).toHaveBeenCalledTimes(2);
+	});
+
+	it('says when a healthy verdict rests on cloudflared alone, and clears it once confirmed', async () => {
+		monitor.watch({ url: QUICK_URL, metricsAddress: null });
+		await step();
+		expect(monitor.snapshot()).toMatchObject({ state: 'healthy', unconfirmed: false });
+		onChange.mockClear();
+
+		probe.mockResolvedValueOnce({
+			...healthy,
+			detail: '4 edge connections; HTTP 502',
+			unconfirmed: true,
+		});
+		await step();
+		expect(monitor.snapshot()).toMatchObject({
+			state: 'healthy',
+			unconfirmed: true,
+			detail: '4 edge connections; HTTP 502',
+		});
+		expect(onChange).toHaveBeenCalledTimes(1);
+
+		await step();
+		expect(monitor.snapshot()).toMatchObject({ state: 'healthy', unconfirmed: false });
+		expect(onChange).toHaveBeenCalledTimes(2);
 	});
 
 	it('probes the metrics address once cloudflared prints it', async () => {

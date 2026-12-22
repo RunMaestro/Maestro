@@ -110,7 +110,11 @@ function tunnelErrorWithHint(error: string): string {
 /** One line on whether the running tunnel is reachable, and any restarts Maestro made. */
 export function describeTunnelHealth(health: TunnelHealth, now: number = Date.now()): string {
 	const state =
-		health.state === 'unknown' && health.lastCheckedAt === null ? 'checking' : health.state;
+		health.state === 'unknown' && health.lastCheckedAt === null
+			? 'checking'
+			: health.state === 'healthy' && health.unconfirmed
+				? 'healthy, last check unconfirmed'
+				: health.state;
 	const parts = [health.detail ? `${state} (${health.detail})` : state];
 	if (health.state === 'down' && health.downSince !== null) {
 		parts.push(

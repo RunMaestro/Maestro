@@ -45,6 +45,8 @@ export const TUNNEL_HEALTH_MIN_DOWN_PROBES = 3;
 export interface TunnelProbeTarget {
 	url: string;
 	metricsAddress: string | null;
+	/** The user's own tunnel on a hostname they routed in Cloudflare (not a quick tunnel). */
+	named?: boolean;
 }
 
 export type TunnelProbeVerdict = 'up' | 'down' | 'unknown';
@@ -53,6 +55,8 @@ export interface TunnelProbeResult {
 	verdict: TunnelProbeVerdict;
 	connections: number | null;
 	detail: string;
+	/** `up` on cloudflared's word only: the public URL check was inconclusive (see `detail`). */
+	unconfirmed?: boolean;
 }
 
 /** Network calls the probes make, injectable for tests. */
@@ -110,7 +114,8 @@ export async function probeCloudflaredReady(
  */
 export async function probePublicUrl(
 	url: string,
-	deps: TunnelProbeDeps = defaultProbeDeps
+	deps: TunnelProbeDeps = defaultProbeDeps,
+	{ named = false }: { named?: boolean } = {}
 ): Promise<{ verdict: TunnelProbeVerdict | 'offline'; detail: string }> {
 	let parsed: URL;
 	try {
@@ -128,6 +133,14 @@ export async function probePublicUrl(
 				await deps.lookup(TUNNEL_EDGE_HOST);
 			} catch {
 				return { verdict: 'offline', detail: 'DNS is not answering; this machine looks offline' };
+			}
+			// A named hostname is a DNS route the user made in Cloudflare. Restarting
+			// cloudflared cannot create it, so its absence must not count as down.
+			if (named) {
+				return {
+					verdict: 'unknown',
+					detail: `${parsed.hostname} does not resolve; check its DNS route in Cloudflare`,
+				};
 			}
 			return { verdict: 'down', detail: `${parsed.hostname} does not resolve (NXDOMAIN)` };
 		}
@@ -173,7 +186,7 @@ export function combineTunnelProbes(
 	if (pub.verdict === 'down') return { verdict: 'down', connections, detail };
 	if (pub.verdict === 'up') return { verdict: 'up', connections, detail };
 	if (ready?.verdict === 'down') return { verdict: 'down', connections, detail };
-	if (ready?.verdict === 'up') return { verdict: 'up', connections, detail };
+	if (ready?.verdict === 'up') return { verdict: 'up', connections, detail, unconfirmed: true };
 	return { verdict: 'unknown', connections, detail };
 }
 
@@ -184,7 +197,7 @@ export async function probeTunnelHealth(
 ): Promise<TunnelProbeResult> {
 	const [ready, pub] = await Promise.all([
 		target.metricsAddress ? probeCloudflaredReady(target.metricsAddress, deps) : null,
-		probePublicUrl(target.url, deps),
+		probePublicUrl(target.url, deps, { named: target.named }),
 	]);
 	return combineTunnelProbes(ready, pub);
 }
@@ -206,6 +219,7 @@ function freshRunHealth(previous?: TunnelHealth): TunnelHealth {
 		state: 'unknown',
 		connections: null,
 		detail: null,
+		unconfirmed: false,
 		lastCheckedAt: null,
 		downSince: null,
 		restarts: previous?.restarts ?? 0,
@@ -333,10 +347,12 @@ export class TunnelHealthMonitor {
 		this.lastProbeAt = now;
 
 		const previousState = this.health.state;
+		const previousUnconfirmed = this.health.unconfirmed;
 		const health: TunnelHealth = {
 			...this.health,
 			connections: result.connections,
 			detail: result.detail,
+			unconfirmed: result.verdict === 'up' && result.unconfirmed === true,
 			lastCheckedAt: now,
 		};
 
@@ -377,6 +393,8 @@ export class TunnelHealthMonitor {
 			return;
 		}
 
-		if (health.state !== previousState) this.onChange();
+		if (health.state !== previousState || health.unconfirmed !== previousUnconfirmed) {
+			this.onChange();
+		}
 	}
 }
