@@ -367,6 +367,7 @@ Turn on Settings → General → **Install updates automatically** (shown while 
 
 - Nothing running: Maestro restarts into the update once it has downloaded.
 - An agent mid-reply, queued messages, a running terminal or `!` shell command, a busy group chat, or a Cue run in flight: Maestro waits until they finish. A reply or command cut off mid-flight could not be continued safely.
+- A terminal tab connected to an SSH remote: Maestro asks the remote what the tab's shell is running. If the remote does not answer, or has no `pgrep`, Maestro counts the tab as busy and waits.
 - An Auto Run projected to finish within **Wait for Auto Runs that finish within (hours)** (default 6): Maestro waits for it to finish. The projection is the run's remaining tasks times its own average time per task so far, with each remaining loop pass added.
 - An Auto Run that has not yet finished 3 tasks in this run has no projection yet. Maestro waits until it has one, unless the wait is `0`.
 - An Auto Run projected to take longer, or one with no projected finish (a goal-driven run, an endless loop, a run paused on an error): Maestro saves it, restarts, and continues it as described in [Updating During an Auto Run](#updating-during-an-auto-run), with its clock and Usage Dashboard row intact.

@@ -343,6 +343,8 @@ export function createProcessCoreApi() {
 			includeChildProcesses?: boolean;
 			includeUnsentAnswer?: boolean;
 			bypassCache?: boolean;
+			/** For SSH terminals, ask the remote what the shell runs (fresh, one ssh call each). */
+			includeRemoteTerminalWork?: boolean;
 		}): Promise<ActiveProcess[]> =>
 			options === undefined
 				? ipcRenderer.invoke('process:getActiveProcesses')

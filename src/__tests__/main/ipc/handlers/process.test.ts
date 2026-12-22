@@ -93,6 +93,8 @@ import { getDefaultShell } from '../../../../main/stores/defaults';
 import { stripThinkingFromTranscript } from '../../../../main/agents/claude-transcript-sanitizer';
 import { checkCustomPath } from '../../../../shared/maestro-lib/launch/path-prober';
 import { getChildProcesses } from '../../../../main/process-manager/utils/childProcessInfo';
+import { getRemoteChildProcesses } from '../../../../main/utils/remote-process-info';
+import { REMOTE_SHELL_PID_REPORT } from '../../../../main/process-manager/utils/remoteShellPid';
 import { probeClaudeSlashCommandsCached } from '../../../../main/agents/claude-slash-command-probe';
 import {
 	primeOmpModelCatalog,
@@ -299,6 +301,10 @@ vi.mock('../../../../shared/platformDetection', () => ({
 
 vi.mock('../../../../main/process-manager/utils/childProcessInfo', () => ({
 	getChildProcesses: vi.fn().mockResolvedValue([]),
+}));
+
+vi.mock('../../../../main/utils/remote-process-info', () => ({
+	getRemoteChildProcesses: vi.fn().mockResolvedValue([]),
 }));
 
 // Mock the omp model catalog so the spawn handler's catalog prime can be
@@ -2748,6 +2754,121 @@ describe('process IPC handlers', () => {
 	});
 
 	describe('process:getActiveProcesses', () => {
+		describe('SSH terminal remote work', () => {
+			const remote = {
+				id: 'remote-1',
+				name: 'Dev Server',
+				host: 'dev.example.com',
+				port: 22,
+				username: 'devuser',
+				enabled: true,
+			};
+			const sshTerminal = (extra: Record<string, unknown> = {}) => ({
+				sessionId: 'agent-1-terminal-ssh',
+				toolType: 'terminal',
+				pid: 88,
+				isTerminal: true,
+				terminalSshRemote: remote,
+				remoteShellPid: 4242,
+				...extra,
+			});
+			const ask = (options: Record<string, unknown>) =>
+				handlers.get('process:getActiveProcesses')!({}, options);
+
+			beforeEach(() => {
+				setSettings({ sshRemotes: [remote] });
+				vi.mocked(getRemoteChildProcesses).mockReset().mockResolvedValue([]);
+			});
+
+			it('asks the remote what an SSH terminal runs when the check asks for remote work', async () => {
+				mockProcessManager.getAll.mockReturnValue([sshTerminal()]);
+				vi.mocked(getRemoteChildProcesses).mockResolvedValueOnce([{ pid: 5100, command: 'make' }]);
+
+				const result = await ask({ includeRemoteTerminalWork: true });
+
+				expect(getRemoteChildProcesses).toHaveBeenCalledWith(
+					expect.objectContaining({ id: 'remote-1', host: 'dev.example.com' }),
+					4242
+				);
+				expect(getChildProcesses).not.toHaveBeenCalled();
+				expect(result[0].childProcesses).toEqual([{ pid: 5100, command: 'make' }]);
+				expect(result[0].childProcessesUnknown).toBeUndefined();
+			});
+
+			it('asks the host the terminal connected to after the remote was pointed elsewhere', async () => {
+				// The terminal connected to dev.example.com; the remote now names another host.
+				setSettings({ sshRemotes: [{ ...remote, host: 'other.example.com', port: 2222 }] });
+				mockProcessManager.getAll.mockReturnValue([sshTerminal()]);
+				vi.mocked(getRemoteChildProcesses).mockResolvedValueOnce([{ pid: 5100, command: 'make' }]);
+
+				const result = await ask({ includeRemoteTerminalWork: true });
+
+				expect(getRemoteChildProcesses).toHaveBeenCalledWith(
+					expect.objectContaining({ host: 'dev.example.com', port: 22 }),
+					4242
+				);
+				expect(result[0].childProcesses).toEqual([{ pid: 5100, command: 'make' }]);
+			});
+
+			it('reports an idle SSH terminal with no children when the remote shell runs nothing', async () => {
+				mockProcessManager.getAll.mockReturnValue([sshTerminal()]);
+
+				const result = await ask({ includeRemoteTerminalWork: true });
+
+				expect(result[0].childProcesses).toBeUndefined();
+				expect(result[0].childProcessesUnknown).toBeUndefined();
+			});
+
+			it.each([
+				['its shell never reported a pid', { remoteShellPid: undefined }, [remote], false],
+				['its remote was removed', {}, [], false],
+				['its remote is disabled', {}, [{ ...remote, enabled: false }], false],
+				['the remote does not answer', {}, [remote], true],
+			] as const)(
+				'reports an SSH terminal as unknown when %s',
+				async (_label, extra, sshRemotes, asksRemote) => {
+					setSettings({ sshRemotes });
+					mockProcessManager.getAll.mockReturnValue([sshTerminal(extra)]);
+					vi.mocked(getRemoteChildProcesses).mockResolvedValueOnce(null);
+
+					const result = await ask({ includeRemoteTerminalWork: true });
+
+					expect(result[0].childProcessesUnknown).toBe(true);
+					expect(vi.mocked(getRemoteChildProcesses).mock.calls.length > 0).toBe(asksRemote);
+				}
+			);
+
+			it('scans an SSH terminal locally, with no ssh call, when the check does not ask for remote work', async () => {
+				mockProcessManager.getAll.mockReturnValue([sshTerminal()]);
+
+				await ask({ bypassCache: true });
+
+				expect(getChildProcesses).toHaveBeenCalledWith(88, { reportUnknown: true });
+				expect(getRemoteChildProcesses).not.toHaveBeenCalled();
+			});
+
+			it('never answers a remote terminal check from the cache', async () => {
+				mockProcessManager.getAll.mockReturnValue([sshTerminal()]);
+
+				await ask({});
+				await ask({ includeRemoteTerminalWork: true });
+				await ask({ includeRemoteTerminalWork: true });
+
+				expect(getRemoteChildProcesses).toHaveBeenCalledTimes(2);
+			});
+
+			it('keeps scanning local terminals locally in a remote work check', async () => {
+				mockProcessManager.getAll.mockReturnValue([
+					{ sessionId: 'agent-1-terminal-local', toolType: 'terminal', pid: 77, isTerminal: true },
+				]);
+
+				await ask({ includeRemoteTerminalWork: true });
+
+				expect(getChildProcesses).toHaveBeenCalledWith(77, { reportUnknown: true });
+				expect(getRemoteChildProcesses).not.toHaveBeenCalled();
+			});
+		});
+
 		// F-H6-4: a confirmed quit reads the answer a stream-json turn still holds in main.
 		it('returns the answer a turn still holds only when asked, and none once its result was sent', async () => {
 			mockProcessManager.getAll.mockReturnValue([
@@ -3461,6 +3582,25 @@ describe('process IPC handlers', () => {
 			return { result, spawnCall: mockProcessManager.spawn.mock.calls[0]?.[0] };
 		};
 
+		it('reports the remote shell pid right before exec and tags the spawn with its remote', async () => {
+			const { spawnCall } = await spawnSshTerminal({
+				sessionSshRemoteConfig: {
+					enabled: true,
+					remoteId: 'remote-1',
+					workingDirOverride: '/remote/project',
+				},
+			});
+
+			// The connection as it was configured now, so a later edit to the remote
+			// cannot send the restart check to another host.
+			expect(spawnCall.terminalSshRemote).toEqual(
+				expect.objectContaining({ id: 'remote-1', host: 'dev.example.com' })
+			);
+			expect(spawnCall.args.at(-1)).toBe(
+				`cd '/remote/project' && ${REMOTE_SHELL_PID_REPORT} && exec "$SHELL" -l`
+			);
+		});
+
 		it('should spawn SSH session when sessionSshRemoteConfig is enabled', async () => {
 			const { result, spawnCall } = await spawnSshTerminal();
 			expect(spawnCall.command).toBe('ssh');
@@ -3614,6 +3754,7 @@ describe('process IPC handlers', () => {
 			expect(args.at(-1)).toBe(
 				'cd ' +
 					"'/remote/project'" +
+					` && ${REMOTE_SHELL_PID_REPORT}` +
 					' && exec "$SHELL" -l -i -c ' +
 					"'read -rs -p '\\''Fixture prompt: '\\'' answer\nprintf '\\''complete\\n'\\'''"
 			);
