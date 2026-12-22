@@ -83,6 +83,8 @@ import {
 	mapSessionTab,
 	updateAiTab,
 	updateSessionWith,
+	getSessionAiTab,
+	restorePendingMergedContext,
 	restorePendingProviderHandoff,
 	takePendingMergedContext,
 	takePendingProviderHandoff,
@@ -1775,6 +1777,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			if (isBatchModeAgent) {
 				(async () => {
 					let claimedProviderHandoff: NonNullable<AITab['pendingProviderHandoff']> | undefined;
+					let takenMergedContext: string | undefined;
 					try {
 						const freshSession =
 							getSessionById(resolvedSessionId) ??
@@ -1856,6 +1859,10 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 								'\n\n---\n\nIMPORTANT: You are in read-only/plan mode. Do NOT write a plan file. Instead, return your plan directly to the user in beautiful markdown formatting.';
 						}
 
+						takenMergedContext = getSessionAiTab(
+							resolvedSessionId,
+							freshActiveTab.id
+						)?.pendingMergedContext;
 						effectivePrompt = takePendingMergedContext(
 							resolvedSessionId,
 							freshActiveTab.id,
@@ -1912,6 +1919,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					} catch (error) {
 						if (targetTabId) {
 							restorePendingProviderHandoff(resolvedSessionId, targetTabId, claimedProviderHandoff);
+							restorePendingMergedContext(resolvedSessionId, targetTabId, takenMergedContext);
 						}
 						if (isBridgeNotSentError(error)) {
 							logger.info(

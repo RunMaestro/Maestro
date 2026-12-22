@@ -2605,6 +2605,56 @@ describe('useInputProcessing', () => {
 			expect(live.aiTabs[0].logs.some((log) => log.text?.includes(expectedLog))).toBe(true);
 		});
 
+		it.each([
+			[
+				'the spawn throws',
+				() =>
+					vi.mocked(window.maestro.process.spawn).mockRejectedValue(new Error('ENOENT: claude')),
+			],
+			[
+				'the spawn is refused',
+				() =>
+					vi
+						.mocked(window.maestro.process.spawn)
+						.mockResolvedValue({ success: false, pid: 0, error: 'refused' } as never),
+			],
+			[
+				'the bridge is reconnecting',
+				() =>
+					vi
+						.mocked(window.maestro.process.spawn)
+						.mockRejectedValue(
+							new BridgeTransportError(
+								'Not submitted: reconnecting to the host.',
+								'BRIDGE_RECONNECTING',
+								'not-sent',
+								'process:spawn'
+							)
+						),
+			],
+		])('keeps a merged context for the next message when %s', async (_name, fail) => {
+			const base = createMockSession({ state: 'idle' });
+			fail();
+			await runInput({
+				activeSession: {
+					...base,
+					aiTabs: [{ ...base.aiTabs[0], pendingMergedContext: '# Prior Conversation' }],
+				},
+				inputValue: 'hello',
+			});
+			await act(async () => {
+				await Promise.resolve();
+				await Promise.resolve();
+			});
+
+			expect(window.maestro.process.spawn).toHaveBeenCalledWith(
+				expect.objectContaining({ prompt: expect.stringContaining('# Prior Conversation') })
+			);
+			expect(useSessionStore.getState().sessions[0].aiTabs[0].pendingMergedContext).toBe(
+				'# Prior Conversation'
+			);
+		});
+
 		describe('a send the bridge refused while reconnecting (#2306)', () => {
 			const reconnectingError = () =>
 				new BridgeTransportError(

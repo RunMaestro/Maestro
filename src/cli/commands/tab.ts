@@ -1006,6 +1006,8 @@ interface TabMergeOptions extends TabContextOptions {
 	into: string;
 	/** The tab that receives it (default: that agent's active AI tab). */
 	targetTab?: string;
+	/** Combine both tabs into a new agent instead. */
+	newAgent?: boolean;
 }
 
 interface TabTransferOptions extends TabContextOptions {
@@ -1126,6 +1128,9 @@ export async function tabCompact(
  * verbatim, into a tab of another agent (or another tab of the same agent),
  * whose composer sends it on. With `--background` the context waits on that
  * tab until it is next opened, unless it is already the tab on screen.
+ *
+ * With `--new-agent` both transcripts go into a new agent, neither tab changes,
+ * and the new agent gets the context with its first message.
  */
 export async function tabMerge(tabId: string | undefined, options: TabMergeOptions): Promise<void> {
 	const background = resolveBackgroundFlag(options, 'tab-merge');
@@ -1141,10 +1146,43 @@ export async function tabMerge(tabId: string | undefined, options: TabMergeOptio
 			tabId: entry.tabId,
 			targetSessionId: targetAgentId,
 			...(targetTabId ? { targetTabId } : {}),
+			...(options.newAgent ? { newAgent: true } : {}),
 			background,
 		},
 		options.json
 	);
+
+	if (options.newAgent) {
+		// A desktop from before `newAgent` ignores the field and merges into the tab.
+		if (!result.newAgentId) {
+			failCommand(
+				`This Maestro version does not support --new-agent, so it merged the context into the existing tab of agent ${targetAgentId}. Update Maestro to use --new-agent.`,
+				options.json
+			);
+		}
+		if (options.json) {
+			console.log(
+				JSON.stringify({
+					success: true,
+					agentId: entry.agentId,
+					tabId: entry.tabId,
+					targetAgentId,
+					targetTabId: result.targetTabId ?? targetTabId ?? null,
+					newAgentId: result.newAgentId,
+					newTabId: result.newTabId ?? null,
+					background,
+				})
+			);
+			return;
+		}
+		console.log(
+			formatSuccess(`Merged tab ${entry.tabId} and agent ${targetAgentId} into a new agent`)
+		);
+		console.log(`  Agent: ${result.newAgentId}`);
+		if (result.newTabId) console.log(`  Tab: ${result.newTabId}`);
+		console.log('  The context goes with the first message you send it.');
+		return;
+	}
 
 	if (options.json) {
 		console.log(

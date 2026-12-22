@@ -34,12 +34,14 @@ import { extractTabContext, formatLogsForContextInjection } from '../../utils/co
 import { resolveContextWindow } from '../../utils/contextWindowPrecedence';
 import { getContextWindowForAgent } from '../../../shared/agentConstants';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
+import { buildDuplicateAgentInput } from '../../../shared/newAgentRecord';
 import { createMergedSession, getActiveTab } from '../../utils/tabHelpers';
 import { generateId } from '../../utils/ids';
 import { useOperationStore, selectIsAnyMerging } from '../../stores/operationStore';
 import type { MergeState, TabMergeState } from '../../stores/operationStore';
-import { getSessionById } from '../../stores/sessionStore';
+import { getSessionById, useSessionStore } from '../../stores/sessionStore';
 import { getSessionDisplayName, recordAgentCreated } from '../../utils/sessionHelpers';
+import { makeUniqueConversationName } from '../../utils/studioThreads';
 import { estimateTokensFromLogs } from '../../../shared/formatters';
 import { logger } from '../../utils/logger';
 
@@ -58,6 +60,11 @@ const MAX_CONTEXT_TOKENS_WARNING = 100000;
  */
 const MERGE_CONTEXT_WINDOW_SHARE = 0.5;
 
+interface MergeContextBudget {
+	maxTokens: number;
+	windowKnown: boolean;
+}
+
 /**
  * Token budget for context injected into a target tab. Uses the same window
  * ranking as the header gauge (model marker, user-edited, provider-reported,
@@ -65,10 +72,7 @@ const MERGE_CONTEXT_WINDOW_SHARE = 0.5;
  * selected model reports one) gets the conservative fixed bound, never a
  * figure derived from cumulative usage totals.
  */
-function resolveMergeContextBudget(
-	targetSession: Session,
-	targetTab: AITab
-): { maxTokens: number; windowKnown: boolean } {
+function resolveMergeContextBudget(targetSession: Session, targetTab: AITab): MergeContextBudget {
 	const { window } = resolveContextWindow({
 		customModel: targetTab.customModel ?? targetSession.customModel,
 		customContextWindow: targetSession.customContextWindow,
@@ -102,31 +106,117 @@ function orderMergedLogs(
 }
 
 /**
- * Identity a merged agent inherits from its source: the provider account
- * (custom env such as GROK_HOME), host, binary, model and working directory.
- * Without it a merged Grok agent would run under the process-global account
- * or locally instead of on the source's SSH remote.
+ * One agent's conversation as context for another agent's prompt, or undefined
+ * when nothing in it can be carried. Order, tools vs prose, notices, reasoning
+ * visibility, images and the budget are the shared formatter's job.
+ */
+function describeAgentContext(
+	session: Session,
+	logs: LogEntry[],
+	budget: MergeContextBudget
+): string | undefined {
+	const injected = formatLogsForContextInjection(logs, {
+		sourceAgentType: session.toolType,
+		maxTokens: budget.maxTokens,
+	});
+	if (!injected.text) return undefined;
+
+	const disclosures: string[] = [];
+	if (injected.omittedForBudget > 0) {
+		disclosures.push(
+			budget.windowKnown
+				? `Earlier entries were left out to fit this agent's context window.`
+				: `Earlier entries were left out to fit a conservative bound; this agent's context window is unknown.`
+		);
+	}
+	if (injected.omittedImages > 0) {
+		disclosures.push(`${injected.omittedImages} image attachment(s) were not carried over.`);
+	}
+	// Provider and working directory let the target read relative paths
+	// and tool evidence correctly. No account identifiers are included.
+	const header = `Additional context from another agent (${getSessionDisplayName(session)}; ${getAgentDisplayName(
+		session.toolType
+	)}; working directory ${session.cwd || session.projectRoot}):`;
+	return [header, ...disclosures, injected.text].join('\n\n');
+}
+
+interface MergeSide {
+	session: Session;
+	logs: LogEntry[];
+}
+
+/**
+ * What a new merged agent is told about the two conversations. Its tab shows
+ * them, but its provider session starts empty, so this goes with the agent's
+ * first message. Each side gets half the budget plus whatever the other side
+ * leaves unused, so a long conversation cannot push the other one out.
+ *
+ * `groomedLogs` is the one summary grooming made of both sides, when it ran.
+ */
+function describeMergedContext(
+	source: MergeSide,
+	target: MergeSide,
+	groomedLogs: LogEntry[] | undefined,
+	budget: MergeContextBudget
+): string | undefined {
+	if (groomedLogs) {
+		const grokSide = [source, target].find(({ session }) => session.toolType === 'grok');
+		const { text } = formatLogsForContextInjection(groomedLogs, {
+			sourceAgentType: grokSide?.session.toolType,
+			maxTokens: budget.maxTokens,
+		});
+		const names = [source, target].map(({ session }) => getSessionDisplayName(session));
+		return text ? `Additional context merged from ${names.join(' and ')}:\n\n${text}` : undefined;
+	}
+
+	const sizeOf = ({ session, logs }: MergeSide) =>
+		formatLogsForContextInjection(logs, { sourceAgentType: session.toolType }).estimatedTokens;
+	const describe = (side: MergeSide, other: MergeSide) =>
+		describeAgentContext(side.session, side.logs, {
+			...budget,
+			maxTokens: Math.max(Math.floor(budget.maxTokens / 2), budget.maxTokens - sizeOf(other)),
+		});
+	const parts = [describe(source, target), describe(target, source)].filter(Boolean);
+	return parts.length > 0 ? parts.join('\n\n') : undefined;
+}
+
+/**
+ * What a merged agent inherits from its source: the settings a duplicate gets
+ * (`buildDuplicateAgentInput()`), plus the exact host and directory the source
+ * runs in. Without them a merged Grok agent would run under the process-global
+ * account, or locally instead of on the source's SSH remote.
  */
 function mergedSessionIdentity(source: Session): Partial<Session> {
-	const identity: Partial<Session> = { cwd: source.cwd };
-	const keys = [
-		'customPath',
-		'customArgs',
-		'customEnvVars',
-		'customModel',
-		'customEffort',
-		'customContextWindow',
-		'contextWindowSource',
-		'sshRemoteId',
-		'sessionSshRemoteConfig',
-		'additionalDirectories',
-	] as const;
-	for (const key of keys) {
-		if (source[key] !== undefined) {
-			(identity as Record<string, unknown>)[key] = source[key];
-		}
-	}
-	return identity;
+	const {
+		name: _name,
+		toolType: _toolType,
+		cwd: _cwd,
+		groupId: _groupId,
+		sessionSshRemoteConfig: _sshConfig,
+		...settings
+	} = buildDuplicateAgentInput(source);
+	return {
+		...settings,
+		cwd: source.cwd,
+		contextWindowSource: source.contextWindowSource,
+		sshRemoteId: source.sshRemoteId,
+		sessionSshRemoteConfig: source.sessionSshRemoteConfig,
+		isGitRepo: source.isGitRepo,
+		gitBranches: source.gitBranches,
+		gitTags: source.gitTags,
+		gitRefsCacheTime: source.gitRefsCacheTime,
+	};
+}
+
+/**
+ * Why a new agent cannot be created from this source, or null when it can. An
+ * agent on a paired host has no SSH remote of its own, so a new agent would run
+ * on this machine, in a directory that only exists on the host.
+ */
+function newMergedAgentBlocker(source: Session): string | null {
+	return source.liftedTo && !source.sessionSshRemoteConfig?.enabled
+		? `${getSessionDisplayName(source)} runs on a paired host, so its tabs cannot be merged into a new agent. Merge into an existing tab instead.`
+		: null;
 }
 
 /**
@@ -619,6 +709,8 @@ export function useMergeSession(activeTabId?: string): UseMergeSessionResult {
  * Information passed to onSessionCreated callback
  */
 export interface MergeSessionCreatedInfo {
+	/** The tab the merge started from, whose merge state is now finished. */
+	sourceTabId: string;
 	sessionId: string;
 	sessionName: string;
 	sourceSessionName?: string;
@@ -714,6 +806,9 @@ export function useMergeSessionWithSessions(
 					error: `Target session not found: ${targetSessionId}`,
 				};
 			}
+			const blocker = options.createNewSession ? newMergedAgentBlocker(sourceSession) : null;
+			if (blocker) return { success: false, error: blocker };
+
 			// Execute the merge
 			const result = await baseHook.startMerge({
 				sourceSession,
@@ -736,12 +831,11 @@ export function useMergeSessionWithSessions(
 						: getActiveTab(targetSession);
 
 					if (sourceTab && targetTab) {
-						// Create merged session with proper initialization
-						const mergedName = generateMergedSessionName(
-							sourceSession,
-							sourceTab,
-							targetSession,
-							targetTab
+						// Create merged session with proper initialization. Agent names are
+						// unique, so a second merge of the same pair gets a number.
+						const mergedName = makeUniqueConversationName(
+							useSessionStore.getState().sessions,
+							generateMergedSessionName(sourceSession, sourceTab, targetSession, targetTab)
 						);
 
 						// The logs startMerge produced: the groomed output when grooming
@@ -768,6 +862,18 @@ export function useMergeSessionWithSessions(
 							...createdSession,
 							...mergedSessionIdentity(sourceSession),
 						};
+						const pendingMergedContext = describeMergedContext(
+							{ session: sourceSession, logs: sourceTab.logs },
+							{ session: targetSession, logs: targetTab.logs },
+							result.groomed ? mergedLogs : undefined,
+							resolveMergeContextBudget(newSession, newSession.aiTabs[0])
+						);
+						if (pendingMergedContext) {
+							newSession.aiTabs = newSession.aiTabs.map((tab) => ({
+								...tab,
+								pendingMergedContext,
+							}));
+						}
 
 						// Add new session to state
 						setSessions((prev) => [...prev, newSession]);
@@ -800,6 +906,7 @@ export function useMergeSessionWithSessions(
 						if (onSessionCreated) {
 							onSessionCreated(
 								{
+									sourceTabId,
 									sessionId: newSession.id,
 									sessionName: mergedName,
 									sourceSessionName: result.sourceSessionName,
@@ -835,35 +942,8 @@ export function useMergeSessionWithSessions(
 						? resolveMergeContextBudget(targetSession, injectTargetTab)
 						: { maxTokens: MAX_CONTEXT_TOKENS_WARNING, windowKnown: false };
 
-					// Order, tools vs prose, notices, reasoning visibility, images and
-					// the budget are the shared formatter's job, not an inline map.
-					const injected = formatLogsForContextInjection(logsToInject, {
-						sourceAgentType: sourceSession.toolType,
-						maxTokens: budget.maxTokens,
-					});
-
 					const sourceName = getSessionDisplayName(sourceSession);
-					const disclosures: string[] = [];
-					if (injected.omittedForBudget > 0) {
-						disclosures.push(
-							budget.windowKnown
-								? `Earlier entries were left out to fit this agent's context window.`
-								: `Earlier entries were left out to fit a conservative bound; this agent's context window is unknown.`
-						);
-					}
-					if (injected.omittedImages > 0) {
-						disclosures.push(
-							`${injected.omittedImages} image attachment(s) were not carried over.`
-						);
-					}
-					// Provider and working directory let the target read relative paths
-					// and tool evidence correctly. No account identifiers are included.
-					const header = `Additional context from another agent (${sourceName}; ${getAgentDisplayName(
-						sourceSession.toolType
-					)}; working directory ${sourceSession.cwd || sourceSession.projectRoot}):`;
-					const formattedMergedContext = injected.text
-						? [header, ...disclosures, injected.text].join('\n\n')
-						: undefined;
+					const formattedMergedContext = describeAgentContext(sourceSession, logsToInject, budget);
 
 					// Create a log entry to show the context was merged
 					const mergeLogEntry: LogEntry = {

@@ -28,6 +28,7 @@ import type { TabContextOpRequest, TabContextOpResult } from '../../shared/tabCo
 import { isAgentDormant, DORMANT_PIANOLA_MESSAGE } from '../../shared/agentVisibility';
 import { selectActiveSession, selectSessionById, useSessionStore } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
+import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
 
 /**
  * Window event `useRemoteIntegration` raises for each remote request, answered
@@ -65,15 +66,22 @@ export interface TabContextOpHandlers {
 	) => Promise<TransferTabContextResult>;
 }
 
-/**
- * Merge Into as the CLI asks for it: into the target's existing tab, verbatim.
- * `preserveTimestamps` only orders the logs of a NEW merged session, which this
- * never creates.
- */
+/** Merge Into as the CLI asks for it: into the target's existing tab, verbatim. */
 export const REMOTE_MERGE_OPTIONS: MergeOptions = {
 	createNewSession: false,
 	groomContext: false,
 	preserveTimestamps: true,
+};
+
+/**
+ * `tab merge --new-agent`: both tabs, verbatim, into a new agent. The two
+ * conversations stay one after the other, the order its provider reads them in;
+ * sorting by time would mix the turns of conversations that overlapped.
+ */
+export const REMOTE_MERGE_NEW_AGENT_OPTIONS: MergeOptions = {
+	createNewSession: true,
+	groomContext: false,
+	preserveTimestamps: false,
 };
 
 type Resolved<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -151,11 +159,23 @@ export async function runRemoteTabContextOp(
 			subject.tabId,
 			targetSessionId,
 			targetTab.value,
-			REMOTE_MERGE_OPTIONS,
+			request.newAgent ? REMOTE_MERGE_NEW_AGENT_OPTIONS : REMOTE_MERGE_OPTIONS,
 			{ background }
 		);
 		if (!result.success) {
 			return { success: false, error: result.error || 'Failed to merge contexts', ...subject };
+		}
+		if (request.newAgent) {
+			// On disk before the answer, so the caller's next command finds the agent.
+			await flushSessionPersistenceNow(useSessionStore.getState().sessions);
+			return {
+				success: true,
+				...subject,
+				targetSessionId,
+				targetTabId: targetTab.value,
+				newAgentId: result.newSessionId,
+				newTabId: result.newTabId,
+			};
 		}
 		// The merged context is sent by the target tab's composer when that tab
 		// becomes active. A background merge into a tab nobody is looking at

@@ -664,6 +664,18 @@ export function takePendingMergedContext(sessionId: string, tabId: string, promp
 	return prependMergedContext(prompt, context);
 }
 
+/** Put back a context `takePendingMergedContext` took for a spawn that then failed, unless a newer one is waiting. */
+export function restorePendingMergedContext(
+	sessionId: string,
+	tabId: string,
+	taken: string | undefined
+): void {
+	if (!taken) return;
+	updateAiTab(sessionId, tabId, (tab) =>
+		tab.pendingMergedContext ? tab : { ...tab, pendingMergedContext: taken }
+	);
+}
+
 const inFlightProviderHandoffs = new Map<string, NonNullable<AITab['pendingProviderHandoff']>>();
 
 function handoffKey(sessionId: string, tabId: string): string {

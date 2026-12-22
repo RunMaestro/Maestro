@@ -6,10 +6,12 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
+	REMOTE_MERGE_NEW_AGENT_OPTIONS,
 	REMOTE_MERGE_OPTIONS,
 	runRemoteTabContextOp,
 	type TabContextOpHandlers,
 } from '../../../renderer/services/tabContextOps';
+import { registerSessionPersistenceFlush } from '../../../renderer/services/sessionPersistenceFlush';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { DORMANT_PIANOLA_MESSAGE } from '../../../shared/agentVisibility';
@@ -197,6 +199,97 @@ describe('merge', () => {
 		const result = await run({ op: 'merge', sessionId: 'a', targetSessionId: 'b' });
 
 		expect(result).toEqual({ success: false, error: 'Merge busy', sessionId: 'a', tabId: 'a-t1' });
+	});
+});
+
+describe('merge into a new agent', () => {
+	const request = {
+		op: 'merge' as const,
+		sessionId: 'a',
+		targetSessionId: 'b',
+		newAgent: true,
+		background: true,
+	};
+	const flush = vi.fn();
+
+	beforeEach(() => {
+		flush.mockReset().mockResolvedValue(true);
+		registerSessionPersistenceFlush(flush);
+		return () => registerSessionPersistenceFlush(null);
+	});
+
+	it('merges both tabs verbatim and reports the new agent and its tab', async () => {
+		handlers.mergeTabContext.mockResolvedValueOnce({
+			success: true,
+			newSessionId: 'merged',
+			newTabId: 'merged-t1',
+		});
+
+		const result = await run(request);
+
+		expect(handlers.mergeTabContext).toHaveBeenCalledWith(
+			'a',
+			'a-t1',
+			'b',
+			'b-t1',
+			REMOTE_MERGE_NEW_AGENT_OPTIONS,
+			{ background: true }
+		);
+		expect(REMOTE_MERGE_NEW_AGENT_OPTIONS).toEqual({
+			createNewSession: true,
+			groomContext: false,
+			preserveTimestamps: false,
+		});
+		expect(result).toEqual({
+			success: true,
+			sessionId: 'a',
+			tabId: 'a-t1',
+			targetSessionId: 'b',
+			targetTabId: 'b-t1',
+			newAgentId: 'merged',
+			newTabId: 'merged-t1',
+		});
+	});
+
+	it('answers only once the new agent is on disk', async () => {
+		handlers.mergeTabContext.mockImplementationOnce(async () => {
+			useSessionStore.setState((state) => ({ sessions: [...state.sessions, agent('merged')] }));
+			return { success: true, newSessionId: 'merged', newTabId: 'merged-t1' };
+		});
+		let saved!: (ok: boolean) => void;
+		flush.mockReturnValueOnce(new Promise((resolve) => (saved = resolve)));
+
+		let answered = false;
+		const pending = run(request).then((result) => {
+			answered = true;
+			return result;
+		});
+		await vi.waitFor(() => expect(flush).toHaveBeenCalledTimes(1));
+		expect(flush.mock.calls[0][0].map((session: Session) => session.id)).toContain('merged');
+		expect(answered).toBe(false);
+
+		saved(true);
+		await expect(pending).resolves.toMatchObject({ success: true, newAgentId: 'merged' });
+	});
+
+	it('reports a refused merge without a new agent', async () => {
+		handlers.mergeTabContext.mockResolvedValueOnce({ success: false, error: 'Merge busy' });
+
+		await expect(run(request)).resolves.toEqual({
+			success: false,
+			error: 'Merge busy',
+			sessionId: 'a',
+			tabId: 'a-t1',
+		});
+		expect(flush).not.toHaveBeenCalled();
+	});
+
+	it('still refuses to merge a tab with itself', async () => {
+		await expect(run({ ...request, targetSessionId: 'a' })).resolves.toMatchObject({
+			success: false,
+			error: 'Cannot merge a tab into itself',
+		});
+		expect(handlers.mergeTabContext).not.toHaveBeenCalled();
 	});
 });
 

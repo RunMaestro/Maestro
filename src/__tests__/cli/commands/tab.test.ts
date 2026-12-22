@@ -726,6 +726,51 @@ describe('tab commands', () => {
 			expect(sent).toHaveLength(0);
 		});
 
+		it('tab merge --new-agent asks for a new agent and returns its id', async () => {
+			const sent = mockContextOp({
+				success: true,
+				targetTabId: 'tab-bbbb',
+				newAgentId: 'agent-new',
+				newTabId: 'tab-new',
+			});
+			await tabMerge('tab-dddd', { into: 'agent-2', newAgent: true, background: true, json: true });
+
+			expect(sent[0].payload).toEqual({
+				type: 'merge_context',
+				sourceSessionId: 'agent-1',
+				targetSessionId: 'agent-2',
+				tabId: 'tab-dddd',
+				newAgent: true,
+				background: true,
+			});
+			expect(lastJson()).toEqual({
+				success: true,
+				agentId: 'agent-1',
+				tabId: 'tab-dddd',
+				targetAgentId: 'agent-2',
+				targetTabId: 'tab-bbbb',
+				newAgentId: 'agent-new',
+				newTabId: 'tab-new',
+				background: true,
+			});
+
+			await tabMerge('tab-dddd', { into: 'agent-2', newAgent: true });
+			expect(consoleSpy).toHaveBeenCalledWith('  Agent: agent-new');
+			expect(consoleSpy).toHaveBeenCalledWith('  Tab: tab-new');
+		});
+
+		it('tab merge --new-agent fails when an older desktop merged into the tab instead', async () => {
+			mockContextOp({ success: true, targetTabId: 'tab-bbbb' });
+			await expect(
+				tabMerge('tab-dddd', { into: 'agent-2', newAgent: true, json: true })
+			).rejects.toThrow('__exit__');
+			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(lastJson().success).toBe(false);
+			expect(lastJson().error).toContain(
+				'merged the context into the existing tab of agent agent-2'
+			);
+		});
+
 		it('tab transfer opens a tab in the target and prints its id', async () => {
 			const sent = mockContextOp({ success: true, newTabId: 'tab-moved', queued: true });
 			await tabTransfer('tab-aaaa', { to: 'agent-2', focus: true, json: true });

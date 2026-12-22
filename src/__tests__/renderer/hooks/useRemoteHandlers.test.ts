@@ -980,6 +980,65 @@ describe('useRemoteHandlers', () => {
 			});
 		});
 
+		describe('context waiting on the tab from a merge', () => {
+			const merged = (tab: Record<string, unknown> = {}) =>
+				createMockSession({
+					inputMode: 'ai',
+					newSessionMessage: 'Always check linting',
+					aiTabs: [makeTab({ pendingMergedContext: 'BOTH CONVERSATIONS', ...tab })],
+				});
+			const dispatched = { sessionId: 'session-1', command: 'hello', inputMode: 'ai' };
+			const waiting = () => getStoredSession()?.aiTabs[0].pendingMergedContext;
+
+			it('goes with the dispatch, once, and stays out of the visible message', async () => {
+				await renderAndDispatch(merged(), dispatched);
+
+				expect(window.maestro.process.spawn).toHaveBeenCalledWith(
+					expect.objectContaining({
+						prompt: 'BOTH CONVERSATIONS\n\n---\n\nAlways check linting\n\n---\n\nhello',
+					})
+				);
+				expect(waiting()).toBeUndefined();
+				expect(getStoredSession()?.aiTabs[0].logs.at(-1)?.text).toBe('hello');
+			});
+
+			it('stays on the tab when the dispatch is refused', async () => {
+				await renderAndDispatch(merged({ state: 'busy' }), dispatched);
+
+				expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+				expect(waiting()).toBe('BOTH CONVERSATIONS');
+			});
+
+			it.each([
+				['is refused', () => Promise.resolve({ success: false, pid: 0, error: 'refused' })],
+				['throws', () => Promise.reject(new Error('Spawn failed'))],
+			])('goes with the next dispatch when the spawn %s', async (_name, fail) => {
+				const spawn = window.maestro.process.spawn as unknown as ReturnType<typeof vi.fn>;
+				spawn.mockImplementationOnce(fail);
+
+				await renderAndDispatch(merged(), dispatched);
+
+				expect(spawn).toHaveBeenCalledWith(
+					expect.objectContaining({ prompt: expect.stringContaining('BOTH CONVERSATIONS') })
+				);
+				expect(waiting()).toBe('BOTH CONVERSATIONS');
+			});
+
+			it('is left out of a managed dispatch, as it is in the managed queue', async () => {
+				const session = merged();
+				await renderAndDispatch(session, {
+					...dispatched,
+					tabId: session.aiTabs[0].id,
+					pianolaDispatchId: 'dispatch-id',
+				});
+
+				expect(window.maestro.process.spawn).toHaveBeenCalledWith(
+					expect.objectContaining({ prompt: 'Always check linting\n\n---\n\nhello' })
+				);
+				expect(waiting()).toBe('BOTH CONVERSATIONS');
+			});
+		});
+
 		it('ignores command when session not found', async () => {
 			await renderAndDispatch([], { sessionId: 'nonexistent', command: 'test' }, {}, false);
 

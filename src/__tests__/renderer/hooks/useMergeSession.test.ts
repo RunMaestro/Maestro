@@ -997,6 +997,196 @@ describe('useMergeSessionWithSessions: Grok carry-over', () => {
 		}
 	);
 
+	describe('a new merged agent', () => {
+		const intoNewAgent: MergeOptions = {
+			groomContext: false,
+			createNewSession: true,
+			preserveTimestamps: false,
+		};
+		const onSessionCreated = vi.fn();
+
+		async function mergeIntoNewAgent(source: Session, options = intoNewAgent) {
+			const { result } = renderHook(() =>
+				useMergeSessionWithSessions({ setSessions, activeTabId: 'other-tab', onSessionCreated })
+			);
+			let merge: Awaited<ReturnType<typeof result.current.executeMerge>> | undefined;
+			await act(async () => {
+				merge = await result.current.executeMerge(
+					source,
+					'grok-tab',
+					'target',
+					'target-tab',
+					options
+				);
+			});
+			return { merge, created: sessions.find((s) => s.id === 'new-merged-session-id') };
+		}
+		const question = (text: string): LogEntry[] => [
+			{ id: 's-1', timestamp: 5, source: 'user', text },
+		];
+
+		it('hands both conversations to its provider with the first message, source first', async () => {
+			const source = grokSource(question('SOURCE_QUESTION'));
+			seed(source, target('claude-code'));
+			const { merge, created } = await mergeIntoNewAgent(source);
+
+			expect(merge).toMatchObject({
+				success: true,
+				newSessionId: 'new-merged-session-id',
+				newTabId: 'merged-tab-id',
+			});
+			expect(created!.aiTabs[0].pendingMergedContext!.split('\n\n')).toEqual([
+				'Additional context from another agent (Grok Source; Grok CLI; working directory /work/source):',
+				'User: SOURCE_QUESTION',
+				'Additional context from another agent (Target; Claude Code; working directory /work/target):',
+				'User: TARGET_OWN_HISTORY',
+			]);
+			// Nothing is sent until the user or the CLI writes to the new agent.
+			expect(created!.aiTabs[0].autoSendOnActivate).toBeUndefined();
+			// Neither of the merged tabs changes.
+			expect(injectedTab().pendingMergedContext).toBeUndefined();
+			expect(injectedTab().logs.map((log) => log.text)).toEqual(['TARGET_OWN_HISTORY']);
+		});
+
+		it.each(['source', 'target'] as const)(
+			'a long %s conversation does not push the other one out',
+			async (longSide) => {
+				const long = Array.from({ length: 600 }, (_, i) => ({
+					id: `long-${i}`,
+					timestamp: i,
+					source: 'user' as const,
+					text: `entry-${String(i).padStart(3, '0')} ${'h'.repeat(990)}`,
+				}));
+				const source = grokSource(longSide === 'source' ? long : question('SHORT_SIDE'));
+				seed(
+					source,
+					target(
+						'claude-code',
+						longSide === 'target' ? { logs: long } : { logs: question('SHORT_SIDE') }
+					)
+				);
+				const { created } = await mergeIntoNewAgent(source);
+				const pending = created!.aiTabs[0].pendingMergedContext!;
+
+				expect(pending).toContain('User: SHORT_SIDE');
+				expect(pending).toContain('entry-599');
+				expect(pending).not.toContain('entry-000 ');
+				// One budget for both sides (100k tokens when the window is unknown), and the
+				// long side may use what the short side leaves.
+				expect(pending.length / 4).toBeLessThanOrEqual(100_000 + 200);
+				expect(pending.length / 4).toBeGreaterThan(95_000);
+			}
+		);
+
+		it('two long conversations share the budget evenly', async () => {
+			const long = (name: string) =>
+				Array.from({ length: 600 }, (_, i) => ({
+					id: `${name}-${i}`,
+					timestamp: i,
+					source: 'user' as const,
+					text: `${name}-${i} ${'h'.repeat(990)}`,
+				}));
+			const source = grokSource(long('SRC'));
+			seed(source, target('claude-code', { logs: long('TGT') }));
+			const { created } = await mergeIntoNewAgent(source);
+			const pending = created!.aiTabs[0].pendingMergedContext!;
+
+			const count = (name: string) => pending.split(`User: ${name}-`).length - 1;
+			expect(count('SRC')).toBeGreaterThan(180);
+			expect(count('SRC')).toBe(count('TGT'));
+			expect(pending.length / 4).toBeLessThanOrEqual(100_000 + 200);
+		});
+
+		it('hands over only the groomed summary when grooming ran, redacted like all Grok text', async () => {
+			const secret = `ghp_${'a1B2'.repeat(9)}`;
+			vi.mocked(contextGroomer.contextGroomingService.groomContexts).mockResolvedValue({
+				groomedLogs: [{ id: 'g', timestamp: 5, source: 'ai', text: `GROOMED_SUMMARY ${secret}` }],
+				tokensSaved: 10,
+				success: true,
+			});
+			const source = grokSource(question('RAW_SOURCE'));
+			seed(source, target('claude-code'));
+			const { created } = await mergeIntoNewAgent(source, { ...intoNewAgent, groomContext: true });
+
+			const pending = created!.aiTabs[0].pendingMergedContext!;
+			expect(pending).toContain(
+				'Additional context merged from Grok Source and Target:\n\nAssistant: GROOMED_SUMMARY'
+			);
+			expect(pending).not.toContain(secret);
+			expect(pending).not.toContain('RAW_SOURCE');
+		});
+
+		it('runs with the settings a duplicate of the source gets', async () => {
+			const source: Session = {
+				...grokSource(question('q')),
+				toolType: 'claude-code',
+				enableMaestroP: false,
+				harnessControlMode: 'native',
+				nudgeMessage: 'nudge',
+				newSessionMessage: 'first',
+				customProviderPath: '/provider',
+				retryOnTokenExhaustion: false,
+				isGitRepo: true,
+				gitBranches: ['main'],
+			};
+			seed(source, target('claude-code', {}, { nudgeMessage: 'target nudge' }));
+			const { created } = await mergeIntoNewAgent(source);
+
+			expect(created).toMatchObject({
+				enableMaestroP: false,
+				harnessControlMode: 'native',
+				nudgeMessage: 'nudge',
+				newSessionMessage: 'first',
+				customProviderPath: '/provider',
+				retryOnTokenExhaustion: false,
+				isGitRepo: true,
+				gitBranches: ['main'],
+			});
+		});
+
+		it('gets a free name, because agent names are unique', async () => {
+			const source = grokSource(question('q'));
+			seed(source, target('claude-code'), {
+				...createMockSession('earlier'),
+				name: 'Merged: Grok Source + Target',
+			});
+			const { created } = await mergeIntoNewAgent(source);
+
+			expect(created!.name).toBe('Merged: Grok Source + Target 2');
+		});
+
+		it('names the source tab when it reports the new agent, whichever tab is on screen', async () => {
+			const source = grokSource(question('q'));
+			seed(source, target('claude-code'));
+			await mergeIntoNewAgent(source);
+
+			expect(onSessionCreated).toHaveBeenCalledWith(
+				expect.objectContaining({ sourceTabId: 'grok-tab', sessionId: 'new-merged-session-id' }),
+				{}
+			);
+		});
+
+		it('is refused for an agent on a paired host, which has no remote to run it on', async () => {
+			const liftedTo = { peer: 'box', agentId: 'h1', at: 1 };
+			const paired = { ...grokSource(question('q')), sshRemoteId: undefined, liftedTo };
+			seed(paired, target('claude-code'));
+			const refused = await mergeIntoNewAgent(paired);
+			expect(refused.merge).toEqual({
+				success: false,
+				error: expect.stringContaining('Grok Source runs on a paired host'),
+			});
+			expect(refused.created).toBeUndefined();
+
+			// Hosted over SSH: the new agent runs on the same remote.
+			const sshConfig = { enabled: true, remoteId: 'r1' };
+			const overSsh = { ...paired, sessionSshRemoteConfig: sshConfig };
+			seed(overSsh, target('claude-code'));
+			const { created } = await mergeIntoNewAgent(overSsh);
+			expect(created).toMatchObject({ sessionSshRemoteConfig: sshConfig });
+			expect(created!.liftedTo).toBeUndefined();
+		});
+	});
+
 	it('cancels a Grok merge during grooming without touching either agent', async () => {
 		let finishGrooming!: (
 			value: Awaited<ReturnType<typeof contextGroomer.contextGroomingService.groomContexts>>

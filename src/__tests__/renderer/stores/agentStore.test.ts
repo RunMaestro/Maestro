@@ -1540,6 +1540,31 @@ describe('agentStore', () => {
 		});
 
 		it.each([
+			['the spawn throws', () => mockSpawn.mockRejectedValueOnce(new Error('ENOENT: claude'))],
+			[
+				'the spawn is refused',
+				() => mockSpawn.mockResolvedValueOnce({ success: false, pid: 0, error: 'refused' }),
+			],
+			['it is cancelled before the spawn', undefined],
+		])('keeps the merged context for the next message when %s', async (_name, fail) => {
+			seedTabSession({ pendingMergedContext: '# Prior Conversation' });
+			fail?.();
+
+			await withSilencedLogger('error', async () => {
+				await processItem(
+					{ tabId: 'tab-1', text: 'Please do and deploy' },
+					// Cancelled only once the send has taken the context off the tab.
+					fail
+						? defaultDeps
+						: { ...defaultDeps, isCancelled: () => !getSession().aiTabs[0].pendingMergedContext }
+				).catch(() => undefined);
+			});
+
+			expect(mockSpawn).toHaveBeenCalledTimes(fail ? 1 : 0);
+			expect(getSession().aiTabs[0].pendingMergedContext).toBe('# Prior Conversation');
+		});
+
+		it.each([
 			{
 				label: 'prepends system prompt for new sessions (no agentSessionId)',
 				agentSessionId: null,
