@@ -3199,6 +3199,15 @@ describe('createWsMaestroClient', () => {
 			expect(client.connection.state()).toBe('connected');
 		});
 
+		it('never puts the token or the secret in the reason a host gives for closing', async () => {
+			await connect();
+			bridge.connections[0].socket.close(1012, `restarting ${TOKEN} ${CLI_SECRET}`);
+			await vi.waitFor(() => expect(types()).toContain('host.lost'), { timeout: 2000 });
+			expect(events.find((e) => e.type === 'host.lost')).toMatchObject({
+				reason: 'restarting *** ***',
+			});
+		});
+
 		it('stops retrying when the host refuses the client twice running', async () => {
 			await connect();
 			bridge.closeWith = 4401;

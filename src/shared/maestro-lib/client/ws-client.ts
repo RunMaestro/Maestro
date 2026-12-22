@@ -1764,7 +1764,7 @@ class WsMaestroClient implements MaestroClient {
 		this.conn = undefined;
 		this.hostInfo = undefined;
 		this.state = 'reconnecting';
-		this.emit({ type: 'host.lost', reason });
+		this.emit({ type: 'host.lost', reason: this.redact(reason) });
 		this.scheduleReconnect(false);
 	}
 
