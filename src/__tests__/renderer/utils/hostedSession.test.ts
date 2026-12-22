@@ -832,6 +832,18 @@ describe('projectHostedSession', () => {
 		expect(next.activeTabId).toBe('blank');
 	});
 
+	// FedTest, same day: a consult the host no longer had stayed here hidden AND active, so the
+	// panel drew it while the strip's only chip was another tab.
+	it('moves focus off a hidden tab onto one with a chip', () => {
+		const consult = createMockAITab({ id: 'c1', hidden: true, logs: [local('old')] });
+		const main = createMockAITab({ id: 't1', logs: [local('old')] });
+		const session = { ...hostedRow([consult, main]), activeTabId: 'c1' };
+		const next = projectHostedSession(session, {
+			agent: host({ activeTabId: 'c1', aiTabs: [{ id: 'c1', hidden: true }, { id: 't1' }] }),
+		});
+		expect(next.activeTabId).toBe('t1');
+	});
+
 	it('never leaves an empty strip: a blank tab while the host draws none', () => {
 		const consult = createMockAITab({ id: 'c1', hidden: true, logs: [local('old')] });
 		const session = { ...hostedRow([consult]), activeTabId: 'c1' };

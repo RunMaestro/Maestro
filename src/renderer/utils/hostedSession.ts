@@ -1219,11 +1219,12 @@ export function projectHostedSession(incoming: Session, input: HostedProjectionI
 			...added.map((tab): UnifiedTabRef => ({ type: 'ai', id: tab.id })),
 		];
 	}
+	// A tab with a chip: landing on a hidden consult draws its conversation under no chip. Opening
+	// one reveals it first (`revealAiTab()`), so an active hidden tab is always a stale focus.
+	const shown = (id: string | undefined) =>
+		!!id && aiTabs.some((tab) => tab.id === id && !isAiTabHidden(tab));
 	let activeTabId = session.activeTabId;
-	if (dropped.has(activeTabId) || !aiTabs.some((tab) => tab.id === activeTabId)) {
-		// A tab with a chip: landing on a hidden consult draws its conversation under no chip.
-		const shown = (id: string | undefined) =>
-			!!id && aiTabs.some((tab) => tab.id === id && !isAiTabHidden(tab));
+	if (dropped.has(activeTabId) || !shown(activeTabId)) {
 		activeTabId =
 			(shown(agent.activeTabId)
 				? agent.activeTabId
