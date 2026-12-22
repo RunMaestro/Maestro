@@ -373,7 +373,7 @@ function resolveVaultAgent(options: DataviewTasksCliOptions): string {
 
 /**
  * `maestro-cli dataview tasks`: every task in an agent's vault, filtered the way the Tasks modal
- * (Opt+Cmd+K) filters it. Both build their query with `buildTaskBrowserQuery()`.
+ * filters it. Both build their query with `buildTaskBrowserQuery()`.
  */
 export async function dataviewTasks(options: DataviewTasksCliOptions): Promise<void> {
 	const query = buildTaskBrowserQuery({

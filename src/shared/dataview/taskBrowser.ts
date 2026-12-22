@@ -1,7 +1,7 @@
 /**
  * The Tasks browser's filters as an Obsidian Tasks query (the `tasks` fence language).
  *
- * The Tasks modal (Opt+Cmd+K) and `maestro-cli dataview tasks` build their query here, so a filter means
+ * The Tasks modal and `maestro-cli dataview tasks` build their query here, so a filter means
  * the same thing on both, and the text they run is a query a user can paste into a note as a ` ```tasks `
  * block. The query then runs through `dataview:query` with `language: 'tasks'` and no note, which
  * translates it with `translateTasksQuery()` and runs it over the agent's vault index.

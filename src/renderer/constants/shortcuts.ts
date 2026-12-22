@@ -385,11 +385,12 @@ export const DEFAULT_SHORTCUTS = {
 		keys: ['Alt', 'Meta', 'f'],
 	},
 	// Tasks: every Obsidian-style task in the active agent's vault. A Dataview
-	// Encore Feature surface, so it is listed in SHORTCUT_ENCORE_FLAGS.
+	// Encore Feature surface, so it is listed in SHORTCUT_ENCORE_FLAGS. Unbound
+	// here: rc's Opt+Cmd+K is New Sketch Book on this branch.
 	taskBrowser: {
 		id: 'taskBrowser',
 		label: 'Tasks',
-		keys: ['Alt', 'Meta', 'k'],
+		keys: [],
 	},
 	ompBackgroundJobs: {
 		id: 'ompBackgroundJobs',

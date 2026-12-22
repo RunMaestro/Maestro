@@ -17,9 +17,20 @@ export function findSubcommand(command: Command, word: string): Command | undefi
 	);
 }
 
+/** The subcommand a group runs when no word names one (`search "x"` is `search search "x"`). */
+export function defaultSubcommand(command: Command): Command | undefined {
+	// Commander keeps the `isDefault` choice only in this private field.
+	const { _defaultCommandName: name } = command as Command & {
+		_defaultCommandName?: string | null;
+	};
+	return name ? findSubcommand(command, name) : undefined;
+}
+
 /**
  * Descend the live tree one subcommand per word, stopping at the first word
- * that is not one. What is left are the arguments and flags of the command.
+ * that is not one. What is left are the arguments and flags of the command, or
+ * of the group's default subcommand when it has one, which is where commander
+ * sends them.
  */
 export function descendCommandTree(words: string[]): { command: Command; rest: string[] } {
 	let command: Command = program;
@@ -30,7 +41,9 @@ export function descendCommandTree(words: string[]): { command: Command; rest: s
 		command = next;
 		index += 1;
 	}
-	return { command, rest: words.slice(index) };
+	const rest = words.slice(index);
+	if (rest.length > 0) command = defaultSubcommand(command) ?? command;
+	return { command, rest };
 }
 
 /** Every flag a command declares, long (`--json`) and short (`-a`), hidden ones included. */

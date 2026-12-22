@@ -843,6 +843,11 @@ the message, flashes it, and opens the tab's Find bar on your query, so `Enter` 
 `Shift+Enter` continues from there. To search only the agent you're on, pick it
 in Search's **Agents** filter.
 
+When [Semantic search](./local-models#semantic-search) has a source that is ready,
+Search also shows a **Semantic** chip. With it on you describe what you are looking
+for instead of typing exact words, and the messages list by how close they are in
+meaning. See [Search by meaning](./search#search-by-meaning).
+
 ## Pinned Messages
 
 Pin a message to find it again without scrolling. Hover one of your messages or an

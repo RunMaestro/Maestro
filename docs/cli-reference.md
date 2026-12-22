@@ -2542,11 +2542,11 @@ Search every agent's messages and tab names (open, closed, and History's), newes
 | `--json`                      | Output as JSON (for scripting)                                                                                                                                                 | -       |
 
 ```bash
-maestro-cli search search "token proxy"
-maestro-cli search search "ENOENT|EACCES" --regex --filter speaker=error --limit 20
-maestro-cli search search migration --agent <agent-id> --filter speaker=you --since 1w --json
-maestro-cli search search "retry backoff" --source history
-maestro-cli search search "how we handled rate limits" --semantic
+maestro-cli search "token proxy"
+maestro-cli search "ENOENT|EACCES" --regex --filter speaker=error --limit 20
+maestro-cli search migration --agent <agent-id> --filter speaker=you --since 1w --json
+maestro-cli search "retry backoff" --source history
+maestro-cli search "how we handled rate limits" --semantic
 ```
 
 ## `maestro-cli search open <agentId> <tab> [logId]`
@@ -8378,7 +8378,7 @@ maestro-cli dataview eval <file> "LIST FROM #meeting" --json
 
 ## `maestro-cli dataview tasks`
 
-List the tasks in an agent's vault, filtered as in the Tasks modal (Opt+Cmd+K)
+List the tasks in an agent's vault, filtered as in the Tasks modal
 
 | Option               | Description                                                                             | Default |
 | -------------------- | --------------------------------------------------------------------------------------- | ------- |

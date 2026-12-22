@@ -97,11 +97,11 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'prompt-link list': ['maestro-cli prompt-link list', 'maestro-cli prompt-link list --all --json'],
 	'prompt-link revoke': ['maestro-cli prompt-link revoke <id>'],
 	'search search': [
-		'maestro-cli search search "token proxy"',
-		'maestro-cli search search "ENOENT|EACCES" --regex --filter speaker=error --limit 20',
-		'maestro-cli search search migration --agent <agent-id> --filter speaker=you --since 1w --json',
-		'maestro-cli search search "retry backoff" --source history',
-		'maestro-cli search search "how we handled rate limits" --semantic',
+		'maestro-cli search "token proxy"',
+		'maestro-cli search "ENOENT|EACCES" --regex --filter speaker=error --limit 20',
+		'maestro-cli search migration --agent <agent-id> --filter speaker=you --since 1w --json',
+		'maestro-cli search "retry backoff" --source history',
+		'maestro-cli search "how we handled rate limits" --semantic',
 	],
 	'search open': [
 		'maestro-cli search open <agent-id> <tab-id> <log-id>',
