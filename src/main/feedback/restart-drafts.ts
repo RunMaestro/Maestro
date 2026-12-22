@@ -161,13 +161,17 @@ export interface FeedbackDraftCheckOptions {
 	timeoutMs?: number;
 }
 
-/** How the check reports each hold, most telling first. */
+/**
+ * Which hold the check reports when there are several, highest first. `busy`
+ * ranks last, so it means every draft is stored as it is now: a quit goes ahead
+ * on it, and a draft that is not stored must not be hidden behind it.
+ */
 const CHECK_RESULT_RANK: Record<FeedbackRestartDraftCheckResult, number> = {
 	unchanged: 0,
-	'no-answer': 1,
-	missing: 2,
-	changed: 3,
-	busy: 4,
+	busy: 1,
+	'no-answer': 2,
+	missing: 3,
+	changed: 4,
 };
 
 /**

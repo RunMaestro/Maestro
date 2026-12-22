@@ -1472,7 +1472,7 @@ export function FeedbackChatView({
 							borderBottom: `1px solid ${theme.colors.border}`,
 						}}
 					>
-						Maestro is getting ready to restart. Editing is paused for a moment.
+						Maestro is getting ready to quit or restart. Editing is paused for a moment.
 					</div>
 				)}
 

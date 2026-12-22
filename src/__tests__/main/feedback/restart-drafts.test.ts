@@ -344,7 +344,7 @@ describe('checkFeedbackDraftsForRestart', () => {
 		expect(await checkFeedbackDraftsForRestart([holder], { w1: 3 }, disk)).toBe('missing');
 	});
 
-	it('reports the most telling hold: busy, then changed, then missing, then no-answer', async () => {
+	it('reports the most telling hold: changed, then missing, then no-answer, then busy', async () => {
 		vi.useFakeTimers();
 		const silent = fakeWindow('w1', 'silent');
 		const gone = fakeWindow('w2', holding(3, 'gone-draft'));
@@ -358,10 +358,19 @@ describe('checkFeedbackDraftsForRestart', () => {
 			await vi.advanceTimersByTimeAsync(FEEDBACK_RESTART_DRAFT_TIMEOUT_MS);
 			return pending;
 		};
-		expect(await run([silent, gone, edited, busy])).toBe('busy');
-		expect(await run([silent, gone, edited])).toBe('changed');
-		expect(await run([silent, gone])).toBe('missing');
-		expect(await run([silent])).toBe('no-answer');
+		expect(await run([silent, gone, edited, busy])).toBe('changed');
+		expect(await run([silent, gone, busy])).toBe('missing');
+		expect(await run([silent, busy])).toBe('no-answer');
+		expect(await run([busy])).toBe('busy');
+	});
+
+	it('does not let a busy window hide a draft that is no longer stored', async () => {
+		const busy = fakeWindow('w1', holding(4, 'd1', true));
+		const holder = fakeWindow('w2', holding(3, 'dropped'));
+
+		expect(
+			await checkFeedbackDraftsForRestart([busy, holder], { w1: 4, w2: 3 }, onDisk(['d1']))
+		).toBe('missing');
 	});
 
 	it('treats a check answer with a malformed draft id or busy flag as no answer', async () => {

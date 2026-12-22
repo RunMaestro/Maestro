@@ -150,11 +150,15 @@ describe('saveSessionsAndConfirmQuit', () => {
 				steps.push('other windows');
 				return { ok: true, revisions: {} };
 			});
-			drafts.checkOpenForRestart.mockResolvedValue('unchanged');
+			drafts.checkOpenForRestart.mockReset().mockResolvedValue('unchanged');
 			window.maestro = {
 				...window.maestro,
 				feedback: { ...window.maestro.feedback, drafts },
 			} as unknown as typeof window.maestro;
+		});
+
+		afterEach(() => {
+			useFeedbackDraftStore.getState().releaseRestartPause();
 		});
 
 		it('saves the draft in this window and in every other one before confirming', async () => {
@@ -290,6 +294,20 @@ describe('saveSessionsAndConfirmQuit', () => {
 				expect(captureException).not.toHaveBeenCalled();
 			});
 
+			it('keeps every draft when the open ones fill the whole list', async () => {
+				// The most rounds a list that fits can take: each puts back one draft.
+				othersHold = Array.from({ length: LIMIT - 2 }, (_, i) => `theirs-${i}`);
+				stored = [...closed(1), 'mine', ...othersHold];
+				const open = ['mine', 'new', ...othersHold];
+				othersNew = ['new'];
+				holdUnchanged('mine');
+
+				await saveSessionsAndConfirmQuit();
+
+				expect([...stored].sort()).toEqual([...open].sort());
+				expect(captureException).not.toHaveBeenCalled();
+			});
+
 			it('still quits, and reports it, when more drafts are open than can be stored', async () => {
 				othersHold = Array.from({ length: 29 }, (_, i) => `theirs-${i}`);
 				stored = [...othersHold, 'mine'];
@@ -298,7 +316,7 @@ describe('saveSessionsAndConfirmQuit', () => {
 
 				await saveSessionsAndConfirmQuit();
 
-				expect(drafts.saveOpenForRestart).toHaveBeenCalledTimes(5);
+				expect(drafts.saveOpenForRestart).toHaveBeenCalledTimes(LIMIT);
 				expect(captureException).toHaveBeenCalledTimes(1);
 				expect(confirmQuit).toHaveBeenCalledTimes(1);
 			});
@@ -354,6 +372,112 @@ describe('saveSessionsAndConfirmQuit', () => {
 			});
 		});
 
+		describe('once the time for the other windows is up', () => {
+			const after = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+			const type = (inputDraft: string) => {
+				const { activeDraft, setActiveDraft } = useFeedbackDraftStore.getState();
+				setActiveDraft({ ...activeDraft!, inputDraft });
+			};
+			/** What main does: a save whose base is no longer the stored stamp becomes a second draft. */
+			let rows: Map<string, { text: string; updatedAt: number }>;
+			let saveTakes: number[];
+
+			beforeEach(() => {
+				vi.useFakeTimers();
+				rows = new Map([['d1', { text: 'stored', updatedAt: 1 }]]);
+				saveTakes = [];
+				drafts.save.mockImplementation(
+					async (
+						draft: FeedbackDraft,
+						options?: { ifMissing?: boolean; baseUpdatedAt?: number }
+					) => {
+						await after(saveTakes.shift() ?? 0);
+						const row = rows.get(draft.id);
+						if (options?.ifMissing && row) return { draft: { ...draft, ...row }, kept: true };
+						const id = row && row.updatedAt !== options?.baseUpdatedAt ? 'duplicate' : draft.id;
+						const updatedAt = (row?.updatedAt ?? 0) + 1;
+						rows.set(id, { text: draft.inputDraft, updatedAt });
+						return { draft: { ...draft, id, updatedAt } };
+					}
+				);
+				const stored = makeDraft({ inputDraft: 'stored' });
+				useFeedbackDraftStore.getState().markResumed(stored);
+				useFeedbackDraftStore.getState().setActiveDraft(stored);
+			});
+
+			afterEach(() => {
+				vi.useRealTimers();
+			});
+
+			it('stores the draft once when the other window answers during the last save', async () => {
+				type('one');
+				drafts.saveOpenForRestart.mockImplementation(async () => {
+					await after(3_100);
+					return { ok: true, revisions: {} };
+				});
+				saveTakes = [0, 400];
+				const quit = saveSessionsAndConfirmQuit();
+				await vi.advanceTimersByTimeAsync(1_000);
+				type('one two');
+
+				await vi.advanceTimersByTimeAsync(9_000);
+				await quit;
+
+				expect([...rows]).toEqual([['d1', expect.objectContaining({ text: 'one two' })]]);
+				// Nor does the loop that ran out of time ask the other windows again.
+				expect(drafts.saveOpenForRestart).toHaveBeenCalledTimes(1);
+			});
+
+			it('stores the draft once when its first save is still running', async () => {
+				type('one');
+				saveTakes = [3_300];
+
+				const quit = saveSessionsAndConfirmQuit();
+				await vi.advanceTimersByTimeAsync(10_000);
+				await quit;
+
+				expect([...rows]).toEqual([['d1', expect.objectContaining({ text: 'one' })]]);
+				expect(confirmQuit).toHaveBeenCalledTimes(1);
+			});
+
+			it('takes no typing from the last save until the app has exited', async () => {
+				const paused = () => useFeedbackDraftStore.getState().restartPaused;
+				const pausedAtSave: boolean[] = [];
+				const save = drafts.save.getMockImplementation()!;
+				drafts.save.mockImplementation((...args: Parameters<typeof save>) => {
+					pausedAtSave.push(paused());
+					return save(...args);
+				});
+				type('one');
+				drafts.saveOpenForRestart.mockReturnValue(new Promise(() => {}));
+				const quit = saveSessionsAndConfirmQuit();
+				await vi.advanceTimersByTimeAsync(2_999);
+				// Still open for typing while a later save will pick it up.
+				expect(paused()).toBe(false);
+
+				await vi.advanceTimersByTimeAsync(10);
+				await quit;
+				expect(pausedAtSave).toEqual([false, true]);
+
+				// Main exits within 8 seconds, remote writes included.
+				await vi.advanceTimersByTimeAsync(8_000);
+				expect(paused()).toBe(true);
+			});
+		});
+
+		it('takes no typing once every draft is confirmed stored', async () => {
+			let pausedAtConfirm: boolean | undefined;
+			confirmQuit.mockImplementationOnce(() => {
+				pausedAtConfirm = useFeedbackDraftStore.getState().restartPaused;
+				return steps.push('confirm');
+			});
+			useFeedbackDraftStore.getState().setActiveDraft(makeDraft({ id: '', inputDraft: 'mine' }));
+
+			await saveSessionsAndConfirmQuit();
+
+			expect(pausedAtConfirm).toBe(true);
+		});
+
 		it("quits within 4 seconds when this window's save is stuck too", async () => {
 			vi.useFakeTimers();
 			try {
@@ -394,6 +518,14 @@ describe('saveSessionsAndConfirmQuit', () => {
 
 			expect(captureException).not.toHaveBeenCalled();
 			expect(confirmQuit).toHaveBeenCalledTimes(1);
+		});
+
+		it('saves again when a reply lands in a draft just after its save', async () => {
+			drafts.checkOpenForRestart.mockResolvedValueOnce('busy');
+
+			await saveSessionsAndConfirmQuit();
+
+			expect(drafts.saveOpenForRestart).toHaveBeenCalledTimes(2);
 		});
 
 		it('saves again when a draft changed after its save', async () => {
