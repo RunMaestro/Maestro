@@ -5,11 +5,29 @@ import {
 	useSessionStore,
 	selectActiveSession,
 	selectSessionById,
+	restorePendingMergedContext,
+	takePendingMergedContext,
 	takePendingProviderHandoff,
+	updateSessionWith,
 	__getInFlightProviderHandoffCountForTests,
 } from '../../../renderer/stores/sessionStore';
-import type { Session, Group, FilePreviewTab } from '../../../renderer/types';
 import {
+	addAiTabToUnifiedHistory,
+	closeTab,
+	reopenClosedTab,
+	reopenUnifiedClosedTab,
+	restoreOrphanedTab,
+	settleTabThinkingState,
+} from '../../../renderer/utils/tabHelpers';
+import {
+	snoozeTab,
+	snoozeTabGroup,
+	wakeSnoozedTab,
+	wakeSnoozedTabGroup,
+} from '../../../renderer/utils/snoozeHelpers';
+import type { Session, Group, FilePreviewTab, TabGroup } from '../../../renderer/types';
+import {
+	createMockAITab,
 	createMockFileTab,
 	createMockGroup as baseCreateMockGroup,
 	createMockSession,
@@ -1569,6 +1587,109 @@ describe('sessionStore', () => {
 			// Remove s2 via setSessions filter
 			useSessionStore.getState().setSessions((prev) => prev.filter((s) => s.id !== 'handoff-s2'));
 			expect(__getInFlightProviderHandoffCountForTests()).toBe(countBefore);
+		});
+	});
+
+	describe('restorePendingMergedContext', () => {
+		const tabs = () => [
+			createMockAITab({ id: 't1', state: 'busy', pendingMergedContext: 'both conversations' }),
+			createMockAITab({ id: 't2' }),
+		];
+		const order = [
+			{ type: 'ai' as const, id: 't1' },
+			{ type: 'ai' as const, id: 't2' },
+		];
+		const group: TabGroup = {
+			id: 'g1',
+			name: 'Group',
+			layout: {
+				kind: 'split',
+				id: 'root',
+				direction: 'row',
+				sizes: [50, 50],
+				children: order.map((tab) => ({ kind: 'leaf' as const, id: `pane-${tab.id}`, tab })),
+			},
+			focusedPaneId: 'pane-t1',
+			createdAt: 1,
+		};
+		const stored = () => useSessionStore.getState().sessions[0];
+		const contextOf = (session: Session, tabId: string) =>
+			session.aiTabs.find((tab) => tab.id === tabId)?.pendingMergedContext;
+
+		/** Take the context for a spawn, move the tab while it is pending, then fail the spawn. */
+		const failSpawn = (whilePending: (session: Session) => Session, session = {}) => {
+			useSessionStore.getState().setSessions([
+				createMockSession({
+					id: 's1',
+					aiTabs: tabs(),
+					activeTabId: 't1',
+					unifiedTabOrder: order,
+					...session,
+				}),
+			]);
+			expect(takePendingMergedContext('s1', 't1', 'hello')).toContain('both conversations');
+			expect(contextOf(stored(), 't1')).toBeUndefined();
+			updateSessionWith('s1', whilePending);
+			restorePendingMergedContext('s1', 't1', 'both conversations');
+		};
+
+		it('puts it back on an open tab, and on no other', () => {
+			failSpawn((session) => session);
+
+			expect(contextOf(stored(), 't1')).toBe('both conversations');
+			expect(contextOf(stored(), 't2')).toBeUndefined();
+		});
+
+		it('keeps a newer context that is already waiting', () => {
+			failSpawn((session) => ({
+				...session,
+				aiTabs: session.aiTabs.map((tab) =>
+					tab.id === 't1' ? { ...tab, pendingMergedContext: 'newer' } : tab
+				),
+			}));
+
+			expect(contextOf(stored(), 't1')).toBe('newer');
+		});
+
+		it.each([
+			['the closed-tab history', (session: Session) => reopenUnifiedClosedTab(session)!],
+			['the older AI-only history', (session: Session) => reopenClosedTab(session)!],
+			['the thinking pill', (session: Session) => restoreOrphanedTab(session, 't1')!],
+		])('is there when a tab closed meanwhile comes back from %s', (name, reopen) => {
+			failSpawn((session) => {
+				const { closedTab, session: closed } = closeTab(session, 't1')!;
+				return addAiTabToUnifiedHistory(closed, closedTab.tab, 0);
+			});
+			// The failed turn retires the still-running copy; only the pill needs it.
+			if (name !== 'the thinking pill') {
+				updateSessionWith('s1', (session) => settleTabThinkingState(session, 't1'));
+				expect(stored().orphanedThinkingTabs).toBeUndefined();
+			}
+
+			const reopened = reopen(stored()).session;
+			expect(contextOf(reopened, reopened.activeTabId!)).toBe('both conversations');
+		});
+
+		it.each([
+			[
+				'on its own',
+				(session: Session) => snoozeTab(session, 't1', 2)!.session,
+				wakeSnoozedTab,
+				{},
+			],
+			[
+				'in a tiled group',
+				(session: Session) => snoozeTabGroup(session, 'g1', 2)!.session,
+				wakeSnoozedTabGroup,
+				{ tabGroups: [group], unifiedTabOrder: [{ type: 'group' as const, id: 'g1' }] },
+			],
+		])('is there when a tab snoozed meanwhile %s wakes', (_name, snooze, wake, session) => {
+			failSpawn(snooze, session);
+			expect(stored().aiTabs.some((tab) => tab.id === 't1')).toBe(false);
+
+			const woken = wake(stored(), stored().snoozedTabs![0].id)!.session;
+			expect(contextOf(woken, 't1')).toBe('both conversations');
+			expect(contextOf(woken, 't2')).toBeUndefined();
 		});
 	});
 });

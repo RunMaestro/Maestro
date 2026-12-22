@@ -28,6 +28,7 @@ import type { TabContextOpRequest, TabContextOpResult } from '../../shared/tabCo
 import { isAgentDormant, DORMANT_PIANOLA_MESSAGE } from '../../shared/agentVisibility';
 import { selectActiveSession, selectSessionById, useSessionStore } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
+import { captureException } from '../utils/sentry';
 import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
 
 /**
@@ -166,15 +167,28 @@ export async function runRemoteTabContextOp(
 			return { success: false, error: result.error || 'Failed to merge contexts', ...subject };
 		}
 		if (request.newAgent) {
+			const created = { newAgentId: result.newSessionId, newTabId: result.newTabId };
 			// On disk before the answer, so the caller's next command finds the agent.
-			await flushSessionPersistenceNow(useSessionStore.getState().sessions);
+			let saved = false;
+			try {
+				saved = await flushSessionPersistenceNow(useSessionStore.getState().sessions);
+			} catch (error) {
+				captureException(error, { extra: { event: TAB_CONTEXT_OP_EVENT, ...created } });
+			}
+			if (!saved) {
+				return {
+					success: false,
+					error: `Agent ${created.newAgentId} (tab ${created.newTabId}) was created with both conversations but is not saved yet. Check those IDs before retrying.`,
+					...subject,
+					...created,
+				};
+			}
 			return {
 				success: true,
 				...subject,
 				targetSessionId,
 				targetTabId: targetTab.value,
-				newAgentId: result.newSessionId,
-				newTabId: result.newTabId,
+				...created,
 			};
 		}
 		// The merged context is sent by the target tab's composer when that tab

@@ -32,6 +32,7 @@ import {
 } from '../../shared/groupHierarchy';
 import { useContextTimelineStore } from './contextTimelineStore';
 import { prependMergedContext } from '../../shared/maestro-lib/turns/prompt';
+import { mapAgentAiTabs } from '../../shared/maestro-lib/translation/session';
 import { forgetContextTimelineCaptures } from '../services/contextTimelineHydration';
 
 // ============================================================================
@@ -664,16 +665,25 @@ export function takePendingMergedContext(sessionId: string, tabId: string, promp
 	return prependMergedContext(prompt, context);
 }
 
-/** Put back a context `takePendingMergedContext` took for a spawn that then failed, unless a newer one is waiting. */
+/**
+ * Put back a context `takePendingMergedContext` took for a spawn that then
+ * failed, unless a newer one is waiting. The tab may have been closed or
+ * snoozed while the spawn was pending; then its kept copies get it, so it is
+ * there when the tab comes back.
+ */
 export function restorePendingMergedContext(
 	sessionId: string,
 	tabId: string,
 	taken: string | undefined
 ): void {
 	if (!taken) return;
-	updateAiTab(sessionId, tabId, (tab) =>
-		tab.pendingMergedContext ? tab : { ...tab, pendingMergedContext: taken }
-	);
+	const restore = (tab: AITab): AITab =>
+		tab.id !== tabId || tab.pendingMergedContext ? tab : { ...tab, pendingMergedContext: taken };
+	if (getSessionAiTab(sessionId, tabId)) {
+		updateAiTab(sessionId, tabId, restore);
+		return;
+	}
+	updateSessionWith(sessionId, (session) => ({ ...session, ...mapAgentAiTabs(session, restore) }));
 }
 
 const inFlightProviderHandoffs = new Map<string, NonNullable<AITab['pendingProviderHandoff']>>();

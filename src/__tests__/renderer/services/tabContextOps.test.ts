@@ -272,6 +272,28 @@ describe('merge into a new agent', () => {
 		await expect(pending).resolves.toMatchObject({ success: true, newAgentId: 'merged' });
 	});
 
+	it.each([
+		['is refused', () => Promise.resolve(false)],
+		['throws', () => Promise.reject(new Error('disk full'))],
+	])('names the new agent in a failure when its save %s', async (_name, save) => {
+		handlers.mergeTabContext.mockResolvedValueOnce({
+			success: true,
+			newSessionId: 'merged',
+			newTabId: 'merged-t1',
+		});
+		flush.mockImplementationOnce(save);
+
+		await expect(run(request)).resolves.toEqual({
+			success: false,
+			error:
+				'Agent merged (tab merged-t1) was created with both conversations but is not saved yet. Check those IDs before retrying.',
+			sessionId: 'a',
+			tabId: 'a-t1',
+			newAgentId: 'merged',
+			newTabId: 'merged-t1',
+		});
+	});
+
 	it('reports a refused merge without a new agent', async () => {
 		handlers.mergeTabContext.mockResolvedValueOnce({ success: false, error: 'Merge busy' });
 

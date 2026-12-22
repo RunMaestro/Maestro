@@ -1144,6 +1144,76 @@ describe('useMergeSessionWithSessions: Grok carry-over', () => {
 			});
 		});
 
+		const withMode = (session: Session, mode: Partial<AITab>): Session => ({
+			...session,
+			aiTabs: session.aiTabs.map((tab) => ({ ...tab, ...mode })),
+		});
+
+		it.each<[string, Partial<AITab>, Partial<AITab>, AITab['permissionMode']]>([
+			[
+				'a read-only source',
+				{ permissionMode: 'readonly' },
+				{ permissionMode: 'full' },
+				'readonly',
+			],
+			[
+				'a read-only target',
+				{ permissionMode: 'full' },
+				{ permissionMode: 'readonly' },
+				'readonly',
+			],
+			[
+				'read-only over standard',
+				{ permissionMode: 'standard' },
+				{ readOnlyMode: true },
+				'readonly',
+			],
+			['a standard source', { permissionMode: 'standard' }, {}, 'standard'],
+			['a standard target', {}, { permissionMode: 'standard' }, 'standard'],
+			['two tabs that never set a mode', {}, {}, 'full'],
+		])(
+			'takes the stricter permission mode: %s',
+			async (_name, sourceMode, targetMode, expected) => {
+				const source = withMode(
+					{ ...grokSource(question('q')), toolType: 'claude-code' },
+					sourceMode
+				);
+				seed(source, target('claude-code', targetMode));
+				const { created } = await mergeIntoNewAgent(source);
+
+				expect(created!.aiTabs[0]).toMatchObject({
+					permissionMode: expected,
+					readOnlyMode: expected === 'readonly',
+				});
+			}
+		);
+
+		it.each(['grok-source', 'target'])(
+			'takes a permission mode set on the %s tab while the context was being groomed',
+			async (changed) => {
+				const source = grokSource(question('q'));
+				vi.mocked(contextGroomer.contextGroomingService.groomContexts).mockImplementationOnce(
+					async () => {
+						useSessionStore.setState((state) => ({
+							sessions: state.sessions.map((session) =>
+								session.id === changed
+									? withMode(session, { permissionMode: 'readonly', readOnlyMode: true })
+									: session
+							),
+						}));
+						return { groomedLogs: question('groomed'), tokensSaved: 1, success: true };
+					}
+				);
+				seed(source, target('claude-code'));
+				const { created } = await mergeIntoNewAgent(source, {
+					...intoNewAgent,
+					groomContext: true,
+				});
+
+				expect(created!.aiTabs[0].permissionMode).toBe('readonly');
+			}
+		);
+
 		it('gets a free name, because agent names are unique', async () => {
 			const source = grokSource(question('q'));
 			seed(source, target('claude-code'), {
@@ -1164,6 +1234,62 @@ describe('useMergeSessionWithSessions: Grok carry-over', () => {
 				expect.objectContaining({ sourceTabId: 'grok-tab', sessionId: 'new-merged-session-id' }),
 				{}
 			);
+		});
+
+		describe('when its provider cannot run in the stricter mode', () => {
+			const sourceOn = (toolType: ToolType, over: Partial<Session> = {}): Session => ({
+				...grokSource(question('q')),
+				toolType,
+				...over,
+			});
+
+			it.each<[ToolType, AITab['permissionMode'], string]>([
+				['hermes', 'readonly', 'Hermes has no Read Only mode'],
+				['pi', 'standard', 'Pi has no Standard mode'],
+				['qwen3-coder', 'standard', 'Qwen3 Coder has no Standard mode'],
+			])('refuses %s and %s before any grooming', async (toolType, permissionMode, reason) => {
+				const source = sourceOn(toolType);
+				seed(source, target('claude-code', { permissionMode }));
+				const groom = vi.mocked(contextGroomer.contextGroomingService.groomContexts);
+				groom.mockClear();
+				const { merge, created } = await mergeIntoNewAgent(source, {
+					...intoNewAgent,
+					groomContext: true,
+				});
+
+				expect(merge).toEqual({ success: false, error: expect.stringContaining(reason) });
+				expect(created).toBeUndefined();
+				expect(groom).not.toHaveBeenCalled();
+			});
+
+			it('allows Standard once the source has the approval channel it needs', async () => {
+				const source = sourceOn('qwen3-coder', { harnessControlMode: 'native' });
+				seed(source, target('claude-code', { permissionMode: 'standard' }));
+				const { created } = await mergeIntoNewAgent(source);
+
+				expect(created!.aiTabs[0].permissionMode).toBe('standard');
+			});
+
+			it('refuses when a tab turned read-only while the context was being groomed', async () => {
+				const source = sourceOn('hermes');
+				seed(source, target('claude-code'));
+				vi.mocked(contextGroomer.contextGroomingService.groomContexts).mockImplementationOnce(
+					async () => {
+						seed(source, target('claude-code', { permissionMode: 'readonly' }));
+						return { groomedLogs: question('groomed'), tokensSaved: 1, success: true };
+					}
+				);
+				const { merge, created } = await mergeIntoNewAgent(source, {
+					...intoNewAgent,
+					groomContext: true,
+				});
+
+				expect(merge).toEqual({
+					success: false,
+					error: expect.stringContaining('Hermes has no Read Only mode'),
+				});
+				expect(created).toBeUndefined();
+			});
 		});
 
 		it('is refused for an agent on a paired host, which has no remote to run it on', async () => {

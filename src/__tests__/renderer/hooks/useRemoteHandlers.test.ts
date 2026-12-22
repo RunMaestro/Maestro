@@ -100,13 +100,22 @@ import {
 import { agentAlreadyRunningMessage } from '../../../shared/processErrors';
 import { enqueuePromptForTab } from '../../../renderer/services/queuedPrompt';
 import { applyQueuedItemDispatch } from '../../../renderer/utils/executionQueue';
-import { closeTab, restoreOrphanedTab } from '../../../renderer/utils/tabHelpers';
+import {
+	addAiTabToUnifiedHistory,
+	closeTab,
+	reopenClosedAiTabById,
+	restoreOrphanedTab,
+} from '../../../renderer/utils/tabHelpers';
 import {
 	planCrossAgentMentions,
 	dispatchCrossAgentMentions,
 } from '../../../renderer/services/crossAgentMentions';
 import { requestTabAutoNameForMessage } from '../../../renderer/services/tabAutoNaming';
-import { updateAiTab, useSessionStore } from '../../../renderer/stores/sessionStore';
+import {
+	updateAiTab,
+	updateSessionWith,
+	useSessionStore,
+} from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
 import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
@@ -1023,6 +1032,39 @@ describe('useRemoteHandlers', () => {
 				);
 				expect(waiting()).toBe('BOTH CONVERSATIONS');
 			});
+
+			it.each([
+				['is refused', () => ({ success: false, pid: 0, error: 'refused' })],
+				[
+					'throws',
+					() => {
+						throw new Error('Spawn failed');
+					},
+				],
+			])(
+				'comes back with a tab closed while the spawn that %s was pending',
+				async (_name, fail) => {
+					const spawn = window.maestro.process.spawn as unknown as ReturnType<typeof vi.fn>;
+					spawn.mockImplementationOnce(async () => {
+						updateSessionWith('session-1', (s) => {
+							const { closedTab, session } = closeTab(s, 'tab-1')!;
+							return addAiTabToUnifiedHistory(session, closedTab.tab, 0);
+						});
+						return fail();
+					});
+
+					await renderAndDispatch(merged(), dispatched);
+
+					const closed = getStoredSession()!;
+					expect(closed.aiTabs.some((tab) => tab.id === 'tab-1')).toBe(false);
+					const reopened = reopenClosedAiTabById(closed, 'tab-1')!;
+					// Idle too: a tab left busy would refuse the message that carries the context.
+					expect(reopened.session.aiTabs.find((tab) => tab.id === reopened.tabId)).toMatchObject({
+						pendingMergedContext: 'BOTH CONVERSATIONS',
+						state: 'idle',
+					});
+				}
+			);
 
 			it('is left out of a managed dispatch, as it is in the managed queue', async () => {
 				const session = merged();

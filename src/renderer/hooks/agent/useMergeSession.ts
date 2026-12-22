@@ -33,13 +33,21 @@ import {
 import { extractTabContext, formatLogsForContextInjection } from '../../utils/contextExtractor';
 import { resolveContextWindow } from '../../utils/contextWindowPrecedence';
 import { getContextWindowForAgent } from '../../../shared/agentConstants';
-import { getAgentDisplayName } from '../../../shared/agentMetadata';
+import {
+	getAgentDisplayName,
+	getPermissionModeLabel,
+	hasStandardApprovalChannel,
+	resolveTabPermissionMode,
+} from '../../../shared/agentMetadata';
+import { hasCapability } from '../../../shared/maestro-lib/providers/capabilities';
 import { buildDuplicateAgentInput } from '../../../shared/newAgentRecord';
 import { createMergedSession, getActiveTab } from '../../utils/tabHelpers';
+import { permissionModeFields } from '../../utils/tabHelpers/focusFields';
 import { generateId } from '../../utils/ids';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { useOperationStore, selectIsAnyMerging } from '../../stores/operationStore';
 import type { MergeState, TabMergeState } from '../../stores/operationStore';
-import { getSessionById, useSessionStore } from '../../stores/sessionStore';
+import { getSessionAiTab, getSessionById, useSessionStore } from '../../stores/sessionStore';
 import { getSessionDisplayName, recordAgentCreated } from '../../utils/sessionHelpers';
 import { makeUniqueConversationName } from '../../utils/studioThreads';
 import { estimateTokensFromLogs } from '../../../shared/formatters';
@@ -208,15 +216,48 @@ function mergedSessionIdentity(source: Session): Partial<Session> {
 	};
 }
 
+type PermissionMode = ReturnType<typeof resolveTabPermissionMode>;
+
+/**
+ * The stricter of the two merged tabs' permission modes. The new agent holds
+ * both conversations, so it may do no more than either tab could. Never left
+ * unset: that means Full Access.
+ */
+function mergedPermissionMode(...tabs: Array<AITab | undefined>): PermissionMode {
+	const modes = tabs.map(resolveTabPermissionMode);
+	if (modes.includes('readonly')) return 'readonly';
+	return modes.includes('standard') ? 'standard' : 'full';
+}
+
+/** Whether an agent with the source's provider and settings can run in this mode, by the composer's rule. */
+function canRunIn(mode: PermissionMode, source: Session): boolean {
+	if (mode === 'full') return true;
+	if (mode === 'readonly') return hasCapability(source.toolType, 'supportsReadOnlyMode');
+	return (
+		hasCapability(source.toolType, 'supportsStandardPermissionMode') &&
+		hasStandardApprovalChannel({
+			toolType: source.toolType,
+			harnessControlMode: source.harnessControlMode,
+			codexTransport: source.codexTransport,
+			opencodeServer: useSettingsStore.getState().encoreFeatures.opencodeServer === true,
+			sshEnabled: source.sessionSshRemoteConfig?.enabled === true,
+		})
+	);
+}
+
 /**
  * Why a new agent cannot be created from this source, or null when it can. An
  * agent on a paired host has no SSH remote of its own, so a new agent would run
- * on this machine, in a directory that only exists on the host.
+ * on this machine, in a directory that only exists on the host. And a provider
+ * that lacks the merged tabs' mode would run with more access than they had.
  */
-function newMergedAgentBlocker(source: Session): string | null {
-	return source.liftedTo && !source.sessionSshRemoteConfig?.enabled
-		? `${getSessionDisplayName(source)} runs on a paired host, so its tabs cannot be merged into a new agent. Merge into an existing tab instead.`
-		: null;
+function newMergedAgentBlocker(source: Session, mode: PermissionMode): string | null {
+	if (source.liftedTo && !source.sessionSshRemoteConfig?.enabled) {
+		return `${getSessionDisplayName(source)} runs on a paired host, so its tabs cannot be merged into a new agent. Merge into an existing tab instead.`;
+	}
+	return canRunIn(mode, source)
+		? null
+		: `${getAgentDisplayName(source.toolType)} has no ${getPermissionModeLabel(mode)} mode for this agent, so a new agent could not keep the merged tabs' permissions. Change their permission mode, or merge into an existing tab instead.`;
 }
 
 /**
@@ -806,7 +847,19 @@ export function useMergeSessionWithSessions(
 					error: `Target session not found: ${targetSessionId}`,
 				};
 			}
-			const blocker = options.createNewSession ? newMergedAgentBlocker(sourceSession) : null;
+			const sourceTab = sourceSession.aiTabs.find((t) => t.id === sourceTabId);
+			const targetTab = targetTabId
+				? targetSession.aiTabs.find((t) => t.id === targetTabId)
+				: getActiveTab(targetSession);
+			// Read live each time: a mode can change while grooming runs.
+			const readPermissionMode = () =>
+				mergedPermissionMode(
+					getSessionAiTab(sourceSession.id, sourceTabId) ?? sourceTab,
+					(targetTab && getSessionAiTab(targetSession.id, targetTab.id)) ?? targetTab
+				);
+			const blocker = options.createNewSession
+				? newMergedAgentBlocker(sourceSession, readPermissionMode())
+				: null;
 			if (blocker) return { success: false, error: blocker };
 
 			// Execute the merge
@@ -824,13 +877,11 @@ export function useMergeSessionWithSessions(
 					// The createMergedSession in startMerge only creates the session object,
 					// we need to spawn the agent process and add it to state
 
-					// Get the source tab for merged logs
-					const sourceTab = sourceSession.aiTabs.find((t) => t.id === sourceTabId);
-					const targetTab = targetTabId
-						? targetSession.aiTabs.find((t) => t.id === targetTabId)
-						: getActiveTab(targetSession);
-
 					if (sourceTab && targetTab) {
+						const permissionMode = readPermissionMode();
+						const lateBlocker = newMergedAgentBlocker(sourceSession, permissionMode);
+						if (lateBlocker) return { success: false, error: lateBlocker };
+
 						// Create merged session with proper initialization. Agent names are
 						// unique, so a second merge of the same pair gets a number.
 						const mergedName = makeUniqueConversationName(
@@ -861,6 +912,10 @@ export function useMergeSessionWithSessions(
 						const newSession: Session = {
 							...createdSession,
 							...mergedSessionIdentity(sourceSession),
+							aiTabs: createdSession.aiTabs.map((tab) => ({
+								...tab,
+								...permissionModeFields(permissionMode),
+							})),
 						};
 						const pendingMergedContext = describeMergedContext(
 							{ session: sourceSession, logs: sourceTab.logs },
@@ -934,7 +989,6 @@ export function useMergeSessionWithSessions(
 					// the source alone, so its output is injected (and only then is it
 					// called cleaned). Otherwise result.mergedLogs holds both sides, so
 					// the source tab's own logs are injected.
-					const sourceTab = sourceSession.aiTabs.find((t) => t.id === sourceTabId);
 					const injectGroomed = result.groomed === true && result.mergedLogs !== undefined;
 					const logsToInject = injectGroomed ? result.mergedLogs! : (sourceTab?.logs ?? []);
 					const injectTargetTab = targetSession.aiTabs.find((t) => t.id === result.targetTabId);
