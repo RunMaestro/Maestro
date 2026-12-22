@@ -149,8 +149,8 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 	}, []);
 
 	// --- Minimize handler ---
-	// Resolves to whether the modal is on its way out, so a caller only says the
-	// feedback was kept when it was.
+	// Resolves once the modal is put away (true) or has stopped short of that
+	// (false), so a caller only says the feedback was kept when it was.
 	const handleMinimize = useCallback(async (): Promise<boolean> => {
 		if (isRestartPaused()) return false;
 		// Persist the in-flight draft so it survives an app restart, not just the
@@ -165,34 +165,53 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 		// Make sure the Feedback button is in the DOM so we have a target.
 		setLeftSidebarOpen(true);
 
-		// Defer to next frame to give the sidebar a chance to render before we
-		// measure the button's position.
-		requestAnimationFrame(() => {
-			// A closed modal left minimized would swallow the next click on Feedback.
-			if (!mountedRef.current) return;
-			const anchor = readMinimizeAnchor(cardRef.current);
-			if (!anchor) {
-				// No button to anchor to - fall back to instant minimize.
-				setMinimized(true);
-				return;
-			}
-			// Drop focus before animating so the (now-disabled) layer doesn't
-			// hold focus inside an invisible modal.
-			(document.activeElement as HTMLElement | null)?.blur?.();
-			setPhase('minimizing');
-			// Force layout, then transition.
-			applyTransform(null, false);
+		return new Promise((resolve) => {
+			// Defer to next frame to give the sidebar a chance to render before we
+			// measure the button's position.
 			requestAnimationFrame(() => {
-				applyTransform(anchor, true);
-				window.setTimeout(() => {
-					if (!mountedRef.current) return;
+				// A closed modal left minimized would swallow the next click on Feedback.
+				if (!mountedRef.current || isRestartPaused()) {
+					resolve(false);
+					return;
+				}
+				// Drop focus first so the (soon disabled) layer doesn't hold focus
+				// inside an invisible modal.
+				(document.activeElement as HTMLElement | null)?.blur?.();
+				const anchor = readMinimizeAnchor(cardRef.current);
+				if (!anchor) {
+					// No button to anchor to - fall back to instant minimize.
 					setPhase('minimized');
 					setMinimized(true);
-					applyTransform(null, false);
-				}, ANIMATION_MS);
+					resolve(true);
+					return;
+				}
+				setPhase('minimizing');
+				// Force layout, then transition.
+				applyTransform(null, false);
+				requestAnimationFrame(() => {
+					applyTransform(anchor, true);
+					window.setTimeout(() => {
+						if (!mountedRef.current) {
+							resolve(false);
+							return;
+						}
+						// Unless an earlier close has already put the modal away, a pause brings
+						// it back. Cleared here too: with two closes animating, the first may
+						// have set `open` already, and the layout effect below runs on a change.
+						if (isRestartPaused() && !useFeedbackDraftStore.getState().isMinimized) {
+							setPhase('open');
+							applyTransform(null, false);
+							resolve(false);
+							return;
+						}
+						setPhase('minimized');
+						setMinimized(true);
+						applyTransform(null, false);
+						resolve(true);
+					}, ANIMATION_MS);
+				});
 			});
 		});
-		return true;
 	}, [applyTransform, setLeftSidebarOpen, setMinimized]);
 
 	// --- Restore animation when store flips isMinimized → false while we're
@@ -238,8 +257,8 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 	const handleCloseRequest = useCallback(() => {
 		if (isRestartPaused()) return;
 		if (hasDraft) {
-			void handleMinimize().then((minimizing) => {
-				if (minimizing) flashDraftKept();
+			void handleMinimize().then((putAway) => {
+				if (putAway) flashDraftKept();
 			});
 			return;
 		}

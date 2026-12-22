@@ -8,7 +8,7 @@
  */
 
 import { StrictMode, useState } from 'react';
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { FeedbackModal } from '../../../renderer/components/FeedbackModal';
 import {
@@ -48,6 +48,15 @@ function draft(id: string, name: string): FeedbackDraft {
 	};
 }
 
+/** Run every frame and timer due within `ms`, and let React commit what they changed. */
+const advance = (ms: number) =>
+	act(async () => {
+		await vi.advanceTimersByTimeAsync(ms);
+	});
+
+/** Longer than every frame and the animation timer a minimize needs. */
+const PAST_MINIMIZE_MS = 400;
+
 const held = draft('d1', 'Held draft');
 const other = draft('d2', 'Other draft');
 
@@ -57,6 +66,7 @@ describe('FeedbackModal while a restart has paused this window', () => {
 	let onClose: ReturnType<typeof vi.fn>;
 
 	beforeEach(() => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
 		resetStore(useFeedbackDraftStore);
 		resetStore(useCenterFlashStore);
 		saveDraft = vi.fn(async () => 'd1');
@@ -80,6 +90,8 @@ describe('FeedbackModal while a restart has paused this window', () => {
 
 	afterEach(() => {
 		useFeedbackDraftStore.getState().releaseRestartPause();
+		vi.useRealTimers();
+		vi.restoreAllMocks();
 	});
 
 	function renderModal() {
@@ -91,6 +103,18 @@ describe('FeedbackModal while a restart has paused this window', () => {
 	const pause = () => useFeedbackDraftStore.getState().pauseForRestart(30_000);
 	const release = () => useFeedbackDraftStore.getState().releaseRestartPause();
 	const closeButton = () => screen.getByRole('button', { name: 'Close modal' });
+
+	/** The animation needs a Feedback button and real sizes, which jsdom lacks. */
+	function enableAnimation() {
+		const button = document.createElement('button');
+		button.setAttribute('data-feedback-button', '');
+		document.body.appendChild(button);
+		onTestFinished(() => button.remove());
+		vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
+			new DOMRect(0, 0, 100, 100)
+		);
+	}
+	const isShrunk = () => document.querySelector('[style*="translate("]') !== null;
 
 	it('makes the header controls inert in the same call as the pause, and lifts it on release', () => {
 		renderModal();
@@ -129,7 +153,7 @@ describe('FeedbackModal while a restart has paused this window', () => {
 		// The dialog element is the backdrop; a click on it lands outside the card.
 		fireEvent.click(screen.getByRole('dialog', { name: 'Send Feedback' }));
 		// Give a layer-stack Escape the same chance it gets after release.
-		await new Promise((resolve) => setTimeout(resolve, 20));
+		await advance(20);
 
 		expect(saveDraft).not.toHaveBeenCalled();
 		expect(onClose).not.toHaveBeenCalled();
@@ -154,7 +178,7 @@ describe('FeedbackModal while a restart has paused this window', () => {
 		pause();
 
 		editor.props?.onRequestMinimize?.();
-		await new Promise((resolve) => setTimeout(resolve, 0));
+		await advance(0);
 		expect(saveDraft).not.toHaveBeenCalled();
 
 		release();
@@ -192,7 +216,7 @@ describe('FeedbackModal while a restart has paused this window', () => {
 		expect(resumeOther().closest('[inert]')).not.toBeNull();
 		fireEvent.click(resumeOther());
 		fireEvent.click(deleteOther());
-		await new Promise((resolve) => setTimeout(resolve, 0));
+		await advance(0);
 		expect(saveDraft).not.toHaveBeenCalled();
 		expect(deleteDraft).not.toHaveBeenCalled();
 		expect(useFeedbackDraftStore.getState().resumeDraftId).toBeNull();
@@ -222,7 +246,7 @@ describe('FeedbackModal while a restart has paused this window', () => {
 
 		fireEvent.click(screen.getByRole('button', { name: 'Save & Close' }));
 		fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
-		await new Promise((resolve) => setTimeout(resolve, 0));
+		await advance(0);
 		expect(saveDraft).not.toHaveBeenCalled();
 		expect(onClose).not.toHaveBeenCalled();
 
@@ -247,7 +271,7 @@ describe('FeedbackModal while a restart has paused this window', () => {
 		/** Let the save resolve, then every frame and timer a close would need. */
 		async function settle(savedId: string | null) {
 			finishSave(savedId);
-			await new Promise((resolve) => setTimeout(resolve, 60));
+			await advance(PAST_MINIMIZE_MS);
 		}
 
 		const isMinimized = () => useFeedbackDraftStore.getState().isMinimized;
@@ -330,10 +354,6 @@ describe('FeedbackModal while a restart has paused this window', () => {
 			saveDraft.mockImplementation(() => new Promise((resolve) => saves.push(resolve)));
 		});
 
-		afterEach(() => {
-			document.querySelector('[data-feedback-button]')?.remove();
-		});
-
 		async function clickXThenSaveAndClose() {
 			renderWithLayerStack(<Host />);
 			fireEvent.click(closeButton());
@@ -342,8 +362,6 @@ describe('FeedbackModal while a restart has paused this window', () => {
 			await waitFor(() => expect(saves).toHaveLength(2));
 		}
 
-		/** Past every frame and the animation timer a minimize would still run. */
-		const settle = () => new Promise((resolve) => setTimeout(resolve, 400));
 		const isClosed = () => screen.queryByRole('dialog', { name: 'Send Feedback' }) === null;
 
 		it('does not minimize a modal that closed before the X save landed', async () => {
@@ -352,7 +370,7 @@ describe('FeedbackModal while a restart has paused this window', () => {
 			saves[1]('d1');
 			await waitFor(() => expect(isClosed()).toBe(true));
 			saves[0]('d1');
-			await settle();
+			await advance(PAST_MINIMIZE_MS);
 
 			// Left minimized with no modal, the next click on Feedback opens nothing.
 			expect(useFeedbackDraftStore.getState().isMinimized).toBe(false);
@@ -365,33 +383,120 @@ describe('FeedbackModal while a restart has paused this window', () => {
 			saves[0]('d1');
 			saves[1]('d1');
 			await waitFor(() => expect(isClosed()).toBe(true));
-			await settle();
+			await advance(PAST_MINIMIZE_MS);
 
 			expect(useFeedbackDraftStore.getState().isMinimized).toBe(false);
 		});
 
 		it('does not minimize a modal that closed during the minimize animation', async () => {
-			// The animation needs a Feedback button and real sizes, which jsdom lacks.
-			const button = document.createElement('button');
-			button.setAttribute('data-feedback-button', '');
-			document.body.appendChild(button);
-			const rect = vi
-				.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
-				.mockReturnValue(new DOMRect(0, 0, 100, 100));
-			try {
-				await clickXThenSaveAndClose();
+			enableAnimation();
+			await clickXThenSaveAndClose();
 
-				saves[0]('d1');
-				await waitFor(() => expect(document.querySelector('[style*="translate("]')).not.toBeNull());
-				expect(useFeedbackDraftStore.getState().isMinimized).toBe(false);
-				saves[1]('d1');
-				await waitFor(() => expect(isClosed()).toBe(true));
-				await settle();
+			saves[0]('d1');
+			await waitFor(() => expect(isShrunk()).toBe(true));
+			expect(useFeedbackDraftStore.getState().isMinimized).toBe(false);
+			saves[1]('d1');
+			await waitFor(() => expect(isClosed()).toBe(true));
+			await advance(PAST_MINIMIZE_MS);
 
-				expect(useFeedbackDraftStore.getState().isMinimized).toBe(false);
-			} finally {
-				rect.mockRestore();
-			}
+			expect(useFeedbackDraftStore.getState().isMinimized).toBe(false);
+			// Nor does it offer to reopen a modal that has closed.
+			expect(useCenterFlashStore.getState().active).toBeNull();
+		});
+	});
+
+	describe('when the pause starts after the save, before the modal is put away', () => {
+		const MID_ANIMATION_MS = 100;
+		const isMinimized = () => useFeedbackDraftStore.getState().isMinimized;
+		const flash = () => useCenterFlashStore.getState().active?.message;
+		const isOnScreen = () =>
+			!isShrunk() && screen.getByText('Feedback editor').closest('[aria-hidden="true"]') === null;
+
+		beforeEach(() => {
+			// Only `advance` moves this clock, so a slow machine cannot run a frame early.
+			vi.useFakeTimers();
+		});
+
+		async function closeAndExpectPutAway() {
+			fireEvent.click(closeButton());
+			await advance(PAST_MINIMIZE_MS);
+			expect(isMinimized()).toBe(true);
+			expect(isOnScreen()).toBe(false);
+			expect(flash()).toBe('Feedback kept');
+		}
+
+		it.each([
+			['with a Feedback button to shrink to', enableAnimation],
+			['without one', () => {}],
+		])('stays open before the first frame, %s', async (_name, setUp) => {
+			setUp();
+			renderModal();
+			fireEvent.click(closeButton());
+			await advance(0);
+			expect(saveDraft).toHaveBeenCalledTimes(1);
+
+			pause();
+			await advance(PAST_MINIMIZE_MS);
+			expect(isMinimized()).toBe(false);
+			expect(isOnScreen()).toBe(true);
+			expect(flash()).toBeUndefined();
+
+			release();
+			await closeAndExpectPutAway();
+		});
+
+		it('comes back during the animation, and minimizes on the next X after release', async () => {
+			enableAnimation();
+			renderModal();
+			fireEvent.click(closeButton());
+			await advance(MID_ANIMATION_MS);
+			expect(isShrunk()).toBe(true);
+			// Not put away yet, so nothing says so.
+			expect(flash()).toBeUndefined();
+
+			pause();
+			await advance(PAST_MINIMIZE_MS);
+			expect(isMinimized()).toBe(false);
+			expect(isOnScreen()).toBe(true);
+			expect(flash()).toBeUndefined();
+
+			release();
+			await closeAndExpectPutAway();
+		});
+
+		it('stays put away when only a second X is still animating', async () => {
+			enableAnimation();
+			renderModal();
+			fireEvent.click(closeButton());
+			await advance(MID_ANIMATION_MS);
+			fireEvent.click(closeButton());
+			await advance(200);
+			expect(isMinimized()).toBe(true);
+
+			pause();
+			await advance(PAST_MINIMIZE_MS);
+			expect(isMinimized()).toBe(true);
+			expect(isOnScreen()).toBe(false);
+		});
+
+		it('comes back when a second X starts to animate as the first one stops', async () => {
+			enableAnimation();
+			renderModal();
+			// Frames run every 16 ms: the first X shrinks the card at 32 and ends at 292.
+			fireEvent.click(closeButton());
+			await advance(280);
+			// The second one measures at 288, after which the pause starts, and
+			// shrinks the card at 304.
+			fireEvent.click(closeButton());
+			await advance(10);
+			pause();
+			// Let the first one's stop commit before the second one's frame runs.
+			await advance(5);
+			await advance(PAST_MINIMIZE_MS);
+
+			expect(isMinimized()).toBe(false);
+			expect(isOnScreen()).toBe(true);
+			expect(flash()).toBeUndefined();
 		});
 	});
 
@@ -421,10 +526,8 @@ describe('FeedbackModal while a restart has paused this window', () => {
 		}
 
 		async function landSave() {
-			await act(async () => {
-				finishSave('d1');
-				await new Promise((resolve) => setTimeout(resolve, 0));
-			});
+			finishSave('d1');
+			await advance(0);
 		}
 
 		it('does not leave the picked draft to open in the next modal', async () => {
@@ -475,13 +578,32 @@ describe('FeedbackModal while a restart has paused this window', () => {
 		expect(useCenterFlashStore.getState().active?.message).toBe('Feedback kept');
 	});
 
+	it('takes the modal off screen when there is no Feedback button to shrink to', async () => {
+		// The button is not drawn while the Left Bar is collapsed or no agent exists.
+		renderModal();
+		const isHidden = () =>
+			screen.getByText('Feedback editor').closest('[aria-hidden="true"]') !== null;
+		closeButton().focus();
+
+		fireEvent.click(closeButton());
+		await advance(PAST_MINIMIZE_MS);
+		expect(useFeedbackDraftStore.getState().isMinimized).toBe(true);
+		expect(isHidden()).toBe(true);
+		// Nor may the next keystrokes land in a modal nobody can see.
+		expect(document.activeElement).toBe(document.body);
+
+		act(() => useFeedbackDraftStore.getState().setMinimized(false));
+		await advance(PAST_MINIMIZE_MS);
+		expect(isHidden()).toBe(false);
+	});
+
 	it('does not say the draft was kept when saving it failed', async () => {
 		saveDraft.mockResolvedValueOnce(null);
 		renderModal();
 
 		fireEvent.click(closeButton());
 		await waitFor(() => expect(saveDraft).toHaveBeenCalledTimes(1));
-		await new Promise((resolve) => setTimeout(resolve, 60));
+		await advance(PAST_MINIMIZE_MS);
 
 		expect(useFeedbackDraftStore.getState().isMinimized).toBe(false);
 		expect(useCenterFlashStore.getState().active).toBeNull();
