@@ -7,7 +7,7 @@
  * saved, after the restart already counted the newer text as kept.
  */
 
-import { StrictMode, useState } from 'react';
+import { StrictMode, useEffect, useState } from 'react';
 import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { FeedbackModal } from '../../../renderer/components/FeedbackModal';
@@ -22,11 +22,21 @@ import { resetStore } from '../../helpers/resetStores';
 import { mockTheme } from '../../helpers/mockTheme';
 
 /** The props the modal last gave the editor, which is stubbed out here. */
-const editor = vi.hoisted(() => ({ props: null as null | { onRequestMinimize?: () => void } }));
+const editor = vi.hoisted(() => ({
+	props: null as null | { onRequestMinimize?: () => void },
+	/** Reset the draft store on unmount, as the real editor does. */
+	resetsOnUnmount: false,
+}));
 
 vi.mock('../../../renderer/components/FeedbackChatView', () => ({
 	FeedbackChatView: (props: { onRequestMinimize?: () => void }) => {
 		editor.props = props;
+		useEffect(
+			() => () => {
+				if (editor.resetsOnUnmount) useFeedbackDraftStore.getState().reset();
+			},
+			[]
+		);
 		return <div>Feedback editor</div>;
 	},
 }));
@@ -753,6 +763,111 @@ describe('FeedbackModal while a restart has paused this window', () => {
 
 				await expectOpenUntilTheNextClose();
 			});
+		});
+
+		describe.each([
+			['with a Feedback button to shrink to', enableAnimation],
+			['without one', () => {}],
+		])('while another action still waits on its save, %s', (_name, setUp) => {
+			let saves: Array<(savedId: string) => void>;
+
+			beforeEach(() => {
+				setUp();
+				saves = [];
+				saveDraft.mockImplementation(() => new Promise((resolve) => saves.push(resolve)));
+				renderModal();
+			});
+
+			const saveAndClose = () => {
+				fireEvent.click(screen.getByRole('button', { name: 'Discard feedback' }));
+				fireEvent.click(screen.getByRole('button', { name: 'Save & Close' }));
+			};
+			const pickOther = () => {
+				if (!screen.queryAllByTitle('Resume this draft').length) {
+					fireEvent.click(screen.getByRole('button', { name: 'View saved drafts' }));
+				}
+				fireEvent.click(screen.getAllByTitle('Resume this draft')[1]);
+			};
+			const resumed = () => useFeedbackDraftStore.getState().resumeDraftId;
+
+			/** Click X around `action` and let only the X save land. Returns what lands the other. */
+			async function minimizeAround(action: () => void, order: string) {
+				const xFirst = order === 'after X';
+				if (xFirst) fireEvent.click(closeButton());
+				action();
+				if (!xFirst) fireEvent.click(closeButton());
+				expect(saves).toHaveLength(2);
+
+				saves[xFirst ? 0 : 1]('d1');
+				await advance(PAST_MINIMIZE_MS);
+				expect(isMinimized()).toBe(true);
+				return async () => {
+					saves[xFirst ? 1 : 0]('d1');
+					await advance(PAST_MINIMIZE_MS);
+				};
+			}
+
+			async function reopenBeforeTheSaveLands(action: () => void, order: string) {
+				const landSave = await minimizeAround(action, order);
+				reopen();
+				await advance(PAST_MINIMIZE_MS);
+				await landSave();
+
+				expect(isMinimized()).toBe(false);
+				expect(isHidden()).toBe(false);
+			}
+
+			it.each(['after X', 'before X'])(
+				'stays open when Save & Close was clicked %s, and closes on the next one',
+				async (order) => {
+					await reopenBeforeTheSaveLands(saveAndClose, order);
+					expect(onClose).not.toHaveBeenCalled();
+
+					saveAndClose();
+					saves.at(-1)?.('d1');
+					await advance(PAST_MINIMIZE_MS);
+					expect(onClose).toHaveBeenCalledTimes(1);
+				}
+			);
+
+			it.each(['after X', 'before X'])(
+				'keeps the open draft when another was picked %s, and switches on the next pick',
+				async (order) => {
+					await reopenBeforeTheSaveLands(pickOther, order);
+					expect(resumed()).toBeNull();
+
+					pickOther();
+					saves.at(-1)?.('d1');
+					await advance(PAST_MINIMIZE_MS);
+					expect(resumed()).toBe('d2');
+				}
+			);
+
+			it.each(['after X', 'before X'])(
+				'stays minimized when the save for a draft picked %s lands while it is put away',
+				async (order) => {
+					editor.resetsOnUnmount = true;
+					onTestFinished(() => {
+						editor.resetsOnUnmount = false;
+					});
+					const landSave = await minimizeAround(pickOther, order);
+					await landSave();
+
+					expect(isMinimized()).toBe(true);
+					expect(isHidden()).toBe(true);
+					expect(useFeedbackDraftStore.getState().activeDraftId).toBe('d1');
+				}
+			);
+
+			it.each(['after X', 'before X'])(
+				'still closes when the save for a Save & Close clicked %s lands while it is put away',
+				async (order) => {
+					const landSave = await minimizeAround(saveAndClose, order);
+					await landSave();
+
+					expect(onClose).toHaveBeenCalledTimes(1);
+				}
+			);
 		});
 	});
 

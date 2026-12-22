@@ -286,12 +286,15 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 	const handleSaveAndClose = useCallback(async () => {
 		if (isRestartPaused()) return;
 		setConfirmCloseOpen(false);
+		const generation = restoreGenerationRef.current;
 		const { activeDraft, saveDraft } = useFeedbackDraftStore.getState();
 		if (activeDraft) {
 			const savedId = await saveDraft(activeDraft);
 			// Persist failed: keep the modal open (the editor surfaces the error)
 			// instead of closing and losing the in-memory draft.
 			if (savedId === null || isRestartPaused() || !mountedRef.current) return;
+			// An X put the modal away meanwhile, and the user has reopened it.
+			if (restoreGenerationRef.current !== generation) return;
 		}
 		onClose();
 	}, [onClose]);
@@ -307,6 +310,7 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 
 	const handleResume = useCallback(async (id: string) => {
 		if (isRestartPaused()) return;
+		const generation = restoreGenerationRef.current;
 		const { activeDraft, activeDraftId, saveDraft } = useFeedbackDraftStore.getState();
 		// Clicking the already-active draft is a no-op: remounting the editor from
 		// the persisted copy would silently discard the user's unsaved in-progress
@@ -326,6 +330,15 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 				return;
 			}
 			if (isRestartPaused() || !mountedRef.current) return;
+			// An X put the modal away meanwhile. Switching now would change the draft
+			// in a modal the user has reopened, or bring a minimized one back: the
+			// editor it remounts resets the store, `isMinimized` included.
+			if (
+				restoreGenerationRef.current !== generation ||
+				useFeedbackDraftStore.getState().isMinimized
+			) {
+				return;
+			}
 		}
 		setShowDrafts(false);
 		useFeedbackDraftStore.getState().requestResume(id);
