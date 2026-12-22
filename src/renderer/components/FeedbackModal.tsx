@@ -130,19 +130,24 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 	// here may save, delete, switch or close that draft: the header and the
 	// drafts list go inert, and each action below also checks the pause, since
 	// Escape, a backdrop click or an earlier click's reply reach it directly.
+	// An action that saves first checks again once the save lands, because the
+	// pause can start in between: the text is on disk by then, so staying open
+	// loses nothing and the user can act again once the pause lifts.
 	const headerActionsRef = useRestartPauseInert<HTMLDivElement>();
 	const draftsListRef = useRestartPauseInert<HTMLDivElement>();
 
 	// --- Minimize handler ---
-	const handleMinimize = useCallback(async () => {
-		if (isRestartPaused()) return;
+	// Resolves to whether the modal is on its way out, so a caller only says the
+	// feedback was kept when it was.
+	const handleMinimize = useCallback(async (): Promise<boolean> => {
+		if (isRestartPaused()) return false;
 		// Persist the in-flight draft so it survives an app restart, not just the
 		// in-memory minimized state. If the write fails, do NOT minimize (which
 		// would hide the failure); keep the modal open so the error surfaces.
 		const { activeDraft, saveDraft } = useFeedbackDraftStore.getState();
 		if (activeDraft) {
 			const savedId = await saveDraft(activeDraft);
-			if (savedId === null) return;
+			if (savedId === null || isRestartPaused()) return false;
 		}
 
 		// Make sure the Feedback button is in the DOM so we have a target.
@@ -172,6 +177,7 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 				}, ANIMATION_MS);
 			});
 		});
+		return true;
 	}, [applyTransform, setLeftSidebarOpen, setMinimized]);
 
 	// --- Restore animation when store flips isMinimized → false while we're
@@ -217,8 +223,9 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 	const handleCloseRequest = useCallback(() => {
 		if (isRestartPaused()) return;
 		if (hasDraft) {
-			handleMinimize();
-			flashDraftKept();
+			void handleMinimize().then((minimizing) => {
+				if (minimizing) flashDraftKept();
+			});
 			return;
 		}
 		onClose();
@@ -236,7 +243,7 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 			const savedId = await saveDraft(activeDraft);
 			// Persist failed: keep the modal open (the editor surfaces the error)
 			// instead of closing and losing the in-memory draft.
-			if (savedId === null) return;
+			if (savedId === null || isRestartPaused()) return;
 		}
 		onClose();
 	}, [onClose]);
@@ -270,6 +277,7 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 				setShowDrafts(false);
 				return;
 			}
+			if (isRestartPaused()) return;
 		}
 		setShowDrafts(false);
 		useFeedbackDraftStore.getState().requestResume(id);

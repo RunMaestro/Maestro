@@ -231,4 +231,107 @@ describe('FeedbackModal while a restart has paused this window', () => {
 		await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
 		expect(saveDraft).toHaveBeenCalledWith(held);
 	});
+
+	describe('when the pause starts while a save is still in flight', () => {
+		let finishSave: (savedId: string | null) => void;
+
+		beforeEach(() => {
+			saveDraft.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						finishSave = resolve;
+					})
+			);
+		});
+
+		/** Let the save resolve, then every frame and timer a close would need. */
+		async function settle(savedId: string | null) {
+			finishSave(savedId);
+			await new Promise((resolve) => setTimeout(resolve, 60));
+		}
+
+		const isMinimized = () => useFeedbackDraftStore.getState().isMinimized;
+		const flash = () => useCenterFlashStore.getState().active;
+
+		it.each([
+			['X', () => fireEvent.click(closeButton())],
+			['Escape', () => fireEvent.keyDown(window, { key: 'Escape' })],
+			[
+				'a backdrop click',
+				() => fireEvent.click(screen.getByRole('dialog', { name: 'Send Feedback' })),
+			],
+			["the editor's minimize", () => editor.props?.onRequestMinimize?.()],
+		])('stays open after %s, and minimizes on the next one after release', async (_name, close) => {
+			renderModal();
+			close();
+			await waitFor(() => expect(saveDraft).toHaveBeenCalledTimes(1));
+
+			pause();
+			await settle('d1');
+			expect(isMinimized()).toBe(false);
+			expect(onClose).not.toHaveBeenCalled();
+			// The modal is still on screen, so it must not say it was put away.
+			expect(flash()).toBeNull();
+
+			release();
+			close();
+			await waitFor(() => expect(isMinimized()).toBe(true));
+			expect(saveDraft).toHaveBeenCalledTimes(2);
+		});
+
+		it('stays open after Save & Close, and closes on the next one after release', async () => {
+			renderModal();
+			const saveAndClose = () => {
+				fireEvent.click(screen.getByRole('button', { name: 'Discard feedback' }));
+				fireEvent.click(screen.getByRole('button', { name: 'Save & Close' }));
+			};
+			saveAndClose();
+			await waitFor(() => expect(saveDraft).toHaveBeenCalledTimes(1));
+
+			pause();
+			await settle('d1');
+			expect(onClose).not.toHaveBeenCalled();
+
+			release();
+			saveAndClose();
+			await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+		});
+
+		it('keeps the open draft when another was picked, and switches after release', async () => {
+			renderModal();
+			fireEvent.click(screen.getByRole('button', { name: 'View saved drafts' }));
+			const resumeOther = () => fireEvent.click(screen.getAllByTitle('Resume this draft')[1]);
+			resumeOther();
+			await waitFor(() => expect(saveDraft).toHaveBeenCalledTimes(1));
+
+			pause();
+			await settle('d1');
+			expect(useFeedbackDraftStore.getState().resumeDraftId).toBeNull();
+
+			release();
+			resumeOther();
+			await waitFor(() => expect(useFeedbackDraftStore.getState().resumeDraftId).toBe('d2'));
+		});
+	});
+
+	it('says the draft was kept once X has put the modal away', async () => {
+		renderModal();
+
+		fireEvent.click(closeButton());
+
+		await waitFor(() => expect(useFeedbackDraftStore.getState().isMinimized).toBe(true));
+		expect(useCenterFlashStore.getState().active?.message).toBe('Feedback kept');
+	});
+
+	it('does not say the draft was kept when saving it failed', async () => {
+		saveDraft.mockResolvedValueOnce(null);
+		renderModal();
+
+		fireEvent.click(closeButton());
+		await waitFor(() => expect(saveDraft).toHaveBeenCalledTimes(1));
+		await new Promise((resolve) => setTimeout(resolve, 60));
+
+		expect(useFeedbackDraftStore.getState().isMinimized).toBe(false);
+		expect(useCenterFlashStore.getState().active).toBeNull();
+	});
 });
