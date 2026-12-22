@@ -4,14 +4,15 @@
  *
  * The state is written ONLY from main (`stats:indexingUpdate`, and the one
  * `getIndexingState` read the host performs on mount, since a window can open
- * mid-scan). What the renderer owns is the presentation: a scan the user has
- * not seen yet opens as a modal, "Continue in background" turns it into the
- * corner card, and the card can be hidden for the rest of that scan.
+ * mid-scan). What the renderer owns is the presentation: every scan starts as
+ * the corner card, a click on the card (or the command palette) expands it to
+ * the modal, "Continue in background" shrinks it back, and the card can be
+ * hidden for the rest of that scan.
  *
- * Choosing background is remembered for the life of the window: a usage-data
- * upgrade runs as several scans back to back (global totals, then the session
- * list), and re-raising the modal for each one would undo the choice the user
- * just made.
+ * A scan never opens as the modal on its own. It starts without the user
+ * asking (an app launch, a dashboard open), it runs in the background
+ * whatever is on screen, and it blocks nothing, so taking the window over
+ * for it only costs the user their place.
  */
 
 import { create } from 'zustand';
@@ -26,8 +27,6 @@ export type StatsIndexingPresentation = 'modal' | 'card' | 'hidden';
 interface StatsIndexingStore {
 	state: StatsIndexingState;
 	presentation: StatsIndexingPresentation;
-	/** Set by the first "Continue in background"; later scans start as the card. */
-	preferBackground: boolean;
 	applyState: (state: StatsIndexingState) => void;
 	/** Modal -> corner card. The scan keeps running either way. */
 	sendToBackground: () => void;
@@ -41,16 +40,13 @@ const isScanVisible = (state: StatsIndexingState) => summarizeStatsIndexing(stat
 
 export const useStatsIndexingStore = create<StatsIndexingStore>()((set) => ({
 	state: EMPTY_STATS_INDEXING_STATE,
-	presentation: 'modal',
-	preferBackground: false,
+	presentation: 'card',
 	applyState: (next) =>
 		set((s) => {
 			const startedNow = !isScanVisible(s.state) && isScanVisible(next);
-			return startedNow
-				? { state: next, presentation: s.preferBackground ? 'card' : 'modal' }
-				: { state: next };
+			return startedNow ? { state: next, presentation: 'card' } : { state: next };
 		}),
-	sendToBackground: () => set({ presentation: 'card', preferBackground: true }),
+	sendToBackground: () => set({ presentation: 'card' }),
 	hideCard: () => set({ presentation: 'hidden' }),
 	bringToFront: () => set({ presentation: 'modal' }),
 }));
