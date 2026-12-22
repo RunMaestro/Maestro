@@ -39,6 +39,7 @@ import {
 	hasStandardApprovalChannel,
 	resolveTabPermissionMode,
 } from '../../../shared/agentMetadata';
+import { resolveHarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
 import { hasCapability } from '../../../shared/maestro-lib/providers/capabilities';
 import { buildDuplicateAgentInput } from '../../../shared/newAgentRecord';
 import { createMergedSession, getActiveTab } from '../../utils/tabHelpers';
@@ -223,16 +224,26 @@ type PermissionMode = ReturnType<typeof resolveTabPermissionMode>;
  * both conversations, so it may do no more than either tab could. Never left
  * unset: that means Full Access.
  */
-function mergedPermissionMode(...tabs: Array<AITab | undefined>): PermissionMode {
+function mergedPermissionMode(...tabs: AITab[]): PermissionMode {
 	const modes = tabs.map(resolveTabPermissionMode);
 	if (modes.includes('readonly')) return 'readonly';
 	return modes.includes('standard') ? 'standard' : 'full';
 }
 
-/** Whether an agent with the source's provider and settings can run in this mode, by the composer's rule. */
+/**
+ * Whether an agent with the source's provider and settings can run in this mode:
+ * the composer's rule, plus the Standard launches `handle-spawn` refuses over SSH.
+ */
 function canRunIn(mode: PermissionMode, source: Session): boolean {
 	if (mode === 'full') return true;
 	if (mode === 'readonly') return hasCapability(source.toolType, 'supportsReadOnlyMode');
+	const sshEnabled = source.sessionSshRemoteConfig?.enabled === true;
+	if (
+		sshEnabled &&
+		(source.toolType === 'claude-code' || resolveHarnessControlMode(source) === 'native')
+	) {
+		return false;
+	}
 	return (
 		hasCapability(source.toolType, 'supportsStandardPermissionMode') &&
 		hasStandardApprovalChannel({
@@ -240,24 +251,40 @@ function canRunIn(mode: PermissionMode, source: Session): boolean {
 			harnessControlMode: source.harnessControlMode,
 			codexTransport: source.codexTransport,
 			opencodeServer: useSettingsStore.getState().encoreFeatures.opencodeServer === true,
-			sshEnabled: source.sessionSshRemoteConfig?.enabled === true,
+			sshEnabled,
 		})
 	);
 }
 
 /**
- * Why a new agent cannot be created from this source, or null when it can. An
- * agent on a paired host has no SSH remote of its own, so a new agent would run
- * on this machine, in a directory that only exists on the host. And a provider
- * that lacks the merged tabs' mode would run with more access than they had.
+ * The permission mode a new agent made from this source runs in, or why none can
+ * be made. An agent on a paired host has no SSH remote of its own, so a new agent
+ * would run on this machine, in a directory that only exists on the host. A tab
+ * that is gone cannot say what it was allowed to do. And a provider that lacks the
+ * merged tabs' mode would run with more access than they had.
  */
-function newMergedAgentBlocker(source: Session, mode: PermissionMode): string | null {
+function planMergedAgent(
+	source: Session,
+	sourceTab: AITab | undefined,
+	targetTab: AITab | undefined
+): { permissionMode: PermissionMode } | { blocker: string } {
 	if (source.liftedTo && !source.sessionSshRemoteConfig?.enabled) {
-		return `${getSessionDisplayName(source)} runs on a paired host, so its tabs cannot be merged into a new agent. Merge into an existing tab instead.`;
+		return {
+			blocker: `${getSessionDisplayName(source)} runs on a paired host, so its tabs cannot be merged into a new agent. Merge into an existing tab instead.`,
+		};
 	}
-	return canRunIn(mode, source)
-		? null
-		: `${getAgentDisplayName(source.toolType)} has no ${getPermissionModeLabel(mode)} mode for this agent, so a new agent could not keep the merged tabs' permissions. Change their permission mode, or merge into an existing tab instead.`;
+	if (!sourceTab || !targetTab) {
+		return {
+			blocker:
+				'One of the merged tabs is no longer open, so no agent was created. Reopen it and merge again.',
+		};
+	}
+	const permissionMode = mergedPermissionMode(sourceTab, targetTab);
+	return canRunIn(permissionMode, source)
+		? { permissionMode }
+		: {
+				blocker: `${getAgentDisplayName(source.toolType)} has no ${getPermissionModeLabel(permissionMode)} mode for this agent, so a new agent could not keep the merged tabs' permissions. Change their permission mode, or merge into an existing tab instead.`,
+			};
 }
 
 /**
@@ -851,16 +878,17 @@ export function useMergeSessionWithSessions(
 			const targetTab = targetTabId
 				? targetSession.aiTabs.find((t) => t.id === targetTabId)
 				: getActiveTab(targetSession);
-			// Read live each time: a mode can change while grooming runs.
-			const readPermissionMode = () =>
-				mergedPermissionMode(
-					getSessionAiTab(sourceSession.id, sourceTabId) ?? sourceTab,
-					(targetTab && getSessionAiTab(targetSession.id, targetTab.id)) ?? targetTab
+			// Read live each time: a mode can change, or a tab close, while grooming runs.
+			const planNewAgent = () =>
+				planMergedAgent(
+					sourceSession,
+					getSessionAiTab(sourceSession.id, sourceTabId),
+					getSessionAiTab(targetSession.id, targetTab?.id)
 				);
-			const blocker = options.createNewSession
-				? newMergedAgentBlocker(sourceSession, readPermissionMode())
-				: null;
-			if (blocker) return { success: false, error: blocker };
+			if (options.createNewSession) {
+				const plan = planNewAgent();
+				if ('blocker' in plan) return { success: false, error: plan.blocker };
+			}
 
 			// Execute the merge
 			const result = await baseHook.startMerge({
@@ -878,9 +906,18 @@ export function useMergeSessionWithSessions(
 					// we need to spawn the agent process and add it to state
 
 					if (sourceTab && targetTab) {
-						const permissionMode = readPermissionMode();
-						const lateBlocker = newMergedAgentBlocker(sourceSession, permissionMode);
-						if (lateBlocker) return { success: false, error: lateBlocker };
+						const plan = planNewAgent();
+						if ('blocker' in plan) {
+							// startMerge already recorded a finished merge for an agent that will not exist.
+							const refused: MergeResult = { success: false, error: plan.blocker };
+							useOperationStore.getState().updateMergeTabState(sourceTabId, {
+								state: 'error',
+								progress: null,
+								result: refused,
+								error: plan.blocker,
+							});
+							return refused;
+						}
 
 						// Create merged session with proper initialization. Agent names are
 						// unique, so a second merge of the same pair gets a number.
@@ -914,7 +951,7 @@ export function useMergeSessionWithSessions(
 							...mergedSessionIdentity(sourceSession),
 							aiTabs: createdSession.aiTabs.map((tab) => ({
 								...tab,
-								...permissionModeFields(permissionMode),
+								...permissionModeFields(plan.permissionMode),
 							})),
 						};
 						const pendingMergedContext = describeMergedContext(

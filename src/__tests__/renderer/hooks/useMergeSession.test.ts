@@ -12,6 +12,7 @@ import { createMockSession as baseCreateMockSession } from '../../helpers/mockSe
 import type { MergeOptions } from '../../../renderer/components/MergeSessionModal';
 import * as contextGroomer from '../../../renderer/services/contextGroomer';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { useOperationStore } from '../../../renderer/stores/operationStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import type { SetStateAction } from 'react';
 import type { MergeRequest } from '../../../renderer/types/contextMerge';
@@ -1268,6 +1269,91 @@ describe('useMergeSessionWithSessions: Grok carry-over', () => {
 				const { created } = await mergeIntoNewAgent(source);
 
 				expect(created!.aiTabs[0].permissionMode).toBe('standard');
+			});
+
+			it.each<[string, ToolType, Partial<Session>, AITab['permissionMode'], boolean]>([
+				['Claude Code in Standard', 'claude-code', {}, 'standard', false],
+				['Claude Code in Read Only', 'claude-code', {}, 'readonly', true],
+				['Claude Code in Full Access', 'claude-code', {}, 'full', true],
+				[
+					'native control in Standard',
+					'qwen3-coder',
+					{ harnessControlMode: 'native' },
+					'standard',
+					false,
+				],
+				['Codex in Standard', 'codex', { codexTransport: 'app-server' }, 'standard', true],
+			])('over SSH: %s', async (_name, toolType, over, permissionMode, runs) => {
+				const source = sourceOn(toolType, {
+					...over,
+					sessionSshRemoteConfig: { enabled: true, remoteId: 'box' },
+				});
+				seed(source, target('claude-code', { permissionMode }));
+				const { merge, created } = await mergeIntoNewAgent(source);
+
+				expect(merge!.success).toBe(runs);
+				expect(created?.aiTabs[0].permissionMode).toBe(runs ? permissionMode : undefined);
+				if (!runs) expect(merge!.error).toContain('has no Standard mode for this agent');
+			});
+
+			describe('while the context is being groomed', () => {
+				const mergeWhile = async (source: Session, change: () => void) => {
+					seed(source, target('claude-code'));
+					vi.mocked(contextGroomer.contextGroomingService.groomContexts).mockImplementationOnce(
+						async () => {
+							change();
+							return { groomedLogs: question('groomed'), tokensSaved: 1, success: true };
+						}
+					);
+					return mergeIntoNewAgent(source, { ...intoNewAgent, groomContext: true });
+				};
+				const edit = (id: string, change: (session: Session) => Session) =>
+					useSessionStore.setState((state) => ({
+						sessions: state.sessions.map((session) =>
+							session.id === id ? change(session) : session
+						),
+					}));
+
+				it.each(['grok-source', 'target'])(
+					'refuses when the %s tab turned read-only and was then closed',
+					async (closed) => {
+						const { merge, created } = await mergeWhile(sourceOn('claude-code'), () => {
+							edit(closed, (session) => withMode(session, { permissionMode: 'readonly' }));
+							edit(closed, (session) => ({ ...session, aiTabs: [] }));
+						});
+
+						expect(merge).toEqual({
+							success: false,
+							error: expect.stringContaining('no longer open'),
+						});
+						expect(created).toBeUndefined();
+					}
+				);
+
+				it.each<[string, ToolType, (session: Session) => Session]>([
+					[
+						'turned read-only',
+						'hermes',
+						(session) => withMode(session, { permissionMode: 'readonly' }),
+					],
+					['was closed', 'claude-code', (session) => ({ ...session, aiTabs: [] })],
+				])(
+					'records the refusal as the merge result when a tab %s',
+					async (_name, toolType, change) => {
+						const source = sourceOn(toolType);
+						const { merge } = await mergeWhile(source, () => edit('target', change));
+
+						expect(merge!.success).toBe(false);
+						expect(useOperationStore.getState().mergeStates.get(source.aiTabs[0].id)).toMatchObject(
+							{
+								state: 'error',
+								progress: null,
+								result: { success: false, error: merge!.error },
+								error: merge!.error,
+							}
+						);
+					}
+				);
 			});
 
 			it('refuses when a tab turned read-only while the context was being groomed', async () => {
