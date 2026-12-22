@@ -21,8 +21,10 @@ Maestro features a three-panel layout:
 
 **Did You Know?** shows one feature tip when you launch Maestro. It is on by
 default in the main desktop window, helping you discover tools and shortcuts
-as you work. Once you have seen every tip, launch tips continue from the last
-one shown.
+as you work. Launch tips start after you have created an agent and used Maestro
+for about an hour, so they stay out of the way while you set up. You can open a
+tip yourself at any time. Once you have seen every tip, launch tips continue
+from the last one shown.
 
 - **Next** (or `Right Arrow`) browses to another tip. **Back** (or `Left Arrow`)
   returns to earlier cards, stopping at the first card shown this time.

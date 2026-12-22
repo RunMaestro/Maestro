@@ -542,7 +542,7 @@ function Discovery({ theme }: SettingsSectionProps) {
 					data-setting-id="general-did-you-know"
 					theme={theme}
 					title="Show 'Did You Know?' on launch"
-					description="Learn one Maestro feature each time you start the app. Open one any time from the command palette."
+					description="Learn one Maestro feature each time you start the app, once you have an agent and about an hour of use. Open one any time from the command palette."
 					checked={didYouKnowEnabled}
 					onChange={setDidYouKnowEnabled}
 					ariaLabel="Show 'Did You Know?' on launch"
