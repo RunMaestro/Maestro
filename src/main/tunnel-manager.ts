@@ -43,6 +43,8 @@ const INITIAL_BACKOFF_MS = 1000;
 const MAX_BACKOFF_MS = 30000;
 const MAX_CONSECUTIVE_FAILURES = 6;
 const STARTUP_TIMEOUT_MS = 30000;
+/** How long a SIGTERM gets before cloudflared is SIGKILLed (POSIX). */
+const SIGTERM_GRACE_MS = 3000;
 
 /** A quick tunnel prints its address; this pulls it out of cloudflared's log. */
 const QUICK_TUNNEL_URL_PATTERN = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i;
@@ -235,12 +237,16 @@ export class TunnelManager {
 			let metricsAddress: string | null = null;
 			let metricsBuffer = '';
 			const handleMetricsOutput = (data: Buffer) => {
-				metricsBuffer = (metricsBuffer + data.toString()).slice(-4096);
+				// Parse the whole buffer before trimming: one chunk can carry the
+				// address line plus more than the retained suffix.
+				metricsBuffer += data.toString();
 				metricsAddress = parseMetricsAddress(metricsBuffer);
 				if (metricsAddress) {
 					proc.stderr?.off('data', handleMetricsOutput);
 					proc.stdout?.off('data', handleMetricsOutput);
+					return;
 				}
+				metricsBuffer = metricsBuffer.slice(-4096);
 			};
 			proc.stderr?.on('data', handleMetricsOutput);
 			proc.stdout?.on('data', handleMetricsOutput);
@@ -324,9 +330,17 @@ export class TunnelManager {
 
 			this.process.on('exit', (code) => {
 				logger.info(`cloudflared exited with code ${code}`, 'TunnelManager');
-				// A replacement process may already own the watchdog; stop it only
-				// when this process is still the current one.
-				if (this.process === proc) this.stopHealthMonitor();
+				// A predecessor that outlived stop() (SIGKILL fallback) or was replaced
+				// must not touch the replacement's state. Settle only this attempt.
+				if (this.process !== proc) {
+					clearTimeout(timeout);
+					if (!resolved) {
+						resolved = true;
+						resolve({ success: false, error: `cloudflared exited unexpectedly (code ${code})` });
+					}
+					return;
+				}
+				this.stopHealthMonitor();
 				const exitError =
 					fatalError ??
 					this.healthRestartReason ??
@@ -440,6 +454,16 @@ export class TunnelManager {
 			} catch {
 				// Already dead - fine.
 			}
+			// A wedged cloudflared can ignore SIGTERM and never exit. Escalate so the
+			// restart that follows cannot wait forever on it.
+			const escalate = setTimeout(() => {
+				try {
+					proc.kill('SIGKILL');
+				} catch {
+					// Process may already be dead
+				}
+			}, SIGTERM_GRACE_MS);
+			proc.once('exit', () => clearTimeout(escalate));
 		}
 	}
 
@@ -490,7 +514,7 @@ export class TunnelManager {
 						}
 					}
 					resolve();
-				}, 3000);
+				}, SIGTERM_GRACE_MS);
 
 				proc.once('exit', () => {
 					clearTimeout(timeout);

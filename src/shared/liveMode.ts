@@ -56,7 +56,10 @@ export function describeTunnelHealth(health: TunnelHealth, now: number = Date.no
 		case 'checking':
 			return `checking${health.detail ? ` - ${health.detail}` : ''}`;
 		case 'healthy':
-			return `healthy${edges}`;
+			// A healthy state carries a detail only when the latest checks could not confirm it.
+			return health.detail
+				? `healthy, last check unconfirmed${edges} - ${health.detail}`
+				: `healthy${edges}`;
 		case 'unreachable': {
 			const since =
 				health.downSince === null

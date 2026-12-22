@@ -816,5 +816,62 @@ describe('TunnelManager', () => {
 			expect(mocks.probes.publicUrl).not.toHaveBeenCalled();
 			expect(tunnelManager.getStatus().health).toBeUndefined();
 		});
+
+		it('SIGKILLs a cloudflared that ignores the health restart SIGTERM', async () => {
+			const startPromise = tunnelManager.start(3000);
+			await new Promise((resolve) => setImmediate(resolve));
+			await establishQuickTunnel(mockProcess, 'stuck-host');
+			await startPromise;
+			mocks.probes.ready.mockResolvedValue({ verdict: 'down', detail: 'down', connections: 0 });
+			mocks.probes.publicUrl.mockResolvedValue({ verdict: 'down', detail: 'down' });
+
+			// Restart fires at 90s; the process ignores SIGTERM and never exits.
+			await vi.advanceTimersByTimeAsync(90_000);
+			expect(mockProcess.kill).toHaveBeenCalledWith('SIGTERM');
+			expect(mockProcess.kill).not.toHaveBeenCalledWith('SIGKILL');
+
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(mockProcess.kill).toHaveBeenCalledWith('SIGKILL');
+		});
+
+		it('finds the metrics address in a chunk longer than the retained suffix', async () => {
+			const startPromise = tunnelManager.start(3000);
+			await new Promise((resolve) => setImmediate(resolve));
+			mockProcess.stderr.emit(
+				'data',
+				Buffer.from(`INF Starting metrics server on 127.0.0.1:53552/metrics${'x'.repeat(5000)}\n`)
+			);
+			mockProcess.stderr.emit(
+				'data',
+				Buffer.from('INF |  https://long-chunk.trycloudflare.com  |\n')
+			);
+			await startPromise;
+
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(mocks.probes.ready).toHaveBeenCalledWith('127.0.0.1:53552');
+		});
+
+		it('a predecessor exit after stop() leaves the replacement alone', async () => {
+			const first = tunnelManager.start(3000);
+			await new Promise((resolve) => setImmediate(resolve));
+			// The predecessor ignores SIGTERM; stop() gives up after SIGKILL and returns.
+			const stopPromise = tunnelManager.stop();
+			await vi.advanceTimersByTimeAsync(3000);
+			await stopPromise;
+
+			const replacement = createMockProcess();
+			mocks.mockSpawn.mockReturnValueOnce(replacement);
+			void tunnelManager.start(3000);
+			await new Promise((resolve) => setImmediate(resolve));
+
+			// The late exit of the predecessor must not clear or restart anything.
+			mockProcess.emit('exit', null);
+			await expect(first).resolves.toMatchObject({ success: false });
+			// Inside the replacement's own startup window: nothing may restart or kill it.
+			await vi.advanceTimersByTimeAsync(20_000);
+			expect(mocks.mockSpawn).toHaveBeenCalledTimes(2);
+			expect(replacement.kill).not.toHaveBeenCalled();
+			expect(tunnelManager.getStatus().error).toBeNull();
+		});
 	});
 });

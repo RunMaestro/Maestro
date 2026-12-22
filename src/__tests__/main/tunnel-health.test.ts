@@ -221,4 +221,16 @@ describe('describeTunnelHealth', () => {
 			})
 		).toBe('healthy (1 edge connection)');
 	});
+
+	it('does not call a tunnel healthy when the latest checks could not confirm it', () => {
+		expect(
+			describeTunnelHealth({
+				state: 'healthy',
+				lastCheckedAt: 1,
+				downSince: null,
+				edgeConnections: null,
+				detail: 'public URL unreachable (ENETUNREACH)',
+			})
+		).toBe('healthy, last check unconfirmed - public URL unreachable (ENETUNREACH)');
+	});
 });
