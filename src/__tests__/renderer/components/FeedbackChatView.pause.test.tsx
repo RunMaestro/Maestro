@@ -22,7 +22,7 @@ import {
 import { resetStore } from '../../helpers/resetStores';
 import { mockTheme } from '../../helpers/mockTheme';
 
-const PAUSE_NOTICE = 'Maestro is getting ready to restart. Editing is paused for a moment.';
+const PAUSE_NOTICE = 'Maestro is getting ready to quit or restart. Editing is paused for a moment.';
 
 /** Each turn the editor sends waits here until the test answers it. */
 const turns = vi.hoisted(() => ({ pending: [] as Array<(result: unknown) => void> }));

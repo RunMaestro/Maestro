@@ -50,6 +50,7 @@ import type { MaestroCliManager } from '../maestro-cli-manager';
 import {
 	feedbackReportFingerprint,
 	isFeedbackCategory,
+	MAX_FEEDBACK_DRAFTS,
 	MAX_FEEDBACK_FIELD_LENGTH,
 	MAX_FEEDBACK_SUMMARY_LENGTH as MAX_SUMMARY_LENGTH,
 	type FeedbackAttachmentPayload as FeedbackAttachmentInput,
@@ -77,7 +78,6 @@ const LOG_CONTEXT = '[Feedback]';
 const FEEDBACK_REPO = 'RunMaestro/Maestro';
 const REPO_PROBE_TIMEOUT_MS = 15_000;
 const ATTACHMENTS_REPO = 'maestro-feedback-attachments';
-const MAX_DRAFTS = 30;
 const MAX_DRAFT_ATTACHMENTS = 5;
 const MAX_DRAFT_MESSAGES = 200;
 const MAX_DRAFT_MESSAGE_LENGTH = 20000;
@@ -1892,10 +1892,10 @@ export async function saveFeedbackDraft(
 			drafts.push(saved);
 		}
 		drafts.sort((a, b) => b.updatedAt - a.updatedAt);
-		const retained = drafts.slice(0, MAX_DRAFTS);
-		// A draft reported as saved must be on disk. The stamps above keep it in
-		// the newest MAX_DRAFTS; a stored stamp that is not a number can still
-		// sort it out, and then the save fails rather than claim text it dropped.
+		const retained = drafts.slice(0, MAX_FEEDBACK_DRAFTS);
+		// A draft reported as saved must be on disk. The stamps above keep it
+		// among the newest; a stored stamp that is not a number can still sort it
+		// out, and then the save fails rather than claim text it dropped.
 		if (!retained.some((d) => d.id === saved.id)) {
 			throw new Error('The Feedback draft could not be kept within the saved-draft limit.');
 		}

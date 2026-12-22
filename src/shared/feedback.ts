@@ -304,6 +304,9 @@ export type FeedbackRestartDraftRequest = 'save' | 'check' | 'release';
  */
 export const FEEDBACK_RESTART_DRAFT_PAUSE_MS = 30_000;
 
+/** How many Feedback drafts are stored. A save past it drops the oldest one. */
+export const MAX_FEEDBACK_DRAFTS = 30;
+
 /** Options for saving a Feedback draft. */
 export interface FeedbackDraftSaveOptions {
 	/**

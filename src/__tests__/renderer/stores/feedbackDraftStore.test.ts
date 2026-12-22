@@ -125,25 +125,26 @@ describe('feedbackDraftStore', () => {
 		expect(state.drafts).toEqual(drafts);
 	});
 
-	it('saveActiveDraft writes out whatever the open editor holds', async () => {
+	it('saveActiveDraftForRestart writes out whatever the open editor holds', async () => {
 		const snapshot = makeDraft({ id: '', inputDraft: 'half-written report' });
 		useFeedbackDraftStore.setState({ activeDraft: snapshot });
 		window.maestro.feedback.drafts.save.mockResolvedValue({ draft: makeDraft({ id: 'quit-1' }) });
 
-		const id = await useFeedbackDraftStore.getState().saveActiveDraft();
+		const saved = await useFeedbackDraftStore.getState().saveActiveDraftForRestart();
 
-		expect(id).toBe('quit-1');
+		expect(saved).toBe(true);
+		expect(useFeedbackDraftStore.getState().activeDraftId).toBe('quit-1');
 		expect(window.maestro.feedback.drafts.save).toHaveBeenCalledWith(
 			expect.objectContaining({ inputDraft: 'half-written report' })
 		);
 	});
 
-	it('saveActiveDraft is a no-op when the editor is empty', async () => {
+	it('saveActiveDraftForRestart is a no-op when the editor is empty', async () => {
 		useFeedbackDraftStore.setState({ activeDraft: null });
 
-		const id = await useFeedbackDraftStore.getState().saveActiveDraft();
+		const saved = await useFeedbackDraftStore.getState().saveActiveDraftForRestart();
 
-		expect(id).toBeNull();
+		expect(saved).toBe(true);
 		expect(window.maestro.feedback.drafts.save).not.toHaveBeenCalled();
 	});
 
@@ -179,14 +180,14 @@ describe('feedbackDraftStore', () => {
 
 		// A restart watcher saves the open draft; the user closes the editor and
 		// starts a new one before that save returns.
-		const saving = useFeedbackDraftStore.getState().saveActiveDraft();
+		const saving = useFeedbackDraftStore.getState().saveActiveDraftForRestart();
 		useFeedbackDraftStore.getState().reset();
 		useFeedbackDraftStore
 			.getState()
 			.setActiveDraft(makeDraft({ id: '', inputDraft: 'second', suggestedName: 'New' }));
 		finishSave({ draft: makeDraft({ id: 'A', inputDraft: 'first' }) });
 
-		expect(await saving).toBe('A');
+		expect(await saving).toBe(true);
 		const state = useFeedbackDraftStore.getState();
 		expect(state.activeDraftId).toBeNull();
 		expect(state.activeDraft?.id).toBe('');
@@ -312,7 +313,7 @@ describe('feedbackDraftStore', () => {
 			store.setActiveDraft(makeDraft({ id: '', inputDraft: 'new' }));
 			expect(unsaved()).toBe(true);
 
-			await store.saveActiveDraft();
+			await store.saveActiveDraftForRestart();
 			expect(unsaved()).toBe(false);
 
 			const current = useFeedbackDraftStore.getState().activeDraft!;

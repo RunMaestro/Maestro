@@ -9,8 +9,9 @@
  * "Quit when idle" watcher (decide when everything has finally gone quiet).
  *
  * Feedback drafts are deliberately absent. They persist to disk and are
- * resumable, and the quit handler writes the live editor out before asking this
- * question, so a draft is neither an operation to wait for nor work at risk.
+ * resumable, and every confirmed quit writes out the editor open in each window
+ * first (`saveSessionsAndConfirmQuit`), so a draft is neither an operation to
+ * wait for nor work at risk.
  */
 
 import { useSessionStore } from '../stores/sessionStore';
