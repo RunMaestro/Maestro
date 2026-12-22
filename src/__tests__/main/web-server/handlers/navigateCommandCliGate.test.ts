@@ -40,6 +40,8 @@ describe('navigate_command over the web bridge', () => {
 		['browse', { action: 'browse', address: 'https://example.com' }],
 		['file', { action: 'file', query: 'readme' }],
 		['type', { action: 'type', text: 'hello', submit: true }],
+		['press', { action: 'press', name: 'Delete', confirm: true }],
+		['look', { action: 'look' }],
 	])('refuses %s from a remote web client without reaching the renderer', async (_name, fields) => {
 		handleNavigate(ctx(), webClient, message(fields));
 		await vi.waitFor(() => expect(send).toHaveBeenCalled());

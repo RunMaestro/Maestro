@@ -163,10 +163,13 @@ export function operatorPlanActs(plan: OperatorPlan | null, reach: OperatorReach
  * where the listener is an agent. Moving the screen is. Typing is not: "run npm
  * test" and "type errors show up here" are what people say TO an agent, so
  * there they are its message. The one typing line that stays a command is one
- * that opened with "dictate", a word no request starts with.
+ * that opened with "dictate", a word no request starts with. Nor is a press of
+ * a name nobody has checked: "click the login button" is work for an agent, so
+ * only a tab already seen on screen is taken.
  */
 function actsWhileTalkingToAnAgent(action: OperatorAction): boolean {
 	if (action.kind === 'composer-input') return action.dictated === true;
+	if (action.kind === 'press') return action.seen === true;
 	return !OPERATOR_TYPING_KINDS.has(action.kind);
 }
 

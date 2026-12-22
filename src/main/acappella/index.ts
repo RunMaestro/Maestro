@@ -40,6 +40,7 @@ export {
 	readAgentRoster,
 } from './dispatch/route-executor';
 export {
+	createModalTabReader,
 	createPaletteCommandReader,
 	createRendererOperatorBridge,
 	createVoiceOperatorExecutor,

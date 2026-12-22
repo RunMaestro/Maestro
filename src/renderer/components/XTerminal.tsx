@@ -27,6 +27,7 @@ import { parseOsc52 } from '../utils/terminalClipboard';
 import { copyTextWithFlash } from '../utils/inlineCodeCopy';
 import { logger } from '../utils/logger';
 import { forwardKeyToMainHandler } from '../utils/keyForwarding';
+import { registerScrollDriver, terminalScrollDriver } from '../utils/scrollDrivers';
 import { useEventListener } from '../hooks/utils/useEventListener';
 import {
 	TERMINAL_SCROLLBACK_MAX_SAVE_WAIT_MS,
@@ -1165,6 +1166,11 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 		const titleChangeDisposable = onTitleChange ? term.onTitleChange(onTitleChange) : null;
 
 		terminalRef.current = term;
+		// `maestro-cli nav scroll` and the voice Operator move it through its buffer.
+		const unregisterScrollDriver = registerScrollDriver(
+			containerRef.current,
+			terminalScrollDriver(term)
+		);
 		fitAddonRef.current = fitAddon;
 		searchAddonRef.current = searchAddon;
 
@@ -1182,6 +1188,7 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 			linkProviderDisposable.dispose();
 			titleChangeDisposable?.dispose();
 			resizeObserver.disconnect();
+			unregisterScrollDriver();
 			if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current);
 			if (selectionCopyTimerRef.current) clearTimeout(selectionCopyTimerRef.current);
 			// Flush rather than drop a pending save: closing or snoozing the tab

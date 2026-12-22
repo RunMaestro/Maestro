@@ -8,7 +8,8 @@
  * a `go-to` reaches its agent with an empty prompt.
  *
  * It follows the session's rules for what a sentence heard without a press may
- * do. A `confirm` plan runs only with `yes`. Anything that would SUBMIT is typed
+ * do. A `confirm` plan runs only with `yes`, and so does a press of a button
+ * that stops, deletes or publishes something. Anything that would SUBMIT is typed
  * and left waiting unless `yes` was given: a terminal run ("run ls in the
  * terminal"), as a spoken one waits for "yes", and dictated words that end in
  * "and send it", which would otherwise put a prompt in front of an agent.
@@ -78,7 +79,15 @@ export async function sayOperatorLine(
 		const held = (heldRun || heldSend) && !options.yes;
 		const performed: OperatorAction = held ? { ...action, submit: false } : action;
 		try {
-			const result = await deps.operate(performed, { roster });
+			let result = await deps.operate(performed, { roster });
+			if (result.confirm) {
+				if (!options.yes) {
+					outcome = 'question';
+					line = result.spoken;
+					return false;
+				}
+				result = await deps.operate(result.confirm, { roster });
+			}
 			const ranHeld = held && result.ok;
 			steps.push({
 				action: action.kind,

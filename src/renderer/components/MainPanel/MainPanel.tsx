@@ -1221,6 +1221,7 @@ export const MainPanel = React.memo(
 			if (logViewerOpen) {
 				return (
 					<div
+						data-gesture-area="main"
 						className="flex-1 flex flex-col min-w-0 relative"
 						style={{ backgroundColor: theme.colors.bgMain }}
 					>
@@ -1244,6 +1245,7 @@ export const MainPanel = React.memo(
 			if (agentSessionsOpen && hasCapability('supportsSessionStorage')) {
 				return (
 					<div
+						data-gesture-area="main"
 						className="flex-1 flex flex-col min-w-0 relative"
 						style={{ backgroundColor: theme.colors.bgMain }}
 					>
@@ -1267,6 +1269,7 @@ export const MainPanel = React.memo(
 			if (memoryViewerOpen && hasCapability('supportsProjectMemory')) {
 				return (
 					<div
+						data-gesture-area="main"
 						className="flex-1 flex flex-col min-w-0 relative"
 						style={{ backgroundColor: theme.colors.bgMain }}
 					>
@@ -1475,6 +1478,7 @@ export const MainPanel = React.memo(
 			return (
 				<ErrorBoundary>
 					<div
+						data-gesture-area="main"
 						className="flex-1 h-full min-h-0 max-h-full flex flex-col relative isolate overflow-hidden"
 						style={{
 							minWidth: phone ? undefined : `${MAIN_PANEL_MIN_WIDTH}px`,

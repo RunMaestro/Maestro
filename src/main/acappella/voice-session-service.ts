@@ -384,6 +384,8 @@ export interface VoiceSessionServiceOptions {
 	 * Absent, the Operator still drives agents, tabs, panels and surfaces.
 	 */
 	getPaletteCommands?: () => Promise<PaletteCommandInfo[] | null>;
+	/** The tabs of the modal on top, so "show me the Anthropic usage" can mean one of them. */
+	getModalTabs?: () => Promise<string[]>;
 	/**
 	 * Every write to a terminal PTY, by process id (`{agentId}-terminal-{tabId}`).
 	 * Watched only while a typed command waits for "yes", so Enter pressed in
@@ -890,7 +892,7 @@ export class VoiceSessionService {
 		this.flash = options.flash;
 		this.navigate = options.navigate;
 		this.getComposerConfig = options.getUtteranceComposerConfig;
-		this.palette = new OperatorPaletteCache(options.getPaletteCommands);
+		this.palette = new OperatorPaletteCache(options.getPaletteCommands, options.getModalTabs);
 		this.watchTerminalInput = options.watchTerminalInput;
 		this.maxSpokenSentences = options.maxSpokenSentences ?? DEFAULT_MAX_SPOKEN_SENTENCES;
 		this.maxSentencesPerTurn = options.maxSentencesPerTurn;
@@ -3135,6 +3137,17 @@ export class VoiceSessionService {
 			return false;
 		}
 		if (!this.isCurrentTurn(turn)) return false;
+
+		// Held back until a yes: only the window knew what the button says. It ends
+		// a sequence, since the steps after it were said before the answer was.
+		if (result.confirm) {
+			await this.askOperatorQuestion(
+				result.spoken,
+				{ options: [{ label: result.spoken, action: result.confirm }], confirm: true },
+				turn
+			);
+			return false;
+		}
 
 		let spoken = result.spoken;
 		// A run that now waits for "yes" is a question, and a question ends a

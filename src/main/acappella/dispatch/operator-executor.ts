@@ -17,6 +17,8 @@
  *   - `open-file`       `maestro-cli nav file`: Fuzzy File Search's first hit
  *   - `browse`          `maestro-cli nav browse`: the browser tab in front
  *   - `dismiss`         `maestro-cli nav dismiss`: Escape on the modal on top
+ *   - `press`           `maestro-cli nav press`: what is on screen, by name. A
+ *                       button that needs a yes comes back as a question
  *   - `composer-input`  `maestro-cli nav type`: the box that has focus, or the
  *                       composer of the tab in front
  *   - `open-tab`        a new AI tab through the navigator; a terminal or a
@@ -62,6 +64,7 @@ import {
 	type NavigateResult,
 	type PaletteCommandInfo,
 } from '../../../shared/interfaceNavigation';
+import { describePress, describeScroll } from '../../../shared/interfaceGestures';
 import {
 	resolveUiSurface,
 	surfaceEncoreRefusal,
@@ -171,6 +174,23 @@ export function createPaletteCommandReader(
 	};
 }
 
+/**
+ * Reads the tabs of the modal on top (`maestro-cli nav look modal`), so "show
+ * me the Anthropic usage" can mean the tab the user is looking at. Never raises
+ * the window, and no modal open is an empty list.
+ */
+export function createModalTabReader(
+	getWindow: () => BrowserWindow | null
+): () => Promise<string[]> {
+	const navigate = createNavigateRequester(getWindow);
+	return async () => {
+		const result = await navigate({ action: 'look', area: 'modal' });
+		return (result.screen?.targets ?? [])
+			.filter((target) => target.kind === 'tab')
+			.map((target) => target.name);
+	};
+}
+
 export interface VoiceOperatorExecutorOptions {
 	/** `createVoiceNavigator`: the dispatch executor with an empty prompt. */
 	navigate: (decision: RouteDecision, roster: RosterAgent[]) => Promise<VoiceDispatchResult>;
@@ -264,8 +284,12 @@ export function createVoiceOperatorExecutor(
 		return { ok: true, spoken: line, quiet: true };
 	};
 
-	const navigate = async (request: NavigateRequest): Promise<OperatorResult> => {
-		const result = requireNavigated(await bridge.navigate(request));
+	const navigate = async (request: NavigateRequest): Promise<OperatorResult> =>
+		navigated(request, await bridge.navigate(request));
+
+	/** What an answered navigation is worth saying. */
+	const navigated = (request: NavigateRequest, answer: NavigateResult): OperatorResult => {
+		const result = requireNavigated(answer);
 		switch (request.action) {
 			case 'panel':
 				return quiet(describePanelChange(request, result.panels));
@@ -283,6 +307,15 @@ export function createVoiceOperatorExecutor(
 				return { ok: true, spoken: `${describeTyped(result)}.` };
 			case 'erase':
 				return { ok: true, spoken: `${describeErased(result)}.` };
+			case 'scroll':
+				// The user sees it move. Only a scroll with nowhere to go is worth a word.
+				return result.moved
+					? { ok: true, spoken: describeScroll(result.scroll), quiet: true }
+					: quiet(describeScroll(result.scroll));
+			case 'press':
+				return quiet(describePress(result.pressed, request.mode, result.moved === true));
+			case 'look':
+				return { ok: true, spoken: `${result.screen?.targets.length ?? 0} things on screen.` };
 			case 'unread-filter':
 				return {
 					ok: true,
@@ -370,6 +403,19 @@ export function createVoiceOperatorExecutor(
 
 			case 'dismiss':
 				return navigate({ action: 'dismiss' });
+
+			case 'press': {
+				const result = await bridge.navigate(action.request);
+				if (result.code === 'needs-confirm') {
+					const label = result.candidates?.[0] ?? action.request.name ?? 'that';
+					return {
+						ok: false,
+						spoken: `${label}. Say yes to confirm.`,
+						confirm: { ...action, request: { ...action.request, confirm: true } },
+					};
+				}
+				return navigated(action.request, result);
+			}
 
 			case 'open-tab': {
 				const front = await agentInFront();

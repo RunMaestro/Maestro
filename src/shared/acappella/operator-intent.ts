@@ -12,6 +12,8 @@
  *   - every row of the command palette (`maestro-cli nav commands`), which is
  *     what makes "anything Cmd+K lists" a thing a voice can do
  *   - the side panels, a file by name, and the browser tab in front
+ *   - what is on screen: a scroll, and a press of something by its name
+ *     (`operator-gestures.ts`)
  *
  * ## The rule that keeps it honest
  *
@@ -50,6 +52,7 @@ import {
 	type PanelMode,
 	type RightPanelTabId,
 } from '../interfaceNavigation';
+import { DESTRUCTIVE_LABEL } from '../interfaceGestures';
 import { normalizedEditSimilarity } from '../stringUtils';
 import { UI_SURFACES, type UiSurface } from '../uiSurfaces';
 import {
@@ -60,6 +63,7 @@ import {
 	stripNameNoise,
 	type OperatorAction,
 } from './operator';
+import { matchLoosePress, matchPress, matchScroll, matchSeenTab } from './operator-gestures';
 import type { RosterAgent } from './protocol';
 import { normalizeSpokenPhrase, spokenNumber } from './speech-text';
 
@@ -69,6 +73,8 @@ export interface OperatorIntentContext {
 	/** The command palette's rows. Empty until the window has answered once. */
 	commands?: readonly PaletteCommandInfo[];
 	surfaces?: readonly UiSurface[];
+	/** The tabs of the modal on top, by name, as last read. Empty when none is open. */
+	modalTabs?: readonly string[];
 	/**
 	 * The actions of the last Operator plan that ran to the end in this voice
 	 * session, for "again". Absent or empty, "again" is not a command.
@@ -83,7 +89,7 @@ export interface OperatorChoice {
 }
 
 export type OperatorPlan =
-	| { kind: 'run'; actions: OperatorAction[]; tentative?: false }
+	| { kind: 'run'; actions: OperatorAction[]; tentative?: boolean }
 	| { kind: 'confirm'; action: OperatorAction; question: string; tentative?: false }
 	| { kind: 'ask'; question: string; options: OperatorChoice[]; tentative?: boolean }
 	| { kind: 'refuse'; spoken: string; tentative: true };
@@ -125,9 +131,18 @@ function operatorActionKey(action: OperatorAction): string {
 					return `nav:file:${request.query}`;
 				case 'browse':
 					return `nav:browse:${request.address}`;
+				case 'scroll': {
+					const amount = request.amount ? `:${request.amount.count}:${request.amount.unit}` : '';
+					return `nav:scroll:${request.area ?? 'front'}:${request.direction}${amount}`;
+				}
 				default:
 					return `nav:${request.action}`;
 			}
+		}
+		case 'press': {
+			const { area, name, index, mode } = action.request;
+			const which = `${name ?? ''}${index !== undefined ? `#${index}` : ''}`;
+			return `${mode ?? 'press'}:${area ? `${area}/` : ''}${which}`;
 		}
 		case 'open-surface':
 			return `surface:${action.surface}${action.tab ? `/${action.tab}` : ''}`;
@@ -288,14 +303,6 @@ const INTERFACE_NOUNS = new Set(
 		' '
 	)
 );
-
-/**
- * Commands that remove, clear, reset or send something. A voice confirms these
- * first: a recogniser that turned "close the tab" into "close all tabs" must
- * not get to act on it.
- */
-const DESTRUCTIVE_LABEL =
-	/\b(?:remove|delete|clear|close all|close other|close tabs|reset|revert|push|pull|kill|quit|break apart|unlink|end voice|send all|import|export|publish|chaos|re-?auth\w*|curtains)\b/i;
 
 /**
  * Spoken names for surfaces, beyond the CLI aliases in `UI_SURFACES`. Kept here
@@ -528,6 +535,8 @@ function commandCandidates(commands: readonly PaletteCommandInfo[]): Candidate[]
 	for (const command of commands) {
 		if (!isVoiceCommand(command)) continue;
 		const action: OperatorAction = { kind: 'run-command', id: command.id, label: command.label };
+		// A voice confirms these first: a recogniser that turned "close the tab"
+		// into "close all tabs" must not get to act on it.
 		const destructive = DESTRUCTIVE_LABEL.test(command.label);
 		const plain = candidate(command.label, command.label, action, 2, destructive);
 		if (plain) out.push(plain);
@@ -1056,11 +1065,17 @@ function planSingle(utterance: string, context: OperatorIntentContext): Operator
 	const counted = splitCount(normalizeCommandText(utterance));
 	if (counted) return planRepeated(counted.command, counted.times, context);
 
+	const text = normalizeCommandText(utterance);
+	const seen = matchSeenTab(text, context.modalTabs, spokenNameScore);
+	if (seen) return { kind: 'run', actions: [seen] };
+
 	const exact = matchOperatorCommand(utterance, context.roster, context.surfaces ?? UI_SURFACES);
 	if (exact) return { kind: 'run', actions: [exact] };
 
-	const text = normalizeCommandText(utterance);
 	if (!text || text.split(' ').length > MAX_COMMAND_WORDS) return null;
+
+	const scroll = matchScroll(text);
+	if (scroll) return { kind: 'run', actions: [scroll] };
 
 	const panels = matchPanels(text);
 	// A lone "history" could be the start of a sentence; with a verb it is a command.
@@ -1077,6 +1092,9 @@ function planSingle(utterance: string, context: OperatorIntentContext): Operator
 	// it loses its second verb: "close that and open the right panel" has every
 	// word of Toggle Right Panel in it. The caller splits it and plans each step.
 	if (STEP_JOIN.test(text)) return null;
+
+	const pressed = matchPress(text);
+	if (pressed) return { kind: 'run', actions: [pressed] };
 
 	const tokens = tokenize(text);
 	if (tokens.content.length === 0) return null;
@@ -1096,6 +1114,15 @@ function planSingle(utterance: string, context: OperatorIntentContext): Operator
 	// being named is the one on top, so closing it is Escape.
 	if (tokens.verb === 'hide' && tokens.verbFirst && namesSurface(tokens, context)) {
 		return { kind: 'run', actions: [{ kind: 'dismiss' }] };
+	}
+
+	const loose = matchLoosePress(text);
+	if (loose) {
+		return {
+			kind: 'run',
+			actions: [loose.action],
+			...(loose.certain ? {} : { tentative: true }),
+		};
 	}
 
 	const openName = goName ? null : OPEN_NAME.exec(text)?.[1];
@@ -1227,10 +1254,10 @@ export function isRepeatSafeAction(action: OperatorAction): boolean {
 	if (action.kind === 'panel') return action.mode === 'toggle';
 	if (action.kind !== 'navigate') return false;
 	const kind = action.request.action;
-	return kind === 'agent' || kind === 'tab' || kind === 'unread';
+	return kind === 'agent' || kind === 'tab' || kind === 'unread' || kind === 'scroll';
 }
 
-/** Whether an action walks the agents, the tabs or the unread list: the only actions a count fits. */
+/** Whether an action walks the agents, the tabs or the unread list, or scrolls: the only actions a count fits. */
 export function isWalkAction(action: OperatorAction): boolean {
 	return action.kind === 'navigate' && isRepeatSafeAction(action);
 }
@@ -1336,7 +1363,7 @@ function planBreath(utterance: string, context: OperatorIntentContext): Operator
 /** The `maestro-cli nav` requests that only move what is on screen. */
 const INSTANT_NAVIGATIONS: ReadonlySet<NavigateRequest['action']> = new Set<
 	NavigateRequest['action']
->(['where', 'unread', 'agent', 'tab', 'unread-filter']);
+>(['where', 'unread', 'agent', 'tab', 'unread-filter', 'scroll']);
 
 /**
  * Whether one action may run the moment its sentence ends: it only changes what
@@ -1355,6 +1382,10 @@ function isInstantAction(action: OperatorAction): boolean {
 		case 'dismiss':
 		case 'report-working':
 			return true;
+		case 'press':
+			// A tab already read off the screen is a place. Any other name may be
+			// half said, and the button it stops at may be the wrong one.
+			return action.seen === true;
 		case 'run-command':
 		case 'open-file':
 		case 'browse':
@@ -1399,6 +1430,10 @@ const OPEN_VERBS: ReadonlySet<string> = new Set([
 	'exit',
 	'leave',
 	'cancel',
+	'scroll',
+	'press',
+	'click',
+	'tap',
 ]);
 
 /** Whether a sentence's last word leaves it open: "next tab and", "go to the", "close". */

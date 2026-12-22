@@ -322,6 +322,18 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli nav type "first line " --exact',
 	],
 	'nav erase': ['maestro-cli nav erase "first line "'],
+	'nav scroll': [
+		'maestro-cli nav scroll history down 10',
+		'maestro-cli nav scroll chat up half --json',
+		'maestro-cli nav scroll modal bottom',
+	],
+	'nav press': [
+		'maestro-cli nav press Anthropic Usage --in modal',
+		'maestro-cli nav press --nth 3 --in history',
+		'maestro-cli nav press src --expand --in files',
+	],
+	'nav look': ['maestro-cli nav look modal --json'],
+	'nav stream': ['echo "scroll history down 10" | maestro-cli nav stream'],
 	'window list': ['maestro-cli window list'],
 	'window move-agent': ['maestro-cli window move-agent <agent-id> --to new'],
 	'window move-group': ['maestro-cli window move-group <group-id> --to main'],

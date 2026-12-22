@@ -30,6 +30,7 @@ import type { RosterAgent } from './protocol';
 import { isConductorTarget, type RouteDecision } from './route-decision';
 import { normalizeSpokenPhrase, spokenNumber } from './speech-text';
 import { UI_SURFACES, type UiSurface } from '../uiSurfaces';
+import type { PressRequest } from '../interfaceGestures';
 import {
 	MAX_NAVIGATE_INDEX,
 	type NavigateDirection,
@@ -62,7 +63,7 @@ export type OperatorAction =
 	  }
 	/**
 	 * A keyboard walk or filter, as `maestro-cli nav` runs it: Next / Previous
-	 * Unread, Agent, and Tab, the unread filters, and "where am I".
+	 * Unread, Agent, and Tab, the unread filters, "where am I", and a scroll.
 	 */
 	| { kind: 'navigate'; request: NavigateRequest }
 	/** A modal or dashboard by its `maestro-cli open` name, optionally on one of its tabs. */
@@ -114,6 +115,13 @@ export type OperatorAction =
 			/** A terminal already chosen (the one a confirmed run was typed into). */
 			target?: OperatorTerminalTarget;
 	  }
+	/**
+	 * Press what is on screen by its name, as `maestro-cli nav press` does. `seen`
+	 * marks a name read off the screen before the sentence was planned (a tab of
+	 * the modal on top), so it is a command to whoever is listening; "press the
+	 * login button" said to an agent is work for the agent.
+	 */
+	| { kind: 'press'; request: PressRequest; seen?: true }
 	/** Say which agents are working right now. */
 	| { kind: 'report-working' };
 
@@ -150,6 +158,11 @@ export interface OperatorResult {
 	landing?: OperatorLanding;
 	/** Set by a `terminal-input`: the tab the text went to. */
 	terminal?: OperatorTerminalTarget;
+	/**
+	 * The action was held back because it needs a yes first (a button that stops,
+	 * deletes or publishes something). `spoken` asks; this is what a yes runs.
+	 */
+	confirm?: OperatorAction;
 }
 
 // ---------------------------------------------------------------------------
@@ -820,7 +833,7 @@ export function matchTerminalRunAnswer(utterance: string): TerminalRunAnswer {
 
 /**
  * Actions that reach past the interface: they run a palette row, browse the
- * open web, or open a file. A paired device may not trigger them, and a
+ * open web, open a file, or press whatever is on screen. A paired device may not trigger them, and a
  * model's guess may not run them without a spoken "yes". Mirrors the bridge's
  * `NAVIGATE_CLI_ONLY_ACTIONS` for the same actions.
  */
@@ -828,6 +841,7 @@ export const OPERATOR_REACHING_KINDS: ReadonlySet<OperatorAction['kind']> = new 
 	'run-command',
 	'browse',
 	'open-file',
+	'press',
 ]);
 
 /**

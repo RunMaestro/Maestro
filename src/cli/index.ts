@@ -1172,6 +1172,41 @@ registerGroup(
 			'Take text back off the end of the box `nav type` types into, only if it still ends with it',
 			navCmd.navErase,
 		],
+		'scroll <words...>': [
+			'Scroll one part of the window: [area] [direction] [amount] in any order, like `history down 10`, `chat up half`, `down 300px`, `tabs right 3`, `modal bottom`',
+			undefined,
+			navCmd.navScroll,
+			{
+				json: 'Output as JSON (moved, scroll: area, position, max, percent, atTop, atBottom, movedBy)',
+			},
+		],
+		'press [name...]': [
+			'Press what is on screen by the name it shows: an entry, a tab inside a modal, a button',
+			{
+				'--in <area>':
+					'Look only in: left | main | right | files | history | autorun | tabs | modal (opens a shut panel)',
+				'--nth <n>':
+					'Which one, when several share the name; with no name, which entry (a number or last)',
+				'--open': 'Also open what one click only selects, like a file in the Files panel',
+				'--expand': 'Expand it, unless it is expanded already',
+				'--collapse': 'Collapse it, unless it is collapsed already',
+				'--confirm': 'Press a button that stops, deletes or publishes something',
+			},
+			navCmd.navPress,
+			{ json: 'Output as JSON (moved, pressed: name, kind, area, selected, expanded)' },
+		],
+		'look [area...]': [
+			'Read what is on screen: where each part is scrolled to, and everything a press can name',
+			undefined,
+			navCmd.navLook,
+			{ json: 'Output as JSON (screen: modal, scrolls, targets)' },
+		],
+		stream: [
+			'Run gestures over one held-open connection: one per line on stdin (`scroll history down 10`, or a JSON request), one line of JSON out for each',
+			undefined,
+			() => navCmd.navStream(),
+			{ json: 'Always on: every answer is JSON' },
+		],
 	},
 	{ json: 'Output where the window landed as JSON' }
 );

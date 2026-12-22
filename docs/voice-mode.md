@@ -340,6 +340,25 @@ A sentence is run as a command only when a control explains every word that carr
 
 A command line does the same moves: `maestro-cli nav where`, `nav agent next`, `nav tab previous`, `nav agent 3`, `nav tab last`, `nav unread next`, `nav unread-filter <agents|tabs|both> <on|off|toggle>`, `nav panel <left|right> [open|close|toggle] [--tab <files|history|autorun>]`, `nav commands` (list the command palette), `nav run <command-id>`, `nav file <query>`, `nav browse <address>`, `nav dismiss`, and `nav type <text> [--submit]` (type into the box that has focus, or the composer of the tab in front). Tabs, terminals, and browsers open with `maestro-cli tab new`, `open-terminal`, and `open-browser`.
 
+#### Scrolling and pressing by voice
+
+Say it the way you would point at it:
+
+| Say                                                                    | What happens                                                           |
+| ---------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| "scroll down", "page up", "scroll up a bit", "scroll down half a page" | Scrolls the modal on top, or the main window when none is open         |
+| "scroll history down ten", "scroll the tabs right three"               | Moves that list by exactly that many entries. A shut panel opens first |
+| "go to the bottom", "top of the chat", "bottom of history"             | Goes to that end                                                       |
+| "show me the Anthropic usage", "open the tokens tab"                   | Switches to that tab when the modal on top has one by that name        |
+| "press refresh", "click share", "tap the third entry"                  | Presses what is on screen by the name it shows                         |
+| "open the third entry in history", "expand the src folder"             | Opens an entry by its place, or unfolds a row                          |
+
+A scroll that had nowhere to go says so on screen (_History did not move, at the bottom_). A button that stops, deletes, sends, or publishes something is never pressed on the first ask: Maestro says its name and _Say yes to confirm._ Only what is on screen can be pressed, so scroll to it first.
+
+In Tab and Agent mode a scroll runs, and so does a tab the open modal has. "Press the login button" goes to the agent there, because it is as likely to be work.
+
+The same gestures from a command line are `maestro-cli nav scroll history down 10`, `nav press "Anthropic Usage" --in modal`, and `nav look`. For gestures that follow each other fast, `maestro-cli nav stream` holds one connection open: write `scroll history down 10` on a line of its standard input and read one line of JSON back.
+
 #### Commands in every mode
 
 In **Tab** and **Agent** mode a sentence that is a whole interface command runs too: say "next tab", "next unread", or "collapse the left panel" while you talk to one tab and the window moves, with nothing sent to the agent. Only a command Maestro is sure of runs there. A sentence it is not sure of ("fix the next tab bug", "collapse the foo panel") goes to the agent word for word, and in these modes Maestro never asks which command you meant and never says it has no control for something. A command that removes something still asks _Say yes to confirm._ first.

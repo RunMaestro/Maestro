@@ -19,6 +19,8 @@
  *   - `type`           the focused box, found by dictation's own resolver
  *                      (`focusedDictationTarget`), or the composer of the tab
  *                      in front through `insertIntoAgentComposer`
+ *   - `scroll`, `press`, `look`  the gestures (`interfaceGestures.ts`), once
+ *                      the panel they name is open
  *
  * Next Agent lives in App's hook tree (it needs the Left Bar order, the nav
  * history, and group chats), so App registers it here, the arrangement
@@ -30,6 +32,7 @@
  */
 
 import { resolveFileTreeRoot } from '../../shared/fileTreeRoot';
+import type { GestureArea, GestureRequest } from '../../shared/interfaceGestures';
 import { isWebUrl } from '../../shared/urlRoutingHint';
 import {
 	navigateIndexOutOfRange,
@@ -65,6 +68,7 @@ import {
 import { isWebDesktop } from '../utils/runtimeContext';
 import { focusedDictationTarget } from './dictation';
 import { sendDraftMessages } from './draftMessages';
+import { runLook, runPress, runScroll } from './interfaceGestures';
 import { openAgentFile } from './openAgentFile';
 import {
 	eraseFromAgentComposer,
@@ -437,8 +441,37 @@ function eraseText(text: string): NavigateResult {
 	});
 }
 
-/** The verbs that wait on something: the palette to publish, a modal to agree to close, a box to render. */
-type AsyncNavigateAction = 'commands' | 'command' | 'dismiss' | 'type';
+/**
+ * Open the panel an area is in, when it is shut or turned to another tab.
+ * Answers whether that changed anything: a panel just opened is still drawing.
+ */
+function openGestureArea(area: GestureArea | undefined): boolean {
+	if (area === 'left' || area === 'right') return setPanel(area, 'open');
+	if (area === 'files' || area === 'history' || area === 'autorun') {
+		return setPanel('right', 'open', area);
+	}
+	return false;
+}
+
+/** Scroll, press or look, in a part of the window that is open by the time it runs. */
+async function runGesture(request: GestureRequest): Promise<NavigateResult> {
+	const opened = openGestureArea(request.area);
+	const outcome =
+		request.action === 'scroll'
+			? await runScroll(request, opened)
+			: request.action === 'press'
+				? await runPress(request, opened)
+				: await runLook(request, opened);
+	if (!outcome.ok) {
+		const { ok: _ok, ...refusal } = outcome;
+		return { success: false, ...refusal };
+	}
+	const { ok: _ok, moved, ...extra } = outcome;
+	return answer(moved === true, extra);
+}
+
+/** The verbs that wait on something: the palette to publish, a modal to agree to close, a box or a list to render. */
+type AsyncNavigateAction = 'commands' | 'command' | 'dismiss' | 'type' | GestureRequest['action'];
 
 /**
  * Run one validated navigation command and report where the window landed.
@@ -502,5 +535,9 @@ export function runNavigateCommand(
 			return typeText(request.text, request.submit === true, request.exact === true);
 		case 'erase':
 			return eraseText(request.text);
+		case 'scroll':
+		case 'press':
+		case 'look':
+			return runGesture(request);
 	}
 }

@@ -33,6 +33,9 @@ export const PALETTE_COMMANDS_FRESH_MS = 5_000;
 /** The longest a plan waits for the FIRST read of the command palette. */
 export const PALETTE_COMMANDS_FIRST_READ_MS = 1_500;
 
+/** The longest a plan waits to hear which modal is on top. It answers in a few milliseconds. */
+export const MODAL_TABS_READ_MS = 250;
+
 /**
  * The command palette's rows, as the planner sees them.
  *
@@ -50,9 +53,44 @@ export class OperatorPaletteCache {
 	private rowsKey = '';
 	private readAt = 0;
 	private refreshing: Promise<void> | null = null;
+	private tabs: readonly string[] = [];
 
-	/** @param read The window's palette, or null when it cannot answer. Absent: no palette. */
-	constructor(private readonly read?: () => Promise<PaletteCommandInfo[] | null>) {}
+	/**
+	 * @param read The window's palette, or null when it cannot answer. Absent: no palette.
+	 * @param readTabs The tabs of the modal on top. Absent: none are planned against.
+	 */
+	constructor(
+		private readonly read?: () => Promise<PaletteCommandInfo[] | null>,
+		private readonly readTabs?: () => Promise<string[]>
+	) {}
+
+	/** The tabs of the modal on top, as last read. */
+	get modalTabs(): readonly string[] {
+		return this.tabs;
+	}
+
+	/**
+	 * Read the modal on top again. Unlike the palette this is waited for every
+	 * time, briefly: a modal opens and closes between two sentences, and a tab
+	 * that is gone must not be planned against.
+	 */
+	private async refreshTabs(): Promise<void> {
+		if (!this.readTabs) return;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		this.tabs = await Promise.race([
+			this.readTabs().catch((error: unknown) => {
+				logger.warn(
+					`Could not read the modal on top for the Operator: ${(error as Error).message}`,
+					LOG_CONTEXT
+				);
+				return [];
+			}),
+			new Promise<string[]>((resolve) => {
+				timer = setTimeout(() => resolve([]), MODAL_TABS_READ_MS);
+			}),
+		]);
+		clearTimeout(timer);
+	}
 
 	/** The rows to plan with. Empty until the window has answered once. */
 	get commands(): readonly PaletteCommandInfo[] {
@@ -90,6 +128,10 @@ export class OperatorPaletteCache {
 	 * one refreshes behind the caller.
 	 */
 	async ready(): Promise<void> {
+		await Promise.all([this.readyCommands(), this.refreshTabs()]);
+	}
+
+	private async readyCommands(): Promise<void> {
 		if (!this.read) return;
 		if (Date.now() - this.readAt < PALETTE_COMMANDS_FRESH_MS) return;
 		const refresh = this.refresh();
@@ -114,6 +156,7 @@ function lineContext(
 	return {
 		roster,
 		commands: palette.commands,
+		...(palette.modalTabs.length ? { modalTabs: palette.modalTabs } : {}),
 		...(lastActions?.length ? { lastActions } : {}),
 	};
 }

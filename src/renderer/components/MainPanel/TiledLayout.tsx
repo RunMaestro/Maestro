@@ -1131,6 +1131,7 @@ function PaneFrame({
 			// Tags this pane's box so the drop-zone overlay can hit-test a tab drag
 			// against it (read via document.querySelectorAll in PaneDropZones).
 			data-pane-leaf-id={node.id}
+			data-pane-focused={isFocused || undefined}
 			style={{
 				// Accent ring on the focused pane; a plain border otherwise. Same
 				// accent token active/selected states use elsewhere - no hardcoded colors.

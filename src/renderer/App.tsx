@@ -3423,6 +3423,7 @@ function MaestroConsoleInner() {
 				logViewer={
 					logViewerOpen ? (
 						<div
+							data-gesture-area="main"
 							className="flex-1 flex flex-col min-w-0"
 							style={{ backgroundColor: theme.colors.bgMain }}
 						>
@@ -3449,6 +3450,7 @@ function MaestroConsoleInner() {
 					isGroupChatVisibleInWindow(groupChatInitiatorWindowId, currentWindowId) ? (
 						<Suspense fallback={null}>
 							<div
+								data-gesture-area="main"
 								className="flex-1 flex flex-col min-w-0 relative"
 								{...groupChatDropZone.dragHandlers}
 							>

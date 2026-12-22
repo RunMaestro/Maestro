@@ -2,7 +2,8 @@
  * Wire shape for the `navigate_command` message: moving around the interface
  * the way the keyboard does, from outside the renderer.
  *
- * Thirteen verbs, every one a keyboard action a person already has:
+ * Thirteen verbs, every one a keyboard action a person already has, and three
+ * gestures (what a hand on the trackpad does, `interfaceGestures.ts`):
  *
  *   - `where`          a read: which agent and tab the window is on, which
  *                      unread filters are on, and which side panels are open.
@@ -31,6 +32,10 @@
  *   - `erase`          take text back off the end of that same box, only when
  *                      the box still ends with exactly that text (Backspace over
  *                      it; voice dictation's "scratch that")
+ *   - `scroll`         move one part of the window, and say where it is now
+ *   - `press`          press what is on screen, by the name it shows
+ *   - `look`           a read: where each part is scrolled to, and what a press
+ *                      can name
  *
  * Two callers share it: `maestro-cli nav` and the A Cappella Operator ("next
  * agent", "show unread only", "collapse the left panel"). Both reach the
@@ -42,7 +47,29 @@
  * request, main validates it on the way through, and the renderer answers it.
  */
 
+import {
+	GESTURE_ACTIONS,
+	GESTURE_REFUSALS,
+	normalizeScreenReport,
+	normalizeScreenTarget,
+	normalizeScrollReport,
+	parseGestureRequest,
+	type GestureRefusal,
+	type GestureRequest,
+	type ScreenReport,
+	type ScreenTarget,
+	type ScrollReport,
+} from './interfaceGestures';
+import {
+	boundedText,
+	NAVIGATE_INDEX_ERROR,
+	oneOf,
+	parseNavigateIndex,
+	type NavigateIndex,
+} from './navigateFields';
 import { stripControlCharacters } from './stringUtils';
+
+export { MAX_NAVIGATE_INDEX, type NavigateIndex } from './navigateFields';
 
 export const NAVIGATE_COMMAND = 'navigate_command';
 export const NAVIGATE_COMMAND_RESULT = 'navigate_command_result';
@@ -61,19 +88,11 @@ export const NAVIGATE_ACTIONS = [
 	'dismiss',
 	'type',
 	'erase',
+	...GESTURE_ACTIONS,
 ] as const;
 export type NavigateAction = (typeof NAVIGATE_ACTIONS)[number];
 
 export type NavigateDirection = 'next' | 'previous';
-
-/**
- * A place in a list by position: 1-based (the first agent is 1), or `'last'`.
- * Counted on the list the keyboard walks, so "tab three" lands where Cmd+3 does.
- */
-export type NavigateIndex = number | 'last';
-
-/** The highest position an `agent` or `tab` index may name. */
-export const MAX_NAVIGATE_INDEX = 99;
 
 /** Which unread filter: the Left Bar's agent filter, the tab bar's, or both. */
 export const UNREAD_FILTER_SCOPES = ['agents', 'tabs', 'both'] as const;
@@ -129,7 +148,9 @@ export type NavigateRequest =
 	 */
 	| { action: 'type'; text: string; submit?: boolean; exact?: boolean }
 	/** Take `text` off the end of the focused box (or the composer), only if it ends with it. */
-	| { action: 'erase'; text: string };
+	| { action: 'erase'; text: string }
+	/** Scroll, press or look at what is on screen. */
+	| GestureRequest;
 
 /**
  * Where a `type` request put its text: a text box that had focus (a search
@@ -179,9 +200,12 @@ export interface PaletteCommandInfo {
 export interface NavigateResult {
 	success: boolean;
 	error?: string;
+	/** Set on a refused gesture: why, for a caller that acts on it. */
+	code?: GestureRefusal;
 	/**
 	 * Whether a move moved anything. False for an unread walk with nothing
 	 * unread, or a cycle with one agent; always false for `where` and filters.
+	 * For a `scroll` it is measured: true only when the view is somewhere else now.
 	 */
 	moved?: boolean;
 	location?: NavigateLocation;
@@ -193,7 +217,10 @@ export interface NavigateResult {
 	ran?: { id: string; label: string };
 	/** Answered by `file`: the file that opened, relative to the agent's Files root. */
 	file?: { path: string; name: string };
-	/** Answered by `file`: the next-best matches, for a caller that wants to offer them. */
+	/**
+	 * Answered by `file`: the next-best matches, for a caller that wants to offer
+	 * them. On a refused `press`, the nearest names that are on screen.
+	 */
 	candidates?: string[];
 	/** Answered by `browse`: the address the tab was pointed at. */
 	url?: string;
@@ -203,13 +230,19 @@ export interface NavigateResult {
 	typedLabel?: string;
 	/** Answered by `type`: whether the box was submitted after the text went in. */
 	submitted?: boolean;
+	/** Answered by `scroll`: where that part of the window is now. */
+	scroll?: ScrollReport;
+	/** Answered by `press`: what was pressed, in the state the press left it. */
+	pressed?: ScreenTarget;
+	/** Answered by `look`: what is on screen. */
+	screen?: ScreenReport;
 }
 
 /**
  * Actions a web-desktop browser may not send. They run a palette row, browse
- * the open web, open a file, or type into whatever box has focus on this
- * computer, so only the CLI (the user's own shell) gets
- * them over the bridge. A remote browser session can still move panels and agents.
+ * the open web, open a file, type into whatever box has focus on this computer,
+ * or press (or read) whatever is on its screen, so only the CLI (the user's own shell) gets
+ * them over the bridge. A remote browser session can still move panels and agents, and scroll.
  */
 export const NAVIGATE_CLI_ONLY_ACTIONS: ReadonlySet<string> = new Set([
 	'commands',
@@ -218,11 +251,9 @@ export const NAVIGATE_CLI_ONLY_ACTIONS: ReadonlySet<string> = new Set([
 	'file',
 	'type',
 	'erase',
+	'press',
+	'look',
 ]);
-
-function oneOf<T extends string>(values: readonly T[], value: unknown): value is T {
-	return typeof value === 'string' && (values as readonly string[]).includes(value);
-}
 
 /**
  * Validate a raw `navigate_command` message. Runs in main, between a CLI that
@@ -274,6 +305,7 @@ export function parseNavigateRequest(
 	}
 	if (action === 'type') return parseTypeRequest(message);
 	if (action === 'erase') return parseEraseRequest(message);
+	if (oneOf(GESTURE_ACTIONS, action)) return parseGestureRequest(action, message);
 	if (message.index !== undefined) {
 		if (action === 'unread') return { ok: false, error: 'The unread walk takes a direction only' };
 		if (message.direction !== undefined) {
@@ -281,10 +313,7 @@ export function parseNavigateRequest(
 		}
 		const index = parseNavigateIndex(message.index);
 		if (index === null) {
-			return {
-				ok: false,
-				error: `Index must be a whole number from 1 to ${MAX_NAVIGATE_INDEX}, or last`,
-			};
+			return { ok: false, error: NAVIGATE_INDEX_ERROR };
 		}
 		return { ok: true, request: { action, index } };
 	}
@@ -299,13 +328,6 @@ export function parseNavigateRequest(
 		};
 	}
 	return { ok: true, request: { action, direction } };
-}
-
-/** A whole number from 1 to {@link MAX_NAVIGATE_INDEX}, or `'last'`; null for anything else. */
-function parseNavigateIndex(value: unknown): NavigateIndex | null {
-	if (value === 'last') return 'last';
-	if (typeof value !== 'number' || !Number.isInteger(value)) return null;
-	return value >= 1 && value <= MAX_NAVIGATE_INDEX ? value : null;
 }
 
 /**
@@ -336,13 +358,6 @@ export function resolveNavigateIndex(index: NavigateIndex, count: number): numbe
 	if (count <= 0) return null;
 	if (index === 'last') return count - 1;
 	return index <= count ? index - 1 : null;
-}
-
-/** A trimmed, non-empty string no longer than `max`, or null. */
-function boundedText(value: unknown, max: number): string | null {
-	if (typeof value !== 'string') return null;
-	const text = value.trim();
-	return text.length > 0 && text.length <= max ? text : null;
 }
 
 /**
@@ -477,10 +492,15 @@ export function normalizeNavigateResult(raw: unknown): NavigateResult {
 		return { success: false, error: 'Invalid navigate response' };
 	}
 	const r = raw as Record<string, unknown>;
+	const candidates = Array.isArray(r.candidates)
+		? r.candidates.filter((entry): entry is string => typeof entry === 'string')
+		: [];
 	if (r.success !== true) {
 		return {
 			success: false,
 			error: typeof r.error === 'string' ? r.error : 'Navigate command failed',
+			...(oneOf(GESTURE_REFUSALS, r.code) ? { code: r.code } : {}),
+			...(candidates.length > 0 ? { candidates } : {}),
 		};
 	}
 	const filters =
@@ -495,9 +515,9 @@ export function normalizeNavigateResult(raw: unknown): NavigateResult {
 	const commands = normalizeCommands(r.commands);
 	const ran = normalizeNamed(r.ran, 'id', 'label');
 	const file = normalizeNamed(r.file, 'path', 'name');
-	const candidates = Array.isArray(r.candidates)
-		? r.candidates.filter((entry): entry is string => typeof entry === 'string')
-		: undefined;
+	const scroll = normalizeScrollReport(r.scroll);
+	const pressed = normalizeScreenTarget(r.pressed);
+	const screen = normalizeScreenReport(r.screen);
 	return {
 		success: true,
 		moved: r.moved === true,
@@ -507,11 +527,14 @@ export function normalizeNavigateResult(raw: unknown): NavigateResult {
 		...(commands ? { commands } : {}),
 		...(ran ? { ran } : {}),
 		...(file ? { file } : {}),
-		...(candidates && candidates.length > 0 ? { candidates } : {}),
+		...(candidates.length > 0 ? { candidates } : {}),
 		...(typeof r.url === 'string' ? { url: r.url } : {}),
 		...(r.typedInto === 'field' || r.typedInto === 'composer' ? { typedInto: r.typedInto } : {}),
 		...(typeof r.typedLabel === 'string' ? { typedLabel: r.typedLabel } : {}),
 		...(typeof r.submitted === 'boolean' ? { submitted: r.submitted } : {}),
+		...(scroll ? { scroll } : {}),
+		...(pressed ? { pressed } : {}),
+		...(screen ? { screen } : {}),
 	};
 }
 

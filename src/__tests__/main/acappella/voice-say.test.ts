@@ -293,3 +293,33 @@ describe('OperatorPaletteCache', () => {
 		expect(palette.commands).toBe(first);
 	});
 });
+
+describe('sayOperatorLine: a press the window holds back', () => {
+	const held: OperatorResult = {
+		ok: false,
+		spoken: 'Delete. Say yes to confirm.',
+		confirm: { kind: 'press', request: { action: 'press', name: 'delete', confirm: true } },
+	};
+	const operate = () =>
+		vi.fn(
+			async (action: OperatorAction): Promise<OperatorResult> =>
+				action.kind === 'press' && action.request.confirm
+					? { ok: true, spoken: 'Pressed Delete.' }
+					: held
+		);
+
+	it('asks without yes, and presses with it', async () => {
+		const asked = operate();
+		expect(await sayOperatorLine('press delete', door(asked))).toMatchObject({
+			outcome: 'question',
+			line: held.spoken,
+		});
+		expect(asked).toHaveBeenCalledTimes(1);
+
+		const pressed = operate();
+		expect(await sayOperatorLine('press delete', door(pressed), { yes: true })).toMatchObject({
+			outcome: 'ran',
+		});
+		expect(pressed).toHaveBeenLastCalledWith(held.confirm, expect.anything());
+	});
+});

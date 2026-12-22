@@ -138,6 +138,18 @@ export interface InstantPrefixLine {
  * table in `docs/voice-mode.md`, punctuated as a recogniser hands them over.
  */
 export const COMMAND_LINES: CommandLine[] = [
+	{ line: 'Scroll history down ten.', expect: 'nav:scroll:history:down:10:entry' },
+	{ line: 'Scroll down.', expect: 'nav:scroll:front:down' },
+	{ line: 'Scroll up a bit.', expect: 'nav:scroll:front:up:0.25:page' },
+	{ line: 'Scroll down half a page.', expect: 'nav:scroll:front:down:0.5:page' },
+	{ line: 'Scroll the tabs right three.', expect: 'nav:scroll:tabs:right:3:entry' },
+	{ line: 'Page down.', expect: 'nav:scroll:front:down:1:page' },
+	{ line: 'Go to the bottom.', expect: 'nav:scroll:front:bottom' },
+	{ line: 'Go back to the top of the chat.', expect: 'nav:scroll:main:top' },
+	{ line: 'Bottom of history.', expect: 'nav:scroll:history:bottom' },
+	{ line: 'Press refresh.', expect: 'press:refresh' },
+	{ line: 'Open the third entry in history.', expect: 'open:history/#3' },
+	{ line: 'Expand the src folder in the files panel.', expect: 'expand:files/src folder' },
 	{ line: 'Next tab.', expect: 'nav:tab:next' },
 	{ line: 'Next tab please.', expect: 'nav:tab:next' },
 	{ line: 'Go to the next tab.', expect: 'nav:tab:next' },
@@ -483,6 +495,17 @@ export const PENDING_CONTROL_CONTENT_LINES: string[] = [
  * words, then ordinary room talk that shares a word with a control.
  */
 export const REQUEST_LINES: string[] = [
+	'scroll down to the login section',
+	'scroll the list component into view when a row is added',
+	'page down should move by one screen',
+	'bottom of the page needs more padding',
+	'click handler on the save button is broken',
+	'tap targets are too small on mobile',
+	'press release for the launch',
+	'press on with the refactor',
+	'hit me with your best idea',
+	'pick a good name for the function',
+	'expand the test coverage',
 	'open a pull request for the settings change',
 	'close the gap between the header and the list',
 	'show me why the history panel flickers',

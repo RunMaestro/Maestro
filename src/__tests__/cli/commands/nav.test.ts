@@ -5,6 +5,7 @@
  * with the desktop's own text.
  */
 
+import { Readable } from 'node:stream';
 import { describe, it, expect, vi } from 'vitest';
 import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
@@ -19,7 +20,10 @@ import {
 	navDismiss,
 	navFile,
 	navPanel,
+	navPress,
 	navRun,
+	navScroll,
+	navStream,
 	navTab,
 	navType,
 	navUnread,
@@ -267,5 +271,59 @@ describe('maestro-cli nav', () => {
 		expect(spies.consoleErrorSpy.mock.calls[0][0]).toContain(
 			'Agent navigation is not available in this window'
 		);
+	});
+});
+
+describe('maestro-cli nav gestures', () => {
+	const spies = useCliProcessSpies({ exitBehavior: 'process.exit' }, () => {
+		sent = [];
+		stubDesktop();
+	});
+
+	it('sends a scroll said in words, and refuses a word it cannot place before dialling', async () => {
+		await navScroll(['history', 'down', '10'], { json: true });
+		expect(sent[0]).toMatchObject({
+			action: 'scroll',
+			area: 'history',
+			direction: 'down',
+			amount: { unit: 'entry', count: 10 },
+		});
+		await expect(navScroll(['histroy', 'down'], {})).rejects.toThrow('process.exit');
+		expect(spies.consoleErrorSpy.mock.calls[0][0]).toContain('histroy');
+		expect(sent).toHaveLength(1);
+	});
+
+	it('passes the refusal code and the near names to a script', async () => {
+		stubDesktop({ success: false, error: 'No', code: 'needs-confirm', candidates: ['Delete'] });
+		await expect(navPress(['delete'], { json: true })).rejects.toThrow('process.exit');
+		expect(JSON.parse(spies.consoleSpy.mock.calls[0][0])).toEqual({
+			success: false,
+			error: 'No',
+			code: 'needs-confirm',
+			candidates: ['Delete'],
+		});
+	});
+
+	it('sends the press flags as fields', async () => {
+		await navPress(['src'], { in: 'left panel', expand: true, nth: '2', confirm: true });
+		expect(sent[0]).toMatchObject({
+			action: 'press',
+			name: 'src',
+			area: 'left',
+			mode: 'expand',
+			index: 2,
+			confirm: true,
+		});
+	});
+
+	it('answers each line of a stream in order, over one connection', async () => {
+		vi.mocked(withMaestroClient).mockClear();
+		await navStream(
+			Readable.from(['scroll history down 3\nnonsense\n{"action":"press","name":"Tokens"}\n'])
+		);
+		const lines = spies.consoleSpy.mock.calls.map(([line]) => JSON.parse(line));
+		expect(lines.map((line) => line.success)).toEqual([undefined, true, false, true]);
+		expect(sent.map((message) => message.action)).toEqual(['scroll', 'press']);
+		expect(withMaestroClient).toHaveBeenCalledTimes(1);
 	});
 });

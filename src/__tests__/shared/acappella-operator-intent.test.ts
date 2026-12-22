@@ -826,3 +826,39 @@ describe('a count said on its own after a walk', () => {
 		expect(planCountTopUp('twice', { kind: 'panel', side: 'left', mode: 'toggle' })).toBeNull();
 	});
 });
+
+describe('planOperatorIntent: what is on screen', () => {
+	const modalTabs = ['Overview', 'Tokens', 'Anthropic Usage'];
+	const seen = (name: string) => ({
+		kind: 'run',
+		actions: [{ kind: 'press', request: { action: 'press', name, area: 'modal' }, seen: true }],
+	});
+
+	it('means the tab of the modal on top before a surface or an agent of that name', () => {
+		const withModal = { ...context, modalTabs };
+		expect(planOperatorIntent('Show me the Anthropic usage.', withModal)).toEqual(
+			seen('Anthropic Usage')
+		);
+		expect(planOperatorIntent('open the tokens tab', withModal)).toEqual(seen('Tokens'));
+		// Half a name is not the tab on screen.
+		expect(planOperatorIntent('show me the usage', withModal)).not.toEqual(seen('Anthropic Usage'));
+	});
+
+	it('holds a fold an agent could also be asked for as a guess', () => {
+		expect(plan('expand the test coverage')).toMatchObject({ kind: 'run', tentative: true });
+		expect(plan('expand the src folder')).not.toHaveProperty('tentative');
+	});
+
+	it('takes only a tab it has seen as a command while talking to an agent', () => {
+		const press = plan('press the login button')!;
+		expect(operatorPlanActs(press, 'full')).toBe(true);
+		expect(operatorPlanActs(press, 'certain')).toBe(false);
+		const tab = planOperatorIntent('show me the tokens', { ...context, modalTabs })!;
+		expect(operatorPlanActs(tab, 'certain')).toBe(true);
+	});
+
+	it('lets a scroll run at a pause, and never a press of an unseen name', () => {
+		expect(isInstantPlan(plan('scroll history down ten'))).toBe(true);
+		expect(isInstantPlan(plan('press refresh'))).toBe(false);
+	});
+});

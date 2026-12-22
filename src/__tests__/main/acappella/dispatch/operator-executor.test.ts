@@ -550,3 +550,56 @@ describe('Operator composer input', () => {
 		).rejects.toThrow('No agent is open to type into');
 	});
 });
+
+describe('createVoiceOperatorExecutor: gestures', () => {
+	const place = {
+		area: 'history' as const,
+		label: 'History',
+		axis: 'vertical' as const,
+		unit: 'pixel' as const,
+		position: 900,
+		max: 900,
+		percent: 100,
+		atTop: false,
+		atBottom: true,
+	};
+	const scroll = {
+		kind: 'navigate' as const,
+		request: { action: 'scroll' as const, area: 'history' as const, direction: 'down' as const },
+	};
+
+	it('says nothing over a scroll that moved, and flashes one that could not', async () => {
+		const moved = setup({ navigated: { moved: true, scroll: { ...place, movedBy: 300 } } });
+		expect(await moved.operate(scroll, { roster: ROSTER })).toMatchObject({
+			ok: true,
+			quiet: true,
+		});
+		expect(moved.bridge.flash).not.toHaveBeenCalled();
+
+		const stuck = setup({ navigated: { moved: false, scroll: { ...place, movedBy: 0 } } });
+		await stuck.operate(scroll, { roster: ROSTER });
+		expect(stuck.bridge.flash).toHaveBeenCalledWith(
+			expect.stringContaining('History did not move, at the bottom')
+		);
+	});
+
+	it('turns a guarded button into a question whose yes carries the confirmation', async () => {
+		const { operate } = setup({
+			navigated: {
+				success: false,
+				error: 'needs a yes',
+				code: 'needs-confirm',
+				candidates: ['Delete'],
+			},
+		});
+		const action = {
+			kind: 'press' as const,
+			request: { action: 'press' as const, name: 'delete' },
+		};
+		expect(await operate(action, { roster: ROSTER })).toEqual({
+			ok: false,
+			spoken: 'Delete. Say yes to confirm.',
+			confirm: { kind: 'press', request: { action: 'press', name: 'delete', confirm: true } },
+		});
+	});
+});
