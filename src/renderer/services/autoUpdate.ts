@@ -12,7 +12,7 @@
  */
 
 import { useBatchStore } from '../stores/batchStore';
-import { useFeedbackDraftStore } from '../stores/feedbackDraftStore';
+import { heldStoredDraftId, useFeedbackDraftStore } from '../stores/feedbackDraftStore';
 import { useGroupChatStore } from '../stores/groupChatStore';
 import { selectHasAnyRunnableQueuedWork, useSessionStore } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
@@ -40,6 +40,13 @@ import {
 } from '../../shared/autoUpdatePolicy';
 import { compareVersions } from '../../shared/pathUtils';
 import { ipcErrorMessage } from '../../shared/serializeError';
+import {
+	FEEDBACK_RESTART_DRAFT_PAUSE_MS,
+	type FeedbackRestartDraftCheckResult,
+	type FeedbackRestartDraftHoldReason,
+	type FeedbackRestartDraftReply,
+	type FeedbackRestartDraftSaveResult,
+} from '../../shared/feedback';
 
 const LOG_CONTEXT = '[AutoUpdate]';
 
@@ -214,8 +221,12 @@ export interface DeferredRestartOptions {
 
 /**
  * Save any open Feedback draft before a restart commits. A no-op when the
- * Feedback editor is empty. Returns `{ ok: false, message }` if the save fails
- * so the caller keeps Maestro open instead of discarding the user's draft.
+ * Feedback editor is empty; an editor with nothing it has not written leaves
+ * the stored copy as it is, writing its own back only if the draft limit
+ * dropped it; and a draft another window saved over meanwhile is kept, with
+ * this one saved beside it (see `saveActiveDraftForRestart`). Returns
+ * `{ ok: false, message }` if the save fails so the caller keeps Maestro open
+ * instead of discarding the user's draft.
  */
 export async function saveActiveFeedbackDraftForRestart(): Promise<
 	{ ok: true; revision: number } | { ok: false; message: string }
@@ -223,8 +234,8 @@ export async function saveActiveFeedbackDraftForRestart(): Promise<
 	const store = useFeedbackDraftStore.getState();
 	const revision = store.draftRevision;
 	if (!store.activeDraft) return { ok: true, revision };
-	const savedId = await store.saveActiveDraft();
-	if (!savedId) {
+	const saved = await store.saveActiveDraftForRestart();
+	if (!saved) {
 		return {
 			ok: false,
 			message:
@@ -233,6 +244,162 @@ export async function saveActiveFeedbackDraftForRestart(): Promise<
 		};
 	}
 	return { ok: true, revision };
+}
+
+/**
+ * Answer main when a restart started in another window reaches this window's
+ * Feedback draft: `save` saves it the way the starting window saves its own;
+ * `check` pauses the Feedback editor and reports the draft revision, so main
+ * can tell whether the draft changed after that save, knowing it cannot change
+ * again before the restart commits, plus the stored draft the editor holds
+ * and whether a reply or image is still on its way into it; `release` lifts
+ * the pause for a restart that is not going ahead. Installed once per app
+ * window; returns the unsubscribe.
+ */
+export function installFeedbackDraftRestartResponder(): () => void {
+	return window.maestro.feedback.drafts.onRestartRequest(async (request, responseChannel) => {
+		let reply: FeedbackRestartDraftReply;
+		if (request === 'save') {
+			const saved = await saveActiveFeedbackDraftForRestart();
+			reply = saved.ok
+				? {
+						ok: true,
+						revision: saved.revision,
+						hasDraft: useFeedbackDraftStore.getState().activeDraft !== null,
+					}
+				: { ok: false, error: saved.message };
+		} else {
+			const store = useFeedbackDraftStore.getState();
+			// Paused in the same call as the revision is read, so nothing can
+			// change the draft between the answer and the pause.
+			if (request === 'check') store.pauseForRestart(FEEDBACK_RESTART_DRAFT_PAUSE_MS);
+			else store.releaseRestartPause();
+			const state = useFeedbackDraftStore.getState();
+			reply = {
+				ok: true,
+				revision: state.draftRevision,
+				hasDraft: state.activeDraft !== null,
+				// The pause stops typing, not a reply or image already on its way,
+				// and the stored draft this editor holds must still be on disk.
+				draftId: heldStoredDraftId(state),
+				busy: state.draftWorkPending,
+			};
+		}
+		window.maestro.feedback.drafts.sendRestartResponse(responseChannel, reply);
+	});
+}
+
+/** What a restart held by another window's Feedback draft tells the user. */
+const OTHER_WINDOW_DRAFT_MESSAGE: Record<FeedbackRestartDraftHoldReason, string> = {
+	'save-failed':
+		'Could not save the Feedback draft open in another Maestro window. Save it there, then try again.',
+	'no-answer': 'Another Maestro window did not respond about its Feedback draft. Try again.',
+};
+
+/** A Feedback draft that a reply or image is still on its way into. */
+const OWN_DRAFT_BUSY_MESSAGE =
+	'Your Feedback draft is still receiving a reply or an image. Try again once it finishes.';
+const OTHER_WINDOW_DRAFT_BUSY_MESSAGE =
+	'The Feedback draft in another Maestro window is still receiving a reply or an image. Try again once it finishes.';
+
+/**
+ * A Feedback draft open in an editor that is no longer stored: the draft limit
+ * dropped it when another save added a draft. The next attempt saves it again.
+ */
+const DRAFT_MISSING_MESSAGE =
+	'A Feedback draft open in Maestro was no longer saved. Try again to save it before restarting.';
+
+/**
+ * How long before the other windows' Feedback editor pauses run out the
+ * restart stops counting on them: past this it holds instead of committing.
+ */
+const OTHER_WINDOW_PAUSE_MARGIN_MS = 5_000;
+
+/** A restart that took so long to get ready that those pauses may have ended. */
+const OTHER_WINDOW_PAUSE_EXPIRED_MESSAGE =
+	'The restart took too long to get ready, so the other windows are no longer held. Try again.';
+
+/**
+ * Have every other app window save its open Feedback draft. Never throws: a
+ * call that fails holds the restart as a window that did not answer would.
+ */
+async function saveOtherWindowFeedbackDrafts(): Promise<FeedbackRestartDraftSaveResult> {
+	try {
+		return await window.maestro.feedback.drafts.saveOpenForRestart();
+	} catch (error) {
+		logger.warn(`${LOG_CONTEXT} Could not ask other windows to save Feedback drafts`, undefined, {
+			error: String(error),
+		});
+		return { ok: false, reason: 'no-answer' };
+	}
+}
+
+/**
+ * Whether any other window's Feedback draft changed since
+ * {@link saveOtherWindowFeedbackDrafts}. Never throws: a call that fails counts
+ * as a window that did not answer.
+ */
+async function checkOtherWindowFeedbackDrafts(
+	savedRevisions: Record<string, number>,
+	ownDraftId: string | null
+): Promise<FeedbackRestartDraftCheckResult> {
+	try {
+		return await window.maestro.feedback.drafts.checkOpenForRestart(savedRevisions, ownDraftId);
+	} catch (error) {
+		logger.warn(`${LOG_CONTEXT} Could not check other windows' Feedback drafts`, undefined, {
+			error: String(error),
+		});
+		return 'no-answer';
+	}
+}
+
+/**
+ * Lift the pause a check put on the other windows' Feedback editors. Never
+ * throws: a window it does not reach lifts the pause on its own when it runs
+ * out.
+ */
+async function releaseOtherWindowFeedbackDrafts(): Promise<void> {
+	try {
+		await window.maestro.feedback.drafts.releaseOpenForRestart();
+	} catch (error) {
+		logger.warn(`${LOG_CONTEXT} Could not release other windows' Feedback drafts`, undefined, {
+			error: String(error),
+		});
+	}
+}
+
+/**
+ * A restart a Feedback draft holds back. One the user forced stops and says
+ * why; an unattended one returns to waiting and tries again, carrying the
+ * reason for the Update dialog to show.
+ */
+function feedbackDraftHold(force: boolean, message: string): DeferredRestartResult {
+	if (force) return { ok: false, stage: 'draft', message };
+	return {
+		ok: false,
+		stage: 'busy',
+		decision: { action: 'wait', reason: 'interactive-work', sessionIds: [] },
+		reason: message,
+	};
+}
+
+/**
+ * A restart held because a Feedback draft changed while it prepared. One the
+ * user forced stops and says so; an unattended one returns to waiting.
+ */
+function feedbackDraftChangedHold(force: boolean): DeferredRestartResult {
+	if (force) {
+		return {
+			ok: false,
+			stage: 'draft',
+			message: 'Your Feedback draft changed while preparing to restart. Try again.',
+		};
+	}
+	return {
+		ok: false,
+		stage: 'busy',
+		decision: { action: 'wait', reason: 'interactive-work', sessionIds: [] },
+	};
 }
 
 async function discardAttemptCheckpoints(
@@ -362,9 +529,18 @@ export async function performDeferredRestart(
 	decision: Extract<AutoUpdateRestartDecision, { action: 'restart' }>,
 	options?: DeferredRestartOptions
 ): Promise<DeferredRestartResult> {
-	const attempt = await runExclusiveRestartAttempt(() =>
-		performDeferredRestartExclusive(mode, decision, options)
-	);
+	const attempt = await runExclusiveRestartAttempt(async () => {
+		const pause: OtherWindowPause = { requested: false };
+		let result: DeferredRestartResult | undefined;
+		try {
+			result = await performDeferredRestartExclusive(mode, decision, options, pause);
+			return result;
+		} finally {
+			// Once the other windows' Feedback editors are paused, every way out
+			// but the commit lifts the pause.
+			if (pause.requested && !result?.ok) await releaseOtherWindowFeedbackDrafts();
+		}
+	});
 	if (!attempt.acquired) {
 		return {
 			ok: false,
@@ -375,10 +551,16 @@ export async function performDeferredRestart(
 	return attempt.value;
 }
 
+/** Whether a restart attempt has paused the other windows' Feedback editors. */
+interface OtherWindowPause {
+	requested: boolean;
+}
+
 async function performDeferredRestartExclusive(
 	mode: RestartPendingMode,
 	decision: Extract<AutoUpdateRestartDecision, { action: 'restart' }>,
-	options?: DeferredRestartOptions
+	options: DeferredRestartOptions | undefined,
+	pause: OtherWindowPause
 ): Promise<DeferredRestartResult> {
 	const attemptId = generateId();
 	const runningAtStart = snapshotRunningAutoRuns();
@@ -405,8 +587,21 @@ async function performDeferredRestartExclusive(
 		}
 	}
 
-	// Save any live Feedback draft before touching checkpoints or quitting so a
-	// deferred restart never discards an unsaved draft.
+	const force = options?.force === true;
+
+	// A reply or image still on its way into this window's Feedback draft
+	// would land after the save, and the restart would lose it. Wait for it
+	// here, before the other windows are asked to save or paused for nothing.
+	if (useFeedbackDraftStore.getState().draftWorkPending) {
+		logger.info(
+			`${LOG_CONTEXT} Feedback draft is still receiving a reply or image; ${mode} restart postponed`
+		);
+		return feedbackDraftHold(force, OWN_DRAFT_BUSY_MESSAGE);
+	}
+
+	// Save every window's live Feedback draft before touching checkpoints or
+	// quitting so a deferred restart never discards an unsaved draft. This
+	// window saves its own; main asks each other app window to save its own.
 	const draftResult = await saveActiveFeedbackDraftForRestart();
 	if (!draftResult.ok) {
 		logger.warn(
@@ -419,6 +614,18 @@ async function performDeferredRestartExclusive(
 		return { ok: false, stage: 'draft', message: draftResult.message };
 	}
 	const savedDraftRevision = draftResult.revision;
+	if (options?.isCancelled?.()) {
+		return { ok: false, stage: 'cancelled' };
+	}
+	const otherDrafts = await saveOtherWindowFeedbackDrafts();
+	if (!otherDrafts.ok) {
+		logger.warn(
+			`${LOG_CONTEXT} Could not save a Feedback draft in another window; ${mode} restart postponed`,
+			undefined,
+			{ reason: otherDrafts.reason }
+		);
+		return feedbackDraftHold(force, OTHER_WINDOW_DRAFT_MESSAGE[otherDrafts.reason]);
+	}
 	if (options?.isCancelled?.()) {
 		return { ok: false, stage: 'cancelled' };
 	}
@@ -474,8 +681,6 @@ async function performDeferredRestartExclusive(
 		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
 		return { ok: false, stage: 'cancelled' };
 	}
-
-	const force = options?.force === true;
 
 	// Re-evaluate idle state for BOTH update and relaunch after async saves/flushes
 	// unless this is an explicit force restart from the dialog.
@@ -566,15 +771,62 @@ async function performDeferredRestartExclusive(
 		}
 	}
 
-	// Re-check Cue and terminal work on EVERY path (both with and without saved
-	// Auto Runs) right before the final synchronous check, catching commands
-	// started during the commit await or while another terminal was scanning.
 	if (options?.isCancelled?.()) {
 		disarmQuitSave();
 		const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
 		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
 		return { ok: false, stage: 'cancelled' };
 	}
+
+	// Order: the other windows' draft check, then the terminal and Cue check as
+	// the last await. Answering pauses each window's Feedback editor, and a
+	// window with a reply or image still on its way into its draft holds the
+	// restart, so a draft that has not changed by now cannot change before the
+	// commit. The same check confirms every draft an editor holds, this
+	// window's included, is still stored: another window's save can trim one
+	// out at the draft limit. A shell command started during an await after
+	// the terminal check would be seen by no later check and killed by the
+	// restart, so that check stays last. The pauses run out on their own, so
+	// the commit below also checks they still hold, on the monotonic clock
+	// their timers run on: a wall clock set back would hide that they ended.
+	pause.requested = true;
+	const pauseDeadline =
+		performance.now() + FEEDBACK_RESTART_DRAFT_PAUSE_MS - OTHER_WINDOW_PAUSE_MARGIN_MS;
+	const otherDraftsCheck = await checkOtherWindowFeedbackDrafts(
+		otherDrafts.revisions,
+		heldStoredDraftId(useFeedbackDraftStore.getState())
+	);
+	if (otherDraftsCheck !== 'unchanged') {
+		disarmQuitSave();
+		const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
+		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
+		switch (otherDraftsCheck) {
+			case 'no-answer':
+				logger.info(
+					`${LOG_CONTEXT} Another window did not confirm its Feedback draft; returning to waiting`
+				);
+				return feedbackDraftHold(force, OTHER_WINDOW_DRAFT_MESSAGE['no-answer']);
+			case 'busy':
+				logger.info(
+					`${LOG_CONTEXT} Another window's Feedback draft is still receiving a reply or image; returning to waiting`
+				);
+				return feedbackDraftHold(force, OTHER_WINDOW_DRAFT_BUSY_MESSAGE);
+			case 'missing':
+				logger.info(
+					`${LOG_CONTEXT} An open Feedback draft is no longer stored; returning to waiting`
+				);
+				return feedbackDraftHold(force, DRAFT_MISSING_MESSAGE);
+			case 'changed':
+				logger.info(
+					`${LOG_CONTEXT} Feedback draft edited during preparation; returning to waiting`
+				);
+				return feedbackDraftChangedHold(force);
+		}
+	}
+
+	// Re-check Cue and terminal work on EVERY path (both with and without saved
+	// Auto Runs) right before the final synchronous check, catching commands
+	// started during the commit await or while another terminal was scanning.
 	if (!force && ((await isCueRunActive()) || (await hasActiveTerminalWork()))) {
 		disarmQuitSave();
 		const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
@@ -595,23 +847,30 @@ async function performDeferredRestartExclusive(
 		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
 		return { ok: false, stage: 'cancelled' };
 	}
+	if (useFeedbackDraftStore.getState().draftWorkPending) {
+		disarmQuitSave();
+		const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
+		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
+		logger.info(
+			`${LOG_CONTEXT} Feedback draft started receiving a reply or image during preparation; returning to waiting`
+		);
+		return feedbackDraftHold(force, OWN_DRAFT_BUSY_MESSAGE);
+	}
 	if (useFeedbackDraftStore.getState().draftRevision !== savedDraftRevision) {
 		disarmQuitSave();
 		const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
 		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
 		logger.info(`${LOG_CONTEXT} Feedback draft edited during preparation; returning to waiting`);
-		if (force) {
-			return {
-				ok: false,
-				stage: 'draft',
-				message: 'Your Feedback draft changed while preparing to restart. Try again.',
-			};
-		}
-		return {
-			ok: false,
-			stage: 'busy',
-			decision: { action: 'wait', reason: 'interactive-work', sessionIds: [] },
-		};
+		return feedbackDraftChangedHold(force);
+	}
+	if (performance.now() >= pauseDeadline) {
+		disarmQuitSave();
+		const discarded = await discardAttemptCheckpoints(attemptId, savedAutoRuns);
+		if (!discarded.ok) return { ok: false, stage: 'checkpoint', error: discarded.error };
+		logger.info(
+			`${LOG_CONTEXT} Other windows' Feedback pauses may have ended; returning to waiting`
+		);
+		return feedbackDraftHold(force, OTHER_WINDOW_PAUSE_EXPIRED_MESSAGE);
 	}
 	if (!force) {
 		const syncDecision = decideAutoUpdateRestart(

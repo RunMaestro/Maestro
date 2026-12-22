@@ -841,6 +841,8 @@ export function setupDeferredIpcHandlers(deps: IpcBootstrapDependencies): void {
 		debugPackageDeps: deps.debugPackageDeps,
 		// Lets the feedback conversation prompt say whether maestro-cli is installed.
 		getMaestroCliManager: () => deps.maestroCliManager,
+		// A restart saves the Feedback draft open in every app window first.
+		getAppWindows: () => deps.windowRegistry.getAppWindows(),
 	});
 }
 

@@ -940,7 +940,7 @@ entry needs a stated reason, the same way a Covered row needs a verb.
   only one idle quit or restart request stays armed at a time). Reuses
   `evaluateAutoUpdateRestart` (including running terminal and `!` shell
   commands across all windows, Cue runs, and busy group chats;
-  `useRestartWhenIdle` saves any open Feedback draft, stages long resumable
+  `useRestartWhenIdle` saves the open Feedback draft in every window, stages long resumable
   Auto Runs in a separate staging file, promotes them at commit time, checks
   the expected downloaded version for updates, and asks main to spawn a
   detached replacement into the build on disk once allowed). A CLI agent

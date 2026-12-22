@@ -51,7 +51,12 @@ import {
 } from '../services/feedbackConversation';
 import { openUrl } from '../utils/openUrl';
 import { captureException } from '../utils/sentry';
-import { useFeedbackDraftStore, type FeedbackDraft } from '../stores/feedbackDraftStore';
+import {
+	isRestartPaused,
+	useFeedbackDraftStore,
+	useRestartPauseInert,
+	type FeedbackDraft,
+} from '../stores/feedbackDraftStore';
 import { useAutosizeTextarea } from '../hooks/ui/useAutosizeTextarea';
 import { KEYSTROKE_TEXTAREA_MAX_HEIGHT } from '../utils/textareaSizing';
 import {
@@ -195,6 +200,8 @@ export function FeedbackChatView({
 		() => resumeDraft?.attachments ?? []
 	);
 	const [isDragging, setIsDragging] = useState(false);
+	// Image reads still running: each adds to the draft when it finishes.
+	const [attachmentReads, setAttachmentReads] = useState(0);
 	const [includeDebugPackage, setIncludeDebugPackage] = useState(
 		() => resumeDraft?.includeDebugPackage ?? false
 	);
@@ -226,6 +233,10 @@ export function FeedbackChatView({
 	// draft-save failures.
 	const activeDraftId = useFeedbackDraftStore((s) => s.activeDraftId);
 	const saveError = useFeedbackDraftStore((s) => s.saveError);
+	const restartPaused = useFeedbackDraftStore((s) => s.restartPaused);
+	// A restart started in another window pauses this editor once it has
+	// checked the draft: nothing in it may change before the restart commits.
+	const pauseRef = useRestartPauseInert<HTMLDivElement>();
 	// Diagnostics the agent ran on this machine during the current turn. Cleared
 	// at the start of each send so the list always describes the turn in flight.
 	const [diagnostics, setDiagnostics] = useState<FeedbackDiagnostic[]>([]);
@@ -373,7 +384,7 @@ export function FeedbackChatView({
 	//     saves upsert (not duplicate), and consume the one-shot resume flag.
 	useEffect(() => {
 		if (!resumeDraft) return;
-		useFeedbackDraftStore.setState({ activeDraftId: resumeDraft.id });
+		useFeedbackDraftStore.getState().markResumed(resumeDraft);
 		useFeedbackDraftStore.getState().clearResume();
 	}, [resumeDraft]);
 
@@ -771,11 +782,16 @@ export function FeedbackChatView({
 	// --- Attachment handling ---
 	const addFiles = useCallback(
 		async (files: File[]) => {
+			// A file picker opened before the pause can still hand over its
+			// selection; adding it now would change a draft already checked.
+			if (isRestartPaused()) return;
 			const remaining = MAX_ATTACHMENTS - attachments.length;
 			const toAdd = files
 				.filter((f) => f.type.startsWith('image/') && f.size <= MAX_ATTACHMENT_BYTES)
 				.slice(0, remaining);
 
+			if (toAdd.length === 0) return;
+			setAttachmentReads((n) => n + 1);
 			const newAttachments: FeedbackAttachment[] = [];
 			for (const file of toAdd) {
 				try {
@@ -790,9 +806,12 @@ export function FeedbackChatView({
 					// Skip failed reads
 				}
 			}
+			// In the same render as the new images, so the draft is published with
+			// them before it stops counting as busy.
 			if (newAttachments.length > 0) {
 				setAttachments((prev) => [...prev, ...newAttachments]);
 			}
+			setAttachmentReads((n) => n - 1);
 		},
 		[attachments.length]
 	);
@@ -945,15 +964,25 @@ export function FeedbackChatView({
 
 	// Keep a live snapshot in the store so FeedbackModal can persist on
 	// minimize/close without reaching into this component's local state.
+	// Whether a reply or image is still on its way is published in the same
+	// call: work clears only with the snapshot that holds its result, so a
+	// restart that sees it clear also sees the result. Such work starts only
+	// from a discrete input (send, paste, drop, file pick), whose effects React
+	// runs before the event returns, so a restart cannot miss it starting.
+	// Closing the editor clears it with the rest of the store (`reset()`).
+	const draftWorkPending = isLoading || attachmentReads > 0;
 	useEffect(() => {
 		const hasContent =
 			messages.some((m) => m.role === 'user') ||
 			attachments.length > 0 ||
 			inputValue.trim().length > 0;
-		useFeedbackDraftStore.getState().setActiveDraft(hasContent ? serializeDraft() : null);
-	}, [serializeDraft, messages, attachments, inputValue]);
+		const store = useFeedbackDraftStore.getState();
+		store.setActiveDraft(hasContent ? serializeDraft() : null);
+		store.setDraftWorkPending(draftWorkPending);
+	}, [serializeDraft, messages, attachments, inputValue, draftWorkPending]);
 
 	const handleSaveDraft = useCallback(async () => {
+		if (isRestartPaused()) return;
 		setIsSavingDraft(true);
 		try {
 			const savedId = await useFeedbackDraftStore.getState().saveDraft(serializeDraft());
@@ -976,7 +1005,9 @@ export function FeedbackChatView({
 	// is showing: the gh check, or the chat whose submit gh refused.
 	return (
 		<>
-			{renderStep()}
+			<div ref={pauseRef} className="contents">
+				{renderStep()}
+			</div>
 			{ghLogin && (
 				<GitHubLoginModal
 					theme={theme}
@@ -1430,6 +1461,20 @@ export function FeedbackChatView({
 			<div className="flex flex-col h-full min-h-0 relative feedback-chat">
 				{/* Prose styles for markdown rendering */}
 				<style>{proseStyles}</style>
+
+				{restartPaused && (
+					<div
+						role="status"
+						className="shrink-0 px-4 py-2 text-xs"
+						style={{
+							backgroundColor: theme.colors.bgActivity,
+							color: theme.colors.textMain,
+							borderBottom: `1px solid ${theme.colors.border}`,
+						}}
+					>
+						Maestro is getting ready to restart. Editing is paused for a moment.
+					</div>
+				)}
 
 				{/* ── TOP: Fixed confidence bar ── */}
 				<div

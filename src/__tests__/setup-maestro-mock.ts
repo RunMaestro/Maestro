@@ -130,6 +130,11 @@ export function createMockMaestro() {
 				list: vi.fn().mockResolvedValue({ drafts: [] }),
 				save: vi.fn((draft: unknown) => Promise.resolve({ draft })),
 				delete: vi.fn().mockResolvedValue({}),
+				saveOpenForRestart: vi.fn().mockResolvedValue({ ok: true, revisions: {} }),
+				checkOpenForRestart: vi.fn().mockResolvedValue('unchanged'),
+				releaseOpenForRestart: vi.fn().mockResolvedValue(undefined),
+				onRestartRequest: vi.fn(() => () => {}),
+				sendRestartResponse: vi.fn(),
 			},
 			issues: {
 				list: vi.fn().mockResolvedValue({ issues: [] }),

@@ -1,0 +1,234 @@
+/**
+ * The Feedback modal's part in a restart started in another window. Once the
+ * restart has checked this window's draft, nothing in the modal may save,
+ * delete, switch or close that draft until the restart commits or lifts the
+ * pause. A plain save carries no conflict guard, so a close in a window
+ * holding an older copy would put that copy over newer text another window
+ * saved, after the restart already counted the newer text as kept.
+ */
+
+import { StrictMode } from 'react';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { FeedbackModal } from '../../../renderer/components/FeedbackModal';
+import {
+	useFeedbackDraftStore,
+	type FeedbackDraft,
+} from '../../../renderer/stores/feedbackDraftStore';
+import { useFeedbackIssueHistoryStore } from '../../../renderer/stores/feedbackIssueHistoryStore';
+import { useCenterFlashStore } from '../../../renderer/stores/centerFlashStore';
+import { renderWithLayerStack } from '../../helpers/renderWithLayerStack';
+import { resetStore } from '../../helpers/resetStores';
+import { mockTheme } from '../../helpers/mockTheme';
+
+/** The props the modal last gave the editor, which is stubbed out here. */
+const editor = vi.hoisted(() => ({ props: null as null | { onRequestMinimize?: () => void } }));
+
+vi.mock('../../../renderer/components/FeedbackChatView', () => ({
+	FeedbackChatView: (props: { onRequestMinimize?: () => void }) => {
+		editor.props = props;
+		return <div>Feedback editor</div>;
+	},
+}));
+
+function draft(id: string, name: string): FeedbackDraft {
+	return {
+		id,
+		suggestedName: name,
+		category: 'bug_report',
+		summary: '',
+		confidence: 10,
+		agentType: 'claude-code',
+		messages: [],
+		attachments: [],
+		inputDraft: `${name} text`,
+		includeDebugPackage: false,
+		createdAt: 1,
+		updatedAt: 50,
+	};
+}
+
+const held = draft('d1', 'Held draft');
+const other = draft('d2', 'Other draft');
+
+describe('FeedbackModal while a restart has paused this window', () => {
+	let saveDraft: ReturnType<typeof vi.fn>;
+	let deleteDraft: ReturnType<typeof vi.fn>;
+	let onClose: ReturnType<typeof vi.fn>;
+
+	beforeEach(() => {
+		resetStore(useFeedbackDraftStore);
+		resetStore(useCenterFlashStore);
+		saveDraft = vi.fn(async () => 'd1');
+		deleteDraft = vi.fn(async () => {});
+		onClose = vi.fn();
+		useFeedbackDraftStore.setState({
+			hasDraft: true,
+			activeDraft: held,
+			activeDraftId: 'd1',
+			persistedDraft: held,
+			drafts: [held, other],
+			loadDrafts: vi.fn(async () => {}),
+			saveDraft,
+			deleteDraft,
+		});
+		useFeedbackIssueHistoryStore.setState({
+			loadIssues: vi.fn(async () => {}),
+			refreshStates: vi.fn(async () => {}),
+		});
+	});
+
+	afterEach(() => {
+		useFeedbackDraftStore.getState().releaseRestartPause();
+	});
+
+	function renderModal() {
+		return renderWithLayerStack(
+			<FeedbackModal theme={mockTheme} sessions={[]} onClose={onClose} />
+		);
+	}
+
+	const pause = () => useFeedbackDraftStore.getState().pauseForRestart(30_000);
+	const release = () => useFeedbackDraftStore.getState().releaseRestartPause();
+	const closeButton = () => screen.getByRole('button', { name: 'Close modal' });
+
+	it('makes the header controls inert in the same call as the pause, and lifts it on release', () => {
+		renderModal();
+		expect(closeButton().closest('[inert]')).toBeNull();
+
+		pause();
+		expect(closeButton().closest('[inert]')).not.toBeNull();
+		expect(
+			screen.getByRole('button', { name: 'View saved drafts' }).closest('[inert]')
+		).not.toBeNull();
+
+		release();
+		expect(closeButton().closest('[inert]')).toBeNull();
+	});
+
+	it('keeps the header inert under StrictMode, which mounts everything twice in development', () => {
+		renderWithLayerStack(
+			<StrictMode>
+				<FeedbackModal theme={mockTheme} sessions={[]} onClose={onClose} />
+			</StrictMode>
+		);
+
+		pause();
+		expect(closeButton().closest('[inert]')).not.toBeNull();
+
+		release();
+		expect(closeButton().closest('[inert]')).toBeNull();
+	});
+
+	it('neither saves nor closes on X, Escape or a backdrop click while paused', async () => {
+		renderModal();
+		pause();
+
+		fireEvent.click(closeButton());
+		fireEvent.keyDown(window, { key: 'Escape' });
+		// The dialog element is the backdrop; a click on it lands outside the card.
+		fireEvent.click(screen.getByRole('dialog', { name: 'Send Feedback' }));
+		// Give a layer-stack Escape the same chance it gets after release.
+		await new Promise((resolve) => setTimeout(resolve, 20));
+
+		expect(saveDraft).not.toHaveBeenCalled();
+		expect(onClose).not.toHaveBeenCalled();
+		// Nor does it claim the draft was kept.
+		expect(useCenterFlashStore.getState().active).toBeNull();
+	});
+
+	it('saves the draft on X again once the pause is lifted', async () => {
+		renderModal();
+		pause();
+		release();
+
+		fireEvent.click(closeButton());
+
+		await waitFor(() => expect(saveDraft).toHaveBeenCalledWith(held));
+	});
+
+	it('takes no minimize from the editor while paused, and saves on one after release', async () => {
+		// Starting a trace minimizes once its IPC call returns, which can be
+		// after the pause began.
+		renderModal();
+		pause();
+
+		editor.props?.onRequestMinimize?.();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(saveDraft).not.toHaveBeenCalled();
+
+		release();
+		editor.props?.onRequestMinimize?.();
+		await waitFor(() => expect(saveDraft).toHaveBeenCalledWith(held));
+	});
+
+	it('saves on Escape again once the pause is lifted', async () => {
+		renderModal();
+		pause();
+		release();
+
+		fireEvent.keyDown(window, { key: 'Escape' });
+
+		await waitFor(() => expect(saveDraft).toHaveBeenCalledWith(held));
+	});
+
+	it('saves on a backdrop click again once the pause is lifted', async () => {
+		renderModal();
+		pause();
+		release();
+
+		fireEvent.click(screen.getByRole('dialog', { name: 'Send Feedback' }));
+
+		await waitFor(() => expect(saveDraft).toHaveBeenCalledWith(held));
+	});
+
+	it('neither resumes nor deletes from the drafts list while paused, and does both after release', async () => {
+		renderModal();
+		fireEvent.click(screen.getByRole('button', { name: 'View saved drafts' }));
+		const resumeOther = () => screen.getAllByTitle('Resume this draft')[1];
+		const deleteOther = () => screen.getAllByRole('button', { name: 'Delete draft' })[1];
+		pause();
+
+		expect(resumeOther().closest('[inert]')).not.toBeNull();
+		fireEvent.click(resumeOther());
+		fireEvent.click(deleteOther());
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(saveDraft).not.toHaveBeenCalled();
+		expect(deleteDraft).not.toHaveBeenCalled();
+		expect(useFeedbackDraftStore.getState().resumeDraftId).toBeNull();
+
+		release();
+		expect(resumeOther().closest('[inert]')).toBeNull();
+		fireEvent.click(deleteOther());
+		expect(deleteDraft).toHaveBeenCalledWith('d2');
+		fireEvent.click(resumeOther());
+		await waitFor(() => expect(useFeedbackDraftStore.getState().resumeDraftId).toBe('d2'));
+		expect(saveDraft).toHaveBeenCalledWith(held);
+	});
+
+	it('opens the drafts list inert when it opens during the pause', () => {
+		renderModal();
+		pause();
+
+		fireEvent.click(screen.getByRole('button', { name: 'View saved drafts' }));
+
+		expect(screen.getAllByTitle('Resume this draft')[0].closest('[inert]')).not.toBeNull();
+	});
+
+	it('leaves Save & Close and Discard in an open dialog without effect while paused', async () => {
+		renderModal();
+		fireEvent.click(screen.getByRole('button', { name: 'Discard feedback' }));
+		pause();
+
+		fireEvent.click(screen.getByRole('button', { name: 'Save & Close' }));
+		fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(saveDraft).not.toHaveBeenCalled();
+		expect(onClose).not.toHaveBeenCalled();
+
+		release();
+		fireEvent.click(screen.getByRole('button', { name: 'Save & Close' }));
+		await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+		expect(saveDraft).toHaveBeenCalledWith(held);
+	});
+});
