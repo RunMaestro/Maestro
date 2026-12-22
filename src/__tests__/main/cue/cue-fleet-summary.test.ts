@@ -15,6 +15,8 @@ import type {
 	CueSubscription,
 } from '../../../shared/cue/contracts';
 import type { CueFailureStreak } from '../../../shared/cue/failure-streak';
+import type { CueAttentionItem } from '../../../shared/cue/fleet-attention';
+import type { CueFlowStep } from '../../../shared/cue/fleet-flows';
 
 const db = vi.hoisted(() => ({
 	getCueFleetRunBuckets: vi.fn(),
@@ -103,6 +105,7 @@ function makeSources(overrides: Partial<CueFleetSources> = {}): CueFleetSources 
 		getActiveRunCount: () => 0,
 		getRetentionDays: () => 7,
 		getFailureStreaks: () => [],
+		getStoredFailureStreaks: () => [],
 		getAgents: () => [
 			{ id: 'alpha', name: 'Alpha', projectRoot: '/projects/shared' },
 			{ id: 'bravo', name: 'Bravo', projectRoot: '/projects/shared' },
@@ -126,12 +129,14 @@ beforeEach(() => {
 			subscriptionName: 'Inbox Sweep',
 			triggerCount: 12,
 			lastTriggered: NOW - 30 * MIN,
+			lastStatus: 'completed',
 		},
 		{
 			sessionId: 'bravo',
 			subscriptionName: 'Nightly Digest',
 			triggerCount: 3,
 			lastTriggered: at(9, 5),
+			lastStatus: 'completed',
 		},
 	]);
 });
@@ -412,7 +417,7 @@ describe('getCueFleetSummary', () => {
 			]);
 		});
 
-		it('ignores streaks below the alert threshold, of deleted subscriptions, and of agents that do not run them', () => {
+		it('lists a streak under its alert threshold as last run failed, and ignores deleted subscriptions and agents that do not run them', () => {
 			const summary = getCueFleetSummary(
 				makeSources({
 					getGraphData: () => [
@@ -427,6 +432,9 @@ describe('getCueFleetSummary', () => {
 				NOW
 			);
 			expect(failingItems(summary)).toEqual([]);
+			expect(summary.attention.find((g) => g.kind === 'failed-last-run')?.items).toEqual([
+				expect.objectContaining({ sessionId: 'alpha', subscriptionName: 'Inbox Sweep' }),
+			]);
 		});
 
 		it('drops a streak once its subscription is switched off', () => {
@@ -835,7 +843,13 @@ describe('heartbeat phase', () => {
 		});
 		// A manual run at 10:25 would put the next fire at 11:25; the timer says 10:50.
 		db.getCueSubscriptionTriggerStats.mockReturnValue([
-			{ sessionId: 'alpha', subscriptionName: 'Pulse', triggerCount: 3, lastTriggered: at(10, 25) },
+			{
+				sessionId: 'alpha',
+				subscriptionName: 'Pulse',
+				triggerCount: 3,
+				lastTriggered: at(10, 25),
+				lastStatus: 'completed',
+			},
 		]);
 		const getNextFireAt = vi.fn((sessionId: string, name: string) =>
 			sessionId === 'alpha' && name === 'Pulse' ? at(10, 50) : null
@@ -908,5 +922,259 @@ describe('pipelines across cue.yaml files', () => {
 		expect(summary.pipelineCount).toBe(1);
 		expect(summary.chains.totalPipelines).toBe(1);
 		expect(summary.chains.chainingPipelines).toBe(1);
+	});
+
+	it('builds flows from the same last runs, streaks and next fires as the other panels', () => {
+		const start = sub({
+			name: 'start',
+			pipeline_name: 'Pipeline 1',
+			agent_id: 'alpha',
+			interval_minutes: 30,
+		});
+		const next = sub({
+			name: 'next',
+			event: 'agent.completed',
+			pipeline_name: 'Pipeline 1',
+			agent_id: 'bravo',
+			source_session: 'Alpha',
+			source_sub: 'start',
+		});
+		db.getCueSubscriptionTriggerStats.mockReturnValue([
+			{
+				sessionId: 'alpha',
+				subscriptionName: 'start',
+				triggerCount: 4,
+				lastTriggered: NOW - HOUR,
+				lastStatus: 'completed',
+			},
+			{
+				sessionId: 'bravo',
+				subscriptionName: 'next',
+				triggerCount: 4,
+				lastTriggered: NOW - 50 * MIN,
+				lastStatus: 'failed',
+			},
+		]);
+		const summary = getCueFleetSummary(
+			makeSources({
+				getGraphData: () => [
+					graphSession('alpha', 'Alpha', [start]),
+					graphSession('bravo', 'Bravo', [next]),
+				],
+				getFailureStreaks: () => [
+					{
+						sessionId: 'bravo',
+						sessionName: 'Bravo',
+						subscriptionName: 'next',
+						consecutiveFailures: 1,
+						firstFailedAt: new Date(NOW - 50 * MIN).toISOString(),
+						lastFailedAt: new Date(NOW - 50 * MIN).toISOString(),
+						lastStatus: 'failed',
+						alertThreshold: 3,
+						failing: false,
+					},
+				],
+				getNextFireAt: (sessionId, name) =>
+					sessionId === 'alpha' && name === 'start' ? NOW + 10 * MIN : null,
+			}),
+			NOW
+		);
+		expect(summary.flows.totalPipelines).toBe(1);
+		expect(summary.flows.chainPipelines).toBe(1);
+		expect(summary.flows.flows).toHaveLength(1);
+		const [flow] = summary.flows.flows;
+		expect(flow).toMatchObject({
+			kind: 'heartbeat',
+			trigger: 'Every 30m',
+			nextFireMs: NOW + 10 * MIN,
+			lastRunMs: NOW - HOUR,
+			stepCount: 2,
+			failedAtStep: 2,
+			needsAttention: true,
+		});
+		expect(flow.steps[0].status).toBe('ok');
+		expect(flow.steps[0].children[0]).toMatchObject({
+			label: 'next',
+			status: 'failed',
+			consecutiveFailures: 1,
+			handsOff: true,
+		});
+		// Below its alert threshold: not failing yet, but Needs Attention still
+		// lists the step Flows shows red.
+		expect(summary.attention.find((g) => g.kind === 'failing')).toBeUndefined();
+		expect(summary.attention.find((g) => g.kind === 'failed-last-run')?.items).toEqual([
+			expect.objectContaining({ sessionId: 'bravo', subscriptionName: 'next' }),
+		]);
+	});
+
+	it('counts every step Flows marks failed or orphaned in Needs Attention', () => {
+		const start = sub({
+			name: 'start',
+			pipeline_name: 'Relay',
+			agent_id: 'alpha',
+			interval_minutes: 30,
+		});
+		const relay = (name: string, source: string, extra: Partial<CueSubscription> = {}) =>
+			sub({
+				name,
+				event: 'agent.completed',
+				pipeline_name: 'Relay',
+				agent_id: 'alpha',
+				source_session: 'Alpha',
+				source_sub: source,
+				...extra,
+			});
+		const hop = relay('hop', 'start', { agent_id: 'bravo' });
+		const last = relay('last', 'hop', { source_session: 'Bravo' });
+		// Orphans: a missing source with a step after it, and one that is off.
+		const stray = relay('stray', 'gone', { pipeline_name: 'Stray' });
+		const strayNext = relay('stray-next', 'stray', { pipeline_name: 'Stray' });
+		const parked = relay('parked', 'nowhere', { pipeline_name: 'Parked', enabled: false });
+		const streak = (
+			sessionId: string,
+			name: string,
+			consecutiveFailures: number
+		): CueFailureStreak => ({
+			sessionId,
+			sessionName: sessionId === 'alpha' ? 'Alpha' : 'Bravo',
+			subscriptionName: name,
+			consecutiveFailures,
+			firstFailedAt: new Date(NOW - HOUR).toISOString(),
+			lastFailedAt: new Date(NOW - 30 * MIN).toISOString(),
+			lastStatus: 'failed',
+			alertThreshold: 3,
+			failing: consecutiveFailures >= 3,
+		});
+		const summary = getCueFleetSummary(
+			makeSources({
+				getGraphData: () => [
+					graphSession('alpha', 'Alpha', [start, last, stray, strayNext, parked]),
+					graphSession('bravo', 'Bravo', [hop]),
+				],
+				getFailureStreaks: () => [streak('bravo', 'hop', 3), streak('alpha', 'last', 1)],
+			}),
+			NOW
+		);
+
+		const steps = (list: CueFlowStep[]): CueFlowStep[] =>
+			list.flatMap((s) => [s, ...steps(s.children)]);
+		const groupOf = (match: (item: CueAttentionItem) => boolean) =>
+			summary.attention.find((g) => g.items.some(match))?.kind;
+
+		const failed = summary.flows.flows
+			.flatMap((f) => steps(f.steps))
+			.filter((s) => s.status === 'failed');
+		expect(failed.map((s) => s.label)).toEqual(['hop', 'last']);
+		for (const step of failed) {
+			const kind = groupOf(
+				(item) =>
+					item.subscriptionName === step.subscriptionName && step.agentIds.includes(item.sessionId)
+			);
+			expect(kind, step.label).toMatch(/^(failing|failed-last-run)$/);
+		}
+		// The strip counts the failing group: the one streak at its threshold.
+		expect(summary.attention.find((g) => g.kind === 'failing')?.items).toHaveLength(1);
+
+		const orphans = summary.flows.flows.filter((f) => f.kind === 'orphan');
+		const orphaned = orphans.flatMap((f) => steps(f.steps));
+		expect(orphaned.map((s) => s.label).sort()).toEqual(['parked', 'stray', 'stray-next']);
+		for (const step of orphaned) {
+			expect(
+				groupOf((item) => item.key === step.key),
+				step.label
+			).toBe(step.enabled ? 'unreachable' : 'switched-off');
+		}
+		// Counted once: an orphan is not also waiting for its first event.
+		const awaiting = summary.attention.find((g) => g.kind === 'awaiting-event')?.items ?? [];
+		expect(awaiting.filter((item) => orphaned.some((s) => s.key === item.key))).toEqual([]);
+
+		// And the Needs attention filter shows exactly those rows.
+		expect(summary.flows.flows.filter((f) => f.needsAttention).map((f) => f.id)).toEqual(
+			summary.flows.flows
+				.filter((f) =>
+					steps(f.steps).some((s) => s.status === 'failed' || (f.kind === 'orphan' && s.enabled))
+				)
+				.map((f) => f.id)
+		);
+	});
+
+	it('keeps a failed step failed while Cue is off, from the streaks history still holds', () => {
+		const sweep = { ...inboxSweep, agent_id: 'alpha' };
+		const stored: CueFailureStreak = {
+			sessionId: 'alpha',
+			sessionName: 'Alpha',
+			subscriptionName: 'Inbox Sweep',
+			consecutiveFailures: 3,
+			firstFailedAt: new Date(NOW - 2 * HOUR).toISOString(),
+			lastFailedAt: new Date(NOW - 30 * MIN).toISOString(),
+			lastStatus: 'failed',
+			alertThreshold: 3,
+			failing: true,
+		};
+		db.getCueSubscriptionTriggerStats.mockReturnValue([
+			{
+				sessionId: 'alpha',
+				subscriptionName: 'Inbox Sweep',
+				triggerCount: 3,
+				lastTriggered: NOW - 30 * MIN,
+				lastStatus: 'failed',
+			},
+		]);
+		const summary = getCueFleetSummary(
+			makeSources({
+				isEnabled: () => false,
+				getGraphData: () => [graphSession('alpha', 'Alpha', [sweep])],
+				// Stopping the engine cleared its live streaks.
+				getFailureStreaks: () => [],
+				getStoredFailureStreaks: () => [stored],
+			}),
+			NOW
+		);
+		const step = summary.flows.flows[0].steps[0];
+		expect(step.status).toBe('failed');
+		expect(summary.attention.find((g) => g.kind === 'failing')?.items).toEqual([
+			expect.objectContaining({ sessionId: 'alpha', subscriptionName: 'Inbox Sweep' }),
+		]);
+	});
+
+	it('reads the newest run status from history: a run still going is running, not ok', () => {
+		const sweep = { ...inboxSweep, agent_id: 'alpha' };
+		db.getCueSubscriptionTriggerStats.mockReturnValue([
+			{
+				sessionId: 'alpha',
+				subscriptionName: 'Inbox Sweep',
+				triggerCount: 1,
+				lastTriggered: NOW - MIN,
+				lastStatus: 'running',
+			},
+		]);
+		const summary = getCueFleetSummary(
+			makeSources({ getGraphData: () => [graphSession('alpha', 'Alpha', [sweep])] }),
+			NOW
+		);
+		expect(summary.flows.flows[0].steps[0].status).toBe('running');
+	});
+
+	it('gives a one-shot task its date however far ahead it is', () => {
+		const fireAt = NOW + 20 * 24 * HOUR;
+		const once = sub({
+			name: 'Launch',
+			event: 'time.once',
+			fire_at: new Date(fireAt).toISOString(),
+			agent_id: 'alpha',
+		});
+		const summary = getCueFleetSummary(
+			makeSources({ getGraphData: () => [graphSession('alpha', 'Alpha', [once])] }),
+			NOW
+		);
+		expect(summary.flows.flows[0]).toMatchObject({ kind: 'once', nextFireMs: fireAt });
+	});
+
+	it('leaves the next fire out while the engine is off', () => {
+		const summary = getCueFleetSummary(
+			makeSources({ isEnabled: () => false, getNextFireAt: () => NOW + MIN }),
+			NOW
+		);
+		expect(summary.flows.flows.every((f) => f.nextFireMs === undefined)).toBe(true);
 	});
 });

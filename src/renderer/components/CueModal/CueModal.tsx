@@ -323,9 +323,6 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 		onClose();
 	}, [onClose]);
 
-	// Active runs section is collapsible when empty
-	const [activeRunsExpanded, setActiveRunsExpanded] = useState(true);
-
 	// Wrap tab switching so navigating away from the pipeline tab clears the
 	// pending selection token - prevents a stale nonce from re-snapping the editor
 	// to the "View in Graph" target on the next remount.
@@ -462,15 +459,12 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 									graphError={graphError}
 									leaseBlockedReason={leaseBlockedReason}
 									onRetry={handleRetry}
-									sessions={sessions}
 									activeRuns={activeRuns}
 									queueStatus={queueStatus}
 									dashboardPipelines={dashboardPipelines}
 									subscriptionPipelineMap={subscriptionPipelineMap}
 									fleet={fleetSummary}
 									fleetError={fleetError}
-									activeRunsExpanded={activeRunsExpanded}
-									setActiveRunsExpanded={setActiveRunsExpanded}
 									onOpenPipeline={handleOpenPipelineByName}
 									onOpenAgent={handleOpenAgent}
 									onStopRun={stopRun}

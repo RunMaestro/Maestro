@@ -12,6 +12,7 @@ import * as fs from 'fs';
 import { resolveUserDataDir } from '../../shared/userDataDir';
 import { fileTimestampSlug } from '../../shared/formatters';
 import { captureException } from '../utils/sentry';
+import type { CueRunStatus } from '../../shared/cue/contracts';
 
 const LOG_CONTEXT = '[CueDB]';
 
@@ -987,6 +988,8 @@ export interface CueSubscriptionTriggerStat {
 	triggerCount: number;
 	/** `created_at` of the newest run (epoch ms). */
 	lastTriggered: number;
+	/** Status of that newest run: `completed`, `failed`, `running`, ... */
+	lastStatus: CueRunStatus;
 }
 
 /**
@@ -1029,7 +1032,9 @@ export function getCueSubscriptionTriggerStats(): CueSubscriptionTriggerStat[] {
 		.prepare(
 			`SELECT session_id, subscription_name,
 				COUNT(*) AS trigger_count,
-				MAX(created_at) AS last_triggered
+				MAX(created_at) AS last_triggered,
+				-- SQLite takes a bare column from the row MAX() picked: the newest run.
+				status AS last_status
 			FROM cue_events
 			WHERE status != 'timeout' OR NOT ${CUE_EVENT_DROPPED_FROM_QUEUE_SQL}
 			GROUP BY session_id, subscription_name`
@@ -1039,12 +1044,14 @@ export function getCueSubscriptionTriggerStats(): CueSubscriptionTriggerStat[] {
 		subscription_name: string;
 		trigger_count: number;
 		last_triggered: number;
+		last_status: CueRunStatus;
 	}>;
 	return rows.map((row) => ({
 		sessionId: row.session_id,
 		subscriptionName: row.subscription_name,
 		triggerCount: row.trigger_count,
 		lastTriggered: row.last_triggered,
+		lastStatus: row.last_status,
 	}));
 }
 
@@ -1593,6 +1600,9 @@ export interface CueFailureStreakRecord {
  *   named `x:output` is an ordinary run and is kept.
  * - Rows carrying `orphanedMessage` (settled by the engine-start sweep because
  *   the previous engine died mid-run) are skipped: a quit is not a failure.
+ * - Queued work a cleanup discarded (a `timeout` row marked
+ *   `droppedFromQueue`) is skipped: it never ran, and the live tracker never
+ *   counts it. A timeout from a run that did start is kept.
  *
  * Unlike the activity log's 1000-row window, this covers the whole retention
  * period, so a busy agent cannot push a failing subscription out of view.
@@ -1609,6 +1619,7 @@ export function getCueFailureStreakRecords(orphanedMessage: string): CueFailureS
 			          COALESCE(completed_at, created_at) AS ended_at
 			   FROM cue_events
 			   WHERE NOT ${isOutputPhaseSql()}
+			     AND (status != 'timeout' OR NOT ${CUE_EVENT_DROPPED_FROM_QUEUE_SQL})
 			 ),
 			 last_ok AS (
 			   SELECT session_id, subscription_name, MAX(ended_at) AS ok_at

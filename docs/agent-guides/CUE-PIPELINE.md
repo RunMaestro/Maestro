@@ -302,7 +302,7 @@ Dashboard modal for monitoring and controlling Cue.
 | ----------------------- | ---------------------------------------------------------------------------------------------- |
 | `CueModal.tsx`          | Main modal shell with tabs                                                                     |
 | `CueDashboard.tsx`      | Dashboard tab: stat strip, fleet panels, runs                                                  |
-| `fleet/`                | When it runs, What triggers what, Needs attention                                              |
+| `fleet/`                | When it runs, Needs attention, Flows (every pipeline from its trigger down)                    |
 | `ActiveRunsList.tsx`    | Currently running executions with stop controls                                                |
 | `ActivityLog.tsx`       | History of completed/failed runs                                                               |
 | `ActivityLogDetail.tsx` | Detailed view of a single run result                                                           |

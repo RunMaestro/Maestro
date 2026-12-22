@@ -4154,6 +4154,21 @@ describe('CueEngine', () => {
 			engine.stop();
 			expect(engine.getFailureStreaks()).toEqual([]);
 		});
+
+		it('judges stored streaks against cue.yaml while Cue is off', () => {
+			// Alerts are off in this cue.yaml; the default threshold (3) would
+			// call three failures "failing".
+			mockLoadCueConfig.mockReturnValue(triggerConfig({ failure_alert_threshold: 0 }));
+			mockGetCueFailureStreakRecords.mockReturnValue([storedStreak(3)]);
+			const engine = new CueEngine(createMockDeps());
+			engine.start();
+			engine.stop();
+
+			expect(engine.getFailureStreaks()).toEqual([]);
+			expect(engine.getStoredFailureStreaks()).toEqual([
+				expect.objectContaining({ consecutiveFailures: 3, alertThreshold: 0, failing: false }),
+			]);
+		});
 	});
 
 	// Cross-process exclusion: the lease is what keeps a second Maestro process

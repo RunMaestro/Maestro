@@ -2,10 +2,11 @@
  * CueDashboard - Dashboard tab body: the fleet questions no other tab answers.
  *
  *   - a one-line stat strip,
- *   - When it runs (runs per hour, the next fires),
- *   - What triggers what (chains, loops in red),
- *   - Needs attention (failing, late, never fired, unowned, off, spent),
- *   - Active Runs with Stop.
+ *   - When it runs (runs per hour, the next fires) beside Needs attention
+ *     (failing, late, never fired, unowned, off, spent): both answer "is
+ *     anything wrong right now", so they share the first screen,
+ *   - Flows, full width: every pipeline from its trigger down,
+ *   - Active Runs under a static header, with Stop.
  *
  * Per-agent rows and their actions (Edit YAML, Remove cue.yaml, Run Now, queue
  * depth, the ownership warning) live on the Pipeline List tab's By agent
@@ -15,17 +16,15 @@
 import { useMemo } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import type { Theme } from '../../types';
-import type { CueSessionStatus } from '../../hooks/useCue';
 import type { CuePipeline } from '../../../shared/cue-pipeline-types';
 import type { CueRunResult } from '../../../shared/cue/contracts';
 import type { CueFleetSummary } from '../../../shared/cue/fleet-summary';
-import { CUE_COLOR } from '../../../shared/cue-pipeline-types';
 import { isCueStartFailureReason, isUnreadableLeaseReason } from '../../../shared/cue/lease-reason';
 import { ActiveRunsList } from './ActiveRunsList';
 import { CueErrorBanner } from './CueErrorBanner';
 import { FleetStatStrip } from './fleet/FleetStatStrip';
 import { WhenItRunsPanel } from './fleet/WhenItRunsPanel';
-import { ChainsPanel } from './fleet/ChainsPanel';
+import { FlowsPanel } from './fleet/FlowsPanel';
 import { AttentionPanel } from './fleet/AttentionPanel';
 
 export interface CueDashboardProps {
@@ -36,7 +35,6 @@ export interface CueDashboardProps {
 	/** Set while another Maestro process holds the engine lease. */
 	leaseBlockedReason: string | null;
 	onRetry: () => void;
-	sessions: CueSessionStatus[];
 	activeRuns: CueRunResult[];
 	queueStatus: Record<string, number>;
 	dashboardPipelines: CuePipeline[];
@@ -44,8 +42,6 @@ export interface CueDashboardProps {
 	/** Null until the first fleet summary arrives. */
 	fleet: CueFleetSummary | null;
 	fleetError: string | null;
-	activeRunsExpanded: boolean;
-	setActiveRunsExpanded: (expanded: boolean) => void;
 	/** Open a pipeline, by name, on the Pipeline Graph tab. */
 	onOpenPipeline: (pipelineName: string) => void;
 	/** Show one agent on the Pipeline List tab, grouped by agent. */
@@ -63,15 +59,12 @@ export function CueDashboard({
 	graphError,
 	leaseBlockedReason,
 	onRetry,
-	sessions,
 	activeRuns,
 	queueStatus,
 	dashboardPipelines,
 	subscriptionPipelineMap,
 	fleet,
 	fleetError,
-	activeRunsExpanded,
-	setActiveRunsExpanded,
 	onOpenPipeline,
 	onOpenAgent,
 	onStopRun,
@@ -147,23 +140,22 @@ export function CueDashboard({
 				failing={
 					fleet ? (fleet.attention.find((g) => g.kind === 'failing')?.items.length ?? 0) : null
 				}
+				lastRunFailed={
+					fleet?.attention.find((g) => g.kind === 'failed-last-run')?.items.length ?? 0
+				}
 			/>
 
 			{fleet ? (
 				<>
-					<WhenItRunsPanel
-						theme={theme}
-						summary={fleet}
-						pipelineColors={pipelineColors}
-						onOpenPipeline={onOpenPipeline}
-					/>
 					<div className="flex flex-wrap gap-4 items-start">
-						<ChainsPanel
-							theme={theme}
-							chains={fleet.chains}
-							pipelineColors={pipelineColors}
-							onOpenPipeline={onOpenPipeline}
-						/>
+						<div className="min-w-0" style={{ flex: '3 1 520px' }}>
+							<WhenItRunsPanel
+								theme={theme}
+								summary={fleet}
+								pipelineColors={pipelineColors}
+								onOpenPipeline={onOpenPipeline}
+							/>
+						</div>
 						<AttentionPanel
 							theme={theme}
 							groups={fleet.attention}
@@ -172,6 +164,13 @@ export function CueDashboard({
 							historyUnavailable={fleet.historyAvailable === false}
 						/>
 					</div>
+					<FlowsPanel
+						theme={theme}
+						flows={fleet.flows}
+						nowMs={fleet.generatedAtMs}
+						historyAvailable={fleet.historyAvailable !== false}
+						onOpenPipeline={onOpenPipeline}
+					/>
 				</>
 			) : (
 				!fleetError && (
@@ -181,47 +180,13 @@ export function CueDashboard({
 				)
 			)}
 
-			{/* Active Runs */}
-			<div>
-				<button
-					onClick={() => setActiveRunsExpanded(!activeRunsExpanded)}
-					className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider mb-3 hover:opacity-80 transition-opacity"
-					style={{ color: theme.colors.textDim }}
-				>
-					Active Runs
-					{activeRuns.length > 0 && (
-						<span
-							className="px-1.5 py-0.5 rounded-full text-2xs font-bold"
-							style={{ backgroundColor: CUE_COLOR, color: '#fff' }}
-						>
-							{activeRuns.length}
-						</span>
-					)}
-					{activeRuns.length > 0 && sessions.some((s) => s.activeRuns > 0) && (
-						<span
-							className="text-2xs font-normal normal-case tracking-normal"
-							style={{ color: theme.colors.textDim }}
-						>
-							{sessions
-								.filter((s) => s.activeRuns > 0)
-								.map(
-									(s) =>
-										`${s.sessionName}: ${s.activeRuns} slot${s.activeRuns !== 1 ? 's' : ''} used`
-								)
-								.join(' · ')}
-						</span>
-					)}
-				</button>
-				{activeRunsExpanded && (
-					<ActiveRunsList
-						runs={activeRuns}
-						theme={theme}
-						onStopRun={onStopRun}
-						onStopAll={onStopAll}
-						subscriptionPipelineMap={subscriptionPipelineMap}
-					/>
-				)}
-			</div>
+			<ActiveRunsList
+				runs={activeRuns}
+				theme={theme}
+				onStopRun={onStopRun}
+				onStopAll={onStopAll}
+				subscriptionPipelineMap={subscriptionPipelineMap}
+			/>
 		</>
 	);
 }
