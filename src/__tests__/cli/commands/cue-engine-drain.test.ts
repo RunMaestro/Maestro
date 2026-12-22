@@ -159,7 +159,9 @@ afterEach(async () => {
 async function startEngine(extra: Record<string, unknown> = {}) {
 	const port = await freePort();
 	void cueEngineStart({ dataDir: tmp, statusPort: port, ...extra });
-	await vi.waitFor(() => expect(startCueTriggerInbox).toHaveBeenCalled());
+	// A cold start of the real status server: the 1s default is too short on a loaded
+	// machine, and a start that lands late leaks its drain into the next test.
+	await vi.waitFor(() => expect(startCueTriggerInbox).toHaveBeenCalled(), { timeout: 8_000 });
 	return `http://127.0.0.1:${port}`;
 }
 
