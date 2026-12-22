@@ -29,7 +29,7 @@ import {
 	type CueFleetSummary,
 } from '../../shared/cue/fleet-summary';
 import { buildCueFleetChains } from '../../shared/cue/fleet-chains';
-import { buildCueFleetFlows } from '../../shared/cue/fleet-flows';
+import { applyCueAttentionToFlows, buildCueFleetFlows } from '../../shared/cue/fleet-flows';
 import { deriveCueAttention } from '../../shared/cue/fleet-attention';
 import { pipelineKeyForSubscription } from '../../shared/cue/subscription-id';
 import {
@@ -175,10 +175,12 @@ export function getCueFleetSummary(
 	// fan-out target failing a subscription declared in the source agent's file
 	// never shows there. Matched against the resolved fleet subscriptions, whose
 	// `runsOn` includes fan-out targets, so a deleted or switched-off
-	// subscription still drops out.
-	const failing = streaks.filter(
+	// subscription still drops out. Open streaks only (a closed one is a
+	// subscription whose newest run worked), at the alert threshold or under
+	// it: Flows and Needs Attention both read this one list.
+	const openStreaks = streaks.filter(
 		(streak) =>
-			streak.failing &&
+			streak.consecutiveFailures > 0 &&
 			fleetSubs.some(
 				(fs) =>
 					fs.sub.enabled !== false &&
@@ -208,6 +210,17 @@ export function getCueFleetSummary(
 		agents,
 		getCueObservedChainEdges(nowMs - CUE_FLEET_OBSERVED_EDGE_DAYS * DAY_MS)
 	);
+	const flows = buildCueFleetFlows({
+		nowMs,
+		fleetSubs,
+		agents,
+		chains,
+		lastRuns,
+		streaks: openStreaks,
+		nextFireAt: nextFireOf,
+	});
+	// Needs Attention reads Flows' rows (orphans) and the same streaks, then
+	// hands its verdict back to the rows: one answer for both panels.
 	const attention = deriveCueAttention({
 		nowMs,
 		fleetSubs,
@@ -215,7 +228,8 @@ export function getCueFleetSummary(
 		liveAgentIds,
 		lastRuns,
 		historyAvailable,
-		failing,
+		streaks: openStreaks,
+		flows: flows.flows,
 		retentionDays: sources.getRetentionDays(),
 	});
 
@@ -233,17 +247,7 @@ export function getCueFleetSummary(
 		upcoming,
 		upcomingFires: fires,
 		chains,
-		flows: buildCueFleetFlows({
-			nowMs,
-			fleetSubs,
-			agents,
-			chains,
-			lastRuns,
-			// Open streaks only: a closed one is a subscription whose newest run worked.
-			streaks: streaks.filter((streak) => streak.consecutiveFailures > 0),
-			attention,
-			nextFireAt: nextFireOf,
-		}),
+		flows: applyCueAttentionToFlows(flows, attention),
 		attention,
 	};
 }

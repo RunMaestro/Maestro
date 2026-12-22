@@ -15,6 +15,8 @@ import type {
 	CueSubscription,
 } from '../../../shared/cue/contracts';
 import type { CueFailureStreak } from '../../../shared/cue/failure-streak';
+import type { CueAttentionItem } from '../../../shared/cue/fleet-attention';
+import type { CueFlowStep } from '../../../shared/cue/fleet-flows';
 
 const db = vi.hoisted(() => ({
 	getCueFleetRunBuckets: vi.fn(),
@@ -412,7 +414,7 @@ describe('getCueFleetSummary', () => {
 			]);
 		});
 
-		it('ignores streaks below the alert threshold, of deleted subscriptions, and of agents that do not run them', () => {
+		it('lists a streak under its alert threshold as last run failed, and ignores deleted subscriptions and agents that do not run them', () => {
 			const summary = getCueFleetSummary(
 				makeSources({
 					getGraphData: () => [
@@ -427,6 +429,9 @@ describe('getCueFleetSummary', () => {
 				NOW
 			);
 			expect(failingItems(summary)).toEqual([]);
+			expect(summary.attention.find((g) => g.kind === 'failed-last-run')?.items).toEqual([
+				expect.objectContaining({ sessionId: 'alpha', subscriptionName: 'Inbox Sweep' }),
+			]);
 		});
 
 		it('drops a streak once its subscription is switched off', () => {
@@ -978,8 +983,103 @@ describe('pipelines across cue.yaml files', () => {
 			consecutiveFailures: 1,
 			handsOff: true,
 		});
-		// Below its alert threshold: a red dot in Flows, not yet a failing item.
+		// Below its alert threshold: not failing yet, but Needs Attention still
+		// lists the step Flows shows red.
 		expect(summary.attention.find((g) => g.kind === 'failing')).toBeUndefined();
+		expect(summary.attention.find((g) => g.kind === 'failed-last-run')?.items).toEqual([
+			expect.objectContaining({ sessionId: 'bravo', subscriptionName: 'next' }),
+		]);
+	});
+
+	it('counts every step Flows marks failed or orphaned in Needs Attention', () => {
+		const start = sub({
+			name: 'start',
+			pipeline_name: 'Relay',
+			agent_id: 'alpha',
+			interval_minutes: 30,
+		});
+		const relay = (name: string, source: string, extra: Partial<CueSubscription> = {}) =>
+			sub({
+				name,
+				event: 'agent.completed',
+				pipeline_name: 'Relay',
+				agent_id: 'alpha',
+				source_session: 'Alpha',
+				source_sub: source,
+				...extra,
+			});
+		const hop = relay('hop', 'start', { agent_id: 'bravo' });
+		const last = relay('last', 'hop', { source_session: 'Bravo' });
+		// Orphans: a missing source with a step after it, and one that is off.
+		const stray = relay('stray', 'gone', { pipeline_name: 'Stray' });
+		const strayNext = relay('stray-next', 'stray', { pipeline_name: 'Stray' });
+		const parked = relay('parked', 'nowhere', { pipeline_name: 'Parked', enabled: false });
+		const streak = (
+			sessionId: string,
+			name: string,
+			consecutiveFailures: number
+		): CueFailureStreak => ({
+			sessionId,
+			sessionName: sessionId === 'alpha' ? 'Alpha' : 'Bravo',
+			subscriptionName: name,
+			consecutiveFailures,
+			firstFailedAt: new Date(NOW - HOUR).toISOString(),
+			lastFailedAt: new Date(NOW - 30 * MIN).toISOString(),
+			lastStatus: 'failed',
+			alertThreshold: 3,
+			failing: consecutiveFailures >= 3,
+		});
+		const summary = getCueFleetSummary(
+			makeSources({
+				getGraphData: () => [
+					graphSession('alpha', 'Alpha', [start, last, stray, strayNext, parked]),
+					graphSession('bravo', 'Bravo', [hop]),
+				],
+				getFailureStreaks: () => [streak('bravo', 'hop', 3), streak('alpha', 'last', 1)],
+			}),
+			NOW
+		);
+
+		const steps = (list: CueFlowStep[]): CueFlowStep[] =>
+			list.flatMap((s) => [s, ...steps(s.children)]);
+		const groupOf = (match: (item: CueAttentionItem) => boolean) =>
+			summary.attention.find((g) => g.items.some(match))?.kind;
+
+		const failed = summary.flows.flows
+			.flatMap((f) => steps(f.steps))
+			.filter((s) => s.status === 'failed');
+		expect(failed.map((s) => s.label)).toEqual(['hop', 'last']);
+		for (const step of failed) {
+			const kind = groupOf(
+				(item) =>
+					item.subscriptionName === step.subscriptionName && step.agentIds.includes(item.sessionId)
+			);
+			expect(kind, step.label).toMatch(/^(failing|failed-last-run)$/);
+		}
+		// The strip counts the failing group: the one streak at its threshold.
+		expect(summary.attention.find((g) => g.kind === 'failing')?.items).toHaveLength(1);
+
+		const orphans = summary.flows.flows.filter((f) => f.kind === 'orphan');
+		const orphaned = orphans.flatMap((f) => steps(f.steps));
+		expect(orphaned.map((s) => s.label).sort()).toEqual(['parked', 'stray', 'stray-next']);
+		for (const step of orphaned) {
+			expect(
+				groupOf((item) => item.key === step.key),
+				step.label
+			).toBe(step.enabled ? 'unreachable' : 'switched-off');
+		}
+		// Counted once: an orphan is not also waiting for its first event.
+		const awaiting = summary.attention.find((g) => g.kind === 'awaiting-event')?.items ?? [];
+		expect(awaiting.filter((item) => orphaned.some((s) => s.key === item.key))).toEqual([]);
+
+		// And the Needs attention filter shows exactly those rows.
+		expect(summary.flows.flows.filter((f) => f.needsAttention).map((f) => f.id)).toEqual(
+			summary.flows.flows
+				.filter((f) =>
+					steps(f.steps).some((s) => s.status === 'failed' || (f.kind === 'orphan' && s.enabled))
+				)
+				.map((f) => f.id)
+		);
 	});
 
 	it('leaves the next fire out while the engine is off', () => {

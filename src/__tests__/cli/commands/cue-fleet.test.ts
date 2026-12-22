@@ -435,6 +435,35 @@ describe('cue fleet', () => {
 			expect(out).toContain('· 0 failing');
 		});
 
+		it('names failures under the alert threshold beside failing, as the Dashboard strip does', async () => {
+			mockBridge({
+				type: 'cue_fleet',
+				summary: makeSummary({
+					attention: [
+						{
+							kind: 'failed-last-run',
+							label: 'last run failed, under its alert threshold',
+							severity: 'warning',
+							items: [
+								{
+									key: 'bravo\u0000next',
+									sessionId: 'bravo',
+									sessionName: 'Bravo',
+									subscriptionName: 'next',
+									detail: '1 failed run in a row',
+								},
+							],
+						},
+					],
+				}),
+			});
+			await cueFleet({});
+
+			const out = logged();
+			expect(out).toContain('· 1 failed last run · 0 failing');
+			expect(out).toContain('last run failed, under its alert threshold');
+		});
+
 		it('says run history is unavailable instead of printing 0 runs', async () => {
 			mockBridge({
 				type: 'cue_fleet',

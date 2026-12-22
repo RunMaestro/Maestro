@@ -140,6 +140,9 @@ export function CueDashboard({
 				failing={
 					fleet ? (fleet.attention.find((g) => g.kind === 'failing')?.items.length ?? 0) : null
 				}
+				lastRunFailed={
+					fleet?.attention.find((g) => g.kind === 'failed-last-run')?.items.length ?? 0
+				}
 			/>
 
 			{fleet ? (

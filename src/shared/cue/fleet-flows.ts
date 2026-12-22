@@ -23,8 +23,11 @@
  * every pipeline has a row.
  *
  * Status comes from the inputs the rest of the summary already reads: the
- * newest run per agent and subscription, the engine's failure streaks and the
- * Needs Attention groups. It is not computed a second time.
+ * newest run per agent and subscription and the engine's failure streaks.
+ * Needs Attention then reads these rows (their red steps through the same
+ * streaks, their orphan rows directly), and {@link applyCueAttentionToFlows}
+ * hands its verdict back as `needsAttention`. Nothing is worked out twice, so
+ * the two panels cannot disagree.
  */
 
 import type { CueEventType } from './contracts';
@@ -170,7 +173,10 @@ export interface CueFlow {
 	enabled: boolean;
 	pipelineNames: string[];
 	agentIds: string[];
-	/** A step failed, or is in a Needs Attention group that is not muted. */
+	/**
+	 * A step is in a Needs Attention group that is not muted. False until
+	 * {@link applyCueAttentionToFlows} runs.
+	 */
 	needsAttention: boolean;
 	hasLoop: boolean;
 }
@@ -192,9 +198,11 @@ export interface CueFlowsInput {
 	chains: CueFleetChains;
 	/** Newest run per `cueRunKey(sessionId, subscriptionName)`. */
 	lastRuns: ReadonlyMap<string, number>;
-	/** Every open failure streak, at its alert threshold or not. */
+	/**
+	 * Every open failure streak, at its alert threshold or not: the same list
+	 * Needs Attention reads, so each red step is one of its items.
+	 */
 	streaks: readonly CueFailureStreak[];
-	attention: readonly CueAttentionGroup[];
 	/** The engine's next fire for a subscription, when it has one. */
 	nextFireAt?: (fleetSub: CueFleetSubscription) => number | undefined;
 }
@@ -330,7 +338,7 @@ function sameAgents(a: readonly string[], b: readonly string[]): boolean {
 }
 
 export function buildCueFleetFlows(input: CueFlowsInput): CueFleetFlows {
-	const { fleetSubs, agents, chains, lastRuns, streaks, attention } = input;
+	const { fleetSubs, agents, chains, lastRuns, streaks } = input;
 	const agentName = (id: string) => agents.find((a) => a.id === id)?.name ?? id;
 	const ordered = [...fleetSubs].sort(
 		(a, b) => a.pipelineName.localeCompare(b.pipelineName) || a.sub.name.localeCompare(b.sub.name)
@@ -358,16 +366,6 @@ export function buildCueFleetFlows(input: CueFlowsInput): CueFleetFlows {
 	const byOrder = (a: string, b: string) => (rank.get(a) ?? 0) - (rank.get(b) ?? 0);
 	for (const list of downstream.values()) list.sort(byOrder);
 
-	const attentionKeys = new Set<string>();
-	for (const group of attention) {
-		if (group.severity === 'muted') continue;
-		for (const item of group.items) {
-			if (item.subscriptionName)
-				attentionKeys.add(cueRunKey(item.sessionId, item.subscriptionName));
-		}
-	}
-	const inAttention = (fs: CueFleetSubscription) =>
-		[fs.ownerId, ...fs.runsOn].some((id) => attentionKeys.has(cueRunKey(id, fs.sub.name)));
 	const failuresOf = (fs: CueFleetSubscription) =>
 		streaks.reduce(
 			(most, s) =>
@@ -501,7 +499,7 @@ export function buildCueFleetFlows(input: CueFlowsInput): CueFleetFlows {
 				a.localeCompare(b)
 			),
 			agentIds: Array.from(new Set(all.flatMap((s) => s.agentIds))),
-			needsAttention: all.some((s) => s.status === 'failed' || inAttention(byKey.get(s.key)!)),
+			needsAttention: false,
 			hasLoop: all.some((s) => s.loopsBackTo.length > 0),
 		});
 	};
@@ -592,5 +590,34 @@ export function buildCueFleetFlows(input: CueFlowsInput): CueFleetFlows {
 		flows,
 		totalPipelines: new Set(fleetSubs.map((fs) => fs.pipelineName)).size,
 		chainPipelines: chainPipelines.size,
+	};
+}
+
+/**
+ * Mark each flow that has a step in a Needs Attention group that is not
+ * muted: the "Needs attention" filter then shows exactly the rows that panel
+ * lists. A subscription item matches by its key, a failure item by agent and
+ * subscription name.
+ */
+export function applyCueAttentionToFlows(
+	result: CueFleetFlows,
+	attention: readonly CueAttentionGroup[]
+): CueFleetFlows {
+	const keys = new Set<string>();
+	const runKeys = new Set<string>();
+	for (const group of attention) {
+		if (group.severity === 'muted') continue;
+		for (const item of group.items) {
+			keys.add(item.key);
+			if (item.subscriptionName) runKeys.add(cueRunKey(item.sessionId, item.subscriptionName));
+		}
+	}
+	const flagged = (step: CueFlowStep): boolean =>
+		keys.has(step.key) ||
+		step.agentIds.some((id) => runKeys.has(cueRunKey(id, step.subscriptionName))) ||
+		step.children.some(flagged);
+	return {
+		...result,
+		flows: result.flows.map((flow) => ({ ...flow, needsAttention: flow.steps.some(flagged) })),
 	};
 }

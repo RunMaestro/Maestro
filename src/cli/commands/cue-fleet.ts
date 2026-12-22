@@ -158,11 +158,15 @@ function printSummary(summary: CueFleetSummary, heartbeats: boolean): void {
 	const historyUnavailable = summary.historyAvailable === false;
 	const runs = totals.work.runs + (heartbeats ? totals.heartbeat.runs : 0);
 	const failing = summary.attention.find((g) => g.kind === 'failing')?.items.length ?? 0;
+	// Same counts as the Dashboard strip: a failure under its alert threshold is
+	// named beside "failing", never folded into it.
+	const lastRunFailed =
+		summary.attention.find((g) => g.kind === 'failed-last-run')?.items.length ?? 0;
 	const runsPart = historyUnavailable
 		? 'run history unavailable'
 		: `${runs} runs, last 24h${heartbeats ? '' : ` (+${totals.heartbeat.runs} heartbeats)`}`;
 	console.log(
-		`${summary.pipelineCount} pipelines · ${summary.agentCount} agents · ${runsPart} · ${summary.running} running · ${summary.queued} queued · ${failing} failing`
+		`${summary.pipelineCount} pipelines · ${summary.agentCount} agents · ${runsPart} · ${summary.running} running · ${summary.queued} queued${lastRunFailed ? ` · ${lastRunFailed} failed last run` : ''} · ${failing} failing`
 	);
 	if (!summary.engineEnabled) console.log('Cue engine is off: nothing below will fire.');
 	if (historyUnavailable) {

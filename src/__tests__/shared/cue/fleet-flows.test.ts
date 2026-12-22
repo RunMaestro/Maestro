@@ -4,6 +4,7 @@ import type { CueFailureStreak } from '../../../shared/cue/failure-streak';
 import type { CueAttentionGroup } from '../../../shared/cue/fleet-attention';
 import { buildCueFleetChains } from '../../../shared/cue/fleet-chains';
 import {
+	applyCueAttentionToFlows,
 	buildCueFleetFlows,
 	describeCueFlowTrigger,
 	describeNextFire,
@@ -85,7 +86,6 @@ function build(
 		chains: buildCueFleetChains(fleetSubs, AGENTS),
 		lastRuns: new Map(),
 		streaks: [],
-		attention: [],
 		...overrides,
 	});
 }
@@ -308,7 +308,8 @@ describe('buildCueFleetFlows', () => {
 		expect(allSteps(flow)[2].consecutiveFailures).toBe(2);
 		expect(flow.stoppedAtStep).toBe(3);
 		expect(flow.lastRunMs).toBe(NOW - 2 * HOUR);
-		expect(flow.needsAttention).toBe(true);
+		// Needs Attention decides that, after it reads these rows.
+		expect(flow.needsAttention).toBe(false);
 
 		const quiet = build(flows);
 		expect(allSteps(quiet.flows[0]).map((s) => s.status)).toEqual([
@@ -320,19 +321,34 @@ describe('buildCueFleetFlows', () => {
 	});
 
 	it('flags a flow that has a step in a Needs Attention group, but not a muted one', () => {
-		const flows = [fs('late', 'Late', 'a', { event: 'cli.trigger' })];
+		const flows = [
+			fs('late', 'Late', 'a', { event: 'cli.trigger' }),
+			listener('after', 'Late', 'b', 'Alpha', 'late'),
+		];
 		const group = (severity: CueAttentionGroup['severity']): CueAttentionGroup[] => [
 			{
 				kind: severity === 'muted' ? 'awaiting-event' : 'overdue',
 				label: 'x',
 				severity,
 				items: [
-					{ key: 'k', sessionId: 'a', sessionName: 'Alpha', subscriptionName: 'late', detail: '' },
+					// A failure item names the agent the step ran on, not its key.
+					{ key: 'k', sessionId: 'b', sessionName: 'Bravo', subscriptionName: 'after', detail: '' },
 				],
 			},
 		];
-		expect(build(flows, { attention: group('warning') }).flows[0].needsAttention).toBe(true);
-		expect(build(flows, { attention: group('muted') }).flows[0].needsAttention).toBe(false);
+		const built = build(flows);
+		expect(applyCueAttentionToFlows(built, group('warning')).flows[0].needsAttention).toBe(true);
+		expect(applyCueAttentionToFlows(built, group('muted')).flows[0].needsAttention).toBe(false);
+		// A subscription item matches by its key.
+		const byKey: CueAttentionGroup[] = [
+			{
+				kind: 'unreachable',
+				label: 'x',
+				severity: 'warning',
+				items: [{ key: flows[1].key, sessionId: 'b', sessionName: 'Bravo', detail: '' }],
+			},
+		];
+		expect(applyCueAttentionToFlows(built, byKey).flows[0].needsAttention).toBe(true);
 	});
 
 	it('carries the next fire for time triggers that are on', () => {
