@@ -677,6 +677,83 @@ describe('FeedbackModal while a restart has paused this window', () => {
 			expect(isMinimized()).toBe(true);
 			expect(isHidden()).toBe(true);
 		});
+
+		describe.each([
+			['with a Feedback button to shrink to', enableAnimation, 100],
+			['without one', () => {}, 0],
+		])('after two closes, %s', (_name, setUp, secondCloseAfterMs) => {
+			let saves: Array<(savedId: string) => void>;
+
+			beforeEach(() => {
+				setUp();
+				saves = [];
+				saveDraft.mockImplementation(() => new Promise((resolve) => saves.push(resolve)));
+				renderModal();
+			});
+
+			/** Close twice, and let only the first save land and put the modal away. */
+			async function closeTwiceWithTheSecondSavePending() {
+				fireEvent.click(closeButton());
+				fireEvent.click(closeButton());
+				saves[0]('d1');
+				await advance(PAST_MINIMIZE_MS);
+				expect(isMinimized()).toBe(true);
+				useCenterFlashStore.setState({ active: null });
+			}
+
+			async function expectOpenUntilTheNextClose() {
+				await advance(2 * PAST_MINIMIZE_MS);
+				expect(isMinimized()).toBe(false);
+				expect(isHidden()).toBe(false);
+				expect(isShrunk()).toBe(false);
+				expect(useCenterFlashStore.getState().active).toBeNull();
+
+				fireEvent.click(closeButton());
+				saves.at(-1)?.('d1');
+				await advance(PAST_MINIMIZE_MS);
+				expect(isMinimized()).toBe(true);
+				expect(isHidden()).toBe(true);
+			}
+
+			it('stays open when reopened as the first close ends', async () => {
+				fireEvent.click(closeButton());
+				saves[0]('d1');
+				await advance(secondCloseAfterMs);
+				fireEvent.click(closeButton());
+				saves[1]('d1');
+				for (let ms = 0; ms < PAST_MINIMIZE_MS && !isMinimized(); ms++) await advance(1);
+				expect(isMinimized()).toBe(true);
+
+				useCenterFlashStore.setState({ active: null });
+				reopen();
+
+				await expectOpenUntilTheNextClose();
+			});
+
+			it('stays hidden when the second save lands while minimized, and a reopen sticks', async () => {
+				await closeTwiceWithTheSecondSavePending();
+
+				saves[1]('d1');
+				for (let ms = 0; ms < 100; ms += 10) {
+					await advance(10);
+					expect(isMinimized()).toBe(true);
+					expect(isHidden()).toBe(true);
+				}
+				reopen();
+
+				await expectOpenUntilTheNextClose();
+			});
+
+			it('stays open when reopened between the second save and its first frame', async () => {
+				await closeTwiceWithTheSecondSavePending();
+
+				saves[1]('d1');
+				await advance(0);
+				reopen();
+
+				await expectOpenUntilTheNextClose();
+			});
+		});
 	});
 
 	it('does not say the draft was kept when saving it failed', async () => {

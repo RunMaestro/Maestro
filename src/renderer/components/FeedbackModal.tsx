@@ -174,7 +174,13 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 			// measure the button's position.
 			requestAnimationFrame(() => {
 				// A closed modal left minimized would swallow the next click on Feedback.
-				if (!mountedRef.current || isRestartPaused()) {
+				// One that another close has put away stays as it is, reopened or not.
+				if (
+					!mountedRef.current ||
+					isRestartPaused() ||
+					restoreGenerationRef.current !== generation ||
+					useFeedbackDraftStore.getState().isMinimized
+				) {
 					resolve(false);
 					return;
 				}
@@ -195,7 +201,8 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 				requestAnimationFrame(() => {
 					applyTransform(anchor, true);
 					window.setTimeout(() => {
-						if (!mountedRef.current) {
+						// The user has reopened it: the restore owns the card now.
+						if (!mountedRef.current || restoreGenerationRef.current !== generation) {
 							resolve(false);
 							return;
 						}
