@@ -167,14 +167,21 @@ describe('matchPromptedCall', () => {
 		};
 		const main = bash('b2', 'echo s > sub.txt', 'Write s');
 		const other: PromptedToolCall = { ...main, id: 'b3', agent: 'Explore' };
-		const unknown: PromptedToolCall = { ...main, id: 'b4', agent: '' };
+		// Fits the box by its description, with another command.
+		const unknown: PromptedToolCall = { ...bash('b4', 'echo t > t.txt', 'Write s'), agent: '' };
 		const subBox = bashBox('Write s', 'echo s > sub.txt').replace(
 			' Bash command',
 			' Bash command \u00b7 from the general-purpose agent'
 		);
-		expect(match([main, other, unknown, sub], subBox)).toBe(sub);
+		expect(match([main, other, sub], subBox)).toBe(sub);
 		expect(match([sub, other, unknown], bashBox('Write s', 'echo s > sub.txt'))).toBeNull();
 		expect(match([main, sub], bashBox('Write s', 'echo s > sub.txt'))).toBe(main);
+		// A subagent of unknown type may be the box's own: it is weighed, not dropped.
+		expect(match([unknown, sub], subBox)).toBeNull();
+		expect(match([unknown], subBox)).toMatchObject({ id: 'b4', agent: '' });
+		// An agent name with frame text stops every match.
+		const odd: PromptedToolCall = { ...main, id: 'b5', agent: 'general\u2502purpose' };
+		expect(match([sub, odd], subBox)).toBeNull();
 	});
 
 	it('matches a file tool by the whole path under its title, resolved from the working directory', () => {
@@ -364,6 +371,17 @@ describe('matchPromptedCall', () => {
 			input: { file_path: '/p/work/a\tb.txt' },
 		};
 		expect(match([decoy, tabbed], bashBox('Say hi', 'echo hi'))).toBeNull();
+		// A path segment that means something else without its spaces.
+		for (const file of ['/p/work/a/ ../b.txt', '/p/work/a /b.txt', '/p/work/\u0301/b.txt']) {
+			const odd: PromptedToolCall = { id: 'w9', name: 'Write', input: { file_path: file } };
+			expect(match([decoy, odd], bashBox('Say hi', 'echo hi'))).toBeNull();
+		}
+		const fine: PromptedToolCall = {
+			id: 'w8',
+			name: 'Write',
+			input: { file_path: '/p/work/my notes.txt' },
+		};
+		expect(match([decoy, fine], bashBox('Say hi', 'echo hi'))).toBe(decoy);
 		expect(
 			match([decoy, bash('b7', 'echo \ud800', 'Hi')], bashBox('Say hi', 'echo hi'))
 		).toBeNull();

@@ -300,7 +300,9 @@ function promptShows(
 	// never stand in for one that is not recorded yet.
 	const titleRow = top[0] ?? '';
 	const boxAgent = SUBAGENT_TITLE_SUFFIX_REGEX.exec(titleRow)?.[1];
-	if (boxAgent !== call.agent) return null;
+	if (boxAgent === undefined ? call.agent !== undefined : !sameAgent(call.agent, boxAgent)) {
+		return null;
+	}
 	const title = titleRow.replace(SUBAGENT_TITLE_SUFFIX_REGEX, '');
 	const isBash = call.name === 'Bash';
 	const mcpName = MCP_TOOL_NAME_REGEX.exec(call.name);
@@ -368,6 +370,29 @@ function promptShows(
 	return shownTarget ? call : null;
 }
 
+/**
+ * Whether a call's thread is the subagent a box names. A subagent whose type
+ * its meta did not give ('') may be any of them, so it stays a candidate and
+ * the ambiguity rule weighs it.
+ */
+function sameAgent(agent: string | undefined, boxAgent: string): boolean {
+	if (agent === undefined) return false;
+	return agent === '' || flatPromptText(agent) === flatPromptText(boxAgent);
+}
+
+/**
+ * Whether a path holds a segment whose meaning changes once whitespace and
+ * ignorable characters are stripped (" ..", "a ", a lone mark), where the
+ * box's path and the call's could resolve apart.
+ */
+function pathChangesWhenFlat(text: string): boolean {
+	return text.split(/[\\/]/).some((segment) => {
+		if (segment !== segment.trim()) return true;
+		const flat = flatPromptText(segment);
+		return flat !== segment && ['', '.', '..', '~'].includes(flat);
+	});
+}
+
 /** Every string in a value, however deep. */
 function stringsIn(value: unknown): string[] {
 	if (typeof value === 'string') return [value];
@@ -385,8 +410,13 @@ function stringsIn(value: unknown): string[] {
  */
 function showsHazardousText(call: PromptedToolCall): boolean {
 	const paths = FILE_INPUT_KEYS.flatMap((key) => stringsIn(call.input[key]));
-	if (paths.some((text) => PATH_HAZARD_REGEX.test(text))) return true;
-	const shown = FILE_WRITE_TOOLS.has(call.name) ? paths : stringsIn(call.input);
+	if (paths.some((text) => PATH_HAZARD_REGEX.test(text) || pathChangesWhenFlat(text))) {
+		return true;
+	}
+	const shown = [
+		...(FILE_WRITE_TOOLS.has(call.name) ? paths : stringsIn(call.input)),
+		...(call.agent ? [call.agent] : []),
+	];
 	return shown.some((text) => BOX_TEXT_HAZARD_REGEX.test(text));
 }
 
