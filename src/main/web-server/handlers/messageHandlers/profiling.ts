@@ -95,6 +95,7 @@ export function handleProfilingStatus(
 		maxDurationMs: status.maxDurationMs,
 		remainingMs: status.remainingMs,
 		sendTo: status.sendTo,
+		unavailableReason: status.unavailableReason,
 		requestId: message.requestId,
 	});
 }

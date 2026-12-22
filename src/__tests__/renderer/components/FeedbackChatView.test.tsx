@@ -809,6 +809,41 @@ describe('FeedbackChatView', () => {
 		expect(screen.getByAltText('crash.png')).toBeTruthy();
 	});
 
+	it('shows why a performance trace was refused, and does not act as if it is recording', async () => {
+		window.maestro.feedback.checkGhAuth.mockResolvedValue({ authenticated: true });
+		window.maestro.feedback.listAccounts.mockResolvedValue({
+			accounts: [WORK, DEFAULT],
+			lastWorkingKey: null,
+		});
+		window.maestro.feedback.getConversationPrompt.mockResolvedValue({
+			prompt: 'system prompt',
+			environment: '- Maestro version: 1.0.0',
+		});
+		vi.mocked(window.maestro.debug.startProfiling).mockResolvedValueOnce({
+			success: false,
+			error: 'Performance capture is unavailable until Maestro restarts',
+		} as Awaited<ReturnType<typeof window.maestro.debug.startProfiling>>);
+		const onRequestMinimize = vi.fn();
+
+		render(
+			<FeedbackChatView
+				theme={theme}
+				sessions={sessions}
+				onCancel={vi.fn()}
+				onSubmitSuccess={vi.fn()}
+				onRequestMinimize={onRequestMinimize}
+			/>
+		);
+
+		fireEvent.click(await screen.findByText('Record performance trace'));
+
+		expect(
+			await screen.findByText('Performance capture is unavailable until Maestro restarts')
+		).toBeTruthy();
+		expect(screen.queryByText('Stop recording')).toBeNull();
+		expect(onRequestMinimize).not.toHaveBeenCalled();
+	});
+
 	it('saves the current conversation as a draft when Save draft is clicked', async () => {
 		const draft: FeedbackDraft = {
 			id: 'draft-1',

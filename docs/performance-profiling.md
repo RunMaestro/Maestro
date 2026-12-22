@@ -25,6 +25,10 @@ A small dialog opens first. Press `Enter` to start, or `Escape` to cancel.
 While a trace is recording, the wand icon in the top-left corner glows red and pulses. That's your reminder that profiling is on - it keeps running until the time limit, a full trace buffer, or you stop it.
 </Note>
 
+<Note>
+If Maestro says performance capture is unavailable until it restarts, the system process that records traces has stopped. Restart Maestro, then start the capture again. `maestro-cli profiling status` shows the same message.
+</Note>
+
 ### Step 2: Reproduce the slowness
 
 With recording on, do the things that feel slow:

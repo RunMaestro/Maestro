@@ -3300,6 +3300,7 @@ interface MaestroAPI {
 			maxDurationMs?: number | null;
 			remainingMs?: number | null;
 			sendTo?: import('../shared/profilingOptions').ProfilingSendTarget | null;
+			unavailableReason?: string | null;
 			error?: string;
 		}>;
 		startProfiling: (
@@ -3318,6 +3319,7 @@ interface MaestroAPI {
 			maxDurationMs?: number | null;
 			remainingMs?: number | null;
 			sendTo?: import('../shared/profilingOptions').ProfilingSendTarget | null;
+			unavailableReason?: string | null;
 			error?: string;
 		}>;
 		stopProfiling: () => Promise<{

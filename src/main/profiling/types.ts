@@ -44,6 +44,8 @@ export interface ProfilingStatus {
 	remainingMs: number | null;
 	/** Agent that receives the saved bundle; null when none was chosen. */
 	sendTo: ProfilingSendTarget | null;
+	/** Why no new capture can start until the app restarts; null when one can. */
+	unavailableReason: string | null;
 }
 
 /**
