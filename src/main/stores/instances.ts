@@ -210,7 +210,10 @@ export function initializeStores(options: StoreInitOptions): {
 	const sessionsWriter = deferStoreWrites(
 		sessionsInit.store,
 		'sessions',
-		sessionsInit.initialDocument
+		sessionsInit.initialDocument,
+		// Nearly all of an agent is its tabs: memoize them too, so a save that
+		// touched one tab does not re-serialize the whole multi-megabyte agent.
+		{ nestedMemoKey: 'aiTabs' }
 	);
 	_sessionsWriter = sessionsWriter;
 	_sessionsStore = sessionsWriter.store;

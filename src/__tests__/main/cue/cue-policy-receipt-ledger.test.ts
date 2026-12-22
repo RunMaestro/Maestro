@@ -52,6 +52,7 @@ let policyDir: string;
 let cueDbFile: string;
 
 beforeEach(() => {
+	vi.clearAllMocks();
 	fs.mkdirSync('.maestro/scratch', { recursive: true });
 	dir = fs.mkdtempSync(path.resolve('.maestro/scratch/cue-policy-ledger-'));
 	policyDir = path.join(dir, 'policy-receipts');
@@ -59,6 +60,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	vi.restoreAllMocks();
 	cueDb.closeCueDb();
 	fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -200,6 +202,131 @@ describe('CuePolicyReceiptLedger core storage, prefix listing, and audit hash ch
 });
 
 describe('INV-CUE-POL-06 anchor.meta.json anti-downgrade sentinel', () => {
+	it.each(['keyring', 'managed-host'] as const)(
+		'preserves the intended %s binding across failed initialization and another opener',
+		(kind) => {
+			const anchor = fakeAnchor({ value: null });
+			vi.spyOn(anchor, 'write').mockImplementationOnce(() => {});
+			const options =
+				kind === 'keyring' ? { keyringAnchor: anchor } : { managedHostAnchor: anchor };
+			const desktop = new CuePolicyReceiptLedger({ baseDir: policyDir, ...options });
+			expect(() => desktop.anchorInfo()).toThrow(
+				expect.objectContaining({ code: 'CUE_ANCHOR_UNAVAILABLE' })
+			);
+			const intentPath = path.join(policyDir, 'anchor.intent.json');
+			const originalIntent = fs.readFileSync(intentPath, 'utf8');
+			expect(JSON.parse(originalIntent)).toEqual({
+				version: 1,
+				anchorKind: kind,
+				createdAt: expect.any(Number),
+			});
+
+			const override = path.join(dir, 'override.key');
+			for (const fallback of [{ allowLocalFileFallback: true }, { policyKeyFilePath: override }]) {
+				const headless = new CuePolicyReceiptLedger({
+					baseDir: policyDir,
+					keyringAnchor: noAnchor(),
+					...fallback,
+				});
+				expect(() => headless.anchorInfo()).toThrow(
+					expect.objectContaining({ code: 'CUE_ANCHOR_UNAVAILABLE' })
+				);
+			}
+			expect(fs.existsSync(override)).toBe(false);
+			expect(fs.existsSync(path.join(policyDir, 'cue-policy-anchor.key'))).toBe(false);
+			expect(fs.existsSync(path.join(policyDir, 'anchor.meta.json'))).toBe(false);
+			expect(fs.existsSync(path.join(policyDir, 'policy-receipts.sqlite'))).toBe(false);
+
+			const retry = new CuePolicyReceiptLedger({ baseDir: policyDir, ...options });
+			expect(retry.anchorInfo()).toMatchObject({ anchorKind: kind, allowsTier3: true });
+			expect(retry.verifyIntegrity()).toMatchObject({ ok: true });
+			expect(fs.readFileSync(intentPath, 'utf8')).toBe(originalIntent);
+		}
+	);
+
+	it.each(['{', 'null', '{"version":1,"anchorKind":"unknown","createdAt":0}'])(
+		'refuses corrupt initialization intent before writing an anchor: %s',
+		(content) => {
+			fs.mkdirSync(policyDir, { recursive: true });
+			fs.writeFileSync(path.join(policyDir, 'anchor.intent.json'), content);
+			const anchor = fakeAnchor({ value: null });
+			const write = vi.spyOn(anchor, 'write');
+			const ledger = new CuePolicyReceiptLedger({ baseDir: policyDir, keyringAnchor: anchor });
+
+			expect(() => ledger.anchorInfo()).toThrow(
+				expect.objectContaining({ code: 'CUE_SAFETY_FLOOR_VIOLATION' })
+			);
+			expect(write).not.toHaveBeenCalled();
+		}
+	);
+
+	it('refuses initialized metadata that conflicts with the reserved anchor kind', () => {
+		const anchor = fakeAnchor({ value: null });
+		const ledger = new CuePolicyReceiptLedger({ baseDir: policyDir, keyringAnchor: anchor });
+		ledger.anchorInfo();
+		fs.writeFileSync(
+			path.join(policyDir, 'anchor.intent.json'),
+			JSON.stringify({ version: 1, anchorKind: 'local-file', createdAt: 0 })
+		);
+		const write = vi.spyOn(anchor, 'write');
+
+		expect(() => ledger.anchorInfo()).toThrow(
+			expect.objectContaining({ code: 'CUE_SAFETY_FLOOR_VIOLATION' })
+		);
+		expect(write).not.toHaveBeenCalled();
+	});
+
+	it.each(['missing', 'different'] as const)(
+		'does not publish initialization metadata when the initial checkpoint readback is %s',
+		(mode) => {
+			const holder: Parameters<typeof fakeAnchor>[0] = { value: null };
+			const anchor = fakeAnchor(holder);
+			vi.spyOn(anchor, 'write').mockImplementationOnce((initial) => {
+				holder.value = mode === 'missing' ? null : { ...initial, epoch: initial.epoch + 1 };
+			});
+			const ledger = new CuePolicyReceiptLedger({
+				baseDir: policyDir,
+				keyringAnchor: anchor,
+			});
+
+			expect(() => ledger.anchorInfo()).toThrow(
+				expect.objectContaining({ code: 'CUE_ANCHOR_UNAVAILABLE' })
+			);
+			expect(fs.existsSync(path.join(policyDir, 'anchor.meta.json'))).toBe(false);
+			expect(fs.existsSync(path.join(policyDir, 'policy-receipts.sqlite'))).toBe(false);
+
+			if (mode === 'missing') {
+				// A failed first write must not prevent a later healthy attempt.
+				expect(ledger.anchorInfo()).toMatchObject({ anchorKind: 'keyring' });
+				expect(ledger.verifyIntegrity()).toMatchObject({ ok: true });
+			}
+		}
+	);
+
+	it.each([false, true])(
+		'does not recreate a missing checkpoint (database missing: %s)',
+		(missing) => {
+			const holder: Parameters<typeof fakeAnchor>[0] = { value: null };
+			const anchor = fakeAnchor(holder);
+			const ledger = new CuePolicyReceiptLedger({
+				baseDir: policyDir,
+				keyringAnchor: anchor,
+			});
+			ledger.anchorInfo();
+			const metaPath = path.join(policyDir, 'anchor.meta.json');
+			const originalMeta = fs.readFileSync(metaPath, 'utf8');
+			if (missing) fs.unlinkSync(path.join(policyDir, 'policy-receipts.sqlite'));
+			holder.value = null;
+			const write = vi.spyOn(anchor, 'write');
+
+			expect(() => ledger.anchorInfo()).toThrow(
+				expect.objectContaining({ code: 'CUE_ANCHOR_UNAVAILABLE' })
+			);
+			expect(write).not.toHaveBeenCalled();
+			expect(fs.readFileSync(metaPath, 'utf8')).toBe(originalMeta);
+		}
+	);
+
 	it('refuses silent keyring -> local-file downgrade when headless process opens Desktop dataDir', () => {
 		const keyring = fakeAnchor({ value: null });
 		const desktopLedger = new CuePolicyReceiptLedger({

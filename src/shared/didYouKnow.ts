@@ -4,6 +4,7 @@
  * Tip ids are permanent: renaming one re-shows a tip everyone already dismissed.
  * The pinned list is a deliberate editorial choice, not an accident of array order.
  */
+import { DURATION_MS } from './duration';
 import type { UiSurfaceEncoreFlag } from './uiSurfaces';
 import { shuffleWithSeed } from './shuffle';
 
@@ -305,6 +306,24 @@ export const PINNED_TIP_IDS: readonly string[] = [
 	'group-chat',
 	'remote-agents',
 ];
+
+/** Lifetime hands-on time a user needs before tips open by themselves at launch. */
+export const LAUNCH_TIP_MIN_HANDS_ON_MS = DURATION_MS.hour;
+
+/**
+ * Whether a launch may open a tip by itself. Onboarding goes first, so a new
+ * user sees none until they have an agent and have really used Maestro. Opening
+ * a tip by hand never asks this.
+ */
+export function isLaunchTipEligible({
+	agentCount,
+	handsOnTimeMs,
+}: {
+	agentCount: number;
+	handsOnTimeMs: number;
+}): boolean {
+	return agentCount > 0 && handsOnTimeMs >= LAUNCH_TIP_MIN_HANDS_ON_MS;
+}
 
 /** Keep the editorial pins first, then shuffle the remaining tips reproducibly. */
 export function buildTipOrder(

@@ -46,7 +46,6 @@ import { useVoiceAgentActions } from '../../hooks/voice/useVoiceAgentActions';
 import { useVoiceUiStore } from '../../stores/voiceUiStore';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { getOpenInLabel } from '../../utils/platformUtils';
-import { visibleAiTabs } from '../../utils/tabHelpers';
 import { useListNavigation } from '../../hooks/keyboard/useListNavigation';
 import { useUIStore } from '../../stores/uiStore';
 import { useSidebarNavStore } from '../../stores/sidebarNavStore';
@@ -68,6 +67,7 @@ import { createDebugPackage } from '../../services/debugPackage';
 import { getActiveTabInfo } from './utils/activeTabInfo';
 import {
 	filterAndSortQuickActions,
+	withSearchForQueryAction,
 	shouldShowAgentBucketHeaders,
 } from './utils/quickActionSorting';
 import { QuickActionsList } from './components/QuickActionsList';
@@ -397,7 +397,6 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				});
 			});
 	}, []);
-	const recallEnabled = useSettingsStore((s) => s.encoreFeatures.recall === true);
 	const ompWorkbenchEnabled = useSettingsStore((s) => s.encoreFeatures.ompWorkbench === true);
 	// Quick Chat is on by default, and only the Electron app has its window.
 	const quickChatAvailable =
@@ -419,7 +418,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		[]
 	);
 	const throughputGaugeEnabled = useSettingsStore((s) => s.encoreFeatures.throughputGauge === true);
-	const throughputGaugeVisible = useThroughputGaugeStore((s) => s.visible);
+	const throughputGaugePlacement = useThroughputGaugeStore((s) => s.placement);
 	const throughputGaugeSettings = useSettingsStore((s) => s.throughputGaugeSettings);
 	const setThroughputGaugeSettings = useSettingsStore((s) => s.setThroughputGaugeSettings);
 	const applyThroughputGaugeSettings = useCallback(
@@ -434,6 +433,8 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	);
 	const openComputerHistory = modalOpener('computerHistory');
 	const sketchBookAvailable = useSettingsStore((s) => canUseSketchBook(s.encoreFeatures));
+	const dataviewEnabled = useSettingsStore((s) => s.encoreFeatures?.dataview === true);
+	const openTaskBrowser = modalOpener('taskBrowser');
 	const toggleConcertoStageFloating = useCallback(
 		() => setConcertoStageFloating(!concertoStageFloating),
 		[concertoStageFloating, setConcertoStageFloating]
@@ -608,12 +609,6 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		[activeSession, isAiMode]
 	);
 
-	// Cross-tab search needs AI tabs to search; group chats have none, and hidden
-	// consult tabs are outside the corpus.
-	const canSearchAllTabs = useMemo(
-		() => !activeGroupChatId && visibleAiTabs(activeSession?.aiTabs).length > 0,
-		[activeGroupChatId, activeSession?.aiTabs]
-	);
 	const activeTabType = activeTabInfo.activeTabType;
 
 	// Dismissal shared by the Escape layer handler and the ESC pill in the
@@ -875,10 +870,12 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 			}),
 			...buildThroughputGaugeCommands({
 				gaugeEnabled: throughputGaugeEnabled,
-				gaugeVisible: throughputGaugeVisible,
+				gaugePlacement: throughputGaugePlacement,
 				settings: throughputGaugeSettings,
 				toggleGauge: () => useThroughputGaugeStore.getState().toggle(),
 				showGauge: () => useThroughputGaugeStore.getState().show(),
+				hideGauge: () => useThroughputGaugeStore.getState().hide(),
+				dockGauge: () => useThroughputGaugeStore.getState().dock(),
 				resetPeak: () => useThroughputGaugeStore.getState().resetPeak(),
 				applySettings: applyThroughputGaugeSettings,
 				setQuickActionOpen,
@@ -993,7 +990,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		toggleCrewFloating,
 		runCrewChaosDrill,
 		throughputGaugeEnabled,
-		throughputGaugeVisible,
+		throughputGaugePlacement,
 		throughputGaugeSettings,
 		applyThroughputGaugeSettings,
 		visibleToastCount,
@@ -1297,6 +1294,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				onOpenMaestroCue,
 				onOpenPianola,
 				onOpenComputerHistory: computerHistoryAvailable ? openComputerHistory : undefined,
+				onOpenTaskBrowser: dataviewEnabled ? openTaskBrowser : undefined,
 				onConfigureCue,
 				onOpenLastDocumentGraph,
 				onOpenCurrentFileInGraph,
@@ -1322,6 +1320,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 					directorNotes: shortcuts.directorNotes,
 					openCue: shortcuts.openCue,
 					computerHistory: shortcuts.computerHistory,
+					taskBrowser: shortcuts.taskBrowser,
 					fuzzyFileSearch: shortcuts.fuzzyFileSearch,
 					editClipboardImage: shortcuts.editClipboardImage,
 				},
@@ -1391,9 +1390,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				setOutputSearchOpen: openActiveOutputSearch,
 				setFileTreeFilterOpen: storeSetFileTreeFilterOpen,
 				setHistorySearchFilterOpen: storeSetHistorySearchFilterOpen,
-				openCrossTabSearch: canSearchAllTabs ? () => openModal('crossTabSearch') : undefined,
-				searchAllTabsShortcut: shortcuts.searchAllTabs,
-				openRecall: recallEnabled ? () => openModal('recall') : undefined,
+				openRecall: () => openModal('recall'),
 				recallShortcut: shortcuts.recall,
 			}),
 			...buildGroupChatCommands({
@@ -1462,6 +1459,8 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		hasActiveSessionCapability,
 		computerHistoryAvailable,
 		openComputerHistory,
+		dataviewEnabled,
+		openTaskBrowser,
 		bionifyReadingMode,
 		setBionifyReadingMode,
 		audioFeedbackEnabled,
@@ -1478,8 +1477,6 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		setGroupChatsExpanded,
 		showHiddenGroups,
 		setShowHiddenGroups,
-		canSearchAllTabs,
-		recallEnabled,
 		profilingActive,
 		profilingBufferPercent,
 		handleStartProfiling,
@@ -1703,7 +1700,13 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		mode === 'agents' ? agentActions : mode === 'main' ? mainActionsWithPlugins : groupActions;
 
 	const filtered = useMemo(
-		() => filterAndSortQuickActions(actions, search, mode),
+		() =>
+			withSearchForQueryAction(
+				filterAndSortQuickActions(actions, search, mode),
+				search,
+				mode,
+				(query) => useModalStore.getState().openModal('recall', { query })
+			),
 		[actions, search, mode]
 	);
 

@@ -1,6 +1,6 @@
 /**
  * Tests for `extractDataviewBlocks` (src/shared/dataview/blocks.ts): which fences count as Dataview
- * blocks, their source and 1-based line, and the fence awareness markdown-it gives (DEV-4).
+ * blocks (Obsidian Tasks `tasks` fences included), their source and 1-based line, and the fence awareness markdown-it gives (DEV-4).
  */
 
 import { describe, it, expect } from 'vitest';
@@ -47,6 +47,15 @@ describe('extractDataviewBlocks', () => {
 		].join('\n');
 
 		expect(extractDataviewBlocks(markdown)).toEqual([]);
+	});
+
+	it('lists Obsidian Tasks `tasks` fences beside the Dataview ones', () => {
+		const markdown = ['```tasks', 'not done', '```', '```dataview', 'LIST', '```'].join('\n');
+
+		expect(extractDataviewBlocks(markdown)).toEqual([
+			{ language: 'tasks', source: 'not done', line: 1 },
+			{ language: 'dataview', source: 'LIST', line: 4 },
+		]);
 	});
 
 	it('reads the language as the first word of the info string', () => {

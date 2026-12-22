@@ -1641,6 +1641,7 @@ html.motion-paused
 		.marquee-sign-title,
 		.marquee-bulbs--a,
 		.marquee-bulbs--b,
+		.scrolling-text-track,
 		.ovation-crowd
 	),
 html.motion-paused .animate-status-glow::after,

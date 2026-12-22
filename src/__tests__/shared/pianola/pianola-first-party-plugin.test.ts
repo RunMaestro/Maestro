@@ -202,7 +202,6 @@ describe('first-party plugin registry', () => {
 			['sketchBook', 'com.maestro.sketch-book'],
 			['promptLinks', 'com.maestro.prompt-links'],
 			['crew', 'com.maestro.crew'],
-			['recall', 'com.maestro.recall'],
 			['studio', 'com.maestro.studio'],
 			['ompWorkbench', 'com.maestro.omp-workbench'],
 		]);

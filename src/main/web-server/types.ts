@@ -169,6 +169,11 @@ export interface AITabData {
 	/** Entry ids a delete removed from the tab, so a Federation client drops them too. */
 	deletedEntryIds?: string[];
 	hasUnread?: boolean;
+	/**
+	 * The tab has no chip in the strip (an unopened consult). Sent on every tab, so a client that
+	 * drew a consult hidden shows it once this desktop reveals it. Older desktops omit it.
+	 */
+	hidden?: boolean;
 }
 
 /**

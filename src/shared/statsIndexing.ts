@@ -6,7 +6,10 @@
  *  - `upgrade`: a cache version bump. The DERIVATION changed (a counting fix),
  *    which no mtime/size fingerprint can see, so every live transcript is read
  *    again once. On a machine with gigabytes of history this is the slow one.
- *  - `index`: nothing was cached yet (a fresh install, a new account dir).
+ *  - `index`: transcripts the cache has never held. A fresh install or a new
+ *    account dir, but also a catch-up: sessions written since the last scan,
+ *    or a format Maestro learned to read (Codex's `.jsonl.zst` rollouts). The
+ *    copy must not claim "first time": most of the history is already cached.
  *
  * The main process owns the state (`src/main/stats/stats-indexing.ts`); the
  * renderer and the CLI only read it. Pure and import-free so the desktop
@@ -178,5 +181,5 @@ export function statsIndexingTitle(reason: StatsIndexingReason): string {
 export function statsIndexingExplanation(reason: StatsIndexingReason): string {
 	return reason === 'upgrade'
 		? 'This version counts tokens and cost more accurately, so Maestro is reading your session history once. Progress is kept if you quit.'
-		: 'Maestro is reading your session history for the first time. Progress is kept if you quit.';
+		: 'Maestro is reading session transcripts it has not indexed yet. Progress is kept if you quit.';
 }

@@ -60,13 +60,13 @@ export const DOMAIN_COMMAND_HANDLERS: Record<string, MessageHandlerFn> = {
 		resultType: 'recall_command_result',
 		parse: parseRecallCommandRequest,
 		callbackKey: 'recallCommand',
-		notConfiguredError: 'Recall is not configured',
-		errorLabel: 'Recall',
-		getSessionId: (request) => (request.action === 'open' ? request.agentId : undefined),
+		notConfiguredError: 'Search is not configured',
+		errorLabel: 'Search command',
+		getSessionId: (request) => (request.action === 'search' ? undefined : request.agentId),
 		logLine: (request) =>
 			request.action === 'search'
-				? `[Web] Received recall_command: action=search, agents=${request.agentIds?.length ?? 'all'}, limit=${request.limit ?? '-'}`
-				: `[Web] Received recall_command: action=open, session=${request.agentId}, tab=${request.tabId}`,
+				? `[Web] Received recall_command: action=search, agents=${request.agentIds?.length ?? 'all'}, scope=${request.scope ?? 'all'}, limit=${request.limit ?? '-'}`
+				: `[Web] Received recall_command: action=${request.action}, session=${request.agentId}, tab=${request.action === 'open' ? request.tabId : request.tab}`,
 	}),
 
 	message_pin_command: createDomainCommandHandler({

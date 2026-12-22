@@ -527,6 +527,9 @@ async function projectSessions(client: MaestroClient, live: LiveAgent): Promise<
 								...(tab.hasUnread !== undefined ? { hasUnread: tab.hasUnread } : {}),
 								...(tab.usageStats !== undefined ? { usageStats: tab.usageStats } : {}),
 								...(tab.createdAt !== undefined ? { createdAt: tab.createdAt } : {}),
+								// The list holds only tabs with a chip: a consult a client drew hidden is
+								// shown once this host reveals it.
+								hidden: tab.hidden === true,
 							})),
 						}
 					: {}),
@@ -1064,8 +1067,8 @@ export function createRequestHandler(
 						? { maxIterations: message.maxIterations as number | null }
 						: {}),
 					// Checked by the launch rule (`validateGoalRunLaunch`) the runtime applies.
-					...(num(message.persistDays) !== undefined
-						? { persistDays: message.persistDays as number }
+					...(num(message.persistHours) !== undefined
+						? { persistHours: message.persistHours as number }
 						: {}),
 					...(str(message.model) ? { model: str(message.model) } : {}),
 					...(str(message.effort) ? { effort: str(message.effort) } : {}),

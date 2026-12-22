@@ -296,3 +296,91 @@ export interface SubmittedIssue {
 	state: 'open' | 'closed';
 	lastCheckedAt: number;
 }
+
+/**
+ * Main asks an app window about its Feedback draft while a restart started in
+ * another window (always the primary) prepares. `save` saves the window's open
+ * draft now; `check` reports the draft's revision, so main can tell whether it
+ * changed after that save, the stored draft the editor holds, so main can
+ * confirm it is still stored, and whether a reply or image is still on its
+ * way into the draft. It also pauses the window's Feedback editor so it cannot
+ * change before the restart commits; `release` lifts that pause when the
+ * restart does not happen. See `src/main/feedback/restart-drafts.ts`.
+ */
+export const FEEDBACK_RESTART_DRAFT_REQUEST_CHANNEL = 'feedback:restartDraftRequest';
+
+export type FeedbackRestartDraftRequest = 'save' | 'check' | 'release';
+
+/**
+ * How long a `check` pauses a window's Feedback editor when no `release`
+ * comes. The restarting window commits only while every pause it asked for is
+ * still in place, so it gives up a few seconds before this runs out.
+ */
+export const FEEDBACK_RESTART_DRAFT_PAUSE_MS = 30_000;
+
+/** Options for saving a Feedback draft. */
+export interface FeedbackDraftSaveOptions {
+	/**
+	 * The `updatedAt` of the stored copy the editor started from. When the
+	 * stored draft has changed since (another window saved over it), the save
+	 * is kept beside it as a new draft instead of replacing the newer text.
+	 */
+	baseUpdatedAt?: number;
+	/**
+	 * Write only when no stored draft has this id. For an editor that holds
+	 * nothing it has not saved: its stored copy (or newer text another window
+	 * saved over it) is kept as it is, and the editor's copy goes back only if
+	 * the stored one was dropped by the draft limit.
+	 */
+	ifMissing?: boolean;
+}
+
+/** What saving a Feedback draft returns. */
+export interface FeedbackDraftSaveResult<Draft> {
+	/** The stored draft. */
+	draft: Draft;
+	/**
+	 * True when an `ifMissing` save found the draft still stored and wrote
+	 * nothing; `draft` is then the stored copy, which may hold another
+	 * window's text.
+	 */
+	kept?: boolean;
+}
+
+/**
+ * A window's answer to {@link FEEDBACK_RESTART_DRAFT_REQUEST_CHANNEL}.
+ * `revision` is the draft revision read before the save (for `save`) or now
+ * (for `check` and `release`); `hasDraft` says whether the editor holds
+ * anything. A `check` answer also carries `draftId`, the id of the stored
+ * draft the editor holds (null when it holds none), and `busy`, whether a
+ * reply or image is still on its way into the draft. `ok: false` is a save
+ * that failed.
+ */
+export type FeedbackRestartDraftReply =
+	| { ok: true; revision: number; hasDraft: boolean; draftId?: string | null; busy?: boolean }
+	| { ok: false; error: string };
+
+/**
+ * Why the other windows' drafts hold a restart: one reported a failed save, or
+ * one did not answer in time.
+ */
+export type FeedbackRestartDraftHoldReason = 'save-failed' | 'no-answer';
+
+/** What a restart learns from asking every other app window to save its draft. */
+export type FeedbackRestartDraftSaveResult =
+	| { ok: true; revisions: Record<string, number> }
+	| { ok: false; reason: FeedbackRestartDraftHoldReason };
+
+/**
+ * What a restart learns from asking those windows again right before it
+ * commits. Anything but `unchanged` holds the restart: `busy`, a reply or
+ * image is still on its way into a draft; `changed`, a draft changed since
+ * its save; `missing`, a draft an editor holds is no longer stored (the draft
+ * limit dropped it); `no-answer`, a window did not answer.
+ */
+export type FeedbackRestartDraftCheckResult =
+	| 'unchanged'
+	| 'busy'
+	| 'changed'
+	| 'missing'
+	| 'no-answer';

@@ -64,7 +64,10 @@ export async function getActiveTerminalTasks(
 	const failClosed = options?.failClosed === true;
 	try {
 		const activeProcesses = failClosed
-			? await window.maestro.process.getActiveProcesses({ bypassCache: true })
+			? await window.maestro.process.getActiveProcesses({
+					bypassCache: true,
+					includeRemoteTerminalWork: true,
+				})
 			: await window.maestro.process.getActiveProcesses();
 		if (
 			failClosed &&

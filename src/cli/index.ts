@@ -705,8 +705,8 @@ registerSubcommands(program, {
 		{
 			'--exit-criteria <text>': 'What "done" looks like and when to declare a deadlock',
 			'--max-iterations <n>': 'Cap iterations (default: infinite)',
-			'--persist-days <n>':
-				'Keep the run going for 1-7 days whatever the agent reports (no iteration cap)',
+			'--persist <window>':
+				'Keep the run going whatever the agent reports: 6h, 12h, 18h, or 1d-7d (no iteration cap)',
 			'--no-history': 'Do not write history entries',
 			'--json': JSONL_DESC,
 			'--verbose': 'Show full prompt sent to agent on each iteration',
@@ -808,7 +808,7 @@ registerSubcommands(program, {
 			'--callback-tab <id>':
 				'Specific tab of the --notify-on-complete agent to wake (default: the calling tab when an agent notifies itself, else a new tab)',
 			'--callback-prompt <text>':
-				'Override the callback prompt body. {{DISPATCH_STATUS}}, {{DISPATCH_TAB_ID}}, {{DISPATCH_TARGET_ID}}, {{DISPATCH_OUTPUT}}, {{DISPATCH_DURATION}}, {{DISPATCH_TASKS_COMPLETED}}, {{DISPATCH_TASKS_TOTAL}}, {{DISPATCH_PROMPT}} and {{DISPATCH_CALLBACK_ID}} are substituted.',
+				'Override the callback prompt body. {{DISPATCH_STATUS}}, {{DISPATCH_TAB_ID}}, {{DISPATCH_TARGET_ID}}, {{DISPATCH_OUTPUT}}, {{DISPATCH_DURATION}}, {{DISPATCH_TASKS_COMPLETED}}, {{DISPATCH_TASKS_TOTAL}}, {{DISPATCH_PROMPT}}, {{DISPATCH_STATUS_NOTE}} and {{DISPATCH_CALLBACK_ID}} are substituted.',
 			'--callback-timeout <seconds>':
 				'Give up and fire a timeout callback after this long (default 3600, max 86400). Inside an Auto Run task it also bounds how long the run waits for this dispatch',
 			'--json': ALWAYS_JSON_DESC,
@@ -1059,6 +1059,10 @@ registerSubcommands(
 	{
 		show: ['Put the gauge on screen (does not move focus)', gaugeCmd.throughputGaugeShow],
 		hide: ['Take the gauge off screen', gaugeCmd.throughputGaugeHide],
+		dock: [
+			'Collapse the gauge to a pill in the Left Bar header (hover it to peek, click to float it)',
+			gaugeCmd.throughputGaugeDock,
+		],
 		toggle: [
 			'Flip the gauge on or off screen, like the hotkey (scripts should prefer show / hide)',
 			gaugeCmd.throughputGaugeToggle,
@@ -1079,10 +1083,10 @@ registerSubcommands(
 			gaugeCmd.throughputGaugeResetPeak,
 		],
 		status: [
-			'Read visibility, settings, live rates, and peaks',
+			'Read placement, settings, live rates, and peaks',
 			undefined,
 			gaugeCmd.throughputGaugeStatus,
-			{ json: 'Output as JSON (enabled, visible, settings, rates, peak, windowMs)' },
+			{ json: 'Output as JSON (enabled, visible, placement, settings, rates, peak, windowMs)' },
 		],
 	},
 	{ json: 'Output the gauge status as JSON' }
@@ -1706,7 +1710,8 @@ registerGroup(program, 'autorun', 'Read finished Auto Runs', {
 				'Move the review to the next or prev run in the queue, as the arrows do (needs Maestro running)',
 			'--dismiss':
 				'Take the run out of the review queue (the one under review when no id is given; needs Maestro running)',
-			'--dismiss-all': 'Empty the review queue (needs Maestro running)',
+			'--dismiss-all':
+				"Empty the review queue, or with -a only that agent's runs (needs Maestro running)",
 		},
 		autoRunProgramme,
 		{ json: 'Output the programme as JSON' },
@@ -1799,7 +1804,7 @@ registerReviewCommands(program, {
 	},
 });
 
-// Prompt Links, Recall, Playbook Exchange, and remove-playbook
+// Prompt Links, Search, Playbook Exchange, and remove-playbook
 registerGroup(
 	program,
 	'prompt-link',
@@ -1838,32 +1843,53 @@ registerGroup(
 );
 
 registerSubcommands(
-	encoreCommand(program, 'recall', 'recall', encoreFlags).description(
-		"Recall: search every agent's messages and jump to one (the modal: `open recall`)"
-	),
+	// Search, built in. `recall` is its former name (an Encore Feature until it
+	// became built-in), kept as an alias so existing scripts keep working.
+	program
+		.command('search')
+		.alias('recall')
+		.description(
+			"Search every agent's messages and tab names and jump to one (the modal: `open search`)"
+		),
 	{
 		'search <query...>': [
-			"Search every agent's messages, newest first; each hit ends with the ids `recall open` takes",
+			"Search every agent's messages and tab names (open, closed, and History's), newest first; each hit ends with the ids `search open` takes",
 			{
 				'--regex': 'Treat the query as a regular expression',
 				'--case-sensitive': 'Match case exactly',
-				'+--agent <id>': 'Only this agent (id, name, or unique prefix; comma list or repeat)',
+				'--semantic':
+					'Match transcripts, History and notes by meaning, best first, on the Semantic search assignment',
+				'+--source <source>':
+					"Search past work in history, notes (Director's Notes), or transcripts instead; comma list or repeat",
+				'+-a, --agent <id>': 'Only this agent (id, name, or unique prefix; comma list or repeat)',
 				'+--filter <dimension=value>':
-					'Only hits with this facet, as the rail sets it: group, provider, host, speaker (you, agent, thinking, tool, error, other) or when (today, week, month, older); comma list or repeat',
+					'Only hits with this facet, as the rail sets it: group, provider, host, speaker (you, agent, thinking, tool, error, other) or tab (open, closed, history); comma list or repeat',
 				'+--exclude <dimension=value>':
 					'Drop hits with this facet (same dimensions as --filter); comma list or repeat',
-				'--limit <n>': 'Most hits to return (default 50, at most 500)',
+				'--in <scope>': 'What to search: all (default), messages, or tabs (tab names only)',
+				'--since <time>':
+					'Only hits at or after this time: 30m, 2h, 7d, 1w, an ISO date, or epoch (the time strip)',
+				'--until <time>': 'Only hits at or before this time (same forms as --since)',
+				'-l, --limit <n>':
+					'Most message hits, and most tab hits, to return (default 50, at most 500; with --semantic or --source, 20 and 100)',
 			},
-			(query: string[], options) => recallSearch(query, options),
+			// Past work (History, notes, transcripts) is another corpus with its own
+			// answer shape, so naming a source or asking by meaning picks it.
+			(query: string[], options) =>
+				options.semantic || options.source.length > 0
+					? search(query.join(' '), options)
+					: recallSearch(query, options),
+			// `maestro-cli search "<text>"` runs this without repeating the word.
+			{ commandOptions: { isDefault: true } },
 		],
-		'open <agentId> <tabId> <logId>': [
-			'Jump the desktop to one message, reopening its tab first when it was closed',
+		'open <agentId> <tab> [logId]': [
+			'Jump the desktop to one message, or (no logId) to one tab: TAB is a tab id, or the session id of a tab only History remembers. A closed tab is reopened, a History tab resumed',
 			{
 				'--query <text>': "Seed the tab's Find bar so every match stays highlighted",
 				'--regex': 'The --query is a regular expression',
 			},
-			(agentId: string, tabId: string, logId: string, options) =>
-				recallOpen(agentId, tabId, logId, options),
+			(agentId: string, tab: string, logId: string | undefined, options) =>
+				recallOpen(agentId, tab, logId, options),
 		],
 	},
 	{ json: true }
@@ -4603,29 +4629,6 @@ notify
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(notifySpeak);
 
-// Local Models commands - the model catalog, model servers the user runs
-// (Ollama, LM Studio, OpenAI-compatible), task assignments, and the task
-// router. Endpoint list/add/remove and assign edit settings directly; the
-// catalog verbs, test/detect, run, status, and readiness run in the desktop app.
-program
-	.command('search <query>')
-	.description(
-		"Search past work across History entries, Director's Notes, and tab transcripts: exact text by default, by meaning with --semantic (requires the desktop app)"
-	)
-	.option(
-		'--semantic',
-		'Match by meaning on the Semantic search assignment instead of by exact text'
-	)
-	.option(
-		'--source <source>',
-		'Restrict to a source: history, notes, or transcripts (repeatable, or comma-separated)',
-		(value: string, previous: string[] = []) => [...previous, value]
-	)
-	.option('-a, --agent <id>', 'Restrict to one agent (id, id prefix, or exact name)')
-	.option('-l, --limit <n>', 'Most results to return (default 20, max 100)')
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(search);
-
 // Voice (A Cappella). The Voice HUD and Settings > Voice, verb for verb: the
 // session and its controls, providers and voices, cloud keys, paired devices,
 // and wake phrase training.
@@ -5084,6 +5087,10 @@ voiceWake
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(voiceWakeRemove);
 
+// Local Models commands - the model catalog, model servers the user runs
+// (Ollama, LM Studio, OpenAI-compatible), task assignments, and the task
+// router. Endpoint list/add/remove and assign edit settings directly; the
+// catalog verbs, test/detect, run, status, and readiness run in the desktop app.
 const models = program.command('models').description('Local Models: model sources Maestro can use');
 
 // The models the user added from Hugging Face join the catalog before any
@@ -5695,9 +5702,10 @@ registerSubcommands(
 	dataviewCmd,
 	{
 		'query <file>': [
-			"Run a note's dataview blocks with `this` bound to the note (DataviewJS blocks are desktop-only)",
+			"Run a note's dataview and Obsidian Tasks blocks with `this` bound to the note (DataviewJS blocks are desktop-only)",
 			{
-				'--block <n>': 'Run only the n-th dataview block (1-based; dataviewjs fences not counted)',
+				'--block <n>':
+					'Run only the n-th dataview or tasks block (1-based; dataviewjs fences not counted)',
 				'--agent <id>': 'Agent the note belongs to (default: the agent whose folder holds it)',
 			},
 			(file, options) => dataviewCmdMod.dataviewQuery(file, options),
@@ -5706,6 +5714,22 @@ registerSubcommands(
 			'Run an ad-hoc DQL query with `this` bound to the note; start with = for an inline expression',
 			{ '--agent <id>': 'Agent the note belongs to (default: the agent whose folder holds it)' },
 			(file, dql, options) => dataviewCmdMod.dataviewEval(file, dql, options),
+		],
+		tasks: [
+			"List the tasks in an agent's vault, filtered as in the Tasks modal (Opt+Cmd+K)",
+			{
+				'--agent <id>':
+					'Agent whose vault to read (default: the agent whose folder holds the current directory)',
+				'--status <status>': 'open (default), done, or all',
+				'--due <range>': 'any (default), overdue, today, week, upcoming, or none',
+				'--search <text>': "Text the task's description must contain",
+				'--path <text>': "Text the task's vault-relative file path must contain",
+				'--tag <tag>': 'Text one of the task tags must contain',
+				'--group-by <group>': 'none, file (default), folder, or due',
+				'--sort <field>': 'due (default), priority, or path',
+				'--print-query': 'Print the Obsidian Tasks query as a ```tasks block and run nothing',
+			},
+			(options) => dataviewCmdMod.dataviewTasks(options),
 		],
 	},
 	{ json: true }

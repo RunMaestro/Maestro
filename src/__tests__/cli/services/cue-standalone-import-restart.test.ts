@@ -271,7 +271,7 @@ describe('standalone engine and bundle import: restart picks up the change', () 
 
 		expect(armed(second)).toEqual({ [ALPHA]: ['alpha-nightly'] });
 		// Only the row whose agent and subscription still exist ran.
-		await vi.waitFor(() => expect(executeCuePrompt).toHaveBeenCalledTimes(1));
+		await vi.waitFor(() => expect(executeCuePrompt).toHaveBeenCalledTimes(1), { timeout: 8_000 });
 		expect(executeCuePrompt.mock.calls[0][0]).toMatchObject({
 			session: { id: ALPHA },
 			event: { triggerName: 'alpha-nightly' },

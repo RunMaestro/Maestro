@@ -1,7 +1,8 @@
 /**
- * Tests for RecallModal (Encore: recall, Opt+Cmd+Shift+A): search across agents,
+ * Tests for the Search modal (RecallModal, Opt+Cmd+F): search across agents,
  * facet filtering, Enter to jump, Cmd+Enter for the actions menu, the markdown
- * preview, and the resizable columns.
+ * preview, the resizable columns, tab-name hits and their scope chips, the tab
+ * preview, the time strip, and a query handed in by Cmd+K.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act, within } from '@testing-library/react';
@@ -12,14 +13,27 @@ vi.mock('../../../../renderer/services/recall', async (importOriginal) => {
 		...actual,
 		refreshRecallHostNames: vi.fn(async () => {}),
 		jumpToRecallHit: vi.fn(async () => ({ ok: true, tabId: 't', reopened: false })),
+		openRecallTab: vi.fn(async () => ({ ok: true, agentId: 'a', tabId: 't', via: 'open' })),
 	};
 });
 
+const semanticSearch = vi.hoisted(() => ({
+	ready: false,
+	state: { hits: [], loading: false, notice: null, indexNote: null, searchedQuery: '' } as Record<
+		string,
+		unknown
+	>,
+}));
+vi.mock('../../../../renderer/hooks/localModels', () => ({
+	useSemanticSearchReady: () => semanticSearch.ready,
+	useSemanticSearch: () => semanticSearch.state,
+}));
+
 import { RecallModal } from '../../../../renderer/components/Recall/RecallModal';
 import { LayerStackProvider } from '../../../../renderer/contexts/LayerStackContext';
-import { jumpToRecallHit } from '../../../../renderer/services/recall';
+import { jumpToRecallHit, openRecallTab } from '../../../../renderer/services/recall';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
-import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
+import { useModalStore } from '../../../../renderer/stores/modalStore';
 import { mockTheme } from '../../../helpers/mockTheme';
 import { createMockAITab, createMockSession, resetAllStores } from '../../../helpers';
 import type { LogEntry } from '../../../../renderer/types';
@@ -34,7 +48,6 @@ function log(id: string, text: string, overrides: Partial<LogEntry> = {}): LogEn
 }
 
 function seed() {
-	useSettingsStore.setState((s) => ({ encoreFeatures: { ...s.encoreFeatures, recall: true } }));
 	useSessionStore.setState({
 		groups: [],
 		sessions: [
@@ -84,6 +97,7 @@ describe('RecallModal', () => {
 		resetAllStores();
 		vi.clearAllMocks();
 		localStorage.clear();
+		semanticSearch.ready = false;
 		seed();
 	});
 	afterEach(() => {
@@ -97,7 +111,7 @@ describe('RecallModal', () => {
 		expect(hits).toHaveLength(2);
 		expect(hits[0].textContent).toContain('Beta Agent');
 		expect(hits[1].textContent).toContain('Alpha Agent');
-		expect(screen.getByTestId('recall-status').textContent).toBe('2 messages');
+		expect(screen.getByTestId('recall-status').textContent).toBe('2 messages · 0 tabs');
 	});
 
 	it('narrows results when a facet row is included', () => {
@@ -189,6 +203,21 @@ describe('RecallModal', () => {
 		expect(preview.textContent).not.toContain('**');
 	});
 
+	it('scopes the chat prose rules over the preview, so lists keep their indent', () => {
+		// Regression: the preview rendered chat markdown with no prose stylesheet, so
+		// list markers sat outside the text and bled into a callout's border.
+		renderModal();
+		typeQuery('needle');
+		const scroller = screen.getByTestId('recall-preview-scroll');
+		const scope = [...scroller.classList].find((name) =>
+			[...document.querySelectorAll('style')].some((style) =>
+				style.textContent?.includes(`.${name} .prose ul`)
+			)
+		);
+		expect(scope).toBeDefined();
+		expect(scroller.querySelector('.prose')).not.toBeNull();
+	});
+
 	it('closes from the ESC pill in the header, whatever the query holds', () => {
 		const { onClose } = renderModal();
 		typeQuery('needle');
@@ -224,5 +253,168 @@ describe('RecallModal', () => {
 		fireEvent.keyDown(screen.getByTestId('recall-input'), { key: 'Enter' });
 		expect(onClose).toHaveBeenCalled();
 		expect(jumpToRecallHit).toHaveBeenCalledWith(expect.objectContaining({ logId: 'a1' }));
+	});
+	it('starts on a query handed in by the opener (Cmd+K "Search for")', () => {
+		useModalStore.getState().openModal('recall', { query: 'needle' });
+		renderModal();
+		expect((screen.getByTestId('recall-input') as HTMLInputElement).value).toBe('needle');
+		act(() => {
+			vi.advanceTimersByTime(300);
+		});
+		expect(screen.getAllByTestId('recall-hit')).toHaveLength(2);
+	});
+
+	describe('tab names', () => {
+		function seedTabs(count: number) {
+			useSessionStore.setState((state) => ({
+				sessions: state.sessions.map((session) =>
+					session.id === 'alpha'
+						? {
+								...session,
+								aiTabs: [
+									...session.aiTabs,
+									...Array.from({ length: count }, (_, i) =>
+										createMockAITab({
+											id: `needle-tab-${i}`,
+											name: `Needle work ${i}`,
+											logs: Array.from({ length: 6 }, (_, j) =>
+												log(`n${i}-${j}`, `turn ${j}`, {
+													timestamp: Date.now() - (10 - j) * 60_000,
+												})
+											),
+										})
+									),
+								],
+							}
+						: session
+				),
+			}));
+		}
+
+		it('caps tab hits at three above the messages, with a row that shows them all', () => {
+			seedTabs(4);
+			renderModal();
+			typeQuery('needle');
+			expect(screen.getAllByTestId('recall-tab-hit')).toHaveLength(3);
+			expect(screen.getAllByTestId('recall-hit')).toHaveLength(2);
+			expect(screen.getByTestId('recall-scope-tabs').textContent).toBe('Tabs 4');
+			expect(screen.getByTestId('recall-more-tabs').textContent).toBe('Show all 4 tabs');
+
+			// Arrow to the "Show all" row (fourth) and press Enter: the scope becomes Tabs.
+			const input = screen.getByTestId('recall-input');
+			for (let i = 0; i < 3; i++) fireEvent.keyDown(input, { key: 'ArrowDown' });
+			fireEvent.keyDown(input, { key: 'Enter' });
+			expect(screen.getByTestId('recall-scope-tabs').getAttribute('aria-selected')).toBe('true');
+			expect(screen.getAllByTestId('recall-tab-hit')).toHaveLength(4);
+			expect(screen.queryAllByTestId('recall-hit')).toHaveLength(0);
+		});
+
+		it('Tab and Shift+Tab step through All, Messages and Tabs', () => {
+			seedTabs(1);
+			renderModal();
+			typeQuery('needle');
+			const input = screen.getByTestId('recall-input');
+			fireEvent.keyDown(input, { key: 'Tab' });
+			expect(screen.getByTestId('recall-scope-messages').getAttribute('aria-selected')).toBe(
+				'true'
+			);
+			expect(screen.queryAllByTestId('recall-tab-hit')).toHaveLength(0);
+			fireEvent.keyDown(input, { key: 'Tab', shiftKey: true });
+			fireEvent.keyDown(input, { key: 'Tab', shiftKey: true });
+			expect(screen.getByTestId('recall-scope-tabs').getAttribute('aria-selected')).toBe('true');
+			expect(screen.queryAllByTestId('recall-hit')).toHaveLength(0);
+		});
+
+		it('previews a tab as its first and last turns with a gap that expands, and Enter opens it', () => {
+			seedTabs(1);
+			const { onClose } = renderModal();
+			typeQuery('needle');
+			// The tab row is first in All.
+			const preview = screen.getByTestId('recall-tab-preview');
+			expect(within(preview).getAllByTestId('recall-tab-turn')).toHaveLength(4);
+			const gap = screen.getByTestId('recall-tab-gap');
+			expect(gap.textContent).toContain('2 more messages');
+			fireEvent.click(gap);
+			expect(within(preview).getAllByTestId('recall-tab-turn')).toHaveLength(6);
+
+			fireEvent.keyDown(screen.getByTestId('recall-input'), { key: 'Enter' });
+			expect(onClose).toHaveBeenCalled();
+			expect(openRecallTab).toHaveBeenCalledWith({
+				agentId: 'alpha',
+				tab: 'needle-tab-0',
+				tabName: 'Needle work 0',
+			});
+		});
+	});
+
+	it('narrows to a window picked on the time strip, and the X clears it', () => {
+		renderModal();
+		typeQuery('needle');
+		const strip = screen.getByTestId('recall-timeline-strip');
+		// A click at the strip's left edge picks its first bar, two weeks back: no hits there.
+		fireEvent.pointerDown(strip, { button: 0, clientX: 0 });
+		fireEvent.pointerUp(strip, { button: 0, clientX: 0 });
+		expect(screen.queryAllByTestId('recall-hit')).toHaveLength(0);
+		expect(screen.getByTestId('recall-status').textContent).toBe(
+			'Nothing matches in this time window.'
+		);
+		fireEvent.click(screen.getByTestId('recall-timeline-clear'));
+		expect(screen.getAllByTestId('recall-hit')).toHaveLength(2);
+	});
+
+	it('offers no semantic mode until a model is ready', () => {
+		renderModal();
+		expect(screen.queryByTestId('recall-semantic-toggle')).toBeNull();
+	});
+
+	it('lists hits by meaning best first and jumps without seeding the Find bar', () => {
+		semanticSearch.ready = true;
+		semanticSearch.state = {
+			hits: [
+				{
+					agentId: 'alpha',
+					score: 0.9,
+					snippet: 'close',
+					transcript: { tabId: 'ta', turnId: 'a1' },
+				},
+				{ agentId: 'beta', score: 0.4, snippet: 'far', transcript: { tabId: 'tb', turnId: 'b1' } },
+			],
+			loading: false,
+			notice: null,
+			indexNote: null,
+			searchedQuery: 'lost sewing tool',
+		};
+		renderModal();
+		typeQuery('lost sewing tool');
+		expect(screen.queryAllByTestId('recall-hit')).toHaveLength(0);
+
+		fireEvent.click(screen.getByTestId('recall-semantic-toggle'));
+		const hits = screen.getAllByTestId('recall-hit');
+		expect(hits.map((h) => h.textContent)).toEqual([
+			expect.stringContaining('Alpha Agent'),
+			expect.stringContaining('Beta Agent'),
+		]);
+		expect(screen.getByTestId('recall-status').textContent).toContain('2 messages');
+
+		fireEvent.keyDown(screen.getByTestId('recall-input'), { key: 'Enter' });
+		expect(jumpToRecallHit).toHaveBeenCalledWith(
+			expect.objectContaining({ agentId: 'alpha', tabId: 'ta', logId: 'a1', query: '' })
+		);
+	});
+
+	it('says why a search by meaning could not run instead of matching text', () => {
+		semanticSearch.ready = true;
+		semanticSearch.state = {
+			hits: [],
+			loading: false,
+			notice: 'The model stopped.',
+			indexNote: null,
+			searchedQuery: 'needle',
+		};
+		renderModal();
+		typeQuery('needle');
+		fireEvent.click(screen.getByTestId('recall-semantic-toggle'));
+		expect(screen.queryAllByTestId('recall-hit')).toHaveLength(0);
+		expect(screen.getByTestId('recall-status').textContent).toBe('The model stopped.');
 	});
 });

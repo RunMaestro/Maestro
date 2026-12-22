@@ -133,6 +133,22 @@ describe('execFile.ts', () => {
 			expect(result.stderr).toMatch(/EPIPE|EOF/);
 		});
 
+		it.skipIf(process.platform === 'win32')(
+			'reports the signal of a process a signal killed',
+			async () => {
+				const { execFileNoThrow } = await import('../../../main/utils/execFile');
+				const result = await execFileNoThrow(
+					NODE,
+					['-e', 'process.stdin.on("data", () => process.kill(process.pid, "SIGKILL"))'],
+					undefined,
+					{ input: 'go' }
+				);
+
+				expect(result.exitCode).toBe(1);
+				expect(result.signal).toBe('SIGKILL');
+			}
+		);
+
 		it('kills the process tree and resolves on timeout', async () => {
 			const { execFileNoThrow } = await import('../../../main/utils/execFile');
 			const script = [
@@ -943,6 +959,56 @@ describe('execFile.ts', () => {
 				const result = await execFileNoThrow('cmd');
 
 				expect(result.exitCode).toBe(1);
+			});
+
+			it('reports the signal of a process a signal killed, keeping exitCode 1', async () => {
+				// What Node hands back for a child killed by a signal it did not send itself.
+				const error = new Error('Command failed') as any;
+				error.killed = false;
+				error.code = null;
+				error.signal = 'SIGKILL';
+				error.stdout = '';
+				error.stderr = '';
+
+				mockExecFile.mockImplementation(
+					(_cmd: string, _args: readonly string[], _options: any, callback?: any) => {
+						if (callback) {
+							callback(error, '', '');
+						}
+						return {} as any;
+					}
+				);
+
+				const { execFileNoThrow } = await import('../../../main/utils/execFile');
+				const result = await execFileNoThrow('ssh', ['host', 'pgrep'], undefined, {
+					timeout: 5000,
+				});
+
+				expect(result.exitCode).toBe(1);
+				expect(result.signal).toBe('SIGKILL');
+			});
+
+			it('leaves signal out when the process exited with a code', async () => {
+				const error = new Error('Command failed') as any;
+				error.code = 1;
+				error.signal = null;
+				error.stdout = '';
+				error.stderr = '';
+
+				mockExecFile.mockImplementation(
+					(_cmd: string, _args: readonly string[], _options: any, callback?: any) => {
+						if (callback) {
+							callback(error, '', '');
+						}
+						return {} as any;
+					}
+				);
+
+				const { execFileNoThrow } = await import('../../../main/utils/execFile');
+				const result = await execFileNoThrow('pgrep', ['-P', '1']);
+
+				expect(result.exitCode).toBe(1);
+				expect(result).not.toHaveProperty('signal');
 			});
 		});
 	});

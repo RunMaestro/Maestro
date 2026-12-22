@@ -15,6 +15,7 @@ import { resolveShellPath } from '../utils/pathResolver';
 import { escapeArgsForShell, isPowerShellShell } from '../utils/shellEscape';
 import { isWindows } from '../../../shared/platformDetection';
 import { nextSpawnGeneration, isSupersededGeneration } from '../generation';
+import { createRemoteShellPidReader } from '../utils/remoteShellPid';
 
 let cachedPtyModule: typeof PtyModule | null = null;
 
@@ -67,6 +68,7 @@ export class PtySpawner {
 			oneShotCommand,
 			shellEnvVars,
 			customEnvVars,
+			terminalSshRemote,
 		} = config;
 
 		const isTerminal = toolType === 'terminal';
@@ -200,6 +202,7 @@ export class PtySpawner {
 				startTime: Date.now(),
 				command: ptyCommand,
 				...(!oneShotCommand && { args: ptyArgs }),
+				...(terminalSshRemote && { terminalSshRemote }),
 				// Terminal PTY env only honors shellEnvVars; agents-in-PTY also honor customEnvVars.
 				maestroEnvVars: collectMaestroEnvVars(
 					shellEnvVars,
@@ -231,6 +234,13 @@ export class PtySpawner {
 			// All other sessions go through stripControlSequences.
 			const isTerminalTab =
 				!!oneShotCommand || sessionId.includes('-terminal-') || sessionId.endsWith('-terminal');
+			// An SSH terminal reports its remote shell's pid in its first output;
+			// take it out before the output reaches xterm.js.
+			const readRemoteShellPid = terminalSshRemote
+				? createRemoteShellPidReader((pid) => {
+						managedProcess.remoteShellPid = pid;
+					})
+				: undefined;
 
 			// Handle output: emit directly to ProcessManager so data-listener.ts's
 			// single 16ms / 64 KB coalescing window owns batching without adding a
@@ -239,6 +249,8 @@ export class PtySpawner {
 				if (isSuperseded()) return;
 				if (isTerminalTab) {
 					// Raw pass-through for xterm.js terminal tabs - no filtering
+					// (beyond an SSH terminal's own pid report).
+					if (readRemoteShellPid) data = readRemoteShellPid(data);
 					if (data.length > 0) {
 						logger.debug('[ProcessManager] PTY onData (raw)', 'ProcessManager', {
 							sessionId,

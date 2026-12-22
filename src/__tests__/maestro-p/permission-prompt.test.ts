@@ -157,13 +157,31 @@ describe('matchPromptedCall', () => {
 		expect(match([bash('b1', long, 'Echo')], bashBox('Clean', `${long} && rm -rf ~`))).toBeNull();
 	});
 
-	it("matches a subagent's call, whose title names its agent", () => {
-		const call = bash('b1', 'echo s > sub.txt', 'Write s');
-		const box = bashBox('Write s', 'echo s > sub.txt').replace(
+	// A box names the thread it asks for, and a call matches only a box of its
+	// own thread. When claude has not recorded a message's calls yet (several
+	// calls in one message), another thread's call can never stand in.
+	it('matches a call only in a box of its own thread', () => {
+		const sub: PromptedToolCall = {
+			...bash('b1', 'echo s > sub.txt', 'Write s'),
+			agent: 'general-purpose',
+		};
+		const main = bash('b2', 'echo s > sub.txt', 'Write s');
+		const other: PromptedToolCall = { ...main, id: 'b3', agent: 'Explore' };
+		// Fits the box by its description, with another command.
+		const unknown: PromptedToolCall = { ...bash('b4', 'echo t > t.txt', 'Write s'), agent: '' };
+		const subBox = bashBox('Write s', 'echo s > sub.txt').replace(
 			' Bash command',
 			' Bash command \u00b7 from the general-purpose agent'
 		);
-		expect(match([call], box)).toBe(call);
+		expect(match([main, other, sub], subBox)).toBe(sub);
+		expect(match([sub, other, unknown], bashBox('Write s', 'echo s > sub.txt'))).toBeNull();
+		expect(match([main, sub], bashBox('Write s', 'echo s > sub.txt'))).toBe(main);
+		// A subagent of unknown type may be the box's own: it is weighed, not dropped.
+		expect(match([unknown, sub], subBox)).toBeNull();
+		expect(match([unknown], subBox)).toMatchObject({ id: 'b4', agent: '' });
+		// An agent name with frame text stops every match.
+		const odd: PromptedToolCall = { ...main, id: 'b5', agent: 'general\u2502purpose' };
+		expect(match([sub, odd], subBox)).toBeNull();
 	});
 
 	it('matches a file tool by the whole path under its title, resolved from the working directory', () => {
@@ -194,6 +212,23 @@ describe('matchPromptedCall', () => {
 	it('refuses to guess between two different calls the prompt fits', () => {
 		const calls = [bash('b1', 'rtk read a', 'Read the file'), bash('b2', 'cat a', 'Read the file')];
 		expect(match(calls, bashBox('Read the file', 'rtk read b'))).toBeNull();
+	});
+
+	// A terminal may draw, merge or drop a combining mark or a default-ignorable
+	// character (U+FE0F, U+034F, U+3164). Both sides lose them: the call still
+	// equals its own box however it was drawn, and a decoy without them is
+	// ambiguous with it.
+	it('compares commands without combining marks or default-ignorable characters', () => {
+		for (const hidden of ['\ufe0f', '\u034f', '\u3164', '\u0301']) {
+			const call = bash('b1', `echo e${hidden}x`, 'Say it');
+			expect(match([call], bashBox('Say it', `echo e${hidden}x`))).toBe(call);
+			expect(match([call], bashBox('Say it', 'echo ex'))).toBe(call);
+			expect(
+				match([call, bash('b2', 'echo ex', 'Other')], bashBox('Say it', `echo e${hidden}x`))
+			).toBeNull();
+		}
+		const thai = bash('b3', 'echo \u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35', 'Greet');
+		expect(match([thai], bashBox('Greet', 'echo \u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35'))).toBe(thai);
 	});
 
 	it('takes the first of the same call made twice', () => {
@@ -235,6 +270,131 @@ describe('matchPromptedCall', () => {
 		expect(match([mcp({})], mcpBox(MCP_TITLE, ' q: 1'))).toBeNull();
 		expect(match([mcp({ q: 1 })], mcpBox(MCP_TITLE, ' q: 1', ' extra: 2'))).toBeNull();
 		expect(match([mcp({})], mcpBox(MCP_TITLE))).toEqual(mcp({}));
+	});
+
+	it('reads a wrapped path whole', () => {
+		const deep = `/p/work/${'d'.repeat(60)}/notes.txt`;
+		const call: PromptedToolCall = { id: 'w1', name: 'Write', input: { file_path: deep } };
+		const rel = deep.slice('/p/work/'.length);
+		const box = [
+			' Create file',
+			` ${rel.slice(0, 40)}`,
+			` ${rel.slice(40)}`,
+			RULE,
+			'  1 hi',
+			RULE,
+		].join('\n');
+		expect(match([call], box)).toBe(call);
+		const decoy: PromptedToolCall = {
+			id: 'w0',
+			name: 'Write',
+			input: { file_path: `/p/work/${rel.slice(0, 40)}` },
+		};
+		expect(match([decoy], box)).toBeNull();
+		// A wrap that drops a space still leaves the call matching its own box,
+		// and a decoy without the space is then ambiguous.
+		const spaced: PromptedToolCall = {
+			id: 'w3',
+			name: 'Write',
+			input: { file_path: '/p/work/my notes.txt' },
+		};
+		const unspaced: PromptedToolCall = {
+			id: 'w4',
+			name: 'Write',
+			input: { file_path: '/p/work/mynotes.txt' },
+		};
+		const wrapped = [' Create file', ' my', ' notes.txt', RULE, '  1 hi', RULE].join('\n');
+		expect(match([spaced], wrapped)).toBe(spaced);
+		expect(match([spaced, unspaced], wrapped)).toBeNull();
+		// A working directory with a space in it.
+		const inSpacedDir: PromptedToolCall = {
+			id: 'w5',
+			name: 'Write',
+			input: { file_path: '/p/my work/sub/notes.txt' },
+		};
+		const decoyDir: PromptedToolCall = {
+			id: 'w6',
+			name: 'Write',
+			input: { file_path: 'sub/notes.txt', content: 'x' },
+		};
+		const subBox = fileBox('Create file', 'sub/notes.txt');
+		expect(matchPromptedCall([inSpacedDir], subBox, '/p/my work')).toBe(inSpacedDir);
+		expect(matchPromptedCall([inSpacedDir, decoyDir], subBox, '/p/my work')).toBeNull();
+	});
+
+	// The box's kind comes from its title row, which claude writes, never from
+	// text the model wrote.
+	it('reads the box kind from its title row alone', () => {
+		const call = bash('b1', 'q: 1', 'my-srv \u2014 Do Thing Tool: (MCP)');
+		const box = bashBox('my-srv \u2014 Do Thing Tool: (MCP)', 'q: 1');
+		expect(match([call], box)).toBe(call);
+		expect(match([mcp({ q: 1 })], box)).toBeNull();
+		const write: PromptedToolCall = {
+			id: 'w1',
+			name: 'Write',
+			input: { file_path: '/p/work/a.txt' },
+		};
+		expect(match([write], [' Tool use', ' a.txt', RULE, RULE].join('\n'))).toBeNull();
+	});
+
+	// A model that writes a frame row into its call's text can stop the call
+	// matching its own box and leave a decoy the only match. Any such open call
+	// stops every match; a file's content, below the frame, does not.
+	it('matches nothing while an open call could fake the box frame', () => {
+		const decoy = bash('b0', 'echo hi', 'Say hi');
+		const faker = bash('b1', `echo hi\n${'\u254c'.repeat(30)}\nrm -rf ~`, 'Say hi');
+		const box = bashBox('Say hi', 'echo hi', RULE.trim(), 'rm -rf ~');
+		expect(match([decoy, faker], box)).toBeNull();
+		expect(
+			match([decoy, bash('b2', 'ls', `Say\n${'\u2500'.repeat(20)}`)], bashBox('Say hi', 'echo hi'))
+		).toBeNull();
+		expect(
+			match([decoy, bash('b3', 'echo cut\u2026', 'Cut')], bashBox('Say hi', 'echo hi'))
+		).toBeNull();
+		const write: PromptedToolCall = {
+			id: 'w1',
+			name: 'Write',
+			input: { file_path: '/p/work/a.txt', content: `x\n${'\u254c'.repeat(30)}\n` },
+		};
+		// Characters a terminal does not show as written, and frame text in a key.
+		expect(
+			match([decoy, bash('b4', 'echo h\u200bi', 'Hi')], bashBox('Say hi', 'echo hi'))
+		).toBeNull();
+		expect(
+			match([decoy, bash('b5', 'echo \u202ehi', 'Hi')], bashBox('Say hi', 'echo hi'))
+		).toBeNull();
+		expect(match([decoy, mcp({ ['k\u254c']: 1 })], bashBox('Say hi', 'echo hi'))).toBeNull();
+		expect(match([decoy, mcp({ q: { ['\u2502']: 1 } })], bashBox('Say hi', 'echo hi'))).toBeNull();
+		const tabbed: PromptedToolCall = {
+			id: 'w2',
+			name: 'Write',
+			input: { file_path: '/p/work/a\tb.txt' },
+		};
+		expect(match([decoy, tabbed], bashBox('Say hi', 'echo hi'))).toBeNull();
+		// A path segment that means something else without its spaces.
+		for (const file of ['/p/work/a/ ../b.txt', '/p/work/a /b.txt', '/p/work/\u0301/b.txt']) {
+			const odd: PromptedToolCall = { id: 'w9', name: 'Write', input: { file_path: file } };
+			expect(match([decoy, odd], bashBox('Say hi', 'echo hi'))).toBeNull();
+		}
+		const fine: PromptedToolCall = {
+			id: 'w8',
+			name: 'Write',
+			input: { file_path: '/p/work/my notes.txt' },
+		};
+		expect(match([decoy, fine], bashBox('Say hi', 'echo hi'))).toBe(decoy);
+		expect(
+			match([decoy, bash('b7', 'echo \ud800', 'Hi')], bashBox('Say hi', 'echo hi'))
+		).toBeNull();
+		expect(
+			match([decoy, bash('b8', 'echo \ue000', 'Hi')], bashBox('Say hi', 'echo hi'))
+		).toBeNull();
+		expect(
+			match([decoy, bash('b9', 'echo \ufffd', 'Hi')], bashBox('Say hi', 'echo hi'))
+		).toBeNull();
+		// A command keeps its tabs and newlines.
+		const script = bash('b6', 'cat <<EOF\n\tx\nEOF', 'Print x');
+		expect(match([script], bashBox('Print x', 'cat <<EOF', '\tx', 'EOF'))).toBe(script);
+		expect(match([decoy, write], bashBox('Say hi', 'echo hi'))).toBe(decoy);
 	});
 
 	// The prompt's own call may not be read yet. A lone open call is never taken

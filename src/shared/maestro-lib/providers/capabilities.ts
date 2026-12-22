@@ -398,7 +398,7 @@ export const AGENT_CAPABILITIES: Record<string, AgentCapabilities> = {
 		usesJsonLineOutput: true,
 		usesCombinedContextWindow: false,
 		supportsAppendSystemPrompt: false,
-		supportsProjectMemory: false,
+		supportsProjectMemory: true, // <QWEN_CODE_MEMORY_BASE_DIR or ~/.qwen>/projects/<key>/memory/ (per project, layout read from Qwen Code 0.30.9)
 		supportsAdditionalDirectories: false, // Unverified - no directory-grant flag confirmed for this CLI
 		tokenSpeedMeasurement: 'stream', // Claude-format stream-json: assistant message.usage per call
 	},

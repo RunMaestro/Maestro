@@ -6,7 +6,7 @@
  * identical issue the desktop modal does.
  */
 
-import { ipcMain } from 'electron';
+import { ipcMain, type WebContents } from 'electron';
 import { logger } from '../../utils/logger';
 import { withIpcErrorLogging, createHandlerOpts } from '../../utils/ipcHandler';
 import type { DebugPackageDependencies } from '../../debug-package';
@@ -16,6 +16,14 @@ import type {
 	submitFeedback,
 	submitFeedbackConversation,
 } from '../../feedback';
+import {
+	checkFeedbackDraftsForRestart,
+	readOwnDraftId,
+	readSavedRevisions,
+	releaseFeedbackDraftsForRestart,
+	saveFeedbackDraftsForRestart,
+	type FeedbackDraftWindow,
+} from '../../feedback/restart-drafts';
 
 const LOG_CONTEXT = '[Feedback]';
 
@@ -62,6 +70,11 @@ export interface FeedbackHandlerDependencies {
 	 * agent falls back to reading logs directly.
 	 */
 	getMaestroCliManager?: () => MaestroCliManager;
+	/**
+	 * The open app windows (`windowRegistry.getAppWindows()`), whose Feedback
+	 * drafts a restart started in another window saves first.
+	 */
+	getAppWindows: () => readonly FeedbackDraftWindow[];
 }
 
 /**
@@ -159,9 +172,42 @@ export function registerFeedbackHandlers(deps: FeedbackHandlerDependencies): voi
 
 	ipcMain.handle(
 		'feedback:drafts:save',
-		withIpcErrorLogging(handlerOpts('drafts-save'), async (draft: unknown) =>
-			(await loadFeedback()).saveFeedbackDraft(draft)
+		withIpcErrorLogging(handlerOpts('drafts-save'), async (draft: unknown, options?: unknown) =>
+			(await loadFeedback()).saveFeedbackDraft(draft, options)
 		)
+	);
+
+	// The window that starts a restart saves its own Feedback draft; these
+	// reach every OTHER app window's draft. The first saves them before the
+	// restart goes further; the second, near the point of no return, asks
+	// whether any changed since or is still being written to, confirms every
+	// draft an editor holds (the starting window's too) is still stored, and
+	// pauses those editors; the third lifts the pause when the restart does not
+	// go ahead. None throws: a window that fails or stays silent comes back as
+	// a result that holds the restart.
+	const otherAppWindows = (sender: WebContents | undefined) =>
+		deps
+			.getAppWindows()
+			.filter(
+				({ browserWindow }) => browserWindow.isDestroyed() || browserWindow.webContents !== sender
+			);
+	ipcMain.handle('feedback:drafts:saveOpenForRestart', (event) =>
+		saveFeedbackDraftsForRestart(otherAppWindows(event?.sender))
+	);
+	ipcMain.handle(
+		'feedback:drafts:checkOpenForRestart',
+		(event, savedRevisions: unknown, ownDraftId: unknown) =>
+			checkFeedbackDraftsForRestart(
+				otherAppWindows(event?.sender),
+				readSavedRevisions(savedRevisions),
+				{
+					ownDraftId: readOwnDraftId(ownDraftId),
+					storedDraftIds: async () => (await loadFeedback()).storedFeedbackDraftIds(),
+				}
+			)
+	);
+	ipcMain.handle('feedback:drafts:releaseOpenForRestart', (event) =>
+		releaseFeedbackDraftsForRestart(otherAppWindows(event?.sender))
 	);
 
 	ipcMain.handle(

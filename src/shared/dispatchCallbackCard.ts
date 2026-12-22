@@ -33,6 +33,22 @@ export const DISPATCH_CALLBACK_STATUSES = ['completed', 'failed', 'timeout', 'ca
 export type DispatchCallbackStatus = (typeof DISPATCH_CALLBACK_STATUSES)[number];
 
 /**
+ * What a `timeout` callback means, said to the caller. The timeout is the
+ * callback's own wait (`--callback-timeout`, default one hour), not a limit on
+ * the dispatched turn: that turn had not ended and is most likely still
+ * running. Without this line callers read "has finished. Status: timeout" as
+ * "the agent hit a time limit" and report a live turn as dead.
+ */
+export function dispatchStatusNote(
+	status: DispatchCallbackStatus,
+	duration: string,
+	tabId: string
+): string {
+	if (status !== 'timeout') return '';
+	return `Note: only this callback stopped waiting, after ${duration}. The dispatched turn had not ended and may still be running; it was not stopped. Check it with \`maestro-cli session show ${tabId}\` before treating the work as failed. To wait longer next time, pass --callback-timeout <seconds> (max 86400) to dispatch.\n`;
+}
+
+/**
  * The default body for a dispatch-completion callback. `{{DISPATCH_*}}`
  * placeholders are filled by the main process; the literal lines around them
  * are the structure `parseDispatchCallbackPrompt()` keys on, so edits here must
@@ -43,7 +59,7 @@ Your dispatch to "{{DISPATCH_TARGET_NAME}}" has finished.
 Status: {{DISPATCH_STATUS}} (exit {{DISPATCH_EXIT_CODE}}, {{DISPATCH_DURATION}})
 Tab handle: {{DISPATCH_TAB_ID}}  (agent {{DISPATCH_TARGET_ID}})
 Tasks: {{DISPATCH_TASKS_COMPLETED}}/{{DISPATCH_TASKS_TOTAL}}
-
+{{DISPATCH_STATUS_NOTE}}
 You dispatched:
 {{DISPATCH_PROMPT}}
 

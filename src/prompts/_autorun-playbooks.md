@@ -223,10 +223,10 @@ Everything above describes **Spec-Driven** runs (checklist documents). **Goal-Dr
 Choose Goal-Driven when the user describes an open-ended objective ("keep improving X until Y", "research Z thoroughly", "get test coverage above 90%") rather than a concrete list of steps. There is nothing to author - launch it directly via the CLI:
 
 ```bash
-{{MAESTRO_CLI_PATH}} goal-run {{AGENT_ID}} "<the goal in plain language>" [--exit-criteria "<what done looks like; when to declare a deadlock>"] [--max-iterations <n> | --persist-days <n>]
+{{MAESTRO_CLI_PATH}} goal-run {{AGENT_ID}} "<the goal in plain language>" [--exit-criteria "<what done looks like; when to declare a deadlock>"] [--max-iterations <n> | --persist <window>]
 ```
 
-Omit `--max-iterations` to run until the goal is reached or a deadlock is detected (infinite). Pass `--persist-days <1-7>` only when the user asks the run to keep going for a period of time whatever the agent reports: it ignores completions, deadlocks and stalls until the window closes. Useful flags: `--json` for machine-parseable event output, `--verbose` to echo each iteration's prompt, `--no-history` to skip history entries. As with Spec-Driven runs, always pass the agent id so the run targets you, and **never** pursue the goal yourself in chat - launching via `goal-run` is the only correct path so the engine drives it, the UI shows progress, and each iteration gets fresh-context isolation.
+Omit `--max-iterations` to run until the goal is reached or a deadlock is detected (infinite). Pass `--persist <6h|12h|18h|1d..7d>` only when the user asks the run to keep going for a period of time whatever the agent reports: it ignores completions, deadlocks and stalls until the window closes. Useful flags: `--json` for machine-parseable event output, `--verbose` to echo each iteration's prompt, `--no-history` to skip history entries. As with Spec-Driven runs, always pass the agent id so the run targets you, and **never** pursue the goal yourself in chat - launching via `goal-run` is the only correct path so the engine drives it, the UI shows progress, and each iteration gets fresh-context isolation.
 
 The agent reports progress with markers in its output each iteration: `<!-- maestro:progress 45 | short rationale -->` (0-100), `<!-- maestro:goal-complete -->` when done, or `<!-- maestro:deadlock: reason -->` when truly blocked. The engine reads these to drive the progress bar and decide when to stop; you do not need to mention them when launching.
 

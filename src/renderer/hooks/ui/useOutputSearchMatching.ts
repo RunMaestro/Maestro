@@ -1,8 +1,10 @@
 /**
  * DOM text matching + CSS Custom Highlight for the Find bar.
- * Shared by AI TerminalOutput and group chat so count/nav/highlight stay in sync.
+ * Shared by AI TerminalOutput, group chat and the Recall preview so
+ * count/nav/highlight/scrollbar markers stay in sync.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { compileSearchRegex } from '../../components/FilePreview/search/queryMatch';
 import {
 	clearNamedHighlight,
 	collectTextMatchRanges,
@@ -10,9 +12,33 @@ import {
 	supportsNamedHighlights,
 } from '../../utils/textHighlight';
 import { rectScrollFractions } from '../../utils/searchScrollMarkers';
+import type { Theme } from '../../types';
 
-const HIGHLIGHT_ALL = 'terminal-search-all';
-const HIGHLIGHT_CURRENT = 'terminal-search-current';
+/** `::highlight()` names for every hit and the current hit. */
+export interface OutputSearchHighlightNames {
+	all: string;
+	current: string;
+}
+
+/** The chat Find bar's names; TerminalOutput and group chat style these. */
+export const OUTPUT_SEARCH_HIGHLIGHTS: OutputSearchHighlightNames = {
+	all: 'terminal-search-all',
+	current: 'terminal-search-current',
+};
+
+/**
+ * The CSS that paints Find hits: every hit in the warning color, the current
+ * one in the accent. One rule set, so every surface marks hits the same way.
+ */
+export function outputSearchHighlightCss(
+	theme: Theme,
+	names: OutputSearchHighlightNames = OUTPUT_SEARCH_HIGHLIGHTS
+): string {
+	return (
+		`::highlight(${names.all}) { background-color: ${theme.colors.warning}; color: ${theme.mode === 'light' ? '#fff' : '#000'}; }\n` +
+		`::highlight(${names.current}) { background-color: ${theme.colors.accent}; color: #fff; }`
+	);
+}
 
 /**
  * Open every closed `<details>` that hides the range, the way the browser's
@@ -55,6 +81,22 @@ export interface UseOutputSearchMatchingOptions {
 	pendingJumpMatchIdRef?: React.MutableRefObject<string | null>;
 	/** Attribute used to locate a jumped-to row (AI: data-log-id). */
 	jumpIdAttribute?: string;
+	/** Exact case match when true; case-insensitive by default. */
+	caseSensitive?: boolean;
+	/**
+	 * Highlight names. A surface that can sit over the chat (a modal) passes its
+	 * own, so closing it never wipes the Find bar's marks underneath.
+	 */
+	highlightNames?: OutputSearchHighlightNames;
+	/**
+	 * Rescan when the DOM under the container changes on its own. Code blocks and
+	 * diagrams finish rendering after the first paint and replace their text
+	 * nodes, which empties the ranges made before. Off by default: the chat
+	 * passes `contentRevision` for every change it makes.
+	 */
+	rescanOnMutation?: boolean;
+	/** Stop the scan after this many hits (the rest stay unmarked). */
+	maxMatches?: number;
 }
 
 export function useOutputSearchMatching({
@@ -65,23 +107,52 @@ export function useOutputSearchMatching({
 	contentRevision,
 	pendingJumpMatchIdRef,
 	jumpIdAttribute = 'data-log-id',
+	caseSensitive = false,
+	highlightNames = OUTPUT_SEARCH_HIGHLIGHTS,
+	rescanOnMutation = false,
+	maxMatches,
 }: UseOutputSearchMatchingOptions) {
+	const { all: highlightAll, current: highlightCurrent } = highlightNames;
 	const [currentMatchIndex, setCurrentMatchIndex] = useState(0);
 	const [totalMatches, setTotalMatches] = useState(0);
 	const [regexError, setRegexError] = useState<string | null>(null);
 	const matchRangesRef = useRef<Range[]>([]);
+	// The current hit as of the last render, so a rescan can repaint it without
+	// waiting for the navigation effect (which also scrolls).
+	const currentMatchIndexRef = useRef(currentMatchIndex);
+	currentMatchIndexRef.current = currentMatchIndex;
 	// Bumped on every scan, so the scrollbar markers re-measure even when a new
 	// query happens to find the same number of hits.
 	const [matchesRevision, setMatchesRevision] = useState(0);
 	// Bumped by goToMatch, so picking the hit that is already current scrolls
 	// back to it (the user may have scrolled away since).
 	const [jumpNonce, setJumpNonce] = useState(0);
+	// Bumped when the DOM under the container changed on its own (rescanOnMutation).
+	const [domRevision, setDomRevision] = useState(0);
+
+	useEffect(() => {
+		if (!rescanOnMutation || !outputSearchOpen) return;
+		const container = containerRef.current;
+		if (!container) return;
+		let frame = 0;
+		// Highlights and `<details open>` are not childList or text changes, so a
+		// scan never wakes this observer up again.
+		const observer = new MutationObserver(() => {
+			cancelAnimationFrame(frame);
+			frame = requestAnimationFrame(() => setDomRevision((r) => r + 1));
+		});
+		observer.observe(container, { childList: true, subtree: true, characterData: true });
+		return () => {
+			observer.disconnect();
+			cancelAnimationFrame(frame);
+		};
+	}, [rescanOnMutation, outputSearchOpen, containerRef, contentRevision]);
 
 	useEffect(() => {
 		const query = debouncedSearchQuery.trim();
 		const clearHighlights = () => {
-			clearNamedHighlight(HIGHLIGHT_ALL);
-			clearNamedHighlight(HIGHLIGHT_CURRENT);
+			clearNamedHighlight(highlightAll);
+			clearNamedHighlight(highlightCurrent);
 		};
 		if (!outputSearchOpen || !query) {
 			clearHighlights();
@@ -96,24 +167,20 @@ export function useOutputSearchMatching({
 		const container = containerRef.current;
 		if (!container) return;
 
-		let regex: RegExp;
-		try {
-			if (outputSearchRegex) {
-				regex = new RegExp(query, 'gi');
-			} else {
-				const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-				regex = new RegExp(escaped, 'gi');
-			}
-			setRegexError(null);
-		} catch (err) {
-			setRegexError(err instanceof Error ? err.message : 'Invalid regex');
+		const { regex, error } = compileSearchRegex(query, {
+			regex: outputSearchRegex,
+			caseSensitive,
+		});
+		if (!regex) {
+			setRegexError(error ?? 'Invalid regex');
 			clearHighlights();
 			matchRangesRef.current = [];
 			setTotalMatches(0);
 			return;
 		}
+		setRegexError(null);
 
-		const ranges = collectTextMatchRanges(container, regex);
+		const ranges = collectTextMatchRanges(container, regex, maxMatches);
 
 		// Expand every collapsed section that holds a hit, so all of them paint
 		// and highlight at once. Opening a <details> leaves its text nodes in
@@ -145,17 +212,27 @@ export function useOutputSearchMatching({
 			clearHighlights();
 			return;
 		}
-		setNamedHighlight(HIGHLIGHT_ALL, ranges);
+		setNamedHighlight(highlightAll, ranges);
+		// The cleanup of the previous scan cleared the current mark too. Repaint it
+		// on the new ranges; the navigation effect only runs (and scrolls) when the
+		// index or the count moves.
+		const current = ranges[Math.min(currentMatchIndexRef.current, ranges.length - 1)];
+		if (current) setNamedHighlight(highlightCurrent, [current]);
 
 		return clearHighlights;
 	}, [
 		debouncedSearchQuery,
 		outputSearchRegex,
+		caseSensitive,
+		maxMatches,
 		outputSearchOpen,
 		contentRevision,
+		domRevision,
 		containerRef,
 		pendingJumpMatchIdRef,
 		jumpIdAttribute,
+		highlightAll,
+		highlightCurrent,
 	]);
 
 	useEffect(() => {
@@ -168,11 +245,11 @@ export function useOutputSearchMatching({
 		}
 		if (!supportsNamedHighlights()) return;
 		if (ranges.length === 0 || currentMatchIndex < 0 || currentMatchIndex >= ranges.length) {
-			clearNamedHighlight(HIGHLIGHT_CURRENT);
+			clearNamedHighlight(highlightCurrent);
 			return;
 		}
 		const current = ranges[currentMatchIndex];
-		setNamedHighlight(HIGHLIGHT_CURRENT, [current]);
+		setNamedHighlight(highlightCurrent, [current]);
 
 		const scrollParent = containerRef.current;
 		const rect = current.getBoundingClientRect();
@@ -182,7 +259,7 @@ export function useOutputSearchMatching({
 			const targetScroll = offset - scrollParent.clientHeight / 2 + rect.height / 2;
 			scrollParent.scrollTo({ top: Math.max(0, targetScroll), behavior: 'smooth' });
 		}
-	}, [currentMatchIndex, totalMatches, containerRef, jumpNonce]);
+	}, [currentMatchIndex, totalMatches, containerRef, jumpNonce, highlightCurrent]);
 
 	const goToNextMatch = useCallback(() => {
 		setCurrentMatchIndex((i) => {

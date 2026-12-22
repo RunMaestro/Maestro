@@ -127,6 +127,11 @@ export interface SandboxRenderDoneMessage {
 	runId: string;
 	/** Height of the block's output in CSS pixels. The host sizes the frame to it. */
 	height: number;
+	/**
+	 * The output's HTML, on the first answer to a `run` only, and only when it fits the message cap. The host
+	 * keeps it in the render cache and sends it back with `paint` the next time the note opens unchanged.
+	 */
+	html?: string;
 }
 
 /**
@@ -271,9 +276,21 @@ export interface SandboxRequestFailedMessage {
 	message: string;
 }
 
+/**
+ * Show a block's cached output without running its script: the HTML a past run of the same script, in the
+ * same unchanged note, answered with `render.done`. The guest answers `render.done` (without `html`).
+ */
+export interface SandboxPaintMessage {
+	type: 'paint';
+	runId: string;
+	blockId: string;
+	html: string;
+}
+
 /** Everything the host may send. */
 export type SandboxHostMessage =
 	| SandboxRunMessage
+	| SandboxPaintMessage
 	| SandboxEvalMessage
 	| SandboxQueryDqlResultMessage
 	| SandboxIoLoadResultMessage
@@ -606,17 +623,19 @@ function parseGuestMessage(raw: unknown): SandboxGuestMessage {
 			return { type, runId: readId(fields.runId, `${type}.runId`) };
 		}
 		case 'render.done': {
-			const fields = readFields(raw, type, ['type', 'blockId', 'runId', 'height']);
+			const fields = readFields(raw, type, ['type', 'blockId', 'runId', 'height'], ['html']);
 			const height = fields.height;
 			if (typeof height !== 'number' || !Number.isFinite(height) || height < 0) {
 				reject(`${type}.height is not a finite number of at least 0`);
 			}
-			return {
+			const message: SandboxRenderDoneMessage = {
 				type,
 				blockId: readId(fields.blockId, `${type}.blockId`),
 				runId: readId(fields.runId, `${type}.runId`),
 				height,
 			};
+			if ('html' in fields) message.html = readString(fields.html, `${type}.html`);
+			return message;
 		}
 		case 'render.error': {
 			const fields = readFields(raw, type, ['type', 'blockId', 'runId', 'message']);
@@ -660,6 +679,15 @@ function parseHostMessage(raw: unknown): SandboxHostMessage {
 				source: readString(fields.source, `${type}.source`),
 				thisPath: readNotePath(fields.thisPath, `${type}.thisPath`),
 				snapshot: readSnapshotPayload(fields.snapshot, `${type}.snapshot`),
+			};
+		}
+		case 'paint': {
+			const fields = readFields(raw, type, ['type', 'runId', 'blockId', 'html']);
+			return {
+				type,
+				runId: readId(fields.runId, `${type}.runId`),
+				blockId: readId(fields.blockId, `${type}.blockId`),
+				html: readString(fields.html, `${type}.html`),
 			};
 		}
 		case 'eval': {

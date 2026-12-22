@@ -83,6 +83,7 @@ import {
 	MIRRORED_RUN_CONTROL_TITLE,
 	useIsMirroredBatchRun,
 } from '../hooks/batch/useAutoRunStateMirror';
+import { STOP_BUTTON_TEXT_COLOR } from './ui/StopTurnButton';
 
 export interface RightPanelHandle {
 	refreshHistoryPanel: () => void;
@@ -1211,7 +1212,7 @@ export const RightPanel = memo(
 												className={`flex items-center gap-1 px-2 py-0.5 rounded text-2xs font-medium transition-colors ${isMirroredRun ? 'cursor-not-allowed' : 'hover:opacity-80'}`}
 												style={{
 													backgroundColor: theme.colors.error,
-													color: getStatusForeground(theme.colors, 'error'),
+													color: STOP_BUTTON_TEXT_COLOR,
 													opacity: isMirroredRun ? 0.6 : 1,
 												}}
 												title={
@@ -1232,7 +1233,7 @@ export const RightPanel = memo(
 											className={`flex items-center gap-1 px-2 py-0.5 rounded text-2xs font-medium transition-colors ${isMirroredRun ? 'cursor-not-allowed' : 'hover:opacity-80'}`}
 											style={{
 												backgroundColor: theme.colors.error,
-												color: getStatusForeground(theme.colors, 'error'),
+												color: STOP_BUTTON_TEXT_COLOR,
 												border: `1px solid ${theme.colors.error}`,
 												opacity: isMirroredRun ? 0.6 : 1,
 											}}

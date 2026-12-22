@@ -93,7 +93,7 @@ beforeEach(() => {
 });
 
 describe('dataview IPC', () => {
-	it('registers the four DQL channels, the DataviewJS channels, and the trust channels', () => {
+	it('registers the four DQL channels, the DataviewJS channels, the render cache, and the trust channels', () => {
 		expect([...ipc.handlers.keys()].sort()).toEqual([
 			'dataview:jsRoot',
 			'dataview:jsRunOnce',
@@ -102,6 +102,8 @@ describe('dataview IPC', () => {
 			'dataview:queryInline',
 			'dataview:readInRoot',
 			'dataview:rebuild',
+			'dataview:renderCacheGet',
+			'dataview:renderCachePut',
 			'dataview:status',
 			'dataview:trust',
 			'dataview:trustedRoots',

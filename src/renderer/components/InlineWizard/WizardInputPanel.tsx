@@ -34,7 +34,6 @@ import {
 	Users,
 } from 'lucide-react';
 import type { Session, StagedDesignPick, Theme } from '../../types';
-import { getStatusForeground } from '../../../shared/colorContrast';
 import { WizardPill } from './WizardPill';
 import { DesignPickChips } from '../InputArea/components/DesignPickChips';
 import { WizardConfidenceIndicator } from '../Wizard/shared/WizardConfidenceIndicator';
@@ -53,6 +52,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { closeTab } from '../../utils/tabHelpers';
 import { displayImageSrc } from '../../utils/sessionImageSrc';
 import { isImeComposing } from '../../utils/ime';
+import { STOP_BUTTON_TEXT_COLOR } from '../ui/StopTurnButton';
 
 /** Height cap for the wizard composer; past it the textarea scrolls. */
 const WIZARD_TEXTAREA_MAX_HEIGHT = 112;
@@ -487,7 +487,7 @@ export const WizardInputPanel = React.memo(function WizardInputPanel({
 							className="p-2 rounded-md shadow-sm transition-all hover:opacity-90 cursor-pointer"
 							style={{
 								backgroundColor: theme.colors.error,
-								color: getStatusForeground(theme.colors, 'error'),
+								color: STOP_BUTTON_TEXT_COLOR,
 							}}
 							title="Stop this turn (Esc)"
 							aria-label="Stop this turn"

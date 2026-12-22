@@ -146,12 +146,15 @@ export interface ThroughputGaugeWidgetState {
 }
 
 /**
- * What the gauge widget asks the primary window to do. `hide` goes through the
- * gauge store, so its visible latch and the window never disagree.
+ * What the gauge widget asks the primary window to do. `hide` and `dock` go
+ * through the gauge store, so its placement and the window never disagree.
  */
-export type ThroughputGaugeWidgetCommand = { type: 'hide' } | { type: 'reset-peak' };
+export type ThroughputGaugeWidgetCommand =
+	| { type: 'hide' }
+	| { type: 'dock' }
+	| { type: 'reset-peak' };
 
-const THROUGHPUT_GAUGE_WIDGET_COMMAND_TYPES: readonly string[] = ['hide', 'reset-peak'];
+const THROUGHPUT_GAUGE_WIDGET_COMMAND_TYPES: readonly string[] = ['hide', 'dock', 'reset-peak'];
 
 /** Whether a relayed value is a command the gauge widget may send. */
 export function isThroughputGaugeWidgetCommand(

@@ -8,11 +8,15 @@ import { Slider } from './widgets/input/Slider';
 import { DURATION_MS } from '../../shared/duration';
 import { formatTimestamp } from '../../shared/formatters';
 import {
-	GOAL_PERSIST_DEFAULT_DAYS,
-	GOAL_PERSIST_MAX_DAYS,
-	GOAL_PERSIST_MIN_DAYS,
-	formatGoalPersistDays,
+	GOAL_PERSIST_DEFAULT_HOURS,
+	GOAL_PERSIST_HOURS_STEPS,
+	formatGoalPersistHours,
+	formatGoalPersistShort,
 } from '../../shared/goalDriven/goalPersistence';
+
+// The slider is discrete: its value is an index into the hour steps, and each
+// stop is named on the track (6h, 12h, 18h, 1d ... 7d).
+const PERSIST_TICK_LABELS = GOAL_PERSIST_HOURS_STEPS.map(formatGoalPersistShort);
 
 interface GoalConfigPanelProps {
 	theme: Theme;
@@ -22,12 +26,12 @@ interface GoalConfigPanelProps {
 	exitCriteria: string;
 	/** Maximum iterations before forcing a stop. `null` = run indefinitely. */
 	maxIterations: number | null;
-	/** Days the run persists whatever the agent reports. `null` = persistence off. */
-	persistDays: number | null;
+	/** Hours the run persists whatever the agent reports (one of `GOAL_PERSIST_HOURS_STEPS`). `null` = off. */
+	persistHours: number | null;
 	onGoalChange: (value: string) => void;
 	onExitCriteriaChange: (value: string) => void;
 	onMaxIterationsChange: (value: number | null) => void;
-	onPersistDaysChange: (value: number | null) => void;
+	onPersistHoursChange: (value: number | null) => void;
 }
 
 // Default iteration cap applied when the user turns OFF "Infinite". Picking a
@@ -45,7 +49,7 @@ const EXIT_CRITERIA_MIN_HEIGHT = 80;
  * src/shared/goalDriven/types.ts → GoalRunConfig): a free-text goal, free-text
  * exit criteria, and an iteration cap with an "Infinite" escape hatch that
  * mirrors the loop "∞ / max" affordance in DocumentsPanel. Below them,
- * Persistence keeps the run going for a chosen number of days whatever the
+ * Persistence keeps the run going for a chosen window (6 hours to 7 days) whatever the
  * agent reports (src/shared/goalDriven/goalPersistence.ts); while it is on the
  * iteration cap does not apply, so its control is disabled.
  */
@@ -54,14 +58,14 @@ export function GoalConfigPanel({
 	goal,
 	exitCriteria,
 	maxIterations,
-	persistDays,
+	persistHours,
 	onGoalChange,
 	onExitCriteriaChange,
 	onMaxIterationsChange,
-	onPersistDaysChange,
+	onPersistHoursChange,
 }: GoalConfigPanelProps) {
 	const isInfinite = maxIterations === null;
-	const isPersisting = persistDays !== null;
+	const isPersisting = persistHours !== null;
 
 	// Which free-text field (if any) is open in the full-screen editor. Both the
 	// goal and exit criteria reuse AgentPromptComposerModal for a large editor,
@@ -249,32 +253,37 @@ export function GoalConfigPanel({
 					</div>
 					<ToggleSwitch
 						checked={isPersisting}
-						onChange={(on) => onPersistDaysChange(on ? GOAL_PERSIST_DEFAULT_DAYS : null)}
+						onChange={(on) => onPersistHoursChange(on ? GOAL_PERSIST_DEFAULT_HOURS : null)}
 						theme={theme}
 						size="sm"
-						ariaLabel="Persist the run for a number of days"
+						ariaLabel="Persist the run for a set time"
 					/>
 				</div>
 				<p className="text-xs" style={{ color: theme.colors.textDim }}>
-					Keep the run going for a set number of days, whatever the agent reports. A finished goal
-					turns into hardening and a stall into a new approach. Only Stop or the end of the window
-					ends the run.
+					Keep the run going for a set time, whatever the agent reports. A finished goal turns into
+					hardening and a stall into a new approach. Only Stop or the end of the window ends the
+					run.
 				</p>
 				{isPersisting && (
 					<div className="flex flex-col gap-1">
 						<Slider
 							theme={theme}
 							label="Persist for"
-							value={persistDays}
-							onChange={onPersistDaysChange}
-							min={GOAL_PERSIST_MIN_DAYS}
-							max={GOAL_PERSIST_MAX_DAYS}
-							step={1}
-							formatValue={formatGoalPersistDays}
+							value={Math.max(0, GOAL_PERSIST_HOURS_STEPS.indexOf(persistHours))}
+							onChange={(index) =>
+								onPersistHoursChange(GOAL_PERSIST_HOURS_STEPS[index] ?? GOAL_PERSIST_DEFAULT_HOURS)
+							}
+							tickLabels={PERSIST_TICK_LABELS}
+							formatValue={(index) =>
+								formatGoalPersistHours(
+									GOAL_PERSIST_HOURS_STEPS[index] ?? GOAL_PERSIST_DEFAULT_HOURS
+								)
+							}
 						/>
 						<p className="text-xs" style={{ color: theme.colors.textDim }}>
-							Runs until about {formatTimestamp(Date.now() + persistDays * DURATION_MS.day, 'full')}{' '}
-							if started now.
+							Runs until about{' '}
+							{formatTimestamp(Date.now() + persistHours * DURATION_MS.hour, 'full')} if started
+							now.
 						</p>
 					</div>
 				)}

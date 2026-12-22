@@ -24,15 +24,15 @@ export interface GoalRunConfig {
 	/** Maximum iterations before forcing a stop. `null` = run indefinitely. */
 	maxIterations: number | null;
 	/**
-	 * Persistence: keep the run going for this many days, whatever the agent
+	 * Persistence: keep the run going for this many hours (6h to 7d), whatever the agent
 	 * reports. Inside the window a completion, a deadlock, a stall and the
 	 * iteration cap do not end the run; only Stop and the window's end do.
 	 * Absent or `null` = off. Bounds in `goalPersistence.ts`.
 	 */
-	persistDays?: number | null;
+	persistHours?: number | null;
 	/**
 	 * The wall-clock instant (epoch ms) the persistence window closes. Resolved
-	 * once from `persistDays` when the run starts (`resolveGoalPersistence`) and
+	 * once from `persistHours` when the run starts (`resolveGoalPersistence`) and
 	 * carried from then on, so a run resumed after a restart keeps its original
 	 * deadline instead of starting a fresh window.
 	 */

@@ -4,20 +4,26 @@
  * The one drawing of the image: "Save as image" in the modal and
  * `maestro-cli autorun programme --output` (through the desktop bridge) both
  * call `renderAutoRunProgrammeImage()`. It follows the modal's layout (the
- * runmaestro.ai playbill) and prints every act and every note; only the
- * on-screen modal scrolls a long sheet.
+ * runmaestro.ai playbill), status banner first, and prints every act and every
+ * note; only the on-screen modal scrolls a long sheet.
  */
 
-import type { AutoRunProgramme } from '../../../shared/autoRunProgramme';
+import {
+	programmeAgentLine,
+	programmeHeadline,
+	type AutoRunProgramme,
+} from '../../../shared/autoRunProgramme';
 import { loadImageElement } from '../../utils/loadImage';
 import { fitCanvasText, wrapCanvasText } from '../../utils/canvasText';
 import {
+	PROGRAMME_BANNER_FILLS,
 	PROGRAMME_COLOPHON,
 	PROGRAMME_COLORS as C,
 	PROGRAMME_KICKER,
 	PROGRAMME_MONO,
 	PROGRAMME_NOTES_HEADING,
 	PROGRAMME_SERIF,
+	PROGRAMME_SMALL_CAPS_TRACKING,
 	PROGRAMME_STAGE_ART,
 	PROGRAMME_STAGE_ART_SIZE,
 	programmeFooter,
@@ -31,15 +37,35 @@ const GILT_INSET = 12;
 const HAIRLINE_INSET = 18;
 /** Left and right edge of the printed matter. */
 const INNER = 46;
-const ART_HEIGHT = 150;
+/** The status banner, with and without the line naming the agent. */
+const BANNER_HEIGHT = 86;
+const BANNER_HEIGHT_NO_AGENT = 60;
+/** The stage band under the banner: short, so the banner leads. */
+const ART_HEIGHT = 90;
+/** The footer's small provider line under the Conductor. */
+const FOOTER_DETAIL_HEIGHT = 20;
 const ROW_HEIGHT = 46;
 const NOTE_LINE_HEIGHT = 27;
 const UNDONE_LINE_HEIGHT = 23;
 
 type Face = 'serif' | 'mono';
 
-function font(face: Face, size: number, opts: { italic?: boolean } = {}): string {
-	return `${opts.italic ? 'italic ' : ''}${size}px ${face === 'serif' ? PROGRAMME_SERIF : PROGRAMME_MONO}`;
+function font(face: Face, size: number, opts: { italic?: boolean; bold?: boolean } = {}): string {
+	return `${opts.italic ? 'italic ' : ''}${opts.bold ? 'bold ' : ''}${size}px ${face === 'serif' ? PROGRAMME_SERIF : PROGRAMME_MONO}`;
+}
+
+/** The small print's tracking at a size, in px: the modal's em spacing. */
+function tracking(size: number): number {
+	return size * PROGRAMME_SMALL_CAPS_TRACKING;
+}
+
+/** Mono small print at `size`, tracked as the modal tracks it. */
+function smallCaps(size: number): [string, number] {
+	return [font('mono', size), tracking(size)];
+}
+
+function bannerHeight(programme: AutoRunProgramme): number {
+	return programmeAgentLine(programme) ? BANNER_HEIGHT : BANNER_HEIGHT_NO_AGENT;
 }
 
 /** Set the font, and the tracking the playbill's small print uses (0 for body text). */
@@ -60,7 +86,7 @@ interface Layout {
 	undoneLines: string[];
 }
 
-const NOTE_LABEL_TYPE = (): [string, number] => [font('mono', 12), 2.5];
+const NOTE_LABEL_TYPE = (): [string, number] => smallCaps(14);
 const NOTE_TEXT_TYPE = (): [string, number] => [font('serif', 18), 0];
 const UNDONE_TYPE = (): [string, number] => [font('serif', 16, { italic: true }), 0];
 
@@ -85,7 +111,7 @@ function layout(ctx: CanvasRenderingContext2D, programme: AutoRunProgramme): Lay
 		? wrapCanvasText(ctx, programme.undoneLine, textWidth, 3)
 		: [];
 
-	let y = HAIRLINE_INSET + 22 + ART_HEIGHT; // art
+	let y = HAIRLINE_INSET + 22 + bannerHeight(programme) + 12 + ART_HEIGHT; // banner, art
 	y += 36 + 46 + 30 + 24; // kicker, title, sub line, double rule
 	y += programme.acts.length * ROW_HEIGHT;
 	if (programme.omittedActs > 0) y += 30;
@@ -95,6 +121,7 @@ function layout(ctx: CanvasRenderingContext2D, programme: AutoRunProgramme): Lay
 	}
 	if (undoneLines.length > 0) y += 14 + undoneLines.length * UNDONE_LINE_HEIGHT;
 	y += 24 + 70; // footer rule, labels and values
+	if (programmeFooter(programme).some((column) => column.detail)) y += FOOTER_DETAIL_HEIGHT;
 	y += 40; // colophon
 	return { height: y + HAIRLINE_INSET + 6, notes, undoneLines };
 }
@@ -153,9 +180,30 @@ export async function renderAutoRunProgrammeImage(
 		height - HAIRLINE_INSET * 2 - 1
 	);
 
-	// The stage, cropped to a band the way the modal's `object-cover` does.
+	// The status banner: how the run ended, and the agent that ran it.
 	const contentWidth = WIDTH - INNER * 2;
+	const centerX = WIDTH / 2;
 	let y = HAIRLINE_INSET + 22;
+	const banner = bannerHeight(programme);
+	const agentLine = programmeAgentLine(programme);
+	ctx.fillStyle = PROGRAMME_BANNER_FILLS[programme.outcome];
+	ctx.fillRect(INNER, y, contentWidth, banner);
+	ctx.textAlign = 'center';
+	ctx.textBaseline = 'alphabetic';
+	ctx.fillStyle = C.bannerInk;
+	setType(ctx, font('serif', 28, { bold: true }), 28 * 0.08);
+	ctx.fillText(
+		fitCanvasText(ctx, programmeHeadline(programme).toUpperCase(), contentWidth - 32),
+		centerX,
+		y + 40
+	);
+	if (agentLine) {
+		setType(ctx, font('serif', 19));
+		ctx.fillText(fitCanvasText(ctx, agentLine, contentWidth - 32), centerX, y + 68);
+	}
+	y += banner + 12;
+
+	// The stage, cropped to a band the way the modal's `object-cover` does.
 	const sourceHeight = (PROGRAMME_STAGE_ART_SIZE.width * ART_HEIGHT) / contentWidth;
 	ctx.drawImage(
 		art,
@@ -173,12 +221,10 @@ export async function renderAutoRunProgrammeImage(
 	y += ART_HEIGHT;
 
 	// The head.
-	const centerX = WIDTH / 2;
 	ctx.textAlign = 'center';
-	ctx.textBaseline = 'alphabetic';
 	y += 36;
 	ctx.fillStyle = C.inkSoft;
-	setType(ctx, font('mono', 12), 4);
+	setType(ctx, ...smallCaps(14));
 	ctx.fillText(PROGRAMME_KICKER.toUpperCase(), centerX, y);
 
 	y += 46;
@@ -188,7 +234,7 @@ export async function renderAutoRunProgrammeImage(
 
 	y += 30;
 	ctx.fillStyle = C.inkSoft;
-	setType(ctx, font('mono', 12), 3.5);
+	setType(ctx, ...smallCaps(15));
 	ctx.fillText(
 		fitCanvasText(ctx, programmeSubLine(programme).toUpperCase(), contentWidth),
 		centerX,
@@ -209,16 +255,16 @@ export async function renderAutoRunProgrammeImage(
 		const baseline = y + ROW_HEIGHT - 14;
 		ctx.textAlign = 'left';
 		ctx.fillStyle = C.inkSoft;
-		setType(ctx, font('mono', 13), 2);
+		setType(ctx, ...smallCaps(15));
 		ctx.fillText(act.numeral, left, baseline);
 
 		ctx.textAlign = 'right';
 		ctx.fillStyle = act.finished ? C.ink : C.rust;
-		setType(ctx, font('mono', 15));
+		setType(ctx, font('mono', 16));
 		ctx.fillText(act.tally, right, baseline);
 
 		ctx.fillStyle = C.inkSoft;
-		setType(ctx, font('mono', 13), 0.5);
+		setType(ctx, font('mono', 15));
 		const timeRight = right - tallyWidth;
 		ctx.fillText(act.time, timeRight, baseline);
 		const timeLeft = timeRight - ctx.measureText(act.time).width;
@@ -255,7 +301,7 @@ export async function renderAutoRunProgrammeImage(
 	if (notes.length > 0) {
 		y += 26;
 		ctx.fillStyle = C.inkSoft;
-		setType(ctx, font('mono', 12), 4);
+		setType(ctx, ...smallCaps(15));
 		ctx.fillText(PROGRAMME_NOTES_HEADING.toUpperCase(), left, y);
 		rule(ctx, y + 8, 1, C.ink);
 		y += 18;
@@ -287,25 +333,32 @@ export async function renderAutoRunProgrammeImage(
 		y += undoneLines.length * UNDONE_LINE_HEIGHT;
 	}
 
-	// Footer: Conductor, Running time, Box office (when the cost is known).
+	// Footer: Conductor (the agent, its provider under it), Running time, Box
+	// office (when the cost is known).
 	y += 20;
 	rule(ctx, y, 1, C.rule);
 	const columns = programmeFooter(programme);
 	const columnWidth = (right - left) / columns.length;
 	ctx.textAlign = 'center';
-	columns.forEach(([label, value], index) => {
+	columns.forEach(({ label, value, detail }, index) => {
 		const x = left + columnWidth * index + columnWidth / 2;
 		ctx.fillStyle = C.inkSoft;
-		setType(ctx, font('mono', 11), 3);
+		setType(ctx, ...smallCaps(14));
 		ctx.fillText(label.toUpperCase(), x, y + 28);
 		ctx.fillStyle = C.ink;
 		setType(ctx, font('serif', 24));
 		ctx.fillText(fitCanvasText(ctx, value, columnWidth - 12), x, y + 60);
+		if (detail) {
+			ctx.fillStyle = C.inkSoft;
+			setType(ctx, ...smallCaps(13));
+			ctx.fillText(fitCanvasText(ctx, detail.toUpperCase(), columnWidth - 12), x, y + 80);
+		}
 	});
 	y += 74;
+	if (columns.some((column) => column.detail)) y += FOOTER_DETAIL_HEIGHT;
 
 	ctx.fillStyle = C.inkSoft;
-	setType(ctx, font('mono', 10), 2);
+	setType(ctx, ...smallCaps(12));
 	ctx.fillText(PROGRAMME_COLOPHON.toUpperCase(), centerX, y + 26);
 
 	return canvas.toDataURL('image/png');

@@ -7,10 +7,11 @@
  * task launches through the registered `startBatchRun` with the documents left
  * and the agent's own prompt (never for a hosted agent or one already running),
  * and the CLI's render request draws the run it names. The review queue: runs
- * that finish together each queue a review without opening anything, opening
- * one positions the queue on it, a completion that arrives while it is open
- * never replaces the review on screen, and the CLI reads and dismisses through
- * the same functions the modal calls.
+ * that finish together each queue a review without opening anything and mark
+ * their agent waiting, the automatic open shows one agent's runs only,
+ * opening one positions the queue on it, a completion that arrives while it is
+ * open never replaces the review on screen, and the CLI reads (with each run's
+ * agent) and dismisses through the same functions the modal calls.
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -54,7 +55,10 @@ import {
 	saveAutoRunProgrammeImage,
 	stepAutoRunReview,
 } from '../../../renderer/services/autoRunProgramme';
-import { useAutoRunReviewStore } from '../../../renderer/stores/autoRunReviewStore';
+import {
+	selectReviewWaiting,
+	useAutoRunReviewStore,
+} from '../../../renderer/stores/autoRunReviewStore';
 import { currentReview, reviewCounterText } from '../../../shared/autoRunReviewQueue';
 import { registerAutoRunLauncher } from '../../../renderer/services/batchResumer';
 import { useModalStore } from '../../../renderer/stores/modalStore';
@@ -311,7 +315,7 @@ describe('the review queue', () => {
 		};
 		useSessionStore.setState({
 			sessions: ['agent-1', 'agent-2', 'agent-3'].map((id) =>
-				createMockSession({ id, autoRunFolderPath: '/repo/docs' })
+				createMockSession({ id, name: `Name ${id}`, autoRunFolderPath: '/repo/docs' })
 			),
 			activeSessionId: 'agent-1',
 		});
@@ -322,61 +326,86 @@ describe('the review queue', () => {
 		queueAutoRunReview({ sessionId: 'agent-1', entryId: 'run-a', finishedAt: 100 });
 		queueAutoRunReview({ sessionId: 'agent-2', entryId: 'run-b', finishedAt: 200 });
 	}
+	const pending = () => useAutoRunReviewStore.getState().pendingAutoOpen;
 
-	it('queues one review per finished run, in finish order, and asks to open without opening', async () => {
+	it('queues one review per finished run, in finish order, and marks each agent waiting without opening', async () => {
 		finishAll();
 		await settle();
 		expect(queuedIds()).toEqual(['run-a', 'run-b', 'run-c']);
-		// The open waits for the user to be free (useAutoRunReviewAutoOpen).
+		// The open waits for the user to be on that agent and free (useAutoRunReviewAutoOpen).
 		expect(useModalStore.getState().isOpen('autoRunProgramme')).toBe(false);
-		expect(useAutoRunReviewStore.getState().autoOpenPending).toBe(true);
+		// Each agent waits on the first of its runs to be reported.
+		expect(pending()).toEqual({ 'agent-1': 'run-a', 'agent-2': 'run-c' });
+		// The Left Bar row's unread dot reads the same state.
+		expect(selectReviewWaiting('agent-2')(useAutoRunReviewStore.getState())).toBe(true);
+		expect(selectReviewWaiting('agent-3')(useAutoRunReviewStore.getState())).toBe(false);
 		// Each programme was built at its finish, so the queue can name it.
 		expect(Object.keys(useAutoRunReviewStore.getState().programmes).sort()).toEqual([
 			'run-a',
 			'run-b',
 			'run-c',
 		]);
+		// The record kept no agent name; the agent's Left Bar name fills it.
+		expect(useAutoRunReviewStore.getState().programmes['run-b'].conductor).toBe('Name agent-2');
 	});
 
-	it('the automatic open shows the run reported first, with the others stacked in the queue', async () => {
+	it("the automatic open shows only that agent's runs, on the run reported first", async () => {
 		finishAll();
 		await settle();
-		expect(openPendingAutoRunReview()).toBe(true);
+		expect(openPendingAutoRunReview('agent-2')).toBe(true);
 		expect(useModalStore.getState().isOpen('autoRunProgramme')).toBe(true);
 		expect(openedProgramme()?.entryId).toBe('run-c');
-		expect(counter()).toBe('Auto Run 3 of 3');
-		expect(useAutoRunReviewStore.getState().autoOpenPending).toBe(false);
+		expect(counter()).toBe('Auto Run 2 of 2');
+		expect(pending()).toEqual({ 'agent-1': 'run-a' });
+		// Prev reaches agent-2's other run, never agent-1's.
+		stepAutoRunReview('prev');
+		expect(openedProgramme()?.entryId).toBe('run-b');
+		stepAutoRunReview('prev');
+		expect(openedProgramme()?.entryId).toBe('run-b');
 	});
 
-	it('a run finishing while the review is open does not ask to open again', async () => {
+	it("a run of the agent on screen joins the open review; another agent's run waits", async () => {
 		finishAll();
 		await settle();
-		openPendingAutoRunReview();
+		openPendingAutoRunReview('agent-2');
+		entriesBySession['agent-2'].push(entry('run-e', 'agent-2', 500));
+		queueAutoRunReview({ sessionId: 'agent-2', entryId: 'run-e', finishedAt: 500 });
+		expect(counter()).toBe('Auto Run 2 of 3');
+		expect(pending()['agent-2']).toBeUndefined();
+
 		queueAutoRunReview({ sessionId: 'agent-3', entryId: 'run-d', finishedAt: 400 });
-		expect(useAutoRunReviewStore.getState().autoOpenPending).toBe(false);
+		expect(pending()['agent-3']).toBe('run-d');
+		expect(openedProgramme()?.entryId).toBe('run-c');
 	});
 
-	it('Escape keeps the queue without reopening it, until the next run finishes', async () => {
+	it("Escape keeps the queue without reopening it, until the agent's next run finishes", async () => {
 		finishAll();
 		await settle();
-		openPendingAutoRunReview();
+		openPendingAutoRunReview('agent-1');
 		closeAutoRunReview();
 		expect(queuedIds()).toEqual(['run-a', 'run-b', 'run-c']);
-		expect(useAutoRunReviewStore.getState().autoOpenPending).toBe(false);
+		expect(pending()['agent-1']).toBeUndefined();
+		// agent-2 still waits for the user to come to it.
+		expect(pending()['agent-2']).toBe('run-c');
 
-		queueAutoRunReview({ sessionId: 'agent-3', entryId: 'run-d', finishedAt: 400 });
-		expect(useAutoRunReviewStore.getState().autoOpenPending).toBe(true);
+		entriesBySession['agent-1'].push(entry('run-e', 'agent-1', 500));
+		queueAutoRunReview({ sessionId: 'agent-1', entryId: 'run-e', finishedAt: 500 });
+		expect(pending()['agent-1']).toBe('run-e');
+		await settle();
+		expect(openPendingAutoRunReview('agent-1')).toBe(true);
+		expect(openedProgramme()?.entryId).toBe('run-e');
+		expect(counter()).toBe('Auto Run 2 of 2');
 	});
 
-	it('opening a run on request settles the pending automatic open', async () => {
+	it("opening a run on request settles that agent's automatic open only", async () => {
 		finishAll();
 		await settle();
 		await openAutoRunProgramme({ sessionId: 'agent-2', entryId: 'run-b' });
-		expect(useAutoRunReviewStore.getState().autoOpenPending).toBe(false);
+		expect(pending()).toEqual({ 'agent-1': 'run-a' });
 	});
 
-	it('an automatic open with an empty queue opens nothing', () => {
-		expect(openPendingAutoRunReview()).toBe(false);
+	it('an automatic open for an agent with nothing queued opens nothing', () => {
+		expect(openPendingAutoRunReview('agent-1')).toBe(false);
 		expect(useModalStore.getState().isOpen('autoRunProgramme')).toBe(false);
 	});
 
@@ -387,70 +416,64 @@ describe('the review queue', () => {
 		expect(queuedIds()).toEqual(['run-a', 'run-b', 'run-c']);
 	});
 
-	it('opens the queue on the run whose notice was clicked, with the others still to step to', async () => {
+	it("opens any agent's run on request, and steps only through that agent's runs", async () => {
 		finishAll();
 		await settle();
 		await openAutoRunProgramme({ sessionId: 'agent-2', entryId: 'run-b' });
-		expect(openedProgramme()?.entryId).toBe('run-b');
-		expect(counter()).toBe('Auto Run 2 of 3');
-
-		stepAutoRunReview('next');
-		expect(openedProgramme()?.entryId).toBe('run-c');
-		stepAutoRunReview('next');
-		expect(openedProgramme()?.entryId).toBe('run-c');
-		stepAutoRunReview('prev');
-		stepAutoRunReview('prev');
-		stepAutoRunReview('prev');
-		expect(openedProgramme()?.entryId).toBe('run-a');
-	});
-
-	it('a run finishing while the queue is open grows the counter and keeps the review on screen', async () => {
-		finishAll();
-		await settle();
-		await openAutoRunProgramme({ sessionId: 'agent-2', entryId: 'run-b' });
-
-		queueAutoRunReview({ sessionId: 'agent-3', entryId: 'run-d', finishedAt: 400 });
-		await settle();
-		expect(openedProgramme()?.entryId).toBe('run-b');
-		expect(counter()).toBe('Auto Run 2 of 4');
-		expect(useModalStore.getState().isOpen('autoRunProgramme')).toBe(true);
-	});
-
-	it('Dismiss shows the next run and closes after the last; Dismiss all closes at once', async () => {
-		finishAll();
-		await settle();
-		await openAutoRunProgramme({ sessionId: 'agent-1', entryId: 'run-a' });
-
-		expect(dismissAutoRunReview('run-a')).toBe(true);
 		expect(openedProgramme()?.entryId).toBe('run-b');
 		expect(counter()).toBe('Auto Run 1 of 2');
-		expect(dismissAutoRunReview('run-a')).toBe(false);
 
-		dismissAutoRunReview('run-b');
+		stepAutoRunReview('next');
+		expect(openedProgramme()?.entryId).toBe('run-c');
+		stepAutoRunReview('next');
+		expect(openedProgramme()?.entryId).toBe('run-c');
+		stepAutoRunReview('prev');
+		stepAutoRunReview('prev');
+		expect(openedProgramme()?.entryId).toBe('run-b');
+	});
+
+	it("Dismiss shows the agent's next run and closes after its last; Dismiss all clears that agent", async () => {
+		finishAll();
+		await settle();
+		await openAutoRunProgramme({ sessionId: 'agent-2', entryId: 'run-b' });
+
+		expect(dismissAutoRunReview('run-b')).toBe(true);
+		expect(openedProgramme()?.entryId).toBe('run-c');
+		expect(counter()).toBe('Auto Run 1 of 1');
+		expect(dismissAutoRunReview('run-b')).toBe(false);
+
+		// agent-2's last run: the review closes, agent-1's run stays queued.
 		dismissAutoRunReview('run-c');
-		expect(queuedIds()).toEqual([]);
+		expect(queuedIds()).toEqual(['run-a']);
 		expect(useModalStore.getState().isOpen('autoRunProgramme')).toBe(false);
 
 		finishAll();
 		await settle();
-		await openAutoRunProgramme({ sessionId: 'agent-1', entryId: 'run-a' });
+		await openAutoRunProgramme({ sessionId: 'agent-2', entryId: 'run-b' });
+		dismissAllAutoRunReviews({ sessionId: 'agent-2' });
+		expect(queuedIds()).toEqual(['run-a']);
+		expect(useModalStore.getState().isOpen('autoRunProgramme')).toBe(false);
+		// agent-2 has nothing left, so it no longer waits.
+		expect(pending()['agent-2']).toBeUndefined();
+
 		dismissAllAutoRunReviews();
 		expect(queuedIds()).toEqual([]);
-		expect(useModalStore.getState().isOpen('autoRunProgramme')).toBe(false);
+		expect(pending()).toEqual({});
 	});
 
 	it('closing keeps the queued completions and drops a run opened only to look at it', async () => {
 		queueAutoRunReview({ sessionId: 'agent-2', entryId: 'run-c', finishedAt: 300 });
 		await settle();
 		await openAutoRunProgramme({ sessionId: 'agent-1', entryId: 'run-a' });
-		expect(counter()).toBe('Auto Run 1 of 2');
+		// agent-1's review shows only agent-1's run.
+		expect(counter()).toBe('Auto Run 1 of 1');
 
 		closeAutoRunReview();
 		expect(useModalStore.getState().isOpen('autoRunProgramme')).toBe(false);
 		expect(queuedIds()).toEqual(['run-c']);
 	});
 
-	it('answers the CLI: the queue, one dismissal, and all of them', async () => {
+	it("answers the CLI: the queue with each run's agent, one dismissal, and all of them", async () => {
 		finishAll();
 		await settle();
 		await openAutoRunProgramme({ sessionId: 'agent-2', entryId: 'run-b' });
@@ -460,46 +483,60 @@ describe('the review queue', () => {
 			success: true,
 			queue: {
 				open: true,
-				counter: 'Auto Run 2 of 3',
+				counter: 'Auto Run 1 of 2',
 				reviews: [
 					{
 						entryId: 'run-a',
 						sessionId: 'agent-1',
+						agentName: 'Name agent-1',
 						finishedAt: 100,
 						title: 'Ship it',
 						current: false,
+						waiting: true,
 					},
 					{
 						entryId: 'run-b',
 						sessionId: 'agent-2',
+						agentName: 'Name agent-2',
 						finishedAt: 200,
 						title: 'Ship it',
 						current: true,
+						waiting: false,
 					},
 					{
 						entryId: 'run-c',
 						sessionId: 'agent-2',
+						agentName: 'Name agent-2',
 						finishedAt: 300,
 						title: 'Ship it',
 						current: false,
+						waiting: false,
 					},
 				],
 			},
 		});
 
 		const stepped = await runRemoteAutoRunProgrammeCommand({ action: 'step', direction: 'next' });
-		expect(stepped.queue?.counter).toBe('Auto Run 3 of 3');
+		expect(stepped.queue?.counter).toBe('Auto Run 2 of 2');
 		expect(openedProgramme()?.entryId).toBe('run-c');
 		await runRemoteAutoRunProgrammeCommand({ action: 'step', direction: 'prev' });
 		expect(openedProgramme()?.entryId).toBe('run-b');
 
 		const one = await runRemoteAutoRunProgrammeCommand({ action: 'dismiss', entryId: 'run-b' });
-		expect(one.queue?.counter).toBe('Auto Run 2 of 2');
+		expect(one.queue?.counter).toBe('Auto Run 1 of 1');
 		expect(one.queue?.reviews.map((review) => review.entryId)).toEqual(['run-a', 'run-c']);
 		expect(openedProgramme()?.entryId).toBe('run-c');
 
 		const missing = await runRemoteAutoRunProgrammeCommand({ action: 'dismiss', entryId: 'run-b' });
 		expect(missing).toEqual({ success: false, error: 'Run run-b is not in the review queue' });
+
+		// --dismiss-all --agent: only that agent's runs.
+		const agentOnly = await runRemoteAutoRunProgrammeCommand({
+			action: 'dismiss-all',
+			sessionId: 'agent-1',
+		});
+		expect(agentOnly.queue?.reviews.map((review) => review.entryId)).toEqual(['run-c']);
+		expect(useModalStore.getState().isOpen('autoRunProgramme')).toBe(true);
 
 		const all = await runRemoteAutoRunProgrammeCommand({ action: 'dismiss-all' });
 		expect(all).toEqual({ success: true, queue: { open: false, counter: null, reviews: [] } });

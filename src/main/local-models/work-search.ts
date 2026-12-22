@@ -1,6 +1,7 @@
 /**
  * Searching past work: the one main-process search behind the History panel's
- * semantic mode, cross-tab search's semantic mode, and `maestro-cli search`.
+ * semantic mode, Search's semantic mode, and `maestro-cli search` with
+ * `--semantic` or `--source`.
  *
  * Two modes over one corpus (History entries, archived Director's Notes
  * synopses, persisted AI tab transcripts):

@@ -418,12 +418,14 @@ describe('runAgentTurn: stopping', () => {
 		const run = await start(
 			assembleWithFakeAgent('opencode', { recording: 'captured-opencode-normal', hold: true })
 		);
-		const reader = collect(run);
+		// Stop on the first event, not after a fixed delay: on a loaded machine the
+		// agent may not have printed anything yet, and there would be no stream to end.
+		const events: ParsedEvent[] = [];
+		for await (const event of run.events) {
+			events.push(event);
+			if (events.length === 1) run.terminate();
+		}
 
-		await new Promise((resolve) => setTimeout(resolve, 300));
-		run.terminate();
-
-		const events = await reader;
 		expect(events.length).toBeGreaterThan(0);
 		expect((await run.result).outcome).toBe('interrupted');
 	});

@@ -422,12 +422,12 @@ maestro-cli settings set semanticIndexCue true   # Index Cue runs (false turns i
 
 Once the task is ready, two search boxes gain a **Semantic** toggle (a sparkle icon). The toggle is not shown while the task is off or its model is not ready, and it appears without reopening the box once you assign a source.
 
-| Search box                                                                    | What it searches                       | From the command line                                                       |
-| ----------------------------------------------------------------------------- | -------------------------------------- | --------------------------------------------------------------------------- |
-| [History panel filter](./history#by-meaning)                                  | This agent's History entries           | `maestro-cli search "<query>" --semantic --source history --agent <id>`     |
-| [Search Messages (All Agent Tabs)](./general-usage#searching-message-history) | The turns in this agent's open AI tabs | `maestro-cli search "<query>" --semantic --source transcripts --agent <id>` |
+| Search box                                   | What it searches                                             | From the command line                                                   |
+| -------------------------------------------- | ------------------------------------------------------------ | ----------------------------------------------------------------------- |
+| [History panel filter](./history#by-meaning) | This agent's History entries                                 | `maestro-cli search "<query>" --semantic --source history --agent <id>` |
+| [Search](./search#search-by-meaning)         | The turns in every agent's AI tabs, open and recently closed | `maestro-cli search "<query>" --semantic --source transcripts`          |
 
-With it on, describe what you are looking for. The search runs 300 ms after you stop typing and lists at most 30 results, best match first. Each result shows how close it is (a percentage) and the passage that matched, with your query's words highlighted. A search by meaning never falls back to matching text: when it cannot run, the list shows the reason instead. While the index is still building, the result count says so, for example **Index is still building: 120 of 400 sources.** or **The index has not finished its first pass yet.** When indexing has stopped, it says **The index is not being updated right now.**
+With it on, describe what you are looking for. The search runs 300 ms after you stop typing and lists at most 30 results in the History panel and 100 in Search, best match first. Each result shows how close it is (a percentage) and the passage that matched, with your query's words highlighted. A search by meaning never falls back to matching text: when it cannot run, the list shows the reason instead. While the index is still building, the result count says so, for example **Index is still building: 120 of 400 sources.** or **The index has not finished its first pass yet.** When indexing has stopped, it says **The index is not being updated right now.**
 
 #### In the web interface
 
@@ -435,15 +435,15 @@ From the [web interface](./remote-control), both **Semantic** toggles and the **
 
 #### Searching from the command line
 
-`maestro-cli search` finds past work across History entries, Director's Notes, and tab transcripts. Without `--semantic` it matches the exact text (case does not matter), newest first, and needs no model.
+`maestro-cli search` finds past work across History entries, Director's Notes, and tab transcripts. With `--semantic` it matches by meaning. With `--source` alone it matches the exact text (case does not matter), newest first, and needs no model. With neither flag it is the [Search](./search#from-the-command-line) over messages and tab names.
 
 ```bash
-maestro-cli search "<query>"                     # exact text, newest first
 maestro-cli search "<query>" --semantic          # by meaning, best match first
+maestro-cli search "<query>" --source history    # exact text, newest first
 maestro-cli search "<query>" --source history,notes --agent <id> --limit 50 --json
 ```
 
-`--source` takes `history`, `notes`, or `transcripts` (repeat it or separate with commas). `--agent` takes an id, an id prefix, or the exact name. `--limit` defaults to 20, at most 100. A query is cut at 1,000 characters. The desktop app must be running. The command exits with code 0 when the search ran, even with no results, and 1 when it could not. With Semantic search off, it adds the fix: `maestro-cli models assign semantic-search <source>`.
+`--source` takes `history`, `notes`, or `transcripts` (repeat it or separate with commas). `--agent` takes one id, id prefix, or exact name. `--limit` defaults to 20, at most 100. A query is cut at 1,000 characters. The desktop app must be running. The command exits with code 0 when the search ran, even with no results, and 1 when it could not. With Semantic search off, it adds the fix: `maestro-cli models assign semantic-search <source>`.
 
 ### Dictation
 
@@ -1647,7 +1647,7 @@ maestro-cli models assign model-routing local:<model-id>   # the router Auto use
 maestro-cli models status [task-id]              # would it run, and if not, why and what to do
 maestro-cli models index                         # the semantic index: state, and how much is indexed
 maestro-cli models proxy status                  # the Maestro token proxy: agents, tokens saved, added latency
-maestro-cli search "<query>" --semantic          # find past work by meaning (drop --semantic for exact text)
+maestro-cli search "<query>" --semantic          # find past work by meaning (--source alone for exact text)
 maestro-cli models run <task-id> --input "..."   # run a text-generation task once
 maestro-cli models run git-drafts --cwd <repo> [--base <branch>]   # draft a pull request title and body
 maestro-cli models run dictation --audio <file.wav>   # transcribe a 16-bit PCM WAV file with the Dictation model

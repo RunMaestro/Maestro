@@ -248,11 +248,14 @@ export const MODAL_PRIORITIES = {
 	/** Cross-tab message search modal (Opt+Cmd+F) */
 	CROSS_TAB_SEARCH: 709,
 
-	/** Recall, message search across every agent (Opt+Cmd+Shift+A) */
+	/** Search, across every agent (Opt+Cmd+F) */
 	RECALL: 714,
 
 	/** Recall's actions menu (Cmd+Enter or right-click on a result) */
 	RECALL_ACTIONS: 716,
+
+	/** Tasks: every task in the active agent's vault (Opt+Cmd+K, Dataview) */
+	TASK_BROWSER: 724,
 
 	/** OMP Workbench Background Jobs & Workers drawer (Alt+Meta+Shift+J) */
 	OMP_BACKGROUND_JOBS: 717,

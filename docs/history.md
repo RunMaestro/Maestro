@@ -84,7 +84,7 @@ When [Semantic search](./local-models#semantic-search) is assigned a source and 
 
 The button is not shown while Semantic search is off or its model is not ready. While the index is still building, the result count says how far along it is. When the search cannot run, the list shows the reason; it never falls back to matching text.
 
-From the command line, `maestro-cli search "<query>" --semantic --source history --agent <id>` runs the same search. Drop `--semantic` to match the exact text.
+From the command line, `maestro-cli search "<query>" --semantic --source history --agent <id>` runs the same search. Drop `--semantic` (keep `--source`) to match the exact text.
 
 ### By Time Range
 

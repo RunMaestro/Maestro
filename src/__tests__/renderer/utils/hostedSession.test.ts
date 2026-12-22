@@ -802,6 +802,65 @@ describe('projectHostedSession', () => {
 		]);
 	});
 
+	// 2026-12-21, Archer: every tab began as a hidden consult, the host revealed them all, and this
+	// machine kept them hidden. Closing the last visible tab then left an empty strip over a hidden
+	// tab's conversation.
+	it('shows a consult tab the host revealed, and lands on a tab with a chip', () => {
+		const consult = createMockAITab({ id: 't1', hidden: true, logs: [local('old')] });
+		const blank = createMockAITab({ id: 'blank', logs: [], agentSessionId: null });
+		const session = { ...hostedRow([consult, blank]), activeTabId: 'blank' };
+		const next = projectHostedSession(session, { agent: host() });
+		expect(next.aiTabs.map((tab) => [tab.id, tab.hidden === true])).toEqual([['t1', false]]);
+		expect(next.activeTabId).toBe('t1');
+	});
+
+	it('keeps the blank tab a close of the last tab left while the host still lists the closed one', () => {
+		const consult = createMockAITab({ id: 'c1', hidden: true, logs: [local('old')] });
+		const blank = createMockAITab({ id: 'blank', logs: [], agentSessionId: null });
+		const session = { ...hostedRow([consult, blank]), activeTabId: 'blank' };
+		const next = projectHostedSession(session, {
+			agent: host({
+				activeTabId: 't1',
+				aiTabs: [
+					{ id: 'c1', hidden: true },
+					{ id: 't1', name: 'Main', state: 'idle' },
+				],
+			}),
+			closing: new Set(['t1']),
+		});
+		expect(next.aiTabs.map((tab) => tab.id)).toEqual(['c1', 'blank']);
+		expect(next.activeTabId).toBe('blank');
+	});
+
+	// FedTest, same day: a consult the host no longer had stayed here hidden AND active, so the
+	// panel drew it while the strip's only chip was another tab.
+	it('moves focus off a hidden tab onto one with a chip', () => {
+		const consult = createMockAITab({ id: 'c1', hidden: true, logs: [local('old')] });
+		const main = createMockAITab({ id: 't1', logs: [local('old')] });
+		const session = { ...hostedRow([consult, main]), activeTabId: 'c1' };
+		const next = projectHostedSession(session, {
+			agent: host({ activeTabId: 'c1', aiTabs: [{ id: 'c1', hidden: true }, { id: 't1' }] }),
+		});
+		expect(next.activeTabId).toBe('t1');
+	});
+
+	it('never leaves an empty strip: a blank tab while the host draws none', () => {
+		const consult = createMockAITab({ id: 'c1', hidden: true, logs: [local('old')] });
+		const session = { ...hostedRow([consult]), activeTabId: 'c1' };
+		const next = projectHostedSession(session, {
+			agent: host({ activeTabId: 'c1', aiTabs: [{ id: 'c1', hidden: true }] }),
+		});
+		const shown = next.aiTabs.filter((tab) => tab.hidden !== true);
+		expect(shown).toHaveLength(1);
+		expect(next.activeTabId).toBe(shown[0].id);
+		// Settled: the next pass keeps that tab rather than making another.
+		expect(
+			projectHostedSession(next, {
+				agent: host({ activeTabId: 'c1', aiTabs: [{ id: 'c1', hidden: true }] }),
+			})
+		).toBe(next);
+	});
+
 	it('draws the host queue as host-only cards that no local drain can run', () => {
 		const next = projectHostedSession(hostedRow(), {
 			agent: host(),

@@ -293,7 +293,7 @@ describe('goal-runner (runGoal)', () => {
 			});
 
 			const events = await collectEvents(
-				runGoal(mockSession(), goalConfig({ maxIterations: 1, persistDays: 2 }))
+				runGoal(mockSession(), goalConfig({ maxIterations: 1, persistHours: 48 }))
 			);
 
 			expect(iterations).toBe(2);
@@ -322,7 +322,7 @@ describe('goal-runner (runGoal)', () => {
 				};
 			});
 
-			const events = await collectEvents(runGoal(mockSession(), goalConfig({ persistDays: 5 })));
+			const events = await collectEvents(runGoal(mockSession(), goalConfig({ persistHours: 120 })));
 
 			expect(events.filter((e) => e.type === 'goal_iteration_complete')).toHaveLength(5);
 			const done = events.find((e) => e.type === 'goal_complete');

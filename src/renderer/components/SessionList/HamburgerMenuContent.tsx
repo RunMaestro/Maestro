@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
 	Bell,
 	Lightbulb,
@@ -31,6 +31,8 @@ import {
 	Layers,
 	PencilLine,
 	PenTool,
+	ListChecks,
+	type LucideIcon,
 } from 'lucide-react';
 import type { Theme } from '../../types';
 import { ShortcutHint } from '../ui/ShortcutHint';
@@ -41,11 +43,11 @@ import { useCrewStore } from '../../stores/crewStore';
 import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { buildMaestroUrl } from '../../utils/buildMaestroUrl';
 import { openUiSurface } from '../../utils/openUiSurface';
+import { canUseSketchBook } from '../../utils/sketchBookAvailability';
+import { newSketchBookInActiveAgent } from '../../services/sketchTabs';
 import { openUrl } from '../../utils/openUrl';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { canOpenComputerHistory } from '../../utils/computerHistoryAvailability';
-import { canUseSketchBook } from '../../utils/sketchBookAvailability';
-import { newSketchBookInActiveAgent } from '../../services/sketchTabs';
 import { currentWebLoginUser, signOutWebLogin } from '../../services/webLoginSession';
 import { openPromptLinks, promptLinksAvailable } from '../../services/promptLinks';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
@@ -59,6 +61,75 @@ interface HamburgerMenuContentProps {
 	openWizard?: () => void;
 	startTour?: () => void;
 	setMenuOpen: (open: boolean) => void;
+}
+/** One clickable row of the menu: icon, label, description, and a trailing hint. */
+interface MenuRowProps {
+	theme: Theme;
+	icon: LucideIcon;
+	label: string;
+	description: ReactNode;
+	onSelect: () => void;
+	/** Chord shown at the right edge. Empty or absent renders nothing. */
+	shortcut?: string[];
+	/** Replaces the shortcut hint (an external-link glyph, for instance). */
+	trailing?: ReactNode;
+	/** Small marker drawn right after the label (a pending-work dot). */
+	badge?: ReactNode;
+	testId?: string;
+}
+
+function MenuRow({
+	theme,
+	icon: Icon,
+	label,
+	description,
+	onSelect,
+	shortcut,
+	trailing,
+	badge,
+	testId,
+}: MenuRowProps) {
+	const labelText = (
+		<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+			{label}
+		</div>
+	);
+	return (
+		<button
+			data-testid={testId}
+			onClick={onSelect}
+			className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+		>
+			<Icon className="w-5 h-5" style={{ color: theme.colors.accent }} />
+			<div className="flex-1">
+				{badge ? (
+					<div className="flex items-center gap-1.5">
+						{labelText}
+						{badge}
+					</div>
+				) : (
+					labelText
+				)}
+				<div className="text-xs" style={{ color: theme.colors.textDim }}>
+					{description}
+				</div>
+			</div>
+			{trailing ??
+				(shortcut && shortcut.length > 0 && <ShortcutHint theme={theme} keys={shortcut} />)}
+		</button>
+	);
+}
+
+type FeatureEntry = Omit<MenuRowProps, 'theme'>;
+
+/**
+ * The feature section fills in from whichever Encore Features (plugins) are
+ * on, so its order is not hand-kept: entries sort by label at render.
+ */
+export function sortFeatureEntries<T extends { label: string }>(entries: T[]): T[] {
+	return [...entries].sort((a, b) =>
+		a.label.localeCompare(b.label, undefined, { sensitivity: 'base' })
+	);
 }
 
 export function HamburgerMenuContent({
@@ -112,703 +183,348 @@ export function HamburgerMenuContent({
 		};
 	}, [encoreFeatures.maestroCue]);
 
+	/** Run a menu action, then close the menu. */
+	const select = (action: () => void) => () => {
+		action();
+		setMenuOpen(false);
+	};
+	const externalLink = <ExternalLink className="w-4 h-4" style={{ color: theme.colors.textDim }} />;
+
+	const features: FeatureEntry[] = [];
+	if (canOpenComputerHistory(encoreFeatures)) {
+		features.push({
+			icon: ScanEye,
+			label: 'Computer History',
+			description: 'What you saw and typed across apps',
+			onSelect: select(() => openModal('computerHistory')),
+			shortcut: shortcuts.computerHistory?.keys,
+		});
+	}
+	if (encoreFeatures.concerto) {
+		features.push({
+			icon: Music2,
+			label: 'Concerto',
+			description: 'Agent-composed interactive views',
+			onSelect: select(() => openModal('concertoStage')),
+			shortcut: shortcuts.toggleConcerto?.keys,
+		});
+	}
+	if (encoreFeatures.crew) {
+		features.push({
+			icon: Compass,
+			label: 'Crew HQ',
+			description:
+				crewActiveTaskCount > 0
+					? `${crewEngagedCount} engaged · ${crewActiveTaskCount} active`
+					: 'Live FlashMob stage, UML & dossiers',
+			onSelect: select(() => openModal('crewHq')),
+			shortcut: shortcuts.openCrew?.keys,
+			testId: 'hamburger-crew-hq',
+		});
+	}
+	if (encoreFeatures.directorNotes) {
+		features.push({
+			icon: ScrollText,
+			label: "Director's Notes",
+			description: 'Unified history & AI synopsis',
+			onSelect: select(() => openModal('directorNotes')),
+			shortcut: shortcuts.directorNotes?.keys,
+		});
+	}
+	if (encoreFeatures.maestroCue) {
+		features.push({
+			icon: Zap,
+			label: 'Maestro Cue',
+			description: 'Event-driven automation',
+			onSelect: select(() => openModal('cueModal')),
+			shortcut: shortcuts.openCue?.keys,
+			badge:
+				pendingCueEscalations > 0 ? (
+					<span
+						className="w-2 h-2 rounded-full shrink-0"
+						style={{ backgroundColor: theme.colors.warning }}
+						aria-label={`${pendingCueEscalations} pending Cue escalations`}
+						data-testid="hamburger-cue-escalation-dot"
+					/>
+				) : undefined,
+		});
+	}
+	if (encoreFeatures.symphony) {
+		features.push({
+			icon: Music,
+			label: 'Maestro Symphony',
+			description: 'Contribute to open source',
+			onSelect: select(() => openModal('symphony')),
+			shortcut: shortcuts.openSymphony?.keys,
+		});
+	}
+	if (encoreFeatures.pianola) {
+		features.push({
+			icon: Music,
+			label: 'Pianola',
+			description: 'Autonomous manager',
+			onSelect: select(() => openModal('pianolaModal')),
+		});
+	}
+	if (promptLinksAvailable(encoreFeatures.promptLinks)) {
+		features.push({
+			icon: Link2,
+			label: 'Prompt Links',
+			description: 'Links that send a prompt to an agent',
+			onSelect: select(() => openPromptLinks()),
+			shortcut: shortcuts.openPromptLinks?.keys,
+		});
+	}
+	// Quick Chat is its own window, which only the Electron app has.
+	if (encoreFeatures.quickChat !== false && !isWebDesktop()) {
+		features.push({
+			icon: MessageCircle,
+			label: 'Quick Chat',
+			description: 'Floating chat with one agent',
+			onSelect: select(() => void window.maestro.quickChat.window('show')),
+			shortcut: quickChatHotkey,
+		});
+	}
+	if (encoreFeatures.ompWorkbench) {
+		const omp = useOmpWorkbenchStore.getState;
+		features.push(
+			{
+				icon: Terminal,
+				label: 'Background Jobs & Workers',
+				description: 'Inspect running jobs and delegated subagents',
+				onSelect: select(() => omp().setBgJobsOpen(true)),
+				shortcut: shortcuts.ompBackgroundJobs?.keys,
+			},
+			{
+				icon: Layers,
+				label: 'Roles, Modes & Agents',
+				description: 'Switch roles, effort, or launch custom specialist agents',
+				onSelect: select(() => omp().setStackPopoverOpen(true)),
+				shortcut: shortcuts.ompStackSwitcher?.keys,
+			},
+			{
+				icon: Network,
+				label: 'Session Tree',
+				description: 'Navigate branches or fork a warm session',
+				onSelect: select(() => omp().setTreeModalOpen(true)),
+				shortcut: shortcuts.ompSessionTree?.keys,
+			},
+			{
+				icon: Sparkles,
+				label: 'New Scratchpad Thread',
+				description: 'Fuzzy folder picker for an ad-hoc thread',
+				onSelect: select(() => omp().setScratchpadLauncherOpen(true)),
+				shortcut: shortcuts.newScratchpadThread?.keys,
+			}
+		);
+	}
+	if (canUseSketchBook(encoreFeatures)) {
+		features.push(
+			{
+				icon: PenTool,
+				label: 'New Sketch Book',
+				description: 'Excalidraw canvas for the active agent',
+				onSelect: select(() => void newSketchBookInActiveAgent()),
+				shortcut: shortcuts.newSketchBook?.keys,
+			},
+			{
+				icon: BookOpen,
+				label: 'Sketch Books',
+				description: 'Search, reopen, rename, or delete every sketch',
+				onSelect: select(() => openModal('sketchBooks')),
+				shortcut: shortcuts.showSketchBooks?.keys,
+			}
+		);
+	}
+	if (encoreFeatures.dataview) {
+		features.push({
+			icon: ListChecks,
+			label: 'Tasks',
+			description: "Every task in this agent's vault",
+			onSelect: select(() => openModal('taskBrowser')),
+			shortcut: shortcuts.taskBrowser?.keys,
+		});
+	}
+	if (encoreFeatures.throughputGauge) {
+		features.push({
+			icon: Gauge,
+			label: 'Throughput Gauge',
+			description: 'Live tokens per second',
+			onSelect: select(() => useThroughputGaugeStore.getState().toggle()),
+			shortcut: shortcuts.toggleThroughputGauge?.keys,
+		});
+	}
+	if (encoreFeatures.usageStats) {
+		features.push({
+			icon: BarChart3,
+			label: 'Usage Dashboard',
+			description: 'View usage analytics',
+			onSelect: select(() => openModal('usageDashboard')),
+			shortcut: shortcuts.usageDashboard?.keys,
+		});
+	}
+
+	const divider = <div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />;
+
 	return (
 		<div className="p-1">
 			{onNewAgentSession && (
-				<button
-					onClick={() => {
-						onNewAgentSession();
-						setMenuOpen(false);
-					}}
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<Plus className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							New Agent
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							Create a new agent session
-						</div>
-					</div>
-					<ShortcutHint theme={theme} keys={shortcuts.newInstance?.keys ?? []} />
-				</button>
+				<MenuRow
+					theme={theme}
+					icon={Plus}
+					label="New Agent"
+					description="Create a new agent session"
+					onSelect={select(onNewAgentSession)}
+					shortcut={shortcuts.newInstance?.keys}
+				/>
 			)}
 			{openWizard && (
-				<button
-					onClick={() => {
-						openWizard();
-						setMenuOpen(false);
-					}}
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<Wand2 className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							New Agent Wizard
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							Get started with AI
-						</div>
-					</div>
-					<ShortcutHint theme={theme} keys={shortcuts.openWizard?.keys ?? []} />
-				</button>
+				<MenuRow
+					theme={theme}
+					icon={Wand2}
+					label="New Agent Wizard"
+					description="Get started with AI"
+					onSelect={select(openWizard)}
+					shortcut={shortcuts.openWizard?.keys}
+				/>
 			)}
-			<button
-				onClick={() => {
-					openModal('quickAction', { initialMode: 'main' });
-					setMenuOpen(false);
-				}}
-				className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-			>
-				<Command className="w-5 h-5" style={{ color: theme.colors.accent }} />
-				<div className="flex-1">
-					<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-						Command Palette
-					</div>
-					<div className="text-xs" style={{ color: theme.colors.textDim }}>
-						Quick actions and navigation
-					</div>
-				</div>
-				<ShortcutHint theme={theme} keys={shortcuts.quickAction?.keys ?? []} />
-			</button>
+			<MenuRow
+				theme={theme}
+				icon={Command}
+				label="Command Palette"
+				description="Quick actions and navigation"
+				onSelect={select(() => openModal('quickAction', { initialMode: 'main' }))}
+				shortcut={shortcuts.quickAction?.keys}
+			/>
 			{notificationCenterEnabled && (
-				<button
-					onClick={() => {
-						openUiSurface({ surface: 'notification-center' });
-						setMenuOpen(false);
-					}}
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<Bell className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Notification Center
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							Unread notifications and history
-						</div>
-					</div>
-					<ShortcutHint keys={shortcuts.openNotificationCenter?.keys ?? []} theme={theme} />
-				</button>
+				<MenuRow
+					theme={theme}
+					icon={Bell}
+					label="Notification Center"
+					description="Unread notifications and history"
+					onSelect={select(() => openUiSurface({ surface: 'notification-center' }))}
+					shortcut={shortcuts.openNotificationCenter?.keys}
+				/>
 			)}
-			<button
-				onClick={() => {
-					openUiSurface({ surface: 'draft-messages' });
-					setMenuOpen(false);
-				}}
-				className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-			>
-				<PencilLine className="w-5 h-5" style={{ color: theme.colors.accent }} />
-				<div className="flex-1">
-					<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-						Draft Messages
-					</div>
-					<div className="text-xs" style={{ color: theme.colors.textDim }}>
-						Review and send unsent drafts
-					</div>
-				</div>
-				<ShortcutHint keys={shortcuts.sendAllDrafts?.keys ?? []} theme={theme} />
-			</button>
+			<MenuRow
+				theme={theme}
+				icon={PencilLine}
+				label="Draft Messages"
+				description="Review and send unsent drafts"
+				onSelect={select(() => openUiSurface({ surface: 'draft-messages' }))}
+				shortcut={shortcuts.sendAllDrafts?.keys}
+			/>
 			{!phone && (
-				<button
-					onClick={() => {
-						openModal('shortcutsHelp');
-						setMenuOpen(false);
-					}}
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<Keyboard className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Keyboard Shortcuts
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							View all available shortcuts
-						</div>
-					</div>
-					<ShortcutHint theme={theme} keys={shortcuts.help?.keys ?? []} />
-				</button>
+				<MenuRow
+					theme={theme}
+					icon={Keyboard}
+					label="Keyboard Shortcuts"
+					description="View all available shortcuts"
+					onSelect={select(() => openModal('shortcutsHelp'))}
+					shortcut={shortcuts.help?.keys}
+				/>
 			)}
-			<button
-				onClick={() => {
-					openModal('settings');
-					setMenuOpen(false);
-				}}
-				className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-			>
-				<Settings className="w-5 h-5" style={{ color: theme.colors.accent }} />
-				<div className="flex-1">
-					<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-						Settings
-					</div>
-					<div className="text-xs" style={{ color: theme.colors.textDim }}>
-						Configure preferences
-					</div>
-				</div>
-				<ShortcutHint theme={theme} keys={shortcuts.settings?.keys ?? []} />
-			</button>
-			<button
-				onClick={() => {
-					openModal('logViewer');
-					setMenuOpen(false);
-				}}
-				className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-			>
-				<ScrollText className="w-5 h-5" style={{ color: theme.colors.accent }} />
-				<div className="flex-1">
-					<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-						System Logs
-					</div>
-					<div className="text-xs" style={{ color: theme.colors.textDim }}>
-						View application logs
-					</div>
-				</div>
-				<ShortcutHint theme={theme} keys={shortcuts.systemLogs?.keys ?? []} />
-			</button>
-			<button
-				onClick={() => {
-					openModal('processMonitor');
-					setMenuOpen(false);
-				}}
-				className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-			>
-				<Cpu className="w-5 h-5" style={{ color: theme.colors.accent }} />
-				<div className="flex-1">
-					<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-						Process Monitor
-					</div>
-					<div className="text-xs" style={{ color: theme.colors.textDim }}>
-						View running processes
-					</div>
-				</div>
-				<ShortcutHint theme={theme} keys={shortcuts.processMonitor?.keys ?? []} />
-			</button>
-			<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />
-			{/* Features, in alphabetical order. Keep new entries sorted by label. */}
-			{canOpenComputerHistory(encoreFeatures) && (
-				<button
-					onClick={() => {
-						openModal('computerHistory');
-						setMenuOpen(false);
-					}}
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<ScanEye className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Computer History
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							What you saw and typed across apps
-						</div>
-					</div>
-					{shortcuts.computerHistory && (
-						<ShortcutHint theme={theme} keys={shortcuts.computerHistory?.keys ?? []} />
-					)}
-				</button>
-			)}
-			{encoreFeatures.concerto && (
-				<button
-					onClick={() => {
-						openModal('concertoStage');
-						setMenuOpen(false);
-					}}
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<Music2 className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Concerto
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							Agent-composed interactive views
-						</div>
-					</div>
-					{shortcuts.toggleConcerto && (
-						<ShortcutHint theme={theme} keys={shortcuts.toggleConcerto?.keys ?? []} />
-					)}
-				</button>
-			)}
-			{encoreFeatures.crew && (
-				<button
-					onClick={() => {
-						openModal('crewHq');
-						setMenuOpen(false);
-					}}
-					data-testid="hamburger-crew-hq"
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<Compass className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Crew HQ
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							{crewActiveTaskCount > 0
-								? `${crewEngagedCount} engaged · ${crewActiveTaskCount} active`
-								: 'Live FlashMob stage, UML & dossiers'}
-						</div>
-					</div>
-					{shortcuts.openCrew && (
-						<ShortcutHint theme={theme} keys={shortcuts.openCrew?.keys ?? []} />
-					)}
-				</button>
-			)}
-			{encoreFeatures.directorNotes && (
-				<button
-					onClick={() => {
-						openModal('directorNotes');
-						setMenuOpen(false);
-					}}
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<ScrollText className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Director's Notes
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							Unified history & AI synopsis
-						</div>
-					</div>
-					{shortcuts.directorNotes && (
-						<ShortcutHint theme={theme} keys={shortcuts.directorNotes?.keys ?? []} />
-					)}
-				</button>
-			)}
-			{encoreFeatures.maestroCue && (
-				<button
-					onClick={() => {
-						openModal('cueModal');
-						setMenuOpen(false);
-					}}
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<Zap className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="flex-1">
-						<div className="flex items-center gap-1.5">
-							<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-								Maestro Cue
-							</div>
-							{pendingCueEscalations > 0 && (
-								<span
-									className="w-2 h-2 rounded-full shrink-0"
-									style={{ backgroundColor: theme.colors.warning }}
-									aria-label={`${pendingCueEscalations} pending Cue escalations`}
-									data-testid="hamburger-cue-escalation-dot"
-								/>
-							)}
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							Event-driven automation
-						</div>
-					</div>
-					{shortcuts.openCue && <ShortcutHint theme={theme} keys={shortcuts.openCue?.keys ?? []} />}
-				</button>
-			)}
-			{encoreFeatures.symphony && (
-				<button
-					onClick={() => {
-						openModal('symphony');
-						setMenuOpen(false);
-					}}
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<Music className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Maestro Symphony
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							Contribute to open source
-						</div>
-					</div>
-					<ShortcutHint theme={theme} keys={shortcuts.openSymphony?.keys ?? []} />
-				</button>
-			)}
-			{encoreFeatures.pianola && (
-				<button
-					onClick={() => {
-						openModal('pianolaModal');
-						setMenuOpen(false);
-					}}
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<Music className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Pianola
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							Autonomous manager
-						</div>
-					</div>
-				</button>
-			)}
-			{promptLinksAvailable(encoreFeatures.promptLinks) && (
-				<button
-					onClick={() => {
-						openPromptLinks();
-						setMenuOpen(false);
-					}}
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<Link2 className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Prompt Links
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							Links that send a prompt to an agent
-						</div>
-					</div>
-					<ShortcutHint theme={theme} keys={shortcuts.openPromptLinks?.keys ?? []} />
-				</button>
-			)}
-			{/* Quick Chat is its own window, which only the Electron app has. */}
-			{encoreFeatures.quickChat !== false && !isWebDesktop() && (
-				<button
-					onClick={() => {
-						void window.maestro.quickChat.window('show');
-						setMenuOpen(false);
-					}}
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<MessageCircle className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Quick Chat
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							Floating chat with one agent
-						</div>
-					</div>
-					{quickChatHotkey.length > 0 && <ShortcutHint theme={theme} keys={quickChatHotkey} />}
-				</button>
-			)}
-			{canUseSketchBook(encoreFeatures) && (
-				<button
-					onClick={() => {
-						void newSketchBookInActiveAgent();
-						setMenuOpen(false);
-					}}
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<PenTool className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							New Sketch Book
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							Excalidraw canvas for the active agent
-						</div>
-					</div>
-					{shortcuts.newSketchBook && (
-						<ShortcutHint theme={theme} keys={shortcuts.newSketchBook?.keys ?? []} />
-					)}
-				</button>
-			)}
-			{canUseSketchBook(encoreFeatures) && (
-				<button
-					onClick={() => {
-						useModalStore.getState().openModal('sketchBooks');
-						setMenuOpen(false);
-					}}
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<BookOpen className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Sketch Books
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							Search, reopen, rename, or delete every sketch
-						</div>
-					</div>
-					{shortcuts.showSketchBooks && (
-						<ShortcutHint theme={theme} keys={shortcuts.showSketchBooks?.keys ?? []} />
-					)}
-				</button>
-			)}
-			{encoreFeatures.recall && (
-				<button
-					onClick={() => {
-						useModalStore.getState().openModal('recall');
-						setMenuOpen(false);
-					}}
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<ScanSearch className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Recall
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							Search every agent's conversations
-						</div>
-					</div>
-					{shortcuts.recall && <ShortcutHint theme={theme} keys={shortcuts.recall.keys} />}
-				</button>
-			)}
-			{encoreFeatures.ompWorkbench && (
-				<>
-					<button
-						onClick={() => {
-							useOmpWorkbenchStore.getState().setBgJobsOpen(true);
-							setMenuOpen(false);
-						}}
-						className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-					>
-						<Terminal className="w-5 h-5" style={{ color: theme.colors.accent }} />
-						<div className="flex-1">
-							<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-								Background Jobs &amp; Workers
-							</div>
-							<div className="text-xs" style={{ color: theme.colors.textDim }}>
-								Inspect running jobs and delegated subagents
-							</div>
-						</div>
-						{shortcuts.ompBackgroundJobs && (
-							<ShortcutHint theme={theme} keys={shortcuts.ompBackgroundJobs.keys} />
-						)}
-					</button>
-					<button
-						onClick={() => {
-							useOmpWorkbenchStore.getState().setStackPopoverOpen(true);
-							setMenuOpen(false);
-						}}
-						className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-					>
-						<Layers className="w-5 h-5" style={{ color: theme.colors.accent }} />
-						<div className="flex-1">
-							<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-								Roles, Modes &amp; Agents
-							</div>
-							<div className="text-xs" style={{ color: theme.colors.textDim }}>
-								Switch roles, effort, or launch custom specialist agents
-							</div>
-						</div>
-						{shortcuts.ompStackSwitcher && (
-							<ShortcutHint theme={theme} keys={shortcuts.ompStackSwitcher.keys} />
-						)}
-					</button>
-					<button
-						onClick={() => {
-							useOmpWorkbenchStore.getState().setTreeModalOpen(true);
-							setMenuOpen(false);
-						}}
-						className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-					>
-						<Network className="w-5 h-5" style={{ color: theme.colors.accent }} />
-						<div className="flex-1">
-							<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-								Session Tree
-							</div>
-							<div className="text-xs" style={{ color: theme.colors.textDim }}>
-								Navigate branches or fork a warm session
-							</div>
-						</div>
-						{shortcuts.ompSessionTree && (
-							<ShortcutHint theme={theme} keys={shortcuts.ompSessionTree.keys} />
-						)}
-					</button>
-					<button
-						onClick={() => {
-							useOmpWorkbenchStore.getState().setScratchpadLauncherOpen(true);
-							setMenuOpen(false);
-						}}
-						className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-					>
-						<Sparkles className="w-5 h-5" style={{ color: theme.colors.accent }} />
-						<div className="flex-1">
-							<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-								New Scratchpad Thread
-							</div>
-							<div className="text-xs" style={{ color: theme.colors.textDim }}>
-								Fuzzy folder picker for an ad-hoc thread
-							</div>
-						</div>
-						{shortcuts.newScratchpadThread && (
-							<ShortcutHint theme={theme} keys={shortcuts.newScratchpadThread.keys} />
-						)}
-					</button>
-				</>
-			)}
-			{encoreFeatures.throughputGauge && (
-				<button
-					onClick={() => {
-						useThroughputGaugeStore.getState().toggle();
-						setMenuOpen(false);
-					}}
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<Gauge className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Throughput Gauge
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							Live tokens per second
-						</div>
-					</div>
-					{shortcuts.toggleThroughputGauge && (
-						<ShortcutHint theme={theme} keys={shortcuts.toggleThroughputGauge?.keys ?? []} />
-					)}
-				</button>
-			)}
-			{encoreFeatures.usageStats && (
-				<button
-					onClick={() => {
-						openModal('usageDashboard');
-						setMenuOpen(false);
-					}}
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<BarChart3 className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Usage Dashboard
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							View usage analytics
-						</div>
-					</div>
-					<ShortcutHint theme={theme} keys={shortcuts.usageDashboard?.keys ?? []} />
-				</button>
-			)}
-			<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />
-			<button
-				onClick={() => {
-					openUrl(buildMaestroUrl('https://runmaestro.ai'));
-					setMenuOpen(false);
-				}}
-				className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-			>
-				<Globe className="w-5 h-5" style={{ color: theme.colors.accent }} />
-				<div className="flex-1">
-					<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-						Maestro Website
-					</div>
-					<div className="text-xs" style={{ color: theme.colors.textDim }}>
-						Visit runmaestro.ai
-					</div>
-				</div>
-				<ExternalLink className="w-4 h-4" style={{ color: theme.colors.textDim }} />
-			</button>
-			<button
-				onClick={() => {
-					openUrl(buildMaestroUrl('https://docs.runmaestro.ai'));
-					setMenuOpen(false);
-				}}
-				className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-			>
-				<BookOpen className="w-5 h-5" style={{ color: theme.colors.accent }} />
-				<div className="flex-1">
-					<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-						Documentation
-					</div>
-					<div className="text-xs" style={{ color: theme.colors.textDim }}>
-						See usage docs on docs.runmaestro.ai
-					</div>
-				</div>
-				<ExternalLink className="w-4 h-4" style={{ color: theme.colors.textDim }} />
-			</button>
+			<MenuRow
+				theme={theme}
+				icon={Cpu}
+				label="Process Monitor"
+				description="View running processes"
+				onSelect={select(() => openModal('processMonitor'))}
+				shortcut={shortcuts.processMonitor?.keys}
+			/>
+			<MenuRow
+				theme={theme}
+				icon={ScanSearch}
+				label="Search"
+				description="Search every agent's conversations"
+				onSelect={select(() => openModal('recall'))}
+				shortcut={shortcuts.recall?.keys}
+			/>
+			<MenuRow
+				theme={theme}
+				icon={Settings}
+				label="Settings"
+				description="Configure preferences"
+				onSelect={select(() => openModal('settings'))}
+				shortcut={shortcuts.settings?.keys}
+			/>
+			<MenuRow
+				theme={theme}
+				icon={ScrollText}
+				label="System Logs"
+				description="View application logs"
+				onSelect={select(() => openModal('logViewer'))}
+				shortcut={shortcuts.systemLogs?.keys}
+			/>
+			{features.length > 0 && divider}
+			{sortFeatureEntries(features).map((entry) => (
+				<MenuRow key={entry.label} theme={theme} {...entry} />
+			))}
+			{divider}
+			<MenuRow
+				theme={theme}
+				icon={Globe}
+				label="Maestro Website"
+				description="Visit runmaestro.ai"
+				onSelect={select(() => openUrl(buildMaestroUrl('https://runmaestro.ai')))}
+				trailing={externalLink}
+			/>
+			<MenuRow
+				theme={theme}
+				icon={BookOpen}
+				label="Documentation"
+				description="See usage docs on docs.runmaestro.ai"
+				onSelect={select(() => openUrl(buildMaestroUrl('https://docs.runmaestro.ai')))}
+				trailing={externalLink}
+			/>
 			{/* Check for Updates assumes the user is running the Electron binary
 			    directly - it would dump a misleading dialog when the renderer is
 			    served through the web-desktop bridge. Hide it in that context. */}
 			{!isWebDesktop() && (
-				<button
-					onClick={() => {
-						openModal('updateCheck');
-						setMenuOpen(false);
-					}}
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<Download className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Check for Updates or Rollback
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							Get the latest version, or go back to an earlier one
-						</div>
-					</div>
-				</button>
+				<MenuRow
+					theme={theme}
+					icon={Download}
+					label="Check for Updates or Rollback"
+					description="Get the latest version, or go back to an earlier one"
+					onSelect={select(() => openModal('updateCheck'))}
+				/>
 			)}
-			<button
-				onClick={() => {
-					openUiSurface({ surface: 'did-you-know' });
-					setMenuOpen(false);
-				}}
-				className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-			>
-				<Lightbulb className="w-5 h-5" style={{ color: theme.colors.accent }} />
-				<div className="flex-1">
-					<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-						Did You Know?
-					</div>
-					<div className="text-xs" style={{ color: theme.colors.textDim }}>
-						Discover a Maestro feature
-					</div>
-				</div>
-				<ShortcutHint theme={theme} keys={shortcuts.didYouKnow?.keys ?? []} />
-			</button>
+			<MenuRow
+				theme={theme}
+				icon={Lightbulb}
+				label="Did You Know?"
+				description="Discover a Maestro feature"
+				onSelect={select(() => openUiSurface({ surface: 'did-you-know' }))}
+				shortcut={shortcuts.didYouKnow?.keys}
+			/>
 			{startTour && !phone && (
-				<button
-					onClick={() => {
-						startTour();
-						setMenuOpen(false);
-					}}
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<Compass className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Introductory Tour
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							Learn how to use Maestro
-						</div>
-					</div>
-				</button>
+				<MenuRow
+					theme={theme}
+					icon={Compass}
+					label="Introductory Tour"
+					description="Learn how to use Maestro"
+					onSelect={select(startTour)}
+				/>
 			)}
-			<button
-				onClick={() => {
-					openModal('about');
-					setMenuOpen(false);
-				}}
-				className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-			>
-				<Info className="w-5 h-5" style={{ color: theme.colors.accent }} />
-				<div className="flex-1">
-					<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-						About Maestro
-					</div>
-					<div className="text-xs" style={{ color: theme.colors.textDim }}>
-						Version, Credits, Stats
-					</div>
-				</div>
-			</button>
+			<MenuRow
+				theme={theme}
+				icon={Info}
+				label="About Maestro"
+				description="Version, Credits, Stats"
+				onSelect={select(() => openModal('about'))}
+			/>
 			{webLoginUser && (
-				<button
-					data-testid="hamburger-sign-out"
-					onClick={() => {
+				<MenuRow
+					theme={theme}
+					icon={LogOut}
+					label={`Sign out (${webLoginUser.displayName})`}
+					description="End this browser's Web Login session"
+					onSelect={() => {
 						setMenuOpen(false);
 						void signOutWebLogin();
 					}}
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<LogOut className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Sign out ({webLoginUser.displayName})
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							End this browser&apos;s Web Login session
-						</div>
-					</div>
-				</button>
+					testId="hamburger-sign-out"
+				/>
 			)}
 		</div>
 	);

@@ -12,7 +12,7 @@ import type { DispatchCallbackFire } from './types';
 // The template lives in shared so the renderer's card parser is bound to the
 // exact text the main process emits (round-trip tested). Re-exported here so
 // existing importers of DEFAULT_CALLBACK_PROMPT keep their path.
-import { DEFAULT_CALLBACK_PROMPT } from '../../shared/dispatchCallbackCard';
+import { DEFAULT_CALLBACK_PROMPT, dispatchStatusNote } from '../../shared/dispatchCallbackCard';
 
 export { DEFAULT_CALLBACK_PROMPT };
 
@@ -61,6 +61,7 @@ export function buildDispatchVariables(input: RenderCallbackPromptInput): Record
 		input.output ?? '',
 		input.maxOutputChars ?? DISPATCH_OUTPUT_MAX_CHARS
 	);
+	const duration = formatCallbackDuration(fire.durationMs);
 	return {
 		DISPATCH_CALLBACK_ID: entry.callbackId,
 		DISPATCH_TARGET_ID: entry.targetAgentId,
@@ -68,7 +69,8 @@ export function buildDispatchVariables(input: RenderCallbackPromptInput): Record
 		DISPATCH_TAB_ID: entry.targetTabId,
 		DISPATCH_STATUS: fire.status,
 		DISPATCH_EXIT_CODE: fire.exitCode === null ? 'n/a' : String(fire.exitCode),
-		DISPATCH_DURATION: formatCallbackDuration(fire.durationMs),
+		DISPATCH_DURATION: duration,
+		DISPATCH_STATUS_NOTE: dispatchStatusNote(fire.status, duration, entry.targetTabId),
 		DISPATCH_OUTPUT: text || '(no output captured - read the tab for the full transcript)',
 		DISPATCH_OUTPUT_TRUNCATED: truncated ? 'true' : 'false',
 		DISPATCH_TASKS_COMPLETED:

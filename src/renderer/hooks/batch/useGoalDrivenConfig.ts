@@ -3,7 +3,7 @@
  *
  * Extracted from BatchRunnerModal.tsx to manage Goal-Driven Auto Run state:
  * the active tab (Spec vs Goal), the goal text, exit criteria, max
- * iterations, and the persistence window in days, plus debounced persistence
+ * iterations, and the persistence window in hours, plus debounced persistence
  * back onto the session so the modal reopens with the same inputs.
  */
 
@@ -11,7 +11,7 @@ import { useState, useRef, useEffect } from 'react';
 import type { Session } from '../../types';
 import { useDebouncedCallback } from '../utils/useThrottle';
 import { updateSessionWith } from '../../stores/sessionStore';
-import { goalPersistDaysProblem } from '../../../shared/goalDriven/goalPersistence';
+import { goalPersistHoursProblem } from '../../../shared/goalDriven/goalPersistence';
 
 export interface UseGoalDrivenConfigDeps {
 	sessionId: string;
@@ -27,9 +27,9 @@ export interface UseGoalDrivenConfigReturn {
 	setExitCriteria: React.Dispatch<React.SetStateAction<string>>;
 	maxIterations: number | null;
 	setMaxIterations: React.Dispatch<React.SetStateAction<number | null>>;
-	/** Days the run persists whatever the agent reports; `null` = off. */
-	persistDays: number | null;
-	setPersistDays: React.Dispatch<React.SetStateAction<number | null>>;
+	/** Hours the run persists whatever the agent reports (one of `GOAL_PERSIST_HOURS_STEPS`); `null` = off. */
+	persistHours: number | null;
+	setPersistHours: React.Dispatch<React.SetStateAction<number | null>>;
 	/** Flush a pending debounced save immediately (e.g. before close/launch). */
 	flushGoalConfig: () => void;
 }
@@ -52,9 +52,9 @@ export function useGoalDrivenConfig({
 		() => activeSession?.autoRunGoalConfig?.maxIterations ?? null
 	);
 	// A stored value out of bounds (an older build, a hand edit) seeds as off.
-	const [persistDays, setPersistDays] = useState<number | null>(() => {
-		const stored = activeSession?.autoRunGoalConfig?.persistDays ?? null;
-		return goalPersistDaysProblem(stored) ? null : stored;
+	const [persistHours, setPersistHours] = useState<number | null>(() => {
+		const stored = activeSession?.autoRunGoalConfig?.persistHours ?? null;
+		return goalPersistHoursProblem(stored) ? null : stored;
 	});
 
 	// Persist the goal config + selected Auto Run tab back onto the session so the
@@ -67,7 +67,7 @@ export function useGoalDrivenConfig({
 				...s,
 				autoRunDriveMode: autoRunMode,
 				// Days, never the resolved deadline: each launch opens its own window.
-				autoRunGoalConfig: { goal, exitCriteria, maxIterations, persistDays },
+				autoRunGoalConfig: { goal, exitCriteria, maxIterations, persistHours },
 			}));
 		}, 500);
 
@@ -81,7 +81,7 @@ export function useGoalDrivenConfig({
 			return;
 		}
 		debouncedPersistGoalConfig();
-	}, [autoRunMode, goal, exitCriteria, maxIterations, persistDays, debouncedPersistGoalConfig]);
+	}, [autoRunMode, goal, exitCriteria, maxIterations, persistHours, debouncedPersistGoalConfig]);
 
 	return {
 		autoRunMode,
@@ -92,8 +92,8 @@ export function useGoalDrivenConfig({
 		setExitCriteria,
 		maxIterations,
 		setMaxIterations,
-		persistDays,
-		setPersistDays,
+		persistHours,
+		setPersistHours,
 		flushGoalConfig,
 	};
 }

@@ -45,6 +45,11 @@ describe('parseProgrammeCommandRequest: the review queue', () => {
 			ok: true,
 			request: { action: 'dismiss-all' },
 		});
+		// With an agent: only that agent's runs (the modal's Dismiss all).
+		expect(parseProgrammeCommandRequest({ action: 'dismiss-all', sessionId: ' a1 ' })).toEqual({
+			ok: true,
+			request: { action: 'dismiss-all', sessionId: 'a1' },
+		});
 		expect(parseProgrammeCommandRequest({ action: 'dismiss', entryId: ' e1 ' })).toEqual({
 			ok: true,
 			request: { action: 'dismiss', entryId: 'e1' },

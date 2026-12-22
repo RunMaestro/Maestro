@@ -28,6 +28,7 @@ import {
 	dataviewIndexRebuild,
 	dataviewIndexStatus,
 	dataviewQuery,
+	dataviewTasks,
 	dataviewTrust,
 	dataviewTrusted,
 	dataviewUntrust,
@@ -354,6 +355,75 @@ describe('dataview command', () => {
 
 			await expect(dataviewEval(NOTE, '   ', {})).rejects.toThrow('__exit__');
 			expect(spies.processExitSpy).toHaveBeenLastCalledWith(ExitCode.InvalidUsage);
+		});
+	});
+
+	describe('tasks', () => {
+		const TASKS = {
+			kind: 'task',
+			groups: [
+				{
+					key: toWireValue(Link.file('Tasks.md')),
+					rows: [
+						{
+							task: true,
+							text: 'Pay rent',
+							line: 2,
+							status: ' ',
+							completed: false,
+							path: 'Tasks.md',
+						},
+					],
+				},
+			],
+			idMeaning: { type: 'group', name: 'file.link', on: { type: 'path' } },
+			warnings: [],
+		};
+
+		it('runs the filters as a Tasks query in the vault of the agent that owns the cwd', async () => {
+			const sent = respond(TASKS);
+			await dataviewTasks({ due: 'Overdue', search: 'rent', tag: '#bills' });
+
+			expect(sent[0]).toMatchObject({
+				action: 'query',
+				filePath: null,
+				agentId: 'agent-1',
+				language: 'tasks',
+				source: [
+					'not done',
+					'due before today',
+					'description includes rent',
+					'tags include #bills',
+					'sort by due',
+					'sort by path',
+					'group by filename',
+				].join('\n'),
+			});
+			expect(logged()).toContain('- [ ] Pay rent  (Tasks.md:3)');
+		});
+
+		it('takes --agent over the owning agent and adds the query under --json', async () => {
+			const sent = respond(TASKS);
+			await dataviewTasks({ agent: 'ops', status: 'all', json: true });
+
+			expect(sent[0]).toMatchObject({ agentId: 'resolved-ops' });
+			expect(json()).toMatchObject({
+				success: true,
+				query: expect.stringContaining('sort by due'),
+				result: { kind: 'task' },
+			});
+		});
+
+		it('prints the query as a tasks block with --print-query, without reaching the app', async () => {
+			await dataviewTasks({ status: 'done', printQuery: true });
+			expect(withMaestroClient).not.toHaveBeenCalled();
+			expect(logged()).toBe('```tasks\ndone\nsort by due\nsort by path\ngroup by filename\n```');
+		});
+
+		it('exits 2 for an unknown choice without reaching the app', async () => {
+			await expect(dataviewTasks({ sort: 'urgency' })).rejects.toThrow('__exit__');
+			expect(spies.processExitSpy).toHaveBeenLastCalledWith(ExitCode.InvalidUsage);
+			expect(withMaestroClient).not.toHaveBeenCalled();
 		});
 	});
 

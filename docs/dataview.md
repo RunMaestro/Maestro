@@ -10,14 +10,15 @@ Dataview is an [Encore Feature](./encore-features), off by default. Maestro carr
 
 ## What renders
 
-| You write                           | What you see                                                                |
-| ----------------------------------- | --------------------------------------------------------------------------- |
-| A `dataview` block with `TABLE`     | A table, one row per page (or per group with `GROUP BY`)                    |
-| A `dataview` block with `LIST`      | A bulleted list                                                             |
-| A `dataview` block with `TASK`      | A task list whose checkboxes tick the task in its own note                  |
-| Inline `` `= this.file.name` ``     | The value, in place of the code span                                        |
-| A `dataviewjs` block                | Whatever the script draws with the `dv` API (see [DataviewJS](#dataviewjs)) |
-| Inline `` `$= dv.pages().length` `` | The value of the JavaScript expression (DataviewJS)                         |
+| You write                           | What you see                                                                      |
+| ----------------------------------- | --------------------------------------------------------------------------------- |
+| A `dataview` block with `TABLE`     | A table, one row per page (or per group with `GROUP BY`)                          |
+| A `dataview` block with `LIST`      | A bulleted list                                                                   |
+| A `dataview` block with `TASK`      | A task list whose checkboxes tick the task in its own note                        |
+| A `tasks` block (Obsidian Tasks)    | The matching tasks, each followed by its note (see [Tasks blocks](#tasks-blocks)) |
+| Inline `` `= this.file.name` ``     | The value, in place of the code span                                              |
+| A `dataviewjs` block                | Whatever the script draws with the `dv` API (see [DataviewJS](#dataviewjs))       |
+| Inline `` `$= dv.pages().length` `` | The value of the JavaScript expression (DataviewJS)                               |
 
 Queries support `FROM` (tags, folders, links, and `and` / `or` / `-` combinations), `WHERE`, `SORT`, `GROUP BY`, `FLATTEN`, `LIMIT`, and `WITHOUT ID`, plus Dataview's full function library. For example:
 
@@ -41,13 +42,14 @@ Results behave like the rest of the preview:
 - **Errors** show inside the block with Dataview's own message. A broken query never breaks the rest of the preview.
 - **Large results.** A block shows at most 1,000 rows (or tasks) and says how many the query found. Add a `LIMIT` to choose which ones.
 - **Slow queries.** Queries run in the background, so a slow one never freezes Maestro. A query that runs longer than 5 seconds is stopped and shows an error. It runs again after a minute, or as soon as you edit it.
+- **Opens at once.** Maestro keeps each block's last result with the note. Open a note you have not changed and its blocks show that result right away, with no query and no script run. Editing the note runs its blocks again, and so does a change Maestro sees in the vault while the note is open. A result that depends on other notes can be out of date the first time you open the note after those notes changed; **Rebuild Index** clears the kept results of a whole vault.
 - **While it computes.** A block with no result yet shows placeholder rows and a **Calculating** pill. A refresh keeps the last result on screen, dimmed, with a **Recalculating** pill. Inline values dim the same way, without a pill. An answer that comes back within 300 ms shows no indicator.
 - **Source stays readable.** Wherever a `dataview` or `dataviewjs` fence shows as code (the feature is off, the **Source** view of a result in chat, the DataviewJS trust prompt, or the markdown editor), it is syntax-highlighted: DQL keywords, functions, links, and tags for `dataview`, JavaScript for `dataviewjs`.
 
 Dataview renders wherever Maestro shows markdown that belongs to an agent:
 
 - **Notes:** File Preview (both the rich and the fast renderer), the Auto Run document preview, and the Document Graph preview. `this` is the note.
-- **Messages:** agent chat, queued messages, History details, Recall, Group Chat replies, the Thought Stream, Quick Chat, the memory viewer, and cadenzas. A query runs in the vault of that agent's working directory. A message is not a note, so `this` is empty there and `dv.current()` is `undefined`. The result sits in a frame with **Result** and **Source** buttons, so the query an agent shows you is one click away. A fence that is still streaming in stays code until it closes, and an inline `` `= ...` `` with no answer stays code.
+- **Messages:** agent chat, queued messages, History details, Search, Group Chat replies, the Thought Stream, Quick Chat, the memory viewer, and cadenzas. A query runs in the vault of that agent's working directory. A message is not a note, so `this` is empty there and `dv.current()` is `undefined`. The result sits in a frame with **Result** and **Source** buttons, so the query an agent shows you is one click away. A fence that is still streaming in stays code until it closes, and an inline `` `= ...` `` with no answer stays code.
 
 A message can quote text from anywhere, so it gets less trust than your notes. A DataviewJS script in a message always waits for **Run once**, even in a trusted vault. An image from the web in the result of a message's query shows as a link, so a query cannot send vault text out in an image address. Quick Chat and the floating cadenza window cannot run scripts and show them as code.
 
@@ -63,7 +65,19 @@ Markdown with no agent behind it stays code: release notes, Marketplace and Symp
 
 To trust a vault before you open one of its notes, choose **Add vault…** under **Trusted Vaults** and pick its folder, or run `maestro-cli dataview trust <root>`. Remove a vault from **Trusted Vaults** in the same settings, or with `maestro-cli dataview untrust`. Turning the feature off stops every index and watcher, and Dataview blocks render as plain code again.
 
-## How the vault is chosen
+## Tasks blocks
+
+A `tasks` block is a query for the [Obsidian Tasks](https://publish.obsidian.md/tasks/) plugin. Maestro reads it as Tasks would and runs it with the Dataview engine, so you do not need the plugin:
+
+````markdown
+```tasks
+not done
+path includes {{query.file.root}}
+sort by due
+```
+````
+
+Maestro supports the common instructions: `done` and `not done` (cancelled tasks count as done), `due`, `scheduled`, `starts`, `created`, `done`, and `happens` dates (`before`, `after`, `on`, `in`, ranges, and words like `today` or `in two weeks`), `has` / `no` date, `priority is`, `is recurring`, `path`, `folder`, `root`, `filename`, `description`, `heading`, and `tags` with `includes`, `does not include`, or `regex matches`, `AND` / `OR` / `NOT` combinations, `filter by function` with `task.` and `query.file.` fields, `sort by`, `group by` (the first one), `limit`, and `{{query.file.*}}` placeholders. The vault's Tasks settings apply too: the global filter and the global query. Layout instructions such as `short mode` or `hide backlink` are ignored. Any other instruction is left out, and the block says which one under its result.
 
 A query runs against the vault the note sits in:
 
@@ -73,6 +87,19 @@ A query runs against the vault the note sits in:
 Maestro indexes every markdown file under the root, except files in dot folders (`.git`, `.obsidian`, and the like) and `node_modules`. Notes larger than 2 MB keep their `file.*` fields but are not read. The first index of a vault takes a moment; after that Maestro keeps a cache on disk, so reopening a vault shows results at once and catches up in the background.
 
 Agents on an [SSH remote](./ssh-remote-execution) work too. Their vault is indexed over SSH and checked for changes every 30 seconds instead of being watched. An index nobody has used for 10 minutes closes.
+
+## Tasks browser
+
+The **Tasks** window lists every task in the active agent's vault, so you can review and tick off work without writing a query. Open it with <kbd>Opt</kbd>+<kbd>Cmd</kbd>+<kbd>K</kbd>, from the command palette (**Tasks**), or from the hamburger menu (**Tasks**). It is part of the Dataview feature and appears only while Dataview is on.
+
+- **Status** chips: **Open** (the default), **Done**, or **All**.
+- **Due**: any time, overdue, due today, due this week, due later, or no due date.
+- **Search box**, **Path contains**, and **Tag**: narrow by the task's text, the note's path, or a tag.
+- **Group by** file, folder, or due date, and **Sort by** due date, priority, or file path.
+
+Tick a box to complete the task in its note. Click a note link to open the note in a tab. The list refreshes when the vault changes. Your filter choices are kept for the next time you open it, and the window remembers its size.
+
+The window builds a `tasks` query from your filters. The copy button in the search row copies it as a `tasks` block you can paste into a note.
 
 ## DataviewJS
 
@@ -110,8 +137,13 @@ Trust is per vault, so trusting your own vault does not let a cloned repository'
 Every result the preview shows is available from `maestro-cli`, with the app running. See the [CLI reference](./cli#dataview) for every flag.
 
 ```bash
-# Run every dataview block in a note (one table per block)
+# Run every dataview and tasks block in a note (one table per block)
 maestro-cli dataview query "People/Ada Lovelace.md"
+
+# List the tasks in an agent's vault, with the Tasks window's filters
+maestro-cli dataview tasks --due overdue --sort priority
+maestro-cli dataview tasks --status all --tag '#work' --json
+maestro-cli dataview tasks --search invoice --print-query   # print the tasks block, run nothing
 
 # Run an ad-hoc query, or an inline expression, with `this` bound to the note
 maestro-cli dataview eval notes/today.md 'LIST FROM #meeting'

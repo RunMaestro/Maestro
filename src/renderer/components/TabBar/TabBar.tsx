@@ -96,7 +96,6 @@ function TabBarInner({
 	onToggleUnreadFilter,
 	onOpenTabSearch,
 	onOpenOutputSearch,
-	onOpenCrossTabSearch,
 	onCloseAllTabs,
 	onCloseOtherTabs,
 	onCloseTabsLeft,
@@ -169,7 +168,6 @@ function TabBarInner({
 	const handleNewSketchBook = useCallback(() => {
 		if (sessionId) void createSketchInSession(sessionId);
 	}, [sessionId]);
-	const recallEnabled = useSettingsStore((s) => s.encoreFeatures.recall === true);
 
 	// Snoozed tabs are a cross-agent concept, so the count and the list opener
 	// come straight from the stores rather than through TabBar's prop surface.
@@ -1293,11 +1291,9 @@ function TabBarInner({
 						theme={theme}
 						onSearchTabs={onOpenTabSearch}
 						onSearchMessages={onOpenOutputSearch ?? onOpenTabSearch}
-						onSearchAllTabs={onOpenCrossTabSearch}
 						tabSwitcherKeys={tabShortcuts.tabSwitcher?.keys ?? ['Alt', 'Meta', 't']}
 						searchOutputKeys={shortcuts.searchOutput?.keys ?? ['Meta', 'f']}
-						searchAllTabsKeys={shortcuts.searchAllTabs?.keys ?? ['Alt', 'Meta', 'f']}
-						onSearchAllAgents={recallEnabled ? openRecall : undefined}
+						onSearchAllAgents={openRecall}
 						searchAllAgentsKeys={shortcuts.recall?.keys}
 						openTabCount={unifiedTabs?.length ?? tabs.length}
 						onShowSnoozedTabs={openSnoozedTabs}

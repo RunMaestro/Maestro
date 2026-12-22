@@ -28,7 +28,10 @@ import {
 	serializeWithMemoizedArray,
 	sweepOrphanTempFiles,
 } from '../../../main/stores/deferred-writes';
-import { encodeWithMemoizedArray } from '../../../shared/memoizedJsonSerialize';
+import {
+	createMemoizedArrayEncoder,
+	encodeWithMemoizedArray,
+} from '../../../shared/memoizedJsonSerialize';
 
 /** How conf itself serializes a store document. */
 const confSerialize = (value: unknown): string => JSON.stringify(value, undefined, '\t');
@@ -174,6 +177,80 @@ describe('encodeWithMemoizedArray', () => {
 	});
 });
 
+describe('createMemoizedArrayEncoder with a nested memo', () => {
+	const concat = (chunks: Uint8Array[]): string => Buffer.concat(chunks).toString('utf-8');
+	/** What an IPC save delivers: every object new, even the unchanged ones. */
+	const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+	const tab = (id: string, extra: Record<string, unknown> = {}) => ({
+		id,
+		name: `Tab ${id}`,
+		logs: [{ text: `${id} line\nwith\ttabs and "quotes"` }],
+		...extra,
+	});
+	const newEncoder = () => createMemoizedArrayEncoder('sessions', { nestedKey: 'aiTabs' });
+
+	it.each(cases)('matches conf byte for byte: %s', (_label, value) => {
+		expect(concat(newEncoder()(value))).toBe(confSerialize(value));
+	});
+
+	it('stays byte-identical across saves that rebuild every object', () => {
+		type Tabs = Array<Record<string, unknown>>;
+		const steps: Array<[string, (tabs: Tabs) => Tabs]> = [
+			['nothing changed', (tabs) => tabs],
+			[
+				'one field changed',
+				(tabs) => tabs.map((t, i) => (i === 1 ? { ...t, name: 'renamed' } : t)),
+			],
+			['a tab removed', (tabs) => tabs.slice(1)],
+			['a tab added', (tabs) => [...tabs, tab('t9')]],
+			['tabs reordered', (tabs) => [...tabs].reverse()],
+			// Same value, different text: the previous bytes must not be reused.
+			['key order changed', (tabs) => tabs.map(({ id, ...rest }) => ({ ...rest, id }))],
+			['a tab without an id', (tabs) => [...tabs, { name: 'anonymous' }]],
+			['an undefined-valued key', (tabs) => tabs.map((t) => ({ ...t, extra: undefined }))],
+			['a marker-looking string', (tabs) => [...tabs, tab('t10', { name: '\u0000x:0' })]],
+			['no tabs left', () => []],
+		];
+		const encode = newEncoder();
+		let doc: { sessions: Array<Record<string, unknown>>; activeSessionId: string } = {
+			sessions: [
+				{ id: 'a', name: 'Agent', aiTabs: [tab('t1'), tab('t2'), tab('t3')] },
+				{ id: 'b' },
+			],
+			activeSessionId: 'a',
+		};
+		expect(concat(encode(doc))).toBe(confSerialize(doc));
+		for (const [label, step] of steps) {
+			const touched = clone(doc.sessions[0]);
+			touched.aiTabs = step(touched.aiTabs as Tabs);
+			doc = { ...doc, sessions: [touched, doc.sessions[1]] };
+			expect({ label, text: concat(encode(doc)) }).toEqual({ label, text: confSerialize(doc) });
+		}
+	});
+
+	it('reuses the bytes of an unchanged tab that arrived as a fresh copy', () => {
+		const encode = newEncoder();
+		const original = { id: 'a', aiTabs: [tab('t1'), tab('t2')] };
+		encode({ sessions: [original] });
+
+		const touched = clone(original);
+		touched.aiTabs[1].name = 'renamed';
+		const stringify = vi.spyOn(JSON, 'stringify');
+		const text = concat(encode({ sessions: [touched] }));
+		// renderAtDepth nests the value in arrays; the innermost one is what it rendered.
+		const rendered = stringify.mock.calls.map(([value]) => {
+			let inner: unknown = value;
+			while (Array.isArray(inner) && inner.length === 1) inner = inner[0];
+			return inner;
+		});
+		stringify.mockRestore();
+
+		expect(rendered).not.toContain(touched.aiTabs[0]);
+		expect(rendered).toContain(touched.aiTabs[1]);
+		expect(text).toBe(confSerialize({ sessions: [touched] }));
+	});
+});
+
 describe('deferStoreWrites', () => {
 	let dir: string;
 	let filePath: string;
@@ -223,6 +300,18 @@ describe('deferStoreWrites', () => {
 		expect(writer.store.get('sessions', [])).toEqual([{ id: 'a' }]);
 		expect(writer.store.get('activeSessionId')).toBe('a');
 		expect(writer.store.get('missing', 'fallback')).toBe('fallback');
+	});
+
+	it('writes conf-identical bytes with a nested memo key', async () => {
+		const initial = { sessions: [{ id: 'a', aiTabs: [{ id: 't1' }, { id: 't2' }] }] };
+		const store = makeStore(initial);
+		const writer = deferStoreWrites(store, 'sessions', undefined, { nestedMemoKey: 'aiTabs' });
+
+		const next = [{ id: 'a', aiTabs: [{ id: 't1' }, { id: 't2', name: 'renamed' }] }];
+		writer.store.set('sessions', next);
+		await writer.flushAsync();
+
+		expect(fs.readFileSync(filePath, 'utf-8')).toBe(confSerialize({ sessions: next }));
 	});
 
 	it('does not write synchronously on set, then lands the write asynchronously', async () => {

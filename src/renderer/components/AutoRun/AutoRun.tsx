@@ -82,6 +82,7 @@ import { useAutoRunErrorPaused } from '../../hooks/batch/useAutoRunPause';
 import { useAutoRunContentSync } from '../../hooks/batch/useAutoRunContentSync';
 import { useAutoRunSearch } from '../../hooks/batch/useAutoRunSearch';
 import {
+	useDataviewContentHash,
 	useDataviewEnabled,
 	type DataviewDocumentScope,
 } from '../Markdown/components/DataviewDocumentContext';
@@ -103,6 +104,7 @@ import {
 	MIRRORED_RUN_CONTROL_TITLE,
 	useIsMirroredBatchRun,
 } from '../../hooks/batch/useAutoRunStateMirror';
+import { STOP_BUTTON_TEXT_COLOR } from '../ui/StopTurnButton';
 
 // Inner implementation component
 const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInner(
@@ -727,6 +729,7 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 	// to a playbook in this folder selects it, anything else opens as a project
 	// file. Null while the Encore Feature is off, so nothing of Dataview mounts.
 	const dataviewEnabled = useDataviewEnabled();
+	const dataviewContentHash = useDataviewContentHash(localContent, dataviewEnabled);
 	const dataviewScope = useMemo<DataviewDocumentScope | null>(() => {
 		if (!dataviewEnabled || !sessionId || !folderPath || !selectedFile) return null;
 		// A remote path keeps its backslashes; a local Windows path folds them.
@@ -746,6 +749,7 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 			},
 			// Locked documents belong to the running Auto Run, as above.
 			toggleOwnTask: isLocked ? undefined : handleToggleTask,
+			contentHash: dataviewContentHash,
 		};
 	}, [
 		dataviewEnabled,
@@ -757,6 +761,7 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 		onOpenProjectFile,
 		isLocked,
 		handleToggleTask,
+		dataviewContentHash,
 	]);
 
 	// Keep the document selector badge in sync with the bottom-panel counter.
@@ -814,7 +819,7 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 									className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium transition-colors hover:opacity-90"
 									style={{
 										backgroundColor: theme.colors.error,
-										color: '#ffffff',
+										color: STOP_BUTTON_TEXT_COLOR,
 									}}
 								>
 									<Square className="w-3 h-3 fill-current" />

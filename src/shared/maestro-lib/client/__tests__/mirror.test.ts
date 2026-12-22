@@ -176,6 +176,26 @@ describe('ClientMirror', () => {
 			expect(events).toContainEqual({ type: 'tab.removed', agentId: 'a', tabId: 'gone' });
 			expect(mirror.getAgent('a')?.aiTabs?.map((t) => t.id)).toEqual(['a-t1', 'c1']);
 		});
+
+		// 2026-12-21: a summary carried no `hidden`, so a consult the host revealed stayed hidden here
+		// until a full read, and a client drew no chip for it.
+		it('shows a hidden consult once the host lists it revealed, and keeps it on an older host', () => {
+			mirror.upsert(agent('a', { aiTabs: [{ id: 'a-t1' }, { id: 'c1', hidden: true }] }));
+			mirror.mergeTabs('a', [{ id: 'a-t1' }, { id: 'c1' }]);
+			expect(mirror.visibleTabs('a')?.map((t) => t.id)).toEqual(['a-t1']);
+			const { events } = mirror.mergeTabs('a', [
+				{ id: 'a-t1', hidden: false },
+				{ id: 'c1', hidden: false },
+			]);
+			expect(events).toContainEqual(
+				expect.objectContaining({
+					type: 'tab.added',
+					agentId: 'a',
+					tab: expect.objectContaining({ id: 'c1' }),
+				})
+			);
+			expect(mirror.visibleTabs('a')?.map((t) => t.id)).toEqual(['a-t1', 'c1']);
+		});
 	});
 
 	describe('patchTab, patchAgent, dropTab', () => {

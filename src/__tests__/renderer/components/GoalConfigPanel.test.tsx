@@ -1,6 +1,6 @@
 /**
  * Tests for the Goal-Driven panel's Persistence control: turning it on picks
- * the default window, the slider sets whole days, and the iteration cap is
+ * the default window (one day), the slider steps through the hour windows, and the iteration cap is
  * disabled while the run persists.
  */
 
@@ -10,12 +10,12 @@ import { GoalConfigPanel } from '../../../renderer/components/GoalConfigPanel';
 import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
 import { mockTheme } from '../../helpers/mockTheme';
 import {
-	GOAL_PERSIST_DEFAULT_DAYS,
-	GOAL_PERSIST_MAX_DAYS,
+	GOAL_PERSIST_DEFAULT_HOURS,
+	GOAL_PERSIST_HOURS_STEPS,
 } from '../../../shared/goalDriven/goalPersistence';
 
-function renderPanel(persistDays: number | null) {
-	const onPersistDaysChange = vi.fn();
+function renderPanel(persistHours: number | null) {
+	const onPersistHoursChange = vi.fn();
 	const onMaxIterationsChange = vi.fn();
 	render(
 		<LayerStackProvider>
@@ -24,15 +24,15 @@ function renderPanel(persistDays: number | null) {
 				goal="Ship it"
 				exitCriteria=""
 				maxIterations={10}
-				persistDays={persistDays}
+				persistHours={persistHours}
 				onGoalChange={vi.fn()}
 				onExitCriteriaChange={vi.fn()}
 				onMaxIterationsChange={onMaxIterationsChange}
-				onPersistDaysChange={onPersistDaysChange}
+				onPersistHoursChange={onPersistHoursChange}
 			/>
 		</LayerStackProvider>
 	);
-	return { onPersistDaysChange, onMaxIterationsChange };
+	return { onPersistHoursChange, onMaxIterationsChange };
 }
 
 describe('GoalConfigPanel persistence', () => {
@@ -42,22 +42,26 @@ describe('GoalConfigPanel persistence', () => {
 		expect(toggle).toHaveAttribute('aria-checked', 'false');
 		expect(screen.queryByRole('slider')).toBeNull();
 		fireEvent.click(toggle);
-		expect(off.onPersistDaysChange).toHaveBeenCalledWith(GOAL_PERSIST_DEFAULT_DAYS);
+		expect(off.onPersistHoursChange).toHaveBeenCalledWith(GOAL_PERSIST_DEFAULT_HOURS);
+		expect(GOAL_PERSIST_DEFAULT_HOURS).toBe(24);
 	});
 
-	it('sets whole days with the slider and shows the window', () => {
-		const { onPersistDaysChange } = renderPanel(3);
+	it('steps through hour and day windows with the slider and shows the window', () => {
+		const { onPersistHoursChange } = renderPanel(72);
 		const slider = screen.getByRole('slider');
-		expect(slider).toHaveAttribute('max', String(GOAL_PERSIST_MAX_DAYS));
+		expect(slider).toHaveAttribute('max', String(GOAL_PERSIST_HOURS_STEPS.length - 1));
+		expect(slider).toHaveAttribute('value', String(GOAL_PERSIST_HOURS_STEPS.indexOf(72)));
 		expect(screen.getByText('3 days')).toBeInTheDocument();
-		fireEvent.change(slider, { target: { value: '7' } });
-		expect(onPersistDaysChange).toHaveBeenCalledWith(7);
+		fireEvent.change(slider, { target: { value: '0' } });
+		expect(onPersistHoursChange).toHaveBeenCalledWith(6);
+		fireEvent.change(slider, { target: { value: String(GOAL_PERSIST_HOURS_STEPS.length - 1) } });
+		expect(onPersistHoursChange).toHaveBeenCalledWith(168);
 		fireEvent.click(screen.getByRole('switch', { name: /persist the run/i }));
-		expect(onPersistDaysChange).toHaveBeenLastCalledWith(null);
+		expect(onPersistHoursChange).toHaveBeenLastCalledWith(null);
 	});
 
 	it('disables the iteration cap while the run persists', () => {
-		const { onMaxIterationsChange } = renderPanel(2);
+		const { onMaxIterationsChange } = renderPanel(48);
 		const infinite = screen.getByRole('button', { name: /infinite/i });
 		expect(infinite).toBeDisabled();
 		expect(screen.getByText(/the run has no iteration cap/i)).toBeInTheDocument();

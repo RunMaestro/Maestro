@@ -109,7 +109,7 @@ describe('search command', () => {
 		await search('why did login break', {
 			semantic: true,
 			source: ['history,notes', 'transcripts'],
-			agent: 'back',
+			agent: ['back'],
 			limit: '5',
 		});
 
@@ -217,7 +217,13 @@ describe('search command', () => {
 		expect(String(errorSpy.mock.calls[0][0])).toContain('history, notes, transcripts');
 
 		await expect(search('q', { limit: '0' })).rejects.toThrow('__exit__');
-		await expect(search('q', { agent: 'nope' })).rejects.toThrow('__exit__');
+		await expect(search('q', { agent: ['nope'] })).rejects.toThrow('__exit__');
+		await expect(search('q', { agent: ['a,b'] })).rejects.toThrow('__exit__');
+		await expect(search('q', { semantic: true, regex: true })).rejects.toThrow('__exit__');
+		expect(String(errorSpy.mock.calls.at(-1)?.[0])).toContain('--regex');
+		await expect(search('q', { source: ['history'], filter: ['tab=open'] })).rejects.toThrow(
+			'__exit__'
+		);
 		await expect(search('   ', {})).rejects.toThrow('__exit__');
 		expect(withMaestroClient).not.toHaveBeenCalled();
 	});

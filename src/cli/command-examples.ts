@@ -43,6 +43,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'throughput-gauge show': ['maestro-cli throughput-gauge show'],
 	'throughput-gauge hide': ['maestro-cli throughput-gauge hide'],
 	'throughput-gauge toggle': ['maestro-cli throughput-gauge toggle'],
+	'throughput-gauge dock': ['maestro-cli throughput-gauge dock'],
 	'throughput-gauge set': ['maestro-cli throughput-gauge set --metric out --style vu --window 10'],
 	'throughput-gauge reset-peak': ['maestro-cli throughput-gauge reset-peak'],
 	'throughput-gauge status': ['maestro-cli throughput-gauge status --json'],
@@ -95,14 +96,16 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	],
 	'prompt-link list': ['maestro-cli prompt-link list', 'maestro-cli prompt-link list --all --json'],
 	'prompt-link revoke': ['maestro-cli prompt-link revoke <id>'],
-	'recall search': [
-		'maestro-cli recall search "token proxy"',
-		'maestro-cli recall search "ENOENT|EACCES" --regex --filter speaker=error --limit 20',
-		'maestro-cli recall search migration --agent <agent-id> --filter when=week --json',
+	'search search': [
+		'maestro-cli search search "token proxy"',
+		'maestro-cli search search "ENOENT|EACCES" --regex --filter speaker=error --limit 20',
+		'maestro-cli search search migration --agent <agent-id> --filter speaker=you --since 1w --json',
+		'maestro-cli search search "retry backoff" --source history',
+		'maestro-cli search search "how we handled rate limits" --semantic',
 	],
-	'recall open': [
-		'maestro-cli recall open <agent-id> <tab-id> <log-id>',
-		'maestro-cli recall open <agent-id> <tab-id> <log-id> --query "token proxy"',
+	'search open': [
+		'maestro-cli search open <agent-id> <tab-id> <log-id>',
+		'maestro-cli search open <agent-id> <tab-id> <log-id> --query "token proxy"',
 	],
 	'claude-canary': ['maestro-cli claude-canary', 'maestro-cli claude-canary --run --json'],
 	'harness-rules': [
@@ -118,6 +121,10 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	// Dataview commands introduced by RC also participate in the CLI help audit.
 	'dataview query': ['maestro-cli dataview query <file> --agent <agent-id> --json'],
 	'dataview eval': ['maestro-cli dataview eval <file> "LIST FROM #meeting" --json'],
+	'dataview tasks': [
+		'maestro-cli dataview tasks --due overdue --sort priority',
+		"maestro-cli dataview tasks --status all --tag '#work' --json",
+	],
 	'dataview index status': ['maestro-cli dataview index status --json'],
 	'dataview index rebuild': ['maestro-cli dataview index rebuild <vault-root>'],
 	'dataview trust': ['maestro-cli dataview trust <vault-root>'],
@@ -721,10 +728,6 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	],
 	'notify flash': ['maestro-cli notify flash "Tests passed" --color green'],
 	'notify speak': ['maestro-cli notify speak "The deploy finished and the smoke tests pass."'],
-	search: [
-		'maestro-cli search "retry backoff" --source history',
-		'maestro-cli search "how we handled rate limits" --semantic',
-	],
 
 	// A Cappella voice
 	'voice status': ['maestro-cli voice status --json'],

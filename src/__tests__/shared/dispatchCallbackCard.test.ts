@@ -76,6 +76,29 @@ describe('parseDispatchCallbackPrompt', () => {
 		expect(parsed?.exitCode).toBe('n/a');
 	});
 
+	it('tells the caller a timeout left the dispatched turn running, and still parses', () => {
+		const rendered = render({
+			fire: makeFire({ status: 'timeout', exitCode: null, durationMs: 3_600_000 }),
+			output: 'partial',
+		});
+		expect(rendered).toContain('only this callback stopped waiting, after 1h 0m');
+		expect(rendered).toContain('may still be running; it was not stopped');
+		expect(rendered).toContain('maestro-cli session show tab-1');
+		expect(rendered).toContain('--callback-timeout');
+		const parsed = parseDispatchCallbackPrompt(rendered);
+		expect(parsed?.status).toBe('timeout');
+		expect(parsed?.dispatchedPrompt).toBe('review the branch');
+		expect(parsed?.output).toBe('partial');
+	});
+
+	it('adds no note line for a status that is not a timeout', () => {
+		for (const status of ['completed', 'failed', 'cancelled'] as const) {
+			const rendered = render({ fire: makeFire({ status }), output: 'x' });
+			expect(rendered).toContain('Tasks: n/a/n/a\n\nYou dispatched:\n');
+			expect(rendered).not.toContain('stopped waiting');
+		}
+	});
+
 	it('handles multi-line dispatched prompts and output', () => {
 		const fire = makeFire();
 		fire.entry.prompt = 'line one\nline two\nline three';

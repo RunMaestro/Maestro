@@ -812,7 +812,9 @@ the start), and `formatWorkSearchScore()`.
 
 In the renderer, `useSemanticSearchReady()` decides whether a surface draws `<SemanticSearchToggle>`
 at all (only while the task's readiness is `ready`), and `useSemanticSearch()` runs the debounced
-search. `<SemanticMatchLine>` draws the score and the matched passage. A cross-tab jump from a
+search. `<SemanticMatchLine>` draws the score and the matched passage. The Search modal places the
+hits in its own corpus with `rankedRecall()`, so its facets, time strip and preview read them like
+text hits, and a turn no longer in the corpus is dropped. A jump from a
 semantic hit carries an empty query, so the transcript's Find bar is left as it was.
 
 Known limits: the History panel's text filter also sees entries other hosts wrote under

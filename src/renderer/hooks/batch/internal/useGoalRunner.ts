@@ -518,6 +518,7 @@ export function useGoalRunner({
 				kind: 'goal-driven',
 				title: truncateAtWordBoundary(goalConfig.goal.trim(), 120),
 				agentType: session.toolType,
+				agentName: session.name,
 			});
 
 			// Register for emergency stats/history flush on force-kill. Getters read the

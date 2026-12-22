@@ -1268,8 +1268,15 @@ describe('live tab state and the host queue', () => {
 				name: null,
 				state: 'busy',
 				thinkingStartTime: 500,
+				hidden: false,
 			}),
-			expect.objectContaining({ id: 't2', agentSessionId: null, name: null, state: 'idle' }),
+			expect.objectContaining({
+				id: 't2',
+				agentSessionId: null,
+				name: null,
+				state: 'idle',
+				hidden: false,
+			}),
 		]);
 		expect((reply.sessions[0].aiTabs as unknown[])[1]).not.toHaveProperty('thinkingStartTime');
 	});

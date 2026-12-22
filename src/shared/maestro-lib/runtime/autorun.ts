@@ -788,7 +788,7 @@ export function createRuntimeAutoRun(options: RuntimeAutoRunOptions): RuntimeAut
 			maxIterations:
 				input.maxIterations === undefined ? DEFAULT_GOAL_MAX_ITERATIONS : input.maxIterations,
 			// The runner fixes the deadline (and drops the cap) when the run starts.
-			...(typeof input.persistDays === 'number' ? { persistDays: input.persistDays } : {}),
+			...(typeof input.persistHours === 'number' ? { persistHours: input.persistHours } : {}),
 		};
 		const startedAt = now();
 		const controller = newController();

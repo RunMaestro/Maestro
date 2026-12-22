@@ -48,6 +48,7 @@
 					"slash-commands",
 					"prompt-customization",
 					"history",
+					"search",
 					"memories",
 					"context-management",
 					"document-graph",
@@ -103,7 +104,6 @@
 					"coworking",
 					"sketch-book",
 					"computer-history",
-					"recall",
 					"dataview",
 					"maestro-run",
 					"federation",
@@ -153,6 +153,10 @@
 		{
 			"source": "/peer-agents",
 			"destination": "/agent-delegation"
+		},
+		{
+			"source": "/recall",
+			"destination": "/search"
 		}
 	],
 	"navbar": {

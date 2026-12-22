@@ -37,6 +37,7 @@ import { isEditingTextTarget } from '../../utils/editableTarget';
 import { appendQuoteToDraft } from '../../utils/quoteSelection';
 import { useComposerInputStore } from '../../stores/composerInputStore';
 import { generateTerminalProseStyles } from '../../utils/markdownConfig';
+import { outputSearchHighlightCss } from '../../hooks/ui/useOutputSearchMatching';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
@@ -446,75 +447,6 @@ function terminalOutputTabEquality(a: AITab | undefined, b: AITab | undefined): 
 }
 
 const INITIAL_VISIBLE_LOG_COUNT = 10;
-const MAX_SAVED_SCROLL_WINDOWS = 200;
-const SCROLL_WINDOW_STORAGE_PREFIX = 'maestro:transcriptScrollWindowStart:';
-/**
- * Remember the progressive render window startIndex for conversations where
- * the user scrolled away from the bottom. Each conversation with a non-zero
- * startIndex uses its own localStorage key so multiple windows never overwrite
- * each other's saved window origins, while steady-state tabs (at bottom or
- * expanded to 0) leave no key behind.
- */
-const savedScrollWindowByConversation = new Map<string, number>();
-
-function getSavedScrollWindow(conversationKey: string): number | undefined {
-	const cached = savedScrollWindowByConversation.get(conversationKey);
-	if (cached !== undefined) return cached;
-	try {
-		if (typeof window === 'undefined' || !window.localStorage) return undefined;
-		const raw = window.localStorage.getItem(`${SCROLL_WINDOW_STORAGE_PREFIX}${conversationKey}`);
-		if (raw === null) return undefined;
-		const parsed = Number.parseInt(raw, 10);
-		if (Number.isInteger(parsed) && parsed > 0) {
-			savedScrollWindowByConversation.set(conversationKey, parsed);
-			return parsed;
-		}
-	} catch {
-		// Ignore storage access errors in restricted environments
-	}
-	return undefined;
-}
-
-function recordSavedScrollWindow(conversationKey: string, tailCount: number): void {
-	const clampedTail = Math.max(INITIAL_VISIBLE_LOG_COUNT, tailCount);
-	const prev = savedScrollWindowByConversation.get(conversationKey);
-	if (savedScrollWindowByConversation.has(conversationKey)) {
-		savedScrollWindowByConversation.delete(conversationKey);
-	}
-	savedScrollWindowByConversation.set(conversationKey, clampedTail);
-	if (savedScrollWindowByConversation.size > MAX_SAVED_SCROLL_WINDOWS) {
-		const oldestKey = savedScrollWindowByConversation.keys().next().value;
-		if (oldestKey !== undefined) {
-			savedScrollWindowByConversation.delete(oldestKey);
-			try {
-				window?.localStorage?.removeItem(`${SCROLL_WINDOW_STORAGE_PREFIX}${oldestKey}`);
-			} catch {
-				// Ignore storage access errors
-			}
-		}
-	}
-	if (prev !== clampedTail) {
-		try {
-			if (typeof window !== 'undefined' && window.localStorage) {
-				const storageKey = `${SCROLL_WINDOW_STORAGE_PREFIX}${conversationKey}`;
-				window.localStorage.setItem(storageKey, String(clampedTail));
-			}
-		} catch {
-			// Non-fatal: in-memory map still preserves same-session switches
-		}
-	}
-}
-
-function clearSavedScrollWindow(conversationKey: string): void {
-	savedScrollWindowByConversation.delete(conversationKey);
-	try {
-		if (typeof window !== 'undefined' && window.localStorage) {
-			window.localStorage.removeItem(`${SCROLL_WINDOW_STORAGE_PREFIX}${conversationKey}`);
-		}
-	} catch {
-		// Ignore storage access errors
-	}
-}
 import { useUIStore } from '../../stores/uiStore';
 import { jumpToElement } from '../../utils/jumpHighlight';
 import { isSelfContainedCard, steerJoinsRunningTurn } from '../../utils/logEntries';
@@ -533,6 +465,13 @@ import { useLogItemUiState } from './hooks/useLogItemUiState';
 import { useTerminalOutputSearch } from './hooks/useTerminalOutputSearch';
 import { SearchScrollMarkers } from '../ui/SearchScrollMarkers';
 import { useTerminalOutputScroll } from './hooks/useTerminalOutputScroll';
+import type { TranscriptScrollAnchor } from './utils/transcriptScrollAnchor';
+import {
+	clearSavedScrollWindow,
+	hasSavedScrollWindow,
+	readSavedScrollWindow,
+	recordSavedScrollWindow,
+} from './utils/savedScrollWindow';
 import { requestWebBridgeReconcile } from '../../services/webBridgeReconcile';
 import { pathPickerRemoteId } from '../../services/pathPicker';
 import { externalSyncTabKey, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
@@ -944,10 +883,12 @@ export const TerminalOutput = memo(
 			key: string;
 			scrollTop: number | undefined;
 			isAtBottom: boolean | undefined;
+			anchor: TranscriptScrollAnchor | undefined;
 		}>({
 			key: '',
 			scrollTop: undefined,
 			isAtBottom: undefined,
+			anchor: undefined,
 		});
 		if (initialScrollSnapshotRef.current.key !== conversationKey) {
 			const liveSession = useSessionStore
@@ -956,14 +897,17 @@ export const TerminalOutput = memo(
 			const liveTab = liveSession
 				? getActiveTab({ aiTabs: liveSession.aiTabs, activeTabId: session.activeTabId })
 				: undefined;
+			const isAtBottom = liveTab ? (liveTab.isAtBottom ?? initialIsAtBottom) : initialIsAtBottom;
 			initialScrollSnapshotRef.current = {
 				key: conversationKey,
 				scrollTop: liveTab ? (liveTab.scrollTop ?? initialScrollTop) : initialScrollTop,
-				isAtBottom: liveTab ? (liveTab.isAtBottom ?? initialIsAtBottom) : initialIsAtBottom,
+				isAtBottom,
+				anchor: isAtBottom === false ? readSavedScrollWindow(conversationKey)?.anchor : undefined,
 			};
 		}
 		const effectiveInitialScrollTop = initialScrollSnapshotRef.current.scrollTop;
 		const effectiveInitialIsAtBottom = initialScrollSnapshotRef.current.isAtBottom;
+		const effectiveInitialScrollAnchor = initialScrollSnapshotRef.current.anchor;
 
 		// Snapshot the restore tail count ONLY when switching conversations so
 		// neither a live scroll-up nor a later history prepend re-clamps the render
@@ -986,7 +930,7 @@ export const TerminalOutput = memo(
 				effectiveInitialScrollTop !== undefined &&
 				effectiveInitialScrollTop >= 0;
 			const savedTailCount = hasSavedScrollPosition
-				? getSavedScrollWindow(conversationKey)
+				? readSavedScrollWindow(conversationKey)?.tail
 				: undefined;
 			restoreWindowTargetRef.current = {
 				key: conversationKey,
@@ -1116,7 +1060,7 @@ export const TerminalOutput = memo(
 			// Keep the saved window origin and persisted scrollTop atomically aligned
 			// so switching tabs immediately after a backfill never pairs the new
 			// startIndex with the pre-backfill scrollTop.
-			if (savedScrollWindowByConversation.has(conversationKey)) {
+			if (hasSavedScrollWindow(conversationKey)) {
 				recordSavedScrollWindow(
 					conversationKey,
 					Math.max(INITIAL_VISIBLE_LOG_COUNT, filteredLogsLengthRef.current - logStartIndex)
@@ -1293,14 +1237,15 @@ export const TerminalOutput = memo(
 		]);
 
 		const handleScrollPositionChangeWithWindow = useCallback(
-			(scrollTop: number) => {
-				if (savedScrollWindowByConversation.has(conversationKey)) {
+			(scrollTop: number, anchor?: TranscriptScrollAnchor) => {
+				if (hasSavedScrollWindow(conversationKey)) {
 					recordSavedScrollWindow(
 						conversationKey,
 						Math.max(
 							INITIAL_VISIBLE_LOG_COUNT,
 							filteredLogsLengthRef.current - logStartIndexRef.current
-						)
+						),
+						anchor
 					);
 				}
 				onScrollPositionChange?.(scrollTop);
@@ -1344,6 +1289,7 @@ export const TerminalOutput = memo(
 			contentRef,
 			initialScrollTop: effectiveInitialScrollTop,
 			initialIsAtBottom: effectiveInitialIsAtBottom,
+			initialScrollAnchor: effectiveInitialScrollAnchor,
 			sessionId: session.id,
 			activeTabId,
 			filteredLogsLength: filteredLogs.length,
@@ -1461,11 +1407,8 @@ export const TerminalOutput = memo(
 		// two <style> tags on every switch (which forced Blink to invalidate style on all
 		// ~2,300 DOM nodes in the document).
 		const terminalOutputCss = useMemo(
-			() =>
-				`${proseStyles}\n` +
-				`::highlight(terminal-search-all) { background-color: ${theme.colors.warning}; color: ${theme.mode === 'light' ? '#fff' : '#000'}; }\n` +
-				`::highlight(terminal-search-current) { background-color: ${theme.colors.accent}; color: #fff; }`,
-			[proseStyles, theme.colors.warning, theme.colors.accent, theme.mode]
+			() => `${proseStyles}\n${outputSearchHighlightCss(theme)}`,
+			[proseStyles, theme]
 		);
 
 		useLayoutEffect(() => {

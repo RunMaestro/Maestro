@@ -34,6 +34,11 @@ export interface ExecResult {
 	 * - A string error code ('ENOENT', 'EPERM', 'EACCES', etc.) when the process couldn't be spawned
 	 */
 	exitCode: number | string;
+	/**
+	 * The signal that ended the process, when one did. A signal kill has no exit
+	 * code, so `exitCode` reads 1 then; check this to tell the two apart.
+	 */
+	signal?: string;
 }
 
 /**
@@ -212,6 +217,7 @@ export async function execFileNoThrow(
 				? `${error.stderr || ''}\nETIMEDOUT: process timed out after ${timeout}ms`
 				: error.stderr || error.message || '',
 			exitCode: isTimeout ? 'ETIMEDOUT' : (error.code ?? 1),
+			...(error.signal ? { signal: String(error.signal) } : {}),
 		};
 	}
 }
@@ -439,7 +445,7 @@ async function execFileWithInput(
 		child.on('exit', () => {
 			if (killed) settle(timeoutResult());
 		});
-		child.on('close', (code) => {
+		child.on('close', (code, signal) => {
 			settle(
 				killed
 					? timeoutResult()
@@ -447,6 +453,7 @@ async function execFileWithInput(
 							stdout,
 							stderr: stdinError ? `${stderr}${stderr ? '\n' : ''}${stdinError.message}` : stderr,
 							exitCode: stdinError?.code ?? code ?? 1,
+							...(signal ? { signal } : {}),
 						}
 			);
 		});

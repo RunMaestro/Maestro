@@ -1,6 +1,8 @@
 /**
  * DataviewBlock - the `customLanguageRenderers` entry for `dataview` fences
- * (DV-1, DV-8, DV-9, D7).
+ * (DV-1, DV-8, DV-9, D7), and `TasksBlock`, the one for Obsidian Tasks `tasks`
+ * fences, which main translates to a `TASK` query (`translateTasksQuery()`) and
+ * which render the same way, each task followed by the note it lives in.
  *
  * The block runs its query in main (`window.maestro.dataview.query`) with `this`
  * bound to the note on screen, and renders the result the way Dataview does: a
@@ -16,7 +18,10 @@
  * Auto Run lock) or a virtualized Fast-tier item remounts the block, and the cached
  * result repaints on the first frame instead of flashing the placeholder. A
  * `dataview:changed` event for the result's root re-runs the query (debounced) and
- * keeps the old result on screen until the new one arrives (DV-7). The loading
+ * keeps the old result on screen until the new one arrives (DV-7). In a note
+ * with a content hash, the result is also kept on disk (the render cache): a note
+ * that opens unchanged shows it without running the query, and only a change to
+ * the note, a change event, or a task toggled from the result runs it again. The loading
  * look (ghost rows on a first run, a dimmed result on a refresh, each with a
  * pill in the top-right corner) is `DataviewLoading`'s.
  *
@@ -31,21 +36,27 @@
  * lazy highlighter would pick it up).
  */
 
-import React, { useCallback, useMemo } from 'react';
+import React, { createContext, useCallback, useContext, useMemo } from 'react';
 import type { Theme } from '../../../types';
 import {
 	DataviewSettings,
+	Link,
 	countTaskGroupRows,
 	dataviewTruncationNote,
 	isTaskGroup,
 	reviveDataviewResult,
+	type DataviewQueryLanguage,
 	type DataviewQueryResponse,
+	type DataviewRenderCacheKey,
+	type DataviewResult,
 	type Literal,
 	type RevivedDataviewResult,
 } from '../../../../shared/dataview';
 import { useLiveDataviewResult } from '../../../hooks/file/useLiveDataviewResult';
 import { toggleDataviewResultTask } from '../../../services/dataviewTaskToggle';
 import { ipcErrorMessage } from '../../../utils/ipcErrorMessage';
+import { isWebDesktop } from '../../../utils/runtimeContext';
+import { logger } from '../../../utils/logger';
 import { AlertCallout } from './AlertCallout';
 import { TaskCheckbox } from './TaskCheckbox';
 import { PrismHighlightedCode } from './PrismCodeBlock';
@@ -68,38 +79,111 @@ export function DataviewBlock({ code, theme }: DataviewBlockProps) {
 	if (!doc) {
 		return <PrismHighlightedCode code={code} language="dataview" theme={theme} />;
 	}
-	return <DataviewQueryView code={code} theme={theme} doc={doc} />;
+	return <DataviewQueryView code={code} theme={theme} doc={doc} language="dataview" />;
+}
+
+/** The `customLanguageRenderers` entry for Obsidian Tasks `tasks` fences. */
+export function TasksBlock({ code, theme }: DataviewBlockProps) {
+	const doc = useActiveDataviewDocument();
+	if (!doc) {
+		return <PrismHighlightedCode code={code} language="tasks" theme={theme} />;
+	}
+	return <DataviewQueryView code={code} theme={theme} doc={doc} language="tasks" />;
 }
 
 /** The cache key of one block's result. */
 export function dataviewBlockCacheKey(
 	agentId: string,
 	filePath: string | null,
-	source: string
+	source: string,
+	language: DataviewQueryLanguage = 'dataview'
 ): string {
-	return JSON.stringify(['dataview:block', agentId, filePath, source]);
+	return JSON.stringify(
+		language === 'dataview'
+			? ['dataview:block', agentId, filePath, source]
+			: ['dataview:block', agentId, filePath, source, language]
+	);
 }
+
+/** Whether a render-cache hit is a query response this version can show. */
+function isCachedQueryResponse(value: unknown): value is DataviewQueryResponse<DataviewResult> {
+	if (!value || typeof value !== 'object') return false;
+	const record = value as Record<string, unknown>;
+	const result = record.result as Record<string, unknown> | null | undefined;
+	return (
+		typeof record.root === 'string' &&
+		typeof record.path === 'string' &&
+		!!result &&
+		typeof result === 'object' &&
+		typeof result.kind === 'string'
+	);
+}
+
+function reviveResponse(response: DataviewQueryResponse<DataviewResult>): DataviewBlockData {
+	return { ...response, result: reviveDataviewResult(response.result) };
+}
+
+/** Called after a task in the result was written, so a saved result does not keep the old box. */
+const TaskWrittenContext = createContext<(() => void) | null>(null);
 
 function DataviewQueryView({
 	code,
 	theme,
 	doc,
+	language,
 }: {
 	code: string;
 	theme: Theme;
 	doc: DataviewDocumentScope;
+	language: DataviewQueryLanguage;
 }) {
-	const { agentId, filePath } = doc;
-	const key = dataviewBlockCacheKey(agentId, filePath, code);
+	const { agentId, filePath, contentHash } = doc;
+	const key = dataviewBlockCacheKey(agentId, filePath, code, language);
+	// The browser build has no render cache (desktop only), and a message (no note) is never cached.
+	const cacheKey = useMemo<DataviewRenderCacheKey | null>(
+		() =>
+			filePath && contentHash && !isWebDesktop()
+				? { filePath, agentId, contentHash, kind: language, source: code }
+				: null,
+		[filePath, agentId, contentHash, language, code]
+	);
 	const fetchResult = useCallback(async (): Promise<DataviewBlockData> => {
+		let response: DataviewQueryResponse<DataviewResult>;
 		try {
-			const response = await window.maestro.dataview.query({ filePath, source: code, agentId });
-			return { ...response, result: reviveDataviewResult(response.result) };
+			response = await window.maestro.dataview.query({ filePath, source: code, agentId, language });
 		} catch (error) {
 			throw new Error(ipcErrorMessage(error));
 		}
-	}, [agentId, filePath, code]);
-	const { data, error, loading, refreshing } = useLiveDataviewResult(key, fetchResult);
+		// An error is not worth keeping: the next open should try again.
+		if (cacheKey && response.result.kind !== 'error') {
+			window.maestro.dataview
+				.renderCachePut({ ...cacheKey, value: response })
+				.catch((error) =>
+					logger.warn(`Dataview render cache write failed: ${ipcErrorMessage(error)}`, 'Dataview')
+				);
+		}
+		return reviveResponse(response);
+	}, [agentId, filePath, code, language, cacheKey]);
+	const saved = useMemo(
+		() =>
+			cacheKey
+				? {
+						version: cacheKey.contentHash,
+						read: async (): Promise<DataviewBlockData | null> => {
+							const hit = await window.maestro.dataview.renderCacheGet(cacheKey);
+							// Revision -1: a change event from an index opened since then still re-runs the query.
+							return isCachedQueryResponse(hit) ? reviveResponse({ ...hit, revision: -1 }) : null;
+						},
+					}
+				: undefined,
+		[cacheKey]
+	);
+	const { data, error, loading, refreshing, refresh } = useLiveDataviewResult(
+		key,
+		fetchResult,
+		saved
+	);
+	const onTaskWritten = useCallback(() => void refresh(), [refresh]);
 
 	// The Fast tier routes clicks on anchors from its container; result links are
 	// handled here already, so a second handler must not open them again.
@@ -112,14 +196,26 @@ function DataviewQueryView({
 		body = (
 			<DataviewRefreshing theme={theme} refreshing={refreshing}>
 				<DataviewValueProvider root={data.root} theme={theme}>
-					<DataviewResultView data={data} theme={theme} doc={doc} />
+					<TaskWrittenContext.Provider value={onTaskWritten}>
+						<DataviewResultView
+							data={data}
+							theme={theme}
+							doc={doc}
+							showTaskSource={language === 'tasks'}
+						/>
+					</TaskWrittenContext.Provider>
 				</DataviewValueProvider>
 			</DataviewRefreshing>
 		);
 	} else if (error && !loading) {
 		body = <DataviewErrorCallout theme={theme} message={error} />;
 	} else {
-		body = <DataviewSkeleton theme={theme} ariaLabel="Running Dataview query" />;
+		body = (
+			<DataviewSkeleton
+				theme={theme}
+				ariaLabel={language === 'tasks' ? 'Running Tasks query' : 'Running Dataview query'}
+			/>
+		);
 	}
 
 	return (
@@ -155,10 +251,13 @@ function DataviewResultView({
 	data,
 	theme,
 	doc,
+	showTaskSource,
 }: {
 	data: DataviewBlockData;
 	theme: Theme;
 	doc: DataviewDocumentScope;
+	/** Follow each task with a link to its note, as Obsidian Tasks lists them. */
+	showTaskSource: boolean;
 }) {
 	const { result } = data;
 	switch (result.kind) {
@@ -228,7 +327,9 @@ function DataviewResultView({
 					total={result.total}
 					warnings={result.warnings}
 				>
-					<TaskGroups groups={result.groups as unknown[]} theme={theme} data={data} doc={doc} />
+					<TaskSourceContext.Provider value={showTaskSource}>
+						<TaskGroups groups={result.groups as unknown[]} theme={theme} data={data} doc={doc} />
+					</TaskSourceContext.Provider>
 				</ResultFrame>
 			);
 	}
@@ -325,6 +426,9 @@ function TaskGroups({
 	return <TaskList items={groups as TaskItem[]} theme={theme} data={data} doc={doc} />;
 }
 
+/** Whether a task list follows each task with a link to its note. */
+const TaskSourceContext = createContext(false);
+
 function taskKey(item: TaskItem, fallback: number): string {
 	return typeof item.path === 'string' && typeof item.line === 'number'
 		? `${item.path}:${item.line}`
@@ -381,13 +485,23 @@ function TaskListItem({
 	const line = typeof item.line === 'number' ? item.line + 1 : null;
 	const path = typeof item.path === 'string' ? item.path : null;
 	const text = typeof item.text === 'string' ? item.text : '';
+	const showSource = useContext(TaskSourceContext);
+	const onTaskWritten = useContext(TaskWrittenContext);
 	const toggle = useCallback(
-		(sourceLine: number): Promise<boolean> => {
-			if (path === null) return Promise.resolve(false);
-			return toggleDataviewResultTask(doc.toggleOwnTask, data, { path, line: sourceLine, text });
+		async (sourceLine: number): Promise<boolean> => {
+			if (path === null) return false;
+			const written = await toggleDataviewResultTask(doc.toggleOwnTask, data, {
+				path,
+				line: sourceLine,
+				text,
+			});
+			// The result on screen (and the copy kept on disk) still has the old box; answer again.
+			if (written) onTaskWritten?.();
+			return written;
 		},
-		[path, text, data, doc]
+		[path, text, data, doc, onTaskWritten]
 	);
+	const source = useMemo(() => (showSource && path ? Link.file(path) : null), [showSource, path]);
 	return (
 		<li
 			className={isTask ? 'task-list-item' : undefined}
@@ -404,6 +518,13 @@ function TaskListItem({
 				</>
 			)}
 			<DataviewMarkdown text={text} />
+			{source && (
+				<span data-dataview-task-source="" style={{ fontSize: '0.85em', opacity: 0.75 }}>
+					{' ('}
+					<DataviewValue value={source} />
+					{')'}
+				</span>
+			)}
 			{children.length > 0 && <TaskList items={children} theme={theme} data={data} doc={doc} />}
 		</li>
 	);

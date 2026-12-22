@@ -158,6 +158,11 @@ export interface PromptedToolCall {
 	id: string;
 	name: string;
 	input: Record<string, unknown>;
+	/**
+	 * The subagent type that made the call ('' when its meta did not say), or
+	 * absent for the main thread. A box names the subagent it asks for.
+	 */
+	agent?: string;
 }
 
 // Calls that never ask for permission themselves: a Task's own tool calls ask.
@@ -168,15 +173,28 @@ const NEVER_PROMPTING_TOOLS = new Set(['Task', 'Agent']);
 const BASH_TITLE_ROW_REGEX = /^\s*Bash command\s*$/;
 // A subagent's call carries its agent in the title: "Bash command · from the
 // general-purpose agent".
-const SUBAGENT_TITLE_SUFFIX_REGEX = /\s+·\s+from the .+ agent\s*$/;
+const SUBAGENT_TITLE_SUFFIX_REGEX = /\s+·\s+from the (.+) agent\s*$/;
 const FILE_WRITE_TITLE_ROW_REGEX = /^\s*(?:Create|Edit|Overwrite) file\s*$/;
+const MCP_BOX_TITLE_ROW_REGEX = /^\s*Tool use\s*$/;
 const FILE_WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+// The file tools measured to draw one of those titles (claude 2.1.353).
+const FILE_BOX_TOOLS = new Set(['Write', 'Edit', 'MultiEdit']);
 // An MCP tool's box: "<server> <em dash> <Tool> Tool: (MCP)" over one
 // "key: value" row per argument (a long value continues on boxed rows).
 const MCP_TITLE_ROW_REGEX = /^\s*(.+?)\s+\u2014\s+(.+?)(?:\s+Tool:)?\s*\(MCP\)\s*$/;
 const MCP_TOOL_NAME_REGEX = /^mcp__(.+?)__(.+)$/;
 const MCP_ARG_ROW_REGEX = /^ (?![\s│])("[^"]*"|[^\s:"]+):(?:\s(.*))?$/;
 const FILE_INPUT_KEYS = ['file_path', 'notebook_path', 'path'];
+// Text a box draws its frame with, the mark of a cut value, and characters a
+// terminal does not show as written (control and format characters, such as a
+// zero-width space or a bidi override, a lone surrogate, a private-use or an
+// unassigned code point, which a terminal draws as it likes). A call whose
+// shown text holds any of
+// them could fake the box's layout, or not equal its own box, and so leave a
+// decoy call the only one that matches. A command may hold tabs and newlines;
+// a path may not.
+const BOX_TEXT_HAZARD_REGEX = /[─╌│…\u{FFFD}\p{Cf}\p{Cs}\p{Co}\p{Cn}]|(?![\t\n])\p{Cc}/u;
+const PATH_HAZARD_REGEX = /[\t\n]/;
 const TARGET_INPUT_KEYS = ['url', 'query', 'pattern'];
 // What sits in front of a command row: one space, or " │ ".
 const COMMAND_ROW_PREFIX_REGEX = /^\s?(?:\s*│\s?)?/;
@@ -185,8 +203,15 @@ const COMMAND_ROW_PREFIX_REGEX = /^\s?(?:\s*│\s?)?/;
 // what the call acts on, then the command, the arguments or a diff.
 const SECTION_RULE_ROW_REGEX = /^\s*╌{5,}/;
 
+/**
+ * Text as compared with the box: without whitespace (a wrap can drop or add
+ * it), the box's side rule, combining marks or default-ignorable characters
+ * (a terminal may draw them, merge them or drop them). Both sides lose the
+ * same characters, so a call still equals its own box, and a decoy that
+ * differs only in them is ambiguous with it.
+ */
 function flatPromptText(text: string): string {
-	return text.replace(/[\s│]+/g, '');
+	return text.replace(/[\s│\p{M}\p{Default_Ignorable_Code_Point}]+/gu, '');
 }
 
 function alnumLower(text: string): string {
@@ -269,13 +294,26 @@ function promptShows(
 ): PromptedToolCall | null {
 	const sections = boxSections(rows);
 	const top = sections[0].filter((row) => row.trim() !== '');
-	const title = (top[0] ?? '').replace(SUBAGENT_TITLE_SUFFIX_REGEX, '');
+	// The box's kind and thread come from its title row alone: claude writes
+	// it, the model does not. A call matches only a box of its own thread (the
+	// main thread's, or its subagent type's), so another thread's call can
+	// never stand in for one that is not recorded yet.
+	const titleRow = top[0] ?? '';
+	const boxAgent = SUBAGENT_TITLE_SUFFIX_REGEX.exec(titleRow)?.[1];
+	if (boxAgent === undefined ? call.agent !== undefined : !sameAgent(call.agent, boxAgent)) {
+		return null;
+	}
+	const title = titleRow.replace(SUBAGENT_TITLE_SUFFIX_REGEX, '');
 	const isBash = call.name === 'Bash';
 	const mcpName = MCP_TOOL_NAME_REGEX.exec(call.name);
-	const mcpTitle = top.map((row) => MCP_TITLE_ROW_REGEX.exec(row)).find((m) => m !== null);
+	const mcpTitle = MCP_BOX_TITLE_ROW_REGEX.test(title)
+		? MCP_TITLE_ROW_REGEX.exec(top[1] ?? '')
+		: null;
 	if (BASH_TITLE_ROW_REGEX.test(title) !== isBash) return null;
-	if ((mcpTitle !== undefined) !== (mcpName !== null)) return null;
-	if (FILE_WRITE_TITLE_ROW_REGEX.test(title) && !FILE_WRITE_TOOLS.has(call.name)) return null;
+	if ((mcpTitle !== null) !== (mcpName !== null)) return null;
+	const fileTitle = FILE_WRITE_TITLE_ROW_REGEX.test(title);
+	if (fileTitle && !FILE_WRITE_TOOLS.has(call.name)) return null;
+	if (!fileTitle && FILE_BOX_TOOLS.has(call.name)) return null;
 
 	if (mcpName && mcpTitle) {
 		if (alnumLower(mcpTitle[1]) !== alnumLower(mcpName[1])) return null;
@@ -307,11 +345,19 @@ function promptShows(
 		return { ...call, input: { ...call.input, command: rewritten } };
 	}
 
-	const pathRow = top[1]?.trim() ?? '';
+	// A long path wraps, every row under the title part of it, and a wrap can
+	// drop a space: both sides are compared without whitespace, so a call always
+	// matches its own box and a decoy that differs only in spaces is ambiguous.
+	// Each side is resolved first (the working directory may hold a space too).
+	const pathRow = top
+		.slice(1)
+		.map((row) => row.trim())
+		.join('');
+	const shownPath = pathRow === '' ? '' : flatPromptText(resolveShownPath(pathRow, cwd));
 	for (const key of FILE_INPUT_KEYS) {
 		const value = call.input[key];
-		if (typeof value !== 'string' || value === '' || pathRow === '') continue;
-		if (resolveShownPath(pathRow, cwd) === resolveShownPath(value, cwd)) return call;
+		if (typeof value !== 'string' || value.trim() === '' || shownPath === '') continue;
+		if (flatPromptText(resolveShownPath(value, cwd)) === shownPath) return call;
 	}
 	const boxRows = rows.map((row) => flatPromptText(row));
 	const shownTarget = TARGET_INPUT_KEYS.some((key) => {
@@ -325,6 +371,56 @@ function promptShows(
 }
 
 /**
+ * Whether a call's thread is the subagent a box names. A subagent whose type
+ * its meta did not give ('') may be any of them, so it stays a candidate and
+ * the ambiguity rule weighs it.
+ */
+function sameAgent(agent: string | undefined, boxAgent: string): boolean {
+	if (agent === undefined) return false;
+	return agent === '' || flatPromptText(agent) === flatPromptText(boxAgent);
+}
+
+/**
+ * Whether a path holds a segment whose meaning changes once whitespace and
+ * ignorable characters are stripped (" ..", "a ", a lone mark), where the
+ * box's path and the call's could resolve apart.
+ */
+function pathChangesWhenFlat(text: string): boolean {
+	return text.split(/[\\/]/).some((segment) => {
+		if (segment !== segment.trim()) return true;
+		const flat = flatPromptText(segment);
+		return flat !== segment && ['', '.', '..', '~'].includes(flat);
+	});
+}
+
+/** Every string in a value, however deep. */
+function stringsIn(value: unknown): string[] {
+	if (typeof value === 'string') return [value];
+	if (Array.isArray(value)) return value.flatMap(stringsIn);
+	if (value && typeof value === 'object') {
+		return Object.entries(value).flatMap(([key, inner]) => [key, ...stringsIn(inner)]);
+	}
+	return [];
+}
+
+/**
+ * Whether the text of a call that its box shows, and the matcher reads, holds
+ * box frame characters, a cut mark or control characters. A file tool's box
+ * shows its path above the frame and its content below, where nothing is read.
+ */
+function showsHazardousText(call: PromptedToolCall): boolean {
+	const paths = FILE_INPUT_KEYS.flatMap((key) => stringsIn(call.input[key]));
+	if (paths.some((text) => PATH_HAZARD_REGEX.test(text) || pathChangesWhenFlat(text))) {
+		return true;
+	}
+	const shown = [
+		...(FILE_WRITE_TOOLS.has(call.name) ? paths : stringsIn(call.input)),
+		...(call.agent ? [call.agent] : []),
+	];
+	return shown.some((text) => BOX_TEXT_HAZARD_REGEX.test(text));
+}
+
+/**
  * The open call a prompt asks about, as the prompt shows it, or null when the
  * screen does not say which.
  *
@@ -332,8 +428,9 @@ function promptShows(
  * findPromptedCall in index.ts), where the prompt's own call is always
  * present: a call matches only on positive evidence (see promptShows), one
  * match is the call, and several are only one call when they are the same
- * call twice (same tool, same input). Every other case is null, and the
- * prompt is refused: asking the user about another call would approve one
+ * call twice (same tool, same input). While any open call's shown text could
+ * fake the box (see showsHazardousText), nothing matches. Every other case is
+ * null, and the prompt is refused: asking the user about another call would approve one
  * they never saw. A Bash call whose command a hook rewrote comes back with
  * the shown command, which is what runs.
  */
@@ -343,9 +440,12 @@ export function matchPromptedCall(
 	cwd: string
 ): PromptedToolCall | null {
 	const rows = body.split('\n');
+	const candidates = calls.filter((call) => !NEVER_PROMPTING_TOOLS.has(call.name));
+	// The ambiguity rule holds only while each call matches its own box. Text
+	// that could fake the box's frame breaks that, so it stops every match.
+	if (candidates.some(showsHazardousText)) return null;
 	const matched: Array<{ call: PromptedToolCall; shown: PromptedToolCall }> = [];
-	for (const call of calls) {
-		if (NEVER_PROMPTING_TOOLS.has(call.name)) continue;
+	for (const call of candidates) {
 		const shown = promptShows(call, rows, cwd);
 		if (shown) matched.push({ call, shown });
 	}
