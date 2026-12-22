@@ -171,6 +171,7 @@ import {
 } from './stores/groupChatStore';
 import { useBatchStore } from './stores/batchStore';
 import { registerAutoRunLauncher, registerBatchResumer } from './services/batchResumer';
+import { registerSessionResumer } from './services/sessionResumer';
 import { registerMaestroBuiltinCommandHandlers } from './services/maestroBuiltinCommands';
 import {
 	registerBatchedOutputFlush,
@@ -1791,6 +1792,12 @@ function MaestroConsoleInner() {
 		registerBatchResumer(resumeAutoRunAfterError);
 		return () => registerBatchResumer(null);
 	}, [resumeAutoRunAfterError]);
+
+	// Search reopens a tab it only knows from History through the same resume.
+	useEffect(() => {
+		registerSessionResumer(handleResumeSession);
+		return () => registerSessionResumer(null);
+	}, [handleResumeSession]);
 
 	// The programme's "Finish the last task" starts a run through the same launch.
 	// Every window registers its own: the click happens in whichever window shows it.

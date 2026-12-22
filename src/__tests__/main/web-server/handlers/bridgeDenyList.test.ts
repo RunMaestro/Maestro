@@ -39,6 +39,9 @@ describe('remote method inventory', () => {
 	it('lets a browser client count Auto Run tasks, or its Run button never enables', () => {
 		expect(isRemoteMethodAllowed('autorun:countTasks')).toBe(true);
 	});
+	it("lets a browser client read History's tab names, or Search finds no History tabs there", () => {
+		expect(isRemoteMethodAllowed('history:listTabNames')).toBe(true);
+	});
 	it('lets a browser client close, raise, and follow the Curtains', () => {
 		for (const channel of ['curtains:getState', 'curtains:setClosed', 'curtains:toggle']) {
 			expect(isRemoteMethodAllowed(channel)).toBe(true);

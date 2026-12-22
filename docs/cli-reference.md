@@ -1608,25 +1608,28 @@ Revoke a prompt link so it never runs again (accepts a unique id prefix)
 
 ## `maestro-cli search`
 
-Search every agent's messages and jump to one (the modal: `open search`)
+Search every agent's messages and tab names and jump to one (the modal: `open search`)
 
 ## `maestro-cli search search <query...>`
 
-Search every agent's messages, newest first; each hit ends with the ids `search open` takes
+Search every agent's messages and tab names (open, closed, and History's), newest first; each hit ends with the ids `search open` takes
 
-| Option                        | Description                                                                                                                                                                         | Default |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| `--regex`                     | Treat the query as a regular expression                                                                                                                                             | -       |
-| `--case-sensitive`            | Match case exactly                                                                                                                                                                  | -       |
-| `--agent <id>`                | Only this agent (id, name, or unique prefix; comma list or repeat)                                                                                                                  | `[]`    |
-| `--filter <dimension=value>`  | Only hits with this facet, as the rail sets it: group, provider, host, speaker (you, agent, thinking, tool, error, other) or when (today, week, month, older); comma list or repeat | `[]`    |
-| `--exclude <dimension=value>` | Drop hits with this facet (same dimensions as --filter); comma list or repeat                                                                                                       | `[]`    |
-| `--limit <n>`                 | Most hits to return (default 50, at most 500)                                                                                                                                       | -       |
-| `--json`                      | Output as JSON (for scripting)                                                                                                                                                      | -       |
+| Option                        | Description                                                                                                                                                                    | Default |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------- |
+| `--regex`                     | Treat the query as a regular expression                                                                                                                                        | -       |
+| `--case-sensitive`            | Match case exactly                                                                                                                                                             | -       |
+| `--agent <id>`                | Only this agent (id, name, or unique prefix; comma list or repeat)                                                                                                             | `[]`    |
+| `--filter <dimension=value>`  | Only hits with this facet, as the rail sets it: group, provider, host, speaker (you, agent, thinking, tool, error, other) or tab (open, closed, history); comma list or repeat | `[]`    |
+| `--exclude <dimension=value>` | Drop hits with this facet (same dimensions as --filter); comma list or repeat                                                                                                  | `[]`    |
+| `--in <scope>`                | What to search: all (default), messages, or tabs (tab names only)                                                                                                              | -       |
+| `--since <time>`              | Only hits at or after this time: 30m, 2h, 7d, 1w, an ISO date, or epoch (the time strip)                                                                                       | -       |
+| `--until <time>`              | Only hits at or before this time (same forms as --since)                                                                                                                       | -       |
+| `--limit <n>`                 | Most message hits, and most tab hits, to return (default 50, at most 500)                                                                                                      | -       |
+| `--json`                      | Output as JSON (for scripting)                                                                                                                                                 | -       |
 
-## `maestro-cli search open <agentId> <tabId> <logId>`
+## `maestro-cli search open <agentId> <tab> [logId]`
 
-Jump the desktop to one message, reopening its tab first when it was closed
+Jump the desktop to one message, or (no logId) to one tab: TAB is a tab id, or the session id of a tab only History remembers. A closed tab is reopened, a History tab resumed
 
 | Option           | Description                                              | Default |
 | ---------------- | -------------------------------------------------------- | ------- |

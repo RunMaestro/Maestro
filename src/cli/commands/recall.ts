@@ -1,12 +1,13 @@
-// Recall commands - search the messages of every agent, and jump the desktop to
-// one of them. The CLI half of the Recall modal (an Encore Feature).
+// Search commands (`maestro-cli search`, formerly `recall`) - search the
+// messages and tab names of every agent, and jump the desktop to one of them.
+// The CLI half of the Search modal.
 //
 // The corpus lives in the desktop renderer, so both verbs ride the one
 // `recall_command` message and run the same service the modal uses
 // (`src/renderer/services/recall.ts`), the same round trip as `tab closed` /
 // `tab reopen`. The CLI never keeps a second copy of anyone's messages.
 //
-// `recall open` exists to move the view (it is the modal's Enter on a hit), so
+// `search open` exists to move the view (it is the modal's Enter on a hit), so
 // it takes no `--background`: in the background it would do nothing at all.
 
 import { withMaestroClient } from '../services/maestro-client';
@@ -19,14 +20,19 @@ import {
 import { formatSuccess } from '../output/formatter';
 import { formatRelativeTime } from '../../shared/formatters';
 import { collapseWhitespace } from '../../shared/stringUtils';
+import { parseTimeInput } from '../../shared/timeInput';
 import {
 	RECALL_DEFAULT_CLI_LIMIT,
 	RECALL_MAX_CLI_LIMIT,
+	RECALL_SCOPES,
+	isRecallScope,
 	normalizeRecallCommandResult,
 	parseRecallFilterArgs,
 	type RecallCommandRequest,
 	type RecallCommandResult,
+	type RecallScope,
 	type RecallWireHit,
+	type RecallWireTabHit,
 } from '../../shared/recallCommands';
 
 /**
@@ -45,6 +51,11 @@ export interface RecallSearchOptions {
 	filter?: string[];
 	/** `dimension=value` facets to drop (the rail's exclude); repeatable. */
 	exclude?: string[];
+	/** all, messages, or tabs. */
+	in?: string;
+	/** `30m`, `2h`, `7d`, an ISO date, or epoch: as `parseTimeInput()` reads them. */
+	since?: string;
+	until?: string;
 	limit?: string;
 	json?: boolean;
 }
@@ -77,7 +88,7 @@ async function sendRecallCommand(
 	const result = normalizeRecallCommandResult(raw);
 	// Outside the try, so the desktop's own refusal ("Recall is off", "no such
 	// message") is what gets reported rather than being re-caught and re-worded.
-	if (!result.success) return failCommand(result.error || 'Recall failed', json);
+	if (!result.success) return failCommand(result.error || 'Search failed', json);
 	return result;
 }
 
@@ -105,7 +116,43 @@ function parseLimit(raw: string | undefined, json?: boolean): number {
 	return limit;
 }
 
-/** One hit as one line, with the ids `recall open` takes at the end. */
+/** `--in` as typed -> a scope, or exit. */
+function parseScope(raw: string | undefined, json?: boolean): RecallScope | undefined {
+	if (raw === undefined) return undefined;
+	const scope = raw.trim().toLowerCase();
+	if (!isRecallScope(scope)) {
+		return failCommand(`Invalid --in "${raw}". Use one of: ${RECALL_SCOPES.join(', ')}.`, json);
+	}
+	return scope;
+}
+
+/** `--since` / `--until` as typed -> epoch ms, or exit. */
+function parseTimeFlag(
+	flag: 'since' | 'until',
+	raw: string | undefined,
+	now: number,
+	json?: boolean
+): number | undefined {
+	if (raw === undefined) return undefined;
+	const ms = parseTimeInput(raw, now);
+	if (ms === null) {
+		return failCommand(
+			`Invalid --${flag} "${raw}". Use 30m, 2h, 7d, 1w, an ISO date, or an epoch time.`,
+			json
+		);
+	}
+	return ms;
+}
+
+/** One tab hit as one line, with the ids `search open` takes at the end. */
+export function describeRecallTabHit(hit: RecallWireTabHit): string {
+	const when = hit.lastActivity > 0 ? formatRelativeTime(hit.lastActivity) : 'unknown time';
+	const ref = hit.tabId ?? hit.agentSessionId ?? '';
+	const unit = hit.state === 'history' ? 'History entries' : 'messages';
+	return `${when}  ${hit.agentName || hit.agentId} / tab "${hit.tabName}" (${hit.state}, ${hit.turnCount} ${unit})  [${hit.agentId} ${ref}]`;
+}
+
+/** One hit as one line, with the ids `search open` takes at the end. */
 export function describeRecallHit(hit: RecallWireHit): string {
 	const when = hit.timestamp > 0 ? formatRelativeTime(hit.timestamp) : 'unknown time';
 	const tab = `${hit.tabName || 'Untitled tab'}${hit.closed ? ' (closed)' : ''}`;
@@ -115,8 +162,8 @@ export function describeRecallHit(hit: RecallWireHit): string {
 }
 
 /**
- * `maestro-cli recall search <query...>` - search every agent's messages (or
- * only `--agent`'s), newest first. No hits is an answer, not an error.
+ * `maestro-cli search <query...>` - search every agent's messages and tab names
+ * (or only `--agent`'s), newest first. No hits is an answer, not an error.
  */
 export async function recallSearch(
 	queryWords: string[],
@@ -129,12 +176,22 @@ export async function recallSearch(
 	const parsedFilters = parseRecallFilterArgs(options.filter, options.exclude);
 	if (!parsedFilters.ok) return failCommand(parsedFilters.error, options.json);
 	const { filters } = parsedFilters;
+	const scope = parseScope(options.in, options.json);
+	const now = Date.now();
+	const since = parseTimeFlag('since', options.since, now, options.json);
+	const until = parseTimeFlag('until', options.until, now, options.json);
+	if (since !== undefined && until !== undefined && since > until) {
+		return failCommand('--since is later than --until', options.json);
+	}
 
 	const result = await sendRecallCommand(
 		{
 			action: 'search',
 			query,
 			limit,
+			...(scope ? { scope } : {}),
+			...(since !== undefined ? { since } : {}),
+			...(until !== undefined ? { until } : {}),
 			...(options.regex ? { regex: true } : {}),
 			...(options.caseSensitive ? { caseSensitive: true } : {}),
 			...(agentIds ? { agentIds } : {}),
@@ -144,7 +201,10 @@ export async function recallSearch(
 	);
 	const hits = [...(result.hits ?? [])].sort((a, b) => b.timestamp - a.timestamp);
 	const totalMatches = result.totalMatches ?? hits.length;
-	const truncated = result.truncated ?? totalMatches > hits.length;
+	const tabHits = [...(result.tabHits ?? [])].sort((a, b) => b.lastActivity - a.lastActivity);
+	const totalTabMatches = result.totalTabMatches ?? tabHits.length;
+	const truncated =
+		result.truncated ?? (totalMatches > hits.length || totalTabMatches > tabHits.length);
 
 	if (options.json) {
 		console.log(
@@ -154,6 +214,8 @@ export async function recallSearch(
 					query,
 					hits,
 					totalMatches,
+					tabHits,
+					totalTabMatches,
 					truncated,
 					...(result.agentCount !== undefined ? { agentCount: result.agentCount } : {}),
 				},
@@ -163,36 +225,49 @@ export async function recallSearch(
 		);
 		return;
 	}
-	if (hits.length === 0) {
-		console.log(`No messages match "${query}"`);
+	if (hits.length === 0 && tabHits.length === 0) {
+		const what =
+			scope === 'tabs' ? 'tab names' : scope === 'messages' ? 'messages' : 'messages or tab names';
+		console.log(`No ${what} match "${query}"`);
 		return;
 	}
-	for (const hit of hits) console.log(describeRecallHit(hit));
+	if (tabHits.length > 0) {
+		console.log('Tabs:');
+		for (const hit of tabHits) console.log(`  ${describeRecallTabHit(hit)}`);
+		console.log(`${totalTabMatches} tab${totalTabMatches === 1 ? '' : 's'}`);
+		if (hits.length > 0) console.log('Messages:');
+	}
+	const indent = tabHits.length > 0 ? '  ' : '';
+	for (const hit of hits) console.log(`${indent}${describeRecallHit(hit)}`);
 	const agents = result.agentCount !== undefined ? ` across ${result.agentCount} agent(s)` : '';
+	if (scope !== 'tabs') {
+		console.log(`${totalMatches} message match${totalMatches === 1 ? '' : 'es'}${agents}`);
+	}
+	if (truncated) console.log(`Showing the newest (raise --limit, up to ${RECALL_MAX_CLI_LIMIT})`);
 	console.log(
-		`${totalMatches} match${totalMatches === 1 ? '' : 'es'}${agents}` +
-			(truncated
-				? `, showing the newest ${hits.length} (raise --limit, up to ${RECALL_MAX_CLI_LIMIT})`
-				: '')
+		'Open a message with: maestro-cli search open <agentId> <tabId> <logId>; a tab with: maestro-cli search open <agentId> <tab>'
 	);
-	console.log('Open one with: maestro-cli recall open <agentId> <tabId> <logId>');
 }
 
 /**
- * `maestro-cli recall open <agentId> <tabId> <logId>` - take the desktop to
- * that message, reopening its tab first when it was closed. `--query` seeds
- * the tab's Find bar so every match stays highlighted.
+ * `maestro-cli search open <agentId> <tab> [logId]` - take the desktop to that
+ * message, reopening its tab first when it was closed. `--query` seeds the
+ * tab's Find bar so every match stays highlighted. Without a logId it opens
+ * the tab itself: TAB is a tab id, or the session id of a tab only History
+ * remembers (resumed into a new tab).
  */
 export async function recallOpen(
 	agent: string,
 	tabId: string,
-	logId: string,
+	logId: string | undefined,
 	options: RecallOpenOptions
 ): Promise<void> {
 	const agentId = resolveAgentOrFail(agent, options.json);
 	const tab = tabId.trim();
+	if (!tab) failCommand('search open needs a tab id', options.json);
+	if (logId === undefined) return openTab(agentId, tab, options.json);
 	const log = logId.trim();
-	if (!tab || !log) failCommand('recall open needs a tab id and a message id', options.json);
+	if (!log) failCommand('search open needs a message id', options.json);
 	const query = options.query?.trim();
 
 	const result = await sendRecallCommand(
@@ -218,4 +293,21 @@ export async function recallOpen(
 				(opened.reopened ? ' (reopened the closed tab first)' : '')
 		)
 	);
+}
+
+/** `search open <agentId> <tab>`: the tab itself, however it has to come back. */
+async function openTab(agentId: string, tab: string, json?: boolean): Promise<void> {
+	const result = await sendRecallCommand({ action: 'openTab', agentId, tab }, json);
+	const opened = result.openedTab ?? { agentId, tabId: tab, via: 'open' as const };
+	if (json) {
+		console.log(JSON.stringify({ success: true, ...opened }));
+		return;
+	}
+	const how =
+		opened.via === 'reopened'
+			? ' (reopened the closed tab first)'
+			: opened.via === 'resumed'
+				? ' (resumed from History into a new tab)'
+				: '';
+	console.log(formatSuccess(`Opened tab ${opened.tabId} of ${opened.agentId}${how}`));
 }

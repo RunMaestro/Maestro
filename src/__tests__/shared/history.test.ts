@@ -34,6 +34,8 @@ import {
 	createHistorySearchMatcher,
 	historySummaryLine,
 	clampHistoryEntry,
+	summarizeHistoryTabs,
+	HISTORY_TAB_TURN_MAX_CHARS,
 	MAX_HISTORY_SUMMARY_STORED_CHARS,
 	MAX_HISTORY_FULL_RESPONSE_STORED_CHARS,
 	type HistoryFileData,
@@ -791,5 +793,57 @@ describe('History list helpers', () => {
 			historyOffsetForTimestamp(list, 150);
 			expect(ids(list)).toEqual(['a', 'b']);
 		});
+	});
+});
+
+describe('summarizeHistoryTabs', () => {
+	it('folds entries into one row per named conversation, newest first, with its ends', () => {
+		const entries = [1, 2, 3, 4, 5].map((n) =>
+			createMockEntry({
+				agentSessionId: 'sess-a',
+				sessionName: n === 5 ? 'Renamed plan' : 'Plan',
+				timestamp: n * 1000,
+				summary: `step ${n}`,
+			})
+		);
+		entries.push(
+			createMockEntry({
+				agentSessionId: 'sess-b',
+				sessionName: 'Other',
+				timestamp: 9000,
+				summary: 'only one',
+			})
+		);
+		const [b, a] = summarizeHistoryTabs(entries);
+		expect(a).toMatchObject({
+			agentSessionId: 'sess-a',
+			name: 'Renamed plan',
+			firstTimestamp: 1000,
+			lastTimestamp: 5000,
+			entryCount: 5,
+		});
+		expect(a.first.map((t) => t.summary)).toEqual(['step 1', 'step 2']);
+		expect(a.last.map((t) => t.summary)).toEqual(['step 4', 'step 5']);
+		// One entry is the opening edge; the closing edge never repeats it.
+		expect(b).toMatchObject({ agentSessionId: 'sess-b', entryCount: 1 });
+		expect(b.first).toHaveLength(1);
+		expect(b.last).toEqual([]);
+	});
+
+	it('skips entries with no session or no name, and Cue runs', () => {
+		expect(
+			summarizeHistoryTabs([
+				createMockEntry({ sessionName: 'No session' }),
+				createMockEntry({ agentSessionId: 'sess-c', sessionName: '  ' }),
+				createMockEntry({ agentSessionId: 'sess-d', sessionName: 'Cue run', type: 'CUE' }),
+			])
+		).toEqual([]);
+	});
+
+	it('cuts a long summary to a preview line', () => {
+		const [row] = summarizeHistoryTabs([
+			createMockEntry({ agentSessionId: 's', sessionName: 'Long', summary: 'word '.repeat(500) }),
+		]);
+		expect(row.first[0].summary.length).toBeLessThanOrEqual(HISTORY_TAB_TURN_MAX_CHARS + 1);
 	});
 });

@@ -1,11 +1,12 @@
 /**
- * Recall service: the store side of the all-agents search. The Recall modal and
- * `maestro-cli recall` both come through here, so the corpus, the search and the
- * jump exist once. The pure core is `utils/recallSearch.ts`; the design record is
- * `docs/recall-spec.md`.
+ * Search service (internally Recall): the store side of the all-agents search.
+ * The Search modal and `maestro-cli search` both come through here, so the
+ * corpus, the search, the jump and the tab open exist once. The pure core is
+ * `utils/recallSearch.ts`; the design record is `docs/recall-spec.md`.
  */
 import type { LogEntry, Session } from '../types';
 import type { SshRemoteConfig } from '../../shared/types';
+import type { HistoryTabSummary } from '../../shared/history';
 import { filterLiveAgents } from '../../shared/agentVisibility';
 import { isExpectedBridgeError } from '../../shared/bridgeError';
 import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
@@ -15,7 +16,9 @@ import {
 	RECALL_DEFAULT_CLI_LIMIT,
 	type RecallCommandRequest,
 	type RecallCommandResult,
+	type RecallOpenTabOutcome,
 	type RecallWireHit,
+	type RecallWireTabHit,
 } from '../../shared/recallCommands';
 import { useSessionStore } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
@@ -36,10 +39,12 @@ import {
 	type RecallCorpusAgent,
 	type RecallHit,
 	type RecallHostInfo,
+	type RecallTabHit,
 } from '../utils/recallSearch';
 import { jumpToAgent } from './agentNavigation';
 import { runRemoteClosedTabCommand } from './closedTabCommands';
 import { ipcCache } from './ipcWrapper';
+import { getSessionResumer } from './sessionResumer';
 
 /** SSH remote id to its display name, filled by `refreshRecallHostNames()`. */
 const sshRemoteNames = new Map<string, string>();
@@ -142,8 +147,47 @@ export async function loadDeferredRecallSessions(options?: {
 	return result;
 }
 
+export type RecallHistoryTabs = ReadonlyMap<string, readonly HistoryTabSummary[]>;
+
+/**
+ * Every named conversation each live agent's History remembers, for tab hits
+ * on tabs long gone from the closed-tab stack. One IPC call per agent, folded
+ * in the main process. A failed read leaves that agent's History tabs out:
+ * open and closed tabs still match.
+ */
+export async function loadRecallHistoryTabs(options?: {
+	isCancelled?: () => boolean;
+}): Promise<Map<string, HistoryTabSummary[]>> {
+	const result = new Map<string, HistoryTabSummary[]>();
+	const listTabNames = window.maestro?.history?.listTabNames;
+	if (!listTabNames) return result;
+	const { sessions } = useSessionStore.getState();
+	const live = filterLiveAgents(sessions, useSettingsStore.getState().encoreFeatures);
+	let reportedUnexpected = false;
+	await Promise.all(
+		live.map(async (session) => {
+			try {
+				const summaries = await listTabNames(session.id);
+				if (options?.isCancelled?.()) return;
+				if (Array.isArray(summaries) && summaries.length) result.set(session.id, summaries);
+			} catch (err) {
+				if (!isExpectedBridgeError(err) && !reportedUnexpected) {
+					reportedUnexpected = true;
+					captureException(err, {
+						extra: { operation: 'recall.loadHistoryTabs', sessionId: session.id },
+					});
+				}
+			}
+		})
+	);
+	return result;
+}
+
 /** The corpus as it stands right now: every live agent's searchable tabs. */
-export function gatherRecallCorpus(deferredHydrated?: DeferredRecallTabLogs): RecallCorpusAgent[] {
+export function gatherRecallCorpus(
+	deferredHydrated?: DeferredRecallTabLogs,
+	historyTabs?: RecallHistoryTabs
+): RecallCorpusAgent[] {
 	const { sessions, groups } = useSessionStore.getState();
 	const live = filterLiveAgents(sessions, useSettingsStore.getState().encoreFeatures);
 	const merged =
@@ -166,7 +210,12 @@ export function gatherRecallCorpus(deferredHydrated?: DeferredRecallTabLogs): Re
 					return { ...session, aiTabs };
 				})
 			: live;
-	return buildRecallCorpus(merged, groups, recallHostInfoFor);
+	return buildRecallCorpus(
+		merged,
+		groups,
+		recallHostInfoFor,
+		(agentId) => historyTabs?.get(agentId) ?? []
+	);
 }
 
 export interface RecallJumpTarget {
@@ -229,6 +278,69 @@ export async function jumpToRecallHit(target: RecallJumpTarget): Promise<RecallJ
 	return { ok: true, tabId, reopened };
 }
 
+export type RecallOpenTabResult =
+	| ({ ok: true } & RecallOpenTabOutcome)
+	| { ok: false; error: string };
+
+/**
+ * Take the user to one tab: switch to it when open, reopen it from the
+ * closed-tab stack, or resume it from its provider session when only History
+ * remembers it. `tab` is a tab id or, for a History-only tab, the provider
+ * session id.
+ */
+export async function openRecallTab(target: {
+	agentId: string;
+	tab: string;
+	/** The name History knew it by, for a tab resumed from History. */
+	tabName?: string;
+}): Promise<RecallOpenTabResult> {
+	const { agentId, tab } = target;
+	const session = useSessionStore.getState().sessions.find((s) => s.id === agentId);
+	if (!session) return { ok: false, error: `Agent not found: ${agentId}` };
+
+	const goTo = (tabId: string, via: RecallOpenTabOutcome['via']): RecallOpenTabResult => {
+		if (!jumpToAgent(agentId, { tabId }))
+			return { ok: false, error: `Agent not found: ${agentId}` };
+		if (!isWebDesktop()) noteDesktopAiTabSelection(agentId, tabId);
+		useUIStore.getState().setActiveFocus('main');
+		return { ok: true, agentId, tabId, via };
+	};
+
+	const openTab = session.aiTabs?.find((t) => t.id === tab || t.agentSessionId === tab);
+	if (openTab) return goTo(openTab.id, 'open');
+
+	const closed = session.unifiedClosedTabHistory?.find(
+		(entry) => entry.type === 'ai' && (entry.tab.id === tab || entry.tab.agentSessionId === tab)
+	);
+	if (closed && closed.type === 'ai') {
+		// Background: this function does the navigation itself, once the tab is back.
+		const result = await runRemoteClosedTabCommand({
+			action: 'reopen',
+			sessionId: agentId,
+			tabId: closed.tab.id,
+			background: true,
+		});
+		if (!result.success || !result.tabId) {
+			return { ok: false, error: result.error ?? `Could not reopen tab ${closed.tab.id}` };
+		}
+		return goTo(result.tabId, 'reopened');
+	}
+
+	// Known only from History: resume the provider session into a new tab.
+	const resume = getSessionResumer();
+	if (!resume) return { ok: false, error: 'This window cannot reopen conversations' };
+	const resumed = await resume(tab, undefined, target.tabName, undefined, undefined, undefined, {
+		targetSessionId: agentId,
+	});
+	if (!resumed) return { ok: false, error: `Could not reopen the conversation ${tab}` };
+	const reopened = useSessionStore
+		.getState()
+		.sessions.find((s) => s.id === agentId)
+		?.aiTabs?.find((t) => t.agentSessionId === tab);
+	if (!reopened) return { ok: false, error: `Could not reopen the conversation ${tab}` };
+	return goTo(reopened.id, 'resumed');
+}
+
 /** `maestro://session/<agent>/tab/<tab>` for a hit, the actions menu's Copy deep link. */
 export function recallHitDeepLink(hit: Pick<RecallHit, 'agentId' | 'tabId'>): string {
 	return buildSessionDeepLink(hit.agentId, hit.tabId);
@@ -253,27 +365,34 @@ export function toRecallWireHit(hit: RecallHit): RecallWireHit {
 	};
 }
 
-/**
- * Run one `maestro-cli recall` command in this window. Refuses while Recall is
- * off, so a stale CLI or a raw bridge message cannot reach a disabled feature.
- */
+export function toRecallWireTabHit(hit: RecallTabHit): RecallWireTabHit {
+	return {
+		agentId: hit.agentId,
+		agentName: hit.agentName,
+		tabId: hit.tabId,
+		tabName: hit.tabName,
+		state: hit.tabState,
+		agentSessionId: hit.agentSessionId,
+		firstActivity: hit.firstTimestamp,
+		lastActivity: hit.timestamp,
+		turnCount: hit.turnCount,
+		group: hit.groupLabel,
+		provider: hit.providerLabel,
+		host: hit.hostLabel,
+	};
+}
+
+/** Run one `maestro-cli search` command in this window. */
 export async function runRemoteRecallCommand(
 	request: RecallCommandRequest
 ): Promise<RecallCommandResult> {
-	if (!useSettingsStore.getState().encoreFeatures.recall) {
-		return {
-			success: false,
-			error:
-				'Recall is off. Turn it on in Settings > Encore Features (maestro-cli encore enable recall).',
-		};
-	}
-
 	if (request.action === 'search') {
-		const [, deferredHydrated] = await Promise.all([
+		const [, deferredHydrated, historyTabs] = await Promise.all([
 			refreshRecallHostNames(),
 			loadDeferredRecallSessions(),
+			request.scope === 'messages' ? Promise.resolve(undefined) : loadRecallHistoryTabs(),
 		]);
-		const corpus = gatherRecallCorpus(deferredHydrated);
+		const corpus = gatherRecallCorpus(deferredHydrated, historyTabs);
 		const resolved = resolveRecallWireFilters(corpus, request.filters);
 		if (!resolved.ok) return { success: false, error: resolved.error };
 		const result = searchRecall(corpus, request.query, {
@@ -281,15 +400,30 @@ export async function runRemoteRecallCommand(
 			caseSensitive: request.caseSensitive,
 			agentIds: request.agentIds,
 			filters: resolved.filters,
+			scope: request.scope,
+			since: request.since,
+			until: request.until,
 			limit: request.limit ?? RECALL_DEFAULT_CLI_LIMIT,
+			tabLimit: request.limit ?? RECALL_DEFAULT_CLI_LIMIT,
 		});
 		if (result.error) return { success: false, error: result.error };
 		return {
 			success: true,
 			hits: result.hits.map(toRecallWireHit),
 			totalMatches: result.totalMatches,
+			tabHits: result.tabHits.map(toRecallWireTabHit),
+			totalTabMatches: result.totalTabMatches,
 			truncated: result.truncated,
 			agentCount: result.agentCount,
+		};
+	}
+
+	if (request.action === 'openTab') {
+		const opened = await openRecallTab({ agentId: request.agentId, tab: request.tab });
+		if (!opened.ok) return { success: false, error: opened.error };
+		return {
+			success: true,
+			openedTab: { agentId: opened.agentId, tabId: opened.tabId, via: opened.via },
 		};
 	}
 

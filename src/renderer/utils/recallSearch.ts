@@ -1,25 +1,31 @@
 /**
- * Recall - the pure core behind the all-agents message search (Opt+Cmd+A).
+ * Search (internally Recall) - the pure core behind the all-agents search
+ * (Opt+Cmd+F).
  *
- * Recall widens cross-tab search (`crossTabSearch.ts`, one agent) to every live
- * agent. It does not match text itself: each agent's tabs go through
- * `searchTabsMessages()`, and this module adds what a multi-agent search needs on
- * top - the corpus (open tabs plus closed tabs that kept their messages), the
- * facet rail (group, agent, provider, host, who said it, when), and one flat
- * newest-first hit list. Design record: `docs/recall-spec.md`.
+ * It widens cross-tab message search (`crossTabSearch.ts`, one agent) to every
+ * live agent. It does not match message text itself: each agent's tabs go
+ * through `searchTabsMessages()`, and this module adds what a multi-agent search
+ * needs on top - the corpus (open tabs, closed tabs that kept their messages,
+ * and every tab name History remembers), tab-name hits, the facet rail (group,
+ * agent, provider, host, who said it, tab state), the time window, the scope
+ * (messages, tabs or both), and newest-first hit lists. Design record:
+ * `docs/recall-spec.md`.
  *
  * Kept free of React and store imports so it stays cheap to unit-test; the
  * store reads live in `services/recall.ts`.
  */
 import type { AITab, LogEntry, Session } from '../types';
 import type { Group } from '../../shared/types';
+import type { HistoryTabSummary } from '../../shared/history';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
-import { startOfLocalDay } from '../../shared/localDay';
 import { compileSearchRegex } from '../components/FilePreview/search/queryMatch';
 import { searchTabsMessages, type CrossTabSearchMatch } from './crossTabSearch';
 import { visibleAiTabs } from './unifiedTabOrderUtils';
+import { getTabDisplayName } from './tabHelpers';
 import {
+	RECALL_SCOPES,
 	RECALL_WIRE_FILTER_DIMENSIONS,
+	type RecallScope,
 	type RecallWireFilterDimension,
 	type RecallWireFilters,
 } from '../../shared/recallCommands';
@@ -28,8 +34,11 @@ import {
 export const RECALL_MAX_RAW_MATCHES = 5000;
 /** Default number of hits handed back after filtering. */
 export const RECALL_DEFAULT_LIMIT = 500;
+/** Default number of tab hits handed back after filtering. */
+export const RECALL_DEFAULT_TAB_LIMIT = 500;
+/** Opening and closing turns a tab hit carries for its preview, each. */
+export const RECALL_TAB_EDGE_TURNS = 2;
 
-const DAY_MS = 24 * 60 * 60 * 1000;
 const UNGROUPED_KEY = '__ungrouped__';
 
 export const RECALL_FACET_DIMENSIONS = [
@@ -38,7 +47,7 @@ export const RECALL_FACET_DIMENSIONS = [
 	'provider',
 	'host',
 	'speaker',
-	'when',
+	'tab',
 ] as const;
 export type RecallFacetDimension = (typeof RECALL_FACET_DIMENSIONS)[number];
 
@@ -49,7 +58,7 @@ export const RECALL_FACET_LABELS: Record<RecallFacetDimension, string> = {
 	provider: 'Provider',
 	host: 'Host',
 	speaker: 'Who said it',
-	when: 'When',
+	tab: 'Tab',
 };
 
 export type RecallFacetState = 'include' | 'exclude';
@@ -70,19 +79,29 @@ export const RECALL_SPEAKER_LABELS: Record<RecallSpeaker, string> = {
 };
 const SPEAKER_ORDER: RecallSpeaker[] = ['user', 'agent', 'thinking', 'tool', 'error', 'other'];
 
-export type RecallWhen = 'today' | 'week' | 'month' | 'older';
-const WHEN_LABELS: Record<RecallWhen, string> = {
-	today: 'Today',
-	week: 'Past 7 days',
-	month: 'Past 30 days',
-	older: 'Older',
+/**
+ * Where a tab stands: open, in the closed-tab stack (reopens in place), or known
+ * only from History (reopens from its provider session).
+ */
+export type RecallTabState = 'open' | 'closed' | 'history';
+export const RECALL_TAB_STATE_LABELS: Record<RecallTabState, string> = {
+	open: 'Open',
+	closed: 'Closed',
+	history: 'History',
 };
-const WHEN_ORDER: RecallWhen[] = ['today', 'week', 'month', 'older'];
+const TAB_STATE_ORDER: RecallTabState[] = ['open', 'closed', 'history'];
 
-/** One tab of the corpus. `closed` tabs come from the agent's closed-tab stack. */
+export { RECALL_SCOPES, type RecallScope };
+export const RECALL_SCOPE_LABELS: Record<RecallScope, string> = {
+	all: 'All',
+	messages: 'Messages',
+	tabs: 'Tabs',
+};
+
+/** One tab of the corpus. Closed tabs come from the agent's closed-tab stack. */
 export interface RecallCorpusTab {
 	tab: AITab;
-	closed: boolean;
+	state: 'open' | 'closed';
 }
 
 /** One agent of the corpus, with every label a facet or a row needs. */
@@ -96,6 +115,8 @@ export interface RecallCorpusAgent {
 	hostKey: string;
 	hostLabel: string;
 	tabs: RecallCorpusTab[];
+	/** Named conversations History remembers that no open or closed tab holds. */
+	historyTabs: HistoryTabSummary[];
 }
 
 /** Where an agent's conversation runs, for the Host facet. */
@@ -108,6 +129,7 @@ export const RECALL_LOCAL_HOST: RecallHostInfo = { key: 'local', label: 'Local' 
 
 /** One matching message, with everything the row, the preview and a jump need. */
 export interface RecallHit extends CrossTabSearchMatch {
+	kind: 'message';
 	/** `agentId:tabId:logId`, unique across the result. */
 	key: string;
 	agentId: string;
@@ -117,6 +139,7 @@ export interface RecallHit extends CrossTabSearchMatch {
 	starred: boolean;
 	/** The tab is in the closed-tab stack; a jump reopens it first. */
 	closed: boolean;
+	tabState: RecallTabState;
 	/** Provider session id of the tab, or null before its first turn. */
 	agentSessionId: string | null;
 	/** Full message text, for the preview pane and Copy message. */
@@ -128,7 +151,58 @@ export interface RecallHit extends CrossTabSearchMatch {
 	hostKey: string;
 	hostLabel: string;
 	speaker: RecallSpeaker;
-	when: RecallWhen;
+}
+
+/** One line of a tab hit's preview: a message, or a History synopsis. */
+export interface RecallTabTurn {
+	id: string;
+	/** You, Agent, or Synopsis (a History entry's summary). */
+	label: string;
+	text: string;
+	timestamp: number;
+}
+
+/** One tab whose name matches, with everything its row, preview and open need. */
+export interface RecallTabHit {
+	kind: 'tab';
+	/** `agentId:tab:<tabId>` or `agentId:session:<agentSessionId>`, unique across the result. */
+	key: string;
+	agentId: string;
+	agentName: string;
+	/** The tab's id, or null for a tab known only from History. */
+	tabId: string | null;
+	agentSessionId: string | null;
+	tabName: string;
+	/** First match in `tabName`, [start, end). */
+	range: [number, number];
+	starred: boolean;
+	tabState: RecallTabState;
+	firstTimestamp: number;
+	/** Last activity; what the list sorts by and the time window reads. */
+	timestamp: number;
+	/** Messages in the tab, or History entries for a History-only tab. */
+	turnCount: number;
+	/** The opening turns, oldest first. */
+	first: RecallTabTurn[];
+	/** The closing turns not already in `first`, oldest first. */
+	last: RecallTabTurn[];
+	/** Every turn, oldest first, to expand the gap; null when only History's ends are known. */
+	turns: RecallTabTurn[] | null;
+	groupKey: string;
+	groupLabel: string;
+	provider: string;
+	providerLabel: string;
+	hostKey: string;
+	hostLabel: string;
+}
+
+/** A message hit or a tab hit: what the facets, the scope and the time window count. */
+export type RecallItem = RecallHit | RecallTabHit;
+
+/** One point of the time strip: when a hit happened and what kind it is. */
+export interface RecallTimelinePoint {
+	timestamp: number;
+	kind: 'user' | 'agent' | 'tab';
 }
 
 export interface RecallFacetValue {
@@ -140,10 +214,18 @@ export interface RecallFacetValue {
 }
 
 export interface RecallSearchResult {
-	/** Hits that pass every filter, newest first, capped at `limit`. */
+	/** Message hits that pass every filter and the scope, newest first, capped at `limit`. */
 	hits: RecallHit[];
-	/** Hits that pass every filter, before `limit`. */
+	/** Message hits that pass every filter and the scope, before `limit`. */
 	totalMatches: number;
+	/** Tab hits that pass every filter and the scope, newest first, capped at `tabLimit`. */
+	tabHits: RecallTabHit[];
+	/** Tab hits that pass every filter and the scope, before `tabLimit`. */
+	totalTabMatches: number;
+	/** Hits per scope chip once every filter and the time window apply. */
+	scopeCounts: Record<RecallScope, number>;
+	/** Hits that pass every filter and the scope, ignoring the time window: the strip's bars. */
+	timeline: RecallTimelinePoint[];
 	/** True when a cap dropped matches (the raw cap or `limit`). */
 	truncated: boolean;
 	/** Friendly message when regex mode got an invalid pattern. */
@@ -159,17 +241,33 @@ export interface RecallSearchOptions {
 	filters?: RecallFacetFilters;
 	/** Only these agents (the CLI's `--agent`). */
 	agentIds?: string[];
+	/** Messages, tabs, or both (default). */
+	scope?: RecallScope;
+	/** Only hits at or after this time (epoch ms). A tab passes when its activity overlaps the window. */
+	since?: number;
+	/** Only hits at or before this time (epoch ms). */
+	until?: number;
 	limit?: number;
-	/** Clock for the When facet; tests pin it. */
-	now?: number;
+	tabLimit?: number;
 }
 
 function emptyFacets(): Record<RecallFacetDimension, RecallFacetValue[]> {
-	return { group: [], agent: [], provider: [], host: [], speaker: [], when: [] };
+	return { group: [], agent: [], provider: [], host: [], speaker: [], tab: [] };
 }
 
 function emptyResult(error: string | null, agentCount: number): RecallSearchResult {
-	return { hits: [], totalMatches: 0, truncated: false, error, facets: emptyFacets(), agentCount };
+	return {
+		hits: [],
+		totalMatches: 0,
+		tabHits: [],
+		totalTabMatches: 0,
+		scopeCounts: { all: 0, messages: 0, tabs: 0 },
+		timeline: [],
+		truncated: false,
+		error,
+		facets: emptyFacets(),
+		agentCount,
+	};
 }
 
 export function speakerOf(source: LogEntry['source']): RecallSpeaker {
@@ -193,18 +291,12 @@ export function speakerOf(source: LogEntry['source']): RecallSpeaker {
 	}
 }
 
-export function whenOf(timestamp: number, now: number): RecallWhen {
-	if (timestamp >= startOfLocalDay(now)) return 'today';
-	if (timestamp >= now - 7 * DAY_MS) return 'week';
-	if (timestamp >= now - 30 * DAY_MS) return 'month';
-	return 'older';
-}
-
 /**
  * Build the corpus from the session store. Searches what the user can see:
  * visible AI tabs (hidden consult tabs hold agent-to-agent chatter), plus AI
- * tabs in the closed-tab stack that still hold messages. A closed tab that kept
- * only its provider session id has no text here (spec D2).
+ * tabs in the closed-tab stack (their names always, their messages while they
+ * keep them), plus the named conversations History remembers that neither of
+ * those holds (`historyTabsFor`, names and synopses only).
  *
  * Callers pass live agents only (`filterLiveAgents()`), so a dormant Pianola
  * never reaches the corpus.
@@ -212,20 +304,29 @@ export function whenOf(timestamp: number, now: number): RecallWhen {
 export function buildRecallCorpus(
 	sessions: Session[],
 	groups: Group[],
-	hostInfoFor: (session: Session) => RecallHostInfo = () => RECALL_LOCAL_HOST
+	hostInfoFor: (session: Session) => RecallHostInfo = () => RECALL_LOCAL_HOST,
+	historyTabsFor: (agentId: string) => readonly HistoryTabSummary[] = () => []
 ): RecallCorpusAgent[] {
 	const groupNames = new Map(groups.map((g) => [g.id, g.name]));
 	return sessions.map((session) => {
 		const open = visibleAiTabs(session.aiTabs);
 		const openIds = new Set((session.aiTabs ?? []).map((t) => t.id));
-		const tabs: RecallCorpusTab[] = open.map((tab) => ({ tab, closed: false }));
+		const tabs: RecallCorpusTab[] = open.map((tab) => ({ tab, state: 'open' }));
 		for (const entry of session.unifiedClosedTabHistory ?? []) {
 			if (entry.type !== 'ai') continue;
 			if (openIds.has(entry.tab.id)) continue;
-			if (!entry.tab.logs?.length) continue;
-			tabs.push({ tab: entry.tab, closed: true });
+			tabs.push({ tab: entry.tab, state: 'closed' });
 			openIds.add(entry.tab.id);
 		}
+		// A conversation an open or closed tab holds is that tab, not a History tab.
+		const heldSessions = new Set(
+			[...(session.aiTabs ?? []), ...tabs.map((t) => t.tab)]
+				.map((tab) => tab.agentSessionId)
+				.filter((id): id is string => !!id)
+		);
+		const historyTabs = historyTabsFor(session.id).filter(
+			(summary) => !heldSessions.has(summary.agentSessionId)
+		);
 		const groupName = session.groupId ? groupNames.get(session.groupId) : undefined;
 		const host = hostInfoFor(session);
 		return {
@@ -238,11 +339,13 @@ export function buildRecallCorpus(
 			hostKey: host.key,
 			hostLabel: host.label,
 			tabs,
+			historyTabs,
 		};
 	});
 }
 
-function facetValueOf(hit: RecallHit, dimension: RecallFacetDimension): string {
+/** The item's value in one facet dimension, or null when the dimension says nothing about it. */
+function facetValueOf(hit: RecallItem, dimension: RecallFacetDimension): string | null {
 	switch (dimension) {
 		case 'group':
 			return hit.groupKey;
@@ -253,13 +356,14 @@ function facetValueOf(hit: RecallHit, dimension: RecallFacetDimension): string {
 		case 'host':
 			return hit.hostKey;
 		case 'speaker':
-			return hit.speaker;
-		case 'when':
-			return hit.when;
+			// A tab name has no speaker: Who said it neither counts nor drops tab hits.
+			return hit.kind === 'message' ? hit.speaker : null;
+		case 'tab':
+			return hit.tabState;
 	}
 }
 
-function facetLabelOf(hit: RecallHit, dimension: RecallFacetDimension): string {
+function facetLabelOf(hit: RecallItem, dimension: RecallFacetDimension): string {
 	switch (dimension) {
 		case 'group':
 			return hit.groupLabel;
@@ -270,9 +374,9 @@ function facetLabelOf(hit: RecallHit, dimension: RecallFacetDimension): string {
 		case 'host':
 			return hit.hostLabel;
 		case 'speaker':
-			return RECALL_SPEAKER_LABELS[hit.speaker];
-		case 'when':
-			return WHEN_LABELS[hit.when];
+			return hit.kind === 'message' ? RECALL_SPEAKER_LABELS[hit.speaker] : '';
+		case 'tab':
+			return RECALL_TAB_STATE_LABELS[hit.tabState];
 	}
 }
 
@@ -297,15 +401,152 @@ function passesDimension(
 }
 
 function passesAll(
-	hit: RecallHit,
+	hit: RecallItem,
 	filters: RecallFacetFilters,
 	skip?: RecallFacetDimension
 ): boolean {
 	for (const dimension of RECALL_FACET_DIMENSIONS) {
 		if (dimension === skip) continue;
-		if (!passesDimension(filters, dimension, facetValueOf(hit, dimension))) return false;
+		const value = facetValueOf(hit, dimension);
+		if (value !== null && !passesDimension(filters, dimension, value)) return false;
 	}
 	return true;
+}
+
+/** Whether an item falls in the time window. A tab passes when its activity overlaps it. */
+function passesTime(hit: RecallItem, since?: number, until?: number): boolean {
+	const start = hit.kind === 'tab' ? hit.firstTimestamp : hit.timestamp;
+	const end = hit.timestamp;
+	if (since !== undefined && end < since) return false;
+	if (until !== undefined && start > until) return false;
+	return true;
+}
+
+function passesScope(hit: RecallItem, scope: RecallScope): boolean {
+	if (scope === 'all') return true;
+	return scope === 'tabs' ? hit.kind === 'tab' : hit.kind === 'message';
+}
+
+/** A log entry as a preview turn, or null for what a preview skips (tools, thinking, empty). */
+function logTurn(log: LogEntry): RecallTabTurn | null {
+	const speaker = speakerOf(log.source);
+	if (speaker !== 'user' && speaker !== 'agent') return null;
+	const text = log.text?.trim();
+	if (!text) return null;
+	return { id: log.id, label: RECALL_SPEAKER_LABELS[speaker], text, timestamp: log.timestamp };
+}
+
+/** Split turns into the opening and closing `edge` of each, never repeating one. */
+function edgeTurns(
+	turns: RecallTabTurn[],
+	edge: number
+): { first: RecallTabTurn[]; last: RecallTabTurn[] } {
+	const first = turns.slice(0, Math.min(edge, turns.length));
+	const lastCount = Math.min(edge, turns.length - first.length);
+	return { first, last: turns.slice(turns.length - lastCount) };
+}
+
+/** First match of `regex` in `text` as [start, end), or null. Zero-length matches do not count. */
+function firstMatchRange(regex: RegExp, text: string): [number, number] | null {
+	regex.lastIndex = 0;
+	let m = regex.exec(text);
+	while (m && m[0].length === 0) {
+		regex.lastIndex++;
+		m = regex.exec(text);
+	}
+	regex.lastIndex = 0;
+	return m ? [m.index, m.index + m[0].length] : null;
+}
+
+type AgentLabels = Pick<
+	RecallTabHit,
+	| 'agentId'
+	| 'agentName'
+	| 'groupKey'
+	| 'groupLabel'
+	| 'provider'
+	| 'providerLabel'
+	| 'hostKey'
+	| 'hostLabel'
+>;
+
+function agentLabels(agent: RecallCorpusAgent): AgentLabels {
+	return {
+		agentId: agent.agentId,
+		agentName: agent.agentName,
+		groupKey: agent.groupKey,
+		groupLabel: agent.groupLabel,
+		provider: agent.provider,
+		providerLabel: agent.providerLabel,
+		hostKey: agent.hostKey,
+		hostLabel: agent.hostLabel,
+	};
+}
+
+/** Every tab of one agent whose name matches: open and closed tabs, then History's. */
+function matchAgentTabs(agent: RecallCorpusAgent, regex: RegExp): RecallTabHit[] {
+	const labels = agentLabels(agent);
+	const hits: RecallTabHit[] = [];
+	for (const { tab, state } of agent.tabs) {
+		// An unnamed tab shows its session id; that is not a name anyone searches for.
+		if (!tab.name?.trim()) continue;
+		const tabName = getTabDisplayName(tab);
+		const range = firstMatchRange(regex, tabName);
+		if (!range) continue;
+		// Oldest first, whatever order the store kept them in (a stable sort keeps ties).
+		const turns = (tab.logs ?? [])
+			.map(logTurn)
+			.filter((turn): turn is RecallTabTurn => turn !== null)
+			.sort((a, b) => a.timestamp - b.timestamp);
+		const timestamps = (tab.logs ?? []).map((log) => log.timestamp).filter((t) => t > 0);
+		const created = tab.createdAt ?? 0;
+		const firstTimestamp = timestamps.length ? Math.min(...timestamps) : created;
+		const lastTimestamp = timestamps.length ? Math.max(...timestamps) : created;
+		hits.push({
+			kind: 'tab',
+			key: `${agent.agentId}:tab:${tab.id}`,
+			...labels,
+			tabId: tab.id,
+			agentSessionId: tab.agentSessionId ?? null,
+			tabName,
+			range,
+			starred: tab.starred === true,
+			tabState: state,
+			firstTimestamp,
+			timestamp: lastTimestamp,
+			turnCount: turns.length,
+			...edgeTurns(turns, RECALL_TAB_EDGE_TURNS),
+			turns,
+		});
+	}
+	for (const summary of agent.historyTabs) {
+		const range = firstMatchRange(regex, summary.name);
+		if (!range) continue;
+		const synopsis = (t: HistoryTabSummary['first'][number], i: number): RecallTabTurn => ({
+			id: `${summary.agentSessionId}:${t.timestamp}:${i}`,
+			label: 'Synopsis',
+			text: t.summary,
+			timestamp: t.timestamp,
+		});
+		hits.push({
+			kind: 'tab',
+			key: `${agent.agentId}:session:${summary.agentSessionId}`,
+			...labels,
+			tabId: null,
+			agentSessionId: summary.agentSessionId,
+			tabName: summary.name,
+			range,
+			starred: false,
+			tabState: 'history',
+			firstTimestamp: summary.firstTimestamp,
+			timestamp: summary.lastTimestamp,
+			turnCount: summary.entryCount,
+			first: summary.first.map(synopsis),
+			last: summary.last.map((t, i) => synopsis(t, i + summary.first.length)),
+			turns: null,
+		});
+	}
+	return hits;
 }
 
 function sortFacetValues(dimension: RecallFacetDimension, values: RecallFacetValue[]): void {
@@ -317,10 +558,11 @@ function sortFacetValues(dimension: RecallFacetDimension, values: RecallFacetVal
 		);
 		return;
 	}
-	if (dimension === 'when') {
+	if (dimension === 'tab') {
 		values.sort(
 			(a, b) =>
-				WHEN_ORDER.indexOf(a.value as RecallWhen) - WHEN_ORDER.indexOf(b.value as RecallWhen)
+				TAB_STATE_ORDER.indexOf(a.value as RecallTabState) -
+				TAB_STATE_ORDER.indexOf(b.value as RecallTabState)
 		);
 		return;
 	}
@@ -328,9 +570,13 @@ function sortFacetValues(dimension: RecallFacetDimension, values: RecallFacetVal
 }
 
 /**
- * Search every agent of the corpus. One hit per matching message (its first
- * match), like cross-tab search: the jump lands on the message and the tab's
- * Find bar steps through repeats.
+ * Search every agent of the corpus. One message hit per matching message (its
+ * first match), like cross-tab search: the jump lands on the message and the
+ * tab's Find bar steps through repeats. One tab hit per tab whose name matches.
+ *
+ * Counting order: facet counts and scope counts read every filter and the time
+ * window; the time strip reads every filter and the scope but not the window
+ * (so the bars outside a window stay visible to drag back to).
  */
 export function searchRecall(
 	corpus: RecallCorpusAgent[],
@@ -350,9 +596,11 @@ export function searchRecall(
 	});
 	if (!compiled.regex) return emptyResult(compiled.error, agents.length);
 
-	const now = options.now ?? Date.now();
 	const filters = options.filters ?? {};
+	const scope = options.scope ?? 'all';
+	const { since, until } = options;
 	const limit = options.limit ?? RECALL_DEFAULT_LIMIT;
+	const tabLimit = options.tabLimit ?? RECALL_DEFAULT_TAB_LIMIT;
 
 	// Keep the NEWEST matches under the cap. Each tab is scanned newest first with the
 	// cap as its own limit, and the pool is cut back to the cap (newest first) whenever
@@ -365,8 +613,12 @@ export function searchRecall(
 		raw.length = RECALL_MAX_RAW_MATCHES;
 		truncated = true;
 	};
+	const tabPool: RecallTabHit[] = [];
 	for (const agent of agents) {
+		tabPool.push(...matchAgentTabs(agent, compiled.regex));
+		const labels = agentLabels(agent);
 		for (const corpusTab of agent.tabs) {
+			if (!corpusTab.tab.logs?.length) continue;
 			const result = searchTabsMessages([corpusTab.tab], trimmed, {
 				regex: options.regex,
 				caseSensitive: options.caseSensitive,
@@ -381,23 +633,17 @@ export function searchRecall(
 			for (const match of tabResult.matches) {
 				raw.push({
 					...match,
+					kind: 'message',
 					key: `${agent.agentId}:${tabResult.tabId}:${match.logId}`,
-					agentId: agent.agentId,
-					agentName: agent.agentName,
+					...labels,
 					tabId: tabResult.tabId,
 					tabName: tabResult.tabName,
 					starred: tabResult.starred,
-					closed: corpusTab.closed,
+					closed: corpusTab.state === 'closed',
+					tabState: corpusTab.state,
 					agentSessionId: corpusTab.tab.agentSessionId ?? null,
 					text: logs.get(match.logId)?.text ?? match.snippet,
-					groupKey: agent.groupKey,
-					groupLabel: agent.groupLabel,
-					provider: agent.provider,
-					providerLabel: agent.providerLabel,
-					hostKey: agent.hostKey,
-					hostLabel: agent.hostLabel,
 					speaker: speakerOf(match.source),
-					when: whenOf(match.timestamp, now),
 				});
 			}
 			if (raw.length >= RECALL_MAX_RAW_MATCHES * 2) trimToCap();
@@ -405,32 +651,63 @@ export function searchRecall(
 	}
 	trimToCap();
 
+	const pool: RecallItem[] = [...raw, ...tabPool];
+	const inWindow = pool.filter((item) => passesTime(item, since, until));
+
+	// Facet counts follow the scope: the rail describes what the list can show.
 	const facets = emptyFacets();
+	const facetPool = inWindow.filter((item) => passesScope(item, scope));
 	for (const dimension of RECALL_FACET_DIMENSIONS) {
 		const states = filters[dimension] ?? {};
 		const values = new Map<string, RecallFacetValue>();
-		for (const hit of raw) {
-			const value = facetValueOf(hit, dimension);
+		for (const item of facetPool) {
+			const value = facetValueOf(item, dimension);
+			if (value === null) continue;
 			let entry = values.get(value);
 			if (!entry) {
-				entry = { value, label: facetLabelOf(hit, dimension), count: 0 };
+				entry = { value, label: facetLabelOf(item, dimension), count: 0 };
 				if (states[value]) entry.state = states[value];
 				values.set(value, entry);
 			}
-			if (passesAll(hit, filters, dimension)) entry.count++;
+			if (passesAll(item, filters, dimension)) entry.count++;
 		}
 		const list = [...values.values()];
 		sortFacetValues(dimension, list);
 		facets[dimension] = list;
 	}
 
-	const filtered = raw.filter((hit) => passesAll(hit, filters));
-	filtered.sort((a, b) => b.timestamp - a.timestamp);
-	if (filtered.length > limit) truncated = true;
+	const filtered = inWindow.filter((item) => passesAll(item, filters));
+	const scopeCounts: Record<RecallScope, number> = { all: filtered.length, messages: 0, tabs: 0 };
+	for (const item of filtered) {
+		if (item.kind === 'tab') scopeCounts.tabs++;
+		else scopeCounts.messages++;
+	}
+
+	const timeline: RecallTimelinePoint[] = [];
+	for (const item of pool) {
+		if (!passesScope(item, scope) || !passesAll(item, filters)) continue;
+		timeline.push({
+			timestamp: item.timestamp,
+			kind: item.kind === 'tab' ? 'tab' : item.speaker === 'user' ? 'user' : 'agent',
+		});
+	}
+
+	const newestFirst = (a: RecallItem, b: RecallItem) => b.timestamp - a.timestamp;
+	const messages =
+		scope === 'tabs' ? [] : filtered.filter((i): i is RecallHit => i.kind === 'message');
+	const tabs =
+		scope === 'messages' ? [] : filtered.filter((i): i is RecallTabHit => i.kind === 'tab');
+	messages.sort(newestFirst);
+	tabs.sort(newestFirst);
+	if (messages.length > limit || tabs.length > tabLimit) truncated = true;
 
 	return {
-		hits: filtered.slice(0, limit),
-		totalMatches: filtered.length,
+		hits: messages.slice(0, limit),
+		totalMatches: messages.length,
+		tabHits: tabs.slice(0, tabLimit),
+		totalTabMatches: tabs.length,
+		scopeCounts,
+		timeline,
 		truncated,
 		error: null,
 		facets,
@@ -458,8 +735,8 @@ function wireFilterChoices(
 		case 'speaker':
 			for (const speaker of SPEAKER_ORDER) choices.set(speaker, RECALL_SPEAKER_LABELS[speaker]);
 			break;
-		case 'when':
-			for (const when of WHEN_ORDER) choices.set(when, WHEN_LABELS[when]);
+		case 'tab':
+			for (const state of TAB_STATE_ORDER) choices.set(state, RECALL_TAB_STATE_LABELS[state]);
 			break;
 	}
 	return choices;

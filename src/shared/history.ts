@@ -597,3 +597,78 @@ export function parseHistoryFileData(raw: string): { data: HistoryFileData; reco
 		return { data, recovered: true };
 	}
 }
+
+/** One History entry as a tab summary shows it: when, what kind, and its summary line. */
+export interface HistoryTabTurn {
+	timestamp: number;
+	type: HistoryEntryType;
+	summary: string;
+}
+
+/**
+ * One conversation an agent's History remembers, keyed by provider session.
+ * History keeps a tab's name (`sessionName`) long after the tab and its
+ * closed-tab slot are gone, so this is what lets Search find every tab name the
+ * agent ever had, not only the open and recently closed ones.
+ */
+export interface HistoryTabSummary {
+	agentSessionId: string;
+	/** The newest name the tab carried. */
+	name: string;
+	firstTimestamp: number;
+	lastTimestamp: number;
+	/** History entries recorded for this conversation. */
+	entryCount: number;
+	/** The oldest entries, oldest first (at most `edge`). */
+	first: HistoryTabTurn[];
+	/** The newest entries not already in `first`, oldest first (at most `edge`). */
+	last: HistoryTabTurn[];
+}
+
+/** Longest summary a tab summary carries per turn; a preview line, not the record. */
+export const HISTORY_TAB_TURN_MAX_CHARS = 400;
+
+/**
+ * Fold History entries into one summary per named conversation, newest first.
+ * Entries with no provider session or no tab name say nothing about a tab and
+ * are skipped, and so are Cue runs: a Cue run is not a tab the user named.
+ */
+export function summarizeHistoryTabs(
+	entries: readonly HistoryEntry[],
+	edge = 2
+): HistoryTabSummary[] {
+	const bySession = new Map<string, HistoryEntry[]>();
+	for (const entry of entries) {
+		const sessionId = entry.agentSessionId;
+		if (!sessionId || !entry.sessionName?.trim()) continue;
+		if (normalizeHistoryEntryType(entry) === 'CUE') continue;
+		let list = bySession.get(sessionId);
+		if (!list) {
+			list = [];
+			bySession.set(sessionId, list);
+		}
+		list.push(entry);
+	}
+	const turn = (entry: HistoryEntry): HistoryTabTurn => ({
+		timestamp: entry.timestamp,
+		type: normalizeHistoryEntryType(entry),
+		summary: truncateAtWordBoundary(entry.summary ?? '', HISTORY_TAB_TURN_MAX_CHARS),
+	});
+	const summaries: HistoryTabSummary[] = [];
+	for (const [agentSessionId, list] of bySession) {
+		list.sort((a, b) => a.timestamp - b.timestamp);
+		const newest = list[list.length - 1];
+		const firstCount = Math.min(edge, list.length);
+		const lastCount = Math.min(edge, list.length - firstCount);
+		summaries.push({
+			agentSessionId,
+			name: (newest.sessionName as string).trim(),
+			firstTimestamp: list[0].timestamp,
+			lastTimestamp: newest.timestamp,
+			entryCount: list.length,
+			first: list.slice(0, firstCount).map(turn),
+			last: list.slice(list.length - lastCount).map(turn),
+		});
+	}
+	return summaries.sort((a, b) => b.lastTimestamp - a.lastTimestamp);
+}

@@ -141,11 +141,11 @@ describe('recall_command handler', () => {
 		expect(lastResponse(client)).toMatchObject({
 			requestId: 'req-5',
 			success: false,
-			error: 'Recall search failed: window closed',
+			error: 'Search command search failed: window closed',
 		});
 	});
 
-	it('answers when Recall is not wired up', () => {
+	it('answers when Search is not wired up', () => {
 		handler.setCallbacks({ recallCommand: undefined, getSessionDetail } as never);
 		handler.handleMessage(client, {
 			type: 'recall_command',
@@ -157,7 +157,7 @@ describe('recall_command handler', () => {
 		expect(lastResponse(client)).toMatchObject({
 			requestId: 'req-6',
 			success: false,
-			error: 'Recall is not configured',
+			error: 'Search is not configured',
 		});
 	});
 });
