@@ -7,6 +7,7 @@
  * both gone on the next launch. Every confirmed quit lands them first.
  */
 
+import { useFeedbackDraftStore } from '../stores/feedbackDraftStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { captureException } from '../utils/sentry';
 import { logger } from '../utils/logger';
@@ -19,6 +20,13 @@ import { flushBatchedOutputNow, flushSessionPersistenceNow } from './sessionPers
  * the quit.
  */
 export const QUIT_SAVE_MAX_MS = 30_000;
+
+/**
+ * How long a quit then waits for the open Feedback drafts. A save writes one small file, so only a
+ * frozen window takes this long. Added to `QUIT_SAVE_MAX_MS` it must stay smaller than main's
+ * `QUIT_SAVE_TIMEOUT_MS`, for the same reason.
+ */
+const QUIT_DRAFT_SAVE_MAX_MS = 4_000;
 
 export type FlushSessionsResult = { ok: true } | { ok: false; error: unknown };
 
@@ -73,10 +81,46 @@ export async function flushSessionsBeforeQuit(options?: {
 }
 
 /**
- * Save what the debounce still holds, then confirm the quit. The user already chose to quit, so a
- * failed or stuck save is reported and the quit still goes ahead.
+ * Save the Feedback draft open in this window and in every other app window: the quit ends them
+ * all, and each holds its own editor. Never throws; a draft that could not be saved is reported.
+ */
+async function saveFeedbackDraftsBeforeQuit(): Promise<void> {
+	let giveUp: ReturnType<typeof setTimeout> | undefined;
+	try {
+		const [ownSaved, others] = await Promise.race([
+			Promise.all([
+				useFeedbackDraftStore.getState().saveActiveDraftForRestart(),
+				window.maestro.feedback.drafts.saveOpenForRestart(),
+			]),
+			new Promise<never>((_, reject) => {
+				giveUp = setTimeout(
+					() => reject(new Error('Feedback draft save did not finish before quit')),
+					QUIT_DRAFT_SAVE_MAX_MS
+				);
+			}),
+		]);
+		if (!ownSaved) throw new Error('Feedback draft save failed before quit');
+		if (!others.ok) {
+			throw new Error(`Feedback draft save in another window failed before quit: ${others.reason}`);
+		}
+	} catch (error) {
+		logger.error('[Quit] Could not save every Feedback draft before quitting', undefined, {
+			error: String(error),
+		});
+		captureException(error, { extra: { context: 'saveFeedbackDraftsBeforeQuit' } });
+	} finally {
+		clearTimeout(giveUp);
+	}
+}
+
+/**
+ * Save what the debounce still holds and the open Feedback drafts, then confirm the quit. The
+ * drafts go last, so they hold what was typed up to now: a "Quit when idle" can come long after
+ * the user asked for it. The user already chose to quit, so a failed or stuck save is reported and
+ * the quit still goes ahead.
  */
 export async function saveSessionsAndConfirmQuit(): Promise<void> {
 	await flushSessionsBeforeQuit();
+	await saveFeedbackDraftsBeforeQuit();
 	window.maestro.app.confirmQuit();
 }

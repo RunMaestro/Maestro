@@ -34,7 +34,6 @@ import {
 import { useSettingsStore, selectIsLeaderboardRegistered } from '../../stores/settingsStore';
 import { useModalStore } from '../../stores/modalStore';
 import { collectActiveOperations } from '../../utils/collectActiveOperations';
-import { useFeedbackDraftStore } from '../../stores/feedbackDraftStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { CONDUCTOR_BADGES, getBadgeForTime } from '../../constants/conductorBadges';
 import { isQueuedItemTargetBusy, resolveQueuedItemTarget } from '../../utils/tabHelpers';
@@ -857,13 +856,6 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 			return;
 		}
 		const unsubscribe = window.maestro.app.onQuitConfirmationRequest(async () => {
-			// Park whatever the Feedback editor is holding before anything else.
-			// Drafts persist to disk and are resumable, so quitting is not a loss
-			// event for them - but only once the live editor has been written out,
-			// which is why this runs here rather than being surfaced as a warning
-			// the user has to act on.
-			await useFeedbackDraftStore.getState().saveActiveDraft();
-
 			// The user turned the warning off: quit (or close the window) at once.
 			// Same resume save as the modal's confirm path, so a running Auto Run
 			// still continues on the next launch.

@@ -17,6 +17,9 @@
  * not answer in time, holds the restart. A window that is closed or has
  * crashed is skipped: its editor is already gone, so there is nothing left to
  * save.
+ *
+ * A quit uses the save alone and goes ahead whatever it resolves with
+ * (`saveSessionsAndConfirmQuit`): the user already chose to quit.
  */
 
 import type { BrowserWindow } from 'electron';
@@ -125,14 +128,14 @@ export async function saveFeedbackDraftsForRestart(
 	for (const outcome of outcomes) {
 		if (outcome.kind === 'gone') continue;
 		if (outcome.kind === 'no-answer') {
-			logger.warn('A window did not answer the restart Feedback draft save', LOG_CONTEXT, {
+			logger.warn('A window did not answer the Feedback draft save', LOG_CONTEXT, {
 				windowId: outcome.windowId,
 			});
 			hold ??= 'no-answer';
 			continue;
 		}
 		if (!outcome.reply.ok) {
-			logger.warn('A window could not save its Feedback draft before restart', LOG_CONTEXT, {
+			logger.warn('A window could not save its Feedback draft', LOG_CONTEXT, {
 				windowId: outcome.windowId,
 				error: outcome.reply.error,
 			});
