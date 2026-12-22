@@ -180,10 +180,14 @@ const MCP_TITLE_ROW_REGEX = /^\s*(.+?)\s+\u2014\s+(.+?)(?:\s+Tool:)?\s*\(MCP\)\s
 const MCP_TOOL_NAME_REGEX = /^mcp__(.+?)__(.+)$/;
 const MCP_ARG_ROW_REGEX = /^ (?![\s│])("[^"]*"|[^\s:"]+):(?:\s(.*))?$/;
 const FILE_INPUT_KEYS = ['file_path', 'notebook_path', 'path'];
-// Text a box draws its frame with, and the mark of a cut value. A call whose
-// shown text holds either could fake the box's layout, or not equal its own
-// box, and so leave a decoy call the only one that matches.
-const BOX_TEXT_HAZARD_REGEX = /[─╌│…\u0000-\u0008\u000b-\u001f\u007f]/;
+// Text a box draws its frame with, the mark of a cut value, and characters a
+// terminal does not show as written (control and format characters, such as a
+// zero-width space or a bidi override). A call whose shown text holds any of
+// them could fake the box's layout, or not equal its own box, and so leave a
+// decoy call the only one that matches. A command may hold tabs and newlines;
+// a path may not.
+const BOX_TEXT_HAZARD_REGEX = /[─╌│…\p{Cf}]|(?![\t\n])\p{Cc}/u;
+const PATH_HAZARD_REGEX = /[\t\n]/;
 const TARGET_INPUT_KEYS = ['url', 'query', 'pattern'];
 // What sits in front of a command row: one space, or " │ ".
 const COMMAND_ROW_PREFIX_REGEX = /^\s?(?:\s*│\s?)?/;
@@ -320,15 +324,16 @@ function promptShows(
 		return { ...call, input: { ...call.input, command: rewritten } };
 	}
 
-	// A long path wraps: every row under the title is part of it.
-	const pathRow = top
-		.slice(1)
-		.map((row) => row.trim())
-		.join('');
+	// A long path wraps, every row under the title part of it, and a wrap can
+	// drop a space: both sides are compared without whitespace, so a call always
+	// matches its own box and a decoy that differs only in spaces is ambiguous.
+	const pathRow = flatPromptText(top.slice(1).join(''));
 	for (const key of FILE_INPUT_KEYS) {
 		const value = call.input[key];
-		if (typeof value !== 'string' || value === '' || pathRow === '') continue;
-		if (resolveShownPath(pathRow, cwd) === resolveShownPath(value, cwd)) return call;
+		if (typeof value !== 'string' || pathRow === '') continue;
+		const file = flatPromptText(value);
+		if (file === '') continue;
+		if (resolveShownPath(pathRow, cwd) === resolveShownPath(file, cwd)) return call;
 	}
 	const boxRows = rows.map((row) => flatPromptText(row));
 	const shownTarget = TARGET_INPUT_KEYS.some((key) => {
@@ -345,7 +350,9 @@ function promptShows(
 function stringsIn(value: unknown): string[] {
 	if (typeof value === 'string') return [value];
 	if (Array.isArray(value)) return value.flatMap(stringsIn);
-	if (value && typeof value === 'object') return Object.values(value).flatMap(stringsIn);
+	if (value && typeof value === 'object') {
+		return Object.entries(value).flatMap(([key, inner]) => [key, ...stringsIn(inner)]);
+	}
 	return [];
 }
 
@@ -355,10 +362,10 @@ function stringsIn(value: unknown): string[] {
  * shows its path above the frame and its content below, where nothing is read.
  */
 function showsHazardousText(call: PromptedToolCall): boolean {
-	const shown = FILE_WRITE_TOOLS.has(call.name)
-		? FILE_INPUT_KEYS.map((key) => call.input[key])
-		: [call.input];
-	return shown.flatMap(stringsIn).some((text) => BOX_TEXT_HAZARD_REGEX.test(text));
+	const paths = FILE_INPUT_KEYS.flatMap((key) => stringsIn(call.input[key]));
+	if (paths.some((text) => PATH_HAZARD_REGEX.test(text))) return true;
+	const shown = FILE_WRITE_TOOLS.has(call.name) ? paths : stringsIn(call.input);
+	return shown.some((text) => BOX_TEXT_HAZARD_REGEX.test(text));
 }
 
 /**

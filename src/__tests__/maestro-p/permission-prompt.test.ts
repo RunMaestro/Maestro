@@ -256,6 +256,21 @@ describe('matchPromptedCall', () => {
 			input: { file_path: `/p/work/${rel.slice(0, 40)}` },
 		};
 		expect(match([decoy], box)).toBeNull();
+		// A wrap that drops a space still leaves the call matching its own box,
+		// and a decoy without the space is then ambiguous.
+		const spaced: PromptedToolCall = {
+			id: 'w3',
+			name: 'Write',
+			input: { file_path: '/p/work/my notes.txt' },
+		};
+		const unspaced: PromptedToolCall = {
+			id: 'w4',
+			name: 'Write',
+			input: { file_path: '/p/work/mynotes.txt' },
+		};
+		const wrapped = [' Create file', ' my', ' notes.txt', RULE, '  1 hi', RULE].join('\n');
+		expect(match([spaced], wrapped)).toBe(spaced);
+		expect(match([spaced, unspaced], wrapped)).toBeNull();
 	});
 
 	// The box's kind comes from its title row, which claude writes, never from
@@ -292,6 +307,24 @@ describe('matchPromptedCall', () => {
 			name: 'Write',
 			input: { file_path: '/p/work/a.txt', content: `x\n${'\u254c'.repeat(30)}\n` },
 		};
+		// Characters a terminal does not show as written, and frame text in a key.
+		expect(
+			match([decoy, bash('b4', 'echo h\u200bi', 'Hi')], bashBox('Say hi', 'echo hi'))
+		).toBeNull();
+		expect(
+			match([decoy, bash('b5', 'echo \u202ehi', 'Hi')], bashBox('Say hi', 'echo hi'))
+		).toBeNull();
+		expect(match([decoy, mcp({ ['k\u254c']: 1 })], bashBox('Say hi', 'echo hi'))).toBeNull();
+		expect(match([decoy, mcp({ q: { ['\u2502']: 1 } })], bashBox('Say hi', 'echo hi'))).toBeNull();
+		const tabbed: PromptedToolCall = {
+			id: 'w2',
+			name: 'Write',
+			input: { file_path: '/p/work/a\tb.txt' },
+		};
+		expect(match([decoy, tabbed], bashBox('Say hi', 'echo hi'))).toBeNull();
+		// A command keeps its tabs and newlines.
+		const script = bash('b6', 'cat <<EOF\n\tx\nEOF', 'Print x');
+		expect(match([script], bashBox('Print x', 'cat <<EOF', '\tx', 'EOF'))).toBe(script);
 		expect(match([decoy, write], bashBox('Say hi', 'echo hi'))).toBe(decoy);
 	});
 
