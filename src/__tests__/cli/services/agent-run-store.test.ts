@@ -535,35 +535,64 @@ describe('agent-run-store', () => {
 			return (JSON.parse(raw).runs as AgentRun[]).map((entry) => entry.id);
 		};
 
-		it('leaves the live file untouched below the terminal cap', () => {
-			writeAgentRuns(terminalRuns(2000));
+		it('leaves the live file untouched until it passes the cap by the slack', () => {
+			writeAgentRuns(terminalRuns(2200));
 
-			expect(idsIn(runsPath)).toHaveLength(2000);
+			expect(idsIn(runsPath)).toHaveLength(2200);
 			expect(mockFs.files.has(archivePath)).toBe(false);
 		});
 
+		// Each eviction rewrites the whole archive, so a full store must not evict
+		// on every run that finishes.
+		it('evicts in one batch, then leaves the archive alone for the next runs', () => {
+			writeAgentRuns(terminalRuns(2200));
+			const finish = (index: number) => upsertAgentRun(terminalRuns(1, index)[0]);
+			const archiveWrites = () =>
+				vi.mocked(fs.renameSync).mock.calls.filter(([, target]) => String(target) === archivePath)
+					.length;
+			vi.mocked(fs.renameSync).mockClear();
+
+			finish(2200);
+			expect(idsIn(runsPath)).toHaveLength(2000);
+			expect(idsIn(archivePath)).toHaveLength(201);
+			expect(archiveWrites()).toBe(1);
+
+			for (let index = 2201; index < 2211; index += 1) finish(index);
+			expect(idsIn(runsPath)).toHaveLength(2010);
+			expect(archiveWrites()).toBe(1);
+			expect(readAgentRuns()).toHaveLength(2211);
+		});
+
+		it('writes evicted runs to the archive before the live file drops them', () => {
+			vi.mocked(fs.renameSync).mockClear();
+			writeAgentRuns(terminalRuns(2250));
+
+			const targets = vi.mocked(fs.renameSync).mock.calls.map(([, target]) => String(target));
+			expect(targets).toEqual([archivePath, runsPath]);
+		});
+
 		it('evicts the oldest terminal runs past the cap into the archive', () => {
-			writeAgentRuns(terminalRuns(2050));
+			writeAgentRuns(terminalRuns(2250));
 
 			const live = idsIn(runsPath);
 			const archived = idsIn(archivePath);
 			expect(live).toHaveLength(2000);
-			expect(archived).toHaveLength(50);
-			// The 50 oldest went to the archive; the newest 2000 stayed live.
+			expect(archived).toHaveLength(250);
+			// The 250 oldest went to the archive; the newest 2000 stayed live.
 			expect(archived).toEqual(
-				terminalRuns(50)
+				terminalRuns(250)
 					.map((entry) => entry.id)
 					.reverse()
 			);
 			expect(live).not.toContain('run-0000');
-			expect(live).toContain('run-2049');
+			expect(live).toContain('run-2249');
 		});
 
 		it('still returns evicted runs from readAgentRuns, so history is not lost', () => {
-			writeAgentRuns(terminalRuns(2050));
+			writeAgentRuns(terminalRuns(2250));
 
 			const all = readAgentRuns().map((entry) => entry.id);
-			expect(all).toHaveLength(2050);
+			expect(all).toHaveLength(2250);
 			expect(all).toContain('run-0000');
 			expect(getAgentRun('run-0000')?.status).toBe('completed');
 		});
@@ -575,7 +604,7 @@ describe('agent-run-store', () => {
 				createdAt: 0,
 				updatedAt: 0,
 			});
-			writeAgentRuns([ancientLive, ...terminalRuns(2050)]);
+			writeAgentRuns([ancientLive, ...terminalRuns(2250)]);
 
 			expect(idsIn(runsPath)).toContain('run-live');
 			expect(idsIn(archivePath)).not.toContain('run-live');
@@ -590,7 +619,7 @@ describe('agent-run-store', () => {
 		});
 
 		it('prefers the live copy when a run also exists in the archive', () => {
-			writeAgentRuns(terminalRuns(2050));
+			writeAgentRuns(terminalRuns(2250));
 			// Reopen the oldest archived run; the upsert puts it back in the live file.
 			upsertAgentRun(run({ id: 'run-0000', status: 'running', createdAt: 1, updatedAt: 99999 }));
 
@@ -600,12 +629,12 @@ describe('agent-run-store', () => {
 		});
 
 		it('applies the bound on the upsert path, not just explicit writes', () => {
-			mockFs.files.set(runsPath, JSON.stringify({ runs: terminalRuns(2050) }));
+			mockFs.files.set(runsPath, JSON.stringify({ runs: terminalRuns(2250) }));
 
 			upsertAgentRun(run({ id: 'run-new', status: 'running', createdAt: 5, updatedAt: 99999 }));
 
 			expect(idsIn(runsPath)).toHaveLength(2001);
-			expect(idsIn(archivePath)).toHaveLength(50);
+			expect(idsIn(archivePath)).toHaveLength(250);
 		});
 
 		// A run can be archived, reopened by an audited action (which writes a
@@ -613,14 +642,14 @@ describe('agent-run-store', () => {
 		// in the archive, and the live-wins dedupe in readAgentRuns cannot see an
 		// archive-vs-archive collision - so the archive has to dedupe itself.
 		it('never lists a run twice after it is archived, reopened, and archived again', () => {
-			writeAgentRuns(terminalRuns(2050));
+			writeAgentRuns(terminalRuns(2250));
 			expect(idsIn(archivePath)).toContain('run-0000');
 
 			// Reopen the archived run, then complete it and push it back out.
 			upsertAgentRun(run({ id: 'run-0000', status: 'running', createdAt: 1, updatedAt: 50_000 }));
 			writeAgentRuns([
 				run({ id: 'run-0000', status: 'completed', createdAt: 1, updatedAt: 60_000 }),
-				...terminalRuns(2050, 100_000),
+				...terminalRuns(2250, 100_000),
 			]);
 
 			const ids = readAgentRuns().map((entry) => entry.id);
@@ -629,11 +658,11 @@ describe('agent-run-store', () => {
 		});
 
 		it('keeps the newest copy when the archive dedupes a run', () => {
-			writeAgentRuns(terminalRuns(2050));
+			writeAgentRuns(terminalRuns(2250));
 			upsertAgentRun(run({ id: 'run-0000', status: 'running', createdAt: 1, updatedAt: 50_000 }));
 			writeAgentRuns([
 				run({ id: 'run-0000', status: 'discarded', createdAt: 1, updatedAt: 60_000 }),
-				...terminalRuns(2050, 100_000),
+				...terminalRuns(2250, 100_000),
 			]);
 
 			expect(getAgentRun('run-0000')?.status).toBe('discarded');
@@ -645,7 +674,7 @@ describe('agent-run-store', () => {
 		it('finds an active run without reading the archive at all', () => {
 			writeAgentRuns([
 				run({ id: 'run-live', sessionId: 'agent-1', status: 'running', updatedAt: 10 }),
-				...terminalRuns(2050),
+				...terminalRuns(2250),
 			]);
 			expect(mockFs.files.has(archivePath)).toBe(true);
 			vi.mocked(fs.readFileSync).mockClear();

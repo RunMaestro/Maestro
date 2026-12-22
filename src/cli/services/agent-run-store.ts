@@ -45,6 +45,10 @@ const CAMPAIGNS_FILE = 'maestro-campaigns.json';
 // readAgentRuns() merges the archive back in - so nothing disappears from the
 // dashboard, the hot write path just stops paying for the history.
 const AGENT_RUNS_MAX_TERMINAL = 2000;
+// How far past the cap the live file may grow before it is trimmed back to it.
+// Every eviction re-reads and rewrites the whole archive, so evicting one run
+// at a time made a full store pay for that on each run that finished.
+const AGENT_RUNS_EVICTION_SLACK = 200;
 // The archive is bounded too, or it would simply become the unbounded file we
 // just fixed. Together these retain ~2x the live cap before the oldest runs
 // are finally dropped.
@@ -268,8 +272,10 @@ function rawRunUpdatedAt(entry: unknown): number {
 /**
  * Split a runs snapshot into the entries that stay in the live file and the
  * terminal entries that overflow AGENT_RUNS_MAX_TERMINAL and move to the
- * archive. Operates on the RAW entries so unknown forward-compatible fields
- * survive the round trip, exactly as the upsert path already preserves them.
+ * archive. Nothing moves until the overflow passes AGENT_RUNS_EVICTION_SLACK;
+ * then the live file is trimmed all the way back to the cap in one batch.
+ * Operates on the RAW entries so unknown forward-compatible fields survive the
+ * round trip, exactly as the upsert path already preserves them.
  *
  * Original array order is preserved for the kept entries; only recency decides
  * which terminal entries are evicted.
@@ -279,7 +285,7 @@ function partitionRunsForRetention(entries: unknown[]): { kept: unknown[]; archi
 	for (const entry of entries) {
 		if (isTerminalRawRun(entry)) terminalCount += 1;
 	}
-	if (terminalCount <= AGENT_RUNS_MAX_TERMINAL) {
+	if (terminalCount <= AGENT_RUNS_MAX_TERMINAL + AGENT_RUNS_EVICTION_SLACK) {
 		return { kept: entries, archived: [] };
 	}
 
