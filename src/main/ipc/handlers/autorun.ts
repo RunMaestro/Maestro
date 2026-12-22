@@ -61,7 +61,7 @@ function isExpectedAutorunError(error: unknown): boolean {
 		// to message matching for them, or a pathname like "/work/not found/" would
 		// suppress a real I/O error.
 		if (typeof code === 'string') {
-			return code === 'ENOENT' || code === 'ENOTDIR';
+			return code === 'ENOENT' || code === 'ENOTDIR' || code === 'EACCES' || code === 'EPERM';
 		}
 	}
 	const message = error instanceof Error ? error.message : String(error);

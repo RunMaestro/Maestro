@@ -722,14 +722,19 @@ describe('playbooks IPC handlers', () => {
 			});
 		});
 
-		it('treats malformed JSON and null manifests as expected import errors', async () => {
+		it('treats malformed JSON and invalid manifests as expected import errors', async () => {
 			vi.mocked(dialog.showOpenDialog).mockResolvedValue({
 				canceled: false,
 				filePaths: ['/import/path/bad.zip'],
 			});
 			const handler = handlers.get('playbooks:import');
 
-			for (const raw of ['{', 'null']) {
+			for (const raw of [
+				'{',
+				'null',
+				JSON.stringify({ name: 5, documents: [] }),
+				JSON.stringify({ name: 'Valid', documents: [null] }),
+			]) {
 				vi.mocked(readZipArchive).mockReturnValue({
 					getEntries: () => [
 						{
@@ -743,6 +748,47 @@ describe('playbooks IPC handlers', () => {
 				expect(res).toEqual({ success: false, error: 'Error: Invalid playbook manifest' });
 			}
 			expect(captureException).not.toHaveBeenCalled();
+		});
+
+		it('treats bad and refused zip archives as expected, but reports EIO from readZipArchive', async () => {
+			vi.mocked(dialog.showOpenDialog).mockResolvedValue({
+				canceled: false,
+				filePaths: ['/import/path/bad.zip'],
+			});
+			const handler = handlers.get('playbooks:import');
+
+			const refused = new Error('Refusing zip: archive size exceeds 1048576 bytes');
+			vi.mocked(readZipArchive).mockImplementationOnce(() => {
+				throw refused;
+			});
+			expect(await handler!({} as any, 'session-123', '/autorun/path')).toEqual({
+				success: false,
+				error: `Error: ${refused.message}`,
+			});
+
+			const corrupt = Object.assign(new Error('invalid zip data'), { code: 13 });
+			vi.mocked(readZipArchive).mockImplementationOnce(() => {
+				throw corrupt;
+			});
+			expect(await handler!({} as any, 'session-123', '/autorun/path')).toEqual({
+				success: false,
+				error: 'Error: invalid zip data',
+			});
+			expect(captureException).not.toHaveBeenCalled();
+
+			const ioError = Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' });
+			vi.mocked(readZipArchive).mockImplementationOnce(() => {
+				throw ioError;
+			});
+			expect(await handler!({} as any, 'session-123', '/autorun/path')).toEqual({
+				success: false,
+				error: 'Error: EIO: i/o error, read',
+			});
+			expect(captureException).toHaveBeenCalledTimes(1);
+			expect(captureException).toHaveBeenCalledWith(ioError, {
+				context: '[Playbooks]',
+				operation: 'import',
+			});
 		});
 	});
 });

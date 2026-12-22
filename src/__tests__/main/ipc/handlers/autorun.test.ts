@@ -2338,6 +2338,18 @@ describe('autorun IPC handlers', () => {
 					operation: 'listDocs',
 				});
 			});
+
+			it('keeps local EACCES and EPERM permission refusals out of Sentry', async () => {
+				const listDocs = handlers.get('autorun:listDocs');
+				for (const code of ['EACCES', 'EPERM'] as const) {
+					const permError = Object.assign(new Error(`${code}: permission denied`), { code });
+					vi.mocked(fs.stat).mockRejectedValueOnce(permError);
+
+					const res = await listDocs!({} as any, '/restricted/folder');
+					expect(res.success).toBe(false);
+				}
+				expect(captureException).not.toHaveBeenCalled();
+			});
 		});
 	});
 });

@@ -18,7 +18,13 @@ const EXPECTED_PLAYBOOK_ERRORS = new Set([
 ]);
 
 function isExpectedPlaybookError(error: unknown): boolean {
-	return error instanceof Error && EXPECTED_PLAYBOOK_ERRORS.has(error.message);
+	if (!(error instanceof Error)) {
+		return false;
+	}
+	if (EXPECTED_PLAYBOOK_ERRORS.has(error.message) || error.message.startsWith('Refusing zip:')) {
+		return true;
+	}
+	return typeof (error as { code?: unknown }).code === 'number';
 }
 
 // Helper to create handler options with consistent context
@@ -410,8 +416,15 @@ export function registerPlaybooksHandlers(deps: PlaybooksHandlerDependencies): v
 				if (
 					!manifest ||
 					typeof manifest !== 'object' ||
+					typeof manifest.name !== 'string' ||
 					!manifest.name ||
-					!Array.isArray(manifest.documents)
+					!Array.isArray(manifest.documents) ||
+					manifest.documents.some(
+						(doc: unknown) =>
+							!doc ||
+							typeof doc !== 'object' ||
+							typeof (doc as { filename?: unknown }).filename !== 'string'
+					)
 				) {
 					throw new Error('Invalid playbook manifest');
 				}
