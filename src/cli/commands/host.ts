@@ -30,6 +30,7 @@ import {
 	readCliServerInfoFrom,
 	type HostEndpoint,
 } from '../../shared/maestro-lib/client/discovery';
+import { UnsupportedCommandError } from '../../shared/maestro-lib/client/bridge-connection';
 import {
 	hostHasWork,
 	requestHostStatus,
@@ -208,6 +209,19 @@ function logTail(file: string): string {
 function liveHost(userDataDir: string, deps: Pick<HostCommandDeps, 'isPidAlive'>) {
 	const info = readCliServerInfoFrom(userDataDir);
 	return info && deps.isPidAlive(info.pid) ? info : undefined;
+}
+
+/**
+ * Whether `error` is the desktop app echoing `host_status` or `host_stop` back. Only a headless host
+ * serves those two, in any build, so here the echo does not mean what `UnsupportedCommandError` says
+ * of a desktop, that it is an older build (#2407).
+ */
+function isDesktopEcho(error: unknown): boolean {
+	return error instanceof UnsupportedCommandError && error.hostKind !== 'headless';
+}
+
+function describeDesktopHost(info: { pid: number; version?: string }): string {
+	return `The Maestro desktop app is the host on this data directory (pid ${info.pid}${info.version ? `, version ${info.version}` : ''}).`;
 }
 
 // ---------------------------------------------------------------------------
@@ -535,12 +549,28 @@ export async function hostStatus(
 	} catch (error) {
 		const holder = lockHolder(userDataDir);
 		const reachable = liveHost(userDataDir, deps);
-		const reason = reachable
-			? `Pid ${reachable.pid} is alive but did not answer: ${errorText(error)}`
-			: 'No host is running.';
+		const desktop = reachable && isDesktopEcho(error) ? reachable : undefined;
+		const reason = desktop
+			? `${describeDesktopHost(desktop)} \`host status\` reports on a headless host only.`
+			: reachable
+				? `Pid ${reachable.pid} is alive but did not answer: ${errorText(error)}`
+				: 'No host is running.';
 		say(
 			options,
-			{ running: false, reason, lockHolder: holder, ...(linger ?? {}) },
+			{
+				running: false,
+				reason,
+				...(desktop
+					? {
+							desktop: {
+								pid: desktop.pid,
+								...(desktop.version ? { version: desktop.version } : {}),
+							},
+						}
+					: {}),
+				lockHolder: holder,
+				...(linger ?? {}),
+			},
 			holder
 				? `${reason}\nLock: ${holder.mode} pid ${holder.pid}, since ${holder.startedAt}`
 				: reason
@@ -664,7 +694,12 @@ export async function hostStop(
 		try {
 			reply = await deps.requestStop(userDataDir, { force: options.force });
 		} catch (error) {
-			fail(options, errorText(error));
+			fail(
+				options,
+				isDesktopEcho(error)
+					? `${describeDesktopHost(info)} \`host stop\` stops a headless host only: quit the app to stop it.`
+					: errorText(error)
+			);
 			return;
 		}
 		if (reply.stopping || waitSeconds === undefined) break;

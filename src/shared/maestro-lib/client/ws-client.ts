@@ -1785,12 +1785,12 @@ class WsMaestroClient implements MaestroClient {
 		return Math.min(this.reconnectMaxMs, Math.round(base * jitter));
 	}
 
-	private scheduleReconnect(waiting: boolean): void {
+	private scheduleReconnect(waiting: boolean, reason?: string): void {
 		if (this.closedByCaller) return;
 		this.clearReconnectTimer();
 		const attempt = ++this.reconnectAttempt;
 		const delayMs = waiting ? this.reconnectMaxMs : this.backoffDelay(attempt);
-		this.emit({ type: 'host.reconnecting', attempt, delayMs });
+		this.emit({ type: 'host.reconnecting', attempt, delayMs, ...(reason ? { reason } : {}) });
 		this.reconnectTimer = unref(
 			setTimeout(() => {
 				this.reconnectTimer = undefined;
@@ -1851,15 +1851,15 @@ class WsMaestroClient implements MaestroClient {
 					return result;
 				}
 				this.state = 'reconnecting';
-				this.scheduleReconnect(false);
+				this.scheduleReconnect(false, result.error.message);
 				return result;
 			case 'host-unavailable':
 				this.state = 'waiting-for-host';
-				this.scheduleReconnect(true);
+				this.scheduleReconnect(true, result.error.message);
 				return result;
 			default:
 				this.state = 'reconnecting';
-				this.scheduleReconnect(false);
+				this.scheduleReconnect(false, result.error.message);
 				return result;
 		}
 	}

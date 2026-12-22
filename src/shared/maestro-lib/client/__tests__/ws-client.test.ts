@@ -3167,6 +3167,17 @@ describe('createWsMaestroClient', () => {
 			).toEqual(delays.map((_, i) => i + 1));
 		});
 
+		it('says why the last attempt failed when it waits for the next one (#2407)', async () => {
+			await connect();
+			bridge.removeDiscovery();
+			bridge.dropAll();
+			await vi.waitFor(() => expect(client.connection.state()).toBe('waiting-for-host'));
+			const attempts = events.filter((e) => e.type === 'host.reconnecting');
+			// The first one follows the drop, whose reason `host.lost` already gave.
+			expect(attempts[0]).not.toHaveProperty('reason');
+			expect(attempts[1]).toMatchObject({ reason: expect.stringMatching(/No running Maestro/) });
+		});
+
 		it('waits for a host that is gone, and attaches when one writes the discovery file again', async () => {
 			await connect();
 			bridge.removeDiscovery();
