@@ -68,6 +68,7 @@ import { isWebDesktop } from '../../utils/runtimeContext';
 import { openFileUrl } from '../../utils/openFileUrl';
 import { isImageFile } from '../../../shared/gitUtils';
 import { isParquetPreviewMarker } from '../../../shared/parquet/preview';
+import { isHtmlFile } from '../../../shared/fileCategories';
 import { ParquetViewer, type ParquetViewerHandle } from '../ParquetViewer';
 import { getOpenedMediaKind } from '../../utils/mediaItems';
 import type { FilePreviewProps, FilePreviewHandle, FileStats, TocEntry } from './types';
@@ -444,7 +445,7 @@ export const FilePreview = React.memo(
 		// Compute derived values - must be before any early returns but after hooks
 		const language = file ? getLanguageFromFilename(file.name) : '';
 		const isMarkdown = language === 'markdown';
-		const isHtml = file ? /\.html?$/i.test(file.name) : false;
+		const isHtml = file ? isHtmlFile(file.name) : false;
 		// Mermaid diagram files render as a diagram by default (like markdown);
 		// Cmd+E drops into source editing since they're plain editable text.
 		const isMermaid = file ? /\.(mmd|mermaid)$/i.test(file.name) : false;

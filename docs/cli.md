@@ -1569,7 +1569,13 @@ maestro-cli open-file https://example.com/clip.mp4 --queue
 
 #### Open a Browser Tab
 
-Open a URL as a browser tab in the Maestro desktop app. Only `http(s)` URLs are accepted; scheme-less inputs like `localhost:3000` or `example.com:8080` are auto-prefixed with `https://`.
+Open a URL as a browser tab in the Maestro desktop app. Accepted inputs:
+
+- `http(s)` URLs. Scheme-less inputs like `localhost:3000` or `example.com:8080` are auto-prefixed with `https://`.
+- `file://` URLs to an existing local file, such as a generated report or dashboard.
+- A path to an existing local `.html` or `.htm` file: absolute, `~/...`, or `./...` relative to the current directory. It opens as a `file://` URL.
+
+Other schemes (`javascript:`, `mailto:`, `data:`) and network file locations (`file://server/share`, UNC paths) are refused. Local files open only from `maestro-cli`: the web and mobile interfaces cannot open them.
 
 By default this **switches the UI** to the target agent and makes the new tab visible. Pass `--background` to create the tab without moving the user: the active agent is left alone and whatever tab they were looking at stays on screen. Either way the command prints the new tab's ID, which is the handle for `close-browser`.
 
@@ -1585,6 +1591,10 @@ maestro-cli open-browser https://github.com/RunMaestro/Maestro -a <agent-id>
 
 # Background tab - does not switch agents or change the visible tab
 maestro-cli open-browser https://example.com/docs --background -a <agent-id>
+
+# A local HTML file, by path or by file:// URL
+maestro-cli open-browser ~/Reports/weekly.html --background -a <agent-id>
+maestro-cli open-browser file:///Users/me/Reports/weekly.html
 ```
 
 | Flag               | Description                                                      |

@@ -13,6 +13,7 @@ import {
 	FILE_CATEGORIES,
 	getFileCategory,
 	getFileExtension,
+	isHtmlFile,
 	isPreviewableFile,
 	matchesFileCategory,
 } from '../../shared/fileCategories';
@@ -101,4 +102,17 @@ describe('matchesFileCategory', () => {
 		const matched = FILE_CATEGORIES.filter((key) => matchesFileCategory('App.tsx', key));
 		expect(matched).toEqual(['code']);
 	});
+});
+
+describe('isHtmlFile', () => {
+	it.each(['index.html', 'PAGE.HTM', '/a/b/report.Html', 'C:\\site\\x.htm'])('%s is HTML', (p) => {
+		expect(isHtmlFile(p)).toBe(true);
+	});
+
+	it.each(['notes.md', 'page.xhtml', 'html', '.html', '/a.html/readme.txt'])(
+		'%s is not HTML',
+		(p) => {
+			expect(isHtmlFile(p)).toBe(false);
+		}
+	);
 });

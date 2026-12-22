@@ -11,6 +11,8 @@ import { FILE_TREE_SINGLE_MIME, FILE_TREE_MULTI_MIME } from '../types';
 import { parentDirOf } from '../utils/pathHelpers';
 import { CONNECTOR_ARM_WIDTH, INDENT_STEP, guideLeft, rowPaddingLeft } from '../utils/treeLines';
 import { resolveFileTreeRoot } from '../../../../shared/fileTreeRoot';
+import { localPathToFileUrl } from '../../../../shared/browserTabUrl';
+import { isHtmlFile } from '../../../../shared/fileCategories';
 
 interface VirtualRow {
 	index: number;
@@ -170,13 +172,13 @@ export const FileTreeRow = memo(function FileTreeRow({
 
 	const openFile = () => {
 		if (isFolder) return;
-		const isHtml = /\.html?$/i.test(node.name);
-		if (htmlDoubleClickOpensInBrowser && isHtml && !sshRemoteId && onOpenBrowserTabAt) {
-			const encodedPath = absolutePath
-				.split('/')
-				.map((seg) => encodeURIComponent(seg))
-				.join('/');
-			onOpenBrowserTabAt(`file://${encodedPath}`, { title: node.name });
+		if (
+			htmlDoubleClickOpensInBrowser &&
+			isHtmlFile(node.name) &&
+			!sshRemoteId &&
+			onOpenBrowserTabAt
+		) {
+			onOpenBrowserTabAt(localPathToFileUrl(absolutePath), { title: node.name });
 			return;
 		}
 		void handleFileClick(node, fullPath);

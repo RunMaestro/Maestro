@@ -1009,7 +1009,9 @@ program
 // Open browser command - open a URL in a browser tab in the Maestro desktop app
 program
 	.command('open-browser <url>')
-	.description('Open a URL as a browser tab in the Maestro desktop app')
+	.description(
+		'Open a URL as a browser tab in the Maestro desktop app (http(s), file://, or a path to a local .html/.htm file)'
+	)
 	.option('-a, --agent <id>', 'Target agent by ID (defaults to active)')
 	.option(
 		'--background',

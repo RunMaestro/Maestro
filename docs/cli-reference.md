@@ -637,7 +637,7 @@ Open the Document Graph over specific markdown files or a directory
 
 ## `maestro-cli open-browser <url>`
 
-Open a URL as a browser tab in the Maestro desktop app
+Open a URL as a browser tab in the Maestro desktop app (http(s), file://, or a path to a local .html/.htm file)
 
 | Option             | Description                                                                                                   | Default |
 | ------------------ | ------------------------------------------------------------------------------------------------------------- | ------- |

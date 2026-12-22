@@ -1656,7 +1656,7 @@ describe('WebSocketMessageHandler', () => {
 			expect(callbacks.openBrowserTab).not.toHaveBeenCalled();
 		});
 
-		it('should reject non-http(s) protocols', () => {
+		it('should reject file: URLs from a web client', () => {
 			handler.handleMessage(client, {
 				type: 'open_browser_tab',
 				sessionId: 'session-1',
@@ -1666,9 +1666,53 @@ describe('WebSocketMessageHandler', () => {
 			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
 			expect(response.type).toBe('open_browser_tab_result');
 			expect(response.success).toBe(false);
-			expect(response.error).toContain('Unsupported URL protocol');
+			expect(response.error).toContain('Unsupported URL protocol: file:');
+			expect(response.error).toContain('maestro-cli');
 			expect(callbacks.openBrowserTab).not.toHaveBeenCalled();
 		});
+
+		it('should open file: URLs from the CLI socket, honoring background', async () => {
+			const cliClient = { ...createMockClient('cli-client'), cli: true };
+			handler.handleMessage(cliClient, {
+				type: 'open_browser_tab',
+				sessionId: 'session-1',
+				url: 'file:///Users/me/report%20v2.html',
+				background: true,
+			});
+
+			await vi.waitFor(() => {
+				expect(callbacks.openBrowserTab).toHaveBeenCalledWith(
+					'session-1',
+					'file:///Users/me/report%20v2.html',
+					{ background: true }
+				);
+			});
+		});
+
+		it.each(['file://evil.example/share/x.html', 'file:////evil.example/share/x.html'])(
+			'should reject network file URL %s even from the CLI socket',
+			(url) => {
+				const cliClient = { ...createMockClient('cli-client'), cli: true };
+				handler.handleMessage(cliClient, { type: 'open_browser_tab', sessionId: 'session-1', url });
+
+				const response = JSON.parse((cliClient.socket.send as any).mock.calls[0][0]);
+				expect(response.success).toBe(false);
+				expect(response.error).toBe('Network file URLs are not supported');
+				expect(callbacks.openBrowserTab).not.toHaveBeenCalled();
+			}
+		);
+
+		it.each(['javascript:alert(1)', 'mailto:a@example.com', 'data:text/html,<b>x</b>'])(
+			'should reject %s even from the CLI socket',
+			(url) => {
+				const cliClient = { ...createMockClient('cli-client'), cli: true };
+				handler.handleMessage(cliClient, { type: 'open_browser_tab', sessionId: 'session-1', url });
+
+				const response = JSON.parse((cliClient.socket.send as any).mock.calls[0][0]);
+				expect(response.success).toBe(false);
+				expect(callbacks.openBrowserTab).not.toHaveBeenCalled();
+			}
+		);
 
 		it('should normalize bare host:port as http://', async () => {
 			handler.handleMessage(client, {

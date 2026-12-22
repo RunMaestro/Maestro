@@ -25,6 +25,7 @@ import {
 } from '../../../../shared/uiSurfaces';
 import { parseDesignPickCommandRequest } from '../../../../shared/designPickCommands';
 import { readBrowserPickTarget } from '../../../../shared/coworkingBrowser';
+import { parseOpenBrowserTabUrl } from '../../../../shared/browserTabUrl';
 import {
 	BROWSER_VIEWPORT_PRESETS,
 	parseBrowserViewportPreset,
@@ -494,30 +495,27 @@ export function handleOpenBrowserTab(
 		return;
 	}
 
-	// Only http(s) URLs are allowed in browser tabs; everything else is rejected
-	// (mailto:, file:, javascript:, etc. would be unsafe or nonsensical here).
-	// Normalize bare host:port inputs (e.g. `localhost:3000`) to http:// so
-	// WHATWG URL parsing doesn't mistake the host for a protocol.
-	const trimmedUrl = url.trim();
-	const hasExplicitScheme = trimmedUrl.includes('://');
-	const candidate = hasExplicitScheme ? trimmedUrl : `http://${trimmedUrl}`;
-	let parsed: URL;
-	try {
-		parsed = new URL(candidate);
-	} catch {
-		sendErrorResult('Invalid URL');
+	// http(s) only, plus local file: URLs for the CLI socket. This handler also
+	// serves remote web and phone clients, and none of them may point the
+	// desktop's webview at a local file. mailto:, javascript: etc. never pass.
+	// Bare host:port inputs (`localhost:3000`) are normalized to http://.
+	const allowFile = client.cli === true;
+	const parsedUrl = parseOpenBrowserTabUrl(url, { defaultScheme: 'http', allowFile });
+	if (!parsedUrl.ok) {
+		if (parsedUrl.reason === 'invalid') {
+			sendErrorResult('Invalid URL');
+		} else if (parsedUrl.reason === 'network-file') {
+			sendErrorResult('Network file URLs are not supported');
+		} else {
+			sendErrorResult(
+				parsedUrl.protocol === 'file:'
+					? 'Unsupported URL protocol: file: (local files open only from maestro-cli)'
+					: `Unsupported URL protocol: ${parsedUrl.protocol}`
+			);
+		}
 		return;
 	}
-	if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-		sendErrorResult(`Unsupported URL protocol: ${parsed.protocol}`);
-		return;
-	}
-	// A bare input that parses with userinfo is almost certainly malformed
-	// (e.g. `foo:bar@baz` accidentally looking like `user:pass@host`).
-	if (!hasExplicitScheme && (parsed.username || parsed.password)) {
-		sendErrorResult('Invalid URL');
-		return;
-	}
+	const openUrl = parsedUrl.url;
 
 	if (!ctx.callbacks.openBrowserTab) {
 		sendErrorResult('Browser tab opening not configured');
@@ -529,7 +527,7 @@ export function handleOpenBrowserTab(
 	const background = message.background === true;
 
 	ctx.callbacks
-		.openBrowserTab(sessionId, parsed.toString(), { background })
+		.openBrowserTab(sessionId, openUrl, { background })
 		.then((result) => {
 			ctx.send(client, {
 				type: 'open_browser_tab_result',
@@ -537,7 +535,7 @@ export function handleOpenBrowserTab(
 				tabId: result.tabId,
 				background,
 				sessionId,
-				url: parsed.toString(),
+				url: openUrl,
 				requestId: message.requestId,
 			});
 		})

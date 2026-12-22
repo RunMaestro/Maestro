@@ -500,8 +500,7 @@ still missing. Grouped, highest value first:
   (`tab new --resume`), read a stored transcript (`session read`).
 - **Tabs of every kind:** `tab close/rename/move` resolve AI tabs only; no
   listing of file/terminal/browser tabs; bulk close (others/left/right);
-  terminal close, restart, startup command; `read-browser` page text;
-  `open-browser` refuses `file://`.
+  terminal close, restart, startup command; `read-browser` page text.
 - **Tiled tab groups:** rename, break apart, and close group (chip menu and
   palette) have no CLI verbs. `session list` does not expose `tabGroups`, so
   `resolveTabOwner` cannot resolve a group id; the family should land together

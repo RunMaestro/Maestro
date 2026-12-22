@@ -19,6 +19,7 @@ import {
 import { captureException } from '../../../utils/sentry';
 import { shouldOpenExternally } from '../../../utils/fileExplorer';
 import { joinPath } from '../../../../shared/formatters';
+import { localPathToFileUrl } from '../../../../shared/browserTabUrl';
 import type { ContextMenuState, MultiDeleteModalState } from '../types';
 import { PREVIEW_ALL_CONFIRM_THRESHOLD } from '../types';
 import { collectPreviewableFiles, findNodeAtPath } from '../utils/pathHelpers';
@@ -676,15 +677,7 @@ export function useFileContextMenu({
 	const handleOpenInMaestroBrowser = useCallback(() => {
 		if (contextMenu && contextMenu.node && contextMenu.node.type === 'file' && onOpenBrowserTabAt) {
 			const absolutePath = `${treeRoot}/${contextMenu.path}`;
-			const normalizedPath = absolutePath.replace(/\\/g, '/');
-			const isWindowsDrivePath = /^[A-Za-z]:/.test(normalizedPath);
-			const pathForUrl = isWindowsDrivePath ? `/${normalizedPath}` : normalizedPath;
-			const encodedPath = pathForUrl
-				.split('/')
-				.map((seg, index) => (isWindowsDrivePath && index === 1 ? seg : encodeURIComponent(seg)))
-				.join('/');
-			const url = pathForUrl.startsWith('/') ? `file://${encodedPath}` : `file:///${encodedPath}`;
-			onOpenBrowserTabAt(url, { title: contextMenu.node.name });
+			onOpenBrowserTabAt(localPathToFileUrl(absolutePath), { title: contextMenu.node.name });
 		}
 		setContextMenu(null);
 	}, [contextMenu, onOpenBrowserTabAt, treeRoot]);
