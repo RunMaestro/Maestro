@@ -499,7 +499,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			tailer?.drain();
 			subagents?.drain();
 			const open = openToolCalls.calls().filter((call) => !permissionAnsweredCalls.has(call.id));
-			const call = matchPromptedCall(open, body);
+			const call = matchPromptedCall(open, body, cwd);
 			if (call && Date.now() >= settled) return call;
 			if (Date.now() >= deadline) return null;
 			await new Promise((resolve) => setTimeout(resolve, PROMPTED_CALL_POLL_MS));
