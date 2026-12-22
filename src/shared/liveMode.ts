@@ -52,6 +52,11 @@ export interface TunnelHealth {
 	connections: number | null;
 	/** What the last probe found, in words. */
 	detail: string | null;
+	/**
+	 * `healthy` on cloudflared's word only: the latest public URL check was
+	 * inconclusive, and `detail` says why. Absent from older builds.
+	 */
+	unconfirmed?: boolean;
 	/** Epoch ms of the last completed probe, or null before the first. */
 	lastCheckedAt: number | null;
 	/** Epoch ms when the current run of `down` probes began, or null. */
