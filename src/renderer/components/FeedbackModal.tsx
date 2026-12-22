@@ -64,6 +64,7 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 	const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
 	const cardRef = useRef<HTMLDivElement>(null);
 	const mountedRef = useRef(false);
+	const restoreGenerationRef = useRef(0);
 	const [showDrafts, setShowDrafts] = useState(false);
 	const [showHistory, setShowHistory] = useState(false);
 	const [resumeNonce, setResumeNonce] = useState(0);
@@ -153,6 +154,7 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 	// (false), so a caller only says the feedback was kept when it was.
 	const handleMinimize = useCallback(async (): Promise<boolean> => {
 		if (isRestartPaused()) return false;
+		const generation = restoreGenerationRef.current;
 		// Persist the in-flight draft so it survives an app restart, not just the
 		// in-memory minimized state. If the write fails, do NOT minimize (which
 		// would hide the failure); keep the modal open so the error surfaces.
@@ -160,6 +162,8 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 		if (activeDraft) {
 			const savedId = await saveDraft(activeDraft);
 			if (savedId === null || isRestartPaused() || !mountedRef.current) return false;
+			// Another close put the modal away meanwhile, and the user has reopened it.
+			if (restoreGenerationRef.current !== generation) return false;
 		}
 
 		// Make sure the Feedback button is in the DOM so we have a target.
@@ -219,6 +223,7 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 	useEffect(() => {
 		if (isMinimized) return;
 		if (phase !== 'minimized') return;
+		restoreGenerationRef.current += 1;
 		// Make sure the sidebar is visible so the animation has somewhere to
 		// originate from.
 		setLeftSidebarOpen(true);
@@ -230,6 +235,8 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 			requestAnimationFrame(() => {
 				applyTransform(null, true);
 				window.setTimeout(() => {
+					// Closed again before this ended: `open` would show it while minimized.
+					if (useFeedbackDraftStore.getState().isMinimized) return;
 					applyTransform(null, false);
 					setPhase('open');
 				}, ANIMATION_MS);
@@ -334,6 +341,9 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 					transition: isHidden ? 'none' : undefined,
 				}}
 				aria-hidden={isHidden}
+				// Opacity alone leaves the editor in the Tab order and able to take focus
+				// when a reply arrives.
+				{...(isHidden && { inert: '' as unknown as boolean })}
 			>
 				<Modal
 					theme={theme}

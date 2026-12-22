@@ -597,6 +597,88 @@ describe('FeedbackModal while a restart has paused this window', () => {
 		expect(isHidden()).toBe(false);
 	});
 
+	it.each([
+		['with a Feedback button to shrink to', enableAnimation],
+		['without one', () => {}],
+	])('takes no focus while minimized, %s', async (_name, setUp) => {
+		setUp();
+		renderModal();
+		// Looked up now: a role query does not find it once it is hidden.
+		const controls = [screen.getByText('Feedback editor'), closeButton()];
+		const isInert = () => controls.map((el) => el.closest('[inert]') !== null);
+		expect(isInert()).toEqual([false, false]);
+
+		fireEvent.click(closeButton());
+		await advance(PAST_MINIMIZE_MS);
+		// Hidden by opacity alone, the editor would stay in the Tab order, and could
+		// focus its input when a reply arrives.
+		expect(isInert()).toEqual([true, true]);
+
+		act(() => useFeedbackDraftStore.getState().setMinimized(false));
+		await advance(PAST_MINIMIZE_MS);
+		expect(isInert()).toEqual([false, false]);
+	});
+
+	describe('when the modal is reopened', () => {
+		const isMinimized = () => useFeedbackDraftStore.getState().isMinimized;
+		const isHidden = () =>
+			screen.getByText('Feedback editor').closest('[aria-hidden="true"]') !== null;
+		const reopen = () => act(() => useFeedbackDraftStore.getState().setMinimized(false));
+
+		beforeEach(() => {
+			vi.useFakeTimers();
+		});
+
+		it.each([
+			['with a Feedback button to shrink to', enableAnimation],
+			['without one', () => {}],
+		])('stays open when the save of a second X lands afterwards, %s', async (_name, setUp) => {
+			setUp();
+			const saves: Array<(savedId: string) => void> = [];
+			saveDraft.mockImplementation(() => new Promise((resolve) => saves.push(resolve)));
+			renderModal();
+			fireEvent.click(closeButton());
+			fireEvent.click(closeButton());
+			saves[0]('d1');
+			await advance(PAST_MINIMIZE_MS);
+			expect(isMinimized()).toBe(true);
+
+			reopen();
+			await advance(PAST_MINIMIZE_MS);
+			useCenterFlashStore.setState({ active: null });
+			saves[1]?.('d1');
+			await advance(PAST_MINIMIZE_MS);
+
+			expect(isMinimized()).toBe(false);
+			expect(isHidden()).toBe(false);
+			expect(useCenterFlashStore.getState().active).toBeNull();
+
+			// The next X still puts it away.
+			fireEvent.click(closeButton());
+			saves.at(-1)?.('d1');
+			await advance(PAST_MINIMIZE_MS);
+			expect(isMinimized()).toBe(true);
+		});
+
+		it.each([
+			['with a Feedback button to shrink to', enableAnimation],
+			['without one', () => {}],
+		])('goes away again on an X during the reopen animation, %s', async (_name, setUp) => {
+			setUp();
+			renderModal();
+			fireEvent.click(closeButton());
+			await advance(PAST_MINIMIZE_MS);
+
+			reopen();
+			await advance(100);
+			fireEvent.click(closeButton());
+			await advance(2 * PAST_MINIMIZE_MS);
+
+			expect(isMinimized()).toBe(true);
+			expect(isHidden()).toBe(true);
+		});
+	});
+
 	it('does not say the draft was kept when saving it failed', async () => {
 		saveDraft.mockResolvedValueOnce(null);
 		renderModal();
