@@ -909,4 +909,84 @@ describe('pipelines across cue.yaml files', () => {
 		expect(summary.chains.totalPipelines).toBe(1);
 		expect(summary.chains.chainingPipelines).toBe(1);
 	});
+
+	it('builds flows from the same last runs, streaks and next fires as the other panels', () => {
+		const start = sub({
+			name: 'start',
+			pipeline_name: 'Pipeline 1',
+			agent_id: 'alpha',
+			interval_minutes: 30,
+		});
+		const next = sub({
+			name: 'next',
+			event: 'agent.completed',
+			pipeline_name: 'Pipeline 1',
+			agent_id: 'bravo',
+			source_session: 'Alpha',
+			source_sub: 'start',
+		});
+		db.getCueSubscriptionTriggerStats.mockReturnValue([
+			{ sessionId: 'alpha', subscriptionName: 'start', triggerCount: 4, lastTriggered: NOW - HOUR },
+			{
+				sessionId: 'bravo',
+				subscriptionName: 'next',
+				triggerCount: 4,
+				lastTriggered: NOW - 50 * MIN,
+			},
+		]);
+		const summary = getCueFleetSummary(
+			makeSources({
+				getGraphData: () => [
+					graphSession('alpha', 'Alpha', [start]),
+					graphSession('bravo', 'Bravo', [next]),
+				],
+				getFailureStreaks: () => [
+					{
+						sessionId: 'bravo',
+						sessionName: 'Bravo',
+						subscriptionName: 'next',
+						consecutiveFailures: 1,
+						firstFailedAt: new Date(NOW - 50 * MIN).toISOString(),
+						lastFailedAt: new Date(NOW - 50 * MIN).toISOString(),
+						lastStatus: 'failed',
+						alertThreshold: 3,
+						failing: false,
+					},
+				],
+				getNextFireAt: (sessionId, name) =>
+					sessionId === 'alpha' && name === 'start' ? NOW + 10 * MIN : null,
+			}),
+			NOW
+		);
+		expect(summary.flows.totalPipelines).toBe(1);
+		expect(summary.flows.chainPipelines).toBe(1);
+		expect(summary.flows.flows).toHaveLength(1);
+		const [flow] = summary.flows.flows;
+		expect(flow).toMatchObject({
+			kind: 'heartbeat',
+			trigger: 'Every 30m',
+			nextFireMs: NOW + 10 * MIN,
+			lastRunMs: NOW - HOUR,
+			stepCount: 2,
+			stoppedAtStep: 2,
+			needsAttention: true,
+		});
+		expect(flow.steps[0].status).toBe('ok');
+		expect(flow.steps[0].children[0]).toMatchObject({
+			label: 'next',
+			status: 'failed',
+			consecutiveFailures: 1,
+			handsOff: true,
+		});
+		// Below its alert threshold: a red dot in Flows, not yet a failing item.
+		expect(summary.attention.find((g) => g.kind === 'failing')).toBeUndefined();
+	});
+
+	it('leaves the next fire out while the engine is off', () => {
+		const summary = getCueFleetSummary(
+			makeSources({ isEnabled: () => false, getNextFireAt: () => NOW + MIN }),
+			NOW
+		);
+		expect(summary.flows.flows.every((f) => f.nextFireMs === undefined)).toBe(true);
+	});
 });

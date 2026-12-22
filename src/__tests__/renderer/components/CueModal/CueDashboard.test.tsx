@@ -2,7 +2,7 @@
  * Tests for CueDashboard - the Dashboard tab body.
  *
  * The dashboard answers fleet-wide questions: the stat strip, When it runs,
- * What triggers what, Needs attention, and Active Runs. Per-agent rows and
+ * Needs attention, Flows, and Active Runs. Per-agent rows and
  * their actions moved to Pipeline List's By agent headers, so nothing here
  * lists agents one by one.
  */
@@ -16,7 +16,7 @@ import {
 } from '../../../../shared/cue/lease-reason';
 import type { Theme } from '../../../../renderer/types';
 import type { CuePipeline } from '../../../../shared/cue-pipeline-types';
-import type { CueRunResult, CueSessionStatus } from '../../../../shared/cue/contracts';
+import type { CueRunResult } from '../../../../shared/cue/contracts';
 import { makeEmptyFleet, makeFleet } from './fleet/fleetFixture';
 
 // Stub the run list so the dashboard's wiring can be asserted on its props.
@@ -53,19 +53,6 @@ const PIPELINES = [
 	pipeline('Weekly Report', '#f97316'),
 ];
 
-function agentStatus(overrides: Partial<CueSessionStatus> = {}): CueSessionStatus {
-	return {
-		sessionId: 'alpha',
-		sessionName: 'Alpha',
-		toolType: 'claude-code',
-		projectRoot: '/projects/alpha',
-		enabled: true,
-		subscriptionCount: 2,
-		activeRuns: 0,
-		...overrides,
-	};
-}
-
 function makeProps(
 	overrides: Partial<React.ComponentProps<typeof CueDashboard>> = {}
 ): React.ComponentProps<typeof CueDashboard> {
@@ -76,15 +63,12 @@ function makeProps(
 		graphError: null,
 		leaseBlockedReason: null,
 		onRetry: vi.fn(),
-		sessions: [],
 		activeRuns: [],
 		queueStatus: {},
 		dashboardPipelines: PIPELINES,
 		subscriptionPipelineMap: new Map(),
 		fleet: makeFleet(),
 		fleetError: null,
-		activeRunsExpanded: true,
-		setActiveRunsExpanded: vi.fn(),
 		onOpenPipeline: vi.fn(),
 		onOpenAgent: vi.fn(),
 		onStopRun: vi.fn(),
@@ -112,7 +96,7 @@ describe('CueDashboard', () => {
 			render(<CueDashboard {...makeProps()} />);
 			expect(screen.getByTestId('cue-fleet-strip')).toBeInTheDocument();
 			expect(screen.getByTestId('cue-fleet-when')).toBeInTheDocument();
-			expect(screen.getByTestId('cue-fleet-chains')).toBeInTheDocument();
+			expect(screen.getByTestId('cue-fleet-flows')).toBeInTheDocument();
 			expect(screen.getByTestId('cue-fleet-attention')).toBeInTheDocument();
 			expect(screen.getByTestId('active-runs')).toBeInTheDocument();
 			expect(screen.queryByText('Loading the fleet summary...')).not.toBeInTheDocument();
@@ -147,19 +131,22 @@ describe('CueDashboard', () => {
 			expect(screen.getByTestId('cue-fleet-strip')).toHaveTextContent('0 failing');
 		});
 
-		it('colors pipeline dots in the panels from the dashboard pipelines', () => {
+		it('puts Needs attention beside When it runs, and Flows on its own full-width row', () => {
 			render(<CueDashboard {...makeProps()} />);
-			const chain = screen.getByTestId('cue-chain');
-			expect(within(chain).getByTitle('Inbox Sweep')).toHaveStyle({
-				backgroundColor: '#a855f7',
-			});
+			const when = screen.getByTestId('cue-fleet-when');
+			const attention = screen.getByTestId('cue-fleet-attention');
+			const flows = screen.getByTestId('cue-fleet-flows');
+			const row = attention.parentElement!;
+			expect(row).toContainElement(when);
+			expect(row).not.toContainElement(flows);
 		});
 
-		it('opens a pipeline by name from What triggers what', () => {
+		it('opens a pipeline by name from Flows', () => {
 			const props = makeProps();
 			render(<CueDashboard {...props} />);
-			fireEvent.click(screen.getAllByTestId('cue-chain-node')[0]);
-			expect(props.onOpenPipeline).toHaveBeenCalledWith('Nightly Digest');
+			const flows = screen.getByTestId('cue-fleet-flows');
+			fireEvent.click(within(flows).getByText('step 2').closest('button')!);
+			expect(props.onOpenPipeline).toHaveBeenCalledWith('Inbox Sweep');
 		});
 
 		it('opens a pipeline by name from When it runs', () => {
@@ -186,11 +173,7 @@ describe('CueDashboard', () => {
 		});
 
 		it('draws no per-agent table: those actions live on Pipeline List', () => {
-			render(
-				<CueDashboard
-					{...makeProps({ sessions: [agentStatus(), agentStatus({ sessionId: 'bravo' })] })}
-				/>
-			);
+			render(<CueDashboard {...makeProps()} />);
 			expect(screen.queryByText('Sessions with Cue')).not.toBeInTheDocument();
 			expect(screen.queryByText('Edit YAML')).not.toBeInTheDocument();
 			expect(screen.queryByText('Run Now')).not.toBeInTheDocument();
@@ -210,7 +193,7 @@ describe('CueDashboard', () => {
 
 			expect(screen.getByTestId('cue-fleet-all-good')).toBeInTheDocument();
 			expect(screen.getByText('No pipelines yet.')).toBeInTheDocument();
-			expect(screen.getByTestId('cue-fleet-chains')).not.toHaveTextContent('pipelines chain');
+			expect(screen.getByTestId('cue-flows-total')).toHaveTextContent('0 pipelines');
 		});
 	});
 
@@ -237,7 +220,7 @@ describe('CueDashboard', () => {
 			render(<CueDashboard {...makeProps({ fleet: null })} />);
 			expect(screen.getByText('Loading the fleet summary...')).toBeInTheDocument();
 			expect(screen.queryByTestId('cue-fleet-when')).not.toBeInTheDocument();
-			expect(screen.queryByTestId('cue-fleet-chains')).not.toBeInTheDocument();
+			expect(screen.queryByTestId('cue-fleet-flows')).not.toBeInTheDocument();
 			expect(screen.queryByTestId('cue-fleet-attention')).not.toBeInTheDocument();
 
 			const strip = screen.getByTestId('cue-fleet-strip');
@@ -361,46 +344,6 @@ describe('CueDashboard', () => {
 					subscriptionPipelineMap,
 				})
 			);
-		});
-
-		it('hides the run list when collapsed', () => {
-			render(<CueDashboard {...makeProps({ activeRunsExpanded: false })} />);
-			expect(screen.queryByTestId('active-runs')).not.toBeInTheDocument();
-		});
-
-		it('toggles the run list from its header', () => {
-			const props = makeProps({ activeRunsExpanded: true });
-			render(<CueDashboard {...props} />);
-			fireEvent.click(screen.getByText('Active Runs'));
-			expect(props.setActiveRunsExpanded).toHaveBeenCalledWith(false);
-		});
-
-		it('badges the header with the number of running runs', () => {
-			render(<CueDashboard {...makeProps({ activeRuns: [run('r1'), run('r2')] })} />);
-			const header = screen.getByText('Active Runs').closest('button')!;
-			expect(within(header).getByText('2')).toBeInTheDocument();
-		});
-
-		it('names the agents using run slots', () => {
-			render(
-				<CueDashboard
-					{...makeProps({
-						activeRuns: [run('r1'), run('r2'), run('r3')],
-						sessions: [
-							agentStatus({ activeRuns: 1 }),
-							agentStatus({ sessionId: 'bravo', sessionName: 'Bravo', activeRuns: 2 }),
-							agentStatus({ sessionId: 'idle', sessionName: 'Charlie', activeRuns: 0 }),
-						],
-					})}
-				/>
-			);
-			expect(screen.getByText('Alpha: 1 slot used · Bravo: 2 slots used')).toBeInTheDocument();
-		});
-
-		it('shows neither badge nor slots when nothing runs', () => {
-			render(<CueDashboard {...makeProps({ sessions: [agentStatus()] })} />);
-			const header = screen.getByText('Active Runs').closest('button')!;
-			expect(header).toHaveTextContent(/^Active Runs$/);
 		});
 	});
 });

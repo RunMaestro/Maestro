@@ -1,5 +1,6 @@
 // Cue fleet command - the Cue Dashboard tab for the terminal: runs per hour over
-// the last day, the next fires, what triggers what, and what needs attention.
+// the last day, the next fires, every pipeline from its trigger down (Flows), and
+// what needs attention.
 // `--hour` lists what ran in one hour, which is what clicking a bar shows.
 
 import { withMaestroClient } from '../services/maestro-client';
@@ -11,6 +12,12 @@ import {
 	type CueFleetResponse,
 	type CueFleetSummary,
 } from '../../shared/cue/fleet-summary';
+import {
+	CUE_FLOW_GROUP_LABELS,
+	CUE_FLOW_GROUP_ORDER,
+	describeNextFire,
+	type CueFlowStep,
+} from '../../shared/cue/fleet-flows';
 import { formatDurationCompact } from '../../shared/duration';
 import { formatHourOfDay } from '../../shared/formatters';
 
@@ -88,6 +95,64 @@ function fail(error: unknown, json?: boolean): never {
 	return exitWith(exitCodeForError(error));
 }
 
+const STEP_MARK: Record<CueFlowStep['status'], string> = {
+	ok: 'ok  ',
+	failed: 'FAIL',
+	'not-reached': '--  ',
+	never: '--  ',
+};
+
+function stepLine(step: CueFlowStep): string {
+	const parts = [`[${step.agentNames.join(', ') || 'no agent'}] ${step.label}`];
+	if (step.detail) parts.push(`"${step.detail}"`);
+	if (!step.enabled) parts.push('off');
+	if (step.status === 'failed') parts.push(`failed ${step.consecutiveFailures} runs`);
+	if (step.handsOff) parts.push('hands off to another agent');
+	if (step.loopsBackTo.length > 0) parts.push(`LOOP back to ${step.loopsBackTo.join(', ')}`);
+	if (step.alsoAfter.length > 0) {
+		parts.push(`${step.fanIn ? 'also waits for' : 'also runs after'} ${step.alsoAfter.join(', ')}`);
+	}
+	return parts.join(' · ');
+}
+
+function printStep(step: CueFlowStep, depth: number): void {
+	const arrow = depth > 0 ? `${'  '.repeat(depth - 1)}-> ` : '';
+	console.log(`      ${STEP_MARK[step.status]} ${arrow}${stepLine(step)}`);
+	for (const child of step.children) printStep(child, depth + 1);
+}
+
+/** The Dashboard's Flows panel: every pipeline from its trigger down, nothing folded. */
+function printFlows(summary: CueFleetSummary): void {
+	const { flows } = summary;
+	console.log(`\nFlows: ${flows.totalPipelines} pipelines · ${flows.chainPipelines} chain`);
+	for (const kind of CUE_FLOW_GROUP_ORDER) {
+		const group = flows.flows.filter((f) => f.kind === kind);
+		if (group.length === 0) continue;
+		console.log(`  ${CUE_FLOW_GROUP_LABELS[kind]}`);
+		for (const flow of group) {
+			const when =
+				flow.nextFireMs !== undefined
+					? describeNextFire(flow.nextFireMs, summary.generatedAtMs)
+					: flow.lastRunMs !== undefined
+						? `last ${formatDurationCompact(summary.generatedAtMs - flow.lastRunMs)} ago`
+						: kind === 'orphan'
+							? undefined
+							: 'never fired';
+			const head = [flow.trigger, flow.triggerDetail, when, flow.enabled ? undefined : 'off']
+				.filter(Boolean)
+				.join(' · ');
+			const stopped =
+				flow.stoppedAtStep !== undefined && flow.stepCount > 1
+					? `, stopped at step ${flow.stoppedAtStep}`
+					: '';
+			console.log(
+				`    ${head}  (${flow.stepCount} step${flow.stepCount === 1 ? '' : 's'}${stopped})`
+			);
+			for (const step of flow.steps) printStep(step, 0);
+		}
+	}
+}
+
 function printSummary(summary: CueFleetSummary, heartbeats: boolean): void {
 	const { totals } = summary;
 	const historyUnavailable = summary.historyAvailable === false;
@@ -128,26 +193,7 @@ function printSummary(summary: CueFleetSummary, heartbeats: boolean): void {
 		console.log(`  ${when}  ${fire.pipelineName} / ${fire.subscriptionName}${times}`);
 	}
 
-	const { chains } = summary;
-	console.log(
-		`\nWhat triggers what: ${chains.chainingPipelines} of ${chains.totalPipelines} pipelines chain`
-	);
-	for (const chain of chains.chains) {
-		const label = (id: string) => chain.nodes.find((n) => n.id === id)?.label ?? id;
-		console.log(`  ${chain.pipelineNames.join(', ')}${chain.hasCycle ? '  LOOP' : ''}`);
-		if (chain.edges.length === 0) {
-			for (const node of chain.nodes) {
-				console.log(`    ${node.label} fans out to ${node.agentNames.length} agents`);
-			}
-		}
-		for (const edge of chain.edges) {
-			const seen = edge.observedRuns > 0 ? `  (${edge.observedRuns} runs, 7d)` : '';
-			const how = edge.declared ? '' : '  [observed, not declared]';
-			console.log(
-				`    ${label(edge.from)} -> ${label(edge.to)}${edge.inCycle ? '  [cycle]' : ''}${seen}${how}`
-			);
-		}
-	}
+	printFlows(summary);
 
 	console.log('\nNeeds attention');
 	if (summary.attention.length === 0) console.log('  All good.');

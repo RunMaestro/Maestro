@@ -1,12 +1,12 @@
 /**
  * The Cue fleet summary: what the Dashboard tab and `maestro-cli cue fleet`
  * show about the whole fleet at once. When it runs (24 hours of real runs plus
- * the next 8 hours of scheduled fires), what triggers what (chains), and what
- * needs attention.
+ * the next 8 hours of scheduled fires), what triggers what (chains, and the
+ * flows drawn from them), and what needs attention.
  *
  * This module holds the types, the hour bucketing, the upcoming-fire
  * projection and the subscription resolution every part shares. Chains live in
- * `fleet-chains.ts` and the attention rules in `fleet-attention.ts`. All of it
+ * `fleet-chains.ts`, flows in `fleet-flows.ts`, and the attention rules in `fleet-attention.ts`. All of it
  * is pure: the main process feeds it SQL aggregates and engine state, and the
  * CLI and the renderer only ever see the assembled {@link CueFleetSummary}.
  *
@@ -19,6 +19,7 @@ import type { CueGraphSession, CueSubscription } from './contracts';
 import { pipelineKeyForSubscription } from './subscription-id';
 import { calculateNextScheduledTime } from './schedule-math';
 import type { CueFleetChains } from './fleet-chains';
+import type { CueFleetFlows } from './fleet-flows';
 import type { CueAttentionGroup } from './fleet-attention';
 import { fanOutTargetIds } from './fan-out-targets';
 
@@ -153,6 +154,8 @@ export interface CueFleetSummary {
 	upcoming: CueFleetUpcomingHour[];
 	upcomingFires: CueFleetUpcomingFire[];
 	chains: CueFleetChains;
+	/** Every pipeline from its trigger down: what the Flows panel draws. */
+	flows: CueFleetFlows;
 	attention: CueAttentionGroup[];
 }
 

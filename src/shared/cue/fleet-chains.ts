@@ -32,6 +32,8 @@ export interface CueFleetChainNode {
 	id: string;
 	kind: 'subscription' | 'agent';
 	label: string;
+	/** Set on an `agent` node: the agent whose own finished turns start the chain. */
+	agentId?: string;
 	subscriptionName?: string;
 	pipelineName?: string;
 	/** Names of the agents a fire runs on (one, or every fan-out target). */
@@ -242,6 +244,7 @@ export function buildCueFleetChains(
 							id,
 							kind: 'agent',
 							label: agentName(sourceId),
+							agentId: sourceId,
 							agentNames: [agentName(sourceId)],
 							enabled: true,
 							rank: 0,

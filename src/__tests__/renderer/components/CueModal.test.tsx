@@ -19,7 +19,7 @@ import { render, screen, fireEvent, act, waitFor, within } from '@testing-librar
 import { CueModal, __resetLastOpenCueTabForTests } from '../../../renderer/components/CueModal';
 
 import { mockTheme } from '../../helpers/mockTheme';
-import { makeChain, makeFleet } from './CueModal/fleet/fleetFixture';
+import { makeFleet } from './CueModal/fleet/fleetFixture';
 // Mock LayerStackContext
 const mockRegisterLayer = vi.fn(() => 'layer-cue-modal');
 const mockUnregisterLayer = vi.fn();
@@ -322,7 +322,7 @@ describe('CueModal', () => {
 			render(<CueModal theme={mockTheme} onClose={mockOnClose} />);
 
 			expect(await screen.findByTestId('cue-fleet-when')).toBeInTheDocument();
-			expect(screen.getByTestId('cue-fleet-chains')).toBeInTheDocument();
+			expect(screen.getByTestId('cue-fleet-flows')).toBeInTheDocument();
 			expect(screen.getByTestId('cue-fleet-attention')).toBeInTheDocument();
 			expect(screen.getByTestId('cue-fleet-strip')).toHaveTextContent('2 agents');
 		});
@@ -382,9 +382,7 @@ describe('CueModal', () => {
 				},
 			]);
 			mockUseCueReturn = { ...defaultUseCueReturn, sessions: [mockSession] };
-			mockGetFleetSummary.mockResolvedValue(
-				makeFleet({ chains: { chains: [makeChain()], chainingPipelines: 1, totalPipelines: 1 } })
-			);
+			mockGetFleetSummary.mockResolvedValue(makeFleet());
 
 			render(<CueModal theme={mockTheme} onClose={mockOnClose} />);
 			// The strip counts the pipelines the graph data produced, so this
@@ -392,7 +390,9 @@ describe('CueModal', () => {
 			await waitFor(() =>
 				expect(screen.getByTestId('cue-fleet-strip')).toHaveTextContent('1 pipeline')
 			);
-			fireEvent.click((await screen.findAllByTestId('cue-chain-node'))[0]);
+			fireEvent.click(
+				within((await screen.findAllByTestId('cue-flow-step'))[0]).getByRole('button')
+			);
 
 			expect(capturedEditorProps.initialGraphTarget?.id).toBe('pipeline-Nightly Digest');
 			expect(screen.getByTestId('cue-pipeline-editor')).toBeInTheDocument();
@@ -402,13 +402,13 @@ describe('CueModal', () => {
 			let resolveGraph: (value: unknown) => void = () => {};
 			mockGetGraphData.mockReturnValue(new Promise((resolve) => (resolveGraph = resolve)));
 			mockUseCueReturn = { ...defaultUseCueReturn, sessions: [mockSession] };
-			mockGetFleetSummary.mockResolvedValue(
-				makeFleet({ chains: { chains: [makeChain()], chainingPipelines: 1, totalPipelines: 1 } })
-			);
+			mockGetFleetSummary.mockResolvedValue(makeFleet());
 
 			render(<CueModal theme={mockTheme} onClose={mockOnClose} />);
 			// Clicked before the graph data arrives: the name cannot resolve yet.
-			fireEvent.click((await screen.findAllByTestId('cue-chain-node'))[0]);
+			fireEvent.click(
+				within((await screen.findAllByTestId('cue-flow-step'))[0]).getByRole('button')
+			);
 			expect(screen.getByTestId('cue-pipeline-editor')).toBeInTheDocument();
 			expect(capturedEditorProps.initialGraphTarget).toBeUndefined();
 
@@ -445,16 +445,16 @@ describe('CueModal', () => {
 			let resolveGraph: (value: unknown) => void = () => {};
 			mockGetGraphData.mockReturnValueOnce(new Promise((resolve) => (resolveGraph = resolve)));
 			mockUseCueReturn = { ...defaultUseCueReturn, sessions: [mockSession] };
-			mockGetFleetSummary.mockResolvedValue(
-				makeFleet({ chains: { chains: [makeChain()], chainingPipelines: 1, totalPipelines: 1 } })
-			);
+			mockGetFleetSummary.mockResolvedValue(makeFleet());
 
 			render(<CueModal theme={mockTheme} onClose={mockOnClose} />);
 			await waitFor(() => expect(mockGetGraphData).toHaveBeenCalledTimes(1));
 			await act(async () => {});
 			// The mount read failed, so the name cannot resolve; the graph tab's
 			// refetch is still in flight.
-			fireEvent.click((await screen.findAllByTestId('cue-chain-node'))[0]);
+			fireEvent.click(
+				within((await screen.findAllByTestId('cue-flow-step'))[0]).getByRole('button')
+			);
 			expect(screen.getByTestId('cue-pipeline-editor')).toBeInTheDocument();
 			await act(async () => {});
 			expect(capturedEditorProps.initialGraphTarget).toBeUndefined();
@@ -511,13 +511,13 @@ describe('CueModal', () => {
 			// The mount read and the graph tab's refetch both fail.
 			mockGetGraphData.mockRejectedValue(new Error('graph read failed'));
 			mockUseCueReturn = { ...defaultUseCueReturn, sessions: [mockSession] };
-			mockGetFleetSummary.mockResolvedValue(
-				makeFleet({ chains: { chains: [makeChain()], chainingPipelines: 1, totalPipelines: 1 } })
-			);
+			mockGetFleetSummary.mockResolvedValue(makeFleet());
 
 			render(<CueModal theme={mockTheme} onClose={mockOnClose} />);
 			await waitFor(() => expect(mockGetGraphData).toHaveBeenCalledTimes(1));
-			fireEvent.click((await screen.findAllByTestId('cue-chain-node'))[0]);
+			fireEvent.click(
+				within((await screen.findAllByTestId('cue-flow-step'))[0]).getByRole('button')
+			);
 			await waitFor(() => expect(mockGetGraphData).toHaveBeenCalledTimes(2));
 			await act(async () => {});
 			// A failed read is not a load: the editor is not sent to All Pipelines,
@@ -540,12 +540,12 @@ describe('CueModal', () => {
 			let resolveGraph: (value: unknown) => void = () => {};
 			mockGetGraphData.mockReturnValue(new Promise((resolve) => (resolveGraph = resolve)));
 			mockUseCueReturn = { ...defaultUseCueReturn, sessions: [mockSession] };
-			mockGetFleetSummary.mockResolvedValue(
-				makeFleet({ chains: { chains: [makeChain()], chainingPipelines: 1, totalPipelines: 1 } })
-			);
+			mockGetFleetSummary.mockResolvedValue(makeFleet());
 
 			render(<CueModal theme={mockTheme} onClose={mockOnClose} />);
-			fireEvent.click((await screen.findAllByTestId('cue-chain-node'))[0]);
+			fireEvent.click(
+				within((await screen.findAllByTestId('cue-flow-step'))[0]).getByRole('button')
+			);
 			expect(screen.getByTestId('cue-pipeline-editor')).toBeInTheDocument();
 			fireEvent.click(screen.getByText('Activity Log'));
 
@@ -701,11 +701,11 @@ describe('CueModal', () => {
 	});
 
 	describe('active runs', () => {
-		it('should show "No active runs" when empty', () => {
+		it('should show "Nothing running" when empty', () => {
 			render(<CueModal theme={mockTheme} onClose={mockOnClose} />);
 			fireEvent.click(screen.getByText('Dashboard'));
 
-			expect(screen.getByText('No active runs')).toBeInTheDocument();
+			expect(screen.getByText('Nothing running')).toBeInTheDocument();
 		});
 
 		it('should render active runs with stop buttons', () => {
