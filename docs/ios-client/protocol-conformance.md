@@ -223,13 +223,13 @@ Exactly five types. The desktop's `DEVICE_ORIGINATED_MESSAGES` list is
 `['hello', 'floor', 'interrupt', 'audio-level', 'link-quality']`; anything else arriving from a device
 is not the client's to send.
 
-| Type           | Payload                                                   | Channel | When                                             |
-| -------------- | --------------------------------------------------------- | ------- | ------------------------------------------------ |
-| `hello`        | `{ identity: { deviceId, name, platform, appVersion? } }` | `state` | First frame after the state channel opens        |
-| `floor`        | `{ action: 'press' \| 'release', scope?: VoiceScope }`    | `live`  | Push-to-talk, and a wake-word hit                |
-| `interrupt`    | `{ kind: 'barge-in' \| 'stop-word' }`                     | `live`  | Talking over the reply, or the stop word         |
-| `audio-level`  | `{ level: number, speech: boolean }`                      | `live`  | ~20/s **while the floor is open, and only then** |
-| `link-quality` | `{ rttMs, jitterMs, packetLoss, candidateType }`          | `live`  | Every ~2 s from a throttled `getStats()`         |
+| Type           | Payload                                                      | Channel | When                                             |
+| -------------- | ------------------------------------------------------------ | ------- | ------------------------------------------------ |
+| `hello`        | `{ identity: { deviceId, name, platform, appVersion? } }`    | `state` | First frame after the state channel opens        |
+| `floor`        | `{ action: 'press' \| 'release', scope?: VoiceScope }`       | `live`  | Push-to-talk, and a wake-word hit                |
+| `interrupt`    | `{ kind: 'barge-in' \| 'stop-word' }`                        | `live`  | Talking over the reply, or the stop word         |
+| `audio-level`  | `{ level: number, speech: boolean, transcribing?: boolean }` | `live`  | ~20/s **while the floor is open, and only then** |
+| `link-quality` | `{ rttMs, jitterMs, packetLoss, candidateType }`             | `live`  | Every ~2 s from a throttled `getStats()`         |
 
 `VoiceScope` is `{ kind: 'conductor' }` or `{ kind: 'agent', sessionId: string }`, where `sessionId`
 is an **agent** id from the roster, never a voice session id. Omitting `scope` means conductor.

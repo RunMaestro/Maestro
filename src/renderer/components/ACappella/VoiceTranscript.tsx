@@ -72,6 +72,13 @@ export function VoiceTranscript({ theme, maxHeight = 220, onNavigate }: VoiceTra
 	const feed = useVoiceSessionStore((s) => s.feed);
 	const partial = useVoiceSessionStore((s) => s.partialTranscript);
 	const speech = useVoiceSessionStore((s) => s.speech);
+	// Heard, but no words to show yet. On a busy computer that lasts seconds, and
+	// "Nothing said yet" over someone's own voice reads as a dead microphone.
+	const pending = useVoiceSessionStore((s) => {
+		if (s.state !== 'listening' || s.partialTranscript) return null;
+		if (s.speechDetected) return 'Hearing you...';
+		return s.transcribing ? 'Heard you. Working out the words...' : null;
+	});
 
 	const containerRef = useRef<HTMLDivElement>(null);
 
@@ -93,7 +100,7 @@ export function VoiceTranscript({ theme, maxHeight = 220, onNavigate }: VoiceTra
 		const container = containerRef.current;
 		if (!container || feed.length === 0) return;
 		container.scrollTop = container.scrollHeight;
-	}, [feed.length, partial, speech]);
+	}, [feed.length, partial, pending, speech]);
 
 	const accentText = useMemo(
 		() => readableTextOn(theme.colors.accent, [theme.colors.bgSidebar]),
@@ -115,7 +122,7 @@ export function VoiceTranscript({ theme, maxHeight = 220, onNavigate }: VoiceTra
 				className="overflow-y-auto scrollbar-thin px-3 py-2"
 				style={{ maxHeight }}
 			>
-				{feed.length === 0 && !partial && (
+				{feed.length === 0 && !partial && !pending && (
 					<div className="text-xs-plus italic" style={{ color: theme.colors.textDim }}>
 						Nothing said yet.
 					</div>
@@ -160,6 +167,16 @@ export function VoiceTranscript({ theme, maxHeight = 220, onNavigate }: VoiceTra
 				 * a row in a measured list would remeasure the whole tail several times
 				 * a second for a line that is about to be deleted.
 				 */}
+				{pending && (
+					<div
+						data-testid="voice-transcript-pending"
+						className="text-xs-plus leading-snug italic pt-0.5"
+						style={{ color: theme.colors.textDim }}
+					>
+						{pending}
+					</div>
+				)}
+
 				{partial && (
 					<div
 						data-testid="voice-transcript-partial"

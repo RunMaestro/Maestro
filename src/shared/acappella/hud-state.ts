@@ -255,6 +255,8 @@ export interface VoiceSessionProjection {
 	audioLevel: number;
 	/** Whether the detector considered the last meter window to be speech. */
 	speechDetected: boolean;
+	/** An utterance ended and its words are still being worked out. */
+	transcribing: boolean;
 	/** The microphone as the session sees it. Null until the host reports. */
 	mic: MicState | null;
 	error: { code: string; message: string; recoverable: boolean } | null;

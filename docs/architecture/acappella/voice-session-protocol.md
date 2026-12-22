@@ -274,6 +274,7 @@ mode, not a catch-all.
 	type: 'audio-level';
 	level: number;
 	speech: boolean;
+	transcribing?: boolean;
 }
 ```
 
@@ -284,6 +285,11 @@ window, which is how a meter shows the difference between a loud room and a pers
 
 Silence is published once and then withheld until something moves. An open microphone in a quiet
 room is the normal state of a session, and 20 identical zeros a second is traffic nobody can use.
+
+`transcribing` is `true` while an ended utterance is still being read by the recogniser. It is sent
+on its own when that changes, even in a quiet room, so a client can tell "heard you, still working
+out the words" from "heard nothing". It is absent when false. Words dropped because the session
+ended first are logged by the service, not sent to the client.
 
 ### `mic-state` (service -> client)
 

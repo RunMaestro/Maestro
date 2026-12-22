@@ -84,6 +84,23 @@ describe('searchableSettings', () => {
 		}
 	);
 
+	it('opens the A Cappella tile for the voice gear and every voice setting', () => {
+		const voiceIds = ALL_SEARCHABLE_SETTINGS.map((s) => s.id).filter((id) =>
+			id.startsWith('encore-a-cappella')
+		);
+		expect(voiceIds).toContain('encore-a-cappella');
+		expect(voiceIds.filter((id) => encoreTileForSetting(id) !== 'aCappella')).toEqual([]);
+	});
+
+	it('hides voice settings while A Cappella is off, but keeps its tile', () => {
+		const off = searchSettings('a cappella', [], { aCappella: false }).map((s) => s.id);
+		expect(off).toContain('encore-a-cappella');
+		expect(off.filter((id) => id.startsWith('encore-a-cappella-'))).toEqual([]);
+
+		const on = searchSettings('captions', [], { aCappella: true }).map((s) => s.id);
+		expect(on).toContain('encore-a-cappella-captions');
+	});
+
 	it.each(['Sanitized Share Mode', 'codename', 'redact'])(
 		'finds Crew Sanitized Share Mode for %s only while Crew is enabled',
 		(query) => {

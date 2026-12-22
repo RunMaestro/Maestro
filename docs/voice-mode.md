@@ -470,6 +470,8 @@ A session starts **docked**: the footer microphone lights up, and a small voice 
 - **The gear** (top left) opens the A Cappella settings.
 - **Expand** (top right) brings up the full voice HUD, with its transcript and every control; click it again to dock the HUD.
 
+With the panel minimized, hover the footer microphone to see the live state, the mode (Tab, Agent, or Conductor, and what it is bound to), and how it is listening (Open mic, Wake word, or Push-to-talk).
+
 The panel goes away when the session ends. The HUD also opens on its own when something needs your attention, such as a microphone problem or a session error.
 
 Spoken commands the Operator knows (going to an agent, the next unread tab, switching the listen mode) run the moment they are recognised, without waiting out the send pause, so you can give them back to back.
@@ -749,6 +751,7 @@ All of these are in **Settings -> Plugins -> A Cappella -> Settings**. Any of th
 | The wake word never fires                            | **Wake word** is off, the openWakeWord model is not installed, or the sensitivity is too low. Use **Test** to tune it by voice.                                                                                                                                                    |
 | A phrase you trained fires too easily, or not enough | Move the sensitivity slider and use **Test**. If it still misfires, press **Improve** and add recordings in the conditions where it goes wrong.                                                                                                                                    |
 | A session refuses to start                           | Open **Voice setup**, or run `maestro-cli voice status`. Each slot reports its own specific reason, for example _Transcription: Parakeet TDT 0.6B (English) is not installed._ with _Download it in Settings > Models > Library > Speech._, a missing key, or a denied microphone. |
+| The HUD says "Heard you" and no words appear         | Your speech was heard and is still being transcribed. Local transcription runs on the CPU, so a computer with many builds or agents running can take seconds instead of a fraction of one. Leave the session open until the words arrive; ending it drops them.                    |
 | Speech works but replies are silent                  | Check **Volume** in Voice and Speed, and the HUD's speaker (mute). The volume is separate from the system volume and has its own floor.                                                                                                                                            |
 | A phone pairs but no audio arrives                   | The media path is separate from signaling. Check the connection path shown on the device row; cellular needs TURN.                                                                                                                                                                 |
 | Voice was disabled but disk is still in use          | Downloaded models stay when the feature is off. Remove them in **Settings -> Models -> Library**.                                                                                                                                                                                  |

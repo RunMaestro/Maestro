@@ -81,6 +81,30 @@ describe('VoiceTranscript partials', () => {
 		renderTranscript();
 		expect(screen.getByText('Nothing said yet.')).toBeTruthy();
 	});
+
+	it('says it heard you while the words are still being worked out', () => {
+		renderTranscript();
+		apply(event('listen-start', { scope: { kind: 'conductor' }, sttProviderId: 'mock-stt' }));
+
+		apply(event('audio-level', { level: 0.2, speech: true }));
+		expect(screen.getByTestId('voice-transcript-pending').textContent).toBe('Hearing you...');
+		expect(screen.queryByText('Nothing said yet.')).toBeNull();
+
+		apply(event('audio-level', { level: 0, speech: false, transcribing: true }));
+		expect(screen.getByTestId('voice-transcript-pending').textContent).toContain('Heard you.');
+
+		// The words themselves replace the notice.
+		apply(event('partial-transcript', { text: 'next tab', stability: 0.4 }));
+		expect(screen.queryByTestId('voice-transcript-pending')).toBeNull();
+	});
+
+	it('goes back to nothing said when the sound had no words in it', () => {
+		renderTranscript();
+		apply(event('listen-start', { scope: { kind: 'conductor' }, sttProviderId: 'mock-stt' }));
+		apply(event('audio-level', { level: 0, speech: false, transcribing: true }));
+		apply(event('audio-level', { level: 0, speech: false }));
+		expect(screen.getByText('Nothing said yet.')).toBeTruthy();
+	});
 });
 
 describe('VoiceTranscript spoken sentences', () => {

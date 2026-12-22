@@ -22,10 +22,12 @@
  * in another window is that window's, and is drawn in neither piece here.
  */
 
-import { memo, useCallback } from 'react';
+import { Fragment, memo, useCallback, type ReactNode } from 'react';
 import { ChevronUp, Maximize2, Mic, Minus, Settings } from 'lucide-react';
 import { isVoiceSessionActive } from '../../../shared/acappella/session-state';
 import { voiceHudStateLabel, voiceHudVisualState } from '../../../shared/acappella/hud-state';
+import { VOICE_LISTEN_MODE_LABELS } from '../../../shared/acappella/listen-mode';
+import { VOICE_MODE_LABELS, voiceScopeMode } from '../../../shared/acappella/voice-mode';
 import { VOICE_CONDUCTOR_HOTKEY_ID } from '../../../shared/global-hotkeys';
 import { selectACappellaEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { stopVoiceSession, useVoiceSessionStore } from '../../stores/voiceSessionStore';
@@ -33,6 +35,7 @@ import { useVoiceUiStore } from '../../stores/voiceUiStore';
 import { useModalStore } from '../../stores/modalStore';
 import { closeVoiceMic, openVoiceMic } from '../../services/voiceListening';
 import type { Shortcut, Theme } from '../../types';
+import { HoverTooltip } from '../ui/HoverTooltip';
 import { shortcutSuffix } from '../ui/ShortcutHint';
 import { useOwnsVoiceSession } from './useOwnsVoiceSession';
 import { useVoiceScope } from './useVoiceScope';
@@ -44,6 +47,9 @@ import { VoiceModeSwitch } from './VoiceModeSwitch';
 
 /** The Settings entry voice's own settings open on (Plugins > A Cappella). */
 const VOICE_SETTINGS_TARGET = { tab: 'encore', settingId: 'encore-a-cappella' } as const;
+
+/** Wide enough for an agent and tab name on one line; longer ones wrap. */
+const TOOLTIP_MAX_WIDTH = 320;
 
 /** What both dock pieces read and do; one source so they cannot disagree. */
 function useVoiceDockModel(theme: Theme, shortcuts?: Record<string, Shortcut>) {
@@ -57,6 +63,8 @@ function useVoiceDockModel(theme: Theme, shortcuts?: Record<string, Shortcut>) {
 	const setMinimized = useVoiceUiStore((s) => s.setMinimized);
 	const dockCollapsed = useVoiceUiStore((s) => s.dockCollapsed);
 	const setDockCollapsed = useVoiceUiStore((s) => s.setDockCollapsed);
+	const listenMode = useVoiceUiStore((s) => s.listenMode);
+	const mode = useVoiceSessionStore((s) => voiceScopeMode(s.scope));
 	const scope = useVoiceScope(theme);
 	const ownsSession = useOwnsVoiceSession();
 	const active = isVoiceSessionActive(state);
@@ -100,6 +108,18 @@ function useVoiceDockModel(theme: Theme, shortcuts?: Record<string, Shortcut>) {
 		: voiceHudStateLabel(visualState, { wakeWait, dictating });
 	const hotkey = shortcutSuffix(shortcuts?.[VOICE_CONDUCTOR_HOTKEY_ID]?.keys);
 
+	// What the mode is bound to, unless its own name already says it (Conductor).
+	const modeLabel = VOICE_MODE_LABELS[mode];
+	const boundTo = [scope.label, mode === 'tab' ? scope.tabLabel : null]
+		.filter((name) => name && name !== modeLabel)
+		.join(' / ');
+	const facts: ReadonlyArray<readonly [name: string, value: string]> = [
+		['Mode', boundTo ? `${modeLabel} (${boundTo})` : modeLabel],
+		['Listen mode', VOICE_LISTEN_MODE_LABELS[listenMode]],
+	];
+	const toggleHint =
+		!minimized || dockCollapsed ? 'Click to show voice controls' : 'Click to turn voice off';
+
 	return {
 		visible: enabled && (!active || ownsSession),
 		active,
@@ -114,8 +134,10 @@ function useVoiceDockModel(theme: Theme, shortcuts?: Record<string, Shortcut>) {
 		toggleHud,
 		toggleMic,
 		openSettings,
+		facts,
+		toggleHint,
 		toggleTitle: active
-			? `A Cappella: ${stateLabel} (${scope.label}). ${!minimized || dockCollapsed ? 'Click to show voice controls.' : 'Click to turn voice off.'}`
+			? `A Cappella: ${stateLabel}. ${facts.map(([name, value]) => `${name}: ${value}.`).join(' ')} ${toggleHint}.`
 			: `A Cappella: talk to Maestro${hotkey}`,
 		hudTitle: hudOpen ? 'Hide the full voice panel' : 'Expand to the full voice panel',
 		micTitle: micOpen ? 'Shut the microphone (the session stays open)' : 'Open the microphone',
@@ -123,6 +145,48 @@ function useVoiceDockModel(theme: Theme, shortcuts?: Record<string, Shortcut>) {
 }
 
 type VoiceDockModel = ReturnType<typeof useVoiceDockModel>;
+
+/**
+ * The on/off microphone's hover card. With the panel minimized this glyph is all
+ * there is of a live session, so the card answers what the panel would: who the
+ * next sentence goes to, and whether it needs the wake word first.
+ */
+function DockToggleTooltip({
+	theme,
+	model,
+	children,
+}: {
+	theme: Theme;
+	model: VoiceDockModel;
+	children: ReactNode;
+}) {
+	const label = model.active ? (
+		<div data-testid="voice-dock-tooltip" className="py-0.5 leading-snug">
+			<div className="font-semibold">A Cappella: {model.stateLabel}</div>
+			<dl className="grid grid-cols-[auto_1fr] gap-x-3 my-1">
+				{model.facts.map(([name, value]) => (
+					<Fragment key={name}>
+						<dt style={{ color: theme.colors.textDim }}>{name}</dt>
+						<dd className="min-w-0">{value}</dd>
+					</Fragment>
+				))}
+			</dl>
+			<div style={{ color: theme.colors.textDim }}>{model.toggleHint}</div>
+		</div>
+	) : (
+		model.toggleTitle
+	);
+	return (
+		<HoverTooltip
+			theme={theme}
+			label={label}
+			maxWidth={TOOLTIP_MAX_WIDTH}
+			triggerClassName="inline-flex shrink-0"
+		>
+			{children}
+		</HoverTooltip>
+	);
+}
 
 /** The state glyph, haloed by the live input level while the microphone is open. */
 function DockGlyph({ theme, model, size }: { theme: Theme; model: VoiceDockModel; size: number }) {
@@ -188,19 +252,20 @@ export const VoiceDockButton = memo(function VoiceDockButton({
 	const model = useVoiceDockModel(theme, shortcuts);
 	if (!model.visible) return null;
 	return (
-		<button
-			type="button"
-			data-testid="voice-dock-button"
-			onClick={model.toggleSession}
-			className="relative flex items-center justify-center p-2 rounded transition-colors w-8 h-8 shrink-0 hover:bg-white/5"
-			style={{ color: model.active ? theme.colors.textMain : theme.colors.textDim }}
-			title={model.toggleTitle}
-			aria-label={model.toggleTitle}
-			aria-pressed={model.active}
-		>
-			<OutlineDockGlyph theme={theme} model={model} />
-			<HeldSendRing theme={theme} />
-		</button>
+		<DockToggleTooltip theme={theme} model={model}>
+			<button
+				type="button"
+				data-testid="voice-dock-button"
+				onClick={model.toggleSession}
+				className="relative flex items-center justify-center p-2 rounded transition-colors w-8 h-8 shrink-0 hover:bg-white/5"
+				style={{ color: model.active ? theme.colors.textMain : theme.colors.textDim }}
+				aria-label={model.toggleTitle}
+				aria-pressed={model.active}
+			>
+				<OutlineDockGlyph theme={theme} model={model} />
+				<HeldSendRing theme={theme} />
+			</button>
+		</DockToggleTooltip>
 	);
 });
 
@@ -224,22 +289,23 @@ export const VoiceDock = memo(function VoiceDock({
 	if (collapsed) {
 		return (
 			<div data-testid="voice-dock" className="flex flex-col items-center gap-1 py-1 shrink-0">
-				<button
-					type="button"
-					data-testid="voice-dock-toggle"
-					onClick={model.toggleSession}
-					className="relative flex items-center justify-center w-8 h-8 rounded-full border transition-colors hover:bg-white/5"
-					style={{
-						borderColor: active ? theme.colors.accent : theme.colors.border,
-						color: theme.colors.textDim,
-					}}
-					title={model.toggleTitle}
-					aria-label={model.toggleTitle}
-					aria-pressed={active}
-				>
-					<DockGlyph theme={theme} model={model} size={18} />
-					<HeldSendRing theme={theme} />
-				</button>
+				<DockToggleTooltip theme={theme} model={model}>
+					<button
+						type="button"
+						data-testid="voice-dock-toggle"
+						onClick={model.toggleSession}
+						className="relative flex items-center justify-center w-8 h-8 rounded-full border transition-colors hover:bg-white/5"
+						style={{
+							borderColor: active ? theme.colors.accent : theme.colors.border,
+							color: theme.colors.textDim,
+						}}
+						aria-label={model.toggleTitle}
+						aria-pressed={active}
+					>
+						<DockGlyph theme={theme} model={model} size={18} />
+						<HeldSendRing theme={theme} />
+					</button>
+				</DockToggleTooltip>
 				{active && (
 					<button
 						type="button"

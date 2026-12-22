@@ -19,7 +19,7 @@
 import { useVoiceSessionStore } from '../../stores/voiceSessionStore';
 import { Bot, PanelTop, Wand2 } from 'lucide-react';
 
-import type { SwitchableVoiceMode } from '../../../shared/acappella/voice-mode';
+import { VOICE_MODE_LABELS, type SwitchableVoiceMode } from '../../../shared/acappella/voice-mode';
 import type { Theme } from '../../types';
 import { SegmentedControl, type SegmentedOption } from '../ui/SegmentedControl';
 import { useVoiceModeSwitch } from './useVoiceModeSwitch';
@@ -27,19 +27,19 @@ import { useVoiceModeSwitch } from './useVoiceModeSwitch';
 const MODE_OPTIONS: ReadonlyArray<SegmentedOption<SwitchableVoiceMode>> = [
 	{
 		value: 'tab',
-		label: 'Tab',
+		label: VOICE_MODE_LABELS.tab,
 		icon: PanelTop,
 		title: 'Talk to one tab. Everything you say goes there, word for word.',
 	},
 	{
 		value: 'agent',
-		label: 'Agent',
+		label: VOICE_MODE_LABELS.agent,
 		icon: Bot,
 		title: 'Talk to one agent. The Conductor picks the tab, or opens a new one when you ask.',
 	},
 	{
 		value: 'conductor',
-		label: 'Conductor',
+		label: VOICE_MODE_LABELS.conductor,
 		// The wand is Maestro's own mark, and the Conductor is Maestro routing.
 		icon: Wand2,
 		title: 'Talk to Maestro. The Conductor picks the agent and the tab.',

@@ -151,6 +151,11 @@ export interface AudioPipelineOptions {
 	 */
 	onSpeechEnd?: (ending: SpeechEnding) => void;
 	/**
+	 * The recogniser is done with an ended utterance, whether or not it found
+	 * words. Fires once for every {@link onSpeechEnd}.
+	 */
+	onUtteranceSettled?: () => void;
+	/**
 	 * The detector confirmed sound the recogniser is being fed: the start of an
 	 * utterance, which may turn out to have no words in it (a "hmm"). Paired with
 	 * {@link onSpeechEnd}, which fires for every start that was fed.
@@ -607,14 +612,17 @@ export class AudioPipeline {
 		// measured, so stamping afterwards would exclude a synchronous recogniser's
 		// entire first pass.
 		this.options.onSpeechEnd?.(ending);
-		void stt.flush().catch((error: Error) => {
-			// Endpointing is a hint. A provider that cannot take it still has the
-			// audio, so this is reported and the run continues.
-			void captureException(error, {
-				context: 'acappella.audioPipeline.endpoint',
-				providerId: stt.id,
-			});
-		});
+		void stt
+			.flush()
+			.catch((error: Error) => {
+				// Endpointing is a hint. A provider that cannot take it still has the
+				// audio, so this is reported and the run continues.
+				void captureException(error, {
+					context: 'acappella.audioPipeline.endpoint',
+					providerId: stt.id,
+				});
+			})
+			.finally(() => this.options.onUtteranceSettled?.());
 	}
 
 	/**

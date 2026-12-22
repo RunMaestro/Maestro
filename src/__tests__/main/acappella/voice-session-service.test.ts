@@ -3505,6 +3505,48 @@ describe('VoiceSessionService audio telemetry', () => {
 		expect(levels).toEqual([1, 0]);
 	});
 
+	it('says an ended utterance is being transcribed until the recogniser is done', async () => {
+		const h = makeHarness();
+		await start(h);
+		const levels = () => h.events.filter((e) => e.type === 'audio-level');
+
+		h.service.publishAudioLevel(0.4, true);
+		expect(levels().at(-1)).not.toHaveProperty('transcribing');
+
+		h.service.noteSpeechEnd('silence');
+		expect(levels().at(-1)).toMatchObject({ speech: false, transcribing: true });
+
+		// A second utterance while the first is still being read.
+		h.service.noteSpeechEnd('silence');
+		h.service.noteUtteranceSettled();
+		h.service.publishAudioLevel(0.01, false);
+		expect(levels().at(-1)).toMatchObject({ transcribing: true });
+
+		h.service.noteUtteranceSettled();
+		expect(levels().at(-1)).not.toHaveProperty('transcribing');
+	});
+
+	it('logs the words a session drops by ending mid-transcription, and only those', async () => {
+		const dropped = () =>
+			vi
+				.mocked(logger.warn)
+				.mock.calls.filter(([message]) => String(message).includes('its words were dropped'));
+		vi.mocked(logger.warn).mockClear();
+
+		const settled = makeHarness();
+		await start(settled);
+		settled.service.noteSpeechEnd('silence');
+		settled.service.noteUtteranceSettled();
+		await settled.service.stopSession('user');
+		expect(dropped()).toHaveLength(0);
+
+		const cutOff = makeHarness();
+		await start(cutOff);
+		cutOff.service.noteSpeechEnd('silence');
+		await cutOff.service.stopSession('user');
+		expect(dropped()).toHaveLength(1);
+	});
+
 	it('numbers audio events in the same seq space as the rest', async () => {
 		const h = makeHarness();
 		await start(h);

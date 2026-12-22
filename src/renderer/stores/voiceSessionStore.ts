@@ -160,6 +160,7 @@ const EMPTY_STATE: VoiceSessionStoreState = {
 	speech: null,
 	audioLevel: 0,
 	speechDetected: false,
+	transcribing: false,
 	mic: null,
 	error: null,
 	roster: [],
@@ -191,6 +192,7 @@ function freshSessionFields(sessionId: string): Partial<VoiceSessionStoreState> 
 		speech: null,
 		audioLevel: 0,
 		speechDetected: false,
+		transcribing: false,
 		error: null,
 		feed: [],
 		dismissed: false,
@@ -217,6 +219,7 @@ function endedSessionFields(): Partial<VoiceSessionStoreState> {
 		// last level on screen would draw a bar for a microphone no longer read.
 		audioLevel: 0,
 		speechDetected: false,
+		transcribing: false,
 		sendState: { forceSend: false, pending: [] },
 		// The gate belongs to the session that just ended.
 		listenPaused: false,
@@ -306,6 +309,7 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 						// Nothing is arriving to move the meter or finish the hypothesis.
 						patch.audioLevel = 0;
 						patch.speechDetected = false;
+						patch.transcribing = false;
 						patch.partialTranscript = '';
 						patch.heldUtterance = null;
 					}
@@ -409,6 +413,7 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 				case 'audio-level':
 					patch.audioLevel = event.level;
 					patch.speechDetected = event.speech;
+					patch.transcribing = event.transcribing === true;
 					break;
 				case 'mic-state':
 					patch.mic = {

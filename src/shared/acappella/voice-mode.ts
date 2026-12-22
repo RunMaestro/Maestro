@@ -33,6 +33,16 @@ import type { RouteDecision } from './route-decision';
 
 export type VoiceMode = 'tab' | 'agent' | 'conductor' | 'document' | 'quick-chat' | 'group-chat';
 
+/** Each mode's name, as every surface writes it. */
+export const VOICE_MODE_LABELS: Record<VoiceMode, string> = {
+	tab: 'Tab',
+	agent: 'Agent',
+	conductor: 'Conductor',
+	document: 'Document',
+	'quick-chat': 'Quick Chat',
+	'group-chat': 'Group Chat',
+};
+
 /**
  * The `brainProviderId` a Tab-mode `route-decision` carries. No Brain ran, and
  * the routing log measures Brains: a dispatch stamped with this is not counted

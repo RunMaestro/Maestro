@@ -724,6 +724,32 @@ describe('early look', () => {
 		expect(calls).toEqual(['start', 'end']);
 	});
 
+	it.each(['resolves', 'rejects'])(
+		'reports the utterance settled only once the final pass %s',
+		async (outcome) => {
+			const pass = deferred<void>();
+			const onUtteranceSettled = vi.fn();
+			const { h, onSpeechEnd } = looking(
+				vi.fn<SpeechPauseHandler>(async () => false),
+				{ onUtteranceSettled }
+			);
+			vi.spyOn(h.stt, 'flush').mockImplementation(async () => {
+				await pass.promise;
+				if (outcome === 'rejects') throw new Error('decode failed');
+			});
+
+			h.push(tone(), 6);
+			h.push(silence(), ENDPOINT_FRAMES);
+			await settle();
+			expect(onSpeechEnd).toHaveBeenCalledTimes(1);
+			expect(onUtteranceSettled).not.toHaveBeenCalled();
+
+			pass.resolve();
+			await settle();
+			expect(onUtteranceSettled).toHaveBeenCalledTimes(1);
+		}
+	);
+
 	it('drops a yes that arrives after the speaker went on', async () => {
 		const answer = deferred<boolean>();
 		const onSpeechPause = vi

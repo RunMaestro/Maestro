@@ -42,7 +42,7 @@ function seed(
 		enabled?: boolean;
 		state?: VoiceSessionState;
 		minimized?: boolean;
-		scope?: { kind: 'conductor' } | { kind: 'agent'; sessionId: string };
+		scope?: { kind: 'conductor' } | { kind: 'agent'; sessionId: string; tabId?: string };
 	} = {}
 ): void {
 	useSettingsStore.setState((prev) => ({
@@ -58,11 +58,15 @@ function seed(
 				name: 'Backend',
 				agentType: 'claude-code',
 				cwd: '/repo',
-				tabs: [],
+				tabs: [{ id: 'tab-1', name: 'Login fix', lastActiveAt: null }],
 			},
 		],
 	});
-	useVoiceUiStore.setState({ dockCollapsed: false, minimized: options.minimized ?? true });
+	useVoiceUiStore.setState({
+		dockCollapsed: false,
+		minimized: options.minimized ?? true,
+		listenMode: 'hands-free',
+	});
 }
 
 const HOTKEYS = {
@@ -84,7 +88,7 @@ describe('VoiceDockButton (the footer microphone)', () => {
 		render(<VoiceDockButton theme={mockTheme} shortcuts={HOTKEYS} />);
 		const button = screen.getByTestId('voice-dock-button');
 		expect(button.getAttribute('aria-pressed')).toBe('false');
-		const title = button.getAttribute('title') ?? '';
+		const title = button.getAttribute('aria-label') ?? '';
 		expect(title.startsWith('A Cappella')).toBe(true);
 		expect(title).not.toBe('A Cappella: talk to Maestro');
 	});
@@ -109,6 +113,33 @@ describe('VoiceDockButton (the footer microphone)', () => {
 		expect(window.maestro.voice.stop).toHaveBeenCalledTimes(1);
 		expect(openVoiceMic).not.toHaveBeenCalled();
 	});
+
+	it.each([
+		['Conductor', { kind: 'conductor' }, 'wake-word', 'Wake word'],
+		['Agent (Backend)', { kind: 'agent', sessionId: 'agent-1' }, 'hands-free', 'Open mic'],
+		[
+			'Tab (Backend / Login fix)',
+			{ kind: 'agent', sessionId: 'agent-1', tabId: 'tab-1' },
+			'push-to-talk',
+			'Push-to-talk',
+		],
+	] as const)(
+		'says on hover, with the panel minimized, that it is in %s mode',
+		(modeText, scope, listenMode, listenText) => {
+			seed({ scope });
+			useVoiceUiStore.setState({ dockCollapsed: true, listenMode });
+			render(<VoiceDockButton theme={mockTheme} />);
+			const button = screen.getByTestId('voice-dock-button');
+			expect(screen.queryByTestId('voice-dock-tooltip')).toBeNull();
+
+			fireEvent.mouseEnter(button.parentElement!);
+			const facts = [...screen.getByTestId('voice-dock-tooltip').querySelectorAll('dd')];
+			expect(facts.map((fact) => fact.textContent)).toEqual([modeText, listenText]);
+			// A screen reader never sees the card, so the name carries the same facts.
+			expect(button.getAttribute('aria-label')).toContain(modeText);
+			expect(button.getAttribute('aria-label')).toContain(listenText);
+		}
+	);
 
 	it('draws a bare outline glyph like the rest of the footer, with the level rings while live', () => {
 		render(<VoiceDockButton theme={mockTheme} />);

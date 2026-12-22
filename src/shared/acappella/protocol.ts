@@ -446,6 +446,13 @@ export interface AudioLevelEvent extends VoiceEventBase {
 	 * is talking, which is the one thing a bare level cannot say.
 	 */
 	speech: boolean;
+	/**
+	 * An utterance has ended and the recogniser is still working on its words.
+	 * Normally a fraction of a second; on a computer short of CPU it is seconds,
+	 * and without this a client cannot tell "heard you, still reading it" from
+	 * "heard nothing". Absent reads as false.
+	 */
+	transcribing?: boolean;
 }
 
 /**

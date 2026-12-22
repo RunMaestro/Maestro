@@ -67,6 +67,8 @@ export interface AudioBridgeSession {
 	noteSpeechStart(): void;
 	/** The detector ended an utterance, on its silence or at a pause the early look chose. */
 	noteSpeechEnd(ending: SpeechEnding): void;
+	/** The recogniser is done with an ended utterance. Once for every {@link noteSpeechEnd}. */
+	noteUtteranceSettled(): void;
 	/** The early look at a pause: true ends the utterance now. See `AudioPipelineOptions.onSpeechPause`. */
 	endsAtPause(peek: () => Promise<string | null>): Promise<boolean>;
 }
@@ -131,6 +133,7 @@ export class VoiceAudioBridge {
 			},
 			onSpeechStart: () => options.session.noteSpeechStart(),
 			onSpeechEnd: (ending) => options.session.noteSpeechEnd(ending),
+			onUtteranceSettled: () => options.session.noteUtteranceSettled(),
 			onSpeechPause: (peek) => options.session.endsAtPause(peek),
 		});
 

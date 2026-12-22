@@ -103,6 +103,7 @@ class FakeSession implements AudioBridgeSession {
 	readonly micStates: MicState[] = [];
 	readonly failures: Array<{ code: AudioHostErrorCode; message: string }> = [];
 	readonly endings: SpeechEnding[] = [];
+	settled = 0;
 	speechStarts = 0;
 	/** What each early look read, in order. */
 	readonly peeked: Array<string | null> = [];
@@ -141,6 +142,9 @@ class FakeSession implements AudioBridgeSession {
 	}
 	noteSpeechEnd(ending: SpeechEnding): void {
 		this.endings.push(ending);
+	}
+	noteUtteranceSettled(): void {
+		this.settled += 1;
 	}
 	async endsAtPause(peek: () => Promise<string | null>): Promise<boolean> {
 		this.peeked.push(await peek());

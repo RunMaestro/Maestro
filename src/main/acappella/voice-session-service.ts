@@ -642,6 +642,12 @@ export class VoiceSessionService {
 	private readonly pendingSendQueue: PendingSendQueue;
 	private partialInFlight = false;
 	private speechActive = false;
+	/** The last published meter level, so a change in {@link unsettledUtterances} can be sent on its own. */
+	private audioLevel = 0;
+	/** Ended utterances the recogniser still holds. */
+	private unsettledUtterances = 0;
+	/** When the newest utterance ended, until its words arrive. */
+	private awaitingWordsSince: number | null = null;
 	private dispatchReadyForInput = false;
 	private readonly providers: VoiceProviderTrio;
 	private readonly getRoster: () => RosterAgent[] | Promise<RosterAgent[]>;
@@ -1567,7 +1573,16 @@ export class VoiceSessionService {
 	 */
 	publishAudioLevel(level: number, speech: boolean): void {
 		this.speechActive = speech;
-		this.emit('audio-level', { level: clampLevel(level), speech });
+		this.audioLevel = clampLevel(level);
+		this.emitAudioLevel();
+	}
+
+	private emitAudioLevel(): void {
+		this.emit('audio-level', {
+			level: this.audioLevel,
+			speech: this.speechActive,
+			...(this.unsettledUtterances > 0 && { transcribing: true }),
+		});
 	}
 
 	/**
@@ -1662,6 +1677,14 @@ export class VoiceSessionService {
 		// Quiet again: a thought held for sending counts down from here.
 		this.composer.noteSpeech(false);
 		const peekMs = this.takeUtterancePeek();
+		this.unsettledUtterances += 1;
+		this.awaitingWordsSince = Date.now();
+		if (this.unsettledUtterances === 1) {
+			// Sent now: the meter stops publishing in a quiet room, which is exactly
+			// where the speaker is waiting to see that they were heard.
+			this.speechActive = false;
+			this.emitAudioLevel();
+		}
 		if (this.state !== 'listening') return;
 		this.utteranceEnding = ending;
 		this.timer = new TurnTimer(generateUUID(), {
@@ -1673,6 +1696,16 @@ export class VoiceSessionService {
 			},
 		});
 		this.timer.noteEnding(ending, peekMs);
+	}
+
+	/** The recogniser is done with an ended utterance, words or none. */
+	noteUtteranceSettled(): void {
+		// Zero already: the session that heard it has ended.
+		if (this.unsettledUtterances === 0) return;
+		this.unsettledUtterances -= 1;
+		if (this.unsettledUtterances > 0) return;
+		this.awaitingWordsSince = null;
+		this.emitAudioLevel();
 	}
 
 	/** The open utterance's peek time, and close the utterance for any late peek. */
@@ -1785,6 +1818,7 @@ export class VoiceSessionService {
 				});
 			},
 			onFinal: (rawText, confidence, durationMs) => {
+				this.awaitingWordsSince = null;
 				const admitted = this.admitSpeech(rawText, true);
 				if (!admitted) {
 					this.partialInFlight = false;
@@ -3746,6 +3780,17 @@ export class VoiceSessionService {
 		this.pendingSendQueue.clear({ resetForceSend: true });
 		this.partialInFlight = false;
 		this.speechActive = false;
+		this.audioLevel = 0;
+		if (this.awaitingWordsSince !== null) {
+			// The one way words are lost with nothing else to show for it, and from
+			// outside it looks exactly like a microphone that heard nothing.
+			logger.warn(
+				`Session ended ${Date.now() - this.awaitingWordsSince} ms into transcribing an utterance; its words were dropped`,
+				LOG_CONTEXT
+			);
+			this.awaitingWordsSince = null;
+		}
+		this.unsettledUtterances = 0;
 		this.dispatchReadyForInput = false;
 		this.cancelSpeech();
 		if (this.state !== 'idle') this.flushPlayback?.();
