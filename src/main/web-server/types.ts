@@ -17,6 +17,7 @@ import type {
 	ChatShellCommandResult,
 } from '../../shared/chatShellCommands';
 import type { ReopenClosedTabResult } from '../../shared/reopenClosedTab';
+import type { StarTabResult } from '../../shared/starTab';
 import type {
 	SteeringCommandRequest,
 	SteeringCommandResult,
@@ -413,7 +414,7 @@ export type StarTabCallback = (
 	sessionId: string,
 	tabId: string,
 	starred: boolean
-) => Promise<boolean>;
+) => Promise<StarTabResult>;
 /**
  * One snooze verb, forwarded to the renderer - which owns the authoritative
  * snooze state - and answered with whatever it did. Resolves rather than

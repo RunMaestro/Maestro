@@ -10,7 +10,7 @@ import {
 } from '../../../stores/sessionStore';
 import { clearLiveDraft } from '../../../utils/liveDraftStore';
 import { logger } from '../../../utils/logger';
-import { persistTabStarred } from '../../../utils/starredSessions';
+import { canStarTab, persistTabStarred } from '../../../utils/starredSessions';
 import { isWebDesktop } from '../../../utils/runtimeContext';
 import { requestDesktopTabClose } from '../../../services/desktopTabClose';
 import { noteDesktopAiTabSelection } from '../../../utils/desktopTabSelectionSync';
@@ -330,7 +330,7 @@ export function useAITabHandlers(
 		const session = selectActiveSession(useSessionStore.getState());
 		if (!session) return;
 		const tabToStar = session.aiTabs.find((t) => t.id === tabId);
-		if (!tabToStar?.agentSessionId) return;
+		if (!tabToStar || !canStarTab(tabToStar)) return;
 
 		persistTabStarred(session, tabToStar, starred);
 		updateAiTab(session.id, tabId, (t) => ({ ...t, starred }));

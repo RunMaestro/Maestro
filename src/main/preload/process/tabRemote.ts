@@ -12,6 +12,7 @@ import type {
 	ChatShellCommandResult,
 } from '../../../shared/chatShellCommands';
 import type { ReopenClosedTabResult } from '../../../shared/reopenClosedTab';
+import type { StarTabResult } from '../../../shared/starTab';
 
 export function createTabRemoteApi() {
 	return {
@@ -84,15 +85,30 @@ export function createTabRemoteApi() {
 		},
 
 		/**
-		 * Subscribe to remote star tab from web interface
+		 * Subscribe to a remote star / unstar (`maestro-cli tab star`). A round
+		 * trip: the answer says whether the star took, or why it was refused.
 		 */
 		onRemoteStarTab: (
-			callback: (sessionId: string, tabId: string, starred: boolean) => void
+			callback: (
+				sessionId: string,
+				tabId: string,
+				starred: boolean,
+				responseChannel: string
+			) => void
 		): (() => void) => {
-			const handler = (_: unknown, sessionId: string, tabId: string, starred: boolean) =>
-				callback(sessionId, tabId, starred);
+			const handler = (
+				_: unknown,
+				sessionId: string,
+				tabId: string,
+				starred: boolean,
+				responseChannel: string
+			) => callback(sessionId, tabId, starred, responseChannel);
 			ipcRenderer.on('remote:starTab', handler);
 			return () => ipcRenderer.removeListener('remote:starTab', handler);
+		},
+
+		sendRemoteStarTabResponse: (responseChannel: string, result: StarTabResult): void => {
+			ipcRenderer.send(responseChannel, result);
 		},
 
 		/**

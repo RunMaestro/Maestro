@@ -239,6 +239,7 @@ import type { DraftCommandRequest, DraftCommandResult } from '../shared/draftCom
 import type { AccountCommandRequest, AccountCommandResult } from '../shared/agentAccountCommands';
 import type { ChatShellCommandRequest, ChatShellCommandResult } from '../shared/chatShellCommands';
 import type { ReopenClosedTabResult } from '../shared/reopenClosedTab';
+import type { StarTabResult } from '../shared/starTab';
 import type {
 	SteeringCommandRequest,
 	SteeringCommandResult,
@@ -526,8 +527,14 @@ interface MaestroAPI {
 			result: { success: boolean; error?: string }
 		) => void;
 		onRemoteStarTab: (
-			callback: (sessionId: string, tabId: string, starred: boolean) => void
+			callback: (
+				sessionId: string,
+				tabId: string,
+				starred: boolean,
+				responseChannel: string
+			) => void
 		) => () => void;
+		sendRemoteStarTabResponse: (responseChannel: string, result: StarTabResult) => void;
 		onRemoteReopenClosedTab: (
 			callback: (sessionId: string, background: boolean, responseChannel: string) => void
 		) => () => void;

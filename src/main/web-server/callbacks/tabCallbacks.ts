@@ -32,6 +32,7 @@ import {
 	normalizeReopenClosedTabResult,
 	type ReopenClosedTabResult,
 } from '../../../shared/reopenClosedTab';
+import { normalizeStarTabResult, type StarTabResult } from '../../../shared/starTab';
 
 /**
  * How long a single remote rename may hold its per-tab queue slot without the
@@ -250,19 +251,20 @@ export function registerTabCallbacks(
 		});
 	});
 
+	// Star is a round trip: only the renderer knows whether the tab exists and
+	// has a provider session to star (the tab bar offers Star only then), so a
+	// send that merely arrived is not a star that took.
 	server.setStarTabCallback(async (sessionId: string, tabId: string, starred: boolean) => {
 		const targetWindow = resolveSessionWindow(sessionId);
-		if (!targetWindow) {
+		if (!targetWindow || !isWebContentsAvailable(targetWindow)) {
 			logger.warn('No owning window is available for starTab', 'WebServer');
-			return false;
+			return { success: false, error: 'Maestro window is not available' };
 		}
-
-		if (!isWebContentsAvailable(targetWindow)) {
-			logger.warn('webContents is not available for starTab', 'WebServer');
-			return false;
-		}
-		targetWindow.webContents.send('remote:starTab', sessionId, tabId, starred);
-		return true;
+		return requestFromRenderer<StarTabResult>(targetWindow, 'remote:starTab', {
+			fallback: { success: false, error: 'Maestro did not answer the star request' },
+			parse: normalizeStarTabResult,
+			args: [sessionId, tabId, starred],
+		});
 	});
 
 	// Reopen is a round trip: the closed-tab history is renderer-only state, so

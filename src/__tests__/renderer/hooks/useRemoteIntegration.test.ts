@@ -98,7 +98,12 @@ describe('useRemoteIntegration', () => {
 		  ) => void | Promise<void>)
 		| undefined;
 	let onRemoteStarTabHandler:
-		| ((sessionId: string, tabId: string, starred: boolean) => void)
+		| ((
+				sessionId: string,
+				tabId: string,
+				starred: boolean,
+				responseChannel: string
+		  ) => void | Promise<void>)
 		| undefined;
 	let onRemoteReorderTabHandler:
 		| ((sessionId: string, fromIndex: number, toIndex: number) => void)
@@ -216,6 +221,7 @@ describe('useRemoteIntegration', () => {
 			onRemoteStarTabHandler = handler;
 			return () => {};
 		}),
+		sendRemoteStarTabResponse: vi.fn(),
 		onRemoteReorderTab: vi.fn().mockImplementation((handler) => {
 			onRemoteReorderTabHandler = handler;
 			return () => {};
@@ -487,6 +493,7 @@ describe('useRemoteIntegration', () => {
 	const mockClaude = {
 		...window.maestro.claude,
 		updateSessionName: vi.fn().mockResolvedValue(undefined),
+		updateSessionStarred: vi.fn().mockResolvedValue(undefined),
 	};
 
 	const mockAgentSessions = {
@@ -546,6 +553,7 @@ describe('useRemoteIntegration', () => {
 		clearConcertoDesignerFramesForTests();
 		clearDesktopAiTabSelections();
 		mockClaude.updateSessionName.mockResolvedValue(undefined);
+		mockClaude.updateSessionStarred.mockResolvedValue(undefined);
 		mockAgentSessions.setSessionName.mockResolvedValue(undefined);
 		mockHistory.updateSessionName.mockResolvedValue(true);
 
@@ -1919,6 +1927,102 @@ describe('useRemoteIntegration', () => {
 				'reopen-response',
 				expect.objectContaining({ success: false })
 			);
+		});
+	});
+
+	describe('remote star tab', () => {
+		it('stars a tab with a provider session and reports success after the write', async () => {
+			const tab = createMockTab({ id: 'tab-1', agentSessionId: 'agent-session-1', starred: false });
+			const session = createMockSession({
+				id: 'session-1',
+				aiTabs: [tab],
+				projectRoot: '/test/project',
+				toolType: 'claude-code',
+			});
+			const deps = createDeps({ sessions: [session] });
+
+			renderHook(() => useRemoteIntegration(deps));
+
+			await act(async () => {
+				await onRemoteStarTabHandler?.('session-1', 'tab-1', true, 'star-response');
+			});
+
+			expect(mockClaude.updateSessionStarred).toHaveBeenCalledWith(
+				'/test/project',
+				'agent-session-1',
+				true
+			);
+			const updatedTab = useSessionStore
+				.getState()
+				.sessions.find((s) => s.id === 'session-1')
+				?.aiTabs.find((t) => t.id === 'tab-1');
+			expect(updatedTab?.starred).toBe(true);
+			expect(mockProcess.sendRemoteStarTabResponse).toHaveBeenCalledWith('star-response', {
+				success: true,
+			});
+		});
+
+		// Regression: a fresh tab (no provider session yet) used to be dropped
+		// silently while the CLI printed a success check. The tab bar offers no
+		// Star there, so the CLI is refused with the reason.
+		it('refuses a tab with no provider session instead of dropping it', async () => {
+			const tab = createMockTab({ id: 'fresh-tab', agentSessionId: null, starred: false });
+			const session = createMockSession({ id: 'session-1', aiTabs: [tab] });
+			const deps = createDeps({ sessions: [session] });
+
+			renderHook(() => useRemoteIntegration(deps));
+
+			await act(async () => {
+				await onRemoteStarTabHandler?.('session-1', 'fresh-tab', true, 'star-response');
+			});
+
+			expect(mockProcess.sendRemoteStarTabResponse).toHaveBeenCalledWith('star-response', {
+				success: false,
+				error:
+					'Tab fresh-tab has no conversation yet, so there is nothing to star. Star it after its first turn.',
+			});
+			expect(mockClaude.updateSessionStarred).not.toHaveBeenCalled();
+			expect(
+				useSessionStore.getState().sessions[0].aiTabs.find((t) => t.id === 'fresh-tab')?.starred
+			).toBe(false);
+		});
+
+		it('refuses a tab the agent does not have', async () => {
+			const deps = createDeps({ sessions: [createMockSession({ id: 'session-1' })] });
+
+			renderHook(() => useRemoteIntegration(deps));
+
+			await act(async () => {
+				await onRemoteStarTabHandler?.('session-1', 'missing-tab', true, 'star-response');
+			});
+
+			expect(mockProcess.sendRemoteStarTabResponse).toHaveBeenCalledWith('star-response', {
+				success: false,
+				error: 'Tab not found: missing-tab',
+			});
+		});
+
+		it('reports a failed write instead of claiming the star', async () => {
+			mockClaude.updateSessionStarred.mockRejectedValueOnce(new Error('disk full'));
+			const tab = createMockTab({ id: 'tab-1', agentSessionId: 'agent-session-1', starred: false });
+			const session = createMockSession({
+				id: 'session-1',
+				aiTabs: [tab],
+				toolType: 'claude-code',
+			});
+			const deps = createDeps({ sessions: [session] });
+
+			renderHook(() => useRemoteIntegration(deps));
+
+			await act(async () => {
+				await onRemoteStarTabHandler?.('session-1', 'tab-1', true, 'star-response');
+			});
+
+			expect(mockProcess.sendRemoteStarTabResponse).toHaveBeenCalledWith('star-response', {
+				success: false,
+				error: 'disk full',
+			});
+			expect(useSessionStore.getState().sessions[0].aiTabs[0].starred).toBe(false);
 		});
 	});
 

@@ -186,6 +186,7 @@ import type {
 	ChatShellCommandResult,
 } from '../../../shared/chatShellCommands';
 import type { ReopenClosedTabResult } from '../../../shared/reopenClosedTab';
+import type { StarTabResult } from '../../../shared/starTab';
 import type {
 	SteeringCommandRequest,
 	SteeringCommandResult,
@@ -536,8 +537,8 @@ export class CallbackRegistry {
 		return this.callbacks.renameTab(sessionId, tabId, newName);
 	}
 
-	async starTab(sessionId: string, tabId: string, starred: boolean): Promise<boolean> {
-		if (!this.callbacks.starTab) return false;
+	async starTab(sessionId: string, tabId: string, starred: boolean): Promise<StarTabResult> {
+		if (!this.callbacks.starTab) return { success: false, error: 'Tab starring not configured' };
 		return this.callbacks.starTab(sessionId, tabId, starred);
 	}
 

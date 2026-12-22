@@ -162,7 +162,7 @@ function createMockCallbacks(): MessageHandlerCallbacks {
 		newTab: vi.fn().mockResolvedValue({ tabId: 'new-tab-123' }),
 		closeTab: vi.fn().mockResolvedValue(true),
 		renameTab: vi.fn().mockResolvedValue(true),
-		starTab: vi.fn().mockResolvedValue(true),
+		starTab: vi.fn().mockResolvedValue({ success: true }),
 		reorderTab: vi.fn().mockResolvedValue(true),
 		toggleBookmark: vi.fn().mockResolvedValue(true),
 		openFileTab: vi.fn().mockResolvedValue(true),
@@ -1365,6 +1365,61 @@ describe('WebSocketMessageHandler', () => {
 			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
 			expect(response.type).toBe('error');
 			expect(response.message).toContain('Missing sessionId or tabId');
+		});
+	});
+
+	describe('Star Tab (Web → Desktop)', () => {
+		it('reports the star the desktop confirmed', async () => {
+			handler.handleMessage(client, {
+				type: 'star_tab',
+				sessionId: 'session-1',
+				tabId: 'tab-1',
+				starred: true,
+				requestId: 'req-star',
+			});
+
+			await vi.waitFor(() => {
+				expect(client.socket.send).toHaveBeenCalled();
+			});
+
+			expect(callbacks.starTab).toHaveBeenCalledWith('session-1', 'tab-1', true);
+			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
+			expect(response).toMatchObject({
+				type: 'star_tab_result',
+				success: true,
+				starred: true,
+				requestId: 'req-star',
+			});
+			expect(response.error).toBeUndefined();
+		});
+
+		// Regression: a star the desktop refused (no provider session yet) must
+		// reach the CLI as a failure with the desktop's reason.
+		it('forwards the desktop refusal and its reason', async () => {
+			vi.mocked(callbacks.starTab).mockResolvedValueOnce({
+				success: false,
+				error: 'Tab tab-1 has no conversation yet, so there is nothing to star.',
+			});
+
+			handler.handleMessage(client, {
+				type: 'star_tab',
+				sessionId: 'session-1',
+				tabId: 'tab-1',
+				starred: true,
+				requestId: 'req-star',
+			});
+
+			await vi.waitFor(() => {
+				expect(client.socket.send).toHaveBeenCalled();
+			});
+
+			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
+			expect(response).toMatchObject({
+				type: 'star_tab_result',
+				success: false,
+				error: 'Tab tab-1 has no conversation yet, so there is nothing to star.',
+				requestId: 'req-star',
+			});
 		});
 	});
 

@@ -41,7 +41,12 @@ import type { ReopenClosedTabResult } from '../../../shared/reopenClosedTab';
 import type { SteeringCommandResult } from '../../../shared/autoRunSteeringCommands';
 import { recordAgentDelegation } from '../../services/agentDelegation';
 import { requestFileTreeRefresh } from '../../utils/fileTreeRefresh';
-import { persistTabStarred } from '../../utils/starredSessions';
+import {
+	persistSessionStarred,
+	tabStarNoSessionError,
+	tabStarredRef,
+} from '../../utils/starredSessions';
+import type { StarTabResult } from '../../../shared/starTab';
 import { formatLogsForClipboard } from '../../utils/contextExtractor';
 import { messagesToLogEntries } from '../../components/AgentSessionsBrowser/utils/messagesToLogEntries';
 import type { SessionMessage } from '../agent/useSessionViewer';
@@ -964,18 +969,41 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				);
 			}
 		);
-		// Handle remote star tab from web interface
+		// Handle a remote star / unstar (`maestro-cli tab star`). A round trip:
+		// the caller is told whether the star took, so a tab the desktop would
+		// not offer Star on (no provider session yet) is refused out loud
+		// instead of being dropped after the CLI already printed a check.
 		const unsubscribeStarTab = window.maestro.process.onRemoteStarTab(
-			(sessionId: string, tabId: string, starred: boolean) => {
+			async (sessionId: string, tabId: string, starred: boolean, responseChannel: string) => {
+				const reply = (result: StarTabResult) =>
+					window.maestro.process.sendRemoteStarTabResponse(responseChannel, result);
 				const session = sessionsRef.current.find((s) => s.id === sessionId);
 				const tab = session?.aiTabs.find((t) => t.id === tabId);
-				if (!session || !tab?.agentSessionId) return;
+				if (!session || !tab) {
+					reply({ success: false, error: `Tab not found: ${tabId}` });
+					return;
+				}
+				const ref = tabStarredRef(session, tab);
+				if (!ref) {
+					reply({ success: false, error: tabStarNoSessionError(tabId) });
+					return;
+				}
 
-				// Persist starred state and broadcast the change (same logic as
-				// desktop handleTabStar) so the Left Bar's starred cache refreshes.
-				persistTabStarred(session, tab, starred);
-
+				// Same write as desktop handleTabStar, awaited so a failed write is
+				// reported rather than claimed. persistSessionStarred broadcasts the
+				// change so the Left Bar's starred cache refreshes.
+				try {
+					await persistSessionStarred(ref, starred);
+				} catch (error) {
+					logger.error('[useRemoteIntegration] Remote star tab failed', undefined, error);
+					reply({
+						success: false,
+						error: error instanceof Error ? error.message : String(error),
+					});
+					return;
+				}
 				updateAiTab(sessionId, tabId, (t) => ({ ...t, starred }));
+				reply({ success: true });
 			}
 		);
 

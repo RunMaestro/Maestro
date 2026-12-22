@@ -62,21 +62,43 @@ export async function persistSessionStarred(
 }
 
 /**
+ * Whether a tab can be starred. A star is kept against the tab's provider
+ * session, so a tab that has not run its first turn has nothing to star. The
+ * tab bar offers Star only when this is true, and every other path (the CLI
+ * included) refuses on the same test.
+ */
+export function canStarTab(tab: Pick<AITab, 'agentSessionId'>): boolean {
+	return !!tab.agentSessionId;
+}
+
+/** Why a tab that fails {@link canStarTab} was refused, in the words a caller is shown. */
+export function tabStarNoSessionError(tabId: string): string {
+	return `Tab ${tabId} has no conversation yet, so there is nothing to star. Star it after its first turn.`;
+}
+
+/** The provider session an open tab's star is written to, or null when it has none. */
+export function tabStarredRef(session: Session, tab: AITab): StarredSessionRef | null {
+	if (!canStarTab(tab)) return null;
+	return {
+		agentId: session.toolType || 'claude-code',
+		projectPath: session.projectRoot,
+		agentSessionId: tab.agentSessionId!,
+	};
+}
+
+/**
  * Persist an open tab's starred state, reporting a failed write to Sentry.
  * No-op when the tab has no agentSessionId.
  */
 export function persistTabStarred(session: Session, tab: AITab, starred: boolean): void {
-	if (!tab.agentSessionId) return;
-	const agentId = session.toolType || 'claude-code';
-	persistSessionStarred(
-		{ agentId, projectPath: session.projectRoot, agentSessionId: tab.agentSessionId },
-		starred
-	).catch((err) => {
+	const ref = tabStarredRef(session, tab);
+	if (!ref) return;
+	persistSessionStarred(ref, starred).catch((err) => {
 		captureException(err, {
 			extra: {
 				sessionId: session.id,
-				agentSessionId: tab.agentSessionId,
-				agentType: agentId,
+				agentSessionId: ref.agentSessionId,
+				agentType: ref.agentId,
 				operation: 'persist-tab-starred',
 			},
 		});

@@ -52,6 +52,7 @@ import type {
 	AccountCommandCallback,
 	ChatShellCommandCallback,
 	ReopenClosedTabCallback,
+	StarTabCallback,
 	AutoRunSteeringCommandCallback,
 	DiffReviewCommandCallback,
 	DesignPickCommandCallback,
@@ -165,7 +166,7 @@ export interface MessageHandlerCallbacks {
 		tabId: string,
 		newName: string
 	) => Promise<boolean | RenameTabResult>;
-	starTab: (sessionId: string, tabId: string, starred: boolean) => Promise<boolean>;
+	starTab: StarTabCallback;
 	/** `maestro-cli tab reopen` - restore an agent's most recently closed tab. */
 	reopenClosedTab: ReopenClosedTabCallback;
 	/** `maestro-cli snooze` - park, list, wake, dismiss, reschedule, history. */

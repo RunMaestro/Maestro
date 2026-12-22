@@ -233,18 +233,27 @@ export function handleStarTab(
 
 	ctx.callbacks
 		.starTab(sessionId, tabId, !!starred)
-		.then((success) => {
+		.then((result) => {
 			ctx.send(client, {
 				type: 'star_tab_result',
-				success,
+				success: result.success,
 				sessionId,
 				tabId,
 				starred,
+				...(result.error ? { error: result.error } : {}),
 				requestId: message.requestId,
 			});
 		})
 		.catch((error) => {
-			ctx.sendError(client, `Failed to star tab: ${error.message}`);
+			ctx.send(client, {
+				type: 'star_tab_result',
+				success: false,
+				sessionId,
+				tabId,
+				starred,
+				error: `Failed to star tab: ${error.message}`,
+				requestId: message.requestId,
+			});
 		});
 }
 
