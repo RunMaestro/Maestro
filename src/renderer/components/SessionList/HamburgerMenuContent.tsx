@@ -30,6 +30,7 @@ import {
 	Terminal,
 	Layers,
 	PencilLine,
+	ListChecks,
 	type LucideIcon,
 } from 'lucide-react';
 import type { Theme } from '../../types';
@@ -313,6 +314,15 @@ export function HamburgerMenuContent({
 				shortcut: shortcuts.newScratchpadThread?.keys,
 			}
 		);
+	}
+	if (encoreFeatures.dataview) {
+		features.push({
+			icon: ListChecks,
+			label: 'Tasks',
+			description: "Every task in this agent's vault",
+			onSelect: select(() => openModal('taskBrowser')),
+			shortcut: shortcuts.taskBrowser?.keys,
+		});
 	}
 	if (encoreFeatures.throughputGauge) {
 		features.push({

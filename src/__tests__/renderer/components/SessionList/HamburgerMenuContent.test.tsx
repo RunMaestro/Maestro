@@ -63,6 +63,20 @@ describe('HamburgerMenuContent', () => {
 		expect(rowLabels()).toContain('Search');
 	});
 
+	it('shows Tasks only while the Dataview Encore Feature is on', () => {
+		const setDataview = (on: boolean) =>
+			useSettingsStore.setState((prev) => ({
+				encoreFeatures: { ...prev.encoreFeatures, dataview: on },
+			}));
+		setDataview(false);
+		const { unmount } = render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
+		expect(rowLabels()).not.toContain('Tasks');
+		unmount();
+		setDataview(true);
+		render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
+		expect(rowLabels()).toContain('Tasks');
+	});
+
 	it('sorts the enabled feature rows alphabetically, whichever are on', () => {
 		render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
 		const labels = rowLabels();

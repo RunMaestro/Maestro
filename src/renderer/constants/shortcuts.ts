@@ -357,6 +357,13 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'Search',
 		keys: ['Alt', 'Meta', 'f'],
 	},
+	// Tasks: every Obsidian-style task in the active agent's vault. A Dataview
+	// Encore Feature surface, so it is listed in SHORTCUT_ENCORE_FLAGS.
+	taskBrowser: {
+		id: 'taskBrowser',
+		label: 'Tasks',
+		keys: ['Alt', 'Meta', 'k'],
+	},
 	ompBackgroundJobs: {
 		id: 'ompBackgroundJobs',
 		label: 'Background Jobs & Workers',

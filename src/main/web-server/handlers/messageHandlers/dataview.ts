@@ -46,7 +46,13 @@ async function run(action: DataviewCommandAction, message: WebClientMessage): Pr
 	const agentId = field<string>(message, 'agentId');
 	switch (action) {
 		case 'query':
-			return service.query({ filePath, agentId, source: field(message, 'source') });
+			return service.query({
+				filePath,
+				agentId,
+				source: field(message, 'source'),
+				// `tasks` runs the source as an Obsidian Tasks query (`maestro-cli dataview tasks`).
+				language: field(message, 'language'),
+			});
 		case 'queryInline':
 			return service.queryInline({ filePath, agentId, expression: field(message, 'expression') });
 		case 'queryFile':

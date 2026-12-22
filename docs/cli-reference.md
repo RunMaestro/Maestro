@@ -4444,6 +4444,23 @@ Run an ad-hoc DQL query with `this` bound to the note; start with = for an inlin
 | `--agent <id>` | Agent the note belongs to (default: the agent whose folder holds it) | -       |
 | `--json`       | Output as JSON (for scripting)                                       | -       |
 
+## `maestro-cli dataview tasks`
+
+List the tasks in an agent's vault, filtered as in the Tasks modal (Opt+Cmd+K)
+
+| Option               | Description                                                                             | Default |
+| -------------------- | --------------------------------------------------------------------------------------- | ------- |
+| `--agent <id>`       | Agent whose vault to read (default: the agent whose folder holds the current directory) | -       |
+| `--status <status>`  | open (default), done, or all                                                            | -       |
+| `--due <range>`      | any (default), overdue, today, week, upcoming, or none                                  | -       |
+| `--search <text>`    | Text the task's description must contain                                                | -       |
+| `--path <text>`      | Text the task's vault-relative file path must contain                                   | -       |
+| `--tag <tag>`        | Text one of the task tags must contain                                                  | -       |
+| `--group-by <group>` | none, file (default), folder, or due                                                    | -       |
+| `--sort <field>`     | due (default), priority, or path                                                        | -       |
+| `--print-query`      | Print the Obsidian Tasks query as a ```tasks block and run nothing                      | -       |
+| `--json`             | Output as JSON (for scripting)                                                          | -       |
+
 ## `maestro-cli dataview index`
 
 Inspect or rebuild the Dataview index of a vault

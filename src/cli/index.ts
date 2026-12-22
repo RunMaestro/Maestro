@@ -4070,6 +4070,22 @@ registerSubcommands(
 			{ '--agent <id>': 'Agent the note belongs to (default: the agent whose folder holds it)' },
 			(file, dql, options) => dataviewCmdMod.dataviewEval(file, dql, options),
 		],
+		tasks: [
+			"List the tasks in an agent's vault, filtered as in the Tasks modal (Opt+Cmd+K)",
+			{
+				'--agent <id>':
+					'Agent whose vault to read (default: the agent whose folder holds the current directory)',
+				'--status <status>': 'open (default), done, or all',
+				'--due <range>': 'any (default), overdue, today, week, upcoming, or none',
+				'--search <text>': "Text the task's description must contain",
+				'--path <text>': "Text the task's vault-relative file path must contain",
+				'--tag <tag>': 'Text one of the task tags must contain',
+				'--group-by <group>': 'none, file (default), folder, or due',
+				'--sort <field>': 'due (default), priority, or path',
+				'--print-query': 'Print the Obsidian Tasks query as a ```tasks block and run nothing',
+			},
+			(options) => dataviewCmdMod.dataviewTasks(options),
+		],
 	},
 	{ json: true }
 );

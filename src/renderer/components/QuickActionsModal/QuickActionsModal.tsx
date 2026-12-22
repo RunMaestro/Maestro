@@ -416,6 +416,8 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		canOpenComputerHistory(s.encoreFeatures)
 	);
 	const openComputerHistory = modalOpener('computerHistory');
+	const dataviewEnabled = useSettingsStore((s) => s.encoreFeatures?.dataview === true);
+	const openTaskBrowser = modalOpener('taskBrowser');
 	const toggleConcertoStageFloating = useCallback(
 		() => setConcertoStageFloating(!concertoStageFloating),
 		[concertoStageFloating, setConcertoStageFloating]
@@ -1253,6 +1255,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				onOpenMaestroCue,
 				onOpenPianola,
 				onOpenComputerHistory: computerHistoryAvailable ? openComputerHistory : undefined,
+				onOpenTaskBrowser: dataviewEnabled ? openTaskBrowser : undefined,
 				onConfigureCue,
 				onOpenLastDocumentGraph,
 				onOpenCurrentFileInGraph,
@@ -1278,6 +1281,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 					directorNotes: shortcuts.directorNotes,
 					openCue: shortcuts.openCue,
 					computerHistory: shortcuts.computerHistory,
+					taskBrowser: shortcuts.taskBrowser,
 					fuzzyFileSearch: shortcuts.fuzzyFileSearch,
 					editClipboardImage: shortcuts.editClipboardImage,
 				},
@@ -1405,6 +1409,8 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		hasActiveSessionCapability,
 		computerHistoryAvailable,
 		openComputerHistory,
+		dataviewEnabled,
+		openTaskBrowser,
 		bionifyReadingMode,
 		setBionifyReadingMode,
 		audioFeedbackEnabled,

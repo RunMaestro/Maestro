@@ -35,7 +35,8 @@ export type UiSurfaceEncoreFlag =
 	| 'throughputGauge'
 	| 'promptLinks'
 	| 'crew'
-	| 'ompWorkbench';
+	| 'ompWorkbench'
+	| 'dataview';
 
 export interface UiSurface {
 	/** CLI name (kebab-case), and the wire value on the `open_modal` message. */
@@ -217,6 +218,18 @@ export const UI_SURFACES: UiSurface[] = [
 		shortcutId: 'recall',
 		commandPalette: 'Search',
 		click: 'the hamburger menu > Search, or Search (all agents) in the tab bar search menu',
+	},
+	{
+		id: 'tasks',
+		label: 'Tasks',
+		aliases: ['task-browser', 'todos'],
+		modal: 'taskBrowser',
+		description:
+			"Browse every Obsidian-style task in the active agent's vault, filter by status, due date, text, path and tag, and tick tasks off.",
+		shortcutId: 'taskBrowser',
+		commandPalette: 'Tasks',
+		click: 'the hamburger menu > Tasks',
+		encore: 'dataview',
 	},
 	{
 		id: 'omp-background-jobs',

@@ -125,6 +125,22 @@ describe('dataview_command handler', () => {
 		});
 	});
 
+	it('query carries the fence language, so a Tasks query runs with no note', async () => {
+		await send({
+			action: 'query',
+			filePath: null,
+			agentId: 'agent-1',
+			source: 'not done',
+			language: 'tasks',
+		});
+		expect(service.query).toHaveBeenCalledWith({
+			filePath: null,
+			agentId: 'agent-1',
+			source: 'not done',
+			language: 'tasks',
+		});
+	});
+
 	it('queryInline passes the expression', async () => {
 		await send({
 			action: 'queryInline',

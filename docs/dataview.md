@@ -88,6 +88,19 @@ Maestro indexes every markdown file under the root, except files in dot folders 
 
 Agents on an [SSH remote](./ssh-remote-execution) work too. Their vault is indexed over SSH and checked for changes every 30 seconds instead of being watched. An index nobody has used for 10 minutes closes.
 
+## Tasks browser
+
+The **Tasks** window lists every task in the active agent's vault, so you can review and tick off work without writing a query. Open it with <kbd>Opt</kbd>+<kbd>Cmd</kbd>+<kbd>K</kbd>, from the command palette (**Tasks**), or from the hamburger menu (**Tasks**). It is part of the Dataview feature and appears only while Dataview is on.
+
+- **Status** chips: **Open** (the default), **Done**, or **All**.
+- **Due**: any time, overdue, due today, due this week, due later, or no due date.
+- **Search box**, **Path contains**, and **Tag**: narrow by the task's text, the note's path, or a tag.
+- **Group by** file, folder, or due date, and **Sort by** due date, priority, or file path.
+
+Tick a box to complete the task in its note. Click a note link to open the note in a tab. The list refreshes when the vault changes. Your filter choices are kept for the next time you open it, and the window remembers its size.
+
+The window builds a `tasks` query from your filters. The copy button in the search row copies it as a `tasks` block you can paste into a note.
+
 ## DataviewJS
 
 DataviewJS blocks are JavaScript in your notes, with Dataview's `dv` object in scope. Maestro supports the documented `dv` API: page queries (`dv.pages`, `dv.page`, `dv.current`), rendering (`dv.table`, `dv.list`, `dv.taskList`, `dv.header`, `dv.paragraph`, `dv.el`, and the `markdown*` variants), DQL from a script (`dv.query`, `dv.execute`, `dv.evaluate`), file reads (`dv.io.load`, `dv.io.csv`), `dv.view` for a `view.js` (and optional `view.css`) stored in the vault, and the utilities (`dv.date`, `dv.duration`, `dv.luxon`, `dv.array`, and so on).
@@ -126,6 +139,11 @@ Every result the preview shows is available from `maestro-cli`, with the app run
 ```bash
 # Run every dataview and tasks block in a note (one table per block)
 maestro-cli dataview query "People/Ada Lovelace.md"
+
+# List the tasks in an agent's vault, with the Tasks window's filters
+maestro-cli dataview tasks --due overdue --sort priority
+maestro-cli dataview tasks --status all --tag '#work' --json
+maestro-cli dataview tasks --search invoice --print-query   # print the tasks block, run nothing
 
 # Run an ad-hoc query, or an inline expression, with `this` bound to the note
 maestro-cli dataview eval notes/today.md 'LIST FROM #meeting'

@@ -10,6 +10,8 @@
 //   `--block n` counts those fences, 1-based. A `dataviewjs` block is never run here.
 // - `eval <file> "<dql>"` runs an ad-hoc query with `this` bound to the file;
 //   input that starts with `=` is an inline expression.
+// - `tasks` lists every task in an agent's vault through the Tasks modal's
+//   filters (`buildTaskBrowserQuery()`); `--print-query` prints the query alone.
 // - `index status [<root>]` and `index rebuild <root>` read and reset an index.
 // - `trust <root>`, `untrust <root>`, and `trusted` edit and list the vaults
 //   whose DataviewJS blocks run without asking (D3). The CLI never runs a
@@ -30,6 +32,15 @@ import { resolveOwningAgent } from '../utils/owning-agent';
 import { formatTextTable } from '../output/formatter';
 import { encoreDisabledCode, encoreDisabledMessage } from '../utils/encore-gate';
 import { normalizeTrustedRoot } from '../../shared/dataview/trust';
+import {
+	TASK_BROWSER_DUE_RANGES,
+	TASK_BROWSER_GROUPS,
+	TASK_BROWSER_SORTS,
+	TASK_BROWSER_STATUSES,
+	buildTaskBrowserQuery,
+	isTaskBrowserChoice,
+	taskBrowserQueryBlock,
+} from '../../shared/dataview/taskBrowser';
 import type {
 	DataviewCommandAction,
 	DataviewFileQueryResult,
@@ -318,6 +329,87 @@ export async function dataviewEval(
 		);
 	} else if (result.kind === 'value') {
 		console.log(valueText(dv, result.value));
+	} else {
+		printResult(dv, result);
+	}
+	if (failed) exitWith(ExitCode.GeneralError);
+}
+
+export interface DataviewTasksCliOptions {
+	agent?: string;
+	status?: string;
+	due?: string;
+	search?: string;
+	path?: string;
+	tag?: string;
+	groupBy?: string;
+	sort?: string;
+	printQuery?: boolean;
+	json?: boolean;
+}
+
+/** One enum flag, checked against its choices; absent means the browser's default. */
+function choiceOption<T extends string>(
+	value: string | undefined,
+	choices: readonly T[],
+	flag: string,
+	options: { json?: boolean }
+): T | undefined {
+	if (value === undefined) return undefined;
+	const choice = value.trim().toLowerCase();
+	if (isTaskBrowserChoice(choices, choice)) return choice;
+	return fail(
+		`${flag} expects one of ${choices.join(', ')}, got "${value}"`,
+		options,
+		ExitCode.InvalidUsage
+	);
+}
+
+/** `--agent`, else the agent whose folder holds the shell's cwd, else the calling agent. */
+function resolveVaultAgent(options: DataviewTasksCliOptions): string {
+	if (options.agent) return resolveTargetSessionId(options.agent);
+	return resolveOwningAgent(process.cwd())?.agent.id ?? resolveTargetSessionId();
+}
+
+/**
+ * `maestro-cli dataview tasks`: every task in an agent's vault, filtered the way the Tasks modal
+ * (Opt+Cmd+K) filters it. Both build their query with `buildTaskBrowserQuery()`.
+ */
+export async function dataviewTasks(options: DataviewTasksCliOptions): Promise<void> {
+	const query = buildTaskBrowserQuery({
+		status: choiceOption(options.status, TASK_BROWSER_STATUSES, '--status', options),
+		due: choiceOption(options.due, TASK_BROWSER_DUE_RANGES, '--due', options),
+		group: choiceOption(options.groupBy, TASK_BROWSER_GROUPS, '--group-by', options),
+		sort: choiceOption(options.sort, TASK_BROWSER_SORTS, '--sort', options),
+		text: options.search,
+		path: options.path,
+		tag: options.tag,
+	});
+	if (options.printQuery) {
+		if (options.json) console.log(JSON.stringify({ success: true, query }));
+		else console.log(taskBrowserQueryBlock(query));
+		return;
+	}
+
+	const agentId = resolveVaultAgent(options);
+	const response = await send<DataviewQueryResponse<DataviewResult>>(
+		'query',
+		{ filePath: null, agentId, source: query, language: 'tasks' },
+		options
+	);
+	const dv = await loadDataview();
+	const result = dv.reviveDataviewResult(response.result);
+	const failed = result.kind === 'error';
+	if (options.json) {
+		console.log(
+			JSON.stringify({
+				success: !failed,
+				root: response.root,
+				revision: response.revision,
+				query,
+				result,
+			})
+		);
 	} else {
 		printResult(dv, result);
 	}

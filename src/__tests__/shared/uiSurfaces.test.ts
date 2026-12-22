@@ -77,6 +77,16 @@ describe('resolveUiSurface', () => {
 		}
 	});
 
+	it('resolves Tasks by name and alias, gated on the Dataview Encore Feature', () => {
+		for (const name of ['tasks', 'task-browser', 'Tasks']) {
+			const surface = resolveUiSurface(name);
+			expect(surface?.id, name).toBe('tasks');
+			expect(surface?.modal).toBe('taskBrowser');
+			expect(uiSurfaceRefusal(surface!, null, { dataview: false })).toContain('turned off');
+			expect(uiSurfaceRefusal(surface!, null, { dataview: true })).toBeNull();
+		}
+	});
+
 	it('returns null for an unknown or empty name', () => {
 		expect(resolveUiSurface('nope')).toBeNull();
 		expect(resolveUiSurface('')).toBeNull();

@@ -20,6 +20,7 @@ export const SHORTCUT_ENCORE_FLAGS: Readonly<Record<string, keyof EncoreFeatureF
 	searchDirectorNotes: 'directorNotes',
 	openCue: 'maestroCue',
 	computerHistory: 'computerHistory',
+	taskBrowser: 'dataview',
 	toggleConcerto: 'concerto',
 	toggleCadenzas: 'concerto',
 	toggleThroughputGauge: 'throughputGauge',

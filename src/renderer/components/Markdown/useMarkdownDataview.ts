@@ -40,8 +40,8 @@ function loadSurface(): Promise<DataviewSurfaceModule> {
 	return surfacePromise;
 }
 
-/** A `dataview` or `dataviewjs` fence, or an inline code span that opens with `=` or `$=`. */
-const DATAVIEW_SYNTAX = /(?:`{3,}|~{3,})[ \t]*dataview|`[ \t]?\$?=/;
+/** A `dataview`, `dataviewjs`, or Obsidian Tasks `tasks` fence, or an inline code span that opens with `=` or `$=`. */
+const DATAVIEW_SYNTAX = /(?:`{3,}|~{3,})[ \t]*(?:dataview|tasks\b)|`[ \t]?\$?=/;
 
 export function hasDataviewSyntax(content: string): boolean {
 	return DATAVIEW_SYNTAX.test(content);

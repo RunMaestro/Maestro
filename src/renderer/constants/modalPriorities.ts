@@ -229,6 +229,9 @@ export const MODAL_PRIORITIES = {
 	/** Recall's actions menu (Cmd+Enter or right-click on a result) */
 	RECALL_ACTIONS: 716,
 
+	/** Tasks: every task in the active agent's vault (Opt+Cmd+K, Dataview) */
+	TASK_BROWSER: 713,
+
 	/** OMP Workbench Background Jobs & Workers drawer (Alt+Meta+Shift+J) */
 	OMP_BACKGROUND_JOBS: 717,
 

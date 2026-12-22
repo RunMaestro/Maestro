@@ -460,6 +460,8 @@ export type ModalId =
 	// Search: message search across every agent. The id stays `recall` (the
 	// feature's internal name); the user-facing name is Search.
 	| 'recall'
+	// Tasks: every Obsidian-style task in the active agent's vault (Dataview Encore Feature).
+	| 'taskBrowser'
 	| 'fuzzyFileSearch'
 	| 'promptComposer'
 	// Tab Management

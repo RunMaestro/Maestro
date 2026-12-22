@@ -1175,6 +1175,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				ctx.setDirectorNotesOpen?.(true);
 				trackShortcut('directorNotes');
+			} else if (ctx.isShortcut(e, 'taskBrowser') && ctx.encoreFeatures?.dataview) {
+				e.preventDefault();
+				useModalStore.getState().openModal('taskBrowser');
+				trackShortcut('taskBrowser');
 			} else if (
 				// A Ctrl+Cmd chord: isShortcut folds the two modifiers into one and
 				// would fire this on plain Cmd+H (macOS Hide) and Ctrl+H.

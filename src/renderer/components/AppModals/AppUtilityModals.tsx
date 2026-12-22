@@ -89,6 +89,9 @@ const PromptLinksModal = createRetryableLazy(async () => ({
 const RecallModal = createRetryableLazy(async () => ({
 	default: (await import('../Recall/RecallModal')).RecallModal,
 }));
+const TaskBrowserModal = createRetryableLazy(async () => ({
+	default: (await import('../TaskBrowser/TaskBrowserModal')).TaskBrowserModal,
+}));
 const PromptComposerModal = createRetryableLazy(async () => ({
 	default: (await import('../PromptComposerModal')).PromptComposerModal,
 }));
@@ -703,6 +706,8 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 		promptLinksAvailable(s.encoreFeatures.promptLinks)
 	);
 	const recallOpen = useModalStore(selectModalOpen('recall'));
+	const taskBrowserOpen = useModalStore(selectModalOpen('taskBrowser'));
+	const dataviewEnabled = useSettingsStore((s) => s.encoreFeatures.dataview === true);
 	const ompWorkbenchEnabled = useSettingsStore((s) => s.encoreFeatures.ompWorkbench === true);
 	const ompBgJobsOpen = useOmpWorkbenchStore((s) => s.bgJobsOpen);
 	const ompStackOpen = useOmpWorkbenchStore((s) => s.stackPopoverOpen);
@@ -731,6 +736,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 	);
 	const activeOmpTab = activeSession?.aiTabs?.find((t) => t.id === activeSession.activeTabId);
 	const closeRecall = modalCloser('recall');
+	const closeTaskBrowser = modalCloser('taskBrowser');
 	const closePromptLinks = modalCloser('promptLinks');
 	const closeSnoozedTabs = modalCloser('snoozedTabs');
 
@@ -1212,6 +1218,19 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 				}
 			>
 				{recallOpen && <RecallModal theme={theme} onClose={closeRecall} />}
+			</LazyBoundary>
+
+			{/* --- TASKS (every task in the active agent's vault; Dataview Encore Feature) --- */}
+			<LazyBoundary
+				errorFallback={
+					taskBrowserOpen && dataviewEnabled
+						? renderLazyModalErrorFallback(theme, 'Tasks', closeTaskBrowser)
+						: null
+				}
+			>
+				{taskBrowserOpen && dataviewEnabled && (
+					<TaskBrowserModal theme={theme} onClose={closeTaskBrowser} />
+				)}
 			</LazyBoundary>
 			<LazyBoundary
 				errorFallback={
