@@ -427,19 +427,19 @@ describe('validateGoalRunLaunch', () => {
 			value: { goal: 'g', exitCriteria: 'done when green', maxIterations: 5, model: 'm' },
 		});
 	});
-	it('carries persistence in whole days and refuses anything else', () => {
-		expect(validateGoalRunLaunch({ goal: 'g', persistDays: 3 })).toEqual({
+	it('carries persistence as an hour step and refuses anything else', () => {
+		expect(validateGoalRunLaunch({ goal: 'g', persistHours: 72 })).toEqual({
 			ok: true,
-			value: { goal: 'g', persistDays: 3 },
+			value: { goal: 'g', persistHours: 72 },
 		});
-		expect(validateGoalRunLaunch({ goal: 'g', persistDays: null })).toEqual({
+		expect(validateGoalRunLaunch({ goal: 'g', persistHours: null })).toEqual({
 			ok: true,
 			value: { goal: 'g' },
 		});
-		for (const persistDays of [0, 8, 1.5]) {
-			expect(validateGoalRunLaunch({ goal: 'g', persistDays })).toMatchObject({
+		for (const persistHours of [0, 3, 30, 6.5, 200]) {
+			expect(validateGoalRunLaunch({ goal: 'g', persistHours })).toMatchObject({
 				ok: false,
-				reason: expect.stringMatching(/whole number of days/),
+				reason: expect.stringMatching(/one of 6h, 12h, 18h, 1d/),
 			});
 		}
 	});

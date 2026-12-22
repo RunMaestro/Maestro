@@ -5,7 +5,7 @@
  * Spec-driven: documents in run order, loop, reset on completion, and for this
  * run only an optional model, effort, prompt, and whether to skip model hints.
  * Goal-driven: a goal, exit criteria, an iteration cap, and an optional
- * persistence window in days (the fields of `GoalRunConfig`,
+ * persistence window in hours (the fields of `GoalRunConfig`,
  * `src/shared/goalDriven/types.ts`). The host validates again;
  * checking here turns a mistake into a line beside the field instead of a round
  * trip and a refusal.
@@ -13,7 +13,7 @@
 
 import type { AutoResumeConfigFields } from '../../autorunAutoResume';
 import { isTaskSelectionMode, type TaskSelectionMode } from '../../types';
-import { goalPersistDaysProblem } from '../../goalDriven/goalPersistence';
+import { goalPersistHoursProblem } from '../../goalDriven/goalPersistence';
 
 /** The cap the desktop's goal panel starts at when "Infinite" is turned off. */
 export const DEFAULT_GOAL_MAX_ITERATIONS = 10;
@@ -59,7 +59,7 @@ export interface GoalRunLaunchInput {
 	 * Keep the run going this many days whatever the agent reports; the run then
 	 * has no iteration cap. Absent or `null` = off (`goalPersistence.ts`).
 	 */
-	persistDays?: number | null;
+	persistHours?: number | null;
 	/** Per-run model/effort override - wins over the agent's model for this run only. */
 	model?: string;
 	effort?: string;
@@ -142,7 +142,7 @@ export function validateGoalRunLaunch(
 	if (!goal) return { ok: false, reason: 'Say what the run should achieve.' };
 	const capProblem = positiveInteger(input.maxIterations, 'The iteration cap');
 	if (capProblem) return { ok: false, reason: capProblem };
-	const persistProblem = goalPersistDaysProblem(input.persistDays);
+	const persistProblem = goalPersistHoursProblem(input.persistHours);
 	if (persistProblem) return { ok: false, reason: persistProblem };
 	const exitCriteria = blankToUndefined(input.exitCriteria);
 	const model = blankToUndefined(input.model);
@@ -154,7 +154,7 @@ export function validateGoalRunLaunch(
 			...(exitCriteria ? { exitCriteria } : {}),
 			// `null` is a real answer (no cap), so it survives; only an absent cap is left out.
 			...(input.maxIterations !== undefined ? { maxIterations: input.maxIterations } : {}),
-			...(typeof input.persistDays === 'number' ? { persistDays: input.persistDays } : {}),
+			...(typeof input.persistHours === 'number' ? { persistHours: input.persistHours } : {}),
 			...(model ? { model } : {}),
 			...(effort ? { effort } : {}),
 		},

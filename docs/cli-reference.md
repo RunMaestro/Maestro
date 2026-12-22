@@ -417,18 +417,18 @@ Run a playbook
 
 Launch a Goal-Driven Auto Run: pursue a free-text goal until done
 
-| Option                   | Description                                                                   | Default |
-| ------------------------ | ----------------------------------------------------------------------------- | ------- |
-| `--exit-criteria <text>` | What "done" looks like and when to declare a deadlock                         | -       |
-| `--max-iterations <n>`   | Cap iterations (default: infinite)                                            | -       |
-| `--persist-days <n>`     | Keep the run going for 1-7 days whatever the agent reports (no iteration cap) | -       |
-| `--no-history`           | Do not write history entries                                                  | -       |
-| `--json`                 | Output as JSON lines (for scripting)                                          | -       |
-| `--verbose`              | Show full prompt sent to agent on each iteration                              | -       |
-| `--visible`              | Run inside the Maestro desktop app (visible Auto Run) instead of headlessly   | -       |
-| `--wait`                 | With --visible, wait for the agent to become available if busy                | -       |
-| `--model <model>`        | Model to use for this run only, overriding the agent's configured default     | -       |
-| `--effort <effort>`      | Reasoning effort for this run only, overriding the agent's configured default | -       |
+| Option                   | Description                                                                              | Default |
+| ------------------------ | ---------------------------------------------------------------------------------------- | ------- |
+| `--exit-criteria <text>` | What "done" looks like and when to declare a deadlock                                    | -       |
+| `--max-iterations <n>`   | Cap iterations (default: infinite)                                                       | -       |
+| `--persist <window>`     | Keep the run going whatever the agent reports: 6h, 12h, 18h, or 1d-7d (no iteration cap) | -       |
+| `--no-history`           | Do not write history entries                                                             | -       |
+| `--json`                 | Output as JSON lines (for scripting)                                                     | -       |
+| `--verbose`              | Show full prompt sent to agent on each iteration                                         | -       |
+| `--visible`              | Run inside the Maestro desktop app (visible Auto Run) instead of headlessly              | -       |
+| `--wait`                 | With --visible, wait for the agent to become available if busy                           | -       |
+| `--model <model>`        | Model to use for this run only, overriding the agent's configured default                | -       |
+| `--effort <effort>`      | Reasoning effort for this run only, overriding the agent's configured default            | -       |
 
 ## `maestro-cli run-doc <docs...>`
 

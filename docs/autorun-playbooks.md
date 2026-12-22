@@ -213,7 +213,7 @@ Three inputs configure a run, plus an optional persistence window:
 - **Goal** - what you want accomplished, in plain language (e.g., "Migrate the settings store from Redux to Zustand and keep all tests green").
 - **Exit Criteria** - what "done" looks like and when the agent should declare a deadlock instead of spinning. This guides the agent; it is **not** matched automatically.
 - **Iteration Limit** - a cap on how many iterations may run, or **Infinite** to run until the goal is reached or a deadlock is detected.
-- **Persistence** - turn this on to keep the run going for a set time whatever the agent reports. Choose 1 to 7 days with the slider. Inside the window, a completion, a deadlock or a stall does not stop the run: the next iteration hardens the work, or tries a different approach. A persisting run has no iteration limit, and the deadline is fixed when the run starts, so a restart does not extend it. Press **Stop** to end it early. From the CLI, pass `--persist-days <n>` to `maestro-cli goal-run`.
+- **Persistence** - turn this on to keep the run going for a set time whatever the agent reports. Choose 6, 12 or 18 hours, or 1 to 7 days, with the slider (it starts at 1 day). Inside the window, a completion, a deadlock or a stall does not stop the run: the next iteration hardens the work, or tries a different approach. A persisting run has no iteration limit, and the deadline is fixed when the run starts, so a restart does not extend it. Press **Stop** to end it early. From the CLI, pass `--persist-days <n>` to `maestro-cli goal-run`.
 
 Like Spec-Driven runs, a goal run can be [dispatched into an isolated git worktree](#run-in-worktree) so your main working tree stays clean.
 

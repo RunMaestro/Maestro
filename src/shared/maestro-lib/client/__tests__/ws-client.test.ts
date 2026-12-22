@@ -2855,13 +2855,13 @@ describe('createWsMaestroClient', () => {
 				effort: 'low',
 			});
 			expect(message).not.toHaveProperty('model');
-			expect(message).not.toHaveProperty('persistDays');
+			expect(message).not.toHaveProperty('persistHours');
 		});
 
-		it('sends a persistence window in days', async () => {
+		it('sends a persistence window in hours', async () => {
 			setReply('launch_goal_run', { tabId: A1_TAB });
-			await client.autoRun.launchGoal(A1, { goal: 'g', persistDays: 7 });
-			expect(bridge.sent('launch_goal_run')[0]).toMatchObject({ persistDays: 7 });
+			await client.autoRun.launchGoal(A1, { goal: 'g', persistHours: 168 });
+			expect(bridge.sent('launch_goal_run')[0]).toMatchObject({ persistHours: 168 });
 		});
 
 		it('says a busy agent is rejected', async () => {

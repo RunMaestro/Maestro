@@ -147,17 +147,25 @@ describe('goal-run --visible', () => {
 		expect(sendCommand.mock.calls[0][0]).toMatchObject({ maxIterations: null });
 	});
 
-	it('forwards --persist-days so the desktop run persists for that many days', async () => {
+	it('forwards --persist as hours so the desktop run persists for that window', async () => {
 		const sendCommand = mockDesktop({ success: true, tabId: 'tab-9' });
 
-		await goalRun('agent-123', 'keep going', { visible: true, persistDays: '3' });
+		await goalRun('agent-123', 'keep going', { visible: true, persist: '3d' });
 
-		expect(sendCommand.mock.calls[0][0]).toMatchObject({ persistDays: 3 });
+		expect(sendCommand.mock.calls[0][0]).toMatchObject({ persistHours: 72 });
 		const output = consoleSpy.mock.calls.map((c) => String(c[0])).join('\n');
 		expect(output).toContain('Persistence: 3 days (no iteration cap)');
 	});
 
-	it('refuses --persist-days out of bounds and with --max-iterations, before contacting the desktop', async () => {
+	it('accepts a sub-day --persist window', async () => {
+		const sendCommand = mockDesktop({ success: true, tabId: 'tab-9' });
+
+		await goalRun('agent-123', 'keep going', { visible: true, persist: '12h' });
+
+		expect(sendCommand.mock.calls[0][0]).toMatchObject({ persistHours: 12 });
+	});
+
+	it('refuses a --persist window off the ladder and with --max-iterations, before contacting the desktop', async () => {
 		const sendCommand = mockDesktop({ success: true });
 		// The code of the first error each refusal prints. A real process.exit ends
 		// there; this stub returns into goalRun's catch, which prints a second one.
@@ -167,8 +175,10 @@ describe('goal-run --visible', () => {
 			return jsonLines(consoleSpy).find((e) => e.type === 'error')?.code;
 		};
 
-		expect(await refusalCode({ persistDays: '9' })).toBe('INVALID_PERSIST_DAYS');
-		expect(await refusalCode({ persistDays: '2', maxIterations: '5' })).toBe(
+		expect(await refusalCode({ persist: '8d' })).toBe('INVALID_PERSIST_WINDOW');
+		expect(await refusalCode({ persist: '5h' })).toBe('INVALID_PERSIST_WINDOW');
+		expect(await refusalCode({ persist: '3' })).toBe('INVALID_PERSIST_WINDOW');
+		expect(await refusalCode({ persist: '2d', maxIterations: '5' })).toBe(
 			'PERSIST_WITH_MAX_ITERATIONS'
 		);
 		expect(sendCommand).not.toHaveBeenCalled();

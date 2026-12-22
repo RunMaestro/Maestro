@@ -1125,7 +1125,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 						goal,
 						exitCriteria: config.exitCriteria?.trim() ?? '',
 						maxIterations: config.maxIterations ?? null,
-						...(typeof config.persistDays === 'number' && { persistDays: config.persistDays }),
+						...(typeof config.persistHours === 'number' && { persistHours: config.persistHours }),
 					},
 					...(config.model && { model: config.model }),
 					...(config.effort && { effort: config.effort }),

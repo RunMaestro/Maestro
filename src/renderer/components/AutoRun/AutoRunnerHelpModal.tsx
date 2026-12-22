@@ -453,10 +453,10 @@ export function AutoRunnerHelpModal({ theme, onClose, zIndex = 50 }: AutoRunnerH
 							</li>
 							<li>
 								<strong style={{ color: theme.colors.textMain }}>Persistence</strong> - keep the run
-								going for 1 to 7 days whatever the agent reports. Inside the window, a completion, a
-								deadlock or a stall does not stop it: the next iteration hardens the work or tries a
-								different approach. A persisting run has no iteration limit. Press Stop to end it
-								early.
+								going for 6, 12 or 18 hours, or 1 to 7 days, whatever the agent reports. Inside the
+								window, a completion, a deadlock or a stall does not stop it: the next iteration
+								hardens the work or tries a different approach. A persisting run has no iteration
+								limit. Press Stop to end it early.
 							</li>
 						</ul>
 						<p>

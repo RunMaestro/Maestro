@@ -3004,7 +3004,7 @@ class WsMaestroClient implements MaestroClient {
 		if (refused) return refused;
 		const checked = validateGoalRunLaunch(input);
 		if (!checked.ok) return this.fail(method, 'invalid', checked.reason);
-		const { goal, exitCriteria, maxIterations, persistDays, model, effort } = checked.value;
+		const { goal, exitCriteria, maxIterations, persistHours, model, effort } = checked.value;
 		return this.sendChecked(
 			method,
 			{
@@ -3013,7 +3013,7 @@ class WsMaestroClient implements MaestroClient {
 				goal,
 				...(exitCriteria ? { exitCriteria } : {}),
 				...(maxIterations !== undefined ? { maxIterations } : {}),
-				...(typeof persistDays === 'number' ? { persistDays } : {}),
+				...(typeof persistHours === 'number' ? { persistHours } : {}),
 				...(model ? { model } : {}),
 				...(effort ? { effort } : {}),
 			},

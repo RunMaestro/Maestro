@@ -111,7 +111,7 @@ describe('Auto Run History rows', () => {
 			goal: 'g',
 			exitCriteria: '',
 			maxIterations: null,
-			persistDays: 3,
+			persistHours: 72,
 			persistUntil: 3 * 86_400_000,
 		});
 		expect(row.fullResponse).toMatch(/- \*\*Persistence:\*\* 3 days, until /);

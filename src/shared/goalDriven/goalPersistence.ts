@@ -1,6 +1,6 @@
 /**
- * Goal run persistence: keep a Goal-Driven Auto Run going for a fixed number of
- * days, whatever the agent reports.
+ * Goal run persistence: keep a Goal-Driven Auto Run going for a fixed window
+ * (6 hours to 7 days), whatever the agent reports.
  *
  * Inside the window the run does not end on a completion, a deadlock, a stall,
  * or the iteration cap (`evaluateGoalExit`), and the engine's hard iteration cap
@@ -11,7 +11,8 @@
  * approach rather than a repeat of the last attempt.
  *
  * The window is wall-clock: a run set to persist three days ends three days
- * after it started, paused or not. The person picks days (`persistDays`); the
+ * after it started, paused or not. The person picks a step from
+ * `GOAL_PERSIST_HOURS_STEPS` (`persistHours`); the
  * deadline (`persistUntil`) is fixed once when the run starts and travels with
  * the run's config, so a run resumed after a restart keeps its first deadline.
  *
@@ -21,35 +22,66 @@
 
 import { DURATION_MS, formatDurationWords } from '../duration';
 import { formatTimestamp } from '../formatters';
+import { parseDurationInput } from '../timeInput';
 import type { GoalRunConfig } from './types';
 
-/** The shortest persistence window, in days. */
-export const GOAL_PERSIST_MIN_DAYS = 1;
+/**
+ * The windows a run can persist for, in hours, shortest first: the Goal-Driven
+ * tab's slider stops and the only values the launch validators accept. Hours
+ * under a day give a short overnight push; whole days run up to a week.
+ */
+export const GOAL_PERSIST_HOURS_STEPS: readonly number[] = [
+	6, 12, 18, 24, 48, 72, 96, 120, 144, 168,
+];
 
-/** The longest persistence window, in days. */
-export const GOAL_PERSIST_MAX_DAYS = 7;
+/** Where the slider starts the first time persistence is turned on: one day. */
+export const GOAL_PERSIST_DEFAULT_HOURS = 24;
 
-/** Where the launch modal's slider starts the first time persistence is turned on. */
-export const GOAL_PERSIST_DEFAULT_DAYS = 3;
+const HOURS_PER_DAY = 24;
+
+/** "6h" or "3d": a step's short name, for the slider's tick labels and CLI values. */
+export function formatGoalPersistShort(hours: number): string {
+	return hours % HOURS_PER_DAY === 0 ? `${hours / HOURS_PER_DAY}d` : `${hours}h`;
+}
+
+/** "6 hours" or "3 days", for the slider read-out, History and the CLI banner. */
+export function formatGoalPersistHours(hours: number): string {
+	if (hours % HOURS_PER_DAY === 0) {
+		const days = hours / HOURS_PER_DAY;
+		return `${days} day${days === 1 ? '' : 's'}`;
+	}
+	return `${hours} hour${hours === 1 ? '' : 's'}`;
+}
+
+const STEP_NAMES = GOAL_PERSIST_HOURS_STEPS.map(formatGoalPersistShort).join(', ');
 
 /**
- * Why a `persistDays` value is refused, or `undefined` when it is acceptable.
- * Absent and `null` (persistence off) are acceptable.
+ * Why a `persistHours` value is refused, or `undefined` when it is acceptable.
+ * Absent and `null` (persistence off) are acceptable; anything else must be one
+ * of `GOAL_PERSIST_HOURS_STEPS`.
  */
-export function goalPersistDaysProblem(value: unknown): string | undefined {
+export function goalPersistHoursProblem(value: unknown): string | undefined {
 	if (value === undefined || value === null) return undefined;
-	return typeof value === 'number' &&
-		Number.isInteger(value) &&
-		value >= GOAL_PERSIST_MIN_DAYS &&
-		value <= GOAL_PERSIST_MAX_DAYS
+	return typeof value === 'number' && GOAL_PERSIST_HOURS_STEPS.includes(value)
 		? undefined
-		: `Persistence must be a whole number of days from ${GOAL_PERSIST_MIN_DAYS} to ${GOAL_PERSIST_MAX_DAYS}.`;
+		: `Persistence must be one of ${STEP_NAMES}.`;
 }
 
 /**
- * The config a run starts with: `persistUntil` fixed from `persistDays` at
+ * Parse a window the user typed (`6h`, `12h`, `1d`, `24h`, `7d`) to hours, or
+ * `null` when it is not a duration. The result still has to pass
+ * `goalPersistHoursProblem`: `5h` parses but is not a step.
+ */
+export function parseGoalPersistWindow(raw: string): number | null {
+	const ms = parseDurationInput(raw);
+	if (ms === null || ms % DURATION_MS.hour !== 0) return null;
+	return ms / DURATION_MS.hour;
+}
+
+/**
+ * The config a run starts with: `persistUntil` fixed from `persistHours` at
  * `now`. Idempotent: a config that already carries a deadline (a run resumed
- * after a restart, or reclaimed after a reload) keeps it. A `persistDays` out of
+ * after a restart, or reclaimed after a reload) keeps it. A `persistHours` off the
  * bounds is treated as off rather than trusted, since a config can arrive from
  * a saved session or another client.
  *
@@ -63,9 +95,9 @@ export function resolveGoalPersistence(config: GoalRunConfig, now: number): Goal
 	if (resolved !== null) {
 		return config.maxIterations === null ? config : { ...config, maxIterations: null };
 	}
-	const days = config.persistDays;
-	if (days === undefined || days === null || goalPersistDaysProblem(days)) return config;
-	return { ...config, maxIterations: null, persistUntil: now + days * DURATION_MS.day };
+	const hours = config.persistHours;
+	if (hours === undefined || hours === null || goalPersistHoursProblem(hours)) return config;
+	return { ...config, maxIterations: null, persistUntil: now + hours * DURATION_MS.hour };
 }
 
 /** The run's resolved deadline, or `null` when persistence is off. */
@@ -83,17 +115,12 @@ export function isGoalPersisting(
 	return until !== null && now < until;
 }
 
-/** "3 days", for History and the CLI banner. */
-export function formatGoalPersistDays(days: number): string {
-	return `${days} day${days === 1 ? '' : 's'}`;
-}
-
 /** One line naming the window, for History, the start log and the CLI: "3 days, until ...". */
 export function describeGoalPersistence(config: GoalRunConfig): string | null {
 	const until = goalPersistUntil(config);
 	if (until === null) return null;
-	const days = config.persistDays;
-	const lead = typeof days === 'number' ? `${formatGoalPersistDays(days)}, ` : '';
+	const hours = config.persistHours;
+	const lead = typeof hours === 'number' ? `${formatGoalPersistHours(hours)}, ` : '';
 	return `${lead}until ${formatTimestamp(until, 'full')}`;
 }
 

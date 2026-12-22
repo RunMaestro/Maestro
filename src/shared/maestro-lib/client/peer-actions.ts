@@ -869,14 +869,14 @@ function parseGoalRunLaunch(raw: unknown): GoalRunLaunchInput {
 	if (typeof record.goal !== 'string') throw new Error('Say what the run should achieve.');
 	const exitCriteria = optionalString(record, 'exitCriteria');
 	const maxIterations = optionalCount(record, 'maxIterations');
-	const persistDays = optionalCount(record, 'persistDays');
+	const persistHours = optionalCount(record, 'persistHours');
 	const model = optionalString(record, 'model');
 	const effort = optionalString(record, 'effort');
 	const checked = validateGoalRunLaunch({
 		goal: record.goal,
 		...(exitCriteria !== undefined ? { exitCriteria } : {}),
 		...(maxIterations !== undefined ? { maxIterations } : {}),
-		...(persistDays !== undefined ? { persistDays } : {}),
+		...(persistHours !== undefined ? { persistHours } : {}),
 		...(model !== undefined ? { model } : {}),
 		...(effort !== undefined ? { effort } : {}),
 	});

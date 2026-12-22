@@ -1273,7 +1273,7 @@ maestro-cli goal-run <agent-id> "Improve test coverage" \
 maestro-cli goal-run <agent-id> "Refactor the auth module" --max-iterations 10
 
 # Keep going for three days whatever the agent reports (no iteration cap)
-maestro-cli goal-run <agent-id> "Harden the parser against malformed input" --persist-days 3
+maestro-cli goal-run <agent-id> "Harden the parser against malformed input" --persist 3d
 
 # Machine-parseable JSON lines for scripting / CI
 maestro-cli goal-run <agent-id> "Fix all lint errors" --json
@@ -1294,18 +1294,18 @@ maestro-cli goal-run <agent-id> "Migrate the settings store" --visible
 maestro-cli goal-run <agent-id> "Migrate the settings store" --visible --wait --json
 ```
 
-| Option                   | Description                                                                       | Default       |
-| ------------------------ | --------------------------------------------------------------------------------- | ------------- |
-| `--exit-criteria <text>` | What "done" looks like and when to declare a deadlock                             | _(none)_      |
-| `--max-iterations <n>`   | Cap the number of iterations                                                      | Infinite      |
-| `--persist-days <n>`     | Keep the run going for 1-7 days whatever the agent reports (no iteration cap)     | Off           |
-| `--no-history`           | Do not write history entries                                                      | Writes        |
-| `--json`                 | Output as JSON lines (for scripting)                                              | Human text    |
-| `--verbose`              | Show the full prompt sent to the agent on each iteration                          | Off           |
-| `--visible`              | Run inside the desktop app as a visible Auto Run instead of headlessly            | Headless      |
-| `--wait`                 | With `--visible`, wait for a busy agent instead of failing (requires `--visible`) | Fail if busy  |
-| `--model <model>`        | Model to use for this run only, overriding the agent's configured default         | Agent default |
-| `--effort <effort>`      | Reasoning effort for this run only, overriding the agent's configured default     | Agent default |
+| Option                   | Description                                                                                        | Default       |
+| ------------------------ | -------------------------------------------------------------------------------------------------- | ------------- |
+| `--exit-criteria <text>` | What "done" looks like and when to declare a deadlock                                              | _(none)_      |
+| `--max-iterations <n>`   | Cap the number of iterations                                                                       | Infinite      |
+| `--persist <window>`     | Keep the run going whatever the agent reports: `6h`, `12h`, `18h`, or `1d`-`7d` (no iteration cap) | Off           |
+| `--no-history`           | Do not write history entries                                                                       | Writes        |
+| `--json`                 | Output as JSON lines (for scripting)                                                               | Human text    |
+| `--verbose`              | Show the full prompt sent to the agent on each iteration                                           | Off           |
+| `--visible`              | Run inside the desktop app as a visible Auto Run instead of headlessly                             | Headless      |
+| `--wait`                 | With `--visible`, wait for a busy agent instead of failing (requires `--visible`)                  | Fail if busy  |
+| `--model <model>`        | Model to use for this run only, overriding the agent's configured default                          | Agent default |
+| `--effort <effort>`      | Reasoning effort for this run only, overriding the agent's configured default                      | Agent default |
 
 The run writes an immediate "started" history entry (recording the goal and exit criteria), one entry per iteration, and a final summary with the stop reason and final progress. Goal-Driven runs honor the same per-agent SSH remote and model/effort/args overrides as `playbook`, and refuse to start if the agent is already busy in the desktop app or another CLI instance.
 
