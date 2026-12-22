@@ -126,7 +126,8 @@ describe('FlowsPanel', () => {
 			],
 		});
 		renderPanel(flows);
-		const steps = within(screen.getAllByTestId('cue-flow-row')[0]).getAllByTestId('cue-flow-step');
+		const row = screen.getAllByTestId('cue-flow-row').find((r) => r.dataset.kind === 'cli')!;
+		const steps = within(row).getAllByTestId('cue-flow-step');
 		expect(steps[1]).toHaveTextContent('back to nightly-digest');
 		expect(steps[1]).toHaveTextContent('also waits for review');
 		expect(steps[2]).toHaveTextContent('off');
