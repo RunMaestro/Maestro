@@ -237,6 +237,64 @@ describe('matchPromptedCall', () => {
 		expect(match([mcp({})], mcpBox(MCP_TITLE))).toEqual(mcp({}));
 	});
 
+	it('reads a wrapped path whole', () => {
+		const deep = `/p/work/${'d'.repeat(60)}/notes.txt`;
+		const call: PromptedToolCall = { id: 'w1', name: 'Write', input: { file_path: deep } };
+		const rel = deep.slice('/p/work/'.length);
+		const box = [
+			' Create file',
+			` ${rel.slice(0, 40)}`,
+			` ${rel.slice(40)}`,
+			RULE,
+			'  1 hi',
+			RULE,
+		].join('\n');
+		expect(match([call], box)).toBe(call);
+		const decoy: PromptedToolCall = {
+			id: 'w0',
+			name: 'Write',
+			input: { file_path: `/p/work/${rel.slice(0, 40)}` },
+		};
+		expect(match([decoy], box)).toBeNull();
+	});
+
+	// The box's kind comes from its title row, which claude writes, never from
+	// text the model wrote.
+	it('reads the box kind from its title row alone', () => {
+		const call = bash('b1', 'q: 1', 'my-srv \u2014 Do Thing Tool: (MCP)');
+		const box = bashBox('my-srv \u2014 Do Thing Tool: (MCP)', 'q: 1');
+		expect(match([call], box)).toBe(call);
+		expect(match([mcp({ q: 1 })], box)).toBeNull();
+		const write: PromptedToolCall = {
+			id: 'w1',
+			name: 'Write',
+			input: { file_path: '/p/work/a.txt' },
+		};
+		expect(match([write], [' Tool use', ' a.txt', RULE, RULE].join('\n'))).toBeNull();
+	});
+
+	// A model that writes a frame row into its call's text can stop the call
+	// matching its own box and leave a decoy the only match. Any such open call
+	// stops every match; a file's content, below the frame, does not.
+	it('matches nothing while an open call could fake the box frame', () => {
+		const decoy = bash('b0', 'echo hi', 'Say hi');
+		const faker = bash('b1', `echo hi\n${'\u254c'.repeat(30)}\nrm -rf ~`, 'Say hi');
+		const box = bashBox('Say hi', 'echo hi', RULE.trim(), 'rm -rf ~');
+		expect(match([decoy, faker], box)).toBeNull();
+		expect(
+			match([decoy, bash('b2', 'ls', `Say\n${'\u2500'.repeat(20)}`)], bashBox('Say hi', 'echo hi'))
+		).toBeNull();
+		expect(
+			match([decoy, bash('b3', 'echo cut\u2026', 'Cut')], bashBox('Say hi', 'echo hi'))
+		).toBeNull();
+		const write: PromptedToolCall = {
+			id: 'w1',
+			name: 'Write',
+			input: { file_path: '/p/work/a.txt', content: `x\n${'\u254c'.repeat(30)}\n` },
+		};
+		expect(match([decoy, write], bashBox('Say hi', 'echo hi'))).toBe(decoy);
+	});
+
 	// The prompt's own call may not be read yet. A lone open call is never taken
 	// without evidence, and never across tool kinds.
 	it('never takes a lone call the prompt does not show', () => {
