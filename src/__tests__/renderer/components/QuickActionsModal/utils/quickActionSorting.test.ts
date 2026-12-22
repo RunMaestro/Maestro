@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { QuickAction } from '../../../../../renderer/components/QuickActionsModal/types';
 import {
 	alphabetizeKey,
 	filterAndSortQuickActions,
 	shouldShowAgentBucketHeaders,
+	withSearchForQueryAction,
+	SEARCH_FOR_QUERY_ACTION_ID,
 } from '../../../../../renderer/components/QuickActionsModal/utils/quickActionSorting';
 
 const action = (
@@ -144,5 +146,30 @@ describe('quickActionSorting - hidden tier', () => {
 	it('shows bucket headers once a hidden agent joins a single-bucket list', () => {
 		expect(shouldShowAgentBucketHeaders([idle], 'agents')).toBe(false);
 		expect(shouldShowAgentBucketHeaders([idle, hidden], 'agents')).toBe(true);
+	});
+});
+
+describe('withSearchForQueryAction (Cmd+K "Search for" row)', () => {
+	it('replaces the "No actions found" dead end with a search for the typed text', () => {
+		const open = vi.fn();
+		const rows = withSearchForQueryAction([], '  kadsfk ', 'main', open);
+		expect(rows).toHaveLength(1);
+		expect(rows[0].id).toBe(SEARCH_FOR_QUERY_ACTION_ID);
+		expect(rows[0].label).toBe('Search for "kadsfk"');
+		rows[0].action();
+		expect(open).toHaveBeenCalledWith('kadsfk');
+	});
+
+	it('comes last, after every action that matched', () => {
+		const matched = [action({ id: 'settings', label: 'Settings' })];
+		const rows = withSearchForQueryAction(matched, 'set', 'main', vi.fn());
+		expect(rows.map((r) => r.id)).toEqual(['settings', SEARCH_FOR_QUERY_ACTION_ID]);
+	});
+
+	it('is absent with an empty query and outside the main palette', () => {
+		const matched = [action({ id: 'a', label: 'A' })];
+		expect(withSearchForQueryAction(matched, '   ', 'main', vi.fn())).toBe(matched);
+		expect(withSearchForQueryAction(matched, 'a', 'agents', vi.fn())).toBe(matched);
+		expect(withSearchForQueryAction(matched, 'a', 'move-to-group', vi.fn())).toBe(matched);
 	});
 });

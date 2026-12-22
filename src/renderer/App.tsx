@@ -1750,7 +1750,6 @@ function MaestroConsoleInner() {
 		handleUtilityTabSelect,
 		handleUtilityFileTabSelect,
 		handleFileSearchSelect,
-		handleCrossTabSearchJump,
 	} = useSessionSwitchCallbacks({
 		setActiveSessionId,
 		handleResumeSession,
@@ -2940,7 +2939,6 @@ function MaestroConsoleInner() {
 		handleNavForward,
 		toggleUnreadFilter,
 		setTabSwitcherOpen: modalSetter('tabSwitcher'),
-		handleOpenCrossTabSearch: modalOpener('crossTabSearch'),
 		showUnreadOnly,
 		stagedImages,
 		handleSetLightboxImage,
@@ -3172,7 +3170,6 @@ function MaestroConsoleInner() {
 		onToggleUnreadFilter: toggleUnreadFilter,
 		onOpenTabSearch: modalOpener('tabSwitcher'),
 		onOpenOutputSearch: handleOpenOutputSearch,
-		onOpenCrossTabSearch: modalOpener('crossTabSearch'),
 		onCloseAllTabs: handleCloseAllTabs,
 		onCloseOtherTabs: handleCloseOtherTabs,
 		onCloseTabsLeft: handleCloseTabsLeft,
@@ -3691,8 +3688,6 @@ function MaestroConsoleInner() {
 						onOpenPianola={encoreFeatures.pianola ? modalOpener('pianolaModal') : undefined}
 						onConfigureCue={encoreFeatures.maestroCue ? handleConfigureCue : undefined}
 						onCloseTabSwitcher={modalCloser('tabSwitcher')}
-						onCloseCrossTabSearch={modalCloser('crossTabSearch')}
-						onCrossTabSearchJump={handleCrossTabSearchJump}
 						onTabSelect={handleUtilityTabSelect}
 						onFileTabSelect={handleUtilityFileTabSelect}
 						onTerminalTabSelect={handleSelectTerminalTab}

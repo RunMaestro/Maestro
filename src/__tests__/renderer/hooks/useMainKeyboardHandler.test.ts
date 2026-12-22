@@ -3204,81 +3204,34 @@ describe('useMainKeyboardHandler', () => {
 		});
 	});
 
-	describe('searchAllTabs (cross-tab message search)', () => {
-		/**
-		 * The handler must resolve the agent from the store, NOT from
-		 * `ctx.activeSession`. The multi-window work drops `activeSession` from the
-		 * keyboard context, and a branch reading it there went silently dead: the
-		 * guard was always falsy while preventDefault had already run, so the
-		 * shortcut ate the keystroke with no visible effect. These tests pin the
-		 * store-resolved behavior by omitting `activeSession` from the context.
-		 */
+	describe('Search (Opt+Cmd+F, shortcut id recall)', () => {
 		const dispatchOptCmdF = () =>
 			// macOS rewrites Alt+F
 			dispatchKey({ key: 'ƒ', code: 'KeyF', altKey: true, metaKey: true });
 
-		it('opens cross-tab search using the store-resolved agent', () => {
-			const handleOpenCrossTabSearch = vi.fn();
-			useSessionStore.setState({
-				sessions: [{ id: 's1', activeTabId: 't1', aiTabs: [{ id: 't1' }] }],
-				activeSessionId: 's1',
-			} as any);
+		afterEach(() => {
+			useModalStore.getState().closeModal('recall');
+		});
 
+		it('opens Search with every Encore Feature off: it is built in', () => {
 			mountKeyboard({
-				// Deliberately omitted: activeSession. The branch must not need it.
 				activeSession: undefined,
-				isShortcut: matchShortcut('searchAllTabs'),
-				handleOpenCrossTabSearch,
+				encoreFeatures: {},
+				isShortcut: matchShortcut('recall'),
 			});
 
 			dispatchOptCmdF();
-			expect(handleOpenCrossTabSearch).toHaveBeenCalledTimes(1);
+			expect(useModalStore.getState().isOpen('recall')).toBe(true);
 		});
 
-		it('does not fire in a group chat', () => {
-			const handleOpenCrossTabSearch = vi.fn();
-			useSessionStore.setState({
-				sessions: [{ id: 's1', activeTabId: 't1', aiTabs: [{ id: 't1' }] }],
-				activeSessionId: 's1',
-			} as any);
-
+		it('opens Search from a group chat too', () => {
 			mountKeyboard({
 				activeGroupChatId: 'gc1',
-				isShortcut: matchShortcut('searchAllTabs'),
-				handleOpenCrossTabSearch,
+				isShortcut: matchShortcut('recall'),
 			});
 
 			dispatchOptCmdF();
-			expect(handleOpenCrossTabSearch).not.toHaveBeenCalled();
-		});
-
-		it('leaves the keystroke unconsumed when the agent has no AI tabs', () => {
-			const handleOpenCrossTabSearch = vi.fn();
-			useSessionStore.setState({
-				sessions: [{ id: 's1', activeTabId: null, aiTabs: [] }],
-				activeSessionId: 's1',
-			} as any);
-
-			mountKeyboard({
-				isShortcut: matchShortcut('searchAllTabs'),
-				handleOpenCrossTabSearch,
-			});
-
-			const evt = new KeyboardEvent('keydown', {
-				key: 'ƒ',
-				code: 'KeyF',
-				altKey: true,
-				metaKey: true,
-				bubbles: true,
-				cancelable: true,
-			});
-			act(() => {
-				window.dispatchEvent(evt);
-			});
-
-			expect(handleOpenCrossTabSearch).not.toHaveBeenCalled();
-			// Must not silently swallow the key when it cannot act.
-			expect(evt.defaultPrevented).toBe(false);
+			expect(useModalStore.getState().isOpen('recall')).toBe(true);
 		});
 	});
 
@@ -3288,6 +3241,7 @@ describe('useMainKeyboardHandler', () => {
 
 		afterEach(() => {
 			useUIStore.getState().setOutputSearchOpen(SEARCH_KEY, false);
+			useModalStore.getState().closeModal('recall');
 		});
 
 		it('opens group Find on Cmd+F', () => {
@@ -3308,8 +3262,7 @@ describe('useMainKeyboardHandler', () => {
 			result.current.keyboardHandlerRef.current = createMockContext({
 				activeGroupChatId: GROUP_ID,
 				activeFocus: 'main',
-				isShortcut: matchShortcut('searchAllTabs'),
-				handleOpenCrossTabSearch: vi.fn(),
+				isShortcut: matchShortcut('recall'),
 			});
 
 			dispatchKey({ key: 'f', code: 'KeyF', altKey: true, metaKey: true });

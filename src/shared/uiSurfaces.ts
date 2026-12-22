@@ -35,7 +35,6 @@ export type UiSurfaceEncoreFlag =
 	| 'throughputGauge'
 	| 'promptLinks'
 	| 'crew'
-	| 'recall'
 	| 'ompWorkbench';
 
 export interface UiSurface {
@@ -208,17 +207,16 @@ export const UI_SURFACES: UiSurface[] = [
 		encore: 'computerHistory',
 	},
 	{
-		id: 'recall',
-		label: 'Recall',
-		aliases: ['search-all', 'global-search'],
+		id: 'search',
+		label: 'Search',
+		// `recall` was the feature's name while it was an Encore Feature.
+		aliases: ['recall', 'search-all', 'global-search'],
 		modal: 'recall',
 		description:
 			'Search the conversations of every agent at once, filter by group, agent, provider, host, speaker and date, and jump to a message.',
 		shortcutId: 'recall',
-		commandPalette: 'Recall: Search All Agents',
-		click:
-			'the hamburger menu > Recall, or Search Messages (all agents) in the tab bar search menu',
-		encore: 'recall',
+		commandPalette: 'Search',
+		click: 'the hamburger menu > Search, or Search (all agents) in the tab bar search menu',
 	},
 	{
 		id: 'omp-background-jobs',

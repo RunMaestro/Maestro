@@ -26,7 +26,6 @@ describe('HamburgerMenuContent', () => {
 			encoreFeatures: {
 				...prev.encoreFeatures,
 				usageStats: true,
-				recall: true,
 				maestroCue: true,
 				directorNotes: true,
 				symphony: true,
@@ -41,12 +40,27 @@ describe('HamburgerMenuContent', () => {
 		useSettingsStore.setState(initialSettings, true);
 	});
 
-	it('lists Process Monitor above Settings', () => {
+	it('keeps the app rows alphabetical: Process Monitor, Search, Settings, System Logs', () => {
 		render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
 		const labels = rowLabels();
-		expect(labels.indexOf('Process Monitor')).toBeGreaterThan(-1);
-		expect(labels.indexOf('Process Monitor')).toBe(labels.indexOf('Settings') - 1);
-		expect(labels.indexOf('System Logs')).toBe(labels.indexOf('Settings') + 1);
+		const settings = labels.indexOf('Settings');
+		expect(settings).toBeGreaterThan(-1);
+		expect(labels.slice(settings - 2, settings + 2)).toEqual([
+			'Process Monitor',
+			'Search',
+			'Settings',
+			'System Logs',
+		]);
+	});
+
+	it('shows Search with every Encore Feature off: it is built in', () => {
+		useSettingsStore.setState((prev) => ({
+			encoreFeatures: Object.fromEntries(
+				Object.keys(prev.encoreFeatures).map((key) => [key, false])
+			) as typeof prev.encoreFeatures,
+		}));
+		render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
+		expect(rowLabels()).toContain('Search');
 	});
 
 	it('sorts the enabled feature rows alphabetically, whichever are on', () => {
@@ -64,7 +78,6 @@ describe('HamburgerMenuContent', () => {
 				'Maestro Cue',
 				'Maestro Symphony',
 				'New Scratchpad Thread',
-				'Recall',
 				'Roles, Modes & Agents',
 				'Session Tree',
 				'Throughput Gauge',
@@ -77,12 +90,12 @@ describe('HamburgerMenuContent', () => {
 	});
 
 	it('sortFeatureEntries orders case-insensitively without mutating its input', () => {
-		const input = [{ label: 'recall' }, { label: 'Concerto' }, { label: 'Background Jobs' }];
+		const input = [{ label: 'symphony' }, { label: 'Concerto' }, { label: 'Background Jobs' }];
 		expect(sortFeatureEntries(input).map((e) => e.label)).toEqual([
 			'Background Jobs',
 			'Concerto',
-			'recall',
+			'symphony',
 		]);
-		expect(input[0].label).toBe('recall');
+		expect(input[0].label).toBe('symphony');
 	});
 });

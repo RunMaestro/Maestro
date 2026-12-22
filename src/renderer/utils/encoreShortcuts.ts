@@ -27,7 +27,6 @@ export const SHORTCUT_ENCORE_FLAGS: Readonly<Record<string, keyof EncoreFeatureF
 	openCrew: 'crew',
 	openCrewDossiers: 'crew',
 	toggleCrewFloating: 'crew',
-	recall: 'recall',
 	ompBackgroundJobs: 'ompWorkbench',
 	ompStackSwitcher: 'ompWorkbench',
 	ompSessionTree: 'ompWorkbench',

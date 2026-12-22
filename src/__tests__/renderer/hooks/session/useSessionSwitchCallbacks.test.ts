@@ -3,8 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createNotificationApi } from '../../../../main/preload/notifications';
 import * as runtimeContext from '../../../../renderer/utils/runtimeContext';
 import { useSessionSwitchCallbacks } from '../../../../renderer/hooks/session/useSessionSwitchCallbacks';
-import { useUIStore } from '../../../../renderer/stores/uiStore';
-import { outputSearchKeyFor } from '../../../../renderer/utils/outputSearch';
 import {
 	clearDesktopAiTabSelections,
 	startDesktopAiTabSelectionSync,
@@ -166,36 +164,6 @@ describe('useSessionSwitchCallbacks', () => {
 		expect(session.inputMode).toBe('ai');
 		// activeTabId is left as-is so returning to AI tabs lands where the user was
 		expect(session.activeTabId).toBe('ai-1');
-	});
-
-	it('handleCrossTabSearchJump focuses the tab and seeds the output search state', () => {
-		const sessionId = setupSession({
-			aiTabs: [createMockAITab({ id: 'ai-1' }), createMockAITab({ id: 'ai-2' })],
-			activeTabId: 'ai-1',
-		});
-		const { result } = renderCallbacks();
-
-		act(() => {
-			result.current.handleCrossTabSearchJump({
-				tabId: 'ai-2',
-				logId: 'log-42',
-				query: 'needle',
-				regex: false,
-			});
-		});
-
-		const session = getSession();
-		expect(session.activeTabId).toBe('ai-2');
-		expect(consumeDesktopAiTabSelection(sessionId, 'ai-2')).toBe(true);
-
-		const searchKey = outputSearchKeyFor(sessionId, 'ai-2');
-		const ui = useUIStore.getState();
-		expect(ui.outputSearchByKey[searchKey]).toMatchObject({
-			query: 'needle',
-			regex: false,
-			open: true,
-		});
-		expect(ui.pendingLogJump).toEqual({ sessionId, tabId: 'ai-2', logId: 'log-42' });
 	});
 
 	it('handleNamedSessionSelect resumes the session and focuses the input', () => {

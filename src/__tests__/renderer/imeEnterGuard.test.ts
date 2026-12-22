@@ -38,8 +38,6 @@ export const ALLOWLIST: Record<string, string> = {
 		'Diff viewer shortcut: explicitly skips text inputs via !isTextInputTarget(e.target)',
 
 	// List navigation wrappers: delegate Enter to useListNavigation which guards isImeComposing()
-	'components/CrossTabSearchModal.tsx':
-		'Search list navigation: Enter delegates to useListNavigation',
 	'components/TabSwitcherModal.tsx':
 		'Tab switcher list navigation: Enter delegates to useListNavigation',
 

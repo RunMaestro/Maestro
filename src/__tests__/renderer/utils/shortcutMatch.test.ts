@@ -43,15 +43,13 @@ describe('eventMatchesShortcutKeys', () => {
 
 	// The event shapes are what Electron reports on macOS for the real keys: Option
 	// rewrites the character, so only `code` still names the key.
-	it('matches Recall (Opt+Cmd+A) apart from cross-tab search (Opt+Cmd+F)', () => {
-		const recall = DEFAULT_SHORTCUTS.recall.keys;
-		const searchAllTabs = DEFAULT_SHORTCUTS.searchAllTabs.keys;
-		const recallPress = keyEvent('\u00e5', { code: 'KeyA', metaKey: true, altKey: true });
-		const crossTabPress = keyEvent('\u0192', { code: 'KeyF', metaKey: true, altKey: true });
-		expect(eventMatchesShortcutKeys(recallPress, recall)).toBe(true);
-		expect(eventMatchesShortcutKeys(recallPress, searchAllTabs)).toBe(false);
-		expect(eventMatchesShortcutKeys(crossTabPress, searchAllTabs)).toBe(true);
-		expect(eventMatchesShortcutKeys(crossTabPress, recall)).toBe(false);
+	it('matches Search (Opt+Cmd+F) by key code, apart from in-tab Find (Cmd+F)', () => {
+		const search = DEFAULT_SHORTCUTS.recall.keys;
+		const searchPress = keyEvent('\u0192', { code: 'KeyF', metaKey: true, altKey: true });
+		const oldRecallPress = keyEvent('\u00e5', { code: 'KeyA', metaKey: true, altKey: true });
+		expect(eventMatchesShortcutKeys(searchPress, search)).toBe(true);
+		expect(eventMatchesShortcutKeys(keyEvent('f', { metaKey: true }), search)).toBe(false);
+		expect(eventMatchesShortcutKeys(oldRecallPress, search)).toBe(false);
 	});
 
 	it('matches a plain modifier combination', () => {

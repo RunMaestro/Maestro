@@ -1499,7 +1499,7 @@ registerReviewCommands(program, {
 	},
 });
 
-// Prompt Links, Recall, Playbook Exchange, and remove-playbook
+// Prompt Links, Search, Playbook Exchange, and remove-playbook
 registerGroup(
 	program,
 	'prompt-link',
@@ -1538,12 +1538,15 @@ registerGroup(
 );
 
 registerSubcommands(
-	encoreCommand(program, 'recall', 'recall', encoreFlags).description(
-		"Recall: search every agent's messages and jump to one (the modal: `open recall`)"
-	),
+	// Search, built in. `recall` is its former name (an Encore Feature until it
+	// became built-in), kept as an alias so existing scripts keep working.
+	program
+		.command('search')
+		.alias('recall')
+		.description("Search every agent's messages and jump to one (the modal: `open search`)"),
 	{
 		'search <query...>': [
-			"Search every agent's messages, newest first; each hit ends with the ids `recall open` takes",
+			"Search every agent's messages, newest first; each hit ends with the ids `search open` takes",
 			{
 				'--regex': 'Treat the query as a regular expression',
 				'--case-sensitive': 'Match case exactly',
@@ -1555,6 +1558,8 @@ registerSubcommands(
 				'--limit <n>': 'Most hits to return (default 50, at most 500)',
 			},
 			(query: string[], options) => recallSearch(query, options),
+			// `maestro-cli search "<text>"` runs this without repeating the word.
+			{ commandOptions: { isDefault: true } },
 		],
 		'open <agentId> <tabId> <logId>': [
 			'Jump the desktop to one message, reopening its tab first when it was closed',

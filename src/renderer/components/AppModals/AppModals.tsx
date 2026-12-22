@@ -98,7 +98,6 @@ export type AppModalsProps = Omit<
 		| 'autoRunSetupModalOpen'
 		| 'batchRunnerModalOpen'
 		| 'tabSwitcherOpen'
-		| 'crossTabSearchOpen'
 		| 'fuzzyFileSearchOpen'
 		| 'promptComposerOpen'
 		| 'promptComposerInitialValue'
@@ -214,7 +213,6 @@ export const AppModals = memo(function AppModals(props: AppModalsProps) {
 		deleteWorktreeModalOpen,
 		quickActionOpen,
 		tabSwitcherOpen,
-		crossTabSearchOpen,
 		fuzzyFileSearchOpen,
 		promptComposerOpen,
 		queueBrowserOpen,
@@ -281,7 +279,6 @@ export const AppModals = memo(function AppModals(props: AppModalsProps) {
 			deleteWorktreeModalOpen: s.modals.get('deleteWorktree')?.open ?? false,
 			quickActionOpen: s.modals.get('quickAction')?.open ?? false,
 			tabSwitcherOpen: s.modals.get('tabSwitcher')?.open ?? false,
-			crossTabSearchOpen: s.modals.get('crossTabSearch')?.open ?? false,
 			fuzzyFileSearchOpen: s.modals.get('fuzzyFileSearch')?.open ?? false,
 			promptComposerOpen: s.modals.get('promptComposer')?.open ?? false,
 			queueBrowserOpen: s.modals.get('queueBrowser')?.open ?? false,
@@ -492,8 +489,6 @@ export const AppModals = memo(function AppModals(props: AppModalsProps) {
 		onOpenPianola,
 		onConfigureCue,
 		onCloseTabSwitcher,
-		onCloseCrossTabSearch,
-		onCrossTabSearchJump,
 		onTabSelect,
 		onFileTabSelect,
 		onTerminalTabSelect,
@@ -836,9 +831,6 @@ export const AppModals = memo(function AppModals(props: AppModalsProps) {
 				onOpenMarketplace={onOpenMarketplace}
 				tabSwitcherOpen={tabSwitcherOpen}
 				onCloseTabSwitcher={onCloseTabSwitcher}
-				crossTabSearchOpen={crossTabSearchOpen}
-				onCloseCrossTabSearch={onCloseCrossTabSearch}
-				onCrossTabSearchJump={onCrossTabSearchJump}
 				onTabSelect={onTabSelect}
 				onFileTabSelect={onFileTabSelect}
 				onTerminalTabSelect={onTerminalTabSelect}

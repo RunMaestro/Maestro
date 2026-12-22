@@ -281,15 +281,6 @@ export function HamburgerMenuContent({
 			shortcut: quickChatHotkey,
 		});
 	}
-	if (encoreFeatures.recall) {
-		features.push({
-			icon: ScanSearch,
-			label: 'Recall',
-			description: 'Search all conversations',
-			onSelect: select(() => openModal('recall')),
-			shortcut: shortcuts.recall?.keys,
-		});
-	}
 	if (encoreFeatures.ompWorkbench) {
 		const omp = useOmpWorkbenchStore.getState;
 		features.push(
@@ -409,6 +400,14 @@ export function HamburgerMenuContent({
 				description="View running processes"
 				onSelect={select(() => openModal('processMonitor'))}
 				shortcut={shortcuts.processMonitor?.keys}
+			/>
+			<MenuRow
+				theme={theme}
+				icon={ScanSearch}
+				label="Search"
+				description="Search every agent's conversations"
+				onSelect={select(() => openModal('recall'))}
+				shortcut={shortcuts.recall?.keys}
 			/>
 			<MenuRow
 				theme={theme}

@@ -1,6 +1,6 @@
 import { useState, useRef, useCallback, useLayoutEffect, memo } from 'react';
 import { createPortal } from 'react-dom';
-import { Search, Clock, Layers, ScanSearch } from 'lucide-react';
+import { Search, Clock, ScanSearch } from 'lucide-react';
 import { ShortcutHint } from '../ui/ShortcutHint';
 import type { Theme } from '../../types';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -12,17 +12,13 @@ interface SearchPopoverProps {
 	theme: Theme;
 	onSearchTabs: () => void;
 	onSearchMessages: () => void;
-	/** Search message history across every open tab of this agent (Opt+Cmd+F) */
-	onSearchAllTabs?: () => void;
 	/** Shortcut keys for tab switcher */
 	tabSwitcherKeys: string[];
 	/** Shortcut keys for message search (Cmd+F) */
 	searchOutputKeys: string[];
-	/** Shortcut keys for cross-tab message search (Opt+Cmd+F) */
-	searchAllTabsKeys?: string[];
-	/** Open Recall, the search across every agent. Omitted while Recall is off. */
-	onSearchAllAgents?: () => void;
-	/** Shortcut keys for Recall (Opt+Cmd+A) */
+	/** Open Search, the search across every agent's conversations. */
+	onSearchAllAgents: () => void;
+	/** Shortcut keys for Search (Opt+Cmd+F) */
 	searchAllAgentsKeys?: string[];
 	/** Number of open tabs in the current session, shown as a pill next to "Search Tabs" */
 	openTabCount?: number;
@@ -72,10 +68,8 @@ export const SearchPopover = memo(function SearchPopover({
 	theme,
 	onSearchTabs,
 	onSearchMessages,
-	onSearchAllTabs,
 	tabSwitcherKeys,
 	searchOutputKeys,
-	searchAllTabsKeys,
 	onSearchAllAgents,
 	searchAllAgentsKeys,
 	openTabCount,
@@ -217,28 +211,15 @@ export const SearchPopover = memo(function SearchPopover({
 							Search Messages (this tab)
 							<ShortcutHint theme={theme} keys={searchOutputKeys} />
 						</button>
-						{onSearchAllTabs && (
-							<button
-								className="flex items-center gap-2 w-full px-3 py-2 text-sm text-left hover:bg-white/10 transition-colors"
-								style={{ color: theme.colors.textMain }}
-								onClick={() => closeAndDo(onSearchAllTabs)}
-							>
-								<Layers className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-								Search Messages (this agent's tabs)
-								{searchAllTabsKeys && <ShortcutHint theme={theme} keys={searchAllTabsKeys} />}
-							</button>
-						)}
-						{onSearchAllAgents && (
-							<button
-								className="flex items-center gap-2 w-full px-3 py-2 text-sm text-left hover:bg-white/10 transition-colors"
-								style={{ color: theme.colors.textMain }}
-								onClick={() => closeAndDo(onSearchAllAgents)}
-							>
-								<ScanSearch className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-								Search Messages (all agents)
-								{searchAllAgentsKeys && <ShortcutHint theme={theme} keys={searchAllAgentsKeys} />}
-							</button>
-						)}
+						<button
+							className="flex items-center gap-2 w-full px-3 py-2 text-sm text-left hover:bg-white/10 transition-colors"
+							style={{ color: theme.colors.textMain }}
+							onClick={() => closeAndDo(onSearchAllAgents)}
+						>
+							<ScanSearch className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
+							Search (all agents)
+							{searchAllAgentsKeys && <ShortcutHint theme={theme} keys={searchAllAgentsKeys} />}
+						</button>
 
 						{/* Point-and-click route to the snoozed tabs list */}
 						<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />

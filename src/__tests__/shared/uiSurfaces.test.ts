@@ -67,6 +67,16 @@ describe('resolveUiSurface', () => {
 		expect(surface?.click).toContain('the bell in the Left Bar header');
 	});
 
+	it('resolves Search by its name and its former name recall, with no Encore gate', () => {
+		for (const name of ['search', 'recall', 'Search']) {
+			const surface = resolveUiSurface(name);
+			expect(surface?.id, name).toBe('search');
+			expect(surface?.modal).toBe('recall');
+			expect(surface?.encore).toBeUndefined();
+			expect(uiSurfaceRefusal(surface!, null, {})).toBeNull();
+		}
+	});
+
 	it('returns null for an unknown or empty name', () => {
 		expect(resolveUiSurface('nope')).toBeNull();
 		expect(resolveUiSurface('')).toBeNull();

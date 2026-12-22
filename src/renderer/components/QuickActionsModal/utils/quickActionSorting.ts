@@ -67,3 +67,33 @@ export function shouldShowAgentBucketHeaders(
 	const buckets = new Set(actions.map(getAgentBucket));
 	return buckets.size > 1;
 }
+
+/** Id of the trailing "Search for ..." row, so selection logic can recognise it. */
+export const SEARCH_FOR_QUERY_ACTION_ID = 'search-for-query';
+
+/**
+ * Append a "Search for "<typed text>"" row to the main palette while the user
+ * types, so a query with no matching action (or one the user meant as a
+ * search) is one Enter away from Search across every agent's conversations.
+ * It is the LAST row, after every action that matched, and it replaces the
+ * "No actions found" dead end when nothing matched. Main mode only: the agent
+ * switcher and Move to Group lists filter names, not text.
+ */
+export function withSearchForQueryAction(
+	filtered: QuickAction[],
+	search: string,
+	mode: QuickActionMode,
+	openSearch: (query: string) => void
+): QuickAction[] {
+	const query = search.trim();
+	if (mode !== 'main' || !query) return filtered;
+	return [
+		...filtered,
+		{
+			id: SEARCH_FOR_QUERY_ACTION_ID,
+			label: `Search for "${query}"`,
+			subtext: "Search every agent's conversations",
+			action: () => openSearch(query),
+		},
+	];
+}
