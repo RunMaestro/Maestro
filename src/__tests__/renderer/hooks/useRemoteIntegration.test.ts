@@ -1256,6 +1256,37 @@ describe('useRemoteIntegration', () => {
 			expect(state.sessions[0].aiTabs.find((tab) => tab.id === hidden.id)?.hidden).toBe(true);
 		});
 
+		// The desktop's inventory names each tab's `hidden`: a consult it revealed shows here, and a
+		// new consult arrives with no chip, as on the desktop.
+		it('takes each tab hidden or shown as the desktop inventory says', () => {
+			const visible = createMockTab({ id: 'visible' });
+			const consult = createMockTab({ id: 'consult', hidden: true });
+			const session = createMockSession({
+				id: 'session-1',
+				aiTabs: [visible, consult],
+				activeTabId: visible.id,
+			});
+			const deps = createDeps({ sessions: [session], activeSessionId: 'session-1' });
+			renderHook(() => useRemoteIntegration(deps));
+
+			act(() => {
+				onRemoteSelectTabHandler?.(session.id, visible.id, [
+					{ ...visible, agentSessionId: null, name: null, hidden: false },
+					{ ...consult, agentSessionId: null, name: null, hidden: false },
+					{
+						...createMockTab({ id: 'new-consult' }),
+						agentSessionId: null,
+						name: null,
+						hidden: true,
+					},
+				]);
+			});
+
+			const tabs = useSessionStore.getState().sessions[0].aiTabs;
+			expect(tabs.find((tab) => tab.id === 'consult')?.hidden).not.toBe(true);
+			expect(tabs.find((tab) => tab.id === 'new-consult')?.hidden).toBe(true);
+		});
+
 		// The snapshot carries tab states only, and the Left Bar dot and the
 		// Thinking pill read the AGENT's. A phone drew a tab mid-turn under a
 		// green "Ready" agent until something else happened to set it.

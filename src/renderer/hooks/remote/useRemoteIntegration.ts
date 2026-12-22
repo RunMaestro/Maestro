@@ -997,8 +997,10 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 								thinkingStartTime: remoteTab.thinkingStartTime ?? undefined,
 								hasUnread: remoteTab.hasUnread,
 								// A consult the desktop holds with no chip has none here, and shows once
-								// the desktop reveals it. An older desktop sends no flag: drawn, as before.
-								hidden: remoteTab.hidden === true ? true : undefined,
+								// the desktop reveals it. A frame with no flag leaves the tab as it was.
+								...(typeof remoteTab.hidden === 'boolean'
+									? { hidden: remoteTab.hidden || undefined }
+									: {}),
 							};
 
 							// Desktop snapshots intentionally exclude draft changes from their
