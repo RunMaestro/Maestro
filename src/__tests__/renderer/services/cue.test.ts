@@ -94,9 +94,9 @@ describe('cueService - read methods', () => {
 			expect(await cueService.getGraphData()).toBe(data);
 		});
 
-		it('returns [] on error', async () => {
+		it('rethrows on error, so a failed read never reads as an empty graph', async () => {
 			mockCue.getGraphData.mockRejectedValue(new Error('fail'));
-			expect(await cueService.getGraphData()).toEqual([]);
+			await expect(cueService.getGraphData()).rejects.toThrow('fail');
 		});
 	});
 

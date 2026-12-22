@@ -22,6 +22,7 @@ import type { CueFleetSummary } from '../../../shared/cue/fleet-summary';
 import { CUE_COLOR } from '../../../shared/cue-pipeline-types';
 import { isCueStartFailureReason, isUnreadableLeaseReason } from '../../../shared/cue/lease-reason';
 import { ActiveRunsList } from './ActiveRunsList';
+import { CueErrorBanner } from './CueErrorBanner';
 import { FleetStatStrip } from './fleet/FleetStatStrip';
 import { WhenItRunsPanel } from './fleet/WhenItRunsPanel';
 import { ChainsPanel } from './fleet/ChainsPanel';
@@ -99,26 +100,7 @@ export function CueDashboard({
 
 	return (
 		<>
-			{bannerError && (
-				<div
-					className="flex items-center gap-2 px-3 py-2 rounded-md text-xs"
-					style={{
-						backgroundColor: `${theme.colors.error}15`,
-						border: `1px solid ${theme.colors.error}40`,
-						color: theme.colors.error,
-					}}
-				>
-					<AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
-					<span className="flex-1">{bannerError}</span>
-					<button
-						onClick={onRetry}
-						className="px-2 py-0.5 rounded text-xs hover:opacity-80"
-						style={{ color: theme.colors.textMain }}
-					>
-						Retry
-					</button>
-				</div>
-			)}
+			{bannerError && <CueErrorBanner theme={theme} message={bannerError} onRetry={onRetry} />}
 
 			{/* Cue is on, but the engine is idle. Without this the dashboard looks
 			    identical to a healthy idle one: nothing running, no reason given.
