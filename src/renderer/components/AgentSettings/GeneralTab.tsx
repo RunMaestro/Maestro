@@ -1,6 +1,6 @@
 /**
  * GeneralTab - who the agent is and where it works: name, group (create only),
- * working directory, additional directories, and the two standing messages.
+ * working directory, additional directories, the two standing messages, and Auto Drive.
  *
  * The working directory is a slot because the two modals differ there: New
  * Agent adds the git-repo hint and the directory warning, Edit Agent adds the
@@ -12,6 +12,7 @@
  */
 
 import type { ReactNode, Ref } from 'react';
+import type { AutoDriveSettings } from '../../../shared/autoDrive';
 import { FormInput } from '../ui/FormInput';
 import {
 	AdditionalDirectoriesSection,
@@ -19,6 +20,7 @@ import {
 } from '../shared/AdditionalDirectoriesSection';
 import { NudgeMessageField } from '../NewInstanceModal/NudgeMessageField';
 import { NEW_SESSION_MESSAGE_MAX_LENGTH } from '../NewInstanceModal/types';
+import { AutoDriveField } from './AutoDriveField';
 import { AgentSettingsPanel, type AgentSettingsPanelBaseProps } from './AgentSettingsPanel';
 import { FederatedSetting } from '../HostedAgentSettings/FederationFieldBadge';
 
@@ -50,7 +52,10 @@ interface GeneralTabBodyProps extends AgentSettingsPanelBaseProps {
 	onNewSessionMessageChange: (value: string) => void;
 	nudgeMessage: string;
 	onNudgeMessageChange: (value: string) => void;
-	/** Sections after the nudge message, such as the voice wake phrase. */
+	/** The Auto Drive draft; blank instructions mean off. */
+	autoDrive: AutoDriveSettings;
+	onAutoDriveChange: (value: AutoDriveSettings) => void;
+	/** Sections after Auto Drive, such as the voice wake phrase. */
 	extra?: ReactNode;
 }
 
@@ -73,6 +78,8 @@ export function GeneralTab({
 	onNewSessionMessageChange,
 	nudgeMessage,
 	onNudgeMessageChange,
+	autoDrive,
+	onAutoDriveChange,
 	extra,
 }: GeneralTabProps) {
 	return (
@@ -123,6 +130,10 @@ export function GeneralTab({
 
 			<FederatedSetting field="nudgeMessage">
 				<NudgeMessageField theme={theme} value={nudgeMessage} onChange={onNudgeMessageChange} />
+			</FederatedSetting>
+
+			<FederatedSetting field="autoDrive">
+				<AutoDriveField theme={theme} value={autoDrive} onChange={onAutoDriveChange} />
 			</FederatedSetting>
 
 			{extra}

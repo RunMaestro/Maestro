@@ -14,6 +14,7 @@
  * Reads from: sessionStore, settingsStore, uiStore, modalStore
  */
 
+import { parseAutoDriveSettings, type AutoDriveSettings } from '../../../shared/autoDrive';
 import { useCallback, useState } from 'react';
 import { projectTabProvider, resolveTabNativeProvider } from '../../utils/providerTabSessions';
 import type { AdditionalDirectory, AITab, ToolType, Session } from '../../types';
@@ -120,7 +121,9 @@ export interface UseSessionCrudReturn {
 		/** Permission mode for the fresh initial tab; omitted for ordinary new agents. */
 		permissionMode?: AITab['permissionMode'],
 		/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
-		cyberAccessProgram?: CodexCyberAccessProgram
+		cyberAccessProgram?: CodexCyberAccessProgram,
+		/** What Auto Drive answers when a turn ends. `undefined` is off. */
+		autoDrive?: AutoDriveSettings
 	) => Promise<void>;
 	/** Opens the delete agent confirmation modal */
 	deleteSession: (id: string) => void;
@@ -229,7 +232,9 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 			harnessControlMode?: HarnessControlMode,
 			permissionMode?: AITab['permissionMode'],
 			/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
-			cyberAccessProgram?: CodexCyberAccessProgram
+			cyberAccessProgram?: CodexCyberAccessProgram,
+			/** What Auto Drive answers when a turn ends. `undefined` is off. */
+			autoDrive?: AutoDriveSettings
 		) => {
 			try {
 				// Get agent definition to get correct command
@@ -311,6 +316,7 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 					gitRefsCacheTime,
 					aiPid,
 					nudgeMessage,
+					autoDrive: parseAutoDriveSettings(autoDrive),
 					newSessionMessage,
 					customPath,
 					customArgs,

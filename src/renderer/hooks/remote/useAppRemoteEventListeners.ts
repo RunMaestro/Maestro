@@ -6,6 +6,7 @@
  * Bridges remote/web/CLI commands to renderer state and actions.
  */
 
+import { parseAutoDriveEdit } from '../../../shared/autoDrive';
 import React, { useEffect, useRef } from 'react';
 import {
 	requestProviderTranslation,
@@ -335,6 +336,7 @@ function pickCreateSessionExtras(
 // Allowlist of editable per-session config keys for `maestro:remoteUpdateSessionConfig`
 const EDITABLE_SESSION_CONFIG_KEYS: ReadonlySet<string> = new Set([
 	'nudgeMessage',
+	'autoDrive',
 	'newSessionMessage',
 	'customPath',
 	'customArgs',
@@ -1550,8 +1552,16 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				// The group's defaults, when the agent is created in a group that holds
 				// some (`--no-group-defaults` turns that off). What the caller set on
 				// purpose is laid over them, field by field, so a flag always wins.
+				const autoDriveEdit = parseAutoDriveEdit(config?.autoDrive ?? null);
+				if (!autoDriveEdit.ok) {
+					logger.error(`[Remote] Refused create-agent Auto Drive: ${autoDriveEdit.error}`);
+					window.maestro.process.sendRemoteCreateSessionResponse(responseChannel, null);
+					return;
+				}
+				const { autoDrive } = autoDriveEdit;
 				const explicitFields: GroupDefaultsCreateFields = {
 					...(config?.nudgeMessage && { nudgeMessage: config.nudgeMessage as string }),
+					...(autoDrive && { autoDrive }),
 					...(config?.newSessionMessage && {
 						newSessionMessage: config.newSessionMessage as string,
 					}),
@@ -2294,6 +2304,14 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			// uses. On is the absence of the field, so `false` and `null` both clear
 			// it. The write below flushes to main, which is where a `maestro-cli s1`
 			// request and the system prompt builder read it.
+			if ('autoDrive' in patch) {
+				const edit = parseAutoDriveEdit(patch.autoDrive, session.autoDrive);
+				if (!edit.ok) {
+					reply.fail(edit.error);
+					return;
+				}
+				updated.autoDrive = edit.autoDrive;
+			}
 			if ('systemOneOptOut' in patch) {
 				const edit = parseSystemOneOptOutEdit(patch.systemOneOptOut);
 				if (!edit.ok) {

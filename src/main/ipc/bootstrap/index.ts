@@ -922,6 +922,16 @@ export function setupDeferredIpcHandlers(deps: IpcBootstrapDependencies): void {
 		settingsStore: deps.settingsStore,
 	});
 
+	// Auto Drive handlers (a finished turn -> send one more message, or leave it).
+	const { registerAutoDriveHandlers } =
+		require('../handlers/autoDrive') as typeof import('../handlers/autoDrive');
+	registerAutoDriveHandlers({
+		getProcessManager: deps.getProcessManager,
+		getAgentDetector: deps.getAgentDetector,
+		agentConfigsStore: deps.agentConfigsStore,
+		settingsStore: deps.settingsStore,
+	});
+
 	// Side question handlers (`/btw`): a throwaway fork of the tab's session.
 	const { registerSideQuestionHandlers } =
 		require('../handlers/sideQuestion') as typeof import('../handlers/sideQuestion');

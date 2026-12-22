@@ -162,6 +162,8 @@ describe('create-agent command', () => {
 				model: 'gpt-4',
 				effort: 'high',
 				nudge: 'Be concise',
+				autoDrive: 'If it costs less than $5, go ahead',
+				autoDriveModel: 'agent-model',
 				newSessionMessage: 'Init context for every session',
 				customPath: '/usr/local/bin/codex',
 				customArgs: '--verbose',
@@ -173,6 +175,10 @@ describe('create-agent command', () => {
 			expect(sentPayload.customModel).toBe('gpt-4');
 			expect(sentPayload.customEffort).toBe('high');
 			expect(sentPayload.nudgeMessage).toBe('Be concise');
+			expect(sentPayload.autoDrive).toEqual({
+				instructions: 'If it costs less than $5, go ahead',
+				model: 'agent-model',
+			});
 			expect(sentPayload.newSessionMessage).toBe('Init context for every session');
 			expect(sentPayload.customPath).toBe('/usr/local/bin/codex');
 			expect(sentPayload.customArgs).toBe('--verbose');

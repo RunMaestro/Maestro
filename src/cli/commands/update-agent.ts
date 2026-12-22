@@ -162,6 +162,11 @@ function peerRefusals(options: UpdateAgentOptions): string[] {
 	if (options.cyberAccessProgram !== undefined) {
 		refused.push('--cyber-access-program (a host does not take the Codex program over Federation)');
 	}
+	if (options.autoDrive !== undefined || options.autoDriveModel !== undefined) {
+		refused.push(
+			"--auto-drive / --auto-drive-model (this Maestro answers for you, so set them on the agent's own Left Bar row, by its local id)"
+		);
+	}
 	const conversion: Array<[boolean, string]> = [
 		[options.convert === true, '--convert'],
 		[options.force === true, '--force'],
@@ -370,6 +375,7 @@ function printConfigLines(config: Record<string, unknown>): void {
 	// Friendly labels for the editable config keys; `null` means "cleared".
 	const labels: Record<string, string> = {
 		nudgeMessage: 'Nudge message',
+		autoDrive: 'Auto Drive',
 		peerDescription: 'Peer description',
 		newSessionMessage: 'New session message',
 		customPath: 'Binary path',

@@ -1,3 +1,4 @@
+import { parseAutoDriveSettings, type AutoDriveSettings } from '../../../shared/autoDrive';
 import {
 	notifyProviderSwitchNotices,
 	requestProviderTranslation,
@@ -147,7 +148,9 @@ export interface SessionLifecycleReturn {
 		convertProviderHistory?: boolean,
 		harnessControlMode?: HarnessControlMode,
 		/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
-		cyberAccessProgram?: CodexCyberAccessProgram
+		cyberAccessProgram?: CodexCyberAccessProgram,
+		/** What Auto Drive answers when a turn ends. `undefined` is off. */
+		autoDrive?: AutoDriveSettings
 	) => void | Promise<void>;
 	/** Rename the currently-selected tab (persists to agent session storage + history) */
 	handleRenameTab: (newName: string) => Promise<ModalSaveOutcome>;
@@ -258,7 +261,9 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 			convertProviderHistory?: boolean,
 			harnessControlMode?: HarnessControlMode,
 			/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
-			cyberAccessProgram?: CodexCyberAccessProgram
+			cyberAccessProgram?: CodexCyberAccessProgram,
+			/** What Auto Drive answers when a turn ends. `undefined` is off. */
+			autoDrive?: AutoDriveSettings
 		) => {
 			const before = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 			const switchingProvider = !!toolType && !!before && toolType !== before.toolType;
@@ -310,6 +315,7 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 				const updatedFields: Partial<Session> = {
 					name,
 					nudgeMessage,
+					autoDrive: parseAutoDriveSettings(autoDrive),
 					newSessionMessage,
 					// Directory grants are provider-agnostic, so (like resilience) they
 					// survive a provider switch below.

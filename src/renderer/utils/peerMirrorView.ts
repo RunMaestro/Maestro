@@ -51,6 +51,8 @@ export function mirrorLogEntry(record: LogEntryRecord): LogEntry {
 	if (record.images?.length) entry.images = record.images;
 	if (record.delivered !== undefined) entry.delivered = record.delivered;
 	if (record.readOnly !== undefined) entry.readOnly = record.readOnly;
+	// A message the host's Auto Drive wrote wears the same header as a local one.
+	if (record.autoDrive === true) entry.autoDrive = true;
 	// A message the host steered into its running turn wears the same header as a local one.
 	if (record.steered === true) entry.steered = true;
 	// What the agent did with it: a `queued` steer ran as a turn of its own, and is drawn so.
@@ -210,6 +212,7 @@ export function mirrorQueuedItem(item: QueuedTurn): QueuedItem {
 		timestamp: item.queuedAt,
 		tabId: item.tabId,
 		...(item.paused ? { paused: true } : {}),
+		...(item.autoDrive ? { autoDrive: true } : {}),
 		...(item.turnSettings ? { turnSettings: item.turnSettings } : {}),
 		...(item.images?.length ? { images: [...item.images] } : {}),
 		// Images an older desktop host said were unchanged before this window held them (M28).

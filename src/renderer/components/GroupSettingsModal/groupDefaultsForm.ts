@@ -42,6 +42,11 @@ import {
 	peerGrantAccessMap,
 	writtenPeerGrantFields,
 } from '../../../shared/peerAgents';
+import {
+	EMPTY_AUTO_DRIVE,
+	parseAutoDriveSettings,
+	type AutoDriveSettings,
+} from '../../../shared/autoDrive';
 import { tokenProxyModeBlocker } from '../shared/TokenProxyModeField';
 
 /** Every value the Group Settings form holds, in the shape its controls edit. */
@@ -51,6 +56,7 @@ export interface GroupDefaultsForm {
 	additionalDirectories: AdditionalDirectory[];
 	newSessionMessage: string;
 	nudgeMessage: string;
+	autoDrive: AutoDriveSettings;
 
 	// Provider. `null` is "no default provider": the user picks one at create.
 	toolType: ToolType | null;
@@ -143,6 +149,7 @@ export function groupDefaultsToForm(defaults: GroupAgentDefaults | undefined): G
 		additionalDirectories: (stored.additionalDirectories ?? []).map((dir) => ({ ...dir })),
 		newSessionMessage: stored.newSessionMessage ?? '',
 		nudgeMessage: stored.nudgeMessage ?? '',
+		autoDrive: parseAutoDriveSettings(stored.autoDrive) ?? EMPTY_AUTO_DRIVE,
 
 		toolType: stored.toolType ?? null,
 		customPath: stored.customPath ?? '',
@@ -285,6 +292,8 @@ export function buildGroupDefaults(
 	if (newSessionMessage) defaults.newSessionMessage = newSessionMessage;
 	const nudgeMessage = form.nudgeMessage.trim();
 	if (nudgeMessage) defaults.nudgeMessage = nudgeMessage;
+	const autoDrive = parseAutoDriveSettings(form.autoDrive);
+	if (autoDrive) defaults.autoDrive = autoDrive;
 
 	// --- Provider ---
 	const toolType = form.toolType;

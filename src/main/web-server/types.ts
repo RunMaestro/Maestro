@@ -1592,6 +1592,8 @@ export type MoveSessionToGroupCallback = (
  */
 export interface CreateSessionConfig {
 	nudgeMessage?: string;
+	/** Unvalidated; the renderer reads it with `parseAutoDriveEdit`. */
+	autoDrive?: unknown;
 	newSessionMessage?: string;
 	customPath?: string;
 	customArgs?: string;

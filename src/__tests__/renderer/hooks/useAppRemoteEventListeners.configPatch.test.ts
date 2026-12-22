@@ -994,3 +994,29 @@ describe('remoteRenameSession during a Move Back restore (#2199)', () => {
 		expect(written.liftedTo).toBeUndefined();
 	});
 });
+
+describe('remoteUpdateSessionConfig - Auto Drive', () => {
+	const stored = { instructions: 'Say yes', model: 'agent-model' };
+
+	it('changes the half the patch names', async () => {
+		const updated = await applyPatch(makeSession({ autoDrive: stored }), {
+			autoDrive: { instructions: 'Ask about cost' },
+		});
+		expect(updated.autoDrive).toEqual({ instructions: 'Ask about cost', model: 'agent-model' });
+	});
+
+	it('turns off when the instructions are cleared', async () => {
+		const updated = await applyPatch(makeSession({ autoDrive: stored }), {
+			autoDrive: { instructions: null },
+		});
+		expect(updated.autoDrive).toBeUndefined();
+	});
+
+	it('refuses a model that is not a source', async () => {
+		const reply = await refusePatch(makeSession({ autoDrive: stored }), {
+			autoDrive: { model: 'nonsense' },
+		});
+		expect(reply.success).toBe(false);
+		expect(reply.error).toContain('nonsense');
+	});
+});

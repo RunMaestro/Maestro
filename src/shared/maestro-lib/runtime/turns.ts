@@ -282,7 +282,15 @@ function toQueuedTurn(item: TurnItem, handOver: HandOver | undefined): QueuedTur
 		...(item.overrides?.saveToHistory !== undefined
 			? { saveToHistory: item.overrides.saveToHistory }
 			: {}),
+		...(item.overrides?.autoDrive ? { autoDrive: true as const } : {}),
 	};
+}
+
+/** The item once the person's own words are in it: no longer Auto Drive's message. */
+function asPersonsMessage(item: TurnItem): TurnItem {
+	if (!item.overrides?.autoDrive) return item;
+	const { autoDrive: _mark, ...overrides } = item.overrides;
+	return { ...item, overrides };
 }
 
 /** A waiting message's images as data URLs for a client. A ref whose file is gone is dropped. */
@@ -790,6 +798,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 			const built: LogEntryRecord = {
 				...buildUserTranscriptEntry(turn.entry, startedAt, ctx),
 				queuedItemId: item.id,
+				...(item.overrides?.autoDrive ? { autoDrive: true } : {}),
 			};
 			// Asked again now: an edit or a merge while it waited makes it another message.
 			const entryId = item.entryId
@@ -1405,7 +1414,11 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 				const mergedIntoId =
 					queues.get(agentId)?.merge(itemId, (upper, lower) => {
 						const images = joinMergedQueueImages(upper.images, lower.images);
-						const { images: _upperImages, imageBytes: _upperBytes, ...rest } = upper;
+						const {
+							images: _upperImages,
+							imageBytes: _upperBytes,
+							...rest
+						} = lower.overrides?.autoDrive ? upper : asPersonsMessage(upper);
 						return {
 							...rest,
 							text: joinMergedQueueText(upper.text, lower.text),
@@ -1462,7 +1475,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 				const found =
 					queues.get(agentId)?.update(itemId, (item) => {
 						const next: TurnItem = {
-							...item,
+							...asPersonsMessage(item),
 							text: edit.text,
 							...(edit.turnSettings ? { turnSettings: { ...edit.turnSettings } } : {}),
 						};

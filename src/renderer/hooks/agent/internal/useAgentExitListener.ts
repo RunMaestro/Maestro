@@ -65,6 +65,7 @@ import { thinkingLogsRecorded } from './helpers/thinkingLogs';
 import { drainTurnUsage, turnUsageStatsFields } from '../../../../shared/turnUsageLedger';
 import { turnModelStatsFields, type TurnModelStatsFields } from '../../../../shared/autoTurn';
 import { getPrompt } from '../../../services/promptCache';
+import { autoDriveFinishedTurn } from '../../../services/autoDrive';
 import { releaseMentionHandoff } from '../../../services/crossAgentHandoff';
 import { useOwnedSessionGate, useOwnedSideEffectGate } from './useOwnedSessionGate';
 import { drainThinkingForTab } from './useAgentThinkingListener';
@@ -511,6 +512,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 									text: nextItem.text,
 									images: nextItem.images,
 									...(nextItem.forceParallel && { forceParallel: true }),
+									...(nextItem.autoDrive && { autoDrive: true }),
 								};
 								refreshed.logs = [...refreshed.logs, logEntry];
 							}
@@ -860,6 +862,22 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 			// would have idled it.
 			if (isFromAi && tabIdFromSession) {
 				noteFailedTurnExited(actualSessionId, tabIdFromSession);
+			}
+
+			// Auto Drive reads the settled turn and may answer it for the user. A turn
+			// that will run again (a pending retry) has not ended, and an Auto Run
+			// decides its own next message.
+			if (
+				isFromAi &&
+				ownsSideEffects &&
+				tabIdFromSession &&
+				code === 0 &&
+				!toastData?.endedOnError &&
+				!queuedItemToProcess &&
+				!isRetryPending(tabIdFromSession) &&
+				!deps.getBatchStateRef.current?.(actualSessionId).isRunning
+			) {
+				void autoDriveFinishedTurn(actualSessionId, tabIdFromSession);
 			}
 
 			if (queuedItemToProcess && ownsSideEffects) {

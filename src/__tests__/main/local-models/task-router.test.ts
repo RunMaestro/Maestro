@@ -185,6 +185,20 @@ describe('runLocalTask', () => {
 		const housekeeping = (slot: unknown) =>
 			settings.set('modelMap', { agent: { type: 'provider' }, housekeeping: slot });
 
+		it('runs the source a caller names in place of the task assignment', async () => {
+			assign('auto-drive', { type: 'off' });
+			generate.generateText.mockResolvedValue(okReply(LOCAL));
+			await expect(
+				runLocalTask('auto-drive', { prompt: 'hi', assignment: LOCAL })
+			).resolves.toMatchObject({ status: 'ok', source: LOCAL });
+
+			// A Model Map slot named that way becomes what the slot holds.
+			housekeeping(LOCAL);
+			await expect(
+				runLocalTask('auto-drive', { prompt: 'hi', assignment: { type: 'housekeeping-model' } })
+			).resolves.toMatchObject({ status: 'ok', source: LOCAL });
+		});
+
 		it.each(['tab-naming', 'ai-command'] as const)(
 			'runs inherited %s on the mapped local model and records the actual source',
 			async (taskId) => {

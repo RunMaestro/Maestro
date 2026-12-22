@@ -113,6 +113,11 @@ import { withBlankEnvVarRow } from '../../../shared/envVarCatalog';
 import { buildDuplicateAgentInput } from '../../../shared/newAgentRecord';
 import { useAgentModelEffortOptions } from '../../hooks/agent/useAgentModelEffortOptions';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
+import {
+	EMPTY_AUTO_DRIVE,
+	parseAutoDriveSettings,
+	type AutoDriveSettings,
+} from '../../../shared/autoDrive';
 import type { CodexCyberAccessProgram } from '../../../shared/codexCyberAccess';
 import { useCodexModelAccess } from '../../hooks/agent/useCodexModelAccess';
 
@@ -191,6 +196,7 @@ export function NewInstanceModal({
 	);
 	const [instanceName, setInstanceName] = useState('');
 	const [nudgeMessage, setNudgeMessage] = useState('');
+	const [autoDrive, setAutoDrive] = useState<AutoDriveSettings>(EMPTY_AUTO_DRIVE);
 	const [newSessionMessage, setNewSessionMessage] = useState('');
 	const [loading, setLoading] = useState(true);
 	const [readyDraftSource, setReadyDraftSource] = useState<string | null>();
@@ -684,6 +690,7 @@ export function NewInstanceModal({
 					setInstanceName(sparse ? `${source.name} (Copy)` : source.name);
 				}
 				setNudgeMessage(source.nudgeMessage || '');
+				setAutoDrive(source.autoDrive ?? EMPTY_AUTO_DRIVE);
 				setNewSessionMessage(source.newSessionMessage || '');
 
 				// The copy runs on the same model. A stored target that cannot be read is
@@ -1397,8 +1404,15 @@ export function NewInstanceModal({
 			harnessControlModeByAgent[selectedAgent] === 'native' ? 'native' : undefined;
 		const cyberAccessProgram: CodexCyberAccessProgram | undefined =
 			cyberAccessProgramByAgent[selectedAgent] || undefined;
-		const trailingArgs: [HarnessControlMode?, AITab['permissionMode']?, CodexCyberAccessProgram?] =
-			cyberAccessProgram !== undefined
+		const newAutoDrive = parseAutoDriveSettings(autoDrive);
+		const trailingArgs: [
+			HarnessControlMode?,
+			AITab['permissionMode']?,
+			CodexCyberAccessProgram?,
+			AutoDriveSettings?,
+		] = newAutoDrive
+			? [nativeControl, permissionMode, cyberAccessProgram, newAutoDrive]
+			: cyberAccessProgram !== undefined
 				? [nativeControl, permissionMode, cyberAccessProgram]
 				: permissionMode !== undefined
 					? [nativeControl, permissionMode]
@@ -1451,6 +1465,7 @@ export function NewInstanceModal({
 		setPeerDescription('');
 		setPeerGrantMap({});
 		setNudgeMessage('');
+		setAutoDrive(EMPTY_AUTO_DRIVE);
 		setNewSessionMessage('');
 		// Reset per-agent config for selected agent
 		setCustomAgentPaths((prev) => ({ ...prev, [selectedAgent]: '' }));
@@ -1513,6 +1528,7 @@ export function NewInstanceModal({
 		peerGrantMap,
 		homeDir,
 		nudgeMessage,
+		autoDrive,
 		newSessionMessage,
 		customAgentPaths,
 		customAgentArgs,
@@ -2594,6 +2610,8 @@ export function NewInstanceModal({
 								onNewSessionMessageChange={setNewSessionMessage}
 								nudgeMessage={nudgeMessage}
 								onNudgeMessageChange={setNudgeMessage}
+								autoDrive={autoDrive}
+								onAutoDriveChange={setAutoDrive}
 							/>
 						)}
 

@@ -108,6 +108,7 @@ export function handleCreateSession(
 	// Extract optional config fields
 	const config: CreateSessionConfig = {};
 	if (message.nudgeMessage) config.nudgeMessage = message.nudgeMessage as string;
+	if (message.autoDrive) config.autoDrive = message.autoDrive;
 	if (message.newSessionMessage) config.newSessionMessage = message.newSessionMessage as string;
 	if (message.customPath) config.customPath = message.customPath as string;
 	if (message.customArgs) config.customArgs = message.customArgs as string;

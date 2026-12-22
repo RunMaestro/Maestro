@@ -29,6 +29,7 @@ import {
 	runOnGatewayEditProblem,
 	type RunOnSourceTarget,
 } from '../../shared/local-models/run-on';
+import { buildAutoDrivePatch } from '../services/agent-setting-flags';
 import { readRunOnFlags, reportedRunOnFlagContext } from '../services/run-on';
 import {
 	hasPeerFlags,
@@ -88,6 +89,8 @@ interface CreateAgentOptions {
 	/** `--no-group-defaults` sets this to `false`. */
 	groupDefaults?: boolean;
 	nudge?: string;
+	autoDrive?: string;
+	autoDriveModel?: string;
 	newSessionMessage?: string;
 	customPath?: string;
 	customArgs?: string;
@@ -302,6 +305,16 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 		}
 	}
 
+	let autoDrive: ReturnType<typeof buildAutoDrivePatch>;
+	try {
+		autoDrive = buildAutoDrivePatch(options);
+	} catch (error) {
+		return failCommand(errorText(error), options.json);
+	}
+	if (autoDrive?.model && !autoDrive.instructions) {
+		return failCommand('--auto-drive-model requires --auto-drive', options.json);
+	}
+
 	// Federated station creation: routes through the desktop PeerMirrorService
 	// (`federation_command` `create-agent`), never creating a local SSH agent.
 	if (options.station !== undefined) {
@@ -318,6 +331,12 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 		if (options.cyberAccessProgram || options.codexTransport || options.providerPath) {
 			return failCommand(
 				'--station does not support --cyber-access-program, --codex-transport, or --provider-path',
+				options.json
+			);
+		}
+		if (autoDrive) {
+			return failCommand(
+				"--station does not support --auto-drive; set it afterwards with update-agent on the agent's Left Bar row",
 				options.json
 			);
 		}
@@ -538,6 +557,7 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 
 	// Add optional config fields
 	if (options.nudge) payload.nudgeMessage = options.nudge;
+	if (autoDrive?.instructions) payload.autoDrive = autoDrive;
 	if (options.newSessionMessage) payload.newSessionMessage = options.newSessionMessage;
 	if (options.customPath) payload.customPath = options.customPath;
 	if (options.customArgs) payload.customArgs = options.customArgs;

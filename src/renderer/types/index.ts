@@ -37,6 +37,7 @@ import type { DesignPickKind } from '../../shared/designPickCommands';
 import type { QueuedTurnSettingsWire } from '../../shared/maestro-lib/client/types';
 import type { AutoRouteStamp, AutoTurnStamp } from '../../shared/autoTurn';
 import type { ConsultChain } from '../../shared/consultBudget';
+import type { AutoDriveSettings } from '../../shared/autoDrive';
 import type { BackgroundRequests } from '../../shared/local-models/background-requests';
 import type { RunOnSourceTarget, RunOnTarget } from '../../shared/local-models/run-on';
 import type { TierRouting, TierTargets } from '../../shared/modelTiers';
@@ -338,6 +339,8 @@ export interface LogEntry {
 	saveToHistory?: boolean;
 	// For user messages - tracks if message was sent via forced parallel execution
 	forceParallel?: boolean;
+	// For user messages - Auto Drive wrote this one, not the user (shared/autoDrive.ts)
+	autoDrive?: boolean;
 	// For user messages - tracks if message was steered into a turn that was
 	// already running, rather than starting a turn of its own (see chatSteering.ts)
 	steered?: boolean;
@@ -818,6 +821,10 @@ export interface QueuedItem {
 	// so the delegated turn's own consults spend the chain it descends from
 	// (shared/consultBudget.ts). Absent on everything the user queued.
 	consultChain?: ConsultChain;
+	// Auto Drive wrote this message when the tab's last turn ended
+	// (services/autoDrive.ts). Its transcript entry and its card say so. Editing
+	// the message, or merging one of the user's into it, makes it the user's own.
+	autoDrive?: boolean;
 }
 
 export interface WorkLogItem {
@@ -1974,6 +1981,10 @@ export interface Session {
 	// Nudge message - appended to every interactive user message (max 1000 chars)
 	// Not visible in UI, but sent to the agent with each message
 	nudgeMessage?: string;
+
+	// Auto Drive - what a model answers on the user's behalf when a turn ends, and
+	// which model does it. Absent means off. See shared/autoDrive.ts
+	autoDrive?: AutoDriveSettings;
 
 	// New session message - prefixed to the first message when creating a new session/tab
 	// Not visible in UI, but sent to the agent with the initial message only

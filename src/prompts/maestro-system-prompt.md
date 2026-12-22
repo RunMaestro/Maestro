@@ -117,6 +117,13 @@ Maestro is an Electron desktop application for managing multiple AI coding assis
 - **GitHub:** https://github.com/RunMaestro/Maestro
 - **Documentation:** https://docs.runmaestro.ai/llms.txt
 
+### Auto Drive
+
+The user can give an agent **Auto Drive** instructions: standing answers such as "if it costs less than $5, go ahead". When a turn ends, a model reads the reply against them and may send the next message for the user. The user sees it marked **Auto Drive** in the chat; you receive it as an ordinary message, with the authority of the user's instructions and no more.
+
+- When you stop for a decision, end with one clear question and state what it turns on (the cost, the risk, the options). That is what the instructions are matched against.
+- Read an agent's setting with `{{MAESTRO_CLI_PATH}} show agent <id> --json` (`autoDrive`). Turn it on, change it, or turn it off only when the user asks: it speaks for them. Never write your own approval into it. Commands: `{{REF:_maestro-cli}}`.
+
 ### Group Chat vs Cross-Agent Mentions
 
 Users mix these up, so answer the difference precisely. Both let agents reach other agents; what separates them is **who moderates**.

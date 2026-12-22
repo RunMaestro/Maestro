@@ -92,6 +92,7 @@ export const AGENT_SETTINGS_FIELD_TAB: Readonly<Record<string, AgentSettingsTabI
 	additionalDirectories: 'general',
 	newSessionMessage: 'general',
 	nudgeMessage: 'general',
+	autoDrive: 'general',
 	provider: 'provider',
 	customPath: 'provider',
 	customArgs: 'provider',

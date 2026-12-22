@@ -8,6 +8,7 @@
 import {
 	formatLocalModelAssignmentSpec,
 	inheritsProviderWithoutAgentPath,
+	resolveLocalModelAssignment,
 	resolveLocalModelAssignments,
 	type LocalModelAssignment,
 	type LocalModelAssignments,
@@ -72,6 +73,17 @@ export function readLocalModelAssignments(): LocalModelAssignments | undefined {
 		getSettingsStore().get('localModelAssignments', {}) as LocalModelAssignments | undefined,
 		readStoredModelMap()
 	);
+}
+
+/**
+ * A source kept outside a task's own assignment (an agent's Auto Drive model),
+ * resolved for that task: a Model Map slot becomes what the slot holds.
+ */
+export function resolveAssignmentOverride(
+	taskId: LocalModelTaskId,
+	assignment: LocalModelAssignment
+): LocalModelAssignment {
+	return resolveLocalModelAssignment({ [taskId]: assignment }, taskId, readStoredModelMap());
 }
 
 /**

@@ -37,6 +37,7 @@ import { ForcedParallelRequiredModal } from './ForcedParallelRequiredModal';
 import { TurnSettingPills } from './ui/TurnSettingPills';
 import { FITTING_PILL_GRID, FittingPillRow } from './ui/FittingPillRow';
 import { queuedTurnPills } from '../utils/providerTabSessions';
+import { AUTO_DRIVE_LABEL, AUTO_DRIVE_QUEUED_TITLE } from '../../shared/autoDrive';
 import { MiniBadge } from './ui/MiniBadge';
 import { HeldForRetryBadge } from './HeldForRetryBadge';
 import { useIsHeldRetryItem } from '../stores/retryStore';
@@ -833,6 +834,14 @@ function QueueItemRow({
 							<Clock className="w-3 h-3" />
 							{timeDisplay}
 						</span>
+						{item.autoDrive && (
+							<MiniBadge
+								label={AUTO_DRIVE_LABEL}
+								theme={theme}
+								color={theme.colors.accent}
+								title={AUTO_DRIVE_QUEUED_TITLE}
+							/>
+						)}
 						{isHeldForRetry && <HeldForRetryBadge theme={theme} />}
 						{isPaused && <MiniBadge label="HELD" theme={theme} color={theme.colors.warning} />}
 						{isWaitingForConnection && (

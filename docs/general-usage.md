@@ -1026,6 +1026,7 @@ Agents are the core of Maestro - each agent represents an AI coding assistant ru
 
 - **New Session Message** - A hidden message prefixed to the first message of every new provider session. Use this for initial context, setup instructions, or persona definitions that should apply at the start of every conversation. Not visible in chat. See [When Each Message Is Sent](#when-each-message-is-sent).
 - **Nudge Message** - A hidden message appended to every message you type to the agent. This is useful for persistent instructions or reminders that guide the agent's behavior across all conversations. It is not added to automation. See [When Each Message Is Sent](#when-each-message-is-sent).
+- **Auto Drive** - Your standing answers. When a turn ends, a model reads the reply against these instructions and may answer it for you. See [Auto Drive](#auto-drive).
 - **Custom Path** - Override the default executable path
 - **Custom Arguments** - Additional command-line arguments
 - **Environment Variables** - Custom environment variables for the agent process
@@ -1054,9 +1055,41 @@ Auto Run and Cue start a new provider session for each task, iteration, or run, 
 
 If automation needs an instruction on every turn, put it in the New Session Message, in the Auto Run document, or in the Cue prompt. The Nudge Message will not reach it.
 
+### Auto Drive
+
+Many replies need only a "yes" or a small nudge. Auto Drive writes those for you. Put your preferences in the **Auto Drive** field, under **Nudge Message** in New Agent and Edit Agent. For example:
+
+> If the cost is less than $5, go ahead. If the worry is compliance, we will deal with that later: make a note and press forward.
+
+When a turn ends, a model reads your last message and the agent's reply against those instructions. If they say what to answer, it sends that message to the same tab. If they do not cover the question, or the work is done, it sends nothing and the turn waits for you.
+
+- **It works on every turn in a tab**, whoever started it: you, `maestro-cli dispatch`, or another agent that delegated the work. The delegating agent is called back once, when the whole exchange ends.
+- **You can see which messages it wrote.** They carry an **Auto Drive** header in the chat, and an **Auto Drive** badge while they wait in the queue. Edit a queued one and it becomes yours.
+- **Pick the model that reads the reply** with **Auto Drive model**. The default follows the **Auto Drive** task in **Settings > Models > System Two**, which starts on your Housekeeping model. You can name a local model, a model on one of your servers, or the Agent model instead. **Off** pauses Auto Drive and keeps your text. A Housekeeping model left on **Session provider** uses that provider's cheap model, which spends its tokens; a local model spends none.
+- **You always win.** Anything you send while it reads the reply drops its answer.
+- **It stops itself.** After 10 messages in a row it pauses until you send one. When the model cannot be reached, Maestro says so and the turn waits for you.
+- **It never grants more than the turn had.** A read-only turn gets a read-only answer, and the answer spends the same delegation budget.
+
+Auto Drive does not run on a turn that failed or that you stopped, in Auto Run, in the wizard, in a document or Sketch Book chat, or on a consult's answer to another agent. It also does not run for `maestro-cli send` and Cue runs, which have no tab.
+
+**SSH and hosted agents** work the same way. The Maestro you set it in reads the reply and sends the answer, so it can use a local model on that computer, and it has to be running with the agent connected. The setting is yours alone: another person driving the same hosted agent has their own. If both of you turn it on for one agent, both may answer. When the host is a Maestro desktop with its own Auto Drive on the agent, the host answers and yours stays quiet. A host on an older Maestro has to be updated first.
+
+From the CLI:
+
+```bash
+maestro-cli update-agent <agent> --auto-drive "If the cost is less than \$5, go ahead."
+maestro-cli update-agent <agent> --auto-drive-model local:<model-id>
+maestro-cli update-agent <agent> --auto-drive-model off      # pause, keep the text
+maestro-cli update-agent <agent> --auto-drive-model default  # follow the Auto Drive task
+maestro-cli update-agent <agent> --auto-drive ""             # off
+maestro-cli update-group-settings <group> --auto-drive "..." # default for new agents in a group
+maestro-cli models assign auto-drive local:<model-id>        # the task's model, for every agent
+maestro-cli show agent <agent> --json                        # read it back (autoDrive)
+```
+
 ### Editing Agents
 
-Right-click any agent in the left panel and select **Edit Agent...** to modify its configuration. The modal has five tabs: **General** (name, group, working directory, additional directories, new session message, nudge message), **Harness** (the agent CLI: Claude Code, Codex, OpenCode and so on, plus its custom path, arguments and environment variables), **Models** (model source, tiers, gateway and token proxy, System One), **Peers** (which other agents this one may [consult or delegate to](./agent-delegation)), and **SSH** (remote execution). `Cmd+Shift+[` and `Cmd+Shift+]` (`Ctrl+Shift+[` and `Ctrl+Shift+]` on Windows and Linux) move between the tabs; in Edit Agent, `Cmd+[` and `Cmd+]` (`Ctrl+[` and `Ctrl+]`) do too. A tab shows a dot when it holds a field with an error, and the modal is resizable and remembers its size. The same tabs make up the New Agent dialog and [Group Settings](./features#groups). Model and effort set here apply as the default to new tabs; existing tabs that haven't been overridden also follow this default. To override on a single tab without changing the agent-wide default, use the model/effort pill in that tab's input bar. From the command line, `maestro-cli show agent <agent>` reads the same fields and `maestro-cli update-agent <agent>` writes them (see [Creating, Updating, and Removing Agents](./cli#creating-updating-and-removing-agents)).
+Right-click any agent in the left panel and select **Edit Agent...** to modify its configuration. The modal has five tabs: **General** (name, group, working directory, additional directories, new session message, nudge message, Auto Drive), **Harness** (the agent CLI: Claude Code, Codex, OpenCode and so on, plus its custom path, arguments and environment variables), **Models** (model source, tiers, gateway and token proxy, System One), **Peers** (which other agents this one may [consult or delegate to](./agent-delegation)), and **SSH** (remote execution). `Cmd+Shift+[` and `Cmd+Shift+]` (`Ctrl+Shift+[` and `Ctrl+Shift+]` on Windows and Linux) move between the tabs; in Edit Agent, `Cmd+[` and `Cmd+]` (`Ctrl+[` and `Ctrl+]`) do too. A tab shows a dot when it holds a field with an error, and the modal is resizable and remembers its size. The same tabs make up the New Agent dialog and [Group Settings](./features#groups). Model and effort set here apply as the default to new tabs; existing tabs that haven't been overridden also follow this default. To override on a single tab without changing the agent-wide default, use the model/effort pill in that tab's input bar. From the command line, `maestro-cli show agent <agent>` reads the same fields and `maestro-cli update-agent <agent>` writes them (see [Creating, Updating, and Removing Agents](./cli#creating-updating-and-removing-agents)).
 
 Changing the **Agent Harness** here is a plain switch by default. Tabs, transcripts, drafts, queued messages, and file previews are kept; each tab starts a new conversation on the new provider, and switching back resumes the old one. The provider's own settings (binary path, arguments, environment, model, effort) are parked per provider, so switching back restores them too.
 

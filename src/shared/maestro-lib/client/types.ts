@@ -616,14 +616,21 @@ export type TurnAgentText = Pick<TurnInput, 'agentContext' | 'agentNotes'>;
  * - `turn-agent-text`: it puts a turn's `agentContext` and `agentNotes` into the prompt.
  * - `import-held`: an imported agent's held queued message (`AgentImportQueuedMessage.held`)
  *   waits paused there; a host without it runs that message at once (R57).
+ * - `auto-drive-mark`: it marks a message the sender's Auto Drive wrote (`TurnOverrides.autoDrive`).
+ *   The limit on Auto Drive messages in a row is counted from those marks.
  */
-export type HostCapability = 'turn-agent-text' | 'import-held' | 'scoped-tab-reopen';
+export type HostCapability =
+	| 'turn-agent-text'
+	| 'import-held'
+	| 'scoped-tab-reopen'
+	| 'auto-drive-mark';
 
 /** Every capability a host of this build has: both host kinds answer `host_capabilities` with it. */
 export const HOST_CAPABILITIES: readonly HostCapability[] = [
 	'turn-agent-text',
 	'import-held',
 	'scoped-tab-reopen',
+	'auto-drive-mark',
 ];
 
 /** The capabilities a host's `host_capabilities_result` names; anything this build does not know goes. */
@@ -638,6 +645,11 @@ export interface TurnOverrides {
 	effort?: string;
 	readOnly?: boolean;
 	saveToHistory?: boolean;
+	/**
+	 * The sender's Auto Drive wrote this message, not the person (`shared/autoDrive.ts`). Its entry
+	 * and its queued card say so. Only sent to a host that keeps the mark (`auto-drive-mark`).
+	 */
+	autoDrive?: true;
 }
 
 /**
@@ -653,6 +665,7 @@ export function normalizeTurnOverrides(value: unknown): TurnOverrides | undefine
 	if (typeof raw.effort === 'string' && raw.effort.trim()) overrides.effort = raw.effort.trim();
 	if (typeof raw.readOnly === 'boolean') overrides.readOnly = raw.readOnly;
 	if (typeof raw.saveToHistory === 'boolean') overrides.saveToHistory = raw.saveToHistory;
+	if (raw.autoDrive === true) overrides.autoDrive = true;
 	return Object.keys(overrides).length > 0 ? overrides : undefined;
 }
 
@@ -719,6 +732,8 @@ export interface QueuedTurn {
 	readOnlyChoice?: 'sender';
 	/** The sender's save to History choice for this one message. Absent: the tab's own chip. */
 	saveToHistory?: boolean;
+	/** The sender's Auto Drive wrote it (`TurnOverrides.autoDrive`). */
+	autoDrive?: true;
 	/**
 	 * The item waits for its own tab alone (the hand-over, `handOverItem()`): it starts the moment
 	 * the tab's own hold ends, so a client draws the tab busy and a Stop there ends it as it starts.

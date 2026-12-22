@@ -72,7 +72,12 @@ function housekeepingOn(housekeeping: ModelMapSlot): ModelMap {
 }
 
 /** System Two tasks that follow a Model Map slot and keep a provider path of their own. */
-const AGENT_PATH_TASKS: LocalModelTaskId[] = ['tab-naming', 'tab-summary', 'ai-command'];
+const AGENT_PATH_TASKS: LocalModelTaskId[] = [
+	'tab-naming',
+	'tab-summary',
+	'ai-command',
+	'auto-drive',
+];
 /** System Two tasks that follow a Model Map slot but have no provider path of their own. */
 const MODEL_ONLY_MAP_TASKS: LocalModelTaskId[] = [
 	'git-drafts',
@@ -124,6 +129,7 @@ describe('LOCAL_MODEL_TASKS registry', () => {
 			'token-proxy',
 			'history-digests',
 			'directors-notes',
+			'auto-drive',
 			'local-judge',
 		]);
 	});
@@ -157,6 +163,7 @@ describe('LOCAL_MODEL_TASKS registry', () => {
 			'token-proxy',
 			'history-digests',
 			'directors-notes',
+			'auto-drive',
 			'local-judge',
 		] as const) {
 			expect(LOCAL_MODEL_TASKS[id].needs).toBe('text-gen');
@@ -218,6 +225,7 @@ describe('LOCAL_MODEL_TASKS registry', () => {
 			'spoken-notices',
 			'token-proxy',
 			'history-digests',
+			'auto-drive',
 		]);
 	});
 
@@ -668,6 +676,7 @@ describe('Model Map inheritance', () => {
 			'token-proxy',
 			'history-digests',
 			'directors-notes',
+			'auto-drive',
 		]);
 		expect(
 			tasksUsingEndpoint({ 'ai-command': local }, endpoint.endpointId, {
@@ -683,12 +692,20 @@ describe('Model Map inheritance', () => {
 			'token-proxy',
 			'history-digests',
 			'directors-notes',
+			'auto-drive',
 		]);
 		// Only the slot a task follows counts: a model on the Housekeeping slot
 		// alone is not used by Summaries, Git drafts or Director's Notes.
 		expect(
 			tasksUsingLocalModel(undefined, local.modelId, housekeepingOn(local)).map((task) => task.id)
-		).toEqual(['tab-naming', 'ai-command', 'spoken-notices', 'token-proxy', 'history-digests']);
+		).toEqual([
+			'tab-naming',
+			'ai-command',
+			'spoken-notices',
+			'token-proxy',
+			'history-digests',
+			'auto-drive',
+		]);
 	});
 });
 
@@ -743,6 +760,7 @@ describe('tasksForSystem', () => {
 			'token-proxy',
 			'history-digests',
 			'directors-notes',
+			'auto-drive',
 		]);
 	});
 

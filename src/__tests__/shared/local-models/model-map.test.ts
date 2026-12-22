@@ -431,6 +431,7 @@ describe('tasksInheritingModelMapRole', () => {
 			'spoken-notices',
 			'token-proxy',
 			'history-digests',
+			'auto-drive',
 		]);
 		expect(tasksInheritingModelMapRole(undefined, 'agent')).toEqual([
 			'tab-summary',
@@ -456,6 +457,7 @@ describe('tasksInheritingModelMapRole', () => {
 			'spoken-notices',
 			'token-proxy',
 			'history-digests',
+			'auto-drive',
 		]);
 	});
 });

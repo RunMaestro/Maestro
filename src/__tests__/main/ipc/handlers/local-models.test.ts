@@ -694,10 +694,14 @@ describe('task router channel', () => {
 		await expect(handlerFor('localModels:taskReadiness')({}, 'semantic-search')).resolves.toEqual([
 			{ taskId: 'semantic-search', state: 'off' },
 		]);
-		expect(resolveTaskReadinessRequest).toHaveBeenLastCalledWith('semantic-search');
+		expect(resolveTaskReadinessRequest).toHaveBeenLastCalledWith('semantic-search', undefined);
 
 		await handlerFor('localModels:taskReadiness')({});
-		expect(resolveTaskReadinessRequest).toHaveBeenLastCalledWith(undefined);
+		expect(resolveTaskReadinessRequest).toHaveBeenLastCalledWith(undefined, undefined);
+
+		// An agent's Auto Drive keeps a source of its own, so it is named here.
+		await handlerFor('localModels:taskReadiness')({}, 'auto-drive', 'agent-model');
+		expect(resolveTaskReadinessRequest).toHaveBeenLastCalledWith('auto-drive', 'agent-model');
 	});
 
 	it('hands draftPullRequest its request untouched and returns the verdict', async () => {

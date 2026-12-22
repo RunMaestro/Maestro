@@ -776,6 +776,8 @@ describe('peer:agent targets', () => {
 			[{ syncHistoryToRemote: 'true' }, '--sync-history-to-remote'],
 			[{ maestroPPath: '/bin/maestro-p' }, '--maestro-p-path'],
 			[{ cyberAccessProgram: 'daybreak_blue' }, '--cyber-access-program'],
+			[{ autoDrive: 'Say yes' }, '--auto-drive'],
+			[{ autoDriveModel: 'agent-model' }, '--auto-drive-model'],
 			[{ provider: 'codex', convert: true }, '--convert'],
 			[{ provider: 'codex', dryRun: true }, '--dry-run'],
 			[{ migration: 'status' as const }, '--migration'],

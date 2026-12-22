@@ -85,6 +85,7 @@ export interface QueuedTurnWire {
 	/** `QueuedTurn.readOnlyChoice`. */
 	readOnlyChoice?: 'sender';
 	saveToHistory?: boolean;
+	autoDrive?: true;
 }
 
 /**
@@ -106,6 +107,7 @@ export function queuedTurnsToWire(items: readonly QueuedTurn[]): QueuedTurnWire[
 		...(item.readOnly !== undefined ? { readOnly: item.readOnly } : {}),
 		...(item.readOnlyChoice ? { readOnlyChoice: item.readOnlyChoice } : {}),
 		...(item.saveToHistory !== undefined ? { saveToHistory: item.saveToHistory } : {}),
+		...(item.autoDrive ? { autoDrive: true as const } : {}),
 	}));
 }
 

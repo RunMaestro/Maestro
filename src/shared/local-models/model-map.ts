@@ -231,16 +231,20 @@ export function resolveSlotProvider(
  * The provider a task's agent path spawns: the slot its assignment inherits,
  * else the session's provider. Only reached when the task did not run on a
  * model, so a task that names its own model never gets here with one.
+ * `override` is an agent's own choice for the task, used in place of the stored one.
  */
 export function resolveTaskProvider(
 	read: (key: string) => unknown,
 	taskId: LocalModelTaskId,
-	sessionProvider: string
+	sessionProvider: string,
+	override?: LocalModelAssignment
 ): ResolvedSlotProvider {
-	const assignment = resolveLocalModelAssignment(
-		read('localModelAssignments') as LocalModelAssignments | undefined,
-		taskId
-	);
+	const assignment =
+		override ??
+		resolveLocalModelAssignment(
+			read('localModelAssignments') as LocalModelAssignments | undefined,
+			taskId
+		);
 	const role = modelMapRoleOf(assignment);
 	return resolveSlotProvider(
 		role ? readModelMap(read)[role] : SESSION_PROVIDER_SLOT,

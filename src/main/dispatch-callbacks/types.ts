@@ -29,6 +29,10 @@ export type DispatchCallbackStatus = 'completed' | 'failed' | 'timeout' | 'cance
  *   spawn re-arms the entry; if the retry is dropped without one, it fires
  *   `failed` then. Without this the caller heard `failed` seconds into an
  *   outage and nothing when the resend finished the work.
+ * - `awaiting-autodrive` - the turn ended well and Auto Drive is reading it, or
+ *   has picked a message that is on its way. That message's spawn re-arms the
+ *   entry; if none is sent, it fires then. The caller hears back once the agent
+ *   is really done, not after the first turn that asked for a go-ahead.
  * - `fired` / `cancelled` - terminal.
  */
 export type DispatchCallbackState =
@@ -37,6 +41,7 @@ export type DispatchCallbackState =
 	| 'grace'
 	| 'awaiting-autorun'
 	| 'awaiting-retry'
+	| 'awaiting-autodrive'
 	| 'fired'
 	| 'cancelled';
 

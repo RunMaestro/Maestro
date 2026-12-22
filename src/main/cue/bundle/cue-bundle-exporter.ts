@@ -644,6 +644,7 @@ function buildAgentSettings(
 	}
 	if (session.newSessionMessage) settings.newSessionMessage = session.newSessionMessage;
 	if (session.nudgeMessage) settings.nudgeMessage = session.nudgeMessage;
+	if (session.autoDrive) settings.autoDrive = session.autoDrive;
 	if (typeof session.enableMaestroP === 'boolean') settings.enableMaestroP = session.enableMaestroP;
 	if (session.maestroPMode) settings.maestroPMode = session.maestroPMode;
 	const record = session as SessionInfo & {

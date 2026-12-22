@@ -771,6 +771,14 @@ describe('resolveTaskReadinessRequest', () => {
 		expect(one[0].taskId).toBe('tab-naming');
 	});
 
+	it('answers about a source that is not the task assignment', async () => {
+		const [row] = await resolveTaskReadinessRequest('auto-drive', 'off');
+		expect(row).toMatchObject({ taskId: 'auto-drive', assignment: { type: 'off' }, state: 'off' });
+		await expect(resolveTaskReadinessRequest('auto-drive', 'nonsense')).rejects.toThrow(
+			'"nonsense" is not a source.'
+		);
+	});
+
 	it('refuses an unknown task id', async () => {
 		await expect(resolveTaskReadinessRequest('tab-nameing')).rejects.toThrow(
 			/Unknown task "tab-nameing"/

@@ -105,6 +105,8 @@ export function applyQueuedItemEdit(
 			turnSettings,
 			...(crossAgent ?? {}),
 		};
+		// The words are the user's now, so the message no longer reads as Auto Drive's.
+		delete edited.autoDrive;
 		if (!slashCommand) {
 			if (edited.type !== 'command') return edited;
 			// A command edited into ordinary text is a message again: the drain reads `command`
@@ -670,6 +672,8 @@ export function mergeQueuedItemIntoPrevious(
 		crossAgentMention: target.crossAgentMention || item.crossAgentMention || undefined,
 		mentionRouting: target.mentionRouting ?? item.mentionRouting,
 	};
+	// One of the user's messages in the mix makes the whole of it the user's.
+	if (!item.autoDrive) delete merged.autoDrive;
 	return {
 		queue: queue.filter((i) => i.id !== itemId).map((i) => (i.id === target.id ? merged : i)),
 		targetId: target.id,

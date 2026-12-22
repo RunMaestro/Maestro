@@ -34,6 +34,7 @@ import {
 	localEnsembleModelIds,
 	modelMapRoleOf,
 	OFF_ASSIGNMENT,
+	parseLocalModelAssignmentSpec,
 	resolveLocalModelAssignment,
 	taskAcceptsLocalKind,
 	taskLocalModelKinds,
@@ -71,7 +72,11 @@ import {
 import { runtimeSetupLocation } from './runtime/runtime-consumers';
 import { isServerEngineInstalled } from './server/engine-store';
 import { isServerModel } from './server/presets';
-import { readInheritsProviderWithoutAgentPath, readLocalModelAssignments } from './sources';
+import {
+	readInheritsProviderWithoutAgentPath,
+	readLocalModelAssignments,
+	resolveAssignmentOverride,
+} from './sources';
 import { MODEL_MAP_ROLE_LABELS, type ModelMapTaskRole } from '../../shared/local-models/model-map';
 import { getSystemOneReport } from './system-one/service';
 
@@ -189,16 +194,26 @@ export async function resolveAllTaskReadiness(
  * The transport-facing entry: IPC (`localModels:taskReadiness`) and the CLI
  * bridge (`maestro-cli models status`) hand over an untrusted value. No task id
  * means every task; a named task answers a one-entry list, so both transports
- * render one shape.
+ * render one shape. `assignmentSpec` asks about a source kept outside the
+ * task's own assignment (an agent's Auto Drive model).
  */
 export async function resolveTaskReadinessRequest(
-	taskId: unknown
+	taskId: unknown,
+	assignmentSpec?: unknown
 ): Promise<LocalModelTaskReadiness[]> {
 	if (taskId === undefined || taskId === null || taskId === '') return resolveAllTaskReadiness();
 	if (!isLocalModelTaskId(taskId)) {
 		throw new Error(`Unknown task "${String(taskId)}". Tasks: ${LOCAL_MODEL_TASK_IDS.join(', ')}`);
 	}
-	return [await resolveTaskReadiness(taskId)];
+	if (assignmentSpec === undefined) return [await resolveTaskReadiness(taskId)];
+	const assignment =
+		typeof assignmentSpec === 'string' ? parseLocalModelAssignmentSpec(assignmentSpec) : null;
+	if (!assignment) throw new Error(`"${String(assignmentSpec)}" is not a source.`);
+	return [
+		await resolveTaskReadiness(taskId, {
+			assignments: { [taskId]: resolveAssignmentOverride(taskId, assignment) },
+		}),
+	];
 }
 
 function defaultListEndpointModels(endpoint: LocalModelEndpoint): Promise<EndpointModelsResult> {

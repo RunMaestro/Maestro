@@ -89,7 +89,12 @@ import {
 } from './errors';
 import { getEmbeddingRouter, type EmbeddingRouteDecision } from './model-router';
 import { isInstalled } from './model-store';
-import { readLocalModelAssignments, sourceForAssignment, type LocalModelSource } from './sources';
+import {
+	readLocalModelAssignments,
+	resolveAssignmentOverride,
+	sourceForAssignment,
+	type LocalModelSource,
+} from './sources';
 import { transcribeSpeech } from './speech-to-text';
 import { keepSystemOneDecision, type SystemOneDecision } from './system-one/decisions';
 import {
@@ -137,6 +142,12 @@ export interface LocalTaskInput extends LocalTaskAttribution {
 	 * counted by {@link isInteractiveLocalTaskRunning}. In-process callers only.
 	 */
 	background?: boolean;
+	/**
+	 * In-process callers only: run on this instead of the task's assignment. An
+	 * agent that names its own Auto Drive model sets it. A Model Map slot is
+	 * resolved the way a stored assignment is.
+	 */
+	assignment?: LocalModelAssignment;
 }
 
 export type LocalTaskResult =
@@ -278,6 +289,11 @@ export async function runLocalTask(
 		{
 			agentId: input.agentId,
 			background: input.background === true,
+			...(input.assignment
+				? {
+						assignment: resolveAssignmentOverride(taskId, input.assignment),
+					}
+				: {}),
 			metrics: (result) => ({
 				durationMs: result.durationMs,
 				tokensIn: result.tokensIn,

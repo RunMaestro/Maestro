@@ -171,6 +171,48 @@ describe('DispatchCallbackRegistry', () => {
 		expect(h.fires).toHaveLength(0);
 	});
 
+	// The caller asked for the work, and Auto Drive answers the agent's question in
+	// the middle of it: the callback belongs to the end of the exchange.
+	describe('Auto Drive', () => {
+		it('waits for the message Auto Drive sends, then fires once for both turns', () => {
+			register(h.registry);
+			h.registry.noteSpawn(KEY);
+			h.registry.noteExit(KEY, 0);
+			h.registry.noteAutoDriveState(TARGET, TAB, true);
+			h.runTimers();
+			expect(h.fires).toHaveLength(0);
+
+			h.setNow(1_000_000 + 60_000);
+			h.registry.noteSpawn(KEY);
+			h.registry.noteExit(KEY, 0);
+			h.runTimers();
+			expect(h.fires).toHaveLength(1);
+			expect(h.fires[0].status).toBe('completed');
+			expect(h.fires[0].durationMs).toBe(60_000);
+		});
+
+		it('fires as soon as Auto Drive sends nothing', () => {
+			register(h.registry);
+			h.registry.noteSpawn(KEY);
+			h.registry.noteExit(KEY, 0);
+			h.registry.noteAutoDriveState(TARGET, TAB, true);
+			h.registry.noteAutoDriveState(TARGET, TAB, false);
+			expect(h.fires).toHaveLength(1);
+			expect(h.fires[0].status).toBe('completed');
+		});
+
+		it('never holds a failed exit, or another tab', () => {
+			register(h.registry);
+			h.registry.noteSpawn(KEY);
+			h.registry.noteAutoDriveState(TARGET, 'tab-2', true);
+			h.registry.noteExit(KEY, 1);
+			h.registry.noteAutoDriveState(TARGET, TAB, true);
+			h.runTimers();
+			expect(h.fires).toHaveLength(1);
+			expect(h.fires[0].status).toBe('failed');
+		});
+	});
+
 	// Agent Resilience holds a turn the provider refused for quota or availability
 	// and resends it later. Before this the caller heard `failed` two seconds into
 	// the outage, and nothing when the resend finished the work.

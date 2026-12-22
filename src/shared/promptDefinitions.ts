@@ -171,6 +171,13 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 		category: 'commands',
 	},
 	{
+		id: 'auto-drive',
+		filename: 'auto-drive.md',
+		description:
+			"Auto Drive: reads the end of a turn against an agent's Auto Drive instructions, and answers whether to send one more message and what it says, as JSON",
+		category: 'commands',
+	},
+	{
 		id: 'cue-gate-local',
 		filename: 'cue-gate-local.md',
 		description:
@@ -624,6 +631,7 @@ export const PROMPT_IDS = {
 	GIT_DRAFT_PR_LOCAL: 'git-draft-pr-local',
 	TAB_CLEANUP_LOCAL: 'tab-cleanup-local',
 	SPOKEN_NOTICE_LOCAL: 'spoken-notice-local',
+	AUTO_DRIVE: 'auto-drive',
 	CUE_GATE_LOCAL: 'cue-gate-local',
 	TOKEN_PROXY_LOCAL: 'token-proxy-local',
 	SYSTEM_ONE_JUDGE_LOCAL: 'system-one-judge-local',

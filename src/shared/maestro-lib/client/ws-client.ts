@@ -267,6 +267,7 @@ export function parseQueuedTurns(raw: unknown): QueuedTurn[] {
 			...(typeof item.readOnly === 'boolean' ? { readOnly: item.readOnly } : {}),
 			...(item.readOnlyChoice === 'sender' ? { readOnlyChoice: 'sender' as const } : {}),
 			...(typeof item.saveToHistory === 'boolean' ? { saveToHistory: item.saveToHistory } : {}),
+			...(item.autoDrive === true ? { autoDrive: true as const } : {}),
 		};
 	});
 }
@@ -2338,6 +2339,19 @@ class WsMaestroClient implements MaestroClient {
 		if (originHost) message.originHost = originHost;
 		const turnOverrides = normalizeTurnOverrides(input.overrides);
 		if (turnOverrides) message.turnOverrides = turnOverrides;
+		if (turnOverrides?.autoDrive) {
+			// Unmarked, the message would read as the person's, and nothing would count how many Auto
+			// Drive sent in a row.
+			const capabilities = await this.hostCapabilities('turns.send');
+			if (!capabilities.ok) return capabilities;
+			if (!capabilities.value.includes('auto-drive-mark')) {
+				return this.fail(
+					'turns.send',
+					'unsupported',
+					'This host runs an older Maestro that cannot mark an Auto Drive message. Update Maestro there to use Auto Drive with its agents.'
+				);
+			}
+		}
 		// A message over the client protocol is a hosted agent's turn: a desktop host runs it with
 		// `MAESTRO_HOSTED_TURN`, as `maestro-cli host` runs every turn.
 		message.hostedTurn = true;

@@ -175,6 +175,7 @@ export const LOCAL_MODEL_TASK_IDS = [
 	'token-proxy',
 	'history-digests',
 	'directors-notes',
+	'auto-drive',
 	'local-judge',
 ] as const;
 
@@ -578,6 +579,17 @@ export const LOCAL_MODEL_TASKS: Readonly<Record<LocalModelTaskId, LocalModelTask
 			allowsModelMap: true,
 			hasAgentPath: false,
 			defaultAssignment: AGENT_MODEL_ASSIGNMENT,
+		}),
+		'auto-drive': defineTask({
+			id: 'auto-drive',
+			system: 'two',
+			label: 'Auto Drive',
+			description:
+				"Reads the end of a turn against an agent's Auto Drive instructions and answers for you, or leaves it. An agent can name a model of its own in its settings.",
+			needs: 'text-gen',
+			allowsModelMap: true,
+			hasAgentPath: true,
+			defaultAssignment: HOUSEKEEPING_MODEL_ASSIGNMENT,
 		}),
 		'local-judge': defineTask({
 			id: 'local-judge',

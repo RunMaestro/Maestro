@@ -6,6 +6,7 @@ export { AGENT_IDS, isValidAgentId } from './agentIds';
 export type { AgentId } from './agentIds';
 import type { LiftedToPointer } from './maestro-lib/agents/lift-pointer';
 import type { CodexTransport } from './codexTransport';
+import type { AutoDriveSettings } from './autoDrive';
 import type { BackgroundRequests } from './local-models/background-requests';
 import type { RunOnTarget } from './local-models/run-on';
 import type { TierTargets } from './modelTiers';
@@ -311,6 +312,7 @@ export type GroupAgentDefaults = Partial<
 		| 'additionalDirectories'
 		| 'newSessionMessage'
 		| 'nudgeMessage'
+		| 'autoDrive'
 		// Provider
 		| 'toolType'
 		| 'customPath'
@@ -531,6 +533,8 @@ export interface SessionInfo {
 	newSessionMessage?: string;
 	/** Appended to every message sent to the agent (not shown in chat). */
 	nudgeMessage?: string;
+	/** What a model answers when a turn ends, and which model. Absent means off. */
+	autoDrive?: AutoDriveSettings;
 	/** Per-session override of the agent binary path. */
 	customPath?: string;
 	/** Per-session context window size in tokens. */

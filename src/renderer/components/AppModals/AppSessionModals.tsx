@@ -35,6 +35,7 @@ import type { RunOnSourceTarget } from '../../../shared/local-models/run-on';
 import type { PeerGrants } from '../../../shared/peerAgents';
 import type { GroupDefaultsCreateExtras } from '../../../shared/groupAgentDefaults';
 import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
+import type { AutoDriveSettings } from '../../../shared/autoDrive';
 import type { CodexCyberAccessProgram } from '../../../shared/codexCyberAccess';
 
 /** Shared callback signature for creating a new agent session. */
@@ -79,7 +80,9 @@ export type CreateSessionHandler = (
 	/** Permission mode for the fresh initial tab; omitted for ordinary new agents. */
 	permissionMode?: AITab['permissionMode'],
 	/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
-	cyberAccessProgram?: CodexCyberAccessProgram
+	cyberAccessProgram?: CodexCyberAccessProgram,
+	/** What Auto Drive answers when a turn ends. `undefined` is off. */
+	autoDrive?: AutoDriveSettings
 ) => void;
 
 /** Shared callback signature for saving edits to an existing agent session. */

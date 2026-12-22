@@ -699,6 +699,8 @@ export function GroupSettingsModal({
 							onNewSessionMessageChange={(value) => setField('newSessionMessage', value)}
 							nudgeMessage={own.nudgeMessage}
 							onNudgeMessageChange={(value) => setField('nudgeMessage', value)}
+							autoDrive={own.autoDrive}
+							onAutoDriveChange={(value) => setField('autoDrive', value)}
 						/>
 					)}
 

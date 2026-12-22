@@ -12,7 +12,7 @@ import {
 describe('parseGroupSettingsUpdateRequest', () => {
 	it('accepts a config patch, an ssh patch, a label and a publish', () => {
 		const parsed = parseGroupSettingsUpdateRequest({
-			configPatch: { customModel: 'opus', nudgeMessage: null },
+			configPatch: { customModel: 'opus', nudgeMessage: null, autoDrive: null },
 			sshPatch: { enabled: true, remoteId: 'box' },
 			shortLabel: 'BE',
 			publish: true,
@@ -20,7 +20,7 @@ describe('parseGroupSettingsUpdateRequest', () => {
 		expect(parsed).toEqual({
 			ok: true,
 			request: {
-				configPatch: { customModel: 'opus', nudgeMessage: null },
+				configPatch: { customModel: 'opus', nudgeMessage: null, autoDrive: null },
 				sshPatch: { enabled: true, remoteId: 'box' },
 				shortLabel: 'BE',
 				publish: true,

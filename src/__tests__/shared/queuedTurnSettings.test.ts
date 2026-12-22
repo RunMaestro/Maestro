@@ -6,7 +6,11 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { queuedItemRunsReadOnly, withQueuedTurnOverrides } from '../../shared/queuedTurnSettings';
+import {
+	queuedItemRunsReadOnly,
+	queuedTurnOverrides,
+	withQueuedTurnOverrides,
+} from '../../shared/queuedTurnSettings';
 
 const item = {
 	id: 'q1',
@@ -46,6 +50,13 @@ describe('withQueuedTurnOverrides', () => {
 		expect(withQueuedTurnOverrides(item, { model: 'opus' })).not.toHaveProperty(
 			'turnSaveToHistory'
 		);
+	});
+
+	it('carries the Auto Drive mark onto the item and back off it', () => {
+		const marked = withQueuedTurnOverrides(item, { autoDrive: true });
+		expect(marked.autoDrive).toBe(true);
+		expect(queuedTurnOverrides(marked)).toMatchObject({ autoDrive: true });
+		expect(queuedTurnOverrides(item) ?? {}).not.toHaveProperty('autoDrive');
 	});
 
 	it('leaves turnSettings alone when only read-only is overridden', () => {

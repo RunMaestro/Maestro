@@ -15,6 +15,8 @@ const METHODS: Record<string, string> = {
 	// Read-only: what a bug report says about the host (version, commit, OS).
 	app: 'getDiagnostics',
 	attachments: 'delete getPath list load save',
+	// Removing a queued Auto Drive message lets go of the callback that waits for it.
+	autoDrive: 'release',
 	autorun:
 		'countTasks createBackup createWorkingCopy deleteBackups deleteFolder deleteImage hasDocuments listDocs listImages readDoc replaceImage restoreBackup saveImage unwatchFolder unwatchStatus watchFolder watchStatus writeDoc',
 	bmad: 'getCommand getMetadata getPrompts refresh resetPrompt savePrompt',

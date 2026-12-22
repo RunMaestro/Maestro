@@ -7,6 +7,7 @@ import type {
 	ToolType,
 	Theme,
 } from '../../types';
+import type { AutoDriveSettings } from '../../../shared/autoDrive';
 import type { CodexAccountAccess, CodexCyberAccessProgram } from '../../../shared/codexCyberAccess';
 import { PICKABLE_AGENT_IDS } from '../../../shared/agentMetadata';
 import type { CodexTransport } from '../../../shared/codexTransport';
@@ -68,6 +69,7 @@ export type AgentSeed = Partial<
 		| 'worktreePeerAccess'
 		| 'allPeerAccess'
 		| 'nudgeMessage'
+		| 'autoDrive'
 		| 'newSessionMessage'
 		| 'customPath'
 		| 'customArgs'
@@ -131,7 +133,9 @@ export interface NewInstanceModalProps {
 		/** Permission mode for the fresh initial tab; omitted for ordinary new agents. */
 		permissionMode?: AITab['permissionMode'],
 		/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
-		cyberAccessProgram?: CodexCyberAccessProgram
+		cyberAccessProgram?: CodexCyberAccessProgram,
+		/** What Auto Drive answers when a turn ends. `undefined` is off. */
+		autoDrive?: AutoDriveSettings
 	) => void;
 	theme: Theme;
 	existingSessions: Session[];
@@ -190,7 +194,9 @@ export interface EditAgentModalProps {
 		convertProviderHistory?: boolean,
 		harnessControlMode?: HarnessControlMode,
 		/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
-		cyberAccessProgram?: CodexCyberAccessProgram
+		cyberAccessProgram?: CodexCyberAccessProgram,
+		/** What Auto Drive answers when a turn ends. `undefined` is off. */
+		autoDrive?: AutoDriveSettings
 	) => void | Promise<void>;
 	theme: Theme;
 	session: Session | null;
@@ -240,6 +246,7 @@ export const EDIT_AGENT_SAVE_ARG_NAMES = [
 	'convertProviderHistory',
 	'harnessControlMode',
 	'cyberAccessProgram',
+	'autoDrive',
 ] as const satisfies { readonly length: Required<EditAgentSaveArgs>['length'] };
 
 type SaveArgNames = typeof EDIT_AGENT_SAVE_ARG_NAMES;

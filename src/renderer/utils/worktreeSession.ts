@@ -17,11 +17,11 @@ import { permissionModeFields } from './tabHelpers/focusFields';
  *
  * Two modes determined by the presence of `worktreeParentPath`:
  * - New model: sets `parentSessionId`, `worktreeBranch`, `customContextWindow`,
- *   `nudgeMessage`, `autoRunFolderPath`. Shell log says "Worktree Session Ready."
+ *   `nudgeMessage`, `autoDrive`, `autoRunFolderPath`. Shell log says "Worktree Session Ready."
  *   `inputMode` derived from `toolType`.
  * - Legacy model: sets `worktreeParentPath` (no `parentSessionId`). Shell log says
  *   "Shell Session Ready." `inputMode` copied directly from parent. Does NOT set
- *   `customContextWindow`, `nudgeMessage`, `autoRunFolderPath`.
+ *   `customContextWindow`, `nudgeMessage`, `autoDrive`, `autoRunFolderPath`.
  */
 export interface BuildWorktreeSessionParams {
 	parentSession: Session;
@@ -137,6 +137,7 @@ export function buildWorktreeSession(params: BuildWorktreeSessionParams): Sessio
 		// timeline and compaction threshold disagreeing across a worktree split.
 		contextWindowSource: isLegacy ? undefined : params.parentSession.contextWindowSource,
 		nudgeMessage: isLegacy ? undefined : params.parentSession.nudgeMessage,
+		autoDrive: isLegacy ? undefined : params.parentSession.autoDrive,
 		newSessionMessage: isLegacy ? undefined : params.parentSession.newSessionMessage,
 		autoRunFolderPath: isLegacy ? undefined : params.parentSession.autoRunFolderPath,
 	} as Session;

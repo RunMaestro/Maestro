@@ -64,6 +64,8 @@ export interface LogEntryRecord extends UnknownFields {
 	/** User messages: false while the agent has not accepted the message. */
 	delivered?: boolean;
 	readOnly?: boolean;
+	/** A user message Auto Drive wrote, not the user (`shared/autoDrive.ts`). */
+	autoDrive?: boolean;
 	/** A user message steered into the turn already running (`SteeredMessageHeader`). */
 	steered?: boolean;
 	/**

@@ -34,6 +34,8 @@ export interface QueuedItemSnapshot {
 	readOnlyChoice?: 'sender';
 	/** The sender's save to History choice for this one message (`turnSaveToHistory`). */
 	saveToHistory?: boolean;
+	/** Auto Drive wrote it, not the user (`shared/autoDrive.ts`). */
+	autoDrive?: boolean;
 	/**
 	 * Always false from a desktop: its queue starts a tab's next message in the moment the turn
 	 * before ends, so no message waits for its tab alone (`QueuedTurn.handOver`, U6).
@@ -81,6 +83,7 @@ export function toQueuedItemSnapshot(item: QueuedItemSource): QueuedItemSnapshot
 		...(typeof item.turnReadOnly === 'boolean'
 			? { readOnly: item.turnReadOnly, readOnlyChoice: 'sender' as const }
 			: {}),
+		...(item.autoDrive ? { autoDrive: true } : {}),
 		handOver: false,
 		...(item.mentionRouting ? { mentionRouting: item.mentionRouting } : {}),
 		// A client's hosted queued card draws the model and effort it runs with.

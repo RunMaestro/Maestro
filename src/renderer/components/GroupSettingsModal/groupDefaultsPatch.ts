@@ -18,6 +18,11 @@
  * before the builder runs.
  */
 
+import {
+	EMPTY_AUTO_DRIVE,
+	parseAutoDriveEdit,
+	parseAutoDriveSettings,
+} from '../../../shared/autoDrive';
 import { AGENT_IDS } from '../../../shared/agentIds';
 import { AUTO_MODEL, isAutoModel } from '../../../shared/autoModel';
 import { autoModelProblem } from '../../../shared/autoTurn';
@@ -281,6 +286,12 @@ export function applyGroupDefaultsPatch(
 		const read = readString(key, patch[key]);
 		if (!read.ok) return fail(read.error);
 		form[field] = read.value;
+	}
+
+	if ('autoDrive' in patch) {
+		const edit = parseAutoDriveEdit(patch.autoDrive, parseAutoDriveSettings(form.autoDrive));
+		if (!edit.ok) return fail(edit.error);
+		form.autoDrive = edit.autoDrive ?? EMPTY_AUTO_DRIVE;
 	}
 
 	for (const [key, field] of [

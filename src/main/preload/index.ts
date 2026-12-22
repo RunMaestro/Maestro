@@ -66,6 +66,7 @@ import { createTabNamingApi } from './tabNaming';
 import { createTabsApi } from './tabs';
 import { createJourneyApi } from './journey';
 import { createAiCommandApi } from './aiCommand';
+import { createAutoDriveApi } from './autoDrive';
 import { createSideQuestionApi } from './sideQuestion';
 import { createDirectorNotesApi } from './directorNotes';
 import { createCueApi } from './cue';
@@ -294,6 +295,9 @@ export function createMaestroApi() {
 		journey: createJourneyApi(),
 		// AI Command API (plain-English request -> one shell command line)
 		aiCommand: createAiCommandApi(),
+
+		// Auto Drive API - what to do about a turn that just ended
+		autoDrive: createAutoDriveApi(),
 		// Side question API (`/btw`: ask about a tab without writing to it)
 		sideQuestion: createSideQuestionApi(),
 
@@ -735,6 +739,11 @@ export type {
 	AiCommandSuggestRequest,
 	AiCommandSuggestResult,
 } from './aiCommand';
+export type {
+	// From autoDrive
+	AutoDriveApi,
+	AutoDriveEvaluateRequest,
+} from './autoDrive';
 export type {
 	// From sideQuestion
 	SideQuestionApi,

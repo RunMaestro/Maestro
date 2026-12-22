@@ -27,6 +27,11 @@ vi.mock('../../../../../renderer/services/spokenNotices', () => ({
 	announceAgentFinished: (...args: unknown[]) => mockAnnounceAgentFinished(...args),
 }));
 
+const mockAutoDrive = vi.fn();
+vi.mock('../../../../../renderer/services/autoDrive', () => ({
+	autoDriveFinishedTurn: (...args: unknown[]) => mockAutoDrive(...args),
+}));
+
 let handler: ((sessionId: string, code: number) => Promise<void>) | undefined;
 const mockUnsubscribe = vi.fn();
 
@@ -204,6 +209,55 @@ describe('useAgentExitListener', () => {
 			await exit();
 
 			expect(mockAnnounceAgentFinished).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('Auto Drive', () => {
+		async function exit(
+			code: number,
+			overrides: Partial<Parameters<typeof createMockSession>[0]> = {}
+		) {
+			useSessionStore.setState({
+				sessions: [
+					createMockSession({
+						id: 'sess-1',
+						aiTabs: [createMockAITab({ id: 'tab-1', state: 'busy' })],
+						activeTabId: 'tab-1',
+						state: 'busy',
+						...overrides,
+					}),
+				],
+			} as any);
+			const deps = makeDeps();
+			deps.processQueuedItemRef.current = vi.fn().mockResolvedValue(undefined) as never;
+			renderHook(() => useAgentExitListener(deps));
+			await act(async () => {
+				await handler!('sess-1-ai-tab-1', code);
+			});
+		}
+
+		it('is handed a turn that ended well', async () => {
+			await exit(0);
+			expect(mockAutoDrive).toHaveBeenCalledTimes(1);
+			expect(mockAutoDrive).toHaveBeenCalledWith('sess-1', 'tab-1');
+		});
+
+		it('is not handed a failed turn', async () => {
+			await exit(1);
+			expect(mockAutoDrive).not.toHaveBeenCalled();
+		});
+
+		it('is not handed a turn the queue goes on from', async () => {
+			await exit(0, {
+				executionQueue: [{ id: 'q1', timestamp: 1, tabId: 'tab-1', type: 'message', text: 'Next' }],
+			});
+			expect(mockAutoDrive).not.toHaveBeenCalled();
+		});
+
+		it('is left to the host by a browser client', async () => {
+			mockIsWebDesktop = true;
+			await exit(0);
+			expect(mockAutoDrive).not.toHaveBeenCalled();
 		});
 	});
 

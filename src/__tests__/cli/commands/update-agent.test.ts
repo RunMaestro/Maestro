@@ -276,6 +276,26 @@ describe('update-agent command', () => {
 		);
 	});
 
+	it.each([
+		[{ autoDrive: 'Say yes' }, { instructions: 'Say yes' }],
+		[{ autoDriveModel: 'agent-model' }, { model: 'agent-model' }],
+		[{ autoDrive: '' }, { instructions: null }],
+		[{ autoDriveModel: 'default' }, { model: null }],
+	])('sends only the Auto Drive half that %j touches', async (flags, autoDrive) => {
+		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'update_session_config_result', success: true });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
+
+		await updateAgent('agent-1', flags);
+
+		expect(sendCommand).toHaveBeenCalledWith(
+			expect.objectContaining({ type: 'update_session_config', configPatch: { autoDrive } }),
+			'update_session_config_result'
+		);
+	});
+
 	it('maps an empty-string text field to a null clear in the config patch', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
 		const sendCommand = vi

@@ -33,6 +33,7 @@
  * CLI), and later by an importer and any renderer surface that previews one.
  */
 
+import type { AutoDriveSettings } from './autoDrive';
 import type { CodexTransport } from './codexTransport';
 import type { HarnessControlMode } from './maestro-lib/providers/native-control';
 import { foldPathSegment, hasGitMetadataSegment } from './pathContainment';
@@ -320,6 +321,7 @@ export interface CueBundleAgentSettings {
 	customContextWindow?: number;
 	newSessionMessage?: string;
 	nudgeMessage?: string;
+	autoDrive?: AutoDriveSettings;
 	enableMaestroP?: boolean;
 	maestroPMode?: 'interactive' | 'dynamic';
 	/** Provenance of `customContextWindow`. */
@@ -398,6 +400,7 @@ export const CUE_BUNDLE_AGENT_FIELDS = [
 	'customContextWindow',
 	'newSessionMessage',
 	'nudgeMessage',
+	'autoDrive',
 	'enableMaestroP',
 	'maestroPMode',
 	'contextWindowSource',

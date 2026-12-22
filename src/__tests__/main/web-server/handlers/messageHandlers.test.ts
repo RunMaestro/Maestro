@@ -5255,7 +5255,7 @@ describe('WebSocketMessageHandler', () => {
 					type: 'host_capabilities_result',
 					requestId: 'r1',
 					success: true,
-					capabilities: ['turn-agent-text', 'import-held', 'scoped-tab-reopen'],
+					capabilities: ['turn-agent-text', 'import-held', 'scoped-tab-reopen', 'auto-drive-mark'],
 				})
 			);
 		});

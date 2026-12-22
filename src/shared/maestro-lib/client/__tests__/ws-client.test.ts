@@ -1102,6 +1102,16 @@ describe('createWsMaestroClient', () => {
 			for (const message of sent.slice(1)) expect(message).not.toHaveProperty('turnOverrides');
 		});
 
+		it('sends an Auto Drive message only to a host that can mark it', async () => {
+			setReply('enqueue_command', { tabId: A1_TAB, queued: false });
+			const input = { text: 'Go ahead.', overrides: { autoDrive: true as const } };
+			expect(await client.turns.send(A1, A1_TAB, input)).toMatchObject({
+				ok: false,
+				error: { code: 'unsupported' },
+			});
+			expect(bridge.sent('enqueue_command')).toHaveLength(0);
+		});
+
 		it('gives a host that applies agent-only text the two fields, asking once per connection (M16)', async () => {
 			setReply('host_capabilities', { capabilities: ['turn-agent-text', 'later-thing'] });
 			setReply('enqueue_command', { tabId: A1_TAB, queued: false });

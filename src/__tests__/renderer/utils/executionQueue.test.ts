@@ -202,6 +202,18 @@ describe('mergeQueuedItemIntoPrevious', () => {
 		...overrides,
 	});
 
+	it.each([
+		[true, true, true],
+		[true, undefined, undefined],
+		[undefined, true, undefined],
+	])('reads as Auto Drive only when both halves are: %s + %s', (first, second, expected) => {
+		const result = mergeQueuedItemIntoPrevious(
+			[msg('a', { autoDrive: first }), msg('b', { autoDrive: second })],
+			'b'
+		);
+		expect(result?.queue[0].autoDrive).toBe(expected);
+	});
+
 	it('appends the text and images to the item above and keeps its id, place and settings', () => {
 		const q = [
 			msg('a', { images: ['img-a'], paused: true, turnSettings: { model: 'opus' } }),
@@ -590,6 +602,11 @@ describe('applyQueuedItemEdit', () => {
 
 		expect(next[0].text).toBe('edited');
 		expect(next[0].turnSettings).toEqual({ model: 'opus', effort: 'ultrathink' });
+	});
+
+	it("makes an edited Auto Drive message the user's", () => {
+		const next = applyQueuedItemEdit([{ ...item('a'), autoDrive: true }], 'a', patch());
+		expect(next[0]).not.toHaveProperty('autoDrive');
 	});
 
 	it('leaves every other item untouched', () => {

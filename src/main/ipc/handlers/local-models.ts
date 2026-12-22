@@ -478,8 +478,8 @@ export function registerLocalModelsHandlers(deps: LocalModelsHandlerDependencies
 		'localModels:taskReadiness',
 		withIpcErrorLogging(
 			handlerOpts('taskReadiness'),
-			async (taskId?: unknown): Promise<LocalModelTaskReadiness[]> =>
-				resolveTaskReadinessRequest(taskId)
+			async (taskId?: unknown, assignmentSpec?: unknown): Promise<LocalModelTaskReadiness[]> =>
+				resolveTaskReadinessRequest(taskId, assignmentSpec)
 		)
 	);
 

@@ -118,6 +118,11 @@ import {
 } from '../../../shared/codexTransport';
 import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
 import {
+	EMPTY_AUTO_DRIVE,
+	parseAutoDriveSettings,
+	type AutoDriveSettings,
+} from '../../../shared/autoDrive';
+import {
 	extractCodexCyberAccessFromArgs,
 	type CodexCyberAccessProgram,
 } from '../../../shared/codexCyberAccess';
@@ -160,6 +165,7 @@ export function EditAgentModal({
 	const [instanceName, setInstanceName] = useState('');
 	const [workingDir, setWorkingDir] = useState('');
 	const [nudgeMessage, setNudgeMessage] = useState('');
+	const [autoDrive, setAutoDrive] = useState<AutoDriveSettings>(EMPTY_AUTO_DRIVE);
 	const [newSessionMessage, setNewSessionMessage] = useState('');
 	const [additionalDirectories, setAdditionalDirectories] = useState<AdditionalDirectory[]>([]);
 	// Peer Agents: the explicit rows, and the group and worktree grants. A grant
@@ -620,6 +626,7 @@ export function EditAgentModal({
 			setSaveAttempted(false);
 			setWorkingDir(session.projectRoot);
 			setNudgeMessage(session.nudgeMessage || '');
+			setAutoDrive(session.autoDrive ?? EMPTY_AUTO_DRIVE);
 			setNewSessionMessage(session.newSessionMessage || '');
 			// Clone the grants so editing a row doesn't mutate the persisted array
 			// in the session store before the user hits Save.
@@ -1100,6 +1107,8 @@ export function EditAgentModal({
 				saveArguments[31] = true;
 			}
 			if (cyberAccessProgram) saveArguments[33] = cyberAccessProgram;
+			const savedAutoDrive = parseAutoDriveSettings(autoDrive);
+			if (savedAutoDrive) saveArguments[34] = savedAutoDrive;
 			const saved = onSave(...saveArguments);
 			if (saved) await saved;
 			onClose();
@@ -1126,6 +1135,7 @@ export function EditAgentModal({
 		workingDirError,
 		newWorkingDirUnverified,
 		nudgeMessage,
+		autoDrive,
 		newSessionMessage,
 		additionalDirectories,
 		homeDir,
@@ -1671,6 +1681,8 @@ export function EditAgentModal({
 							onNewSessionMessageChange={setNewSessionMessage}
 							nudgeMessage={nudgeMessage}
 							onNudgeMessageChange={setNudgeMessage}
+							autoDrive={autoDrive}
+							onAutoDriveChange={setAutoDrive}
 							extra={
 								// Voice wake phrase. Renders nothing unless A Cappella is switched on,
 								// and then neither does its badge.

@@ -515,8 +515,13 @@ export const TAB_PATCH_FEDERATION: Readonly<Record<keyof TabPatch, FederationSet
 	},
 };
 
-/** Every personal tab choice a message can carry, so a new one is a compile error here too. */
-export const TURN_OVERRIDE_FIELDS: Readonly<Record<keyof TurnOverrides, keyof TabPatch>> = {
+/**
+ * Every personal tab choice a message can carry, so a new one is a compile error here too.
+ * `autoDrive` says who wrote the message; it is no tab choice.
+ */
+export const TURN_OVERRIDE_FIELDS: Readonly<
+	Record<Exclude<keyof TurnOverrides, 'autoDrive'>, keyof TabPatch>
+> = {
 	model: 'model',
 	effort: 'effort',
 	readOnly: 'readOnly',
@@ -546,6 +551,10 @@ export type NotYetSyncedSetting = keyof typeof HOSTED_SETTINGS_NOT_YET_SYNCED;
  * a hosted agent with their scope, so a person knows the host does not use them.
  */
 export const CONDUCTOR_ONLY_SETTINGS = {
+	autoDrive: {
+		scope: 'personal',
+		why: 'Your standing answers: this Maestro reads the reply when a turn ends on the host, on a model it can reach, and answers for you.',
+	},
 	gatewayUrl: {
 		scope: 'machine',
 		why: 'A Local Models gateway is a server address as this machine reaches it.',

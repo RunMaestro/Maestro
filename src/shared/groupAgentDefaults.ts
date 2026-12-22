@@ -106,6 +106,7 @@ const GROUP_DEFAULT_FIELDS: Record<GroupDefaultKey, GroupDefaultField> = {
 	additionalDirectories: { label: 'Additional Directories', publishable: true, write: 'list' },
 	newSessionMessage: { label: 'New Session Message', publishable: true },
 	nudgeMessage: { label: 'Nudge Message', publishable: true },
+	autoDrive: { label: 'Auto Drive', publishable: true },
 	// Provider
 	toolType: { label: 'Provider', publishable: false },
 	customPath: { label: 'Custom Path', publishable: true, providerBound: true },

@@ -19,6 +19,9 @@
  * Pass `taskId` from a surface that offers ONE task (the Create Pull Request
  * form's draft button): asking for every task there would list the models of
  * endpoints that only other tasks use, just to decide whether to draw a button.
+ *
+ * Pass `assignmentSpec` with it from a surface that keeps a source of its own for
+ * the task (an agent's Auto Drive model): the verdict is then about that source.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -38,7 +41,8 @@ export interface LocalModelTaskReadinessState {
 
 export function useLocalModelTaskReadiness(
 	revision: string,
-	taskId?: LocalModelTaskId
+	taskId?: LocalModelTaskId,
+	assignmentSpec?: string
 ): LocalModelTaskReadinessState {
 	const [readiness, setReadiness] = useState<
 		Partial<Record<LocalModelTaskId, LocalModelTaskReadiness>>
@@ -59,7 +63,10 @@ export function useLocalModelTaskReadiness(
 		const request = ++latestRequest.current;
 		setLoading(true);
 		try {
-			const entries = await window.maestro.localModels.taskReadiness(taskId);
+			const entries = await window.maestro.localModels.taskReadiness(
+				taskId,
+				...(assignmentSpec === undefined ? [] : [assignmentSpec])
+			);
 			if (!mounted.current || request !== latestRequest.current) return;
 			const byTask: Partial<Record<LocalModelTaskId, LocalModelTaskReadiness>> = {};
 			for (const entry of entries) byTask[entry.taskId] = entry;
@@ -71,7 +78,7 @@ export function useLocalModelTaskReadiness(
 		} finally {
 			if (mounted.current && request === latestRequest.current) setLoading(false);
 		}
-	}, [taskId]);
+	}, [taskId, assignmentSpec]);
 
 	useEffect(() => {
 		void refresh();

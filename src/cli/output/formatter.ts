@@ -1,6 +1,7 @@
 // Human-readable output formatter for CLI
 // Provides beautiful, colored terminal output
 
+import type { AutoDriveSettings } from '../../shared/autoDrive';
 import {
 	formatCountNoun,
 	formatDurationDecimal,
@@ -701,6 +702,7 @@ export interface AgentDetailDisplay {
 	primary?: boolean;
 	// Editable per-agent settings (the Edit Agent modal fields). `null` = unset.
 	nudgeMessage?: string | null;
+	autoDrive?: AutoDriveSettings | null;
 	peerDescription?: string | null;
 	newSessionMessage?: string | null;
 	customPath?: string | null;
@@ -828,6 +830,11 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 		);
 	};
 	addConfig('Nudge', agent.nudgeMessage ? truncate(agent.nudgeMessage, 60) : undefined);
+	addConfig(
+		'Auto Drive',
+		agent.autoDrive ? truncate(agent.autoDrive.instructions, 60) : undefined
+	);
+	addConfig('Auto Drive model', agent.autoDrive?.model);
 	addConfig('Peer description', agent.peerDescription);
 	addConfig(
 		'New session msg',
@@ -2681,6 +2688,13 @@ export function describeGroupDefaultValue(
 		}
 		case 'systemOneOptOut':
 			return value ? 'off' : 'on';
+		case 'autoDrive': {
+			const settings = value as AutoDriveSettings | undefined;
+			if (!settings) return '(none)';
+			return settings.model
+				? `${settings.instructions} (model ${settings.model})`
+				: settings.instructions;
+		}
 		default:
 			if (typeof value === 'boolean') return value ? 'on' : 'off';
 			return value === undefined || value === null ? '(none)' : String(value);

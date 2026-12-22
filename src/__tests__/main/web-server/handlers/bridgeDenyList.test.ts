@@ -85,6 +85,10 @@ describe('remote method inventory', () => {
 		expect(isRemoteMethodAllowed('fs:listTreeRemote')).toBe(true);
 		expect(isRemoteMethodAllowed('fs:listTreeBatchRemote')).toBe(true);
 	});
+	it('lets a browser client drop a queued Auto Drive message, but not run its model', () => {
+		expect(isRemoteMethodAllowed('autoDrive:release')).toBe(true);
+		expect(isRemoteMethodAllowed('autoDrive:evaluate')).toBe(false);
+	});
 	it('lets a browser client count Auto Run tasks, or its Run button never enables', () => {
 		expect(isRemoteMethodAllowed('autorun:countTasks')).toBe(true);
 	});

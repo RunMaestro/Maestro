@@ -255,6 +255,8 @@ export interface QueuedPromptOptions {
 	 * that said `@Backend` would otherwise pull that agent in.
 	 */
 	planMentions?: boolean;
+	/** Auto Drive wrote this message (`services/autoDrive.ts`). See `QueuedItem.autoDrive`. */
+	autoDrive?: boolean;
 	/**
 	 * The page text of the Design Mode chips expanded into `text`
 	 * (`expandDesignPicks().pageText`). Stamped on the item, and taken out of
@@ -292,6 +294,7 @@ export function buildQueuedMessageItem({
 	readOnlyMode,
 	sketchRestricted,
 	planMentions = true,
+	autoDrive,
 	designPickPageText,
 }: QueuedPromptOptions): QueuedItem {
 	const commandText = slashCommand ? text.trim() : undefined;
@@ -328,6 +331,7 @@ export function buildQueuedMessageItem({
 		...(consultChain ? { consultChain } : {}),
 		// Kept on the item so an edit cannot re-plan what this opted out of.
 		...(!planMentions && { mentionsDisabled: true }),
+		...(autoDrive && { autoDrive: true }),
 	};
 	if (item.type === 'command' && session.toolType === 'grok') {
 		item.commandScope = { provider: 'grok' };
@@ -395,6 +399,7 @@ export function enqueuePromptForTab(
 		| 'turnSettings'
 		| 'mentionRouting'
 		| 'planMentions'
+		| 'autoDrive'
 		| 'readOnlyMode'
 		| 'sketchRestricted'
 	> & {
@@ -413,6 +418,7 @@ export function enqueuePromptForTab(
 		expandCommands,
 		mentionRouting,
 		planMentions,
+		autoDrive,
 	} = options;
 	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 	if (!session) return null;
@@ -435,6 +441,7 @@ export function enqueuePromptForTab(
 		readOnlyMode: options.readOnlyMode,
 		sketchRestricted: options.sketchRestricted,
 		planMentions,
+		autoDrive,
 	});
 	const item: QueuedItem = command
 		? { ...message, commandDescription: command.description }
@@ -544,19 +551,22 @@ export function removeQueuedItem(sessionId: string, itemId: string): boolean {
 		void removeMirrorQueuedItem(hosted.address ?? hosted.peerId, hosted.agentId, itemId);
 		return true;
 	}
-	let removed = false;
-	let managed = false;
+	let removedItem: QueuedItem | undefined;
 	updateSessionWith(sessionId, (s) => {
-		if (!s.executionQueue?.some((i) => i.id === itemId)) return s;
-		managed = !!s.executionQueue.find((i) => i.id === itemId)?.pendingAdmissionId;
-		removed = true;
+		removedItem = s.executionQueue?.find((i) => i.id === itemId);
+		if (!removedItem) return s;
 		return { ...s, executionQueue: s.executionQueue.filter((i) => i.id !== itemId) };
 	});
+	const managed = !!removedItem?.pendingAdmissionId;
+	// A dispatch callback waits for an Auto Drive message to run. This one never will.
+	if (removedItem?.autoDrive && removedItem.tabId) {
+		window.maestro.autoDrive.release(sessionId, removedItem.tabId);
+	}
 	if (managed)
 		void flushSessionPersistenceNow(useSessionStore.getState().sessions).catch((error) =>
 			logger.error('[Queue] Failed to persist managed cancellation', undefined, error)
 		);
-	return removed;
+	return removedItem !== undefined;
 }
 
 /**

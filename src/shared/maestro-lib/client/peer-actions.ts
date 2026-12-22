@@ -950,6 +950,7 @@ const TURN_OVERRIDE_CHECKS: Record<keyof TurnOverrides, FieldCheck> = {
 	effort: isNonEmptyString,
 	readOnly: isBoolean,
 	saveToHistory: isBoolean,
+	autoDrive: (value) => value === true,
 };
 
 /** Keep the known fields of a patch, each checked for its type; an unknown or bad field throws. */

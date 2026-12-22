@@ -496,10 +496,14 @@ export function createLocalModelsApi() {
 		/**
 		 * Whether a task's assigned source would answer now, and if not why and
 		 * what to do. Omit the task id for every task (registry order); a named
-		 * task answers a one-entry list.
+		 * task answers a one-entry list. `assignmentSpec` asks about that source
+		 * instead of the task's own assignment.
 		 */
-		taskReadiness: (taskId?: LocalModelTaskId): Promise<LocalModelTaskReadiness[]> =>
-			ipcRenderer.invoke('localModels:taskReadiness', taskId),
+		taskReadiness: (
+			taskId?: LocalModelTaskId,
+			assignmentSpec?: string
+		): Promise<LocalModelTaskReadiness[]> =>
+			ipcRenderer.invoke('localModels:taskReadiness', taskId, assignmentSpec),
 
 		/**
 		 * Draft a pull request title and body for a local branch with the Git

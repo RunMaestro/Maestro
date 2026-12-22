@@ -1341,6 +1341,27 @@ describe('runtime turns', () => {
 			expect(await historyWritten(runtime)).toHaveLength(1);
 		});
 
+		it("marks a message the sender's Auto Drive wrote, until a person edits it", async () => {
+			const runtime = await start([chipAgent({})]);
+			const turn = watch(runtime);
+			const overrides = { autoDrive: true as const };
+			value(await runtime.turns.send('a1', 't1', { text: 'Go ahead.', overrides }));
+			await turn.outcome();
+			const held = value(
+				await runtime.turns.send('a1', 't1', { text: 'Go on.', overrides, held: true })
+			);
+			if (held.status !== 'queued') throw new Error('expected queued');
+			expect(value(await runtime.turns.queue.list('a1'))[0]).toMatchObject({ autoDrive: true });
+			value(await runtime.turns.queue.edit('a1', held.itemId, { text: 'Wait.' }));
+			expect(value(await runtime.turns.queue.list('a1'))[0]).not.toHaveProperty('autoDrive');
+
+			const users = sessions().sessions[0].aiTabs[0].logs.filter(
+				(entry: { source: string }) => entry.source === 'user'
+			);
+			expect(users).toHaveLength(1);
+			expect(users[0]).toMatchObject({ text: 'Go ahead.', autoDrive: true });
+		});
+
 		it("lets a sender's read-only off stand in for the tab's chip, but not for read-only permissions", async () => {
 			const runtime = await start([chipAgent({ readOnlyMode: true })]);
 			const turn = watch(runtime);

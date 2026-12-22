@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, within } from '@testing-library/react';
 import {
 	GeneralTab,
 	type GeneralTabProps,
@@ -24,6 +24,8 @@ function createProps(overrides: Partial<GeneralTabProps> = {}): GeneralTabProps 
 		onNewSessionMessageChange: vi.fn(),
 		nudgeMessage: 'always',
 		onNudgeMessageChange: vi.fn(),
+		autoDrive: { instructions: '' },
+		onAutoDriveChange: vi.fn(),
 		...overrides,
 	};
 }
@@ -59,6 +61,38 @@ describe('GeneralTab', () => {
 		expect(screen.getByTestId('working-dir-slot')).toBeInTheDocument();
 		expect(screen.getByTestId('remote-path-slot')).toBeInTheDocument();
 		expect(screen.getByTestId('extra-slot')).toBeInTheDocument();
+	});
+
+	it('edits Auto Drive, and offers its model once there are instructions', async () => {
+		const onAutoDriveChange = vi.fn();
+		const { rerender } = render(<GeneralTab {...createProps({ onAutoDriveChange })} />);
+		const field = within(screen.getByTestId('auto-drive-field'));
+		expect(screen.queryByLabelText('Auto Drive model')).toBeNull();
+		fireEvent.change(field.getByRole('textbox'), { target: { value: 'Say yes' } });
+		expect(onAutoDriveChange).toHaveBeenLastCalledWith({ instructions: 'Say yes' });
+
+		rerender(
+			<GeneralTab {...createProps({ onAutoDriveChange, autoDrive: { instructions: 'Say yes' } })} />
+		);
+		const model = await screen.findByLabelText('Auto Drive model');
+		expect(model).toHaveValue('');
+		expect(within(model).getAllByRole('option')[0]).toHaveTextContent(/^Default \(Housekeeping/);
+		fireEvent.change(model, { target: { value: 'agent-model' } });
+		expect(onAutoDriveChange).toHaveBeenLastCalledWith({
+			instructions: 'Say yes',
+			model: 'agent-model',
+		});
+
+		rerender(
+			<GeneralTab
+				{...createProps({
+					onAutoDriveChange,
+					autoDrive: { instructions: 'Say yes', model: 'agent-model' },
+				})}
+			/>
+		);
+		fireEvent.change(screen.getByLabelText('Auto Drive model'), { target: { value: '' } });
+		expect(onAutoDriveChange).toHaveBeenLastCalledWith({ instructions: 'Say yes' });
 	});
 
 	it('renders the additional directories and both messages', () => {

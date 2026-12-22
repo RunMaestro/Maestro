@@ -2979,6 +2979,9 @@ registerSubcommands(
 				'--no-group-defaults':
 					"Create a bare agent in --group, ignoring the group's defaults (no effect without --group)",
 				'--nudge <message>': 'Nudge message appended to every user message',
+				'--auto-drive <instructions>': 'What a model answers for you when a turn ends',
+				'--auto-drive-model <source>':
+					"Model that reads the reply for Auto Drive: a `models assign` source (default: the auto-drive task's own)",
 				'--new-session-message <message>': 'Message prefixed to first message in new sessions',
 				'--custom-path <path>': 'Custom binary path for the agent',
 				'--custom-args <args>': 'Custom CLI arguments for the agent',
@@ -3134,6 +3137,10 @@ registerSubcommands(
 				'--sync-history-to-remote <bool>':
 					'Sync history entries to .maestro/history/ on the remote host (true/false)',
 				'--nudge <message>': 'Nudge message appended to every message (empty string clears)',
+				'--auto-drive <instructions>':
+					'What a model answers for you when a turn ends (empty string turns it off)',
+				'--auto-drive-model <source>':
+					'Model that reads the reply for Auto Drive: a `models assign` source, or "default" for the auto-drive task\'s own',
 				'--peer-description <text>':
 					"This agent's specialty advertised to its peers (empty string clears)",
 				'--new-session-message <message>':
@@ -3295,6 +3302,10 @@ registerSubcommands(
 					'Default provider for new agents (use "none" for no default; switching resets the profile\'s provider-bound values)',
 				'-d, --cwd <path>': 'Default working directory (empty string clears)',
 				'--nudge <message>': 'Nudge message appended to every message (empty string clears)',
+				'--auto-drive <instructions>':
+					'What a model answers for you when a turn ends (empty string turns it off)',
+				'--auto-drive-model <source>':
+					'Model that reads the reply for Auto Drive: a `models assign` source, or "default" for the auto-drive task\'s own',
 				'--new-session-message <message>':
 					'Message prefixed to the first message of new sessions (empty string clears)',
 				'--custom-path <path>': 'Override the agent binary path (empty string clears)',

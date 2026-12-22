@@ -289,6 +289,7 @@ interface StoredQueueItem {
 	readOnlyMode?: unknown;
 	turnReadOnly?: unknown;
 	turnSaveToHistory?: unknown;
+	autoDrive?: unknown;
 }
 
 /** The choices a stored queued item froze when it was queued, as a host's per-turn overrides. */
@@ -308,6 +309,7 @@ function storedQueueItemOverrides(item: StoredQueueItem): TurnOverrides | undefi
 		readOnlyMode: bool(item.readOnlyMode),
 		turnReadOnly: bool(item.turnReadOnly),
 		turnSaveToHistory: bool(item.turnSaveToHistory),
+		autoDrive: item.autoDrive === true,
 	});
 }
 

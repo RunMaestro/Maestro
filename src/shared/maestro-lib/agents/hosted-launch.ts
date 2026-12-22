@@ -32,6 +32,8 @@ export const HOSTED_STATELESS_HELPERS = {
 	'tab-naming': 'one cheap answer; the name reaches the host through renameHostedTab',
 	/** AI command mode's shell suggestion: one cheap answer, never written to the transcript. */
 	'ai-command': 'one cheap answer; never written to the transcript',
+	/** Auto Drive's decision about a finished turn: one cheap answer, sent as an ordinary message. */
+	'auto-drive': 'one cheap answer; the message it picks goes through the ordinary send',
 	/**
 	 * `/btw` in a tab kept from before the move (a host tab asks its host): an ephemeral fork of
 	 * the tab's own provider session, which reads the conversation and never writes it.

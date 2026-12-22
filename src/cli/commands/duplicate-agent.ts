@@ -81,6 +81,7 @@ export async function duplicateAgent(
 		seedFromGroup: false,
 		background,
 		nudgeMessage: input.nudgeMessage,
+		autoDrive: input.autoDrive,
 		newSessionMessage: input.newSessionMessage,
 		customPath: input.customPath,
 		customArgs: input.customArgs,

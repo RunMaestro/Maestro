@@ -14,6 +14,7 @@ import {
 	Hammer,
 	GitFork,
 	Pin,
+	ShipWheel,
 } from 'lucide-react';
 import type { LogItemProps } from '../types';
 import type { LogEntry } from '../../../types';
@@ -69,6 +70,8 @@ const LOG_ROW_CV_36: React.CSSProperties | undefined = SUPPORTS_OVERFLOW_ANCHOR
 	: undefined;
 import { CrossAgentResponseHeader } from '../../CrossAgentResponseHeader';
 import { SteeredMessageHeader, SteerTurnConnector } from '../../SteeredMessageHeader';
+import { BubbleHeaderBar } from '../../ui/BubbleHeaderBar';
+import { AUTO_DRIVE_LABEL } from '../../../../shared/autoDrive';
 import { steerJoinsRunningTurn } from '../../../utils/logEntries';
 import { isHiddenProgressEntry } from '../utils/collapseAiResponseLogs';
 import { SessionRecoveryCardConnector } from './SessionRecoveryCardConnector';
@@ -816,6 +819,16 @@ const LogItemInner = memo(
 					    response apart. */}
 					{crossAgent && <CrossAgentResponseHeader crossAgent={crossAgent} theme={theme} />}
 					{isSteered && <SteeredMessageHeader state={log.steerState} theme={theme} />}
+					{isUserMessage && isAIMode && log.autoDrive && (
+						<BubbleHeaderBar
+							theme={theme}
+							icon={ShipWheel}
+							label={AUTO_DRIVE_LABEL}
+							title="Auto Drive sent this message for you, from this agent's Auto Drive instructions"
+							tint={theme.colors.accent}
+							data-testid="auto-drive-message-header"
+						/>
+					)}
 					{refusalSideStepRow?.role === 'question' && (
 						<div className="mb-2" data-testid="refusal-side-step-header">
 							<RefusalSideStepCard record={refusalSideStepRow.record} theme={theme} />
@@ -1560,6 +1573,7 @@ const LogItemInner = memo(
 			prevProps.log.delivered === nextProps.log.delivered &&
 			prevProps.log.readOnly === nextProps.log.readOnly &&
 			prevProps.log.forceParallel === nextProps.log.forceParallel &&
+			prevProps.log.autoDrive === nextProps.log.autoDrive &&
 			prevProps.log.steered === nextProps.log.steered &&
 			// A steer's verdict lands on the bubble long after its text, and a
 			// neighbor's verdict changes whether this row's connector runs on.

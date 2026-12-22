@@ -72,6 +72,7 @@ import {
 import { hasPeerSource, type PeerGrantAccessMap } from '../../../../shared/peerAgents';
 import { hostedTurnEnv } from '../../../../shared/maestro-lib/agents/lift-pointer';
 import { newConsultChainId } from '../../../peer-consults/consult-budget';
+import { noteTurnConsultChain } from '../../../peer-consults/running-chains';
 import { grokLaunchArgsProblem, requestedPermissionMode } from '../../../process-manager/types';
 import { canonicalJson } from '../../../../shared/canonicalJson';
 import { fingerprintGrokSpawnSelection } from '../../../../shared/grokSpawnSelection';
@@ -1145,6 +1146,7 @@ async function handleProcessSpawnImpl(
 				...buildConsultChainEnv(consultChain),
 			};
 		}
+		noteTurnConsultChain(config.sessionId, consultChain);
 	}
 
 	// Tell the agent's shell who it is, so a `maestro-cli dispatch` or `ask` it

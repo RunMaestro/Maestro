@@ -36,6 +36,7 @@ export const GROUP_SETTINGS_PATCH_KEYS = [
 	'projectRoot',
 	'newSessionMessage',
 	'nudgeMessage',
+	'autoDrive',
 	'toolType',
 	'customPath',
 	'customArgs',

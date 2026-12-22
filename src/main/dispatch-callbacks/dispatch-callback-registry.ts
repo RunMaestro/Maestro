@@ -253,6 +253,12 @@ export class DispatchCallbackRegistry {
 				entry.retryPending = false;
 				continue;
 			}
+			if (entry.state === 'awaiting-autodrive') {
+				// The message Auto Drive sent to keep the dispatched work going: the same
+				// dispatch, so startedAt and the captured output are kept.
+				entry.state = 'armed';
+				continue;
+			}
 			if (entry.state !== 'pending' || entry.pendingAdmissionId) continue;
 			// The turn started after all, so a tab-close notice that raced it is void.
 			this.clearTimers(entry.callbackId);
@@ -407,6 +413,28 @@ export class DispatchCallbackRegistry {
 			} else if (entry.state === 'awaiting-retry') {
 				// The retry was dropped (Stop, superseded, given up) with no resend.
 				this.fire(entry, exitStatus(entry));
+			}
+		}
+	}
+
+	/**
+	 * Auto Drive's hold on one tab: `pending` while it reads the turn that ended
+	 * and until the message it picked spawns, `false` when it sends nothing.
+	 *
+	 * Reported after the exit, so the entry is in its grace window. A failed exit
+	 * is never held: Auto Drive does not run on one.
+	 */
+	noteAutoDriveState(agentId: string, tabId: string, pending: boolean): void {
+		const key = buildProcessSessionId(agentId, tabId);
+		for (const entry of [...this.entries.values()]) {
+			if (entry.processSessionId !== key) continue;
+			if (pending) {
+				if (entry.state !== 'grace' || !exitedOk(entry)) continue;
+				this.clearTimers(entry.callbackId);
+				entry.state = 'awaiting-autodrive';
+			} else if (entry.state === 'awaiting-autodrive') {
+				if (this.shouldAwaitAutoRun(entry)) entry.state = 'awaiting-autorun';
+				else this.fire(entry, exitStatus(entry));
 			}
 		}
 	}

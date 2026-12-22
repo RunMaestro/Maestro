@@ -30,6 +30,7 @@ import {
 import { safeClipboardWrite } from '../utils/clipboard';
 import { copyTextWithFlash } from '../utils/inlineCodeCopy';
 import { displayImageSrc } from '../utils/sessionImageSrc';
+import { AUTO_DRIVE_LABEL, AUTO_DRIVE_QUEUED_TITLE } from '../../shared/autoDrive';
 import { formatNumber } from '../../shared/formatters';
 import { Modal, ModalFooter } from './ui/Modal';
 import { MarkdownRenderer } from './MarkdownRenderer';
@@ -820,8 +821,17 @@ function QueuedItemRow({
 					isWaitingForConnection ||
 					isAwaitingConsult ||
 					isHeldForRetry ||
+					item.autoDrive ||
 					translationHold) && (
 					<div className={`flex items-center gap-1.5 ${canDrag ? 'pl-4 mb-1.5' : 'mb-1.5'}`}>
+						{item.autoDrive && (
+							<MiniBadge
+								label={AUTO_DRIVE_LABEL}
+								theme={theme}
+								color={theme.colors.accent}
+								title={AUTO_DRIVE_QUEUED_TITLE}
+							/>
+						)}
 						{isHeldForRetry && <HeldForRetryBadge theme={theme} />}
 						{isPaused && <MiniBadge label="HELD" theme={theme} color={theme.colors.warning} />}
 						{translationHold && (

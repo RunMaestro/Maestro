@@ -23,6 +23,7 @@
  * why one reader serves both verbs.
  */
 
+import { autoDriveModelProblem, type AutoDriveSettings } from '../../shared/autoDrive';
 import { toClaudeTokenModeSource, type ClaudeTokenMode } from '../../shared/claudeTokenMode';
 import { parseCodexCyberAccessInput } from '../../shared/codexCyberAccess';
 import { CODEX_TRANSPORTS, isCodexTransport } from '../../shared/codexTransport';
@@ -36,6 +37,8 @@ import { resolveSshRemoteId } from './storage';
 /** The commander options the setting flags populate. */
 export interface AgentSettingFlagOptions {
 	nudge?: string;
+	autoDrive?: string;
+	autoDriveModel?: string;
 	peerDescription?: string;
 	newSessionMessage?: string;
 	customPath?: string;
@@ -123,6 +126,26 @@ export function buildSshPatch(options: SshFlagOptions): Record<string, unknown> 
 	return sshPatch;
 }
 
+/**
+ * `--auto-drive` and `--auto-drive-model` as one patch, or `undefined` when
+ * neither was passed. A flag left out keeps the agent's value; empty
+ * instructions turn Auto Drive off, and an empty model (or `default`) follows
+ * the task's own. The app checks the result with `parseAutoDriveEdit`.
+ */
+export function buildAutoDrivePatch(
+	options: Pick<AgentSettingFlagOptions, 'autoDrive' | 'autoDriveModel'>
+): Partial<Record<keyof AutoDriveSettings, string | null>> | undefined {
+	const patch: Partial<Record<keyof AutoDriveSettings, string | null>> = {};
+	if (options.autoDrive !== undefined) patch.instructions = options.autoDrive.trim() || null;
+	if (options.autoDriveModel !== undefined) {
+		const model = options.autoDriveModel.trim();
+		patch.model = model === '' || isInheritValue(model) ? null : model;
+		const problem = patch.model ? autoDriveModelProblem(patch.model) : null;
+		if (problem) throw new Error(`--auto-drive-model: ${problem}`);
+	}
+	return Object.keys(patch).length > 0 ? patch : undefined;
+}
+
 // Build the per-session config patch from the editable flags. Only keys the
 // caller touched are included. A `null` value clears the field on the renderer
 // side; for string fields an empty value (e.g. `--nudge ""`) maps to null.
@@ -139,6 +162,8 @@ export function buildConfigPatch(
 	};
 
 	strField(options.nudge, 'nudgeMessage');
+	const autoDrive = buildAutoDrivePatch(options);
+	if (autoDrive) patch.autoDrive = autoDrive;
 	strField(options.peerDescription, 'peerDescription');
 	strField(options.newSessionMessage, 'newSessionMessage');
 	strField(options.customPath, 'customPath');

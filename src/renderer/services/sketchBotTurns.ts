@@ -54,8 +54,7 @@ import type {
 	SketchBotTurnResult,
 	SketchBotTurnRunner,
 } from './sketchBotRelay';
-import { TURN_CANCELED_NOTE } from '../../shared/maestro-lib/store/transcript';
-import { TURN_FORCE_KILLED_NOTE } from './turnInterrupt';
+import { isTurnStoppedNote } from './turnInterrupt';
 
 const LOG_CTX = '[SketchBook][BotTurns]';
 
@@ -107,13 +106,7 @@ async function writeOverflowText(
 export function readSketchTurnAnswer(
 	logs: readonly LogEntry[]
 ): { text: string } | { reason: string } {
-	if (
-		logs.some(
-			(log) =>
-				log.source === 'system' &&
-				(log.text === TURN_CANCELED_NOTE || log.text === TURN_FORCE_KILLED_NOTE)
-		)
-	) {
+	if (logs.some(isTurnStoppedNote)) {
 		return { reason: 'The turn was stopped.' };
 	}
 	const messages = logsToQuickChatMessages(logs, { thinking: 'off', maxMessages: logs.length + 1 });

@@ -25,6 +25,11 @@ export function createMockMaestro() {
 			getActiveSessionId: vi.fn().mockResolvedValue(''),
 			setActiveSessionId: vi.fn().mockResolvedValue(undefined),
 		},
+		// Auto Drive is off on every agent unless a test sets it.
+		autoDrive: {
+			evaluate: vi.fn().mockResolvedValue({ action: 'off' }),
+			release: vi.fn(),
+		},
 		groupChat: {
 			list: vi.fn().mockResolvedValue([]),
 			reportAutoRunComplete: vi.fn().mockResolvedValue(undefined),

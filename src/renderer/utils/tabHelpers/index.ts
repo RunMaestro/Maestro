@@ -1129,6 +1129,7 @@ export function markTabRunningQueuedItem(tab: AITab, item: QueuedItem, session: 
 			// card behind makes the re-dispatch look like the user sent it twice.
 			queuedItemId: item.id,
 			...(item.forceParallel && { forceParallel: true }),
+			...(item.autoDrive && { autoDrive: true }),
 			...(item.readOnlyMode && { readOnly: true }),
 			...(item.turnSaveToHistory !== undefined && { saveToHistory: item.turnSaveToHistory }),
 		};
