@@ -95,6 +95,7 @@ const EVERY_DEFAULT: Required<GroupAgentDefaults> = {
 		{ path: '/Users/dev/Projects/shared', read: true, write: false, description: 'Shared libs' },
 	],
 	newSessionMessage: 'Read CLAUDE.md first.',
+	autoDrive: { instructions: 'Say yes to a safe next step.', model: 'local:qwen3-4b' },
 	nudgeMessage: 'Keep it short.\nSecond line, with "quotes" and a \\ backslash.',
 	// Provider
 	toolType: 'claude-code',

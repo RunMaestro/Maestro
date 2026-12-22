@@ -73,6 +73,11 @@ const NOT_A_NAME =
 /** A noun only the screen has: "expand the src folder", not "expand the test coverage". */
 const SCREEN_NOUN =
 	/ (?:folder|group|section|row|entry|item|button|tab|link|switch|toggle|icon|menu)$/;
+/**
+ * A whole panel. The Operator has its own grammar for the panels there are, so
+ * one it does not know is a control that does not exist, not a row to fold.
+ */
+const PANEL_NAME = /\b(?:panel|sidebar|side bar|pane|drawer|(?:left|right) bar)\b/;
 
 function placeSaid(word: string): NavigateIndex | null {
 	if (word === 'last' || word === 'bottom') return 'last';
@@ -145,6 +150,7 @@ export function matchLoosePress(text: string): { action: OperatorAction; certain
 	const action = named(words, mode);
 	if (action?.kind !== 'press') return null;
 	const { area, name = '' } = action.request;
+	if (PANEL_NAME.test(name)) return null;
 	return { action, certain: area !== undefined || SCREEN_NOUN.test(name) };
 }
 

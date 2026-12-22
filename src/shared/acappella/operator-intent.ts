@@ -1017,15 +1017,29 @@ function planFromCatalog(tokens: Tokens, context: OperatorIntentContext): Catalo
  */
 const REQUEST_WORDS = /\b(?:tell|ask|send|say|have (?:it|him|her|them)|so (?:it|that)|to run)\b/;
 
-/** Whether the sentence's words name an openable surface whole, whatever its verb. */
-function namesSurface(tokens: Tokens, context: OperatorIntentContext): boolean {
+/** The surface a catalog entry opens, or null when it does something else. */
+function surfaceOf(entry: Candidate): string | null {
+	return entry.action.kind === 'open-surface' ? entry.action.surface : null;
+}
+
+/**
+ * Whether the sentence's words name an openable surface whole, whatever its
+ * verb, that can be the one on top. A modal known to be another surface rules
+ * it out: "close settings" must not close the Usage Dashboard. A title that is
+ * no surface's label rules out nothing.
+ */
+function namesSurfaceOnTop(tokens: Tokens, context: OperatorIntentContext): boolean {
 	const anyVerb: Tokens = { ...tokens, verb: 'toggle' };
-	return rankFits(anyVerb, catalog(context)).some(
-		(entry) =>
-			entry.candidate.action.kind === 'open-surface' &&
-			entry.said >= FULLY_SAID &&
-			entry.named >= FULLY_SAID
-	);
+	const named = rankFits(anyVerb, catalog(context))
+		.filter((entry) => entry.said >= FULLY_SAID && entry.named >= FULLY_SAID)
+		.map((entry) => surfaceOf(entry.candidate))
+		.filter((id) => id !== null);
+	if (named.length === 0) return false;
+	const title = context.modalName ? compact(context.modalName) : null;
+	const onTop = surfaceCatalog(context)
+		.filter((entry) => compact(entry.label) === title)
+		.map(surfaceOf);
+	return onTop.length === 0 || onTop.some((id) => named.includes(id!));
 }
 
 /** A partial fit must explain at least this share of the sentence to be offered. */
@@ -1122,7 +1136,7 @@ function planSingle(utterance: string, context: OperatorIntentContext): Operator
 
 	// "Close settings": a surface has no close command of its own, and the one
 	// being named is the one on top, so closing it is Escape.
-	if (tokens.verb === 'hide' && tokens.verbFirst && namesSurface(tokens, context)) {
+	if (tokens.verb === 'hide' && tokens.verbFirst && namesSurfaceOnTop(tokens, context)) {
 		return { kind: 'run', actions: [{ kind: 'dismiss' }] };
 	}
 
