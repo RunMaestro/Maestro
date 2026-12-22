@@ -670,6 +670,7 @@ export function useBatchRunner({
 					session.name ||
 					getBasename(session.cwd),
 				agentType: session.toolType,
+				agentName: session.name,
 				folderPath,
 			});
 

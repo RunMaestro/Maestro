@@ -1406,7 +1406,8 @@ registerGroup(program, 'autorun', 'Read finished Auto Runs', {
 				'Move the review to the next or prev run in the queue, as the arrows do (needs Maestro running)',
 			'--dismiss':
 				'Take the run out of the review queue (the one under review when no id is given; needs Maestro running)',
-			'--dismiss-all': 'Empty the review queue (needs Maestro running)',
+			'--dismiss-all':
+				"Empty the review queue, or with -a only that agent's runs (needs Maestro running)",
 		},
 		autoRunProgramme,
 		{ json: 'Output the programme as JSON' },

@@ -29,6 +29,7 @@ import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
 import { useSessionHasActiveOutage } from '../stores/retryStore';
 import { useBatchStore } from '../stores/batchStore';
 import { useAutoResumeEntry } from '../stores/autoRunResumeStore';
+import { selectReviewWaiting, useAutoRunReviewStore } from '../stores/autoRunReviewStore';
 import { useSessionIsBeingConsulted } from '../stores/crossAgentInFlightStore';
 import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import { COLORBLIND_STATUS_COLORS } from '../constants/colorblindPalettes';
@@ -399,6 +400,8 @@ const SessionItemInner = memo(function SessionItemInner({
 		(s) => s.batchRunStates[session.id]?.errorPaused === true
 	);
 	const autoResumeEntry = useAutoResumeEntry(session.id);
+	// A finished Auto Run whose review opens when the user comes to this agent.
+	const reviewWaiting = useAutoRunReviewStore(selectReviewWaiting(session.id));
 	// A cross-agent consult is invisible to `session.state` by design, so the dot
 	// asks the in-flight store directly.
 	const isBeingConsulted = useSessionIsBeingConsulted(session.id);
@@ -811,13 +814,18 @@ const SessionItemInner = memo(function SessionItemInner({
 								: statusInfo.label
 						}
 					/>
-					{/* Unread Notification Badge */}
-					{!isActive && hasUnreadVisibleTab(session.aiTabs) && (
+					{/* Unread Notification Badge: unread messages, or a finished Auto Run's review waiting */}
+					{!isActive && (reviewWaiting || hasUnreadVisibleTab(session.aiTabs)) && (
 						<div
 							className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full"
 							style={{ backgroundColor: theme.colors.error }}
-							title="Unread messages"
+							title={
+								reviewWaiting
+									? 'Auto Run finished: its programme opens when you select this agent'
+									: 'Unread messages'
+							}
 							data-unread-badge
+							data-review-waiting={reviewWaiting || undefined}
 						/>
 					)}
 				</div>
