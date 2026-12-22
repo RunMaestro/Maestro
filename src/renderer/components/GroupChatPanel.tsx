@@ -26,7 +26,10 @@ import { OutputSearchBar } from './TerminalOutput/components/OutputSearchBar';
 import { groupChatOutputSearchKey, groupChatSearchContentRevision } from '../utils/outputSearch';
 import { useOutputSearchSlot } from '../hooks/ui/useOutputSearchSlot';
 import { useOutputSearchLayer } from '../hooks/ui/useOutputSearchLayer';
-import { useOutputSearchMatching } from '../hooks/ui/useOutputSearchMatching';
+import {
+	outputSearchHighlightCss,
+	useOutputSearchMatching,
+} from '../hooks/ui/useOutputSearchMatching';
 import { SearchScrollMarkers } from './ui/SearchScrollMarkers';
 import { useDebouncedValue } from '../hooks/utils/useThrottle';
 
@@ -219,18 +222,7 @@ export function GroupChatPanel({
 
 			{/* Same Custom Highlight styles as TerminalOutput - ::highlight is document-global,
 			    but TerminalOutput is unmounted while a group chat is active. */}
-			{outputSearchOpen && (
-				<style>{`
-					::highlight(terminal-search-all) {
-						background-color: ${theme.colors.warning};
-						color: ${theme.mode === 'light' ? '#fff' : '#000'};
-					}
-					::highlight(terminal-search-current) {
-						background-color: ${theme.colors.accent};
-						color: #fff;
-					}
-				`}</style>
-			)}
+			{outputSearchOpen && <style>{outputSearchHighlightCss(theme)}</style>}
 
 			{outputSearchOpen && (
 				<OutputSearchBar

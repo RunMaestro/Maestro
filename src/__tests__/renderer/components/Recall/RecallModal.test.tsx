@@ -189,6 +189,21 @@ describe('RecallModal', () => {
 		expect(preview.textContent).not.toContain('**');
 	});
 
+	it('scopes the chat prose rules over the preview, so lists keep their indent', () => {
+		// Regression: the preview rendered chat markdown with no prose stylesheet, so
+		// list markers sat outside the text and bled into a callout's border.
+		renderModal();
+		typeQuery('needle');
+		const scroller = screen.getByTestId('recall-preview-scroll');
+		const scope = [...scroller.classList].find((name) =>
+			[...document.querySelectorAll('style')].some((style) =>
+				style.textContent?.includes(`.${name} .prose ul`)
+			)
+		);
+		expect(scope).toBeDefined();
+		expect(scroller.querySelector('.prose')).not.toBeNull();
+	});
+
 	it('closes from the ESC pill in the header, whatever the query holds', () => {
 		const { onClose } = renderModal();
 		typeQuery('needle');

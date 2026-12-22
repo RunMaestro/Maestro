@@ -36,6 +36,7 @@ import { isEditingTextTarget } from '../../utils/editableTarget';
 import { appendQuoteToDraft } from '../../utils/quoteSelection';
 import { useComposerInputStore } from '../../stores/composerInputStore';
 import { generateTerminalProseStyles } from '../../utils/markdownConfig';
+import { outputSearchHighlightCss } from '../../hooks/ui/useOutputSearchMatching';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
@@ -1416,11 +1417,8 @@ export const TerminalOutput = memo(
 		// two <style> tags on every switch (which forced Blink to invalidate style on all
 		// ~2,300 DOM nodes in the document).
 		const terminalOutputCss = useMemo(
-			() =>
-				`${proseStyles}\n` +
-				`::highlight(terminal-search-all) { background-color: ${theme.colors.warning}; color: ${theme.mode === 'light' ? '#fff' : '#000'}; }\n` +
-				`::highlight(terminal-search-current) { background-color: ${theme.colors.accent}; color: #fff; }`,
-			[proseStyles, theme.colors.warning, theme.colors.accent, theme.mode]
+			() => `${proseStyles}\n${outputSearchHighlightCss(theme)}`,
+			[proseStyles, theme]
 		);
 
 		useLayoutEffect(() => {

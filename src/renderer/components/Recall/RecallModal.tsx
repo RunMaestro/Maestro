@@ -3,7 +3,8 @@
  *
  * O3 Facet rail layout: filters on the left (each row cycles include, exclude,
  * clear), results in the middle (newest first), the selected message on the
- * right, rendered as the chat renders it. Enter jumps to the message;
+ * right, rendered as the chat renders it, every hit marked and ticked on its
+ * scrollbar the way the chat's Find bar marks them. Enter jumps to the message;
  * Cmd+Enter or a right-click opens the actions menu. The facet rail and the
  * preview are resized by their inner edge and remember their width. Design
  * record: docs/recall-spec.md.
@@ -15,6 +16,7 @@ import { Modal } from '../ui/Modal';
 import { HighlightSnippet } from '../ui/HighlightSnippet';
 import { MiniBadge } from '../ui/MiniBadge';
 import { PanelResizeHandle } from '../ui/PanelResizeHandle';
+import { SearchScrollMarkers } from '../ui/SearchScrollMarkers';
 import { Markdown } from '../Markdown';
 import { DataviewSourceProvider } from '../Markdown/components/DataviewSourceContext';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
@@ -30,19 +32,18 @@ import { useContextMenuPosition } from '../../hooks/ui/useContextMenuPosition';
 import { useElementWidth } from '../../hooks/ui/useElementWidth';
 import { usePersistedPanelWidth } from '../../hooks/ui/usePersistedPanelWidth';
 import { useResizablePanel } from '../../hooks/ui/useResizablePanel';
+import {
+	outputSearchHighlightCss,
+	useOutputSearchMatching,
+	type OutputSearchHighlightNames,
+} from '../../hooks/ui/useOutputSearchMatching';
 import { formatRelativeTime } from '../../utils/formatters';
 import { isImeComposing } from '../../utils/ime';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import { viewportModalSize } from '../../utils/modalSizing';
-import {
-	clearNamedHighlight,
-	collectTextMatchRanges,
-	setNamedHighlight,
-	supportsNamedHighlights,
-} from '../../utils/textHighlight';
-import { compileSearchRegex } from '../FilePreview/search/queryMatch';
+import { generateTerminalProseStyles } from '../../utils/markdownConfig';
 import {
 	RECALL_SPEAKER_LABELS,
 	RECALL_FACET_DIMENSIONS,
@@ -78,73 +79,31 @@ interface RecallModalProps {
 
 /** Facet values shown per dimension before "Show all". */
 const FACET_PREVIEW_COUNT = 8;
-/** Matches highlighted in the preview pane; past this the text still shows, unmarked. */
+/** Matches marked in the preview pane; past this the text still shows, unmarked. */
 const PREVIEW_MAX_MARKS = 200;
-/** `::highlight()` name for the preview's matches. Recall's own, so the find bar under the modal keeps its marks. */
-const PREVIEW_HIGHLIGHT = 'recall-preview-match';
-
 /**
- * The full message, rendered as the chat renders it. Every match is painted with
- * the same matcher the search used, through the Custom Highlight API, so the
- * rendered markdown is not touched.
+ * `::highlight()` names for the preview's matches. Recall's own, so closing the
+ * modal never wipes the marks of the Find bar under it.
  */
+const PREVIEW_HIGHLIGHTS: OutputSearchHighlightNames = {
+	all: 'recall-preview-match',
+	current: 'recall-preview-current',
+};
+/** Scope class for the chat prose rules (lists, quotes, callouts) in the preview. */
+const PREVIEW_PROSE_SCOPE = 'recall-preview-prose';
+
+/** The full message, rendered as the chat renders it. Memoized: the modal re-renders per keystroke. */
 const PreviewMessage = memo(function PreviewMessage({
 	text,
-	query,
-	regex,
-	caseSensitive,
 	theme,
 }: {
 	text: string;
-	query: string;
-	regex: boolean;
-	caseSensitive: boolean;
 	theme: Theme;
 }) {
-	const containerRef = useRef<HTMLDivElement>(null);
-
-	useEffect(() => {
-		const container = containerRef.current;
-		if (!container || !supportsNamedHighlights()) return;
-		const compiled = compileSearchRegex(query, { regex, caseSensitive }).regex;
-		if (!compiled) {
-			clearNamedHighlight(PREVIEW_HIGHLIGHT);
-			return;
-		}
-		const paint = () =>
-			setNamedHighlight(
-				PREVIEW_HIGHLIGHT,
-				collectTextMatchRanges(container, compiled, PREVIEW_MAX_MARKS)
-			);
-		paint();
-		// Code blocks and diagrams finish rendering after the first paint and
-		// replace their text nodes, which empties the ranges made before it.
-		let frame = 0;
-		const observer = new MutationObserver(() => {
-			cancelAnimationFrame(frame);
-			frame = requestAnimationFrame(paint);
-		});
-		observer.observe(container, { childList: true, subtree: true, characterData: true });
-		return () => {
-			observer.disconnect();
-			cancelAnimationFrame(frame);
-			clearNamedHighlight(PREVIEW_HIGHLIGHT);
-		};
-	}, [text, query, regex, caseSensitive]);
-
-	// The rule sits outside the container, so the scan never reads its own CSS.
 	return (
-		<>
-			<style>{`
-				::highlight(${PREVIEW_HIGHLIGHT}) {
-					background-color: ${theme.colors.accentDim};
-					color: ${theme.colors.textMain};
-				}
-			`}</style>
-			<div ref={containerRef} data-testid="recall-preview-message">
-				<Markdown content={text} theme={theme} preset="chat" chatLineBreaks chatMath />
-			</div>
-		</>
+		<div data-testid="recall-preview-message">
+			<Markdown content={text} theme={theme} preset="chat" chatLineBreaks chatMath />
+		</div>
 	);
 });
 
@@ -333,6 +292,7 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 	const inputRef = useRef<HTMLInputElement>(null);
 	const selectedRowRef = useRef<HTMLButtonElement>(null);
 	const bodyRef = useRef<HTMLDivElement>(null);
+	const previewScrollRef = useRef<HTMLDivElement>(null);
 
 	useFocusOnMount(inputRef);
 
@@ -496,6 +456,32 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 
 	const selected = hits[selectedIndex];
 	const filtersOn = hasFacetFilters(filters);
+
+	// The preview marks every hit with the chat Find bar's matcher, ticks them on
+	// its scrollbar, and opens each message on its first hit.
+	const proseStyles = useMemo(
+		() =>
+			`${generateTerminalProseStyles(theme, `.${PREVIEW_PROSE_SCOPE}`)}\n${outputSearchHighlightCss(theme, PREVIEW_HIGHLIGHTS)}`,
+		[theme]
+	);
+	const previewSearch = useOutputSearchMatching({
+		containerRef: previewScrollRef,
+		outputSearchOpen: selected !== undefined,
+		outputSearchRegex: regexMode,
+		caseSensitive,
+		debouncedSearchQuery: trimmedQuery,
+		contentRevision: selected ? `${selected.key}:${selected.text.length}` : null,
+		highlightNames: PREVIEW_HIGHLIGHTS,
+		rescanOnMutation: true,
+		maxMatches: PREVIEW_MAX_MARKS,
+	});
+	const { goToMatch: goToPreviewMatch } = previewSearch;
+	const selectedKey = selected?.key;
+	useEffect(() => {
+		if (!selectedKey) return;
+		previewScrollRef.current?.scrollTo({ top: 0 });
+		goToPreviewMatch(0);
+	}, [selectedKey, trimmedQuery, regexMode, caseSensitive, goToPreviewMatch]);
 
 	const status = (() => {
 		if (result.error) return result.error;
@@ -725,6 +711,8 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 					/>
 					{selected ? (
 						<>
+							{/* Outside the scroller, so the hit scan never reads its own CSS. */}
+							<style>{proseStyles}</style>
 							<div
 								className="px-3 py-2 border-b text-xs"
 								style={{ borderColor: theme.colors.border }}
@@ -739,17 +727,25 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 									{selected.hostLabel}
 								</div>
 							</div>
-							<div className="flex-1 overflow-y-auto p-3 select-text">
+							<div
+								ref={previewScrollRef}
+								className={`flex-1 overflow-y-auto p-3 select-text ${PREVIEW_PROSE_SCOPE}`}
+								data-testid="recall-preview-scroll"
+							>
 								<DataviewSourceProvider agentId={selected.agentId}>
-									<PreviewMessage
-										text={selected.text}
-										query={trimmedQuery}
-										regex={regexMode}
-										caseSensitive={caseSensitive}
-										theme={theme}
-									/>
+									<PreviewMessage text={selected.text} theme={theme} />
 								</DataviewSourceProvider>
 							</div>
+							<SearchScrollMarkers
+								scrollRef={previewScrollRef}
+								matchCount={previewSearch.totalMatches}
+								currentIndex={previewSearch.currentMatchIndex}
+								revision={previewSearch.matchesRevision}
+								measure={previewSearch.measureMatchPositions}
+								onSelect={goToPreviewMatch}
+								matchColor={theme.colors.warning}
+								currentColor={theme.colors.accent}
+							/>
 							<div
 								className="px-3 py-1.5 border-t text-xs-plus flex items-center gap-1"
 								style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
