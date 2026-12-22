@@ -57,10 +57,31 @@ export function isPromptEchoVerifiable(prompt: string): boolean {
 	return normalizePromptForEcho(trimmed).length > 0;
 }
 
+// Claude writes some `user` rows itself: a background task's notification
+// (`<task-notification>`, including the one it writes when the TUI quits and
+// stops the task) or a scheduled wakeup. Newer claude versions tag them with a
+// non-human `origin.kind` and `promptSource: 'system'`. They can land in the
+// transcript after this run started typing, so they are never this run's echo.
+// Typed and queued (steered) prompts carry `origin.kind: 'human'`; older
+// versions carry no tag at all.
+function isClaudeAuthoredRow(entry: Record<string, unknown>): boolean {
+	if (entry.promptSource === 'system') return true;
+	const origin = entry.origin;
+	if (!origin || typeof origin !== 'object') return false;
+	const kind = (origin as { kind?: unknown }).kind;
+	return typeof kind === 'string' && kind !== 'human';
+}
+
 // The typed-prompt text of a transcript entry, or null when the entry is not a
-// typed prompt (assistant rows, tool results, meta rows, compact summaries).
+// typed prompt (assistant rows, tool results, meta rows, compact summaries,
+// rows claude wrote itself).
 export function promptEchoText(entry: Record<string, unknown>): string | null {
-	if (entry.type !== 'user' || entry.isMeta === true || entry.isCompactSummary === true) {
+	if (
+		entry.type !== 'user' ||
+		entry.isMeta === true ||
+		entry.isCompactSummary === true ||
+		isClaudeAuthoredRow(entry)
+	) {
 		return null;
 	}
 	const message = entry.message;
