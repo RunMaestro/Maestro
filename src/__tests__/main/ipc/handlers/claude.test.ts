@@ -331,11 +331,14 @@ describe('Claude IPC handlers', () => {
 			});
 
 			const handler = handlers.get('claude:registerSessionOrigin')!;
+			// Nothing changed, so the stored record is left alone.
 			await handler({}, '/project', 'sess-1', 'user');
+			expect(mockClaudeSessionOriginsStore.set).not.toHaveBeenCalled();
 
+			await handler({}, '/project', 'sess-1', 'auto');
 			expect(mockClaudeSessionOriginsStore.set).toHaveBeenCalledWith('origins', {
 				'/project': {
-					'sess-1': { origin: 'user', sessionName: 'TypeSafe.ai JEV Skill', starred: true },
+					'sess-1': { origin: 'auto', sessionName: 'TypeSafe.ai JEV Skill', starred: true },
 				},
 			});
 		});

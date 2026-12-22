@@ -63,6 +63,31 @@ describe('setClaudeSessionOrigin', () => {
 			'/p': { keep: 'user', target: { origin: 'user', sessionName: 'Named', starred: true } },
 		});
 	});
+
+	it('does not write when the patch repeats what is stored', () => {
+		const named = { origin: 'user' as const, sessionName: 'Named', starred: true };
+		const store = makeOriginsStore({ '/p': { bare: 'auto', named } });
+
+		expect(setClaudeSessionOrigin(store, '/p', 'bare', { origin: 'auto' })).toBe('auto');
+		expect(
+			setClaudeSessionOrigin(store, '/p', 'named', { origin: 'user', sessionName: 'Named' })
+		).toEqual(named);
+
+		expect(store.set).not.toHaveBeenCalled();
+	});
+
+	it('writes a session seen for the first time, and any changed field', () => {
+		const store = makeOriginsStore();
+
+		setClaudeSessionOrigin(store, '/p', 'fresh', { origin: 'user' });
+		expect(store.data.origins).toEqual({ '/p': { fresh: 'user' } });
+
+		setClaudeSessionOrigin(store, '/p', 'fresh', { origin: 'user', sessionName: 'Renamed' });
+		expect(store.data.origins).toEqual({
+			'/p': { fresh: { origin: 'user', sessionName: 'Renamed' } },
+		});
+		expect(store.set).toHaveBeenCalledTimes(2);
+	});
 });
 
 describe('backfillClaudeSessionNames', () => {
