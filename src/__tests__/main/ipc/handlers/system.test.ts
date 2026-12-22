@@ -131,6 +131,7 @@ vi.mock('../../../../main/tunnel-manager', () => ({
 		stop: vi.fn(),
 		getStatus: vi.fn(),
 		onEstablished: vi.fn(() => () => {}),
+		onStateChanged: vi.fn(() => () => {}),
 	},
 }));
 

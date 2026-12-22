@@ -14,7 +14,13 @@ import { sendSimpleCommand, failCommand } from '../services/session-command';
 import { formatSuccess } from '../output/formatter';
 import { isQuiet } from '../output/verbosity';
 import { resolveCliPath } from '../utils/parse';
-import type { LiveModeState, NamedTunnelSummary } from '../../shared/liveMode';
+import {
+	TUNNEL_HEALTH_GRACE_MS,
+	type LiveModeState,
+	type NamedTunnelSummary,
+	type TunnelHealth,
+} from '../../shared/liveMode';
+import { formatDurationCompact } from '../../shared/formatters';
 import {
 	describeStableLinkBlocker,
 	isStableLinkAction,
@@ -101,6 +107,26 @@ function tunnelErrorWithHint(error: string): string {
 	return error;
 }
 
+/** One line on whether the running tunnel is reachable, and any restarts Maestro made. */
+export function describeTunnelHealth(health: TunnelHealth, now: number = Date.now()): string {
+	const state =
+		health.state === 'unknown' && health.lastCheckedAt === null ? 'checking' : health.state;
+	const parts = [health.detail ? `${state} (${health.detail})` : state];
+	if (health.state === 'down' && health.downSince !== null) {
+		parts.push(
+			`down for ${formatDurationCompact(now - health.downSince)}, restarts after ${formatDurationCompact(TUNNEL_HEALTH_GRACE_MS)}`
+		);
+	}
+	if (health.restarts > 0) {
+		const last =
+			health.lastRestartAt !== null
+				? `, last ${formatDurationCompact(now - health.lastRestartAt)} ago`
+				: '';
+		parts.push(`restarted ${health.restarts}x while unreachable${last}`);
+	}
+	return parts.join('; ');
+}
+
 function toJson(status: LiveStatusResult): Record<string, unknown> {
 	return {
 		success: true,
@@ -110,6 +136,7 @@ function toJson(status: LiveStatusResult): Record<string, unknown> {
 			running: status.tunnel?.isRunning ?? false,
 			url: status.tunnel?.url ?? null,
 			error: status.tunnel?.error ?? null,
+			health: status.tunnel?.health ?? null,
 		},
 		namedTunnel: status.namedTunnel ?? null,
 		stableLink: status.stableLink ?? null,
@@ -130,6 +157,7 @@ function printStatus(status: LiveStatusResult, options: LiveOptions, headline?: 
 	const tunnel = status.tunnel;
 	if (tunnel?.isRunning && tunnel.url) {
 		console.log(`  Tunnel: ${tunnel.url}`);
+		if (tunnel.health) console.log(`  Tunnel health: ${describeTunnelHealth(tunnel.health)}`);
 	} else if (tunnel?.error) {
 		console.log(`  Tunnel: error - ${tunnel.error}`);
 	} else {

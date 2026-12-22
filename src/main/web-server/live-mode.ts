@@ -475,6 +475,12 @@ defaultTunnelManager.onEstablished((url) => {
 	notifyLiveModeChanged(registeredDeps?.getWebServer() ?? null);
 });
 
+// A tunnel that drops, goes unreachable, or is restarted by its health monitor
+// changes without any call from here; push that to the LIVE panel too.
+defaultTunnelManager.onStateChanged(() => {
+	notifyLiveModeChanged(registeredDeps?.getWebServer() ?? null);
+});
+
 // A publish settles after the tunnel call returned; push it to the LIVE panel.
 setStableLinkChangeListener(() => {
 	notifyLiveModeChanged(registeredDeps?.getWebServer() ?? null);

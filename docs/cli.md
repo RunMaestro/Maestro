@@ -1257,7 +1257,7 @@ maestro-cli live on --tunnel
 maestro-cli live tunnel on
 maestro-cli live tunnel off
 
-# Show the current state, URLs, and whether cloudflared is installed
+# Show the current state, URLs, tunnel health, and whether cloudflared is installed
 maestro-cli live status --json
 
 # Keep one remote URL for free, with no account: the stable link through runmaestro.ai

@@ -14,7 +14,9 @@ import {
 	liveTunnel,
 	liveTunnelConfig,
 	liveStableLink,
+	describeTunnelHealth,
 } from '../../../cli/commands/live';
+import type { TunnelHealth } from '../../../shared/liveMode';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 
 type Reply = Record<string, unknown> | Error;
@@ -89,11 +91,76 @@ describe('live commands', () => {
 				success: true,
 				live: true,
 				url: 'http://192.168.1.5:8080/tok',
-				tunnel: { running: true, url: 'https://abc.trycloudflare.com/tok', error: null },
+				tunnel: {
+					running: true,
+					url: 'https://abc.trycloudflare.com/tok',
+					error: null,
+					health: null,
+				},
 				namedTunnel: null,
 				stableLink: null,
 				cloudflaredInstalled: true,
 			});
+		});
+
+		it('reports tunnel health as JSON and as a line', async () => {
+			const health: TunnelHealth = {
+				state: 'down',
+				connections: 0,
+				detail:
+					'cloudflared reports 0 edge connections; abc.trycloudflare.com does not resolve (NXDOMAIN)',
+				lastCheckedAt: Date.now(),
+				downSince: Date.now() - 40000,
+				restarts: 0,
+				lastRestartAt: null,
+				lastRestartReason: null,
+			};
+			route({ live_status: [{ ...ON_TUNNEL, tunnel: { ...ON_TUNNEL.tunnel, health } }] });
+			await liveStatus({ json: true });
+			expect(lastJson(logSpy)).toMatchObject({ tunnel: { running: true, health } });
+
+			await liveStatus({});
+			const lines = logSpy.mock.calls.map((call) => String(call[0]));
+			expect(lines).toContain(
+				'  Tunnel health: down (cloudflared reports 0 edge connections; abc.trycloudflare.com does not resolve (NXDOMAIN)); down for 40s, restarts after 1m'
+			);
+		});
+	});
+
+	describe('describeTunnelHealth', () => {
+		const base: TunnelHealth = {
+			state: 'unknown',
+			connections: null,
+			detail: null,
+			lastCheckedAt: null,
+			downSince: null,
+			restarts: 0,
+			lastRestartAt: null,
+			lastRestartReason: null,
+		};
+
+		it('says checking before the first probe', () => {
+			expect(describeTunnelHealth(base)).toBe('checking');
+		});
+
+		it('reports restarts Maestro made for an unreachable tunnel', () => {
+			const now = 1_000_000_000;
+			expect(
+				describeTunnelHealth(
+					{
+						...base,
+						state: 'healthy',
+						connections: 4,
+						detail: '4 edge connections; public URL answered',
+						lastCheckedAt: now,
+						restarts: 2,
+						lastRestartAt: now - 5000,
+					},
+					now
+				)
+			).toMatch(
+				/^healthy \(4 edge connections; public URL answered\); restarted 2x while unreachable, last 5s ago$/
+			);
 		});
 	});
 
