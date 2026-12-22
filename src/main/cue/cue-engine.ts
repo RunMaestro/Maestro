@@ -1819,14 +1819,22 @@ export class CueEngine {
 	}
 
 	/**
-	 * The streaks a start would seed, judged against the thresholds in force,
-	 * without touching the live tracker. For the Dashboard while Cue is off:
-	 * stopping clears the live streaks, but the runs still failed.
+	 * The streaks a start would seed, judged against each agent's own
+	 * threshold, without touching the live tracker. For the Dashboard while
+	 * Cue is off: stopping clears the live streaks, but the runs still failed.
+	 * Stopping also clears the registry, so an agent with no entry reads its
+	 * threshold from its cue.yaml, the same loader the graph uses while off.
 	 */
 	getStoredFailureStreaks(): CueFailureStreak[] {
-		const tracker = createCueFailureStreakTracker((sessionId) =>
-			this.failureAlertThresholdFor(sessionId)
-		);
+		const projectRoots = new Map(this.deps.getSessions().map((s) => [s.id, s.projectRoot]));
+		const thresholdFor = (sessionId: string): number => {
+			const live = this.registry.get(sessionId);
+			if (live) return resolveFailureAlertThreshold(live.config.settings);
+			const root = projectRoots.get(sessionId);
+			const loaded = root ? loadCueConfigDetailed(root) : undefined;
+			return resolveFailureAlertThreshold(loaded?.ok ? loaded.config.settings : undefined);
+		};
+		const tracker = createCueFailureStreakTracker(thresholdFor);
 		tracker.seed(this.readStoredFailureStreaks());
 		return tracker.list();
 	}

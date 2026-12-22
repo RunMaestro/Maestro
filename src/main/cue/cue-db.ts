@@ -1600,6 +1600,9 @@ export interface CueFailureStreakRecord {
  *   named `x:output` is an ordinary run and is kept.
  * - Rows carrying `orphanedMessage` (settled by the engine-start sweep because
  *   the previous engine died mid-run) are skipped: a quit is not a failure.
+ * - Queued work a cleanup discarded (a `timeout` row marked
+ *   `droppedFromQueue`) is skipped: it never ran, and the live tracker never
+ *   counts it. A timeout from a run that did start is kept.
  *
  * Unlike the activity log's 1000-row window, this covers the whole retention
  * period, so a busy agent cannot push a failing subscription out of view.
@@ -1616,6 +1619,7 @@ export function getCueFailureStreakRecords(orphanedMessage: string): CueFailureS
 			          COALESCE(completed_at, created_at) AS ended_at
 			   FROM cue_events
 			   WHERE NOT ${isOutputPhaseSql()}
+			     AND (status != 'timeout' OR NOT ${CUE_EVENT_DROPPED_FROM_QUEUE_SQL})
 			 ),
 			 last_ok AS (
 			   SELECT session_id, subscription_name, MAX(ended_at) AS ok_at
