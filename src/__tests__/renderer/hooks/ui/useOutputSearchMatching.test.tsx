@@ -27,16 +27,20 @@ class FakeHighlight {
 
 let registry: Map<string, FakeHighlight>;
 const originalCss = globalThis.CSS;
+const originalRangeRect = Range.prototype.getBoundingClientRect;
 
 beforeEach(() => {
 	registry = new Map();
 	(globalThis as { CSS: unknown }).CSS = { highlights: registry };
 	(window as unknown as { Highlight: typeof FakeHighlight }).Highlight = FakeHighlight;
+	// jsdom has no Range layout; the hook measures the current hit to scroll to it.
+	Range.prototype.getBoundingClientRect = () => new DOMRect(0, 0, 0, 0);
 });
 
 afterEach(() => {
 	(globalThis as { CSS: unknown }).CSS = originalCss;
 	delete (window as unknown as { Highlight?: unknown }).Highlight;
+	Range.prototype.getBoundingClientRect = originalRangeRect;
 });
 
 function Harness({
