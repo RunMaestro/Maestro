@@ -102,6 +102,7 @@ import {
 	MIRRORED_RUN_CONTROL_TITLE,
 	useIsMirroredBatchRun,
 } from '../../hooks/batch/useAutoRunStateMirror';
+import { STOP_BUTTON_TEXT_COLOR } from '../ui/StopTurnButton';
 
 // Inner implementation component
 const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInner(
@@ -808,7 +809,7 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 									className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium transition-colors hover:opacity-90"
 									style={{
 										backgroundColor: theme.colors.error,
-										color: '#ffffff',
+										color: STOP_BUTTON_TEXT_COLOR,
 									}}
 								>
 									<Square className="w-3 h-3 fill-current" />

@@ -42,6 +42,7 @@ import {
 	selectPendingSteeringNotes,
 	useAutoRunSteeringStore,
 } from '../stores/autoRunSteeringStore';
+import { STOP_BUTTON_TEXT_COLOR } from './ui/StopTurnButton';
 
 interface ThinkingStatusPillProps {
 	/** Pre-filtered flat list of (session, tab) pairs - one entry per busy tab across all agents.
@@ -386,7 +387,7 @@ const AutoRunRow = memo(
 							}`}
 							style={{
 								backgroundColor: isStopping ? theme.colors.warning : theme.colors.error,
-								color: isStopping ? theme.colors.bgMain : 'white',
+								color: isStopping ? theme.colors.bgMain : STOP_BUTTON_TEXT_COLOR,
 								pointerEvents: isStopping ? 'none' : 'auto',
 							}}
 							title={
@@ -634,7 +635,7 @@ const AutoRunPill = memo(
 								}`}
 								style={{
 									backgroundColor: isStopping ? theme.colors.warning : theme.colors.error,
-									color: isStopping ? theme.colors.bgMain : 'white',
+									color: isStopping ? theme.colors.bgMain : STOP_BUTTON_TEXT_COLOR,
 									pointerEvents: isStopping ? 'none' : 'auto',
 								}}
 								title={

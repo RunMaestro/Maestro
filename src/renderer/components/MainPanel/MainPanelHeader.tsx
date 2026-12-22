@@ -83,6 +83,7 @@ import { refreshTabFromExternalSession } from '../../services/ompSessionImporter
 import { OmpStudioHeaderIndicators } from '../OmpWorkbench/OmpStudioHeaderIndicators';
 import { SkeletonBox } from '../ui/SkeletonBox';
 import { getHarnessWorkbenchCapabilities } from '../../../shared/ompWorkbench';
+import { STOP_BUTTON_TEXT_COLOR } from '../ui/StopTurnButton';
 
 /** Snapshot an element's viewport rect as plain numbers for the timeline anchor. */
 function rectOf(el: HTMLElement): TimelineAnchorRect {
@@ -761,7 +762,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 					className={`flex items-center rounded-lg font-bold text-xs transition-all shrink-0 ${isPhone ? 'justify-center px-2 py-1.5' : 'gap-1.5 px-3.5 py-1.5'} ${isCurrentSessionStopping ? 'cursor-not-allowed' : 'hover:opacity-90 cursor-pointer'}`}
 					style={{
 						backgroundColor: isCurrentSessionStopping ? theme.colors.warning : theme.colors.error,
-						color: isCurrentSessionStopping ? theme.colors.bgMain : 'white',
+						color: isCurrentSessionStopping ? theme.colors.bgMain : STOP_BUTTON_TEXT_COLOR,
 						pointerEvents: isCurrentSessionStopping ? 'none' : 'auto',
 					}}
 					aria-label={isCurrentSessionStopping ? 'Stopping auto-run' : 'Stop auto-run'}
