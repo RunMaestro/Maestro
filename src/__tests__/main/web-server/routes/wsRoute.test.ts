@@ -687,6 +687,28 @@ describe('WsRoute Web Login gate', () => {
 		expect((callbacks.onClientConnect as any).mock.calls[0][0].user).toBeUndefined();
 	});
 
+	it.each([true, false])(
+		'sends maestro-cli no unrequested app state (login required: %s)',
+		(loginRequired) => {
+			webLogin.enabled = loginRequired;
+			const { route, callbacks } = setup();
+			callbacks.getBionifyReadingMode = vi.fn().mockReturnValue(true);
+			const connection = createMockConnection();
+
+			route.handler(
+				connection,
+				createMockRequest(undefined, {
+					headers: { host: 'localhost:3000', [CLI_SECRET_HEADER]: getCliSecret() },
+				})
+			);
+
+			const types = connection.send.mock.calls.map(([frame]) => JSON.parse(frame).type);
+			expect(types).toEqual(['connected', 'autorun_state']);
+			// The cost is building the list, not sending it.
+			expect(callbacks.getSessions).not.toHaveBeenCalled();
+		}
+	);
+
 	it('closes a bare loopback upgrade: the tunnel arrives over loopback too', () => {
 		webLogin.enabled = true;
 		const { route, callbacks } = setup();

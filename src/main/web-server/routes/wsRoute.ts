@@ -13,6 +13,8 @@
  * 4. Server sends 'theme' with current theme
  * 5. Server sends 'custom_commands' with available commands
  * 6. Client can send messages which are delegated to WebSocketMessageHandler
+ *
+ * Steps 3-5 are skipped for maestro-cli, which asks for what it needs.
  */
 
 import { FastifyInstance } from 'fastify';
@@ -199,8 +201,14 @@ export class WsRoute {
 				for (const frame of replay) socket.send(frame);
 			}
 
+			// Every maestro-cli command opens its own socket and reads only the reply
+			// to the request it sends. Building the full session list for each one
+			// cost about 50ms of main thread with a large fleet, for a frame the CLI
+			// drops on arrival.
+			const pushInitialState = !auth.cli;
+
 			// Send initial sessions list (all sessions, not just "live" ones)
-			if (this.callbacks.getSessions) {
+			if (pushInitialState && this.callbacks.getSessions) {
 				const allSessions = this.callbacks.getSessions();
 				const sessionsWithLiveInfo = allSessions.map((s) => {
 					const liveInfo = this.callbacks.getLiveSessionInfo?.(s.id);
@@ -221,7 +229,7 @@ export class WsRoute {
 			}
 
 			// Send current theme
-			if (this.callbacks.getTheme) {
+			if (pushInitialState && this.callbacks.getTheme) {
 				const theme = this.callbacks.getTheme();
 				if (theme) {
 					socket.send(
@@ -235,7 +243,7 @@ export class WsRoute {
 			}
 
 			// Send current global Bionify reading-mode setting
-			if (this.callbacks.getBionifyReadingMode) {
+			if (pushInitialState && this.callbacks.getBionifyReadingMode) {
 				socket.send(
 					JSON.stringify({
 						type: 'bionify_reading_mode',
@@ -246,7 +254,7 @@ export class WsRoute {
 			}
 
 			// Send custom AI commands
-			if (this.callbacks.getCustomCommands) {
+			if (pushInitialState && this.callbacks.getCustomCommands) {
 				const customCommands = this.callbacks.getCustomCommands();
 				socket.send(
 					JSON.stringify({
