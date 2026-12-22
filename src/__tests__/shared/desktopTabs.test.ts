@@ -40,6 +40,34 @@ describe('tab provider inspection', () => {
 			turnProvider: null,
 		});
 	});
+	it("reports the agent's model source for its own provider, never for a foreign tab", () => {
+		const runOn = { type: 'source', endpointId: 'ollama', model: 'qwen3:latest' } as const;
+		const agent = createMockSession({
+			toolType: 'claude-code',
+			customModel: 'opus',
+			customEffort: 'high',
+			runOn,
+		});
+		expect(inspectTabProvider(createMockAITab(), agent)).toMatchObject({
+			effectiveModel: 'opus',
+			effectiveEffort: 'high',
+			runOn,
+		});
+		expect(inspectTabProvider(createMockAITab({ tabProvider: 'codex' }), agent)).toMatchObject({
+			provider: 'codex',
+			effectiveModel: null,
+			effectiveEffort: null,
+			runOn: { type: 'provider' },
+		});
+	});
+	it('never reads an agent field it does not report', () => {
+		const agent = createMockSession({ toolType: 'claude-code' });
+		const unread = () => {
+			throw new Error('the inspector must not copy fields it does not report');
+		};
+		Object.defineProperty(agent, 'aiLogs', { enumerable: true, get: unread });
+		expect(() => inspectTabProvider(createMockAITab(), agent)).not.toThrow();
+	});
 });
 
 describe('tabModelSourceSpec', () => {

@@ -39,8 +39,19 @@ export function inspectTabProvider(
 	tab: ProviderSwitchTab,
 	agent: Omit<ProviderSwitchAgent, 'toolType' | 'aiTabs'> & { toolType: string }
 ): TabProviderInspection {
+	// Only the fields reported below, never the whole agent: this runs once per tab
+	// for every agent in a session list, and the projection copies what it is given.
 	const projected = isValidAgentId(agent.toolType)
-		? projectTabProvider({ ...agent, toolType: agent.toolType, aiTabs: undefined }, tab).agent
+		? projectTabProvider(
+				{
+					toolType: agent.toolType,
+					customModel: agent.customModel,
+					customEffort: agent.customEffort,
+					runOn: agent.runOn,
+					providerOverrides: agent.providerOverrides,
+				},
+				tab
+			).agent
 		: undefined;
 	return {
 		provider: projected?.toolType ?? tab.tabProvider ?? agent.toolType,
