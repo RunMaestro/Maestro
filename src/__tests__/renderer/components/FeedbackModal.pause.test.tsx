@@ -9,7 +9,7 @@
 
 import { StrictMode, useState } from 'react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { FeedbackModal } from '../../../renderer/components/FeedbackModal';
 import {
 	useFeedbackDraftStore,
@@ -392,6 +392,65 @@ describe('FeedbackModal while a restart has paused this window', () => {
 			} finally {
 				rect.mockRestore();
 			}
+		});
+	});
+
+	describe('when Discard closes the modal while a save is in flight', () => {
+		let finishSave: (savedId: string | null) => void;
+		let setHostOpen: (open: boolean) => void;
+
+		/** Unmounts the modal on close and can open it again, the way the app does. */
+		function Host() {
+			const [open, setOpen] = useState(true);
+			setHostOpen = setOpen;
+			return open ? (
+				<FeedbackModal theme={mockTheme} sessions={[]} onClose={() => setOpen(false)} />
+			) : null;
+		}
+
+		beforeEach(() => {
+			saveDraft.mockImplementationOnce(() => new Promise((resolve) => (finishSave = resolve)));
+		});
+
+		const dialog = () => screen.queryByRole('dialog', { name: 'Send Feedback' });
+
+		async function discard() {
+			fireEvent.click(screen.getByRole('button', { name: 'Discard feedback' }));
+			fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+			await waitFor(() => expect(dialog()).toBeNull());
+		}
+
+		async function landSave() {
+			await act(async () => {
+				finishSave('d1');
+				await new Promise((resolve) => setTimeout(resolve, 0));
+			});
+		}
+
+		it('does not leave the picked draft to open in the next modal', async () => {
+			renderWithLayerStack(<Host />);
+			fireEvent.click(screen.getByRole('button', { name: 'View saved drafts' }));
+			fireEvent.click(screen.getAllByTitle('Resume this draft')[1]);
+			await waitFor(() => expect(saveDraft).toHaveBeenCalledTimes(1));
+			await discard();
+
+			await landSave();
+
+			expect(useFeedbackDraftStore.getState().resumeDraftId).toBeNull();
+		});
+
+		it('does not close a modal opened after an earlier Save & Close', async () => {
+			renderWithLayerStack(<Host />);
+			fireEvent.click(screen.getByRole('button', { name: 'Discard feedback' }));
+			fireEvent.click(screen.getByRole('button', { name: 'Save & Close' }));
+			await waitFor(() => expect(saveDraft).toHaveBeenCalledTimes(1));
+			await discard();
+			act(() => setHostOpen(true));
+			expect(dialog()).not.toBeNull();
+
+			await landSave();
+
+			expect(dialog()).not.toBeNull();
 		});
 	});
 

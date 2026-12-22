@@ -137,9 +137,10 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 	const headerActionsRef = useRestartPauseInert<HTMLDivElement>();
 	const draftsListRef = useRestartPauseInert<HTMLDivElement>();
 
-	// Save & Close can unmount the modal while an earlier minimize still waits on
-	// its save, a frame or the animation. Set in the effect body, not only cleared,
-	// because StrictMode runs the cleanup once right after mounting.
+	// Save & Close or Discard can unmount the modal while an earlier action still
+	// waits on its save, or a minimize on a frame or the animation. Set in the
+	// effect body, not only cleared, because StrictMode runs the cleanup once right
+	// after mounting.
 	useLayoutEffect(() => {
 		mountedRef.current = true;
 		return () => {
@@ -257,7 +258,7 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 			const savedId = await saveDraft(activeDraft);
 			// Persist failed: keep the modal open (the editor surfaces the error)
 			// instead of closing and losing the in-memory draft.
-			if (savedId === null || isRestartPaused()) return;
+			if (savedId === null || isRestartPaused() || !mountedRef.current) return;
 		}
 		onClose();
 	}, [onClose]);
@@ -291,7 +292,7 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 				setShowDrafts(false);
 				return;
 			}
-			if (isRestartPaused()) return;
+			if (isRestartPaused() || !mountedRef.current) return;
 		}
 		setShowDrafts(false);
 		useFeedbackDraftStore.getState().requestResume(id);
