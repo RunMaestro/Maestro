@@ -1300,8 +1300,8 @@ export class WebServer {
 				this.callbackRegistry.diffReviewCommand(request),
 			windowCommand: async (request: WindowCommandRequest) =>
 				this.callbackRegistry.windowCommand(request),
-			reorderTab: async (sessionId: string, fromIndex: number, toIndex: number) =>
-				this.callbackRegistry.reorderTab(sessionId, fromIndex, toIndex),
+			reorderTab: async (sessionId: string, tabId: string, toIndex: number) =>
+				this.callbackRegistry.reorderTab(sessionId, tabId, toIndex),
 			toggleBookmark: async (sessionId: string) => this.callbackRegistry.toggleBookmark(sessionId),
 			openFileTab: async (sessionId: string, filePath: string, options: OpenFileTabOptions) =>
 				this.callbackRegistry.openFileTab(sessionId, filePath, options),

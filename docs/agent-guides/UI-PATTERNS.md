@@ -1977,7 +1977,8 @@ blockquote delegates to `<AlertCallout>`. `<Markdown>` wires both automatically
 literal text. Labels, accents, and icon geometry live in
 `components/Markdown/alertMeta.ts` so the React callout and the File Preview
 Fast tier (which emits HTML strings via `markdownFast/alertTagger.ts`) cannot
-drift.
+drift. Both tiers match `ALERT_MARKER_RE`: text after the marker on the same line
+(`> [!WARNING] Revised on Friday`, the Obsidian form) replaces the default label.
 
 Separate engines, intentionally not part of `<Markdown>`: `MarkdownPreviewFast`
 (markdown-it, virtualized for 64KB+ files) and `MobileMarkdownRenderer` (web

@@ -1,13 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { UsageDashboardViewMode as ViewMode } from '../../../../types';
 import { useUIStore } from '../../../../stores/uiStore';
-import { BASE_VIEW_MODE_TABS } from '../constants';
-import type { UsageDashboardTab } from '../types';
+import { buildUsageDashboardTabs, type UsageDashboardTabAvailability } from '../../availableTabs';
 
-interface UseUsageDashboardTabsOptions {
-	cueTabEnabled: boolean;
-	hasAnthropicUsageDetails: boolean;
-	hasCodexUsageDetails: boolean;
+interface UseUsageDashboardTabsOptions extends UsageDashboardTabAvailability {
 	contentRef: RefObject<HTMLDivElement | null>;
 	onViewModeChanged: () => void;
 }
@@ -26,22 +22,11 @@ export function useUsageDashboardTabs({
 	const viewModeRef = useRef(viewMode);
 	viewModeRef.current = viewMode;
 
-	const viewModeTabs = useMemo<UsageDashboardTab[]>(() => {
-		const tabs: UsageDashboardTab[] = [];
-		for (const tab of BASE_VIEW_MODE_TABS) {
-			tabs.push(tab);
-			if (tab.value === 'autorun' && cueTabEnabled) {
-				tabs.push({ value: 'cue', label: 'Cue' });
-			}
-		}
-		if (hasAnthropicUsageDetails) {
-			tabs.push({ value: 'anthropic-usage', label: 'Anthropic Usage' });
-		}
-		if (hasCodexUsageDetails) {
-			tabs.push({ value: 'codex-usage', label: 'OpenAI Usage' });
-		}
-		return tabs;
-	}, [cueTabEnabled, hasAnthropicUsageDetails, hasCodexUsageDetails]);
+	const viewModeTabs = useMemo(
+		() =>
+			buildUsageDashboardTabs({ cueTabEnabled, hasAnthropicUsageDetails, hasCodexUsageDetails }),
+		[cueTabEnabled, hasAnthropicUsageDetails, hasCodexUsageDetails]
+	);
 
 	const switchViewMode = useCallback(
 		(mode: ViewMode) => {

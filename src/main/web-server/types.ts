@@ -19,6 +19,8 @@ import type {
 } from '../../shared/chatShellCommands';
 import type { ReopenClosedTabResult } from '../../shared/reopenClosedTab';
 import type { StarTabResult } from '../../shared/starTab';
+import type { ReorderTabResult } from '../../shared/reorderTab';
+import type { OpenSurfaceResult } from '../../shared/uiSurfaces';
 import type {
 	SteeringCommandRequest,
 	SteeringCommandResult,
@@ -471,9 +473,9 @@ export type DiffReviewCommandCallback = (
 export type WindowCommandCallback = (request: WindowCommandRequest) => Promise<WindowCommandResult>;
 export type ReorderTabCallback = (
 	sessionId: string,
-	fromIndex: number,
+	tabId: string,
 	toIndex: number
-) => Promise<boolean>;
+) => Promise<ReorderTabResult>;
 export type ToggleBookmarkCallback = (sessionId: string) => Promise<boolean>;
 /**
  * Placement for `open_file_tab`. `switchToAgent: false` (`--no-switch`) stays on
@@ -517,7 +519,7 @@ export type OpenDocumentGraphCallback = (params: OpenDocumentGraphParams) => Pro
  * it, already validated against that surface.
  */
 export type OpenModalParams = { surface: string; tab?: string };
-export type OpenModalCallback = (params: OpenModalParams) => Promise<boolean>;
+export type OpenModalCallback = (params: OpenModalParams) => Promise<OpenSurfaceResult>;
 /**
  * Callback type for atomically creating a new AI tab and dispatching a prompt into it.
  * Returns the new tab id alongside success so callers (e.g. `maestro-cli dispatch

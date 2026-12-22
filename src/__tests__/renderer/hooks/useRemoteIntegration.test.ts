@@ -26,6 +26,7 @@ import {
 	noteDesktopAiTabSelection,
 } from '../../../renderer/utils/desktopTabSelectionSync';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
 
 // The planner's verdict is the seam under test: a queued CLI prompt must carry
 // it as the same flags a composer-queued message does.
@@ -106,7 +107,7 @@ describe('useRemoteIntegration', () => {
 		  ) => void | Promise<void>)
 		| undefined;
 	let onRemoteReorderTabHandler:
-		| ((sessionId: string, fromIndex: number, toIndex: number) => void)
+		| ((sessionId: string, tabId: string, toIndex: number, responseChannel: string) => void)
 		| undefined;
 	let onRemoteReopenClosedTabHandler:
 		| ((sessionId: string, background: boolean, responseChannel: string) => void)
@@ -226,6 +227,7 @@ describe('useRemoteIntegration', () => {
 			onRemoteReorderTabHandler = handler;
 			return () => {};
 		}),
+		sendRemoteReorderTabResponse: vi.fn(),
 		onRemoteReopenClosedTab: vi.fn().mockImplementation((handler) => {
 			onRemoteReopenClosedTabHandler = handler;
 			return () => {};
@@ -358,6 +360,7 @@ describe('useRemoteIntegration', () => {
 		onRemoteOpenModal: vi.fn().mockImplementation(() => {
 			return () => {};
 		}),
+		sendRemoteOpenModalResponse: vi.fn(),
 		// Same story for `maestro-cli open-graph`.
 		onRemoteOpenDocumentGraph: vi.fn().mockImplementation(() => {
 			return () => {};
@@ -993,6 +996,41 @@ describe('useRemoteIntegration', () => {
 		});
 	});
 
+	describe('remote tab reorder', () => {
+		it('moves the chip in the strip order, past tabs of other kinds', () => {
+			const session = createMockSession({
+				id: 'session-1',
+				aiTabs: ['a', 'b', 'c'].map((id) => createMockTab({ id })),
+				activeTabId: 'a',
+				filePreviewTabs: [{ id: 'f' }] as unknown as Session['filePreviewTabs'],
+				unifiedTabOrder: [
+					{ type: 'ai', id: 'c' },
+					{ type: 'file', id: 'f' },
+					{ type: 'ai', id: 'a' },
+					{ type: 'ai', id: 'b' },
+				],
+			});
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+			act(() => {
+				onRemoteReorderTabHandler?.('session-1', 'c', 99, 'move-1');
+				onRemoteReorderTabHandler?.('session-1', 'gone', 0, 'move-2');
+			});
+
+			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'session-1');
+			expect(updated?.unifiedTabOrder.map((ref) => ref.id)).toEqual(['f', 'a', 'b', 'c']);
+			expect(mockProcess.sendRemoteReorderTabResponse).toHaveBeenCalledWith('move-1', {
+				success: true,
+				fromIndex: 0,
+				toIndex: 2,
+			});
+			expect(mockProcess.sendRemoteReorderTabResponse).toHaveBeenCalledWith('move-2', {
+				success: false,
+				error: 'Tab not found: gone',
+			});
+		});
+	});
+
 	describe('remote session selection', () => {
 		it('switches to selected session', () => {
 			const session = createMockSession({ id: 'session-1' });
@@ -1005,6 +1043,23 @@ describe('useRemoteIntegration', () => {
 			});
 
 			expect(deps.setActiveSessionId).toHaveBeenCalledWith('session-1');
+		});
+
+		it('leaves the group chat and opens the collapsed group that hides the agent', () => {
+			const session = createMockSession({ id: 'session-1', groupId: 'g1' });
+			const deps = createDeps({ sessions: [session] });
+			useSessionStore.setState({
+				groups: [{ id: 'g1', name: 'Work', emoji: '', collapsed: true }],
+			});
+			useGroupChatStore.getState().setActiveGroupChatId('chat-1');
+
+			renderHook(() => useRemoteIntegration(deps));
+			act(() => {
+				onRemoteSelectSessionHandler?.('session-1');
+			});
+
+			expect(useGroupChatStore.getState().activeGroupChatId).toBeNull();
+			expect(useSessionStore.getState().groups[0].collapsed).toBe(false);
 		});
 
 		it('switches to session and tab when tabId provided', () => {

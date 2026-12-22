@@ -5,6 +5,7 @@ import { FilePreview } from '../../../../renderer/components/FilePreview';
 import { LayerStackProvider } from '../../../../renderer/contexts/LayerStackContext';
 import { mockTheme } from '../../../helpers/mockTheme';
 import { installLocalStorageMock } from '../../../helpers/mockLocalStorage';
+import { useUIStore } from '../../../../renderer/stores/uiStore';
 
 /**
  * Cmd+Left / Cmd+Right walk the file preview's breadcrumb history, and on macOS
@@ -111,5 +112,70 @@ describe('FilePreview breadcrumb keys', () => {
 		fireEvent.keyDown(textarea, { key: 'ArrowLeft', metaKey: true, bubbles: true });
 
 		expect(onNavigateBack).not.toHaveBeenCalled();
+	});
+});
+
+/**
+ * Up / Down scroll the document, but only when no text field holds the caret.
+ * `fireEvent` returns false once a handler calls `preventDefault`, which is
+ * exactly what used to stop the caret from moving.
+ */
+describe('FilePreview text-editing keys', () => {
+	beforeEach(() => {
+		installLocalStorageMock();
+		vi.clearAllMocks();
+		useUIStore.setState({ activeFocus: 'main' });
+	});
+
+	const chords = [
+		{ key: 'ArrowUp' },
+		{ key: 'ArrowDown' },
+		{ key: 'ArrowUp', metaKey: true },
+		{ key: 'ArrowDown', metaKey: true },
+		{ key: 'ArrowUp', altKey: true },
+		{ key: 'ArrowDown', altKey: true },
+	];
+
+	it.each(chords)('scrolls the document on %o when no text field has focus', (chord) => {
+		const { container } = renderPreview();
+		const root = container.firstElementChild as HTMLElement;
+
+		expect(fireEvent.keyDown(root, chord)).toBe(false);
+	});
+
+	it.each(chords)('leaves %o to the caret in a textarea inside the preview', (chord) => {
+		const { container } = renderPreview();
+		const root = container.firstElementChild as HTMLElement;
+		const textarea = document.createElement('textarea');
+		root.appendChild(textarea);
+
+		expect(fireEvent.keyDown(textarea, chord)).toBe(true);
+	});
+
+	it.each(chords)('leaves %o to the caret in the find bar', (chord) => {
+		const { container } = renderPreview();
+		const root = container.firstElementChild as HTMLElement;
+
+		fireEvent.keyDown(root, { key: 'f', metaKey: true });
+
+		expect(fireEvent.keyDown(screen.getByPlaceholderText(/search/i), chord)).toBe(true);
+	});
+
+	it.each([
+		{ key: 'e', ctrlKey: true },
+		{ key: 'k', ctrlKey: true },
+		{ key: 'f', ctrlKey: true },
+		{ key: 'Backspace', metaKey: true },
+		{ key: 'Backspace', altKey: true },
+	])('leaves %o to a text field inside the preview', (chord) => {
+		const { container } = renderPreview({
+			shortcuts: { toggleMarkdownMode: { id: 'toggleMarkdownMode', keys: ['Meta', 'e'] } },
+		});
+		const root = container.firstElementChild as HTMLElement;
+		const textarea = document.createElement('textarea');
+		root.appendChild(textarea);
+
+		expect(fireEvent.keyDown(textarea, chord)).toBe(true);
+		expect(baseProps.setMarkdownEditMode).not.toHaveBeenCalled();
 	});
 });

@@ -38,13 +38,31 @@ describe('Fast tier alert callouts', () => {
 		}
 	});
 
-	// GitHub only treats the marker as an alert when it stands alone on the first
-	// line, and remarkAlert matches that. The tiers must agree.
-	it('leaves a marker with a trailing title as an ordinary blockquote', () => {
-		const out = html('> [!NOTE] with a title\n> Body.\n');
+	// Obsidian style: text after the marker replaces the default label. The Rich
+	// tier does the same through remarkAlert, and the tiers must agree.
+	it('uses a trailing title as the header in place of the label', () => {
+		const out = html('> [!NOTE] With a **bold** title\n> Body.\n');
 
-		expect(out).not.toContain('markdown-alert');
-		expect(out).toContain('[!NOTE] with a title');
+		expect(out).toContain('markdown-alert-note');
+		expect(out).toContain('<span>With a <strong>bold</strong> title</span>');
+		expect(out).toContain('<p>Body.</p>');
+		expect(out).not.toContain('<span>Note</span>');
+		expect(out).not.toContain('[!NOTE]');
+	});
+
+	it('renders a title with no body without an empty paragraph', () => {
+		const out = html('> [!NOTE]- Only a title\n\nAfter.\n');
+
+		expect(out).toContain('<span>Only a title</span>');
+		expect(out).not.toContain('<p></p>');
+		expect(out).toContain('<p>After.</p>');
+	});
+
+	it('does not split a title inside an inline mark that spans two lines', () => {
+		const out = html('> [!NOTE] A **bold\n> run** here\n> Body.\n');
+
+		expect(out).toMatch(/<strong>bold\s+run<\/strong> here<\/span>/);
+		expect(out).toContain('<p>Body.</p>');
 	});
 
 	it('leaves an ordinary blockquote alone', () => {

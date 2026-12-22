@@ -120,6 +120,29 @@ export function tabStripVisibility(
 	return slots.has(stripTabKey(type, tab.id)) ? 'visible' : 'orphaned';
 }
 
+/**
+ * IDs of the AI tabs that have their own chip, in the order the strip draws
+ * them. Hidden tabs and tabs tiled into a group are left out. `aiTabs` keeps
+ * creation order, so an index into it is not a position in the strip.
+ */
+export function standaloneAiTabIds(record: object): string[] {
+	const session = record as TabStripSessionLike;
+	const drawn = asArray(session.aiTabs)
+		.filter((tab) => !!tab && (tab as TabLike).hidden !== true)
+		.map((tab) => (tab as TabLike).id)
+		.filter((id): id is string => typeof id === 'string');
+	if (!Array.isArray(session.unifiedTabOrder)) return drawn;
+	const open = new Set(drawn);
+	const tiled = collectGroupMemberTabKeys(session);
+	return session.unifiedTabOrder
+		.filter((ref) => (ref as { type?: unknown } | null)?.type === 'ai')
+		.map((ref) => (ref as { id?: unknown }).id)
+		.filter(
+			(id): id is string =>
+				typeof id === 'string' && open.has(id) && !tiled.has(stripTabKey('ai', id))
+		);
+}
+
 /** Tabs of each visibility for one agent, per kind. */
 export type TabStripCounts = Record<StripTabType, Record<TabStripVisibility, number>>;
 

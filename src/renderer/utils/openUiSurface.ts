@@ -15,6 +15,11 @@ import { useUIStore } from '../stores/uiStore';
 import { useFeedbackDraftStore } from '../stores/feedbackDraftStore';
 import { notifyToast, useNotificationStore } from '../stores/notificationStore';
 import { resolveUiSurface, resolveUiSurfaceTab } from '../../shared/uiSurfaces';
+import { openLayerIds } from '../services/layerPresence';
+import {
+	isUsageDashboardTabAvailable,
+	loadUsageDashboardTabData,
+} from '../components/UsageDashboard/availableTabs';
 import { isPromptLinksEnabled, openPromptLinks } from '../services/promptLinks';
 import type { SettingsTab, UsageDashboardViewMode } from '../types';
 
@@ -64,7 +69,11 @@ export function openUiSurface(surfaceId: string, tabId?: string): OpenUiSurfaceR
 			// The dashboard reads its initial tab from the UI store on mount, so
 			// setting it first is the deep-link - no prop threading required.
 			if (tab) {
-				useUIStore.getState().setUsageDashboardViewMode(tab.id as UsageDashboardViewMode);
+				const mode = tab.id as UsageDashboardViewMode;
+				if (!isUsageDashboardTabAvailable(mode)) {
+					return { ok: false, error: describeMissingDashboardTab(mode, tab.label) };
+				}
+				useUIStore.getState().setUsageDashboardViewMode(mode);
 			}
 			actions.setUsageDashboardOpen(true);
 			return { ok: true };
@@ -93,4 +102,63 @@ export function openUiSurface(surfaceId: string, tabId?: string): OpenUiSurfaceR
 			useModalStore.getState().openModal(surface.modal as ModalId);
 			return { ok: true };
 	}
+}
+
+/** Why the dashboard has no such tab. It would open on Overview instead, without a word. */
+function describeMissingDashboardTab(mode: UsageDashboardViewMode, label: string): string {
+	if (mode === 'cue') return 'The Cue tab needs Maestro Cue, which is currently off';
+	return `The ${label} tab has no plan usage to show yet. Open the Usage Dashboard without a tab to take a reading`;
+}
+
+/** How long a surface gets to mount. Most are lazy chunks, so the first open is the slow one. */
+const SURFACE_MOUNT_TIMEOUT_MS = 4000;
+const SURFACE_MOUNT_POLL_MS = 50;
+
+function isSurfaceMarkedOpen(modal: string): boolean {
+	if (modal === 'notificationCenter') {
+		return useNotificationStore.getState().notificationCenterOpen;
+	}
+	return useModalStore.getState().isOpen(modal as ModalId);
+}
+
+function setSurfaceClosed(modal: string): void {
+	if (modal === 'notificationCenter') {
+		useNotificationStore.getState().setNotificationCenterOpen(false);
+		return;
+	}
+	useModalStore.getState().closeModal(modal as ModalId);
+}
+
+/**
+ * Open a surface and answer only once it has mounted. A store flag is not proof:
+ * a surface with nothing to draw (no active agent, a chunk that failed to load)
+ * leaves the flag on and the screen unchanged. Every surface registers a layer
+ * when it mounts, so a new layer is the evidence.
+ */
+export async function openUiSurfaceAndConfirm(
+	surfaceId: string,
+	tabId?: string
+): Promise<OpenUiSurfaceResult> {
+	const surface = resolveUiSurface(surfaceId);
+	const before = openLayerIds() ?? [];
+	const wasMarkedOpen = !!surface && isSurfaceMarkedOpen(surface.modal);
+
+	if (surface?.id === 'usage-dashboard' && tabId) {
+		const tab = resolveUiSurfaceTab(surface, tabId);
+		if (tab) await loadUsageDashboardTabData(tab.id as UsageDashboardViewMode);
+	}
+
+	const result = openUiSurface(surfaceId, tabId);
+	if (!surface || !result.ok || (wasMarkedOpen && before.length > 0)) return result;
+
+	const deadline = Date.now() + SURFACE_MOUNT_TIMEOUT_MS;
+	for (;;) {
+		if (openLayerIds()?.some((id) => !before.includes(id))) return result;
+		if (Date.now() >= deadline) break;
+		await new Promise((resolve) => setTimeout(resolve, SURFACE_MOUNT_POLL_MS));
+	}
+	// Clear the flag this call set, or the surface would pop up later on its own.
+	// One that was set before (a parked Feedback draft) is not ours to clear.
+	if (!wasMarkedOpen) setSurfaceClosed(surface.modal);
+	return { ok: false, error: `${surface.label} did not appear on screen` };
 }

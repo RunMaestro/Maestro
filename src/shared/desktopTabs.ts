@@ -82,6 +82,12 @@ export interface DesktopStripTabEntry {
 	target: string | null;
 	/** True for the tab its agent has selected in that kind. */
 	active: boolean;
+	/**
+	 * True for the tab its agent is showing, in place of the AI conversation. Not
+	 * the same as `active`: a terminal stays selected after the user leaves it.
+	 * Absent from a desktop that predates it.
+	 */
+	front?: boolean;
 	visibility: TabStripVisibility;
 }
 

@@ -313,15 +313,15 @@ export function handleReorderTab(
 	message: WebClientMessage
 ): void {
 	const sessionId = message.sessionId as string;
-	const fromIndex = message.fromIndex as number;
-	const toIndex = message.toIndex as number;
+	const tabId = message.tabId as string;
+	const toIndex = message.toIndex;
 	logger.info(
-		`[Web] Received reorder_tab message: session=${sessionId}, from=${fromIndex}, to=${toIndex}`,
+		`[Web] Received reorder_tab message: session=${sessionId}, tab=${tabId}, to=${toIndex}`,
 		LOG_CONTEXT
 	);
 
-	if (!sessionId || fromIndex == null || toIndex == null) {
-		ctx.sendError(client, 'Missing sessionId, fromIndex, or toIndex');
+	if (!sessionId || !tabId || typeof toIndex !== 'number' || !(toIndex >= 0)) {
+		ctx.sendError(client, 'Missing sessionId, tabId, or toIndex');
 		return;
 	}
 
@@ -331,14 +331,13 @@ export function handleReorderTab(
 	}
 
 	ctx.callbacks
-		.reorderTab(sessionId, fromIndex, toIndex)
-		.then((success) => {
+		.reorderTab(sessionId, tabId, toIndex)
+		.then((result) => {
 			ctx.send(client, {
 				type: 'reorder_tab_result',
-				success,
+				...result,
 				sessionId,
-				fromIndex,
-				toIndex,
+				tabId,
 				requestId: message.requestId,
 			});
 		})
@@ -1370,6 +1369,6 @@ export function handleOpenModal(
 
 	ctx.callbacks
 		.openModal({ surface: surface.id, tab: tabId })
-		.then((success) => sendResult(success, success ? undefined : 'Maestro window is not available'))
+		.then((result) => sendResult(result.success, result.error))
 		.catch((error) => sendResult(false, `Failed to open ${surface.label}: ${error.message}`));
 }

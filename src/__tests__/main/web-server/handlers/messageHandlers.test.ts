@@ -171,7 +171,7 @@ function createMockCallbacks(): MessageHandlerCallbacks {
 		closeTab: vi.fn().mockResolvedValue(true),
 		renameTab: vi.fn().mockResolvedValue(true),
 		starTab: vi.fn().mockResolvedValue({ success: true }),
-		reorderTab: vi.fn().mockResolvedValue(true),
+		reorderTab: vi.fn().mockResolvedValue({ success: true, fromIndex: 2, toIndex: 0 }),
 		toggleBookmark: vi.fn().mockResolvedValue(true),
 		openFileTab: vi.fn().mockResolvedValue(true),
 		refreshFileTree: vi.fn().mockResolvedValue(true),
@@ -1373,6 +1373,31 @@ describe('WebSocketMessageHandler', () => {
 			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
 			expect(response.type).toBe('error');
 			expect(response.message).toContain('Missing sessionId or tabId');
+		});
+	});
+
+	describe('Reorder Tab (Web → Desktop)', () => {
+		it('forwards the tab ID and answers with the places the desktop reported', async () => {
+			handler.handleMessage(client, {
+				type: 'reorder_tab',
+				sessionId: 'session-1',
+				tabId: 'tab-1',
+				toIndex: 0,
+				requestId: 'req-move',
+			});
+
+			await vi.waitFor(() => {
+				expect(client.socket.send).toHaveBeenCalled();
+			});
+
+			expect(callbacks.reorderTab).toHaveBeenCalledWith('session-1', 'tab-1', 0);
+			expect(JSON.parse((client.socket.send as any).mock.calls[0][0])).toMatchObject({
+				type: 'reorder_tab_result',
+				success: true,
+				fromIndex: 2,
+				toIndex: 0,
+				requestId: 'req-move',
+			});
 		});
 	});
 

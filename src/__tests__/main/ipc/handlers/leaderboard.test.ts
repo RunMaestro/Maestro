@@ -336,6 +336,7 @@ describe('Leaderboard IPC Handlers', () => {
 				const { body } = await submitAndReadBody();
 
 				expect(body.tokenUsage).toEqual({
+					accountingVersion: 2,
 					inputTokens: 1_400,
 					outputTokens: 600,
 					cacheReadTokens: 20_000,

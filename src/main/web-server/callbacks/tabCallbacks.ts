@@ -7,6 +7,7 @@ import { isWebContentsAvailable } from '../../utils/safe-send';
 import { createKeyedWriteQueue } from '../../utils/atomic-json-store';
 import { normalizeRenameTabResult, type OpenFileTabOptions, type RenameTabResult } from '../types';
 import { requestFromRenderer } from './remoteRequest';
+import { normalizeOpenSurfaceResult, type OpenSurfaceResult } from '../../../shared/uiSurfaces';
 import {
 	normalizeDraftCommandResult,
 	type DraftCommandRequest,
@@ -33,6 +34,7 @@ import {
 	type ReopenClosedTabResult,
 } from '../../../shared/reopenClosedTab';
 import { normalizeStarTabResult, type StarTabResult } from '../../../shared/starTab';
+import { normalizeReorderTabResult, type ReorderTabResult } from '../../../shared/reorderTab';
 
 /**
  * How long a single remote rename may hold its per-tab queue slot without the
@@ -387,19 +389,17 @@ export function registerTabCallbacks(
 		};
 	});
 
-	server.setReorderTabCallback(async (sessionId: string, fromIndex: number, toIndex: number) => {
+	server.setReorderTabCallback(async (sessionId: string, tabId: string, toIndex: number) => {
 		const targetWindow = resolveSessionWindow(sessionId);
-		if (!targetWindow) {
+		if (!targetWindow || !isWebContentsAvailable(targetWindow)) {
 			logger.warn('No owning window is available for reorderTab', 'WebServer');
-			return false;
+			return { success: false, error: 'Maestro window is not available' };
 		}
-
-		if (!isWebContentsAvailable(targetWindow)) {
-			logger.warn('webContents is not available for reorderTab', 'WebServer');
-			return false;
-		}
-		targetWindow.webContents.send('remote:reorderTab', sessionId, fromIndex, toIndex);
-		return true;
+		return requestFromRenderer<ReorderTabResult>(targetWindow, 'remote:reorderTab', {
+			fallback: { success: false, error: 'Maestro did not answer the move request' },
+			parse: normalizeReorderTabResult,
+			args: [sessionId, tabId, toIndex],
+		});
 	});
 
 	server.setToggleBookmarkCallback(async (sessionId: string) => {
@@ -469,15 +469,19 @@ export function registerTabCallbacks(
 
 	server.setOpenModalCallback(async (params) => {
 		const mainWindow = getMainWindow();
-		if (!mainWindow) {
-			logger.warn('mainWindow is null for openModal', 'WebServer');
-			return false;
+		if (!mainWindow || !isWebContentsAvailable(mainWindow)) {
+			logger.warn('No main window is available for openModal', 'WebServer');
+			return { success: false, error: 'Maestro window is not available' };
 		}
-		if (!isWebContentsAvailable(mainWindow)) {
-			logger.warn('webContents is not available for openModal', 'WebServer');
-			return false;
-		}
-		mainWindow.webContents.send('remote:openModal', params);
-		return true;
+		return requestFromRenderer<OpenSurfaceResult>(mainWindow, 'remote:openModal', {
+			// Longer than the renderer's own wait for the surface to mount.
+			timeoutMs: 6000,
+			fallback: {
+				success: false,
+				error: 'Maestro did not confirm in time that it opened. It may still appear.',
+			},
+			parse: normalizeOpenSurfaceResult,
+			args: [params],
+		});
 	});
 }

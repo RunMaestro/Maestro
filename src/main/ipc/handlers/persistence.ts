@@ -42,7 +42,7 @@ import { backupGroupsBeforeWipe } from '../../stores/groups-backup';
 import { backupSessionsBeforeWipe } from '../../stores/sessions-backup';
 import { createKeyedWriteQueue } from '../../utils/atomic-json-store';
 import { clearGhCache } from '../../utils/cliDetection';
-import { mergeUsagePeaks, type UsagePeaks } from '../../../shared/usagePeaks';
+import { mergeLifetimeCounter, mergeUsagePeaks, type UsagePeaks } from '../../../shared/usagePeaks';
 import { mergeAutoRunStats } from '../../../shared/autoRunStatsMerge';
 import { mergeKeyboardMasteryStats } from '../../../shared/keyboardMasteryMerge';
 import { dropOrphanedTabs } from '../../../shared/tabStripMembership';
@@ -456,6 +456,10 @@ export function registerPersistenceHandlers(
 		// invariant and was lost the same way - see src/shared/autoRunStatsMerge.ts.
 		// So was `keyboardMasteryStats` (used shortcuts, levels) - see
 		// src/shared/keyboardMasteryMerge.ts.
+		// `totalActiveTimeMs` (hands-on time) is added to through
+		// `settings:addTotalActiveTimeMs`, but a browser tab still running a build
+		// from before that handler writes its own stale total here. One such write
+		// took a 247 hour counter back to near zero.
 		const toPersist =
 			key === 'usageStats'
 				? mergeUsagePeaks(
@@ -466,7 +470,9 @@ export function registerPersistenceHandlers(
 					? mergeAutoRunStats(settingsStore.get('autoRunStats'), value)
 					: key === 'keyboardMasteryStats'
 						? mergeKeyboardMasteryStats(settingsStore.get('keyboardMasteryStats'), value)
-						: value;
+						: key === 'totalActiveTimeMs'
+							? mergeLifetimeCounter(settingsStore.get('totalActiveTimeMs'), value)
+							: value;
 		try {
 			settingsStore.set(key, toPersist);
 		} catch (err) {

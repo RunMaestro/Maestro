@@ -1,5 +1,10 @@
 import { dispatchToastClickAction } from '../../services/toastClickActions';
-import { jumpToAgent } from '../../services/agentNavigation';
+import {
+	dismissAgentCover,
+	jumpToAgent,
+	revealAgentInSidebar,
+} from '../../services/agentNavigation';
+import { standaloneAiTabIds } from '../../../shared/tabStripMembership';
 import { startNotificationHistorySync } from '../../stores/notificationStore';
 import { performNotificationInboxAction } from '../../services/notificationInbox';
 import { useEffect, useRef } from 'react';
@@ -17,6 +22,7 @@ import {
 	getActiveTab,
 	getRepairedUnifiedTabOrder,
 	hasActiveWizard,
+	moveUnifiedTabToTarget,
 	visibleAiTabs,
 } from '../../utils/tabHelpers';
 import { logger } from '../../utils/logger';
@@ -47,6 +53,7 @@ import {
 	tabStarredRef,
 } from '../../utils/starredSessions';
 import type { StarTabResult } from '../../../shared/starTab';
+import type { ReorderTabResult } from '../../../shared/reorderTab';
 import { formatLogsForClipboard } from '../../utils/contextExtractor';
 import { messagesToLogEntries } from '../../components/AgentSessionsBrowser/utils/messagesToLogEntries';
 import type { SessionMessage } from '../agent/useSessionViewer';
@@ -58,7 +65,8 @@ import {
 	getMovementSnapshot,
 	useMovementStore,
 } from '../../stores/movementStore';
-import { openUiSurface } from '../../utils/openUiSurface';
+import { openUiSurfaceAndConfirm } from '../../utils/openUiSurface';
+import type { OpenSurfaceResult } from '../../../shared/uiSurfaces';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { updateAiTab, updateSessionWith, useSessionStore } from '../../stores/sessionStore';
 import { createKeyedWriteQueue } from '../../../shared/keyedWriteQueue';
@@ -537,8 +545,11 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					return;
 				}
 
-				// Switch to the session (same as clicking in SessionList)
+				// Switch to the session (same as clicking in SessionList), with nothing
+				// left drawn over it and its row on screen.
+				dismissAgentCover();
 				setActiveSessionId(sessionId);
+				revealAgentInSidebar(session);
 
 				// If tabId provided, also switch to that tab
 				if (tabId) {
@@ -1091,14 +1102,28 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 
 		// Handle remote reorder tab from web interface
 		const unsubscribeReorderTab = window.maestro.process.onRemoteReorderTab(
-			(sessionId: string, fromIndex: number, toIndex: number) => {
-				updateSessionWith(sessionId, (s) => {
-					if (!s.aiTabs) return s;
-					const tabs = [...s.aiTabs];
-					const [movedTab] = tabs.splice(fromIndex, 1);
-					tabs.splice(toIndex, 0, movedTab);
-					return { ...s, aiTabs: tabs };
-				});
+			(sessionId: string, tabId: string, toIndex: number, responseChannel: string) => {
+				const reply = (result: ReorderTabResult) =>
+					window.maestro.process.sendRemoteReorderTabResponse(responseChannel, result);
+				const session = sessionsRef.current.find((s) => s.id === sessionId);
+				if (!session?.aiTabs.some((t) => t.id === tabId)) {
+					reply({ success: false, error: `Tab not found: ${tabId}` });
+					return;
+				}
+				// The strip draws `unifiedTabOrder`, so both places are read from it and
+				// never from `aiTabs`.
+				const drawn = standaloneAiTabIds(session);
+				const fromIndex = drawn.indexOf(tabId);
+				if (fromIndex < 0) {
+					reply({
+						success: false,
+						error: `Tab ${tabId} has no place of its own in the tab bar (it is hidden or tiled into a group)`,
+					});
+					return;
+				}
+				const landing = Math.min(toIndex, drawn.length - 1);
+				updateSessionWith(sessionId, (s) => moveUnifiedTabToTarget(s, tabId, drawn[landing]));
+				reply({ success: true, fromIndex, toIndex: landing });
 			}
 		);
 
@@ -1372,10 +1397,20 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 
 	// Handle a remote request to open a modal / dashboard (`maestro-cli open`).
 	// The main process has already validated the surface and tab, so this is a
-	// straight hand-off to the shared opener.
+	// straight hand-off to the shared opener. The caller often cannot see the
+	// screen, so it is told what happened, not that the request arrived.
 	useEffect(() => {
-		const unsubscribe = window.maestro.process.onRemoteOpenModal((params) => {
-			openUiSurface(params.surface, params.tab);
+		const unsubscribe = window.maestro.process.onRemoteOpenModal((params, responseChannel) => {
+			const reply = (result: OpenSurfaceResult) =>
+				window.maestro.process.sendRemoteOpenModalResponse(responseChannel, result);
+			openUiSurfaceAndConfirm(params.surface, params.tab).then(
+				({ ok, error }) => reply({ success: ok, error }),
+				(error) => {
+					logger.error('[useRemoteIntegration] Open surface failed', undefined, error);
+					captureException(error, { extra: { context: 'remoteOpenModal', ...params } });
+					reply({ success: false, error: error instanceof Error ? error.message : String(error) });
+				}
+			);
 		});
 		return () => {
 			unsubscribe();

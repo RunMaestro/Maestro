@@ -54,6 +54,17 @@ describe('FilePreview alert callouts', () => {
 		]);
 	});
 
+	it('renders an Obsidian-style title on the marker line as the callout header', () => {
+		const { container } = renderPreview(
+			'> [!WARNING] Revised on Friday\n> The authors revised it.\n'
+		);
+
+		const callout = container.querySelector('.markdown-alert[data-alert-type="warning"]');
+		expect(callout?.querySelector('.markdown-alert-title')?.textContent).toBe('Revised on Friday');
+		expect(callout?.textContent).toContain('The authors revised it.');
+		expect(container.textContent).not.toContain('[!WARNING]');
+	});
+
 	it('leaves an ordinary blockquote alone', () => {
 		const { container } = renderPreview(ALERT_DOC);
 

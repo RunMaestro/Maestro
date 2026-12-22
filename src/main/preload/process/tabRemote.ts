@@ -13,6 +13,8 @@ import type {
 } from '../../../shared/chatShellCommands';
 import type { ReopenClosedTabResult } from '../../../shared/reopenClosedTab';
 import type { StarTabResult } from '../../../shared/starTab';
+import type { ReorderTabResult } from '../../../shared/reorderTab';
+import type { OpenSurfaceResult } from '../../../shared/uiSurfaces';
 
 export function createTabRemoteApi() {
 	return {
@@ -218,15 +220,25 @@ export function createTabRemoteApi() {
 		},
 
 		/**
-		 * Subscribe to remote reorder tab from web interface
+		 * Subscribe to a remote tab move (`maestro-cli tab move`). A round trip:
+		 * the answer says where the tab was and where it is now, or why it stayed.
 		 */
 		onRemoteReorderTab: (
-			callback: (sessionId: string, fromIndex: number, toIndex: number) => void
+			callback: (sessionId: string, tabId: string, toIndex: number, responseChannel: string) => void
 		): (() => void) => {
-			const handler = (_: unknown, sessionId: string, fromIndex: number, toIndex: number) =>
-				callback(sessionId, fromIndex, toIndex);
+			const handler = (
+				_: unknown,
+				sessionId: string,
+				tabId: string,
+				toIndex: number,
+				responseChannel: string
+			) => callback(sessionId, tabId, toIndex, responseChannel);
 			ipcRenderer.on('remote:reorderTab', handler);
 			return () => ipcRenderer.removeListener('remote:reorderTab', handler);
+		},
+
+		sendRemoteReorderTabResponse: (responseChannel: string, result: ReorderTabResult): void => {
+			ipcRenderer.send(responseChannel, result);
 		},
 
 		/**
@@ -304,14 +316,23 @@ export function createTabRemoteApi() {
 		 * Subscribe to a remote request to open one of the app's modals /
 		 * dashboards (from `maestro-cli open`). `surface` is a `UiSurface.id`
 		 * and `tab` (when present) has already been validated against it in
-		 * the main process.
+		 * the main process. A round trip: the caller is told whether the
+		 * surface appeared, or why it did not.
 		 */
 		onRemoteOpenModal: (
-			callback: (params: { surface: string; tab?: string }) => void
+			callback: (params: { surface: string; tab?: string }, responseChannel: string) => void
 		): (() => void) => {
-			const handler = (_: unknown, params: { surface: string; tab?: string }) => callback(params);
+			const handler = (
+				_: unknown,
+				params: { surface: string; tab?: string },
+				responseChannel: string
+			) => callback(params, responseChannel);
 			ipcRenderer.on('remote:openModal', handler);
 			return () => ipcRenderer.removeListener('remote:openModal', handler);
+		},
+
+		sendRemoteOpenModalResponse: (responseChannel: string, result: OpenSurfaceResult): void => {
+			ipcRenderer.send(responseChannel, result);
 		},
 	};
 }

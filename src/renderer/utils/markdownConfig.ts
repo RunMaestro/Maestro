@@ -478,7 +478,8 @@ export function createMarkdownComponents(options: MarkdownComponentsOptions): Pa
 				return React.createElement(AlertCallout, {
 					type: alertType,
 					theme,
-					children: withReadableTransforms(children),
+					transformText: withReadableTransforms,
+					children,
 				});
 			}
 			return React.createElement(

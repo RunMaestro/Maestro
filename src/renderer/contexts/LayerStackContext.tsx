@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useMemo, ReactNode } from 'react';
 import { useLayerStack as useLayerStackHook, type LayerStackAPI } from '../hooks/ui/useLayerStack';
 import { useLayerSwipeDismiss } from '../hooks/ui/useLayerSwipeDismiss';
+import { registerLayerIdReader } from '../services/layerPresence';
 
 // Create context with null as default (will throw if used outside provider)
 const LayerStackContext = createContext<LayerStackAPI | null>(null);
@@ -54,6 +55,11 @@ export function LayerStackProvider({ children }: LayerStackProviderProps) {
 			window.removeEventListener('keydown', handleEscape, { capture: true });
 		};
 	}, []); // Empty deps - handler uses ref to get latest stack
+
+	useEffect(() => {
+		registerLayerIdReader(() => layerStackRef.current.getLayers().map((layer) => layer.id));
+		return () => registerLayerIdReader(null);
+	}, []);
 
 	// Phones have no Escape key: a swipe down from the top of the screen closes
 	// the top layer through the same path. Inert everywhere else (see the hook).

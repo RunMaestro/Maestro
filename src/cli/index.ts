@@ -2076,7 +2076,10 @@ program
 program
 	.command('focus-agent <agent-id>')
 	.description('Focus (select) an agent in the Maestro desktop UI')
-	.option('--tab <tab-id>', 'Also focus this tab within the agent')
+	.option(
+		'--tab <tab>',
+		'Also focus this AI tab of the agent: its ID, a unique ID prefix, or its name'
+	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((agentId, options) => focusAgent(agentId, options));
 

@@ -187,6 +187,8 @@ import type {
 } from '../../../shared/chatShellCommands';
 import type { ReopenClosedTabResult } from '../../../shared/reopenClosedTab';
 import type { StarTabResult } from '../../../shared/starTab';
+import type { ReorderTabResult } from '../../../shared/reorderTab';
+import type { OpenSurfaceResult } from '../../../shared/uiSurfaces';
 import type {
 	SteeringCommandRequest,
 	SteeringCommandResult,
@@ -599,9 +601,11 @@ export class CallbackRegistry {
 		return this.callbacks.windowCommand(request);
 	}
 
-	async reorderTab(sessionId: string, fromIndex: number, toIndex: number): Promise<boolean> {
-		if (!this.callbacks.reorderTab) return false;
-		return this.callbacks.reorderTab(sessionId, fromIndex, toIndex);
+	async reorderTab(sessionId: string, tabId: string, toIndex: number): Promise<ReorderTabResult> {
+		if (!this.callbacks.reorderTab) {
+			return { success: false, error: 'Tab reordering is not configured' };
+		}
+		return this.callbacks.reorderTab(sessionId, tabId, toIndex);
 	}
 
 	async toggleBookmark(sessionId: string): Promise<boolean> {
@@ -638,8 +642,10 @@ export class CallbackRegistry {
 		this.callbacks.notificationInbox = callback;
 	}
 
-	async openModal(params: OpenModalParams): Promise<boolean> {
-		if (!this.callbacks.openModal) return false;
+	async openModal(params: OpenModalParams): Promise<OpenSurfaceResult> {
+		if (!this.callbacks.openModal) {
+			return { success: false, error: 'Opening modals is not configured' };
+		}
 		return this.callbacks.openModal(params);
 	}
 

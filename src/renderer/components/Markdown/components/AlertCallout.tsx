@@ -5,7 +5,8 @@
  * Presentational only: `remarkAlert` detects the `[!TYPE]` marker and tags the
  * blockquote with a `markdown-alert-<type>` class; the chat + document blockquote
  * renderers extract the type (via `alertTypeFromClassName`) and delegate here,
- * passing the already-transformed body children.
+ * passing the body children. When the author wrote a title, `remarkAlert` puts it
+ * first as a `markdown-alert-title` element, and it replaces the default label.
  *
  * Labels, accents, and icon geometry live in `../alertMeta` because the File
  * Preview Fast tier renders the same callouts as HTML strings and must not
@@ -20,7 +21,7 @@
 
 import React from 'react';
 import type { Theme } from '../../../types';
-import type { AlertType } from '../remarkAlert';
+import { ALERT_TITLE_CLASS, type AlertType } from '../remarkAlert';
 import { ALERT_ICON_NODES, ALERT_LABELS, alertAccent, alertTint } from '../alertMeta';
 
 function AlertIcon({ type, color }: { type: AlertType; color: string }) {
@@ -48,10 +49,31 @@ export interface AlertCalloutProps {
 	type: AlertType;
 	theme: Theme;
 	children: React.ReactNode;
+	/**
+	 * Text transform (search highlight, Bionify) for the title and the body. Passed
+	 * in rather than applied by the caller, because the transform wraps the children
+	 * and would hide the title element from this component.
+	 */
+	transformText?: (children: React.ReactNode) => React.ReactNode;
 }
 
-export function AlertCallout({ type, theme, children }: AlertCalloutProps) {
+function isAlertTitle(child: React.ReactNode): boolean {
+	return (
+		React.isValidElement<{ className?: string }>(child) &&
+		child.props.className === ALERT_TITLE_CLASS
+	);
+}
+
+export function AlertCallout({
+	type,
+	theme,
+	children,
+	transformText = (text) => text,
+}: AlertCalloutProps) {
 	const accent = alertAccent(type, theme);
+	const parts = React.Children.toArray(children);
+	const title = parts.find(isAlertTitle);
+	const body = title ? parts.filter((part) => part !== title) : children;
 
 	return (
 		<div
@@ -77,9 +99,9 @@ export function AlertCallout({ type, theme, children }: AlertCalloutProps) {
 				}}
 			>
 				<AlertIcon type={type} color={accent} />
-				<span>{ALERT_LABELS[type]}</span>
+				{title ? transformText(title) : <span>{ALERT_LABELS[type]}</span>}
 			</div>
-			<div style={{ color: theme.colors.textMain }}>{children}</div>
+			<div style={{ color: theme.colors.textMain }}>{transformText(body)}</div>
 		</div>
 	);
 }

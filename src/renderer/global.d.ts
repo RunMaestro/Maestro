@@ -240,6 +240,7 @@ import type { AccountCommandRequest, AccountCommandResult } from '../shared/agen
 import type { ChatShellCommandRequest, ChatShellCommandResult } from '../shared/chatShellCommands';
 import type { ReopenClosedTabResult } from '../shared/reopenClosedTab';
 import type { StarTabResult } from '../shared/starTab';
+import type { ReorderTabResult } from '../shared/reorderTab';
 import type {
 	SteeringCommandRequest,
 	SteeringCommandResult,
@@ -565,8 +566,9 @@ interface MaestroAPI {
 		) => () => void;
 		sendRemoteDraftCommandResponse: (responseChannel: string, result: DraftCommandResult) => void;
 		onRemoteReorderTab: (
-			callback: (sessionId: string, fromIndex: number, toIndex: number) => void
+			callback: (sessionId: string, tabId: string, toIndex: number, responseChannel: string) => void
 		) => () => void;
+		sendRemoteReorderTabResponse: (responseChannel: string, result: ReorderTabResult) => void;
 		onRemoteToggleBookmark: (callback: (sessionId: string) => void) => () => void;
 		onRemoteOpenFileTab: (
 			callback: (
@@ -587,8 +589,12 @@ interface MaestroAPI {
 				| Promise<import('../shared/notificationInbox').NotificationInboxResult>
 		) => () => void;
 		onRemoteOpenModal: (
-			callback: (params: { surface: string; tab?: string }) => void
+			callback: (params: { surface: string; tab?: string }, responseChannel: string) => void
 		) => () => void;
+		sendRemoteOpenModalResponse: (
+			responseChannel: string,
+			result: import('../shared/uiSurfaces').OpenSurfaceResult
+		) => void;
 		onRemoteOpenDocumentGraph: (
 			callback: (params: {
 				sessionId: string;

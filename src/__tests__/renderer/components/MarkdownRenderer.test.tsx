@@ -1190,12 +1190,14 @@ describe('MarkdownRenderer', () => {
 			expect(container.querySelector('.markdown-alert')).toBeNull();
 		});
 
-		it('does not convert a marker with a trailing inline title (GitHub-strict)', () => {
+		it('shows a trailing inline title in place of the default label', () => {
 			const { container } = renderMd('> [!WARNING] inline title\n> body');
-			expect(container.querySelector('.markdown-alert')).toBeNull();
-			expect(container.querySelector('blockquote')).toBeInTheDocument();
-			// Marker text is preserved verbatim since it was not treated as an alert.
-			expect(container.textContent).toContain('[!WARNING] inline title');
+			const callout = container.querySelector('.markdown-alert[data-alert-type="warning"]');
+			expect(callout).toBeInTheDocument();
+			expect(callout!.querySelector('.markdown-alert-title')?.textContent).toBe('inline title');
+			expect(callout!.textContent).toContain('body');
+			expect(callout!.textContent).not.toContain('Warning');
+			expect(callout!.textContent).not.toContain('[!WARNING]');
 		});
 
 		it('renders inline formatting inside a callout body', () => {

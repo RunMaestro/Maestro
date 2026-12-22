@@ -65,7 +65,11 @@ const SESSIONS = [
 	entry('tab-aaaa', 'agent-1', { active: true, thinking: 'on' }),
 	entry('tab-cccc', 'agent-1'),
 	entry('tab-dddd', 'agent-1'),
-	entry('tab-bbbb', 'agent-2', { active: true, model: 'opus', effort: 'high' }),
+	entry('tab-bbbb', 'agent-2', {
+		active: true,
+		model: 'opus',
+		effort: 'high',
+	}),
 ];
 
 /**
@@ -238,40 +242,43 @@ describe('tab commands', () => {
 		expect(getUnstar().starred).toBe(false);
 	});
 
-	it('tab move derives fromIndex from live tab order, scoped to the owning agent', async () => {
-		const getPayload = mockTab({ success: true });
+	it('tab move names the tab by ID and reports the places the desktop answered', async () => {
+		const getPayload = mockTab({ success: true, fromIndex: 2, toIndex: 0 });
 		await tabMove('tab-dddd', '0', {});
 		const p = getPayload();
-		expect(p.type).toBe('reorder_tab');
-		expect(p.sessionId).toBe('agent-1');
-		// agent-2's tab sits after agent-1's in the flat list; it must not shift
-		// the index that agent-1's own tab bar sees.
-		expect(p.fromIndex).toBe(2);
-		expect(p.toIndex).toBe(0);
+		expect(p).toMatchObject({
+			type: 'reorder_tab',
+			sessionId: 'agent-1',
+			tabId: 'tab-dddd',
+			toIndex: 0,
+		});
+		// The saved listing lags the strip, so no position is taken from it.
+		expect(p.fromIndex).toBeUndefined();
+		expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('from position 2 to 0'));
 	});
 
 	it('tab move accepts "first" and "last"', async () => {
-		const getFirst = mockTab({ success: true });
+		const getFirst = mockTab({ success: true, fromIndex: 2, toIndex: 0 });
 		await tabMove('tab-dddd', 'first', {});
 		expect(getFirst().toIndex).toBe(0);
 
-		const getLast = mockTab({ success: true });
+		const getLast = mockTab({ success: true, fromIndex: 0, toIndex: 2 });
 		await tabMove('tab-aaaa', 'last', {});
-		expect(getLast().toIndex).toBe(2);
+		// The desktop clamps to the last AI tab; the CLI only asks for "past the end".
+		expect(getLast().toIndex).toBeGreaterThan(1000);
+		expect(consoleSpy).toHaveBeenLastCalledWith(expect.stringContaining('to 2'));
 	});
 
-	it('tab move clamps an out-of-range index to the last position', async () => {
-		const getPayload = mockTab({ success: true });
-		await tabMove('tab-aaaa', '99', {});
-		expect(getPayload().toIndex).toBe(2);
-	});
-
-	it('tab move is a no-op when the tab is already at the target position', async () => {
-		const getPayload = mockTab({ success: true });
+	it('tab move says so when the tab was already there', async () => {
+		mockTab({ success: true, fromIndex: 0, toIndex: 0 });
 		await tabMove('tab-aaaa', '0', {});
-		// No reorder_tab message is sent, so nothing is captured.
-		expect(getPayload()).toEqual({});
 		expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('already at position 0'));
+	});
+
+	it('tab move exits non-zero with the reason the desktop gave', async () => {
+		mockTab({ success: false, error: 'Tab tab-aaaa has no place of its own in the tab bar' });
+		await expect(tabMove('tab-aaaa', 'last', {})).rejects.toThrow('__exit__');
+		expect(formatError).toHaveBeenCalledWith(expect.stringContaining('no place of its own'));
 	});
 
 	it('tab move rejects a non-numeric position', async () => {

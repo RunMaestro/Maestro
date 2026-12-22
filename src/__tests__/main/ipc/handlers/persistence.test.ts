@@ -579,6 +579,29 @@ describe('persistence IPC handlers', () => {
 			});
 		});
 
+		// Hands-on time. A browser tab on a build from before
+		// settings:addTotalActiveTimeMs writes its own stale total through here.
+		describe('totalActiveTimeMs total', () => {
+			it.each([
+				['a stale lower total', 1000],
+				['a value that is not a number', Number.NaN],
+			])('keeps the stored total against %s', async (_name, incoming) => {
+				mockSettingsStore.get.mockReturnValue(889_629_000);
+
+				await handlers.get('settings:set')!({} as any, 'totalActiveTimeMs', incoming);
+
+				expect(mockSettingsStore.set).toHaveBeenCalledWith('totalActiveTimeMs', 889_629_000);
+			});
+
+			it('accepts a higher total', async () => {
+				mockSettingsStore.get.mockReturnValue(1000);
+
+				await handlers.get('settings:set')!({} as any, 'totalActiveTimeMs', 31_000);
+
+				expect(mockSettingsStore.set).toHaveBeenCalledWith('totalActiveTimeMs', 31_000);
+			});
+		});
+
 		// autoRunStats is lifetime Conductor time, runs and badges. A Cue credit
 		// applied to a zeroed renderer copy once replaced 1,352 hours with 10.
 		describe('autoRunStats totals', () => {

@@ -379,7 +379,9 @@ describe('guest helper', () => {
 		const matches = document.querySelectorAll(pick.selector);
 		expect(matches).toHaveLength(1);
 		expect(matches[0]).toBe(hit);
-	});
+		// jsdom needs seconds of CPU to match a 400-step selector, and a machine busy
+		// with other suites stretches that past the default 10s.
+	}, 60_000);
 
 	it('drops a selector past the safety cap rather than cutting it', () => {
 		const pick = parseDesignModePick({

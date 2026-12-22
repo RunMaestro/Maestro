@@ -145,8 +145,8 @@ export function createChatMarkdownComponents(
 			const alertType = alertTypeFromClassName(className);
 			if (alertType) {
 				return (
-					<AlertCallout type={alertType} theme={theme}>
-						{withReadableTransforms(children)}
+					<AlertCallout type={alertType} theme={theme} transformText={withReadableTransforms}>
+						{children}
 					</AlertCallout>
 				);
 			}

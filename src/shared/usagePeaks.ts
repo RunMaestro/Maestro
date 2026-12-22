@@ -57,6 +57,15 @@ function toPeak(value: unknown): number {
 }
 
 /**
+ * The larger of a stored and an incoming single lifetime counter, for one kept
+ * under its own setting (`totalActiveTimeMs`, the hands-on time) rather than in
+ * the `usageStats` object.
+ */
+export function mergeLifetimeCounter(stored: unknown, incoming: unknown): number {
+	return Math.max(toPeak(stored), toPeak(incoming));
+}
+
+/**
  * Merge a set of observed values into the stored peaks, keeping the larger of
  * each. Never lowers a stored value and never drops a key.
  */

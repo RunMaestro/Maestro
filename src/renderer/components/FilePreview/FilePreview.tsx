@@ -108,6 +108,7 @@ import { FLOATING_CONTROLS_CLEARANCE_PX } from './shared/floatingControls';
 import { FontScaleControl } from '../ui/FontScaleControl';
 import { useFontScale } from '../../hooks/ui/useFontScale';
 import { isTextInputTarget } from '../../utils/messageScrollNavigation';
+import { isTextEditingKey } from '../../utils/editableTarget';
 import { MarkdownEditor } from './markdownEditor';
 import type { MarkdownEditorHandle } from './markdownEditor';
 import type { EditorSelectionDetails } from './markdownEditor/types';
@@ -1924,6 +1925,10 @@ export const FilePreview = React.memo(
 				// (for overlay mode close behavior)
 				return;
 			}
+
+			// A text field inside the preview (find bar, review comment, editor)
+			// keeps every caret and delete key; none of them may scroll or navigate.
+			if (isTextEditingKey(e)) return;
 
 			if (e.key.toLowerCase() === 'f' && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey) {
 				e.preventDefault();

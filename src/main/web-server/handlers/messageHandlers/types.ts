@@ -1,3 +1,4 @@
+import type { OpenSurfaceResult } from '../../../../shared/uiSurfaces';
 import type {
 	NotificationInboxRequest,
 	NotificationInboxResult,
@@ -53,6 +54,7 @@ import type {
 	ChatShellCommandCallback,
 	ReopenClosedTabCallback,
 	StarTabCallback,
+	ReorderTabCallback,
 	AutoRunSteeringCommandCallback,
 	DiffReviewCommandCallback,
 	DesignPickCommandCallback,
@@ -184,7 +186,7 @@ export interface MessageHandlerCallbacks {
 	diffReviewCommand: DiffReviewCommandCallback;
 	/** `maestro-cli window` - list windows, move an agent or a group between them. */
 	windowCommand: WindowCommandCallback;
-	reorderTab: (sessionId: string, fromIndex: number, toIndex: number) => Promise<boolean>;
+	reorderTab: ReorderTabCallback;
 	toggleBookmark: (sessionId: string) => Promise<boolean>;
 	openFileTab: (
 		sessionId: string,
@@ -206,7 +208,7 @@ export interface MessageHandlerCallbacks {
 	designPickCommand?: DesignPickCommandCallback;
 	/** Open a modal/dashboard by `UiSurface.id`, optionally on a validated tab id. */
 	notificationInbox?: (request: NotificationInboxRequest) => Promise<NotificationInboxResult>;
-	openModal: (params: { surface: string; tab?: string }) => Promise<boolean>;
+	openModal: (params: { surface: string; tab?: string }) => Promise<OpenSurfaceResult>;
 	/** Render the Document Graph over an explicit file set or directory. */
 	openDocumentGraph: (params: {
 		sessionId: string;
