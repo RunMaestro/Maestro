@@ -1,11 +1,11 @@
 ---
-title: Recall design spec
-description: Design record for Recall, the Encore Feature that searches every agent's conversations at once.
+title: Search design spec
+description: Design record for Search (formerly Recall), the built-in search over every agent's conversations.
 ---
 
-# Recall: design spec
+# Search (formerly Recall): design spec
 
-Recall is one search over the conversations of every agent. It is an Encore Feature (`encoreFeatures.recall`, default off). This file records what was decided and why. The user guide is [Recall](./recall.md).
+Search is one search over the conversations of every agent. It shipped as an Encore Feature named Recall (`encoreFeatures.recall`, default off) and is now built in: always on, opened with Opt+Cmd+F, and named Search everywhere a user reads it. Internal names keep `recall` (modal id, shortcut id, files, the `recall_command` wire type) so stored bindings and scripts carry over; `maestro-cli recall` is an alias of `maestro-cli search`, and the persisted `encoreFeatures.recall` key is ignored. This file records what was decided and why; sections below that describe the Encore gate are history. The user guide is [Search](./search.md).
 
 ## Scope of phase 1
 
@@ -89,25 +89,25 @@ Cmd+Enter, or a right-click on a result, opens a menu with exactly four items:
 
 ## Ways in and out
 
-| Way in              | Detail                                                                                                                                                                                               |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Hotkey              | Opt+Cmd+A (`['Alt', 'Meta', 'a']`, id `recall`): "A" for all agents, beside Opt+Cmd+F (this agent's tabs). Not Cmd+Shift+/, which macOS reserves for "Show Help menu" and never delivers to the app. |
-| Command palette     | "Recall: Search All Agents"                                                                                                                                                                          |
-| Hamburger menu      | "Recall", in alphabetical order among the Encore rows (after Quick Chat)                                                                                                                             |
-| Tab-bar search menu | "Search Messages (all agents)", below the existing "(this agent's tabs)" row                                                                                                                         |
-| `UI_SURFACES`       | `recall`, so `maestro-cli open recall` opens it                                                                                                                                                      |
+| Way in              | Detail                                                                                                                                                                                                                                                                                                                                                              |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Hotkey              | Opt+Cmd+F (`['Alt', 'Meta', 'f']`, id `recall`): the step up from Cmd+F (Find in this tab). It took the chord from the retired per-agent cross-tab search, which the Agents facet covers. Stored Recall defaults (Opt+Cmd+A, Opt+Cmd+Shift+A, Cmd+Shift+/) migrate to it. Not Cmd+Shift+/, which macOS reserves for "Show Help menu" and never delivers to the app. |
+| Command palette     | "Search", always present; while the user types, a last row "Search for "<text>"" opens Search on that query                                                                                                                                                                                                                                                         |
+| Hamburger menu      | "Search", always shown, in alphabetical order among the app rows: Process Monitor, Search, Settings, System Logs                                                                                                                                                                                                                                                    |
+| Tab-bar search menu | "Search (all agents)"                                                                                                                                                                                                                                                                                                                                               |
+| `UI_SURFACES`       | `search` (alias `recall`), so `maestro-cli open search` opens it                                                                                                                                                                                                                                                                                                    |
 
 Out: Escape and the `EscCloseButton` pill in the header (`headerVariant="surface"`, the same header as Maestro Cue). The modal remembers its size (`resizeKey`). The left and right columns are resized by their inner edge (`PanelResizeHandle`) and remember their widths (`usePersistedPanelWidth`); `layoutRecallColumns()` fits them to the modal so the results list keeps at least 280 px. The modal first opens at 90% of the window, and until the user drags a column it takes a share of the modal: filters 20%, preview 48%, results the rest. It is click-driven, so its root is `select-none` and the preview pane is `select-text`.
 
-Every entry point exists only while the flag is on. With the flag off Recall renders nothing, registers no shortcut, adds no palette or menu row, and its CLI verbs refuse with the standard Encore message.
+While Recall was an Encore Feature, every entry point existed only while the flag was on. Search is built in, so every entry point is always there.
 
 ## CLI parity
 
-| UI action        | CLI                                                                                                    |
-| ---------------- | ------------------------------------------------------------------------------------------------------ |
-| Search           | `maestro-cli recall search <query> [--regex] [--case-sensitive] [--agent <id>] [--limit <n>] [--json]` |
-| Jump to a result | `maestro-cli recall open <agentId> <tabId> <logId> [--query <q>]` (reopens a closed tab first)         |
-| Open the modal   | `maestro-cli open recall`                                                                              |
+| UI action        | CLI                                                                                             |
+| ---------------- | ----------------------------------------------------------------------------------------------- |
+| Search           | `maestro-cli search <query> [--regex] [--case-sensitive] [--agent <id>] [--limit <n>] [--json]` |
+| Jump to a result | `maestro-cli search open <agentId> <tabId> <logId> [--query <q>]` (reopens a closed tab first)  |
+| Open the modal   | `maestro-cli open search`                                                                       |
 
 Both verbs reach the running desktop over the WebSocket bridge (`recall_command`) and run the same renderer service the modal uses, the same pattern as `maestro-cli tab closed` and `tab reopen`. The search runs where the corpus lives; the CLI never keeps a second copy.
 

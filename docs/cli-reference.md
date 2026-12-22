@@ -1606,13 +1606,13 @@ Revoke a prompt link so it never runs again (accepts a unique id prefix)
 | `--focus`      | Accepted and ignored: revoking changes nothing on screen | -       |
 | `--json`       | Output the revoked link as JSON                          | -       |
 
-## `maestro-cli recall`
+## `maestro-cli search`
 
-Recall: search every agent's messages and jump to one (the modal: `open recall`)
+Search every agent's messages and jump to one (the modal: `open search`)
 
-## `maestro-cli recall search <query...>`
+## `maestro-cli search search <query...>`
 
-Search every agent's messages, newest first; each hit ends with the ids `recall open` takes
+Search every agent's messages, newest first; each hit ends with the ids `search open` takes
 
 | Option                        | Description                                                                                                                                                                         | Default |
 | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
@@ -1624,7 +1624,7 @@ Search every agent's messages, newest first; each hit ends with the ids `recall 
 | `--limit <n>`                 | Most hits to return (default 50, at most 500)                                                                                                                                       | -       |
 | `--json`                      | Output as JSON (for scripting)                                                                                                                                                      | -       |
 
-## `maestro-cli recall open <agentId> <tabId> <logId>`
+## `maestro-cli search open <agentId> <tabId> <logId>`
 
 Jump the desktop to one message, reopening its tab first when it was closed
 
