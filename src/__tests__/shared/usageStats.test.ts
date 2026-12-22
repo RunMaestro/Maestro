@@ -14,6 +14,7 @@ import {
 	aggregateUsage,
 	providersWithoutUsage,
 	resolveSessionRangeUsage,
+	lifetimeTokenTotal,
 } from '../../shared/usageStats';
 import { calculateModelCost, resolveModelPricing } from '../../shared/modelPricing';
 
@@ -176,7 +177,7 @@ describe('aggregateRangeUsage', () => {
 				reported: totals({ inputTokens: 100, costUsd: 5 }),
 				unpriced: totals({ inputTokens: 1_000_000, outputTokens: 500_000 }),
 			},
-			() => 'claude-opus-4-8'
+			() => ({ customModel: 'claude-opus-4-8' })
 		);
 
 		expect(agg.costEstimated).toBe(true);
@@ -249,9 +250,60 @@ describe('aggregateRangeUsage', () => {
 
 	it('lets a known model beat the provider default', () => {
 		const t = totals({ inputTokens: 1_000_000, agentType: 'antigravity' });
-		const agg = aggregateRangeUsage({ agy: t }, () => 'claude-sonnet-4-6');
+		const agg = aggregateRangeUsage({ agy: t }, () => ({
+			toolType: 'antigravity',
+			customModel: 'claude-sonnet-4-6',
+		}));
 
 		expect(agg.costUsd).toBeCloseTo(3, 6);
+	});
+
+	it("ignores the agent's model for rows a different provider recorded", () => {
+		// An agent switched from Codex to Claude Code: its current Claude model
+		// must not decide how its old Codex rows count cache reads.
+		const agg = aggregateRangeUsage(
+			{
+				switched: totals({ inputTokens: 1_000_000, cacheReadTokens: 900_000, agentType: 'codex' }),
+			},
+			() => ({ toolType: 'claude-code', customModel: 'claude-opus-4-8' })
+		);
+
+		expect(agg.inputTokens).toBe(100_000);
+		expect(agg.totalTokens).toBe(1_000_000);
+	});
+
+	it('normalizes each provider part of a switched agent on its own terms', () => {
+		const codex = totals({
+			inputTokens: 1_000_000,
+			cacheReadTokens: 900_000,
+			pricedQueries: 3,
+			agentType: 'codex',
+		});
+		const claude = totals({
+			inputTokens: 100,
+			cacheReadTokens: 5_000,
+			pricedQueries: 1,
+			agentType: 'claude-code',
+		});
+		const agg = aggregateRangeUsage(
+			{
+				switched: totals({
+					inputTokens: 1_000_100,
+					cacheReadTokens: 905_000,
+					pricedQueries: 4,
+					agentType: 'codex',
+					parts: [codex, claude],
+				}),
+			},
+			() => ({ toolType: 'claude-code', customModel: 'claude-opus-4-8' })
+		);
+
+		// Codex: 100K uncached + 900K cached. Claude: 100 input + 5K cached.
+		expect(agg.inputTokens).toBe(100_100);
+		expect(agg.cacheReadInputTokens).toBe(905_000);
+		expect(agg.totalTokens).toBe(1_005_100);
+		expect(agg.pricedQueries).toBe(4);
+		expect(agg.count).toBe(1);
 	});
 });
 
@@ -266,12 +318,19 @@ describe('resolveSessionRangeUsage', () => {
 	};
 
 	it('trusts a reported cost over the rate table', () => {
-		const resolved = resolveSessionRangeUsage({ ...base, costUsd: 7 }, 'claude-opus-4-8');
+		const resolved = resolveSessionRangeUsage(
+			{ ...base, costUsd: 7 },
+			{ customModel: 'claude-opus-4-8' }
+		);
 		expect(resolved).toEqual(expect.objectContaining({ costUsd: 7, estimated: false }));
 	});
 
 	it('reports provider cost only when estimation is off', () => {
-		const resolved = resolveSessionRangeUsage(base, 'claude-opus-4-8', { estimate: false });
+		const resolved = resolveSessionRangeUsage(
+			base,
+			{ customModel: 'claude-opus-4-8' },
+			{ estimate: false }
+		);
 		expect(resolved).toEqual(expect.objectContaining({ costUsd: 0, estimated: false }));
 	});
 
@@ -310,8 +369,42 @@ describe('providersWithoutUsage', () => {
 		expect(providersWithoutUsage({ grok: { count: 0 } }, { a: priced('claude-code') })).toEqual([]);
 	});
 
+	it('counts every provider part of a switched agent as priced', () => {
+		const switched = { ...priced('codex'), parts: [priced('codex'), priced('claude-code')] };
+		expect(
+			providersWithoutUsage({ codex: { count: 4 }, 'claude-code': { count: 2 } }, { a: switched })
+		).toEqual([]);
+	});
+
 	it('answers nothing when the payload carries no provider attribution', () => {
 		const unattributed = { ...priced('x'), agentType: undefined };
 		expect(providersWithoutUsage({ grok: { count: 3 } }, { a: unattributed })).toEqual([]);
+	});
+});
+
+describe('lifetimeTokenTotal', () => {
+	const row = (over: Record<string, unknown>) => ({
+		agentType: 'claude-code',
+		inputTokens: 0,
+		outputTokens: 0,
+		cacheReadTokens: 0,
+		cacheCreationTokens: 0,
+		costUsd: 0,
+		pricedTurns: 1,
+		...over,
+	});
+
+	it('sums every bucket, counting a Codex cache hit once', () => {
+		const total = lifetimeTokenTotal([
+			row({ inputTokens: 10, outputTokens: 20, cacheReadTokens: 300, cacheCreationTokens: 40 }),
+			row({ agentType: 'codex', inputTokens: 1_000, cacheReadTokens: 900, outputTokens: 5 }),
+		]);
+
+		// Claude 370 + Codex (100 uncached + 900 cached + 5 out).
+		expect(total).toBe(370 + 1_005);
+	});
+
+	it('is 0 with nothing recorded', () => {
+		expect(lifetimeTokenTotal([])).toBe(0);
 	});
 });

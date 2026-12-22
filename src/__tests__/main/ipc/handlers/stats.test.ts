@@ -123,6 +123,7 @@ describe('stats IPC handlers', () => {
 			finishAutoRunSession: vi.fn().mockReturnValue(true),
 			getAutoRunTurnsByHour: vi.fn().mockReturnValue([]),
 			getShortcutUsageByShortcut: vi.fn().mockReturnValue([]),
+			getTokenTotalsByAgentType: vi.fn().mockReturnValue([]),
 			insertAutoRunTask: vi.fn().mockReturnValue('autorun-task-id'),
 			getQueryEvents: vi.fn().mockReturnValue([]),
 			getAutoRunSessions: vi.fn().mockReturnValue([]),
@@ -208,6 +209,7 @@ describe('stats IPC handlers', () => {
 				'stats:record-session-created',
 				'stats:record-session-closed',
 				'stats:get-session-lifecycle',
+				'stats:get-token-totals-by-agent-type',
 			];
 
 			for (const channel of expectedChannels) {
@@ -663,6 +665,28 @@ describe('stats IPC handlers', () => {
 				]);
 				expect(mockGetDelegationTotals).toHaveBeenCalledWith('month');
 				expect(mockGetDelegationByDay).toHaveBeenCalledWith('all');
+			});
+		});
+
+		describe('stats:get-token-totals-by-agent-type', () => {
+			it('returns the lifetime per-provider rows from the stats DB', async () => {
+				const rows = [
+					{
+						agentType: 'claude-code',
+						inputTokens: 1_000_000,
+						outputTokens: 500_000,
+						cacheReadTokens: 0,
+						cacheCreationTokens: 0,
+						costUsd: 0,
+						pricedTurns: 1,
+					},
+				];
+				mockStatsDB.getTokenTotalsByAgentType.mockReturnValue(rows);
+
+				await expect(
+					handlers.get('stats:get-token-totals-by-agent-type')!({} as any)
+				).resolves.toEqual(rows);
+				expect(mockStatsDB.getTokenTotalsByAgentType).toHaveBeenCalledTimes(1);
 			});
 		});
 

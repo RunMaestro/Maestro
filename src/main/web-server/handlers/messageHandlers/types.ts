@@ -60,6 +60,7 @@ import type {
 	OpenFileTabOptions,
 } from '../../types';
 import type { DebugPackageDependencies } from '../../../debug-package';
+import type { ConfigureAutoRunConfig } from '../../../../shared/autoRunQueue';
 import type { CueFleetRequest, CueFleetResponse } from '../../../../shared/cue/fleet-summary';
 import type { MediaOpenMode } from '../../../../shared/mediaTypes';
 import type { AgentDelegationNotice } from '../../../../shared/agentDelegation';
@@ -256,31 +257,7 @@ export interface MessageHandlerCallbacks {
 	refreshAutoRunDocs: (sessionId: string, background?: boolean) => Promise<boolean>;
 	configureAutoRun: (
 		sessionId: string,
-		config: {
-			documents: Array<{ filename: string; resetOnCompletion?: boolean }>;
-			prompt?: string;
-			loopEnabled?: boolean;
-			maxLoops?: number;
-			saveAsPlaybook?: string;
-			launch?: boolean;
-			/**
-			 * Per-run model/effort override (CLI `--model` / `--effort`). Wins over the
-			 * session's configured model for this run's spawns only; never written back
-			 * to the session. Absent means "use the agent default".
-			 */
-			model?: string;
-			effort?: string;
-			/** Skip the documents' MAESTRO:MODEL markers for this run (CLI `--ignore-model-hints`). */
-			ignoreModelHints?: boolean;
-			worktree?: {
-				enabled: boolean;
-				path: string;
-				branchName: string;
-				baseBranch: string;
-				createPROnCompletion: boolean;
-				prTargetBranch: string;
-			};
-		}
+		config: ConfigureAutoRunConfig
 	) => Promise<{ success: boolean; playbookId?: string; error?: string }>;
 	/**
 	 * Launch a desktop-owned Goal-Driven Auto Run (`goal-run --visible`). Goal

@@ -1,10 +1,11 @@
 import { randomUUID } from 'crypto';
-import { ipcMain } from 'electron';
+import { ipcMain, type BrowserWindow } from 'electron';
 import type { WebServer } from '../WebServer';
 import type { WebServerFactoryDependencies } from '../web-server-factory';
 import { logger } from '../../utils/logger';
 import { isWebContentsAvailable } from '../../utils/safe-send';
 import { createRemoteRequest } from './remoteRequest';
+import type { ConfigureAutoRunConfig } from '../../../shared/autoRunQueue';
 
 export function registerAutoRunConfigCallbacks(
 	server: WebServer,
@@ -27,42 +28,7 @@ export function registerAutoRunConfigCallbacks(
 		return true;
 	});
 
-	server.setConfigureAutoRunCallback(async (sessionId: string, config: any) => {
-		const mainWindow = getMainWindow();
-		if (!mainWindow) {
-			logger.warn('mainWindow is null for configureAutoRun', 'WebServer');
-			return { success: false, error: 'Main window not available' };
-		}
-
-		return new Promise((resolve) => {
-			const responseChannel = `remote:configureAutoRun:response:${randomUUID()}`;
-			let resolved = false;
-
-			const handleResponse = (_event: Electron.IpcMainEvent, result: any) => {
-				if (resolved) return;
-				resolved = true;
-				clearTimeout(timeoutId);
-				resolve(result || { success: false, error: 'No response' });
-			};
-
-			ipcMain.once(responseChannel, handleResponse);
-			if (!isWebContentsAvailable(mainWindow)) {
-				logger.warn('webContents is not available for configureAutoRun', 'WebServer');
-				ipcMain.removeListener(responseChannel, handleResponse);
-				resolve({ success: false, error: 'Web contents not available' });
-				return;
-			}
-			mainWindow.webContents.send('remote:configureAutoRun', sessionId, config, responseChannel);
-
-			const timeoutId = setTimeout(() => {
-				if (resolved) return;
-				resolved = true;
-				ipcMain.removeListener(responseChannel, handleResponse);
-				logger.warn(`configureAutoRun callback timed out for session ${sessionId}`, 'WebServer');
-				resolve({ success: false, error: 'Timeout' });
-			}, 10000);
-		});
-	});
+	server.setConfigureAutoRunCallback(createConfigureAutoRunBridge(getMainWindow));
 
 	// Goal-Driven Auto Run launched from the CLI (`goal-run --visible`). Uses the
 	// shared remoteRequest round-trip rather than the hand-rolled listener dance
@@ -263,4 +229,54 @@ export function registerAutoRunConfigCallbacks(
 			}, 10000);
 		});
 	});
+}
+
+/**
+ * Hand a `configure_auto_run` request to the renderer and wait for its reply.
+ * Shared by the CLI's WebSocket path and the main-process Auto Run launch queue
+ * (`autorun-launch-queue.ts`), which replays a queued run through the same
+ * renderer entry point a direct `auto-run --launch` uses.
+ */
+export function createConfigureAutoRunBridge(
+	getMainWindow: () => BrowserWindow | null
+): (
+	sessionId: string,
+	config: ConfigureAutoRunConfig
+) => Promise<{ success: boolean; playbookId?: string; error?: string }> {
+	return async (sessionId, config) => {
+		const mainWindow = getMainWindow();
+		if (!mainWindow) {
+			logger.warn('mainWindow is null for configureAutoRun', 'WebServer');
+			return { success: false, error: 'Main window not available' };
+		}
+
+		return new Promise((resolve) => {
+			const responseChannel = `remote:configureAutoRun:response:${randomUUID()}`;
+			let resolved = false;
+
+			const handleResponse = (_event: Electron.IpcMainEvent, result: any) => {
+				if (resolved) return;
+				resolved = true;
+				clearTimeout(timeoutId);
+				resolve(result || { success: false, error: 'No response' });
+			};
+
+			ipcMain.once(responseChannel, handleResponse);
+			if (!isWebContentsAvailable(mainWindow)) {
+				logger.warn('webContents is not available for configureAutoRun', 'WebServer');
+				ipcMain.removeListener(responseChannel, handleResponse);
+				resolve({ success: false, error: 'Web contents not available' });
+				return;
+			}
+			mainWindow.webContents.send('remote:configureAutoRun', sessionId, config, responseChannel);
+
+			const timeoutId = setTimeout(() => {
+				if (resolved) return;
+				resolved = true;
+				ipcMain.removeListener(responseChannel, handleResponse);
+				logger.warn(`configureAutoRun callback timed out for session ${sessionId}`, 'WebServer');
+				resolve({ success: false, error: 'Timeout' });
+			}, 10000);
+		});
+	};
 }

@@ -121,6 +121,9 @@ import { tunnelManager } from './tunnel-manager';
 import { powerManager } from './power-manager';
 import { getHistoryManager } from './history-manager';
 import { initDispatchCallbacks, selectDispatchTargetOutput } from './dispatch-callbacks';
+import { initAutoRunLaunchQueue } from './autorun/autorun-launch-queue';
+import { getAutoRunStateTracker } from './autorun/autorun-state-tracker';
+import { createConfigureAutoRunBridge } from './web-server/callbacks/autoRunConfigCallbacks';
 import { MAX_ENTRIES_PER_SESSION } from '../shared/history';
 import { DEFAULT_CUE_HISTORY_RETENTION_DAYS } from '../shared/cue/retention';
 import { resolveCueTurnSettings } from '../shared/cue/turn-settings';
@@ -1214,6 +1217,31 @@ app
 			logger: {
 				info: (msg, context) => logger.info(msg, context ?? 'DispatchCallback'),
 				warn: (msg, context) => logger.warn(msg, context ?? 'DispatchCallback'),
+			},
+		});
+
+		// maestro-cli auto-run --queue: document runs stacked behind an agent's
+		// current Auto Run, replayed through the same renderer entry point a
+		// direct `auto-run --launch` uses once the run in front of them ends.
+		const autoRunQueueWindow = () => mainWindow;
+		initAutoRunLaunchQueue({
+			tracker: getAutoRunStateTracker(),
+			launch: createConfigureAutoRunBridge(autoRunQueueWindow),
+			notify: ({ agentId, title, message, color }) => {
+				const win = autoRunQueueWindow();
+				if (!win || !isWebContentsAvailable(win)) return;
+				win.webContents.send('remote:notifyToast', {
+					title,
+					message,
+					color,
+					sessionId: agentId,
+					dismissible: true,
+				});
+			},
+			storePath: path.join(app.getPath('userData'), 'autorun-launch-queue.json'),
+			logger: {
+				info: (msg) => logger.info(msg, 'AutoRunQueue'),
+				warn: (msg) => logger.warn(msg, 'AutoRunQueue'),
 			},
 		});
 

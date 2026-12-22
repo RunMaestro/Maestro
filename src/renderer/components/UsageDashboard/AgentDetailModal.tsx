@@ -146,7 +146,7 @@ export const AgentDetailModal = memo(function AgentDetailModal({
 	const rangeUsage = useMemo(() => {
 		const t = data.bySessionTokens?.[session.id];
 		const pricedQueries = t?.pricedQueries ?? 0;
-		const resolved = t ? resolveSessionRangeUsage(t, session.customModel) : null;
+		const resolved = t ? resolveSessionRangeUsage(t, session) : null;
 		return {
 			pricedQueries,
 			total: resolved?.totalTokens ?? 0,
@@ -157,7 +157,7 @@ export const AgentDetailModal = memo(function AgentDetailModal({
 			costEstimated: resolved?.estimated ?? false,
 			note: usageCoverageNote(pricedQueries, aggregates.totalQueries),
 		};
-	}, [data, session.id, session.customModel, aggregates.totalQueries]);
+	}, [data, session, aggregates.totalQueries]);
 
 	// The agent's running lifetime total, accumulated turn by turn since it was
 	// created. Not range-scoped, so it is labelled as lifetime wherever shown.

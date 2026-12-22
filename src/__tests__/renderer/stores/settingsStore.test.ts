@@ -3320,21 +3320,23 @@ describe('settingsStore', () => {
 			);
 		});
 
-		it('totalActiveTimeMs migration: copies from legacy globalStats when standalone field absent', async () => {
+		it('totalActiveTimeMs: leaves legacy globalStats to the main-process migration', async () => {
 			vi.mocked(window.maestro.settings.getAll).mockResolvedValue({
 				globalStats: {
 					totalActiveTimeMs: 60000,
 				},
-				// No standalone totalActiveTimeMs field
 			});
 
 			await loadAllSettings();
 
-			expect(useSettingsStore.getState().totalActiveTimeMs).toBe(60000);
-			expect(window.maestro.settings.set).toHaveBeenCalledWith('totalActiveTimeMs', 60000);
+			expect(useSettingsStore.getState().totalActiveTimeMs).toBe(0);
+			expect(window.maestro.settings.set).not.toHaveBeenCalledWith(
+				'totalActiveTimeMs',
+				expect.anything()
+			);
 		});
 
-		it('totalActiveTimeMs migration: standalone field takes precedence over legacy globalStats', async () => {
+		it('totalActiveTimeMs: reads the standalone field, never legacy globalStats', async () => {
 			vi.mocked(window.maestro.settings.getAll).mockResolvedValue({
 				totalActiveTimeMs: 99000,
 				globalStats: {

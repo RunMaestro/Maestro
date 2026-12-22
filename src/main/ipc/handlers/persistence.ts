@@ -22,6 +22,7 @@ import {
 	isBridgeInvokeEvent,
 } from '../../web-server/handlers/bridgeHandlers';
 import { forgetAgentActors } from '../../web-server/auth/turn-attribution';
+import { getAutoRunLaunchQueue } from '../../autorun/autorun-launch-queue';
 import { screenWebSettingWrite } from '../../../shared/webLogin';
 import { getThemeById } from '../../themes';
 import { WebServer } from '../../web-server';
@@ -808,6 +809,8 @@ export function registerPersistenceHandlers(
 			// A closed agent can never produce another turn, so drop whatever the
 			// spawn path noted about who was driving its tabs.
 			for (const id of removedIds) forgetAgentActors(id);
+			// Nor can it run a queued Auto Run.
+			for (const id of removedIds) getAutoRunLaunchQueue()?.forget(id);
 			broadcastSessionLifecycle(senderWebContentsIdOf(event), {
 				added: sessionsToPersist.filter((s) => !previousMap.has(s.id) && !removeSet.has(s.id)),
 				removedIds,

@@ -83,15 +83,21 @@ describe('AchievementShareButton', () => {
 	const originalImage = global.Image;
 	const fetchImageAsBase64 = vi.fn();
 	let originalFetchImageAsBase64: unknown;
+	const getTokenTotalsByAgentType = vi.fn();
+	let originalGetTokenTotalsByAgentType: unknown;
 
 	beforeEach(() => {
 		vi.clearAllMocks();
 		safeClipboardWriteImageMock.mockResolvedValue(true);
 		saveImageMock.mockResolvedValue({ saved: true, path: '/tmp/share.png' });
 		fetchImageAsBase64.mockResolvedValue(null);
+		getTokenTotalsByAgentType.mockResolvedValue([]);
 		const fs = window.maestro.fs as unknown as Record<string, unknown>;
 		originalFetchImageAsBase64 = fs.fetchImageAsBase64;
 		fs.fetchImageAsBase64 = fetchImageAsBase64;
+		const stats = window.maestro.stats as unknown as Record<string, unknown>;
+		originalGetTokenTotalsByAgentType = stats.getTokenTotalsByAgentType;
+		stats.getTokenTotalsByAgentType = getTokenTotalsByAgentType;
 		(global as typeof globalThis & { Image: typeof MockImage }).Image = MockImage;
 		installCanvasMocks();
 	});
@@ -99,6 +105,8 @@ describe('AchievementShareButton', () => {
 	afterEach(() => {
 		(window.maestro.fs as unknown as Record<string, unknown>).fetchImageAsBase64 =
 			originalFetchImageAsBase64;
+		(window.maestro.stats as unknown as Record<string, unknown>).getTokenTotalsByAgentType =
+			originalGetTokenTotalsByAgentType;
 		global.Image = originalImage;
 	});
 
@@ -216,6 +224,17 @@ describe('AchievementShareButton', () => {
 		// The Usage Dashboard's stats scan takes seconds; a Share clicked before it
 		// finished used to draw the click-time null as "-".
 		const ctx = installCanvasMocks();
+		getTokenTotalsByAgentType.mockResolvedValue([
+			{
+				agentType: 'claude-code',
+				inputTokens: 1_000_000,
+				outputTokens: 500_000,
+				cacheReadTokens: 0,
+				cacheCreationTokens: 0,
+				costUsd: 0,
+				pricedTurns: 1,
+			},
+		]);
 		const completeStats = {
 			totalSessions: 1234,
 			totalMessages: 0,

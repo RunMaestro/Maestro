@@ -4029,6 +4029,10 @@ interface MaestroAPI {
 		getAggregation: (
 			range: 'day' | 'week' | 'month' | 'quarter' | 'year' | 'all'
 		) => Promise<StatsAggregation>;
+		// Lifetime token totals per provider, over every recorded turn.
+		getTokenTotalsByAgentType: () => Promise<
+			import('../shared/leaderboardActivity').AgentTypeTokenTotals[]
+		>;
 		// Interactive vs autonomous (Auto Run + Cue) totals, merged across the
 		// stats DB and the Cue DB. Defaults to all retained history.
 		getDelegationTotals: (

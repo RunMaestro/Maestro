@@ -123,7 +123,15 @@ List agent sessions (most recent first)
 | `-s, --search <keyword>` | Filter sessions by keyword in name or first message    | -       |
 | `--json`                 | Output as JSON (for scripting)                         | -       |
 
-## `maestro-cli list models`
+## `maestro-cli list ssh-remotes`
+
+List all configured SSH remotes
+
+| Option   | Description                          | Default |
+| -------- | ------------------------------------ | ------- |
+| `--json` | Output as JSON lines (for scripting) | -       |
+
+## `maestro-cli list models <provider>`
 
 List the models a provider offers (e.g. opencode, claude-code), as the model pickers see them
 
@@ -132,14 +140,6 @@ List the models a provider offers (e.g. opencode, claude-code), as the model pic
 | `--refresh`         | Re-run discovery past the cache and update every open model picker | -       |
 | `--ssh-remote <id>` | Discover on this SSH remote instead of this machine                | -       |
 | `--json`            | Output as JSON (for scripting)                                     | -       |
-
-## `maestro-cli list ssh-remotes`
-
-List all configured SSH remotes
-
-| Option   | Description                          | Default |
-| -------- | ------------------------------------ | ------- |
-| `--json` | Output as JSON lines (for scripting) | -       |
 
 ## `maestro-cli list terminals`
 
@@ -174,17 +174,18 @@ Show detailed information about a playbook
 
 Run a playbook
 
-| Option              | Description                                                                   | Default |
-| ------------------- | ----------------------------------------------------------------------------- | ------- |
-| `--dry-run`         | Show what would be executed without running                                   | -       |
-| `--no-history`      | Do not write history entries                                                  | -       |
-| `--json`            | Output as JSON lines (for scripting)                                          | -       |
-| `--debug`           | Show detailed debug output for troubleshooting                                | -       |
-| `--verbose`         | Show full prompt sent to agent on each iteration                              | -       |
-| `--no-synopsis`     | Skip synopsis generation after each task (reduces overhead)                   | -       |
-| `--wait`            | Wait for agent to become available if busy                                    | -       |
-| `--model <model>`   | Model to use for this run only, overriding the agent's configured default     | -       |
-| `--effort <effort>` | Reasoning effort for this run only, overriding the agent's configured default | -       |
+| Option                 | Description                                                                                                 | Default |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------- | ------- |
+| `--dry-run`            | Show what would be executed without running                                                                 | -       |
+| `--no-history`         | Do not write history entries                                                                                | -       |
+| `--json`               | Output as JSON lines (for scripting)                                                                        | -       |
+| `--debug`              | Show detailed debug output for troubleshooting                                                              | -       |
+| `--verbose`            | Show full prompt sent to agent on each iteration                                                            | -       |
+| `--no-synopsis`        | Skip synopsis generation after each task (reduces overhead)                                                 | -       |
+| `--wait`               | Wait for agent to become available if busy                                                                  | -       |
+| `--model <model>`      | Model to use for this run only, overriding the agent's configured default                                   | -       |
+| `--effort <effort>`    | Reasoning effort for this run only, overriding the agent's configured default                               | -       |
+| `--ignore-model-hints` | Ignore MAESTRO:MODEL markers in the documents and run every task at --model/--effort (or the agent default) | -       |
 
 ## `maestro-cli goal-run <agent-id> <goal>`
 
@@ -206,22 +207,23 @@ Launch a Goal-Driven Auto Run: pursue a free-text goal until done
 
 Run one or more Auto Run documents headlessly (no saved playbook required)
 
-| Option                  | Description                                                                   | Default |
-| ----------------------- | ----------------------------------------------------------------------------- | ------- |
-| `-a, --agent <id>`      | Target agent by ID or name (use "maestro-cli list agents" to find agents)     | -       |
-| `-p, --prompt <text>`   | Custom prompt for the run (defaults to the Auto Run prompt)                   | -       |
-| `--loop`                | Enable looping                                                                | -       |
-| `--max-loops <n>`       | Maximum loop count (implies --loop)                                           | -       |
-| `--reset-on-completion` | Enable reset-on-completion for all documents                                  | -       |
-| `--dry-run`             | Show what would be executed without running                                   | -       |
-| `--no-history`          | Do not write history entries                                                  | -       |
-| `--json`                | Output as JSON lines (for scripting)                                          | -       |
-| `--debug`               | Show detailed debug output for troubleshooting                                | -       |
-| `--verbose`             | Show full prompt sent to agent on each iteration                              | -       |
-| `--no-synopsis`         | Skip synopsis generation after each task (reduces overhead)                   | -       |
-| `--wait`                | Wait for agent to become available if busy                                    | -       |
-| `--model <model>`       | Model to use for this run only, overriding the agent's configured default     | -       |
-| `--effort <effort>`     | Reasoning effort for this run only, overriding the agent's configured default | -       |
+| Option                  | Description                                                                                                 | Default |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id>`      | Target agent by ID or name (use "maestro-cli list agents" to find agents)                                   | -       |
+| `-p, --prompt <text>`   | Custom prompt for the run (defaults to the Auto Run prompt)                                                 | -       |
+| `--loop`                | Enable looping                                                                                              | -       |
+| `--max-loops <n>`       | Maximum loop count (implies --loop)                                                                         | -       |
+| `--reset-on-completion` | Enable reset-on-completion for all documents                                                                | -       |
+| `--dry-run`             | Show what would be executed without running                                                                 | -       |
+| `--no-history`          | Do not write history entries                                                                                | -       |
+| `--json`                | Output as JSON lines (for scripting)                                                                        | -       |
+| `--debug`               | Show detailed debug output for troubleshooting                                                              | -       |
+| `--verbose`             | Show full prompt sent to agent on each iteration                                                            | -       |
+| `--no-synopsis`         | Skip synopsis generation after each task (reduces overhead)                                                 | -       |
+| `--wait`                | Wait for agent to become available if busy                                                                  | -       |
+| `--model <model>`       | Model to use for this run only, overriding the agent's configured default                                   | -       |
+| `--effort <effort>`     | Reasoning effort for this run only, overriding the agent's configured default                               | -       |
+| `--ignore-model-hints`  | Ignore MAESTRO:MODEL markers in the documents and run every task at --model/--effort (or the agent default) | -       |
 
 ## `maestro-cli clean`
 
@@ -246,37 +248,6 @@ Send a message to an agent and get a JSON response
 | `-r, --read-only`    | Run in read-only/plan mode (agent cannot modify files)                                                                                                                                                                       | -       |
 | `-t, --tab`          | Open/focus the session tab in Maestro desktop                                                                                                                                                                                | -       |
 | `--no-system-prompt` | Skip the Maestro system prompt (agent identity, git branch, history path, conductor profile). Default is to include it for parity with the desktop app.                                                                      | -       |
-
-## `maestro-cli ask <agent-id> <question>`
-
-Ask another agent a question and print its answer (background consult - never touches the target's open conversation)
-
-`ask` and `dispatch` are not interchangeable. `ask` asks a QUESTION: it runs the same
-consult a typed `@mention` runs - a hidden tab on the target, a fresh context, no focus,
-no unread - and prints the answer on stdout. `dispatch` hands over WORK: the prompt lands
-in a real tab, so it appears mid-conversation in whatever the user has open with that
-agent, and you get a tab id back instead of an answer.
-
-| Option                | Description                                                                                                                                                                                                                                | Default |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------- |
-| `--from <agent-id>`   | Your own agent id. Names the consult on the target, keeps continuity across repeat asks, forwards your working directory so it can read your project, and lets Stop cancel the consult                                                     | -       |
-| `--with-context`      | Forward your current transcript as context. Off by default: ask sends a self-contained question in a fresh context                                                                                                                         | -       |
-| `--btw`               | Ask a side question (`/btw`) instead: answered from a throwaway fork of the agent's tab conversation, runs even while that tab is busy, and is never written to it. Claude Code agents only; the answer also shows on that tab's /btw card | -       |
-| `--tab <tab-id>`      | With --btw: the AI tab whose conversation to fork (default: its active tab)                                                                                                                                                                | -       |
-| `--timeout <seconds>` | How long to wait for the answer (min 10, max 3600)                                                                                                                                                                                         | 600     |
-| `--json`              | Output the answer as JSON                                                                                                                                                                                                                  | -       |
-
-```bash
-# Ask another agent how it solved something, from inside your own turn
-maestro-cli ask "Substrate PedTome" "How does your /GUID + password gate work? Is the
-password compared as a hash, and is the cookie the credential or a signed token?" \
-  --from $MY_AGENT_ID
-```
-
-The question must stand on its own - the target sees no transcript unless you pass
-`--with-context`. The exchange is persisted to a hidden consult tab on the target and
-recorded in its History, attributed to `--from`, so the user can read what was asked
-without it ever interrupting them.
 
 ## `maestro-cli dispatch <agent-id> <message>`
 
@@ -321,6 +292,19 @@ Stop a running chat shell command, as the card's Stop button does
 | ---------------- | ----------------------------------------------------- | ------- |
 | `-t, --tab <id>` | AI tab to act on (default: the agent's active AI tab) | -       |
 | `--json`         | Output as JSON                                        | -       |
+
+## `maestro-cli ask <agent-id> <question>`
+
+Ask another agent a question and print its answer (background consult - never touches the target's open conversation)
+
+| Option                | Description                                                                                                                                                                                                                                  | Default |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `--from <agent-id>`   | Your own agent id. Names the consult on the target, keeps continuity across repeat asks, forwards your working directory so it can read your project, and lets Stop cancel the consult. Defaults to the agent this runs under inside Maestro | -       |
+| `--with-context`      | Forward your current transcript as context. Off by default: ask sends a self-contained question in a fresh context                                                                                                                           | -       |
+| `--btw`               | Ask a side question (`/btw`) instead: answered from a throwaway fork of the agent's tab conversation, runs even while that tab is busy, and is never written to it. Claude Code agents only; the answer also shows on that tab's /btw card   | -       |
+| `--tab <tab-id>`      | With --btw: the AI tab whose conversation to fork (default: its active tab)                                                                                                                                                                  | -       |
+| `--timeout <seconds>` | How long to wait for the answer (default 600, min 10, max 3600)                                                                                                                                                                              | -       |
+| `--json`              | Output the answer as JSON                                                                                                                                                                                                                    | -       |
 
 ## `maestro-cli queue`
 
@@ -372,13 +356,36 @@ Move every agent in a group (with subgroups when nesting is on) to another windo
 | `--to <window>` | "new", "main", a window number, a window id, or a window name | -       |
 | `--json`        | Output as JSON                                                | -       |
 
+## `maestro-cli account`
+
+List an agent's provider accounts, or switch the agent to another
+
+## `maestro-cli account list`
+
+List the provider accounts an agent can run as, with who is signed in
+
+| Option             | Description                | Default |
+| ------------------ | -------------------------- | ------- |
+| `-a, --agent <id>` | Agent to list accounts for | -       |
+| `--json`           | Output as JSON             | -       |
+
+## `maestro-cli account switch`
+
+Run an agent as another provider account (no login; open conversations carry over)
+
+| Option              | Description                                         | Default |
+| ------------------- | --------------------------------------------------- | ------- |
+| `-a, --agent <id>`  | Agent to switch                                     | -       |
+| `--to <accountKey>` | Account directory to switch to (see `account list`) | -       |
+| `--json`            | Output as JSON                                      | -       |
+
 ## `maestro-cli snooze`
 
 Park a tab until later, and manage what is parked
 
 ## `maestro-cli snooze tab <tab-id> <when>`
 
-Snooze a tab or tiled group until &lt;when&gt; (e.g. 2h, tomorrow, "next fri 3pm")
+Snooze a tab or tiled group until &lt;when> (e.g. 2h, tomorrow, "next fri 3pm")
 
 | Option                     | Description                                                                                                     | Default |
 | -------------------------- | --------------------------------------------------------------------------------------------------------------- | ------- |
@@ -432,10 +439,10 @@ Move a snooze to a new time, optionally rewriting its note or wake prompt
 
 Snoozes that have already resolved - woken, unsnoozed, or dismissed
 
-| Option        | Description                            | Default |
-| ------------- | -------------------------------------- | ------- |
-| `--limit <n>` | Only show the newest &lt;n&gt; entries | -       |
-| `--json`      | Output as JSON                         | -       |
+| Option        | Description                         | Default |
+| ------------- | ----------------------------------- | ------- |
+| `--limit <n>` | Only show the newest &lt;n> entries | -       |
+| `--json`      | Output as JSON                      | -       |
 
 ## `maestro-cli drafts`
 
@@ -459,7 +466,7 @@ Replace a draft's text (accepts a unique tab id prefix; images and picks stay)
 | `-a, --agent <id>` | Agent that owns the tab         | -       |
 | `--json`           | Output the edited draft as JSON | -       |
 
-## `maestro-cli drafts send [tab-ids...]`
+## `maestro-cli drafts send [tab-ids]`
 
 Send drafts to their own tabs, queued behind any work the agent has
 
@@ -469,7 +476,7 @@ Send drafts to their own tabs, queued behind any work the agent has
 | `-a, --agent <id>` | Only act on drafts in this agent          | -       |
 | `--json`           | Output as JSON                            | -       |
 
-## `maestro-cli drafts delete [tab-ids...]`
+## `maestro-cli drafts delete [tab-ids]`
 
 Discard drafts: their text, staged images and Design Mode picks
 
@@ -502,7 +509,7 @@ List open desktop AI tabs and their tab/session IDs
 | `--include-hidden` | Also list hidden tabs (consults) the tab bar does not show                                             | -       |
 | `--hidden`         | List only hidden tabs (consults and other tabs the tab bar does not show)                              | -       |
 | `--all`            | List every tab, visible, hidden, and orphaned (no tab-strip slot), with a visibility field             | -       |
-| `--type <kind>`    | Which tabs: ai (default), file, browser, terminal, or all. Non-AI tabs are listed under "tabs" in JSON | `ai`    |
+| `--type <kind>`    | Which tabs: ai (default), file, browser, terminal, or all. Non-AI tabs are listed under "tabs" in JSON | `"ai"`  |
 | `--json`           | Output as JSON (for scripting)                                                                         | -       |
 
 ## `maestro-cli session show <tab-id>`
@@ -802,23 +809,37 @@ Refresh Auto Run documents in the Maestro desktop app
 
 Configure and optionally launch an auto-run with documents
 
-| Option                        | Description                                                                                                             | Default |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------- |
-| `-a, --agent <id>`            | Target agent by ID (use "maestro-cli list agents" to find IDs)                                                          | -       |
-| `-p, --prompt <text>`         | Custom prompt for the auto-run                                                                                          | -       |
-| `--loop`                      | Enable looping                                                                                                          | -       |
-| `--max-loops <n>`             | Maximum loop count (implies --loop)                                                                                     | -       |
-| `--save-as <name>`            | Save as a playbook with this name (don't launch)                                                                        | -       |
-| `--launch`                    | Start the auto-run immediately (default: just configure)                                                                | -       |
-| `--reset-on-completion`       | Enable reset-on-completion for all documents                                                                            | -       |
-| `--worktree`                  | Run the auto-run inside a git worktree (requires --launch, --branch, --worktree-path)                                   | -       |
-| `--branch <name>`             | Branch name for the worktree (created if it does not exist)                                                             | -       |
-| `--base-branch <name>`        | Ref the new branch should be based on when it does not yet exist (e.g. "rc" or "main"). Defaults to the main repo HEAD. | -       |
-| `--worktree-path <path>`      | Filesystem path for the worktree (must be a sibling of the repo)                                                        | -       |
-| `--create-pr`                 | Open a GitHub PR when the auto-run completes successfully                                                               | -       |
-| `--pr-target-branch <branch>` | Target branch for the PR (defaults to the repo default branch)                                                          | -       |
-| `--model <model>`             | Model to use for this run only, overriding the agent's configured default                                               | -       |
-| `--effort <effort>`           | Reasoning effort for this run only, overriding the agent's configured default                                           | -       |
+| Option                        | Description                                                                                                               | Default |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id>`            | Target agent by ID (use "maestro-cli list agents" to find IDs)                                                            | -       |
+| `-p, --prompt <text>`         | Custom prompt for the auto-run                                                                                            | -       |
+| `--loop`                      | Enable looping                                                                                                            | -       |
+| `--max-loops <n>`             | Maximum loop count (implies --loop)                                                                                       | -       |
+| `--save-as <name>`            | Save as a playbook with this name (don't launch)                                                                          | -       |
+| `--launch`                    | Start the auto-run immediately (default: just configure)                                                                  | -       |
+| `--reset-on-completion`       | Enable reset-on-completion for all documents                                                                              | -       |
+| `--worktree`                  | Run the auto-run inside a git worktree (requires --launch, --branch, --worktree-path)                                     | -       |
+| `--branch <name>`             | Branch name for the worktree (created if it does not exist)                                                               | -       |
+| `--base-branch <name>`        | Ref the new branch should be based on when it does not yet exist (e.g. "rc" or "main"). Defaults to the main repo HEAD.   | -       |
+| `--worktree-path <path>`      | Filesystem path for the worktree (must be a sibling of the repo)                                                          | -       |
+| `--create-pr`                 | Open a GitHub PR when the auto-run completes successfully                                                                 | -       |
+| `--pr-target-branch <branch>` | Target branch for the PR (defaults to the repo default branch)                                                            | -       |
+| `--model <model>`             | Model to use for this run only, overriding the agent's configured default                                                 | -       |
+| `--effort <effort>`           | Reasoning effort for this run only, overriding the agent's configured default                                             | -       |
+| `--ignore-model-hints`        | Ignore MAESTRO:MODEL markers in the documents and run every task at --model/--effort (or the agent default)               | -       |
+| `--queue`                     | Launch now if the agent is idle, otherwise queue behind its current Auto Run (implies --launch; list with auto-run-queue) | -       |
+
+## `maestro-cli auto-run-queue`
+
+List the Auto Runs queued behind an agent's current run, or remove, clear, or resume them
+
+| Option               | Description                                                                                        | Default |
+| -------------------- | -------------------------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id>`   | Target agent ID (list: omit to show every agent with a queue)                                      | -       |
+| `--remove <queueId>` | Remove one queued run by its queue ID (or a unique prefix)                                         | -       |
+| `--clear`            | Remove every queued run for the agent                                                              | -       |
+| `--resume`           | Release a held queue (after a Stop or a failed launch) and start the next run if the agent is idle | -       |
+| `--json`             | Output as JSON (for scripting)                                                                     | -       |
 
 ## `maestro-cli stop-auto-run`
 
@@ -1166,6 +1187,14 @@ List all Cue subscriptions across agents
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
 
+## `maestro-cli cue status`
+
+Show whether the Cue engine is running, stopped, or blocked by a lease
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
 ## `maestro-cli cue model <subscription-name>`
 
 Show or set the model tier, exact model, and effort a Cue subscription runs at (no setting flag = show)
@@ -1208,7 +1237,7 @@ List Cue pipelines with their owning agent, group, and suspended state
 | `-g, --group <id-or-name>` | Only pipelines owned by an agent in this Left Bar group | -       |
 | `--json`                   | Output as JSON (for scripting)                          | -       |
 
-## `maestro-cli cue suspend [pipelines...]`
+## `maestro-cli cue suspend [pipelines]`
 
 Switch off every subscription of the named pipelines, or of every pipeline an agent or group owns
 
@@ -1219,7 +1248,7 @@ Switch off every subscription of the named pipelines, or of every pipeline an ag
 | `--dry-run`                | Show which pipelines would change without writing anything      | -       |
 | `--json`                   | Output as JSON (for scripting)                                  | -       |
 
-## `maestro-cli cue resume [pipelines...]`
+## `maestro-cli cue resume [pipelines]`
 
 Switch every subscription of the named pipelines back on, or of every pipeline an agent or group owns
 
@@ -1229,6 +1258,16 @@ Switch every subscription of the named pipelines back on, or of every pipeline a
 | `-g, --group <id-or-name>` | Resume every pipeline owned by an agent in this Left Bar group | -       |
 | `--dry-run`                | Show which pipelines would change without writing anything     | -       |
 | `--json`                   | Output as JSON (for scripting)                                 | -       |
+
+## `maestro-cli cue fleet`
+
+The Cue Dashboard: runs per hour over the last day, the next fires, what triggers what, and what needs attention
+
+| Option          | Description                                                           | Default |
+| --------------- | --------------------------------------------------------------------- | ------- |
+| `--hour <hour>` | List what ran in one local hour (0-23, or a timestamp)                | -       |
+| `--heartbeats`  | Count time.heartbeat runs too (hidden by default, like the Dashboard) | -       |
+| `--json`        | Output as JSON (for scripting)                                        | -       |
 
 ## `maestro-cli cue activity`
 
@@ -1411,27 +1450,28 @@ Print the full command reference (Markdown, or --format json)
 
 Create a new agent in the Maestro desktop app
 
-| Option                            | Description                                                                                                 | Default         |
-| --------------------------------- | ----------------------------------------------------------------------------------------------------------- | --------------- |
-| `-d, --cwd <path>`                | Working directory for the agent                                                                             | -               |
-| `-t, --type <type>`               | Agent type (claude-code, codex, opencode, factory-droid, copilot-cli, antigravity, gemini-cli, qwen3-coder) | `"claude-code"` |
-| `-g, --group <id>`                | Group ID to assign the agent to                                                                             | -               |
-| `--nudge <message>`               | Nudge message appended to every user message                                                                | -               |
-| `--new-session-message <message>` | Message prefixed to first message in new sessions                                                           | -               |
-| `--custom-path <path>`            | Custom binary path for the agent                                                                            | -               |
-| `--custom-args <args>`            | Custom CLI arguments for the agent                                                                          | -               |
-| `--env <KEY=VALUE>`               | Environment variable (repeatable)                                                                           | `[]`            |
-| `--model <model>`                 | Model override (e.g., sonnet, opus)                                                                         | -               |
-| `--effort <level>`                | Effort/reasoning level override                                                                             | -               |
-| `--context-window <size>`         | Context window size in tokens                                                                               | -               |
-| `--provider-path <path>`          | Custom provider path                                                                                        | -               |
-| `--ssh-remote <id>`               | SSH remote ID for remote execution                                                                          | -               |
-| `--ssh-cwd <path>`                | Working directory on the SSH remote (the agent runs there; defaults to --cwd)                               | -               |
-| `--sync-history-to-remote <bool>` | Sync history entries to .maestro/history/ on the remote host (true/false; requires --ssh-remote)            | -               |
-| `--auto-run-folder <path>`        | Path to the agent Auto Run / playbooks folder (overrides the default &lt;cwd>/.maestro/playbooks)           | -               |
-| `--background`                    | Create the agent without selecting it (Left Bar selection stays put)                                        | -               |
-| `--focus`                         | Select the new agent after creating it (default)                                                            | -               |
-| `--json`                          | Output as JSON (for scripting)                                                                              | -               |
+| Option                             | Description                                                                                                                                                                                     | Default         |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
+| `-d, --cwd <path>`                 | Working directory for the agent                                                                                                                                                                 | -               |
+| `-t, --type <type>`                | Agent type (claude-code, codex, opencode, factory-droid, copilot-cli, antigravity, gemini-cli, qwen3-coder)                                                                                     | `"claude-code"` |
+| `-g, --group <id>`                 | Group ID to assign the agent to                                                                                                                                                                 | -               |
+| `--nudge <message>`                | Nudge message appended to every user message                                                                                                                                                    | -               |
+| `--new-session-message <message>`  | Message prefixed to first message in new sessions                                                                                                                                               | -               |
+| `--custom-path <path>`             | Custom binary path for the agent                                                                                                                                                                | -               |
+| `--custom-args <args>`             | Custom CLI arguments for the agent                                                                                                                                                              | -               |
+| `--env <KEY=VALUE>`                | Environment variable (repeatable)                                                                                                                                                               | `[]`            |
+| `--model <model>`                  | Model override (e.g., sonnet, opus)                                                                                                                                                             | -               |
+| `--effort <level>`                 | Effort/reasoning level override                                                                                                                                                                 | -               |
+| `--cyber-access-program <program>` | Codex Cyber Access Program every turn requests: default (follow config.toml) \| standard (Daybreak off) \| daybreak_blue \| daybreak_red (Codex agents only; Daybreak needs account enrollment) | -               |
+| `--context-window <size>`          | Context window size in tokens                                                                                                                                                                   | -               |
+| `--provider-path <path>`           | Custom provider path                                                                                                                                                                            | -               |
+| `--ssh-remote <id>`                | SSH remote ID for remote execution                                                                                                                                                              | -               |
+| `--ssh-cwd <path>`                 | Working directory on the SSH remote (the agent runs there; defaults to --cwd)                                                                                                                   | -               |
+| `--sync-history-to-remote <bool>`  | Sync history entries to .maestro/history/ on the remote host (true/false; requires --ssh-remote)                                                                                                | -               |
+| `--auto-run-folder <path>`         | Path to the agent Auto Run / playbooks folder (overrides the default &lt;cwd>/.maestro/playbooks)                                                                                               | -               |
+| `--background`                     | Create the agent without selecting it (Left Bar selection stays put)                                                                                                                            | -               |
+| `--focus`                          | Select the new agent after creating it (default)                                                                                                                                                | -               |
+| `--json`                           | Output as JSON (for scripting)                                                                                                                                                                  | -               |
 
 ## `maestro-cli create-group <name>`
 
@@ -1505,28 +1545,29 @@ Remove an agent from the Maestro desktop app
 
 Update an existing agent's group, working directory, and per-agent settings
 
-| Option                            | Description                                                                                    | Default |
-| --------------------------------- | ---------------------------------------------------------------------------------------------- | ------- |
-| `-g, --group <id>`                | Move the agent to this group (use "none" to ungroup; supports partial IDs)                     | -       |
-| `-d, --cwd <path>`                | Change the agent's working directory (resolved to absolute; agent must be stopped)             | -       |
-| `--ssh-remote <id>`               | Set the SSH remote for remote execution (use "none" to revert to local; agent must be stopped) | -       |
-| `--ssh-cwd <path>`                | Working directory override on the SSH remote                                                   | -       |
-| `--sync-history-to-remote <bool>` | Sync history entries to .maestro/history/ on the remote host (true/false)                      | -       |
-| `--nudge <message>`               | Nudge message appended to every message (empty string clears)                                  | -       |
-| `--new-session-message <message>` | Message prefixed to the first message of new sessions (empty string clears)                    | -       |
-| `--custom-path <path>`            | Override the agent binary path (empty string clears)                                           | -       |
-| `--custom-args <args>`            | Custom CLI arguments for the agent (empty string clears)                                       | -       |
-| `--env <KEY=VALUE>`               | Set an environment variable (repeatable; replaces the env map)                                 | `[]`    |
-| `--clear-env`                     | Clear all per-agent environment variables                                                      | -       |
-| `--model <model>`                 | Model override (e.g. sonnet, opus; empty string clears)                                        | -       |
-| `--effort <level>`                | Effort/reasoning level override (empty string clears)                                          | -       |
-| `--context-window <size>`         | Context window size in tokens (0 or "none" clears)                                             | -       |
-| `--token-source <mode>`           | Claude token source: api \| tui \| dynamic (Claude Code agents only)                           | -       |
-| `--maestro-p-path <path>`         | Override the maestro-p binary path (empty string clears)                                       | -       |
-| `--bookmark <bool>`               | Bookmark the agent in the Left Bar (true/false)                                                | -       |
-| `--provider <type>`               | Switch the agent provider (resets tabs + clears provider config; requires --force)             | -       |
-| `--force`                         | Confirm a destructive change (required for --provider)                                         | -       |
-| `--json`                          | Output as JSON (for scripting)                                                                 | -       |
+| Option                             | Description                                                                                                                                                                                             | Default |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `-g, --group <id>`                 | Move the agent to this group (use "none" to ungroup; supports partial IDs)                                                                                                                              | -       |
+| `-d, --cwd <path>`                 | Change the agent's working directory (resolved to absolute; agent must be stopped)                                                                                                                      | -       |
+| `--ssh-remote <id>`                | Set the SSH remote for remote execution (use "none" to revert to local; agent must be stopped)                                                                                                          | -       |
+| `--ssh-cwd <path>`                 | Working directory override on the SSH remote                                                                                                                                                            | -       |
+| `--sync-history-to-remote <bool>`  | Sync history entries to .maestro/history/ on the remote host (true/false)                                                                                                                               | -       |
+| `--nudge <message>`                | Nudge message appended to every message (empty string clears)                                                                                                                                           | -       |
+| `--new-session-message <message>`  | Message prefixed to the first message of new sessions (empty string clears)                                                                                                                             | -       |
+| `--custom-path <path>`             | Override the agent binary path (empty string clears)                                                                                                                                                    | -       |
+| `--custom-args <args>`             | Custom CLI arguments for the agent (empty string clears)                                                                                                                                                | -       |
+| `--env <KEY=VALUE>`                | Set an environment variable (repeatable; replaces the env map)                                                                                                                                          | `[]`    |
+| `--clear-env`                      | Clear all per-agent environment variables                                                                                                                                                               | -       |
+| `--model <model>`                  | Model override (e.g. sonnet, opus; empty string clears)                                                                                                                                                 | -       |
+| `--effort <level>`                 | Effort/reasoning level override (empty string clears)                                                                                                                                                   | -       |
+| `--cyber-access-program <program>` | Codex Cyber Access Program every turn requests: default (clears; follow config.toml) \| standard (Daybreak off) \| daybreak_blue \| daybreak_red (Codex agents only; Daybreak needs account enrollment) | -       |
+| `--context-window <size>`          | Context window size in tokens (0 or "none" clears)                                                                                                                                                      | -       |
+| `--token-source <mode>`            | Claude token source: api \| tui \| dynamic (Claude Code agents only)                                                                                                                                    | -       |
+| `--maestro-p-path <path>`          | Override the maestro-p binary path (empty string clears)                                                                                                                                                | -       |
+| `--bookmark <bool>`                | Bookmark the agent in the Left Bar (true/false)                                                                                                                                                         | -       |
+| `--provider <type>`                | Switch the agent provider (resets tabs + clears provider config; requires --force)                                                                                                                      | -       |
+| `--force`                          | Confirm a destructive change (required for --provider)                                                                                                                                                  | -       |
+| `--json`                           | Output as JSON (for scripting)                                                                                                                                                                          | -       |
 
 ## `maestro-cli rename-agent <agent-id> <new-name>`
 
@@ -1741,64 +1782,29 @@ Create a new SSH remote configuration
 | `--set-default`            | Set as the global default SSH remote                                         | -       |
 | `--json`                   | Output as JSON (for scripting)                                               | -       |
 
-`--ssh-option` passes an option straight to `ssh -o`, overriding Maestro's own
-defaults. It is how a host behind a tunnel is reached without a setting per
-transport - a `ProxyCommand` through tailcat, cloudflared or Teleport, a
-`ProxyJump` bastion, or simply a `ConnectTimeout` longer than the default 10
-seconds. Because a command-line `-o` outranks `~/.ssh/config`, this is also the
-only way to change one of those defaults. `RequestTTY` is reserved: Maestro
-derives it per command from whether the agent speaks stream-json, and a forced
-TTY corrupts that stream.
-
-```bash
-maestro-cli create-ssh-remote "Tunnelled box" \
-  --host tailcat-devbox \
-  --ssh-option "ProxyCommand=/opt/homebrew/bin/tailcat tcXXXX 22" \
-  --ssh-option ConnectTimeout=45
-```
-
 ## `maestro-cli update-ssh-remote <remote-id>`
 
 Update an existing SSH remote configuration
 
-| Option                       | Description                                                    | Default |
-| ---------------------------- | -------------------------------------------------------------- | ------- |
-| `-n, --name <name>`          | Display name                                                   | -       |
-| `-H, --host <host>`          | SSH hostname, IP, or SSH config Host pattern                   | -       |
-| `-p, --port <port>`          | SSH port                                                       | -       |
-| `-u, --username <user>`      | SSH username (empty string clears it)                          | -       |
-| `-k, --key <path>`           | Path to private key file (empty string clears it)              | -       |
-| `--env <KEY=VALUE>`          | Remote environment variable, merged with existing (repeatable) | `[]`    |
-| `--clear-env`                | Remove all remote environment variables before applying --env  | -       |
-| `--disable-env <KEY>`        | Switch an env var off, keeping its value (repeatable)          | `[]`    |
-| `--enable-env <KEY>`         | Switch a previously disabled env var back on (repeatable)      | `[]`    |
-| `--ssh-option <KEY=VALUE>`   | Extra ssh -o option, merged with existing (repeatable)         | `[]`    |
-| `--clear-ssh-options`        | Remove all extra ssh -o options before applying --ssh-option   | -       |
-| `--disable-ssh-option <KEY>` | Switch an ssh -o option off, keeping its value (repeatable)    | `[]`    |
-| `--enable-ssh-option <KEY>`  | Switch a disabled ssh -o option back on (repeatable)           | `[]`    |
-| `--ssh-config <bool>`        | Use ~/.ssh/config for connection settings (true/false)         | -       |
-| `--enabled <bool>`           | Enable or disable this remote (true/false)                     | -       |
-| `--set-default`              | Set as the global default SSH remote                           | -       |
-| `--json`                     | Output as JSON (for scripting)                                 | -       |
-
-Only the fields you pass are changed. `--env` and `--ssh-option` MERGE into what
-is already there, so editing one option does not silently drop the rest; pair
-them with `--clear-env` / `--clear-ssh-options` to start from empty.
-
-`--disable-*` and `--enable-*` are the CLI's spelling of the eye button in the
-SSH remote dialog: the entry keeps its value but stops being passed to `ssh`.
-Disable is applied before enable, so one command can swap which of two keys is
-live. A key that is in neither list is ignored rather than created. Both
-`--clear-*` flags wipe the disabled entries too, since "remove all" that left
-switched-off values behind would leave state a later `--enable-*` could bring
-back.
-
-With `--json`, the output carries `sshOptions` (this remote's overrides),
-`sshOptionsDisabled` / `remoteEnvDisabled` (what is switched off and available
-to turn back on), and `resolvedSshOptions` (the full set `ssh` will actually
-receive, defaults included) - the last is the one that answers "did my
-`ConnectTimeout` take effect?", and disabled entries are deliberately absent
-from it. `list ssh-remotes --json` reports the same fields.
+| Option                       | Description                                                     | Default |
+| ---------------------------- | --------------------------------------------------------------- | ------- |
+| `-n, --name <name>`          | Display name                                                    | -       |
+| `-H, --host <host>`          | SSH hostname, IP, or SSH config Host pattern                    | -       |
+| `-p, --port <port>`          | SSH port                                                        | -       |
+| `-u, --username <user>`      | SSH username (empty string clears it)                           | -       |
+| `-k, --key <path>`           | Path to private key file (empty string clears it)               | -       |
+| `--env <KEY=VALUE>`          | Remote environment variable, merged with existing (repeatable)  | `[]`    |
+| `--clear-env`                | Remove all remote environment variables before applying --env   | -       |
+| `--disable-env <KEY>`        | Switch an env var off, keeping its value (repeatable)           | `[]`    |
+| `--enable-env <KEY>`         | Switch a previously disabled env var back on (repeatable)       | `[]`    |
+| `--ssh-option <KEY=VALUE>`   | Extra ssh -o option, merged with existing (repeatable)          | `[]`    |
+| `--clear-ssh-options`        | Remove all extra ssh -o options before applying --ssh-option    | -       |
+| `--disable-ssh-option <KEY>` | Switch an ssh -o option off, keeping its value (repeatable)     | `[]`    |
+| `--enable-ssh-option <KEY>`  | Switch a previously disabled ssh -o option back on (repeatable) | `[]`    |
+| `--ssh-config <bool>`        | Use ~/.ssh/config for connection settings (true/false)          | -       |
+| `--enabled <bool>`           | Enable or disable this remote (true/false)                      | -       |
+| `--set-default`              | Set as the global default SSH remote                            | -       |
+| `--json`                     | Output as JSON (for scripting)                                  | -       |
 
 ## `maestro-cli remove-ssh-remote <remote-id>`
 
@@ -1812,26 +1818,15 @@ Remove an SSH remote configuration
 
 Test an SSH remote connection and report what the remote answered
 
-Dials the remote with the same options an agent spawn uses and prints the
-remote's hostname, so a wrong `ProxyCommand` is caught at setup rather than
-surfacing later as an agent that will not start. Works with the desktop closed.
-
 | Option                  | Description                                          | Default |
 | ----------------------- | ---------------------------------------------------- | ------- |
 | `-a, --agent <command>` | Also check whether this binary is on the remote PATH | -       |
-| `--timeout <seconds>`   | Give up after this many seconds                      | `60`    |
+| `--timeout <seconds>`   | Give up after this many seconds (default: 60)        | -       |
 | `--json`                | Output as JSON (for scripting)                       | -       |
 
 ## `maestro-cli ssh-remote-status`
 
 List SSH remotes the running app holds as unreachable, or re-check one (the dialog's "Check Now")
-
-When a remote stops answering, the desktop shows one "Can't reach ... over SSH"
-dialog for it and probes it every 30 seconds until it returns. This reads that
-state from the running app. `--check` probes the remote now; when the host
-answers, the dialog closes in every window. Exits 2 when the checked remote is
-still unreachable. Needs the desktop running; use `test-ssh-remote` when it is
-not.
 
 | Option                | Description                                               | Default |
 | --------------------- | --------------------------------------------------------- | ------- |

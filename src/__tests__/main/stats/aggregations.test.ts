@@ -876,6 +876,66 @@ describe('getAggregatedStats', () => {
 				},
 			});
 		});
+
+		it('keeps a switched agent provider parts apart, labeled with the busiest', async () => {
+			const today = toLocalYmd(Date.now());
+			const { getAggregatedStats } = await loadAggregations();
+			const { db } = createAggregationDb({
+				perAgent: [
+					agentRow({
+						session_id: 'switched',
+						date: today,
+						agent_type: 'codex',
+						input_tokens: 1000,
+						cache_read_tokens: 900,
+						priced_queries: 3,
+					}),
+					agentRow({
+						session_id: 'switched',
+						date: today,
+						agent_type: 'claude-code',
+						input_tokens: 5,
+						cache_read_tokens: 50,
+						priced_queries: 1,
+					}),
+				],
+			});
+
+			const stats = getAggregatedStats(db, 'week', Date.now());
+
+			const codex = {
+				inputTokens: 1000,
+				outputTokens: 0,
+				cacheReadTokens: 900,
+				cacheCreationTokens: 0,
+				costUsd: 0,
+				pricedQueries: 3,
+				agentType: 'codex',
+			};
+			const claude = {
+				inputTokens: 5,
+				outputTokens: 0,
+				cacheReadTokens: 50,
+				cacheCreationTokens: 0,
+				costUsd: 0,
+				pricedQueries: 1,
+				agentType: 'claude-code',
+			};
+			expect(stats.bySessionTokens).toEqual({
+				switched: {
+					inputTokens: 1005,
+					outputTokens: 0,
+					cacheReadTokens: 950,
+					cacheCreationTokens: 0,
+					costUsd: 0,
+					pricedQueries: 4,
+					agentType: 'codex',
+					parts: [codex, claude],
+				},
+			});
+			// Two provider rows for one day and source still make one day.
+			expect(stats.bySessionByDay.switched).toEqual([{ date: today, count: 2, duration: 2000 }]);
+		});
 	});
 
 	describe('duration percentiles', () => {

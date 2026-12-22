@@ -51,6 +51,11 @@ import {
 } from './queue/queueDrag';
 import { ResizeHandles } from './ui/ResizeHandles';
 import { AgentScopeToggle, type AgentScope } from './queue/AgentScopeToggle';
+import { HelpHoverIcon } from './ui/HelpHoverIcon';
+
+/** How the queue behaves, shown from the help icon in the scope bar. */
+const EXECUTION_QUEUE_HELP =
+	'Up/Down selects a message, Enter opens its actions. Drag and drop to reorder, or Send Now to run one out of turn. Items are otherwise processed sequentially per agent to prevent file conflicts.';
 
 interface ExecutionQueueBrowserProps {
 	isOpen: boolean;
@@ -390,6 +395,14 @@ export function ExecutionQueueBrowser({
 					cycleShortcutEnabled={
 						!actionMenuOpen && !editing && !forceSendConfirm && !showForcedParallelRequired
 					}
+					trailing={
+						<HelpHoverIcon
+							theme={theme}
+							label={EXECUTION_QUEUE_HELP}
+							ariaLabel="How the execution queue works"
+							testId="execution-queue-help"
+						/>
+					}
 				/>
 
 				{/* Queue List */}
@@ -494,16 +507,6 @@ export function ExecutionQueueBrowser({
 							</div>
 						))
 					)}
-				</div>
-
-				{/* Footer */}
-				<div
-					className="px-4 py-3 border-t text-xs"
-					style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
-				>
-					Up/Down selects a message, Enter opens its actions. Drag and drop to reorder, or Send Now
-					to run one out of turn. Items are otherwise processed sequentially per agent to prevent
-					file conflicts.
 				</div>
 			</div>
 

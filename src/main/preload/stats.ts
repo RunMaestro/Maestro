@@ -32,6 +32,7 @@ export type {
 	StatsAggregation,
 } from '../../shared/stats-types';
 import type { TokenUsageQuery, TokenUsageAggregate } from '../../shared/tokenUsage';
+import type { AgentTypeTokenTotals } from '../../shared/leaderboardActivity';
 export type { TokenUsageQuery, TokenUsageAggregate } from '../../shared/tokenUsage';
 import type { DelegationDay, DelegationTotals } from '../../shared/delegation';
 export type { DelegationDay, DelegationTotals } from '../../shared/delegation';
@@ -122,6 +123,10 @@ export function createStatsApi() {
 		getAggregation: (
 			range: 'day' | 'week' | 'month' | 'quarter' | 'year' | 'all'
 		): Promise<StatsAggregation> => ipcRenderer.invoke('stats:get-aggregation', range),
+
+		// Lifetime token totals per provider, over every recorded turn.
+		getTokenTotalsByAgentType: (): Promise<AgentTypeTokenTotals[]> =>
+			ipcRenderer.invoke('stats:get-token-totals-by-agent-type'),
 
 		// Interactive vs autonomous (Auto Run + Cue) totals. Merges the stats DB
 		// and the Cue DB in the main process; defaults to all retained history,

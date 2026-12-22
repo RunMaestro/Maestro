@@ -2253,18 +2253,10 @@ export async function loadAllSettings(): Promise<void> {
 
 		// --- Stats objects (merge with defaults to pick up new fields) ---
 
-		// Standalone totalActiveTimeMs: migrate from legacy globalStats if needed
+		// Hands-on time recorded before the setting split is folded in by the
+		// main-process `migrateLegacyHandsOnTime`, before this read.
 		if (allSettings['totalActiveTimeMs'] !== undefined) {
 			patch.totalActiveTimeMs = allSettings['totalActiveTimeMs'] as number;
-		} else {
-			// One-time migration: copy from globalStats.totalActiveTimeMs if it exists and is > 0
-			const legacyGlobalStats = allSettings['globalStats'] as
-				| { totalActiveTimeMs?: number }
-				| undefined;
-			if (legacyGlobalStats?.totalActiveTimeMs && legacyGlobalStats.totalActiveTimeMs > 0) {
-				patch.totalActiveTimeMs = legacyGlobalStats.totalActiveTimeMs;
-				window.maestro.settings.set('totalActiveTimeMs', legacyGlobalStats.totalActiveTimeMs);
-			}
 		}
 
 		if (allSettings['delegationMilestone'] !== undefined) {

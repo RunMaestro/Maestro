@@ -63,4 +63,27 @@ describe('HoverTooltip', () => {
 			Object.defineProperty(window, 'innerWidth', { value: original, configurable: true });
 		}
 	});
+
+	// A toolbar the user tabs through must not flash a tooltip on every stop, so
+	// focus only opens one when the caller asks for it (a help icon does).
+	it('opens on focus only when openOnFocus is set', () => {
+		const { unmount } = render(
+			<HoverTooltip theme={mockTheme} label="Plain">
+				<button>trigger</button>
+			</HoverTooltip>
+		);
+		fireEvent.focus(screen.getByText('trigger'));
+		expect(screen.queryByRole('tooltip')).toBeNull();
+		unmount();
+
+		render(
+			<HoverTooltip theme={mockTheme} label="Focusable" openOnFocus tooltipId="tip-1">
+				<button>trigger</button>
+			</HoverTooltip>
+		);
+		fireEvent.focus(screen.getByText('trigger'));
+		expect(screen.getByRole('tooltip').id).toBe('tip-1');
+		fireEvent.blur(screen.getByText('trigger'));
+		expect(screen.queryByRole('tooltip')).toBeNull();
+	});
 });

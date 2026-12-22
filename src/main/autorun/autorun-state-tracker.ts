@@ -27,14 +27,23 @@ export interface AutoRunTrackedState {
 	completedTasks?: number;
 	totalTasksAcrossAllDocs?: number;
 	completedTasksAcrossAllDocs?: number;
+	/** The user asked the run to stop (Stop, or Abort on an error pause). */
+	isStopping?: boolean;
 }
 
 export interface AutoRunFinalPayload {
 	tasksCompleted?: number;
 	tasksTotal?: number;
+	/**
+	 * True when the run ended because the user stopped or aborted it, not because
+	 * it ran out of work. Read from the last state broadcast before the edge: the
+	 * renderer keeps `isStopping` set from the Stop press until the run clears.
+	 */
+	stopped?: boolean;
 }
 
 type FinalListener = (agentId: string, payload: AutoRunFinalPayload) => void;
+type StartListener = (agentId: string) => void;
 
 export class AutoRunStateTracker {
 	private states = new Map<string, AutoRunTrackedState>();
@@ -43,6 +52,7 @@ export class AutoRunStateTracker {
 	/** Claims that have not yet been promoted by a renderer state broadcast. */
 	private provisionalStarts = new Set<string>();
 	private listeners = new Set<FinalListener>();
+	private startListeners = new Set<StartListener>();
 
 	/**
 	 * Record the latest Auto Run state for an agent. `null` means "no Auto Run"
@@ -63,7 +73,10 @@ export class AutoRunStateTracker {
 
 		this.states.set(agentId, state);
 		if (state.isRunning) {
-			if (!wasRunning) this.runningSince.set(agentId, Date.now());
+			if (!wasRunning) {
+				this.runningSince.set(agentId, Date.now());
+				this.emitStart(agentId);
+			}
 		} else {
 			this.runningSince.delete(agentId);
 		}
@@ -87,6 +100,7 @@ export class AutoRunStateTracker {
 		this.states.set(agentId, { isRunning: true });
 		this.runningSince.set(agentId, Date.now());
 		this.provisionalStarts.add(agentId);
+		this.emitStart(agentId);
 		return true;
 	}
 
@@ -122,6 +136,16 @@ export class AutoRunStateTracker {
 		return () => this.listeners.delete(listener);
 	}
 
+	/**
+	 * Subscribe to the not-running -> running edge: a renderer claimed the agent
+	 * for a new run, or a running state arrived with no claim before it. Returns
+	 * an unsubscribe fn.
+	 */
+	onStart(listener: StartListener): () => void {
+		this.startListeners.add(listener);
+		return () => this.startListeners.delete(listener);
+	}
+
 	/** Forget an agent entirely (agent deleted). Does not emit an edge. */
 	clear(agentId: string): void {
 		this.states.delete(agentId);
@@ -141,6 +165,7 @@ export class AutoRunStateTracker {
 				: state?.totalTasks !== undefined
 					? { tasksTotal: state.totalTasks }
 					: {}),
+			...(state?.isStopping ? { stopped: true } : {}),
 		};
 		for (const listener of this.listeners) {
 			try {
@@ -151,6 +176,18 @@ export class AutoRunStateTracker {
 				// discarding it.
 				void captureException(error instanceof Error ? error : new Error(String(error)), {
 					extra: { area: 'autorun-state-tracker', hook: 'onFinal', agentId },
+				});
+			}
+		}
+	}
+
+	private emitStart(agentId: string): void {
+		for (const listener of this.startListeners) {
+			try {
+				listener(agentId);
+			} catch (error) {
+				void captureException(error instanceof Error ? error : new Error(String(error)), {
+					extra: { area: 'autorun-state-tracker', hook: 'onStart', agentId },
 				});
 			}
 		}

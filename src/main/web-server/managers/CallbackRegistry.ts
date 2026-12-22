@@ -203,6 +203,7 @@ import type {
 import type { GroupAppearance, GroupUpdateRequest } from '../../../shared/groupAppearance';
 import type { CadenzaPayload } from '../../../shared/cadenza-types';
 import type { MovementPayload, MovementStateSnapshot } from '../../../shared/movement-types';
+import type { ConfigureAutoRunConfig } from '../../../shared/autoRunQueue';
 
 const LOG_CONTEXT = 'CallbackRegistry';
 
@@ -767,26 +768,7 @@ export class CallbackRegistry {
 
 	async configureAutoRun(
 		sessionId: string,
-		config: {
-			documents: Array<{ filename: string; resetOnCompletion?: boolean }>;
-			prompt?: string;
-			loopEnabled?: boolean;
-			maxLoops?: number;
-			saveAsPlaybook?: string;
-			launch?: boolean;
-			/** Per-run model/effort override - wins over the session model for this run only. */
-			model?: string;
-			effort?: string;
-			/** Skip the documents' MAESTRO:MODEL markers for this run (CLI `--ignore-model-hints`). */
-			ignoreModelHints?: boolean;
-			worktree?: {
-				enabled: boolean;
-				path: string;
-				branchName: string;
-				createPROnCompletion: boolean;
-				prTargetBranch: string;
-			};
-		}
+		config: ConfigureAutoRunConfig
 	): Promise<{ success: boolean; playbookId?: string; error?: string }> {
 		if (!this.callbacks.configureAutoRun) return { success: false, error: 'Not configured' };
 		return this.callbacks.configureAutoRun(sessionId, config);

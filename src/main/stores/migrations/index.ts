@@ -18,6 +18,7 @@ import type { MaestroSettings } from '../types';
 import { migrateAdaptiveModeDefault } from './adaptive-mode-default';
 import { migrateApiModeDefault } from './api-mode-default';
 import { migrateCodexCyberAccessArgs } from './codex-cyber-access-args';
+import { migrateLegacyHandsOnTime } from './legacy-hands-on-time';
 import { migratePlaybooksFolder } from './playbooks-folder';
 
 /**
@@ -47,6 +48,12 @@ export function runSettingsMigrations(store: Store<MaestroSettings>): void {
 		migratePlaybooksFolder(store);
 	} catch (error) {
 		logger.error('Playbooks folder migration failed', 'Migration', error);
+	}
+
+	try {
+		migrateLegacyHandsOnTime(store);
+	} catch (error) {
+		logger.error('Legacy hands-on time migration failed', 'Migration', error);
 	}
 
 	try {

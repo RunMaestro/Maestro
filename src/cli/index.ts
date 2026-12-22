@@ -64,6 +64,7 @@ import { doctor } from './commands/doctor';
 import { completions } from './commands/completions';
 import { reference } from './commands/reference';
 import { autoRun } from './commands/auto-run';
+import { autoRunQueue } from './commands/auto-run-queue';
 import { cueTrigger } from './commands/cue-trigger';
 import { cueList } from './commands/cue-list';
 import { cueStatus } from './commands/cue-status';
@@ -1244,7 +1245,27 @@ program
 		'--ignore-model-hints',
 		'Ignore MAESTRO:MODEL markers in the documents and run every task at --model/--effort (or the agent default)'
 	)
+	.option(
+		'--queue',
+		'Launch now if the agent is idle, otherwise queue behind its current Auto Run (implies --launch; list with auto-run-queue)'
+	)
 	.action(autoRun);
+
+// Auto Run queue - the runs `auto-run --queue` stacked behind an agent's current run.
+program
+	.command('auto-run-queue')
+	.description(
+		"List the Auto Runs queued behind an agent's current run, or remove, clear, or resume them"
+	)
+	.option('-a, --agent <id>', 'Target agent ID (list: omit to show every agent with a queue)')
+	.option('--remove <queueId>', 'Remove one queued run by its queue ID (or a unique prefix)')
+	.option('--clear', 'Remove every queued run for the agent')
+	.option(
+		'--resume',
+		'Release a held queue (after a Stop or a failed launch) and start the next run if the agent is idle'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(autoRunQueue);
 
 // Auto Run control commands - stop a run and recover from an error pause. These
 // complement `auto-run` (which launches) for full lifecycle control.

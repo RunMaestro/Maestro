@@ -43,6 +43,7 @@ import {
 	UsageExportResult,
 } from '../../../shared/stats-types';
 import type { DelegationDay, DelegationTotals } from '../../../shared/delegation';
+import type { AgentTypeTokenTotals } from '../../../shared/leaderboardActivity';
 import type { TokenUsageQuery } from '../../../shared/tokenUsage';
 import { getTokenUsageAggregate } from '../../stats/token-usage/token-usage-accessor';
 import {
@@ -294,6 +295,16 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 			const db = getStatsDB();
 			return db.getAggregatedStats(range);
 		})
+	);
+
+	// Lifetime token totals per provider, over every recorded turn. The same
+	// rows the leaderboard submits; the share card's Total Tokens reads them.
+	ipcMain.handle(
+		'stats:get-token-totals-by-agent-type',
+		withIpcErrorLogging(
+			handlerOpts('getTokenTotalsByAgentType'),
+			async (): Promise<AgentTypeTokenTotals[]> => getStatsDB().getTokenTotalsByAgentType()
+		)
 	);
 
 	// Interactive vs autonomous (Auto Run + Cue) split for the delegation

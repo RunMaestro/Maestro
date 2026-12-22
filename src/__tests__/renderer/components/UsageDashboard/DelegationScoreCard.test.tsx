@@ -15,7 +15,7 @@ import { mockTheme } from '../../../helpers/mockTheme';
 import type { DelegationTotals } from '../../../../shared/delegation';
 
 vi.mock('lucide-react', () => ({
-	Info: () => <span data-testid="info-icon" />,
+	HelpCircle: () => <span data-testid="help-icon" />,
 	Rocket: () => <span data-testid="rocket-icon" />,
 }));
 

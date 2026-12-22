@@ -19,6 +19,7 @@ import { Share2, Copy, Download, Check } from 'lucide-react';
 import type { Theme, AutoRunStats, MaestroUsageStats, LeaderboardRegistration } from '../types';
 import { getBadgeForTime, formatCumulativeTime } from '../constants/conductorBadges';
 import { formatTokensCompact } from '../utils/formatters';
+import { lifetimeTokenTotal } from '../../shared/usageStats';
 import maestroWandIcon from '../assets/icon-wand.png';
 import { safeClipboardWriteImage } from '../utils/clipboard';
 import { flashCopiedToClipboard } from '../utils/flashCopiedToClipboard';
@@ -119,6 +120,22 @@ async function loadImage(url: string): Promise<HTMLImageElement | null> {
 	} catch (error) {
 		logger.error('Failed to load image:', undefined, error);
 		return null;
+	}
+}
+
+/**
+ * Every token Maestro has recorded, from the stats DB, normalized the way the
+ * Usage Dashboard normalizes it. Not the transcript scan (`globalStats`): that
+ * scan sees only transcripts still on disk (Claude Code deletes them after 30
+ * days by default) and its input/output fields leave out cache tokens, which
+ * are most of an agent's traffic. 0 when the read fails, which draws "-".
+ */
+async function loadLifetimeTokens(): Promise<number> {
+	try {
+		return lifetimeTokenTotal(await window.maestro.stats.getTokenTotalsByAgentType());
+	} catch (error) {
+		logger.warn('Share card: lifetime token totals unavailable', undefined, error);
+		return 0;
 	}
 }
 
@@ -236,10 +253,11 @@ export function AchievementShareButton({
 		ctx.imageSmoothingEnabled = true;
 		ctx.imageSmoothingQuality = 'high';
 
-		const [avatarImage, githubLogoImage, globalStats] = await Promise.all([
+		const [avatarImage, githubLogoImage, globalStats, totalTokens] = await Promise.all([
 			githubUsername ? loadRemoteImage(githubAvatarUrl(githubUsername)) : Promise.resolve(null),
 			loadRemoteImage(GITHUB_LOGO_URL),
 			waitForGlobalStats(),
+			loadLifetimeTokens(),
 		]);
 
 		const wandIconImage = await new Promise<HTMLImageElement | null>((resolve) => {
@@ -403,9 +421,6 @@ export function AchievementShareButton({
 			flavorEndY = badgeNameY + 46;
 		}
 
-		const totalTokens = globalStats
-			? globalStats.totalInputTokens + globalStats.totalOutputTokens
-			: 0;
 		const tokensValue = totalTokens > 0 ? formatTokensCompact(totalTokens) : '-';
 		const sessionsValue = globalStats?.totalSessions?.toLocaleString() || '-';
 		// Same formatter as the two Auto Run stats beside it, so a figure past a

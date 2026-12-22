@@ -1290,8 +1290,11 @@ describe('ExecutionQueueBrowser', () => {
 		});
 	});
 
-	describe('footer', () => {
-		it('should display footer text', () => {
+	describe('help icon', () => {
+		const HELP_TEXT =
+			'Up/Down selects a message, Enter opens its actions. Drag and drop to reorder, or Send Now to run one out of turn. Items are otherwise processed sequentially per agent to prevent file conflicts.';
+
+		it('keeps the instructions out of the layout until the help icon is hovered', () => {
 			render(
 				<ExecutionQueueBrowser
 					isOpen={true}
@@ -1304,11 +1307,12 @@ describe('ExecutionQueueBrowser', () => {
 				/>
 			);
 
-			expect(
-				screen.getByText(
-					'Up/Down selects a message, Enter opens its actions. Drag and drop to reorder, or Send Now to run one out of turn. Items are otherwise processed sequentially per agent to prevent file conflicts.'
-				)
-			).toBeInTheDocument();
+			expect(screen.queryByText(HELP_TEXT)).not.toBeInTheDocument();
+
+			const helpButton = screen.getByRole('button', { name: 'How the execution queue works' });
+			fireEvent.mouseEnter(helpButton.parentElement!);
+
+			expect(screen.getByRole('tooltip')).toHaveTextContent(HELP_TEXT);
 		});
 	});
 

@@ -109,6 +109,7 @@ import { handleListRollbackTargets, handleRollbackUpdate } from './updates';
 import {
 	handleRefreshAutoRunDocs,
 	handleConfigureAutoRun,
+	handleAutoRunQueue,
 	handleLaunchGoalRun,
 	handleSetAutoRunFolder,
 	handleGetAutoRunDocs,
@@ -469,6 +470,10 @@ export class WebSocketMessageHandler {
 
 			case 'configure_auto_run':
 				handleConfigureAutoRun(this.ctx, client, message);
+				break;
+
+			case 'auto_run_queue':
+				handleAutoRunQueue(this.ctx, client, message);
 				break;
 
 			case 'launch_goal_run':

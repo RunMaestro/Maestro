@@ -24,6 +24,8 @@ interface AutoRunOptions {
 	effort?: string;
 	/** Skip the documents' MAESTRO:MODEL markers for this run (--ignore-model-hints). */
 	ignoreModelHints?: boolean;
+	/** Launch now if the agent is idle, else queue behind its current Auto Run. */
+	queue?: boolean;
 }
 
 export async function autoRun(docs: string[], options: AutoRunOptions): Promise<void> {
@@ -70,6 +72,23 @@ export async function autoRun(docs: string[], options: AutoRunOptions): Promise<
 		process.exit(1);
 	}
 
+	// --queue launches too: it only decides what happens when a run is already
+	// going. A saved playbook is not a run, and a worktree run gets an agent of
+	// its own, so neither can wait behind this agent's run.
+	if (options.queue) {
+		if (options.saveAs) {
+			console.error('Error: --queue cannot be combined with --save-as');
+			process.exit(1);
+		}
+		if (options.worktree) {
+			console.error(
+				'Error: --queue cannot be combined with --worktree (a worktree run gets its own agent and never waits)'
+			);
+			process.exit(1);
+		}
+	}
+	const launch = options.launch || options.queue || undefined;
+
 	// Worktree configuration: requires --launch and --branch.
 	// The desktop app handles worktree creation, branch checkout, and (optionally)
 	// PR creation on completion via the same code path used by the Auto Run UI.
@@ -84,7 +103,7 @@ export async function autoRun(docs: string[], options: AutoRunOptions): Promise<
 		  }
 		| undefined;
 	if (options.worktree) {
-		if (!options.launch) {
+		if (!launch) {
 			console.error('Error: --worktree requires --launch');
 			process.exit(1);
 		} else if (!options.branch || options.branch.trim() === '') {
@@ -127,6 +146,9 @@ export async function autoRun(docs: string[], options: AutoRunOptions): Promise<
 				type: string;
 				success: boolean;
 				playbookId?: string;
+				queued?: boolean;
+				queueId?: string;
+				position?: number;
 				error?: string;
 			}>(
 				{
@@ -137,7 +159,8 @@ export async function autoRun(docs: string[], options: AutoRunOptions): Promise<
 					loopEnabled: loopEnabled || undefined,
 					maxLoops,
 					saveAsPlaybook: options.saveAs,
-					launch: options.launch,
+					launch,
+					...(options.queue && { queue: true }),
 					worktree,
 					...(runModel && { model: runModel }),
 					...(runEffort && { effort: runEffort }),
@@ -152,7 +175,11 @@ export async function autoRun(docs: string[], options: AutoRunOptions): Promise<
 				console.log(
 					`Playbook '${options.saveAs}' saved${result.playbookId ? ` (ID: ${result.playbookId})` : ''}`
 				);
-			} else if (options.launch) {
+			} else if (result.queued) {
+				console.log(
+					`Auto-run queued with ${documents.length} document${documents.length !== 1 ? 's' : ''} at position ${result.position ?? '?'} (queue ID: ${result.queueId}). It starts when the run ahead of it finishes.`
+				);
+			} else if (launch) {
 				console.log(
 					`Auto-run launched with ${documents.length} document${documents.length !== 1 ? 's' : ''}`
 				);

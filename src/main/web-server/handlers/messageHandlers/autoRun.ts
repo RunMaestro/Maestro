@@ -5,7 +5,7 @@
  * configure_auto_run, set_auto_run_folder, get_auto_run_docs,
  * get_auto_run_state, get_auto_run_document, save_auto_run_document,
  * stop_auto_run, reset_auto_run_doc_tasks, resume_auto_run_error,
- * skip_auto_run_document, abort_auto_run_error.
+ * skip_auto_run_document, abort_auto_run_error, auto_run_queue.
  */
 
 import path from 'path';
@@ -15,6 +15,9 @@ import type { AutoRunState } from '../../types';
 import { LOG_CONTEXT } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 import { readBackgroundField } from '../../../../shared/focusPlacement';
+import type { ConfigureAutoRunConfig } from '../../../../shared/autoRunQueue';
+import { getAutoRunStateTracker } from '../../../autorun/autorun-state-tracker';
+import { getAutoRunLaunchQueue } from '../../../autorun/autorun-launch-queue';
 
 /**
  * Validate that a filename is safe for Auto Run read/save operations.
@@ -165,6 +168,15 @@ export function handleConfigureAutoRun(
 		ctx.sendError(client, 'ignoreModelHints must be a boolean');
 		return;
 	}
+	if (message.queue !== undefined && typeof message.queue !== 'boolean') {
+		ctx.sendError(client, 'queue must be a boolean');
+		return;
+	}
+	const queue = message.queue === true;
+	if (queue && message.launch !== true) {
+		ctx.sendError(client, 'queue requires launch');
+		return;
+	}
 
 	// Validate optional worktree config - desktop app uses this to create a
 	// git worktree, checkout the branch, and optionally open a PR on completion.
@@ -218,7 +230,14 @@ export function handleConfigureAutoRun(
 		};
 	}
 
-	const config = {
+	if (queue && worktree?.enabled) {
+		// A worktree run gets an agent of its own, so it never waits behind this
+		// agent's run and nothing here could tell when it should start.
+		ctx.sendError(client, 'queue cannot be combined with worktree');
+		return;
+	}
+
+	const config: ConfigureAutoRunConfig = {
 		documents,
 		prompt: message.prompt as string | undefined,
 		loopEnabled: message.loopEnabled as boolean | undefined,
@@ -230,6 +249,52 @@ export function handleConfigureAutoRun(
 		ignoreModelHints: message.ignoreModelHints === true || undefined,
 		worktree,
 	};
+
+	if (queue) {
+		const launchQueue = getAutoRunLaunchQueue();
+		if (!launchQueue) {
+			ctx.sendError(client, 'Auto Run queue not available');
+			return;
+		}
+		launchQueue
+			.enqueue(sessionId, config)
+			.then((outcome) => {
+				const base = { type: 'configure_auto_run_result', sessionId, requestId: message.requestId };
+				if (outcome.started) {
+					ctx.send(client, { ...base, success: true });
+				} else if (outcome.queued) {
+					ctx.send(client, {
+						...base,
+						success: true,
+						queued: true,
+						queueId: outcome.item.id,
+						position: outcome.position,
+					});
+				} else {
+					ctx.send(client, { ...base, success: false, error: outcome.error });
+				}
+			})
+			.catch((error) => {
+				ctx.sendError(client, `Failed to queue auto-run: ${error.message}`);
+			});
+		return;
+	}
+
+	// A direct launch onto an agent that is already running would be refused by
+	// the renderer AFTER it acked success, so the caller would be told
+	// "launched" for a run that never happened. Refuse it here, where the
+	// answer still reaches the caller. Worktree runs get their own agent.
+	if (config.launch && !worktree?.enabled && getAutoRunStateTracker().isRunning(sessionId)) {
+		ctx.send(client, {
+			type: 'configure_auto_run_result',
+			success: false,
+			error:
+				'An Auto Run is already running for this agent. Pass --queue to run this one after it.',
+			sessionId,
+			requestId: message.requestId,
+		});
+		return;
+	}
 
 	ctx.callbacks
 		.configureAutoRun(sessionId, config)
@@ -245,6 +310,86 @@ export function handleConfigureAutoRun(
 		})
 		.catch((error) => {
 			ctx.sendError(client, `Failed to configure auto-run: ${error.message}`);
+		});
+}
+
+/**
+ * Handle auto_run_queue message - read and manage the document Auto Runs queued
+ * behind an agent's current run (`maestro-cli auto-run-queue`).
+ *
+ * Actions: `list` (one agent, or every agent with a queue when no sessionId),
+ * `remove` (one run by `queueId`), `clear`, and `resume` (release a held queue
+ * and start the next run if the agent is idle). Every reply carries the agent's
+ * queue as it stands after the action, so a write is its own read-back.
+ */
+export function handleAutoRunQueue(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): void {
+	const sessionId = message.sessionId as string | undefined;
+	const action = (message.action as string | undefined) ?? 'list';
+	const launchQueue = getAutoRunLaunchQueue();
+	const reply = (payload: Record<string, unknown>) =>
+		ctx.send(client, { type: 'auto_run_queue_result', requestId: message.requestId, ...payload });
+
+	if (!launchQueue) {
+		reply({ success: false, error: 'Auto Run queue not available' });
+		return;
+	}
+	if (!['list', 'remove', 'clear', 'resume'].includes(action)) {
+		reply({ success: false, error: `Unknown auto_run_queue action: ${action}` });
+		return;
+	}
+	if (action === 'list' && !sessionId) {
+		reply({ success: true, queues: launchQueue.snapshots() });
+		return;
+	}
+	if (!sessionId) {
+		reply({ success: false, error: 'Missing sessionId' });
+		return;
+	}
+
+	if (action === 'list') {
+		reply({ success: true, sessionId, queue: launchQueue.snapshot(sessionId) });
+		return;
+	}
+	if (action === 'remove') {
+		const queueId = message.queueId;
+		if (typeof queueId !== 'string' || queueId.trim() === '') {
+			reply({ success: false, sessionId, error: 'Missing queueId' });
+			return;
+		}
+		const removed = launchQueue.remove(sessionId, queueId.trim());
+		reply({
+			success: removed !== null,
+			sessionId,
+			...(removed
+				? { removed: removed.id }
+				: { error: `No queued Auto Run matches "${queueId.trim()}"` }),
+			queue: launchQueue.snapshot(sessionId),
+		});
+		return;
+	}
+	if (action === 'clear') {
+		const cleared = launchQueue.clear(sessionId);
+		reply({ success: true, sessionId, cleared, queue: launchQueue.snapshot(sessionId) });
+		return;
+	}
+
+	launchQueue
+		.resume(sessionId)
+		.then((result) => {
+			reply({
+				success: result.reason !== 'empty',
+				sessionId,
+				started: result.started,
+				...(result.reason === 'empty' ? { error: 'No queued Auto Runs for this agent' } : {}),
+				queue: launchQueue.snapshot(sessionId),
+			});
+		})
+		.catch((error) => {
+			reply({ success: false, sessionId, error: `Failed to resume queue: ${error.message}` });
 		});
 }
 
