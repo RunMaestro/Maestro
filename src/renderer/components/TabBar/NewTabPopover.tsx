@@ -200,7 +200,7 @@ export const NewTabPopover = memo(function NewTabPopover({
 							New AI Chat
 							<ShortcutHint theme={theme} keys={newTabKeys} />
 						</button>
-						{/* Order: chat, file, sketch, terminal, then the browsers. */}
+						{/* Order: chat, file, terminal, the browsers, then sketch. */}
 						{onNewFileTab && (
 							<button
 								className="flex items-center gap-2 w-full px-3 py-2 text-sm text-left hover:bg-white/10 transition-colors"
@@ -213,20 +213,6 @@ export const NewTabPopover = memo(function NewTabPopover({
 								/>
 								New File
 								<ShortcutHint theme={theme} keys={fileTabKeys} />
-							</button>
-						)}
-						{onNewSketchBook && (
-							<button
-								className="flex items-center gap-2 w-full px-3 py-2 text-sm text-left hover:bg-white/10 transition-colors"
-								style={{ color: theme.colors.textMain }}
-								onClick={() => closeAndDo(onNewSketchBook)}
-							>
-								<PenTool
-									className="w-3.5 h-3.5"
-									style={{ color: getTabKindColor('sketch', theme) }}
-								/>
-								Sketch Book
-								<ShortcutHint theme={theme} keys={sketchBookKeys} />
 							</button>
 						)}
 						<button
@@ -269,6 +255,20 @@ export const NewTabPopover = memo(function NewTabPopover({
 									style={{ color: getTabKindColor('browser', theme) }}
 								/>
 								New Incognito Browser
+							</button>
+						)}
+						{onNewSketchBook && (
+							<button
+								className="flex items-center gap-2 w-full px-3 py-2 text-sm text-left hover:bg-white/10 transition-colors"
+								style={{ color: theme.colors.textMain }}
+								onClick={() => closeAndDo(onNewSketchBook)}
+							>
+								<PenTool
+									className="w-3.5 h-3.5"
+									style={{ color: getTabKindColor('sketch', theme) }}
+								/>
+								Sketch Book
+								<ShortcutHint theme={theme} keys={sketchBookKeys} />
 							</button>
 						)}
 					</div>,
