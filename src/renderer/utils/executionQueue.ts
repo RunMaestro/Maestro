@@ -470,10 +470,30 @@ export interface BusyTabSummary {
 }
 
 export interface QueueBusyContext {
+	/**
+	 * The tab the item would actually run on (resolveQueuedItemTarget): its own tab,
+	 * a closed-but-draining orphan, or the active tab when its tab is gone.
+	 */
+	targetTabId: string | undefined;
 	/** The item's own target tab is already running a turn. */
 	targetTabBusy: boolean;
 	/** Other tabs in the same agent that are mid-turn right now. */
 	otherBusyTabs: BusyTabSummary[];
+	/**
+	 * The tab of the queue's next runnable item. A provider retry pending there
+	 * freezes the whole queue (queueIsHeldByRetry in exitDequeue).
+	 */
+	queueHeadTabId: string | undefined;
+	/**
+	 * The item's own tab is held by an earlier consult: its turn is waiting on a
+	 * reply, so every message queued behind it stays put regardless of other tabs.
+	 */
+	targetTabConsultHeld: boolean;
+	/**
+	 * An item ahead of this one in the queue holds a connection barrier, so nothing
+	 * behind it dispatches until that barrier clears (see firstRunnableQueueIndex).
+	 */
+	precedingConnectionHold: boolean;
 }
 
 /**
@@ -484,15 +504,31 @@ export interface QueueBusyContext {
  */
 export function getQueueBusyContext(
 	session: Session,
-	item: Pick<QueuedItem, 'tabId'>
+	item: Pick<QueuedItem, 'id' | 'tabId'>
 ): QueueBusyContext {
-	const tabs = session.aiTabs ?? [];
-	const targetTab = tabs.find((t) => t.id === item.tabId);
+	// A closed tab that is still working lives in orphanedThinkingTabs. It still
+	// blocks write-mode dispatch, so it counts as busy here too.
+	const tabs = [...(session.aiTabs ?? []), ...(session.orphanedThinkingTabs ?? [])];
+	// Resolve the way dispatch does: an item whose tab closed runs on the active
+	// tab, so that tab is its target, never an "other" tab it waits on.
+	const targetTabId = resolveQueuedItemTarget(session, item)?.tabId;
+	const targetTab = tabs.find((t) => t.id === targetTabId);
+	const queue = session.executionQueue ?? [];
+	const position = queue.findIndex((queued) => queued.id === item.id);
+	// A consult hold only blocks items queued behind it (firstRunnableQueueIndex), so
+	// an item ahead of its tab's hold is not held by it.
+	const holdScope = position >= 0 ? queue.slice(0, position) : queue;
 	return {
+		targetTabId,
 		targetTabBusy: targetTab?.state === 'busy',
+		// Keyed on the STORED tabId: firstRunnableQueueIndex matches holds by it.
+		targetTabConsultHeld: hasConsultHoldForTab(holdScope, item.tabId),
+		precedingConnectionHold:
+			position > 0 && queue.slice(0, position).some((queued) => queued.waitingForConnection),
 		otherBusyTabs: tabs
-			.filter((t) => t.id !== item.tabId && t.state === 'busy')
+			.filter((t) => t.id !== targetTabId && t.state === 'busy')
 			.map((t) => ({ id: t.id, displayName: getTabDisplayName(t) })),
+		queueHeadTabId: nextRunnableQueueItem(queue)?.tabId,
 	};
 }
 
@@ -521,7 +557,7 @@ export interface ForceSendEligibility extends QueueBusyContext {
  */
 export function getForceSendEligibility(
 	session: Session,
-	item: Pick<QueuedItem, 'tabId' | 'awaitingConsult'>,
+	item: Pick<QueuedItem, 'id' | 'tabId' | 'awaitingConsult'>,
 	opts: { forcedParallelEnabled: boolean }
 ): ForceSendEligibility {
 	const busy = getQueueBusyContext(session, item);
@@ -591,6 +627,74 @@ export function getForceSendTitle(eligibility: ForceSendEligibility): string {
 				? `Send now, running in parallel with ${otherBusyCount} other working tab${otherBusyCount === 1 ? '' : 's'}`
 				: 'Send this message now, ahead of the rest of the queue';
 	}
+}
+
+/** Badge text for a queued item held back by another tab's turn. */
+export const WAITING_FOR_OTHER_TAB_LABEL = 'WAITING FOR OTHER TAB';
+
+/**
+ * The tooltip for a queued item that waits ONLY because a different tab of the
+ * same agent is mid-turn, or null when that is not why it waits.
+ *
+ * Write-mode messages run one at a time per agent, across tabs. The item's own
+ * tab can read idle while the message still sits in the queue, and without a
+ * reason on the card that reads as a stuck queue - or as inconsistent, since a
+ * read-only or force-sent turn on another tab does run alongside (#2398). The
+ * card names the tab it is waiting on.
+ *
+ * Returns null when another reason already explains the wait (held, waiting for
+ * the connection or a consult, an earlier item waits for the connection, or its
+ * tab is held by an earlier consult), when
+ * the item was force-sent (it waits only for its own tab), when its own tab
+ * is the busy one (the ordinary case), and when a provider retry holds it.
+ *
+ * `isRetryPending` reports whether a tab has an Agent Resilience retry pending.
+ * Callers pass a REACTIVE reader (useRetryPendingTabPredicate) so the badge
+ * updates when a retry is scheduled or settles.
+ */
+export function getWaitingForOtherTabTitle(
+	item: Pick<
+		QueuedItem,
+		| 'tabId'
+		| 'paused'
+		| 'waitingForConnection'
+		| 'awaitingConsult'
+		| 'forceParallel'
+		| 'readOnlyMode'
+	>,
+	busy: QueueBusyContext | null | undefined,
+	isRetryPending: (tabId: string) => boolean
+): string | null {
+	if (!busy || busy.targetTabBusy || busy.otherBusyTabs.length === 0) return null;
+	// A pending retry is the reason, not another tab: on the item's own tab it waits
+	// out that outage (the failed turn parked there included), and on the queue
+	// head's tab it freezes the whole queue (queueIsHeldByRetry in exitDequeue).
+	if (
+		[item.tabId, busy.targetTabId, busy.queueHeadTabId].some(
+			(tabId) => !!tabId && isRetryPending(tabId)
+		)
+	) {
+		return null;
+	}
+	// Read-only messages run beside a working write tab, so another tab never holds them.
+	if (item.readOnlyMode) return null;
+	// An earlier connection barrier holds the whole queue, whatever the other tabs do.
+	if (busy.precedingConnectionHold) return null;
+	if (item.paused || item.waitingForConnection || item.awaitingConsult || item.forceParallel) {
+		return null;
+	}
+	// A follow-up queued behind an earlier consult hold has no awaitingConsult flag of
+	// its own, but the hold still blocks it, so another tab is not the reason.
+	if (busy.targetTabConsultHeld) return null;
+	const [first, ...rest] = busy.otherBusyTabs;
+	const names =
+		rest.length === 0
+			? `"${first.displayName}"`
+			: rest.length === 1
+				? `"${first.displayName}" and "${rest[0].displayName}"`
+				: `"${first.displayName}" and ${rest.length} other tabs`;
+	const verb = rest.length === 0 ? 'is' : 'are';
+	return `${names} ${verb} working. Messages run one at a time per agent, so this one starts when that turn ends. Read-only and force-sent messages can run in parallel.`;
 }
 
 /**

@@ -909,6 +909,51 @@ describe('ExecutionQueueBrowser', () => {
 			}
 		});
 
+		it('drops the other-tab badge while a retry holds the failed item at the queue head', () => {
+			// queueIsHeldByRetry: the head item's retry (tab-3) freezes the whole queue,
+			// so neither item is waiting on the busy "Refactor" tab.
+			const tab = (id: string, state: 'idle' | 'busy', name = id) =>
+				({ id, name, state, logs: [] }) as unknown as Session['aiTabs'][number];
+			const failedHead = createQueuedItem({ id: 'failed-head', tabId: 'tab-3' });
+			const followUp = createQueuedItem({ id: 'follow-up', tabId: 'tab-1' });
+			const session = createSession({
+				id: 'active-session',
+				aiTabs: [tab('tab-1', 'idle'), tab('tab-2', 'busy', 'Refactor'), tab('tab-3', 'idle')],
+				activeTabId: 'tab-1',
+				executionQueue: [failedHead, followUp],
+			});
+			const renderBrowser = () =>
+				render(
+					<ExecutionQueueBrowser
+						isOpen={true}
+						onClose={mockOnClose}
+						sessions={[session]}
+						activeSessionId="active-session"
+						theme={theme}
+						onRemoveItem={mockOnRemoveItem}
+						onSwitchSession={mockOnSwitchSession}
+					/>
+				);
+			const { unmount } = renderBrowser();
+			expect(screen.getAllByText('WAITING FOR OTHER TAB')).toHaveLength(2);
+			unmount();
+
+			useRetryStore.setState({
+				retries: {
+					'active-session:tab-3': {
+						tabId: 'tab-3',
+						heldItemId: 'failed-head',
+					} as RetryEntry,
+				},
+			});
+			try {
+				renderBrowser();
+				expect(screen.queryByText('WAITING FOR OTHER TAB')).toBeNull();
+			} finally {
+				useRetryStore.setState({ retries: {} });
+			}
+		});
+
 		it('should render up to 4k characters of message text and rely on CSS line-clamp for visual truncation', () => {
 			// Text shorter than the 4k cap renders in full; CSS line-clamp (not a
 			// JS slice) handles the visual truncation to whatever fits the card.
