@@ -18,8 +18,9 @@
  * crashed is skipped: its editor is already gone, so there is nothing left to
  * save.
  *
- * A quit uses the save alone and goes ahead whatever it resolves with
- * (`saveSessionsAndConfirmQuit`): the user already chose to quit.
+ * A quit uses the save and the check, saving again while a draft is missing,
+ * and goes ahead whatever they resolve with (`saveSessionsAndConfirmQuit`): the
+ * user already chose to quit.
  */
 
 import type { BrowserWindow } from 'electron';

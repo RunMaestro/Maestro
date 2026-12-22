@@ -116,6 +116,7 @@ describe('saveSessionsAndConfirmQuit', () => {
 			list: vi.fn(),
 			save: vi.fn(),
 			saveOpenForRestart: vi.fn(),
+			checkOpenForRestart: vi.fn(),
 		};
 		const makeDraft = (overrides: Partial<FeedbackDraft> = {}): FeedbackDraft => ({
 			id: 'd1',
@@ -149,6 +150,7 @@ describe('saveSessionsAndConfirmQuit', () => {
 				steps.push('other windows');
 				return { ok: true, revisions: {} };
 			});
+			drafts.checkOpenForRestart.mockResolvedValue('unchanged');
 			window.maestro = {
 				...window.maestro,
 				feedback: { ...window.maestro.feedback, drafts },
@@ -201,6 +203,207 @@ describe('saveSessionsAndConfirmQuit', () => {
 			});
 		});
 
+		describe('at the saved-draft limit', () => {
+			const LIMIT = 30;
+			/** Drafts no window has open, newest first, to fill the list up to the limit. */
+			const closed = (count: number) => Array.from({ length: count }, (_, i) => `closed-${i}`);
+			let stored: string[];
+			/** The stored drafts the other windows hold with nothing new in them. */
+			let othersHold: string[];
+			let othersNew: string[];
+
+			/** What main does: newest first, and the oldest past the limit are dropped. */
+			const put = (id: string) => {
+				stored = [id, ...stored.filter((other) => other !== id)].slice(0, LIMIT);
+			};
+
+			beforeEach(() => {
+				othersHold = [];
+				othersNew = [];
+				drafts.save.mockImplementation(
+					async (draft: FeedbackDraft, options?: { ifMissing?: boolean }) => {
+						if (options?.ifMissing && stored.includes(draft.id)) return { draft, kept: true };
+						put(draft.id);
+						return { draft };
+					}
+				);
+				drafts.saveOpenForRestart.mockImplementation(async () => {
+					await Promise.resolve();
+					for (const id of othersNew.splice(0)) {
+						put(id);
+						othersHold.push(id);
+					}
+					for (const id of othersHold) if (!stored.includes(id)) put(id);
+					return { ok: true, revisions: {} };
+				});
+				drafts.checkOpenForRestart.mockImplementation(
+					async (_revisions: unknown, ownDraftId: string | null) =>
+						[...othersHold, ...(ownDraftId ? [ownDraftId] : [])].every((id) => stored.includes(id))
+							? 'unchanged'
+							: 'missing'
+				);
+			});
+
+			const holdUnchanged = (id: string) => {
+				const store = useFeedbackDraftStore.getState();
+				const draft = makeDraft({ id });
+				store.markResumed(draft);
+				store.setActiveDraft(draft);
+			};
+
+			it("puts this window's draft back when another window's save drops it", async () => {
+				stored = [...closed(29), 'mine'];
+				othersNew = ['new'];
+				holdUnchanged('mine');
+
+				await saveSessionsAndConfirmQuit();
+
+				expect(stored).toEqual(expect.arrayContaining(['mine', 'new']));
+				expect(captureException).not.toHaveBeenCalled();
+				expect(confirmQuit).toHaveBeenCalledTimes(1);
+			});
+
+			it('keeps going when putting one draft back drops another that is open', async () => {
+				stored = [...closed(28), 'theirs', 'mine'];
+				othersHold = ['theirs'];
+				othersNew = ['new'];
+				holdUnchanged('mine');
+
+				await saveSessionsAndConfirmQuit();
+
+				expect(stored).toHaveLength(LIMIT);
+				expect(stored).toEqual(expect.arrayContaining(['mine', 'new', 'theirs']));
+				expect(captureException).not.toHaveBeenCalled();
+			});
+
+			it('keeps every draft when each one put back drops the next', async () => {
+				stored = [...closed(26), 'mine', 'theirs-1', 'theirs-2', 'theirs-3'];
+				othersHold = ['theirs-1', 'theirs-2', 'theirs-3'];
+				othersNew = ['new'];
+				holdUnchanged('mine');
+
+				await saveSessionsAndConfirmQuit();
+
+				expect(stored).toEqual(
+					expect.arrayContaining(['mine', 'new', 'theirs-1', 'theirs-2', 'theirs-3'])
+				);
+				expect(captureException).not.toHaveBeenCalled();
+			});
+
+			it('still quits, and reports it, when more drafts are open than can be stored', async () => {
+				othersHold = Array.from({ length: 29 }, (_, i) => `theirs-${i}`);
+				stored = [...othersHold, 'mine'];
+				othersNew = ['new'];
+				holdUnchanged('mine');
+
+				await saveSessionsAndConfirmQuit();
+
+				expect(drafts.saveOpenForRestart).toHaveBeenCalledTimes(5);
+				expect(captureException).toHaveBeenCalledTimes(1);
+				expect(confirmQuit).toHaveBeenCalledTimes(1);
+			});
+		});
+
+		describe('text typed while the quit waits for the other windows', () => {
+			const type = (inputDraft: string) => {
+				const { activeDraft, setActiveDraft } = useFeedbackDraftStore.getState();
+				setActiveDraft({ ...activeDraft!, inputDraft });
+			};
+
+			it('is saved once they answer', async () => {
+				useFeedbackDraftStore.getState().setActiveDraft(makeDraft({ id: '', inputDraft: 'one' }));
+				drafts.saveOpenForRestart.mockImplementationOnce(async () => {
+					await new Promise((resolve) => setTimeout(resolve, 5));
+					type('one two');
+					return { ok: true, revisions: {} };
+				});
+
+				await saveSessionsAndConfirmQuit();
+
+				expect(steps.filter((step) => step.startsWith('own'))).toEqual(['own one', 'own one two']);
+				expect(steps.at(-1)).toBe('confirm');
+				expect(drafts.save).toHaveBeenLastCalledWith(
+					expect.objectContaining({ id: 'minted' }),
+					expect.objectContaining({ baseUpdatedAt: expect.any(Number) })
+				);
+				expect(captureException).not.toHaveBeenCalled();
+			});
+
+			it.each([
+				['never answers', () => new Promise(() => {})],
+				['cannot save', async () => ({ ok: false, reason: 'save-failed' })],
+			])('is saved when another window %s', async (_name, answer) => {
+				vi.useFakeTimers();
+				try {
+					useFeedbackDraftStore.getState().setActiveDraft(makeDraft({ id: '', inputDraft: 'one' }));
+					drafts.saveOpenForRestart.mockImplementation(async () => {
+						await new Promise((resolve) => setTimeout(resolve, 5));
+						type('one two');
+						return answer();
+					});
+					const quit = saveSessionsAndConfirmQuit();
+
+					await vi.advanceTimersByTimeAsync(4_000);
+					await quit;
+
+					expect(steps.slice(-2)).toEqual(['own one two', 'confirm']);
+					expect(captureException).toHaveBeenCalledTimes(1);
+				} finally {
+					vi.useRealTimers();
+				}
+			});
+		});
+
+		it("quits within 4 seconds when this window's save is stuck too", async () => {
+			vi.useFakeTimers();
+			try {
+				useFeedbackDraftStore.getState().setActiveDraft(makeDraft({ inputDraft: 'mine' }));
+				drafts.save.mockReturnValue(new Promise(() => {}));
+				drafts.saveOpenForRestart.mockReturnValue(new Promise(() => {}));
+				const quit = saveSessionsAndConfirmQuit();
+
+				await vi.advanceTimersByTimeAsync(4_000);
+
+				expect(confirmQuit).toHaveBeenCalledTimes(1);
+				expect(captureException).toHaveBeenCalledTimes(1);
+				await quit;
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it("lets the other windows finish when this window's save fails", async () => {
+			useFeedbackDraftStore.getState().setActiveDraft(makeDraft({ id: '', inputDraft: 'mine' }));
+			drafts.save.mockRejectedValue(new Error('disk full'));
+			drafts.saveOpenForRestart.mockImplementation(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 20));
+				steps.push('other windows');
+				return { ok: true, revisions: {} };
+			});
+
+			await saveSessionsAndConfirmQuit();
+
+			expect(steps.slice(-2)).toEqual(['other windows', 'confirm']);
+			expect(captureException).toHaveBeenCalledTimes(1);
+		});
+
+		it('does not wait for a reply still on its way into a draft', async () => {
+			drafts.checkOpenForRestart.mockResolvedValue('busy');
+
+			await saveSessionsAndConfirmQuit();
+
+			expect(captureException).not.toHaveBeenCalled();
+			expect(confirmQuit).toHaveBeenCalledTimes(1);
+		});
+
+		it('saves again when a draft changed after its save', async () => {
+			drafts.checkOpenForRestart.mockResolvedValueOnce('changed');
+
+			await saveSessionsAndConfirmQuit();
+
+			expect(drafts.saveOpenForRestart).toHaveBeenCalledTimes(2);
+		});
+
 		it.each([
 			[
 				'this window cannot save its draft',
@@ -213,6 +416,10 @@ describe('saveSessionsAndConfirmQuit', () => {
 			[
 				'the other windows cannot be asked',
 				() => drafts.saveOpenForRestart.mockRejectedValue(new Error('no handler')),
+			],
+			[
+				'the other windows cannot be checked',
+				() => drafts.checkOpenForRestart.mockRejectedValue(new Error('no handler')),
 			],
 		])('still quits when %s, and reports it', async (_name, fail) => {
 			useFeedbackDraftStore.getState().setActiveDraft(makeDraft({ id: '', inputDraft: 'mine' }));

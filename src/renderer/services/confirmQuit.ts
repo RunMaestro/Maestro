@@ -7,7 +7,7 @@
  * both gone on the next launch. Every confirmed quit lands them first.
  */
 
-import { useFeedbackDraftStore } from '../stores/feedbackDraftStore';
+import { heldStoredDraftId, useFeedbackDraftStore } from '../stores/feedbackDraftStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { captureException } from '../utils/sentry';
 import { logger } from '../utils/logger';
@@ -27,6 +27,16 @@ export const QUIT_SAVE_MAX_MS = 30_000;
  * `QUIT_SAVE_TIMEOUT_MS`, for the same reason.
  */
 const QUIT_DRAFT_SAVE_MAX_MS = 4_000;
+
+/** The end of that time kept for this window's own last save, when another window is stuck. */
+const QUIT_OWN_DRAFT_RESERVE_MS = 1_000;
+
+/**
+ * How many times a quit saves the open Feedback drafts while the check after each save still finds
+ * one missing or changed. Putting one back at the saved-draft limit can drop another that is open,
+ * so a full list can take one round for each open draft.
+ */
+const QUIT_DRAFT_SAVE_MAX_ROUNDS = 5;
 
 export type FlushSessionsResult = { ok: true } | { ok: false; error: unknown };
 
@@ -80,36 +90,72 @@ export async function flushSessionsBeforeQuit(options?: {
 	}
 }
 
-/**
- * Save the Feedback draft open in this window and in every other app window: the quit ends them
- * all, and each holds its own editor. Never throws; a draft that could not be saved is reported.
- */
-async function saveFeedbackDraftsBeforeQuit(): Promise<void> {
+/** `work`, or a rejection once `ms` has passed. */
+async function within<T>(ms: number, work: Promise<T>): Promise<T> {
 	let giveUp: ReturnType<typeof setTimeout> | undefined;
 	try {
-		const [ownSaved, others] = await Promise.race([
-			Promise.all([
-				useFeedbackDraftStore.getState().saveActiveDraftForRestart(),
-				window.maestro.feedback.drafts.saveOpenForRestart(),
-			]),
+		return await Promise.race([
+			work,
 			new Promise<never>((_, reject) => {
 				giveUp = setTimeout(
 					() => reject(new Error('Feedback draft save did not finish before quit')),
-					QUIT_DRAFT_SAVE_MAX_MS
+					ms
 				);
 			}),
+		]);
+	} finally {
+		clearTimeout(giveUp);
+	}
+}
+
+/**
+ * Save every open Feedback draft, then check that each is stored as it is now, and save again until
+ * it is. One window's new draft can push another window's open draft past the saved-draft limit, and
+ * this window's editor stays editable while the others answer.
+ */
+async function saveOpenFeedbackDrafts(): Promise<void> {
+	const { drafts } = window.maestro.feedback;
+	for (let round = 1; ; round++) {
+		const revision = useFeedbackDraftStore.getState().draftRevision;
+		const [ownSaved, others] = await Promise.all([
+			useFeedbackDraftStore.getState().saveActiveDraftForRestart(),
+			drafts.saveOpenForRestart(),
 		]);
 		if (!ownSaved) throw new Error('Feedback draft save failed before quit');
 		if (!others.ok) {
 			throw new Error(`Feedback draft save in another window failed before quit: ${others.reason}`);
 		}
+		const check = await drafts.checkOpenForRestart(
+			others.revisions,
+			heldStoredDraftId(useFeedbackDraftStore.getState())
+		);
+		const ownChanged = useFeedbackDraftStore.getState().draftRevision !== revision;
+		if (check === 'unchanged' && !ownChanged) return;
+		if (round < QUIT_DRAFT_SAVE_MAX_ROUNDS) continue;
+		// A reply still on its way into a draft does not hold a quit the user chose.
+		if (check === 'busy' && !ownChanged) return;
+		throw new Error(`Feedback drafts could not be confirmed stored before quit: ${check}`);
+	}
+}
+
+/**
+ * Save the Feedback draft open in this window and in every other app window: the quit ends them
+ * all, and each holds its own editor. Never throws; a draft that could not be saved is reported.
+ */
+async function saveFeedbackDraftsBeforeQuit(): Promise<void> {
+	try {
+		await within(QUIT_DRAFT_SAVE_MAX_MS - QUIT_OWN_DRAFT_RESERVE_MS, saveOpenFeedbackDrafts());
 	} catch (error) {
+		// Another window failed or never answered. This window's draft can have been edited, or
+		// dropped at the limit, since its own save.
+		await within(
+			QUIT_OWN_DRAFT_RESERVE_MS,
+			useFeedbackDraftStore.getState().saveActiveDraftForRestart()
+		).catch(() => undefined);
 		logger.error('[Quit] Could not save every Feedback draft before quitting', undefined, {
 			error: String(error),
 		});
 		captureException(error, { extra: { context: 'saveFeedbackDraftsBeforeQuit' } });
-	} finally {
-		clearTimeout(giveUp);
 	}
 }
 
