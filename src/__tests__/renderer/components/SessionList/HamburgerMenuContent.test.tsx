@@ -1,0 +1,88 @@
+/**
+ * @vitest-environment jsdom
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen } from '@testing-library/react';
+import { mockTheme } from '../../../helpers/mockTheme';
+import {
+	HamburgerMenuContent,
+	sortFeatureEntries,
+} from '../../../../renderer/components/SessionList/HamburgerMenuContent';
+import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
+
+/** Row labels in render order. */
+function rowLabels(): string[] {
+	return screen
+		.getAllByRole('button')
+		.map((button) => button.querySelector('.text-sm')?.textContent ?? '');
+}
+
+describe('HamburgerMenuContent', () => {
+	const initialSettings = useSettingsStore.getState();
+
+	beforeEach(() => {
+		useSettingsStore.setState((prev) => ({
+			encoreFeatures: {
+				...prev.encoreFeatures,
+				usageStats: true,
+				recall: true,
+				maestroCue: true,
+				directorNotes: true,
+				symphony: true,
+				throughputGauge: true,
+				ompWorkbench: true,
+				concerto: true,
+			},
+		}));
+	});
+
+	afterEach(() => {
+		useSettingsStore.setState(initialSettings, true);
+	});
+
+	it('lists Process Monitor above Settings', () => {
+		render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
+		const labels = rowLabels();
+		expect(labels.indexOf('Process Monitor')).toBeGreaterThan(-1);
+		expect(labels.indexOf('Process Monitor')).toBe(labels.indexOf('Settings') - 1);
+		expect(labels.indexOf('System Logs')).toBe(labels.indexOf('Settings') + 1);
+	});
+
+	it('sorts the enabled feature rows alphabetically, whichever are on', () => {
+		render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
+		const labels = rowLabels();
+		const start = labels.indexOf('System Logs') + 1;
+		const end = labels.indexOf('Maestro Website');
+		const featureRows = labels.slice(start, end);
+
+		expect(featureRows).toEqual(
+			expect.arrayContaining([
+				'Background Jobs & Workers',
+				'Concerto',
+				"Director's Notes",
+				'Maestro Cue',
+				'Maestro Symphony',
+				'New Scratchpad Thread',
+				'Recall',
+				'Roles, Modes & Agents',
+				'Session Tree',
+				'Throughput Gauge',
+				'Usage Dashboard',
+			])
+		);
+		expect(featureRows).toEqual(
+			[...featureRows].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
+		);
+	});
+
+	it('sortFeatureEntries orders case-insensitively without mutating its input', () => {
+		const input = [{ label: 'recall' }, { label: 'Concerto' }, { label: 'Background Jobs' }];
+		expect(sortFeatureEntries(input).map((e) => e.label)).toEqual([
+			'Background Jobs',
+			'Concerto',
+			'recall',
+		]);
+		expect(input[0].label).toBe('recall');
+	});
+});
