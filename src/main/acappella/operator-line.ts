@@ -44,6 +44,12 @@ export const MODAL_TABS_READ_MS = 250;
  * the answer once one is held: a command is run by id against the window's own
  * live list, so a stale row costs a wrong label, never a wrong action.
  */
+/** What a sentence can call the modal on top, and the tabs inside it. */
+export interface OpenModalNames {
+	name: string;
+	tabs: readonly string[];
+}
+
 export class OperatorPaletteCache {
 	/**
 	 * The rows as last read. The array is replaced only when its content changes:
@@ -53,20 +59,20 @@ export class OperatorPaletteCache {
 	private rowsKey = '';
 	private readAt = 0;
 	private refreshing: Promise<void> | null = null;
-	private tabs: readonly string[] = [];
+	private openModal: OpenModalNames | null = null;
 
 	/**
 	 * @param read The window's palette, or null when it cannot answer. Absent: no palette.
-	 * @param readTabs The tabs of the modal on top. Absent: none are planned against.
+	 * @param readModal The modal on top. Absent: none is planned against.
 	 */
 	constructor(
 		private readonly read?: () => Promise<PaletteCommandInfo[] | null>,
-		private readonly readTabs?: () => Promise<string[]>
+		private readonly readModal?: () => Promise<OpenModalNames | null>
 	) {}
 
-	/** The tabs of the modal on top, as last read. */
-	get modalTabs(): readonly string[] {
-		return this.tabs;
+	/** The modal on top, as last read. */
+	get modal(): OpenModalNames | null {
+		return this.openModal;
 	}
 
 	/**
@@ -74,19 +80,19 @@ export class OperatorPaletteCache {
 	 * time, briefly: a modal opens and closes between two sentences, and a tab
 	 * that is gone must not be planned against.
 	 */
-	private async refreshTabs(): Promise<void> {
-		if (!this.readTabs) return;
+	private async refreshModal(): Promise<void> {
+		if (!this.readModal) return;
 		let timer: ReturnType<typeof setTimeout> | undefined;
-		this.tabs = await Promise.race([
-			this.readTabs().catch((error: unknown) => {
+		this.openModal = await Promise.race([
+			this.readModal().catch((error: unknown) => {
 				logger.warn(
 					`Could not read the modal on top for the Operator: ${(error as Error).message}`,
 					LOG_CONTEXT
 				);
-				return [];
+				return null;
 			}),
-			new Promise<string[]>((resolve) => {
-				timer = setTimeout(() => resolve([]), MODAL_TABS_READ_MS);
+			new Promise<null>((resolve) => {
+				timer = setTimeout(() => resolve(null), MODAL_TABS_READ_MS);
 			}),
 		]);
 		clearTimeout(timer);
@@ -128,7 +134,7 @@ export class OperatorPaletteCache {
 	 * one refreshes behind the caller.
 	 */
 	async ready(): Promise<void> {
-		await Promise.all([this.readyCommands(), this.refreshTabs()]);
+		await Promise.all([this.readyCommands(), this.refreshModal()]);
 	}
 
 	private async readyCommands(): Promise<void> {
@@ -156,7 +162,7 @@ function lineContext(
 	return {
 		roster,
 		commands: palette.commands,
-		...(palette.modalTabs.length ? { modalTabs: palette.modalTabs } : {}),
+		...(palette.modal ? { modalName: palette.modal.name, modalTabs: palette.modal.tabs } : {}),
 		...(lastActions?.length ? { lastActions } : {}),
 	};
 }

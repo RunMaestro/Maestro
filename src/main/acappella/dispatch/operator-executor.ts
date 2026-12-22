@@ -65,6 +65,8 @@ import {
 	type PaletteCommandInfo,
 } from '../../../shared/interfaceNavigation';
 import { describePress, describeScroll } from '../../../shared/interfaceGestures';
+import { describeModal } from '../../../shared/modalReport';
+import type { OpenModalNames } from '../operator-line';
 import {
 	resolveUiSurface,
 	surfaceEncoreRefusal,
@@ -179,15 +181,17 @@ export function createPaletteCommandReader(
  * me the Anthropic usage" can mean the tab the user is looking at. Never raises
  * the window, and no modal open is an empty list.
  */
-export function createModalTabReader(
+export function createModalReader(
 	getWindow: () => BrowserWindow | null
-): () => Promise<string[]> {
+): () => Promise<OpenModalNames | null> {
 	const navigate = createNavigateRequester(getWindow);
 	return async () => {
-		const result = await navigate({ action: 'look', area: 'modal' });
-		return (result.screen?.targets ?? [])
-			.filter((target) => target.kind === 'tab')
-			.map((target) => target.name);
+		const { modal } = await navigate({ action: 'where' });
+		if (!modal) return null;
+		return {
+			name: modal.label,
+			tabs: [...modal.tabs, ...(modal.subTabs ?? [])].map((tab) => tab.label),
+		};
 	};
 }
 
@@ -322,7 +326,11 @@ export function createVoiceOperatorExecutor(
 					spoken: operatorUnreadFilterLine(result.filters ?? { agents: false, tabs: false }),
 				};
 			case 'where':
-				return { ok: true, spoken: `${describeNavigateLocation(result.location)}.` };
+				// The modal on top is what the user is looking at, so it is said first.
+				return {
+					ok: true,
+					spoken: `${result.modal ? `${describeModal(result.modal)}. ` : ''}${describeNavigateLocation(result.location)}.`,
+				};
 			case 'unread':
 			case 'agent':
 			case 'tab': {

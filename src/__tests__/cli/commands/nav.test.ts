@@ -148,6 +148,29 @@ describe('maestro-cli nav', () => {
 		);
 	});
 
+	it('where names the modal on top, in words and in JSON', async () => {
+		const modal = {
+			surface: 'usage-dashboard',
+			label: 'Usage Dashboard',
+			tab: { id: 'tokens', label: 'Tokens', selected: true },
+			tabs: [{ id: 'tokens', label: 'Tokens', selected: true }],
+			under: [{ surface: 'settings', label: 'Settings' }],
+		};
+		stubDesktop({ ...LANDED, modal });
+		await navWhere({});
+		expect(spies.consoleSpy).toHaveBeenLastCalledWith(
+			'Backend, Auth bug. Unread only: agents. Usage Dashboard is on top, on Tokens. Under it: Settings.'
+		);
+		await navWhere({ json: true });
+		expect(JSON.parse(spies.consoleSpy.mock.lastCall?.[0] as string)).toMatchObject({ modal });
+
+		stubDesktop({ ...LANDED, modal: null });
+		await navWhere({ json: true });
+		expect(JSON.parse(spies.consoleSpy.mock.lastCall?.[0] as string)).toMatchObject({
+			modal: null,
+		});
+	});
+
 	it('panel sends side, mode and tab, and prints what it left on screen', async () => {
 		stubDesktop({ ...LANDED, panels: { left: true, right: true, rightTab: 'history' } });
 		await navPanel('right', undefined, { tab: 'history' });

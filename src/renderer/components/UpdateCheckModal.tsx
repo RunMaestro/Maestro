@@ -776,6 +776,7 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 		<Modal
 			theme={theme}
 			title="Check for Updates or Rollback"
+			modalId="updates"
 			priority={MODAL_PRIORITIES.UPDATE_CHECK}
 			onClose={onClose}
 			customHeader={customHeader}

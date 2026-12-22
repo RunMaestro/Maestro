@@ -63,7 +63,13 @@ import {
 	stripNameNoise,
 	type OperatorAction,
 } from './operator';
-import { matchLoosePress, matchPress, matchScroll, matchSeenTab } from './operator-gestures';
+import {
+	matchCloseModal,
+	matchLoosePress,
+	matchPress,
+	matchScroll,
+	matchSeenTab,
+} from './operator-gestures';
 import type { RosterAgent } from './protocol';
 import { normalizeSpokenPhrase, spokenNumber } from './speech-text';
 
@@ -75,6 +81,8 @@ export interface OperatorIntentContext {
 	surfaces?: readonly UiSurface[];
 	/** The tabs of the modal on top, by name, as last read. Empty when none is open. */
 	modalTabs?: readonly string[];
+	/** What the modal on top is called. Absent when none is open. */
+	modalName?: string;
 	/**
 	 * The actions of the last Operator plan that ran to the end in this voice
 	 * session, for "again". Absent or empty, "again" is not a command.
@@ -1066,7 +1074,9 @@ function planSingle(utterance: string, context: OperatorIntentContext): Operator
 	if (counted) return planRepeated(counted.command, counted.times, context);
 
 	const text = normalizeCommandText(utterance);
-	const seen = matchSeenTab(text, context.modalTabs, spokenNameScore);
+	const seen =
+		matchSeenTab(text, context.modalTabs, spokenNameScore) ??
+		matchCloseModal(text, context.modalName, spokenNameScore);
 	if (seen) return { kind: 'run', actions: [seen] };
 
 	const exact = matchOperatorCommand(utterance, context.roster, context.surfaces ?? UI_SURFACES);

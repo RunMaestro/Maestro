@@ -1113,10 +1113,12 @@ registerGroup(
 	'Drive the interface like the keyboard: unread, agents, tabs, panels, files, and every command palette command',
 	{
 		where: [
-			'Read the agent and tab in front, the unread filters, and which side panels are open',
+			'Read the agent and tab in front, the unread filters, which side panels are open, and the modal on top with its tabs',
 			undefined,
 			navCmd.navWhere,
-			{ json: 'Output as JSON (moved, location, filters, panels)' },
+			{
+				json: 'Output as JSON (moved, location, filters, panels, modal: surface, label, tab, tabs, under; null when none is open)',
+			},
 		],
 		'unread [direction]': [
 			'Go to the next (or previous) unread tab, like Next Unread Tab',
@@ -1181,7 +1183,7 @@ registerGroup(
 			},
 		],
 		'press [name...]': [
-			'Press what is on screen by the name it shows: an entry, a tab inside a modal, a button',
+			'Press what is on screen by the name it shows: an entry, a tab inside a modal, a button, a field, a choice of a dropdown',
 			{
 				'--in <area>':
 					'Look only in: left | main | right | files | history | autorun | tabs | modal (opens a shut panel)',
@@ -1190,10 +1192,13 @@ registerGroup(
 				'--open': 'Also open what one click only selects, like a file in the Files panel',
 				'--expand': 'Expand it, unless it is expanded already',
 				'--collapse': 'Collapse it, unless it is collapsed already',
+				'--focus': 'Look among the fields only, and put the caret in one for `nav type`',
 				'--confirm': 'Press a button that stops, deletes or publishes something',
 			},
 			navCmd.navPress,
-			{ json: 'Output as JSON (moved, pressed: name, kind, area, selected, expanded)' },
+			{
+				json: 'Output as JSON (moved, pressed: name, kind, area, selected, expanded, focused; modal)',
+			},
 		],
 		'look [area...]': [
 			'Read what is on screen: where each part is scrolled to, and everything a press can name',

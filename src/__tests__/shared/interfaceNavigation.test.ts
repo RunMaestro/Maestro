@@ -305,6 +305,23 @@ describe('normalizeNavigateResult', () => {
 		});
 	});
 
+	it('keeps null apart from a desktop that does not say which modal is open', () => {
+		expect(normalizeNavigateResult({ success: true, modal: null }).modal).toBeNull();
+		expect(normalizeNavigateResult({ success: true })).not.toHaveProperty('modal');
+		const modal = {
+			surface: 'usage-dashboard',
+			label: 'Usage Dashboard',
+			tab: { id: 'tokens', label: 'Tokens', selected: true },
+			tabs: [{ id: 'tokens', label: 'Tokens', selected: true }, { label: 'Groups' }],
+			under: [{ surface: null, label: 'New Agent' }],
+		};
+		expect(normalizeNavigateResult({ success: true, modal }).modal).toEqual(modal);
+		// A refusal says where the caller still is.
+		expect(normalizeNavigateResult({ success: false, error: 'No', modal })).toMatchObject({
+			modal,
+		});
+	});
+
 	it('keeps a good answer and drops what it cannot trust', () => {
 		expect(
 			normalizeNavigateResult({

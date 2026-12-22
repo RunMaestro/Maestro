@@ -278,6 +278,7 @@ export function FeedbackModal({ theme, sessions, onClose, onSwitchToSession }: F
 				<Modal
 					theme={theme}
 					title="Send Feedback"
+					modalId="feedback"
 					priority={MODAL_PRIORITIES.FEEDBACK}
 					onClose={handleCloseRequest}
 					width={width}

@@ -331,6 +331,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli nav press Anthropic Usage --in modal',
 		'maestro-cli nav press --nth 3 --in history',
 		'maestro-cli nav press src --expand --in files',
+		'maestro-cli nav press Search --focus --in modal',
 	],
 	'nav look': ['maestro-cli nav look modal --json'],
 	'nav stream': ['echo "scroll history down 10" | maestro-cli nav stream'],

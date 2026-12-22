@@ -331,7 +331,7 @@ function matchPlace(text: string): { noun: StepNoun; index: NavigateIndex } | nu
 }
 
 const WHERE =
-	/^(?:where\s+(?:am\s+i|are\s+we)|(?:which|what)\s+(?:agent|tab)\s+(?:is\s+this|am\s+i\s+(?:on|in)|is\s+(?:open|active|this)))$/;
+	/^(?:where\s+(?:am\s+i|are\s+we)|(?:which|what)\s+(?:agent|tab)\s+(?:is\s+this|am\s+i\s+(?:on|in)|is\s+(?:open|active|this))|(?:what|which)\s+(?:modal|dialog|window|dashboard|screen)\s+(?:is\s+(?:open|this|on\s+top)|am\s+i\s+(?:on|in))|what(?:\s+is|s)\s+on\s+top|what\s+am\s+i\s+looking\s+at)$/;
 
 /**
  * A question about who is working, answered out loud. "Show running agents" is

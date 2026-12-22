@@ -344,20 +344,23 @@ A command line does the same moves: `maestro-cli nav where`, `nav agent next`, `
 
 Say it the way you would point at it:
 
-| Say                                                                    | What happens                                                           |
-| ---------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| "scroll down", "page up", "scroll up a bit", "scroll down half a page" | Scrolls the modal on top, or the main window when none is open         |
-| "scroll history down ten", "scroll the tabs right three"               | Moves that list by exactly that many entries. A shut panel opens first |
-| "go to the bottom", "top of the chat", "bottom of history"             | Goes to that end                                                       |
-| "show me the Anthropic usage", "open the tokens tab"                   | Switches to that tab when the modal on top has one by that name        |
-| "press refresh", "click share", "tap the third entry"                  | Presses what is on screen by the name it shows                         |
-| "open the third entry in history", "expand the src folder"             | Opens an entry by its place, or unfolds a row                          |
+| Say                                                                    | What happens                                                            |
+| ---------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| "scroll down", "page up", "scroll up a bit", "scroll down half a page" | Scrolls the modal on top, or the main window when none is open          |
+| "scroll history down ten", "scroll the tabs right three"               | Moves that list by exactly that many entries. A shut panel opens first  |
+| "go to the bottom", "top of the chat", "bottom of history"             | Goes to that end                                                        |
+| "show me the Anthropic usage", "open the tokens tab"                   | Switches to that tab when the modal on top has one by that name         |
+| "press refresh", "click share", "tap the third entry"                  | Presses what is on screen by the name it shows                          |
+| "focus the search box", then "type release notes"                      | Puts the caret in that field, then types                                |
+| "what dashboard is open", "what am I looking at"                       | Says which modal is on top and its tab, then the agent and tab in front |
+| "close the usage dashboard"                                            | Closes the modal on top when that is its name                           |
+| "open the third entry in history", "expand the src folder"             | Opens an entry by its place, or unfolds a row                           |
 
-A scroll that had nowhere to go says so on screen (_History did not move, at the bottom_). A button that stops, deletes, sends, or publishes something is never pressed on the first ask: Maestro says its name and _Say yes to confirm._ Only what is on screen can be pressed, so scroll to it first.
+A scroll that had nowhere to go says so on screen (_History did not move, at the bottom_). A button that stops, deletes, sends, or publishes something is never pressed on the first ask: Maestro says its name and _Say yes to confirm._ Only what is on screen can be pressed, so scroll to it first. Inside a modal there is no need: Maestro scrolls to what you name.
 
 In Tab and Agent mode a scroll runs, and so does a tab the open modal has. "Press the login button" goes to the agent there, because it is as likely to be work.
 
-The same gestures from a command line are `maestro-cli nav scroll history down 10`, `nav press "Anthropic Usage" --in modal`, and `nav look`. For gestures that follow each other fast, `maestro-cli nav stream` holds one connection open: write `scroll history down 10` on a line of its standard input and read one line of JSON back.
+The same gestures from a command line are `maestro-cli nav scroll history down 10`, `nav press "Anthropic Usage" --in modal`, `nav press Search --focus`, and `nav look`. `nav where --json` says which modal is on top, the tab it is on, the tabs it offers, and what is under it, or `null` when none is open. For gestures that follow each other fast, `maestro-cli nav stream` holds one connection open: write `scroll history down 10` on a line of its standard input and read one line of JSON back.
 
 #### Commands in every mode
 

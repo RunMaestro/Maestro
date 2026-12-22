@@ -40,7 +40,7 @@ export {
 	readAgentRoster,
 } from './dispatch/route-executor';
 export {
-	createModalTabReader,
+	createModalReader,
 	createPaletteCommandReader,
 	createRendererOperatorBridge,
 	createVoiceOperatorExecutor,
@@ -58,6 +58,7 @@ export type {
 export {
 	carryOutOperatorPlan,
 	OperatorPaletteCache,
+	type OpenModalNames,
 	planOperatorLine,
 	type OperatorPlanSteps,
 } from './operator-line';

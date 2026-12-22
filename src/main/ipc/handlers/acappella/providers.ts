@@ -23,7 +23,7 @@ import { createConductorRouter } from '../../../acappella/router/conductor-route
 import {
 	createAgentWorkingProbe,
 	createDispatchTargetBusyProbe,
-	createModalTabReader,
+	createModalReader,
 	createPaletteCommandReader,
 	createRendererOperatorBridge,
 	createRendererVoiceBridge,
@@ -36,6 +36,7 @@ import {
 	readAgentRoster,
 	readTabBriefing,
 	OperatorPaletteCache,
+	type OpenModalNames,
 	sayOperatorLine,
 	type VoiceOperatorExecutor,
 	type VoiceRouteExecutorOptions,
@@ -203,7 +204,7 @@ function buildOperatorWiring(
 ): {
 	operate: VoiceOperatorExecutor;
 	getPaletteCommands: () => Promise<PaletteCommandInfo[] | null>;
-	getModalTabs: () => Promise<string[]>;
+	getOpenModal: () => Promise<OpenModalNames | null>;
 	/** The bridge's on-screen acknowledgement, for a session action with nothing else to show. */
 	flash: (message: string) => void;
 	/** The bridge's `maestro-cli nav` request, for dictation mode's typing and erasing. */
@@ -225,7 +226,7 @@ function buildOperatorWiring(
 		}),
 		// Everything Cmd+K lists, so the Operator can run any of it by name.
 		getPaletteCommands: createPaletteCommandReader(deps.getMainWindow),
-		getModalTabs: createModalTabReader(deps.getMainWindow),
+		getOpenModal: createModalReader(deps.getMainWindow),
 	};
 }
 
@@ -239,7 +240,7 @@ export function sayVoiceLine(
 		const wiring = buildOperatorWiring(deps, buildRouteExecutorOptions(deps));
 		sayDoor = {
 			operate: wiring.operate,
-			palette: new OperatorPaletteCache(wiring.getPaletteCommands, wiring.getModalTabs),
+			palette: new OperatorPaletteCache(wiring.getPaletteCommands, wiring.getOpenModal),
 		};
 	}
 	return sayOperatorLine(
@@ -376,7 +377,7 @@ async function buildService(
 		// The Operator, built by the same function `voice say` uses.
 		operate: operator.operate,
 		getPaletteCommands: operator.getPaletteCommands,
-		getModalTabs: operator.getModalTabs,
+		getOpenModal: operator.getOpenModal,
 		// "scratch that" flashes "Dropped" where quiet Operator actions flash.
 		flash: operator.flash,
 		// Dictation mode types and erases through the same request as `nav type`.

@@ -15,6 +15,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const openAgentFile = vi.hoisted(() => vi.fn());
 vi.mock('../../../renderer/services/openAgentFile', () => ({ openAgentFile }));
+/** No window is drawn here: which modal is on top is what the test says it is. */
+const readOpenModal = vi.hoisted(() => vi.fn());
+vi.mock('../../../renderer/utils/openModals', () => ({
+	readOpenModal,
+	markModals: () => ({ drawn: [], asked: '' }),
+	modalsAskedSince: () => false,
+	modalsDrawnSince: () => true,
+}));
 
 import { resetAllStores } from '../../helpers/resetStores';
 import { createMockSession } from '../../helpers/mockSession';
@@ -56,6 +64,7 @@ const DOCS = createMockSession({
 
 beforeEach(() => {
 	resetAllStores();
+	readOpenModal.mockReturnValue(null);
 	useSessionStore.setState({ sessions: [BACKEND, DOCS], activeSessionId: 'a-backend' });
 });
 
@@ -143,6 +152,13 @@ describe('runNavigateCommand: walks', () => {
 		expect(runNavigateCommand({ action: 'unread', direction: 'next' }).moved).toBe(false);
 		registerGoToUnread(() => ({ jumped: true, agentSessionId: 'a-docs' }));
 		expect(runNavigateCommand({ action: 'unread', direction: 'next' }).moved).toBe(true);
+	});
+
+	it('says which modal is on top, and null rather than nothing when none is', () => {
+		expect(runNavigateCommand({ action: 'where' })).toMatchObject({ modal: null });
+		const modal = { surface: 'settings', label: 'Settings', tab: null, tabs: [], under: [] };
+		readOpenModal.mockReturnValue(modal);
+		expect(runNavigateCommand({ action: 'where' })).toMatchObject({ moved: false, modal });
 	});
 
 	it('answers where without moving', () => {

@@ -67,6 +67,7 @@ import {
 	parseNavigateIndex,
 	type NavigateIndex,
 } from './navigateFields';
+import { normalizeModalReport, type ModalReport } from './modalReport';
 import { stripControlCharacters } from './stringUtils';
 
 export { MAX_NAVIGATE_INDEX, type NavigateIndex } from './navigateFields';
@@ -211,6 +212,8 @@ export interface NavigateResult {
 	location?: NavigateLocation;
 	filters?: UnreadFilterState;
 	panels?: PanelState;
+	/** The modal on top after the action, or null when none is open. A refused gesture says it too. */
+	modal?: ModalReport | null;
 	/** Answered by `commands`: the palette's rows. */
 	commands?: PaletteCommandInfo[];
 	/** Answered by `command`: the row that ran. */
@@ -492,6 +495,7 @@ export function normalizeNavigateResult(raw: unknown): NavigateResult {
 		return { success: false, error: 'Invalid navigate response' };
 	}
 	const r = raw as Record<string, unknown>;
+	const modal = normalizeModalReport(r.modal);
 	const candidates = Array.isArray(r.candidates)
 		? r.candidates.filter((entry): entry is string => typeof entry === 'string')
 		: [];
@@ -501,6 +505,7 @@ export function normalizeNavigateResult(raw: unknown): NavigateResult {
 			error: typeof r.error === 'string' ? r.error : 'Navigate command failed',
 			...(oneOf(GESTURE_REFUSALS, r.code) ? { code: r.code } : {}),
 			...(candidates.length > 0 ? { candidates } : {}),
+			...(modal !== undefined ? { modal } : {}),
 		};
 	}
 	const filters =
@@ -524,6 +529,7 @@ export function normalizeNavigateResult(raw: unknown): NavigateResult {
 		...(location ? { location } : {}),
 		...(filters ? { filters } : {}),
 		...(panels ? { panels } : {}),
+		...(modal !== undefined ? { modal } : {}),
 		...(commands ? { commands } : {}),
 		...(ran ? { ran } : {}),
 		...(file ? { file } : {}),

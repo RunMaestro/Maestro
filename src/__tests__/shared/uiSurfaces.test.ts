@@ -17,6 +17,7 @@ import {
 	surfaceEncoreRefusal,
 	surfaceSubTabIds,
 	surfaceTabIds,
+	uiSurfaceForModalId,
 	uiSurfaceRefusal,
 } from '../../shared/uiSurfaces';
 import { MODELS_SETTINGS_SUB_TAB_PATHS } from '../../shared/local-models/settings-location';
@@ -25,6 +26,15 @@ import { formatShortcutKeysFor } from '../../shared/shortcutKeys';
 import { DEFAULT_SHORTCUTS, FIXED_SHORTCUTS } from '../../renderer/constants/shortcuts';
 
 describe('UI surface registry', () => {
+	it('knows every surface by what its card is called, and no two by the same', () => {
+		for (const surface of UI_SURFACES) {
+			for (const id of surface.modalIds ?? [surface.id]) {
+				expect(uiSurfaceForModalId(id)?.id).toBe(surface.id);
+			}
+		}
+		expect(uiSurfaceForModalId('new-agent')).toBeUndefined();
+	});
+
 	it('has unique ids and aliases across every surface', () => {
 		const names = UI_SURFACES.flatMap((surface) => [surface.id, ...(surface.aliases ?? [])]);
 		expect(new Set(names).size).toBe(names.length);

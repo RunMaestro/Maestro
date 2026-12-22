@@ -177,6 +177,8 @@ function CueModalHeaderInner({
 
 			{/* Tab row */}
 			<div
+				role="tablist"
+				aria-label="Maestro Cue sections"
 				className="flex items-center gap-1 px-4 py-2 border-b"
 				style={{ borderColor: theme.colors.border }}
 			>
@@ -185,6 +187,8 @@ function CueModalHeaderInner({
 					return (
 						<button
 							key={id}
+							role="tab"
+							aria-selected={isActive}
 							onClick={() => setActiveTab(id)}
 							className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-sm transition-colors ${
 								isActive ? 'font-semibold' : ''

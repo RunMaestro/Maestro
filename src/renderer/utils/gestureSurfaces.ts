@@ -11,8 +11,8 @@ import { GESTURE_AREA_LABELS, type GestureArea } from '../../shared/interfaceGes
 import { ownScrollDriver, type ScrollAxis } from './scrollDrivers';
 
 const MODAL = '[role="dialog"], [role="alertdialog"]';
-/** A card that can be resized and never took the dialog role. */
-const MODAL_CARD = '[data-modal-resize-key]';
+/** A card that is named and never took the dialog role. */
+const MODAL_CARD = '[data-modal-id], [data-modal-resize-key]';
 
 const AREA_SELECTORS: Record<Exclude<GestureArea, 'modal'>, string> = {
 	left: '[data-panel="left"]',
@@ -27,12 +27,19 @@ const AREA_SELECTORS: Record<Exclude<GestureArea, 'modal'>, string> = {
 /** Parts of the main window that are not its content. */
 const NOT_MAIN_CONTENT = '[data-tour="tab-bar"], [data-tour="input-area"]';
 
+/** Whether a modal is still fading in. Behind another window it gets no frames, and stays there. */
+function isEntering(element: Element): boolean {
+	const modal = element.closest(MODAL);
+	return !!modal?.getAnimations?.().some((animation) => animation.playState === 'running');
+}
+
 /** Whether an element is drawn at all. Says nothing about what covers it. */
 export function isShown(element: Element): boolean {
-	if (typeof element.checkVisibility === 'function') {
-		return element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
-	}
-	return true;
+	if (typeof element.checkVisibility !== 'function') return true;
+	return (
+		element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) ||
+		(element.checkVisibility({ checkVisibilityCSS: true }) && isEntering(element))
+	);
 }
 
 export interface Box {
@@ -62,22 +69,66 @@ function isOnTop(element: Element, box: Box): boolean {
 	return !!hit && element.contains(hit);
 }
 
+/** The modal a card belongs to: `Modal` puts the dialog role on the layer around its card. */
+const isModalRoot = (element: HTMLElement): boolean =>
+	element.matches(MODAL) || !element.parentElement?.closest(MODAL);
+
+/** Whether `a` is drawn over `b`: what a pointer where the two overlap would touch first. */
+function isAbove(a: HTMLElement, b: HTMLElement): boolean {
+	if (a.contains(b)) return false;
+	if (b.contains(a)) return true;
+	const box = intersect(a.getBoundingClientRect(), b.getBoundingClientRect());
+	const stack =
+		boxArea(box) > 0
+			? (document.elementsFromPoint?.((box.left + box.right) / 2, (box.top + box.bottom) / 2) ?? [])
+			: [];
+	for (const element of stack) {
+		if (a.contains(element)) return true;
+		if (b.contains(element)) return false;
+	}
+	return !!(b.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING);
+}
+
 /**
- * The modal on top, or null. A floating one (it leaves the rest of the window
- * live) counts only when `floating` asks for it: a scroll that names nothing
- * means what the user is working in, not the card parked beside it.
+ * Every open modal, the one on top first. A floating one (it leaves the rest of
+ * the window live) comes after the ones that take the window over.
+ */
+export function openModals(): HTMLElement[] {
+	const isFloating = (element: HTMLElement) => !!element.closest('[data-floating]');
+	const ordered: HTMLElement[] = [];
+	for (const element of document.querySelectorAll<HTMLElement>(`${MODAL}, ${MODAL_CARD}`)) {
+		if (!isModalRoot(element) || element.closest('[aria-hidden="true"]')) continue;
+		if (!isShown(element) || !hasArea(element)) continue;
+		const floats = isFloating(element);
+		const at = ordered.findIndex((other) =>
+			floats === isFloating(other) ? isAbove(element, other) : !floats
+		);
+		ordered.splice(at === -1 ? ordered.length : at, 0, element);
+	}
+	return ordered;
+}
+
+/**
+ * The modal on top, or null. A floating one counts only when `floating` asks for
+ * it: a scroll that names nothing means what the user is working in, not the
+ * card parked beside it.
  */
 export function topModal(options: { floating?: boolean } = {}): HTMLElement | null {
-	const dialogs = [...document.querySelectorAll<HTMLElement>(`${MODAL}, ${MODAL_CARD}`)].filter(
-		(element) =>
-			(options.floating || !element.closest('[data-floating]')) &&
-			!(element.matches(MODAL_CARD) && element.parentElement?.closest(MODAL)) &&
-			!element.closest('[aria-hidden="true"]') &&
-			isShown(element) &&
-			hasArea(element)
+	return (
+		openModals().find((element) => options.floating || !element.closest('[data-floating]')) ?? null
 	);
-	const touched = dialogs.filter((element) => isOnTop(element, element.getBoundingClientRect()));
-	return (touched.length > 0 ? touched : dialogs).at(-1) ?? null;
+}
+
+/** What a modal's card is called in the DOM, which the surface registry knows it by. */
+export function modalId(modal: HTMLElement): string | undefined {
+	const named = (element: HTMLElement) => element.dataset.modalId ?? element.dataset.modalResizeKey;
+	const own = named(modal);
+	if (own) return own;
+	// The card inside the dialog, and not the card of another dialog inside it.
+	const card = [...modal.querySelectorAll<HTMLElement>(MODAL_CARD)].find(
+		(element) => element.closest(MODAL) === modal
+	);
+	return card && named(card);
 }
 
 /** A modal's title: its accessible name, else its first heading. */

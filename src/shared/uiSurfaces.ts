@@ -91,6 +91,12 @@ export interface UiSurface {
 	aliases?: string[];
 	/** `ModalId` the renderer opens. */
 	modal: string;
+	/**
+	 * What its card is called in the DOM (`data-modal-id`, which `Modal` fills from
+	 * its `resizeKey`), for saying which surface is on top. Absent: the surface's
+	 * own `id`.
+	 */
+	modalIds?: readonly string[];
 	/** One-line description for `open --list` and CLI help. */
 	description: string;
 	/** Deep-linkable tabs, when the surface has them. */
@@ -183,6 +189,7 @@ export const UI_SURFACES: UiSurface[] = [
 		label: 'Prompt Links',
 		aliases: ['prompt-link', 'run-links'],
 		modal: 'promptLinks',
+		modalIds: ['modal-prompt-links'],
 		description: 'Create, copy, and revoke maestro://run links that send a prompt to an agent.',
 		shortcutId: 'openPromptLinks',
 		commandPalette: 'Prompt Links',
@@ -194,6 +201,7 @@ export const UI_SURFACES: UiSurface[] = [
 		label: 'Crew HQ',
 		aliases: ['crew-hq', 'flashmob', 'dossier', 'roster', 'crew-stage'],
 		modal: 'crewHq',
+		modalIds: ['crew-hq'],
 		description:
 			'Live Crew FlashMob stage, UML handoff diagrams, audited agent dossiers, and team controls.',
 		tabs: [
@@ -212,6 +220,7 @@ export const UI_SURFACES: UiSurface[] = [
 		label: 'Concerto',
 		aliases: ['concerto-stage', 'stage', 'movement'],
 		modal: 'concertoStage',
+		modalIds: ['concerto-stage'],
 		description: 'The Concerto stage: agent-composed interactive views in one resizable window.',
 		shortcutId: 'toggleConcerto',
 		commandPalette: 'Show Concerto Stage',
@@ -235,6 +244,7 @@ export const UI_SURFACES: UiSurface[] = [
 		label: 'Voice Setup',
 		aliases: ['voice-models', 'acappella-setup', 'a-cappella-setup'],
 		modal: 'voiceSetup',
+		modalIds: ['voiceSetupModal'],
 		description:
 			'Download the speech recognition and speech synthesis models voice runs on, with every size and licence listed before anything is fetched.',
 		commandPalette: 'Set Up Voice Models',
@@ -305,6 +315,7 @@ export const UI_SURFACES: UiSurface[] = [
 		label: 'Computer History',
 		aliases: ['history-viewer', 'screen-history'],
 		modal: 'computerHistory',
+		modalIds: ['computer-history-viewer'],
 		description:
 			'Browse and search what Computer History recorded: app timeline, typed text, selections, digests, and which apps are recorded.',
 		shortcutId: 'computerHistory',
@@ -341,6 +352,7 @@ export const UI_SURFACES: UiSurface[] = [
 		label: 'Edit Agent',
 		aliases: ['edit-agent'],
 		modal: 'editAgent',
+		modalIds: ['edit-agent'],
 		description:
 			"One agent's settings form: General, Harness, Models, Environment, Peers and SSH. Needs --agent. Read and write the same fields with show agent and update-agent.",
 		tabs: AGENT_SETTINGS_SURFACE_TABS,
@@ -424,6 +436,7 @@ export const UI_SURFACES: UiSurface[] = [
 		label: 'Keyboard Shortcuts',
 		aliases: ['keys', 'help'],
 		modal: 'shortcutsHelp',
+		modalIds: ['shortcuts-help'],
 		description: 'Every keyboard shortcut, searchable.',
 		shortcutId: 'help',
 		commandPalette: 'Shortcuts',
@@ -451,6 +464,7 @@ export const UI_SURFACES: UiSurface[] = [
 		label: 'Execution Queue',
 		aliases: ['queue'],
 		modal: 'queueBrowser',
+		modalIds: ['execution-queue'],
 		description: 'Inspect and reorder queued messages for the active agent.',
 		shortcutId: 'executionQueue',
 		commandPalette: 'Execution Queue',
@@ -470,6 +484,7 @@ export const UI_SURFACES: UiSurface[] = [
 		label: 'Prompt Composer',
 		aliases: ['composer'],
 		modal: 'promptComposer',
+		modalIds: ['prompt-composer-compact', 'prompt-composer-fullscreen'],
 		description: 'Full-screen editor for composing a long prompt.',
 		shortcutId: 'openPromptComposer',
 		commandPalette: 'Prompt Composer',
@@ -507,6 +522,7 @@ export const UI_SURFACES: UiSurface[] = [
 		label: 'Switch Account',
 		aliases: ['account-switcher', 'accounts'],
 		modal: 'accountSwitcher',
+		modalIds: ['account-switcher'],
 		description:
 			'Move the active agent onto another signed-in provider account, with live quota per account.',
 		shortcutId: 'switchAccount',
@@ -538,6 +554,7 @@ export const UI_SURFACES: UiSurface[] = [
 		label: 'Tab Cleanup Suggestions',
 		aliases: ['tab-cleanup-suggestions', 'cleanup'],
 		modal: 'tabCleanup',
+		modalIds: ['modal-tab-cleanup'],
 		description:
 			'Tabs a local model suggests closing, snoozing, or waking. Nothing changes until you tick a row and press Apply.',
 		shortcutId: 'tabCleanupSuggestions',
@@ -549,6 +566,7 @@ export const UI_SURFACES: UiSurface[] = [
 		label: 'Sketch Books',
 		aliases: ['sketches', 'sketch-book-list'],
 		modal: 'sketchBooks',
+		modalIds: ['sketchBooksModal'],
 		description:
 			"Every Sketch Book across all agents, or one agent's with --agent: search, open in a tab, rename, or delete. A closed sketch comes back from here.",
 		shortcutId: 'showSketchBooks',
@@ -636,6 +654,7 @@ export const UI_SURFACES: UiSurface[] = [
 		label: 'Auto Run Programme',
 		aliases: ['programme', 'program', 'autorun-programme'],
 		modal: 'autoRunProgramme',
+		modalIds: ['autoRunProgramme'],
 		description: 'The newest finished Auto Run, printed as a theatre programme.',
 		shortcutId: 'autoRunProgramme',
 		commandPalette: 'Show last Auto Run programme',
@@ -647,6 +666,7 @@ export const UI_SURFACES: UiSurface[] = [
 		id: 'about',
 		label: 'About Maestro',
 		modal: 'about',
+		modalIds: ['about-theatre'],
 		description: 'Version, build info, and lifetime stats.',
 		commandPalette: 'About',
 		click: 'the Maestro menu → About Maestro',
@@ -656,6 +676,7 @@ export const UI_SURFACES: UiSurface[] = [
 		label: 'Federation Settings Conflicts',
 		aliases: ['settings-conflicts', 'hosted-settings-conflicts'],
 		modal: 'federationSettingsConflicts',
+		modalIds: ['federationSettingsConflicts'],
 		description:
 			"Settings a hosted agent's host and this machine both changed: take the host, keep yours, or merge.",
 		commandPalette: 'Review Federation Settings Conflicts',
@@ -677,6 +698,7 @@ export const UI_SURFACES: UiSurface[] = [
 		id: 'link-station',
 		label: 'Link Station',
 		modal: 'linkStation',
+		modalIds: ['linkStation'],
 		description: "Show a reachable Federation host's agents together in the Left Bar.",
 		shortcutId: 'linkFederationStation',
 		commandPalette: 'Link Station...',
@@ -687,6 +709,11 @@ export const UI_SURFACES: UiSurface[] = [
 /** Every valid `--tab` value for a surface, or an empty array when it has none. */
 export function surfaceTabIds(surface: UiSurface): string[] {
 	return (surface.tabs ?? []).map((tab) => tab.id);
+}
+
+/** The surface a card on screen is, by its `data-modal-id`, or undefined for a modal nobody can open by name. */
+export function uiSurfaceForModalId(modalId: string): UiSurface | undefined {
+	return UI_SURFACES.find((surface) => (surface.modalIds ?? [surface.id]).includes(modalId));
 }
 
 /**

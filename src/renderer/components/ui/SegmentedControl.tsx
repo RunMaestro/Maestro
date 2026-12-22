@@ -93,6 +93,11 @@ export interface SegmentedControlProps<T extends string> {
 	 * the option sets a `title`. Every option needs an `icon` then.
 	 */
 	iconOnly?: boolean;
+	/**
+	 * The segments switch what the surface below shows, so they are its tabs and
+	 * not a choice of value: they take the tab roles instead of the radio ones.
+	 */
+	asTabs?: boolean;
 }
 
 export function SegmentedControl<T extends string>({
@@ -105,6 +110,7 @@ export function SegmentedControl<T extends string>({
 	appearance = 'bar',
 	stretch = false,
 	iconOnly = false,
+	asTabs = false,
 }: SegmentedControlProps<T>) {
 	const pills = appearance === 'pills';
 	// The active pill is a solid accent fill, so its text is checked against the
@@ -163,7 +169,7 @@ export function SegmentedControl<T extends string>({
 				// reads as raised out of it.
 				backgroundColor: pills ? theme.colors.bgMain : undefined,
 			}}
-			role="radiogroup"
+			role={asTabs ? 'tablist' : 'radiogroup'}
 			aria-label={ariaLabel}
 			data-testid={testId}
 			data-appearance={appearance}
@@ -198,9 +204,11 @@ export function SegmentedControl<T extends string>({
 										borderLeft: i === 0 ? undefined : `1px solid ${theme.colors.border}`,
 									}
 						}
-						role="radio"
-						aria-checked={isActive}
-						aria-pressed={isActive}
+						role={asTabs ? 'tab' : 'radio'}
+						data-tab-id={asTabs ? opt.value : undefined}
+						aria-selected={asTabs ? isActive : undefined}
+						aria-checked={asTabs ? undefined : isActive}
+						aria-pressed={asTabs ? undefined : isActive}
 						title={opt.title ?? (iconOnly ? opt.label : undefined)}
 						aria-label={iconOnly ? opt.label : undefined}
 						tabIndex={isActive || (noneActive && i === 0) ? 0 : -1}

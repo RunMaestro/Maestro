@@ -183,6 +183,8 @@ function SettingsTabButton({
 					: { borderBottom: selected ? activeEdge : inactiveEdge }),
 			}}
 			title={tab.label}
+			role="tab"
+			aria-selected={isActive}
 			aria-current={selected ? 'page' : undefined}
 			aria-expanded={expanded}
 		>
@@ -679,18 +681,21 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 							landing !== undefined ? selectChild(tab.id, landing) : selectTab(tab.id)
 						}
 					/>
-					{expanded &&
-						tab.children?.map((child) => (
-							<SettingsTabButton
-								key={child.id}
-								tab={child}
-								child
-								isActive={activeChild === child.id}
-								orientation={orientation}
-								theme={theme}
-								onClick={() => selectChild(tab.id, child.id)}
-							/>
-						))}
+					{expanded && tab.children && (
+						<div className="contents" role="tablist" aria-label={tab.label}>
+							{tab.children.map((child) => (
+								<SettingsTabButton
+									key={child.id}
+									tab={child}
+									child
+									isActive={activeChild === child.id}
+									orientation={orientation}
+									theme={theme}
+									onClick={() => selectChild(tab.id, child.id)}
+								/>
+							))}
+						</div>
+					)}
 				</Fragment>
 			);
 		});
@@ -774,6 +779,7 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 							ref={tabNavRef}
 							className="flex-shrink-0 flex border-b overflow-x-auto scrollbar-thin"
 							style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
+							role="tablist"
 							aria-label="Settings tabs"
 						>
 							{renderNavItems('horizontal')}
@@ -784,6 +790,7 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 							ref={tabNavRef}
 							className="w-[196px] lg:w-[248px] flex-shrink-0 border-r py-2 overflow-y-auto scrollbar-thin"
 							style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
+							role="tablist"
 							aria-label="Settings tabs"
 						>
 							{renderNavItems('vertical')}

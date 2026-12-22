@@ -893,7 +893,11 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 	const metaKey = formatMetaKey();
 
 	return (
-		<div className="flex-1 flex flex-col h-full" style={{ backgroundColor: theme.colors.bgMain }}>
+		<div
+			className="flex-1 flex flex-col h-full"
+			style={{ backgroundColor: theme.colors.bgMain }}
+			data-modal-id="memory-viewer"
+		>
 			{/* Scoped so the rendered memory picks up the app's document typography
 			    without leaking heading and table rules onto the chrome around it. */}
 			<style>{generateProseStyles({ theme, scopeSelector: '.memory-preview' })}</style>

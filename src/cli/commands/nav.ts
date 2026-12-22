@@ -27,6 +27,7 @@ import {
 	type PressMode,
 	type ScreenReport,
 } from '../../shared/interfaceGestures';
+import { describeModal } from '../../shared/modalReport';
 import {
 	describeNavigateLocation,
 	describePanelChange,
@@ -67,6 +68,8 @@ export interface NavPressOptions extends NavOptions {
 	open?: boolean;
 	expand?: boolean;
 	collapse?: boolean;
+	/** Look among the fields only, and put the caret in one. */
+	focus?: boolean;
 	/** Press a button that stops, deletes or publishes something. */
 	confirm?: boolean;
 }
@@ -87,13 +90,14 @@ export function paletteCommandMatches(command: PaletteCommandInfo, search: strin
 
 /** The answer's fields for a script. The palette (`commands`) is its own verb. */
 function navResultFields(result: NavigateResult): Record<string, unknown> {
-	const { moved, location, filters, panels, ran, file, code, candidates, url } = result;
+	const { moved, location, filters, panels, modal, ran, file, code, candidates, url } = result;
 	const { typedInto, typedLabel, submitted, scroll, pressed, screen } = result;
 	return {
 		moved,
 		location,
 		filters,
 		panels,
+		modal,
 		ran,
 		file,
 		code,
@@ -120,6 +124,10 @@ function describeScreen(screen: ScreenReport | undefined): string {
 				target.expanded === undefined ? '' : target.expanded ? 'expanded' : 'collapsed',
 				target.disabled ? 'disabled' : '',
 				target.guarded ? 'needs --confirm' : '',
+				target.under ? `under ${target.under}` : '',
+				target.focused ? 'has the caret' : '',
+				target.value ? `set to ${target.value}` : '',
+				target.offScreen ? 'scrolled away' : '',
 			].filter(Boolean);
 			return [target.area, target.kind, target.name, ...state].join('\t');
 		}),
@@ -146,13 +154,14 @@ async function runNav(
 		return failFromError(error, options.json);
 	}
 	if (!result.success) {
-		const { code, candidates } = result;
+		const { code, candidates, modal } = result;
 		const error = result.error || 'Navigate command failed';
 		// The names it could have meant are half the answer, so a person sees them too.
 		const near = !options.json && candidates?.length ? ` (${candidates.join(' | ')})` : '';
 		return failCommand(`${error}${near}`, options.json, undefined, {
 			...(code ? { code } : {}),
 			...(candidates ? { candidates } : {}),
+			...(modal !== undefined ? { modal } : {}),
 		});
 	}
 
@@ -186,7 +195,8 @@ async function runNav(
 			// An older desktop answers without panels: say nothing about them.
 			console.log(
 				`${where}. ${describeUnreadFilters(result.filters)}.` +
-					(result.panels ? ` ${describePanels(result.panels)}.` : '')
+					(result.panels ? ` ${describePanels(result.panels)}.` : '') +
+					(result.modal !== undefined ? ` ${describeModal(result.modal)}.` : '')
 			);
 			return;
 		case 'panel':
@@ -232,7 +242,7 @@ async function runNav(
 	}
 }
 
-/** `maestro-cli nav where` - the agent and tab in front, and the unread filters. */
+/** `maestro-cli nav where` - the agent and tab in front, the unread filters, the panels, and the modal on top. */
 export const navWhere = (options: NavOptions) => runNav({ action: 'where' }, options);
 
 /** `maestro-cli nav unread [next|previous]` - the Next / Previous Unread Tab walk. */
@@ -328,9 +338,9 @@ const areaField = (area: string | undefined) =>
  * refused (`code: needs-confirm`) until `--confirm`.
  */
 export const navPress = async (name: string[], options: NavPressOptions) => {
-	const modes = (['open', 'expand', 'collapse'] as const).filter((mode) => options[mode]);
+	const modes = (['open', 'expand', 'collapse', 'focus'] as const).filter((mode) => options[mode]);
 	if (modes.length > 1) {
-		return failCommand('Use one of --open, --expand or --collapse', options.json);
+		return failCommand('Use one of --open, --expand, --collapse or --focus', options.json);
 	}
 	const nth = options.nth;
 	return runNav(
@@ -377,6 +387,7 @@ export function parseStreamLine(
 		case 'open':
 		case 'expand':
 		case 'collapse':
+		case 'focus':
 			return { ok: true, raw: { action: 'press', name: rest, mode: verb.toLowerCase() } };
 		case 'look':
 			return { ok: true, raw: { action: 'look', ...areaField(rest || undefined) } };
@@ -396,7 +407,7 @@ export function parseStreamLine(
 		default:
 			return {
 				ok: false,
-				error: `Unknown verb "${verb}". Use scroll, press, open, expand, collapse, look, where, dismiss, unread, agent, tab, panel, or a JSON request`,
+				error: `Unknown verb "${verb}". Use scroll, press, open, expand, collapse, focus, look, where, dismiss, unread, agent, tab, panel, or a JSON request`,
 			};
 	}
 }

@@ -486,7 +486,11 @@ function ScopedAgentSessionsBrowser({
 	};
 
 	return (
-		<div className="flex-1 flex flex-col h-full" style={{ backgroundColor: theme.colors.bgMain }}>
+		<div
+			className="flex-1 flex flex-col h-full"
+			style={{ backgroundColor: theme.colors.bgMain }}
+			data-modal-id="agent-sessions"
+		>
 			<div
 				className="h-16 border-b flex items-center justify-between px-6 shrink-0"
 				style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}

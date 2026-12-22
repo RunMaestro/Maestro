@@ -353,6 +353,7 @@ function DidYouKnowModalContent({ theme, startTipId, onClose }: DidYouKnowModalP
 				role="dialog"
 				aria-modal={!passive}
 				aria-label="Did You Know"
+				data-modal-id="did-you-know"
 				data-tone={galleryTone(theme)}
 				tabIndex={-1}
 				className={`dyk-dialog outline-none ${isReading ? 'rounded-xl shadow-2xl' : ''}`}

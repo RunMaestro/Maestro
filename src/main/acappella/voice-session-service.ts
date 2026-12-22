@@ -172,6 +172,7 @@ import {
 	carryOutOperatorPlan,
 	instantOperatorLine,
 	OperatorPaletteCache,
+	type OpenModalNames,
 	planOperatorLine,
 } from './operator-line';
 import type { SpeechEnding } from './audio/audio-pipeline';
@@ -385,7 +386,7 @@ export interface VoiceSessionServiceOptions {
 	 */
 	getPaletteCommands?: () => Promise<PaletteCommandInfo[] | null>;
 	/** The tabs of the modal on top, so "show me the Anthropic usage" can mean one of them. */
-	getModalTabs?: () => Promise<string[]>;
+	getOpenModal?: () => Promise<OpenModalNames | null>;
 	/**
 	 * Every write to a terminal PTY, by process id (`{agentId}-terminal-{tabId}`).
 	 * Watched only while a typed command waits for "yes", so Enter pressed in
@@ -892,7 +893,7 @@ export class VoiceSessionService {
 		this.flash = options.flash;
 		this.navigate = options.navigate;
 		this.getComposerConfig = options.getUtteranceComposerConfig;
-		this.palette = new OperatorPaletteCache(options.getPaletteCommands, options.getModalTabs);
+		this.palette = new OperatorPaletteCache(options.getPaletteCommands, options.getOpenModal);
 		this.watchTerminalInput = options.watchTerminalInput;
 		this.maxSpokenSentences = options.maxSpokenSentences ?? DEFAULT_MAX_SPOKEN_SENTENCES;
 		this.maxSentencesPerTurn = options.maxSentencesPerTurn;

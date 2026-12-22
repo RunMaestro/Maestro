@@ -5,7 +5,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { ScreenTargetKind } from '../../../shared/interfaceGestures';
-import { matchTarget, type FoundTarget } from '../../../renderer/utils/screenTargets';
+import { fullName, matchTarget, type FoundTarget } from '../../../renderer/utils/screenTargets';
 
 function target(
 	name: string,
@@ -52,5 +52,36 @@ describe('matchTarget', () => {
 	it('counts a row and the button inside it as one press', () => {
 		const row = target('Backend', 'entry');
 		expect(nameOf('backend', [row, target('Backend', 'button', row)])).toBe('Backend');
+	});
+
+	it('offers what is spelled alike when nothing answers to the name', () => {
+		const match = matchTarget('notifcatoins', [target('Notifications', 'tab'), target('Close')]);
+		// Near enough to press, or near enough to offer: never an empty refusal.
+		expect(match.kind === 'one' ? match.target.name : match).toEqual('Notifications');
+		expect(matchTarget('refrsh al', [target('Refresh All Rows'), target('Close')])).toMatchObject({
+			kind: 'none',
+			nearest: ['Refresh All Rows'],
+		});
+	});
+
+	it('means the one in view when its twin is scrolled away', () => {
+		const away = { ...target('Close'), offScreen: true };
+		const shown = target('Close');
+		expect(matchTarget('close', [away, shown])).toMatchObject({ kind: 'one', target: shown });
+	});
+
+	it('tells namesakes apart by the heading they are under', () => {
+		const off = (under: string): FoundTarget => ({
+			...target('Off', 'toggle'),
+			under,
+			names: ['Off', `${under} Off`, `Off ${under}`],
+		});
+		const both = [off('Thinking'), off('Synopsis')];
+		expect(matchTarget('off', both)).toMatchObject({ kind: 'many' });
+		expect(matchTarget('synopsis off', both)).toMatchObject({
+			kind: 'one',
+			target: { under: 'Synopsis' },
+		});
+		expect(both.map(fullName)).toEqual(['Thinking: Off', 'Synopsis: Off']);
 	});
 });

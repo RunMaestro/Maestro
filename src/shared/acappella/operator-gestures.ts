@@ -52,6 +52,12 @@ const PLACE =
 	/^(press|click|tap|hit|select|choose|pick|open|show me|show|expand|collapse)(?: on)? (?:the )?(\S+) (?:(.+?) )?(?:entry|row|item|result|one)(?: (?:in|on|of|from) (.+))?$/;
 const FOLD = /^(expand|unfold|collapse|fold)(?: up)? (?:the |that |this )?(.+)$/;
 const PICK = /^(?:select|choose|pick) (?:the |that |this )?(.+)$/;
+/**
+ * "Focus the search box", "click into the name field": only with a noun for a
+ * box. "Focus ON the code editor" is what an agent is told to work on.
+ */
+const FOCUS =
+	/^(?:focus|(?:click|tap) (?:in|into)|put (?:the |my )?(?:cursor|caret|focus) in(?:to)?) (?:the |that |this )?((?!on |the |that |this ).+ (?:field|box|input|editor|dropdown))$/;
 /** "... in the left panel": where to look, when the last words name a place. */
 const IN_AREA = /^(.+?) (?:in|on|from) (.+)$/;
 
@@ -116,6 +122,8 @@ export function matchPress(text: string): OperatorAction | null {
 			...(mode !== 'press' ? { mode } : {}),
 		});
 	}
+	const field = FOCUS.exec(text)?.[1];
+	if (field) return named(field, 'focus');
 	// A press release is a thing to write.
 	const name =
 		/^press releases?\b/.test(text) && !SCREEN_NOUN.test(text) ? null : PRESS.exec(text)?.[1];
@@ -138,6 +146,20 @@ export function matchLoosePress(text: string): { action: OperatorAction; certain
 	if (action?.kind !== 'press') return null;
 	const { area, name = '' } = action.request;
 	return { action, certain: area !== undefined || SCREEN_NOUN.test(name) };
+}
+
+/** Said of the modal on top by name: "close the usage dashboard", "get out of settings". */
+const CLOSE_NAMED =
+	/^(?:close|dismiss|hide|exit|leave|get out of) (?:the |this |my )?(.+?)(?: (?:modal|dialog|window|panel|page))?$/;
+
+/** Close the modal on top, when the words name that one and no other. */
+export function matchCloseModal(
+	text: string,
+	modal: string | undefined,
+	score: (spoken: string, name: string) => number
+): OperatorAction | null {
+	const said = modal ? CLOSE_NAMED.exec(text)?.[1] : undefined;
+	return said && score(said, modal!) >= SEEN_TAB_SCORE ? { kind: 'dismiss' } : null;
 }
 
 const SHOW_TAB =

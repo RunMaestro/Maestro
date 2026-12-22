@@ -1219,11 +1219,11 @@ Drive the interface like the keyboard: unread, agents, tabs, panels, files, and 
 
 ## `maestro-cli nav where`
 
-Read the agent and tab in front, the unread filters, and which side panels are open
+Read the agent and tab in front, the unread filters, which side panels are open, and the modal on top with its tabs
 
-| Option   | Description                                       | Default |
-| -------- | ------------------------------------------------- | ------- |
-| `--json` | Output as JSON (moved, location, filters, panels) | -       |
+| Option   | Description                                                                                                        | Default |
+| -------- | ------------------------------------------------------------------------------------------------------------------ | ------- |
+| `--json` | Output as JSON (moved, location, filters, panels, modal: surface, label, tab, tabs, under; null when none is open) | -       |
 
 ```bash
 maestro-cli nav where --json
@@ -1405,7 +1405,7 @@ maestro-cli nav scroll modal bottom
 
 ## `maestro-cli nav press [name...]`
 
-Press what is on screen by the name it shows: an entry, a tab inside a modal, a button
+Press what is on screen by the name it shows: an entry, a tab inside a modal, a button, a field, a choice of a dropdown
 
 | Option        | Description                                                                                              | Default |
 | ------------- | -------------------------------------------------------------------------------------------------------- | ------- |
@@ -1414,13 +1414,15 @@ Press what is on screen by the name it shows: an entry, a tab inside a modal, a 
 | `--open`      | Also open what one click only selects, like a file in the Files panel                                    | -       |
 | `--expand`    | Expand it, unless it is expanded already                                                                 | -       |
 | `--collapse`  | Collapse it, unless it is collapsed already                                                              | -       |
+| `--focus`     | Look among the fields only, and put the caret in one for `nav type`                                      | -       |
 | `--confirm`   | Press a button that stops, deletes or publishes something                                                | -       |
-| `--json`      | Output as JSON (moved, pressed: name, kind, area, selected, expanded)                                    | -       |
+| `--json`      | Output as JSON (moved, pressed: name, kind, area, selected, expanded, focused; modal)                    | -       |
 
 ```bash
 maestro-cli nav press Anthropic Usage --in modal
 maestro-cli nav press --nth 3 --in history
 maestro-cli nav press src --expand --in files
+maestro-cli nav press Search --focus --in modal
 ```
 
 ## `maestro-cli nav look [area...]`

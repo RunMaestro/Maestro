@@ -844,6 +844,20 @@ describe('planOperatorIntent: what is on screen', () => {
 		expect(planOperatorIntent('show me the usage', withModal)).not.toEqual(seen('Anthropic Usage'));
 	});
 
+	it('closes the modal on top by its name, and leaves another name alone', () => {
+		const withModal = { ...context, modalName: 'Usage Dashboard' };
+		const close = { kind: 'run', actions: [{ kind: 'dismiss' }] };
+		expect(planOperatorIntent('close the usage dashboard', withModal)).toEqual(close);
+		expect(planOperatorIntent('close the settings', withModal)).not.toEqual(close);
+	});
+
+	it('focuses a field by name, and leaves work about a field to the agent', () => {
+		expect(plan('focus the search box')).toMatchObject({
+			actions: [{ kind: 'press', request: { name: 'search box', mode: 'focus' } }],
+		});
+		expect(plan('focus on the code editor')).not.toMatchObject({ actions: [{ kind: 'press' }] });
+	});
+
 	it('holds a fold an agent could also be asked for as a guess', () => {
 		expect(plan('expand the test coverage')).toMatchObject({ kind: 'run', tentative: true });
 		expect(plan('expand the src folder')).not.toHaveProperty('tentative');

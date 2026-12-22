@@ -400,6 +400,7 @@ export function ComputerHistoryViewer({ theme, onClose }: ComputerHistoryViewerP
 							onChange={setTab}
 							options={TAB_OPTIONS}
 							ariaLabel="Computer History view"
+							asTabs
 							testId="computer-history-tabs"
 						/>
 						<div className="flex-1" />

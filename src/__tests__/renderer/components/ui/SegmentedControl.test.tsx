@@ -33,3 +33,21 @@ describe('SegmentedControl disabled option', () => {
 		expect(onChange).toHaveBeenLastCalledWith('c');
 	});
 });
+
+describe('SegmentedControl as tabs', () => {
+	it('is a tab strip that says which tab is showing', () => {
+		render(
+			<SegmentedControl
+				value="c"
+				onChange={vi.fn()}
+				options={options}
+				theme={mockTheme}
+				ariaLabel="Sections"
+				asTabs
+			/>
+		);
+		expect(screen.getByRole('tablist', { name: 'Sections' })).toBeInTheDocument();
+		expect(screen.getByRole('tab', { selected: true })).toHaveTextContent('C');
+		expect(screen.queryByRole('radio')).toBeNull();
+	});
+});

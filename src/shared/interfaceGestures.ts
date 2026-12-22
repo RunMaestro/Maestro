@@ -85,9 +85,10 @@ export interface ScrollRequest {
 /**
  * What a press asks for. `press` is one click. `open` also opens what one click
  * only selects (a file row). `expand` and `collapse` press only when the thing
- * is not in that state already.
+ * is not in that state already. `focus` looks among the fields only, and puts
+ * the caret in one for `nav type`.
  */
-export const PRESS_MODES = ['press', 'open', 'expand', 'collapse'] as const;
+export const PRESS_MODES = ['press', 'open', 'expand', 'collapse', 'focus'] as const;
 export type PressMode = (typeof PRESS_MODES)[number];
 
 export interface PressRequest {
@@ -147,6 +148,8 @@ export const SCREEN_TARGET_KINDS = [
 	'link',
 	'toggle',
 	'menu-item',
+	'field',
+	'option',
 ] as const;
 export type ScreenTargetKind = (typeof SCREEN_TARGET_KINDS)[number];
 
@@ -160,6 +163,15 @@ export interface ScreenTarget {
 	disabled?: boolean;
 	/** A press needs `confirm` (see {@link guardedPress}). */
 	guarded?: boolean;
+	/** A field that has the caret. */
+	focused?: boolean;
+	/** What a dropdown is set to, and what it can be set to. Never what a text field holds. */
+	value?: string;
+	options?: string[];
+	/** The heading it is under, when the modal has another of the same name. */
+	under?: string;
+	/** Scrolled out of view inside the modal. A press scrolls to it first. */
+	offScreen?: boolean;
 }
 
 /** What `look` answers with. */
@@ -436,7 +448,12 @@ const GUARDED_BUTTON =
 const BARE_ANSWER = /^(?:ok|okay|yes|confirm|continue|proceed|apply|do it|got it|i understand)$/i;
 
 /** Kinds a guard applies to: a tab or an entry called "Delete old logs" only opens. */
-const GUARDED_KINDS: ReadonlySet<ScreenTargetKind> = new Set(['button', 'toggle', 'menu-item']);
+const GUARDED_KINDS: ReadonlySet<ScreenTargetKind> = new Set([
+	'button',
+	'toggle',
+	'menu-item',
+	'option',
+]);
 
 /**
  * Whether pressing this needs a yes. `names` is every name the control has (its
@@ -497,6 +514,13 @@ export function normalizeScreenTarget(raw: unknown): ScreenTarget | undefined {
 		...(typeof r.expanded === 'boolean' ? { expanded: r.expanded } : {}),
 		...(r.disabled === true ? { disabled: true } : {}),
 		...(r.guarded === true ? { guarded: true } : {}),
+		...(typeof r.focused === 'boolean' ? { focused: r.focused } : {}),
+		...(typeof r.value === 'string' ? { value: r.value } : {}),
+		...(Array.isArray(r.options)
+			? { options: r.options.filter((entry): entry is string => typeof entry === 'string') }
+			: {}),
+		...(typeof r.under === 'string' ? { under: r.under } : {}),
+		...(r.offScreen === true ? { offScreen: true } : {}),
 	};
 }
 
@@ -540,10 +564,18 @@ export function describePress(
 	if (!target) return 'Pressed it';
 	const folds = mode === 'expand' || mode === 'collapse';
 	if (!moved) {
-		const state = folds ? (target.expanded ? 'expanded' : 'collapsed') : 'selected';
+		const state = folds
+			? target.expanded
+				? 'expanded'
+				: 'collapsed'
+			: target.kind === 'field'
+				? 'focused'
+				: 'selected';
 		return `${target.name} was already ${state}`;
 	}
 	if (folds) return `${target.expanded ? 'Expanded' : 'Collapsed'} ${target.name}`;
+	if (target.kind === 'field') return `Focused ${target.name}`;
+	if (target.kind === 'option') return `Chose ${target.name}`;
 	if (mode === 'open') return `Opened ${target.name}`;
 	return `Pressed ${target.name}`;
 }

@@ -172,6 +172,13 @@ describe('createVoiceOperatorExecutor: navigate', () => {
 		expect(result.landing).toMatchObject({ tabId: 't-auth', action: 'focused' });
 	});
 
+	it('says which modal is on top before where the window is', async () => {
+		const modal = { surface: 'settings', label: 'Settings', tab: null, tabs: [], under: [] };
+		const { operate } = setup({ navigated: { moved: false, modal } });
+		const where = { kind: 'navigate', request: { action: 'where' } } as const;
+		expect((await operate(where, { roster: ROSTER })).spoken).toMatch(/^Settings is on top\. /);
+	});
+
 	it('says a cycle with nowhere to go is nothing to move to', async () => {
 		const { operate } = setup({ navigated: { moved: false } });
 		expect((await operate(walk('tab'), { roster: ROSTER })).spoken).toBe('Nothing to move to.');

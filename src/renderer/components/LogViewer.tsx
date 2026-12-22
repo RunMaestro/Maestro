@@ -450,6 +450,7 @@ export function LogViewer({
 			role="dialog"
 			aria-modal="true"
 			aria-label="System Log Viewer"
+			data-modal-id="logs"
 			tabIndex={-1}
 		>
 			{/* Header */}

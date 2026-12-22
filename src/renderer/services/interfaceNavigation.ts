@@ -8,7 +8,7 @@
  *   - `tab`            Next / Previous Tab, the tab store's unified-order walk,
  *                      or one tab by its place, the way Cmd+1 to Cmd+9 resolve it
  *   - `unread-filter`  `setUnreadFilter`, the bell's and the tab bar's filters
- *   - `where`          a read of where the window is
+ *   - `where`          a read of where the window is, and of the modal on top
  *   - `panel`          the Left Bar and Right Bar, through the UI store's own setters
  *   - `commands`       the command palette's rows (`paletteCommandRegistry`)
  *   - `command`        one of those rows, run by id
@@ -57,6 +57,13 @@ import {
 } from '../utils/browserTabPersistence';
 import { noteDesktopAiTabSelection } from '../utils/desktopTabSelectionSync';
 import { isEditingTextTarget } from '../utils/editableTarget';
+import {
+	markModals,
+	modalsAskedSince,
+	modalsDrawnSince,
+	readOpenModal,
+	type ModalMark,
+} from '../utils/openModals';
 import { flattenPreviewableFiles, rankFilesByQuery } from '../utils/fileSearch';
 import { resolveActiveTabRef, resolveTabRefTitle } from '../utils/panelLayout';
 import { getStripUnifiedTabOrder, getTabDisplayName } from '../utils/tabHelpers';
@@ -68,7 +75,7 @@ import {
 import { isWebDesktop } from '../utils/runtimeContext';
 import { focusedDictationTarget } from './dictation';
 import { sendDraftMessages } from './draftMessages';
-import { runLook, runPress, runScroll } from './interfaceGestures';
+import { runLook, runPress, runScroll, waitFor } from './interfaceGestures';
 import { openAgentFile } from './openAgentFile';
 import {
 	eraseFromAgentComposer,
@@ -198,6 +205,7 @@ function answer(moved: boolean, extra: Partial<NavigateResult> = {}): NavigateRe
 		location: readNavigateLocation(),
 		filters: readUnreadFilters(),
 		panels: readPanelState(),
+		modal: readOpenModal(),
 		...extra,
 	};
 }
@@ -239,7 +247,9 @@ async function runPaletteCommand(id: string): Promise<NavigateResult> {
 			error: `No command "${id}" right now (list them with \`maestro-cli nav commands\`)`,
 		};
 	}
+	const before = markModals();
 	await command.run();
+	await modalsSettled(before);
 	return answer(true, { ran: { id: command.id, label: command.label } });
 }
 
@@ -453,8 +463,26 @@ function openGestureArea(area: GestureArea | undefined): boolean {
 	return false;
 }
 
+/** The longest a modal may take to draw once it is asked for: its code may load first. */
+const MODAL_DRAW_MS = 1500;
+/** The longest one may take to go once it agreed to close. */
+const MODAL_CLOSE_MS = 400;
+
+/**
+ * Wait for the modal an action opened or closed, so the answer names the one
+ * that is there now. Costs nothing when the action touched no modal.
+ */
+async function modalsSettled(before: ModalMark, closed = false): Promise<void> {
+	if (!closed && !modalsAskedSince(before)) return;
+	await waitFor(
+		() => (modalsDrawnSince(before) ? true : null),
+		closed ? MODAL_CLOSE_MS : MODAL_DRAW_MS
+	);
+}
+
 /** Scroll, press or look, in a part of the window that is open by the time it runs. */
 async function runGesture(request: GestureRequest): Promise<NavigateResult> {
+	const before = markModals();
 	const opened = openGestureArea(request.area);
 	const outcome =
 		request.action === 'scroll'
@@ -464,8 +492,9 @@ async function runGesture(request: GestureRequest): Promise<NavigateResult> {
 				: await runLook(request, opened);
 	if (!outcome.ok) {
 		const { ok: _ok, ...refusal } = outcome;
-		return { success: false, ...refusal };
+		return { success: false, ...refusal, modal: readOpenModal() };
 	}
+	if (request.action === 'press') await modalsSettled(before);
 	const { ok: _ok, moved, ...extra } = outcome;
 	return answer(moved === true, extra);
 }
@@ -523,14 +552,19 @@ export function runNavigateCommand(
 			return openFileByQuery(request.query);
 		case 'browse':
 			return browseTo(request.address);
-		case 'dismiss':
+		case 'dismiss': {
+			const before = markModals();
 			if (!dismissTopLayerHandler) {
 				return Promise.resolve({
 					success: false,
 					error: 'Nothing can be dismissed in this window',
 				});
 			}
-			return dismissTopLayerHandler().then((closed) => answer(closed));
+			return dismissTopLayerHandler().then(async (closed) => {
+				if (closed) await modalsSettled(before, true);
+				return answer(closed);
+			});
+		}
 		case 'type':
 			return typeText(request.text, request.submit === true, request.exact === true);
 		case 'erase':

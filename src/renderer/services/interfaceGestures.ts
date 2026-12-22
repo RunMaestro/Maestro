@@ -38,8 +38,12 @@ import {
 	type ScrollMetrics,
 } from '../utils/scrollDrivers';
 import {
+	choicesOf,
 	entriesOf,
 	findTargets,
+	fullName,
+	hasCaret,
+	isInView,
 	matchTarget,
 	readTargetState,
 	toScreenTarget,
@@ -61,7 +65,7 @@ const LIST_FILL_MS = 600;
 const POLL_MS = 16;
 
 /** Wait for something to be there, looking at once and then every frame or so. */
-async function waitFor<T>(read: () => T | null, timeoutMs: number): Promise<T | null> {
+export async function waitFor<T>(read: () => T | null, timeoutMs: number): Promise<T | null> {
 	const deadline = performance.now() + timeoutMs;
 	for (;;) {
 		const value = read();
@@ -77,6 +81,7 @@ function targetArea(area: GestureArea | undefined): GestureArea {
 
 const notOnScreen = (area: GestureArea): GestureOutcome => ({
 	ok: false,
+	code: 'not-found',
 	error: area === 'modal' ? 'No modal is open' : `The ${areaLabel(area, null)} is not on screen`,
 });
 
@@ -343,19 +348,26 @@ function pickTarget(
 	const at = (list: readonly FoundTarget[]) =>
 		index === undefined ? undefined : list.at(index === 'last' ? -1 : index - 1);
 	if (!name) {
-		const entries = entriesOf(targets, request.area);
+		const fields = request.mode === 'focus';
+		const entries = fields ? targets : entriesOf(targets, request.area);
+		const [one, many] = fields ? ['field is', 'fields are'] : ['entry is', 'entries are'];
 		const target = at(entries);
 		if (target) return { target };
 		return {
 			refusal: refuse(
 				entries.length === 0
-					? 'No entries are on screen there'
-					: `Only ${entries.length} ${entries.length === 1 ? 'entry is' : 'entries are'} on screen`,
+					? `No ${many} on screen there`
+					: `Only ${entries.length} ${entries.length === 1 ? one : many} on screen`,
 				'not-found'
 			),
 		};
 	}
-	const match = matchTarget(name, targets);
+	let match = matchTarget(name, targets);
+	// "Last 30 days" names a choice of a dropdown only when no control is called that.
+	if (match.kind === 'none' && request.mode !== 'focus') {
+		const choice = matchTarget(name, choicesOf(targets));
+		if (choice.kind !== 'none') match = choice;
+	}
 	if (match.kind === 'none') {
 		return { refusal: refuse(`Nothing on screen is called "${name}"`, 'not-found', match.nearest) };
 	}
@@ -369,9 +381,9 @@ function pickTarget(
 		refusal:
 			index === undefined
 				? refuse(
-						`${several.length} things on screen are called "${name}": say which by number or area`,
+						`${several.length} things on screen are called "${name}": say which by its heading, number or area`,
 						'ambiguous',
-						several.map((entry) => entry.name)
+						several.map(fullName)
 					)
 				: refuse(`Only ${several.length} on screen called "${name}"`, 'not-found'),
 	};
@@ -384,6 +396,7 @@ export async function runPress(request: PressRequest, opened: boolean): Promise<
 	const look = () => {
 		const modal = topModal() ?? (request.area === 'modal' ? areaRoot('modal') : null);
 		const targets = findTargets(pressRoots(request.area, modal), modal);
+		if (mode === 'focus') return targets.filter((target) => target.kind === 'field');
 		return folds ? foldingTargets(targets) : targets;
 	};
 	if (
@@ -404,12 +417,21 @@ export async function runPress(request: PressRequest, opened: boolean): Promise<
 
 	const { target } = picked;
 	const { element } = target;
+	if (target.offScreen) {
+		// Bring it into view first, so nothing is pressed that the user cannot see.
+		element.scrollIntoView({ block: 'center', inline: 'nearest' });
+		await nextTurn();
+		if (!isInView(element)) {
+			return refuse(`${target.name} cannot be scrolled into view`, 'not-found', [target.name]);
+		}
+		delete target.offScreen;
+	}
 	if (target.disabled) return refuse(`${target.name} is disabled right now`, 'disabled');
 	const wanted = mode === 'expand';
 	if (folds && target.expanded === wanted) {
 		return { ok: true, moved: false, pressed: toScreenTarget(target) };
 	}
-	if (!folds && target.kind === 'tab' && target.selected) {
+	if (!folds && (target.kind === 'tab' || target.kind === 'option') && target.selected) {
 		return { ok: true, moved: false, pressed: toScreenTarget(target) };
 	}
 	// Folding only shows and hides, whatever the thing being folded is called.
@@ -418,6 +440,9 @@ export async function runPress(request: PressRequest, opened: boolean): Promise<
 			target.name,
 		]);
 	}
+
+	if (target.kind === 'field') return focusField(target);
+	if (target.choice) return choose(target, target.choice);
 
 	element.click();
 	// One click selects a file; the second one opens it, as it does by hand.
@@ -432,7 +457,11 @@ export async function runPress(request: PressRequest, opened: boolean): Promise<
 		const now = readTargetState(element);
 		return now.expanded !== target.expanded || now.selected !== target.selected ? now : null;
 	};
-	const stateful = folds || target.kind === 'tab' || target.kind === 'toggle';
+	const stateful =
+		folds ||
+		target.kind === 'tab' ||
+		target.kind === 'toggle' ||
+		(target.kind === 'entry' && target.selected === false);
 	const state = stateful ? await waitFor(changed, STATE_CHANGE_MS) : readTargetState(element);
 	if (folds && state?.expanded !== wanted && element.isConnected) {
 		return { ok: false, error: `Pressed ${target.name}, but it did not ${mode}` };
@@ -440,6 +469,35 @@ export async function runPress(request: PressRequest, opened: boolean): Promise<
 	const pressed = { ...toScreenTarget(target), ...(state ?? {}) };
 	if (folds) pressed.expanded = wanted;
 	return { ok: true, moved: true, pressed };
+}
+
+/** Put the caret in a field, for `nav type`. */
+async function focusField(target: FoundTarget): Promise<GestureOutcome> {
+	const { element } = target;
+	const had = hasCaret(element);
+	if (!had) {
+		element.focus();
+		await nextTurn();
+	}
+	if (!hasCaret(element)) return { ok: false, error: `${target.name} did not take the caret` };
+	return {
+		ok: true,
+		moved: !had,
+		pressed: { ...toScreenTarget(target), ...readTargetState(element) },
+	};
+}
+
+/** Set a dropdown the way picking from its list does. Its owner may refuse, so it is read back. */
+async function choose(target: FoundTarget, choice: HTMLOptionElement): Promise<GestureOutcome> {
+	const dropdown = target.element as HTMLSelectElement;
+	const { value } = choice;
+	dropdown.value = value;
+	dropdown.dispatchEvent(new Event('change', { bubbles: true }));
+	await nextTurn();
+	if (dropdown.isConnected && dropdown.value !== value) {
+		return { ok: false, error: `Chose ${target.name}, but the dropdown went back` };
+	}
+	return { ok: true, moved: true, pressed: { ...toScreenTarget(target), selected: true } };
 }
 
 // ---------------------------------------------------------------------------
@@ -472,6 +530,8 @@ export async function runLook(request: LookRequest, opened: boolean): Promise<Ge
 		...(modal ? { modal: modalTitle(modal) } : {}),
 		scrolls,
 		targets: findTargets(pressRoots(request.area, modal), modal)
+			// What shows first, in case the list has to be cut.
+			.sort((a, b) => Number(a.offScreen ?? false) - Number(b.offScreen ?? false))
 			.slice(0, MAX_LOOK_TARGETS)
 			.map(toScreenTarget),
 	};

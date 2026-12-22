@@ -491,6 +491,7 @@ export function CrewModal({
 								onChange={setActiveTab}
 								theme={theme}
 								ariaLabel="Crew HQ tabs"
+								asTabs
 								testId="crew-modal-tabs"
 								options={[
 									{

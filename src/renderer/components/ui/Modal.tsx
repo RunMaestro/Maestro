@@ -223,6 +223,12 @@ export interface ModalProps {
 	 * a `resizeKey` renders with the legacy fixed `width`/`maxHeight` sizing.
 	 */
 	resizeKey?: ModalResizeKey;
+	/**
+	 * What this modal is called in the DOM (`data-modal-id`), for `maestro-cli nav`
+	 * to say which surface is on top. Defaults to `resizeKey`; a surface without
+	 * one names itself here (`modalIds` in `shared/uiSurfaces.ts`).
+	 */
+	modalId?: string;
 	/** Default resizable frame size in pixels. Width falls back to `width`; height defaults to 320. */
 	defaultSize?: Partial<ModalSize>;
 	/** Minimum resizable frame size in pixels. */
@@ -323,6 +329,7 @@ export function Modal({
 	portal = false,
 	resizable = true,
 	resizeKey,
+	modalId,
 	defaultSize,
 	minSize,
 	maxSize,
@@ -445,6 +452,7 @@ export function Modal({
 			aria-describedby={ariaDescribedBy}
 			aria-hidden={hidden || undefined}
 			data-floating={isFloating || undefined}
+			data-modal-id={modalId ?? resizeKey}
 			tabIndex={-1}
 			onMouseDown={
 				isFloating
