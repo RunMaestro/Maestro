@@ -1239,8 +1239,15 @@ describe('live tab state and the host queue', () => {
 		};
 		expect(reply.sessions[0]).toMatchObject({ id: 'a1', state: 'busy' });
 		expect(reply.sessions[0].aiTabs).toEqual([
-			{ id: 't1', agentSessionId: null, name: null, state: 'busy', thinkingStartTime: 500 },
-			{ id: 't2', agentSessionId: null, name: null, state: 'idle' },
+			{
+				id: 't1',
+				agentSessionId: null,
+				name: null,
+				state: 'busy',
+				thinkingStartTime: 500,
+				hidden: false,
+			},
+			{ id: 't2', agentSessionId: null, name: null, state: 'idle', hidden: false },
 		]);
 	});
 

@@ -167,6 +167,7 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 		getCueHistoryGroups,
 		writeSshRemotes: (remotes) => deps.settingsStore.set('sshRemotes', remotes),
 		getSelfInstanceId: () => getOrCreateHostInstanceId(deps.bootstrapStore),
+		getWebServer: deps.getWebServer,
 	});
 
 	// MaestroRun - install, grant walkthrough, and the readiness that gates its

@@ -96,6 +96,7 @@ import {
 import type { CueHistoryEntriesQuery, CueHistoryGroupsQuery } from '../../utils/cue-history-merge';
 import type { HistoryEntry, HistoryEntryType } from '../../../shared/types';
 import type { PeerHistoryPageQuery } from '../../federation/peer-history';
+import type { HostedAutoRunSink } from '../../federation/hosted-autorun-feed';
 import type { HistoryGraphData } from '../../utils/history-bucket-builder';
 
 type FederationModule = typeof import('../../federation');
@@ -143,6 +144,11 @@ export type FederationHandlerDeps = Omit<DesktopLiftRuntime, 'service'> & {
 	pairingSession?: FederationPairingSession;
 	/** Optional override for device credentials (tests / shared instance). */
 	deviceCredentials?: DeviceCredentials;
+	/**
+	 * The web server, whose run record `maestro-cli auto-run-status` and browser clients read: a
+	 * hosted agent's run is fed into it from the peer mirror (`feedHostedAutoRunToLiveState()`).
+	 */
+	getWebServer?(): { broadcastAutoRunState: HostedAutoRunSink } | null;
 };
 
 const LOG_CONTEXT = '[Federation]';
@@ -674,6 +680,26 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 					);
 				})
 				.catch((error) => void captureException(error, { operation: 'federation:mirrorPush' }));
+		});
+		// A hosted agent's Auto Run: the host's frames go into the run record this desktop's CLI and
+		// browser clients read, as a local run's frames do.
+		onMirrorPush((push) => {
+			if (push.event.type !== 'agent.autorun') return;
+			const webServer = deps.getWebServer?.();
+			if (!webServer) return;
+			void Promise.all([loadFederation(), import('../../federation/hosted-autorun-feed')])
+				.then(([fed, feedMod]) => {
+					feedMod.feedHostedAutoRunToLiveState(
+						push,
+						() => arrayOfRecords(deps.readSessions()) as Array<{ id: string; liftedTo?: unknown }>,
+						(sessionId, state) => webServer.broadcastAutoRunState(sessionId, state),
+						fed
+							.getPeerMirrorService()
+							?.peers()
+							.find((peer) => peer.peerId === push.peerId)?.remoteId
+					);
+				})
+				.catch((error) => void captureException(error, { operation: 'federation:hostedAutoRun' }));
 		});
 	};
 
