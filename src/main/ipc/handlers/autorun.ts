@@ -57,8 +57,11 @@ const REMOTE_SCAN_MAX_DEPTH = 20;
 function isExpectedAutorunError(error: unknown): boolean {
 	if (error && typeof error === 'object') {
 		const code = (error as NodeJS.ErrnoException).code;
-		if (code === 'ENOENT' || code === 'ENOTDIR') {
-			return true;
+		// Local Node filesystem errors carry a string errno code; never fall through
+		// to message matching for them, or a pathname like "/work/not found/" would
+		// suppress a real I/O error.
+		if (typeof code === 'string') {
+			return code === 'ENOENT' || code === 'ENOTDIR';
 		}
 	}
 	const message = error instanceof Error ? error.message : String(error);

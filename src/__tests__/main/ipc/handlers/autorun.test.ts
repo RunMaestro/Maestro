@@ -2322,6 +2322,22 @@ describe('autorun IPC handlers', () => {
 					operation: 'listDocs',
 				});
 			});
+
+			it('still reports local EIO errors containing "not found" in the path to Sentry', async () => {
+				const ioError = Object.assign(new Error("EIO: i/o error, stat '/work/not found/tasks'"), {
+					code: 'EIO',
+				});
+				vi.mocked(fs.stat).mockRejectedValueOnce(ioError);
+
+				const listDocs = handlers.get('autorun:listDocs');
+				const res = await listDocs!({} as any, '/work/not found/tasks');
+				expect(res.success).toBe(false);
+				expect(captureException).toHaveBeenCalledTimes(1);
+				expect(captureException).toHaveBeenCalledWith(ioError, {
+					context: '[AutoRun]',
+					operation: 'listDocs',
+				});
+			});
 		});
 	});
 });

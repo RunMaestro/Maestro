@@ -399,10 +399,20 @@ export function registerPlaybooksHandlers(deps: PlaybooksHandlerDependencies): v
 					throw new Error('Invalid playbook file: missing manifest.json');
 				}
 
-				const manifest = JSON.parse(manifestEntry.getData().toString('utf-8'));
+				let manifest: any;
+				try {
+					manifest = JSON.parse(manifestEntry.getData().toString('utf-8'));
+				} catch {
+					throw new Error('Invalid playbook manifest');
+				}
 
 				// Validate manifest
-				if (!manifest.name || !Array.isArray(manifest.documents)) {
+				if (
+					!manifest ||
+					typeof manifest !== 'object' ||
+					!manifest.name ||
+					!Array.isArray(manifest.documents)
+				) {
 					throw new Error('Invalid playbook manifest');
 				}
 

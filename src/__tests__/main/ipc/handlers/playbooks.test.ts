@@ -721,5 +721,28 @@ describe('playbooks IPC handlers', () => {
 				operation: 'import',
 			});
 		});
+
+		it('treats malformed JSON and null manifests as expected import errors', async () => {
+			vi.mocked(dialog.showOpenDialog).mockResolvedValue({
+				canceled: false,
+				filePaths: ['/import/path/bad.zip'],
+			});
+			const handler = handlers.get('playbooks:import');
+
+			for (const raw of ['{', 'null']) {
+				vi.mocked(readZipArchive).mockReturnValue({
+					getEntries: () => [
+						{
+							entryName: 'manifest.json',
+							getData: () => Buffer.from(raw),
+						},
+					],
+					getEntry: () => undefined,
+				});
+				const res = await handler!({} as any, 'session-123', '/autorun/path');
+				expect(res).toEqual({ success: false, error: 'Error: Invalid playbook manifest' });
+			}
+			expect(captureException).not.toHaveBeenCalled();
+		});
 	});
 });
