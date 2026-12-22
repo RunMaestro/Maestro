@@ -24,8 +24,11 @@ export class OpenToolCalls {
 	// Insertion order is call order, which a permission prompt follows.
 	private readonly open = new Map<string, PromptedToolCall>();
 
-	/** Record every tool_use block of an assistant message. */
-	noteAssistant(message: unknown): void {
+	/**
+	 * Record every tool_use block of an assistant message; `agent` is the
+	 * subagent type for a subagent's message (see PromptedToolCall.agent).
+	 */
+	noteAssistant(message: unknown, agent?: string): void {
 		for (const block of contentBlocks(message)) {
 			if (block.type === 'tool_use' && typeof block.id === 'string') {
 				const input = block.input;
@@ -36,6 +39,7 @@ export class OpenToolCalls {
 						input && typeof input === 'object' && !Array.isArray(input)
 							? (input as Record<string, unknown>)
 							: {},
+					...(agent === undefined ? {} : { agent }),
 				});
 			}
 		}

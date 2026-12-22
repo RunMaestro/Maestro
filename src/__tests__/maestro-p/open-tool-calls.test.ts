@@ -64,6 +64,14 @@ describe('OpenToolCalls', () => {
 		]);
 	});
 
+	it("tags a subagent's calls with its agent type, and leaves the main thread's bare", () => {
+		const calls = new OpenToolCalls();
+		calls.noteAssistant(toolUse('m'));
+		calls.noteAssistant(toolUse('s'), 'general-purpose');
+		expect(calls.calls().map((call) => call.agent)).toEqual([undefined, 'general-purpose']);
+		expect('agent' in calls.calls()[0]).toBe(false);
+	});
+
 	it('never holds off while a call is asking the user something', () => {
 		const calls = new OpenToolCalls();
 		calls.noteAssistant(toolUse('t1'));

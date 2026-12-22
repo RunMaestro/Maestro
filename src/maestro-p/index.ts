@@ -1216,11 +1216,11 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	// way `claude -p` streams them (see SubagentStream). Its usage is not the
 	// turn's `usage`, which `claude -p` reports for the main thread alone.
 	const subagentStream = new SubagentStream();
-	const processSubagentEntry = (entry: unknown, parentToolUseId: string): void => {
+	const processSubagentEntry = (entry: unknown, parentToolUseId: string, agentType = ''): void => {
 		if (finalized || !initEmitted) return;
 		// A subagent's tool calls ask for permission on the main screen too.
 		const row = entry as { type?: unknown; message?: unknown } | null;
-		if (row?.type === 'assistant') openToolCalls.noteAssistant(row.message);
+		if (row?.type === 'assistant') openToolCalls.noteAssistant(row.message, agentType);
 		else if (row?.type === 'user') openToolCalls.noteToolResult(row.message);
 		const forwarded = subagentStream.forward(entry, parentToolUseId);
 		if (forwarded?.type === 'assistant') {
