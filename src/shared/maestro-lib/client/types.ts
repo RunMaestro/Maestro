@@ -850,8 +850,11 @@ export type TurnEvent =
 			exitCode: number | null;
 			error?: AgentError;
 	  }
-	/** Events were missed (the host was lost and could not replay). Re-read the tab and its transcript. */
-	| { kind: 'gap'; at: number };
+	/**
+	 * Re-read the tab and its transcript. Events were missed (the host was lost and could not replay)
+	 * or, with `transcriptChanged`, the transcript changed outside a turn (`/skills`, a deleted message).
+	 */
+	| { kind: 'gap'; at: number; transcriptChanged?: true };
 
 export interface TurnsApi {
 	/** CH-2, CH-4. Runs now when the agent is idle; otherwise queues behind its current turn. */
@@ -1226,7 +1229,8 @@ export interface ProvidersApi {
 export type MaestroEvent =
 	| { type: 'host.connected'; host: HostInfo; resumed: boolean }
 	| { type: 'host.lost'; reason: string; code?: ClientErrorCode }
-	| { type: 'host.reconnecting'; attempt: number; delayMs: number }
+	/** `reason`: why the attempt before this one failed. Absent on the first, which follows a `host.lost`. */
+	| { type: 'host.reconnecting'; attempt: number; delayMs: number; reason?: string }
 	/** The whole state. Follows every `host.connected` with `resumed: false`, before any delta. */
 	| { type: 'snapshot'; agents: AgentRecord[]; groups: GroupRecord[] }
 	| { type: 'agent.added'; agent: AgentRecord }

@@ -32,6 +32,8 @@
 
 import * as os from 'os';
 
+import { logger } from '../utils/logger';
+import { collapseWhitespace } from '../../shared/stringUtils';
 import { generateUUID } from '../../shared/uuid';
 import { isPairedStationRemoteId } from '../../shared/executionTarget';
 import { withOwnHostAsLocal } from '../../shared/history';
@@ -81,6 +83,7 @@ import type {
 	HistoryEntryUpdates,
 	MaestroClient,
 	ProviderInfo,
+	MaestroEvent,
 	TurnEvent,
 } from '../../shared/maestro-lib/client/types';
 import type { AgentRecord } from '../../shared/maestro-lib/store/records';
@@ -236,12 +239,18 @@ interface PeerEntry {
 	/** Short bounded retry timer for transient initial paired-station dial failures. */
 	pairedRetryTimer?: ReturnType<typeof setTimeout>;
 	pairedRetryAttempts?: number;
+	/** The failures warned about since the peer was last connected: a redial that fails the same way is debug. */
+	warnedFailures: Set<string>;
+	/** Events received per running turn (key `liveTurnKey`), for the line that ends it in the log. */
+	turnEvents: Map<string, number>;
 }
 
 interface PeerHistoryClient {
 	entry: PeerEntry;
 	client: MaestroClient;
 }
+
+const LOG_CONTEXT = 'Federation';
 
 /** Timeout for remote `create_session` calls so desktop creation never times out at 10s. */
 const MIRROR_CREATE_AGENT_TIMEOUT_MS = 60_000;
@@ -413,6 +422,8 @@ export class PeerMirrorService {
 				dropped: false,
 				queueVersions: new Map(),
 				linkWaiters: new Set(),
+				warnedFailures: new Set(),
+				turnEvents: new Map(),
 			};
 			this.entries.set(remote.id, created);
 			this.emit(created, { type: 'peer.state', peer: summarizePeer(created.state) });
@@ -445,6 +456,8 @@ export class PeerMirrorService {
 				dropped: false,
 				queueVersions: new Map(),
 				linkWaiters: new Set(),
+				warnedFailures: new Set(),
+				turnEvents: new Map(),
 			};
 			this.entries.set(station.stationId, created);
 			this.emit(created, { type: 'peer.state', peer: summarizePeer(created.state) });
@@ -1425,7 +1438,20 @@ export class PeerMirrorService {
 		if (event.type === 'queue.changed') {
 			entry.queueVersions.set(event.agentId, (entry.queueVersions.get(event.agentId) ?? 0) + 1);
 		}
-		this.commit(entry, applyPeerEvent(entry.state, event, this.ctx));
+		if (event.type === 'host.reconnecting') {
+			this.log(
+				'debug',
+				entry,
+				`reconnect attempt ${event.attempt} in ${event.delayMs} ms${event.reason ? `, last one failed: ${event.reason}` : ''}`
+			);
+		} else if (event.type === 'turn') {
+			this.logTurn(entry, event.agentId, event.tabId, event.event);
+		}
+		this.commit(
+			entry,
+			applyPeerEvent(entry.state, event, this.ctx),
+			event.type === 'host.connected' ? describeAttach(event) : undefined
+		);
 		// The client delivers the frames it held during the attach right after the snapshot, in the
 		// same synchronous run: a run the host replayed is confirmed before this ends the rest.
 		if (event.type === 'snapshot') {
@@ -1465,14 +1491,73 @@ export class PeerMirrorService {
 		}
 	}
 
+	/** Every line about a peer goes through here: it can quote the peer's own text, so it is kept to one line. */
+	private log(level: 'debug' | 'info' | 'warn', entry: PeerEntry, text: string): void {
+		logger[level](collapseWhitespace(`${peerLabel(entry.state)} ${text}`), LOG_CONTEXT);
+	}
+
+	/** One line when a turn starts and one when it ends, with how many events came: none per event. */
+	private logTurn(entry: PeerEntry, agentId: string, tabId: string, event: TurnEvent): void {
+		const key = liveTurnKey(agentId, tabId);
+		const where = `on tab ${tabId} of agent ${agentId}`;
+		if (event.kind === 'started') {
+			entry.turnEvents.set(key, 0);
+			this.log('debug', entry, `turn started ${where}`);
+			return;
+		}
+		if (event.kind === 'gap' && event.transcriptChanged) {
+			this.log('debug', entry, `transcript changed outside a turn ${where}`);
+			return;
+		}
+		// No count yet: the turn was already running when this peer was attached.
+		const received = entry.turnEvents.get(key) ?? 0;
+		if (event.kind !== 'outcome' && event.kind !== 'gap') {
+			entry.turnEvents.set(key, received + 1);
+			return;
+		}
+		entry.turnEvents.delete(key);
+		this.log(
+			'debug',
+			entry,
+			`turn ${event.kind === 'gap' ? 'cut short by a reload' : 'ended'} ${where}, events received: ${received}`
+		);
+	}
+
+	/**
+	 * One line per change of the connection. Each failure is a warning once until the peer connects
+	 * again, so a host that stays down does not fill the log. A reconnect logs its attempts instead.
+	 */
+	private logConnection(entry: PeerEntry, before: MirroredPeer, attach?: string): void {
+		const { connection, error } = entry.state;
+		if (connection === before.connection && error === before.error) return;
+		if (connection === 'reconnecting') return;
+		const text = `${connection}${attach ? ` (${attach})` : ''}${error ? `: ${error}` : ''}`;
+		if (connection === 'connected') {
+			entry.warnedFailures.clear();
+			this.log('info', entry, text);
+		} else if (connection === 'connecting' || entry.warnedFailures.has(text)) {
+			this.log('debug', entry, text);
+		} else {
+			entry.warnedFailures.add(text);
+			this.log('warn', entry, text);
+		}
+	}
+
 	/** Take the reducer's result: keep the state, drop stale cache lines, and push the changes. */
-	private commit(entry: PeerEntry, step: MirrorStep): void {
+	private commit(entry: PeerEntry, step: MirrorStep, attach?: string): void {
+		const before = entry.state;
 		entry.state = step.peer;
+		this.logConnection(entry, before, attach);
 		if (entry.linkWaiters.size > 0 && !isLinkInProgress(entry.state.connection)) {
 			for (const waiter of [...entry.linkWaiters]) waiter();
 		}
 		for (const event of step.push) {
 			if (event.type === 'tab.stale') {
+				this.log(
+					'debug',
+					entry,
+					`transcript of tab ${event.tabId} of agent ${event.agentId} is stale`
+				);
 				this.forgetTranscript(entry, event.agentId, event.tabId);
 				// A turn ended: it wrote a History entry on the host.
 				this.forgetHistory(entry, event.agentId);
@@ -1485,6 +1570,9 @@ export class PeerMirrorService {
 			} else if (event.type === 'agent.removed') {
 				this.forgetHistory(entry, event.agentId);
 			} else if (event.type === 'peer.stale' || event.type === 'peer.agents') {
+				if (event.type === 'peer.stale') {
+					this.log('debug', entry, 'every transcript is stale');
+				}
 				this.forgetTranscripts(entry);
 				this.forgetHistory(entry);
 				// A connection that could not resume may have reached another build of the host. A
@@ -1625,6 +1713,7 @@ export class PeerMirrorService {
 		for (const key of [...this.turnBuffer.keys()]) {
 			if (key.startsWith(`${entry.state.peerId}\u0000`)) this.turnBuffer.delete(key);
 		}
+		this.log('info', entry, 'is no longer mirrored');
 		this.emit(entry, { type: 'peer.removed' });
 		void this.detach(entry);
 	}
@@ -1647,6 +1736,17 @@ export class PeerMirrorService {
 		for (const waiter of [...entry.linkWaiters]) waiter();
 		await this.releaseEntryConnection(entry);
 	}
+}
+
+/** The peer as the log names it. A paired machine's id is generated, so its name comes first. */
+function peerLabel({ name, peerId }: MirroredPeer): string {
+	return name === peerId ? `Peer "${name}"` : `Peer "${name}" (${peerId})`;
+}
+
+function describeAttach(event: Extract<MaestroEvent, { type: 'host.connected' }>): string {
+	// Not `host.kind`: an SSH remote's endpoint does not carry it, so a headless host reads as a desktop.
+	const version = event.host.version ? `host ${event.host.version}, ` : '';
+	return `${version}${event.resumed ? 'missed events replayed' : 'full reload'}`;
 }
 
 function samePairedStationTransport(a: PairedStationConfig, b: PairedStationConfig): boolean {

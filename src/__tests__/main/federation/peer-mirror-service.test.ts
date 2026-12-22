@@ -7,7 +7,7 @@
  */
 
 import * as os from 'os';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	MIRROR_ACT_RECONNECT_WAIT_MS,
 	MIRROR_IDLE_REDIAL_MAX_MS,
@@ -33,6 +33,7 @@ import type {
 } from '../../../shared/maestro-lib/client/types';
 import type { AgentRecord } from '../../../shared/maestro-lib/store/records';
 import type { SshRemoteConfig } from '../../../shared/types';
+import { logger } from '../../../main/utils/logger';
 
 const remoteOf = (id: string, overrides: Partial<SshRemoteConfig> = {}): SshRemoteConfig => ({
 	id,
@@ -653,6 +654,224 @@ describe('PeerMirrorService', () => {
 
 	// Parity R16: a host nothing here is hosted on redials slowly while it stays down; one that runs
 	// an agent of this machine keeps the forward's own pace, and an explicit act dials at once.
+	describe('logging (#2407)', () => {
+		type Level = 'debug' | 'info' | 'warn';
+		let lines: Array<{ level: Level; message: string; context?: string }>;
+
+		beforeEach(() => {
+			lines = [];
+			for (const level of ['debug', 'info', 'warn'] as const) {
+				vi.spyOn(logger, level).mockImplementation((message, context) => {
+					lines.push({ level, message, context });
+				});
+			}
+		});
+
+		afterEach(() => {
+			vi.restoreAllMocks();
+		});
+
+		const at = (level: Level) => lines.filter((l) => l.level === level).map((l) => l.message);
+
+		async function attached() {
+			const a = fakeHost('a');
+			const h = harness([remoteOf('a')], { a }, { reprobeIntervalMs: 0 });
+			h.service.start();
+			await settle();
+			return { a, h };
+		}
+
+		it('says when a peer connects, with the host version and whether missed events were replayed', async () => {
+			const { a } = await attached();
+			expect(at('info')).toEqual(['Peer "a" connected (full reload)']);
+			expect(lines.every((l) => l.context === 'Federation')).toBe(true);
+
+			lines.length = 0;
+			a.emit({ type: 'host.lost', reason: 'socket closed' });
+			a.emit({
+				type: 'host.connected',
+				host: { kind: 'desktop', label: 'desktop pid 1', version: '1.1.5-RC' },
+				resumed: true,
+			});
+			expect(at('warn')).toEqual(['Peer "a" lost: socket closed']);
+			expect(at('info')).toEqual(['Peer "a" connected (host 1.1.5-RC, missed events replayed)']);
+		});
+
+		it('says why a peer could not be reached', async () => {
+			const a = fakeHost('a', { manualReady: true });
+			const h = harness([remoteOf('a')], { a }, { reprobeIntervalMs: 0 });
+			h.service.start();
+			await settle();
+			a.fail(new SshForwardError('not-running', 'no host'));
+			await settle();
+			expect(at('warn')).toHaveLength(1);
+			expect(at('warn')[0]).toMatch(/^Peer "a" host-down: /);
+		});
+
+		it('warns once per outage about the same failure, and again after the next connection', async () => {
+			const { a } = await attached();
+			const outage = () => {
+				a.emit({ type: 'host.lost', reason: 'socket closed' });
+				a.emit({ type: 'host.reconnecting', attempt: 1, delayMs: 500 });
+				a.emit({ type: 'host.lost', reason: 'socket closed' });
+			};
+			outage();
+			expect(at('warn')).toEqual(['Peer "a" lost: socket closed']);
+			expect(at('debug')).toContain('Peer "a" lost: socket closed');
+
+			a.emitLease({ status: 'down', error: new Error('ssh exited') } as SshForwardState);
+			expect(at('warn')).toEqual(['Peer "a" lost: socket closed', 'Peer "a" lost: ssh exited']);
+
+			a.emit({
+				type: 'host.connected',
+				host: { kind: 'headless', label: 'h' },
+				resumed: true,
+			});
+			lines.length = 0;
+			outage();
+			expect(at('warn')).toEqual(['Peer "a" lost: socket closed']);
+		});
+
+		it('records each reconnect attempt with the reason the last one failed', async () => {
+			const { a } = await attached();
+			a.emit({ type: 'host.lost', reason: 'socket closed' });
+			a.emit({ type: 'host.reconnecting', attempt: 1, delayMs: 500 });
+			a.emit({
+				type: 'host.reconnecting',
+				attempt: 2,
+				delayMs: 1000,
+				reason: 'handshake timed out',
+			});
+			expect(at('debug')).toContain('Peer "a" reconnect attempt 1 in 500 ms');
+			expect(at('debug')).toContain(
+				'Peer "a" reconnect attempt 2 in 1000 ms, last one failed: handshake timed out'
+			);
+		});
+
+		it('counts the events a turn delivered, so a stream that never arrived shows', async () => {
+			const { a } = await attached();
+			lines.length = 0;
+			const turn = (event: unknown) =>
+				a.emit({ type: 'turn', agentId: 'a-a1', tabId: 't1', event } as MaestroEvent);
+			turn({ kind: 'started', at: 1 });
+			turn({ kind: 'text', at: 2, text: 'one' });
+			turn({ kind: 'text', at: 3, text: 'two' });
+			// One line per turn edge, none per chunk.
+			expect(at('debug')).toEqual(['Peer "a" turn started on tab t1 of agent a-a1']);
+
+			turn({ kind: 'outcome', at: 4, outcome: 'completed' });
+			expect(at('debug')).toContain(
+				'Peer "a" turn ended on tab t1 of agent a-a1, events received: 2'
+			);
+
+			lines.length = 0;
+			turn({ kind: 'started', at: 5 });
+			turn({ kind: 'gap', at: 6 });
+			expect(at('debug')).toContain(
+				'Peer "a" turn cut short by a reload on tab t1 of agent a-a1, events received: 0'
+			);
+		});
+
+		it('logs a transcript that changed outside a turn as that, not as a turn cut short', async () => {
+			const { a } = await attached();
+			lines.length = 0;
+			const gap = (event: unknown) =>
+				a.emit({ type: 'turn', agentId: 'a-a1', tabId: 't1', event } as MaestroEvent);
+			gap({ kind: 'gap', at: 1, transcriptChanged: true });
+			expect(at('debug')).toEqual([
+				'Peer "a" transcript changed outside a turn on tab t1 of agent a-a1',
+				'Peer "a" transcript of tab t1 of agent a-a1 is stale',
+			]);
+
+			// A turn already running when the peer was attached has no count here, and was cut short.
+			lines.length = 0;
+			gap({ kind: 'gap', at: 2 });
+			expect(at('debug')).toContain(
+				'Peer "a" turn cut short by a reload on tab t1 of agent a-a1, events received: 0'
+			);
+		});
+
+		it("keeps a peer's text on one line", async () => {
+			const { a } = await attached();
+			lines.length = 0;
+			const text = 'bye\r\n[2026-12-22] [INFO] forged\u2028line';
+			const flat = 'bye [2026-12-22] [INFO] forged line';
+			a.emit({ type: 'host.lost', reason: text });
+			a.emit({ type: 'host.reconnecting', attempt: 1, delayMs: 500, reason: text });
+			a.emit({
+				type: 'host.connected',
+				host: { kind: 'desktop', label: 'h', version: text },
+				resumed: true,
+			});
+			a.emit({
+				type: 'turn',
+				agentId: 'a-a1',
+				tabId: text,
+				event: { kind: 'started', at: 1 },
+			} as MaestroEvent);
+
+			expect(at('warn')).toEqual([`Peer "a" lost: ${flat}`]);
+			expect(at('info')).toEqual([`Peer "a" connected (host ${flat}, missed events replayed)`]);
+			expect(at('debug')).toContain(
+				`Peer "a" reconnect attempt 1 in 500 ms, last one failed: ${flat}`
+			);
+			expect(at('debug')).toContain(`Peer "a" turn started on tab ${flat} of agent a-a1`);
+			for (const { message } of lines) expect(message).not.toMatch(/[\r\n\u2028]/);
+		});
+
+		it('counts from the first event it sees when a turn was already running', async () => {
+			const { a } = await attached();
+			lines.length = 0;
+			const turn = (event: unknown) =>
+				a.emit({ type: 'turn', agentId: 'a-a1', tabId: 't1', event } as MaestroEvent);
+			turn({ kind: 'text', at: 2, text: 'one' });
+			turn({ kind: 'outcome', at: 4, outcome: 'completed' });
+			expect(at('debug')).toContain(
+				'Peer "a" turn ended on tab t1 of agent a-a1, events received: 1'
+			);
+		});
+
+		it('names a peer whose id is not its name by both', async () => {
+			const a = fakeHost('a');
+			const h = harness(
+				[remoteOf('a'), { ...remoteOf('b'), name: 'A' }],
+				{ a, b: fakeHost('b') },
+				{ reprobeIntervalMs: 0 }
+			);
+			h.service.start();
+			await settle();
+			const ids = h.service.peers().map((peer) => peer.peerId);
+			const named = at('info').filter((message) => message.includes('connected'));
+			expect(named).toHaveLength(2);
+			for (const id of ids) expect(named.some((message) => message.includes(id))).toBe(true);
+			expect(named.filter((message) => /^Peer "[aA]"/.test(message))).toHaveLength(2);
+		});
+
+		it('says when a cached transcript is dropped', async () => {
+			const { a } = await attached();
+			lines.length = 0;
+			a.emit({
+				type: 'turn',
+				agentId: 'a-a1',
+				tabId: 't1',
+				event: { kind: 'outcome', at: 4, outcome: 'completed' },
+			} as MaestroEvent);
+			expect(at('debug')).toContain('Peer "a" transcript of tab t1 of agent a-a1 is stale');
+
+			lines.length = 0;
+			a.emit({ type: 'host.connected', host: { kind: 'headless', label: 'h' }, resumed: false });
+			expect(at('debug')).toContain('Peer "a" every transcript is stale');
+		});
+
+		it('says when a peer is no longer mirrored', async () => {
+			const { h } = await attached();
+			lines.length = 0;
+			h.setRemotes([]);
+			await settle();
+			expect(at('info')).toEqual(['Peer "a" is no longer mirrored']);
+		});
+	});
+
 	describe('redial pace (R16)', () => {
 		const withCeiling = (host: FakeHost) => {
 			const setBackoffCeiling = vi.fn();

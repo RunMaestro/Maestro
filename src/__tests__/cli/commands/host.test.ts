@@ -20,6 +20,7 @@ import {
 	type HostStatusReport,
 	type HostStopReply,
 	type HostWork,
+	UnsupportedCommandError,
 } from '../../../shared/maestro-lib';
 
 const report = (overrides: Partial<HostStatusReport> = {}): HostStatusReport => ({
@@ -63,6 +64,21 @@ describe('maestro-cli host', () => {
 			cliSecret: 's',
 			hostKind: 'headless',
 		});
+
+	/** A desktop's discovery file has no `hostKind`. */
+	const publishDesktop = (pid: number) =>
+		writeCliServerInfoTo(dir, {
+			port: 4000,
+			token: 't',
+			pid,
+			startedAt: Date.now(),
+			version: '1.1.5-RC',
+		});
+
+	/** What `requestHostStatus()` and `requestHostStop()` throw when the peer echoes the command. */
+	const echoes = (command: string, hostKind?: 'headless') => async (): Promise<never> => {
+		throw new UnsupportedCommandError(command, hostKind);
+	};
 
 	/** Deps where the child is a pid this process owns, and time passes only by sleeping. */
 	function deps(overrides: Partial<HostCommandDeps> = {}): HostCommandDeps {
@@ -317,6 +333,55 @@ describe('maestro-cli host', () => {
 			);
 			expect(out.join('\n')).toContain(`Pid ${process.pid} is alive but did not answer`);
 			expect(process.exitCode).toBe(3);
+		});
+
+		it('names the desktop app as the host, not an older build (#2407)', async () => {
+			publishDesktop(process.pid);
+			await hostStatus({ dataDir: dir }, deps({ requestStatus: echoes('host_status') }));
+			const text = out.join('\n');
+			expect(text).toContain(
+				`The Maestro desktop app is the host on this data directory (pid ${process.pid}, version 1.1.5-RC)`
+			);
+			expect(text).not.toMatch(/older build|did not answer/);
+			expect(process.exitCode).toBe(3);
+		});
+
+		it('tells a script the desktop app is the host', async () => {
+			publishDesktop(process.pid);
+			await hostStatus(
+				{ dataDir: dir, json: true },
+				deps({ requestStatus: echoes('host_status') })
+			);
+			expect(JSON.parse(out.join('\n'))).toMatchObject({
+				running: false,
+				desktop: { pid: process.pid, version: '1.1.5-RC' },
+			});
+			expect(process.exitCode).toBe(3);
+		});
+
+		it('does not call a desktop app that gives no answer a working host', async () => {
+			publishDesktop(process.pid);
+			await hostStatus(
+				{ dataDir: dir, json: true },
+				deps({
+					requestStatus: async () => {
+						throw new Error('Connection to Maestro timed out');
+					},
+				})
+			);
+			const answer = JSON.parse(out.join('\n'));
+			expect(answer.reason).toContain(`Pid ${process.pid} is alive but did not answer`);
+			expect(answer).not.toHaveProperty('desktop');
+		});
+
+		it('does not call a headless host that echoes the command the desktop app', async () => {
+			publish(process.pid);
+			await hostStatus(
+				{ dataDir: dir },
+				deps({ requestStatus: echoes('host_status', 'headless') })
+			);
+			expect(out.join('\n')).toContain('did not answer: The headless Maestro host');
+			expect(out.join('\n')).not.toContain('desktop app is the host');
 		});
 	});
 
@@ -716,6 +781,16 @@ describe('maestro-cli host', () => {
 	});
 
 	describe('stop', () => {
+		it('says to quit the desktop app when it is the host (#2407)', async () => {
+			publishDesktop(process.pid);
+			await hostStop({ dataDir: dir }, deps({ requestStop: echoes('host_stop') }));
+			const text = err.join('\n');
+			expect(text).toContain('The Maestro desktop app is the host on this data directory');
+			expect(text).toContain('quit the app');
+			expect(text).not.toContain('older build');
+			expect(process.exitCode).toBe(1);
+		});
+
 		it('has nothing to do without a host', async () => {
 			const d = deps();
 			await hostStop({ dataDir: dir }, d);

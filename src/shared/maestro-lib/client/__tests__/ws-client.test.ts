@@ -1035,7 +1035,7 @@ describe('createWsMaestroClient', () => {
 		it('reads a transcript-changed frame for an idle tab as a gap, so the tab is read again (M13)', async () => {
 			bridge.pushBridgeEvent(TRANSCRIPT_CHANGED_CHANNEL, PID, A1, A1_TAB);
 			await vi.waitFor(() => expect(turnKinds()).toEqual(['gap']));
-			expect(turnEvents()[0]).toMatchObject({ kind: 'gap' });
+			expect(turnEvents()[0]).toMatchObject({ kind: 'gap', transcriptChanged: true });
 			expect(events.find((event) => event.type === 'turn')).toMatchObject({
 				agentId: A1,
 				tabId: A1_TAB,
@@ -3141,7 +3141,7 @@ describe('createWsMaestroClient', () => {
 			expect(snapshot?.type === 'snapshot' && snapshot.agents.map((a) => a.name)).toEqual([
 				'After restart',
 			]);
-			expect(turnEvents().at(-1)).toMatchObject({ kind: 'gap' });
+			expect(turnEvents().at(-1)).toEqual({ kind: 'gap', at: expect.any(Number) });
 			// The client asked to resume the old epoch; the restarted host said it could not.
 			expect(bridge.connections.at(-1)!.url).toContain('epoch=epoch-1');
 		});
@@ -3167,6 +3167,17 @@ describe('createWsMaestroClient', () => {
 			).toEqual(delays.map((_, i) => i + 1));
 		});
 
+		it('says why the last attempt failed when it waits for the next one (#2407)', async () => {
+			await connect();
+			bridge.removeDiscovery();
+			bridge.dropAll();
+			await vi.waitFor(() => expect(client.connection.state()).toBe('waiting-for-host'));
+			const attempts = events.filter((e) => e.type === 'host.reconnecting');
+			// The first one follows the drop, whose reason `host.lost` already gave.
+			expect(attempts[0]).not.toHaveProperty('reason');
+			expect(attempts[1]).toMatchObject({ reason: expect.stringMatching(/No running Maestro/) });
+		});
+
 		it('waits for a host that is gone, and attaches when one writes the discovery file again', async () => {
 			await connect();
 			bridge.removeDiscovery();
@@ -3186,6 +3197,15 @@ describe('createWsMaestroClient', () => {
 			const result = await client.connection.reconnect();
 			expect(result.ok).toBe(true);
 			expect(client.connection.state()).toBe('connected');
+		});
+
+		it('never puts the token or the secret in the reason a host gives for closing', async () => {
+			await connect();
+			bridge.connections[0].socket.close(1012, `restarting ${TOKEN} ${CLI_SECRET}`);
+			await vi.waitFor(() => expect(types()).toContain('host.lost'), { timeout: 2000 });
+			expect(events.find((e) => e.type === 'host.lost')).toMatchObject({
+				reason: 'restarting *** ***',
+			});
 		});
 
 		it('stops retrying when the host refuses the client twice running', async () => {
