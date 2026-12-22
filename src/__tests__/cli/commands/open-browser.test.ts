@@ -11,7 +11,7 @@ import { describe, it, expect, vi, beforeEach, afterAll, type MockInstance } fro
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { pathToFileURL } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 
 vi.mock('../../../cli/services/maestro-client', () => ({
 	withMaestroClient: vi.fn(),
@@ -35,6 +35,21 @@ afterAll(() => {
 	fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
+/**
+ * Assert `url` is the file:// URL for `filePath`. Compare by round trip, not
+ * against `pathToFileURL(filePath).href`: Node and the app's
+ * `localPathToFileUrl` percent-encode different characters (Node encodes `~`,
+ * which Windows 8.3 temp paths such as `RUNNER~1` contain), and both spellings
+ * name the same file.
+ */
+function expectFileUrlFor(url: unknown, filePath: string): void {
+	expect(typeof url).toBe('string');
+	expect(url as string).toMatch(/^file:\/\/\//);
+	// The space in the file name is encoded, not sent raw.
+	expect(url as string).toContain('/My%20Report.html');
+	expect(fileURLToPath(url as string)).toBe(filePath);
+}
+
 describe('resolveOpenBrowserTarget', () => {
 	it('keeps http(s) URLs and prepends https:// to scheme-less input', () => {
 		expect(resolveOpenBrowserTarget('http://localhost:5173/x')).toEqual({
@@ -49,16 +64,16 @@ describe('resolveOpenBrowserTarget', () => {
 
 	it('turns an absolute path to an existing .html file into a file:// URL', () => {
 		const result = resolveOpenBrowserTarget(htmlPath);
-		expect(result).toEqual({ ok: true, url: pathToFileURL(htmlPath).href });
+		expect(result).toEqual({ ok: true, url: expect.any(String) });
+		expectFileUrlFor((result as { url: string }).url, htmlPath);
 	});
 
 	it('resolves a ./relative path against the CLI cwd', () => {
 		const cwd = vi.spyOn(process, 'cwd').mockReturnValue(tmpDir);
 		try {
-			expect(resolveOpenBrowserTarget('./My Report.html')).toEqual({
-				ok: true,
-				url: pathToFileURL(htmlPath).href,
-			});
+			const result = resolveOpenBrowserTarget('./My Report.html');
+			expect(result).toEqual({ ok: true, url: expect.any(String) });
+			expectFileUrlFor((result as { url: string }).url, htmlPath);
 		} finally {
 			cwd.mockRestore();
 		}
@@ -143,9 +158,10 @@ describe('openBrowser', () => {
 		expect(sent).toEqual({
 			type: 'open_browser_tab',
 			sessionId: 'session-123',
-			url: pathToFileURL(htmlPath).href,
+			url: expect.any(String),
 			background: true,
 		});
+		expectFileUrlFor(sent?.url, htmlPath);
 		expect(processExitSpy).not.toHaveBeenCalled();
 	});
 
