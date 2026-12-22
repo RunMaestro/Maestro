@@ -2,12 +2,19 @@ import { ChildProcess, spawn, execFileSync } from 'child_process';
 import { logger } from './utils/logger';
 import { getCloudflaredPath, isCloudflaredInstalled, getExpandedEnv } from './utils/cliDetection';
 import { isWindows } from '../shared/platformDetection';
-import { isTunnelToken, type NamedTunnelConfig } from '../shared/liveMode';
+import { isTunnelToken, type NamedTunnelConfig, type TunnelHealth } from '../shared/liveMode';
+import {
+	CLOUDFLARED_METRICS_PATTERN,
+	TunnelHealthMonitor,
+	probeTunnelHealth,
+} from './tunnel-health';
 
 export interface TunnelStatus {
 	isRunning: boolean;
 	url: string | null;
 	error: string | null;
+	/** Reachability of the running tunnel, or null while none is up. */
+	health?: TunnelHealth | null;
 }
 
 export interface TunnelResult {
@@ -34,6 +41,18 @@ const QUICK_TUNNEL_URL_PATTERN = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i;
  * the first registered edge connection is the signal that it is up.
  */
 const NAMED_TUNNEL_CONNECTED_PATTERN = /Registered tunnel connection/i;
+
+/**
+ * cloudflared's metrics server, on loopback and a free port. Its `/ready`
+ * endpoint reports edge connections, which is how the health monitor tells a
+ * live but disconnected cloudflared from a working one.
+ */
+const CLOUDFLARED_METRICS_ADDRESS = '127.0.0.1:0';
+
+/** Log tail kept while waiting for the metrics address line. */
+const METRICS_LOG_TAIL_BYTES = 4096;
+/** How long cloudflared gets to exit on SIGTERM before it is SIGKILLed (POSIX). */
+const SIGTERM_GRACE_MS = 3000;
 
 /**
  * cloudflared output that no retry can fix: a wrong token, a deleted tunnel, or
@@ -77,11 +96,12 @@ export function buildCloudflaredInvocation(
 	// 127.0.0.1, not `localhost`: the web server listens on IPv4 only, and
 	// `localhost` can resolve to ::1 first.
 	const origin = `http://127.0.0.1:${port}`;
+	const metrics = ['--metrics', CLOUDFLARED_METRICS_ADDRESS];
 	if (!named) {
-		return { args: ['tunnel', '--url', origin, '--protocol', 'http2'], env: baseEnv };
+		return { args: ['tunnel', ...metrics, '--url', origin, '--protocol', 'http2'], env: baseEnv };
 	}
 	const tunnel = named.tunnel.trim();
-	const runArgs = ['tunnel', '--protocol', 'http2', 'run', '--url', origin];
+	const runArgs = ['tunnel', '--protocol', 'http2', ...metrics, 'run', '--url', origin];
 	if (isTunnelToken(tunnel)) {
 		return { args: runArgs, env: { ...baseEnv, TUNNEL_TOKEN: tunnel } };
 	}
@@ -109,6 +129,16 @@ class TunnelManager {
 	// stopped while it waited, so it must not spawn or report success.
 	private generation = 0;
 	private establishedListeners = new Set<(url: string) => void>();
+	private stateListeners = new Set<() => void>();
+
+	// Set when the health monitor kills a live but unreachable cloudflared, so
+	// the exit that follows reports why instead of "exited unexpectedly".
+	private healthRestartReason: string | null = null;
+	private readonly health = new TunnelHealthMonitor({
+		probe: (target) => probeTunnelHealth(target),
+		onDown: (reason) => this.restartUnreachableTunnel(reason),
+		onChange: () => this.emitStateChanged(),
+	});
 
 	/** Call `listener` with the URL each time a tunnel connects, including supervised reconnects. */
 	onEstablished(listener: (url: string) => void): () => void {
@@ -116,6 +146,32 @@ class TunnelManager {
 		return () => {
 			this.establishedListeners.delete(listener);
 		};
+	}
+
+	/**
+	 * Call `listener` when the tunnel changes without a call from the app: its
+	 * health changes, or it drops and the supervisor restarts it.
+	 */
+	onStateChanged(listener: () => void): () => void {
+		this.stateListeners.add(listener);
+		return () => {
+			this.stateListeners.delete(listener);
+		};
+	}
+
+	private emitStateChanged(): void {
+		for (const listener of this.stateListeners) listener();
+	}
+
+	/**
+	 * The health monitor found the tunnel down past its grace period while
+	 * cloudflared still runs. Kill this process only: the supervisor's exit
+	 * handler respawns it, and the new connection republishes the stable link.
+	 */
+	private restartUnreachableTunnel(reason: string): void {
+		if (!this.supervise || !this.process) return;
+		this.healthRestartReason = reason;
+		this.killCurrentProcess();
 	}
 
 	/**
@@ -181,8 +237,31 @@ class TunnelManager {
 			const { args, env } = buildCloudflaredInvocation(port, named, getExpandedEnv());
 			this.process = spawn(cloudflaredBinary, args, { env });
 
+			const proc = this.process;
 			let resolved = false;
 			let outputBuffer = '';
+			// cloudflared prints its metrics address after the quick-tunnel URL, so
+			// this listener outlives handleOutput and detaches once it has the line.
+			let metricsAddress: string | null = null;
+			let metricsTail = '';
+			const handleMetricsOutput = (data: Buffer) => {
+				// Match before trimming: one chunk can hold the address line plus more
+				// than the retained tail.
+				const combined = metricsTail + data.toString();
+				const match = combined.match(CLOUDFLARED_METRICS_PATTERN);
+				if (!match) {
+					metricsTail = combined.slice(-METRICS_LOG_TAIL_BYTES);
+					return;
+				}
+				metricsAddress = match[1];
+				proc.stderr?.off('data', handleMetricsOutput);
+				proc.stdout?.off('data', handleMetricsOutput);
+				if (resolved && this.process === proc && generation === this.generation) {
+					this.health.setMetricsAddress(metricsAddress);
+				}
+			};
+			proc.stderr?.on('data', handleMetricsOutput);
+			proc.stdout?.on('data', handleMetricsOutput);
 			// Set when cloudflared reports a problem no restart can fix.
 			let fatalError: string | null = null;
 
@@ -193,8 +272,9 @@ class TunnelManager {
 					logger.error('Tunnel startup timed out', 'TunnelManager');
 					// Kill just this process; the exit handler decides whether to
 					// schedule a supervised restart. Do NOT call stop() here - that
-					// would cancel supervision.
-					this.killCurrentProcess();
+					// would cancel supervision. A predecessor that outlived stop() must
+					// not kill its replacement.
+					if (this.process === proc) this.killCurrentProcess();
 					resolve({ success: false, error: 'Tunnel startup timed out (30s)' });
 				}
 			}, STARTUP_TIMEOUT_MS);
@@ -242,6 +322,7 @@ class TunnelManager {
 					this.process?.stderr?.off('data', handleOutput);
 					this.process?.stdout?.off('data', handleOutput);
 					logger.info(`Tunnel established: ${this.url}`, 'TunnelManager');
+					this.health.watch({ url: establishedUrl, metricsAddress, named: named !== null });
 					for (const listener of this.establishedListeners) listener(establishedUrl);
 					resolve({ success: true, url: this.url });
 				}
@@ -264,7 +345,24 @@ class TunnelManager {
 
 			this.process.on('exit', (code) => {
 				logger.info(`cloudflared exited with code ${code}`, 'TunnelManager');
-				const exitError = fatalError ?? `cloudflared exited unexpectedly (code ${code})`;
+				// A predecessor that outlived stop() (its SIGKILL fallback) exits after
+				// a replacement took over. Settle only its own attempt; the process,
+				// URL, health and supervision state belong to the replacement.
+				if (this.process !== proc) {
+					clearTimeout(timeout);
+					if (!resolved) {
+						resolved = true;
+						resolve({ success: false, error: `cloudflared exited unexpectedly (code ${code})` });
+					}
+					return;
+				}
+				const healthRestartReason = this.healthRestartReason;
+				this.healthRestartReason = null;
+				const exitError =
+					fatalError ??
+					(healthRestartReason
+						? `${healthRestartReason}. Restarting the tunnel.`
+						: `cloudflared exited unexpectedly (code ${code})`);
 				if (!resolved) {
 					resolved = true;
 					clearTimeout(timeout);
@@ -283,7 +381,9 @@ class TunnelManager {
 				// (its DNS record is gone), so clear it and schedule a restart.
 				if (this.supervise && !wasStopping) {
 					this.url = null;
+					this.health.pause();
 					this.onUnexpectedExit();
+					this.emitStateChanged();
 				}
 			});
 		});
@@ -340,6 +440,16 @@ class TunnelManager {
 			} catch {
 				// Already dead - fine.
 			}
+			// A wedged cloudflared can ignore SIGTERM and never exit, and the
+			// supervised restart waits on that exit. Escalate, as stop() does.
+			const escalate = setTimeout(() => {
+				try {
+					proc.kill('SIGKILL');
+				} catch {
+					// Already dead - fine.
+				}
+			}, SIGTERM_GRACE_MS);
+			proc.once('exit', () => clearTimeout(escalate));
 		}
 	}
 
@@ -351,6 +461,8 @@ class TunnelManager {
 		this.named = null;
 		this.backoffMs = INITIAL_BACKOFF_MS;
 		this.consecutiveFailures = 0;
+		this.healthRestartReason = null;
+		this.health.reset();
 		if (this.restartTimer) {
 			clearTimeout(this.restartTimer);
 			this.restartTimer = null;
@@ -388,7 +500,7 @@ class TunnelManager {
 						}
 					}
 					resolve();
-				}, 3000);
+				}, SIGTERM_GRACE_MS);
 
 				proc.once('exit', () => {
 					clearTimeout(timeout);
@@ -404,10 +516,12 @@ class TunnelManager {
 	}
 
 	getStatus(): TunnelStatus {
+		const isRunning = this.process !== null && this.url !== null;
 		return {
-			isRunning: this.process !== null && this.url !== null,
+			isRunning,
 			url: this.url,
 			error: this.error,
+			health: isRunning ? this.health.snapshot() : null,
 		};
 	}
 }

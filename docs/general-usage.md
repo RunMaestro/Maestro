@@ -491,7 +491,17 @@ When you're done editing, click **Send** or press the displayed shortcut to send
 
 ## Message Queue
 
-You never have to wait for an agent to finish before lining up your next thought. Any message (or slash command) you send while an agent is busy is added to that tab's **queue** instead of being dropped, and dispatched automatically, in order, the moment the agent becomes ready. A **QUEUED (n)** separator appears in the transcript listing everything waiting to go.
+You never have to wait for an agent to finish before lining up your next thought. Any message (or slash command) you send while an agent is busy is added to the agent's **queue** instead of being dropped, and dispatched automatically, in order, the moment the agent becomes ready. A **QUEUED (n)** separator appears in the transcript listing everything waiting to go.
+
+The queue belongs to the agent, not to the tab, so concurrency follows these rules. They are the same for a local agent and for one on an SSH remote:
+
+| You send...                                         | It runs now when...                                         | Otherwise it waits for... |
+| --------------------------------------------------- | ----------------------------------------------------------- | ------------------------- |
+| A message in write mode (the default)               | No tab of the agent is working, or only read-only turns are | The agent's working tabs  |
+| A message in read-only mode                         | Its own tab is idle                                         | Its own tab               |
+| A [Force Send](#force-send) or Forced Parallel Send | Its own tab is idle                                         | Its own tab               |
+
+So two tabs of one agent can be working at the same time: a read-only or force-sent turn runs beside another tab's turn, and a message on a tab that is already working always waits for that tab. Those rules assume nothing is queued ahead of the message. A read-only message behind runnable queued work waits its turn, even when its own tab is idle. A message whose tab is held by a consult reply or a retry countdown also waits until that hold clears. While an Auto Run is active, write-mode messages wait for it too. When a queued write-mode message waits only because a different tab is working, its card carries a **WAITING FOR OTHER TAB** badge; hover it to see which tab. Read-only messages never show that badge.
 
 Each queued item has a row of controls (hover reveals them, and they stay visible while you work):
 

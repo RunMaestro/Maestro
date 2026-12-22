@@ -60,6 +60,14 @@ export interface HoverTooltipProps {
 	 * the available viewport; this prop can impose a narrower wrapping boundary.
 	 */
 	maxWidth?: number;
+	/**
+	 * Also open while keyboard focus is inside the trigger. Off by default so a
+	 * toolbar that is tabbed through does not flash a tooltip on every stop; on
+	 * for a help icon, whose whole content IS the tooltip.
+	 */
+	openOnFocus?: boolean;
+	/** `id` for the tooltip element, so the trigger can point `aria-describedby` at it. */
+	tooltipId?: string;
 }
 
 const VIEWPORT_MARGIN = 8;
@@ -76,6 +84,8 @@ export function HoverTooltip({
 	triggerClassName = 'inline-flex',
 	triggerStyle,
 	maxWidth,
+	openOnFocus = false,
+	tooltipId,
 }: HoverTooltipProps) {
 	const triggerRef = useRef<HTMLSpanElement>(null);
 	const tooltipRef = useRef<HTMLDivElement>(null);
@@ -150,6 +160,8 @@ export function HoverTooltip({
 				style={triggerStyle}
 				onMouseEnter={handleEnter}
 				onMouseLeave={() => setOpen(false)}
+				onFocus={openOnFocus ? () => setOpen(true) : undefined}
+				onBlur={openOnFocus ? () => setOpen(false) : undefined}
 			>
 				{children}
 			</span>
@@ -158,6 +170,7 @@ export function HoverTooltip({
 				createPortal(
 					<div
 						ref={tooltipRef}
+						id={tooltipId}
 						role="tooltip"
 						className={`fixed px-2 py-1 rounded text-xs-plus pointer-events-none shadow-lg flex gap-2 ${
 							maxWidth ? 'items-start leading-snug' : 'items-center'

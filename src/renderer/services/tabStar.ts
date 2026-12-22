@@ -9,7 +9,14 @@
  */
 
 import { selectSessionById, updateAiTab, useSessionStore } from '../stores/sessionStore';
-import { persistTabStarred } from '../utils/starredSessions';
+import {
+	persistSessionStarred,
+	persistTabStarred,
+	tabStarNoSessionError,
+	tabStarredRef,
+} from '../utils/starredSessions';
+import { logger } from '../utils/logger';
+import type { StarTabResult } from '../../shared/starTab';
 import { starHostedTab } from './hostedTurns';
 
 /**
@@ -25,4 +32,30 @@ export function setTabStarred(sessionId: string, tabId: string, starred: boolean
 	starHostedTab(session, tabId, starred);
 	updateAiTab(sessionId, tabId, (current) => ({ ...current, starred }));
 	return true;
+}
+
+/**
+ * {@link setTabStarred} for a caller that must be told whether the star took (`maestro-cli tab
+ * star`): the provider write is awaited, and a tab the tab bar would not offer Star on is refused
+ * with the reason. Nothing changes here or on the host when the write fails.
+ */
+export async function setTabStarredAndConfirm(
+	sessionId: string,
+	tabId: string,
+	starred: boolean
+): Promise<StarTabResult> {
+	const session = selectSessionById(sessionId)(useSessionStore.getState());
+	const tab = session?.aiTabs.find((candidate) => candidate.id === tabId);
+	if (!session || !tab) return { success: false, error: `Tab not found: ${tabId}` };
+	const ref = tabStarredRef(session, tab);
+	if (!ref) return { success: false, error: tabStarNoSessionError(tabId) };
+	try {
+		await persistSessionStarred(ref, starred);
+	} catch (error) {
+		logger.error('[tabStar] Star tab failed', undefined, error);
+		return { success: false, error: error instanceof Error ? error.message : String(error) };
+	}
+	starHostedTab(session, tabId, starred);
+	updateAiTab(sessionId, tabId, (current) => ({ ...current, starred }));
+	return { success: true };
 }

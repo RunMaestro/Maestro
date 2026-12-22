@@ -40,6 +40,7 @@ export interface UseCueGraphDataReturn {
 	 * How many fetches have succeeded. A caller waiting for FRESH graph data
 	 * (not the data, or the error, it already saw) records this and waits for it
 	 * to grow: `graphError` clears when a refetch starts, before any data lands.
+	 * A failed fetch sets `graphError` and leaves this count alone.
 	 */
 	loadCount: number;
 	dashboardPipelines: ReturnType<typeof graphSessionsToPipelines>;

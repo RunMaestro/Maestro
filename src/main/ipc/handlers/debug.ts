@@ -274,6 +274,7 @@ export function registerDebugHandlers(deps: DebugHandlerDependencies): void {
 			maxDurationMs: s.maxDurationMs,
 			remainingMs: s.remainingMs,
 			sendTo: s.sendTo,
+			unavailableReason: s.unavailableReason,
 		};
 	};
 

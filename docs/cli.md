@@ -1003,6 +1003,7 @@ Steer the desktop UI itself: focus an agent, flip an agent between AI and termin
 # Focus (select) an agent in the Left Bar; optionally focus a specific tab
 maestro-cli focus-agent <agent-id>
 maestro-cli focus-agent <agent-id> --tab <tab-id>
+maestro-cli focus-agent <agent-id> --tab "Release Notes"   # a tab by its name
 
 # Switch an agent between AI chat and terminal mode
 maestro-cli switch-mode <agent-id> ai
@@ -1917,7 +1918,9 @@ You can also reach Maestro Cue yourself: press Alt+Q, or open the command palett
 
 That second line is the point: an agent should relay it, so opening a surface for you teaches you the hotkey instead of making you ask again next time.
 
-Surfaces behind an Encore Feature that you have switched off (Cue, Symphony, Director's Notes, the Usage Dashboard) refuse to open and say so in a toast rather than silently doing nothing or turning your setting back on.
+`Opened` means the surface is on screen: the command waits for it to appear. When it does not appear within a few seconds, the command withdraws the request, prints the reason, and exits 1.
+
+Surfaces behind an Encore Feature that you have switched off (Cue, Symphony, Director's Notes, the Usage Dashboard) refuse to open. Maestro says so in a toast, and the command prints the same reason and exits 1, rather than silently doing nothing or turning your setting back on.
 
 #### Open a File
 
@@ -1957,7 +1960,13 @@ maestro-cli open-file https://example.com/clip.mp4 --queue
 
 #### Open a Browser Tab
 
-Open a URL as a browser tab in the Maestro desktop app. Only `http(s)` URLs are accepted; scheme-less inputs like `localhost:3000` or `example.com:8080` are auto-prefixed with `https://`.
+Open a URL as a browser tab in the Maestro desktop app. Accepted inputs:
+
+- `http(s)` URLs. Scheme-less inputs like `localhost:3000` or `example.com:8080` are auto-prefixed with `https://`.
+- `file://` URLs to an existing local file, such as a generated report or dashboard.
+- A path to an existing local `.html` or `.htm` file: absolute, `~/...`, or `./...` relative to the current directory. It opens as a `file://` URL.
+
+Other schemes (`javascript:`, `mailto:`, `data:`) and network file locations (`file://server/share`, UNC paths) are refused. Local files open only from `maestro-cli`: the web and mobile interfaces cannot open them.
 
 By default this **switches the UI** to the target agent and makes the new tab visible. Pass `--background` to create the tab without moving the user: the active agent is left alone and whatever tab they were looking at stays on screen. Either way the command prints the new tab's ID, which is the handle for `close-browser`.
 
@@ -1973,6 +1982,10 @@ maestro-cli open-browser https://github.com/RunMaestro/Maestro -a <agent-id>
 
 # Background tab - does not switch agents or change the visible tab
 maestro-cli open-browser https://example.com/docs --background -a <agent-id>
+
+# A local HTML file, by path or by file:// URL
+maestro-cli open-browser ~/Reports/weekly.html --background -a <agent-id>
+maestro-cli open-browser file:///Users/me/Reports/weekly.html
 ```
 
 | Flag               | Description                                                      |

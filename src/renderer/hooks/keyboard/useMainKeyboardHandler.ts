@@ -43,7 +43,7 @@ import { OUTPUT_SEARCH_INPUT_SELECTOR } from '../ui/useOutputSearchLayer';
 import { tileNewTabInSession } from '../../services/tileNewTabAction';
 import type { TileableTabKind } from '../tabs/tileNewTab';
 import { isMacOSKeyboard } from '../../utils/platformUtils';
-import { isEditingTextTarget } from '../../utils/editableTarget';
+import { isEditingTextTarget, isMacTextEditingChord } from '../../utils/editableTarget';
 import { editClipboardImage } from '../../components/ImageAnnotator/editClipboardImage';
 import { FORCED_PARALLEL_SEND_EVENT } from '../input/useInputKeyDown';
 import { requestSteerSend } from '../../services/chatSteering';
@@ -206,6 +206,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 			if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'r') {
 				e.preventDefault();
 			}
+
+			// On macOS, Ctrl+E / Ctrl+K / Ctrl+F and friends edit text in a focused
+			// field. Shortcut matching treats Ctrl as Cmd, so leave before it can.
+			if (!isXtermTarget && isMacTextEditingChord(e)) return;
 
 			// Read all values from ref - this allows the handler to stay attached while still
 			// accessing current state values. Active Session is resolved at event time from

@@ -29,6 +29,7 @@ import {
 } from '../../web-server/handlers/bridgeHandlers';
 import { forgetAgentActors } from '../../web-server/auth/turn-attribution';
 import { deleteJourney } from '../../user-journey-manager';
+import { getAutoRunLaunchQueue } from '../../autorun/autorun-launch-queue';
 import { screenWebSettingWrite } from '../../../shared/webLogin';
 import { getThemeById } from '../../themes';
 import { WebServer } from '../../web-server';
@@ -49,8 +50,9 @@ import { backupGroupsBeforeWipe } from '../../stores/groups-backup';
 import { backupSessionsBeforeWipe } from '../../stores/sessions-backup';
 import { createKeyedWriteQueue } from '../../utils/atomic-json-store';
 import { clearGhCache } from '../../utils/cliDetection';
-import { mergeUsagePeaks, type UsagePeaks } from '../../../shared/usagePeaks';
+import { mergeLifetimeCounter, mergeUsagePeaks, type UsagePeaks } from '../../../shared/usagePeaks';
 import { mergeAutoRunStats } from '../../../shared/autoRunStatsMerge';
+import { mergeKeyboardMasteryStats } from '../../../shared/keyboardMasteryMerge';
 import { dropOrphanedTabs } from '../../../shared/tabStripMembership';
 import { compactSessionToolOutputs } from '../../../shared/toolOutput';
 import { holdsFileTreeCache, withoutFileTreeCache } from '../../../shared/fileTreeCache';
@@ -1171,6 +1173,12 @@ export function registerPersistenceHandlers(
 		// client. See src/shared/usagePeaks.ts for the incidents this prevents.
 		// `autoRunStats` (Conductor time, runs, badges) is the same shape of
 		// invariant and was lost the same way - see src/shared/autoRunStatsMerge.ts.
+		// So was `keyboardMasteryStats` (used shortcuts, levels) - see
+		// src/shared/keyboardMasteryMerge.ts.
+		// `totalActiveTimeMs` (hands-on time) is added to through
+		// `settings:addTotalActiveTimeMs`, but a browser tab still running a build
+		// from before that handler writes its own stale total here. One such write
+		// took a 247 hour counter back to near zero.
 		const toPersist =
 			key === 'usageStats'
 				? mergeUsagePeaks(
@@ -1179,7 +1187,11 @@ export function registerPersistenceHandlers(
 					)
 				: key === 'autoRunStats'
 					? mergeAutoRunStats(settingsStore.get('autoRunStats'), value)
-					: value;
+					: key === 'keyboardMasteryStats'
+						? mergeKeyboardMasteryStats(settingsStore.get('keyboardMasteryStats'), value)
+						: key === 'totalActiveTimeMs'
+							? mergeLifetimeCounter(settingsStore.get('totalActiveTimeMs'), value)
+							: value;
 		try {
 			// A switch written before the default-off migration ran (it failed to write at launch)
 			// runs it first, so this write is the opt-in it means and the other switch's old `true`
@@ -2109,6 +2121,8 @@ export function registerPersistenceHandlers(
 				// timeline captures and any OMP Workbench runtime entries.
 				for (const id of removedIds) {
 					forgetAgentActors(id);
+					// Nor can it run a queued Auto Run.
+					getAutoRunLaunchQueue()?.forget(id);
 					removeSessionCaptures(id);
 				}
 				if (removedIds.length > 0) {

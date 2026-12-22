@@ -188,6 +188,7 @@ const groupChatCmd = lazyNs('extra', 'groupChatCmd');
 const doctor = lazyFn('core', 'doctor');
 const completions = lazyFn('core', 'completions');
 const autoRun = lazyFn('extra', 'autoRun');
+const autoRunQueue = lazyFn('extra', 'autoRunQueue');
 const cueTrigger = lazyFn('cue', 'cueTrigger');
 const cueList = lazyFn('cue', 'cueList');
 const cueStatus = lazyFn('cue', 'cueStatus');
@@ -1167,7 +1168,7 @@ registerSubcommands(
 			openGraph,
 		],
 		'open-browser <url>': [
-			'Open a URL as a browser tab in the Maestro desktop app',
+			'Open a URL as a browser tab in the Maestro desktop app (http(s), file://, or a path to a local .html/.htm file)',
 			{
 				...agentOpt(),
 				...focusOpts(
@@ -1350,9 +1351,22 @@ registerSubcommands(
 				'--max-auto-resumes <n>': 'Auto-resume attempt ceiling',
 				...RUN_MODEL_OPTS,
 				...IGNORE_HINTS_OPT,
+				'--queue':
+					'Launch now if the agent is idle, otherwise queue behind its current Auto Run (implies --launch; list with auto-run-queue)',
 			},
 			autoRun,
 			{ json: false },
+		],
+		'auto-run-queue': [
+			"List the Auto Runs queued behind an agent's current run, or remove, clear, or resume them",
+			{
+				...agentOpt('Target agent ID (list: omit to show every agent with a queue)'),
+				'--remove <queueId>': 'Remove one queued run by its queue ID (or a unique prefix)',
+				'--clear': 'Remove every queued run for the agent',
+				'--resume':
+					'Release a held queue (after a Stop or a failed launch) and start the next run if the agent is idle',
+			},
+			autoRunQueue,
 		],
 	},
 	{ json: true }
@@ -2836,7 +2850,10 @@ registerSubcommands(
 		],
 		'focus-agent <agent-id>': [
 			'Focus (select) an agent in the Maestro desktop UI',
-			{ '--tab <tab-id>': 'Also focus this tab within the agent' },
+			{
+				'--tab <tab>':
+					'Also focus this AI tab of the agent: its ID, a unique ID prefix, or its name',
+			},
 			(agentId, options) => focusAgent(agentId, options),
 		],
 		'switch-mode <agent-id> <mode>': [

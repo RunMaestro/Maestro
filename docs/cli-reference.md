@@ -1110,7 +1110,7 @@ Open the Document Graph over specific markdown files or a directory
 
 ## `maestro-cli open-browser <url>`
 
-Open a URL as a browser tab in the Maestro desktop app
+Open a URL as a browser tab in the Maestro desktop app (http(s), file://, or a path to a local .html/.htm file)
 
 | Option             | Description                                                                                                   | Default |
 | ------------------ | ------------------------------------------------------------------------------------------------------------- | ------- |
@@ -1279,28 +1279,41 @@ Refresh Auto Run documents in the Maestro desktop app
 
 Configure and optionally launch an auto-run with documents
 
-| Option                          | Description                                                                                                             | Default |
-| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------- |
-| `-a, --agent <id>`              | Target agent by ID (use "maestro-cli list agents" to find IDs)                                                          | -       |
-| `-p, --prompt <text>`           | Custom prompt for the auto-run                                                                                          | -       |
-| `--loop`                        | Enable looping                                                                                                          | -       |
-| `--max-loops <n>`               | Maximum loop count (implies --loop)                                                                                     | -       |
-| `--save-as <name>`              | Save as a playbook with this name (don't launch)                                                                        | -       |
-| `--launch`                      | Start the auto-run immediately (default: just configure)                                                                | -       |
-| `--reset-on-completion`         | Enable reset-on-completion for all documents                                                                            | -       |
-| `--worktree`                    | Run the auto-run inside a git worktree (requires --launch, --branch, --worktree-path)                                   | -       |
-| `--branch <name>`               | Branch name for the worktree (created if it does not exist)                                                             | -       |
-| `--base-branch <name>`          | Ref the new branch should be based on when it does not yet exist (e.g. "rc" or "main"). Defaults to the main repo HEAD. | -       |
-| `--worktree-path <path>`        | Filesystem path for the worktree (must be a sibling of the repo)                                                        | -       |
-| `--create-pr`                   | Open a GitHub PR when the auto-run completes successfully                                                               | -       |
-| `--pr-target-branch <branch>`   | Target branch for the PR (defaults to the repo default branch)                                                          | -       |
-| `--per-document`                | One agent turn per document instead of one per task                                                                     | -       |
-| `--no-auto-resume`              | Stay paused after an agent error                                                                                        | -       |
-| `--auto-resume-after <minutes>` | Minutes between auto-resume attempts                                                                                    | -       |
-| `--max-auto-resumes <n>`        | Auto-resume attempt ceiling                                                                                             | -       |
-| `--model <model>`               | Model to use for this run only, overriding the agent's configured default                                               | -       |
-| `--effort <effort>`             | Reasoning effort for this run only, overriding the agent's configured default                                           | -       |
-| `--ignore-model-hints`          | Ignore MAESTRO:MODEL markers in the documents and run every task at --model/--effort (or the agent default)             | -       |
+| Option                          | Description                                                                                                               | Default |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id>`              | Target agent by ID (use "maestro-cli list agents" to find IDs)                                                            | -       |
+| `-p, --prompt <text>`           | Custom prompt for the auto-run                                                                                            | -       |
+| `--loop`                        | Enable looping                                                                                                            | -       |
+| `--max-loops <n>`               | Maximum loop count (implies --loop)                                                                                       | -       |
+| `--save-as <name>`              | Save as a playbook with this name (don't launch)                                                                          | -       |
+| `--launch`                      | Start the auto-run immediately (default: just configure)                                                                  | -       |
+| `--reset-on-completion`         | Enable reset-on-completion for all documents                                                                              | -       |
+| `--worktree`                    | Run the auto-run inside a git worktree (requires --launch, --branch, --worktree-path)                                     | -       |
+| `--branch <name>`               | Branch name for the worktree (created if it does not exist)                                                               | -       |
+| `--base-branch <name>`          | Ref the new branch should be based on when it does not yet exist (e.g. "rc" or "main"). Defaults to the main repo HEAD.   | -       |
+| `--worktree-path <path>`        | Filesystem path for the worktree (must be a sibling of the repo)                                                          | -       |
+| `--create-pr`                   | Open a GitHub PR when the auto-run completes successfully                                                                 | -       |
+| `--pr-target-branch <branch>`   | Target branch for the PR (defaults to the repo default branch)                                                            | -       |
+| `--per-document`                | One agent turn per document instead of one per task                                                                       | -       |
+| `--no-auto-resume`              | Stay paused after an agent error                                                                                          | -       |
+| `--auto-resume-after <minutes>` | Minutes between auto-resume attempts                                                                                      | -       |
+| `--max-auto-resumes <n>`        | Auto-resume attempt ceiling                                                                                               | -       |
+| `--model <model>`               | Model to use for this run only, overriding the agent's configured default                                                 | -       |
+| `--effort <effort>`             | Reasoning effort for this run only, overriding the agent's configured default                                             | -       |
+| `--ignore-model-hints`          | Ignore MAESTRO:MODEL markers in the documents and run every task at --model/--effort (or the agent default)               | -       |
+| `--queue`                       | Launch now if the agent is idle, otherwise queue behind its current Auto Run (implies --launch; list with auto-run-queue) | -       |
+
+## `maestro-cli auto-run-queue`
+
+List the Auto Runs queued behind an agent's current run, or remove, clear, or resume them
+
+| Option               | Description                                                                                        | Default |
+| -------------------- | -------------------------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id>`   | Target agent ID (list: omit to show every agent with a queue)                                      | -       |
+| `--remove <queueId>` | Remove one queued run by its queue ID (or a unique prefix)                                         | -       |
+| `--clear`            | Remove every queued run for the agent                                                              | -       |
+| `--resume`           | Release a held queue (after a Stop or a failed launch) and start the next run if the agent is idle | -       |
+| `--json`             | Output as JSON (for scripting)                                                                     | -       |
 
 ## `maestro-cli stop-auto-run`
 
@@ -1794,6 +1807,16 @@ Switch every subscription of the named pipelines back on, or of every pipeline a
 | `--dry-run`                | Show which pipelines would change without writing anything                      | -       |
 | `--json`                   | Output as JSON (for scripting)                                                  | -       |
 | `--data-dir <path>`        | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
+
+## `maestro-cli cue fleet`
+
+The Cue Dashboard: runs per hour over the last day, the next fires, what triggers what, and what needs attention
+
+| Option          | Description                                                           | Default |
+| --------------- | --------------------------------------------------------------------- | ------- |
+| `--hour <hour>` | List what ran in one local hour (0-23, or a timestamp)                | -       |
+| `--heartbeats`  | Count time.heartbeat runs too (hidden by default, like the Dashboard) | -       |
+| `--json`        | Output as JSON (for scripting)                                        | -       |
 
 ## `maestro-cli cue activity`
 
@@ -2987,10 +3010,10 @@ Remove an agent's bookmark
 
 Focus (select) an agent in the Maestro desktop UI
 
-| Option           | Description                          | Default |
-| ---------------- | ------------------------------------ | ------- |
-| `--tab <tab-id>` | Also focus this tab within the agent | -       |
-| `--json`         | Output as JSON (for scripting)       | -       |
+| Option        | Description                                                                  | Default |
+| ------------- | ---------------------------------------------------------------------------- | ------- |
+| `--tab <tab>` | Also focus this AI tab of the agent: its ID, a unique ID prefix, or its name | -       |
+| `--json`      | Output as JSON (for scripting)                                               | -       |
 
 ## `maestro-cli switch-mode <agent-id> <mode>`
 

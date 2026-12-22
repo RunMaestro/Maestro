@@ -61,6 +61,26 @@ export interface UiSurface {
 	encore?: UiSurfaceEncoreFlag;
 }
 
+/** What the window answers an `open_modal` request with, once the surface has mounted. */
+export interface OpenSurfaceResult {
+	success: boolean;
+	/** Why nothing opened. Present only when `success` is false. */
+	error?: string;
+}
+
+/** Read a renderer reply. Anything malformed is a failure, never a silent success. */
+export function normalizeOpenSurfaceResult(raw: unknown): OpenSurfaceResult {
+	const reply = (raw ?? {}) as Partial<OpenSurfaceResult>;
+	if (reply.success === true) return { success: true };
+	return {
+		success: false,
+		error:
+			typeof reply.error === 'string' && reply.error
+				? reply.error
+				: 'Maestro sent an unreadable reply to the open request',
+	};
+}
+
 export const CUE_MODAL_TABS: UiSurfaceTab[] = [
 	{ id: 'dashboard', label: 'Dashboard' },
 	{ id: 'scheduled', label: 'Scheduled Tasks' },

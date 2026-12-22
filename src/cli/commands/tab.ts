@@ -39,7 +39,6 @@ import {
 	resolveDesktopAgentId,
 	resolveTabEntry,
 	resolveTabOwner,
-	listDesktopTabs,
 	type SimpleResult,
 	exitIfMaestroNotRunning,
 	errorFrameMessage,
@@ -59,6 +58,7 @@ import {
 } from '../../shared/tabContextOps';
 import { formatError, formatSuccess } from '../output/formatter';
 import { asThinkingMode, nextThinkingMode, type ThinkingMode } from '../../shared/types';
+import type { ReorderTabResult } from '../../shared/reorderTab';
 import type { DesktopTabEntry } from '../../shared/desktopTabs';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
 import { formatRelativeTime } from '../../shared/formatters';
@@ -409,75 +409,46 @@ export async function tabStar(
 /**
  * Move a tab to a new position in its agent's tab bar (mirrors dragging a tab).
  *
- * `reorder_tab` speaks in array indices, so the current index is resolved from
- * the live tab list rather than trusted from the caller: the CLI's own view of
- * tab order would go stale the moment the user dragged a tab themselves.
- * Positions are 0-based; `last` (or any index past the end) moves to the end.
+ * Positions are 0-based and count the agent's AI tabs only, left to right: file,
+ * browser and terminal tabs are skipped. `last` (or any index past the end)
+ * moves the tab past the last AI tab. The desktop finds the tab's current place
+ * and answers with both, see `src/shared/reorderTab.ts`.
  */
 export async function tabMove(
 	tabId: string,
 	position: string,
 	options: TabMutateOptions
 ): Promise<void> {
-	let owner: { agentId: string; tabId: string };
-	try {
-		owner = await resolveTabOwner(tabId, options.agent);
-	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
-		return failCommand(error instanceof Error ? error.message : String(error), options.json);
-	}
-
-	let fromIndex: number;
-	let tabCount: number;
-	try {
-		const siblings = (await listDesktopTabs()).filter((t) => t.agentId === owner.agentId);
-		tabCount = siblings.length;
-		fromIndex = siblings.findIndex((t) => t.tabId === owner.tabId);
-		if (fromIndex < 0) {
-			return failCommand(`Tab ${owner.tabId} is no longer open`, options.json);
-		}
-	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
-		return failCommand(error instanceof Error ? error.message : String(error), options.json);
-	}
-
 	const raw = (position ?? '').trim().toLowerCase();
 	let toIndex: number;
 	if (raw === 'last' || raw === 'end') {
-		toIndex = tabCount - 1;
+		toIndex = Number.MAX_SAFE_INTEGER;
 	} else if (raw === 'first' || raw === 'start') {
 		toIndex = 0;
 	} else {
-		const parsed = Number(raw);
-		if (!Number.isInteger(parsed) || parsed < 0) {
+		toIndex = raw === '' ? NaN : Number(raw);
+		if (!Number.isInteger(toIndex) || toIndex < 0) {
 			return failCommand(
 				`Invalid position "${position}". Use a 0-based index, "first", or "last".`,
 				options.json
 			);
 		}
-		toIndex = Math.min(parsed, tabCount - 1);
-	}
-
-	if (toIndex === fromIndex) {
-		return reportResult(
-			{ success: true },
-			{
-				json: options.json,
-				successMessage: `Tab ${owner.tabId} is already at position ${toIndex}`,
-				jsonExtra: { tabId: owner.tabId, agentId: owner.agentId, fromIndex, toIndex },
-			}
-		);
 	}
 
 	try {
-		const result: SimpleResult = await sendSimpleCommand(
-			{ type: 'reorder_tab', sessionId: owner.agentId, fromIndex, toIndex },
+		const owner = await resolveTabOwner(tabId, options.agent);
+		const result = await sendSimpleCommand<ReorderTabResult>(
+			{ type: 'reorder_tab', sessionId: owner.agentId, tabId: owner.tabId, toIndex },
 			'reorder_tab_result'
 		);
+		const { fromIndex, toIndex: landed } = result;
 		reportResult(result, {
 			json: options.json,
-			successMessage: `Moved tab ${owner.tabId} from position ${fromIndex} to ${toIndex}`,
-			jsonExtra: { tabId: owner.tabId, agentId: owner.agentId, fromIndex, toIndex },
+			successMessage:
+				fromIndex === landed
+					? `Tab ${owner.tabId} is already at position ${landed}`
+					: `Moved tab ${owner.tabId} from position ${fromIndex} to ${landed}`,
+			jsonExtra: { tabId: owner.tabId, agentId: owner.agentId, fromIndex, toIndex: landed },
 		});
 	} catch (error) {
 		exitIfMaestroNotRunning(error, { json: options.json });

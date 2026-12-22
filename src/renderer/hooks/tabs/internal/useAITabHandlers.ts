@@ -12,7 +12,7 @@ import {
 } from '../../../stores/sessionStore';
 import { clearLiveDraft } from '../../../utils/liveDraftStore';
 import { logger } from '../../../utils/logger';
-import { snapshotClosedTabTranscript } from '../../../utils/starredSessions';
+import { canStarTab, snapshotClosedTabTranscript } from '../../../utils/starredSessions';
 import { persistTabPins } from '../../../services/messagePins';
 import { isWebDesktop } from '../../../utils/runtimeContext';
 import { requestDesktopTabClose, requestDesktopTabCloses } from '../../../services/desktopTabClose';
@@ -344,7 +344,7 @@ export function useAITabHandlers(
 		const session = getActiveSession();
 		if (!session) return;
 		const tabToStar = session.aiTabs.find((t) => t.id === tabId);
-		if (!tabToStar?.agentSessionId) return;
+		if (!tabToStar || !canStarTab(tabToStar)) return;
 
 		setTabStarred(session.id, tabId, starred);
 	}, []);

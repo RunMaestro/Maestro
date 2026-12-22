@@ -40,6 +40,7 @@ import {
 	resetStableLinkForTests,
 } from '../../../main/web-server/stable-link';
 import type { WebServer } from '../../../main/web-server/WebServer';
+import type { TunnelHealth } from '../../../shared/liveMode';
 
 interface FakeServer {
 	lan: boolean;
@@ -94,6 +95,7 @@ function harness(
 	let current: FakeServer | null = initial;
 	const created: FakeServer[] = [];
 	const establishedListeners: Array<(url: string) => void> = [];
+	const stateListeners: Array<() => void> = [];
 	const deps = {
 		getWebServer: vi.fn(() => current as unknown as WebServer | null),
 		setWebServer: vi.fn((server: WebServer | null) => {
@@ -120,13 +122,20 @@ function harness(
 				})
 			),
 			stop: vi.fn(async () => {}),
-			getStatus: vi.fn((): { isRunning: boolean; url: string | null; error: string | null } => ({
-				isRunning: false,
-				url: null,
-				error: null,
-			})),
+			getStatus: vi.fn(
+				(): {
+					isRunning: boolean;
+					url: string | null;
+					error: string | null;
+					health?: TunnelHealth | null;
+				} => ({ isRunning: false, url: null, error: null })
+			),
 			onEstablished: vi.fn((listener: (url: string) => void) => {
 				establishedListeners.push(listener);
+				return () => {};
+			}),
+			onStateChanged: vi.fn((listener: () => void) => {
+				stateListeners.push(listener);
 				return () => {};
 			}),
 		},
@@ -147,6 +156,7 @@ function harness(
 		machine,
 		current: () => current,
 		established: (url: string) => establishedListeners.forEach((listener) => listener(url)),
+		tunnelChanged: () => stateListeners.forEach((listener) => listener()),
 	};
 }
 
@@ -211,6 +221,32 @@ describe('createLiveModeController', () => {
 				remoteControlError: 'exited',
 			});
 		});
+	});
+
+	it('pushes a tunnel that goes unreachable on its own, with its health', () => {
+		const { deps, tunnelChanged } = harness(fakeServer(true, true));
+		const health: TunnelHealth = {
+			state: 'down',
+			connections: 0,
+			detail: '0 edge connections',
+			lastCheckedAt: 1,
+			downSince: 1,
+			restarts: 0,
+			lastRestartAt: null,
+			lastRestartReason: null,
+		};
+		deps.tunnel.getStatus.mockReturnValue({
+			isRunning: true,
+			url: 'https://abc.trycloudflare.com',
+			error: null,
+			health,
+		});
+
+		tunnelChanged();
+
+		expect(deps.onStateChanged).toHaveBeenCalledWith(
+			expect.objectContaining({ remoteControl: true, remoteControlHealth: health })
+		);
 	});
 
 	describe('set(true)', () => {

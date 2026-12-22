@@ -211,6 +211,7 @@ export async function profilingStatus(options: StatusOptions): Promise<void> {
 		maxDurationMs?: number | null;
 		remainingMs?: number | null;
 		sendTo?: ProfilingSendTarget | null;
+		unavailableReason?: string | null;
 		error?: string;
 	}>({
 		payload: { type: 'profiling_status' },
@@ -232,6 +233,8 @@ export async function profilingStatus(options: StatusOptions): Promise<void> {
 						maxDurationMs: result.maxDurationMs ?? null,
 						remainingMs: result.remainingMs ?? null,
 						sendTo: result.sendTo ?? null,
+						// Set when `profiling start` would be refused until the app restarts.
+						unavailableReason: result.unavailableReason ?? null,
 					})
 				);
 			} else if (result.active) {
@@ -258,6 +261,9 @@ export async function profilingStatus(options: StatusOptions): Promise<void> {
 				}
 			} else {
 				console.log('Profiling is not active');
+			}
+			if (!options.json && result.unavailableReason) {
+				console.log(`  ${result.unavailableReason}`);
 			}
 		},
 	});

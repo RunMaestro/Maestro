@@ -63,6 +63,17 @@ export function revealAgentInSidebar(session: Session): void {
 	}
 }
 
+/** Dismiss the views that are drawn over, or instead of, the selected agent. */
+export function dismissAgentCover(): void {
+	const fileExplorer = useFileExplorerStore.getState();
+	if (fileExplorer.isGraphViewOpen) {
+		fileExplorer.closeGraphView();
+	}
+	// A group chat renders instead of the agent's transcript, so selecting the
+	// agent without dismissing it lands on the chat.
+	useGroupChatStore.getState().setActiveGroupChatId(null);
+}
+
 export interface JumpToAgentOptions {
 	/** AI tab to land on. Ignored when the agent no longer has that tab. */
 	tabId?: string;
@@ -94,14 +105,7 @@ export function jumpToAgent(sessionId: string, options: JumpToAgentOptions = {})
 	const session = sessions.find((s) => s.id === sessionId);
 	if (!session) return false;
 
-	const fileExplorer = useFileExplorerStore.getState();
-	if (fileExplorer.isGraphViewOpen) {
-		fileExplorer.closeGraphView();
-	}
-	// A group chat renders instead of the agent's transcript, so selecting the
-	// agent without dismissing it lands on the chat.
-	useGroupChatStore.getState().setActiveGroupChatId(null);
-
+	dismissAgentCover();
 	setActiveSessionId(sessionId);
 
 	// Narrow viewports: the left drawer is an overlay over the very agent this

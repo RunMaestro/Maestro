@@ -2725,6 +2725,30 @@ describe('useMainKeyboardHandler', () => {
 		});
 	});
 
+	describe('macOS Ctrl text-editing chords', () => {
+		function pressCtrlK(target: HTMLElement) {
+			const { result } = renderHook(() => useMainKeyboardHandler());
+			const isShortcut = vi.fn().mockReturnValue(false);
+			result.current.keyboardHandlerRef.current = createMockContext({ isShortcut });
+			document.body.appendChild(target);
+			act(() => {
+				target.dispatchEvent(
+					new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true })
+				);
+			});
+			target.remove();
+			return isShortcut;
+		}
+
+		it('never reach shortcut matching from a text field', () => {
+			expect(pressCtrlK(document.createElement('textarea'))).not.toHaveBeenCalled();
+		});
+
+		it('still reach shortcut matching when no text field has focus', () => {
+			expect(pressCtrlK(document.createElement('div'))).toHaveBeenCalled();
+		});
+	});
+
 	describe('terminal focus recovery forwards lost terminal keys', () => {
 		it('keeps navigation in the focused sidebar while the agent is in terminal mode', () => {
 			const focusActiveTerminal = vi.fn();

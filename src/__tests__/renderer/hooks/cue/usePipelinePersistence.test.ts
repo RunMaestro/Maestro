@@ -815,7 +815,7 @@ describe('usePipelinePersistence', () => {
 			expect(h.setIsDirty).toHaveBeenCalledWith(false);
 		});
 
-		it('getGraphData throws → error swallowed (no crash)', async () => {
+		it('getGraphData throws → no crash, edits kept, and the user is told', async () => {
 			mockGetGraphData.mockRejectedValueOnce(new Error('boom'));
 			const h = setup({});
 			await expect(
@@ -823,6 +823,15 @@ describe('usePipelinePersistence', () => {
 					await h.result.current.handleDiscard();
 				})
 			).resolves.not.toThrow();
+			expect(h.setPipelineState).not.toHaveBeenCalled();
+			expect(h.setIsDirty).not.toHaveBeenCalled();
+			expect(mockNotifyToast).toHaveBeenCalledWith(
+				expect.objectContaining({
+					type: 'error',
+					title: 'Cue discard failed',
+					flashWhenToastsOff: true,
+				})
+			);
 		});
 
 		it('empty graph → pipelines cleared, savedStateRef set to "[]"', async () => {

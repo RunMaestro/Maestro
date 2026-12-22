@@ -76,6 +76,14 @@ import {
 	getDispatchCallbackRegistry,
 	disposeDispatchCallbacks,
 } from '../../../../main/dispatch-callbacks';
+import {
+	getAutoRunStateTracker,
+	resetAutoRunStateTracker,
+} from '../../../../main/autorun/autorun-state-tracker';
+import {
+	initAutoRunLaunchQueue,
+	resetAutoRunLaunchQueue,
+} from '../../../../main/autorun/autorun-launch-queue';
 
 // The feedback service shells out to `gh` and the debug package reads real
 // stores; the handler tests only care what reaches them and what comes back.
@@ -203,8 +211,8 @@ function createMockCallbacks(): MessageHandlerCallbacks {
 		newTab: vi.fn().mockResolvedValue({ tabId: 'new-tab-123' }),
 		closeTab: vi.fn().mockResolvedValue(true),
 		renameTab: vi.fn().mockResolvedValue(true),
-		starTab: vi.fn().mockResolvedValue(true),
-		reorderTab: vi.fn().mockResolvedValue(true),
+		starTab: vi.fn().mockResolvedValue({ success: true }),
+		reorderTab: vi.fn().mockResolvedValue({ success: true, fromIndex: 2, toIndex: 0 }),
 		toggleBookmark: vi.fn().mockResolvedValue(true),
 		openFileTab: vi.fn().mockResolvedValue(true),
 		refreshFileTree: vi.fn().mockResolvedValue(true),
@@ -1547,6 +1555,86 @@ describe('WebSocketMessageHandler', () => {
 		});
 	});
 
+	describe('Reorder Tab (Web → Desktop)', () => {
+		it('forwards the tab ID and answers with the places the desktop reported', async () => {
+			handler.handleMessage(client, {
+				type: 'reorder_tab',
+				sessionId: 'session-1',
+				tabId: 'tab-1',
+				toIndex: 0,
+				requestId: 'req-move',
+			});
+
+			await vi.waitFor(() => {
+				expect(client.socket.send).toHaveBeenCalled();
+			});
+
+			expect(callbacks.reorderTab).toHaveBeenCalledWith('session-1', 'tab-1', 0);
+			expect(JSON.parse((client.socket.send as any).mock.calls[0][0])).toMatchObject({
+				type: 'reorder_tab_result',
+				success: true,
+				fromIndex: 2,
+				toIndex: 0,
+				requestId: 'req-move',
+			});
+		});
+	});
+
+	describe('Star Tab (Web → Desktop)', () => {
+		it('reports the star the desktop confirmed', async () => {
+			handler.handleMessage(client, {
+				type: 'star_tab',
+				sessionId: 'session-1',
+				tabId: 'tab-1',
+				starred: true,
+				requestId: 'req-star',
+			});
+
+			await vi.waitFor(() => {
+				expect(client.socket.send).toHaveBeenCalled();
+			});
+
+			expect(callbacks.starTab).toHaveBeenCalledWith('session-1', 'tab-1', true);
+			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
+			expect(response).toMatchObject({
+				type: 'star_tab_result',
+				success: true,
+				starred: true,
+				requestId: 'req-star',
+			});
+			expect(response.error).toBeUndefined();
+		});
+
+		// Regression: a star the desktop refused (no provider session yet) must
+		// reach the CLI as a failure with the desktop's reason.
+		it('forwards the desktop refusal and its reason', async () => {
+			vi.mocked(callbacks.starTab).mockResolvedValueOnce({
+				success: false,
+				error: 'Tab tab-1 has no conversation yet, so there is nothing to star.',
+			});
+
+			handler.handleMessage(client, {
+				type: 'star_tab',
+				sessionId: 'session-1',
+				tabId: 'tab-1',
+				starred: true,
+				requestId: 'req-star',
+			});
+
+			await vi.waitFor(() => {
+				expect(client.socket.send).toHaveBeenCalled();
+			});
+
+			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
+			expect(response).toMatchObject({
+				type: 'star_tab_result',
+				success: false,
+				error: 'Tab tab-1 has no conversation yet, so there is nothing to star.',
+				requestId: 'req-star',
+			});
+		});
+	});
+
 	describe('Get Sessions', () => {
 		it('should return sessions list with live info', () => {
 			(callbacks.getLiveSessionInfo as any).mockReturnValue({
@@ -1721,9 +1809,9 @@ describe('WebSocketMessageHandler', () => {
 			['missing sessionId or url', { sessionId: 'session-1' }, 'Missing sessionId or url'],
 			['invalid URL', { sessionId: 'session-1', url: 'not a url' }, 'Invalid URL'],
 			[
-				'non-http(s) protocols',
+				'file: URLs from a web client',
 				{ sessionId: 'session-1', url: 'file:///etc/passwd' },
-				'Unsupported URL protocol',
+				'Unsupported URL protocol: file:',
 			],
 			[
 				'when session does not exist',
@@ -1737,6 +1825,49 @@ describe('WebSocketMessageHandler', () => {
 			expect(response.error).toContain(expectedError);
 			expect(callbacks.openBrowserTab).not.toHaveBeenCalled();
 		});
+
+		it('should open file: URLs from the CLI socket, honoring background', async () => {
+			const cliClient = { ...createMockClient('cli-client'), cli: true };
+			handler.handleMessage(cliClient, {
+				type: 'open_browser_tab',
+				sessionId: 'session-1',
+				url: 'file:///Users/me/report%20v2.html',
+				background: true,
+			});
+
+			await vi.waitFor(() => {
+				expect(callbacks.openBrowserTab).toHaveBeenCalledWith(
+					'session-1',
+					'file:///Users/me/report%20v2.html',
+					{ background: true }
+				);
+			});
+		});
+
+		it.each(['file://evil.example/share/x.html', 'file:////evil.example/share/x.html'])(
+			'should reject network file URL %s even from the CLI socket',
+			(url) => {
+				const cliClient = { ...createMockClient('cli-client'), cli: true };
+				handler.handleMessage(cliClient, { type: 'open_browser_tab', sessionId: 'session-1', url });
+
+				const response = lastReply(cliClient);
+				expect(response.success).toBe(false);
+				expect(response.error).toBe('Network file URLs are not supported');
+				expect(callbacks.openBrowserTab).not.toHaveBeenCalled();
+			}
+		);
+
+		it.each(['javascript:alert(1)', 'mailto:a@example.com', 'data:text/html,<b>x</b>'])(
+			'should reject %s even from the CLI socket',
+			(url) => {
+				const cliClient = { ...createMockClient('cli-client'), cli: true };
+				handler.handleMessage(cliClient, { type: 'open_browser_tab', sessionId: 'session-1', url });
+
+				const response = lastReply(cliClient);
+				expect(response.success).toBe(false);
+				expect(callbacks.openBrowserTab).not.toHaveBeenCalled();
+			}
+		);
 
 		it('should handle callback failure', async () => {
 			(callbacks.openBrowserTab as any).mockRejectedValue(new Error('boom'));
@@ -4399,6 +4530,149 @@ describe('WebSocketMessageHandler', () => {
 			});
 		});
 
+		it('should refuse a direct launch while the agent already runs an Auto Run', async () => {
+			resetAutoRunStateTracker();
+			getAutoRunStateTracker().update('session-1', { isRunning: true });
+			try {
+				handler.handleMessage(client, {
+					type: 'configure_auto_run',
+					sessionId: 'session-1',
+					documents: [{ filename: 'doc1.md' }],
+					launch: true,
+				});
+
+				const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
+				expect(response.type).toBe('configure_auto_run_result');
+				expect(response.success).toBe(false);
+				expect(response.error).toContain('--queue');
+				expect(callbacks.configureAutoRun).not.toHaveBeenCalled();
+			} finally {
+				resetAutoRunStateTracker();
+			}
+		});
+
+		it('should still launch a worktree run while the agent runs an Auto Run', async () => {
+			resetAutoRunStateTracker();
+			getAutoRunStateTracker().update('session-1', { isRunning: true });
+			(callbacks.configureAutoRun as any).mockResolvedValue({ success: true });
+			try {
+				handler.handleMessage(client, {
+					type: 'configure_auto_run',
+					sessionId: 'session-1',
+					documents: [{ filename: 'doc1.md' }],
+					launch: true,
+					worktree: { enabled: true, path: '/tmp/wt', branchName: 'feat/x' },
+				});
+
+				await vi.waitFor(() => expect(callbacks.configureAutoRun).toHaveBeenCalled());
+			} finally {
+				resetAutoRunStateTracker();
+			}
+		});
+
+		describe('queue', () => {
+			const launch = vi.fn();
+
+			beforeEach(() => {
+				resetAutoRunStateTracker();
+				launch.mockReset();
+				launch.mockResolvedValue({ success: true });
+				initAutoRunLaunchQueue({ tracker: getAutoRunStateTracker(), launch });
+			});
+
+			afterEach(() => {
+				resetAutoRunLaunchQueue();
+				resetAutoRunStateTracker();
+			});
+
+			it('should queue behind a running Auto Run and report the position', async () => {
+				getAutoRunStateTracker().update('session-1', { isRunning: true });
+
+				handler.handleMessage(client, {
+					type: 'configure_auto_run',
+					sessionId: 'session-1',
+					documents: [{ filename: '/repo/doc1.md' }],
+					launch: true,
+					queue: true,
+				});
+
+				await vi.waitFor(() => expect((client.socket.send as any).mock.calls).toHaveLength(1));
+				const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
+				expect(response).toMatchObject({
+					type: 'configure_auto_run_result',
+					success: true,
+					queued: true,
+					position: 1,
+					sessionId: 'session-1',
+				});
+				expect(typeof response.queueId).toBe('string');
+				expect(launch).not.toHaveBeenCalled();
+				expect(callbacks.configureAutoRun).not.toHaveBeenCalled();
+			});
+
+			it('should launch through the queue at once on an idle agent', async () => {
+				handler.handleMessage(client, {
+					type: 'configure_auto_run',
+					sessionId: 'session-1',
+					documents: [{ filename: '/repo/doc1.md' }],
+					launch: true,
+					queue: true,
+				});
+
+				await vi.waitFor(() => expect((client.socket.send as any).mock.calls).toHaveLength(1));
+				const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
+				expect(response.success).toBe(true);
+				expect(response.queued).toBeUndefined();
+				expect(launch).toHaveBeenCalledWith(
+					'session-1',
+					expect.objectContaining({ documents: [{ filename: '/repo/doc1.md' }], launch: true })
+				);
+			});
+
+			it('should reject queue without launch', () => {
+				handler.handleMessage(client, {
+					type: 'configure_auto_run',
+					sessionId: 'session-1',
+					documents: [{ filename: 'doc1.md' }],
+					queue: true,
+				});
+
+				const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
+				expect(response.type).toBe('error');
+				expect(response.message).toContain('queue requires launch');
+			});
+
+			it('should reject a non-boolean queue', () => {
+				handler.handleMessage(client, {
+					type: 'configure_auto_run',
+					sessionId: 'session-1',
+					documents: [{ filename: 'doc1.md' }],
+					launch: true,
+					queue: 'yes',
+				});
+
+				const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
+				expect(response.type).toBe('error');
+				expect(response.message).toContain('queue must be a boolean');
+			});
+
+			it('should reject queue combined with a worktree', () => {
+				handler.handleMessage(client, {
+					type: 'configure_auto_run',
+					sessionId: 'session-1',
+					documents: [{ filename: 'doc1.md' }],
+					launch: true,
+					queue: true,
+					worktree: { enabled: true, path: '/tmp/wt', branchName: 'feat/x' },
+				});
+
+				const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
+				expect(response.type).toBe('error');
+				expect(response.message).toContain('worktree');
+				expect(launch).not.toHaveBeenCalled();
+			});
+		});
+
 		it('should forward per-run model and effort overrides', async () => {
 			(callbacks.configureAutoRun as any).mockResolvedValue({ success: true });
 			handler.handleMessage(client, {
@@ -4573,6 +4847,150 @@ describe('WebSocketMessageHandler', () => {
 		});
 	});
 
+	describe('Auto Run queue (auto_run_queue)', () => {
+		const launch = vi.fn();
+
+		const lastResponse = () => {
+			const calls = (client.socket.send as any).mock.calls;
+			return JSON.parse(calls[calls.length - 1][0]);
+		};
+
+		const queueRun = async (filename: string) => {
+			handler.handleMessage(client, {
+				type: 'configure_auto_run',
+				sessionId: 'session-1',
+				documents: [{ filename }],
+				launch: true,
+				queue: true,
+			});
+			await vi.waitFor(() => expect(lastResponse().type).toBe('configure_auto_run_result'));
+			return lastResponse().queueId as string;
+		};
+
+		beforeEach(() => {
+			resetAutoRunStateTracker();
+			launch.mockReset();
+			launch.mockResolvedValue({ success: true });
+			initAutoRunLaunchQueue({ tracker: getAutoRunStateTracker(), launch });
+			getAutoRunStateTracker().update('session-1', { isRunning: true });
+		});
+
+		afterEach(() => {
+			resetAutoRunLaunchQueue();
+			resetAutoRunStateTracker();
+		});
+
+		it('should list one agent queue', async () => {
+			const queueId = await queueRun('/repo/doc1.md');
+
+			handler.handleMessage(client, { type: 'auto_run_queue', sessionId: 'session-1' });
+
+			expect(lastResponse()).toMatchObject({
+				type: 'auto_run_queue_result',
+				success: true,
+				sessionId: 'session-1',
+				queue: { agentId: 'session-1', running: true, held: false },
+			});
+			expect(lastResponse().queue.items.map((item: { id: string }) => item.id)).toEqual([queueId]);
+		});
+
+		it('should list every agent with a queue when no sessionId is given', async () => {
+			await queueRun('/repo/doc1.md');
+
+			handler.handleMessage(client, { type: 'auto_run_queue', action: 'list' });
+
+			expect(lastResponse().success).toBe(true);
+			expect(lastResponse().queues.map((q: { agentId: string }) => q.agentId)).toEqual([
+				'session-1',
+			]);
+		});
+
+		it('should remove one queued run and report a miss', async () => {
+			const queueId = await queueRun('/repo/doc1.md');
+			await queueRun('/repo/doc2.md');
+
+			handler.handleMessage(client, {
+				type: 'auto_run_queue',
+				action: 'remove',
+				sessionId: 'session-1',
+				queueId,
+			});
+			expect(lastResponse()).toMatchObject({ success: true, removed: queueId });
+			expect(lastResponse().queue.items).toHaveLength(1);
+
+			handler.handleMessage(client, {
+				type: 'auto_run_queue',
+				action: 'remove',
+				sessionId: 'session-1',
+				queueId: 'missing',
+			});
+			expect(lastResponse().success).toBe(false);
+			expect(lastResponse().error).toContain('missing');
+		});
+
+		it('should clear a queue', async () => {
+			await queueRun('/repo/doc1.md');
+			await queueRun('/repo/doc2.md');
+
+			handler.handleMessage(client, {
+				type: 'auto_run_queue',
+				action: 'clear',
+				sessionId: 'session-1',
+			});
+
+			expect(lastResponse()).toMatchObject({ success: true, cleared: 2 });
+			expect(lastResponse().queue.items).toEqual([]);
+		});
+
+		it('should resume a held queue and start the next run on an idle agent', async () => {
+			await queueRun('/repo/doc1.md');
+			// A Stop holds the queue instead of starting the next run.
+			getAutoRunStateTracker().update('session-1', { isRunning: true, isStopping: true });
+			getAutoRunStateTracker().update('session-1', null);
+
+			handler.handleMessage(client, {
+				type: 'auto_run_queue',
+				action: 'resume',
+				sessionId: 'session-1',
+			});
+
+			await vi.waitFor(() => expect(lastResponse().started).toBe(true));
+			expect(lastResponse().success).toBe(true);
+			expect(launch).toHaveBeenCalledTimes(1);
+		});
+
+		it('should report resume with nothing queued as a failure', async () => {
+			handler.handleMessage(client, {
+				type: 'auto_run_queue',
+				action: 'resume',
+				sessionId: 'session-1',
+			});
+
+			await vi.waitFor(() => expect(lastResponse().type).toBe('auto_run_queue_result'));
+			expect(lastResponse().success).toBe(false);
+			expect(lastResponse().error).toContain('No queued Auto Runs');
+		});
+
+		it('should reject an unknown action and a write without sessionId', () => {
+			handler.handleMessage(client, { type: 'auto_run_queue', action: 'shuffle' });
+			expect(lastResponse()).toMatchObject({ success: false });
+			expect(lastResponse().error).toContain('shuffle');
+
+			handler.handleMessage(client, { type: 'auto_run_queue', action: 'clear' });
+			expect(lastResponse()).toMatchObject({ success: false, error: 'Missing sessionId' });
+		});
+
+		it('should fail cleanly before the queue is wired', () => {
+			resetAutoRunLaunchQueue();
+
+			handler.handleMessage(client, { type: 'auto_run_queue', sessionId: 'session-1' });
+
+			expect(lastResponse()).toMatchObject({
+				success: false,
+				error: 'Auto Run queue not available',
+			});
+		});
+	});
 	describe('Run-in-Worktree git APIs (Web → Desktop)', () => {
 		it.each(['get_git_branches', 'list_worktrees'] as const)(
 			'should reject %s without sessionId',

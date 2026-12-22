@@ -1,3 +1,4 @@
+import type { OpenSurfaceResult } from '../../../../shared/uiSurfaces';
 import type {
 	GroupChatWorkflowAction,
 	GroupChatWorkflowActionResult,
@@ -70,6 +71,9 @@ import type {
 	DraftCommandCallback,
 	AccountCommandCallback,
 	ChatShellCommandCallback,
+	StarTabCallback,
+	ReorderTabCallback,
+	RemoteAutoRunConfig,
 	AutoRunSteeringCommandCallback,
 	AutoRunProgrammeCommandCallback,
 	AchievementCardCommandCallback,
@@ -186,7 +190,7 @@ export interface MessageHandlerCallbacks {
 		tabId: string,
 		newName: string
 	) => Promise<boolean | RenameTabResult>;
-	starTab: (sessionId: string, tabId: string, starred: boolean) => Promise<boolean>;
+	starTab: StarTabCallback;
 	/** `maestro-cli snooze` - park, list, wake, dismiss, reschedule, history. */
 	snoozeCommand: SnoozeCommandCallback;
 	/** `maestro-cli tab closed` / `tab reopen` - read and reopen the closed-tab stack. */
@@ -215,7 +219,7 @@ export interface MessageHandlerCallbacks {
 	windowCommand: WindowCommandCallback;
 	/** `maestro-cli throughput-gauge` - show, hide, toggle, set, reset-peak, status. */
 	throughputGaugeCommand: ThroughputGaugeCommandCallback;
-	reorderTab: (sessionId: string, fromIndex: number, toIndex: number) => Promise<boolean>;
+	reorderTab: ReorderTabCallback;
 	toggleBookmark: (sessionId: string) => Promise<boolean>;
 	openFileTab: (
 		sessionId: string,
@@ -241,7 +245,7 @@ export interface MessageHandlerCallbacks {
 		surface: string;
 		tab?: string;
 		params?: Record<string, string>;
-	}) => Promise<boolean>;
+	}) => Promise<OpenSurfaceResult>;
 	/** Render the Document Graph over an explicit file set or directory. */
 	openDocumentGraph: (params: {
 		sessionId: string;
@@ -342,31 +346,7 @@ export interface MessageHandlerCallbacks {
 	refreshAutoRunDocs: (sessionId: string, background?: boolean) => Promise<boolean>;
 	configureAutoRun: (
 		sessionId: string,
-		config: {
-			documents: Array<{ filename: string; resetOnCompletion?: boolean }>;
-			prompt?: string;
-			loopEnabled?: boolean;
-			maxLoops?: number;
-			saveAsPlaybook?: string;
-			launch?: boolean;
-			/**
-			 * Per-run model/effort override (CLI `--model` / `--effort`). Wins over the
-			 * session's configured model for this run's spawns only; never written back
-			 * to the session. Absent means "use the agent default".
-			 */
-			model?: string;
-			effort?: string;
-			/** Skip the documents' MAESTRO:MODEL markers for this run (CLI `--ignore-model-hints`). */
-			ignoreModelHints?: boolean;
-			worktree?: {
-				enabled: boolean;
-				path: string;
-				branchName: string;
-				baseBranch: string;
-				createPROnCompletion: boolean;
-				prTargetBranch: string;
-			};
-		}
+		config: RemoteAutoRunConfig
 	) => Promise<{ success: boolean; playbookId?: string; error?: string }>;
 	/**
 	 * Launch a desktop-owned Goal-Driven Auto Run (`goal-run --visible`). Goal

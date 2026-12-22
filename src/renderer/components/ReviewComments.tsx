@@ -108,8 +108,9 @@ export const ReviewCommentEditor = memo(function ReviewCommentEditor({
 					border: `1px solid ${theme.colors.border}`,
 				}}
 			/>
-			<div className="flex items-center justify-end gap-2 text-xs">
-				<ShortcutHint theme={theme} keys={SAVE_KEYS} label="Save:" />
+			<div className="flex items-center gap-2 text-xs">
+				{/* The chip's own `ml-auto` would push this row to the right edge. */}
+				<ShortcutHint theme={theme} keys={SAVE_KEYS} label="Save:" className="!ml-0" />
 				<HeaderActionButton theme={theme} variant="ghost" onClick={onCancel} className="row-hover">
 					Cancel
 				</HeaderActionButton>
@@ -136,7 +137,11 @@ interface ReviewCommentCardProps {
 	onRemove: () => void;
 }
 
-/** A saved comment, rendered under the last line it covers. */
+/**
+ * A saved comment, rendered under the last line it covers. The actions follow
+ * the location instead of sitting at the right edge: in the code editor the
+ * card is as wide as the longest line, so that edge can be scrolled off screen.
+ */
 export const ReviewCommentCard = memo(function ReviewCommentCard({
 	theme,
 	location,
@@ -158,33 +163,35 @@ export const ReviewCommentCard = memo(function ReviewCommentCard({
 				style={{ color: theme.colors.accent }}
 			/>
 			<div className="flex-1 min-w-0 flex flex-col gap-0.5 select-text">
-				<span className="text-xs font-mono" style={{ color: theme.colors.textDim }}>
-					{location}
-				</span>
+				<div className="flex items-center gap-1">
+					<span className="min-w-0 text-xs font-mono" style={{ color: theme.colors.textDim }}>
+						{location}
+					</span>
+					<button
+						type="button"
+						onClick={onEdit}
+						className="p-1 rounded shrink-0 row-hover"
+						style={{ color: theme.colors.textDim }}
+						aria-label={`Edit comment on ${location}`}
+						title="Edit comment"
+					>
+						<Pencil className="w-3.5 h-3.5" />
+					</button>
+					<button
+						type="button"
+						onClick={onRemove}
+						className="p-1 rounded shrink-0 row-hover"
+						style={{ color: theme.colors.textDim }}
+						aria-label={`Remove comment on ${location}`}
+						title="Remove comment"
+					>
+						<Trash2 className="w-3.5 h-3.5" />
+					</button>
+				</div>
 				<p className="whitespace-pre-wrap break-words" style={{ color: theme.colors.textMain }}>
 					{body}
 				</p>
 			</div>
-			<button
-				type="button"
-				onClick={onEdit}
-				className="p-1 rounded row-hover"
-				style={{ color: theme.colors.textDim }}
-				aria-label={`Edit comment on ${location}`}
-				title="Edit comment"
-			>
-				<Pencil className="w-3.5 h-3.5" />
-			</button>
-			<button
-				type="button"
-				onClick={onRemove}
-				className="p-1 rounded row-hover"
-				style={{ color: theme.colors.textDim }}
-				aria-label={`Remove comment on ${location}`}
-				title="Remove comment"
-			>
-				<Trash2 className="w-3.5 h-3.5" />
-			</button>
 		</div>
 	);
 });

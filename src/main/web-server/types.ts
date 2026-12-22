@@ -18,6 +18,7 @@ import type { GoalRunLaunchInput } from '../../shared/maestro-lib/autorun/launch
  */
 
 import type { AutoRunBroadcastState } from '../../shared/autoRunBroadcast';
+import type { ConfigureAutoRunConfig } from '../../shared/autoRunQueue';
 import type { CueFleetRequest, CueFleetResponse } from '../../shared/cue/fleet-summary';
 import type { QueueSteerResult } from '../../shared/chatSteering';
 import type { RemoteAskerContext } from '../../shared/crossAgentTypes';
@@ -46,6 +47,9 @@ import type {
 	ChatShellCommandRequest,
 	ChatShellCommandResult,
 } from '../../shared/chatShellCommands';
+import type { StarTabResult } from '../../shared/starTab';
+import type { ReorderTabResult } from '../../shared/reorderTab';
+import type { OpenSurfaceResult } from '../../shared/uiSurfaces';
 import type {
 	SteeringCommandRequest,
 	SteeringCommandResult,
@@ -526,7 +530,7 @@ export type StarTabCallback = (
 	sessionId: string,
 	tabId: string,
 	starred: boolean
-) => Promise<boolean>;
+) => Promise<StarTabResult>;
 /**
  * One snooze verb, forwarded to the renderer - which owns the authoritative
  * snooze state - and answered with whatever it did. Resolves rather than
@@ -628,9 +632,9 @@ export type ThroughputGaugeCommandCallback = (
 ) => Promise<ThroughputGaugeCommandResult>;
 export type ReorderTabCallback = (
 	sessionId: string,
-	fromIndex: number,
+	tabId: string,
 	toIndex: number
-) => Promise<boolean>;
+) => Promise<ReorderTabResult>;
 export type ToggleBookmarkCallback = (sessionId: string) => Promise<boolean>;
 /**
  * Placement for `open_file_tab`. `switchToAgent: false` (`--no-switch`) stays on
@@ -674,7 +678,7 @@ export type OpenDocumentGraphCallback = (params: OpenDocumentGraphParams) => Pro
  * it, already validated against that surface.
  */
 export type OpenModalParams = { surface: string; tab?: string; params?: Record<string, string> };
-export type OpenModalCallback = (params: OpenModalParams) => Promise<boolean>;
+export type OpenModalCallback = (params: OpenModalParams) => Promise<OpenSurfaceResult>;
 /**
  * Callback type for atomically creating a new AI tab and dispatching a prompt into it.
  * Returns the new tab id alongside success so callers (e.g. `maestro-cli dispatch
@@ -1196,37 +1200,19 @@ export type NotifyCenterFlashCallback = (params: NotifyCenterFlashParams) => Pro
  * need it to build the same zip the desktop's Create Debug Package does.
  */
 export type GetDebugPackageDepsCallback = () => DebugPackageDependencies;
+/** A `configure_auto_run` launch, with the per-run settings the Auto Run panel also offers. */
+export type RemoteAutoRunConfig = ConfigureAutoRunConfig & {
+	/** `document` works a whole document per turn (`--per-document`). */
+	taskSelectionMode?: TaskSelectionMode;
+	/** Auto-resume after an error, this run only (`AutoResumeConfigFields`). */
+	autoResumeOnError?: boolean;
+	autoResumeAfterMin?: number;
+	maxAutoResumes?: number;
+};
+
 export type ConfigureAutoRunCallback = (
 	sessionId: string,
-	config: {
-		documents: Array<{ filename: string; resetOnCompletion?: boolean }>;
-		prompt?: string;
-		loopEnabled?: boolean;
-		maxLoops?: number;
-		saveAsPlaybook?: string;
-		launch?: boolean;
-		/**
-		 * Per-run model/effort override (CLI `--model` / `--effort`). Wins over the
-		 * session's configured model for this run's spawns only; never written back
-		 * to the session. Absent means "use the agent default".
-		 */
-		model?: string;
-		effort?: string;
-		ignoreModelHints?: boolean;
-		/** `document` works a whole document per turn (`--per-document`). */
-		taskSelectionMode?: TaskSelectionMode;
-		/** Auto-resume after an error, this run only (`AutoResumeConfigFields`). */
-		autoResumeOnError?: boolean;
-		autoResumeAfterMin?: number;
-		maxAutoResumes?: number;
-		worktree?: {
-			enabled: boolean;
-			path: string;
-			branchName: string;
-			createPROnCompletion: boolean;
-			prTargetBranch: string;
-		};
-	}
+	config: RemoteAutoRunConfig
 ) => Promise<{ success: boolean; playbookId?: string; error?: string }>;
 
 /**

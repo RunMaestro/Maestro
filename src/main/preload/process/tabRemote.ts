@@ -26,6 +26,9 @@ import type {
 	ChatShellCommandRequest,
 	ChatShellCommandResult,
 } from '../../../shared/chatShellCommands';
+import type { StarTabResult } from '../../../shared/starTab';
+import type { ReorderTabResult } from '../../../shared/reorderTab';
+import type { OpenSurfaceResult } from '../../../shared/uiSurfaces';
 
 export function createTabRemoteApi() {
 	return {
@@ -99,11 +102,21 @@ export function createTabRemoteApi() {
 		},
 
 		/**
-		 * Subscribe to remote star tab from web interface
+		 * Subscribe to a remote star / unstar (`maestro-cli tab star`). A round
+		 * trip: the answer says whether the star took, or why it was refused.
 		 */
 		onRemoteStarTab: (
-			callback: (sessionId: string, tabId: string, starred: boolean) => void
+			callback: (
+				sessionId: string,
+				tabId: string,
+				starred: boolean,
+				responseChannel: string
+			) => void
 		): (() => void) => subscribeIpc('remote:starTab', callback),
+
+		sendRemoteStarTabResponse: (responseChannel: string, result: StarTabResult): void => {
+			ipcRenderer.send(responseChannel, result);
+		},
 
 		/**
 		 * Subscribe to a remote draft verb (`maestro-cli drafts`). A round trip,
@@ -246,11 +259,16 @@ export function createTabRemoteApi() {
 		},
 
 		/**
-		 * Subscribe to remote reorder tab from web interface
+		 * Subscribe to a remote tab move (`maestro-cli tab move`). A round trip:
+		 * the answer says where the tab was and where it is now, or why it stayed.
 		 */
 		onRemoteReorderTab: (
-			callback: (sessionId: string, fromIndex: number, toIndex: number) => void
+			callback: (sessionId: string, tabId: string, toIndex: number, responseChannel: string) => void
 		): (() => void) => subscribeIpc('remote:reorderTab', callback),
+
+		sendRemoteReorderTabResponse: (responseChannel: string, result: ReorderTabResult): void => {
+			ipcRenderer.send(responseChannel, result);
+		},
 
 		/**
 		 * Subscribe to remote bookmark toggle from web interface
@@ -313,14 +331,18 @@ export function createTabRemoteApi() {
 		 * Subscribe to a remote request to open one of the app's modals /
 		 * dashboards (from `maestro-cli open`). `surface` is a `UiSurface.id`
 		 * and `tab` (when present) has already been validated against it in
-		 * the main process.
+		 * the main process. A round trip: the caller is told whether the
+		 * surface appeared, or why it did not.
 		 */
 		onRemoteOpenModal: (
-			callback: (payload: {
-				surface: string;
-				tab?: string;
-				params?: Record<string, string>;
-			}) => void
+			callback: (
+				payload: { surface: string; tab?: string; params?: Record<string, string> },
+				responseChannel: string
+			) => void
 		): (() => void) => subscribeIpc('remote:openModal', callback),
+
+		sendRemoteOpenModalResponse: (responseChannel: string, result: OpenSurfaceResult): void => {
+			ipcRenderer.send(responseChannel, result);
+		},
 	};
 }

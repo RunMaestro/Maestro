@@ -39,6 +39,8 @@ export interface GhostIconButtonProps {
 	title?: string;
 	/** Accessible label (recommended for icon-only buttons) */
 	ariaLabel?: string;
+	/** `id` of an element that describes the button (e.g. its help tooltip) */
+	ariaDescribedBy?: string;
 	/**
 	 * Mark the button as a two-state toggle and say which state it is in.
 	 * Renders `aria-pressed`, so a screen reader announces "pressed"/"not
@@ -86,6 +88,7 @@ export const GhostIconButton = forwardRef<HTMLButtonElement, GhostIconButtonProp
 			onClick,
 			title,
 			ariaLabel,
+			ariaDescribedBy,
 			pressed,
 			padding = 'p-1',
 			color,
@@ -119,6 +122,7 @@ export const GhostIconButton = forwardRef<HTMLButtonElement, GhostIconButtonProp
 				disabled={disabled}
 				title={title}
 				aria-label={ariaLabel}
+				aria-describedby={ariaDescribedBy}
 				aria-pressed={pressed}
 				tabIndex={tabIndex}
 				data-testid={testId}

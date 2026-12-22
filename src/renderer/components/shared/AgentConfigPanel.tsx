@@ -14,8 +14,9 @@
  */
 
 import { useState, useRef, useMemo, useEffect } from 'react';
-import { RefreshCw, Plus, Trash2, HelpCircle, ChevronDown, Eye, EyeOff } from 'lucide-react';
+import { RefreshCw, Plus, Trash2, ChevronDown, Eye, EyeOff } from 'lucide-react';
 import { GhostIconButton } from '../ui/GhostIconButton';
+import { HelpHoverIcon } from '../ui/HelpHoverIcon';
 import { ToggleButtonGroup } from '../ToggleButtonGroup';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import type { Theme, AgentConfig, AgentConfigOption } from '../../types';
@@ -674,7 +675,6 @@ export function AgentConfigPanel({
 	// A consumer that cannot take a whole-record replace stays on rows, whatever
 	// the remembered preference says.
 	const envVarsAdvanced = envVarsAdvancedPreferred && Boolean(onEnvVarsReplace);
-	const [showingTooltip, setShowingTooltip] = useState<string | null>(null);
 
 	// Track stable IDs for env var entries to prevent focus loss when keys change
 	// Only key edits are deferred to blur - value edits update immediately
@@ -1114,34 +1114,15 @@ export function AgentConfigPanel({
 									style={{ color: theme.colors.textDim }}
 								>
 									<span>{envVar.key}</span>
-									<div className="relative inline-block">
-										<button
-											onClick={(e) => {
-												e.stopPropagation();
-												setShowingTooltip(showingTooltip === envVar.key ? null : envVar.key);
-											}}
-											onBlur={() => setTimeout(() => setShowingTooltip(null), 150)}
-											className="p-0.5 rounded hover:bg-white/10 transition-colors"
-											title="What is this?"
-											style={{ color: theme.colors.accent }}
-										>
-											<HelpCircle className="w-3 h-3" />
-										</button>
-										{/* Tooltip */}
-										{showingTooltip === envVar.key && (
-											<div
-												className="absolute left-1/2 bottom-full mb-1 z-50 p-3 rounded text-xs whitespace-normal leading-relaxed"
-												style={{
-													...elevatedSurfaceStyle(theme),
-													color: theme.colors.textMain,
-													width: '320px',
-													transform: 'translateX(-50%)',
-												}}
-											>
-												{envVar.description}
-											</div>
-										)}
-									</div>
+									<HelpHoverIcon
+										theme={theme}
+										label={envVar.description}
+										ariaLabel={`What is ${envVar.key}?`}
+										maxWidth={320}
+										iconClassName="w-3 h-3"
+										padding="p-0.5"
+										color={theme.colors.accent}
+									/>
 								</div>
 								<span className="text-xs" style={{ color: theme.colors.textDim }}>
 									=

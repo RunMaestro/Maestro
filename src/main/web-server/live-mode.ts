@@ -276,6 +276,11 @@ export interface LiveModeControllerDeps {
 		 * first attempt, which never returns through `start`. Returns an unsubscribe.
 		 */
 		onEstablished?: (listener: (url: string) => void) => () => void;
+		/**
+		 * Called when the tunnel changes without a call from here: it drops, its
+		 * health changes, or the supervisor restarts it. Returns an unsubscribe.
+		 */
+		onStateChanged?: (listener: () => void) => () => void;
 	};
 	/**
 	 * A store on this machine only (`maestro-bootstrap` in userData). Remote
@@ -377,7 +382,7 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 	/** The tunnel manager's view, with the server's token path on the public URL. */
 	function readTunnel(): Pick<
 		LiveModeStatus,
-		'remoteControl' | 'remoteControlUrl' | 'remoteControlError'
+		'remoteControl' | 'remoteControlUrl' | 'remoteControlError' | 'remoteControlHealth'
 	> {
 		let tunnel: TunnelStatus;
 		try {
@@ -391,6 +396,7 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 			remoteControl: running,
 			remoteControlUrl: running ? withTokenPath(tunnel.url as string) : null,
 			...(tunnel.error ? { remoteControlError: tunnel.error } : {}),
+			...(tunnel.health ? { remoteControlHealth: tunnel.health } : {}),
 		};
 	}
 
@@ -543,6 +549,7 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 				remoteControl: status.remoteControl,
 				remoteControlUrl: status.remoteControlUrl,
 				...(status.remoteControlError ? { remoteControlError: status.remoteControlError } : {}),
+				...(status.remoteControlHealth ? { remoteControlHealth: status.remoteControlHealth } : {}),
 				namedTunnel: status.namedTunnel ?? null,
 				stableLink: status.stableLink ?? null,
 			});
@@ -563,6 +570,10 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 		void publishStableLink(deps.machineLocalStore, relayOriginFromTunnelUrl(url));
 		broadcastState();
 	});
+
+	// A tunnel that drops, goes unreachable, or is restarted by its health monitor
+	// changes without any call from here; push that to every LIVE pill too.
+	deps.tunnel.onStateChanged?.(broadcastState);
 
 	// A publish settles after the tunnel call returned; push it to the LIVE panel.
 	setStableLinkChangeListener(broadcastState);

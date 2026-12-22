@@ -1,6 +1,6 @@
 import type { ParserInstance, ParserToken } from './parser';
 import { ALERT_LABELS, alertIconMarkup } from '../../Markdown/alertMeta';
-import type { AlertType } from '../../Markdown/remarkAlert';
+import { ALERT_MARKER_RE, ALERT_TITLE_CLASS, type AlertType } from '../../Markdown/remarkAlert';
 
 /**
  * Fast-tier counterpart to `remarkAlert`: turns a blockquote whose first line is
@@ -16,40 +16,20 @@ import type { AlertType } from '../../Markdown/remarkAlert';
  * stylesheet (`proseStyles.ts`) supplies the per-type accent, which keeps this
  * transform pure and theme-independent so `buildBlocks` stays cacheable.
  *
- * Matching mirrors GitHub and `remarkAlert`: the marker must stand alone on the
- * blockquote's first line, so `> [!NOTE] some title` stays a plain blockquote.
+ * Matching is shared with `remarkAlert` (`ALERT_MARKER_RE`): text after the marker
+ * on the same line is the title and replaces the default label.
  */
-
-/** Alert marker alone on the first line: `[!TYPE]` + optional trailing spaces. */
-const ALERT_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(?:\r?\n|$)/i;
-
-/** Class applied to the injected header row. */
-export const ALERT_TITLE_CLASS = 'markdown-alert-title';
-
-function headerHtml(type: AlertType): string {
-	return `<div class="${ALERT_TITLE_CLASS}">${alertIconMarkup(type)}<span>${ALERT_LABELS[type]}</span></div>`;
-}
 
 /**
- * Strip the marker line from the paragraph's inline token, both from its
- * rendered `content` and from the text child the renderer actually emits.
- * Returns false when the token shape is unexpected, leaving the quote alone.
+ * Index of the first line break outside any inline mark, or -1. A break inside
+ * `**bold**` is skipped so the split never separates an open tag from its close.
  */
-function stripMarker(inline: ParserToken, markerLength: number): boolean {
-	const child = inline.children?.[0];
-	if (!child || child.type !== 'text') return false;
-
-	// The marker and the first line of the body share one text child, so slicing
-	// the matched prefix off both keeps content and children in agreement.
-	child.content = child.content.slice(markerLength);
-	inline.content = inline.content.slice(markerLength);
-
-	// A marker-only first line leaves an empty text child followed by a softbreak
-	// that would render as a blank line above the body.
-	if (!child.content && inline.children?.[1]?.type === 'softbreak') {
-		inline.children.splice(0, 2);
-	}
-	return true;
+function firstLineBreak(children: ParserToken[]): number {
+	let depth = 0;
+	return children.findIndex((child) => {
+		depth += child.nesting;
+		return depth === 0 && (child.type === 'softbreak' || child.type === 'hardbreak');
+	});
 }
 
 /**
@@ -67,11 +47,19 @@ export function applyAlertCallouts(md: ParserInstance, tokens: ParserToken[]): n
 		const inline = tokens[i + 2];
 		if (!inline || inline.type !== 'inline') continue;
 
-		const match = inline.content.match(ALERT_RE);
+		const match = inline.content.match(ALERT_MARKER_RE);
 		if (!match) continue;
 
 		const type = match[1].toLowerCase() as AlertType;
-		if (!stripMarker(inline, match[0].length)) continue;
+		const children = inline.children ?? [];
+		if (children[0]?.type !== 'text') continue;
+
+		children[0].content = children[0].content.slice(match[0].length);
+		const lineBreak = firstLineBreak(children);
+		const title = (lineBreak < 0 ? children : children.slice(0, lineBreak)).filter(
+			(child) => child.type !== 'text' || child.content
+		);
+		const body = lineBreak < 0 ? [] : children.slice(lineBreak + 1);
 
 		open.attrJoin('class', `markdown-alert markdown-alert-${type}`);
 		open.attrSet('data-alert-type', type);
@@ -84,11 +72,36 @@ export function applyAlertCallouts(md: ParserInstance, tokens: ParserToken[]): n
 			tag: string,
 			nesting: number
 		) => ParserToken;
-		const header = new TokenCtor('html_block', '', 0);
-		header.content = headerHtml(type);
-		header.level = open.level + 1;
-		tokens.splice(i + 1, 0, header);
-		i++;
+		const htmlToken = (content: string) => {
+			const token = new TokenCtor('html_block', '', 0);
+			token.content = content;
+			token.level = open.level + 1;
+			return token;
+		};
+
+		const headerStart = `<div class="${ALERT_TITLE_CLASS}">${alertIconMarkup(type)}<span>`;
+		const headerEnd = '</span></div>';
+		const header: ParserToken[] = [];
+		if (title.length) {
+			// The title stays an inline token so later passes (file links) see it.
+			const titleInline = new TokenCtor('inline', '', 0);
+			titleInline.children = title;
+			titleInline.content = title.map((child) => child.content).join('');
+			titleInline.level = open.level + 1;
+			header.push(htmlToken(headerStart), titleInline, htmlToken(headerEnd));
+		} else {
+			header.push(htmlToken(`${headerStart}${ALERT_LABELS[type]}${headerEnd}`));
+		}
+
+		// An empty paragraph would render as a blank line under the header.
+		if (body.length) {
+			inline.children = body;
+			inline.content = inline.content.slice(inline.content.indexOf('\n') + 1);
+			tokens.splice(i + 1, 0, ...header);
+		} else {
+			tokens.splice(i + 1, 3, ...header);
+		}
+		i += header.length;
 		tagged++;
 	}
 

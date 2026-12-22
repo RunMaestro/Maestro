@@ -1,7 +1,6 @@
 import type { Theme } from '../../../constants/themes';
-import { ALERT_TYPES } from '../../Markdown/remarkAlert';
+import { ALERT_TITLE_CLASS, ALERT_TYPES } from '../../Markdown/remarkAlert';
 import { alertAccent, alertTint } from '../../Markdown/alertMeta';
-import { ALERT_TITLE_CLASS } from './alertTagger';
 import { headingFontCss } from '../../../../shared/typography';
 
 /** CSS class name applied to each rendered block by the component. */

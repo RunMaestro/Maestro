@@ -161,6 +161,20 @@ describe.skipIf(!canLoadNodeSqlite())('getCueFailureStreakRecords (real SQLite)'
 		]);
 	});
 
+	it('skips queued work a cleanup discarded, which never ran, but keeps a real timeout', () => {
+		const dropped = { payload: JSON.stringify({ droppedFromQueue: true }) };
+		run('completed');
+		run('timeout', dropped);
+		expect(getCueFailureStreakRecords(ORPHAN)).toEqual([]);
+
+		run('failed');
+		run('timeout', dropped);
+		run('timeout');
+		expect(getCueFailureStreakRecords(ORPHAN)).toEqual([
+			expect.objectContaining({ consecutiveFailures: 2, lastStatus: 'timeout' }),
+		]);
+	});
+
 	it('keeps one streak per agent and subscription', () => {
 		run('failed');
 		run('failed', { sessionId: 'agent-2' });
