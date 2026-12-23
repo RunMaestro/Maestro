@@ -48,6 +48,7 @@ import {
 	addTerminalTab as addTerminalTabHelper,
 	resolveTerminalTab,
 	getTerminalTabDisplayName,
+	terminalTabComputer,
 	getTerminalSessionId,
 } from '../../utils/terminalTabHelpers';
 import type { AdditionalDirectory, Session, ToolType, Group, BatchRunConfig } from '../../types';
@@ -59,6 +60,7 @@ import {
 	workingDirectoryChangeBlocker,
 } from '../../utils/agentWorkingDirectory';
 import { spawnPtyForTab } from '../../services/terminalSpawn';
+import { stationTerminalRefusal } from '../../services/stationTerminal';
 import { flushSessionPersistenceNow } from '../../services/sessionPersistenceFlush';
 import { flushGroupsToDisk } from '../../services/groupPersistence';
 import { readPathForOpen, revealPathInFileTree } from '../../services/fileTreeReveal';
@@ -666,15 +668,19 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			responseChannel?: string;
 			background?: boolean;
 		}) => {
-			const ack = (success: boolean, tabId?: string) => {
-				if (responseChannel) {
-					window.maestro.process.sendRemoteOpenTerminalTabResponse(responseChannel, success, tabId);
-				}
-			};
 			const session = findSession(sessionId);
-			if (!session) {
-				logger.error('[Remote] Session not found for openTerminalTab:', undefined, sessionId);
-				ack(false);
+			const refusal = session && stationTerminalRefusal(session);
+			if (!session || refusal) {
+				if (!session)
+					logger.error('[Remote] Session not found for openTerminalTab:', undefined, sessionId);
+				if (responseChannel) {
+					window.maestro.process.sendRemoteOpenTerminalTabResponse(
+						responseChannel,
+						false,
+						undefined,
+						refusal || undefined
+					);
+				}
 				return;
 			}
 			if (!background) switchActiveSession(sessionId, 'open-terminal');
@@ -698,8 +704,8 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				void spawnPtyForTab({
 					session: sessionForSpawn,
 					tab,
-					onPid: (tabId, pid) => {
-						createTabPidChangeHandler(sessionId)(tabId, pid);
+					onPid: (tabId, pid, computer) => {
+						createTabPidChangeHandler(sessionId)(tabId, pid, computer);
 						if (config?.inputRequired) {
 							const currentSession = selectSessionById(sessionId)(useSessionStore.getState());
 							const currentIndex =
@@ -729,7 +735,9 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				});
 			}
 
-			ack(true, tab.id);
+			if (responseChannel) {
+				window.maestro.process.sendRemoteOpenTerminalTabResponse(responseChannel, true, tab.id);
+			}
 		},
 
 		'maestro:writeTerminalTab': async ({
@@ -833,6 +841,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					state: tab.state,
 					active: session.activeTerminalTabId === tab.id,
 					startupCommand: tab.startupCommand ?? null,
+					computer: terminalTabComputer(tab) ?? null,
 				}))
 			);
 			window.maestro.process.sendRemoteListTerminalTabsResponse(responseChannel, tabs);

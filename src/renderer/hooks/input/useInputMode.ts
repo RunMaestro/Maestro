@@ -12,6 +12,7 @@ import { useCallback } from 'react';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useUIStore } from '../../stores/uiStore';
 import { createTerminalTab } from '../../utils/terminalTabHelpers';
+import { refuseStationTerminal } from '../../services/stationTerminal';
 
 // ============================================================================
 // Dependencies interface
@@ -41,7 +42,11 @@ export function useInputMode(deps: UseInputModeDeps): UseInputModeReturn {
 	const { setTabCompletionOpen, setSlashCommandOpen } = deps;
 
 	const toggleInputMode = useCallback(() => {
-		const { setSessions, activeSessionId } = useSessionStore.getState();
+		const { sessions, setSessions, activeSessionId } = useSessionStore.getState();
+		const active = sessions.find((s) => s.id === activeSessionId);
+		// The switch would have to create the agent's first terminal tab.
+		if (active?.inputMode === 'ai' && !active.terminalTabs?.length && refuseStationTerminal(active))
+			return;
 
 		setSessions((prev) =>
 			prev.map((s) => {

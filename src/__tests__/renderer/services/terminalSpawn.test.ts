@@ -31,6 +31,10 @@ import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import type { Session, TerminalTab } from '../../../renderer/types';
 import { AGENT_MODES, agentModeFields } from '../../helpers';
+import { pairedStationFields } from '../../helpers/mockSession';
+import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
+import { useNotificationStore } from '../../../renderer/stores/notificationStore';
+import { BridgeTransportError } from '../../../shared/bridgeError';
 import {
 	updateTerminalTabPid,
 	restartTerminalTab,
@@ -51,7 +55,7 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	onPid = vi.fn();
 	onSpawnFailure = vi.fn();
-	spawnTerminalTab.mockResolvedValue({ success: true, pid: 4242 });
+	spawnTerminalTab.mockResolvedValue({ success: true, pid: 4242, computer: 'Dev Server' });
 	useSettingsStore.setState({ defaultShell: 'zsh', shellArgs: '', shellEnvVars: {} });
 });
 
@@ -90,14 +94,19 @@ describe('spawnPtyForTab', () => {
 		expect(spawnTerminalTab).toHaveBeenCalledTimes(2);
 	});
 	it('never reruns the startup command when another client attaches to an existing host shell', async () => {
-		spawnTerminalTab.mockResolvedValue({ success: true, pid: 0, attached: true });
+		spawnTerminalTab.mockResolvedValue({
+			success: true,
+			pid: 0,
+			attached: true,
+			computer: 'Dev Server',
+		});
 		await spawnPtyForTab({
 			session: session(),
 			tab: tab({ startupCommand: 'npm run dev' }),
 			onPid,
 			onSpawnFailure,
 		});
-		expect(onPid).toHaveBeenCalledWith('tab-1', 0);
+		expect(onPid).toHaveBeenCalledWith('tab-1', 0, 'Dev Server');
 		expect(write).not.toHaveBeenCalled();
 	});
 	it('spawns without any rendered terminal and reports the pid', async () => {
@@ -109,7 +118,7 @@ describe('spawnPtyForTab', () => {
 			cwd: '/repo',
 			shell: 'zsh',
 		});
-		expect(onPid).toHaveBeenCalledWith('tab-1', 4242);
+		expect(onPid).toHaveBeenCalledWith('tab-1', 4242, 'Dev Server');
 		expect(onSpawnFailure).not.toHaveBeenCalled();
 	});
 
@@ -341,6 +350,77 @@ describe('spawnPtyForTab', () => {
  * pass the measurement down, and a startup command makes it load-bearing: it is
  * written the instant the pid lands, before any resize could correct the size.
  */
+describe('a terminal for an agent on a paired station', () => {
+	const paired = () =>
+		session({
+			...pairedStationFields('paired:st1', 'st1'),
+			aiTabs: [],
+			terminalTabs: [],
+			unifiedTabOrder: [],
+		});
+
+	beforeEach(() => {
+		usePeerMirrorStore.setState({
+			peers: { st1: { peerId: 'st1', remoteId: 'paired:st1', name: 'Studio' } },
+		} as never);
+		useNotificationStore.setState({ toasts: [] });
+	});
+
+	it('starts nothing and names the host', async () => {
+		await spawnPtyForTab({ session: paired(), tab: tab(), onPid, onSpawnFailure });
+		expect(spawnTerminalTab).not.toHaveBeenCalled();
+		expect(onSpawnFailure).toHaveBeenCalledWith('tab-1', expect.stringContaining('Studio'));
+	});
+
+	it('opens no tab for a code block and says why', () => {
+		const owner = paired();
+		useSessionStore.setState({ sessions: [owner] });
+		openTerminalForCommand(owner, 'codex login');
+		expect(useSessionStore.getState().sessions[0].terminalTabs).toEqual([]);
+		expect(useNotificationStore.getState().toasts.at(-1)?.message).toContain('Studio');
+	});
+});
+
+describe('a bridge that refuses the spawn', () => {
+	const notSent = () =>
+		new BridgeTransportError('Not submitted: reconnecting to the host.', 'BRIDGE_RECONNECTING');
+
+	it('reports a deferred start instead of leaving the tab silent', async () => {
+		spawnTerminalTab.mockRejectedValue(notSent());
+		const onSpawnDeferred = vi.fn();
+		await spawnPtyForTab({
+			session: session(),
+			tab: tab(),
+			onPid,
+			onSpawnFailure,
+			onSpawnDeferred,
+		});
+		expect(onSpawnDeferred).toHaveBeenCalledWith('tab-1');
+		expect(onSpawnFailure).not.toHaveBeenCalled();
+	});
+
+	it('fails a one-shot command, which a later plain shell would silently drop', async () => {
+		const owner = session({ aiTabs: [], terminalTabs: [], unifiedTabOrder: [] });
+		useSessionStore.setState({ sessions: [owner] });
+		openTerminalForCommand(owner, 'make');
+		const current = useSessionStore.getState().sessions[0];
+		spawnTerminalTab.mockRejectedValue(notSent());
+		const onSpawnDeferred = vi.fn();
+		await spawnPtyForTab({
+			session: current,
+			tab: current.terminalTabs![0],
+			onPid,
+			onSpawnFailure,
+			onSpawnDeferred,
+		});
+		expect(onSpawnDeferred).not.toHaveBeenCalled();
+		expect(onSpawnFailure).toHaveBeenCalledWith(
+			current.terminalTabs![0].id,
+			expect.stringContaining('Run the code block again')
+		);
+	});
+});
+
 describe('spawnPtyForTab size', () => {
 	it('spawns at the size the caller measured', async () => {
 		await spawnPtyForTab({

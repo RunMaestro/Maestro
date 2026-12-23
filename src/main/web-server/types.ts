@@ -1003,6 +1003,8 @@ export interface OpenTerminalTabConfig {
 export interface OpenTerminalTabResult {
 	success: boolean;
 	tabId?: string;
+	/** Why no tab was opened, when the desktop knows. */
+	error?: string;
 }
 export type OpenTerminalTabCallback = (
 	sessionId: string,
@@ -1044,6 +1046,8 @@ export interface TerminalTabInfo {
 	state: string;
 	active: boolean;
 	startupCommand: string | null;
+	/** The computer its shell is on, by name; null until the shell has started once. */
+	computer: string | null;
 }
 export type ListTerminalTabsCallback = (sessionId?: string) => Promise<TerminalTabInfo[]>;
 

@@ -876,6 +876,7 @@ export async function handleOpenTerminalTab(
 		formatReply: (result) => ({
 			success: result.success,
 			tabId: result.tabId,
+			...(result.error && { error: result.error }),
 			sessionId,
 			background,
 		}),

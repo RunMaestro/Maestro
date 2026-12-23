@@ -157,7 +157,8 @@ export function setupExitListener(
 			});
 	}
 
-	processManager.on('exit', (...[sessionId, code, signal, settlement]: ExitEventArgs) => {
+	processManager.on('exit', (...exitArgs: ExitEventArgs) => {
+		const [sessionId, code, signal, settlement, neverStarted] = exitArgs;
 		// Remove power block reason for this session
 		// This allows system sleep when no AI sessions are active
 		powerManager.removeBlockReason(`session:${sessionId}`);
@@ -246,7 +247,8 @@ export function setupExitListener(
 			});
 		}
 
-		safeSend('process:exit', sessionId, code, signal);
+		if (neverStarted) safeSend('process:exit', sessionId, code, signal, true);
+		else safeSend('process:exit', sessionId, code, signal);
 
 		// Broadcast exit to web clients
 		const webServer = getWebServer();

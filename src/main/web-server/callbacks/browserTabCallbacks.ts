@@ -159,12 +159,13 @@ export async function browserViewport(
 }
 
 /** Renderer acks with `{ success, tabId? }`; older bare booleans stay supported. */
-function parseOpenTabReply(result: unknown): { success: boolean; tabId?: string } {
+function parseOpenTabReply(result: unknown): { success: boolean; tabId?: string; error?: string } {
 	if (typeof result === 'object' && result !== null) {
-		const r = result as { success?: unknown; tabId?: unknown };
+		const r = result as { success?: unknown; tabId?: unknown; error?: unknown };
 		return {
 			success: r.success === true,
 			tabId: typeof r.tabId === 'string' ? r.tabId : undefined,
+			...(typeof r.error === 'string' && { error: r.error }),
 		};
 	}
 	return { success: result === true };
@@ -230,7 +231,7 @@ export function registerBrowserTabCallbacks(
 			},
 			options?: { background?: boolean }
 		) =>
-			mainBridge.request<{ success: boolean; tabId?: string }>(
+			mainBridge.request<{ success: boolean; tabId?: string; error?: string }>(
 				'openTerminalTab',
 				'remote:openTerminalTab',
 				{

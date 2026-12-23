@@ -89,6 +89,19 @@ A disconnect or removal of the SSH configuration leaves the last known rows in p
 
 Station-created rows show read-only SSH ownership in Edit Agent. Change their working directory on the owning station. Use **Unlink Station** to remove those rows from this desktop. Independently added or lifted rows keep their individual controls, including when a linked station displays them.
 
+## Terminals on a paired station
+
+A station paired without SSH has no terminal tab. `stationTerminalRefusal()` names the host, and every path that would create a tab asks it first: Cmd+J and the tab menu (`tabStore.createTerminalTab`), the mode toggle, tiling, a code block's Run button, and `maestro-cli open-terminal`. Main refuses `process:spawnTerminalTab` for such an agent as well, because a local shell would be on the wrong computer.
+
+A real terminal there is **not built, and waits for the maintainer's decision**. What exists already: the host's approval screen says the paired computer can "run your agents and terminals", and the host's bridge accepts `process:spawnTerminalTab`, `write`, `resize` and `kill` from an admitted peer (`bridgeDenyList.ts`). What is missing is the conductor's side, plus controls that a remote shell should have:
+
+1. **Conductor:** route the four terminal calls of a paired agent over its existing peer connection, and feed the host's `process:data` and `process:exit` for that terminal into the tab. Reconnecting attaches to the live shell. It never starts a second one.
+2. **Host switch:** "Allow terminals from this device", per paired device, off by default, checked on the host for every call. A switch that the conductor checks protects nothing. It limits the terminal surface only: a peer that may run agents and change files can still run commands through an agent.
+3. **Scope:** a peer may write to, resize, or kill only a terminal that it opened, and it starts in the agent's folder.
+4. **Visible on the host:** the host lists the open remote terminals by device, logs each open and close (never the content), and can end one. Removing the device ends its shells at once.
+
+The open question is item 2: use the approval that pairing already gives, or ask for terminals separately. Asking separately is the safer choice, and stations that are paired today would have to turn it on.
+
 ## For acappella: consult, delegation, peers, and the other branch-only settings
 
 acappella carries settings rc does not have yet: agent peers and their grants (`peerAgents`, `groupPeerAccess`, `worktreePeerAccess`), Agent Delegation, consults beyond `ask`, Local Models, Models, System One, and Ensemble. When acappella merges this Federation work, **every one of its agent and tab settings goes through the checklist above**, and these need more than a row:
@@ -128,6 +141,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Finding the `maestro-cli host` on an SSH remote (Federation):** `discoverRemoteHost()`, `startRemoteHost()`, `buildRemoteMaestroCliScript()`, `buildRemoteScriptArgs()` in `src/shared/maestro-lib/client/remote-discovery.ts`
 - **Forwarding a Federation remote's host to the laptop:** `getSshForwardManager().acquire(remote)`, `SshForwardLease.setBackoffCeiling()`, `buildSshForwardMasterArgs()`, `buildSshMuxArgs()`, `buildSshForwardArgs()` in `src/shared/maestro-lib/client/ssh-forward.ts`
 - **A login or install for an agent on a paired station:** `usePairedStation()` in `src/renderer/hooks/federation/usePairedStation.ts`, `<HostCommand>` in `src/renderer/components/ui/HostCommand.tsx`, `pairedStationRemoteIdOf()`, `agentShellPrefix()`, `isProcessOfAgent()` in `src/shared/executionTarget.ts`
+- **Refusing a terminal tab for an agent on a paired station:** `refuseStationTerminal()`, `stationTerminalRefusal()` in `src/renderer/services/stationTerminal.ts`, over `pairedStationOf()` in `src/renderer/hooks/federation/usePairedStation.ts`
 - **Resending a hosted agent's failed turn on its host:** `failedHostedTurnItem()` in `src/renderer/services/hostedLinkLoss.ts`, reached through `replayAfterAuth()` in `src/renderer/stores/retryStore.ts`
 - **Which env vars a Federation lift sends:** `planLiftEnv()`, `providerSessionDirSelector()`, `liftSessionDirProblem()` in `src/shared/maestro-lib/agents/lift-env.ts`
 - **A lifted agent's pointer and send refusal (Federation):** `readLiftedTo()`, `hostedPointer()`, `liftedSendRefusal()`, `liftedAgentRef()`, `liftedOwnerOfProcess()`, `peerAgentRef()` in `src/shared/maestro-lib/agents/lift-pointer.ts`

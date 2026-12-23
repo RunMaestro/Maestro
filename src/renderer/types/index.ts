@@ -1228,6 +1228,9 @@ export interface TerminalTab {
 	startupCommandCwd?: string;
 	/** Retain a completed one-shot terminal so its output can be read. */
 	keepOpenOnExit?: boolean;
+	/** The computer its shell is on, by name, as reported at the last start. Read it through
+	 *  `terminalTabComputer()`. */
+	computer?: string;
 }
 
 /**

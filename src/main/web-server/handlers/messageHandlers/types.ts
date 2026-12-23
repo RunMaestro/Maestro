@@ -268,7 +268,7 @@ export interface MessageHandlerCallbacks {
 			inputRequired?: boolean;
 		},
 		options?: { background?: boolean }
-	) => Promise<{ success: boolean; tabId?: string }>;
+	) => Promise<{ success: boolean; tabId?: string; error?: string }>;
 	writeTerminalTab: (
 		sessionId: string,
 		payload: { tabRef?: string; data: string }

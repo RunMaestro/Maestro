@@ -10,7 +10,7 @@
  */
 import { waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
-import { createMockSession } from '../../../helpers/mockSession';
+import { createMockSession, pairedStationFields } from '../../../helpers/mockSession';
 import { createMockAITab } from '../../../helpers/mockTab';
 import type { Group } from '../../../../shared/types';
 import type { Session } from '../../../../renderer/types';
@@ -483,6 +483,27 @@ describe('useAppRemoteEventListeners - Browser and terminal tabs', () => {
 					clickAction: { kind: 'open-terminal', sessionId: 'session-1', tabRef: 'new-tab-id' },
 				})
 			);
+		});
+	});
+
+	describe('maestro:openTerminalTab for an agent on a paired station', () => {
+		it('opens no tab and answers with the reason', () => {
+			const sessions = [createMockSession({ id: 'session-1', ...pairedStationFields() })];
+			const { setSessions, setActiveSessionId } = setup(sessions);
+			dispatchRemoteEvent('maestro:openTerminalTab', {
+				sessionId: 'session-1',
+				config: {},
+				responseChannel: 'ch',
+			});
+			expect(terminalAck).toHaveBeenCalledWith(
+				'ch',
+				false,
+				undefined,
+				expect.stringContaining('station')
+			);
+			expect(setSessions).not.toHaveBeenCalled();
+			expect(setActiveSessionId).not.toHaveBeenCalled();
+			expect(spawnPtyForTab).not.toHaveBeenCalled();
 		});
 	});
 

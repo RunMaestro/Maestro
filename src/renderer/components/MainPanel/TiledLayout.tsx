@@ -21,6 +21,7 @@ import {
 	AlertCircle,
 } from 'lucide-react';
 import { Spinner } from '../ui/Spinner';
+import { TerminalComputerBadge } from '../ui/TerminalComputerBadge';
 import { activeStatusHalo } from '../../utils/theme';
 import { FileTabLoadStateView, isFileTabLoadBlocked } from './FileTabLoadStateView';
 
@@ -44,6 +45,7 @@ import {
 	updateSplitSizes,
 } from '../../utils/panelLayout';
 import { filePaneAttrs } from '../../utils/paneFocus';
+import { terminalTabComputer } from '../../utils/terminalTabHelpers';
 import { usePaneDrag } from '../../hooks/tabs/usePaneDrag';
 import { usePointerDrag } from '../../hooks/utils/usePointerDrag';
 import { safeClipboardWrite } from '../../utils/clipboard';
@@ -1154,6 +1156,14 @@ function PaneFrame({
 				/>
 				<PaneStatusIndicators tab={node.tab} session={session} theme={theme} />
 				<span className="truncate">{title}</span>
+				{node.tab.type === 'terminal' && (
+					<TerminalComputerBadge
+						computer={terminalTabComputer(
+							session.terminalTabs?.find((tab) => tab.id === node.tab.id)
+						)}
+						theme={theme}
+					/>
+				)}
 				{/* Maximize / restore: fills the panel with this pane (Minimize2 folds it
 				    back into its quadrant). Pushed to the right edge with ml-auto. Not a
 				    drag handle - stopPropagation keeps the title-bar drag from starting. */}

@@ -28,6 +28,7 @@ import {
 	restartTerminalTab,
 	updateTerminalTabState,
 	updateTerminalTabPid,
+	terminalTabComputer,
 	updateTerminalTabCwd,
 	renameTerminalTab,
 	setTerminalTabStartupCommand,
@@ -697,6 +698,18 @@ describe('updateTerminalTabPid', () => {
 		const session = createMockSession({ terminalTabs: [tab] });
 		const updated = updateTerminalTabPid(session, 'tab-1', 12345);
 		expect(updated.terminalTabs![0].pid).toBe(12345);
+	});
+
+	it('names the computer only while a shell started in this run is behind the tab', () => {
+		const stored = createMockTerminalTab({ id: 'tab-1', pid: 0, computer: 'Old Server' });
+		expect(terminalTabComputer({ ...stored, ptyInitialized: undefined })).toBeUndefined();
+
+		const session = createMockSession({ terminalTabs: [stored] });
+		const started = updateTerminalTabPid(session, 'tab-1', 1, 'Dev Server');
+		expect(terminalTabComputer(started.terminalTabs![0])).toBe('Dev Server');
+		expect(terminalTabComputer(restartTerminalTab(started, 'tab-1').terminalTabs![0])).toBe(
+			undefined
+		);
 	});
 });
 

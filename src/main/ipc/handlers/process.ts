@@ -44,6 +44,7 @@ import { shellEscape, shellEscapeRemotePath } from '../../utils/shell-escape';
 import { resolveSshPath } from '../../utils/cliDetection';
 import type { SshRemoteConfig } from '../../../shared/types';
 import { buildSshOptionArgs } from '../../../shared/sshOptions';
+import { sshRemoteLabel } from '../../../shared/sshConnection';
 import { noteSshExit } from '../../ssh-reachability';
 import { readHostingSwitches } from '../../federation/hosting-gate';
 import { MaestroSettings } from './persistence';
@@ -158,6 +159,26 @@ async function settleTerminalPid(
 }
 
 // AgentConfigsData imported from stores/types
+
+/**
+ * Name the computer a started terminal's shell is on. Read from the live terminal, never from the
+ * request: an attached one stays where it was started, whatever its agent is configured for now.
+ * `requested` covers a shell that is gone already, which must not be named after this computer.
+ */
+function withTerminalComputer(
+	processManager: ProcessManager,
+	sessionId: string,
+	result: SpawnResult,
+	requested?: SshRemoteConfig
+): SpawnResult {
+	if (!result.success) return result;
+	const live = processManager.get(sessionId);
+	const remote = live ? live.terminalSshRemote : requested;
+	return {
+		...result,
+		computer: remote ? sshRemoteLabel(remote) : os.hostname().replace(/\.local$/i, ''),
+	};
+}
 
 /**
  * Dependencies required for process handler registration
@@ -1174,7 +1195,12 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 							const settled = await settleTerminalPid(processManager, terminalSessionId, result);
 							settledSuccessfully = settled.success;
 							invalidateActiveProcessesCache();
-							return settled;
+							return withTerminalComputer(
+								processManager,
+								terminalSessionId,
+								settled,
+								sshResult.config
+							);
 						} finally {
 							pending?.release();
 							if (!settledSuccessfully) dispose?.();
@@ -1211,7 +1237,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					})
 				);
 				invalidateActiveProcessesCache();
-				return settled;
+				return withTerminalComputer(processManager, config.sessionId, settled);
 			}
 		)
 	);
