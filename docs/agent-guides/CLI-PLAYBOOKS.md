@@ -797,3 +797,22 @@ Machine-parseable output format. Each line is a complete JSON object. Used when 
 | Agent IDs           | `src/shared/agentIds.ts`                                                                                       |
 | CLI activity        | `src/shared/cli-activity.ts`                                                                                   |
 | Prompt templates    | `src/prompts/`                                                                                                 |
+
+## Commonly-reimplemented functions: maestro-cli verbs
+
+These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.md`. They live here because `CLAUDE.md` is loaded into every session and has a size budget. The same rules apply: one line per entry, symbols and paths only, and the full entry under the same title in [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md). `npm run docs:verify` checks these lines together with the `CLAUDE.md` index.
+
+#### Paths, files, and strings
+
+- **A path the user typed on the CLI:** `resolveCliPath(input)` in `src/cli/utils/parse.ts`
+- **An image file the user named on the CLI:** `readCliImageFile(input, maxBytes)` in `src/cli/utils/imageFiles.ts`
+
+#### Main process: stores, persistence, platform
+
+- **A CLI verb that needs the desktop app, when the app is absent:** `exitIfMaestroNotRunning(error, options)` / `failFromError()` in `src/cli/services/session-command.ts`, over `MaestroNotRunningError`
+- **An explicit data directory on a CLI verb (`--data-dir`):** `applyDataDirOption()`, `requireDataDirOrExit()` in `src/cli/services/data-dir-option.ts` (sets `MAESTRO_USER_DATA` so every reader agrees; never creates the folder)
+- **A maestro-cli verb that belongs to an Encore Feature:** `encoreCommand()`, `requireEncore()`, `requireEncoreForOptions()` in `src/cli/utils/encore-gate.ts`
+
+#### Composer, queue, and transcript
+
+- **A tab's transcript as CLI messages, and the id of its last one (`session show`, `dispatch --if-last-message`):** `toSessionHistoryMessages()`, `lastSessionMessageId()` in `src/shared/sessionHistoryMessages.ts`.

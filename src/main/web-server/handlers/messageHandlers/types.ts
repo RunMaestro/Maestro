@@ -45,7 +45,7 @@ import type {
 	PickBrowserElementResult,
 	BrowserViewportCallback,
 	CreateSessionConfig,
-	ExecuteCommandOutcome,
+	ExecuteCommandResult,
 	DirectorNotesSynopsisResult,
 	WebPlaybook,
 	WebPlaybookDocument,
@@ -55,6 +55,7 @@ import type {
 	MarketplaceImportResult,
 	SessionHistoryResult,
 	GetSessionHistoryOptions,
+	GetStoredSessionHistoryOptions,
 	EnqueueCommandResult,
 	ReadTerminalTabPayload,
 	ReadTerminalTabResult,
@@ -171,8 +172,9 @@ export interface MessageHandlerCallbacks {
 		background?: boolean,
 		mentionRouting?: MentionRouting,
 		requireDeliveryReceipt?: boolean,
-		pianolaDispatchId?: string
-	) => Promise<ExecuteCommandOutcome>;
+		pianolaDispatchId?: string,
+		ifLastMessageId?: string
+	) => Promise<ExecuteCommandResult>;
 	switchMode: (
 		sessionId: string,
 		mode: 'ai' | 'terminal',
@@ -572,12 +574,18 @@ export interface MessageHandlerCallbacks {
 	getSessionHistory: (
 		tabId: string,
 		options?: GetSessionHistoryOptions
+	) => Promise<SessionHistoryResult | null>;
+	/** The same read from the store alone, synchronous. Pianola's authority checks and native
+	 *  current-turn observations use it. */
+	getStoredSessionHistory: (
+		tabId: string,
+		options?: GetStoredSessionHistoryOptions
 	) => SessionHistoryResult | null;
 	/** `session show` on a hosted agent's tab: its transcript from its host. Null, at once,
 	 *  when the tab is not a hosted agent's. */
 	getHostedSessionHistory: (
 		tabId: string,
-		options?: Pick<GetSessionHistoryOptions, 'sinceMs' | 'tail'>
+		options?: GetSessionHistoryOptions
 	) => Promise<SessionHistoryResult> | null;
 }
 

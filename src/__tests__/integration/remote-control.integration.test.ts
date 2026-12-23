@@ -207,7 +207,7 @@ describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
 
 	describe('Web → Desktop: Command Execution', () => {
 		it('should deliver commands from web to desktop callback', async () => {
-			const desktopCallback = vi.fn().mockResolvedValue(true);
+			const desktopCallback = vi.fn().mockResolvedValue({ accepted: true });
 			server.registerCallbacks({ executeCommand: desktopCallback });
 
 			const client = await createWebClient();
@@ -264,7 +264,7 @@ describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
 		});
 
 		it('should handle terminal mode commands', async () => {
-			const desktopCallback = vi.fn().mockResolvedValue(true);
+			const desktopCallback = vi.fn().mockResolvedValue({ accepted: true });
 			server.registerCallbacks({ executeCommand: desktopCallback });
 
 			const client = await createWebClient();
@@ -757,7 +757,7 @@ describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
 						toolType: 'claude-code',
 					});
 
-					return true;
+					return { accepted: true };
 				});
 			server.registerCallbacks({ executeCommand: desktopCallback });
 
@@ -960,7 +960,7 @@ describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
 
 	describe('Latency and Performance', () => {
 		it('should deliver messages with minimal latency', async () => {
-			const desktopCallback = vi.fn().mockResolvedValue(true);
+			const desktopCallback = vi.fn().mockResolvedValue({ accepted: true });
 			server.registerCallbacks({ executeCommand: desktopCallback });
 
 			const client = await createWebClient();
@@ -986,7 +986,7 @@ describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
 		});
 
 		it('should handle concurrent messages from multiple clients', async () => {
-			const desktopCallback = vi.fn().mockResolvedValue(true);
+			const desktopCallback = vi.fn().mockResolvedValue({ accepted: true });
 			server.registerCallbacks({ executeCommand: desktopCallback });
 
 			const clients = await Promise.all([createWebClient(), createWebClient(), createWebClient()]);

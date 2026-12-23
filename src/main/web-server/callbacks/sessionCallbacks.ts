@@ -42,51 +42,39 @@ import type {
 	SessionHistoryResult,
 } from '../types';
 import { tabStripSlotKeys, tabStripVisibility } from '../../../shared/tabStripMembership';
+import {
+	lastLogTimestamp,
+	toSessionHistoryMessages,
+	type HistoryLog,
+	type LiveTabHistory,
+} from '../../../shared/sessionHistoryMessages';
+import { isWebContentsAvailable } from '../../utils/safe-send';
+import { requestFromRenderer } from './remoteRequest';
 
-type HistoryRole = SessionHistoryMessage['role'];
-
-const HISTORY_ROLE_OF_SOURCE: Readonly<Record<string, HistoryRole>> = {
-	user: 'user',
-	ai: 'assistant',
-	stdout: 'assistant',
-	thinking: 'thinking',
-	tool: 'tool',
-	system: 'system',
-	error: 'error',
-	stderr: 'error',
-};
+/** How long `session show` waits for the renderer's live transcript before the store answers. */
+const LIVE_HISTORY_TIMEOUT_MS = 1500;
 
 /**
- * A tab's log entries as `session show` prints them, after its `--since` and `--tail` filters.
- * The same for a local tab's stored logs and a hosted tab's transcript read from its host.
+ * Every row of a transcript this process holds, after the `--since` and `--tail` filters: a hosted
+ * tab's rows from its host, or a local tab's stored ones. Mapped row by row on purpose:
+ * `toSessionHistoryMessages()` caps a whole transcript at the rows a save keeps, but a host may
+ * send more than that, and a Pianola cursor counts every stored row.
  */
 export function sessionHistoryMessages(
-	rawLogs: ReadonlyArray<Record<string, any>>,
+	rawLogs: readonly HistoryLog[],
 	tabId: string,
-	options?: Pick<GetSessionHistoryOptions, 'sinceMs' | 'tail'>
+	options: GetSessionHistoryOptions = {}
 ): SessionHistoryMessage[] {
+	const { sinceMs, tail } = options;
 	let logs = rawLogs;
-	if (options?.sinceMs !== undefined) {
-		const cutoff = options.sinceMs;
-		logs = logs.filter((l) => typeof l.timestamp === 'number' && l.timestamp > cutoff);
+	if (sinceMs !== undefined) {
+		logs = logs.filter((l) => typeof l.timestamp === 'number' && l.timestamp > sinceMs);
 	}
-	if (options?.tail !== undefined && options.tail >= 0) {
-		// `slice(-0)` is identical to `slice(0)` (because `-0 === 0`), which would silently
-		// return the full transcript when the caller asked for zero messages. Compute the
-		// start index explicitly so `tail: 0` yields `[]`.
-		logs = logs.slice(Math.max(logs.length - options.tail, 0));
+	if (tail !== undefined && tail >= 0) {
+		// Not `slice(-tail)`: `slice(-0)` returns everything when zero was asked for.
+		logs = logs.slice(Math.max(logs.length - tail, 0));
 	}
-	return logs.map((l) => {
-		const source = typeof l.source === 'string' ? l.source : 'unknown';
-		const tsMs = typeof l.timestamp === 'number' ? l.timestamp : 0;
-		return {
-			id: typeof l.id === 'string' ? l.id : `${tabId}-${tsMs}`,
-			role: HISTORY_ROLE_OF_SOURCE[source] ?? 'unknown',
-			source,
-			content: typeof l.text === 'string' ? l.text : '',
-			timestamp: new Date(tsMs).toISOString(),
-		};
-	});
+	return logs.flatMap((log) => toSessionHistoryMessages(tabId, [log]));
 }
 
 /** `session show`'s answer for one tab of an agent. */
@@ -146,9 +134,18 @@ function hostedTabState(
 export function registerSessionCallbacks(
 	server: WebServer,
 	deps: Pick<WebServerFactoryDependencies, 'sessionsStore' | 'groupsStore' | 'getProcessManager'> &
-		Partial<Pick<WebServerFactoryDependencies, 'settingsStore'>>
+		Partial<
+			Pick<WebServerFactoryDependencies, 'settingsStore' | 'getMainWindow' | 'getWindowForSession'>
+		>
 ): void {
-	const { sessionsStore, groupsStore, getProcessManager, settingsStore } = deps;
+	const {
+		sessionsStore,
+		groupsStore,
+		getProcessManager,
+		settingsStore,
+		getMainWindow,
+		getWindowForSession,
+	} = deps;
 	const hostingOn = () =>
 		!!settingsStore && readHostingSwitches(settingsStore)[HOSTED_AGENTS_SETTING];
 
@@ -159,6 +156,20 @@ export function registerSessionCallbacks(
 			sessionsStore.get<StoredSession[]>('sessions', []),
 			settingsStore?.get('encoreFeatures')
 		);
+
+	/**
+	 * A live agent's AI tab in the stored record. A snoozed tab is out of `aiTabs` but still
+	 * exists: answering TAB_NOT_FOUND for it would make a Pianola watcher retire the target.
+	 */
+	const findTab = (
+		tabId: string
+	): { agent: StoredSession; tab: Record<string, any> } | undefined => {
+		for (const agent of readLiveSessions()) {
+			const tab = findStoredAiTab(agent, tabId) as Record<string, any> | undefined;
+			if (tab) return { agent, tab };
+		}
+		return undefined;
+	};
 
 	// Track store revisions + cached (sessionId, tabId) pairs so `/api/sessions`
 	// can validate `If-None-Match` and return `304 Not Modified` without rebuilding
@@ -666,61 +677,90 @@ export function registerSessionCallbacks(
 			} satisfies DesktopSessionsSnapshot;
 		},
 
-		// `maestro-cli session show <tabId>` - return the tab's conversation
-		// history with optional `--since` and `--tail` filters.
-		getSessionHistory: (tabId, options) => {
-			const sessions = readLiveSessions();
-			for (const s of sessions) {
-				// A snoozed tab is out of `aiTabs` but still exists: answering
-				// TAB_NOT_FOUND for it would make a Pianola watcher retire the target.
-				const tab = findStoredAiTab(s, tabId) as Record<string, any> | undefined;
-				if (!tab) continue;
-				if (options?.currentTurn) {
-					if (options.currentTurnInterest !== 'pianola')
-						nativeCurrentTurns.observe(s.id, tabId, options.observationClient);
-					const currentTurn = nativeCurrentTurns.read(
-						{
-							agentId: s.id,
-							tabId,
-							createdAt: tab.createdAt,
-							provider: s.toolType,
-							agentSessionId: tab.agentSessionId ?? null,
-							open: s.aiTabs?.some((open: { id: string }) => open.id === tabId) === true,
-						},
-						options.expectedCursor,
-						true,
-						options.deltaBase
-					);
-					return {
-						tabId,
-						sessionId: tabId,
-						agentId: s.id,
-						agentSessionId: tab.agentSessionId ?? null,
-						projectPath: s.cwd,
-						messages: [],
-						currentTurn,
-					};
-				}
-				const logs = (tab.logs as Array<Record<string, any>> | undefined) ?? [];
-				return historyResult(s, tab, sessionHistoryMessages(logs, tabId, options));
+		// `maestro-cli session show <tabId>` - return the tab's conversation history, with
+		// `--since` and `--tail` applied before it crosses the wire.
+		//
+		// The live transcript belongs to the renderer; the store trails it by the save
+		// debounce, long enough to miss a whole short turn. So ask the renderer first.
+		// The store still answers for a snoozed tab, a renderer that does not reply, and
+		// a tab a browser client wrote to last (clients do not share transcripts).
+		getSessionHistory: async (tabId, options) => {
+			const stored = findTab(tabId);
+			const storedLogs = (stored?.tab.logs as HistoryLog[] | undefined) ?? [];
+
+			const targetWindow =
+				(stored && getWindowForSession?.(stored.agent.id)) ?? getMainWindow?.() ?? null;
+			const live =
+				targetWindow && isWebContentsAvailable(targetWindow)
+					? await requestFromRenderer<LiveTabHistory | null>(
+							targetWindow,
+							'remote:readTabHistory',
+							{
+								fallback: null,
+								timeoutMs: LIVE_HISTORY_TIMEOUT_MS,
+								args: [tabId, options ?? {}],
+							}
+						)
+					: null;
+			if (live && live.lastTimestamp >= lastLogTimestamp(storedLogs)) {
+				const { agentId, agentSessionId, projectPath, messages } = live;
+				return { tabId, sessionId: tabId, agentId, agentSessionId, projectPath, messages };
 			}
-			return null;
+
+			if (!stored) return null;
+			return historyResult(
+				stored.agent,
+				stored.tab,
+				sessionHistoryMessages(storedLogs, tabId, options)
+			);
+		},
+
+		// The stored record alone, and the native current turn. Synchronous: see
+		// `GetStoredSessionHistoryCallback`.
+		getStoredSessionHistory: (tabId, options) => {
+			const found = findTab(tabId);
+			if (!found) return null;
+			const { agent: s, tab } = found;
+			if (options?.currentTurn) {
+				if (options.currentTurnInterest !== 'pianola')
+					nativeCurrentTurns.observe(s.id, tabId, options.observationClient);
+				const currentTurn = nativeCurrentTurns.read(
+					{
+						agentId: s.id,
+						tabId,
+						createdAt: tab.createdAt,
+						provider: s.toolType,
+						agentSessionId: tab.agentSessionId ?? null,
+						open: s.aiTabs?.some((open: { id: string }) => open.id === tabId) === true,
+					},
+					options.expectedCursor,
+					true,
+					options.deltaBase
+				);
+				return {
+					tabId,
+					sessionId: tabId,
+					agentId: s.id,
+					agentSessionId: tab.agentSessionId ?? null,
+					projectPath: s.cwd,
+					messages: [],
+					currentTurn,
+				};
+			}
+			const logs = (tab.logs as HistoryLog[] | undefined) ?? [];
+			return historyResult(s, tab, sessionHistoryMessages(logs, tabId, options));
 		},
 
 		// `session show` on a hosted agent's tab. Its tabs run on its host, which keeps their
 		// transcripts; this machine's record holds only what the Left Bar last drew (often
 		// nothing), so read the host's, as the tab itself does (`federation:transcript`).
 		getHostedSessionHistory: (tabId, options) => {
-			for (const s of readLiveSessions()) {
-				const tab = findStoredAiTab(s, tabId) as Record<string, any> | undefined;
-				if (!tab) continue;
-				const pointer = hostedPointer({ liftedTo: s.liftedTo }, hostingOn);
-				if (!pointer) return null;
-				return readHostedTabLogs(pointer, tabId, options?.tail).then((logs) =>
-					historyResult(s, tab, sessionHistoryMessages(logs, tabId, options))
-				);
-			}
-			return null;
+			const found = findTab(tabId);
+			const pointer = found && hostedPointer({ liftedTo: found.agent.liftedTo }, hostingOn);
+			if (!pointer) return null;
+			return readHostedTabLogs(pointer, tabId, options?.tail).then((logs) =>
+				historyResult(found.agent, found.tab, sessionHistoryMessages(logs, tabId, options))
+			);
 		},
 
 		// Fetch single session details; optional tabId avoids race conditions.

@@ -630,6 +630,8 @@ registerSubcommands(program, {
 			'--queue':
 				'If the target tab is busy, queue the prompt into the execution queue (FIFO) instead of rejecting it; an idle target tab dispatches immediately, even while another tab of the agent is working. Cannot be combined with --new-tab or --force. Returns the queue position.',
 			'--wait': 'Alias for --queue',
+			'--if-last-message <message-id>':
+				"Deliver only if this is still the tab's last message (the last `id` from `session show <tab-id> --json`) and no turn is running. Otherwise nothing is sent and the code is LAST_MESSAGE_CHANGED. Requires --tab; cannot be combined with --new-tab, --queue, --held, --force or --shell. Not available for a hosted agent (UNSUPPORTED).",
 			'--routing <mode>':
 				"How the message's @mentions run, like the composer's routing strip: parallel (both answer, this agent waits for the reply), consult-first (the mentioned agent answers first), handoff (this agent's answer is sent on), or only (just the mentioned agents answer). Overrides what the wording implies. Requires an @mention of another agent in the message; read it back with `queue list`.",
 			'--held':

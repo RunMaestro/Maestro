@@ -399,7 +399,7 @@ describe('persistence IPC handlers', () => {
 				const callbacks = registerCallbacksHarness();
 				const read = (interest?: string) =>
 					(
-						callbacks.getSessionHistory('stream-tab', {
+						callbacks.getStoredSessionHistory('stream-tab', {
 							currentTurn: true,
 							currentTurnInterest: interest,
 						}) as {
@@ -593,7 +593,7 @@ describe('persistence IPC handlers', () => {
 			const send = vi.fn();
 			const ctx = {
 				send,
-				callbacks: { getSessionHistory: callbacks.getSessionHistory },
+				callbacks: { getStoredSessionHistory: callbacks.getStoredSessionHistory },
 			} as unknown as MessageHandlerContext;
 			const request = (extra = {}) => {
 				handleGetSessionHistory(ctx, {} as WebClient, {
@@ -636,7 +636,7 @@ describe('persistence IPC handlers', () => {
 			expect(census.sessions[0].supervision.currentTurn.cursor).toEqual(read.currentTurn.cursor);
 			expect(census.sessions[0].supervision.currentTurn).not.toHaveProperty('messages');
 			// Legacy callers still get the same persisted window and tail semantics.
-			expect(callbacks.getSessionHistory('tab', { tail: 1 }).messages).toHaveLength(1);
+			expect(callbacks.getStoredSessionHistory('tab', { tail: 1 }).messages).toHaveLength(1);
 			// A non-owning native renderer cannot revise this observation.
 			const commitCount = committedFrames().length;
 			publish([{ ...output.at(-1)!, text: 'Foreign' }], 43);
@@ -1316,7 +1316,7 @@ describe('persistence IPC handlers', () => {
 							handleGetSessionHistory(
 								{
 									send,
-									callbacks: { getSessionHistory: callbacks.getSessionHistory },
+									callbacks: { getStoredSessionHistory: callbacks.getStoredSessionHistory },
 								} as unknown as MessageHandlerContext,
 								{} as WebClient,
 								message as never
@@ -7166,7 +7166,7 @@ describe('persistence IPC handlers', () => {
 						return deliverPianolaScopeDecision(
 							{
 								listDesktopSessions: callbacks.listDesktopSessions as never,
-								getSessionHistory: readCurrentTurn as never,
+								getStoredSessionHistory: readCurrentTurn as never,
 								executeCommand: async (
 									_agent,
 									text,
@@ -7203,7 +7203,7 @@ describe('persistence IPC handlers', () => {
 											setTimeout(resolve, 3400)
 										).then(start);
 									} else start();
-									return true;
+									return { accepted: true };
 								},
 							},
 							guard,

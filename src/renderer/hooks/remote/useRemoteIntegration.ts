@@ -9,6 +9,8 @@ import {
 import { standaloneAiTabIds } from '../../../shared/tabStripMembership';
 import { startNotificationHistorySync } from '../../stores/notificationStore';
 import { performNotificationInboxAction } from '../../services/notificationInbox';
+import { lastLogTimestamp, toSessionHistoryMessages } from '../../../shared/sessionHistoryMessages';
+import { getLiveSessionsSnapshot } from '../session/useLiveSessions';
 import { useEffect, useRef } from 'react';
 import { flushSync } from 'react-dom';
 import type { Session, ThinkingMode, QueuedItem, CustomAICommand } from '../../types';
@@ -756,7 +758,8 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				background?: boolean,
 				mentionRouting?: MentionRouting,
 				receiptChannel?: string,
-				pianolaDispatchId?: string
+				pianolaDispatchId?: string,
+				ifLastMessageId?: string
 			) => {
 				// Delivery receipt for the web server's `executeCommand` promise.
 				// Every early return below must answer it, or the caller waits out
@@ -859,6 +862,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 							mentionRouting,
 							receiptChannel,
 							pianolaDispatchId,
+							ifLastMessageId,
 						},
 					})
 				);
@@ -2208,6 +2212,26 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			}
 		);
 
+		// Live transcript read for the CLI (`session show`). The persisted store
+		// trails this one by the save debounce, so main asks here first. Live
+		// agents only, as in main's own read: a dormant Pianola's tab is not found.
+		const unsubscribeReadTabHistory = window.maestro.process.onRemoteReadTabHistory(
+			(tabId, options) => {
+				for (const session of getLiveSessionsSnapshot()) {
+					const tab = session.aiTabs?.find((t) => t.id === tabId);
+					if (!tab) continue;
+					return {
+						agentId: session.id,
+						agentSessionId: tab.agentSessionId ?? null,
+						projectPath: session.cwd,
+						messages: toSessionHistoryMessages(tabId, tab.logs, options),
+						lastTimestamp: lastLogTimestamp(tab.logs),
+					};
+				}
+				return null;
+			}
+		);
+
 		const unsubscribeQueueRpcs: Unsubscribe[] = [
 			bindRemoteRpc(
 				proc.onRemoteListQueue,
@@ -2326,6 +2350,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			unsubscribeReorderTab();
 			unsubscribeToggleBookmark();
 			unsubscribeEnqueueCommand();
+			unsubscribeReadTabHistory();
 			for (const unsub of unsubscribeRpcCommands) unsub?.();
 			for (const unsub of unsubscribeQueueRpcs) unsub?.();
 		};

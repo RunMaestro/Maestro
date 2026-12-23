@@ -16,7 +16,7 @@ import type {
 	GetSessionDetailCallback,
 	WriteToSessionCallback,
 	ExecuteCommandCallback,
-	ExecuteCommandOutcome,
+	ExecuteCommandResult,
 	InterruptSessionCallback,
 	SwitchModeCallback,
 	SelectSessionCallback,
@@ -145,6 +145,7 @@ import type {
 	ImportMarketplacePlaybookCallback,
 	ListDesktopSessionsCallback,
 	GetSessionHistoryCallback,
+	GetStoredSessionHistoryCallback,
 	GetHostedSessionHistoryCallback,
 } from '../types';
 import type { StartAutoRunCallback, ControlAutoRunCallback } from '../../../shared/autoRunRemote';
@@ -314,6 +315,7 @@ export interface WebServerCallbacks {
 	importMarketplacePlaybook: ImportMarketplacePlaybookCallback | null;
 	listDesktopSessions: ListDesktopSessionsCallback | null;
 	getSessionHistory: GetSessionHistoryCallback | null;
+	getStoredSessionHistory: GetStoredSessionHistoryCallback | null;
 	getHostedSessionHistory: GetHostedSessionHistoryCallback | null;
 }
 
@@ -381,7 +383,7 @@ type SyncCallbackKey =
 	| 'getGroups'
 	| 'getDebugPackageDeps'
 	| 'listDesktopSessions'
-	| 'getSessionHistory'
+	| 'getStoredSessionHistory'
 	| 'getHostedSessionHistory';
 
 type AsyncFallbackCallbackKey = Exclude<
@@ -396,6 +398,7 @@ type NullableFallbackKey =
 	| 'getMarketplaceReadme'
 	| 'listDesktopSessions'
 	| 'getSessionHistory'
+	| 'getStoredSessionHistory'
 	| 'getHostedSessionHistory';
 
 export type RegistryCallbackReturn<K extends keyof WebServerCallbacks> =
@@ -422,7 +425,7 @@ const SYNC_CALLBACK_FALLBACKS: {
 	getGroups: () => [],
 	getDebugPackageDeps: () => null,
 	listDesktopSessions: () => null,
-	getSessionHistory: () => null,
+	getStoredSessionHistory: () => null,
 	getHostedSessionHistory: () => null,
 };
 
@@ -554,6 +557,7 @@ const ASYNC_CALLBACK_FALLBACKS: {
 	getMovementState: () => null,
 	getMovementDesignerInspection: () => null,
 	notifyCenterFlash: () => false,
+	getSessionHistory: () => null,
 	getMarketplaceManifest: () => null,
 	getMarketplaceDocument: () => null,
 	getMarketplaceReadme: () => null,
@@ -639,9 +643,10 @@ export class CallbackRegistry {
 		background?: boolean,
 		mentionRouting?: Parameters<ExecuteCommandCallback>[7],
 		requireDeliveryReceipt?: boolean,
-		pianolaDispatchId?: string
-	): Promise<ExecuteCommandOutcome> {
-		if (!this.callbacks.executeCommand) return false;
+		pianolaDispatchId?: string,
+		ifLastMessageId?: string
+	): Promise<ExecuteCommandResult> {
+		if (!this.callbacks.executeCommand) return { accepted: false, reason: 'not-configured' };
 		return this.callbacks.executeCommand(
 			sessionId,
 			command,
@@ -651,11 +656,13 @@ export class CallbackRegistry {
 			images,
 			background,
 			mentionRouting,
-			...((pianolaDispatchId
-				? [requireDeliveryReceipt, pianolaDispatchId]
-				: requireDeliveryReceipt
-					? [true]
-					: []) as [boolean?, string?])
+			...((ifLastMessageId !== undefined
+				? [requireDeliveryReceipt, pianolaDispatchId, ifLastMessageId]
+				: pianolaDispatchId
+					? [requireDeliveryReceipt, pianolaDispatchId]
+					: requireDeliveryReceipt
+						? [true]
+						: []) as [boolean?, string?, string?])
 		);
 	}
 

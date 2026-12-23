@@ -273,9 +273,9 @@ class AcceptanceFixture {
 				if (partial.listDesktopSessions)
 					this.callbacks.listDesktopSessions =
 						partial.listDesktopSessions as MessageHandlerCallbacks['listDesktopSessions'];
-				if (partial.getSessionHistory)
-					this.callbacks.getSessionHistory =
-						partial.getSessionHistory as MessageHandlerCallbacks['getSessionHistory'];
+				if (partial.getStoredSessionHistory)
+					this.callbacks.getStoredSessionHistory =
+						partial.getStoredSessionHistory as MessageHandlerCallbacks['getStoredSessionHistory'];
 			},
 		} as unknown as WebServer;
 		registerSessionCallbacks(server, {
@@ -326,7 +326,7 @@ class AcceptanceFixture {
 		};
 		this.callbacks.notifyToast = async (notice) => {
 			this.notices.push(notice);
-			return true;
+			return { accepted: true };
 		};
 	}
 	startLifecycle() {

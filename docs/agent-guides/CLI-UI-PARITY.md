@@ -836,6 +836,10 @@ the same bridge message the CLI sends.
 | `ask <peer:agent> <question>`                                                | An `@mention` of a mirrored agent from a local composer           | No phase plans one yet; FED-SSH-06 covers send, interrupt, new tab, rename, star |
 | Worktrees for host-owned agents (no verb either: `create-worktree` is local) | Worktree create and scan for a mirrored agent                     | Out of scope for v1 (decision D5)                                                |
 
+`dispatch --if-last-message` is refused with `UNSUPPORTED` for a hosted agent's tab. Its transcript and its
+running turn are the host's, and the host's send has no such check, so a guarded prompt could still
+land behind a newer turn. Closing this needs the check inside the host's own send.
+
 ### Audit backlog (2026-09-27, re-verified 2026-10-19)
 
 A full sweep of the palette, shortcuts, context menus, and modals found these
@@ -938,6 +942,8 @@ entry needs a stated reason, the same way a Covered row needs a verb.
   a renderer round trip. Double-click on the grip resets pane sizes; a tap or
   swipe on `PhoneComposerHandle` toggles the fold. The DESKTOP's side panel
   widths stay reachable: `maestro-cli settings set leftSidebarWidth|rightPanelWidth`.
+  The Table of Contents depth (`toc.maxDepth`, `components/Toc/tocDepth.ts`)
+  is the same kind of value: it changes only which headings the panel lists.
 - **Quit When Idle** (the `QuitConfirmModal` checkbox when the user quits while
   operations are running, and the read-only `QuitWhenIdleIndicator` pill with
   its Cancel button above the AI and Group Chat composers). Armed from the

@@ -18,6 +18,8 @@ import { noteDispatchDelegation } from './agentDelegation';
 import { getSessionMetadata, LOG_CONTEXT, type MessageHandlerFn } from './shared';
 import { interruptTurnFailure } from '../../../../shared/turnInterrupt';
 import { parseMentionRoutingField } from '../../../../shared/crossAgentContext';
+import { HOST_CANNOT_GUARD_REASON } from '../../../../shared/federationCommands';
+import { LAST_MESSAGE_CHANGED_REASON } from '../../../../shared/sessionHistoryMessages';
 import {
 	parseWireAgentName,
 	parseWireAskerKey,
@@ -158,8 +160,38 @@ const MIN_CONSULT_TIMEOUT_MS = 10_000;
 const MAX_CONSULT_TIMEOUT_MS = 60 * 60 * 1000;
 const DEFAULT_CONSULT_TIMEOUT_MS = 10 * 60 * 1000;
 
+/** What a refused dispatch tells its caller, from the renderer's receipt reason. */
+function dispatchRefusal(
+	reason: string | undefined,
+	ifLastMessageId: string | undefined
+): { error: string; code: string } {
+	if (reason === LAST_MESSAGE_CHANGED_REASON) {
+		return {
+			error: `Nothing was sent: the tab has moved on from message ${ifLastMessageId} (it has a newer message, or a turn is running)`,
+			code: 'LAST_MESSAGE_CHANGED',
+		};
+	}
+	if (reason === HOST_CANNOT_GUARD_REASON) {
+		return {
+			error:
+				"Nothing was sent: this agent is hosted, and its host cannot check the tab's last message, so --if-last-message is not available for it",
+			code: 'UNSUPPORTED',
+		};
+	}
+	return {
+		error:
+			'Maestro declined the dispatch: the target tab is mid-turn (use --queue to wait, or --force with allowConcurrentSend), the tab no longer exists, or the agent cannot take a remote prompt',
+		code: 'DISPATCH_REFUSED',
+	};
+}
+
 /**
  * Handle send_command message - execute command in session
+ *
+ * Also serves `send_command_if_last_message` (`dispatch --if-last-message`),
+ * which must name the message it answers. The guard is its own message type, not
+ * an optional field, so a desktop that predates it rejects the send as unknown
+ * instead of ignoring the field and delivering unguarded.
  */
 export function handleSendCommand(
 	ctx: MessageHandlerContext,
@@ -234,6 +266,14 @@ export function handleSendCommand(
 	}
 	const mentionRouting = routingField.routing;
 
+	const guarded = message.type === 'send_command_if_last_message';
+	const ifLastMessageId =
+		guarded && typeof message.ifLastMessageId === 'string' ? message.ifLastMessageId : undefined;
+	if (guarded && (!ifLastMessageId || !requestedTabId)) {
+		reject('A guarded send requires a tab id and a message id', 'INVALID_OPTIONS');
+		return;
+	}
+
 	// Get session details to check state and determine how to handle
 	const sessionDetail = getSessionMetadata(ctx, sessionId);
 	if (!sessionDetail) {
@@ -305,6 +345,7 @@ export function handleSendCommand(
 					hidden: false,
 					images,
 					mentionRouting,
+					...(ifLastMessageId ? { ifLastMessageId } : {}),
 				},
 				(tabId) => {
 					const armed = armDispatchCallback(ctx, message, {
@@ -317,7 +358,7 @@ export function handleSendCommand(
 					return armed.callbackId;
 				}
 			)
-			.then(({ receipt, callbackId }) => {
+			.then(({ receipt, callbackId, refusal }) => {
 				ctx.send(client, {
 					type: 'command_result',
 					success: receipt.outcome === 'accepted',
@@ -326,6 +367,7 @@ export function handleSendCommand(
 					dispatchId,
 					admission: receipt,
 					unknown: receipt.outcome === 'unknown',
+					...(refusal && ifLastMessageId ? dispatchRefusal(refusal, ifLastMessageId) : {}),
 					...dispatchCallbackAckFields(callbackId),
 					requestId: message.requestId,
 				});
@@ -412,14 +454,17 @@ export function handleSendCommand(
 				force,
 				images,
 				background,
-				mentionRouting
+				mentionRouting,
+				...((ifLastMessageId ? [undefined, undefined, ifLastMessageId] : []) as [
+					undefined?,
+					undefined?,
+					string?,
+				])
 			)
-			.then((outcome) => {
-				const success = !!outcome;
+			.then(({ accepted: success, reason, queued }) => {
 				if (!success) cancelArmedCallback();
 				// A hosted agent's host queued it behind the running turn: say so, as a headless
 				// host's own reply does, so the CLI prints what happened.
-				const queued = typeof outcome === 'object' ? outcome : undefined;
 				ctx.send(client, {
 					type: 'command_result',
 					success,
@@ -435,13 +480,7 @@ export function handleSendCommand(
 						: {}),
 					...(resolvedTabId ? { tabId: resolvedTabId } : {}),
 					...(success ? dispatchCallbackAckFields(sendCallbackId) : {}),
-					...(success
-						? {}
-						: {
-								error:
-									'Maestro declined the dispatch: the target tab is mid-turn (use --queue to wait, or --force with allowConcurrentSend), the tab no longer exists, or the agent cannot take a remote prompt',
-								code: 'DISPATCH_REFUSED',
-							}),
+					...(success ? {} : dispatchRefusal(reason, ifLastMessageId)),
 					requestId: message.requestId,
 				});
 				if (!success) {
@@ -825,6 +864,7 @@ export const COMMANDS_HANDLERS: Record<string, MessageHandlerFn> = {
 	pianola_decision_resolve: handlePianolaDecisionResolve,
 	pianola_scope_reply: handlePianolaScopeReply,
 	send_command: handleSendCommand,
+	send_command_if_last_message: handleSendCommand,
 	cross_agent_ask: handleCrossAgentAsk,
 	cross_agent_cancel: handleCrossAgentCancel,
 	switch_mode: handleSwitchMode,

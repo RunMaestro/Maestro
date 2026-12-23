@@ -10,6 +10,10 @@ const mirror = vi.hoisted(() => ({
 }));
 vi.mock('../../../../main/federation', () => ({ getPeerMirrorService: () => mirror.service }));
 
+const requestFromRenderer = vi.hoisted(() => vi.fn());
+vi.mock('../../../../main/web-server/callbacks/remoteRequest', () => ({ requestFromRenderer }));
+vi.mock('../../../../main/utils/safe-send', () => ({ isWebContentsAvailable: () => true }));
+
 import { registerSessionCallbacks } from '../../../../main/web-server/callbacks/sessionCallbacks';
 import type { GetSessionsCallback } from '../../../../main/web-server/types';
 import {
@@ -20,9 +24,10 @@ import {
 type HistoryCallback = (
 	tabId: string,
 	options?: { sinceMs?: number; tail?: number }
-) => { tabId: string; agentId: string; messages: { content: string }[] } | null;
+) => Promise<{ tabId: string; agentId: string; messages: { content: string }[] } | null>;
 
-function setup(sessions: unknown[]) {
+function setup(sessions: unknown[], live: unknown = null) {
+	requestFromRenderer.mockResolvedValue(live);
 	let historyCallback: HistoryCallback | undefined;
 	const server = {
 		registerCallbacks: (partial: { getSessionHistory?: HistoryCallback }) => {
@@ -37,6 +42,7 @@ function setup(sessions: unknown[]) {
 			sessionsStore: store(sessions),
 			groupsStore: store([]),
 			getProcessManager: () => null,
+			getMainWindow: () => ({}),
 		} as never
 	);
 
@@ -73,13 +79,13 @@ it('lists station pointers for the browser desktop and only owned rows for the F
 });
 
 describe('session history callback', () => {
-	it('returns the history of an open tab', () => {
+	it('returns the history of an open tab', async () => {
 		const getHistory = setup([{ id: 'agent-1', aiTabs: [{ id: 'tab-1', logs: [log('hello')] }] }]);
 
-		expect(getHistory('tab-1')?.messages.map((m) => m.content)).toEqual(['hello']);
+		expect((await getHistory('tab-1'))?.messages.map((m) => m.content)).toEqual(['hello']);
 	});
 
-	it('finds a snoozed tab instead of reporting it missing', () => {
+	it('finds a snoozed tab instead of reporting it missing', async () => {
 		const getHistory = setup([
 			{
 				id: 'agent-1',
@@ -88,12 +94,12 @@ describe('session history callback', () => {
 			},
 		]);
 
-		const result = getHistory('tab-parked');
+		const result = await getHistory('tab-parked');
 		expect(result?.agentId).toBe('agent-1');
 		expect(result?.messages.map((m) => m.content)).toEqual(['parked']);
 	});
 
-	it('finds an AI tab inside a snoozed group', () => {
+	it('finds an AI tab inside a snoozed group', async () => {
 		const getHistory = setup([
 			{
 				id: 'agent-1',
@@ -107,13 +113,51 @@ describe('session history callback', () => {
 			},
 		]);
 
-		expect(getHistory('tab-grouped')?.messages.map((m) => m.content)).toEqual(['grouped']);
+		expect((await getHistory('tab-grouped'))?.messages.map((m) => m.content)).toEqual(['grouped']);
 	});
 
-	it('returns null for a tab that exists nowhere', () => {
+	it('returns null for a tab that exists nowhere', async () => {
 		const getHistory = setup([{ id: 'agent-1', aiTabs: [] }]);
 
-		expect(getHistory('tab-gone')).toBeNull();
+		expect(await getHistory('tab-gone')).toBeNull();
+	});
+
+	const liveReply = (text: string, lastTimestamp: number) => ({
+		agentId: 'agent-1',
+		agentSessionId: null,
+		messages: [{ id: text, role: 'user', source: 'user', content: text, timestamp: '' }],
+		lastTimestamp,
+	});
+
+	it('prefers the live transcript over a store the save has not reached yet', async () => {
+		const getHistory = setup(
+			[{ id: 'agent-1', aiTabs: [{ id: 'tab-1', logs: [log('stale')] }] }],
+			liveReply('live', 2_000)
+		);
+
+		expect((await getHistory('tab-1', { tail: 1 }))?.messages.map((m) => m.content)).toEqual([
+			'live',
+		]);
+		expect(requestFromRenderer).toHaveBeenLastCalledWith(
+			expect.anything(),
+			'remote:readTabHistory',
+			expect.objectContaining({ args: ['tab-1', { tail: 1 }] })
+		);
+	});
+
+	it('finds a new tab that is not in the store yet', async () => {
+		const getHistory = setup([{ id: 'agent-1', aiTabs: [] }], liveReply('live', 2_000));
+
+		expect((await getHistory('tab-new'))?.agentId).toBe('agent-1');
+	});
+
+	it('keeps the stored copy when another client wrote the newer message', async () => {
+		const getHistory = setup(
+			[{ id: 'agent-1', aiTabs: [{ id: 'tab-1', logs: [log('from browser')] }] }],
+			liveReply('older', 500)
+		);
+
+		expect((await getHistory('tab-1'))?.messages.map((m) => m.content)).toEqual(['from browser']);
 	});
 });
 
@@ -195,14 +239,14 @@ describe('Grok agents through the session callbacks', () => {
 		]);
 	});
 
-	it("answers a Grok tab history with that tab's id, never the agent-level sibling id", () => {
+	it("answers a Grok tab history with that tab's id, never the agent-level sibling id", async () => {
 		const getHistory = setupAll([grokAgent()]).getSessionHistory;
-		expect(getHistory('tab-a')).toMatchObject({
+		expect(await getHistory('tab-a')).toMatchObject({
 			agentId: 'grok-agent',
 			agentSessionId: 'grok-native-a',
 			projectPath: '/home/user/project',
 		});
-		expect(getHistory('tab-fresh').agentSessionId).toBeNull();
+		expect((await getHistory('tab-fresh')).agentSessionId).toBeNull();
 	});
 
 	it('details each Grok tab with its own native id and its images, and a missing tab with none', () => {

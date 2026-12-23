@@ -26,6 +26,10 @@ import type { InterruptTurnResult } from '../../shared/turnInterrupt';
 import type { GroupChatSteerResult } from '../../shared/groupChatSteering';
 import type { GroupChatQueueEditOutcome } from '../../shared/groupChatQueueModel';
 import type { DesktopTabEntry, DesktopSessionsSnapshot } from '../../shared/desktopTabs';
+import type {
+	GetSessionHistoryOptions,
+	SessionHistoryMessage,
+} from '../../shared/sessionHistoryMessages';
 import type { SnoozeCommandRequest, SnoozeCommandResult } from '../../shared/snoozeCommands';
 import type { DraftCommandRequest, DraftCommandResult } from '../../shared/draftCommands';
 import type {
@@ -414,10 +418,22 @@ export type GetSessionDetailCallback = (sessionId: string, tabId?: string) => Se
  */
 export type WriteToSessionCallback = (sessionId: string, data: string) => boolean;
 
+/** The renderer's delivery receipt for one command. */
+export type ExecuteCommandResult = {
+	accepted: boolean;
+	/** Why it was refused, as `code` or `code:detail`. Only the code is safe to log. */
+	reason?: string;
+	/**
+	 * Accepted, but it did not start: a hosted agent's Federation host put it in its execution
+	 * queue behind the running turn (a host has no `--force`). `send_command` answers it as `queued`.
+	 */
+	queued?: { itemId: string; queuePosition: number };
+};
+
 /**
  * Callback type for executing a command through the desktop's existing logic.
  * This forwards the command to the renderer which handles spawn, state, and broadcasts.
- * Returns true if command was accepted (session not busy).
+ * Resolves with the renderer's delivery receipt: accepted, or refused with a reason code.
  * inputMode is optional - if provided, the renderer will use it instead of querying session state.
  * tabId is optional - if provided, the renderer targets that specific tab instead of the active tab.
  * force is optional - if true, bypasses the renderer's own busy-state guard so
@@ -441,22 +457,10 @@ export type ExecuteCommandCallback = (
 	mentionRouting?: MentionRouting,
 	/** Throw on a missing/malformed receipt instead of reporting a rejection. */
 	requireDeliveryReceipt?: boolean,
-	pianolaDispatchId?: string
-) => Promise<ExecuteCommandOutcome>;
-
-/**
- * An accepted command that did not start: a hosted agent's Federation host put it in its
- * execution queue behind the running turn (a host has no `--force`). Truthy, so a caller that only
- * asks "accepted?" reads it as accepted; `send_command` answers it as `queued` with the item.
- */
-export interface ExecuteCommandQueued {
-	queued: true;
-	itemId: string;
-	queuePosition: number;
-}
-
-/** `true`: accepted; `false`: refused; an object: accepted and queued (`ExecuteCommandQueued`). */
-export type ExecuteCommandOutcome = boolean | ExecuteCommandQueued;
+	pianolaDispatchId?: string,
+	/** Refuse unless this is still the tab's last message (`dispatch --if-last-message`). */
+	ifLastMessageId?: string
+) => Promise<ExecuteCommandResult>;
 
 /**
  * Stop a running turn through the renderer's `interruptTurn()`: the whole agent,
@@ -1279,22 +1283,7 @@ export type GetCustomCommandsCallback = () => CustomAICommand[];
  */
 export type DesktopSessionEntry = DesktopTabEntry;
 
-/**
- * One message in a session-history response.
- *
- * `role` is a coarse derived label intended for conversational consumers
- * (Discord bots etc.). `source` preserves the raw `LogEntry.source` so callers
- * that need finer detail (e.g. distinguishing tool output from assistant text)
- * can still discriminate.
- */
-export interface SessionHistoryMessage {
-	id: string;
-	role: 'user' | 'assistant' | 'system' | 'tool' | 'thinking' | 'error' | 'unknown';
-	source: string;
-	content: string;
-	/** ISO-8601 timestamp. */
-	timestamp: string;
-}
+export type { SessionHistoryMessage, GetSessionHistoryOptions };
 
 export interface SessionHistoryResult {
 	currentTurn?: import('../../shared/currentTurn').CurrentTurnRead;
@@ -1307,7 +1296,8 @@ export interface SessionHistoryResult {
 	messages: SessionHistoryMessage[];
 }
 
-export interface GetSessionHistoryOptions {
+/** A read of the stored record, which can also ask for the native current turn. */
+export interface GetStoredSessionHistoryOptions extends GetSessionHistoryOptions {
 	/** Explicit full native current-turn observation; legacy filters do not apply. */
 	currentTurn?: boolean;
 	/** Internal reads do not establish generic capture interest. Grants no send authority. */
@@ -1316,10 +1306,6 @@ export interface GetSessionHistoryOptions {
 	observationClient?: { once(event: 'close', listener: () => void): unknown };
 	expectedCursor?: import('../../shared/currentTurn').CurrentTurnCursor;
 	deltaBase?: import('../../shared/currentTurn').CurrentTurnCursor;
-	/** Drop messages with timestamp ≤ this epoch ms. Use for poll-friendly cursoring. */
-	sinceMs?: number;
-	/** After other filters, keep only the last N messages. */
-	tail?: number;
 }
 
 /** Callback to enumerate all open AI tabs across all desktop agents. */
@@ -1329,6 +1315,16 @@ export type ListDesktopSessionsCallback = () => DesktopSessionEntry[] | DesktopS
 export type GetSessionHistoryCallback = (
 	tabId: string,
 	options?: GetSessionHistoryOptions
+) => Promise<SessionHistoryResult | null>;
+
+/**
+ * The same tab read from the store alone, without a round trip to the renderer. Pianola needs
+ * it: its cursors count stored rows, and its authority checks may not yield between the read
+ * and the answer.
+ */
+export type GetStoredSessionHistoryCallback = (
+	tabId: string,
+	options?: GetStoredSessionHistoryOptions
 ) => SessionHistoryResult | null;
 
 /**
@@ -1338,7 +1334,7 @@ export type GetSessionHistoryCallback = (
  */
 export type GetHostedSessionHistoryCallback = (
 	tabId: string,
-	options?: Pick<GetSessionHistoryOptions, 'sinceMs' | 'tail'>
+	options?: GetSessionHistoryOptions
 ) => Promise<SessionHistoryResult> | null;
 
 /**
