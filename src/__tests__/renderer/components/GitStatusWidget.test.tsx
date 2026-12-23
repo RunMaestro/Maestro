@@ -16,6 +16,7 @@ import type { Theme } from '../../../renderer/types';
 import type { GitStatusData, GitFileChange } from '../../../renderer/contexts/GitStatusContext';
 
 import { mockTheme } from '../../helpers/mockTheme';
+import { formatCount } from '../../../shared/formatters';
 import { getElevatedSurfaceColors } from '../../../renderer/utils/elevatedSurface';
 // Mock the GitStatusContext hooks (focused contexts)
 const mockGetFileCount = vi.fn<[string], number>();
@@ -718,7 +719,7 @@ describe('GitStatusWidget', () => {
 			expect(within(fullMode).getByText('20')).toBeInTheDocument();
 		});
 
-		it('should handle very large numbers', () => {
+		it('should abbreviate very large numbers and keep exact counts in the title', () => {
 			mockGetStatus.mockReturnValue(
 				createGitStatusData({
 					totalAdditions: 99999,
@@ -728,7 +729,12 @@ describe('GitStatusWidget', () => {
 				})
 			);
 			render(<GitStatusWidget {...defaultProps} />);
-			expect(screen.getByText('99999')).toBeInTheDocument();
+			expect(screen.getByText('100K')).toBeInTheDocument();
+			expect(screen.getByText('89K')).toBeInTheDocument();
+			expect(screen.getByRole('button')).toHaveAttribute(
+				'title',
+				expect.stringContaining(`+${formatCount(99999)} −${formatCount(88888)}`)
+			);
 		});
 
 		it('should have proper accessibility with title attribute on file paths', () => {
