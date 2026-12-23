@@ -353,8 +353,10 @@ const SessionItemInner = memo(function SessionItemInner({
 	// and a user on a handheld already knows which agent is which. State that
 	// needs attention (AUTO, ERR, unread, wizard) stays.
 	const phone = usePhoneLayout();
-	const worktreeProviderName =
-		showWorktreeProvider && !phone ? getAgentDisplayName(session.toolType) : undefined;
+	const providerName =
+		!phone && (variant !== 'worktree' || showWorktreeProvider)
+			? getAgentDisplayName(session.toolType)
+			: undefined;
 	const worktreeBranchName = showWorktreeBranchName ? session.worktreeBranch : undefined;
 	const cueIndicatorVisible = maestroCueEnabled && showLeftPanelCueIndicator && !phone;
 	const startupCommandTabCount =
@@ -601,7 +603,7 @@ const SessionItemInner = memo(function SessionItemInner({
 						</span>
 						{studio && variant !== 'worktree' && session.toolType !== 'terminal' && !phone && (
 							<span data-studio-agent-cli aria-hidden="true">
-								{getAgentDisplayName(session.toolType)}
+								{providerName}
 							</span>
 						)}
 						{/* Maestro Cue indicator: subscriptions registered (and glowing when running).
@@ -640,17 +642,17 @@ const SessionItemInner = memo(function SessionItemInner({
 				)}
 
 				{/* Optional provider and branch share one line beneath worktree child names. */}
-				{variant === 'worktree' && (worktreeProviderName || worktreeBranchName) && !isEditing && (
+				{variant === 'worktree' && (providerName || worktreeBranchName) && !isEditing && (
 					<div
 						className="flex items-center gap-1 min-w-0 text-2xs mt-0.5"
 						style={{ color: theme.colors.textDim }}
 					>
-						{worktreeProviderName && (
-							<span className="shrink-0" title={`Provider: ${worktreeProviderName}`}>
-								{worktreeProviderName}
+						{providerName && (
+							<span className="shrink-0" title={`Provider: ${providerName}`}>
+								{providerName}
 							</span>
 						)}
-						{worktreeProviderName && worktreeBranchName && (
+						{providerName && worktreeBranchName && (
 							<span className="shrink-0" aria-hidden="true">
 								·
 							</span>
@@ -678,8 +680,10 @@ const SessionItemInner = memo(function SessionItemInner({
 								{jumpNumber}
 							</div>
 						)}
-						<Activity className="row-provider-icon w-3 h-3" />{' '}
-						<span className="row-provider">{getAgentDisplayName(session.toolType)}</span>
+						<Activity className="row-provider-icon w-3 h-3 shrink-0" />
+						<span className="row-provider truncate" title={`Provider: ${providerName}`}>
+							{providerName}
+						</span>
 						<AgentModePill theme={theme} session={session} />
 					</div>
 				)}

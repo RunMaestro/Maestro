@@ -2745,6 +2745,28 @@ html[data-theme-mode='light'] .chrome-raised-active {
 	min-width: 0;
 }
 
+/* At narrow widths reclaim the decorative pulse and some horizontal space
+   before truncating the provider. Keep the badges and actions at full size. */
+html:not([data-studio]) [data-tour='session-list'] {
+	container: session-list / inline-size;
+}
+
+@container session-list (max-width: 18rem) {
+	.session-row {
+		padding-inline: 0.5rem;
+		column-gap: 0.25rem;
+	}
+
+	.session-row .row-meta,
+	.session-row .row-actions {
+		gap: 0.25rem;
+	}
+
+	.session-row .row-provider-icon {
+		display: none;
+	}
+}
+
 .session-row .row-actions {
 	grid-column: 2;
 	grid-row: 2;
