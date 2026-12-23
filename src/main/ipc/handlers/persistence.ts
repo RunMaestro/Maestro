@@ -88,6 +88,7 @@ import {
 	type AgentEnvVarEntry,
 	type AgentEnvVarRecords,
 } from '../../../shared/agentEnvVarEdit';
+import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import type {
 	ConfirmQueueItem,
 	ReleaseQueueItem,
@@ -1860,14 +1861,26 @@ export function registerPersistenceHandlers(
 		}
 	});
 
+	/**
+	 * The stored agent whose env vars a client lists or edits. Refused when it runs
+	 * on another provider than the client shows: another client switched it, or this
+	 * client's own switch is not saved yet. The rows would be the wrong provider's.
+	 */
+	const requireEnvVarOwner = (sessionId: string, toolType: string): StoredSession => {
+		const session = sessionsStore.get('sessions', []).find((s) => s.id === sessionId);
+		if (!session) throw new Error('Agent not found');
+		if (session.toolType !== toolType)
+			throw new Error(
+				`The host has this agent on ${getAgentDisplayName(session.toolType)}, not ${getAgentDisplayName(toolType)}. Close this window and open it again`
+			);
+		return session;
+	};
+
 	/** Names (and account directories) of an agent's env vars, for a client that may not read values. */
 	ipcMain.handle(
 		'sessions:getEnvVars',
-		async (_event, sessionId: string): Promise<AgentEnvVarEntry[]> => {
-			const session = sessionsStore.get('sessions', []).find((s) => s.id === sessionId);
-			if (!session) throw new Error('Agent not found');
-			return listAgentEnvVars(session as AgentEnvVarRecords);
-		}
+		async (_event, sessionId: string, toolType: string): Promise<AgentEnvVarEntry[]> =>
+			listAgentEnvVars(requireEnvVarOwner(sessionId, toolType) as AgentEnvVarRecords)
 	);
 
 	/**
@@ -1878,11 +1891,15 @@ export function registerPersistenceHandlers(
 	ipcMain.handle(
 		'sessions:editEnvVars',
 		queueWrite(
-			async (event, sessionId: string, rawChanges: unknown): Promise<AgentEnvVarEntry[]> => {
+			async (
+				event,
+				sessionId: string,
+				toolType: string,
+				rawChanges: unknown
+			): Promise<AgentEnvVarEntry[]> => {
 				const changes = parseAgentEnvVarChanges(rawChanges);
 				const previousSessions = sessionsStore.get('sessions', []);
-				const previous = previousSessions.find((s) => s.id === sessionId);
-				if (!previous) throw new Error('Agent not found');
+				const previous = requireEnvVarOwner(sessionId, toolType);
 				const { enabled, disabled } = applyAgentEnvVarChanges(
 					previous as AgentEnvVarRecords,
 					changes
@@ -2007,7 +2024,14 @@ export function registerPersistenceHandlers(
 							remote
 						);
 						merged.push(
-							remote ? carryEnvVarsAcrossProviderSwitch(mergedSession, prev, update) : mergedSession
+							remote
+								? carryEnvVarsAcrossProviderSwitch(
+										mergedSession,
+										prev,
+										update,
+										baselineMap.get(prev.id)
+									)
+								: mergedSession
 						);
 						updateMap.delete(prev.id);
 					} else {
@@ -2299,7 +2323,12 @@ export function registerPersistenceHandlers(
 					compactSessionToolOutputs(
 						normalizeStoredClosedTabs(
 							remote
-								? carryEnvVarsAcrossProviderSwitch(mergedSession, prev, session)
+								? carryEnvVarsAcrossProviderSwitch(
+										mergedSession,
+										prev,
+										session,
+										baselineMap.get(session.id)
+									)
 								: mergedSession
 						)
 					).session

@@ -19,11 +19,13 @@ import { BLANK_ENV_VAR_KEY } from './envVarCatalog';
 import { validateEnvVarName } from './dotEnv';
 import { isAbsolutePath } from './formatters';
 import {
-	swapProviderOverrides,
+	PROVIDER_OVERRIDE_KEYS,
+	providerOverridesFor,
+	type ProviderAgentOverrides,
 	type ProviderOverridesHolder,
 } from './maestro-lib/agents/providerOverrides';
 import { PROVIDER_PROFILE_CONFIGS } from './providerProfiles';
-import type { ToolType } from './types';
+import { mergeSessionPersistenceChanges } from './sessionPersistenceMerge';
 
 /** One stored variable as a remote client sees it. No `value` means the host holds it back. */
 export interface AgentEnvVarEntry {
@@ -229,53 +231,79 @@ export function applyAgentEnvVarChanges(
 	return { enabled: { ...enabled }, disabled: { ...disabled } };
 }
 
-/** `target` with exactly the env var records of `source`, and none where it has none. */
-function withEnvVarsOf<T extends AgentEnvVarRecords>(
-	target: T,
-	source: AgentEnvVarRecords | undefined
-): T {
-	const next = { ...target };
-	for (const field of ['customEnvVars', 'customEnvVarsDisabled'] as const) {
-		if (source?.[field]) next[field] = source[field];
-		else delete next[field];
-	}
-	return next;
+/** The provider settings of `agent`, one entry per provider: the live one and every parked one. */
+function settingsByProvider(
+	agent: ProviderOverridesHolder
+): Record<string, ProviderAgentOverrides | undefined> {
+	return {
+		...agent.providerOverrides,
+		[agent.toolType]: providerOverridesFor(agent, agent.toolType),
+	};
+}
+
+/** Settings as a remote client may report them. Their env vars are the host's alone. */
+function withoutEnvVars(settings: ProviderAgentOverrides = {}): ProviderAgentOverrides {
+	const { customEnvVars: _on, customEnvVarsDisabled: _off, ...rest } = settings;
+	return rest;
 }
 
 /**
- * Move the env vars along when a remote client's save switches the provider.
+ * Merge the provider settings of a remote client's save that switches the provider.
  *
- * A switch parks the outgoing provider's overrides and restores the incoming
- * provider's. The client does that on a copy with no env vars in it, so its save
- * says nothing about them, and the merge would leave the old provider's account
- * live under the new one. The parked map also reads as a conflict there when the
- * host's copy holds env vars, which would drop the whole swap. So the host redoes
- * the swap on its own record. The other parked fields are the client's: it may
- * have edited them in the same save.
+ * A switch parks the outgoing provider's settings and restores the incoming
+ * provider's, so the same field means another provider before and after it. A
+ * merge by field name would mix the two: the old provider's account or model
+ * stays live under the new one, or a stale client puts back settings the host
+ * has changed since. So the settings are merged per provider. The client's value
+ * counts only where the client changed it and the host still has the value the
+ * client saw. Env vars always stay the host's, because the client cannot see them.
  *
- * `merged` is the record about to be stored, `stored` the one it replaces, and
- * `sent` what the client saved. Returns `merged` unless the provider changed.
+ * `merged` is the record about to be stored, `stored` the one it replaces, `sent`
+ * what the client saved and `seen` the baseline it saved against. Returns `merged`
+ * unless the client switched the provider.
  */
 export function carryEnvVarsAcrossProviderSwitch<T extends { toolType: string }>(
 	merged: T,
 	stored: T | undefined,
-	sent: object
+	sent: object,
+	seen: object | undefined
 ): T {
-	if (!stored || merged.toolType === stored.toolType) return merged;
-	// Stored records type the provider as a plain string.
-	const host = swapProviderOverrides(
-		stored as unknown as ProviderOverridesHolder,
-		merged.toolType as ToolType
+	const after = sent as Partial<ProviderOverridesHolder>;
+	const before = (seen ?? {}) as Partial<ProviderOverridesHolder>;
+	if (!stored || !after.toolType || !before.toolType || after.toolType === before.toolType)
+		return merged;
+
+	// A sparse save leaves out a field with the same value before and after. The
+	// switch parked that value under the outgoing provider, so it is read from there.
+	const parkedBySwitch = after.providerOverrides?.[before.toolType];
+	const unchanged = Object.fromEntries(
+		PROVIDER_OVERRIDE_KEYS.filter((key) => !(key in after) && !(key in before)).map((key) => [
+			key,
+			parkedBySwitch?.[key],
+		])
 	);
-	const parked = { ...host.providerOverrides };
-	const sentParked = (sent as Partial<ProviderOverridesHolder>).providerOverrides ?? {};
-	for (const provider of Object.keys(sentParked) as ToolType[]) {
-		if (provider === merged.toolType) continue;
-		const own = parked[provider];
-		parked[provider] = withEnvVarsOf({ ...own, ...sentParked[provider] }, own);
+	const seenSettings = settingsByProvider({ ...unchanged, ...before, toolType: before.toolType });
+	const sentSettings = settingsByProvider({ ...unchanged, ...after, toolType: after.toolType });
+	// Stored records type the provider as a plain string.
+	const settings = settingsByProvider(stored as unknown as ProviderOverridesHolder);
+	for (const provider of new Set([...Object.keys(seenSettings), ...Object.keys(sentSettings)])) {
+		settings[provider] = mergeSessionPersistenceChanges(
+			withoutEnvVars(sentSettings[provider]),
+			settings[provider] ?? {},
+			withoutEnvVars(seenSettings[provider])
+		);
 	}
-	const next = withEnvVarsOf(merged as T & Omit<ProviderOverridesHolder, 'toolType'>, host);
+
+	const { [merged.toolType]: live, ...others } = settings;
+	const parked = Object.fromEntries(
+		Object.entries(others).filter(([, value]) => value && Object.keys(value).length > 0)
+	);
+	const next: Record<string, unknown> = { ...merged };
+	for (const key of PROVIDER_OVERRIDE_KEYS) {
+		if (live?.[key] === undefined) delete next[key];
+		else next[key] = live[key];
+	}
 	if (Object.keys(parked).length > 0) next.providerOverrides = parked;
 	else delete next.providerOverrides;
-	return next;
+	return next as T;
 }

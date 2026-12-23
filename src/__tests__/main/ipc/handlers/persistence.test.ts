@@ -66,6 +66,7 @@ import {
 	PianolaNewTabDispatch,
 } from '../../../../main/pianola/pianola-new-tab-dispatch';
 import { createPianolaFsStore } from '../../../../shared/pianola/fs-store';
+import { buildSparseSessionDeltaPair } from '../../../../shared/sessionPersistenceMerge';
 import { generateUUID } from '../../../../shared/uuid';
 import type { QueuedItem } from '../../../../renderer/types';
 /**
@@ -5722,7 +5723,7 @@ describe('persistence IPC handlers', () => {
 			);
 			expect(store.get()[0].customEnvVars.CODEX_HOME).toBe('/Users/me/.codex-a');
 
-			const listed = await invokeWith('sessions:editEnvVars', bridgeEvent, 's1', [
+			const listed = await invokeWith('sessions:editEnvVars', bridgeEvent, 's1', 'claude-code', [
 				{ key: 'CODEX_HOME', value: '/Users/me/.codex-b' },
 			]);
 			expect(store.get()[0].customEnvVars).toEqual({
@@ -5731,14 +5732,16 @@ describe('persistence IPC handlers', () => {
 			});
 			expect(store.get()[1].customEnvVars).toEqual({ MY_API: 'other' });
 			expect(JSON.stringify(listed)).not.toContain('hunter2');
-			await expect(invokeWith('sessions:getEnvVars', bridgeEvent, 's1')).resolves.toEqual(listed);
+			await expect(
+				invokeWith('sessions:getEnvVars', bridgeEvent, 's1', 'claude-code')
+			).resolves.toEqual(listed);
 
 			// The desktop spawns from its own copy, so it is told.
 			const pushed = desktop.webContents.send.mock.calls.at(-1)!;
 			expect(pushed[0]).toBe(SESSION_LIFECYCLE_SYNC_CHANNEL);
 			expect(pushed[1].updated[0].customEnvVars.CODEX_HOME).toBe('/Users/me/.codex-b');
 
-			await invokeWith('sessions:editEnvVars', bridgeEvent, 's1', [
+			await invokeWith('sessions:editEnvVars', bridgeEvent, 's1', 'claude-code', [
 				{ key: 'CODEX_HOME', remove: true },
 				{ key: 'MY_API', remove: true },
 			]);
@@ -5790,11 +5793,160 @@ describe('persistence IPC handlers', () => {
 			}
 		);
 
+		// The browser saw Claude live with Codex and OpenCode parked, and switches to Codex.
+		// It sends only what changed (setMany) or the whole record (setAll).
+		describe.each(['sessions:setMany', 'sessions:setAll'] as const)(
+			'a browser save that switches the provider (%s)',
+			(channel) => {
+				const opencode = { customModel: 'oc-1' };
+				const seen = {
+					toolType: 'claude-code',
+					customModel: 'opus',
+					customArgs: '--same',
+					providerOverrides: { codex: { customModel: 'gpt-5', customArgs: '--same' }, opencode },
+				};
+				const sent = {
+					toolType: 'codex',
+					customModel: 'gpt-5',
+					customArgs: '--same',
+					providerOverrides: {
+						'claude-code': { customModel: 'opus', customArgs: '--same' },
+						opencode,
+					},
+				};
+				const parkedCodex = seen.providerOverrides.codex;
+				const parkedClaude = sent.providerOverrides['claude-code'];
+
+				it.each([
+					['changes nothing else', {}, {}, {}],
+					[
+						'keeps a newer setting of a provider it does not involve',
+						{ providerOverrides: { codex: parkedCodex, opencode: { customModel: 'oc-2' } } },
+						{},
+						{
+							providerOverrides: { 'claude-code': parkedClaude, opencode: { customModel: 'oc-2' } },
+						},
+					],
+					[
+						'keeps a newer setting of the provider it leaves',
+						{ customModel: 'sonnet', customArgs: '--new' },
+						{},
+						{
+							providerOverrides: {
+								'claude-code': { customModel: 'sonnet', customArgs: '--new' },
+								opencode,
+							},
+						},
+					],
+					[
+						'keeps a newer setting of the provider it moves to',
+						{
+							providerOverrides: { codex: { customModel: 'gpt-6', customArgs: '--new' }, opencode },
+						},
+						{},
+						{ customModel: 'gpt-6', customArgs: '--new' },
+					],
+					[
+						'does not put back a setting removed on the host',
+						{ providerOverrides: { codex: { customModel: 'gpt-5' } } },
+						{},
+						{ customArgs: undefined, providerOverrides: { 'claude-code': parkedClaude } },
+					],
+					[
+						'saves what the browser edited along with it',
+						{},
+						{
+							customModel: 'gpt-7',
+							customArgs: undefined,
+							providerOverrides: {
+								'claude-code': { customModel: 'haiku', customArgs: '--same' },
+								opencode: { customModel: 'oc-9' },
+							},
+						},
+						{
+							customModel: 'gpt-7',
+							customArgs: undefined,
+							providerOverrides: {
+								'claude-code': { customModel: 'haiku', customArgs: '--same' },
+								opencode: { customModel: 'oc-9' },
+							},
+						},
+					],
+				])('%s', async (_name, onHost, edited, expected) => {
+					const { store, save } = setup({ ...seen, ...onHost });
+					await save({ ...sent, ...edited });
+					expect(settingsOf(store)).toEqual({ ...sent, ...expected });
+				});
+
+				// In the next two the host's live value equals the one the browser saw on Claude,
+				// so a merge by field name takes the browser's Codex value for it.
+				it('parks its edit when the host has moved the agent to a third provider', async () => {
+					const onHost = {
+						toolType: 'opencode',
+						customModel: 'oc-1',
+						customArgs: '--same',
+						providerOverrides: { 'claude-code': parkedClaude, codex: parkedCodex },
+					};
+					const { store, save } = setup(onHost);
+					await save({ ...sent, customArgs: '--codex' });
+					expect(settingsOf(store)).toEqual({
+						...onHost,
+						providerOverrides: {
+							'claude-code': parkedClaude,
+							codex: { customModel: 'gpt-5', customArgs: '--codex' },
+						},
+					});
+				});
+
+				it('does not undo a newer setting when the host made the same switch', async () => {
+					const { store, save } = setup({ ...sent, customModel: 'opus' });
+					await save(sent);
+					expect(settingsOf(store)).toEqual({ ...sent, customModel: 'opus' });
+				});
+
+				function setup(onHost: Record<string, unknown>) {
+					const store = backSessionsStore([makeSession(onHost)]);
+					const save = async (next: Record<string, unknown>) => {
+						const full = { update: makeSession(next), baseline: makeSession(seen) };
+						const pair =
+							channel === 'sessions:setMany'
+								? buildSparseSessionDeltaPair(full.update, full.baseline)!
+								: full;
+						const event = { type: 'bridge', senderFrame: null };
+						await saveViaChannel(channel, event, [pair.update], [pair.baseline]);
+					};
+					return { store, save };
+				}
+				function settingsOf(store: ReturnType<typeof backSessionsStore>) {
+					const { toolType, customModel, customArgs, providerOverrides } = store.get()[0];
+					return { toolType, customModel, customArgs, providerOverrides };
+				}
+			}
+		);
+
+		it('refuses to list or edit env vars for a provider the agent no longer runs on', async () => {
+			const codexEnv = { MY_API: 'codex-value' };
+			const store = backSessionsStore([
+				makeSession({ toolType: 'codex', customEnvVars: codexEnv }),
+			]);
+			const message = 'The host has this agent on Codex, not Claude Code';
+			await expect(invoke('sessions:getEnvVars', 's1', 'claude-code')).rejects.toThrow(message);
+			for (const change of [
+				{ key: 'MY_API', value: 'x' },
+				{ key: 'MY_API', remove: true },
+			]) {
+				await expect(invoke('sessions:editEnvVars', 's1', 'claude-code', [change])).rejects.toThrow(
+					message
+				);
+			}
+			expect(store.get()[0].customEnvVars).toEqual(codexEnv);
+		});
+
 		it('takes a browser env var edit back when it cannot be written to disk', async () => {
 			const store = backSessionsStore([makeSession({ customEnvVars: { A: '1' } })]);
 			mockFlushSessionWrites.mockRejectedValueOnce(new Error('disk full'));
 			await expect(
-				invoke('sessions:editEnvVars', 's1', [{ key: 'A', value: '2' }])
+				invoke('sessions:editEnvVars', 's1', 'claude-code', [{ key: 'A', value: '2' }])
 			).rejects.toThrow('disk full');
 			expect(store.get()[0].customEnvVars).toEqual({ A: '1' });
 		});

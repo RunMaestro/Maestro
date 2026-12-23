@@ -121,12 +121,13 @@ describe('agentEnvVarEdit', () => {
 			toolType: 'codex' as const,
 			providerOverrides: { 'claude-code': { customModel: 'sonnet' } },
 		};
-		expect(carryEnvVarsAcrossProviderSwitch({ ...before, ...sent }, before, sent)).toEqual({
+		const seen = { toolType: 'claude-code' as const, customModel: 'opus' };
+		const merged = { toolType: 'codex' as const, customEnvVars: { A: '1' } };
+		expect(carryEnvVarsAcrossProviderSwitch(merged, before, sent, seen)).toEqual({
 			toolType: 'codex',
-			customModel: 'opus',
 			providerOverrides: { 'claude-code': { customModel: 'sonnet', customEnvVars: { A: '1' } } },
 		});
 		// A save that leaves the provider alone is not touched.
-		expect(carryEnvVarsAcrossProviderSwitch(before, before, {})).toBe(before);
+		expect(carryEnvVarsAcrossProviderSwitch(before, before, {}, {})).toBe(before);
 	});
 });

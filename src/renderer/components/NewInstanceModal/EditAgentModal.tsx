@@ -513,18 +513,19 @@ export function EditAgentModal({
 	// Seed the env var editor from the host's list (browser only). The reset is its
 	// own effect so that a retry keeps the rows the user typed after a failed load.
 	const sessionId = session?.id;
+	const sessionToolType = session?.toolType;
 	useEffect(() => {
 		if (!hostManagesEnv || !isOpen || !sessionId) return;
 		setCustomEnvVars({});
 		setCustomEnvVarsDisabled({});
 	}, [hostManagesEnv, isOpen, sessionId]);
 	useEffect(() => {
-		if (!hostManagesEnv || !isOpen || !sessionId) return;
+		if (!hostManagesEnv || !isOpen || !sessionId || !sessionToolType) return;
 		let stale = false;
 		setHostEnvVars(null);
 		setHostEnvError('');
 		window.maestro.sessions
-			.getEnvVars(sessionId)
+			.getEnvVars(sessionId, sessionToolType)
 			.then((entries) => {
 				if (stale) return;
 				const draft = agentEnvVarDraft(entries);
@@ -542,7 +543,7 @@ export function EditAgentModal({
 		return () => {
 			stale = true;
 		};
-	}, [hostManagesEnv, isOpen, sessionId, hostEnvAttempt]);
+	}, [hostManagesEnv, isOpen, sessionId, sessionToolType, hostEnvAttempt]);
 
 	// Populate form when session changes or modal opens
 	useEffect(() => {
@@ -861,7 +862,9 @@ export function EditAgentModal({
 						throw new Error(
 							'Save the environment variable edits and the provider change separately'
 						);
-					setHostEnvVars(await window.maestro.sessions.editEnvVars(session.id, changes));
+					setHostEnvVars(
+						await window.maestro.sessions.editEnvVars(session.id, session.toolType, changes)
+					);
 				}
 				const edited = changes.length > 0;
 				// This client's own copy. After a switch it is what the incoming

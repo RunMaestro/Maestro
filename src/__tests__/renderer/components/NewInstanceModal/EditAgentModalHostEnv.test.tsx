@@ -71,9 +71,11 @@ it('shows the saved variables and sends only the edited one to the host', async 
 	fireEvent.change(await openDialog(), { target: { value: '/Users/me/.codex-b' } });
 	save();
 	await waitFor(() => expect(onClose).toHaveBeenCalled());
-	expect(editEnvVars).toHaveBeenCalledWith('a1', [
+	expect(editEnvVars).toHaveBeenCalledWith('a1', 'codex', [
 		{ key: 'CODEX_HOME', value: '/Users/me/.codex-b' },
 	]);
+	// The host checks both against the provider it has, which another client may have switched.
+	expect(getEnvVars).toHaveBeenCalledWith('a1', 'codex');
 	expect(onSave.mock.calls[0][ENV_ARGUMENT]).toBeUndefined();
 });
 
@@ -108,7 +110,7 @@ it('drops the copy of an agent this browser created when its last variable goes'
 	fireEvent.click(screen.getByTitle('Remove variable'));
 	save();
 	await waitFor(() => expect(onClose).toHaveBeenCalled());
-	expect(editEnvVars).toHaveBeenCalledWith('a1', [{ key: 'MY_API', remove: true }]);
+	expect(editEnvVars).toHaveBeenCalledWith('a1', 'codex', [{ key: 'MY_API', remove: true }]);
 	// An empty record would replace the provider's variables instead of inheriting them.
 	expect(onSave.mock.calls[0][ENV_ARGUMENT]).toBeUndefined();
 });
@@ -137,7 +139,9 @@ it('holds an env edit until the saved list loads, and keeps it across a retry', 
 	save();
 	await waitFor(() => expect(onClose).toHaveBeenCalled());
 	// Switched off on the host, so the edit has to say that it is on.
-	expect(editEnvVars).toHaveBeenCalledWith('a1', [{ key: 'MY_API', value: '2', enabled: true }]);
+	expect(editEnvVars).toHaveBeenCalledWith('a1', 'codex', [
+		{ key: 'MY_API', value: '2', enabled: true },
+	]);
 });
 
 it('saves the other fields when the env list cannot load', async () => {
