@@ -26,6 +26,9 @@ import {
 	PROGRAMME_SMALL_CAPS_TRACKING,
 	PROGRAMME_STAGE_ART,
 	PROGRAMME_STAGE_ART_SIZE,
+	PROGRAMME_STRONG_WEIGHT,
+	PROGRAMME_TEXT_WEIGHT,
+	PROGRAMME_WEBFONT,
 	programmeFooter,
 	programmeSubLine,
 } from './programmeStyle';
@@ -45,13 +48,16 @@ const ART_HEIGHT = 90;
 /** The footer's small provider line under the Conductor. */
 const FOOTER_DETAIL_HEIGHT = 20;
 const ROW_HEIGHT = 46;
-const NOTE_LINE_HEIGHT = 27;
-const UNDONE_LINE_HEIGHT = 23;
+const NOTE_LINE_HEIGHT = 29;
+const UNDONE_LINE_HEIGHT = 25;
 
 type Face = 'serif' | 'mono';
 
-function font(face: Face, size: number, opts: { italic?: boolean; bold?: boolean } = {}): string {
-	return `${opts.italic ? 'italic ' : ''}${opts.bold ? 'bold ' : ''}${size}px ${face === 'serif' ? PROGRAMME_SERIF : PROGRAMME_MONO}`;
+/** A canvas font at the weight the modal sets that face in, unless one is given. */
+function font(face: Face, size: number, opts: { italic?: boolean; weight?: number } = {}): string {
+	const weight =
+		opts.weight ?? (face === 'serif' ? PROGRAMME_TEXT_WEIGHT : PROGRAMME_STRONG_WEIGHT);
+	return `${opts.italic ? 'italic ' : ''}${weight} ${size}px ${face === 'serif' ? PROGRAMME_SERIF : PROGRAMME_MONO}`;
 }
 
 /** The small print's tracking at a size, in px: the modal's em spacing. */
@@ -87,8 +93,8 @@ interface Layout {
 }
 
 const NOTE_LABEL_TYPE = (): [string, number] => smallCaps(14);
-const NOTE_TEXT_TYPE = (): [string, number] => [font('serif', 18), 0];
-const UNDONE_TYPE = (): [string, number] => [font('serif', 16, { italic: true }), 0];
+const NOTE_TEXT_TYPE = (): [string, number] => [font('serif', 19), 0];
+const UNDONE_TYPE = (): [string, number] => [font('serif', 17), 0];
 
 /** Measure everything that wraps, so the canvas is sized before anything is drawn. */
 function layout(ctx: CanvasRenderingContext2D, programme: AutoRunProgramme): Layout {
@@ -142,8 +148,12 @@ export async function renderAutoRunProgrammeImage(
 	scale = 2
 ): Promise<string> {
 	const art = await loadImageElement(PROGRAMME_STAGE_ART);
-	// A webfont fallback that has not loaded would be measured as a system face.
-	await document.fonts?.ready;
+	// A canvas does not wait for a webfont: one that no element has used yet
+	// (a CLI save with the modal closed) would be measured and drawn as Georgia.
+	// If the load fails, Georgia is still a good sheet, so the save goes on.
+	await document.fonts
+		?.load(`${PROGRAMME_TEXT_WEIGHT} 18px ${PROGRAMME_WEBFONT}`)
+		.catch(() => undefined);
 
 	const canvas = document.createElement('canvas');
 	const ctx = canvas.getContext('2d');
@@ -191,7 +201,7 @@ export async function renderAutoRunProgrammeImage(
 	ctx.textAlign = 'center';
 	ctx.textBaseline = 'alphabetic';
 	ctx.fillStyle = C.bannerInk;
-	setType(ctx, font('serif', 28, { bold: true }), 28 * 0.08);
+	setType(ctx, font('serif', 28, { weight: 700 }), 28 * 0.08);
 	ctx.fillText(
 		fitCanvasText(ctx, programmeHeadline(programme).toUpperCase(), contentWidth - 32),
 		centerX,
@@ -229,7 +239,7 @@ export async function renderAutoRunProgrammeImage(
 
 	y += 46;
 	ctx.fillStyle = C.ink;
-	setType(ctx, font('serif', 38), 1.5);
+	setType(ctx, font('serif', 34, { weight: PROGRAMME_STRONG_WEIGHT }), 1.5);
 	ctx.fillText(fitCanvasText(ctx, programme.title.toUpperCase(), contentWidth - 16), centerX, y);
 
 	y += 30;
