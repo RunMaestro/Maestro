@@ -40,8 +40,11 @@ const mockStdin = {
 const mockStdout = Object.assign(new EventEmitter(), { setEncoding: vi.fn(), destroy: vi.fn() });
 const mockStderr = Object.assign(new EventEmitter(), { setEncoding: vi.fn(), destroy: vi.fn() });
 const mockKill = vi.fn();
+// A number on every host, unlike FAKE_CHILD_PID: this suite pretends to be Linux,
+// where a child without a pid never started and is sent no signal.
+const MOCK_CHILD_PID = 999_999_999;
 const mockChild = Object.assign(new EventEmitter(), {
-	pid: FAKE_CHILD_PID,
+	pid: MOCK_CHILD_PID,
 	stdin: mockStdin,
 	stdout: mockStdout,
 	stderr: mockStderr,
@@ -194,7 +197,6 @@ import { getEffortRejection, resetEffortRejections } from '../../../shared/effor
 import { resolveEffortLevel } from '../../../shared/modelTiers';
 import { embedSystemPromptInPrompt } from '../../../shared/embeddedSystemPrompt';
 import * as remoteSignal from '../../../shared/maestro-lib/control/ssh-remote-signal';
-import { FAKE_CHILD_PID } from '../../helpers/mockChildProcess';
 
 vi.mock('../../../shared/maestro-lib/control/ssh-remote-signal', async (importOriginal) => ({
 	...(await importOriginal<
@@ -863,7 +865,7 @@ describe('agent-spawner', () => {
 					mockChild.emit('close', 0);
 					await pending;
 				} finally {
-					mockChild.pid = FAKE_CHILD_PID;
+					mockChild.pid = MOCK_CHILD_PID;
 				}
 			}
 		);
