@@ -37,6 +37,7 @@
 
 import { Fragment } from 'react';
 import type { ReactNode } from 'react';
+import { isReadableOn, readableTextOn, transparentize } from '../../../shared/colorContrast';
 import type { Theme } from '../../types';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 
@@ -80,6 +81,25 @@ export interface ShortcutKeysProps {
 	className?: string;
 }
 
+// Use an opaque tint so a hover wash behind the cap cannot change its contrast.
+function capStyle(ink: string, surface: string, onAccent: boolean) {
+	const tint = transparentize(ink, surface, 0.1);
+	// Keep selected keys the same polarity as the label even on midtone accents.
+	const backgroundColor = onAccent && !isReadableOn(ink, [tint]) ? surface : tint;
+	return {
+		color: readableTextOn(ink, [backgroundColor]),
+		backgroundColor,
+		border: `1px solid ${ink}55`,
+		// A lip along the bottom edge reads as a key, not a badge.
+		boxShadow: `0 1px 0 ${ink}55`,
+	};
+}
+
+const capsByPalette = new WeakMap<
+	Theme['colors'],
+	Record<'normal' | 'selected', ReturnType<typeof capStyle>>
+>();
+
 /**
  * A chord as a cluster of small accent-tinted key caps that never wraps.
  *
@@ -100,8 +120,17 @@ export function ShortcutKeys({
 	// second way: it is the one source of how a chord reads (`⌘` and spaces on
 	// macOS, `Ctrl` and `+` elsewhere), so the caps always match it.
 	const mac = formatShortcutKeys(['Meta']) === '⌘';
-	const ink = onAccent ? theme.colors.accentForeground : theme.colors.accent;
-	const dim = onAccent ? theme.colors.accentForeground : theme.colors.textDim;
+	const { colors } = theme;
+	let caps = capsByPalette.get(colors);
+	if (!caps) {
+		caps = {
+			normal: capStyle(colors.accent, colors.bgMain, false),
+			selected: capStyle(colors.accentForeground, colors.accent, true),
+		};
+		capsByPalette.set(colors, caps);
+	}
+	const style = onAccent ? caps.selected : caps.normal;
+	const separatorColor = onAccent ? style.color : colors.textMain;
 	const capSize =
 		size === 'md'
 			? 'min-w-[22px] h-[22px] px-1.5 text-xs rounded-[5px]'
@@ -117,7 +146,7 @@ export function ShortcutKeys({
 				// Chords and keys are fixed, caller-authored lists: index is stable.
 				<Fragment key={chordIndex}>
 					{chordIndex > 0 && (
-						<span className="text-2xs" style={{ color: dim }}>
+						<span className="text-2xs" style={{ color: separatorColor }}>
 							{' or '}
 						</span>
 					)}
@@ -128,19 +157,13 @@ export function ShortcutKeys({
 									(mac ? (
 										<span className="sr-only">{'\u00A0'}</span>
 									) : (
-										<span className="text-2xs" style={{ color: dim }}>
+										<span className="text-2xs" style={{ color: separatorColor }}>
 											+
 										</span>
 									))}
 								<kbd
 									className={`inline-flex shrink-0 items-center justify-center font-sans font-semibold leading-none ${capSize}`}
-									style={{
-										color: ink,
-										backgroundColor: `${ink}1a`,
-										border: `1px solid ${ink}55`,
-										// A lip along the bottom edge reads as a key, not a badge.
-										boxShadow: `0 1px 0 ${ink}55`,
-									}}
+									style={style}
 								>
 									{capFace(key, mac)}
 								</kbd>
