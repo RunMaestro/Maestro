@@ -1224,6 +1224,14 @@ export function createMockMaestro() {
 			toggle: vi.fn().mockResolvedValue({ closed: true, changedAt: 0 }),
 			onChanged: vi.fn().mockReturnValue(() => {}),
 		},
+		cuePolicy: {
+			listEscalations: vi.fn().mockResolvedValue([]),
+			onEscalationOpened: vi.fn().mockReturnValue(() => {}),
+			onEscalationResolved: vi.fn().mockReturnValue(() => {}),
+		},
+		cueSusFactor: {
+			listBlocks: vi.fn().mockResolvedValue([]),
+		},
 		cue: {
 			getSettings: vi.fn().mockResolvedValue({
 				timeout_minutes: 30,

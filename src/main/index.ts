@@ -2063,6 +2063,7 @@ app
 				createSettingsStorePresetAdapter,
 				ensureDesktopCuePolicyService,
 				setActiveCueEscalationGate,
+				setCueQuarantineChangeListener,
 			} =
 				require('./cue/policy/cue-policy-runtime') as typeof import('./cue/policy/cue-policy-runtime');
 
@@ -2226,6 +2227,11 @@ app
 				},
 			});
 			setActiveCueEscalationGate(desktopCueEscalationGate);
+			setCueQuarantineChangeListener(() =>
+				safeSend('cue:activityUpdate', {
+					type: 'quarantineChanged',
+				} satisfies import('../shared/cue-log-types').CueLogPayload)
+			);
 
 			return new CueEngineCtor({
 				escalationGate: desktopCueEscalationGate,

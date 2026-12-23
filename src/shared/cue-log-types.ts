@@ -115,6 +115,8 @@ export type CueLogPayload =
 			variable?: string;
 			score?: number;
 	  }
+	/** The user allowed or dismissed a quarantined event (app or CLI): refresh the lists. */
+	| { type: 'quarantineChanged' }
 	| {
 			/**
 			 * A subscription asked for the prompt-injection screen and it could

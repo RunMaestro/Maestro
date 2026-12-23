@@ -432,6 +432,17 @@ export function setCueSusFactorDispatchHandler(
 	susFactorDispatchHandler = handler;
 }
 
+let quarantineChangeListener: (() => void) | null = null;
+
+/**
+ * Called after a quarantined event was allowed or dismissed, from the app or
+ * from `maestro-cli`. Neither starts a run by itself, so nothing else tells an
+ * open window that the item no longer waits.
+ */
+export function setCueQuarantineChangeListener(listener: (() => void) | null): void {
+	quarantineChangeListener = listener;
+}
+
 export function createDefaultSusFactorAdapter(
 	getPolicyService: () => Promise<CuePolicyService>
 ): CueSusFactorAdapter {
@@ -459,14 +470,19 @@ export function createDefaultSusFactorAdapter(
 				};
 			}
 			const service = await getPolicyService();
-			return service.allowSusFactorBlock({
+			const result = await service.allowSusFactorBlock({
 				...input,
 				dispatchBlockedEvent: susFactorDispatchHandler ?? undefined,
 			});
+			// `block` is the updated row, present even when the dispatch then failed.
+			if (result.block) quarantineChangeListener?.();
+			return result;
 		},
 		async dismissBlock(input: CueSusFactorDismissInput): Promise<CueSusFactorActionResult> {
 			const service = await getPolicyService();
-			return service.dismissSusFactorBlock(input);
+			const result = await service.dismissSusFactorBlock(input);
+			if (result.block) quarantineChangeListener?.();
+			return result;
 		},
 	};
 }

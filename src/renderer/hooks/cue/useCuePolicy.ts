@@ -293,7 +293,11 @@ export function useCuePolicy(options: UseCuePolicyOptions = {}): UseCuePolicyRet
 				recordLiveOpened(payload.escalation);
 				setEscalations((prev) => upsertEscalation(prev, payload.escalation));
 				setNowMs(Date.now());
-			} else if (payload.type === 'policyBlocked' || payload.type === 'injectionBlocked') {
+			} else if (
+				payload.type === 'policyBlocked' ||
+				payload.type === 'injectionBlocked' ||
+				payload.type === 'quarantineChanged'
+			) {
 				void refresh();
 			}
 		});

@@ -301,6 +301,10 @@ applied in `cue-dispatch-service.ts`, after the gate and before the run manager:
 - A stop calls `onInjectionBlocked`: `recordSkippedRun()` writes one `cue_events` row with status
   `blocked-injection` and the reason, and the engine pushes it to the activity log and emits
   `injectionBlocked` (the red toast). No slot, no completion, no chain.
+- The toast is not the notice of record: with toasts, OS notifications and the Notification Center
+  off it reaches nobody. `useCueDecisionCount()` drives the shield in the Left Bar header from the
+  stored records, so it shows whatever the settings are and after a restart. An allow or a dismiss
+  (app or CLI) emits `quarantineChanged`, which clears it.
 - A stopped event is quarantined by content hash (`src/main/cue/cue-injection-quarantine.ts`) and
   shown under Safety > Needs a decision. `cue quarantine allow --dispatch` and the Allow Once button
   reach the same function.

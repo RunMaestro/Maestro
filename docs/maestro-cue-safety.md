@@ -191,6 +191,8 @@ The [prompt-injection screen](./maestro-cue-advanced#screening-for-prompt-inject
 - **Quarantined:** the text scored at or above the threshold.
 - **Held:** nothing could score the text, for example because a model did not load.
 
+While anything waits here, a shield with a count shows in the Left Bar header. It stays until you decide on each item, and no notification setting turns it off. Click it to open this list. A stopped event also raises a toast, if you have toasts on.
+
 **Read the text** shows everything the screen read. **Allow once** runs the event one time, for that subscription and that exact text. If one character changes, the text is screened again. **Dismiss** keeps it from running. From the CLI:
 
 ```bash
