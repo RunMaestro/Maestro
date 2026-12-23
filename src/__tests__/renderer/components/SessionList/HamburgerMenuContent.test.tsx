@@ -10,6 +10,9 @@ import {
 	sortFeatureEntries,
 } from '../../../../renderer/components/SessionList/HamburgerMenuContent';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
+import { THEMES } from '../../../../renderer/constants/themes';
+import { getElevatedSurfaceColors } from '../../../../renderer/utils/elevatedSurface';
+import { AA_CONTRAST, contrastRatio, cssColorToHex } from '../../../../shared/colorContrast';
 
 /** Row labels in render order. */
 function rowLabels(): string[] {
@@ -38,6 +41,26 @@ describe('HamburgerMenuContent', () => {
 
 	afterEach(() => {
 		useSettingsStore.setState(initialSettings, true);
+	});
+
+	it('keeps menu labels and descriptions readable on the dropdown and hovered row', () => {
+		const setMenuOpen = vi.fn();
+		const { rerender } = render(
+			<HamburgerMenuContent theme={THEMES.dracula} setMenuOpen={setMenuOpen} />
+		);
+		for (const theme of Object.values(THEMES)) {
+			rerender(<HamburgerMenuContent theme={theme} setMenuOpen={setMenuOpen} />);
+			const { background } = getElevatedSurfaceColors(theme.colors);
+			for (const text of ['Command Palette', 'Quick actions and navigation']) {
+				const ink = cssColorToHex(getComputedStyle(screen.getByText(text)).color);
+				if (!ink) throw new Error(`Missing ${text} color in ${theme.id}`);
+				for (const fill of [background, theme.colors.bgSidebar]) {
+					expect(contrastRatio(ink, fill), `${theme.id} ${text} on ${fill}`).toBeGreaterThanOrEqual(
+						AA_CONTRAST
+					);
+				}
+			}
+		}
 	});
 
 	it('keeps the app rows alphabetical: Process Monitor, Search, Settings, System Logs', () => {
