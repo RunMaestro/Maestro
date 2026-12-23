@@ -661,7 +661,7 @@ No real host dialog is exercised by the fixture composition tests.
 | File editor Vim keybindings (Settings -> Display -> File Edit & Preview) | `settings set fileEditVimMode true` |
 | Heading styles, H1-H6 font and size, Restore Default Headings (Settings -> Display -> Headings) | `display heading <h1-h6> --font <family> --size <px>`, `--reset`; read: `display heading` |
 | Side question about a tab (`/btw <question>`) | `ask <agent> "<question>" --btw [--tab <tab-id>]`; for a hosted agent (`ask <peer:agent> --btw`, or its local id) its host answers, a headless host included, from a throwaway fork of the host's tab |
-| File Preview review comments: Comment on Line(s), edit, remove, discard, send, compose | `file-review add <file> <lines> <text>`, `edit`, `list`, `remove`, `clear`, `send --compose` |
+| File Preview review comments: Comment on Line(s), edit, remove, discard, pick the tab (To), send, compose | `file-review add <file> <lines> <text>`, `edit`, `list`, `remove`, `clear`, `send [--tab <tab-id>] [--compose]` |
 | Left Bar / Cmd+Shift+U: Mark a group chat unread / read | `group-chat unread <chat>` / `group-chat read <chat>` (read back with `group-chat list`) |
 | Switch Account modal (list provider accounts, switch the agent to one) | `account list --agent`, `account switch --agent --to` |
 | Codex visualization frame: Open in browser | `open-visualization <path> [--agent] [-o <file>] [--no-open] [--json]` (read: the written path) |

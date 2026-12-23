@@ -14,9 +14,11 @@
 import type { Session } from '../types';
 import { fileReviewKey, useFileReviewStore } from '../stores/fileReviewStore';
 import {
+	NEW_REVIEW_TAB,
 	deliverPendingReview,
 	runRemoteReviewCommand,
 	type ReviewDeliveryMode,
+	type ReviewDeliveryOptions,
 	type ReviewDeliveryResult,
 } from './reviewDelivery';
 import { resolveGitSshRemoteId } from '../hooks/git/useGitAgentActions';
@@ -47,7 +49,9 @@ export function fileReviewPath(filePath: string, agentCwd: string | undefined): 
 
 /**
  * Deliver one file's pending review against `content`, the file as the
- * reviewer sees it now.
+ * reviewer sees it now. It goes to a new AI tab unless `targetTab` names one:
+ * a file is often reviewed for work of its own, not for the conversation that
+ * happens to be open.
  */
 export function deliverFileReview({
 	sessionId,
@@ -55,13 +59,13 @@ export function deliverFileReview({
 	content,
 	mode,
 	background,
+	targetTab = NEW_REVIEW_TAB,
 }: {
 	sessionId: string;
 	key: string;
 	content: string;
 	mode: ReviewDeliveryMode;
-	background?: boolean;
-}): ReviewDeliveryResult<FileComment> {
+} & ReviewDeliveryOptions): Promise<ReviewDeliveryResult<FileComment>> {
 	const comments = useFileReviewStore.getState().commentsByKey[key] ?? [];
 	return deliverPendingReview({
 		sessionId,
@@ -71,6 +75,7 @@ export function deliverFileReview({
 		forget: (ids) => useFileReviewStore.getState().removeComments(key, ids),
 		mode,
 		background,
+		targetTab,
 	});
 }
 
@@ -141,14 +146,8 @@ export async function runRemoteFileReviewCommand(
 			findOutdated: findOutdatedFileComments,
 			formatLocation: formatFileCommentLocation,
 			summarize,
-			deliver: (content, mode, background) =>
-				deliverFileReview({
-					sessionId: session.id,
-					key,
-					content,
-					mode,
-					background,
-				}),
+			deliver: (content, mode, options) =>
+				deliverFileReview({ sessionId: session.id, key, content, mode, ...options }),
 		};
 	});
 }

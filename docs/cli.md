@@ -2462,11 +2462,12 @@ maestro-cli file-review remove docs/plan.md <comment-id> -a <agent-id>
 maestro-cli file-review clear docs/plan.md -a <agent-id>
 
 # Send every current comment as one queued prompt
-maestro-cli file-review send docs/plan.md -a <agent-id>
+maestro-cli file-review send docs/plan.md -a <agent-id>                  # in a new tab
+maestro-cli file-review send docs/plan.md -a <agent-id> --tab <tab-id>   # in one of the agent's tabs
 maestro-cli file-review send docs/plan.md -a <agent-id> --compose   # put it in the agent's message box instead
 ```
 
-A comment whose lines changed since it was written is outdated: `list` flags it, and `send` leaves it pending and reports it. As with `diff-review send`, `send` is quiet by default; `--focus` takes the user to the agent the way the button does.
+A comment whose lines changed since it was written is outdated: `list` flags it, and `send` leaves it pending and reports it. As with `diff-review send`, `send` is quiet by default; `--focus` takes the user to the agent the way the button does. `--tab` takes a tab id or a unique prefix of one, and `send` prints the id of the tab the review went to.
 
 ### Checking Status
 

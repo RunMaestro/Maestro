@@ -1579,13 +1579,14 @@ Discard every pending comment on a file
 
 Send every current comment on a file to the agent as one queued prompt
 
-| Option             | Description                                                        | Default |
-| ------------------ | ------------------------------------------------------------------ | ------- |
-| `-a, --agent <id>` | Agent to send the review to                                        | -       |
-| `--compose`        | Put the review in the agent's message box instead of sending it    | -       |
-| `--background`     | Deliver without switching the view (the default)                   | -       |
-| `--focus`          | Take the user to the agent, as the Send Review button does         | -       |
-| `--json`           | Output what was sent, what was left behind, and the prompt as JSON | -       |
+| Option             | Description                                                               | Default |
+| ------------------ | ------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id>` | Agent to send the review to                                               | -       |
+| `--compose`        | Put the review in the agent's message box instead of sending it           | -       |
+| `--tab <tab-id>`   | AI tab that takes the review, by id or unique prefix (default: a new tab) | -       |
+| `--background`     | Deliver without switching the view (the default)                          | -       |
+| `--focus`          | Take the user to the agent, as the Send Review button does                | -       |
+| `--json`           | Output what was sent, what was left behind, and the prompt as JSON        | -       |
 
 ## `maestro-cli prompt-link`
 

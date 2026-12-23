@@ -17,6 +17,10 @@
  * From a view both land the user on the tab the review went to: sending a
  * review is asking to watch the agent act on it. A CLI caller passing
  * `--background` gets the same delivery with nothing moved.
+ *
+ * Either one can name the AI tab the review goes to (`targetTab`): one of the
+ * agent's tabs, or `NEW_REVIEW_TAB` for a tab opened for it. Left out, it goes
+ * to the tab the agent's composer is on.
  */
 
 import type { Session } from '../types';
@@ -26,6 +30,8 @@ import { notifyToast } from '../stores/notificationStore';
 import { enqueuePromptForTab } from './queuedPrompt';
 import { insertIntoAgentComposer, resolveComposerTarget } from './quoteIntoComposer';
 import { jumpToAgent } from './agentNavigation';
+import { openNewAiTab } from './newAiTab';
+import { logger } from '../utils/logger';
 import type {
 	DiffReviewCommandRequest,
 	DiffReviewCommandResult,
@@ -40,66 +46,101 @@ export function canReceiveReview(session: Pick<Session, 'toolType'> | null | und
 	return !!session && session.toolType !== 'terminal';
 }
 
+/** `targetTab` value for "open a new AI tab and deliver there". Not a tab id. */
+export const NEW_REVIEW_TAB = 'new';
+
 /** How a review is handed over, and whether the user is taken to it. */
 export interface ReviewDeliveryOptions {
 	/** Write it and move nothing: no agent or tab switch, no flash. */
 	background?: boolean;
+	/**
+	 * An AI tab id, or {@link NEW_REVIEW_TAB}. Default: the agent's composer
+	 * target. A named tab that is gone or hidden is a miss, never a reason to
+	 * deliver somewhere else.
+	 */
+	targetTab?: string;
+}
+
+/**
+ * The AI tab id a review goes to, or null when there is none. A new tab is
+ * opened without moving the view: the delivery itself shows it.
+ */
+async function resolveReviewTab(session: Session, targetTab?: string): Promise<string | null> {
+	if (targetTab !== NEW_REVIEW_TAB) return resolveComposerTarget(session, targetTab)?.tabId ?? null;
+	try {
+		return await openNewAiTab(session.id, { activate: false });
+	} catch (error) {
+		logger.error('[reviewDelivery] Could not open a new tab for a review:', undefined, error);
+		return null;
+	}
+}
+
+/** Why {@link resolveReviewTab} found no tab, ending with what became of the comments. */
+function missingReviewTabMessage(session: Session, targetTab?: string): string {
+	if (targetTab === NEW_REVIEW_TAB) {
+		return `Could not open a new tab on ${session.name}. Your comments are kept.`;
+	}
+	return targetTab
+		? `The tab chosen for this review is closed or hidden. Choose another tab. Your comments are kept.`
+		: `${session.name} has no AI tab to receive the review. Your comments are kept.`;
 }
 
 /** Which of the two ways out a delivery takes. */
 export type ReviewDeliveryMode = 'send' | 'compose';
 
 /**
- * Queue `prompt` for the agent's AI tab and bring that tab on screen (inside
+ * Queue `prompt` for one of the agent's AI tabs and bring that tab on screen (inside
  * its tiled group when it is a pane of one).
  *
- * @returns `false` (and says why in a toast) when the agent or its AI tab no
- * longer exists, so the caller keeps the comments.
+ * @returns The tab's id, or null (and says why in a toast) when the agent or the
+ * tab no longer exists, so the caller keeps the comments.
  */
-export function sendReviewPrompt(
+export async function sendReviewPrompt(
 	sessionId: string,
 	prompt: string,
 	options: ReviewDeliveryOptions = {}
-): boolean {
-	if (!prompt.trim()) return false;
+): Promise<string | null> {
+	if (!prompt.trim()) return null;
 	const session = getSessionById(sessionId);
-	const target = session && canReceiveReview(session) ? resolveComposerTarget(session) : null;
-	const item = target
-		? enqueuePromptForTab({ sessionId, tabId: target.tabId, text: prompt })
-		: null;
-	if (!session || !target || !item) {
+	const tabId =
+		session && canReceiveReview(session)
+			? await resolveReviewTab(session, options.targetTab)
+			: null;
+	const item = tabId ? enqueuePromptForTab({ sessionId, tabId, text: prompt }) : null;
+	if (!session || !item) {
 		notifyToast({
 			color: 'red',
 			title: 'Review Not Sent',
 			message: session
-				? `${session.name} has no AI tab to receive the review. Your comments are kept.`
+				? missingReviewTabMessage(session, options.targetTab)
 				: 'The agent this review was written for no longer exists. Your comments are kept.',
 		});
-		return false;
+		return null;
 	}
 
-	if (options.background) return true;
+	if (options.background) return item.tabId;
 	jumpToAgent(sessionId, { tabId: item.tabId, stayInTiledGroup: true });
 	notifyCenterFlash({
 		message: `Review sent to ${session.name}`,
+		// True of a new tab too: an agent runs one write turn at a time, across tabs.
 		detail: session.state === 'busy' ? 'Queued behind the current turn' : undefined,
 		color: 'green',
 	});
-	return true;
+	return item.tabId;
 }
 
 /**
  * Put `prompt` in the agent's composer for editing instead of sending it.
  *
- * @returns `false` when there is no AI tab to put it in (the composer helper
- * toasts), so the caller keeps the comments.
+ * @returns The tab's id, or null (and says why in a toast) when there is no AI
+ * tab to put it in, so the caller keeps the comments.
  */
-export function editReviewPromptInComposer(
+export async function editReviewPromptInComposer(
 	sessionId: string,
 	prompt: string,
 	options: ReviewDeliveryOptions = {}
-): boolean {
-	if (!prompt.trim()) return false;
+): Promise<string | null> {
+	if (!prompt.trim()) return null;
 	const session = getSessionById(sessionId);
 	if (!session || !canReceiveReview(session)) {
 		notifyToast({
@@ -107,17 +148,22 @@ export function editReviewPromptInComposer(
 			title: 'No Composer to Fill',
 			message: 'The agent this review was written for cannot take it. Your comments are kept.',
 		});
-		return false;
+		return null;
+	}
+	const missingTabMessage = missingReviewTabMessage(session, options.targetTab);
+	const tabId = await resolveReviewTab(session, options.targetTab);
+	if (!tabId) {
+		notifyToast({ color: 'red', title: 'No Composer to Fill', message: missingTabMessage });
+		return null;
 	}
 	// The helper switches to the agent (keeping its tiled group) unless this is
 	// a background delivery, which only writes the tab's draft.
-	return (
-		insertIntoAgentComposer(sessionId, prompt, {
-			format: 'block',
-			reveal: !options.background,
-			missingTabMessage: 'This agent has no AI tab. Open one, then send the review again.',
-		}) !== null
-	);
+	return insertIntoAgentComposer(sessionId, prompt, {
+		format: 'block',
+		reveal: !options.background,
+		missingTabMessage,
+		...(options.targetTab ? { tabId } : {}),
+	});
 }
 
 /** Hand `prompt` over the way `mode` names. */
@@ -126,14 +172,14 @@ export function deliverReviewPrompt(
 	sessionId: string,
 	prompt: string,
 	options: ReviewDeliveryOptions = {}
-): boolean {
+): Promise<string | null> {
 	return mode === 'compose'
 		? editReviewPromptInComposer(sessionId, prompt, options)
 		: sendReviewPrompt(sessionId, prompt, options);
 }
 
 export type ReviewDeliveryResult<C> =
-	| { ok: true; delivered: C[]; outdated: C[]; prompt: string }
+	| { ok: true; delivered: C[]; outdated: C[]; prompt: string; tabId: string }
 	| { ok: false; error: string; outdated: C[] };
 
 /**
@@ -142,7 +188,7 @@ export type ReviewDeliveryResult<C> =
  * and only what was actually delivered is forgotten (`forget`), so a failed
  * delivery keeps everything.
  */
-export function deliverPendingReview<C extends { id: string; body: string }>({
+export async function deliverPendingReview<C extends { id: string; body: string }>({
 	sessionId,
 	comments,
 	outdatedIds,
@@ -150,6 +196,7 @@ export function deliverPendingReview<C extends { id: string; body: string }>({
 	forget,
 	mode,
 	background,
+	targetTab,
 }: {
 	sessionId: string;
 	comments: readonly C[];
@@ -158,8 +205,7 @@ export function deliverPendingReview<C extends { id: string; body: string }>({
 	/** Drop the delivered comments from the store. */
 	forget: (ids: string[]) => void;
 	mode: ReviewDeliveryMode;
-	background?: boolean;
-}): ReviewDeliveryResult<C> {
+} & ReviewDeliveryOptions): Promise<ReviewDeliveryResult<C>> {
 	const outdated = comments.filter((c) => outdatedIds.has(c.id));
 	const current = comments.filter((c) => !outdatedIds.has(c.id) && c.body.trim());
 	const prompt = formatPrompt(current);
@@ -173,11 +219,20 @@ export function deliverPendingReview<C extends { id: string; body: string }>({
 					: 'There are no comments to send',
 		};
 	}
-	if (!deliverReviewPrompt(mode, sessionId, prompt, { background })) {
-		return { ok: false, outdated, error: 'The agent has no AI tab to receive the review' };
+	const tabId = await deliverReviewPrompt(mode, sessionId, prompt, { background, targetTab });
+	if (!tabId) {
+		return {
+			ok: false,
+			outdated,
+			error: !targetTab
+				? 'The agent has no AI tab to receive the review'
+				: targetTab === NEW_REVIEW_TAB
+					? 'Could not open a new tab for the review'
+					: `The agent has no visible AI tab ${targetTab}`,
+		};
 	}
 	forget(current.map((c) => c.id));
-	return { ok: true, delivered: current, outdated, prompt };
+	return { ok: true, delivered: current, outdated, prompt, tabId };
 }
 
 export interface ReviewCommentStoreSlice<C> {
@@ -209,8 +264,8 @@ export interface RemoteReviewCommandContext<C extends { id: string; body: string
 	deliver: (
 		snapshot: TSnapshot,
 		mode: ReviewDeliveryMode,
-		background: boolean | undefined
-	) => ReviewDeliveryResult<C>;
+		options: ReviewDeliveryOptions
+	) => Promise<ReviewDeliveryResult<C>>;
 }
 
 /**
@@ -304,11 +359,10 @@ export async function runRemoteReviewCommand<C extends { id: string; body: strin
 		case 'send': {
 			const loaded = await ctx.loadSnapshot();
 			if (!loaded.ok) return { success: false, error: loaded.error };
-			const result = ctx.deliver(
-				loaded.snapshot,
-				request.compose ? 'compose' : 'send',
-				request.background
-			);
+			const result = await ctx.deliver(loaded.snapshot, request.compose ? 'compose' : 'send', {
+				background: request.background,
+				targetTab: request.targetTab,
+			});
 			const outdated = result.outdated.map((c) => ctx.summarize(c, true));
 			if (!result.ok) return { success: false, error: result.error, outdated };
 			return {
@@ -317,6 +371,7 @@ export async function runRemoteReviewCommand<C extends { id: string; body: strin
 				delivered: result.delivered.map((c) => ctx.summarize(c, false)),
 				outdated,
 				prompt: result.prompt,
+				tabId: result.tabId,
 			};
 		}
 	}

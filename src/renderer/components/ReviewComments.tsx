@@ -18,6 +18,7 @@ import { useFocusOnMount } from '../hooks/utils/useFocusAfterRender';
 import { HeaderActionButton } from './ui/HeaderActionButton';
 import { MiniBadge } from './ui/MiniBadge';
 import { ShortcutHint, shortcutSuffix } from './ui/ShortcutHint';
+import { FilterableSelect, type FilterableSelectOption } from './ui/FilterableSelect';
 import { FIXED_SHORTCUTS } from '../constants/shortcuts';
 import { trackShortcutUsage } from '../utils/shortcutTracking';
 import { isImeComposing } from '../utils/ime';
@@ -196,6 +197,15 @@ export const ReviewCommentCard = memo(function ReviewCommentCard({
 	);
 });
 
+/** The "To" dropdown of a tray whose review can go to a tab the user picks. */
+export interface ReviewTrayDestination {
+	options: FilterableSelectOption[];
+	value: string;
+	onChange: (value: string) => void;
+	/** Layer the open menu registers at, above the view that hosts the tray. */
+	layerPriority?: number;
+}
+
 interface ReviewTrayProps<C extends ReviewCommentBase> {
 	theme: Theme;
 	comments: C[];
@@ -212,6 +222,10 @@ interface ReviewTrayProps<C extends ReviewCommentBase> {
 	outdatedIds: ReadonlySet<string>;
 	/** Agent the review goes to, for the button labels. */
 	targetName?: string;
+	/** Which of the agent's tabs takes the review. Left out, the tray has no dropdown. */
+	destination?: ReviewTrayDestination;
+	/** A delivery is on its way: both ways out wait for it. */
+	sending?: boolean;
 	onEdit: (comment: C) => void;
 	onRemove: (id: string) => void;
 	onDiscard: () => void;
@@ -228,6 +242,8 @@ function ReviewTrayImpl<C extends ReviewCommentBase>({
 	sendKeys,
 	outdatedIds,
 	targetName,
+	destination,
+	sending = false,
 	onEdit,
 	onRemove,
 	onDiscard,
@@ -255,7 +271,7 @@ function ReviewTrayImpl<C extends ReviewCommentBase>({
 			role="region"
 			aria-label={title}
 		>
-			<div className="flex items-center justify-between gap-2 px-6 py-2">
+			<div className="flex flex-wrap items-center justify-between gap-2 px-6 py-2">
 				<span className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
 					{title}: {count}
 					{outdatedCount > 0 && (
@@ -265,7 +281,7 @@ function ReviewTrayImpl<C extends ReviewCommentBase>({
 						</span>
 					)}
 				</span>
-				<div className="flex items-center gap-2">
+				<div className="flex flex-wrap items-center gap-2 min-w-0">
 					<HeaderActionButton
 						theme={theme}
 						variant="ghost"
@@ -285,6 +301,24 @@ function ReviewTrayImpl<C extends ReviewCommentBase>({
 							{discardArmed ? `Discard ${count}?` : 'Discard'}
 						</span>
 					</HeaderActionButton>
+					{destination && (
+						<div className="min-w-0 max-w-[14rem] flex">
+							<FilterableSelect
+								theme={theme}
+								options={destination.options}
+								value={destination.value}
+								onChange={destination.onChange}
+								prefix="To"
+								placement="above"
+								filterPlaceholder="Filter tabs..."
+								ariaLabel="Tab that takes the review"
+								title={`The tab of ${agent} that takes the review`}
+								disabled={sending}
+								testId="review-destination"
+								layerPriority={destination.layerPriority}
+							/>
+						</div>
+					)}
 					<HeaderActionButton
 						theme={theme}
 						variant="ghost"
@@ -292,7 +326,7 @@ function ReviewTrayImpl<C extends ReviewCommentBase>({
 						icon={<PencilLine />}
 						testId="review-edit-in-composer"
 						onClick={onEditInComposer}
-						disabled={nothingToSend}
+						disabled={nothingToSend || sending}
 						title={
 							nothingToSend
 								? blockedTitle
@@ -306,7 +340,7 @@ function ReviewTrayImpl<C extends ReviewCommentBase>({
 						icon={<Send />}
 						testId="review-send"
 						onClick={onSend}
-						disabled={nothingToSend}
+						disabled={nothingToSend || sending}
 						title={
 							nothingToSend
 								? blockedTitle

@@ -73,7 +73,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { BoxSelect, Hand, ImageOff, MousePointerClick } from 'lucide-react';
 import type { Theme } from '../../types';
 import { EscCloseButton } from '../ui/EscCloseButton';
-import { FilterableSelect, type FilterableSelectOption } from '../ui/FilterableSelect';
+import { FilterableSelect } from '../ui/FilterableSelect';
 import type { DesignPickTargets } from '../../services/designModePick';
 import { Spinner } from '../ui/Spinner';
 import { useEventListener } from '../../hooks/utils/useEventListener';
@@ -82,6 +82,7 @@ import { notifyToast } from '../../stores/notificationStore';
 import { captureException } from '../../utils/sentry';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { isImeComposing } from '../../utils/ime';
+import { aiTabTargetOptions } from '../../utils/aiTabTargets';
 import {
 	captureDesignPick,
 	captureDesignRegion,
@@ -499,11 +500,7 @@ export function BrowserDesignModeLayer({
 	const chosenTarget =
 		chosenTabId && targetTabs.some((tab) => tab.id === chosenTabId) ? chosenTabId : undefined;
 	const shownTargetId = chosenTarget ?? targets?.defaultTabId ?? null;
-	const targetOptions: FilterableSelectOption[] = targetTabs.map((tab) => {
-		const hints = [tab.id === targets?.defaultTabId ? 'active' : '', tab.busy ? 'busy' : ''];
-		const hint = hints.filter(Boolean).join(', ');
-		return { value: tab.id, label: tab.name, ...(hint ? { hint } : {}) };
-	});
+	const targetOptions = aiTabTargetOptions(targetTabs, targets?.defaultTabId);
 	// A ref, not the `picking` state: a click and an Enter in the same tick must
 	// not both start a pick.
 	const pickingRef = useRef(false);

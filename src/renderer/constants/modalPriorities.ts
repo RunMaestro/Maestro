@@ -579,6 +579,9 @@ export const MODAL_PRIORITIES = {
 	 */
 	TABLE_ROW_DETAIL: 110,
 
+	/** The Review tray's tab dropdown (above the file preview that hosts it) */
+	FILE_REVIEW_TAB_MENU: 101,
+
 	/** File preview overlay */
 	FILE_PREVIEW: 100,
 
