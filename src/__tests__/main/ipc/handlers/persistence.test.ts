@@ -5745,6 +5745,51 @@ describe('persistence IPC handlers', () => {
 			expect(store.get()[0]).not.toHaveProperty('customEnvVars');
 		});
 
+		it.each(['sessions:setMany', 'sessions:setAll'] as const)(
+			'moves the env vars the browser cannot see when it switches the provider (%s)',
+			async (channel) => {
+				const bridgeEvent = { type: 'bridge', senderFrame: null };
+				const claudeEnv = { CLAUDE_CONFIG_DIR: '/Users/me/.claude-a' };
+				const codexEnv = { CODEX_HOME: '/Users/me/.codex-a' };
+				const codexParked = { customEnvVarsDisabled: { OFF: '1' }, customEnvVars: codexEnv };
+				const store = backSessionsStore([
+					makeSession({
+						toolType: 'claude-code',
+						customModel: 'opus',
+						customEnvVars: claudeEnv,
+						providerOverrides: { codex: { customModel: 'gpt-5', ...codexParked } },
+					}),
+				]);
+				const save = async (next: Record<string, unknown>, seen: Record<string, unknown>) =>
+					saveViaChannel(channel, bridgeEvent, [makeSession(next)], [makeSession(seen)]);
+
+				// What the bridge leaves of the record: every field but the env vars.
+				const onClaude = {
+					toolType: 'claude-code',
+					customModel: 'opus',
+					providerOverrides: { codex: { customModel: 'gpt-5' } },
+				};
+				const onCodex = {
+					toolType: 'codex',
+					customModel: 'gpt-5',
+					providerOverrides: { 'claude-code': { customModel: 'opus' } },
+				};
+				await save(onCodex, onClaude);
+				expect(store.get()[0]).toMatchObject({ toolType: 'codex', customModel: 'gpt-5' });
+				expect(store.get()[0]).toMatchObject(codexParked);
+				expect(store.get()[0].providerOverrides).toEqual({
+					'claude-code': { customModel: 'opus', customEnvVars: claudeEnv },
+				});
+
+				await save(onClaude, onCodex);
+				expect(store.get()[0].customEnvVars).toEqual(claudeEnv);
+				expect(store.get()[0]).not.toHaveProperty('customEnvVarsDisabled');
+				expect(store.get()[0].providerOverrides).toEqual({
+					codex: { customModel: 'gpt-5', ...codexParked },
+				});
+			}
+		);
+
 		it('takes a browser env var edit back when it cannot be written to disk', async () => {
 			const store = backSessionsStore([makeSession({ customEnvVars: { A: '1' } })]);
 			mockFlushSessionWrites.mockRejectedValueOnce(new Error('disk full'));

@@ -18,7 +18,12 @@
 import { BLANK_ENV_VAR_KEY } from './envVarCatalog';
 import { validateEnvVarName } from './dotEnv';
 import { isAbsolutePath } from './formatters';
+import {
+	swapProviderOverrides,
+	type ProviderOverridesHolder,
+} from './maestro-lib/agents/providerOverrides';
 import { PROVIDER_PROFILE_CONFIGS } from './providerProfiles';
+import type { ToolType } from './types';
 
 /** One stored variable as a remote client sees it. No `value` means the host holds it back. */
 export interface AgentEnvVarEntry {
@@ -222,4 +227,55 @@ export function applyAgentEnvVarChanges(
 		(isEnabled ? enabled : disabled)[key] = value;
 	}
 	return { enabled: { ...enabled }, disabled: { ...disabled } };
+}
+
+/** `target` with exactly the env var records of `source`, and none where it has none. */
+function withEnvVarsOf<T extends AgentEnvVarRecords>(
+	target: T,
+	source: AgentEnvVarRecords | undefined
+): T {
+	const next = { ...target };
+	for (const field of ['customEnvVars', 'customEnvVarsDisabled'] as const) {
+		if (source?.[field]) next[field] = source[field];
+		else delete next[field];
+	}
+	return next;
+}
+
+/**
+ * Move the env vars along when a remote client's save switches the provider.
+ *
+ * A switch parks the outgoing provider's overrides and restores the incoming
+ * provider's. The client does that on a copy with no env vars in it, so its save
+ * says nothing about them, and the merge would leave the old provider's account
+ * live under the new one. The parked map also reads as a conflict there when the
+ * host's copy holds env vars, which would drop the whole swap. So the host redoes
+ * the swap on its own record. The other parked fields are the client's: it may
+ * have edited them in the same save.
+ *
+ * `merged` is the record about to be stored, `stored` the one it replaces, and
+ * `sent` what the client saved. Returns `merged` unless the provider changed.
+ */
+export function carryEnvVarsAcrossProviderSwitch<T extends { toolType: string }>(
+	merged: T,
+	stored: T | undefined,
+	sent: object
+): T {
+	if (!stored || merged.toolType === stored.toolType) return merged;
+	// Stored records type the provider as a plain string.
+	const host = swapProviderOverrides(
+		stored as unknown as ProviderOverridesHolder,
+		merged.toolType as ToolType
+	);
+	const parked = { ...host.providerOverrides };
+	const sentParked = (sent as Partial<ProviderOverridesHolder>).providerOverrides ?? {};
+	for (const provider of Object.keys(sentParked) as ToolType[]) {
+		if (provider === merged.toolType) continue;
+		const own = parked[provider];
+		parked[provider] = withEnvVarsOf({ ...own, ...sentParked[provider] }, own);
+	}
+	const next = withEnvVarsOf(merged as T & Omit<ProviderOverridesHolder, 'toolType'>, host);
+	if (Object.keys(parked).length > 0) next.providerOverrides = parked;
+	else delete next.providerOverrides;
+	return next;
 }

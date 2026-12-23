@@ -3,6 +3,7 @@ import {
 	HOST_HELD_ENV_VALUE,
 	agentEnvVarDraft,
 	applyAgentEnvVarChanges,
+	carryEnvVarsAcrossProviderSwitch,
 	diffAgentEnvVarDraft,
 	listAgentEnvVars,
 	parseAgentEnvVarChanges,
@@ -108,5 +109,24 @@ describe('agentEnvVarEdit', () => {
 		expect(
 			refreshOwnEnvVars({ A: '1' }, { A: '1', constructor: HOST_HELD_ENV_VALUE } as never)
 		).toEqual({ A: '1' });
+	});
+
+	it('keeps the parked fields a client edited in the save that switched the provider', () => {
+		const before = {
+			toolType: 'claude-code' as const,
+			customModel: 'opus',
+			customEnvVars: { A: '1' },
+		};
+		const sent = {
+			toolType: 'codex' as const,
+			providerOverrides: { 'claude-code': { customModel: 'sonnet' } },
+		};
+		expect(carryEnvVarsAcrossProviderSwitch({ ...before, ...sent }, before, sent)).toEqual({
+			toolType: 'codex',
+			customModel: 'opus',
+			providerOverrides: { 'claude-code': { customModel: 'sonnet', customEnvVars: { A: '1' } } },
+		});
+		// A save that leaves the provider alone is not touched.
+		expect(carryEnvVarsAcrossProviderSwitch(before, before, {})).toBe(before);
 	});
 });

@@ -82,6 +82,7 @@ import { isEncoreFeatureEnabled } from '../../../shared/encoreFeatureDefaults';
 import { canonicalJson } from '../../../shared/canonicalJson';
 import {
 	applyAgentEnvVarChanges,
+	carryEnvVarsAcrossProviderSwitch,
 	listAgentEnvVars,
 	parseAgentEnvVarChanges,
 	type AgentEnvVarEntry,
@@ -1992,20 +1993,21 @@ export function registerPersistenceHandlers(
 						const hydratedBaseline = baseBaseline
 							? keepHostFileTabBaseline(baseBaseline, prev, baseUpdate)
 							: baseBaseline;
-						merged.push(
-							mergeSessionPersistenceChanges(
-								mergeDeferredSessionContent(
-									remote
-										? keepHostTabLogsForDelta(hydratedUpdate, prev, hydratedBaseline)
-										: hydratedUpdate,
-									prev
-								),
-								prev,
-								hydratedBaseline,
-								remote,
-								false,
+						const mergedSession = mergeSessionPersistenceChanges(
+							mergeDeferredSessionContent(
 								remote
-							)
+									? keepHostTabLogsForDelta(hydratedUpdate, prev, hydratedBaseline)
+									: hydratedUpdate,
+								prev
+							),
+							prev,
+							hydratedBaseline,
+							remote,
+							false,
+							remote
+						);
+						merged.push(
+							remote ? carryEnvVarsAcrossProviderSwitch(mergedSession, prev, update) : mergedSession
 						);
 						updateMap.delete(prev.id);
 					} else {
@@ -2282,22 +2284,23 @@ export function registerPersistenceHandlers(
 				const hydratedBaseline = baseBaseline
 					? keepHostFileTabBaseline(baseBaseline, prev, baseSession)
 					: baseBaseline;
+				const mergedSession = mergeSessionPersistenceChanges(
+					mergeDeferredSessionContent(
+						remote ? keepHostTabLogs(hydratedSession, prev, hydratedBaseline) : hydratedSession,
+						prev
+					),
+					prev,
+					hydratedBaseline,
+					remote,
+					false,
+					remote
+				);
 				return withoutFileTreeCache(
 					compactSessionToolOutputs(
 						normalizeStoredClosedTabs(
-							mergeSessionPersistenceChanges(
-								mergeDeferredSessionContent(
-									remote
-										? keepHostTabLogs(hydratedSession, prev, hydratedBaseline)
-										: hydratedSession,
-									prev
-								),
-								prev,
-								hydratedBaseline,
-								remote,
-								false,
-								remote
-							)
+							remote
+								? carryEnvVarsAcrossProviderSwitch(mergedSession, prev, session)
+								: mergedSession
 						)
 					).session
 				);
