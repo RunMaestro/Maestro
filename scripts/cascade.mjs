@@ -24,7 +24,8 @@
  *     rc sync would otherwise fail a sync that did its job.
  *   - It runs for as long as the agents do, so Cue owns the process. An agent
  *     turn must not hold it: that tab would be busy until the end, and the wait
- *     for its own agent to go idle could never finish.
+ *     for its own agent to go idle could never finish. An agent that watches the
+ *     cascade from main's own tabs has the same problem until main is done.
  */
 
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -48,6 +49,7 @@ const CLI =
 	process.env.MAESTRO_CLI || '/Applications/Maestro.app/Contents/Resources/maestro-cli.js';
 const LOCK = path.join(os.tmpdir(), 'maestro-cascade.lock');
 const WAIT_TIMEOUT_SEC = 2 * 60 * 60;
+const TAB_VISIBLE_TIMEOUT_MS = 30_000;
 
 class Stop extends Error {
 	constructor(message, { code = 1, agentId, tabId } = {}) {
@@ -118,17 +120,30 @@ function waitForIdle(agent, tabId) {
 	}
 }
 
+/**
+ * Open the stage's tab and name it. The tab verbs look a tab up in the saved
+ * agent list, which trails the live app by a few seconds, so a new tab is "not
+ * found" at first.
+ */
+function openTab(agent) {
+	const { tabId } = JSON.parse(cli('tab', 'new', '--agent', agent.id, '--background', '--json'));
+	if (!tabId) throw new Stop(`could not open a tab in ${agent.name}`, { agentId: agent.id });
+	const deadline = Date.now() + TAB_VISIBLE_TIMEOUT_MS;
+	for (;;) {
+		try {
+			cli('tab', 'rename', tabId, 'Cascade');
+			return tabId;
+		} catch (error) {
+			if (!/Tab not found/.test(error.message) || Date.now() >= deadline) throw error;
+			spawnSync('sleep', ['1']);
+		}
+	}
+}
+
 /** Send one slash command and return when the agent has finished it. */
 function sendCommand(stage, command) {
 	const { agent } = stage;
-	if (!stage.tabId) {
-		stage.tabId = JSON.parse(
-			cli('tab', 'new', '--agent', agent.id, '--background', '--json')
-		).tabId;
-		if (!stage.tabId)
-			throw new Stop(`could not open a tab in ${agent.name}`, { agentId: agent.id });
-		cli('tab', 'rename', stage.tabId, 'Cascade');
-	}
+	stage.tabId ??= openTab(agent);
 	const { model = 'inherit', effort = 'inherit' } = COMMAND_TURN[command] ?? {};
 	cli('tab', 'model', stage.tabId, model);
 	cli('tab', 'effort', stage.tabId, effort);

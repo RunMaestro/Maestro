@@ -39,7 +39,8 @@
  *     this runs, so that wait could only ever end in a timeout.
  *   - Idle must be SUSTAINED. An agent between queued items blips idle, so the
  *     window resets the instant work resumes. A queued item counts as working:
- *     the agent is about to start again.
+ *     the agent is about to start again. A held item does not: it starts only
+ *     when the user resumes it, which may be never.
  *   - A failed probe is not evidence of idle. If the desktop goes away, the naive
  *     read is "no busy tabs, therefore done" - reporting success at the exact
  *     moment the truth is unknown. Probe failures reset the window, and three in
@@ -202,13 +203,12 @@ async function probeBusyTabs(cliPath, agentId) {
 	return sessions.filter((tab) => tab.agentId === agentId && tab.state !== 'idle');
 }
 
-/** Queued items for one agent, or null when the probe could not be trusted. */
+/** Queued items that will run on their own, or null when the probe could not be trusted. */
 async function probeQueueDepth(cliPath, agentId) {
 	const data = await runCliJson(cliPath, ['queue', 'list', '--agent', agentId]);
 	if (!data || data.success !== true) return null;
-	if (Number.isInteger(data.totalItems)) return data.totalItems;
 	if (!Array.isArray(data.queues)) return null;
-	return data.queues.reduce((sum, queue) => sum + (queue.items?.length ?? 0), 0);
+	return data.queues.flatMap((queue) => queue.items ?? []).filter((item) => !item.paused).length;
 }
 
 async function main() {
