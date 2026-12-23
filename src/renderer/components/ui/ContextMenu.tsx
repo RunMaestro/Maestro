@@ -19,7 +19,8 @@ import {
 	useAnchoredMenuPosition,
 	type AnchoredMenuOptions,
 } from '../../hooks/ui/useAnchoredMenuPosition';
-import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import { elevatedSurfaceStyle, getElevatedSurfaceColors } from '../../utils/elevatedSurface';
+import { readableTextOn } from '../../../shared/colorContrast';
 
 /** Grace period before a flyout closes, so the pointer can cross the gap. */
 const FLYOUT_CLOSE_DELAY_MS = 300;
@@ -176,7 +177,7 @@ export interface ContextMenuItemProps {
 	tone?: 'default' | 'accent' | 'danger' | 'muted';
 	/** Indented submenu item (`pl-8 pr-3`). */
 	indent?: boolean;
-	/** Row padding style: 'default' (`px-3 py-1.5`) or 'padded' (`px-2 py-1.5 rounded hover:bg-white/10`). */
+	/** Row padding style: 'default' (`px-3 py-1.5`) or 'padded' (`px-2 py-1.5 rounded`). */
 	variant?: 'default' | 'padded';
 	disabled?: boolean;
 	title?: string;
@@ -208,17 +209,22 @@ export function ContextMenuItem({
 		tone === 'accent'
 			? theme.colors.accent
 			: tone === 'danger'
-				? theme.colors.error
+				? readableTextOn(theme.colors.error, [
+						getElevatedSurfaceColors(theme.colors).background,
+						theme.colors.bgSidebar,
+					])
 				: tone === 'muted'
 					? theme.colors.textDim
 					: theme.colors.textMain;
 
 	const paddingClass =
-		variant === 'padded'
-			? 'px-2 py-1.5 rounded hover:bg-white/10'
-			: indent
-				? 'pl-8 pr-3 py-1.5 hover:bg-white/5'
-				: 'px-3 py-1.5 hover:bg-white/5';
+		variant === 'padded' ? 'px-2 py-1.5 rounded' : indent ? 'pl-8 pr-3 py-1.5' : 'px-3 py-1.5';
+	const hoverClass =
+		tone === 'danger'
+			? 'hover:bg-[var(--bg-sidebar)]'
+			: variant === 'padded'
+				? 'hover:bg-white/10'
+				: 'hover:bg-white/5';
 
 	return (
 		<button
@@ -229,7 +235,7 @@ export function ContextMenuItem({
 			aria-haspopup={ariaHasPopup}
 			onClick={onClick}
 			data-testid={testId}
-			className={`w-full text-left text-xs transition-colors flex items-center gap-2 disabled:opacity-40 disabled:cursor-default disabled:hover:bg-transparent ${paddingClass} ${className}`}
+			className={`w-full text-left text-xs transition-colors flex items-center gap-2 disabled:opacity-40 disabled:cursor-default disabled:hover:bg-transparent ${paddingClass} ${hoverClass} ${className}`}
 			style={{ color, ...style }}
 		>
 			{icon}

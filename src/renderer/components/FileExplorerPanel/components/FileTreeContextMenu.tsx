@@ -34,6 +34,7 @@ import type { Theme } from '../../../types';
 import type { ContextMenuState } from '../types';
 import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
 import { getBasename } from '../../../../shared/formatters';
+import { ContextMenuItem } from '../../ui/ContextMenu';
 import { ContextMenuHeader, contextMenuIconStyle } from '../../ui/ContextMenuHeader';
 
 interface FileTreeContextMenuProps {
@@ -283,14 +284,15 @@ export function FileTreeContextMenu({
 						)}
 						{stageForAutoRunButton}
 						<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />
-						<button
+						<ContextMenuItem
+							theme={theme}
+							tone="danger"
+							variant="padded"
 							onClick={onOpenDeleteMulti}
-							className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-							style={{ color: theme.colors.error }}
+							icon={<Trash2 className="w-3.5 h-3.5" />}
 						>
-							<Trash2 className="w-3.5 h-3.5" />
 							<span>Delete {selectedCount} items</span>
-						</button>
+						</ContextMenuItem>
 					</>
 				) : (
 					<>
@@ -538,14 +540,15 @@ export function FileTreeContextMenu({
 						</button>
 
 						{/* Delete option */}
-						<button
+						<ContextMenuItem
+							theme={theme}
+							tone="danger"
+							variant="padded"
 							onClick={onOpenDelete}
-							className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-							style={{ color: theme.colors.error }}
+							icon={<Trash2 className="w-3.5 h-3.5" />}
 						>
-							<Trash2 className="w-3.5 h-3.5" />
 							<span>Delete</span>
-						</button>
+						</ContextMenuItem>
 					</>
 				)}
 			</div>
