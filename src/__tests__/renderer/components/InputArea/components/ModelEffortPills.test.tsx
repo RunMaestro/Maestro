@@ -49,15 +49,20 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
-function renderModelMenu(menuAlign: 'start' | 'end', menuPlacement?: 'above' | 'below') {
+function renderModelMenu(
+	menuAlign: 'start' | 'end',
+	menuPlacement?: 'above' | 'below',
+	currentModel = 'opus',
+	onModelChange = vi.fn()
+) {
 	render(
 		<ModelEffortPills
 			isVisible
 			theme={mockTheme}
-			currentModel="opus"
+			currentModel={currentModel}
 			availableModels={['opus', 'sonnet']}
 			availableEfforts={[]}
-			onModelChange={vi.fn()}
+			onModelChange={onModelChange}
 			modelMenuOpen
 			setModelMenuOpen={vi.fn()}
 			modelMenuRef={createRef<HTMLDivElement>()}
@@ -77,6 +82,22 @@ function dragHandle(direction: string, dx: number, dy: number) {
 	fireEvent.mouseMove(document, { clientX: 500 + dx, clientY: 300 + dy });
 	fireEvent.mouseUp(document);
 }
+
+it('exposes the complete model ID on hover and applies the full typed replacement', () => {
+	const current = 'showcase/reasoning-model-with-an-extended-name-v3.1';
+	const next = 'showcase/reasoning-model-with-an-extended-name-v3.2';
+	const onChange = vi.fn();
+	renderModelMenu('start', 'above', current, onChange);
+	const trigger = screen.getByRole('button', { name: current });
+	expect(trigger.title).toContain(current);
+	expect(screen.getByRole('menuitemradio', { checked: true }).title).toBe(current);
+	fireEvent.change(screen.getByRole('textbox'), { target: { value: next } });
+	const apply = screen.getByRole('button', { name: `Use custom ID: ${next}` });
+	expect(apply.title).toContain(next);
+	fireEvent.click(apply);
+	expect(onChange).toHaveBeenCalledWith(next);
+	expect(document.activeElement).toBe(trigger);
+});
 
 describe('ModelEffortPills model menu resize', () => {
 	it('opens at its remembered size', () => {

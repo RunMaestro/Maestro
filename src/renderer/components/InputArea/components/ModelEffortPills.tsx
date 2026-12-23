@@ -14,6 +14,9 @@ import type React from 'react';
 import { Check, Gauge, RefreshCw, Search, Sparkles } from 'lucide-react';
 import type { Theme } from '../../../types';
 import { ShortcutHint, shortcutSuffix } from '../../ui/ShortcutHint';
+import { StartTruncatedText } from '../../ui/StartTruncatedText';
+import { turnPillStyles } from '../../ui/TurnSettingPills';
+import { composerPillClass } from '../../ChatComposer/composerToggle';
 import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
 import { isImeComposing } from '../../../utils/ime';
 import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
@@ -36,6 +39,7 @@ const MODEL_MENU_MIN_SIZE = { width: 260, height: 180 };
 const MENU_GAP = 6;
 /** Room kept between a menu and the window edge, as the position clamp keeps. */
 const MENU_VIEWPORT_PADDING = 8;
+const pickerClass = `${composerPillClass} flex gap-1 px-2 py-1 border-transparent aria-expanded:border-current`;
 
 /** The menu's edges, measured once it is placed, that stay put while it resizes. */
 interface PinnedEdges {
@@ -357,7 +361,8 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 		return null;
 	}
 
-	const displayedModel = currentModel || lastReportedModel;
+	const styles = turnPillStyles(theme.colors);
+	const displayedModel = currentModel || (studio ? lastReportedModel : undefined);
 	const modelLabel =
 		runOn ??
 		(studio
@@ -393,7 +398,6 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	const sourceFixedHere = runOn && !modelSources;
 	const menuRowProps: ModelMenuRowsProps = {
 		theme,
-		studio,
 		models: displayedModels,
 		filteredCount: filteredModels.length,
 		typedModel,
@@ -409,7 +413,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 			? `Model source: ${runOn}. Click to change${shortcutSuffix(shortcutKeys)}`
 			: isAutoModel(currentModel) && autoModelTitle
 				? `${autoModelTitle} Click to change${shortcutSuffix(shortcutKeys)}`
-				: `${modelPillTitle}${studio && displayedModel ? `: ${displayedModel}` : ''}${shortcutSuffix(shortcutKeys)}`;
+				: `${modelPillTitle}${displayedModel ? `: ${displayedModel}` : ''}${shortcutSuffix(shortcutKeys)}`;
 
 	return (
 		<>
@@ -427,12 +431,8 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 						}}
 						aria-haspopup="menu"
 						aria-expanded={modelMenuOpen}
-						className="flex max-w-full items-center gap-1 whitespace-nowrap text-2xs px-2 py-1 rounded-full cursor-pointer transition-all opacity-60 hover:opacity-100"
-						style={{
-							backgroundColor: `${theme.colors.accent}10`,
-							color: theme.colors.accent,
-							border: `1px solid ${theme.colors.accent}25`,
-						}}
+						className={`${pickerClass} max-w-full`}
+						style={styles.accent}
 						title={modelTitle}
 					>
 						<Sparkles className="w-3 h-3 shrink-0" />
@@ -478,13 +478,15 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 											type="button"
 											onClick={onRefreshModels}
 											disabled={refreshingModels}
-											className="flex items-center gap-1 font-sans rounded px-1 shrink-0 transition-opacity opacity-80 hover:opacity-100 disabled:cursor-default"
-											style={{ color: theme.colors.accent }}
+											className="flex items-center gap-1 font-sans rounded px-1 shrink-0 whitespace-nowrap focus-ring-inset enabled:hover:underline disabled:cursor-default disabled:opacity-60"
+											style={{ color: theme.colors.textMain }}
 											title="Re-read the model list (picks up newly installed models)"
 											aria-label="Refresh model list"
 											aria-busy={refreshingModels}
 										>
-											<RefreshCw className={`w-3 h-3 ${refreshingModels ? 'animate-spin' : ''}`} />
+											<RefreshCw
+												className={`w-3 h-3 ${refreshingModels ? 'motion-safe:animate-spin' : ''}`}
+											/>
 											<span>Refresh</span>
 										</button>
 									)
@@ -589,12 +591,8 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 						}}
 						aria-haspopup="menu"
 						aria-expanded={effortMenuOpen}
-						className="flex items-center gap-1 whitespace-nowrap text-2xs px-2 py-1 rounded-full cursor-pointer transition-all opacity-60 hover:opacity-100"
-						style={{
-							backgroundColor: `${theme.colors.warning}10`,
-							color: theme.colors.warning,
-							border: `1px solid ${theme.colors.warning}25`,
-						}}
+						className={pickerClass}
+						style={styles.warning}
 						title={`Change effort level${shortcutSuffix(shortcutKeys)}`}
 					>
 						<Gauge className="w-3 h-3 shrink-0" />
@@ -666,17 +664,14 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 												setEffortMenuOpen(false);
 												effortTriggerRef.current?.focus();
 											}}
-											className="w-full flex items-center gap-2 text-left px-3 py-1.5 text-xs whitespace-nowrap hover:bg-[var(--bg-hover-wash)] focus:bg-[var(--bg-hover-wash)] focus:outline-none transition-colors"
-											style={{
-												color: isSelected
+											className="w-full flex items-center gap-2 text-left px-3 py-1.5 text-xs whitespace-nowrap hover:bg-[var(--bg-hover-wash)] focus:bg-[var(--bg-hover-wash)] focus-ring-inset transition-colors"
+											style={
+												isSelected
 													? studio
-														? theme.colors.accent
-														: theme.colors.warning
-													: theme.colors.textMain,
-												backgroundColor: isSelected
-													? 'var(--studio-active, var(--bg-hover-wash))'
-													: undefined,
-											}}
+														? styles.accent
+														: styles.warning
+													: { color: theme.colors.textMain }
+											}
 										>
 											<span className="w-3.5 shrink-0 flex items-center justify-center">
 												{isSelected && <Check className="w-3 h-3" aria-hidden="true" />}
@@ -696,7 +691,6 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 
 interface ModelMenuRowsProps {
 	theme: Theme;
-	studio: boolean;
 	/** The provider's models left after the filter and the row cap, `''` for the agent default. */
 	models: readonly string[];
 	/** How many provider models the filter matched before the row cap. */
@@ -719,7 +713,6 @@ interface ModelMenuRowsProps {
  */
 function ModelMenuRows({
 	theme,
-	studio,
 	models,
 	filteredCount,
 	typedModel,
@@ -731,6 +724,7 @@ function ModelMenuRows({
 	sourceMenu,
 }: ModelMenuRowsProps) {
 	const selectedSpec = sourceMenu?.selectedSpec ?? null;
+	const { accent } = turnPillStyles(theme.colors);
 	const groups = sourceMenu?.groups ?? [];
 	const header = (label: string) => (
 		<div
@@ -751,7 +745,6 @@ function ModelMenuRows({
 			value?: string;
 			idx?: number;
 			highlighted?: boolean;
-			wrap?: boolean;
 		}
 	) => (
 		<button
@@ -764,26 +757,23 @@ function ModelMenuRows({
 			data-value={extra?.value}
 			onMouseEnter={extra?.idx !== undefined ? () => onHighlight(extra.idx!) : undefined}
 			onClick={onClick}
-			className="w-full flex items-center gap-2 text-left px-3 py-1.5 text-xs font-mono hover:bg-[var(--bg-hover-wash)] transition-colors"
-			style={{
-				color: chosen ? theme.colors.accent : theme.colors.textMain,
-				backgroundColor:
-					chosen || extra?.highlighted ? 'var(--studio-active, var(--bg-hover-wash))' : undefined,
-			}}
+			className="w-full flex items-center gap-2 text-left px-3 py-1.5 text-xs font-mono whitespace-nowrap hover:bg-[var(--bg-hover-wash)] transition-colors"
+			style={
+				chosen
+					? accent
+					: {
+							color: theme.colors.textMain,
+							backgroundColor: extra?.highlighted
+								? 'var(--studio-active, var(--bg-hover-wash))'
+								: undefined,
+						}
+			}
 			title={extra?.title ?? label}
 		>
 			<span className="w-3.5 shrink-0 flex items-center justify-center">
 				{chosen && <Check className="w-3 h-3" aria-hidden="true" />}
 			</span>
-			<span
-				className={
-					extra?.wrap
-						? 'min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]'
-						: 'truncate flex-1'
-				}
-			>
-				{label}
-			</span>
+			<span className="truncate flex-1">{label}</span>
 		</button>
 	);
 	return (
@@ -800,7 +790,6 @@ function ModelMenuRows({
 						title: isAutoModel(model) ? autoModelTitle : model || '(default)',
 						idx,
 						highlighted: idx === highlightedIdx,
-						wrap: studio && chosen,
 					}
 				);
 			})}
@@ -836,10 +825,11 @@ function ModelMenuRows({
 				<button
 					type="button"
 					onClick={() => onProviderModel(typedModel.trim())}
-					className="w-full text-left px-3 py-2 text-xs font-mono hover:bg-[var(--bg-hover-wash)] transition-colors"
-					style={{ color: theme.colors.accent }}
+					className="flex w-full items-center gap-1 whitespace-nowrap text-left px-3 py-2 text-xs font-mono focus-ring-inset hover:shadow-[inset_0_0_0_1px_currentColor]"
+					style={accent}
+					title={typedModel.trim()}
 				>
-					Use custom ID: {typedModel.trim()}
+					Use custom ID: <StartTruncatedText title={null}>{typedModel.trim()}</StartTruncatedText>
 				</button>
 			)}
 		</>
