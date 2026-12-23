@@ -163,7 +163,12 @@ describe('recall commands', () => {
 				success: true,
 				hits: [hit()],
 				totalMatches: 1,
-				tabHits: [tabHit(), tabHit({ tabId: 'tab-9', state: 'open', tabName: 'Deploy' })],
+				// Pin the open tab older than the History hit: both fixtures read Date.now(),
+				// so an unpinned order flips on a millisecond.
+				tabHits: [
+					tabHit(),
+					tabHit({ tabId: 'tab-9', state: 'open', tabName: 'Deploy', lastActivity: 1_000 }),
+				],
 				totalTabMatches: 2,
 			});
 			await recallSearch(['deploy'], {});
