@@ -350,7 +350,7 @@ describe('planSessionTurn with explicit prompt-file delivery', () => {
 		expect(fs.readdirSync(scratch.dir)).toEqual([]);
 	});
 
-	it.each(['omp', 'claude-code', 'codex'])(
+	it.each(['omp', 'codex'])(
 		'keeps %s legacy text delivery without creating an artifact',
 		async (agentId) => {
 			const prompt = 'ordinary provider prompt';
@@ -363,6 +363,16 @@ describe('planSessionTurn with explicit prompt-file delivery', () => {
 			expect(fs.readdirSync(scratch.dir)).toEqual([]);
 		}
 	);
+
+	it('sends a claude-code prompt over stdin without creating an artifact', async () => {
+		const prompt = 'ordinary provider prompt';
+		const { spec } = await plan({ agentId: 'claude-code', prompt });
+
+		expect(spec.args).not.toContain(prompt);
+		expect(spec.stdin).toBe(prompt);
+		expect(spec.promptArtifact).toBeUndefined();
+		expect(fs.readdirSync(scratch.dir)).toEqual([]);
+	});
 });
 
 describe('planSessionTurn on Windows with an npm .cmd shim', () => {
