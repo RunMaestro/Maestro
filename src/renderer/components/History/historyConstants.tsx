@@ -3,7 +3,7 @@ import { Bot, User, Zap, MessagesSquare } from 'lucide-react';
 import type { Theme, HistoryEntryType } from '../../types';
 import { CUE_COLOR } from '../../../shared/cue-pipeline-types';
 import { AGENT_COLOR } from '../../../shared/crossAgentTypes';
-import { readableTextOn, transparentize } from '../../../shared/colorContrast';
+import { tintedPillColors } from '../../../shared/colorContrast';
 
 // Double checkmark SVG component for validated entries
 export const DoubleCheck = ({
@@ -53,18 +53,7 @@ export { CUE_COLOR };
 // can use it too) and re-exported here for History consumers, mirroring CUE_COLOR.
 export { AGENT_COLOR };
 
-/**
- * Tinted pill scheme from one hex color: faint fill, full-strength text, and a
- * border between the two. Every history type pill (AI and group chat) uses it.
- */
-export const tintedPillColors = (color: string, surface?: string) => {
-	const bg = surface ? transparentize(color, surface, 0x20 / 255) : color + '20';
-	return {
-		bg,
-		text: surface ? readableTextOn(color, [bg]) : color,
-		border: color + '40',
-	};
-};
+export { tintedPillColors };
 
 // A row selection or hover must not change the contrast of its type label.
 // Share the opaque fills across the filters, virtualized rows and detail modal.

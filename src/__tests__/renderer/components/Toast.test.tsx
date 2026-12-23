@@ -6,6 +6,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { ToastContainer } from '../../../renderer/components/Toast';
+import { THEMES } from '../../../renderer/constants/themes';
+import { AA_CONTRAST, contrastRatio, cssColorToHex } from '../../../shared/colorContrast';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import type { Toast } from '../../../renderer/stores/notificationStore';
 import { mockTheme } from '../../helpers/mockTheme';
@@ -37,6 +39,55 @@ describe('Toast action buttons', () => {
 
 	afterEach(() => {
 		vi.useRealTimers();
+	});
+
+	it('keeps toast context and actions readable across all palettes', () => {
+		setStoreToasts([
+			createMockToast({
+				group: 'Reports',
+				tabName: 'Summary',
+				actionLabel: 'Open report',
+				actionUrl: 'https://example.com/report',
+				actions: [{ label: 'Copy path', action: { kind: 'copy-text', text: 'report.csv' } }],
+			}),
+		]);
+		const { rerender } = render(<ToastContainer theme={THEMES.dracula} />);
+		for (const theme of Object.values(THEMES)) {
+			rerender(<ToastContainer theme={theme} />);
+			const link = screen.getByText('Open report').closest('button')!;
+			const ink = cssColorToHex(getComputedStyle(link).color);
+			if (!ink) throw new Error(`Missing link color in ${theme.id}`);
+			expect(contrastRatio(ink, theme.colors.bgSidebar), theme.id).toBeGreaterThanOrEqual(
+				AA_CONTRAST
+			);
+			for (const label of ['Reports', 'Summary', 'Copy path']) {
+				const style = getComputedStyle(screen.getByText(label));
+				const text = cssColorToHex(style.color);
+				const fill = cssColorToHex(style.backgroundColor);
+				if (!text || !fill) throw new Error(`Expected opaque ${label} colors in ${theme.id}`);
+				expect(contrastRatio(text, fill), `${theme.id} ${label}`).toBeGreaterThanOrEqual(
+					AA_CONTRAST
+				);
+			}
+		}
+	});
+
+	it('exposes full labels when the group, link and action need to truncate', () => {
+		const group = 'Monthly Activity and Release Reports for the Engineering Team';
+		const actionUrl = 'https://example.com/report/2026/12/monthly-report-for-all-projects';
+		const label = 'Reveal the full report in the output directory';
+		setStoreToasts([
+			createMockToast({
+				group,
+				actionUrl,
+				actions: [{ label, action: { kind: 'reveal-path', path: 'report.csv' } }],
+			}),
+		]);
+		render(<ToastContainer theme={mockTheme} />);
+		expect(screen.getByText(group)).toHaveAttribute('title', group);
+		for (const name of [actionUrl, label]) {
+			expect(screen.getByRole('button', { name })).toHaveAttribute('title', name);
+		}
 	});
 
 	it('renders each button and runs its action without dismissing the toast', () => {
