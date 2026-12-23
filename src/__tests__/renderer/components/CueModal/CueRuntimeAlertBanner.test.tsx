@@ -2,6 +2,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, renderHook, act } from '@testing-library/react';
 import { CueRuntimeAlertBanner } from '../../../../renderer/components/CueModal/CueRuntimeAlertBanner';
 import { CueSafetyHeaderPill } from '../../../../renderer/components/CueModal/CueSafetyHeaderPill';
+import { CueModalHeader } from '../../../../renderer/components/CueModal/CueModalHeader';
+import { AA_CONTRAST, contrastRatio, cssColorToHex } from '../../../../shared/colorContrast';
+import { THEMES } from '../../../../shared/themes';
 import { ActivityLog } from '../../../../renderer/components/CueModal/ActivityLog';
 import { useCuePolicyNotifications } from '../../../../renderer/hooks/cue/useCuePolicyNotifications';
 import { useModalStore } from '../../../../renderer/stores/modalStore';
@@ -276,6 +279,50 @@ describe('CueRuntimeAlertBanner', () => {
 	});
 });
 
+describe('CueModalHeader', () => {
+	it('keeps Safety and its capped count readable as selection and severity change', () => {
+		const props = {
+			setActiveTab: vi.fn(),
+			isEnabled: true,
+			toggling: false,
+			handleToggle: vi.fn(),
+			onOpenHelp: vi.fn(),
+			onClose: vi.fn(),
+			safetyAttentionCount: 104,
+		};
+		const { rerender } = render(
+			<CueModalHeader {...props} theme={THEMES.dracula} activeTab="activity" />
+		);
+		const badge = screen.getByTestId('cue-safety-tab-badge');
+		expect(badge).toHaveAccessibleName('104 open safety items');
+		fireEvent.click(badge);
+		expect(props.setActiveTab).toHaveBeenCalledWith('safety');
+
+		for (const theme of Object.values(THEMES)) {
+			for (const critical of [false, true]) {
+				rerender(
+					<CueModalHeader
+						{...props}
+						theme={theme}
+						activeTab="safety"
+						safetyAttentionCritical={critical}
+					/>
+				);
+				const selected = screen.getByRole('tab', { selected: true });
+				expect(selected).toContainElement(badge);
+				for (const element of [selected, badge]) {
+					const { color, backgroundColor } = getComputedStyle(element);
+					const fg = cssColorToHex(color);
+					const bg = cssColorToHex(backgroundColor);
+					expect(fg).toBeTruthy();
+					expect(bg).toBeTruthy();
+					expect(contrastRatio(fg!, bg!), theme.id).toBeGreaterThanOrEqual(AA_CONTRAST);
+				}
+			}
+		}
+	});
+});
+
 describe('CueSafetyHeaderPill', () => {
 	it('shows calm preset pill when clean, amber overrides pill when waivers active, and red pending pill', () => {
 		const onOpenSafety = vi.fn();
@@ -332,7 +379,64 @@ describe('CueSafetyHeaderPill', () => {
 	});
 });
 
-describe('ActivityLog policy statuses', () => {
+describe('ActivityLog statuses', () => {
+	it('keeps run outcomes readable in the table, on hover and in expanded errors', () => {
+		const log = (['failed', 'completed', 'stopped', 'gated'] as const).map(
+			(status): CueRunResult => ({
+				runId: status,
+				sessionId: 's1',
+				sessionName: 'Showcase',
+				subscriptionName: 'review',
+				event: {
+					id: status,
+					type: 'cli.trigger',
+					timestamp: new Date(NOW).toISOString(),
+					triggerName: 'review',
+					payload: {},
+				},
+				status,
+				stdout: '',
+				stderr: status === 'failed' ? 'Report unavailable' : '',
+				exitCode: status === 'failed' ? 1 : 0,
+				durationMs: 45000,
+				startedAt: new Date(NOW).toISOString(),
+				endedAt: new Date(NOW + 45000).toISOString(),
+			})
+		);
+		const props = {
+			log,
+			subscriptionPipelineMap: new Map(),
+			searchQuery: '',
+			setSearchQuery: vi.fn(),
+			searchInputRef: { current: null },
+		};
+		const { rerender } = render(<ActivityLog {...props} theme={THEMES.dracula} />);
+		fireEvent.click(screen.getByText(/failed ✗/));
+		for (const theme of Object.values(THEMES)) {
+			rerender(<ActivityLog {...props} theme={theme} />);
+			const { bgActivity, bgMain } = theme.colors;
+			const check = (element: HTMLElement, ...surfaces: string[]) => {
+				const fg = cssColorToHex(getComputedStyle(element).color);
+				expect(fg).toBeTruthy();
+				for (const bg of surfaces) {
+					expect(
+						contrastRatio(fg!, bg),
+						`${theme.id} ${element.textContent}`
+					).toBeGreaterThanOrEqual(AA_CONTRAST);
+				}
+			};
+			for (const label of [/failed ✗/, /completed in/, 'stopped', 'gated']) {
+				check(screen.getByText(label), bgActivity, bgMain);
+			}
+			check(screen.getByText('1'), bgMain);
+			check(screen.getByText('Errors'), bgMain);
+			const message = screen.getByText('Report unavailable');
+			const fill = cssColorToHex(getComputedStyle(message).backgroundColor);
+			expect(fill).toBeTruthy();
+			check(message, fill!);
+		}
+	});
+
 	it('renders paused_policy ("Paused by Guardrail") and blocked_policy ("Blocked by Policy") with linked policyReceiptId', () => {
 		const onOpenReceipt = vi.fn();
 		const baseEvent = {

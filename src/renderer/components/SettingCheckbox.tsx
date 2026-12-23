@@ -57,11 +57,7 @@ export function SettingCheckbox({
 					<div className="font-medium" style={{ color: theme.colors.textMain }}>
 						{title}
 					</div>
-					{description && (
-						<div className="text-xs opacity-50 mt-0.5" style={{ color: theme.colors.textDim }}>
-							{description}
-						</div>
-					)}
+					{description && <div className="text-xs opacity-70 mt-0.5">{description}</div>}
 				</div>
 				<ToggleSwitch checked={checked} onChange={onChange} theme={theme} ariaLabel={title} />
 			</div>

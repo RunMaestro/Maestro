@@ -1,6 +1,7 @@
 import { memo } from 'react';
 import { FileText, CheckSquare, Play, FolderOpen, RefreshCw } from 'lucide-react';
 import type { Theme } from '../../types';
+import { readableTextOn } from '../../../shared/colorContrast';
 import { EmptyStateArt } from '../ui/EmptyStatePlaceholder';
 import { PATRON_ART } from '../../constants/patronArt';
 
@@ -100,9 +101,12 @@ export const EmptyFolderState = memo(function EmptyFolderState({
 	onRefresh,
 	onOpenSetup,
 }: EmptyFolderStateProps) {
+	const actionClass =
+		'flex items-center gap-1.5 whitespace-nowrap px-3 py-2 rounded text-sm enabled:hover:ring-1 enabled:hover:ring-inset enabled:hover:ring-current disabled:opacity-50 disabled:cursor-not-allowed';
+
 	return (
 		<div
-			className="h-full flex flex-col items-center justify-center text-center px-6"
+			className="min-h-full flex flex-col items-center justify-center text-center px-3 py-2"
 			style={{ color: theme.colors.textDim }}
 		>
 			<EmptyStateArt src={PATRON_ART.autorun} className="mb-4" />
@@ -115,30 +119,32 @@ export const EmptyFolderState = memo(function EmptyFolderState({
 			<p className="mb-6 max-w-xs text-xs" style={{ color: theme.colors.textDim }}>
 				Create a markdown file in the folder to get started, or change to a different folder.
 			</p>
-			<div className="flex gap-3">
+			<div className="flex flex-wrap justify-center gap-2">
 				<button
 					onClick={isRefreshingEmpty ? undefined : onRefresh}
 					disabled={isRefreshingEmpty}
 					aria-busy={isRefreshingEmpty}
-					className={`flex items-center gap-2 px-4 py-2 rounded text-sm transition-colors ${isRefreshingEmpty ? 'opacity-50 cursor-not-allowed' : 'hover:opacity-90'}`}
+					className={actionClass}
 					style={{
 						backgroundColor: 'transparent',
 						color: theme.colors.textMain,
 						border: `1px solid ${theme.colors.border}`,
 					}}
 				>
-					<RefreshCw className={`w-4 h-4 ${isRefreshingEmpty ? 'animate-spin' : ''}`} />
+					<RefreshCw
+						className={`w-4 h-4 shrink-0 ${isRefreshingEmpty ? 'motion-safe:animate-spin' : ''}`}
+					/>
 					Refresh
 				</button>
 				<button
 					onClick={onOpenSetup}
-					className="flex items-center gap-2 px-4 py-2 rounded text-sm transition-colors hover:opacity-90"
+					className={actionClass}
 					style={{
 						backgroundColor: theme.colors.accent,
-						color: theme.colors.accentForeground,
+						color: readableTextOn(theme.colors.accentForeground, [theme.colors.accent]),
 					}}
 				>
-					<FolderOpen className="w-4 h-4" />
+					<FolderOpen className="w-4 h-4 shrink-0" />
 					Change Folder
 				</button>
 			</div>

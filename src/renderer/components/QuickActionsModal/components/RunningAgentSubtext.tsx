@@ -32,7 +32,7 @@ export const RunningAgentSubtext = memo(function RunningAgentSubtext({
 		<span
 			className="text-2xs truncate"
 			style={{
-				color: isSelected ? theme.colors.accentForeground : getStatusColor(info.state, theme),
+				color: isSelected ? 'inherit' : getStatusColor(info.state, theme),
 			}}
 		>
 			{parts.join(' · ')}

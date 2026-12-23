@@ -65,6 +65,7 @@ import {
 import { usePressAndHold } from '../../hooks/utils/usePressAndHold';
 import { Z_LAYERS } from '../../constants/zLayers';
 import { HoverTooltip } from '../ui/HoverTooltip';
+import { modalTabStyle } from '../ui/ModalTabStrip';
 
 /** The mode button's face, and what each mode means, in the words of its tooltip. */
 const LISTEN_MODE_FACE: Record<VoiceListenMode, { icon: LucideIcon; hint: string }> = {
@@ -218,7 +219,7 @@ export function VoiceHudControls({
 						endPress();
 					}}
 					onBlur={pushToTalk ? endPress : undefined}
-					className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium focus:outline-none focus-visible:ring-2 transition-colors"
+					className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium whitespace-nowrap focus-ring transition-colors"
 					style={{
 						backgroundColor: lit ? theme.colors.accent : 'transparent',
 						color: lit ? onAccent : theme.colors.textMain,
@@ -261,11 +262,8 @@ export function VoiceHudControls({
 					aria-expanded={waitPickerOpen}
 					disabled={pushToTalk || !sendWait}
 					onClick={onToggleWaitPicker}
-					className="flex items-center gap-1 px-1 py-1 rounded text-2xs tabular-nums focus:outline-none focus-visible:ring-2 disabled:opacity-40 disabled:pointer-events-none hover:bg-white/10 transition-colors"
-					style={{
-						color:
-							waitPickerOpen || sendWait?.overridden ? theme.colors.accent : theme.colors.textDim,
-					}}
+					className="flex items-center gap-1 p-1 rounded text-2xs tabular-nums whitespace-nowrap focus-ring [--focus-ring-color:currentColor] disabled:opacity-40 disabled:pointer-events-none hover:outline hover:outline-1"
+					style={modalTabStyle(theme.colors, waitPickerOpen || !!sendWait?.overridden)}
 				>
 					<Timer className="w-3.5 h-3.5" />
 					{waitText && <span>{waitText}</span>}
@@ -362,8 +360,8 @@ function IconControl({
 				// `disabled:pointer-events-none` hands the hover to the tooltip's wrapper:
 				// a disabled button swallows mouse events, so without it the one control
 				// most in need of an explanation would show none.
-				className="p-1 rounded focus:outline-none focus-visible:ring-2 disabled:opacity-40 disabled:pointer-events-none hover:bg-white/10 transition-colors"
-				style={{ color: pressed ? theme.colors.accent : theme.colors.textDim }}
+				className="p-1 rounded focus-ring [--focus-ring-color:currentColor] disabled:opacity-40 disabled:pointer-events-none hover:outline hover:outline-1"
+				style={modalTabStyle(theme.colors, !!pressed)}
 			>
 				<Icon className="w-3.5 h-3.5" />
 			</button>

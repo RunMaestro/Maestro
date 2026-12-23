@@ -41,7 +41,7 @@ export const mockThemeColors: ThemeColors = {
 	bgTitleBar: '#191a21',
 	border: '#44475a',
 	textMain: '#f8f8f2',
-	textDim: '#6272a4',
+	textDim: '#98a7ce',
 	accent: '#bd93f9',
 	accentDim: 'rgba(189, 147, 249, 0.2)',
 	accentText: '#ff79c6',

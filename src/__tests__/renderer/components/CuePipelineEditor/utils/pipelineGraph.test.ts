@@ -9,6 +9,12 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import {
+	EVENT_COLORS,
+	triggerNodeColors,
+} from '../../../../../renderer/components/CuePipelineEditor/cueEventConstants';
+import { AA_CONTRAST, AA_LARGE_CONTRAST, contrastRatio } from '../../../../../shared/colorContrast';
+import { THEMES } from '../../../../../shared/themes';
+import {
 	convertToReactFlowNodes,
 	convertToReactFlowEdges,
 	computePipelineYOffsets,
@@ -26,6 +32,33 @@ import type {
 	TriggerNodeData,
 	AgentNodeData,
 } from '../../../../../shared/cue-pipeline-types';
+
+describe('Trigger node contrast', () => {
+	it('keeps text and controls legible for every trigger and theme', () => {
+		for (const theme of Object.values(THEMES)) {
+			for (const [event, accent] of Object.entries(EVENT_COLORS)) {
+				const { fill, label, summary, onAccent, gear, play, running } = triggerNodeColors(
+					accent,
+					theme.colors
+				);
+				const context = `${theme.id} ${event}`;
+				for (const [name, color] of Object.entries({ label, summary })) {
+					expect(contrastRatio(color, fill), `${context} ${name}`).toBeGreaterThanOrEqual(
+						AA_CONTRAST
+					);
+				}
+				expect(contrastRatio(onAccent, accent), `${context} count`).toBeGreaterThanOrEqual(
+					AA_CONTRAST
+				);
+				for (const [name, color] of Object.entries({ gear, play, running })) {
+					expect(contrastRatio(color, fill), `${context} ${name}`).toBeGreaterThanOrEqual(
+						AA_LARGE_CONTRAST
+					);
+				}
+			}
+		}
+	});
+});
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 

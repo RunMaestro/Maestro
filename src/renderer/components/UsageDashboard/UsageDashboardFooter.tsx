@@ -4,13 +4,9 @@
  * The dashboard's status bar: what range is loaded (left), a per-tab readout of
  * what you are actually looking at (center), and the escape hatch (right).
  *
- * Split out of the modal because the center slot reads the footer-summary
- * context, and a component cannot consume a context it provides itself.
- *
- * Laid out as three equal columns rather than a flex row so the center line is
- * centered against the WINDOW, not against whatever the left cell happens to
- * weigh once the database-size chip appears. Every cell truncates, so a long
- * summary is clipped instead of shoving the Esc hint off the edge.
+ * Equal outer tracks keep the summary centered against the window. Give it
+ * up to half the row when there is room for the range and database size
+ * on each side. Narrow windows keep roughly a third for each cell.
  */
 
 import { memo } from 'react';
@@ -68,7 +64,6 @@ export const UsageDashboardFooter = memo(function UsageDashboardFooter({
 				{databaseSizeLabel && (
 					<span
 						className="flex items-center gap-1 flex-shrink-0"
-						style={{ opacity: 0.7 }}
 						title="Stats database size"
 						data-testid="database-size-indicator"
 					>
@@ -82,8 +77,10 @@ export const UsageDashboardFooter = memo(function UsageDashboardFooter({
 
 	return (
 		<div
-			className="px-6 py-3 border-t grid grid-cols-3 items-center gap-4 text-xs flex-shrink-0"
+			className="px-6 py-3 border-t grid items-center gap-4 text-xs flex-shrink-0"
 			style={{
+				gridTemplateColumns:
+					'minmax(0, 1fr) fit-content(clamp(32%, 100% - 34rem, 50%)) minmax(0, 1fr)',
 				borderColor: theme.colors.border,
 				color: theme.colors.textDim,
 			}}
@@ -93,7 +90,6 @@ export const UsageDashboardFooter = memo(function UsageDashboardFooter({
 				{databaseSizeLabel && (
 					<span
 						className="flex items-center gap-1 flex-shrink-0"
-						style={{ opacity: 0.7 }}
 						title="Stats database size"
 						data-testid="database-size-indicator"
 					>
@@ -106,8 +102,7 @@ export const UsageDashboardFooter = memo(function UsageDashboardFooter({
 			<div className="min-w-0 text-center">
 				{summary && (
 					<span
-						className="truncate inline-block max-w-full"
-						style={{ opacity: 0.85 }}
+						className="truncate block"
 						title={summary}
 						data-testid="usage-dashboard-footer-summary"
 					>
@@ -117,11 +112,7 @@ export const UsageDashboardFooter = memo(function UsageDashboardFooter({
 			</div>
 
 			<div className="min-w-0 text-right">
-				<span
-					className="truncate inline-block max-w-full"
-					style={{ opacity: 0.7 }}
-					data-shortcut-hint=""
-				>
+				<span className="truncate block" data-shortcut-hint="">
 					Press Esc to close
 				</span>
 			</div>

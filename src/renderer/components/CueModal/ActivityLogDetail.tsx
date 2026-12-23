@@ -23,7 +23,12 @@ import {
 	type CueInjectionRecord,
 } from '../../../shared/cue/injection-screen';
 import { isCueRunBlocked } from '../../../shared/cue/contracts';
-import { cleanStderrForDisplay, formatDuration, formatPayloadEntries } from './cueModalUtils';
+import {
+	type activityLogColors,
+	cleanStderrForDisplay,
+	formatDuration,
+	formatPayloadEntries,
+} from './cueModalUtils';
 
 /** What each gate outcome is called in the detail view. */
 const GATE_OUTCOME_LABEL: Record<CueGateRecord['outcome'], string> = {
@@ -42,19 +47,28 @@ const INJECTION_OUTCOME_LABEL: Record<CueInjectionRecord['outcome'], string> = {
 };
 
 /** The color an injection screen outcome is drawn in. */
-function injectionOutcomeColor(outcome: CueInjectionRecord['outcome'], theme: Theme): string {
-	if (outcome === 'blocked') return theme.colors.error;
-	if (outcome === 'ran-unscreened' || outcome === 'held') return theme.colors.warning;
-	return theme.colors.textMain;
+function injectionOutcomeColor(
+	outcome: CueInjectionRecord['outcome'],
+	statusColors: ActivityLogDetailProps['statusColors']
+): string {
+	if (outcome === 'blocked') return statusColors.error;
+	if (outcome === 'ran-unscreened' || outcome === 'held') return statusColors.warning;
+	return statusColors.textMain;
 }
 
 interface ActivityLogDetailProps {
 	entry: CueRunResult;
 	theme: Theme;
+	statusColors: ReturnType<typeof activityLogColors>;
 	onOpenPolicyReceipt?: (receiptId: string) => void;
 }
 
-export function ActivityLogDetail({ entry, theme, onOpenPolicyReceipt }: ActivityLogDetailProps) {
+export function ActivityLogDetail({
+	entry,
+	theme,
+	statusColors,
+	onOpenPolicyReceipt,
+}: ActivityLogDetailProps) {
 	const payloadEntries = formatPayloadEntries(entry.event.payload);
 	const gate = readCueGateRecord(entry.event.payload);
 	const injection = readCueInjectionRecord(entry.event.payload);
@@ -87,20 +101,18 @@ export function ActivityLogDetail({ entry, theme, onOpenPolicyReceipt }: Activit
 				<div
 					className="rounded px-2.5 py-2 flex flex-wrap items-center justify-between gap-2 border"
 					style={{
-						backgroundColor: isPolicyBlocked
-							? `${theme.colors.error}15`
-							: `${theme.colors.warning}15`,
+						backgroundColor: isPolicyBlocked ? statusColors.errorFill : statusColors.warningFill,
 						borderColor: isPolicyBlocked ? `${theme.colors.error}60` : `${theme.colors.warning}60`,
 					}}
 					data-testid="activity-policy-detail"
 				>
 					<div className="flex flex-wrap items-center gap-2 min-w-0">
 						{isPolicyBlocked ? (
-							<ShieldAlert className="w-3.5 h-3.5 shrink-0" style={{ color: theme.colors.error }} />
+							<ShieldAlert className="w-3.5 h-3.5 shrink-0" style={{ color: statusColors.error }} />
 						) : isPolicyPaused ? (
 							<PauseCircle
 								className="w-3.5 h-3.5 shrink-0"
-								style={{ color: theme.colors.warning }}
+								style={{ color: statusColors.warning }}
 							/>
 						) : (
 							<FileCheck className="w-3.5 h-3.5 shrink-0" style={{ color: theme.colors.accent }} />
@@ -109,9 +121,9 @@ export function ActivityLogDetail({ entry, theme, onOpenPolicyReceipt }: Activit
 							className="font-semibold"
 							style={{
 								color: isPolicyBlocked
-									? theme.colors.error
+									? statusColors.error
 									: isPolicyPaused
-										? theme.colors.warning
+										? statusColors.warning
 										: theme.colors.textMain,
 							}}
 						>
@@ -149,11 +161,11 @@ export function ActivityLogDetail({ entry, theme, onOpenPolicyReceipt }: Activit
 						<button
 							type="button"
 							onClick={() => onOpenPolicyReceipt(receiptId)}
-							className="px-2 py-0.5 rounded text-2xs font-medium border transition-colors hover:opacity-90 cursor-pointer"
+							className="px-2 py-0.5 rounded text-2xs font-medium border whitespace-nowrap hover:underline cursor-pointer"
 							style={{
 								backgroundColor: theme.colors.bgMain,
 								borderColor: theme.colors.border,
-								color: theme.colors.accent,
+								color: statusColors.accent,
 							}}
 						>
 							View in Safety Audit
@@ -188,9 +200,9 @@ export function ActivityLogDetail({ entry, theme, onOpenPolicyReceipt }: Activit
 						style={{
 							color:
 								entry.exitCode === 0
-									? theme.colors.success
+									? statusColors.success
 									: entry.exitCode != null
-										? theme.colors.error
+										? statusColors.error
 										: theme.colors.textDim,
 						}}
 					>
@@ -216,7 +228,7 @@ export function ActivityLogDetail({ entry, theme, onOpenPolicyReceipt }: Activit
 						<Filter
 							className="w-3 h-3"
 							style={{
-								color: gate.outcome === 'ran-unchecked' ? theme.colors.warning : CUE_COLOR,
+								color: gate.outcome === 'ran-unchecked' ? statusColors.warning : CUE_COLOR,
 							}}
 						/>
 						<span style={{ color: theme.colors.textDim }}>Gate</span>
@@ -224,7 +236,7 @@ export function ActivityLogDetail({ entry, theme, onOpenPolicyReceipt }: Activit
 							className="normal-case tracking-normal font-normal"
 							style={{
 								color:
-									gate.outcome === 'ran-unchecked' ? theme.colors.warning : theme.colors.textMain,
+									gate.outcome === 'ran-unchecked' ? statusColors.warning : theme.colors.textMain,
 							}}
 						>
 							{GATE_OUTCOME_LABEL[gate.outcome]}
@@ -251,13 +263,15 @@ export function ActivityLogDetail({ entry, theme, onOpenPolicyReceipt }: Activit
 								color:
 									injection.outcome === 'clean'
 										? CUE_COLOR
-										: injectionOutcomeColor(injection.outcome, theme),
+										: injectionOutcomeColor(injection.outcome, statusColors),
 							}}
 						/>
 						<span style={{ color: theme.colors.textDim }}>Injection screen</span>
 						<span
 							className="normal-case tracking-normal font-normal"
-							style={{ color: injectionOutcomeColor(injection.outcome, theme) }}
+							style={{
+								color: injectionOutcomeColor(injection.outcome, statusColors),
+							}}
 						>
 							{INJECTION_OUTCOME_LABEL[injection.outcome]}
 						</span>
@@ -322,12 +336,12 @@ export function ActivityLogDetail({ entry, theme, onOpenPolicyReceipt }: Activit
 			{hasStderr && (
 				<div>
 					<div className="flex items-center gap-1 text-2xs font-bold uppercase tracking-wider mb-1">
-						<AlertTriangle className="w-3 h-3" style={{ color: theme.colors.error }} />
-						<span style={{ color: theme.colors.error }}>Errors</span>
+						<AlertTriangle className="w-3 h-3" style={{ color: statusColors.error }} />
+						<span style={{ color: statusColors.error }}>Errors</span>
 					</div>
 					<pre
 						className="rounded px-2 py-1.5 text-xs-plus max-h-32 overflow-y-auto whitespace-pre-wrap break-all"
-						style={{ backgroundColor: `${theme.colors.error}10`, color: theme.colors.error }}
+						style={{ backgroundColor: statusColors.errorFill, color: statusColors.error }}
 					>
 						{displayStderr.slice(-3000)}
 					</pre>

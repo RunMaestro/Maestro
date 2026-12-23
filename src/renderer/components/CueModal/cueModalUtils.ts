@@ -6,10 +6,46 @@
 
 import type { CuePipeline, CueGraphSession } from '../../../shared/cue-pipeline-types';
 import type { CueSessionStatus } from '../../../shared/cue/contracts';
+import type { ThemeColors } from '../../../shared/theme-types';
+import { readableTextOn, transparentize } from '../../../shared/colorContrast';
 import { formatDurationHuman } from '../../../shared/formatters';
 import { CUE_GATE_PAYLOAD_KEY } from '../../../shared/cue/gate';
 import { CUE_INJECTION_PAYLOAD_KEY } from '../../../shared/cue/injection-screen';
 import { triggerGroupKey } from '../../../shared/cue/trigger-group-key';
+
+/** A status appears on both the tinted badge and the plain row underneath. */
+export function pipelineHealthColors(colors: ThemeColors) {
+	const badge = (tint: string) => {
+		const fill = transparentize(tint, colors.bgActivity, 0x20 / 255);
+		return { tint, fill, text: readableTextOn(tint, [fill, colors.bgActivity]) };
+	};
+	const quiet = badge(colors.textDim);
+	return {
+		running: badge(colors.accent),
+		invalid: badge(colors.warning),
+		failing: badge(colors.error),
+		healthy: badge(colors.success),
+		idle: quiet,
+		disabled: quiet,
+	};
+}
+
+/** Rows sit on bgActivity. Hover and expanded details both use bgMain. */
+export function activityLogColors(colors: ThemeColors) {
+	const surfaces = [colors.bgActivity, colors.bgMain];
+	const errorFill = transparentize(colors.error, colors.bgMain, 0.08);
+	const warningFill = transparentize(colors.warning, colors.bgMain, 0.08);
+	return {
+		errorFill,
+		warningFill,
+		error: readableTextOn(colors.error, [...surfaces, errorFill]),
+		warning: readableTextOn(colors.warning, [...surfaces, warningFill]),
+		success: readableTextOn(colors.success, surfaces),
+		dim: readableTextOn(colors.textDim, surfaces),
+		textMain: colors.textMain,
+		accent: readableTextOn(colors.accent, [colors.bgMain]),
+	};
+}
 
 export function formatRelativeTime(dateStr?: string): string {
 	if (!dateStr) return '-';

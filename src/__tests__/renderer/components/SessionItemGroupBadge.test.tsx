@@ -99,12 +99,14 @@ describe('SessionItem group pill', () => {
 	it('shows the real group name, not the shortLabel, when full labels are on', () => {
 		useSettingsStore.setState({ showFullGroupLabelInBookmarks: true });
 		// A label that is not a substring of the name, so the negative assertion means something.
-		render(
+		const { getByTitle } = render(
 			<SessionItem {...defaultProps} session={session()} group={group({ shortLabel: 'Payroll' })} />
 		);
 		expect(pill()).toHaveTextContent(GROUP_NAME);
 		expect(pill()).not.toHaveTextContent('Payroll');
 		expect(pill()).toHaveAttribute('title', GROUP_NAME);
+		// A full group pill can squeeze the provider. Both names must remain available on hover.
+		expect(getByTitle('Provider: Claude Code')).toHaveTextContent('Claude Code');
 	});
 
 	it('draws no pill when group labels are off, shortLabel or not', () => {

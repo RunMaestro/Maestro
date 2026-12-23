@@ -811,19 +811,10 @@ function QueuedItemRow({
 			<div
 				className="p-3 rounded-lg relative group flex flex-col select-none"
 				style={{
-					backgroundColor: accent + '20',
+					backgroundColor: accent + '10',
 					borderLeft: `3px solid ${accent}`,
 					cursor: canDrag ? (isDragging ? 'grabbing' : 'grab') : 'default',
-					...queueDragCardStyle(theme, { isDragging, showGrabbed }),
-					// Queued items render dimmed (they're pending); lift the grabbed one and
-					// recede the rest while a drag is in progress.
-					opacity: isDragging
-						? 0.95
-						: isPaused || isWaitingForConnection || isAwaitingConsult
-							? 0.35
-							: isDimmed
-								? 0.3
-								: 0.6,
+					...queueDragCardStyle(theme, { isDragging, showGrabbed, isDimmed }),
 				}}
 				{...cardHandlers}
 			>

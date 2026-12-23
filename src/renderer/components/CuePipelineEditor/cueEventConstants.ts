@@ -22,6 +22,13 @@ import {
 } from 'lucide-react';
 import type { CueEventType } from '../../../shared/cue-pipeline-types';
 import { CUE_EVENT_LABELS } from '../../../shared/cue/cue-summary';
+import type { ThemeColors } from '../../../shared/theme-types';
+import {
+	AA_LARGE_CONTRAST,
+	contrastForegroundOn,
+	readableTextOn,
+	transparentize,
+} from '../../../shared/colorContrast';
 
 /** Icon component for each event type */
 export const EVENT_ICONS: Record<CueEventType, typeof Clock> = {
@@ -130,3 +137,19 @@ export const EVENT_COLORS: Record<CueEventType, string> = {
 	'webhook.received': '#ec4899',
 	'plugin.event': '#22c55e',
 };
+
+export function triggerNodeColors(accent: string, colors?: ThemeColors) {
+	// Flatten the existing tint so grid dots and pipeline groups cannot change the
+	// contrast under a label as the node moves. Keep the original accent for wiring.
+	const fill = transparentize(accent, colors?.bgMain ?? '#1e1e2e', 0x18 / 255);
+	const success = colors?.success ?? '#22c55e';
+	return {
+		fill,
+		label: readableTextOn(accent, [fill]),
+		summary: readableTextOn(colors?.textDim ?? '#9ca3af', [fill]),
+		onAccent: colors ? contrastForegroundOn(accent, colors) : readableTextOn('#ffffff', [accent]),
+		gear: readableTextOn(transparentize(accent, fill, 0x60 / 255), [fill], AA_LARGE_CONTRAST),
+		play: readableTextOn(transparentize(success, fill, 0x90 / 255), [fill], AA_LARGE_CONTRAST),
+		running: readableTextOn(success, [fill]),
+	};
+}

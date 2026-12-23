@@ -32,7 +32,12 @@ import {
 import { useSettingsStore } from '../../stores/settingsStore';
 import { PipelineDot } from './StatusDot';
 import { ActivityLogDetail } from './ActivityLogDetail';
-import { cleanStderrForDisplay, formatDuration, getPipelineForSubscription } from './cueModalUtils';
+import {
+	activityLogColors,
+	cleanStderrForDisplay,
+	formatDuration,
+	getPipelineForSubscription,
+} from './cueModalUtils';
 
 interface ActivityLogProps {
 	log: CueRunResult[];
@@ -119,6 +124,7 @@ export function ActivityLog({
 	searchInputRef,
 	onOpenPolicyReceipt,
 }: ActivityLogProps) {
+	const statusColors = useMemo(() => activityLogColors(theme.colors), [theme.colors]);
 	const [visibleCount, setVisibleCount] = useState(100);
 	const {
 		expanded: expandedRunIds,
@@ -334,24 +340,18 @@ export function ActivityLog({
 									<Fragment key={entry.runId}>
 										<tr
 											onClick={() => toggleOne(entry.runId)}
-											className="cursor-pointer hover:bg-white/5 transition-colors align-baseline"
+											className="cursor-pointer hover:bg-[var(--bg-main)] transition-colors align-baseline"
 										>
 											<td className="py-1.5 pl-2 pr-1 align-middle">
 												{isExpanded ? (
-													<ChevronDown
-														className="w-3 h-3"
-														style={{ color: theme.colors.textDim }}
-													/>
+													<ChevronDown className="w-3 h-3" style={{ color: statusColors.dim }} />
 												) : (
-													<ChevronRight
-														className="w-3 h-3"
-														style={{ color: theme.colors.textDim }}
-													/>
+													<ChevronRight className="w-3 h-3" style={{ color: statusColors.dim }} />
 												)}
 											</td>
 											<td
 												className="py-1.5 pr-2 font-mono whitespace-nowrap"
-												style={{ color: theme.colors.textDim }}
+												style={{ color: statusColors.dim }}
 											>
 												{formatActivityTimestamp(entry.startedAt, now)}
 											</td>
@@ -371,8 +371,8 @@ export function ActivityLog({
 													<span
 														className="inline-block ml-1.5 px-1.5 py-0.5 rounded text-2xs font-bold"
 														style={{
-															backgroundColor: `${theme.colors.warning}20`,
-															color: theme.colors.warning,
+															backgroundColor: statusColors.warningFill,
+															color: statusColors.warning,
 														}}
 													>
 														catch-up
@@ -381,7 +381,7 @@ export function ActivityLog({
 											</td>
 											<td
 												className="py-1.5 pr-2"
-												style={{ color: theme.colors.textDim, maxWidth: 0, width: '100%' }}
+												style={{ color: statusColors.dim, maxWidth: 0, width: '100%' }}
 											>
 												<div className="truncate">
 													triggered ({eventType}){filePayload}
@@ -399,7 +399,7 @@ export function ActivityLog({
 														<span title="Run produced error output" className="inline-flex">
 															<AlertTriangle
 																className="w-3 h-3"
-																style={{ color: theme.colors.warning }}
+																style={{ color: statusColors.warning }}
 																aria-label="Run produced error output"
 															/>
 														</span>
@@ -411,7 +411,7 @@ export function ActivityLog({
 														>
 															<AlertTriangle
 																className="w-3 h-3"
-																style={{ color: theme.colors.warning }}
+																style={{ color: statusColors.warning }}
 																aria-label="Gate not checked"
 															/>
 														</span>
@@ -423,14 +423,14 @@ export function ActivityLog({
 														>
 															<AlertTriangle
 																className="w-3 h-3"
-																style={{ color: theme.colors.warning }}
+																style={{ color: statusColors.warning }}
 																aria-label="Not screened for prompt injection"
 															/>
 														</span>
 													)}
 													{isGated ? (
 														<span
-															style={{ color: theme.colors.textDim }}
+															style={{ color: statusColors.dim }}
 															title={gate?.reason || 'The gate skipped this event'}
 														>
 															gated
@@ -440,19 +440,19 @@ export function ActivityLog({
 															style={{
 																color:
 																	injection?.outcome === 'held'
-																		? theme.colors.warning
-																		: theme.colors.error,
+																		? statusColors.warning
+																		: statusColors.error,
 															}}
 															title={injection?.reason || 'The injection screen blocked this run'}
 														>
 															{injection?.outcome === 'held' ? 'held' : 'blocked ✗'}
 														</span>
 													) : isFailed ? (
-														<span style={{ color: theme.colors.error }}>{entry.status} ✗</span>
+														<span style={{ color: statusColors.error }}>{entry.status} ✗</span>
 													) : entry.status === 'blocked_policy' ? (
 														<span
 															className="inline-flex items-center gap-1 font-medium"
-															style={{ color: theme.colors.error }}
+															style={{ color: statusColors.error }}
 															data-testid="activity-status-blocked-policy"
 														>
 															<ShieldAlert className="w-3 h-3" />
@@ -461,8 +461,8 @@ export function ActivityLog({
 																<span
 																	className="font-mono text-2xs px-1 py-0.5 rounded"
 																	style={{
-																		backgroundColor: `${theme.colors.error}15`,
-																		color: theme.colors.error,
+																		backgroundColor: statusColors.errorFill,
+																		color: statusColors.error,
 																	}}
 																>
 																	{entry.policyReceiptId.slice(0, 12)}
@@ -472,7 +472,7 @@ export function ActivityLog({
 													) : entry.status === 'paused_policy' ? (
 														<span
 															className="inline-flex items-center gap-1 font-medium"
-															style={{ color: theme.colors.warning }}
+															style={{ color: statusColors.warning }}
 															data-testid="activity-status-paused-policy"
 														>
 															<PauseCircle className="w-3 h-3" />
@@ -481,8 +481,8 @@ export function ActivityLog({
 																<span
 																	className="font-mono text-2xs px-1 py-0.5 rounded"
 																	style={{
-																		backgroundColor: `${theme.colors.warning}15`,
-																		color: theme.colors.warning,
+																		backgroundColor: statusColors.warningFill,
+																		color: statusColors.warning,
 																	}}
 																>
 																	{entry.policyReceiptId.slice(0, 12)}
@@ -490,9 +490,9 @@ export function ActivityLog({
 															)}
 														</span>
 													) : entry.status === 'stopped' ? (
-														<span style={{ color: theme.colors.warning }}>stopped</span>
+														<span style={{ color: statusColors.warning }}>stopped</span>
 													) : (
-														<span style={{ color: theme.colors.success }}>
+														<span style={{ color: statusColors.success }}>
 															completed in {formatDuration(entry.durationMs)} ✓
 														</span>
 													)}
@@ -504,6 +504,7 @@ export function ActivityLog({
 												<td colSpan={6} className="px-2 pb-2">
 													<ActivityLogDetail
 														entry={entry}
+														statusColors={statusColors}
 														theme={theme}
 														onOpenPolicyReceipt={onOpenPolicyReceipt}
 													/>

@@ -1194,6 +1194,22 @@ svg.wand-profiling-active {
 	fill: none;
 }
 
+/* Keep all seven Cue labels and the Safety count at the modal minimum. */
+.cue-tabs {
+	container: cue-tabs / inline-size;
+}
+
+@container cue-tabs (max-width: 58rem) {
+	.cue-tabs [role='tab'] {
+		flex-grow: 1;
+		padding-inline: 0.375rem;
+	}
+
+	.cue-tabs [role='tab'] > svg {
+		display: none;
+	}
+}
+
 /* Reduced motion preference - accessibility best practice */
 /* ==========================================
    Header Bar Container Queries
@@ -2686,16 +2702,8 @@ html[data-theme-mode='light'] .chrome-raised-active {
    wrapper, and the actions cluster cannot be pulled onto the meta line, since
    the two live in different parents.
 
-   NOTHING HERE CHANGES LEGIBILITY. An earlier draft also demoted the provider
-   label to 9px at opacity .5 and faded the group chip to .7, and both were
-   wrong for the same measured reason: CSS opacity nests, `.row-meta` already
-   carries `opacity-70`, so the effective alpha was .35 rather than .5. On the
-   shipped palettes that put the label at 1.46:1 on Dracula and 2.34:1 on Olive
-   Nights, against 2.18:1 and 6.13:1 today, and at 9px none of it qualifies as
-   large text, so even the relaxed 3:1 floor is missed on every theme. Moving
-   text costs nothing and buys the actual fix; dimming text costs real
-   legibility and buys an impression. Do not reintroduce a dim here without
-   running the contrast numbers on more than one theme.
+   The provider inherits textDim. Keep the metadata row opaque so the mode
+   and jump badges retain their own contrast on selected rows.
    ============================================================================ */
 
 .session-row {
@@ -2743,6 +2751,32 @@ html[data-theme-mode='light'] .chrome-raised-active {
 	grid-column: 1;
 	grid-row: 2;
 	min-width: 0;
+}
+
+.session-row:hover .row-provider {
+	color: var(--text-main);
+}
+
+/* At narrow widths reclaim the decorative pulse and some horizontal space
+   before truncating the provider. Keep the badges and actions at full size. */
+html:not([data-studio]) [data-tour='session-list'] {
+	container: session-list / inline-size;
+}
+
+@container session-list (max-width: 18rem) {
+	.session-row {
+		padding-inline: 0.5rem;
+		column-gap: 0.25rem;
+	}
+
+	.session-row .row-meta,
+	.session-row .row-actions {
+		gap: 0.25rem;
+	}
+
+	.session-row .row-provider-icon {
+		display: none;
+	}
 }
 
 .session-row .row-actions {

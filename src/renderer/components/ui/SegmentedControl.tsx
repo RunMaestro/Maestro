@@ -31,11 +31,12 @@
  * the same in every combination, which is the reason this is one component.
  */
 
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import { readableTextOn } from '../../../shared/colorContrast';
 import { revealActiveProps, useRevealActiveItem } from '../../hooks/ui/useRevealActiveItem';
 import type { Theme } from '../../types';
+import { modalTabStyle } from './ModalTabStrip';
 
 export interface SegmentedOption<T extends string> {
 	value: T;
@@ -113,9 +114,18 @@ export function SegmentedControl<T extends string>({
 	asTabs = false,
 }: SegmentedControlProps<T>) {
 	const pills = appearance === 'pills';
-	// The active pill is a solid accent fill, so its text is checked against the
-	// accent rather than assumed readable on it.
-	const onAccent = readableTextOn(theme.colors.accentForeground, [theme.colors.accent]);
+	// Bars share the tabs' opaque tint and underline so the parent surface
+	// cannot change label contrast. Pills keep their solid accent fill.
+	const activeStyle = useMemo(
+		() =>
+			pills
+				? {
+						backgroundColor: theme.colors.accent,
+						color: readableTextOn(theme.colors.accentForeground, [theme.colors.accent]),
+					}
+				: modalTabStyle(theme.colors, true, theme.colors.bgMain),
+		[pills, theme.colors]
+	);
 	// A value that names none of the options is legal: a state the bar can show
 	// but not select (the Delegation Graph's `manual` layout). The first segment
 	// then takes the tab stop, so the bar stays reachable from the keyboard.
@@ -190,20 +200,14 @@ export function SegmentedControl<T extends string>({
 								? `px-2.5 py-1 rounded-full font-medium focus:outline-none focus-visible:ring-2${
 										isActive ? ' shadow-sm' : ' hover:bg-white/10'
 									}`
-								: 'px-2 py-1'
+								: 'px-2 py-1 focus-ring-inset hover:shadow-[inset_0_0_0_1px_currentColor]'
 						}`}
-						style={
-							pills
-								? {
-										backgroundColor: isActive ? theme.colors.accent : 'transparent',
-										color: isActive ? onAccent : theme.colors.textDim,
-									}
-								: {
-										backgroundColor: isActive ? `${theme.colors.accent}20` : 'transparent',
-										color: isActive ? theme.colors.accent : theme.colors.textDim,
-										borderLeft: i === 0 ? undefined : `1px solid ${theme.colors.border}`,
-									}
-						}
+						style={{
+							...(isActive
+								? activeStyle
+								: { backgroundColor: 'transparent', color: theme.colors.textDim }),
+							borderLeft: !pills && i > 0 ? `1px solid ${theme.colors.border}` : undefined,
+						}}
 						role={asTabs ? 'tab' : 'radio'}
 						data-tab-id={asTabs ? opt.value : undefined}
 						aria-selected={asTabs ? isActive : undefined}

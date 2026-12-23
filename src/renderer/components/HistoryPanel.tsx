@@ -58,7 +58,9 @@ import { notifyCenterFlash } from '../stores/centerFlashStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { logger } from '../utils/logger';
 import { RIGHT_PANEL_COMPACT_THRESHOLD } from '../constants/rightPanel';
+import { readableTextOn } from '../../shared/colorContrast';
 import { createHistorySearchMatcher, visibleHistoryEntryTypes } from '../../shared/history';
+import { EmptyStatePlaceholder } from './ui/EmptyStatePlaceholder';
 import { EscCloseButton } from './ui/EscCloseButton';
 import { SemanticMatchLine, SemanticSearchToggle } from './SemanticSearch';
 import { useSemanticSearch, useSemanticSearchReady } from '../hooks/localModels';
@@ -1069,9 +1071,15 @@ export const HistoryPanel = React.memo(
 					onScroll={handleScroll}
 				>
 					{isLoading ? (
-						<div className="text-center py-8 text-xs opacity-50">Loading history...</div>
+						<div className="text-center py-8 text-xs" style={{ color: theme.colors.textDim }}>
+							Loading history...
+						</div>
 					) : allFilteredEntries.length === 0 ? (
-						<div className="text-center py-8 text-xs opacity-50" data-testid="history-empty-state">
+						<div
+							className="text-center py-8 text-xs text-balance [overflow-wrap:anywhere]"
+							style={{ color: theme.colors.textDim }}
+							data-testid="history-empty-state"
+						>
 							{semanticActive ? (
 								!searchFilter.trim() ? (
 									'Describe what you are looking for to search history by meaning.'
@@ -1093,14 +1101,22 @@ export const HistoryPanel = React.memo(
 										<br />
 										<button
 											onClick={() => handleLookbackChange(null)}
-											className="mt-2 underline hover:no-underline"
-											style={{ color: theme.colors.accent }}
+											className="mt-2 whitespace-nowrap underline hover:no-underline"
+											style={{
+												color: readableTextOn(theme.colors.accent, [theme.colors.bgSidebar]),
+											}}
 										>
 											Show all time
 										</button>
 									</>
 								) : (
-									'No history yet. Run batch tasks or use /history to add entries.'
+									<EmptyStatePlaceholder
+										theme={theme}
+										title="No history yet"
+										titleTone="heading"
+										description="Run batch tasks or use /history to add entries."
+										verticalPadding="py-0"
+									/>
 								)
 							) : searchFilter ? (
 								`No entries match "${searchFilter}" in the loaded window.`
@@ -1166,10 +1182,7 @@ export const HistoryPanel = React.memo(
 
 					{/* Loading-more / jump indicator */}
 					{(isLoadingMore || isJumping) && (
-						<div
-							className="text-center py-3 text-2xs opacity-60"
-							style={{ color: theme.colors.textDim }}
-						>
+						<div className="text-center py-3 text-2xs" style={{ color: theme.colors.textDim }}>
 							{isJumping ? 'Jumping to selected period...' : 'Loading more...'}
 						</div>
 					)}

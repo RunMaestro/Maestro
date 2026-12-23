@@ -121,7 +121,7 @@ export function SpokenNoticesSetting({ theme }: SpokenNoticesSettingProps) {
 					{testError}
 				</p>
 			)}
-			<p className="text-xs opacity-50 mt-2">
+			<p className="text-xs opacity-70 mt-2">
 				Says one line aloud when an agent finishes a turn, on the computer running Maestro, with a
 				local voice. Notices never overlap, and nothing is spoken while a voice session is live.
 			</p>

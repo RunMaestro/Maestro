@@ -35,6 +35,7 @@ import { useOptionalContentFits, useViewportBreakpoint } from '../../../hooks/ui
 import { usePhoneLayout } from '../../../hooks/ui/useViewportBreakpoint';
 import { nextPermissionMode } from '../../../utils/tabHelpers';
 import { ImageAttachInput, type ComposerCapabilities } from '../../ChatComposer';
+import { composerToggleClass, composerToggleStyle } from '../../ChatComposer/composerToggle';
 import {
 	ComposerOptionsSheet,
 	type ComposerOptionsSectionKey,
@@ -305,7 +306,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 	const toggleLabelsFit = useOptionalContentFits(toggleGroupRef, {
 		contentKey: `${showToggleGroup}:${showSaveToHistoryToggle}:${showPermissionToggle}:${showThinkingToggle}:${agentId}:${currentPermissionMode}:${tabShowThinking}`,
 	});
-	const togglePillClass = `inline-flex h-7 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap text-2xs rounded-full cursor-pointer transition-all ${toggleLabelsFit ? 'px-2' : 'w-7'}`;
+	const togglePillClass = `${composerToggleClass} h-7 ${toggleLabelsFit ? 'px-2' : 'w-7'}`;
 
 	// Advertise the full-screen model/effort switcher from inside the dropdowns
 	// the user already opened, which is where they are thinking about the
@@ -832,14 +833,8 @@ export const ToolbarControls = memo(function ToolbarControls({
 							data-composer-toggle="history"
 							aria-label={`Save to History: ${tabSaveToHistory ? 'on' : 'off'}`}
 							aria-pressed={tabSaveToHistory}
-							className={`${togglePillClass} ${tabSaveToHistory ? '' : 'opacity-40 hover:opacity-70'}`}
-							style={{
-								backgroundColor: tabSaveToHistory ? `${theme.colors.accent}25` : 'transparent',
-								color: tabSaveToHistory ? theme.colors.accent : theme.colors.textDim,
-								border: tabSaveToHistory
-									? `1px solid ${theme.colors.accent}50`
-									: '1px solid transparent',
-							}}
+							className={togglePillClass}
+							style={composerToggleStyle(theme.colors, tabSaveToHistory ? 'on' : 'off')}
 							title={`Save to History${shortcutSuffix(tabShortcuts.toggleSaveToHistory?.keys)} - Synopsis added after each completion`}
 						>
 							<History className="w-3.5 h-3.5" />
@@ -855,29 +850,8 @@ export const ToolbarControls = memo(function ToolbarControls({
 							}
 							data-permission-mode={currentPermissionMode}
 							aria-label={getPermissionModeLabel(currentPermissionMode, agentId)}
-							className={`${togglePillClass} ${
-								currentPermissionMode === 'standard' ? 'opacity-40 hover:opacity-70' : ''
-							}`}
-							style={{
-								backgroundColor:
-									currentPermissionMode === 'readonly'
-										? `${theme.colors.warning}25`
-										: currentPermissionMode === 'full'
-											? `${theme.colors.accent}25`
-											: 'transparent',
-								color:
-									currentPermissionMode === 'readonly'
-										? theme.colors.warning
-										: currentPermissionMode === 'full'
-											? theme.colors.accent
-											: theme.colors.textDim,
-								border:
-									currentPermissionMode === 'readonly'
-										? `1px solid ${theme.colors.warning}50`
-										: currentPermissionMode === 'full'
-											? `1px solid ${theme.colors.accent}50`
-											: '1px solid transparent',
-							}}
+							className={togglePillClass}
+							style={composerToggleStyle(theme.colors, currentPermissionMode)}
 							title={`${getPermissionModeTooltip(
 								currentPermissionMode,
 								agentId
@@ -897,29 +871,8 @@ export const ToolbarControls = memo(function ToolbarControls({
 							data-thinking-active={tabShowThinking !== 'off' ? 'true' : undefined}
 							data-thinking-mode={tabShowThinking}
 							aria-pressed={tabShowThinking !== 'off'}
-							className={`relative ${togglePillClass} ${
-								tabShowThinking !== 'off' ? '' : 'opacity-40 hover:opacity-70'
-							}`}
-							style={{
-								backgroundColor:
-									tabShowThinking === 'sticky'
-										? `${theme.colors.warning}30`
-										: tabShowThinking === 'on'
-											? `${theme.colors.accentText}25`
-											: 'transparent',
-								color:
-									tabShowThinking === 'sticky'
-										? theme.colors.warning
-										: tabShowThinking === 'on'
-											? theme.colors.accentText
-											: theme.colors.textDim,
-								border:
-									tabShowThinking === 'sticky'
-										? `1px solid ${theme.colors.warning}50`
-										: tabShowThinking === 'on'
-											? `1px solid ${theme.colors.accentText}50`
-											: '1px solid transparent',
-							}}
+							className={`relative ${togglePillClass}`}
+							style={composerToggleStyle(theme.colors, tabShowThinking)}
 							title={`${
 								tabShowThinking === 'off'
 									? 'Show Thinking - Click to stream AI reasoning'
@@ -947,7 +900,8 @@ export const ToolbarControls = memo(function ToolbarControls({
 						<button
 							onClick={() => setEnterToSend(!enterToSend)}
 							data-composer-toggle="enter"
-							className="flex items-center gap-1 text-2xs opacity-50 hover:opacity-100 px-2 py-1 rounded hover:bg-white/5 whitespace-nowrap"
+							className="flex items-center gap-1 text-2xs whitespace-nowrap px-2 py-1 rounded focus-ring-inset hover:shadow-[inset_0_0_0_1px_currentColor]"
+							style={{ color: theme.colors.textDim }}
 							title={formatEnterToSendTooltip(enterToSend)}
 						>
 							<Keyboard className="w-3 h-3" />

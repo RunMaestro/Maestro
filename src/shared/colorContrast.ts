@@ -175,6 +175,16 @@ export function readableTextOn(
 	return towardWhite ? '#ffffff' : '#000000';
 }
 
+/** Keep the pill tint opaque and readable when its underlying surface is known. */
+export const tintedPillColors = (color: string, surface?: string) => {
+	const bg = surface ? transparentize(color, surface, 0x20 / 255) : color + '20';
+	return {
+		bg,
+		text: surface ? readableTextOn(color, [bg]) : color,
+		border: color + '40',
+	};
+};
+
 export type StatusColorRole = 'success' | 'warning' | 'error';
 
 /**

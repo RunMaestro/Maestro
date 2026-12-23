@@ -137,6 +137,18 @@ describe('THEMES constant', () => {
 		});
 	});
 
+	it('keeps secondary text readable and subordinate on the main, sidebar and activity surfaces', () => {
+		for (const { id, colors } of themes) {
+			for (const surface of ['bgMain', 'bgSidebar', 'bgActivity'] as const) {
+				const dim = contrastRatio(colors.textDim, colors[surface]);
+				expect(dim, `${id} on ${surface}`).toBeGreaterThanOrEqual(AA_CONTRAST);
+				expect(dim, `${id} on ${surface}`).toBeLessThan(
+					contrastRatio(colors.textMain, colors[surface])
+				);
+			}
+		}
+	});
+
 	describe('derived status foreground contrast', () => {
 		it('clears WCAG AA (4.5:1) for success, warning, and error across every built-in theme', () => {
 			for (const theme of themes) {

@@ -778,14 +778,7 @@ function QueueItemRow({
 								: theme.colors.border,
 					boxShadow: isSelected && !isDragging ? `0 0 0 1px ${theme.colors.accent}` : undefined,
 					cursor: canDrag ? (isDragging ? 'grabbing' : 'grab') : 'default',
-					...queueDragCardStyle(theme, { isDragging, showGrabbed }),
-					opacity: isDragging
-						? 0.95
-						: isPaused || isWaitingForConnection || isAwaitingConsult
-							? 0.45
-							: isDimmed
-								? 0.5
-								: 1,
+					...queueDragCardStyle(theme, { isDragging, showGrabbed, isDimmed }),
 				}}
 				{...cardHandlers}
 			>

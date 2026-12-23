@@ -14,6 +14,8 @@ import { screen, fireEvent, waitFor, act } from '@testing-library/react';
 import React from 'react';
 import { AutoRun, AutoRunHandle } from '../../../renderer/components/AutoRun';
 import type { BatchRunState } from '../../../renderer/types';
+import { AA_CONTRAST, contrastRatio, cssColorToHex } from '../../../shared/colorContrast';
+import { THEMES } from '../../../shared/themes';
 import { renderWithLayerStack } from '../../helpers/renderWithLayerStack';
 import {
 	configureAutoRunMaestroMock,
@@ -76,6 +78,50 @@ describe('AutoRun Session Isolation', () => {
 	});
 
 	describe('Session Switching Content Isolation', () => {
+		it('keeps actions readable when switching from an empty folder to a document', async () => {
+			const empty = createDefaultProps({
+				theme: THEMES['catppuccin-latte'],
+				documentList: [],
+				selectedFile: null,
+				content: '',
+			});
+			const { rerender } = renderWithLayerStack(<AutoRun {...empty} />);
+			const checkContrast = (button: HTMLElement, themeId: string) => {
+				const ink = cssColorToHex(button.style.color);
+				const fill = cssColorToHex(button.style.backgroundColor);
+				const label = `${themeId} ${button.textContent}`;
+				// Translucent or missing colors cannot be scored by contrastRatio.
+				expect(ink, label).toBeTruthy();
+				expect(fill, label).toBeTruthy();
+				expect(contrastRatio(ink!, fill!), label).toBeGreaterThanOrEqual(AA_CONTRAST);
+			};
+			const run = screen.getByRole('button', { name: 'Run' });
+			const changeFolder = screen.getByRole('button', { name: 'Change Folder' });
+			for (const theme of Object.values(THEMES)) {
+				rerender(<AutoRun {...empty} theme={theme} />);
+				checkContrast(run, theme.id);
+				checkContrast(changeFolder, theme.id);
+			}
+			const refresh = screen.getByRole('button', { name: 'Refresh' });
+			await act(async () => {
+				fireEvent.click(refresh);
+			});
+			expect(refresh).toBeDisabled();
+			expect(empty.onRefresh).toHaveBeenCalledOnce();
+			fireEvent.click(changeFolder);
+			expect(empty.onOpenSetup).toHaveBeenCalledOnce();
+
+			const populated = createDefaultProps({
+				sessionId: 'session-b',
+				folderPath: '/test/folder-b',
+				theme: THEMES.pedurple,
+			});
+			rerender(<AutoRun {...populated} />);
+			expect(changeFolder).not.toBeInTheDocument();
+			checkContrast(screen.getByRole('button', { name: 'Run' }), populated.theme.id);
+			checkContrast(screen.getByRole('button', { name: 'Preview' }), populated.theme.id);
+		});
+
 		it('editing doc "Phase 1" in Session A does not affect Session B\'s "Phase 1"', async () => {
 			// Session A starts with its own content
 			const sessionAContent = '# Session A - Phase 1\n\nOriginal content A.';

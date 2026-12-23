@@ -5,12 +5,15 @@
 import { render } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { File } from 'lucide-react';
+import { ContextMenuItem } from '../../../../renderer/components/ui/ContextMenu';
 import {
 	ContextMenuHeader,
 	contextMenuHeaderForeground,
 	contextMenuIconStyle,
 } from '../../../../renderer/components/ui/ContextMenuHeader';
-import { contrastRatio } from '../../../../shared/colorContrast';
+import { THEMES } from '../../../../renderer/constants/themes';
+import { getElevatedSurfaceColors } from '../../../../renderer/utils/elevatedSurface';
+import { AA_CONTRAST, contrastRatio, cssColorToHex } from '../../../../shared/colorContrast';
 import { mockTheme } from '../../../helpers/mockTheme';
 
 function renderHeader(props: Partial<React.ComponentProps<typeof ContextMenuHeader>> = {}) {
@@ -21,6 +24,25 @@ function renderHeader(props: Partial<React.ComponentProps<typeof ContextMenuHead
 	);
 	return container.firstElementChild as HTMLElement;
 }
+
+describe('ContextMenuItem', () => {
+	it('keeps destructive labels readable on the menu and its hovered row', () => {
+		const { getByRole, rerender } = render(
+			<ContextMenuItem theme={mockTheme} tone="danger" label="Delete" />
+		);
+		for (const theme of Object.values(THEMES)) {
+			rerender(<ContextMenuItem theme={theme} tone="danger" label="Delete" />);
+			const ink = cssColorToHex(getComputedStyle(getByRole('button')).color);
+			if (!ink) throw new Error(`Missing danger color in ${theme.id}`);
+			const { background } = getElevatedSurfaceColors(theme.colors);
+			for (const fill of [background, theme.colors.bgSidebar]) {
+				expect(contrastRatio(ink, fill), `${theme.id} on ${fill}`).toBeGreaterThanOrEqual(
+					AA_CONTRAST
+				);
+			}
+		}
+	});
+});
 
 describe('ContextMenuHeader', () => {
 	it('renders the label verbatim, without forcing a case', () => {
