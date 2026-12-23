@@ -45,6 +45,29 @@ The two squares combine into four labels, which are the ones the agent reads:
 
 A consult runs **as the peer**. It takes the peer's own model, model source, and gateway, so the answer is what the peer would have said. A hand-off from an agent is marked in that agent's transcript so you can see who reached whom.
 
+### The Closing Summary
+
+One message can set off a chain: an agent hands work to three others, their results come back one at a time, and some of them lead to follow-ups. When the last result is in and the agent has finished, Maestro closes the chain with one **Delegation summary** card at the end of the chat. It has:
+
+- What happened overall, in a few sentences.
+- **Needs you:** anything still waiting for a decision or a fix from you.
+- One line per agent: what it got done, whether it failed or timed out, and a link to its conversation.
+
+Read the card, and scroll up only when you want the detail.
+
+- **It appears by itself** once at least two hand-offs were due to report back to the chat. After a single hand-off, the agent's own reply already is the summary. Consults (`ask`) are listed on the card but do not trigger it, and hand-offs made by an Auto Run stay with the run.
+- **Results still running hold it back.** If you send a message in the meantime, the card covers that too.
+- **Your Housekeeping model writes the sentences**, so with a local model there nothing leaves your computer. The agents, their status, and the totals come from the chat itself. If the model cannot answer, the card shows those facts and the reason.
+- **The agent never sees it.** The card is for you, and it is not added to the agent's context.
+
+Pick another model, or turn the cards off, under **Settings > Models > System Two > Delegation summaries**, or from the command line:
+
+```bash
+maestro-cli models assign delegation-summary local:<model-id>
+maestro-cli models assign delegation-summary off
+maestro-cli session show <tab-id>    # the card is part of the transcript
+```
+
 ### A Relationship Has One Direction
 
 A roster is one agent's statement about who **it** may reach. It says nothing about the way back. If Manager has a row for Employee, Manager may reach Employee. Employee may reach Manager only if Employee's own roster says so, and it can say so with different access.

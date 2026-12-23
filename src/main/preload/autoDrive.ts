@@ -5,7 +5,7 @@
 
 import { ipcRenderer } from 'electron';
 import type { AutoDriveResult, AutoDriveSettings, AutoDriveTurn } from '../../shared/autoDrive';
-import type { ClaudeTokenSourceFields } from '../../shared/claudeTokenMode';
+import type { HelperTurnLaunch } from '../../shared/helperTurnLaunch';
 
 export interface AutoDriveEvaluateRequest {
 	agentId: string;
@@ -14,20 +14,7 @@ export interface AutoDriveEvaluateRequest {
 	settings: AutoDriveSettings;
 	turn: AutoDriveTurn;
 	/** How the agent launches, for a model choice that is a provider. */
-	launch: {
-		agentType: string;
-		cwd: string;
-		sessionSshRemoteConfig?: {
-			enabled: boolean;
-			remoteId: string | null;
-			workingDirOverride?: string;
-		};
-		customPath?: string;
-		customArgs?: string;
-		customEnvVars?: Record<string, string>;
-		customModel?: string;
-		claudeTokenSource?: ClaudeTokenSourceFields;
-	};
+	launch: HelperTurnLaunch;
 }
 
 export function createAutoDriveApi() {

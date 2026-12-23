@@ -37,6 +37,7 @@ import { displayImageSrc } from '../../../utils/sessionImageSrc';
 import { RetryStatusCard } from '../../RetryStatusCard';
 import { SnoozeReturnCard } from '../../SnoozeReturnCard';
 import { AgentDelegationCard } from '../../AgentDelegationCard';
+import { DelegationSummaryCard } from '../../DelegationSummaryCard';
 import { DispatchCallbackCard } from '../../DispatchCallbackCard';
 import { parseDispatchCallbackPrompt } from '../../../../shared/dispatchCallbackCard';
 import { ContextCompactionCard } from '../../ContextCompactionCard';
@@ -601,6 +602,23 @@ const LogItemInner = memo(
 					textDim={theme.colors.textDim}
 				>
 					<AgentDelegationCard log={log} theme={theme} />
+				</LogCardRow>
+			);
+		}
+
+		// Every hand-off above has reported back: what happened, in one card.
+		if (log.delegationSummary) {
+			return (
+				<LogCardRow
+					rowRef={logItemRef}
+					index={index}
+					logId={log.id}
+					contentVisibility={LOG_ROW_CV_120}
+					timestamp={log.timestamp}
+					fontFamily={fontFamily}
+					textDim={theme.colors.textDim}
+				>
+					<DelegationSummaryCard record={log.delegationSummary} theme={theme} />
 				</LogCardRow>
 			);
 		}

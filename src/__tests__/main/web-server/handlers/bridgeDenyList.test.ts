@@ -89,6 +89,9 @@ describe('remote method inventory', () => {
 		expect(isRemoteMethodAllowed('autoDrive:release')).toBe(true);
 		expect(isRemoteMethodAllowed('autoDrive:evaluate')).toBe(false);
 	});
+	it('leaves writing a delegation summary to the desktop that owns the agent', () => {
+		expect(isRemoteMethodAllowed('delegationSummary:write')).toBe(false);
+	});
 	it('lets a browser client count Auto Run tasks, or its Run button never enables', () => {
 		expect(isRemoteMethodAllowed('autorun:countTasks')).toBe(true);
 	});

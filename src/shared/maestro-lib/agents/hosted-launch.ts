@@ -34,6 +34,8 @@ export const HOSTED_STATELESS_HELPERS = {
 	'ai-command': 'one cheap answer; never written to the transcript',
 	/** Auto Drive's decision about a finished turn: one cheap answer, sent as an ordinary message. */
 	'auto-drive': 'one cheap answer; the message it picks goes through the ordinary send',
+	/** The prose of a delegation summary card. The desktop that hosts the agent writes the card. */
+	'delegation-summary': 'one cheap answer; the host that owns the transcript writes the card',
 	/**
 	 * `/btw` in a tab kept from before the move (a host tab asks its host): an ephemeral fork of
 	 * the tab's own provider session, which reads the conversation and never writes it.

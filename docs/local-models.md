@@ -34,9 +34,9 @@ The five panels are listed under **Models** in the sidebar; click one to open it
 
 One rule sorts every task. If its output is a **judgment** (a decision, label, score, vector, or transcript), it is **System One**: fast, small, and cheap to run often. If its output is **text written for someone to read or run**, it is **System Two**.
 
-| System One                                                                                                                          | System Two                                                                                                                              |
-| ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| Cue gate, Prompt-injection screen, Secret screen, Voice routing, Model routing, Tab cleanup suggestions, Semantic search, Dictation | Tab naming, Summaries, AI command mode, Git drafts, Spoken notices, Token proxy, Computer History digests, Director's Notes, Auto Drive |
+| System One                                                                                                                          | System Two                                                                                                                                                    |
+| ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Cue gate, Prompt-injection screen, Secret screen, Voice routing, Model routing, Tab cleanup suggestions, Semantic search, Dictation | Tab naming, Summaries, AI command mode, Git drafts, Spoken notices, Token proxy, Computer History digests, Director's Notes, Auto Drive, Delegation summaries |
 
 A task's assignment row sits on the panel of its system. Every message in Maestro that says where to pick a model for a task names that panel, for example "Settings > Models > System One".
 
@@ -361,6 +361,7 @@ maestro-cli logs --context Refusal --since 1d
 | Computer History digests        | Two    | Text generation                    | Housekeeping model | Writes the 15-minute digests and 6-hour roll-ups of [Computer History](./computer-history#digests-optional) while its digest source is the local model.                            |
 | Director's Notes                | Two    | Text generation                    | Agent model        | Writes the [Director's Notes](./director-notes#ai-overview) AI Overview synopsis while its **Written by** setting is the local model.                                              |
 | Auto Drive                      | Two    | Text generation                    | Housekeeping model | Reads a finished turn against the agent's [Auto Drive](./general-usage#auto-drive) instructions and answers it for you when they say how. An agent can name its own model instead. |
+| Delegation summaries            | Two    | Text generation                    | Housekeeping model | Writes the [card that closes a chat's hand-offs](./agent-delegation#the-closing-summary) to other agents: who was involved, what each got done, and what still needs you.          |
 | Local judge                     | One    | Text generation                    | Off                | The text model the System One local judge answers on: yes or no, pick one, or rate on a rubric. Its answers are not calibrated.                                                    |
 
 **Off** keeps the behavior a feature had before it could use a model. For Summaries that means Summarize & Continue still runs through an agent, as it did before; only the group chat participant summary is not written.

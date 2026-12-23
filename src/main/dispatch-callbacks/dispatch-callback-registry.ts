@@ -531,6 +531,13 @@ export class DispatchCallbackRegistry {
 		return false;
 	}
 
+	/** Whether any dispatch that is to wake this caller tab has not reported yet. */
+	isCallerWaiting(callerAgentId: string, callerTabId: string): boolean {
+		return this.list().some(
+			(entry) => entry.callerAgentId === callerAgentId && entry.callerTabId === callerTabId
+		);
+	}
+
 	/** Snapshot of live entries (for `dispatch callbacks list`). */
 	list(): DispatchCallbackEntry[] {
 		return [...this.entries.values()].filter((e) => !this.isTerminal(e));

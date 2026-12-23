@@ -103,6 +103,16 @@ describe('DispatchCallbackRegistry', () => {
 		h = makeHarness();
 	});
 
+	it('knows which caller tab still waits for a result', () => {
+		register(h.registry, { callerTabId: 'caller-tab' });
+		expect(h.registry.isCallerWaiting('agent-caller', 'caller-tab')).toBe(true);
+		expect(h.registry.isCallerWaiting('agent-caller', 'other-tab')).toBe(false);
+		h.registry.noteSpawn(KEY);
+		h.registry.noteExit(KEY, 0);
+		h.runTimers();
+		expect(h.registry.isCallerWaiting('agent-caller', 'caller-tab')).toBe(false);
+	});
+
 	it('never adopts predecessor or unrelated spawns while a queue admission is held', () => {
 		h.registry.noteSpawn(KEY);
 		const entry = register(h.registry, {

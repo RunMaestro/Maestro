@@ -432,6 +432,7 @@ describe('tasksInheritingModelMapRole', () => {
 			'token-proxy',
 			'history-digests',
 			'auto-drive',
+			'delegation-summary',
 		]);
 		expect(tasksInheritingModelMapRole(undefined, 'agent')).toEqual([
 			'tab-summary',
@@ -458,6 +459,7 @@ describe('tasksInheritingModelMapRole', () => {
 			'token-proxy',
 			'history-digests',
 			'auto-drive',
+			'delegation-summary',
 		]);
 	});
 });

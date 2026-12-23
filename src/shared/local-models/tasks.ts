@@ -176,6 +176,7 @@ export const LOCAL_MODEL_TASK_IDS = [
 	'history-digests',
 	'directors-notes',
 	'auto-drive',
+	'delegation-summary',
 	'local-judge',
 ] as const;
 
@@ -587,6 +588,17 @@ export const LOCAL_MODEL_TASKS: Readonly<Record<LocalModelTaskId, LocalModelTask
 			label: 'Auto Drive',
 			description:
 				"Reads the end of a turn against an agent's Auto Drive instructions and answers for you, or leaves it. An agent can name a model of its own in its settings.",
+			needs: 'text-gen',
+			allowsModelMap: true,
+			hasAgentPath: true,
+			defaultAssignment: HOUSEKEEPING_MODEL_ASSIGNMENT,
+		}),
+		'delegation-summary': defineTask({
+			id: 'delegation-summary',
+			system: 'two',
+			label: 'Delegation summaries',
+			description:
+				'When a chat hands work to other agents and the last result is in, writes one closing card: who was involved, what each got done, and what still needs you.',
 			needs: 'text-gen',
 			allowsModelMap: true,
 			hasAgentPath: true,

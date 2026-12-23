@@ -11,7 +11,6 @@
  * not a clear decision stops for the same reason (see `shared/autoDrive.ts`).
  */
 
-import type Store from 'electron-store';
 import {
 	AUTO_DRIVE_CONTEXT_TOKENS,
 	AUTO_DRIVE_LABEL,
@@ -25,56 +24,23 @@ import {
 	type AutoDriveTurn,
 	type AutoDriveVerdict,
 } from '../../shared/autoDrive';
-import { getAgentDisplayName } from '../../shared/agentMetadata';
-import type { ClaudeTokenSourceFields } from '../../shared/claudeTokenMode';
+import type { HelperTurnLaunch } from '../../shared/helperTurnLaunch';
 import { extractJsonObject } from '../../shared/jsonUtils';
-import { resolveTaskProvider } from '../../shared/local-models/model-map';
-import { cheapTurnSettings, helperTurnChatModel } from '../../shared/modelTiers';
-import type { ToolType } from '../../shared/types';
-import type { AgentDetector } from '../agents';
-import type { MaestroSettings } from '../ipc/handlers/persistence';
-import { settingsReader } from '../local-models/sources';
+import { answerOnProvider, type ProviderAnswerDependencies } from '../local-models/provider-answer';
 import { runLocalTask } from '../local-models/task-router';
-import type { ProcessManager } from '../process-manager';
 import { getPrompt } from '../prompt-manager';
-import type { AgentConfigsData } from '../stores/types';
-import { groomContext } from '../utils/context-groomer';
 import { logger } from '../utils/logger';
-import { createSshRemoteStoreAdapter } from '../utils/ssh-remote-resolver';
 
 const LOG_CONTEXT = '[AutoDrive]';
 
 /** Long enough for a cold local model to load and read a long reply. */
 export const AUTO_DRIVE_TIMEOUT_MS = 2 * 60 * 1000;
 
-/** How the agent launches, for a slot that is a provider. The fields a chat spawn uses. */
-export interface AutoDriveAgentLaunch {
-	agentType: string;
-	cwd: string;
-	sessionSshRemoteConfig?: {
-		enabled: boolean;
-		remoteId: string | null;
-		workingDirOverride?: string;
-	};
-	customPath?: string;
-	customArgs?: string;
-	customEnvVars?: Record<string, string>;
-	customModel?: string;
-	claudeTokenSource?: ClaudeTokenSourceFields;
-}
-
 export interface AutoDriveRequest {
 	agentId: string;
 	settings: AutoDriveSettings;
 	turn: AutoDriveTurn;
-	launch: AutoDriveAgentLaunch;
-}
-
-export interface AutoDriveDependencies {
-	getProcessManager: () => ProcessManager | null;
-	getAgentDetector: () => AgentDetector | null;
-	agentConfigsStore: Store<AgentConfigsData>;
-	settingsStore: Store<MaestroSettings>;
+	launch: HelperTurnLaunch;
 }
 
 export type AutoDriveDecision =
@@ -88,7 +54,7 @@ export type AutoDriveDecision =
  */
 export async function evaluateAutoDrive(
 	request: AutoDriveRequest,
-	deps: AutoDriveDependencies
+	deps: ProviderAnswerDependencies
 ): Promise<AutoDriveDecision> {
 	const system = getPrompt('auto-drive');
 	const prompt = formatAutoDriveInput(request.settings.instructions, request.turn);
@@ -141,67 +107,25 @@ function readReply(json: unknown): AutoDriveDecision {
 async function decideOnProvider(
 	prompt: string,
 	request: AutoDriveRequest,
-	deps: AutoDriveDependencies
+	deps: ProviderAnswerDependencies
 ): Promise<AutoDriveDecision> {
 	const { launch, settings, agentId } = request;
-	const provider = resolveTaskProvider(
-		settingsReader(deps.settingsStore),
-		AUTO_DRIVE_TASK_ID,
-		launch.agentType,
-		autoDriveAssignment(settings)
+	const answer = await answerOnProvider(
+		{
+			taskId: AUTO_DRIVE_TASK_ID,
+			prompt,
+			agentId,
+			launch,
+			launchFeature: 'auto-drive',
+			timeoutMs: AUTO_DRIVE_TIMEOUT_MS,
+			assignment: autoDriveAssignment(settings),
+		},
+		deps
 	);
-	const processManager = deps.getProcessManager();
-	const agentDetector = deps.getAgentDetector();
-	const agent = await agentDetector?.getAgent(provider.agentType);
-	if (!processManager || !agentDetector || !agent?.available) {
-		return {
-			action: 'unavailable',
-			reason: `${getAgentDisplayName(provider.agentType)} is not available on this computer.`,
-		};
-	}
-
-	const own = provider.changesProvider ? undefined : launch;
-	const cheap = cheapTurnSettings(provider.agentType as ToolType);
-	const isRemote = launch.sessionSshRemoteConfig?.enabled === true;
-	try {
-		const { response } = await groomContext(
-			{
-				projectRoot: launch.cwd,
-				agentType: provider.agentType,
-				prompt,
-				readOnlyMode: true,
-				disableTools: true,
-				timeoutMs: AUTO_DRIVE_TIMEOUT_MS,
-				sessionSshRemoteConfig: launch.sessionSshRemoteConfig,
-				sshStore: isRemote ? createSshRemoteStoreAdapter(deps.settingsStore) : undefined,
-				sessionCustomPath: own?.customPath,
-				sessionCustomArgs: own?.customArgs,
-				sessionCustomEnvVars: own?.customEnvVars,
-				// A model the user mapped decides; else the provider's cheap tier; else
-				// the model this agent's chat turns use.
-				sessionCustomModel:
-					provider.modelId ||
-					(cheap.model ??
-						helperTurnChatModel({
-							chatModel: launch.customModel,
-							agentType: launch.agentType,
-							effectiveAgentType: provider.agentType,
-							utilityModelId: provider.modelId,
-						})),
-				sessionCustomEffort: cheap.effort,
-				claudeTokenSource: own?.claudeTokenSource,
-				agentConfigValues: deps.agentConfigsStore.get('configs', {})[provider.agentType] || {},
-				ownerAgentId: agentId,
-				launchFeature: 'auto-drive',
-			},
-			processManager,
-			agentDetector
-		);
-		return readReply(extractJsonObject(response));
-	} catch (error) {
-		// A provider that is down, out of quota, or too slow is an ordinary outcome.
-		const reason = error instanceof Error ? error.message : String(error);
-		logger.warn('Turn not checked: provider gave no answer', LOG_CONTEXT, { agentId, reason });
-		return { action: 'unavailable', reason };
-	}
+	if (answer.ok) return readReply(extractJsonObject(answer.response));
+	logger.warn('Turn not checked: provider gave no answer', LOG_CONTEXT, {
+		agentId,
+		reason: answer.reason,
+	});
+	return { action: 'unavailable', reason: answer.reason };
 }

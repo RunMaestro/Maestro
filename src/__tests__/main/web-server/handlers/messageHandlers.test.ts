@@ -1528,6 +1528,38 @@ describe('WebSocketMessageHandler', () => {
 			expect(response.success).toBe(true);
 		});
 
+		it('marks a dispatch that reports back to the tab that sent it, and only that one', async () => {
+			const dispatch = {
+				type: 'send_command',
+				sessionId: 'session-1',
+				command: 'Fix it',
+				inputMode: 'ai',
+				tabId: 'target-tab',
+				fromSessionId: 'caller-1',
+				fromTabId: 'caller-tab',
+			};
+			handler.handleMessage(client, {
+				...dispatch,
+				notifyOnComplete: 'caller-1',
+				callbackTab: 'caller-tab',
+			});
+			await vi.waitFor(() =>
+				expect(callbacks.noteAgentDelegation).toHaveBeenLastCalledWith(
+					expect.objectContaining({ reportsBack: true })
+				)
+			);
+
+			handler.handleMessage(client, {
+				...dispatch,
+				notifyOnComplete: 'caller-1',
+				callbackTab: 'other-tab',
+			});
+			await vi.waitFor(() => expect(callbacks.noteAgentDelegation).toHaveBeenCalledTimes(2));
+			expect(callbacks.noteAgentDelegation).toHaveBeenLastCalledWith(
+				expect.not.objectContaining({ reportsBack: true })
+			);
+		});
+
 		it('does not mark a dispatch the renderer rejected, or one with no caller', async () => {
 			mockRecordActivityCounter.mockClear();
 			(callbacks.executeCommand as any).mockResolvedValueOnce(false);

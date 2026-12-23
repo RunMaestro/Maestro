@@ -66,6 +66,7 @@ import { drainTurnUsage, turnUsageStatsFields } from '../../../../shared/turnUsa
 import { turnModelStatsFields, type TurnModelStatsFields } from '../../../../shared/autoTurn';
 import { getPrompt } from '../../../services/promptCache';
 import { autoDriveFinishedTurn } from '../../../services/autoDrive';
+import { summarizeFinishedDelegations } from '../../../services/delegationSummary';
 import { releaseMentionHandoff } from '../../../services/crossAgentHandoff';
 import { useOwnedSessionGate, useOwnedSideEffectGate } from './useOwnedSessionGate';
 import { drainThinkingForTab } from './useAgentThinkingListener';
@@ -866,7 +867,8 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 
 			// Auto Drive reads the settled turn and may answer it for the user. A turn
 			// that will run again (a pending retry) has not ended, and an Auto Run
-			// decides its own next message.
+			// decides its own next message. A chat left at rest after that closes its
+			// hand-offs to other agents with a summary.
 			if (
 				isFromAi &&
 				ownsSideEffects &&
@@ -877,7 +879,9 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 				!isRetryPending(tabIdFromSession) &&
 				!deps.getBatchStateRef.current?.(actualSessionId).isRunning
 			) {
-				void autoDriveFinishedTurn(actualSessionId, tabIdFromSession);
+				void autoDriveFinishedTurn(actualSessionId, tabIdFromSession).then(() =>
+					summarizeFinishedDelegations(actualSessionId, tabIdFromSession)
+				);
 			}
 
 			if (queuedItemToProcess && ownsSideEffects) {

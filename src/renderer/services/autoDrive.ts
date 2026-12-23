@@ -23,13 +23,12 @@ import {
 	type AutoDriveSettings,
 	type AutoDriveTurn,
 } from '../../shared/autoDrive';
-import { getClaudeTokenSourceFields } from '../../shared/claudeTokenMode';
 import { ipcErrorMessage } from '../../shared/serializeError';
 import { notifyToast } from '../stores/notificationStore';
 import { selectSessionById, useSessionStore } from '../stores/sessionStore';
 import type { AITab, LogEntry, Session } from '../types';
+import { helperTurnLaunch } from '../utils/helperTurnLaunch';
 import { logger } from '../utils/logger';
-import { codifyTurnSettings, projectTabProvider } from '../utils/providerTabSessions';
 import { getTabDisplayName, hasActiveWizard } from '../utils/tabHelpers';
 import { collectHandoffTurn } from './crossAgentHandoff';
 import { enqueuePromptForTab } from './queuedPrompt';
@@ -73,22 +72,12 @@ function readDrivableTurn(sessionId: string, tabId: string): DrivableTurn | null
 }
 
 function evaluate({ session, tab, settings, turn }: DrivableTurn): Promise<AutoDriveResult> {
-	const provider = projectTabProvider(session, tab).agent;
 	return window.maestro.autoDrive.evaluate({
 		agentId: session.id,
 		tabId: tab.id,
 		settings,
 		turn: boundAutoDriveTurn(turn),
-		launch: {
-			agentType: provider.toolType,
-			cwd: session.cwd,
-			sessionSshRemoteConfig: session.sessionSshRemoteConfig,
-			customPath: provider.customPath,
-			customArgs: provider.customArgs,
-			customEnvVars: provider.customEnvVars,
-			customModel: codifyTurnSettings(tab, session).turnModel,
-			claudeTokenSource: getClaudeTokenSourceFields(provider),
-		},
+		launch: helperTurnLaunch(session, tab),
 	});
 }
 

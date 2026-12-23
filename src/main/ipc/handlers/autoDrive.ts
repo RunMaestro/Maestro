@@ -17,13 +17,10 @@ import {
 	type AutoDriveResult,
 } from '../../../shared/autoDrive';
 import { ipcErrorMessage } from '../../../shared/serializeError';
-import {
-	evaluateAutoDrive,
-	type AutoDriveDependencies,
-	type AutoDriveRequest,
-} from '../../auto-drive/evaluate';
+import { evaluateAutoDrive, type AutoDriveRequest } from '../../auto-drive/evaluate';
 import { buildProcessSessionId } from '../../dispatch-callbacks/dispatch-callback-registry';
 import { getDispatchCallbackRegistry } from '../../dispatch-callbacks';
+import type { ProviderAnswerDependencies } from '../../local-models/provider-answer';
 import { getTurnConsultChain } from '../../peer-consults/running-chains';
 import { createHandlerOpts, withIpcErrorLogging } from '../../utils/ipcHandler';
 import { logger } from '../../utils/logger';
@@ -37,7 +34,7 @@ export interface AutoDriveEvaluateRequest extends AutoDriveRequest {
 	tabId: string;
 }
 
-export function registerAutoDriveHandlers(deps: AutoDriveDependencies): void {
+export function registerAutoDriveHandlers(deps: ProviderAnswerDependencies): void {
 	ipcMain.handle(
 		'autoDrive:evaluate',
 		withIpcErrorLogging(

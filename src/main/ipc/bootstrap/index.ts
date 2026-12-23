@@ -933,6 +933,16 @@ export function setupDeferredIpcHandlers(deps: IpcBootstrapDependencies): void {
 		settingsStore: deps.settingsStore,
 	});
 
+	// Delegation summary handler (the card that closes a chat's hand-offs).
+	const { registerDelegationSummaryHandlers } =
+		require('../handlers/delegationSummary') as typeof import('../handlers/delegationSummary');
+	registerDelegationSummaryHandlers({
+		getProcessManager: deps.getProcessManager,
+		getAgentDetector: deps.getAgentDetector,
+		agentConfigsStore: deps.agentConfigsStore,
+		settingsStore: deps.settingsStore,
+	});
+
 	// Side question handlers (`/btw`): a throwaway fork of the tab's session.
 	const { registerSideQuestionHandlers } =
 		require('../handlers/sideQuestion') as typeof import('../handlers/sideQuestion');

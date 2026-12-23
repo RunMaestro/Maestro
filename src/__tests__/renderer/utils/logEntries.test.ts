@@ -49,6 +49,7 @@ describe('isSelfContainedCard', () => {
 		['retry outage card', { retryOutageId: 'outage-1' }],
 		['session recovery prompt', { recoveryAction: { lastUserPrompt: 'hi', tabId: 't1' } }],
 		['custom AI command chip', { aiCommand: { command: '/commit', description: 'commit' } }],
+		['delegation summary card', { delegationSummary: { agents: [], durationMs: 1 } }],
 		['hidden progress placeholder', { metadata: { hiddenProgress: { kind: 'tool' as const } } }],
 		['tool call card', { metadata: { toolState: { status: 'running' as const } } }],
 		[

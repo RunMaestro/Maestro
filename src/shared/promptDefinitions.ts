@@ -178,6 +178,13 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 		category: 'commands',
 	},
 	{
+		id: 'delegation-summary',
+		filename: 'delegation-summary.md',
+		description:
+			'Delegation summaries: reads the hand-offs one chat made to other agents and their reports, and writes what each got done and what still needs the user, as JSON',
+		category: 'commands',
+	},
+	{
 		id: 'cue-gate-local',
 		filename: 'cue-gate-local.md',
 		description:
@@ -632,6 +639,7 @@ export const PROMPT_IDS = {
 	TAB_CLEANUP_LOCAL: 'tab-cleanup-local',
 	SPOKEN_NOTICE_LOCAL: 'spoken-notice-local',
 	AUTO_DRIVE: 'auto-drive',
+	DELEGATION_SUMMARY: 'delegation-summary',
 	CUE_GATE_LOCAL: 'cue-gate-local',
 	TOKEN_PROXY_LOCAL: 'token-proxy-local',
 	SYSTEM_ONE_JUDGE_LOCAL: 'system-one-judge-local',

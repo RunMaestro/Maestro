@@ -18,11 +18,8 @@ vi.mock('../../../main/utils/logger', () => ({
 	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
-import {
-	evaluateAutoDrive,
-	type AutoDriveDependencies,
-	type AutoDriveRequest,
-} from '../../../main/auto-drive/evaluate';
+import { evaluateAutoDrive, type AutoDriveRequest } from '../../../main/auto-drive/evaluate';
+import type { ProviderAnswerDependencies } from '../../../main/local-models/provider-answer';
 
 const REQUEST: AutoDriveRequest = {
 	agentId: 'agent-1',
@@ -31,14 +28,14 @@ const REQUEST: AutoDriveRequest = {
 	launch: { agentType: 'claude-code', cwd: '/work' },
 };
 
-function deps(available = true): AutoDriveDependencies {
+function deps(available = true): ProviderAnswerDependencies {
 	const store = { get: (_key: string, fallback?: unknown) => fallback };
 	return {
 		getProcessManager: () => ({}),
 		getAgentDetector: () => ({ getAgent: async () => ({ available }) }),
 		agentConfigsStore: store,
 		settingsStore: store,
-	} as unknown as AutoDriveDependencies;
+	} as unknown as ProviderAnswerDependencies;
 }
 
 beforeEach(() => {

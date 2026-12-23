@@ -29,7 +29,12 @@ vi.mock('../../../../../renderer/services/spokenNotices', () => ({
 
 const mockAutoDrive = vi.fn();
 vi.mock('../../../../../renderer/services/autoDrive', () => ({
-	autoDriveFinishedTurn: (...args: unknown[]) => mockAutoDrive(...args),
+	autoDriveFinishedTurn: async (...args: unknown[]) => mockAutoDrive(...args),
+}));
+
+const mockSummarize = vi.fn();
+vi.mock('../../../../../renderer/services/delegationSummary', () => ({
+	summarizeFinishedDelegations: (...args: unknown[]) => mockSummarize(...args),
 }));
 
 let handler: ((sessionId: string, code: number) => Promise<void>) | undefined;
@@ -240,6 +245,15 @@ describe('useAgentExitListener', () => {
 			await exit(0);
 			expect(mockAutoDrive).toHaveBeenCalledTimes(1);
 			expect(mockAutoDrive).toHaveBeenCalledWith('sess-1', 'tab-1');
+		});
+
+		it('decides before the delegations of the turn are summarized', async () => {
+			let decide: () => void = () => {};
+			mockAutoDrive.mockReturnValueOnce(new Promise<void>((resolve) => (decide = resolve)));
+			await exit(0);
+			expect(mockSummarize).not.toHaveBeenCalled();
+			decide();
+			await vi.waitFor(() => expect(mockSummarize).toHaveBeenCalledWith('sess-1', 'tab-1'));
 		});
 
 		it('is not handed a failed turn', async () => {

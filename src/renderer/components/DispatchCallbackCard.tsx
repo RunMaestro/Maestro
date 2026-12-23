@@ -55,7 +55,7 @@ export interface DispatchCallbackCardProps {
 const PREVIEW_MAX_CHARS = 400;
 
 /** Status drives the accent hue, icon, and the chip wording. */
-function statusStyle(
+export function dispatchStatusStyle(
 	status: DispatchCallbackStatus,
 	theme: Theme
 ): { accent: string; Icon: typeof CheckCircle2; badge?: string } {
@@ -83,7 +83,7 @@ export function DispatchCallbackCard({
 	);
 	const targetToolType = targetToolTypeProp ?? storeToolType;
 	const [expanded, setExpanded] = useState(false);
-	const { accent, Icon, badge } = statusStyle(parsed.status, theme);
+	const { accent, Icon, badge } = dispatchStatusStyle(parsed.status, theme);
 
 	const hasTasks = parsed.tasksTotal !== 'n/a' && parsed.tasksCompleted !== 'n/a';
 	const exitLabel = parsed.exitCode === 'n/a' ? null : `exit ${parsed.exitCode}`;

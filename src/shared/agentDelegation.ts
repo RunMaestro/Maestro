@@ -208,6 +208,8 @@ export interface AgentDelegationNotice {
 	newTab?: boolean;
 	/** The dispatch joined the target's execution queue rather than running now. */
 	queued?: boolean;
+	/** The result comes back to the delegating tab as a turn (`--notify-on-complete`). */
+	reportsBack?: boolean;
 }
 
 /**

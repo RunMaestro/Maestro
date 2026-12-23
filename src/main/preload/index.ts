@@ -67,6 +67,7 @@ import { createTabsApi } from './tabs';
 import { createJourneyApi } from './journey';
 import { createAiCommandApi } from './aiCommand';
 import { createAutoDriveApi } from './autoDrive';
+import { createDelegationSummaryApi } from './delegationSummary';
 import { createSideQuestionApi } from './sideQuestion';
 import { createDirectorNotesApi } from './directorNotes';
 import { createCueApi } from './cue';
@@ -298,6 +299,8 @@ export function createMaestroApi() {
 
 		// Auto Drive API - what to do about a turn that just ended
 		autoDrive: createAutoDriveApi(),
+		// Delegation summary API - the card that closes a chat's hand-offs
+		delegationSummary: createDelegationSummaryApi(),
 		// Side question API (`/btw`: ask about a tab without writing to it)
 		sideQuestion: createSideQuestionApi(),
 
@@ -744,6 +747,11 @@ export type {
 	AutoDriveApi,
 	AutoDriveEvaluateRequest,
 } from './autoDrive';
+export type {
+	// From delegationSummary
+	DelegationSummaryApi,
+	DelegationSummaryWriteRequest,
+} from './delegationSummary';
 export type {
 	// From sideQuestion
 	SideQuestionApi,

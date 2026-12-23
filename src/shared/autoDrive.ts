@@ -24,6 +24,7 @@ import {
 	type LocalModelAssignment,
 } from './local-models/tasks';
 import type { ConsultChain } from './consultBudget';
+import { clipMiddle } from './stringUtils';
 
 /** The Local Models task an agent's Auto Drive runs on when it names no model. */
 export const AUTO_DRIVE_TASK_ID = 'auto-drive';
@@ -205,14 +206,6 @@ export const AUTO_DRIVE_CONTEXT_TOKENS = 8192;
 
 /** One JSON object: a sentence, a flag, and a short message. */
 export const AUTO_DRIVE_MAX_TOKENS = 700;
-
-/** Keep the start and the end of a long text, and say what was cut. */
-function clipMiddle(text: string, head: number, tail: number): string {
-	const trimmed = text.trim();
-	if (trimmed.length <= head + tail) return trimmed;
-	const cut = trimmed.length - head - tail;
-	return `${trimmed.slice(0, head)}\n...[${cut} characters not shown]...\n${trimmed.slice(-tail)}`;
-}
 
 /** The turn that ended, as the model is shown it. */
 export interface AutoDriveTurn {

@@ -6,6 +6,7 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+	clipMiddle,
 	normalizedEditSimilarity,
 	revealHiddenCharacters,
 	safeDecodeURIComponent,
@@ -13,6 +14,15 @@ import {
 	stripBlankLineEdges,
 	stripControlCharacters,
 } from '../../shared/stringUtils';
+
+describe('clipMiddle', () => {
+	it('keeps the two ends it is asked for, and nothing more', () => {
+		expect(clipMiddle('aaaXXXXbbb', 3, 3)).toBe('aaa\n...[4 characters not shown]...\nbbb');
+		// A tail of 0 once brought the whole text back.
+		expect(clipMiddle('aaaXXXX', 3, 0)).toBe('aaa\n...[4 characters not shown]...\n');
+		expect(clipMiddle(' short ', 3, 3)).toBe('short');
+	});
+});
 
 describe('stripBlankLineEdges', () => {
 	it('drops trailing line breaks from copied text', () => {

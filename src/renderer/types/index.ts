@@ -26,6 +26,7 @@ import type {
 	UsageStats,
 } from '../../shared/types';
 import type { AgentDelegationKind } from '../../shared/agentDelegation';
+import type { DelegationSummaryRecord } from '../../shared/delegationSummary';
 import type { MentionRouting } from '../../shared/crossAgentContext';
 import type { CodexTransport } from '../../shared/codexTransport';
 import type { DirectorNotesSynopsisSource } from '../../shared/directorNotesProvider';
@@ -514,11 +515,18 @@ export interface LogEntry {
 		newTab?: boolean;
 		/** The dispatch joined the target's execution queue. */
 		queued?: boolean;
+		/** The result comes back to this tab as a turn (`--notify-on-complete`). */
+		reportsBack?: boolean;
 		/** Ask only: `pending` until the answer lands, then how it ended. */
 		status?: 'pending' | 'done' | 'error' | 'canceled';
 		/** Ask only: why no answer came back. */
 		error?: string;
 	};
+	// Closes the hand-offs above it: which agents were involved, what each got
+	// done, and what still needs the user. Written once by
+	// services/delegationSummary.ts when the last result is in. See
+	// components/DelegationSummaryCard.tsx.
+	delegationSummary?: DelegationSummaryRecord;
 	// Marks where Maestro compacted this conversation on its own because the
 	// turn above it no longer fit the model's context window. The failed prompt
 	// is resent once the compaction lands, so this pill is all the user sees of

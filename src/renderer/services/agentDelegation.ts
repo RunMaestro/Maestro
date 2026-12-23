@@ -96,6 +96,7 @@ export function buildDelegationLogEntry(
 		subject,
 		...(notice.newTab ? { newTab: true } : {}),
 		...(notice.queued ? { queued: true } : {}),
+		...(notice.reportsBack ? { reportsBack: true } : {}),
 		...(status ? { status } : {}),
 	};
 	const verb = notice.kind === 'ask' ? 'Asked' : 'Delegated to';

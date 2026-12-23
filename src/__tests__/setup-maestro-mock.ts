@@ -30,6 +30,9 @@ export function createMockMaestro() {
 			evaluate: vi.fn().mockResolvedValue({ action: 'off' }),
 			release: vi.fn(),
 		},
+		delegationSummary: {
+			write: vi.fn().mockResolvedValue({ status: 'off' }),
+		},
 		groupChat: {
 			list: vi.fn().mockResolvedValue([]),
 			reportAutoRunComplete: vi.fn().mockResolvedValue(undefined),

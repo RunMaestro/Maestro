@@ -353,3 +353,11 @@ export function tailLines(content: string, tail?: number): { content: string; to
 	if (totalLines <= limit) return { content, totalLines };
 	return { content: lines.slice(totalLines - limit).join('\n'), totalLines };
 }
+
+/** Keep the start and the end of a long text, and say what was cut. Either may be 0. */
+export function clipMiddle(text: string, head: number, tail: number): string {
+	const trimmed = text.trim();
+	if (trimmed.length <= head + tail) return trimmed;
+	const cut = trimmed.length - head - tail;
+	return `${trimmed.slice(0, head)}\n...[${cut} characters not shown]...\n${trimmed.slice(trimmed.length - tail)}`;
+}

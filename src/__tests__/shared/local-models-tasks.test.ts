@@ -77,6 +77,7 @@ const AGENT_PATH_TASKS: LocalModelTaskId[] = [
 	'tab-summary',
 	'ai-command',
 	'auto-drive',
+	'delegation-summary',
 ];
 /** System Two tasks that follow a Model Map slot but have no provider path of their own. */
 const MODEL_ONLY_MAP_TASKS: LocalModelTaskId[] = [
@@ -130,6 +131,7 @@ describe('LOCAL_MODEL_TASKS registry', () => {
 			'history-digests',
 			'directors-notes',
 			'auto-drive',
+			'delegation-summary',
 			'local-judge',
 		]);
 	});
@@ -164,6 +166,7 @@ describe('LOCAL_MODEL_TASKS registry', () => {
 			'history-digests',
 			'directors-notes',
 			'auto-drive',
+			'delegation-summary',
 			'local-judge',
 		] as const) {
 			expect(LOCAL_MODEL_TASKS[id].needs).toBe('text-gen');
@@ -226,6 +229,7 @@ describe('LOCAL_MODEL_TASKS registry', () => {
 			'token-proxy',
 			'history-digests',
 			'auto-drive',
+			'delegation-summary',
 		]);
 	});
 
@@ -677,6 +681,7 @@ describe('Model Map inheritance', () => {
 			'history-digests',
 			'directors-notes',
 			'auto-drive',
+			'delegation-summary',
 		]);
 		expect(
 			tasksUsingEndpoint({ 'ai-command': local }, endpoint.endpointId, {
@@ -693,6 +698,7 @@ describe('Model Map inheritance', () => {
 			'history-digests',
 			'directors-notes',
 			'auto-drive',
+			'delegation-summary',
 		]);
 		// Only the slot a task follows counts: a model on the Housekeeping slot
 		// alone is not used by Summaries, Git drafts or Director's Notes.
@@ -705,6 +711,7 @@ describe('Model Map inheritance', () => {
 			'token-proxy',
 			'history-digests',
 			'auto-drive',
+			'delegation-summary',
 		]);
 	});
 });
@@ -761,6 +768,7 @@ describe('tasksForSystem', () => {
 			'history-digests',
 			'directors-notes',
 			'auto-drive',
+			'delegation-summary',
 		]);
 	});
 
