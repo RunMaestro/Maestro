@@ -1325,9 +1325,12 @@ entry needs a stated reason, the same way a Covered row needs a verb.
   and `browser-pick --selector` picks any ancestor directly. Dragging the
   box is `--rect` (guest CSS px, the box a drag would draw).
 - **Log in to a provider account** (Usage Dashboard quota row "Log in",
-  palette "Reauthenticate Provider"). The login is an interactive OAuth or
-  device-code flow in a PTY, so there is nothing a non-interactive verb could
-  complete. The capability is reachable from an agent's shell as
+  palette "Re-authenticate Provider: X"). The palette rows open from the CLI
+  like any other: `nav run reauthenticateProvider` opens the login for the
+  provider the active tab runs on, and `nav run reauthenticateDefaultProvider`
+  the one for the agent's default (listed only while the two differ). What has
+  no verb is COMPLETING it: the login is an interactive OAuth or device-code
+  flow in a PTY, so there is nothing a non-interactive verb could finish. The capability is reachable from an agent's shell as
   `CODEX_HOME=<dir> codex login` / `CLAUDE_CONFIG_DIR=<dir> claude` then
   `/login`. Verify the login afterwards with `stats-plan-usage` (it reads the
   cached snapshot; the tab's Refresh re-sample has no verb yet).

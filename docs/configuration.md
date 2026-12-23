@@ -281,7 +281,7 @@ Here the name suggestions are narrowed to the agent's provider: a Claude agent l
 
 ### Seeing What an Agent Actually Runs With
 
-Because the layers are edited in different places, no single screen shows the result. To see the merged environment for one agent, open **Quick Actions** (`Cmd+K` / `Ctrl+K`) and run **Re-authenticate Provider** for that agent, then expand the **Environment for &lt;agent&gt;** section. It lists one row per variable, badged with the layer whose value won.
+Because the layers are edited in different places, no single screen shows the result. To see the merged environment for one agent, open **Quick Actions** (`Cmd+K` / `Ctrl+K`) and run **Re-authenticate Provider** on that agent (it shows the provider the active tab runs on), then expand the **Environment for &lt;agent&gt;** section. It lists one row per variable, badged with the layer whose value won.
 
 This is the quickest way to catch the case where an agent behaves oddly because an `ANTHROPIC_BASE_URL` or API key from a layer you forgot about is overriding the one you just set. Values that look like credentials are masked until you click the eye on that row.
 

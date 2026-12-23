@@ -1,14 +1,17 @@
 import type React from 'react';
 import { getAgentDisplayName, getAgentLoginCommand } from '../../../../shared/agentMetadata';
-import { startManualReauth } from '../../../stores/authOutageStore';
+import { authHostForTab, startManualReauth } from '../../../stores/authOutageStore';
 import { useModalStore } from '../../../stores/modalStore';
 import { canExportAgent } from '../../../utils/agentBundles';
 import type { Session } from '../../../types';
 import { sessionJumpShortcut } from '../../../utils/sessionJumpSlots';
-import { getRunningJumpTab } from '../../../utils/tabHelpers';
+import { getActiveTab, getRunningJumpTab } from '../../../utils/tabHelpers';
 import type { QuickAction } from '../types';
 import { alphabetizeKey } from '../utils/quickActionSorting';
 import { makeAgentJumpAction, type GetSessionWindow } from './agentJumpAction';
+
+/** Words a user types for a login, none of which are in the command's name. */
+const REAUTH_KEYWORDS = ['login', 'log in', 'signin', 'sign in', 'refresh session', 'reauth'];
 
 interface BuildSessionCommandsArgs {
 	sessions: Session[];
@@ -171,19 +174,53 @@ export function buildSessionManagementCommands({
 	// Same login flow the expired-credentials prompt runs, reachable before
 	// anything breaks: a token the user knows is about to lapse, an account
 	// switch, or a provider that started rejecting turns without saying so.
-	// Hidden for an agent with no login of its own (the Terminal agent).
-	if (activeSession && getAgentLoginCommand(activeSession.toolType, activeSession.customPath)) {
-		const agentName = getAgentDisplayName(activeSession.toolType);
-		commands.push({
-			id: 'reauthenticateProvider',
-			label: `Re-authenticate Agent Default: ${agentName}`,
-			subtext: `Sign in to the default provider for ${activeSession.name}`,
-			action: () => {
-				const { providerKey } = startManualReauth(activeSession.id);
-				setQuickActionOpen(false);
-				if (providerKey) useModalStore.getState().openModal('reauth', { providerKey });
+	// Hidden for a provider with no login of its own (the Terminal agent).
+	//
+	// The first entry signs in the provider the active tab runs on. A tab can be
+	// on another provider than its agent, and only then does the agent's default
+	// get an entry of its own. Its label sorts after the first one.
+	if (activeSession) {
+		const pushReauthCommand = (
+			command: Pick<QuickAction, 'id' | 'label' | 'subtext'>,
+			host: Session,
+			tabId?: string
+		) => {
+			if (!getAgentLoginCommand(host.toolType, host.customPath)) return;
+			commands.push({
+				...command,
+				keywords: REAUTH_KEYWORDS,
+				action: () => {
+					const { providerKey } = startManualReauth(activeSession.id, tabId);
+					setQuickActionOpen(false);
+					if (providerKey) useModalStore.getState().openModal('reauth', { providerKey });
+				},
+			});
+		};
+
+		const activeTabId = getActiveTab(activeSession)?.id;
+		const tabHost = authHostForTab(activeSession, activeTabId);
+		const tabIsOnDefault = tabHost.toolType === activeSession.toolType;
+		pushReauthCommand(
+			{
+				id: 'reauthenticateProvider',
+				label: `Re-authenticate Provider: ${getAgentDisplayName(tabHost.toolType)}`,
+				subtext: tabIsOnDefault
+					? `Sign in to the provider ${activeSession.name} runs on`
+					: 'Sign in to the provider this tab runs on',
 			},
-		});
+			tabHost,
+			activeTabId
+		);
+		if (!tabIsOnDefault) {
+			pushReauthCommand(
+				{
+					id: 'reauthenticateDefaultProvider',
+					label: `Re-authenticate the Agent's Default Provider: ${getAgentDisplayName(activeSession.toolType)}`,
+					subtext: `Sign in to the default provider for ${activeSession.name}, which this tab does not use`,
+				},
+				activeSession
+			);
+		}
 	}
 
 	if (activeSession) {

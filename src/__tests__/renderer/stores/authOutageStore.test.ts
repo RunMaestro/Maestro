@@ -289,9 +289,33 @@ describe('resolveAuthOutage', () => {
  * off, and a resume that must not disturb a healthy agent.
  */
 describe('startManualReauth', () => {
-	it('keeps an explicit agent login scoped to the default provider', () => {
+	it('keeps a login with no tab scoped to the default provider', () => {
 		seed([agent({ id: 'a', aiTabs: [createMockAITab({ tabProvider: 'codex' })] })]);
 		expect(startManualReauth('a').providerKey).toBe('claude-code');
+	});
+
+	it('signs in the provider and account the named tab runs on', () => {
+		const session = agent({
+			id: 'a',
+			customEnvVars: { CLAUDE_CONFIG_DIR: '/claude' },
+			providerOverrides: {
+				codex: { customPath: '/codex', customEnvVars: { CODEX_HOME: '/codex-home' } },
+			},
+			// The last turn ran on Claude; the tab has since been switched to Codex.
+			aiTabs: [createMockAITab({ id: 't', tabProvider: 'codex', turnProvider: 'claude-code' })],
+		});
+		seed([session]);
+
+		const { providerKey } = startManualReauth('a', 't');
+
+		const outage = useAuthOutageStore.getState().outages[providerKey!];
+		expect(providerKey).not.toBe(providerKeyForSession(session));
+		expect(outage).toMatchObject({ toolType: 'codex', initiatedBy: 'user' });
+		expect(outage.host).toMatchObject({
+			toolType: 'codex',
+			customPath: '/codex',
+			customEnvVars: { CODEX_HOME: '/codex-home' },
+		});
 	});
 
 	it('opens an outage the modal can describe as a user-initiated login', () => {

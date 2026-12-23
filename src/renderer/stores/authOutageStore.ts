@@ -27,7 +27,7 @@ import { logger } from '../utils/logger';
 import { useSessionStore, selectSessionById } from './sessionStore';
 import { useAgentStore } from './agentStore';
 import { replayAfterAuth } from './retryStore';
-import type { Session, ToolType } from '../types';
+import type { AITab, Session, ToolType } from '../types';
 import type { ReauthHost } from './modalStore';
 import { projectTabProvider, resolveTurnProvider } from '../utils/providerTabSessions';
 import { isValidAgentId } from '../../shared/agentIds';
@@ -136,6 +136,28 @@ export function providerKeyForSession(
 	return providerAuthKey(session.toolType, sshRemoteId, accountKey);
 }
 
+/** A tab by id, wherever it lives: a failure can land after its tab closed. */
+function findAuthTab(session: Session, tabId: string | undefined): AITab | undefined {
+	if (!tabId) return undefined;
+	return (
+		session.aiTabs.find((candidate) => candidate.id === tabId) ??
+		session.closedTabHistory?.find((entry) => entry.tab.id === tabId)?.tab ??
+		session.orphanedThinkingTabs?.find((candidate) => candidate.id === tabId)
+	);
+}
+
+/**
+ * The agent as a login for one tab sees it: the provider that tab is set to run
+ * on, with that provider's own binary and account variables. Without a tab it is
+ * the agent on its default provider.
+ *
+ * Follows the tab's SELECTED provider, not `turnProvider`: the stamp of the last
+ * turn outlives a switch, so it would name a provider the tab has left.
+ */
+export function authHostForTab(session: Session, tabId?: string): Session {
+	return projectTabProvider(session, findAuthTab(session, tabId)).agent;
+}
+
 // ============================================================================
 // Public API
 // ============================================================================
@@ -195,10 +217,7 @@ export function reportAuthFailure({
 		return { opened: false, providerKey: null };
 	}
 
-	const tab =
-		session.aiTabs.find((candidate) => candidate.id === tabId) ??
-		session.closedTabHistory?.find((entry) => entry.tab.id === tabId)?.tab ??
-		session.orphanedThinkingTabs?.find((candidate) => candidate.id === tabId);
+	const tab = findAuthTab(session, tabId);
 	const errorProvider =
 		tab?.agentError?.agentId ??
 		(session.agentErrorTabId === tabId ? session.agentError?.agentId : undefined);
@@ -273,10 +292,15 @@ export function reportAuthFailure({
  * WHILE the user is reaching for this - they get the recovery prompt with its
  * real roster, not a second dialog describing the same login.
  *
- * @returns the provider key to open the dialog on, or null for an agent that has
- *   no login flow at all (the Terminal agent) or an id that no longer exists.
+ * @param tabId - sign in to the provider and account THIS tab runs on. Omit it
+ *   for the agent's default provider.
+ * @returns the provider key to open the dialog on, or null for an id that no
+ *   longer exists.
  */
-export function startManualReauth(sessionId: string): { providerKey: ProviderAuthKey | null } {
+export function startManualReauth(
+	sessionId: string,
+	tabId?: string
+): { providerKey: ProviderAuthKey | null } {
 	const session = selectSessionById(sessionId)(useSessionStore.getState());
 	if (!session) {
 		logger.warn('[auth-outage] Ignoring manual re-auth for unknown agent', undefined, {
@@ -285,7 +309,8 @@ export function startManualReauth(sessionId: string): { providerKey: ProviderAut
 		return { providerKey: null };
 	}
 
-	const key = providerKeyForSession(session);
+	const host = authHostForTab(session, tabId);
+	const key = providerKeyForSession(host);
 	const existing = useAuthOutageStore.getState().outages[key];
 	if (existing) {
 		// Put this agent on the roster if it is not already there: the user is
@@ -303,8 +328,8 @@ export function startManualReauth(sessionId: string): { providerKey: ProviderAut
 
 	useAuthOutageStore.getState().setOutage(key, {
 		providerKey: key,
-		toolType: session.toolType,
-		host: { ...session },
+		toolType: host.toolType,
+		host,
 		sshRemoteId: sshRemoteId ?? undefined,
 		message: '',
 		startedAt: Date.now(),

@@ -35,8 +35,10 @@ import {
 } from '../../../../../renderer/components/QuickActionsModal/commands/tabCommands';
 import { buildTabGroupCommands } from '../../../../../renderer/components/QuickActionsModal/commands/tabGroupCommands';
 import { buildSupportCommands } from '../../../../../renderer/components/QuickActionsModal/commands/supportCommands';
+import { filterAndSortQuickActions } from '../../../../../renderer/components/QuickActionsModal/utils/quickActionSorting';
 import { createGroupFromTabRefs } from '../../../../../renderer/utils/panelLayout';
 import { createMockAITab } from '../../../../helpers/mockTab';
+import { useAuthOutageStore } from '../../../../../renderer/stores/authOutageStore';
 import { useModalStore } from '../../../../../renderer/stores/modalStore';
 import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
 import { useTabStore } from '../../../../../renderer/stores/tabStore';
@@ -104,6 +106,79 @@ describe('QuickActions command builders', () => {
 		});
 		expect(management.map((a) => a.id)).not.toContain('exportAgent');
 		expect(management.map((a) => a.id)).toContain('importAgent');
+	});
+
+	describe('Re-authenticate Provider', () => {
+		const reauthCommands = (session: ReturnType<typeof createMockSession>) => {
+			useSessionStore.setState({ sessions: [session] } as never);
+			return buildSessionManagementCommands({
+				activeSession: session,
+				activeSessionId: session.id,
+				sessions: [session],
+				setSessions,
+				setQuickActionOpen: close,
+				setRenameInstanceModalOpen: vi.fn(),
+				setRenameInstanceValue: vi.fn(),
+				deleteSession: vi.fn(),
+				openClearBookmarksConfirm: vi.fn(),
+			}).filter((a) => a.id.startsWith('reauthenticate'));
+		};
+		const signedInProvider = () => {
+			const { providerKey } = useModalStore.getState().getData('reauth')!;
+			return useAuthOutageStore.getState().outages[providerKey].toolType;
+		};
+
+		beforeEach(() => useAuthOutageStore.setState({ outages: {} }));
+
+		it('offers one entry while the active tab is on the agent default', () => {
+			const commands = reauthCommands(
+				createMockSession({
+					id: 's1',
+					name: 'Atlas',
+					toolType: 'claude-code',
+					activeTabId: 't1',
+					// Another tab on another provider does not matter; the active one decides.
+					aiTabs: [
+						createMockAITab({ id: 't1' }),
+						createMockAITab({ id: 't2', tabProvider: 'codex' }),
+					],
+				})
+			);
+			expect(commands.map((a) => a.label)).toEqual(['Re-authenticate Provider: Claude Code']);
+		});
+
+		it('signs in the active tab provider first and keeps the default reachable', () => {
+			const commands = reauthCommands(
+				createMockSession({
+					id: 's1',
+					name: 'Atlas',
+					toolType: 'claude-code',
+					activeTabId: 't1',
+					aiTabs: [createMockAITab({ id: 't1', tabProvider: 'codex' })],
+				})
+			);
+			// Through the palette's own sort, so Enter lands on the tab's provider.
+			expect(filterAndSortQuickActions(commands, 'auth', 'main').map((a) => a.label)).toEqual([
+				'Re-authenticate Provider: Codex',
+				"Re-authenticate the Agent's Default Provider: Claude Code",
+			]);
+
+			commands.find((a) => a.id === 'reauthenticateProvider')!.action();
+			expect(signedInProvider()).toBe('codex');
+			commands.find((a) => a.id === 'reauthenticateDefaultProvider')!.action();
+			expect(signedInProvider()).toBe('claude-code');
+		});
+
+		it('is found by the words people type for a login', () => {
+			const commands = reauthCommands(createMockSession({ id: 's1', toolType: 'claude-code' }));
+			for (const search of ['login', 'log in', 'sign in', 'refresh', 'session', 'auth']) {
+				expect(filterAndSortQuickActions(commands, search, 'main'), search).toHaveLength(1);
+			}
+		});
+
+		it('is hidden for an agent with no login of its own', () => {
+			expect(reauthCommands(createMockSession({ id: 's1', toolType: 'terminal' }))).toEqual([]);
+		});
 	});
 
 	it('offers the Show/Hide Hidden Groups toggle only while a group is hidden', () => {
