@@ -16,6 +16,7 @@ import { AppUtilityModals, type AppUtilityModalsProps } from './AppUtilityModals
 import { AppGroupChatModals, type AppGroupChatModalsProps } from './AppGroupChatModals';
 import { AppAgentModals, type AppAgentModalsProps } from './AppAgentModals';
 import { getPromptComposerInitialValue } from '../../hooks/modal/usePromptComposerHandlers';
+import { usePaletteCommandsWanted } from '../../services/paletteCommandRegistry';
 
 /**
  * Combined props interface for the unified AppModals component.
@@ -147,13 +148,17 @@ const openManualSetupModal = () =>
 export const AppModals = memo(function AppModals(props: AppModalsProps) {
 	// Gate reactive `sessions` subscription so AppModals does not re-render its entire
 	// modal tree on every streaming chunk or lifecycle sync while all modals are closed.
-	const anyModalOpen =
+	// The headless palette `maestro-cli nav` reads is a reader like any open modal: without
+	// this data it lists no agent, tab or git command.
+	const paletteCommandsWanted = usePaletteCommandsWanted();
+	const modalDataWanted =
 		useModalStore((s) => {
 			for (const modal of s.modals.values()) {
 				if (modal.open) return true;
 			}
 			return false;
 		}) ||
+		paletteCommandsWanted ||
 		Boolean(
 			props.errorSession ||
 			(props.transferState && props.transferState !== 'idle') ||
@@ -169,14 +174,14 @@ export const AppModals = memo(function AppModals(props: AppModalsProps) {
 	// Self-source data from stores (Tier 1B)
 	const { sessions, activeSessionId, groups, setSessions, setGroups } = useSessionStore(
 		useShallow((s) => ({
-			sessions: anyModalOpen ? s.sessions : EMPTY_MODAL_SESSIONS,
-			activeSessionId: anyModalOpen ? s.activeSessionId : '',
+			sessions: modalDataWanted ? s.sessions : EMPTY_MODAL_SESSIONS,
+			activeSessionId: modalDataWanted ? s.activeSessionId : '',
 			groups: s.groups,
 			setSessions: s.setSessions,
 			setGroups: s.setGroups,
 		}))
 	);
-	const activeSession = useSessionStore((s) => (anyModalOpen ? selectActiveSession(s) : null));
+	const activeSession = useSessionStore((s) => (modalDataWanted ? selectActiveSession(s) : null));
 	const { groupChats, activeGroupChatId } = useGroupChatStore(
 		useShallow((s) => ({
 			groupChats: s.groupChats,

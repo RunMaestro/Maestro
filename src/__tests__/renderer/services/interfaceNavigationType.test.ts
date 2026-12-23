@@ -25,11 +25,13 @@ import { createMockSession } from '../../helpers/mockSession';
 import { createMockAITab } from '../../helpers/mockTab';
 import { runNavigateCommand } from '../../../renderer/services/interfaceNavigation';
 import { registerDictationTarget } from '../../../renderer/services/dictation';
+import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useComposerInputStore } from '../../../renderer/stores/composerInputStore';
 import { AI_COMPOSER_ATTRIBUTE } from '../../../renderer/utils/dictationTargets';
 import { clearLiveDraft } from '../../../renderer/utils/liveDraftStore';
 import { getDraftText } from '../../../renderer/utils/tabHelpers';
+import type { GroupChat } from '../../../shared/group-chat-types';
 
 const BACKEND = createMockSession({
 	id: 'a-backend',
@@ -200,16 +202,16 @@ describe('runNavigateCommand: type into the composer', () => {
 	});
 
 	it.each([
-		['a password field', '<input type="password" />'],
-		['a read-only field', '<input type="text" readonly />'],
-		['a terminal', '<div class="xterm"><textarea></textarea></div>'],
-	])('refuses %s instead of sending the composer draft', async (_what, html) => {
+		['a password field', '<input type="password" />', 'does not take typed text'],
+		['a read-only field', '<input type="text" readonly />', 'does not take typed text'],
+		['a terminal', '<div class="xterm"><textarea></textarea></div>', 'maestro-cli send-terminal'],
+	])('refuses %s instead of sending the composer draft', async (_what, html, reason) => {
 		const host = mount<HTMLElement>(html);
 		(host.querySelector('textarea') ?? host).focus();
 
 		const typed = await runNavigateCommand({ action: 'type', text: 'hunter2', submit: true });
 		expect(typed.success).toBe(false);
-		expect(typed.error).toContain('does not take typed text');
+		expect(typed.error).toContain(reason);
 		// Nothing moved to the tab in front, and nothing went to its agent.
 		expect(getDraftText(liveTab())).toBe('Look at');
 		expect(useSessionStore.getState().sessions[0].executionQueue).toEqual([]);
@@ -224,6 +226,28 @@ describe('runNavigateCommand: type into the composer', () => {
 
 		const result = await runNavigateCommand({ action: 'type', text: 'the login test' });
 		expect(result).toMatchObject({ success: true, typedInto: 'composer' });
+	});
+
+	it('refuses the composer hidden under a group chat', async () => {
+		useGroupChatStore.setState({
+			groupChats: [{ id: 'g-1', name: 'Launch plan' } as GroupChat],
+			activeGroupChatId: 'g-1',
+		});
+		const typed = await runNavigateCommand({ action: 'type', text: 'hello', submit: true });
+		expect(typed.error).toContain('group chat');
+		expect(getDraftText(liveTab())).toBe('Look at');
+	});
+
+	it('refuses text into a terminal, since what lands in one can run', async () => {
+		const pane = mount<HTMLDivElement>('<div class="xterm"><div tabindex="0"></div></div>');
+		pane.querySelector<HTMLDivElement>('[tabindex]')!.focus();
+
+		const typed = await runNavigateCommand({ action: 'type', text: 'rm -rf /' });
+		expect(typed).toEqual({
+			success: false,
+			error: 'A terminal has focus. Send text to it with `maestro-cli send-terminal "<text>"`.',
+		});
+		expect(getDraftText(liveTab())).toBe('Look at');
 	});
 
 	it('refuses with no agent open', async () => {

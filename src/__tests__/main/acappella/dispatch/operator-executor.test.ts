@@ -67,7 +67,7 @@ function setup(
 		/** What every navigate answers; `where` reads it as the agent in front. */
 		navigated?: Partial<NavigateResult>;
 		working?: string[];
-		wrote?: { success: boolean; error?: string; tabName?: string };
+		wrote?: { success: boolean; error?: string; tabId?: string; tabName?: string };
 	} = {}
 ) {
 	const navigate = vi.fn(async (decision: RouteDecision) => ({
@@ -262,6 +262,24 @@ describe('createVoiceOperatorExecutor: tabs and terminals', () => {
 		});
 		await expect(operate({ kind: 'close-tab' }, { roster: ROSTER })).rejects.toThrow(
 			'No agent is open.'
+		);
+	});
+
+	it('says a group chat is in front, not an agent, when a tab action covers one', async () => {
+		const { operate } = setup({
+			navigated: {
+				location: {
+					agentId: null,
+					agentName: null,
+					tabId: null,
+					tabName: null,
+					tabKind: null,
+					groupChat: { id: 'g-1', name: 'Launch plan' },
+				},
+			},
+		});
+		await expect(operate({ kind: 'close-tab' }, { roster: ROSTER })).rejects.toThrow(
+			'A group chat is in front, not an agent.'
 		);
 	});
 
@@ -508,6 +526,15 @@ describe('createVoiceOperatorExecutor: panels, the palette, files, and the brows
 			spoken: 'Nothing is open to close.',
 		});
 		expect(none.bridge.flash).not.toHaveBeenCalled();
+	});
+
+	it('says what is waiting when the modal asked before it closed', async () => {
+		const modal = { surface: null, label: 'Close Document Graph?', tab: null, tabs: [], under: [] };
+		const asked = setup({ navigated: { moved: false, modal } });
+		expect(await asked.operate({ kind: 'dismiss' }, { roster: ROSTER })).toEqual({
+			ok: false,
+			spoken: 'Nothing closed. Close Document Graph? is on top.',
+		});
 	});
 });
 

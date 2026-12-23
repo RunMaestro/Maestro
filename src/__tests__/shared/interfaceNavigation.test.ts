@@ -5,8 +5,11 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { matchByIdOrName } from '../../shared/navigateFields';
 import {
+	describeDismissed,
 	describeErased,
+	describeLanding,
 	describeNavigateLocation,
 	describePanelChange,
 	describePanels,
@@ -86,8 +89,36 @@ describe('parseNavigateRequest: an agent or tab by place', () => {
 		// A bad number still becomes an index, so the parser names the range.
 		const zero = parseNavigateRequest({ action: 'agent', ...navigateTargetFields('0') });
 		expect(zero.ok ? '' : zero.error).toContain('1 to 99');
-		const word = parseNavigateRequest({ action: 'agent', ...navigateTargetFields('third') });
-		expect(word.ok ? '' : word.error).toContain('first, last, or a number');
+		expect(navigateTargetFields(' Release Notes ')).toEqual({ name: 'Release Notes' });
+	});
+
+	it('takes a name on its own, for an agent or a tab only', () => {
+		expect(parseNavigateRequest({ action: 'tab', name: ' Release Notes ' })).toEqual({
+			ok: true,
+			request: { action: 'tab', name: 'Release Notes' },
+		});
+		expect(parseNavigateRequest({ action: 'tab', name: '  ' }).ok).toBe(false);
+		expect(parseNavigateRequest({ action: 'tab', name: 'Docs', index: 2 }).ok).toBe(false);
+		expect(parseNavigateRequest({ action: 'unread', name: 'Docs' }).ok).toBe(false);
+	});
+
+	it('matches an exact id, then a name in any case, then a unique id prefix, and never guesses', () => {
+		const tabs = [
+			{ id: 'aa-1', name: 'Release Notes' },
+			{ id: 'aa-2', name: 'Plan' },
+			{ id: 'bb-3', name: 'plan' },
+			{ id: 'cc-4', name: 'aa-1' },
+		];
+		const id = (ref: string) => {
+			const match = matchByIdOrName(tabs, ref, 'tab');
+			return match.ok ? match.entry.id : match.error;
+		};
+		expect(id('aa-1')).toBe('aa-1');
+		expect(id('release notes')).toBe('aa-1');
+		expect(id('bb')).toBe('bb-3');
+		expect(id('PLAN')).toBe('Ambiguous tab "PLAN" (2 matches: aa-2, bb-3)');
+		expect(id('aa')).toContain('Ambiguous');
+		expect(id('Release')).toBe('There is no tab "Release"');
 	});
 
 	it('resolves a place against a count, and words the refusal with the count', () => {
@@ -388,6 +419,56 @@ describe('describe helpers', () => {
 		expect(describeNavigateLocation({ ...base, tabName: 'Auth bug' })).toBe('Backend, Auth bug');
 		expect(describeNavigateLocation({ ...base, tabName: null })).toBe('Backend');
 		expect(describeNavigateLocation(undefined)).toBe('No agent');
+	});
+
+	it('names a group chat in front, and carries it across the wire', () => {
+		const location = {
+			agentId: null,
+			agentName: null,
+			tabId: null,
+			tabName: null,
+			tabKind: null,
+			groupChat: { id: 'g', name: 'Launch plan' },
+		};
+		expect(describeNavigateLocation(location)).toBe('Launch plan, group chat');
+		expect(normalizeNavigateResult({ success: true, location }).location).toEqual(location);
+	});
+
+	it('says what modal still covers a landing, unless it floats and leaves the window in view', () => {
+		const modal = {
+			surface: 'settings',
+			label: 'Settings',
+			tab: null,
+			tabs: [],
+			under: [],
+		};
+		const location = {
+			agentId: 'a',
+			agentName: 'Backend',
+			tabId: 't',
+			tabName: 'Auth bug',
+			tabKind: 'ai' as const,
+		};
+		expect(describeLanding({ location, modal })).toBe('Backend, Auth bug. Settings is on top');
+		expect(describeLanding({ location, modal: { ...modal, floating: true } })).toBe(
+			'Backend, Auth bug'
+		);
+		expect(describeLanding({ location, modal: null })).toBe('Backend, Auth bug');
+	});
+
+	it('says what dismiss closed, what it met instead, and what it found none of', () => {
+		const modal = {
+			surface: 'graph',
+			label: 'Document Graph',
+			tab: null,
+			tabs: [],
+			under: [],
+		};
+		expect(describeDismissed({ moved: true, modal: null })).toBe('Closed the top modal');
+		expect(describeDismissed({ moved: false, modal: null })).toBe('Nothing was open to close');
+		expect(describeDismissed({ moved: false, modal })).toBe(
+			'Nothing closed. Document Graph is on top'
+		);
 	});
 
 	it('names the panels, and what one panel command left on screen', () => {

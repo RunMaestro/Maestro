@@ -750,6 +750,9 @@ export const OPERATOR_NOTHING_TO_CLOSE = 'Nothing is open to close.';
 /** Said when an action needs the agent in front and none is open. */
 export const OPERATOR_NO_AGENT = 'No agent is open.';
 
+/** Said when an action needs the agent in front and a group chat covers it. */
+export const OPERATOR_GROUP_CHAT_IN_FRONT = 'A group chat is in front, not an agent.';
+
 /** "Nobody is working.", "Backend is working.", "Backend, Docs and Web are working." */
 export function operatorWorkingLine(names: readonly string[]): string {
 	if (names.length === 0) return 'Nobody is working.';

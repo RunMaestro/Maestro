@@ -11,9 +11,11 @@
  *                      voice) can say where it landed.
  *   - `unread`         Next / Previous Unread Tab
  *   - `agent`          Next / Previous Agent (Cmd+] / Cmd+[), or one by its
- *                      place in that same walk ("agent three", "last agent")
+ *                      place in that same walk ("agent three", "last agent"),
+ *                      or by its name. The walk's rows include group chats
  *   - `tab`            Next / Previous Tab (Cmd+Shift+] / Cmd+Shift+[), or one
- *                      by its place in the tab strip (Cmd+1 to Cmd+9, Cmd+0)
+ *                      by its place in the tab strip (Cmd+1 to Cmd+9, Cmd+0),
+ *                      or by its name
  *   - `unread-filter`  the Left Bar bell (agents), the tab bar filter (tabs), or
  *                      both together, switched on, off, or flipped
  *   - `panel`          the Left Bar or the Right Bar opened, closed, or flipped,
@@ -67,7 +69,7 @@ import {
 	parseNavigateIndex,
 	type NavigateIndex,
 } from './navigateFields';
-import { normalizeModalReport, type ModalReport } from './modalReport';
+import { describeModal, normalizeModalReport, type ModalReport } from './modalReport';
 import { stripControlCharacters } from './stringUtils';
 
 export { MAX_NAVIGATE_INDEX, type NavigateIndex } from './navigateFields';
@@ -121,6 +123,8 @@ export const RIGHT_PANEL_TAB_LABELS: Record<RightPanelTabId, string> = {
 
 /** Longest command id, file query, and address a request may carry. */
 const MAX_COMMAND_ID_CHARS = 200;
+/** Longest agent or tab name a request may carry. */
+const MAX_TARGET_NAME_CHARS = 300;
 const MAX_FILE_QUERY_CHARS = 300;
 const MAX_BROWSE_ADDRESS_CHARS = 2000;
 
@@ -133,6 +137,8 @@ export type NavigateRequest =
 	| { action: 'unread' | 'agent' | 'tab'; direction: NavigateDirection }
 	/** An agent or a tab by position: "agent three", "last tab", Cmd+3. */
 	| { action: 'agent' | 'tab'; index: NavigateIndex }
+	/** An agent, or a tab of the agent in front, by name or id. */
+	| { action: 'agent' | 'tab'; name: string }
 	| { action: 'unread-filter'; scope: UnreadFilterScope; mode: UnreadFilterMode }
 	/** `tab` belongs to the Right Bar: it turns the bar to that tab and opens it. */
 	| { action: 'panel'; side: PanelSide; mode: PanelMode; tab?: RightPanelTabId }
@@ -169,6 +175,8 @@ export interface NavigateLocation {
 	tabId: string | null;
 	tabName: string | null;
 	tabKind: NavigateTabKind | null;
+	/** Set when a group chat is in front. It covers the agent, so every field above is null. */
+	groupChat?: { id: string; name: string };
 }
 
 /** The two unread filters. */
@@ -309,6 +317,15 @@ export function parseNavigateRequest(
 	if (action === 'type') return parseTypeRequest(message);
 	if (action === 'erase') return parseEraseRequest(message);
 	if (oneOf(GESTURE_ACTIONS, action)) return parseGestureRequest(action, message);
+	if (message.name !== undefined) {
+		if (action === 'unread') return { ok: false, error: 'The unread walk takes a direction only' };
+		if (message.direction !== undefined || message.index !== undefined) {
+			return { ok: false, error: 'Give a name, a direction or an index, not two of them' };
+		}
+		const name = boundedText(message.name, MAX_TARGET_NAME_CHARS);
+		if (!name) return { ok: false, error: `The name of the ${action} is required` };
+		return { ok: true, request: { action, name } };
+	}
 	if (message.index !== undefined) {
 		if (action === 'unread') return { ok: false, error: 'The unread walk takes a direction only' };
 		if (message.direction !== undefined) {
@@ -327,7 +344,7 @@ export function parseNavigateRequest(
 			error:
 				action === 'unread'
 					? 'Direction must be next or previous'
-					: 'Direction must be next or previous (or give an index: first, last, or a number)',
+					: 'Direction must be next or previous (or give an index: first, last, or a number, or a name)',
 		};
 	}
 	return { ok: true, request: { action, direction } };
@@ -335,18 +352,21 @@ export function parseNavigateRequest(
 
 /**
  * The fields one CLI target word asks for: `next` and `previous` are a walk,
- * `first`, `last` and a number are a place. Unknown words pass through as a
- * direction, so {@link parseNavigateRequest} names what it accepts.
+ * `first`, `last` and a number are a place, and anything else is a name.
  */
 export function navigateTargetFields(word: string | undefined): {
 	direction?: string;
 	index?: NavigateIndex;
+	name?: string;
 } {
 	const target = word?.trim().toLowerCase();
 	if (target === 'first') return { index: 1 };
 	if (target === 'last') return { index: 'last' };
 	if (target && /^-?\d+(?:\.\d+)?$/.test(target)) return { index: Number(target) };
-	return target === undefined ? {} : { direction: target };
+	if (target === undefined) return {};
+	return target === 'next' || target === 'previous'
+		? { direction: target }
+		: { name: word!.trim() };
 }
 
 /** "There are only 4 agents." / "There is only 1 tab." / "There are no tabs." */
@@ -469,6 +489,7 @@ function normalizeLocation(raw: unknown): NavigateLocation | undefined {
 	if (!raw || typeof raw !== 'object') return undefined;
 	const r = raw as Record<string, unknown>;
 	const kind = r.tabKind;
+	const groupChat = normalizeNamed(r.groupChat, 'id', 'name');
 	return {
 		agentId: stringOrNull(r.agentId),
 		agentName: stringOrNull(r.agentName),
@@ -482,6 +503,7 @@ function normalizeLocation(raw: unknown): NavigateLocation | undefined {
 			kind === 'sketch'
 				? kind
 				: null,
+		...(groupChat ? { groupChat } : {}),
 	};
 }
 
@@ -588,11 +610,30 @@ function normalizeNamed<A extends string, B extends string>(
 	return { [first]: a, [second]: b } as { [K in A]: string } & { [K in B]: string };
 }
 
-/** "Backend, Auth bug" or "Backend": the agent, then the tab when it has a name. */
+/** "Backend, Auth bug" or "Backend": the agent, then the tab when it has a name. "Launch plan, group chat". */
 export function describeNavigateLocation(location: NavigateLocation | undefined): string {
+	if (location?.groupChat) return `${location.groupChat.name}, group chat`;
 	if (!location?.agentName) return 'No agent';
 	const tab = location.tabName?.trim();
 	return tab ? `${location.agentName}, ${tab}` : location.agentName;
+}
+
+/**
+ * Where a walk or a jump landed, and the modal still covering it: "Backend, Auth
+ * bug. Settings is on top". A floating modal leaves the window in view, so it is not said.
+ */
+export function describeLanding(result: Pick<NavigateResult, 'location' | 'modal'>): string {
+	const where = describeNavigateLocation(result.location);
+	return result.modal && !result.modal.floating
+		? `${where}. ${describeModal(result.modal)}`
+		: where;
+}
+
+/** What `dismiss` did: closed the top modal, met one that did not go (or asks first), or found none. */
+export function describeDismissed(result: Pick<NavigateResult, 'moved' | 'modal'>): string {
+	const left = result.modal ? `. ${describeModal(result.modal)}` : '';
+	if (result.moved) return `Closed the top modal${left}`;
+	return left ? `Nothing closed${left}` : 'Nothing was open to close';
 }
 
 /** "Left Bar open, Right Bar open on History" / "Left Bar closed, Right Bar closed". */

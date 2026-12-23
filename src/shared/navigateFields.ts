@@ -32,5 +32,32 @@ export function parseNavigateIndex(value: unknown): NavigateIndex | null {
 	return value >= 1 && value <= MAX_NAVIGATE_INDEX ? value : null;
 }
 
+/**
+ * The one entry `ref` names: its exact id, then its name in any case, then the
+ * start of its id. The rules of `focus-agent --tab`, so a name opens the same
+ * thing from either verb. Two entries that fit are refused, never guessed at.
+ */
+export function matchByIdOrName<T extends { id: string; name: string }>(
+	entries: readonly T[],
+	ref: string,
+	noun: string
+): { ok: true; entry: T } | { ok: false; error: string } {
+	const wanted = ref.trim();
+	const exact = entries.find((entry) => entry.id === wanted);
+	if (exact) return { ok: true, entry: exact };
+	const name = wanted.toLowerCase();
+	const named = entries.filter((entry) => entry.name.trim().toLowerCase() === name);
+	const matches =
+		named.length > 0 ? named : wanted ? entries.filter((entry) => entry.id.startsWith(wanted)) : [];
+	if (matches.length === 1) return { ok: true, entry: matches[0] };
+	return {
+		ok: false,
+		error:
+			matches.length > 1
+				? `Ambiguous ${noun} "${wanted}" (${matches.length} matches: ${matches.map((entry) => entry.id).join(', ')})`
+				: `There is no ${noun} "${wanted}"`,
+	};
+}
+
 /** What to say when an index is not one {@link parseNavigateIndex} takes. */
 export const NAVIGATE_INDEX_ERROR = `Index must be a whole number from 1 to ${MAX_NAVIGATE_INDEX}, or last`;

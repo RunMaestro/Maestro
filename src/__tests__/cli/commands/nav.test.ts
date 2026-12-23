@@ -29,6 +29,7 @@ import {
 	navUnread,
 	navUnreadFilter,
 	navWhere,
+	parseStreamLine,
 } from '../../../cli/commands/nav';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 
@@ -115,8 +116,40 @@ describe('maestro-cli nav', () => {
 		expect(spies.consoleSpy).toHaveBeenLastCalledWith('Already on Backend, Auth bug');
 	});
 
+	it('sends any other word as a name, in the case it was typed', async () => {
+		await navTab('Release Notes', {});
+		await navAgent(' Backend ', {});
+		expect(sent.map(({ action, name, direction }) => ({ action, name, direction }))).toEqual([
+			{ action: 'tab', name: 'Release Notes', direction: undefined },
+			{ action: 'agent', name: 'Backend', direction: undefined },
+		]);
+		expect(parseStreamLine('tab Release Notes')).toEqual({
+			ok: true,
+			raw: { action: 'tab', name: 'Release Notes' },
+		});
+	});
+
+	it('says which modal still covers the tab a walk or a jump landed on', async () => {
+		const modal = { surface: 'settings', label: 'Settings', tab: null, tabs: [], under: [] };
+		stubDesktop({ ...LANDED, modal });
+		await navTab('next', {});
+		expect(spies.consoleSpy).toHaveBeenLastCalledWith('Backend, Auth bug. Settings is on top');
+		stubDesktop({ ...LANDED, modal: { ...modal, floating: true } });
+		await navTab('next', {});
+		expect(spies.consoleSpy).toHaveBeenLastCalledWith('Backend, Auth bug');
+	});
+
+	it('does not call a modal closed when it asked first', async () => {
+		const modal = { surface: null, label: 'Close Document Graph?', tab: null, tabs: [], under: [] };
+		stubDesktop({ ...LANDED, moved: false, modal });
+		await navDismiss({});
+		expect(spies.consoleSpy).toHaveBeenLastCalledWith(
+			'Nothing closed. Close Document Graph? is on top'
+		);
+	});
+
 	it('refuses a bad direction or filter argument without dialling the desktop', async () => {
-		await expect(navAgent('sideways', {})).rejects.toThrow('process.exit');
+		await expect(navUnread('sideways', {})).rejects.toThrow('process.exit');
 		expect(spies.consoleErrorSpy.mock.calls[0][0]).toContain('Direction must be next or previous');
 		await expect(navUnreadFilter('everything', 'on', {})).rejects.toThrow('process.exit');
 		expect(spies.consoleErrorSpy.mock.calls[1][0]).toContain('agents, tabs, both');

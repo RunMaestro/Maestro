@@ -109,3 +109,9 @@ export function modalsDrawnSince(mark: ModalMark): boolean {
 	const now = openModals();
 	return now.length !== mark.drawn.length || now.some((modal, at) => modal !== mark.drawn[at]);
 }
+
+/** Whether a modal was drawn over the ones at `mark` and none of those went: a "Close it?" confirm. */
+export function modalRaisedSince(mark: ModalMark): boolean {
+	const now = openModals();
+	return now.length > mark.drawn.length && mark.drawn.every((modal) => now.includes(modal));
+}

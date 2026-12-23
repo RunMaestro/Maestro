@@ -311,8 +311,14 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli nav agent next',
 		'maestro-cli nav agent 3',
 		'maestro-cli nav agent last',
+		'maestro-cli nav agent "Backend"',
 	],
-	'nav tab': ['maestro-cli nav tab previous', 'maestro-cli nav tab 2', 'maestro-cli nav tab first'],
+	'nav tab': [
+		'maestro-cli nav tab previous',
+		'maestro-cli nav tab 2',
+		'maestro-cli nav tab first',
+		'maestro-cli nav tab "Release Notes"',
+	],
 	'nav unread-filter': ['maestro-cli nav unread-filter both on'],
 	'nav panel': [
 		'maestro-cli nav panel left close',

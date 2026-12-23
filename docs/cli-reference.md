@@ -1256,9 +1256,10 @@ maestro-cli nav unread previous
 
 ## `maestro-cli nav agent [target]`
 
-Go to the next (or previous) agent, like Cmd+], or one by place: first | last | a number
+Go to the next (or previous) agent, like Cmd+], one by place (first | last | a number), or one by name
 
-The target is `next` (the default), `previous`, `first`, `last`, or a number from 1 to 99. A place counts the same rows Cmd+] walks, so the Left Bar's filters apply to both. A place past the end fails with the count ("There are only 4 agents.").
+The target is `next` (the default), `previous`, `first`, `last`, a number from 1 to 99, or an agent name. A place counts the same rows Cmd+] walks, so the Left Bar's filters apply to both. A place past the end fails with the count ("There are only 4 agents.").
+Any other word is a name: an exact ID, then a name in any case, then a unique ID prefix. Quote a name with spaces. A name that fits two is refused with their IDs. A name means an agent only. The walk and a place also land on group chats, and the answer then reads `<name>, group chat` (`location.groupChat` in JSON, with the agent and tab fields null).
 
 | Option   | Description                            | Default |
 | -------- | -------------------------------------- | ------- |
@@ -1268,13 +1269,15 @@ The target is `next` (the default), `previous`, `first`, `last`, or a number fro
 maestro-cli nav agent next
 maestro-cli nav agent 3
 maestro-cli nav agent last
+maestro-cli nav agent "Backend"
 ```
 
 ## `maestro-cli nav tab [target]`
 
-Go to the next (or previous) tab, like Cmd+Shift+], or one by place: first | last | a number (like Cmd+1)
+Go to the next (or previous) tab, like Cmd+Shift+], one by place (first | last | a number, like Cmd+1), or one by name
 
-The target is `next` (the default), `previous`, `first`, `last`, or a number from 1 to 99. A place counts the tab strip as drawn, the way Cmd+1 to Cmd+9 and Cmd+0 do, so with the unread filter on it counts only the tabs shown. A place past the end fails with the count ("There are only 2 tabs.").
+The target is `next` (the default), `previous`, `first`, `last`, a number from 1 to 99, or a tab name. A place counts the tab strip as drawn, the way Cmd+1 to Cmd+9 and Cmd+0 do, so with the unread filter on it counts only the tabs shown. A place past the end fails with the count ("There are only 2 tabs.").
+Any other word is a name: an exact ID, then a name in any case, then a unique ID prefix. Quote a name with spaces. A name that fits two is refused with their IDs. The unread filter does not narrow a name. With a group chat in front the verb is refused, since a room has no tabs. An open modal stays open, and the answer names it.
 
 | Option   | Description                            | Default |
 | -------- | -------------------------------------- | ------- |
@@ -1284,6 +1287,7 @@ The target is `next` (the default), `previous`, `first`, `last`, or a number fro
 maestro-cli nav tab previous
 maestro-cli nav tab 2
 maestro-cli nav tab first
+maestro-cli nav tab "Release Notes"
 ```
 
 ## `maestro-cli nav unread-filter <scope> <mode>`
@@ -1365,6 +1369,8 @@ maestro-cli nav browse github.com
 
 Close the modal on top, like Escape
 
+A modal that asks before it closes (the Document Graph) is not reported as closed: the answer is `Nothing closed` with the question on top, and `moved` is false in JSON. Answer it with `nav press "Close Graph"`. A second `nav dismiss` cancels the question.
+
 | Option   | Description                            | Default |
 | -------- | -------------------------------------- | ------- |
 | `--json` | Output where the window landed as JSON | -       |
@@ -1376,6 +1382,8 @@ maestro-cli nav dismiss
 ## `maestro-cli nav type <text...>`
 
 Type into the box that has focus, or the composer of the tab in front when none has
+
+A focused terminal is refused, because what lands in one can run. Use `send-terminal` for that.
 
 | Option     | Description                                            | Default |
 | ---------- | ------------------------------------------------------ | ------- |

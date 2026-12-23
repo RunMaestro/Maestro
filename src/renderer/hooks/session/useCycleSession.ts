@@ -93,7 +93,7 @@ export interface CycleSessionDeps {
 
 export interface UseCycleSessionReturn {
 	/** Cycle to next or previous session/group chat in visual order */
-	cycleSession: (dir: 'next' | 'prev') => void;
+	cycleSession: (dir: 'next' | 'prev') => CycleRowJump;
 	/** Land on one row of that same order by position. */
 	jumpToCycleRow: (position: CycleRowPosition) => CycleRowJump;
 }
@@ -105,6 +105,8 @@ export type CycleRowPosition = number | 'last';
 export interface CycleRowJump {
 	count: number;
 	landed: boolean;
+	/** The group chat it landed on. One opens only after its record loads, so it may not be in front yet. */
+	groupChatId?: string;
 }
 
 type VisualOrderItem = SidebarRow;
@@ -123,7 +125,7 @@ interface CycleOrder {
 	/** The row in front, or -1 when it is not in the list (filtered out, say). */
 	currentIndex: number;
 	/** Land on `rows[index]`, exactly as a step onto it does. */
-	activate: (index: number) => void;
+	activate: (index: number) => CycleRowJump;
 	/** The sidebar search text narrowing the list, trimmed. */
 	filterQuery: string;
 	unreadOnly: boolean;
@@ -491,9 +493,20 @@ function buildCycleOrder(deps: CycleSessionDeps): CycleOrder {
 		activate: (index) => {
 			setCyclePosition(index);
 			activateVisualItem(visualOrder[index]);
+			return landedOn(visualOrder, index);
 		},
 		filterQuery: cycleQuery,
 		unreadOnly: showUnreadAgentsOnly,
+	};
+}
+
+/** The answer for a landing on `rows[index]`. */
+function landedOn(rows: readonly VisualOrderItem[], index: number): CycleRowJump {
+	const row = rows[index];
+	return {
+		count: rows.length,
+		landed: true,
+		...(row.type === 'groupChat' ? { groupChatId: row.id } : {}),
 	};
 }
 
@@ -501,7 +514,7 @@ function buildCycleOrder(deps: CycleSessionDeps): CycleOrder {
  * Cycle to the next or previous agent / group chat / starred row in visual
  * Left Bar order. Reads all store state at call time.
  */
-export function cycleSession(dir: 'next' | 'prev', deps: CycleSessionDeps): void {
+export function cycleSession(dir: 'next' | 'prev', deps: CycleSessionDeps): CycleRowJump {
 	const order = buildCycleOrder(deps);
 	const { rows, currentIndex } = order;
 
@@ -523,13 +536,12 @@ export function cycleSession(dir: 'next' | 'prev', deps: CycleSessionDeps): void
 		} else if (order.unreadOnly) {
 			notifyCenterFlash({ message: 'No unread agents', color: 'yellow' });
 		}
-		return;
+		return { count: 0, landed: false };
 	}
 
 	if (currentIndex === -1) {
 		// Current item not visible, select first visible item
-		order.activate(0);
-		return;
+		return order.activate(0);
 	}
 
 	// Move to next/prev in visual order
@@ -540,7 +552,7 @@ export function cycleSession(dir: 'next' | 'prev', deps: CycleSessionDeps): void
 		nextIndex = currentIndex === 0 ? rows.length - 1 : currentIndex - 1;
 	}
 
-	order.activate(nextIndex);
+	return order.activate(nextIndex);
 }
 
 /**
@@ -553,8 +565,7 @@ export function jumpToCycleRow(position: CycleRowPosition, deps: CycleSessionDep
 	const count = order.rows.length;
 	const index = position === 'last' ? count - 1 : position;
 	if (index < 0 || index >= count) return { count, landed: false };
-	if (index !== order.currentIndex) order.activate(index);
-	return { count, landed: true };
+	return index === order.currentIndex ? landedOn(order.rows, index) : order.activate(index);
 }
 
 // ============================================================================
@@ -569,9 +580,7 @@ export function useCycleSession(deps: CycleSessionDeps): UseCycleSessionReturn {
 	const depsRef = useRef(deps);
 	depsRef.current = deps;
 
-	const cycle = useCallback((dir: 'next' | 'prev') => {
-		cycleSession(dir, depsRef.current);
-	}, []);
+	const cycle = useCallback((dir: 'next' | 'prev') => cycleSession(dir, depsRef.current), []);
 	const jump = useCallback(
 		(position: CycleRowPosition) => jumpToCycleRow(position, depsRef.current),
 		[]

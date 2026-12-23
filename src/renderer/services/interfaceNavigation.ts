@@ -4,9 +4,10 @@
  *
  *   - `unread`         the Next / Previous Unread walk (`goToUnread`)
  *   - `agent`          Next / Previous Agent, App's `cycleSession`, or one agent
- *                      by its place in that same order (`jumpToCycleRow`)
+ *                      by its place in that same order (`jumpToCycleRow`) or name
  *   - `tab`            Next / Previous Tab, the tab store's unified-order walk,
- *                      or one tab by its place, the way Cmd+1 to Cmd+9 resolve it
+ *                      or one tab by its place, the way Cmd+1 to Cmd+9 resolve it,
+ *                      or by its name
  *   - `unread-filter`  `setUnreadFilter`, the bell's and the tab bar's filters
  *   - `where`          a read of where the window is, and of the modal on top
  *   - `panel`          the Left Bar and Right Bar, through the UI store's own setters
@@ -33,6 +34,7 @@
 
 import { resolveFileTreeRoot } from '../../shared/fileTreeRoot';
 import type { GestureArea, GestureRequest } from '../../shared/interfaceGestures';
+import { matchByIdOrName } from '../../shared/navigateFields';
 import { isWebUrl } from '../../shared/urlRoutingHint';
 import {
 	navigateIndexOutOfRange,
@@ -47,6 +49,9 @@ import {
 	type PanelState,
 	type RightPanelTabId,
 } from '../../shared/interfaceNavigation';
+import type { CycleRowJump } from '../hooks/session/useCycleSession';
+import { getLiveSessionsSnapshot } from '../hooks/session/useLiveSessions';
+import { useGroupChatStore } from '../stores/groupChatStore';
 import { selectActiveSession, updateBrowserTab, useSessionStore } from '../stores/sessionStore';
 import { useTabStore } from '../stores/tabStore';
 import { useUIStore } from '../stores/uiStore';
@@ -59,6 +64,7 @@ import { noteDesktopAiTabSelection } from '../utils/desktopTabSelectionSync';
 import { isEditingTextTarget } from '../utils/editableTarget';
 import {
 	markModals,
+	modalRaisedSince,
 	modalsAskedSince,
 	modalsDrawnSince,
 	readOpenModal,
@@ -67,12 +73,14 @@ import {
 import { flattenPreviewableFiles, rankFilesByQuery } from '../utils/fileSearch';
 import { resolveActiveTabRef, resolveTabRefTitle } from '../utils/panelLayout';
 import { getStripUnifiedTabOrder, getTabDisplayName } from '../utils/tabHelpers';
+import { visibleAiTabs } from '../utils/unifiedTabOrderUtils';
 import {
 	isAiComposerElement,
 	textFieldLabel,
 	type DictationTarget,
 } from '../utils/dictationTargets';
 import { isWebDesktop } from '../utils/runtimeContext';
+import { jumpToAgent as goToAgent } from './agentNavigation';
 import { focusedDictationTarget } from './dictation';
 import { sendDraftMessages } from './draftMessages';
 import { runLook, runPress, runScroll, waitFor } from './interfaceGestures';
@@ -92,8 +100,8 @@ import { goToUnread } from './unreadNavigation';
  * counted on a different list than the step walks.
  */
 export interface AgentCycleHandlers {
-	cycle: (direction: 'next' | 'prev') => void;
-	jumpTo: (position: number | 'last') => { count: number; landed: boolean };
+	cycle: (direction: 'next' | 'prev') => CycleRowJump;
+	jumpTo: (position: number | 'last') => CycleRowJump;
 }
 
 let agentCycle: AgentCycleHandlers | null = null;
@@ -112,12 +120,27 @@ export function registerDismissTopLayer(fn: DismissTopLayerHandler | null): void
 	dismissTopLayerHandler = fn;
 }
 
-/** Where the window is right now: the agent in front and its tab in front. */
+const NOWHERE: NavigateLocation = {
+	agentId: null,
+	agentName: null,
+	tabId: null,
+	tabName: null,
+	tabKind: null,
+};
+
+/** The group chat in front, or null. It renders over the active agent, which stays selected under it. */
+function groupChatInFront(): { id: string; name: string } | null {
+	const { activeGroupChatId, groupChats } = useGroupChatStore.getState();
+	const chat = activeGroupChatId && groupChats.find((entry) => entry.id === activeGroupChatId);
+	return chat ? { id: chat.id, name: chat.name } : null;
+}
+
+/** Where the window is right now: the agent in front and its tab in front, or the group chat over them. */
 export function readNavigateLocation(): NavigateLocation {
+	const groupChat = groupChatInFront();
+	if (groupChat) return { ...NOWHERE, groupChat };
 	const session = selectActiveSession(useSessionStore.getState());
-	if (!session) {
-		return { agentId: null, agentName: null, tabId: null, tabName: null, tabKind: null };
-	}
+	if (!session) return NOWHERE;
 	const ref = resolveActiveTabRef(session);
 	const tabKind: NavigateTabKind | null = ref && ref.type !== 'group' ? ref.type : null;
 	return {
@@ -144,17 +167,83 @@ export function cycleActiveTab(direction: NavigateDirection): boolean {
 	return true;
 }
 
-function cycleAgent(cycle: AgentCycleHandlers, direction: NavigateDirection): boolean {
-	const before = useSessionStore.getState().activeSessionId;
-	cycle.cycle(direction === 'next' ? 'next' : 'prev');
-	return useSessionStore.getState().activeSessionId !== before;
+/** The longest a group chat's record may take to load before the room is in front. */
+const GROUP_CHAT_OPEN_MS = 3000;
+
+/** Answer a landing of the agent walk, once a group chat it landed on is really in front. */
+async function answerWalk(before: NavigateLocation, { groupChatId }: CycleRowJump) {
+	if (groupChatId) {
+		const opened = await waitFor(
+			() => (groupChatInFront()?.id === groupChatId ? true : null),
+			GROUP_CHAT_OPEN_MS
+		);
+		if (!opened)
+			return { success: false, error: 'The next row is a group chat, and it did not open' };
+	}
+	return answer(movedFrom(before));
+}
+
+async function cycleAgent(
+	cycle: AgentCycleHandlers,
+	direction: NavigateDirection
+): Promise<NavigateResult> {
+	const before = readNavigateLocation();
+	return answerWalk(before, cycle.cycle(direction === 'next' ? 'next' : 'prev'));
 }
 
 /** Land on the agent at a 1-based place in the walk, or refuse with how many there are. */
-function jumpToAgent(cycle: AgentCycleHandlers, index: NavigateIndex): NavigateResult {
+async function jumpToAgent(
+	cycle: AgentCycleHandlers,
+	index: NavigateIndex
+): Promise<NavigateResult> {
 	const before = readNavigateLocation();
 	const jump = cycle.jumpTo(index === 'last' ? 'last' : index - 1);
 	if (!jump.landed) return { success: false, error: navigateIndexOutOfRange('agent', jump.count) };
+	return answerWalk(before, jump);
+}
+
+/** Land on the agent a name or an id means. The one already in front keeps its tab. */
+function jumpToNamedAgent(name: string): NavigateResult {
+	const match = matchByIdOrName(getLiveSessionsSnapshot(), name, 'agent');
+	if (!match.ok) return { success: false, error: match.error };
+	const before = readNavigateLocation();
+	if (before.agentId !== match.entry.id) goToAgent(match.entry.id);
+	return answer(movedFrom(before));
+}
+
+/** Why a tab verb has no tabs to act on: no agent is open, or a group chat covers the one that is. */
+function noTabsInFront(): NavigateResult | null {
+	const groupChat = groupChatInFront();
+	if (!groupChat) return null;
+	return {
+		success: false,
+		error: `The group chat "${groupChat.name}" is in front, and it has no tabs. Go to an agent first.`,
+	};
+}
+
+/**
+ * Land on the tab of the agent in front that a name or an id means. The unread
+ * filter does not narrow it: naming a tab is asking for that tab. An AI tab
+ * tiled into a group has no slot of its own in the strip, so it is reached
+ * through its pane.
+ */
+function jumpToNamedTab(name: string): NavigateResult {
+	const session = selectActiveSession(useSessionStore.getState());
+	if (!session) return { success: false, error: 'No agent is open' };
+	const strip = getStripUnifiedTabOrder(session).filter((ref) => ref.type !== 'group');
+	const tiled = visibleAiTabs(session.aiTabs)
+		.filter((tab) => !strip.some((ref) => ref.type === 'ai' && ref.id === tab.id))
+		.map((tab) => ({ type: 'ai' as const, id: tab.id }));
+	const tabs = [...strip, ...tiled].map((ref) => ({
+		id: ref.id,
+		name: resolveTabRefTitle(session, ref),
+	}));
+	const match = matchByIdOrName(tabs, name, 'tab');
+	if (!match.ok) return { success: false, error: `${match.error} on ${session.name}` };
+	const slot = getStripUnifiedTabOrder(session).findIndex((ref) => ref.id === match.entry.id);
+	if (slot >= 0) return landOnTab(() => useTabStore.getState().navigateToIndex(slot, false), slot);
+	const before = readNavigateLocation();
+	goToAgent(session.id, { tabId: match.entry.id, stayInTiledGroup: true });
 	return answer(movedFrom(before));
 }
 
@@ -169,12 +258,23 @@ function jumpToTab(index: NavigateIndex): NavigateResult {
 	const count = getStripUnifiedTabOrder(session, showUnreadOnly).length;
 	const slot = resolveNavigateIndex(index, count);
 	if (slot === null) return { success: false, error: navigateIndexOutOfRange('tab', count) };
-	const before = readNavigateLocation();
 	const store = useTabStore.getState();
-	const result =
-		index === 'last'
-			? store.navigateToLast(showUnreadOnly)
-			: store.navigateToIndex(slot, showUnreadOnly);
+	return landOnTab(
+		() =>
+			index === 'last'
+				? store.navigateToLast(showUnreadOnly)
+				: store.navigateToIndex(slot, showUnreadOnly),
+		slot
+	);
+}
+
+/** Run one of the tab store's jumps to a 0-based slot of the strip, and answer where it landed. */
+function landOnTab(
+	jump: () => ReturnType<ReturnType<typeof useTabStore.getState>['navigateToIndex']>,
+	slot: number
+): NavigateResult {
+	const before = readNavigateLocation();
+	const result = jump();
 	if (!result) return { success: false, error: `Tab ${slot + 1} cannot be opened right now` };
 	if (result.type === 'ai' && result.id && !isWebDesktop()) {
 		noteDesktopAiTabSelection(result.session.id, result.id);
@@ -182,10 +282,14 @@ function jumpToTab(index: NavigateIndex): NavigateResult {
 	return answer(movedFrom(before));
 }
 
-/** Whether the agent or the tab in front changed since `before`. */
+/** Whether the agent, the tab or the group chat in front changed since `before`. */
 function movedFrom(before: NavigateLocation): boolean {
 	const after = readNavigateLocation();
-	return after.agentId !== before.agentId || after.tabId !== before.tabId;
+	return (
+		after.agentId !== before.agentId ||
+		after.tabId !== before.tabId ||
+		after.groupChat?.id !== before.groupChat?.id
+	);
 }
 
 /** Which side panels are open. A hidden Left Bar is a closed one. */
@@ -318,6 +422,7 @@ function browseTo(address: string): NavigateResult {
  * Send would queue it.
  */
 function typeIntoComposer(text: string, submit: boolean, exact: boolean): NavigateResult {
+	if (groupChatInFront()) return { success: false, error: GROUP_CHAT_COVERS_COMPOSER };
 	const session = selectActiveSession(useSessionStore.getState());
 	if (!session) return { success: false, error: 'No agent is open to type into' };
 	const target = resolveComposerTargetTab(session.id);
@@ -357,6 +462,9 @@ const afterRender = (): Promise<void> => new Promise((resolve) => setTimeout(res
 async function typeText(text: string, submit: boolean, exact: boolean): Promise<NavigateResult> {
 	const target = focusedTypingTarget();
 	if (!target) {
+		if (document.activeElement?.closest('.xterm')) {
+			return { success: false, error: TERMINAL_HAS_FOCUS };
+		}
 		if (focusRefusesTyping()) return { success: false, error: FOCUS_REFUSES_TYPING };
 		return typeIntoComposer(text, submit, exact);
 	}
@@ -392,6 +500,14 @@ function focusedTypingTarget(): DictationTarget | null {
 
 const FOCUS_REFUSES_TYPING =
 	'The box that has focus does not take typed text. Click the box you mean first.';
+
+/** A terminal is refused on purpose: what lands in one can run. `send-terminal` is the verb that says so. */
+const TERMINAL_HAS_FOCUS =
+	'A terminal has focus. Send text to it with `maestro-cli send-terminal "<text>"`.';
+
+/** The composer behind a group chat belongs to an agent the caller is not looking at. */
+const GROUP_CHAT_COVERS_COMPOSER =
+	'A group chat is in front, and its message box does not have focus. Click it first.';
 
 /** `<input>` types that are a control to press, not a place for a caret. */
 const PRESSED_INPUT_TYPES = new Set([
@@ -437,6 +553,7 @@ function eraseText(text: string): NavigateResult {
 		return answer(false, { typedInto: 'field', ...(typedLabel ? { typedLabel } : {}) });
 	}
 	if (focusRefusesTyping()) return { success: false, error: FOCUS_REFUSES_TYPING };
+	if (groupChatInFront()) return { success: false, error: GROUP_CHAT_COVERS_COMPOSER };
 	const session = selectActiveSession(useSessionStore.getState());
 	if (!session) return { success: false, error: 'No agent is open to erase from' };
 	const composer = resolveComposerTargetTab(session.id);
@@ -499,8 +616,14 @@ async function runGesture(request: GestureRequest): Promise<NavigateResult> {
 	return answer(moved === true, extra);
 }
 
-/** The verbs that wait on something: the palette to publish, a modal to agree to close, a box or a list to render. */
-type AsyncNavigateAction = 'commands' | 'command' | 'dismiss' | 'type' | GestureRequest['action'];
+/** The verbs that wait on something: a group chat to load, the palette to publish, a modal to agree to close, a box or a list to render. */
+type AsyncNavigateAction =
+	| 'agent'
+	| 'commands'
+	| 'command'
+	| 'dismiss'
+	| 'type'
+	| GestureRequest['action'];
 
 /**
  * Run one validated navigation command and report where the window landed.
@@ -525,16 +648,24 @@ export function runNavigateCommand(
 		case 'unread':
 			return answer(goToUnread(request.direction).jumped);
 		case 'agent':
+			if ('name' in request) return Promise.resolve(jumpToNamedAgent(request.name));
 			if (!agentCycle) {
-				return { success: false, error: 'Agent navigation is not available in this window' };
+				return Promise.resolve({
+					success: false,
+					error: 'Agent navigation is not available in this window',
+				});
 			}
 			return 'index' in request
 				? jumpToAgent(agentCycle, request.index)
-				: answer(cycleAgent(agentCycle, request.direction));
-		case 'tab':
+				: cycleAgent(agentCycle, request.direction);
+		case 'tab': {
+			const refused = noTabsInFront();
+			if (refused) return refused;
+			if ('name' in request) return jumpToNamedTab(request.name);
 			return 'index' in request
 				? jumpToTab(request.index)
 				: answer(cycleActiveTab(request.direction));
+		}
 		case 'unread-filter':
 			setUnreadFilter(request.scope, request.mode);
 			return answer(false);
@@ -562,7 +693,8 @@ export function runNavigateCommand(
 			}
 			return dismissTopLayerHandler().then(async (closed) => {
 				if (closed) await modalsSettled(before, true);
-				return answer(closed);
+				// A modal that asks before it goes drew its question instead. Nothing closed.
+				return answer(closed && !modalRaisedSince(before));
 			});
 		}
 		case 'type':

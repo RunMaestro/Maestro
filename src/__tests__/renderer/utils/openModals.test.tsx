@@ -4,7 +4,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { readOpenModal } from '../../../renderer/utils/openModals';
+import { markModals, modalRaisedSince, readOpenModal } from '../../../renderer/utils/openModals';
 import { useModalStore } from '../../../renderer/stores/modalStore';
 import { resetStore } from '../../helpers/resetStores';
 
@@ -67,5 +67,17 @@ describe('readOpenModal', () => {
 			.getState()
 			.openModal('newInstance', { duplicatingSessionId: null, presetSource: 'host' });
 		expect(readOpenModal()?.surface).toBe('add-hosted-agent');
+	});
+});
+
+describe('modalRaisedSince', () => {
+	it('is a dialog drawn over the ones that were there, not a close or a swap', () => {
+		document.body.innerHTML = SETTINGS;
+		const mark = markModals();
+		expect(modalRaisedSince(mark)).toBe(false);
+		document.body.insertAdjacentHTML('beforeend', '<div role="dialog" aria-label="Sure?"></div>');
+		expect(modalRaisedSince(mark)).toBe(true);
+		document.body.firstElementChild?.remove();
+		expect(modalRaisedSince(mark)).toBe(false);
 	});
 });

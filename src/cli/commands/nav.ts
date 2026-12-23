@@ -32,7 +32,9 @@ import {
 	describeNavigateLocation,
 	describePanelChange,
 	describePanels,
+	describeDismissed,
 	describeErased,
+	describeLanding,
 	describeTyped,
 	describeUnreadFilters,
 	NAVIGATE_COMMAND,
@@ -187,6 +189,7 @@ async function runNav(
 	}
 	if (request.action !== 'where' && request.action !== 'look' && isQuiet()) return;
 	const where = describeNavigateLocation(result.location);
+	const landing = describeLanding(result);
 	switch (request.action) {
 		case 'unread-filter':
 			console.log(describeUnreadFilters(result.filters));
@@ -212,7 +215,7 @@ async function runNav(
 			console.log(`Browsing ${result.url ?? request.address}`);
 			return;
 		case 'dismiss':
-			console.log(result.moved ? 'Closed the top modal' : 'Nothing was open to close');
+			console.log(describeDismissed(result));
 			return;
 		case 'type':
 			console.log(describeTyped(result));
@@ -231,14 +234,14 @@ async function runNav(
 			return;
 		case 'agent':
 		case 'tab':
-			if ('index' in request && !result.moved) {
-				console.log(`Already on ${where}`);
+			if (!('direction' in request) && !result.moved) {
+				console.log(`Already on ${landing}`);
 				return;
 			}
-			console.log(result.moved ? where : `Nothing to move to. Still on ${where}`);
+			console.log(result.moved ? landing : `Nothing to move to. Still on ${landing}`);
 			return;
 		default:
-			console.log(result.moved ? where : `Nothing to move to. Still on ${where}`);
+			console.log(result.moved ? landing : `Nothing to move to. Still on ${landing}`);
 	}
 }
 
@@ -250,15 +253,16 @@ export const navUnread = (direction: string | undefined, options: NavOptions) =>
 	runNav({ action: 'unread', direction }, options);
 
 /**
- * `maestro-cli nav agent [next|previous|first|last|N]` - Next / Previous Agent
- * (Cmd+] / Cmd+[), or the agent at a place in that same walk.
+ * `maestro-cli nav agent [next|previous|first|last|N|name]` - Next / Previous Agent
+ * (Cmd+] / Cmd+[), the agent at a place in that same walk, or one by name.
  */
 export const navAgent = (target: string | undefined, options: NavOptions) =>
 	runNav({ action: 'agent', ...navigateTargetFields(target) }, options);
 
 /**
- * `maestro-cli nav tab [next|previous|first|last|N]` - Next / Previous Tab
- * (Cmd+Shift+] / Cmd+Shift+[), or the tab at a place in the strip (Cmd+1 to Cmd+9, Cmd+0).
+ * `maestro-cli nav tab [next|previous|first|last|N|name]` - Next / Previous Tab
+ * (Cmd+Shift+] / Cmd+Shift+[), the tab at a place in the strip (Cmd+1 to Cmd+9,
+ * Cmd+0), or one by name.
  */
 export const navTab = (target: string | undefined, options: NavOptions) =>
 	runNav({ action: 'tab', ...navigateTargetFields(target) }, options);
@@ -398,7 +402,10 @@ export function parseStreamLine(
 			return { ok: true, raw: { action: 'unread', direction: words[0] } };
 		case 'agent':
 		case 'tab':
-			return { ok: true, raw: { action: verb.toLowerCase(), ...navigateTargetFields(words[0]) } };
+			return {
+				ok: true,
+				raw: { action: verb.toLowerCase(), ...navigateTargetFields(rest || undefined) },
+			};
 		case 'panel':
 			return {
 				ok: true,

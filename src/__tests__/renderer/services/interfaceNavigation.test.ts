@@ -17,11 +17,13 @@ const openAgentFile = vi.hoisted(() => vi.fn());
 vi.mock('../../../renderer/services/openAgentFile', () => ({ openAgentFile }));
 /** No window is drawn here: which modal is on top is what the test says it is. */
 const readOpenModal = vi.hoisted(() => vi.fn());
+const modalRaisedSince = vi.hoisted(() => vi.fn(() => false));
 vi.mock('../../../renderer/utils/openModals', () => ({
 	readOpenModal,
 	markModals: () => ({ drawn: [], asked: '' }),
 	modalsAskedSince: () => false,
 	modalsDrawnSince: () => true,
+	modalRaisedSince,
 }));
 
 import { resetAllStores } from '../../helpers/resetStores';
@@ -44,6 +46,9 @@ import {
 	resetPaletteCommandRegistry,
 } from '../../../renderer/services/paletteCommandRegistry';
 import { registerGoToUnread } from '../../../renderer/services/unreadNavigation';
+import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import type { GroupChat } from '../../../shared/group-chat-types';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
 import { cycleSession, jumpToCycleRow } from '../../../renderer/hooks/session/useCycleSession';
@@ -61,6 +66,8 @@ const DOCS = createMockSession({
 	aiTabs: [createMockAITab({ id: 't-readme', name: 'Readme' })],
 	activeTabId: 't-readme',
 });
+
+const ROOM = { id: 'g-1', name: 'Launch plan' } as GroupChat;
 
 beforeEach(() => {
 	resetAllStores();
@@ -92,6 +99,21 @@ describe('readNavigateLocation', () => {
 			sessions: [{ ...BACKEND, inputMode: 'terminal', activeTerminalTabId: 'term-1' }, DOCS],
 		});
 		expect(readNavigateLocation()).toMatchObject({ tabId: 'term-1', tabKind: 'terminal' });
+	});
+
+	it('names the group chat in front instead of the agent behind it', () => {
+		useGroupChatStore.setState({
+			groupChats: [ROOM],
+			activeGroupChatId: 'g-1',
+		});
+		expect(readNavigateLocation()).toEqual({
+			agentId: null,
+			agentName: null,
+			tabId: null,
+			tabName: null,
+			tabKind: null,
+			groupChat: { id: 'g-1', name: 'Launch plan' },
+		});
 	});
 
 	it('is all nulls with no agent', () => {
@@ -129,21 +151,26 @@ describe('runNavigateCommand: unread filters', () => {
 });
 
 describe('runNavigateCommand: walks', () => {
-	it('reports an agent walk as moved only when the agent changed', () => {
+	it('reports an agent walk as moved only when the agent changed', async () => {
+		const jumpTo = () => ({ count: 0, landed: false });
 		registerCycleAgent({
-			cycle: () => useSessionStore.setState({ activeSessionId: 'a-docs' }),
-			jumpTo: () => ({ count: 0, landed: false }),
+			cycle: () => {
+				useSessionStore.setState({ activeSessionId: 'a-docs' });
+				return { count: 2, landed: true };
+			},
+			jumpTo,
 		});
-		const moved = runNavigateCommand({ action: 'agent', direction: 'next' });
+		const moved = await runNavigateCommand({ action: 'agent', direction: 'next' });
 		expect(moved).toMatchObject({ success: true, moved: true });
 		expect(moved.location).toMatchObject({ agentName: 'Docs', tabName: 'Readme' });
 
-		registerCycleAgent({ cycle: () => {}, jumpTo: () => ({ count: 0, landed: false }) });
-		expect(runNavigateCommand({ action: 'agent', direction: 'previous' }).moved).toBe(false);
+		registerCycleAgent({ cycle: () => ({ count: 1, landed: true }), jumpTo });
+		const still = await runNavigateCommand({ action: 'agent', direction: 'previous' });
+		expect(still.moved).toBe(false);
 	});
 
-	it('refuses an agent walk in a window without App, instead of claiming one', () => {
-		expect(runNavigateCommand({ action: 'agent', direction: 'next' })).toMatchObject({
+	it('refuses an agent walk in a window without App, instead of claiming one', async () => {
+		expect(await runNavigateCommand({ action: 'agent', direction: 'next' })).toMatchObject({
 			success: false,
 		});
 	});
@@ -190,39 +217,146 @@ describe('runNavigateCommand: an agent by place', () => {
 		});
 	});
 
-	it('lands on the agent a step would reach from the one before it', () => {
-		const third = runNavigateCommand({ action: 'agent', index: 3 });
+	it('lands on the agent a step would reach from the one before it', async () => {
+		const third = await runNavigateCommand({ action: 'agent', index: 3 });
 		expect(third).toMatchObject({ success: true, moved: true });
 		expect(third.location?.agentName).toBe('Ops');
 
 		useSessionStore.setState({ activeSessionId: 'a-docs' });
-		expect(runNavigateCommand({ action: 'agent', direction: 'next' }).location?.agentName).toBe(
-			'Ops'
-		);
+		const step = await runNavigateCommand({ action: 'agent', direction: 'next' });
+		expect(step.location?.agentName).toBe('Ops');
 	});
 
-	it('reads last as the end of the walk, and a place already in front as no move', () => {
-		expect(runNavigateCommand({ action: 'agent', index: 'last' }).location?.agentName).toBe('Ops');
-		expect(runNavigateCommand({ action: 'agent', index: 3 })).toMatchObject({
+	it('reads last as the end of the walk, and a place already in front as no move', async () => {
+		const last = await runNavigateCommand({ action: 'agent', index: 'last' });
+		expect(last.location?.agentName).toBe('Ops');
+		expect(await runNavigateCommand({ action: 'agent', index: 3 })).toMatchObject({
 			success: true,
 			moved: false,
 		});
 	});
 
-	it('refuses a place past the end with the count, and stays put', () => {
-		expect(runNavigateCommand({ action: 'agent', index: 4 })).toEqual({
+	it('refuses a place past the end with the count, and stays put', async () => {
+		expect(await runNavigateCommand({ action: 'agent', index: 4 })).toEqual({
 			success: false,
 			error: 'There are only 3 agents.',
 		});
 		expect(useSessionStore.getState().activeSessionId).toBe('a-backend');
 	});
 
-	it('counts only the agents the Left Bar filter leaves', () => {
+	it('counts only the agents the Left Bar filter leaves', async () => {
 		useUIStore.setState({ sessionFilter: 'docs' });
-		expect(runNavigateCommand({ action: 'agent', index: 1 }).location?.agentName).toBe('Docs');
-		expect(runNavigateCommand({ action: 'agent', index: 2 })).toMatchObject({
+		const first = await runNavigateCommand({ action: 'agent', index: 1 });
+		expect(first.location?.agentName).toBe('Docs');
+		expect(await runNavigateCommand({ action: 'agent', index: 2 })).toMatchObject({
 			success: false,
 			error: 'There is only 1 agent.',
+		});
+	});
+});
+
+describe('runNavigateCommand: the walk onto a group chat', () => {
+	beforeEach(() => {
+		useGroupChatStore.setState({
+			groupChats: [ROOM],
+			activeGroupChatId: null,
+		});
+		useUIStore.setState({ leftSidebarOpen: true });
+		useSettingsStore.setState({ groupChatsExpanded: true, ungroupedCollapsed: false });
+		// The real walk, with a room that opens after its record loads, as App's does.
+		const deps = {
+			sortedSessions: [BACKEND, DOCS],
+			handleOpenGroupChat: (id: string) =>
+				void setTimeout(() => useGroupChatStore.setState({ activeGroupChatId: id }), 20),
+		};
+		registerCycleAgent({
+			cycle: (direction) => cycleSession(direction, deps),
+			jumpTo: (position) => jumpToCycleRow(position, deps),
+		});
+	});
+
+	it('waits for the room, says it landed there, and says so again as no move', async () => {
+		const landed = await runNavigateCommand({ action: 'agent', index: 'last' });
+		expect(landed).toMatchObject({
+			success: true,
+			moved: true,
+			location: { agentName: null, groupChat: { name: 'Launch plan' } },
+		});
+		expect(await runNavigateCommand({ action: 'agent', index: 'last' })).toMatchObject({
+			moved: false,
+			location: { groupChat: { id: 'g-1' } },
+		});
+	});
+
+	it('counts leaving the room as a move, even back to the agent that was under it', async () => {
+		useGroupChatStore.setState({ activeGroupChatId: 'g-1' });
+		expect(await runNavigateCommand({ action: 'agent', index: 1 })).toMatchObject({
+			moved: true,
+			location: { agentName: 'Backend' },
+		});
+	});
+
+	it('refuses the tab verbs while the room is in front', () => {
+		useGroupChatStore.setState({ activeGroupChatId: 'g-1' });
+		const tab = runNavigateCommand({ action: 'tab', direction: 'next' });
+		expect(tab).toMatchObject({ success: false });
+		expect(tab.error).toContain('Launch plan');
+	});
+});
+
+describe('runNavigateCommand: an agent or a tab by name', () => {
+	it('lands on the tab of that name in any case, and says when there is none', () => {
+		const tabs = [
+			createMockAITab({ id: 't-1', name: 'Auth bug' }),
+			createMockAITab({ id: 't-2', name: 'Release Notes' }),
+		];
+		useSessionStore.setState({
+			sessions: [{ ...BACKEND, aiTabs: tabs, activeTabId: 't-1' }, DOCS],
+		});
+		// The unread filter hides it from the strip, not from its name.
+		useUIStore.setState({ showUnreadOnly: true });
+		expect(runNavigateCommand({ action: 'tab', name: 'release notes' })).toMatchObject({
+			success: true,
+			moved: true,
+			location: { tabId: 't-2' },
+		});
+		expect(runNavigateCommand({ action: 'tab', name: 'Readme' })).toEqual({
+			success: false,
+			error: 'There is no tab "Readme" on Backend',
+		});
+	});
+
+	it('reaches a tab tiled into a group through its pane, which has no slot in the strip', () => {
+		const tabs = [
+			createMockAITab({ id: 't-1', name: 'Auth bug' }),
+			createMockAITab({ id: 't-2', name: 'Release Notes' }),
+		];
+		useSessionStore.setState({
+			sessions: [
+				{
+					...BACKEND,
+					aiTabs: tabs,
+					activeTabId: 't-1',
+					unifiedTabOrder: [{ type: 'ai', id: 't-1' }],
+				},
+				DOCS,
+			],
+		});
+		expect(runNavigateCommand({ action: 'tab', name: 'Release Notes' })).toMatchObject({
+			success: true,
+			moved: true,
+			location: { tabId: 't-2' },
+		});
+	});
+
+	it('lands on the agent of that name, and leaves the one in front alone', async () => {
+		expect(await runNavigateCommand({ action: 'agent', name: 'docs' })).toMatchObject({
+			moved: true,
+			location: { agentName: 'Docs' },
+		});
+		expect(await runNavigateCommand({ action: 'agent', name: 'Docs' })).toMatchObject({
+			success: true,
+			moved: false,
 		});
 	});
 });
@@ -424,5 +558,14 @@ describe('runNavigateCommand: files, the browser, and dismiss', () => {
 		expect(await runNavigateCommand({ action: 'dismiss' })).toMatchObject({ moved: true });
 		registerDismissTopLayer(async () => false);
 		expect(await runNavigateCommand({ action: 'dismiss' })).toMatchObject({ moved: false });
+	});
+
+	it('does not count a modal that raised its own question as closed', async () => {
+		registerDismissTopLayer(async () => true);
+		modalRaisedSince.mockReturnValueOnce(true);
+		expect(await runNavigateCommand({ action: 'dismiss' })).toMatchObject({
+			success: true,
+			moved: false,
+		});
 	});
 });

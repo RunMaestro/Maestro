@@ -40,6 +40,7 @@
 
 import type { BrowserWindow } from 'electron';
 import {
+	OPERATOR_GROUP_CHAT_IN_FRONT,
 	OPERATOR_NO_AGENT,
 	OPERATOR_NOTHING_TO_CLOSE,
 	OPERATOR_NOTHING_TO_MOVE_TO,
@@ -55,6 +56,8 @@ import {
 import type { RosterAgent } from '../../../shared/acappella/protocol';
 import type { RouteDecision } from '../../../shared/acappella/route-decision';
 import {
+	describeDismissed,
+	describeLanding,
 	describeNavigateLocation,
 	describePanelChange,
 	describeErased,
@@ -278,6 +281,7 @@ export function createVoiceOperatorExecutor(
 	/** The agent in front, read from the window rather than the store, which lags. */
 	const agentInFront = async (): Promise<NavigateLocation & { agentId: string }> => {
 		const where = requireNavigated(await bridge.navigate({ action: 'where' }));
+		if (where.location?.groupChat) throw new VoiceDispatchError(OPERATOR_GROUP_CHAT_IN_FRONT);
 		if (!where.location?.agentId) throw new VoiceDispatchError(OPERATOR_NO_AGENT);
 		return where.location as NavigateLocation & { agentId: string };
 	};
@@ -306,7 +310,11 @@ export function createVoiceOperatorExecutor(
 			case 'commands':
 				return { ok: true, spoken: `${result.commands?.length ?? 0} commands.` };
 			case 'dismiss':
-				return result.moved ? quiet('Closed') : { ok: false, spoken: OPERATOR_NOTHING_TO_CLOSE };
+				if (result.moved) return quiet('Closed');
+				return {
+					ok: false,
+					spoken: result.modal ? `${describeDismissed(result)}.` : OPERATOR_NOTHING_TO_CLOSE,
+				};
 			case 'type':
 				return { ok: true, spoken: `${describeTyped(result)}.` };
 			case 'erase':
@@ -335,8 +343,8 @@ export function createVoiceOperatorExecutor(
 			case 'agent':
 			case 'tab': {
 				// A place already in front is where the user asked to be, not a failed walk.
-				if (!result.moved && 'index' in request) {
-					return { ok: true, spoken: `Already on ${describeNavigateLocation(result.location)}.` };
+				if (!result.moved && !('direction' in request)) {
+					return { ok: true, spoken: `Already on ${describeLanding(result)}.` };
 				}
 				if (!result.moved) {
 					return {
@@ -349,7 +357,7 @@ export function createVoiceOperatorExecutor(
 				return {
 					ok: true,
 					...(landing ? { landing } : {}),
-					spoken: `${describeNavigateLocation(result.location)}.`,
+					spoken: `${describeLanding(result)}.`,
 				};
 			}
 		}
