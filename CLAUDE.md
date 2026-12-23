@@ -938,9 +938,13 @@ size is remembered. If its content owns live state, closing must park it
 (`Modal`'s `hidden` prop), not unmount it. Full rules:
 [UI-PATTERNS.md → Every Surface Needs Three Ways In](docs/agent-guides/UI-PATTERNS.md#every-surface-needs-three-ways-in-and-two-ways-out).
 
+### Pills and Buttons Are One Line
+
+No button, pill, or tag ever shows two lines (ESLint enforced). Shorten, use an icon, truncate, or wrap the row: [UI-PATTERNS.md](docs/agent-guides/UI-PATTERNS.md#pills-and-buttons-are-one-line).
+
 ### Click-Driven Modals: Disable Text Selection
 
-If a modal's primary purpose is _clicking_ (buttons, tabs, rows, cards, graph nodes, chips, toggles), put `select-none` on its root, and `select-text` on any nested content-driven subtree (detail views, code, log bodies, paths, AI output, error messages). Skip the rule on modals whose purpose is reading or editing text. Decide when you add the modal; retrofitting means hunting down every nested view. Rationale: [UI-PATTERNS.md → Text Selection in Modals](docs/agent-guides/UI-PATTERNS.md#text-selection-in-modals).
+If a modal is for _clicking_ (buttons, tabs, rows), put `select-none` on its root and `select-text` on nested content (detail views, code, logs, paths, AI output, errors). Skip it on reading or editing modals. Why: [UI-PATTERNS.md](docs/agent-guides/UI-PATTERNS.md#text-selection-in-modals).
 
 ### UI / UX Changes Require Screenshots
 

@@ -43,7 +43,7 @@ export function ShellSettingsSection({ theme }: SettingsSectionProps) {
 								onClick={() => selectShell(shell)}
 								onMouseEnter={handleShellInteraction}
 								onFocus={handleShellInteraction}
-								className={`w-full text-left p-3 rounded border transition-all ${
+								className={`card-button w-full text-left p-3 rounded border transition-all ${
 									defaultShell === shell.id ? 'ring-2' : ''
 								} row-hover`}
 								style={
@@ -107,7 +107,7 @@ export function ShellSettingsSection({ theme }: SettingsSectionProps) {
 					) : (
 						<div className="space-y-2">
 							<button
-								className="w-full text-left p-3 rounded border ring-2"
+								className="card-button w-full text-left p-3 rounded border ring-2"
 								style={
 									{
 										borderColor: theme.colors.border,

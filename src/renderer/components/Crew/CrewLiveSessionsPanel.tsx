@@ -1383,7 +1383,7 @@ export function CrewLiveSessionsPanel({
 													setCurrentSessionTab('workflow');
 												}
 											}}
-											className="inline-flex items-center gap-1.5 px-2 py-1 rounded border text-2xs font-medium"
+											className="min-w-0 max-w-full inline-flex items-center gap-1.5 px-2 py-1 rounded border text-2xs font-medium"
 											style={{
 												backgroundColor: theme.colors.bgMain,
 												borderColor: theme.colors.border,
@@ -1391,7 +1391,7 @@ export function CrewLiveSessionsPanel({
 											}}
 										>
 											<Layers className="w-3 h-3" style={{ color: theme.colors.accent }} />
-											<span>{sanitizeBoardDisplayText(task.title)}</span>
+											<span className="truncate">{sanitizeBoardDisplayText(task.title)}</span>
 											<span className="tabular-nums" style={{ color: theme.colors.textDim }}>
 												{task.progressPct}%
 											</span>

@@ -7,6 +7,7 @@ import prettierConfig from 'eslint-config-prettier';
 import globals from 'globals';
 import maestroPlugin from './eslint-rules/no-em-dash-in-comments.mjs';
 import fontSizesPlugin from './eslint-rules/no-arbitrary-font-sizes.mjs';
+import oneLinePlugin from './eslint-rules/no-wrapping-controls.mjs';
 import sharedBoundaryPlugin from './eslint-rules/no-shared-to-main-imports.mjs';
 
 export default tseslint.config(
@@ -70,6 +71,7 @@ export default tseslint.config(
 			'react-hooks': reactHooksPlugin,
 			maestro: maestroPlugin,
 			'font-sizes': fontSizesPlugin,
+			'one-line': oneLinePlugin,
 		},
 		rules: {
 			// TypeScript-specific rules
@@ -116,6 +118,10 @@ export default tseslint.config(
 			// when users change root font-size. Named classes (text-3xs, text-2xs,
 			// text-xs-plus, text-xs) and .row-hover are the correct replacements.
 			'font-sizes/no-arbitrary-font-sizes': 'error',
+
+			// A button, pill, tag or key cap is one line, always. The default is in
+			// src/renderer/index.css; this stops a component from undoing it.
+			'one-line/no-wrapping-controls': 'error',
 		},
 		settings: {
 			react: {

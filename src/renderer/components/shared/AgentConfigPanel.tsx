@@ -300,7 +300,8 @@ function ModelTextInput({
 										setIsFiltering(false);
 										onBlur(model);
 									}}
-									className="w-full text-left px-3 py-2 text-xs font-mono hover:bg-white/10 transition-colors"
+									className="truncate w-full text-left px-3 py-2 text-xs font-mono hover:bg-white/10 transition-colors"
+									title={model}
 									style={{
 										color: model === value ? theme.colors.accent : theme.colors.textMain,
 										backgroundColor: model === value ? 'rgba(255,255,255,0.05)' : undefined,

@@ -175,7 +175,7 @@ export function AgentPowersModal({
 								disabled={!interactive}
 								onClick={interactive ? () => handleTry(prompt) : undefined}
 								data-testid={`agent-powers-example-${label.toLowerCase().replace(/\s+/g, '-')}`}
-								className={`flex flex-col gap-1.5 p-3 rounded-lg border text-left transition-colors ${
+								className={`card-button flex flex-col gap-1.5 p-3 rounded-lg border text-left transition-colors ${
 									interactive ? 'hover:bg-white/5 cursor-pointer' : 'cursor-default'
 								}`}
 								style={{

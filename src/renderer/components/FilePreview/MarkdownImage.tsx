@@ -333,7 +333,7 @@ function EmbeddedFileChip({
 				e.stopPropagation();
 				if (resolved && onOpenFile) onOpenFile(resolved);
 			}}
-			className="inline-flex items-center gap-2 px-3 py-1.5 rounded my-1 text-xs align-middle"
+			className="min-w-0 max-w-full inline-flex items-center gap-2 px-3 py-1.5 rounded my-1 text-xs align-middle"
 			style={{
 				backgroundColor: theme.colors.bgActivity,
 				border: `1px solid ${missing ? theme.colors.error : theme.colors.border}`,
@@ -349,7 +349,7 @@ function EmbeddedFileChip({
 			) : (
 				<Icon className="w-3.5 h-3.5" />
 			)}
-			<span>{missing ? `Not found: ${label}` : label}</span>
+			<span className="truncate">{missing ? `Not found: ${label}` : label}</span>
 		</button>
 	);
 }

@@ -236,7 +236,7 @@ export function ParticipantCard({
 			</div>
 
 			{/* Context gauge + optional cost */}
-			<div className="mt-2 flex items-center gap-2">
+			<div className="flex-wrap mt-2 flex items-center gap-2">
 				<div className="flex-1">
 					<div className="flex items-center justify-between mb-1">
 						<span className="text-2xs" style={{ color: theme.colors.textDim }}>

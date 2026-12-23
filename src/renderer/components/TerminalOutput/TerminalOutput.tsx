@@ -561,7 +561,7 @@ export const TerminalOutput = memo(
 			(retryWaitNote && (
 				<button
 					type="button"
-					className="text-left underline underline-offset-2 hover:opacity-80 focus-visible:outline focus-visible:outline-2"
+					className="card-button text-left underline underline-offset-2 hover:opacity-80 focus-visible:outline focus-visible:outline-2"
 					style={{ color: theme.colors.accent }}
 					title="Jump to the tab waiting on auto-retry"
 					onClick={focusRetryTab}

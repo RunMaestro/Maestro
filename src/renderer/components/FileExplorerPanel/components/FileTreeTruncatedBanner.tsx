@@ -93,7 +93,7 @@ export function FileTreeTruncatedBanner({
 				<div data-scan-detail className="text-xs-plus opacity-70 mt-0.5">
 					{detailText}
 				</div>
-				<div data-scan-actions className="flex gap-2 mt-1.5">
+				<div data-scan-actions className="flex-wrap flex gap-2 mt-1.5">
 					<button
 						type="button"
 						onClick={onLoadMore}

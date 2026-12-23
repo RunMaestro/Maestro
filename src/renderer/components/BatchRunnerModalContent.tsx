@@ -842,7 +842,7 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 			>
 				{/* Header */}
 				<div
-					className="p-4 border-b flex items-center justify-between shrink-0"
+					className="flex-wrap p-4 border-b flex items-center justify-between shrink-0"
 					style={{ borderColor: theme.colors.border }}
 				>
 					<div className="flex items-center gap-2">
@@ -860,7 +860,7 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 							<HelpCircle className="w-4 h-4" />
 						</button>
 					</div>
-					<div className="flex items-center gap-4">
+					<div className="flex-wrap flex items-center gap-4">
 						{/* Auto Run active pill - shown when this agent already has a run in
 						    flight, explaining why Go is disabled in both modes. */}
 						{isBatchRunningForSession && (
@@ -978,12 +978,12 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 									<div className="relative" ref={playbackDropdownRef}>
 										<button
 											onClick={() => setShowPlaybookDropdown(!showPlaybookDropdown)}
-											className="flex items-center gap-2 px-3 py-1.5 rounded-lg border hover:bg-white/5 transition-colors"
+											className="min-w-0 max-w-full flex items-center gap-2 px-3 py-1.5 rounded-lg border hover:bg-white/5 transition-colors"
 											style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 											disabled={loadingPlaybooks}
 										>
 											<FolderOpen className="w-4 h-4" style={{ color: theme.colors.accent }} />
-											<span className="text-sm">
+											<span className="truncate text-sm">
 												{loadedPlaybook ? loadedPlaybook.name : 'Load Playbook'}
 											</span>
 											<ChevronDown
@@ -1608,7 +1608,7 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 
 				{/* Footer */}
 				<div
-					className="p-4 border-t flex items-center justify-between shrink-0"
+					className="flex-wrap p-4 border-t flex items-center justify-between shrink-0"
 					style={{ borderColor: theme.colors.border }}
 				>
 					{/* Left side: Save & Exit, auto-follow toggle, hint. All three are document-centric

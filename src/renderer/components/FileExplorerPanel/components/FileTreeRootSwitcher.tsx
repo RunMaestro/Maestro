@@ -132,7 +132,7 @@ function RootMenu({ theme, options, currentRoot, anchorRef, onPick, onClose }: R
 								e.stopPropagation();
 								onPick(option);
 							}}
-							className="w-[calc(100%-0.5rem)] mx-1 flex items-center gap-2 pl-2.5 pr-0 py-1.5 rounded text-left outline-none transition-colors"
+							className="card-button w-[calc(100%-0.5rem)] mx-1 flex items-center gap-2 pl-2.5 pr-0 py-1.5 rounded text-left outline-none transition-colors"
 							style={{
 								backgroundColor: isCurrent
 									? `${theme.colors.accent}26`

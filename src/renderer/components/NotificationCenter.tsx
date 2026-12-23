@@ -342,7 +342,7 @@ function NotificationCenterPopover({ theme, anchorRef, onClose }: NotificationCe
 										if (keyboardNavigation) setSelectedIndex(index);
 									}}
 									tabIndex={keyboardNavigation ? (index === selectedIndex ? 0 : -1) : undefined}
-									className={`w-full flex items-start gap-2.5 px-3 py-2.5 text-left hover:bg-white/5 ${keyboardNavigation ? 'focus-ring-inset' : ''}`}
+									className={`card-button w-full flex items-start gap-2.5 px-3 py-2.5 text-left hover:bg-white/5 ${keyboardNavigation ? 'focus-ring-inset' : ''}`}
 									style={{ borderColor: theme.colors.border }}
 									data-testid="notification-center-item"
 									data-read={record.read}
@@ -393,7 +393,7 @@ function NotificationCenterPopover({ theme, anchorRef, onClose }: NotificationCe
 								</button>
 								{(details || keyboardNavigation) && (
 									<div
-										className="flex gap-3 px-3 pb-2 text-xs"
+										className="flex-wrap flex gap-3 px-3 pb-2 text-xs"
 										style={{ color: theme.colors.accent }}
 									>
 										{details && (
@@ -441,7 +441,8 @@ function NotificationCenterPopover({ theme, anchorRef, onClose }: NotificationCe
 								{hasNotificationLink(record) && (
 									<button
 										type="button"
-										className="mx-3 mb-2 text-xs hover:underline break-all text-left"
+										className="mx-3 mb-2 max-w-[calc(100%-1.5rem)] truncate text-xs hover:underline text-left"
+										title={record.actionUrl}
 										style={{ color: accent }}
 										onClick={() => openNotificationLink(record)}
 									>

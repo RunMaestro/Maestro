@@ -104,7 +104,7 @@ const NamedTunnelForm = memo(function NamedTunnelForm({
 				<span className="font-mono">cloudflared tunnel create</span>. Saved on this Mac only.
 			</div>
 			{error && <div className="text-2xs text-red-400">{error}</div>}
-			<div className="flex items-center gap-2 pt-0.5">
+			<div className="flex-wrap flex items-center gap-2 pt-0.5">
 				<button
 					type="submit"
 					disabled={saving || !hostname.trim() || !tunnel.trim()}

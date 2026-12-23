@@ -464,7 +464,8 @@ export function OmpBackgroundJobsModal({
 										</span>
 										{sub.model && (
 											<span
-												className="text-2xs px-1.5 py-0.5 rounded font-mono"
+												className="truncate min-w-0 max-w-full text-2xs px-1.5 py-0.5 rounded font-mono"
+												title={sub.model}
 												style={{
 													backgroundColor: `${theme.colors.accent}18`,
 													color: theme.colors.accent,

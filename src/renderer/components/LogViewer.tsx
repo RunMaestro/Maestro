@@ -776,7 +776,8 @@ export function LogViewer({
 											log.level !== 'cue' &&
 											log.context && (
 												<span
-													className="text-xs px-1.5 py-0.5 rounded font-mono"
+													className="truncate min-w-0 max-w-full text-xs px-1.5 py-0.5 rounded font-mono"
+													title={log.context}
 													style={{
 														backgroundColor: theme.colors.bgMain,
 														color: theme.colors.accent,
@@ -821,7 +822,7 @@ export function LogViewer({
 												const canNavigate = onSessionClick && sessionId;
 												return (
 													<span
-														className={`text-xs px-1.5 py-0.5 rounded flex items-center gap-1${canNavigate ? ' cursor-pointer hover:brightness-125' : ''}`}
+														className={`min-w-0 max-w-full text-xs px-1.5 py-0.5 rounded flex items-center gap-1${canNavigate ? ' cursor-pointer hover:brightness-125' : ''}`}
 														style={agentPillStyle(theme.colors.success)}
 														onClick={
 															canNavigate
@@ -834,7 +835,7 @@ export function LogViewer({
 														title={canNavigate ? `Jump to ${log.context}` : undefined}
 													>
 														<Pencil className="w-3 h-3" />
-														{log.context}
+														<span className="truncate">{log.context}</span>
 													</span>
 												);
 											})()}
@@ -846,7 +847,7 @@ export function LogViewer({
 												const canNavigate = onSessionClick && sessionId;
 												return (
 													<span
-														className={`text-xs px-1.5 py-0.5 rounded flex items-center gap-1${canNavigate ? ' cursor-pointer hover:brightness-125' : ''}`}
+														className={`min-w-0 max-w-full text-xs px-1.5 py-0.5 rounded flex items-center gap-1${canNavigate ? ' cursor-pointer hover:brightness-125' : ''}`}
 														style={agentPillStyle(getLevelColor('cue'))}
 														onClick={
 															canNavigate
@@ -859,7 +860,7 @@ export function LogViewer({
 														title={canNavigate ? `Jump to ${log.context}` : undefined}
 													>
 														<Pencil className="w-3 h-3" />
-														{log.context}
+														<span className="truncate">{log.context}</span>
 													</span>
 												);
 											})()}

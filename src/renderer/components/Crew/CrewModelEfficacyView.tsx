@@ -809,7 +809,7 @@ export function CrewModelEfficacyView({
 					data-testid="crew-models-hosted-unavailable"
 				>
 					<span
-						className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-2xs font-semibold"
+						className="min-w-0 max-w-full inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-2xs font-semibold"
 						style={{
 							backgroundColor: theme.colors.bgActivity,
 							borderColor: theme.colors.border,
@@ -817,7 +817,10 @@ export function CrewModelEfficacyView({
 						}}
 					>
 						<Eye className="w-3 h-3" aria-hidden="true" />
-						Read-Only Mirror · {hostLabel}
+						Read-Only Mirror ·{' '}
+						<span className="truncate" title={hostLabel}>
+							{hostLabel}
+						</span>
 					</span>
 					<h3 className="text-sm font-bold" style={{ color: theme.colors.textMain }}>
 						Model Efficacy is local-only

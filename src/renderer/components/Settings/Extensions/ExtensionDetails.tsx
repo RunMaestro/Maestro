@@ -994,7 +994,8 @@ export function ExtensionDetails({
 								)
 							}
 							type="button"
-							className="w-full px-3 py-2 rounded border text-sm disabled:opacity-50"
+							className="truncate w-full px-3 py-2 rounded border text-sm disabled:opacity-50"
+							title={panel.title}
 							style={{ borderColor: theme.colors.border }}
 							onClick={() =>
 								useModalStore

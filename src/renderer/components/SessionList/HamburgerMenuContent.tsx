@@ -95,7 +95,7 @@ function MenuRow({
 		<button
 			data-testid={testId}
 			onClick={onSelect}
-			className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+			className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 		>
 			<Icon className="w-5 h-5" style={{ color: theme.colors.accent }} />
 			<div className="flex-1">

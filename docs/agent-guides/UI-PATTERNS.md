@@ -1534,6 +1534,26 @@ Pre-existing call sites using `setFlashNotification` / `setSuccessFlashNotificat
 
 ---
 
+## Pills and Buttons Are One Line
+
+House rule, no exceptions: a button, pill, tag, badge, or key cap never shows two lines of text.
+
+**What enforces it**
+
+- `src/renderer/index.css` sets `white-space: nowrap` on `button`, `kbd`, `.rounded-full`, and any padded, rounded `span` or `a`. The selectors have zero specificity.
+- ESLint `one-line/no-wrapping-controls` (`eslint-rules/no-wrapping-controls.mjs`) fails on a wrapping class, a wrapping inline `whiteSpace`, or a `<br />` in a button, a `kbd`, or a `rounded-full` element.
+
+**When the label does not fit**, in this order:
+
+1. Shorten it. The `title` can carry the long form ("Achievements", not "View Achievements").
+2. Drop to a short label or an icon when space runs out: `<FittingLabel>`, or `useOptionalLabelFits()` on the row. An icon-only button needs an `aria-label`. `HistoryEntryFooter` is the reference.
+3. Truncate text you do not control (agent, host, file, and model names) with `truncate`, `min-w-0`, and a `title`. In a flex button, put `truncate` on the text's own `<span>`; the button itself cannot draw the ellipsis.
+4. Let the row wrap whole pills (`flex-wrap`), or drop whole pills (`<FittingPillRow>`).
+
+A nowrap label no longer shrinks, so a row of several buttons in a narrow panel must do 2, 3, or 4, or it overflows.
+
+**Content cards.** A `<button>` that holds a title over a description, or a multi-line list row, is a card and not a label. Give it the `card-button` class so its text can wrap. Tags inside the card stay on one line. Do not use `card-button` to let a label wrap.
+
 ## Shared Components
 
 ### `<Modal>` (`src/renderer/components/ui/Modal.tsx`)

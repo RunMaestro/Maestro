@@ -2613,7 +2613,7 @@ function SessionListInner(props: SessionListProps) {
 											<ChevronDown className="w-3 h-3" />
 										)}
 										<Folder className="w-3.5 h-3.5" />
-										<span>{group.name}</span>
+										<span className="truncate">{group.name}</span>
 										<span className="normal-case font-normal opacity-60">
 											from {activeVirtualGrouping.pluginName ?? activeVirtualGrouping.pluginId}
 										</span>

@@ -580,7 +580,7 @@ function SearchResultPanel({
 				<button
 					type="button"
 					onClick={onToggleFiltered}
-					className="w-full text-left text-xs px-3 py-2 border-t select-none"
+					className="truncate w-full text-left text-xs px-3 py-2 border-t select-none"
 					style={{ borderColor: theme.colors.border, color: theme.colors.accent }}
 				>
 					{filtered ? `Show all ${total} in ${panel.title}` : 'Show only matches'}

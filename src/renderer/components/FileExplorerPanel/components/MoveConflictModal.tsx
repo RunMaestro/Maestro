@@ -119,7 +119,7 @@ export function MoveConflictModal({
 						type="button"
 						disabled={isMoving}
 						onClick={onAutoRenameAll}
-						className="px-3 py-2 rounded text-sm text-left disabled:opacity-50 hover:bg-white/5 transition-colors"
+						className="card-button px-3 py-2 rounded text-sm text-left disabled:opacity-50 hover:bg-white/5 transition-colors"
 						style={{
 							border: `1px solid ${theme.colors.border}`,
 							color: theme.colors.textMain,
@@ -134,7 +134,7 @@ export function MoveConflictModal({
 						type="button"
 						disabled={isMoving}
 						onClick={onOverwriteAll}
-						className="px-3 py-2 rounded text-sm text-left disabled:opacity-50 hover:bg-white/5 transition-colors"
+						className="card-button px-3 py-2 rounded text-sm text-left disabled:opacity-50 hover:bg-white/5 transition-colors"
 						style={{
 							border: `1px solid ${theme.colors.border}`,
 							color: theme.colors.error,
@@ -150,7 +150,7 @@ export function MoveConflictModal({
 							type="button"
 							disabled={isMoving}
 							onClick={onSkipConflicts}
-							className="px-3 py-2 rounded text-sm text-left disabled:opacity-50 hover:bg-white/5 transition-colors"
+							className="card-button px-3 py-2 rounded text-sm text-left disabled:opacity-50 hover:bg-white/5 transition-colors"
 							style={{
 								border: `1px solid ${theme.colors.border}`,
 								color: theme.colors.textMain,

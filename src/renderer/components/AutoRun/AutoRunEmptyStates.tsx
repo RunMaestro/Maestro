@@ -115,7 +115,7 @@ export const EmptyFolderState = memo(function EmptyFolderState({
 			<p className="mb-6 max-w-xs text-xs" style={{ color: theme.colors.textDim }}>
 				Create a markdown file in the folder to get started, or change to a different folder.
 			</p>
-			<div className="flex gap-3">
+			<div className="flex-wrap flex gap-3">
 				<button
 					onClick={isRefreshingEmpty ? undefined : onRefresh}
 					disabled={isRefreshingEmpty}

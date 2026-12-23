@@ -295,7 +295,7 @@ export function RetryStatusCard({
 				/>
 			</div>
 
-			<div className="flex items-center gap-2">
+			<div className="flex-wrap flex items-center gap-2">
 				<button
 					type="button"
 					onClick={() => retryNow(outage.sessionId, outage.tabId)}

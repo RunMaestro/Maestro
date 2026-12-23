@@ -162,7 +162,7 @@ export const SqliteStatementLogRail = memo(function SqliteStatementLogRail({
 								<button
 									type="button"
 									onClick={() => setOpenId(open ? null : entry.id)}
-									className="w-full text-left px-3 py-1.5 flex flex-col gap-0.5"
+									className="card-button w-full text-left px-3 py-1.5 flex flex-col gap-0.5"
 									style={{ opacity: notInFile ? 0.6 : 1 }}
 									aria-expanded={open}
 									title={open ? 'Hide the details' : 'Show the whole statement and what it did'}

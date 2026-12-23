@@ -101,7 +101,7 @@ export function QuestionPrompt({ theme, questions, onSubmit }: QuestionPromptPro
 											onClick={() => toggleLabel(qi, opt.label, q.multiSelect)}
 											role={q.multiSelect ? 'checkbox' : 'radio'}
 											aria-checked={selected}
-											className="flex items-start gap-2 text-left text-xs px-3 py-2 rounded-md cursor-pointer transition-colors"
+											className="card-button flex items-start gap-2 text-left text-xs px-3 py-2 rounded-md cursor-pointer transition-colors"
 											style={{
 												backgroundColor: selected
 													? `${theme.colors.accent}22`

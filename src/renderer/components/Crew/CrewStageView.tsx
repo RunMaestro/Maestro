@@ -1833,7 +1833,7 @@ export function CrewStageView({
 									key={peer.peerId}
 									type="button"
 									onClick={() => void selectFederationPeer(peer.peerId)}
-									className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-2xs font-semibold"
+									className="min-w-0 max-w-full inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-2xs font-semibold"
 									style={{
 										backgroundColor: isSelected ? theme.colors.accentDim : theme.colors.bgActivity,
 										borderColor: isSelected ? toneColor : theme.colors.border,
@@ -1843,7 +1843,9 @@ export function CrewStageView({
 									data-testid={`crew-hosted-peer-pill-${peer.peerId}`}
 								>
 									<span>HOSTED</span>
-									<span style={{ color: theme.colors.textMain }}>· {peer.hostLabel}</span>
+									<span className="truncate" style={{ color: theme.colors.textMain }}>
+										· {peer.hostLabel}
+									</span>
 									{peer.offline ? (
 										<span
 											className="inline-flex items-center gap-0.5"

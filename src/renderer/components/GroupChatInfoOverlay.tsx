@@ -364,7 +364,7 @@ export function GroupChatInfoOverlay({
 				)}
 
 				<div
-					className="border-t pt-4 flex justify-between"
+					className="flex-wrap border-t pt-4 flex justify-between"
 					style={{ borderColor: theme.colors.border }}
 				>
 					<button

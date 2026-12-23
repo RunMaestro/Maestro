@@ -825,7 +825,7 @@ export function CrewModelCapabilityRadar({
 										type="button"
 										onClick={() => onSelectCell(focusedModel.key, ax.id)}
 										onKeyDown={(e) => handleActivateCellKeyDown(e, focusedModel.key, ax.id)}
-										className="grid grid-cols-[118px_minmax(0,1fr)_88px] gap-2 items-center text-left rounded border px-1.5 py-1.5 min-h-[44px] motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
+										className="card-button grid grid-cols-[118px_minmax(0,1fr)_88px] gap-2 items-center text-left rounded border px-1.5 py-1.5 min-h-[44px] motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
 										style={{
 											backgroundColor: isSelectedRow
 												? transparentize(accentColor, theme.colors.bgMain, 0.12)
@@ -1073,7 +1073,7 @@ export function CrewModelCapabilityRadar({
 								type="button"
 								onClick={() => handleFocusCard(model.key)}
 								aria-pressed={isFocused}
-								className="text-left rounded-lg border p-2.5 flex flex-col gap-2 motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
+								className="card-button text-left rounded-lg border p-2.5 flex flex-col gap-2 motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
 								style={{
 									backgroundColor: theme.colors.bgMain,
 									borderColor: isFocused ? accentColor : theme.colors.border,

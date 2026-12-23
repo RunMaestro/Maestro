@@ -531,7 +531,7 @@ export function OmpStackModal({
 												type="button"
 												disabled={!runtime?.warm || busyKey === `mode:${mode.id}`}
 												onClick={() => void handleSelectAcpMode(mode.id)}
-												className="px-2.5 py-1 rounded text-xs font-medium transition-all hover:brightness-110 disabled:opacity-50"
+												className="truncate min-w-0 max-w-full px-2.5 py-1 rounded text-xs font-medium transition-all hover:brightness-110 disabled:opacity-50"
 												style={{
 													backgroundColor: isActive
 														? `${theme.colors.accent}24`
@@ -577,7 +577,8 @@ export function OmpStackModal({
 													type="button"
 													disabled={!runtime?.warm || busyKey === `cfg:${opt.id}:${choice.value}`}
 													onClick={() => void handleSelectAcpConfig(opt.id, choice.value)}
-													className="px-2 py-0.5 rounded text-xs font-mono transition-colors"
+													className="truncate min-w-0 max-w-full px-2 py-0.5 rounded text-xs font-mono transition-colors"
+													title={choice.name}
 													style={{
 														backgroundColor: isActive
 															? `${theme.colors.accent}24`
@@ -822,7 +823,8 @@ export function OmpStackModal({
 												</span>
 												{agent.model && (
 													<span
-														className="text-2xs px-1.5 py-0.5 rounded font-mono"
+														className="truncate min-w-0 max-w-full text-2xs px-1.5 py-0.5 rounded font-mono"
+														title={agent.model}
 														style={{
 															backgroundColor: `${theme.colors.accent}18`,
 															color: theme.colors.accent,

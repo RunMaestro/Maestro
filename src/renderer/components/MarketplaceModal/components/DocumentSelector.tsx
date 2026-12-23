@@ -55,7 +55,9 @@ export function DocumentSelector({
 						border: `1px solid ${theme.colors.border}`,
 					}}
 				>
-					<span>{selectedDocFilename ? `${selectedDocFilename}.md` : 'README.md'}</span>
+					<span className="truncate">
+						{selectedDocFilename ? `${selectedDocFilename}.md` : 'README.md'}
+					</span>
 					<ChevronDown
 						className={`w-4 h-4 transition-transform ${showDocDropdown ? 'rotate-180' : ''}`}
 					/>
@@ -85,7 +87,8 @@ export function DocumentSelector({
 							<button
 								key={doc.filename}
 								onClick={() => handleDocumentSelect(doc.filename)}
-								className="w-full px-3 py-2 text-sm text-left hover:bg-white/5 transition-colors"
+								className="truncate w-full px-3 py-2 text-sm text-left hover:bg-white/5 transition-colors"
+								title={doc.filename}
 								style={{
 									color:
 										selectedDocFilename === doc.filename

@@ -430,11 +430,13 @@ export function ExecutionQueueBrowser({
 											onSwitchSession(session.id);
 											onClose();
 										}}
-										className="text-sm font-medium flex items-center gap-2 hover:underline"
+										className="min-w-0 max-w-full text-sm font-medium flex items-center gap-2 hover:underline"
 										style={{ color: theme.colors.accent }}
 									>
 										<Folder className="w-3.5 h-3.5" />
-										{session.name}
+										<span className="truncate" title={session.name}>
+											{session.name}
+										</span>
 										<span
 											className="text-xs px-1.5 py-0.5 rounded"
 											style={{
@@ -828,7 +830,7 @@ function QueueItemRow({
 									onSwitchToSession();
 								}}
 								// Prose label, not code - see ExecutionQueueIndicator.
-								className="text-xs px-1.5 py-0.5 rounded hover:opacity-80 transition-opacity cursor-pointer"
+								className="truncate min-w-0 max-w-full text-xs px-1.5 py-0.5 rounded hover:opacity-80 transition-opacity cursor-pointer"
 								style={{
 									backgroundColor: theme.colors.accent + '25',
 									color: theme.colors.textMain,

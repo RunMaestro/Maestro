@@ -1704,7 +1704,7 @@ export const MainPanel = React.memo(
 									modelEffortTabId === activeTab.id && (
 										<button
 											type="button"
-											className="relative z-[3] shrink-0 px-3 py-1 text-xs text-left border-t hover:brightness-110"
+											className="card-button relative z-[3] shrink-0 px-3 py-1 text-xs text-left border-t hover:brightness-110"
 											style={{
 												color: theme.colors.textDim,
 												backgroundColor: theme.colors.bgMain,

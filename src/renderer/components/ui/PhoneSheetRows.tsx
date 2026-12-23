@@ -70,7 +70,9 @@ export function PhoneSheetSection({
 				data-testid={testId}
 			>
 				<Icon className="w-4 h-4 shrink-0" style={{ color: accent }} />
-				<span className="text-sm flex-1 min-w-0">{label}</span>
+				<span className="truncate text-sm flex-1 min-w-0" title={label}>
+					{label}
+				</span>
 				<span className="text-xs font-mono truncate max-w-[45%]" style={{ color: accent }}>
 					{value}
 				</span>
@@ -109,7 +111,7 @@ export function PhoneSheetOptionRow({
 		<button
 			type="button"
 			onClick={onSelect}
-			className="flex w-full items-center gap-3 pl-11 pr-4 text-left"
+			className="card-button flex w-full items-center gap-3 pl-11 pr-4 text-left"
 			style={{
 				minHeight: PHONE_SHEET_OPTION_HEIGHT,
 				color: selected ? accent : theme.colors.textMain,
@@ -162,7 +164,9 @@ export function PhoneSheetActionRow({
 			data-testid={testId}
 		>
 			<Icon className="w-4 h-4 shrink-0" style={{ color: iconColor ?? theme.colors.textDim }} />
-			<span className="text-sm flex-1 min-w-0">{label}</span>
+			<span className="truncate text-sm flex-1 min-w-0" title={label}>
+				{label}
+			</span>
 		</button>
 	);
 }
@@ -203,7 +207,9 @@ export function PhoneSheetSwitchRow({
 			data-testid={testId}
 		>
 			<Icon className="w-4 h-4 shrink-0" style={{ color: tint }} />
-			<span className="text-sm flex-1 min-w-0">{label}</span>
+			<span className="truncate text-sm flex-1 min-w-0" title={label}>
+				{label}
+			</span>
 			<span className="text-xs font-mono" style={{ color: tint }}>
 				{checked ? 'On' : 'Off'}
 			</span>

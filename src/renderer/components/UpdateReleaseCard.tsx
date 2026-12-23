@@ -52,7 +52,7 @@ export function UpdateReleaseCard({
 				<button
 					onClick={onToggle}
 					aria-expanded={expanded}
-					className="flex-1 min-w-0 flex items-center justify-between gap-2 p-3 hover:bg-white/5 transition-colors text-left"
+					className="card-button flex-1 min-w-0 flex items-center justify-between gap-2 p-3 hover:bg-white/5 transition-colors text-left"
 				>
 					<div className="flex items-center gap-2 min-w-0">
 						<Chevron className="w-4 h-4 shrink-0" style={{ color: theme.colors.textDim }} />

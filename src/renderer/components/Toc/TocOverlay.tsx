@@ -429,7 +429,7 @@ export const TocOverlay = React.memo(function TocOverlay({
 										// Panel stays open so the user can click several entries.
 										// Dismiss with a click outside or Escape.
 									}}
-									className={`${actions ? 'flex-1 min-w-0' : 'w-full'} px-2 py-1.5 text-left text-sm rounded hover:bg-white/10 transition-colors flex items-center gap-1 focus:outline-none`}
+									className={`card-button ${actions ? 'flex-1 min-w-0' : 'w-full'} px-2 py-1.5 text-left text-sm rounded hover:bg-white/10 transition-colors flex items-center gap-1 focus:outline-none`}
 									style={{
 										color: entryColor,
 										paddingLeft: `${(entry.level - 1) * 12 + 8}px`,

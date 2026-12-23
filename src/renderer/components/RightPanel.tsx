@@ -929,8 +929,8 @@ export const RightPanel = memo(
 						}}
 					>
 						{/* Header with status and elapsed time */}
-						<div className="flex items-center justify-between mb-2">
-							<div className="flex items-center gap-2">
+						<div className="flex flex-wrap items-center justify-between gap-y-1 mb-2">
+							<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
 								{errorPaused ? (
 									<AlertTriangle className="w-4 h-4" style={{ color: theme.colors.error }} />
 								) : (

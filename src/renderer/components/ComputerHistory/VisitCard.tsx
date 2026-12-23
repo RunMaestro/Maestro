@@ -77,7 +77,7 @@ export const VisitCard = memo(function VisitCard({
 				{!title && <span className="flex-1" />}
 				{host && (
 					<span
-						className="text-xs font-mono px-1.5 py-0.5 rounded flex-shrink-0"
+						className="truncate min-w-0 text-xs font-mono px-1.5 py-0.5 rounded"
 						style={{ backgroundColor: theme.colors.bgMain, color: theme.colors.textDim }}
 						title={visit.url}
 					>

@@ -375,7 +375,7 @@ export function HistoryDetailModal({
 							{/* Sender pill - shown for turns a logged-in browser sent */}
 							{entry.userName && (
 								<span
-									className="flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-mono font-bold"
+									className="min-w-0 max-w-full flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-mono font-bold"
 									style={{
 										backgroundColor: theme.colors.bgActivity,
 										color: theme.colors.textDim,
@@ -384,14 +384,14 @@ export function HistoryDetailModal({
 									title={`Sent by ${entry.userName}`}
 								>
 									<User className="w-2.5 h-2.5" />
-									{entry.userDisplayName ?? entry.userName}
+									<span className="truncate">{entry.userDisplayName ?? entry.userName}</span>
 								</span>
 							)}
 
 							{/* Remote hostname pill - shown for entries from other hosts */}
 							{entry.hostname && (
 								<span
-									className="flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-mono font-bold"
+									className="min-w-0 max-w-full flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-mono font-bold"
 									style={{
 										backgroundColor: theme.colors.bgActivity,
 										color: theme.colors.textDim,
@@ -400,7 +400,7 @@ export function HistoryDetailModal({
 									title={`Origin: ${entry.hostname}`}
 								>
 									<Server className="w-2.5 h-2.5" />
-									{entry.hostname}
+									<span className="truncate">{entry.hostname}</span>
 								</span>
 							)}
 
@@ -478,7 +478,7 @@ export function HistoryDetailModal({
 							{/* CUE metadata */}
 							{entry.type === 'CUE' && entry.cueTriggerName && (
 								<span
-									className="px-2 py-0.5 rounded-full text-2xs font-bold"
+									className="truncate min-w-0 max-w-full px-2 py-0.5 rounded-full text-2xs font-bold"
 									style={{
 										backgroundColor: '#06b6d420',
 										color: '#06b6d4',

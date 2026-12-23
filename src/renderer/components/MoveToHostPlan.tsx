@@ -220,7 +220,7 @@ export function MoveToHostPlan({ theme, summary }: { theme: Theme; summary: Lift
 				<button
 					type="button"
 					onClick={() => setConversationsOpen((open) => !open)}
-					className="w-full flex items-center gap-2 rounded px-1 py-1 text-left hover:bg-white/5 transition-colors"
+					className="card-button w-full flex items-center gap-2 rounded px-1 py-1 text-left hover:bg-white/5 transition-colors"
 					aria-expanded={conversationsOpen}
 					data-testid="move-to-host-conversations-toggle"
 				>

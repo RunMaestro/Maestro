@@ -1063,7 +1063,7 @@ export function FeedbackChatView({
 								'Inline feedback requires the GitHub CLI (gh) to be installed and authenticated locally.'}
 						</p>
 					</div>
-					<div className="flex items-center gap-2">
+					<div className="flex-wrap flex items-center gap-2">
 						{notInstalled && (
 							<button
 								type="button"
@@ -1425,7 +1425,7 @@ export function FeedbackChatView({
 							)}
 
 							<div
-								className="flex items-center gap-2 pt-1"
+								className="flex-wrap flex items-center gap-2 pt-1"
 								style={{ borderTop: `1px solid ${theme.colors.border}` }}
 							>
 								<button
@@ -1485,7 +1485,7 @@ export function FeedbackChatView({
 					className="shrink-0 px-4 pb-2 pt-3"
 					style={{ borderBottom: `1px solid ${theme.colors.border}` }}
 				>
-					<div className="flex items-center gap-2 mb-1.5">
+					<div className="flex-wrap flex items-center gap-2 mb-1.5">
 						<span className="text-xs shrink-0" style={{ color: theme.colors.textDim }}>
 							Understanding:{' '}
 							<strong style={{ color: getConfidenceColor(confidence) }}>{confidence}%</strong>
