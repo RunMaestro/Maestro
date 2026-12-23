@@ -433,7 +433,8 @@ export const LOCAL_MODEL_TASKS: Readonly<Record<LocalModelTaskId, LocalModelTask
 			id: 'injection-screen',
 			system: 'one',
 			label: 'Prompt-injection screen',
-			description: 'Scores untrusted text for prompt injection before Cue passes it to an agent.',
+			description:
+				'Scores untrusted text for prompt injection before an agent reads it. While this is Off, Cue still screens outside events with every classifier you have installed.',
 			needs: 'classifier',
 			allowsModelMap: false,
 			hasAgentPath: false,

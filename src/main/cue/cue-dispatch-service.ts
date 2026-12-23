@@ -20,6 +20,7 @@ import {
 	type CueGateRecord,
 } from '../../shared/cue/gate';
 import {
+	allowedCueInjectionRecord,
 	collectCueInjectionTargets,
 	resolveCueInjectionDecision,
 	resolveCueInjectionScreen,
@@ -33,6 +34,7 @@ import {
 } from '../../shared/cue/injection-screen';
 import { createKeyedWriteQueue } from '../../shared/keyedWriteQueue';
 import { captureException } from '../utils/sentry';
+import { hashInjectionTargets, type CueInjectionQuarantine } from './cue-injection-quarantine';
 import { buildCueTemplateContext } from './cue-template-context-builder';
 import { resolveSourceOutputMaxChars } from './cue-output-filter';
 import type { CueDispatchPolicyContext } from './cue-queue-persistence';
@@ -60,6 +62,8 @@ export interface CueBlockedDispatch {
 	/** The event, carrying the screen record (see `withCueInjectionRecord`). */
 	event: CueEvent;
 	record: CueInjectionRecord;
+	/** The user already knows about this exact text, so it needs no new notice. */
+	repeat: boolean;
 	/** When the checks began, so the recorded event spans them. */
 	startedAt: number;
 	chainRootId?: string;
@@ -70,6 +74,25 @@ export interface CueBlockedDispatch {
 interface CueInjectionScreenWork {
 	plan: CueInjectionScreenPlan;
 	targets: CueInjectionTarget[];
+	/** What a user's decision about this event is bound to. */
+	contentHash: string;
+}
+
+/** An outside event whose screen has not answered yet. */
+interface CueUnansweredScreen {
+	ownerSessionId: string;
+	subscriptionName: string;
+	event: CueEvent;
+	work: CueInjectionScreenWork;
+}
+
+/**
+ * The user read a quarantined event and let it run. Passed beside the event,
+ * never on its payload: a payload is written by whoever sent it.
+ */
+export interface CueDispatchApproval {
+	/** The hash of the text they read. Other text is screened as usual. */
+	injectionContentHash: string;
 }
 
 export interface CueDispatchSession {
@@ -133,6 +156,11 @@ export interface CueDispatchServiceDeps {
 	 */
 	onInjectionBlocked?: (blocked: CueBlockedDispatch) => void;
 	/**
+	 * Keeps what the screen stopped, and what the user decided about it. Absent
+	 * means a stopped event is recorded but cannot be released.
+	 */
+	injectionQuarantine?: CueInjectionQuarantine;
+	/**
 	 * Whether the engine is still running. A check is awaited, and the engine
 	 * can stop while one is in flight; the dispatch is dropped then rather
 	 * than starting a run on a stopped engine.
@@ -177,8 +205,15 @@ export interface CueDispatchService {
 		chainDepth?: number,
 		promptOverride?: string,
 		chainRootId?: string,
-		parentEventId?: string
+		parentEventId?: string,
+		approval?: CueDispatchApproval
 	): number;
+	/**
+	 * Quarantine every outside event whose screen has not answered, because
+	 * Cue is stopping. Its source already recorded it as handled, so without
+	 * this it would be lost. Call it while the database is still open.
+	 */
+	holdUnansweredScreens(): void;
 }
 
 export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispatchService {
@@ -187,6 +222,7 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 	// sequence. One chain per subscription keeps dispatch in arrival order;
 	// different subscriptions still check concurrently.
 	const checkQueue = createKeyedWriteQueue();
+	const unanswered = new Set<CueUnansweredScreen>();
 
 	/**
 	 * Ask the evaluator. Never rejects: every way a check can fail to produce a
@@ -283,24 +319,32 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 
 	/**
 	 * What an event has to be screened for, or `null` when there is nothing to
-	 * screen: the subscription is not screened, or the event filled none of
-	 * the untrusted variables its templates reference. Decided before any
-	 * model is asked, so an event with no outside text never waits on one and
-	 * is never blocked by a screen that cannot run.
+	 * screen: the subscription is not screened, or the event carries no
+	 * untrusted text that could reach the run. Decided before any model is
+	 * asked, so an event with no outside text never waits on one and is never
+	 * held by a screen that cannot run.
 	 */
 	function planInjectionScreen(
 		sub: CueSubscription,
 		event: CueEvent,
 		promptOverride?: string
 	): CueInjectionScreenWork | null {
-		const plan = resolveCueInjectionScreen(sub, promptOverride);
-		if (!plan.screen || plan.variables.length === 0) return null;
-		// The run id is not known yet and no untrusted variable reads it.
+		const plan = resolveCueInjectionScreen(sub, promptOverride, event.type);
+		if (!plan.screen) return null;
+		// Nobody asked and this process has no screen at all. A command still
+		// goes through, so its run is marked as unscreened.
+		if (!deps.scoreInjection && !plan.explicit && sub.action !== 'command') return null;
+		// The run id is not known yet and no untrusted variable reads it. The
+		// SusFactor budget is left out: with SusFactor off the run applies none,
+		// and a screen that read less than the agent would vouch for the rest.
 		const targets = collectCueInjectionTargets(
-			plan.variables,
-			buildCueTemplateContext(event, sub, '')
+			plan,
+			event,
+			buildCueTemplateContext(event, sub, '', { susfactorEnabled: false })
 		);
-		return targets.length > 0 ? { plan, targets } : null;
+		return targets.length > 0
+			? { plan, targets, contentHash: hashInjectionTargets(targets) }
+			: null;
 	}
 
 	/**
@@ -342,12 +386,9 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 
 	/**
 	 * Screen the event. Returns the event stamped with what the screen found,
-	 * or `null` when no run starts (the run was blocked, or the engine stopped).
-	 *
-	 * Failure policy (see `src/shared/cue/injection-screen.ts`): a command
-	 * fails CLOSED when the screen was asked for and cannot run; every other
-	 * action fails OPEN with a visible warning, unless the screen is on System
-	 * One and its task fails closed.
+	 * or `null` when no run starts (it was blocked or held, or the engine
+	 * stopped). The failure policy is `resolveCueInjectionDecision`; an event
+	 * that does not run is quarantined for the user to decide.
 	 */
 	async function applyInjectionScreen(
 		work: CueInjectionScreenWork,
@@ -356,31 +397,61 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 		event: CueEvent,
 		startedAt: number,
 		chainRootId?: string,
-		parentEventId?: string
+		parentEventId?: string,
+		approval?: CueDispatchApproval
 	): Promise<CueEvent | null> {
-		const check = await checkInjection(ownerSessionId, sub, work);
-		const decision = resolveCueInjectionDecision(check, {
-			action: sub.action,
-			explicit: work.plan.explicit,
-			threshold: work.plan.threshold,
-		});
+		const quarantine = deps.injectionQuarantine;
+		const ref = {
+			sessionId: ownerSessionId,
+			subscriptionName: sub.name,
+			contentHash: work.contentHash,
+		};
+		const prior =
+			approval?.injectionContentHash === work.contentHash
+				? ({ verdict: 'allowed' } as const)
+				: ((await quarantine?.decide(ref)) ?? null);
+
+		let run: boolean;
+		let warn = false;
+		let record: CueInjectionRecord;
+		if (prior?.verdict === 'allowed') {
+			run = true;
+			record = allowedCueInjectionRecord();
+		} else if (prior) {
+			run = false;
+			record = prior.record;
+		} else {
+			const check = await checkInjection(ownerSessionId, sub, work);
+			({ run, warn, record } = resolveCueInjectionDecision(check, {
+				action: sub.action,
+				explicit: work.plan.explicit,
+				outside: work.plan.outside,
+				threshold: work.plan.threshold,
+			}));
+		}
 
 		if (deps.isActive && !deps.isActive()) {
 			deps.onLog(
 				'cue',
-				`[CUE] "${sub.name}" injection screen answered after the engine stopped - dropped`
+				`[CUE] "${sub.name}" injection screen answered after the engine stopped - no run started`
 			);
 			return null;
 		}
 
-		const screenedEvent = withCueInjectionRecord(event, decision.record);
-		if (!decision.run) {
-			deps.onLog('warn', `[CUE] "${sub.name}" blocked - no run started: ${decision.record.reason}`);
+		const screenedEvent = withCueInjectionRecord(event, record);
+		if (!run) {
+			deps.onLog(
+				'warn',
+				`[CUE] "${sub.name}" ${record.outcome} - no run started: ${record.reason}`
+			);
+			// The event as it arrived: a later run gets its own screen record.
+			if (!prior) quarantine?.add(ref, event, record);
 			deps.onInjectionBlocked?.({
 				ownerSessionId,
 				subscription: sub,
 				event: screenedEvent,
-				record: decision.record,
+				record,
+				repeat: prior !== null,
 				startedAt,
 				chainRootId,
 				parentEventId,
@@ -388,18 +459,19 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 			return null;
 		}
 
-		if (decision.record.outcome === 'ran-unscreened') {
+		if (record.outcome === 'clean') quarantine?.settle(ref);
+		if (record.outcome === 'ran-unscreened') {
 			// Always logged. The payload, which is what raises the notice, is
 			// attached only when the policy says the user has to be told.
 			deps.onLog(
 				'warn',
-				`[CUE] "${sub.name}" not screened for prompt injection: ${decision.record.reason}`,
-				decision.warn
+				`[CUE] "${sub.name}" not screened for prompt injection: ${record.reason}`,
+				warn
 					? ({
 							type: 'injectionScreenUnavailable',
 							sessionId: ownerSessionId,
 							subscriptionName: sub.name,
-							message: `"${sub.name}": ${decision.record.reason}`,
+							message: `"${sub.name}": ${record.reason}`,
 						} satisfies CueLogPayload)
 					: undefined
 			);
@@ -422,7 +494,8 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 		chainDepth?: number,
 		promptOverride?: string,
 		chainRootId?: string,
-		parentEventId?: string
+		parentEventId?: string,
+		approval?: CueDispatchApproval
 	): Promise<void> {
 		const startedAt = Date.now();
 		let checked: CueEvent | null = event;
@@ -446,7 +519,8 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 				checked,
 				startedAt,
 				chainRootId,
-				parentEventId
+				parentEventId,
+				approval
 			);
 			if (!checked) return;
 		}
@@ -471,7 +545,8 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 			chainDepth?: number,
 			promptOverride?: string,
 			chainRootId?: string,
-			parentEventId?: string
+			parentEventId?: string,
+			approval?: CueDispatchApproval
 		): number {
 			if (!authorizePluginCueEvent(event, ownerSessionId, sub.name, false)) return 0;
 			// Durable fan-out has no atomic admission contract in this API version.
@@ -497,6 +572,9 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 				deps.onLog('cue', `[CUE] "${sub.name}" gate not applied to a manual trigger`);
 				condition = undefined;
 			}
+			// The same goes for an event the user released from quarantine. It
+			// passed the gate before it was screened.
+			if (approval) condition = undefined;
 			// The screen needs no such rule: a manual payload fills no
 			// untrusted variable, so there is nothing for it to score.
 			const screen = planInjectionScreen(sub, event, promptOverride);
@@ -520,6 +598,10 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 			// The checks are awaited, so the count reports the dispatch as
 			// accepted: its verdict (a run, or a `gated` or `blocked-injection`
 			// event) follows.
+			const waiting: CueUnansweredScreen | null = screen?.plan.outside
+				? { ownerSessionId, subscriptionName: sub.name, event, work: screen }
+				: null;
+			if (waiting) unanswered.add(waiting);
 			void checkQueue
 				.enqueue(`${ownerSessionId}\u0000${sub.name}`, () =>
 					dispatchThroughChecks(
@@ -532,9 +614,13 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 						chainDepth,
 						promptOverride,
 						chainRootId,
-						parentEventId
+						parentEventId,
+						approval
 					)
 				)
+				.finally(() => {
+					if (waiting) unanswered.delete(waiting);
+				})
 				.catch((error) => {
 					// Only a throw from the dispatch itself reaches here (the
 					// checks cannot reject). Report it; the event is lost either
@@ -549,6 +635,20 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 					);
 				});
 			return 1;
+		},
+		holdUnansweredScreens(): void {
+			for (const { ownerSessionId, subscriptionName, event, work } of unanswered) {
+				deps.injectionQuarantine?.add(
+					{ sessionId: ownerSessionId, subscriptionName, contentHash: work.contentHash },
+					event,
+					{
+						outcome: 'held',
+						reason: 'Cue stopped before the prompt-injection screen answered.',
+						threshold: work.plan.threshold,
+					}
+				);
+			}
+			unanswered.clear();
 		},
 	};
 

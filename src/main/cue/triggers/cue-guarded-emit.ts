@@ -31,10 +31,12 @@
 import type { MainLogLevel } from '../../../shared/logger-types';
 import type { CueSusFactorFailMode } from '../../../shared/cue/policy-contracts';
 import {
-	alignEventPayloadForSusFactor,
-	currentSusFactorScanRequirement,
 	extractGitHubScorableText,
 	extractWebhookScorableText,
+} from '../../../shared/cue/outside-text';
+import {
+	alignEventPayloadForSusFactor,
+	currentSusFactorScanRequirement,
 	noteSusFactorUnconfigured,
 	resolveSusFactorMaxChars,
 	wouldScoreText,
@@ -133,7 +135,7 @@ export function createCueGuardedEmitter(ctx: CueTriggerSourceContext): CueGuarde
 			}
 
 			const settings = ctx.registry.get(ctx.session.id)?.config.settings;
-			const enabled = settings?.susfactor_enabled !== false;
+			const enabled = settings?.susfactor_enabled === true;
 			const maxScoredChars = resolveSusFactorMaxChars(settings?.susfactor_max_chars);
 
 			const policyService = getDesktopCuePolicyService();

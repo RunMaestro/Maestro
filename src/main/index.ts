@@ -2263,8 +2263,9 @@ app
 					}
 					if (payload?.type === 'injectionScreenUnavailable') {
 						// The subscription asked for the prompt-injection screen, it
-						// could not run, and the agent turn started anyway (a prompt
-						// fails open). Without this notice, text the user wanted
+						// could not run, and the agent turn started anyway (text from
+						// the user's own workspace fails open; an outside event is
+						// held instead). Without this notice, text the user wanted
 						// screened reaches an agent with nothing saying so. Coalesced
 						// like the gate: it repeats on every event until it is fixed.
 						if (cueNoticeDue(cueScreenToastAt, payload.sessionId, CUE_GATE_NOTICE_INTERVAL_MS)) {
@@ -2278,10 +2279,10 @@ app
 							if (delivered) cueScreenToastAt.set(payload.sessionId, Date.now());
 						}
 					}
-					if (payload?.type === 'injectionBlocked') {
-						// A refused run is a security decision the user has to
-						// acknowledge, so the notice is red and sticky. Every block
-						// is a row in the activity log; the notice is coalesced per
+					if (payload?.type === 'injectionBlocked' && !payload.repeat) {
+						// A run that did not start is a security decision the user
+						// has to make, so the notice is sticky and opens the list it
+						// waits in. Every one is there; the notice is coalesced per
 						// subscription so a burst of hostile comments cannot bury
 						// the screen under one notice each.
 						const key = `${payload.sessionId}\u0000${payload.subscriptionName}`;
@@ -2289,10 +2290,11 @@ app
 							const delivered = emitCueNotifyToast(mainWindow, {
 								agentId: payload.sessionId,
 								sourceAgent: payload.sessionName,
-								title: 'Cue blocked a run',
-								message: `"${payload.subscriptionName}" was NOT started. ${payload.reason} Review the event in the Cue activity log.`,
+								title: payload.held ? 'Cue is holding an event' : 'Cue blocked a run',
+								message: `"${payload.subscriptionName}" was NOT started. ${payload.reason} Allow it once or dismiss it under Cue > Safety.`,
 								sticky: true,
-								color: 'red',
+								color: payload.held ? 'orange' : 'red',
+								clickAction: { kind: 'open-surface', surface: 'cue', tab: 'safety' },
 							});
 							if (delivered) cueBlockToastAt.set(key, Date.now());
 						}

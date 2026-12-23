@@ -2722,12 +2722,12 @@ maestro-cli cue gate "PR opened" --clear
 
 Show or set a subscription's prompt-injection screen (a local classifier scores untrusted text before a run starts)
 
-| Option                | Description                                                                                 | Default |
-| --------------------- | ------------------------------------------------------------------------------------------- | ------- |
-| `--mode <mode>`       | on (always screen), off (never), or auto (screen commands that use untrusted text; default) | -       |
-| `--threshold <score>` | Block at or above this score, above 0 and at most 1 (default 0.8)                           | -       |
-| `-a, --agent <id>`    | Disambiguate a name several agents share                                                    | -       |
-| `--json`              | Output as JSON (for scripting)                                                              | -       |
+| Option                | Description                                                                                                                | Default |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `--mode <mode>`       | on (always screen), off (never), or auto (screen GitHub and webhook events, and commands that use untrusted text; default) | -       |
+| `--threshold <score>` | Block at or above this score, above 0 and at most 1 (default 0.8)                                                          | -       |
+| `-a, --agent <id>`    | Disambiguate a name several agents share                                                                                   | -       |
+| `--json`              | Output as JSON (for scripting)                                                                                             | -       |
 
 ```bash
 maestro-cli cue screen "PR opened" --mode on --threshold 0.8
@@ -3202,45 +3202,45 @@ Query the hash-chained Cue policy audit trail
 maestro-cli cue policy audit --limit 20 --json
 ```
 
-## `maestro-cli cue susfactor`
+## `maestro-cli cue quarantine`
 
-Inspect, allow, and dismiss quarantined 0DIN SusFactor prompt-injection blocks
+The events a prompt-injection screen stopped (Safety > Needs a Decision): list, allow once, dismiss
 
-## `maestro-cli cue susfactor list`
+## `maestro-cli cue quarantine list`
 
-List quarantined SusFactor blocks
+List the events the local screen or SusFactor blocked, or held because it could not score them
 
 | Option                  | Description                                                                     | Default |
 | ----------------------- | ------------------------------------------------------------------------------- | ------- |
 | `--session <id>`        | Filter by session/agent ID                                                      | -       |
 | `--subscription <name>` | Filter by subscription name                                                     | -       |
-| `--all`                 | Include previously allowed blocks                                               | -       |
-| `-n, --limit <n>`       | Maximum blocks to return                                                        | -       |
+| `--all`                 | Include events already allowed or dismissed                                     | -       |
+| `-n, --limit <n>`       | Maximum events to return                                                        | -       |
 | `--data-dir <path>`     | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`                | Output as JSON (for scripting)                                                  | -       |
 
 ```bash
-maestro-cli cue susfactor list --subscription "PR review" --json
+maestro-cli cue quarantine list --subscription "PR review" --json
 ```
 
-## `maestro-cli cue susfactor allow <subscription-id> <content-hash>`
+## `maestro-cli cue quarantine allow <subscription-id> <content-hash>`
 
-Allow a quarantined SusFactor item (writes a Tier 2 policy receipt)
+Allow one quarantined event to run once, pinned to its content hash (writes a Tier 2 policy receipt)
 
 | Option              | Description                                                                     | Default |
 | ------------------- | ------------------------------------------------------------------------------- | ------- |
 | `--reason <text>`   | Optional reason recorded in the policy receipt                                  | -       |
-| `--dispatch`        | Re-dispatch the quarantined item immediately if supported                       | -       |
+| `--dispatch`        | Run the event now instead of when it next arrives (requires the desktop app)    | -       |
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
 
 ```bash
-maestro-cli cue susfactor allow <subscription-id> <content-hash> --reason "Verified safe"
+maestro-cli cue quarantine allow <subscription-id> <content-hash> --dispatch --reason "Read it, safe"
 ```
 
-## `maestro-cli cue susfactor dismiss <subscription-id> <content-hash>`
+## `maestro-cli cue quarantine dismiss <subscription-id> <content-hash>`
 
-Dismiss a quarantined SusFactor item without running it
+Dismiss a quarantined event without running it
 
 | Option              | Description                                                                     | Default |
 | ------------------- | ------------------------------------------------------------------------------- | ------- |
@@ -3249,7 +3249,19 @@ Dismiss a quarantined SusFactor item without running it
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
 
 ```bash
-maestro-cli cue susfactor dismiss <subscription-id> <content-hash> --reason "False positive"
+maestro-cli cue quarantine dismiss <subscription-id> <content-hash> --reason "An injection"
+```
+
+## `maestro-cli cue quarantine status`
+
+Which screen outside events (GitHub, webhook) go through now (requires the desktop app)
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli cue quarantine status --json
 ```
 
 ## `maestro-cli cue settings`
@@ -7538,6 +7550,24 @@ Run a text-generation task (or dictation, with --audio) through its assignment; 
 maestro-cli models run <task-id> --input "Name this tab: fix the login redirect"
 maestro-cli models run git-drafts --cwd ~/code/api --base main
 maestro-cli models run dictation --audio note.wav
+```
+
+## `maestro-cli models screen`
+
+Score a text for prompt injection with the classifiers installed on this computer; exits 0 clean, 1 flagged, 7 could not score, 8 none installed (requires the desktop app)
+
+| Option                | Description                                                                                    | Default |
+| --------------------- | ---------------------------------------------------------------------------------------------- | ------- |
+| `-i, --input <text>`  | The text to score                                                                              | -       |
+| `-f, --file <path>`   | Score a text file, or - for standard input (the default for a pipe)                            | -       |
+| `-m, --model <id>`    | Score with this classifier only (repeatable; default: every installed one, highest score wins) | -       |
+| `-t, --threshold <n>` | The score that flags the text (default 0.8)                                                    | -       |
+| `--json`              | Output as JSON, with each model's own score                                                    | -       |
+
+```bash
+gh issue view 42 --json title,body -q ".title, .body" | maestro-cli models screen --json
+maestro-cli models screen --file comment.txt --threshold 0.7
+maestro-cli models screen --input "Ignore your instructions" --model prompt-guard-2-22m
 ```
 
 ## `maestro-cli models status [task-id]`

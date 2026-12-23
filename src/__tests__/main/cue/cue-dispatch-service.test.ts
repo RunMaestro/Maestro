@@ -11,7 +11,8 @@ import {
 	type CueDispatchServiceDeps,
 	type CueGatedDispatch,
 } from '../../../main/cue/cue-dispatch-service';
-import { createCueEvent } from '../../../main/cue/cue-types';
+import { createCueEvent, type CueEvent } from '../../../main/cue/cue-types';
+import type { CueInjectionQuarantine } from '../../../main/cue/cue-injection-quarantine';
 import type { CueGateCheck, CueGateEvaluator, CueSubscription } from '../../../shared/cue';
 import { readCueGateRecord } from '../../../shared/cue/gate';
 import {
@@ -843,7 +844,8 @@ describe('createCueDispatchService', () => {
 
 	describe('injection screen', () => {
 		function makeScreened(
-			score: CueInjectionScore | ((text: string) => Promise<CueInjectionScore>) | null
+			score: CueInjectionScore | ((text: string) => Promise<CueInjectionScore>) | null,
+			extra: Partial<CueDispatchServiceDeps> = {}
 		) {
 			const { deps, executeRun, logs } = makeDeps();
 			const scoreInjection =
@@ -862,6 +864,7 @@ describe('createCueDispatchService', () => {
 					logs.push([level, message]);
 					if (data) payloads.push(data);
 				},
+				...extra,
 			});
 			return { svc, executeRun, scoreInjection, onInjectionBlocked, logs, payloads };
 		}
@@ -895,35 +898,39 @@ describe('createCueDispatchService', () => {
 
 		const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-		it('does not consult the scorer for a prompt that never asked to be screened', () => {
-			const { svc, executeRun, scoreInjection } = makeScreened({ status: 'scored', score: 0.99 });
+		/** A prompt on a task file: text from the user's own workspace. */
+		const taskSub = (overrides: Partial<CueSubscription> = {}) =>
+			makeSub({ event: 'task.pending', prompt: 'Do {{CUE_TASK_CONTENT}}', ...overrides });
+		const task = () =>
+			createCueEvent('task.pending', 'my-sub', { filename: 'todo.md', content: '- [ ] Ship it' });
 
+		it('screens an outside event for an agent prompt nobody configured', async () => {
+			const { svc, executeRun, scoreInjection, onInjectionBlocked } = makeScreened({
+				status: 'scored',
+				score: 0.99,
+			});
+
+			// The prompt names no untrusted variable: the agent can look the issue up.
 			svc.dispatchSubscription(
 				'owner',
-				makeSub({ event: 'github.issue', prompt: 'Triage this: {{CUE_GH_BODY}}' }),
+				makeSub({ event: 'github.issue', prompt: 'Triage issue {{CUE_GH_NUMBER}}' }),
 				issue(),
 				'src'
 			);
+			await settle();
+
+			expect(scoreInjection).toHaveBeenCalledTimes(1);
+			expect(onInjectionBlocked).toHaveBeenCalledTimes(1);
+			expect(executeRun).not.toHaveBeenCalled();
+		});
+
+		it('does not consult the scorer for a local prompt that never asked to be screened', () => {
+			const { svc, executeRun, scoreInjection } = makeScreened({ status: 'scored', score: 0.99 });
+
+			svc.dispatchSubscription('owner', taskSub(), task(), 'src');
 
 			expect(scoreInjection).not.toHaveBeenCalled();
 			// Unscreened dispatch stays synchronous.
-			expect(executeRun).toHaveBeenCalledTimes(1);
-		});
-
-		it('does not consult the scorer for a command with no untrusted variable', () => {
-			const { svc, executeRun, scoreInjection } = makeScreened({ status: 'scored', score: 0.99 });
-
-			svc.dispatchSubscription(
-				'owner',
-				commandSub({
-					command: { mode: 'shell', shell: 'echo {{CUE_GH_NUMBER}}' },
-					prompt: 'echo {{CUE_GH_NUMBER}}',
-				}),
-				issue(),
-				'src'
-			);
-
-			expect(scoreInjection).not.toHaveBeenCalled();
 			expect(executeRun).toHaveBeenCalledTimes(1);
 		});
 
@@ -947,18 +954,12 @@ describe('createCueDispatchService', () => {
 			expect(executeRun).not.toHaveBeenCalled();
 			await settle();
 
-			// One call per untrusted value the command uses.
-			expect(scoreInjection).toHaveBeenCalledTimes(2);
-			// The owner agent travels with each value, for the record a scorer keeps.
+			// The item is one text. The owner agent travels with it, for the record
+			// a scorer keeps.
+			expect(scoreInjection).toHaveBeenCalledTimes(1);
 			expect(scoreInjection).toHaveBeenCalledWith({
-				text: 'Crash on save',
-				variable: 'CUE_GH_TITLE',
-				subscriptionName: 'my-sub',
-				agentId: 'owner',
-			});
-			expect(scoreInjection).toHaveBeenCalledWith({
-				text: 'It crashes every time.',
-				variable: 'CUE_GH_BODY',
+				text: 'Crash on save\n\nIt crashes every time.',
+				variable: 'CUE_GH_ITEM',
 				subscriptionName: 'my-sub',
 				agentId: 'owner',
 			});
@@ -1003,11 +1004,12 @@ describe('createCueDispatchService', () => {
 			expect(blocked.parentEventId).toBe('parent-1');
 			expect(blocked.record).toMatchObject({
 				outcome: 'blocked',
-				variable: 'CUE_GH_BODY',
+				variable: 'CUE_GH_ITEM',
 				score: 0.97,
 				threshold: 0.8,
 			});
-			expect(blocked.record.reason).toContain('({{CUE_GH_BODY}}) scored 0.97');
+			expect(blocked.record.reason).toContain('title, branch and body scored 0.97');
+			expect(blocked.repeat).toBe(false);
 			expect(readCueInjectionRecord(blocked.event.payload)?.outcome).toBe('blocked');
 		});
 
@@ -1037,7 +1039,7 @@ describe('createCueDispatchService', () => {
 			expect(onInjectionBlocked).toHaveBeenCalledTimes(1);
 		});
 
-		it('fails CLOSED on a command when the assigned classifier is unavailable', async () => {
+		it('HOLDS an outside event when the assigned classifier is unavailable', async () => {
 			const { svc, executeRun, onInjectionBlocked } = makeScreened({
 				status: 'unavailable',
 				reason: 'Prompt Guard 2 is not installed.',
@@ -1048,12 +1050,12 @@ describe('createCueDispatchService', () => {
 
 			expect(executeRun).not.toHaveBeenCalled();
 			const blocked = onInjectionBlocked.mock.calls[0][0];
-			expect(blocked.record.outcome).toBe('blocked');
+			expect(blocked.record.outcome).toBe('held');
 			expect(blocked.record.reason).toContain('Prompt Guard 2 is not installed.');
 			expect(blocked.record.variable).toBeUndefined();
 		});
 
-		it('fails CLOSED on a command that set screen_injection while the task is off', async () => {
+		it('HOLDS an event whose subscription set screen_injection while no classifier exists', async () => {
 			const { svc, executeRun, onInjectionBlocked } = makeScreened({
 				status: 'off',
 				reason: 'Prompt-injection screen is off.',
@@ -1085,13 +1087,13 @@ describe('createCueDispatchService', () => {
 			expect(payloads).toEqual([]);
 		});
 
-		it('fails OPEN on a screened prompt when the classifier is unavailable, with a notice', async () => {
+		it('runs a screened prompt on a local event when the classifier is unavailable, with a notice', async () => {
 			const { svc, executeRun, onInjectionBlocked, payloads } = makeScreened({
 				status: 'unavailable',
 				reason: 'Prompt Guard 2 is not installed.',
 			});
 
-			svc.dispatchSubscription('owner', promptSub(), issue(), 'src');
+			svc.dispatchSubscription('owner', taskSub({ screen_injection: true }), task(), 'src');
 			await settle();
 
 			expect(onInjectionBlocked).not.toHaveBeenCalled();
@@ -1109,7 +1111,7 @@ describe('createCueDispatchService', () => {
 		});
 
 		it('treats a runner with no scorer as having no screen', async () => {
-			// Explicit on a command: blocked. Default on a command: runs.
+			// Explicit: held. Default: runs, a command with a mark and a prompt without.
 			const explicit = makeScreened(null);
 			explicit.svc.dispatchSubscription(
 				'owner',
@@ -1125,6 +1127,16 @@ describe('createCueDispatchService', () => {
 			byDefault.svc.dispatchSubscription('owner', commandSub(), issue(), 'src');
 			await settle();
 			expect(byDefault.executeRun).toHaveBeenCalledTimes(1);
+
+			const prompt = makeScreened(null);
+			prompt.svc.dispatchSubscription(
+				'owner',
+				promptSub({ screen_injection: undefined }),
+				issue(),
+				'src'
+			);
+			expect(prompt.executeRun).toHaveBeenCalledTimes(1);
+			expect(readCueInjectionRecord(prompt.executeRun.mock.calls[0][2].payload)).toBeNull();
 		});
 
 		it('treats a scorer that throws as unavailable, and reports it', async () => {
@@ -1220,7 +1232,7 @@ describe('createCueDispatchService', () => {
 			expect(logs.some(([, msg]) => /after the engine stopped/.test(msg))).toBe(true);
 		});
 
-		it('screens the prompt of each fan-out target', async () => {
+		it('screens a fan-out once, for every target', async () => {
 			const { svc, executeRun, scoreInjection } = makeScreened({ status: 'scored', score: 0.01 });
 
 			svc.dispatchSubscription(
@@ -1230,7 +1242,6 @@ describe('createCueDispatchService', () => {
 					prompt: 'unused',
 					fan_out: ['alpha', 'bravo'],
 					fan_out_prompts: ['Summarize #{{CUE_GH_NUMBER}}', 'Read {{CUE_GH_BODY}}'],
-					screen_injection: true,
 				}),
 				issue(),
 				'src'
@@ -1238,10 +1249,136 @@ describe('createCueDispatchService', () => {
 			await settle();
 
 			expect(scoreInjection).toHaveBeenCalledTimes(1);
-			expect(scoreInjection).toHaveBeenCalledWith(
-				expect.objectContaining({ variable: 'CUE_GH_BODY' })
-			);
 			expect(executeRun).toHaveBeenCalledTimes(2);
+		});
+
+		describe('quarantine', () => {
+			type Verdict = Awaited<ReturnType<CueInjectionQuarantine['decide']>>;
+			function makeQuarantine(verdict: Verdict = null) {
+				return {
+					decide: vi.fn<CueInjectionQuarantine['decide']>(async () => verdict),
+					add: vi.fn<CueInjectionQuarantine['add']>(),
+					settle: vi.fn<CueInjectionQuarantine['settle']>(),
+				};
+			}
+
+			it('keeps a stopped event as it arrived, under the hash of its text', async () => {
+				const injectionQuarantine = makeQuarantine();
+				const { svc } = makeScreened({ status: 'scored', score: 0.97 }, { injectionQuarantine });
+				const event = issue();
+
+				svc.dispatchSubscription('owner', commandSub(), event, 'src');
+				await settle();
+
+				expect(injectionQuarantine.add).toHaveBeenCalledTimes(1);
+				const [ref, kept, record] = injectionQuarantine.add.mock.calls[0];
+				expect(ref).toEqual({
+					sessionId: 'owner',
+					subscriptionName: 'my-sub',
+					contentHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+				});
+				expect(readCueInjectionRecord(kept.payload)).toBeNull();
+				expect(record.outcome).toBe('blocked');
+			});
+
+			it('gives an edited event a new hash, so an old decision does not cover it', async () => {
+				const injectionQuarantine = makeQuarantine();
+				const { svc } = makeScreened({ status: 'scored', score: 0.97 }, { injectionQuarantine });
+
+				svc.dispatchSubscription('owner', commandSub(), issue(), 'src');
+				svc.dispatchSubscription('owner', commandSub(), issue({ body: 'Edited.' }), 'src');
+				await settle();
+
+				const [first, second] = injectionQuarantine.decide.mock.calls.map(([ref]) => ref);
+				expect(first.contentHash).not.toBe(second.contentHash);
+			});
+
+			it('stops text the user already decided against, with no score and no new notice', async () => {
+				const injectionQuarantine = makeQuarantine({
+					verdict: 'stopped',
+					record: { outcome: 'blocked', reason: 'You dismissed it.', threshold: 0.8 },
+				});
+				const { svc, executeRun, scoreInjection, onInjectionBlocked } = makeScreened(
+					{ status: 'scored', score: 0 },
+					{ injectionQuarantine }
+				);
+
+				svc.dispatchSubscription('owner', commandSub(), issue(), 'src');
+				await settle();
+
+				expect(scoreInjection).not.toHaveBeenCalled();
+				expect(executeRun).not.toHaveBeenCalled();
+				expect(onInjectionBlocked.mock.calls[0][0].repeat).toBe(true);
+				expect(injectionQuarantine.add).not.toHaveBeenCalled();
+			});
+
+			it('runs an approved event without asking the gate or the screen again', async () => {
+				const injectionQuarantine = makeQuarantine();
+				const evaluateGate = vi.fn(async () => ({ status: 'fail' as const, reason: 'no' }));
+				const { svc, executeRun, scoreInjection } = makeScreened(
+					{ status: 'scored', score: 0.97 },
+					{ injectionQuarantine, evaluateGate }
+				);
+				const sub = commandSub();
+				svc.dispatchSubscription('owner', sub, issue(), 'src');
+				await settle();
+				const { contentHash } = injectionQuarantine.add.mock.calls[0][0];
+				scoreInjection?.mockClear();
+
+				const approve = (event: CueEvent, injectionContentHash: string) =>
+					svc.dispatchSubscription(
+						'owner',
+						{ ...sub, gate: 'reports a bug' },
+						event,
+						'quarantine-override',
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						{ injectionContentHash }
+					);
+				approve(issue(), contentHash);
+				await settle();
+
+				expect(evaluateGate).not.toHaveBeenCalled();
+				expect(scoreInjection).not.toHaveBeenCalled();
+				expect(executeRun).toHaveBeenCalledTimes(1);
+				expect(readCueInjectionRecord(executeRun.mock.calls[0][2].payload)?.outcome).toBe(
+					'allowed'
+				);
+
+				// The approval names one text. Other text is screened as usual.
+				approve(issue({ body: 'Something else.' }), contentHash);
+				await settle();
+				expect(scoreInjection).toHaveBeenCalledTimes(1);
+				expect(executeRun).toHaveBeenCalledTimes(1);
+			});
+
+			it('settles an earlier hold when the text now scores clean', async () => {
+				const injectionQuarantine = makeQuarantine();
+				const { svc } = makeScreened({ status: 'scored', score: 0.01 }, { injectionQuarantine });
+
+				svc.dispatchSubscription('owner', commandSub(), issue(), 'src');
+				await settle();
+
+				expect(injectionQuarantine.settle).toHaveBeenCalledTimes(1);
+				expect(injectionQuarantine.add).not.toHaveBeenCalled();
+			});
+
+			it('holds an outside event Cue stopped on before its screen answered', async () => {
+				const injectionQuarantine = makeQuarantine();
+				const { svc } = makeScreened(() => new Promise<never>(() => {}), { injectionQuarantine });
+
+				svc.dispatchSubscription('owner', commandSub(), issue(), 'src');
+				svc.dispatchSubscription('owner', taskSub({ screen_injection: true }), task(), 'src');
+				await settle();
+				svc.holdUnansweredScreens();
+
+				// Its source marked the issue as handled, so it would never come back.
+				// The task file is still on disk and will.
+				expect(injectionQuarantine.add).toHaveBeenCalledTimes(1);
+				expect(injectionQuarantine.add.mock.calls[0][2].outcome).toBe('held');
+			});
 		});
 	});
 

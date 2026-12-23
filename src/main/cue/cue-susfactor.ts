@@ -19,7 +19,10 @@
  *
  * ## Failure policy
  *
- * SusFactor is optional until it is connected. With no token, refused access
+ * SusFactor is opt-in (`susfactor_enabled: true`): it sends the text to 0DIN, and
+ * the local prompt-injection screen (`src/shared/cue/injection-screen.ts`) checks
+ * outside text without it. Switched on, it is still optional until it is
+ * connected. With no token, refused access
  * (401/403), or an API that cannot be reached (network error, timeout,
  * 502/503/504), the event is delivered unscreened and the run records why (see
  * {@link isSusFactorUnconnected}). `susfactor_fail_mode` never holds an event
@@ -49,6 +52,16 @@
 import * as crypto from 'crypto';
 import * as os from 'os';
 import type { CueSusFactorFailMode } from '../../shared/cue/policy-contracts';
+import {
+	asRecord,
+	describeGitHubItem,
+	describeWebhookItem,
+	extractGitHubScorableText,
+	extractLabelsText,
+	extractWebhookScorableText,
+	renderWebhookBodyText,
+	webhookItemUrl,
+} from '../../shared/cue/outside-text';
 import type { CueEvent } from './cue-types';
 import { mapWithConcurrency } from '../utils/concurrency';
 import { fetchWithTimeout } from '../utils/fetchWithTimeout';
@@ -177,7 +190,12 @@ export function setSusFactorWaiverVerifier(fn: SusFactorWaiverVerifier | null): 
 	susFactorWaiverVerifier = fn;
 }
 
-async function verifyAndConsumeSusFactorBypassWaiver(
+/**
+ * Use up the one run the user granted for this exact text, when they granted
+ * one. Shared with the local screen's quarantine
+ * (`cue-injection-quarantine.ts`), which grants through the same waiver.
+ */
+export async function verifyAndConsumeSusFactorBypassWaiver(
 	input: SusFactorWaiverCheckInput
 ): Promise<{ allowed: boolean; policyReceiptId?: string }> {
 	if (susFactorWaiverVerifier) {
@@ -765,59 +783,6 @@ function noteFailOpen(detail: string): void {
 
 // ─── GitHub event guard ──────────────────────────────────────────────────────
 
-function extractLabelsText(value: unknown): string {
-	if (typeof value === 'string') return value;
-	if (!Array.isArray(value)) return '';
-	const names: string[] = [];
-	for (const entry of value) {
-		if (typeof entry === 'string' && entry.trim() !== '') {
-			names.push(entry);
-		} else {
-			const obj = asRecord(entry);
-			const name = nonBlankString(obj?.name);
-			if (name !== null) names.push(name);
-		}
-	}
-	return names.join(', ');
-}
-
-/**
- * Concatenate the attacker-controllable text on a GitHub event.
- *
- * Covers title, fork-controllable `head_branch`, `labels` / `label`, body,
- * `review.body` (`pull_request_review`), and new comment bodies. Repository
- * identity, author login, and URLs remain excluded.
- */
-export function extractGitHubScorableText(payload: Record<string, unknown>): string {
-	const parts: string[] = [];
-	const push = (value: unknown) => {
-		const text = nonBlankString(value);
-		if (text !== null) parts.push(text);
-	};
-
-	push(payload.title);
-	push(payload.head_branch);
-
-	const labelsText = extractLabelsText(payload.labels);
-	if (labelsText.trim() !== '') parts.push(labelsText);
-	const singleLabel = nonBlankString(payload.label);
-	if (singleLabel !== null && singleLabel !== labelsText) {
-		parts.push(singleLabel);
-	}
-
-	push(payload.body);
-	push(payload.review_body);
-	push(asRecord(payload.review)?.body);
-
-	const comments = Array.isArray(payload.new_comments) ? payload.new_comments : [];
-	for (const comment of comments) {
-		if (comment && typeof comment === 'object' && 'body' in comment) {
-			push((comment as { body?: unknown }).body);
-		}
-	}
-	return parts.join('\n\n');
-}
-
 /**
  * Align attacker-controllable fields of a GitHub event payload to the exact
  * `maxChars` budget that SusFactor scores so the agent never receives
@@ -892,12 +857,6 @@ export function alignGitHubPayloadToSusFactorBudget(
 	return { payload: next, truncated: true };
 }
 
-function describeItem(payload: Record<string, unknown>): string {
-	const repo = typeof payload.repo === 'string' ? payload.repo : 'unknown-repo';
-	const number = payload.number ?? '?';
-	return `${repo}#${number}`;
-}
-
 export interface GuardGitHubEventParams {
 	event: { id: string; type: string; payload: Record<string, unknown> };
 	sessionId: string;
@@ -933,61 +892,12 @@ export async function guardGitHubEventDetailed(
 	return guardScoredTextDetailed({
 		...params,
 		scorableText: extractGitHubScorableText(event.payload),
-		itemRef: describeItem(event.payload),
+		itemRef: describeGitHubItem(event.payload),
 		url: typeof event.payload.url === 'string' ? event.payload.url : null,
 	});
 }
 
 // ─── Webhook guard ───────────────────────────────────────────────────────────
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-	return value && typeof value === 'object' && !Array.isArray(value)
-		? (value as Record<string, unknown>)
-		: null;
-}
-
-function nonBlankString(value: unknown): string | null {
-	return typeof value === 'string' && value.trim() !== '' ? value : null;
-}
-
-/**
- * Render a `webhook.received` payload body using the exact same serialization
- * that `{{CUE_WEBHOOK_BODY}}` injects into agent prompts (`cue-template-context-builder.ts`).
- *
- * Scoring and template rendering MUST share this representation so no extra
- * object keys, reordered fields, or unscanned tail bytes ever reach an agent.
- */
-export function renderWebhookBodyText(payload: Record<string, unknown>): string {
-	const body = payload.body;
-	if (body === null || body === undefined) {
-		return typeof payload.raw_body === 'string' ? payload.raw_body : '';
-	}
-	if (typeof body === 'string') {
-		return body;
-	}
-	try {
-		return JSON.stringify(body, null, 2);
-	} catch {
-		return typeof payload.raw_body === 'string' ? payload.raw_body : '';
-	}
-}
-
-/**
- * Extract the exact rendered text on a `webhook.received` delivery that
- * `{{CUE_WEBHOOK_BODY}}` will inject into the agent prompt.
- *
- * Scores the exact serialized representation (including all keys in original
- * order for GitHub-shaped and non-GitHub JSON objects alike) so no unscanned
- * keys or reordered fields can bypass SusFactor (F-04).
- */
-export function extractWebhookScorableText(payload: Record<string, unknown>): string {
-	const rendered = renderWebhookBodyText(payload);
-	const trimmed = rendered.trim();
-	if (trimmed === '' || trimmed === '{}' || trimmed === '[]') {
-		return '';
-	}
-	return rendered;
-}
 
 /**
  * Align a `webhook.received` event payload to the exact `maxChars` budget that
@@ -1043,28 +953,6 @@ export function alignEventPayloadForSusFactor(
 			: { event, truncated: false };
 	}
 	return { event, truncated: false };
-}
-
-/** `owner/repo#412` for a GitHub delivery, the subscription name when the payload names no repo. */
-export function describeWebhookItem(
-	payload: Record<string, unknown>,
-	subscriptionName: string
-): string {
-	const body = asRecord(payload.body);
-	const repo = nonBlankString(asRecord(body?.repository)?.full_name) ?? subscriptionName;
-	const number = asRecord(body?.pull_request)?.number || asRecord(body?.issue)?.number || '?';
-	return `${repo}#${String(number)}`;
-}
-
-/** The delivery's browser link, for the block notice's click action. */
-function webhookItemUrl(payload: Record<string, unknown>): string | null {
-	const body = asRecord(payload.body);
-	return (
-		nonBlankString(asRecord(body?.pull_request)?.html_url) ??
-		nonBlankString(asRecord(body?.issue)?.html_url) ??
-		nonBlankString(asRecord(body?.review)?.html_url) ??
-		nonBlankString(asRecord(body?.comment)?.html_url)
-	);
 }
 
 export type GuardWebhookEventParams = GuardGitHubEventParams;
@@ -1344,17 +1232,20 @@ async function guardScoredTextInner(
 				outcome: 'block',
 				reason: 'cached-block',
 				contentHash,
-				score: prior.score,
+				score: prior.score ?? undefined,
 			};
 		}
 		// Already scored and already reported (or dismissed). Stay silent.
-		onLog('cue', `[CUE] SusFactor: ${context} still blocked (score ${prior.score.toFixed(4)})`);
+		onLog(
+			'cue',
+			`[CUE] SusFactor: ${context} still blocked (score ${prior.score?.toFixed(4) ?? 'none'})`
+		);
 		return {
 			allowed: false,
 			outcome: 'block',
 			reason: 'cached-block',
 			contentHash,
-			score: prior.score,
+			score: prior.score ?? undefined,
 		};
 	}
 

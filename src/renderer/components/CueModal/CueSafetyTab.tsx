@@ -27,6 +27,11 @@ import {
 	getCueBoundaryPresetConfig,
 } from '../../../shared/cue/policy-registry';
 import { DEFAULT_CUE_SETTINGS } from '../../../shared/cue/contracts';
+import {
+	isSusFactorFailOpen,
+	summarizeCueScreen,
+	type CueScreenStatus,
+} from '../../../shared/cue/screen-status';
 import type { CueSusFactorBlock } from '../../../main/cue/cue-db';
 import type { CuePresetState } from '../../../main/cue/policy/cue-policy-service';
 import type {
@@ -60,9 +65,10 @@ const PRESET_ORDER: Record<CueConcreteBoundaryPreset, number> = {
 /** One sentence on what each preset means for the user, shown under the picker. */
 const PRESET_HINTS: Record<CueConcreteBoundaryPreset, string> = {
 	strict:
-		'Lowest limits. External events run read-only, and one with no injection verdict is blocked.',
-	balanced: 'The default. An external event with no injection verdict pauses and asks you.',
-	'power-user': 'Highest limits. An external event with no injection verdict runs unscreened.',
+		'Lowest limits. External events run read-only. With SusFactor on, one with no verdict is blocked.',
+	balanced:
+		'The default. With SusFactor on, an external event with no verdict pauses and asks you.',
+	'power-user': 'Highest limits. With SusFactor on, an external event with no verdict still runs.',
 };
 
 /**
@@ -77,6 +83,8 @@ function customPresetHint(highestPresetLabel: string): string {
 export interface CueSafetyTabProps {
 	theme: Theme;
 	presetState: CuePresetState | null;
+	/** Which screen outside events go through. Null until it has loaded. */
+	screenStatus: CueScreenStatus | null;
 	waivers: CueWaiverRecord[];
 	/** Every escalation the policy hook holds; the tab lists the pending ones. */
 	escalations: CuePendingEscalationSummary[];
@@ -162,6 +170,7 @@ function LimitCard({
 function CueSafetyTabInner({
 	theme,
 	presetState,
+	screenStatus,
 	waivers,
 	escalations,
 	susFactorBlocks,
@@ -200,7 +209,8 @@ function CueSafetyTabInner({
 	const presetConfig = presetState?.config ?? getCueBoundaryPresetConfig('balanced');
 	const enterpriseMaxPreset = presetState?.enterpriseMaxPreset ?? 'power-user';
 	const hasEnterpriseCeiling = presetState?.managedPolicyRevision != null;
-	const susFactorFailOpen = presetConfig.susfactor_fail_mode_desktop === 'open';
+	const susFactorFailOpen = isSusFactorFailOpen(screenStatus);
+	const screenSummary = summarizeCueScreen(screenStatus);
 
 	const pendingEscalations = useMemo(() => pendingCueEscalations(escalations), [escalations]);
 
@@ -302,7 +312,7 @@ function CueSafetyTabInner({
 			if (webDesktop) return;
 			void runAction(
 				`sf-dismiss:${block.subscriptionId}:${block.contentHash}`,
-				'Failed to dismiss SusFactor block',
+				'Failed to dismiss the quarantined event',
 				() =>
 					onDismissSusFactorBlock({
 						subscriptionId: block.subscriptionId,
@@ -431,7 +441,7 @@ function CueSafetyTabInner({
 					action={<CopyCliButton command="maestro-cli cue policy list --json" theme={theme} />}
 				>
 					Remote browser session: Grant on Desktop or via local maestro-cli for preset changes,
-					SusFactor approvals, and bulk revocations.
+					quarantine approvals, and bulk revocations.
 				</CueStatusBanner>
 			)}
 
@@ -792,9 +802,9 @@ function CueSafetyTabInner({
 					<LimitCard
 						theme={theme}
 						label="External events"
-						value={`No verdict: ${presetConfig.susfactor_fail_mode_desktop}`}
-						note={`Run as: ${presetConfig.external_trigger_permission_mode} · shell args: ${presetConfig.shell_arg_mode}`}
-						valueColor={susFactorFailOpen ? theme.colors.error : undefined}
+						value={screenSummary.value}
+						note={`${screenSummary.note} Run as: ${presetConfig.external_trigger_permission_mode} · shell args: ${presetConfig.shell_arg_mode}`}
+						valueColor={screenSummary.tone === 'warning' ? theme.colors.warning : undefined}
 					/>
 				</div>
 				<p

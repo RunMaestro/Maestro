@@ -302,6 +302,7 @@ export function TriggerConfig({ node, theme, sessions, onUpdateNode }: TriggerCo
 			{cueEventCarriesUntrustedText(data.eventType) && (
 				<CueInjectionScreenField
 					theme={theme}
+					eventType={data.eventType}
 					value={readCueInjectionScreenSetting(localConfig)}
 					onChange={updateInjectionScreen}
 				/>

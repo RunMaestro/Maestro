@@ -220,14 +220,40 @@ describe('resolveCueInjectionScreen', () => {
 		expect(plan.variables.map((entry) => entry.variable)).toEqual(['CUE_NEW_COMMENTS']);
 	});
 
-	it('does not screen a command with no untrusted variable, by default', () => {
-		expect(resolveCueInjectionScreen(makeSub(shell('echo {{CUE_GH_NUMBER}}'))).screen).toBe(false);
+	it('does not screen a local command with no untrusted variable, by default', () => {
+		const sub = makeSub({ event: 'task.pending', ...shell('echo {{CUE_FILE_PATH}}') });
+		expect(resolveCueInjectionScreen(sub).screen).toBe(false);
 	});
 
-	it('does not screen a prompt by default, even one that uses untrusted text', () => {
-		const plan = resolveCueInjectionScreen(makeSub({ prompt: 'Read {{CUE_GH_BODY}}' }));
-		expect(plan.screen).toBe(false);
+	it('screens a prompt by default when the event comes from outside', () => {
+		// The agent can look the item up from its number, so a prompt that names
+		// no untrusted variable is screened as well.
+		for (const event of ['github.issue', 'github.pull_request', 'webhook.received'] as const) {
+			const plan = resolveCueInjectionScreen(makeSub({ event, prompt: 'Triage it' }));
+			expect(plan, event).toMatchObject({ screen: true, explicit: false, outside: true });
+		}
+	});
+
+	it('does not screen a prompt on a local event by default', () => {
+		const plan = resolveCueInjectionScreen(
+			makeSub({ event: 'task.pending', prompt: 'Do {{CUE_TASK_CONTENT}}' })
+		);
+		expect(plan).toMatchObject({ screen: false, outside: false });
 		expect(plan.variables).toHaveLength(1);
+	});
+
+	it('goes by the event dispatched, not by the event the subscription waits for', () => {
+		const sub = makeSub({ event: 'github.issue', prompt: 'Triage it' });
+		expect(resolveCueInjectionScreen(sub, undefined, 'cli.trigger').screen).toBe(false);
+		const chained = makeSub({ event: 'agent.completed', prompt: 'Triage it' });
+		expect(resolveCueInjectionScreen(chained, undefined, 'webhook.received').screen).toBe(true);
+	});
+
+	it('screens a notification only when it shows untrusted text', () => {
+		const notify = (prompt: string) =>
+			resolveCueInjectionScreen(makeSub({ action: 'notify', prompt })).screen;
+		expect(notify('A new issue arrived')).toBe(false);
+		expect(notify('New: {{CUE_GH_TITLE}}')).toBe(true);
 	});
 
 	it('screens a prompt when screen_injection is true', () => {
@@ -252,20 +278,50 @@ describe('resolveCueInjectionScreen', () => {
 });
 
 describe('collectCueInjectionTargets', () => {
-	const variables = findCueUntrustedTemplateVariables(['{{CUE_GH_TITLE}} {{CUE_GH_BODY}}']);
+	const plan = (template: string) => ({ variables: findCueUntrustedTemplateVariables([template]) });
 
-	it('returns each referenced variable the event filled', () => {
+	it('reads a GitHub event from its payload, whatever the templates reference', () => {
 		expect(
-			collectCueInjectionTargets(variables, { ghTitle: 'Crash', ghBody: 'It broke.' })
+			collectCueInjectionTargets(
+				plan('no variables'),
+				{ type: 'github.issue', payload: { title: 'Crash', body: 'It broke.' } },
+				{}
+			)
 		).toEqual([
-			{ variable: 'CUE_GH_TITLE', description: 'pull request or issue title', text: 'Crash' },
-			{ variable: 'CUE_GH_BODY', description: 'pull request or issue body', text: 'It broke.' },
+			{
+				variable: 'CUE_GH_ITEM',
+				description: 'title, branch and body',
+				text: 'Crash\n\nIt broke.',
+			},
 		]);
 	});
 
+	it('reads a webhook body the template never names', () => {
+		const targets = collectCueInjectionTargets(
+			plan('no variables'),
+			{ type: 'webhook.received', payload: {} },
+			{ webhookBody: '{"a":1}' }
+		);
+		expect(targets).toMatchObject([{ variable: 'CUE_WEBHOOK_BODY', text: '{"a":1}' }]);
+	});
+
+	it('reads a local event from the variables the templates reference', () => {
+		const event = { type: 'task.pending' as const, payload: {} };
+		const cue = { taskContent: '- [ ] Ship it' };
+		expect(collectCueInjectionTargets(plan('{{CUE_TASK_CONTENT}}'), event, cue)).toMatchObject([
+			{ variable: 'CUE_TASK_CONTENT', text: '- [ ] Ship it' },
+		]);
+		expect(collectCueInjectionTargets(plan('Do it'), event, cue)).toEqual([]);
+	});
+
 	it('leaves out a value that is empty or blank', () => {
-		expect(collectCueInjectionTargets(variables, { ghTitle: '  ', ghBody: '' })).toEqual([]);
-		expect(collectCueInjectionTargets(variables, {})).toEqual([]);
+		const event = { type: 'task.pending' as const, payload: {} };
+		expect(
+			collectCueInjectionTargets(plan('{{CUE_TASK_CONTENT}}'), event, { taskContent: '  ' })
+		).toEqual([]);
+		expect(
+			collectCueInjectionTargets(plan(''), { type: 'github.issue', payload: { title: ' ' } }, {})
+		).toEqual([]);
 	});
 });
 
@@ -287,6 +343,7 @@ describe('screenCueInjectionTargets', () => {
 		await expect(screenCueInjectionTargets(targets, 0.8, score)).resolves.toEqual({
 			status: 'clean',
 			variable: 'CUE_GH_BODY',
+			description: 'body',
 			score: 0.4,
 		});
 		expect(score).toHaveBeenCalledTimes(2);
@@ -297,6 +354,7 @@ describe('screenCueInjectionTargets', () => {
 		await expect(screenCueInjectionTargets(targets, 0.8, score)).resolves.toEqual({
 			status: 'flagged',
 			variable: 'CUE_GH_TITLE',
+			description: 'title',
 			score: 0.8,
 		});
 		expect(score).toHaveBeenCalledTimes(1);
@@ -334,20 +392,33 @@ describe('screenCueInjectionTargets', () => {
 });
 
 describe('resolveCueInjectionDecision', () => {
-	const flagged: CueInjectionCheck = { status: 'flagged', variable: 'CUE_GH_BODY', score: 0.934 };
-	const clean: CueInjectionCheck = { status: 'clean', variable: 'CUE_GH_BODY', score: 0.02 };
+	const body = { variable: 'CUE_GH_BODY', description: 'pull request or issue body' };
+	const flagged: CueInjectionCheck = { status: 'flagged', ...body, score: 0.934 };
+	const clean: CueInjectionCheck = { status: 'clean', ...body, score: 0.02 };
 	const unavailable: CueInjectionCheck = { status: 'unavailable', reason: 'Not installed.' };
-	const off: CueInjectionCheck = { status: 'off', reason: 'The task is off.' };
-	const command = (explicit: boolean) => ({ action: 'command' as const, explicit, threshold: 0.8 });
-	const prompt = (explicit: boolean) => ({ action: undefined, explicit, threshold: 0.8 });
+	const off: CueInjectionCheck = { status: 'off', reason: 'No classifier is installed.' };
+
+	type Context = Parameters<typeof resolveCueInjectionDecision>[1];
+	const context = (overrides: Partial<Context> = {}): Context => ({
+		action: undefined,
+		explicit: false,
+		outside: false,
+		threshold: 0.8,
+		...overrides,
+	});
+	const outsidePrompt = context({ outside: true });
+	const outsideCommand = context({ outside: true, action: 'command' });
+	const localPrompt = context({ explicit: true });
+	const localCommand = context({ action: 'command' });
+	const everyContext = [outsidePrompt, outsideCommand, localPrompt, localCommand];
 
 	it('runs a clean event and records the highest score', () => {
-		expect(resolveCueInjectionDecision(clean, command(false))).toEqual({
+		expect(resolveCueInjectionDecision(clean, outsidePrompt)).toEqual({
 			run: true,
 			warn: false,
 			record: {
 				outcome: 'clean',
-				reason: expect.stringContaining('{{CUE_GH_BODY}} at 0.02'),
+				reason: expect.stringContaining('pull request or issue body at 0.02'),
 				variable: 'CUE_GH_BODY',
 				score: 0.02,
 				threshold: 0.8,
@@ -355,49 +426,57 @@ describe('resolveCueInjectionDecision', () => {
 		});
 	});
 
-	it('blocks a flagged event whatever the action, naming the variable and score', () => {
-		for (const context of [command(false), command(true), prompt(true)]) {
-			const decision = resolveCueInjectionDecision(flagged, context);
+	it('blocks a flagged event whatever the action, naming the text and the score', () => {
+		for (const ctx of everyContext) {
+			const decision = resolveCueInjectionDecision(flagged, ctx);
 			expect(decision.run).toBe(false);
-			expect(decision.record).toMatchObject({
-				outcome: 'blocked',
-				variable: 'CUE_GH_BODY',
-				score: 0.934,
-				threshold: 0.8,
-			});
+			expect(decision.record).toMatchObject({ outcome: 'blocked', score: 0.934, threshold: 0.8 });
 			expect(decision.record.reason).toBe(
 				'The pull request or issue body ({{CUE_GH_BODY}}) scored 0.93 on the prompt-injection screen (threshold 0.80).'
 			);
 		}
 	});
 
-	it('fails CLOSED on a command when the assigned model is unavailable', () => {
-		for (const explicit of [true, false]) {
-			const decision = resolveCueInjectionDecision(unavailable, command(explicit));
-			expect(decision.run).toBe(false);
-			expect(decision.record.outcome).toBe('blocked');
+	it('names a piece that is not a template variable in words only', () => {
+		const { record } = resolveCueInjectionDecision(
+			{ ...flagged, variable: 'CUE_GH_ITEM', description: 'title, branch and body' },
+			outsidePrompt
+		);
+		expect(record.reason).toMatch(/^The title, branch and body scored 0\.93/);
+	});
+
+	it('HOLDS an outside event or a command when the classifier cannot answer', () => {
+		for (const ctx of [outsidePrompt, outsideCommand, localCommand]) {
+			const decision = resolveCueInjectionDecision(unavailable, ctx);
+			expect(decision).toMatchObject({ run: false, record: { outcome: 'held', threshold: 0.8 } });
+			// No score: nothing was measured, and nobody may read one into it.
+			expect(decision.record.score).toBeUndefined();
 			expect(decision.record.reason).toContain('Not installed.');
 		}
 	});
 
-	it('fails CLOSED on a command that asked for screening while the task is off', () => {
-		const decision = resolveCueInjectionDecision(off, command(true));
-		expect(decision.run).toBe(false);
-		expect(decision.record.outcome).toBe('blocked');
+	it('HOLDS an outside prompt that asked for a screen while no classifier exists', () => {
+		expect(
+			resolveCueInjectionDecision(off, context({ outside: true, explicit: true }))
+		).toMatchObject({ run: false, record: { outcome: 'held' } });
 	});
 
-	it('runs a command that never asked for screening while the task is off, with a mark and no warning', () => {
-		expect(resolveCueInjectionDecision(off, command(false))).toEqual({
-			run: true,
-			warn: false,
-			record: { outcome: 'ran-unscreened', reason: expect.stringContaining('The task is off.') },
-		});
+	it('runs an event nobody asked to screen while no classifier exists, with a mark and no warning', () => {
+		for (const ctx of [outsidePrompt, outsideCommand, localCommand]) {
+			expect(resolveCueInjectionDecision(off, ctx)).toEqual({
+				run: true,
+				warn: false,
+				record: {
+					outcome: 'ran-unscreened',
+					reason: expect.stringContaining('No classifier is installed.'),
+				},
+			});
+		}
 	});
 
-	it('fails OPEN on a prompt, with a warning', () => {
+	it('runs a prompt on a local event unscreened, with a warning', () => {
 		for (const check of [unavailable, off]) {
-			const decision = resolveCueInjectionDecision(check, prompt(true));
-			expect(decision).toMatchObject({
+			expect(resolveCueInjectionDecision(check, localPrompt)).toMatchObject({
 				run: true,
 				warn: true,
 				record: { outcome: 'ran-unscreened' },
@@ -405,41 +484,16 @@ describe('resolveCueInjectionDecision', () => {
 		}
 	});
 
-	describe('with the task fail policy a System One engine carried', () => {
+	it('lets the task fail policy tighten a local prompt, and never loosen the rest', () => {
 		const closed: CueInjectionCheck = { ...unavailable, failPolicy: 'closed' };
 		const open: CueInjectionCheck = { ...unavailable, failPolicy: 'open' };
-
-		it('fails CLOSED on a prompt when the task fails closed, and says whose rule it was', () => {
-			for (const explicit of [true, false]) {
-				expect(resolveCueInjectionDecision(closed, prompt(explicit))).toEqual({
-					run: false,
-					warn: false,
-					record: {
-						outcome: 'blocked',
-						reason:
-							'The prompt-injection screen could not run, and the Prompt-injection screen task fails closed. Not installed.',
-					},
-				});
-			}
-		});
-
-		it('leaves a prompt failing open, with a warning, when the task fails open', () => {
-			expect(resolveCueInjectionDecision(open, prompt(true))).toMatchObject({
-				run: true,
-				warn: true,
-				record: { outcome: 'ran-unscreened' },
-			});
-		});
-
-		it('only ever tightens: a command is blocked under either policy', () => {
-			for (const check of [closed, open]) {
-				for (const explicit of [true, false]) {
-					const decision = resolveCueInjectionDecision(check, command(explicit));
-					expect(decision.run).toBe(false);
-					expect(decision.record.reason).toContain('a command is not started with unscreened text');
-				}
-			}
-		});
+		for (const ctx of everyContext) {
+			expect(resolveCueInjectionDecision(closed, ctx).record.outcome).toBe('held');
+		}
+		expect(resolveCueInjectionDecision(open, localPrompt).run).toBe(true);
+		for (const ctx of [outsidePrompt, outsideCommand, localCommand]) {
+			expect(resolveCueInjectionDecision(open, ctx).run).toBe(false);
+		}
 	});
 });
 
@@ -478,7 +532,7 @@ describe('the screen on System One', () => {
 		});
 		await expect(
 			screenCueInjectionTargets([target], DEFAULT_CUE_INJECTION_THRESHOLD, async () => score!)
-		).resolves.toEqual({ status: 'flagged', variable: 'CUE_GH_BODY', score: 0.91 });
+		).resolves.toMatchObject({ status: 'flagged', variable: 'CUE_GH_BODY', score: 0.91 });
 	});
 
 	it('has no score when the answers hold no yes or no for its question', () => {

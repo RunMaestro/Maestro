@@ -389,40 +389,77 @@ export async function runClassifierTask(
 	};
 }
 
+/** One classifier's answer: the `ok` verdict of a pinned run. */
+type ClassifierTaskOk = Extract<ClassifierTaskResult, { status: 'ok' }>;
+
+/** A text scored by several classifiers, each on its own. */
+export type ClassifierMembersResult =
+	| {
+			status: 'ok';
+			/** One entry per model asked, in the order asked. Never empty. */
+			members: Array<{ modelId: string; verdict: ClassifierTaskOk }>;
+			/** The member with the highest score, which is the strictest reading. */
+			highest: ClassifierTaskOk;
+	  }
+	| Exclude<ClassifierTaskResult, { status: 'ok' }>;
+
+/** The classifiers a task can combine that are installed, in catalog order. */
+export async function installedClassifierIds(taskId: LocalModelTaskId): Promise<string[]> {
+	const installed: string[] = [];
+	for (const modelId of localEnsembleModelIds(taskId)) {
+		if (await isInstalled(modelId)) installed.push(modelId);
+	}
+	return installed;
+}
+
 /**
- * A `local-ensemble` assignment: each installed member classifier scores the
- * text on its own (and is recorded as its own run), and the highest score
- * stands, with the member that gave it as the source. One member that could
- * not answer means the ensemble cannot vouch for the text, so that member's
- * verdict is returned as the task's: a screen never reports clean on fewer
- * models than it was asked to use. With no member installed, the first runs
- * anyway so its own `model-not-installed` verdict says what to download.
+ * Score a text on each named classifier (each is recorded as its own run).
+ * One member that could not answer means the set cannot vouch for the text, so
+ * that member's verdict is returned as the whole answer: a screen never
+ * reports clean on fewer models than it was asked to use.
+ */
+export async function runClassifierMembers(
+	taskId: LocalModelTaskId,
+	input: Omit<ClassifierTaskInput, 'localModelId'>,
+	modelIds: readonly string[]
+): Promise<ClassifierMembersResult> {
+	const members: Array<{ modelId: string; verdict: ClassifierTaskOk }> = [];
+	let highest: ClassifierTaskOk | null = null;
+	// One at a time: the members share this machine's CPU, and a member that
+	// cannot answer stops the rest from loading for nothing.
+	for (const modelId of modelIds) {
+		const verdict = await runClassifierTask(taskId, { ...input, localModelId: modelId });
+		if (verdict.status !== 'ok') return verdict;
+		members.push({ modelId, verdict });
+		if (!highest || verdict.score > highest.score) highest = verdict;
+	}
+	if (!highest) {
+		throw new Error(`${LOCAL_MODEL_TASKS[taskId].label} has no classifier models to combine.`);
+	}
+	return { status: 'ok', members, highest };
+}
+
+/**
+ * A `local-ensemble` assignment: every installed member scores the text and
+ * the highest score stands, with the member that gave it as the source. With
+ * no member installed, the first runs anyway so its own `model-not-installed`
+ * verdict says what to download.
  */
 async function runClassifierEnsemble(
 	taskId: LocalModelTaskId,
 	input: ClassifierTaskInput
 ): Promise<ClassifierTaskResult> {
-	const memberIds = localEnsembleModelIds(taskId);
-	const installed: string[] = [];
-	for (const modelId of memberIds) {
-		if (await isInstalled(modelId)) installed.push(modelId);
-	}
-	const members = installed.length > 0 ? installed : memberIds.slice(0, 1);
-	if (members.length === 0) {
-		throw new Error(`${LOCAL_MODEL_TASKS[taskId].label} has no classifier models to combine.`);
-	}
-
-	let highest: Extract<ClassifierTaskResult, { status: 'ok' }> | null = null;
-	let durationMs = 0;
-	// One at a time: the members share this machine's CPU, and a member that
-	// cannot answer stops the rest from loading for nothing.
-	for (const localModelId of members) {
-		const verdict = await runClassifierTask(taskId, { ...input, localModelId });
-		if (verdict.status !== 'ok') return verdict;
-		durationMs += verdict.durationMs;
-		if (!highest || verdict.score > highest.score) highest = verdict;
-	}
-	return { ...highest!, durationMs };
+	const installed = await installedClassifierIds(taskId);
+	const result = await runClassifierMembers(
+		taskId,
+		input,
+		installed.length > 0 ? installed : localEnsembleModelIds(taskId).slice(0, 1)
+	);
+	if (result.status !== 'ok') return result;
+	return {
+		...result.highest,
+		durationMs: result.members.reduce((total, { verdict }) => total + verdict.durationMs, 0),
+	};
 }
 
 /**

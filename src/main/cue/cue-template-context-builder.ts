@@ -45,7 +45,7 @@ function formatNewCommentsForTemplate(comments: GitHubComment[]): string {
 
 /** Optional SusFactor alignment options for building template context. */
 export interface BuildCueTemplateContextOptions {
-	/** Whether SusFactor truncation alignment is active (defaults to true). */
+	/** Whether SusFactor truncation alignment is active (defaults to false). */
 	susfactorEnabled?: boolean;
 	/** Max characters scored & injected when SusFactor is active (defaults to 20,000). */
 	susfactorMaxChars?: number;
@@ -285,7 +285,7 @@ enricherRegistry.set('webhook.received', (event, subscription, _runId, options) 
 		options.susfactorMaxChars >= 1
 			? resolveSusFactorMaxChars(options.susfactorMaxChars)
 			: undefined;
-	const susfactorActive = options?.susfactorEnabled !== false || payloadCap !== undefined;
+	const susfactorActive = options?.susfactorEnabled === true || payloadCap !== undefined;
 	const scanCap =
 		payloadCap !== undefined && liveCap !== undefined
 			? Math.min(payloadCap, liveCap)

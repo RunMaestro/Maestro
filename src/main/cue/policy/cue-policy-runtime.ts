@@ -455,8 +455,7 @@ export function createDefaultSusFactorAdapter(
 				return {
 					ok: false,
 					dispatched: false,
-					error:
-						'Cannot dispatch quarantined SusFactor event: no live event dispatcher is installed.',
+					error: 'Cannot dispatch the quarantined event: no live event dispatcher is installed.',
 				};
 			}
 			const service = await getPolicyService();

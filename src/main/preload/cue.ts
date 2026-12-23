@@ -27,6 +27,7 @@ import type {
 	ScheduledTaskCreateInput,
 	ScheduledTaskUpdateInput,
 } from '../../shared/cue/scheduled-tasks';
+import type { CueScreenStatus } from '../../shared/cue/screen-status';
 import type { CueLogPayload } from '../../shared/cue-log-types';
 import type { CueMetrics } from '../cue/cue-metrics';
 import type { FanInHealthEntry } from '../cue/cue-fan-in-tracker';
@@ -59,6 +60,9 @@ export function createCueApi() {
 	return {
 		// Get global Cue settings (timeout, concurrency, queue)
 		getSettings: invoke<[], CueSettings>('getSettings'),
+
+		// Which check screens outside text (GitHub, webhook) before a run.
+		getScreenStatus: invoke<[], CueScreenStatus>('getScreenStatus'),
 
 		// Persist global Cue settings to every known cue.yaml on disk +
 		// refresh engine in-memory state. Returns the list of project roots

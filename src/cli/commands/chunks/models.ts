@@ -28,6 +28,7 @@ export {
 	modelsVerify,
 } from '../models-manage';
 export { modelsRun } from '../models-run';
+export { modelsScreen } from '../models-screen';
 export { modelsRuntimesInstall, modelsRuntimesList } from '../models-runtimes';
 export { modelsIndex } from '../models-index';
 export { modelsProxyBlock, modelsProxyCache, modelsProxyStatus } from '../models-proxy';

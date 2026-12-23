@@ -257,7 +257,7 @@ export async function executeCuePrompt(config: CueExecutionConfig): Promise<CueR
 
 	// 2. Build template context and substitute variables
 	templateContext.cue = buildCueTemplateContext(event, subscription, runId, {
-		susfactorEnabled: config.susfactorEnabled ?? true,
+		susfactorEnabled: config.susfactorEnabled ?? false,
 		susfactorMaxChars: config.susfactorMaxChars,
 	});
 	const substitutedPrompt = substituteTemplateVariables(trimmedPrompt, templateContext);

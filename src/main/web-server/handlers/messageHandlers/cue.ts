@@ -627,6 +627,7 @@ const CUE_POLICY_TYPES = [
 ] as const;
 
 const CUE_PARITY_TYPES = [
+	'cue_screen_status',
 	'cue_settings_get',
 	'cue_settings_set',
 	'cue_engine_enable',

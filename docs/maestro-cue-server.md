@@ -559,8 +559,8 @@ Before the `2xx`, nothing is recorded. A crash while Maestro is still checking a
 ### Limits
 
 - From the stop signal until the engine exits, including after a second stop signal cuts the drain short, the listener stays open: a delivery to a path it listens on (with the right secret or signature) is answered `503` with `Retry-After: 30` and nothing is recorded, so the sender should retry. The listener closes as the engine exits. A stopped engine has no listener at all, and the connection is refused (a proxy answers `502`).
-- SusFactor is optional until it is connected. With no `ODIN_API_TOKEN`, an account 0DIN refuses (401 or 403), or an API that cannot be reached, the event runs unscreened: the log says so and the run's event payload carries `susfactorUnscreened` with the reason. `susfactor_fail_mode` applies only when a connected SusFactor returns no usable score. A score at or above the threshold always blocks, and a managed policy that requires the scan still blocks when SusFactor is not connected.
-- The SusFactor check runs before the answer, so a slow 0DIN call delays it (each call gives up after 3 to 5 seconds). A sender that stops waiting first (GitHub waits 10 seconds) records a failure although the delivery runs; its retry is then a duplicate and fires nothing.
+- SusFactor is off unless `settings.susfactor_enabled` is `true`, and optional until it is connected. With no `ODIN_API_TOKEN`, an account 0DIN refuses (401 or 403), or an API that cannot be reached, the event runs unscreened: the log says so and the run's event payload carries `susfactorUnscreened` with the reason. `susfactor_fail_mode` applies only when a connected SusFactor returns no usable score. A score at or above the threshold always blocks, and a managed policy that requires the scan still blocks when SusFactor is not connected.
+- When it is on, the SusFactor check runs before the answer, so a slow 0DIN call delays it (each call gives up after 3 to 5 seconds). A sender that stops waiting first (GitHub waits 10 seconds) records a failure although the delivery runs; its retry is then a duplicate and fires nothing.
 - A full queue drops its oldest event, and `queue_size: 0` drops a delivery that arrives while the agent is busy. A subscription with no prompt, or a fan-out target that does not exist, does not run. Each of these is logged, and the delivery still counts as handled.
 - After a crash (not a drain), a queued delivery that has waited longer than its subscription's `timeout_minutes` by the time Maestro is back is dropped as stale and shown as timed out in the activity log. A drain stamps the queue so that rule does not apply.
 - The delivery id is recorded in the same step that hands the delivery on. A crash at exactly that instant can let one redelivery fire again.
@@ -600,12 +600,14 @@ Debug output (the `[CueDebug]` lines printed when a `cue.yaml` reloads) is left 
 
 ### Safety rules on a server
 
-The engine keeps to the same [safety rules](./maestro-cue-safety) as the desktop, with one difference: nobody is there to approve a run, so a run that the desktop would pause is blocked at once. The run history records it as blocked, and the log names the rule. By default (the Balanced preset) a connected SusFactor that gives no score blocks the item too.
+The engine keeps to the same [safety rules](./maestro-cue-safety) as the desktop, with one difference: nobody is there to approve a run, so a run that the desktop would pause is blocked at once. The run history records it as blocked, and the log names the rule. If you turned SusFactor on, a connected SusFactor that gives no score blocks the item too (on the Balanced preset).
+
+The server engine has no local classifiers, so it cannot run the [prompt-injection screen](./maestro-cue-advanced#screening-for-prompt-injection). By default an outside event runs unscreened. With `screen_injection: true`, every outside event is held until you allow it. SusFactor is the only check a server can run by itself.
 
 - Read and change the preset with `maestro-cli cue policy preset get --data-dir /var/lib/maestro/data` and `preset set`.
 - Grant an override before you start the engine, for example `maestro-cli cue policy waive cue.risk.shell-untrusted-payload --scope subscription --subscription triage --reason "Reviewed" --data-dir /var/lib/maestro/data`.
 - A critical override needs a signing key. If the server has no OS credential store, pass `--policy-key-file <path>` (a key file with mode `0400` or `0600`).
-- `maestro-cli cue policy audit --data-dir ...` lists every decision, and `cue susfactor list --data-dir ...` lists quarantined items.
+- `maestro-cli cue policy audit --data-dir ...` lists every decision, and `cue quarantine list --data-dir ...` lists quarantined items.
 
 ### Notifications to a webhook
 

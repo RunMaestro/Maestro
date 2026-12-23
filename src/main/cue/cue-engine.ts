@@ -98,6 +98,7 @@ import type {
 	CueRuntimeGuardHit,
 } from './cue-run-manager';
 import { createCueDispatchService } from './cue-dispatch-service';
+import { createCueInjectionQuarantine } from './cue-injection-quarantine';
 import type { CueDispatchService } from './cue-dispatch-service';
 import { createCueCompletionService } from './cue-completion-service';
 import type { CueCompletionService } from './cue-completion-service';
@@ -296,9 +297,10 @@ export interface CueEngineDeps {
 	/**
 	 * Scores one untrusted value for prompt injection (the `injection-screen`
 	 * Local Models task). Injected for the same reason as `evaluateGate`.
-	 * Omitted means this process has no screen: a subscription that set
-	 * `screen_injection: true` on a command is then blocked, and one that only
-	 * got the default runs unscreened (see `resolveCueInjectionDecision`).
+	 * Omitted means this process has no screen, which reads as `off`: a
+	 * subscription that set `screen_injection: true` has its outside events
+	 * held, and one that only got the default runs unscreened (see
+	 * `resolveCueInjectionDecision`).
 	 */
 	scoreInjection?: CueInjectionScorer;
 	/**
@@ -942,6 +944,7 @@ export class CueEngine {
 				this.maybeSelfDestructOnce(gated.ownerSessionId, result, gated.subscription.name);
 			},
 			scoreInjection: deps.scoreInjection,
+			injectionQuarantine: createCueInjectionQuarantine(),
 			onInjectionBlocked: (blocked) => {
 				const result = this.runManager.recordSkippedRun({
 					sessionId: blocked.ownerSessionId,
@@ -966,6 +969,8 @@ export class CueEngine {
 					subscriptionName: result.subscriptionName,
 					...(result.pipelineName ? { pipelineName: result.pipelineName } : {}),
 					reason: blocked.record.reason,
+					held: blocked.record.outcome === 'held',
+					...(blocked.repeat ? { repeat: true } : {}),
 					...(blocked.record.variable ? { variable: blocked.record.variable } : {}),
 					...(blocked.record.score !== undefined ? { score: blocked.record.score } : {}),
 				} satisfies CueLogPayload);
@@ -1630,6 +1635,7 @@ export class CueEngine {
 
 	private teardownEngine(mode: 'stop' | 'drain', preserveSharedQueue?: boolean): void {
 		this.overflowCoalescer.flush();
+		this.dispatchService.holdUnansweredScreens();
 		this.enabled = false;
 		setCueSusFactorDispatchHandler(null);
 		this.inFlightPendingWebhookReplayKeys.clear();
@@ -1758,7 +1764,7 @@ export class CueEngine {
 	}
 
 	/**
-	 * Dispatch a quarantined SusFactor block approved with `dispatch: true`.
+	 * Dispatch a quarantined event approved with `dispatch: true`.
 	 * Verifies and consumes the backing `cue.risk.susfactor-bypass` waiver receipt
 	 * when a policy service is active so a once-approval can never run twice.
 	 */
@@ -1818,8 +1824,9 @@ export class CueEngine {
 			...parsedEvent,
 			payload: {
 				...(parsedEvent.payload ?? {}),
-				susfactorApproved: true,
-				susfactorContentHash: block.contentHash,
+				...(block.detector === 'susfactor'
+					? { susfactorApproved: true, susfactorContentHash: block.contentHash }
+					: {}),
 				...(block.policyReceiptId ? { policyReceiptId: block.policyReceiptId } : {}),
 			},
 		};
@@ -1827,7 +1834,14 @@ export class CueEngine {
 			block.sessionId,
 			sub,
 			approvedEvent,
-			'susfactor-override'
+			block.detector === 'susfactor' ? 'susfactor-override' : 'quarantine-override',
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			block.detector === 'injection-screen'
+				? { injectionContentHash: block.contentHash }
+				: undefined
 		);
 		return dispatched > 0;
 	}
@@ -2749,6 +2763,11 @@ export class CueEngine {
 	/** Returns the merged Cue settings from the first available session config */
 	getSettings() {
 		return this.queryService.getSettings();
+	}
+
+	/** Agents whose cue.yaml turns the optional SusFactor check on. */
+	countSusFactorAgents(): number {
+		return this.queryService.countSusFactorAgents();
 	}
 
 	/**

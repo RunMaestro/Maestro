@@ -3,9 +3,10 @@
  * one untrusted value, the source that would score it, and the threshold.
  *
  * The `injection-screen` Local Models task scores text other people wrote
- * before an agent reads it. Cue (`src/shared/cue/injection-screen.ts`) and
- * Sketch Book are its callers; neither owns it. The model call is main-process
- * only (`src/main/local-models/injection-screen.ts`). Everything here is pure.
+ * before an agent reads it. Cue (`src/shared/cue/injection-screen.ts`), Sketch
+ * Book and `maestro-cli models screen` are its callers; none owns it. The
+ * model call is main-process only (`src/main/local-models/injection-screen.ts`).
+ * Everything here is pure.
  */
 
 import type { SystemOneFailPolicy } from './system-one';
@@ -35,7 +36,23 @@ export interface InjectionUnavailable {
 }
 
 /** Who asks for a score, for the decision record and the log. */
-export type InjectionScreenPurpose = 'cue' | 'sketch-book';
+export type InjectionScreenPurpose = 'cue' | 'sketch-book' | 'cli';
+
+/** What one local classifier made of a text. */
+export interface InjectionModelScore {
+	/** The catalog id (`prompt-guard-2-22m`). */
+	modelId: string;
+	label: string;
+	score: number;
+}
+
+/**
+ * A text scored by local classifiers only, whatever the task is assigned to:
+ * the highest score, and each model's own. `off` means none is installed.
+ */
+export type LocalInjectionScore =
+	| { status: 'scored'; score: number; models: InjectionModelScore[] }
+	| Exclude<InjectionScore, { status: 'scored' }>;
 
 /**
  * The source that would score a value, found without sending anything.

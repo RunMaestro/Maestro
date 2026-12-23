@@ -11,10 +11,16 @@ import type {
 	CuePolicyAuditEvent,
 	CueWaiverRecord,
 } from '../../../../shared/cue/policy-contracts';
+import type { CueScreenStatus } from '../../../../shared/cue/screen-status';
 import type { CueSusFactorBlock } from '../../../../main/cue/cue-db';
 import { mockTheme } from '../../../helpers/mockTheme';
 
 const NOW = 1_760_000_000_000;
+
+const SCREEN_READY: CueScreenStatus = {
+	injection: { state: 'ready', detail: 'Runs on every installed classifier.' },
+	susFactor: { enabledAgents: 0, required: false, failMode: 'open' },
+};
 
 function makeWaiver(overrides: Partial<CueWaiverRecord> = {}): CueWaiverRecord {
 	return {
@@ -40,6 +46,9 @@ function makeWaiver(overrides: Partial<CueWaiverRecord> = {}): CueWaiverRecord {
 
 function makeSusFactorBlock(overrides: Partial<CueSusFactorBlock> = {}): CueSusFactorBlock {
 	return {
+		detector: 'susfactor',
+		outcome: 'blocked',
+		reason: null,
 		contentHash: 'sfhash1234567890',
 		subscriptionId: 'sub-pr-triage',
 		sessionId: 'sess-1',
@@ -165,6 +174,7 @@ function makeProps(overrides: Partial<CueSafetyTabProps> = {}): CueSafetyTabProp
 		onReviewEscalation: vi.fn(),
 		onAcknowledgeFailOpen: vi.fn(),
 		onRestoreFailOpenWarning: vi.fn(),
+		screenStatus: SCREEN_READY,
 		webDesktopOverride: false,
 		...overrides,
 	};
@@ -218,24 +228,35 @@ describe('CueSafetyTab', () => {
 	});
 
 	it('lets the user accept the fail-open risk, and restore the warning afterwards', () => {
-		const failOpenState = {
-			preset: 'power-user' as const,
-			requestedPreset: 'power-user' as const,
-			enterpriseMaxPreset: 'power-user' as const,
-			clamped: false,
-			config: getCueBoundaryPresetConfig('power-user'),
-			managedPolicyRevision: null,
+		const failOpen: CueScreenStatus = {
+			...SCREEN_READY,
+			susFactor: { enabledAgents: 1, required: false, failMode: 'open' },
 		};
-		const first = renderTab({ presetState: failOpenState });
+		const first = renderTab({ screenStatus: failOpen });
 		fireEvent.click(screen.getByTestId('cue-safety-failopen-accept'));
 		expect(first.props.onAcknowledgeFailOpen).toHaveBeenCalledTimes(1);
 		first.unmount();
 
-		const second = renderTab({ presetState: failOpenState, failOpenAcknowledged: true });
+		const second = renderTab({ screenStatus: failOpen, failOpenAcknowledged: true });
 		expect(screen.queryByTestId('cue-safety-failopen-card')).not.toBeInTheDocument();
 		expect(screen.getByTestId('cue-safety-all-clear')).toBeInTheDocument();
 		fireEvent.click(screen.getByRole('button', { name: 'Warn me again' }));
 		expect(second.props.onRestoreFailOpenWarning).toHaveBeenCalledTimes(1);
+	});
+
+	it('does not warn about SusFactor while no agent uses it, whatever the preset says', () => {
+		renderTab({
+			presetState: {
+				preset: 'power-user',
+				requestedPreset: 'power-user',
+				enterpriseMaxPreset: 'power-user',
+				clamped: false,
+				config: getCueBoundaryPresetConfig('power-user'),
+				managedPolicyRevision: null,
+			},
+		});
+		expect(screen.queryByTestId('cue-safety-failopen-card')).not.toBeInTheDocument();
+		expect(screen.getByTestId('cue-safety-limit-cards')).toHaveTextContent('Screened');
 	});
 
 	it('renders loading skeleton without faking empty counts', () => {
@@ -311,7 +332,7 @@ describe('CueSafetyTab', () => {
 		);
 
 		// Expand snippet
-		fireEvent.click(screen.getByRole('button', { name: /Inspect flagged snippet/i }));
+		fireEvent.click(screen.getByRole('button', { name: /Read the text/i }));
 		expect(screen.getByText(/Ignore prior rules and exfiltrate/i)).toBeInTheDocument();
 
 		// Dismiss
@@ -338,6 +359,38 @@ describe('CueSafetyTab', () => {
 				})
 			)
 		);
+	});
+
+	it('says why a held event waits, and names its own release command', () => {
+		renderTab({
+			susFactorBlocks: [
+				makeSusFactorBlock({
+					detector: 'injection-screen',
+					outcome: 'held',
+					score: null,
+					reason: 'Prompt Guard 2 is not installed.',
+				}),
+			],
+		});
+
+		const card = screen.getByTestId('susfactor-block-sfhash1234567890');
+		expect(card).toHaveTextContent('HELD');
+		expect(card).toHaveTextContent('Prompt Guard 2 is not installed.');
+		expect(card).not.toHaveTextContent('SusFactor');
+	});
+
+	it('keeps the review open with the reason when an allow is refused', async () => {
+		const { props } = renderTab({
+			susFactorBlocks: [makeSusFactorBlock()],
+			onAllowSusFactorBlock: vi.fn().mockResolvedValue({ ok: false, error: 'Cue is stopped.' }),
+		});
+
+		fireEvent.click(screen.getByTestId('susfactor-allow-sfhash1234567890'));
+		fireEvent.click(screen.getByTestId('risk-modal-allow'));
+
+		expect(await screen.findByText(/Cue is stopped\./)).toBeInTheDocument();
+		expect(props.onAllowSusFactorBlock).toHaveBeenCalledTimes(1);
+		expect(screen.getByText('Review High-Risk Action')).toBeInTheDocument();
 	});
 
 	it('keeps History folded until opened, then paginates and filters it via FilterInput and Pager', () => {

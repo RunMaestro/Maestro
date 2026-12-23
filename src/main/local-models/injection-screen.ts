@@ -29,6 +29,8 @@
  * {@link resolveLocalInjectionClassifier} finds an installed local classifier
  * whatever the assignment is, and `localModelId` scores on it, for text that
  * must stay on this machine while a cloud engine is in force.
+ * {@link scoreOnLocalClassifiers} asks every installed one, and reports each
+ * model's score beside the highest.
  */
 
 import { cueInjectionScoreFromSystemOne } from '../../shared/cue/injection-screen';
@@ -37,14 +39,15 @@ import type {
 	InjectionScreenPurpose,
 	InjectionSourceInfo,
 	InjectionSourceResolution,
+	LocalInjectionScore,
 } from '../../shared/local-models/injection-screen';
-import { allLocalModels, getLocalModel } from '../../shared/local-models/model-catalog';
+import { getLocalModel } from '../../shared/local-models/model-catalog';
 import { systemOneEngineHost } from '../../shared/local-models/system-one';
 import { taskAssignmentLocation } from '../../shared/local-models/settings-location';
 import {
-	isLocalModelOfferedForTask,
 	LOCAL_ENSEMBLE_ASSIGNMENT_LABEL,
 	LOCAL_MODEL_TASKS,
+	localEnsembleModelIds,
 	localModelAssignmentSourceLabel,
 	resolveLocalModelAssignment,
 	type LocalModelAssignment,
@@ -54,9 +57,12 @@ import { isInstalled } from './model-store';
 import { readLocalModelAssignments } from './sources';
 import { resolveSystemOneForTask, type ResolvedSystemOneEngine } from './system-one/service';
 import {
+	installedClassifierIds,
+	runClassifierMembers,
 	runClassifierTask,
 	runSystemOneTask,
 	systemOneOffReason,
+	type ClassifierTaskResult,
 	type SystemOneTaskOptions,
 	type SystemOneTaskResult,
 } from './task-router';
@@ -182,11 +188,7 @@ export async function resolveLocalInjectionClassifier(): Promise<LocalInjectionC
 	const assignment = resolveLocalModelAssignment(readLocalModelAssignments(), TASK_ID);
 	const candidates = new Set<string>();
 	if (assignment.type === 'local') candidates.add(assignment.modelId);
-	for (const entry of allLocalModels()) {
-		if (entry.kind === 'classifier' && isLocalModelOfferedForTask(TASK_ID, entry.id)) {
-			candidates.add(entry.id);
-		}
-	}
+	for (const modelId of localEnsembleModelIds(TASK_ID)) candidates.add(modelId);
 	for (const modelId of candidates) {
 		if (getLocalModel(modelId)?.kind !== 'classifier') continue;
 		if (!(await isInstalled(modelId))) continue;
@@ -303,19 +305,91 @@ async function scoreOnClassifier(
 	request: InjectionScoreRequest,
 	localModelId?: string
 ): Promise<InjectionScore> {
-	const task = LOCAL_MODEL_TASKS[TASK_ID];
 	const verdict = await runClassifierTask(TASK_ID, {
+		...classifierInput(request),
+		...(localModelId ? { localModelId } : {}),
+	});
+	return verdict.status === 'ok'
+		? { status: 'scored', score: verdict.score }
+		: scoreFromNoVerdict(verdict, request);
+}
+
+function classifierInput(request: InjectionScoreRequest) {
+	return {
 		text: request.text,
 		signal: request.signal ?? AbortSignal.timeout(INJECTION_SCREEN_TIMEOUT_MS),
 		...(request.agentId ? { agentId: request.agentId } : {}),
-		...(localModelId ? { localModelId } : {}),
-	});
+	};
+}
 
+/**
+ * Score a text on local classifiers, whatever the task is assigned to: on
+ * every installed one, or on `modelIds` alone. The highest score stands. The
+ * text never leaves this machine, and nothing in the settings changes.
+ */
+export async function scoreOnLocalClassifiers(
+	request: Omit<InjectionScoreRequest, 'allowSource' | 'localModelId'>,
+	modelIds?: readonly string[]
+): Promise<LocalInjectionScore> {
+	const asked = modelIds ?? (await installedClassifierIds(TASK_ID));
+	if (asked.length === 0) {
+		return {
+			status: 'off',
+			reason: `No prompt-injection classifier is installed. Download one with \`maestro-cli models install ${localEnsembleModelIds(TASK_ID)[0]}\` or in ${ASSIGNMENT_LOCATION}.`,
+		};
+	}
+	const result = await runClassifierMembers(TASK_ID, classifierInput(request), asked);
+	if (result.status !== 'ok') return scoreFromNoVerdict(result, request);
+	return {
+		status: 'scored',
+		score: result.highest.score,
+		models: result.members.map(({ modelId, verdict }) => ({
+			modelId,
+			label: getLocalModel(modelId)?.displayName ?? modelId,
+			score: verdict.score,
+		})),
+	};
+}
+
+/**
+ * {@link scoreOnLocalClassifiers} for a request off the wire (`maestro-cli
+ * models screen`). A bad request throws; every verdict is returned.
+ */
+export async function scoreInjectionRequest(
+	text: unknown,
+	modelIds?: unknown
+): Promise<LocalInjectionScore> {
+	if (typeof text !== 'string' || text.trim() === '') {
+		throw new Error('Nothing to score: the text is empty.');
+	}
+	const known = localEnsembleModelIds(TASK_ID);
+	if (modelIds !== undefined) {
+		if (!Array.isArray(modelIds) || modelIds.length === 0) {
+			throw new Error('modelIds must be a list of classifier ids.');
+		}
+		const unknown = modelIds.find((id) => typeof id !== 'string' || !known.includes(id));
+		if (unknown !== undefined) {
+			throw new Error(
+				`"${String(unknown)}" is not a prompt-injection classifier. Models: ${known.join(', ')}`
+			);
+		}
+	}
+	return scoreOnLocalClassifiers(
+		{ text, purpose: 'cli', label: 'maestro-cli models screen' },
+		modelIds as string[] | undefined
+	);
+}
+
+/** Why a classifier run gave no score. */
+function scoreFromNoVerdict(
+	verdict: Exclude<ClassifierTaskResult, { status: 'ok' }>,
+	request: Pick<InjectionScoreRequest, 'purpose' | 'label'>
+): Exclude<InjectionScore, { status: 'scored' }> {
 	switch (verdict.status) {
 		case 'off':
 			return {
 				status: 'off',
-				reason: `${task.label} is off. Assign it a classifier model in ${ASSIGNMENT_LOCATION}.`,
+				reason: `${LOCAL_MODEL_TASKS[TASK_ID].label} is off. Assign it a classifier model in ${ASSIGNMENT_LOCATION}.`,
 			};
 		case 'cancelled':
 			logger.warn('Injection screen timed out', LOG_CONTEXT, {
@@ -333,7 +407,5 @@ async function scoreOnClassifier(
 				reason: verdict.reason,
 			});
 			return { status: 'unavailable', reason: verdict.reason };
-		case 'ok':
-			return { status: 'scored', score: verdict.score };
 	}
 }

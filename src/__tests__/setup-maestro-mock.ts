@@ -1234,6 +1234,10 @@ export function createMockMaestro() {
 			getFleetSummary: vi.fn().mockResolvedValue(null),
 			getFleetHourRuns: vi.fn().mockResolvedValue([]),
 			getLeaseBlockedReason: vi.fn().mockResolvedValue(null),
+			getScreenStatus: vi.fn().mockResolvedValue({
+				injection: { state: 'ready', detail: 'Runs on every installed classifier.' },
+				susFactor: { enabledAgents: 0, required: false, failMode: 'open' },
+			}),
 			enable: vi.fn().mockResolvedValue(undefined),
 			disable: vi.fn().mockResolvedValue(undefined),
 			setActive: vi.fn().mockResolvedValue(undefined),

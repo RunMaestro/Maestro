@@ -866,23 +866,20 @@ describe('cue screen', () => {
 			injectionThreshold: 0.6,
 		},
 	];
-	const ready = {
-		type: 'local_models_task_readiness_result',
+	const screenStatus = (injection: Record<string, unknown>) => ({
+		type: 'cue_screen_status_result',
 		success: true,
-		readiness: [{ taskId: 'injection-screen', state: 'ready', detail: 'Runs on Prompt Guard.' }],
-	};
-	const off = {
-		type: 'local_models_task_readiness_result',
-		success: true,
-		readiness: [
-			{
-				taskId: 'injection-screen',
-				state: 'off',
-				detail: 'Prompt-injection screen is off.',
-				suggestedAction: 'Assign it a classifier model in Settings > Local Models.',
-			},
-		],
-	};
+		data: {
+			injection,
+			susFactor: { enabledAgents: 0, required: false, failMode: 'open' },
+		},
+	});
+	const ready = screenStatus({ state: 'ready', detail: 'Runs on Prompt Guard.' });
+	const off = screenStatus({
+		state: 'off',
+		detail: 'No prompt-injection classifier is installed, so outside events run unscreened.',
+		suggestedAction: 'Download one in Settings > Models > System One.',
+	});
 	const written = (updated: string[]) => ({
 		type: 'set_cue_subscription_injection_screen_result',
 		success: true,
@@ -915,7 +912,7 @@ describe('cue screen', () => {
 		await cueScreen('on-pr', {});
 		expect(printed()).toEqual([
 			'on-pr (One)',
-			'  injection screen: auto (commands that use untrusted text are screened)',
+			'  injection screen: auto (GitHub and webhook events are screened, and so are commands that use untrusted text)',
 			'  blocks at a score of: 0.8',
 		]);
 
@@ -933,7 +930,7 @@ describe('cue screen', () => {
 		const sent = mockBridge({
 			get_cue_subscriptions: { subscriptions: screened },
 			set_cue_subscription_injection_screen: written(['triage', 'triage-cmd-a']),
-			local_models_task_readiness: ready,
+			cue_screen_status: ready,
 		});
 		await cueScreen('triage', { mode: 'auto' });
 		expect(sent[1]).toEqual({
@@ -943,7 +940,7 @@ describe('cue screen', () => {
 			threshold: 0.6,
 		});
 		expect(printed()).toEqual([
-			'Injection screen on triage, triage-cmd-a (One): auto (commands that use untrusted text are screened)',
+			'Injection screen on triage, triage-cmd-a (One): auto (GitHub and webhook events are screened, and so are commands that use untrusted text)',
 			'  blocks at a score of: 0.6',
 		]);
 	});
@@ -952,7 +949,7 @@ describe('cue screen', () => {
 		const sent = mockBridge({
 			get_cue_subscriptions: { subscriptions: screened },
 			set_cue_subscription_injection_screen: written(['triage']),
-			local_models_task_readiness: ready,
+			cue_screen_status: ready,
 		});
 		await cueScreen('triage', { threshold: '0.9' });
 		expect(sent[1]).toMatchObject({ mode: 'on', threshold: 0.9 });
@@ -978,11 +975,11 @@ describe('cue screen', () => {
 		mockBridge({
 			get_cue_subscriptions: { subscriptions: screened },
 			set_cue_subscription_injection_screen: written(['on-pr']),
-			local_models_task_readiness: off,
+			cue_screen_status: off,
 		});
 		await cueScreen('on-pr', { mode: 'on' });
 		expect(printed()[2]).toBe(
-			'Note: Prompt-injection screen is off. Assign it a classifier model in Settings > Local Models. Until it can run, a screened command is blocked and a screened prompt starts unscreened with a warning.'
+			'Note: No prompt-injection classifier is installed, so outside events run unscreened. Download one in Settings > Models > System One. Until then, events are held for you in Cue > Safety.'
 		);
 	});
 

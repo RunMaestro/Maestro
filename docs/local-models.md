@@ -350,7 +350,7 @@ maestro-cli logs --context Refusal --since 1d
 | Git drafts                      | Two    | Text generation                    | Agent model        | Drafts a pull request title and description from the branch commits and changed files. Fills the fields, never submits.                                                            |
 | Semantic search                 | One    | Embeddings                         | Off                | Finds history, transcripts, and documents by meaning rather than exact words. See [Semantic search](#semantic-search).                                                             |
 | Cue gate                        | One    | Text generation                    | Off                | Checks a Cue subscription's gate condition against the event before an agent starts.                                                                                               |
-| Prompt-injection screen         | One    | Classifier                         | Off                | Scores untrusted text for prompt injection before Cue passes it to an agent.                                                                                                       |
+| Prompt-injection screen         | One    | Classifier                         | Off                | Scores untrusted text for prompt injection. While it is off, Cue still uses every installed classifier.                                                                            |
 | Secret screen                   | One    | Classifier                         | Off                | Adds model coverage when scanning content for secrets before it is published. Pattern detection always runs.                                                                       |
 | Dictation                       | One    | Speech-to-text                     | Off                | Transcribes speech into any text box without starting a voice session.                                                                                                             |
 | Dictation vocabulary correction | One    | Text generation                    | Off                | Corrects misheard names in dictation and A Cappella transcripts using validated vocabulary replacements.                                                                           |
@@ -744,7 +744,7 @@ Six tasks can run on System One. Each asks its question in a fixed shape and kee
 Four things hold for all of them:
 
 - **A secret never reaches an engine.** Every request is redacted on its way out. The secret screen's question says a `[REDACTED_...]` marker is not a finding, so an engine only adds coverage for what no pattern has a shape for.
-- **The injection screen's fail policy only tightens Cue's rule.** `closed` blocks every action when the engine gives no answer. `open` leaves Cue's own rule in place, and under that rule a command is still blocked. One consequence: with System One on the default policy, a prompt subscription is blocked while Jev is down, where the classifier path lets it through with a warning.
+- **The injection screen's fail policy only tightens Cue's rule.** `closed` holds every screened event when the engine gives no answer. `open` leaves Cue's own rule in place, and under that rule a GitHub event, a webhook delivery, and a command are still held. One consequence: with System One on the default policy, a prompt on a local trigger is held while Jev is down, where the classifier path lets it through with a warning.
 - **Voice routing on System One is for command mode.** An engine writes no sentence, so a turn in which the Conductor may talk back stays with the Brain. The Brain also still writes everything spoken, and a new tab gets no suggested name. The assignment fills no Brain slot: the Voice Providers panel says who routes, beside the Brain picker.
 - **Tab cleanup shows an engine's reason as a composed line**, for example "Jev (TypeSafe cloud) chose close, 87% likely." An engine does not write a sentence.
 
@@ -1650,6 +1650,7 @@ maestro-cli models proxy status                  # the Maestro token proxy: agen
 maestro-cli search "<query>" --semantic          # find past work by meaning (drop --semantic for exact text)
 maestro-cli models run <task-id> --input "..."   # run a text-generation task once
 maestro-cli models run git-drafts --cwd <repo> [--base <branch>]   # draft a pull request title and body
+maestro-cli models screen --file <path> [--json]   # score a text for prompt injection; exit 0 clean, 1 flagged
 maestro-cli models run dictation --audio <file.wav>   # transcribe a 16-bit PCM WAV file with the Dictation model
 maestro-cli tab suggest-cleanup                  # tabs to close, snooze, or wake; prints them, changes nothing
 maestro-cli notify speak "<text>"                # say one line aloud with the spoken-notices voice; waits until heard

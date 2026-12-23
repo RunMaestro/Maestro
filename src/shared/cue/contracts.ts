@@ -511,11 +511,11 @@ export interface CueSubscription {
 	 *  instead. Ignored without a `gate`. */
 	gate_on_unavailable?: CueGateOnUnavailable;
 	/** Whether the `injection-screen` Local Models task scores the untrusted
-	 *  text this subscription substitutes (a comment, an issue body, a webhook
-	 *  payload) before a run starts. A value at or above `injection_threshold`
-	 *  blocks the run and records a `blocked-injection` event. Absent means
-	 *  the default: screened when this is an `action: command` subscription
-	 *  that substitutes an untrusted variable, not screened otherwise. See
+	 *  text of an event (an issue, its comments, a webhook payload) before a
+	 *  run starts. A value at or above `injection_threshold` blocks the run and
+	 *  records a `blocked-injection` event. Absent means the default: every
+	 *  GitHub and webhook event is screened, and so is an `action: command`
+	 *  subscription that substitutes an untrusted variable. See
 	 *  `src/shared/cue/injection-screen.ts` for the failure policy. */
 	screen_injection?: boolean;
 	/** The score (above 0, at most 1) at or above which a screened value
@@ -678,7 +678,9 @@ export interface CueSettings {
 	 * comment - including those in private repositories - to defense.0din.ai. The
 	 * check also no-ops unless `ODIN_API_TOKEN` is set in the environment.
 	 *
-	 * Defaults to true.
+	 * Defaults to false: the local prompt-injection screen
+	 * (`src/shared/cue/injection-screen.ts`) checks the same text on this machine.
+	 * A managed policy can still require it.
 	 */
 	susfactor_enabled?: boolean;
 	/**
@@ -749,7 +751,7 @@ export const DEFAULT_CUE_SETTINGS: CueSettings = {
 	timeout_on_fail: 'break',
 	max_concurrent: 1,
 	queue_size: 512,
-	susfactor_enabled: true,
+	susfactor_enabled: false,
 	susfactor_threshold: 0.95,
 	failure_alert_threshold: 3,
 };
@@ -834,8 +836,8 @@ export interface CueEvent {
  * - `gated`: the subscription's `gate` said the event does not need a run. It
  *   is recorded so the activity list can show the event and the reason. It is
  *   not a failure.
- * - `blocked-injection`: the prompt-injection screen refused the run. It IS a
- *   failure the user has to see (see {@link isCueRunBlocked}), but it spent no
+ * - `blocked-injection`: the prompt-injection screen refused the run, or held it
+ *   because nothing could score the text. It IS a failure the user has to see (see {@link isCueRunBlocked}), but it spent no
  *   agent time, so it stays out of run counts and averages.
  */
 export type CueRunStatus =

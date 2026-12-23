@@ -34,6 +34,8 @@ export interface CueQueryService {
 	getStatus(): CueSessionStatus[];
 	getGraphData(): CueGraphSession[];
 	getSettings(): CueSettings;
+	/** Agents whose config turns the optional SusFactor check on. */
+	countSusFactorAgents(): number;
 }
 
 export function createCueQueryService(deps: CueQueryServiceDeps): CueQueryService {
@@ -200,6 +202,14 @@ export function createCueQueryService(deps: CueQueryServiceDeps): CueQueryServic
 				return withoutPerRootCueSettings(state.config.settings);
 			}
 			return { ...DEFAULT_CUE_SETTINGS };
+		},
+
+		countSusFactorAgents(): number {
+			let count = 0;
+			for (const [, state] of deps.getSessionStates()) {
+				if (state.config.settings.susfactor_enabled === true) count += 1;
+			}
+			return count;
 		},
 	};
 }

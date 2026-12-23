@@ -437,10 +437,15 @@ export function ActivityLog({
 														</span>
 													) : isBlocked ? (
 														<span
-															style={{ color: theme.colors.error }}
+															style={{
+																color:
+																	injection?.outcome === 'held'
+																		? theme.colors.warning
+																		: theme.colors.error,
+															}}
 															title={injection?.reason || 'The injection screen blocked this run'}
 														>
-															blocked ✗
+															{injection?.outcome === 'held' ? 'held' : 'blocked ✗'}
 														</span>
 													) : isFailed ? (
 														<span style={{ color: theme.colors.error }}>{entry.status} ✗</span>

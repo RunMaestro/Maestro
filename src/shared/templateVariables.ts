@@ -704,7 +704,7 @@ export interface CueUntrustedTemplateVariable {
 	description: string;
 }
 
-const CUE_GITHUB_EVENTS = ['github.pull_request', 'github.issue', 'github.label'] as const;
+export const CUE_GITHUB_EVENTS = ['github.pull_request', 'github.issue', 'github.label'] as const;
 
 /**
  * The Cue template variables that carry UNTRUSTED text: text written by

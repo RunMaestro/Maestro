@@ -9,10 +9,9 @@
  * score. The CLI half is `maestro-cli cue screen`.
  *
  * Like the Gate, the screen is two halves: the setting on the subscription
- * and a model on the `injection-screen` Local Models task, which is OFF by
- * default. The readiness line says which state the task is in and what the
- * failure policy does until it is ready (a command is blocked, a prompt starts
- * unscreened with a warning; see `src/shared/cue/injection-screen.ts`).
+ * and a classifier on this computer. The status line says whether one can
+ * answer now and what happens to events until it can (see
+ * `src/shared/cue/injection-screen.ts`).
  *
  * Controlled: the caller owns the value and folds it into the node's one
  * debounced config write.
@@ -22,11 +21,10 @@ import { useEffect, useId, useMemo, useState } from 'react';
 import { AlertTriangle, Check } from 'lucide-react';
 import type { Theme } from '../../../types';
 import { useSettingsStore } from '../../../stores/settingsStore';
-import { useLocalModelTaskReadiness } from '../../../hooks/localModels';
-import {
-	localModelAssignmentSourceLabel,
-	resolveLocalModelAssignment,
-} from '../../../../shared/local-models/tasks';
+import { useCueScreenStatus } from '../../../hooks/cue/useCueScreenStatus';
+import { isCueOutsideEventType } from '../../../../shared/cue/outside-text';
+import { describeCueScreenGap } from '../../../../shared/cue/screen-status';
+import { resolveLocalModelAssignment } from '../../../../shared/local-models/tasks';
 import {
 	DEFAULT_CUE_INJECTION_THRESHOLD,
 	cueInjectionThresholdProblem,
@@ -38,27 +36,31 @@ import { getInputStyle, getLabelStyle } from './triggers/triggerConfigStyles';
 
 export interface CueInjectionScreenFieldProps {
 	theme: Theme;
+	/** The trigger's event: outside events are screened by default. */
+	eventType: string;
 	value: CueInjectionScreenSetting;
 	onChange: (next: CueInjectionScreenSetting) => void;
 }
 
-const MODE_OPTIONS: { value: CueInjectionScreenMode; label: string }[] = [
-	{ value: 'auto', label: 'Automatic: screen commands that use this text' },
-	{ value: 'on', label: 'Always screen' },
-	{ value: 'off', label: 'Never screen' },
-];
-
-/** What happens to events while the screen cannot run, per mode and task state. */
-function notReadyConsequence(mode: CueInjectionScreenMode, taskIsOff: boolean): string {
-	if (mode === 'on') {
-		return 'Until then, a command is blocked and a prompt starts unscreened with a warning.';
-	}
-	return taskIsOff
-		? 'Until a classifier is assigned, nothing is screened.'
-		: 'Until then, a command that uses this text is blocked.';
+function modeOptions(outside: boolean): { value: CueInjectionScreenMode; label: string }[] {
+	return [
+		{
+			value: 'auto',
+			label: outside
+				? 'Automatic: screen every event'
+				: 'Automatic: screen commands that use this text',
+		},
+		{ value: 'on', label: 'Always screen' },
+		{ value: 'off', label: 'Never screen' },
+	];
 }
 
-export function CueInjectionScreenField({ theme, value, onChange }: CueInjectionScreenFieldProps) {
+export function CueInjectionScreenField({
+	theme,
+	eventType,
+	value,
+	onChange,
+}: CueInjectionScreenFieldProps) {
 	const fieldId = useId();
 	const screens = value.mode !== 'off';
 	const threshold = value.threshold ?? DEFAULT_CUE_INJECTION_THRESHOLD;
@@ -71,15 +73,15 @@ export function CueInjectionScreenField({ theme, value, onChange }: CueInjection
 	}, [threshold]);
 
 	const assignments = useSettingsStore((s) => s.localModelAssignments);
-	const endpoints = useSettingsStore((s) => s.localModelEndpoints);
 	// Everything the verdict depends on that the renderer can see, so a model
 	// assigned while the editor is open is picked up without reopening it.
 	const revision = useMemo(
-		() => JSON.stringify([resolveLocalModelAssignment(assignments, 'injection-screen'), endpoints]),
-		[assignments, endpoints]
+		() => JSON.stringify(resolveLocalModelAssignment(assignments, 'injection-screen')),
+		[assignments]
 	);
-	const { readiness } = useLocalModelTaskReadiness(revision, 'injection-screen');
-	const verdict = readiness['injection-screen'];
+	const { status, error } = useCueScreenStatus(revision);
+	const injection = status?.injection;
+	const outside = isCueOutsideEventType(eventType);
 
 	const labelStyle = getLabelStyle(theme);
 	const inputStyle = getInputStyle(theme);
@@ -96,14 +98,14 @@ export function CueInjectionScreenField({ theme, value, onChange }: CueInjection
 			<CueSelect
 				id={`${fieldId}-mode`}
 				value={value.mode}
-				options={MODE_OPTIONS}
+				options={modeOptions(outside)}
 				onChange={(next) => onChange({ ...value, mode: next as CueInjectionScreenMode })}
 				theme={theme}
 			/>
 			<div style={{ ...noteStyle, color: theme.colors.textDim }}>
-				This trigger carries text other people wrote. A local classifier scores the parts a prompt
-				or command uses, and a score at or above the threshold blocks the run. A blocked run is
-				listed in the Activity Log with the variable and the score. A clean score does not make text
+				This trigger carries text other people wrote. Classifiers on this computer score it before a
+				run starts, and a score at or above the threshold blocks the run. A blocked event waits in
+				Cue &gt; Safety, where you allow it once or dismiss it. A clean score does not make text
 				safe to put in a shell command.
 			</div>
 
@@ -130,42 +132,35 @@ export function CueInjectionScreenField({ theme, value, onChange }: CueInjection
 				</label>
 			)}
 
-			{screens && verdict && verdict.state === 'ready' && (
+			{screens && injection?.state === 'ready' && (
 				<div
 					className="flex items-start gap-1.5"
 					style={{ ...noteStyle, color: theme.colors.textDim }}
 					data-testid="cue-injection-screen-ready"
 				>
 					<Check className="w-3.5 h-3.5 shrink-0" style={{ color: theme.colors.success }} />
-					<span>
-						Screened by{' '}
-						{localModelAssignmentSourceLabel(verdict.assignment, endpoints) ??
-							'the assigned source'}
-						.
-					</span>
+					<span>{injection.detail}</span>
 				</div>
 			)}
 
-			{screens && verdict && verdict.state !== 'ready' && (
+			{screens && injection && injection.state !== 'ready' && (
 				<div
 					className="flex items-start gap-1.5 select-text"
-					style={{
-						...noteStyle,
-						// Asking for a screen that cannot run is a problem. The
-						// default with no classifier assigned is only a fact.
-						color:
-							value.mode === 'on' || verdict.state !== 'off'
-								? theme.colors.warning
-								: theme.colors.textDim,
-					}}
+					style={{ ...noteStyle, color: theme.colors.warning }}
 					data-testid="cue-injection-screen-not-ready"
 				>
 					<AlertTriangle className="w-3.5 h-3.5 shrink-0" />
 					<span>
-						{verdict.detail}
-						{verdict.suggestedAction ? ` ${verdict.suggestedAction}` : ''}{' '}
-						{notReadyConsequence(value.mode, verdict.state === 'off')}
+						{injection.detail}
+						{injection.suggestedAction ? ` ${injection.suggestedAction}` : ''}{' '}
+						{describeCueScreenGap(value.mode, injection.state, outside)}
 					</span>
+				</div>
+			)}
+
+			{screens && error && (
+				<div className="select-text" style={{ ...noteStyle, color: theme.colors.error }}>
+					Could not read the screen status: {error}
 				</div>
 			)}
 		</div>

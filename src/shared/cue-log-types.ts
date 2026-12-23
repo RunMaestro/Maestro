@@ -96,9 +96,9 @@ export type CueLogPayload =
 			/**
 			 * The prompt-injection screen refused a dispatch: nothing was
 			 * spawned, and a `blocked-injection` row was recorded. Raised to
-			 * the user as a red notice they have to dismiss. `variable` and
-			 * `score` are absent when the block is the fail-closed one (the
-			 * screen could not run on a command).
+			 * the user as a notice they have to dismiss. The event is in
+			 * quarantine (Safety > Needs a decision) until they allow it once or
+			 * dismiss it.
 			 */
 			type: 'injectionBlocked';
 			runId: string;
@@ -108,6 +108,10 @@ export type CueLogPayload =
 			subscriptionName: string;
 			pipelineName?: string;
 			reason: string;
+			/** The screen could not score it, so it waits. False: it scored as an injection. */
+			held: boolean;
+			/** The user already knows about this exact text: refresh, do not notify. */
+			repeat?: true;
 			variable?: string;
 			score?: number;
 	  }

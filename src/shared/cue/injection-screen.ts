@@ -11,34 +11,42 @@
  * Which variables are untrusted is one list, `CUE_UNTRUSTED_TEMPLATE_VARIABLES`
  * in `src/shared/templateVariables.ts`.
  *
- * What is screened: only the untrusted variables the subscription's templates
- * reference, and only the ones the event filled. Text that is never
- * substituted reaches nothing, so scoring it could only produce a false block.
+ * What is screened:
+ *   - An event from OUTSIDE (GitHub, a webhook; `isCueOutsideEventType`): the
+ *     item itself, whether or not a template substitutes it. An agent handed
+ *     only an issue number reads the issue on its own, so the text reaches it
+ *     either way. The pieces are in `outside-text.ts`.
+ *   - Any other event: only the untrusted variables the subscription's
+ *     templates reference, and only the ones the event filled. Text that is
+ *     never substituted reaches nothing, so scoring it could only produce a
+ *     false block.
  *
  * When a subscription is screened (`screen_injection`):
  *   - `true`  - always.
  *   - `false` - never.
- *   - absent  - when it is an `action: command` subscription that substitutes
- *     an untrusted variable. Text in a shell command needs no model to follow
- *     it, so those are screened without being asked.
+ *   - absent  - for an outside event, whatever the action, except a `notify`
+ *     that shows none of the text; and for an `action: command` subscription
+ *     that substitutes an untrusted variable, whatever the event.
  *
- * Failure policy, when the screen cannot score (see
- * {@link resolveCueInjectionDecision}, the one place it lives):
- *   - A shell or CLI command (`action: command`) fails CLOSED: the run is
- *     blocked. A command is never started with unscreened text when screening
- *     was asked for, either by `screen_injection: true` or by assigning a
- *     model to the task.
- *   - The one command case that runs: the key is absent AND the task is off.
- *     Nobody asked for a screen and none exists, so the subscription keeps
- *     working as it did before the screen existed. The run is stamped
- *     `ran-unscreened` so the activity list shows it.
- *   - Any other action fails OPEN with a visible warning, the same as the
- *     gate: a missing model must not silently stop the user's automation.
+ * What the screen can end in (see {@link resolveCueInjectionDecision}, the one
+ * place the policy lives):
+ *   - `clean`: it scored below the threshold, and the run starts.
+ *   - `blocked`: it scored at or above the threshold, and no run starts.
+ *   - `held`: the screen could not score and the event must not run without
+ *     one, so it waits for the user. This is every outside event and every
+ *     command, when a screen was asked for by `screen_injection: true` or by
+ *     having a model for the task. It is also any action when the task is on
+ *     System One and its own fail policy is `closed` (that policy can only
+ *     tighten, never loosen).
+ *   - `ran-unscreened`: the run started without a screen. Either nobody asked
+ *     for one and none exists (no key, task off, no classifier installed), or
+ *     the text is the user's own workspace going to an agent prompt, where a
+ *     missing model must not silently stop the automation (with a warning).
+ *   - `allowed`: the user read this exact text and let it run once.
  *
- *   - On System One, the task's own fail policy (Settings > Models > System
- *     One) can only TIGHTEN that: `closed`, its default, blocks every action
- *     when the engine gives no answer, and `open` leaves the rows above as
- *     they are. A command is blocked either way.
+ * A blocked or held event is quarantined and shown under Cue > Safety > Needs
+ * a decision, bound to the hash of the text that was read
+ * (`src/main/cue/cue-injection-quarantine.ts`).
  *
  * This is a classifier for prompt injection. It is NOT shell escaping: a
  * value such as `$(rm -rf ~)` is not an instruction to a model and can score
@@ -67,6 +75,12 @@ import {
 	type TemplateContext,
 } from '../templateVariables';
 import type { CueEvent, CueSubscription } from './contracts';
+import {
+	collectGitHubOutsideTexts,
+	isCueGitHubEventType,
+	isCueOutsideEventType,
+	type CueOutsideText,
+} from './outside-text';
 
 /**
  * A score at or above this blocks the run, unless the subscription sets its
@@ -184,15 +198,22 @@ export interface CueInjectionScreenPlan {
 	screen: boolean;
 	/** `screen_injection: true` was written, as opposed to the default applying. */
 	explicit: boolean;
+	/** The event comes from outside (GitHub, a webhook). See `outside-text.ts`. */
+	outside: boolean;
 	threshold: number;
 	/** The untrusted variables the subscription's templates reference. */
 	variables: CueUntrustedTemplateVariable[];
 }
 
-/** Apply the `screen_injection` default. See the module comment. */
+/**
+ * Apply the `screen_injection` default. See the module comment. `eventType` is
+ * the type of the event being dispatched, which a manual trigger or a chain can
+ * make different from the subscription's own; it defaults to the latter.
+ */
 export function resolveCueInjectionScreen(
 	sub: Pick<
 		CueSubscription,
+		| 'event'
 		| 'action'
 		| 'prompt'
 		| 'fan_out_prompts'
@@ -201,41 +222,50 @@ export function resolveCueInjectionScreen(
 		| 'screen_injection'
 		| 'injection_threshold'
 	>,
-	promptOverride?: string
+	promptOverride?: string,
+	eventType: string = sub.event
 ): CueInjectionScreenPlan {
 	const setting = readCueInjectionScreenSetting(sub);
 	const variables = findCueUntrustedTemplateVariables(
 		cueSubscriptionTemplates(sub, promptOverride)
 	);
-	const screen =
-		setting.mode === 'on' ||
-		(setting.mode === 'auto' && sub.action === 'command' && variables.length > 0);
+	const outside = isCueOutsideEventType(eventType);
+	const byDefault = outside
+		? sub.action !== 'notify' || variables.length > 0
+		: sub.action === 'command' && variables.length > 0;
 	return {
-		screen,
+		screen: setting.mode === 'on' || (setting.mode === 'auto' && byDefault),
 		explicit: setting.mode === 'on',
+		outside,
 		threshold: setting.threshold ?? DEFAULT_CUE_INJECTION_THRESHOLD,
 		variables,
 	};
 }
 
 /** One untrusted value an event filled, ready to score. */
-export interface CueInjectionTarget {
-	variable: string;
-	description: string;
-	text: string;
-}
+export type CueInjectionTarget = CueOutsideText;
+
+/** The one webhook variable screened without being referenced: the delivery itself. */
+const WEBHOOK_BODY_VARIABLE = 'CUE_WEBHOOK_BODY';
 
 /**
- * The values to score for one event: each referenced untrusted variable the
- * event filled. An empty value has nothing to screen and is left out, so a
- * manual trigger (whose payload is synthetic) screens nothing.
+ * The values to score for one event. An empty value has nothing to screen and
+ * is left out, so a manual trigger (whose payload is synthetic) screens
+ * nothing. `cue` must be built the way the run builds it, or the agent could
+ * read text this never saw.
  */
 export function collectCueInjectionTargets(
-	variables: readonly CueUntrustedTemplateVariable[],
+	plan: Pick<CueInjectionScreenPlan, 'variables'>,
+	event: Pick<CueEvent, 'type' | 'payload'>,
 	cue: NonNullable<TemplateContext['cue']>
 ): CueInjectionTarget[] {
+	if (isCueGitHubEventType(event.type)) return collectGitHubOutsideTexts(event.payload);
+	const isWebhook = event.type === 'webhook.received';
 	const targets: CueInjectionTarget[] = [];
-	for (const entry of variables) {
+	for (const entry of CUE_UNTRUSTED_TEMPLATE_VARIABLES) {
+		const reachesAgent =
+			plan.variables.includes(entry) || (isWebhook && entry.variable === WEBHOOK_BODY_VARIABLE);
+		if (!reachesAgent) continue;
 		const text = cue[entry.contextKey];
 		if (typeof text !== 'string' || text.trim().length === 0) continue;
 		targets.push({ variable: entry.variable, description: entry.description, text });
@@ -313,8 +343,8 @@ export type CueInjectionScorer = (request: CueInjectionScoreRequest) => Promise<
 
 /** What the screen found across every value of one event. */
 export type CueInjectionCheck =
-	| { status: 'clean'; variable: string; score: number }
-	| { status: 'flagged'; variable: string; score: number }
+	| { status: 'clean'; variable: string; description: string; score: number }
+	| { status: 'flagged'; variable: string; description: string; score: number }
 	| { status: 'off'; reason: string }
 	| CueInjectionUnavailable;
 
@@ -329,15 +359,16 @@ export async function screenCueInjectionTargets(
 	threshold: number,
 	score: (target: CueInjectionTarget) => Promise<CueInjectionScore>
 ): Promise<CueInjectionCheck> {
-	let highest: { variable: string; score: number } | null = null;
+	let highest: { variable: string; description: string; score: number } | null = null;
 	for (const target of targets) {
 		const result = await score(target);
 		if (result.status !== 'scored') return result;
+		const { variable, description } = target;
 		if (result.score >= threshold) {
-			return { status: 'flagged', variable: target.variable, score: result.score };
+			return { status: 'flagged', variable, description, score: result.score };
 		}
 		if (!highest || result.score > highest.score) {
-			highest = { variable: target.variable, score: result.score };
+			highest = { variable, description, score: result.score };
 		}
 	}
 	if (!highest) return { status: 'unavailable', reason: 'There was no value to screen.' };
@@ -350,12 +381,23 @@ export async function screenCueInjectionTargets(
  * started or did not, including after a restart.
  *
  * - `clean`          - every value scored below the threshold.
- * - `blocked`        - the run was refused: a value scored at or above the
- *                      threshold, or the screen could not run on a command.
+ * - `blocked`        - no run: a value scored at or above the threshold.
+ * - `held`           - no run yet: the screen could not score, and the event
+ *                      waits for the user.
+ * - `allowed`        - the user let this exact text run once.
  * - `ran-unscreened` - the screen could not run and the run started anyway.
  */
+export const CUE_INJECTION_OUTCOMES = [
+	'clean',
+	'blocked',
+	'held',
+	'allowed',
+	'ran-unscreened',
+] as const;
+export type CueInjectionOutcome = (typeof CUE_INJECTION_OUTCOMES)[number];
+
 export interface CueInjectionRecord {
-	outcome: 'clean' | 'blocked' | 'ran-unscreened';
+	outcome: CueInjectionOutcome;
 	reason: string;
 	/** The variable that decided it: the flagged one, or the highest clean score. */
 	variable?: string;
@@ -375,13 +417,16 @@ export interface CueInjectionDecision {
 }
 
 /**
- * A variable as a block notice names it: what the text is, then the token.
- * The plain words come first because one reader (the History row) strips
- * underscores from its excerpt, which leaves the token alone unreadable.
+ * A target as a block notice names it: what the text is, then the token when a
+ * template can hold one. The plain words come first because one reader (the
+ * History row) strips underscores from its excerpt, which leaves the token
+ * alone unreadable.
  */
-function describeCueUntrustedVariable(variable: string): string {
-	const entry = CUE_UNTRUSTED_TEMPLATE_VARIABLES.find((item) => item.variable === variable);
-	return entry ? `The ${entry.description} ({{${variable}}})` : `{{${variable}}}`;
+function describeCueInjectionTarget(target: { variable: string; description: string }): string {
+	const isTemplateVariable = CUE_UNTRUSTED_TEMPLATE_VARIABLES.some(
+		(item) => item.variable === target.variable
+	);
+	return `The ${target.description}${isTemplateVariable ? ` ({{${target.variable}}})` : ''}`;
 }
 
 /** A score as it is shown to a person. */
@@ -395,7 +440,12 @@ export function formatCueInjectionScore(score: number): string {
  */
 export function resolveCueInjectionDecision(
 	check: CueInjectionCheck,
-	context: { action: CueSubscription['action']; explicit: boolean; threshold: number }
+	context: {
+		action: CueSubscription['action'];
+		explicit: boolean;
+		outside: boolean;
+		threshold: number;
+	}
 ): CueInjectionDecision {
 	const { threshold } = context;
 	if (check.status === 'clean') {
@@ -404,7 +454,7 @@ export function resolveCueInjectionDecision(
 			warn: false,
 			record: {
 				outcome: 'clean',
-				reason: `No value reached the threshold. The highest was {{${check.variable}}} at ${formatCueInjectionScore(check.score)} (threshold ${formatCueInjectionScore(threshold)}).`,
+				reason: `No value reached the threshold. The highest was the ${check.description} at ${formatCueInjectionScore(check.score)} (threshold ${formatCueInjectionScore(threshold)}).`,
 				variable: check.variable,
 				score: check.score,
 				threshold,
@@ -417,7 +467,7 @@ export function resolveCueInjectionDecision(
 			warn: false,
 			record: {
 				outcome: 'blocked',
-				reason: `${describeCueUntrustedVariable(check.variable)} scored ${formatCueInjectionScore(check.score)} on the prompt-injection screen (threshold ${formatCueInjectionScore(threshold)}).`,
+				reason: `${describeCueInjectionTarget(check)} scored ${formatCueInjectionScore(check.score)} on the prompt-injection screen (threshold ${formatCueInjectionScore(threshold)}).`,
 				variable: check.variable,
 				score: check.score,
 				threshold,
@@ -425,39 +475,41 @@ export function resolveCueInjectionDecision(
 		};
 	}
 
-	const isCommand = context.action === 'command';
-	if (!isCommand && check.status === 'unavailable' && check.failPolicy === 'closed') {
-		// The task's own fail policy, from a System One engine that gave no
-		// answer. It only ever tightens: a command is blocked below either way.
+	// Someone asked for a screen: by the key, or by having a model for the task
+	// that then could not answer.
+	const asked = context.explicit || check.status === 'unavailable';
+	const mustBeScreened =
+		context.outside ||
+		context.action === 'command' ||
+		(check.status === 'unavailable' && check.failPolicy === 'closed');
+	if (asked && mustBeScreened) {
 		return {
 			run: false,
 			warn: false,
 			record: {
-				outcome: 'blocked',
-				reason: `The prompt-injection screen could not run, and the Prompt-injection screen task fails closed. ${check.reason}`,
-			},
-		};
-	}
-	if (isCommand && (context.explicit || check.status === 'unavailable')) {
-		return {
-			run: false,
-			warn: false,
-			record: {
-				outcome: 'blocked',
-				reason: `The prompt-injection screen could not run, and a command is not started with unscreened text. ${check.reason}`,
+				outcome: 'held',
+				reason: `The prompt-injection screen could not run, so this event waits for you. ${check.reason}`,
+				threshold,
 			},
 		};
 	}
 	return {
 		run: true,
-		// A command that reaches here never asked for a screen and has none
-		// (the key is absent and the task is off): there is nothing broken to
-		// warn about, only a mark on the activity row.
-		warn: !isCommand,
+		// Nobody asked and no screen exists: there is nothing broken to warn
+		// about, only a mark on the activity row.
+		warn: asked,
 		record: {
 			outcome: 'ran-unscreened',
 			reason: `The prompt-injection screen could not run, so the run started without it. ${check.reason}`,
 		},
+	};
+}
+
+/** The record of a run the user let through once, after reading the event. */
+export function allowedCueInjectionRecord(): CueInjectionRecord {
+	return {
+		outcome: 'allowed',
+		reason: 'You allowed this event once, so the prompt-injection screen did not stop it.',
 	};
 }
 
@@ -473,15 +525,10 @@ export function readCueInjectionRecord(
 	const value = payload?.[CUE_INJECTION_PAYLOAD_KEY];
 	if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
 	const record = value as Record<string, unknown>;
-	if (
-		record.outcome !== 'clean' &&
-		record.outcome !== 'blocked' &&
-		record.outcome !== 'ran-unscreened'
-	) {
-		return null;
-	}
+	const outcome = CUE_INJECTION_OUTCOMES.find((known) => known === record.outcome);
+	if (!outcome) return null;
 	return {
-		outcome: record.outcome,
+		outcome,
 		reason: typeof record.reason === 'string' ? record.reason : '',
 		...(typeof record.variable === 'string' ? { variable: record.variable } : {}),
 		...(typeof record.score === 'number' ? { score: record.score } : {}),

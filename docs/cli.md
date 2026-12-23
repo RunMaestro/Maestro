@@ -1261,6 +1261,7 @@ It reads only these places: the agent's project root (the instruction files, `.m
 | Set the language a speech model dictates in     | `models assign dictation local:<id>?language=de`                                                                                                             |
 | See what each task runs on, and if it can       | `models tasks`, `models status [<task>]`                                                                                                                     |
 | Run a task now                                  | `models run <task> --input "<text>"`, `models run git-drafts --cwd <repo>`, `models run dictation --audio <wav>`                                             |
+| Score a text for prompt injection               | `models screen --input "<text>"`, `models screen --file <path>`, or a pipe (`--model <id>`, `--threshold <n>`, `--json`)                                     |
 | See and drive the model server                  | `models server status\|start\|stop\|key`, `models server set --bind local\|network --max-models <n> --rotate-key --start-on-launch on\|off --build <choice>` |
 | Use a model server you run                      | `models endpoints list\|add\|update\|remove\|models\|test\|detect`                                                                                           |
 | Read the model server log                       | `models server status` prints the path, then `open-file <path>`                                                                                              |
@@ -1302,6 +1303,7 @@ Notes:
 - **Nothing starts itself.** `models server start` and `models install` are the only ways these verbs spend disk, memory or bandwidth, and each waits until the work is done.
 - **A missing target is refused by name.** A task whose model is not installed or whose endpoint is off fails with the reason; it is never moved to another model. `models status` says what to do about it.
 - **Exit codes.** `models run` exits `6` when the task is switched off or follows a Model Map slot on a provider agent (nothing will answer, so do not retry) and `7` when the task ran and could not answer (unavailable, cancelled, no changes). `1` is a usage or refused-write failure.
+- **Screening a text.** `models screen` scores a text for prompt injection with the classifiers on this computer, whatever the Prompt-injection screen task is set to. It exits `0` for clean and `1` for flagged. Any other code means there is no score: `7` could not score, `8` no classifier installed, `3` the app is not running, `2` bad usage. A script that stops on every code except `0` fails closed.
 - **Which verbs need the app.** Reads and writes of the settings file (`models assign`, `models tasks`, `models endpoints list|add|update|remove`, `models tiers list|set|reset`, `models config`) work with Maestro closed, and the watcher reloads the running app. Anything that downloads, starts, or probes needs the app and exits `3` without it.
 - **Endpoints.** `models endpoints remove` removes at once, even when a task is assigned to the endpoint; the card names those tasks and asks first. `models endpoints test` tests a saved endpoint only; there is no verb for testing the form before you save it. `detect` and `test` run on the computer running Maestro. See [Endpoints](/local-models#endpoints) and [Model server](/local-models#model-server).
 - **Dictation.** `models run dictation --audio <file.wav>` transcribes a 16-bit PCM WAV file (at most 512 MB) with the same [Dictation](/local-models#dictation) assignment the microphone uses, and prints the transcript. `--audio` is refused for every other task, and it cannot be combined with `--input`, `--system`, `--max-tokens`, `--cwd` or `--base`. Dictating live from the microphone has no verb.
@@ -3805,11 +3807,11 @@ A safety rule can refuse the trigger. The command then exits with code `6` and n
 maestro-cli cue policy preset get              # strict, balanced, power-user, or custom
 maestro-cli cue policy list --tier 3           # the rules of one tier
 maestro-cli cue policy escalations             # paused runs that wait for a decision
-maestro-cli cue susfactor list                 # events that SusFactor screening blocked
+maestro-cli cue quarantine list                # events the prompt-injection screen stopped
 maestro-cli cue settings get                   # merged global Cue settings, safety limits included
 ```
 
-`cue policy` manages presets, rules, overrides (waivers), paused runs, and the audit trail. `cue susfactor` lists, allows, and dismisses screened events. `cue settings` reads and sets global Cue settings. See [Cue Safety and Limits](./maestro-cue-safety#from-the-cli) for every subcommand and the inline approval flags.
+`cue policy` manages presets, rules, overrides (waivers), paused runs, and the audit trail. `cue quarantine` lists, allows once, and dismisses the events a prompt-injection screen stopped, and `cue quarantine status` says which screen is in force (`cue susfactor` still works as the old name). `cue settings` reads and sets global Cue settings. See [Cue Safety and Limits](./maestro-cue-safety#from-the-cli) for every subcommand and the inline approval flags.
 
 ## Director's Notes
 

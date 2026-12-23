@@ -89,7 +89,7 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		tabLabel: 'Plugins',
 		label: 'Cue Safety & Boundaries',
 		description:
-			'Boundary preset (Strict, Balanced, Power User, Custom), SusFactor prompt-injection screening, and custom runtime limits for Maestro Cue',
+			'Boundary preset (Strict, Balanced, Power User, Custom), optional SusFactor checks, and custom runtime limits for Maestro Cue',
 		keywords: [
 			'cue',
 			'safety',

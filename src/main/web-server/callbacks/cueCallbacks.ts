@@ -197,6 +197,10 @@ export function registerCueCallbacks(
 				case 'cue_settings_get': {
 					return requireEngine().getSettings();
 				}
+				case 'cue_screen_status': {
+					const { readCueScreenStatus } = await import('../../cue/cue-screen-status');
+					return readCueScreenStatus(deps.getCueEngine?.() ?? null);
+				}
 				case 'cue_settings_set': {
 					requireCue();
 					const engine = requireEngine();

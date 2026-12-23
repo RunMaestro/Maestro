@@ -237,67 +237,88 @@ Read gated events from the command line with `maestro-cli cue activity`. Read a 
 
 ## Screening for prompt injection
 
-Some triggers carry text that other people wrote: a GitHub comment, an issue or pull request title and body, a webhook payload, the content of a watched task file. When a prompt or a command uses that text, the writer can try to give your agent instructions. The injection screen has a local classifier score that text before Cue starts a run.
+GitHub issues, pull requests, comments, and webhook deliveries carry text that other people wrote. The writer can try to give your agent instructions. The injection screen has classifiers on your computer score that text before Cue starts a run.
+
+**Setup.** Download at least one classifier in Settings > Models, or with `maestro-cli models install prompt-guard-2-22m`. From then on, every GitHub and webhook event is screened. Two classifiers catch more than one, because each finds attacks the other misses. Install both, and the highest score counts.
+
+The **Prompt-injection screen** task in Settings > Models > System One decides which model answers:
+
+| Task is set to                                 | Cue screens with                                                    |
+| ---------------------------------------------- | ------------------------------------------------------------------- |
+| Off (default)                                  | Every installed classifier. With none installed, there is no screen |
+| Every installed classifier, highest score wins | The same, and an event is held if none can answer                   |
+| One model                                      | Only that model                                                     |
+| [System One](./local-models#system-one)        | The engine in force. A cloud engine receives the text               |
+
+**What happens to an event.**
+
+| Result  | When                                              | What happens                                                                                  |
+| ------- | ------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Clean   | The score is below the threshold                  | The run starts                                                                                |
+| Blocked | The score is at or above the threshold            | Nothing starts. The event waits under [Cue > Safety](./maestro-cue-safety#stopped-events)     |
+| Held    | A screen applies, and it could not score the text | Nothing starts. The event waits under Cue > Safety, and is screened again if it arrives again |
+
+A stopped event shows in the Activity Log with the reason, and you get a red notice that stays until you dismiss it. It counts as a failure for the pipeline, appears in History, and does not fire downstream chain steps.
+
+**What is screened.**
+
+| Trigger            | Text                                                                                                           |
+| ------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `github.*`         | The title, branch, and body as one text, the new comments, and each hidden HTML comment in the body on its own |
+| `webhook.received` | The body, and the headers, event, and delivery id when your prompt or command uses them                        |
+| `task.pending`     | `{{CUE_TASK_CONTENT}}` and `{{CUE_TASK_LIST}}`, when your prompt or command uses them                          |
+
+GitHub and webhook text is screened even if your prompt does not use it: an agent that gets only an issue number reads the issue on its own. The output of your own upstream agent (`{{CUE_SOURCE_OUTPUT}}`) is not screened.
+
+**When a subscription is screened.**
 
 ```yaml
 - name: reply-to-comments
   event: github.issue
   retrigger_on_comments: true
-  screen_injection: true
   injection_threshold: 0.8 # default
   prompt: Reply to the new comments on issue {{CUE_GH_NUMBER}}. {{CUE_NEW_COMMENTS}}
 ```
 
-A score at or above the threshold starts nothing. The event is recorded as **blocked** in the Cue modal's Activity Log, with the variable and the score, and you get a red notice, **Cue blocked a run**, that stays until you dismiss it. A blocked run counts as a failure for the pipeline, appears in History, and does not fire downstream chain steps.
-
-**Setup.** The screen runs on the **Prompt-injection screen** task in Settings > Models > System One. Assign it a classifier model from the catalog, or [System One](./local-models#system-one). The task is off by default. From the command line: `maestro-cli models assign injection-screen <source>`.
-
-**What is screened.** Only the untrusted variables your prompt or command uses, and only the ones the event filled:
-
-| Trigger            | Untrusted variables                                                                                       |
-| ------------------ | --------------------------------------------------------------------------------------------------------- |
-| `github.*`         | `{{CUE_GH_TITLE}}`, `{{CUE_GH_BODY}}`, `{{CUE_NEW_COMMENTS}}`, `{{CUE_GH_BRANCH}}`                        |
-| `task.pending`     | `{{CUE_TASK_CONTENT}}`, `{{CUE_TASK_LIST}}`                                                               |
-| `webhook.received` | `{{CUE_WEBHOOK_BODY}}`, `{{CUE_WEBHOOK_HEADERS}}`, `{{CUE_WEBHOOK_EVENT}}`, `{{CUE_WEBHOOK_DELIVERY_ID}}` |
-
-The output of your own upstream agent (`{{CUE_SOURCE_OUTPUT}}`) is not screened.
-
-**When a subscription is screened.**
-
-| `screen_injection` | Result                                                                                 |
-| ------------------ | -------------------------------------------------------------------------------------- |
-| not set (default)  | Screened when it is an `action: command` subscription that uses an untrusted variable. |
-| `true`             | Always screened.                                                                       |
-| `false`            | Never screened.                                                                        |
+| `screen_injection` | Result                                                                                                                                   |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| not set (default)  | Every GitHub and webhook event is screened (a `notify` that shows none of the text is not), and so is a command that uses untrusted text |
+| `true`             | Always screened                                                                                                                          |
+| `false`            | Never screened                                                                                                                           |
 
 **Where to set it.**
 
-| Surface                        | How                                                                                                                                                                                                                                                                |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Pipeline editor                | Select the trigger node. The **Prompt-injection screen** field is under the Gate, on triggers that carry untrusted text: **Automatic: screen commands that use this text**, **Always screen**, or **Never screen**, and **Block at a score of** for the threshold. |
-| `maestro-cli cue screen <sub>` | `--mode on\|off\|auto`, `--threshold <score>`. With no flag, it prints the screen.                                                                                                                                                                                 |
+| Surface                        | How                                                                                                                                                                                    |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pipeline editor                | Select the trigger node. The **Prompt-injection screen** field is under the Gate: **Automatic**, **Always screen**, or **Never screen**, and **Block at a score of** for the threshold |
+| `maestro-cli cue screen <sub>` | `--mode on\|off\|auto`, `--threshold <score>`. With no flag, it prints the screen                                                                                                      |
 
-**When the classifier cannot run** (the task is off, the model is not downloaded, it takes too long), what happens depends on what the subscription does:
+**When nothing can score the text** (no classifier, a model that does not load, a timeout):
 
-| Subscription                                               | Classifier cannot run                                                         |
-| ---------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| A command, and you asked for the screen                    | The run is **blocked**. A command does not start with unscreened text.        |
-| A command, `screen_injection` not set, and the task is off | The run starts, marked as not screened in the Activity Log.                   |
-| A prompt with `screen_injection: true`                     | The run starts. You get the **Cue ran without the injection screen** warning. |
+| Subscription                                        | `screen_injection` not set, and no classifier installed | A screen was asked for and cannot run |
+| --------------------------------------------------- | ------------------------------------------------------- | ------------------------------------- |
+| A GitHub or webhook event, whatever it starts       | Runs, marked as not screened                            | **Held**                              |
+| A command that uses untrusted text                  | Runs, marked as not screened                            | **Held**                              |
+| A prompt on a local trigger, such as `task.pending` | Runs                                                    | Runs, with a warning                  |
 
-"You asked for the screen" means `screen_injection: true`, or a model assigned to the Prompt-injection screen task. If you assign a model and it stops working, every command that uses untrusted text is blocked until you fix it or set `screen_injection: false`.
-
-On [System One](./local-models#when-there-is-no-answer), the Prompt-injection screen task fails closed by default: when the engine gives no answer, every screened run is blocked, prompts included. Change it in the **If no answer** column or with `maestro-cli s1 set fail-policy injection-screen open`.
+"Asked for" means `screen_injection: true`, an installed classifier, or a model assigned to the task. On [System One](./local-models#when-there-is-no-answer), the task's own fail policy can hold local prompts too.
 
 Things to know:
 
+- **A classifier misses attacks.** In our test, both classifiers together flagged about half of the public attack texts, and 4% of ordinary GitHub text. Keep the [permission mode](./maestro-cue-safety#permission-mode-for-external-events) of an outside trigger as low as the job allows.
 - **A clean score does not make text safe for a shell.** The classifier looks for instructions aimed at a model. Text such as `$(rm -rf ~)` is not one and can score low. Do not put untrusted variables in a shell command unless the command quotes and validates them itself.
-- **The whole value is read.** A long body is scored in overlapping pieces and the highest score counts, so an injection at the end of a long comment is not hidden.
+- **The whole value is read.** A long body is scored in overlapping pieces and the highest score counts, so an injection at the end of a long comment is not cut off.
 - **The gate runs first.** An event the gate skips is not screened.
 - **A manual run fills no untrusted variable**, so there is nothing to screen and nothing to block.
-- **The standalone engine has no classifier.** In `maestro-cli cue engine`, `screen_injection: true` on a command blocks the run, and the default lets it start.
+- **The standalone engine has no classifier.** In `maestro-cli cue engine`, `screen_injection: true` holds every outside event, and the default lets them run unscreened.
 
-Read blocked runs from the command line with `maestro-cli cue activity`. Read a subscription's screen with `maestro-cli cue screen <subscription>`.
+**Score a text yourself.** `maestro-cli models screen` runs the same classifiers on any text, and its exit code can gate a script:
+
+```bash
+gh issue view 42 --json title,body -q '.title, .body' | maestro-cli models screen --json
+```
+
+It exits `0` for clean, `1` for flagged, `7` when the text could not be scored, and `8` when no classifier is installed.
 
 ## Agent Chaining
 

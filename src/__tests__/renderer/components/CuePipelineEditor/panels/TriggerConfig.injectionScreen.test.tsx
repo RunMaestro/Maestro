@@ -9,7 +9,7 @@
  * own siblings.
  */
 
-import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, fireEvent, screen } from '@testing-library/react';
 
 import { TriggerConfig } from '../../../../../renderer/components/CuePipelineEditor/panels/triggers/TriggerConfig';
@@ -51,10 +51,6 @@ function pickMode(label: string): void {
 }
 
 describe('TriggerConfig injection screen', () => {
-	beforeEach(() => {
-		vi.mocked(window.maestro.localModels.taskReadiness).mockResolvedValue([]);
-	});
-
 	afterEach(() => {
 		__resetPendingEditsRegistryForTests();
 	});
@@ -121,7 +117,7 @@ describe('TriggerConfig injection screen', () => {
 			/>
 		);
 
-		pickMode('Automatic: screen commands that use this text');
+		pickMode('Automatic: screen every event');
 		expect(lastConfig(onUpdateNode)).toEqual({ repo: 'org/repo' });
 	});
 

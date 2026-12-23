@@ -13,6 +13,7 @@ import type {
 	CuePendingEscalationSummary,
 	CueWaiverRecord,
 } from '../../../shared/cue/policy-contracts';
+import { summarizeCueScreen, type CueScreenStatus } from '../../../shared/cue/screen-status';
 import type { Theme } from '../../types';
 import { formatRemainingTtl } from './policy/policyUiHelpers';
 
@@ -22,7 +23,10 @@ export interface CueSafetyHeaderPillProps {
 	waivers: CueWaiverRecord[];
 	escalations: CuePendingEscalationSummary[];
 	nowMs: number;
+	/** Only while SusFactor is in force: see `isSusFactorFailOpen`. */
 	susFactorFailOpen?: boolean;
+	/** The screen outside events go through now, for the preset pill's tooltip. */
+	screenStatus?: CueScreenStatus | null;
 	onOpenSafety: () => void;
 	onOpenEscalations: () => void;
 }
@@ -34,6 +38,7 @@ function CueSafetyHeaderPillInner({
 	escalations,
 	nowMs,
 	susFactorFailOpen = false,
+	screenStatus,
 	onOpenSafety,
 	onOpenEscalations,
 }: CueSafetyHeaderPillProps) {
@@ -96,7 +101,7 @@ function CueSafetyHeaderPillInner({
 						borderColor: theme.colors.border,
 						color: theme.colors.textDim,
 					}}
-					title={`Safety preset: ${presetLabel}. All boundaries at safe defaults.`}
+					title={`Safety preset: ${presetLabel}. All boundaries at safe defaults.${screenStatus ? ` Outside events: ${summarizeCueScreen(screenStatus).value.toLowerCase()}.` : ''}`}
 					data-testid="cue-safety-preset-pill"
 				>
 					<Shield className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />

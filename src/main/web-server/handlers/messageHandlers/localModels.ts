@@ -5,7 +5,7 @@
  * local_models_cancel, local_models_verify, local_models_remove,
  * local_models_hf_add, local_models_hf_remove,
  * local_models_endpoints_detect, local_models_endpoint_models,
- * local_models_endpoint_test, local_models_run_task, local_models_task_readiness, local_models_git_draft,
+ * local_models_endpoint_test, local_models_run_task, local_models_score_injection, local_models_task_readiness, local_models_git_draft,
  * local_models_semantic_index_status, local_models_search,
  * local_models_tab_cleanup, local_models_transcribe, local_models_proxy_status,
  * local_models_proxy_block, local_models_proxy_cache, local_models_runtimes_list,
@@ -57,6 +57,7 @@ import {
 import { transcribeAudioFileRequest } from '../../../local-models/dictation';
 import { speakNoticeRequest } from '../../../local-models/spoken-notices';
 import { draftPullRequestRequest } from '../../../local-models/git-drafts';
+import { scoreInjectionRequest } from '../../../local-models/injection-screen';
 import { runLocalTaskRequest } from '../../../local-models/task-router';
 import { resolveTaskReadinessRequest } from '../../../local-models/task-readiness';
 import { semanticIndexProgress } from '../../../local-models/semantic-indexer';
@@ -345,6 +346,22 @@ export function handleLocalModelsRunTask(
 ): Promise<void> {
 	return respond(ctx, client, message, 'local_models_run_task_result', async () => ({
 		result: await runLocalTaskRequest(message.taskId, message.input),
+	}));
+}
+
+/**
+ * Handle local_models_score_injection - one text through the installed
+ * prompt-injection classifiers (`maestro-cli models screen`), whatever the
+ * task is assigned to, so the text stays on this machine. "None installed" and
+ * "could not run" ride in `result`; only a bad request is an error.
+ */
+export function handleLocalModelsScoreInjection(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): Promise<void> {
+	return respond(ctx, client, message, 'local_models_score_injection_result', async () => ({
+		result: await scoreInjectionRequest(message.text, message.modelIds),
 	}));
 }
 

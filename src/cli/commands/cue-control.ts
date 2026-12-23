@@ -40,6 +40,8 @@ import {
 	readCueInjectionScreenSetting,
 	type CueInjectionScreenMode,
 } from '../../shared/cue/injection-screen';
+import { isCueOutsideEventType } from '../../shared/cue/outside-text';
+import { describeCueScreenGap, type CueScreenStatus } from '../../shared/cue/screen-status';
 import type { LocalModelTaskId } from '../../shared/local-models/tasks';
 import type { LocalModelTaskReadiness } from '../../shared/local-models/task-readiness';
 import { applyDataDirOption, requireDataDirOrExit } from '../services/data-dir-option';
@@ -200,6 +202,34 @@ async function taskNotReadyReason(
 		const verdict = reply.readiness?.find((row) => row.taskId === taskId);
 		if (!verdict || verdict.state === 'ready') return null;
 		return [verdict.detail, verdict.suggestedAction].filter(Boolean).join(' ');
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Why this subscription's events would not be scored now, and what happens to
+ * them instead, or `null` when they would be. Best effort, as above.
+ */
+async function screenNotReadyReason(
+	client: MaestroClient,
+	mode: CueInjectionScreenMode,
+	eventType: string
+): Promise<string | null> {
+	try {
+		const reply = await client.sendCommand<{ data?: CueScreenStatus }>(
+			{ type: 'cue_screen_status' },
+			'cue_screen_status_result'
+		);
+		const injection = reply.data?.injection;
+		if (!injection || injection.state === 'ready') return null;
+		return [
+			injection.detail,
+			injection.suggestedAction,
+			describeCueScreenGap(mode, injection.state, isCueOutsideEventType(eventType)),
+		]
+			.filter(Boolean)
+			.join(' ');
 	} catch {
 		return null;
 	}
@@ -370,14 +400,14 @@ export async function cueGate(target: string, options: GateOptions): Promise<voi
 function describeScreenMode(mode: CueInjectionScreenMode): string {
 	if (mode === 'on') return 'on (untrusted text is always screened)';
 	if (mode === 'off') return 'off (never screened)';
-	return 'auto (commands that use untrusted text are screened)';
+	return 'auto (GitHub and webhook events are screened, and so are commands that use untrusted text)';
 }
 
 /**
  * `cue screen <subscription>` - show or set a subscription's prompt-injection
- * screen: whether the untrusted text it substitutes (a comment, an issue
- * body, a webhook payload) is scored by a local classifier before a run
- * starts, and the score that blocks it. The CLI half of the injection screen
+ * screen: whether the untrusted text its event carries (a comment, an issue
+ * body, a webhook payload) is scored before a run starts, and the score that
+ * blocks it. The CLI half of the injection screen
  * field on a trigger in the pipeline editor.
  *
  *   cue screen <sub>                       show the screen
@@ -455,7 +485,7 @@ export async function cueScreen(target: string, options: ScreenOptions): Promise
 			);
 			const note =
 				nextMode !== 'off' && reply.success === true && !json
-					? await taskNotReadyReason(client, 'injection-screen')
+					? await screenNotReadyReason(client, nextMode, sub.eventType)
 					: null;
 			return { sub, write: { reply, mode: nextMode, threshold: nextThreshold, note } };
 		});
@@ -511,13 +541,7 @@ export async function cueScreen(target: string, options: ScreenOptions): Promise
 		`Injection screen on ${updated.join(', ')} (${sub.sessionName}): ${describeScreenMode(write.mode)}`
 	);
 	if (write.mode !== 'off') console.log(`  blocks at a score of: ${write.threshold}`);
-	if (write.note) {
-		// What happens until the classifier is ready depends on the action,
-		// which this verb does not see, so both halves of the policy are named.
-		console.log(
-			`Note: ${write.note} Until it can run, a screened command is blocked and a screened prompt starts unscreened with a warning.`
-		);
-	}
+	if (write.note) console.log(`Note: ${write.note}`);
 }
 /** Why the activity was read from disk, as the stderr note and a read failure say it. */
 const FALLBACK_REASON: Record<DiskFallbackPeer, string> = {

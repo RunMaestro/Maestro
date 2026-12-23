@@ -36,13 +36,15 @@ const GATE_OUTCOME_LABEL: Record<CueGateRecord['outcome'], string> = {
 const INJECTION_OUTCOME_LABEL: Record<CueInjectionRecord['outcome'], string> = {
 	clean: 'Clean',
 	blocked: 'Blocked the run',
+	held: 'Held for you: not screened',
+	allowed: 'Allowed by you',
 	'ran-unscreened': 'Not screened, ran anyway',
 };
 
 /** The color an injection screen outcome is drawn in. */
 function injectionOutcomeColor(outcome: CueInjectionRecord['outcome'], theme: Theme): string {
 	if (outcome === 'blocked') return theme.colors.error;
-	if (outcome === 'ran-unscreened') return theme.colors.warning;
+	if (outcome === 'ran-unscreened' || outcome === 'held') return theme.colors.warning;
 	return theme.colors.textMain;
 }
 

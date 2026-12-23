@@ -128,6 +128,7 @@ describe('remote method inventory', () => {
 			'cuePolicy:listEscalations',
 			'cuePolicy:abortEscalation',
 			'cueSusFactor:listBlocks',
+			'cue:getScreenStatus',
 		])('allows remote-safe channel %s', (channel) => {
 			expect(isRemoteMethodAllowed(channel)).toBe(true);
 		});

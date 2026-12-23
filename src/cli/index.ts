@@ -234,7 +234,7 @@ const cueModel = lazyFn('cue', 'cueModel');
 const cuePipelineCmd = lazyNs('cue', 'cuePipelineCmd');
 const cueEngineCmd = lazyNs('cue', 'cueEngineCmd');
 const cuePolicyCmd = lazyNs('cue', 'cuePolicyCmd');
-const cueSusCmd = lazyNs('cue', 'cueSusCmd');
+const cueQuarantineCmd = lazyNs('cue', 'cueQuarantineCmd');
 const cueSettingsGet = lazyFn('cue', 'cueSettingsGet');
 const cueSettingsSet = lazyFn('cue', 'cueSettingsSet');
 const cueRunCmd = lazyNs('cue', 'cueRunCmd');
@@ -366,6 +366,7 @@ const modelsPause = lazyFn('models', 'modelsPause');
 const modelsRemove = lazyFn('models', 'modelsRemove');
 const modelsVerify = lazyFn('models', 'modelsVerify');
 const modelsRun = lazyFn('models', 'modelsRun');
+const modelsScreen = lazyFn('models', 'modelsScreen');
 const modelsRuntimesInstall = lazyFn('models', 'modelsRuntimesInstall');
 const modelsRuntimesList = lazyFn('models', 'modelsRuntimesList');
 const modelsIndex = lazyFn('models', 'modelsIndex');
@@ -1981,7 +1982,7 @@ registerSubcommands(
 			"Show or set a subscription's prompt-injection screen (a local classifier scores untrusted text before a run starts)",
 			{
 				'--mode <mode>':
-					'on (always screen), off (never), or auto (screen commands that use untrusted text; default)',
+					'on (always screen), off (never), or auto (screen GitHub and webhook events, and commands that use untrusted text; default)',
 				'--threshold <score>': 'Block at or above this score, above 0 and at most 1 (default 0.8)',
 				'-a, --agent <id>': 'Disambiguate a name several agents share',
 			},
@@ -2345,35 +2346,42 @@ registerGroup(
 
 registerGroup(
 	cue,
-	'susfactor',
-	'Inspect, allow, and dismiss quarantined 0DIN SusFactor prompt-injection blocks',
+	'quarantine',
+	'The events a prompt-injection screen stopped (Safety > Needs a Decision): list, allow once, dismiss',
 	{
 		list: [
-			'List quarantined SusFactor blocks',
+			'List the events the local screen or SusFactor blocked, or held because it could not score them',
 			{
 				'--session <id>': 'Filter by session/agent ID',
 				'--subscription <name>': 'Filter by subscription name',
-				'--all': 'Include previously allowed blocks',
-				'-n, --limit <n>': 'Maximum blocks to return',
+				'--all': 'Include events already allowed or dismissed',
+				'-n, --limit <n>': 'Maximum events to return',
 			},
-			cueSusCmd.cueSusFactorList,
+			cueQuarantineCmd.cueQuarantineList,
 		],
 		'allow <subscription-id> <content-hash>': [
-			'Allow a quarantined SusFactor item (writes a Tier 2 policy receipt)',
+			'Allow one quarantined event to run once, pinned to its content hash (writes a Tier 2 policy receipt)',
 			{
 				'--reason <text>': 'Optional reason recorded in the policy receipt',
-				'--dispatch': 'Re-dispatch the quarantined item immediately if supported',
+				'--dispatch':
+					'Run the event now instead of when it next arrives (requires the desktop app)',
 			},
-			cueSusCmd.cueSusFactorAllow,
+			cueQuarantineCmd.cueQuarantineAllow,
 		],
 		'dismiss <subscription-id> <content-hash>': [
-			'Dismiss a quarantined SusFactor item without running it',
+			'Dismiss a quarantined event without running it',
 			{ '--reason <text>': 'Optional reason recorded in the audit trail' },
-			cueSusCmd.cueSusFactorDismiss,
+			cueQuarantineCmd.cueQuarantineDismiss,
+		],
+		status: [
+			'Which screen outside events (GitHub, webhook) go through now (requires the desktop app)',
+			{},
+			cueQuarantineCmd.cueQuarantineStatus,
+			{ dataDir: false },
 		],
 	},
 	{ dataDir: true, json: true }
-);
+).alias('susfactor');
 
 registerGroup(
 	cue,
@@ -5229,6 +5237,26 @@ models
 	.option('--max-tokens <n>', 'Token budget for the reply (default 512)')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(modelsRun);
+
+models
+	.command('screen')
+	.description(
+		'Score a text for prompt injection with the classifiers installed on this computer; exits 0 clean, 1 flagged, 7 could not score, 8 none installed (requires the desktop app)'
+	)
+	.option('-i, --input <text>', 'The text to score')
+	.option(
+		'-f, --file <path>',
+		'Score a text file, or - for standard input (the default for a pipe)'
+	)
+	.option(
+		'-m, --model <id>',
+		'Score with this classifier only (repeatable; default: every installed one, highest score wins)',
+		collect,
+		[]
+	)
+	.option('-t, --threshold <n>', 'The score that flags the text (default 0.8)')
+	.option('--json', "Output as JSON, with each model's own score")
+	.action(modelsScreen);
 
 models
 	.command('status [task-id]')

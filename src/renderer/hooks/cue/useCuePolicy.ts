@@ -16,6 +16,7 @@ import type {
 	CuePolicyEvaluation,
 	CueWaiverRecord,
 } from '../../../shared/cue/policy-contracts';
+import type { CueScreenStatus } from '../../../shared/cue/screen-status';
 import type { ComposedCuePolicyRule } from '../../../main/enterprise/cue-policy';
 import type { CueSusFactorBlock } from '../../../main/cue/cue-db';
 import type {
@@ -59,6 +60,8 @@ export interface CuePolicyCapabilities {
 
 export interface UseCuePolicyReturn {
 	presetState: CuePresetState | null;
+	/** Which screen outside events go through. Null until it has loaded. */
+	screenStatus: CueScreenStatus | null;
 	rules: ComposedCuePolicyRule[];
 	waivers: CueWaiverRecord[];
 	escalations: CuePendingEscalationSummary[];
@@ -111,6 +114,7 @@ export function useCuePolicy(options: UseCuePolicyOptions = {}): UseCuePolicyRet
 	const auditLimit = options.auditLimit ?? DEFAULT_AUDIT_LIMIT;
 
 	const [presetState, setPresetState] = useState<CuePresetState | null>(null);
+	const [screenStatus, setScreenStatus] = useState<CueScreenStatus | null>(null);
 	const [rules, setRules] = useState<ComposedCuePolicyRule[]>([]);
 	const [waivers, setWaivers] = useState<CueWaiverRecord[]>([]);
 	const [escalations, setEscalations] = useState<CuePendingEscalationSummary[]>([]);
@@ -184,15 +188,23 @@ export function useCuePolicy(options: UseCuePolicyOptions = {}): UseCuePolicyRet
 
 		try {
 			setError(null);
-			const [presetData, rulesData, waiversData, escalationsData, auditData, blocksData] =
-				await Promise.all([
-					policyApi.getPreset(),
-					policyApi.listRules(),
-					policyApi.listWaivers({ activeOnly: true }),
-					policyApi.listEscalations(),
-					policyApi.listAudit({ limit: auditLimit }),
-					susFactorApi ? susFactorApi.listBlocks({ allowed: false, dismissed: false }) : [],
-				]);
+			const [
+				presetData,
+				rulesData,
+				waiversData,
+				escalationsData,
+				auditData,
+				blocksData,
+				screenData,
+			] = await Promise.all([
+				policyApi.getPreset(),
+				policyApi.listRules(),
+				policyApi.listWaivers({ activeOnly: true }),
+				policyApi.listEscalations(),
+				policyApi.listAudit({ limit: auditLimit }),
+				susFactorApi ? susFactorApi.listBlocks({ allowed: false, dismissed: false }) : [],
+				window.maestro?.cue?.getScreenStatus?.() ?? null,
+			]);
 			if (!mountedRef.current || myRefreshSeq !== refreshSeqRef.current) return;
 
 			// Reconcile the fetched escalations snapshot with any live opened/resolved
@@ -218,6 +230,7 @@ export function useCuePolicy(options: UseCuePolicyOptions = {}): UseCuePolicyRet
 			}
 
 			setPresetState(presetData);
+			setScreenStatus(screenData);
 			setRules(Array.isArray(rulesData) ? rulesData : []);
 			setWaivers(Array.isArray(waiversData) ? waiversData : []);
 			setEscalations(mergedEscalations);
@@ -280,7 +293,7 @@ export function useCuePolicy(options: UseCuePolicyOptions = {}): UseCuePolicyRet
 				recordLiveOpened(payload.escalation);
 				setEscalations((prev) => upsertEscalation(prev, payload.escalation));
 				setNowMs(Date.now());
-			} else if (payload.type === 'policyBlocked') {
+			} else if (payload.type === 'policyBlocked' || payload.type === 'injectionBlocked') {
 				void refresh();
 			}
 		});
@@ -448,6 +461,7 @@ export function useCuePolicy(options: UseCuePolicyOptions = {}): UseCuePolicyRet
 
 	return {
 		presetState,
+		screenStatus,
 		rules,
 		waivers,
 		escalations,

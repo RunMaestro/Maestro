@@ -213,10 +213,12 @@ export async function copyCliRemediation(cliCommand: string): Promise<boolean> {
 }
 
 /**
- * Normalize a SusFactor score into a crisp `NN / 100` readout.
+ * A quarantined event's score as a crisp `NN / 100` readout, from either
+ * detector. Null means nothing scored it (the event was held).
  * Scores <= 1.0 are treated as 0..1 probabilities; scores > 1 are treated as 0..100.
  */
-export function formatSusFactorScore(score: number): string {
+export function formatSusFactorScore(score: number | null): string {
+	if (score === null) return 'Not scored';
 	if (!Number.isFinite(score)) return '0 / 100';
 	const normalized = score <= 1 ? Math.round(score * 100) : Math.round(score);
 	return `${Math.max(0, Math.min(100, normalized))} / 100`;
