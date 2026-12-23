@@ -3,6 +3,7 @@ import { Handle, Position } from 'reactflow';
 import { GripVertical, Settings } from 'lucide-react';
 import type { CuePolicyViolation } from '../../../../shared/cue/policy-contracts';
 import type { Theme } from '../../../types';
+import type { triggerNodeColors } from '../cueEventConstants';
 import { NodePolicyBadge } from './NodePolicyBadge';
 
 export interface PipelineNodeShellProps {
@@ -10,8 +11,8 @@ export interface PipelineNodeShellProps {
 	theme?: Theme;
 	selected?: boolean;
 	isRunning?: boolean;
-	/** Visual frame variant: 'pill' for triggers, 'card' for agents & commands. */
-	variant?: 'pill' | 'card';
+	/** Triggers supply a pill palette. Agents and commands use the default card. */
+	pill?: ReturnType<typeof triggerNodeColors>;
 	compositeId: string;
 	onConfigure?: (compositeId: string) => void;
 	policyViolations?: CuePolicyViolation[];
@@ -29,17 +30,17 @@ export function PipelineNodeShell({
 	theme,
 	selected = false,
 	isRunning = false,
-	variant = 'card',
+	pill,
 	compositeId,
 	onConfigure,
 	policyViolations,
-	showTargetHandle = variant === 'card',
+	showTargetHandle = !pill,
 	showSourceHandle = true,
 	actionsBeforeConfigure,
 	badges,
 	children,
 }: PipelineNodeShellProps) {
-	const isPill = variant === 'pill';
+	const isPill = !!pill;
 
 	// Selection takes precedence over the running pulse so user-driven focus
 	// always wins. When neither is active the node renders flat.
@@ -50,13 +51,11 @@ export function PipelineNodeShell({
 			: undefined;
 
 	const bgMain = theme?.colors.bgMain ?? '#1e1e2e';
-	const defaultGearColor = isPill
-		? selected
-			? accentColor
-			: `${accentColor}60`
-		: selected
-			? accentColor
-			: (theme?.colors.textDim ?? '#555');
+	const gripColor = pill?.onAccent ?? theme?.colors.textDim ?? '#555';
+	const activeGearColor = pill?.label ?? accentColor;
+	const defaultGearColor = selected
+		? activeGearColor
+		: (pill?.gear ?? theme?.colors.textDim ?? '#555');
 
 	const handleBaseStyle = {
 		backgroundColor: accentColor,
@@ -75,7 +74,7 @@ export function PipelineNodeShell({
 				width: 'max-content',
 				borderRadius: isPill ? 9999 : 8,
 				willChange: 'transform',
-				backgroundColor: isPill ? `${accentColor}18` : bgMain,
+				backgroundColor: pill?.fill ?? bgMain,
 				border: isPill
 					? `2px solid ${selected ? accentColor : `${accentColor}60`}`
 					: `2px solid ${selected || isRunning ? accentColor : (theme?.colors.border ?? '#333')}`,
@@ -116,18 +115,19 @@ export function PipelineNodeShell({
 					alignItems: 'center',
 					justifyContent: 'center',
 					cursor: 'grab',
-					color: theme?.colors.textDim ?? '#555',
+					color: gripColor,
 					flexShrink: 0,
 					backgroundColor: accentColor,
 					borderRadius: isPill ? '9999px 0 0 9999px' : '6px 0 0 6px',
 					transition: 'color 0.15s, filter 0.15s',
 				}}
 				onMouseEnter={(e) => {
-					e.currentTarget.style.color = theme?.colors.accentForeground ?? '#fff';
-					e.currentTarget.style.filter = 'brightness(1.3)';
+					e.currentTarget.style.color = pill?.onAccent ?? theme?.colors.accentForeground ?? '#fff';
+					// At 1.3 the white dots on the CLI trigger fall below 3:1.
+					e.currentTarget.style.filter = isPill ? 'brightness(1.2)' : 'brightness(1.3)';
 				}}
 				onMouseLeave={(e) => {
-					e.currentTarget.style.color = theme?.colors.textDim ?? '#555';
+					e.currentTarget.style.color = gripColor;
 					e.currentTarget.style.filter = 'brightness(1)';
 				}}
 				title="Drag to move"
@@ -191,7 +191,7 @@ export function PipelineNodeShell({
 						backgroundColor: 'transparent',
 						transition: 'color 0.15s',
 					}}
-					onMouseEnter={(e) => (e.currentTarget.style.color = accentColor)}
+					onMouseEnter={(e) => (e.currentTarget.style.color = activeGearColor)}
 					onMouseLeave={(e) => (e.currentTarget.style.color = defaultGearColor)}
 					title="Configure"
 				>
