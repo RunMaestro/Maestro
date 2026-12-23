@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Move everything outstanding down the branches: main -> rc -> acappella -> build.
+ * Move everything outstanding down the branches, then build the last one. The
+ * branches and their order are STAGES in lib/cascade-plan.mjs.
  *
  * Usage:
  *   node scripts/cascade.mjs [--dry-run]
@@ -20,6 +21,9 @@
  *     slash commands runs the next one even when the last one failed.
  *   - Every stage first checks what is still needed, so running it again after a
  *     failure resumes at the stage that stopped.
+ *   - A stage starts when the whole agent is idle, so existing work gets finished.
+ *     After that it waits only for its own tab: the maintainer keeps working in
+ *     other tabs, and waiting for those too would never end.
  *   - The source commit is pinned when a stage starts. A push to main during the
  *     rc sync would otherwise fail a sync that did its job.
  *   - An idle agent may have left a push running. The pre-push hook runs the full
@@ -41,6 +45,7 @@ import {
 	COMMAND_TURN,
 	STAGES,
 	commitProblem,
+	leftoverNote,
 	needsCommit,
 	needsSync,
 	planStage,
@@ -54,6 +59,7 @@ const CLI =
 	process.env.MAESTRO_CLI || '/Applications/Maestro.app/Contents/Resources/maestro-cli.js';
 const LOCK = path.join(os.tmpdir(), 'maestro-cascade.lock');
 const WAIT_TIMEOUT_SEC = 2 * 60 * 60;
+const TAB_NAME = 'Cascade';
 const TAB_VISIBLE_TIMEOUT_MS = 30_000;
 const PUSH_TIMEOUT_MS = 60 * 60 * 1000;
 
@@ -110,19 +116,40 @@ function readState({ branch, cwd }, sourceSha) {
 	return {
 		hasChanges: status.length > 0,
 		trackedDirty: status.some((line) => !line.startsWith('??')),
+		head: git(cwd, 'rev-parse', 'HEAD'),
 		ahead: Number(git(cwd, 'rev-list', '--count', `origin/${branch}..${branch}`)),
 		hasSource: sourceSha === null || isAncestor(sourceSha, `origin/${branch}`),
 	};
 }
 
+/** Wait for the whole agent, or for one of its tabs. */
 function waitForIdle(agent, tabId) {
 	const { status } = spawnSync(
 		process.execPath,
-		[WAIT_SCRIPT, '--agent', agent.id, '--timeout', String(WAIT_TIMEOUT_SEC), '--cli', CLI],
+		[
+			WAIT_SCRIPT,
+			'--agent',
+			agent.id,
+			'--timeout',
+			String(WAIT_TIMEOUT_SEC),
+			'--cli',
+			CLI,
+			...(tabId ? ['--tab', tabId] : []),
+		],
 		{ stdio: 'inherit' }
 	);
 	if (status !== 0) {
 		throw new Stop(`${agent.name} did not go idle`, { agentId: agent.id, tabId });
+	}
+}
+
+/** A stopped cascade leaves its tab open to be read. The next one replaces it. */
+function closeOldTabs(agent) {
+	const { sessions } = JSON.parse(cli('session', 'list', '--json'));
+	for (const tab of sessions) {
+		if (tab.agentId === agent.id && tab.name === TAB_NAME && tab.state === 'idle') {
+			cli('tab', 'close', tab.tabId, '--agent', agent.id);
+		}
 	}
 }
 
@@ -132,12 +159,13 @@ function waitForIdle(agent, tabId) {
  * found" at first.
  */
 function openTab(agent) {
+	closeOldTabs(agent);
 	const { tabId } = JSON.parse(cli('tab', 'new', '--agent', agent.id, '--background', '--json'));
 	if (!tabId) throw new Stop(`could not open a tab in ${agent.name}`, { agentId: agent.id });
 	const deadline = Date.now() + TAB_VISIBLE_TIMEOUT_MS;
 	for (;;) {
 		try {
-			cli('tab', 'rename', tabId, 'Cascade');
+			cli('tab', 'rename', tabId, TAB_NAME);
 			return tabId;
 		} catch (error) {
 			if (!/Tab not found/.test(error.message) || Date.now() >= deadline) throw error;
@@ -212,10 +240,11 @@ function runStage(stage) {
 	waitForPush(stage);
 	const sourceSha = stage.source && git(ROOT, 'rev-parse', `origin/${stage.source}`);
 
-	if (needsCommit(readState(stage, sourceSha))) {
+	const before = readState(stage, sourceSha);
+	if (needsCommit(before)) {
 		sendCommand(stage, '/commit');
 		waitForPush(stage);
-		check(commitProblem(stage, readState(stage, sourceSha)));
+		check(commitProblem(stage, before, readState(stage, sourceSha)));
 	}
 	if (needsSync(stage, readState(stage, sourceSha))) {
 		sendCommand(stage, stage.sync);
@@ -283,7 +312,11 @@ function main() {
 			current = stage.branch;
 			runStage(stage);
 		}
-		toast('Cascade done', 'main, rc and acappella are in step, and the build is fresh.', 'green');
+		const notes = stages
+			.map((stage) => leftoverNote(stage, readState(stage, null)))
+			.filter(Boolean);
+		const summary = `${stages.map((stage) => stage.branch).join(', ')} are in step, and the build is fresh.`;
+		toast('Cascade done', [summary, ...notes].join(' '), 'green');
 		return 0;
 	} catch (error) {
 		const where = current ? `Cascade stopped at ${current}` : 'Cascade did not start';

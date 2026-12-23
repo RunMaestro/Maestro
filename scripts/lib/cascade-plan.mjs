@@ -3,7 +3,11 @@
  * be tested: what each branch still needs, and why the cascade may not go on.
  */
 
-/** Lowest branch first. Changes only ever move down this list. */
+/**
+ * Lowest branch first. Changes only ever move down this list. The last branch is
+ * the bleeding edge that Pedram's build comes from. To rename a branch, change it
+ * here: the checkout and the agent are looked up from the branch name.
+ */
 export const STAGES = [
 	{ branch: 'main', source: null, sync: null, build: null },
 	{ branch: 'rc', source: 'main', sync: '/maestro-sync-with-main', build: null },
@@ -22,6 +26,7 @@ export const COMMAND_TURN = { '/commit': { model: 'haiku', effort: 'low' } };
  * @typedef {object} BranchState
  * @property {boolean} hasChanges   Anything uncommitted, untracked files included
  * @property {boolean} trackedDirty Uncommitted edits to tracked files
+ * @property {string} head          The local commit
  * @property {number} ahead         Local commits origin does not have
  * @property {boolean} hasSource    origin/<branch> contains the pinned source commit
  */
@@ -61,13 +66,21 @@ export function planStage(stage, state) {
 }
 
 /**
- * Why /commit did not do its job, or null. Untracked files are allowed: the
- * agent may have left a stray file out of the commit on purpose.
+ * Why /commit did not do its job, or null. Changes left over after a new commit
+ * are allowed: another tab may have started work in the meantime. The cascade
+ * reports them (see `leftoverNote`), and the next one picks them up.
  */
-export function commitProblem(stage, state) {
-	if (state.trackedDirty) return `${stage.branch} still has uncommitted changes`;
-	if (state.ahead > 0) return `${stage.branch} has ${state.ahead} unpushed commit(s)`;
+export function commitProblem(stage, before, after) {
+	if (before.trackedDirty && after.trackedDirty && before.head === after.head) {
+		return `${stage.branch} still has uncommitted changes`;
+	}
+	if (after.ahead > 0) return `${stage.branch} has ${after.ahead} unpushed commit(s)`;
 	return null;
+}
+
+/** What the final report says about work that is not in the cascade, or null. */
+export function leftoverNote(stage, state) {
+	return needsCommit(state) ? `${stage.branch} has newer work that is not included` : null;
 }
 
 /** Why the back-merge did not land, or null. */

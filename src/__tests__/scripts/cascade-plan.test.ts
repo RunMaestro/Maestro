@@ -7,13 +7,14 @@ import { describe, expect, it } from 'vitest';
 import {
 	STAGES,
 	commitProblem,
+	leftoverNote,
 	planStage,
 	pushPids,
 	syncProblem,
 } from '../../../scripts/lib/cascade-plan.mjs';
 
-const [main, rc, acappella] = STAGES;
-const settled = { hasChanges: false, trackedDirty: false, ahead: 0, hasSource: true };
+const [main, rc, edge] = STAGES;
+const settled = { head: 'aaa', hasChanges: false, trackedDirty: false, ahead: 0, hasSource: true };
 const dirty = { ...settled, hasChanges: true, trackedDirty: true };
 
 describe('planStage', () => {
@@ -23,7 +24,7 @@ describe('planStage', () => {
 	});
 
 	it('commits before it syncs, and builds last', () => {
-		expect(planStage(acappella, { ...dirty, hasSource: false })).toEqual([
+		expect(planStage(edge, { ...dirty, hasSource: false })).toEqual([
 			'/commit',
 			'/maestro-sync-with-rc',
 			'/maestro-build',
@@ -66,12 +67,21 @@ describe('pushPids', () => {
 
 describe('stage gates', () => {
 	it('stops on uncommitted or unpushed work', () => {
-		expect(commitProblem(main, dirty)).toContain('uncommitted');
-		expect(commitProblem(main, { ...settled, ahead: 1 })).toContain('unpushed');
+		expect(commitProblem(main, dirty, dirty)).toContain('uncommitted');
+		expect(commitProblem(main, dirty, { ...settled, head: 'bbb', ahead: 1 })).toContain('unpushed');
 	});
 
 	it('lets a stray untracked file through', () => {
-		expect(commitProblem(main, { ...settled, hasChanges: true })).toBeNull();
+		const stray = { ...settled, hasChanges: true };
+		expect(commitProblem(main, stray, stray)).toBeNull();
+	});
+
+	it('lets work started after the commit through, and reports it', () => {
+		const newer = { ...dirty, head: 'bbb' };
+		expect(commitProblem(main, dirty, newer)).toBeNull();
+		expect(commitProblem(main, { ...settled, ahead: 1 }, dirty)).toBeNull();
+		expect(leftoverNote(main, newer)).toContain('main');
+		expect(leftoverNote(main, settled)).toBeNull();
 	});
 
 	it('stops when the back-merge did not land', () => {

@@ -9,6 +9,7 @@
  *   --cwd <path>       Resolve the target by working directory. Default: ~/Projects/Maestro
  *   --agent <id>       Resolve the target by agent id instead (wins over --cwd)
  *   --name <name>      Resolve the target by exact agent name instead (wins over --cwd)
+ *   --tab <id>         Wait for this one tab and its queued items, not the whole agent
  *   --caller <id>      Your own agent id. The wait refuses to target it.
  *   --idle-for <sec>   Continuous idle required before declaring done. Default: 30
  *   --timeout <sec>    Ceiling on the whole wait. Default: 1800
@@ -61,6 +62,7 @@ function parseArgs(argv) {
 		cwd: path.join(os.homedir(), 'Projects', 'Maestro'),
 		agent: null,
 		name: null,
+		tab: null,
 		caller: null,
 		idleFor: 30,
 		timeout: 1800,
@@ -84,6 +86,9 @@ function parseArgs(argv) {
 				break;
 			case '--name':
 				opts.name = next();
+				break;
+			case '--tab':
+				opts.tab = next();
 				break;
 			case '--caller':
 				opts.caller = next();
@@ -123,8 +128,8 @@ function printUsage() {
 			'Block until a Maestro agent is idle.',
 			'',
 			'  node scripts/wait-for-agent.mjs [--cwd <path> | --agent <id> | --name <name>]',
-			'                                  [--caller <id>] [--idle-for 30] [--timeout 1800]',
-			'                                  [--interval 5] [--cli <path>] [--quiet]',
+			'                                  [--tab <id>] [--caller <id>] [--idle-for 30]',
+			'                                  [--timeout 1800] [--interval 5] [--cli <path>] [--quiet]',
 			'',
 			'Exit 0 idle confirmed, 1 timed out still working, 2 misconfigured.',
 		].join('\n')
@@ -196,19 +201,23 @@ async function resolveTarget(opts) {
  * Live busy tabs for one agent. Returns null when the probe could not be
  * trusted, which the caller must treat as "not idle" rather than as zero.
  */
-async function probeBusyTabs(cliPath, agentId) {
+async function probeBusyTabs(cliPath, agentId, tabId) {
 	const data = await runCliJson(cliPath, ['session', 'list', '--json']);
 	const sessions = data?.sessions;
 	if (!Array.isArray(sessions)) return null;
-	return sessions.filter((tab) => tab.agentId === agentId && tab.state !== 'idle');
+	return sessions.filter(
+		(tab) => tab.agentId === agentId && (!tabId || tab.tabId === tabId) && tab.state !== 'idle'
+	);
 }
 
 /** Queued items that will run on their own, or null when the probe could not be trusted. */
-async function probeQueueDepth(cliPath, agentId) {
+async function probeQueueDepth(cliPath, agentId, tabId) {
 	const data = await runCliJson(cliPath, ['queue', 'list', '--agent', agentId]);
 	if (!data || data.success !== true) return null;
 	if (!Array.isArray(data.queues)) return null;
-	return data.queues.flatMap((queue) => queue.items ?? []).filter((item) => !item.paused).length;
+	return data.queues
+		.flatMap((queue) => queue.items ?? [])
+		.filter((item) => !item.paused && (!tabId || item.tabId === tabId)).length;
 }
 
 async function main() {
@@ -244,8 +253,8 @@ async function main() {
 		}
 
 		const [busyTabs, queueDepth] = await Promise.all([
-			probeBusyTabs(opts.cli, target.id),
-			probeQueueDepth(opts.cli, target.id),
+			probeBusyTabs(opts.cli, target.id, opts.tab),
+			probeQueueDepth(opts.cli, target.id, opts.tab),
 		]);
 
 		if (busyTabs === null || queueDepth === null) {
