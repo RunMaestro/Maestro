@@ -37,11 +37,30 @@ import { getTokenSourcePill } from '../../../../shared/claudeTokenModeLabel';
 import { stripBlankLineEdges } from '../../../../shared/stringUtils';
 import { TurnSettingPills } from '../../ui/TurnSettingPills';
 import { elementOverlapsAny } from '../../../utils/rectOverlap';
+import { isWebKitEngine } from '../../../utils/platformUtils';
 import { CrossAgentResponseHeader } from '../../CrossAgentResponseHeader';
 import { isHiddenProgressEntry } from '../utils/collapseAiResponseLogs';
 import { SessionRecoveryCardConnector } from './SessionRecoveryCardConnector';
 import { ToolBadge } from './ToolBadge';
 import { codexDirectivesLiveForSource } from '../../../services/codexFollowup';
+
+/**
+ * `content-visibility: auto` for a transcript row, or nothing on WebKit.
+ *
+ * A row above the viewport that grows from its estimate to its real height pushes
+ * everything under it down. Chromium corrects `scrollTop` for that. WebKit does
+ * not, so every scroll-up on an iPhone or in Safari threw the reader further back
+ * in the history, and a jump to the bottom landed short of it. Test the engine,
+ * not `CSS.supports('overflow-anchor', 'auto')`: Safari 27 answers true and still
+ * jumps.
+ */
+export const offscreenRowStyle = (estimatedHeight: number): React.CSSProperties | undefined =>
+	isWebKitEngine()
+		? undefined
+		: { contentVisibility: 'auto', containIntrinsicSize: `auto ${estimatedHeight}px` };
+const OFFSCREEN_ROW_120 = offscreenRowStyle(120);
+const OFFSCREEN_ROW_80 = offscreenRowStyle(80);
+const OFFSCREEN_ROW_36 = offscreenRowStyle(36);
 
 /**
  * Shallow content comparison for the nested subagent tool entries. Identity is
@@ -380,7 +399,7 @@ export const LogItem = memo(
 					className="flex gap-4 px-3 sm:px-6 py-2"
 					data-log-index={index}
 					data-log-id={log.id}
-					style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 120px' }}
+					style={OFFSCREEN_ROW_120}
 				>
 					<div className="hidden sm:block w-20 shrink-0" />
 					<div className="flex-1 min-w-0">
@@ -407,7 +426,7 @@ export const LogItem = memo(
 					className="flex gap-4 px-3 sm:px-6 py-2"
 					data-log-index={index}
 					data-log-id={log.id}
-					style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 80px' }}
+					style={OFFSCREEN_ROW_80}
 				>
 					<div className="hidden sm:block w-20 shrink-0" />
 					<div className="flex-1 min-w-0">
@@ -426,7 +445,7 @@ export const LogItem = memo(
 					className="flex gap-4 px-3 sm:px-6 py-1.5"
 					data-log-index={index}
 					data-log-id={log.id}
-					style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 36px' }}
+					style={OFFSCREEN_ROW_36}
 				>
 					{/* When the hand-off happened, in the same gutter and format as a message. */}
 					<div
@@ -452,7 +471,7 @@ export const LogItem = memo(
 					className="flex gap-4 px-3 sm:px-6 py-2"
 					data-log-index={index}
 					data-log-id={log.id}
-					style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 120px' }}
+					style={OFFSCREEN_ROW_120}
 				>
 					<div className="hidden sm:block w-20 shrink-0" />
 					<div className="flex-1 min-w-0">
@@ -501,7 +520,7 @@ export const LogItem = memo(
 				// reserves height so the scrollbar stays stable; `auto` makes the browser
 				// remember each row's real rendered size after it's been shown once. No DOM,
 				// React, or behavior change - purely a rendering hint.
-				style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 120px' }}
+				style={OFFSCREEN_ROW_120}
 			>
 				<div
 					className={`shrink-0 text-2xs sm:w-20 sm:pt-2 flex gap-1 sm:block ${isReversed ? 'text-right justify-end' : 'text-left'}`}
