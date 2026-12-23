@@ -12,8 +12,12 @@ import {
 } from '../../hooks/batch/useAutoRunStateMirror';
 import { STOP_BUTTON_TEXT_COLOR } from '../ui/StopTurnButton';
 
+export const AUTO_RUN_ACTION_CLASS =
+	'flex-1 flex items-center justify-center gap-1.5 whitespace-nowrap rounded text-xs font-medium enabled:hover:ring-1 enabled:hover:ring-inset enabled:hover:ring-current';
+
 export interface AutoRunToolbarProps {
 	theme: Theme;
+	actionStyle: React.CSSProperties;
 	isAutoRunActive: boolean;
 	isStopping: boolean;
 	isAgentBusy: boolean;
@@ -33,6 +37,7 @@ export interface AutoRunToolbarProps {
 
 export const AutoRunToolbar = memo(function AutoRunToolbar({
 	theme,
+	actionStyle,
 	isAutoRunActive,
 	isStopping,
 	isAgentBusy,
@@ -62,9 +67,7 @@ export const AutoRunToolbar = memo(function AutoRunToolbar({
 	// steerable from here - the loop and the refs Stop pokes live over there.
 	const isMirroredRun = useIsMirroredBatchRun(sessionId);
 	const stopDisabled = isStopping || isMirroredRun;
-	const btnClass = `flex-1 flex items-center justify-center gap-1.5 rounded text-xs font-medium transition-colors hover:bg-white/10 ${
-		iconOnly ? 'py-2.5 min-h-[44px]' : 'py-1.5'
-	}`;
+	const btnClass = `${AUTO_RUN_ACTION_CLASS} ${iconOnly ? 'py-2.5 min-h-[44px]' : 'py-1.5'}`;
 
 	return (
 		<div className="flex gap-1.5 mb-3 px-2 pt-2">
@@ -117,11 +120,7 @@ export const AutoRunToolbar = memo(function AutoRunToolbar({
 						onOpenBatchRunner?.();
 					}}
 					className={btnClass}
-					style={{
-						color: theme.colors.accent,
-						border: `1px solid ${theme.colors.accent}40`,
-						backgroundColor: `${theme.colors.accent}15`,
-					}}
+					style={actionStyle}
 					title={
 						isAgentBusy
 							? 'Agent is thinking - you can configure auto-run, but launching is paused until it finishes'
@@ -138,11 +137,7 @@ export const AutoRunToolbar = memo(function AutoRunToolbar({
 				<button
 					onClick={onOpenMarketplace}
 					className={btnClass}
-					style={{
-						color: theme.colors.accent,
-						border: `1px solid ${theme.colors.accent}40`,
-						backgroundColor: `${theme.colors.accent}15`,
-					}}
+					style={actionStyle}
 					title="Browse PlayBooks - discover and share community playbooks"
 					aria-label="PlayBooks"
 				>
@@ -155,11 +150,7 @@ export const AutoRunToolbar = memo(function AutoRunToolbar({
 				<button
 					onClick={onLaunchWizard}
 					className={btnClass}
-					style={{
-						color: theme.colors.accent,
-						border: `1px solid ${theme.colors.accent}40`,
-						backgroundColor: `${theme.colors.accent}15`,
-					}}
+					style={actionStyle}
 					title="Launch In-Tab Wizard"
 					aria-label="Wizard"
 				>
@@ -171,11 +162,7 @@ export const AutoRunToolbar = memo(function AutoRunToolbar({
 			<button
 				onClick={onOpenHelp}
 				className={btnClass}
-				style={{
-					color: theme.colors.accent,
-					border: `1px solid ${theme.colors.accent}40`,
-					backgroundColor: `${theme.colors.accent}15`,
-				}}
+				style={actionStyle}
 				title="Learn about Auto Runner"
 				aria-label="Help"
 			>
