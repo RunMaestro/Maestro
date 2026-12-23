@@ -1049,6 +1049,148 @@ describe('useMergeSessionWithSessions: Grok carry-over', () => {
 			expect(injectedTab().logs.map((log) => log.text)).toEqual(['TARGET_OWN_HISTORY']);
 		});
 
+		describe('context still waiting on a merged tab', () => {
+			const NOTICE = 'Context merged from "Other".';
+			const staged = 'STAGED_CONTEXT';
+			const intoTarget = { ...intoNewAgent, createNewSession: false };
+			const texts = (tab: AITab) => tab.logs.map((log) => log.text);
+			const times = (tab: AITab, text: string) => tab.pendingMergedContext!.split(text).length - 1;
+			/** An agent whose only tab is `grok-tab`, so every merge below can start from it. */
+			const agent = (id: string, name: string, tab: Partial<AITab>): Session => {
+				const base = createMockTab('grok-tab', question('OWN_HISTORY'));
+				return {
+					...createMockSession(id, 'claude-code', 'idle', [{ ...base, ...tab }]),
+					name,
+					cwd: '/work/other',
+				};
+			};
+			async function merge(source: Session, options: MergeOptions) {
+				const { result } = renderHook(() =>
+					useMergeSessionWithSessions({ setSessions, activeTabId: 'other-tab' })
+				);
+				await act(async () => {
+					await result.current.executeMerge(source, 'grok-tab', 'target', 'target-tab', options);
+				});
+				useSessionStore.setState({ sessions });
+			}
+
+			it('goes with its own side after a background merge, and the tab keeps it', async () => {
+				const source = grokSource(question('SOURCE_QUESTION'));
+				const other = agent('other', 'Other', { logs: question('OTHER_HISTORY') });
+				seed(source, target('claude-code'), other);
+				await merge(other, intoTarget);
+				const before = injectedTab();
+				expect(texts(before)).toEqual(['TARGET_OWN_HISTORY', NOTICE]);
+
+				const { created } = await mergeIntoNewAgent(source);
+
+				const [tab] = created!.aiTabs;
+				expect(tab.pendingMergedContext!.split('\n\n')).toEqual([
+					'Additional context from another agent (Grok Source; Grok CLI; working directory /work/source):',
+					'User: SOURCE_QUESTION',
+					'Additional context from another agent (Target; Claude Code; working directory /work/target):',
+					'User: TARGET_OWN_HISTORY',
+					'User: Additional context from another agent (Other; Claude Code; working directory /work/other):',
+					'User: OTHER_HISTORY',
+				]);
+				// The new tab shows what its provider is told.
+				expect(texts(tab)).toEqual([
+					'SOURCE_QUESTION',
+					'TARGET_OWN_HISTORY',
+					NOTICE,
+					before.pendingMergedContext,
+				]);
+				expect(injectedTab()).toEqual(before);
+			});
+
+			it.each(['source', 'target'] as const)(
+				'is the whole conversation of a %s tab opened by a background Send to Agent',
+				async (side) => {
+					const sent = {
+						logs: [
+							{ id: 'n', timestamp: 1, source: 'system' as const, text: 'Context transferred.' },
+						],
+						pendingMergedContext: staged,
+					};
+					const plain = { logs: question('PLAIN_SIDE') };
+					const source = agent('source', 'Source', side === 'source' ? sent : plain);
+					seed(source, target('claude-code', side === 'target' ? sent : plain));
+					const { created } = await mergeIntoNewAgent(source);
+
+					expect(times(created!.aiTabs[0], staged)).toBe(1);
+					expect(times(created!.aiTabs[0], 'PLAIN_SIDE')).toBe(1);
+				}
+			);
+
+			it('is read once from a new merged agent that has sent nothing, merged twice over', async () => {
+				const source = grokSource(question('SOURCE_QUESTION'));
+				seed(source, target('claude-code', { pendingMergedContext: staged }));
+				const first = (await mergeIntoNewAgent(source)).created!;
+				const again = agent('first-merge', 'First', first.aiTabs[0]);
+				again.aiTabs[0].id = 'grok-tab';
+				seed(again, target('claude-code', { logs: question('THIRD_CONVERSATION') }));
+				const [tab] = (await mergeIntoNewAgent(again)).created!.aiTabs;
+
+				for (const text of ['SOURCE_QUESTION', 'TARGET_OWN_HISTORY', staged, 'THIRD_CONVERSATION'])
+					expect([text, times(tab, text)]).toEqual([text, 1]);
+			});
+
+			it('is read again once a later merge replaced context the logs already showed', async () => {
+				const source = grokSource(question('SOURCE_QUESTION'));
+				const other = agent('other', 'Other', { logs: question('OTHER_HISTORY') });
+				seed(
+					source,
+					target('claude-code', {
+						pendingMergedContext: 'User: TARGET_OWN_HISTORY',
+						pendingContextInLogs: true,
+					}),
+					other
+				);
+				await merge(other, intoTarget);
+				const [tab] = (await mergeIntoNewAgent(source)).created!.aiTabs;
+
+				expect(times(tab, 'OTHER_HISTORY')).toBe(1);
+				expect(times(tab, 'TARGET_OWN_HISTORY')).toBe(1);
+			});
+
+			it('also goes with a merge into an existing tab', async () => {
+				const source = agent('source', 'Source', { pendingMergedContext: staged });
+				seed(source, target('claude-code'));
+				await merge(source, intoTarget);
+
+				expect(times(injectedTab(), staged)).toBe(1);
+				expect(times(injectedTab(), 'OWN_HISTORY')).toBe(1);
+			});
+
+			it.each([
+				['the waiting context is long', true, false],
+				['its own conversation is long', false, true],
+				['both are long', true, true],
+			])("shares the tab's side of the budget when %s", async (_name, longWaiting, longOwn) => {
+				const own = Array.from({ length: 600 }, (_, i) => ({
+					id: `own-${i}`,
+					timestamp: i,
+					source: 'user' as const,
+					text: `OWN-${i} ${'h'.repeat(990)}`,
+				}));
+				const source = grokSource(question('SOURCE_QUESTION'));
+				seed(
+					source,
+					target('claude-code', {
+						logs: longOwn ? own : own.slice(-1),
+						pendingMergedContext: `${staged} ${longWaiting ? 'h'.repeat(1_200_000) : ''}`,
+					})
+				);
+				const [tab] = (await mergeIntoNewAgent(source)).created!.aiTabs;
+
+				for (const text of ['SOURCE_QUESTION', 'OWN-599 ', staged])
+					expect([text, times(tab, text)]).toEqual([text, 1]);
+				const tokens = tab.pendingMergedContext!.length / 4;
+				expect(tokens).toBeLessThanOrEqual(100_000 + 200);
+				expect(tokens).toBeGreaterThan(95_000);
+			});
+		});
+
 		it.each(['source', 'target'] as const)(
 			'a long %s conversation does not push the other one out',
 			async (longSide) => {
@@ -1588,6 +1730,29 @@ describe('useMergeSessionWithSessions: Grok carry-over', () => {
 				});
 			});
 			expect(groomingRequest().sources.map((s) => s.sessionId)).toEqual(['grok-source', 'target']);
+		});
+
+		it.each([
+			['a new merged agent', true, ['grok-source', 'target']],
+			['a merge into a tab', false, ['grok-source']],
+		])('%s grooms the context still waiting on each tab it reads', async (_name, isNew, read) => {
+			const waiting = { pendingMergedContext: 'STAGED_CONTEXT' };
+			const source = groomedSource();
+			source.aiTabs = source.aiTabs.map((tab) => ({ ...tab, ...waiting }));
+			const other = otherAccountTarget();
+			other.aiTabs = other.aiTabs.map((tab) => ({ ...tab, ...waiting }));
+			seed(source, other);
+			const { result } = render();
+			await act(async () => {
+				await result.current.executeMerge(source, 'grok-tab', 'target', 'target-tab', {
+					groomContext: true,
+					createNewSession: isNew,
+					preserveTimestamps: false,
+				});
+			});
+			expect(groomingRequest().sources.map((s) => [s.sessionId, s.logs.at(-1)?.text])).toEqual(
+				read.map((id) => [id, 'STAGED_CONTEXT'])
+			);
 		});
 
 		it('a refused grooming turn fails the merge instead of falling back to raw context', async () => {

@@ -115,20 +115,65 @@ function orderMergedLogs(
 }
 
 /**
+ * The context still waiting on a tab (a background merge, Send to Agent), as the
+ * entry its next message would add. None when the tab's logs already show it.
+ */
+function waitingContextEntry(tab: AITab | undefined): LogEntry | undefined {
+	if (!tab?.pendingMergedContext || tab.pendingContextInLogs) return undefined;
+	return {
+		id: generateId(),
+		timestamp: tab.logs[tab.logs.length - 1]?.timestamp ?? Date.now(),
+		source: 'user',
+		text: tab.pendingMergedContext,
+	};
+}
+
+/** The tab with its waiting context as the last entry, so a merge carries that too. */
+function withWaitingContext<T extends AITab | undefined>(tab: T): T {
+	const waiting = waitingContextEntry(tab);
+	return tab && waiting ? { ...tab, logs: [...tab.logs, waiting] } : tab;
+}
+
+/**
+ * Split a budget between two texts: each gets half plus whatever the other
+ * leaves unused, so a long one cannot push the other out.
+ */
+function shareBudget(maxTokens: number, firstSize: number, secondSize: number): [number, number] {
+	const half = Math.floor(maxTokens / 2);
+	return [Math.max(half, maxTokens - secondSize), Math.max(half, maxTokens - firstSize)];
+}
+
+/** One side of a merge. `waiting` is context its tab has not sent yet. */
+interface MergeSide {
+	session: Session;
+	logs: LogEntry[];
+	waiting?: LogEntry;
+}
+
+function formatSide(session: Session, logs: LogEntry[], maxTokens?: number) {
+	return formatLogsForContextInjection(logs, { sourceAgentType: session.toolType, maxTokens });
+}
+
+/**
  * One agent's conversation as context for another agent's prompt, or undefined
  * when nothing in it can be carried. Order, tools vs prose, notices, reasoning
  * visibility, images and the budget are the shared formatter's job.
  */
 function describeAgentContext(
-	session: Session,
-	logs: LogEntry[],
+	{ session, logs, waiting }: MergeSide,
 	budget: MergeContextBudget
 ): string | undefined {
-	const injected = formatLogsForContextInjection(logs, {
-		sourceAgentType: session.toolType,
-		maxTokens: budget.maxTokens,
-	});
-	if (!injected.text) return undefined;
+	const waitingLogs = waiting ? [waiting] : [];
+	const [logsBudget, waitingBudget] = shareBudget(
+		budget.maxTokens,
+		formatSide(session, logs).estimatedTokens,
+		formatSide(session, waitingLogs).estimatedTokens
+	);
+	const injected = formatSide(session, logs, logsBudget);
+	const text = [injected.text, formatSide(session, waitingLogs, waitingBudget).text]
+		.filter(Boolean)
+		.join('\n\n');
+	if (!text) return undefined;
 
 	const disclosures: string[] = [];
 	if (injected.omittedForBudget > 0) {
@@ -146,19 +191,13 @@ function describeAgentContext(
 	const header = `Additional context from another agent (${getSessionDisplayName(session)}; ${getAgentDisplayName(
 		session.toolType
 	)}; working directory ${session.cwd || session.projectRoot}):`;
-	return [header, ...disclosures, injected.text].join('\n\n');
-}
-
-interface MergeSide {
-	session: Session;
-	logs: LogEntry[];
+	return [header, ...disclosures, text].join('\n\n');
 }
 
 /**
  * What a new merged agent is told about the two conversations. Its tab shows
  * them, but its provider session starts empty, so this goes with the agent's
- * first message. Each side gets half the budget plus whatever the other side
- * leaves unused, so a long conversation cannot push the other one out.
+ * first message. The two sides share the budget (`shareBudget()`).
  *
  * `groomedLogs` is the one summary grooming made of both sides, when it ran.
  */
@@ -178,14 +217,17 @@ function describeMergedContext(
 		return text ? `Additional context merged from ${names.join(' and ')}:\n\n${text}` : undefined;
 	}
 
-	const sizeOf = ({ session, logs }: MergeSide) =>
-		formatLogsForContextInjection(logs, { sourceAgentType: session.toolType }).estimatedTokens;
-	const describe = (side: MergeSide, other: MergeSide) =>
-		describeAgentContext(side.session, side.logs, {
-			...budget,
-			maxTokens: Math.max(Math.floor(budget.maxTokens / 2), budget.maxTokens - sizeOf(other)),
-		});
-	const parts = [describe(source, target), describe(target, source)].filter(Boolean);
+	const sizeOf = ({ session, logs, waiting }: MergeSide) =>
+		formatSide(session, waiting ? [...logs, waiting] : logs).estimatedTokens;
+	const [sourceBudget, targetBudget] = shareBudget(
+		budget.maxTokens,
+		sizeOf(source),
+		sizeOf(target)
+	);
+	const parts = [
+		describeAgentContext(source, { ...budget, maxTokens: sourceBudget }),
+		describeAgentContext(target, { ...budget, maxTokens: targetBudget }),
+	].filter(Boolean);
 	return parts.length > 0 ? parts.join('\n\n') : undefined;
 }
 
@@ -505,15 +547,17 @@ export function useMergeSession(activeTabId?: string): UseMergeSessionResult {
 
 		try {
 			// Step 1: Validate inputs and get tabs
-			const sourceTab = sourceSession.aiTabs.find((t) => t.id === sourceTabId);
+			const sourceTab = withWaitingContext(sourceSession.aiTabs.find((t) => t.id === sourceTabId));
 			if (!sourceTab) {
 				throw new Error('Source tab not found');
 			}
 
 			const resolvedTargetTabId = targetTabId ?? getActiveTab(targetSession)?.id;
-			const targetTab = resolvedTargetTabId
-				? targetSession.aiTabs.find((t) => t.id === resolvedTargetTabId)
-				: getActiveTab(targetSession);
+			const targetTab = withWaitingContext(
+				resolvedTargetTabId
+					? targetSession.aiTabs.find((t) => t.id === resolvedTargetTabId)
+					: getActiveTab(targetSession)
+			);
 			if (!targetTab) {
 				throw new Error('Target tab not found');
 			}
@@ -933,10 +977,16 @@ export function useMergeSessionWithSessions(
 						const mergedLogs =
 							result.mergedLogs ??
 							orderMergedLogs(
-								extractTabContext(sourceTab, getSessionDisplayName(sourceSession), sourceSession)
-									.logs,
-								extractTabContext(targetTab, getSessionDisplayName(targetSession), targetSession)
-									.logs,
+								extractTabContext(
+									withWaitingContext(sourceTab),
+									getSessionDisplayName(sourceSession),
+									sourceSession
+								).logs,
+								extractTabContext(
+									withWaitingContext(targetTab),
+									getSessionDisplayName(targetSession),
+									targetSession
+								).logs,
 								options.preserveTimestamps
 							);
 
@@ -956,8 +1006,16 @@ export function useMergeSessionWithSessions(
 							})),
 						};
 						const pendingMergedContext = describeMergedContext(
-							{ session: sourceSession, logs: sourceTab.logs },
-							{ session: targetSession, logs: targetTab.logs },
+							{
+								session: sourceSession,
+								logs: sourceTab.logs,
+								waiting: waitingContextEntry(sourceTab),
+							},
+							{
+								session: targetSession,
+								logs: targetTab.logs,
+								waiting: waitingContextEntry(targetTab),
+							},
 							result.groomed ? mergedLogs : undefined,
 							resolveMergeContextBudget(newSession, newSession.aiTabs[0])
 						);
@@ -965,6 +1023,7 @@ export function useMergeSessionWithSessions(
 							newSession.aiTabs = newSession.aiTabs.map((tab) => ({
 								...tab,
 								pendingMergedContext,
+								pendingContextInLogs: true,
 							}));
 						}
 
@@ -1035,7 +1094,14 @@ export function useMergeSessionWithSessions(
 						: { maxTokens: MAX_CONTEXT_TOKENS_WARNING, windowKnown: false };
 
 					const sourceName = getSessionDisplayName(sourceSession);
-					const formattedMergedContext = describeAgentContext(sourceSession, logsToInject, budget);
+					const formattedMergedContext = describeAgentContext(
+						{
+							session: sourceSession,
+							logs: logsToInject,
+							waiting: injectGroomed ? undefined : waitingContextEntry(sourceTab),
+						},
+						budget
+					);
 
 					// Create a log entry to show the context was merged
 					const mergeLogEntry: LogEntry = {
@@ -1063,6 +1129,7 @@ export function useMergeSessionWithSessions(
 										...tab,
 										logs: [...tab.logs, mergeLogEntry],
 										pendingMergedContext: formattedMergedContext,
+										pendingContextInLogs: undefined,
 										inputValue: introMessage,
 										autoSendOnActivate: true,
 									};

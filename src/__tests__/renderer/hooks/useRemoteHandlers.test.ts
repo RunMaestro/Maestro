@@ -1026,11 +1026,17 @@ describe('useRemoteHandlers', () => {
 				spawn.mockImplementationOnce(fail);
 
 				await renderAndDispatch(merged(), dispatched);
-
-				expect(spawn).toHaveBeenCalledWith(
-					expect.objectContaining({ prompt: expect.stringContaining('BOTH CONVERSATIONS') })
-				);
+				expect(spawn).toHaveBeenCalledTimes(1);
 				expect(waiting()).toBe('BOTH CONVERSATIONS');
+
+				await act(async () => {
+					await fireRemoteCommand(dispatched);
+				});
+
+				expect(spawn).toHaveBeenCalledTimes(2);
+				const { prompt } = spawn.mock.calls[1][0];
+				expect(prompt.split('BOTH CONVERSATIONS')).toHaveLength(2);
+				expect(waiting()).toBeUndefined();
 			});
 
 			it.each([

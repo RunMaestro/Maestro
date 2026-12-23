@@ -1627,10 +1627,11 @@ describe('sessionStore', () => {
 					...session,
 				}),
 			]);
-			expect(takePendingMergedContext('s1', 't1', 'hello')).toContain('both conversations');
+			const { prompt, taken } = takePendingMergedContext('s1', 't1', 'hello');
+			expect(prompt).toContain('both conversations');
 			expect(contextOf(stored(), 't1')).toBeUndefined();
 			updateSessionWith('s1', whilePending);
-			restorePendingMergedContext('s1', 't1', 'both conversations');
+			restorePendingMergedContext('s1', 't1', taken);
 		};
 
 		it('puts it back on an open tab, and on no other', () => {

@@ -980,6 +980,8 @@ export interface AITab {
 	hasUnread?: boolean; // True when tab has new messages user hasn't seen
 	isAtBottom?: boolean; // True when user is scrolled to bottom of output
 	pendingMergedContext?: string; // Context from merge that needs to be sent with next message
+	/** `logs` already show what `pendingMergedContext` says, so a merge reads it once. Whatever replaces the context clears this. */
+	pendingContextInLogs?: boolean;
 	/** Destination-bound context queued by an inline mid-thread CLI switch (separate from merge context). */
 	pendingProviderHandoff?: {
 		fromProvider: ToolType;

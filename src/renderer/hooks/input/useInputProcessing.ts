@@ -83,7 +83,6 @@ import {
 	mapSessionTab,
 	updateAiTab,
 	updateSessionWith,
-	getSessionAiTab,
 	restorePendingMergedContext,
 	restorePendingProviderHandoff,
 	takePendingMergedContext,
@@ -1859,20 +1858,17 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 								'\n\n---\n\nIMPORTANT: You are in read-only/plan mode. Do NOT write a plan file. Instead, return your plan directly to the user in beautiful markdown formatting.';
 						}
 
-						takenMergedContext = getSessionAiTab(
-							resolvedSessionId,
-							freshActiveTab.id
-						)?.pendingMergedContext;
-						effectivePrompt = takePendingMergedContext(
+						const merged = takePendingMergedContext(
 							resolvedSessionId,
 							freshActiveTab.id,
 							effectivePrompt
 						);
+						takenMergedContext = merged.taken;
 						const handoffResult = takePendingProviderHandoff(
 							resolvedSessionId,
 							freshActiveTab.id,
 							freshSession.toolType,
-							effectivePrompt
+							merged.prompt
 						);
 						effectivePrompt = withMentionTurnNotes(handoffResult.prompt, mentionDispatch);
 						claimedProviderHandoff = handoffResult.claimed;

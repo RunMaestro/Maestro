@@ -122,7 +122,11 @@ ${conversationText}
 					: undefined;
 
 				if (pendingMergedContext) {
-					updateAiTab(sessionId, tabId, (t) => ({ ...t, pendingMergedContext }));
+					updateAiTab(sessionId, tabId, (t) => ({
+						...t,
+						pendingMergedContext,
+						pendingContextInLogs: true,
+					}));
 				}
 
 				// Defer one tick so the store update flushes before processInput reads it.

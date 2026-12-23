@@ -1797,6 +1797,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 						if ('agentSessionId' in tabPatch && tabPatch.agentSessionId !== t.agentSessionId) {
 							next.nativeSessionBinding = undefined;
 						}
+						if ('pendingMergedContext' in tabPatch) next.pendingContextInLogs = undefined;
 						return next;
 					}),
 				});

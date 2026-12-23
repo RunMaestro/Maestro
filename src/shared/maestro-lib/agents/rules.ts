@@ -1379,6 +1379,8 @@ export function applyTabPatch(
 		if (!kind) continue;
 		const value = patch[key];
 		touched += 1;
+		// It described the context being replaced (`AITab.pendingContextInLogs`).
+		if (key === 'pendingMergedContext') delete next.pendingContextInLogs;
 		if (value === null) {
 			delete next[key];
 			continue;

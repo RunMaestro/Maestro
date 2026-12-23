@@ -23,7 +23,6 @@ import {
 	useSessionStore,
 	updateAiTab,
 	updateSessionWith,
-	getSessionAiTab,
 	takePendingMergedContext,
 	restorePendingMergedContext,
 	takePendingProviderHandoff,
@@ -942,8 +941,9 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 
 				// A managed dispatch leaves the context on the tab, as the managed queue does.
 				if (!pianolaDispatchId) {
-					takenMergedContext = getSessionAiTab(sessionId, dispatchTabId)?.pendingMergedContext;
-					agentPrompt = takePendingMergedContext(sessionId, dispatchTabId, agentPrompt);
+					const merged = takePendingMergedContext(sessionId, dispatchTabId, agentPrompt);
+					takenMergedContext = merged.taken;
+					agentPrompt = merged.prompt;
 				}
 				const handoffResult = takePendingProviderHandoff(
 					sessionId,

@@ -52,7 +52,6 @@ import {
 	useSessionStore,
 	selectSessionById,
 	consumePendingProviderHandoff,
-	getSessionAiTab,
 	peekPendingProviderHandoff,
 	restorePendingMergedContext,
 	restorePendingProviderHandoff,
@@ -808,8 +807,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					effectivePrompt = peeked.prompt;
 					managedProviderHandoff = peeked.claimed;
 				} else {
-					takenMergedContext = getSessionAiTab(sessionId, targetTab.id)?.pendingMergedContext;
-					const mergedPrompt = takePendingMergedContext(
+					const merged = takePendingMergedContext(
 						sessionId,
 						targetTab.id,
 						prependNewSessionMessageOnFirstTurn(
@@ -818,11 +816,12 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 							tabAgentSessionId
 						)
 					);
+					takenMergedContext = merged.taken;
 					const handoffResult = takePendingProviderHandoff(
 						sessionId,
 						targetTab.id,
 						session.toolType,
-						mergedPrompt
+						merged.prompt
 					);
 					claimedProviderHandoff = handoffResult.claimed;
 					effectivePrompt = appendAgentNotes(
