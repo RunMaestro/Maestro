@@ -2,7 +2,8 @@
  * Settings style-guide enforcement.
  *
  * These are source-scanning tests, not render tests: they parse the JSX of every
- * file under `src/renderer/components/Settings/` and fail on the style defects
+ * file under `src/renderer/components/Settings/` and check dimming in shared
+ * components mounted by Settings. They fail on the style defects
  * that keep getting reintroduced by copy-paste. See CLAUDE-SETTINGS.md for the
  * rationale and the measured contrast data behind rule 1.
  */
@@ -34,14 +35,13 @@ const MIGRATED_HEADING_SCOPES = [
 /** Every tab root owns the vertical rhythm between its sections, and it is `space-y-5`. */
 const TAB_ROOT_RHYTHM = 'space-y-5';
 
-/**
- * Files that render INTO the Settings tree but live outside it, so the dim-scale
- * rule has to reach them explicitly. Both are font controls the Display tab
- * mounts, and both are where the off-scale `opacity-60` came from.
- */
+/** Settings also mounts these components from outside the Settings directory. */
 const SETTINGS_ADJACENT = [
 	join(RENDERER_COMPONENTS, 'FontConfigurationPanel.tsx'),
 	join(RENDERER_COMPONENTS, 'ui/FontSizeStepper.tsx'),
+	join(RENDERER_COMPONENTS, 'SettingCheckbox.tsx'),
+	join(RENDERER_COMPONENTS, 'NotificationsPanel.tsx'),
+	join(RENDERER_COMPONENTS, 'SpokenNoticesSetting.tsx'),
 ];
 
 function walkTsx(dir: string, out: string[] = []): string[] {
@@ -120,7 +120,7 @@ describe('Settings style guide', () => {
 		it('never combines an opacity utility with theme.colors.textDim on the same element', () => {
 			const offenders: string[] = [];
 
-			for (const file of walkTsx(SETTINGS_ROOT)) {
+			for (const file of [...walkTsx(SETTINGS_ROOT), ...SETTINGS_ADJACENT]) {
 				const src = readFileSync(file, 'utf8');
 				for (const { tag, body, line } of parseJsxTags(src)) {
 					const className = classNameOf(body);
@@ -132,7 +132,7 @@ describe('Settings style guide', () => {
 					if (isDecorativeIcon(tag, className)) continue;
 					if (!/color:\s*theme\.colors\.textDim/.test(body)) continue;
 
-					offenders.push(`  ${file.replace(SETTINGS_ROOT, 'Settings')}:${line} <${tag}>`);
+					offenders.push(`  ${file.replace(RENDERER_COMPONENTS, 'components')}:${line} <${tag}>`);
 				}
 			}
 
@@ -236,13 +236,7 @@ describe('Settings style guide', () => {
 	});
 
 	describe('two dim levels only (CLAUDE-SETTINGS.md rule 4)', () => {
-		// The scale is `opacity-70` for descriptions and `opacity-55` for
-		// micro-notes. `opacity-60` is the value the tree keeps drifting back to,
-		// because it is what a new section gets when someone eyeballs a dim
-		// instead of reading the guide - and at 60 the contrast measurement in
-		// the block below no longer holds. Banning the one wrong value keeps the
-		// guard specific enough to name the fix.
-		it('never uses opacity-60 on text', () => {
+		it('rejects opacity-60 on text and opacity-50 on shared descriptions', () => {
 			const offenders: string[] = [];
 
 			for (const file of [...walkTsx(SETTINGS_ROOT), ...SETTINGS_ADJACENT]) {
@@ -250,7 +244,11 @@ describe('Settings style guide', () => {
 				for (const { tag, body, line } of parseJsxTags(src)) {
 					const className = classNameOf(body);
 					if (className === null) continue;
-					if (!/(?:^|\s)opacity-60(?:\s|$)/.test(className)) continue;
+					// Some tabs still use the old 50% scale. Keep it out of shared
+					// help text while allowing conditional dimming of disabled groups.
+					const fadedDescription =
+						SETTINGS_ADJACENT.includes(file) && /(?:^|\s)opacity-50(?:\s|$)/.test(className);
+					if (!fadedDescription && !/(?:^|\s)opacity-60(?:\s|$)/.test(className)) continue;
 					// A dimmed icon is deliberate de-emphasis of a glyph, not text
 					// on the description scale.
 					if (isDecorativeIcon(tag, className)) continue;
@@ -302,5 +300,24 @@ describe('Settings style guide', () => {
 				).toEqual([]);
 			}
 		);
+
+		it('keeps inline command examples legible inside the translucent help paragraph', () => {
+			const src = readFileSync(join(RENDERER_COMPONENTS, 'NotificationsPanel.tsx'), 'utf8');
+			const examples = parseJsxTags(src).filter(({ tag }) => tag === 'code');
+			expect(examples.length).toBeGreaterThan(0);
+			for (const { body, line } of examples) {
+				const role = body.match(/backgroundColor:\s*theme\.colors\.(\w+)/)?.[1];
+				for (const { id, colors } of Object.values(THEMES)) {
+					// The browser composites both the glyph and its background over the sidebar.
+					const bg = colors[role as keyof typeof colors];
+					if (!bg) throw new Error(`Unknown code background on line ${line}`);
+					const text = transparentize(colors.textMain, colors.bgSidebar, DESCRIPTION_ALPHA);
+					const fill = transparentize(bg, colors.bgSidebar, DESCRIPTION_ALPHA);
+					expect(contrastRatio(text, fill), `${id} on line ${line}`).toBeGreaterThanOrEqual(
+						AA_LARGE_CONTRAST
+					);
+				}
+			}
+		});
 	});
 });
