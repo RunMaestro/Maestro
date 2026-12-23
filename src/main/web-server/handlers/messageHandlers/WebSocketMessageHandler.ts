@@ -305,6 +305,7 @@ export class WebSocketMessageHandler {
 				break;
 
 			case 'send_command':
+			case 'send_command_if_last_message':
 				handleSendCommand(this.ctx, client, message);
 				break;
 

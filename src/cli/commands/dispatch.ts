@@ -37,6 +37,11 @@ export interface DispatchOptions {
 	/** Alias for `queue`. */
 	wait?: boolean;
 	/**
+	 * Deliver only if this is still the target tab's last message, checked by the
+	 * desktop in the same step that writes the prompt. Requires --tab.
+	 */
+	ifLastMessage?: string;
+	/**
 	 * Agent to wake with a real turn when THIS dispatch finishes. The callback is
 	 * correlated to (target agent, target tab) established at dispatch time, so
 	 * other runs of the same agent do not trigger it. Requires --new-tab or --tab.
@@ -335,6 +340,27 @@ export async function runDispatch(
 		};
 	}
 
+	// A guarded prompt answers one message in one tab. A new tab has no such
+	// message; queueing or forcing would deliver it after a newer one.
+	if (options.ifLastMessage !== undefined) {
+		const conflict = options.newTab
+			? '--new-tab'
+			: queue
+				? '--queue'
+				: options.force
+					? '--force'
+					: null;
+		if (conflict || !options.tab || !options.ifLastMessage.trim()) {
+			return {
+				success: false,
+				error: conflict
+					? `--if-last-message cannot be combined with ${conflict} (it delivers now, into an idle tab, or not at all)`
+					: '--if-last-message requires a message id and --tab <id>',
+				code: 'INVALID_OPTIONS',
+			};
+		}
+	}
+
 	// --force is gated by the `allowConcurrentSend` setting. It's off by default
 	// because a second turn in a tab that is already mid-turn interleaves two
 	// responses in one conversation. An idle tab of a busy agent never needs it.
@@ -433,7 +459,14 @@ export async function runDispatch(
 				code?: string;
 			}>(
 				{
-					type: 'send_command',
+					// Its own type, so a desktop without the guard rejects it (UNSUPPORTED)
+					// rather than sending unguarded.
+					...(options.ifLastMessage !== undefined
+						? {
+								type: 'send_command_if_last_message',
+								ifLastMessageId: options.ifLastMessage.trim(),
+							}
+						: { type: 'send_command' }),
 					sessionId: agentId,
 					command: message,
 					inputMode: 'ai',
@@ -570,6 +603,7 @@ const TURN_ONLY_FLAGS: ReadonlyArray<[keyof DispatchOptions, string]> = [
 	['force', '--force'],
 	['queue', '--queue'],
 	['wait', '--wait'],
+	['ifLastMessage', '--if-last-message'],
 	['notifyOnComplete', '--notify-on-complete'],
 	['callbackTab', '--callback-tab'],
 	['callbackPrompt', '--callback-prompt'],

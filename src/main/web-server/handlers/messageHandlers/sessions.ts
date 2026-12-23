@@ -7,6 +7,7 @@
  * list_desktop_sessions, get_session_history.
  */
 
+import { captureException } from '../../../utils/sentry';
 import { AGENT_IDS } from '../../../../shared/agentIds';
 import { readBackgroundField } from '../../../../shared/focusPlacement';
 import type { CreateSessionConfig } from '../../types';
@@ -479,27 +480,41 @@ export function handleGetSessionHistory(
 			? Math.floor(message.tail)
 			: undefined;
 
-	const result = ctx.callbacks.getSessionHistory(tabId, { sinceMs, tail });
-	if (!result) {
-		ctx.send(client, {
-			type: 'session_history_result',
-			success: false,
-			error: `Tab not found: ${tabId}`,
-			code: 'TAB_NOT_FOUND',
-			requestId: message.requestId,
+	ctx.callbacks
+		.getSessionHistory(tabId, { sinceMs, tail })
+		.then((result) => {
+			if (!result) {
+				ctx.send(client, {
+					type: 'session_history_result',
+					success: false,
+					error: `Tab not found: ${tabId}`,
+					code: 'TAB_NOT_FOUND',
+					requestId: message.requestId,
+				});
+				return;
+			}
+			ctx.send(client, {
+				type: 'session_history_result',
+				success: true,
+				tabId: result.tabId,
+				sessionId: result.sessionId,
+				agentId: result.agentId,
+				agentSessionId: result.agentSessionId,
+				projectPath: result.projectPath,
+				messages: result.messages,
+				requestId: message.requestId,
+			});
+		})
+		.catch((error) => {
+			captureException(error instanceof Error ? error : new Error(String(error)), {
+				extra: { area: 'web-server', handler: 'get_session_history', tabId },
+			});
+			ctx.send(client, {
+				type: 'session_history_result',
+				success: false,
+				error: `Failed to read session history: ${error instanceof Error ? error.message : String(error)}`,
+				code: 'COMMAND_FAILED',
+				requestId: message.requestId,
+			});
 		});
-		return;
-	}
-
-	ctx.send(client, {
-		type: 'session_history_result',
-		success: true,
-		tabId: result.tabId,
-		sessionId: result.sessionId,
-		agentId: result.agentId,
-		agentSessionId: result.agentSessionId,
-		projectPath: result.projectPath,
-		messages: result.messages,
-		requestId: message.requestId,
-	});
 }

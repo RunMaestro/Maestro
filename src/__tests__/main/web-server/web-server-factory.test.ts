@@ -1009,6 +1009,8 @@ describe('web-server/web-server-factory', () => {
 		];
 
 		const getCallback = () => {
+			// No window to ask, so the persisted store answers.
+			deps.getMainWindow = vi.fn().mockReturnValue(null);
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer();
 			const setGetSessionHistoryCallback = server.setGetSessionHistoryCallback as ReturnType<
@@ -1017,16 +1019,16 @@ describe('web-server/web-server-factory', () => {
 			return setGetSessionHistoryCallback.mock.calls[0][0];
 		};
 
-		it('returns null when the tab id does not match any open tab', () => {
+		it('returns null when the tab id does not match any open tab', async () => {
 			vi.mocked(mockSessionsStore.get).mockReturnValue(
 				stockSession([{ id: 'log-1', source: 'user', text: 'hi', timestamp: 100 }])
 			);
 
 			const callback = getCallback();
-			expect(callback('tab-bogus')).toBeNull();
+			expect(await callback('tab-bogus')).toBeNull();
 		});
 
-		it('returns the full transcript with derived roles when no filters are passed', () => {
+		it('returns the full transcript with derived roles when no filters are passed', async () => {
 			vi.mocked(mockSessionsStore.get).mockReturnValue(
 				stockSession([
 					{ id: 'log-1', source: 'user', text: 'hi', timestamp: 100 },
@@ -1036,7 +1038,7 @@ describe('web-server/web-server-factory', () => {
 			);
 
 			const callback = getCallback();
-			const result = callback('tab-1');
+			const result = await callback('tab-1');
 
 			expect(result).not.toBeNull();
 			expect(result.tabId).toBe('tab-1');
@@ -1052,7 +1054,7 @@ describe('web-server/web-server-factory', () => {
 			]);
 		});
 
-		it('drops messages at or before --sinceMs (cursor is exclusive)', () => {
+		it('drops messages at or before --sinceMs (cursor is exclusive)', async () => {
 			vi.mocked(mockSessionsStore.get).mockReturnValue(
 				stockSession([
 					{ id: 'log-1', source: 'user', text: 'a', timestamp: 100 },
@@ -1062,7 +1064,7 @@ describe('web-server/web-server-factory', () => {
 			);
 
 			const callback = getCallback();
-			const result = callback('tab-1', { sinceMs: 200 });
+			const result = await callback('tab-1', { sinceMs: 200 });
 
 			// `> sinceMs` (not `>=`) keeps the cursor exclusive so a Discord
 			// bot can reuse the last received timestamp without seeing the
@@ -1071,7 +1073,7 @@ describe('web-server/web-server-factory', () => {
 			expect(result.messages[0].id).toBe('log-3');
 		});
 
-		it('returns an empty array for --tail 0 (the slice(-0) foot-gun)', () => {
+		it('returns an empty array for --tail 0 (the slice(-0) foot-gun)', async () => {
 			// Regression guard for the original `slice(-options.tail)` bug:
 			// `-0 === 0`, so `slice(-0)` returned the full array and `--tail 0`
 			// silently shipped the entire transcript instead of nothing.
@@ -1083,12 +1085,12 @@ describe('web-server/web-server-factory', () => {
 			);
 
 			const callback = getCallback();
-			const result = callback('tab-1', { tail: 0 });
+			const result = await callback('tab-1', { tail: 0 });
 
 			expect(result.messages).toEqual([]);
 		});
 
-		it('returns the last N messages when --tail is positive', () => {
+		it('returns the last N messages when --tail is positive', async () => {
 			vi.mocked(mockSessionsStore.get).mockReturnValue(
 				stockSession([
 					{ id: 'log-1', source: 'user', text: 'a', timestamp: 100 },
@@ -1098,13 +1100,13 @@ describe('web-server/web-server-factory', () => {
 			);
 
 			const callback = getCallback();
-			const result = callback('tab-1', { tail: 2 });
+			const result = await callback('tab-1', { tail: 2 });
 
 			expect(result.messages).toHaveLength(2);
 			expect(result.messages.map((m: { id: string }) => m.id)).toEqual(['log-2', 'log-3']);
 		});
 
-		it('clamps --tail above the transcript length to the full transcript', () => {
+		it('clamps --tail above the transcript length to the full transcript', async () => {
 			vi.mocked(mockSessionsStore.get).mockReturnValue(
 				stockSession([
 					{ id: 'log-1', source: 'user', text: 'a', timestamp: 100 },
@@ -1113,7 +1115,7 @@ describe('web-server/web-server-factory', () => {
 			);
 
 			const callback = getCallback();
-			const result = callback('tab-1', { tail: 99 });
+			const result = await callback('tab-1', { tail: 99 });
 
 			expect(result.messages).toHaveLength(2);
 		});
@@ -1179,7 +1181,7 @@ describe('web-server/web-server-factory', () => {
 			return call.slice(0, -1);
 		};
 
-		it('should return false when mainWindow is null', async () => {
+		it('should refuse when mainWindow is null', async () => {
 			deps.getMainWindow = vi.fn().mockReturnValue(null);
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer();
@@ -1189,7 +1191,7 @@ describe('web-server/web-server-factory', () => {
 
 			const result = await callback('session-1', 'test command');
 
-			expect(result).toBe(false);
+			expect(result).toMatchObject({ accepted: false });
 			expect(logger.warn).toHaveBeenCalled();
 		});
 
@@ -1211,8 +1213,9 @@ describe('web-server/web-server-factory', () => {
 				undefined,
 				undefined,
 				undefined,
+				undefined,
 			]);
-			await expect(resultPromise).resolves.toBe(true);
+			await expect(resultPromise).resolves.toMatchObject({ accepted: true });
 		});
 
 		it('forwards tabId to the renderer so `dispatch --session <tabId>` writes into the requested tab', async () => {
@@ -1233,8 +1236,9 @@ describe('web-server/web-server-factory', () => {
 				undefined,
 				undefined,
 				undefined,
+				undefined,
 			]);
-			await expect(resultPromise).resolves.toBe(true);
+			await expect(resultPromise).resolves.toMatchObject({ accepted: true });
 		});
 
 		it('forwards force=true to the renderer so `dispatch --force` bypasses the renderer busy guard', async () => {
@@ -1255,8 +1259,9 @@ describe('web-server/web-server-factory', () => {
 				true,
 				undefined,
 				undefined,
+				undefined,
 			]);
-			await expect(resultPromise).resolves.toBe(true);
+			await expect(resultPromise).resolves.toMatchObject({ accepted: true });
 		});
 
 		it('forwards images so pasted attachments reach the renderer alongside the prompt', async () => {
@@ -1285,14 +1290,15 @@ describe('web-server/web-server-factory', () => {
 				undefined,
 				images,
 				undefined,
+				undefined,
 			]);
-			await expect(resultPromise).resolves.toBe(true);
+			await expect(resultPromise).resolves.toMatchObject({ accepted: true });
 		});
 
 		// V1 secondary defect: `success` used to mean "an IPC send was issued", so
 		// a dispatch to a tab that does not exist was acknowledged as success.
 		// `success` now means the renderer accepted the command for execution.
-		it('resolves false when the renderer rejects the command (nonexistent target)', async () => {
+		it('refuses when the renderer rejects the command (nonexistent target)', async () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer();
 
@@ -1302,7 +1308,7 @@ describe('web-server/web-server-factory', () => {
 			const resultPromise = callback('session-1', 'test command', 'ai', 'no-such-tab');
 			answerReceipt(false, 'tab-not-found:no-such-tab');
 
-			await expect(resultPromise).resolves.toBe(false);
+			await expect(resultPromise).resolves.toMatchObject({ accepted: false });
 			// Only the reason CODE is logged. The detail half is dropped because
 			// this line is persisted at warn level and a reason can carry remote
 			// input or a path-bearing error string (CWE-532, review of PR #1357).
@@ -1316,7 +1322,7 @@ describe('web-server/web-server-factory', () => {
 			);
 		});
 
-		it('resolves false when no receipt arrives within the window', async () => {
+		it('refuses when no receipt arrives within the window', async () => {
 			vi.useFakeTimers();
 			try {
 				const createWebServer = createWebServerFactory(deps);
@@ -1330,7 +1336,7 @@ describe('web-server/web-server-factory', () => {
 				// channel, or a wedged one. Must not hang the CLI, must not lie.
 				await vi.advanceTimersByTimeAsync(3000);
 
-				await expect(resultPromise).resolves.toBe(false);
+				await expect(resultPromise).resolves.toMatchObject({ accepted: false });
 				expect(logger.warn).toHaveBeenCalledWith(
 					expect.stringContaining('No delivery receipt'),
 					'WebServer'
@@ -1340,7 +1346,7 @@ describe('web-server/web-server-factory', () => {
 			}
 		});
 
-		it('resolves false when the renderer answers with a malformed receipt', async () => {
+		it('refuses when the renderer answers with a malformed receipt', async () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer();
 
@@ -1358,7 +1364,7 @@ describe('web-server/web-server-factory', () => {
 				'sure thing'
 			);
 
-			await expect(resultPromise).resolves.toBe(false);
+			await expect(resultPromise).resolves.toMatchObject({ accepted: false });
 		});
 
 		it('does not log raw command text at info level (info shows length only)', async () => {
@@ -2972,6 +2978,7 @@ describe('web-server/web-server-factory', () => {
 				expect.anything(),
 				expect.anything(),
 				expect.anything(),
+				expect.anything(),
 				expect.anything()
 			);
 			const request = secondaryWebContents.send.mock.calls.find(
@@ -2986,6 +2993,7 @@ describe('web-server/web-server-factory', () => {
 				undefined,
 				undefined,
 				undefined,
+				undefined,
 				expect.any(String),
 			]);
 
@@ -2995,7 +3003,7 @@ describe('web-server/web-server-factory', () => {
 				.mock.calls.find((call) => call[0] === responseChannel)?.[1];
 			responseListener?.({} as never, { accepted: true });
 
-			await expect(resultPromise).resolves.toBe(true);
+			await expect(resultPromise).resolves.toMatchObject({ accepted: true });
 		});
 
 		it('routes tab requests only to the window that owns the session', async () => {

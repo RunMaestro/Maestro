@@ -41,6 +41,7 @@ import type {
 	MarketplaceManifestResult,
 	MarketplaceImportResult,
 	SessionHistoryResult,
+	ExecuteCommandResult,
 	GetSessionHistoryOptions,
 	EnqueueCommandResult,
 	ReadTerminalTabPayload,
@@ -153,8 +154,9 @@ export interface MessageHandlerCallbacks {
 		tabId?: string,
 		force?: boolean,
 		images?: string[],
-		background?: boolean
-	) => Promise<boolean>;
+		background?: boolean,
+		ifLastMessageId?: string
+	) => Promise<ExecuteCommandResult>;
 	switchMode: (
 		sessionId: string,
 		mode: 'ai' | 'terminal',
@@ -461,7 +463,7 @@ export interface MessageHandlerCallbacks {
 	getSessionHistory: (
 		tabId: string,
 		options?: GetSessionHistoryOptions
-	) => SessionHistoryResult | null;
+	) => Promise<SessionHistoryResult | null>;
 }
 
 /**

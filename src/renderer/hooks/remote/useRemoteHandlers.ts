@@ -29,6 +29,10 @@ import { substituteTemplateVariables } from '../../utils/templateVariables';
 import { gitService } from '../../services/git';
 import { captureException } from '../../utils/sentry';
 import { isAgentAlreadyRunningError } from '../../../shared/processErrors';
+import {
+	LAST_MESSAGE_CHANGED_REASON,
+	lastSessionMessageId,
+} from '../../../shared/sessionHistoryMessages';
 import { prependNewSessionMessageOnFirstTurn } from '../../../shared/newSessionMessage';
 import { filterYoloArgs } from '../../utils/agentArgs';
 import { prepareMaestroSystemPrompt } from '../../utils/spawnHelpers';
@@ -165,6 +169,9 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				 *  Forwarded to the agent spawn so AI tabs can render and send
 				 *  them in the prompt, mirroring desktop staged-images. */
 				images?: string[];
+				/** Refuse unless this is still the target tab's last message
+				 *  (`dispatch --if-last-message`). */
+				ifLastMessageId?: string;
 				/** Reply channel for the web server's delivery receipt. Set when the
 				 *  command arrived over `remote:executeCommand`; absent for
 				 *  in-renderer synthetic dispatches. */
@@ -177,6 +184,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				tabId: requestedTabId,
 				force,
 				images,
+				ifLastMessageId,
 				receiptChannel,
 			} = customEvent.detail;
 
@@ -357,6 +365,26 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			}
 			const targetTab = requestedTab ?? getActiveTab(session);
 			const writeTabId = targetTab?.id;
+
+			// `dispatch --if-last-message`: the prompt answers one message, so it must
+			// not land after anything newer. A running turn counts as moved on. Reads
+			// the store, not `targetTab`, because it runs again after the awaits below.
+			const hasMovedOn = (): boolean => {
+				if (ifLastMessageId === undefined) return false;
+				const liveTab = useSessionStore
+					.getState()
+					.sessions.find((s) => s.id === sessionId)
+					?.aiTabs?.find((t) => t.id === writeTabId);
+				return (
+					!liveTab ||
+					liveTab.state === 'busy' ||
+					lastSessionMessageId(liveTab.id, liveTab.logs) !== ifLastMessageId
+				);
+			};
+			if (hasMovedOn()) {
+				reportDelivery(false, LAST_MESSAGE_CHANGED_REASON);
+				return;
+			}
 
 			// Busy guard, decided per TAB. A busy agent only means some tab of it is
 			// working; an idle tab beside it runs its own turn in parallel, the same
@@ -569,6 +597,14 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					session,
 					activeTabId: targetTab?.id,
 				});
+
+				// Last await before the prompt is written into the tab: from here to the
+				// setSessions below nothing yields, so this check and that write are one
+				// step, and a second send answering the same message is refused.
+				if (hasMovedOn()) {
+					reportDelivery(false, LAST_MESSAGE_CHANGED_REASON);
+					return;
+				}
 
 				const remoteImages = images && images.length > 0 ? images : undefined;
 

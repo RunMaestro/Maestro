@@ -10,12 +10,27 @@ import { isImageRef, resolveToDataUrlSync } from '../../storage/session-image-st
 import { findStoredAiTab } from '../../stores/deferred-session-content';
 import type { DesktopTabEntry, DesktopStripTabEntry } from '../../../shared/desktopTabs';
 import { tabStripSlotKeys, tabStripVisibility } from '../../../shared/tabStripMembership';
+import {
+	lastLogTimestamp,
+	toSessionHistoryMessages,
+	type HistoryLog,
+	type LiveTabHistory,
+} from '../../../shared/sessionHistoryMessages';
+import { isWebContentsAvailable } from '../../utils/safe-send';
+import { requestFromRenderer } from './remoteRequest';
+
+/** A busy renderer must not stall a poller; past this the store answers. */
+const LIVE_HISTORY_TIMEOUT_MS = 1500;
 
 export function registerSessionCallbacks(
 	server: WebServer,
-	deps: Pick<WebServerFactoryDependencies, 'sessionsStore' | 'groupsStore' | 'getProcessManager'>
+	deps: Pick<
+		WebServerFactoryDependencies,
+		'sessionsStore' | 'groupsStore' | 'getProcessManager' | 'getMainWindow' | 'getWindowForSession'
+	>
 ): void {
-	const { sessionsStore, groupsStore, getProcessManager } = deps;
+	const { sessionsStore, groupsStore, getProcessManager, getMainWindow, getWindowForSession } =
+		deps;
 
 	// Set up callback for web server to fetch sessions list
 	server.setGetSessionsCallback(() => {
@@ -211,80 +226,52 @@ export function registerSessionCallbacks(
 		return { sessions: entries, tabs: stripTabs };
 	});
 
-	// `maestro-cli session show <tabId>` - return the tab's conversation
-	// history with optional `--since` (poll cursor) and `--tail` (cap)
-	// filters applied here so the CLI never receives more than it asked for.
-	// `LogEntry.source` values map to a coarse `role` for conversational
-	// consumers (Discord bots); the raw `source` is preserved alongside so
-	// callers that want finer detail (tool vs assistant text) can still
-	// discriminate. `stdout` is treated as `assistant` because legacy /
-	// non-AI agent flows store assistant replies under that source.
-	server.setGetSessionHistoryCallback((tabId, options) => {
+	// `maestro-cli session show <tabId>` - return the tab's conversation history,
+	// with `--since` and `--tail` applied before it crosses the wire.
+	//
+	// The live transcript belongs to the renderer; the store trails it by the save
+	// debounce, long enough to miss a whole short turn. So ask the renderer first.
+	// The store still answers for a snoozed tab, a renderer that does not reply,
+	// and a tab a browser client wrote to last (clients do not share transcripts).
+	server.setGetSessionHistoryCallback(async (tabId, options) => {
 		const sessions = sessionsStore.get<StoredSession[]>('sessions', []);
+		let owner: StoredSession | undefined;
+		let storedTab: Record<string, any> | undefined;
 		for (const s of sessions) {
 			// A snoozed tab is out of `aiTabs` but still exists: answering
 			// TAB_NOT_FOUND for it would make a Pianola watcher retire the target.
-			const tab = findStoredAiTab(s, tabId) as Record<string, any> | undefined;
-			if (!tab) continue;
-			const rawLogs = (tab.logs as Array<Record<string, any>> | undefined) ?? [];
-			let logs = rawLogs;
-			if (options?.sinceMs !== undefined) {
-				const cutoff = options.sinceMs;
-				logs = logs.filter((l) => typeof l.timestamp === 'number' && l.timestamp > cutoff);
+			storedTab = findStoredAiTab(s, tabId) as Record<string, any> | undefined;
+			if (storedTab) {
+				owner = s;
+				break;
 			}
-			if (options?.tail !== undefined && options.tail >= 0) {
-				// `slice(-0)` is identical to `slice(0)` (because `-0 === 0`),
-				// which would silently return the full transcript when the
-				// caller asked for zero messages. Compute the start index
-				// explicitly so `tail: 0` yields `[]`.
-				logs = logs.slice(Math.max(logs.length - options.tail, 0));
-			}
-			const messages = logs.map((l) => {
-				const source = typeof l.source === 'string' ? l.source : 'unknown';
-				const tsMs = typeof l.timestamp === 'number' ? l.timestamp : 0;
-				let role: 'user' | 'assistant' | 'system' | 'tool' | 'thinking' | 'error' | 'unknown';
-				switch (source) {
-					case 'user':
-						role = 'user';
-						break;
-					case 'ai':
-					case 'stdout':
-						role = 'assistant';
-						break;
-					case 'thinking':
-						role = 'thinking';
-						break;
-					case 'tool':
-						role = 'tool';
-						break;
-					case 'system':
-						role = 'system';
-						break;
-					case 'error':
-					case 'stderr':
-						role = 'error';
-						break;
-					default:
-						role = 'unknown';
-				}
-				return {
-					id: typeof l.id === 'string' ? l.id : `${tab.id}-${tsMs}`,
-					role,
-					source,
-					content: typeof l.text === 'string' ? l.text : '',
-					timestamp: new Date(tsMs).toISOString(),
-				};
-			});
-			return {
-				tabId,
-				sessionId: tabId,
-				agentId: s.id,
-				agentSessionId: typeof tab.agentSessionId === 'string' ? tab.agentSessionId : null,
-				projectPath: typeof s.cwd === 'string' ? s.cwd : undefined,
-				messages,
-			};
 		}
-		return null;
+		const storedLogs = (storedTab?.logs as HistoryLog[] | undefined) ?? [];
+
+		const targetWindow = (owner && getWindowForSession?.(owner.id)) ?? getMainWindow();
+		const live =
+			targetWindow && isWebContentsAvailable(targetWindow)
+				? await requestFromRenderer<LiveTabHistory | null>(targetWindow, 'remote:readTabHistory', {
+						fallback: null,
+						timeoutMs: LIVE_HISTORY_TIMEOUT_MS,
+						args: [tabId, options ?? {}],
+					})
+				: null;
+		if (live && live.lastTimestamp >= lastLogTimestamp(storedLogs)) {
+			const { agentId, agentSessionId, projectPath, messages } = live;
+			return { tabId, sessionId: tabId, agentId, agentSessionId, projectPath, messages };
+		}
+
+		if (!owner || !storedTab) return null;
+		return {
+			tabId,
+			sessionId: tabId,
+			agentId: owner.id,
+			agentSessionId:
+				typeof storedTab.agentSessionId === 'string' ? storedTab.agentSessionId : null,
+			projectPath: typeof owner.cwd === 'string' ? owner.cwd : undefined,
+			messages: toSessionHistoryMessages(tabId, storedLogs, options),
+		};
 	});
 
 	// Set up callback for web server to fetch single session details

@@ -7,6 +7,7 @@
 
 import { logger } from '../../../utils/logger';
 import { readBackgroundField } from '../../../../shared/focusPlacement';
+import { LAST_MESSAGE_CHANGED_REASON } from '../../../../shared/sessionHistoryMessages';
 import { getDispatchCallbackRegistry } from '../../../dispatch-callbacks';
 import { armDispatchCallback } from './dispatchCallbacks';
 import { noteDispatchDelegation } from './agentDelegation';
@@ -24,6 +25,11 @@ const DEFAULT_CONSULT_TIMEOUT_MS = 10 * 60 * 1000;
 
 /**
  * Handle send_command message - execute command in session
+ *
+ * Also serves `send_command_if_last_message` (`dispatch --if-last-message`),
+ * which must name the message it answers. The guard is its own message type, not
+ * an optional field, so a desktop that predates it rejects the send as unknown
+ * instead of ignoring the field and delivering unguarded.
  */
 export function handleSendCommand(
 	ctx: MessageHandlerContext,
@@ -87,6 +93,14 @@ export function handleSendCommand(
 		return;
 	}
 	const effectiveCommand = command ?? '';
+
+	const guarded = message.type === 'send_command_if_last_message';
+	const ifLastMessageId =
+		guarded && typeof message.ifLastMessageId === 'string' ? message.ifLastMessageId : undefined;
+	if (guarded && (!ifLastMessageId || !requestedTabId)) {
+		reject('A guarded send requires a tab id and a message id', 'INVALID_OPTIONS');
+		return;
+	}
 
 	// Get session details to check state and determine how to handle
 	const sessionDetail = ctx.callbacks.getSessionDetail?.(sessionId);
@@ -165,9 +179,10 @@ export function handleSendCommand(
 				requestedTabId,
 				force,
 				images,
-				background
+				background,
+				ifLastMessageId
 			)
-			.then((success) => {
+			.then(({ accepted: success, reason }) => {
 				if (!success) cancelArmedCallback();
 				ctx.send(client, {
 					type: 'command_result',
@@ -177,11 +192,16 @@ export function handleSendCommand(
 					...(success && sendCallbackId ? { callbackId: sendCallbackId } : {}),
 					...(success
 						? {}
-						: {
-								error:
-									'Maestro declined the dispatch: the target tab is mid-turn (use --queue to wait, or --force with allowConcurrentSend), the tab no longer exists, or the agent cannot take a remote prompt',
-								code: 'DISPATCH_REFUSED',
-							}),
+						: reason === LAST_MESSAGE_CHANGED_REASON
+							? {
+									error: `Nothing was sent: the tab has moved on from message ${ifLastMessageId} (it has a newer message, or a turn is running)`,
+									code: 'LAST_MESSAGE_CHANGED',
+								}
+							: {
+									error:
+										'Maestro declined the dispatch: the target tab is mid-turn (use --queue to wait, or --force with allowConcurrentSend), the tab no longer exists, or the agent cannot take a remote prompt',
+									code: 'DISPATCH_REFUSED',
+								}),
 					requestId: message.requestId,
 				});
 				if (!success) {

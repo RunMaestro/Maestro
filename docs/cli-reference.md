@@ -262,6 +262,7 @@ Dispatch a prompt to an agent in the Maestro desktop app and return its tab/sess
 | `--focus`                         | Switch to and focus the target agent/tab when dispatching (by default dispatch runs in the background without stealing focus)                                                                                                                                                                                  | -       |
 | `--queue`                         | If the target tab is busy, queue the prompt into the execution queue (FIFO) instead of rejecting it; an idle target tab dispatches immediately, even while another tab of the agent is working. Cannot be combined with --new-tab or --force. Returns the queue position.                                      | -       |
 | `--wait`                          | Alias for --queue                                                                                                                                                                                                                                                                                              | -       |
+| `--if-last-message <message-id>`  | Deliver only if this is still the tab's last message (the last `id` from `session show <tab-id> --json`) and no turn is running. Otherwise nothing is sent and the code is LAST_MESSAGE_CHANGED. Requires --tab; cannot be combined with --new-tab, --queue, --force or --shell.                               | -       |
 | `--notify-on-complete <agent-id>` | Wake this agent with a real turn in its live tab when THIS dispatch finishes. Correlated to the dispatched tab, fires exactly once, and waits for a multi-task Auto Run to finish rather than firing per task. Requires --new-tab or --tab.                                                                    | -       |
 | `--callback-tab <id>`             | Specific tab of the --notify-on-complete agent to wake (default: its active AI tab)                                                                                                                                                                                                                            | -       |
 | `--callback-prompt <text>`        | Override the callback prompt body. \{\{DISPATCH_STATUS\}\}, \{\{DISPATCH_TAB_ID\}\}, \{\{DISPATCH_TARGET_ID\}\}, \{\{DISPATCH_OUTPUT\}\}, \{\{DISPATCH_DURATION\}\}, \{\{DISPATCH_TASKS_COMPLETED\}\}, \{\{DISPATCH_TASKS_TOTAL\}\}, \{\{DISPATCH_PROMPT\}\} and \{\{DISPATCH_CALLBACK_ID\}\} are substituted. | -       |
@@ -1597,10 +1598,10 @@ Remove an agent's bookmark
 
 Focus (select) an agent in the Maestro desktop UI
 
-| Option           | Description                          | Default |
-| ---------------- | ------------------------------------ | ------- |
-| `--tab <tab-id>` | Also focus this tab within the agent | -       |
-| `--json`         | Output as JSON (for scripting)       | -       |
+| Option        | Description                                                                  | Default |
+| ------------- | ---------------------------------------------------------------------------- | ------- |
+| `--tab <tab>` | Also focus this AI tab of the agent: its ID, a unique ID prefix, or its name | -       |
+| `--json`      | Output as JSON (for scripting)                                               | -       |
 
 ## `maestro-cli switch-mode <agent-id> <mode>`
 

@@ -7,6 +7,10 @@ import type { AutoRunBroadcastState } from '../../shared/autoRunBroadcast';
 import type { ConfigureAutoRunConfig } from '../../shared/autoRunQueue';
 import type { CueFleetRequest, CueFleetResponse } from '../../shared/cue/fleet-summary';
 import type { DesktopTabEntry } from '../../shared/desktopTabs';
+import type {
+	GetSessionHistoryOptions,
+	SessionHistoryMessage,
+} from '../../shared/sessionHistoryMessages';
 import type { SnoozeCommandRequest, SnoozeCommandResult } from '../../shared/snoozeCommands';
 import type { DraftCommandRequest, DraftCommandResult } from '../../shared/draftCommands';
 import type {
@@ -328,10 +332,17 @@ export type GetSessionDetailCallback = (sessionId: string, tabId?: string) => Se
  */
 export type WriteToSessionCallback = (sessionId: string, data: string) => boolean;
 
+/** The renderer's delivery receipt for one command. */
+export type ExecuteCommandResult = {
+	accepted: boolean;
+	/** Why it was refused, as `code` or `code:detail`. Only the code is safe to log. */
+	reason?: string;
+};
+
 /**
  * Callback type for executing a command through the desktop's existing logic.
  * This forwards the command to the renderer which handles spawn, state, and broadcasts.
- * Returns true if command was accepted (session not busy).
+ * Resolves with the renderer's delivery receipt: accepted, or refused with a reason code.
  * inputMode is optional - if provided, the renderer will use it instead of querying session state.
  * tabId is optional - if provided, the renderer targets that specific tab instead of the active tab.
  * force is optional - if true, bypasses the renderer's own busy-state guard so
@@ -350,8 +361,10 @@ export type ExecuteCommandCallback = (
 	 * (the renderer selects it "for visual feedback"), so the web/mobile client and
 	 * every in-app caller keep focusing exactly as they do now.
 	 */
-	background?: boolean
-) => Promise<boolean>;
+	background?: boolean,
+	/** Refuse unless this is still the tab's last message (`dispatch --if-last-message`). */
+	ifLastMessageId?: string
+) => Promise<ExecuteCommandResult>;
 
 /**
  * Callback type for interrupting a session through the desktop's existing logic.
@@ -1051,22 +1064,7 @@ export type GetCustomCommandsCallback = () => CustomAICommand[];
  */
 export type DesktopSessionEntry = DesktopTabEntry;
 
-/**
- * One message in a session-history response.
- *
- * `role` is a coarse derived label intended for conversational consumers
- * (Discord bots etc.). `source` preserves the raw `LogEntry.source` so callers
- * that need finer detail (e.g. distinguishing tool output from assistant text)
- * can still discriminate.
- */
-export interface SessionHistoryMessage {
-	id: string;
-	role: 'user' | 'assistant' | 'system' | 'tool' | 'thinking' | 'error' | 'unknown';
-	source: string;
-	content: string;
-	/** ISO-8601 timestamp. */
-	timestamp: string;
-}
+export type { SessionHistoryMessage, GetSessionHistoryOptions };
 
 export interface SessionHistoryResult {
 	tabId: string;
@@ -1078,13 +1076,6 @@ export interface SessionHistoryResult {
 	messages: SessionHistoryMessage[];
 }
 
-export interface GetSessionHistoryOptions {
-	/** Drop messages with timestamp ≤ this epoch ms. Use for poll-friendly cursoring. */
-	sinceMs?: number;
-	/** After other filters, keep only the last N messages. */
-	tail?: number;
-}
-
 /** Callback to enumerate all open AI tabs across all desktop agents. */
 export type ListDesktopSessionsCallback = () =>
 	| DesktopSessionEntry[]
@@ -1094,7 +1085,7 @@ export type ListDesktopSessionsCallback = () =>
 export type GetSessionHistoryCallback = (
 	tabId: string,
 	options?: GetSessionHistoryOptions
-) => SessionHistoryResult | null;
+) => Promise<SessionHistoryResult | null>;
 
 /**
  * Callback type for fetching history entries.

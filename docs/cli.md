@@ -202,15 +202,27 @@ Output is always JSON. `sessionId` and `tabId` are the same value, duplicated so
 }
 ```
 
-| Flag             | Description                                                                                                                                                                                                                                      |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `--new-tab`      | Create a fresh AI tab in the target agent and deliver the prompt into it. It runs now, even while another tab of the agent is mid-turn. Mutually exclusive with `-t` and `-f` (a new tab is never mid-turn, so there is nothing to force)        |
-| `--background`   | Leave the view where it is. Already the default with `--new-tab`; without it, suppresses the agent switch                                                                                                                                        |
-| `--focus`        | Move the view to the target after dispatching                                                                                                                                                                                                    |
-| `-t, --tab <id>` | Target an existing tab by id (from a previous `dispatch`). Mutually exclusive with `--new-tab`                                                                                                                                                   |
-| `-f, --force`    | Write into a tab that is itself mid-turn (two answers interleave in one conversation). Gated by `allowConcurrentSend`; errors with code `FORCE_NOT_ALLOWED`. An idle tab of a busy agent needs no `--force`. Cannot be combined with `--new-tab` |
+| Flag                             | Description                                                                                                                                                                                                                                      |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--new-tab`                      | Create a fresh AI tab in the target agent and deliver the prompt into it. It runs now, even while another tab of the agent is mid-turn. Mutually exclusive with `-t` and `-f` (a new tab is never mid-turn, so there is nothing to force)        |
+| `--background`                   | Leave the view where it is. Already the default with `--new-tab`; without it, suppresses the agent switch                                                                                                                                        |
+| `--focus`                        | Move the view to the target after dispatching                                                                                                                                                                                                    |
+| `-t, --tab <id>`                 | Target an existing tab by id (from a previous `dispatch`). Mutually exclusive with `--new-tab`                                                                                                                                                   |
+| `-f, --force`                    | Write into a tab that is itself mid-turn (two answers interleave in one conversation). Gated by `allowConcurrentSend`; errors with code `FORCE_NOT_ALLOWED`. An idle tab of a busy agent needs no `--force`. Cannot be combined with `--new-tab` |
+| `--if-last-message <message-id>` | Deliver only if this is still the tab's last message and no turn is running. Requires `-t`. Cannot be combined with `--new-tab`, `--queue`, `-f` or `--shell`                                                                                    |
 
-Error codes: `INVALID_OPTIONS`, `AGENT_NOT_FOUND`, `FORCE_NOT_ALLOWED`, `MAESTRO_NOT_RUNNING`, `SESSION_NOT_FOUND`, `DISPATCH_REFUSED`, `NEW_TAB_NO_ID`, `COMMAND_FAILED`. `DISPATCH_REFUSED` fires when the desktop declines the prompt, most often because the target tab is mid-turn (use `--queue` to wait for it). `NEW_TAB_NO_ID` fires when the desktop app acknowledges `--new-tab` without returning a tab id, leaving callers nothing to chain follow-up dispatches against. Requires the Maestro desktop app to be running.
+#### Answer one specific message
+
+A tool that reads a tab, asks someone, and sends the answer back must not land that answer on a newer question. Name the message you are answering:
+
+```bash
+LAST=$(maestro-cli session show <tab-id> --tail 1 --json | jq -r '.messages[-1].id')
+maestro-cli dispatch <agent-id> "Yes, use the first one" --tab <tab-id> --if-last-message "$LAST"
+```
+
+If the tab has a newer message, or a turn is running in it, nothing is sent and the command exits 1 with code `LAST_MESSAGE_CHANGED`. The app makes this check in the same step that writes the prompt into the tab, so there is no gap to poll across. Two sends that answer the same message cannot both land.
+
+Error codes: `INVALID_OPTIONS`, `AGENT_NOT_FOUND`, `FORCE_NOT_ALLOWED`, `MAESTRO_NOT_RUNNING`, `SESSION_NOT_FOUND`, `DISPATCH_REFUSED`, `LAST_MESSAGE_CHANGED`, `UNSUPPORTED` (the running app is older than this flag), `NEW_TAB_NO_ID`, `COMMAND_FAILED`. `DISPATCH_REFUSED` fires when the desktop declines the prompt, most often because the target tab is mid-turn (use `--queue` to wait for it). `NEW_TAB_NO_ID` fires when the desktop app acknowledges `--new-tab` without returning a tab id, leaving callers nothing to chain follow-up dispatches against. Requires the Maestro desktop app to be running.
 
 ### Run a Shell Command in an AI Chat (`dispatch --shell`)
 
@@ -441,7 +453,7 @@ To extract just `tabId`s with `jq`: `maestro-cli session list --json | jq '.sess
 
 #### Show Conversation History
 
-Print a tab's conversation log, with optional cursor (`--since`) and cap (`--tail`) filters applied desktop-side so the wire payload stays small even on long conversations.
+Print a tab's live conversation log, including the user message of a turn that is still running, with optional cursor (`--since`) and cap (`--tail`) filters applied desktop-side so the wire payload stays small even on long conversations.
 
 ```bash
 # Default: formatted transcript (header + per-message blocks)

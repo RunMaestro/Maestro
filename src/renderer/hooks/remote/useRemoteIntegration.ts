@@ -4,6 +4,7 @@ import {
 	jumpToAgent,
 	revealAgentInSidebar,
 } from '../../services/agentNavigation';
+import { lastLogTimestamp, toSessionHistoryMessages } from '../../../shared/sessionHistoryMessages';
 import { standaloneAiTabIds } from '../../../shared/tabStripMembership';
 import { startNotificationHistorySync } from '../../stores/notificationStore';
 import { performNotificationInboxAction } from '../../services/notificationInbox';
@@ -357,6 +358,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				force?: boolean,
 				images?: string[],
 				background?: boolean,
+				ifLastMessageId?: string,
 				receiptChannel?: string
 			) => {
 				// Delivery receipt for the web server's `executeCommand` promise.
@@ -449,7 +451,16 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				);
 				window.dispatchEvent(
 					new CustomEvent('maestro:remoteCommand', {
-						detail: { sessionId, command, inputMode, tabId, force, images, receiptChannel },
+						detail: {
+							sessionId,
+							command,
+							inputMode,
+							tabId,
+							force,
+							images,
+							ifLastMessageId,
+							receiptChannel,
+						},
 					})
 				);
 				logger.info('[useRemoteIntegration] Event dispatched successfully');
@@ -1251,6 +1262,25 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			}
 		);
 
+		// Live transcript read for the CLI (`session show`). The persisted store
+		// trails this one by the save debounce, so main asks here first.
+		const unsubscribeReadTabHistory = window.maestro.process.onRemoteReadTabHistory(
+			(tabId, options) => {
+				for (const session of useSessionStore.getState().sessions) {
+					const tab = session.aiTabs?.find((t) => t.id === tabId);
+					if (!tab) continue;
+					return {
+						agentId: session.id,
+						agentSessionId: tab.agentSessionId ?? null,
+						projectPath: session.cwd,
+						messages: toSessionHistoryMessages(tabId, tab.logs, options),
+						lastTimestamp: lastLogTimestamp(tab.logs),
+					};
+				}
+				return null;
+			}
+		);
+
 		// Handle remote "list queue" from the CLI (`queue list`). Read-only snapshot
 		// of the authoritative executionQueue(s) so scripts can inspect what is
 		// pending. Reads the store directly (useSessionStore.getState) so the snapshot
@@ -1341,6 +1371,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			unsubscribeReorderTab();
 			unsubscribeToggleBookmark();
 			unsubscribeEnqueueCommand();
+			unsubscribeReadTabHistory();
 			unsubscribeListQueue();
 			unsubscribeRemoveQueueItem();
 		};

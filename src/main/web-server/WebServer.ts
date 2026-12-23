@@ -1259,7 +1259,8 @@ export class WebServer {
 				tabId?: string,
 				force?: boolean,
 				images?: string[],
-				background?: boolean
+				background?: boolean,
+				ifLastMessageId?: string
 			) =>
 				this.callbackRegistry.executeCommand(
 					sessionId,
@@ -1268,7 +1269,8 @@ export class WebServer {
 					tabId,
 					force,
 					images,
-					background
+					background,
+					ifLastMessageId
 				),
 			switchMode: async (sessionId: string, mode: 'ai' | 'terminal', background?: boolean) =>
 				this.callbackRegistry.switchMode(sessionId, mode, background),

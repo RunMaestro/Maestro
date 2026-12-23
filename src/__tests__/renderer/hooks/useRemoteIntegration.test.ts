@@ -157,6 +157,9 @@ describe('useRemoteIntegration', () => {
 				background?: boolean
 		  ) => void)
 		| undefined;
+	let onRemoteReadTabHistoryHandler:
+		| Parameters<typeof window.maestro.process.onRemoteReadTabHistory>[0]
+		| undefined;
 	let onRemoteListQueueHandler:
 		| ((sessionId: string | undefined, responseChannel: string) => void)
 		| undefined;
@@ -284,6 +287,10 @@ describe('useRemoteIntegration', () => {
 			return () => {};
 		}),
 		sendRemoteEnqueueCommandResponse: vi.fn(),
+		onRemoteReadTabHistory: vi.fn().mockImplementation((handler) => {
+			onRemoteReadTabHistoryHandler = handler;
+			return () => {};
+		}),
 		onRemoteListQueue: vi.fn().mockImplementation((handler) => {
 			onRemoteListQueueHandler = handler;
 			return () => {};
@@ -540,6 +547,7 @@ describe('useRemoteIntegration', () => {
 		onRemoteCrossAgentAskHandler = undefined;
 		onRemoteAgentDelegationHandler = undefined;
 		onRemoteEnqueueCommandHandler = undefined;
+		onRemoteReadTabHistoryHandler = undefined;
 		onRemoteListQueueHandler = undefined;
 		onRemoteRemoveQueueItemHandler = undefined;
 		onRemoteNotifyToastHandler = undefined;
@@ -796,6 +804,7 @@ describe('useRemoteIntegration', () => {
 					undefined,
 					undefined,
 					undefined,
+					undefined,
 					'receipt-1'
 				);
 			});
@@ -819,6 +828,7 @@ describe('useRemoteIntegration', () => {
 					'session-1',
 					'test command',
 					'ai',
+					undefined,
 					undefined,
 					undefined,
 					undefined,
@@ -1778,6 +1788,31 @@ describe('useRemoteIntegration', () => {
 					reason: 'no-ai-tabs',
 				})
 			);
+		});
+	});
+
+	describe('live transcript read (session show)', () => {
+		it('answers from the live store, including a turn that is still running', () => {
+			const tab = createMockTab({
+				id: 'tab-1',
+				state: 'busy',
+				agentSessionId: 'provider-1',
+				logs: [
+					{ id: 'log-1', timestamp: 100, source: 'ai', text: 'Which one?' },
+					{ id: 'log-2', timestamp: 200, source: 'user', text: 'The first' },
+				],
+			});
+			const session = createMockSession({ id: 'session-1', aiTabs: [tab] });
+			useSessionStore.setState({ sessions: [session] });
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+			expect(onRemoteReadTabHistoryHandler?.('tab-1', { tail: 1 })).toMatchObject({
+				agentId: 'session-1',
+				agentSessionId: 'provider-1',
+				messages: [{ id: 'log-2', role: 'user', content: 'The first' }],
+				lastTimestamp: 200,
+			});
+			expect(onRemoteReadTabHistoryHandler?.('tab-elsewhere', {})).toBeNull();
 		});
 	});
 

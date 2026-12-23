@@ -17,6 +17,7 @@ import type {
 	GetSessionDetailCallback,
 	WriteToSessionCallback,
 	ExecuteCommandCallback,
+	ExecuteCommandResult,
 	InterruptSessionCallback,
 	SwitchModeCallback,
 	SelectSessionCallback,
@@ -484,9 +485,10 @@ export class CallbackRegistry {
 		tabId?: string,
 		force?: boolean,
 		images?: string[],
-		background?: boolean
-	): Promise<boolean> {
-		if (!this.callbacks.executeCommand) return false;
+		background?: boolean,
+		ifLastMessageId?: string
+	): Promise<ExecuteCommandResult> {
+		if (!this.callbacks.executeCommand) return { accepted: false, reason: 'not-configured' };
 		return this.callbacks.executeCommand(
 			sessionId,
 			command,
@@ -494,7 +496,8 @@ export class CallbackRegistry {
 			tabId,
 			force,
 			images,
-			background
+			background,
+			ifLastMessageId
 		);
 	}
 
@@ -1235,11 +1238,11 @@ export class CallbackRegistry {
 		return this.callbacks.listDesktopSessions?.() ?? [];
 	}
 
-	getSessionHistory(
+	async getSessionHistory(
 		tabId: string,
 		options?: GetSessionHistoryOptions
-	): SessionHistoryResult | null {
-		return this.callbacks.getSessionHistory?.(tabId, options) ?? null;
+	): Promise<SessionHistoryResult | null> {
+		return (await this.callbacks.getSessionHistory?.(tabId, options)) ?? null;
 	}
 
 	// ============ Setter Methods ============

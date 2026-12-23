@@ -496,8 +496,16 @@ interface MaestroAPI {
 				force?: boolean,
 				images?: string[],
 				background?: boolean,
+				ifLastMessageId?: string,
 				receiptChannel?: string
 			) => void
+		) => () => void;
+		/** Live transcript reads from the CLI (`session show`). Null: tab not held here. */
+		onRemoteReadTabHistory: (
+			callback: (
+				tabId: string,
+				options: import('../shared/sessionHistoryMessages').GetSessionHistoryOptions
+			) => import('../shared/sessionHistoryMessages').LiveTabHistory | null
 		) => () => void;
 		/** Answer a `remote:executeCommand` receipt channel. `accepted: true`
 		 *  means the command reached the spawn/queue logic, not that it

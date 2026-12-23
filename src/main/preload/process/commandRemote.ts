@@ -1,5 +1,9 @@
 import { ipcRenderer } from 'electron';
 import type { AgentDelegationNotice } from '../../../shared/agentDelegation';
+import type {
+	GetSessionHistoryOptions,
+	LiveTabHistory,
+} from '../../../shared/sessionHistoryMessages';
 
 /**
  * Helper to log via the main process logger.
@@ -31,6 +35,7 @@ export function createCommandRemoteApi() {
 				force?: boolean,
 				images?: string[],
 				background?: boolean,
+				ifLastMessageId?: string,
 				receiptChannel?: string
 			) => void
 		): (() => void) => {
@@ -44,6 +49,7 @@ export function createCommandRemoteApi() {
 				force?: boolean,
 				images?: string[],
 				background?: boolean,
+				ifLastMessageId?: string,
 				receiptChannel?: string
 			) => {
 				log('Received remote:executeCommand IPC', {
@@ -57,7 +63,17 @@ export function createCommandRemoteApi() {
 					receiptChannel,
 				});
 				try {
-					callback(sessionId, command, inputMode, tabId, force, images, background, receiptChannel);
+					callback(
+						sessionId,
+						command,
+						inputMode,
+						tabId,
+						force,
+						images,
+						background,
+						ifLastMessageId,
+						receiptChannel
+					);
 				} catch (error) {
 					ipcRenderer.invoke(
 						'logger:log',
@@ -86,6 +102,30 @@ export function createCommandRemoteApi() {
 		): void => {
 			log('Sending remote command receipt', { receiptChannel, accepted, reason });
 			ipcRenderer.send(receiptChannel, { accepted, reason });
+		},
+
+		/**
+		 * Subscribe to live transcript reads from the CLI (`session show`). Answer
+		 * with null for a tab this renderer does not hold.
+		 */
+		onRemoteReadTabHistory: (
+			callback: (tabId: string, options: GetSessionHistoryOptions) => LiveTabHistory | null
+		): (() => void) => {
+			const handler = (
+				_: unknown,
+				tabId: string,
+				options: GetSessionHistoryOptions,
+				responseChannel: string
+			) => {
+				let history: LiveTabHistory | null = null;
+				try {
+					history = callback(tabId, options);
+				} finally {
+					ipcRenderer.send(responseChannel, history);
+				}
+			};
+			ipcRenderer.on('remote:readTabHistory', handler);
+			return () => ipcRenderer.removeListener('remote:readTabHistory', handler);
 		},
 
 		/**

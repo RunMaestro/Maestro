@@ -96,12 +96,13 @@ export function registerCommandCallbacks(
 			tabId?: string,
 			force?: boolean,
 			images?: string[],
-			background?: boolean
+			background?: boolean,
+			ifLastMessageId?: string
 		) => {
 			const targetWindow = resolveSessionWindow(sessionId);
 			if (!targetWindow) {
 				logger.warn('No owning window is available for executeCommand', 'WebServer');
-				return false;
+				return { accepted: false, reason: 'window-unavailable' };
 			}
 
 			// Look up the session to get Claude session ID for logging
@@ -123,7 +124,7 @@ export function registerCommandCallbacks(
 			);
 			if (!isWebContentsAvailable(targetWindow)) {
 				logger.warn('webContents is not available for executeCommand', 'WebServer');
-				return false;
+				return { accepted: false, reason: 'window-unavailable' };
 			}
 			// Wait for the renderer's delivery receipt instead of reporting
 			// success for the mere fact that an IPC send was issued. `success`
@@ -140,7 +141,7 @@ export function registerCommandCallbacks(
 					fallback: { accepted: false, reason: 'renderer-timeout', timedOut: true },
 					timeoutMs: REMOTE_COMMAND_RECEIPT_TIMEOUT_MS,
 					parse: parseRemoteCommandReceipt,
-					args: [sessionId, command, inputMode, tabId, force, images, background],
+					args: [sessionId, command, inputMode, tabId, force, images, background, ifLastMessageId],
 				}
 			);
 			if (!receipt.accepted) {
@@ -151,7 +152,7 @@ export function registerCommandCallbacks(
 					'WebServer'
 				);
 			}
-			return receipt.accepted;
+			return { accepted: receipt.accepted, reason: receipt.reason };
 		}
 	);
 
