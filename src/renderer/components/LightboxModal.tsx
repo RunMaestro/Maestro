@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { Copy, Check, PenLine, Trash2 } from 'lucide-react';
-import { useLayerStack } from '../contexts/LayerStackContext';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
+import { useIsTopLayer } from '../hooks/ui/useIsTopLayer';
+import { useModalLayer } from '../hooks/ui/useModalLayer';
 import { useSwipeNavigation } from '../hooks/ui/useSwipeNavigation';
 import { ConfirmModal } from './ConfirmModal';
 import { useImageAnnotatorStore } from './ImageAnnotator/imageAnnotatorStore';
@@ -39,8 +40,7 @@ export function LightboxModal({
 	const canNavigate = stagedImages.length > 1;
 	const canDelete = Boolean(onDelete);
 	const canAnnotate = Boolean(onUpdateImage);
-	const layerIdRef = useRef<string>();
-	const { registerLayer, unregisterLayer, updateLayerHandler, getTopLayer } = useLayerStack();
+	const isTopLayer = useIsTopLayer(MODAL_PRIORITIES.LIGHTBOX);
 	const openAnnotator = useImageAnnotatorStore((state) => state.openAnnotator);
 	const [copied, setCopied] = useState(false);
 	const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -57,33 +57,10 @@ export function LightboxModal({
 		}
 	};
 
-	// Register layer on mount
-	useEffect(() => {
-		const layerId = registerLayer({
-			type: 'overlay',
-			priority: MODAL_PRIORITIES.LIGHTBOX,
-			blocksLowerLayers: true,
-			capturesFocus: true,
-			focusTrap: 'none',
-			ariaLabel: 'Image Lightbox',
-			onEscape: onClose,
-			allowClickOutside: true,
-		});
-		layerIdRef.current = layerId;
-
-		return () => {
-			if (layerIdRef.current) {
-				unregisterLayer(layerIdRef.current);
-			}
-		};
-	}, [registerLayer, unregisterLayer]);
-
-	// Update handler when onClose changes
-	useEffect(() => {
-		if (layerIdRef.current) {
-			updateLayerHandler(layerIdRef.current, onClose);
-		}
-	}, [onClose, updateLayerHandler]);
+	useModalLayer(MODAL_PRIORITIES.LIGHTBOX, 'Image Lightbox', onClose, {
+		type: 'overlay',
+		focusTrap: 'none',
+	});
 
 	useEffect(() => {
 		// Focus the lightbox when it opens
@@ -129,15 +106,14 @@ export function LightboxModal({
 	// lightbox div has focus, which is lost when the annotator (or any other
 	// transient modal layered above) closes - that leaked Cmd+E to the chat
 	// behind. Capturing on `window` is focus-independent. Guarded by
-	// `getTopLayer` so the lightbox doesn't react while a higher-priority
+	// `isTopLayer` so the lightbox doesn't react while a higher-priority
 	// layer (annotator, etc.) is on top.
 	useEventListener(
 		'keydown',
 		(event) => {
 			const e = event as KeyboardEvent;
 			if (showDeleteConfirm) return;
-			const top = getTopLayer();
-			if (!top || top.id !== layerIdRef.current) return;
+			if (!isTopLayer) return;
 
 			let handled = false;
 			if (e.key === 'ArrowLeft') {

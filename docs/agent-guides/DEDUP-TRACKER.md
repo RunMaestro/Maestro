@@ -103,13 +103,11 @@ Consolidated tracking of all duplicate/dead code in the Maestro codebase. Grep-v
 - **Consolidate:** Migrate remaining prop-drilled `setSessions` single-tab callers once #6 removes their `setSessions` prop-drilling. Top offenders in original scan: `useWizardHandlers.ts` (12), `useInputProcessing.ts` (10), `useTabHandlers.ts` (8), `useAgentListeners.ts` (8), `useInterruptHandler.ts` (6), `useBatchedSessionUpdates.ts` (5)
 - **Estimated savings:** ~300 lines of nested map boilerplate
 
-### 8. Modal registerLayer/unregisterLayer Boilerplate (5 calls in 4 files on rc)
+### 8. Modal registerLayer/unregisterLayer Boilerplate (RESOLVED 2026-12-23)
 
 - **Evidence:** SCAN-BLOCKS.md, "registerLayer/unregisterLayer by File"
-- **Count (2026-12-14):** On `51f5092cef`, 5 manual `registerLayer(` calls remain across 4 non-test files (excluding `useModalLayer.ts` and `LayerStackContext.tsx`): `DocumentGraphView.tsx` (2), `FilePreview.tsx` (1), `LightboxModal.tsx` (1), and `TerminalSearchBar.tsx` (1). `WorktreeConfigModal.tsx` and `MemoryViewer.tsx` were migrated in `278197b2a4`; `useFileTreeFilter.ts` and `useOutputSearchLayer.ts` no longer match.
-- **KEEP:** `renderer/hooks/ui/useModalLayer.ts` (existing hook for modal layers)
-- **Consolidate:** Only the 9 overlay-specific layer registrations in 6 files remain outside `useModalLayer` once #2285 reaches `rc`; the 50-file modal migration is otherwise complete.
-- **Estimated savings:** ~10 lines (remaining modal migration in #2285; ~200 lines already realized)
+- **RESOLVED 2026-12-23:** The last 5 manual `registerLayer(` calls, in `DocumentGraphView.tsx` (2), `FilePreview.tsx`, `LightboxModal.tsx`, and `TerminalSearchBar.tsx`, now use `useModalLayer`. Outside tests, only the hook itself calls `registerLayer`.
+- **KEEP:** `renderer/hooks/ui/useModalLayer.ts` (existing hook for modal and overlay layers)
 
 ### 9. Test Mock Factories - createMockSession (RESOLVED 2026-12-17)
 
@@ -490,4 +488,4 @@ _Last validated: 2026-12-14 against origin/rc (51f5092cef). All 44 headings chec
 
 8. **Extract shared hooks (P2 #17, #18, P3 #36, #37)** - `useFocusAfterRender`, `useEventListener`, and debounce hooks now exist. Remaining work is migrating inline callers and `activeSession` derivations to selectors. Saves ~490 lines.
 
-9. **Finish modal overlay layer migration (P1 #8)** - `useModalLayer` (#8) is down to 5 `registerLayer(` calls in 4 files on `51f5092cef`. #26 (`spawnGroupChatAgent.ts`) and #27 (`src/renderer/stores/utils.ts` `resolve()`) are resolved.
+9. **Modal overlay layer migration (P1 #8)** - Done: every surface registers through `useModalLayer` (#8). #26 (`spawnGroupChatAgent.ts`) and #27 (`src/renderer/stores/utils.ts` `resolve()`) are resolved.

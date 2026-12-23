@@ -38,7 +38,7 @@ import { isImeComposing } from '../../utils/ime';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { requestFileDeletion } from '../../services/fileDeletion';
-import { useLayerStack } from '../../contexts/LayerStackContext';
+import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useClickOutside } from '../../hooks/ui/useClickOutside';
 import { Modal, ModalFooter } from '../ui/Modal';
@@ -523,7 +523,6 @@ export const FilePreview = React.memo(
 			}
 		}, []);
 		const markdownContainerRef = useRef<HTMLDivElement>(null);
-		const layerIdRef = useRef<string>();
 		const cancelButtonRef = useRef<HTMLButtonElement>(null);
 		const scrollSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 		const tocButtonRef = useRef<HTMLButtonElement>(null);
@@ -689,8 +688,6 @@ export const FilePreview = React.memo(
 			file,
 			editorMountCount,
 		]);
-
-		const { registerLayer, unregisterLayer, updateLayerHandler } = useLayerStack();
 
 		// Compute derived values - must be before any early returns but after hooks
 		const language = file ? getLanguageFromFilename(file.name) : '';
@@ -2114,39 +2111,12 @@ export const FilePreview = React.memo(
 		// Register layer on mount - only for overlay mode (not tab mode)
 		// Tab mode: File preview is part of the main panel content, not an overlay
 		// It doesn't need layer registration since it doesn't block keyboard shortcuts or need focus trapping
-		// Note: handleEscapeRequest is intentionally NOT in the dependency array to prevent
-		// infinite re-registration loops when its dependencies (hasChanges, searchOpen) change.
-		// The subsequent useEffect with updateLayerHandler handles keeping the handler current.
-		useEffect(() => {
-			// Skip layer registration entirely in tab mode - tabs are main content, not overlays
-			if (isTabMode) {
-				return;
-			}
-
-			layerIdRef.current = registerLayer({
-				type: 'overlay',
-				priority: MODAL_PRIORITIES.FILE_PREVIEW,
-				blocksLowerLayers: true,
-				capturesFocus: true,
-				focusTrap: 'lenient',
-				ariaLabel: 'File Preview',
-				onEscape: handleEscapeRequest,
-				allowClickOutside: false,
-			});
-
-			return () => {
-				if (layerIdRef.current) {
-					unregisterLayer(layerIdRef.current);
-				}
-			};
-		}, [registerLayer, unregisterLayer, isTabMode]);
-
-		// Update handler when dependencies change (only for overlay mode)
-		useEffect(() => {
-			if (layerIdRef.current && !isTabMode) {
-				updateLayerHandler(layerIdRef.current, handleEscapeRequest);
-			}
-		}, [handleEscapeRequest, updateLayerHandler, isTabMode]);
+		useModalLayer(MODAL_PRIORITIES.FILE_PREVIEW, 'File Preview', handleEscapeRequest, {
+			type: 'overlay',
+			focusTrap: 'lenient',
+			allowClickOutside: false,
+			enabled: !isTabMode,
+		});
 
 		// Click outside to dismiss (same behavior as Escape)
 		// Use delay to prevent the click that opened the preview from immediately closing it

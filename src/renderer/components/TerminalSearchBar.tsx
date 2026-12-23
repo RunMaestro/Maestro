@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import { ChevronUp, ChevronDown, X } from 'lucide-react';
-import { useLayerStack } from '../contexts/LayerStackContext';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
+import { useModalLayer } from '../hooks/ui/useModalLayer';
 import type { Theme } from '../../shared/theme-types';
 import { isImeComposing } from '../utils/ime';
 
@@ -25,9 +25,6 @@ export const TerminalSearchBar = memo(function TerminalSearchBar({
 	const inputRef = useRef<HTMLInputElement>(null);
 	const [query, setQuery] = useState('');
 	const [hasResults, setHasResults] = useState(true);
-	const { registerLayer, unregisterLayer } = useLayerStack();
-	const onCloseRef = useRef(onClose);
-	onCloseRef.current = onClose;
 	const onSearchRef = useRef(onSearch);
 	onSearchRef.current = onSearch;
 
@@ -47,20 +44,13 @@ export const TerminalSearchBar = memo(function TerminalSearchBar({
 	}, [isOpen]);
 
 	// Register with layer stack for Escape handling
-	useEffect(() => {
-		if (isOpen) {
-			const id = registerLayer({
-				type: 'overlay',
-				priority: MODAL_PRIORITIES.SLASH_AUTOCOMPLETE,
-				blocksLowerLayers: false,
-				capturesFocus: false,
-				focusTrap: 'none',
-				allowClickOutside: true,
-				onEscape: () => onCloseRef.current(),
-			});
-			return () => unregisterLayer(id);
-		}
-	}, [isOpen, registerLayer, unregisterLayer]);
+	useModalLayer(MODAL_PRIORITIES.SLASH_AUTOCOMPLETE, undefined, onClose, {
+		type: 'overlay',
+		blocksLowerLayers: false,
+		capturesFocus: false,
+		focusTrap: 'none',
+		enabled: isOpen,
+	});
 
 	// Search as user types
 	const handleQueryChange = (value: string) => {

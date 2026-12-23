@@ -39,7 +39,7 @@ import {
 } from 'lucide-react';
 import { Spinner } from '../ui/Spinner';
 import type { Theme } from '../../types';
-import { useLayerStack } from '../../contexts/LayerStackContext';
+import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { usePersistedPanelWidth } from '../../hooks/ui/usePersistedPanelWidth';
 import { useResizablePanel } from '../../hooks/ui/useResizablePanel';
 import { viewportModalSize } from '../../utils/modalSizing';
@@ -165,22 +165,13 @@ function convertGraphSlice(
 }
 
 function useDismissibleOverlayLayer(active: boolean, dismiss: () => void) {
-	const { registerLayer, unregisterLayer } = useLayerStack();
-	const dismissRef = useRef(dismiss);
-	dismissRef.current = dismiss;
-	useEffect(() => {
-		if (!active) return;
-		const id = registerLayer({
-			type: 'overlay',
-			priority: MODAL_PRIORITIES.DOCUMENT_GRAPH + 1,
-			blocksLowerLayers: false,
-			capturesFocus: false,
-			focusTrap: 'none',
-			allowClickOutside: true,
-			onEscape: () => dismissRef.current(),
-		});
-		return () => unregisterLayer(id);
-	}, [active, registerLayer, unregisterLayer]);
+	useModalLayer(MODAL_PRIORITIES.DOCUMENT_GRAPH + 1, undefined, dismiss, {
+		type: 'overlay',
+		blocksLowerLayers: false,
+		capturesFocus: false,
+		focusTrap: 'none',
+		enabled: active,
+	});
 }
 
 function ToolbarPillButton({
@@ -649,8 +640,6 @@ export function DocumentGraphView({
 	const previewContentRef = useRef<HTMLDivElement>(null);
 	const [graphDimensions, setGraphDimensions] = useState({ width: 800, height: 600 });
 
-	// Layer stack for escape handling
-	const { registerLayer, unregisterLayer } = useLayerStack();
 	const onCloseRef = useRef(onClose);
 	onCloseRef.current = onClose;
 
@@ -1699,33 +1688,19 @@ export function DocumentGraphView({
 	 * Register preview panel with layer stack when open.
 	 * Escape closes the preview and returns focus to the graph.
 	 */
-	useEffect(() => {
-		if (previewFile || previewLoading || previewError) {
-			const id = registerLayer({
-				type: 'overlay',
-				priority: MODAL_PRIORITIES.DOCUMENT_GRAPH + 1,
-				blocksLowerLayers: false,
-				capturesFocus: true,
-				focusTrap: 'lenient',
-				allowClickOutside: true,
-				onEscape: () => {
-					handlePreviewClose();
-					// Return focus to the mind map container
-					requestAnimationFrame(() => {
-						mindMapContainerRef.current?.focus();
-					});
-				},
-			});
-			return () => unregisterLayer(id);
-		}
-	}, [
-		previewFile,
-		previewLoading,
-		previewError,
-		registerLayer,
-		unregisterLayer,
-		handlePreviewClose,
-	]);
+	const handlePreviewEscape = useCallback(() => {
+		handlePreviewClose();
+		// Return focus to the mind map container
+		requestAnimationFrame(() => {
+			mindMapContainerRef.current?.focus();
+		});
+	}, [handlePreviewClose]);
+	useModalLayer(MODAL_PRIORITIES.DOCUMENT_GRAPH + 1, undefined, handlePreviewEscape, {
+		type: 'overlay',
+		blocksLowerLayers: false,
+		focusTrap: 'lenient',
+		enabled: !!(previewFile || previewLoading || previewError),
+	});
 
 	/**
 	 * Focus the preview content area when preview file loads.
