@@ -30,6 +30,10 @@ export function createMockMaestro() {
 			evaluate: vi.fn().mockResolvedValue({ action: 'off' }),
 			release: vi.fn(),
 		},
+		// No reply declines anything unless a test says so.
+		refusalCheck: {
+			evaluate: vi.fn().mockResolvedValue({ status: 'clear', reason: 'no-pattern' }),
+		},
 		delegationSummary: {
 			write: vi.fn().mockResolvedValue({ status: 'off' }),
 		},

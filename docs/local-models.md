@@ -313,7 +313,7 @@ Sometimes a model declines a message its safeguards flag by mistake. With **Side
 
 1. It waits for the refused turn to end.
 2. It deletes your message and the refusal, from the tab and from the agent's own session, so the refusal does not color the rest of the conversation.
-3. It asks the **Refusal model** the same message. Your message and the Refusal model's reply are drawn in their own color, as one pair. Your message carries a marker, **Asked ... instead**, that names the model that refused and the model that answered, and the reply's model pills name the Refusal model.
+3. It asks the **Refusal model** the same message, with the conversation or the [relevant part of it](#what-the-refusal-model-gets). Your message and the Refusal model's reply are drawn in their own color, as one pair. Your message carries a marker, **Asked ... instead**, that names the model that refused and the model that answered, and the reply's model pills name the Refusal model.
 4. Your next message goes to the tab's own model again. Nothing has to be switched back, because the tab never left it.
 
 The switch is off by default and does nothing until you pick a Refusal model. Pick one that differs from the model your agents run on.
@@ -326,7 +326,7 @@ maestro-cli settings get refusalSideStepEnabled
 
 What to know:
 
-- **It works with Claude Code agents.** Maestro acts on the refusal signal the provider sends, never on the wording of a reply, and Claude Code is the provider that sends one Maestro reads.
+- **It works with Claude Code agents.** This automatic path acts on the refusal signal the provider sends, never on the wording of a reply, and Claude Code is the provider that sends one Maestro reads. A refusal written into an ordinary reply gets [an offer instead](#a-step-declined-inside-a-reply).
 - **Claude Code has a fallback of its own**, which picks the model for you and stays on it for the rest of the session. While side-stepping is on, Maestro turns that off for the turns it can side-step. In the interactive (TUI) token mode it stays on, and Claude Code's own fallback answers first.
 - **Another provider as the Refusal model** needs the conversation translated first. If that translation wants your review, the message waits in the queue and its card says so.
 - **A message is asked again once.** If the Refusal model declines too, you see its refusal.
@@ -337,6 +337,44 @@ What to know:
 ```bash
 maestro-cli logs --context Refusal              # every refusal and what Maestro did with it
 maestro-cli logs --context Refusal --since 1d
+```
+
+#### What the Refusal model gets
+
+A second setting in the same row, **What the Refusal model gets**, decides how much of the conversation goes along:
+
+- **Whole conversation if it fits** (default). The Refusal model continues the whole session when that takes at most half of its context window. When it does not fit, it gets the relevant part. For a model on one of your servers, Maestro reads the window the server reports.
+- **Relevant part only**. Every side-step sends the relevant part.
+
+The relevant part is the newest exchange plus the earlier messages that share the most words with your message, in order, with a mark where messages were left out. It holds up to 15% of the model's window and never more than 16K tokens. Tool output is not in it. Passwords, keys, card data, and 1Password, Bitwarden and one-time-secret links are removed first. A password written as an ordinary word is not recognized.
+
+A whole conversation goes as it is, with nothing removed. If your Refusal model is a cloud model and your chats hold secrets, pick **Relevant part only**.
+
+A turn that got the relevant part runs in a session of its own. The tab keeps its session, and your next message tells the tab's own model what was asked and answered in between.
+
+```bash
+maestro-cli settings set refusalSideStepContext relevant   # or auto
+```
+
+#### A step declined inside a reply
+
+A model can do most of the work and decline one step in plain words. The provider sends no signal for that, so Maestro looks for it in two stages, on every finished turn of a chat tab, whatever its provider:
+
+1. A list of phrases, such as "I won't" or "you'll need to do this yourself", is matched against the final reply. Quoted text and code do not count. Most replies match nothing, and no model reads them.
+2. The **Refusal check** task reads the ones that match and says whether a step was declined, and which.
+
+If one was, a card under the reply names the step. Nothing is deleted and nothing is sent. **Ask ...** opens a preview of the exact text the Refusal model gets, with secrets removed, and **Send** sends it. The message asks for that step alone and says the rest is done, so finished work is not repeated.
+
+- **The check runs on this computer only.** It needs a downloaded model, or a model your own Ollama or LM Studio runs here. With a cloud model, a server on another machine, or no model at all, no card is shown. The reason is in the log.
+- **The phrases are English.** A refusal in another language gets no card.
+- **Not covered:** agents hosted on another Maestro, Auto Run tasks, group chats, and Cue runs without a tab.
+- Each check is logged under `Refusal` with the phrases that matched and the verdict, never the text of the reply.
+
+```bash
+maestro-cli tab refusals                 # the declined steps of the active tab
+maestro-cli tab refusals preview         # what would be sent; sends nothing
+maestro-cli tab refusals ask [step-id]   # send it
+maestro-cli tab refusals dismiss [step-id]
 ```
 
 ### The tasks
@@ -361,6 +399,7 @@ maestro-cli logs --context Refusal --since 1d
 | Computer History digests        | Two    | Text generation                    | Housekeeping model | Writes the 15-minute digests and 6-hour roll-ups of [Computer History](./computer-history#digests-optional) while its digest source is the local model.                            |
 | Director's Notes                | Two    | Text generation                    | Agent model        | Writes the [Director's Notes](./director-notes#ai-overview) AI Overview synopsis while its **Written by** setting is the local model.                                              |
 | Auto Drive                      | Two    | Text generation                    | Housekeeping model | Reads a finished turn against the agent's [Auto Drive](./general-usage#auto-drive) instructions and answers it for you when they say how. An agent can name its own model instead. |
+| Refusal check                   | Two    | Text generation                    | Housekeeping model | Reads a reply that looks like it declined a step and says which one, for the [offer to ask the Refusal model](#a-step-declined-inside-a-reply). Runs on this computer only.        |
 | Delegation summaries            | Two    | Text generation                    | Housekeeping model | Writes the [card that closes a chat's hand-offs](./agent-delegation#the-closing-summary) to other agents: who was involved, what each got done, and what still needs you.          |
 | Local judge                     | One    | Text generation                    | Off                | The text model the System One local judge answers on: yes or no, pick one, or rate on a rubric. Its answers are not calibrated.                                                    |
 

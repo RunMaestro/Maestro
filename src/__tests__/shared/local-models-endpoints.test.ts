@@ -11,6 +11,7 @@ import {
 	removeLocalModelEndpoint,
 	updateLocalModelEndpoint,
 	endpointBaseUrlProblem,
+	endpointModelRunsHere,
 	endpointServesAnthropicMessages,
 	LOCAL_MODEL_ENDPOINT_KINDS,
 	LOCAL_MODEL_ENDPOINT_KIND_LABELS,
@@ -388,5 +389,18 @@ describe('the built-in Maestro model server endpoint', () => {
 				message: expect.stringContaining('maestro-cli models server'),
 			});
 		}
+	});
+});
+
+describe('endpointModelRunsHere', () => {
+	it.each([
+		['http://127.0.0.1:11434', 'qwen3-coder:30b', true],
+		['http://localhost:1234/v1', 'local-model', true],
+		['http://127.0.0.1:11434', 'glm-5.3:cloud', false],
+		['http://127.0.0.1:11434', 'gpt-oss:120b-cloud', false],
+		['http://192.168.1.5:11434', 'qwen3', false],
+		['https://api.example.com/v1', 'gpt', false],
+	])('%s running %s: %s', (baseUrl, model, here) => {
+		expect(endpointModelRunsHere({ baseUrl }, model)).toBe(here);
 	});
 });

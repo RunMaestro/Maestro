@@ -53,6 +53,16 @@ describe('planRefusalSideStep', () => {
 		});
 	});
 
+	it('launches an endpoint model at the window its server reports', () => {
+		const slot = { type: 'endpoint', endpointId: 'ep', model: 'big:cloud' } as const;
+		const windowOf = (reported?: number) => {
+			const plan = planRefusalSideStep(map(slot), CLAUDE_OPUS, reported);
+			return plan.ok && refusalTargetContextWindow(plan.target);
+		};
+		expect(windowOf()).toBe(40_960);
+		expect(windowOf(1_048_576)).toBe(1_048_576);
+	});
+
 	it('does nothing until a Refusal model is picked', () => {
 		expect(planRefusalSideStep(DEFAULT_MODEL_MAP, CLAUDE_OPUS)).toMatchObject({
 			ok: false,

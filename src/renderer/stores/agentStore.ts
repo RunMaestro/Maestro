@@ -51,6 +51,7 @@ import type {
 import { buildSnapshotKey } from '../../shared/agentCapabilities';
 import { resolveTabPermissionMode } from '../../shared/agentMetadata';
 import { prependNewSessionMessageOnFirstTurn } from '../../shared/newSessionMessage';
+import { redactForModel } from '../../shared/relevantContext';
 import { isAgentAlreadyRunningError } from '../../shared/processErrors';
 import { isBridgeNotSentError } from '../../shared/bridgeError';
 import { requestWebBridgeReconcile } from '../services/webBridgeReconcile';
@@ -562,7 +563,8 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 		const provider = item.turnSettings?.provider ?? resolveTabProvider(targetTab, session);
 		const translationTabId = targetTab.id;
 		try {
-			if (!item.crossAgentOnly)
+			// A detached turn carries its own context, so the conversation is not translated for it.
+			if (!item.crossAgentOnly && !item.detachedSession)
 				await prepareProviderTranslationForSend(sessionId, targetTab.id, provider);
 			const fresh = getSession(sessionId);
 			if (!fresh) throw new Error('Agent removed before sending');
@@ -574,6 +576,8 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 			session = projected.agent;
 			targetTab = projected.tab;
 			if (!targetTab) throw new Error('Target tab removed before sending');
+			// Projected for launch only, like the provider above: the tab keeps its session.
+			if (item.detachedSession) targetTab = { ...targetTab, agentSessionId: null };
 		} catch (error) {
 			const deferred = error instanceof TranslationSendHeldError && error.deferred;
 			const targetRunning =
@@ -863,7 +867,12 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 						// Non-fatal: fall back to current value if prompt bridge is unavailable
 					}
 				}
-				const messagePrompt = isImageOnlyMessage ? DEFAULT_IMAGE_ONLY_PROMPT : item.text!;
+				// A detached turn is one the user was told goes out without secrets.
+				const messagePrompt = isImageOnlyMessage
+					? DEFAULT_IMAGE_ONLY_PROMPT
+					: item.detachedSession
+						? redactForModel(item.text!).text
+						: item.text!;
 				// `agentContext` is agent-only text the transcript never shows (a
 				// released consult hold carries the replies verbatim in it), and
 				// `agentNotes` (a Federation sender's `@mention` notes) goes behind.
@@ -886,6 +895,13 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					);
 					effectivePrompt = peeked.prompt;
 					managedProviderHandoff = peeked.claimed;
+				} else if (item.detachedSession) {
+					// Context waiting for the tab's own model stays for the tab's own model.
+					effectivePrompt = prependNewSessionMessageOnFirstTurn(
+						withTurnAgentText(messagePrompt, { agentContext: item.agentContext }),
+						session.newSessionMessage,
+						null
+					);
 				} else {
 					const mergedPrompt = takePendingMergedContext(
 						sessionId,

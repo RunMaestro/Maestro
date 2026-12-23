@@ -81,6 +81,7 @@ const AGENT_PATH_TASKS: LocalModelTaskId[] = [
 ];
 /** System Two tasks that follow a Model Map slot but have no provider path of their own. */
 const MODEL_ONLY_MAP_TASKS: LocalModelTaskId[] = [
+	'refusal-check',
 	'git-drafts',
 	'spoken-notices',
 	'token-proxy',
@@ -131,6 +132,7 @@ describe('LOCAL_MODEL_TASKS registry', () => {
 			'history-digests',
 			'directors-notes',
 			'auto-drive',
+			'refusal-check',
 			'delegation-summary',
 			'local-judge',
 		]);
@@ -166,6 +168,7 @@ describe('LOCAL_MODEL_TASKS registry', () => {
 			'history-digests',
 			'directors-notes',
 			'auto-drive',
+			'refusal-check',
 			'delegation-summary',
 			'local-judge',
 		] as const) {
@@ -229,6 +232,7 @@ describe('LOCAL_MODEL_TASKS registry', () => {
 			'token-proxy',
 			'history-digests',
 			'auto-drive',
+			'refusal-check',
 			'delegation-summary',
 		]);
 	});
@@ -681,6 +685,7 @@ describe('Model Map inheritance', () => {
 			'history-digests',
 			'directors-notes',
 			'auto-drive',
+			'refusal-check',
 			'delegation-summary',
 		]);
 		expect(
@@ -698,6 +703,7 @@ describe('Model Map inheritance', () => {
 			'history-digests',
 			'directors-notes',
 			'auto-drive',
+			'refusal-check',
 			'delegation-summary',
 		]);
 		// Only the slot a task follows counts: a model on the Housekeeping slot
@@ -711,6 +717,7 @@ describe('Model Map inheritance', () => {
 			'token-proxy',
 			'history-digests',
 			'auto-drive',
+			'refusal-check',
 			'delegation-summary',
 		]);
 	});
@@ -768,6 +775,7 @@ describe('tasksForSystem', () => {
 			'history-digests',
 			'directors-notes',
 			'auto-drive',
+			'refusal-check',
 			'delegation-summary',
 		]);
 	});

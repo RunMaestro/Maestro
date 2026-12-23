@@ -12,6 +12,7 @@
 
 import type React from 'react';
 import { CornerDownRight } from 'lucide-react';
+import { formatCountNoun } from '../../shared/formatters';
 import type { LogEntry, Theme } from '../types';
 
 /** The side-step color: the pair it marks is drawn in the same hue. */
@@ -35,6 +36,13 @@ export function RefusalSideStepCard({
 		record.category ? ` (${record.category.replace(/_/g, ' ')})` : ''
 	}.`;
 
+	const { excerpt } = record;
+	const sent = excerpt
+		? ` It got the relevant part: ${formatCountNoun(excerpt.included, 'message')}, ${excerpt.omitted} left out${
+				excerpt.redacted ? ', secrets removed' : ''
+			}.`
+		: '';
+
 	return (
 		<div
 			className="inline-flex max-w-full items-center gap-2 px-2.5 py-1 rounded-full border text-xs select-none"
@@ -51,6 +59,7 @@ export function RefusalSideStepCard({
 			</span>
 			<span className="min-w-0 truncate" style={{ color: theme.colors.textDim }}>
 				{detail}
+				{sent}
 			</span>
 		</div>
 	);

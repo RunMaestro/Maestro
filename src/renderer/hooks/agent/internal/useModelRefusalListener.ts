@@ -9,11 +9,16 @@
  * a chat tab's turn qualifies: an Auto Run task's process owns no tab.
  */
 
+import { useEffect } from 'react';
+
+import { followRefusalModelWindow } from '../../../services/refusalModelWindow';
 import { scheduleRefusalSideStep } from '../../../stores/retryStore';
 import { parseSessionId } from '../../../utils/sessionIdParser';
 import { useOwnedProcessEvent } from './useOwnedSessionGate';
 
 export function useModelRefusalListener(): void {
+	// A refusal is handled at once, so the Refusal model's window is read ahead.
+	useEffect(followRefusalModelWindow, []);
 	useOwnedProcessEvent(
 		'onModelRefusal',
 		(sessionId, refusal) => {

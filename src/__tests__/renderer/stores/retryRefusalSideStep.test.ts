@@ -37,6 +37,7 @@ import { createMockSession } from '../../helpers/mockSession';
 import { createMockAITab } from '../../helpers/mockTab';
 import { logger } from '../../../renderer/utils/logger';
 import { REFUSAL_LOG_CONTEXT } from '../../../shared/modelRefusal';
+import { __resetRefusalModelWindows } from '../../../renderer/services/refusalModelWindow';
 import type { AgentError, LogEntry, QueuedItem, Session } from '../../../renderer/types';
 
 const NOW = 1_700_000_000_000;
@@ -239,6 +240,7 @@ describe('automatic refusal side-stepping', () => {
 			.filter(([, context]) => context === REFUSAL_LOG_CONTEXT)
 			.map(([message]) => message);
 		expect(steps).toEqual([
+			'Asking with the whole conversation',
 			'Side-stepping a refusal once the turn ends',
 			'Refused exchange removed; asking the Refusal model',
 		]);
@@ -385,21 +387,68 @@ describe('the Refusal model must hold the conversation', () => {
 	}
 
 	beforeEach(() => {
-		useSettingsStore.setState({ modelMap: { ...DEFAULT_MODEL_MAP, refusal: SMALL_SOURCE } });
+		__resetRefusalModelWindows();
+		useSettingsStore.setState({
+			modelMap: { ...DEFAULT_MODEL_MAP, refusal: SMALL_SOURCE },
+			refusalSideStepContext: 'auto',
+		});
 	});
 
-	it('refuses to resume a session too big for the Refusal model, naming both windows', () => {
+	it('sends only the relevant part of a session too big for it, in a session of its own', async () => {
 		lastTurnUsed(45_500);
-		const decision = decideRefusalSideStep(SESSION, TAB, queuedItem(), REFUSAL);
-		expect(decision.kind).toBe('blocked');
-		expect(decision.kind === 'blocked' && decision.message).toMatch(
-			/45\.5K tokens of its 200K window.*Refusal model's 40K window/
+		expect(refuse(queuedItem({ agentContext: 'Backend said: PASSWORD=hunter2hunter2' }))).toBe(
+			true
 		);
+		noteFailedTurnExited(SESSION, TAB);
+		await vi.advanceTimersByTimeAsync(0);
 
-		// Through the recovery: nothing is deleted or sent, and the user is told why.
-		expect(refuse()).toBe(false);
-		expect(deleteMessagePair()).not.toHaveBeenCalled();
-		expect(toasts()).toEqual([expect.stringMatching(/too much for the Refusal model/)]);
+		expect(dispatched[0]).toMatchObject({
+			text: 'explain',
+			refusalReask: true,
+			detachedSession: true,
+			agentContext: expect.stringMatching(/User: hello\n\nAgent: hi[\s\S]*Backend said/),
+		});
+		// The refusal and the refused message are not context, and secrets stay here.
+		expect(dispatched[0].agentContext).not.toMatch(/Refused\.|User: explain|hunter2/);
+		// The tab keeps the session the whole conversation is in.
+		expect(tab().agentSessionId).toBe(PROVIDER_SESSION);
+		expect(tab().logs.at(-1)!.refusalSideStep).toMatchObject({
+			excerpt: { included: 2, omitted: 0, redacted: false },
+		});
+		expect(info).toHaveBeenCalledWith(
+			'Asking with the relevant part',
+			REFUSAL_LOG_CONTEXT,
+			expect.objectContaining({
+				why: expect.stringMatching(/45\.5K tokens of its 200K window.*Refusal model's 40K window/),
+			})
+		);
+	});
+
+	it('sends only the relevant part of any session when the user chose that', () => {
+		useSettingsStore.setState({ refusalSideStepContext: 'relevant' });
+		lastTurnUsed(12_000);
+		expect(decideRefusalSideStep(SESSION, TAB, queuedItem(), REFUSAL)).toMatchObject({
+			kind: 'go',
+			step: { excerpt: expect.stringContaining('User: hello') },
+		});
+	});
+
+	it('resumes a big session once the endpoint reports a window that holds it', async () => {
+		vi.mocked(window.maestro.localModels.endpoints.listModels).mockResolvedValue({
+			ok: true,
+			models: [{ id: SMALL_SOURCE.model, contextTokens: 1_048_576 }],
+		} as never);
+		lastTurnUsed(345_000);
+		// The first look finds nothing known and asks the server.
+		decideRefusalSideStep(SESSION, TAB, queuedItem(), REFUSAL);
+		await vi.advanceTimersByTimeAsync(0);
+
+		const decision = decideRefusalSideStep(SESSION, TAB, queuedItem(), REFUSAL);
+		expect(decision).toMatchObject({
+			kind: 'go',
+			step: { settings: { runOn: { contextTokens: 1_048_576 } } },
+		});
+		expect(decision.kind === 'go' && decision.step.excerpt).toBeUndefined();
 	});
 
 	it('still asks again when the session fits', () => {

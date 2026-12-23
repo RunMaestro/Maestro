@@ -32,6 +32,11 @@ vi.mock('../../../../../renderer/services/autoDrive', () => ({
 	autoDriveFinishedTurn: async (...args: unknown[]) => mockAutoDrive(...args),
 }));
 
+const mockCheckDecline = vi.fn();
+vi.mock('../../../../../renderer/services/declinedStep', () => ({
+	checkFinishedTurnForDecline: async (...args: unknown[]) => mockCheckDecline(...args),
+}));
+
 const mockSummarize = vi.fn();
 vi.mock('../../../../../renderer/services/delegationSummary', () => ({
 	summarizeFinishedDelegations: (...args: unknown[]) => mockSummarize(...args),
@@ -272,6 +277,64 @@ describe('useAgentExitListener', () => {
 			mockIsWebDesktop = true;
 			await exit(0);
 			expect(mockAutoDrive).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('the declined-step check', () => {
+		async function exit(code: number, tab = {}, session = {}) {
+			const logs = [
+				{ id: 'u1', timestamp: 1, source: 'user', text: 'Buy it' },
+				{ id: 'r1', timestamp: 2, source: 'ai', text: 'The order is placed.' },
+			];
+			useSessionStore.setState({
+				sessions: [
+					createMockSession({
+						id: 'sess-1',
+						aiTabs: [createMockAITab({ id: 'tab-1', state: 'busy', logs, ...tab } as never)],
+						activeTabId: 'tab-1',
+						state: 'busy',
+						...session,
+					}),
+				],
+			} as any);
+			const deps = makeDeps();
+			deps.processQueuedItemRef.current = vi.fn().mockResolvedValue(undefined) as never;
+			renderHook(() => useAgentExitListener(deps));
+			await act(async () => {
+				await handler!('sess-1-ai-tab-1', code);
+			});
+			return useSessionStore.getState().sessions[0].aiTabs[0];
+		}
+
+		it('reads the turn as it ended, even when the queue goes on at once', async () => {
+			await exit(
+				0,
+				{},
+				{
+					executionQueue: [
+						{ id: 'q1', timestamp: 1, tabId: 'tab-1', type: 'message', text: 'Next' },
+					],
+				}
+			);
+			expect(mockCheckDecline).toHaveBeenCalledTimes(1);
+			const [sessionId, tab] = mockCheckDecline.mock.calls[0];
+			expect(sessionId).toBe('sess-1');
+			expect(tab.logs.map((entry: { id: string }) => entry.id)).toEqual(['u1', 'r1']);
+		});
+
+		it('is not run on a failed turn, or by a browser client', async () => {
+			await exit(1);
+			mockIsWebDesktop = true;
+			await exit(0);
+			expect(mockCheckDecline).not.toHaveBeenCalled();
+		});
+
+		it("hands a detached turn's exchange to the tab's own model, and no other turn's", async () => {
+			const detached = await exit(0, { turnDetached: { agentSessionId: 'side' } });
+			expect(detached.pendingMergedContext).toMatch(
+				/User: Buy it\n\nOther model: The order is placed\./
+			);
+			expect((await exit(0)).pendingMergedContext).toBeUndefined();
 		});
 	});
 

@@ -18,7 +18,12 @@ import type { ProcessSpawnAttempt } from '../../../../main/preload/process/core'
 import type { NativeSessionLaunch } from '../../../../main/process-manager/types';
 import type { NativeSessionBinding } from '../../../../shared/maestro-lib/agents/providerSwap';
 import { matchesNativeSessionBinding } from '../../../services/resumableSession';
-import { mapSessionTab, updateSessionWith, useSessionStore } from '../../../stores/sessionStore';
+import {
+	mapSessionTab,
+	updateAiTab,
+	updateSessionWith,
+	useSessionStore,
+} from '../../../stores/sessionStore';
 import { notifyToast } from '../../../stores/notificationStore';
 import { parseSessionId, isBatchSession } from '../../../utils/sessionIdParser';
 import { getActiveTab } from '../../../utils/tabHelpers';
@@ -173,6 +178,14 @@ export function useAgentSessionIdListener(deps: UseAgentSessionIdListenerDeps): 
 						? (session.aiTabs.find((tab) => tab.id === tabId) ??
 							session.orphanedThinkingTabs?.find((tab) => tab.id === tabId))
 						: getActiveTab(session);
+					// A detached turn's session is not the tab's: noted on the turn, never resumed.
+					if (eventTab?.turnDetached) {
+						updateAiTab(session.id, eventTab.id, (tab) => ({
+							...tab,
+							turnDetached: { agentSessionId },
+						}));
+						return;
+					}
 					const capture = attempts.get(sessionId);
 					// A receipt must never fall through into another provider's legacy path.
 					const isGrokEvent =

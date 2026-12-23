@@ -59,6 +59,11 @@ import {
 	readModelMap,
 	type ModelMap,
 } from '../../shared/local-models/model-map';
+import {
+	asRefusalContextMode,
+	DEFAULT_REFUSAL_CONTEXT_MODE,
+	type RefusalContextMode,
+} from '../../shared/refusalSideStep';
 import { parseHarnessTierDefaults, type HarnessTierDefaults } from '../../shared/modelTiers';
 import { asTokenProxyMode, type TokenProxyMode } from '../../shared/local-models/token-proxy';
 import {
@@ -701,6 +706,10 @@ const corePersistedSettings = createPersistedSettings({
 	userMessageAlignment: persistedSetting<'left' | 'right'>('right'),
 	/** Ask the Refusal model when a chat model refuses (`shared/refusalSideStep.ts`). */
 	refusalSideStepEnabled: false,
+	/** How much of the conversation goes with it (`shared/refusalSideStep.ts`). */
+	refusalSideStepContext: persistedSetting<RefusalContextMode>(DEFAULT_REFUSAL_CONTEXT_MODE, {
+		sanitize: asRefusalContextMode,
+	}),
 	/** Model Map: the Agent and Housekeeping models System Two tasks point at, and the Refusal model. */
 	modelMap: persistedSetting<ModelMap>(DEFAULT_MODEL_MAP, {
 		sanitize: (value) => parseModelMap(value) ?? DEFAULT_MODEL_MAP,

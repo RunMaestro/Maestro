@@ -1509,6 +1509,13 @@ maestro-cli tab pins rename <pin-id> Key decision     # no label restores the ti
 maestro-cli tab pins remove <pin-id>
 maestro-cli tab pins show                             # open the pin panel (moves the view)
 
+# Steps the model declined in a reply (default: the active tab). `ask` sends what
+# `preview` shows to the Refusal model.
+maestro-cli tab refusals                              # list, oldest first
+maestro-cli tab refusals preview [step-id]            # default: the newest open step
+maestro-cli tab refusals ask [step-id]
+maestro-cli tab refusals dismiss [step-id]
+
 # The tab menu's Context items. Each acts on the active tab unless you name one,
 # and prints the tab it produced. Merge and transfer move the transcript verbatim.
 maestro-cli tab compact -a <agent-id>                         # summarize into a new tab

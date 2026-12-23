@@ -12,6 +12,7 @@ import type { LocalModelEndpoint } from '../../shared/local-models/endpoints';
 import type { TokenProxyMode } from '../../shared/local-models/token-proxy';
 import type { LocalModelAssignments } from '../../shared/local-models/tasks';
 import type { ModelMap } from '../../shared/local-models/model-map';
+import type { RefusalContextMode } from '../../shared/refusalSideStep';
 import type { HarnessTierDefaults } from '../../shared/modelTiers';
 import type { SpokenNoticeMode } from '../../shared/spokenNotices';
 import type { QuickChatSettings, QuickChatWindowBounds } from '../../shared/quickChat';
@@ -195,6 +196,7 @@ export interface MaestroSettings {
 	// A chat message the model refused is deleted and asked again on the Model Map's
 	// Refusal model. See src/shared/refusalSideStep.ts.
 	refusalSideStepEnabled: boolean;
+	refusalSideStepContext: RefusalContextMode;
 	// Model Map: the Agent and Housekeeping models System Two tasks point at, and
 	// the Refusal model.
 	// Null until first saved; `readModelMap()` then builds it from the old

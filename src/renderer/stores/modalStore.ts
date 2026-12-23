@@ -350,6 +350,14 @@ export interface DelegationGraphModalData {
 	scope?: DelegationGraphScope;
 }
 
+/** The declined step whose follow-up the preview shows (`services/declinedStep.ts`) */
+export interface DeclinedStepModalData {
+	sessionId: string;
+	tabId: string;
+	/** The offer's transcript entry. */
+	stepId: string;
+}
+
 /** Quit confirmation modal data */
 export interface QuitConfirmModalData {
 	activeTerminalTasks?: string[];
@@ -588,6 +596,7 @@ export type ModalId =
 	// Confirmations
 	| 'confirm'
 	| 'quitConfirm'
+	| 'declinedStep'
 	// Celebrations & Overlays
 	| 'standingOvation'
 	| 'firstRunCelebration'
@@ -780,6 +789,7 @@ export interface ModalDataMap {
 	cueYamlEditor: CueYamlEditorData;
 	delegationGraph: DelegationGraphModalData;
 	quitConfirm: QuitConfirmModalData;
+	declinedStep: DeclinedStepModalData;
 	logViewer: LogViewerModalData;
 }
 

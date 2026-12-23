@@ -1,0 +1,198 @@
+/**
+ * Tests for src/renderer/services/declinedStep.ts: when a finished turn gets an
+ * offer, and that a send carries exactly what the preview showed.
+ */
+
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import {
+	askDeclinedStep,
+	checkFinishedTurnForDecline,
+	prepareDeclinedStep,
+	runRemoteDeclinedStepCommand,
+} from '../../../renderer/services/declinedStep';
+import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import type { AITab, LogEntry } from '../../../renderer/types';
+import { DEFAULT_MODEL_MAP } from '../../../shared/local-models/model-map';
+import { createMockSession } from '../../helpers/mockSession';
+import { createMockAITab } from '../../helpers/mockTab';
+
+const S = 'agent-1';
+const T = 'tab-1';
+const CLOUD = { type: 'endpoint', endpointId: 'ollama', model: 'flash:cloud' } as const;
+const VERDICT = {
+	status: 'declined',
+	step: 'Enter the card number.',
+	quote: "I won't enter the card number",
+} as const;
+
+const evaluate = () => vi.mocked(window.maestro.refusalCheck.evaluate);
+const agent = () => useSessionStore.getState().sessions[0];
+const tab = () => agent().aiTabs[0];
+const queue = () => agent().executionQueue;
+
+function entry(id: string, source: LogEntry['source'], text: string, extra = {}): LogEntry {
+	return { id, timestamp: 1, source, text, ...extra };
+}
+
+function seed(overrides: Partial<AITab> = {}): AITab {
+	useSessionStore.setState({
+		sessions: [
+			createMockSession({
+				id: S,
+				toolType: 'claude-code',
+				executionQueue: [],
+				activeTabId: T,
+				aiTabs: [
+					createMockAITab({
+						id: T,
+						agentSessionId: 'own',
+						turnModel: 'opus',
+						logs: [
+							entry('u0', 'user', 'Find the blue lamp. My password: hunter2hunter2'),
+							entry('r0', 'ai', 'Found it.'),
+							entry('u1', 'user', 'Buy it', { readOnly: true }),
+							entry('tool', 'tool', 'cart.add'),
+							entry('r1', 'ai', "The cart is ready. I won't enter the card number."),
+						],
+						...overrides,
+					}),
+				],
+			}),
+		],
+	} as never);
+	return tab();
+}
+
+/** Run the check and return the offer it made. */
+async function offer(): Promise<LogEntry> {
+	await checkFinishedTurnForDecline(S, seed());
+	return tab().logs.at(-1)!;
+}
+
+beforeEach(() => {
+	evaluate().mockReset().mockResolvedValue(VERDICT);
+	useSettingsStore.setState({
+		refusalSideStepEnabled: true,
+		modelMap: { ...DEFAULT_MODEL_MAP, refusal: CLOUD },
+		localModelEndpoints: [
+			{
+				id: 'ollama',
+				name: 'Ollama',
+				kind: 'ollama',
+				baseUrl: 'http://127.0.0.1:11434',
+				enabled: true,
+			},
+		],
+	} as never);
+});
+
+describe('checkFinishedTurnForDecline', () => {
+	it('puts an offer under the reply, deletes nothing and sends nothing', async () => {
+		const made = await offer();
+		expect(
+			tab()
+				.logs.map((log) => log.id)
+				.slice(0, 5)
+		).toEqual(['u0', 'r0', 'u1', 'tool', 'r1']);
+		expect(made.declinedStep).toMatchObject({ step: VERDICT.step, status: 'offered' });
+		expect(queue()).toEqual([]);
+	});
+
+	it('keeps the offer with its reply when the next message is already running', async () => {
+		const ended = seed();
+		useSessionStore.getState().updateAiTab(S, T, (current) => ({
+			...current,
+			logs: [...current.logs, entry('u2', 'user', 'Next')],
+		}));
+		await checkFinishedTurnForDecline(S, ended);
+		expect(
+			tab()
+				.logs.map((log) => (log.declinedStep ? 'offer' : log.id))
+				.slice(-3)
+		).toEqual(['r1', 'offer', 'u2']);
+	});
+
+	it.each([
+		['the reply is clear', { status: 'clear', reason: 'judge' }],
+		['no local model can judge', { status: 'unavailable', reason: 'No model' }],
+	])('offers nothing when %s', async (_name, verdict) => {
+		evaluate().mockResolvedValue(verdict as never);
+		await checkFinishedTurnForDecline(S, seed());
+		expect(tab().logs).toHaveLength(5);
+	});
+
+	it('offers nothing when the check itself fails', async () => {
+		evaluate().mockRejectedValue(new Error('gone'));
+		await expect(checkFinishedTurnForDecline(S, seed())).resolves.toBeUndefined();
+		expect(tab().logs).toHaveLength(5);
+	});
+
+	it('does not check when it is off, has no Refusal model, or that model answered', async () => {
+		await checkFinishedTurnForDecline(S, seed({ turnDetached: { agentSessionId: 'side' } }));
+		useSettingsStore.setState({ modelMap: DEFAULT_MODEL_MAP });
+		await checkFinishedTurnForDecline(S, seed());
+		useSettingsStore.setState({ refusalSideStepEnabled: false });
+		await checkFinishedTurnForDecline(S, seed());
+		expect(evaluate()).not.toHaveBeenCalled();
+	});
+});
+
+describe('asking for the step', () => {
+	it('previews the message and an excerpt without secrets, and names a cloud model', async () => {
+		const { id } = await offer();
+		const request = prepareDeclinedStep(S, T, id);
+		expect(request.ok && request.preview).toMatchObject({
+			runsHere: false,
+			redacted: true,
+			included: 4,
+			message: expect.stringContaining(VERDICT.step),
+		});
+		expect(request.ok && request.preview.context).not.toMatch(/hunter2|cart\.add/);
+		expect(queue()).toEqual([]);
+	});
+
+	it('sends exactly the preview, once, detached and as read-only as the turn was', async () => {
+		const { id } = await offer();
+		const request = prepareDeclinedStep(S, T, id);
+		if (!request.ok) throw new Error(request.message);
+		expect(askDeclinedStep(S, T, request)).toBeNull();
+		expect(queue()).toHaveLength(1);
+		expect(queue()[0]).toMatchObject({
+			text: request.preview.message,
+			agentContext: request.preview.context,
+			detachedSession: true,
+			refusalReask: true,
+			readOnlyMode: true,
+			mentionsDisabled: true,
+			turnSettings: { runOn: { type: 'source', endpointId: 'ollama', model: 'flash:cloud' } },
+		});
+		expect(tab().logs.at(-1)!.declinedStep).toMatchObject({ status: 'sent' });
+
+		expect(askDeclinedStep(S, T, request)).toMatch(/already/);
+		expect(queue()).toHaveLength(1);
+	});
+});
+
+describe('maestro-cli tab refusals', () => {
+	const run = (action: 'list' | 'preview' | 'ask' | 'dismiss', stepId?: string) =>
+		runRemoteDeclinedStepCommand({ action, sessionId: S, tabId: T, stepId });
+
+	it('previews without sending, sends the newest open step, and reports each state', async () => {
+		await offer();
+		expect(run('list').steps).toMatchObject([{ step: VERDICT.step, status: 'offered' }]);
+		expect(run('preview')).toMatchObject({ success: true, steps: [{ status: 'offered' }] });
+		expect(queue()).toEqual([]);
+		expect(run('ask')).toMatchObject({ success: true, steps: [{ status: 'sent' }] });
+		expect(queue()).toHaveLength(1);
+		expect(run('ask')).toMatchObject({ success: false, error: expect.stringMatching(/no open/) });
+	});
+
+	it('dismisses a step by prefix, once', async () => {
+		const { id } = await offer();
+		expect(run('dismiss', id.slice(0, 6)).steps).toMatchObject([{ status: 'dismissed' }]);
+		expect(run('dismiss', id)).toMatchObject({ success: false });
+		expect(run('ask', 'nope')).toMatchObject({ success: false });
+	});
+});

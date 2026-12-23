@@ -1802,6 +1802,29 @@ describe('agentStore', () => {
 			expect(dispatchCrossAgentMentionsForMessage).not.toHaveBeenCalled();
 		});
 
+		it("runs a detached item in a session of its own, without secrets, and leaves the tab's alone", async () => {
+			seedTabSession({
+				agentSessionId: 'existing-conv-id',
+				pendingMergedContext: '# For the tab itself',
+			});
+
+			await processItem({
+				tabId: 'tab-1',
+				text: 'Log in with password: hunter2hunter2',
+				agentContext: 'User: earlier',
+				detachedSession: true,
+			});
+
+			const spawned = mockSpawn.mock.calls[0][0];
+			expect(spawned.agentSessionId).toBeUndefined();
+			expect(spawned.prompt).toContain('User: earlier');
+			expect(spawned.prompt).not.toMatch(/hunter2|For the tab itself/);
+			expect(getSession().aiTabs[0]).toMatchObject({
+				agentSessionId: 'existing-conv-id',
+				pendingMergedContext: '# For the tab itself',
+			});
+		});
+
 		it('prepends and clears the tab pendingMergedContext (session recovery sent while queued)', async () => {
 			seedTabSession({ pendingMergedContext: '# Prior Conversation' });
 

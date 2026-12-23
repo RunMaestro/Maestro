@@ -41,6 +41,7 @@ import { DelegationSummaryCard } from '../../DelegationSummaryCard';
 import { DispatchCallbackCard } from '../../DispatchCallbackCard';
 import { parseDispatchCallbackPrompt } from '../../../../shared/dispatchCallbackCard';
 import { ContextCompactionCard } from '../../ContextCompactionCard';
+import { DeclinedStepCard } from '../../DeclinedStepCard';
 import { RefusalSideStepCard, refusalSideStepColor } from '../../RefusalSideStepCard';
 import { ContextTranslationCard } from '../../ContextTranslationCard';
 import { ShellCommandCard } from '../../ShellCommandCard';
@@ -668,6 +669,27 @@ const LogItemInner = memo(
 					) : (
 						<ContextCompactionCard log={log} theme={theme} />
 					)}
+				</LogCardRow>
+			);
+		}
+
+		// The offer under a reply that declined a step. `codexFollowupTabId` is the tab drawn here.
+		if (log.declinedStep) {
+			if (log.declinedStep.status === 'dismissed') return null;
+			return (
+				<LogCardRow
+					rowRef={logItemRef}
+					index={index}
+					logId={log.id}
+					compact
+					contentVisibility={LOG_ROW_CV_36}
+				>
+					<DeclinedStepCard
+						log={log}
+						theme={theme}
+						sessionId={sessionId}
+						tabId={codexFollowupTabId}
+					/>
 				</LogCardRow>
 			);
 		}

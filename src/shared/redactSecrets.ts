@@ -18,6 +18,8 @@
  * - `[REDACTED_CREDIT_CARD]`    13-19 digit runs that pass the Luhn check
  * - `[REDACTED_SECRET]`         key=value secrets, private key blocks, JWTs,
  *                               and (opt-in) long hex blobs
+ * - `[REDACTED_CARD_DETAIL]`    (opt-in) a card's security code, expiry or PIN
+ * - `[REDACTED_SHARE_LINK]`     (opt-in) a link that opens a shared secret
  *
  * For key=value and Bearer matches the key / `Bearer ` prefix is kept, so the
  * text still reads (`password: [REDACTED_SECRET]`). A caller that needs one
@@ -33,6 +35,8 @@ export type SecretKind =
 	| 'bearer'
 	| 'credit_card'
 	| 'one_time_code'
+	| 'card_detail'
+	| 'share_link'
 	| 'secret';
 
 export const SECRET_PLACEHOLDERS: Readonly<Record<SecretKind, string>> = {
@@ -43,6 +47,8 @@ export const SECRET_PLACEHOLDERS: Readonly<Record<SecretKind, string>> = {
 	bearer: '[REDACTED_BEARER_TOKEN]',
 	credit_card: '[REDACTED_CREDIT_CARD]',
 	one_time_code: '[REDACTED_CODE]',
+	card_detail: '[REDACTED_CARD_DETAIL]',
+	share_link: '[REDACTED_SHARE_LINK]',
 	secret: '[REDACTED_SECRET]',
 };
 
@@ -76,6 +82,16 @@ export interface RedactSecretsOptions {
 	 * each other passwords.
 	 */
 	prosePasswords?: boolean;
+	/**
+	 * Also redact what goes with a card number: the security code, the expiry
+	 * date, a PIN. Off by default: "exp 12/27" is ordinary text in most places.
+	 */
+	cardDetails?: boolean;
+	/**
+	 * Also redact links that open a shared secret (1Password, Bitwarden Send,
+	 * One-Time Secret, Password Pusher). Holding the link is holding the secret.
+	 */
+	shareLinks?: boolean;
 }
 
 export interface RedactSecretsResult {
@@ -265,6 +281,41 @@ const PROSE_PASSWORD_RULE: Rule = {
 	accept: (_match, groups) => typeof groups[1] === 'string' && looksLikePasswordValue(groups[1]),
 };
 
+/** Labels and gaps are bounded and stay on one line, so each rule is linear. */
+const CARD_DETAIL_RULES: readonly Rule[] = [
+	{
+		kind: 'card_detail',
+		pattern:
+			/\b((?:cvv2?|cvc2?|csc|cid|(?:card )?security code|card verification (?:code|value|number))\b[^\d\n]{0,20})\d{3,4}\b/gi,
+		keepGroup: 1,
+	},
+	{
+		kind: 'card_detail',
+		pattern:
+			/\b((?:exp|expires|expiry|expiration|valid (?:thru|through|until))\b[^\d\n]{0,20})(?:0?[1-9]|1[0-2])\s?[/-]\s?(?:20)?\d{2}\b/gi,
+		keepGroup: 1,
+	},
+	{ kind: 'card_detail', pattern: /\b(PIN\b[^\d\n]{0,15})\d{4,8}\b/g, keepGroup: 1 },
+];
+
+const SHARE_LINK_RULE: Rule = {
+	kind: 'share_link',
+	pattern:
+		/\bhttps?:\/\/(?:share\.1password\.(?:com|ca|eu)|send\.bitwarden\.com|vault\.bitwarden\.(?:com|eu)\/#\/send|(?:[a-z]{2}\.)?onetimesecret\.com\/secret|(?:[a-z]{2}\.)?pwpush\.com)\/[^\s"'<>)\]]*/gi,
+};
+
+/**
+ * Text about to leave for another model or machine: everything the screen rules
+ * catch, plus card details and secret share links. A password given as plain
+ * words ("the password is swordfish") still passes: no rule can tell it from prose.
+ */
+export const OUTBOUND_REDACTION_OPTIONS: Readonly<RedactSecretsOptions> = {
+	oneTimeCodes: true,
+	prosePasswords: true,
+	cardDetails: true,
+	shareLinks: true,
+};
+
 /**
  * The options a screen recorder uses: everything on by default, plus the
  * prose rules that are too eager for prompts and logs but right for SMS,
@@ -298,9 +349,12 @@ export function redactSecrets(
 ): RedactSecretsResult {
 	if (!text) return { text, redacted: false };
 	const rules = [
+		// First: a link's own token must not be half-eaten by a narrower rule.
+		...(options.shareLinks ? [SHARE_LINK_RULE] : []),
 		...RULES,
 		...(options.hexBlobs ? [HEX_BLOB_RULE] : []),
 		...(options.prosePasswords ? [PROSE_PASSWORD_RULE] : []),
+		...(options.cardDetails ? CARD_DETAIL_RULES : []),
 		...(options.oneTimeCodes ? ONE_TIME_CODE_RULES : []),
 	];
 	let out = text;

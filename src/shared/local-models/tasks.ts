@@ -176,6 +176,7 @@ export const LOCAL_MODEL_TASK_IDS = [
 	'history-digests',
 	'directors-notes',
 	'auto-drive',
+	'refusal-check',
 	'delegation-summary',
 	'local-judge',
 ] as const;
@@ -591,6 +592,18 @@ export const LOCAL_MODEL_TASKS: Readonly<Record<LocalModelTaskId, LocalModelTask
 			needs: 'text-gen',
 			allowsModelMap: true,
 			hasAgentPath: true,
+			defaultAssignment: HOUSEKEEPING_MODEL_ASSIGNMENT,
+		}),
+		'refusal-check': defineTask({
+			id: 'refusal-check',
+			system: 'two',
+			label: 'Refusal check',
+			description:
+				'Reads a finished reply that looks like it declined a step, and offers to ask the Refusal model for that step. Used while Side-step refusals is on. Runs only on a model on this machine.',
+			needs: 'text-gen',
+			// No agent path: a reply can hold private data, so a provider slot means off.
+			allowsModelMap: true,
+			hasAgentPath: false,
 			defaultAssignment: HOUSEKEEPING_MODEL_ASSIGNMENT,
 		}),
 		'delegation-summary': defineTask({

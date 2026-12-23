@@ -28,12 +28,32 @@ import {
 	agentRunOnSupport,
 	formatRunOnSpec,
 	parseRunOnTarget,
+	RUN_ON_DEFAULT_CONTEXT_TOKENS,
 	runOnDefaultContextTokens,
 	type RunOnTarget,
 } from './local-models/run-on';
 
 /** The setting behind the toggle at the top of System Two. Off by default. */
 export const REFUSAL_SIDE_STEP_SETTING_KEY = 'refusalSideStepEnabled';
+
+/**
+ * How much of the conversation goes with a message asked again:
+ *
+ * - `auto`: the whole session, or only the relevant part (`relevantContext.ts`)
+ *   when the session is too large for the Refusal model's window.
+ * - `relevant`: always only the relevant part, in a session of its own. It is
+ *   smaller, and secrets are removed; a resumed session goes as it is.
+ */
+export const REFUSAL_CONTEXT_MODES = ['auto', 'relevant'] as const;
+
+export type RefusalContextMode = (typeof REFUSAL_CONTEXT_MODES)[number];
+
+export const DEFAULT_REFUSAL_CONTEXT_MODE: RefusalContextMode = 'auto';
+
+/** Read a stored mode; anything unknown is the default. */
+export function asRefusalContextMode(value: unknown): RefusalContextMode {
+	return REFUSAL_CONTEXT_MODES.find((mode) => mode === value) ?? DEFAULT_REFUSAL_CONTEXT_MODE;
+}
 
 /**
  * Claude Code's documented switch for its own refusal fallback. Set on a turn
@@ -70,7 +90,11 @@ function targetKey(target: { provider: string; model?: string; runOn?: RunOnTarg
 	return [target.provider, formatRunOnSpec(runOn), model].join('|');
 }
 
-function slotTarget(slot: ModelMapSlot, turn: RefusedTurn): RefusalSideStepPlan {
+function slotTarget(
+	slot: ModelMapSlot,
+	turn: RefusedTurn,
+	reportedContextTokens: number | undefined
+): RefusalSideStepPlan {
 	if (slot.type === 'provider') {
 		if (!slot.agentId || !isValidAgentId(slot.agentId)) {
 			return {
@@ -107,13 +131,25 @@ function slotTarget(slot: ModelMapSlot, turn: RefusedTurn): RefusalSideStepPlan 
 		ok: true,
 		target: {
 			provider: turn.provider,
-			runOn: { type: 'source', ...source, contextTokens: runOnDefaultContextTokens(source) },
+			runOn: {
+				type: 'source',
+				...source,
+				contextTokens: runOnDefaultContextTokens(source, reportedContextTokens),
+			},
 		},
 	};
 }
 
-/** Where a refused turn is asked again, or why it cannot be. */
-export function planRefusalSideStep(map: ModelMap, turn: RefusedTurn): RefusalSideStepPlan {
+/**
+ * Where a refused turn is asked again, or why it cannot be.
+ * `reportedContextTokens` is what the Refusal model's endpoint says it holds.
+ * Without it an endpoint model is launched at the smallest agent window.
+ */
+export function planRefusalSideStep(
+	map: ModelMap,
+	turn: RefusedTurn,
+	reportedContextTokens?: number
+): RefusalSideStepPlan {
 	const slot = map.refusal;
 	if (!isModelMapSlotSet('refusal', slot)) {
 		return {
@@ -122,7 +158,7 @@ export function planRefusalSideStep(map: ModelMap, turn: RefusedTurn): RefusalSi
 			message: 'No Refusal model is set. Pick one in Settings > Models > System Two.',
 		};
 	}
-	const plan = slotTarget(slot, turn);
+	const plan = slotTarget(slot, turn, reportedContextTokens);
 	if (plan.ok && targetKey(plan.target) === targetKey(turn)) {
 		return {
 			ok: false,
@@ -176,9 +212,10 @@ export function refusalTargetContextWindow(
 }
 
 /**
- * Why the conversation cannot be asked again on the Refusal model, or null when
- * it fits. `context` is the tab's context reading (the gauge's); a missing
- * reading or an unknown window is no evidence of a misfit, so it passes.
+ * Why the whole conversation cannot go to the Refusal model, or null when it
+ * fits. For the log: the relevant part goes instead. `context` is the tab's
+ * context reading (the gauge's); a missing reading or an unknown window is no
+ * evidence of a misfit, so it passes.
  */
 export function refusalContextMisfit(
 	context: { tokens: number; window?: number } | null | undefined,
@@ -189,7 +226,22 @@ export function refusalContextMisfit(
 	const own = context.window ? ` of its ${formatContextWindow(context.window)} window` : '';
 	return (
 		`The conversation fills ${formatTokensCompact(context.tokens)} tokens${own}, too much for ` +
-		`the Refusal model's ${formatContextWindow(targetWindow)} window. Pick a Refusal model ` +
-		'with a larger window, or ask the message in a new tab.'
+		`the Refusal model's ${formatContextWindow(targetWindow)} window.`
 	);
+}
+
+/**
+ * The share of the Refusal model's window an excerpt may fill. Smaller than a
+ * resumed session's share: that reading includes the harness's own prompt and
+ * tools, and an excerpt goes on top of them.
+ */
+const EXCERPT_WINDOW_SHARE = 0.15;
+
+/** The most an excerpt may hold on any window: it is the relevant part, not a copy. */
+const EXCERPT_MAX_TOKENS = 16_000;
+
+/** How many tokens of conversation the relevant part may hold for this window. */
+export function refusalExcerptBudget(targetWindow: number): number {
+	const window = targetWindow > 0 ? targetWindow : RUN_ON_DEFAULT_CONTEXT_TOKENS;
+	return Math.min(EXCERPT_MAX_TOKENS, Math.floor(window * EXCERPT_WINDOW_SHARE));
 }

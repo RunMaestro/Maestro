@@ -84,6 +84,10 @@ import {
 	type MessagePinLastTarget,
 	type MessagePinSummary,
 } from '../../shared/messagePinCommands';
+import type {
+	DeclinedStepCommandAction,
+	DeclinedStepCommandResult,
+} from '../../shared/declinedStepCommands';
 import {
 	MESSAGE_DELETE_COMMAND,
 	MESSAGE_DELETE_REPLY_MS,
@@ -1694,3 +1698,85 @@ export async function tabPinsShow(options: TabPinsOptions): Promise<void> {
 	const count = result.pins?.length ?? 0;
 	console.log(formatSuccess(`Opened the pin panel on tab ${entry.tabId} (${count} pinned)`));
 }
+
+// ============================================================================
+// Declined steps: `tab refusals list|preview|ask|dismiss`
+// ============================================================================
+// The CLI half of the card under a reply that declined a step. The renderer runs
+// the same functions the card and its preview dialog do.
+
+type TabRefusalsOptions = Pick<TabPinsOptions, 'tab' | 'agent' | 'json'>;
+
+async function runDeclinedStepCommand(
+	action: DeclinedStepCommandAction,
+	stepId: string | undefined,
+	options: TabRefusalsOptions
+): Promise<void> {
+	const { json } = options;
+	const entry = await resolveContextTab(options.tab, options.agent, json);
+	let result: SimpleResult & DeclinedStepCommandResult;
+	try {
+		result = (await sendSimpleCommand(
+			{
+				type: 'declined_step_command',
+				action,
+				sessionId: entry.agentId,
+				tabId: entry.tabId,
+				...(stepId ? { stepId } : {}),
+			},
+			'declined_step_command_result'
+		)) as SimpleResult & DeclinedStepCommandResult;
+	} catch (error) {
+		exitIfMaestroNotRunning(error, { json });
+		return failCommand(error instanceof Error ? error.message : String(error), json);
+	}
+	if (!result.success) {
+		failCommand(result.error || errorFrameMessage(result) || 'Declined step command failed', json);
+	}
+	const { steps = [], preview } = result;
+	if (json) {
+		console.log(
+			JSON.stringify(
+				{
+					success: true,
+					agentId: entry.agentId,
+					tabId: entry.tabId,
+					...(preview ? { preview } : {}),
+					steps,
+				},
+				null,
+				2
+			)
+		);
+		return;
+	}
+	if (preview) {
+		const place = preview.runsHere ? 'runs on this machine' : 'does not run on this machine';
+		console.log(
+			formatSuccess(`${action === 'ask' ? 'Asked' : 'Would ask'} ${preview.toModel} (${place})`)
+		);
+		console.log(
+			`  ${preview.included} messages sent, ${preview.omitted} left out, about ${preview.tokens} tokens${preview.redacted ? ', secrets removed' : ''}`
+		);
+		if (action === 'preview') console.log(`\n${preview.message}\n\n${preview.context}`);
+		return;
+	}
+	if (steps.length === 0) {
+		console.log('No declined steps in this tab.');
+		return;
+	}
+	for (const step of steps) {
+		console.log(
+			`  ${step.id}  ${step.status}  ${step.step}  (${formatRelativeTime(step.timestamp)})`
+		);
+	}
+}
+
+export const tabRefusalsList = (options: TabRefusalsOptions) =>
+	runDeclinedStepCommand('list', undefined, options);
+export const tabRefusalsPreview = (stepId: string | undefined, options: TabRefusalsOptions) =>
+	runDeclinedStepCommand('preview', stepId, options);
+export const tabRefusalsAsk = (stepId: string | undefined, options: TabRefusalsOptions) =>
+	runDeclinedStepCommand('ask', stepId, options);
+export const tabRefusalsDismiss = (stepId: string | undefined, options: TabRefusalsOptions) =>
+	runDeclinedStepCommand('dismiss', stepId, options);

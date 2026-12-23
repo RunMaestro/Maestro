@@ -269,6 +269,21 @@ export function isLoopbackEndpointUrl(baseUrl: string): boolean {
 	}
 }
 
+/** Ollama's names for a model its own servers run: `glm-5.3:cloud`, `gpt-oss:120b-cloud`. */
+const CLOUD_MODEL_TAG = /[:-]cloud$/i;
+
+/**
+ * Whether text sent to this model stays on this machine: the server is on
+ * loopback, and the model is not one a local Ollama passes on to its cloud. A
+ * local proxy that forwards elsewhere cannot be told apart.
+ */
+export function endpointModelRunsHere(
+	endpoint: Pick<LocalModelEndpoint, 'baseUrl'>,
+	model: string
+): boolean {
+	return isLoopbackEndpointUrl(endpoint.baseUrl) && !CLOUD_MODEL_TAG.test(model.trim());
+}
+
 /**
  * Whether two base URLs name the same server: same scheme, port, and path, and
  * the same host, where every loopback spelling counts as one host. A user who

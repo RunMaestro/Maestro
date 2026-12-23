@@ -29,10 +29,9 @@ import { selectSessionById, useSessionStore } from '../stores/sessionStore';
 import type { AITab, LogEntry, Session } from '../types';
 import { helperTurnLaunch } from '../utils/helperTurnLaunch';
 import { logger } from '../utils/logger';
-import { getTabDisplayName, hasActiveWizard } from '../utils/tabHelpers';
-import { collectHandoffTurn } from './crossAgentHandoff';
+import { getTabDisplayName } from '../utils/tabHelpers';
+import { readFinishedTurn } from './finishedTurn';
 import { enqueuePromptForTab } from './queuedPrompt';
-import { isTurnStoppedNote } from './turnInterrupt';
 
 const LOG_CONTEXT = '[AutoDrive]';
 
@@ -48,27 +47,26 @@ interface DrivableTurn {
 
 /**
  * The turn a tab came to rest on, or `null` when it is not Auto Drive's to
- * answer: the setting is off, more work is queued, the turn was stopped or said
- * nothing, or the tab's conversation belongs to something else (a consult's
- * caller, a wizard, a document chat, a sketch).
+ * answer: the setting is off, more work is queued, or there is no finished turn
+ * of the user's to read (`readFinishedTurn`).
  */
 function readDrivableTurn(sessionId: string, tabId: string): DrivableTurn | null {
 	const session = selectSessionById(sessionId)(useSessionStore.getState());
 	const settings = activeAutoDrive(session?.autoDrive);
 	const tab = session?.aiTabs?.find((candidate) => candidate.id === tabId);
 	if (!session || !settings || !tab || tab.state === 'busy' || tab.agentError) return null;
-	if (tab.consultOrigin || tab.documentOrigin || tab.sketchOrigin || hasActiveWizard(tab)) {
-		return null;
-	}
 	if (session.executionQueue?.some((item) => item.tabId === tabId)) return null;
 
-	let requestIndex = tab.logs.length - 1;
-	while (requestIndex >= 0 && tab.logs[requestIndex].source !== 'user') requestIndex--;
-	const request = tab.logs[requestIndex];
-	if (!request || tab.logs.slice(requestIndex).some(isTurnStoppedNote)) return null;
-	const reply = collectHandoffTurn(tab.logs)?.answer;
-	if (!reply) return null;
-	return { session, tab, settings, request, turn: { request: request.text, reply } };
+	const finished = readFinishedTurn(tab);
+	if (!finished) return null;
+	const { request, reply } = finished;
+	return {
+		session,
+		tab,
+		settings,
+		request,
+		turn: { request: request.text, reply: reply.text.trim() },
+	};
 }
 
 function evaluate({ session, tab, settings, turn }: DrivableTurn): Promise<AutoDriveResult> {

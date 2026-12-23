@@ -30,9 +30,16 @@ export const CORE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 	// See src/shared/refusalSideStep.ts.
 	refusalSideStepEnabled: {
 		description:
-			"When a model refuses a chat message, delete the message and the refusal from the conversation, ask the Model Map's Refusal model the same thing, and continue on the tab's own model. Works with Claude Code agents. Does nothing until a Refusal model is set with `maestro-cli models map refusal <model>`.",
+			"When a model refuses a chat message, delete the message and the refusal from the conversation, ask the Model Map's Refusal model the same thing, and continue on the tab's own model. Works with Claude Code agents. Also checks finished replies for a step the model declined in words, on a model on this machine, and offers to ask the Refusal model for that step. Does nothing until a Refusal model is set with `maestro-cli models map refusal <model>`.",
 		type: 'boolean',
 		default: false,
+		category: 'advanced',
+	},
+	refusalSideStepContext: {
+		description:
+			"How much of the conversation goes to the Refusal model with a refused message. 'auto' resumes the whole conversation when it fits that model's window and sends only the relevant part, without secrets, when it does not. 'relevant' always sends only the relevant part.",
+		type: 'string',
+		default: 'auto',
 		category: 'advanced',
 	},
 	// --- Model Map ---

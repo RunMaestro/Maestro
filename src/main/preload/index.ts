@@ -67,6 +67,7 @@ import { createTabsApi } from './tabs';
 import { createJourneyApi } from './journey';
 import { createAiCommandApi } from './aiCommand';
 import { createAutoDriveApi } from './autoDrive';
+import { createRefusalCheckApi } from './refusalCheck';
 import { createDelegationSummaryApi } from './delegationSummary';
 import { createSideQuestionApi } from './sideQuestion';
 import { createDirectorNotesApi } from './directorNotes';
@@ -299,6 +300,8 @@ export function createMaestroApi() {
 
 		// Auto Drive API - what to do about a turn that just ended
 		autoDrive: createAutoDriveApi(),
+		// Refusal check API - whether a finished turn declined a step
+		refusalCheck: createRefusalCheckApi(),
 		// Delegation summary API - the card that closes a chat's hand-offs
 		delegationSummary: createDelegationSummaryApi(),
 		// Side question API (`/btw`: ask about a tab without writing to it)
@@ -747,6 +750,11 @@ export type {
 	AutoDriveApi,
 	AutoDriveEvaluateRequest,
 } from './autoDrive';
+export type {
+	// From refusalCheck
+	RefusalCheckApi,
+	RefusalCheckEvaluateRequest,
+} from './refusalCheck';
 export type {
 	// From delegationSummary
 	DelegationSummaryApi,

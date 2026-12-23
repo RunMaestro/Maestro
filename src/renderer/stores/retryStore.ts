@@ -84,6 +84,7 @@ import {
 	restoreRefusedMessage,
 	type RefusalSideStep,
 } from '../services/refusalSideStep';
+import { redactForModel } from '../../shared/relevantContext';
 import { REFUSAL_LOG_CONTEXT, type ModelRefusal } from '../../shared/modelRefusal';
 import { registerStuckTabReader } from '../utils/stuckTabs';
 import { dropRecoveredOutageNotices } from '../utils/logEntries';
@@ -1084,7 +1085,21 @@ export function scheduleHarnessRulesRetry(
  */
 function replayItem(entry: RetryEntry, item: QueuedItem): QueuedItem {
 	if (entry.refusal) {
-		return { ...item, refusalReask: true, turnSettings: entry.refusal.step.settings };
+		const { settings, excerpt } = entry.refusal.step;
+		return {
+			...item,
+			refusalReask: true,
+			turnSettings: settings,
+			...(excerpt !== undefined
+				? {
+						detachedSession: true,
+						// The item may bring agent-only text of its own, which has not been cleaned.
+						agentContext: [excerpt, item.agentContext && redactForModel(item.agentContext).text]
+							.filter(Boolean)
+							.join('\n\n'),
+					}
+				: {}),
+		};
 	}
 	const resumed = entry.continueAfterSleep ? withSleepContinuation(item) : item;
 	const session = getSessionById(entry.sessionId);
@@ -1646,6 +1661,8 @@ function compactionWouldTake(
 	}
 	const session = getSessionById(sessionId);
 	const tab = session?.aiTabs.find((candidate) => candidate.id === tabId);
+	// A detached turn overflowed its own session. Compacting the tab's would not help it.
+	if (tab?.turnDetached) return false;
 	const turnProvider = provider ?? (session ? resolveTurnProvider(tab, session) : undefined);
 	return canCompactTabContext(sessionId, tabId, turnProvider);
 }

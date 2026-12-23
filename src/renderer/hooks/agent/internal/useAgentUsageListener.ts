@@ -79,6 +79,12 @@ export function useAgentUsageListener(deps: UseAgentUsageListenerDeps): void {
 			const ownerTab =
 				sessionForUsage.aiTabs.find((tab) => tab.id === tabId) ??
 				sessionForUsage.orphanedThinkingTabs?.find((tab) => tab.id === tabId);
+			// A detached turn's reading is of its own session. It is billed to the agent, but
+			// the tab's gauge and timeline keep describing the tab's conversation.
+			if (ownerTab?.turnDetached) {
+				deps.batchedUpdater.updateUsage(actualSessionId, null, usageStats);
+				return;
+			}
 			const agentToolType = resolveTurnProvider(ownerTab, sessionForUsage);
 			// ONE shared derivation of the window precedence, the occupancy source
 			// and the four skip guards (finding S1). Hydration replays main's raw

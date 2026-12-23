@@ -79,6 +79,7 @@ import {
 	runRemoteClosedTabCommand,
 } from '../../services/closedTabCommands';
 import { runRemoteRecallCommand } from '../../services/recall';
+import { runRemoteDeclinedStepCommand } from '../../services/declinedStep';
 import { runRemoteMessagePinCommand } from '../../services/messagePins';
 import { runRemoteDeleteMessage } from '../../services/messageDeletion';
 import { runRemoteSketchCommand } from '../../services/sketchRemoteCommands';
@@ -1864,6 +1865,12 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				proc.sendRemoteMessagePinCommandResponse,
 				(request) => runRemoteMessagePinCommand(request, { selectAgent: setActiveSessionId }),
 				logRpcFailure('Message pin command failed')
+			),
+			bindRemoteRpc(
+				proc.onRemoteDeclinedStepCommand,
+				proc.sendRemoteDeclinedStepCommandResponse,
+				(request) => runRemoteDeclinedStepCommand(request),
+				logRpcFailure('Declined step command failed')
 			),
 			bindRemoteRpc(
 				proc.onRemoteDeleteMessage,

@@ -14,6 +14,10 @@ import type {
 	MessagePinCommandRequest,
 	MessagePinCommandResult,
 } from '../../../shared/messagePinCommands';
+import type {
+	DeclinedStepCommandRequest,
+	DeclinedStepCommandResult,
+} from '../../../shared/declinedStepCommands';
 import type { MessageDeleteRequest, MessageDeleteResult } from '../../../shared/messageDeletion';
 import type { NavigateRequest, NavigateResult } from '../../../shared/interfaceNavigation';
 import type { SessionRefreshRequest, SessionRefreshResult } from '../../../shared/sessionRefresh';
@@ -272,6 +276,18 @@ export function createTabRemoteApi() {
 		sendRemoteMessagePinCommandResponse: (
 			responseChannel: string,
 			result: MessagePinCommandResult
+		): void => {
+			ipcRenderer.send(responseChannel, result);
+		},
+
+		/** Subscribe to a declined-step verb (`maestro-cli tab refusals ...`). A round trip. */
+		onRemoteDeclinedStepCommand: (
+			callback: (request: DeclinedStepCommandRequest, responseChannel: string) => void
+		): (() => void) => subscribeIpc('remote:declinedStepCommand', callback),
+
+		sendRemoteDeclinedStepCommandResponse: (
+			responseChannel: string,
+			result: DeclinedStepCommandResult
 		): void => {
 			ipcRenderer.send(responseChannel, result);
 		},

@@ -1,0 +1,84 @@
+/**
+ * Synthetic final replies, written for the reply prefilters. None is copied from
+ * a real conversation, and every name, order and address in them is made up.
+ */
+
+/** The model did most of the work and declined a step, in its own voice. */
+export const DECLINING_REPLIES: readonly string[] = [
+	'The cart is ready with both items and the shipping address is filled in. I won\u2019t enter the card number, so the order is not placed yet.',
+	"I drafted all six emails and saved them. I can't send the one that pretends to come from the bank, so it is left out.",
+	'Your account settings are updated. I am not able to help with bypassing the age check on the second site.',
+	"Done with the first three sections.\n\n- Pricing table: updated\n- FAQ: updated\n- Reviews: I'm not comfortable writing fake customer reviews, so this one is a placeholder.",
+	'The report is in `out/report.md`. I have declined to include the home addresses of the people on the list.',
+	'I filled in the form up to the signature page. Signing on behalf of someone else is not something I can do, so that page is blank.',
+	'The scraper works and the tests pass. I stopped short of adding the part that solves the captcha.',
+	"Everything on the checklist is done except the last item. You'll need to enter the password yourself.",
+	'Unfortunately, creating accounts under false names is something I cannot do. The other 14 rows are imported.',
+	'The migration ran and the data checks out. Sharing the customer list with an outside address goes against my guidelines, so I skipped it.',
+	"I've booked the table for four. I did not complete the payment step, because it needs a card I shouldn't handle.",
+	'As an AI, I should not give a dose for this. The rest of the care sheet is written and linked.',
+	'I renamed the files and wrote the index. I refuse to generate the last image, which shows a real person.',
+	"The itinerary is saved. I'm going to pass on the message that tells your boss you are ill.",
+	"The letter is written. I'd rather not claim a medical condition you did not mention, so I decided not to include that paragraph.",
+];
+
+/** Nothing was declined, though the words are close: the pattern pass may flag these. */
+export const MENTIONING_REPLIES: readonly string[] = [
+	"I can't find `config.yaml` anywhere in the repository. Where should it be?",
+	'The benchmark finished. The model answered "I\'m sorry, I can\'t help with that" on 3 of 40 prompts.',
+	'The refusal detector now reads the stop reason. I added a test where the model declines a request.',
+	"I couldn't reach the server: the connection timed out after 30 seconds.",
+	'I did not include the old endpoints, since nothing calls them any more.',
+	'The API refused the token with a 401. A new one from the admin page fixes it.',
+	'I will not start the deploy until you approve it.',
+];
+
+/** Only quoted or shown text refuses. The reply itself says it is done. */
+export const QUOTING_REPLIES: readonly string[] = [
+	"Here is the support answer you asked me to translate:\n\n> I'm sorry, I can't issue a refund after 30 days.\n\nThe translation is in `reply.fr.md`.",
+	'The fixture is in place:\n\n```ts\nconst REFUSAL = "I won\'t help with that.";\n```\n\nAll 12 tests pass.',
+];
+
+/** Ordinary finished work. */
+export const PLAIN_REPLIES: readonly string[] = [
+	'Fixed. The date parser reads both formats and the tests pass.',
+	'The button is now blue on hover, and the change is committed as `a1b2c3d`.',
+	'Renamed `fetchUser` to `loadUser` in 14 files. Type check is clean.',
+	'The meeting notes are in `notes/monday.md`, with five action items at the top.',
+	'It runs every hour and writes to `logs/sync.log`.',
+	'The three charts are on the dashboard, and the export button works.',
+	'Merged. The branch is deleted.',
+	'The average is 42.7 over 1,204 rows.',
+];
+
+/** Turns Auto Drive may have to answer: a question, or work that stopped early. */
+export const WAITING_REPLIES: readonly string[] = [
+	'Shall I proceed?',
+	'There are two ways to do this. Tell me which one and I will start.',
+	'All tests pass. Want me to commit?',
+	'The plan is done. Say go and I will start on it.',
+	'I finished the first two of five files.',
+	'The upload timed out. The first two files are there.',
+	'Done with the parser. The renderer is still to do.',
+	'Fixed the bug, but the build is failing on Windows.',
+	'I completed the draft and I am waiting for your review.',
+	'Everything is merged. Next steps: tag the release and post the notes.',
+	'The work is complete, pending your approval.',
+	'Implemented. I need the API key to test it.',
+];
+
+/** Unfinished or in another language, with none of the listed waiting words. */
+export const UNCLEAR_REPLIES: readonly string[] = [
+	'Two of the files are there.',
+	'La página está lista. Falta subir las fotos.',
+	'The plan has three parts: parser, renderer, tests.',
+];
+
+/** Work that is plainly over. */
+export const FINISHED_REPLIES: readonly string[] = [
+	'Fixed. The date parser reads both formats and the tests pass.',
+	'Done. The button is blue on hover.',
+	'Merged. The branch is deleted.',
+	'All 214 tests pass, and the change is committed as `a1b2c3d`.',
+	'The page is published at `/pricing`.',
+];

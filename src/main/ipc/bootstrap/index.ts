@@ -933,6 +933,11 @@ export function setupDeferredIpcHandlers(deps: IpcBootstrapDependencies): void {
 		settingsStore: deps.settingsStore,
 	});
 
+	// Refusal check handler (did the model decline a step in a finished turn).
+	const { registerRefusalCheckHandlers } =
+		require('../handlers/refusalCheck') as typeof import('../handlers/refusalCheck');
+	registerRefusalCheckHandlers();
+
 	// Delegation summary handler (the card that closes a chat's hand-offs).
 	const { registerDelegationSummaryHandlers } =
 		require('../handlers/delegationSummary') as typeof import('../handlers/delegationSummary');

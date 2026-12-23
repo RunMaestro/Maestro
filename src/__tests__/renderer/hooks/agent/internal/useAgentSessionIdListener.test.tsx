@@ -111,6 +111,21 @@ describe('useAgentSessionIdListener', () => {
 		expect(updated.agentSessionId).toBe('agent-uuid-1');
 	});
 
+	it("notes a detached turn's id on the turn, and keeps the session the tab resumes", async () => {
+		const tab = createMockAITab({ id: 'tab-1', agentSessionId: 'own-id', turnDetached: {} });
+		useSessionStore.setState({
+			sessions: [createMockSession({ id: 'sess-1', aiTabs: [tab], activeTabId: 'tab-1' })],
+		} as any);
+
+		renderHook(() => useAgentSessionIdListener({ batchedUpdater: makeBatched() }));
+		await handler!('sess-1-ai-tab-1', 'side-id');
+
+		expect(useSessionStore.getState().sessions[0].aiTabs[0]).toMatchObject({
+			agentSessionId: 'own-id',
+			turnDetached: { agentSessionId: 'side-id' },
+		});
+	});
+
 	it('skips session-level id for claude-code (treats fork ids as throwaway)', async () => {
 		const tab = createMockAITab({ id: 'tab-1', awaitingSessionId: true });
 		const session = createMockSession({

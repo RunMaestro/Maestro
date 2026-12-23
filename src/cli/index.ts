@@ -3737,6 +3737,44 @@ registerGroup(
 	}
 );
 
+registerGroup(
+	tab,
+	'refusals',
+	'Steps the model declined in an AI tab, and the follow-up to the Refusal model (default: list them)',
+	{
+		list: [
+			"List a tab's declined steps, oldest first",
+			undefined,
+			(options) => tabCmd.tabRefusalsList(options),
+			{ commandOptions: { isDefault: true } },
+		],
+		'preview [step-id]': [
+			'Show what asking the Refusal model for a step would send, and send nothing (default: the newest open step)',
+			(stepId, options) => tabCmd.tabRefusalsPreview(stepId, options),
+		],
+		'ask [step-id]': [
+			'Ask the Refusal model for a declined step (default: the newest open step)',
+			(stepId, options) => tabCmd.tabRefusalsAsk(stepId, options),
+		],
+		'dismiss [step-id]': [
+			'Dismiss the offer for a declined step (default: the newest open step)',
+			(stepId, options) => tabCmd.tabRefusalsDismiss(stepId, options),
+		],
+	},
+	{
+		beforeOptions: (cmd) =>
+			withJson(
+				withAgentOption(
+					cmd.option(
+						'-t, --tab <tab-id>',
+						'The AI tab (exact, unique prefix, or "active"; default: active)'
+					),
+					'Whose active tab, when the tab is "active"'
+				)
+			),
+	}
+);
+
 registerSubcommands(
 	tab,
 	{

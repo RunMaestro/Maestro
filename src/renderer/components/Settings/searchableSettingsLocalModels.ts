@@ -504,7 +504,7 @@ export const LOCAL_MODELS_SETTINGS: SearchableSetting[] = [
 		...inPanel('system-two'),
 		label: 'Side-step refusals',
 		description:
-			'When a model refuses a chat message, delete it with the refusal, ask the Refusal model, then continue on your own model',
+			'When a model refuses a chat message, delete it with the refusal, ask the Refusal model, then continue on your own model. Choose whether it gets the whole conversation or only the relevant part',
 		keywords: [
 			'refusal',
 			'refuse',
@@ -518,6 +518,10 @@ export const LOCAL_MODELS_SETTINGS: SearchableSetting[] = [
 			'declined',
 			'ask again',
 			'automatic',
+			'context',
+			'relevant part',
+			'whole conversation',
+			'secrets',
 			'claude',
 		],
 	},

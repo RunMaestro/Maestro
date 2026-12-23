@@ -258,6 +258,12 @@ export interface QueuedPromptOptions {
 	/** Auto Drive wrote this message (`services/autoDrive.ts`). See `QueuedItem.autoDrive`. */
 	autoDrive?: boolean;
 	/**
+	 * Ask the Refusal model in a session of its own, with this much of the
+	 * conversation ahead of the message. Comes with the `turnSettings` that name
+	 * the model. See `QueuedItem.detachedSession`.
+	 */
+	refusalExcerpt?: string;
+	/**
 	 * The page text of the Design Mode chips expanded into `text`
 	 * (`expandDesignPicks().pageText`). Stamped on the item, and taken out of
 	 * the text before `@mentions` are planned, exactly as the composer does, so
@@ -295,6 +301,7 @@ export function buildQueuedMessageItem({
 	sketchRestricted,
 	planMentions = true,
 	autoDrive,
+	refusalExcerpt,
 	designPickPageText,
 }: QueuedPromptOptions): QueuedItem {
 	const commandText = slashCommand ? text.trim() : undefined;
@@ -332,6 +339,11 @@ export function buildQueuedMessageItem({
 		// Kept on the item so an edit cannot re-plan what this opted out of.
 		...(!planMentions && { mentionsDisabled: true }),
 		...(autoDrive && { autoDrive: true }),
+		...(refusalExcerpt !== undefined && {
+			agentContext: refusalExcerpt,
+			detachedSession: true,
+			refusalReask: true,
+		}),
 	};
 	if (item.type === 'command' && session.toolType === 'grok') {
 		item.commandScope = { provider: 'grok' };
@@ -400,6 +412,7 @@ export function enqueuePromptForTab(
 		| 'mentionRouting'
 		| 'planMentions'
 		| 'autoDrive'
+		| 'refusalExcerpt'
 		| 'readOnlyMode'
 		| 'sketchRestricted'
 	> & {
@@ -442,6 +455,7 @@ export function enqueuePromptForTab(
 		sketchRestricted: options.sketchRestricted,
 		planMentions,
 		autoDrive,
+		refusalExcerpt: options.refusalExcerpt,
 	});
 	const item: QueuedItem = command
 		? { ...message, commandDescription: command.description }

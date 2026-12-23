@@ -61,6 +61,9 @@ const WidgetGallery = createRetryableLazy(async () => ({
 const ProfilingCaptureModal = createRetryableLazy(async () => ({
 	default: (await import('./ProfilingCaptureModal')).ProfilingCaptureModal,
 }));
+const DeclinedStepModal = createRetryableLazy(async () => ({
+	default: (await import('./DeclinedStepModal')).DeclinedStepModal,
+}));
 const ProfilingStartModal = createRetryableLazy(async () => ({
 	default: (await import('./ProfilingStartModal')).ProfilingStartModal,
 }));
@@ -419,6 +422,8 @@ function AppStandaloneModalsInner({
 	const debugAgentProbeOpen = useModalStore(selectModalOpen('debugAgentProbe'));
 	const profilingCaptureOpen = useModalStore(selectModalOpen('profilingCapture'));
 	const profilingStartOpen = useModalStore(selectModalOpen('profilingStart'));
+	const declinedStepOpen = useModalStore(selectModalOpen('declinedStep'));
+	const declinedStepData = useModalStore(selectModalData('declinedStep'));
 	const playgroundOpen = useModalStore(selectModalOpen('playground'));
 	const marketplaceModalOpen = useModalStore(selectModalOpen('marketplace'));
 	const symphonyModalOpen = useModalStore(selectModalOpen('symphony'));
@@ -748,6 +753,27 @@ function AppStandaloneModalsInner({
 			>
 				{profilingStartOpen && (
 					<ProfilingStartModal theme={theme} onClose={modalCloser('profilingStart')} />
+				)}
+			</LazyBoundary>
+
+			{/* --- DECLINED STEP: WHAT GOES TO THE REFUSAL MODEL --- */}
+			<LazyBoundary
+				errorFallback={
+					declinedStepOpen
+						? renderLazyModalErrorFallback(
+								theme,
+								'Ask the Refusal model',
+								modalCloser('declinedStep')
+							)
+						: null
+				}
+			>
+				{declinedStepOpen && declinedStepData && (
+					<DeclinedStepModal
+						theme={theme}
+						onClose={modalCloser('declinedStep')}
+						{...declinedStepData}
+					/>
 				)}
 			</LazyBoundary>
 

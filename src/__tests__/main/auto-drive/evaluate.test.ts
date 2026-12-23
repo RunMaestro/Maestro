@@ -72,6 +72,21 @@ describe('evaluateAutoDrive', () => {
 		expect(groomContext).not.toHaveBeenCalled();
 	});
 
+	it('asks no model about a reply that reports finished work', async () => {
+		const turn = { request: 'Fix it', reply: 'Fixed, and the tests pass.' };
+		await expect(evaluateAutoDrive({ ...REQUEST, turn }, deps())).resolves.toEqual({
+			action: 'stop',
+			reason: expect.stringMatching(/finished work/),
+		});
+		expect(runLocalTask).not.toHaveBeenCalled();
+
+		// Unless the agent is told what to do with finished work.
+		runLocalTask.mockResolvedValue({ status: 'off' });
+		const settings = { enabled: true, instructions: 'When the work is done, commit it.' };
+		await evaluateAutoDrive({ ...REQUEST, settings, turn }, deps());
+		expect(runLocalTask).toHaveBeenCalledTimes(1);
+	});
+
 	it('asks the provider for one cheap answer with no tools when the slot is a provider', async () => {
 		runLocalTask.mockResolvedValue({ status: 'use-provider' });
 		groomContext.mockResolvedValue({

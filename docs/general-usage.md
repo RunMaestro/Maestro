@@ -1056,6 +1056,8 @@ Turn the switch off and the instructions and the model are grayed out but kept f
 
 When a turn ends, a model reads your last message and the agent's reply against those instructions. If they say what to answer, it sends that message to the same tab. If they do not cover the question, or the work is done, it sends nothing and the turn waits for you.
 
+A reply that plainly reports finished work is not sent to the model at all. Everything else is, so a question is not missed: any sign of a question, a problem, or work left over, and any reply Maestro cannot place. If your instructions say what to do with finished work ("when you are done, run the linter"), every reply goes to the model. The System Logs show how each reply was sorted under the context `[AutoDrive]`.
+
 Good instructions name a situation, a limit, and an answer. Combine the ones that fit you:
 
 | Situation          | Instruction                                                                            |

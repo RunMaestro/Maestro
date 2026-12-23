@@ -47,6 +47,10 @@ import type {
 	MessagePinCommandRequest,
 	MessagePinCommandResult,
 } from '../../shared/messagePinCommands';
+import type {
+	DeclinedStepCommandRequest,
+	DeclinedStepCommandResult,
+} from '../../shared/declinedStepCommands';
 import type { TabContextOpRequest, TabContextOpResult } from '../../shared/tabContextOps';
 import type { MessageDeleteRequest, MessageDeleteResult } from '../../shared/messageDeletion';
 import type { SessionRefreshRequest, SessionRefreshResult } from '../../shared/sessionRefresh';
@@ -615,6 +619,14 @@ export type RecallCommandCallback = (request: RecallCommandRequest) => Promise<R
 export type MessagePinCommandCallback = (
 	request: MessagePinCommandRequest
 ) => Promise<MessagePinCommandResult>;
+/**
+ * One declined-step verb (`maestro-cli tab refusals ...`), forwarded to the
+ * renderer that owns the agent and answered with the tab's declined steps after
+ * it ran. Resolves rather than rejects on a miss.
+ */
+export type DeclinedStepCommandCallback = (
+	request: DeclinedStepCommandRequest
+) => Promise<DeclinedStepCommandResult>;
 /**
  * A message's Delete (`delete_message`), forwarded to the renderer that owns the agent, which runs
  * the same delete as the message's Delete button. Resolves rather than rejects on a miss.

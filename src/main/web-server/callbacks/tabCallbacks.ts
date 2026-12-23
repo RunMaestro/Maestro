@@ -59,6 +59,11 @@ import {
 	type MessagePinCommandRequest,
 	type MessagePinCommandResult,
 } from '../../../shared/messagePinCommands';
+import {
+	normalizeDeclinedStepCommandResult,
+	type DeclinedStepCommandRequest,
+	type DeclinedStepCommandResult,
+} from '../../../shared/declinedStepCommands';
 
 /**
  * How long main waits for the renderer to answer a `tab reopen`. Past the
@@ -407,6 +412,20 @@ export function registerTabCallbacks(
 					fallback: { success: false, error: 'Maestro did not answer the pin request' },
 					unavailableFallback: { success: false, error: 'Maestro window is not available' },
 					parse: normalizeMessagePinCommandResult,
+					timeoutMs: 3000,
+				}
+			),
+
+		// `maestro-cli tab refusals`. Answered by the agent's owning window.
+		declinedStepCommand: (request: DeclinedStepCommandRequest) =>
+			sessionBridge(request.sessionId).request<DeclinedStepCommandResult>(
+				'declinedStepCommand',
+				'remote:declinedStepCommand',
+				{
+					args: [request],
+					fallback: { success: false, error: 'Maestro did not answer the declined-step request' },
+					unavailableFallback: { success: false, error: 'Maestro window is not available' },
+					parse: normalizeDeclinedStepCommandResult,
 					timeoutMs: 3000,
 				}
 			),

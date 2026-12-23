@@ -66,6 +66,8 @@ import { drainTurnUsage, turnUsageStatsFields } from '../../../../shared/turnUsa
 import { turnModelStatsFields, type TurnModelStatsFields } from '../../../../shared/autoTurn';
 import { getPrompt } from '../../../services/promptCache';
 import { autoDriveFinishedTurn } from '../../../services/autoDrive';
+import { checkFinishedTurnForDecline } from '../../../services/declinedStep';
+import { handBackDetachedTurn } from '../../../services/detachedTurn';
 import { summarizeFinishedDelegations } from '../../../services/delegationSummary';
 import { releaseMentionHandoff } from '../../../services/crossAgentHandoff';
 import { useOwnedSessionGate, useOwnedSideEffectGate } from './useOwnedSessionGate';
@@ -268,6 +270,8 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 			let queuedItemToProcess: { sessionId: string; item: QueuedItem } | null = null;
 			let synopsisData: SynopsisData | null = null;
 			let synopsisDidWork = false;
+			// The tab as its turn left it, before a queued message is drawn in it.
+			let finishedTab: AITab | undefined;
 
 			// Agent Resilience: does a given tab have a retry counting down? Read
 			// AFTER clearRetryIfSettled above, so a resend that completed cleanly has
@@ -302,6 +306,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 						? currentSession.aiTabs?.find((tab) => tab.id === tabIdFromSession) ||
 							currentSession.orphanedThinkingTabs?.find((tab) => tab.id === tabIdFromSession)
 						: getActiveTab(currentSession);
+					finishedTab = completedTab;
 					const completedProvider = resolveTurnProvider(completedTab, currentSession);
 					const completed = projectTabProvider(currentSession, completedTab, completedProvider);
 					const logs = completedTab?.logs || [];
@@ -348,17 +353,21 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 
 					const summary = summarizeAnswer(lastAiLog?.text) || 'Completed successfully';
 
-					const agentSessionId =
+					const tabSessionId =
 						completed.tab?.agentSessionId ||
 						(completedProvider === currentSession.toolType
 							? currentSession.agentSessionId
 							: undefined);
+					// A detached turn's conversation is its own session, not the one the tab resumes.
+					const agentSessionId = completedTab?.turnDetached
+						? completedTab.turnDetached.agentSessionId
+						: tabSessionId;
 					// Same label the tab strip draws, via the one formatter. A hand-rolled
 					// `substring(0, 8)` agrees with it on a UUID and disagrees on a Codex
 					// thread id (`THREAD_A` vs the strip's `THR_ABC1`), so the history
 					// entry recorded a placeholder that matched nothing on screen and that
 					// no "is this just the id?" check could recognize.
-					const tabName = historyEntryTabName(completedTab, agentSessionId);
+					const tabName = historyEntryTabName(completedTab, tabSessionId);
 
 					toastData = {
 						title,
@@ -395,7 +404,10 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 							completedTabData.agentError.timestamp >= (completedTabData.thinkingStartTime ?? 0),
 					};
 
-					if (shouldRunSynopsisOnExit(currentSession, completedTab)) {
+					if (
+						shouldRunSynopsisOnExit(currentSession, completedTab) &&
+						(!completedTab?.turnDetached || agentSessionId)
+					) {
 						synopsisDidWork = turnDidMeaningfulWork(
 							logs,
 							!!currentSession.pendingAICommandForSynopsis,
@@ -430,11 +442,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 							sessionId: actualSessionId,
 							cwd: currentSession.cwd,
 							projectRoot: currentSession.projectRoot,
-							agentSessionId:
-								completed.tab?.agentSessionId ||
-								(completedProvider === currentSession.toolType
-									? currentSession.agentSessionId
-									: undefined)!,
+							agentSessionId: agentSessionId!,
 							command: currentSession.pendingAICommandForSynopsis || 'Save to History',
 							groupName,
 							projectName,
@@ -863,6 +871,21 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 			// would have idled it.
 			if (isFromAi && tabIdFromSession) {
 				noteFailedTurnExited(actualSessionId, tabIdFromSession);
+			}
+
+			// A step the model declined in prose, in a turn that otherwise worked, gets an
+			// offer to ask the Refusal model. A message queued behind it changes nothing.
+			// A turn that model answered in a session of its own goes back to the tab's.
+			if (
+				finishedTab &&
+				code === 0 &&
+				!toastData?.endedOnError &&
+				!isRetryPending(finishedTab.id)
+			) {
+				handBackDetachedTurn(actualSessionId, finishedTab);
+				if (!deps.getBatchStateRef.current?.(actualSessionId).isRunning) {
+					void checkFinishedTurnForDecline(actualSessionId, finishedTab);
+				}
 			}
 
 			// Auto Drive reads the settled turn and may answer it for the user. A turn

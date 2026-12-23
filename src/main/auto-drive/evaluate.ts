@@ -6,6 +6,9 @@
  * left on a provider answers as one cheap, tool-less turn of that provider, the
  * way tab naming and AI command mode do.
  *
+ * A reply that plainly reports finished work never reaches the model
+ * (`shared/autoDrivePrefilter.ts`). Everything the filter is unsure of does.
+ *
  * Nothing here falls back: a model that cannot answer is `unavailable`, with a
  * reason a person can act on, and the turn waits for the user. An answer that is
  * not a clear decision stops for the same reason (see `shared/autoDrive.ts`).
@@ -24,6 +27,7 @@ import {
 	type AutoDriveTurn,
 	type AutoDriveVerdict,
 } from '../../shared/autoDrive';
+import { prefilterAutoDriveReply } from '../../shared/autoDrivePrefilter';
 import type { HelperTurnLaunch } from '../../shared/helperTurnLaunch';
 import { extractJsonObject } from '../../shared/jsonUtils';
 import { answerOnProvider, type ProviderAnswerDependencies } from '../local-models/provider-answer';
@@ -56,6 +60,12 @@ export async function evaluateAutoDrive(
 	request: AutoDriveRequest,
 	deps: ProviderAnswerDependencies
 ): Promise<AutoDriveDecision> {
+	const filter = prefilterAutoDriveReply(request.turn.reply, request.settings.instructions);
+	logger.info('Reply sorted', LOG_CONTEXT, { agentId: request.agentId, ...filter });
+	if (filter.class === 'finished') {
+		return { action: 'stop', reason: 'The reply reports finished work and asks for nothing.' };
+	}
+
 	const system = getPrompt('auto-drive');
 	const prompt = formatAutoDriveInput(request.settings.instructions, request.turn);
 	const assignment = autoDriveAssignment(request.settings);

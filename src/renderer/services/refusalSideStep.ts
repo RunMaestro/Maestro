@@ -14,25 +14,34 @@
  */
 
 import { modelMapSlotLabel } from '../../shared/local-models/model-map';
-import type { ModelRefusal } from '../../shared/modelRefusal';
+import { REFUSAL_LOG_CONTEXT, type ModelRefusal } from '../../shared/modelRefusal';
 import {
 	planRefusalSideStep,
 	refusalContextMisfit,
+	refusalExcerptBudget,
 	refusalTargetContextWindow,
 } from '../../shared/refusalSideStep';
+import {
+	selectRelevantContext,
+	type ContextMessage,
+	type RelevantContext,
+} from '../../shared/relevantContext';
 import { runningTurnMessageIndex } from '../../shared/maestro-lib/agents/rules';
 import { messageDeletionSpan } from '../../shared/messageDeletion';
 import { useAgentStore } from '../stores/agentStore';
 import { getSessionAiTab, getSessionById, updateAiTab } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
-import type { LogEntry, QueuedItem, QueuedTurnSettings } from '../types';
+import type { AITab, LogEntry, QueuedItem, QueuedTurnSettings, Session } from '../types';
 import { readTabContextUsage } from '../utils/contextUsage';
 import { generateId } from '../utils/ids';
+import { isAnswerEntry } from '../utils/logEntries';
+import { logger } from '../utils/logger';
 import { formatModelDisplayName } from '../utils/modelFamily';
 import { resolveTurnProvider } from '../utils/providerTabSessions';
 import { getSessionSshRemoteId } from '../utils/sessionHelpers';
 import { hostedTargetOf } from './hostedTurns';
 import { deleteTabMessage } from './messageDeletion';
+import { refusalModelWindow } from './refusalModelWindow';
 import { flushBatchedOutputNow } from './sessionPersistenceFlush';
 
 /** One refused message, and how it is asked again. */
@@ -45,6 +54,11 @@ export interface RefusalSideStep {
 	settings: QueuedTurnSettings;
 	/** The transcript pill's content. */
 	pill: NonNullable<LogEntry['refusalSideStep']>;
+	/**
+	 * Only the relevant part of the conversation goes, ahead of the message, in a
+	 * provider session of its own. Absent when the tab's whole session is resumed.
+	 */
+	excerpt?: string;
 }
 
 export type RefusalSideStepDecision =
@@ -59,6 +73,61 @@ export type RefusalSideStepDecision =
 
 const ignore = (reason: string): RefusalSideStepDecision => ({ kind: 'ignore', reason });
 
+/** The Refusal model, as one tab's next turn would run on it. */
+export type RefusalReaskPlan =
+	| {
+			ok: true;
+			settings: QueuedTurnSettings;
+			/** What the pill and the dialog call it. */
+			toModel: string;
+			/** Its context window in tokens; zero when unknown. */
+			window: number;
+	  }
+	| { ok: false; reason: 'not-set' | 'same-model' | 'unsupported'; message: string };
+
+/** What the tab's latest turn is asked again on, with the window its endpoint reports. */
+export function planTabReask(session: Session, tab: AITab): RefusalReaskPlan {
+	const { modelMap, localModelEndpoints } = useSettingsStore.getState();
+	const provider = resolveTurnProvider(tab, session);
+	const plan = planRefusalSideStep(
+		modelMap,
+		{ provider, model: tab.turnModel, runOn: tab.turnRunOnTarget },
+		refusalModelWindow(modelMap.refusal)
+	);
+	if (!plan.ok) return plan;
+	const { target } = plan;
+	// An effort level belongs to the provider it was picked for.
+	const effort =
+		target.provider === provider && target.runOn.type === 'provider' ? tab.turnEffort : undefined;
+	return {
+		ok: true,
+		settings: { ...target, ...(effort ? { effort } : {}) },
+		toModel: modelMapSlotLabel(modelMap.refusal, localModelEndpoints, 'refusal'),
+		window: refusalTargetContextWindow(
+			target,
+			useAgentStore
+				.getState()
+				.getCapabilitySnapshot(target.provider, getSessionSshRemoteId(session))
+		),
+	};
+}
+
+/**
+ * The part of a conversation the Refusal model needs for `focus`, without
+ * secrets. Messages only: tool output and thinking stay behind.
+ */
+export function excerptForReask(
+	logs: readonly LogEntry[],
+	focus: string,
+	window: number
+): RelevantContext {
+	const messages = logs.flatMap((entry): ContextMessage[] => {
+		if (entry.source === 'user') return [{ role: 'user', text: entry.text }];
+		return isAnswerEntry(entry) ? [{ role: 'agent', text: entry.text }] : [];
+	});
+	return selectRelevantContext(messages, { focus, budgetTokens: refusalExcerptBudget(window) });
+}
+
 /** Whether `entry` is the transcript's record of the dispatched `item`. */
 function isEntryOfItem(entry: LogEntry, item: QueuedItem): boolean {
 	if (entry.queuedItemId) return entry.queuedItemId === item.id;
@@ -70,8 +139,11 @@ function isEntryOfItem(entry: LogEntry, item: QueuedItem): boolean {
  * Whether the turn that ran `item` on this tab, and was just refused, is asked
  * again. Only the tab's newest message qualifies, and only when nothing but the
  * model answered it: a message steered into the turn, or a consulted agent's
- * reply, would be deleted with the refusal. The conversation must also fit the
- * Refusal model's window, since the re-ask resumes all of it.
+ * reply, would be deleted with the refusal.
+ *
+ * The re-ask resumes the whole conversation when it fits the Refusal model's
+ * window, and carries only the relevant part when it does not, or when the user
+ * chose that for every side-step.
  */
 export function decideRefusalSideStep(
 	sessionId: string,
@@ -104,47 +176,59 @@ export function decideRefusalSideStep(
 		};
 	}
 
-	const provider = resolveTurnProvider(tab, session);
-	const plan = planRefusalSideStep(settings.modelMap, {
-		provider,
-		model: tab.turnModel,
-		runOn: tab.turnRunOnTarget,
-	});
+	const plan = planTabReask(session, tab);
 	if (!plan.ok) return { kind: 'blocked', message: plan.message };
 
-	const { target } = plan;
-	// The re-ask resumes the whole session: a window too small for it compacts on
-	// every request and never answers.
+	// A resumed session too large for the window compacts on every request and never answers.
 	const misfit = refusalContextMisfit(
-		readTabContextUsage(tab.usageStats, provider),
-		refusalTargetContextWindow(
-			target,
-			useAgentStore
-				.getState()
-				.getCapabilitySnapshot(target.provider, getSessionSshRemoteId(session))
-		)
+		readTabContextUsage(tab.usageStats, resolveTurnProvider(tab, session)),
+		plan.window
 	);
-	if (misfit) return { kind: 'blocked', message: misfit };
+	const excerpt =
+		misfit || settings.refusalSideStepContext === 'relevant'
+			? excerptForReask(tab.logs.slice(0, index), message.text, plan.window)
+			: undefined;
+	logger.info(
+		excerpt ? 'Asking with the relevant part' : 'Asking with the whole conversation',
+		REFUSAL_LOG_CONTEXT,
+		{
+			sessionId,
+			tabId,
+			window: plan.window,
+			...(excerpt
+				? {
+						why: misfit ?? 'Chosen in Settings',
+						included: excerpt.included,
+						omitted: excerpt.omitted,
+						redacted: excerpt.redacted,
+						tokens: excerpt.tokens,
+					}
+				: {}),
+		}
+	);
 
-	// An effort level belongs to the provider it was picked for.
-	const effort =
-		target.provider === provider && target.runOn.type === 'provider' ? tab.turnEffort : undefined;
 	const fromModel = refusal.model ?? tab.turnModel;
 	return {
 		kind: 'go',
 		step: {
 			messageId: message.id,
 			providerMessageId: refusal.userMessageId,
-			settings: { ...target, ...(effort ? { effort } : {}) },
+			settings: plan.settings,
+			...(excerpt ? { excerpt: excerpt.text } : {}),
 			pill: {
 				...(fromModel ? { fromModel: formatModelDisplayName(fromModel) } : {}),
-				toModel: modelMapSlotLabel(
-					settings.modelMap.refusal,
-					settings.localModelEndpoints,
-					'refusal'
-				),
+				toModel: plan.toModel,
 				...(refusal.category ? { category: refusal.category } : {}),
 				...(refusal.explanation ? { explanation: refusal.explanation } : {}),
+				...(excerpt
+					? {
+							excerpt: {
+								included: excerpt.included,
+								omitted: excerpt.omitted,
+								redacted: excerpt.redacted,
+							},
+						}
+					: {}),
 			},
 		},
 	};

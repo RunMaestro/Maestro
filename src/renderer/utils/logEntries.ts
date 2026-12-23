@@ -55,6 +55,8 @@ export function isSelfContainedCard(entry: LogEntry): boolean {
 		entry.contextCompaction ||
 		// Refused message asked again on another model - owned by services/refusalSideStep.ts
 		entry.refusalSideStep ||
+		// Step the model declined in prose, with an offer - owned by services/declinedStep.ts
+		entry.declinedStep ||
 		// Committed provider translation marker - never a stream or assistant response.
 		entry.contextTranslation ||
 		// Tool call card / hidden-progress placeholder

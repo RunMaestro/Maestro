@@ -15,6 +15,7 @@ import { parseClosedTabCommandRequest } from '../../../../shared/closedTabComman
 import { parseDiffReviewCommandRequest } from '../../../../shared/diffReviewCommands';
 import { parseDraftCommandRequest } from '../../../../shared/draftCommands';
 import { parseChatShellCommandRequest } from '../../../../shared/chatShellCommands';
+import { parseDeclinedStepCommandRequest } from '../../../../shared/declinedStepCommands';
 import { parseMessagePinCommandRequest } from '../../../../shared/messagePinCommands';
 import {
 	MESSAGE_DELETE_COMMAND,
@@ -83,6 +84,17 @@ export const DOMAIN_COMMAND_HANDLERS: Record<string, MessageHandlerFn> = {
 		getSessionId: (request) => request.sessionId,
 		logLine: (request) =>
 			`[Web] Received message_pin_command: action=${request.action}, session=${request.sessionId}, tab=${request.tabId}`,
+	}),
+
+	declined_step_command: createDomainCommandHandler({
+		resultType: 'declined_step_command_result',
+		parse: parseDeclinedStepCommandRequest,
+		callbackKey: 'declinedStepCommand',
+		notConfiguredError: 'Declined steps are not configured',
+		errorLabel: 'Declined step',
+		getSessionId: (request) => request.sessionId,
+		logLine: (request) =>
+			`[Web] Received declined_step_command: action=${request.action}, session=${request.sessionId}, tab=${request.tabId}`,
 	}),
 
 	[MESSAGE_DELETE_COMMAND]: createDomainCommandHandler({

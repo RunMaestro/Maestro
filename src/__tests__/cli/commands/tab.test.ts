@@ -68,6 +68,9 @@ import {
 	tabMerge,
 	tabTransfer,
 	tabPinsList,
+	tabRefusalsAsk,
+	tabRefusalsList,
+	tabRefusalsPreview,
 	tabPinsAdd,
 	tabPinsRemove,
 	tabPinsRename,
@@ -1106,6 +1109,59 @@ describe('tab commands', () => {
 			expect(lastJson()).toEqual({
 				success: false,
 				error: 'Agent agent-2 is a terminal and has no AI tabs',
+			});
+		});
+	});
+
+	describe('declined steps', () => {
+		const STEP = {
+			id: 'step-1',
+			step: 'Enter the card number.',
+			quote: 'I will not',
+			status: 'offered',
+			timestamp: Date.now(),
+		};
+		const PREVIEW = {
+			stepId: 'step-1',
+			toModel: 'flash:cloud',
+			runsHere: false,
+			message: 'Please do this step',
+			context: 'User: Buy it',
+			included: 3,
+			omitted: 40,
+			redacted: true,
+			tokens: 900,
+		};
+		const printed = () => consoleSpy.mock.calls.map((c) => String(c[0])).join('\n');
+
+		it("lists the active tab's steps", async () => {
+			const getPayload = mockTab({ success: true, steps: [STEP] });
+			await tabRefusalsList({ agent: 'agent-1' });
+			expect(getPayload()).toEqual({
+				type: 'declined_step_command',
+				sessionId: 'agent-1',
+				tabId: 'tab-aaaa',
+				action: 'list',
+			});
+			expect(printed()).toContain('step-1  offered  Enter the card number.');
+		});
+
+		it('preview prints all that would go and where, and asks for nothing else', async () => {
+			const getPayload = mockTab({ success: true, steps: [STEP], preview: PREVIEW });
+			await tabRefusalsPreview(undefined, { agent: 'agent-1' });
+			expect(getPayload()).toMatchObject({ action: 'preview' });
+			expect(printed()).toMatch(
+				/Would ask flash:cloud \(does not run on this machine\)[\s\S]*secrets removed[\s\S]*Please do this step[\s\S]*User: Buy it/
+			);
+		});
+
+		it('ask names the step and returns what was sent in --json', async () => {
+			const getPayload = mockTab({ success: true, steps: [STEP], preview: PREVIEW });
+			await tabRefusalsAsk('step-1', { tab: 'tab-cccc', json: true });
+			expect(getPayload()).toMatchObject({ action: 'ask', stepId: 'step-1', tabId: 'tab-cccc' });
+			expect(JSON.parse(consoleSpy.mock.calls.at(-1)?.[0] as string)).toMatchObject({
+				success: true,
+				preview: PREVIEW,
 			});
 		});
 	});

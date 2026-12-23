@@ -72,6 +72,7 @@ export type CodifiedTurn = Pick<
 	| 'turnRunOnTarget'
 	| 'turnRouting'
 	| 'turnSessionId'
+	| 'turnDetached'
 	| 'lastReportedModel'
 >;
 
@@ -116,6 +117,7 @@ export function codifyTurnSettings(
 	}
 	return {
 		turnSessionId: tab?.agentSessionId || undefined,
+		turnDetached: undefined,
 		...codifyBaseTurnSettings(tab, session),
 		...codifiedRunOn(session),
 		turnRunOnTarget: session.runOn ?? { type: 'provider' },
@@ -139,7 +141,8 @@ export function tabSessionLaunch(
 	session: Pick<Session, 'toolType'>,
 	now: number = Date.now()
 ): AutoSessionLaunch | undefined {
-	if (!tab?.agentSessionId) return undefined;
+	// A detached turn says nothing about the session the tab resumes.
+	if (!tab?.agentSessionId || tab.turnDetached) return undefined;
 	if (tab.turnSessionId && tab.turnSessionId !== tab.agentSessionId) return undefined;
 	if (tab.turnProvider && tab.turnProvider !== resolveTabProvider(tab, session)) return undefined;
 	const lastEntryAt = tab.logs[tab.logs.length - 1]?.timestamp;
@@ -217,6 +220,7 @@ function codifyAutoTurn(
 		...codifiedAutoTurn(route ? turn : { ...turn, stamp: pendingAutoTurnStamp(hold) }, session),
 		turnCyberAccessProgram: program,
 		turnSessionId: tab?.agentSessionId || undefined,
+		turnDetached: undefined,
 		turnRouting: routing ?? tierRoutingOf(session),
 		lastReportedModel: undefined,
 	};
@@ -468,7 +472,7 @@ export function queuedSettingsFromOtherProvider(
 }
 
 export function codifyQueuedTurnSettings(
-	item: Pick<QueuedItem, 'turnSettings'> & Partial<Pick<QueuedItem, 'id'>>,
+	item: Pick<QueuedItem, 'turnSettings' | 'detachedSession'> & Partial<Pick<QueuedItem, 'id'>>,
 	tab: AITab | undefined,
 	session: Session
 ): CodifiedTurn {
@@ -494,7 +498,8 @@ export function codifyQueuedTurnSettings(
 		return codifyAutoTurn(tab, session, effort, program, route, item.turnSettings.routing);
 	return {
 		turnProvider: session.toolType,
-		turnSessionId: tab?.agentSessionId || undefined,
+		turnSessionId: item.detachedSession ? undefined : tab?.agentSessionId || undefined,
+		turnDetached: item.detachedSession ? {} : undefined,
 		turnModel: model,
 		turnEffort: effort,
 		turnCyberAccessProgram: program,

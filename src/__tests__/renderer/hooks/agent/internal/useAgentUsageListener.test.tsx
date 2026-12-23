@@ -97,6 +97,23 @@ describe('useAgentUsageListener', () => {
 		expect(batched.updateUsage).toHaveBeenNthCalledWith(2, 'sess-1', null, usage);
 	});
 
+	it("bills a detached turn to the agent and leaves the tab's own reading alone", () => {
+		const tab = createMockAITab({ id: 'tab-1', turnDetached: {} });
+		useSessionStore.setState({
+			sessions: [createMockSession({ id: 'sess-1', aiTabs: [tab], activeTabId: 'tab-1' })],
+		} as any);
+		const batched = makeBatched();
+		renderHook(() =>
+			useAgentUsageListener({ batchedUpdater: batched, contextWarningYellowThreshold: 80 })
+		);
+
+		const usage = { inputTokens: 900, outputTokens: 2, contextWindow: 1_000_000 };
+		handler!('sess-1-ai-tab-1', usage);
+
+		expect(batched.updateUsage.mock.calls).toEqual([['sess-1', null, usage]]);
+		expect(batched.updateContextUsage).not.toHaveBeenCalled();
+	});
+
 	it('skips when session is missing (orphan event)', () => {
 		const batched = makeBatched();
 		renderHook(() =>

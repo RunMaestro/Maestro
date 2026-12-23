@@ -5142,6 +5142,66 @@ Open the pin panel over the tab (selects the agent and the tab)
 maestro-cli tab pins show --agent <agent-id>
 ```
 
+## `maestro-cli tab refusals`
+
+Steps the model declined in an AI tab, and the follow-up to the Refusal model (default: list them)
+
+## `maestro-cli tab refusals list`
+
+List a tab's declined steps, oldest first
+
+| Option               | Description                                                     | Default |
+| -------------------- | --------------------------------------------------------------- | ------- |
+| `-t, --tab <tab-id>` | The AI tab (exact, unique prefix, or "active"; default: active) | -       |
+| `-a, --agent <id>`   | Whose active tab, when the tab is "active"                      | -       |
+| `--json`             | Output as JSON (for scripting)                                  | -       |
+
+```bash
+maestro-cli tab refusals list --agent <agent-id>
+```
+
+## `maestro-cli tab refusals preview [step-id]`
+
+Show what asking the Refusal model for a step would send, and send nothing (default: the newest open step)
+
+| Option               | Description                                                     | Default |
+| -------------------- | --------------------------------------------------------------- | ------- |
+| `-t, --tab <tab-id>` | The AI tab (exact, unique prefix, or "active"; default: active) | -       |
+| `-a, --agent <id>`   | Whose active tab, when the tab is "active"                      | -       |
+| `--json`             | Output as JSON (for scripting)                                  | -       |
+
+```bash
+maestro-cli tab refusals preview --agent <agent-id> --json
+```
+
+## `maestro-cli tab refusals ask [step-id]`
+
+Ask the Refusal model for a declined step (default: the newest open step)
+
+| Option               | Description                                                     | Default |
+| -------------------- | --------------------------------------------------------------- | ------- |
+| `-t, --tab <tab-id>` | The AI tab (exact, unique prefix, or "active"; default: active) | -       |
+| `-a, --agent <id>`   | Whose active tab, when the tab is "active"                      | -       |
+| `--json`             | Output as JSON (for scripting)                                  | -       |
+
+```bash
+maestro-cli tab refusals ask <step-id> --agent <agent-id>
+```
+
+## `maestro-cli tab refusals dismiss [step-id]`
+
+Dismiss the offer for a declined step (default: the newest open step)
+
+| Option               | Description                                                     | Default |
+| -------------------- | --------------------------------------------------------------- | ------- |
+| `-t, --tab <tab-id>` | The AI tab (exact, unique prefix, or "active"; default: active) | -       |
+| `-a, --agent <id>`   | Whose active tab, when the tab is "active"                      | -       |
+| `--json`             | Output as JSON (for scripting)                                  | -       |
+
+```bash
+maestro-cli tab refusals dismiss <step-id> --agent <agent-id>
+```
+
 ## `maestro-cli tab compact [tab-id]`
 
 Context: Compact - summarize a tab into a new tab beside it (default: the active tab) and print its id

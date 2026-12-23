@@ -550,6 +550,27 @@ export interface LogEntry {
 		/** The provider's refusal category and explanation, when it sent them. */
 		category?: string;
 		explanation?: string;
+		/**
+		 * Set when only part of the conversation went with the message
+		 * (`shared/relevantContext.ts`), in a session of its own. Counts of messages.
+		 */
+		excerpt?: { included: number; omitted: number; redacted: boolean };
+	};
+	// A step the model above declined in prose, inside a turn that ended normally,
+	// with an offer to ask the Refusal model for that step alone. Nothing is sent
+	// until the user has seen what goes. Written by services/declinedStep.ts. See
+	// components/DeclinedStepCard.tsx.
+	declinedStep?: {
+		/** The step, as a short instruction. */
+		step: string;
+		/** The reply's own words that declined it. */
+		quote: string;
+		status: 'offered' | 'sent' | 'dismissed';
+		/** The model that declined, and once sent, the one asked instead. In words. */
+		fromModel?: string;
+		toModel?: string;
+		/** The declining turn was read-only, so the follow-up is too. */
+		readOnly?: boolean;
 	};
 }
 
@@ -823,6 +844,11 @@ export interface QueuedItem {
 	// stays as it is through any retry, and a second refusal is shown, not
 	// side-stepped again.
 	refusalReask?: boolean;
+	// Run this turn in a provider session of its own, and leave the tab's session
+	// as it is: the turn carries what it needs in `agentContext`, for a model that
+	// cannot hold (or should not be sent) the whole conversation. The answer is
+	// handed to the tab's own model with its next message (services/detachedTurn.ts).
+	detachedSession?: boolean;
 	// The place in a consult chain the turn this item starts takes, set when
 	// another agent's `maestro-cli dispatch` put the item here. It rides the item
 	// to the spawn, however long the item waits and whichever tab it drains in,
@@ -1244,6 +1270,12 @@ export interface AITab {
 	 */
 	turnProvider?: ToolType;
 	turnSessionId?: string;
+	/**
+	 * The latest turn runs, or ran, in a provider session of its own
+	 * (`QueuedItem.detachedSession`), named once the provider reports it. Its id,
+	 * usage and context reading are that session's and never become the tab's.
+	 */
+	turnDetached?: { agentSessionId?: string };
 	/** Actual running Codex transport from main, including per-turn exec fallbacks. */
 	turnCodexTransport?: CodexTransport;
 	turnRunOnTarget?: RunOnTarget;

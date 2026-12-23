@@ -178,6 +178,13 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 		category: 'commands',
 	},
 	{
+		id: 'refusal-check',
+		filename: 'refusal-check.md',
+		description:
+			'Refusal check: reads a finished reply that a word search flagged, and answers whether the agent declined a step and which one, as JSON',
+		category: 'commands',
+	},
+	{
 		id: 'delegation-summary',
 		filename: 'delegation-summary.md',
 		description:
@@ -639,6 +646,7 @@ export const PROMPT_IDS = {
 	TAB_CLEANUP_LOCAL: 'tab-cleanup-local',
 	SPOKEN_NOTICE_LOCAL: 'spoken-notice-local',
 	AUTO_DRIVE: 'auto-drive',
+	REFUSAL_CHECK: 'refusal-check',
 	DELEGATION_SUMMARY: 'delegation-summary',
 	CUE_GATE_LOCAL: 'cue-gate-local',
 	TOKEN_PROXY_LOCAL: 'token-proxy-local',

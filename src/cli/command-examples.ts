@@ -15,6 +15,10 @@ import { formatStdinPipeExamples } from './services/stdin';
 
 export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'list models': ['maestro-cli list models'],
+	'tab refusals list': ['maestro-cli tab refusals list --agent <agent-id>'],
+	'tab refusals preview': ['maestro-cli tab refusals preview --agent <agent-id> --json'],
+	'tab refusals ask': ['maestro-cli tab refusals ask <step-id> --agent <agent-id>'],
+	'tab refusals dismiss': ['maestro-cli tab refusals dismiss <step-id> --agent <agent-id>'],
 	'tab pins list': ['maestro-cli tab pins list --agent <agent-id>'],
 	'tab pins add': ['maestro-cli tab pins add <message-id> --agent <agent-id>'],
 	'tab pins remove': ['maestro-cli tab pins remove <pin-id> --agent <agent-id>'],

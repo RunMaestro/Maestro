@@ -404,6 +404,9 @@ export const MODAL_PRIORITIES = {
 	/** The agent picker menu inside the Start Performance Profiling dialog */
 	DEBUG_PROFILING_START_AGENT_MENU: 608,
 
+	/** What asking the Refusal model for a declined step sends (from a chat card) */
+	DECLINED_STEP: 609,
+
 	/** Windows warning modal - shown on startup for Windows users */
 	WINDOWS_WARNING: 615,
 

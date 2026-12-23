@@ -425,8 +425,14 @@ describe('ModelsSettingsTab', () => {
 		expect(useSettingsStore.getState().refusalSideStepEnabled).toBe(true);
 		expect(setting).toHaveTextContent(/Nothing happens until you pick a Refusal model/);
 
+		fireEvent.change(screen.getByLabelText('What the Refusal model gets'), {
+			target: { value: 'relevant' },
+		});
+		expect(useSettingsStore.getState().refusalSideStepContext).toBe('relevant');
+
 		fireEvent.change(picker, { target: { value: 'off' } });
 		expect(useSettingsStore.getState().refusalSideStepEnabled).toBe(false);
+		expect(screen.queryByLabelText('What the Refusal model gets')).toBeNull();
 	});
 
 	it('shows the tier defaults table on System Two, and on no other inner tab', () => {

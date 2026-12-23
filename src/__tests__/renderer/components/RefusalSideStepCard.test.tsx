@@ -22,6 +22,18 @@ describe('RefusalSideStepCard', () => {
 		expect(card).toHaveAttribute('title', 'Flagged.');
 	});
 
+	it('says when the other model got only part of the conversation', () => {
+		render(
+			<RefusalSideStepCard
+				record={{ toModel: 'Codex', excerpt: { included: 12, omitted: 340, redacted: true } }}
+				theme={mockTheme}
+			/>
+		);
+		expect(screen.getByTestId('refusal-side-step-card')).toHaveTextContent(
+			'It got the relevant part: 12 messages, 340 left out, secrets removed.'
+		);
+	});
+
 	it('still reads as a sentence when the provider named no model or category', () => {
 		render(<RefusalSideStepCard record={{ toModel: 'Codex' }} theme={mockTheme} />);
 		expect(screen.getByTestId('refusal-side-step-card')).toHaveTextContent(
