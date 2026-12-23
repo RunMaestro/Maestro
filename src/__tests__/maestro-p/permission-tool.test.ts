@@ -5,6 +5,7 @@
  */
 
 import { EventEmitter } from 'events';
+import path from 'path';
 import { PassThrough } from 'stream';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -62,7 +63,8 @@ describe('resolvePermissionToolServer', () => {
 			env: { TOKEN: 't' },
 			tool: 'approve',
 		});
-		expect(readFile).toHaveBeenCalledWith('/work/relay.json');
+		// Resolved against the cwd, which on Windows also gains a drive letter.
+		expect(readFile).toHaveBeenCalledWith(path.resolve('/work', 'relay.json'));
 	});
 
 	// Claude turns every character of a server name outside [A-Za-z0-9_-] into `_`.
