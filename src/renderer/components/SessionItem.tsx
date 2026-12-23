@@ -667,7 +667,10 @@ const SessionItemInner = memo(function SessionItemInner({
 
 				{/* Session metadata row (hidden for compact worktree variant, and on a phone) */}
 				{variant !== 'worktree' && !phone && (
-					<div className="row-meta flex items-center gap-2 text-2xs mt-0.5 opacity-70">
+					<div
+						className="row-meta flex items-center gap-2 text-2xs mt-0.5"
+						style={{ color: theme.colors.textDim }}
+					>
 						{/* Session Jump Number Badge (Opt+Cmd+NUMBER) */}
 						{jumpNumber && (
 							<div
