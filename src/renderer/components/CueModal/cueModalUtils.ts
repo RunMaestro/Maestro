@@ -13,6 +13,23 @@ import { CUE_GATE_PAYLOAD_KEY } from '../../../shared/cue/gate';
 import { CUE_INJECTION_PAYLOAD_KEY } from '../../../shared/cue/injection-screen';
 import { triggerGroupKey } from '../../../shared/cue/trigger-group-key';
 
+/** A status appears on both the tinted badge and the plain row underneath. */
+export function pipelineHealthColors(colors: ThemeColors) {
+	const badge = (tint: string) => {
+		const fill = transparentize(tint, colors.bgActivity, 0x20 / 255);
+		return { tint, fill, text: readableTextOn(tint, [fill, colors.bgActivity]) };
+	};
+	const quiet = badge(colors.textDim);
+	return {
+		running: badge(colors.accent),
+		invalid: badge(colors.warning),
+		failing: badge(colors.error),
+		healthy: badge(colors.success),
+		idle: quiet,
+		disabled: quiet,
+	};
+}
+
 /** Rows sit on bgActivity. Hover and expanded details both use bgMain. */
 export function activityLogColors(colors: ThemeColors) {
 	const surfaces = [colors.bgActivity, colors.bgMain];
