@@ -3,6 +3,7 @@ import { nodeSqliteBetterSqlite3Mock } from '../../../helpers/nodeSqlite';
 vi.mock('better-sqlite3', () => nodeSqliteBetterSqlite3Mock());
 import { fakeAnchor } from '../../../helpers/mockAnchor';
 import { AGENT_MODES, agentModeFields } from '../../../helpers/mockSession';
+import { SYSTEM_PROMPT_TEMP_FILE_TTL_MS } from '../../../../shared/maestro-lib/turns/args';
 import { cueAssistProcessId } from '../../../../shared/maestro-lib/agents/hosted-launch';
 import { createPluginHeadlessAgentRunner } from '../../../../main/plugins/plugin-headless-agent-runner';
 import { RelayConversations } from '../../../../main/plugins/relay-conversations';
@@ -4565,12 +4566,12 @@ describe('process IPC handlers', () => {
 				expect(options).toEqual({ encoding: 'utf-8', mode: 0o600 });
 			});
 
-			it('schedules unlink after 30s timer', async () => {
+			it('schedules unlink once the temp file lifetime ends', async () => {
 				vi.useFakeTimers();
 				await spawnWinPrompt();
 
 				expect(fsp.unlink).not.toHaveBeenCalled();
-				await vi.advanceTimersByTimeAsync(30_001);
+				await vi.advanceTimersByTimeAsync(SYSTEM_PROMPT_TEMP_FILE_TTL_MS + 1);
 
 				expect(fsp.unlink).toHaveBeenCalledTimes(1);
 				expect(vi.mocked(fsp.unlink).mock.calls[0][0]).toMatch(TEMP_FILE_RE);
@@ -4597,7 +4598,7 @@ describe('process IPC handlers', () => {
 
 				await spawnWinPrompt();
 				vi.mocked(captureException).mockClear();
-				await vi.advanceTimersByTimeAsync(30_001);
+				await vi.advanceTimersByTimeAsync(SYSTEM_PROMPT_TEMP_FILE_TTL_MS + 1);
 				await Promise.resolve();
 
 				expect(fsp.unlink).toHaveBeenCalledTimes(1);

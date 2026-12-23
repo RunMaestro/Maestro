@@ -482,6 +482,7 @@ Send a message to an agent and get a JSON response
 | `--no-synopsis`                    | Skip the synopsis turn; the History entry carries the response instead                                                                                                                                                       | -       |
 | `--model <id>`                     | peer:agent only: the model for this one turn, your own choice (the host tab and other conductors keep theirs)                                                                                                                | -       |
 | `--effort <level>`                 | peer:agent only: the effort for this one turn, your own choice                                                                                                                                                               | -       |
+| `--cyber-access-program <program>` | peer:agent only, Codex: the Cyber Access Program for this one turn: standard (Daybreak off) \| daybreak_blue \| daybreak_red                                                                                                 | -       |
 
 ## `maestro-cli dispatch <agent-id> <message>`
 
@@ -3185,7 +3186,7 @@ Enable/disable synopsizing this tab's completions into History (true/false)
 
 ## `maestro-cli tab show <tab-id>`
 
-Show one tab's settings (model, effort, thinking, access, history)
+Show one tab's settings (model, effort, cyber access, thinking, access, history)
 
 | Option             | Description                                    | Default |
 | ------------------ | ---------------------------------------------- | ------- |
@@ -3222,6 +3223,15 @@ Override the model for this tab ("inherit" clears the override)
 ## `maestro-cli tab effort <tab-id> <level>`
 
 Override the effort/reasoning level for this tab ("inherit" clears it)
+
+| Option             | Description                                    | Default |
+| ------------------ | ---------------------------------------------- | ------- |
+| `-a, --agent <id>` | Whose active tab, when &lt;tab-id> is "active" | -       |
+| `--json`           | Output as JSON (for scripting)                 | -       |
+
+## `maestro-cli tab cyber-access <tab-id> <program>`
+
+Override the Codex Cyber Access Program for this tab: standard (Daybreak off) | daybreak_blue | daybreak_red ("inherit" clears it)
 
 | Option             | Description                                    | Default |
 | ------------------ | ---------------------------------------------- | ------- |

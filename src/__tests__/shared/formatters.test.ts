@@ -7,6 +7,7 @@ import {
 	formatSize,
 	formatTokensPerSecond,
 	formatNumber,
+	formatNumberWhole,
 	formatCount,
 	formatTokens,
 	formatTokensCompact,
@@ -99,6 +100,28 @@ describe('shared/formatters', () => {
 		it('should format billions with B suffix', () => {
 			expect(formatNumber(1000000000)).toBe('1.0B');
 			expect(formatNumber(2500000000)).toBe('2.5B');
+		});
+	});
+
+	// ==========================================================================
+	// formatNumberWhole tests
+	// ==========================================================================
+	describe('formatNumberWhole', () => {
+		it('leaves numbers under a thousand alone', () => {
+			expect(formatNumberWhole(0)).toBe('0');
+			expect(formatNumberWhole(187)).toBe('187');
+			expect(formatNumberWhole(999)).toBe('999');
+		});
+
+		it('rounds to a whole magnitude with no decimal', () => {
+			expect(formatNumberWhole(1000)).toBe('1K');
+			expect(formatNumberWhole(520035)).toBe('520K');
+			expect(formatNumberWhole(661787)).toBe('662K');
+			expect(formatNumberWhole(2300000)).toBe('2M');
+		});
+
+		it('rolls over to the next suffix instead of reading 1000K', () => {
+			expect(formatNumberWhole(999999)).toBe('1M');
 		});
 	});
 

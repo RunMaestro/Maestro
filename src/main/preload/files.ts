@@ -172,8 +172,13 @@ export function createHistoryApi() {
 				types
 			),
 
-		onExternalChange: (handler: () => void) =>
-			subscribeIpc('history:externalChange', () => handler()),
+		/** Whether this project's `.maestro/history/` holds entries from other hosts. */
+		hasLocalShared: (projectPath: string): Promise<boolean> =>
+			ipcRenderer.invoke('history:hasLocalShared', projectPath),
+
+		/** `sessionId` is the changed history file's name (see `sanitizeSessionId`). */
+		onExternalChange: (handler: (sessionId?: string) => void) =>
+			subscribeIpc('history:externalChange', (sessionId?: string) => handler(sessionId)),
 
 		reload: () => ipcRenderer.invoke('history:reload'),
 	};

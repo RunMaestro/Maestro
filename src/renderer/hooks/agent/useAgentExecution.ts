@@ -158,6 +158,7 @@ export interface UseAgentExecutionReturn {
 			customEnvVars?: Record<string, string>;
 			customModel?: string;
 			customEffort?: string;
+			cyberAccessProgram?: Session['cyberAccessProgram'];
 			customContextWindow?: number;
 			enableMaestroP?: boolean;
 			maestroPMode?: 'interactive' | 'dynamic';
@@ -856,6 +857,7 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 				customEnvVars?: Record<string, string>;
 				customModel?: string;
 				customEffort?: string;
+				cyberAccessProgram?: Session['cyberAccessProgram'];
 				customContextWindow?: number;
 				// Claude token-source selection. The synopsis spawns under a synthetic
 				// sessionId, so the process:spawn handler can't resolve the token mode
@@ -1131,6 +1133,10 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 							sessionCustomEffort: options?.keepTurnSettings
 								? sessionConfig?.customEffort
 								: synopsisTurn.effort,
+							// Goes with the kept model: without it Codex can refuse the pair.
+							...(options?.keepTurnSettings && {
+								sessionCyberAccessProgram: sessionConfig?.cyberAccessProgram,
+							}),
 							sessionCustomContextWindow: sessionConfig?.customContextWindow,
 							// Forward the agent's Claude token source. The synopsis runs under a
 							// synthetic sessionId, so the process:spawn handler can't hydrate the

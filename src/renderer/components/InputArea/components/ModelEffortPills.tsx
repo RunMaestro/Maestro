@@ -5,6 +5,13 @@ import { Check, Gauge, RefreshCw, Search, Sparkles } from 'lucide-react';
 import type { Theme } from '../../../types';
 import { ShortcutHint, shortcutSuffix } from '../../ui/ShortcutHint';
 import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
+import {
+	DaybreakModelMark,
+	DaybreakSwitchRow,
+	daybreakNameOpacity,
+} from '../../shared/CodexDaybreak';
+import { useDaybreakSwitch } from '../../../hooks/agent/useCodexDaybreak';
+import type { CodexDaybreakControl } from '../../../../shared/codexCyberAccess';
 import { isImeComposing } from '../../../utils/ime';
 import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
 import { getAgentDisplayName } from '../../../../shared/agentMetadata';
@@ -85,6 +92,11 @@ interface ModelEffortPillsProps {
 	providerShownBeside?: boolean;
 	lastReportedModel?: string;
 	availableModels: string[];
+	/** Codex: the Daybreak switch and per-model support, or null to draw neither. */
+	daybreak?: CodexDaybreakControl | null;
+	onDaybreakChange?: (on: boolean) => void;
+	/** Why some models are missing from the list; drawn under it. */
+	hiddenModelsNote?: string | null;
 	availableEfforts: string[];
 	onModelChange?: (model: string) => void;
 	onEffortChange?: (effort: string) => void;
@@ -129,6 +141,9 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	providerShownBeside = false,
 	lastReportedModel,
 	availableModels,
+	hiddenModelsNote,
+	daybreak,
+	onDaybreakChange,
 	availableEfforts,
 	onModelChange,
 	onEffortChange,
@@ -145,6 +160,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	effortMenuRef,
 }: ModelEffortPillsProps) {
 	const [typedModel, setTypedModel] = useState('');
+	const daybreakSwitch = useDaybreakSwitch(daybreak, currentModel ?? '', onDaybreakChange);
 	const [highlightedModelIdx, setHighlightedModelIdx] = useState(-1);
 	const modelTriggerRef = useRef<HTMLButtonElement>(null);
 	const effortTriggerRef = useRef<HTMLButtonElement>(null);
@@ -303,6 +319,15 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 									)
 								}
 							/>
+							{daybreak && (
+								<DaybreakSwitchRow
+									theme={theme}
+									on={daybreak.on}
+									onToggle={daybreakSwitch.toggle}
+									refusal={daybreakSwitch.refusal}
+									className="border-b px-3 py-2"
+								/>
+							)}
 							<div
 								className="border-b px-2.5 py-1.5 flex items-center gap-1.5"
 								style={{ borderColor: theme.colors.border }}
@@ -410,9 +435,11 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 														? 'min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]'
 														: 'truncate flex-1'
 												}
+												style={{ opacity: daybreakNameOpacity(daybreak, model) }}
 											>
 												{model || '(default)'}
 											</span>
+											<DaybreakModelMark theme={theme} control={daybreak} model={model} />
 										</button>
 									);
 								})}
@@ -437,6 +464,15 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 									</button>
 								)}
 							</div>
+							{hiddenModelsNote && (
+								<p
+									className="border-t px-3 py-1.5 text-2xs"
+									style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
+									data-testid="hidden-models-note"
+								>
+									{hiddenModelsNote}
+								</p>
+							)}
 						</AnchoredDropdownPortal>
 					)}
 				</div>

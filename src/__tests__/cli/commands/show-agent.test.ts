@@ -627,6 +627,16 @@ describe('show-agent command', () => {
 			expect(parsed.codexModelWarning).toContain('Standard');
 		});
 
+		it('lists every model with its Daybreak support', () => {
+			vi.mocked(readCodexAccountAccess).mockReturnValue(access(true));
+			const parsed = showJson({ customModel: 'gpt-6-astra' });
+
+			expect(parsed.codexModels).toEqual([
+				{ model: 'gpt-6-sol', daybreak: true, programs: ['standard', 'daybreak_blue'] },
+				{ model: 'gpt-6-astra', daybreak: false, programs: ['standard'] },
+			]);
+		});
+
 		it("judges an unpinned agent on config.toml's default model", () => {
 			vi.mocked(readCodexAccountAccess).mockReturnValue(access(true, 'gpt-6-astra'));
 			const parsed = showJson({});
@@ -677,6 +687,7 @@ describe('show-agent command', () => {
 			});
 
 			expect(parsed.codexModelWarning).toBeNull();
+			expect(parsed.codexModels).toBeNull();
 			expect(readCodexAccountAccess).not.toHaveBeenCalled();
 		});
 	});

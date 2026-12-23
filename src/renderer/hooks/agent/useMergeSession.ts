@@ -115,6 +115,7 @@ function mergedSessionIdentity(source: Session): Partial<Session> {
 		'customEnvVars',
 		'customModel',
 		'customEffort',
+		'cyberAccessProgram',
 		'customContextWindow',
 		'contextWindowSource',
 		'sshRemoteId',

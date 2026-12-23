@@ -20,6 +20,7 @@ import {
 	formatGitChangeSummary,
 	gitRefArgProblem,
 } from '../../shared/gitUtils';
+import { formatCount } from '../../shared/formatters';
 
 describe('gitUtils', () => {
 	describe('parseGitStatusPorcelain', () => {
@@ -484,6 +485,17 @@ describe('gitUtils', () => {
 			expect(
 				formatGitChangeSummary({ fileCount: 5, additions: 206, deletions: 37, modified: 5 })
 			).toBe('+206 −37 ~5 in 5 files');
+		});
+
+		it('keeps large counts exact, with digit grouping', () => {
+			expect(
+				formatGitChangeSummary({
+					fileCount: 1187,
+					additions: 661787,
+					deletions: 520035,
+					modified: 187,
+				})
+			).toBe(`+${formatCount(661787)} −${formatCount(520035)} ~187 in ${formatCount(1187)} files`);
 		});
 
 		it('omits the parts that are zero', () => {

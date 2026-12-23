@@ -7,6 +7,7 @@ import type { WebServerFactoryDependencies } from '../web-server-factory';
 import type { StoredSession } from '../../stores/types';
 import type { Group } from '../../../shared/types';
 import { asThinkingMode } from '../../../shared/types';
+import { isCodexCyberAccessProgram } from '../../../shared/codexCyberAccess';
 import { getCliBusyFingerprint, getSessionIdsBusyWithCli } from '../../../shared/cli-activity';
 import {
 	isAiTabProcessActive,
@@ -545,6 +546,9 @@ export function registerSessionCallbacks(
 						// agent's model/effort or the global enter-to-send setting.
 						model: typeof tab.customModel === 'string' ? tab.customModel : null,
 						effort: typeof tab.customEffort === 'string' ? tab.customEffort : null,
+						cyberAccessProgram: isCodexCyberAccessProgram(tab.cyberAccessProgram)
+							? tab.cyberAccessProgram
+							: null,
 						enterToSend: typeof tab.enterToSend === 'boolean' ? tab.enterToSend : null,
 						supervision: {
 							cwd: s.cwd,

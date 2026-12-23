@@ -20,8 +20,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentDiscoveryRequest, AgentDiscoveryResult } from '../../../shared/types';
 import { readEffortFromConfig } from '../../utils/agentEffort';
 import {
+	describeHiddenCodexModels,
 	filterModelsForCyberProgram,
 	isCodexCyberAccessProgram,
+	type CodexAccountAccess,
 } from '../../../shared/codexCyberAccess';
 import { useCodexModelAccess } from './useCodexModelAccess';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
@@ -31,6 +33,14 @@ import { useDebouncedValue } from '../utils/useThrottle';
 export interface AgentModelEffortOptions {
 	/** Model ids the agent offers. Empty when the agent has no model selection. */
 	models: string[];
+	/** Why some models are missing from `models` (Codex Cyber Access), or null when none are. */
+	hiddenModelsNote: string | null;
+	/**
+	 * The Codex account's model access, for a surface that draws the Daybreak
+	 * switch (`useCodexDaybreak`) and so lists every model instead of `models`.
+	 * Null for another provider, an SSH agent, or while loading.
+	 */
+	codexAccess: CodexAccountAccess | null;
 	/** Effort levels the agent offers. Empty when the agent has no effort knob. */
 	efforts: string[];
 	/** Agent-level default model, used when neither tab nor session overrides it. */
@@ -261,25 +271,31 @@ export function useAgentModelEffortOptions(
 	const codexAccess = useCodexModelAccess(
 		agentId === 'codex' ? agentId : null,
 		agent?.customEnvVars,
-		!!agent?.sessionSshRemoteConfig?.enabled
+		!!agent?.sessionSshRemoteConfig?.enabled,
+		// A new list means a fresh discovery, so Refresh re-reads this too.
+		models
 	);
-	const offeredModels = useMemo(
-		() =>
-			filterModelsForCyberProgram(
-				models,
-				codexAccess?.models,
-				program,
-				undefined,
-				codexAccess?.daybreakDefault ?? false
-			),
-		[models, codexAccess, program]
-	);
+	const { offeredModels, hiddenModelsNote } = useMemo(() => {
+		const args = [
+			models,
+			codexAccess?.models,
+			program,
+			undefined,
+			codexAccess?.daybreakDefault ?? false,
+		] as const;
+		return {
+			offeredModels: filterModelsForCyberProgram(...args),
+			hiddenModelsNote: describeHiddenCodexModels(...args)?.note ?? null,
+		};
+	}, [models, codexAccess, program]);
 
 	// Hide the previous account's lists on the render that changes context,
 	// before the effect has a chance to clear them or a consumer validates a pick.
 	const current = resolvedFor?.agentId === agentId && resolvedFor?.context === scopedContext;
 	return {
 		models: current ? offeredModels : [],
+		hiddenModelsNote: current ? hiddenModelsNote : null,
+		codexAccess,
 		efforts: current ? efforts : [],
 		defaultModel: current ? defaultModel : '',
 		defaultEffort: current ? defaultEffort : '',

@@ -13,6 +13,7 @@ import { PLAYBOOKS_DIR } from '../../maestro-paths';
 import type { QueuedTurn } from '../client/types';
 import type { AITabRecord } from '../store/records';
 import { isStationPointer, readLiftedTo, type LiftedToPointer } from './lift-pointer';
+import { type QueuedTurnSettingsWire, parseQueuedTurnSettings } from '../client/types';
 
 /** A message that waited in the host's queue, to wait in the local queue once the agent is back. */
 export type ReturnedQueuedMessage = Pick<
@@ -30,8 +31,8 @@ export type ReturnedQueuedMessage = Pick<
 	kind?: QueuedTurn['kind'];
 	/** The images it was queued with, as data URLs, when the host sent them. */
 	images?: string[];
-	/** Model and effort captured when it was queued, when the host sent them. */
-	turnSettings?: { model?: string; effort?: string };
+	/** Model, effort and Cyber Access Program captured when it was queued, when the host sent them. */
+	turnSettings?: QueuedTurnSettingsWire;
 };
 
 /**
@@ -680,15 +681,6 @@ export function withReturnedFromHost<T extends Record<string, unknown>>(
 	} as unknown as T;
 }
 
-function readTurnSettings(value: unknown): ReturnedQueuedMessage['turnSettings'] {
-	if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-	const { model, effort } = value as { model?: unknown; effort?: unknown };
-	return {
-		...(typeof model === 'string' ? { model } : {}),
-		...(typeof effort === 'string' ? { effort } : {}),
-	};
-}
-
 /**
  * The local queue with a batch of host messages in it. Host messages go before the ones typed
  * here, in the host's order: a later batch (one the host took while the agent came home) goes
@@ -726,7 +718,7 @@ function readReturnedQueue(value: unknown): ReturnedQueuedMessage[] | undefined 
 		const images = Array.isArray(raw.images)
 			? raw.images.filter((image): image is string => typeof image === 'string')
 			: [];
-		const turnSettings = readTurnSettings(raw.turnSettings);
+		const turnSettings = parseQueuedTurnSettings(raw.turnSettings);
 		queue.push({
 			itemId: raw.itemId,
 			tabId: raw.tabId,

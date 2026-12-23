@@ -107,7 +107,13 @@ function managedDispatchTargetAvailable(
 }
 
 // The same values are compared at reservation and passed to the native spawn.
-function remoteLaunchSettings(session: Session) {
+/**
+ * The settings a remote dispatch launches with. The model, effort and Cyber Access Program are the
+ * target tab's own, the same ones stamped on it: they travel together, since one without the other
+ * can be a pair Codex refuses on every turn.
+ */
+function remoteLaunchSettings(session: Session, tab: Session['aiTabs'][number]) {
+	const { turnModel, turnEffort, turnCyberAccessProgram } = codifyTurnSettings(tab, session);
 	return {
 		codexTransport: session.codexTransport,
 		cwd: session.cwd,
@@ -115,7 +121,9 @@ function remoteLaunchSettings(session: Session) {
 		sessionCustomArgs: session.customArgs,
 		sessionAdditionalDirectories: session.additionalDirectories,
 		sessionCustomEnvVars: session.customEnvVars,
-		sessionCustomModel: session.customModel,
+		sessionCustomModel: turnModel,
+		sessionCustomEffort: turnEffort,
+		sessionCyberAccessProgram: turnCyberAccessProgram,
 		sessionCustomContextWindow: session.customContextWindow,
 		sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 	};
@@ -398,7 +406,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				commandText.startsWith('/') && (!literalPrompt || session.toolType === 'grok');
 			const launchSettings =
 				targetTab && !hostedTarget && !resolvesAsCommand
-					? structuredClone(remoteLaunchSettings(session))
+					? structuredClone(remoteLaunchSettings(session, targetTab))
 					: undefined;
 
 			if (targetTab && !hostedTarget && !resolvesAsCommand) {
@@ -834,7 +842,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 						livePermissionMode !== effectivePermissionMode ||
 						canonicalJson(currentTab.nativeSessionBinding ?? null) !==
 							canonicalJson(targetTab.nativeSessionBinding ?? null) ||
-						canonicalJson(remoteLaunchSettings(s)) !== launchFingerprint
+						canonicalJson(remoteLaunchSettings(s, currentTab)) !== launchFingerprint
 					) {
 						refusal = 'dispatch-target-changed';
 						return s;

@@ -205,7 +205,15 @@ export function createAutoRunTurnRunner(options: AutoRunTurnRunnerOptions): Auto
 			effort: request.effort,
 		};
 		const assembled = options.sideQuestion
-			? assembleSideQuestionTurn(agent, { ...input, question: request.prompt }, loaded.context)
+			? assembleSideQuestionTurn(
+					agent,
+					{
+						...input,
+						cyberAccessProgram: request.cyberAccessProgram,
+						question: request.prompt,
+					},
+					loaded.context
+				)
 			: assembleAutoRunTurn(agent, { ...input, prompt: request.prompt }, loaded.context);
 		if (!assembled.ok) return attempt(failure(assembled.message));
 		const turn = assembled.turn;

@@ -130,7 +130,8 @@ afterAll(() => {
 posixOnly('the maestro-lib terminal example', () => {
 	it('streams a turn, then resumes it with the session id it returned', async () => {
 		const argvOut = path.join(scratch, 'resume-argv.json');
-		const tui = startTui({ FAKE_AGENT_ARGV_OUT: argvOut });
+		const stdinOut = path.join(scratch, 'resume-stdin.txt');
+		const tui = startTui({ FAKE_AGENT_ARGV_OUT: argvOut, FAKE_AGENT_STDIN_OUT: stdinOut });
 		await tui.waitFor(/Provider: claude-code/);
 
 		tui.child.stdin.write('What is the capital of France?\n');
@@ -146,7 +147,8 @@ posixOnly('the maestro-lib terminal example', () => {
 		expect(tui.output().slice(second)).toContain('[resuming, pid');
 		const args = JSON.parse(fs.readFileSync(argvOut, 'utf8')) as string[];
 		expect(args[args.indexOf('--resume') + 1]).toBe(CAPTURED_CLAUDE_CODE_SESSION_ID);
-		expect(args.at(-1)).toBe('And Germany?');
+		expect(args).not.toContain('And Germany?');
+		expect(fs.readFileSync(stdinOut, 'utf8')).toBe('And Germany?');
 
 		tui.child.stdin.write('/quit\n');
 		expect(await tui.exited).toBe(0);

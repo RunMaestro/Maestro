@@ -6,6 +6,7 @@ import { useGitFileStatus, useGitDetail, type GitFileChange } from '../contexts/
 import { useAnchoredMenuPosition } from '../hooks/ui/useAnchoredMenuPosition';
 import { GitChangeCounts } from './ui/GitChangeCounts';
 import { StartTruncatedText } from './ui/StartTruncatedText';
+import { formatCount, formatNumberWhole } from '../../shared/formatters';
 import { formatGitChangeSummary, type GitChangeTotals } from '../../shared/gitUtils';
 import { elevatedSurfaceStyle } from '../utils/elevatedSurface';
 
@@ -109,7 +110,7 @@ export const GitStatusWidget = memo(function GitStatusWidget({
 				{/* Compact mode: just show file count - shown at narrow widths via CSS */}
 				<span className="header-git-status-compact flex items-center gap-1" aria-hidden="true">
 					<FileDiff className="w-3 h-3" style={{ color: theme.colors.textDim }} />
-					<span style={{ color: theme.colors.textDim }}>{fileCount}</span>
+					<span style={{ color: theme.colors.textDim }}>{formatNumberWhole(fileCount)}</span>
 				</span>
 
 				{/* Full mode: show breakdown by type - shown at wider widths via CSS.
@@ -200,7 +201,8 @@ function GitStatusTooltip({
 					borderColor: theme.colors.border,
 				}}
 			>
-				Changed Files ({totalChanges}) • +{additions} −{deletions}
+				Changed Files ({formatCount(totalChanges)}) • +{formatCount(additions)} −
+				{formatCount(deletions)}
 			</div>
 			<div className="min-h-0 max-h-96 overflow-y-auto scrollbar-thin">
 				{fileChanges.map((file: GitFileChange, idx: number) => {
@@ -222,10 +224,14 @@ function GitStatusTooltip({
 								<StartTruncatedText className="font-mono flex-1">{file.path}</StartTruncatedText>
 								<div className="flex items-center gap-2 shrink-0 text-2xs">
 									{file.additions > 0 && (
-										<span style={{ color: theme.colors.success }}>+{file.additions}</span>
+										<span style={{ color: theme.colors.success }}>
+											+{formatCount(file.additions)}
+										</span>
 									)}
 									{file.deletions > 0 && (
-										<span style={{ color: theme.colors.error }}>−{file.deletions}</span>
+										<span style={{ color: theme.colors.error }}>
+											−{formatCount(file.deletions)}
+										</span>
 									)}
 								</div>
 							</div>

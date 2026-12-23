@@ -94,7 +94,7 @@ export function EmptyStateView({
 					{/* Menu Overlay */}
 					{menuOpen && (
 						<div
-							className="absolute top-full right-0 mt-2 w-72 rounded-lg z-50 overflow-hidden"
+							className="absolute top-full right-0 mt-2 w-[22rem] rounded-lg z-50 overflow-hidden"
 							style={{
 								...elevatedSurfaceStyle(theme),
 							}}
@@ -116,7 +116,7 @@ export function EmptyStateView({
 											Get started with AI
 										</div>
 									</div>
-									<ShortcutHint theme={theme} keys={shortcuts.openWizard?.keys ?? []} />
+									<ShortcutHint theme={theme} keys={shortcuts.openWizard?.keys ?? []} size="md" />
 								</button>
 
 								{onStartTour && (
@@ -154,7 +154,7 @@ export function EmptyStateView({
 											Settings
 										</div>
 									</div>
-									<ShortcutHint theme={theme} keys={shortcuts.settings?.keys ?? []} />
+									<ShortcutHint theme={theme} keys={shortcuts.settings?.keys ?? []} size="md" />
 								</button>
 
 								<button
@@ -170,7 +170,7 @@ export function EmptyStateView({
 											Keyboard Shortcuts
 										</div>
 									</div>
-									<ShortcutHint theme={theme} keys={shortcuts.help?.keys ?? []} />
+									<ShortcutHint theme={theme} keys={shortcuts.help?.keys ?? []} size="md" />
 								</button>
 
 								<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />

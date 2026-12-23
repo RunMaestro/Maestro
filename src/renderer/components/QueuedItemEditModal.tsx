@@ -29,7 +29,14 @@ const LazyLightboxModal = createRetryableLazy<LightboxModalProps>(() =>
 import { ModelEffortPills } from './InputArea/components/ModelEffortPills';
 import { useModelEffortMenus } from './InputArea/hooks/useModelEffortMenus';
 import { useAgentModelEffortOptions } from '../hooks/agent/useAgentModelEffortOptions';
-import { codifyTurnSettings } from '../utils/providerTabSessions';
+import { useCodexDaybreak } from '../hooks/agent/useCodexDaybreak';
+import { captureQueuedTurnSettings } from '../utils/providerTabSessions';
+import { flashDaybreakOff } from '../services/codexDaybreak';
+import {
+	codexDaybreakPatch,
+	codexDaybreakPatchForModel,
+	type CodexCyberAccessPatch,
+} from '../../shared/codexCyberAccess';
 import { isImeComposing } from '../utils/ime';
 import { useModalSave } from '../hooks/ui/useModalSave';
 import { ModalSaveError } from './ui/ModalSaveError';
@@ -91,8 +98,7 @@ export function QueuedItemEditModal({
 		if (item.turnSettings) return item.turnSettings;
 		if (!session) return {};
 		const tab = session.aiTabs?.find((t) => t.id === item.tabId);
-		const live = codifyTurnSettings(tab, session);
-		return { model: live.turnModel, effort: live.turnEffort };
+		return captureQueuedTurnSettings(tab, session);
 	}, [item.turnSettings, item.tabId, session]);
 	const [turnSettings, setTurnSettings] = useState(initialTurnSettings);
 	// A save closes the modal only once it landed; a refused one keeps the text and images here
@@ -147,6 +153,18 @@ export function QueuedItemEditModal({
 		]
 	);
 	const providerOptions = useAgentModelEffortOptions(session?.toolType, discoveryContext, session);
+	const inheritedModel = providerOptions.defaultModel;
+	const agentProgram = session?.cyberAccessProgram;
+	const daybreak = useCodexDaybreak(
+		providerOptions.codexAccess,
+		turnSettings.cyberAccessProgram === undefined ? agentProgram : turnSettings.cyberAccessProgram,
+		agentProgram,
+		inheritedModel
+	);
+	// This item holds a whole value, not an override, so "follow the agent"
+	// becomes the agent's program as it stands now.
+	const daybreakSettings = (patch: CodexCyberAccessPatch | null) =>
+		patch && { cyberAccessProgram: patch.cyberAccessProgram ?? agentProgram ?? null };
 	const menus = useModelEffortMenus();
 	// Currently-viewed image in the local carousel; null when the carousel is closed.
 	const [lightboxImage, setLightboxImage] = useState<string | null>(null);
@@ -378,11 +396,25 @@ export function QueuedItemEditModal({
 								provider={session?.toolType}
 								currentModel={turnSettings.model ?? providerOptions.defaultModel}
 								currentEffort={turnSettings.effort ?? providerOptions.defaultEffort}
-								availableModels={providerOptions.models}
-								availableEfforts={providerOptions.efforts}
-								onModelChange={(model) =>
-									setTurnSettings((prev) => ({ ...prev, model: model || undefined }))
+								availableModels={daybreak?.models ?? providerOptions.models}
+								daybreak={daybreak}
+								onDaybreakChange={(on) =>
+									daybreak &&
+									setTurnSettings((prev) => ({
+										...prev,
+										...daybreakSettings(codexDaybreakPatch(daybreak, on)),
+									}))
 								}
+								availableEfforts={providerOptions.efforts}
+								onModelChange={(model) => {
+									const patch = codexDaybreakPatchForModel(daybreak, model);
+									setTurnSettings((prev) => ({
+										...prev,
+										model: model || undefined,
+										...daybreakSettings(patch),
+									}));
+									if (patch) flashDaybreakOff(model || (daybreak?.inheritedModel ?? ''), 'message');
+								}}
 								onEffortChange={(effort) =>
 									setTurnSettings((prev) => ({ ...prev, effort: effort || undefined }))
 								}

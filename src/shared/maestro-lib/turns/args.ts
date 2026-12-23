@@ -54,6 +54,7 @@ export interface TurnArgsInput {
 	providerConfig: Readonly<Record<string, unknown>>;
 	sessionCustomModel?: string;
 	sessionCustomEffort?: string;
+	sessionCyberAccessProgram?: string;
 	sessionCustomArgs?: string;
 	sessionCustomEnvVars?: Record<string, string>;
 	/**
@@ -101,6 +102,7 @@ export function buildTurnArgs(input: TurnArgsInput): TurnArgs {
 		agentConfigValues: input.providerConfig as Record<string, unknown>,
 		sessionCustomModel: input.sessionCustomModel,
 		sessionCustomEffort: input.sessionCustomEffort,
+		sessionCyberAccessProgram: input.sessionCyberAccessProgram,
 		sessionCustomArgs: input.sessionCustomArgs,
 		sessionCustomEnvVars: input.sessionCustomEnvVars,
 	});

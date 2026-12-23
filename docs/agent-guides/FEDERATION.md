@@ -111,7 +111,7 @@ Maestro Crew (`encoreFeatures.crew`, documented in [docs/crew.md](../crew.md)) k
 
 ## Known gaps on rc
 
-- The settings in `HOSTED_SETTINGS_NOT_YET_SYNCED` (extra directories, the Agent Resilience retry switches, Codex auto reset, parked env vars) have no host field yet.
+- The settings in `HOSTED_SETTINGS_NOT_YET_SYNCED` (extra directories, the Agent Resilience retry switches, Codex auto reset, the agent-level Codex Cyber Access Program, parked env vars) have no host field yet.
 - The mirror composer's model picker lists this machine's models; the mirror's Edit Agent uses the host's (it presents the agent as running over SSH on its remote).
 - The Federation Settings Conflicts modal has no hotkey on purpose: it is reached from the conflicts toast, the command palette, and the menu, and only while conflicts exist.
 

@@ -521,6 +521,16 @@ describe('PROVIDER_OVERRIDE_KEYS', () => {
 });
 
 describe('switchAgentProvider', () => {
+	it('parks a tab Cyber Access Program with its Codex session and restores it', () => {
+		const codex = makeAgent('codex', {
+			aiTabs: [makeTab({ agentSessionId: 'codex-1', cyberAccessProgram: 'standard' })],
+		});
+		const { agent: claude } = switchAgentProvider(codex, 'claude-code');
+		expect(claude.aiTabs[0].cyberAccessProgram).toBeUndefined();
+		const { agent: back } = switchAgentProvider(claude, 'codex');
+		expect(back.aiTabs[0].cyberAccessProgram).toBe('standard');
+	});
+
 	function claudeAgent(): TestAgent {
 		return makeAgent('claude-code', {
 			...CLAUDE_OVERRIDES,

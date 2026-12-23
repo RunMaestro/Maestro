@@ -13,8 +13,8 @@
 import { useState, useRef, useLayoutEffect, type ReactNode, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import type { Theme } from '../../types';
-import { ShortcutKeys, type ShortcutChords } from './ShortcutHint';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import { ShortcutKeys, type ShortcutChords } from './ShortcutKeys';
 
 export interface HoverTooltipProps {
 	/** Main label rendered in the tooltip. */
@@ -66,6 +66,13 @@ export interface HoverTooltipProps {
 	 * for a help icon, whose whole content IS the tooltip.
 	 */
 	openOnFocus?: boolean;
+	/**
+	 * Dismiss as soon as the trigger is clicked, the way a native `title=` does.
+	 * Set it on a button that opens or folds a surface: the pointer may never
+	 * leave the trigger (a tap never does), so the tooltip would otherwise stay
+	 * painted over what the click opened.
+	 */
+	closeOnClick?: boolean;
 	/** `id` for the tooltip element, so the trigger can point `aria-describedby` at it. */
 	tooltipId?: string;
 }
@@ -85,8 +92,12 @@ export function HoverTooltip({
 	triggerStyle,
 	maxWidth,
 	openOnFocus = false,
+	closeOnClick = false,
 	tooltipId,
 }: HoverTooltipProps) {
+	// Callers pass the chord as an array literal, so the measuring effect keys
+	// on its contents rather than on a new identity every render.
+	const shortcutId = shortcut === undefined ? '' : JSON.stringify(shortcut);
 	const triggerRef = useRef<HTMLSpanElement>(null);
 	const tooltipRef = useRef<HTMLDivElement>(null);
 	const [open, setOpen] = useState(false);
@@ -144,7 +155,7 @@ export function HoverTooltip({
 		if (left < VIEWPORT_MARGIN) left = VIEWPORT_MARGIN;
 
 		setPos({ left, top });
-	}, [open, label, shortcut, placement, maxWidth]);
+	}, [open, label, shortcutId, placement, maxWidth]);
 
 	if (disabled || !label) {
 		return <>{children}</>;
@@ -160,6 +171,7 @@ export function HoverTooltip({
 				style={triggerStyle}
 				onMouseEnter={handleEnter}
 				onMouseLeave={() => setOpen(false)}
+				onClick={closeOnClick ? () => setOpen(false) : undefined}
 				onFocus={openOnFocus ? () => setOpen(true) : undefined}
 				onBlur={openOnFocus ? () => setOpen(false) : undefined}
 			>

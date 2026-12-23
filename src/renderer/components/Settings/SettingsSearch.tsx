@@ -53,7 +53,7 @@ import {
 	type SettingsSearchGroup,
 	type SettingsSearchPanel,
 } from './settingsSearchView';
-import { formatShortcutKeys } from '../../utils/shortcutFormatter';
+import { ShortcutKeys } from '../ui/ShortcutKeys';
 import { shortcutSuffix } from '../ui/ShortcutHint';
 import { isImeComposing } from '../../utils/ime';
 import { splitOnMatches } from '../../utils/highlightMatches';
@@ -251,13 +251,9 @@ export function SettingsSearchInput({
 					>
 						{/* Phantom placeholder text positions the kbd hint right after where the real placeholder ends. */}
 						<span style={{ color: 'transparent' }}>Search settings...</span>
-						<kbd
-							data-shortcut-hint=""
-							className="text-2xs px-1.5 py-0.5 rounded font-mono opacity-55"
-							style={{ backgroundColor: theme.colors.bgActivity }}
-						>
-							{formatShortcutKeys(['Meta', 'f'])}
-						</kbd>
+						<span data-shortcut-hint="">
+							<ShortcutKeys theme={theme} keys={['Meta', 'f']} size="sm" />
+						</span>
 					</span>
 				)}
 			</div>

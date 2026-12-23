@@ -11,7 +11,7 @@ import type { Theme, GroupChatParticipant, SessionState, Shortcut } from '../typ
 import type { GroupChatHistoryEntry } from '../../shared/group-chat-types';
 import { ParticipantCard } from './ParticipantCard';
 import { GroupChatHistoryPanel } from './GroupChatHistoryPanel';
-import { formatShortcutKeys } from '../utils/shortcutFormatter';
+import { HoverTooltip } from './ui/HoverTooltip';
 import { filterGroupChatHistory } from '../../shared/groupChatModeratorView';
 import {
 	buildParticipantColorMapWithPreferences,
@@ -371,13 +371,21 @@ export function GroupChatRightPanel({
 					</button>
 				))}
 
-				<button
-					onClick={onToggle}
-					className="flex items-center justify-center p-2 rounded hover:bg-white/5 transition-colors w-12 shrink-0"
-					title={`Collapse Panel (${formatShortcutKeys(shortcuts.toggleRightPanel.keys)})`}
+				<HoverTooltip
+					theme={theme}
+					label="Collapse Panel"
+					shortcut={shortcuts.toggleRightPanel.keys}
+					triggerClassName="flex shrink-0"
+					closeOnClick
 				>
-					<PanelRightClose className="w-4 h-4 opacity-50" />
-				</button>
+					<button
+						onClick={onToggle}
+						className="flex items-center justify-center p-2 rounded hover:bg-white/5 transition-colors w-12 shrink-0"
+						aria-label="Collapse Panel"
+					>
+						<PanelRightClose className="w-4 h-4 opacity-50" />
+					</button>
+				</HoverTooltip>
 			</div>
 
 			{/* Tab Content */}

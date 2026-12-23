@@ -17,7 +17,7 @@
  * `toolType`, and a parked map NEVER holds an entry for it.
  *
  *   - `AITab.providerSessions` parks a tab's `agentSessionId`, native binding,
- *     `usageStats`, `customModel`, and `customEffort`.
+ *     `usageStats`, `customModel`, `customEffort`, and `cyberAccessProgram`.
  *   - `Session.providerOverrides` parks the agent-level overrides named in
  *     {@link PROVIDER_OVERRIDE_KEYS}.
  *
@@ -38,6 +38,8 @@ import type { ToolType, UsageStats } from '../../types';
 import { mapAgentAiTabs, switchTabProvider } from '../translation/session';
 import type { AiTabContainers } from '../translation/session';
 import { swapProviderOverrides, type ProviderAgentOverrides } from './providerOverrides';
+import type { QueuedTurnSettingsWire } from '../client/types';
+import type { CodexCyberAccessProgram } from '../../codexCyberAccess';
 
 export { switchTabProvider } from '../translation/session';
 export {
@@ -167,6 +169,7 @@ export interface ProviderTabSession {
 	usageStats?: UsageStats;
 	customModel?: string;
 	customEffort?: string;
+	cyberAccessProgram?: CodexCyberAccessProgram;
 	lastReportedModel?: string;
 	/** Stable id of the last tab log entry already seen by this provider session when parked. */
 	parkedAtLogId?: string;
@@ -181,6 +184,7 @@ export interface ProviderSwitchTab {
 	usageStats?: UsageStats;
 	customModel?: string;
 	customEffort?: string;
+	cyberAccessProgram?: CodexCyberAccessProgram;
 	lastReportedModel?: string;
 	awaitingSessionId?: boolean;
 	providerSessions?: Partial<Record<ToolType, ProviderTabSession>>;
@@ -192,8 +196,8 @@ export interface ProviderSwitchTab {
 export interface ProviderSwitchQueuedItem {
 	id: string;
 	tabId: string;
-	/** The model and effort the item was queued with (`QueuedItem.turnSettings`). */
-	turnSettings?: { model?: string; effort?: string };
+	/** The settings the item was queued with (`QueuedItem.turnSettings`). */
+	turnSettings?: QueuedTurnSettingsWire;
 }
 
 /** The agent fields a provider switch reads and writes. */

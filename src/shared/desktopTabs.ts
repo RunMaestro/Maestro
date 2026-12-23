@@ -13,6 +13,7 @@
  * on this tab", so the tab inherits the agent's value (model / effort) or the
  * global setting (enter-to-send) - it is NOT the same as `false`.
  */
+import type { CodexCyberAccessProgram } from './codexCyberAccess';
 import type { StripTabType, TabStripVisibility } from './tabStripMembership';
 
 export interface DesktopTabEntry {
@@ -62,6 +63,11 @@ export interface DesktopTabEntry {
 	model: string | null;
 	/** Per-tab effort/reasoning override, or null to inherit the agent's effort. */
 	effort: string | null;
+	/**
+	 * Per-tab Codex Cyber Access (Daybreak) override, or null to inherit the
+	 * agent's setting, then its config.toml. Optional: absent means an older desktop.
+	 */
+	cyberAccessProgram?: CodexCyberAccessProgram | null;
 	/** Per-tab send-key override, or null to inherit the `enterToSendAI` setting. */
 	enterToSend: boolean | null;
 	/** Metadata for consumers that need to resolve project ownership and a baseline.

@@ -173,6 +173,12 @@ describe('hostedTurns', () => {
 		expect(hostedTurnOverrides(undefined)).toBeUndefined();
 	});
 
+	it("carries the tab's Daybreak choice as an override", () => {
+		expect(hostedTurnOverrides(createMockAITab({ cyberAccessProgram: 'standard' }))).toMatchObject({
+			cyberAccessProgram: 'standard',
+		});
+	});
+
 	it('sends text and images to the host tab with the tab overrides', async () => {
 		hydrateHost();
 		const session = row();

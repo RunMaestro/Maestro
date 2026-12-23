@@ -1,31 +1,39 @@
 /** Pure captured turn configuration shared by host queue admission and the renderer. */
 import type { AgentRecord, AITabRecord } from './maestro-lib/store/records';
-import type { TurnOverrides } from './maestro-lib/client/types';
+import type { QueuedTurnSettingsWire, TurnOverrides } from './maestro-lib/client/types';
+import type { CodexCyberAccessProgram } from './codexCyberAccess';
+
+/** The settings a tab overrides and an agent supplies, in that order. */
+type TurnSettingFields = Pick<
+	AITabRecord & AgentRecord,
+	'customModel' | 'customEffort' | 'cyberAccessProgram'
+>;
 
 /**
  * The tab fields that codify a turn's configuration at send time.
  *
  * Spread this into the tab patch that marks the tab busy, so every send path
- * freezes the same three values: the provider that owns the turn, and the model
- * and effort it runs under. Resolution order matches what the spawn call
+ * freezes the same values: the provider that owns the turn, and the model,
+ * effort and Codex Cyber Access Program it runs under. Resolution order matches what the spawn call
  * actually passes to the agent (tab override, then agent override); a value
  * left undefined means the agent's own default applies, and consumers render
  * nothing rather than inventing a label.
  */
 export function codifyTurnSettings<T extends string>(
-	tab: Pick<AITabRecord, 'customModel' | 'customEffort'> | undefined,
-	session: Pick<AgentRecord, 'customModel' | 'customEffort'> & { toolType: T }
+	tab: TurnSettingFields | undefined,
+	session: TurnSettingFields & { toolType: T }
 ) {
 	return {
 		turnProvider: session.toolType,
 		turnModel: tab?.customModel ?? session.customModel,
 		turnEffort: tab?.customEffort ?? session.customEffort,
+		turnCyberAccessProgram: tab?.cyberAccessProgram ?? session.cyberAccessProgram,
 		lastReportedModel: undefined,
 	};
 }
 
 /**
- * Freeze the model and effort onto a queued message at the moment it is
+ * Freeze the model, effort and Cyber Access Program onto a queued message at the moment it is
  * queued. Queuing IS the send from the user's point of view - they picked a
  * model, typed, and hit Enter - so the settings have to be captured here even
  * though the turn will not spawn until the queue drains, possibly several model
@@ -34,16 +42,34 @@ export function codifyTurnSettings<T extends string>(
  * Every path that builds a QueuedItem should spread this in.
  */
 export function captureQueuedTurnSettings<T extends string>(
-	tab: Pick<AITabRecord, 'customModel' | 'customEffort'> | undefined,
-	session: Pick<AgentRecord, 'customModel' | 'customEffort'> & { toolType: T }
+	tab: TurnSettingFields | undefined,
+	session: TurnSettingFields & { toolType: T }
 ) {
-	const { turnModel, turnEffort } = codifyTurnSettings(tab, session);
-	return { model: turnModel, effort: turnEffort };
+	const { turnModel, turnEffort, turnCyberAccessProgram } = codifyTurnSettings(tab, session);
+	return {
+		model: turnModel,
+		effort: turnEffort,
+		...(session.toolType === 'codex' && { cyberAccessProgram: turnCyberAccessProgram ?? null }),
+	};
+}
+
+/**
+ * The Cyber Access Program a queued message runs under. The field was added after the capture
+ * itself, so an item can predate it: absent falls back to `live`, while `null` is a captured
+ * "none was set" (Codex follows config.toml).
+ */
+export function queuedCyberAccessProgram(
+	settings: Pick<QueuedTurnSettingsWire, 'cyberAccessProgram'> | undefined,
+	live: CodexCyberAccessProgram | undefined
+): CodexCyberAccessProgram | undefined {
+	return settings?.cyberAccessProgram === undefined
+		? live
+		: (settings.cyberAccessProgram ?? undefined);
 }
 
 /** The queued-item fields a sender's own chips (`TurnOverrides`, Federation) set. */
 export interface QueuedTurnOverrideFields {
-	turnSettings?: { model?: string; effort?: string };
+	turnSettings?: QueuedTurnSettingsWire;
 	readOnlyMode?: boolean;
 	/**
 	 * The sender's read-only choice for this one message. Set only from `TurnOverrides`; when set,
@@ -59,7 +85,7 @@ export interface QueuedTurnOverrideFields {
 
 /**
  * Lay a sender's own tab chips (`TurnInput.overrides`, Federation) onto a queued item built from
- * the host tab, for that one message: the model and effort replace the captured ones, and the
+ * the host tab, for that one message: the model, effort and Cyber Access Program replace the captured ones, and the
  * read-only and save to History choices replace the tab's own. The tab itself is never changed,
  * so other conductors and the host keep their chips.
  */
@@ -69,10 +95,17 @@ export function withQueuedTurnOverrides<T extends QueuedTurnOverrideFields>(
 ): T {
 	if (!overrides) return item;
 	const next: T = { ...item };
-	if (overrides.model !== undefined || overrides.effort !== undefined) {
+	if (
+		overrides.model !== undefined ||
+		overrides.effort !== undefined ||
+		overrides.cyberAccessProgram !== undefined
+	) {
+		const cyberAccessProgram =
+			overrides.cyberAccessProgram ?? item.turnSettings?.cyberAccessProgram;
 		next.turnSettings = {
 			model: overrides.model ?? item.turnSettings?.model,
 			effort: overrides.effort ?? item.turnSettings?.effort,
+			...(cyberAccessProgram !== undefined ? { cyberAccessProgram } : {}),
 		};
 	}
 	if (overrides.readOnly !== undefined) {
@@ -101,7 +134,7 @@ export function queuedItemRunsReadOnly(
 
 /**
  * The choices a queued item froze when it was queued, as per-turn overrides for a host
- * (`TurnInput.overrides`): its model and effort, its read-only choice (by
+ * (`TurnInput.overrides`): its model, effort and Cyber Access Program, its read-only choice (by
  * {@link queuedItemRunsReadOnly}, sent only for a sender's own choice or a read-only freeze), and its save to History
  * choice. The inverse of {@link withQueuedTurnOverrides}. Undefined when it froze none, so the
  * host tab's own chips decide, as a local drain falls back to the tab's.
@@ -119,6 +152,9 @@ export function queuedTurnOverrides(
 	const overrides: TurnOverrides = {
 		...(item.turnSettings?.model ? { model: item.turnSettings.model } : {}),
 		...(item.turnSettings?.effort ? { effort: item.turnSettings.effort } : {}),
+		...(item.turnSettings?.cyberAccessProgram
+			? { cyberAccessProgram: item.turnSettings.cyberAccessProgram }
+			: {}),
 		...(choseReadOnly ? { readOnly: queuedItemRunsReadOnly(item, undefined) } : {}),
 		...(typeof item.turnSaveToHistory === 'boolean'
 			? { saveToHistory: item.turnSaveToHistory }
