@@ -14,6 +14,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as path from 'path';
 import * as os from 'os';
 import * as fs from 'fs/promises';
+import { readFileSync } from 'fs';
 
 // Mock Electron's app module before importing modules that use it
 let mockUserDataPath: string;
@@ -2120,6 +2121,10 @@ describe('group-chat-router', () => {
 	// Test 5.7: SSH remote execution for group chat participants
 	// ===========================================================================
 	describe('Maestro system prompt', () => {
+		/** What the agent reads from the system prompt file its arguments name. */
+		const deliveredSystemPrompt = (args: string[]) =>
+			readFileSync(args[args.indexOf('--append-system-prompt-file') + 1], 'utf8');
+
 		const nativeAgent = () =>
 			vi.mocked(mockAgentDetector.getAgent).mockResolvedValue({
 				id: 'claude-code',
@@ -2160,7 +2165,7 @@ describe('group-chat-router', () => {
 				.mocked(mockProcessManager.spawn)
 				.mock.calls.find((call) => call[0]?.sessionId?.includes('-moderator-'));
 			const args = moderatorSpawn?.[0].args as string[];
-			expect(args[args.indexOf('--append-system-prompt') + 1]).toBe('PLUGIN SECTIONS');
+			expect(deliveredSystemPrompt(args)).toBe('PLUGIN SECTIONS');
 		});
 
 		it('passes nothing to the moderator when no plugin section applies', async () => {
@@ -2172,7 +2177,7 @@ describe('group-chat-router', () => {
 			const moderatorSpawn = vi
 				.mocked(mockProcessManager.spawn)
 				.mock.calls.find((call) => call[0]?.sessionId?.includes('-moderator-'));
-			expect(moderatorSpawn?.[0].args).not.toContain('--append-system-prompt');
+			expect(moderatorSpawn?.[0].args).not.toContain('--append-system-prompt-file');
 		});
 
 		it("gives a participant its own agent's full Maestro system prompt", async () => {
@@ -2196,7 +2201,7 @@ describe('group-chat-router', () => {
 				.mocked(mockProcessManager.spawn)
 				.mock.calls.find((call) => call[0]?.prompt?.includes('login form'));
 			const args = participantSpawn?.[0].args as string[];
-			expect(args[args.indexOf('--append-system-prompt') + 1]).toBe('FULL PROMPT FOR CLIENT');
+			expect(deliveredSystemPrompt(args)).toBe('FULL PROMPT FOR CLIENT');
 		});
 
 		it('falls back to plugin sections for a participant with no matching agent', async () => {
@@ -2216,7 +2221,7 @@ describe('group-chat-router', () => {
 				.mocked(mockProcessManager.spawn)
 				.mock.calls.find((call) => call[0]?.prompt?.includes('login form'));
 			const args = participantSpawn?.[0].args as string[];
-			expect(args[args.indexOf('--append-system-prompt') + 1]).toBe('PLUGIN ONLY');
+			expect(deliveredSystemPrompt(args)).toBe('PLUGIN ONLY');
 		});
 	});
 

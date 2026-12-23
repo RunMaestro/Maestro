@@ -627,7 +627,7 @@ describe('ChildProcessSpawner', () => {
 			{
 				label: 'keeps a prompt under the limit in argv',
 				caps: stdinCapable,
-				overrides: { prompt: 'short' },
+				overrides: { toolType: 'codex', command: 'codex', prompt: 'short' },
 				expectedPrompt: 'short',
 			},
 			{
@@ -646,6 +646,12 @@ describe('ChildProcessSpawner', () => {
 			vi.mocked(getAgentCapabilities).mockReturnValueOnce(caps);
 			expect(spawnWith(overrides).spawnArgs).toEqual(['--print', '--', expectedPrompt]);
 			expect(mockChildProcess.stdin.write).not.toHaveBeenCalled();
+		});
+
+		it('sends every Claude Code prompt over stdin, however short', () => {
+			vi.mocked(getAgentCapabilities).mockReturnValueOnce(stdinCapable);
+			expect(spawnWith({ prompt: 'short' }).spawnArgs).toEqual(['--print']);
+			expect(mockChildProcess.stdin.write).toHaveBeenCalledWith('short', expect.any(Function));
 		});
 
 		it('leaves Windows to the callers, which already pick stdin there', () => {

@@ -4362,7 +4362,7 @@ describe('process IPC handlers', () => {
 			resumeArgs: (sessionId: string) => [`--resume=${sessionId}`],
 		};
 
-		it('should deliver system prompt via CLI for supported agents (local)', async () => {
+		it('should deliver system prompt in a file for supported agents (local)', async () => {
 			const spawnCall = await spawnAndCapture(claudeSysPromptAgent, {
 				toolType: 'claude-code',
 				cwd: '/home/user/project',
@@ -4372,15 +4372,10 @@ describe('process IPC handlers', () => {
 				appendSystemPrompt: 'You are Maestro system prompt content',
 			});
 
-			if (process.platform === 'win32') {
-				const idx = spawnCall.args.indexOf('--append-system-prompt-file');
-				expect(idx).toBeGreaterThan(-1);
-				expect(spawnCall.args[idx + 1]).toContain('maestro-sysprompt-session-1');
-			} else {
-				const idx = spawnCall.args.indexOf('--append-system-prompt');
-				expect(idx).toBeGreaterThan(-1);
-				expect(spawnCall.args[idx + 1]).toBe('You are Maestro system prompt content');
-			}
+			const idx = spawnCall.args.indexOf('--append-system-prompt-file');
+			expect(idx).toBeGreaterThan(-1);
+			expect(spawnCall.args[idx + 1]).toContain('maestro-sysprompt-session-1');
+			expect(spawnCall.args.join(' ')).not.toContain('You are Maestro system prompt content');
 			expect(spawnCall.prompt).toBe('Hello world');
 			expect(spawnCall.prompt).not.toContain('Maestro system prompt');
 		});
@@ -4495,7 +4490,7 @@ describe('process IPC handlers', () => {
 			expect(spawnCall.prompt).toContain('# User Request');
 		});
 
-		it('should still send --append-system-prompt on resume for natively-supported agents', async () => {
+		it('should still send the system prompt on resume for natively-supported agents', async () => {
 			const spawnCall = await spawnAndCapture(claudeSysPromptAgent, {
 				toolType: 'claude-code',
 				cwd: '/home/user/project',
@@ -4506,11 +4501,7 @@ describe('process IPC handlers', () => {
 				agentSessionId: 'prior-session-uuid',
 			});
 
-			if (process.platform !== 'win32') {
-				const idx = spawnCall.args.indexOf('--append-system-prompt');
-				expect(idx).toBeGreaterThan(-1);
-				expect(spawnCall.args[idx + 1]).toBe('You are Maestro system prompt content');
-			}
+			expect(spawnCall.args).toContain('--append-system-prompt-file');
 			expect(spawnCall.prompt).toBe('Follow-up question');
 		});
 

@@ -175,6 +175,13 @@ describe('formatDelegationResultsBlock', () => {
 		expect(block).toContain('````\n' + output + '\n````');
 	});
 
+	it('says why a delegation failed', () => {
+		const block = formatDelegationResultsBlock([
+			record({ status: 'failed', failureReason: 'Rate limit reached' }),
+		]);
+		expect(block).toContain('- **Why it failed:** Rate limit reached');
+	});
+
 	it('says so when no report was captured', () => {
 		const block = formatDelegationResultsBlock([record({ status: 'timeout' })]);
 		expect(block).toContain('timed out');

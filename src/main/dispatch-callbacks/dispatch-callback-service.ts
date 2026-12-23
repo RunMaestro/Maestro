@@ -176,6 +176,7 @@ export function buildAutoRunDelegationEvent(
 			? {
 					status: settled.fire.status,
 					durationMs: settled.fire.durationMs,
+					...(settled.fire.failureReason ? { failureReason: settled.fire.failureReason } : {}),
 					// Capped here so a long transcript never rides the IPC push whole; the
 					// tail is kept because that is where an agent states its result.
 					...(settled.output ? { output: truncateDispatchOutput(settled.output).text } : {}),

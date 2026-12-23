@@ -9,11 +9,12 @@
  * reads); this card is only what the human sees, parsed from that text by
  * `parseDispatchCallbackPrompt()`.
  *
- * Collapsed by default: status, exit, duration, and a one-line preview. Click
- * to expand a hard-capped result snippet in place; click the corner arrow to
- * jump to the source tab for the full, uncapped transcript. The output was
- * already tail-capped at `DISPATCH_OUTPUT_MAX_CHARS` upstream, and the preview
- * is capped tighter again here, so the card can never become a wall of text.
+ * Collapsed by default: status, exit and duration, plus the reason when the
+ * dispatch failed, which is never folded away. Click to expand a hard-capped
+ * result snippet in place; click the corner arrow to jump to the source tab for
+ * the full, uncapped transcript. The output was already tail-capped at
+ * `DISPATCH_OUTPUT_MAX_CHARS` upstream, and the preview is capped tighter again
+ * here, so the card can never become a wall of text.
  */
 
 import React, { useMemo, useState } from 'react';
@@ -191,6 +192,17 @@ export function DispatchCallbackCard({
 					<CornerUpRight className="w-3.5 h-3.5" />
 				</button>
 			</div>
+
+			{/* Why it failed: always in view, because "exit 143" explains nothing. */}
+			{parsed.failureReason && (
+				<div
+					className="px-2.5 pb-2 select-text break-words"
+					style={{ color: theme.colors.textMain }}
+					data-testid="dispatch-callback-reason"
+				>
+					{parsed.failureReason}
+				</div>
+			)}
 
 			{/* Expanded: capped result preview, rendered markdown, with a line to
 			    the full transcript. select-text because this subtree is content. */}

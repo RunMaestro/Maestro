@@ -378,7 +378,6 @@ export function assembleTurn(
 		prompt: userPrompt,
 		supportsAppendSystemPrompt: !!provider.capabilities.supportsAppendSystemPrompt,
 		isResume: !!resumeSessionId,
-		isWindowsHost: context.isWindowsHost,
 		sshRemote: sshEnabled,
 	});
 	const finalPrompt =

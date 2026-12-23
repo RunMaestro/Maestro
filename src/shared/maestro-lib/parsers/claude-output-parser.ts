@@ -178,6 +178,9 @@ const MAESTRO_P_FAILURE_TEXT: Record<string, string> = {
 	// 5
 	first_byte_timeout:
 		'Claude Code started but never began the turn after the prompt was sent. A startup prompt may have swallowed it. Send the message again.',
+	// 129, 130 or 143. A stop Maestro asked for never reaches this text.
+	interrupted:
+		'Claude Code was ended by an outside signal before the turn finished. A common cause is a broad kill command (`pkill -f <word>`) run by another agent or a person. Send a message to continue.',
 	// 6
 	prompt_truncated:
 		'The terminal dropped part of the prompt on its way into Claude Code, so Maestro stopped the turn before Claude acted on it. Send the message again.',

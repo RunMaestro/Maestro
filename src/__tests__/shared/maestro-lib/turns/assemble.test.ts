@@ -339,8 +339,11 @@ describe('the system prompt', () => {
 		expect(turn.systemPrompt).toBe('SYSTEM for Test Agent (agent-1) tab tab-9');
 	});
 
-	it('goes out inline for Claude, as a flag, on every turn', () => {
-		const turn = assemble({ tab: { agentSessionId: 'sess-1' } });
+	it('goes out inline for Claude over SSH, as a flag, on every turn', () => {
+		const turn = assemble({
+			tab: { agentSessionId: 'sess-1' },
+			agent: { sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' } },
+		});
 		expect(turn.systemPromptDelivery).toEqual({ via: 'flag' });
 		const args = turn.launch.args;
 		expect(args[args.indexOf('--append-system-prompt') + 1]).toBe(turn.systemPrompt);
@@ -358,8 +361,8 @@ describe('the system prompt', () => {
 		expect(turn.prompt).toBe('hello');
 	});
 
-	it('is left to the caller as a file on a Windows host', () => {
-		const turn = assemble({ context: { isWindowsHost: true } });
+	it('is left to the caller as a file for a local Claude turn, a resume included', () => {
+		const turn = assemble({ tab: { agentSessionId: 'sess-1' } });
 		expect(turn.systemPromptDelivery).toEqual({ via: 'file' });
 		expect(turn.launch.args).not.toContain('--append-system-prompt');
 		expect(turn.launch.args).not.toContain('--append-system-prompt-file');

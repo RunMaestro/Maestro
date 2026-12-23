@@ -17,7 +17,7 @@ import { buildChildProcessEnv, collectMaestroEnvVars } from '../utils/envBuilder
 import {
 	buildPromptArgv,
 	encodeStdinPrompt,
-	promptExceedsArgvLimit,
+	promptGoesOverStdin,
 } from '../../../shared/maestro-lib/launch/prompt-delivery';
 import { DEFAULT_QUERY_SOURCE } from '../../../shared/querySource';
 import { readClaudeTurnBaseline } from '../../../shared/claudeCostTracker';
@@ -201,13 +201,13 @@ export class ChildProcessSpawner {
 			(arg, i) => arg === 'stream-json' && i > 0 && args[i - 1] === '--input-format'
 		);
 
-		// The launch plan (`resolvePromptDelivery`) already moves an over-limit
-		// prompt to stdin. This is the safety net for a caller that skips it: on
-		// Linux and macOS a prompt past the argv limit (a long group chat history,
-		// a big Cue payload) fails the spawn with E2BIG (MAESTRO-VR), so send it as
-		// raw stdin instead when the agent reads its prompt there. Local spawns
-		// only: an SSH spawn's prompt belongs to the remote command or script.
-		const promptTooLongForArgv =
+		// The launch plan (`resolvePromptDelivery`) already decides this. It is the
+		// safety net for a caller that skips the plan (tab naming, grooming): on
+		// Linux and macOS a prompt past the argv limit fails the spawn with E2BIG
+		// (MAESTRO-VR), and a provider with `keepPromptOffArgv` never shows its
+		// prompt in the process list. Local spawns only: an SSH spawn's prompt
+		// belongs to the remote command or script.
+		const promptMovedToStdin =
 			!!prompt &&
 			!hasImages &&
 			!isWindows() &&
@@ -218,20 +218,10 @@ export class ChildProcessSpawner {
 			!config.sshStdinScript &&
 			!config.sshRemoteCommand &&
 			!config.sshRemoteId &&
-			capabilities.supportsPromptViaStdin &&
-			promptExceedsArgvLimit(prompt, false);
-		const sendPromptViaStdinRaw = !!config.sendPromptViaStdinRaw || promptTooLongForArgv;
-		if (promptTooLongForArgv) {
-			logger.info(
-				'[ProcessManager] Prompt too long for argv, sending via stdin',
-				'ProcessManager',
-				{
-					sessionId,
-					toolType,
-					promptLength: prompt?.length,
-				}
-			);
-		}
+			promptGoesOverStdin({ ...getAgentDefinition(toolType), capabilities }, prompt, {
+				isWindowsHost: false,
+			});
+		const sendPromptViaStdinRaw = !!config.sendPromptViaStdinRaw || promptMovedToStdin;
 
 		const promptViaStdin = sendPromptViaStdin || sendPromptViaStdinRaw || argsHaveInputStreamJson;
 

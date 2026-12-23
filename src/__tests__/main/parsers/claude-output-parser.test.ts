@@ -1892,12 +1892,23 @@ describe('ClaudeOutputParser failed results (is_error: true)', () => {
 			type: 'result',
 			subtype: 'error_during_execution',
 			is_error: true,
-			error: 'interrupted',
+			error: 'brand_new_code',
 		});
 
 		expect(error?.message).toBe(
-			'Claude Code stopped with an error before finishing the turn. (interrupted)'
+			'Claude Code stopped with an error before finishing the turn. (brand_new_code)'
 		);
+	});
+
+	it('says a turn cut off by an outside signal was killed, not that it broke', () => {
+		const error = parser.detectErrorFromParsed({
+			type: 'result',
+			subtype: 'error_during_execution',
+			is_error: true,
+			error: 'interrupted',
+		});
+
+		expect(error?.message).toContain('ended by an outside signal');
 	});
 
 	it('does not show the internal diagnostics array as the message', () => {
