@@ -70,6 +70,7 @@ import { CueEngine } from '../../../main/cue/cue-engine';
 import { CueRuntimeGuards } from '../../../main/cue/policy/cue-runtime-guards';
 import { createCueGuardedEmitter } from '../../../main/cue/triggers/cue-guarded-emit';
 import { createCueSessionRegistry } from '../../../main/cue/cue-session-registry';
+import type { SessionState } from '../../../main/cue/cue-session-state';
 import type { CueTriggerSourceContext } from '../../../main/cue/triggers/cue-trigger-source';
 
 function makeTempDir(): string {
@@ -790,6 +791,9 @@ describe('CP5 CueEscalationGate & Durable Async Webhook Scoring (PR-3A)', () => 
 		setActiveCueEscalationGate(gate);
 
 		const registry = createCueSessionRegistry();
+		registry.register('session-sf', {
+			config: { subscriptions: [], settings: { susfactor_enabled: true } },
+		} as unknown as SessionState);
 		const ctx: CueTriggerSourceContext = {
 			session: {
 				id: 'session-sf',

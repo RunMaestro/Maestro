@@ -232,6 +232,7 @@ describe('resolveCueInjectionScreen', () => {
 			'triage "${CUE_TASK_CONTENT}"',
 			'triage %CUE_TASK_CONTENT%',
 			'triage $env:CUE_TASK_CONTENT',
+			'triage %cue_task_content%',
 		]) {
 			const sub = makeSub({ event: 'task.pending', ...shell(command) });
 			expect(resolveCueInjectionScreen(sub).screen, command).toBe(true);

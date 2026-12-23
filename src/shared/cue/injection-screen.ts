@@ -210,7 +210,7 @@ export interface CueInjectionScreenPlan {
  * The untrusted variables a subscription names. A template is substituted, so it
  * names one as `{{CUE_X}}`. A shell command also gets every one as an environment
  * variable, which each shell spells its own way (`$CUE_X`, `${CUE_X}`, `%CUE_X%`,
- * `$env:CUE_X`), so in the command the bare name counts.
+ * `$env:CUE_X`, in any case on Windows), so in the command the bare name counts.
  */
 function findNamedUntrustedVariables(
 	sub: Parameters<typeof cueSubscriptionTemplates>[0],
@@ -221,7 +221,7 @@ function findNamedUntrustedVariables(
 	);
 	const shell = sub.command?.mode === 'shell' ? sub.command.shell : '';
 	return CUE_UNTRUSTED_TEMPLATE_VARIABLES.filter(
-		(entry) => named.has(entry) || new RegExp(`\\b${entry.variable}\\b`).test(shell)
+		(entry) => named.has(entry) || new RegExp(`\\b${entry.variable}\\b`, 'i').test(shell)
 	);
 }
 

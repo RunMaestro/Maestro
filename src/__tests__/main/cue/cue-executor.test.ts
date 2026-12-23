@@ -94,7 +94,8 @@ vi.mock('crypto', async (importOriginal) => ({
 
 // Mock substituteTemplateVariables
 const mockSubstitute = vi.fn((template: string) => `substituted: ${template}`);
-vi.mock('../../../shared/templateVariables', () => ({
+vi.mock('../../../shared/templateVariables', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../shared/templateVariables')>()),
 	substituteTemplateVariables: (...args: unknown[]) => mockSubstitute(args[0] as string, args[1]),
 }));
 
