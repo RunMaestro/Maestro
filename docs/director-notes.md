@@ -119,6 +119,7 @@ Both reading modes carry the same table of contents as the Markdown file preview
 - The first entry is focused when it opens, so <kbd>↑</kbd> / <kbd>↓</kbd> (plus <kbd>Home</kbd> / <kbd>End</kbd>) move through sections and scroll as you go.
 - Clicking an entry scrolls to that section and leaves the panel open, so you can jump a few times in a row.
 - **Top** and **Bottom** jump to the ends of the report.
+- Clicking the heading count in the panel header lists fewer heading levels.
 - <kbd>Esc</kbd> or a click outside dismisses it, leaving Director's Notes open.
 
 Rich mode lists the dashboard widgets followed by the narrative sections; Plain mode lists the narrative headings.

@@ -405,6 +405,8 @@ a design constraint; they are simply not built yet.
     reach main, so a verb needs a renderer round trip. Double-click on the grip
     resets the first two. The DESKTOP's side panel widths stay reachable:
     `maestro-cli settings set leftSidebarWidth|rightPanelWidth`.
+    The Table of Contents depth (`toc.maxDepth`, `components/Toc/tocDepth.ts`)
+    is the same kind of value: it changes only which headings the panel lists.
 11. **Log in to a provider account** (Usage Dashboard quota row "Log in",
     palette "Reauthenticate Provider"). The login is an interactive OAuth or
     device-code flow in a PTY, so there is nothing a non-interactive verb could

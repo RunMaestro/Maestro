@@ -93,7 +93,10 @@ depends on whether you are browsing or aiming:
   can keep moving. `Top` and `Bottom` sit at either end for the whole document.
   The section you are currently reading is highlighted, and the highlight
   follows the document as you scroll, so an open outline always shows where you
-  are standing. Use it to see the shape of a file you do not know yet.
+  are standing. Click the heading count in the panel header to list fewer
+  levels: each click drops the deepest one, and after the top level the full
+  list comes back. Your choice is remembered. Use the outline to see the shape
+  of a file you do not know yet.
 - **Jump to Heading** (`#`) opens a search box over the same list. Type a few
   characters of a section name, move with `Up`/`Down` (`PgUp`/`PgDn` to skip
   further), and press `Enter` to land there. The matched characters are

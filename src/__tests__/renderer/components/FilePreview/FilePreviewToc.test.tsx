@@ -1,8 +1,9 @@
 import React, { useRef } from 'react';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { FilePreviewToc } from '../../../../renderer/components/FilePreview/FilePreviewToc';
 import { mockTheme } from '../../../helpers/mockTheme';
+import { installLocalStorageMock } from '../../../helpers/mockLocalStorage';
 import type { TocEntry } from '../../../../renderer/components/FilePreview/types';
 
 const SAMPLE_ENTRIES: TocEntry[] = [
@@ -52,6 +53,10 @@ function isHighlighted(label: string): boolean {
 }
 
 describe('FilePreviewToc', () => {
+	beforeEach(() => {
+		installLocalStorageMock();
+	});
+
 	describe('rendering visibility', () => {
 		it('renders nothing for non-markdown files', () => {
 			renderToc({ isMarkdown: false });
@@ -149,6 +154,58 @@ describe('FilePreviewToc', () => {
 			await waitFor(() => {
 				expect(document.activeElement).toBe(screen.getByText('Section B').closest('button'));
 			});
+		});
+	});
+
+	describe('depth', () => {
+		const depthButton = () => screen.getByTestId('toc-depth-button');
+
+		it('drops the deepest level on click, then restores every level', () => {
+			renderToc({});
+			expect(depthButton().textContent).toBe('3 headings');
+			fireEvent.click(depthButton());
+			expect(depthButton().textContent).toBe('H1 · 2/3');
+			expect(screen.queryByText('Sub of A')).toBeNull();
+			fireEvent.click(depthButton());
+			expect(screen.getByText('Sub of A')).toBeTruthy();
+		});
+
+		it('remembers the depth the next time the list mounts', () => {
+			const { unmount } = renderToc({});
+			fireEvent.click(depthButton());
+			unmount();
+			renderToc({});
+			expect(screen.queryByText('Sub of A')).toBeNull();
+		});
+
+		it('lights the parent section while the reader is under a hidden heading', () => {
+			renderToc({ activeIndex: 1 });
+			fireEvent.click(depthButton());
+			expect(isHighlighted('Section A')).toBe(true);
+		});
+
+		it('translates the document index into the shortened list', () => {
+			renderToc({ activeIndex: 2 });
+			fireEvent.click(depthButton());
+			expect(isHighlighted('Section B')).toBe(true);
+			expect(isHighlighted('Section A')).toBe(false);
+		});
+
+		it('never empties a document that starts below the remembered depth', () => {
+			localStorage.setItem('toc.maxDepth', '1');
+			renderToc({
+				tocEntries: [
+					{ level: 2, text: 'Two', slug: 'two' },
+					{ level: 4, text: 'Four', slug: 'four' },
+				],
+			});
+			expect(screen.getByText('Two')).toBeTruthy();
+			expect(screen.queryByText('Four')).toBeNull();
+		});
+
+		it('offers no control when the document has one heading level', () => {
+			renderToc({ tocEntries: [{ level: 2, text: 'Only', slug: 'only' }] });
+			expect(screen.queryByTestId('toc-depth-button')).toBeNull();
 		});
 	});
 
