@@ -31,9 +31,11 @@ export interface ProjectedTab {
 	hasUnread?: boolean;
 	usageStats?: unknown;
 	createdAt?: number;
+	/** No chip in the strip (an unopened consult). Older hosts omit it: the record keeps its own. */
+	hidden?: boolean;
 }
 
-/** One agent as `get_sessions` projects it (`SessionData`): no `hidden`, no config fields (gap G9). */
+/** One agent as `get_sessions` projects it (`SessionData`): no config fields (gap G9). */
 export interface ProjectedAgent {
 	id: string;
 	name?: string;
@@ -87,6 +89,9 @@ const TAB_FIELDS: ReadonlyArray<keyof ProjectedTab> = [
 	'hasUnread',
 	'usageStats',
 	'createdAt',
+	// A consult the host revealed: without it the record keeps the tab hidden until a full read,
+	// and a client draws no chip for a tab the host shows (2026-12-21).
+	'hidden',
 ];
 
 export class ClientMirror {
@@ -198,7 +203,7 @@ export class ClientMirror {
 	/**
 	 * Fold a tab summary list (`tabs_changed`, or the tabs of a reconcile
 	 * projection). `unknownTab` is true when the list names a tab the mirror
-	 * lacks: a summary carries no `hidden` and no config, so it cannot become a
+	 * lacks: a summary carries no config, so it cannot become a
 	 * record, and the caller re-reads the agent instead.
 	 */
 	mergeTabs(

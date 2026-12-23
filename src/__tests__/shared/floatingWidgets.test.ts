@@ -64,8 +64,9 @@ describe('FLOATING_WIDGET_SPECS', () => {
 });
 
 describe('isThroughputGaugeWidgetCommand', () => {
-	it('accepts the hide and reset-peak commands', () => {
+	it('accepts the hide, dock and reset-peak commands', () => {
 		expect(isThroughputGaugeWidgetCommand({ type: 'hide' })).toBe(true);
+		expect(isThroughputGaugeWidgetCommand({ type: 'dock' })).toBe(true);
 		expect(isThroughputGaugeWidgetCommand({ type: 'reset-peak' })).toBe(true);
 	});
 

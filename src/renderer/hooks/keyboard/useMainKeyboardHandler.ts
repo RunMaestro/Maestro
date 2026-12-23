@@ -45,7 +45,7 @@ import { tileNewTabInSession } from '../../services/tileNewTabAction';
 import { requestDictationShortcutPress } from '../../services/dictation';
 import type { TileableTabKind } from '../tabs/tileNewTab';
 import { isMacOSKeyboard } from '../../utils/platformUtils';
-import { isEditingTextTarget } from '../../utils/editableTarget';
+import { isEditingTextTarget, isMacTextEditingChord } from '../../utils/editableTarget';
 import { editClipboardImage } from '../../components/ImageAnnotator/editClipboardImage';
 import { FORCED_PARALLEL_SEND_EVENT } from '../input/useInputKeyDown';
 import { requestSteerSend } from '../../services/chatSteering';
@@ -210,6 +210,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 			if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'r') {
 				e.preventDefault();
 			}
+
+			// On macOS, Ctrl+E / Ctrl+K / Ctrl+F and friends edit text in a focused
+			// field. Shortcut matching treats Ctrl as Cmd, so leave before it can.
+			if (!isXtermTarget && isMacTextEditingChord(e)) return;
 
 			// Read all values from ref - this allows the handler to stay attached while still
 			// accessing current state values. Active Session is resolved at event time from
@@ -508,11 +512,9 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 					(ctx.isShortcut(e, 'agentSwitcher') ||
 						ctx.isShortcut(e, 'quickAction') ||
 						ctx.isShortcut(e, 'fuzzyFileSearch') ||
-						// "Not in this tab - search them all" is the natural escalation
-						// from an open Find bar, so it must not be eaten by the guard.
-						ctx.isShortcut(e, 'searchAllTabs') ||
-						// ...and "not in this agent - search every agent" is the next step.
-						(ctx.isShortcut(e, 'recall') && ctx.encoreFeatures?.recall === true));
+						// "Not in this tab - search everything" (Search, Opt+Cmd+F) is the
+						// natural escalation from an open Find bar, so the guard must not eat it.
+						ctx.isShortcut(e, 'recall'));
 				const isOutputSearchRefocusShortcut =
 					isOutputSearchOpen &&
 					(e.metaKey || e.ctrlKey) &&
@@ -1105,22 +1107,12 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				} else {
 					trackShortcut('focusActiveTab');
 				}
-			} else if (ctx.isShortcut(e, 'searchAllTabs')) {
-				// Resolve the agent from the store at event time rather than reading
-				// `ctx.activeSession`. The keyboard context's shape is not stable across
-				// branches (the multi-window work drops `activeSession` from the ref and
-				// resolves it per event), and a missing property here made the guard
-				// silently falsy - which, with preventDefault already called, swallowed
-				// the keystroke with no visible effect.
-				const searchSession = selectActiveSession(useSessionStore.getState());
-				// Group chats have no AI tabs to search across. preventDefault only when
-				// we actually act, so an inapplicable context falls through instead of
-				// eating the key.
-				if (!ctx.activeGroupChatId && searchSession?.aiTabs?.length) {
-					e.preventDefault();
-					ctx.handleOpenCrossTabSearch?.();
-					trackShortcut('searchAllTabs');
-				}
+			} else if (ctx.isShortcut(e, 'recall')) {
+				// Search: every agent's conversations (modal id `recall`). Built in, so
+				// it opens from anywhere, group chats included.
+				e.preventDefault();
+				useModalStore.getState().openModal('recall');
+				trackShortcut('recall');
 			} else if (ctx.isShortcut(e, 'viewGitDiff') && !ctx.activeGroupChatId) {
 				e.preventDefault();
 				ctx.handleViewGitDiff();
@@ -1215,6 +1207,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				ctx.setDirectorNotesOpen?.(true);
 				trackShortcut('directorNotes');
+			} else if (ctx.isShortcut(e, 'taskBrowser') && ctx.encoreFeatures?.dataview) {
+				e.preventDefault();
+				useModalStore.getState().openModal('taskBrowser');
+				trackShortcut('taskBrowser');
 			} else if (
 				// A Ctrl+Cmd chord: isShortcut folds the two modifiers into one and
 				// would fire this on plain Cmd+H (macOS Hide) and Ctrl+H.
@@ -1277,10 +1273,6 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				useModalStore.getState().openModal('sketchBooks');
 				trackShortcut('showSketchBooks');
-			} else if (ctx.isShortcut(e, 'recall') && ctx.encoreFeatures?.recall) {
-				e.preventDefault();
-				useModalStore.getState().openModal('recall');
-				trackShortcut('recall');
 			} else if (ctx.isShortcut(e, 'ompBackgroundJobs') && ctx.encoreFeatures?.ompWorkbench) {
 				e.preventDefault();
 				const store = useOmpWorkbenchStore.getState();
@@ -1900,7 +1892,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 			}
 
 			// Cmd+F contextual shortcuts - prioritize explicit focus over input mode.
-			// Alt is excluded: Opt+Cmd+F is searchAllTabs (cross-tab message search)
+			// Alt is excluded: Opt+Cmd+F is Search (every agent's conversations)
 			// and must not also open in-tab Find, group Find, Files filter, or
 			// terminal/browser find.
 			if (e.key === 'f' && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey) {

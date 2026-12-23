@@ -5140,6 +5140,29 @@ describe('persistence IPC handlers', () => {
 			});
 		});
 
+		// Hands-on time. A browser tab on a build from before
+		// settings:addTotalActiveTimeMs writes its own stale total through here.
+		describe('totalActiveTimeMs total', () => {
+			it.each([
+				['a stale lower total', 1000],
+				['a value that is not a number', Number.NaN],
+			])('keeps the stored total against %s', async (_name, incoming) => {
+				mockSettingsStore.get.mockReturnValue(889_629_000);
+
+				await invoke('settings:set', 'totalActiveTimeMs', incoming);
+
+				expect(mockSettingsStore.set).toHaveBeenCalledWith('totalActiveTimeMs', 889_629_000);
+			});
+
+			it('accepts a higher total', async () => {
+				mockSettingsStore.get.mockReturnValue(1000);
+
+				await invoke('settings:set', 'totalActiveTimeMs', 31_000);
+
+				expect(mockSettingsStore.set).toHaveBeenCalledWith('totalActiveTimeMs', 31_000);
+			});
+		});
+
 		describe('autoRunStats totals', () => {
 			const stored = {
 				cumulativeTimeMs: 4_869_514_889,
@@ -5178,6 +5201,43 @@ describe('persistence IPC handlers', () => {
 				mockSettingsStore.get.mockReturnValue(stored);
 				await invoke('settings:set', 'autoRunStats', incoming);
 				expect(mockSettingsStore.set).toHaveBeenCalledWith('autoRunStats', expected);
+			});
+			// keyboardMasteryStats is the lifetime list of fired shortcuts. A first
+			// press in an unhydrated renderer once replaced 113 shortcuts with one.
+			describe('keyboardMasteryStats progress', () => {
+				const stored = {
+					usedShortcuts: ['help', 'viewGitDiff', 'renameTab'],
+					currentLevel: 3,
+					lastLevelUpTimestamp: 1_783_036_126_393,
+					lastAcknowledgedLevel: 3,
+				};
+
+				it('refuses a write from a caller whose copy was empty', async () => {
+					mockSettingsStore.get.mockReturnValue(stored);
+
+					await invoke('settings:set', 'keyboardMasteryStats', {
+						usedShortcuts: ['renameTab'],
+						currentLevel: 0,
+						lastLevelUpTimestamp: 0,
+						lastAcknowledgedLevel: 0,
+					});
+
+					expect(mockSettingsStore.set).toHaveBeenCalledWith('keyboardMasteryStats', stored);
+				});
+
+				it('takes a newly fired shortcut', async () => {
+					mockSettingsStore.get.mockReturnValue(stored);
+
+					await invoke('settings:set', 'keyboardMasteryStats', {
+						...stored,
+						usedShortcuts: [...stored.usedShortcuts, 'newTab'],
+					});
+
+					expect(mockSettingsStore.set).toHaveBeenCalledWith('keyboardMasteryStats', {
+						...stored,
+						usedShortcuts: [...stored.usedShortcuts, 'newTab'],
+					});
+				});
 			});
 		});
 

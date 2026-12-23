@@ -65,7 +65,7 @@ function statusStyle(
 		case 'failed':
 			return { accent: theme.colors.error, Icon: XCircle, badge: 'Failed' };
 		case 'timeout':
-			return { accent: theme.colors.warning, Icon: AlertTriangle, badge: 'Timed out' };
+			return { accent: theme.colors.warning, Icon: AlertTriangle, badge: 'Stopped waiting' };
 		case 'cancelled':
 			return { accent: theme.colors.textDim, Icon: XCircle, badge: 'Cancelled' };
 		default:

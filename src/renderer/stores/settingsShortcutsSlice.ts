@@ -85,7 +85,8 @@ const SHORTCUT_DEFAULT_REMAPS: Record<string, { fromKeys: string[][]; toKeys: st
 		toKeys: ['Meta', 'Shift', '3'],
 	},
 	// focusActiveTab moved off Opt+Cmd+F to free that combo for searchAllTabs
-	// (cross-tab message search), which reads as an escalation of Cmd+F.
+	// (cross-tab message search), which reads as an escalation of Cmd+F. That
+	// search has since retired and Search (id `recall`) holds Opt+Cmd+F.
 	focusActiveTab: {
 		fromKeys: [['Alt', 'Meta', 'f']],
 		toKeys: ['Alt', 'Meta', 'ArrowUp'],
@@ -148,6 +149,18 @@ const SHORTCUT_DEFAULT_REMAPS: Record<string, { fromKeys: string[][]; toKeys: st
 	// from `[]` is safe here because nothing can WRITE an empty binding - the
 	// recorder rejects modifier-only presses and there is no clear-binding
 	// control, so a persisted `[]` can only be an inherited unbound default.
+	// Search (id `recall`, formerly the Recall Encore Feature) moved to Opt+Cmd+F
+	// when it became built-in and the per-agent cross-tab search retired. It
+	// shipped on Cmd+Shift+/ (dead on macOS, see DEFAULT_SHORTCUTS), then
+	// Opt+Cmd+A; some builds showed Opt+Cmd+Shift+A.
+	recall: {
+		fromKeys: [
+			['Meta', 'Shift', '/'],
+			['Alt', 'Meta', 'a'],
+			['Alt', 'Meta', 'Shift', 'a'],
+		],
+		toKeys: ['Alt', 'Meta', 'f'],
+	},
 	tileTerminalBelow: {
 		fromKeys: [[], ['Meta', 'Shift', 'j']],
 		toKeys: ['Control', 'Meta', 'j'],
@@ -165,6 +178,15 @@ const SHORTCUT_DEFAULT_REMAPS: Record<string, { fromKeys: string[][]; toKeys: st
 		toKeys: ['Control', 'Meta', 'f'],
 	},
 };
+
+/**
+ * Shortcut ids whose action no longer exists. A stored binding for one is
+ * dropped on load, so a retired chord never lingers in the persisted map.
+ */
+const RETIRED_SHORTCUT_IDS: ReadonlySet<string> = new Set([
+	// The per-agent cross-tab message search; Search (`recall`) replaced it.
+	'searchAllTabs',
+]);
 
 /**
  * Migrate shortcuts: fix macOS Alt+key special characters, apply one-time
@@ -195,6 +217,7 @@ function migrateShortcuts(
 	const migrated: Record<string, Shortcut> = {};
 
 	for (const [id, shortcut] of Object.entries(saved)) {
+		if (RETIRED_SHORTCUT_IDS.has(id)) continue;
 		const migratedKeys = shortcut.keys.map((key) => MAC_ALT_CHAR_MAP[key] ?? key);
 		migrated[id] = { ...shortcut, keys: migratedKeys };
 	}
@@ -229,9 +252,12 @@ function migrateShortcuts(
 	// rule that fires and lands on the value it started from (a default remap the
 	// reserved guard undoes on the same pass) must stay silent, or the write wakes
 	// the file watcher and every peer window into another identical load forever.
-	const needsMigration = Object.entries(migrated).some(
-		([id, shortcut]) => !shortcutKeysEqual(shortcut.keys, saved[id]?.keys ?? [])
-	);
+	// A retired id left out of `migrated` moved too: its binding has to leave the disk.
+	const needsMigration =
+		Object.keys(saved).some((id) => !(id in migrated)) ||
+		Object.entries(migrated).some(
+			([id, shortcut]) => !shortcutKeysEqual(shortcut.keys, saved[id]?.keys ?? [])
+		);
 
 	// Merge: use default labels (in case they changed) but preserve user's custom keys
 	const merged: Record<string, Shortcut> = {};
@@ -249,9 +275,11 @@ function migrateShortcuts(
 	// what was saved. Writing that back is not a no-op: it notifies every other
 	// window, which reloads, re-migrates, and writes again, forever. Comparing the
 	// result to the input makes that class of loop impossible for any future rule.
-	const changed = Object.keys(migrated).some(
-		(id) => !shortcutKeysEqualInOrder(migrated[id].keys, saved[id]?.keys)
-	);
+	const changed =
+		Object.keys(saved).some((id) => !(id in migrated)) ||
+		Object.keys(migrated).some(
+			(id) => !shortcutKeysEqualInOrder(migrated[id].keys, saved[id]?.keys)
+		);
 
 	return { shortcuts: merged, migratedRaw: migrated, needsMigration: needsMigration && changed };
 }

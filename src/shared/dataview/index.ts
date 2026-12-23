@@ -137,6 +137,23 @@ export {
 	DATAVIEW_MAX_RESULT_ROWS,
 } from './execute';
 export { extractDataviewBlocks } from './blocks';
+export {
+	dataviewContentHash,
+	isDataviewJsCachedOutput,
+	type DataviewRenderKind,
+	type DataviewRenderCacheKey,
+	type DataviewRenderCachePutRequest,
+	type DataviewJsCachedOutput,
+} from './renderCache';
+export {
+	translateTasksQuery,
+	parseTasksPluginSettings,
+	tasksUnsupportedWarning,
+	TASKS_QUERY_LANGUAGE,
+	TASKS_PLUGIN_SETTINGS_PATH,
+	type TasksPluginSettings,
+	type TasksQueryTranslation,
+} from './tasksQuery';
 export type { DataviewBlock, DataviewBlockLanguage } from './blocks';
 export {
 	toWireValue,
@@ -162,6 +179,7 @@ export type {
 	DataviewInlineResult,
 	RevivedDataviewInlineResult,
 	DataviewQueryRequest,
+	DataviewQueryLanguage,
 	DataviewInlineQueryRequest,
 	DataviewQueryResponse,
 	DataviewFileQueryRequest,
@@ -235,6 +253,7 @@ export type {
 	SandboxEvalOutcome,
 	SandboxEvalResultMessage,
 	SandboxRunMessage,
+	SandboxPaintMessage,
 	SandboxEvalExpression,
 	SandboxEvalMessage,
 	SandboxIndexSnapshot,

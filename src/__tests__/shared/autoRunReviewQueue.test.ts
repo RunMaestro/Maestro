@@ -6,13 +6,16 @@
  * duplicate completion queues once; the counter reads "Auto Run i of N"; Prev
  * and Next stop at both ends; Dismiss shows the next run (the previous one at
  * the end) and Dismiss all empties the queue; a run that finishes while the
- * queue is open grows the counter without moving the review on screen.
+ * queue is open grows the counter without moving the review on screen. With
+ * several agents, the review steps, counts and dismisses inside the agent of
+ * the run on screen.
  */
 
 import { describe, expect, it } from 'vitest';
 import {
 	EMPTY_REVIEW_QUEUE,
 	MAX_QUEUED_REVIEWS,
+	agentReviews,
 	canStepReview,
 	closeReviewQueue,
 	currentReview,
@@ -27,12 +30,14 @@ import {
 	type AutoRunReviewQueue,
 } from '../../shared/autoRunReviewQueue';
 
+/** A run of `agent-1` unless `extra` names another agent. */
 const run = (entryId: string, finishedAt: number, extra: Partial<AutoRunReview> = {}) => ({
 	entryId,
-	sessionId: `agent-${entryId}`,
+	sessionId: 'agent-1',
 	finishedAt,
 	...extra,
 });
+const onAgent = (sessionId: string) => ({ sessionId });
 
 function queueOf(...reviews: AutoRunReview[]): AutoRunReviewQueue {
 	return reviews.reduce<AutoRunReviewQueue>(
@@ -197,6 +202,66 @@ describe('opening the queue on a run', () => {
 		expect(ids(closeReviewQueue(queue))).toEqual(['a']);
 		// Opening it on request again does not make it transient.
 		expect(focusReview(queue, run('a', 100, { transient: true })).reviews[0].transient).toBe(false);
+	});
+});
+
+describe('one agent at a time', () => {
+	// a1, b1, a2, b2, a3 in finish order: agents A and B interleaved.
+	const mixed = () =>
+		queueOf(
+			run('a1', 100, onAgent('A')),
+			run('b1', 200, onAgent('B')),
+			run('a2', 300, onAgent('A')),
+			run('b2', 400, onAgent('B')),
+			run('a3', 500, onAgent('A'))
+		);
+
+	it("lists one agent's runs in finish order", () => {
+		expect(agentReviews(mixed(), 'A').map((review) => review.entryId)).toEqual(['a1', 'a2', 'a3']);
+		expect(agentReviews(mixed(), 'nobody')).toEqual([]);
+	});
+
+	it('counts and steps only through the runs of the agent on screen', () => {
+		let queue = mixed();
+		expect(currentReview(queue)?.entryId).toBe('a1');
+		expect(reviewCounterText(queue)).toBe('Auto Run 1 of 3');
+		queue = stepReview(queue, 'next');
+		expect(currentReview(queue)?.entryId).toBe('a2');
+		queue = stepReview(queue, 'next');
+		expect(currentReview(queue)?.entryId).toBe('a3');
+		expect(canStepReview(queue, 'next')).toBe(false);
+
+		queue = focusReview(queue, run('b2', 400, onAgent('B')));
+		expect(reviewCounterText(queue)).toBe('Auto Run 2 of 2');
+		expect(canStepReview(queue, 'next')).toBe(false);
+		queue = stepReview(queue, 'prev');
+		expect(currentReview(queue)?.entryId).toBe('b1');
+		expect(canStepReview(queue, 'prev')).toBe(false);
+	});
+
+	it("dismissing the run on screen shows the same agent's next run, never another agent's", () => {
+		let queue = stepReview(mixed(), 'next'); // a2
+		queue = dismissReview(queue, 'a2');
+		expect(currentReview(queue)?.entryId).toBe('a3');
+		queue = dismissReview(queue, 'a3');
+		expect(currentReview(queue)?.entryId).toBe('a1');
+		// A's last run: another agent's run becomes current (the review closes then).
+		queue = dismissReview(queue, 'a1');
+		expect(currentReview(queue)?.sessionId).toBe('B');
+		expect(agentReviews(queue, 'A')).toEqual([]);
+	});
+
+	it("Dismiss all for one agent keeps the other agents' runs", () => {
+		const queue = dismissAllReviews(mixed(), { sessionId: 'A' });
+		expect(ids(queue)).toEqual(['b1', 'b2']);
+		expect(currentReview(queue)?.entryId).toBe('b1');
+
+		const offScreen = dismissAllReviews(mixed(), { sessionId: 'B' });
+		expect(ids(offScreen)).toEqual(['a1', 'a2', 'a3']);
+		expect(currentReview(offScreen)?.entryId).toBe('a1');
+
+		const none = mixed();
+		expect(dismissAllReviews(none, { sessionId: 'nobody' })).toBe(none);
 	});
 });
 

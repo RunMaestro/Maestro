@@ -24,11 +24,15 @@ import {
 	gatherRecallCorpus,
 	jumpToRecallHit,
 	loadDeferredRecallSessions,
+	openRecallTab,
 	recallHitDeepLink,
 	runRemoteRecallCommand,
 } from '../../../renderer/services/recall';
+import {
+	registerSessionResumer,
+	type SessionResumer,
+} from '../../../renderer/services/sessionResumer';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
-import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
 import { outputSearchKeyFor } from '../../../renderer/utils/outputSearch';
 import { createMockAITab, createMockSession, resetAllStores } from '../../helpers';
@@ -38,8 +42,7 @@ function log(id: string, text: string): LogEntry {
 	return { id, text, timestamp: Date.now(), source: 'ai' } as LogEntry;
 }
 
-function seed(recall: boolean) {
-	useSettingsStore.setState((s) => ({ encoreFeatures: { ...s.encoreFeatures, recall } }));
+function seed() {
 	useSessionStore.setState({
 		groups: [],
 		sessions: [
@@ -67,7 +70,7 @@ describe('recall service', () => {
 	});
 
 	it('jumps to an open tab, seeds the Find bar and requests the log scroll', async () => {
-		seed(true);
+		seed();
 		const outcome = await jumpToRecallHit({
 			agentId: 'other-agent',
 			tabId: 'open-tab',
@@ -86,7 +89,7 @@ describe('recall service', () => {
 	});
 
 	it('reopens a closed tab in the background before jumping', async () => {
-		seed(true);
+		seed();
 		vi.mocked(runRemoteClosedTabCommand).mockResolvedValue({ success: true, tabId: 'gone-tab' });
 		const outcome = await jumpToRecallHit({
 			agentId: 'other-agent',
@@ -104,7 +107,7 @@ describe('recall service', () => {
 	});
 
 	it('reports an unknown agent or tab instead of navigating', async () => {
-		seed(true);
+		seed();
 		expect(await jumpToRecallHit({ agentId: 'nope', tabId: 'x', logId: 'y' })).toMatchObject({
 			ok: false,
 		});
@@ -118,15 +121,101 @@ describe('recall service', () => {
 		expect(recallHitDeepLink({ agentId: 'a', tabId: 't' })).toBe('maestro://session/a/tab/t');
 	});
 
-	it('refuses CLI commands while Recall is off', async () => {
-		seed(false);
+	it('answers CLI commands with no feature flag: Search is built in', async () => {
+		seed();
 		const result = await runRemoteRecallCommand({ action: 'search', query: 'needle' });
-		expect(result.success).toBe(false);
-		expect(result.error).toMatch(/Recall is off/);
+		expect(result.success).toBe(true);
+	});
+
+	it('finds tab names History remembers and opens one by resuming its session', async () => {
+		seed();
+		const listTabNames = vi.fn().mockResolvedValue([
+			{
+				agentSessionId: 'sess-old',
+				name: 'Needle hunt',
+				firstTimestamp: 1,
+				lastTimestamp: 2,
+				entryCount: 3,
+				first: [],
+				last: [],
+			},
+		]);
+		const prevHistory = window.maestro.history;
+		window.maestro.history = { ...prevHistory, listTabNames } as typeof prevHistory;
+		const resume = vi.fn(async (agentSessionId: string) => {
+			useSessionStore.setState((state) => ({
+				sessions: state.sessions.map((session) => ({
+					...session,
+					aiTabs: [...session.aiTabs, createMockAITab({ id: 'resumed-tab', agentSessionId })],
+				})),
+			}));
+			return true;
+		});
+		registerSessionResumer(resume as unknown as SessionResumer);
+		try {
+			const tabsOnly = await runRemoteRecallCommand({
+				action: 'search',
+				query: 'needle',
+				scope: 'tabs',
+			});
+			expect(tabsOnly.hits).toEqual([]);
+			expect(tabsOnly.tabHits).toEqual([
+				expect.objectContaining({ tabId: null, agentSessionId: 'sess-old', state: 'history' }),
+			]);
+
+			const opened = await runRemoteRecallCommand({
+				action: 'openTab',
+				agentId: 'other-agent',
+				tab: 'sess-old',
+			});
+			expect(resume).toHaveBeenCalledWith(
+				'sess-old',
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				{ targetSessionId: 'other-agent' }
+			);
+			expect(opened.openedTab).toEqual({
+				agentId: 'other-agent',
+				tabId: 'resumed-tab',
+				via: 'resumed',
+			});
+			expect(jumpToAgent).toHaveBeenCalledWith('other-agent', { tabId: 'resumed-tab' });
+		} finally {
+			window.maestro.history = prevHistory;
+			registerSessionResumer(null);
+		}
+	});
+
+	it('opens an open tab in place and reopens a closed one', async () => {
+		seed();
+		expect(await openRecallTab({ agentId: 'other-agent', tab: 'open-tab' })).toEqual({
+			ok: true,
+			agentId: 'other-agent',
+			tabId: 'open-tab',
+			via: 'open',
+		});
+		vi.mocked(runRemoteClosedTabCommand).mockResolvedValue({ success: true, tabId: 'gone-tab' });
+		expect(await openRecallTab({ agentId: 'other-agent', tab: 'gone-tab' })).toMatchObject({
+			ok: true,
+			via: 'reopened',
+		});
+		expect(runRemoteClosedTabCommand).toHaveBeenCalledWith({
+			action: 'reopen',
+			sessionId: 'other-agent',
+			tabId: 'gone-tab',
+			background: true,
+		});
+		// Nothing wired to resume a History tab: say so rather than guess.
+		expect(await openRecallTab({ agentId: 'other-agent', tab: 'sess-unknown' })).toMatchObject({
+			ok: false,
+		});
 	});
 
 	it('answers a CLI search with wire hits from every agent, closed tabs included', async () => {
-		seed(true);
+		seed();
 		const result = await runRemoteRecallCommand({ action: 'search', query: 'needle' });
 		expect(result.success).toBe(true);
 		expect(result.hits?.map((h) => [h.tabId, h.closed])).toEqual(
@@ -139,7 +228,7 @@ describe('recall service', () => {
 	});
 
 	it('applies CLI facet filters, and refuses one that names nothing', async () => {
-		seed(true);
+		seed();
 		const narrowed = await runRemoteRecallCommand({
 			action: 'search',
 			query: 'needle',
@@ -157,7 +246,6 @@ describe('recall service', () => {
 
 	it('hydrates deferred web-desktop transcripts via getDeferredContent without mutating the live store', async () => {
 		vi.mocked(isWebDesktop).mockReturnValueOnce(true);
-		useSettingsStore.setState((s) => ({ encoreFeatures: { ...s.encoreFeatures, recall: true } }));
 		useSessionStore.setState({
 			groups: [],
 			sessions: [

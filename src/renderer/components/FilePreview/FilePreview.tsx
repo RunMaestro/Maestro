@@ -75,6 +75,7 @@ import { openFileInDefaultApp } from '../../services/fileActions';
 import { openFileUrl } from '../../utils/openFileUrl';
 import { isImageFile } from '../../../shared/gitUtils';
 import { isParquetPreviewMarker } from '../../../shared/parquet/preview';
+import { isHtmlFile } from '../../../shared/fileCategories';
 import { isSqlitePreviewMarker } from '../../../shared/sqlite/preview';
 import type { ParquetViewerHandle } from '../ParquetViewer';
 import { isBinaryContent, isBinaryExtension } from '../../../shared/fileKinds';
@@ -117,6 +118,7 @@ import { FontScaleControl } from '../ui/FontScaleControl';
 import { useFontScale } from '../../hooks/ui/useFontScale';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { isTextInputTarget } from '../../utils/messageScrollNavigation';
+import { isTextEditingKey } from '../../utils/editableTarget';
 import type { MarkdownEditorHandle } from './markdownEditor';
 import type { EditorSelectionDetails } from './markdownEditor/types';
 import { CODE_COMPLETION_MAX_CHARS } from './markdownEditor/constants';
@@ -134,6 +136,7 @@ import {
 } from './lineSync';
 import { rehypeSourceLine } from '../Markdown/rehypeSourceLine';
 import {
+	useDataviewContentHash,
 	useDataviewEnabled,
 	type DataviewDocumentScope,
 } from '../Markdown/components/DataviewDocumentContext';
@@ -699,7 +702,7 @@ export const FilePreview = React.memo(
 		// Compute derived values - must be before any early returns but after hooks
 		const language = file ? getLanguageFromFilename(file.name) : '';
 		const isMarkdown = language === 'markdown';
-		const isHtml = file ? /\.html?$/i.test(file.name) : false;
+		const isHtml = file ? isHtmlFile(file.name) : false;
 		// Mermaid diagram files render as a diagram by default (like markdown);
 		// Cmd+E drops into source editing since they're plain editable text.
 		const isMermaid = file ? /\.(mmd|mermaid)$/i.test(file.name) : false;
@@ -1341,6 +1344,7 @@ export const FilePreview = React.memo(
 			};
 		}, [dataviewEnabled, dataviewSurface]);
 		const dataviewFilePath = file?.path;
+		const dataviewContentHash = useDataviewContentHash(markdownSource, dataviewEnabled);
 		const dataviewScope = useMemo<DataviewDocumentScope | null>(() => {
 			if (!dataviewEnabled || !sessionId || !dataviewFilePath) return null;
 			return {
@@ -1349,6 +1353,7 @@ export const FilePreview = React.memo(
 				sshRemoteId: sshRemoteId ?? null,
 				openLink: (absolutePath, options) => onFileClick?.(absolutePath, options),
 				toggleOwnTask: onSave ? stableToggleTask : undefined,
+				contentHash: dataviewContentHash,
 			};
 		}, [
 			dataviewEnabled,
@@ -1358,6 +1363,7 @@ export const FilePreview = React.memo(
 			onFileClick,
 			onSave,
 			stableToggleTask,
+			dataviewContentHash,
 		]);
 
 		// Memoize ReactMarkdown components to prevent infinite render loops
@@ -2394,6 +2400,10 @@ export const FilePreview = React.memo(
 				// (for overlay mode close behavior)
 				return;
 			}
+
+			// A text field inside the preview (find bar, review comment, editor)
+			// keeps every caret and delete key; none of them may scroll or navigate.
+			if (isTextEditingKey(e)) return;
 
 			if (e.key.toLowerCase() === 'f' && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey) {
 				e.preventDefault();

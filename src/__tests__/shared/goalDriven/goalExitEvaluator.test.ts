@@ -412,8 +412,8 @@ describe('summarizeGoalLoops', () => {
 
 describe('persistence window', () => {
 	const NOW = 1_800_000_000_000;
-	const persisting = config({ persistDays: 3, persistUntil: NOW + 60_000 });
-	const closed = config({ persistDays: 3, persistUntil: NOW - 1 });
+	const persisting = config({ persistHours: 72, persistUntil: NOW + 60_000 });
+	const closed = config({ persistHours: 72, persistUntil: NOW - 1 });
 
 	it('continues inside the window on a completion, a deadlock, a stall, and a reached cap', () => {
 		const complete = [rec(1, 100, { complete: true })];
@@ -469,7 +469,7 @@ describe('goalSafetyCapDecision', () => {
 	});
 
 	it('exempts a persisting run: its deadline is the bound', () => {
-		const cfg = config({ persistDays: 7, persistUntil: Date.now() + 1000 });
+		const cfg = config({ persistHours: 168, persistUntil: Date.now() + 1000 });
 		expect(goalSafetyCapDecision(cfg, GOAL_RUN_HARD_ITERATION_CAP * 4)).toBeNull();
 	});
 });

@@ -167,6 +167,7 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 		getCueHistoryGroups,
 		writeSshRemotes: (remotes) => deps.settingsStore.set('sshRemotes', remotes),
 		getSelfInstanceId: () => getOrCreateHostInstanceId(deps.bootstrapStore),
+		getWebServer: deps.getWebServer,
 	});
 
 	// MaestroRun - install, grant walkthrough, and the readiness that gates its
@@ -950,6 +951,8 @@ export function setupDeferredIpcHandlers(deps: IpcBootstrapDependencies): void {
 		debugPackageDeps: deps.debugPackageDeps,
 		// Lets the feedback conversation prompt say whether maestro-cli is installed.
 		getMaestroCliManager: () => deps.maestroCliManager,
+		// A restart saves the Feedback draft open in every app window first.
+		getAppWindows: () => deps.windowRegistry.getAppWindows(),
 	});
 }
 

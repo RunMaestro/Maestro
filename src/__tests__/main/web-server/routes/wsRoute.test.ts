@@ -409,7 +409,7 @@ describe('WsRoute', () => {
 			expect(sessionsMsg.sessions[0].liveEnabledAt).toBeDefined();
 		});
 
-		it('requests the host roster only for authenticated CLI clients using the initial push', () => {
+		it('builds the initial session list for a browser only, not for the CLI or a bridge client', () => {
 			const route = mockFastify.getRoute('GET', `/${securityToken}/ws`)!;
 			const browser = createMockConnection();
 			const cli = createMockConnection();
@@ -419,9 +419,8 @@ describe('WsRoute', () => {
 			route.handler(cli, createMockRequest(undefined, { headers }));
 			route.handler(bridge, createMockRequest(undefined, { url: '/test-token/ws?bridgeChunks=1' }));
 
-			expect(callbacks.getSessions).toHaveBeenCalledTimes(2);
-			expect(callbacks.getSessions).toHaveBeenNthCalledWith(1, false);
-			expect(callbacks.getSessions).toHaveBeenNthCalledWith(2, true);
+			expect(callbacks.getSessions).toHaveBeenCalledTimes(1);
+			expect(callbacks.getSessions).toHaveBeenCalledWith(false);
 			const bridgeTypes = bridge.send.mock.calls.map(([frame]) => JSON.parse(frame).type);
 			expect(bridgeTypes).not.toContain('sessions_list');
 			expect(bridgeTypes).not.toContain('theme');
@@ -1098,6 +1097,28 @@ describe('WsRoute Web Login gate', () => {
 		);
 		expect((callbacks.onClientConnect as any).mock.calls[0][0].cli).toBeUndefined();
 	});
+
+	it.each([true, false])(
+		'sends maestro-cli no unrequested app state (login required: %s)',
+		(loginRequired) => {
+			webLogin.enabled = loginRequired;
+			const { route, callbacks } = setup();
+			callbacks.getBionifyReadingMode = vi.fn().mockReturnValue(true);
+			const connection = createMockConnection();
+
+			route.handler(
+				connection,
+				createMockRequest(undefined, {
+					headers: { host: 'localhost:3000', [CLI_SECRET_HEADER]: getCliSecret() },
+				})
+			);
+
+			const types = connection.send.mock.calls.map(([frame]) => JSON.parse(frame).type);
+			expect(types).toEqual(['connected', 'autorun_state']);
+			// The cost is building the list, not sending it.
+			expect(callbacks.getSessions).not.toHaveBeenCalled();
+		}
+	);
 
 	it('closes a bare loopback upgrade: the tunnel arrives over loopback too', () => {
 		webLogin.enabled = true;

@@ -493,14 +493,16 @@ describe('the dv object', () => {
 });
 
 describe('runs', () => {
-	it('reports the block height with render.done, and replaces the output on the next run', async () => {
+	it('reports the block height and HTML with render.done, and replaces the output on the next run', async () => {
 		const first = await harness.run("dv.paragraph('one');");
 		expect(first.outcome).toEqual({
 			type: 'render.done',
 			blockId: 'block-1',
 			runId: 'run-1',
 			height: 0,
+			html: first.block.innerHTML,
 		});
+		expect(first.block.innerHTML).toContain('one');
 		const second = await harness.run("dv.paragraph('two');");
 		expect(second.outcome).toMatchObject({ type: 'render.done', runId: 'run-2' });
 		expect(texts(second.block.querySelectorAll('p'))).toEqual(['two']);
@@ -551,6 +553,38 @@ describe('runs', () => {
 		).toBe(false);
 		expect(texts(fresh.block.querySelectorAll('p'))).toEqual(['fresh']);
 		delete harness.realm.__releaseStale;
+	});
+
+	it('paints cached HTML without running anything, and a painted task box still toggles its task', async () => {
+		const { block } = await harness.run(
+			'dv.taskList(dv.pages(\'"Notes"\').file.tasks.where((t) => !t.completed));'
+		);
+		const html = block.innerHTML;
+
+		const fresh = createHarness();
+		try {
+			await fresh.guest.receive({ type: 'paint', runId: 'paint-1', blockId: 'block-1', html });
+			expect(fresh.sent).toEqual([
+				{ type: 'render.done', blockId: 'block-1', runId: 'paint-1', height: 0 },
+			]);
+			const painted = fresh.root.querySelector('[data-block-id="block-1"]') as HTMLElement;
+			expect(painted.querySelector(':scope > [data-dataview-painted]')!.innerHTML).toBe(html);
+
+			const items = painted.querySelectorAll('ul.contains-task-list > li.task-list-item');
+			click(items[0].querySelector('input[type="checkbox"]')!);
+			expect(fresh.sent).toContainEqual({
+				type: 'toggle.task',
+				path: 'Notes/Standup.md',
+				line: 9,
+				text: 'follow up [due:: 2026-10-05]',
+			});
+			expect(items[0].getAttribute('data-task')).toBe('x');
+			// Links in painted output still route through the host.
+			click(painted.querySelector('a.internal-link')!);
+			expect(fresh.sent.some((message) => message.type === 'open.link')).toBe(true);
+		} finally {
+			fresh.root.remove();
+		}
 	});
 
 	it('drops host messages the protocol refuses', async () => {
@@ -611,6 +645,7 @@ describe('startDataviewGuest', () => {
 				blockId: 'b1',
 				runId: 'r1',
 				height: 0,
+				html: '<div><p><span>hi</span></p></div>',
 			}),
 		]);
 		root.remove();
@@ -802,13 +837,17 @@ describe('compileInlineScript', () => {
 });
 
 describe('guest sources', () => {
-	it('never parse HTML strings or compile code outside inlineScript.ts', () => {
+	it('parses HTML strings only in paintedHtml.ts, and compiles code only in inlineScript.ts', () => {
 		const folder = path.resolve(__dirname, '../../../renderer/dataview-sandbox');
+		const htmlParseSite = 'paintedHtml.ts';
+		const compileSite = 'inlineScript.ts';
+		const parsesHtml =
+			/\.innerHTML\s*=|outerHTML\s*=|insertAdjacentHTML|document\.write|DOMParser|createContextualFragment/;
+		const compiles = /\beval\(|new Function\(/;
 		for (const file of fs.readdirSync(folder).filter((name) => name.endsWith('.ts'))) {
 			const source = fs.readFileSync(path.join(folder, file), 'utf8');
-			expect(source, file).not.toMatch(
-				/\.innerHTML\s*=|outerHTML\s*=|insertAdjacentHTML|document\.write|DOMParser|createContextualFragment|\beval\(|new Function\(/
-			);
+			if (file !== htmlParseSite) expect(source, file).not.toMatch(parsesHtml);
+			if (file !== compileSite) expect(source, file).not.toMatch(compiles);
 		}
 	});
 });

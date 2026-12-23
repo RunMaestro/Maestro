@@ -8,7 +8,7 @@
  * bounded by its window.
  */
 
-import type { CueGraphSession, CueSessionStatus } from '../../shared/cue/contracts';
+import type { CueGraphSession, CueRunStatus, CueSessionStatus } from '../../shared/cue/contracts';
 import type { CueFailureStreak } from '../../shared/cue/failure-streak';
 import {
 	CUE_FLEET_OBSERVED_EDGE_DAYS,
@@ -20,6 +20,7 @@ import {
 	cueRunKey,
 	lastRunOf,
 	projectCueFleetUpcoming,
+	projectFireTimes,
 	resolveCueFleetSubscriptions,
 	sumCueFleetHours,
 	type CueFleetAgent,
@@ -28,6 +29,7 @@ import {
 	type CueFleetSummary,
 } from '../../shared/cue/fleet-summary';
 import { buildCueFleetChains } from '../../shared/cue/fleet-chains';
+import { applyCueAttentionToFlows, buildCueFleetFlows } from '../../shared/cue/fleet-flows';
 import { deriveCueAttention } from '../../shared/cue/fleet-attention';
 import { pipelineKeyForSubscription } from '../../shared/cue/subscription-id';
 import {
@@ -39,6 +41,9 @@ import {
 
 const DAY_MS = 24 * 3_600_000;
 
+/** How far ahead a flow's next fire is looked for: past a weekly schedule. */
+const NEXT_FIRE_HORIZON_MS = 8 * DAY_MS;
+
 /** The engine reads the summary needs; a narrow surface so tests can fake it. */
 export interface CueFleetSources {
 	isEnabled: () => boolean;
@@ -49,6 +54,11 @@ export interface CueFleetSources {
 	getRetentionDays: () => number;
 	/** Every current failure streak, failing or not (the engine's `getFailureStreaks()`). */
 	getFailureStreaks: () => CueFailureStreak[];
+	/**
+	 * The same streaks rebuilt from run history, for while Cue is off: stopping
+	 * the engine clears its live streaks, but a run that failed still failed.
+	 */
+	getStoredFailureStreaks: () => CueFailureStreak[];
 	/**
 	 * Every agent in Maestro, Cue or not: the list the dispatcher resolves
 	 * fan-out targets against. A target with no cue.yaml of its own appears in
@@ -126,7 +136,9 @@ export function getCueFleetSummary(
 		untilMs: nowMs + 1,
 		includeHeartbeats: true,
 	})) {
-		if (row.finished > 0) {
+		// A generated output phase is keyed `x:output`, which would be read as
+		// the estimate of a subscription the user named `x:output`.
+		if (row.finished > 0 && !row.outputPhase) {
 			avgRuntime.set(cueRunKey(row.sessionId, row.subscriptionName), row.runtimeMs / row.finished);
 		}
 	}
@@ -143,8 +155,11 @@ export function getCueFleetSummary(
 	};
 
 	const lastRuns = new Map<string, number>();
+	const lastStatuses = new Map<string, CueRunStatus>();
 	for (const stat of getCueSubscriptionTriggerStats()) {
-		lastRuns.set(cueRunKey(stat.sessionId, stat.subscriptionName), stat.lastTriggered);
+		const key = cueRunKey(stat.sessionId, stat.subscriptionName);
+		lastRuns.set(key, stat.lastTriggered);
+		lastStatuses.set(key, stat.lastStatus);
 	}
 
 	const { upcoming, fires } = projectCueFleetUpcoming(
@@ -162,27 +177,77 @@ export function getCueFleetSummary(
 		nowMs
 	);
 
+	// Stopping the engine clears its live streaks; history still has them.
+	const streaks = engineEnabled ? sources.getFailureStreaks() : sources.getStoredFailureStreaks();
 	// Read the streaks directly rather than each agent's `failingSubscriptions`:
 	// that list only keeps subscriptions in the agent's OWN cue.yaml, so a
 	// fan-out target failing a subscription declared in the source agent's file
 	// never shows there. Matched against the resolved fleet subscriptions, whose
 	// `runsOn` includes fan-out targets, so a deleted or switched-off
-	// subscription still drops out.
-	const failing = sources
-		.getFailureStreaks()
-		.filter(
-			(streak) =>
-				streak.failing &&
-				fleetSubs.some(
-					(fs) =>
-						fs.sub.enabled !== false &&
-						fs.sub.name === streak.subscriptionName &&
-						fs.runsOn.includes(streak.sessionId)
-				)
-		);
+	// subscription still drops out. Open streaks only (a closed one is a
+	// subscription whose newest run worked), at the alert threshold or under
+	// it: Flows and Needs Attention both read this one list.
+	const openStreaks = streaks.filter(
+		(streak) =>
+			streak.consecutiveFailures > 0 &&
+			fleetSubs.some(
+				(fs) =>
+					fs.sub.enabled !== false &&
+					fs.sub.name === streak.subscriptionName &&
+					fs.runsOn.includes(streak.sessionId)
+			)
+	);
+	// The next fire of a time trigger, as the When It Runs chart projects it but
+	// without its 8-hour horizon, so a weekly schedule still says when.
+	const nextFireOf = (fs: CueFleetSubscription): number | undefined => {
+		if (!engineEnabled || !liveAgentIds.has(fs.ownerId)) return undefined;
+		// A one-shot has one date, however far ahead: no horizon to project to.
+		if (fs.sub.event === 'time.once') {
+			const fireAt = fs.sub.fire_at ? Date.parse(fs.sub.fire_at) : NaN;
+			return Number.isFinite(fireAt) && fireAt > nowMs ? fireAt : undefined;
+		}
+		return projectFireTimes(
+			fs.sub,
+			nowMs,
+			nowMs + NEXT_FIRE_HORIZON_MS,
+			lastRunOf(fs, lastRuns),
+			sources.getNextFireAt(fs.ownerId, fs.sub.name) ?? undefined
+		)[0];
+	};
+
 	const queueStatus = sources.getQueueStatus();
 	let queued = 0;
 	for (const count of queueStatus.values()) queued += count;
+
+	const chains = buildCueFleetChains(
+		fleetSubs,
+		agents,
+		getCueObservedChainEdges(nowMs - CUE_FLEET_OBSERVED_EDGE_DAYS * DAY_MS)
+	);
+	const flows = buildCueFleetFlows({
+		nowMs,
+		fleetSubs,
+		agents,
+		chains,
+		lastRuns,
+		lastStatuses,
+		historyAvailable,
+		streaks: openStreaks,
+		nextFireAt: nextFireOf,
+	});
+	// Needs Attention reads Flows' rows (orphans) and the same streaks, then
+	// hands its verdict back to the rows: one answer for both panels.
+	const attention = deriveCueAttention({
+		nowMs,
+		fleetSubs,
+		agents,
+		liveAgentIds,
+		lastRuns,
+		historyAvailable,
+		streaks: openStreaks,
+		flows: flows.flows,
+		retentionDays: sources.getRetentionDays(),
+	});
 
 	return {
 		generatedAtMs: nowMs,
@@ -197,21 +262,9 @@ export function getCueFleetSummary(
 		totals: sumCueFleetHours(hours),
 		upcoming,
 		upcomingFires: fires,
-		chains: buildCueFleetChains(
-			fleetSubs,
-			agents,
-			getCueObservedChainEdges(nowMs - CUE_FLEET_OBSERVED_EDGE_DAYS * DAY_MS)
-		),
-		attention: deriveCueAttention({
-			nowMs,
-			fleetSubs,
-			agents,
-			liveAgentIds,
-			lastRuns,
-			historyAvailable,
-			failing,
-			retentionDays: sources.getRetentionDays(),
-		}),
+		chains,
+		flows: applyCueAttentionToFlows(flows, attention),
+		attention,
 	};
 }
 
@@ -248,10 +301,16 @@ export function getCueFleetHourRuns(
 		sessionId: row.sessionId,
 		sessionName: agents.find((a) => a.id === row.sessionId)?.name ?? row.sessionId,
 		subscriptionName: row.subscriptionName,
+		// A generated output row belongs to the subscription that ran it; any
+		// other row to the subscription of its own name.
 		pipelineName:
-			pipelineOf.get(cueRunKey(row.sessionId, row.subscriptionName)) ??
-			pipelineOf.get(cueRunKey(row.sessionId, baseSubscriptionName(row.subscriptionName))) ??
-			'',
+			pipelineOf.get(
+				cueRunKey(
+					row.sessionId,
+					row.outputPhase ? baseSubscriptionName(row.subscriptionName) : row.subscriptionName
+				)
+			) ?? '',
+		outputPhase: row.outputPhase,
 		eventType: row.eventType,
 		heartbeat: row.eventType === HEARTBEAT_EVENT,
 		runs: row.runs,

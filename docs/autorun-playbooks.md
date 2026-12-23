@@ -215,7 +215,7 @@ Three inputs configure a run, plus an optional persistence window:
 - **Goal** - what you want accomplished, in plain language (e.g., "Migrate the settings store from Redux to Zustand and keep all tests green").
 - **Exit Criteria** - what "done" looks like and when the agent should declare a deadlock instead of spinning. This guides the agent; it is **not** matched automatically.
 - **Iteration Limit** - a cap on how many iterations may run, or **Infinite** to run until the goal is reached or a deadlock is detected.
-- **Persistence** - turn this on to keep the run going for a set time whatever the agent reports. Choose 1 to 7 days with the slider. Inside the window, a completion, a deadlock or a stall does not stop the run: the next iteration hardens the work, or tries a different approach. A persisting run has no iteration limit, and the deadline is fixed when the run starts, so a restart does not extend it. Press **Stop** to end it early. From the CLI, pass `--persist-days <n>` to `maestro-cli goal-run`.
+- **Persistence** - turn this on to keep the run going for a set time whatever the agent reports. Choose 6, 12 or 18 hours, or 1 to 7 days, with the slider (it starts at 1 day). Inside the window, a completion, a deadlock or a stall does not stop the run: the next iteration hardens the work, or tries a different approach. A persisting run has no iteration limit, and the deadline is fixed when the run starts, so a restart does not extend it. Press **Stop** to end it early. From the CLI, pass `--persist-days <n>` to `maestro-cli goal-run`.
 
 Like Spec-Driven runs, a goal run can be [dispatched into an isolated git worktree](#run-in-worktree) so your main working tree stays clean.
 
@@ -437,15 +437,17 @@ Each completed task is logged to the History panel with:
 
 ## The Programme
 
-A finished Auto Run can be shown as a printed theatre programme. The title is the playbook name; a run without one takes a name from its documents (the subfolder they share, or the heading of a single document). Each document is one act, billed by its first heading, with its running time and how many of its tasks were done. The Programme Notes paragraph says what the run did, in the words of the agent's task summaries, and one short line names any task left undone. The footer gives the provider (the Conductor), the run's total time, and its cost when it is known.
+A finished Auto Run can be shown as a printed theatre programme. The title is the playbook name; a run without one takes a name from its documents (the subfolder they share, or the heading of a single document). Each document is one act, billed by its first heading, with its running time and how many of its tasks were done. The Programme Notes paragraph says what the run did, in the words of the agent's task summaries, and one short line names any task left undone. A banner across the top says how the run ended and which agent ran it: **Auto Run complete** (green), **Auto Run stopped - 3 tasks left** (amber) when tasks remain, or **Auto Run aborted** (red) when an error or a Stop ended it. The footer gives the agent's name as the Conductor (its provider under it), the run's total time, and its cost when it is known. **Save as image** prints the same banner.
 
-When a run finishes, its programme opens by itself, but never while you are working. It waits while you type or dictate (and for a few seconds after your last keystroke), while the text field you are in holds a message you have not sent, and while another window such as Settings is open. It opens as soon as none of those holds.
+When a run finishes, its programme opens by itself, but only while the agent that ran it is the one you have selected, and never while you are working. A run of another agent waits: that agent's row in the Left Bar shows the unread dot, and the programme opens when you select the agent. It also waits while you type or dictate (and for a few seconds after your last keystroke), while the text field you are in holds a message you have not sent, and while another window such as Settings is open. It opens as soon as none of those holds.
 
 You can also open it in one of these ways:
 
 - **View programme** on the Auto Run finished notification (also in the Notification Center).
 - **View programme** on the run's final entry in the History panel.
 - **Show last Auto Run programme** in the command palette (`Cmd+K`). It opens the newest run of the active agent, or of any agent when it has none. The command has no hotkey by default; bind one in Settings > Shortcuts.
+
+These work for any agent's run, whichever agent is selected.
 
 In the programme:
 
@@ -455,13 +457,13 @@ In the programme:
 
 ### When several runs finish together
 
-Each finished run keeps its own programme. The runs wait in a review queue, oldest finish first, until you dismiss them. The programme opens by itself on the first run to finish, with the others one step away. Open any of them in the usual ways to go straight to that run.
+Each finished run keeps its own programme. The runs wait in a review queue, oldest finish first, until you dismiss them. The programme shows one agent's runs at a time: it opens by itself on that agent's first run to finish, with its other runs one step away. Open any run in the usual ways to go straight to it.
 
-- The strip at the top reads **Auto Run 2 of 5**. The arrows beside it, or the `Left` and `Right` keys, step to the previous and next run. They stop at the first and the last run.
-- **Dismiss** takes the run on screen out of the queue and shows the next one. After the last run, the programme closes.
-- **Dismiss all** empties the queue and closes the programme.
-- A run that finishes while the programme is open joins the queue. The counter grows; the run you are reading stays on screen.
-- The **X** and `Esc` close the programme and keep the queue. It opens by itself again when the next run finishes; open any programme to go on sooner.
+- The strip at the top reads **Auto Run 2 of 5**, counting the runs of the agent on screen. The arrows beside it, or the `Left` and `Right` keys, step to that agent's previous and next run. They stop at its first and last run.
+- **Dismiss** takes the run on screen out of the queue and shows the agent's next one. After its last run, the programme closes; other agents' runs stay queued.
+- **Dismiss all** takes out every run of the agent on screen and closes the programme.
+- A run of the same agent that finishes while the programme is open joins the queue. The counter grows; the run you are reading stays on screen. A run of another agent waits for you to select that agent.
+- The **X** and `Esc` close the programme and keep the queue. It opens by itself again when that agent's next run finishes; open any programme to go on sooner.
 - A run you open from History that is not in the queue joins it only while the programme is open, and leaves when it closes. A single run opened this way shows no strip.
 
 The queue lasts while Maestro runs. After a restart, each run's History entry still has its **View programme** button.
@@ -482,9 +484,10 @@ maestro-cli autorun programme --step next       # or prev: the arrows in the str
 maestro-cli autorun programme <run-id> --dismiss
 maestro-cli autorun programme --dismiss         # the run on screen
 maestro-cli autorun programme --dismiss-all
+maestro-cli autorun programme --dismiss-all -a <agent>   # one agent's runs, as Dismiss all does
 ```
 
-`--json` reads History directly and works with Maestro closed. `--output` asks the running app to draw the image and writes it without a dialog. The review queue lives in the running app, so `--queue`, `--step`, `--dismiss` and `--dismiss-all` need it; each prints the queue as it stands afterwards.
+`--queue` names each run's agent and marks a run whose agent waits for you as `(waiting)`. `--json` reads History directly and works with Maestro closed. `--output` asks the running app to draw the image and writes it without a dialog. The review queue lives in the running app, so `--queue`, `--step`, `--dismiss` and `--dismiss-all` need it; each prints the queue as it stands afterwards.
 
 ## Expanded Editor View
 

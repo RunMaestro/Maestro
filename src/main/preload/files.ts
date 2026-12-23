@@ -10,7 +10,7 @@
 import { ipcRenderer } from 'electron';
 import { subscribeIpc } from './ipc-helpers';
 import type { HistoryEntryType, ToolType } from '../../shared/types';
-import type { GraphBucket } from '../../shared/history';
+import type { GraphBucket, HistoryTabSummary } from '../../shared/history';
 
 /**
  * All-time graph data returned by `history:getGraphData` and
@@ -141,6 +141,10 @@ export function createHistoryApi() {
 		getFilePath: (sessionId: string) => ipcRenderer.invoke('history:getFilePath', sessionId),
 
 		listSessions: () => ipcRenderer.invoke('history:listSessions'),
+
+		/** Every named conversation one agent's History remembers (Search's tab hits). */
+		listTabNames: (sessionId: string): Promise<HistoryTabSummary[]> =>
+			ipcRenderer.invoke('history:listTabNames', sessionId),
 
 		// Cached graph buckets for a single session. The lookback parameter
 		// controls the window - `null` for "all time", or hours back from

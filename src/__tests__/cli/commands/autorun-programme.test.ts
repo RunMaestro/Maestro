@@ -5,7 +5,8 @@
  * default, or a unique id prefix), the JSON is the same programme the modal
  * draws, and `--output` writes the PNG the desktop drew, without a dialog.
  * The review queue: `--queue` reads it from the app, `--dismiss` takes out the
- * run named (or the one under review) and `--dismiss-all` empties it.
+ * run named (or the one under review) and `--dismiss-all` empties it (or,
+ * with `--agent`, clears that agent's runs).
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -160,12 +161,15 @@ describe('maestro-cli autorun programme', () => {
 	it('prints the sheet line by line for a reader', async () => {
 		await autoRunProgramme('run-new', {});
 		const text = spies.getLogOutput();
+		// The banner first: how the run ended, and the agent that ran it.
+		expect(text.split('\n')[0]).toBe('AUTO RUN STOPPED - 1 TASK LEFT on Beta');
 		expect(text).toContain('Newest run');
 		expect(text).toMatch(/I\s+Plan\s+.*2 of 2/);
 		expect(text).toMatch(/II\s+Ship\s+.*1 of 2/);
 		expect(text).toContain('Programme notes');
 		expect(text).toContain('Drafted the release plan.');
-		expect(text).toContain('Conductor: Claude Code');
+		// The Conductor is the agent, its provider beside it.
+		expect(text).toContain('Conductor: Beta (Claude Code)');
 		expect(text).toContain('Run: run-new');
 	});
 
@@ -189,9 +193,11 @@ describe('maestro-cli autorun programme', () => {
 			{
 				entryId: 'run-old',
 				sessionId: 'agent-1',
+				agentName: 'Alpha in the app',
 				finishedAt: 10,
 				title: 'Older run',
 				current: false,
+				waiting: true,
 			},
 			{ entryId: 'run-new', sessionId: 'agent-2', finishedAt: 20, current: true },
 		];
@@ -235,7 +241,8 @@ describe('maestro-cli autorun programme', () => {
 			await autoRunProgramme(undefined, { queue: true });
 			const text = spies.getLogOutput();
 			expect(text).toContain('Auto Run 1 of 2 (on screen)');
-			expect(text).toMatch(/^ {2}run-old .*Older run.*Alpha$/m);
+			// The app's name for the agent wins; a run whose agent waits is marked.
+			expect(text).toMatch(/^ {2}run-old .*Older run.*Alpha in the app {2}\(waiting\)$/m);
 			expect(text).toMatch(/^> run-new .*\(programme not built yet\).*Beta$/m);
 		});
 
@@ -274,6 +281,13 @@ describe('maestro-cli autorun programme', () => {
 			await autoRunProgramme(undefined, { dismissAll: true });
 			expect(sent).toEqual([{ type: 'auto_run_programme_command', action: 'dismiss-all' }]);
 			expect(spies.getLogOutput()).toContain('The review queue is empty.');
+		});
+
+		it("clears only one agent's runs with --dismiss-all --agent, as the modal's Dismiss all does", async () => {
+			await autoRunProgramme(undefined, { dismissAll: true, agent: 'beta', json: true });
+			expect(sent).toEqual([
+				{ type: 'auto_run_programme_command', action: 'dismiss-all', sessionId: 'agent-2' },
+			]);
 		});
 
 		it('refuses two queue actions at once, or one with --output', async () => {

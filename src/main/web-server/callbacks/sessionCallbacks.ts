@@ -349,6 +349,9 @@ export function registerSessionCallbacks(
 							? { deletedEntryIds: tab.deletedEntryIds }
 							: {}),
 						hasUnread: tab.hasUnread ?? false,
+						// Every tab, hidden or not: a Federation client that drew a consult with no chip
+						// shows it once it is revealed here.
+						hidden: tab.hidden === true,
 					};
 				}) || [];
 
@@ -629,6 +632,9 @@ export function registerSessionCallbacks(
 					['terminal', s.terminalTabs, s.activeTerminalTabId, 'cwd'],
 				] as const;
 				for (const [tabType, tabs, activeId, targetField] of stripKinds) {
+					// Leaving a file or browser tab clears its active id. A terminal's id
+					// stays, so only the input mode says whether it is the one showing.
+					const kindInFront = tabType !== 'terminal' || s.inputMode === 'terminal';
 					for (const tab of Array.isArray(tabs) ? (tabs as Array<Record<string, any>>) : []) {
 						if (!tab || typeof tab.id !== 'string') continue;
 						const name =
@@ -645,6 +651,7 @@ export function registerSessionCallbacks(
 							name: typeof name === 'string' && name ? name : null,
 							target: typeof tab[targetField] === 'string' ? tab[targetField] : null,
 							active: tab.id === activeId,
+							front: kindInFront && tab.id === activeId,
 							visibility: tabStripVisibility(tabType, tab, slots),
 						});
 					}

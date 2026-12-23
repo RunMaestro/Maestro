@@ -705,7 +705,7 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 
 		const { result } = renderProcessor([createMockSession()], [createMockGroup()]);
 		const config = goalConfig('Keep hardening', 'Done when X', 1);
-		config.goalConfig = { ...config.goalConfig!, persistDays: 3 };
+		config.goalConfig = { ...config.goalConfig!, persistHours: 72 };
 
 		try {
 			await act(async () => {
@@ -723,7 +723,7 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 			config: BatchRunConfig;
 		};
 		expect(claimed.config.goalConfig).toMatchObject({
-			persistDays: 3,
+			persistHours: 72,
 			persistUntil: start + 3 * DAY,
 			maxIterations: null,
 		});

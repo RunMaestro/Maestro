@@ -13,7 +13,6 @@ import {
 } from 'lucide-react';
 import { Spinner } from './ui/Spinner';
 import type { Theme } from '../types';
-import { getStatusForeground } from '../../shared/colorContrast';
 import type { ToastWidth } from '../../shared/toastWidth';
 import { TOAST_WIDTHS, TOAST_WIDTH_LABELS } from '../../shared/toastWidth';
 import type { ToastPosition } from '../../shared/toastPosition';
@@ -30,6 +29,7 @@ import { shortcutSuffix } from './ui/ShortcutHint';
 import { logger } from '../utils/logger';
 import { showOsNotification } from '../stores/notificationStore';
 import { isWebDesktop } from '../utils/runtimeContext';
+import { STOP_BUTTON_TEXT_COLOR } from './ui/StopTurnButton';
 
 interface NotificationsPanelProps {
 	osNotificationsEnabled: boolean;
@@ -238,7 +238,7 @@ export function NotificationsPanel({
 										className="px-3 py-2 rounded text-xs font-medium transition-all flex items-center gap-1"
 										style={{
 											backgroundColor: theme.colors.error,
-											color: getStatusForeground(theme.colors, 'error'),
+											color: STOP_BUTTON_TEXT_COLOR,
 											border: `1px solid ${theme.colors.error}`,
 										}}
 									>
@@ -414,7 +414,7 @@ export function NotificationsPanel({
 										className="px-3 py-2 rounded text-xs font-medium transition-all flex items-center gap-1"
 										style={{
 											backgroundColor: theme.colors.error,
-											color: getStatusForeground(theme.colors, 'error'),
+											color: STOP_BUTTON_TEXT_COLOR,
 											border: `1px solid ${theme.colors.error}`,
 										}}
 									>

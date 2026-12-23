@@ -17,6 +17,7 @@ vi.mock('../../../cli/services/maestro-client', () => ({
 import {
 	buildThroughputGaugePatch,
 	describeThroughputGaugeStatus,
+	throughputGaugeDock,
 	throughputGaugeFlagChoices,
 	throughputGaugeHide,
 	throughputGaugeResetPeak,
@@ -35,6 +36,7 @@ import {
 const STATUS: ThroughputGaugeStatus = {
 	enabled: true,
 	visible: true,
+	placement: 'floating',
 	settings: { ...DEFAULT_THROUGHPUT_GAUGE_SETTINGS },
 	rates: { in: 40, out: 142, combined: 182 },
 	peak: { in: 100, out: 540, combined: 640 },
@@ -70,6 +72,7 @@ describe('maestro-cli throughput-gauge', () => {
 	it.each([
 		['show', throughputGaugeShow],
 		['hide', throughputGaugeHide],
+		['dock', throughputGaugeDock],
 		['toggle', throughputGaugeToggle],
 		['reset-peak', throughputGaugeResetPeak],
 		['status', throughputGaugeStatus],
@@ -88,6 +91,12 @@ describe('maestro-cli throughput-gauge', () => {
 		await throughputGaugeStatus({});
 		expect(spies.consoleSpy).toHaveBeenCalledWith(
 			'Visible, Combined over 10s, all agents: 182 tok/s (peak 640)'
+		);
+	});
+
+	it('says when the gauge is docked in the Left Bar', () => {
+		expect(describeThroughputGaugeStatus({ ...STATUS, visible: false, placement: 'docked' })).toBe(
+			'Docked in the Left Bar, Combined over 10s, all agents: 182 tok/s (peak 640)'
 		);
 	});
 

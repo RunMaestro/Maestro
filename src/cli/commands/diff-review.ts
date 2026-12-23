@@ -17,6 +17,7 @@
 // app is down.
 
 import { failCommand, resolveAgentOrFail } from '../services/session-command';
+import { resolveAiTabOption } from '../services/ai-tab-option';
 import { withMaestroClient } from '../services/maestro-client';
 import { formatSuccess } from '../output/formatter';
 import { isQuiet } from '../output/verbosity';
@@ -44,6 +45,8 @@ export interface DiffReviewAddOptions extends DiffReviewOptions {
 
 export interface DiffReviewSendOptions extends DiffReviewOptions {
 	compose?: boolean;
+	/** `file-review send` only: the AI tab that takes the review. */
+	tab?: string;
 }
 
 /**
@@ -341,7 +344,9 @@ export async function diffReviewSend(options: DiffReviewSendOptions): Promise<vo
 
 /**
  * `maestro-cli file-review send <file> -a <agent>` - send the file's current
- * comments as one prompt. Same delivery and placement rules as `diff-review send`.
+ * comments as one prompt. Same delivery and placement rules as `diff-review
+ * send`, except that it opens a new AI tab for the review unless `--tab` names
+ * one of the agent's, as the tray's "To" dropdown does.
  */
 export async function fileReviewSend(file: string, options: DiffReviewSendOptions): Promise<void> {
 	return sendReview(fileTarget(file, options.json), options);
@@ -349,11 +354,18 @@ export async function fileReviewSend(file: string, options: DiffReviewSendOption
 
 async function sendReview(target: ReviewTarget, options: DiffReviewSendOptions): Promise<void> {
 	const sessionId = resolveAgentOrFail(options.agent, options.json);
+	let targetTab: string | undefined;
+	try {
+		targetTab = resolveAiTabOption(sessionId, options.tab);
+	} catch (error) {
+		return failCommand(errorText(error), options.json);
+	}
 	const result = await sendDiffReview(
 		{
 			action: 'send',
 			sessionId,
 			...target,
+			...(targetTab ? { targetTab } : {}),
 			...(options.compose ? { compose: true } : {}),
 			background: resolveBackgroundFlag(
 				options,
@@ -367,7 +379,14 @@ async function sendReview(target: ReviewTarget, options: DiffReviewSendOptions):
 	if (options.json) {
 		console.log(
 			JSON.stringify(
-				{ success: true, sessionId, delivered, outdated, prompt: result.prompt },
+				{
+					success: true,
+					sessionId,
+					tabId: result.tabId,
+					delivered,
+					outdated,
+					prompt: result.prompt,
+				},
 				null,
 				2
 			)
@@ -383,6 +402,7 @@ async function sendReview(target: ReviewTarget, options: DiffReviewSendOptions):
 				: `Review (${n}) queued for ${sessionId}`
 		)
 	);
+	if (result.tabId) console.log(`  Tab: ${result.tabId}`);
 	if (outdated.length > 0) {
 		console.log(`Not sent, lines changed since they were written (${outdated.length}):`);
 		for (const comment of outdated) console.log(describe(comment));

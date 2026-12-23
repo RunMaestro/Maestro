@@ -29,6 +29,7 @@ import {
 	historyOffsetForTimestamp,
 	sortEntriesByTimestamp,
 	paginateEntries,
+	summarizeHistoryTabs,
 } from '../../../shared/history';
 import { getHistoryManager } from '../../history-manager';
 import { getActingUser } from '../../web-server/auth/acting-user';
@@ -880,6 +881,17 @@ export function registerHistoryHandlers(deps: HistoryHandlerDependencies): void 
 		'history:getFilePath',
 		withIpcErrorLogging(handlerOpts('getFilePath'), async (sessionId: string) => {
 			return historyManager.getHistoryFilePath(sessionId);
+		})
+	);
+
+	// Every named conversation one agent's History remembers, for Search's tab
+	// hits. Folded here so the renderer gets a few rows per tab instead of every
+	// entry (and every fullResponse) of the agent's History.
+	ipcMain.handle(
+		'history:listTabNames',
+		withIpcErrorLogging(handlerOpts('listTabNames'), async (sessionId: string) => {
+			if (typeof sessionId !== 'string' || !sessionId) return [];
+			return summarizeHistoryTabs(await historyManager.getEntries(sessionId));
 		})
 	);
 

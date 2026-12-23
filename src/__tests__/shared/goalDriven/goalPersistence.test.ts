@@ -7,12 +7,14 @@
 
 import { describe, it, expect } from 'vitest';
 import {
-	GOAL_PERSIST_MAX_DAYS,
-	GOAL_PERSIST_MIN_DAYS,
+	GOAL_PERSIST_HOURS_STEPS,
 	describeGoalPersistence,
+	formatGoalPersistHours,
+	formatGoalPersistShort,
 	formatGoalPersistenceBrief,
-	goalPersistDaysProblem,
+	goalPersistHoursProblem,
 	isGoalPersisting,
+	parseGoalPersistWindow,
 	resolveGoalPersistence,
 } from '../../../shared/goalDriven/goalPersistence';
 import { DURATION_MS } from '../../../shared/duration';
@@ -27,18 +29,57 @@ const config = (overrides: Partial<GoalRunConfig> = {}): GoalRunConfig => ({
 	...overrides,
 });
 
-describe('goalPersistDaysProblem', () => {
-	it('accepts off and whole days inside the bounds', () => {
-		expect(goalPersistDaysProblem(undefined)).toBeUndefined();
-		expect(goalPersistDaysProblem(null)).toBeUndefined();
-		expect(goalPersistDaysProblem(GOAL_PERSIST_MIN_DAYS)).toBeUndefined();
-		expect(goalPersistDaysProblem(GOAL_PERSIST_MAX_DAYS)).toBeUndefined();
+describe('goalPersistHoursProblem', () => {
+	it('accepts off and every step, sub-day hours through seven days', () => {
+		expect(goalPersistHoursProblem(undefined)).toBeUndefined();
+		expect(goalPersistHoursProblem(null)).toBeUndefined();
+		for (const hours of GOAL_PERSIST_HOURS_STEPS) {
+			expect(goalPersistHoursProblem(hours)).toBeUndefined();
+		}
+		expect(GOAL_PERSIST_HOURS_STEPS.slice(0, 4)).toEqual([6, 12, 18, 24]);
+		expect(GOAL_PERSIST_HOURS_STEPS.at(-1)).toBe(168);
 	});
 
-	it('refuses fractions, values outside the bounds, and non-numbers', () => {
-		for (const bad of [0, GOAL_PERSIST_MAX_DAYS + 1, 2.5, -1, Number.NaN, '3']) {
-			expect(goalPersistDaysProblem(bad)).toMatch(/whole number of days/);
+	it('refuses hours between steps, values outside the ladder, and non-numbers', () => {
+		for (const bad of [0, 5, 30, 169, 6.5, -6, Number.NaN, '6']) {
+			expect(goalPersistHoursProblem(bad)).toMatch(/6h, 12h, 18h, 1d/);
 		}
+	});
+});
+
+describe('parseGoalPersistWindow', () => {
+	it('reads hours and days as hours', () => {
+		expect(parseGoalPersistWindow('6h')).toBe(6);
+		expect(parseGoalPersistWindow('18h')).toBe(18);
+		expect(parseGoalPersistWindow('1d')).toBe(24);
+		expect(parseGoalPersistWindow('24h')).toBe(24);
+		expect(parseGoalPersistWindow('7d')).toBe(168);
+	});
+
+	it('returns null for text that is not a whole-hour duration', () => {
+		for (const bad of ['3', 'three days', '90m', '']) {
+			expect(parseGoalPersistWindow(bad)).toBeNull();
+		}
+	});
+});
+
+describe('formatGoalPersistHours / formatGoalPersistShort', () => {
+	it('names sub-day steps in hours and the rest in days', () => {
+		expect(formatGoalPersistHours(6)).toBe('6 hours');
+		expect(formatGoalPersistHours(24)).toBe('1 day');
+		expect(formatGoalPersistHours(72)).toBe('3 days');
+		expect(GOAL_PERSIST_HOURS_STEPS.map(formatGoalPersistShort)).toEqual([
+			'6h',
+			'12h',
+			'18h',
+			'1d',
+			'2d',
+			'3d',
+			'4d',
+			'5d',
+			'6d',
+			'7d',
+		]);
 	});
 });
 
@@ -48,19 +89,19 @@ describe('resolveGoalPersistence', () => {
 		expect(resolveGoalPersistence(cfg, NOW)).toBe(cfg);
 	});
 
-	it('fixes the deadline from the days and drops the iteration cap', () => {
-		const resolved = resolveGoalPersistence(config({ persistDays: 3 }), NOW);
-		expect(resolved.persistUntil).toBe(NOW + 3 * DURATION_MS.day);
+	it('fixes the deadline from the hours and drops the iteration cap', () => {
+		const resolved = resolveGoalPersistence(config({ persistHours: 6 }), NOW);
+		expect(resolved.persistUntil).toBe(NOW + 6 * DURATION_MS.hour);
 		expect(resolved.maxIterations).toBeNull();
 	});
 
 	it('keeps a deadline a resumed run already carries', () => {
-		const cfg = config({ persistDays: 3, persistUntil: NOW + 5, maxIterations: null });
+		const cfg = config({ persistHours: 72, persistUntil: NOW + 5, maxIterations: null });
 		expect(resolveGoalPersistence(cfg, NOW + 10 * DURATION_MS.day)).toBe(cfg);
 	});
 
-	it('treats out-of-bounds days from a stored config as off', () => {
-		const cfg = config({ persistDays: 30 });
+	it('treats an off-ladder value from a stored config as off', () => {
+		const cfg = config({ persistHours: 30 });
 		expect(resolveGoalPersistence(cfg, NOW)).toBe(cfg);
 	});
 });
@@ -75,10 +116,13 @@ describe('isGoalPersisting', () => {
 });
 
 describe('describeGoalPersistence', () => {
-	it('names the days and the deadline, or nothing when off', () => {
+	it('names the window and the deadline, or nothing when off', () => {
 		expect(describeGoalPersistence(config())).toBeNull();
-		expect(describeGoalPersistence(config({ persistDays: 1, persistUntil: NOW }))).toMatch(
+		expect(describeGoalPersistence(config({ persistHours: 24, persistUntil: NOW }))).toMatch(
 			/^1 day, until /
+		);
+		expect(describeGoalPersistence(config({ persistHours: 12, persistUntil: NOW }))).toMatch(
+			/^12 hours, until /
 		);
 	});
 });
@@ -86,7 +130,7 @@ describe('describeGoalPersistence', () => {
 describe('formatGoalPersistenceBrief', () => {
 	it('tells the agent the run will not end on what it reports while the window is open', () => {
 		const brief = formatGoalPersistenceBrief(
-			config({ persistDays: 2, persistUntil: NOW + 2 * DURATION_MS.day }),
+			config({ persistHours: 48, persistUntil: NOW + 2 * DURATION_MS.day }),
 			NOW
 		);
 		expect(brief).toContain('### Persistence window');

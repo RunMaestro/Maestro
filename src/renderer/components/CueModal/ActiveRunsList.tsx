@@ -2,6 +2,10 @@
  * ActiveRunsList - Displays currently running Cue tasks with stop controls
  * and an expandable live-logs panel that polls the in-flight stdout/stderr
  * buffer of the running process.
+ *
+ * The header (ACTIVE RUNS, the count, Stop All) is static: it keeps its shape
+ * and height at zero runs and at fifty, and names no agent. The rows below it
+ * already say who is running what, so only they grow and shrink.
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -60,84 +64,113 @@ export function ActiveRunsList({
 		});
 	}, [runs]);
 
-	if (runs.length === 0) {
-		return (
-			<div className="text-sm py-3" style={{ color: theme.colors.textDim }}>
-				No active runs
-			</div>
-		);
-	}
-
 	return (
-		<div className="space-y-2">
-			{runs.length > 1 && (
-				<div className="flex justify-end">
-					<button
-						onClick={onStopAll}
-						className="flex items-center gap-1.5 px-2 py-1 rounded text-xs hover:opacity-80 transition-opacity"
-						style={{ color: theme.colors.error }}
-					>
-						<StopCircle className="w-3.5 h-3.5" />
-						Stop All
-					</button>
+		<section
+			className="pt-3"
+			style={{ borderTop: `1px solid ${theme.colors.border}` }}
+			data-testid="cue-active-runs"
+		>
+			<div className="flex items-center gap-2 h-7 mb-2" data-testid="cue-active-runs-header">
+				<h3
+					className="text-xs font-bold uppercase tracking-wider"
+					style={{ color: theme.colors.textDim }}
+				>
+					Active Runs
+				</h3>
+				<span
+					className="min-w-[1.25rem] px-1.5 py-0.5 rounded-full text-2xs font-bold text-center tabular-nums"
+					style={
+						runs.length > 0
+							? { backgroundColor: CUE_COLOR, color: theme.colors.accentForeground }
+							: { backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }
+					}
+					data-testid="cue-active-runs-count"
+				>
+					{runs.length}
+				</span>
+				<span className="flex-1" />
+				<button
+					type="button"
+					onClick={onStopAll}
+					disabled={runs.length === 0}
+					className="flex items-center gap-1.5 px-2 py-1 rounded text-xs font-semibold uppercase tracking-wider hover:opacity-80 transition-opacity disabled:cursor-default"
+					style={{ color: runs.length > 0 ? theme.colors.error : theme.colors.textDim }}
+					title={runs.length > 0 ? 'Stop every running Cue run' : 'Nothing is running'}
+				>
+					<StopCircle className="w-3.5 h-3.5" />
+					Stop All
+				</button>
+			</div>
+			{runs.length === 0 ? (
+				<div className="text-sm py-2" style={{ color: theme.colors.textDim }}>
+					Nothing running
+				</div>
+			) : (
+				<div className="space-y-2">
+					{runs.map((run) => {
+						const expanded = expandedRunIds.has(run.runId);
+						return (
+							<div
+								key={run.runId}
+								className="rounded"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								<div className="flex items-center gap-3 px-3 py-2">
+									<button
+										onClick={() =>
+											openConfirmModal(`Stop run "${run.subscriptionName}"?`, () =>
+												onStopRun(run.runId)
+											)
+										}
+										className="flex-shrink-0 p-1 rounded hover:bg-white/10 transition-colors"
+										title="Stop run"
+									>
+										<Trash2 className="w-3.5 h-3.5" style={{ color: theme.colors.error }} />
+									</button>
+									<button
+										onClick={() => toggleExpanded(run.runId)}
+										className="flex-shrink-0 p-1 rounded hover:bg-white/10 transition-colors"
+										title={expanded ? 'Hide live logs' : 'Show live logs'}
+										aria-expanded={expanded}
+									>
+										{expanded ? (
+											<ChevronDown
+												className="w-3.5 h-3.5"
+												style={{ color: theme.colors.textDim }}
+											/>
+										) : (
+											<ChevronRight
+												className="w-3.5 h-3.5"
+												style={{ color: theme.colors.textDim }}
+											/>
+										)}
+									</button>
+									<div className="flex-1 min-w-0 flex items-center gap-1.5">
+										{(() => {
+											const pInfo = getPipelineForSubscription(
+												run.subscriptionName,
+												subscriptionPipelineMap
+											);
+											return pInfo ? <PipelineDot color={pInfo.color} name={pInfo.name} /> : null;
+										})()}
+										<span style={{ color: theme.colors.textMain }}>{run.sessionName}</span>
+										<span style={{ color: theme.colors.textDim }}> - </span>
+										<span style={{ color: CUE_COLOR }}>"{run.subscriptionName}"</span>
+									</div>
+									<span
+										className="text-xs font-mono flex-shrink-0"
+										style={{ color: theme.colors.textDim }}
+									>
+										{formatElapsed(run.startedAt)}
+									</span>
+								</div>
+								{expanded && <LiveOutputPanel runId={run.runId} theme={theme} />}
+							</div>
+						);
+					})}
 				</div>
 			)}
-			{runs.map((run) => {
-				const expanded = expandedRunIds.has(run.runId);
-				return (
-					<div
-						key={run.runId}
-						className="rounded"
-						style={{ backgroundColor: theme.colors.bgActivity }}
-					>
-						<div className="flex items-center gap-3 px-3 py-2">
-							<button
-								onClick={() =>
-									openConfirmModal(`Stop run "${run.subscriptionName}"?`, () =>
-										onStopRun(run.runId)
-									)
-								}
-								className="flex-shrink-0 p-1 rounded hover:bg-white/10 transition-colors"
-								title="Stop run"
-							>
-								<Trash2 className="w-3.5 h-3.5" style={{ color: theme.colors.error }} />
-							</button>
-							<button
-								onClick={() => toggleExpanded(run.runId)}
-								className="flex-shrink-0 p-1 rounded hover:bg-white/10 transition-colors"
-								title={expanded ? 'Hide live logs' : 'Show live logs'}
-								aria-expanded={expanded}
-							>
-								{expanded ? (
-									<ChevronDown className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-								) : (
-									<ChevronRight className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-								)}
-							</button>
-							<div className="flex-1 min-w-0 flex items-center gap-1.5">
-								{(() => {
-									const pInfo = getPipelineForSubscription(
-										run.subscriptionName,
-										subscriptionPipelineMap
-									);
-									return pInfo ? <PipelineDot color={pInfo.color} name={pInfo.name} /> : null;
-								})()}
-								<span style={{ color: theme.colors.textMain }}>{run.sessionName}</span>
-								<span style={{ color: theme.colors.textDim }}> - </span>
-								<span style={{ color: CUE_COLOR }}>"{run.subscriptionName}"</span>
-							</div>
-							<span
-								className="text-xs font-mono flex-shrink-0"
-								style={{ color: theme.colors.textDim }}
-							>
-								{formatElapsed(run.startedAt)}
-							</span>
-						</div>
-						{expanded && <LiveOutputPanel runId={run.runId} theme={theme} />}
-					</div>
-				);
-			})}
-		</div>
+		</section>
 	);
 }
 

@@ -164,6 +164,26 @@ describe('resolveUiSurface', () => {
 		expect(surface?.click).toContain('the bell in the Left Bar header');
 	});
 
+	it('resolves Search by its name and its former name recall, with no Encore gate', () => {
+		for (const name of ['search', 'recall', 'Search']) {
+			const surface = resolveUiSurface(name);
+			expect(surface?.id, name).toBe('search');
+			expect(surface?.modal).toBe('recall');
+			expect(surface?.encore).toBeUndefined();
+			expect(uiSurfaceRefusal(surface!, null, {})).toBeNull();
+		}
+	});
+
+	it('resolves Tasks by name and alias, gated on the Dataview Encore Feature', () => {
+		for (const name of ['tasks', 'task-browser', 'Tasks']) {
+			const surface = resolveUiSurface(name);
+			expect(surface?.id, name).toBe('tasks');
+			expect(surface?.modal).toBe('taskBrowser');
+			expect(uiSurfaceRefusal(surface!, null, { dataview: false })).toContain('turned off');
+			expect(uiSurfaceRefusal(surface!, null, { dataview: true })).toBeNull();
+		}
+	});
+
 	it('returns null for an unknown or empty name', () => {
 		expect(resolveUiSurface('nope')).toBeNull();
 		expect(resolveUiSurface('')).toBeNull();

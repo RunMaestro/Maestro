@@ -24,15 +24,16 @@ import { ExitCode } from '../exit-codes';
 import { readRunOnFlags, reportedRunOnFlagContext } from '../services/run-on';
 import type { RunOnTarget } from '../../shared/local-models/run-on';
 import {
-	formatGoalPersistDays,
-	goalPersistDaysProblem,
+	formatGoalPersistHours,
+	goalPersistHoursProblem,
+	parseGoalPersistWindow,
 } from '../../shared/goalDriven/goalPersistence';
 
 interface GoalRunOptions {
 	exitCriteria?: string;
 	maxIterations?: string; // commander passes option values as strings
-	/** Days the run persists whatever the agent reports (`--persist-days`). */
-	persistDays?: string;
+	/** How long the run persists whatever the agent reports (`--persist 6h|12h|18h|1d..7d`). */
+	persist?: string;
 	json?: boolean;
 	verbose?: boolean;
 	history?: boolean; // --no-history -> history: false
@@ -75,21 +76,22 @@ function parseMaxIterations(raw: string | undefined, useJson: boolean): number |
 }
 
 /**
- * Parse --persist-days into whole days inside the persistence bounds, or null
- * when the flag is omitted. Persistence runs with no iteration cap, so asking
- * for both is refused rather than one silently winning.
+ * Parse --persist (`6h`, `12h`, `18h`, `1d` ... `7d`) into one of the
+ * persistence hour steps, or null when the flag is omitted. Persistence runs
+ * with no iteration cap, so asking for both is refused rather than one
+ * silently winning.
  */
-function parsePersistDays(options: GoalRunOptions, useJson: boolean): number | null {
-	const raw = options.persistDays;
+function parsePersistHours(options: GoalRunOptions, useJson: boolean): number | null {
+	const raw = options.persist;
 	if (raw === undefined) return null;
-	const parsed = /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : NaN;
-	const problem = goalPersistDaysProblem(parsed);
-	if (problem) {
-		failJsonl(`--persist-days: ${problem} (got "${raw}")`, 'INVALID_PERSIST_DAYS', useJson);
+	const parsed = parseGoalPersistWindow(raw);
+	const problem = goalPersistHoursProblem(parsed ?? Number.NaN);
+	if (problem || parsed === null) {
+		failJsonl(`--persist: ${problem} (got "${raw}")`, 'INVALID_PERSIST_WINDOW', useJson);
 	}
 	if (options.maxIterations !== undefined) {
 		failJsonl(
-			'--persist-days runs until its window closes, with no iteration cap. Drop --max-iterations.',
+			'--persist runs until its window closes, with no iteration cap. Drop --max-iterations.',
 			'PERSIST_WITH_MAX_ITERATIONS',
 			useJson
 		);
@@ -101,8 +103,8 @@ function parsePersistDays(options: GoalRunOptions, useJson: boolean): number | n
  * The banner line for the run's limits: the persistence window, or the cap.
  */
 function describeRunLimit(goalConfig: GoalRunConfig): string {
-	if (typeof goalConfig.persistDays === 'number') {
-		return `Persistence: ${formatGoalPersistDays(goalConfig.persistDays)} (no iteration cap)`;
+	if (typeof goalConfig.persistHours === 'number') {
+		return `Persistence: ${formatGoalPersistHours(goalConfig.persistHours)} (no iteration cap)`;
 	}
 	return `Iterations: ${goalConfig.maxIterations === null ? '∞ (infinite)' : `max ${goalConfig.maxIterations}`}`;
 }
@@ -117,12 +119,12 @@ function buildGoalConfig(
 	options: GoalRunOptions,
 	useJson: boolean
 ): GoalRunConfig {
-	const persistDays = parsePersistDays(options, useJson);
+	const persistHours = parsePersistHours(options, useJson);
 	return {
 		goal: trimmedGoal,
 		exitCriteria: options.exitCriteria?.trim() ?? '',
 		maxIterations: parseMaxIterations(options.maxIterations, useJson),
-		...(persistDays !== null && { persistDays }),
+		...(persistHours !== null && { persistHours }),
 	};
 }
 
@@ -195,8 +197,8 @@ async function runVisibleGoalRun(
 					goal: goalConfig.goal,
 					exitCriteria: goalConfig.exitCriteria || undefined,
 					maxIterations: goalConfig.maxIterations,
-					...(typeof goalConfig.persistDays === 'number' && {
-						persistDays: goalConfig.persistDays,
+					...(typeof goalConfig.persistHours === 'number' && {
+						persistHours: goalConfig.persistHours,
 					}),
 					...(options.model?.trim() && { model: options.model.trim() }),
 					...(options.effort?.trim() && { effort: options.effort.trim() }),

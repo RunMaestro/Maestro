@@ -341,12 +341,12 @@ The response echoes the armed callback:
 }
 ```
 
-| Flag                              | Description                                                                               |
-| --------------------------------- | ----------------------------------------------------------------------------------------- |
-| `--notify-on-complete <agent-id>` | Agent to wake when this dispatch finishes. Requires `--new-tab` or `--tab`                |
-| `--callback-tab <id>`             | Specific caller tab to wake. Default: the tab that ran `dispatch`, else a new tab         |
-| `--callback-prompt <text>`        | Replace the default wake-up prompt body. `{{DISPATCH_*}}` variables below are substituted |
-| `--callback-timeout <seconds>`    | Give up and fire a `timeout` callback after this long. Default 3600, hard cap 86400       |
+| Flag                              | Description                                                                                                                 |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `--notify-on-complete <agent-id>` | Agent to wake when this dispatch finishes. Requires `--new-tab` or `--tab`                                                  |
+| `--callback-tab <id>`             | Specific caller tab to wake. Default: the tab that ran `dispatch`, else a new tab                                           |
+| `--callback-prompt <text>`        | Replace the default wake-up prompt body. `{{DISPATCH_*}}` variables below are substituted                                   |
+| `--callback-timeout <seconds>`    | Stop waiting and fire a `timeout` callback after this long. Default 3600, hard cap 86400. The dispatched turn keeps running |
 
 **Semantics**
 
@@ -363,7 +363,7 @@ The response echoes the armed callback:
 
 **Callback prompt variables** (usable in `--callback-prompt`):
 
-`{{DISPATCH_CALLBACK_ID}}`, `{{DISPATCH_TARGET_ID}}`, `{{DISPATCH_TARGET_NAME}}`, `{{DISPATCH_TAB_ID}}`, `{{DISPATCH_STATUS}}` (`completed` | `failed` | `timeout` | `cancelled`), `{{DISPATCH_EXIT_CODE}}`, `{{DISPATCH_DURATION}}`, `{{DISPATCH_OUTPUT}}`, `{{DISPATCH_OUTPUT_TRUNCATED}}`, `{{DISPATCH_TASKS_COMPLETED}}`, `{{DISPATCH_TASKS_TOTAL}}`, `{{DISPATCH_PROMPT}}`.
+`{{DISPATCH_CALLBACK_ID}}`, `{{DISPATCH_TARGET_ID}}`, `{{DISPATCH_TARGET_NAME}}`, `{{DISPATCH_TAB_ID}}`, `{{DISPATCH_STATUS}}` (`completed` | `failed` | `timeout` | `cancelled`), `{{DISPATCH_EXIT_CODE}}`, `{{DISPATCH_DURATION}}`, `{{DISPATCH_OUTPUT}}`, `{{DISPATCH_OUTPUT_TRUNCATED}}`, `{{DISPATCH_TASKS_COMPLETED}}`, `{{DISPATCH_TASKS_TOTAL}}`, `{{DISPATCH_PROMPT}}`, `{{DISPATCH_STATUS_NOTE}}` (empty unless the status is `timeout`; then one line, ending in a newline, saying the dispatched turn was not stopped and may still be running).
 
 > [!NOTE]
 > `{{DISPATCH_OUTPUT}}` is another agent's output landing in your agent's prompt - the same trust model as Cue's `{{CUE_SOURCE_OUTPUT}}` and cross-agent consults. The default wrapper fences it and labels it as untrusted data. Keep that fencing if you supply your own `--callback-prompt`.
@@ -1365,14 +1365,14 @@ The desktop app must be running. A range that is not one of the six exits `2` wi
 
 ### Searching Past Work (`search`)
 
-`search` looks through History entries, Director's Notes and tab transcripts for a query. It matches exact text by default and by meaning with `--semantic`, which needs the `semantic-search` task assigned to an embedding model (`maestro-cli models assign semantic-search <source>`; `models index` shows the index state).
+`search` on its own searches every agent's messages and tab names: see [Search](/search#from-the-command-line). With `--source` or `--semantic` it looks through past work instead: History entries, Director's Notes and tab transcripts. `--source` alone matches exact text; `--semantic` matches by meaning, which needs the `semantic-search` task assigned to an embedding model (`maestro-cli models assign semantic-search <source>`; `models index` shows the index state).
 
 ```bash
 maestro-cli search "retry backoff" --source history
 maestro-cli search "how we handled rate limits" --semantic --agent <agent-id> --limit 10
 ```
 
-Text matching ignores case, lists the newest first, and needs no model; a search by meaning lists the best match first. The desktop app must be running. `--source` takes `history`, `notes` or `transcripts` (repeatable, or comma-separated). `--agent` takes an id, an id prefix, or the exact name. `--limit` defaults to 20 and is capped at 100. A query is cut at 1,000 characters. The command exits 0 when the search ran, even with no results, and 1 when it could not. Under `--json` the output is `{ "success": true, "query", "status", "mode", "hits", "durationMs" }`. A hit has `sourceType`, `sourceId`, `agentId`, `agentName`, `title`, `snippet`, `timestamp`, and `score` (semantic) or `matchCount` (text). `--semantic` never falls back to text matching: when the task is off or cannot run it says so and exits non-zero. What is indexed, the **Semantic index** card, and the search boxes in the app are in [Semantic search](/local-models#semantic-search).
+Text matching ignores case, lists the newest first, and needs no model; a search by meaning lists the best match first. The desktop app must be running. `--source` takes `history`, `notes` or `transcripts` (repeatable, or comma-separated). `--agent` takes one id, id prefix, or exact name. `--limit` defaults to 20 and is capped at 100. The flags of the message search (`--regex`, `--case-sensitive`, `--filter`, `--exclude`, `--in`, `--since`, `--until`) are refused here. A query is cut at 1,000 characters. The command exits 0 when the search ran, even with no results, and 1 when it could not. Under `--json` the output is `{ "success": true, "query", "status", "mode", "hits", "durationMs" }`. A hit has `sourceType`, `sourceId`, `agentId`, `agentName`, `title`, `snippet`, `timestamp`, and `score` (semantic) or `matchCount` (text). `--semantic` never falls back to text matching: when the task is off or cannot run it says so and exits non-zero. What is indexed, the **Semantic index** card, and the search boxes in the app are in [Semantic search](/local-models#semantic-search).
 
 ### Moving Agents and Groups Between Windows (`window`)
 
@@ -1435,6 +1435,7 @@ Steer the desktop UI itself: focus an agent, flip an agent between AI and termin
 # Focus (select) an agent in the Left Bar; optionally focus a specific tab
 maestro-cli focus-agent <agent-id>
 maestro-cli focus-agent <agent-id> --tab <tab-id>
+maestro-cli focus-agent <agent-id> --tab "Release Notes"   # a tab by its name
 
 # Switch an agent between AI chat and terminal mode
 maestro-cli switch-mode <agent-id> ai
@@ -1725,7 +1726,7 @@ maestro-cli goal-run <agent-id> "Improve test coverage" \
 maestro-cli goal-run <agent-id> "Refactor the auth module" --max-iterations 10
 
 # Keep going for three days whatever the agent reports (no iteration cap)
-maestro-cli goal-run <agent-id> "Harden the parser against malformed input" --persist-days 3
+maestro-cli goal-run <agent-id> "Harden the parser against malformed input" --persist 3d
 
 # Machine-parseable JSON lines for scripting / CI
 maestro-cli goal-run <agent-id> "Fix all lint errors" --json
@@ -1746,18 +1747,18 @@ maestro-cli goal-run <agent-id> "Migrate the settings store" --visible
 maestro-cli goal-run <agent-id> "Migrate the settings store" --visible --wait --json
 ```
 
-| Option                   | Description                                                                       | Default       |
-| ------------------------ | --------------------------------------------------------------------------------- | ------------- |
-| `--exit-criteria <text>` | What "done" looks like and when to declare a deadlock                             | _(none)_      |
-| `--max-iterations <n>`   | Cap the number of iterations                                                      | Infinite      |
-| `--persist-days <n>`     | Keep the run going for 1-7 days whatever the agent reports (no iteration cap)     | Off           |
-| `--no-history`           | Do not write history entries                                                      | Writes        |
-| `--json`                 | Output as JSON lines (for scripting)                                              | Human text    |
-| `--verbose`              | Show the full prompt sent to the agent on each iteration                          | Off           |
-| `--visible`              | Run inside the desktop app as a visible Auto Run instead of headlessly            | Headless      |
-| `--wait`                 | With `--visible`, wait for a busy agent instead of failing (requires `--visible`) | Fail if busy  |
-| `--model <model>`        | Model to use for this run only, overriding the agent's configured default         | Agent default |
-| `--effort <effort>`      | Reasoning effort for this run only, overriding the agent's configured default     | Agent default |
+| Option                   | Description                                                                                        | Default       |
+| ------------------------ | -------------------------------------------------------------------------------------------------- | ------------- |
+| `--exit-criteria <text>` | What "done" looks like and when to declare a deadlock                                              | _(none)_      |
+| `--max-iterations <n>`   | Cap the number of iterations                                                                       | Infinite      |
+| `--persist <window>`     | Keep the run going whatever the agent reports: `6h`, `12h`, `18h`, or `1d`-`7d` (no iteration cap) | Off           |
+| `--no-history`           | Do not write history entries                                                                       | Writes        |
+| `--json`                 | Output as JSON lines (for scripting)                                                               | Human text    |
+| `--verbose`              | Show the full prompt sent to the agent on each iteration                                           | Off           |
+| `--visible`              | Run inside the desktop app as a visible Auto Run instead of headlessly                             | Headless      |
+| `--wait`                 | With `--visible`, wait for a busy agent instead of failing (requires `--visible`)                  | Fail if busy  |
+| `--model <model>`        | Model to use for this run only, overriding the agent's configured default                          | Agent default |
+| `--effort <effort>`      | Reasoning effort for this run only, overriding the agent's configured default                      | Agent default |
 
 The run writes an immediate "started" history entry (recording the goal and exit criteria), one entry per iteration, and a final summary with the stop reason and final progress. Goal-Driven runs honor the same per-agent SSH remote and model/effort/args overrides as `playbook`, and refuse to start if the agent is already busy in the desktop app or another CLI instance.
 
@@ -2082,6 +2083,7 @@ maestro-cli dataview query "People/Pedram Amini.md"            # every dataview 
 maestro-cli dataview query notes/today.md --block 2 --json     # only the 2nd dataview block
 maestro-cli dataview eval notes/today.md 'LIST FROM #meeting'  # an ad-hoc query
 maestro-cli dataview eval notes/today.md '= this.file.name'    # an inline expression
+maestro-cli dataview tasks --due overdue --sort priority      # the vault's tasks, as in the Tasks window
 maestro-cli dataview index status                              # every open vault index
 maestro-cli dataview index status ~/Vault --json
 maestro-cli dataview index rebuild ~/Vault                     # drop the cache and index again
@@ -2091,6 +2093,8 @@ maestro-cli dataview trusted --json                            # the trusted vau
 ```
 
 `--block <n>` counts `dataview` fences only, from 1. A note's agent is the agent whose folder holds it; pass `--agent <id>` to choose one, and to name the SSH remote for `index status` and `index rebuild`. Tables fit the terminal width; `--json` prints the full result, with links as objects and dates as ISO strings. A `dataviewjs` block prints `DataviewJS renders in the desktop app only` and exits `2`; a bad `--block` or a note no agent owns also exits `2`, and a query error exits `1`.
+
+`tasks` lists every task in an agent's vault with the filters of the **Tasks** window (<kbd>Opt</kbd>+<kbd>Cmd</kbd>+<kbd>K</kbd>): `--status open|done|all`, `--due any|overdue|today|week|upcoming|none`, `--search`, `--path`, `--tag`, `--group-by none|file|folder|due`, and `--sort due|priority|path`. The agent is `--agent`, else the agent whose folder holds the current directory. `--print-query` prints the Tasks query as a `tasks` block and runs nothing; `--json` adds each task's `path` and 0-based `line`, so an agent can tick one by editing that line.
 
 `trust`, `untrust`, and `trusted` edit and list the vaults whose `dataviewjs` blocks run without asking, the same list as **Trusted Vaults** in the Dataview settings and **Always trust this vault** on a block. The CLI never runs a script. A root is resolved against the current folder (`~` works) and stored without a trailing separator; it must be the vault root as the app names it (the folder that holds `.obsidian/`, or the agent's folder). `untrust` also ends that vault's **Run once** grants.
 
@@ -2422,6 +2426,8 @@ You can also reach Maestro Cue yourself: press Alt+Q, or open the command palett
 
 That second line is the point: an agent should relay it, so opening a surface for you teaches you the hotkey instead of making you ask again next time.
 
+`Opened` means the surface is on screen: the command waits for it to appear. When it does not appear within a few seconds, the command withdraws the request, prints the reason, and exits 1.
+
 Surfaces behind an Encore Feature that you have switched off (Cue, Symphony, Director's Notes, the Usage Dashboard, the voice surfaces) refuse to open. The app says so in a toast, and the command exits non-zero with the same sentence (turn the feature on with `maestro-cli encore enable <feature>`), so a script does not report an "Opened" that never happened. The setting is never turned back on for you.
 
 #### Open a File
@@ -2462,7 +2468,13 @@ maestro-cli open-file https://example.com/clip.mp4 --queue
 
 #### Open a Browser Tab
 
-Open a URL as a browser tab in the Maestro desktop app. Only `http(s)` URLs are accepted; scheme-less inputs like `localhost:3000` or `example.com:8080` are auto-prefixed with `https://`.
+Open a URL as a browser tab in the Maestro desktop app. Accepted inputs:
+
+- `http(s)` URLs. Scheme-less inputs like `localhost:3000` or `example.com:8080` are auto-prefixed with `https://`.
+- `file://` URLs to an existing local file, such as a generated report or dashboard.
+- A path to an existing local `.html` or `.htm` file: absolute, `~/...`, or `./...` relative to the current directory. It opens as a `file://` URL.
+
+Other schemes (`javascript:`, `mailto:`, `data:`) and network file locations (`file://server/share`, UNC paths) are refused. Local files open only from `maestro-cli`: the web and mobile interfaces cannot open them.
 
 By default this **switches the UI** to the target agent and makes the new tab visible. Pass `--background` to create the tab without moving the user: the active agent is left alone and whatever tab they were looking at stays on screen. Either way the command prints the new tab's ID, which is the handle for `close-browser`.
 
@@ -2478,6 +2490,10 @@ maestro-cli open-browser https://github.com/RunMaestro/Maestro -a <agent-id>
 
 # Background tab - does not switch agents or change the visible tab
 maestro-cli open-browser https://example.com/docs --background -a <agent-id>
+
+# A local HTML file, by path or by file:// URL
+maestro-cli open-browser ~/Reports/weekly.html --background -a <agent-id>
+maestro-cli open-browser file:///Users/me/Reports/weekly.html
 ```
 
 | Flag               | Description                                                      |
@@ -3063,11 +3079,12 @@ maestro-cli file-review remove docs/plan.md <comment-id> -a <agent-id>
 maestro-cli file-review clear docs/plan.md -a <agent-id>
 
 # Send every current comment as one queued prompt
-maestro-cli file-review send docs/plan.md -a <agent-id>
+maestro-cli file-review send docs/plan.md -a <agent-id>                  # in a new tab
+maestro-cli file-review send docs/plan.md -a <agent-id> --tab <tab-id>   # in one of the agent's tabs
 maestro-cli file-review send docs/plan.md -a <agent-id> --compose   # put it in the agent's message box instead
 ```
 
-A comment whose lines changed since it was written is outdated: `list` flags it, and `send` leaves it pending and reports it. As with `diff-review send`, `send` is quiet by default; `--focus` takes the user to the agent the way the button does.
+A comment whose lines changed since it was written is outdated: `list` flags it, and `send` leaves it pending and reports it. As with `diff-review send`, `send` is quiet by default; `--focus` takes the user to the agent the way the button does. `--tab` takes a tab id or a unique prefix of one, and `send` prints the id of the tab the review went to.
 
 ### Checking Status
 

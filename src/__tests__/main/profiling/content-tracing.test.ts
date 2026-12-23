@@ -12,7 +12,29 @@ const mockStartRecording = vi.fn().mockResolvedValue(undefined);
 const mockStopRecording = vi.fn().mockResolvedValue(undefined);
 const mockGetTraceBufferUsage = vi.fn().mockResolvedValue({ value: 0, percentage: 0 });
 
+const TRACING_SERVICE = 'tracing.mojom.TracingService';
+/** Pid of the tracing helper Chromium reports, or null when it is not running. */
+let helperPid: number | null = null;
+let childGoneListeners: ((event: unknown, details: Record<string, unknown>) => void)[] = [];
+
+function emitChildGone(serviceName: string) {
+	for (const listener of childGoneListeners) {
+		listener({}, { type: 'Utility', serviceName, reason: 'killed', exitCode: 15 });
+	}
+}
+
 vi.mock('electron', () => ({
+	app: {
+		getAppMetrics: () => [
+			{ pid: 1, type: 'Browser' },
+			...(helperPid === null
+				? []
+				: [{ pid: helperPid, type: 'Utility', serviceName: TRACING_SERVICE }]),
+		],
+		on: (event: string, listener: (typeof childGoneListeners)[number]) => {
+			if (event === 'child-process-gone') childGoneListeners.push(listener);
+		},
+	},
 	contentTracing: {
 		startRecording: (...args: unknown[]) => mockStartRecording(...args),
 		stopRecording: (...args: unknown[]) => mockStopRecording(...args),
@@ -29,6 +51,8 @@ async function loadModule() {
 describe('profiling/content-tracing', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		helperPid = 4242;
+		childGoneListeners = [];
 		mockStartRecording.mockResolvedValue(undefined);
 		mockStopRecording.mockResolvedValue(undefined);
 		mockGetTraceBufferUsage.mockResolvedValue({ value: 0, percentage: 0 });
@@ -264,6 +288,72 @@ describe('profiling/content-tracing', () => {
 			await tickWatchdog(3);
 
 			expect(mockGetTraceBufferUsage.mock.calls.length).toBe(callsWhileRecording);
+		});
+	});
+
+	// Chromium aborts the whole app if a recording starts after the helper process
+	// that ran an earlier one died. Nothing can catch that, so the start must be
+	// refused before it reaches contentTracing.
+	describe('tracing helper guard', () => {
+		async function captureOnce() {
+			const mod = await loadModule();
+			await mod.startProfiling(['toplevel']);
+			await mod.stopProfiling('/tmp/trace.json');
+			mockStartRecording.mockClear();
+			return mod;
+		}
+
+		async function expectRefused(mod: Awaited<ReturnType<typeof loadModule>>) {
+			await expect(mod.startProfiling(['toplevel'])).rejects.toThrow(
+				mod.TRACING_HELPER_LOST_MESSAGE
+			);
+			expect(mockStartRecording).not.toHaveBeenCalled();
+			expect(mod.getProfilingStatus()).toMatchObject({
+				active: false,
+				unavailableReason: mod.TRACING_HELPER_LOST_MESSAGE,
+			});
+		}
+
+		it('allows the first capture, before any helper exists', async () => {
+			helperPid = null;
+			const mod = await loadModule();
+			expect(mod.getProfilingStatus().unavailableReason).toBeNull();
+			await mod.startProfiling(['toplevel']);
+			expect(mockStartRecording).toHaveBeenCalledTimes(1);
+		});
+
+		it('allows a second start while the helper is alive', async () => {
+			const mod = await captureOnce();
+			const status = await mod.startProfiling(['toplevel']);
+			expect(mockStartRecording).toHaveBeenCalledTimes(1);
+			expect(status).toMatchObject({ active: true, unavailableReason: null });
+		});
+
+		it('refuses once the helper pid is gone, even if a new helper appears later', async () => {
+			const mod = await captureOnce();
+			helperPid = null;
+			await expectRefused(mod);
+			helperPid = 4242;
+			await expectRefused(mod);
+		});
+
+		it('refuses when the helper pid changed', async () => {
+			const mod = await captureOnce();
+			helperPid = 5151;
+			await expectRefused(mod);
+		});
+
+		it('refuses after child-process-gone names the helper', async () => {
+			const mod = await captureOnce();
+			emitChildGone(TRACING_SERVICE);
+			await expectRefused(mod);
+		});
+
+		it('ignores the death of any other child process', async () => {
+			const mod = await captureOnce();
+			emitChildGone('network.mojom.NetworkService');
+			await mod.startProfiling(['toplevel']);
+			expect(mockStartRecording).toHaveBeenCalledTimes(1);
 		});
 	});
 

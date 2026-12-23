@@ -1,6 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetStore } from '../../helpers/resetStores';
 import {
+	hasUnsavedFeedbackDraft,
+	heldStoredDraftId,
 	useFeedbackDraftStore,
 	type FeedbackDraft,
 } from '../../../renderer/stores/feedbackDraftStore';
@@ -254,5 +256,255 @@ describe('feedbackDraftStore', () => {
 
 		useFeedbackDraftStore.getState().setActiveDraft(makeDraft({ id: '', summary: 'draft B' }));
 		expect(useFeedbackDraftStore.getState().draftRevision).toBeGreaterThan(revA);
+	});
+
+	describe('restart save and pause', () => {
+		const unsaved = () => hasUnsavedFeedbackDraft(useFeedbackDraftStore.getState());
+		/** A draft resumed from disk, and the editor's first publish of it. */
+		const resume = (overrides: Partial<FeedbackDraft> = {}) => {
+			const stored = makeDraft({ id: 'd1', inputDraft: 'first', updatedAt: 50, ...overrides });
+			const store = useFeedbackDraftStore.getState();
+			store.markResumed(stored);
+			// The editor seeds its state from the stored arrays, so its snapshot
+			// shares them; the first publish has no id yet and fresh stamps.
+			store.setActiveDraft({ ...stored, id: '', createdAt: 9, updatedAt: 9 });
+			return stored;
+		};
+
+		afterEach(() => {
+			useFeedbackDraftStore.getState().releaseRestartPause();
+			vi.useRealTimers();
+		});
+
+		it('counts a resumed draft as saved until the editor changes it', () => {
+			const stored = resume();
+			expect(useFeedbackDraftStore.getState().activeDraftId).toBe('d1');
+			expect(unsaved()).toBe(false);
+
+			useFeedbackDraftStore.getState().setActiveDraft({ ...stored, inputDraft: 'first edit' });
+			expect(unsaved()).toBe(true);
+		});
+
+		it('judges a resumed draft by what the editor holds, not by fields it works out', () => {
+			const stored = resume({
+				suggestedName: 'Stored name',
+				category: 'bug_report',
+				summary: 'Stored summary',
+				agentType: 'codex',
+			});
+			// The editor works out its own name, category and summary, and picks
+			// a provider again; none of that is an edit.
+			useFeedbackDraftStore.getState().setActiveDraft({
+				...stored,
+				suggestedName: 'first',
+				category: 'general_feedback',
+				summary: '',
+				agentType: 'claude-code',
+			});
+			expect(unsaved()).toBe(false);
+
+			useFeedbackDraftStore.getState().setActiveDraft({ ...stored, confidence: 80 });
+			expect(unsaved()).toBe(true);
+		});
+
+		it('counts a draft as saved once it is written, and unsaved after the next edit', async () => {
+			const store = useFeedbackDraftStore.getState();
+			store.setActiveDraft(makeDraft({ id: '', inputDraft: 'new' }));
+			expect(unsaved()).toBe(true);
+
+			await store.saveActiveDraft();
+			expect(unsaved()).toBe(false);
+
+			const current = useFeedbackDraftStore.getState().activeDraft!;
+			store.setActiveDraft({ ...current, inputDraft: 'new and more' });
+			expect(unsaved()).toBe(true);
+		});
+
+		it('only checks the stored copy for a restart when the editor holds nothing new', async () => {
+			// Writing the resumed copy again could put older text over a newer
+			// save from another window that holds the same draft, so main is asked
+			// to write it only if the stored copy is gone.
+			resume();
+			window.maestro.feedback.drafts.save.mockImplementation((draft: FeedbackDraft) =>
+				Promise.resolve({
+					draft: { ...draft, inputDraft: 'newer text from another window', updatedAt: 70 },
+					kept: true,
+				})
+			);
+
+			await expect(useFeedbackDraftStore.getState().saveActiveDraftForRestart()).resolves.toBe(
+				true
+			);
+			expect(window.maestro.feedback.drafts.save).toHaveBeenCalledWith(
+				expect.objectContaining({ id: 'd1', inputDraft: 'first' }),
+				{ ifMissing: true }
+			);
+			// Nothing was written, so the copy this editor started from is still
+			// its base: not the other window's newer text, and not a reload.
+			const state = useFeedbackDraftStore.getState();
+			expect(state.persistedDraft).toEqual(expect.objectContaining({ id: 'd1', updatedAt: 50 }));
+			expect(window.maestro.feedback.drafts.list).not.toHaveBeenCalled();
+			expect(unsaved()).toBe(false);
+
+			// So a later edit still meets the other window's text as a conflict
+			// and is saved beside it, never over it.
+			useFeedbackDraftStore
+				.getState()
+				.setActiveDraft({ ...state.activeDraft!, inputDraft: 'edit' });
+			window.maestro.feedback.drafts.save.mockImplementation((draft: FeedbackDraft) =>
+				Promise.resolve({ draft })
+			);
+			await useFeedbackDraftStore.getState().saveActiveDraftForRestart();
+			expect(window.maestro.feedback.drafts.save).toHaveBeenLastCalledWith(
+				expect.objectContaining({ id: 'd1', inputDraft: 'edit' }),
+				{ baseUpdatedAt: 50 }
+			);
+		});
+
+		it('takes the stored copy as its own when a restart puts back a draft the limit dropped', async () => {
+			resume();
+			window.maestro.feedback.drafts.save.mockImplementation((draft: FeedbackDraft) =>
+				Promise.resolve({ draft: { ...draft, updatedAt: 90 } })
+			);
+
+			await expect(useFeedbackDraftStore.getState().saveActiveDraftForRestart()).resolves.toBe(
+				true
+			);
+
+			expect(useFeedbackDraftStore.getState().persistedDraft).toEqual(
+				expect.objectContaining({ id: 'd1', updatedAt: 90 })
+			);
+			expect(unsaved()).toBe(false);
+		});
+
+		it('reports a restart check of an unchanged draft that failed', async () => {
+			resume();
+			window.maestro.feedback.drafts.save.mockRejectedValue(new Error('limit'));
+
+			await expect(useFeedbackDraftStore.getState().saveActiveDraftForRestart()).resolves.toBe(
+				false
+			);
+		});
+
+		it('names the stored draft the editor holds, for the restart check', () => {
+			const held = () => heldStoredDraftId(useFeedbackDraftStore.getState());
+			expect(held()).toBeNull();
+
+			useFeedbackDraftStore.getState().setActiveDraft(makeDraft({ id: '', inputDraft: 'new' }));
+			expect(held()).toBeNull();
+
+			useFeedbackDraftStore.getState().reset();
+			resume();
+			expect(held()).toBe('d1');
+
+			// An editor that holds nothing holds no draft, whatever it last stored.
+			useFeedbackDraftStore.getState().setActiveDraft(null);
+			expect(held()).toBeNull();
+		});
+
+		it('clears pending draft work when the editor closes', () => {
+			useFeedbackDraftStore.getState().setDraftWorkPending(true);
+			expect(useFeedbackDraftStore.getState().draftWorkPending).toBe(true);
+
+			useFeedbackDraftStore.getState().reset();
+			expect(useFeedbackDraftStore.getState().draftWorkPending).toBe(false);
+		});
+
+		it('guards a restart save with the stored copy the editor started from', async () => {
+			const stored = resume();
+			useFeedbackDraftStore.getState().setActiveDraft({ ...stored, inputDraft: 'edited' });
+
+			await expect(useFeedbackDraftStore.getState().saveActiveDraftForRestart()).resolves.toBe(
+				true
+			);
+
+			expect(window.maestro.feedback.drafts.save).toHaveBeenCalledWith(
+				expect.objectContaining({ id: 'd1', inputDraft: 'edited' }),
+				{ baseUpdatedAt: 50 }
+			);
+			expect(unsaved()).toBe(false);
+		});
+
+		it('follows the new draft when main kept the stored one and saved this one beside it', async () => {
+			const stored = resume();
+			useFeedbackDraftStore.getState().setActiveDraft({ ...stored, inputDraft: 'edited' });
+			window.maestro.feedback.drafts.save.mockImplementation((draft: FeedbackDraft) =>
+				Promise.resolve({ draft: { ...draft, id: 'beside-1', updatedAt: 77 } })
+			);
+
+			await useFeedbackDraftStore.getState().saveActiveDraftForRestart();
+
+			expect(useFeedbackDraftStore.getState().activeDraftId).toBe('beside-1');
+			expect(useFeedbackDraftStore.getState().persistedDraft?.updatedAt).toBe(77);
+			expect(unsaved()).toBe(false);
+
+			// The next restart save goes to the new draft, guarded by its own stamp.
+			const current = useFeedbackDraftStore.getState().activeDraft!;
+			useFeedbackDraftStore.getState().setActiveDraft({ ...current, inputDraft: 'edited more' });
+			await useFeedbackDraftStore.getState().saveActiveDraftForRestart();
+			expect(window.maestro.feedback.drafts.save).toHaveBeenLastCalledWith(
+				expect.objectContaining({ id: 'beside-1', inputDraft: 'edited more' }),
+				{ baseUpdatedAt: 77 }
+			);
+		});
+
+		it('saves a draft that was never written without a guard', async () => {
+			useFeedbackDraftStore.getState().setActiveDraft(makeDraft({ id: '', inputDraft: 'new' }));
+
+			await useFeedbackDraftStore.getState().saveActiveDraftForRestart();
+
+			expect(window.maestro.feedback.drafts.save).toHaveBeenCalledTimes(1);
+			expect(window.maestro.feedback.drafts.save.mock.calls[0]).toHaveLength(1);
+		});
+
+		it('reports a restart save that failed', async () => {
+			useFeedbackDraftStore.getState().setActiveDraft(makeDraft({ id: '', inputDraft: 'new' }));
+			window.maestro.feedback.drafts.save.mockRejectedValue(new Error('disk full'));
+
+			await expect(useFeedbackDraftStore.getState().saveActiveDraftForRestart()).resolves.toBe(
+				false
+			);
+			expect(useFeedbackDraftStore.getState().saveError).not.toBeNull();
+			expect(unsaved()).toBe(true);
+		});
+
+		it('forgets the stored copy of a draft that is deleted', async () => {
+			resume();
+
+			await useFeedbackDraftStore.getState().deleteDraft('d1');
+
+			expect(useFeedbackDraftStore.getState().persistedDraft).toBeNull();
+			expect(unsaved()).toBe(true);
+		});
+
+		it('pauses the editor until the pause is released', () => {
+			useFeedbackDraftStore.getState().pauseForRestart(30_000);
+			expect(useFeedbackDraftStore.getState().restartPaused).toBe(true);
+
+			useFeedbackDraftStore.getState().releaseRestartPause();
+			expect(useFeedbackDraftStore.getState().restartPaused).toBe(false);
+		});
+
+		it('lifts a pause no release reached once it runs out, counted from the latest pause', () => {
+			vi.useFakeTimers();
+			const store = useFeedbackDraftStore.getState();
+			store.pauseForRestart(1_000);
+			vi.advanceTimersByTime(600);
+			store.pauseForRestart(1_000);
+			vi.advanceTimersByTime(600);
+			expect(useFeedbackDraftStore.getState().restartPaused).toBe(true);
+
+			vi.advanceTimersByTime(400);
+			expect(useFeedbackDraftStore.getState().restartPaused).toBe(false);
+		});
+
+		it('keeps the pause when the editor closes, so the next editor opens paused', () => {
+			useFeedbackDraftStore.getState().pauseForRestart(30_000);
+
+			useFeedbackDraftStore.getState().reset();
+
+			expect(useFeedbackDraftStore.getState().restartPaused).toBe(true);
+			expect(useFeedbackDraftStore.getState().persistedDraft).toBeNull();
+		});
 	});
 });

@@ -29,6 +29,10 @@ import type {
 	DataviewTrustResponse,
 } from '../../shared/dataview/types';
 import type { SandboxSnapshotPayload } from '../../shared/dataview/sandboxProtocol';
+import type {
+	DataviewRenderCacheKey,
+	DataviewRenderCachePutRequest,
+} from '../../shared/dataview/renderCache';
 
 const invoke = bindInvoke('dataview');
 
@@ -45,6 +49,10 @@ export function createDataviewApi() {
 		/** The named open root, or every open root. Never opens one. */
 		status: (request?: DataviewStatusRequest): Promise<DataviewIndexStatus[]> =>
 			ipcRenderer.invoke('dataview:status', request ?? {}),
+		/** A block's cached output for exactly this content of the note, or null (desktop only). */
+		renderCacheGet: invoke<[request: DataviewRenderCacheKey], unknown>('renderCacheGet'),
+		/** Keep a block's output for this content of the note; false when it was too large (desktop only). */
+		renderCachePut: invoke<[request: DataviewRenderCachePutRequest], boolean>('renderCachePut'),
 		/** Drop a root's cache and index it again; resolves once the full scan has finished. */
 		rebuild: invoke<[request: DataviewRebuildRequest], DataviewIndexStatus>('rebuild'),
 		/** The index snapshot a DataviewJS run reads, as JSON text for the guest (D4). Refused unless DataviewJS is on and the root trusted. */

@@ -60,6 +60,28 @@ export const THROUGHPUT_STYLES = [
 
 export type ThroughputStyle = (typeof THROUGHPUT_STYLES)[number]['value'];
 
+/**
+ * Where the gauge is, apart from whether it exists (the Encore flag):
+ * - `floating`: the full card (its own desktop window, or an in-app card).
+ * - `docked`: collapsed to a pill in the Left Bar header. Hover peeks at the
+ *   reading and its history; a click floats the card again.
+ * - `hidden`: off screen. Capture keeps running.
+ */
+export const THROUGHPUT_GAUGE_PLACEMENTS = ['floating', 'docked', 'hidden'] as const;
+
+export type ThroughputGaugePlacement = (typeof THROUGHPUT_GAUGE_PLACEMENTS)[number];
+
+/** Narrow an unknown value (a stored string, a wire field) to a placement. */
+export function isThroughputGaugePlacement(value: unknown): value is ThroughputGaugePlacement {
+	return (
+		typeof value === 'string' &&
+		THROUGHPUT_GAUGE_PLACEMENTS.includes(value as ThroughputGaugePlacement)
+	);
+}
+
+/** The dock button's label, on the in-app card and the desktop widget alike. */
+export const THROUGHPUT_GAUGE_DOCK_LABEL = 'Dock to the Left Bar';
+
 /** The unit every surface prints beside a reading: each gauge style and the CLI. */
 export const GAUGE_UNIT = 'tok/s';
 

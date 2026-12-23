@@ -13,6 +13,8 @@
  * 4. Server sends 'theme' with current theme
  * 5. Server sends 'custom_commands' with available commands
  * 6. Client can send messages which are delegated to WebSocketMessageHandler
+ *
+ * Steps 3-5 are skipped for maestro-cli, which asks for what it needs.
  */
 
 import { FastifyInstance, FastifyRequest } from 'fastify';
@@ -535,12 +537,12 @@ export class WsRoute {
 			// Legacy pre-bridge clients rely on initial sessions_list/theme/bionify/custom_commands
 			// pushes. Bridge clients (`?bridgeChunks=1`) hydrate through `bridge.invoke` and drop
 			// these frames on arrival, so skip serializing and shipping them on every connect/resume.
-			if (!isBridgeClient) {
+			// maestro-cli opens a socket per command and reads only the reply to the request it
+			// sends, so building the full session list for it is main-thread time for nothing.
+			if (!isBridgeClient && auth.cli !== true) {
 				// Send initial sessions list (all sessions, not just "live" ones) in the slim shape
 				if (this.callbacks.getSessions) {
-					const allSessions = this.callbacks.getSessions(
-						federationPeer ? 'owned' : auth.cli === true
-					);
+					const allSessions = this.callbacks.getSessions(federationPeer ? 'owned' : false);
 					const sessionsWithLiveInfo = allSessions.map((s) =>
 						enrichSessionWithLiveInfo(
 							toSlimLegacySession(s),

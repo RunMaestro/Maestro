@@ -12,6 +12,7 @@ import { parentDirOf } from '../utils/pathHelpers';
 import { openFileInMaestroBrowser } from '../../../services/fileActions';
 import { INDENT_STEP, connectorArmWidth, guideLeft, rowPaddingLeft } from '../utils/treeLines';
 import { resolveFileTreeRoot } from '../../../../shared/fileTreeRoot';
+import { isHtmlFile } from '../../../../shared/fileCategories';
 
 interface VirtualRow {
 	index: number;
@@ -164,8 +165,7 @@ export const FileTreeRow = memo(function FileTreeRow({
 
 	const openFile = () => {
 		if (isFolder) return;
-		const isHtml = /\.html?$/i.test(node.name);
-		if (htmlDoubleClickOpensInBrowser && isHtml && onOpenBrowserTabAt) {
+		if (htmlDoubleClickOpensInBrowser && isHtmlFile(node.name) && onOpenBrowserTabAt) {
 			void openFileInMaestroBrowser(
 				{ path: absolutePath, sshRemoteId },
 				onOpenBrowserTabAt,

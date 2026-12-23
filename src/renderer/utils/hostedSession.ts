@@ -39,7 +39,7 @@ import { logsKeptAtTurnEnd, logsShownMidTurn, type AgentError } from '../../shar
 import { getClaudeTokenMode } from '../../shared/claudeTokenMode';
 import type { AITab, LogEntry, QueuedItem, Session, UnifiedTabRef } from '../types';
 import { mirrorLogEntry, mirrorQueuedItem, mirrorTab, mirrorUsageStats } from './peerMirrorView';
-import { isAiTabHidden } from './unifiedTabOrderUtils';
+import { ensureAgentHasVisibleTab, isAiTabHidden } from './unifiedTabOrderUtils';
 import { normalizeTabGroups } from './panelLayout';
 import { closeTab } from './tabHelpers';
 import type { HandOverClock } from './hostedTabLine';
@@ -895,7 +895,11 @@ function projectTab(
 		hostUsage && !(local.usageStats && canonicalJson(local.usageStats) === canonicalJson(hostUsage))
 			? hostUsage
 			: local.usageStats;
+	// The host draws a chip for it (a consult it revealed): so does this machine. A tab kept hidden
+	// here after its host showed it left the strip empty over a drawn conversation (2026-12-21).
+	const hidden = host.hidden === true;
 	if (
+		(local.hidden === true) === hidden &&
 		local.name === name &&
 		local.agentSessionId === agentSessionId &&
 		local.starred === starred &&
@@ -921,6 +925,7 @@ function projectTab(
 		...(hasUnread !== undefined ? { hasUnread } : {}),
 		...(hostSeenAt !== undefined ? { hostSeenAt } : {}),
 		...(usageStats ? { usageStats } : {}),
+		hidden: hidden || undefined,
 	};
 }
 
@@ -1104,10 +1109,11 @@ export function projectHostedSession(incoming: Session, input: HostedProjectionI
 		(tab.logs?.length ?? 0) === 0 &&
 		!tab.inputValue &&
 		(tab.stagedImages?.length ?? 0) === 0;
+	// Only a host tab this machine will draw replaces it: one closing here is not drawn, so the blank
+	// tab a close of the last tab left stays until the host's own replacement arrives.
+	const hostShowsTab = hostTabs.some((tab) => !input.closing?.has(tab.id));
 	const dropped = new Set(
-		hostTabs.length > 0
-			? session.aiTabs.filter((tab) => isBlankLocalOnly(tab)).map((tab) => tab.id)
-			: []
+		hostShowsTab ? session.aiTabs.filter((tab) => isBlankLocalOnly(tab)).map((tab) => tab.id) : []
 	);
 
 	// When each tab's next turn started its hand-over: on its way from here, or waiting in the host's
@@ -1214,12 +1220,16 @@ export function projectHostedSession(incoming: Session, input: HostedProjectionI
 			...added.map((tab): UnifiedTabRef => ({ type: 'ai', id: tab.id })),
 		];
 	}
+	// A tab with a chip: landing on a hidden consult draws its conversation under no chip. Opening
+	// one reveals it first (`revealAiTab()`), so an active hidden tab is always a stale focus.
+	const shown = (id: string | undefined) =>
+		!!id && aiTabs.some((tab) => tab.id === id && !isAiTabHidden(tab));
 	let activeTabId = session.activeTabId;
-	if (dropped.has(activeTabId) || !aiTabs.some((tab) => tab.id === activeTabId)) {
+	if (dropped.has(activeTabId) || !shown(activeTabId)) {
 		activeTabId =
-			(agent.activeTabId && aiTabs.some((tab) => tab.id === agent.activeTabId)
+			(shown(agent.activeTabId)
 				? agent.activeTabId
-				: aiTabs[0]?.id) ?? activeTabId;
+				: aiTabs.find((tab) => !isAiTabHidden(tab))?.id) ?? activeTabId;
 		if (activeTabId !== session.activeTabId) changed = true;
 	}
 
@@ -1262,7 +1272,8 @@ export function projectHostedSession(incoming: Session, input: HostedProjectionI
 	const orphanedThinkingTabs = hostedOrphans(session.orphanedThinkingTabs, hostListed, ownQueue);
 	if (orphanedThinkingTabs !== session.orphanedThinkingTabs) changed = true;
 
-	if (!changed) return session;
+	// Never an empty strip, as after a local close: a blank tab here until the host draws one.
+	if (!changed) return ensureAgentHasVisibleTab(session);
 	const projected: Session = {
 		...session,
 		aiTabs,
@@ -1276,7 +1287,9 @@ export function projectHostedSession(incoming: Session, input: HostedProjectionI
 		orphanedThinkingTabs,
 	};
 	// A tab left the strip: its pane leaves its tile group, as after a local close.
-	return session !== incoming || dropped.size > 0 ? normalizeTabGroups(projected) : projected;
+	return ensureAgentHasVisibleTab(
+		session !== incoming || dropped.size > 0 ? normalizeTabGroups(projected) : projected
+	);
 }
 
 /**

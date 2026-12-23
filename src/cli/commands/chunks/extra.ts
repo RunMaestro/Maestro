@@ -10,6 +10,7 @@ export { timeline, timelineShow } from '../timeline';
 export { installCommand } from '../install-command';
 export * as groupChatCmd from '../group-chat';
 export { autoRun } from '../auto-run';
+export { autoRunQueue } from '../auto-run-queue';
 export { autoRunProgramme } from '../autorun-programme';
 export { achievementCard } from '../achievement-card';
 export * as marketplaceCmd from '../marketplace';

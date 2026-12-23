@@ -12,7 +12,12 @@
 import { appendBlockToDraft, appendQuoteToDraft, appendTextToDraft } from '../utils/quoteSelection';
 import { clearLiveDraft, setLiveDraft } from '../utils/liveDraftStore';
 import { useComposerInputStore } from '../stores/composerInputStore';
-import { useSessionStore, updateAiTab, updateSessionWith } from '../stores/sessionStore';
+import {
+	getSessionById,
+	useSessionStore,
+	updateAiTab,
+	updateSessionWith,
+} from '../stores/sessionStore';
 import { useUIStore } from '../stores/uiStore';
 import { aiTabFocusFields } from '../utils/tabFocusFields';
 import { notifyToast } from '../stores/notificationStore';
@@ -152,11 +157,13 @@ export interface ComposerInsertOptions {
 	reveal?: boolean;
 	/** Toast copy when the agent has no AI tab to take the text. */
 	missingTabMessage?: string;
+	/** The AI tab to write to, instead of the agent's composer target. */
+	tabId?: string;
 }
 
 /**
  * Add `text` to the draft of `sessionId`'s active AI tab (the tiled group's
- * AI pane when a group is showing), stage any images on that tab, and by
+ * AI pane when a group is showing) or of `options.tabId`, stage any images on that tab, and by
  * default land the user in that composer.
  *
  * Returns the AI tab id, or null (and says so in a toast) when the agent is
@@ -170,7 +177,8 @@ export function insertIntoAgentComposer(
 	const target = findComposerTargetTab(
 		sessionId,
 		options.missingTabMessage ??
-			'This agent has no AI tab. Open one, then quote the selection again.'
+			'This agent has no AI tab. Open one, then quote the selection again.',
+		options.tabId
 	);
 	if (!target) return null;
 	const { tab, inGroup } = target;
@@ -185,7 +193,10 @@ export function insertIntoAgentComposer(
 					: appendBlockToDraft;
 	const reveal = options.reveal !== false;
 
-	rewriteComposerDraft(sessionId, tab, (draft) => append(draft, text), reveal);
+	rewriteComposerDraft(sessionId, tab, (draft) => append(draft, text), {
+		reveal,
+		named: Boolean(options.tabId),
+	});
 
 	const images = options.images?.filter(Boolean) ?? [];
 	if (images.length > 0) {
@@ -218,7 +229,7 @@ export function eraseFromAgentComposer(sessionId: string, text: string): string 
 		sessionId,
 		tab,
 		(draft) => (text && draft.endsWith(text) ? draft.slice(0, draft.length - text.length) : null),
-		true
+		{ reveal: true }
 	);
 	if (!erased) return false;
 	revealComposerTab(sessionId, tab.id, inGroup);
@@ -230,18 +241,21 @@ export function eraseFromAgentComposer(sessionId: string, text: string): string 
  * it in prose mode (typed or quoted text is never a shell command line).
  *
  * @param edit The new draft from the current one, or null to write nothing.
- * @param reveal False leaves a background agent's draft off the composer.
+ * @param options.reveal False leaves a background agent's draft off the composer.
+ * @param options.named The caller named `tab` outright. Unowned live text belongs
+ *        to the tab on screen, so a named tab takes it only when it IS that tab.
  * @returns false when `edit` declined.
  */
 function rewriteComposerDraft(
 	sessionId: string,
 	tab: AITab,
 	edit: (draft: string) => string | null,
-	reveal: boolean
+	{ reveal, named = false }: { reveal: boolean; named?: boolean }
 ): boolean {
 	const tabId = tab.id;
 	const composer = useComposerInputStore.getState();
-	if (liveSlotHoldsTab(sessionId, tabId)) {
+	const ownsUnownedSlot = !named || getSessionById(sessionId)?.activeTabId === tabId;
+	if (liveSlotHoldsTab(sessionId, tabId) && (composer.aiValueTabId === tabId || ownsUnownedSlot)) {
 		// The live slot holds this tab's draft (or unowned text it will adopt):
 		// edit what is on screen, which may be newer than tab.inputValue.
 		const next = edit(composer.aiValue);

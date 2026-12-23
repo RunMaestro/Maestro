@@ -5,6 +5,7 @@ import {
 	countTabStrip,
 	countUnreadStripTabs,
 	dropOrphanedTabs,
+	standaloneAiTabIds,
 	tabStripSlotKeys,
 	tabStripVisibility,
 } from '../../shared/tabStripMembership';
@@ -55,6 +56,23 @@ describe('tabStripMembership', () => {
 		expect(byId('ai', 'closed')).toBe('orphaned');
 		expect(byId('ai', 'tiled-ai')).toBe('visible');
 		expect(byId('terminal', 'stale-term')).toBe('orphaned');
+	});
+
+	it('lists standalone AI chips in strip order, not in aiTabs order', () => {
+		expect(standaloneAiTabIds(agent())).toEqual(['open']);
+		expect(
+			standaloneAiTabIds({
+				aiTabs: [{ id: 'a' }, { id: 'b' }, { id: 'consult', hidden: true }],
+				unifiedTabOrder: [
+					{ type: 'ai', id: 'b' },
+					{ type: 'file', id: 'f' },
+					{ type: 'ai', id: 'consult' },
+					{ type: 'ai', id: 'a' },
+				],
+			})
+		).toEqual(['b', 'a']);
+		expect(standaloneAiTabIds({ aiTabs: [{ id: 'a' }, { id: 'b' }] })).toEqual(['a', 'b']);
+		expect(standaloneAiTabIds({})).toEqual([]);
 	});
 
 	it('treats a legacy record with no order as fully visible', () => {

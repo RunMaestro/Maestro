@@ -103,6 +103,31 @@ describe('MemoryViewer', () => {
 		await waitFor(() => expect(screen.getByText('New Memory')).toBeInTheDocument());
 	});
 
+	it.each([
+		{ toolType: 'claude-code', generatedIndex: undefined, suggested: 'MEMORY.md' },
+		// Qwen rebuilds MEMORY.md after every memory write, so notes typed there are lost.
+		{ toolType: 'qwen3-coder', generatedIndex: true, suggested: 'new-memory.md' },
+	])(
+		'suggests $suggested as the first file of an empty $toolType store',
+		async ({ toolType, generatedIndex, suggested }) => {
+			installMemoryApi(
+				{
+					scope: 'project',
+					nested: toolType === 'qwen3-coder',
+					newEntryDir: '',
+					tracksLinks: true,
+					allowsNewEntries: true,
+					...(generatedIndex ? { generatedIndex } : {}),
+				},
+				[]
+			);
+			renderViewer(toolType);
+
+			fireEvent.click(await screen.findByText('New Memory'));
+			expect(await screen.findByDisplayValue(suggested)).toBeInTheDocument();
+		}
+	);
+
 	it('saves with the version it read, and keeps the edits when the file changed on disk', async () => {
 		installMemoryApi(
 			{

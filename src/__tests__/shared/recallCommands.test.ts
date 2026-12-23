@@ -73,6 +73,45 @@ describe('parseRecallCommandRequest', () => {
 	});
 });
 
+describe('recall search scope and time window', () => {
+	it('keeps a known scope and a since/until pair in order', () => {
+		expect(
+			parseRecallCommandRequest({
+				action: 'search',
+				query: 'x',
+				scope: 'tabs',
+				since: 100,
+				until: '200',
+			})
+		).toEqual({
+			ok: true,
+			request: { action: 'search', query: 'x', scope: 'tabs', since: 100, until: 200 },
+		});
+	});
+
+	it('refuses an unknown scope, a non-time, or a window that ends before it starts', () => {
+		expect(
+			parseRecallCommandRequest({ action: 'search', query: 'x', scope: 'files' })
+		).toMatchObject({ ok: false, error: expect.stringContaining('scope must be one of') });
+		expect(
+			parseRecallCommandRequest({ action: 'search', query: 'x', since: 'soon' })
+		).toMatchObject({ ok: false });
+		expect(
+			parseRecallCommandRequest({ action: 'search', query: 'x', since: 300, until: 200 })
+		).toMatchObject({ ok: false, error: 'since is later than until' });
+	});
+
+	it('takes an openTab with an agent and a tab or session id', () => {
+		expect(parseRecallCommandRequest({ action: 'openTab', agentId: 'a', tab: 'sess' })).toEqual({
+			ok: true,
+			request: { action: 'openTab', agentId: 'a', tab: 'sess' },
+		});
+		expect(parseRecallCommandRequest({ action: 'openTab', agentId: 'a' })).toMatchObject({
+			ok: false,
+		});
+	});
+});
+
 describe('recall search filters', () => {
 	it('keeps well-formed filter dimensions and drops the rest', () => {
 		const parsed = parseRecallCommandRequest({
@@ -82,7 +121,7 @@ describe('recall search filters', () => {
 				group: { include: ['Work', ''], exclude: [] },
 				agent: { include: ['a1'] },
 				speaker: { exclude: ['tool'] },
-				when: {},
+				tab: {},
 			},
 		});
 		expect(parsed).toEqual({
@@ -97,13 +136,13 @@ describe('recall search filters', () => {
 
 	it('parses --filter and --exclude arguments, comma lists included', () => {
 		expect(
-			parseRecallFilterArgs(['group=Work,Home', 'Speaker=you', 'group=Work'], ['when=older'])
+			parseRecallFilterArgs(['group=Work,Home', 'Speaker=you', 'group=Work'], ['tab=history'])
 		).toEqual({
 			ok: true,
 			filters: {
 				group: { include: ['Work', 'Home'] },
 				speaker: { include: ['you'] },
-				when: { exclude: ['older'] },
+				tab: { exclude: ['history'] },
 			},
 		});
 		expect(parseRecallFilterArgs([], [])).toEqual({ ok: true, filters: undefined });
@@ -114,6 +153,8 @@ describe('recall search filters', () => {
 			ok: false,
 			error: expect.stringContaining('Unknown filter "agent=a1"'),
 		});
+		// The When facet became the time window (--since / --until).
+		expect(parseRecallFilterArgs(['when=today'])).toMatchObject({ ok: false });
 		expect(parseRecallFilterArgs(['group='])).toMatchObject({
 			ok: false,
 			error: expect.stringContaining('has no value'),
@@ -174,6 +215,27 @@ describe('normalizeRecallCommandResult', () => {
 		).toEqual({ success: true, opened: { agentId: 'a', tabId: 't', logId: 'l', reopened: true } });
 		expect(
 			normalizeRecallCommandResult({ success: true, opened: { agentId: 'a' } }).opened
+		).toBeUndefined();
+	});
+
+	it('keeps tab hits that name an agent and a tab, and a well-formed openTab outcome', () => {
+		const result = normalizeRecallCommandResult({
+			success: true,
+			tabHits: [
+				{ agentId: 'a', tabName: 'Deploy', tabId: null, agentSessionId: 's', state: 'history' },
+				{ agentId: 'a' },
+			],
+			totalTabMatches: 1,
+			openedTab: { agentId: 'a', tabId: 't', via: 'resumed' },
+		});
+		expect(result.tabHits).toEqual([
+			expect.objectContaining({ tabName: 'Deploy', tabId: null, agentSessionId: 's' }),
+		]);
+		expect(result.totalTabMatches).toBe(1);
+		expect(result.openedTab).toEqual({ agentId: 'a', tabId: 't', via: 'resumed' });
+		expect(
+			normalizeRecallCommandResult({ success: true, openedTab: { agentId: 'a', via: 'x' } })
+				.openedTab
 		).toBeUndefined();
 	});
 });

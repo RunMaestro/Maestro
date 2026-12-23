@@ -3,7 +3,7 @@
  * came from, and what a search hands back.
  *
  * It lives in `shared/` because a hit travels. The embedding store in main
- * produces it, and the search surfaces (the History panel, cross-tab search,
+ * produces it, and the search surfaces (the History panel, Search,
  * `maestro-cli search`) all render the same structure. The vectors themselves
  * never leave main, so nothing here carries one.
  */

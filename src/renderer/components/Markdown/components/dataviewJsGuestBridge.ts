@@ -288,11 +288,20 @@ export interface GuestRunBase {
 export function useDataviewJsGuestLifecycle<TRun extends GuestRunBase>(options: {
 	doc: DataviewDocumentScope;
 	active?: boolean;
+	/** Whether the host wants the index snapshot. False while it shows cached output instead. Default true. */
+	fetchSnapshot?: boolean;
 	containerRef?: MutableRefObject<HTMLElement | null>;
 	rootMargin?: string;
 	onSettleRun?: (run: TRun) => void;
 }) {
-	const { doc, active = true, containerRef, rootMargin, onSettleRun } = options;
+	const {
+		doc,
+		active = true,
+		fetchSnapshot = true,
+		containerRef,
+		rootMargin,
+		onSettleRun,
+	} = options;
 	const [hasSlot, setHasSlot] = useState(false);
 
 	useEffect(() => {
@@ -319,7 +328,11 @@ export function useDataviewJsGuestLifecycle<TRun extends GuestRunBase>(options: 
 		};
 	}, [active, containerRef, rootMargin]);
 
-	const { snapshot, error: snapshotError, snapshotRef } = useDataviewJsSnapshot(doc, hasSlot);
+	const {
+		snapshot,
+		error: snapshotError,
+		snapshotRef,
+	} = useDataviewJsSnapshot(doc, hasSlot && fetchSnapshot);
 	const [guestKey, setGuestKey] = useState(0);
 	const [webview, setWebview] = useState<GuestWebviewElement | null>(null);
 	const [readyGuest, setReadyGuest] = useState<GuestWebviewElement | null>(null);

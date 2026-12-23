@@ -43,14 +43,12 @@ describe('DebugApplicationStatsModal', () => {
 
 	it('shows the overview totals', async () => {
 		renderModal();
-		const memory = await screen.findByRole('group', { name: /^Memory:/ });
-		expect(memory).toHaveAccessibleName(expect.stringContaining('6.5 GB'));
-		expect(screen.getByRole('group', { name: /^Processes:/ })).toHaveAccessibleName(
-			expect.stringContaining('2 Electron · 3 agent · 2 model server')
-		);
-		expect(screen.getByRole('group', { name: /^Model Disk:/ })).toHaveAccessibleName(
-			expect.stringContaining('6.0 GB')
-		);
+		// Each tile draws at once as "loading" and fills in when its own read lands.
+		await screen.findByRole('group', { name: /^Memory:.*6\.5 GB/ });
+		await screen.findByRole('group', {
+			name: /^Processes:.*2 Electron · 3 agent · 2 model server/,
+		});
+		await screen.findByRole('group', { name: /^Model Disk:.*6\.0 GB/ });
 	});
 
 	it('lists every model on disk with where it is loaded', async () => {

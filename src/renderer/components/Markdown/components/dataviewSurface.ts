@@ -5,8 +5,8 @@
  * module on demand; a surface only names its agent with `DataviewSourceProvider`.
  * File Preview (Rich and Fast tiers) and the Auto Run preview own their
  * `ReactMarkdown`, so each one reads `useDataviewEnabled()`, adds
- * `withDataviewLanguageRenderers()` to its `customLanguageRenderers` (`dataview`
- * and `dataviewjs` fences), passes `dataviewInlineCodeRenderer()` as
+ * `withDataviewLanguageRenderers()` to its `customLanguageRenderers` (`dataview`,
+ * `dataviewjs`, and Obsidian Tasks `tasks` fences), passes `dataviewInlineCodeRenderer()` as
  * `renderInlineCode` (`= expr` and `$= expr` spans), and wraps its rendered
  * markdown in a `DataviewDocumentProvider`. With the Encore Feature off,
  * all three return the surface's own values unchanged, so a `dataview` fence
@@ -17,7 +17,7 @@
 
 import type React from 'react';
 import type { Theme } from '../../../types';
-import { DataviewBlock } from './DataviewBlock';
+import { DataviewBlock, TasksBlock } from './DataviewBlock';
 import { createDataviewInlineCodeRenderer } from './DataviewInlineQuery';
 import { DataviewJsBlock } from './DataviewJsBlock';
 import { createDataviewJsInlineCodeRenderer } from './DataviewJsInlineQuery';
@@ -33,6 +33,7 @@ export type LanguageRenderers = Record<string, React.ComponentType<{ code: strin
 export const DATAVIEW_LANGUAGE_RENDERERS: LanguageRenderers = Object.freeze({
 	dataview: DataviewBlock,
 	dataviewjs: DataviewJsBlock,
+	tasks: TasksBlock,
 });
 
 /** The surface's renderers plus Dataview's while the feature is on; the surface's own otherwise. */

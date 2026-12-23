@@ -909,6 +909,7 @@ describe('cue-db event journal', () => {
 				subscription_name: 'hourly-heartbeat',
 				trigger_count: 312,
 				last_triggered: 1_700_000_000_000,
+				last_status: 'running',
 			},
 		];
 
@@ -924,12 +925,16 @@ describe('cue-db event journal', () => {
 		// Dropped rows are always `timeout`; the guard keeps every other row on
 		// the covering index so the payload is never read for it.
 		expect(sql).toContain("WHERE status != 'timeout' OR NOT (");
+		// The newest run's status rides along: SQLite takes a bare column from
+		// the row MAX(created_at) picked.
+		expect(sql).toMatch(/MAX\(created_at\) AS last_triggered,[\s\S]*status AS last_status/);
 		expect(stats).toEqual([
 			{
 				sessionId: 'session-1',
 				subscriptionName: 'hourly-heartbeat',
 				triggerCount: 312,
 				lastTriggered: 1_700_000_000_000,
+				lastStatus: 'running',
 			},
 		]);
 	});

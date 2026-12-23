@@ -135,6 +135,11 @@ export function createMockMaestro() {
 				list: vi.fn().mockResolvedValue({ drafts: [] }),
 				save: vi.fn((draft: unknown) => Promise.resolve({ draft })),
 				delete: vi.fn().mockResolvedValue({}),
+				saveOpenForRestart: vi.fn().mockResolvedValue({ ok: true, revisions: {} }),
+				checkOpenForRestart: vi.fn().mockResolvedValue('unchanged'),
+				releaseOpenForRestart: vi.fn().mockResolvedValue(undefined),
+				onRestartRequest: vi.fn(() => () => {}),
+				sendRestartResponse: vi.fn(),
 			},
 			issues: {
 				list: vi.fn().mockResolvedValue({ issues: [] }),
@@ -1331,6 +1336,9 @@ export function createMockMaestro() {
 			queryInline: vi.fn(() => new Promise(() => {})),
 			status: vi.fn().mockResolvedValue([]),
 			rebuild: vi.fn().mockResolvedValue(null),
+			// The render cache misses by default, so a block runs its query as before.
+			renderCacheGet: vi.fn().mockResolvedValue(null),
+			renderCachePut: vi.fn().mockResolvedValue(true),
 			jsSnapshot: vi.fn(() => new Promise(() => {})),
 			readInRoot: vi.fn(() => new Promise(() => {})),
 			jsRoot: vi.fn(() => new Promise(() => {})),

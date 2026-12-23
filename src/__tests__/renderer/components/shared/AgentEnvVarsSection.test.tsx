@@ -162,9 +162,9 @@ describe('AgentEnvVarsSection', () => {
 	it('keeps the built-in variable tooltip distinct from the form surface', () => {
 		const theme = createMockTheme({ colors: { surfaceElevated: '#312449' } });
 		render(<AgentEnvVarsSection {...createProps({ theme, showBuiltInEnvVars: true })} />);
-		fireEvent.click(screen.getByTitle('What is this?'));
-		expect(screen.getByText(/Set to "1" when resuming/)).toHaveStyle({
-			backgroundColor: '#312449',
-		});
+		fireEvent.focus(screen.getByRole('button', { name: 'What is MAESTRO_SESSION_RESUMED?' }));
+		const tooltip = screen.getByRole('tooltip');
+		expect(tooltip).toHaveTextContent(/Set to "1" when resuming/);
+		expect(tooltip).toHaveStyle({ backgroundColor: '#312449' });
 	});
 });

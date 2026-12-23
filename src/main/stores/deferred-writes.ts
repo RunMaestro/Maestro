@@ -33,7 +33,9 @@
  *     keep theirs (cache hit). What is cached is the session's UTF-8 BYTES, and
  *     the file goes out as those chunks, so the document is never joined into
  *     one string or re-encoded. The serialize cost becomes proportional to what
- *     actually changed rather than to the whole file.
+ *     actually changed rather than to the whole file. Each agent's tabs carry a
+ *     memo of their own (`nestedMemoKey`), so a changed agent costs only the
+ *     tabs that changed, not all of its megabytes.
  *   - **Async, coalesced write.** Writes are batched behind a short timer and
  *     go out as an async atomic write (temp file + rename), off the UI thread.
  *   - **No identical rewrites.** The file is still written whole, which is the
@@ -61,7 +63,7 @@ import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
 import { isPidAlive } from '../process-manager/utils/childProcessInfo';
 import {
-	encodeWithMemoizedArray,
+	createMemoizedArrayEncoder,
 	serializeWithMemoizedArray,
 } from '../../shared/memoizedJsonSerialize';
 
@@ -158,7 +160,7 @@ export async function sweepOrphanTempFiles(filePath: string, now = Date.now()): 
 
 /**
  * Per-chunk SHA-256 cache for immutable serialized session buffers.
- * `encodeWithMemoizedArray` reuses the exact Uint8Array instance for every
+ * The memoized encoder reuses the exact Uint8Array instance for every
  * unchanged session across saves, so caching each chunk's digest in a WeakMap
  * avoids rehashing tens/hundreds of megabytes of unchanged session bytes on the
  * main thread while letting GC reclaim chunks as soon as they are superseded.
@@ -269,13 +271,18 @@ export function onDeferredStoreWrite(store: unknown, listener: () => void): (() 
  *
  * @param memoKey Property whose array elements get per-element serialization
  *                memoization (`'sessions'`).
+ * @param options.nestedMemoKey Array property of each element whose items are
+ *                memoized too (`'aiTabs'`), so a changed agent costs only its
+ *                changed tabs. See `createMemoizedArrayEncoder`.
  */
 export function deferStoreWrites<T extends Record<string, any>>(
 	store: Store<T>,
 	memoKey: string,
-	initialDocument?: Record<string, unknown>
+	initialDocument?: Record<string, unknown>,
+	options: { nestedMemoKey?: string } = {}
 ): DeferredWriteStore<T> {
 	const target = store as unknown as Record<string, unknown>;
+	const encode = createMemoizedArrayEncoder(memoKey, { nestedKey: options.nestedMemoKey });
 	const originalGet = store.get.bind(store);
 
 	// Seed from the constructor's initial parse when provided, avoiding a second
@@ -371,7 +378,7 @@ export function deferStoreWrites<T extends Record<string, any>>(
 	 * join and its UTF-8 encode were the bulk of every flush's main-thread time.
 	 */
 	function serialize(): Uint8Array[] {
-		return encodeWithMemoizedArray(document, memoKey);
+		return encode(document);
 	}
 
 	/** Log a failed write and schedule a retry when the errno may recover. */

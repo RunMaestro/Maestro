@@ -144,4 +144,9 @@ describe('copy', () => {
 		expect(statsIndexingTitle('index')).toBe('Indexing session history');
 		expect(statsIndexingExplanation('upgrade')).toMatch(/kept if you quit/);
 	});
+
+	it('never calls an index the first read: a catch-up scan uses the same reason', () => {
+		expect(statsIndexingExplanation('index')).not.toMatch(/first time/);
+		expect(statsIndexingExplanation('index')).toMatch(/not indexed yet/);
+	});
 });

@@ -25,6 +25,11 @@ export interface FleetStatStripProps {
 	running: number;
 	queued: number;
 	failing: number | null;
+	/**
+	 * Subscriptions whose newest run failed but whose streak is still under its
+	 * alert threshold. Shown only when there are some.
+	 */
+	lastRunFailed?: number;
 }
 
 export function FleetStatStrip({
@@ -37,6 +42,7 @@ export function FleetStatStrip({
 	running,
 	queued,
 	failing,
+	lastRunFailed = 0,
 }: FleetStatStripProps) {
 	const plural = (n: number, one: string, many = `${one}s`) =>
 		`${formatCount(n)} ${n === 1 ? one : many}`;
@@ -87,6 +93,16 @@ export function FleetStatStrip({
 				{formatCount(queued)} queued
 			</span>
 			<span className="flex-1" />
+			{lastRunFailed > 0 && (
+				<span
+					className={item}
+					style={{ color: theme.colors.warning }}
+					title="Their newest run failed, but not yet as many times in a row as the alert threshold."
+					data-testid="cue-fleet-strip-last-run-failed"
+				>
+					{formatCount(lastRunFailed)} failed last run
+				</span>
+			)}
 			{failing !== null && (
 				<span
 					className={`${item} font-semibold`}

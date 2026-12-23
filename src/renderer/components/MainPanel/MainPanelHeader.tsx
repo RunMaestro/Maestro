@@ -34,6 +34,7 @@ import { useHoverTooltip } from '../../hooks/ui/useHoverTooltip';
 import { useGitAgentActions } from '../../hooks/git/useGitAgentActions';
 import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { NowPlayingIndicator } from '../MediaPlayback/NowPlayingIndicator';
+import { ThroughputGaugeDockedPill } from '../ThroughputGauge/ThroughputGaugeDockedPill';
 import { useUIStore } from '../../stores/uiStore';
 import { useModalStore } from '../../stores/modalStore';
 import { useViewportBreakpoint, usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
@@ -84,6 +85,7 @@ import { refreshTabFromExternalSession } from '../../services/ompSessionImporter
 import { OmpStudioHeaderIndicators } from '../OmpWorkbench/OmpStudioHeaderIndicators';
 import { SkeletonBox } from '../ui/SkeletonBox';
 import { getHarnessWorkbenchCapabilities } from '../../../shared/ompWorkbench';
+import { STOP_BUTTON_TEXT_COLOR } from '../ui/StopTurnButton';
 
 /** Snapshot an element's viewport rect as plain numbers for the timeline anchor. */
 function rectOf(el: HTMLElement): TimelineAnchorRect {
@@ -679,6 +681,9 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 				    Self-gating (it draws nothing unless the player is minimized) and
 				    compact, since the header has no room for a filename. */}
 				{showSidebarOpener && <NowPlayingIndicator theme={theme} compact />}
+				{/* The docked Throughput Gauge, stranded the same way with the Left
+				    Bar hidden. Self-gating like the player pill. */}
+				{showSidebarOpener && <ThroughputGaugeDockedPill theme={theme} />}
 				<div className="flex items-center gap-2 text-sm font-medium min-w-0 overflow-hidden">
 					{/* Session name - hidden at narrow widths via CSS container query.
 					    No min-width: a floor pads a short name ("rc") out to the floor and
@@ -773,7 +778,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 					className={`flex items-center rounded-lg font-bold text-xs transition-all shrink-0 ${isPhone ? 'justify-center px-2 py-1.5' : 'gap-1.5 px-3.5 py-1.5'} ${isCurrentSessionStopping ? 'cursor-not-allowed' : 'hover:opacity-90 cursor-pointer'}`}
 					style={{
 						backgroundColor: isCurrentSessionStopping ? theme.colors.warning : theme.colors.error,
-						color: isCurrentSessionStopping ? theme.colors.bgMain : 'white',
+						color: isCurrentSessionStopping ? theme.colors.bgMain : STOP_BUTTON_TEXT_COLOR,
 						pointerEvents: isCurrentSessionStopping ? 'none' : 'auto',
 					}}
 					aria-label={isCurrentSessionStopping ? 'Stopping auto-run' : 'Stop auto-run'}

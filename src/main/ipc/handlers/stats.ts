@@ -34,6 +34,7 @@ import type {
 	UsageExportResult,
 } from '../../../shared/stats-types';
 import type { DelegationDay, DelegationTotals } from '../../../shared/delegation';
+import type { AgentTypeTokenTotals } from '../../../shared/leaderboardActivity';
 import type { TokenUsageQuery } from '../../../shared/tokenUsage';
 import { getTokenUsageAggregate } from '../../stats/token-usage/token-usage-accessor';
 import { readModelUsage } from '../../local-models/model-usage';
@@ -320,6 +321,13 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 	// tab's one read, and the same record `maestro-cli stats models` prints.
 	registerStatsRead('stats:get-model-usage', 'getModelUsage', (range?: StatsTimeRange) =>
 		readModelUsage(range)
+	);
+	// Lifetime token totals per provider, over every recorded turn. The same
+	// rows the leaderboard submits; the share card's Total Tokens reads them.
+	registerStatsRead(
+		'stats:get-token-totals-by-agent-type',
+		'getTokenTotalsByAgentType',
+		(): AgentTypeTokenTotals[] => getStatsDB().getTokenTotalsByAgentType()
 	);
 	registerStatsRead(
 		'stats:get-delegation-totals',

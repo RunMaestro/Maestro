@@ -57,6 +57,7 @@ import {
 } from '../../../../shared/uiSurfaces';
 import { parseDesignPickCommandRequest } from '../../../../shared/designPickCommands';
 import { readBrowserPickTarget } from '../../../../shared/coworkingBrowser';
+import { parseOpenBrowserTabUrl } from '../../../../shared/browserTabUrl';
 import {
 	BROWSER_VIEWPORT_PRESETS,
 	parseBrowserViewportPreset,
@@ -352,7 +353,15 @@ export function handleStarTab(
 		notConfigured: 'Tab starring not configured',
 		replyType: 'star_tab_result',
 		invoke: (cb) => cb(sessionId, tabId, !!starred),
-		formatReply: (success) => ({ success, sessionId, tabId, starred }),
+		formatReply: (result) => ({
+			success: result.success,
+			sessionId,
+			tabId,
+			starred,
+			...(result.error ? { error: result.error } : {}),
+		}),
+		errorMode: 'typed',
+		typedFailureExtra: { sessionId, tabId, starred },
 		errorPrefix: 'Failed to star tab',
 	});
 }
@@ -363,14 +372,14 @@ export function handleReorderTab(
 	message: WebClientMessage
 ): void {
 	const sessionId = message.sessionId as string;
-	const fromIndex = message.fromIndex as number;
-	const toIndex = message.toIndex as number;
+	const tabId = message.tabId as string;
+	const toIndex = message.toIndex;
 	logger.info(
-		`[Web] Received reorder_tab message: session=${sessionId}, from=${fromIndex}, to=${toIndex}`,
+		`[Web] Received reorder_tab message: session=${sessionId}, tab=${tabId}, to=${toIndex}`,
 		LOG_CONTEXT
 	);
-	if (!sessionId || fromIndex == null || toIndex == null) {
-		ctx.sendError(client, 'Missing sessionId, fromIndex, or toIndex');
+	if (!sessionId || !tabId || typeof toIndex !== 'number' || !(toIndex >= 0)) {
+		ctx.sendError(client, 'Missing sessionId, tabId, or toIndex');
 		return;
 	}
 	invokeCallbackReply({
@@ -380,8 +389,8 @@ export function handleReorderTab(
 		callbackKey: 'reorderTab',
 		notConfigured: 'Tab reordering not configured',
 		replyType: 'reorder_tab_result',
-		invoke: (cb) => cb(sessionId, fromIndex, toIndex),
-		formatReply: (success) => ({ success, sessionId, fromIndex, toIndex }),
+		invoke: (cb) => cb(sessionId, tabId, toIndex),
+		formatReply: (result) => ({ ...result, sessionId, tabId }),
 		errorPrefix: 'Failed to reorder tab',
 	});
 }
@@ -529,30 +538,27 @@ export function handleOpenBrowserTab(
 		return;
 	}
 
-	// Only http(s) URLs are allowed in browser tabs; everything else is rejected
-	// (mailto:, file:, javascript:, etc. would be unsafe or nonsensical here).
-	// Normalize bare host:port inputs (e.g. `localhost:3000`) to http:// so
-	// WHATWG URL parsing doesn't mistake the host for a protocol.
-	const trimmedUrl = url.trim();
-	const hasExplicitScheme = trimmedUrl.includes('://');
-	const candidate = hasExplicitScheme ? trimmedUrl : `http://${trimmedUrl}`;
-	let parsed: URL;
-	try {
-		parsed = new URL(candidate);
-	} catch {
-		sendErrorResult('Invalid URL');
+	// http(s) only, plus local file: URLs for the CLI socket. This handler also
+	// serves remote web and phone clients, and none of them may point the
+	// desktop's webview at a local file. mailto:, javascript: etc. never pass.
+	// Bare host:port inputs (`localhost:3000`) are normalized to http://.
+	const allowFile = client.cli === true;
+	const parsedUrl = parseOpenBrowserTabUrl(url, { defaultScheme: 'http', allowFile });
+	if (!parsedUrl.ok) {
+		if (parsedUrl.reason === 'invalid') {
+			sendErrorResult('Invalid URL');
+		} else if (parsedUrl.reason === 'network-file') {
+			sendErrorResult('Network file URLs are not supported');
+		} else {
+			sendErrorResult(
+				parsedUrl.protocol === 'file:'
+					? 'Unsupported URL protocol: file: (local files open only from maestro-cli)'
+					: `Unsupported URL protocol: ${parsedUrl.protocol}`
+			);
+		}
 		return;
 	}
-	if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-		sendErrorResult(`Unsupported URL protocol: ${parsed.protocol}`);
-		return;
-	}
-	// A bare input that parses with userinfo is almost certainly malformed
-	// (e.g. `foo:bar@baz` accidentally looking like `user:pass@host`).
-	if (!hasExplicitScheme && (parsed.username || parsed.password)) {
-		sendErrorResult('Invalid URL');
-		return;
-	}
+	const openUrl = parsedUrl.url;
 
 	const background = message.background === true;
 	invokeCallbackReply({
@@ -562,13 +568,13 @@ export function handleOpenBrowserTab(
 		callbackKey: 'openBrowserTab',
 		notConfigured: 'Browser tab opening not configured',
 		replyType: 'open_browser_tab_result',
-		invoke: (cb) => cb(sessionId, parsed.toString(), { background }),
+		invoke: (cb) => cb(sessionId, openUrl, { background }),
 		formatReply: (result) => ({
 			success: result.success,
 			tabId: result.tabId,
 			background,
 			sessionId,
-			url: parsed.toString(),
+			url: openUrl,
 		}),
 		errorMode: 'typed',
 		typedFailureExtra: { sessionId },
@@ -1498,10 +1504,7 @@ export function handleOpenModal(
 				agent: target.agent,
 				...(modalParams ? { params: modalParams } : {}),
 			}),
-		formatReply: (success) => ({
-			success,
-			error: success ? undefined : 'Maestro window is not available',
-		}),
+		formatReply: (result) => ({ success: result.success, error: result.error }),
 		errorMode: 'typed',
 		errorPrefix: `Failed to open ${surface.label}`,
 	});

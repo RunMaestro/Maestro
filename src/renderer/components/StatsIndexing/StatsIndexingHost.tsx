@@ -4,9 +4,9 @@
  *
  * After a version upgrade, the usage caches re-read every session transcript
  * once; on a machine with gigabytes of history that takes minutes. Mounted
- * once in `AppShell`. A scan opens as a modal that says what is happening and
- * how far along it is; "Continue in background" (or Escape) shrinks it to a
- * corner card, which expands again on click. Neither one controls the scan:
+ * once in `AppShell`. A scan opens as a corner card; a click expands it to a
+ * modal that says what is happening and how far along it is, and "Continue in
+ * background" (or Escape) shrinks it back. Neither one controls the scan:
  * it runs in the main process, on worker threads, whatever is on screen.
  *
  * State comes from main (`src/main/stats/stats-indexing.ts`); presentation is

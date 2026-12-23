@@ -82,6 +82,46 @@ describe('promptEchoText', () => {
 		).toBeNull();
 		expect(promptEchoText({ type: 'user' })).toBeNull();
 	});
+
+	// A background task stopped as the previous turn's TUI quit: claude wrote
+	// this row after the next run started typing, and it failed that run with
+	// prompt_replaced.
+	it('returns null for rows claude wrote itself', () => {
+		const notice = '<task-notification>\n<task-id>t1</task-id>\n<status>stopped</status>';
+		expect(
+			promptEchoText({
+				type: 'user',
+				origin: { kind: 'task-notification' },
+				promptSource: 'system',
+				rowSource: 'harness',
+				queueTranscriptOnly: true,
+				message: { role: 'user', content: notice },
+			})
+		).toBeNull();
+		expect(
+			promptEchoText({
+				type: 'user',
+				origin: { kind: 'task-notification', producer: 'session-task' },
+				message: { role: 'user', content: notice },
+			})
+		).toBeNull();
+		expect(
+			promptEchoText({ type: 'user', promptSource: 'system', message: { content: notice } })
+		).toBeNull();
+	});
+
+	it('keeps typed and queued prompts, tagged or not', () => {
+		for (const tags of [
+			{ origin: { kind: 'human' }, promptSource: 'typed' },
+			{ origin: { kind: 'human' }, promptSource: 'queued' },
+			{ promptSource: 'typed' },
+			{},
+		]) {
+			expect(promptEchoText({ type: 'user', ...tags, message: { content: 'hello' } })).toBe(
+				'hello'
+			);
+		}
+	});
 });
 
 describe('echoHasUntypedText', () => {

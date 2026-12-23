@@ -20,7 +20,11 @@ import type { Theme } from '../../types';
 import { useSessionStore } from '../../stores/sessionStore';
 import { fileReviewKey, useFileReviewStore } from '../../stores/fileReviewStore';
 import { selectReviewComments } from '../../stores/reviewCommentStore';
-import { canReceiveReview, type ReviewDeliveryMode } from '../../services/reviewDelivery';
+import {
+	NEW_REVIEW_TAB,
+	canReceiveReview,
+	type ReviewDeliveryMode,
+} from '../../services/reviewDelivery';
 import { deliverFileReview, fileReviewPath } from '../../services/fileReview';
 import {
 	anchorForFileLines,
@@ -30,6 +34,8 @@ import {
 	type FileCommentAnchor,
 } from '../../utils/fileReviewComments';
 import { generateId } from '../../utils/ids';
+import { aiTabTargetOptions, listAiTabTargets } from '../../utils/aiTabTargets';
+import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { ReviewCommentCard, ReviewCommentEditor, ReviewTray } from '../ReviewComments';
 import type { CommentSlotsPayload } from './markdownEditor/commentSlots';
@@ -220,19 +226,55 @@ export function useFileReview({
 		closeEditor();
 	}, [key, closeEditor]);
 
+	// The tab the review goes to. It starts on New Tab for every review; a choice
+	// belongs to the file it was made on, and one whose tab has since closed (or
+	// been hidden) falls back to New Tab in plain sight.
+	const [chosen, setChosen] = useState<{ key: string; tabId: string } | null>(null);
+	const hasComments = comments.length > 0;
+	const tabOptions = useMemo(
+		() =>
+			session && hasComments
+				? [
+						{ value: NEW_REVIEW_TAB, label: 'New Tab' },
+						...aiTabTargetOptions(listAiTabTargets(session), session.activeTabId),
+					]
+				: [],
+		[session, hasComments]
+	);
+	const targetTab =
+		chosen?.key === key && tabOptions.some((option) => option.value === chosen.tabId)
+			? chosen.tabId
+			: NEW_REVIEW_TAB;
+
+	// A hosted agent's new tab is a round trip away. The ref stops a second click
+	// in the meantime from opening a second tab; the state greys the buttons.
+	const sendingRef = useRef(false);
+	const [sending, setSending] = useState(false);
 	const deliver = useCallback(
-		(mode: ReviewDeliveryMode) => {
-			if (!enabled) return;
-			// A box with text in it is part of the review the user is sending.
+		async (mode: ReviewDeliveryMode) => {
+			if (!enabled || sendingRef.current) return;
+			// A box with text in it is part of the review the user is sending. It
+			// closes before the delivery, so it cannot take focus back afterwards.
 			if (editingRef.current && draftBodyRef.current.trim()) saveComment(draftBodyRef.current);
-			const result = deliverFileReview({ sessionId: sessionId!, key, content, mode });
-			if (!result.ok) {
-				notifyCenterFlash({ message: result.error, color: 'orange' });
-				return;
+			else closeEditor();
+			sendingRef.current = true;
+			setSending(true);
+			try {
+				const result = await deliverFileReview({
+					sessionId: sessionId!,
+					key,
+					content,
+					mode,
+					targetTab,
+				});
+				if (result.ok) setChosen(null);
+				else notifyCenterFlash({ message: result.error, color: 'orange' });
+			} finally {
+				sendingRef.current = false;
+				setSending(false);
 			}
-			closeEditor();
 		},
-		[enabled, sessionId, key, content, saveComment, closeEditor]
+		[enabled, sessionId, key, content, targetTab, saveComment, closeEditor]
 	);
 
 	// A discard from elsewhere (`maestro-cli file-review clear`) closes the box.
@@ -392,11 +434,18 @@ export function useFileReview({
 				formatLocation={formatFileCommentLocation}
 				outdatedIds={outdatedIds}
 				targetName={agentName}
+				destination={{
+					options: tabOptions,
+					value: targetTab,
+					onChange: (tabId) => setChosen({ key, tabId }),
+					layerPriority: MODAL_PRIORITIES.FILE_REVIEW_TAB_MENU,
+				}}
+				sending={sending}
 				onEdit={editComment}
 				onRemove={removeComment}
 				onDiscard={discardReview}
-				onSend={() => deliver('send')}
-				onEditInComposer={() => deliver('compose')}
+				onSend={() => void deliver('send')}
+				onEditInComposer={() => void deliver('compose')}
 			/>
 		) : null;
 

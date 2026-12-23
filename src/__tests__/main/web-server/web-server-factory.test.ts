@@ -75,6 +75,7 @@ vi.mock('../../../main/tunnel-manager', () => ({
 	tunnelManager: {
 		getStatus: vi.fn().mockReturnValue({ isRunning: false, url: null, error: null }),
 		onEstablished: vi.fn(() => () => {}),
+		onStateChanged: vi.fn(() => () => {}),
 	},
 }));
 
@@ -643,11 +644,32 @@ describe('web-server/web-server-factory', () => {
 					name: 'README.md',
 					target: '/repo/README.md',
 					active: true,
+					front: true,
 					visibility: 'visible',
 				},
 				expect.objectContaining({ tabId: 'b1', name: 'Docs', target: 'https://example.test/' }),
 				expect.objectContaining({ tabId: 't1', target: '/repo', visibility: 'orphaned' }),
 			]);
+		});
+
+		it.each([
+			['ai', false],
+			['terminal', true],
+		])('a selected terminal in %s mode reports front: %s', (inputMode, front) => {
+			vi.mocked(mockSessionsStore.get).mockReturnValue([
+				{
+					id: 'agent-a',
+					name: 'Backend',
+					toolType: 'claude-code',
+					inputMode,
+					aiTabs: [{ id: 'tab-a' }],
+					activeTabId: 'tab-a',
+					terminalTabs: [{ id: 't1', name: 'Shell', cwd: '/repo' }],
+					activeTerminalTabId: 't1',
+				},
+			]);
+
+			expect(getListing().tabs).toEqual([expect.objectContaining({ active: true, front })]);
 		});
 	});
 

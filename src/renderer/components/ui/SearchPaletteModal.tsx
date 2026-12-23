@@ -2,7 +2,7 @@
  * SearchPaletteModal - Canonical search/command palette dialog built on `<Modal>`.
  *
  * Unifies the palette chrome across QuickActionsModal, TabSwitcherModal,
- * FileSearchModal, CrossTabSearchModal, and HeadingPalette:
+ * FileSearchModal, and HeadingPalette:
  * - Headerless `<Modal>` with `phoneFullscreen` and `bgActivity` surface
  * - Standard search input header with icon, optional right-side controls,
  *   optional keyboard shortcut hint, and EscCloseButton (or custom header)

@@ -383,6 +383,7 @@ All entry surfaces (Desktop IPC, `maestro-cli`, WebSocket bridge, standalone eng
 - **Tier 3 (Critical Actions):** Unattended `permission_mode: 'full'` on external triggers, destructive actions, raw env passthrough, combined rate-limit disable. Requires typed confirmation phrase (`expectedConfirmPhrase`) + mandatory reason (`>= 8` chars); Desktop + local CLI only.
 - **Host Presets & Enterprise Ceilings:** `strict` | `balanced` (default) | `power-user` | `custom`, monotonically bounded by `src/main/enterprise/cue-policy.ts` (`policyRevision` invalidates older waivers).
 - **Tamper-Evident Policy Ledger:** Dedicated `CuePolicyReceiptLedger` (`src/main/cue/policy/cue-policy-receipt-ledger.ts` + `cue-policy-receipt-worker.ts` + `cue-policy-receipt-store.ts`) backed by `<dataDir>/policy-receipts/policy-receipts.sqlite` with immutable `anchor.meta.json` anti-downgrade sentinel.
+- **First-open retries:** `anchor.intent.json` reserves the selected anchor kind before the initial checkpoint write. Other openers must honor that kind even if readback fails. This intent carries no key fingerprint and does not authorize receipts; `anchor.meta.json` is published only after checkpoint readback succeeds.
 - **CP5 `CueEscalationGate` (`src/main/cue/policy/cue-escalation-gate.ts`):** Parks runtime Tier 1/2/3 boundary hits in `cue_pending_escalations` without holding HTTP sockets, concurrency slots, `activeRootKeys`, or drain barriers. Approval runs a crash-safe 2-phase commit (`pending -> approving` CAS with deterministic `waiverId` -> idempotent `policy-receipts.sqlite` write -> atomic `cue.db` tx mirroring waiver, marking `approved`, and inserting into `cue_event_queue`), with startup `reconcileInFlight()` recovery and immediate fail-closed behavior on standalone headless hosts.
 - **Runtime Runaway Guards (`src/main/cue/policy/cue-runtime-guards.ts`):** Enforces global concurrency semaphore, per-`chainRootId` `max_chain_runs`, sliding-window `max_runs_per_hour`, consecutive-failure circuit breaker, rolling 24h USD spend + `max_tokens_per_day` fallback, and file-watcher self-edit cooldown.
 
@@ -491,7 +492,7 @@ Dashboard modal for monitoring and controlling Cue.
 | ----------------------- | ---------------------------------------------------------------------------------------------- |
 | `CueModal.tsx`          | Main modal shell with tabs                                                                     |
 | `CueDashboard.tsx`      | Dashboard tab: stat strip, fleet panels, runs                                                  |
-| `fleet/`                | When it runs, What triggers what, Needs attention                                              |
+| `fleet/`                | When it runs, Needs attention, Flows (every pipeline from its trigger down)                    |
 | `ActiveRunsList.tsx`    | Currently running executions with stop controls                                                |
 | `ActivityLog.tsx`       | History of completed/failed runs                                                               |
 | `ActivityLogDetail.tsx` | Detailed view of a single run result                                                           |
@@ -792,7 +793,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Whether a data dir can run Cue unattended:** `checkCueReadiness()`, `formatCueReadiness()` in `src/main/cue/cue-readiness.ts` (behind `cue engine check`, `--require-ready`, and `/readyz`)
 - **Scheduled Tasks (clock-driven Cue subs):** types and pure helpers in `src/shared/cue/scheduled-tasks.ts`, filesystem work in `src/main/cue/cue-scheduled-tasks.ts`
 - **When a Cue schedule fires next or last fired:** `calculateNextScheduledTime()`, `calculatePreviousScheduledTime()` in `src/shared/cue/schedule-math.ts`.
-- **Cue fleet view (runs per hour, upcoming fires, chains, needs attention):** `buildCueFleetHours()`, `projectCueFleetUpcoming()` in `src/shared/cue/fleet-summary.ts`; `buildCueFleetChains()` in `src/shared/cue/fleet-chains.ts`; `deriveCueAttention()` in `src/shared/cue/fleet-attention.ts`
+- **Cue fleet view (runs per hour, upcoming fires, chains, flows, needs attention):** `buildCueFleetHours()`, `buildCueFleetChains()`, `buildCueFleetFlows()`, `deriveCueAttention()` in `src/shared/cue/fleet-summary.ts`, `fleet-chains.ts`, `fleet-flows.ts`, `fleet-attention.ts` beside it
 - **Which agents a Cue fan-out runs on:** `resolveFanOutTargets()`, `fanOutTargetIds()` in `src/shared/cue/fan-out-targets.ts` (the dispatcher, the fleet view and the Pipeline List badges all resolve through it).
 - **Editing one Cue subscription in place:** `patchSubscriptionInYaml()`, `setSubscriptionTurnSettings()`, `findSubscriptionsByName()` in `src/main/cue/cue-subscription-edit.ts`; `applyCueTurnSettingsPatch()` in `src/shared/cue/turn-settings.ts`
 - **The allowed range of a Cue setting or subscription field:** `CUE_TIMEOUT_MINUTES_BOUNDS`, `CUE_QUEUE_SIZE_BOUNDS`, `CUE_MAX_CONCURRENT_BOUNDS`, `CUE_CHAIN_DEPTH_BOUNDS`, `CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS`, `CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS` and siblings in `src/shared/cue/policy-registry.ts`

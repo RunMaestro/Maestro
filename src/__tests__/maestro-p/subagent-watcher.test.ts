@@ -82,6 +82,17 @@ describe('SubagentWatcher', () => {
 		expect(seen[0]).toEqual({ entry: row, toolUseId: 'toolu_task_1' });
 	});
 
+	// A permission box names the subagent type it asks for.
+	it('passes the subagent type from its meta file with each row', async () => {
+		const types: string[] = [];
+		watcher = new SubagentWatcher({ sessionTranscriptPath: transcript, pollIntervalMs: 10 });
+		watcher.on('entry', (_entry: unknown, _id: string, agentType: string) => types.push(agentType));
+		watcher.start();
+		writeSubagent('a1', 'toolu_task_1', [{ type: 'user' }]);
+		await waitUntil(() => types.length === 1);
+		expect(types).toEqual(['Explore']);
+	});
+
 	// A permission prompt drains the transcripts before it looks for its call,
 	// and its call may be in a subagent the next poll would only find later.
 	it('finds and reads a new subagent on drain, without waiting for a poll', async () => {

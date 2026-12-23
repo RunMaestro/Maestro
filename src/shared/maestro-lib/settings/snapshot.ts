@@ -73,7 +73,6 @@ export const ENCORE_FEATURE_LABELS: Record<EncoreFlag, string> = {
 	sketchBook: 'Sketch Book',
 	promptLinks: 'Prompt Links',
 	crew: 'Maestro Crew',
-	recall: 'Recall',
 	studio: 'Studio',
 	ompWorkbench: 'Native Workbench',
 };

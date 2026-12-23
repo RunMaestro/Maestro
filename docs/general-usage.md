@@ -21,8 +21,10 @@ Maestro features a three-panel layout:
 
 **Did You Know?** shows one feature tip when you launch Maestro. It is on by
 default in the main desktop window, helping you discover tools and shortcuts
-as you work. Once you have seen every tip, launch tips continue from the last
-one shown.
+as you work. Launch tips start after you have created an agent and used Maestro
+for about an hour, so they stay out of the way while you set up. You can open a
+tip yourself at any time. Once you have seen every tip, launch tips continue
+from the last one shown.
 
 - **Next** (or `Right Arrow`) browses to another tip. **Back** (or `Left Arrow`)
   returns to earlier cards, stopping at the first card shown this time.
@@ -572,7 +574,17 @@ When you're done editing, click **Send** or press the displayed shortcut to send
 
 ## Message Queue
 
-You never have to wait for an agent to finish before lining up your next thought. Any message (or slash command) you send while an agent is busy is added to that tab's **queue** instead of being dropped, and dispatched automatically, in order, the moment the agent becomes ready. A **QUEUED (n)** separator appears in the transcript listing everything waiting to go.
+You never have to wait for an agent to finish before lining up your next thought. Any message (or slash command) you send while an agent is busy is added to the agent's **queue** instead of being dropped, and dispatched automatically, in order, the moment the agent becomes ready. A **QUEUED (n)** separator appears in the transcript listing everything waiting to go.
+
+The queue belongs to the agent, not to the tab, so concurrency follows these rules. They are the same for a local agent and for one on an SSH remote:
+
+| You send...                                         | It runs now when...                                         | Otherwise it waits for... |
+| --------------------------------------------------- | ----------------------------------------------------------- | ------------------------- |
+| A message in write mode (the default)               | No tab of the agent is working, or only read-only turns are | The agent's working tabs  |
+| A message in read-only mode                         | Its own tab is idle                                         | Its own tab               |
+| A [Force Send](#force-send) or Forced Parallel Send | Its own tab is idle                                         | Its own tab               |
+
+So two tabs of one agent can be working at the same time: a read-only or force-sent turn runs beside another tab's turn, and a message on a tab that is already working always waits for that tab. Those rules assume nothing is queued ahead of the message. A read-only message behind runnable queued work waits its turn, even when its own tab is idle. A message whose tab is held by a consult reply or a retry countdown also waits until that hold clears. While an Auto Run is active, write-mode messages wait for it too. When a queued write-mode message waits only because a different tab is working, its card carries a **WAITING FOR OTHER TAB** badge; hover it to see which tab. Read-only messages never show that badge.
 
 Each queued item has a row of controls (hover reveals them, and they stay visible while you work):
 
@@ -819,8 +831,8 @@ The placeholder text updates to reflect the current mode:
 
 ## Searching Message History
 
-Two searches share the magnifying-glass menu in the tab bar, and both accept
-plain text or a regular expression (toggle the `Aa` / `.*` chip).
+Two searches cover your conversations, and both accept plain text or a regular
+expression (toggle the `Aa` / `.*` chip).
 
 ### In the current tab
 
@@ -829,46 +841,22 @@ Every match is highlighted inline; `Enter` and `Shift+Enter` step forward and
 backward through them. A match inside a collapsed `<details>` section opens that
 section, so every match shows.
 
-### Across every open tab
+### Across every agent
 
-`Opt+Cmd+F` / `Alt+Ctrl+F` opens a modal that searches the message history of
-**all** open tabs in the current agent at once. It's also in the command palette
-as "Search: Messages (This Agent's Tabs)".
+`Opt+Cmd+F` / `Alt+Ctrl+F` opens [Search](./search), one search over every tab of
+every agent, open and recently closed. It is also **Search** in the command
+palette, the hamburger menu, and the tab bar's magnifying-glass menu. In the
+command palette you can type your query first and pick **Search for "..."**.
 
-Results are grouped by tab, each row showing who said it, when, a preview of the
-hit with the match highlighted, and a pill when that message contains several
-matches. The tab you're currently on is labeled "current".
+Pick a result with `Enter` and Maestro switches to that agent and tab, scrolls to
+the message, flashes it, and opens the tab's Find bar on your query, so `Enter` /
+`Shift+Enter` continues from there. To search only the agent you're on, pick it
+in Search's **Agents** filter.
 
-Pick a result with `Enter` or a click and Maestro:
-
-1. Switches to that tab
-2. Scrolls to the message and flashes it so you can see where you landed
-3. Seeds that tab's Find bar with the same query, positioned on the match you
-   picked, so `Enter` / `Shift+Enter` continues from there
-
-Navigate the list with the arrow keys, `PageUp` / `PageDown`, and `Home` / `End`.
-
-Very broad queries are capped so a single character can't stall the UI: 100 matches
-per tab and 500 overall. When a search hits either limit the modal says so, and
-narrowing the query brings the rest into view.
-
-When [Semantic search](./local-models#semantic-search) is assigned a source and
-ready, the modal also shows a **Semantic** toggle. With it on you describe what you
-are looking for instead of typing exact words, and the results are the conversation
-turns in this agent's open tabs ranked by how close they are in meaning, at most 30,
-each with a percentage and the passage that matched. The regex toggle is hidden
-while it is on. A turn in a tab you closed since it was indexed is left out. `Enter`
-jumps to the turn. The Find bar is left alone, since a match by meaning has no text
-to step through. The toggle is not shown while Semantic search is off or its model
-is not ready. From the command line,
-`maestro-cli search "<query>" --semantic --source transcripts --agent <id>` runs the
-same search.
-
-<Note>
-	This search covers the AI tabs of the agent you're currently on, not your whole
-	fleet. Group chats have no AI tabs to search, so the menu entry is hidden there.
-	To search the conversations of every agent at once, turn on [Recall](./recall).
-</Note>
+When [Semantic search](./local-models#semantic-search) has a source that is ready,
+Search also shows a **Semantic** chip. With it on you describe what you are looking
+for instead of typing exact words, and the messages list by how close they are in
+meaning. See [Search by meaning](./search#search-by-meaning).
 
 ## Pinned Messages
 

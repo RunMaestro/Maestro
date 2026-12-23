@@ -627,7 +627,7 @@ Launch a Goal-Driven Auto Run: pursue a free-text goal until done
 | --------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------- |
 | `--exit-criteria <text>`          | What "done" looks like and when to declare a deadlock                                                      | -       |
 | `--max-iterations <n>`            | Cap iterations (default: infinite)                                                                         | -       |
-| `--persist-days <n>`              | Keep the run going for 1-7 days whatever the agent reports (no iteration cap)                              | -       |
+| `--persist <window>`              | Keep the run going whatever the agent reports: 6h, 12h, 18h, or 1d-7d (no iteration cap)                   | -       |
 | `--no-history`                    | Do not write history entries                                                                               | -       |
 | `--json`                          | Output as JSON lines (for scripting)                                                                       | -       |
 | `--verbose`                       | Show full prompt sent to agent on each iteration                                                           | -       |
@@ -729,7 +729,7 @@ Dispatch a prompt to an agent in the Maestro desktop app and return its tab/sess
 | `--held`                          | Queue the prompt PAUSED, even when the agent is idle, like the Send menu's Queue Held. It keeps its place until `queue resume <item-id>`. Implies --queue; returns the item id.                                                                                                                                                                                                                | -       |
 | `--notify-on-complete <agent-id>` | Wake this agent with a real turn in its live tab when THIS dispatch finishes. Correlated to the dispatched tab, fires exactly once, and waits for a multi-task Auto Run to finish rather than firing per task. Requires --new-tab or --tab.                                                                                                                                                    | -       |
 | `--callback-tab <id>`             | Specific tab of the --notify-on-complete agent to wake (default: the calling tab when an agent notifies itself, else a new tab)                                                                                                                                                                                                                                                                | -       |
-| `--callback-prompt <text>`        | Override the callback prompt body. \{\{DISPATCH_STATUS\}\}, \{\{DISPATCH_TAB_ID\}\}, \{\{DISPATCH_TARGET_ID\}\}, \{\{DISPATCH_OUTPUT\}\}, \{\{DISPATCH_DURATION\}\}, \{\{DISPATCH_TASKS_COMPLETED\}\}, \{\{DISPATCH_TASKS_TOTAL\}\}, \{\{DISPATCH_PROMPT\}\} and \{\{DISPATCH_CALLBACK_ID\}\} are substituted.                                                                                 | -       |
+| `--callback-prompt <text>`        | Override the callback prompt body. \{\{DISPATCH_STATUS\}\}, \{\{DISPATCH_TAB_ID\}\}, \{\{DISPATCH_TARGET_ID\}\}, \{\{DISPATCH_OUTPUT\}\}, \{\{DISPATCH_DURATION\}\}, \{\{DISPATCH_TASKS_COMPLETED\}\}, \{\{DISPATCH_TASKS_TOTAL\}\}, \{\{DISPATCH_PROMPT\}\}, \{\{DISPATCH_STATUS_NOTE\}\} and \{\{DISPATCH_CALLBACK_ID\}\} are substituted.                                                   | -       |
 | `--callback-timeout <seconds>`    | Give up and fire a timeout callback after this long (default 3600, max 86400). Inside an Auto Run task it also bounds how long the run waits for this dispatch                                                                                                                                                                                                                                 | -       |
 | `--json`                          | Output as JSON (this verb always does; accepted so every verb takes --json)                                                                                                                                                                                                                                                                                                                    | -       |
 | `--shell`                         | Run &lt;message> as a shell command in the chat (command mode, the composer's `!`) instead of sending it to the agent. It runs now in the agent's working directory, even mid-turn; the agent never sees it. Returns a runId for `shell read`. Takes --tab, --background and --focus only.                                                                                                     | -       |
@@ -1120,6 +1120,18 @@ Take the gauge off screen
 maestro-cli throughput-gauge hide
 ```
 
+## `maestro-cli throughput-gauge dock`
+
+Collapse the gauge to a pill in the Left Bar header (hover it to peek, click to float it)
+
+| Option   | Description                     | Default |
+| -------- | ------------------------------- | ------- |
+| `--json` | Output the gauge status as JSON | -       |
+
+```bash
+maestro-cli throughput-gauge dock
+```
+
 ## `maestro-cli throughput-gauge toggle`
 
 Flip the gauge on or off screen, like the hotkey (scripts should prefer show / hide)
@@ -1163,11 +1175,11 @@ maestro-cli throughput-gauge reset-peak
 
 ## `maestro-cli throughput-gauge status`
 
-Read visibility, settings, live rates, and peaks
+Read placement, settings, live rates, and peaks
 
-| Option   | Description                                                        | Default |
-| -------- | ------------------------------------------------------------------ | ------- |
-| `--json` | Output as JSON (enabled, visible, settings, rates, peak, windowMs) | -       |
+| Option   | Description                                                                   | Default |
+| -------- | ----------------------------------------------------------------------------- | ------- |
+| `--json` | Output as JSON (enabled, visible, placement, settings, rates, peak, windowMs) | -       |
 
 ```bash
 maestro-cli throughput-gauge status --json
@@ -1812,7 +1824,7 @@ maestro-cli open-graph ./docs --agent <agent-id>
 
 ## `maestro-cli open-browser <url>`
 
-Open a URL as a browser tab in the Maestro desktop app
+Open a URL as a browser tab in the Maestro desktop app (http(s), file://, or a path to a local .html/.htm file)
 
 | Option             | Description                                                                                                   | Default |
 | ------------------ | ------------------------------------------------------------------------------------------------------------- | ------- |
@@ -2059,6 +2071,7 @@ Configure and optionally launch an auto-run with documents
 | `--max-loops <n>`                 | Maximum loop count (implies --loop)                                                                                                                              | -       |
 | `--save-as <name>`                | Save as a playbook with this name (don't launch)                                                                                                                 | -       |
 | `--launch`                        | Start the auto-run immediately (default: just configure)                                                                                                         | -       |
+| `--queue`                         | Launch now if the agent is idle, otherwise queue behind its current Auto Run (implies --launch; list with auto-run-queue)                                        | -       |
 | `--reset-on-completion`           | Enable reset-on-completion for all documents                                                                                                                     | -       |
 | `--worktree`                      | Run the auto-run inside a git worktree (requires --launch, --branch, --worktree-path)                                                                            | -       |
 | `--branch <name>`                 | Branch name for the worktree (created if it does not exist)                                                                                                      | -       |
@@ -2081,6 +2094,24 @@ Configure and optionally launch an auto-run with documents
 maestro-cli auto-run ./phase-01.md ./phase-02.md --agent <agent-id> --launch
 maestro-cli auto-run ./phase-01.md --agent <agent-id> --save-as "Release prep"
 maestro-cli auto-run ./phase-01.md --agent <agent-id> --launch --model-source <source-id>:<model>
+maestro-cli auto-run ./phase-02.md --agent <agent-id> --queue
+```
+
+## `maestro-cli auto-run-queue`
+
+List the Auto Runs queued behind an agent's current run, or remove, clear, or resume them
+
+| Option               | Description                                                                                        | Default |
+| -------------------- | -------------------------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id>`   | Target agent ID (list: omit to show every agent with a queue)                                      | -       |
+| `--remove <queueId>` | Remove one queued run by its queue ID (or a unique prefix)                                         | -       |
+| `--clear`            | Remove every queued run for the agent                                                              | -       |
+| `--resume`           | Release a held queue (after a Stop or a failed launch) and start the next run if the agent is idle | -       |
+| `--json`             | Output as JSON (for scripting)                                                                     | -       |
+
+```bash
+maestro-cli auto-run-queue --json
+maestro-cli auto-run-queue --agent <agent-id> --remove <queue-id>
 ```
 
 ## `maestro-cli stop-auto-run`
@@ -2189,7 +2220,7 @@ Show a finished Auto Run as a theatre programme (the newest run when no id is gi
 | `--queue`            | List the finished runs waiting in the review queue, with the one on screen (needs Maestro running)     | -       |
 | `--step <direction>` | Move the review to the next or prev run in the queue, as the arrows do (needs Maestro running)         | -       |
 | `--dismiss`          | Take the run out of the review queue (the one under review when no id is given; needs Maestro running) | -       |
-| `--dismiss-all`      | Empty the review queue (needs Maestro running)                                                         | -       |
+| `--dismiss-all`      | Empty the review queue, or with -a only that agent's runs (needs Maestro running)                      | -       |
 | `--json`             | Output the programme as JSON                                                                           | -       |
 
 ```bash
@@ -2440,13 +2471,14 @@ maestro-cli file-review clear src/app.ts --agent <agent-id>
 
 Send every current comment on a file to the agent as one queued prompt
 
-| Option             | Description                                                        | Default |
-| ------------------ | ------------------------------------------------------------------ | ------- |
-| `-a, --agent <id>` | Agent to send the review to                                        | -       |
-| `--compose`        | Put the review in the agent's message box instead of sending it    | -       |
-| `--background`     | Deliver without switching the view (the default)                   | -       |
-| `--focus`          | Take the user to the agent, as the Send Review button does         | -       |
-| `--json`           | Output what was sent, what was left behind, and the prompt as JSON | -       |
+| Option             | Description                                                               | Default |
+| ------------------ | ------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id>` | Agent to send the review to                                               | -       |
+| `--compose`        | Put the review in the agent's message box instead of sending it           | -       |
+| `--tab <tab-id>`   | AI tab that takes the review, by id or unique prefix (default: a new tab) | -       |
+| `--background`     | Deliver without switching the view (the default)                          | -       |
+| `--focus`          | Take the user to the agent, as the Send Review button does                | -       |
+| `--json`           | Output what was sent, what was left behind, and the prompt as JSON        | -       |
 
 ```bash
 maestro-cli file-review send src/app.ts --agent <agent-id>
@@ -2506,33 +2538,40 @@ Revoke a prompt link so it never runs again (accepts a unique id prefix)
 maestro-cli prompt-link revoke <id>
 ```
 
-## `maestro-cli recall`
+## `maestro-cli search`
 
-Recall: search every agent's messages and jump to one (the modal: `open recall`)
+Search every agent's messages and tab names and jump to one (the modal: `open search`)
 
-## `maestro-cli recall search <query...>`
+## `maestro-cli search search <query...>`
 
-Search every agent's messages, newest first; each hit ends with the ids `recall open` takes
+Search every agent's messages and tab names (open, closed, and History's), newest first; each hit ends with the ids `search open` takes
 
-| Option                        | Description                                                                                                                                                                         | Default |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| `--regex`                     | Treat the query as a regular expression                                                                                                                                             | -       |
-| `--case-sensitive`            | Match case exactly                                                                                                                                                                  | -       |
-| `--agent <id>`                | Only this agent (id, name, or unique prefix; comma list or repeat)                                                                                                                  | `[]`    |
-| `--filter <dimension=value>`  | Only hits with this facet, as the rail sets it: group, provider, host, speaker (you, agent, thinking, tool, error, other) or when (today, week, month, older); comma list or repeat | `[]`    |
-| `--exclude <dimension=value>` | Drop hits with this facet (same dimensions as --filter); comma list or repeat                                                                                                       | `[]`    |
-| `--limit <n>`                 | Most hits to return (default 50, at most 500)                                                                                                                                       | -       |
-| `--json`                      | Output as JSON (for scripting)                                                                                                                                                      | -       |
+| Option                        | Description                                                                                                                                                                    | Default |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------- |
+| `--regex`                     | Treat the query as a regular expression                                                                                                                                        | -       |
+| `--case-sensitive`            | Match case exactly                                                                                                                                                             | -       |
+| `--semantic`                  | Match transcripts, History and notes by meaning, best first, on the Semantic search assignment                                                                                 | -       |
+| `--source <source>`           | Search past work in history, notes (Director's Notes), or transcripts instead; comma list or repeat                                                                            | `[]`    |
+| `-a, --agent <id>`            | Only this agent (id, name, or unique prefix; comma list or repeat)                                                                                                             | `[]`    |
+| `--filter <dimension=value>`  | Only hits with this facet, as the rail sets it: group, provider, host, speaker (you, agent, thinking, tool, error, other) or tab (open, closed, history); comma list or repeat | `[]`    |
+| `--exclude <dimension=value>` | Drop hits with this facet (same dimensions as --filter); comma list or repeat                                                                                                  | `[]`    |
+| `--in <scope>`                | What to search: all (default), messages, or tabs (tab names only)                                                                                                              | -       |
+| `--since <time>`              | Only hits at or after this time: 30m, 2h, 7d, 1w, an ISO date, or epoch (the time strip)                                                                                       | -       |
+| `--until <time>`              | Only hits at or before this time (same forms as --since)                                                                                                                       | -       |
+| `-l, --limit <n>`             | Most message hits, and most tab hits, to return (default 50, at most 500; with --semantic or --source, 20 and 100)                                                             | -       |
+| `--json`                      | Output as JSON (for scripting)                                                                                                                                                 | -       |
 
 ```bash
-maestro-cli recall search "token proxy"
-maestro-cli recall search "ENOENT|EACCES" --regex --filter speaker=error --limit 20
-maestro-cli recall search migration --agent <agent-id> --filter when=week --json
+maestro-cli search "token proxy"
+maestro-cli search "ENOENT|EACCES" --regex --filter speaker=error --limit 20
+maestro-cli search migration --agent <agent-id> --filter speaker=you --since 1w --json
+maestro-cli search "retry backoff" --source history
+maestro-cli search "how we handled rate limits" --semantic
 ```
 
-## `maestro-cli recall open <agentId> <tabId> <logId>`
+## `maestro-cli search open <agentId> <tab> [logId]`
 
-Jump the desktop to one message, reopening its tab first when it was closed
+Jump the desktop to one message, or (no logId) to one tab: TAB is a tab id, or the session id of a tab only History remembers. A closed tab is reopened, a History tab resumed
 
 | Option           | Description                                              | Default |
 | ---------------- | -------------------------------------------------------- | ------- |
@@ -2541,8 +2580,8 @@ Jump the desktop to one message, reopening its tab first when it was closed
 | `--json`         | Output as JSON (for scripting)                           | -       |
 
 ```bash
-maestro-cli recall open <agent-id> <tab-id> <log-id>
-maestro-cli recall open <agent-id> <tab-id> <log-id> --query "token proxy"
+maestro-cli search open <agent-id> <tab-id> <log-id>
+maestro-cli search open <agent-id> <tab-id> <log-id> --query "token proxy"
 ```
 
 ## `maestro-cli marketplace`
@@ -2779,6 +2818,21 @@ Switch every subscription of the named pipelines back on, or of every pipeline a
 
 ```bash
 maestro-cli cue resume --group <group-id>
+```
+
+## `maestro-cli cue fleet`
+
+The Cue Dashboard: runs per hour over the last day, the next fires, what triggers what, and what needs attention
+
+| Option          | Description                                                           | Default |
+| --------------- | --------------------------------------------------------------------- | ------- |
+| `--hour <hour>` | List what ran in one local hour (0-23, or a timestamp)                | -       |
+| `--heartbeats`  | Count time.heartbeat runs too (hidden by default, like the Dashboard) | -       |
+| `--json`        | Output as JSON (for scripting)                                        | -       |
+
+```bash
+maestro-cli cue fleet
+maestro-cli cue fleet --hour 14 --heartbeats --json
 ```
 
 ## `maestro-cli cue activity`
@@ -4444,10 +4498,10 @@ maestro-cli unbookmark <agent-id>
 
 Focus (select) an agent in the Maestro desktop UI
 
-| Option           | Description                          | Default |
-| ---------------- | ------------------------------------ | ------- |
-| `--tab <tab-id>` | Also focus this tab within the agent | -       |
-| `--json`         | Output as JSON (for scripting)       | -       |
+| Option        | Description                                                                  | Default |
+| ------------- | ---------------------------------------------------------------------------- | ------- |
+| `--tab <tab>` | Also focus this AI tab of the agent: its ID, a unique ID prefix, or its name | -       |
+| `--json`      | Output as JSON (for scripting)                                               | -       |
 
 ```bash
 maestro-cli focus-agent <agent-id> --tab <tab-id>
@@ -6591,23 +6645,6 @@ Say one line aloud on the computer running Maestro, with a local voice. Waits un
 maestro-cli notify speak "The deploy finished and the smoke tests pass."
 ```
 
-## `maestro-cli search <query>`
-
-Search past work across History entries, Director's Notes, and tab transcripts: exact text by default, by meaning with --semantic (requires the desktop app)
-
-| Option              | Description                                                                           | Default |
-| ------------------- | ------------------------------------------------------------------------------------- | ------- |
-| `--semantic`        | Match by meaning on the Semantic search assignment instead of by exact text           | -       |
-| `--source <source>` | Restrict to a source: history, notes, or transcripts (repeatable, or comma-separated) | -       |
-| `-a, --agent <id>`  | Restrict to one agent (id, id prefix, or exact name)                                  | -       |
-| `-l, --limit <n>`   | Most results to return (default 20, max 100)                                          | -       |
-| `--json`            | Output as JSON (for scripting)                                                        | -       |
-
-```bash
-maestro-cli search "retry backoff" --source history
-maestro-cli search "how we handled rate limits" --semantic
-```
-
 ## `maestro-cli voice`
 
 A Cappella voice: sessions, the HUD controls, providers, voices, cloud keys, paired devices and the wake word
@@ -8379,13 +8416,13 @@ Dataview: run a note's Dataview queries, manage the vault index, and choose the 
 
 ## `maestro-cli dataview query <file>`
 
-Run a note's dataview blocks with `this` bound to the note (DataviewJS blocks are desktop-only)
+Run a note's dataview and Obsidian Tasks blocks with `this` bound to the note (DataviewJS blocks are desktop-only)
 
-| Option         | Description                                                               | Default |
-| -------------- | ------------------------------------------------------------------------- | ------- |
-| `--block <n>`  | Run only the n-th dataview block (1-based; dataviewjs fences not counted) | -       |
-| `--agent <id>` | Agent the note belongs to (default: the agent whose folder holds it)      | -       |
-| `--json`       | Output as JSON (for scripting)                                            | -       |
+| Option         | Description                                                                        | Default |
+| -------------- | ---------------------------------------------------------------------------------- | ------- |
+| `--block <n>`  | Run only the n-th dataview or tasks block (1-based; dataviewjs fences not counted) | -       |
+| `--agent <id>` | Agent the note belongs to (default: the agent whose folder holds it)               | -       |
+| `--json`       | Output as JSON (for scripting)                                                     | -       |
 
 ```bash
 maestro-cli dataview query <file> --agent <agent-id> --json
@@ -8402,6 +8439,28 @@ Run an ad-hoc DQL query with `this` bound to the note; start with = for an inlin
 
 ```bash
 maestro-cli dataview eval <file> "LIST FROM #meeting" --json
+```
+
+## `maestro-cli dataview tasks`
+
+List the tasks in an agent's vault, filtered as in the Tasks modal
+
+| Option               | Description                                                                             | Default |
+| -------------------- | --------------------------------------------------------------------------------------- | ------- |
+| `--agent <id>`       | Agent whose vault to read (default: the agent whose folder holds the current directory) | -       |
+| `--status <status>`  | open (default), done, or all                                                            | -       |
+| `--due <range>`      | any (default), overdue, today, week, upcoming, or none                                  | -       |
+| `--search <text>`    | Text the task's description must contain                                                | -       |
+| `--path <text>`      | Text the task's vault-relative file path must contain                                   | -       |
+| `--tag <tag>`        | Text one of the task tags must contain                                                  | -       |
+| `--group-by <group>` | none, file (default), folder, or due                                                    | -       |
+| `--sort <field>`     | due (default), priority, or path                                                        | -       |
+| `--print-query`      | Print the Obsidian Tasks query as a ```tasks block and run nothing                      | -       |
+| `--json`             | Output as JSON (for scripting)                                                          | -       |
+
+```bash
+maestro-cli dataview tasks --due overdue --sort priority
+maestro-cli dataview tasks --status all --tag '#work' --json
 ```
 
 ## `maestro-cli dataview index`

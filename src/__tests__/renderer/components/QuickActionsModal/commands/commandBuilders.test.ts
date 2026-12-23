@@ -466,7 +466,7 @@ describe('QuickActions command builders', () => {
 				setFileTreeFilterOpen: vi.fn(),
 				setHistorySearchFilterOpen: vi.fn(),
 			}).map((a) => a.id)
-		).toEqual(['searchAgents', 'searchMessages', 'searchFiles', 'searchHistory']);
+		).toEqual(['searchAgents', 'searchMessages', 'recall', 'searchFiles', 'searchHistory']);
 	});
 
 	it('offers Show last Auto Run programme only with Auto Run on, and runs it on select', () => {

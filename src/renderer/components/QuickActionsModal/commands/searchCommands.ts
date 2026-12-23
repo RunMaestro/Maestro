@@ -12,11 +12,8 @@ interface BuildSearchCommandsArgs {
 	setOutputSearchOpen: (open: boolean) => void;
 	setFileTreeFilterOpen: (open: boolean) => void;
 	setHistorySearchFilterOpen: (open: boolean) => void;
-	/** Open cross-tab message search. Omitted when there are no AI tabs to search. */
-	openCrossTabSearch?: () => void;
-	searchAllTabsShortcut?: Shortcut;
-	/** Open Recall (all agents). Omitted while the Recall Encore Feature is off. */
-	openRecall?: () => void;
+	/** Open Search, every agent's conversations (modal id `recall`). */
+	openRecall: () => void;
 	recallShortcut?: Shortcut;
 }
 
@@ -30,8 +27,6 @@ export function buildSearchCommands({
 	setOutputSearchOpen,
 	setFileTreeFilterOpen,
 	setHistorySearchFilterOpen,
-	openCrossTabSearch,
-	searchAllTabsShortcut,
 	openRecall,
 	recallShortcut,
 }: BuildSearchCommandsArgs): QuickAction[] {
@@ -62,35 +57,16 @@ export function buildSearchCommands({
 				setTimeout(() => setOutputSearchOpen(true), 50);
 			},
 		},
-		...(openCrossTabSearch
-			? [
-					{
-						id: 'searchAllTabs',
-						label: "Search: Messages (This Agent's Tabs)",
-						subtext: 'Search every open tab in this agent and jump to the hit',
-						shortcut: searchAllTabsShortcut,
-						action: () => {
-							setQuickActionOpen(false);
-							setActiveFocus('main');
-							openCrossTabSearch();
-						},
-					} satisfies QuickAction,
-				]
-			: []),
-		...(openRecall
-			? [
-					{
-						id: 'recall',
-						label: 'Recall: Search All Agents',
-						subtext: "Search every agent's conversations and jump to the message",
-						shortcut: recallShortcut,
-						action: () => {
-							setQuickActionOpen(false);
-							openRecall();
-						},
-					} satisfies QuickAction,
-				]
-			: []),
+		{
+			id: 'recall',
+			label: 'Search',
+			subtext: "Search every agent's conversations and jump to the message",
+			shortcut: recallShortcut,
+			action: () => {
+				setQuickActionOpen(false);
+				openRecall();
+			},
+		},
 		{
 			id: 'searchFiles',
 			label: 'Search: Files',

@@ -198,11 +198,16 @@ describe.each(GUEST_HOSTS)('the guest <webview> tag (%s)', (_name, hostPath) => 
 		const calls = findAll(declarations[0], (node): node is ts.CallExpression =>
 			isCallTo(node, 'dataviewGuestPartition')
 		);
-		expect(calls, 'partition comes from dataviewGuestPartition(root, sshRemoteId)').toHaveLength(1);
-		expect(calls[0].arguments.map((arg) => arg.getText())).toEqual([
-			'snapshot.root',
-			'snapshot.sshRemoteId',
-		]);
+		// Every call names a vault the same way: (<x>.root, <x>.sshRemoteId), for a live snapshot or a cached root.
+		expect(
+			calls.length,
+			'partition comes from dataviewGuestPartition(root, sshRemoteId)'
+		).toBeGreaterThan(0);
+		for (const call of calls) {
+			const args = call.arguments.map((arg) => arg.getText());
+			expect(args[0]).toMatch(/^(snapshot|cached)\.root$/);
+			expect(args[1]).toBe(args[0].replace(/\.root$/, '.sshRemoteId'));
+		}
 	});
 
 	it('remounts the tag when the guest key changes (how a guest is destroyed)', () => {

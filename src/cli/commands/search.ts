@@ -1,13 +1,15 @@
-// `maestro-cli search "<query>"` - find past work across History entries,
-// Director's Notes synopses, and persisted tab transcripts.
+// `maestro-cli search "<query>" --semantic` / `--source <source>` - find past
+// work across History entries, Director's Notes synopses, and persisted tab
+// transcripts. Without either flag the verb is `recallSearch` (messages and tab
+// names, in recall.ts).
 //
-// Two modes, one command. With no flag the query is matched as written
-// (case-insensitive), newest first, with no model involved. `--semantic`
+// Two modes. `--source` alone matches the query as written (case-insensitive),
+// newest first, with no model involved. `--semantic`
 // matches by MEANING instead: the query is embedded on the Semantic search
 // assignment and compared against the semantic index, best match first.
 //
 // It runs in the desktop over the WS bridge and calls the same function as the
-// History panel's and cross-tab search's semantic mode (`localModels:search`),
+// History panel's and Search's semantic mode (`localModels:search`),
 // so the three rank and cut snippets identically.
 //
 // `--semantic` never falls back to text matching: when Semantic search is off
@@ -41,9 +43,37 @@ interface SearchOptions {
 	semantic?: boolean;
 	/** Repeatable, and each value may be a comma-separated list. */
 	source?: string[];
-	agent?: string;
+	/** Repeatable on the verb, but this search takes one agent. */
+	agent?: string[];
 	limit?: string;
 	json?: boolean;
+	regex?: boolean;
+	caseSensitive?: boolean;
+	filter?: string[];
+	exclude?: string[];
+	in?: string;
+	since?: string;
+	until?: string;
+}
+
+/** The verb's flags that only the message and tab-name search can honor. */
+const MESSAGE_SEARCH_FLAGS = {
+	regex: '--regex',
+	caseSensitive: '--case-sensitive',
+	filter: '--filter',
+	exclude: '--exclude',
+	in: '--in',
+	since: '--since',
+	until: '--until',
+} as const;
+
+/** The first message-search flag that was passed, or undefined. */
+function unsupportedFlag(options: SearchOptions): string | undefined {
+	for (const [key, flag] of Object.entries(MESSAGE_SEARCH_FLAGS)) {
+		const value = options[key as keyof typeof MESSAGE_SEARCH_FLAGS];
+		if (Array.isArray(value) ? value.length > 0 : value !== undefined) return flag;
+	}
+	return undefined;
 }
 
 function parseSources(values: string[] | undefined, json: boolean | undefined) {
@@ -65,6 +95,10 @@ function parseSources(values: string[] | undefined, json: boolean | undefined) {
 
 export async function search(query: string, options: SearchOptions): Promise<void> {
 	if (query.trim() === '') failCommand('A search needs a query.', options.json);
+	const unsupported = unsupportedFlag(options);
+	if (unsupported) {
+		failCommand(`${unsupported} does not work with --semantic or --source.`, options.json);
+	}
 
 	const request: WorkSearchRequest = {
 		query,
@@ -73,9 +107,16 @@ export async function search(query: string, options: SearchOptions): Promise<voi
 	const sourceTypes = parseSources(options.source, options.json);
 	if (sourceTypes) request.sourceTypes = sourceTypes;
 
-	if (options.agent !== undefined) {
+	const agents = (options.agent ?? [])
+		.flatMap((value) => value.split(','))
+		.map((value) => value.trim())
+		.filter(Boolean);
+	if (agents.length > 1) {
+		failCommand('--semantic and --source take one --agent.', options.json);
+	}
+	if (agents.length === 1) {
 		try {
-			request.agentId = resolveAgentId(options.agent);
+			request.agentId = resolveAgentId(agents[0]);
 		} catch (error) {
 			failCommand(error instanceof Error ? error.message : String(error), options.json);
 		}

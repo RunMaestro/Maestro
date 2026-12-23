@@ -10,6 +10,7 @@ import {
 	MIRRORED_RUN_CONTROL_TITLE,
 	useIsMirroredBatchRun,
 } from '../../hooks/batch/useAutoRunStateMirror';
+import { STOP_BUTTON_TEXT_COLOR } from '../ui/StopTurnButton';
 
 export interface AutoRunToolbarProps {
 	theme: Theme;
@@ -84,7 +85,9 @@ export const AutoRunToolbar = memo(function AutoRunToolbar({
 					} ${stopDisabled ? 'cursor-not-allowed' : ''}`}
 					style={{
 						backgroundColor: isStopping ? theme.colors.warning : theme.colors.error,
-						color: getStatusForeground(theme.colors, isStopping ? 'warning' : 'error'),
+						color: isStopping
+							? getStatusForeground(theme.colors, 'warning')
+							: STOP_BUTTON_TEXT_COLOR,
 						border: `1px solid ${isStopping ? theme.colors.warning : theme.colors.error}`,
 						opacity: isMirroredRun ? 0.6 : 1,
 					}}

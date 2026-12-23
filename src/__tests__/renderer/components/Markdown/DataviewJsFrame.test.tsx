@@ -628,3 +628,114 @@ describe('DataviewJsFrame: the bridge', () => {
 		expect(runs(guest)).toHaveLength(2);
 	});
 });
+
+describe('DataviewJsFrame: the render cache', () => {
+	const CACHED = {
+		root: ROOT,
+		sshRemoteId: null,
+		path: 'Notes/Note.md',
+		html: '<p>kept output</p>',
+		height: 90,
+	};
+	const hashed = () => scope({ contentHash: 'hash-1' });
+
+	async function startCached(hit: unknown = CACHED) {
+		vi.mocked(window.maestro.dataview.renderCacheGet).mockResolvedValue(hit);
+		vi.mocked(window.maestro.dataview.jsSnapshot).mockResolvedValue(snapshotResponse());
+		const doc = hashed();
+		const view = render(<DataviewJsFrame code="dv.paragraph(1)" theme={mockTheme} doc={doc} />);
+		setNear(true);
+		const guest = await mountedGuest(view.container);
+		domReady(guest);
+		await flush();
+		return { view, guest, doc };
+	}
+
+	beforeEach(() => {
+		vi.mocked(window.maestro.dataview.renderCacheGet).mockResolvedValue(null);
+	});
+
+	it('paints the output kept for this content of the note, with no snapshot and no run', async () => {
+		const { guest } = await startCached();
+
+		expect(window.maestro.dataview.renderCacheGet).toHaveBeenCalledWith({
+			filePath: NOTE,
+			agentId: 'agent-1',
+			contentHash: 'hash-1',
+			kind: 'dataviewjs',
+			source: 'dv.paragraph(1)',
+		});
+		expect(window.maestro.dataview.jsSnapshot).not.toHaveBeenCalled();
+		expect(guest.getAttribute('partition')).toBe(dataviewGuestPartition(ROOT, null));
+		expect(runs(guest)).toHaveLength(0);
+		const paints = sentToGuest(guest).filter((message) => message.type === 'paint');
+		expect(paints).toHaveLength(1);
+		expect(paints[0]).toMatchObject({ html: '<p>kept output</p>' });
+
+		// The paint's own render.done is not kept again.
+		const paint = paints[0] as { runId: string; blockId: string };
+		guestSays(guest, { ...done(paint, 90), html: '<p>kept output</p>' });
+		await flush();
+		expect(window.maestro.dataview.renderCachePut).not.toHaveBeenCalled();
+	});
+
+	it('runs on a miss and keeps what the run rendered', async () => {
+		const { guest } = await startCached(null);
+		const run = lastRun(guest);
+		expect(run).toBeDefined();
+
+		guestSays(guest, indexReady(run));
+		guestSays(guest, { ...done(run, 140), html: '<p>fresh</p>' });
+		await flush();
+		expect(window.maestro.dataview.renderCachePut).toHaveBeenCalledWith({
+			filePath: NOTE,
+			agentId: 'agent-1',
+			contentHash: 'hash-1',
+			kind: 'dataviewjs',
+			source: 'dv.paragraph(1)',
+			value: {
+				root: ROOT,
+				sshRemoteId: null,
+				path: 'Notes/Note.md',
+				html: '<p>fresh</p>',
+				height: 140,
+			},
+		});
+	});
+
+	it('goes live on a change to the cached vault', async () => {
+		let emit: (event: DataviewChangeEvent) => void = () => {};
+		vi.mocked(window.maestro.dataview.onChanged).mockImplementation((handler) => {
+			emit = handler;
+			return () => {};
+		});
+		const { view, guest } = await startCached();
+		expect(runs(guest)).toHaveLength(0);
+
+		act(() =>
+			emit({ root: ROOT, sshRemoteId: null, revision: 1, changedPaths: ['Notes/Other.md'] })
+		);
+		await flush();
+		expect(window.maestro.dataview.jsSnapshot).toHaveBeenCalledTimes(1);
+		const live = await mountedGuest(view.container, guest);
+		domReady(live);
+		expect(runs(live)).toHaveLength(1);
+	});
+
+	it('routes a task ticked in painted output against the cached root, then runs for real', async () => {
+		const { view, guest, doc } = await startCached();
+		guestSays(guest, { type: 'toggle.task', path: 'Notes/Other.md', line: 4, text: 'ship it' });
+		await flush();
+
+		expect(toggleDataviewResultTask).toHaveBeenCalledWith(
+			doc.toggleOwnTask,
+			expect.objectContaining({ root: ROOT, sshRemoteId: null, path: 'Notes/Note.md' }),
+			{ path: 'Notes/Other.md', line: 4, text: 'ship it' }
+		);
+		await flush();
+		expect(window.maestro.dataview.jsSnapshot).toHaveBeenCalledTimes(1);
+		const live = await mountedGuest(view.container, guest);
+		domReady(live);
+		expect(runs(live)).toHaveLength(1);
+	});
+});

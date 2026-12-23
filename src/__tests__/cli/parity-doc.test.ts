@@ -21,7 +21,7 @@ import type { Command } from 'commander';
 
 import { program } from '../../cli/index';
 import { commandPath } from '../../cli/command-examples';
-import { declaredFlags, findSubcommand } from '../helpers/cliCommandTree';
+import { declaredFlags, defaultSubcommand, findSubcommand } from '../helpers/cliCommandTree';
 
 const doc = readFileSync(
 	path.join(__dirname, '../../../docs/agent-guides/CLI-UI-PARITY.md'),
@@ -71,7 +71,8 @@ interface ResolvedSpan {
  * Walk a span down the tree one word at a time. A word `a|b` moves to each
  * alternative, so `voice devices list|rename` resolves both verbs. The walk
  * stops at the first word that is not a subcommand: a leaf's argument, a
- * placeholder, or a flag.
+ * placeholder, or a flag. Those go to a group's default subcommand when it has
+ * one, as they do when the command runs.
  */
 function resolveSpan(words: string[]): ResolvedSpan {
 	let frontier: Command[] = [program];
@@ -92,9 +93,11 @@ function resolveSpan(words: string[]): ResolvedSpan {
 		frontier = next;
 		index += 1;
 	}
+	const rest = words.slice(index);
+	if (rest.length > 0) frontier = frontier.map((command) => defaultSubcommand(command) ?? command);
 	return {
 		commands: frontier.filter((command) => command !== program),
-		rest: words.slice(index),
+		rest,
 		unknown,
 	};
 }

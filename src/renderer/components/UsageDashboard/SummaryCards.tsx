@@ -532,8 +532,8 @@ export const SummaryCards = memo(function SummaryCards({
 	// provider-REPORTED cost only, so agents on a provider that prices nothing
 	// itself fall back to the same rate-table estimate the lifetime path used.
 	const usageAgg = useMemo(() => {
-		const modelBySession = new Map((sessions ?? []).map((s) => [s.id, s.customModel]));
-		return aggregateRangeUsage(data.bySessionTokens, (id) => modelBySession.get(id));
+		const agentById = new Map((sessions ?? []).map((s) => [s.id, s]));
+		return aggregateRangeUsage(data.bySessionTokens, (id) => agentById.get(id));
 	}, [data.bySessionTokens, sessions]);
 
 	// Open tabs: every chip the tab strips draw (AI, file, browser, terminal).

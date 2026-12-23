@@ -59,6 +59,7 @@ import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
 import { ScrollPositionRail } from '../ui/ScrollPositionRail';
 import { logger } from '../../utils/logger';
 import { canUseSketchBook } from '../../utils/sketchBookAvailability';
+import { canStarTab } from '../../utils/starredSessions';
 
 /** Approximate width of the sticky right "+" button area (px) */
 const STICKY_RIGHT_WIDTH = 48;
@@ -96,7 +97,6 @@ function TabBarInner({
 	onToggleUnreadFilter,
 	onOpenTabSearch,
 	onOpenOutputSearch,
-	onOpenCrossTabSearch,
 	onCloseAllTabs,
 	onCloseOtherTabs,
 	onCloseTabsLeft,
@@ -169,7 +169,6 @@ function TabBarInner({
 	const handleNewSketchBook = useCallback(() => {
 		if (sessionId) void createSketchInSession(sessionId);
 	}, [sessionId]);
-	const recallEnabled = useSettingsStore((s) => s.encoreFeatures.recall === true);
 
 	// Snoozed tabs are a cross-agent concept, so the count and the list opener
 	// come straight from the stores rather than through TabBar's prop surface.
@@ -967,7 +966,7 @@ function TabBarInner({
 		isDragging: draggingTabId === tab.id,
 		isDragOver: dragOverTabId === tab.id,
 		onRename: handleRenameRequest,
-		onStar: onTabStar && tab.agentSessionId ? onTabStar : undefined,
+		onStar: onTabStar && canStarTab(tab) ? onTabStar : undefined,
 		onMarkUnread: onTabMarkUnread || undefined,
 		onPreviewContinuity: onPreviewContinuity || undefined,
 		onMergeWith: onMergeWith || undefined,
@@ -1293,11 +1292,9 @@ function TabBarInner({
 						theme={theme}
 						onSearchTabs={onOpenTabSearch}
 						onSearchMessages={onOpenOutputSearch ?? onOpenTabSearch}
-						onSearchAllTabs={onOpenCrossTabSearch}
 						tabSwitcherKeys={tabShortcuts.tabSwitcher?.keys ?? ['Alt', 'Meta', 't']}
 						searchOutputKeys={shortcuts.searchOutput?.keys ?? ['Meta', 'f']}
-						searchAllTabsKeys={shortcuts.searchAllTabs?.keys ?? ['Alt', 'Meta', 'f']}
-						onSearchAllAgents={recallEnabled ? openRecall : undefined}
+						onSearchAllAgents={openRecall}
 						searchAllAgentsKeys={shortcuts.recall?.keys}
 						openTabCount={unifiedTabs?.length ?? tabs.length}
 						onShowSnoozedTabs={openSnoozedTabs}

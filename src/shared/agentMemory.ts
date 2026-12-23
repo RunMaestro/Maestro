@@ -9,7 +9,7 @@
 export interface MemoryTarget {
 	/** The agent's project root. Claude keys its memory store by it. */
 	projectPath: string;
-	/** Provider id (`claude-code`, `codex`, `hermes`). */
+	/** Provider id (`claude-code`, `codex`, `hermes`, `qwen3-coder`). */
 	toolType: string;
 	/**
 	 * The Maestro agent id. Resolves the account dir the agent actually runs
@@ -63,6 +63,12 @@ export interface MemoryLayoutInfo {
 	 * of files (Hermes: `MEMORY.md` and `USER.md`), so a new one would never load.
 	 */
 	allowsNewEntries: boolean;
+	/**
+	 * Whether the provider writes the `MEMORY.md` index itself (Qwen rebuilds it
+	 * after every memory write), so the viewer never suggests it as a new file:
+	 * notes typed into it would be overwritten.
+	 */
+	generatedIndex?: boolean;
 }
 
 export interface MemoryListResponse {

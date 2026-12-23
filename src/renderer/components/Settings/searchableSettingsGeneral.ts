@@ -611,7 +611,7 @@ export const GENERAL_SETTINGS: SearchableSetting[] = [
 		tabLabel: 'General',
 		label: "Show 'Did You Know?' on launch",
 		description:
-			'Learn one Maestro feature each time you start the app. Open one any time from the command palette.',
+			'Learn one Maestro feature each time you start the app, once you have an agent and about an hour of use. Open one any time from the command palette.',
 		keywords: [
 			'did you know',
 			'tip',

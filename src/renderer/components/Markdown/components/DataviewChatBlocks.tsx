@@ -1,5 +1,5 @@
 /**
- * DataviewChatBlocks - `dataview` and `dataviewjs` fences in the chat preset.
+ * DataviewChatBlocks - `dataview`, `dataviewjs`, and Obsidian Tasks `tasks` fences in the chat preset.
  *
  * A note's result stands where its fence was, as in File Preview: the fence is one click away in the editor. (The
  * Document Graph shows notes through the chat preset.) A chat message has no editor, and the query itself is often
@@ -12,7 +12,7 @@ import type { Theme } from '../../../types';
 import type { CodeCopyHandler } from '../../CodeFence/CodeCopyButton';
 import { useDataviewJsRunPolicy } from '../../../hooks/file/useDataviewJsRunPolicy';
 import { useActiveDataviewDocument, type DataviewDocumentScope } from './DataviewDocumentContext';
-import { DataviewBlock } from './DataviewBlock';
+import { DataviewBlock, TasksBlock } from './DataviewBlock';
 import { DataviewJsBlock } from './DataviewJsBlock';
 import { RenderedCodeBlock } from './RenderedCodeBlock';
 
@@ -70,6 +70,16 @@ function ChatDataviewBlock({ code, theme, onCopy, fallback }: ChatLanguageRender
 	);
 }
 
+function ChatTasksBlock({ code, theme, onCopy, fallback }: ChatLanguageRendererProps) {
+	const doc = useActiveDataviewDocument();
+	if (!doc) return <>{fallback}</>;
+	return (
+		<ResultFrame code={code} theme={theme} onCopy={onCopy} doc={doc}>
+			<TasksBlock code={code} theme={theme} />
+		</ResultFrame>
+	);
+}
+
 function ChatDataviewJsBlock(props: ChatLanguageRendererProps) {
 	const doc = useActiveDataviewDocument();
 	return doc ? <ChatDataviewJsResult {...props} doc={doc} /> : <>{props.fallback}</>;
@@ -94,4 +104,5 @@ function ChatDataviewJsResult({
 export const DATAVIEW_CHAT_LANGUAGE_RENDERERS: ChatLanguageRenderers = Object.freeze({
 	dataview: ChatDataviewBlock,
 	dataviewjs: ChatDataviewJsBlock,
+	tasks: ChatTasksBlock,
 });

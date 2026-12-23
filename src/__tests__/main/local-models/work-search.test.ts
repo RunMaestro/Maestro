@@ -1,7 +1,7 @@
 /**
  * @file work-search.test.ts
  *
- * The one search behind the History panel, cross-tab search, and
+ * The one search behind the History panel, Search, and
  * `maestro-cli search`, over injected deps: no model, no database, no disk.
  *
  * What is pinned here:

@@ -78,9 +78,9 @@ export type UiSurfaceEncoreFlag =
 	| 'throughputGauge'
 	| 'promptLinks'
 	| 'crew'
-	| 'recall'
 	| 'ompWorkbench'
-	| 'sketchBook';
+	| 'sketchBook'
+	| 'dataview';
 
 export interface UiSurface {
 	/** CLI name (kebab-case), and the wire value on the `open_modal` message. */
@@ -153,6 +153,26 @@ export const GROUP_SETTINGS_SURFACE_TABS: UiSurfaceTab[] = GROUP_SETTINGS_TAB_ID
 	id,
 	label: GROUP_SETTINGS_TAB_LABELS[id],
 }));
+
+/** What the window answers an `open_modal` request with, once the surface has mounted. */
+export interface OpenSurfaceResult {
+	success: boolean;
+	/** Why nothing opened. Present only when `success` is false. */
+	error?: string;
+}
+
+/** Read a renderer reply. Anything malformed is a failure, never a silent success. */
+export function normalizeOpenSurfaceResult(raw: unknown): OpenSurfaceResult {
+	const reply = (raw ?? {}) as Partial<OpenSurfaceResult>;
+	if (reply.success === true) return { success: true };
+	return {
+		success: false,
+		error:
+			typeof reply.error === 'string' && reply.error
+				? reply.error
+				: 'Maestro sent an unreadable reply to the open request',
+	};
+}
 
 export const CUE_MODAL_TABS: UiSurfaceTab[] = [
 	{ id: 'dashboard', label: 'Dashboard' },
@@ -361,17 +381,28 @@ export const UI_SURFACES: UiSurface[] = [
 		agentClick: 'right-click the agent in the Left Bar > Edit Agent',
 	},
 	{
-		id: 'recall',
-		label: 'Recall',
-		aliases: ['search-all', 'global-search'],
+		id: 'search',
+		label: 'Search',
+		// `recall` was the feature's name while it was an Encore Feature.
+		aliases: ['recall', 'search-all', 'global-search'],
 		modal: 'recall',
 		description:
 			'Search the conversations of every agent at once, filter by group, agent, provider, host, speaker and date, and jump to a message.',
 		shortcutId: 'recall',
-		commandPalette: 'Recall: Search All Agents',
-		click:
-			'the hamburger menu > Recall, or Search Messages (all agents) in the tab bar search menu',
-		encore: 'recall',
+		commandPalette: 'Search',
+		click: 'the hamburger menu > Search, or Search (all agents) in the tab bar search menu',
+	},
+	{
+		id: 'tasks',
+		label: 'Tasks',
+		aliases: ['task-browser', 'todos'],
+		modal: 'taskBrowser',
+		description:
+			"Browse every Obsidian-style task in the active agent's vault, filter by status, due date, text, path and tag, and tick tasks off.",
+		shortcutId: 'taskBrowser',
+		commandPalette: 'Tasks',
+		click: 'the hamburger menu > Tasks',
+		encore: 'dataview',
 	},
 	{
 		id: 'omp-background-jobs',
@@ -495,7 +526,7 @@ export const UI_SURFACES: UiSurface[] = [
 		aliases: ['memory'],
 		modal: 'memoryViewer',
 		description:
-			"The active agent's persistent memory files (Claude Code per project, Codex per account, Hermes per profile).",
+			"The active agent's persistent memory files (Claude Code and Qwen Code per project, Codex per account, Hermes per profile).",
 		shortcutId: 'openMemoryViewer',
 		commandPalette: 'Memory',
 	},

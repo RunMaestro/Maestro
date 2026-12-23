@@ -4,11 +4,16 @@
  * none of them guesses at what a prompt or a script does.
  *
  * - failing: a failure streak at or past its alert threshold.
+ * - last run failed: an open failure streak still under that threshold. The
+ *   same streaks mark a step failed in Flows, so a step Flows shows red is
+ *   always here or under failing.
  * - overdue: a time trigger that has fired before but missed its last slot.
  * - never fired: a heartbeat or scheduled trigger, enabled and live, with no
  *   run in the history the database keeps. Its clock has come round, so the
  *   silence is a fault. A one-shot is never in this group: a future one is not
  *   due yet, and a past one is spent.
+ * - no trigger reaches it: an enabled step in one of Flows' orphan rows. Read
+ *   from those rows, never worked out again here.
  * - waiting for an event: the same silence on an event trigger (file, webhook,
  *   GitHub, task, chain, CLI). Not a fault: the event may simply not have
  *   happened. Shown muted, after the problems.
@@ -25,11 +30,14 @@ import { describeFailureStreak } from './failure-streak';
 import { calculatePreviousScheduledTime } from './schedule-math';
 import { describeIntervalMinutes, DEFAULT_GRACE_MINUTES } from './scheduled-tasks';
 import { lastRunOf, type CueFleetAgent, type CueFleetSubscription } from './fleet-summary';
+import type { CueFlow, CueFlowStep } from './fleet-flows';
 
 export type CueAttentionKind =
 	| 'failing'
+	| 'failed-last-run'
 	| 'overdue'
 	| 'never-fired'
+	| 'unreachable'
 	| 'not-owner'
 	| 'switched-off'
 	| 'spent-once'
@@ -60,8 +68,10 @@ export interface CueAttentionGroup {
 
 export const CUE_ATTENTION_LABELS: Record<CueAttentionKind, string> = {
 	failing: 'failing',
+	'failed-last-run': 'last run failed, under its alert threshold',
 	overdue: 'overdue: missed its own schedule',
 	'never-fired': 'enabled, never fired',
+	unreachable: 'no trigger reaches it',
 	'not-owner': 'shared cue.yaml, not the owner',
 	'switched-off': 'switched off',
 	'spent-once': 'one-shot already spent',
@@ -70,8 +80,10 @@ export const CUE_ATTENTION_LABELS: Record<CueAttentionKind, string> = {
 
 const SEVERITY: Record<CueAttentionKind, CueAttentionSeverity> = {
 	failing: 'error',
+	'failed-last-run': 'warning',
 	overdue: 'warning',
 	'never-fired': 'warning',
+	unreachable: 'warning',
 	'not-owner': 'warning',
 	'switched-off': 'muted',
 	'spent-once': 'muted',
@@ -80,8 +92,10 @@ const SEVERITY: Record<CueAttentionKind, CueAttentionSeverity> = {
 
 const ORDER: CueAttentionKind[] = [
 	'failing',
+	'failed-last-run',
 	'overdue',
 	'never-fired',
+	'unreachable',
 	'not-owner',
 	'switched-off',
 	'spent-once',
@@ -115,8 +129,14 @@ export interface CueAttentionInput {
 	 * Defaults to true.
 	 */
 	historyAvailable?: boolean;
-	/** Streaks at or past their threshold, on subscriptions the agents still run. */
-	failing: readonly CueFailureStreak[];
+	/**
+	 * Open failure streaks (the newest run failed) on enabled subscriptions the
+	 * agents still run. At or past the threshold (`failing`) they are failing;
+	 * under it, last run failed. Flows reads the same list for its red steps.
+	 */
+	streaks: readonly CueFailureStreak[];
+	/** Flows' rows. The enabled steps of its `orphan` rows are unreachable. */
+	flows?: readonly CueFlow[];
 	retentionDays: number;
 }
 
@@ -163,8 +183,9 @@ export function deriveCueAttention(input: CueAttentionInput): CueAttentionGroup[
 		pipelineOf.set(`${fs.ownerId}\u0000${fs.sub.name}`, fs.pipelineName);
 	}
 
-	for (const streak of input.failing) {
-		push('failing', {
+	for (const streak of input.streaks) {
+		if (streak.consecutiveFailures <= 0) continue;
+		push(streak.failing ? 'failing' : 'failed-last-run', {
 			key: `${streak.sessionId}\u0000${streak.subscriptionName}`,
 			sessionId: streak.sessionId,
 			sessionName: streak.sessionName,
@@ -173,6 +194,33 @@ export function deriveCueAttention(input: CueAttentionInput): CueAttentionGroup[
 			detail: describeFailureStreak(streak),
 			lastRunMs: Date.parse(streak.lastFailedAt) || undefined,
 		});
+	}
+
+	// Whatever Flows could not reach from a trigger. A step that is off is
+	// left to "switched off" below, so nothing is counted twice.
+	const byKey = new Map(input.fleetSubs.map((fs) => [fs.key, fs]));
+	const unreachable = new Set<string>();
+	const pushUnreachable = (step: CueFlowStep, detail: string) => {
+		const fleetSub = byKey.get(step.key);
+		if (!fleetSub || !step.enabled || unreachable.has(step.key)) return;
+		unreachable.add(step.key);
+		push('unreachable', {
+			key: step.key,
+			sessionId: fleetSub.ownerId,
+			sessionName: fleetSub.ownerName,
+			subscriptionName: step.subscriptionName,
+			pipelineName: step.pipelineName,
+			detail,
+			lastRunMs: step.lastRunMs,
+		});
+		for (const child of step.children) {
+			pushUnreachable(child, `runs after "${step.label}", which no trigger reaches`);
+		}
+	};
+	for (const flow of input.flows ?? []) {
+		if (flow.kind !== 'orphan') continue;
+		const reason = flow.triggerDetail ? `${flow.trigger}: ${flow.triggerDetail}` : flow.trigger;
+		for (const step of flow.steps) pushUnreachable(step, reason);
 	}
 
 	for (const fleetSub of input.fleetSubs) {
@@ -190,6 +238,8 @@ export function deriveCueAttention(input: CueAttentionInput): CueAttentionGroup[
 			push('switched-off', { ...base, detail: sub.event, lastRunMs });
 			continue;
 		}
+		// Already listed above; no trigger means no event to wait for either.
+		if (unreachable.has(fleetSub.key)) continue;
 
 		if (sub.event === 'time.once') {
 			const fireAt = sub.fire_at ? Date.parse(sub.fire_at) : NaN;

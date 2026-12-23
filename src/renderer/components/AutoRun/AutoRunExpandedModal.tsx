@@ -38,6 +38,7 @@ import {
 	AutoRunDocumentProgress,
 	AutoRunOverallProgress,
 } from './AutoRunRunProgress';
+import { STOP_BUTTON_TEXT_COLOR } from '../ui/StopTurnButton';
 
 interface AutoRunExpandedModalProps {
 	theme: Theme;
@@ -479,7 +480,9 @@ export function AutoRunExpandedModal({
 								className={`flex items-center gap-2 px-3 py-1.5 rounded text-xs transition-colors font-semibold ${stopDisabled ? 'cursor-not-allowed' : ''}`}
 								style={{
 									backgroundColor: isStopping ? theme.colors.warning : theme.colors.error,
-									color: getStatusForeground(theme.colors, isStopping ? 'warning' : 'error'),
+									color: isStopping
+										? getStatusForeground(theme.colors, 'warning')
+										: STOP_BUTTON_TEXT_COLOR,
 									border: `1px solid ${isStopping ? theme.colors.warning : theme.colors.error}`,
 									opacity: isMirroredRun ? 0.6 : 1,
 								}}

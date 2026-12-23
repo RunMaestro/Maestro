@@ -57,6 +57,8 @@ export interface DiffReviewCommandRequest {
 	compose?: boolean;
 	/** `send`: deliver without switching the agent or tab, and without the flash. */
 	background?: boolean;
+	/** File review `send`: the AI tab that takes the review. Default: a new tab. */
+	targetTab?: string;
 }
 
 /** One pending comment, as it crosses the wire. */
@@ -94,6 +96,8 @@ export interface DiffReviewCommandResult {
 	outdated?: DiffReviewCommentSummary[];
 	/** `send`: the prompt the agent received (or found in its composer). */
 	prompt?: string;
+	/** `send`: the AI tab the review went to. */
+	tabId?: string;
 }
 
 function isAction(value: unknown): value is DiffReviewCommandAction {
@@ -183,6 +187,10 @@ export function parseDiffReviewCommandRequest(
 	}
 
 	if (action === 'send') {
+		const targetTab = typeof message.targetTab === 'string' ? message.targetTab.trim() : '';
+		if (targetTab && !file) {
+			return { ok: false, error: 'diff-review send does not take a tab' };
+		}
 		return {
 			ok: true,
 			request: {
@@ -192,6 +200,7 @@ export function parseDiffReviewCommandRequest(
 				...(message.compose === true ? { compose: true } : {}),
 				// Opt-in only: a literal `true`. See `readBackgroundField`.
 				...(message.background === true ? { background: true } : {}),
+				...(targetTab ? { targetTab } : {}),
 			},
 		};
 	}
@@ -226,5 +235,6 @@ export function normalizeDiffReviewCommandResult(raw: unknown): DiffReviewComman
 		...(Array.isArray(candidate.delivered) ? { delivered: candidate.delivered } : {}),
 		...(Array.isArray(candidate.outdated) ? { outdated: candidate.outdated } : {}),
 		...(typeof candidate.prompt === 'string' ? { prompt: candidate.prompt } : {}),
+		...(typeof candidate.tabId === 'string' ? { tabId: candidate.tabId } : {}),
 	};
 }

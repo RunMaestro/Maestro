@@ -8,17 +8,31 @@
  * The weeks carry an ISO week key and durations only: no timestamps and no
  * hours of day.
  *
- * Import-free apart from shared types, so main, renderer and CLI share it.
+ * Imports only other shared modules, so main, renderer and CLI share it.
  */
 
 import type { ActivityCounts } from './activityCounters';
 import type { AgentActivityWeek } from './agentActivityWeeks';
+import { billableInputTokens, resolveAgentPricing } from './modelPricing';
 
 /** How many ISO weeks (including the current one) each submission reports. */
 export const LEADERBOARD_ACTIVITY_WEEKS = 8;
 
 /** Most providers listed in `tokenUsage.byProvider`; the site rejects more. */
 export const LEADERBOARD_MAX_PROVIDERS = 20;
+
+/**
+ * How the token counts in a submission are measured. The site keeps the larger
+ * of the stored and submitted value per column, so a correction that LOWERS a
+ * count only lands when it can tell the two apart: a higher version replaces
+ * the stored counts once, and a lower one is ignored after that. Raise this
+ * only for a change in what the counts mean.
+ *
+ * - 1 (sent without the field): raw provider counts. Codex and Grok report
+ *   cache reads inside input, so input + cache read counted each hit twice.
+ * - 2: `inputTokens` never includes cache reads, for every provider.
+ */
+export const LEADERBOARD_TOKEN_ACCOUNTING_VERSION = 2;
 
 /** Token and cost totals, as summed from `query_events`. */
 export interface TokenTotals {
@@ -37,7 +51,10 @@ export interface AgentTypeTokenTotals extends TokenTotals {
 	pricedTurns: number;
 }
 
+/** `inputTokens` here never includes cache reads, so the four counts add up. */
 export interface LeaderboardTokenUsage extends TokenTotals {
+	/** See `LEADERBOARD_TOKEN_ACCOUNTING_VERSION`. */
+	accountingVersion: number;
 	pricedTurns: number;
 	/** Per provider, most tokens first. */
 	byProvider?: Array<TokenTotals & { agentType: string }>;
@@ -75,6 +92,17 @@ function roundCounts<T extends TokenTotals & { pricedTurns: number }>(row: T): T
 	};
 }
 
+/**
+ * Take cache reads out of `inputTokens` for a provider that reports them inside
+ * it, by the same rule the Usage Dashboard and the share card use.
+ */
+function separateCacheReads<T extends AgentTypeTokenTotals>(row: T): T {
+	return {
+		...row,
+		inputTokens: billableInputTokens(row, resolveAgentPricing(undefined, row.agentType)),
+	};
+}
+
 function totalTokens(t: TokenTotals): number {
 	return t.inputTokens + t.outputTokens + t.cacheReadTokens + t.cacheCreationTokens;
 }
@@ -103,9 +131,11 @@ export function leaderboardTokenUsage(rows: AgentTypeTokenTotals[]): Leaderboard
 					row.pricedTurns,
 				].every(isCount)
 		)
+		.map(separateCacheReads)
 		.map(roundCounts);
 
 	const usage: LeaderboardTokenUsage = {
+		accountingVersion: LEADERBOARD_TOKEN_ACCOUNTING_VERSION,
 		inputTokens: 0,
 		outputTokens: 0,
 		cacheReadTokens: 0,

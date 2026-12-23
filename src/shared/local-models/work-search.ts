@@ -1,7 +1,7 @@
 /**
  * Searching past work: the wire vocabulary shared by the main-process search
  * (`src/main/local-models/work-search.ts`) and every surface that renders its
- * hits (the History panel, cross-tab search, `maestro-cli search`).
+ * hits (the History panel, Search, `maestro-cli search`).
  *
  * One request shape and one hit shape serve two modes:
  *

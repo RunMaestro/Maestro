@@ -48,6 +48,8 @@ interface BuildFeatureCommandsArgs {
 	onOpenPianola?: () => void;
 	/** Present only when Computer History can be opened here (Encore on, desktop). */
 	onOpenComputerHistory?: () => void;
+	/** Present only when the Dataview Encore Feature is on. */
+	onOpenTaskBrowser?: () => void;
 	onConfigureCue?: (session: Session) => void;
 	onOpenLastDocumentGraph?: () => void;
 	onOpenCurrentFileInGraph?: () => void;
@@ -73,6 +75,7 @@ interface BuildFeatureCommandsArgs {
 		directorNotes?: QuickAction['shortcut'];
 		openCue?: QuickAction['shortcut'];
 		computerHistory?: QuickAction['shortcut'];
+		taskBrowser?: QuickAction['shortcut'];
 		fuzzyFileSearch?: QuickAction['shortcut'];
 		editClipboardImage?: QuickAction['shortcut'];
 	};
@@ -115,6 +118,7 @@ export function buildFeatureCommands({
 	onOpenMaestroCue,
 	onOpenPianola,
 	onOpenComputerHistory,
+	onOpenTaskBrowser,
 	onConfigureCue,
 	onOpenLastDocumentGraph,
 	onOpenCurrentFileInGraph,
@@ -556,6 +560,19 @@ export function buildFeatureCommands({
 			subtext: 'Browse and search what you saw and typed across apps',
 			action: () => {
 				onOpenComputerHistory();
+				setQuickActionOpen(false);
+			},
+		});
+	}
+
+	if (onOpenTaskBrowser) {
+		commands.push({
+			id: 'task-browser',
+			label: 'Tasks',
+			shortcut: shortcuts.taskBrowser,
+			subtext: "Browse and filter the tasks in this agent's vault",
+			action: () => {
+				onOpenTaskBrowser();
 				setQuickActionOpen(false);
 			},
 		});

@@ -18,6 +18,7 @@ import { useFocusOnMount } from '../hooks/utils/useFocusAfterRender';
 import { HeaderActionButton } from './ui/HeaderActionButton';
 import { MiniBadge } from './ui/MiniBadge';
 import { ShortcutHint, shortcutSuffix } from './ui/ShortcutHint';
+import { FilterableSelect, type FilterableSelectOption } from './ui/FilterableSelect';
 import { FIXED_SHORTCUTS } from '../constants/shortcuts';
 import { trackShortcutUsage } from '../utils/shortcutTracking';
 import { isImeComposing } from '../utils/ime';
@@ -108,8 +109,9 @@ export const ReviewCommentEditor = memo(function ReviewCommentEditor({
 					border: `1px solid ${theme.colors.border}`,
 				}}
 			/>
-			<div className="flex items-center justify-end gap-2 text-xs">
-				<ShortcutHint theme={theme} keys={SAVE_KEYS} label="Save:" />
+			<div className="flex items-center gap-2 text-xs">
+				{/* The chip's own `ml-auto` would push this row to the right edge. */}
+				<ShortcutHint theme={theme} keys={SAVE_KEYS} label="Save:" className="!ml-0" />
 				<HeaderActionButton theme={theme} variant="ghost" onClick={onCancel} className="row-hover">
 					Cancel
 				</HeaderActionButton>
@@ -136,7 +138,11 @@ interface ReviewCommentCardProps {
 	onRemove: () => void;
 }
 
-/** A saved comment, rendered under the last line it covers. */
+/**
+ * A saved comment, rendered under the last line it covers. The actions follow
+ * the location instead of sitting at the right edge: in the code editor the
+ * card is as wide as the longest line, so that edge can be scrolled off screen.
+ */
 export const ReviewCommentCard = memo(function ReviewCommentCard({
 	theme,
 	location,
@@ -158,36 +164,47 @@ export const ReviewCommentCard = memo(function ReviewCommentCard({
 				style={{ color: theme.colors.accent }}
 			/>
 			<div className="flex-1 min-w-0 flex flex-col gap-0.5 select-text">
-				<span className="text-xs font-mono" style={{ color: theme.colors.textDim }}>
-					{location}
-				</span>
+				<div className="flex items-center gap-1">
+					<span className="min-w-0 text-xs font-mono" style={{ color: theme.colors.textDim }}>
+						{location}
+					</span>
+					<button
+						type="button"
+						onClick={onEdit}
+						className="p-1 rounded shrink-0 row-hover"
+						style={{ color: theme.colors.textDim }}
+						aria-label={`Edit comment on ${location}`}
+						title="Edit comment"
+					>
+						<Pencil className="w-3.5 h-3.5" />
+					</button>
+					<button
+						type="button"
+						onClick={onRemove}
+						className="p-1 rounded shrink-0 row-hover"
+						style={{ color: theme.colors.textDim }}
+						aria-label={`Remove comment on ${location}`}
+						title="Remove comment"
+					>
+						<Trash2 className="w-3.5 h-3.5" />
+					</button>
+				</div>
 				<p className="whitespace-pre-wrap break-words" style={{ color: theme.colors.textMain }}>
 					{body}
 				</p>
 			</div>
-			<button
-				type="button"
-				onClick={onEdit}
-				className="p-1 rounded row-hover"
-				style={{ color: theme.colors.textDim }}
-				aria-label={`Edit comment on ${location}`}
-				title="Edit comment"
-			>
-				<Pencil className="w-3.5 h-3.5" />
-			</button>
-			<button
-				type="button"
-				onClick={onRemove}
-				className="p-1 rounded row-hover"
-				style={{ color: theme.colors.textDim }}
-				aria-label={`Remove comment on ${location}`}
-				title="Remove comment"
-			>
-				<Trash2 className="w-3.5 h-3.5" />
-			</button>
 		</div>
 	);
 });
+
+/** The "To" dropdown of a tray whose review can go to a tab the user picks. */
+export interface ReviewTrayDestination {
+	options: FilterableSelectOption[];
+	value: string;
+	onChange: (value: string) => void;
+	/** Layer the open menu registers at, above the view that hosts the tray. */
+	layerPriority?: number;
+}
 
 interface ReviewTrayProps<C extends ReviewCommentBase> {
 	theme: Theme;
@@ -205,6 +222,10 @@ interface ReviewTrayProps<C extends ReviewCommentBase> {
 	outdatedIds: ReadonlySet<string>;
 	/** Agent the review goes to, for the button labels. */
 	targetName?: string;
+	/** Which of the agent's tabs takes the review. Left out, the tray has no dropdown. */
+	destination?: ReviewTrayDestination;
+	/** A delivery is on its way: both ways out wait for it. */
+	sending?: boolean;
 	onEdit: (comment: C) => void;
 	onRemove: (id: string) => void;
 	onDiscard: () => void;
@@ -221,6 +242,8 @@ function ReviewTrayImpl<C extends ReviewCommentBase>({
 	sendKeys,
 	outdatedIds,
 	targetName,
+	destination,
+	sending = false,
 	onEdit,
 	onRemove,
 	onDiscard,
@@ -248,7 +271,7 @@ function ReviewTrayImpl<C extends ReviewCommentBase>({
 			role="region"
 			aria-label={title}
 		>
-			<div className="flex items-center justify-between gap-2 px-6 py-2">
+			<div className="flex flex-wrap items-center justify-between gap-2 px-6 py-2">
 				<span className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
 					{title}: {count}
 					{outdatedCount > 0 && (
@@ -258,7 +281,7 @@ function ReviewTrayImpl<C extends ReviewCommentBase>({
 						</span>
 					)}
 				</span>
-				<div className="flex items-center gap-2">
+				<div className="flex flex-wrap items-center gap-2 min-w-0">
 					<HeaderActionButton
 						theme={theme}
 						variant="ghost"
@@ -278,6 +301,24 @@ function ReviewTrayImpl<C extends ReviewCommentBase>({
 							{discardArmed ? `Discard ${count}?` : 'Discard'}
 						</span>
 					</HeaderActionButton>
+					{destination && (
+						<div className="min-w-0 max-w-[14rem] flex">
+							<FilterableSelect
+								theme={theme}
+								options={destination.options}
+								value={destination.value}
+								onChange={destination.onChange}
+								prefix="To"
+								placement="above"
+								filterPlaceholder="Filter tabs..."
+								ariaLabel="Tab that takes the review"
+								title={`The tab of ${agent} that takes the review`}
+								disabled={sending}
+								testId="review-destination"
+								layerPriority={destination.layerPriority}
+							/>
+						</div>
+					)}
 					<HeaderActionButton
 						theme={theme}
 						variant="ghost"
@@ -285,7 +326,7 @@ function ReviewTrayImpl<C extends ReviewCommentBase>({
 						icon={<PencilLine />}
 						testId="review-edit-in-composer"
 						onClick={onEditInComposer}
-						disabled={nothingToSend}
+						disabled={nothingToSend || sending}
 						title={
 							nothingToSend
 								? blockedTitle
@@ -299,7 +340,7 @@ function ReviewTrayImpl<C extends ReviewCommentBase>({
 						icon={<Send />}
 						testId="review-send"
 						onClick={onSend}
-						disabled={nothingToSend}
+						disabled={nothingToSend || sending}
 						title={
 							nothingToSend
 								? blockedTitle

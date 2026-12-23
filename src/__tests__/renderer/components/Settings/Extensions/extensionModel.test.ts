@@ -119,7 +119,6 @@ describe('extensionModel first-party projection (all Encore features)', () => {
 			'sketchBook',
 			'promptLinks',
 			'crew',
-			'recall',
 			'studio',
 			'ompWorkbench',
 		]);

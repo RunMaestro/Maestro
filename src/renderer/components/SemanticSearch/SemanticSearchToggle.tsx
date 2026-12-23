@@ -3,7 +3,7 @@
  * search by meaning.
  *
  * Both search surfaces that offer a semantic mode (the History panel's filter
- * and cross-tab search) draw this one control, so the mode reads as the same
+ * and Search) draw this one control, so the mode reads as the same
  * feature in both. A surface renders it ONLY while `useSemanticSearchReady()`
  * is true: a toggle for a model that is not downloaded would switch the user
  * into a mode that can only answer with a refusal.
