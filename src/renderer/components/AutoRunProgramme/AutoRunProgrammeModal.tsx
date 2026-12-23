@@ -67,6 +67,8 @@ import {
 	PROGRAMME_SERIF,
 	PROGRAMME_SMALL_CAPS_TRACKING,
 	PROGRAMME_STAGE_ART,
+	PROGRAMME_STRONG_WEIGHT,
+	PROGRAMME_TEXT_WEIGHT,
 	programmeFooter,
 	programmeSubLine,
 } from './programmeStyle';
@@ -77,18 +79,18 @@ export interface AutoRunProgrammeModalProps {
 
 /** Acts shown before the sheet scrolls: it fits a 1440x900 window up to here. */
 const ACTS_BEFORE_SCROLL = 8;
-const ACT_ROW_HEIGHT = 34;
+const ACT_ROW_HEIGHT = 36;
 /** Acts the running order keeps in view however small the window: the stage art gives way first. */
 const ACTS_ALWAYS_SHOWN = 3;
 /** The stage art strip under the banner; it shrinks to nothing before the acts do. */
 const STAGE_ART_HEIGHT = 64;
 /** Everything on the sheet but the act rows and the notes: banner, art, head, footer, buttons. */
-const SHEET_CHROME_HEIGHT = 550;
+const SHEET_CHROME_HEIGHT = 570;
 /** Smallest sheet: the banner, the head, three acts and the footer still fit. */
 const MIN_SHEET_HEIGHT = 560;
 /** Room the notes take, estimated before they render: a heading and a few lines per passage. */
 const NOTES_HEADING_HEIGHT = 44;
-const NOTE_PASSAGE_HEIGHT = 58;
+const NOTE_PASSAGE_HEIGHT = 122;
 
 function defaultHeight(programme: AutoRunProgramme | undefined): number {
 	if (!programme) return 640;
@@ -104,18 +106,18 @@ function defaultHeight(programme: AutoRunProgramme | undefined): number {
 
 const serif: CSSProperties = { fontFamily: PROGRAMME_SERIF };
 /** The playbill's small print: mono capitals, lightly tracked so they still read. */
-const smallCaps = (fontSize = 12): CSSProperties => ({
+const smallCaps = (fontSize = 13): CSSProperties => ({
 	fontFamily: PROGRAMME_MONO,
 	fontSize,
+	fontWeight: PROGRAMME_STRONG_WEIGHT,
 	letterSpacing: `${PROGRAMME_SMALL_CAPS_TRACKING}em`,
 	textTransform: 'uppercase',
 	color: C.inkSoft,
 });
 
-/** Card stock: a sheen at the top, a faint laid line, and a deeper tone at the edge. */
+/** Card stock: a sheen at the top and a deeper tone at the edge. No texture under the type. */
 const PAPER_BACKGROUND = [
 	'radial-gradient(ellipse 120% 80% at 50% 0%, rgba(255, 255, 255, 0.35), transparent 60%)',
-	'repeating-linear-gradient(0deg, rgba(42, 20, 64, 0.025) 0 1px, transparent 1px 4px)',
 	`linear-gradient(90deg, ${C.paper}, ${C.paper} 70%, ${C.paperDeep})`,
 ].join(', ');
 
@@ -197,7 +199,7 @@ export function AutoRunProgrammeModal({ theme }: AutoRunProgrammeModalProps) {
 			showHeader={false}
 			portal
 			resizeKey="autoRunProgramme"
-			defaultSize={{ width: 640, height: defaultHeight(programme) }}
+			defaultSize={{ width: 700, height: defaultHeight(programme) }}
 			minSize={{ width: 520, height: MIN_SHEET_HEIGHT }}
 			cardClassName="rounded-md select-none overflow-hidden"
 			contentClassName="flex-1 flex flex-col min-h-0 overflow-hidden"
@@ -205,7 +207,14 @@ export function AutoRunProgrammeModal({ theme }: AutoRunProgrammeModalProps) {
 		>
 			<div
 				className="relative flex-1 flex flex-col min-h-0 p-2.5"
-				style={{ background: PAPER_BACKGROUND, color: C.ink, ...serif }}
+				style={{
+					background: PAPER_BACKGROUND,
+					color: C.ink,
+					fontWeight: PROGRAMME_TEXT_WEIGHT,
+					// Gelasio's default digits dip below the line; these stand level.
+					fontVariantNumeric: 'lining-nums',
+					...serif,
+				}}
 			>
 				<GhostIconButton
 					onClick={closeAutoRunReview}
@@ -340,6 +349,7 @@ function ProgrammeSheet({ programme }: { programme: AutoRunProgramme }) {
 					className="mt-1.5 mb-1 select-text"
 					style={{
 						fontSize: 30,
+						fontWeight: PROGRAMME_STRONG_WEIGHT,
 						lineHeight: 1.15,
 						letterSpacing: '0.04em',
 						textTransform: 'uppercase',
@@ -380,7 +390,7 @@ function ProgrammeSheet({ programme }: { programme: AutoRunProgramme }) {
 							<span className="shrink-0 w-9" style={smallCaps(13)}>
 								{act.numeral}
 							</span>
-							<span className="min-w-0 truncate" style={{ fontSize: 17, flex: '0 1 auto' }}>
+							<span className="min-w-0 truncate" style={{ fontSize: 18, flex: '0 1 auto' }}>
 								{act.name}
 							</span>
 							<span
@@ -393,7 +403,7 @@ function ProgrammeSheet({ programme }: { programme: AutoRunProgramme }) {
 							/>
 							<span
 								className="shrink-0"
-								style={{ ...smallCaps(13), letterSpacing: 0, textTransform: 'none' }}
+								style={{ ...smallCaps(14), letterSpacing: 0, textTransform: 'none' }}
 							>
 								{act.time}
 							</span>
@@ -401,7 +411,8 @@ function ProgrammeSheet({ programme }: { programme: AutoRunProgramme }) {
 								className="shrink-0 w-16 text-right"
 								style={{
 									fontFamily: PROGRAMME_MONO,
-									fontSize: 13,
+									fontSize: 14,
+									fontWeight: PROGRAMME_STRONG_WEIGHT,
 									color: act.finished ? C.ink : C.rust,
 								}}
 							>
@@ -425,7 +436,11 @@ function ProgrammeSheet({ programme }: { programme: AutoRunProgramme }) {
 							{PROGRAMME_NOTES_HEADING}
 						</p>
 						{programme.notes.map((note, index) => (
-							<p key={note.act ?? index} className="mb-2" style={{ fontSize: 15, lineHeight: 1.5 }}>
+							<p
+								key={note.act ?? index}
+								className="mb-2"
+								style={{ fontSize: 17, lineHeight: 1.55 }}
+							>
 								{note.act && (
 									<span className="mr-2" style={{ ...smallCaps(), color: C.rust }}>
 										{note.act}
@@ -438,7 +453,7 @@ function ProgrammeSheet({ programme }: { programme: AutoRunProgramme }) {
 				)}
 
 				{programme.undoneLine && (
-					<p className="italic mt-2 mb-1" style={{ fontSize: 13, lineHeight: 1.45, color: C.rust }}>
+					<p className="mt-2 mb-1" style={{ fontSize: 15, lineHeight: 1.45, color: C.rust }}>
 						{programme.undoneLine}
 					</p>
 				)}
@@ -451,7 +466,7 @@ function ProgrammeSheet({ programme }: { programme: AutoRunProgramme }) {
 				{programmeFooter(programme).map(({ label, value, detail }) => (
 					<div key={label} className="min-w-0 px-2">
 						<dt style={smallCaps()}>{label}</dt>
-						<dd className="truncate mt-0.5" style={{ fontSize: 19 }} title={value}>
+						<dd className="truncate mt-0.5" style={{ fontSize: 20 }} title={value}>
 							{value}
 						</dd>
 						{detail && (
@@ -486,7 +501,7 @@ function ProgrammeSheet({ programme }: { programme: AutoRunProgramme }) {
 				)}
 			</div>
 
-			<p className="shrink-0 text-center mt-3" style={smallCaps(11)}>
+			<p className="shrink-0 text-center mt-3" style={smallCaps(12)}>
 				{PROGRAMME_COLOPHON}
 			</p>
 		</>
@@ -520,7 +535,7 @@ function ProgrammeBanner({ programme }: { programme: AutoRunProgramme }) {
 				{programmeHeadline(programme)}
 			</p>
 			{agentLine && (
-				<p className="truncate" style={{ fontSize: 15, lineHeight: 1.35 }} title={agentLine}>
+				<p className="truncate" style={{ fontSize: 16, lineHeight: 1.35 }} title={agentLine}>
 					{agentLine}
 				</p>
 			)}

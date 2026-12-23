@@ -1,9 +1,10 @@
 /**
  * The printed programme's colours stay readable.
  *
- * Pinned: every text colour on the cream sheet clears WCAG AA (4.5:1) on both
- * paper tones it is printed over, and the banner's text clears it on each
- * outcome's fill. The small print was a 72% ink that read at under 2:1.
+ * Pinned: every text colour on the cream sheet clears WCAG AAA (7:1) on both
+ * paper tones it is printed over, and the banner's text clears AA on each
+ * outcome's fill. The small print passed AA at about 6:1 and was still reported
+ * as very hard to read, so AA is not the bar for the sheet.
  */
 
 import { describe, expect, it } from 'vitest';
@@ -17,7 +18,7 @@ import {
 describe('programme colours', () => {
 	it('every text colour reads on both paper tones', () => {
 		for (const ink of [C.ink, C.inkSoft, C.rust]) {
-			expect(isReadableOn(ink, [C.paper, C.paperDeep])).toBe(true);
+			expect(isReadableOn(ink, [C.paper, C.paperDeep], 7)).toBe(true);
 		}
 	});
 

@@ -4,8 +4,9 @@
  * runmaestro.ai (`.v3-playbill` / `.v3-leaf*` in the site's v3.css) rather
  * than the active theme's. The modal and the saved image both read this file.
  *
- * Every text colour here clears WCAG AA (4.5:1) on every paper tone it is
+ * Every text colour here clears WCAG AAA (7:1) on every paper tone it is
  * printed on; `programmeStyle.test.ts` holds it there with `isReadableOn()`.
+ * AA was not enough: thin type at reading size still looked washed out at 6:1.
  */
 import type { AutoRunProgramme, AutoRunProgrammeOutcome } from '../../../shared/autoRunProgramme';
 import { MONO_FALLBACK_STACK } from '../../../shared/fontStack';
@@ -19,23 +20,31 @@ export const PROGRAMME_STAGE_ART = stageArt;
 /** Pixel size of `PROGRAMME_STAGE_ART`, for laying it out before it decodes. */
 export const PROGRAMME_STAGE_ART_SIZE = { width: 1280, height: 420 } as const;
 
-/** Book serif for the title, act names and notes: Baskerville on macOS, the bundled Gelasio elsewhere. */
-export const PROGRAMME_SERIF =
-	'Baskerville, "Baskerville Old Face", "Big Caslon", Gelasio, Georgia, "Times New Roman", serif';
+/** The bundled webfont that leads `PROGRAMME_SERIF`; a canvas must load it by name first. */
+export const PROGRAMME_WEBFONT = 'Gelasio';
+/**
+ * Book serif for the title, act names and notes. A sturdy screen face on every
+ * platform: Baskerville's hairline strokes fade out at reading size.
+ */
+export const PROGRAMME_SERIF = `${PROGRAMME_WEBFONT}, Georgia, "Times New Roman", serif`;
 /** The small print: kickers, numerals, captions, the colophon. */
 export const PROGRAMME_MONO = MONO_FALLBACK_STACK;
+/** Weight of the act names, notes and footer values: a step over regular, so the strokes hold. */
+export const PROGRAMME_TEXT_WEIGHT = 500;
+/** Weight of the title and the small print. */
+export const PROGRAMME_STRONG_WEIGHT = 600;
 
 export const PROGRAMME_COLORS = {
 	/** Card stock, and the deeper tone it takes toward the edge. */
-	paper: '#f3e6c8',
-	paperDeep: '#e4d2a9',
+	paper: '#fbf5e6',
+	paperDeep: '#f1e6cb',
 	ink: THEATRE_COLORS.ticketInk,
-	/** Kickers, captions, numerals: a lighter ink that still reads on both paper tones. */
-	inkSoft: '#553d6b',
+	/** Kickers, captions, numerals: a shade under the ink, not a pale tint of it. */
+	inkSoft: '#3a2352',
 	/** Hairlines and the dotted leaders (never text). */
-	rule: 'rgba(42, 20, 64, 0.28)',
+	rule: 'rgba(42, 20, 64, 0.4)',
 	/** Rust: the act labels in the notes, a tally with tasks left, the undone line. */
-	rust: '#7a3b1e',
+	rust: '#6e2c10',
 	/** The gilt border round the sheet (never text). */
 	gilt: '#b8862e',
 	/** Text on the status banner. */
