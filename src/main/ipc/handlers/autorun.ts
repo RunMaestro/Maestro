@@ -65,7 +65,7 @@ function isExpectedAutorunError(error: unknown): boolean {
 		}
 	}
 	const message = error instanceof Error ? error.message : String(error);
-	return message === 'Path is not a directory' || isExpectedRemoteError(message);
+	return message === 'Path is not a directory' || isExpectedRemoteError(message.split(':', 1)[0]);
 }
 
 // Helper to create handler options with consistent context

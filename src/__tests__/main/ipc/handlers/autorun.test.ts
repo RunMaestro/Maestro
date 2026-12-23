@@ -2350,6 +2350,30 @@ describe('autorun IPC handlers', () => {
 				}
 				expect(captureException).not.toHaveBeenCalled();
 			});
+
+			it('classifies remote errors by label prefix, not pathname text', async () => {
+				const readDoc = handlers.get('autorun:readDoc');
+
+				mockReadFileRemote.mockResolvedValueOnce({
+					success: false,
+					error: 'File not found: /work/a.md',
+				});
+				const missing = await readDoc!({} as any, '/work', 'a.md', 'ssh-remote-1');
+				expect(missing.success).toBe(false);
+				expect(captureException).not.toHaveBeenCalled();
+
+				mockReadFileRemote.mockResolvedValueOnce({
+					success: false,
+					error: 'cat: /work/not found/a.md: Too many levels of symbolic links',
+				});
+				const rawError = await readDoc!({} as any, '/work/not found', 'a.md', 'ssh-remote-1');
+				expect(rawError.success).toBe(false);
+				expect(captureException).toHaveBeenCalledTimes(1);
+				expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
+					context: '[AutoRun]',
+					operation: 'readDoc',
+				});
+			});
 		});
 	});
 });
