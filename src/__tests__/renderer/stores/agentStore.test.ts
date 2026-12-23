@@ -1825,6 +1825,39 @@ describe('agentStore', () => {
 			});
 		});
 
+		it('treats a detached slash command the same way: no secrets out, the handoff kept', async () => {
+			const pendingProviderHandoff: AITab['pendingProviderHandoff'] = {
+				fromProvider: 'codex',
+				toProvider: 'claude-code',
+				context: '# For the tab itself',
+			};
+			seedTabSession({ agentSessionId: 'existing-conv-id', pendingProviderHandoff });
+
+			await processItem(
+				{
+					tabId: 'tab-1',
+					type: 'command',
+					command: '/login',
+					commandArgs: 'password: hunter2hunter2',
+					text: undefined,
+					agentContext: 'User: earlier',
+					detachedSession: true,
+				},
+				{
+					...defaultDeps,
+					customAICommands: [
+						{ id: 'login', command: '/login', description: 'Log in', prompt: 'Log in. $ARGUMENTS' },
+					],
+				}
+			);
+
+			const spawned = mockSpawn.mock.calls[0][0];
+			expect(spawned.agentSessionId).toBeUndefined();
+			expect(spawned.prompt).toMatch(/User: earlier[\s\S]*Log in\./);
+			expect(spawned.prompt).not.toMatch(/hunter2|For the tab itself/);
+			expect(getSession().aiTabs[0].pendingProviderHandoff).toEqual(pendingProviderHandoff);
+		});
+
 		it('prepends and clears the tab pendingMergedContext (session recovery sent while queued)', async () => {
 			seedTabSession({ pendingMergedContext: '# Prior Conversation' });
 

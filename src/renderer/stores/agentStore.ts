@@ -1256,16 +1256,23 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					// commands carry prior thread context just like normal messages. Native
 					// Grok commands stay outside this branch so they reach Grok verbatim.
 					const baseCommandPrompt = prependNewSessionMessageOnFirstTurn(
-						withTurnAgentText(substitutedPrompt, { agentContext: item.agentContext }),
+						withTurnAgentText(
+							// Without secrets, like a detached message above.
+							item.detachedSession ? redactForModel(substitutedPrompt).text : substitutedPrompt,
+							{ agentContext: item.agentContext }
+						),
 						session.newSessionMessage,
 						tabAgentSessionId
 					);
-					const commandHandoff = takePendingProviderHandoff(
-						sessionId,
-						targetTab.id,
-						session.toolType,
-						baseCommandPrompt
-					);
+					// Context waiting for the tab's own model stays for the tab's own model.
+					const commandHandoff = item.detachedSession
+						? { prompt: baseCommandPrompt, claimed: undefined }
+						: takePendingProviderHandoff(
+								sessionId,
+								targetTab.id,
+								session.toolType,
+								baseCommandPrompt
+							);
 					claimedProviderHandoff = commandHandoff.claimed;
 					const effectiveCommandPrompt = appendAgentNotes(commandHandoff.prompt, item.agentNotes);
 
