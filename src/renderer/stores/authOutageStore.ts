@@ -23,6 +23,7 @@
 import { create } from 'zustand';
 
 import { providerAuthKey, type ProviderAuthKey } from '../../shared/providerAuthIdentity';
+import { pairedStationRemoteIdOf } from '../../shared/executionTarget';
 import { logger } from '../utils/logger';
 import { useSessionStore, selectSessionById } from './sessionStore';
 import { useAgentStore } from './agentStore';
@@ -52,7 +53,7 @@ export interface AuthOutage {
 	providerKey: ProviderAuthKey;
 	/** Agent id (e.g. `claude-code`) whose credentials expired. */
 	toolType: string;
-	/** SSH remote whose credential store expired, when the agents run remotely. */
+	/** Remote (SSH, or a paired station) whose credentials expired, when the agents run there. */
 	sshRemoteId?: string;
 	/** The provider's own error text from the first failure. */
 	message: string;
@@ -108,6 +109,23 @@ export const selectAuthOutage =
 	(key: ProviderAuthKey | null | undefined) => (s: AuthOutageState) =>
 		key ? (s.outages[key] ?? null) : null;
 
+/** The fields that say which machine holds an agent's credentials. */
+type CredentialHostFields = Pick<Session, 'sshRemoteId' | 'sessionSshRemoteConfig' | 'liftedTo'>;
+
+/**
+ * The remote whose credential store an agent uses, or undefined for this computer. An agent on a
+ * paired station carries no SSH config, so its station is asked first: read as local, its failure
+ * would join the outage of this computer's own agents.
+ */
+function credentialRemoteId(session: CredentialHostFields): string | undefined {
+	const remoteId =
+		pairedStationRemoteIdOf(session) ??
+		(session.sessionSshRemoteConfig?.enabled
+			? session.sessionSshRemoteConfig.remoteId
+			: session.sshRemoteId);
+	return remoteId ?? undefined;
+}
+
 /**
  * Resolve the credential store an agent authenticates against.
  *
@@ -116,12 +134,9 @@ export const selectAuthOutage =
  * failed locally must not be grouped with one that failed on a remote host.
  */
 export function providerKeyForSession(
-	session: Pick<Session, 'toolType' | 'sshRemoteId' | 'sessionSshRemoteConfig'>
+	session: Pick<Session, 'toolType'> & CredentialHostFields
 ): ProviderAuthKey {
-	const sshRemoteId = session.sessionSshRemoteConfig?.enabled
-		? session.sessionSshRemoteConfig.remoteId
-		: session.sshRemoteId;
-	return providerAuthKey(session.toolType, sshRemoteId);
+	return providerAuthKey(session.toolType, credentialRemoteId(session));
 }
 
 // ============================================================================
@@ -207,14 +222,10 @@ export function reportAuthFailure({
 		return { opened: false, providerKey: key };
 	}
 
-	const sshRemoteId = session.sessionSshRemoteConfig?.enabled
-		? session.sessionSshRemoteConfig.remoteId
-		: session.sshRemoteId;
-
 	useAuthOutageStore.getState().setOutage(key, {
 		providerKey: key,
 		toolType: session.toolType,
-		sshRemoteId: sshRemoteId ?? undefined,
+		sshRemoteId: credentialRemoteId(session),
 		message,
 		startedAt: Date.now(),
 		blocked: withBlockedTab([], sessionId, tabId),
@@ -266,14 +277,10 @@ export function startManualReauth(sessionId: string): { providerKey: ProviderAut
 		return { providerKey: key };
 	}
 
-	const sshRemoteId = session.sessionSshRemoteConfig?.enabled
-		? session.sessionSshRemoteConfig.remoteId
-		: session.sshRemoteId;
-
 	useAuthOutageStore.getState().setOutage(key, {
 		providerKey: key,
 		toolType: session.toolType,
-		sshRemoteId: sshRemoteId ?? undefined,
+		sshRemoteId: credentialRemoteId(session),
 		message: '',
 		startedAt: Date.now(),
 		blocked: [{ sessionId, tabIds: [] }],

@@ -250,6 +250,7 @@ export type ReauthHost = Pick<
 	| 'sessionSshRemoteConfig'
 	| 'sshRemoteId'
 	| 'remoteCwd'
+	| 'liftedTo'
 >;
 
 /**

@@ -27,6 +27,8 @@ import { findLiftedAgent, readLiftedTo } from '../../shared/maestro-lib/agents/l
 import { liveTurnKey } from '../../shared/maestro-lib/client/live-turn';
 import type { MirrorPush } from '../../shared/maestro-lib/client/peer-mirror';
 import type { Session } from '../types';
+import { reportAuthFailure } from '../stores/authOutageStore';
+import { useModalStore } from '../stores/modalStore';
 import { usePeerMirrorStore } from '../stores/peerMirrorStore';
 import {
 	captureToolActivity,
@@ -263,6 +265,33 @@ function noteHostConnected(sessionId: string, connected: boolean): void {
 	}
 }
 
+/** When the host raised the sign-in failure last reported for a tab, by record id and tab id. */
+const reportedAuthFailures = new Map<string, Map<string, number>>();
+
+/**
+ * Open the sign-in dialog for a tab whose turn just failed on the host's expired credentials, as
+ * `useAgentErrorListener` does for a turn that ran here. `next` holds a tab error `before` did not
+ * only for a failure reported live: an old one in a transcript that loads raises no tab error
+ * (`hostedTabError()`). A reconnect can report the same live failure again, under a new entry id;
+ * its own time tells it apart from a later one.
+ */
+function reportHostedAuthFailures(before: Session, next: Session): void {
+	for (const tab of next.aiTabs) {
+		const error = tab.agentError;
+		if (error?.type !== 'auth_expired') continue;
+		if (before.aiTabs.find((old) => old.id === tab.id)?.agentError === error) continue;
+		const reported = reportedAuthFailures.get(next.id) ?? new Map<string, number>();
+		if (reported.get(tab.id) === error.timestamp) continue;
+		reportedAuthFailures.set(next.id, reported.set(tab.id, error.timestamp));
+		const { opened, providerKey } = reportAuthFailure({
+			sessionId: next.id,
+			message: error.message,
+			tabId: tab.id,
+		});
+		if (opened && providerKey) useModalStore.getState().openModal('reauth', { providerKey });
+	}
+}
+
 /** Records already released since hosted agents were switched off (see `releaseHostedSession()`). */
 const released = new Set<string>();
 
@@ -349,6 +378,7 @@ export function syncHostedAgents(): void {
 			updateSessionWith(session.id, (current) =>
 				current === session ? next : projectHostedSession(current, input)
 			);
+			if (!readOnlyProjection) reportHostedAuthFailures(session, next);
 		}
 		// A background tab's saved transcript, read when a turn's own entries are not here yet.
 		const slotOf = (tabId: string) =>
@@ -398,6 +428,9 @@ export function syncHostedAgents(): void {
 	// ...and of what the pending-tab path keeps for its tabs (R28).
 	pruneHostedTabBooks(sessions);
 	for (const id of hostConnected.keys()) if (!hostedIds.has(id)) hostConnected.delete(id);
+	for (const id of reportedAuthFailures.keys()) {
+		if (!sessions.some((session) => session.id === id)) reportedAuthFailures.delete(id);
+	}
 }
 
 /**

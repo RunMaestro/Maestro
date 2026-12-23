@@ -1,13 +1,15 @@
 import React from 'react';
 import { render as rtlRender, screen, act } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ReauthModal } from '../../../renderer/components/ReauthModal';
 import type { AuthOutage } from '../../../renderer/stores/authOutageStore';
 import { providerAuthKey } from '../../../shared/providerAuthIdentity';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
-import { createMockSession } from '../../helpers/mockSession';
+import { createMockSession, pairedStationFields } from '../../helpers/mockSession';
 import { mockTheme } from '../../helpers/mockTheme';
+import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
+import { createMirroredPeer } from '../../../shared/maestro-lib/client/peer-mirror';
 
 function createOutage(overrides: Partial<AuthOutage> = {}): AuthOutage {
 	const toolType = overrides.toolType ?? 'claude-code';
@@ -48,6 +50,7 @@ const mockSpawnTerminalTab = vi.fn();
 const mockWrite = vi.fn();
 const mockKill = vi.fn();
 const mockGetCustomEnvVars = vi.fn();
+const mockCheckCodexSignIn = vi.fn();
 let dataHandler: ((sessionId: string, data: string) => void) | undefined;
 
 async function flushSpawn() {
@@ -64,6 +67,7 @@ beforeEach(() => {
 	mockWrite.mockResolvedValue(true);
 	mockKill.mockResolvedValue(true);
 	mockGetCustomEnvVars.mockResolvedValue({});
+	mockCheckCodexSignIn.mockResolvedValue({ authState: 'unauthenticated' });
 	useSettingsStore.setState({ shellEnvVars: {} } as never);
 
 	const maestro = (window as any).maestro;
@@ -71,6 +75,7 @@ beforeEach(() => {
 	maestro.process.write = mockWrite;
 	maestro.process.kill = mockKill;
 	maestro.agents.getCustomEnvVars = mockGetCustomEnvVars;
+	maestro.agents.checkCodexSignIn = mockCheckCodexSignIn;
 	maestro.process.onExit = vi.fn(() => () => {});
 	maestro.process.onData = vi.fn((handler: (sessionId: string, data: string) => void) => {
 		dataHandler = handler;
@@ -127,5 +132,64 @@ describe('ReauthModal PTY lifecycle and SSH routing safety', () => {
 			remoteId: 'remote-1',
 			workingDirOverride: '/srv/project',
 		});
+	});
+});
+
+// An agent on a paired station has no SSH config, so it once read as a local agent: the dialog
+// checked and replaced the sign-in of the computer it was opened on.
+describe('ReauthModal for an agent on a paired station', () => {
+	const paired = (overrides = {}) =>
+		createMockSession({
+			id: 'sess-1',
+			toolType: 'codex',
+			...pairedStationFields(),
+			...overrides,
+		});
+	const show = (session = paired(), outage = {}) =>
+		render(
+			<ReauthModal
+				theme={mockTheme}
+				outage={createOutage({ toolType: 'codex', ...outage })}
+				session={session}
+				onClose={vi.fn()}
+			/>
+		);
+
+	beforeEach(() => {
+		usePeerMirrorStore
+			.getState()
+			.hydrate([
+				createMirroredPeer({ peerId: 'station', remoteId: 'paired:st1', name: 'Studio Mac' }),
+			]);
+	});
+	afterEach(() => usePeerMirrorStore.getState().reset());
+
+	it.each(['failure', 'user'] as const)(
+		'starts no shell and checks no sign-in here (opened by a %s)',
+		async (initiatedBy) => {
+			show(paired(), { initiatedBy });
+			await flushSpawn();
+			expect(mockCheckCodexSignIn).not.toHaveBeenCalled();
+			expect(mockSpawnTerminalTab).not.toHaveBeenCalled();
+			expect(screen.queryByTestId('xterm-mock')).toBeNull();
+		}
+	);
+
+	it('names the host and the command to run there', async () => {
+		show();
+		await flushSpawn();
+		expect(screen.getByTestId('reauth-host-command').textContent).toContain('Studio Mac');
+		expect(screen.getByTestId('reauth-host-command').textContent).toContain(
+			'codex login --device-auth'
+		);
+	});
+
+	it('does not read the credentials of this computer as those of the host', async () => {
+		useSettingsStore.setState({ shellEnvVars: { OPENAI_API_KEY: 'viewer-key' } } as never);
+		mockGetCustomEnvVars.mockResolvedValue({ OPENAI_API_KEY: 'viewer-key' });
+		show();
+		await flushSpawn();
+		expect(screen.queryByTestId('reauth-login-blocked')).toBeNull();
+		expect(screen.getByTestId('reauth-host-command')).toBeTruthy();
 	});
 });

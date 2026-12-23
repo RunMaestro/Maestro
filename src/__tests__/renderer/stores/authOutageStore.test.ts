@@ -16,7 +16,7 @@ import {
 	useAuthOutageStore,
 } from '../../../renderer/stores/authOutageStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
-import { createMockSession } from '../../helpers/mockSession';
+import { createMockSession, pairedStationFields } from '../../helpers/mockSession';
 import type { Session } from '../../../renderer/types';
 
 const clearAgentError = vi.fn();
@@ -70,6 +70,16 @@ describe('providerKeyForSession', () => {
 		expect(providerKeyForSession(remote)).not.toBe(providerKeyForSession(agent({ id: 'l' })));
 	});
 
+	// A paired station has no SSH config, and its accounts are its own.
+	it('keys an agent on a paired station by that station, not by the local install', () => {
+		const onStation = (id: string, remoteId: string) =>
+			agent({ id, toolType: 'codex', ...pairedStationFields(remoteId) });
+		const key = providerKeyForSession(onStation('p', 'paired:st1'));
+		expect(key).not.toBe(providerKeyForSession(agent({ id: 'l', toolType: 'codex' })));
+		expect(key).not.toBe(providerKeyForSession(onStation('q', 'paired:st2')));
+		expect(key).toBe(providerKeyForSession(onStation('r', 'paired:st1')));
+	});
+
 	it('ignores a disabled SSH config', () => {
 		const disabled = agent({
 			id: 'd',
@@ -107,6 +117,20 @@ describe('reportAuthFailure', () => {
 
 		expect(reportAuthFailure({ sessionId: 'a', message: 'x' }).opened).toBe(true);
 		expect(reportAuthFailure({ sessionId: 'b', message: 'x' }).opened).toBe(true);
+	});
+
+	it('never joins a paired station failure to the outage of the local install', () => {
+		seed([
+			agent({ id: 'local', toolType: 'codex' }),
+			agent({ id: 'hosted', toolType: 'codex', ...pairedStationFields('paired:st1') }),
+		]);
+		reportAuthFailure({ sessionId: 'local', message: 'x' });
+		const { opened, providerKey } = reportAuthFailure({ sessionId: 'hosted', message: 'x' });
+
+		expect(opened).toBe(true);
+		const { outages } = useAuthOutageStore.getState();
+		expect(outages[providerKey!].sshRemoteId).toBe('paired:st1');
+		expect(outages['codex'].blocked.map((b) => b.sessionId)).toEqual(['local']);
 	});
 
 	it('records each failing tab of the same agent', () => {

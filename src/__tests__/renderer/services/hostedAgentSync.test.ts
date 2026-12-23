@@ -17,6 +17,10 @@ import { useAutoRunSteeringStore } from '../../../renderer/stores/autoRunSteerin
 import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { useAuthOutageStore } from '../../../renderer/stores/authOutageStore';
+import { useModalStore } from '../../../renderer/stores/modalStore';
+import type { AgentError } from '../../../renderer/types';
+import { liveTurnKey } from '../../../shared/maestro-lib/client/live-turn';
 import {
 	createMirroredPeer,
 	replacePeerAgents,
@@ -139,6 +143,98 @@ describe('hostedAgentSync', () => {
 		useSessionStore.setState({ sessions: [] });
 		syncHostedAgents();
 		expect(nextHostHandOverDeadline()).toBeUndefined();
+	});
+
+	describe('a sign-in failure on the host', () => {
+		const authError = (timestamp = 5): AgentError => ({
+			type: 'auth_expired',
+			message: 'Please log out and sign in again.',
+			recoverable: true,
+			agentId: 'claude-code',
+			timestamp,
+		});
+		const errorEntry = (id: string, error = authError()) => ({
+			id,
+			timestamp: error.timestamp,
+			source: 'error' as const,
+			text: error.message,
+			agentError: error,
+		});
+		/** The host's running turn reports `entries` live. */
+		const reportLive = (entries: ReturnType<typeof errorEntry>[]) => {
+			hydrateHost('busy');
+			usePeerMirrorStore.setState((state) => ({
+				peers: {
+					...state.peers,
+					box: {
+						...state.peers.box,
+						liveTurns: { [liveTurnKey('h1', 't1')]: { startedAt: 1, entries, busy: true } },
+					},
+				},
+			}));
+		};
+		const reauthOpen = () => useModalStore.getState().isOpen('reauth');
+		const dismiss = () => {
+			useAuthOutageStore.setState({ outages: {} });
+			useModalStore.getState().closeModal('reauth');
+		};
+
+		beforeEach(() => {
+			dismiss();
+			useSessionStore.setState({ sessions: [row()], activeSessionId: 'other' });
+		});
+		afterEach(dismiss);
+
+		it('opens the sign-in dialog, with the tab that failed on its roster', () => {
+			reportLive([errorEntry('live-1')]);
+			syncHostedAgents();
+			expect(reauthOpen()).toBe(true);
+			const [outage] = Object.values(useAuthOutageStore.getState().outages);
+			expect(outage.blocked).toEqual([{ sessionId: 'row', tabIds: ['t1'] }]);
+		});
+
+		it('opens it once for one failure, also when the host repeats it after a reconnect', () => {
+			reportLive([errorEntry('live-1')]);
+			syncHostedAgents();
+			dismiss();
+			syncHostedAgents();
+			reportLive([errorEntry('live-1-again')]);
+			syncHostedAgents();
+			expect(reauthOpen()).toBe(false);
+
+			// The next turn fails too: that is a new failure.
+			reportLive([errorEntry('live-2', authError(9))]);
+			syncHostedAgents();
+			expect(reauthOpen()).toBe(true);
+		});
+
+		it('opens nothing for an old failure in a transcript that loads', async () => {
+			transcript.mockResolvedValue([errorEntry('saved')]);
+			useSessionStore.setState({ activeSessionId: 'row' });
+			hydrateHost('idle');
+			syncHostedAgents();
+			await flush();
+			syncHostedAgents();
+			expect(useSessionStore.getState().sessions[0].aiTabs[0].logs.map((e) => e.id)).toEqual([
+				'saved',
+			]);
+			expect(reauthOpen()).toBe(false);
+			expect(useAuthOutageStore.getState().outages).toEqual({});
+		});
+
+		it('opens nothing for another kind of failure', () => {
+			reportLive([errorEntry('live-1', { ...authError(), type: 'rate_limited' })]);
+			syncHostedAgents();
+			expect(reauthOpen()).toBe(false);
+		});
+
+		it('leaves the dialog to the main window', async () => {
+			const stop = startHostedAgentSync({ readOnlyProjection: true });
+			act(() => reportLive([errorEntry('live-1')]));
+			await flush();
+			expect(reauthOpen()).toBe(false);
+			stop();
+		});
 	});
 
 	it('does not read a tab nobody looks at', () => {

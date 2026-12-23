@@ -64,6 +64,7 @@ import {
 import {
 	isPairedStationRemoteId,
 	isPairedStationSession,
+	isProcessOfAgent,
 	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
 } from '../../../shared/executionTarget';
 import { statelessHelperOfProcess } from '../../../shared/maestro-lib/agents/hosted-launch';
@@ -386,7 +387,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 			(session) =>
 				!!session &&
 				typeof session.id === 'string' &&
-				(processSessionId === session.id || processSessionId.startsWith(`${session.id}-`)) &&
+				isProcessOfAgent(processSessionId, session.id) &&
 				isPairedStationSession(session)
 		);
 	};

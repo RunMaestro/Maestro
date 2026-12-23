@@ -81,7 +81,9 @@ import {
 } from './sessionStore';
 import { notifyToast } from './notificationStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from './agentStore';
-import type { AgentError, LogEntry, QueuedItem } from '../types';
+import type { AgentError, LogEntry, QueuedItem, Session } from '../types';
+import { failedHostedTurnItem } from '../services/hostedLinkLoss';
+import { hostedTargetOf } from '../services/hostedTurns';
 import { runningTurnMessageIndex, userTurnSpan } from '../../shared/maestro-lib/agents/rules';
 import { registerBatchResumer, getBatchResumer } from '../services/batchResumer';
 import { isSshTransportError } from './sshOutageStore';
@@ -1602,6 +1604,11 @@ async function replayPersistedSnapshot(
 	logger.info(`[retry] No dispatch snapshot to replay ${REPLAY_REASON_LABELS[reason]}`, undefined, {
 		key,
 	});
+	notifyNothingToResend(sessionId, tabId);
+}
+
+/** Say that a turn could not be sent again, naming the message when the tab still shows it. */
+function notifyNothingToResend(sessionId: string, tabId: string): void {
 	const lastPrompt = lastUserPromptFor(sessionId, tabId);
 	notifyToast({
 		color: 'yellow',
@@ -1614,17 +1621,48 @@ async function replayPersistedSnapshot(
 }
 
 /**
+ * Replay a hosted agent's failed turn on its host. The message comes from the host's transcript: a
+ * snapshot found here is of an older turn (a message kept while the host was away, or one from
+ * before the agent moved), so it is dropped, never sent.
+ */
+async function replayOnHost(session: Session, tabId: string, reason: ReplayReason): Promise<void> {
+	const key = keyFor(session.id, tabId);
+	snapshots.delete(key);
+	void forgetPersistedSnapshot(key);
+	const item = await failedHostedTurnItem(session, tabId);
+	if (!item) {
+		logger.info(
+			`[retry] No failed turn on the host to replay ${REPLAY_REASON_LABELS[reason]}`,
+			undefined,
+			{
+				key,
+			}
+		);
+		notifyNothingToResend(session.id, tabId);
+		return;
+	}
+	dispatchReplay(session.id, item, getDispatchDeps() ?? EMPTY_DISPATCH_DEPS, key, reason);
+}
+
+/**
  * Replay the failed turns for `tabIds` after re-authentication or provider CLI install.
  * In-memory snapshots dispatch synchronously; missing ones fall back to persisted snapshots.
+ * A hosted agent's turns run on its host, from the host's own record of them.
  */
 export function replayAfterAuth(
 	sessionId: string,
 	tabIds: string[],
 	reason: ReplayReason = 'auth'
 ): void {
+	const session = getSessionById(sessionId);
+	const hosted = session && hostedTargetOf(session) ? session : undefined;
 	for (const tabId of tabIds) {
 		const key = keyFor(sessionId, tabId);
 		removeEntry(key);
+		if (hosted) {
+			void replayOnHost(hosted, tabId, reason);
+			continue;
+		}
 
 		const snapshot = snapshots.get(key);
 		if (!snapshot) {

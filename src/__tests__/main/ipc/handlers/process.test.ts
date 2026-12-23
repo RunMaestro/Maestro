@@ -3465,6 +3465,28 @@ describe('process IPC handlers', () => {
 			});
 		});
 
+		// The login and install dialogs put a word before the agent id in their process ids.
+		it.each(['reauth-', 'install-', ''])(
+			'refuses the "%s" shell of an agent on a paired station',
+			async (prefix) => {
+				const session = (id: string, liftedTo?: unknown) => ({ id, name: id, liftedTo });
+				setSessions([
+					session('hosted-1', { peer: 'st', agentId: 'h1', at: 1, hostRemoteId: 'paired:st1' }),
+					session('local-1'),
+				]);
+				mockProcessManager.spawnTerminalTab.mockReturnValue({ pid: 5000, success: true });
+				const spawnTab = (id: string) =>
+					handlers.get('process:spawnTerminalTab')!({} as any, {
+						sessionId: `${prefix}${id}-terminal-x`,
+						cwd: '/local/project',
+					});
+
+				await expect(spawnTab('hosted-1')).rejects.toThrow('paired Zero-SSH');
+				expect(mockProcessManager.spawnTerminalTab).not.toHaveBeenCalled();
+				await expect(spawnTab('local-1')).resolves.toMatchObject({ success: true });
+			}
+		);
+
 		it('should spawn local terminal when no SSH config is provided', async () => {
 			mockProcessManager.spawnTerminalTab.mockReturnValue({ pid: 5000, success: true });
 
