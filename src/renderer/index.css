@@ -1194,6 +1194,22 @@ svg.wand-profiling-active {
 	fill: none;
 }
 
+/* Keep all seven Cue labels and the Safety count at the modal minimum. */
+.cue-tabs {
+	container: cue-tabs / inline-size;
+}
+
+@container cue-tabs (max-width: 58rem) {
+	.cue-tabs [role='tab'] {
+		flex-grow: 1;
+		padding-inline: 0.375rem;
+	}
+
+	.cue-tabs [role='tab'] > svg {
+		display: none;
+	}
+}
+
 /* Reduced motion preference - accessibility best practice */
 /* ==========================================
    Header Bar Container Queries

@@ -27,6 +27,9 @@ import type { Theme } from '../../types';
 import { ToggleSwitchTrack } from '../ui/ToggleSwitch';
 import { EscCloseButton } from '../ui/EscCloseButton';
 import { CountBadge } from '../ui/CountBadge';
+import { MODAL_TAB_CLASS, modalTabStyle } from '../ui/ModalTabStrip';
+import { useScrollIntoView } from '../../hooks/ui/useScrollIntoView';
+import { readableTextOn, transparentize } from '../../../shared/colorContrast';
 import { CUE_COLOR } from '../../../shared/cue-pipeline-types';
 import { CueSafetyHeaderPill } from './CueSafetyHeaderPill';
 
@@ -104,6 +107,12 @@ function CueModalHeaderInner({
 	safetyAttentionCount = 0,
 	safetyAttentionCritical = false,
 }: CueModalHeaderProps) {
+	const tabRefs = useScrollIntoView<HTMLButtonElement>(
+		true,
+		CUE_MODAL_TAB_IDS.indexOf(activeTab),
+		TABS.length,
+		'auto'
+	);
 	const pendingEscalationCount = (safetyEscalations ?? []).filter(
 		(e) => e.status === 'pending'
 	).length;
@@ -112,6 +121,7 @@ function CueModalHeaderInner({
 		(w) => w.revokedAt === null && (w.expiresAt === null || w.expiresAt > now)
 	).length;
 	const attentionColor = safetyAttentionCritical ? theme.colors.error : theme.colors.warning;
+	const badgeFill = transparentize(attentionColor, theme.colors.bgMain, 0.15);
 	return (
 		<div className="shrink-0">
 			{/* Title row */}
@@ -183,26 +193,24 @@ function CueModalHeaderInner({
 			<div
 				role="tablist"
 				aria-label="Maestro Cue sections"
-				className="flex items-center gap-1 px-4 py-2 border-b"
+				className="cue-tabs flex items-center gap-1 px-4 py-2 border-b overflow-x-auto"
 				style={{ borderColor: theme.colors.border }}
 			>
-				{TABS.map(({ id, label, icon: Icon }) => {
+				{TABS.map(({ id, label, icon: Icon }, index) => {
 					const isActive = activeTab === id;
 					return (
 						<button
 							key={id}
+							ref={(button) => {
+								tabRefs.current[index] = button;
+							}}
 							role="tab"
 							aria-selected={isActive}
 							onClick={() => setActiveTab(id)}
-							className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-sm transition-colors ${
-								isActive ? 'font-semibold' : ''
-							}`}
-							style={{
-								backgroundColor: isActive ? `${theme.colors.accent}20` : 'transparent',
-								color: isActive ? theme.colors.accent : theme.colors.textDim,
-							}}
+							className={`${MODAL_TAB_CLASS} flex items-center justify-center gap-1.5 px-3 py-1.5 text-sm`}
+							style={modalTabStyle(theme.colors, isActive, theme.colors.bgMain)}
 						>
-							<Icon className="w-3.5 h-3.5" />
+							<Icon className="w-3.5 h-3.5 shrink-0" />
 							{label}
 							{id === 'safety' && safetyAttentionCount > 0 ? (
 								<CountBadge
@@ -210,10 +218,11 @@ function CueModalHeaderInner({
 									theme={theme}
 									label="open safety item"
 									max={99}
+									className="leading-none"
 									style={{
-										backgroundColor: `${attentionColor}25`,
+										backgroundColor: badgeFill,
 										border: `1px solid ${attentionColor}70`,
-										color: attentionColor,
+										color: readableTextOn(attentionColor, [badgeFill]),
 									}}
 									data-testid="cue-safety-tab-badge"
 								/>
