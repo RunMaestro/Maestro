@@ -31,6 +31,13 @@ import {
 	PhoneSheetOptionRow,
 	PhoneSheetSection,
 } from '../../ui/PhoneSheetRows';
+import {
+	DaybreakModelMark,
+	DaybreakSwitchRow,
+	daybreakNameOpacity,
+} from '../../shared/CodexDaybreak';
+import { useDaybreakSwitch } from '../../../hooks/agent/useCodexDaybreak';
+import type { CodexDaybreakControl } from '../../../../shared/codexCyberAccess';
 
 export type PermissionMode = 'full' | 'standard' | 'readonly';
 
@@ -52,9 +59,10 @@ interface ComposerOptionsSheetProps {
 	onThinkingModeChange?: (mode: ThinkingMode) => void;
 	currentModel?: string;
 	availableModels: string[];
-	/** Why some models are missing from the list; drawn under it. */
-	hiddenModelsNote?: string | null;
 	onModelChange?: (model: string) => void;
+	/** Codex: the tab's Daybreak switch and per-model support, or null to draw neither. */
+	daybreak?: CodexDaybreakControl | null;
+	onDaybreakChange?: (on: boolean) => void;
 	currentEffort?: string;
 	availableEfforts: string[];
 	onEffortChange?: (effort: string) => void;
@@ -82,12 +90,14 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 	onThinkingModeChange,
 	currentModel,
 	availableModels,
-	hiddenModelsNote,
 	onModelChange,
+	daybreak,
+	onDaybreakChange,
 	currentEffort,
 	availableEfforts,
 	onEffortChange,
 }: ComposerOptionsSheetProps) {
+	const daybreakSwitch = useDaybreakSwitch(daybreak, currentModel ?? '', onDaybreakChange);
 	const [expanded, setExpanded] = useState<string | null>(null);
 	const toggle = (key: string) => setExpanded((prev) => (prev === key ? null : key));
 
@@ -225,6 +235,15 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 					theme={theme}
 					testId="composer-options-model"
 				>
+					{daybreak && (
+						<DaybreakSwitchRow
+							theme={theme}
+							on={daybreak.on}
+							onToggle={daybreakSwitch.toggle}
+							refusal={daybreakSwitch.refusal}
+							className="py-3 pl-11 pr-4"
+						/>
+					)}
 					{modelOptions.map((model) => (
 						<PhoneSheetOptionRow
 							key={model || '__default__'}
@@ -233,17 +252,10 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 							accent={theme.colors.accent}
 							onSelect={() => onModelChange(model)}
 							theme={theme}
+							trailing={<DaybreakModelMark theme={theme} control={daybreak} model={model} />}
+							labelOpacity={daybreakNameOpacity(daybreak, model)}
 						/>
 					))}
-					{hiddenModelsNote && (
-						<p
-							className="px-4 py-2 text-xs"
-							style={{ color: theme.colors.textDim }}
-							data-testid="hidden-models-note"
-						>
-							{hiddenModelsNote}
-						</p>
-					)}
 				</PhoneSheetSection>
 			)}
 		</PhoneBottomSheet>

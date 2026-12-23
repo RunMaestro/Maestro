@@ -53,6 +53,7 @@ import type {
 	QueuedItemEditPatch,
 } from '../../types';
 import type { SlashCommand } from './types';
+import type { CodexDaybreakControl } from '../../../shared/codexCyberAccess';
 import type { TabCompletionSuggestion, TabCompletionFilter } from '../../hooks';
 import type { FileNode } from '../../types/fileTree';
 import { quoteIntoAgentComposer } from '../../services/quoteIntoComposer';
@@ -309,7 +310,8 @@ export interface MainPanelContentProps {
 	currentModel?: string;
 	currentEffort?: string;
 	availableModels?: string[];
-	hiddenModelsNote?: string | null;
+	daybreak?: CodexDaybreakControl | null;
+	onDaybreakChange?: (on: boolean) => void;
 	availableEfforts?: string[];
 	onModelChange?: (model: string) => void;
 	onEffortChange?: (effort: string) => void;
@@ -476,7 +478,8 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 		currentModel,
 		currentEffort,
 		availableModels,
-		hiddenModelsNote,
+		daybreak,
+		onDaybreakChange,
 		availableEfforts,
 		onModelChange,
 		onEffortChange,
@@ -1175,7 +1178,8 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 						currentModel={currentModel}
 						currentEffort={currentEffort}
 						availableModels={availableModels}
-						hiddenModelsNote={hiddenModelsNote}
+						daybreak={daybreak}
+						onDaybreakChange={onDaybreakChange}
 						availableEfforts={availableEfforts}
 						onModelChange={onModelChange}
 						onEffortChange={onEffortChange}

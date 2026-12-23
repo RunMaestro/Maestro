@@ -861,6 +861,7 @@ maestro-cli tab thinking <tab-id> sticky        # off | on | sticky | cycle
 maestro-cli tab read-only <tab-id> true         # plan mode: no file writes
 maestro-cli tab model <tab-id> opus             # "inherit" clears the override
 maestro-cli tab effort <tab-id> high            # "inherit" clears the override
+maestro-cli tab cyber-access <tab-id> off       # Codex Daybreak: off | daybreak_blue | daybreak_red | inherit
 maestro-cli tab enter-to-send <tab-id> false    # "inherit" = global setting
 
 # Move a tab in the tab bar (0-based index, or "first" / "last")
@@ -878,9 +879,11 @@ Find tab IDs with `maestro-cli session list`. `tab new` returns the new tab's ID
 
 An agent running inside Maestro gets its **own** tab ID in its system prompt (the `Tab ID` line under Session Information, from the `{{TAB_ID}}` variable), so you can just tell it "close this tab" or "rename this tab to Docs" and it will act on the right one. Every other entry in `session list` is a different live conversation, so agents are instructed never to guess a tab ID from that list.
 
-Bookmark, unread, star, and save-to-history are explicit set operations rather than toggles, so re-running a script lands on the same state either way. `tab thinking` is the one exception, and only in its `cycle` form, which advances one step the way clicking the chip does. Read the current values back with `maestro-cli tab show <tab-id>`, `maestro-cli show agent <id> --json` (field `bookmarked`), or `maestro-cli session list --json` (fields `starred`, `thinking`, `readOnly`, `model`, `effort`, `saveToHistory`, `enterToSend`, `active`).
+Bookmark, unread, star, and save-to-history are explicit set operations rather than toggles, so re-running a script lands on the same state either way. `tab thinking` is the one exception, and only in its `cycle` form, which advances one step the way clicking the chip does. Read the current values back with `maestro-cli tab show <tab-id>`, `maestro-cli show agent <id> --json` (field `bookmarked`), or `maestro-cli session list --json` (fields `starred`, `thinking`, `readOnly`, `model`, `effort`, `cyberAccessProgram`, `saveToHistory`, `enterToSend`, `active`).
 
 `model`, `effort`, and `enter-to-send` are per-tab overrides: `inherit` clears the override so the tab follows the agent's model/effort or the global `enterToSendAI` setting again. That is not the same as `false` - `tab enter-to-send <tab-id> false` pins the tab to Cmd+Enter even when the global default is Enter. Agent-wide defaults still live on `maestro-cli update-agent <id> --model/--effort`. `bookmark` also has a flag form, `maestro-cli update-agent <id> --bookmark true`, for when you are already changing other agent settings in the same call.
+
+`tab cyber-access` is the Codex Daybreak switch from the model menu, for one tab. `off` (or `standard`) runs the tab without Daybreak, and `inherit` follows the agent's Cyber Access setting again, then `daybreak = true` in its `config.toml`. Not every model supports Daybreak: `maestro-cli show agent <id> --json` lists each model of the account under `codexModels` with a `daybreak` flag. Unlike the menu, `tab model` never changes Daybreak for you. Both verbs print a warning (`codexModelWarning` in `--json`) when Codex would refuse the resulting pair.
 
 ### Listing Resources
 

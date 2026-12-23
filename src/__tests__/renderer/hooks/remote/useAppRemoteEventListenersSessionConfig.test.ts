@@ -305,6 +305,33 @@ describe('maestro:remoteUpdateSessionConfig with a tabId', () => {
 		expect(updated.aiTabs[1].enterToSend).toBeUndefined();
 	});
 
+	it('writes and clears the Codex Cyber Access override of one tab', async () => {
+		const sessions = [{ ...twoTabSession(), toolType: 'codex' as const }];
+		const { setSessions } = setup(sessions);
+
+		dispatchPatch('session-1', { tabId: 'tab-2', cyberAccessProgram: 'standard' });
+		await flush();
+		const written = applyUpdate(setSessions, sessions);
+		expect(written[0].aiTabs[1].cyberAccessProgram).toBe('standard');
+		expect(written[0].aiTabs[0].cyberAccessProgram).toBeUndefined();
+	});
+
+	it('rejects a Cyber Access program on another provider', async () => {
+		const { setSessions } = setup([{ ...twoTabSession(), toolType: 'claude-code' as const }]);
+		dispatchPatch('session-1', { tabId: 'tab-2', cyberAccessProgram: 'standard' });
+		await flush();
+		expect(setSessions).not.toHaveBeenCalled();
+		expect(ack).toHaveBeenLastCalledWith('ch', expect.objectContaining({ success: false }));
+	});
+
+	it('rejects an unknown Cyber Access program', async () => {
+		const { setSessions } = setup([{ ...twoTabSession(), toolType: 'codex' as const }]);
+		dispatchPatch('session-1', { tabId: 'tab-2', cyberAccessProgram: 'daybreak_green' });
+		await flush();
+		expect(setSessions).not.toHaveBeenCalled();
+		expect(ack).toHaveBeenLastCalledWith('ch', expect.objectContaining({ success: false }));
+	});
+
 	it('rejects a wrongly-typed tab value instead of persisting it', async () => {
 		const { setSessions } = setup([twoTabSession()]);
 

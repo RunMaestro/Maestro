@@ -35,6 +35,7 @@ import { addStagedImageIfUnique } from '../utils/stagedImages';
 import { formatTerminalCwd } from '../utils/terminalPath';
 import { ComposerOptionsSheet } from './ComposerOptionsSheet';
 import { ModelEffortPills } from './ModelEffortPills';
+import type { CodexDaybreakControl } from '../../../../shared/codexCyberAccess';
 
 interface ToolbarControlsProps {
 	session: Session;
@@ -64,7 +65,8 @@ interface ToolbarControlsProps {
 	currentModel?: string;
 	currentEffort?: string;
 	availableModels: string[];
-	hiddenModelsNote?: string | null;
+	daybreak?: CodexDaybreakControl | null;
+	onDaybreakChange?: (on: boolean) => void;
 	availableEfforts: string[];
 	onModelChange?: (model: string) => void;
 	onEffortChange?: (effort: string) => void;
@@ -108,7 +110,8 @@ export const ToolbarControls = memo(function ToolbarControls({
 	currentModel,
 	currentEffort,
 	availableModels,
-	hiddenModelsNote,
+	daybreak,
+	onDaybreakChange,
 	availableEfforts,
 	onModelChange,
 	onEffortChange,
@@ -363,7 +366,8 @@ export const ToolbarControls = memo(function ToolbarControls({
 						onThinkingModeChange={onToggleTabShowThinking ? handleThinkingModeChange : undefined}
 						currentModel={currentModel}
 						availableModels={availableModels}
-						hiddenModelsNote={hiddenModelsNote}
+						daybreak={daybreak}
+						onDaybreakChange={onDaybreakChange}
 						onModelChange={onModelChange}
 						currentEffort={currentEffort}
 						availableEfforts={availableEfforts}
@@ -439,7 +443,8 @@ export const ToolbarControls = memo(function ToolbarControls({
 					currentModel={currentModel}
 					currentEffort={currentEffort}
 					availableModels={availableModels}
-					hiddenModelsNote={hiddenModelsNote}
+					daybreak={daybreak}
+					onDaybreakChange={onDaybreakChange}
 					availableEfforts={availableEfforts}
 					onModelChange={onModelChange}
 					onEffortChange={onEffortChange}

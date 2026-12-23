@@ -39,6 +39,8 @@ import {
 import { usePersistedToggle } from '../../hooks/ui/usePersistedToggle';
 import { BLANK_ENV_VAR_KEY } from '../../../shared/envVarCatalog';
 import { useKnownEnvVarKeys } from '../../hooks/agent/useKnownEnvVarKeys';
+import { useCodexDaybreak } from '../../hooks/agent/useCodexDaybreak';
+import { DaybreakModelMark, daybreakNameOpacity } from './CodexDaybreak';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 import {
 	CODEX_CYBER_ACCESS_DESCRIPTION,
@@ -47,11 +49,11 @@ import {
 	CODEX_DAYBREAK_HELP_URL,
 	describeCodexModelIssue,
 	codexListedModels,
-	describeHiddenCodexModels,
-	filterModelsForCyberProgram,
+	codexDaybreakPatchForModel,
 	isCodexCyberAccessProgram,
 	type CodexAccountAccess,
 	type CodexCyberAccessProgram,
+	type CodexDaybreakControl,
 } from '../../../shared/codexCyberAccess';
 
 const MAESTRO_P_INSTALL_URL = 'https://runmaestro.ai/maestro-p/';
@@ -100,6 +102,8 @@ interface ModelTextInputProps {
 	availableModels: string[];
 	loadingModels: boolean;
 	onRefreshModels?: () => void;
+	/** Codex: marks each model with its Daybreak support. */
+	daybreak?: CodexDaybreakControl | null;
 }
 
 function ModelTextInput({
@@ -111,6 +115,7 @@ function ModelTextInput({
 	availableModels,
 	loadingModels,
 	onRefreshModels,
+	daybreak,
 }: ModelTextInputProps): JSX.Element {
 	const [showDropdown, setShowDropdown] = useState(false);
 	const [filterText, setFilterText] = useState('');
@@ -181,7 +186,8 @@ function ModelTextInput({
 						}}
 						onFocus={() => {
 							if (isModelField && hasModels) {
-								setFilterText(value);
+								// Open on every model; only typing narrows the list.
+								setFilterText('');
 								setShowDropdown(true);
 							}
 						}}
@@ -256,13 +262,14 @@ function ModelTextInput({
 										setIsFiltering(false);
 										onBlur(model);
 									}}
-									className="w-full text-left px-3 py-2 text-xs font-mono hover:bg-white/10 transition-colors"
+									className="w-full flex items-center justify-between gap-3 text-left px-3 py-2 text-xs font-mono hover:bg-white/10 transition-colors"
 									style={{
 										color: model === value ? theme.colors.accent : theme.colors.textMain,
 										backgroundColor: model === value ? 'rgba(255,255,255,0.05)' : undefined,
 									}}
 								>
-									{model}
+									<span style={{ opacity: daybreakNameOpacity(daybreak, model) }}>{model}</span>
+									<DaybreakModelMark theme={theme} control={daybreak} model={model} />
 								</button>
 							))}
 						</div>
@@ -439,7 +446,8 @@ export interface AgentConfigPanelProps {
 	/**
 	 * The agent's account access data (`models_cache.json` and config.toml under
 	 * its own CODEX_HOME), from `useCodexModelAccess`. With it the Model picker
-	 * drops models the selected setting cannot run on, and the panel warns when
+	 * lists that account's models and marks their Daybreak support, picking one
+	 * without it sets this form to Standard, and the panel warns when
 	 * the model cannot run, the account is not enrolled, or the model is missing
 	 * from the account's list (retired).
 	 */
@@ -505,25 +513,28 @@ export function AgentConfigPanel({
 		}
 	};
 	const padding = compact ? 'p-2' : 'p-3';
-	// Codex: drop models the selected Cyber Access setting cannot run on, and
-	// warn about a saved model that cannot run or is gone from the account's list.
+	// Codex: mark which models support Daybreak, and warn about a saved model
+	// that cannot run or is gone from the account's list.
 	const isCodex = agent.id === 'codex';
 	const program =
 		isCodex && isCodexCyberAccessProgram(cyberAccessProgram) ? cyberAccessProgram : null;
 	const currentModel = typeof agentConfig.model === 'string' ? agentConfig.model : '';
 	const codexCatalog = codexModelAccess?.models ?? null;
-	const daybreakDefault = codexModelAccess?.daybreakDefault ?? false;
-	const { modelOptions, hiddenModelsNote } = useMemo(() => {
-		if (!isCodex) return { modelOptions: availableModels, hiddenModelsNote: null };
-		// The agent's own account list when we have it: `availableModels` is read
-		// from Maestro's default CODEX_HOME, which may be a different account.
-		const base = codexCatalog ? codexListedModels(codexCatalog) : availableModels;
-		const args = [base, codexCatalog, program, currentModel, daybreakDefault] as const;
-		return {
-			modelOptions: filterModelsForCyberProgram(...args),
-			hiddenModelsNote: describeHiddenCodexModels(...args)?.note ?? null,
-		};
-	}, [isCodex, availableModels, codexCatalog, program, currentModel, daybreakDefault]);
+	// The agent's own account list when we have it: `availableModels` is read
+	// from Maestro's default CODEX_HOME, which may be a different account.
+	const modelOptions = useMemo(
+		() => (isCodex && codexCatalog ? codexListedModels(codexCatalog) : availableModels),
+		[isCodex, availableModels, codexCatalog]
+	);
+	const daybreak = useCodexDaybreak(isCodex ? codexModelAccess : null, program, program, '');
+	const handleConfigChange = (key: string, value: any) => {
+		onConfigChange(key, value);
+		// A model without Daybreak takes the form to Standard with it. The field
+		// sits right below, so the user sees it before Save.
+		if (key === 'model' && codexDaybreakPatchForModel(daybreak, String(value ?? ''))) {
+			onCyberAccessProgramChange?.('standard');
+		}
+	};
 	const codexModelIssue = isCodex
 		? describeCodexModelIssue(codexModelAccess, currentModel, program)
 		: null;
@@ -1141,9 +1152,10 @@ export function AgentConfigPanel({
 								theme={theme}
 								option={option}
 								value={agentConfig[option.key] ?? option.default}
-								onChange={(value) => onConfigChange(option.key, value)}
+								onChange={(value) => handleConfigChange(option.key, value)}
 								onBlur={(committedValue) => callOnConfigBlurSafely(option.key, committedValue)}
 								availableModels={option.key === 'model' ? modelOptions : []}
+								daybreak={daybreak}
 								loadingModels={option.key === 'model' ? loadingModels : false}
 								onRefreshModels={
 									option.key === 'model' && agent.capabilities?.supportsModelSelection
@@ -1233,15 +1245,6 @@ export function AgentConfigPanel({
 								data-testid="codex-model-warning"
 							>
 								{codexModelIssue}
-							</p>
-						)}
-						{option.key === 'model' && hiddenModelsNote && (
-							<p
-								className="text-xs mt-2"
-								style={{ color: theme.colors.textDim }}
-								data-testid="hidden-models-note"
-							>
-								{hiddenModelsNote}
 							</p>
 						)}
 						<p className="text-xs opacity-50 mt-2">{option.description}</p>

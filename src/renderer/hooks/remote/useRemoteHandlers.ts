@@ -702,6 +702,10 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				// merely slow dispatch into a reported failure. So the timer keeps
 				// the handover contract for slow spawns while fast failures - which
 				// settle in milliseconds, far inside the window - report honestly.
+				const { turnModel, turnEffort, turnCyberAccessProgram } = codifyTurnSettings(
+					targetTab,
+					session
+				);
 				const ackTimer = setTimeout(() => reportDelivery(true), REMOTE_SPAWN_ACK_GRACE_MS);
 
 				try {
@@ -730,7 +734,12 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 						sessionCustomArgs: session.customArgs,
 						sessionAdditionalDirectories: session.additionalDirectories,
 						sessionCustomEnvVars: session.customEnvVars,
-						sessionCustomModel: session.customModel,
+						// The tab's own settings, the same ones stamped on it above. Model and
+						// Cyber Access travel together: one without the other can be a pair
+						// Codex refuses on every turn.
+						sessionCustomModel: turnModel,
+						sessionCustomEffort: turnEffort,
+						sessionCyberAccessProgram: turnCyberAccessProgram,
 						sessionCustomContextWindow: session.customContextWindow,
 						sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 					});

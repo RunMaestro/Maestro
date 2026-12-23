@@ -2,6 +2,7 @@ import type React from 'react';
 import type { TabCompletionFilter, TabCompletionSuggestion } from '../../hooks';
 import type { MentionPickerItem, MentionCategory } from '../../hooks/input/useMentionPicker';
 import type { BatchRunState, Shortcut, Session, Theme, ThinkingMode } from '../../types';
+import type { CodexDaybreakControl } from '../../../shared/codexCyberAccess';
 import type {
 	GroomingProgress,
 	MergeResult,
@@ -118,8 +119,9 @@ export interface InputAreaProps {
 	currentModel?: string;
 	currentEffort?: string;
 	availableModels?: string[];
-	/** Why some models are missing from the list; drawn under it. */
-	hiddenModelsNote?: string | null;
+	/** Codex: the tab's Daybreak switch and per-model support, or null to draw neither. */
+	daybreak?: CodexDaybreakControl | null;
+	onDaybreakChange?: (on: boolean) => void;
 	availableEfforts?: string[];
 	onModelChange?: (model: string) => void;
 	onEffortChange?: (effort: string) => void;

@@ -486,7 +486,11 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 		// it, so a queue that drains after the user switched models still spawns
 		// each item on what it was queued with. Falls back to the live values only
 		// for items queued before the capture existed.
-		const { turnModel, turnEffort } = codifyQueuedTurnSettings(item, targetTab, session);
+		const { turnModel, turnEffort, turnCyberAccessProgram } = codifyQueuedTurnSettings(
+			item,
+			targetTab,
+			session
+		);
 
 		// Agent Resilience: snapshot the exact prompt (keyed on the RESOLVED target
 		// tab so it matches the error listener's tab) so it can be auto-resent if
@@ -584,7 +588,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					sessionCustomEnvVars: session.customEnvVars,
 					sessionCustomModel: turnModel,
 					sessionCustomEffort: turnEffort,
-					sessionCyberAccessProgram: session.cyberAccessProgram,
+					sessionCyberAccessProgram: turnCyberAccessProgram,
 					sessionCustomContextWindow: session.customContextWindow,
 					sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 				});
@@ -694,7 +698,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 						sessionCustomEnvVars: session.customEnvVars,
 						sessionCustomModel: turnModel,
 						sessionCustomEffort: turnEffort,
-						sessionCyberAccessProgram: session.cyberAccessProgram,
+						sessionCyberAccessProgram: turnCyberAccessProgram,
 						sessionCustomContextWindow: session.customContextWindow,
 						sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 					});

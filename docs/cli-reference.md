@@ -1704,7 +1704,7 @@ Enable/disable synopsizing this tab's completions into History (true/false)
 
 ## `maestro-cli tab show <tab-id>`
 
-Show one tab's settings (model, effort, thinking, access, history)
+Show one tab's settings (model, effort, cyber access, thinking, access, history)
 
 | Option             | Description                                    | Default |
 | ------------------ | ---------------------------------------------- | ------- |
@@ -1741,6 +1741,15 @@ Override the model for this tab ("inherit" clears the override)
 ## `maestro-cli tab effort <tab-id> <level>`
 
 Override the effort/reasoning level for this tab ("inherit" clears it)
+
+| Option             | Description                                    | Default |
+| ------------------ | ---------------------------------------------- | ------- |
+| `-a, --agent <id>` | Whose active tab, when &lt;tab-id> is "active" | -       |
+| `--json`           | Output as JSON (for scripting)                 | -       |
+
+## `maestro-cli tab cyber-access <tab-id> <program>`
+
+Override the Codex Cyber Access Program for this tab: standard (Daybreak off) | daybreak_blue | daybreak_red ("inherit" clears it)
 
 | Option             | Description                                    | Default |
 | ------------------ | ---------------------------------------------- | ------- |

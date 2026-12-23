@@ -360,6 +360,153 @@ export function describeHiddenCodexModels(
 	};
 }
 
+// ============================================================================
+// The Daybreak switch: on or off for one tab, beside the model it applies to
+// ============================================================================
+
+/**
+ * What a model picker needs to offer Daybreak next to the model. Built by
+ * `describeCodexDaybreak`; `null` there means "draw none of this".
+ */
+export interface CodexDaybreakControl {
+	/** Whether a turn sent now asks for Daybreak. */
+	on: boolean;
+	/** Every model the account offers, in Codex's own order. */
+	models: string[];
+	/**
+	 * Whether each model in the account's cache (hidden ones too) runs with the
+	 * switch on. A model that is absent is unknown, which is not proof of failure.
+	 */
+	support: ReadonlyMap<string, boolean>;
+	/** What the "(default)" row runs, or `''` when nothing says. */
+	inheritedModel: string;
+	/**
+	 * The override that turns Daybreak on: `undefined` (clear it) when the agent
+	 * already asks for Daybreak, so the tab follows the agent's own program.
+	 */
+	onProgram: CodexDaybreakProgram | undefined;
+}
+
+/** A tab override to write; the key present with `undefined` clears it. */
+export interface CodexCyberAccessPatch {
+	cyberAccessProgram: CodexCyberAccessProgram | undefined;
+}
+
+/**
+ * The Daybreak switch for one tab, queued message or agent form. `program` is
+ * the effective setting (tab, then agent; unset follows config.toml) and
+ * `agentProgram` the agent's own, which decides what On writes.
+ *
+ * `null` when the account cannot be judged (no models_cache.json, an SSH agent,
+ * another provider) or has no Daybreak model: a switch there could only fail.
+ */
+export function describeCodexDaybreak(
+	access: CodexAccountAccess | null | undefined,
+	settings: {
+		program?: CodexCyberAccessProgram | null;
+		agentProgram?: CodexCyberAccessProgram | null;
+		inheritedModel?: string;
+	}
+): CodexDaybreakControl | null {
+	const catalog = access?.models;
+	if (!access || !catalog?.some((m) => !m.hidden && hasDaybreakProgram(m))) return null;
+	const { daybreakDefault } = access;
+	const asksForDaybreak = (program: CodexCyberAccessProgram | null | undefined) =>
+		program ? isCodexDaybreakProgram(program) : daybreakDefault;
+
+	const agentProgram = settings.agentProgram ?? null;
+	const onProgram = asksForDaybreak(agentProgram) ? undefined : 'daybreak_blue';
+	const on = asksForDaybreak(settings.program);
+	// Judged on the program a turn carries while the switch is on, so an agent
+	// on Daybreak Red is not told that a Blue-only model works.
+	const programWhenOn = on ? settings.program : (onProgram ?? agentProgram);
+	return {
+		on,
+		models: codexListedModels(catalog),
+		support: new Map(
+			catalog.map((m) => [
+				m.slug,
+				hasDaybreakProgram(m) &&
+					codexModelStatus(catalog, m.slug, programWhenOn, daybreakDefault) === 'compatible',
+			])
+		),
+		inheritedModel: settings.inheritedModel || access.defaultModel || '',
+		onProgram,
+	};
+}
+
+/** Whether a picker row runs with Daybreak on. `''` is the "(default)" row; `undefined` is unknown. */
+export function codexModelSupportsDaybreak(
+	control: CodexDaybreakControl,
+	model: string
+): boolean | undefined {
+	return control.support.get(model.trim() || control.inheritedModel);
+}
+
+/** What the switch writes on the tab. */
+export function codexDaybreakPatch(
+	control: CodexDaybreakControl,
+	on: boolean
+): CodexCyberAccessPatch {
+	return { cyberAccessProgram: on ? control.onProgram : 'standard' };
+}
+
+/**
+ * What picking a model does to Daybreak: a model that cannot run with it turns
+ * it off in the same action, and no model ever turns it on. `null` leaves the
+ * setting alone.
+ */
+export function codexDaybreakPatchForModel(
+	control: CodexDaybreakControl | null | undefined,
+	model: string
+): CodexCyberAccessPatch | null {
+	return control?.on && codexModelSupportsDaybreak(control, model) === false
+		? codexDaybreakPatch(control, false)
+		: null;
+}
+
+/**
+ * Why the switch must stay off for this model, naming the models that would
+ * work, or `null` when it may turn on. Turning it on anyway would leave a tab
+ * whose every turn fails, and changing the model is the user's call.
+ */
+export function describeDaybreakRefusal(
+	control: CodexDaybreakControl,
+	model: string
+): string | null {
+	const target = model.trim() || control.inheritedModel;
+	if (target && control.support.get(target) !== false) return null;
+	const supported = control.models.filter((m) => control.support.get(m));
+	const subject = target
+		? `${target} does not support Daybreak on this account.`
+		: 'No model is set, and the Codex default may not support Daybreak.';
+	return `${subject} Pick one that does first: ${supported.join(', ')}.`;
+}
+
+/** One model's Daybreak support, for `show agent --json`. */
+export interface CodexModelDaybreakSupport {
+	model: string;
+	/** Whether the account may use any Daybreak program on it. */
+	daybreak: boolean;
+	/** Every Cyber Access program the account may use on it. */
+	programs: string[];
+}
+
+/** Every model the account offers with its Daybreak support, or `null` without a cache. */
+export function listCodexModelDaybreakSupport(
+	access: CodexAccountAccess | null | undefined
+): CodexModelDaybreakSupport[] | null {
+	return (
+		access?.models
+			?.filter((m) => !m.hidden)
+			.map((m) => ({
+				model: m.slug,
+				daybreak: hasDaybreakProgram(m),
+				programs: [...m.cyberPrograms],
+			})) ?? null
+	);
+}
+
 function supportedList(
 	catalog: readonly CodexModelAccess[],
 	program: CodexCyberAccessProgram | null | undefined,

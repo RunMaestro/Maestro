@@ -4,15 +4,21 @@ import {
 	CODEX_CYBER_ACCESS_OPTIONS,
 	codexCyberAccessArgs,
 	codexCyberAccessLabel,
+	codexDaybreakPatch,
+	codexDaybreakPatchForModel,
 	codexListedModels,
 	codexModelStatus,
 	codexModelsForProgram,
+	codexModelSupportsDaybreak,
+	describeCodexDaybreak,
 	describeCodexModelIssue,
 	describeCodexModelReroute,
+	describeDaybreakRefusal,
 	describeHiddenCodexModels,
 	extractCodexCyberAccessFromArgs,
 	filterModelsForCyberProgram,
 	isCodexCyberAccessProgram,
+	listCodexModelDaybreakSupport,
 	parseCodexConfigDefaults,
 	parseCodexCyberAccessInput,
 	parseCodexModelAccess,
@@ -419,5 +425,118 @@ describe('describeCodexModelReroute', () => {
 
 	it('ignores any other text', () => {
 		expect(describeCodexModelReroute('`reasoning` is ignored.')).toBeNull();
+	});
+});
+
+describe('the Daybreak switch', () => {
+	const control = (
+		settings: Parameters<typeof describeCodexDaybreak>[1] = {},
+		daybreakDefault = true,
+		defaultModel: string | null = 'gpt-6-sol'
+	) => describeCodexDaybreak(access(daybreakDefault, defaultModel), settings)!;
+
+	it('reads On from the effective program, then from config.toml', () => {
+		expect(control().on).toBe(true);
+		expect(control({ program: 'standard' }).on).toBe(false);
+		expect(control({}, false).on).toBe(false);
+		expect(control({ program: 'daybreak_blue' }, false).on).toBe(true);
+	});
+
+	it('lists every model the account offers, whatever the switch says', () => {
+		const listed = codexListedModels(catalog());
+		expect(control().models).toEqual(listed);
+		expect(control({ program: 'standard' }).models).toEqual(listed);
+		expect(listed).toContain('gpt-6.3-astra');
+	});
+
+	it('marks the models that support Daybreak, with the switch on or off', () => {
+		for (const program of [null, 'standard', 'daybreak_blue'] as const) {
+			expect(codexModelSupportsDaybreak(control({ program }), 'gpt-6-sol')).toBe(true);
+			expect(codexModelSupportsDaybreak(control({ program }), 'gpt-6.3-astra')).toBe(false);
+		}
+		expect(codexModelSupportsDaybreak(control(), 'gpt-unknown')).toBeUndefined();
+	});
+
+	it('judges the default row on the inherited model, then config.toml', () => {
+		expect(codexModelSupportsDaybreak(control(), '')).toBe(true);
+		expect(codexModelSupportsDaybreak(control({ inheritedModel: 'gpt-6.3-astra' }), '')).toBe(
+			false
+		);
+	});
+
+	it('writes Standard for Off, and clears the override for On when the agent asks for Daybreak', () => {
+		expect(codexDaybreakPatch(control(), false)).toEqual({ cyberAccessProgram: 'standard' });
+		expect(codexDaybreakPatch(control(), true)).toEqual({ cyberAccessProgram: undefined });
+		expect(codexDaybreakPatch(control({ agentProgram: 'daybreak_blue' }, false), true)).toEqual({
+			cyberAccessProgram: undefined,
+		});
+	});
+
+	it('writes Daybreak Blue for On when the agent does not ask for Daybreak', () => {
+		const blue = { cyberAccessProgram: 'daybreak_blue' };
+		expect(codexDaybreakPatch(control({}, false), true)).toEqual(blue);
+		// The agent turned it off over a config.toml that turns it on.
+		expect(
+			codexDaybreakPatch(control({ program: 'standard', agentProgram: 'standard' }), true)
+		).toEqual(blue);
+	});
+
+	it('turns Daybreak off for a model without it, and never on', () => {
+		expect(codexDaybreakPatchForModel(control(), 'gpt-6.3-astra')).toEqual({
+			cyberAccessProgram: 'standard',
+		});
+		expect(codexDaybreakPatchForModel(control(), 'gpt-6-sol')).toBeNull();
+		expect(codexDaybreakPatchForModel(control(), 'gpt-unknown')).toBeNull();
+		expect(codexDaybreakPatchForModel(control({ program: 'standard' }), 'gpt-6-sol')).toBeNull();
+		expect(codexDaybreakPatchForModel(null, 'gpt-6.3-astra')).toBeNull();
+	});
+
+	it('refuses On for a model without Daybreak and names the ones that work', () => {
+		const off = control({ program: 'standard' });
+		const refusal = describeDaybreakRefusal(off, 'gpt-6.3-astra');
+		expect(refusal).toContain('gpt-6.3-astra does not support Daybreak');
+		expect(refusal).toContain('gpt-6-sol');
+		expect(refusal).not.toContain('gpt-6.2-sol');
+		expect(refusal).not.toContain('gpt-reserve');
+		expect(describeDaybreakRefusal(off, 'gpt-6-sol')).toBeNull();
+		expect(describeDaybreakRefusal(control({}, false, null), '')).toContain('No model is set');
+	});
+
+	it('does not call a Blue-only model compatible for an agent on Daybreak Red', () => {
+		const red = control({ program: 'daybreak_red', agentProgram: 'daybreak_red' });
+		expect(red.on).toBe(true);
+		expect(codexModelSupportsDaybreak(red, 'gpt-6-sol')).toBe(false);
+	});
+
+	it('is absent without a models cache or without a Daybreak model', () => {
+		expect(describeCodexDaybreak(null, {})).toBeNull();
+		expect(
+			describeCodexDaybreak({ models: null, daybreakDefault: true, defaultModel: null }, {})
+		).toBeNull();
+		const plain = catalog().filter((m) => m.slug === 'gpt-6.3-astra');
+		expect(
+			describeCodexDaybreak({ models: plain, daybreakDefault: true, defaultModel: null }, {})
+		).toBeNull();
+	});
+});
+
+describe('listCodexModelDaybreakSupport', () => {
+	it('reports each listed model with its programs', () => {
+		const list = listCodexModelDaybreakSupport(access())!;
+		expect(list.map((m) => m.model)).toEqual(codexListedModels(catalog()));
+		expect(list).toContainEqual({
+			model: 'gpt-6.3-astra',
+			daybreak: false,
+			programs: ['standard'],
+		});
+		expect(list).toContainEqual({
+			model: 'gpt-6-sol',
+			daybreak: true,
+			programs: ['standard', 'daybreak_blue'],
+		});
+	});
+
+	it('is null without a cache', () => {
+		expect(listCodexModelDaybreakSupport(null)).toBeNull();
 	});
 });

@@ -125,6 +125,9 @@ export function buildWorktreeSession(params: BuildWorktreeSessionParams): Sessio
 		// switched-off entries the user is keeping for later.
 		customEnvVarsDisabled: params.parentSession.customEnvVarsDisabled,
 		customModel: params.parentSession.customModel,
+		// Travels with the model: a model without Daybreak needs the parent's
+		// Standard, or config.toml's `daybreak = true` fails every turn.
+		cyberAccessProgram: params.parentSession.cyberAccessProgram,
 		// New model inherits these; legacy does not
 		customContextWindow: isLegacy ? undefined : params.parentSession.customContextWindow,
 		// Provenance travels WITH the value it describes (finding AD1). Copying

@@ -427,6 +427,12 @@ export interface QueuedTurnSettings {
 	model?: string;
 	/** Effort in force when the item was queued, or undefined for the default. */
 	effort?: string;
+	/**
+	 * Codex Cyber Access Program in force when the item was queued. `null` means
+	 * none was set (Codex follows config.toml); absent means the item was queued
+	 * by a build that did not capture it, so the live value applies.
+	 */
+	cyberAccessProgram?: CodexCyberAccessProgram | null;
 }
 
 /**
@@ -827,6 +833,7 @@ export interface ProviderTabSession {
 	usageStats?: UsageStats;
 	customModel?: string;
 	customEffort?: string;
+	cyberAccessProgram?: CodexCyberAccessProgram;
 }
 
 /**
@@ -895,6 +902,7 @@ export interface AITab {
 	enterToSend?: boolean; // Per-tab send-key override; undefined inherits `enterToSendAI` setting. Toggling the chip or palette action stores an override here so new tabs continue using the global default.
 	customModel?: string; // Per-tab model override; falls back to session.customModel, then agent default
 	customEffort?: string; // Per-tab effort/reasoning override; falls back to session.customEffort, then agent default
+	cyberAccessProgram?: CodexCyberAccessProgram; // Codex only: per-tab Daybreak override; falls back to session.cyberAccessProgram, then config.toml
 	awaitingSessionId?: boolean; // True when this tab sent a message and is awaiting its session ID
 	thinkingStartTime?: number; // Timestamp when tab started thinking (for elapsed time display)
 	scrollTop?: number; // Saved scroll position for this tab's output view
@@ -971,6 +979,8 @@ export interface AITab {
 	 */
 	turnModel?: string;
 	turnEffort?: string;
+	/** Codex Cyber Access Program the most recent turn was sent with; see `turnModel`. */
+	turnCyberAccessProgram?: CodexCyberAccessProgram;
 }
 
 // A single "thinking item" - one busy tab within a session.

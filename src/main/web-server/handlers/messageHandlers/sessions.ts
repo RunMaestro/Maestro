@@ -368,7 +368,7 @@ export function handleUpdateSessionSsh(
  *
  * A `configPatch.tabId` retargets the patch at one AI tab inside the agent
  * (starred / hasUnread / saveToHistory / readOnlyMode / showThinking /
- * customModel / customEffort / enterToSend - the composer chips). The
+ * customModel / customEffort / cyberAccessProgram / enterToSend - the composer chips). The
  * renderer owns both allowlists and type-checks the tab values.
  *
  * A `configPatch.fileTreeRoot` (string or null) switches which directory the

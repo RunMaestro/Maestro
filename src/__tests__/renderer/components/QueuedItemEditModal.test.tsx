@@ -5,12 +5,13 @@
  * Cmd/Ctrl+Enter saves and closes from anywhere in the modal body, including
  * the textarea where plain Enter must stay a newline.
  */
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { QueuedItemEditModal } from '../../../renderer/components/QueuedItemEditModal';
 import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
 import { mockTheme } from '../../helpers/mockTheme';
 import type { QueuedItem } from '../../../renderer/types';
+import type { CodexAccountAccess } from '../../../shared/codexCyberAccess';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { createMockSession } from '../../helpers/mockSession';
 import { createMockAITab } from '../../helpers/mockTab';
@@ -104,6 +105,12 @@ describe('QueuedItemEditModal model + effort override', () => {
 			},
 		};
 
+	/** What the Codex account's models cache reports; null means it cannot be judged. */
+	let codexAccess: CodexAccountAccess | null = null;
+	afterEach(() => {
+		codexAccess = null;
+	});
+
 	function mockAgentsApi() {
 		(window as unknown as { maestro: unknown }).maestro = {
 			agents: {
@@ -117,6 +124,7 @@ describe('QueuedItemEditModal model + effort override', () => {
 				),
 				getConfig: vi.fn(() => Promise.resolve({})),
 				onModelsRefreshed: vi.fn(() => () => {}),
+				getCodexModelAccess: vi.fn(() => Promise.resolve(codexAccess)),
 			},
 		};
 	}
@@ -257,6 +265,32 @@ describe('QueuedItemEditModal model + effort override', () => {
 		});
 		expect(onSave).toHaveBeenCalledWith(
 			expect.objectContaining({ turnSettings: { model: 'sonnet', effort: 'think' } })
+		);
+	});
+
+	it('turns Daybreak off for one queued message when its model lacks it', async () => {
+		codexAccess = {
+			models: [
+				{ slug: 'gpt-6-sol', hidden: false, cyberPrograms: ['standard', 'daybreak_blue'] },
+				{ slug: 'gpt-6.3-astra', hidden: false, cyberPrograms: ['standard'] },
+			],
+			daybreakDefault: true,
+			defaultModel: 'gpt-6-sol',
+		};
+		const { onSave } = renderWithSession('codex', { turnSettings: { model: 'gpt-6-sol' } });
+		await waitFor(() => expect(screen.getByTitle('Change model')).toBeInTheDocument());
+		fireEvent.click(screen.getByTitle('Change model'));
+		expect(await screen.findByRole('switch', { name: 'Daybreak' })).toBeChecked();
+
+		fireEvent.click(screen.getByText('gpt-6.3-astra'));
+		fireEvent.keyDown(screen.getByPlaceholderText('Message to send…'), {
+			key: 'Enter',
+			metaKey: true,
+		});
+		expect(onSave).toHaveBeenCalledWith(
+			expect.objectContaining({
+				turnSettings: { model: 'gpt-6.3-astra', cyberAccessProgram: 'standard' },
+			})
 		);
 	});
 });

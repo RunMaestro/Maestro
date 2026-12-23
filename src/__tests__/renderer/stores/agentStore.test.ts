@@ -2512,6 +2512,44 @@ describe('agentStore', () => {
 			);
 		});
 
+		it('sends a queued Codex message under the Cyber Access Program it was queued with', async () => {
+			const session = createMockSession({
+				id: 'session-1',
+				toolType: 'codex',
+				cyberAccessProgram: 'daybreak_blue',
+				aiTabs: [
+					{
+						id: 'tab-1',
+						agentSessionId: 'conv-1',
+						name: null,
+						starred: false,
+						logs: [],
+						inputValue: '',
+						stagedImages: [],
+						createdAt: Date.now(),
+						state: 'idle',
+					},
+				],
+				activeTabId: 'tab-1',
+			});
+			useSessionStore.getState().setSessions([session]);
+
+			const item = createQueuedItem({
+				tabId: 'tab-1',
+				text: 'Hello',
+				turnSettings: { model: 'gpt-6.3-astra', cyberAccessProgram: 'standard' },
+			});
+
+			await useAgentStore.getState().processQueuedItem('session-1', item, defaultDeps);
+
+			expect(mockSpawn).toHaveBeenCalledWith(
+				expect.objectContaining({
+					sessionCustomModel: 'gpt-6.3-astra',
+					sessionCyberAccessProgram: 'standard',
+				})
+			);
+		});
+
 		// An empty capture is a real choice ("the agent default was in force"),
 		// not a missing one - so it must NOT inherit what the user picked after.
 		it('keeps an item queued on the agent default off the live overrides', async () => {

@@ -1856,6 +1856,42 @@ describe('useRemoteHandlers', () => {
 				})
 			);
 		});
+
+		it("spawns on the tab's own model, effort and Cyber Access Program", async () => {
+			const session = createMockSession({
+				inputMode: 'ai',
+				toolType: 'codex',
+				customModel: 'gpt-6-sol',
+				cyberAccessProgram: 'daybreak_blue',
+			} as any);
+			session.aiTabs[0] = {
+				...session.aiTabs[0],
+				customModel: 'gpt-6.3-astra',
+				customEffort: 'high',
+				cyberAccessProgram: 'standard',
+			};
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' } as any);
+			const deps = createMockDeps({ sessionsRef: { current: [session] } });
+
+			renderHook(() => useRemoteHandlers(deps));
+			const handler = getRemoteCommandHandler();
+
+			await act(async () => {
+				await handler(
+					new CustomEvent('maestro:remoteCommand', {
+						detail: { sessionId: 'session-1', command: 'test', inputMode: 'ai' },
+					})
+				);
+			});
+
+			expect(window.maestro.process.spawn).toHaveBeenCalledWith(
+				expect.objectContaining({
+					sessionCustomModel: 'gpt-6.3-astra',
+					sessionCustomEffort: 'high',
+					sessionCyberAccessProgram: 'standard',
+				})
+			);
+		});
 	});
 
 	// ========================================================================

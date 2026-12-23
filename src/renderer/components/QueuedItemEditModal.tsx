@@ -17,7 +17,14 @@ import { LightboxModal } from './LightboxModal';
 import { ModelEffortPills } from './InputArea/components/ModelEffortPills';
 import { useModelEffortMenus } from './InputArea/hooks/useModelEffortMenus';
 import { useAgentModelEffortOptions } from '../hooks/agent/useAgentModelEffortOptions';
-import { codifyTurnSettings } from '../utils/providerTabSessions';
+import { useCodexDaybreak } from '../hooks/agent/useCodexDaybreak';
+import { captureQueuedTurnSettings } from '../utils/providerTabSessions';
+import { flashDaybreakOff } from '../services/codexDaybreak';
+import {
+	codexDaybreakPatch,
+	codexDaybreakPatchForModel,
+	type CodexCyberAccessPatch,
+} from '../../shared/codexCyberAccess';
 
 interface QueuedItemEditModalProps {
 	item: QueuedItem;
@@ -62,13 +69,24 @@ export function QueuedItemEditModal({
 		if (item.turnSettings) return item.turnSettings;
 		if (!session) return {};
 		const tab = session.aiTabs?.find((t) => t.id === item.tabId);
-		const live = codifyTurnSettings(tab, session);
-		return { model: live.turnModel, effort: live.turnEffort };
+		return captureQueuedTurnSettings(tab, session);
 	});
 
 	// Options come from the agent's own provider, never a hardcoded list: Claude
 	// Code's thinking levels and Codex's reasoning efforts are different sets.
 	const providerOptions = useAgentModelEffortOptions(session?.toolType, session);
+	const inheritedModel = providerOptions.defaultModel;
+	const agentProgram = session?.cyberAccessProgram;
+	const daybreak = useCodexDaybreak(
+		providerOptions.codexAccess,
+		turnSettings.cyberAccessProgram === undefined ? agentProgram : turnSettings.cyberAccessProgram,
+		agentProgram,
+		inheritedModel
+	);
+	// This item holds a whole value, not an override, so "follow the agent"
+	// becomes the agent's program as it stands now.
+	const daybreakSettings = (patch: CodexCyberAccessPatch | null) =>
+		patch && { cyberAccessProgram: patch.cyberAccessProgram ?? agentProgram ?? null };
 	const menus = useModelEffortMenus();
 	// Currently-viewed image in the local carousel; null when the carousel is closed.
 	const [lightboxImage, setLightboxImage] = useState<string | null>(null);
@@ -297,12 +315,25 @@ export function QueuedItemEditModal({
 								theme={theme}
 								currentModel={turnSettings.model ?? providerOptions.defaultModel}
 								currentEffort={turnSettings.effort ?? providerOptions.defaultEffort}
-								availableModels={providerOptions.models}
-								hiddenModelsNote={providerOptions.hiddenModelsNote}
-								availableEfforts={providerOptions.efforts}
-								onModelChange={(model) =>
-									setTurnSettings((prev) => ({ ...prev, model: model || undefined }))
+								availableModels={daybreak?.models ?? providerOptions.models}
+								daybreak={daybreak}
+								onDaybreakChange={(on) =>
+									daybreak &&
+									setTurnSettings((prev) => ({
+										...prev,
+										...daybreakSettings(codexDaybreakPatch(daybreak, on)),
+									}))
 								}
+								availableEfforts={providerOptions.efforts}
+								onModelChange={(model) => {
+									const patch = codexDaybreakPatchForModel(daybreak, model);
+									setTurnSettings((prev) => ({
+										...prev,
+										model: model || undefined,
+										...daybreakSettings(patch),
+									}));
+									if (patch) flashDaybreakOff(model || (daybreak?.inheritedModel ?? ''), 'message');
+								}}
 								onEffortChange={(effort) =>
 									setTurnSettings((prev) => ({ ...prev, effort: effort || undefined }))
 								}

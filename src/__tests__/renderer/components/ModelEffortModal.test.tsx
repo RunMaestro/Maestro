@@ -11,7 +11,7 @@
  * rather than on the whole catalog being present.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { useRef, useState } from 'react';
 import { render, screen, fireEvent, waitFor, createEvent, act } from '@testing-library/react';
 import { ModelEffortModal } from '../../../renderer/components/ModelEffortModal';
@@ -540,6 +540,75 @@ describe('ModelEffortModal', () => {
 			await screen.findByText(NEW_MODEL);
 			expect(screen.queryByText('gpt-9')).toBeNull();
 			expect(screen.queryByText('remote-only')).toBeNull();
+		});
+	});
+
+	describe('Daybreak (Codex)', () => {
+		const ACCESS = {
+			models: [
+				{ slug: 'gpt-6-sol', hidden: false, cyberPrograms: ['standard', 'daybreak_blue'] },
+				{ slug: 'gpt-6.3-astra', hidden: false, cyberPrograms: ['standard'] },
+			],
+			daybreakDefault: true,
+			defaultModel: 'gpt-6-sol',
+		};
+		const agents = () => window.maestro.agents as unknown as Record<string, unknown>;
+
+		beforeEach(() => {
+			agents().getCodexModelAccess = vi.fn().mockResolvedValue(ACCESS);
+			(window.maestro.agents.getModels as ReturnType<typeof vi.fn>).mockResolvedValue([
+				'gpt-6-sol',
+				'gpt-6.3-astra',
+			]);
+			useCenterFlashStore.setState({ active: null } as never);
+		});
+		afterEach(() => {
+			delete agents().getCodexModelAccess;
+		});
+
+		function seedCodex(tabOverrides: Record<string, unknown>) {
+			const session = seedStore(tabOverrides);
+			useSessionStore.setState({ sessions: [{ ...session, toolType: 'codex' }] });
+		}
+		const daybreakSwitch = () => screen.findByRole('switch', { name: 'Daybreak' });
+
+		it('turns Daybreak off with the model in one write, and says so', async () => {
+			seedCodex({ customModel: 'gpt-6-sol' });
+			renderModal();
+			expect(await daybreakSwitch()).toBeChecked();
+
+			fireEvent.keyDown(keyTarget(), { key: 'ArrowDown' });
+			expect(setTabModel).not.toHaveBeenCalled();
+			fireEvent.keyDown(keyTarget(), { key: 'Enter' });
+
+			expect(setTabModel).toHaveBeenCalledWith('tab-1', 'gpt-6.3-astra', {
+				cyberAccessProgram: 'standard',
+			});
+			expect(useCenterFlashStore.getState().active?.message).toBe(
+				'Daybreak turned off for this tab'
+			);
+		});
+
+		it('refuses On from Space while the wheel is on a model without Daybreak', async () => {
+			seedCodex({ customModel: 'gpt-6.3-astra', cyberAccessProgram: 'standard' });
+			renderModal();
+			expect(await daybreakSwitch()).not.toBeChecked();
+
+			fireEvent.keyDown(keyTarget(), { key: ' ' });
+			expect(await daybreakSwitch()).not.toBeChecked();
+			expect(screen.getByTestId('daybreak-refusal')).toHaveTextContent('gpt-6-sol');
+		});
+
+		it('clears the tab override when Daybreak goes back on', async () => {
+			seedCodex({ customModel: 'gpt-6-sol', cyberAccessProgram: 'standard' });
+			renderModal();
+			expect(await daybreakSwitch()).not.toBeChecked();
+
+			fireEvent.keyDown(keyTarget(), { key: ' ' });
+			fireEvent.keyDown(keyTarget(), { key: 'Enter' });
+			expect(setTabModel).toHaveBeenCalledWith('tab-1', 'gpt-6-sol', {
+				cyberAccessProgram: undefined,
+			});
 		});
 	});
 });

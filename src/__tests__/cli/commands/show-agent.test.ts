@@ -544,12 +544,14 @@ describe('show-agent command', () => {
 			expect(parsed.codexModelWarning).toContain('Standard');
 		});
 
-		it('lists the models the pickers hide and why, even when one is the saved model', () => {
+		it('lists every model with its Daybreak support', () => {
 			vi.mocked(readCodexAccountAccess).mockReturnValue(access(true));
 			const parsed = showJson({ customModel: 'gpt-6-astra' });
 
-			expect(parsed.codexHiddenModels.models).toEqual(['gpt-6-astra']);
-			expect(parsed.codexHiddenModels.note).toContain('config.toml');
+			expect(parsed.codexModels).toEqual([
+				{ model: 'gpt-6-sol', daybreak: true, programs: ['standard', 'daybreak_blue'] },
+				{ model: 'gpt-6-astra', daybreak: false, programs: ['standard'] },
+			]);
 		});
 
 		it("judges an unpinned agent on config.toml's default model", () => {
@@ -565,7 +567,6 @@ describe('show-agent command', () => {
 
 			expect(parsed.cyberAccessProgram).toBe('standard');
 			expect(parsed.codexModelWarning).toBeNull();
-			expect(parsed.codexHiddenModels).toBeNull();
 		});
 
 		it('reports unset as null with no warning when the model is fine', () => {
@@ -603,7 +604,7 @@ describe('show-agent command', () => {
 			});
 
 			expect(parsed.codexModelWarning).toBeNull();
-			expect(parsed.codexHiddenModels).toBeNull();
+			expect(parsed.codexModels).toBeNull();
 			expect(readCodexAccountAccess).not.toHaveBeenCalled();
 		});
 	});

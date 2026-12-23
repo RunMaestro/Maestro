@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { ModelEffortPills } from '../../../../../renderer/components/InputArea/components/ModelEffortPills';
 import { inputAreaTheme } from '../_fixtures';
+import { describeCodexDaybreak } from '../../../../../shared/codexCyberAccess';
 import { getChord } from '../../../../helpers/shortcutChord';
 
 // Formatted through the real formatter rather than spelled out: the chord
@@ -49,13 +50,54 @@ describe('ModelEffortPills', () => {
 		expect(setEffortMenuOpen).toHaveBeenCalledWith(false);
 	});
 
-	it('says why models are missing from the menu, and nothing when none are', () => {
-		const { unmount } = renderPills({ modelMenuOpen: true, hiddenModelsNote: '2 models hidden' });
-		expect(screen.getByTestId('hidden-models-note')).toHaveTextContent('2 models hidden');
-		unmount();
+	describe('Daybreak', () => {
+		const access = {
+			models: [
+				{ slug: 'gpt-6-sol', hidden: false, cyberPrograms: ['standard', 'daybreak_blue'] },
+				{ slug: 'gpt-6.3-astra', hidden: false, cyberPrograms: ['standard'] },
+			],
+			daybreakDefault: true,
+			defaultModel: 'gpt-6-sol',
+		};
+		const renderMenu = (program: 'standard' | undefined, currentModel: string) => {
+			const onDaybreakChange = vi.fn();
+			renderPills({
+				modelMenuOpen: true,
+				currentModel,
+				availableModels: ['gpt-6-sol', 'gpt-6.3-astra'],
+				daybreak: describeCodexDaybreak(access, { program }),
+				onDaybreakChange,
+			});
+			return onDaybreakChange;
+		};
+		const row = (model: string) => document.querySelector(`[data-model-option="${model}"]`)!;
 
-		renderPills({ modelMenuOpen: true, hiddenModelsNote: null });
-		expect(screen.queryByTestId('hidden-models-note')).not.toBeInTheDocument();
+		it('badges the models that support it and warns on the ones that turn it off', () => {
+			renderMenu(undefined, 'gpt-6-sol');
+			expect(screen.getByRole('switch', { name: 'Daybreak' })).toBeChecked();
+			expect(row('gpt-6-sol')).toHaveTextContent('Daybreak');
+			expect(row('gpt-6-sol')).not.toHaveTextContent('turns Daybreak off');
+			expect(row('gpt-6.3-astra')).toHaveTextContent('turns Daybreak off');
+		});
+
+		it('turns off, and drops the warning once it is off', () => {
+			const onDaybreakChange = renderMenu(undefined, 'gpt-6-sol');
+			fireEvent.click(screen.getByRole('switch', { name: 'Daybreak' }));
+			expect(onDaybreakChange).toHaveBeenCalledWith(false);
+		});
+
+		it('stays off for a model without Daybreak and names the ones that have it', () => {
+			const onDaybreakChange = renderMenu('standard', 'gpt-6.3-astra');
+			expect(row('gpt-6.3-astra')).not.toHaveTextContent('turns Daybreak off');
+			fireEvent.click(screen.getByRole('switch', { name: 'Daybreak' }));
+			expect(onDaybreakChange).not.toHaveBeenCalled();
+			expect(screen.getByTestId('daybreak-refusal')).toHaveTextContent('gpt-6-sol');
+		});
+
+		it('shows no switch when the account cannot be judged', () => {
+			renderPills({ modelMenuOpen: true, daybreak: null });
+			expect(screen.queryByTestId('daybreak-switch-row')).not.toBeInTheDocument();
+		});
 	});
 
 	it('renders default model option and selects a model', () => {

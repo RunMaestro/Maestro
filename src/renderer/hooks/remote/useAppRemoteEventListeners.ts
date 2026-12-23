@@ -1946,7 +1946,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			// land straight in the persisted tab, so a bad value (a string in
 			// `readOnlyMode`, a typo'd thinking mode) would be a permanently wrong
 			// chip rather than a rejected command.
-			const TAB_EDITABLE_KEYS: Record<string, 'boolean' | 'string' | 'thinking'> = {
+			const TAB_EDITABLE_KEYS: Record<string, 'boolean' | 'string' | 'thinking' | 'cyber'> = {
 				starred: 'boolean',
 				hasUnread: 'boolean',
 				saveToHistory: 'boolean',
@@ -1955,6 +1955,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				showThinking: 'thinking',
 				customModel: 'string',
 				customEffort: 'string',
+				cyberAccessProgram: 'cyber',
 			};
 			const tabPatch: Record<string, unknown> = {};
 			for (const key of Object.keys(patchObj)) {
@@ -1973,7 +1974,9 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 						? typeof value === 'boolean'
 						: kind === 'string'
 							? typeof value === 'string'
-							: asThinkingMode(value) !== undefined;
+							: kind === 'cyber'
+								? session.toolType === 'codex' && isCodexCyberAccessProgram(value)
+								: asThinkingMode(value) !== undefined;
 				if (!valid) {
 					window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
 						success: false,

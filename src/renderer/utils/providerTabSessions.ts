@@ -41,6 +41,7 @@ export function switchTabProvider(tab: AITab, fromProvider: ToolType, toProvider
 		usageStats: tab.usageStats,
 		customModel: tab.customModel,
 		customEffort: tab.customEffort,
+		cyberAccessProgram: tab.cyberAccessProgram,
 	};
 
 	const restored = parked[toProvider];
@@ -54,6 +55,7 @@ export function switchTabProvider(tab: AITab, fromProvider: ToolType, toProvider
 		usageStats: restored?.usageStats,
 		customModel: restored?.customModel,
 		customEffort: restored?.customEffort,
+		cyberAccessProgram: restored?.cyberAccessProgram,
 		// A restored session ID is a real resume target, not something we are
 		// waiting on the agent to hand back.
 		awaitingSessionId: false,
@@ -79,29 +81,33 @@ export function resolveTurnProvider(tab: AITab | undefined, session: Session): T
 	return tab?.turnProvider ?? session.toolType;
 }
 
+/** What a send freezes onto the tab. */
+export type CodifiedTurnSettings = Pick<
+	AITab,
+	'turnProvider' | 'turnModel' | 'turnEffort' | 'turnCyberAccessProgram'
+>;
+
 /**
  * The tab fields that codify a turn's configuration at send time.
  *
  * Spread this into the tab patch that marks the tab busy, so every send path
- * freezes the same three values: the provider that owns the turn, and the model
- * and effort it runs under. Resolution order matches what the spawn call
+ * freezes the same values: the provider that owns the turn, and the model,
+ * effort and Codex Cyber Access Program it runs under. Resolution order matches what the spawn call
  * actually passes to the agent (tab override, then agent override); a value
  * left undefined means the agent's own default applies, and consumers render
  * nothing rather than inventing a label.
  */
-export function codifyTurnSettings(
-	tab: AITab | undefined,
-	session: Session
-): Pick<AITab, 'turnProvider' | 'turnModel' | 'turnEffort'> {
+export function codifyTurnSettings(tab: AITab | undefined, session: Session): CodifiedTurnSettings {
 	return {
 		turnProvider: session.toolType,
 		turnModel: tab?.customModel ?? session.customModel,
 		turnEffort: tab?.customEffort ?? session.customEffort,
+		turnCyberAccessProgram: tab?.cyberAccessProgram ?? session.cyberAccessProgram,
 	};
 }
 
 /**
- * Freeze the model and effort onto a {@link QueuedItem} at the moment it is
+ * Freeze the model, effort and Cyber Access Program onto a {@link QueuedItem} at the moment it is
  * queued. Queuing IS the send from the user's point of view - they picked a
  * model, typed, and hit Enter - so the settings have to be captured here even
  * though the turn will not spawn until the queue drains, possibly several model
@@ -113,8 +119,12 @@ export function captureQueuedTurnSettings(
 	tab: AITab | undefined,
 	session: Session
 ): QueuedTurnSettings {
-	const { turnModel, turnEffort } = codifyTurnSettings(tab, session);
-	return { model: turnModel, effort: turnEffort };
+	const { turnModel, turnEffort, turnCyberAccessProgram } = codifyTurnSettings(tab, session);
+	return {
+		model: turnModel,
+		effort: turnEffort,
+		...(session.toolType === 'codex' && { cyberAccessProgram: turnCyberAccessProgram ?? null }),
+	};
 }
 
 /**
@@ -135,13 +145,19 @@ export function codifyQueuedTurnSettings(
 	item: Pick<QueuedItem, 'turnSettings'>,
 	tab: AITab | undefined,
 	session: Session
-): Pick<AITab, 'turnProvider' | 'turnModel' | 'turnEffort'> {
+): CodifiedTurnSettings {
 	const live = codifyTurnSettings(tab, session);
 	if (!item.turnSettings) return live;
 	return {
 		turnProvider: live.turnProvider,
 		turnModel: item.turnSettings.model,
 		turnEffort: item.turnSettings.effort,
+		// Added after the capture itself, so an item can predate this one field:
+		// absent falls back to live, while `null` is a captured "none was set".
+		turnCyberAccessProgram:
+			item.turnSettings.cyberAccessProgram === undefined
+				? live.turnCyberAccessProgram
+				: (item.turnSettings.cyberAccessProgram ?? undefined),
 	};
 }
 

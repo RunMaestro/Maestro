@@ -970,18 +970,18 @@ describe('formatter', () => {
 				toolType: 'codex',
 				cyberAccessProgram: 'daybreak_blue',
 				codexModelWarning: 'gpt-6-astra does not support Daybreak Blue on this account',
-				codexHiddenModels: {
-					models: ['gpt-6-astra'],
-					note: '1 model hidden because Daybreak is on',
-				},
+				codexModels: [
+					{ model: 'gpt-6-sol', daybreak: true, programs: ['standard', 'daybreak_blue'] },
+					{ model: 'gpt-6-astra', daybreak: false, programs: ['standard'] },
+				],
 			});
 
 			expect(result).toContain('Cyber access');
 			expect(result).toContain('Daybreak Blue');
 			expect(result).toContain('Model warning');
 			expect(result).toContain('gpt-6-astra does not support Daybreak Blue');
-			expect(result).toContain('Hidden models');
-			expect(result).toContain('1 model hidden because Daybreak is on');
+			expect(result).toMatch(/Daybreak models:.*gpt-6-sol/);
+			expect(result).toMatch(/No Daybreak:.*gpt-6-astra/);
 		});
 
 		it('labels an unset Codex agent as following config.toml', () => {

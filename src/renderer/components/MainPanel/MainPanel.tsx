@@ -17,6 +17,8 @@ import {
 import { useUIStore } from '../../stores/uiStore';
 import { useSessionStore, selectActiveSession, updateSessionWith } from '../../stores/sessionStore';
 import { useTabStore } from '../../stores/tabStore';
+import { useCodexDaybreak } from '../../hooks/agent/useCodexDaybreak';
+import { pickTabModel, setTabDaybreak } from '../../services/codexDaybreak';
 import { getTabDerivedState } from '../../hooks/tabs/useTabHandlers';
 import {
 	breakApartGroup,
@@ -411,7 +413,7 @@ export const MainPanel = React.memo(
 		// queued-message edit modal, so all three show the same truth.
 		const {
 			models: pillModels,
-			hiddenModelsNote: pillHiddenModelsNote,
+			codexAccess: pillCodexAccess,
 			efforts: pillEfforts,
 			defaultModel: agentDefaultModel,
 			defaultEffort: agentDefaultEffort,
@@ -498,15 +500,28 @@ export const MainPanel = React.memo(
 			{ defaultModel: agentDefaultModel, defaultEffort: agentDefaultEffort }
 		);
 
-		const setTabModel = useTabStore((s) => s.setTabModel);
+		const pillDaybreak = useCodexDaybreak(
+			pillCodexAccess,
+			activeTab?.cyberAccessProgram ?? activeSession?.cyberAccessProgram,
+			activeSession?.cyberAccessProgram,
+			activeSession?.customModel || agentDefaultModel
+		);
+
 		const setTabEffort = useTabStore((s) => s.setTabEffort);
 
 		const handleModelChange = useCallback(
 			(model: string) => {
 				if (!activeTab) return;
-				setTabModel(activeTab.id, model || undefined);
+				pickTabModel(activeTab.id, model, pillDaybreak);
 			},
-			[activeTab, setTabModel]
+			[activeTab, pillDaybreak]
+		);
+
+		const handleDaybreakChange = useCallback(
+			(on: boolean) => {
+				if (activeTab && pillDaybreak) setTabDaybreak(activeTab.id, pillDaybreak, on);
+			},
+			[activeTab, pillDaybreak]
 		);
 
 		const handleEffortChange = useCallback(
@@ -1539,8 +1554,11 @@ export const MainPanel = React.memo(
 									// Model/Effort quick-change pills
 									currentModel={resolvedModel}
 									currentEffort={resolvedEffort}
-									availableModels={pillModels}
-									hiddenModelsNote={pillHiddenModelsNote}
+									// With the switch on screen every model is listed: it says what
+									// picking one does, so nothing needs hiding.
+									availableModels={pillDaybreak?.models ?? pillModels}
+									daybreak={pillDaybreak}
+									onDaybreakChange={handleDaybreakChange}
 									availableEfforts={pillEfforts}
 									onModelChange={handleModelChange}
 									onEffortChange={handleEffortChange}

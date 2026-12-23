@@ -4,6 +4,13 @@ import { Gauge, RefreshCw, Sparkles } from 'lucide-react';
 import type { Theme } from '../../../types';
 import { ShortcutHint, shortcutSuffix } from '../../ui/ShortcutHint';
 import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
+import {
+	DaybreakModelMark,
+	DaybreakSwitchRow,
+	daybreakNameOpacity,
+} from '../../shared/CodexDaybreak';
+import { useDaybreakSwitch } from '../../../hooks/agent/useCodexDaybreak';
+import type { CodexDaybreakControl } from '../../../../shared/codexCyberAccess';
 
 interface ModelEffortPillsProps {
 	isVisible: boolean;
@@ -22,6 +29,9 @@ interface ModelEffortPillsProps {
 	currentModel?: string;
 	currentEffort?: string;
 	availableModels: string[];
+	/** Codex: the Daybreak switch and per-model support, or null to draw neither. */
+	daybreak?: CodexDaybreakControl | null;
+	onDaybreakChange?: (on: boolean) => void;
 	/** Why some models are missing from the list; drawn under it. */
 	hiddenModelsNote?: string | null;
 	availableEfforts: string[];
@@ -66,6 +76,8 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	currentEffort,
 	availableModels,
 	hiddenModelsNote,
+	daybreak,
+	onDaybreakChange,
 	availableEfforts,
 	onModelChange,
 	onEffortChange,
@@ -82,6 +94,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	effortMenuRef,
 }: ModelEffortPillsProps) {
 	const [typedModel, setTypedModel] = useState('');
+	const daybreakSwitch = useDaybreakSwitch(daybreak, currentModel ?? '', onDaybreakChange);
 	const menuPositionClass = menuPlacement === 'below' ? 'top-full mt-1' : 'bottom-full mb-1';
 
 	if (!isVisible) {
@@ -110,7 +123,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 					</button>
 					{modelMenuOpen && (
 						<div
-							className={`absolute ${menuPositionClass} left-0 rounded z-50 ${hiddenModelsNote ? 'min-w-[16rem]' : ''}`}
+							className={`absolute ${menuPositionClass} left-0 rounded z-50 ${hiddenModelsNote || daybreak ? 'min-w-[16rem]' : ''}`}
 							style={{
 								...elevatedSurfaceStyle(theme),
 							}}
@@ -138,6 +151,15 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 									)
 								}
 							/>
+							{daybreak && (
+								<DaybreakSwitchRow
+									theme={theme}
+									on={daybreak.on}
+									onToggle={daybreakSwitch.toggle}
+									refusal={daybreakSwitch.refusal}
+									className="border-b px-3 py-2"
+								/>
+							)}
 							<div className="max-h-48 overflow-y-auto scrollbar-thin">
 								{(availableModels.includes('') ? availableModels : ['', ...availableModels]).map(
 									(model) => (
@@ -149,14 +171,17 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 												onModelChange(model);
 												setModelMenuOpen(false);
 											}}
-											className="w-full text-left px-3 py-1.5 text-xs font-mono whitespace-nowrap hover:bg-white/10 transition-colors"
+											className="w-full flex items-center justify-between gap-3 text-left px-3 py-1.5 text-xs font-mono whitespace-nowrap hover:bg-white/10 transition-colors"
 											style={{
 												color: model === currentModel ? theme.colors.accent : theme.colors.textMain,
 												backgroundColor:
 													model === currentModel ? 'rgba(255,255,255,0.05)' : undefined,
 											}}
 										>
-											{model || '(default)'}
+											<span style={{ opacity: daybreakNameOpacity(daybreak, model) }}>
+												{model || '(default)'}
+											</span>
+											<DaybreakModelMark theme={theme} control={daybreak} model={model} />
 										</button>
 									)
 								)}

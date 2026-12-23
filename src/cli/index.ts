@@ -7,6 +7,7 @@ import { asThinkingMode, type ThinkingMode } from '../shared/types';
 import { BROWSER_VIEWPORT_PRESETS } from '../shared/browserViewport';
 import { DEFAULT_CHAT_SHELL_TAIL_LINES } from '../shared/chatShellCommands';
 import { parseCliBool, isInheritValue } from './utils/parse';
+import { parseCodexCyberAccessInput } from '../shared/codexCyberAccess';
 import { listGroups } from './commands/list-groups';
 import { listAgents } from './commands/list-agents';
 import { listPlaybooks } from './commands/list-playbooks';
@@ -204,6 +205,7 @@ import {
 	tabReadOnly,
 	tabModel,
 	tabEffort,
+	tabCyberAccess,
 	tabEnterToSend,
 	tabShow,
 } from './commands/tab';
@@ -2173,7 +2175,7 @@ tabTargetOptions(tab.command('save-to-history <tab-id> <bool>'))
 	);
 
 tabTargetOptions(tab.command('show <tab-id>'))
-	.description("Show one tab's settings (model, effort, thinking, access, history)")
+	.description("Show one tab's settings (model, effort, cyber access, thinking, access, history)")
 	.action((tabId, options) => tabShow(tabId, options));
 
 tabTargetOptions(tab.command('thinking <tab-id> <mode>'))
@@ -2202,6 +2204,21 @@ tabTargetOptions(tab.command('effort <tab-id> <level>'))
 	.action((tabId, level, options) =>
 		tabEffort(tabId, isInheritValue(level) ? null : level, options)
 	);
+
+tabTargetOptions(tab.command('cyber-access <tab-id> <program>'))
+	.description(
+		'Override the Codex Cyber Access Program for this tab: standard (Daybreak off) | daybreak_blue | daybreak_red ("inherit" clears it)'
+	)
+	.action((tabId, value, options) => {
+		const program = isInheritValue(value) ? null : parseCodexCyberAccessInput(value);
+		if (program === undefined) {
+			console.error(
+				`Invalid program "${value}". Use standard, daybreak_blue, daybreak_red, or inherit.`
+			);
+			process.exit(1);
+		}
+		return tabCyberAccess(tabId, program, options);
+	});
 
 tabTargetOptions(tab.command('enter-to-send <tab-id> <bool>'))
 	.description('Per-tab send key: true = Enter, false = Cmd+Enter, "inherit" = global setting')
