@@ -8,7 +8,7 @@
 import { statSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { resolveTargetSessionId } from '../services/maestro-client';
-import { resolveStoredAiTabId } from '../services/storage';
+import { resolveAiTabOption } from '../services/ai-tab-option';
 import {
 	failCommand,
 	failPlain,
@@ -217,18 +217,6 @@ interface BrowserPickResult {
  *  its own error (tab not live, no match) reaches the caller instead of a bare
  *  CLI timeout. */
 const BROWSER_PICK_CLI_TIMEOUT_MS = BROWSER_PICK_TIMEOUT_MS + 5_000;
-
-/**
- * `--ai-tab`: an AI tab of `sessionId` by exact id or unique prefix among its
- * stored tabs. A tab the store does not know yet (opened a moment ago) goes
- * through as typed; the desktop checks it against the live tabs and says so
- * when there is no such tab. Throws on an ambiguous prefix.
- */
-function resolveAiTabOption(sessionId: string, aiTab: string | undefined): string | undefined {
-	const ref = aiTab?.trim();
-	if (!ref) return undefined;
-	return resolveStoredAiTabId(sessionId, ref) ?? ref;
-}
 
 /**
  * Design Mode by selector or by region: describe the first element matching

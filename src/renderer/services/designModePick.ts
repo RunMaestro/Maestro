@@ -42,7 +42,7 @@ import { notifyToast } from '../stores/notificationStore';
 import { captureException } from '../utils/sentry';
 import { generateId } from '../utils/ids';
 import { getTabDisplayName } from '../utils/tabHelpers';
-import { visibleAiTabs } from '../utils/unifiedTabOrderUtils';
+import { listAiTabTargets, type AiTabTarget } from '../utils/aiTabTargets';
 import {
 	buildDesignModePrompt,
 	buildDesignModeRegionPrompt,
@@ -83,18 +83,9 @@ export type DesignPickDelivery = DesignPickCapture & {
 	reveal?: boolean;
 };
 
-/** One AI tab a pick card can send a pick to. */
-export interface DesignPickTargetTab {
-	id: string;
-	/** The name its chip shows in the tab strip. */
-	name: string;
-	/** Mid-turn: a queued pick waits for the turn to end. */
-	busy: boolean;
-}
-
 /** The tabs a pick card offers, and the one a pick goes to when the user picks none. */
 export interface DesignPickTargets {
-	tabs: DesignPickTargetTab[];
+	tabs: AiTabTarget[];
 	/** {@link resolveComposerTarget}'s tab: the active AI tab or the tiled group's AI pane. */
 	defaultTabId: string | null;
 }
@@ -104,16 +95,7 @@ export interface DesignPickTargets {
  * (hidden consult tabs left out), and the default the pick card starts on.
  */
 export function designPickTargets(session: Session): DesignPickTargets {
-	const order = new Map<string, number>();
-	session.unifiedTabOrder?.forEach((ref, index) => {
-		if (ref.type === 'ai') order.set(ref.id, index);
-	});
-	const tabs = [...visibleAiTabs(session.aiTabs)]
-		.sort(
-			(a, b) =>
-				(order.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.id) ?? Number.MAX_SAFE_INTEGER)
-		)
-		.map((tab) => ({ id: tab.id, name: getTabDisplayName(tab), busy: tab.state === 'busy' }));
+	const tabs = listAiTabTargets(session);
 	return { tabs, defaultTabId: resolveComposerTarget(session)?.tabId ?? null };
 }
 

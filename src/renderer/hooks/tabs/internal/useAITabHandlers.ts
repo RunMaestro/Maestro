@@ -20,9 +20,7 @@ import { cycleTabThinkingMode } from '../../../services/tabThinkingMode';
 import { noteDesktopAiTabSelection } from '../../../utils/desktopTabSelectionSync';
 import {
 	addAiTabToUnifiedHistory,
-	aiTabFocusFields,
 	closeTab,
-	createTab,
 	getActiveTab,
 	getInitialRenameValue,
 	getRepairedUnifiedTabOrder,
@@ -35,7 +33,8 @@ import {
 	visibleAiTabs,
 } from '../../../utils/tabHelpers';
 import type { AITabHandlersReturn } from './types';
-import { closeHostedTab, hostedTargetOf, openHostedTabOrHere } from '../../../services/hostedTurns';
+import { closeHostedTab, hostedTargetOf } from '../../../services/hostedTurns';
+import { openNewAiTab } from '../../../services/newAiTab';
 import { setTabStarred } from '../../../services/tabStar';
 
 /** Manage AI tabs, delegating browser inventory changes to the owning desktop. */
@@ -46,74 +45,20 @@ export function useAITabHandlers(
 
 	const createNewAITab = useCallback(() => {
 		const { activeSessionId } = useSessionStore.getState();
-		const { defaultSaveToHistory, defaultShowThinking } = useSettingsStore.getState();
 		if (!activeSessionId) return;
-
-		// A hosted agent's AI tabs live on its host: the host makes the tab, and it shows here
-		// at once (`openHostedTabOrHere()`) with the same defaults a local new tab starts with; the
-		// host sync fills it in. With the host down it opens here and is made there later (R15).
-		const activeSession = getActiveSession();
-		if (!isWebDesktop() && hostedTargetOf(activeSession)) {
-			inputRef?.current?.focus();
-			if (activeSession) {
-				void openHostedTabOrHere(activeSession, {
-					fields: { saveToHistory: defaultSaveToHistory, showThinking: defaultShowThinking },
-				});
-			}
-			return;
-		}
-
-		if (isWebDesktop()) {
+		if (isWebDesktop() || hostedTargetOf(getActiveSession())) {
 			// Focus the composer SYNCHRONOUSLY, inside the tap that asked for the
 			// tab. iOS raises the on-screen keyboard only for a focus() that runs
 			// in the user gesture's own call stack, and the tab itself is minted by
-			// the desktop a WebSocket round trip away - so a focus deferred until
-			// the answer lands moves the caret and leaves the keyboard down, which
-			// on a phone means tapping the composer anyway. The textarea is not
-			// keyed on the tab, so it keeps focus through the switch below.
+			// its owner a round trip away - so a focus deferred until the answer
+			// lands moves the caret and leaves the keyboard down, which on a phone
+			// means tapping the composer anyway. The textarea is not keyed on the
+			// tab, so it keeps focus through the switch.
 			inputRef?.current?.focus();
-			// Create on the host without moving another client's selected session or tab.
-			void window.maestro.web
-				.requestNewTab(activeSessionId, true)
-				.then((result) => {
-					if (!result?.tabId) return;
-					// Draw the tab NOW rather than waiting to be told about it. The
-					// desktop owns the tab inventory and publishes it from a 500ms
-					// poll (`useRemoteIntegration`), so a client that only reacted to
-					// the broadcast sat there doing nothing for up to half a second
-					// after the tap. The answer already carries the id the desktop
-					// minted, so adopt it: the inventory sync that follows matches on
-					// id and keeps the tab this client already has.
-					updateSessionWith(activeSessionId, (session) => {
-						// The broadcast can win the race. Then the tab is already here
-						// and all that is left is to make it the visible one - an
-						// inventory snapshot deliberately never moves a browser
-						// client's tab, since that focus belongs to whoever holds this
-						// client, not to whoever is at the desktop.
-						if (session.aiTabs.some((tab) => tab.id === result.tabId)) {
-							return { ...session, ...aiTabFocusFields(result.tabId) };
-						}
-						const created = createTab(session, {
-							id: result.tabId,
-							saveToHistory: defaultSaveToHistory,
-							showThinking: defaultShowThinking,
-						});
-						return created?.session ?? session;
-					});
-				})
-				.catch((error) =>
-					logger.error('[useAITabHandlers] Failed to create desktop tab:', undefined, error)
-				);
-			return;
 		}
-
-		updateSessionWith(activeSessionId, (session) => {
-			const result = createTab(session, {
-				saveToHistory: defaultSaveToHistory,
-				showThinking: defaultShowThinking,
-			});
-			return result?.session ?? session;
-		});
+		void openNewAiTab(activeSessionId).catch((error) =>
+			logger.error('[useAITabHandlers] Failed to create a new AI tab:', undefined, error)
+		);
 	}, [inputRef]);
 
 	const handleNewAgentSession = useCallback(() => {

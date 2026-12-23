@@ -2,7 +2,7 @@
  * Tests for src/renderer/services/diffReview.ts and the delivery it shares
  * with the File Preview review (reviewDelivery.ts): a review either QUEUES
  * into the agent's AI tab (never spawns past a busy turn) or lands in that
- * tab's composer for editing. A failed delivery says so and returns false so
+ * tab's composer for editing. A failed delivery says so and returns null so
  * the view keeps the comments.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -74,9 +74,9 @@ describe('sendReviewPrompt', () => {
 		vi.mocked(notifyCenterFlash).mockClear();
 	});
 
-	it("queues the review into the agent's AI tab and takes the user there", () => {
+	it("queues the review into the agent's AI tab and takes the user there", async () => {
 		seed();
-		expect(sendReviewPrompt('agent-1', 'Fix line 2.')).toBe(true);
+		expect(await sendReviewPrompt('agent-1', 'Fix line 2.')).toBe('tab-a');
 
 		const queue = target().executionQueue;
 		expect(queue).toHaveLength(1);
@@ -88,34 +88,34 @@ describe('sendReviewPrompt', () => {
 		);
 	});
 
-	it('says the review waits its turn when the agent is busy', () => {
+	it('says the review waits its turn when the agent is busy', async () => {
 		seed({ state: 'busy' });
-		expect(sendReviewPrompt('agent-1', 'Fix it.')).toBe(true);
+		expect(await sendReviewPrompt('agent-1', 'Fix it.')).toBe('tab-a');
 		expect(target().executionQueue).toHaveLength(1);
 		expect(notifyCenterFlash).toHaveBeenCalledWith(
 			expect.objectContaining({ detail: 'Queued behind the current turn' })
 		);
 	});
 
-	it('keeps the comments (returns false) when the agent has no AI tab', () => {
+	it('keeps the comments (returns null) when the agent has no AI tab', async () => {
 		seed({ aiTabs: [], activeTabId: '' });
-		expect(sendReviewPrompt('agent-1', 'Fix it.')).toBe(false);
+		expect(await sendReviewPrompt('agent-1', 'Fix it.')).toBeNull();
 		expect(target().executionQueue).toHaveLength(0);
 		expect(notifyToast).toHaveBeenCalledWith(
 			expect.objectContaining({ color: 'red', title: 'Review Not Sent' })
 		);
 	});
 
-	it('refuses a terminal-only agent and a missing one', () => {
+	it('refuses a terminal-only agent and a missing one', async () => {
 		seed({ toolType: 'terminal' });
-		expect(sendReviewPrompt('agent-1', 'Fix it.')).toBe(false);
-		expect(sendReviewPrompt('gone', 'Fix it.')).toBe(false);
+		expect(await sendReviewPrompt('agent-1', 'Fix it.')).toBeNull();
+		expect(await sendReviewPrompt('gone', 'Fix it.')).toBeNull();
 		expect(target().executionQueue).toHaveLength(0);
 	});
 
-	it('does nothing for a blank prompt', () => {
+	it('does nothing for a blank prompt', async () => {
 		seed();
-		expect(sendReviewPrompt('agent-1', '  ')).toBe(false);
+		expect(await sendReviewPrompt('agent-1', '  ')).toBeNull();
 		expect(notifyToast).not.toHaveBeenCalled();
 	});
 });
@@ -126,11 +126,13 @@ describe('editReviewPromptInComposer', () => {
 		vi.mocked(notifyToast).mockClear();
 	});
 
-	it("switches to the agent and appends the review, unquoted, to its tab's draft", () => {
+	it("switches to the agent and appends the review, unquoted, to its tab's draft", async () => {
 		seed({ aiTabs: [createMockAITab({ id: 'tab-a', inputValue: 'my note' })] });
 		useComposerInputStore.setState({ aiValue: 'other tab text', aiValueTabId: 'tab-other' });
 
-		expect(editReviewPromptInComposer('agent-1', '## Comment 1 of 1\n\nFix it.')).toBe(true);
+		expect(await editReviewPromptInComposer('agent-1', '## Comment 1 of 1\n\nFix it.')).toBe(
+			'tab-a'
+		);
 
 		expect(useSessionStore.getState().activeSessionId).toBe('agent-1');
 		// Written to the tab's saved draft, which the composer loads on the
@@ -144,7 +146,7 @@ describe('editReviewPromptInComposer', () => {
 		expect(target().executionQueue).toHaveLength(0);
 	});
 
-	it("lands in the agent's tiled group pane instead of undoing the split", () => {
+	it("lands in the agent's tiled group pane instead of undoing the split", async () => {
 		seed({
 			aiTabs: [createMockAITab({ id: 'tab-a' }), createMockAITab({ id: 'tab-b' })],
 			activeTabId: 'tab-a',
@@ -164,7 +166,7 @@ describe('editReviewPromptInComposer', () => {
 			],
 		} as unknown as Partial<Session>);
 
-		expect(editReviewPromptInComposer('agent-1', 'Fix it.')).toBe(true);
+		expect(await editReviewPromptInComposer('agent-1', 'Fix it.')).toBe('tab-b');
 
 		expect(target().activeGroupId).toBe('g1');
 		expect(target().activeTabId).toBe('tab-b');
@@ -172,9 +174,9 @@ describe('editReviewPromptInComposer', () => {
 		expect(target().aiTabs.find((t) => t.id === 'tab-b')?.inputValue).toBe('Fix it.\n\n');
 	});
 
-	it('refuses a terminal-only agent', () => {
+	it('refuses a terminal-only agent', async () => {
 		seed({ toolType: 'terminal' });
-		expect(editReviewPromptInComposer('agent-1', 'Fix it.')).toBe(false);
+		expect(await editReviewPromptInComposer('agent-1', 'Fix it.')).toBeNull();
 		expect(notifyToast).toHaveBeenCalled();
 	});
 });
@@ -196,9 +198,9 @@ describe('background delivery (CLI --background)', () => {
 		vi.mocked(notifyCenterFlash).mockClear();
 	});
 
-	it('queues the review without switching agent, tab, or flashing', () => {
+	it('queues the review without switching agent, tab, or flashing', async () => {
 		seed({}, 'other');
-		expect(sendReviewPrompt('agent-1', 'Fix.', { background: true })).toBe(true);
+		expect(await sendReviewPrompt('agent-1', 'Fix.', { background: true })).toBe('tab-a');
 		expect(target().executionQueue).toHaveLength(1);
 		expect(useSessionStore.getState().activeSessionId).toBe('other');
 		expect(notifyCenterFlash).not.toHaveBeenCalled();
@@ -221,7 +223,7 @@ describe('deliverDiffReview', () => {
 		seed();
 	});
 
-	it('sends current comments, leaves outdated ones pending, and forgets only what it sent', () => {
+	it('sends current comments, leaves outdated ones pending, and forgets only what it sent', async () => {
 		const store = useDiffReviewStore.getState();
 		store.addComment('/repo', {
 			...base,
@@ -238,7 +240,7 @@ describe('deliverDiffReview', () => {
 			body: 'Old thought.',
 		});
 
-		const result = deliverDiffReview({
+		const result = await deliverDiffReview({
 			sessionId: 'agent-1',
 			key: '/repo',
 			cwd: target().cwd,
@@ -254,7 +256,7 @@ describe('deliverDiffReview', () => {
 		]);
 	});
 
-	it("names the reviewed repo when it is not the agent's working directory", () => {
+	it("names the reviewed repo when it is not the agent's working directory", async () => {
 		useDiffReviewStore.getState().addComment('/repo', {
 			...base,
 			id: 'c',
@@ -262,7 +264,7 @@ describe('deliverDiffReview', () => {
 			lineContents: ['const fresh = 3;'],
 			body: 'Rename.',
 		});
-		const result = deliverDiffReview({
+		const result = await deliverDiffReview({
 			sessionId: 'agent-1',
 			key: '/repo',
 			cwd: '/somewhere/else',
@@ -274,7 +276,7 @@ describe('deliverDiffReview', () => {
 		);
 	});
 
-	it('says nothing about the repo when it is the working directory', () => {
+	it('says nothing about the repo when it is the working directory', async () => {
 		useDiffReviewStore.getState().addComment('/repo', {
 			...base,
 			id: 'c',
@@ -282,7 +284,7 @@ describe('deliverDiffReview', () => {
 			lineContents: ['const fresh = 3;'],
 			body: 'Rename.',
 		});
-		const result = deliverDiffReview({
+		const result = await deliverDiffReview({
 			sessionId: 'agent-1',
 			key: '/repo',
 			cwd: `${target().cwd}/`,
@@ -292,7 +294,7 @@ describe('deliverDiffReview', () => {
 		expect(result.ok && result.prompt).not.toContain('not your working directory');
 	});
 
-	it('refuses, and keeps everything, when every comment is outdated', () => {
+	it('refuses, and keeps everything, when every comment is outdated', async () => {
 		useDiffReviewStore.getState().addComment('/repo', {
 			...base,
 			id: 'stale',
@@ -300,7 +302,7 @@ describe('deliverDiffReview', () => {
 			lineContents: ['x'],
 			body: 'Old.',
 		});
-		const result = deliverDiffReview({
+		const result = await deliverDiffReview({
 			sessionId: 'agent-1',
 			key: '/repo',
 			cwd: target().cwd,

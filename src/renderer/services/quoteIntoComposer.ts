@@ -11,7 +11,12 @@
 
 import { appendBlockToDraft, appendQuoteToDraft } from '../utils/quoteSelection';
 import { useComposerInputStore } from '../stores/composerInputStore';
-import { useSessionStore, updateAiTab, updateSessionWith } from '../stores/sessionStore';
+import {
+	getSessionById,
+	useSessionStore,
+	updateAiTab,
+	updateSessionWith,
+} from '../stores/sessionStore';
 import { useUIStore } from '../stores/uiStore';
 import { aiTabFocusFields } from '../utils/tabFocusFields';
 import { notifyToast } from '../stores/notificationStore';
@@ -146,11 +151,13 @@ export interface ComposerInsertOptions {
 	reveal?: boolean;
 	/** Toast copy when the agent has no AI tab to take the text. */
 	missingTabMessage?: string;
+	/** The AI tab to write to, instead of the agent's composer target. */
+	tabId?: string;
 }
 
 /**
  * Add `text` to the draft of `sessionId`'s active AI tab (the tiled group's
- * AI pane when a group is showing), stage any images on that tab, and by
+ * AI pane when a group is showing) or of `options.tabId`, stage any images on that tab, and by
  * default land the user in that composer.
  *
  * Returns the AI tab id, or null (and says so in a toast) when the agent is
@@ -164,7 +171,8 @@ export function insertIntoAgentComposer(
 	const target = findComposerTargetTab(
 		sessionId,
 		options.missingTabMessage ??
-			'This agent has no AI tab. Open one, then quote the selection again.'
+			'This agent has no AI tab. Open one, then quote the selection again.',
+		options.tabId
 	);
 	if (!target) return null;
 	const { tab, inGroup } = target;
@@ -173,7 +181,11 @@ export function insertIntoAgentComposer(
 	const reveal = options.reveal !== false;
 
 	const composer = useComposerInputStore.getState();
-	if (liveSlotHoldsTab(sessionId, tabId)) {
+	// Unowned live text belongs to the tab on screen, so a tab named by the caller
+	// takes it only when it IS that tab.
+	const ownsUnownedSlot =
+		!options.tabId || getSessionById(sessionId)?.activeTabId === options.tabId;
+	if (liveSlotHoldsTab(sessionId, tabId) && (composer.aiValueTabId === tabId || ownsUnownedSlot)) {
 		// The live slot holds this tab's draft (or unowned text it will adopt):
 		// append to what is on screen, which may be newer than tab.inputValue.
 		// A quote is prose for the agent, never a shell command line.

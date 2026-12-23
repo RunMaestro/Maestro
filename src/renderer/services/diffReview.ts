@@ -64,7 +64,7 @@ export function deliverDiffReview({
 	files: readonly ParsedFileDiff[];
 	mode: DiffReviewDeliveryMode;
 	background?: boolean;
-}): DiffReviewDeliveryResult {
+}): Promise<DiffReviewDeliveryResult> {
 	const comments = useDiffReviewStore.getState().commentsByKey[key] ?? [];
 	// The diff is taken where the agent's git view points (its terminal's cwd in
 	// terminal mode); the agent itself runs in its own cwd. Name the repo when
@@ -146,7 +146,7 @@ export async function runRemoteDiffReviewCommand(
 			findOutdated: findOutdatedComments,
 			formatLocation: formatCommentLocation,
 			summarize,
-			deliver: (files, mode, background) =>
+			deliver: (files, mode, { background }) =>
 				deliverDiffReview({
 					sessionId: session.id,
 					key: repo.key,
