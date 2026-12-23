@@ -11,7 +11,7 @@ import { useRef } from 'react';
 import { Info, Edit2, Columns, DollarSign, StopCircle } from 'lucide-react';
 import type { Theme, Shortcut, GroupChatState } from '../types';
 import type { GroupChatViewMode } from '../../shared/groupChatModeratorView';
-import { formatShortcutKeys } from '../utils/shortcutFormatter';
+import { HoverTooltip } from './ui/HoverTooltip';
 import { SegmentedControl } from './ui/SegmentedControl';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useOptionalLabelFits } from '../hooks/ui/useOptionalLabelFits';
@@ -198,13 +198,21 @@ export function GroupChatHeader({
 					<Info className="w-5 h-5" />
 				</button>
 				{!rightPanelOpen && (
-					<button
-						onClick={onToggleRightPanel}
-						className="p-2 rounded hover:bg-white/5 shrink-0"
-						title={`Show right panel (${formatShortcutKeys(shortcuts.toggleRightPanel.keys)})`}
+					<HoverTooltip
+						theme={theme}
+						label="Show right panel"
+						shortcut={shortcuts.toggleRightPanel.keys}
+						triggerClassName="inline-flex shrink-0"
+						closeOnClick
 					>
-						<Columns className="w-4 h-4" />
-					</button>
+						<button
+							onClick={onToggleRightPanel}
+							className="p-2 rounded hover:bg-white/5"
+							aria-label="Show right panel"
+						>
+							<Columns className="w-4 h-4" />
+						</button>
+					</HoverTooltip>
 				)}
 			</div>
 		</div>

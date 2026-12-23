@@ -13,7 +13,7 @@
  */
 
 import { NOTIFICATION_HISTORY_PERSISTENCE_ERROR } from '../../shared/notificationInbox';
-import { shortcutSuffix } from './ui/ShortcutHint';
+import { HoverTooltip } from './ui/HoverTooltip';
 import { useSettingsStore } from '../stores/settingsStore';
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -62,12 +62,17 @@ export const NotificationCenter = memo(function NotificationCenter({
 	const label = unreadCount > 0 ? `Notifications (${unreadCount} unread)` : 'Notifications';
 
 	return (
-		<>
+		<HoverTooltip
+			theme={theme}
+			label={label}
+			shortcut={shortcut?.keys}
+			triggerClassName="inline-flex shrink-0"
+			closeOnClick
+		>
 			<button
 				type="button"
 				onClick={() => setOpen(!open)}
-				className="relative p-2 rounded hover:bg-white/5 shrink-0"
-				title={`${label}${shortcutSuffix(shortcut?.keys)}`}
+				className="relative p-2 rounded hover:bg-white/5"
 				aria-label={label}
 				aria-haspopup="dialog"
 				aria-expanded={open}
@@ -86,7 +91,7 @@ export const NotificationCenter = memo(function NotificationCenter({
 					</span>
 				)}
 			</button>
-		</>
+		</HoverTooltip>
 	);
 });
 

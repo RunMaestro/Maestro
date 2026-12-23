@@ -86,4 +86,27 @@ describe('HoverTooltip', () => {
 		fireEvent.blur(screen.getByText('trigger'));
 		expect(screen.queryByRole('tooltip')).toBeNull();
 	});
+
+	// A tap opens the tooltip and never leaves the trigger, so a button that opens
+	// a surface has to dismiss it itself. A trigger that is only read keeps it.
+	it('closes on click only when closeOnClick is set', () => {
+		const { unmount } = render(
+			<HoverTooltip theme={mockTheme} label="Stays">
+				<button>trigger</button>
+			</HoverTooltip>
+		);
+		fireEvent.mouseEnter(screen.getByText('trigger').parentElement!);
+		fireEvent.click(screen.getByText('trigger'));
+		expect(screen.getByRole('tooltip')).toBeInTheDocument();
+		unmount();
+
+		render(
+			<HoverTooltip theme={mockTheme} label="Goes" closeOnClick>
+				<button>trigger</button>
+			</HoverTooltip>
+		);
+		fireEvent.mouseEnter(screen.getByText('trigger').parentElement!);
+		fireEvent.click(screen.getByText('trigger'));
+		expect(screen.queryByRole('tooltip')).toBeNull();
+	});
 });

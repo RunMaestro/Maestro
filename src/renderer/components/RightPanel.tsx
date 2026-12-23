@@ -27,8 +27,7 @@ import { FileExplorerPanel } from './FileExplorerPanel';
 import { HistoryPanel, HistoryPanelHandle } from './HistoryPanel';
 import { AutoRun, AutoRunHandle } from './AutoRun';
 import { AutoRunExpandedModal } from './AutoRun/AutoRunExpandedModal';
-import { formatShortcutKeys } from '../utils/shortcutFormatter';
-import { shortcutSuffix } from './ui/ShortcutHint';
+import { HoverTooltip } from './ui/HoverTooltip';
 import { ConfirmModal } from './ConfirmModal';
 import { useResizablePanel } from '../hooks';
 import { SIDE_PANEL_WIDTH_CSS_VAR } from '../utils/sidePanelWidth';
@@ -462,6 +461,8 @@ export const RightPanel = memo(
 
 		if (!session || !ownsActiveSession) return null;
 
+		const toggleLabel = `${rightPanelOpen ? 'Collapse' : 'Expand'} Right Panel`;
+
 		// Shared props for AutoRun and AutoRunExpandedModal to avoid duplication
 		const autoRunSharedProps = {
 			theme,
@@ -579,42 +580,57 @@ export const RightPanel = memo(
 									? shortcuts.goToHistory
 									: shortcuts.goToAutoRun;
 						return (
-							<button
+							<HoverTooltip
 								key={tab}
-								onClick={() => setActiveRightTab(tab as RightPanelTab)}
-								// This is the panel's HEADING - it names which of three views
-								// you are looking at - so it is the largest thing in the Right
-								// Bar header, not the smallest. Deliberately a different
-								// constant from the filter pills below it: a heading sits above
-								// its content, a control that labels rows sits below them.
-								className="flex-1 font-bold border-b-2 transition-colors"
-								style={{
-									fontSize: RIGHT_PANEL_TAB_FONT_SIZE,
-									lineHeight: RIGHT_PANEL_TAB_LINE_HEIGHT,
-									borderColor: activeRightTab === tab ? theme.colors.accent : 'transparent',
-									color: activeRightTab === tab ? theme.colors.textMain : theme.colors.textDim,
-								}}
-								title={`${label}${shortcutSuffix(jumpShortcut?.keys)}`}
-								data-tour={`${tab}-tab`}
+								theme={theme}
+								label={label}
+								shortcut={jumpShortcut?.keys}
+								triggerClassName="flex flex-1"
+								closeOnClick
 							>
-								{label}
-							</button>
+								<button
+									onClick={() => setActiveRightTab(tab as RightPanelTab)}
+									// This is the panel's HEADING - it names which of three views
+									// you are looking at - so it is the largest thing in the Right
+									// Bar header, not the smallest. Deliberately a different
+									// constant from the filter pills below it: a heading sits above
+									// its content, a control that labels rows sits below them.
+									className="flex-1 font-bold border-b-2 transition-colors"
+									style={{
+										fontSize: RIGHT_PANEL_TAB_FONT_SIZE,
+										lineHeight: RIGHT_PANEL_TAB_LINE_HEIGHT,
+										borderColor: activeRightTab === tab ? theme.colors.accent : 'transparent',
+										color: activeRightTab === tab ? theme.colors.textMain : theme.colors.textDim,
+									}}
+									data-tour={`${tab}-tab`}
+								>
+									{label}
+								</button>
+							</HoverTooltip>
 						);
 					})}
 
 					<PluginUiItemsSlot surface="rightPanelTab" className="px-1 shrink-0" />
 
-					<button
-						onClick={() => setRightPanelOpen(!rightPanelOpen)}
-						className="flex items-center justify-center p-2 rounded hover:bg-white/5 transition-colors w-12 shrink-0"
-						title={`${rightPanelOpen ? 'Collapse' : 'Expand'} Right Panel (${formatShortcutKeys(shortcuts.toggleRightPanel.keys)})`}
+					<HoverTooltip
+						theme={theme}
+						label={toggleLabel}
+						shortcut={shortcuts.toggleRightPanel.keys}
+						triggerClassName="flex shrink-0"
+						closeOnClick
 					>
-						{rightPanelOpen ? (
-							<PanelRightClose className="w-4 h-4 opacity-50" />
-						) : (
-							<PanelRightOpen className="w-4 h-4 opacity-50" />
-						)}
-					</button>
+						<button
+							onClick={() => setRightPanelOpen(!rightPanelOpen)}
+							className="flex items-center justify-center p-2 rounded hover:bg-white/5 transition-colors w-12 shrink-0"
+							aria-label={toggleLabel}
+						>
+							{rightPanelOpen ? (
+								<PanelRightClose className="w-4 h-4 opacity-50" />
+							) : (
+								<PanelRightOpen className="w-4 h-4 opacity-50" />
+							)}
+						</button>
+					</HoverTooltip>
 				</div>
 
 				{/* Tab Content */}

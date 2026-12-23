@@ -13,7 +13,7 @@ import {
 	Command,
 } from 'lucide-react';
 import { Spinner } from '../ui/Spinner';
-import { formatShortcutKeys } from '../../utils/shortcutFormatter';
+import { HoverTooltip } from '../ui/HoverTooltip';
 import { GitStatusWidget } from '../GitStatusWidget';
 import { GitPillMenu } from '../GitPillMenu';
 import { NotificationCenter } from '../NotificationCenter';
@@ -956,53 +956,82 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 
 				{/* Memory Viewer Button - only show if agent maintains per-project memory */}
 				{hasCapability('supportsProjectMemory') && (
-					<button
-						onClick={() => setMemoryViewerOpen(true)}
-						className="header-secondary-btn p-2 rounded hover:bg-white/5"
-						title={`Memory Viewer (${shortcuts.openMemoryViewer ? formatShortcutKeys(shortcuts.openMemoryViewer.keys) : formatShortcutKeys(['Meta', 'Shift', 'm'])})`}
-						data-tour="memory-viewer-button"
+					<HoverTooltip
+						theme={theme}
+						label="Memory Viewer"
+						shortcut={shortcuts.openMemoryViewer?.keys ?? ['Meta', 'Shift', 'm']}
+						triggerClassName="header-secondary-btn inline-flex"
+						closeOnClick
 					>
-						<Brain className="w-4 h-4" style={{ color: theme.colors.textDim }} />
-					</button>
+						<button
+							onClick={() => setMemoryViewerOpen(true)}
+							className="p-2 rounded hover:bg-white/5"
+							aria-label="Memory Viewer"
+							data-tour="memory-viewer-button"
+						>
+							<Brain className="w-4 h-4" style={{ color: theme.colors.textDim }} />
+						</button>
+					</HoverTooltip>
 				)}
 
 				{/* Agent Sessions Button - only show if agent supports session storage */}
 				{hasCapability('supportsSessionStorage') && (
-					<button
-						onClick={() => {
-							setActiveAgentSessionId(null);
-							setAgentSessionsOpen(true);
-						}}
-						className="header-secondary-btn p-2 rounded hover:bg-white/5"
-						title={`Agent Sessions (${shortcuts.agentSessions ? formatShortcutKeys(shortcuts.agentSessions.keys) : formatShortcutKeys(['Meta', 'Shift', 'l'])})`}
-						data-tour="agent-sessions-button"
+					<HoverTooltip
+						theme={theme}
+						label="Agent Sessions"
+						shortcut={shortcuts.agentSessions?.keys ?? ['Meta', 'Shift', 'l']}
+						triggerClassName="header-secondary-btn inline-flex"
+						closeOnClick
 					>
-						<List className="w-4 h-4" style={{ color: theme.colors.textDim }} />
-					</button>
+						<button
+							onClick={() => {
+								setActiveAgentSessionId(null);
+								setAgentSessionsOpen(true);
+							}}
+							className="p-2 rounded hover:bg-white/5"
+							aria-label="Agent Sessions"
+							data-tour="agent-sessions-button"
+						>
+							<List className="w-4 h-4" style={{ color: theme.colors.textDim }} />
+						</button>
+					</HoverTooltip>
 				)}
 
 				{/* Quick Actions / command palette opener. Cmd+K is keyboard-only, so
 				    surface a tap target on narrow (phone / small tablet) viewports where
 				    there is no keyboard. Hidden on wide layouts, where Cmd+K suffices. */}
 				{isNarrow && (
-					<button
-						onClick={() => getModalActions().setQuickActionOpen(true)}
-						className="p-2 rounded hover:bg-white/5"
-						aria-label="Quick Actions"
-						title={`Quick Actions (${formatShortcutKeys(shortcuts.quickAction.keys)})`}
+					<HoverTooltip
+						theme={theme}
+						label="Quick Actions"
+						shortcut={shortcuts.quickAction.keys}
+						closeOnClick
 					>
-						<Command className="w-4 h-4" style={{ color: theme.colors.textDim }} />
-					</button>
+						<button
+							onClick={() => getModalActions().setQuickActionOpen(true)}
+							className="p-2 rounded hover:bg-white/5"
+							aria-label="Quick Actions"
+						>
+							<Command className="w-4 h-4" style={{ color: theme.colors.textDim }} />
+						</button>
+					</HoverTooltip>
 				)}
 
 				{!rightPanelOpen && (
-					<button
-						onClick={() => useUIStore.getState().setRightPanelOpen(true)}
-						className="p-2 rounded hover:bg-white/5"
-						title={`Show right panel (${formatShortcutKeys(shortcuts.toggleRightPanel.keys)})`}
+					<HoverTooltip
+						theme={theme}
+						label="Show right panel"
+						shortcut={shortcuts.toggleRightPanel.keys}
+						closeOnClick
 					>
-						<Columns className="w-4 h-4" />
-					</button>
+						<button
+							onClick={() => useUIStore.getState().setRightPanelOpen(true)}
+							className="p-2 rounded hover:bg-white/5"
+							aria-label="Show right panel"
+						>
+							<Columns className="w-4 h-4" />
+						</button>
+					</HoverTooltip>
 				)}
 			</div>
 		</div>

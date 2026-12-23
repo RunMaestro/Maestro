@@ -568,20 +568,37 @@ describe('MainPanelHeader', () => {
 
 	it('renders agent sessions button when capability is supported', () => {
 		render(<MainPanelHeader {...defaultProps} />);
-		expect(screen.getByTitle(/Agent Sessions/)).toBeInTheDocument();
+		expect(screen.getByLabelText(/Agent Sessions/)).toBeInTheDocument();
 	});
 
 	it('opens agent sessions browser on click', () => {
 		const setOpen = vi.fn();
 		render(<MainPanelHeader {...defaultProps} setAgentSessionsOpen={setOpen} />);
-		fireEvent.click(screen.getByTitle(/Agent Sessions/));
+		fireEvent.click(screen.getByLabelText(/Agent Sessions/));
 		expect(setOpen).toHaveBeenCalledWith(true);
 	});
 
 	it('renders right panel toggle when panel is closed', () => {
 		render(<MainPanelHeader {...defaultProps} />);
-		expect(screen.getByTitle(/Show right panel/)).toBeInTheDocument();
+		expect(screen.getByLabelText(/Show right panel/)).toBeInTheDocument();
 	});
+
+	it.each(['Agent Sessions', 'Show right panel'])(
+		'draws the %s shortcut as key caps on hover and drops it on click',
+		(name) => {
+			render(<MainPanelHeader {...defaultProps} />);
+			const button = screen.getByLabelText(name);
+			expect(button).not.toHaveAttribute('title');
+
+			fireEvent.mouseEnter(button.parentElement!);
+			const tooltip = screen.getByRole('tooltip');
+			expect(tooltip).toHaveTextContent(name);
+			expect(tooltip.querySelectorAll('kbd kbd').length).toBeGreaterThan(1);
+
+			fireEvent.click(button);
+			expect(screen.queryByRole('tooltip')).toBeNull();
+		}
+	);
 
 	it('renders data-tour attribute for guided tours', () => {
 		const { container } = render(<MainPanelHeader {...defaultProps} />);

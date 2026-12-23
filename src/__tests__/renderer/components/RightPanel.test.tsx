@@ -75,6 +75,7 @@ vi.mock('../../../renderer/components/AutoRun/AutoRunExpandedModal', () => ({
 }));
 
 vi.mock('../../../renderer/utils/shortcutFormatter', () => ({
+	formatKey: (key: string) => key,
 	formatShortcutKeys: vi.fn((keys) => keys.join('+')),
 	isMacOS: vi.fn(() => false),
 }));
@@ -339,7 +340,7 @@ describe('RightPanel', () => {
 			const props = createDefaultProps();
 			render(<RightPanel {...props} />);
 			// The toggle button renders with the icon text as its accessible name
-			expect(screen.getByTitle(/collapse right panel/i)).toBeInTheDocument();
+			expect(screen.getByLabelText(/collapse right panel/i)).toBeInTheDocument();
 		});
 
 		it('should hide content when panel is closed', () => {
@@ -381,7 +382,7 @@ describe('RightPanel', () => {
 			const props = createDefaultProps();
 			render(<RightPanel {...props} />);
 
-			const toggleButton = screen.getByTitle(/collapse right panel/i);
+			const toggleButton = screen.getByLabelText(/collapse right panel/i);
 			fireEvent.click(toggleButton);
 
 			expect(spy).toHaveBeenCalledWith(false);
@@ -392,8 +393,14 @@ describe('RightPanel', () => {
 			const props = createDefaultProps();
 			render(<RightPanel {...props} />);
 
-			const toggleButton = screen.getByTitle(/collapse right panel/i);
-			expect(toggleButton.title).toContain('Cmd+B');
+			const toggleButton = screen.getByLabelText(/collapse right panel/i);
+			fireEvent.mouseEnter(toggleButton.parentElement!);
+
+			const tooltip = screen.getByRole('tooltip');
+			expect(tooltip).toHaveTextContent('Collapse Right Panel');
+			// One cap per key, inside the chord's outer <kbd>.
+			const caps = Array.from(tooltip.querySelectorAll('kbd kbd'), (cap) => cap.textContent);
+			expect(caps).toEqual(['Cmd', 'B']);
 		});
 	});
 
@@ -2356,7 +2363,7 @@ describe('RightPanel', () => {
 
 			renderInWindow(createDefaultProps());
 
-			expect(screen.getByTitle(/collapse right panel/i)).toBeInTheDocument();
+			expect(screen.getByLabelText(/collapse right panel/i)).toBeInTheDocument();
 		});
 	});
 });

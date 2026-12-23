@@ -886,7 +886,7 @@ describe('MainPanel', () => {
 		it('should show Agent Sessions button in header', () => {
 			renderMainPanel();
 
-			const agentSessionsBtn = screen.getByTitle(/Agent Sessions/);
+			const agentSessionsBtn = screen.getByLabelText(/Agent Sessions/);
 			expect(agentSessionsBtn).toBeInTheDocument();
 		});
 
@@ -898,7 +898,7 @@ describe('MainPanel', () => {
 				setActiveAgentSessionId: setActiveAgentSessionId,
 			});
 
-			fireEvent.click(screen.getByTitle(/Agent Sessions/));
+			fireEvent.click(screen.getByLabelText(/Agent Sessions/));
 
 			expect(setActiveAgentSessionId).toHaveBeenCalledWith(null);
 			expect(setAgentSessionsOpen).toHaveBeenCalledWith(true);
@@ -929,7 +929,7 @@ describe('MainPanel', () => {
 			renderMainPanel();
 
 			// Agent Sessions button should not be present
-			expect(screen.queryByTitle(/Agent Sessions/)).not.toBeInTheDocument();
+			expect(screen.queryByLabelText(/Agent Sessions/)).not.toBeInTheDocument();
 		});
 
 		it('should not render AgentSessionsBrowser when agentSessionsOpen is true but agent does not support session storage', () => {
@@ -968,21 +968,21 @@ describe('MainPanel', () => {
 			useUIStore.setState({ rightPanelOpen: false });
 			renderMainPanel();
 
-			expect(screen.getByTitle(/Show right panel/)).toBeInTheDocument();
+			expect(screen.getByLabelText(/Show right panel/)).toBeInTheDocument();
 		});
 
 		it('should hide toggle button when rightPanelOpen is true', () => {
 			useUIStore.setState({ rightPanelOpen: true });
 			renderMainPanel();
 
-			expect(screen.queryByTitle(/Show right panel/)).not.toBeInTheDocument();
+			expect(screen.queryByLabelText(/Show right panel/)).not.toBeInTheDocument();
 		});
 
 		it('should call setRightPanelOpen when toggle button is clicked', () => {
 			useUIStore.setState({ rightPanelOpen: false });
 			renderMainPanel();
 
-			fireEvent.click(screen.getByTitle(/Show right panel/));
+			fireEvent.click(screen.getByLabelText(/Show right panel/));
 
 			expect(useUIStore.getState().rightPanelOpen).toBe(true);
 		});
