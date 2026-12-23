@@ -5,6 +5,7 @@
  * Functions:
  * - formatSize: File sizes (B, KB, MB, GB, TB)
  * - formatNumber: Large numbers with k/M/B suffixes
+ * - formatNumberWhole: The same, with no decimal (662K)
  * - formatTokens: Token counts with K/M/B suffixes (~prefix)
  * - formatTokensCompact: Token counts without ~prefix
  * - formatTokensPerSecond: Token throughput rates (dash when unmeasured)
@@ -99,6 +100,11 @@ const dtfUsTime = lazyDateTimeFormat('en-US', { hour: 'numeric', minute: '2-digi
 const dtfUsWeekday = lazyDateTimeFormat('en-US', { weekday: 'short' });
 /** `1,204,993` in the user's locale. */
 const nfLocalCount = lazyNumberFormat();
+/** `662K`, always US English, never a decimal. */
+const nfUsCompactWhole = lazyNumberFormat('en-US', {
+	notation: 'compact',
+	maximumFractionDigits: 0,
+});
 /** `40,950.60`, always US English, always two decimals. */
 const nfUsdAmount = lazyNumberFormat('en-US', {
 	minimumFractionDigits: 2,
@@ -141,6 +147,19 @@ export function formatNumber(num: number): string {
 	if (num < 1000000) return `${(num / 1000).toFixed(1)}K`;
 	if (num < 1000000000) return `${(num / 1000000).toFixed(1)}M`;
 	return `${(num / 1000000000).toFixed(1)}B`;
+}
+
+/**
+ * Format a large number with a K/M/B suffix and no decimal.
+ *
+ * For a tight badge that is read at a glance and has the exact figure one hover
+ * away ({@link formatCount}). Use {@link formatNumber} when the decimal matters.
+ *
+ * @param num - The number to format
+ * @returns Formatted string (e.g., "187", "662K", "2M")
+ */
+export function formatNumberWhole(num: number): string {
+	return nfUsCompactWhole().format(num);
 }
 
 /**
