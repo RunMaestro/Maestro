@@ -41,6 +41,7 @@ const mockStdout = Object.assign(new EventEmitter(), { setEncoding: vi.fn(), des
 const mockStderr = Object.assign(new EventEmitter(), { setEncoding: vi.fn(), destroy: vi.fn() });
 const mockKill = vi.fn();
 const mockChild = Object.assign(new EventEmitter(), {
+	pid: FAKE_CHILD_PID,
 	stdin: mockStdin,
 	stdout: mockStdout,
 	stderr: mockStderr,
@@ -193,6 +194,7 @@ import { getEffortRejection, resetEffortRejections } from '../../../shared/effor
 import { resolveEffortLevel } from '../../../shared/modelTiers';
 import { embedSystemPromptInPrompt } from '../../../shared/embeddedSystemPrompt';
 import * as remoteSignal from '../../../shared/maestro-lib/control/ssh-remote-signal';
+import { FAKE_CHILD_PID } from '../../helpers/mockChildProcess';
 
 vi.mock('../../../shared/maestro-lib/control/ssh-remote-signal', async (importOriginal) => ({
 	...(await importOriginal<
@@ -852,7 +854,7 @@ describe('agent-spawner', () => {
 			'reports the actual %s process only after launch',
 			async (type) => {
 				const onProcessStarted = vi.fn();
-				Object.assign(mockChild, { pid: 45123 });
+				mockChild.pid = 45123;
 				try {
 					const pending = spawnAgent(type, '/project', 'prompt', undefined, { onProcessStarted });
 					expect(onProcessStarted).not.toHaveBeenCalled();
@@ -861,7 +863,7 @@ describe('agent-spawner', () => {
 					mockChild.emit('close', 0);
 					await pending;
 				} finally {
-					delete (mockChild as { pid?: number }).pid;
+					mockChild.pid = FAKE_CHILD_PID;
 				}
 			}
 		);

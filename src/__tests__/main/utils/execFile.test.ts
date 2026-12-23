@@ -254,6 +254,25 @@ describe('execFile.ts', () => {
 			});
 		});
 
+		it('cancel() signals nothing when the process failed to start', async () => {
+			const { execFileStreaming } = await import('../../../main/utils/execFile');
+			const { ChildProcess } = await import('child_process');
+			// Stubbed: Node would signal this test run's own process group.
+			const kill = vi.spyOn(ChildProcess.prototype, 'kill').mockReturnValue(true);
+			try {
+				const handle = execFileStreaming(NODE, ['-e', '0'], {
+					cwd: '/no/such/folder',
+					onChunk: () => {},
+				});
+				handle.cancel();
+
+				expect((await handle.result).exitCode).toBe('ENOENT');
+				expect(kill).not.toHaveBeenCalled();
+			} finally {
+				kill.mockRestore();
+			}
+		});
+
 		it('resolves with the spawn error code when the binary is missing', async () => {
 			const { execFileStreaming } = await import('../../../main/utils/execFile');
 

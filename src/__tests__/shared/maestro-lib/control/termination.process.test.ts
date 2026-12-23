@@ -9,7 +9,7 @@
  * POSIX only. Windows ends a tree with `taskkill /t /f`, which has no stages
  * to observe; its branches are covered in `termination.test.ts`.
  */
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { spawn, type ChildProcess } from 'child_process';
 
 import {
@@ -277,5 +277,19 @@ posixOnly('stopProcess against real processes', () => {
 
 		expect(requested).toBe(true);
 		expect(handle.stage()).toBeUndefined();
+	});
+});
+
+posixOnly('a process that failed to start', () => {
+	it('is never signalled, since Node would signal this process group instead', async () => {
+		const child = spawn(process.execPath, ['-e', '0'], { cwd: '/no/such/folder' });
+		const failed = new Promise<NodeJS.ErrnoException>((resolve) => child.once('error', resolve));
+		// Stubbed: a real call here would end the test run itself.
+		const kill = vi.spyOn(child, 'kill').mockReturnValue(true);
+
+		stopProcess({ child }, { from: 'interrupt', graceMs: GRACE_MS, immediate: true });
+
+		expect(kill).not.toHaveBeenCalled();
+		expect((await failed).code).toBe('ENOENT');
 	});
 });
