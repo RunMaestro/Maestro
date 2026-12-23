@@ -24,6 +24,11 @@ export interface LiveModeStatus {
 	remoteControlUrl: string | null;
 	/** Why Remote Control is down, when the tunnel reported a failure. */
 	remoteControlError?: string;
+	/**
+	 * Whether the running tunnel is reachable, or null while none is up.
+	 * Optional so older pushes still parse.
+	 */
+	remoteControlHealth?: TunnelHealth | null;
 	/** Increases after every finished switch, success or failure. */
 	revision: number;
 	/** The most recent switch failure, cleared by the next success. */
@@ -41,6 +46,43 @@ export interface LiveModeStatus {
 }
 
 /**
+ * Reachability of the running Cloudflare tunnel. cloudflared can stay alive
+ * with zero edge connections while its quick-tunnel hostname stops resolving,
+ * so a live process is not proof of a working tunnel. Maestro probes both
+ * sides and restarts the tunnel when it stays down.
+ */
+/** How long the tunnel must stay unreachable before Maestro restarts it. */
+export const TUNNEL_HEALTH_GRACE_MS = 60000;
+
+export interface TunnelHealth {
+	/**
+	 * `healthy`: the edge reports connections and the public URL answers.
+	 * `down`: a probe says the tunnel is unreachable; it restarts if that lasts.
+	 * `unknown`: no probe has answered yet, or this machine is offline.
+	 */
+	state: 'healthy' | 'down' | 'unknown';
+	/** Edge connections cloudflared reports, or null when its metrics were unreadable. */
+	connections: number | null;
+	/** What the last probe found, in words. */
+	detail: string | null;
+	/**
+	 * `healthy` on cloudflared's word only: the latest public URL check was
+	 * inconclusive, and `detail` says why. Absent from older builds.
+	 */
+	unconfirmed?: boolean;
+	/** Epoch ms of the last completed probe, or null before the first. */
+	lastCheckedAt: number | null;
+	/** Epoch ms when the current run of `down` probes began, or null. */
+	downSince: number | null;
+	/** Restarts Maestro made because the tunnel was alive but unreachable. */
+	restarts: number;
+	/** Epoch ms of the last such restart, or null. */
+	lastRestartAt: number | null;
+	/** Why the last such restart happened, or null. */
+	lastRestartReason: string | null;
+}
+
+/**
  * What every window is told after a switch, so each LIVE pill and its Remote
  * Control row follow main, whichever surface made the switch.
  */
@@ -51,6 +93,7 @@ export type LiveModeStateEvent = Pick<
 	| 'remoteControl'
 	| 'remoteControlUrl'
 	| 'remoteControlError'
+	| 'remoteControlHealth'
 	| 'namedTunnel'
 	| 'stableLink'
 >;

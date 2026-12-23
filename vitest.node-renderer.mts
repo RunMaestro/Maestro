@@ -215,6 +215,7 @@ export const rendererJsdomTs: string[] = [
 	'src/__tests__/renderer/utils/contextWindowResolver.test.ts',
 	'src/__tests__/renderer/utils/dictationTargets.test.ts',
 	'src/__tests__/renderer/utils/documentStats.test.ts',
+	'src/__tests__/renderer/utils/editableTarget.test.ts',
 	'src/__tests__/renderer/utils/fileExplorer.test.ts',
 	'src/__tests__/renderer/utils/gitDiffParser.test.ts',
 	'src/__tests__/renderer/utils/imageData.test.ts',

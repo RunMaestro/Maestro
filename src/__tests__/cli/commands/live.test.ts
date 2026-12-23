@@ -21,6 +21,7 @@ import {
 	liveTunnel,
 	liveTunnelConfig,
 	liveStableLink,
+	describeTunnelHealth,
 	LIVE_POLL_INTERVAL_MS,
 	LIVE_SWITCH_TIMEOUT_MS,
 	REMOTE_CONTROL_TIMEOUT_MS,
@@ -30,6 +31,7 @@ import type {
 	LiveCommandResult,
 	LiveModeStatus,
 	NamedTunnelSummary,
+	TunnelHealth,
 } from '../../../shared/liveMode';
 
 const URL = 'http://192.168.1.5:9000/token';
@@ -139,6 +141,29 @@ describe('live command', () => {
 			expect(lastJson()).toEqual({ success: true, ...REMOTE });
 		});
 
+		it('reports tunnel health as JSON and as a line', async () => {
+			const health: TunnelHealth = {
+				state: 'down',
+				connections: 0,
+				detail:
+					'cloudflared reports 0 edge connections; abc.trycloudflare.com does not resolve (NXDOMAIN)',
+				lastCheckedAt: Date.now(),
+				downSince: Date.now() - 40000,
+				restarts: 0,
+				lastRestartAt: null,
+				lastRestartReason: null,
+			};
+			mockDesktop([{ success: true, status: { ...REMOTE, remoteControlHealth: health } }]);
+
+			await liveStatus({ json: true });
+			expect(lastJson()).toMatchObject({ remoteControl: true, remoteControlHealth: health });
+
+			await liveStatus({});
+			expect(printed()).toContain(
+				'  Tunnel health: down (cloudflared reports 0 edge connections; abc.trycloudflare.com does not resolve (NXDOMAIN)); down for 40s, restarts after 1m'
+			);
+		});
+
 		it('shows the last switch failure', async () => {
 			mockDesktop([{ success: true, status: { ...OFF, lastError: 'EADDRINUSE' } }]);
 
@@ -152,6 +177,56 @@ describe('live command', () => {
 
 			await expect(liveStatus({})).rejects.toThrow('__exit__1');
 			expect(spies.consoleErrorSpy).toHaveBeenCalledWith('Error: Live mode is not available yet.');
+		});
+	});
+
+	describe('describeTunnelHealth', () => {
+		const base: TunnelHealth = {
+			state: 'unknown',
+			connections: null,
+			detail: null,
+			lastCheckedAt: null,
+			downSince: null,
+			restarts: 0,
+			lastRestartAt: null,
+			lastRestartReason: null,
+		};
+
+		it('says checking before the first probe', () => {
+			expect(describeTunnelHealth(base)).toBe('checking');
+		});
+
+		it('reports restarts Maestro made for an unreachable tunnel', () => {
+			const now = 1_000_000_000;
+			expect(
+				describeTunnelHealth(
+					{
+						...base,
+						state: 'healthy',
+						connections: 4,
+						detail: '4 edge connections; public URL answered',
+						lastCheckedAt: now,
+						restarts: 2,
+						lastRestartAt: now - 5000,
+					},
+					now
+				)
+			).toMatch(
+				/^healthy \(4 edge connections; public URL answered\); restarted 2x while unreachable, last 5s ago$/
+			);
+		});
+
+		it('says when the latest check could not confirm a healthy tunnel, with the reason', () => {
+			expect(
+				describeTunnelHealth({
+					...base,
+					state: 'healthy',
+					connections: 4,
+					detail: '4 edge connections; public URL answered HTTP 502',
+					lastCheckedAt: 1,
+					unconfirmed: true,
+				})
+			).toBe('healthy, last check unconfirmed (4 edge connections; public URL answered HTTP 502)');
 		});
 	});
 

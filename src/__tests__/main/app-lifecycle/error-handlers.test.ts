@@ -5,6 +5,7 @@
  * - setupGlobalErrorHandlers registers process event listeners
  * - Uncaught exception handler logs errors
  * - Unhandled rejection handler logs errors
+ * - Chromium child process exits are logged
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -19,6 +20,11 @@ const mockLogger = {
 
 vi.mock('../../../main/utils/logger', () => ({
 	logger: mockLogger,
+}));
+
+const mockAppOn = vi.fn();
+vi.mock('electron', () => ({
+	app: { on: (...args: unknown[]) => mockAppOn(...args) },
 }));
 
 describe('app-lifecycle/error-handlers', () => {
@@ -131,6 +137,28 @@ describe('app-lifecycle/error-handlers', () => {
 					reason: testReason,
 					stack: undefined,
 				})
+			);
+		});
+
+		it.each([
+			['killed', 'warn'],
+			['clean-exit', 'info'],
+		] as const)('should log a child process that is gone (%s) as %s', async (reason, level) => {
+			const { setupGlobalErrorHandlers } =
+				await import('../../../main/app-lifecycle/error-handlers');
+
+			setupGlobalErrorHandlers();
+
+			const handler = mockAppOn.mock.calls.find(([event]) => event === 'child-process-gone')?.[1];
+			handler(
+				{},
+				{ type: 'Utility', serviceName: 'tracing.mojom.TracingService', reason, exitCode: 9 }
+			);
+
+			expect(mockLogger[level]).toHaveBeenCalledWith(
+				`Child process gone: tracing.mojom.TracingService (${reason})`,
+				'ChildProcess',
+				{ type: 'Utility', serviceName: 'tracing.mojom.TracingService', reason, exitCode: 9 }
 			);
 		});
 	});

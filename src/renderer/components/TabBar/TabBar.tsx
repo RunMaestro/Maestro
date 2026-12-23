@@ -59,6 +59,7 @@ import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
 import { ScrollPositionRail } from '../ui/ScrollPositionRail';
 import { logger } from '../../utils/logger';
 import { canUseSketchBook } from '../../utils/sketchBookAvailability';
+import { canStarTab } from '../../utils/starredSessions';
 
 /** Approximate width of the sticky right "+" button area (px) */
 const STICKY_RIGHT_WIDTH = 48;
@@ -965,7 +966,7 @@ function TabBarInner({
 		isDragging: draggingTabId === tab.id,
 		isDragOver: dragOverTabId === tab.id,
 		onRename: handleRenameRequest,
-		onStar: onTabStar && tab.agentSessionId ? onTabStar : undefined,
+		onStar: onTabStar && canStarTab(tab) ? onTabStar : undefined,
 		onMarkUnread: onTabMarkUnread || undefined,
 		onPreviewContinuity: onPreviewContinuity || undefined,
 		onMergeWith: onMergeWith || undefined,

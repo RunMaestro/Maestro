@@ -289,6 +289,14 @@ export interface SessionTokenTotals {
 	 * because older payloads and test fixtures predate it.
 	 */
 	agentType?: string;
+	/**
+	 * One entry per provider, present only when the agent's turns in range came
+	 * from more than one (the agent was switched, say Codex to Claude Code). The
+	 * fields above are then the sum and `agentType` is the busiest provider.
+	 * Providers count cache reads differently (Codex inside input, Claude beside
+	 * it), so a mixed sum cannot be normalized as one: read it per part.
+	 */
+	parts?: SessionTokenTotals[];
 }
 
 /**

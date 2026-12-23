@@ -4,6 +4,8 @@
  *  - `commentSlotsExtension` tints the commented lines and reserves one block
  *    element under each slot's last line, handed to the host (which renders
  *    the shared comment card / box into it with a portal).
+ *  - the visible text area (scroller minus gutters) is published for the slots,
+ *    and follows the gutters.
  *  - `onLineContextMenu` turns a right-click on a line's text into its line
  *    number, without taking over a right-click on the selection or the native
  *    spellcheck menu.
@@ -12,10 +14,12 @@
  * `posAtCoords` stub; everything else runs through a real EditorView.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { EditorState, type Extension } from '@codemirror/state';
+import { Compartment, EditorState, type Extension } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import {
 	COMMENT_SLOT_CLASS,
+	SLOT_LEFT_VAR,
+	SLOT_WIDTH_VAR,
 	commentSlotsExtension,
 	setCommentSlots,
 } from '../../../../renderer/components/FilePreview/markdownEditor/commentSlots';
@@ -31,6 +35,7 @@ function mount(extensions: Extension): EditorView {
 
 afterEach(() => {
 	document.body.replaceChildren();
+	vi.unstubAllGlobals();
 });
 
 describe('commentSlotsExtension', () => {
@@ -70,6 +75,46 @@ describe('commentSlotsExtension', () => {
 		view.destroy();
 	});
 
+	it('takes the new height of a slot without rebuilding its element', () => {
+		const resize = new Map<Element, () => void>();
+		vi.stubGlobal(
+			'ResizeObserver',
+			class {
+				constructor(private readonly callback: () => void) {}
+				observe(target: Element) {
+					resize.set(target, this.callback);
+				}
+				unobserve() {}
+				disconnect() {}
+			}
+		);
+		const onSlot = vi.fn();
+		const view = mount(commentSlotsExtension(onSlot));
+		const payload = { slots: [{ id: 'c1', startLine: 2, endLine: 2 }], lineColor: 'red' };
+		view.dispatch({ effects: setCommentSlots.of(payload) });
+		const slot = view.dom.querySelector<HTMLElement>(`.${COMMENT_SLOT_CLASS}`)!;
+		const top = () => view.lineBlockAt(view.state.doc.line(3).from).top;
+		const before = top();
+
+		const resizeTo = (height: number) => {
+			Object.defineProperty(slot, 'offsetHeight', { configurable: true, value: height });
+			resize.get(slot)!();
+		};
+		resizeTo(100);
+		const at100 = top();
+		expect(at100).not.toBe(before);
+		resizeTo(180);
+		expect(top() - at100).toBe(80);
+
+		// The same element, so the comment box in it keeps its focus and draft,
+		// and the height outlives a new list of slots.
+		view.dispatch({ effects: setCommentSlots.of({ ...payload, lineColor: 'blue' }) });
+		expect(top() - at100).toBe(80);
+		expect(view.dom.querySelector(`.${COMMENT_SLOT_CLASS}`)).toBe(slot);
+		expect(onSlot).toHaveBeenCalledTimes(1);
+		view.destroy();
+	});
+
 	it('clamps a slot past the end of the document onto the last line', () => {
 		const view = mount(commentSlotsExtension(vi.fn()));
 		view.dispatch({
@@ -80,6 +125,45 @@ describe('commentSlotsExtension', () => {
 		});
 		const slot = view.dom.querySelector(`.${COMMENT_SLOT_CLASS}`);
 		expect(slot?.previousElementSibling?.textContent).toBe('four');
+		view.destroy();
+	});
+});
+
+describe('comment slot extent', () => {
+	/** Stand in for layout: a scroller of `width` with `gutter` px of gutters. */
+	function layout(view: EditorView, size: { width: number; gutter: number }) {
+		Object.defineProperty(view.scrollDOM, 'clientWidth', { configurable: true, value: size.width });
+		Object.defineProperty(view.contentDOM, 'offsetLeft', {
+			configurable: true,
+			value: size.gutter,
+		});
+	}
+
+	const extent = (view: EditorView) => [
+		view.scrollDOM.style.getPropertyValue(SLOT_LEFT_VAR),
+		view.scrollDOM.style.getPropertyValue(SLOT_WIDTH_VAR),
+	];
+
+	it('is the scroller width minus the gutters, less a spare pixel', async () => {
+		const view = mount(commentSlotsExtension(vi.fn()));
+		layout(view, { width: 800, gutter: 30 });
+		await vi.waitFor(() => expect(extent(view)).toEqual(['30px', '769px']));
+		view.destroy();
+	});
+
+	it('follows the gutters when the document or the configuration changes', async () => {
+		const compartment = new Compartment();
+		const view = mount([commentSlotsExtension(vi.fn()), compartment.of([])]);
+		layout(view, { width: 800, gutter: 30 });
+		await vi.waitFor(() => expect(extent(view)).toEqual(['30px', '769px']));
+
+		layout(view, { width: 800, gutter: 40 });
+		view.dispatch({ changes: { from: 0, insert: 'zero\n' } });
+		await vi.waitFor(() => expect(extent(view)).toEqual(['40px', '759px']));
+
+		layout(view, { width: 800, gutter: 0 });
+		view.dispatch({ effects: compartment.reconfigure(EditorView.editable.of(false)) });
+		await vi.waitFor(() => expect(extent(view)).toEqual(['0px', '799px']));
 		view.destroy();
 	});
 });

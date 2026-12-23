@@ -1583,6 +1583,8 @@ export interface CueSubscriptionTriggerStat {
 	triggerCount: number;
 	/** `created_at` of the newest run (epoch ms). */
 	lastTriggered: number;
+	/** Status of that newest run: `completed`, `failed`, `running`, ... */
+	lastStatus: CueRunStatus;
 }
 
 /**
@@ -1625,7 +1627,9 @@ export function getCueSubscriptionTriggerStats(): CueSubscriptionTriggerStat[] {
 		reader,
 		`SELECT session_id, subscription_name,
 				COUNT(*) AS trigger_count,
-				MAX(created_at) AS last_triggered
+				MAX(created_at) AS last_triggered,
+				-- SQLite takes a bare column from the row MAX() picked: the newest run.
+				status AS last_status
 			FROM cue_events
 			WHERE status != 'timeout' OR NOT ${CUE_EVENT_DROPPED_FROM_QUEUE_SQL}
 			GROUP BY session_id, subscription_name`
@@ -1634,12 +1638,14 @@ export function getCueSubscriptionTriggerStats(): CueSubscriptionTriggerStat[] {
 		subscription_name: string;
 		trigger_count: number;
 		last_triggered: number;
+		last_status: CueRunStatus;
 	}>;
 	return rows.map((row) => ({
 		sessionId: row.session_id,
 		subscriptionName: row.subscription_name,
 		triggerCount: row.trigger_count,
 		lastTriggered: row.last_triggered,
+		lastStatus: row.last_status,
 	}));
 }
 
@@ -1897,13 +1903,16 @@ export function getCueFleetSubscriptionRuns(options: {
 	finished: number;
 	failed: number;
 	lastAtMs: number;
+	/** A two-phase run's generated output rows, kept apart from a subscription the user named `x:output`. */
+	outputPhase: boolean;
 }> {
 	const reader = historyDb();
 	if (!reader) return [];
 	const heartbeatClause = options.includeHeartbeats ? '' : `AND type != 'time.heartbeat'`;
 	const rows = reader
 		.prepare(
-			`SELECT session_id, subscription_name, MAX(type) AS event_type,
+			`SELECT session_id, subscription_name, ${isOutputPhaseSql()} AS output_phase,
+				MAX(type) AS event_type,
 				COUNT(*) AS runs,
 				COALESCE(SUM(${CUE_EVENT_RUNTIME_SQL}), 0) AS runtime_ms,
 				SUM(CASE WHEN completed_at IS NOT NULL AND completed_at >= created_at THEN 1 ELSE 0 END) AS finished,
@@ -1911,13 +1920,14 @@ export function getCueFleetSubscriptionRuns(options: {
 				MAX(created_at) AS last_at
 			FROM cue_events
 			WHERE created_at >= ? AND created_at < ? AND ${CUE_EVENT_IS_RUN_SQL} ${heartbeatClause}
-			GROUP BY session_id, subscription_name
+			GROUP BY session_id, subscription_name, output_phase
 			ORDER BY runs DESC, last_at DESC
 			LIMIT ?`
 		)
 		.all(options.sinceMs, options.untilMs, options.limit ?? 500) as Array<{
 		session_id: string;
 		subscription_name: string;
+		output_phase: number;
 		event_type: string;
 		runs: number;
 		runtime_ms: number;
@@ -1934,6 +1944,7 @@ export function getCueFleetSubscriptionRuns(options: {
 		finished: row.finished,
 		failed: row.failed,
 		lastAtMs: row.last_at,
+		outputPhase: row.output_phase !== 0,
 	}));
 }
 
@@ -2175,6 +2186,9 @@ export interface CueFailureStreakRecord {
  *   named `x:output` is an ordinary run and is kept.
  * - Rows carrying `orphanedMessage` (settled by the engine-start sweep because
  *   the previous engine died mid-run) are skipped: a quit is not a failure.
+ * - Queued work a cleanup discarded (a `timeout` row marked
+ *   `droppedFromQueue`) is skipped: it never ran, and the live tracker never
+ *   counts it. A timeout from a run that did start is kept.
  *
  * Unlike the activity log's 1000-row window, this covers the whole retention
  * period, so a busy agent cannot push a failing subscription out of view.
@@ -2193,6 +2207,7 @@ export function getCueFailureStreakRecords(orphanedMessage: string): CueFailureS
 			          COALESCE(completed_at, created_at) AS ended_at
 			   FROM cue_events
 			   WHERE NOT ${isOutputPhaseSql()}
+			     AND (status != 'timeout' OR NOT ${CUE_EVENT_DROPPED_FROM_QUEUE_SQL})
 			 ),
 			 last_ok AS (
 			   SELECT session_id, subscription_name, MAX(ended_at) AS ok_at

@@ -5,7 +5,12 @@ import { getAgentCommands } from '../../utils/agentCommands';
 import { prepareSessionForPersistence } from '../utils/useDebouncedPersistence';
 import type { PianolaNewTabControl } from '../../../shared/pianola/pianola-dispatch';
 import { dispatchToastClickAction } from '../../services/toastClickActions';
-import { jumpToAgent } from '../../services/agentNavigation';
+import {
+	dismissAgentCover,
+	jumpToAgent,
+	revealAgentInSidebar,
+} from '../../services/agentNavigation';
+import { standaloneAiTabIds } from '../../../shared/tabStripMembership';
 import { runNavigateCommand } from '../../services/interfaceNavigation';
 import { startNotificationHistorySync } from '../../stores/notificationStore';
 import { performNotificationInboxAction } from '../../services/notificationInbox';
@@ -28,6 +33,7 @@ import {
 	reopenClosedAiTabById,
 	hasActiveWizard,
 	isAwaitingComeHome,
+	moveUnifiedTabToTarget,
 	resolveQueuedItemTarget,
 	syncAgentStateToTabs,
 	visibleAiTabs,
@@ -89,8 +95,10 @@ import { runRemoteAccountCommand } from '../../services/agentAccountCommands';
 import { runRemoteChatShellCommand } from '../../services/remoteShellCommand';
 import { recordAgentDelegation } from '../../services/agentDelegation';
 import { requestFileTreeRefresh } from '../../utils/fileTreeRefresh';
-import { setTabStarred } from '../../services/tabStar';
+import { setTabStarredAndConfirm } from '../../services/tabStar';
 import { resolveTurnProvider } from '../../../shared/maestro-lib/agents/providerSwap';
+import type { StarTabResult } from '../../../shared/starTab';
+import type { ReorderTabResult } from '../../../shared/reorderTab';
 import { formatLogsForClipboard } from '../../utils/contextExtractor';
 import { messagesToLogEntries } from '../../components/AgentSessionsBrowser/utils/messagesToLogEntries';
 import type { SessionMessage } from '../agent/useSessionViewer';
@@ -103,7 +111,8 @@ import {
 	isConcertoStageOpen,
 	useMovementStore,
 } from '../../stores/movementStore';
-import { openUiSurface } from '../../utils/openUiSurface';
+import { openUiSurfaceAndConfirm } from '../../utils/openUiSurface';
+import type { OpenSurfaceResult } from '../../../shared/uiSurfaces';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { steerQueuedItem } from '../../services/chatSteering';
 import { interruptTurn } from '../../services/turnInterrupt';
@@ -973,8 +982,11 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					return;
 				}
 
-				// Switch to the session (same as clicking in SessionList)
+				// Switch to the session (same as clicking in SessionList), with nothing
+				// left drawn over it and its row on screen.
+				dismissAgentCover();
 				setActiveSessionId(sessionId);
+				revealAgentInSidebar(session);
 
 				// If tabId provided, also switch to that tab
 				if (tabId) {
@@ -1797,16 +1809,15 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				);
 			}
 		);
-		// Handle remote star tab from web interface
+		// Handle a remote star / unstar (`maestro-cli tab star`). A round trip:
+		// the caller is told whether the star took, so a tab the desktop would
+		// not offer Star on (no provider session yet) is refused out loud
+		// instead of being dropped after the CLI already printed a check.
 		const unsubscribeStarTab = window.maestro.process.onRemoteStarTab(
-			(sessionId: string, tabId: string, starred: boolean) => {
-				const session = sessionsRef.current.find((s) => s.id === sessionId);
-				const tab = session?.aiTabs.find((t) => t.id === tabId);
-				if (!session || !tab?.agentSessionId) return;
-
-				// The desktop star's own write: a hosted agent's host gets it too, so the
-				// next sync does not draw the tab unstarred again.
-				setTabStarred(sessionId, tabId, starred);
+			async (sessionId: string, tabId: string, starred: boolean, responseChannel: string) => {
+				const reply = (result: StarTabResult) =>
+					window.maestro.process.sendRemoteStarTabResponse(responseChannel, result);
+				reply(await setTabStarredAndConfirm(sessionId, tabId, starred));
 			}
 		);
 
@@ -1896,14 +1907,28 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 
 		// Handle remote reorder tab from web interface
 		const unsubscribeReorderTab = window.maestro.process.onRemoteReorderTab(
-			(sessionId: string, fromIndex: number, toIndex: number) => {
-				updateSessionWith(sessionId, (s) => {
-					if (!s.aiTabs) return s;
-					const tabs = [...s.aiTabs];
-					const [movedTab] = tabs.splice(fromIndex, 1);
-					tabs.splice(toIndex, 0, movedTab);
-					return { ...s, aiTabs: tabs };
-				});
+			(sessionId: string, tabId: string, toIndex: number, responseChannel: string) => {
+				const reply = (result: ReorderTabResult) =>
+					window.maestro.process.sendRemoteReorderTabResponse(responseChannel, result);
+				const session = sessionsRef.current.find((s) => s.id === sessionId);
+				if (!session?.aiTabs.some((t) => t.id === tabId)) {
+					reply({ success: false, error: `Tab not found: ${tabId}` });
+					return;
+				}
+				// The strip draws `unifiedTabOrder`, so both places are read from it and
+				// never from `aiTabs`.
+				const drawn = standaloneAiTabIds(session);
+				const fromIndex = drawn.indexOf(tabId);
+				if (fromIndex < 0) {
+					reply({
+						success: false,
+						error: `Tab ${tabId} has no place of its own in the tab bar (it is hidden or tiled into a group)`,
+					});
+					return;
+				}
+				const landing = Math.min(toIndex, drawn.length - 1);
+				updateSessionWith(sessionId, (s) => moveUnifiedTabToTarget(s, tabId, drawn[landing]));
+				reply({ success: true, fromIndex, toIndex: landing });
 			}
 		);
 
@@ -2415,9 +2440,18 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			),
 			...(proc ? IPC_EVENT_BRIDGES.map((bind) => bind(proc)) : []),
 			proc?.onRemoteNotificationInbox?.(performNotificationInboxAction),
-			// The main process has already validated the surface, tab, group and agent
-			// scope, so this is a straight hand-off to the shared opener.
-			proc?.onRemoteOpenModal?.((params) => openUiSurface(params)),
+			// `maestro-cli open`. The caller often cannot see the screen, so it is told
+			// what happened, not that the request arrived. The main process has already
+			// validated the surface, tab, group and agent scope.
+			bindRemoteRpc(
+				proc?.onRemoteOpenModal,
+				proc?.sendRemoteOpenModalResponse,
+				async (request): Promise<OpenSurfaceResult> => {
+					const { ok, error } = await openUiSurfaceAndConfirm(request);
+					return { success: ok, error };
+				},
+				logRpcFailure('Open surface failed')
+			),
 			// `maestro-cli nav` and the voice Operator: the keyboard's own walks and
 			// filters, answered with where the window landed so a voice can say it.
 			bindRemoteRpc(

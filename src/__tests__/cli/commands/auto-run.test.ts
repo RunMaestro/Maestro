@@ -9,6 +9,7 @@
  * - --save-as flag sends saveAsPlaybook in message
  * - --launch flag sends launch: true
  * - --loop and --max-loops send loop config
+ * - --queue launches, sends queue: true, and reports a queued run's position
  */
 
 import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
@@ -740,6 +741,92 @@ describe('auto-run command', () => {
 			expect(sentMessage).toBeDefined();
 			expect(sentMessage!.model).toBe('sonnet');
 			expect('effort' in sentMessage!).toBe(false);
+		});
+	});
+
+	describe('--queue', () => {
+		const mockReply = (reply: Record<string, unknown>) => {
+			let sent: Record<string, unknown> | undefined;
+			vi.mocked(existsSync).mockReturnValue(true);
+			vi.mocked(resolveTargetSessionId).mockReturnValue('agent-123');
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({
+					sendCommand: vi.fn().mockImplementation((msg) => {
+						sent = msg;
+						return Promise.resolve({ type: 'configure_auto_run_result', ...reply });
+					}),
+				} as never)
+			);
+			return () => sent;
+		};
+
+		it('should launch and send queue: true without --launch', async () => {
+			const getSent = mockReply({ success: true });
+
+			await autoRun(['/path/to/doc.md'], { agent: 'agent-123', queue: true });
+
+			expect(getSent()).toMatchObject({ launch: true, queue: true });
+			expect(consoleSpy).toHaveBeenCalledWith(
+				expect.stringContaining('Auto-run launched with 1 document')
+			);
+		});
+
+		it('should report a queued run with its position and queue ID', async () => {
+			mockReply({ success: true, queued: true, queueId: 'ab12cd34', position: 2 });
+
+			await autoRun(['/path/to/doc.md', '/path/to/doc2.md'], { agent: 'agent-123', queue: true });
+
+			expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('at position 2'));
+			expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('ab12cd34'));
+			expect(processExitSpy).not.toHaveBeenCalled();
+		});
+
+		it('should not call a queued run launched in JSON output', async () => {
+			mockReply({ success: true, queued: true, queueId: 'ab12cd34', position: 2 });
+
+			await autoRun(['/path/to/doc.md'], { agent: 'agent-123', queue: true, json: true });
+
+			expect(JSON.parse(String(consoleSpy.mock.calls[0][0]))).toMatchObject({
+				launched: false,
+				queued: true,
+				queueId: 'ab12cd34',
+				position: 2,
+			});
+		});
+
+		it('should omit queue entirely when the flag is not given', async () => {
+			const getSent = mockReply({ success: true });
+
+			await autoRun(['/path/to/doc.md'], { agent: 'agent-123', launch: true });
+
+			expect('queue' in getSent()!).toBe(false);
+		});
+
+		it('should refuse --queue with --save-as', async () => {
+			vi.mocked(existsSync).mockReturnValue(true);
+
+			await autoRun(['/path/to/doc.md'], { queue: true, saveAs: 'Nightly' });
+
+			expect(consoleErrorSpy).toHaveBeenCalledWith(
+				expect.stringContaining('--queue cannot be combined with --save-as')
+			);
+			expect(processExitSpy).toHaveBeenCalledWith(1);
+		});
+
+		it('should refuse --queue with --worktree', async () => {
+			vi.mocked(existsSync).mockReturnValue(true);
+
+			await autoRun(['/path/to/doc.md'], {
+				queue: true,
+				worktree: true,
+				branch: 'feat/x',
+				worktreePath: '/tmp/wt',
+			});
+
+			expect(consoleErrorSpy).toHaveBeenCalledWith(
+				expect.stringContaining('--queue cannot be combined with --worktree')
+			);
+			expect(processExitSpy).toHaveBeenCalledWith(1);
 		});
 	});
 

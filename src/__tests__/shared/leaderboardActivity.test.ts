@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
 	LEADERBOARD_MAX_PROVIDERS,
+	LEADERBOARD_TOKEN_ACCOUNTING_VERSION,
 	LEADERBOARD_WEEK_MS,
 	leaderboardActivityWeeks,
 	leaderboardTokenUsage,
@@ -23,6 +24,35 @@ describe('leaderboardTokenUsage', () => {
 		const usage = leaderboardTokenUsage([row('codex', 10, 0.1), row('claude-code', 30, 0.2)]);
 		expect(usage).toMatchObject({ inputTokens: 40, costUsd: 0.3, pricedTurns: 2 });
 		expect(usage?.byProvider?.map((p) => p.agentType)).toEqual(['claude-code', 'codex']);
+	});
+
+	it('takes cache reads out of input for a provider that reports them inside it', () => {
+		const usage = leaderboardTokenUsage([
+			{ ...row('codex', 1_000), cacheReadTokens: 900 },
+			{ ...row('claude-code', 100), cacheReadTokens: 5_000 },
+		]);
+
+		// Codex: 100 uncached + 900 cached. Claude reports cache beside input.
+		expect(usage).toMatchObject({ inputTokens: 200, cacheReadTokens: 5_900 });
+		expect(usage?.byProvider).toEqual([
+			expect.objectContaining({
+				agentType: 'claude-code',
+				inputTokens: 100,
+				cacheReadTokens: 5_000,
+			}),
+			expect.objectContaining({ agentType: 'codex', inputTokens: 100, cacheReadTokens: 900 }),
+		]);
+	});
+
+	it('never sends a negative input, which would make the site drop the group', () => {
+		const usage = leaderboardTokenUsage([{ ...row('codex', 10), cacheReadTokens: 50 }]);
+		expect(usage).toMatchObject({ inputTokens: 0, cacheReadTokens: 50 });
+	});
+
+	it('names its accounting version so the site can replace older counts', () => {
+		expect(leaderboardTokenUsage([row('codex', 10)])?.accountingVersion).toBe(
+			LEADERBOARD_TOKEN_ACCOUNTING_VERSION
+		);
 	});
 
 	it('returns null when nothing was recorded', () => {

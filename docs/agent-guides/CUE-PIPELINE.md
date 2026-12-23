@@ -465,7 +465,7 @@ Dashboard modal for monitoring and controlling Cue.
 | ----------------------- | ---------------------------------------------------------------------------------------------- |
 | `CueModal.tsx`          | Main modal shell with tabs                                                                     |
 | `CueDashboard.tsx`      | Dashboard tab: stat strip, fleet panels, runs                                                  |
-| `fleet/`                | When it runs, What triggers what, Needs attention                                              |
+| `fleet/`                | When it runs, Needs attention, Flows (every pipeline from its trigger down)                    |
 | `ActiveRunsList.tsx`    | Currently running executions with stop controls                                                |
 | `ActivityLog.tsx`       | History of completed/failed runs                                                               |
 | `ActivityLogDetail.tsx` | Detailed view of a single run result                                                           |
@@ -766,7 +766,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Whether a data dir can run Cue unattended:** `checkCueReadiness()`, `formatCueReadiness()` in `src/main/cue/cue-readiness.ts` (behind `cue engine check`, `--require-ready`, and `/readyz`)
 - **Scheduled Tasks (clock-driven Cue subs):** types and pure helpers in `src/shared/cue/scheduled-tasks.ts`, filesystem work in `src/main/cue/cue-scheduled-tasks.ts`
 - **When a Cue schedule fires next or last fired:** `calculateNextScheduledTime()`, `calculatePreviousScheduledTime()` in `src/shared/cue/schedule-math.ts`.
-- **Cue fleet view (runs per hour, upcoming fires, chains, needs attention):** `buildCueFleetHours()`, `projectCueFleetUpcoming()` in `src/shared/cue/fleet-summary.ts`; `buildCueFleetChains()` in `src/shared/cue/fleet-chains.ts`; `deriveCueAttention()` in `src/shared/cue/fleet-attention.ts`
+- **Cue fleet view (runs per hour, upcoming fires, chains, flows, needs attention):** `buildCueFleetHours()`, `buildCueFleetChains()`, `buildCueFleetFlows()`, `deriveCueAttention()` in `src/shared/cue/fleet-summary.ts`, `fleet-chains.ts`, `fleet-flows.ts`, `fleet-attention.ts` beside it
 - **Which agents a Cue fan-out runs on:** `resolveFanOutTargets()`, `fanOutTargetIds()` in `src/shared/cue/fan-out-targets.ts` (the dispatcher, the fleet view and the Pipeline List badges all resolve through it).
 - **Editing one Cue subscription in place:** `patchSubscriptionInYaml()`, `setSubscriptionTurnSettings()`, `findSubscriptionsByName()` in `src/main/cue/cue-subscription-edit.ts`; `applyCueTurnSettingsPatch()` in `src/shared/cue/turn-settings.ts`
 - **The allowed range of a Cue setting or subscription field:** `CUE_TIMEOUT_MINUTES_BOUNDS`, `CUE_QUEUE_SIZE_BOUNDS`, `CUE_MAX_CONCURRENT_BOUNDS`, `CUE_CHAIN_DEPTH_BOUNDS`, `CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS`, `CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS` and siblings in `src/shared/cue/policy-registry.ts`

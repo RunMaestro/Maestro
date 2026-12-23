@@ -47,8 +47,11 @@ export const cueService = {
 		),
 	getStatus: (): Promise<CueSessionStatus[]> =>
 		cueRead('getStatus', () => window.maestro.cue.getStatus(), []),
+	// Rethrow: an empty graph is a real answer (no cue.yaml anywhere). A failed read
+	// must not look like one: the graph view would count it as a finished load, and
+	// Discard would reset the editor to nothing.
 	getGraphData: (): Promise<CueGraphSession[]> =>
-		cueRead('getGraphData', () => window.maestro.cue.getGraphData(), []),
+		cueWrite('getGraphData', () => window.maestro.cue.getGraphData()),
 	getActiveRuns: (): Promise<CueRunResult[]> =>
 		cueRead('getActiveRuns', () => window.maestro.cue.getActiveRuns(), []),
 	getActivityLog: (limit?: number): Promise<CueRunResult[]> =>

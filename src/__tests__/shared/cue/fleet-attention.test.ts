@@ -10,6 +10,8 @@ import {
 	deriveCueAttention,
 	type CueAttentionInput,
 } from '../../../shared/cue/fleet-attention';
+import { buildCueFleetChains } from '../../../shared/cue/fleet-chains';
+import { buildCueFleetFlows } from '../../../shared/cue/fleet-flows';
 import {
 	cueFleetSubscriptionKey,
 	cueRunKey,
@@ -67,7 +69,7 @@ function input(extra: Partial<CueAttentionInput> = {}): CueAttentionInput {
 		agents: AGENTS,
 		liveAgentIds: new Set(['a', 'b']),
 		lastRuns: new Map(),
-		failing: [],
+		streaks: [],
 		retentionDays: 30,
 		...extra,
 	};
@@ -107,7 +109,7 @@ describe('deriveCueAttention', () => {
 				input({
 					fleetSubs: [fs(sub('beat'))],
 					lastRuns: runs([['a', 'beat', NOW - 5 * MIN_MS]]),
-					failing: [streak],
+					streaks: [streak],
 				})
 			);
 			expect(groups).toEqual([
@@ -128,6 +130,114 @@ describe('deriveCueAttention', () => {
 					],
 				},
 			]);
+		});
+	});
+
+	describe('last run failed', () => {
+		const streakOf = (consecutiveFailures: number): CueFailureStreak => ({
+			sessionId: 'a',
+			sessionName: 'Alpha',
+			subscriptionName: 'beat',
+			consecutiveFailures,
+			firstFailedAt: '2026-06-10T15:00:00.000Z',
+			lastFailedAt: '2026-06-10T18:00:00.000Z',
+			lastStatus: 'failed',
+			alertThreshold: 3,
+			failing: consecutiveFailures >= 3,
+		});
+		const lastRuns = runs([['a', 'beat', NOW - 5 * MIN_MS]]);
+
+		it('lists an open streak under its alert threshold as a warning', () => {
+			const groups = deriveCueAttention(
+				input({ fleetSubs: [fs(sub('beat'))], lastRuns, streaks: [streakOf(2)] })
+			);
+			expect(groups).toEqual([
+				expect.objectContaining({
+					kind: 'failed-last-run',
+					label: CUE_ATTENTION_LABELS['failed-last-run'],
+					severity: 'warning',
+					items: [
+						expect.objectContaining({
+							sessionId: 'a',
+							subscriptionName: 'beat',
+							detail: '2 failed runs in a row',
+						}),
+					],
+				}),
+			]);
+		});
+
+		it('ignores a closed streak: the newest run worked', () => {
+			expect(
+				deriveCueAttention(
+					input({ fleetSubs: [fs(sub('beat'))], lastRuns, streaks: [streakOf(0)] })
+				)
+			).toEqual([]);
+		});
+	});
+
+	describe('no trigger reaches it', () => {
+		const listener = (name: string, source: string, extra: Partial<CueSubscription> = {}) =>
+			fs(
+				sub(name, {
+					event: 'agent.completed',
+					interval_minutes: undefined,
+					source_session: 'Alpha',
+					source_sub: source,
+					pipeline_name: 'Stray',
+					...extra,
+				})
+			);
+		const flowsOf = (fleetSubs: CueFleetSubscription[]) =>
+			buildCueFleetFlows({
+				nowMs: NOW,
+				fleetSubs,
+				agents: AGENTS,
+				chains: buildCueFleetChains(fleetSubs, AGENTS),
+				lastRuns: new Map(),
+				lastStatuses: new Map(),
+				streaks: [],
+			}).flows;
+
+		it('lists every enabled step of an orphan row once, and leaves an off one to switched off', () => {
+			const stray = listener('stray', 'gone');
+			const next = listener('next', 'stray');
+			const parked = listener('parked', 'nowhere', { enabled: false });
+			const fleetSubs = [stray, next, parked];
+			const groups = deriveCueAttention(input({ fleetSubs, flows: flowsOf(fleetSubs) }));
+			// Not "waiting for its first event" as well: no event can come.
+			expect(kinds(groups)).toEqual(['unreachable', 'switched-off']);
+			expect(groups[0]).toMatchObject({ severity: 'warning', label: 'no trigger reaches it' });
+			expect(groups[0].items).toEqual([
+				expect.objectContaining({
+					key: stray.key,
+					subscriptionName: 'stray',
+					detail: 'Source is missing: waits on "gone", which nothing here runs',
+				}),
+				expect.objectContaining({
+					key: next.key,
+					subscriptionName: 'next',
+					detail: 'runs after "stray", which no trigger reaches',
+				}),
+			]);
+			expect(groups[1].items.map((item) => item.key)).toEqual([parked.key]);
+		});
+
+		it('lists nothing a trigger reaches', () => {
+			const root = fs(sub('root', { event: 'cli.trigger', interval_minutes: undefined }));
+			const after = listener('after', 'root');
+			const fleetSubs = [root, after];
+			const groups = deriveCueAttention(
+				input({
+					fleetSubs,
+					flows: flowsOf(fleetSubs),
+					lastRuns: runs([
+						['a', 'root', NOW - MIN_MS],
+						['a', 'after', NOW - MIN_MS],
+					]),
+				})
+			);
+			expect(groups).toEqual([]);
 		});
 	});
 
@@ -446,7 +556,7 @@ describe('deriveCueAttention', () => {
 					fs(sub('late')),
 				],
 				lastRuns: runs([['a', 'late', NOW - 5 * HOUR_MS]]),
-				failing: [
+				streaks: [
 					{
 						sessionId: 'a',
 						sessionName: 'Alpha',

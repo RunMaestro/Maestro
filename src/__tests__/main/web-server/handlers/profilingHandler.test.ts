@@ -60,6 +60,7 @@ const activeStatus = {
 	maxDurationMs: 60_000,
 	remainingMs: 45_000,
 	sendTo: target,
+	unavailableReason: null,
 };
 
 describe('profiling WebSocket handlers', () => {
@@ -112,6 +113,22 @@ describe('profiling WebSocket handlers', () => {
 			sendTo: target,
 			autoStopReason: null,
 		});
+	});
+
+	it('passes a refused start and the reason captures are unavailable to the caller', async () => {
+		const reason = 'Performance capture is unavailable until Maestro restarts';
+		vi.mocked(profiling.startProfiling).mockRejectedValue(new Error(reason));
+		vi.mocked(profiling.getProfilingStatus).mockReturnValue({
+			...activeStatus,
+			active: false,
+			unavailableReason: reason,
+		});
+		const { ctx, sent, client } = makeCtx();
+		await handleProfilingStart(ctx, client, { type: 'profiling_start', requestId: 'r4' });
+		handleProfilingStatus(ctx, client, { type: 'profiling_status', requestId: 'r5' });
+
+		expect(sent[0]).toMatchObject({ success: false, error: expect.stringContaining(reason) });
+		expect(sent[1]).toMatchObject({ active: false, unavailableReason: reason });
 	});
 
 	it('hands a CLI-stopped bundle to the target through the new-tab callback', async () => {

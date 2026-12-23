@@ -892,7 +892,11 @@ export function FeedbackChatView({
 	const startTrace = useCallback(async () => {
 		setTraceError('');
 		try {
-			await window.maestro.debug.startProfiling();
+			const result = await window.maestro.debug.startProfiling();
+			if (!result.success) {
+				setTraceError(result.error || 'Failed to start recording.');
+				return;
+			}
 			setIsTracing(true);
 			setProfilingActive(true);
 			// Minimize so the user can reproduce the slow behavior; the recording

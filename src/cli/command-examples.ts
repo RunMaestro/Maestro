@@ -407,6 +407,11 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli auto-run ./phase-01.md ./phase-02.md --agent <agent-id> --launch',
 		'maestro-cli auto-run ./phase-01.md --agent <agent-id> --save-as "Release prep"',
 		'maestro-cli auto-run ./phase-01.md --agent <agent-id> --launch --model-source <source-id>:<model>',
+		'maestro-cli auto-run ./phase-02.md --agent <agent-id> --queue',
+	],
+	'auto-run-queue': [
+		'maestro-cli auto-run-queue --json',
+		'maestro-cli auto-run-queue --agent <agent-id> --remove <queue-id>',
 	],
 	'stop-auto-run': ['maestro-cli stop-auto-run --agent <agent-id>'],
 	'resume-auto-run': ['maestro-cli resume-auto-run --agent <agent-id>'],

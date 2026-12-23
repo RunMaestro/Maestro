@@ -278,6 +278,7 @@ describe.skipIf(!canLoadNodeSqlite())('Cue fleet reads (real SQLite)', () => {
 					finished: 2,
 					failed: 1,
 					lastAtMs: BASE_MS + 3 * MIN,
+					outputPhase: false,
 				},
 				{
 					sessionId: 'bravo',
@@ -288,8 +289,50 @@ describe.skipIf(!canLoadNodeSqlite())('Cue fleet reads (real SQLite)', () => {
 					finished: 1,
 					failed: 0,
 					lastAtMs: BASE_MS + 4 * MIN,
+					outputPhase: false,
 				},
 			]);
+		});
+
+		it('keeps a generated output phase apart from a subscription the user named `x:output`', () => {
+			// Generated: carries the run manager's marker.
+			seed({
+				id: 'gen',
+				at: BASE_MS + 1 * MIN,
+				subscriptionName: 'report:output',
+				payload: JSON.stringify({ outputPromptPhase: true }),
+				finalStatus: 'completed',
+			});
+			// The user's own subscription of that name: no marker.
+			seed({
+				id: 'own1',
+				at: BASE_MS + 2 * MIN,
+				subscriptionName: 'report:output',
+				finalStatus: 'completed',
+			});
+			seed({
+				id: 'own2',
+				at: BASE_MS + 3 * MIN,
+				subscriptionName: 'report:output',
+				finalStatus: 'completed',
+			});
+
+			const rows = getCueFleetSubscriptionRuns(window);
+			expect(rows).toHaveLength(2);
+			expect(rows).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({
+						subscriptionName: 'report:output',
+						outputPhase: true,
+						runs: 1,
+					}),
+					expect.objectContaining({
+						subscriptionName: 'report:output',
+						outputPhase: false,
+						runs: 2,
+					}),
+				])
+			);
 		});
 
 		it('orders by run count, then by newest run, and honors the limit', () => {

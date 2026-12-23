@@ -1,7 +1,15 @@
+import type { BrowserWindow } from 'electron';
 import type { WebServer } from '../WebServer';
-import type { AutoRunDocument } from '../types';
+import type { AutoRunDocument, ConfigureAutoRunCallback } from '../types';
 import type { WebServerFactoryDependencies } from '../web-server-factory';
 import { createBridgeCallbacks, createRendererBridge } from './remoteRequest';
+
+const NO_RESPONSE_FALLBACKS = {
+	fallback: { success: false, error: 'No response' },
+	unavailableFallback: { success: false, error: 'Main window not available' },
+	webContentsUnavailableFallback: { success: false, error: 'Web contents not available' },
+	timeoutFallback: { success: false, error: 'Timeout' },
+};
 
 export function registerAutoRunConfigCallbacks(
 	server: WebServer,
@@ -9,28 +17,14 @@ export function registerAutoRunConfigCallbacks(
 ): void {
 	const bridge = createRendererBridge(deps.getMainWindow);
 
-	const noResponseFallbacks = {
-		fallback: { success: false, error: 'No response' },
-		unavailableFallback: { success: false, error: 'Main window not available' },
-		webContentsUnavailableFallback: { success: false, error: 'Web contents not available' },
-		timeoutFallback: { success: false, error: 'Timeout' },
-	};
-
+	server.registerCallbacks({
+		configureAutoRun: createConfigureAutoRunBridge(deps.getMainWindow),
+	});
 	server.registerCallbacks(
 		createBridgeCallbacks(bridge, {
 			refreshAutoRunDocs: {
 				send: true,
 				mapArgs: (sessionId, background) => [sessionId, background],
-			},
-			configureAutoRun: {
-				...noResponseFallbacks,
-				parse: (r) =>
-					(r || { success: false, error: 'No response' }) as {
-						success: boolean;
-						playbookId?: string;
-						error?: string;
-					},
-				timeoutLogDetail: (sessionId) => `for session ${sessionId}`,
 			},
 			// Goal-Driven Auto Run launched from the CLI (`goal-run --visible`). The
 			// renderer only replies once the run has actually reached a running state, so
@@ -49,7 +43,7 @@ export function registerAutoRunConfigCallbacks(
 			// normal session storage.
 			setSessionAutoRunFolder: {
 				channel: 'remote:setAutoRunFolder',
-				...noResponseFallbacks,
+				...NO_RESPONSE_FALLBACKS,
 				parse: (r) =>
 					(r || { success: false, error: 'No response' }) as { success: boolean; error?: string },
 				timeoutLogDetail: (sessionId) => `for session ${sessionId}`,
@@ -71,4 +65,27 @@ export function registerAutoRunConfigCallbacks(
 			},
 		})
 	);
+}
+
+/**
+ * Hand a `configure_auto_run` request to the renderer and wait for its reply.
+ * Shared by the CLI's WebSocket path and the main-process Auto Run launch queue
+ * (`autorun-launch-queue.ts`), which replays a queued run through the same
+ * renderer entry point a direct `auto-run --launch` uses.
+ */
+export function createConfigureAutoRunBridge(
+	getMainWindow: () => BrowserWindow | null
+): ConfigureAutoRunCallback {
+	return createBridgeCallbacks(createRendererBridge(getMainWindow), {
+		configureAutoRun: {
+			...NO_RESPONSE_FALLBACKS,
+			parse: (r) =>
+				(r || { success: false, error: 'No response' }) as {
+					success: boolean;
+					playbookId?: string;
+					error?: string;
+				},
+			timeoutLogDetail: (sessionId) => `for session ${sessionId}`,
+		},
+	}).configureAutoRun as ConfigureAutoRunCallback;
 }

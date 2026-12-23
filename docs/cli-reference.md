@@ -1824,7 +1824,7 @@ maestro-cli open-graph ./docs --agent <agent-id>
 
 ## `maestro-cli open-browser <url>`
 
-Open a URL as a browser tab in the Maestro desktop app
+Open a URL as a browser tab in the Maestro desktop app (http(s), file://, or a path to a local .html/.htm file)
 
 | Option             | Description                                                                                                   | Default |
 | ------------------ | ------------------------------------------------------------------------------------------------------------- | ------- |
@@ -2071,6 +2071,7 @@ Configure and optionally launch an auto-run with documents
 | `--max-loops <n>`                 | Maximum loop count (implies --loop)                                                                                                                              | -       |
 | `--save-as <name>`                | Save as a playbook with this name (don't launch)                                                                                                                 | -       |
 | `--launch`                        | Start the auto-run immediately (default: just configure)                                                                                                         | -       |
+| `--queue`                         | Launch now if the agent is idle, otherwise queue behind its current Auto Run (implies --launch; list with auto-run-queue)                                        | -       |
 | `--reset-on-completion`           | Enable reset-on-completion for all documents                                                                                                                     | -       |
 | `--worktree`                      | Run the auto-run inside a git worktree (requires --launch, --branch, --worktree-path)                                                                            | -       |
 | `--branch <name>`                 | Branch name for the worktree (created if it does not exist)                                                                                                      | -       |
@@ -2093,6 +2094,24 @@ Configure and optionally launch an auto-run with documents
 maestro-cli auto-run ./phase-01.md ./phase-02.md --agent <agent-id> --launch
 maestro-cli auto-run ./phase-01.md --agent <agent-id> --save-as "Release prep"
 maestro-cli auto-run ./phase-01.md --agent <agent-id> --launch --model-source <source-id>:<model>
+maestro-cli auto-run ./phase-02.md --agent <agent-id> --queue
+```
+
+## `maestro-cli auto-run-queue`
+
+List the Auto Runs queued behind an agent's current run, or remove, clear, or resume them
+
+| Option               | Description                                                                                        | Default |
+| -------------------- | -------------------------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id>`   | Target agent ID (list: omit to show every agent with a queue)                                      | -       |
+| `--remove <queueId>` | Remove one queued run by its queue ID (or a unique prefix)                                         | -       |
+| `--clear`            | Remove every queued run for the agent                                                              | -       |
+| `--resume`           | Release a held queue (after a Stop or a failed launch) and start the next run if the agent is idle | -       |
+| `--json`             | Output as JSON (for scripting)                                                                     | -       |
+
+```bash
+maestro-cli auto-run-queue --json
+maestro-cli auto-run-queue --agent <agent-id> --remove <queue-id>
 ```
 
 ## `maestro-cli stop-auto-run`
@@ -2798,6 +2817,21 @@ Switch every subscription of the named pipelines back on, or of every pipeline a
 
 ```bash
 maestro-cli cue resume --group <group-id>
+```
+
+## `maestro-cli cue fleet`
+
+The Cue Dashboard: runs per hour over the last day, the next fires, what triggers what, and what needs attention
+
+| Option          | Description                                                           | Default |
+| --------------- | --------------------------------------------------------------------- | ------- |
+| `--hour <hour>` | List what ran in one local hour (0-23, or a timestamp)                | -       |
+| `--heartbeats`  | Count time.heartbeat runs too (hidden by default, like the Dashboard) | -       |
+| `--json`        | Output as JSON (for scripting)                                        | -       |
+
+```bash
+maestro-cli cue fleet
+maestro-cli cue fleet --hour 14 --heartbeats --json
 ```
 
 ## `maestro-cli cue activity`
@@ -4451,10 +4485,10 @@ maestro-cli unbookmark <agent-id>
 
 Focus (select) an agent in the Maestro desktop UI
 
-| Option           | Description                          | Default |
-| ---------------- | ------------------------------------ | ------- |
-| `--tab <tab-id>` | Also focus this tab within the agent | -       |
-| `--json`         | Output as JSON (for scripting)       | -       |
+| Option        | Description                                                                  | Default |
+| ------------- | ---------------------------------------------------------------------------- | ------- |
+| `--tab <tab>` | Also focus this AI tab of the agent: its ID, a unique ID prefix, or its name | -       |
+| `--json`      | Output as JSON (for scripting)                                               | -       |
 
 ```bash
 maestro-cli focus-agent <agent-id> --tab <tab-id>

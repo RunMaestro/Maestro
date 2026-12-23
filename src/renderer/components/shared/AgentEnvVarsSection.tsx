@@ -29,8 +29,9 @@
  */
 
 import { useState, useRef, useMemo } from 'react';
-import { Plus, Trash2, HelpCircle, Eye, EyeOff } from 'lucide-react';
+import { Plus, Trash2, Eye, EyeOff } from 'lucide-react';
 import { GhostIconButton } from '../ui/GhostIconButton';
+import { HelpHoverIcon } from '../ui/HelpHoverIcon';
 import type { Theme } from '../../types';
 import { useKnownAuthDirs } from '../../hooks/agent/useKnownAuthDirs';
 import { useKnownEnvVarKeys } from '../../hooks/agent/useKnownEnvVarKeys';
@@ -43,7 +44,6 @@ import {
 	EnvVarsModeToggle,
 } from './EnvVarsDotEnvInput';
 import { usePersistedToggle } from '../../hooks/ui/usePersistedToggle';
-import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 
 // Counter for generating stable IDs for env vars
 let envVarIdCounter = 0;
@@ -130,8 +130,6 @@ export function AgentEnvVarsSection({
 	// has taken the caret. Not derived from "is this row blank": a blank row can
 	// also arrive from disk, and that one must not steal focus on modal open.
 	const [focusNewEnvVarRow, setFocusNewEnvVarRow] = useState(false);
-	// Track which built-in env var tooltip is showing
-	const [showingTooltip, setShowingTooltip] = useState<string | null>(null);
 
 	// Track stable IDs for env var entries to prevent focus loss when keys change
 	// Only key edits are deferred to blur - value edits update immediately
@@ -247,34 +245,15 @@ export function AgentEnvVarsSection({
 								style={{ color: theme.colors.textDim }}
 							>
 								<span>{envVar.key}</span>
-								<div className="relative inline-block">
-									<button
-										onClick={(e) => {
-											e.stopPropagation();
-											setShowingTooltip(showingTooltip === envVar.key ? null : envVar.key);
-										}}
-										onBlur={() => setTimeout(() => setShowingTooltip(null), 150)}
-										className="p-0.5 rounded hover:bg-white/10 transition-colors"
-										title="What is this?"
-										style={{ color: theme.colors.accent }}
-									>
-										<HelpCircle className="w-3 h-3" />
-									</button>
-									{/* Tooltip */}
-									{showingTooltip === envVar.key && (
-										<div
-											className="absolute left-1/2 bottom-full mb-1 z-50 p-3 rounded text-xs whitespace-normal leading-relaxed"
-											style={{
-												...elevatedSurfaceStyle(theme),
-												color: theme.colors.textMain,
-												width: '320px',
-												transform: 'translateX(-50%)',
-											}}
-										>
-											{envVar.description}
-										</div>
-									)}
-								</div>
+								<HelpHoverIcon
+									theme={theme}
+									label={envVar.description}
+									ariaLabel={`What is ${envVar.key}?`}
+									maxWidth={320}
+									iconClassName="w-3 h-3"
+									padding="p-0.5"
+									color={theme.colors.accent}
+								/>
 							</div>
 							<span className="text-xs" style={{ color: theme.colors.textDim }}>
 								=

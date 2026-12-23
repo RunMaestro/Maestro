@@ -55,10 +55,49 @@ describe('remarkAlert', () => {
 		expect(bq.children[0].children[0].value).toBe('just a normal quote\nsecond line');
 	});
 
-	it('does NOT convert a marker with a trailing inline title (matches GitHub)', () => {
+	it('splits a trailing title (Obsidian style) from the body', () => {
 		const bq = runAlert(blockquote('[!WARNING] danger title\nbody'));
-		expect(bq.data).toBeUndefined();
-		expect(bq.children[0].children[0].value).toBe('[!WARNING] danger title\nbody');
+		expect(bq.data?.hProperties?.className).toEqual(['markdown-alert', 'markdown-alert-warning']);
+		const [title, body] = bq.children;
+		expect(title.data.hProperties.className).toEqual(['markdown-alert-title']);
+		expect(title.children).toEqual([{ type: 'text', value: 'danger title' }]);
+		expect(body.children).toEqual([{ type: 'text', value: 'body' }]);
+	});
+
+	it('keeps inline nodes in the title and in the body', () => {
+		const strong = { type: 'strong', children: [{ type: 'text', value: 'bold' }] };
+		const link = { type: 'link', children: [{ type: 'text', value: 'link' }] };
+		const tree = blockquote('');
+		tree.children[0].children[0].children = [
+			{ type: 'text', value: '[!NOTE] A ' },
+			strong,
+			{ type: 'text', value: ' title\nSee ' },
+			link,
+		];
+		const [title, body] = runAlert(tree).children;
+		expect(title.children).toEqual([
+			{ type: 'text', value: 'A ' },
+			strong,
+			{ type: 'text', value: ' title' },
+		]);
+		expect(body.children).toEqual([{ type: 'text', value: 'See ' }, link]);
+	});
+
+	it('renders a title with no body as a title only', () => {
+		const bq = runAlert(blockquote('[!TIP] just a title'));
+		expect(bq.children).toHaveLength(1);
+		expect(bq.children[0].data.hProperties.className).toEqual(['markdown-alert-title']);
+	});
+
+	it('accepts and drops an Obsidian fold marker', () => {
+		for (const fold of ['-', '+']) {
+			const bq = runAlert(blockquote(`[!NOTE]${fold} Folded\nbody`));
+			expect(bq.children[0].children[0].value).toBe('Folded');
+		}
+	});
+
+	it('ignores a marker with text jammed against it', () => {
+		expect(runAlert(blockquote('[!NOTE]text\nbody')).data).toBeUndefined();
 	});
 
 	it('drops the empty paragraph for a marker-only blockquote (no blank first line)', () => {

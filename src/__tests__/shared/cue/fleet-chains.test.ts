@@ -155,6 +155,7 @@ describe('buildCueFleetChains', () => {
 		expect(agentNode).toEqual({
 			id: 'agent\u0000d',
 			kind: 'agent',
+			agentId: 'd',
 			label: 'Delta',
 			agentNames: ['Delta'],
 			enabled: true,

@@ -67,6 +67,10 @@ export interface HoverTooltipProps {
 	 * BEHIND the button it describes.
 	 */
 	zIndex?: number;
+	/** Also open while keyboard focus is inside the trigger. On by default. */
+	openOnFocus?: boolean;
+	/** `id` for the tooltip element, so the trigger can point `aria-describedby` at it. */
+	tooltipId?: string;
 }
 
 const VIEWPORT_MARGIN = 8;
@@ -84,6 +88,8 @@ export function HoverTooltip({
 	triggerStyle,
 	maxWidth,
 	zIndex = 10000,
+	openOnFocus = true,
+	tooltipId,
 }: HoverTooltipProps) {
 	const triggerRef = useRef<HTMLSpanElement>(null);
 	const tooltipRef = useRef<HTMLDivElement>(null);
@@ -158,8 +164,8 @@ export function HoverTooltip({
 				style={triggerStyle}
 				onMouseEnter={handleEnter}
 				onMouseLeave={() => setOpen(false)}
-				onFocus={handleEnter}
-				onBlur={() => setOpen(false)}
+				onFocus={openOnFocus ? handleEnter : undefined}
+				onBlur={openOnFocus ? () => setOpen(false) : undefined}
 			>
 				{children}
 			</span>
@@ -168,6 +174,7 @@ export function HoverTooltip({
 				createPortal(
 					<div
 						ref={tooltipRef}
+						id={tooltipId}
 						role="tooltip"
 						className={`fixed px-2 py-1 rounded text-xs-plus pointer-events-none shadow-lg flex gap-2 ${
 							maxWidth ? 'items-start leading-snug' : 'items-center'

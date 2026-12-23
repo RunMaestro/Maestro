@@ -24,11 +24,14 @@ import { resolveCliPath } from '../utils/parse';
 import {
 	LIVE_COMMAND,
 	LIVE_COMMAND_RESULT,
+	TUNNEL_HEALTH_GRACE_MS,
 	type LiveCommandAction,
 	type LiveCommandResult,
 	type LiveModeStatus,
 	type NamedTunnelSummary,
+	type TunnelHealth,
 } from '../../shared/liveMode';
+import { formatDurationCompact } from '../../shared/formatters';
 import {
 	describeStableLinkBlocker,
 	isStableLinkAction,
@@ -82,6 +85,30 @@ function remoteControlErrorWithHint(error: string): string {
 	return error;
 }
 
+/** One line on whether the running tunnel is reachable, and any restarts Maestro made. */
+export function describeTunnelHealth(health: TunnelHealth, now: number = Date.now()): string {
+	const state =
+		health.state === 'unknown' && health.lastCheckedAt === null
+			? 'checking'
+			: health.state === 'healthy' && health.unconfirmed
+				? 'healthy, last check unconfirmed'
+				: health.state;
+	const parts = [health.detail ? `${state} (${health.detail})` : state];
+	if (health.state === 'down' && health.downSince !== null) {
+		parts.push(
+			`down for ${formatDurationCompact(now - health.downSince)}, restarts after ${formatDurationCompact(TUNNEL_HEALTH_GRACE_MS)}`
+		);
+	}
+	if (health.restarts > 0) {
+		const last =
+			health.lastRestartAt !== null
+				? `, last ${formatDurationCompact(now - health.lastRestartAt)} ago`
+				: '';
+		parts.push(`restarted ${health.restarts}x while unreachable${last}`);
+	}
+	return parts.join('; ');
+}
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -112,6 +139,9 @@ function printStatus(status: LiveModeStatus): void {
 	if (status.url) console.log(`  URL: ${status.url}`);
 	if (status.remoteControl && status.remoteControlUrl) {
 		console.log(`  Remote Control: ${status.remoteControlUrl}`);
+		if (status.remoteControlHealth) {
+			console.log(`  Tunnel health: ${describeTunnelHealth(status.remoteControlHealth)}`);
+		}
 	} else {
 		console.log(
 			`  Remote Control: ${status.remoteControlError ? `error - ${status.remoteControlError}` : 'off'}`

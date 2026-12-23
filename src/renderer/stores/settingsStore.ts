@@ -1617,6 +1617,12 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		// ============================================================================
 
 		recordShortcutUsage: (shortcutId) => {
+			// Until loadAllSettings resolves, the copy here is the empty default, so
+			// a press now would compute Beginner and persist a one-item list. The
+			// main process refuses that regression (mergeKeyboardMasteryStats); this
+			// keeps the displayed level and the level-up fanfare honest as well.
+			if (!get().settingsLoaded) return { newLevel: null };
+
 			const currentStats = get().keyboardMasteryStats;
 
 			// Skip if already tracked
@@ -1822,18 +1828,10 @@ export async function loadAllSettings(): Promise<void> {
 
 		// --- Stats objects (merge with defaults to pick up new fields) ---
 
-		// Standalone totalActiveTimeMs: migrate from legacy globalStats if needed
+		// Hands-on time recorded before the setting split is folded in by the
+		// main-process `migrateLegacyHandsOnTime`, before this read.
 		if (allSettings['totalActiveTimeMs'] !== undefined) {
 			patch.totalActiveTimeMs = allSettings['totalActiveTimeMs'] as number;
-		} else {
-			// One-time migration: copy from globalStats.totalActiveTimeMs if it exists and is > 0
-			const legacyGlobalStats = allSettings['globalStats'] as
-				| { totalActiveTimeMs?: number }
-				| undefined;
-			if (legacyGlobalStats?.totalActiveTimeMs && legacyGlobalStats.totalActiveTimeMs > 0) {
-				patch.totalActiveTimeMs = legacyGlobalStats.totalActiveTimeMs;
-				window.maestro.settings.set('totalActiveTimeMs', legacyGlobalStats.totalActiveTimeMs);
-			}
 		}
 
 		if (allSettings['delegationMilestone'] !== undefined) {
