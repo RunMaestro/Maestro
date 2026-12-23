@@ -379,7 +379,64 @@ describe('CueSafetyHeaderPill', () => {
 	});
 });
 
-describe('ActivityLog policy statuses', () => {
+describe('ActivityLog statuses', () => {
+	it('keeps run outcomes readable in the table, on hover and in expanded errors', () => {
+		const log = (['failed', 'completed', 'stopped', 'gated'] as const).map(
+			(status): CueRunResult => ({
+				runId: status,
+				sessionId: 's1',
+				sessionName: 'Showcase',
+				subscriptionName: 'review',
+				event: {
+					id: status,
+					type: 'cli.trigger',
+					timestamp: new Date(NOW).toISOString(),
+					triggerName: 'review',
+					payload: {},
+				},
+				status,
+				stdout: '',
+				stderr: status === 'failed' ? 'Report unavailable' : '',
+				exitCode: status === 'failed' ? 1 : 0,
+				durationMs: 45000,
+				startedAt: new Date(NOW).toISOString(),
+				endedAt: new Date(NOW + 45000).toISOString(),
+			})
+		);
+		const props = {
+			log,
+			subscriptionPipelineMap: new Map(),
+			searchQuery: '',
+			setSearchQuery: vi.fn(),
+			searchInputRef: { current: null },
+		};
+		const { rerender } = render(<ActivityLog {...props} theme={THEMES.dracula} />);
+		fireEvent.click(screen.getByText(/failed ✗/));
+		for (const theme of Object.values(THEMES)) {
+			rerender(<ActivityLog {...props} theme={theme} />);
+			const { bgActivity, bgMain } = theme.colors;
+			const check = (element: HTMLElement, ...surfaces: string[]) => {
+				const fg = cssColorToHex(getComputedStyle(element).color);
+				expect(fg).toBeTruthy();
+				for (const bg of surfaces) {
+					expect(
+						contrastRatio(fg!, bg),
+						`${theme.id} ${element.textContent}`
+					).toBeGreaterThanOrEqual(AA_CONTRAST);
+				}
+			};
+			for (const label of [/failed ✗/, /completed in/, 'stopped', 'gated']) {
+				check(screen.getByText(label), bgActivity, bgMain);
+			}
+			check(screen.getByText('1'), bgMain);
+			check(screen.getByText('Errors'), bgMain);
+			const message = screen.getByText('Report unavailable');
+			const fill = cssColorToHex(getComputedStyle(message).backgroundColor);
+			expect(fill).toBeTruthy();
+			check(message, fill!);
+		}
+	});
+
 	it('renders paused_policy ("Paused by Guardrail") and blocked_policy ("Blocked by Policy") with linked policyReceiptId', () => {
 		const onOpenReceipt = vi.fn();
 		const baseEvent = {
