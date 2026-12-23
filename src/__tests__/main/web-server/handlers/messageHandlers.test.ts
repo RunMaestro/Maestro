@@ -1529,35 +1529,46 @@ describe('WebSocketMessageHandler', () => {
 		});
 
 		it('marks a dispatch that reports back to the tab that sent it, and only that one', async () => {
-			const dispatch = {
-				type: 'send_command',
-				sessionId: 'session-1',
-				command: 'Fix it',
-				inputMode: 'ai',
-				tabId: 'target-tab',
-				fromSessionId: 'caller-1',
-				fromTabId: 'caller-tab',
-			};
-			handler.handleMessage(client, {
-				...dispatch,
-				notifyOnComplete: 'caller-1',
-				callbackTab: 'caller-tab',
+			// A notify-on-complete dispatch arms a callback, which needs the registry.
+			initDispatchCallbacks({
+				enqueue: vi.fn().mockResolvedValue({ success: true }),
+				openTab: vi.fn().mockResolvedValue({ success: true }),
 			});
-			await vi.waitFor(() =>
-				expect(callbacks.noteAgentDelegation).toHaveBeenLastCalledWith(
-					expect.objectContaining({ reportsBack: true })
-				)
-			);
+			try {
+				const dispatch = {
+					type: 'send_command',
+					sessionId: 'session-1',
+					command: 'Fix it',
+					inputMode: 'ai' as const,
+					fromSessionId: 'caller-1',
+					fromTabId: 'caller-tab',
+				};
+				handler.handleMessage(client, {
+					...dispatch,
+					tabId: 'target-tab',
+					notifyOnComplete: 'caller-1',
+					callbackTab: 'caller-tab',
+				});
+				await vi.waitFor(() =>
+					expect(callbacks.noteAgentDelegation).toHaveBeenLastCalledWith(
+						expect.objectContaining({ reportsBack: true })
+					)
+				);
 
-			handler.handleMessage(client, {
-				...dispatch,
-				notifyOnComplete: 'caller-1',
-				callbackTab: 'other-tab',
-			});
-			await vi.waitFor(() => expect(callbacks.noteAgentDelegation).toHaveBeenCalledTimes(2));
-			expect(callbacks.noteAgentDelegation).toHaveBeenLastCalledWith(
-				expect.not.objectContaining({ reportsBack: true })
-			);
+				// A second tab, so the second dispatch does not collide with the first's armed callback.
+				handler.handleMessage(client, {
+					...dispatch,
+					tabId: 'second-target-tab',
+					notifyOnComplete: 'caller-1',
+					callbackTab: 'other-tab',
+				});
+				await vi.waitFor(() => expect(callbacks.noteAgentDelegation).toHaveBeenCalledTimes(2));
+				expect(callbacks.noteAgentDelegation).toHaveBeenLastCalledWith(
+					expect.not.objectContaining({ reportsBack: true })
+				);
+			} finally {
+				disposeDispatchCallbacks();
+			}
 		});
 
 		it('does not mark a dispatch the renderer rejected, or one with no caller', async () => {
