@@ -26,6 +26,21 @@ export const COMMAND_TURN = { '/commit': { model: 'haiku', effort: 'low' } };
  * @property {boolean} hasSource    origin/<branch> contains the pinned source commit
  */
 
+const PUSH_PROCESS = /^(\d+) (?:\S*\/)?git (?:.* )?push(?: |$)/;
+
+/**
+ * The pids of `git push` processes in a `ps -axo pid=,command=` listing. A push
+ * can run in any checkout, so the caller still checks each one's directory.
+ * @param {string} psOutput
+ * @returns {string[]}
+ */
+export function pushPids(psOutput) {
+	return psOutput
+		.split('\n')
+		.map((line) => line.trim().match(PUSH_PROCESS)?.[1])
+		.filter(Boolean);
+}
+
 /** @param {BranchState} state */
 export function needsCommit(state) {
 	return state.hasChanges || state.ahead > 0;

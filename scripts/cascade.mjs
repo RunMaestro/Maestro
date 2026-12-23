@@ -22,6 +22,10 @@
  *     failure resumes at the stage that stopped.
  *   - The source commit is pinned when a stage starts. A push to main during the
  *     rc sync would otherwise fail a sync that did its job.
+ *   - An idle agent may have left a push running. The pre-push hook runs the full
+ *     test suite, which outlives an agent's command timeout, so the push often
+ *     goes to the background and the turn ends first. So a stage waits for any
+ *     running push of this repository before it reads git.
  *   - It runs for as long as the agents do, so Cue owns the process. An agent
  *     turn must not hold it: that tab would be busy until the end, and the wait
  *     for its own agent to go idle could never finish. An agent that watches the
@@ -40,6 +44,7 @@ import {
 	needsCommit,
 	needsSync,
 	planStage,
+	pushPids,
 	syncProblem,
 } from './lib/cascade-plan.mjs';
 
@@ -50,6 +55,7 @@ const CLI =
 const LOCK = path.join(os.tmpdir(), 'maestro-cascade.lock');
 const WAIT_TIMEOUT_SEC = 2 * 60 * 60;
 const TAB_VISIBLE_TIMEOUT_MS = 30_000;
+const PUSH_TIMEOUT_MS = 60 * 60 * 1000;
 
 class Stop extends Error {
 	constructor(message, { code = 1, agentId, tabId } = {}) {
@@ -140,6 +146,38 @@ function openTab(agent) {
 	}
 }
 
+const commonGitDir = (cwd) => path.resolve(cwd, git(cwd, 'rev-parse', '--git-common-dir'));
+
+/** Whether a `git push` from any checkout of this repository is still running. */
+function isPushRunning() {
+	const pids = pushPids(run('ps', ['-axo', 'pid=,command=']));
+	return pids.some((pid) => {
+		// Either call fails when the push ends in between, or runs outside a repository.
+		try {
+			const cwd = run('lsof', ['-a', '-p', pid, '-d', 'cwd', '-Fn']).match(/^n(.+)$/m)?.[1];
+			return cwd !== undefined && commonGitDir(cwd) === commonGitDir(ROOT);
+		} catch {
+			return false;
+		}
+	});
+}
+
+/** Until a running push ends, git cannot say whether a stage passed or what it still needs. */
+function waitForPush(stage) {
+	const deadline = Date.now() + PUSH_TIMEOUT_MS;
+	for (let polls = 0; isPushRunning(); polls++) {
+		if (polls === 0) log(`${stage.branch}: waiting for a running push`);
+		if (Date.now() >= deadline) {
+			throw new Stop('a push has run for over an hour', {
+				agentId: stage.agent.id,
+				tabId: stage.tabId,
+			});
+		}
+		spawnSync('sleep', ['10']);
+	}
+	fetchOrigin();
+}
+
 /** Send one slash command and return when the agent has finished it. */
 function sendCommand(stage, command) {
 	const { agent } = stage;
@@ -171,17 +209,17 @@ function runStage(stage) {
 		if (problem) throw new Stop(problem, { agentId: stage.agent.id, tabId: stage.tabId });
 	};
 	waitForIdle(stage.agent);
-	fetchOrigin();
+	waitForPush(stage);
 	const sourceSha = stage.source && git(ROOT, 'rev-parse', `origin/${stage.source}`);
 
 	if (needsCommit(readState(stage, sourceSha))) {
 		sendCommand(stage, '/commit');
-		fetchOrigin();
+		waitForPush(stage);
 		check(commitProblem(stage, readState(stage, sourceSha)));
 	}
 	if (needsSync(stage, readState(stage, sourceSha))) {
 		sendCommand(stage, stage.sync);
-		fetchOrigin();
+		waitForPush(stage);
 		check(syncProblem(stage, readState(stage, sourceSha)));
 	}
 	if (stage.build) {

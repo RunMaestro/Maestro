@@ -8,6 +8,7 @@ import {
 	STAGES,
 	commitProblem,
 	planStage,
+	pushPids,
 	syncProblem,
 } from '../../../scripts/lib/cascade-plan.mjs';
 
@@ -35,6 +36,31 @@ describe('planStage', () => {
 
 	it('syncs rc from main only when main moved', () => {
 		expect(planStage(rc, { ...settled, hasSource: false })).toEqual(['/maestro-sync-with-main']);
+	});
+});
+
+describe('pushPids', () => {
+	it('finds git push processes, by bare name or full path', () => {
+		const listing = [
+			'  101 /usr/bin/git push origin main',
+			'  102 git push',
+			'  103 git -C /x push --force-with-lease',
+		].join('\n');
+		expect(pushPids(listing)).toEqual(['101', '102', '103']);
+	});
+
+	it('ignores other git commands and unrelated processes', () => {
+		const listing = [
+			'  201 git status --porcelain',
+			'  202 git rev-parse origin/main',
+			'  203 node scripts/cascade.mjs',
+			'  204 /usr/bin/pushd-helper',
+		].join('\n');
+		expect(pushPids(listing)).toEqual([]);
+	});
+
+	it('returns nothing for an empty listing', () => {
+		expect(pushPids('')).toEqual([]);
 	});
 });
 
