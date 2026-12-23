@@ -20,7 +20,7 @@ The **Safety** tab of the Cue modal is the one place to see and change Cue's saf
 | Cue modal       | The **Safety** tab, or the safety pill in the modal header                            |
 | CLI             | `maestro-cli open cue --tab safety` opens it; `maestro-cli cue policy` reads and acts |
 
-The header pill shows the state at a glance: the preset name when all is calm, an amber count with the shortest time left when overrides are active, and a red pill when a run waits for you or SusFactor runs fail-open. The Safety tab label carries a count of open items.
+The header pill shows the state at a glance: the preset name when all is calm, an amber count with the shortest time left when overrides are active, and a red pill when a run waits for you or SusFactor runs fail-open and you have not accepted that risk. The Safety tab label carries a count of open items.
 
 The tab has four parts, in this order:
 

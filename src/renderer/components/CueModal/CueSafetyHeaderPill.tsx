@@ -22,6 +22,7 @@ export interface CueSafetyHeaderPillProps {
 	waivers: CueWaiverRecord[];
 	escalations: CuePendingEscalationSummary[];
 	nowMs: number;
+	/** Fail-open and not yet accepted: once the user accepts the risk, the pill goes. */
 	susFactorFailOpen?: boolean;
 	onOpenSafety: () => void;
 	onOpenEscalations: () => void;
