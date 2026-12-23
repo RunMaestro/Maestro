@@ -13,6 +13,7 @@
 import { memo } from 'react';
 import { XCircle } from 'lucide-react';
 import type { Theme } from '../../types';
+import { RetryButton } from './DashboardPanelState';
 
 export interface PanelErrorNoteProps {
 	theme: Theme;
@@ -44,14 +45,7 @@ export const PanelErrorNote = memo(function PanelErrorNote({
 			<div className="text-xs select-text" style={{ color: theme.colors.textDim, maxWidth: 420 }}>
 				{message}
 			</div>
-			<button
-				type="button"
-				onClick={onRetry}
-				className="px-4 py-1.5 rounded text-sm"
-				style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
-			>
-				Retry
-			</button>
+			<RetryButton theme={theme} onRetry={onRetry} className="px-4 py-1.5 text-sm" />
 		</div>
 	);
 });

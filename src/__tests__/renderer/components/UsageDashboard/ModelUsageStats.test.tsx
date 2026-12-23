@@ -26,6 +26,8 @@ import { ModelUsageStats } from '../../../../renderer/components/UsageDashboard/
 import { useFooterSummaryStore } from '../../../../renderer/components/UsageDashboard/useFooterSummary';
 import { useModalStore } from '../../../../renderer/stores/modalStore';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
+import { THEMES } from '../../../../renderer/constants/themes';
+import { AA_CONTRAST, contrastRatio, cssColorToHex } from '../../../../shared/colorContrast';
 import type { ModelUsage } from '../../../../shared/local-models/model-usage';
 import { formatCalendarDay, formatTimestamp } from '../../../../shared/formatters';
 import {
@@ -1115,6 +1117,22 @@ describe('ModelUsageStats', () => {
 	});
 
 	describe('when the read fails', () => {
+		it('keeps Retry readable when the theme changes during a failed read', async () => {
+			mockGetModelUsage.mockRejectedValueOnce(new Error('database is locked'));
+			const { rerender } = render(<ModelUsageStats timeRange="week" theme={THEMES.pedurple} />);
+			const note = await screen.findByTestId('model-usage-error');
+			for (const theme of Object.values(THEMES)) {
+				rerender(<ModelUsageStats timeRange="week" theme={theme} />);
+				const retry = within(note).getByRole('button', { name: 'Retry' });
+				const style = getComputedStyle(retry);
+				const ink = cssColorToHex(style.color);
+				const fill = cssColorToHex(style.backgroundColor);
+				if (!ink || !fill) throw new Error(`Expected opaque Retry colors in ${theme.id}`);
+				expect(contrastRatio(ink, fill), theme.id).toBeGreaterThanOrEqual(AA_CONTRAST);
+			}
+			expect(mockGetModelUsage).toHaveBeenCalledTimes(1);
+		});
+
 		it('shows the reason, unwrapped, and reads again on Retry', async () => {
 			mockGetModelUsage.mockRejectedValueOnce(
 				new Error("Error invoking remote method 'stats:get-model-usage': Error: database is locked")

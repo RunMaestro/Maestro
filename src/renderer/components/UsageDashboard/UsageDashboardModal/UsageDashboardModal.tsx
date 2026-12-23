@@ -20,6 +20,7 @@ import { GroupDetailModal } from '../GroupDetailModal';
 import { AgentDetailModal } from '../AgentDetailModal';
 import { EmptyState } from '../EmptyState';
 import { DashboardSkeleton } from '../ChartSkeletons';
+import { RetryButton } from '../DashboardPanelState';
 import { CueStats } from '../CueStats';
 import { TokenSeriesProvider } from '../TokenSeriesContext';
 import { buildModalOwnedFooterSummary } from '../footerSummary';
@@ -314,16 +315,7 @@ export function UsageDashboardModal({
 					style={{ color: theme.colors.textDim }}
 				>
 					<p>Failed to load usage data</p>
-					<button
-						onClick={() => fetchStats()}
-						className="px-4 py-2 rounded text-sm"
-						style={{
-							backgroundColor: theme.colors.accent,
-							color: theme.colors.bgMain,
-						}}
-					>
-						Retry
-					</button>
+					<RetryButton theme={theme} onRetry={() => fetchStats()} className="px-4 py-2 text-sm" />
 				</div>
 			);
 		}
