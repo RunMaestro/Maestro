@@ -53,7 +53,7 @@ import { isAbsolutePath } from '../../../shared/formatters';
 import { isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { workingDirectoryChangeBlocker } from '../../utils/agentWorkingDirectory';
 import { isSameDirectory } from '../../../shared/sameDirectory';
-import { withBlankEnvVarRow } from '../../../shared/envVarCatalog';
+import { BLANK_ENV_VAR_KEY, withBlankEnvVarRow } from '../../../shared/envVarCatalog';
 import {
 	agentEnvVarDraft,
 	diffAgentEnvVarDraft,
@@ -137,7 +137,10 @@ export function EditAgentModal({
 	 * draft was seeded from.
 	 */
 	const hostManagesEnv = isWebDesktop();
-	const [hostEnvVars, setHostEnvVars] = useState<AgentEnvVarEntry[]>([]);
+	/** The host's list the edit is compared with. Null until it loads, which an empty list is not. */
+	const [hostEnvVars, setHostEnvVars] = useState<AgentEnvVarEntry[] | null>(null);
+	const [hostEnvError, setHostEnvError] = useState('');
+	const [hostEnvAttempt, setHostEnvAttempt] = useState(0);
 	// Tri-state, NOT coerced to a boolean: undefined = never configured (so the
 	// SSH default - TUI - applies), false = explicit API, true = explicit
 	// maestro-p. Coercing undefined->false here (or false->undefined on save)
@@ -507,20 +510,26 @@ export function EditAgentModal({
 		};
 	}, [isOpen, session, selectedToolType]);
 
-	// Seed the env var editor from the host's list (browser only).
+	// Seed the env var editor from the host's list (browser only). The reset is its
+	// own effect so that a retry keeps the rows the user typed after a failed load.
 	const sessionId = session?.id;
 	useEffect(() => {
 		if (!hostManagesEnv || !isOpen || !sessionId) return;
-		let stale = false;
-		setHostEnvVars([]);
 		setCustomEnvVars({});
 		setCustomEnvVarsDisabled({});
+	}, [hostManagesEnv, isOpen, sessionId]);
+	useEffect(() => {
+		if (!hostManagesEnv || !isOpen || !sessionId) return;
+		let stale = false;
+		setHostEnvVars(null);
+		setHostEnvError('');
 		window.maestro.sessions
 			.getEnvVars(sessionId)
 			.then((entries) => {
 				if (stale) return;
 				const draft = agentEnvVarDraft(entries);
 				setHostEnvVars(entries);
+				setHostEnvError('');
 				// A row the user added while this loaded stays.
 				setCustomEnvVars((prev) => ({ ...draft.enabled, ...prev }));
 				setCustomEnvVarsDisabled((prev) => ({ ...draft.disabled, ...prev }));
@@ -528,14 +537,12 @@ export function EditAgentModal({
 			.catch((err: unknown) => {
 				if (stale) return;
 				logger.error('Failed to load agent environment variables:', undefined, err);
-				setMigrationError(
-					`Could not load the saved environment variables: ${ipcErrorMessage(err)}`
-				);
+				setHostEnvError(`Could not load the saved environment variables: ${ipcErrorMessage(err)}`);
 			});
 		return () => {
 			stale = true;
 		};
-	}, [hostManagesEnv, isOpen, sessionId]);
+	}, [hostManagesEnv, isOpen, sessionId, hostEnvAttempt]);
 
 	// Populate form when session changes or modal opens
 	useEffect(() => {
@@ -817,6 +824,21 @@ export function EditAgentModal({
 				? undefined
 				: value;
 
+		// Without the host's list there is nothing to compare an edit with: a variable
+		// the host has switched off would look new. Other fields can still be saved.
+		if (
+			hostManagesEnv &&
+			!hostEnvVars &&
+			[...Object.keys(customEnvVars), ...Object.keys(customEnvVarsDisabled)].some(
+				(key) => key !== BLANK_ENV_VAR_KEY
+			)
+		) {
+			setHostEnvError(
+				'The saved environment variables are not loaded, so your changes to them cannot be saved yet.'
+			);
+			return;
+		}
+
 		// Save with per-session config fields including model, contextWindow, and SSH config
 		setMigrationSaving(true);
 		setMigrationError('');
@@ -825,7 +847,9 @@ export function EditAgentModal({
 			let savedEnvVarsDisabled =
 				Object.keys(customEnvVarsDisabled).length > 0 ? customEnvVarsDisabled : undefined;
 			if (hostManagesEnv) {
-				const changes = diffAgentEnvVarDraft(hostEnvVars, customEnvVars, customEnvVarsDisabled);
+				const changes = hostEnvVars
+					? diffAgentEnvVarDraft(hostEnvVars, customEnvVars, customEnvVarsDisabled)
+					: [];
 				if (changes.length > 0) {
 					if (converting)
 						throw new Error(
@@ -833,10 +857,18 @@ export function EditAgentModal({
 						);
 					setHostEnvVars(await window.maestro.sessions.editEnvVars(session.id, changes));
 				}
-				const ownCopy =
-					changes.length > 0 ? refreshOwnEnvVars : (own?: Record<string, string>) => own;
-				savedEnvVars = converting ? undefined : ownCopy(session.customEnvVars, customEnvVars);
-				savedEnvVarsDisabled = ownCopy(session.customEnvVarsDisabled, customEnvVarsDisabled);
+				const edited = changes.length > 0;
+				const ownEnvVars = edited
+					? refreshOwnEnvVars(
+							session.customEnvVars,
+							customEnvVars,
+							selectedToolType === 'grok' && !providerChanged
+						)
+					: session.customEnvVars;
+				savedEnvVars = converting ? undefined : ownEnvVars;
+				savedEnvVarsDisabled = edited
+					? refreshOwnEnvVars(session.customEnvVarsDisabled, customEnvVarsDisabled)
+					: session.customEnvVarsDisabled;
 			}
 			const saveArguments: Parameters<typeof onSave> = [
 				session.id,
@@ -1206,6 +1238,18 @@ export function EditAgentModal({
 									))}
 								</>
 							)}
+						</div>
+					)}
+					{hostEnvError && (
+						<div role="alert" className="mt-2 text-xs" style={{ color: theme.colors.error }}>
+							{hostEnvError}{' '}
+							<button
+								type="button"
+								className="underline"
+								onClick={() => setHostEnvAttempt((attempt) => attempt + 1)}
+							>
+								Load again
+							</button>
 						</div>
 					)}
 					{migrationError && (

@@ -32,7 +32,7 @@ beforeEach(() => {
 	] as never);
 });
 
-async function openDialog(customEnvVars?: Record<string, string>) {
+function renderDialog(customEnvVars?: Record<string, string>) {
 	const session = createMockSession({ id: 'a1', name: 'Agent', toolType: 'codex', customEnvVars });
 	render(
 		<LayerStackProvider>
@@ -46,6 +46,10 @@ async function openDialog(customEnvVars?: Record<string, string>) {
 			/>
 		</LayerStackProvider>
 	);
+}
+
+async function openDialog(customEnvVars?: Record<string, string>) {
+	renderDialog(customEnvVars);
 	const codexHome = await screen.findByDisplayValue('/Users/me/.codex-a');
 	// The value the host held back shows as set, without its text.
 	expect(screen.getByDisplayValue(HOST_HELD_ENV_VALUE)).toBeInTheDocument();
@@ -86,4 +90,52 @@ it('stays open and says why when the host refuses the edit', async () => {
 	expect(await screen.findByText(/disk full/)).toBeInTheDocument();
 	expect(onSave).not.toHaveBeenCalled();
 	expect(onClose).not.toHaveBeenCalled();
+});
+
+it('drops the copy of an agent this browser created when its last variable goes', async () => {
+	getEnvVars.mockResolvedValue([{ key: 'MY_API', enabled: true }]);
+	renderDialog({ MY_API: 'k' });
+	await screen.findByDisplayValue(HOST_HELD_ENV_VALUE);
+	fireEvent.click(screen.getByTitle('Remove variable'));
+	save();
+	await waitFor(() => expect(onClose).toHaveBeenCalled());
+	expect(editEnvVars).toHaveBeenCalledWith('a1', [{ key: 'MY_API', remove: true }]);
+	// An empty record would replace the provider's variables instead of inheriting them.
+	expect(onSave.mock.calls[0][ENV_ARGUMENT]).toBeUndefined();
+});
+
+it('holds an env edit until the saved list loads, and keeps it across a retry', async () => {
+	getEnvVars.mockRejectedValueOnce(new Error('offline'));
+	getEnvVars.mockResolvedValue([{ key: 'MY_API', enabled: false }]);
+	renderDialog();
+	await screen.findByText(/offline/);
+	fireEvent.click(await screen.findByText('Add Variable'));
+	const name = screen.getByTestId('env-var-key-input');
+	fireEvent.change(name, { target: { value: 'MY_API' } });
+	fireEvent.blur(name);
+	const row = screen.getByTestId('env-var-key-input').closest('.flex.gap-2') as HTMLElement;
+	const inputs = row.querySelectorAll('input');
+	fireEvent.change(inputs[inputs.length - 1], { target: { value: '2' } });
+
+	save();
+	expect(await screen.findByText(/are not loaded/)).toBeInTheDocument();
+	expect(editEnvVars).not.toHaveBeenCalled();
+	expect(onSave).not.toHaveBeenCalled();
+
+	fireEvent.click(screen.getByRole('button', { name: 'Load again' }));
+	await waitFor(() => expect(screen.queryByText(/are not loaded/)).not.toBeInTheDocument());
+	await screen.findByDisplayValue(HOST_HELD_ENV_VALUE);
+	save();
+	await waitFor(() => expect(onClose).toHaveBeenCalled());
+	// Switched off on the host, so the edit has to say that it is on.
+	expect(editEnvVars).toHaveBeenCalledWith('a1', [{ key: 'MY_API', value: '2', enabled: true }]);
+});
+
+it('saves the other fields when the env list cannot load', async () => {
+	getEnvVars.mockRejectedValue(new Error('offline'));
+	renderDialog();
+	await screen.findByText(/offline/);
+	save();
+	await waitFor(() => expect(onClose).toHaveBeenCalled());
+	expect(editEnvVars).not.toHaveBeenCalled();
 });

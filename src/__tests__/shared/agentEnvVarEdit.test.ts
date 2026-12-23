@@ -94,4 +94,16 @@ describe('agentEnvVarEdit', () => {
 			)
 		).toEqual({ A: '2', SECRET: 's' });
 	});
+
+	it('drops that copy once it is empty, so spawns inherit the provider variables again', () => {
+		expect(refreshOwnEnvVars({ A: '1' }, {})).toBeUndefined();
+		expect(refreshOwnEnvVars({ A: '1' }, { OTHER: HOST_HELD_ENV_VALUE })).toBeUndefined();
+		expect(refreshOwnEnvVars({ A: '1' }, {}, true)).toEqual({});
+	});
+
+	it('does not take an inherited property for a saved value', () => {
+		expect(
+			refreshOwnEnvVars({ A: '1' }, { A: '1', constructor: HOST_HELD_ENV_VALUE } as never)
+		).toEqual({ A: '1' });
+	});
 });

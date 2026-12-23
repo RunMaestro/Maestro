@@ -100,20 +100,28 @@ export function withoutHeldEnvValues(vars: Record<string, string>): Record<strin
  * memory until a reload, and that copy is sent with every spawn and wins over the
  * host's, so it must follow the edit. It is refreshed rather than cleared because
  * the client's next autosave would report a cleared field as a deletion.
+ *
+ * A copy with nothing left in it is dropped, as the host drops its record: an
+ * empty one sent with a spawn replaces the provider's own variables instead of
+ * inheriting them. `keepEmpty` is for Grok, where that replacement is intended.
  */
 export function refreshOwnEnvVars(
 	own: Record<string, string> | undefined,
-	draft: Record<string, string>
+	draft: Record<string, string>,
+	keepEmpty = false
 ): Record<string, string> | undefined {
 	if (!own) return own;
-	return withoutHeldEnvValues(
+	// Entries, not `own[key]`: a variable may be named `constructor`.
+	const ownValues = new Map(Object.entries(own));
+	const refreshed = withoutHeldEnvValues(
 		Object.fromEntries(
 			Object.entries(draft).map(([key, value]) => [
 				key,
-				value === HOST_HELD_ENV_VALUE ? (own[key] ?? value) : value,
+				value === HOST_HELD_ENV_VALUE ? (ownValues.get(key) ?? value) : value,
 			])
 		)
 	);
+	return keepEmpty || Object.keys(refreshed).length > 0 ? refreshed : undefined;
 }
 
 /**
