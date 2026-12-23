@@ -33,6 +33,8 @@ import { inlineEntryImages, inlineImageList } from '../launch/image-refs';
 import { liftBusyReason, peerAgentRef, readLiftedTo } from './lift-pointer';
 import { planLiftEnv, type SessionDirSelector } from './lift-env';
 import { sshRecordOf } from './rules';
+import { parseQueuedTurnSettings } from '../client/types';
+import { isCodexCyberAccessProgram } from '../../codexCyberAccess';
 
 /** Why an agent cannot be lifted. Stable: `--json` reports it as `LIFT_<CODE>`. */
 export type LiftRefusalCode =
@@ -270,6 +272,9 @@ function importTabOf(tab: AITabRecord): { tab: AgentImportTab; unresolvedImages:
 			...(typeof tab.readOnlyMode === 'boolean' ? { readOnlyMode: tab.readOnlyMode } : {}),
 			...(stringField(tab.customModel) ? { model: tab.customModel } : {}),
 			...(stringField(tab.customEffort) ? { effort: tab.customEffort } : {}),
+			...(isCodexCyberAccessProgram(tab.cyberAccessProgram)
+				? { cyberAccessProgram: tab.cyberAccessProgram }
+				: {}),
 			...(usageStats ? { usageStats } : {}),
 			logs,
 		},
@@ -293,18 +298,9 @@ interface StoredQueueItem {
 
 /** The choices a stored queued item froze when it was queued, as a host's per-turn overrides. */
 function storedQueueItemOverrides(item: StoredQueueItem): TurnOverrides | undefined {
-	const settings =
-		item.turnSettings && typeof item.turnSettings === 'object'
-			? (item.turnSettings as { model?: unknown; effort?: unknown })
-			: undefined;
 	const bool = (value: unknown) => (typeof value === 'boolean' ? value : undefined);
 	return queuedTurnOverrides({
-		turnSettings: settings
-			? {
-					...(typeof settings.model === 'string' ? { model: settings.model } : {}),
-					...(typeof settings.effort === 'string' ? { effort: settings.effort } : {}),
-				}
-			: undefined,
+		turnSettings: parseQueuedTurnSettings(item.turnSettings),
 		readOnlyMode: bool(item.readOnlyMode),
 		turnReadOnly: bool(item.turnReadOnly),
 		turnSaveToHistory: bool(item.turnSaveToHistory),

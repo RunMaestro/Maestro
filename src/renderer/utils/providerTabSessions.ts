@@ -21,7 +21,7 @@ export {
 } from '../../shared/maestro-lib/agents/providerSwap';
 
 export { codifyTurnSettings, captureQueuedTurnSettings } from '../../shared/queuedTurnSettings';
-import { codifyTurnSettings } from '../../shared/queuedTurnSettings';
+import { codifyTurnSettings, queuedCyberAccessProgram } from '../../shared/queuedTurnSettings';
 
 /**
  * The turn settings a dequeued item must run under: its own capture when it has
@@ -54,13 +54,20 @@ export function codifyQueuedTurnSettings(
 	item: Pick<QueuedItem, 'turnSettings'> & Partial<Pick<QueuedItem, 'id'>>,
 	tab: AITab | undefined,
 	session: Session
-): Pick<AITab, 'turnProvider' | 'turnModel' | 'turnEffort' | 'lastReportedModel'> {
+): Pick<
+	AITab,
+	'turnProvider' | 'turnModel' | 'turnEffort' | 'turnCyberAccessProgram' | 'lastReportedModel'
+> {
 	const live = codifyTurnSettings(tab, session);
 	if (!item.turnSettings || queuedSettingsFromOtherProvider(item, session)) return live;
 	return {
 		turnProvider: live.turnProvider,
 		turnModel: item.turnSettings.model,
 		turnEffort: item.turnSettings.effort,
+		turnCyberAccessProgram: queuedCyberAccessProgram(
+			item.turnSettings,
+			live.turnCyberAccessProgram
+		),
 		lastReportedModel: undefined,
 	};
 }

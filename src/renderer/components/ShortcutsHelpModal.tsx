@@ -270,7 +270,7 @@ export function ShortcutsHelpModal({
 			initialFocusRef={searchInputRef}
 			layerOptions={{ onBeforeClose: handleBeforeClose }}
 			resizeKey="shortcuts-help"
-			defaultSize={{ width: 620, height: 640 }}
+			defaultSize={{ width: 720, height: 640 }}
 			minSize={{ width: 420, height: 360 }}
 			contentClassName="p-6 flex-1 min-h-0 flex flex-col"
 		>

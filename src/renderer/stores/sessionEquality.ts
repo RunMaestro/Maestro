@@ -202,6 +202,7 @@ function aiTabChromeEqual(a: AITab, b: AITab): boolean {
 		a.autoSendOnActivate === b.autoSendOnActivate &&
 		a.customModel === b.customModel &&
 		a.customEffort === b.customEffort &&
+		a.cyberAccessProgram === b.cyberAccessProgram &&
 		!!a.pendingMergedContext === !!b.pendingMergedContext &&
 		a.pendingProviderHandoff?.toProvider === b.pendingProviderHandoff?.toProvider &&
 		a.agentError?.timestamp === b.agentError?.timestamp &&
@@ -443,6 +444,7 @@ function mainPanelAiTabEqual(a: AITab, b: AITab): boolean {
 		a.enterToSend === b.enterToSend &&
 		a.customModel === b.customModel &&
 		a.customEffort === b.customEffort &&
+		a.cyberAccessProgram === b.cyberAccessProgram &&
 		a.lastReportedModel === b.lastReportedModel &&
 		a.awaitingSessionId === b.awaitingSessionId &&
 		a.thinkingStartTime === b.thinkingStartTime &&

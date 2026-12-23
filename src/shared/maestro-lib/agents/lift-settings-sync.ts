@@ -310,6 +310,10 @@ export const AGENT_PATCH_FEDERATION: Readonly<Record<AgentPatchField, Federation
 export const TAB_PATCH_FEDERATION: Readonly<Record<keyof TabPatch, FederationSettingRule>> = {
 	model: { scope: 'personal', why: 'Sent with each message as `TurnOverrides.model`.' },
 	effort: { scope: 'personal', why: 'Sent with each message as `TurnOverrides.effort`.' },
+	cyberAccessProgram: {
+		scope: 'personal',
+		why: 'Sent with each message as `TurnOverrides.cyberAccessProgram`, like the model it goes with.',
+	},
 	readOnly: { scope: 'personal', why: 'Sent with each message as `TurnOverrides.readOnly`.' },
 	saveToHistory: {
 		scope: 'personal',
@@ -331,6 +335,7 @@ export const TAB_PATCH_FEDERATION: Readonly<Record<keyof TabPatch, FederationSet
 export const TURN_OVERRIDE_FIELDS: Readonly<Record<keyof TurnOverrides, keyof TabPatch>> = {
 	model: 'model',
 	effort: 'effort',
+	cyberAccessProgram: 'cyberAccessProgram',
 	readOnly: 'readOnly',
 	saveToHistory: 'saveToHistory',
 };
@@ -344,6 +349,8 @@ export const HOSTED_SETTINGS_NOT_YET_SYNCED: Readonly<Record<string, string>> = 
 	additionalDirectories: 'Extra directories the provider may read; no host field yet.',
 	retryOnAvailabilityErrors: 'Agent Resilience retry on 529 and outages; no host field yet.',
 	retryOnTokenExhaustion: 'Agent Resilience retry on quota; no host field yet.',
+	cyberAccessProgram:
+		"The agent's own Codex Cyber Access Program; a tab's choice does travel, with each message.",
 	codexAutoResetOnExhaustion: "Spends this machine's Codex reset credits; no host field yet.",
 	customEnvVarsDisabled: 'Env vars parked with the eye button; the host keeps only live ones.',
 };

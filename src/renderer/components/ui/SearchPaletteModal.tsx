@@ -14,7 +14,7 @@ import React, { type ReactNode, type RefObject } from 'react';
 import { Search } from 'lucide-react';
 import type { Shortcut, Theme } from '../../types';
 import type { ModalResizeKey, ModalSize } from '../../utils/modalSizing';
-import { formatShortcutKeys } from '../../utils/shortcutFormatter';
+import { ShortcutHint } from './ShortcutHint';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { Modal } from './Modal';
 import { EscCloseButton } from './EscCloseButton';
@@ -160,14 +160,7 @@ export function SearchPaletteModal({
 					/>
 					<div className="flex items-center gap-2 shrink-0">
 						{headerRight}
-						{shortcut && !hideShortcut && (
-							<span
-								className="text-xs font-mono opacity-60"
-								style={{ color: theme.colors.textDim }}
-							>
-								{formatShortcutKeys(shortcut.keys)}
-							</span>
-						)}
+						{shortcut && !hideShortcut && <ShortcutHint theme={theme} keys={shortcut.keys} />}
 						<EscCloseButton theme={theme} onClose={onClose} />
 					</div>
 				</div>

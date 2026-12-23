@@ -62,6 +62,7 @@ import {
 	type ProviderSwitchAgent,
 	type ProviderSwitchTab,
 } from './providerSwap';
+import { isCodexCyberAccessProgram } from '../../codexCyberAccess';
 
 // ---------------------------------------------------------------------------
 // Context
@@ -1329,7 +1330,9 @@ export function recordTabSession(
 }
 
 /** The tab fields a client may edit, and the type each accepts. */
-export const TAB_EDITABLE_KEYS: Readonly<Record<string, 'boolean' | 'string' | 'thinking'>> = {
+export const TAB_EDITABLE_KEYS: Readonly<
+	Record<string, 'boolean' | 'string' | 'thinking' | 'cyber'>
+> = {
 	starred: 'boolean',
 	hasUnread: 'boolean',
 	saveToHistory: 'boolean',
@@ -1338,6 +1341,7 @@ export const TAB_EDITABLE_KEYS: Readonly<Record<string, 'boolean' | 'string' | '
 	showThinking: 'thinking',
 	customModel: 'string',
 	customEffort: 'string',
+	cyberAccessProgram: 'cyber',
 	agentSessionId: 'string',
 	pendingMergedContext: 'string',
 };
@@ -1349,6 +1353,7 @@ export function buildTabConfigPatch(patch: TabPatch): Record<string, unknown> {
 	if (patch.thinking !== undefined) out.showThinking = patch.thinking;
 	if (patch.model !== undefined) out.customModel = patch.model;
 	if (patch.effort !== undefined) out.customEffort = patch.effort;
+	if (patch.cyberAccessProgram !== undefined) out.cyberAccessProgram = patch.cyberAccessProgram;
 	if (patch.saveToHistory !== undefined) out.saveToHistory = patch.saveToHistory;
 	if (patch.enterToSend !== undefined) out.enterToSend = patch.enterToSend;
 	if (patch.agentSessionId !== undefined) out.agentSessionId = patch.agentSessionId;
@@ -1383,7 +1388,9 @@ export function applyTabPatch(
 				? typeof value === 'boolean'
 				: kind === 'string'
 					? typeof value === 'string'
-					: asThinkingMode(value) !== undefined;
+					: kind === 'cyber'
+						? isCodexCyberAccessProgram(value)
+						: asThinkingMode(value) !== undefined;
 		if (!valid) return invalid(`Invalid value for tab field '${key}'.`);
 		// The binding proves where the old session came from; it says nothing about a new one.
 		if (key === 'agentSessionId' && value !== tab.agentSessionId) delete next.nativeSessionBinding;
@@ -1571,6 +1578,7 @@ export function buildImportedTabRecord(
 	if (typeof tab.readOnlyMode === 'boolean') record.readOnlyMode = tab.readOnlyMode;
 	if (tab.model) record.customModel = tab.model;
 	if (tab.effort) record.customEffort = tab.effort;
+	if (tab.cyberAccessProgram) record.cyberAccessProgram = tab.cyberAccessProgram;
 	if (tab.usageStats) record.usageStats = tab.usageStats;
 	return record;
 }

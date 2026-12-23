@@ -25,6 +25,7 @@
  */
 
 import { create } from 'zustand';
+import type { CodexCyberAccessPatch, CodexCyberAccessProgram } from '../../shared/codexCyberAccess';
 import type { LogEntry, SnoozeContent, SnoozedTabEntry } from '../types';
 import type { GistInfo } from '../components/GistPublishModal';
 import {
@@ -289,8 +290,20 @@ export interface TabStoreActions {
 
 	/**
 	 * Set per-tab model override. Pass undefined to clear and fall back to session/agent default.
+	 * `cyberAccess` changes the Codex Cyber Access override in the same write, for a
+	 * model that cannot run with the current one: a send must never see half of it.
 	 */
-	setTabModel: (tabId: string, model: string | undefined) => void;
+	setTabModel: (
+		tabId: string,
+		model: string | undefined,
+		cyberAccess?: CodexCyberAccessPatch
+	) => void;
+
+	/**
+	 * Set or clear the per-tab Codex Cyber Access (Daybreak) override. Undefined falls
+	 * back to the agent's setting, then its config.toml.
+	 */
+	setTabCyberAccess: (tabId: string, program: CodexCyberAccessProgram | undefined) => void;
 
 	/**
 	 * Set per-tab effort/reasoning override. Pass undefined to clear and fall back to session/agent default.
@@ -653,10 +666,18 @@ export const useTabStore = create<TabStore>()((set) => ({
 		}));
 	},
 
-	setTabModel: (tabId, model) => {
+	setTabModel: (tabId, model, cyberAccess) => {
 		updateSessionAiTab(activeSessionId(), tabId, (tab) => ({
 			...tab,
 			customModel: model || undefined,
+			...cyberAccess,
+		}));
+	},
+
+	setTabCyberAccess: (tabId, program) => {
+		updateSessionAiTab(activeSessionId(), tabId, (tab) => ({
+			...tab,
+			cyberAccessProgram: program,
 		}));
 	},
 

@@ -5,6 +5,7 @@ import type {
 } from '../../hooks/input/useTabCompletion';
 import type { MentionPickerItem, MentionCategory } from '../../hooks/input/useMentionPicker';
 import type { BatchRunState, Shortcut, Session, Theme, ThinkingMode } from '../../types';
+import type { CodexDaybreakControl } from '../../../shared/codexCyberAccess';
 import type {
 	GroomingProgress,
 	MergeResult,
@@ -122,6 +123,9 @@ export interface InputAreaProps {
 	currentModel?: string;
 	currentEffort?: string;
 	availableModels?: string[];
+	/** Codex: the tab's Daybreak switch and per-model support, or null to draw neither. */
+	daybreak?: CodexDaybreakControl | null;
+	onDaybreakChange?: (on: boolean) => void;
 	availableEfforts?: string[];
 	loadingModelOptions?: boolean;
 	onModelChange?: (model: string) => void;

@@ -52,7 +52,7 @@ export async function askSideQuestion(options: {
 	const tab = session.aiTabs?.find((t) => t.id === tabId);
 	// The tab's model and effort, codified now: switching the model while the
 	// question is in flight applies to the next one, as it does for chat turns.
-	const { turnModel, turnEffort } = codifyTurnSettings(tab, session);
+	const { turnModel, turnEffort, turnCyberAccessProgram } = codifyTurnSettings(tab, session);
 
 	const store = useSideQuestionStore.getState();
 	store.beginSideQuestion({ requestId, sessionId: session.id, tabId, question, model: turnModel });
@@ -97,7 +97,7 @@ export async function askSideQuestion(options: {
 			customEnvVars: session.customEnvVars,
 			customModel: turnModel,
 			customEffort: turnEffort,
-			cyberAccessProgram: session.cyberAccessProgram,
+			cyberAccessProgram: turnCyberAccessProgram,
 		});
 		if (!result.success || !result.answer) {
 			return fail(result.error || 'No answer came back.');

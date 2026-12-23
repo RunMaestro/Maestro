@@ -194,6 +194,7 @@ export function mirrorTab(record: AITabRecord): AITab {
 		...(typeof record.readOnlyMode === 'boolean' ? { readOnlyMode: record.readOnlyMode } : {}),
 		...(record.customModel ? { customModel: record.customModel } : {}),
 		...(record.customEffort ? { customEffort: record.customEffort } : {}),
+		...(record.cyberAccessProgram ? { cyberAccessProgram: record.cyberAccessProgram } : {}),
 		...(usageStats ? { usageStats } : {}),
 	};
 }
