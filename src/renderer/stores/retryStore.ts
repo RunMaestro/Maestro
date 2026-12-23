@@ -49,6 +49,7 @@ import { registerStuckTabReader } from '../utils/stuckTabs';
 import { dropRecoveredOutageNotices } from '../utils/logEntries';
 import { logger } from '../utils/logger';
 import { useSessionStore, selectSessionById, updateSessionWith } from './sessionStore';
+import { noteBlockedTabDispatched } from './authOutageStore';
 import { notifyToast } from './notificationStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from './agentStore';
 import type { AgentError, QueuedItem } from '../types';
@@ -544,6 +545,7 @@ export function noteDispatch(
 ): void {
 	const key = keyFor(sessionId, item.tabId);
 	snapshots.set(key, { item, deps });
+	noteBlockedTabDispatched(sessionId, item.tabId);
 
 	// A scheduled retry means the timer is still pending; a fresh dispatch for
 	// this tab is the user moving on, so cancel it (we don't fight the user).

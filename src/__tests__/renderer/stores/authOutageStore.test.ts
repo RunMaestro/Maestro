@@ -9,6 +9,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
+	noteBlockedTabDispatched,
 	reportAuthFailure,
 	resolveAuthOutage,
 	providerKeyForSession,
@@ -216,6 +217,31 @@ describe('resolveAuthOutage', () => {
 
 		expect(clearAgentError).toHaveBeenCalledWith('a');
 		expect(replayAfterAuth).toHaveBeenCalledWith('a', []);
+	});
+
+	it('does not replay a tab that was sent a new turn while the prompt was open', () => {
+		seed([agent({ id: 'a' })]);
+		reportAuthFailure({ sessionId: 'a', message: 'x', tabId: 'tab-1' });
+		reportAuthFailure({ sessionId: 'a', message: 'x', tabId: 'tab-2' });
+
+		noteBlockedTabDispatched('a', 'tab-1');
+		resolveAuthOutage('claude-code');
+		vi.runAllTimers();
+
+		expect(clearAgentError).toHaveBeenCalledWith('a');
+		expect(replayAfterAuth).toHaveBeenCalledWith('a', ['tab-2']);
+	});
+
+	it('replays a tab whose new turn failed on the same credentials', () => {
+		seed([agent({ id: 'a' })]);
+		reportAuthFailure({ sessionId: 'a', message: 'x', tabId: 'tab-1' });
+
+		noteBlockedTabDispatched('a', 'tab-1');
+		reportAuthFailure({ sessionId: 'a', message: 'x', tabId: 'tab-1' });
+		resolveAuthOutage('claude-code');
+		vi.runAllTimers();
+
+		expect(replayAfterAuth).toHaveBeenCalledWith('a', ['tab-1']);
 	});
 
 	it('is a no-op for an outage that is already gone', () => {
