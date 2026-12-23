@@ -11,6 +11,8 @@
  * This module focuses on parsing and utility functions that can be shared.
  */
 
+import { formatCount } from './formatters';
+
 /**
  * Git operations that stream their output live to the renderer instead of
  * returning only a buffered result (see `git:runCommand`).
@@ -499,11 +501,11 @@ export function formatGitChangeSummary(totals: GitChangeTotals): string {
 	const { fileCount, additions, deletions, modified } = totals;
 	if (fileCount <= 0) return 'No uncommitted changes';
 
-	const files = `${fileCount} file${fileCount === 1 ? '' : 's'}`;
+	const files = `${formatCount(fileCount)} file${fileCount === 1 ? '' : 's'}`;
 	const parts: string[] = [];
-	if (additions > 0) parts.push(`+${additions}`);
-	if (deletions > 0) parts.push(`−${deletions}`);
-	if (modified > 0) parts.push(`~${modified}`);
+	if (additions > 0) parts.push(`+${formatCount(additions)}`);
+	if (deletions > 0) parts.push(`−${formatCount(deletions)}`);
+	if (modified > 0) parts.push(`~${formatCount(modified)}`);
 
 	// No line-level detail (a non-active agent, or untracked files only).
 	if (parts.length === 0) return `${files} changed`;

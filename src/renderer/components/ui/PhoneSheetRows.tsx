@@ -93,6 +93,10 @@ export interface PhoneSheetOptionRowProps {
 	accent: string;
 	onSelect: () => void;
 	theme: Theme;
+	/** Drawn right of the label, before the check mark (a badge, a consequence). */
+	trailing?: React.ReactNode;
+	/** Dims the label of an option that stays pickable but has a cost. */
+	labelOpacity?: number;
 	testId?: string;
 }
 
@@ -103,6 +107,8 @@ export function PhoneSheetOptionRow({
 	accent,
 	onSelect,
 	theme,
+	trailing,
+	labelOpacity,
 	testId,
 }: PhoneSheetOptionRowProps) {
 	return (
@@ -119,13 +125,16 @@ export function PhoneSheetOptionRow({
 			data-testid={testId}
 		>
 			<span className="flex-1 min-w-0">
-				<span className="text-sm block truncate">{label}</span>
+				<span className="text-sm block truncate" style={{ opacity: labelOpacity }}>
+					{label}
+				</span>
 				{description && (
 					<span className="text-2xs block" style={{ color: theme.colors.textDim }}>
 						{description}
 					</span>
 				)}
 			</span>
+			{trailing}
 			{selected && <Check className="w-4 h-4 shrink-0" aria-hidden="true" />}
 		</button>
 	);

@@ -26,6 +26,7 @@ import { useSessionStore } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { logger } from '../utils/logger';
 import { formatRelativeTime } from '../../shared/formatters';
+import { ShortcutKeys } from './ui/ShortcutKeys';
 
 interface SystemLogEntry {
 	timestamp: number;
@@ -917,14 +918,8 @@ export function LogViewer({
 						color: theme.colors.textDim,
 					}}
 				>
-					Press{' '}
-					<kbd
-						className="px-1.5 py-0.5 rounded mx-1 font-bold"
-						style={{ backgroundColor: theme.colors.bgActivity }}
-					>
-						{formatShortcutKeys(['Meta', 'f'])}
-					</kbd>{' '}
-					to search
+					Press <ShortcutKeys theme={theme} keys={['Meta', 'f']} size="sm" className="mx-1" /> to
+					search
 				</div>
 			)}
 

@@ -1901,7 +1901,8 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							sessionCustomEnvVars: freshSession.customEnvVars,
 							sessionCustomModel: freshActiveTab.customModel ?? freshSession.customModel,
 							sessionCustomEffort: freshActiveTab.customEffort ?? freshSession.customEffort,
-							sessionCyberAccessProgram: freshSession.cyberAccessProgram,
+							sessionCyberAccessProgram:
+								freshActiveTab.cyberAccessProgram ?? freshSession.cyberAccessProgram,
 							sessionCustomContextWindow: freshSession.customContextWindow,
 							sessionSshRemoteConfig: freshSession.sessionSshRemoteConfig,
 							codexTransport: freshSession.codexTransport,

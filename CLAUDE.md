@@ -66,7 +66,7 @@ This is the INDEX: one line per entry (name, canonical symbols, home file). If a
 
 Keep rationale OUT of this list. `npm run docs:verify` fails when an index line grows past one line of symbols and paths, when an entry exists in only one of the two files, or when this file grows past its size budget (`MAX_INDEX_DOC_CHARS`; Claude Code stops loading CLAUDE.md in full at 150k characters). Over budget, move a domain's lines to its guide and add the guide to `SPILL_DOCS` in `scripts/verify-docs-paths.mjs`.
 
-Some domains keep their index lines in their own guide, under `## Commonly-reimplemented functions: <domain>`. Read that section before writing code in the domain: Federation and hosted agents ([FEDERATION.md](docs/agent-guides/FEDERATION.md)), the SQLite viewer ([SQLITE-VIEWER.md](docs/agent-guides/SQLITE-VIEWER.md)), stats and the Usage Dashboard ([STATS-ANALYTICS.md](docs/agent-guides/STATS-ANALYTICS.md)), Cue ([CUE-PIPELINE.md](docs/agent-guides/CUE-PIPELINE.md)), group chat and cross-agent consults ([GROUP-CHAT.md](docs/agent-guides/GROUP-CHAT.md)), Dataview ([DATAVIEW.md](docs/agent-guides/DATAVIEW.md)), and phone and touch ([WEB-MOBILE.md](docs/agent-guides/WEB-MOBILE.md)).
+Some domains keep their index lines in their own guide, under `## Commonly-reimplemented functions: <domain>`. Read that section before writing code in the domain: Federation and hosted agents ([FEDERATION.md](docs/agent-guides/FEDERATION.md)), the SQLite viewer ([SQLITE-VIEWER.md](docs/agent-guides/SQLITE-VIEWER.md)), stats and the Usage Dashboard ([STATS-ANALYTICS.md](docs/agent-guides/STATS-ANALYTICS.md)), Cue ([CUE-PIPELINE.md](docs/agent-guides/CUE-PIPELINE.md)), group chat and cross-agent consults ([GROUP-CHAT.md](docs/agent-guides/GROUP-CHAT.md)), Dataview ([DATAVIEW.md](docs/agent-guides/DATAVIEW.md)), phone and touch ([WEB-MOBILE.md](docs/agent-guides/WEB-MOBILE.md)), and Codex accounts, Daybreak and directives ([AGENT-INFRA.md](docs/agent-guides/AGENT-INFRA.md)).
 
 #### Formatting, IDs, and pricing
 
@@ -75,7 +75,7 @@ Some domains keep their index lines in their own guide, under `## Commonly-reimp
 - **Shuffling a list:** `shuffle()`, `shuffleWithSeed(array, seed)` in `src/shared/shuffle.ts`
 - **Cutting a spotlight hole in an overlay:** `getElementRect()`, `getSpotlightClipPath()` in `src/renderer/utils/spotlight.ts`
 - **Format file size:** `formatSize()` in `src/shared/formatters.ts`
-- **Format numbers:** `formatNumber()` (compact), `formatCount()` (exact) in `src/shared/formatters.ts`
+- **Format numbers:** `formatNumber()` (compact), `formatNumberWhole()` (compact, no decimal), `formatCount()` (exact) in `src/shared/formatters.ts`
 - **Format tokens:** `formatTokens()`, `formatTokensCompact()`, `estimateTokenCount()` in `src/shared/formatters.ts`
 - **Model display names:** `formatModelDisplayName()` in `src/renderer/utils/modelFamily.ts`
 - **Truncate prose without splitting a word:** `truncateAtWordBoundary()` in `src/shared/formatters.ts`
@@ -278,7 +278,6 @@ Some domains keep their index lines in their own guide, under `## Commonly-reimp
 
 - **Claude Code's memory folder for a project:** `resolveClaudeMemoryPath()`, `discoverClaudeMemoryRoot()` in `src/shared/maestro-lib/translation/memory.ts`, `resolveConfigDirKeyFromEnv()` in `src/shared/maestro-lib/launch/interactive-mode.ts`
 - **Which Hermes home (profile) an agent runs in:** `resolveHermesHome()`, `scanHermesProfileFlag()` in `src/shared/maestro-lib/providers/hermes-home.ts`
-- **Discovering installed Codex skills:** `discoverCodexSkills()` in `src/main/agents/codex-skills.ts`
 - **Discovering a project's Claude Code skills:** `discoverClaudeSkills()` in `src/shared/maestro-lib/agents/claude-skills.ts`
 - **Agent display name:** `getAgentDisplayName()` in `src/shared/agentMetadata.ts`
 - **Whether a recorded pid is still that process (PID reuse):** `probeProcess(identity)`, `currentProcessIdentity()` in `src/shared/processIdentity.ts`
@@ -302,13 +301,8 @@ Some domains keep their index lines in their own guide, under `## Commonly-reimp
 - **Naming the account a login acts on:** `<AccountPill>`, `ghAccountLabel()` in `src/renderer/components/ui/AccountPill.tsx`; `parseGhActiveAccount()` in `src/main/utils/ghErrors.ts`
 - **Whether a login flow can fix an auth failure:** `classifyCredentialKind()`, `credentialKindBlocksLogin()`, `providerAuthKey()` in `src/shared/providerAuthIdentity.ts`
 - **Typing a login command into a shell:** `formatAgentLoginCommand()`, `loginShellSyntaxFor()` in `src/shared/agentMetadata.ts`
-- **Reading a Codex account's credentials off disk:** `readCodexAuth()`, `codexAuthHeaders()`, `extractEmailFromJwt()` in `src/main/agents/codex-auth.ts`
 - **Which provider generates a synopsis:** `synopsisProviderChoice()`, `pickFirstAvailableProvider()` in `src/shared/directorNotesProvider.ts`; `resolveSynopsisProvider()` in `src/main/utils/director-notes-provider.ts`
-- **Parsing a Codex assistant directive:** `parseCodexDirective()`, `findCodexDirectives()`, `KNOWN_CODEX_DIRECTIVES` in `src/shared/codexDirectives.ts`; U+E200 content references via `findCodexContentReferences()`, `KNOWN_CODEX_CONTENT_REFERENCES`
-- **Rendering a Codex `visualize` reference inline:** `loadCodexVisualization()`, `parseRenderPySources()`, `exportCodexVisualization()` in `src/main/codex-visualization.ts`, drawn by `CodexVisualizationFrame` in `src/renderer/components/Markdown/components/CodexVisualizationFrame.tsx`
-- **Acting on a clicked Codex followup chip:** `requestCodexFollowup()`, `resolveCodexFollowup()`, `codexDirectivesLiveForSource()` in `src/renderer/services/codexFollowup.ts`, drawn by `FollowupChip`
 - **Changing an agent's provider:** `switchAgentProvider()`, `switchTabProvider()`, `resolveTurnProvider()` in `src/shared/maestro-lib/agents/providerSwap.ts`; `swapProviderOverrides()` in `src/shared/maestro-lib/agents/providerOverrides.ts`
-- **Codex Cyber Access Program (Daybreak) and model compatibility:** `codexModelStatus()`, `filterModelsForCyberProgram()`, `describeCodexModelIssue()`, `codexCyberAccessArgs()`, `describeCodexModelReroute()` in `src/shared/codexCyberAccess.ts`, `readCodexAccountAccess()` in `src/main/agents/codex-model-access.ts`.
 - **A Claude cyber-safeguard refusal and the account's Cyber Verification Program (CVP) status:** `parseClaudeCyberRefusal()`, `describeClaudeCyberRefusal()` in `src/shared/claudeCyberRefusal.ts`, shown through the optional `AgentOutputParser.extractNotice()` hook.
 
 #### Agents (renderer state and navigation)
@@ -529,7 +523,7 @@ Some domains keep their index lines in their own guide, under `## Commonly-reimp
 
 - **Modifier-key display text:** `formatKey()`, `formatShortcutKeys()`, `formatMetaKey()`, `formatMetaKeyName()`, `formatAltKeyName()` in `src/renderer/utils/shortcutFormatter.ts`; outside the renderer `formatShortcutKeysFor()` in `src/shared/shortcutKeys.ts`
 - **Advertising a shortcut next to the control that fires it:** `<ShortcutHint>`, `<ShortcutKeys>`, `shortcutText()`, `shortcutSuffix(keys)` in `src/renderer/components/ui/ShortcutHint.tsx` (also the tab overlay-menu badge)
-- **Keyboard-shortcut hint / kbd pill:** `<Keycap>` and `<KeycapHint>` in `src/renderer/components/ui/Keycap.tsx`
+- **Keyboard-shortcut hint / kbd pill:** `<Keycap>`, `<KeycapHint>`, `<KeycapLegend>` in `src/renderer/components/ui/Keycap.tsx`
 - **A system-wide (OS-level) hotkey:** `setNamedGlobalHotkey(id, keys, onPress)`, `keysToAccelerator(keys)` in `src/main/global-hotkey-manager.ts`
 - **Whether a chord may be bound at all:** `findReservedShortcutCombo(keys)` in `src/shared/shortcutKeys.ts`
 - **Whether a keystroke belongs to a text field (guard before `preventDefault`):** `isTextInputTarget()`, `isTextEntryTarget()` in `src/renderer/utils/messageScrollNavigation.ts`; `isEditingTextTarget()`, `isTextEditingKey(e)`, `isMacTextEditingChord(e)` in `src/renderer/utils/editableTarget.ts`

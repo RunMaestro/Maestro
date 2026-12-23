@@ -1,6 +1,7 @@
 import { useState, useMemo, useEffect, useRef, useCallback, memo } from 'react';
 import { GitCommit, GitBranch, Tag, List, Network } from 'lucide-react';
 import { FilterInput } from './ui/FilterInput';
+import { ShortcutKeys } from './ui/ShortcutKeys';
 import { Keycap } from './ui/Keycap';
 import { GitViewerShell } from './shared/GitViewerShell';
 import type { Theme } from '../types';
@@ -649,23 +650,33 @@ export const GitLogViewer = memo(function GitLogViewer({
 				<>
 					<div className="flex items-center gap-4" style={{ color: theme.colors.textDim }}>
 						<span className="inline-flex items-center gap-1">
-							<Keycap theme={theme}>{searchFocusHint}</Keycap> or <Keycap theme={theme}>/</Keycap>{' '}
+							<ShortcutKeys theme={theme} keys={['Meta', 'f']} /> or{' '}
+							<Keycap theme={theme} size="sm">
+								/
+							</Keycap>{' '}
 							search
 						</span>
 						<span className="inline-flex items-center gap-1">
-							<Keycap theme={theme}>↑↓</Keycap> or <Keycap theme={theme}>j/k</Keycap> navigate
+							<ShortcutKeys theme={theme} keys={['↑', '↓']} /> or{' '}
+							<ShortcutKeys theme={theme} keys={['j', 'k']} /> navigate
 						</span>
 						{viewMode === 'graph' && (
 							<span className="inline-flex items-center gap-1">
-								<Keycap theme={theme}>←→</Keycap> switch branch
+								<ShortcutKeys theme={theme} keys={['←', '→']} /> switch branch
 							</span>
 						)}
 						<span className="inline-flex items-center gap-1">
-							<Keycap theme={theme}>{viewToggleHint}</Keycap> / <Keycap theme={theme}>]</Keycap>{' '}
+							<ShortcutKeys theme={theme} keys={['Meta', 'Shift', '[']} /> /{' '}
+							<Keycap theme={theme} size="sm">
+								]
+							</Keycap>{' '}
 							switch view
 						</span>
 						<span className="inline-flex items-center gap-1">
-							<Keycap theme={theme}>Esc</Keycap> close
+							<Keycap theme={theme} size="sm">
+								Esc
+							</Keycap>{' '}
+							close
 						</span>
 					</div>
 					{visibleEntries.length > 0 && (

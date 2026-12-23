@@ -305,6 +305,19 @@ describe('model and effort', () => {
 		expect(turn.launch.args).toEqual(expect.arrayContaining(['--effort', 'high']));
 	});
 
+	it('runs a Codex turn under the tab Cyber Access Program, then the agent one', () => {
+		const agent = { toolType: 'codex', cyberAccessProgram: 'daybreak_blue' } as const;
+		const program = (args: string[]) => args[args.indexOf('--cyber-access-program') + 1];
+		expect(program(assemble({ agent }).launch.args)).toBe('daybreak_blue');
+		expect(program(assemble({ agent, tab: { cyberAccessProgram: 'standard' } }).launch.args)).toBe(
+			'standard'
+		);
+		// Captured as "none was set": Codex follows config.toml, whatever the agent asks for now.
+		expect(
+			assemble({ agent, message: { turnSettings: { cyberAccessProgram: null } } }).launch.args
+		).not.toContain('--cyber-access-program');
+	});
+
 	it('runs a queued message on the live provider', () => {
 		expect(assemble({ message: { turnSettings: {} } }).settings.provider).toBe('claude-code');
 	});

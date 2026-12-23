@@ -972,6 +972,7 @@ export interface AITab {
 	enterToSend?: boolean; // Per-tab send-key override; undefined inherits `enterToSendAI` setting. Toggling the chip or palette action stores an override here so new tabs continue using the global default.
 	customModel?: string; // Per-tab model override; falls back to session.customModel, then agent default
 	customEffort?: string; // Per-tab effort/reasoning override; falls back to session.customEffort, then agent default
+	cyberAccessProgram?: CodexCyberAccessProgram; // Codex only: per-tab Daybreak override; falls back to session.cyberAccessProgram, then config.toml
 	lastReportedModel?: string; // Provider-reported model for this tab's latest turn, not a spawn override
 	awaitingSessionId?: boolean; // True when this tab sent a message and is awaiting its session ID
 	thinkingStartTime?: number; // Timestamp when tab started thinking (for elapsed time display)
@@ -1095,6 +1096,8 @@ export interface AITab {
 	 */
 	turnModel?: string;
 	turnEffort?: string;
+	/** Codex Cyber Access Program the most recent turn was sent with; see `turnModel`. */
+	turnCyberAccessProgram?: CodexCyberAccessProgram;
 }
 
 // A single "thinking item" - one busy tab within a session.

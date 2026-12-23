@@ -36,7 +36,7 @@ export function HamburgerDropdown({
 	if (!isPhone) {
 		return (
 			<div
-				className="absolute top-full left-0 -mt-px w-[22rem] max-h-[calc(100vh-120px)] rounded-lg z-[100] overflow-y-auto scrollbar-thin"
+				className="absolute top-full left-0 -mt-px w-[26rem] max-h-[calc(100vh-120px)] rounded-lg z-[100] overflow-y-auto scrollbar-thin"
 				data-tour={dataTour}
 				style={{
 					...elevatedSurfaceStyle(theme),

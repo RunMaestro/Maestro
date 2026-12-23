@@ -16,6 +16,7 @@ import type { AutoRunKind } from '../../stats-types';
 import type { PromptId } from '../../promptDefinitions';
 import type { TurnOutcome } from '../streaming/turn-outcome';
 import type { AutoRunPolicy } from './policy';
+import type { CodexCyberAccessProgram } from '../../codexCyberAccess';
 
 export type MaybePromise<T> = T | Promise<T>;
 
@@ -40,6 +41,8 @@ export interface AutoRunTurnRequest {
 	resumeSessionId?: string;
 	model?: string;
 	effort?: string;
+	/** A side question's tab setting; a run's own turns leave it to the agent. */
+	cyberAccessProgram?: CodexCyberAccessProgram | null;
 	/** The playbook document a task or synopsis turn belongs to, for labels and the ledger. */
 	document?: string;
 	/** Aborts the turn in flight. */

@@ -6,7 +6,13 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { queuedItemRunsReadOnly, withQueuedTurnOverrides } from '../../shared/queuedTurnSettings';
+import {
+	captureQueuedTurnSettings,
+	queuedCyberAccessProgram,
+	queuedItemRunsReadOnly,
+	queuedTurnOverrides,
+	withQueuedTurnOverrides,
+} from '../../shared/queuedTurnSettings';
 
 const item = {
 	id: 'q1',
@@ -50,6 +56,39 @@ describe('withQueuedTurnOverrides', () => {
 
 	it('leaves turnSettings alone when only read-only is overridden', () => {
 		expect(withQueuedTurnOverrides(item, { readOnly: true }).turnSettings).toBe(item.turnSettings);
+	});
+});
+
+describe('the Codex Cyber Access Program of a queued message', () => {
+	it('captures the tab choice over the agent, and "none set" as null, for Codex only', () => {
+		const agent = { toolType: 'codex', cyberAccessProgram: 'daybreak_blue' } as const;
+		expect(captureQueuedTurnSettings({ cyberAccessProgram: 'standard' }, agent)).toMatchObject({
+			cyberAccessProgram: 'standard',
+		});
+		expect(captureQueuedTurnSettings({}, agent).cyberAccessProgram).toBe('daybreak_blue');
+		expect(captureQueuedTurnSettings({}, { toolType: 'codex' }).cyberAccessProgram).toBeNull();
+		expect(captureQueuedTurnSettings({}, { toolType: 'claude-code' })).not.toHaveProperty(
+			'cyberAccessProgram'
+		);
+	});
+
+	it('uses the live value only for an item queued before the field existed', () => {
+		expect(queuedCyberAccessProgram({ model: 'm' }, 'daybreak_blue')).toBe('daybreak_blue');
+		expect(queuedCyberAccessProgram({ cyberAccessProgram: null }, 'daybreak_blue')).toBeUndefined();
+		expect(queuedCyberAccessProgram({ cyberAccessProgram: 'standard' }, 'daybreak_blue')).toBe(
+			'standard'
+		);
+	});
+
+	it('goes to a host as an override and comes back onto the item there', () => {
+		const queued = { ...item, turnSettings: { cyberAccessProgram: 'standard' as const } };
+		const overrides = queuedTurnOverrides(queued);
+		expect(overrides).toEqual({ cyberAccessProgram: 'standard' });
+		expect(withQueuedTurnOverrides(item, overrides).turnSettings).toEqual({
+			model: 'sonnet',
+			effort: 'low',
+			cyberAccessProgram: 'standard',
+		});
 	});
 });
 

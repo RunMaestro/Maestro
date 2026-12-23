@@ -4,7 +4,10 @@
 import { formatDurationDecimal } from '../../shared/formatters';
 import type { DetectedProviderRow, ProviderRefreshDebugInfo } from '../../shared/detectedProviders';
 import { agentInstallPlatform } from '../../shared/agentInstall';
-import { codexCyberAccessLabel } from '../../shared/codexCyberAccess';
+import {
+	codexCyberAccessLabel,
+	type CodexModelDaybreakSupport,
+} from '../../shared/codexCyberAccess';
 
 // ANSI color codes
 const colors = {
@@ -553,6 +556,7 @@ export interface AgentDetailDisplay {
 	customEffort?: string | null;
 	cyberAccessProgram?: string | null;
 	codexModelWarning?: string | null;
+	codexModels?: CodexModelDaybreakSupport[] | null;
 	customContextWindow?: number | null;
 	tokenSource?: string | null;
 	codexTransport?: string | null;
@@ -657,6 +661,15 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 		'Model warning',
 		agent.codexModelWarning ? c('yellow', agent.codexModelWarning) : undefined
 	);
+	if (agent.codexModels?.some((m) => m.daybreak)) {
+		const named = (daybreak: boolean) =>
+			agent.codexModels
+				?.filter((m) => m.daybreak === daybreak)
+				.map((m) => m.model)
+				.join(', ');
+		addConfig('Daybreak models', named(true));
+		addConfig('No Daybreak', named(false) || undefined);
+	}
 	addConfig(
 		'Context window',
 		typeof agent.customContextWindow === 'number' ? String(agent.customContextWindow) : undefined

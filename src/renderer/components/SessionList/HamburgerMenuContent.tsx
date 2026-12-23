@@ -112,7 +112,9 @@ function MenuRow({
 				</div>
 			</div>
 			{trailing ??
-				(shortcut && shortcut.length > 0 && <ShortcutHint theme={theme} keys={shortcut} />)}
+				(shortcut && shortcut.length > 0 && (
+					<ShortcutHint theme={theme} keys={shortcut} size="md" />
+				))}
 		</button>
 	);
 }

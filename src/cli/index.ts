@@ -6,6 +6,7 @@ import { Argument, Command, InvalidArgumentError, Option } from 'commander';
 import { asThinkingMode, type ThinkingMode } from '../shared/types';
 import { BROWSER_VIEWPORT_PRESETS } from '../shared/browserViewport';
 import { parseCliBool, parseCliPort, parseCliSeconds, isInheritValue } from './utils/parse';
+import { parseCodexCyberAccessInput } from '../shared/codexCyberAccess';
 import {
 	DEFAULT_CHAT_SHELL_TAIL_LINES,
 	DEFAULT_CHAT_SHELL_WAIT_SECONDS,
@@ -605,6 +606,8 @@ registerSubcommands(program, {
 			'--model <id>':
 				'peer:agent only: the model for this one turn, your own choice (the host tab and other conductors keep theirs)',
 			'--effort <level>': 'peer:agent only: the effort for this one turn, your own choice',
+			'--cyber-access-program <program>':
+				'peer:agent only, Codex: the Cyber Access Program for this one turn: standard (Daybreak off) | daybreak_blue | daybreak_red',
 		},
 		send,
 	],
@@ -2984,7 +2987,7 @@ registerSubcommands(
 				tabCmd.tabSaveToHistory(tabId, tabBoolArg(bool, 'save-to-history'), options),
 		],
 		'show <tab-id>': [
-			"Show one tab's settings (model, effort, thinking, access, history)",
+			"Show one tab's settings (model, effort, cyber access, thinking, access, history)",
 			(tabId, options) => tabCmd.tabShow(tabId, options),
 		],
 		'thinking <tab-id> <mode>': [
@@ -3011,6 +3014,19 @@ registerSubcommands(
 			'Override the effort/reasoning level for this tab ("inherit" clears it)',
 			(tabId, level, options) =>
 				tabCmd.tabEffort(tabId, isInheritValue(level) ? null : level, options),
+		],
+		'cyber-access <tab-id> <program>': [
+			'Override the Codex Cyber Access Program for this tab: standard (Daybreak off) | daybreak_blue | daybreak_red ("inherit" clears it)',
+			(tabId, value, options) => {
+				const program = isInheritValue(value) ? null : parseCodexCyberAccessInput(value);
+				if (program === undefined) {
+					console.error(
+						`Invalid program "${value}". Use standard, daybreak_blue, daybreak_red, or inherit.`
+					);
+					process.exit(1);
+				}
+				return tabCmd.tabCyberAccess(tabId, program, options);
+			},
 		],
 		'enter-to-send <tab-id> <bool>': [
 			'Per-tab send key: true = Enter, false = Cmd+Enter, "inherit" = global setting',

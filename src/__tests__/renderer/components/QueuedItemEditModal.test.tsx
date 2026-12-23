@@ -2,6 +2,10 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { screen, fireEvent, waitFor, within } from '@testing-library/react';
 import type { QueuedItem } from '../../../renderer/types';
+import type { CodexAccountAccess } from '../../../shared/codexCyberAccess';
+import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { createMockSession } from '../../helpers/mockSession';
+import { createMockAITab } from '../../helpers/mockTab';
 import { QueuedItemEditModal } from '../../../renderer/components/QueuedItemEditModal';
 import { mockTheme } from '../../helpers/mockTheme';
 import { renderWithLayerStack } from '../../helpers/renderWithLayerStack';
@@ -32,9 +36,15 @@ vi.mock('../../../renderer/components/LightboxModal', () => ({
 	},
 }));
 
+const providerControl = vi.hoisted(() => ({
+	models: [] as string[],
+	codexAccess: null as CodexAccountAccess | null,
+}));
+
 vi.mock('../../../renderer/hooks/agent/useAgentModelEffortOptions', () => ({
 	useAgentModelEffortOptions: () => ({
-		models: [],
+		models: providerControl.models,
+		codexAccess: providerControl.codexAccess,
 		efforts: [],
 		defaultModel: undefined,
 		defaultEffort: undefined,
@@ -137,6 +147,59 @@ describe('QueuedItemEditModal lazy lightbox isolation', () => {
 		expect(screen.queryByRole('dialog', { name: 'Loading image viewer' })).toBeNull();
 		expect((screen.getByPlaceholderText(/Message to send/i) as HTMLTextAreaElement).value).toBe(
 			'Draft while loading'
+		);
+	});
+});
+
+describe('QueuedItemEditModal Daybreak', () => {
+	afterEach(() => {
+		providerControl.models = [];
+		providerControl.codexAccess = null;
+		useSessionStore.setState({ sessions: [], activeSessionId: '' });
+	});
+
+	it('turns Daybreak off for one queued message when its model lacks it', async () => {
+		providerControl.models = ['gpt-6-sol', 'gpt-6.3-astra'];
+		providerControl.codexAccess = {
+			models: [
+				{ slug: 'gpt-6-sol', hidden: false, cyberPrograms: ['standard', 'daybreak_blue'] },
+				{ slug: 'gpt-6.3-astra', hidden: false, cyberPrograms: ['standard'] },
+			],
+			daybreakDefault: true,
+			defaultModel: 'gpt-6-sol',
+		};
+		const tab = createMockAITab({ id: 'tab-1' });
+		const session = createMockSession({
+			id: 'agent-1',
+			toolType: 'codex',
+			aiTabs: [tab],
+			activeTabId: tab.id,
+		});
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+		const onSave = vi.fn().mockResolvedValue({ status: 'saved' });
+		renderWithLayerStack(
+			<QueuedItemEditModal
+				item={{ ...sampleItem, turnSettings: { model: 'gpt-6-sol' } }}
+				theme={mockTheme}
+				onClose={vi.fn()}
+				onSave={onSave}
+			/>
+		);
+
+		fireEvent.click(screen.getByTitle(/^Change model/));
+		expect(await screen.findByRole('switch', { name: 'Daybreak' })).toBeChecked();
+		fireEvent.click(screen.getByTitle('gpt-6.3-astra'));
+		fireEvent.keyDown(screen.getByPlaceholderText(/Message to send/i), {
+			key: 'Enter',
+			metaKey: true,
+		});
+
+		await waitFor(() =>
+			expect(onSave).toHaveBeenCalledWith(
+				expect.objectContaining({
+					turnSettings: { model: 'gpt-6.3-astra', cyberAccessProgram: 'standard' },
+				})
+			)
 		);
 	});
 });
