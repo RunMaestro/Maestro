@@ -305,7 +305,7 @@ export function AccountSwitcherModal({ theme, session, onClose }: AccountSwitche
 									ref={(el) => {
 										rowRefs.current[index] = el;
 									}}
-									className="w-full flex items-start gap-3 px-3 py-2.5 rounded-lg border text-left transition-colors outline-none disabled:cursor-default"
+									className="card-button w-full flex items-start gap-3 px-3 py-2.5 rounded-lg border text-left transition-colors outline-none disabled:cursor-default"
 									style={{
 										borderColor: selected ? theme.colors.accent : theme.colors.border,
 										backgroundColor: account.isCurrent

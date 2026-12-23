@@ -4,7 +4,7 @@ import type { StoredSession } from '../../stores/types';
 import { logger } from '../../utils/logger';
 import { isWebContentsAvailable } from '../../utils/safe-send';
 import { createRendererBridge } from './remoteRequest';
-import type { ConsultAgentResult, ExecuteCommandQueued } from '../types';
+import type { ConsultAgentResult } from '../types';
 import type { MentionRouting } from '../../../shared/crossAgentContext';
 import { snapshotAiTurnProcesses, waitForAiTurnsToExit } from '../../utils/agent-busy';
 import {
@@ -127,12 +127,13 @@ export function registerCommandCallbacks(
 			background?: boolean,
 			mentionRouting?: MentionRouting,
 			requireDeliveryReceipt?: boolean,
-			pianolaDispatchId?: string
+			pianolaDispatchId?: string,
+			ifLastMessageId?: string
 		) => {
 			const targetWindow = resolveSessionWindow(sessionId);
 			if (!targetWindow) {
 				logger.warn('No owning window is available for executeCommand', 'WebServer');
-				return false;
+				return { accepted: false, reason: 'window-unavailable' };
 			}
 
 			const sessions = sessionsStore.get<StoredSession[]>('sessions', []);
@@ -150,7 +151,7 @@ export function registerCommandCallbacks(
 			);
 			if (!isWebContentsAvailable(targetWindow)) {
 				logger.warn('webContents is not available for executeCommand', 'WebServer');
-				return false;
+				return { accepted: false, reason: 'window-unavailable' };
 			}
 			const receipt = await sessionBridge(sessionId).request<RemoteCommandReceipt>(
 				'executeCommand',
@@ -168,7 +169,8 @@ export function registerCommandCallbacks(
 						images,
 						background,
 						mentionRouting,
-						...(pianolaDispatchId ? [pianolaDispatchId] : []),
+						pianolaDispatchId,
+						ifLastMessageId,
 					],
 				}
 			);
@@ -185,14 +187,15 @@ export function registerCommandCallbacks(
 			if (requireDeliveryReceipt && (receipt.timedOut || receipt.reason === 'malformed-receipt')) {
 				throw new Error('Renderer delivery outcome unknown');
 			}
-			if (receipt.accepted && receipt.queued) {
-				return {
-					queued: true,
-					itemId: receipt.queued.itemId,
-					queuePosition: receipt.queued.position,
-				} satisfies ExecuteCommandQueued;
-			}
-			return receipt.accepted;
+			return {
+				accepted: receipt.accepted,
+				reason: receipt.reason,
+				...(receipt.queued
+					? {
+							queued: { itemId: receipt.queued.itemId, queuePosition: receipt.queued.position },
+						}
+					: {}),
+			};
 		},
 
 		// Cross-agent consult (`maestro-cli ask`).

@@ -570,10 +570,10 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 	// comment. A comment still open in its box is saved first, so sending never
 	// drops what the user just typed.
 	const deliverReview = useCallback(
-		(mode: DiffReviewDeliveryMode) => {
+		async (mode: DiffReviewDeliveryMode) => {
 			if (!canReview || !sessionId) return;
 			if (editingRef.current && draftBodyRef.current.trim()) saveComment(draftBodyRef.current);
-			const result = deliverDiffReview({
+			const result = await deliverDiffReview({
 				sessionId,
 				key: reviewKey,
 				cwd,
@@ -586,8 +586,8 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 		},
 		[canReview, sessionId, reviewKey, cwd, parsedFiles, saveComment, dropEditor]
 	);
-	const sendReview = useCallback(() => deliverReview('send'), [deliverReview]);
-	const editReviewInComposer = useCallback(() => deliverReview('compose'), [deliverReview]);
+	const sendReview = useCallback(() => void deliverReview('send'), [deliverReview]);
+	const editReviewInComposer = useCallback(() => void deliverReview('compose'), [deliverReview]);
 
 	// Mouse: press on a line number to start a selection, drag over more line
 	// numbers (or Shift+click one) to extend it within the hunk, release to

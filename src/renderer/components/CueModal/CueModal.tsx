@@ -54,6 +54,7 @@ import { ScheduledTasksTab } from './ScheduledTasksTab';
 import { BackupTab } from './BackupTab';
 import { CueSafetyTab } from './CueSafetyTab';
 import { CueRuntimeAlertBanner } from './CueRuntimeAlertBanner';
+import { CueErrorBanner } from './CueErrorBanner';
 import { ResizeHandles } from '../ui/ResizeHandles';
 
 // In-memory only - last tab the user was on. Reopening the modal lands here
@@ -434,9 +435,6 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 			.openModal('settings', { tab: 'encore', settingId: 'encore-cue-safety' });
 	}, []);
 
-	// Active runs section is collapsible when empty
-	const [activeRunsExpanded, setActiveRunsExpanded] = useState(true);
-
 	// Wrap tab switching so navigating away from the pipeline tab clears the
 	// pending selection token - prevents a stale nonce from re-snapping the editor
 	// to the "View in Graph" target on the next remount.
@@ -463,10 +461,10 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 
 	// Fleet panels name pipelines; the graph selects them by id.
 	// A Dashboard link names a pipeline; the graph knows it by id. A name that
-	// does not resolve yet (the graph is still loading, or its last read failed,
-	// which the cue service reports as an empty graph) waits for the next
-	// successful load, which switching to the graph tab starts, rather than
-	// opening the unfiltered view. A name that load still lacks (a pipeline
+	// does not resolve yet (the graph is still loading, or its last read failed)
+	// waits for the next successful load, which switching to the graph tab or
+	// Retry starts, rather than opening the unfiltered view. A failed read is
+	// not a load: it sets graphError and leaves graphLoadCount alone. A name that load still lacks (a pipeline
 	// removed since the summary was read) falls back to All Pipelines.
 	const [pipelineNameToOpen, setPipelineNameToOpen] = useState<{
 		name: string;
@@ -630,7 +628,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 							safetyWaivers={cuePolicy.waivers}
 							safetyEscalations={cuePolicy.escalations}
 							safetyNowMs={cuePolicy.nowMs}
-							susFactorFailOpen={susFactorFailOpen}
+							susFactorFailOpen={safetyAttention.failOpen}
 							onOpenEscalations={() => handleOpenEscalationDrawer()}
 							safetyAttentionCount={safetyAttention.count}
 							safetyAttentionCritical={safetyAttention.critical}
@@ -640,7 +638,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 							<CueRuntimeAlertBanner
 								theme={theme}
 								escalations={cuePolicy.escalations}
-								susFactorFailOpen={susFactorFailOpen && !failOpenAcknowledged}
+								susFactorFailOpen={safetyAttention.failOpen}
 								onInspectEscalations={handleOpenEscalationDrawer}
 								onApproveEscalation={cuePolicy.approveEscalation}
 								onAbortEscalation={cuePolicy.abortEscalation}
@@ -659,15 +657,12 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 									graphError={graphError}
 									leaseBlockedReason={leaseBlockedReason}
 									onRetry={handleRetry}
-									sessions={sessions}
 									activeRuns={activeRuns}
 									queueStatus={queueStatus}
 									dashboardPipelines={dashboardPipelines}
 									subscriptionPipelineMap={subscriptionPipelineMap}
 									fleet={fleetSummary}
 									fleetError={fleetError}
-									activeRunsExpanded={activeRunsExpanded}
-									setActiveRunsExpanded={setActiveRunsExpanded}
 									onOpenPipeline={handleOpenPipelineByName}
 									onOpenAgent={handleOpenAgent}
 									onStopRun={stopRun}
@@ -749,19 +744,31 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 								auditSearchInputRef={auditSearchInputRef}
 							/>
 						) : (
-							<CuePipelineEditor
-								sessions={sessionInfoList}
-								groups={groups}
-								graphSessions={graphSessions}
-								onSwitchToSession={handleSwitchToSession}
-								onClose={onClose}
-								theme={theme}
-								activeRuns={activeRuns}
-								onTriggerPipeline={triggerSubscription}
-								onSaveSuccess={refreshGraphData}
-								initialGraphTarget={pendingGraphTarget ?? undefined}
-								graphLoading={graphInitialLoading}
-							/>
+							<>
+								{/* The editor draws whatever graph it was given; without this
+								    a failed read looks like a fleet with no pipelines. */}
+								{graphError && (
+									<CueErrorBanner
+										theme={theme}
+										message={graphError}
+										onRetry={handleRetry}
+										className="mx-5 mt-3 flex-shrink-0"
+									/>
+								)}
+								<CuePipelineEditor
+									sessions={sessionInfoList}
+									groups={groups}
+									graphSessions={graphSessions}
+									onSwitchToSession={handleSwitchToSession}
+									onClose={onClose}
+									theme={theme}
+									activeRuns={activeRuns}
+									onTriggerPipeline={triggerSubscription}
+									onSaveSuccess={refreshGraphData}
+									initialGraphTarget={pendingGraphTarget ?? undefined}
+									graphLoading={graphInitialLoading}
+								/>
+							</>
 						)}
 					</div>
 				</div>,

@@ -88,6 +88,46 @@ describe('codifyTurnSettings', () => {
 	});
 });
 
+describe('the Cyber Access Program follows the model ladder', () => {
+	const daybreakAgent = makeSession('codex', { cyberAccessProgram: 'daybreak_blue' });
+	const offTab = makeTab({ customModel: 'gpt-6.3-astra', cyberAccessProgram: 'standard' });
+
+	it('freezes the tab override over the agent setting', () => {
+		expect(codifyTurnSettings(offTab, daybreakAgent).turnCyberAccessProgram).toBe('standard');
+		expect(codifyTurnSettings(makeTab(), daybreakAgent).turnCyberAccessProgram).toBe(
+			'daybreak_blue'
+		);
+		expect(codifyTurnSettings(makeTab(), makeSession('codex')).turnCyberAccessProgram).toBe(
+			undefined
+		);
+	});
+
+	it('runs a queued message under the program it was queued with', () => {
+		const item = { turnSettings: captureQueuedTurnSettings(offTab, daybreakAgent) };
+		// The user has since switched the tab back to Daybreak.
+		const live = codifyQueuedTurnSettings(item, makeTab(), daybreakAgent);
+		expect(live.turnModel).toBe('gpt-6.3-astra');
+		expect(live.turnCyberAccessProgram).toBe('standard');
+	});
+
+	it('keeps "none was set" apart from an item an older build queued', () => {
+		const item = { turnSettings: captureQueuedTurnSettings(makeTab(), makeSession('codex')) };
+		expect(
+			codifyQueuedTurnSettings(item, offTab, daybreakAgent).turnCyberAccessProgram
+		).toBeUndefined();
+		const older = { turnSettings: { model: 'gpt-6.3-astra' } };
+		expect(codifyQueuedTurnSettings(older, offTab, daybreakAgent).turnCyberAccessProgram).toBe(
+			'standard'
+		);
+	});
+
+	it('parks the override with its provider and restores it', () => {
+		const away = switchTabProvider(offTab, 'codex', 'claude-code');
+		expect(away.cyberAccessProgram).toBeUndefined();
+		expect(switchTabProvider(away, 'claude-code', 'codex').cyberAccessProgram).toBe('standard');
+	});
+});
+
 describe('captureQueuedTurnSettings', () => {
 	it('freezes the model and effort in force when the item is queued', () => {
 		const tab = makeTab({ customModel: 'opus', customEffort: 'xhigh' });
@@ -105,7 +145,11 @@ describe('captureQueuedTurnSettings', () => {
 		// values and the item inherits a model the user picked afterwards.
 		const captured = captureQueuedTurnSettings(makeTab(), makeSession('codex'));
 
-		expect(captured).toEqual({ model: undefined, effort: undefined });
+		expect(captured).toEqual({
+			model: undefined,
+			effort: undefined,
+			cyberAccessProgram: null,
+		});
 	});
 });
 

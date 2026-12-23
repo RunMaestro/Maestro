@@ -1145,6 +1145,19 @@ describe('useMergeSessionWithSessions: Grok carry-over', () => {
 			});
 		});
 
+		it("keeps a Codex source's model, effort and Cyber Access together", async () => {
+			const settings = {
+				customModel: 'gpt-source',
+				customEffort: 'high',
+				cyberAccessProgram: 'daybreak_blue',
+			} as const;
+			const source: Session = { ...grokSource(question('q')), toolType: 'codex', ...settings };
+			seed(source, target('codex', {}, { cyberAccessProgram: 'standard' }));
+			const { created } = await mergeIntoNewAgent(source);
+
+			expect(created).toMatchObject(settings);
+		});
+
 		const withMode = (session: Session, mode: Partial<AITab>): Session => ({
 			...session,
 			aiTabs: session.aiTabs.map((tab) => ({ ...tab, ...mode })),

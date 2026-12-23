@@ -422,6 +422,27 @@ describe('tabStore', () => {
 			expect(session.aiTabs[0].customModel).toBeUndefined();
 		});
 
+		it('sets the model and the Cyber Access override in one write, and leaves siblings alone', () => {
+			setupSessionWithTabs([createMockAITab({ id: 'tab-1' }), createMockAITab({ id: 'tab-2' })]);
+
+			useTabStore
+				.getState()
+				.setTabModel('tab-1', 'gpt-6.3-astra', { cyberAccessProgram: 'standard' });
+			let tabs = useSessionStore.getState().sessions[0].aiTabs;
+			expect(tabs[0].customModel).toBe('gpt-6.3-astra');
+			expect(tabs[0].cyberAccessProgram).toBe('standard');
+			expect(tabs[1].cyberAccessProgram).toBeUndefined();
+
+			// A plain model change does not touch the override.
+			useTabStore.getState().setTabModel('tab-1', 'gpt-6-sol');
+			tabs = useSessionStore.getState().sessions[0].aiTabs;
+			expect(tabs[0].cyberAccessProgram).toBe('standard');
+
+			useTabStore.getState().setTabCyberAccess('tab-1', undefined);
+			tabs = useSessionStore.getState().sessions[0].aiTabs;
+			expect(tabs[0].cyberAccessProgram).toBeUndefined();
+		});
+
 		it('should set and clear per-tab customEffort', () => {
 			const tab1 = createMockAITab({ id: 'tab-1' });
 			setupSessionWithTabs([tab1]);

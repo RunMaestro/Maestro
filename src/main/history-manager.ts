@@ -74,6 +74,8 @@ interface CachedSessionHistory {
 	stamp: FileStamp;
 	bytes: number;
 	entries: HistoryEntry[];
+	/** False when the file ends in a torn line, which would swallow the next append. */
+	endsWithNewline: boolean;
 }
 
 interface IndexedSessionProject {
@@ -543,7 +545,7 @@ export class HistoryManager {
 	 */
 	private async readEntriesInFileOrderWithStatus(
 		sessionId: string
-	): Promise<{ entries: HistoryEntry[]; cacheable: boolean }> {
+	): Promise<{ entries: HistoryEntry[]; cacheable: boolean; endsWithNewline: boolean }> {
 		const filePath = this.getSessionFilePath(sessionId);
 		let raw: string;
 		try {
@@ -553,7 +555,7 @@ export class HistoryManager {
 			if (code !== 'ENOENT') {
 				logger.warn(`Failed to read history for session ${sessionId}: ${error}`, LOG_CONTEXT);
 				captureException(error, { operation: 'history:read', sessionId });
-				return { entries: [], cacheable: false };
+				return { entries: [], cacheable: false, endsWithNewline: false };
 			}
 			// No JSONL file yet: this is either a brand-new session or one that
 			// still has a legacy `.json` to migrate.
@@ -561,6 +563,7 @@ export class HistoryManager {
 				return {
 					entries: (await this.migrateSessionToJsonl(sessionId)) ?? [],
 					cacheable: false,
+					endsWithNewline: false,
 				};
 			} catch (migrateError) {
 				logger.warn(
@@ -568,7 +571,7 @@ export class HistoryManager {
 					LOG_CONTEXT
 				);
 				captureException(migrateError, { operation: 'history:migrateJsonl', sessionId });
-				return { entries: [], cacheable: false };
+				return { entries: [], cacheable: false, endsWithNewline: false };
 			}
 		}
 
@@ -589,7 +592,7 @@ export class HistoryManager {
 				);
 			}
 		}
-		return { entries, cacheable: true };
+		return { entries, cacheable: true, endsWithNewline: raw === '' || raw.endsWith('\n') };
 	}
 
 	/**
@@ -615,7 +618,8 @@ export class HistoryManager {
 		sessionId: string,
 		stamp: FileStamp,
 		bytes: number,
-		entries: HistoryEntry[]
+		entries: HistoryEntry[],
+		endsWithNewline: boolean
 	): void {
 		const prev = this.sessionCache.get(sessionId);
 		if (prev) {
@@ -625,7 +629,7 @@ export class HistoryManager {
 		if (bytes > MAX_CACHED_BYTES) {
 			return;
 		}
-		this.sessionCache.set(sessionId, { stamp, bytes, entries });
+		this.sessionCache.set(sessionId, { stamp, bytes, entries, endsWithNewline });
 		this.sessionCacheBytes += bytes;
 		while (
 			this.sessionCache.size > MAX_CACHED_SESSIONS ||
@@ -639,6 +643,51 @@ export class HistoryManager {
 			}
 			this.sessionCache.delete(oldestKey);
 		}
+	}
+
+	/**
+	 * The session's cached copy, if it matches the file on disk right now and so
+	 * can be carried across an append. Null means the append must invalidate.
+	 */
+	private async getCacheBeforeAppend(
+		sessionId: string,
+		filePath: string
+	): Promise<CachedSessionHistory | null> {
+		const cached = this.sessionCache.get(sessionId);
+		if (!cached?.endsWithNewline) return null;
+		const stamp = await statIfSupported(filePath).catch(() => null);
+		if (!stamp || stamp === 'ENOENT') return null;
+		return sameFileStamp(cached.stamp, stamp) ? cached : null;
+	}
+
+	/**
+	 * Put the line just appended in front of the cached copy, so the next read
+	 * does not parse the whole file again. Invalidates instead when the file did
+	 * not grow by exactly that line: another process (maestro-cli) wrote too.
+	 */
+	private async extendSessionCache(
+		sessionId: string,
+		filePath: string,
+		before: CachedSessionHistory | null,
+		line: string
+	): Promise<void> {
+		const stamp = before ? await statIfSupported(filePath).catch(() => null) : null;
+		if (
+			!before ||
+			!stamp ||
+			stamp === 'ENOENT' ||
+			stamp.ino !== before.stamp.ino ||
+			stamp.size !== before.stamp.size + Buffer.byteLength(line, 'utf-8')
+		) {
+			this.invalidateSessionCache(sessionId);
+			return;
+		}
+		// Parse the line rather than reuse the caller's object: a cold read sees
+		// the clamped, JSON-round-tripped entry.
+		const appended = normalizeHistoryEntries(parseHistoryJsonl(line).entries);
+		const entries = [...appended, ...before.entries];
+		this.setSessionCache(sessionId, stamp, stamp.size, entries, true);
+		this.setProjectPathIndex(sessionId, stamp, entries[0]?.projectPath ?? null);
 	}
 
 	private setProjectPathIndex(
@@ -724,7 +773,8 @@ export class HistoryManager {
 			}
 		}
 
-		const { entries, cacheable } = await this.readEntriesInFileOrderWithStatus(sessionId);
+		const { entries, cacheable, endsWithNewline } =
+			await this.readEntriesInFileOrderWithStatus(sessionId);
 		// Re-map legacy cross-agent consults (written as AUTO before the AGENT
 		// type existed) so no consumer has to special-case them. Applied here
 		// rather than in the file-order reader because the trim/prune paths write
@@ -734,7 +784,7 @@ export class HistoryManager {
 
 		if (cacheable && stamp && stamp !== 'ENOENT') {
 			const bytes = Math.max(0, stamp.size);
-			this.setSessionCache(sessionId, stamp, bytes, normalized);
+			this.setSessionCache(sessionId, stamp, bytes, normalized, endsWithNewline);
 			this.setProjectPathIndex(sessionId, stamp, normalized[0]?.projectPath ?? null);
 			return normalized.slice();
 		}
@@ -780,11 +830,12 @@ export class HistoryManager {
 			// first append, or the appended line would be tacked onto a JSON
 			// object and make the file unreadable.
 			await this.ensureJsonlFile(sessionId);
-			beforeWrite?.();
 
 			// The file-level projectPath of the old format is gone, so each line
 			// must carry its own - `getEntriesByProjectPath` filters on it.
 			const record: HistoryEntry = entry.projectPath ? entry : { ...entry, projectPath };
+			const cachedBefore = await this.getCacheBeforeAppend(sessionId, filePath);
+			beforeWrite?.();
 
 			try {
 				// O_APPEND: the kernel seeks to EOF as part of the write, so two
@@ -792,8 +843,9 @@ export class HistoryManager {
 				// each other's bytes. There is no read step here, which is what
 				// removes the cross-process lost-update race the old
 				// read-modify-write had.
-				await fsp.appendFile(filePath, serializeHistoryEntryLine(record), 'utf-8');
-				this.invalidateSessionCache(sessionId);
+				const line = serializeHistoryEntryLine(record);
+				await fsp.appendFile(filePath, line, 'utf-8');
+				await this.extendSessionCache(sessionId, filePath, cachedBefore, line);
 				logger.debug(`Added history entry for session ${sessionId}`, LOG_CONTEXT);
 				if (this.entryAddedListeners.size > 0) {
 					for (const listener of this.entryAddedListeners) {
@@ -1240,7 +1292,8 @@ export class HistoryManager {
 					const sessionId = filename.endsWith(HISTORY_JSONL_EXT)
 						? filename.slice(0, -HISTORY_JSONL_EXT.length)
 						: filename.slice(0, -HISTORY_LEGACY_JSON_EXT.length);
-					this.invalidateSessionCache(sessionId);
+					// No cache invalidation here: this also fires for our own appends,
+					// and every cache read checks the file stamp anyway.
 					logger.debug(`History file changed: ${filename}`, LOG_CONTEXT);
 					onExternalChange(sessionId);
 				}

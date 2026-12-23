@@ -678,3 +678,63 @@ describe('lifecycle hooks', () => {
 		expect(fires[0].status).toBe('cancelled');
 	});
 });
+
+describe('why a dispatch failed', () => {
+	const armed = () => {
+		const h = makeHarness();
+		h.registry.register({
+			targetAgentId: TARGET,
+			targetTabId: TAB,
+			callerAgentId: 'agent-caller',
+			timeoutMs: 60_000,
+			prompt: 'do the thing',
+		});
+		h.registry.noteSpawn(KEY);
+		return h;
+	};
+
+	it('fails a turn stopped in Maestro even though the agent exited 0', () => {
+		const h = armed();
+		h.registry.noteExit(KEY, 0, { stopped: true });
+		h.runTimers();
+		expect(h.fires).toHaveLength(1);
+		expect(h.fires[0]).toMatchObject({
+			status: 'failed',
+			exitCode: 0,
+			failureReason: 'The turn was stopped in Maestro before it finished.',
+		});
+	});
+
+	it('carries the error the turn raised before it exited', () => {
+		const h = armed();
+		h.registry.noteError(KEY, 'Rate limit reached');
+		h.registry.noteExit(KEY, 1);
+		h.runTimers();
+		expect(h.fires[0]).toMatchObject({ status: 'failed', failureReason: 'Rate limit reached' });
+	});
+
+	it('does not carry an error over from an earlier turn of the tab', () => {
+		const h = makeHarness();
+		h.registry.noteError(KEY, 'old trouble');
+		h.registry.register({
+			targetAgentId: TARGET,
+			targetTabId: TAB,
+			callerAgentId: 'agent-caller',
+			timeoutMs: 60_000,
+			prompt: 'do the thing',
+		});
+		h.registry.noteSpawn(KEY);
+		h.registry.noteExit(KEY, 1);
+		h.runTimers();
+		expect(h.fires[0].failureReason).not.toContain('old trouble');
+	});
+
+	it('gives no reason for a turn that completed after an error it recovered from', () => {
+		const h = armed();
+		h.registry.noteError(KEY, 'Connection lost, retrying');
+		h.registry.noteExit(KEY, 0);
+		h.runTimers();
+		expect(h.fires[0].status).toBe('completed');
+		expect(h.fires[0].failureReason).toBeUndefined();
+	});
+});

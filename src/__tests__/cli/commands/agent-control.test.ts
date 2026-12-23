@@ -22,6 +22,14 @@ import { formatError } from '../../../cli/output/formatter';
 const mockSend = (result: Record<string, unknown>) =>
 	mockMaestroClientReply(withMaestroClient, result).getLastPayload;
 
+const TABS = [
+	{ agentId: 'agent-1', tabId: 'tab-8', name: 'Pentest Total Launch' },
+	{ agentId: 'agent-1', tabId: 'tab-9', name: null },
+	{ agentId: 'agent-1', tabId: 'twin-a', name: 'Twin' },
+	{ agentId: 'agent-1', tabId: 'twin-b', name: 'Twin' },
+	{ agentId: 'agent-2', tabId: 'far-1', name: 'Other Agent Tab' },
+];
+
 describe('focus-agent / switch-mode commands', () => {
 	const spies = useCliProcessSpies({ exitBehavior: '__exit__' }, () => {
 		vi.mocked(resolveAgentId).mockImplementation((id: string) => id);
@@ -39,10 +47,26 @@ describe('focus-agent / switch-mode commands', () => {
 	});
 
 	it('focus-agent includes tabId when --tab is given', async () => {
-		const getPayload = mockSend({ success: true });
+		const getPayload = mockSend({ success: true, sessions: TABS });
 		await focusAgent('agent-1', { tab: 'tab-9' });
 		expect(getPayload().tabId).toBe('tab-9');
 	});
+
+	it('focus-agent finds a tab by the name on its chip', async () => {
+		const getPayload = mockSend({ success: true, sessions: TABS });
+		await focusAgent('agent-1', { tab: 'pentest total launch' });
+		expect(getPayload()).toMatchObject({ type: 'select_session', tabId: 'tab-8' });
+	});
+
+	it.each(['no-such-tab', 'Other Agent Tab', 'Twin'])(
+		'focus-agent refuses --tab "%s" and never selects anything',
+		async (tab) => {
+			const getPayload = mockSend({ success: true, sessions: TABS });
+			await expect(focusAgent('agent-1', { tab })).rejects.toThrow('__exit__');
+			expect(getPayload().type).toBe('list_desktop_sessions');
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
+		}
+	);
 
 	it('switch-mode sends mode and uses mode_switch_result', async () => {
 		const { sendCommand } = mockMaestroClientReply(withMaestroClient, { success: true });

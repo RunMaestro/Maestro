@@ -10,12 +10,14 @@ import type { CodexAccountAccess } from '../../../shared/codexCyberAccess';
  * Re-read only when the inputs that pick the account change: the agent's
  * `CODEX_HOME`, and whether it has env vars of its own at all (an agent's own
  * set REPLACES the provider-level set, so adding any var can change the
- * account). Typing in an unrelated var's value does not refetch.
+ * account). Typing in an unrelated var's value does not refetch. `reloadKey`
+ * re-reads the same account when it changes, keeping the old answer until then.
  */
 export function useCodexModelAccess(
 	toolType: string | null | undefined,
 	customEnvVars: Record<string, string> | undefined,
-	sshRemote: boolean
+	sshRemote: boolean,
+	reloadKey?: unknown
 ): CodexAccountAccess | null {
 	const [access, setAccess] = useState<CodexAccountAccess | null>(null);
 	const enabled = toolType === 'codex' && !sshRemote;
@@ -25,8 +27,10 @@ export function useCodexModelAccess(
 	// record's identity (it is rebuilt on every keystroke).
 	const varsForRequest = hasOwnVars ? customEnvVars : undefined;
 
+	// Another account's answer must not outlive the switch to this one.
+	useEffect(() => setAccess(null), [enabled, hasOwnVars, codexHome]);
+
 	useEffect(() => {
-		setAccess(null);
 		if (!enabled) return;
 		const getCodexModelAccess = window.maestro?.agents?.getCodexModelAccess;
 		if (!getCodexModelAccess) return;
@@ -41,7 +45,7 @@ export function useCodexModelAccess(
 		return () => {
 			cancelled = true;
 		};
-	}, [enabled, hasOwnVars, codexHome]);
+	}, [enabled, hasOwnVars, codexHome, reloadKey]);
 
 	return access;
 }

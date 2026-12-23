@@ -36,6 +36,7 @@ import {
 	noteDesktopAiTabSelection,
 } from '../../../renderer/utils/desktopTabSelectionSync';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
 import { useQueueProcessing } from '../../../renderer/hooks/agent/useQueueProcessing';
 import { buildUnifiedTabs } from '../../../renderer/utils/tabHelpers';
 import * as tabHelpers from '../../../renderer/utils/tabHelpers';
@@ -151,10 +152,15 @@ describe('useRemoteIntegration', () => {
 		  ) => void | Promise<void>)
 		| undefined;
 	let onRemoteStarTabHandler:
-		| ((sessionId: string, tabId: string, starred: boolean) => void)
+		| ((
+				sessionId: string,
+				tabId: string,
+				starred: boolean,
+				responseChannel: string
+		  ) => void | Promise<void>)
 		| undefined;
 	let onRemoteReorderTabHandler:
-		| ((sessionId: string, fromIndex: number, toIndex: number) => void)
+		| ((sessionId: string, tabId: string, toIndex: number, responseChannel: string) => void)
 		| undefined;
 	let onRemoteSnoozeCommandHandler:
 		| ((request: Record<string, unknown>, responseChannel: string) => void)
@@ -166,6 +172,9 @@ describe('useRemoteIntegration', () => {
 		| ((request: Record<string, unknown>, responseChannel: string) => void)
 		| undefined;
 	let onRemoteMessagePinCommandHandler:
+		| ((request: Record<string, unknown>, responseChannel: string) => void)
+		| undefined;
+	let onRemoteRefreshSessionHandler:
 		| ((request: Record<string, unknown>, responseChannel: string) => void)
 		| undefined;
 	let onRemoteDeleteMessageHandler:
@@ -229,6 +238,9 @@ describe('useRemoteIntegration', () => {
 		| undefined;
 	let onRemoteSetQueueItemPausedHandler:
 		| ((sessionId: string, itemId: string, paused: boolean, responseChannel: string) => void)
+		| undefined;
+	let onRemoteReadTabHistoryHandler:
+		| Parameters<typeof window.maestro.process.onRemoteReadTabHistory>[0]
 		| undefined;
 	let onRemoteListQueueHandler:
 		| ((sessionId: string | undefined, responseChannel: string) => void)
@@ -323,6 +335,9 @@ describe('useRemoteIntegration', () => {
 		'sendRemoteCloseTabResponse',
 		'sendRemoteReopenTabResponse',
 		'sendRemoteRenameTabResponse',
+		'sendRemoteStarTabResponse',
+		'sendRemoteReorderTabResponse',
+		'sendRemoteOpenModalResponse',
 		'sendRemoteSnoozeCommandResponse',
 		'sendRemoteDraftCommandResponse',
 		'sendRemoteChatShellCommandResponse',
@@ -330,6 +345,7 @@ describe('useRemoteIntegration', () => {
 		'sendRemoteRecallCommandResponse',
 		'sendRemoteMessagePinCommandResponse',
 		'sendRemoteDeleteMessageResponse',
+		'sendRemoteRefreshSessionResponse',
 		'sendRemoteSummarizeContextResponse',
 		'sendRemoteMergeContextResponse',
 		'sendRemoteTransferContextResponse',
@@ -419,6 +435,7 @@ describe('useRemoteIntegration', () => {
 		onRemoteDeleteMessage: captureSub<NonNullable<typeof onRemoteDeleteMessageHandler>>(
 			(h) => (onRemoteDeleteMessageHandler = h)
 		),
+		onRemoteRefreshSession: captureSub((h) => (onRemoteRefreshSessionHandler = h)),
 		onRemoteSummarizeContext: captureSub((h) => (contextOpHandlers.compact = h)),
 		onRemoteMergeContext: captureSub((h) => (contextOpHandlers.merge = h)),
 		onRemoteTransferContext: captureSub((h) => (contextOpHandlers.transfer = h)),
@@ -431,6 +448,7 @@ describe('useRemoteIntegration', () => {
 		onRemoteCrossAgentAsk: captureSub((h) => (onRemoteCrossAgentAskHandler = h)),
 		onRemoteAgentDelegation: captureSub((h) => (onRemoteAgentDelegationHandler = h)),
 		onRemoteEnqueueCommand: captureSub((h) => (onRemoteEnqueueCommandHandler = h)),
+		onRemoteReadTabHistory: captureSub((h) => (onRemoteReadTabHistoryHandler = h)),
 		onRemoteListQueue: captureSub((h) => (onRemoteListQueueHandler = h)),
 		onRemoteRemoveQueueItem: captureSub((h) => (onRemoteRemoveQueueItemHandler = h)),
 		onRemoteSteerQueueItem: captureSub((h) => (onRemoteSteerQueueItemHandler = h)),
@@ -462,6 +480,7 @@ describe('useRemoteIntegration', () => {
 	const mockClaude = {
 		...window.maestro.claude,
 		updateSessionName: vi.fn().mockResolvedValue(undefined),
+		updateSessionStarred: vi.fn().mockResolvedValue(undefined),
 	};
 
 	const mockAgentSessions = {
@@ -506,6 +525,7 @@ describe('useRemoteIntegration', () => {
 		onRemoteCrossAgentAskHandler = undefined;
 		onRemoteAgentDelegationHandler = undefined;
 		onRemoteEnqueueCommandHandler = undefined;
+		onRemoteReadTabHistoryHandler = undefined;
 		onRemoteListQueueHandler = undefined;
 		onRemoteRemoveQueueItemHandler = undefined;
 		onRemoteSteerQueueItemHandler = undefined;
@@ -525,6 +545,7 @@ describe('useRemoteIntegration', () => {
 		clearConcertoDesignerFramesForTests();
 		clearDesktopAiTabSelections();
 		mockClaude.updateSessionName.mockResolvedValue(undefined);
+		mockClaude.updateSessionStarred.mockResolvedValue(undefined);
 		mockAgentSessions.setSessionName.mockResolvedValue(undefined);
 		mockHistory.updateSessionName.mockResolvedValue(true);
 
@@ -666,7 +687,9 @@ describe('useRemoteIntegration', () => {
 						undefined,
 						true,
 						'consult-first',
-						'receipt-1'
+						'receipt-1',
+						undefined,
+						'log-9'
 					);
 				});
 
@@ -677,6 +700,7 @@ describe('useRemoteIntegration', () => {
 							command: 'check with @Backend',
 							mentionRouting: 'consult-first',
 							receiptChannel: 'receipt-1',
+							ifLastMessageId: 'log-9',
 						}),
 					})
 				);
@@ -1060,6 +1084,41 @@ describe('useRemoteIntegration', () => {
 		});
 	});
 
+	describe('remote tab reorder', () => {
+		it('moves the chip in the strip order, past tabs of other kinds', () => {
+			const session = createMockSession({
+				id: 'session-1',
+				aiTabs: ['a', 'b', 'c'].map((id) => createMockTab({ id })),
+				activeTabId: 'a',
+				filePreviewTabs: [{ id: 'f' }] as unknown as Session['filePreviewTabs'],
+				unifiedTabOrder: [
+					{ type: 'ai', id: 'c' },
+					{ type: 'file', id: 'f' },
+					{ type: 'ai', id: 'a' },
+					{ type: 'ai', id: 'b' },
+				],
+			});
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+			act(() => {
+				onRemoteReorderTabHandler?.('session-1', 'c', 99, 'move-1');
+				onRemoteReorderTabHandler?.('session-1', 'gone', 0, 'move-2');
+			});
+
+			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'session-1');
+			expect(updated?.unifiedTabOrder.map((ref) => ref.id)).toEqual(['f', 'a', 'b', 'c']);
+			expect(mockProcess.sendRemoteReorderTabResponse).toHaveBeenCalledWith('move-1', {
+				success: true,
+				fromIndex: 0,
+				toIndex: 2,
+			});
+			expect(mockProcess.sendRemoteReorderTabResponse).toHaveBeenCalledWith('move-2', {
+				success: false,
+				error: 'Tab not found: gone',
+			});
+		});
+	});
+
 	describe('remote session selection', () => {
 		it('switches to selected session', () => {
 			const session = createMockSession({ id: 'session-1' });
@@ -1072,6 +1131,23 @@ describe('useRemoteIntegration', () => {
 			});
 
 			expect(deps.setActiveSessionId).toHaveBeenCalledWith('session-1');
+		});
+
+		it('leaves the group chat and opens the collapsed group that hides the agent', () => {
+			const session = createMockSession({ id: 'session-1', groupId: 'g1' });
+			const deps = createDeps({ sessions: [session] });
+			useSessionStore.setState({
+				groups: [{ id: 'g1', name: 'Work', emoji: '', collapsed: true }],
+			});
+			useGroupChatStore.getState().setActiveGroupChatId('chat-1');
+
+			renderHook(() => useRemoteIntegration(deps));
+			act(() => {
+				onRemoteSelectSessionHandler?.('session-1');
+			});
+
+			expect(useGroupChatStore.getState().activeGroupChatId).toBeNull();
+			expect(useSessionStore.getState().groups[0].collapsed).toBe(false);
 		});
 
 		it('switches to session and tab when tabId provided', () => {
@@ -3228,6 +3304,30 @@ describe('useRemoteIntegration', () => {
 		});
 	});
 
+	describe('live transcript read (session show)', () => {
+		it('answers from the live store, including a turn that is still running', () => {
+			const tab = createMockTab({
+				id: 'tab-1',
+				state: 'busy',
+				agentSessionId: 'provider-1',
+				logs: [
+					{ id: 'log-1', timestamp: 100, source: 'ai', text: 'Which one?' },
+					{ id: 'log-2', timestamp: 200, source: 'user', text: 'The first' },
+				],
+			});
+			const session = createMockSession({ id: 'session-1', aiTabs: [tab] });
+			useSessionStore.setState({ sessions: [session] });
+			mountRemote({ sessions: [session] });
+
+			expect(onRemoteReadTabHistoryHandler?.('tab-1', { tail: 1 })).toMatchObject({
+				agentId: 'session-1',
+				agentSessionId: 'provider-1',
+				messages: [{ id: 'log-2', role: 'user', content: 'The first' }],
+				lastTimestamp: 200,
+			});
+			expect(onRemoteReadTabHistoryHandler?.('tab-elsewhere', {})).toBeNull();
+		});
+	});
 	describe('remote queue admin (queue list / remove / steer)', () => {
 		it('lists sessions with queued items and acks the snapshot', () => {
 			const tab = createMockTab({ id: 'tab-1', name: 'PR review' });
@@ -3608,6 +3708,102 @@ describe('useRemoteIntegration', () => {
 		});
 	});
 
+	describe('remote star tab', () => {
+		it('stars a tab with a provider session and reports success after the write', async () => {
+			const tab = createMockTab({ id: 'tab-1', agentSessionId: 'agent-session-1', starred: false });
+			const session = createMockSession({
+				id: 'session-1',
+				aiTabs: [tab],
+				projectRoot: '/test/project',
+				toolType: 'claude-code',
+			});
+			const deps = createDeps({ sessions: [session] });
+
+			renderHook(() => useRemoteIntegration(deps));
+
+			await act(async () => {
+				await onRemoteStarTabHandler?.('session-1', 'tab-1', true, 'star-response');
+			});
+
+			expect(mockClaude.updateSessionStarred).toHaveBeenCalledWith(
+				'/test/project',
+				'agent-session-1',
+				true
+			);
+			const updatedTab = useSessionStore
+				.getState()
+				.sessions.find((s) => s.id === 'session-1')
+				?.aiTabs.find((t) => t.id === 'tab-1');
+			expect(updatedTab?.starred).toBe(true);
+			expect(mockProcess.sendRemoteStarTabResponse).toHaveBeenCalledWith('star-response', {
+				success: true,
+			});
+		});
+
+		// Regression: a fresh tab (no provider session yet) used to be dropped
+		// silently while the CLI printed a success check. The tab bar offers no
+		// Star there, so the CLI is refused with the reason.
+		it('refuses a tab with no provider session instead of dropping it', async () => {
+			const tab = createMockTab({ id: 'fresh-tab', agentSessionId: null, starred: false });
+			const session = createMockSession({ id: 'session-1', aiTabs: [tab] });
+			const deps = createDeps({ sessions: [session] });
+
+			renderHook(() => useRemoteIntegration(deps));
+
+			await act(async () => {
+				await onRemoteStarTabHandler?.('session-1', 'fresh-tab', true, 'star-response');
+			});
+
+			expect(mockProcess.sendRemoteStarTabResponse).toHaveBeenCalledWith('star-response', {
+				success: false,
+				error:
+					'Tab fresh-tab has no conversation yet, so there is nothing to star. Star it after its first turn.',
+			});
+			expect(mockClaude.updateSessionStarred).not.toHaveBeenCalled();
+			expect(
+				useSessionStore.getState().sessions[0].aiTabs.find((t) => t.id === 'fresh-tab')?.starred
+			).toBe(false);
+		});
+
+		it('refuses a tab the agent does not have', async () => {
+			const deps = createDeps({ sessions: [createMockSession({ id: 'session-1' })] });
+
+			renderHook(() => useRemoteIntegration(deps));
+
+			await act(async () => {
+				await onRemoteStarTabHandler?.('session-1', 'missing-tab', true, 'star-response');
+			});
+
+			expect(mockProcess.sendRemoteStarTabResponse).toHaveBeenCalledWith('star-response', {
+				success: false,
+				error: 'Tab not found: missing-tab',
+			});
+		});
+
+		it('reports a failed write instead of claiming the star', async () => {
+			mockClaude.updateSessionStarred.mockRejectedValueOnce(new Error('disk full'));
+			const tab = createMockTab({ id: 'tab-1', agentSessionId: 'agent-session-1', starred: false });
+			const session = createMockSession({
+				id: 'session-1',
+				aiTabs: [tab],
+				toolType: 'claude-code',
+			});
+			const deps = createDeps({ sessions: [session] });
+
+			renderHook(() => useRemoteIntegration(deps));
+
+			await act(async () => {
+				await onRemoteStarTabHandler?.('session-1', 'tab-1', true, 'star-response');
+			});
+
+			expect(mockProcess.sendRemoteStarTabResponse).toHaveBeenCalledWith('star-response', {
+				success: false,
+				error: 'disk full',
+			});
+			expect(useSessionStore.getState().sessions[0].aiTabs[0].starred).toBe(false);
+		});
+	});
+
 	describe('remote snooze command', () => {
 		// The CLI process on the far end blocks on this reply, so the listener has
 		// to answer on the response channel for every outcome - a verb that throws
@@ -3706,9 +3902,10 @@ describe('useRemoteIntegration', () => {
 	});
 
 	describe('remote Recall command', () => {
-		// `maestro-cli recall search` / `recall open` block on this reply. The
-		// service is covered with the Recall service tests; this pins the wiring.
-		it('answers on its response channel (the service refuses while the flag is off)', async () => {
+		// `maestro-cli recall search` / `recall open` block on this reply. Recall is
+		// the built-in Search (no Encore flag), so the reply is the search result.
+		// The service is covered with the Recall service tests; this pins the wiring.
+		it('answers on its response channel with the search result', async () => {
 			renderHook(() => useRemoteIntegration(createDeps({ sessions: [createMockSession()] })));
 
 			act(() => {
@@ -3722,8 +3919,8 @@ describe('useRemoteIntegration', () => {
 				expect(send).toHaveBeenCalledWith(
 					'recall-response',
 					expect.objectContaining({
-						success: false,
-						error: expect.stringContaining('Recall is off'),
+						success: true,
+						hits: [],
 					})
 				)
 			);
@@ -3815,6 +4012,28 @@ describe('useRemoteIntegration', () => {
 					error: expect.stringContaining('No agent missing.'),
 				})
 			);
+		});
+	});
+
+	describe('remote session refresh', () => {
+		it('answers a refresh of an unknown tab with a failure on its own channel', async () => {
+			renderHook(() => useRemoteIntegration(createDeps()));
+
+			act(() => {
+				onRemoteRefreshSessionHandler?.(
+					{ action: 'refresh', sessionId: 'missing', tabId: 'tab-1' },
+					'refresh-response'
+				);
+			});
+
+			const send = window.maestro.process.sendRemoteRefreshSessionResponse as ReturnType<
+				typeof vi.fn
+			>;
+			await vi.waitFor(() => expect(send).toHaveBeenCalled(), { interval: 5 });
+			expect(send).toHaveBeenCalledWith('refresh-response', {
+				success: false,
+				error: 'That tab is no longer open.',
+			});
 		});
 	});
 
@@ -6077,8 +6296,8 @@ describe('useRemoteIntegration', () => {
 			const session = seed(mode);
 			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
 
-			act(() => {
-				onRemoteStarTabHandler?.('session-1', 'tab-1', true);
+			await act(async () => {
+				await onRemoteStarTabHandler?.('session-1', 'tab-1', true, 'star-chan');
 			});
 
 			expect(storedTab().starred).toBe(true);

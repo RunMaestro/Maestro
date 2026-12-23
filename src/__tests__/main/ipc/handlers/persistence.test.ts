@@ -399,7 +399,7 @@ describe('persistence IPC handlers', () => {
 				const callbacks = registerCallbacksHarness();
 				const read = (interest?: string) =>
 					(
-						callbacks.getSessionHistory('stream-tab', {
+						callbacks.getStoredSessionHistory('stream-tab', {
 							currentTurn: true,
 							currentTurnInterest: interest,
 						}) as {
@@ -593,7 +593,7 @@ describe('persistence IPC handlers', () => {
 			const send = vi.fn();
 			const ctx = {
 				send,
-				callbacks: { getSessionHistory: callbacks.getSessionHistory },
+				callbacks: { getStoredSessionHistory: callbacks.getStoredSessionHistory },
 			} as unknown as MessageHandlerContext;
 			const request = (extra = {}) => {
 				handleGetSessionHistory(ctx, {} as WebClient, {
@@ -636,7 +636,7 @@ describe('persistence IPC handlers', () => {
 			expect(census.sessions[0].supervision.currentTurn.cursor).toEqual(read.currentTurn.cursor);
 			expect(census.sessions[0].supervision.currentTurn).not.toHaveProperty('messages');
 			// Legacy callers still get the same persisted window and tail semantics.
-			expect(callbacks.getSessionHistory('tab', { tail: 1 }).messages).toHaveLength(1);
+			expect(callbacks.getStoredSessionHistory('tab', { tail: 1 }).messages).toHaveLength(1);
 			// A non-owning native renderer cannot revise this observation.
 			const commitCount = committedFrames().length;
 			publish([{ ...output.at(-1)!, text: 'Foreign' }], 43);
@@ -1316,7 +1316,7 @@ describe('persistence IPC handlers', () => {
 							handleGetSessionHistory(
 								{
 									send,
-									callbacks: { getSessionHistory: callbacks.getSessionHistory },
+									callbacks: { getStoredSessionHistory: callbacks.getStoredSessionHistory },
 								} as unknown as MessageHandlerContext,
 								{} as WebClient,
 								message as never
@@ -5140,6 +5140,29 @@ describe('persistence IPC handlers', () => {
 			});
 		});
 
+		// Hands-on time. A browser tab on a build from before
+		// settings:addTotalActiveTimeMs writes its own stale total through here.
+		describe('totalActiveTimeMs total', () => {
+			it.each([
+				['a stale lower total', 1000],
+				['a value that is not a number', Number.NaN],
+			])('keeps the stored total against %s', async (_name, incoming) => {
+				mockSettingsStore.get.mockReturnValue(889_629_000);
+
+				await invoke('settings:set', 'totalActiveTimeMs', incoming);
+
+				expect(mockSettingsStore.set).toHaveBeenCalledWith('totalActiveTimeMs', 889_629_000);
+			});
+
+			it('accepts a higher total', async () => {
+				mockSettingsStore.get.mockReturnValue(1000);
+
+				await invoke('settings:set', 'totalActiveTimeMs', 31_000);
+
+				expect(mockSettingsStore.set).toHaveBeenCalledWith('totalActiveTimeMs', 31_000);
+			});
+		});
+
 		describe('autoRunStats totals', () => {
 			const stored = {
 				cumulativeTimeMs: 4_869_514_889,
@@ -5178,6 +5201,43 @@ describe('persistence IPC handlers', () => {
 				mockSettingsStore.get.mockReturnValue(stored);
 				await invoke('settings:set', 'autoRunStats', incoming);
 				expect(mockSettingsStore.set).toHaveBeenCalledWith('autoRunStats', expected);
+			});
+			// keyboardMasteryStats is the lifetime list of fired shortcuts. A first
+			// press in an unhydrated renderer once replaced 113 shortcuts with one.
+			describe('keyboardMasteryStats progress', () => {
+				const stored = {
+					usedShortcuts: ['help', 'viewGitDiff', 'renameTab'],
+					currentLevel: 3,
+					lastLevelUpTimestamp: 1_783_036_126_393,
+					lastAcknowledgedLevel: 3,
+				};
+
+				it('refuses a write from a caller whose copy was empty', async () => {
+					mockSettingsStore.get.mockReturnValue(stored);
+
+					await invoke('settings:set', 'keyboardMasteryStats', {
+						usedShortcuts: ['renameTab'],
+						currentLevel: 0,
+						lastLevelUpTimestamp: 0,
+						lastAcknowledgedLevel: 0,
+					});
+
+					expect(mockSettingsStore.set).toHaveBeenCalledWith('keyboardMasteryStats', stored);
+				});
+
+				it('takes a newly fired shortcut', async () => {
+					mockSettingsStore.get.mockReturnValue(stored);
+
+					await invoke('settings:set', 'keyboardMasteryStats', {
+						...stored,
+						usedShortcuts: [...stored.usedShortcuts, 'newTab'],
+					});
+
+					expect(mockSettingsStore.set).toHaveBeenCalledWith('keyboardMasteryStats', {
+						...stored,
+						usedShortcuts: [...stored.usedShortcuts, 'newTab'],
+					});
+				});
 			});
 		});
 
@@ -7106,7 +7166,7 @@ describe('persistence IPC handlers', () => {
 						return deliverPianolaScopeDecision(
 							{
 								listDesktopSessions: callbacks.listDesktopSessions as never,
-								getSessionHistory: readCurrentTurn as never,
+								getStoredSessionHistory: readCurrentTurn as never,
 								executeCommand: async (
 									_agent,
 									text,
@@ -7143,7 +7203,7 @@ describe('persistence IPC handlers', () => {
 											setTimeout(resolve, 3400)
 										).then(start);
 									} else start();
-									return true;
+									return { accepted: true };
 								},
 							},
 							guard,

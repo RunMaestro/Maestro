@@ -92,7 +92,8 @@ export const WizardMessageBubble = React.memo(function WizardMessageBubble({
 						</div>
 						{providerName && !isSystem && (
 							<span
-								className="text-xs px-2 py-0.5 rounded-full"
+								className="truncate min-w-0 max-w-full text-xs px-2 py-0.5 rounded-full"
+								title={providerName}
 								style={{
 									backgroundColor: `${theme.colors.accent}15`,
 									color: theme.colors.accent,

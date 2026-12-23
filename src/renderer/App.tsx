@@ -171,6 +171,7 @@ import {
 } from './stores/groupChatStore';
 import { useBatchStore } from './stores/batchStore';
 import { registerAutoRunLauncher, registerBatchResumer } from './services/batchResumer';
+import { registerSessionResumer } from './services/sessionResumer';
 import { registerMaestroBuiltinCommandHandlers } from './services/maestroBuiltinCommands';
 import {
 	registerBatchedOutputFlush,
@@ -1750,7 +1751,6 @@ function MaestroConsoleInner() {
 		handleUtilityTabSelect,
 		handleUtilityFileTabSelect,
 		handleFileSearchSelect,
-		handleCrossTabSearchJump,
 	} = useSessionSwitchCallbacks({
 		setActiveSessionId,
 		handleResumeSession,
@@ -1792,6 +1792,12 @@ function MaestroConsoleInner() {
 		registerBatchResumer(resumeAutoRunAfterError);
 		return () => registerBatchResumer(null);
 	}, [resumeAutoRunAfterError]);
+
+	// Search reopens a tab it only knows from History through the same resume.
+	useEffect(() => {
+		registerSessionResumer(handleResumeSession);
+		return () => registerSessionResumer(null);
+	}, [handleResumeSession]);
 
 	// The programme's "Finish the last task" starts a run through the same launch.
 	// Every window registers its own: the click happens in whichever window shows it.
@@ -2940,7 +2946,6 @@ function MaestroConsoleInner() {
 		handleNavForward,
 		toggleUnreadFilter,
 		setTabSwitcherOpen: modalSetter('tabSwitcher'),
-		handleOpenCrossTabSearch: modalOpener('crossTabSearch'),
 		showUnreadOnly,
 		stagedImages,
 		handleSetLightboxImage,
@@ -3172,7 +3177,6 @@ function MaestroConsoleInner() {
 		onToggleUnreadFilter: toggleUnreadFilter,
 		onOpenTabSearch: modalOpener('tabSwitcher'),
 		onOpenOutputSearch: handleOpenOutputSearch,
-		onOpenCrossTabSearch: modalOpener('crossTabSearch'),
 		onCloseAllTabs: handleCloseAllTabs,
 		onCloseOtherTabs: handleCloseOtherTabs,
 		onCloseTabsLeft: handleCloseTabsLeft,
@@ -3691,8 +3695,6 @@ function MaestroConsoleInner() {
 						onOpenPianola={encoreFeatures.pianola ? modalOpener('pianolaModal') : undefined}
 						onConfigureCue={encoreFeatures.maestroCue ? handleConfigureCue : undefined}
 						onCloseTabSwitcher={modalCloser('tabSwitcher')}
-						onCloseCrossTabSearch={modalCloser('crossTabSearch')}
-						onCrossTabSearchJump={handleCrossTabSearchJump}
 						onTabSelect={handleUtilityTabSelect}
 						onFileTabSelect={handleUtilityFileTabSelect}
 						onTerminalTabSelect={handleSelectTerminalTab}

@@ -1,8 +1,8 @@
 import React from 'react';
 import { Search } from 'lucide-react';
 import type { Theme } from '../../types';
-import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { buildKeysFromEvent } from '../../utils/shortcutRecorder';
+import { ShortcutKeys } from './ShortcutKeys';
 
 export interface ShortcutFilterButtonProps {
 	theme: Theme;
@@ -75,7 +75,7 @@ export function ShortcutFilterButton({
 			{recording && keys.length === 0 ? (
 				'Press keys...'
 			) : keys.length > 0 ? (
-				formatShortcutKeys(keys)
+				<ShortcutKeys theme={theme} keys={keys} size="sm" />
 			) : (
 				<span className="flex items-center gap-1">
 					<Search className="w-3 h-3" />

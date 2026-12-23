@@ -135,7 +135,7 @@ export function PromptLinkDetail({
 				then revoke this one.
 			</p>
 
-			<div className="flex items-center justify-between gap-2 pt-1">
+			<div className="flex-wrap flex items-center justify-between gap-2 pt-1">
 				<button
 					type="button"
 					data-testid="prompt-link-duplicate"

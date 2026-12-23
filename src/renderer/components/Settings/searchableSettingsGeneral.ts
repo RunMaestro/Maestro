@@ -266,6 +266,29 @@ export const GENERAL_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'general-autorun-programme',
+		tab: 'general',
+		tabLabel: 'General',
+		label: 'Auto Run Programme',
+		description: 'Show the programme when an Auto Run finishes',
+		keywords: [
+			'autorun',
+			'auto run',
+			'programme',
+			'program',
+			'playbill',
+			'summary',
+			'finished',
+			'complete',
+			'completion',
+			'popup',
+			'open by itself',
+			"don't show this again",
+			'view programme',
+			'review',
+		],
+	},
+	{
 		id: 'general-history',
 		tab: 'general',
 		tabLabel: 'General',
@@ -600,7 +623,7 @@ export const GENERAL_SETTINGS: SearchableSetting[] = [
 		tabLabel: 'General',
 		label: "Show 'Did You Know?' on launch",
 		description:
-			'Learn one Maestro feature each time you start the app. Open one any time from the command palette.',
+			'Learn one Maestro feature each time you start the app, once you have an agent and about an hour of use. Open one any time from the command palette.',
 		keywords: [
 			'did you know',
 			'tip',

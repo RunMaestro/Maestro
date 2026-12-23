@@ -25,9 +25,18 @@
  * auto-stop handler, which drives the same stop-and-save flow the user's own
  * "End Performance Profiling" does. The recording ends while its data is still
  * complete, instead of degrading into a fragment nobody knows to distrust.
+ *
+ * ## The tracing helper guard
+ *
+ * Chromium records through a helper process that starts with the first capture
+ * and stays alive after it. If that helper dies, the next `startRecording()` in
+ * the same app process aborts the MAIN process (a native PERFETTO_CHECK in
+ * shared_memory_arbiter_impl.cc), which no try/catch can stop. So the helper is
+ * remembered from the first capture on, and once it is lost every later start is
+ * refused until the app restarts. The first capture in a process is always safe.
  */
 
-import { contentTracing } from 'electron';
+import { app, contentTracing } from 'electron';
 import { logger } from '../utils/logger';
 import { buildTraceConfig, DEFAULT_TRACE_CATEGORIES, TRACE_BUFFER_SIZE_KB } from './categories';
 import type { ProfilingStatus, StopProfilingOutcome } from './types';
@@ -38,6 +47,13 @@ import type {
 } from '../../shared/profilingOptions';
 
 const LOG_CONTEXT = '[Profiling]';
+
+/** Chromium's name for the helper process that `contentTracing` records through. */
+const TRACING_SERVICE_NAME = 'tracing.mojom.TracingService';
+
+/** Why a start is refused once the tracing helper is lost. Shown to the user as is. */
+export const TRACING_HELPER_LOST_MESSAGE =
+	'Performance capture is unavailable until Maestro restarts, because the tracing helper process stopped.';
 
 /**
  * Fraction of the trace buffer at which a recording is stopped.
@@ -102,6 +118,35 @@ interface RecordingState {
 
 let recording: RecordingState | null = null;
 
+/** True from the first start on; until then there is no helper to lose. */
+let helperInUse = false;
+/** Pid of the helper the first capture started, or null if it was not listed. */
+let helperPid: number | null = null;
+/** Never cleared: a replacement helper does not make the next start safe. */
+let helperLost = false;
+
+function findHelperPid(): number | null {
+	return app.getAppMetrics().find((m) => m.serviceName === TRACING_SERVICE_NAME)?.pid ?? null;
+}
+
+/** Watch for the helper's death. Runs once, before the first capture starts it. */
+function watchHelper(): void {
+	if (helperInUse) return;
+	helperInUse = true;
+	app.on('child-process-gone', (_event, details) => {
+		if (details.serviceName === TRACING_SERVICE_NAME) helperLost = true;
+	});
+}
+
+/**
+ * Whether the helper earlier captures used is gone. The pid check covers a death
+ * whose event has not arrived yet. With no pid on record, the event decides alone.
+ */
+function isHelperLost(): boolean {
+	if (!helperLost && helperPid !== null && findHelperPid() !== helperPid) helperLost = true;
+	return helperLost;
+}
+
 /**
  * Called when the buffer watchdog decides the recording must end now.
  *
@@ -124,6 +169,7 @@ export function isProfiling(): boolean {
 }
 
 export function getProfilingStatus(): ProfilingStatus {
+	const unavailableReason = isHelperLost() ? TRACING_HELPER_LOST_MESSAGE : null;
 	if (!recording) {
 		return {
 			active: false,
@@ -138,6 +184,7 @@ export function getProfilingStatus(): ProfilingStatus {
 			maxDurationMs: null,
 			remainingMs: null,
 			sendTo: null,
+			unavailableReason,
 		};
 	}
 	const elapsedMs = Date.now() - recording.startedAt;
@@ -155,6 +202,7 @@ export function getProfilingStatus(): ProfilingStatus {
 		remainingMs:
 			recording.maxDurationMs === null ? null : Math.max(0, recording.maxDurationMs - elapsedMs),
 		sendTo: recording.sendTo,
+		unavailableReason,
 	};
 }
 
@@ -275,6 +323,9 @@ function startCapTimer(): void {
  *
  * `options` carry the time cap and the agent that receives the bundle. They
  * stay with the recording, so whichever path stops it honors them.
+ *
+ * Throws {@link TRACING_HELPER_LOST_MESSAGE} without touching `contentTracing`
+ * once the tracing helper is lost, because that call would abort the app.
  */
 export async function startProfiling(
 	categories: string[] = DEFAULT_TRACE_CATEGORIES,
@@ -286,7 +337,16 @@ export async function startProfiling(
 		return getProfilingStatus();
 	}
 
+	if (isHelperLost()) {
+		logger.warn(`${LOG_CONTEXT} Start refused: the tracing helper is gone`, undefined, {
+			helperPid,
+		});
+		throw new Error(TRACING_HELPER_LOST_MESSAGE);
+	}
+
+	watchHelper();
 	await contentTracing.startRecording(buildTraceConfig(categories));
+	helperPid ??= findHelperPid();
 	recording = {
 		startedAt: Date.now(),
 		origin,

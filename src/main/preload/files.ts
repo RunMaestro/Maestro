@@ -10,7 +10,7 @@
 import { ipcRenderer } from 'electron';
 import { subscribeIpc } from './ipc-helpers';
 import type { HistoryEntryType } from '../../shared/types';
-import type { GraphBucket } from '../../shared/history';
+import type { GraphBucket, HistoryTabSummary } from '../../shared/history';
 
 /**
  * All-time graph data returned by `history:getGraphData` and
@@ -130,6 +130,10 @@ export function createHistoryApi() {
 
 		listSessions: () => ipcRenderer.invoke('history:listSessions'),
 
+		/** Every named conversation one agent's History remembers (Search's tab hits). */
+		listTabNames: (sessionId: string): Promise<HistoryTabSummary[]> =>
+			ipcRenderer.invoke('history:listTabNames', sessionId),
+
 		// Cached graph buckets for a single session. The lookback parameter
 		// controls the window - `null` for "all time", or hours back from
 		// "now". Each (bucketCount, lookback) pair gets its own cached
@@ -168,8 +172,13 @@ export function createHistoryApi() {
 				types
 			),
 
-		onExternalChange: (handler: () => void) =>
-			subscribeIpc('history:externalChange', () => handler()),
+		/** Whether this project's `.maestro/history/` holds entries from other hosts. */
+		hasLocalShared: (projectPath: string): Promise<boolean> =>
+			ipcRenderer.invoke('history:hasLocalShared', projectPath),
+
+		/** `sessionId` is the changed history file's name (see `sanitizeSessionId`). */
+		onExternalChange: (handler: (sessionId?: string) => void) =>
+			subscribeIpc('history:externalChange', (sessionId?: string) => handler(sessionId)),
 
 		reload: () => ipcRenderer.invoke('history:reload'),
 	};

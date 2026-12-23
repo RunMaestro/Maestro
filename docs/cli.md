@@ -260,17 +260,29 @@ Output is always JSON. `sessionId` and `tabId` are the same value, duplicated so
 }
 ```
 
-| Flag               | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `--new-tab`        | Create a fresh AI tab in the target agent and deliver the prompt into it. The tab is hidden: it is named from the prompt and runs normally, but draws no chip in the tab strip until you open it from the completion toast or the caller's delegation pill. It runs now, even while another tab of the agent is mid-turn. Mutually exclusive with `-t` and `-f` (a new tab is never mid-turn, so there is nothing to force)                                                                                                                |
-| `--visible`        | With `--new-tab`: give the new tab a chip in the tab strip instead of creating it hidden. `--focus` implies it                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `--background`     | Leave the view where it is. Already the default with `--new-tab`; without it, suppresses the agent switch                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `--focus`          | Move the view to the target after dispatching                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `-t, --tab <id>`   | Target an existing tab by id (from a previous `dispatch`). Mutually exclusive with `--new-tab`                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `-f, --force`      | Write into a tab that is itself mid-turn (two answers interleave in one conversation). Gated by `allowConcurrentSend`; errors with code `FORCE_NOT_ALLOWED`. An idle tab of a busy agent needs no `--force`. Cannot be combined with `--new-tab`                                                                                                                                                                                                                                                                                           |
-| `--routing <mode>` | How the message's `@mentions` run, the same pick as the composer's routing strip: `parallel` (both answer; this agent waits for the reply), `consult-first` (the mentioned agent answers first), `handoff` (this agent's answer is sent on), or `only` (just the mentioned agents answer). Overrides what the wording implies. Works with `--queue` and `--new-tab`. Errors with `INVALID_OPTIONS` for an unknown mode or a message that mentions no other agent. Read it back with `queue list`, which shows each item's `mentionRouting` |
+| Flag                             | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--new-tab`                      | Create a fresh AI tab in the target agent and deliver the prompt into it. The tab is hidden: it is named from the prompt and runs normally, but draws no chip in the tab strip until you open it from the completion toast or the caller's delegation pill. It runs now, even while another tab of the agent is mid-turn. Mutually exclusive with `-t` and `-f` (a new tab is never mid-turn, so there is nothing to force)                                                                                                                |
+| `--visible`                      | With `--new-tab`: give the new tab a chip in the tab strip instead of creating it hidden. `--focus` implies it                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `--background`                   | Leave the view where it is. Already the default with `--new-tab`; without it, suppresses the agent switch                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `--focus`                        | Move the view to the target after dispatching                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `-t, --tab <id>`                 | Target an existing tab by id (from a previous `dispatch`). Mutually exclusive with `--new-tab`                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `-f, --force`                    | Write into a tab that is itself mid-turn (two answers interleave in one conversation). Gated by `allowConcurrentSend`; errors with code `FORCE_NOT_ALLOWED`. An idle tab of a busy agent needs no `--force`. Cannot be combined with `--new-tab`                                                                                                                                                                                                                                                                                           |
+| `--if-last-message <message-id>` | Deliver only if this is still the tab's last message and no turn is running. Requires `-t`. Cannot be combined with `--new-tab`, `--queue`, `--held`, `-f` or `--shell`                                                                                                                                                                                                                                                                                                                                                                    |
+| `--routing <mode>`               | How the message's `@mentions` run, the same pick as the composer's routing strip: `parallel` (both answer; this agent waits for the reply), `consult-first` (the mentioned agent answers first), `handoff` (this agent's answer is sent on), or `only` (just the mentioned agents answer). Overrides what the wording implies. Works with `--queue` and `--new-tab`. Errors with `INVALID_OPTIONS` for an unknown mode or a message that mentions no other agent. Read it back with `queue list`, which shows each item's `mentionRouting` |
 
-Error codes: `INVALID_OPTIONS`, `AGENT_NOT_FOUND`, `FORCE_NOT_ALLOWED`, `MAESTRO_NOT_RUNNING`, `CALLER_RUN_UNAVAILABLE`, `SESSION_NOT_FOUND`, `DISPATCH_REFUSED`, `NEW_TAB_NO_ID`, `COMMAND_FAILED`. `DISPATCH_REFUSED` fires when the desktop declines the prompt, most often because the target tab is mid-turn (use `--queue` to wait for it). `NEW_TAB_NO_ID` fires when the desktop app acknowledges `--new-tab` without returning a tab id, leaving callers nothing to chain follow-up dispatches against. Requires the Maestro desktop app to be running.
+#### Answer one specific message
+
+A tool that reads a tab, asks someone, and sends the answer back must not land that answer on a newer question. Name the message you are answering:
+
+```bash
+LAST=$(maestro-cli session show <tab-id> --tail 1 --json | jq -r '.messages[-1].id')
+maestro-cli dispatch <agent-id> "Yes, use the first one" --tab <tab-id> --if-last-message "$LAST"
+```
+
+If the tab has a newer message, or a turn is running in it, nothing is sent and the command exits 1 with code `LAST_MESSAGE_CHANGED`. The app makes this check in the same step that writes the prompt into the tab, so there is no gap to poll across. Two sends that answer the same message cannot both land. A hosted agent runs on another machine that cannot make this check, so a guarded send to one is refused with `UNSUPPORTED`.
+
+Error codes: `INVALID_OPTIONS`, `AGENT_NOT_FOUND`, `FORCE_NOT_ALLOWED`, `MAESTRO_NOT_RUNNING`, `CALLER_RUN_UNAVAILABLE`, `SESSION_NOT_FOUND`, `DISPATCH_REFUSED`, `LAST_MESSAGE_CHANGED`, `UNSUPPORTED` (the running app is older than `--if-last-message`, or the agent is hosted), `NEW_TAB_NO_ID`, `COMMAND_FAILED`. `DISPATCH_REFUSED` fires when the desktop declines the prompt, most often because the target tab is mid-turn (use `--queue` to wait for it). `NEW_TAB_NO_ID` fires when the desktop app acknowledges `--new-tab` without returning a tab id, leaving callers nothing to chain follow-up dispatches against. Requires the Maestro desktop app to be running.
 
 ### Run a Shell Command in an AI Chat (`dispatch --shell`)
 
@@ -333,12 +345,12 @@ The response echoes the armed callback:
 }
 ```
 
-| Flag                              | Description                                                                               |
-| --------------------------------- | ----------------------------------------------------------------------------------------- |
-| `--notify-on-complete <agent-id>` | Agent to wake when this dispatch finishes. Requires `--new-tab` or `--tab`                |
-| `--callback-tab <id>`             | Specific caller tab to wake. Default: the tab that ran `dispatch`, else a new tab         |
-| `--callback-prompt <text>`        | Replace the default wake-up prompt body. `{{DISPATCH_*}}` variables below are substituted |
-| `--callback-timeout <seconds>`    | Give up and fire a `timeout` callback after this long. Default 3600, hard cap 86400       |
+| Flag                              | Description                                                                                                                 |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `--notify-on-complete <agent-id>` | Agent to wake when this dispatch finishes. Requires `--new-tab` or `--tab`                                                  |
+| `--callback-tab <id>`             | Specific caller tab to wake. Default: the tab that ran `dispatch`, else a new tab                                           |
+| `--callback-prompt <text>`        | Replace the default wake-up prompt body. `{{DISPATCH_*}}` variables below are substituted                                   |
+| `--callback-timeout <seconds>`    | Stop waiting and fire a `timeout` callback after this long. Default 3600, hard cap 86400. The dispatched turn keeps running |
 
 **Semantics**
 
@@ -355,7 +367,7 @@ The response echoes the armed callback:
 
 **Callback prompt variables** (usable in `--callback-prompt`):
 
-`{{DISPATCH_CALLBACK_ID}}`, `{{DISPATCH_TARGET_ID}}`, `{{DISPATCH_TARGET_NAME}}`, `{{DISPATCH_TAB_ID}}`, `{{DISPATCH_STATUS}}` (`completed` | `failed` | `timeout` | `cancelled`), `{{DISPATCH_EXIT_CODE}}`, `{{DISPATCH_DURATION}}`, `{{DISPATCH_OUTPUT}}`, `{{DISPATCH_OUTPUT_TRUNCATED}}`, `{{DISPATCH_TASKS_COMPLETED}}`, `{{DISPATCH_TASKS_TOTAL}}`, `{{DISPATCH_PROMPT}}`.
+`{{DISPATCH_CALLBACK_ID}}`, `{{DISPATCH_TARGET_ID}}`, `{{DISPATCH_TARGET_NAME}}`, `{{DISPATCH_TAB_ID}}`, `{{DISPATCH_STATUS}}` (`completed` | `failed` | `timeout` | `cancelled`), `{{DISPATCH_EXIT_CODE}}`, `{{DISPATCH_DURATION}}`, `{{DISPATCH_OUTPUT}}`, `{{DISPATCH_OUTPUT_TRUNCATED}}`, `{{DISPATCH_TASKS_COMPLETED}}`, `{{DISPATCH_TASKS_TOTAL}}`, `{{DISPATCH_PROMPT}}`, `{{DISPATCH_FAILURE_REASON}}` (one line saying why the dispatch failed, such as the agent's own error, a stop in Maestro, or a signal sent from outside Maestro; empty unless the status is `failed`), `{{DISPATCH_STATUS_NOTE}}` (ends in a newline; on `failed`, the reason and how to continue in the same tab; on `timeout`, that the dispatched turn was not stopped and may still be running; empty otherwise).
 
 > [!NOTE]
 > `{{DISPATCH_OUTPUT}}` is another agent's output landing in your agent's prompt - the same trust model as Cue's `{{CUE_SOURCE_OUTPUT}}` and cross-agent consults. The default wrapper fences it and labels it as untrusted data. Keep that fencing if you supply your own `--callback-prompt`.
@@ -528,7 +540,7 @@ To extract just `tabId`s with `jq`: `maestro-cli session list --json | jq '.sess
 
 #### Show Conversation History
 
-Print a tab's conversation log, with optional cursor (`--since`) and cap (`--tail`) filters applied desktop-side so the wire payload stays small even on long conversations.
+Print a tab's live conversation log, including the user message of a turn that is still running, with optional cursor (`--since`) and cap (`--tail`) filters applied desktop-side so the wire payload stays small even on long conversations.
 
 ```bash
 # Default: formatted transcript (header + per-message blocks)
@@ -1003,6 +1015,7 @@ Steer the desktop UI itself: focus an agent, flip an agent between AI and termin
 # Focus (select) an agent in the Left Bar; optionally focus a specific tab
 maestro-cli focus-agent <agent-id>
 maestro-cli focus-agent <agent-id> --tab <tab-id>
+maestro-cli focus-agent <agent-id> --tab "Release Notes"   # a tab by its name
 
 # Switch an agent between AI chat and terminal mode
 maestro-cli switch-mode <agent-id> ai
@@ -1036,6 +1049,7 @@ maestro-cli tab thinking <tab-id> sticky        # off | on | sticky | cycle
 maestro-cli tab read-only <tab-id> true         # plan mode: no file writes
 maestro-cli tab model <tab-id> opus             # "inherit" clears the override
 maestro-cli tab effort <tab-id> high            # "inherit" clears the override
+maestro-cli tab cyber-access <tab-id> off       # Codex Daybreak: off | daybreak_blue | daybreak_red | inherit
 maestro-cli tab enter-to-send <tab-id> false    # "inherit" = global setting
 
 # Move a tab in the tab bar (0-based index, or "first" / "last")
@@ -1065,10 +1079,15 @@ maestro-cli tab merge <tab-id> --into <agent-id> [--target-tab <tab-id>]
 maestro-cli tab merge <tab-id> --into <agent-id> --new-agent   # both tabs into a new agent
 maestro-cli tab transfer <tab-id> --to <agent-id> --background
 
+# Reload a tab from its provider session after turns that ran outside Maestro
+maestro-cli tab refresh <tab-id> -a <agent-id>
+
 # Pin an agent to the Bookmarks section at the top of the Left Bar
 maestro-cli bookmark <agent-id>
 maestro-cli unbookmark <agent-id>
 ```
+
+`tab refresh` is the CLI half of Refresh Session from Disk (Native Workbench only). It reports whether the transcript changed and how many messages it read, or why nothing was reloaded, for example a busy tab. It raises no toast.
 
 `tab reopen` prints the restored tab's new ID; without `-a` it acts on the agent selected in the desktop, and an empty stack or a bad `--index` / `--tab` exits 1 with a message. The closed-tab stack is kept across restarts, capped at 25 entries per agent.
 
@@ -1084,9 +1103,11 @@ Find tab IDs with `maestro-cli session list`. `tab new` returns the new tab's ID
 
 An agent running inside Maestro gets its **own** tab ID in its system prompt (the `Tab ID` line under Session Information, from the `{{TAB_ID}}` variable), so you can just tell it "close this tab" or "rename this tab to Docs" and it will act on the right one. Every other entry in `session list` is a different live conversation, so agents are instructed never to guess a tab ID from that list.
 
-Bookmark, unread, star, and save-to-history are explicit set operations rather than toggles, so re-running a script lands on the same state either way. `tab thinking` is the one exception, and only in its `cycle` form, which advances one step the way clicking the chip does. Read the current values back with `maestro-cli tab show <tab-id>`, `maestro-cli show agent <id> --json` (field `bookmarked`), or `maestro-cli session list --json` (fields `starred`, `thinking`, `readOnly`, `model`, `effort`, `saveToHistory`, `enterToSend`, `active`).
+Bookmark, unread, star, and save-to-history are explicit set operations rather than toggles, so re-running a script lands on the same state either way. `tab thinking` is the one exception, and only in its `cycle` form, which advances one step the way clicking the chip does. Read the current values back with `maestro-cli tab show <tab-id>`, `maestro-cli show agent <id> --json` (field `bookmarked`), or `maestro-cli session list --json` (fields `starred`, `thinking`, `readOnly`, `model`, `effort`, `cyberAccessProgram`, `saveToHistory`, `enterToSend`, `active`).
 
-`model`, `effort`, and `enter-to-send` are per-tab overrides: `inherit` clears the override so the tab follows the agent's model/effort or the global `enterToSendAI` setting again. That is not the same as `false` - `tab enter-to-send <tab-id> false` pins the tab to Cmd+Enter even when the global default is Enter. Agent-wide defaults still live on `maestro-cli update-agent <id> --model/--effort`. `bookmark` also has a flag form, `maestro-cli update-agent <id> --bookmark true`, for when you are already changing other agent settings in the same call.
+`model`, `effort`, `cyber-access`, and `enter-to-send` are per-tab overrides: `inherit` clears the override so the tab follows the agent's model/effort or the global `enterToSendAI` setting again. That is not the same as `false` - `tab enter-to-send <tab-id> false` pins the tab to Cmd+Enter even when the global default is Enter. Agent-wide defaults still live on `maestro-cli update-agent <id> --model/--effort`. `bookmark` also has a flag form, `maestro-cli update-agent <id> --bookmark true`, for when you are already changing other agent settings in the same call.
+
+`tab cyber-access` is the Codex Daybreak switch from the model menu, for one tab. `off` (or `standard`) runs the tab without Daybreak, and `inherit` follows the agent's Cyber Access setting again, then `daybreak = true` in its `config.toml`. Not every model supports Daybreak: `maestro-cli show agent <id> --json` lists each model of the account under `codexModels` with a `daybreak` flag. Unlike the menu, `tab model` never changes Daybreak for you. Both verbs print a warning (`codexModelWarning` in `--json`) when Codex would refuse the resulting pair.
 
 ### Draft Messages (`drafts`)
 
@@ -1603,6 +1624,7 @@ maestro-cli dataview query "People/Pedram Amini.md"            # every dataview 
 maestro-cli dataview query notes/today.md --block 2 --json     # only the 2nd dataview block
 maestro-cli dataview eval notes/today.md 'LIST FROM #meeting'  # an ad-hoc query
 maestro-cli dataview eval notes/today.md '= this.file.name'    # an inline expression
+maestro-cli dataview tasks --due overdue --sort priority      # the vault's tasks, as in the Tasks window
 maestro-cli dataview index status                              # every open vault index
 maestro-cli dataview index status ~/Vault --json
 maestro-cli dataview index rebuild ~/Vault                     # drop the cache and index again
@@ -1612,6 +1634,8 @@ maestro-cli dataview trusted --json                            # the trusted vau
 ```
 
 `--block <n>` counts `dataview` fences only, from 1. A note's agent is the agent whose folder holds it; pass `--agent <id>` to choose one, and to name the SSH remote for `index status` and `index rebuild`. Tables fit the terminal width; `--json` prints the full result, with links as objects and dates as ISO strings. A `dataviewjs` block prints `DataviewJS renders in the desktop app only` and exits `2`; a bad `--block` or a note no agent owns also exits `2`, and a query error exits `1`.
+
+`tasks` lists every task in an agent's vault with the filters of the **Tasks** window (<kbd>Opt</kbd>+<kbd>Cmd</kbd>+<kbd>K</kbd>): `--status open|done|all`, `--due any|overdue|today|week|upcoming|none`, `--search`, `--path`, `--tag`, `--group-by none|file|folder|due`, and `--sort due|priority|path`. The agent is `--agent`, else the agent whose folder holds the current directory. `--print-query` prints the Tasks query as a `tasks` block and runs nothing; `--json` adds each task's `path` and 0-based `line`, so an agent can tick one by editing that line.
 
 `trust`, `untrust`, and `trusted` edit and list the vaults whose `dataviewjs` blocks run without asking, the same list as **Trusted Vaults** in the Dataview settings and **Always trust this vault** on a block. The CLI never runs a script. A root is resolved against the current folder (`~` works) and stored without a trailing separator; it must be the vault root as the app names it (the folder that holds `.obsidian/`, or the agent's folder). `untrust` also ends that vault's **Run once** grants.
 
@@ -1915,7 +1939,9 @@ You can also reach Maestro Cue yourself: press Alt+Q, or open the command palett
 
 That second line is the point: an agent should relay it, so opening a surface for you teaches you the hotkey instead of making you ask again next time.
 
-Surfaces behind an Encore Feature that you have switched off (Cue, Symphony, Director's Notes, the Usage Dashboard) refuse to open and say so in a toast rather than silently doing nothing or turning your setting back on.
+`Opened` means the surface is on screen: the command waits for it to appear. When it does not appear within a few seconds, the command withdraws the request, prints the reason, and exits 1.
+
+Surfaces behind an Encore Feature that you have switched off (Cue, Symphony, Director's Notes, the Usage Dashboard) refuse to open. Maestro says so in a toast, and the command prints the same reason and exits 1, rather than silently doing nothing or turning your setting back on.
 
 #### Open a File
 
@@ -1955,7 +1981,13 @@ maestro-cli open-file https://example.com/clip.mp4 --queue
 
 #### Open a Browser Tab
 
-Open a URL as a browser tab in the Maestro desktop app. Only `http(s)` URLs are accepted; scheme-less inputs like `localhost:3000` or `example.com:8080` are auto-prefixed with `https://`.
+Open a URL as a browser tab in the Maestro desktop app. Accepted inputs:
+
+- `http(s)` URLs. Scheme-less inputs like `localhost:3000` or `example.com:8080` are auto-prefixed with `https://`.
+- `file://` URLs to an existing local file, such as a generated report or dashboard.
+- A path to an existing local `.html` or `.htm` file: absolute, `~/...`, or `./...` relative to the current directory. It opens as a `file://` URL.
+
+Other schemes (`javascript:`, `mailto:`, `data:`) and network file locations (`file://server/share`, UNC paths) are refused. Local files open only from `maestro-cli`: the web and mobile interfaces cannot open them.
 
 By default this **switches the UI** to the target agent and makes the new tab visible. Pass `--background` to create the tab without moving the user: the active agent is left alone and whatever tab they were looking at stays on screen. Either way the command prints the new tab's ID, which is the handle for `close-browser`.
 
@@ -1971,6 +2003,10 @@ maestro-cli open-browser https://github.com/RunMaestro/Maestro -a <agent-id>
 
 # Background tab - does not switch agents or change the visible tab
 maestro-cli open-browser https://example.com/docs --background -a <agent-id>
+
+# A local HTML file, by path or by file:// URL
+maestro-cli open-browser ~/Reports/weekly.html --background -a <agent-id>
+maestro-cli open-browser file:///Users/me/Reports/weekly.html
 ```
 
 | Flag               | Description                                                      |
@@ -2447,11 +2483,12 @@ maestro-cli file-review remove docs/plan.md <comment-id> -a <agent-id>
 maestro-cli file-review clear docs/plan.md -a <agent-id>
 
 # Send every current comment as one queued prompt
-maestro-cli file-review send docs/plan.md -a <agent-id>
+maestro-cli file-review send docs/plan.md -a <agent-id>                  # in a new tab
+maestro-cli file-review send docs/plan.md -a <agent-id> --tab <tab-id>   # in one of the agent's tabs
 maestro-cli file-review send docs/plan.md -a <agent-id> --compose   # put it in the agent's message box instead
 ```
 
-A comment whose lines changed since it was written is outdated: `list` flags it, and `send` leaves it pending and reports it. As with `diff-review send`, `send` is quiet by default; `--focus` takes the user to the agent the way the button does.
+A comment whose lines changed since it was written is outdated: `list` flags it, and `send` leaves it pending and reports it. As with `diff-review send`, `send` is quiet by default; `--focus` takes the user to the agent the way the button does. `--tab` takes a tab id or a unique prefix of one, and `send` prints the id of the tab the review went to.
 
 ### Checking Status
 
@@ -2680,7 +2717,7 @@ maestro-cli queue remove <item-id> --agent build-box:docs
 | Verb                                                                                                                                   | On a peer                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `show agent`                                                                                                                           | Reads the agent from the host and lists its tabs with their state. `stats` and `recentHistory` come from the host's History, which includes the project's shared History. Each recent row has a `hostname` when another machine sent it. A host that cannot serve History gives `stats: null`.                                                                                                                                                                                                                                                                                        |
-| `send`                                                                                                                                 | Opens a new tab on the host (or the tab that holds `--session`, which must be idle), sends the message, and waits for the turn to end. The host records the turn in its own History. `--model`, `--effort`, `--read-only` and `--no-history` apply to this turn only, as your own choice. `--tab`, `--no-system-prompt`, `--no-synopsis` and the plugin-tool flags are refused (`PEER_UNSUPPORTED_OPTION`).                                                                                                                                                                           |
+| `send`                                                                                                                                 | Opens a new tab on the host (or the tab that holds `--session`, which must be idle), sends the message, and waits for the turn to end. The host records the turn in its own History. `--model`, `--effort`, `--cyber-access-program` (Codex), `--read-only` and `--no-history` apply to this turn only, as your own choice. `--tab`, `--no-system-prompt`, `--no-synopsis` and the plugin-tool flags are refused (`PEER_UNSUPPORTED_OPTION`).                                                                                                                                         |
 | `ask`                                                                                                                                  | Sends the same consult to the host. `--from` names the asker there. `--with-context` forwards a local transcript the host cannot read, so it is refused.                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `dispatch`                                                                                                                             | Sends the same message as a local dispatch to the host. `--notify-on-complete`, the `--callback-*` flags and `--routing` are refused, because they name local agents. A lost acknowledgement is `DISPATCH_UNKNOWN`. Reconciliation by dispatch IDs requires durable admission. A hosted agent of this machine, named by its own ID or name rather than `peer:agent`, goes through the desktop app instead, as a local agent does, so `--notify-on-complete` and `--routing` work for it; only while the desktop is not running does it go to the host, where they are refused.        |
 | `interrupt`                                                                                                                            | Stops every busy tab of the agent on the host, or the one `--tab` names.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -2820,7 +2857,7 @@ maestro-cli federation resolve build-box:docs nudgeMessage --value "Run the test
 
 `conflicts` exits `1` while any setting waits, and `--json` prints the list. The field names are the IDs `conflicts` prints (`nudgeMessage`, `customModel`, `env:NAME`, ...). `--value` takes free-text fields only: the nudge message, new session message, and custom arguments. Both need the desktop app.
 
-`send <peer:agent>` takes your own choices for one turn: `--model`, `--effort`, `--read-only`, and `--no-history`. They are never saved on the host, so other conductors keep theirs, the same as the chips in the hosted agent's composer.
+`send <peer:agent>` takes your own choices for one turn: `--model`, `--effort`, `--cyber-access-program` (Codex), `--read-only`, and `--no-history`. They are never saved on the host, so other conductors keep theirs, the same as the chips in the hosted agent's composer.
 
 ## Run the Host as a Service
 

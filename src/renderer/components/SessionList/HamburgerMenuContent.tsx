@@ -30,6 +30,7 @@ import {
 	Terminal,
 	Layers,
 	PencilLine,
+	ListChecks,
 	type LucideIcon,
 } from 'lucide-react';
 import type { Theme } from '../../types';
@@ -94,7 +95,7 @@ function MenuRow({
 		<button
 			data-testid={testId}
 			onClick={onSelect}
-			className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+			className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 		>
 			<Icon className="w-5 h-5" style={{ color: theme.colors.accent }} />
 			<div className="flex-1">
@@ -111,7 +112,9 @@ function MenuRow({
 				</div>
 			</div>
 			{trailing ??
-				(shortcut && shortcut.length > 0 && <ShortcutHint theme={theme} keys={shortcut} />)}
+				(shortcut && shortcut.length > 0 && (
+					<ShortcutHint theme={theme} keys={shortcut} size="md" />
+				))}
 		</button>
 	);
 }
@@ -281,15 +284,6 @@ export function HamburgerMenuContent({
 			shortcut: quickChatHotkey,
 		});
 	}
-	if (encoreFeatures.recall) {
-		features.push({
-			icon: ScanSearch,
-			label: 'Recall',
-			description: 'Search all conversations',
-			onSelect: select(() => openModal('recall')),
-			shortcut: shortcuts.recall?.keys,
-		});
-	}
 	if (encoreFeatures.ompWorkbench) {
 		const omp = useOmpWorkbenchStore.getState;
 		features.push(
@@ -322,6 +316,15 @@ export function HamburgerMenuContent({
 				shortcut: shortcuts.newScratchpadThread?.keys,
 			}
 		);
+	}
+	if (encoreFeatures.dataview) {
+		features.push({
+			icon: ListChecks,
+			label: 'Tasks',
+			description: "Every task in this agent's vault",
+			onSelect: select(() => openModal('taskBrowser')),
+			shortcut: shortcuts.taskBrowser?.keys,
+		});
 	}
 	if (encoreFeatures.throughputGauge) {
 		features.push({
@@ -409,6 +412,14 @@ export function HamburgerMenuContent({
 				description="View running processes"
 				onSelect={select(() => openModal('processMonitor'))}
 				shortcut={shortcuts.processMonitor?.keys}
+			/>
+			<MenuRow
+				theme={theme}
+				icon={ScanSearch}
+				label="Search"
+				description="Search every agent's conversations"
+				onSelect={select(() => openModal('recall'))}
+				shortcut={shortcuts.recall?.keys}
 			/>
 			<MenuRow
 				theme={theme}

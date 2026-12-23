@@ -11,8 +11,9 @@ import { CallerRunUnavailableError } from './caller-run-unavailable';
 import { ExitCode, exitCodeForError, exitWith } from '../exit-codes';
 import { resolveAgentId, readActiveAgentId } from './storage';
 import { errorText } from '../../shared/serializeError';
-import type { DesktopTabEntry } from '../../shared/desktopTabs';
+import type { DesktopSessionsSnapshot, DesktopTabEntry } from '../../shared/desktopTabs';
 import type { WindowCommandResult } from '../../shared/windowCommands';
+import { isAgentGuid } from '../../shared/group-chat-types';
 
 export type { DesktopTabEntry };
 import { formatError, formatSuccess } from '../output/formatter';
@@ -236,7 +237,7 @@ export function failFromError(error: unknown, json?: boolean): never {
 
 /** Report a `{ success }` result: success line, or error + exit(1) on failure. */
 export function reportResult(
-	result: SimpleResult,
+	result: Pick<SimpleResult, 'success' | 'error'>,
 	options: {
 		json?: boolean;
 		successMessage: string;
@@ -340,13 +341,40 @@ export function resolveAgentOrActive(agentHint: string | undefined, whose: strin
  * ordering, so do not sort the result.
  */
 export async function listDesktopTabs(): Promise<DesktopTabEntry[]> {
+	return (await readDesktopTabListing()).sessions;
+}
+
+/** How long a full tab ID may stay unlisted before it counts as unknown. */
+const NEW_TAB_LISTING_WAIT_MS = 8_000;
+const NEW_TAB_LISTING_POLL_MS = 300;
+
+/**
+ * The listing, waited for until it carries `tabId`. The desktop lists tabs from
+ * its saved state, which lands a few seconds after `tab new` prints the new ID,
+ * so a command sent straight to that ID was refused as "Tab not found". Only a
+ * full ID waits: a name or a prefix that matches nothing is a typo.
+ */
+async function readListingWithTab(tabId: string): Promise<Required<DesktopTabListing>> {
+	const deadline = Date.now() + (isAgentGuid(tabId) ? NEW_TAB_LISTING_WAIT_MS : 0);
+	for (;;) {
+		const listing = await readDesktopTabListing();
+		if (listing.sessions.some((t) => t.tabId === tabId) || Date.now() >= deadline) return listing;
+		await new Promise((resolve) => setTimeout(resolve, NEW_TAB_LISTING_POLL_MS));
+	}
+}
+
+/** The open tabs of a `list_desktop_sessions` reply. */
+type DesktopTabListing = Pick<DesktopSessionsSnapshot, 'sessions' | 'tabs'>;
+
+/** The whole listing: the AI tabs, plus the file, browser and terminal tabs. */
+async function readDesktopTabListing(): Promise<Required<DesktopTabListing>> {
 	const res = await withMaestroClient((client) =>
-		client.sendCommand<{ sessions?: DesktopTabEntry[] }>(
+		client.sendCommand<Partial<DesktopTabListing>>(
 			{ type: 'list_desktop_sessions' },
 			'desktop_sessions_list'
 		)
 	);
-	return res.sessions ?? [];
+	return { sessions: res.sessions ?? [], tabs: res.tabs ?? [] };
 }
 
 /** The tab-id argument that means "whatever tab is on screen right now". */
@@ -359,15 +387,25 @@ export const ACTIVE_TAB_KEYWORD = 'active';
  * has focused when no hint is given. Throws on not-found or ambiguous prefix so
  * callers fail loudly.
  *
+ * `active` refuses while a file, browser or terminal tab is in front: the agent
+ * still remembers an AI tab behind it, and `tab close active` used to close
+ * that conversation instead of the tab the user was looking at.
+ *
  * Returns the whole entry (not just the ids) because every tab verb that reads
  * before it writes - `tab show`, `tab thinking cycle` - needs the tab's current
  * settings, and it just came over the wire.
  */
 export async function resolveTabEntry(tabId: string, agentHint?: string): Promise<DesktopTabEntry> {
-	const list = await listDesktopTabs();
+	const { sessions: list, tabs } = await readListingWithTab(tabId);
 
 	if (tabId.trim().toLowerCase() === ACTIVE_TAB_KEYWORD) {
 		const agentId = resolveAgentOrActive(agentHint, 'whose active tab you mean');
+		const front = tabs.find((t) => t.agentId === agentId && t.front);
+		if (front) {
+			throw new Error(
+				`The tab in front on ${front.agentName} is a ${front.tabType} tab (${front.name ?? front.tabId}), not an AI tab. Pass the ID of the AI tab you mean.`
+			);
+		}
 		const active = list.find((t) => t.agentId === agentId && t.active);
 		if (active) return active;
 		// An agent whose activeTabId points at a terminal / file tab has no active
@@ -392,6 +430,31 @@ export function matchTabId<T>(tabs: readonly T[], tabId: string, idOf: (tab: T) 
 		throw new Error(`Ambiguous tab ID '${tabId}' (${matches.length} matches)`);
 	}
 	throw new Error(`Tab not found: ${tabId}`);
+}
+
+/**
+ * Resolve one AI tab of `agentId` by exact ID, unique ID prefix, or the name on
+ * its chip (any case). Throws when nothing matches or a name fits several tabs,
+ * so a caller never reports landing on a tab that does not exist.
+ */
+export async function resolveAgentTab(agentId: string, ref: string): Promise<DesktopTabEntry> {
+	const wanted = ref.trim();
+	const { sessions } = await readListingWithTab(wanted);
+	const list = sessions.filter((t) => t.agentId === agentId);
+	const exact = list.find((t) => t.tabId === wanted);
+	if (exact) return exact;
+
+	const name = wanted.toLowerCase();
+	const named = list.filter((t) => t.name?.trim().toLowerCase() === name);
+	const matches =
+		named.length > 0 ? named : wanted ? list.filter((t) => t.tabId.startsWith(wanted)) : [];
+	if (matches.length === 1) return matches[0];
+	if (matches.length > 1) {
+		throw new Error(
+			`Ambiguous tab "${ref}" (${matches.length} matches: ${matches.map((t) => t.tabId).join(', ')})`
+		);
+	}
+	throw new Error(`Agent ${agentId} has no AI tab "${ref}"`);
 }
 
 /**

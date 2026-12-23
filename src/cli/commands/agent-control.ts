@@ -3,7 +3,12 @@
 // clicking an agent in the Left Bar and toggling the AI/Shell mode switch, via
 // the select_session and switch_mode WS messages.
 
-import { runAgentCommand, failCommand } from '../services/session-command';
+import {
+	failCommand,
+	resolveAgentOrFail,
+	resolveAgentTab,
+	runAgentCommand,
+} from '../services/session-command';
 import { readActiveAgentId, resolveAgentId } from '../services/storage';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
 
@@ -19,13 +24,26 @@ interface SwitchModeOptions {
 }
 
 export async function focusAgent(agentId: string, options: FocusAgentOptions): Promise<void> {
+	// The desktop answers `select_session` before its window looks the tab up, so
+	// a tab it does not have came back as a success that moved nothing. Settle
+	// which tab is meant here, where a miss can still be reported.
+	let tabId: string | undefined;
+	if (options.tab !== undefined) {
+		const ownerId = resolveAgentOrFail(agentId, options.json);
+		try {
+			tabId = (await resolveAgentTab(ownerId, options.tab)).tabId;
+		} catch (error) {
+			return failCommand(error instanceof Error ? error.message : String(error), options.json);
+		}
+	}
+
 	await runAgentCommand(agentId, options, (sessionId) => ({
 		type: 'select_session',
 		responseType: 'select_session_result',
-		successMessage: `Focused agent ${sessionId}${options.tab ? ` (tab ${options.tab})` : ''}`,
+		successMessage: `Focused agent ${sessionId}${tabId ? ` (tab ${tabId})` : ''}`,
 		extraPayload: {
 			focus: true,
-			...(options.tab ? { tabId: options.tab } : {}),
+			...(tabId ? { tabId } : {}),
 		},
 	}));
 }

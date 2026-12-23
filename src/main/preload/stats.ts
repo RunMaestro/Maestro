@@ -33,6 +33,7 @@ export type {
 	StatsAggregation,
 } from '../../shared/stats-types';
 import type { TokenUsageQuery, TokenUsageAggregate } from '../../shared/tokenUsage';
+import type { AgentTypeTokenTotals } from '../../shared/leaderboardActivity';
 export type { TokenUsageQuery, TokenUsageAggregate } from '../../shared/tokenUsage';
 import type { DelegationDay, DelegationTotals } from '../../shared/delegation';
 export type { DelegationDay, DelegationTotals } from '../../shared/delegation';
@@ -82,6 +83,8 @@ export function createStatsApi() {
 			'get-autorun-turns-by-hour'
 		),
 		getAggregation: invoke<[range: StatsTimeRange], StatsAggregation>('get-aggregation'),
+		// Lifetime token totals per provider, over every recorded turn.
+		getTokenTotalsByAgentType: invoke<[], AgentTypeTokenTotals[]>('get-token-totals-by-agent-type'),
 		getDelegationTotals: (range: StatsTimeRange = 'all'): Promise<DelegationTotals> =>
 			ipcRenderer.invoke('stats:get-delegation-totals', range),
 		getDelegationByDay: (range: StatsTimeRange = 'all'): Promise<DelegationDay[]> =>

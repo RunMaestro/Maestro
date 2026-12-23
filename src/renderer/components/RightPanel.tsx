@@ -42,8 +42,7 @@ const AutoRun = lazy(() => import('./AutoRun').then((m) => ({ default: m.AutoRun
 const AutoRunExpandedModal = lazy(() =>
 	import('./AutoRun/AutoRunExpandedModal').then((m) => ({ default: m.AutoRunExpandedModal }))
 );
-import { formatShortcutKeys } from '../utils/shortcutFormatter';
-import { shortcutSuffix } from './ui/ShortcutHint';
+import { HoverTooltip } from './ui/HoverTooltip';
 import { ConfirmModal } from './ConfirmModal';
 import { useResizablePanel } from '../hooks/ui/useResizablePanel';
 import { SIDE_PANEL_WIDTH_CSS_VAR } from '../utils/sidePanelWidth';
@@ -658,6 +657,10 @@ export const RightPanel = memo(
 
 		if (!session || !ownsActiveSession || !autoRunSharedProps) return null;
 
+		const toggleLabel = isPhone
+			? 'Close panel'
+			: `${rightPanelOpen ? 'Collapse' : 'Expand'} Right Panel`;
+
 		return (
 			<div
 				ref={panelRef}
@@ -729,52 +732,60 @@ export const RightPanel = memo(
 									? shortcuts.goToHistory
 									: shortcuts.goToAutoRun;
 						return (
-							<button
+							<HoverTooltip
 								key={tab}
-								onClick={() => setActiveRightTab(tab as RightPanelTab)}
-								// This is the panel's HEADING - it names which of three views
-								// you are looking at - so it is the largest thing in the Right
-								// Bar header, not the smallest. Deliberately a different
-								// constant from the filter pills below it: a heading sits above
-								// its content, a control that labels rows sits below them.
-								className="flex-1 font-bold border-b-2 transition-colors"
-								style={{
-									fontSize: RIGHT_PANEL_TAB_FONT_SIZE,
-									lineHeight: RIGHT_PANEL_TAB_LINE_HEIGHT,
-									borderColor: activeRightTab === tab ? theme.colors.accent : 'transparent',
-									color: activeRightTab === tab ? theme.colors.textMain : theme.colors.textDim,
-								}}
-								title={`${label}${shortcutSuffix(jumpShortcut?.keys)}`}
-								data-tour={`${tab}-tab`}
+								theme={theme}
+								label={label}
+								shortcut={jumpShortcut?.keys}
+								triggerClassName="flex flex-1"
+								closeOnClick
 							>
-								{label}
-							</button>
+								<button
+									onClick={() => setActiveRightTab(tab as RightPanelTab)}
+									// This is the panel's HEADING - it names which of three views
+									// you are looking at - so it is the largest thing in the Right
+									// Bar header, not the smallest. Deliberately a different
+									// constant from the filter pills below it: a heading sits above
+									// its content, a control that labels rows sits below them.
+									className="flex-1 font-bold border-b-2 transition-colors"
+									style={{
+										fontSize: RIGHT_PANEL_TAB_FONT_SIZE,
+										lineHeight: RIGHT_PANEL_TAB_LINE_HEIGHT,
+										borderColor: activeRightTab === tab ? theme.colors.accent : 'transparent',
+										color: activeRightTab === tab ? theme.colors.textMain : theme.colors.textDim,
+									}}
+									data-tour={`${tab}-tab`}
+								>
+									{label}
+								</button>
+							</HoverTooltip>
 						);
 					})}
 
 					<PluginUiItemsSlot surface="rightPanelTab" className="px-1 shrink-0" />
 
 					{(!studio || isPhone) && (
-						<button
-							onClick={() => setRightPanelOpen(!rightPanelOpen)}
-							className="flex items-center justify-center p-2 rounded hover:bg-white/5 transition-colors w-11 h-11 shrink-0"
-							aria-label={
-								isPhone ? 'Close panel' : `${rightPanelOpen ? 'Collapse' : 'Expand'} Right Panel`
-							}
-							title={
-								isPhone
-									? 'Close panel'
-									: `${rightPanelOpen ? 'Collapse' : 'Expand'} Right Panel (${formatShortcutKeys(shortcuts.toggleRightPanel.keys)})`
-							}
+						<HoverTooltip
+							theme={theme}
+							label={toggleLabel}
+							shortcut={isPhone ? undefined : shortcuts.toggleRightPanel.keys}
+							triggerClassName="flex shrink-0"
+							closeOnClick
 						>
-							{studio && isPhone ? (
-								<X className="w-4 h-4 opacity-70" />
-							) : rightPanelOpen ? (
-								<PanelRightClose className="w-4 h-4 opacity-50" />
-							) : (
-								<PanelRightOpen className="w-4 h-4 opacity-50" />
-							)}
-						</button>
+							<button
+								onClick={() => setRightPanelOpen(!rightPanelOpen)}
+								className="flex items-center justify-center p-2 rounded hover:bg-white/5 transition-colors w-11 h-11 shrink-0"
+								aria-label={toggleLabel}
+							>
+								{studio && isPhone ? (
+									<X className="w-4 h-4 opacity-70" />
+								) : rightPanelOpen ? (
+									<PanelRightClose className="w-4 h-4 opacity-50" />
+								) : (
+									<PanelRightOpen className="w-4 h-4 opacity-50" />
+								)}
+							</button>
+						</HoverTooltip>
 					)}
 				</div>
 
@@ -929,8 +940,8 @@ export const RightPanel = memo(
 						}}
 					>
 						{/* Header with status and elapsed time */}
-						<div className="flex items-center justify-between mb-2">
-							<div className="flex items-center gap-2">
+						<div className="flex flex-wrap items-center justify-between gap-y-1 mb-2">
+							<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
 								{errorPaused ? (
 									<AlertTriangle className="w-4 h-4" style={{ color: theme.colors.error }} />
 								) : (

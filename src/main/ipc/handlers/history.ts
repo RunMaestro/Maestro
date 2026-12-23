@@ -28,6 +28,7 @@ import {
 	historyOffsetForTimestamp,
 	sortEntriesByTimestamp,
 	paginateEntries,
+	summarizeHistoryTabs,
 } from '../../../shared/history';
 import { getHistoryManager } from '../../history-manager';
 import { getActingUser } from '../../web-server/auth/acting-user';
@@ -661,6 +662,16 @@ export function registerHistoryHandlers(deps: HistoryHandlerDependencies): void 
 		)
 	);
 
+	// Whether a project's `.maestro/history/` holds entries from other hosts.
+	// The renderer asks before it skips a History refresh: those rows raise no
+	// change event of their own.
+	ipcMain.handle(
+		'history:hasLocalShared',
+		withIpcErrorLogging(handlerOpts('hasLocalShared'), async (projectPath: string) =>
+			hasLocalSharedHistory(projectPath)
+		)
+	);
+
 	// Force reload history from disk (no-op for new format since we read fresh each time)
 	// Kept for API compatibility
 	ipcMain.handle(
@@ -872,6 +883,17 @@ export function registerHistoryHandlers(deps: HistoryHandlerDependencies): void 
 		'history:getFilePath',
 		withIpcErrorLogging(handlerOpts('getFilePath'), async (sessionId: string) => {
 			return historyManager.getHistoryFilePath(sessionId);
+		})
+	);
+
+	// Every named conversation one agent's History remembers, for Search's tab
+	// hits. Folded here so the renderer gets a few rows per tab instead of every
+	// entry (and every fullResponse) of the agent's History.
+	ipcMain.handle(
+		'history:listTabNames',
+		withIpcErrorLogging(handlerOpts('listTabNames'), async (sessionId: string) => {
+			if (typeof sessionId !== 'string' || !sessionId) return [];
+			return summarizeHistoryTabs(await historyManager.getEntries(sessionId));
 		})
 	);
 

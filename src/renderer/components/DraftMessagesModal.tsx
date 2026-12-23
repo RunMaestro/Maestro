@@ -398,10 +398,12 @@ export function DraftMessagesModal({ theme, onClose }: DraftMessagesModalProps) 
 								{scope === 'global' && (
 									<button
 										onClick={() => jumpTo(group.agentId)}
-										className="text-sm font-medium flex items-center gap-2 hover:underline"
+										className="min-w-0 max-w-full text-sm font-medium flex items-center gap-2 hover:underline"
 										style={{ color: theme.colors.accent }}
 									>
-										{group.agentName}
+										<span className="truncate" title={group.agentName}>
+											{group.agentName}
+										</span>
 										<span
 											className="text-xs px-1.5 py-0.5 rounded"
 											style={{
@@ -561,7 +563,7 @@ function DraftRow({
 							e.stopPropagation();
 							onJump();
 						}}
-						className="text-xs px-1.5 py-0.5 rounded hover:opacity-80 transition-opacity"
+						className="truncate min-w-0 max-w-full text-xs px-1.5 py-0.5 rounded hover:opacity-80 transition-opacity"
 						style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.accent }}
 						title="Go to this tab"
 					>

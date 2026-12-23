@@ -12,6 +12,8 @@ import {
 	createAutoRunProgrammeLedger,
 	findLatestProgrammeEntry,
 	hasAutoRunProgramme,
+	programmeAgentLine,
+	programmeHeadline,
 	programmeImageFileName,
 	programmeProse,
 	programmeRunWindow,
@@ -218,7 +220,11 @@ describe('buildAutoRunProgramme', () => {
 		expect(programme.undoneLine).toBe(
 			'One task in Act III was left undone: “Publish the changelog”'
 		);
+		// No agent name recorded or given: the provider stands in as the Conductor.
 		expect(programme.conductor).toBe('Claude Code');
+		expect(programme.provider).toBe('Claude Code');
+		expect(programme.agentName).toBeUndefined();
+		expect(programme.outcome).toBe('incomplete');
 		expect(programme.runningTime).toBe(formatDurationCompact(102 * MIN));
 		expect(programme.boxOffice).toBe('$6.18');
 		expect(programme.tasksRemain).toBe(true);
@@ -520,6 +526,73 @@ describe('programme notes', () => {
 		expect(programme.undoneLine).toBe(
 			'Two tasks were left undone, the first in Act I: “Deep-dive H028 at frozen revision e5d7aa0…”'
 		);
+	});
+});
+
+describe('the Conductor and the outcome', () => {
+	function finishedLedger(agentName?: string, left = 0) {
+		const ledger = createAutoRunProgrammeLedger({
+			kind: 'spec-driven',
+			title: 'Ship it',
+			agentType: 'claude-code',
+			...(agentName !== undefined ? { agentName } : {}),
+		});
+		ledger.recordDocument('Plan', {
+			elapsedMs: MIN,
+			tasksCompleted: 2,
+			undoneTasks: Array.from({ length: left }, (_, i) => `Task ${i}`),
+		});
+		return ledger.toRecord();
+	}
+
+	it("records the agent's name, and leaves a blank one out", () => {
+		expect(finishedLedger('Ped-Proxmox')?.agentName).toBe('Ped-Proxmox');
+		expect(finishedLedger('   ')).not.toHaveProperty('agentName');
+	});
+
+	it("names the agent as the Conductor: the recorded name first, then the caller's", () => {
+		const recorded = buildAutoRunProgramme(entryWith(finishedLedger('Ped-Proxmox')), [], {
+			agentName: 'Renamed',
+		})!;
+		expect(recorded.conductor).toBe('Ped-Proxmox');
+		expect(recorded.agentName).toBe('Ped-Proxmox');
+		expect(recorded.provider).toBe('Claude Code');
+
+		const older = buildAutoRunProgramme(entryWith(finishedLedger()), [], { agentName: 'Renamed' })!;
+		expect(older.conductor).toBe('Renamed');
+		expect(programmeAgentLine(older)).toBe('on Renamed');
+		expect(programmeAgentLine(buildAutoRunProgramme(entryWith(finishedLedger()))!)).toBeNull();
+	});
+
+	it('reads how the run ended from its tasks and its History entry', () => {
+		const done = buildAutoRunProgramme(entryWith(finishedLedger()))!;
+		expect(done.outcome).toBe('complete');
+		expect(programmeHeadline(done)).toBe('Auto Run complete');
+
+		const left = buildAutoRunProgramme(entryWith(finishedLedger(undefined, 3)))!;
+		expect(left.outcome).toBe('incomplete');
+		expect(programmeHeadline(left)).toBe('Auto Run stopped - 3 tasks left');
+
+		const stopped = buildAutoRunProgramme(
+			entryWith(finishedLedger(undefined, 1), { success: false })
+		)!;
+		expect(stopped.outcome).toBe('failed');
+		expect(programmeHeadline(stopped)).toBe('Auto Run aborted - 1 task left');
+
+		const failedClean = buildAutoRunProgramme(entryWith(finishedLedger(), { success: false }))!;
+		expect(programmeHeadline(failedClean)).toBe('Auto Run aborted');
+	});
+
+	it('gives a goal run its progress, not a task count', () => {
+		const ledger = createAutoRunProgrammeLedger({
+			kind: 'goal-driven',
+			title: 'Make it fast',
+			agentType: 'codex',
+		});
+		ledger.recordGoalPass({ elapsedMs: MIN, progress: 60 });
+		const programme = buildAutoRunProgramme(entryWith(ledger.toRecord()))!;
+		expect(programme.outcome).toBe('incomplete');
+		expect(programmeHeadline(programme)).toBe('Auto Run stopped - goal at 60%');
 	});
 });
 

@@ -1032,7 +1032,7 @@ export function CrewSquadDraftPopover({
 									type="button"
 									disabled={atCap}
 									onClick={() => void togglePersona(entry.id)}
-									className="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-2xs disabled:opacity-40"
+									className="min-w-0 max-w-full inline-flex items-center gap-1 px-2 py-0.5 rounded border text-2xs disabled:opacity-40"
 									style={{
 										backgroundColor: selected ? theme.colors.accentDim : theme.colors.bgActivity,
 										borderColor: selected ? theme.colors.accent : theme.colors.border,
@@ -1042,7 +1042,9 @@ export function CrewSquadDraftPopover({
 									}}
 									data-testid={`crew-draft-persona-${entry.id}`}
 								>
-									<span>{entry.displayName}</span>
+									<span className="truncate" title={entry.displayName}>
+										{entry.displayName}
+									</span>
 								</button>
 							);
 						})}

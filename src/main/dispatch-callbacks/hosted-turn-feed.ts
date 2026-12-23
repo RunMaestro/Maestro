@@ -38,5 +38,7 @@ export function feedHostedTurnToDispatchCallbacks(
 	else
 		registry.noteExit(processSessionId, event.exitCode ?? null, {
 			turnFailed: event.outcome === 'crashed',
+			stopped: event.outcome === 'interrupted',
+			errorMessage: event.error?.message,
 		});
 }

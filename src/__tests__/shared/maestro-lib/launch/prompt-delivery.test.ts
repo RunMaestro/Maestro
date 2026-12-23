@@ -119,6 +119,16 @@ describe('resolvePromptDelivery', () => {
 		});
 	});
 
+	// A `pkill -f <word>` run by one agent matched the word in other agents'
+	// prompts and killed their turns.
+	it('never puts a Claude Code prompt on the command line, on any host', () => {
+		for (const host of [linux, windows]) {
+			expect(
+				resolvePromptDelivery({ agent: provider('claude-code'), prompt: 'hi', ...host })
+			).toEqual({ via: 'stdin', format: 'raw', args: [] });
+		}
+	});
+
 	it('moves it to raw stdin on a Windows host for an agent that reads stdin', () => {
 		expect(resolvePromptDelivery({ agent: provider('codex'), prompt: 'hi', ...windows })).toEqual({
 			via: 'stdin',
@@ -553,7 +563,6 @@ describe('resolvePromptDelivery ACP JSON artifacts', () => {
 describe('resolveSystemPromptDelivery', () => {
 	const base = {
 		systemPrompt: 'You are Maestro.',
-		isWindowsHost: false,
 		sshRemote: false,
 		isResume: false,
 		hasUserPrompt: true,
@@ -565,28 +574,19 @@ describe('resolveSystemPromptDelivery', () => {
 		).toEqual({ via: 'none' });
 	});
 
-	it('uses the flag for a provider that has it, every turn including resume', () => {
-		expect(
-			resolveSystemPromptDelivery({ ...base, supportsAppendSystemPrompt: true, isResume: true })
-		).toEqual({ via: 'flag' });
+	it('uses a temp file for a provider that takes one, every turn including resume', () => {
+		for (const isResume of [false, true]) {
+			expect(
+				resolveSystemPromptDelivery({ ...base, supportsAppendSystemPrompt: true, isResume })
+			).toEqual({ via: 'file' });
+		}
 	});
 
-	it('uses a temp file on a Windows host', () => {
+	it('uses the inline flag on an SSH remote, which cannot read a local file', () => {
 		expect(
 			resolveSystemPromptDelivery({
 				...base,
 				supportsAppendSystemPrompt: true,
-				isWindowsHost: true,
-			})
-		).toEqual({ via: 'file' });
-	});
-
-	it('keeps the inline flag on an SSH remote from a Windows host', () => {
-		expect(
-			resolveSystemPromptDelivery({
-				...base,
-				supportsAppendSystemPrompt: true,
-				isWindowsHost: true,
 				sshRemote: true,
 			})
 		).toEqual({ via: 'flag' });

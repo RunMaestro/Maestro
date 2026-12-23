@@ -1388,7 +1388,7 @@ Use a floating widget for a glanceable readout or a small control set the user w
    - Replica: `mirrorStoreState(id, store, apply)` seeds from the latest published state and applies each snapshot. It never publishes back.
    - Either side acts through `sendWidgetCommand(id, command)`. When a replica's callers already use store actions (the media player), forward them through ONE wrapper over the action list (`installMediaPlaybackReplica()` in `src/renderer/stores/mediaPlaybackReplica.ts`), never per-action code. IDs and timestamps are made by the authority only, and only the authority writes persisted state.
 4. **The body** goes in `src/renderer/floatingWidget/`: a component that draws inside `<FloatingWidgetFrame>` (title strip as the OS drag region, X control, Escape closes), registered in `WIDGET_BODIES` in `FloatingWidgetRoot.tsx`. Share the drawing with the in-app card (the gauge's `ThroughputGaugeBody`) rather than forking it. A replica body's X sends a command (the gauge's `hide`), so the authority's latch and the window never disagree.
-5. **Branch the host on `floatingWidgetsAvailable()`** (`src/renderer/utils/floatingWidgetMode.ts`): true drives the window (`window.maestro.floatingWidgets.show/hide` from the authority's visible state) and renders no in-app card; false renders the in-app card exactly as before. The browser build (`isWebDesktop()`) cannot open windows, so the in-app card is the fallback and must keep working. `ThroughputGaugeHost` and `MediaPlaybackHost` are the two references.
+5. **Branch the host on `floatingWidgetsAvailable()`** (`src/renderer/utils/floatingWidgetMode.ts`): true drives the window (`window.maestro.floatingWidgets.show/hide` from the authority's placement, a three-state value, not a boolean) and renders no in-app card; false renders the in-app card exactly as before. The browser build (`isWebDesktop()`) cannot open windows, so the in-app card is the fallback and must keep working. `ThroughputGaugeHost` and `MediaPlaybackHost` are the two references.
 6. **CLI parity:** the existing verbs must still reach the widget through the store (the window follows the store, not the other way round). A status read reports the window bounds through `floatingWidgets.getBounds(id)` (`throughput-gauge status` does).
 
 ### Rules
@@ -1533,6 +1533,26 @@ The original API used `variant: 'success' | 'info' | 'warning' | 'error'`. It is
 Pre-existing call sites using `setFlashNotification` / `setSuccessFlashNotification` (via `uiStore` or via `showFlashNotification` / `showSuccessFlash` in `useAgentExecution`) continue to work - they fire `notifyCenterFlash` with `color: 'yellow'` and `color: 'theme'` respectively under the hood.
 
 ---
+
+## Pills and Buttons Are One Line
+
+House rule, no exceptions: a button, pill, tag, badge, or key cap never shows two lines of text.
+
+**What enforces it**
+
+- `src/renderer/index.css` sets `white-space: nowrap` on `button`, `kbd`, `.rounded-full`, and any padded, rounded `span` or `a`. The selectors have zero specificity.
+- ESLint `one-line/no-wrapping-controls` (`eslint-rules/no-wrapping-controls.mjs`) fails on a wrapping class, a wrapping inline `whiteSpace`, or a `<br />` in a button, a `kbd`, or a `rounded-full` element.
+
+**When the label does not fit**, in this order:
+
+1. Shorten it. The `title` can carry the long form ("Achievements", not "View Achievements").
+2. Drop to a short label or an icon when space runs out: `<FittingLabel>`, or `useOptionalLabelFits()` on the row. An icon-only button needs an `aria-label`. `HistoryEntryFooter` is the reference.
+3. Truncate text you do not control (agent, host, file, and model names) with `truncate`, `min-w-0`, and a `title`. In a flex button, put `truncate` on the text's own `<span>`; the button itself cannot draw the ellipsis.
+4. Let the row wrap whole pills (`flex-wrap`), or drop whole pills (`<FittingPillRow>`).
+
+A nowrap label no longer shrinks, so a row of several buttons in a narrow panel must do 2, 3, or 4, or it overflows.
+
+**Content cards.** A `<button>` that holds a title over a description, or a multi-line list row, is a card and not a label. Give it the `card-button` class so its text can wrap. Tags inside the card stay on one line. Do not use `card-button` to let a label wrap.
 
 ## Shared Components
 
@@ -2017,7 +2037,8 @@ blockquote delegates to `<AlertCallout>`. `<Markdown>` wires both automatically
 literal text. Labels, accents, and icon geometry live in
 `components/Markdown/alertMeta.ts` so the React callout and the File Preview
 Fast tier (which emits HTML strings via `markdownFast/alertTagger.ts`) cannot
-drift.
+drift. Both tiers match `ALERT_MARKER_RE`: text after the marker on the same line
+(`> [!WARNING] Revised on Friday`, the Obsidian form) replaces the default label.
 
 Separate engines, intentionally not part of `<Markdown>`: `MarkdownPreviewFast`
 (markdown-it, virtualized for 64KB+ files) and `MobileMarkdownRenderer` (web
@@ -2392,6 +2413,7 @@ Any long scrollable surface that wants a jump list uses the shared TOC. Do NOT r
 | `<TocOverlay>`      | `components/Toc/TocOverlay.tsx`     | The button + panel, entry rendering, Arrow/Home/End navigation, focus-first-on-open |
 | `useTocOverlay()`   | `hooks/ui/useTocOverlay.ts`         | Open state, toggle hotkey, Escape, click-outside, focus restore on close            |
 | `computeTocWidth()` | `components/Toc/tocWidth.ts`        | Panel width from the longest entry (clamped 200-500px)                              |
+| `tocDepth.ts`       | `components/Toc/tocDepth.ts`        | The header's depth control: which levels are listed, remembered in localStorage     |
 | `extractHeadings()` | `components/Toc/extractHeadings.ts` | Markdown headings -> `TocEntry[]`, code-fence aware, `github-slugger` slugs         |
 
 Consumers: `FilePreviewToc` (markdown files) and `AIOverviewTab` (Director's Notes, both reading modes).

@@ -4,10 +4,11 @@
  * the CLI.
  *
  * Every way in lands here. A run's end queues its review
- * (`queueAutoRunReview()`, from the finished notice) and asks for the queue to
- * open by itself; `useAutoRunReviewAutoOpen()` opens it
- * (`openPendingAutoRunReview()`) once the user is not typing, dictating, or in
- * another modal. The finished notice's "View programme" (a `ToastClickAction`), the History
+ * (`queueAutoRunReview()`, from the finished notice) and marks its agent as
+ * waiting; `useAutoRunReviewAutoOpen()` opens it
+ * (`openPendingAutoRunReview()`) once that agent is the active one and the user
+ * is not typing, dictating, or in another modal. The review shows one agent's
+ * runs at a time (see `src/shared/autoRunReviewQueue.ts`). The finished notice's "View programme" (a `ToastClickAction`), the History
  * entry's button, the palette command and its hotkey all open the queue on
  * their run (`showAutoRunReview()`); the modal's buttons call
  * `stepAutoRunReview()`, `dismissAutoRunReview()`, `dismissAllAutoRunReviews()`,
@@ -30,6 +31,7 @@ import type {
 	ProgrammeQueueSnapshot,
 } from '../../shared/autoRunProgrammeCommands';
 import {
+	agentReviews,
 	currentReview,
 	reviewCounterText,
 	type AutoRunReview,
@@ -46,6 +48,7 @@ import { useModalStore } from '../stores/modalStore';
 import { notifyToast } from '../stores/notificationStore';
 import { selectActiveSession, useSessionStore } from '../stores/sessionStore';
 import { useBatchStore } from '../stores/batchStore';
+import { useSettingsStore } from '../stores/settingsStore';
 import { generateId } from '../utils/ids';
 import { saveImageDataUrlToDisk } from '../utils/imageExport';
 import { captureException } from '../utils/sentry';
@@ -56,6 +59,12 @@ async function readHistory(sessionId?: string): Promise<HistoryEntry[]> {
 		| HistoryEntry[]
 		| undefined;
 	return Array.isArray(entries) ? entries : [];
+}
+
+/** The agent's Left Bar name, for a run whose record kept none. */
+function agentNameOf(sessionId: string | undefined): string | undefined {
+	if (!sessionId) return undefined;
+	return useSessionStore.getState().sessions.find((session) => session.id === sessionId)?.name;
 }
 
 /**
@@ -70,7 +79,10 @@ export async function loadAutoRunProgramme(target: {
 	const entry = target.entryId
 		? entries.find((candidate) => candidate.id === target.entryId)
 		: findLatestProgrammeEntry(entries);
-	return entry ? buildAutoRunProgramme(entry, entries) : null;
+	if (!entry) return null;
+	return buildAutoRunProgramme(entry, entries, {
+		agentName: agentNameOf(entry.sessionId ?? target.sessionId),
+	});
 }
 
 /** The queue entry for a built programme. */
@@ -88,53 +100,79 @@ function reviewOf(
 	};
 }
 
+/** The agent whose runs the open review shows, or `null` when it is closed. */
+function shownAgent(): { sessionId: string | undefined } | null {
+	if (!useModalStore.getState().isOpen('autoRunProgramme')) return null;
+	const current = currentReview(useAutoRunReviewStore.getState().queue);
+	return current ? { sessionId: current.sessionId } : null;
+}
+
 /**
- * Show one run's programme: the queue opens on it. A run its completion did not
- * queue (an older History row) joins for this viewing only. A modal already
- * open moves to this run, since the user asked for it.
+ * Show one run's programme: the queue opens on it. Any agent's run can be
+ * shown this way; the review then steps through that agent's runs. A run its
+ * completion did not queue (an older History row) joins for this viewing only.
+ * A modal already open moves to this run, since the user asked for it.
  */
 export function showAutoRunReview(programme: AutoRunProgramme, sessionId?: string): void {
 	const store = useAutoRunReviewStore.getState();
-	store.focus(reviewOf(programme, sessionId, true), programme);
-	store.setAutoOpenPending(false);
+	const review = reviewOf(programme, sessionId, true);
+	store.focus(review, programme);
+	if (review.sessionId) store.clearPending(review.sessionId);
 	useModalStore.getState().openModal('autoRunProgramme');
 }
 
 /**
- * Open the queue by itself, on the review it holds as current (the oldest one
- * not yet seen; later finishes wait behind it). Called by
- * `useAutoRunReviewAutoOpen()` once the user is free. `false` when there was
- * nothing to open.
+ * Open one agent's waiting review by itself, on the first of its runs that
+ * finished since its review last showed (its later runs are one step away).
+ * Called by `useAutoRunReviewAutoOpen()` once that agent is active and the user
+ * is free. `false` when the agent has nothing queued.
  */
-export function openPendingAutoRunReview(): boolean {
+export function openPendingAutoRunReview(sessionId: string): boolean {
 	const store = useAutoRunReviewStore.getState();
-	store.setAutoOpenPending(false);
-	if (store.queue.reviews.length === 0) return false;
+	const pendingId = store.pendingAutoOpen[sessionId];
+	store.clearPending(sessionId);
+	const runs = agentReviews(store.queue, sessionId);
+	const target = runs.find((review) => review.entryId === pendingId) ?? runs[0];
+	if (!target) return false;
+	store.focus(target, store.programmes[target.entryId]);
 	useModalStore.getState().openModal('autoRunProgramme');
 	return true;
 }
 
 /**
- * A run just finished: queue its review and ask for the queue to open by
- * itself. Nothing opens here: `useAutoRunReviewAutoOpen()` waits until the user
- * is not typing, dictating, or in another modal. A queue already on screen just
- * grows. The same completion twice queues it once. The programme is built now,
- * while the run is fresh in History, so the queue can name it; the modal
- * builds it again on demand if this load fails.
+ * A run just finished: queue its review and mark its agent as waiting. Nothing
+ * opens here: `useAutoRunReviewAutoOpen()` waits until the user is on that
+ * agent and not typing, dictating, or in another modal. A review already on
+ * screen for the same agent just grows; one on screen for another agent leaves
+ * this run waiting. The same completion twice queues it once. The programme is
+ * built now, while the run is fresh in History, so the queue can name it; the
+ * modal builds it again on demand if this load fails.
+ *
+ * With `autoRunProgrammeAutoOpen` off ("Don't show this again") the run is not
+ * queued at all: nobody would be dismissing the pile. View programme still
+ * opens it from its History entry, the finished notice, or the palette.
  */
 export function queueAutoRunReview(target: {
 	sessionId: string;
 	entryId: string;
 	finishedAt?: number;
 }): void {
+	if (!useSettingsStore.getState().autoRunProgrammeAutoOpen) return;
 	const store = useAutoRunReviewStore.getState();
 	store.enqueue({
 		entryId: target.entryId,
 		sessionId: target.sessionId,
 		finishedAt: target.finishedAt ?? Date.now(),
 	});
-	if (!useModalStore.getState().isOpen('autoRunProgramme')) store.setAutoOpenPending(true);
+	if (shownAgent()?.sessionId !== target.sessionId) {
+		store.markPending(target.sessionId, target.entryId);
+	}
 	void loadQueuedReview({ entryId: target.entryId, sessionId: target.sessionId });
+}
+
+/** The programme no longer opens by itself: drop every wait, and its Left Bar dot. */
+export function stopWaitingAutoRunReviews(): void {
+	useAutoRunReviewStore.getState().clearAllPending();
 }
 
 /**
@@ -161,26 +199,37 @@ export function stepAutoRunReview(step: ReviewStep): void {
 	useAutoRunReviewStore.getState().step(step);
 }
 
-/** Close the modal when the queue it shows is empty. */
-function closeWhenEmpty(): void {
-	if (useAutoRunReviewStore.getState().queue.reviews.length === 0) {
+/**
+ * Close the modal once the agent it showed (`before`) has no run left: the run
+ * now current belongs to another agent, or the queue is empty.
+ */
+function closeWhenAgentDone(before: { sessionId: string | undefined } | null): void {
+	if (!before) return;
+	const current = currentReview(useAutoRunReviewStore.getState().queue);
+	if (!current || (current.sessionId ?? '') !== (before.sessionId ?? '')) {
 		useModalStore.getState().closeModal('autoRunProgramme');
 	}
 }
 
-/** Dismiss one run's review; the next one shows, and the modal closes after the last. */
+/** Dismiss one run's review; the agent's next one shows, and the modal closes after its last. */
 export function dismissAutoRunReview(entryId: string): boolean {
 	const store = useAutoRunReviewStore.getState();
+	const before = shownAgent();
 	const queued = store.queue.reviews.some((review) => review.entryId === entryId);
 	if (queued) store.dismiss(entryId);
-	closeWhenEmpty();
+	closeWhenAgentDone(before);
 	return queued;
 }
 
-/** Dismiss every queued review and close the modal. */
-export function dismissAllAutoRunReviews(): void {
-	useAutoRunReviewStore.getState().dismissAll();
-	useModalStore.getState().closeModal('autoRunProgramme');
+/**
+ * Dismiss every queued review, or with `scope` every review of one agent (the
+ * modal's Dismiss all passes the agent on screen). The modal closes when the
+ * agent it shows has none left.
+ */
+export function dismissAllAutoRunReviews(scope?: { sessionId: string | undefined }): void {
+	const before = shownAgent();
+	useAutoRunReviewStore.getState().dismissAll(scope);
+	closeWhenAgentDone(before);
 }
 
 /**
@@ -192,20 +241,26 @@ export function closeAutoRunReview(): void {
 	useModalStore.getState().closeModal('autoRunProgramme');
 }
 
-/** The queue as the CLI reads it. */
+/** The queue as the CLI reads it: every agent's runs, each named by its agent. */
 export function autoRunReviewSnapshot(): ProgrammeQueueSnapshot {
-	const { queue, programmes } = useAutoRunReviewStore.getState();
+	const { queue, programmes, pendingAutoOpen } = useAutoRunReviewStore.getState();
 	const current = currentReview(queue);
 	return {
 		open: useModalStore.getState().isOpen('autoRunProgramme'),
 		counter: reviewCounterText(queue),
-		reviews: queue.reviews.map((review) => ({
-			entryId: review.entryId,
-			...(review.sessionId ? { sessionId: review.sessionId } : {}),
-			finishedAt: review.finishedAt,
-			...(programmes[review.entryId] ? { title: programmes[review.entryId].title } : {}),
-			current: review === current,
-		})),
+		reviews: queue.reviews.map((review) => {
+			const programme = programmes[review.entryId];
+			const agentName = programme?.agentName ?? agentNameOf(review.sessionId);
+			return {
+				entryId: review.entryId,
+				...(review.sessionId ? { sessionId: review.sessionId } : {}),
+				...(agentName ? { agentName } : {}),
+				finishedAt: review.finishedAt,
+				...(programme ? { title: programme.title } : {}),
+				current: review === current,
+				waiting: !!review.sessionId && review.sessionId in pendingAutoOpen,
+			};
+		}),
 	};
 }
 
@@ -243,7 +298,9 @@ export async function openAutoRunProgrammeForEntry(entry: HistoryEntry): Promise
 				return [];
 			})
 		: [];
-	const programme = buildAutoRunProgramme(entry, runEntries);
+	const programme = buildAutoRunProgramme(entry, runEntries, {
+		agentName: agentNameOf(entry.sessionId),
+	});
 	if (!programme) return false;
 	showAutoRunReview(programme, entry.sessionId);
 	return true;
@@ -406,7 +463,7 @@ export async function runRemoteAutoRunProgrammeCommand(
 			}
 			return { success: true, queue: autoRunReviewSnapshot() };
 		case 'dismiss-all':
-			dismissAllAutoRunReviews();
+			dismissAllAutoRunReviews(request.sessionId ? { sessionId: request.sessionId } : undefined);
 			return { success: true, queue: autoRunReviewSnapshot() };
 	}
 }

@@ -342,13 +342,11 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'Focus Active Tab',
 		keys: ['Alt', 'Meta', 'ArrowUp'],
 	},
-	searchAllTabs: {
-		id: 'searchAllTabs',
-		label: "Search Messages (This Agent's Tabs)",
-		keys: ['Alt', 'Meta', 'f'],
-	},
-	// Recall (Encore). Opt+Cmd+A, "A" for all agents: it sits in the same
-	// modifier pair as Opt+Cmd+F, which searches this agent's tabs.
+	// Search: one search over every agent's conversations. The id stays `recall`
+	// (the feature's internal name) so users' stored bindings carry over; the
+	// user-facing name is Search. Opt+Cmd+F reads as an escalation of Cmd+F
+	// (find in this tab). It took the chord from the retired per-agent cross-tab
+	// search, which Search's Agent facet covers.
 	//
 	// NOT Cmd+Shift+/. macOS binds that chord to "Show Help menu" (symbolic hotkey
 	// 98, on by default), and Chromium never hands a system-reserved hotkey to the
@@ -356,8 +354,15 @@ export const DEFAULT_SHORTCUTS = {
 	// renderer, so the binding was dead on every Mac that kept the default.
 	recall: {
 		id: 'recall',
-		label: 'Recall: Search All Agents',
-		keys: ['Alt', 'Meta', 'a'],
+		label: 'Search',
+		keys: ['Alt', 'Meta', 'f'],
+	},
+	// Tasks: every Obsidian-style task in the active agent's vault. A Dataview
+	// Encore Feature surface, so it is listed in SHORTCUT_ENCORE_FLAGS.
+	taskBrowser: {
+		id: 'taskBrowser',
+		label: 'Tasks',
+		keys: ['Alt', 'Meta', 'k'],
 	},
 	ompBackgroundJobs: {
 		id: 'ompBackgroundJobs',

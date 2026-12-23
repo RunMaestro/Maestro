@@ -97,7 +97,7 @@ function PresetCard({
 			onClick={onSelect}
 			aria-pressed={selected}
 			data-testid={`typography-preset-${presetId}`}
-			className="flex-1 min-w-0 flex flex-col gap-3 p-5 rounded-xl border-2 text-left transition-colors hover:bg-white/5"
+			className="card-button flex-1 min-w-0 flex flex-col gap-3 p-5 rounded-xl border-2 text-left transition-colors hover:bg-white/5"
 			style={{
 				borderColor: selected ? theme.colors.accent : theme.colors.border,
 				backgroundColor: selected ? `${theme.colors.accent}12` : 'transparent',

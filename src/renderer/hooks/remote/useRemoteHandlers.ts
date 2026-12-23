@@ -55,6 +55,11 @@ import {
 	withMentionTurnNotes,
 } from '../../services/crossAgentMentions';
 import type { MentionRouting } from '../../../shared/crossAgentContext';
+import { HOST_CANNOT_GUARD_REASON } from '../../../shared/federationCommands';
+import {
+	LAST_MESSAGE_CHANGED_REASON,
+	lastSessionMessageId,
+} from '../../../shared/sessionHistoryMessages';
 import { noteDirectDispatch } from '../../stores/retryStore';
 import { requestTabAutoNameForMessage } from '../../services/tabAutoNaming';
 import { hostedTargetOf, sendHostedTurn } from '../../services/hostedTurns';
@@ -110,7 +115,13 @@ function managedDispatchTargetAvailable(
 }
 
 // The same values are compared at reservation and passed to the native spawn.
-function remoteLaunchSettings(session: Session) {
+/**
+ * The settings a remote dispatch launches with. The model, effort and Cyber Access Program are the
+ * target tab's own, the same ones stamped on it: they travel together, since one without the other
+ * can be a pair Codex refuses on every turn.
+ */
+function remoteLaunchSettings(session: Session, tab: Session['aiTabs'][number]) {
+	const { turnModel, turnEffort, turnCyberAccessProgram } = codifyTurnSettings(tab, session);
 	return {
 		codexTransport: session.codexTransport,
 		cwd: session.cwd,
@@ -118,7 +129,9 @@ function remoteLaunchSettings(session: Session) {
 		sessionCustomArgs: session.customArgs,
 		sessionAdditionalDirectories: session.additionalDirectories,
 		sessionCustomEnvVars: session.customEnvVars,
-		sessionCustomModel: session.customModel,
+		sessionCustomModel: turnModel,
+		sessionCustomEffort: turnEffort,
+		sessionCyberAccessProgram: turnCyberAccessProgram,
 		sessionCustomContextWindow: session.customContextWindow,
 		sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 	};
@@ -226,6 +239,9 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				 *  in-renderer synthetic dispatches. */
 				receiptChannel?: string;
 				pianolaDispatchId?: string;
+				/** Refuse unless this is still the target tab's last message
+				 *  (`dispatch --if-last-message`). */
+				ifLastMessageId?: string;
 			}>;
 			const {
 				sessionId,
@@ -238,6 +254,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				mentionRouting,
 				receiptChannel,
 				pianolaDispatchId,
+				ifLastMessageId,
 			} = customEvent.detail;
 
 			// Receipts confirm handover to native launch or to the queue.
@@ -396,12 +413,36 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				reportDelivery(false, mentionOnly ? 'no-target-tab-for-mention' : 'no-target-tab');
 				return;
 			}
+			// `dispatch --if-last-message`: the prompt answers one message, so it must
+			// not land after anything newer. A running turn counts as moved on. Reads
+			// the store, not `targetTab`, because it runs again after the awaits below.
+			const hasMovedOn = (live = useSessionStore.getState().sessions): boolean => {
+				if (ifLastMessageId === undefined) return false;
+				const liveTab = live
+					.find((s) => s.id === sessionId)
+					?.aiTabs?.find((t) => t.id === writeTabId);
+				return (
+					!liveTab ||
+					liveTab.state === 'busy' ||
+					lastSessionMessageId(liveTab.id, liveTab.logs) !== ifLastMessageId
+				);
+			};
+			if (ifLastMessageId !== undefined && hostedTarget) {
+				// The transcript and the running turn are the host's, and its send has no
+				// guard: it would queue the prompt behind a newer turn. Refuse, never guess.
+				reportDelivery(false, HOST_CANNOT_GUARD_REASON);
+				return;
+			}
+			if (hasMovedOn()) {
+				reportDelivery(false, LAST_MESSAGE_CHANGED_REASON);
+				return;
+			}
 			const commandText = command.trim();
 			const resolvesAsCommand =
 				commandText.startsWith('/') && (!literalPrompt || session.toolType === 'grok');
 			const launchSettings =
 				targetTab && !hostedTarget && !resolvesAsCommand
-					? structuredClone(remoteLaunchSettings(session))
+					? structuredClone(remoteLaunchSettings(session, targetTab))
 					: undefined;
 
 			if (targetTab && !hostedTarget && !resolvesAsCommand) {
@@ -496,6 +537,13 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					supportsBatchMode,
 				});
 				reportDelivery(false, `not-a-batch-mode-agent:${session.toolType}`);
+				return;
+			}
+
+			// Checked again after the capability lookup, before any branch that hands the
+			// prompt over without a further await.
+			if (hasMovedOn()) {
+				reportDelivery(false, LAST_MESSAGE_CHANGED_REASON);
 				return;
 			}
 
@@ -821,6 +869,13 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 						return s;
 					}
 
+					// The last check and the user row are one store write, so a second send
+					// answering the same message is refused.
+					if (hasMovedOn([s])) {
+						refusal = LAST_MESSAGE_CHANGED_REASON;
+						return s;
+					}
+
 					const currentTab = s.aiTabs?.find((tab) => tab.id === dispatchTabId);
 					if (!currentTab) {
 						refusal = `tab-closed-before-spawn:${dispatchTabId}`;
@@ -838,7 +893,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 						livePermissionMode !== effectivePermissionMode ||
 						canonicalJson(currentTab.nativeSessionBinding ?? null) !==
 							canonicalJson(targetTab.nativeSessionBinding ?? null) ||
-						canonicalJson(remoteLaunchSettings(s)) !== launchFingerprint
+						canonicalJson(remoteLaunchSettings(s, currentTab)) !== launchFingerprint
 					) {
 						refusal = 'dispatch-target-changed';
 						return s;

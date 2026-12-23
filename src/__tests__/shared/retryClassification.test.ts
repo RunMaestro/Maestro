@@ -6,6 +6,8 @@ import { describe, it, expect } from 'vitest';
 import {
 	classifyRetryableError,
 	isLocalStartupFailure,
+	isSessionCollision,
+	sessionCollisionDelayMs,
 	availabilityDelayMs,
 	tokenExhaustionResetAt,
 	tokenExhaustionDelayMs,
@@ -753,6 +755,27 @@ describe('Grok retry requires host-owned proof of no dispatch', () => {
 			expect(classifyRetryableError({ ...error, type: 'permission_denied' })).toBeNull();
 		}
 	);
+});
+
+describe('session collisions', () => {
+	it('reads the collision from the maestro-p code, never from prose', () => {
+		const failed = (error: string) => ({ parsedJson: { type: 'result', is_error: true, error } });
+		expect(isSessionCollision(failed('prompt_replaced'))).toBe(true);
+		expect(isSessionCollision(failed('prompt_truncated'))).toBe(false);
+		expect(isLocalStartupFailure(failed('prompt_replaced'))).toBe(false);
+		expect(isSessionCollision({ parsedJson: undefined })).toBe(false);
+	});
+
+	it('resends within seconds at first, then joins the availability backoff', () => {
+		expect([0, 1, 2, 3, 4].map(sessionCollisionDelayMs)).toEqual([
+			2_000,
+			5_000,
+			15_000,
+			availabilityDelayMs(0),
+			availabilityDelayMs(1),
+		]);
+		expect(sessionCollisionDelayMs(1_000)).toBe(AVAILABILITY_MAX_DELAY_MS);
+	});
 });
 
 describe('isLocalStartupFailure', () => {

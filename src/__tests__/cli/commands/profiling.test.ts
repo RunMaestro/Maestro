@@ -171,6 +171,25 @@ describe('profiling commands', () => {
 		});
 	});
 
+	describe('status when captures are unavailable', () => {
+		const unavailableReason = 'Performance capture is unavailable until Maestro restarts';
+
+		it('prints the reason', async () => {
+			mockSend({ success: true, active: false, unavailableReason });
+			await profilingStatus({});
+			expect(console.log).toHaveBeenCalledWith('Profiling is not active');
+			expect(console.log).toHaveBeenCalledWith(`  ${unavailableReason}`);
+		});
+
+		it('includes the reason in JSON', async () => {
+			mockSend({ success: true, active: false, unavailableReason });
+			await profilingStatus({ json: true });
+			expect(console.log).toHaveBeenCalledTimes(1);
+			const printed = JSON.parse(vi.mocked(console.log).mock.calls[0][0] as string);
+			expect(printed).toMatchObject({ active: false, unavailableReason });
+		});
+	});
+
 	describe('stop hand-off', () => {
 		it('says which agent received the profile', async () => {
 			mockSend({

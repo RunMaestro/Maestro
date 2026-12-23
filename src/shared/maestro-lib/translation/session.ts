@@ -6,6 +6,7 @@ import type {
 	TranslationTabMapping,
 	HistoryTranslationMapping,
 } from './types';
+import type { CodexCyberAccessProgram } from '../../codexCyberAccess';
 
 export interface TranslationTab {
 	id: string;
@@ -14,6 +15,7 @@ export interface TranslationTab {
 	usageStats?: unknown;
 	customModel?: string;
 	customEffort?: string;
+	cyberAccessProgram?: CodexCyberAccessProgram;
 	lastReportedModel?: string;
 	awaitingSessionId?: boolean;
 	logs?: ReadonlyArray<{ id?: string; timestamp?: number }>;
@@ -33,6 +35,7 @@ export interface TranslationTab {
 				usageStats?: any;
 				customModel?: string;
 				customEffort?: string;
+				cyberAccessProgram?: CodexCyberAccessProgram;
 				lastReportedModel?: string;
 				parkedAtLogId?: string;
 				parkedAtTimestamp?: number;
@@ -55,6 +58,7 @@ export function switchTabProvider<T extends Omit<TranslationTab, 'id'>>(
 		usageStats: tab.usageStats,
 		customModel: tab.customModel,
 		customEffort: tab.customEffort,
+		cyberAccessProgram: tab.cyberAccessProgram,
 		lastReportedModel: tab.lastReportedModel,
 	};
 	const restored = parked[toProvider];
@@ -66,6 +70,7 @@ export function switchTabProvider<T extends Omit<TranslationTab, 'id'>>(
 		usageStats: restored?.usageStats,
 		customModel: restored?.customModel,
 		customEffort: restored?.customEffort,
+		cyberAccessProgram: restored?.cyberAccessProgram,
 		lastReportedModel: restored?.lastReportedModel,
 		awaitingSessionId: false,
 		...(tab.pendingProviderHandoff ? { pendingProviderHandoff: undefined } : {}),

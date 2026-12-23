@@ -372,7 +372,7 @@ export function CrewWatercoolerView({
 					}}
 				>
 					<span
-						className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-2xs font-semibold"
+						className="min-w-0 max-w-full inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-2xs font-semibold"
 						style={{
 							backgroundColor: theme.colors.bgActivity,
 							borderColor: theme.colors.border,
@@ -380,7 +380,10 @@ export function CrewWatercoolerView({
 						}}
 					>
 						<Eye className="w-3 h-3" aria-hidden="true" />
-						Read-Only Mirror · {hostLabel}
+						Read-Only Mirror ·{' '}
+						<span className="truncate" title={hostLabel}>
+							{hostLabel}
+						</span>
 					</span>
 					<h3 className="text-sm font-bold" style={{ color: theme.colors.textMain }}>
 						Watercooler is local-only
@@ -433,7 +436,7 @@ export function CrewWatercoolerView({
 								Watercooler &amp; Persona Lounge
 							</h2>
 							<span
-								className="inline-flex items-center gap-1 text-2xs px-1.5 py-0.5 rounded border font-medium"
+								className="min-w-0 max-w-full inline-flex items-center gap-1 text-2xs px-1.5 py-0.5 rounded border font-medium"
 								style={{
 									backgroundColor: localInferenceActive
 										? theme.colors.accentDim
@@ -444,11 +447,13 @@ export function CrewWatercoolerView({
 								data-testid="crew-watercooler-cost-disclosure"
 							>
 								<Cpu className="w-3 h-3" aria-hidden="true" />
-								{localInferenceActive
-									? `Local AI (${storeSettings?.localInference?.model}) · Non-VV`
-									: aiSpicedBanterEnabled
-										? `External CLI AI (${cliProviderLabel}) · Non-VV`
-										: 'Quick banter: $0 deterministic default · Chat may use CLI AI · Non-VV'}
+								<span className="truncate">
+									{localInferenceActive
+										? `Local AI (${storeSettings?.localInference?.model}) · Non-VV`
+										: aiSpicedBanterEnabled
+											? `External CLI AI (${cliProviderLabel}) · Non-VV`
+											: 'Quick banter: $0 deterministic default · Chat may use CLI AI · Non-VV'}
+								</span>
 							</span>
 							{!localInferenceActive && (
 								<button
@@ -713,7 +718,7 @@ export function CrewWatercoolerView({
 													type="button"
 													disabled={busyKind !== null}
 													onClick={() => void handleSendChat(starter.prompt)}
-													className="text-left px-2.5 py-2 rounded border text-xs transition-colors disabled:opacity-50"
+													className="card-button text-left px-2.5 py-2 rounded border text-xs transition-colors disabled:opacity-50"
 													style={{
 														backgroundColor: theme.colors.bgSidebar,
 														borderColor: theme.colors.border,

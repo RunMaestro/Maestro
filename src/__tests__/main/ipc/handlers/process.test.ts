@@ -3,6 +3,7 @@ import { nodeSqliteBetterSqlite3Mock } from '../../../helpers/nodeSqlite';
 vi.mock('better-sqlite3', () => nodeSqliteBetterSqlite3Mock());
 import { fakeAnchor } from '../../../helpers/mockAnchor';
 import { AGENT_MODES, agentModeFields } from '../../../helpers/mockSession';
+import { SYSTEM_PROMPT_TEMP_FILE_TTL_MS } from '../../../../shared/maestro-lib/turns/args';
 import { cueAssistProcessId } from '../../../../shared/maestro-lib/agents/hosted-launch';
 import { createPluginHeadlessAgentRunner } from '../../../../main/plugins/plugin-headless-agent-runner';
 import { RelayConversations } from '../../../../main/plugins/relay-conversations';
@@ -4362,7 +4363,7 @@ describe('process IPC handlers', () => {
 			resumeArgs: (sessionId: string) => [`--resume=${sessionId}`],
 		};
 
-		it('should deliver system prompt via CLI for supported agents (local)', async () => {
+		it('should deliver system prompt in a file for supported agents (local)', async () => {
 			const spawnCall = await spawnAndCapture(claudeSysPromptAgent, {
 				toolType: 'claude-code',
 				cwd: '/home/user/project',
@@ -4372,15 +4373,10 @@ describe('process IPC handlers', () => {
 				appendSystemPrompt: 'You are Maestro system prompt content',
 			});
 
-			if (process.platform === 'win32') {
-				const idx = spawnCall.args.indexOf('--append-system-prompt-file');
-				expect(idx).toBeGreaterThan(-1);
-				expect(spawnCall.args[idx + 1]).toContain('maestro-sysprompt-session-1');
-			} else {
-				const idx = spawnCall.args.indexOf('--append-system-prompt');
-				expect(idx).toBeGreaterThan(-1);
-				expect(spawnCall.args[idx + 1]).toBe('You are Maestro system prompt content');
-			}
+			const idx = spawnCall.args.indexOf('--append-system-prompt-file');
+			expect(idx).toBeGreaterThan(-1);
+			expect(spawnCall.args[idx + 1]).toContain('maestro-sysprompt-session-1');
+			expect(spawnCall.args.join(' ')).not.toContain('You are Maestro system prompt content');
 			expect(spawnCall.prompt).toBe('Hello world');
 			expect(spawnCall.prompt).not.toContain('Maestro system prompt');
 		});
@@ -4495,7 +4491,7 @@ describe('process IPC handlers', () => {
 			expect(spawnCall.prompt).toContain('# User Request');
 		});
 
-		it('should still send --append-system-prompt on resume for natively-supported agents', async () => {
+		it('should still send the system prompt on resume for natively-supported agents', async () => {
 			const spawnCall = await spawnAndCapture(claudeSysPromptAgent, {
 				toolType: 'claude-code',
 				cwd: '/home/user/project',
@@ -4506,11 +4502,7 @@ describe('process IPC handlers', () => {
 				agentSessionId: 'prior-session-uuid',
 			});
 
-			if (process.platform !== 'win32') {
-				const idx = spawnCall.args.indexOf('--append-system-prompt');
-				expect(idx).toBeGreaterThan(-1);
-				expect(spawnCall.args[idx + 1]).toBe('You are Maestro system prompt content');
-			}
+			expect(spawnCall.args).toContain('--append-system-prompt-file');
 			expect(spawnCall.prompt).toBe('Follow-up question');
 		});
 
@@ -4574,12 +4566,12 @@ describe('process IPC handlers', () => {
 				expect(options).toEqual({ encoding: 'utf-8', mode: 0o600 });
 			});
 
-			it('schedules unlink after 30s timer', async () => {
+			it('schedules unlink once the temp file lifetime ends', async () => {
 				vi.useFakeTimers();
 				await spawnWinPrompt();
 
 				expect(fsp.unlink).not.toHaveBeenCalled();
-				await vi.advanceTimersByTimeAsync(30_001);
+				await vi.advanceTimersByTimeAsync(SYSTEM_PROMPT_TEMP_FILE_TTL_MS + 1);
 
 				expect(fsp.unlink).toHaveBeenCalledTimes(1);
 				expect(vi.mocked(fsp.unlink).mock.calls[0][0]).toMatch(TEMP_FILE_RE);
@@ -4606,7 +4598,7 @@ describe('process IPC handlers', () => {
 
 				await spawnWinPrompt();
 				vi.mocked(captureException).mockClear();
-				await vi.advanceTimersByTimeAsync(30_001);
+				await vi.advanceTimersByTimeAsync(SYSTEM_PROMPT_TEMP_FILE_TTL_MS + 1);
 				await Promise.resolve();
 
 				expect(fsp.unlink).toHaveBeenCalledTimes(1);

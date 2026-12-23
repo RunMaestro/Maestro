@@ -643,7 +643,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 - **A cache derivation upgrade that survives being killed:** `isDerivationStale()`, `beginDerivationUpgrade()`, `recordUpgradeBaseline()`, `shouldFinalizeDerivationUpgrade()`, `finishDerivationUpgrade()` in `src/main/utils/statsCache.ts`.
 - **Showing the progress of a long scan:** `withStatsIndexing()` in `src/main/stats/stats-indexing.ts`, `summarizeStatsIndexing()` in `src/shared/statsIndexing.ts`, drawn by `<StatsIndexingHost>`
-- **Writing lifetime counters that must never go down:** `mergeUsagePeaks()` in `src/shared/usagePeaks.ts`, `mergeAutoRunStats()` in `src/shared/autoRunStatsMerge.ts`, enforced by `settings:set` in `src/main/ipc/handlers/persistence.ts`
+- **Writing lifetime counters that must never go down:** `mergeUsagePeaks()`, `mergeLifetimeCounter()` in `src/shared/usagePeaks.ts`, `mergeAutoRunStats()` in `src/shared/autoRunStatsMerge.ts`, `mergeKeyboardMasteryStats()` in `src/shared/keyboardMasteryMerge.ts`, enforced by `settings:set`
 
 #### Providers, accounts, and auth
 
@@ -662,3 +662,4 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Loading / error / empty states for a dashboard panel:** `useDashboardResource()`, `<DashboardPanelState>` in `src/renderer/components/UsageDashboard/`
 - **Per-day chart series with idle days kept:** `fillDaySeries()`, `localDaysBetween()` in `src/shared/daySeries.ts`; `usageReadWindow()` in `src/shared/statsTimeRange.ts`
 - **Usage Dashboard reads for the CLI and export:** `src/main/stats/usage-dashboard-reads.ts` over `src/shared/usageDashboardReads.ts`
+- **Which tabs the Usage Dashboard offers right now:** `isUsageDashboardTabAvailable()`, `buildUsageDashboardTabs()`, `loadUsageDashboardTabData()` in `src/renderer/components/UsageDashboard/availableTabs.ts`

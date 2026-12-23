@@ -429,12 +429,17 @@ describe('buildAutoRunDelegationEvent', () => {
 		};
 		const output = 'x'.repeat(DISPATCH_OUTPUT_MAX_CHARS) + 'THE END';
 		const event = buildAutoRunDelegationEvent(entry, 'settled', {
-			fire: { entry, status: 'failed', exitCode: 1, durationMs: 42 },
+			fire: { entry, status: 'failed', exitCode: 1, failureReason: 'Rate limit', durationMs: 42 },
 			output,
 		});
 		expect(event.output).toHaveLength(DISPATCH_OUTPUT_MAX_CHARS);
 		expect(event.output!.endsWith('THE END')).toBe(true);
-		expect(event).toMatchObject({ status: 'failed', durationMs: 42, startedAt: 5 });
+		expect(event).toMatchObject({
+			status: 'failed',
+			failureReason: 'Rate limit',
+			durationMs: 42,
+			startedAt: 5,
+		});
 	});
 });
 

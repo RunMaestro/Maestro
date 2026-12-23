@@ -119,4 +119,20 @@ describe('FleetStatStrip', () => {
 		renderStrip({ failing: 2 });
 		expect(screen.getByText('2 failing')).toHaveStyle({ color: theme.colors.error });
 	});
+
+	it('names failures under the alert threshold beside failing, and only when there are some', () => {
+		renderStrip({ failing: 0, lastRunFailed: 2 });
+		expect(screen.getByTestId('cue-fleet-strip-last-run-failed')).toHaveTextContent(
+			'2 failed last run'
+		);
+		expect(screen.getByTestId('cue-fleet-strip-last-run-failed')).toHaveStyle({
+			color: theme.colors.warning,
+		});
+		expect(screen.getByText('0 failing')).toBeInTheDocument();
+	});
+
+	it('leaves the last-run-failed figure out when nothing failed', () => {
+		renderStrip({ failing: 0 });
+		expect(screen.queryByTestId('cue-fleet-strip-last-run-failed')).not.toBeInTheDocument();
+	});
 });

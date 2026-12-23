@@ -285,6 +285,22 @@ describe('dataviewSurface', () => {
 			expect(container.querySelector('.dataview-code-block')).not.toBeNull();
 		});
 
+		it('runs a message holding only a tasks fence as a Tasks query in the agent vault', async () => {
+			renderMessage('```tasks\nnot done\n```\n');
+			await vi.waitFor(
+				() =>
+					expect(window.maestro.dataview.query).toHaveBeenCalledWith(
+						expect.objectContaining({
+							agentId: 'agent-1',
+							filePath: null,
+							source: 'not done',
+							language: 'tasks',
+						})
+					),
+				{ interval: 5 }
+			);
+		});
+
 		it('renders a note (the Document Graph preview) unframed, with `this` bound to it', async () => {
 			const { container, findByText } = renderMessage(FENCE, { filePath: '/vault/Graph.md' });
 			await findByText('Ada Lovelace');

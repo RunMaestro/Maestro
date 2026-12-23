@@ -176,6 +176,8 @@ function setForcedParallelConfig(
 	extraSettings: Record<string, unknown> = {}
 ) {
 	setShortcut('forcedParallelSend', 'Forced Parallel Send', keys, {
+		// recordShortcutUsage records nothing until settings have loaded.
+		settingsLoaded: true,
 		forcedParallelExecution: enabled,
 		...extraSettings,
 	});

@@ -627,7 +627,7 @@ function FlashMobRuntimeCard(p: { theme: Theme; palette: Palette; isOpen: boolea
 					type="button"
 					onClick={() => setExpanded((prev) => !prev)}
 					aria-expanded={expanded}
-					className={`w-full flex items-center justify-between gap-3 text-left ${FOCUS_CLS} rounded`}
+					className={`card-button w-full flex items-center justify-between gap-3 text-left ${FOCUS_CLS} rounded`}
 					style={{ outlineColor: theme.colors.accent }}
 					data-testid="crew-fm-runtime-toggle"
 				>

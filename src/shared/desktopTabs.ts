@@ -13,6 +13,7 @@
  * on this tab", so the tab inherits the agent's value (model / effort) or the
  * global setting (enter-to-send) - it is NOT the same as `false`.
  */
+import type { CodexCyberAccessProgram } from './codexCyberAccess';
 import type { StripTabType, TabStripVisibility } from './tabStripMembership';
 
 export interface DesktopTabEntry {
@@ -62,6 +63,11 @@ export interface DesktopTabEntry {
 	model: string | null;
 	/** Per-tab effort/reasoning override, or null to inherit the agent's effort. */
 	effort: string | null;
+	/**
+	 * Per-tab Codex Cyber Access (Daybreak) override, or null to inherit the
+	 * agent's setting, then its config.toml. Optional: absent means an older desktop.
+	 */
+	cyberAccessProgram?: CodexCyberAccessProgram | null;
 	/** Per-tab send-key override, or null to inherit the `enterToSendAI` setting. */
 	enterToSend: boolean | null;
 	/** Metadata for consumers that need to resolve project ownership and a baseline.
@@ -136,5 +142,11 @@ export interface DesktopStripTabEntry {
 	target: string | null;
 	/** True for the tab its agent has selected in that kind. */
 	active: boolean;
+	/**
+	 * True for the tab its agent is showing, in place of the AI conversation. Not
+	 * the same as `active`: a terminal stays selected after the user leaves it.
+	 * Absent from a desktop that predates it.
+	 */
+	front?: boolean;
 	visibility: TabStripVisibility;
 }

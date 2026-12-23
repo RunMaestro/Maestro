@@ -229,6 +229,9 @@ export const MODAL_PRIORITIES = {
 	/** Recall's actions menu (Cmd+Enter or right-click on a result) */
 	RECALL_ACTIONS: 716,
 
+	/** Tasks: every task in the active agent's vault (Opt+Cmd+K, Dataview) */
+	TASK_BROWSER: 724,
+
 	/** OMP Workbench Background Jobs & Workers drawer (Alt+Meta+Shift+J) */
 	OMP_BACKGROUND_JOBS: 717,
 
@@ -575,6 +578,9 @@ export const MODAL_PRIORITIES = {
 	 * stack cannot act on.
 	 */
 	TABLE_ROW_DETAIL: 110,
+
+	/** The Review tray's tab dropdown (above the file preview that hosts it) */
+	FILE_REVIEW_TAB_MENU: 101,
 
 	/** File preview overlay */
 	FILE_PREVIEW: 100,

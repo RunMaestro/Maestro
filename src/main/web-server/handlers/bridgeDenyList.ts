@@ -71,7 +71,7 @@ const METHODS: Record<string, string> = {
 	groups: 'getAll setAll',
 	harnessControl: 'listPending respond',
 	history:
-		'add clear delete getAll getAllPaginated getCueGroupRuns getFilePath getGraphData getOffsetForTimestamp listSessions reload update updateSessionName',
+		'add clear delete getAll getAllPaginated getCueGroupRuns getFilePath getGraphData getOffsetForTimestamp listSessions listTabNames reload update updateSessionName',
 	images: 'resolve',
 	// The browser records what its user opens and browses, and reads it back for the prompt.
 	journey: 'append path read',

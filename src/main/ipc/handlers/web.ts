@@ -62,7 +62,10 @@ export interface WebHandlerDependencies {
 	createWebServer: (options?: WebServerOptions) => WebServer;
 	settingsStore: SettingsStoreInterface;
 	/** Remote Control (the tunnel). Live off stops it first, as the pill always did. */
-	tunnelManager?: Pick<typeof tunnelManager, 'start' | 'stop' | 'getStatus' | 'onEstablished'>;
+	tunnelManager?: Pick<
+		typeof tunnelManager,
+		'start' | 'stop' | 'getStatus' | 'onEstablished' | 'onStateChanged'
+	>;
 	/** Machine-local store (`maestro-bootstrap`) holding Remote Control's restart memory. */
 	machineLocalStore?: MachineLocalStore;
 }
@@ -509,6 +512,7 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 			getStatus: () =>
 				deps.tunnelManager?.getStatus() ?? { isRunning: false, url: null, error: null },
 			onEstablished: (listener) => deps.tunnelManager?.onEstablished(listener) ?? (() => {}),
+			onStateChanged: (listener) => deps.tunnelManager?.onStateChanged(listener) ?? (() => {}),
 		},
 		// userData, never the synced Storage Location: Remote Control's restart
 		// memory must stay on the machine that turned it on.

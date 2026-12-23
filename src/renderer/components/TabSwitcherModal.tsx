@@ -8,7 +8,8 @@ import { useFocusOnMount } from '../hooks/utils/useFocusAfterRender';
 import { useListNavigation } from '../hooks/keyboard/useListNavigation';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { getContextColor } from '../utils/theme';
-import { formatShortcutKeys } from '../utils/shortcutFormatter';
+import { formatMetaKey } from '../utils/shortcutFormatter';
+import { KeycapLegend } from './ui/Keycap';
 import { formatTokensCompact, formatRelativeTime, formatCost } from '../utils/formatters';
 import {
 	calculateContextDisplay,
@@ -822,7 +823,14 @@ export function TabSwitcherModal({
 							{filteredItems.length}{' '}
 							{viewMode === 'open' ? 'tabs' : viewMode === 'starred' ? 'starred' : 'sessions'}
 						</span>
-						<span>{`↑↓ navigate • Enter select • ${formatShortcutKeys(['Meta'])}1-9 quick select`}</span>
+						<KeycapLegend
+							theme={theme}
+							items={[
+								{ keys: ['↑', '↓'], label: 'navigate' },
+								{ keys: ['↩'], label: 'select' },
+								{ keys: [formatMetaKey(), '1-9'], label: 'quick select' },
+							]}
+						/>
 					</div>
 				)
 			}

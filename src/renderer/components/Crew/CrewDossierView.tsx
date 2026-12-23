@@ -1844,7 +1844,7 @@ export function CrewDossierView({
 											<div className="flex flex-wrap items-center gap-1.5 text-2xs">
 												{item.taskTitle && (
 													<span
-														className="px-1.5 py-0.5 rounded border"
+														className="truncate min-w-0 max-w-full px-1.5 py-0.5 rounded border"
 														style={{
 															backgroundColor: theme.colors.bgSidebar,
 															borderColor: theme.colors.border,

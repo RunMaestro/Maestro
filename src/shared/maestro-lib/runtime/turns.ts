@@ -63,6 +63,7 @@ import type {
 	TurnSendReceipt,
 	TurnsApi,
 	Unsubscribe,
+	QueuedTurnSettingsWire,
 } from '../client/types';
 import {
 	normalizeOriginHost,
@@ -211,8 +212,8 @@ interface TurnItem extends QueueItem {
 	/** The decoded bytes of `images` together, recorded at admission, for a merge's bounds. */
 	imageBytes?: number;
 	queuedAt: number;
-	/** Model and effort at the moment it was queued (a model change before it runs must not relabel it). */
-	turnSettings: { model?: string; effort?: string };
+	/** The settings at the moment it was queued (a model change before it runs must not relabel it). */
+	turnSettings: QueuedTurnSettingsWire;
 	/**
 	 * The provider those settings were chosen on. A model name means nothing to another provider,
 	 * so a message still queued when the agent switches runs with the new provider's settings.
@@ -1205,6 +1206,13 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 			turnSettings: {
 				model: overrides?.model ?? tab.customModel ?? agent.customModel,
 				effort: overrides?.effort ?? tab.customEffort ?? agent.customEffort,
+				...(agent.toolType === 'codex' && {
+					cyberAccessProgram:
+						overrides?.cyberAccessProgram ??
+						tab.cyberAccessProgram ??
+						agent.cyberAccessProgram ??
+						null,
+				}),
 			},
 			settingsProvider: agent.toolType,
 		};

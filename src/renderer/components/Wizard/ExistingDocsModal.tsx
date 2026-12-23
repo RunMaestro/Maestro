@@ -124,7 +124,7 @@ export function ExistingDocsModal({
 					ref={continueButtonRef}
 					onClick={onContinue}
 					disabled={isDeleting}
-					className="w-full p-4 rounded-lg border text-left transition-all hover:scale-[1.01] focus:outline-none focus:ring-2 focus:ring-offset-2"
+					className="card-button w-full p-4 rounded-lg border text-left transition-all hover:scale-[1.01] focus:outline-none focus:ring-2 focus:ring-offset-2"
 					style={{
 						backgroundColor: theme.colors.bgMain,
 						borderColor: theme.colors.accent,
@@ -163,7 +163,7 @@ export function ExistingDocsModal({
 				<button
 					onClick={handleStartFresh}
 					disabled={isDeleting}
-					className="w-full p-4 rounded-lg border text-left transition-all hover:scale-[1.01] focus:outline-none focus:ring-2 focus:ring-offset-2"
+					className="card-button w-full p-4 rounded-lg border text-left transition-all hover:scale-[1.01] focus:outline-none focus:ring-2 focus:ring-offset-2"
 					style={{
 						backgroundColor: theme.colors.bgMain,
 						borderColor: theme.colors.border,

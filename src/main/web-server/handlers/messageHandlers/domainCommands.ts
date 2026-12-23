@@ -22,6 +22,11 @@ import {
 	parseMessageDeleteRequest,
 } from '../../../../shared/messageDeletion';
 import { parseRecallCommandRequest } from '../../../../shared/recallCommands';
+import {
+	SESSION_REFRESH_COMMAND,
+	SESSION_REFRESH_RESULT,
+	parseSessionRefreshRequest,
+} from '../../../../shared/sessionRefresh';
 import { parseSnoozeCommandRequest } from '../../../../shared/snoozeCommands';
 import { parseThroughputGaugeCommandRequest } from '../../../../shared/throughputGaugeCommands';
 import { parseWindowCommandRequest } from '../../../../shared/windowCommands';
@@ -54,13 +59,13 @@ export const DOMAIN_COMMAND_HANDLERS: Record<string, MessageHandlerFn> = {
 		resultType: 'recall_command_result',
 		parse: parseRecallCommandRequest,
 		callbackKey: 'recallCommand',
-		notConfiguredError: 'Recall is not configured',
-		errorLabel: 'Recall',
-		getSessionId: (request) => (request.action === 'open' ? request.agentId : undefined),
+		notConfiguredError: 'Search is not configured',
+		errorLabel: 'Search command',
+		getSessionId: (request) => (request.action === 'search' ? undefined : request.agentId),
 		logLine: (request) =>
 			request.action === 'search'
-				? `[Web] Received recall_command: action=search, agents=${request.agentIds?.length ?? 'all'}, limit=${request.limit ?? '-'}`
-				: `[Web] Received recall_command: action=open, session=${request.agentId}, tab=${request.tabId}`,
+				? `[Web] Received recall_command: action=search, agents=${request.agentIds?.length ?? 'all'}, scope=${request.scope ?? 'all'}, limit=${request.limit ?? '-'}`
+				: `[Web] Received recall_command: action=${request.action}, session=${request.agentId}, tab=${request.action === 'open' ? request.tabId : request.tab}`,
 	}),
 
 	message_pin_command: createDomainCommandHandler({
@@ -83,6 +88,17 @@ export const DOMAIN_COMMAND_HANDLERS: Record<string, MessageHandlerFn> = {
 		getSessionId: (request) => request.sessionId,
 		logLine: (request) =>
 			`[Web] Received delete_message: session=${request.sessionId}, tab=${request.tabId}`,
+	}),
+
+	[SESSION_REFRESH_COMMAND]: createDomainCommandHandler({
+		resultType: SESSION_REFRESH_RESULT,
+		parse: parseSessionRefreshRequest,
+		callbackKey: 'refreshSession',
+		notConfiguredError: 'Refreshing sessions is not configured',
+		errorLabel: 'Session',
+		getSessionId: (request) => request.sessionId,
+		logLine: (request) =>
+			`[Web] Received refresh_session: session=${request.sessionId}, tab=${request.tabId}`,
 	}),
 
 	// `maestro-cli drafts`. The drafts live in the renderer, so this hop only validates:

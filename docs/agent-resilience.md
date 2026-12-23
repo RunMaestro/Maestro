@@ -82,6 +82,12 @@ A turn does not have to be typed to be covered. Prompts that arrive from `maestr
 
 This matters more for automation than for interactive use: when a scheduled pipeline hits a quota wall at 3am, nobody is watching to press **Try now**.
 
+## When two turns meet in one conversation
+
+A message can reach Claude Code while another turn is still writing the same conversation, for example when you send two messages in quick succession. Claude Code would then answer the wrong prompt, so Maestro stops the new turn before Claude acts on it.
+
+Maestro then sends the message again after 2 seconds. If the other turn is still running, it tries again after 5 seconds, then 15 seconds, and then uses the availability backoff. The card reads _Conversation busy_, and only that tab waits. This follows the **Retry on availability errors** switch.
+
 ## After the computer sleeps
 
 A turn can wait on the provider when the computer goes to sleep. On wake, its connection to the provider is often dead, but the provider CLI does not know it. The turn then stays silent, and the tab shows **Thinking** with no end.

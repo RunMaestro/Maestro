@@ -1,9 +1,16 @@
 import { prepareSessionForPersistence } from '../utils/useDebouncedPersistence';
 import type { PianolaNewTabControl } from '../../../shared/pianola/pianola-dispatch';
 import { dispatchToastClickAction } from '../../services/toastClickActions';
-import { jumpToAgent } from '../../services/agentNavigation';
+import {
+	dismissAgentCover,
+	jumpToAgent,
+	revealAgentInSidebar,
+} from '../../services/agentNavigation';
+import { standaloneAiTabIds } from '../../../shared/tabStripMembership';
 import { startNotificationHistorySync } from '../../stores/notificationStore';
 import { performNotificationInboxAction } from '../../services/notificationInbox';
+import { lastLogTimestamp, toSessionHistoryMessages } from '../../../shared/sessionHistoryMessages';
+import { getLiveSessionsSnapshot } from '../session/useLiveSessions';
 import { useEffect, useRef } from 'react';
 import { flushSync } from 'react-dom';
 import type { Session, ThinkingMode, QueuedItem, CustomAICommand } from '../../types';
@@ -23,6 +30,7 @@ import {
 	reopenClosedAiTabById,
 	hasActiveWizard,
 	isAwaitingComeHome,
+	moveUnifiedTabToTarget,
 	resolveQueuedItemTarget,
 	syncAgentStateToTabs,
 	visibleAiTabs,
@@ -66,6 +74,7 @@ import {
 import { runRemoteRecallCommand } from '../../services/recall';
 import { runRemoteMessagePinCommand } from '../../services/messagePins';
 import { runRemoteDeleteMessage } from '../../services/messageDeletion';
+import { runRemoteSessionRefresh } from '../../services/ompSessionImporter';
 import { runRemoteThroughputGaugeCommand } from '../../services/throughputGaugeCommands';
 import { answerSteeringCommand } from '../../services/autoRunSteering';
 import { runRemoteAutoRunProgrammeCommand } from '../../services/autoRunProgramme';
@@ -80,8 +89,10 @@ import { runRemoteAccountCommand } from '../../services/agentAccountCommands';
 import { runRemoteChatShellCommand } from '../../services/remoteShellCommand';
 import { recordAgentDelegation } from '../../services/agentDelegation';
 import { requestFileTreeRefresh } from '../../utils/fileTreeRefresh';
-import { setTabStarred } from '../../services/tabStar';
+import { setTabStarredAndConfirm } from '../../services/tabStar';
 import { resolveTurnProvider } from '../../../shared/maestro-lib/agents/providerSwap';
+import type { StarTabResult } from '../../../shared/starTab';
+import type { ReorderTabResult } from '../../../shared/reorderTab';
 import { formatLogsForClipboard } from '../../utils/contextExtractor';
 import { messagesToLogEntries } from '../../components/AgentSessionsBrowser/utils/messagesToLogEntries';
 import type { SessionMessage } from '../agent/useSessionViewer';
@@ -94,7 +105,8 @@ import {
 	isConcertoStageOpen,
 	useMovementStore,
 } from '../../stores/movementStore';
-import { openUiSurface } from '../../utils/openUiSurface';
+import { openUiSurfaceAndConfirm } from '../../utils/openUiSurface';
+import type { OpenSurfaceResult } from '../../../shared/uiSurfaces';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { steerQueuedItem } from '../../services/chatSteering';
 import { interruptTurn } from '../../services/turnInterrupt';
@@ -746,7 +758,8 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				background?: boolean,
 				mentionRouting?: MentionRouting,
 				receiptChannel?: string,
-				pianolaDispatchId?: string
+				pianolaDispatchId?: string,
+				ifLastMessageId?: string
 			) => {
 				// Delivery receipt for the web server's `executeCommand` promise.
 				// Every early return below must answer it, or the caller waits out
@@ -849,6 +862,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 							mentionRouting,
 							receiptChannel,
 							pianolaDispatchId,
+							ifLastMessageId,
 						},
 					})
 				);
@@ -945,8 +959,11 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					return;
 				}
 
-				// Switch to the session (same as clicking in SessionList)
+				// Switch to the session (same as clicking in SessionList), with nothing
+				// left drawn over it and its row on screen.
+				dismissAgentCover();
 				setActiveSessionId(sessionId);
+				revealAgentInSidebar(session);
 
 				// If tabId provided, also switch to that tab
 				if (tabId) {
@@ -1731,16 +1748,15 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				);
 			}
 		);
-		// Handle remote star tab from web interface
+		// Handle a remote star / unstar (`maestro-cli tab star`). A round trip:
+		// the caller is told whether the star took, so a tab the desktop would
+		// not offer Star on (no provider session yet) is refused out loud
+		// instead of being dropped after the CLI already printed a check.
 		const unsubscribeStarTab = window.maestro.process.onRemoteStarTab(
-			(sessionId: string, tabId: string, starred: boolean) => {
-				const session = sessionsRef.current.find((s) => s.id === sessionId);
-				const tab = session?.aiTabs.find((t) => t.id === tabId);
-				if (!session || !tab?.agentSessionId) return;
-
-				// The desktop star's own write: a hosted agent's host gets it too, so the
-				// next sync does not draw the tab unstarred again.
-				setTabStarred(sessionId, tabId, starred);
+			async (sessionId: string, tabId: string, starred: boolean, responseChannel: string) => {
+				const reply = (result: StarTabResult) =>
+					window.maestro.process.sendRemoteStarTabResponse(responseChannel, result);
+				reply(await setTabStarredAndConfirm(sessionId, tabId, starred));
 			}
 		);
 
@@ -1789,6 +1805,12 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				(request) => runRemoteDeleteMessage(request),
 				logRpcFailure('Message delete failed')
 			),
+			bindRemoteRpc(
+				proc.onRemoteRefreshSession,
+				proc.sendRemoteRefreshSessionResponse,
+				(request) => runRemoteSessionRefresh(request),
+				logRpcFailure('Session refresh failed')
+			),
 			proc.onRemoteSummarizeContext(forwardTabContextOp(proc.sendRemoteSummarizeContextResponse)),
 			proc.onRemoteMergeContext(forwardTabContextOp(proc.sendRemoteMergeContextResponse)),
 			proc.onRemoteTransferContext(forwardTabContextOp(proc.sendRemoteTransferContextResponse)),
@@ -1814,14 +1836,28 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 
 		// Handle remote reorder tab from web interface
 		const unsubscribeReorderTab = window.maestro.process.onRemoteReorderTab(
-			(sessionId: string, fromIndex: number, toIndex: number) => {
-				updateSessionWith(sessionId, (s) => {
-					if (!s.aiTabs) return s;
-					const tabs = [...s.aiTabs];
-					const [movedTab] = tabs.splice(fromIndex, 1);
-					tabs.splice(toIndex, 0, movedTab);
-					return { ...s, aiTabs: tabs };
-				});
+			(sessionId: string, tabId: string, toIndex: number, responseChannel: string) => {
+				const reply = (result: ReorderTabResult) =>
+					window.maestro.process.sendRemoteReorderTabResponse(responseChannel, result);
+				const session = sessionsRef.current.find((s) => s.id === sessionId);
+				if (!session?.aiTabs.some((t) => t.id === tabId)) {
+					reply({ success: false, error: `Tab not found: ${tabId}` });
+					return;
+				}
+				// The strip draws `unifiedTabOrder`, so both places are read from it and
+				// never from `aiTabs`.
+				const drawn = standaloneAiTabIds(session);
+				const fromIndex = drawn.indexOf(tabId);
+				if (fromIndex < 0) {
+					reply({
+						success: false,
+						error: `Tab ${tabId} has no place of its own in the tab bar (it is hidden or tiled into a group)`,
+					});
+					return;
+				}
+				const landing = Math.min(toIndex, drawn.length - 1);
+				updateSessionWith(sessionId, (s) => moveUnifiedTabToTarget(s, tabId, drawn[landing]));
+				reply({ success: true, fromIndex, toIndex: landing });
 			}
 		);
 
@@ -2176,6 +2212,26 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			}
 		);
 
+		// Live transcript read for the CLI (`session show`). The persisted store
+		// trails this one by the save debounce, so main asks here first. Live
+		// agents only, as in main's own read: a dormant Pianola's tab is not found.
+		const unsubscribeReadTabHistory = window.maestro.process.onRemoteReadTabHistory(
+			(tabId, options) => {
+				for (const session of getLiveSessionsSnapshot()) {
+					const tab = session.aiTabs?.find((t) => t.id === tabId);
+					if (!tab) continue;
+					return {
+						agentId: session.id,
+						agentSessionId: tab.agentSessionId ?? null,
+						projectPath: session.cwd,
+						messages: toSessionHistoryMessages(tabId, tab.logs, options),
+						lastTimestamp: lastLogTimestamp(tab.logs),
+					};
+				}
+				return null;
+			}
+		);
+
 		const unsubscribeQueueRpcs: Unsubscribe[] = [
 			bindRemoteRpc(
 				proc.onRemoteListQueue,
@@ -2294,6 +2350,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			unsubscribeReorderTab();
 			unsubscribeToggleBookmark();
 			unsubscribeEnqueueCommand();
+			unsubscribeReadTabHistory();
 			for (const unsub of unsubscribeRpcCommands) unsub?.();
 			for (const unsub of unsubscribeQueueRpcs) unsub?.();
 		};
@@ -2317,8 +2374,20 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			),
 			...(proc ? IPC_EVENT_BRIDGES.map((bind) => bind(proc)) : []),
 			proc?.onRemoteNotificationInbox?.(performNotificationInboxAction),
-			proc?.onRemoteOpenModal?.((payload) =>
-				openUiSurface(payload.surface, payload.tab, payload.params)
+			// `maestro-cli open`. The caller often cannot see the screen, so it is told
+			// what happened, not that the request arrived.
+			bindRemoteRpc(
+				proc?.onRemoteOpenModal,
+				proc?.sendRemoteOpenModalResponse,
+				async (payload): Promise<OpenSurfaceResult> => {
+					const { ok, error } = await openUiSurfaceAndConfirm(
+						payload.surface,
+						payload.tab,
+						payload.params
+					);
+					return { success: ok, error };
+				},
+				logRpcFailure('Open surface failed')
 			),
 			proc?.onRemoteRefreshFileTree?.((sessionId: string) => requestFileTreeRefresh(sessionId)),
 			proc?.onRemoteNotifyCenterFlash?.((params) =>

@@ -178,6 +178,9 @@ const MAESTRO_P_FAILURE_TEXT: Record<string, string> = {
 	// 5
 	first_byte_timeout:
 		'Claude Code started but never began the turn after the prompt was sent. A startup prompt may have swallowed it. Send the message again.',
+	// 129, 130 or 143. A stop Maestro asked for never reaches this text.
+	interrupted:
+		'Claude Code was ended by an outside signal before the turn finished. A common cause is a broad kill command (`pkill -f <word>`) run by another agent or a person. Send a message to continue.',
 	// 6
 	prompt_truncated:
 		'The terminal dropped part of the prompt on its way into Claude Code, so Maestro stopped the turn before Claude acted on it. Send the message again.',
@@ -209,9 +212,11 @@ function lastScreenOf(obj: Record<string, unknown>): { failureScreen?: string } 
 
 /**
  * maestro-p failure codes that a plain resend fixes: the turn stalled on the
- * wire (`timeout`) or never got going on a busy host (`ready_timeout`,
- * `first_byte_timeout`). Typed `network_error`, which Agent Resilience resends
- * on its availability backoff, so the user is not left to press Send again
+ * wire (`timeout`), never got going on a busy host (`ready_timeout`,
+ * `first_byte_timeout`), or met another turn still writing the same session
+ * (`prompt_replaced`). Typed `network_error`, which Agent Resilience resends
+ * on its availability backoff (a collision within seconds, see
+ * `sessionCollisionDelayMs()`), so the user is not left to press Send again
  * themselves. The resend resumes the same provider session, so work the stalled
  * turn already finished is in the transcript the model reads.
  *
@@ -222,6 +227,7 @@ const MAESTRO_P_TRANSIENT_FAILURES: ReadonlySet<string> = new Set([
 	'timeout',
 	'ready_timeout',
 	'first_byte_timeout',
+	'prompt_replaced',
 ]);
 
 /** True when a message came from a Task subagent rather than the main transcript. */

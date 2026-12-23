@@ -72,8 +72,8 @@ class MockWebServer {
 		this.messageHandler.setCallbacks({
 			getSessionDetail: () => ({ state: 'idle', inputMode: 'ai', agentSessionId: 'claude-123' }),
 			executeCommand: async (sessionId, command, inputMode) => {
-				if (!this.executeCommandCallback) return false;
-				return this.executeCommandCallback(sessionId, command, inputMode);
+				if (!this.executeCommandCallback) return { accepted: false };
+				return { accepted: await this.executeCommandCallback(sessionId, command, inputMode) };
 			},
 			switchMode: async (sessionId, mode) => {
 				if (!this.switchModeCallback) return false;

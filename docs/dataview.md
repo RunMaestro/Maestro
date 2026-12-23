@@ -49,7 +49,7 @@ Results behave like the rest of the preview:
 Dataview renders wherever Maestro shows markdown that belongs to an agent:
 
 - **Notes:** File Preview (both the rich and the fast renderer), the Auto Run document preview, and the Document Graph preview. `this` is the note.
-- **Messages:** agent chat, queued messages, History details, Recall, Group Chat replies, the Thought Stream, Quick Chat, the memory viewer, and cadenzas. A query runs in the vault of that agent's working directory. A message is not a note, so `this` is empty there and `dv.current()` is `undefined`. The result sits in a frame with **Result** and **Source** buttons, so the query an agent shows you is one click away. A fence that is still streaming in stays code until it closes, and an inline `` `= ...` `` with no answer stays code.
+- **Messages:** agent chat, queued messages, History details, Search, Group Chat replies, the Thought Stream, Quick Chat, the memory viewer, and cadenzas. A query runs in the vault of that agent's working directory. A message is not a note, so `this` is empty there and `dv.current()` is `undefined`. The result sits in a frame with **Result** and **Source** buttons, so the query an agent shows you is one click away. A fence that is still streaming in stays code until it closes, and an inline `` `= ...` `` with no answer stays code.
 
 A message can quote text from anywhere, so it gets less trust than your notes. A DataviewJS script in a message always waits for **Run once**, even in a trusted vault. An image from the web in the result of a message's query shows as a link, so a query cannot send vault text out in an image address. Quick Chat and the floating cadenza window cannot run scripts and show them as code.
 
@@ -87,6 +87,19 @@ A query runs against the vault the note sits in:
 Maestro indexes every markdown file under the root, except files in dot folders (`.git`, `.obsidian`, and the like) and `node_modules`. Notes larger than 2 MB keep their `file.*` fields but are not read. The first index of a vault takes a moment; after that Maestro keeps a cache on disk, so reopening a vault shows results at once and catches up in the background.
 
 Agents on an [SSH remote](./ssh-remote-execution) work too. Their vault is indexed over SSH and checked for changes every 30 seconds instead of being watched. An index nobody has used for 10 minutes closes.
+
+## Tasks browser
+
+The **Tasks** window lists every task in the active agent's vault, so you can review and tick off work without writing a query. Open it with <kbd>Opt</kbd>+<kbd>Cmd</kbd>+<kbd>K</kbd>, from the command palette (**Tasks**), or from the hamburger menu (**Tasks**). It is part of the Dataview feature and appears only while Dataview is on.
+
+- **Status** chips: **Open** (the default), **Done**, or **All**.
+- **Due**: any time, overdue, due today, due this week, due later, or no due date.
+- **Search box**, **Path contains**, and **Tag**: narrow by the task's text, the note's path, or a tag.
+- **Group by** file, folder, or due date, and **Sort by** due date, priority, or file path.
+
+Tick a box to complete the task in its note. Click a note link to open the note in a tab. The list refreshes when the vault changes. Your filter choices are kept for the next time you open it, and the window remembers its size.
+
+The window builds a `tasks` query from your filters. The copy button in the search row copies it as a `tasks` block you can paste into a note.
 
 ## DataviewJS
 
@@ -126,6 +139,11 @@ Every result the preview shows is available from `maestro-cli`, with the app run
 ```bash
 # Run every dataview and tasks block in a note (one table per block)
 maestro-cli dataview query "People/Ada Lovelace.md"
+
+# List the tasks in an agent's vault, with the Tasks window's filters
+maestro-cli dataview tasks --due overdue --sort priority
+maestro-cli dataview tasks --status all --tag '#work' --json
+maestro-cli dataview tasks --search invoice --print-query   # print the tasks block, run nothing
 
 # Run an ad-hoc query, or an inline expression, with `this` bound to the note
 maestro-cli dataview eval notes/today.md 'LIST FROM #meeting'

@@ -1,19 +1,27 @@
 /**
  * The printed programme of a finished Auto Run, one run at a time.
  *
- * Opened only on request: "View programme" on the finished notice, the same
- * button on the run's History entry, or "Show last Auto Run programme" in the
- * command palette (and its hotkey). It never opens by itself.
+ * It opens by itself when a run finishes, but only while the user is on the
+ * agent that ran it (`useAutoRunReviewAutoOpen()`), and on request from any
+ * agent: "View programme" on the finished notice, the same button on the run's
+ * History entry, or "Show last Auto Run programme" in the command palette (and
+ * its hotkey).
  *
- * It is a view over the review queue (`autoRunReviewStore`): when several runs
- * finished, the strip at the top says "Auto Run 2 of 5" and steps through them
- * (the arrows, or Left / Right), Dismiss takes the run on screen out of the
- * queue and shows the next, and Dismiss all empties it. A run that finishes
- * while the modal is open joins the queue; the counter grows and the run on
+ * It is a view over the review queue (`autoRunReviewStore`), one agent at a
+ * time: when that agent finished several runs, the strip at the top says
+ * "Auto Run 2 of 5" and steps through them (the arrows, or Left / Right),
+ * Dismiss takes the run on screen out of the queue and shows the agent's next,
+ * and Dismiss all clears the agent's runs. A run of the same agent that
+ * finishes while the modal is open joins; the counter grows and the run on
  * screen stays. Escape and the X close the modal and keep the queue.
  *
- * Set as the playbill on runmaestro.ai: cream card stock, a mono kicker over
- * the title, a double rule, the running order with leader dots, then the
+ * "Don't show this again" at the foot stops it opening by itself
+ * (`autoRunProgrammeAutoOpen`). The sheet stays up and the same spot then says
+ * where to turn it back on, with a button that does.
+ *
+ * Set as the playbill on runmaestro.ai: cream card stock under a status banner
+ * (complete, stopped with tasks left, aborted) naming the agent, a mono kicker
+ * over the title, a double rule, the running order with leader dots, then the
  * Programme Notes. The sheet is drawn in the DOM here and on a canvas by
  * `programmeImage.ts` ("Save as image"); both read the one `AutoRunProgramme`
  * model, so the saved image and the screen say the same thing.
@@ -21,8 +29,13 @@
 
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import { X } from 'lucide-react';
-import type { AutoRunProgramme } from '../../../shared/autoRunProgramme';
 import {
+	programmeAgentLine,
+	programmeHeadline,
+	type AutoRunProgramme,
+} from '../../../shared/autoRunProgramme';
+import {
+	agentReviews,
 	canStepReview,
 	currentReview,
 	reviewCounterText,
@@ -41,20 +54,26 @@ import {
 	stepAutoRunReview,
 } from '../../services/autoRunProgramme';
 import { useAutoRunReviewStore } from '../../stores/autoRunReviewStore';
+import { useSettingsStore } from '../../stores/settingsStore';
 import type { Theme } from '../../types';
 import { isTextEntryTarget } from '../../utils/messageScrollNavigation';
 import { GhostIconButton } from '../ui/GhostIconButton';
 import { Modal } from '../ui/Modal';
 import { Pager } from '../ui/Pager';
+import { ScrollingText } from '../ui/ScrollingText';
 import { TheatreButton } from '../ui/TheatreButton';
 import {
+	PROGRAMME_BANNER_FILLS,
 	PROGRAMME_COLOPHON,
 	PROGRAMME_COLORS as C,
 	PROGRAMME_KICKER,
 	PROGRAMME_MONO,
 	PROGRAMME_NOTES_HEADING,
 	PROGRAMME_SERIF,
+	PROGRAMME_SMALL_CAPS_TRACKING,
 	PROGRAMME_STAGE_ART,
+	PROGRAMME_STRONG_WEIGHT,
+	PROGRAMME_TEXT_WEIGHT,
 	programmeFooter,
 	programmeSubLine,
 } from './programmeStyle';
@@ -65,12 +84,18 @@ export interface AutoRunProgrammeModalProps {
 
 /** Acts shown before the sheet scrolls: it fits a 1440x900 window up to here. */
 const ACTS_BEFORE_SCROLL = 8;
-const ACT_ROW_HEIGHT = 34;
-/** Everything on the sheet but the act rows and the notes. */
-const SHEET_CHROME_HEIGHT = 500;
+const ACT_ROW_HEIGHT = 36;
+/** Acts the running order keeps in view however small the window: the stage art gives way first. */
+const ACTS_ALWAYS_SHOWN = 3;
+/** The stage art strip under the banner; it shrinks to nothing before the acts do. */
+const STAGE_ART_HEIGHT = 64;
+/** Everything on the sheet but the act rows and the notes: banner, art, head, footer, buttons. */
+const SHEET_CHROME_HEIGHT = 600;
+/** Smallest sheet: the banner, the head, three acts and the footer still fit. */
+const MIN_SHEET_HEIGHT = 590;
 /** Room the notes take, estimated before they render: a heading and a few lines per passage. */
 const NOTES_HEADING_HEIGHT = 44;
-const NOTE_PASSAGE_HEIGHT = 58;
+const NOTE_PASSAGE_HEIGHT = 122;
 
 function defaultHeight(programme: AutoRunProgramme | undefined): number {
 	if (!programme) return 640;
@@ -81,28 +106,28 @@ function defaultHeight(programme: AutoRunProgramme | undefined): number {
 			: 0;
 	const wanted = SHEET_CHROME_HEIGHT + rows * ACT_ROW_HEIGHT + notes;
 	const available = typeof window === 'undefined' ? wanted : window.innerHeight - 64;
-	return Math.max(440, Math.min(wanted, available));
+	return Math.max(MIN_SHEET_HEIGHT, Math.min(wanted, available));
 }
 
 const serif: CSSProperties = { fontFamily: PROGRAMME_SERIF };
-/** The playbill's small print: mono capitals, widely spaced. */
-const smallCaps = (spacing = '0.35em'): CSSProperties => ({
+/** The playbill's small print: mono capitals, lightly tracked so they still read. */
+const smallCaps = (fontSize = 13): CSSProperties => ({
 	fontFamily: PROGRAMME_MONO,
-	fontSize: 10,
-	letterSpacing: spacing,
+	fontSize,
+	fontWeight: PROGRAMME_STRONG_WEIGHT,
+	letterSpacing: `${PROGRAMME_SMALL_CAPS_TRACKING}em`,
 	textTransform: 'uppercase',
 	color: C.inkSoft,
 });
 
-/** Card stock: a sheen at the top, a faint laid line, and a deeper tone at the edge. */
+/** Card stock: a sheen at the top and a deeper tone at the edge. No texture under the type. */
 const PAPER_BACKGROUND = [
 	'radial-gradient(ellipse 120% 80% at 50% 0%, rgba(255, 255, 255, 0.35), transparent 60%)',
-	'repeating-linear-gradient(0deg, rgba(42, 20, 64, 0.025) 0 1px, transparent 1px 4px)',
 	`linear-gradient(90deg, ${C.paper}, ${C.paper} 70%, ${C.paperDeep})`,
 ].join(', ');
 
-/** A small-caps text control on the review strip (Dismiss, Dismiss all). */
-function StripButton({
+/** A small-caps text control on the sheet (Dismiss, Dismiss all, Don't show this again). */
+function TextButton({
 	onClick,
 	children,
 	testId,
@@ -116,7 +141,7 @@ function StripButton({
 			type="button"
 			onClick={onClick}
 			className="hover:underline focus-visible:underline outline-none"
-			style={{ ...smallCaps('0.25em'), color: C.ink }}
+			style={{ ...smallCaps(), color: C.ink }}
 			data-testid={testId}
 		>
 			{children}
@@ -129,7 +154,8 @@ export function AutoRunProgrammeModal({ theme }: AutoRunProgrammeModalProps) {
 	const programmes = useAutoRunReviewStore((state) => state.programmes);
 	const review = currentReview(queue);
 	const programme = review ? programmes[review.entryId] : undefined;
-	const total = queue.reviews.length;
+	// The review steps through the runs of the agent on screen only.
+	const total = review ? agentReviews(queue, review.sessionId).length : 0;
 	const [unreadableId, setUnreadableId] = useState<string | null>(null);
 
 	// A queued run whose programme was not built at its finish (or whose build
@@ -178,15 +204,22 @@ export function AutoRunProgrammeModal({ theme }: AutoRunProgrammeModalProps) {
 			showHeader={false}
 			portal
 			resizeKey="autoRunProgramme"
-			defaultSize={{ width: 640, height: defaultHeight(programme) }}
-			minSize={{ width: 520, height: 440 }}
+			defaultSize={{ width: 700, height: defaultHeight(programme) }}
+			minSize={{ width: 520, height: MIN_SHEET_HEIGHT }}
 			cardClassName="rounded-md select-none overflow-hidden"
 			contentClassName="flex-1 flex flex-col min-h-0 overflow-hidden"
 			testId="auto-run-programme-modal"
 		>
 			<div
 				className="relative flex-1 flex flex-col min-h-0 p-2.5"
-				style={{ background: PAPER_BACKGROUND, color: C.ink, ...serif }}
+				style={{
+					background: PAPER_BACKGROUND,
+					color: C.ink,
+					fontWeight: PROGRAMME_TEXT_WEIGHT,
+					// Gelasio's default digits dip below the line; these stand level.
+					fontVariantNumeric: 'lining-nums',
+					...serif,
+				}}
 			>
 				<GhostIconButton
 					onClick={closeAutoRunReview}
@@ -224,26 +257,26 @@ export function AutoRunProgrammeModal({ theme }: AutoRunProgrammeModalProps) {
 										canGoPrev={canStepReview(queue, 'prev')}
 										canGoNext={canStepReview(queue, 'next')}
 										colors={{ text: C.ink, dim: C.inkSoft }}
-										labelStyle={{ ...smallCaps('0.25em'), color: C.ink }}
+										labelStyle={{ ...smallCaps(13), color: C.ink }}
 										testId="auto-run-programme-pager"
 									/>
 								) : (
 									<span />
 								)}
 								<div className="flex items-center gap-4">
-									<StripButton
+									<TextButton
 										onClick={() => dismissAutoRunReview(review.entryId)}
 										testId="auto-run-programme-dismiss"
 									>
 										Dismiss
-									</StripButton>
+									</TextButton>
 									{total > 1 && (
-										<StripButton
-											onClick={dismissAllAutoRunReviews}
+										<TextButton
+											onClick={() => dismissAllAutoRunReviews({ sessionId: review.sessionId })}
 											testId="auto-run-programme-dismiss-all"
 										>
 											Dismiss all
-										</StripButton>
+										</TextButton>
 									)}
 								</div>
 							</div>
@@ -301,32 +334,36 @@ function ProgrammeSheet({ programme }: { programme: AutoRunProgramme }) {
 
 	return (
 		<>
+			<ProgrammeBanner programme={programme} />
+
+			{/* A band of the stage: it gives up its height before the running order does. */}
 			<img
 				src={PROGRAMME_STAGE_ART}
 				alt=""
 				aria-hidden="true"
 				draggable={false}
-				className="w-full shrink-0 object-cover rounded-sm"
-				style={{ height: 116, border: `1px solid ${C.rule}` }}
+				className="w-full object-cover rounded-sm mt-2"
+				style={{ flex: `0 1 ${STAGE_ART_HEIGHT}px`, minHeight: 0, border: `1px solid ${C.rule}` }}
+				data-testid="auto-run-programme-stage"
 			/>
 
 			{/* The head: kicker, title, sub line, over a double rule. */}
-			<header className="shrink-0 text-center mt-4 relative pb-3 mb-3">
+			<header className="shrink-0 text-center mt-3 relative pb-3 mb-3">
 				<p style={smallCaps()}>{PROGRAMME_KICKER}</p>
 				<h2
-					className="mt-1.5 mb-1 truncate select-text"
+					className="mt-1.5 mb-1 select-text"
 					style={{
 						fontSize: 30,
+						fontWeight: PROGRAMME_STRONG_WEIGHT,
 						lineHeight: 1.15,
 						letterSpacing: '0.04em',
 						textTransform: 'uppercase',
 						color: C.ink,
 					}}
-					title={programme.title}
 				>
-					{programme.title}
+					<ScrollingText text={programme.title} />
 				</h2>
-				<p style={smallCaps('0.3em')}>{programmeSubLine(programme)}</p>
+				<p style={smallCaps(13)}>{programmeSubLine(programme)}</p>
 				<div
 					aria-hidden="true"
 					className="absolute left-0 right-0 bottom-0"
@@ -339,7 +376,13 @@ function ProgrammeSheet({ programme }: { programme: AutoRunProgramme }) {
 				/>
 			</header>
 
-			<div className="flex-1 min-h-0 overflow-y-auto select-text pr-1">
+			<div
+				className="flex-1 overflow-y-auto select-text pr-1"
+				style={{
+					minHeight: Math.min(programme.acts.length, ACTS_ALWAYS_SHOWN) * ACT_ROW_HEIGHT + 4,
+				}}
+				data-testid="auto-run-programme-acts"
+			>
 				{/* The running order. */}
 				<ol aria-label="Acts" className="mt-1">
 					{programme.acts.map((act) => (
@@ -349,10 +392,10 @@ function ProgrammeSheet({ programme }: { programme: AutoRunProgramme }) {
 							style={{ height: ACT_ROW_HEIGHT, paddingTop: 8 }}
 							title={act.document}
 						>
-							<span className="shrink-0 w-8" style={{ ...smallCaps('0.15em'), fontSize: 11 }}>
+							<span className="shrink-0 w-9" style={smallCaps(13)}>
 								{act.numeral}
 							</span>
-							<span className="min-w-0 truncate" style={{ fontSize: 17, flex: '0 1 auto' }}>
+							<span className="min-w-0 truncate" style={{ fontSize: 18, flex: '0 1 auto' }}>
 								{act.name}
 							</span>
 							<span
@@ -365,7 +408,7 @@ function ProgrammeSheet({ programme }: { programme: AutoRunProgramme }) {
 							/>
 							<span
 								className="shrink-0"
-								style={{ ...smallCaps('0.05em'), fontSize: 11, textTransform: 'none' }}
+								style={{ ...smallCaps(14), letterSpacing: 0, textTransform: 'none' }}
 							>
 								{act.time}
 							</span>
@@ -373,7 +416,8 @@ function ProgrammeSheet({ programme }: { programme: AutoRunProgramme }) {
 								className="shrink-0 w-16 text-right"
 								style={{
 									fontFamily: PROGRAMME_MONO,
-									fontSize: 12,
+									fontSize: 14,
+									fontWeight: PROGRAMME_STRONG_WEIGHT,
 									color: act.finished ? C.ink : C.rust,
 								}}
 							>
@@ -392,14 +436,18 @@ function ProgrammeSheet({ programme }: { programme: AutoRunProgramme }) {
 					<section className="mt-5" aria-label={PROGRAMME_NOTES_HEADING}>
 						<p
 							className="pb-1.5 mb-2"
-							style={{ ...smallCaps(), borderBottom: `1px solid ${C.ink}` }}
+							style={{ ...smallCaps(13), borderBottom: `1px solid ${C.ink}` }}
 						>
 							{PROGRAMME_NOTES_HEADING}
 						</p>
 						{programme.notes.map((note, index) => (
-							<p key={note.act ?? index} className="mb-2" style={{ fontSize: 15, lineHeight: 1.5 }}>
+							<p
+								key={note.act ?? index}
+								className="mb-2"
+								style={{ fontSize: 17, lineHeight: 1.55 }}
+							>
 								{note.act && (
-									<span className="mr-2" style={{ ...smallCaps('0.2em'), color: C.rust }}>
+									<span className="mr-2" style={{ ...smallCaps(), color: C.rust }}>
 										{note.act}
 									</span>
 								)}
@@ -410,7 +458,7 @@ function ProgrammeSheet({ programme }: { programme: AutoRunProgramme }) {
 				)}
 
 				{programme.undoneLine && (
-					<p className="italic mt-2 mb-1" style={{ fontSize: 13, lineHeight: 1.45, color: C.rust }}>
+					<p className="mt-2 mb-1" style={{ fontSize: 15, lineHeight: 1.45, color: C.rust }}>
 						{programme.undoneLine}
 					</p>
 				)}
@@ -420,12 +468,17 @@ function ProgrammeSheet({ programme }: { programme: AutoRunProgramme }) {
 				className="shrink-0 flex justify-around mt-3 pt-3 text-center select-text"
 				style={{ borderTop: `1px solid ${C.rule}` }}
 			>
-				{programmeFooter(programme).map(([label, value]) => (
+				{programmeFooter(programme).map(({ label, value, detail }) => (
 					<div key={label} className="min-w-0 px-2">
-						<dt style={smallCaps('0.25em')}>{label}</dt>
-						<dd className="truncate mt-0.5" style={{ fontSize: 19 }}>
+						<dt style={smallCaps()}>{label}</dt>
+						<dd className="truncate mt-0.5" style={{ fontSize: 20 }} title={value}>
 							{value}
 						</dd>
+						{detail && (
+							<dd className="truncate" style={smallCaps()}>
+								{detail}
+							</dd>
+						)}
 					</div>
 				))}
 			</dl>
@@ -453,9 +506,73 @@ function ProgrammeSheet({ programme }: { programme: AutoRunProgramme }) {
 				)}
 			</div>
 
-			<p className="shrink-0 text-center mt-3" style={{ ...smallCaps('0.18em'), fontSize: 9 }}>
+			<AutoOpenControl />
+
+			<p className="shrink-0 text-center mt-3" style={smallCaps(12)}>
 				{PROGRAMME_COLOPHON}
 			</p>
 		</>
+	);
+}
+
+/** Stop the programme opening by itself, and, once stopped, the way to turn it back on. */
+function AutoOpenControl() {
+	const autoOpen = useSettingsStore((state) => state.autoRunProgrammeAutoOpen);
+	const setAutoOpen = useSettingsStore((state) => state.setAutoRunProgrammeAutoOpen);
+	return (
+		<div
+			className="shrink-0 flex flex-wrap items-center justify-center gap-x-3 mt-3 text-center"
+			aria-live="polite"
+			data-testid="auto-run-programme-auto-open"
+		>
+			{!autoOpen && (
+				<span style={{ fontSize: 14 }}>
+					Opens only when you ask. Change this in Settings &gt; General.
+				</span>
+			)}
+			<TextButton
+				onClick={() => setAutoOpen(!autoOpen)}
+				testId="auto-run-programme-auto-open-toggle"
+			>
+				<span className="underline underline-offset-4">
+					{autoOpen ? "Don't show this again" : 'Turn back on'}
+				</span>
+			</TextButton>
+		</div>
+	);
+}
+
+/**
+ * The status across the top of the sheet: how the run ended, in the banner's
+ * colour (green complete, amber stopped with tasks left, red aborted), and the
+ * agent that ran it.
+ */
+function ProgrammeBanner({ programme }: { programme: AutoRunProgramme }) {
+	const agentLine = programmeAgentLine(programme);
+	return (
+		<div
+			role="status"
+			className="shrink-0 text-center rounded-sm px-4 py-2.5 select-text"
+			style={{ background: PROGRAMME_BANNER_FILLS[programme.outcome], color: C.bannerInk }}
+			data-testid="auto-run-programme-banner"
+			data-outcome={programme.outcome}
+		>
+			<p
+				style={{
+					fontSize: 22,
+					fontWeight: 700,
+					lineHeight: 1.2,
+					letterSpacing: '0.08em',
+					textTransform: 'uppercase',
+				}}
+			>
+				{programmeHeadline(programme)}
+			</p>
+			{agentLine && (
+				<p className="truncate" style={{ fontSize: 16, lineHeight: 1.35 }} title={agentLine}>
+					{agentLine}
+				</p>
+			)}
+		</div>
 	);
 }

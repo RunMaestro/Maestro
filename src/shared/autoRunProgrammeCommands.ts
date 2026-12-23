@@ -31,7 +31,8 @@ export type ProgrammeCommandAction = (typeof PROGRAMME_COMMAND_ACTIONS)[number];
  * - `queue`: read the review queue (the finished runs waiting to be reviewed).
  * - `step`: Prev / Next in the queue, as the modal's arrows do.
  * - `dismiss`: take one run out of the queue.
- * - `dismiss-all`: empty the queue.
+ * - `dismiss-all`: empty the queue, or with a `sessionId` take out every run
+ *   of that agent (the modal's Dismiss all, which clears the agent on screen).
  *
  * A `sessionId` routes the request to the window that owns that agent; without
  * one it goes to the main window.
@@ -51,24 +52,32 @@ export type ProgrammeCommandRequest =
 			sessionId?: undefined;
 			entryId?: undefined;
 	  }
-	| { action: 'queue' | 'dismiss-all'; sessionId?: undefined; entryId?: undefined };
+	| { action: 'dismiss-all'; sessionId?: string; entryId?: undefined }
+	| { action: 'queue'; sessionId?: undefined; entryId?: undefined };
 
 /** One run in the review queue, as the CLI reads it. */
 export interface ProgrammeQueueEntry {
 	entryId: string;
 	sessionId?: string;
+	/** The agent's Left Bar name, when the app knows it. */
+	agentName?: string;
 	finishedAt: number;
 	/** The programme's title, once the run's programme has been built. */
 	title?: string;
 	/** The review the modal shows (or would show) now. */
 	current: boolean;
+	/**
+	 * The run's agent has a review waiting to open by itself, the next time the
+	 * user is on that agent (its Left Bar row shows the unread dot).
+	 */
+	waiting?: boolean;
 }
 
 /** The review queue after a `queue`, `step`, `dismiss` or `dismiss-all`. */
 export interface ProgrammeQueueSnapshot {
 	/** Whether the programme modal is on screen. */
 	open: boolean;
-	/** "Auto Run 2 of 5", or `null` when the queue is empty. */
+	/** "Auto Run 2 of 5" among the runs of the agent on screen, or `null` when the queue is empty. */
 	counter: string | null;
 	/** Oldest finish first. */
 	reviews: ProgrammeQueueEntry[];
@@ -127,9 +136,10 @@ export function parseProgrammeCommandRequest(
 			}
 			return { ok: true, request: { action: 'step', direction: direction as 'next' | 'prev' } };
 		}
-		case 'queue':
 		case 'dismiss-all':
-			return { ok: true, request: { action: action as 'queue' | 'dismiss-all' } };
+			return { ok: true, request: { action: 'dismiss-all', ...(sessionId ? { sessionId } : {}) } };
+		case 'queue':
+			return { ok: true, request: { action: 'queue' } };
 	}
 }
 

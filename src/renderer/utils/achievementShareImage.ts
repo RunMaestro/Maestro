@@ -37,6 +37,7 @@ import { loadImageElement } from './loadImage';
 import { safeStorageGet } from './safeLocalStorage';
 import { THEATRE_COLORS } from './theatrePalette';
 import { logger } from './logger';
+import { lifetimeTokenTotal } from '../../shared/usageStats';
 
 /** The painting behind the card, per background id. */
 const ACHIEVEMENT_SHARE_BACKGROUND_SRC: Record<AchievementCardBackgroundId, string> = {
@@ -105,7 +106,7 @@ export type RemoteImageLoader = (url: string) => Promise<HTMLImageElement | null
 export interface AchievementShareImageSources {
 	loadRemoteImage: RemoteImageLoader;
 	/**
-	 * The cross-provider totals (Sessions, Total Tokens), read when the card is
+	 * The cross-provider session count, read when the card is
 	 * drawn rather than when Share was clicked: they stream in over seconds.
 	 * A result with `isComplete: false` is drawn as a floor ("1,234+").
 	 */
@@ -115,9 +116,25 @@ export interface AchievementShareImageSources {
 /** How long a share waits for the cross-provider stats scan to finish. The
  * scan stats every transcript on disk (~5s for 30k Claude sessions) before it
  * reports anything, so a share drawn right after a surface opened used to bake
- * "-" into Sessions and Total Tokens. Past this, the image is drawn with
+ * "-" into Sessions. Past this, the image is drawn with
  * whatever has arrived. */
 export const ACHIEVEMENT_SHARE_STATS_WAIT_MS = 20_000;
+
+/**
+ * Every token Maestro has recorded, from the stats DB, normalized the way the
+ * Usage Dashboard normalizes it. Not the transcript scan (`resolveGlobalStats`):
+ * that scan sees only transcripts still on disk (Claude Code deletes them after
+ * 30 days by default) and its input/output fields leave out cache tokens, which
+ * are most of an agent's traffic. 0 when the read fails, which draws "-".
+ */
+async function loadLifetimeTokens(): Promise<number> {
+	try {
+		return lifetimeTokenTotal(await window.maestro.stats.getTokenTotalsByAgentType());
+	} catch (error) {
+		logger.warn('Share card: lifetime token totals unavailable', undefined, error);
+		return 0;
+	}
+}
 
 const GOLD_COLOR = '#FFD700';
 
@@ -269,11 +286,12 @@ export async function renderAchievementShareCanvas(
 	// The painting and the frame are bundled assets: one that will not load is
 	// a broken build, so it fails the draw (and reaches Sentry) rather than
 	// quietly sharing a bare card.
-	const [avatarImage, githubLogoImage, globalStats, backgroundImage, framePieces] =
+	const [avatarImage, githubLogoImage, globalStats, totalTokens, backgroundImage, framePieces] =
 		await Promise.all([
 			githubUsername ? loadRemoteImage(githubAvatarUrl(githubUsername)) : Promise.resolve(null),
 			loadRemoteImage(GITHUB_LOGO_URL),
 			resolveGlobalStats(),
+			loadLifetimeTokens(),
 			loadImageElement(ACHIEVEMENT_SHARE_BACKGROUND_SRC[background]),
 			loadGiltFramePieces(),
 		]);
@@ -452,14 +470,11 @@ export async function renderAchievementShareCanvas(
 		flavorEndY = badgeNameY + 46;
 	}
 
-	const totalTokens = globalStats
-		? globalStats.totalInputTokens + globalStats.totalOutputTokens
-		: 0;
 	// The wait above gives up after GLOBAL_STATS_WAIT_MS; a scan still running
 	// then is a floor, drawn with "+" so the shared card never passes it off as
 	// the finished total. A payload with no `isComplete` is the legacy shape.
 	const floorMark = globalStats?.isComplete === false ? '+' : '';
-	const tokensValue = totalTokens > 0 ? formatTokensCompact(totalTokens) + floorMark : '-';
+	const tokensValue = totalTokens > 0 ? formatTokensCompact(totalTokens) : '-';
 	const sessionsValue = globalStats?.totalSessions
 		? globalStats.totalSessions.toLocaleString() + floorMark
 		: '-';

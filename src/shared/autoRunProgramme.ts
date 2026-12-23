@@ -51,8 +51,10 @@ export interface AutoRunProgrammeRecord {
 	kind: AutoRunKind;
 	/** Playbook name, else the Auto Run folder name (document run); the goal (goal run). */
 	title: string;
-	/** Provider id of the agent that ran it, for the Conductor line. */
+	/** Provider id of the agent that ran it, printed under the Conductor. */
 	agentType: string;
+	/** The agent's Left Bar name when the run ended: the Conductor. */
+	agentName?: string;
 	/** Auto Run folder the documents live in (document runs). */
 	folderPath?: string;
 	acts: AutoRunProgrammeActRecord[];
@@ -117,6 +119,7 @@ export function createAutoRunProgrammeLedger(meta: {
 	kind: AutoRunKind;
 	title: string;
 	agentType: string;
+	agentName?: string;
 	folderPath?: string;
 }): AutoRunProgrammeLedger {
 	const acts: AutoRunProgrammeActRecord[] = [];
@@ -196,6 +199,7 @@ export function createAutoRunProgrammeLedger(meta: {
 				kind: meta.kind,
 				title: meta.title,
 				agentType: meta.agentType,
+				...(meta.agentName?.trim() ? { agentName: meta.agentName.trim() } : {}),
 				...(meta.folderPath ? { folderPath: meta.folderPath } : {}),
 				acts: acts.map((act) => ({ ...act })),
 				...(omittedActs > 0 ? { omittedActs } : {}),
@@ -207,6 +211,14 @@ export function createAutoRunProgrammeLedger(meta: {
 // ============================================================================
 // Reading (the programme side)
 // ============================================================================
+
+/**
+ * How a run ended, for the banner over the programme:
+ *   - `complete`: it ended on its own with nothing left to do.
+ *   - `incomplete`: it ended on its own with unchecked tasks left.
+ *   - `failed`: an error or a Stop ended it.
+ */
+export type AutoRunProgrammeOutcome = 'complete' | 'incomplete' | 'failed';
 
 /** One printed act. */
 export interface AutoRunProgrammeAct {
@@ -252,8 +264,17 @@ export interface AutoRunProgramme {
 	notes: AutoRunProgrammeNote[];
 	/** The one short line about what was left undone, when anything was. */
 	undoneLine?: string;
-	/** Provider display name. */
+	/** The agent's Left Bar name, else the provider's name when no agent name is known. */
 	conductor: string;
+	/** Provider display name (`Claude Code`), printed under the Conductor. */
+	provider: string;
+	/** The agent's Left Bar name, when the record or the caller knows it. */
+	agentName?: string;
+	/**
+	 * How the run ended: every task done, stopped with tasks left, or ended by
+	 * an error or a Stop (`HistoryEntry.success === false`).
+	 */
+	outcome: AutoRunProgrammeOutcome;
 	runningTimeMs: number;
 	runningTime: string;
 	costUsd?: number;
@@ -639,10 +660,14 @@ function fitActTimesToRunningTime(
  * `runEntries` is the same agent's History around the run (any order, the
  * final entry may be among them). It feeds the programme notes of a run that
  * kept no task summaries of its own; read it with `programmeRunWindow()`.
+ *
+ * `agentName` is the caller's name for the agent (its Left Bar name), used
+ * when the record did not keep one (runs from before it did).
  */
 export function buildAutoRunProgramme(
 	entry: HistoryEntry,
-	runEntries: readonly HistoryEntry[] = []
+	runEntries: readonly HistoryEntry[] = [],
+	options: { agentName?: string } = {}
 ): AutoRunProgramme | null {
 	const record = entry.autoRunProgramme;
 	if (!record || !Array.isArray(record.acts) || record.acts.length === 0) return null;
@@ -696,6 +721,8 @@ export function buildAutoRunProgramme(
 	const cost = entry.usageStats?.totalCostUsd;
 	const costUsd = typeof cost === 'number' && cost > 0 ? cost : undefined;
 	const actCount = acts.length + (record.omittedActs ?? 0);
+	const provider = getAgentDisplayName(record.agentType);
+	const agentName = record.agentName?.trim() || options.agentName?.trim() || undefined;
 
 	let notes = notesFromRecord(record, acts);
 	if (notes.length === 0 && runEntries.length > 0) {
@@ -722,7 +749,10 @@ export function buildAutoRunProgramme(
 			const line = undoneLineFor(record, acts, tasksLeft);
 			return line ? { undoneLine: line } : {};
 		})(),
-		conductor: getAgentDisplayName(record.agentType),
+		conductor: agentName ?? provider,
+		provider,
+		...(agentName ? { agentName } : {}),
+		outcome: entry.success === false ? 'failed' : tasksLeft > 0 ? 'incomplete' : 'complete',
 		runningTimeMs,
 		runningTime: formatDurationCompact(runningTimeMs),
 		...(costUsd !== undefined ? { costUsd, boxOffice: formatCost(costUsd) } : {}),
@@ -735,6 +765,30 @@ export function buildAutoRunProgramme(
 		...(record.folderPath ? { folderPath: record.folderPath } : {}),
 		finishedAt: entry.timestamp,
 	};
+}
+
+/**
+ * The banner over the programme, in sentence case (the sheet sets it in
+ * capitals): `Auto Run complete`, `Auto Run stopped - 3 tasks left`,
+ * `Auto Run aborted - goal at 60%`. The tone follows `outcome`.
+ */
+export function programmeHeadline(
+	programme: Pick<AutoRunProgramme, 'outcome' | 'kind' | 'tasksCompleted' | 'tasksTotal'>
+): string {
+	if (programme.outcome === 'complete') return 'Auto Run complete';
+	const verb = programme.outcome === 'failed' ? 'aborted' : 'stopped';
+	const left = Math.max(0, programme.tasksTotal - programme.tasksCompleted);
+	if (left === 0) return `Auto Run ${verb}`;
+	const tail =
+		programme.kind === 'goal-driven'
+			? `goal at ${programme.tasksCompleted}%`
+			: `${left} ${left === 1 ? 'task' : 'tasks'} left`;
+	return `Auto Run ${verb} - ${tail}`;
+}
+
+/** The line under the banner naming the agent (`on Ped-Proxmox`), or `null` when its name is unknown. */
+export function programmeAgentLine(programme: Pick<AutoRunProgramme, 'agentName'>): string | null {
+	return programme.agentName ? `on ${programme.agentName}` : null;
 }
 
 /** A file name for the saved image: `maestro-programme-ship-the-billing-api.png`. */

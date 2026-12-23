@@ -305,6 +305,19 @@ describe('model and effort', () => {
 		expect(turn.launch.args).toEqual(expect.arrayContaining(['--effort', 'high']));
 	});
 
+	it('runs a Codex turn under the tab Cyber Access Program, then the agent one', () => {
+		const agent = { toolType: 'codex', cyberAccessProgram: 'daybreak_blue' } as const;
+		const program = (args: string[]) => args[args.indexOf('--cyber-access-program') + 1];
+		expect(program(assemble({ agent }).launch.args)).toBe('daybreak_blue');
+		expect(program(assemble({ agent, tab: { cyberAccessProgram: 'standard' } }).launch.args)).toBe(
+			'standard'
+		);
+		// Captured as "none was set": Codex follows config.toml, whatever the agent asks for now.
+		expect(
+			assemble({ agent, message: { turnSettings: { cyberAccessProgram: null } } }).launch.args
+		).not.toContain('--cyber-access-program');
+	});
+
 	it('runs a queued message on the live provider', () => {
 		expect(assemble({ message: { turnSettings: {} } }).settings.provider).toBe('claude-code');
 	});
@@ -339,8 +352,11 @@ describe('the system prompt', () => {
 		expect(turn.systemPrompt).toBe('SYSTEM for Test Agent (agent-1) tab tab-9');
 	});
 
-	it('goes out inline for Claude, as a flag, on every turn', () => {
-		const turn = assemble({ tab: { agentSessionId: 'sess-1' } });
+	it('goes out inline for Claude over SSH, as a flag, on every turn', () => {
+		const turn = assemble({
+			tab: { agentSessionId: 'sess-1' },
+			agent: { sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' } },
+		});
 		expect(turn.systemPromptDelivery).toEqual({ via: 'flag' });
 		const args = turn.launch.args;
 		expect(args[args.indexOf('--append-system-prompt') + 1]).toBe(turn.systemPrompt);
@@ -358,8 +374,8 @@ describe('the system prompt', () => {
 		expect(turn.prompt).toBe('hello');
 	});
 
-	it('is left to the caller as a file on a Windows host', () => {
-		const turn = assemble({ context: { isWindowsHost: true } });
+	it('is left to the caller as a file for a local Claude turn, a resume included', () => {
+		const turn = assemble({ tab: { agentSessionId: 'sess-1' } });
 		expect(turn.systemPromptDelivery).toEqual({ via: 'file' });
 		expect(turn.launch.args).not.toContain('--append-system-prompt');
 		expect(turn.launch.args).not.toContain('--append-system-prompt-file');

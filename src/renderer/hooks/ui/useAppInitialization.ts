@@ -8,6 +8,7 @@
  *   - Splash screen coordination (wait for settings + sessions)
  *   - GitHub CLI availability check
  *   - Windows warning modal for Windows users
+ *   - Did You Know launch tip (held back until the user has agents and real usage)
  *   - First-run modal series (typography, theme, agent powers)
  *   - File gist URLs loading from settings
  *   - Beta updates setting sync
@@ -44,10 +45,12 @@ import {
 	recoverUncommittedAutoRunCredit,
 	reportLeaderboardDrift,
 } from '../../services/leaderboard';
+import { getLiveSessionsSnapshot } from '../session/useLiveSessions';
 import { useIsLifecycleOwner, useWindowContextOptional } from '../../contexts/WindowContext';
 import { logger } from '../../utils/logger';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { downloadUpdateForAutoInstall } from '../../services/autoUpdate';
+import { isLaunchTipEligible } from '../../../shared/didYouKnow';
 
 // ============================================================================
 // Return type
@@ -301,9 +304,17 @@ export function useAppInitialization(): AppInitializationReturn {
 			if (state.isOpen('didYouKnow')) didYouKnowShownRef.current = true;
 		});
 	}, []);
+	// Decided once, from the values as loaded: creating the first agent or crossing
+	// the usage threshold mid-session must wait for the next launch, not interrupt.
+	const launchTipEligibleRef = useRef<boolean | null>(null);
 	useEffect(() => {
-		if (!settingsLoaded || !sessionsLoaded || !initialFileTreeReady || !splashDismissed) return;
-		if (!onboardingReady) return;
+		if (!settingsLoaded || !sessionsLoaded) return;
+		launchTipEligibleRef.current ??= isLaunchTipEligible({
+			agentCount: getLiveSessionsSnapshot().length,
+			handsOnTimeMs: useSettingsStore.getState().totalActiveTimeMs,
+		});
+		if (!launchTipEligibleRef.current) return;
+		if (!initialFileTreeReady || !splashDismissed || !onboardingReady) return;
 		if (!isLifecycleOwner || !didYouKnowEnabled || didYouKnowShownRef.current) return;
 		if (wizardState.isOpen || onboardingSeriesActive || didYouKnowBlocked) return;
 

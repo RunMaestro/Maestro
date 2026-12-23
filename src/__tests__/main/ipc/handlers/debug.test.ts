@@ -399,6 +399,7 @@ describe('debug IPC handlers', () => {
 				maxDurationMs: 60_000,
 				remainingMs: 60_000,
 				sendTo: target,
+				unavailableReason: null,
 			});
 		});
 
@@ -413,6 +414,15 @@ describe('debug IPC handlers', () => {
 				sendTo: target,
 			});
 			expect(result).toMatchObject({ success: true, maxDurationMs: 60_000, sendTo: target });
+		});
+
+		it('returns the reason when a start is refused', async () => {
+			vi.mocked(profiling.startProfiling).mockRejectedValueOnce(new Error('helper stopped'));
+			const result = await handlers.get('debug:startProfiling')!({} as any);
+			expect(result).toMatchObject({
+				success: false,
+				error: expect.stringContaining('helper stopped'),
+			});
 		});
 
 		it('drops a malformed start payload to no cap and no target', async () => {

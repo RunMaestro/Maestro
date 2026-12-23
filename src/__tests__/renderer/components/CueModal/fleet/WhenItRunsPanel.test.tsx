@@ -69,6 +69,7 @@ function runGroup(overrides: Partial<CueFleetRunGroup> = {}): CueFleetRunGroup {
 		pipelineName: 'Nightly Digest',
 		eventType: 'time.scheduled',
 		heartbeat: false,
+		outputPhase: false,
 		lastAtMs: pastHourStart(9) + 40 * 60_000,
 		runs: 4,
 		runtimeMs: 240_000,

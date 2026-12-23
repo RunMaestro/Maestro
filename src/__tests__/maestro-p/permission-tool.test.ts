@@ -5,7 +5,7 @@
  */
 
 import { EventEmitter } from 'events';
-import * as path from 'path';
+import path from 'path';
 import { PassThrough } from 'stream';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -63,6 +63,7 @@ describe('resolvePermissionToolServer', () => {
 			env: { TOKEN: 't' },
 			tool: 'approve',
 		});
+		// Resolved against the cwd, which on Windows also gains a drive letter.
 		expect(readFile).toHaveBeenCalledWith(path.resolve('/work', 'relay.json'));
 	});
 

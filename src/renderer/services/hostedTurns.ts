@@ -186,6 +186,7 @@ export function hostedTurnOverrides(tab: AITab | undefined): TurnOverrides | und
 	const overrides: TurnOverrides = {};
 	if (tab.customModel) overrides.model = tab.customModel;
 	if (tab.customEffort) overrides.effort = tab.customEffort;
+	if (tab.cyberAccessProgram) overrides.cyberAccessProgram = tab.cyberAccessProgram;
 	if (tab.readOnlyMode !== undefined) overrides.readOnly = tab.readOnlyMode === true;
 	if (tab.saveToHistory !== undefined) overrides.saveToHistory = tab.saveToHistory === true;
 	return Object.keys(overrides).length > 0 ? overrides : undefined;

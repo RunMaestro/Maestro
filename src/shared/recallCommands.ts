@@ -1,17 +1,26 @@
 /**
- * Wire shape of `maestro-cli recall` (`recall_command` over the WebSocket
- * bridge). The corpus lives in the desktop renderer, so the CLI asks the window
- * to run the same service the Recall modal uses (`services/recall.ts`), the
- * same round trip as `maestro-cli tab closed` / `tab reopen`.
+ * Wire shape of `maestro-cli search` (formerly `recall`; `recall_command` over
+ * the WebSocket bridge). The corpus lives in the desktop renderer, so the CLI
+ * asks the window to run the same service the Search modal uses
+ * (`services/recall.ts`), the same round trip as `maestro-cli tab closed` /
+ * `tab reopen`.
  */
 
-export const RECALL_COMMAND_ACTIONS = ['search', 'open'] as const;
+export const RECALL_COMMAND_ACTIONS = ['search', 'open', 'openTab'] as const;
 export type RecallCommandAction = (typeof RECALL_COMMAND_ACTIONS)[number];
 
 /** Most hits one `recall search` may ask for. */
 export const RECALL_MAX_CLI_LIMIT = 500;
 /** Hits `recall search` returns when `--limit` is not given. */
 export const RECALL_DEFAULT_CLI_LIMIT = 50;
+
+/** What a search returns: message hits, tab-name hits, or both. */
+export const RECALL_SCOPES = ['all', 'messages', 'tabs'] as const;
+export type RecallScope = (typeof RECALL_SCOPES)[number];
+
+export function isRecallScope(value: unknown): value is RecallScope {
+	return typeof value === 'string' && (RECALL_SCOPES as readonly string[]).includes(value);
+}
 
 /**
  * The modal's facet rail, minus Agents (that one rides `agentIds`). The CLI's
@@ -22,7 +31,7 @@ export const RECALL_WIRE_FILTER_DIMENSIONS = [
 	'provider',
 	'host',
 	'speaker',
-	'when',
+	'tab',
 ] as const;
 export type RecallWireFilterDimension = (typeof RECALL_WIRE_FILTER_DIMENSIONS)[number];
 
@@ -45,6 +54,12 @@ export interface RecallSearchRequest {
 	agentIds?: string[];
 	/** The rail's other facets (include or exclude), as the modal sets them. */
 	filters?: RecallWireFilters;
+	/** Messages, tabs, or both (default). */
+	scope?: RecallScope;
+	/** Time window (epoch ms), as the modal's time strip sets it. */
+	since?: number;
+	until?: number;
+	/** Most message hits, and separately most tab hits. */
 	limit?: number;
 }
 
@@ -58,7 +73,15 @@ export interface RecallOpenRequest {
 	regex?: boolean;
 }
 
-export type RecallCommandRequest = RecallSearchRequest | RecallOpenRequest;
+/** Open one tab hit: an open tab, a closed one (reopened), or one History remembers (resumed). */
+export interface RecallOpenTabRequest {
+	action: 'openTab';
+	agentId: string;
+	/** A tab id, or the provider session id of a tab known only from History. */
+	tab: string;
+}
+
+export type RecallCommandRequest = RecallSearchRequest | RecallOpenRequest | RecallOpenTabRequest;
 
 /** One hit as the CLI prints it. */
 export interface RecallWireHit {
@@ -79,6 +102,25 @@ export interface RecallWireHit {
 	deepLink: string;
 }
 
+/** One tab-name hit as the CLI prints it. */
+export interface RecallWireTabHit {
+	agentId: string;
+	agentName: string;
+	/** Null for a tab known only from History; open it by `agentSessionId`. */
+	tabId: string | null;
+	tabName: string;
+	/** open, closed or history. */
+	state: string;
+	agentSessionId: string | null;
+	firstActivity: number;
+	lastActivity: number;
+	/** Messages in the tab, or History entries for a History-only tab. */
+	turnCount: number;
+	group: string;
+	provider: string;
+	host: string;
+}
+
 export interface RecallOpenOutcome {
 	agentId: string;
 	tabId: string;
@@ -92,9 +134,20 @@ export interface RecallCommandResult {
 	error?: string;
 	hits?: RecallWireHit[];
 	totalMatches?: number;
+	tabHits?: RecallWireTabHit[];
+	totalTabMatches?: number;
 	truncated?: boolean;
 	agentCount?: number;
 	opened?: RecallOpenOutcome;
+	/** `openTab`: the tab now showing, and how it got there. */
+	openedTab?: RecallOpenTabOutcome;
+}
+
+export interface RecallOpenTabOutcome {
+	agentId: string;
+	tabId: string;
+	/** Already open, reopened from the closed-tab stack, or resumed from History. */
+	via: 'open' | 'reopened' | 'resumed';
 }
 
 function nonEmptyString(value: unknown): string | undefined {
@@ -190,6 +243,25 @@ export function parseRecallCommandRequest(
 		}
 		const filters = readWireFilters(message.filters);
 		if (filters) request.filters = filters;
+		if (message.scope !== undefined) {
+			if (!isRecallScope(message.scope)) {
+				return { ok: false, error: `scope must be one of: ${RECALL_SCOPES.join(', ')}` };
+			}
+			request.scope = message.scope;
+		}
+		for (const key of ['since', 'until'] as const) {
+			if (message[key] === undefined) continue;
+			const value = Number(message[key]);
+			if (!Number.isFinite(value)) return { ok: false, error: `${key} must be a time in ms` };
+			request[key] = value;
+		}
+		if (
+			request.since !== undefined &&
+			request.until !== undefined &&
+			request.since > request.until
+		) {
+			return { ok: false, error: 'since is later than until' };
+		}
 		if (message.limit !== undefined) {
 			const limit = Number(message.limit);
 			if (!Number.isInteger(limit) || limit < 1 || limit > RECALL_MAX_CLI_LIMIT) {
@@ -201,6 +273,14 @@ export function parseRecallCommandRequest(
 			request.limit = limit;
 		}
 		return { ok: true, request };
+	}
+	if (action === 'openTab') {
+		const agentId = nonEmptyString(message.agentId);
+		const tab = nonEmptyString(message.tab);
+		if (!agentId || !tab) {
+			return { ok: false, error: 'search open-tab needs an agent id and a tab id or session id' };
+		}
+		return { ok: true, request: { action, agentId, tab } };
 	}
 	const agentId = nonEmptyString(message.agentId);
 	const tabId = nonEmptyString(message.tabId);
@@ -238,6 +318,28 @@ function readHit(raw: unknown): RecallWireHit | null {
 	};
 }
 
+function readTabHit(raw: unknown): RecallWireTabHit | null {
+	if (!raw || typeof raw !== 'object') return null;
+	const r = raw as Record<string, unknown>;
+	const str = (v: unknown) => (typeof v === 'string' ? v : '');
+	const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+	if (!str(r.agentId) || !str(r.tabName)) return null;
+	return {
+		agentId: str(r.agentId),
+		agentName: str(r.agentName),
+		tabId: typeof r.tabId === 'string' && r.tabId ? r.tabId : null,
+		tabName: str(r.tabName),
+		state: str(r.state),
+		agentSessionId: typeof r.agentSessionId === 'string' ? r.agentSessionId : null,
+		firstActivity: num(r.firstActivity),
+		lastActivity: num(r.lastActivity),
+		turnCount: num(r.turnCount),
+		group: str(r.group),
+		provider: str(r.provider),
+		host: str(r.host),
+	};
+}
+
 /** Coerce whatever came back from the renderer (or the bridge) into a result. */
 export function normalizeRecallCommandResult(raw: unknown): RecallCommandResult {
 	if (!raw || typeof raw !== 'object') {
@@ -252,6 +354,20 @@ export function normalizeRecallCommandResult(raw: unknown): RecallCommandResult 
 		result.hits = r.hits.map(readHit).filter((h): h is RecallWireHit => h !== null);
 	}
 	if (typeof r.totalMatches === 'number') result.totalMatches = r.totalMatches;
+	if (Array.isArray(r.tabHits)) {
+		result.tabHits = r.tabHits.map(readTabHit).filter((h): h is RecallWireTabHit => h !== null);
+	}
+	if (typeof r.totalTabMatches === 'number') result.totalTabMatches = r.totalTabMatches;
+	if (r.openedTab && typeof r.openedTab === 'object') {
+		const o = r.openedTab as Record<string, unknown>;
+		if (
+			typeof o.agentId === 'string' &&
+			typeof o.tabId === 'string' &&
+			(o.via === 'open' || o.via === 'reopened' || o.via === 'resumed')
+		) {
+			result.openedTab = { agentId: o.agentId, tabId: o.tabId, via: o.via };
+		}
+	}
 	if (typeof r.truncated === 'boolean') result.truncated = r.truncated;
 	if (typeof r.agentCount === 'number') result.agentCount = r.agentCount;
 	if (r.opened && typeof r.opened === 'object') {

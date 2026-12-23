@@ -37,6 +37,13 @@ export const AUTOMATION_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: false,
 		category: 'advanced',
 	},
+	autoRunProgrammeAutoOpen: {
+		description:
+			'Open the Auto Run Programme by itself when a run finishes. When false, finished runs neither open it, queue for review, nor mark their agent unread; View programme still opens any run.',
+		type: 'boolean',
+		default: true,
+		category: 'advanced',
+	},
 	dotfilesToggleHidden: {
 		description:
 			'Hide the ".files" (show/hide dotfiles) button in the file explorer toolbar. Intended for corporate/managed installs where dotfiles should remain hidden.',

@@ -1555,6 +1555,26 @@ describe('settingsStore', () => {
 	// ========================================================================
 
 	describe('keyboard mastery actions', () => {
+		beforeEach(() => {
+			useSettingsStore.setState({ settingsLoaded: true });
+		});
+
+		// The incident: an unhydrated renderer's first press persisted a one-item
+		// list over 113 mastered shortcuts.
+		it('recordShortcutUsage records nothing before settings have loaded', () => {
+			useSettingsStore.setState({ settingsLoaded: false });
+			vi.mocked(window.maestro.settings.set).mockClear();
+
+			const result = useSettingsStore.getState().recordShortcutUsage('toggleSidebar');
+
+			expect(result.newLevel).toBeNull();
+			expect(useSettingsStore.getState().keyboardMasteryStats.usedShortcuts).toEqual([]);
+			expect(window.maestro.settings.set).not.toHaveBeenCalledWith(
+				'keyboardMasteryStats',
+				expect.anything()
+			);
+		});
+
 		it('recordShortcutUsage adds new shortcut and returns null if no level up', () => {
 			const result = useSettingsStore.getState().recordShortcutUsage('toggleSidebar');
 			expect(result.newLevel).toBeNull();
@@ -2668,7 +2688,7 @@ describe('settingsStore', () => {
 			).toBe(false);
 		});
 
-		it('moves focusActiveTab off Opt+Cmd+F so cross-tab search can claim it', async () => {
+		it('moves focusActiveTab off Opt+Cmd+F so Search can claim it', async () => {
 			vi.mocked(window.maestro.settings.getAll).mockResolvedValue({
 				shortcuts: {
 					focusActiveTab: {
@@ -2683,8 +2703,56 @@ describe('settingsStore', () => {
 
 			const shortcuts = useSettingsStore.getState().shortcuts;
 			expect(shortcuts.focusActiveTab.keys).toEqual(['Alt', 'Meta', 'ArrowUp']);
-			// The freed combo now belongs to cross-tab message search.
-			expect(shortcuts.searchAllTabs.keys).toEqual(['Alt', 'Meta', 'f']);
+			// The freed combo now belongs to Search (id `recall`).
+			expect(shortcuts.recall.keys).toEqual(['Alt', 'Meta', 'f']);
+		});
+
+		it.each([[['Meta', 'Shift', '/']], [['Alt', 'Meta', 'a']], [['Alt', 'Meta', 'Shift', 'a']]])(
+			'moves Search off a former Recall default %j onto Opt+Cmd+F',
+			async (oldKeys) => {
+				vi.mocked(window.maestro.settings.getAll).mockResolvedValue({
+					shortcuts: { recall: { id: 'recall', label: 'Recall', keys: oldKeys } },
+				});
+
+				await loadAllSettings();
+
+				const recall = useSettingsStore.getState().shortcuts.recall;
+				expect(recall.keys).toEqual(['Alt', 'Meta', 'f']);
+				expect(recall.label).toBe('Search');
+			}
+		);
+
+		it('keeps a Search chord the user picked themselves', async () => {
+			vi.mocked(window.maestro.settings.getAll).mockResolvedValue({
+				shortcuts: { recall: { id: 'recall', label: 'Recall', keys: ['Meta', 'Shift', 'g'] } },
+			});
+
+			await loadAllSettings();
+
+			expect(useSettingsStore.getState().shortcuts.recall.keys).toEqual(['Meta', 'Shift', 'g']);
+		});
+
+		it('drops the retired searchAllTabs binding and persists the cleaned map', async () => {
+			vi.mocked(window.maestro.settings.set).mockClear();
+			vi.mocked(window.maestro.settings.getAll).mockResolvedValue({
+				shortcuts: {
+					searchAllTabs: {
+						id: 'searchAllTabs',
+						label: 'Search Messages (All Tabs)',
+						keys: ['Alt', 'Meta', 'f'],
+					},
+				},
+			});
+
+			await loadAllSettings();
+
+			const shortcuts = useSettingsStore.getState().shortcuts as Record<string, unknown>;
+			expect(shortcuts.searchAllTabs).toBeUndefined();
+			const persisted = vi
+				.mocked(window.maestro.settings.set)
+				.mock.calls.find(([k]) => k === 'shortcuts');
+			expect(persisted).toBeDefined();
+			expect((persisted![1] as Record<string, unknown>).searchAllTabs).toBeUndefined();
 		});
 
 		it('does not re-persist a map the migration leaves unchanged (settings:set ping-pong)', async () => {
@@ -3169,21 +3237,23 @@ describe('settingsStore', () => {
 			);
 		});
 
-		it('totalActiveTimeMs migration: copies from legacy globalStats when standalone field absent', async () => {
+		it('totalActiveTimeMs: leaves legacy globalStats to the main-process migration', async () => {
 			vi.mocked(window.maestro.settings.getAll).mockResolvedValue({
 				globalStats: {
 					totalActiveTimeMs: 60000,
 				},
-				// No standalone totalActiveTimeMs field
 			});
 
 			await loadAllSettings();
 
-			expect(useSettingsStore.getState().totalActiveTimeMs).toBe(60000);
-			expect(window.maestro.settings.set).toHaveBeenCalledWith('totalActiveTimeMs', 60000);
+			expect(useSettingsStore.getState().totalActiveTimeMs).toBe(0);
+			expect(window.maestro.settings.set).not.toHaveBeenCalledWith(
+				'totalActiveTimeMs',
+				expect.anything()
+			);
 		});
 
-		it('totalActiveTimeMs migration: standalone field takes precedence over legacy globalStats', async () => {
+		it('totalActiveTimeMs: reads the standalone field, never legacy globalStats', async () => {
 			vi.mocked(window.maestro.settings.getAll).mockResolvedValue({
 				totalActiveTimeMs: 99000,
 				globalStats: {

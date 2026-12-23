@@ -411,7 +411,7 @@ describe('WebServer E2E Sync Tests', () => {
 
 		describe('Command Execution', () => {
 			it('should invoke desktop callback when web client sends a command', async () => {
-				const desktopCallback = vi.fn().mockResolvedValue(true);
+				const desktopCallback = vi.fn().mockResolvedValue({ accepted: true });
 				server.registerCallbacks({ executeCommand: desktopCallback });
 
 				const client = await createConnectedClient();

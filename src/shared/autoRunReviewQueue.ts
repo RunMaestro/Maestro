@@ -13,6 +13,11 @@
  *
  * The current review is held by id, never by index, so a run that finishes
  * while the user reads another one joins the queue without moving the view.
+ *
+ * The queue holds every agent's runs, but the review shows one agent at a
+ * time: the agent of the run on screen. Prev / Next, the counter and Dismiss
+ * stay inside that agent's runs (`agentReviews()`); the other agents' runs wait
+ * until the user is on that agent (`useAutoRunReviewAutoOpen()`).
  */
 
 /** One finished run in the queue, keyed by its final History entry. */
@@ -51,6 +56,25 @@ export const EMPTY_REVIEW_QUEUE: AutoRunReviewQueue<never> = Object.freeze({
 function indexOfReview(queue: AutoRunReviewQueue, entryId: string | null): number {
 	if (!entryId) return -1;
 	return queue.reviews.findIndex((review) => review.entryId === entryId);
+}
+
+/** Whether a review belongs to an agent. A review that names no agent groups with the others that name none. */
+function ranOn(review: AutoRunReview, sessionId: string | undefined): boolean {
+	return (review.sessionId ?? '') === (sessionId ?? '');
+}
+
+/** One agent's runs, oldest finish first. */
+export function agentReviews<T extends AutoRunReview>(
+	queue: AutoRunReviewQueue<T>,
+	sessionId: string | undefined
+): T[] {
+	return queue.reviews.filter((review) => ranOn(review, sessionId));
+}
+
+/** The runs the review steps through now: those of the agent whose run is on screen. */
+function shownReviews<T extends AutoRunReview>(queue: AutoRunReviewQueue<T>): T[] {
+	const current = currentReview(queue);
+	return current ? agentReviews(queue, current.sessionId) : [];
 }
 
 /** Drop the oldest reviews past the cap, never the one on screen. */
@@ -104,8 +128,10 @@ export function focusReview<T extends AutoRunReview>(
 }
 
 /**
- * Dismiss one run. When it was on screen, the run after it takes its place, or
- * the one before it when it was the last.
+ * Dismiss one run. When it was on screen, the same agent's run after it takes
+ * its place, or the one before it when it was that agent's last. When the agent
+ * has no run left, another agent's run becomes current (the review then
+ * closes: see `src/renderer/services/autoRunProgramme.ts`).
  */
 export function dismissReview<T extends AutoRunReview>(
 	queue: AutoRunReviewQueue<T>,
@@ -113,9 +139,13 @@ export function dismissReview<T extends AutoRunReview>(
 ): AutoRunReviewQueue<T> {
 	const index = indexOfReview(queue, entryId);
 	if (index === -1) return queue;
+	const dismissed = queue.reviews[index];
 	const reviews = queue.reviews.filter((_, i) => i !== index);
 	if (queue.currentId !== entryId) return { reviews, currentId: queue.currentId };
-	const next = reviews[Math.min(index, reviews.length - 1)];
+	const sameAgent = queue.reviews.filter((review) => ranOn(review, dismissed.sessionId));
+	const at = sameAgent.indexOf(dismissed);
+	const next =
+		sameAgent[at + 1] ?? sameAgent[at - 1] ?? reviews[Math.min(index, reviews.length - 1)];
 	return { reviews, currentId: next?.entryId ?? null };
 }
 
@@ -133,28 +163,40 @@ export function closeReviewQueue<T extends AutoRunReview>(
 	return next;
 }
 
-/** Dismiss every run. */
+/**
+ * Dismiss every run, or with `scope`, every run of that one agent (the
+ * review's Dismiss all). When the run on screen goes, the oldest run left
+ * becomes current.
+ */
 export function dismissAllReviews<T extends AutoRunReview>(
-	queue: AutoRunReviewQueue<T>
+	queue: AutoRunReviewQueue<T>,
+	scope?: { sessionId: string | undefined }
 ): AutoRunReviewQueue<T> {
-	return queue.reviews.length === 0 ? queue : (EMPTY_REVIEW_QUEUE as AutoRunReviewQueue<T>);
+	if (queue.reviews.length === 0) return queue;
+	if (!scope) return EMPTY_REVIEW_QUEUE as AutoRunReviewQueue<T>;
+	const reviews = queue.reviews.filter((review) => !ranOn(review, scope.sessionId));
+	if (reviews.length === queue.reviews.length) return queue;
+	const kept = reviews.some((review) => review.entryId === queue.currentId);
+	return { reviews, currentId: kept ? queue.currentId : (reviews[0]?.entryId ?? null) };
 }
 
-/** Whether Prev / Next has a run to go to. The ends do not wrap. */
+/** Whether Prev / Next has a run of the same agent to go to. The ends do not wrap. */
 export function canStepReview(queue: AutoRunReviewQueue, step: ReviewStep): boolean {
-	const index = indexOfReview(queue, queue.currentId);
+	const shown = shownReviews(queue);
+	const index = shown.findIndex((review) => review.entryId === queue.currentId);
 	if (index === -1) return false;
-	return step === 'next' ? index < queue.reviews.length - 1 : index > 0;
+	return step === 'next' ? index < shown.length - 1 : index > 0;
 }
 
-/** Move to the next or previous run; at either end, nothing changes. */
+/** Move to the same agent's next or previous run; at either end, nothing changes. */
 export function stepReview<T extends AutoRunReview>(
 	queue: AutoRunReviewQueue<T>,
 	step: ReviewStep
 ): AutoRunReviewQueue<T> {
 	if (!canStepReview(queue, step)) return queue;
-	const index = indexOfReview(queue, queue.currentId);
-	const target = queue.reviews[index + (step === 'next' ? 1 : -1)];
+	const shown = shownReviews(queue);
+	const index = shown.findIndex((review) => review.entryId === queue.currentId);
+	const target = shown[index + (step === 'next' ? 1 : -1)];
 	return { reviews: queue.reviews, currentId: target.entryId };
 }
 
@@ -164,12 +206,13 @@ export function currentReview<T extends AutoRunReview>(queue: AutoRunReviewQueue
 	return index === -1 ? null : queue.reviews[index];
 }
 
-/** Where the current review sits: 1-based `position` of `total`. */
+/** Where the current review sits among its agent's runs: 1-based `position` of `total`. */
 export function reviewPosition(
 	queue: AutoRunReviewQueue
 ): { position: number; total: number } | null {
-	const index = indexOfReview(queue, queue.currentId);
-	return index === -1 ? null : { position: index + 1, total: queue.reviews.length };
+	const shown = shownReviews(queue);
+	const index = shown.findIndex((review) => review.entryId === queue.currentId);
+	return index === -1 ? null : { position: index + 1, total: shown.length };
 }
 
 /** "Auto Run 2 of 5", or `null` when the queue is empty. */

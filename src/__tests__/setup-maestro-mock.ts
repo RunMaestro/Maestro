@@ -858,6 +858,7 @@ export function createMockMaestro() {
 			onSessionMoved: vi.fn(() => () => {}),
 			onHighlightDropZone: vi.fn(() => () => {}),
 			onRemoteCommand: vi.fn(() => () => {}),
+			onRemoteReadTabHistory: vi.fn(() => () => {}),
 			sendRemoteCommandResponse: vi.fn(),
 		},
 		// MaestroRun (macOS launcher install + Full Disk Access walkthrough). Not

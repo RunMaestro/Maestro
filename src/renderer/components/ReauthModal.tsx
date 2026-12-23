@@ -490,7 +490,7 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 					<button
 						type="button"
 						onClick={() => setEnvExpanded((v) => !v)}
-						className="flex items-center gap-1.5 text-xs hover:opacity-80 transition-opacity"
+						className="min-w-0 max-w-full flex items-center gap-1.5 text-xs hover:opacity-80 transition-opacity"
 						style={{ color: theme.colors.textDim }}
 						aria-expanded={envExpanded}
 						data-testid="reauth-env-toggle"
@@ -500,7 +500,7 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 						) : (
 							<ChevronRight className="w-3.5 h-3.5" />
 						)}
-						<span>
+						<span className="truncate">
 							Environment for {session.name}
 							{providerEnv === null ? '' : ` (${effectiveEnv.length})`}
 						</span>

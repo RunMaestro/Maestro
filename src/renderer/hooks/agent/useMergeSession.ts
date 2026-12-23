@@ -206,6 +206,7 @@ function mergedSessionIdentity(source: Session): Partial<Session> {
 	} = buildDuplicateAgentInput(source);
 	return {
 		...settings,
+		cyberAccessProgram: source.cyberAccessProgram,
 		cwd: source.cwd,
 		contextWindowSource: source.contextWindowSource,
 		sshRemoteId: source.sshRemoteId,

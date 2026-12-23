@@ -4,7 +4,7 @@
  * Moved into maestro-lib (`turns/args.ts`, beside the placement rule
  * `applySystemPromptDelivery` there), so the desktop `process:spawn` handler,
  * Cue runs, Group Chat, consults, and the headless runtime's turns all deliver
- * it through one realization: the args, the embedded prompt, the Windows temp
+ * it through one realization: the args, the embedded prompt, the temp
  * file and its cleanup, and the logging. The library's own
  * `applySystemPromptDelivery` is the pure placement rule, so the realization
  * goes by `deliverSystemPrompt` there; this keeps the name every main-process

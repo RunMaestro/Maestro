@@ -964,7 +964,7 @@ export function LeaderboardRegistrationModal({
 			contentClassName="p-5 space-y-4 overflow-y-auto flex-1 min-h-0 select-text"
 			onKeyDown={handleKeyDown}
 			footer={
-				<div className="w-full flex justify-center gap-3">
+				<div className="flex-wrap w-full flex justify-center gap-3">
 					{/* Push Up - Submit stats to leaderboard */}
 					{submitState !== 'awaiting_confirmation' &&
 						submitState !== 'polling' &&

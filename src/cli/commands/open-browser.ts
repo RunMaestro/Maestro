@@ -5,8 +5,10 @@
 // the flag since it shipped and is the model the others now follow. Agents doing
 // research should always pass it, then `close-browser <tab-id>` when done.
 
+import { statSync } from 'fs';
+import { fileURLToPath } from 'url';
 import { resolveTargetSessionId } from '../services/maestro-client';
-import { resolveStoredAiTabId } from '../services/storage';
+import { resolveAiTabOption } from '../services/ai-tab-option';
 import {
 	failCommand,
 	failPlain,
@@ -14,6 +16,9 @@ import {
 	runDesktopCommand,
 } from '../services/session-command';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
+import { localPathToFileUrl, parseOpenBrowserTabUrl } from '../../shared/browserTabUrl';
+import { isHtmlFile } from '../../shared/fileCategories';
+import { resolveCliPath } from '../utils/parse';
 import {
 	BROWSER_PICK_RECT_MIN_SIDE,
 	BROWSER_PICK_TIMEOUT_MS,
@@ -45,35 +50,87 @@ interface CloseBrowserOptions {
 	json?: boolean;
 }
 
+/**
+ * Whether the argument is a local path rather than a URL: absolute, `~`, or
+ * explicitly relative (`./`, `../`). A bare `page.html` stays a hostname, the
+ * same way `example.com` does.
+ */
+function looksLikeLocalPath(input: string): boolean {
+	return /^(?:[/~]|\.{1,2}[\\/]|[A-Za-z]:[\\/]|\\\\)/.test(input);
+}
+
+/** Why a local file cannot be opened, or null when it is a regular file. */
+function localFileProblem(filePath: string): string | null {
+	try {
+		return statSync(filePath).isFile() ? null : `Not a file: ${filePath}`;
+	} catch {
+		return `File not found: ${filePath}`;
+	}
+}
+
+export type OpenBrowserTarget = { ok: true; url: string } | { ok: false; error: string };
+
+/**
+ * Turn what the user typed into the URL the browser tab loads. Accepts http(s)
+ * URLs (scheme-less input gets https://), `file://` URLs, and paths to a local
+ * .html/.htm file, which become `file://` URLs. A local file must exist: the
+ * CLI runs on the same machine as the desktop app, so a typo is caught here
+ * instead of opening a tab on an error page.
+ */
+export function resolveOpenBrowserTarget(input: string): OpenBrowserTarget {
+	const trimmed = input.trim();
+	if (!trimmed) return { ok: false, error: 'URL cannot be empty' };
+
+	let candidate = trimmed;
+	if (looksLikeLocalPath(trimmed)) {
+		const filePath = resolveCliPath(trimmed);
+		const problem = localFileProblem(filePath);
+		if (problem) return { ok: false, error: problem };
+		if (!isHtmlFile(filePath)) {
+			return {
+				ok: false,
+				error: `Only .html/.htm files open as a path (got ${filePath}); pass a file:// URL to open another file type`,
+			};
+		}
+		// Still goes through the URL rules below, so a UNC path is refused
+		// here exactly as a `file://server/share` URL is.
+		candidate = localPathToFileUrl(filePath);
+	}
+
+	const parsed = parseOpenBrowserTabUrl(candidate, { defaultScheme: 'https', allowFile: true });
+	if (!parsed.ok) {
+		if (parsed.reason === 'invalid') return { ok: false, error: `Invalid URL: ${input}` };
+		if (parsed.reason === 'network-file') {
+			return { ok: false, error: `Network file URLs are not supported: ${input}` };
+		}
+		return {
+			ok: false,
+			error: `Only http(s) and file:// URLs are supported (got ${parsed.protocol})`,
+		};
+	}
+
+	if (parsed.protocol === 'file:') {
+		let filePath: string;
+		try {
+			filePath = fileURLToPath(parsed.url);
+		} catch {
+			return { ok: false, error: `Invalid file URL: ${input}` };
+		}
+		const problem = localFileProblem(filePath);
+		if (problem) return { ok: false, error: problem };
+	}
+
+	return { ok: true, url: parsed.url };
+}
+
 export async function openBrowser(url: string, options: OpenBrowserOptions): Promise<void> {
 	const sessionId = resolveTargetSessionId(options.agent);
 
-	const trimmed = url.trim();
-	if (!trimmed) failPlain('URL cannot be empty');
-
-	// Prepend https:// for scheme-less URLs so the user doesn't need to type it.
-	// Require `://` so inputs like `localhost:3000` or `example.com:8080` are
-	// treated as scheme-less host:port rather than an unknown protocol.
-	const hasExplicitScheme = /^[a-zA-Z][a-zA-Z\d+.-]*:\/\//.test(trimmed);
-	const normalized = hasExplicitScheme ? trimmed : `https://${trimmed}`;
-
-	let parsed: URL;
-	try {
-		parsed = new URL(normalized);
-	} catch {
-		failPlain(`Invalid URL: ${url}`);
+	const target = resolveOpenBrowserTarget(url);
+	if (!target.ok) {
+		failPlain(target.error);
 	}
-
-	// A scheme-less input that parses with userinfo (e.g. `foo:bar@baz`) is
-	// almost certainly malformed - reject rather than silently prepending
-	// `https://` and producing `https://foo:bar@baz/`.
-	if (!hasExplicitScheme && (parsed.username || parsed.password)) {
-		failPlain(`Invalid URL: ${url}`);
-	}
-
-	if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-		failPlain(`Only http(s) URLs are supported (got ${parsed.protocol})`);
-	}
+	const openUrl = target.url;
 
 	const background = resolveBackgroundFlag(options, 'open-browser');
 
@@ -83,7 +140,7 @@ export async function openBrowser(url: string, options: OpenBrowserOptions): Pro
 		error?: string;
 		tabId?: string;
 	}>({
-		payload: { type: 'open_browser_tab', sessionId, url: parsed.toString(), background },
+		payload: { type: 'open_browser_tab', sessionId, url: openUrl, background },
 		responseType: 'open_browser_tab_result',
 		json: options.json,
 		fallbackError: 'Failed to open browser tab',
@@ -93,15 +150,13 @@ export async function openBrowser(url: string, options: OpenBrowserOptions): Pro
 					JSON.stringify({
 						success: true,
 						sessionId,
-						url: parsed.toString(),
+						url: openUrl,
 						tabId: result.tabId ?? null,
 						background,
 					})
 				);
 			} else {
-				console.log(
-					`Opened ${parsed.toString()} in Maestro${background ? ' (background tab)' : ''}`
-				);
+				console.log(`Opened ${openUrl} in Maestro${background ? ' (background tab)' : ''}`);
 				// Surface the id in plain output too - it's the handle for
 				// `close-browser`, and agents shouldn't need --json just to clean up.
 				if (result.tabId) console.log(`  Tab: ${result.tabId}`);
@@ -162,18 +217,6 @@ interface BrowserPickResult {
  *  its own error (tab not live, no match) reaches the caller instead of a bare
  *  CLI timeout. */
 const BROWSER_PICK_CLI_TIMEOUT_MS = BROWSER_PICK_TIMEOUT_MS + 5_000;
-
-/**
- * `--ai-tab`: an AI tab of `sessionId` by exact id or unique prefix among its
- * stored tabs. A tab the store does not know yet (opened a moment ago) goes
- * through as typed; the desktop checks it against the live tabs and says so
- * when there is no such tab. Throws on an ambiguous prefix.
- */
-function resolveAiTabOption(sessionId: string, aiTab: string | undefined): string | undefined {
-	const ref = aiTab?.trim();
-	if (!ref) return undefined;
-	return resolveStoredAiTabId(sessionId, ref) ?? ref;
-}
 
 /**
  * Design Mode by selector or by region: describe the first element matching

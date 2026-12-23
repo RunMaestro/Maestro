@@ -9,6 +9,7 @@ import { describe, it, expect } from 'vitest';
 import {
 	DEFAULT_CALLBACK_PROMPT,
 	DISPATCH_CALLBACK_HEADER,
+	describeDispatchFailure,
 	parseDispatchCallbackPrompt,
 } from '../../shared/dispatchCallbackCard';
 import {
@@ -76,6 +77,54 @@ describe('parseDispatchCallbackPrompt', () => {
 		expect(parsed?.exitCode).toBe('n/a');
 	});
 
+	it('tells the caller a timeout left the dispatched turn running, and still parses', () => {
+		const rendered = render({
+			fire: makeFire({ status: 'timeout', exitCode: null, durationMs: 3_600_000 }),
+			output: 'partial',
+		});
+		expect(rendered).toContain('only this callback stopped waiting, after 1h 0m');
+		expect(rendered).toContain('may still be running; it was not stopped');
+		expect(rendered).toContain('maestro-cli session show tab-1');
+		expect(rendered).toContain('--callback-timeout');
+		const parsed = parseDispatchCallbackPrompt(rendered);
+		expect(parsed?.status).toBe('timeout');
+		expect(parsed?.dispatchedPrompt).toBe('review the branch');
+		expect(parsed?.output).toBe('partial');
+	});
+
+	it('says why a dispatch failed and how to continue it, and recovers the reason', () => {
+		const failureReason = describeDispatchFailure({ exitCode: 143 });
+		const rendered = render({
+			fire: makeFire({ status: 'failed', exitCode: 143, failureReason }),
+			output: 'partial',
+		});
+		expect(rendered).toContain(`Reason: ${failureReason}`);
+		expect(rendered).toContain('maestro-cli dispatch agent-target "<message>" --tab tab-1');
+		const parsed = parseDispatchCallbackPrompt(rendered);
+		expect(parsed).toMatchObject({
+			status: 'failed',
+			exitCode: '143',
+			failureReason,
+			dispatchedPrompt: 'review the branch',
+			output: 'partial',
+		});
+	});
+
+	it('reads no reason out of the dispatched prompt or the output', () => {
+		const fire = makeFire();
+		fire.entry.prompt = 'Reason: because I said so';
+		const parsed = parseDispatchCallbackPrompt(render({ fire, output: 'Reason: mine' }));
+		expect(parsed?.failureReason).toBe('');
+	});
+
+	it('adds no note line for a status that speaks for itself', () => {
+		for (const status of ['completed', 'cancelled'] as const) {
+			const rendered = render({ fire: makeFire({ status }), output: 'x' });
+			expect(rendered).toContain('Tasks: n/a/n/a\n\nYou dispatched:\n');
+			expect(rendered).not.toContain('stopped waiting');
+		}
+	});
+
 	it('handles multi-line dispatched prompts and output', () => {
 		const fire = makeFire();
 		fire.entry.prompt = 'line one\nline two\nline three';
@@ -110,5 +159,36 @@ describe('parseDispatchCallbackPrompt', () => {
 
 	it('the shared template is the one the header constant describes', () => {
 		expect(DEFAULT_CALLBACK_PROMPT.startsWith(DISPATCH_CALLBACK_HEADER)).toBe(true);
+	});
+});
+
+describe('describeDispatchFailure', () => {
+	it('names the signal and its likely source when something outside Maestro ended the agent', () => {
+		// The agent's own error can only say it was interrupted.
+		const reason = describeDispatchFailure({ exitCode: 143, errorMessage: '(interrupted)' });
+		expect(reason).toContain('SIGTERM');
+		expect(reason).toContain('Maestro did not send');
+		expect(reason).toContain('pkill -f');
+	});
+
+	it('reports a stop in Maestro as a stop, whatever the exit code', () => {
+		for (const exitCode of [0, 143, null]) {
+			expect(describeDispatchFailure({ exitCode, stopped: true })).toBe(
+				'The turn was stopped in Maestro before it finished.'
+			);
+		}
+	});
+
+	it('carries the agent error on one bounded line', () => {
+		expect(describeDispatchFailure({ exitCode: 1, errorMessage: 'Rate limit\n  reached' })).toBe(
+			'Rate limit reached'
+		);
+		const long = describeDispatchFailure({ exitCode: 1, errorMessage: 'word '.repeat(1000) });
+		expect(long.length).toBeLessThanOrEqual(600);
+	});
+
+	it('says so when the agent gave no error', () => {
+		expect(describeDispatchFailure({ exitCode: 7 })).toContain('exited with code 7');
+		expect(describeDispatchFailure({ exitCode: null })).toContain('without an exit code');
 	});
 });

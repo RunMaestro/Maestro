@@ -17,7 +17,7 @@
  */
 
 import { NOTIFICATION_HISTORY_PERSISTENCE_ERROR } from '../../shared/notificationInbox';
-import { shortcutSuffix } from './ui/ShortcutHint';
+import { HoverTooltip } from './ui/HoverTooltip';
 import { useSettingsStore } from '../stores/settingsStore';
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -67,12 +67,17 @@ export const NotificationCenter = memo(function NotificationCenter({
 	const label = unreadCount > 0 ? `Notifications (${unreadCount} unread)` : 'Notifications';
 
 	return (
-		<>
+		<HoverTooltip
+			theme={theme}
+			label={label}
+			shortcut={shortcut?.keys}
+			triggerClassName="inline-flex shrink-0"
+			closeOnClick
+		>
 			<button
 				type="button"
 				onClick={() => setOpen(!open)}
-				className="relative p-1 rounded hover:bg-white/10 transition-colors shrink-0"
-				title={`${label}${shortcutSuffix(shortcut?.keys)}`}
+				className="relative p-1 rounded hover:bg-white/10 transition-colors"
 				aria-label={label}
 				aria-haspopup="dialog"
 				aria-expanded={open}
@@ -91,7 +96,7 @@ export const NotificationCenter = memo(function NotificationCenter({
 					</span>
 				)}
 			</button>
-		</>
+		</HoverTooltip>
 	);
 });
 
@@ -342,7 +347,7 @@ function NotificationCenterPopover({ theme, anchorRef, onClose }: NotificationCe
 										if (keyboardNavigation) setSelectedIndex(index);
 									}}
 									tabIndex={keyboardNavigation ? (index === selectedIndex ? 0 : -1) : undefined}
-									className={`w-full flex items-start gap-2.5 px-3 py-2.5 text-left hover:bg-white/5 ${keyboardNavigation ? 'focus-ring-inset' : ''}`}
+									className={`card-button w-full flex items-start gap-2.5 px-3 py-2.5 text-left hover:bg-white/5 ${keyboardNavigation ? 'focus-ring-inset' : ''}`}
 									style={{ borderColor: theme.colors.border }}
 									data-testid="notification-center-item"
 									data-read={record.read}
@@ -393,7 +398,7 @@ function NotificationCenterPopover({ theme, anchorRef, onClose }: NotificationCe
 								</button>
 								{(details || keyboardNavigation) && (
 									<div
-										className="flex gap-3 px-3 pb-2 text-xs"
+										className="flex-wrap flex gap-3 px-3 pb-2 text-xs"
 										style={{ color: theme.colors.accent }}
 									>
 										{details && (
@@ -441,7 +446,8 @@ function NotificationCenterPopover({ theme, anchorRef, onClose }: NotificationCe
 								{hasNotificationLink(record) && (
 									<button
 										type="button"
-										className="mx-3 mb-2 text-xs hover:underline break-all text-left"
+										className="mx-3 mb-2 max-w-[calc(100%-1.5rem)] truncate text-xs hover:underline text-left"
+										title={record.actionUrl}
 										style={{ color: accent }}
 										onClick={() => openNotificationLink(record)}
 									>

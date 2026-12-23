@@ -18,6 +18,8 @@ import {
 	buildAutoRunProgramme,
 	findLatestProgrammeEntry,
 	hasAutoRunProgramme,
+	programmeAgentLine,
+	programmeHeadline,
 	programmeRunWindow,
 	type AutoRunProgramme,
 } from '../../shared/autoRunProgramme';
@@ -87,7 +89,8 @@ async function findProgrammeEntry(
 
 /** The programme for a reader: what the printed sheet says, line by line. */
 export function formatProgramme(programme: AutoRunProgramme): string {
-	const lines = [programme.title, programme.subtitle, ''];
+	const banner = [programmeHeadline(programme).toUpperCase(), programmeAgentLine(programme)];
+	const lines = [banner.filter(Boolean).join(' '), '', programme.title, programme.subtitle, ''];
 	const nameWidth = Math.min(48, Math.max(...programme.acts.map((act) => act.name.length), 4));
 	const numeralWidth = Math.max(...programme.acts.map((act) => act.numeral.length));
 	for (const act of programme.acts) {
@@ -103,7 +106,11 @@ export function formatProgramme(programme: AutoRunProgramme): string {
 		}
 	}
 	if (programme.undoneLine) lines.push('', programme.undoneLine);
-	lines.push('', `Conductor: ${programme.conductor}`, `Running time: ${programme.runningTime}`);
+	const conductor =
+		programme.conductor === programme.provider
+			? programme.conductor
+			: `${programme.conductor} (${programme.provider})`;
+	lines.push('', `Conductor: ${conductor}`, `Running time: ${programme.runningTime}`);
 	if (programme.boxOffice) lines.push(`Box office: ${programme.boxOffice}`);
 	lines.push(`Run: ${programme.entryId}`);
 	return lines.join('\n');
@@ -121,7 +128,10 @@ async function sendProgrammeCommand(
 	return result;
 }
 
-/** The review queue for a reader: one line per run, the one on screen marked. */
+/**
+ * The review queue for a reader: one line per run, the one on screen marked
+ * `>`, and a run whose agent waits to show it marked `(waiting)`.
+ */
 export function formatReviewQueue(
 	queue: ProgrammeQueueSnapshot,
 	agentNames: Map<string, string> = new Map()
@@ -131,11 +141,14 @@ export function formatReviewQueue(
 		`${queue.counter ?? `${queue.reviews.length} runs`}${queue.open ? ' (on screen)' : ''}`,
 	];
 	for (const review of queue.reviews) {
-		const agent = review.sessionId ? (agentNames.get(review.sessionId) ?? review.sessionId) : '';
+		const agent =
+			review.agentName ??
+			(review.sessionId ? (agentNames.get(review.sessionId) ?? review.sessionId) : '');
 		const parts = [
 			new Date(review.finishedAt).toLocaleString(),
 			review.title ?? '(programme not built yet)',
 			agent,
+			review.waiting ? '(waiting)' : '',
 		].filter(Boolean);
 		lines.push(`${review.current ? '>' : ' '} ${review.entryId}  ${parts.join('  ')}`);
 	}
@@ -151,7 +164,10 @@ async function reviewQueueCommand(
 ): Promise<void> {
 	let request: ProgrammeCommandRequest;
 	if (options.dismissAll) {
-		request = { action: 'dismiss-all' };
+		// With --agent, only that agent's runs, as the modal's Dismiss all does.
+		request = options.agent
+			? { action: 'dismiss-all', sessionId: resolveAgentId(options.agent, sessions) }
+			: { action: 'dismiss-all' };
 	} else if (options.step !== undefined) {
 		if (options.step !== 'next' && options.step !== 'prev') {
 			throw new Error('--step takes next or prev');
@@ -230,11 +246,11 @@ export async function autoRunProgramme(
 		const runEntries = runWindow
 			? await readRecentHistory(getTimelinePaths(), match.agentId, runWindow)
 			: [];
-		const built = buildAutoRunProgramme(match.entry, runEntries);
+		const agentName = sessions.find((s) => s.id === match.agentId)?.name;
+		const built = buildAutoRunProgramme(match.entry, runEntries, { agentName });
 		if (!built) throw new Error(`Run ${match.entry.id} has no programme`);
 		// Older entries may not carry the agent id; the file they came from does.
 		const programme: AutoRunProgramme = { ...built, sessionId: built.sessionId ?? match.agentId };
-		const agentName = sessions.find((s) => s.id === match.agentId)?.name;
 
 		const written = options.output
 			? await writeProgrammeImage(programme, options.output)

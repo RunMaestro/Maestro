@@ -126,9 +126,14 @@ describe('notifyAutoRunComplete: runs that finish together', () => {
 		expect(useAutoRunReviewStore.getState().queue.reviews.map((review) => review.entryId)).toEqual(
 			runs
 		);
-		// Nothing opens here: the queue asks to open once the user is free.
+		// Nothing opens here: each agent waits to open its run once the user is on it and free.
 		expect(useModalStore.getState().isOpen('autoRunProgramme')).toBe(false);
-		expect(useAutoRunReviewStore.getState().autoOpenPending).toBe(true);
+		expect(useAutoRunReviewStore.getState().pendingAutoOpen).toEqual({
+			'agent-0': 'run-1',
+			'agent-1': 'run-2',
+			'agent-2': 'run-3',
+			'agent-3': 'run-4',
+		});
 	});
 
 	it('queues nothing for a run with no programme (a hosted run, or one from before programmes)', () => {

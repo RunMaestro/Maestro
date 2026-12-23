@@ -46,7 +46,7 @@ export const SlashCommandPopover = memo(function SlashCommandPopover({
 					type="button"
 					key={cmd.command}
 					ref={(el) => (itemRefs.current[idx] = el)}
-					className={`w-full px-3 min-h-[44px] sm:min-h-0 py-2 sm:py-1.5 text-left transition-colors ${
+					className={`card-button w-full px-3 min-h-[44px] sm:min-h-0 py-2 sm:py-1.5 text-left transition-colors ${
 						idx === selectedIndex ? 'font-semibold' : ''
 					}`}
 					style={{

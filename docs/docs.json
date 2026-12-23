@@ -48,6 +48,7 @@
 					"slash-commands",
 					"prompt-customization",
 					"history",
+					"search",
 					"memories",
 					"context-management",
 					"document-graph",
@@ -98,7 +99,6 @@
 					"pianola",
 					"coworking",
 					"computer-history",
-					"recall",
 					"dataview",
 					"maestro-run",
 					"federation",
@@ -144,6 +144,10 @@
 		{
 			"source": "/multi-claude",
 			"destination": "/multi-provider"
+		},
+		{
+			"source": "/recall",
+			"destination": "/search"
 		}
 	],
 	"navbar": {

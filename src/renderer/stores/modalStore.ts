@@ -107,6 +107,11 @@ export interface QuickActionModalData {
 	initialMode: 'main' | 'move-to-group' | 'agents';
 }
 
+/** Search modal data (modal id `recall`): a query to start with, e.g. from Cmd+K. */
+export interface RecallModalData {
+	query?: string;
+}
+
 /** Confirmation modal data */
 export interface ConfirmModalData {
 	message: string;
@@ -452,9 +457,11 @@ export type ModalId =
 	// Quick Actions
 	| 'quickAction'
 	| 'tabSwitcher'
-	| 'crossTabSearch'
-	// Recall (Encore: recall) - message search across every agent
+	// Search: message search across every agent. The id stays `recall` (the
+	// feature's internal name); the user-facing name is Search.
 	| 'recall'
+	// Tasks: every Obsidian-style task in the active agent's vault (Dataview Encore Feature).
+	| 'taskBrowser'
 	| 'fuzzyFileSearch'
 	| 'promptComposer'
 	// Tab Management
@@ -654,6 +661,7 @@ export interface ModalDataMap {
 	newInstance: NewInstanceModalData;
 	editAgent: EditAgentModalData;
 	quickAction: QuickActionModalData;
+	recall: RecallModalData;
 	confirm: ConfirmModalData;
 	renameInstance: RenameInstanceModalData;
 	renameTab: RenameTabModalData;

@@ -16,7 +16,7 @@ import type {
 	GetSessionDetailCallback,
 	WriteToSessionCallback,
 	ExecuteCommandCallback,
-	ExecuteCommandOutcome,
+	ExecuteCommandResult,
 	InterruptSessionCallback,
 	SwitchModeCallback,
 	SelectSessionCallback,
@@ -31,6 +31,7 @@ import type {
 	RecallCommandCallback,
 	MessagePinCommandCallback,
 	MessageDeleteCallback,
+	SessionRefreshCallback,
 	DraftCommandCallback,
 	AccountCommandCallback,
 	ChatShellCommandCallback,
@@ -144,6 +145,7 @@ import type {
 	ImportMarketplacePlaybookCallback,
 	ListDesktopSessionsCallback,
 	GetSessionHistoryCallback,
+	GetStoredSessionHistoryCallback,
 	GetHostedSessionHistoryCallback,
 } from '../types';
 import type { StartAutoRunCallback, ControlAutoRunCallback } from '../../../shared/autoRunRemote';
@@ -199,6 +201,7 @@ export interface WebServerCallbacks {
 	recallCommand: RecallCommandCallback | null;
 	messagePinCommand: MessagePinCommandCallback | null;
 	deleteMessage: MessageDeleteCallback | null;
+	refreshSession: SessionRefreshCallback | null;
 	draftCommand: DraftCommandCallback | null;
 	accountCommand: AccountCommandCallback | null;
 	chatShellCommand: ChatShellCommandCallback | null;
@@ -312,6 +315,7 @@ export interface WebServerCallbacks {
 	importMarketplacePlaybook: ImportMarketplacePlaybookCallback | null;
 	listDesktopSessions: ListDesktopSessionsCallback | null;
 	getSessionHistory: GetSessionHistoryCallback | null;
+	getStoredSessionHistory: GetStoredSessionHistoryCallback | null;
 	getHostedSessionHistory: GetHostedSessionHistoryCallback | null;
 }
 
@@ -379,7 +383,7 @@ type SyncCallbackKey =
 	| 'getGroups'
 	| 'getDebugPackageDeps'
 	| 'listDesktopSessions'
-	| 'getSessionHistory'
+	| 'getStoredSessionHistory'
 	| 'getHostedSessionHistory';
 
 type AsyncFallbackCallbackKey = Exclude<
@@ -394,6 +398,7 @@ type NullableFallbackKey =
 	| 'getMarketplaceReadme'
 	| 'listDesktopSessions'
 	| 'getSessionHistory'
+	| 'getStoredSessionHistory'
 	| 'getHostedSessionHistory';
 
 export type RegistryCallbackReturn<K extends keyof WebServerCallbacks> =
@@ -420,7 +425,7 @@ const SYNC_CALLBACK_FALLBACKS: {
 	getGroups: () => [],
 	getDebugPackageDeps: () => null,
 	listDesktopSessions: () => null,
-	getSessionHistory: () => null,
+	getStoredSessionHistory: () => null,
 	getHostedSessionHistory: () => null,
 };
 
@@ -434,7 +439,7 @@ const ASYNC_CALLBACK_FALLBACKS: {
 	closeTab: () => false,
 	reopenTab: () => null,
 	renameTab: () => false,
-	starTab: () => false,
+	starTab: () => notConfigured('Tab starring not configured'),
 	accountCommand: () => notConfigured('Account switching is not configured'),
 	snoozeCommand: () => notConfigured('Snooze is not configured'),
 	closedTabCommand: () => notConfigured('Reopening closed tabs is not configured'),
@@ -443,18 +448,19 @@ const ASYNC_CALLBACK_FALLBACKS: {
 	draftCommand: () => notConfigured('Drafts are not configured'),
 	chatShellCommand: () => notConfigured('Chat shell commands are not configured'),
 	deleteMessage: () => notConfigured('Deleting messages is not configured'),
+	refreshSession: () => notConfigured('Refreshing sessions is not configured'),
 	autoRunSteeringCommand: () => notConfigured('Auto Run steering is not configured'),
 	autoRunProgrammeCommand: () => notConfigured('Auto Run programmes are not configured'),
 	achievementCardCommand: () => notConfigured('The achievement card is not configured'),
 	diffReviewCommand: () => notConfigured('Diff review is not configured'),
 	windowCommand: () => notConfigured('Window commands are not configured'),
 	throughputGaugeCommand: () => notConfigured('Throughput Gauge commands are not configured'),
-	reorderTab: () => false,
+	reorderTab: () => notConfigured('Tab reordering is not configured'),
 	toggleBookmark: () => false,
 	openFileTab: () => false,
 	openDocumentGraph: () => false,
 	notificationInbox: () => notConfigured('Notification inbox unavailable'),
-	openModal: () => false,
+	openModal: () => notConfigured('Opening modals is not configured'),
 	refreshFileTree: () => false,
 	openBrowserTab: () => ({ success: false }),
 	closeBrowserTab: () => false,
@@ -551,6 +557,7 @@ const ASYNC_CALLBACK_FALLBACKS: {
 	getMovementState: () => null,
 	getMovementDesignerInspection: () => null,
 	notifyCenterFlash: () => false,
+	getSessionHistory: () => null,
 	getMarketplaceManifest: () => null,
 	getMarketplaceDocument: () => null,
 	getMarketplaceReadme: () => null,
@@ -636,9 +643,10 @@ export class CallbackRegistry {
 		background?: boolean,
 		mentionRouting?: Parameters<ExecuteCommandCallback>[7],
 		requireDeliveryReceipt?: boolean,
-		pianolaDispatchId?: string
-	): Promise<ExecuteCommandOutcome> {
-		if (!this.callbacks.executeCommand) return false;
+		pianolaDispatchId?: string,
+		ifLastMessageId?: string
+	): Promise<ExecuteCommandResult> {
+		if (!this.callbacks.executeCommand) return { accepted: false, reason: 'not-configured' };
 		return this.callbacks.executeCommand(
 			sessionId,
 			command,
@@ -648,11 +656,13 @@ export class CallbackRegistry {
 			images,
 			background,
 			mentionRouting,
-			...((pianolaDispatchId
-				? [requireDeliveryReceipt, pianolaDispatchId]
-				: requireDeliveryReceipt
-					? [true]
-					: []) as [boolean?, string?])
+			...((ifLastMessageId !== undefined
+				? [requireDeliveryReceipt, pianolaDispatchId, ifLastMessageId]
+				: pianolaDispatchId
+					? [requireDeliveryReceipt, pianolaDispatchId]
+					: requireDeliveryReceipt
+						? [true]
+						: []) as [boolean?, string?, string?])
 		);
 	}
 

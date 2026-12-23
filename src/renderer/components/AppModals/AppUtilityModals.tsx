@@ -39,7 +39,6 @@ import type { GitLogModalData } from '../../stores/modalStore';
 const QuickActionsModal = createRetryableLazy(async () => ({
 	default: (await import('../QuickActionsModal')).QuickActionsModal,
 }));
-import type { CrossTabSearchJumpTarget } from '../CrossTabSearchModal';
 import { useSessionStore, selectActiveSession } from '../../stores/sessionStore';
 const AccountSwitcherModal = createRetryableLazy(async () => ({
 	default: (await import('../AccountSwitcherModal')).AccountSwitcherModal,
@@ -84,14 +83,14 @@ const ModelEffortModal = createRetryableLazy(async () => ({
 const SnoozedTabsModal = createRetryableLazy(async () => ({
 	default: (await import('../SnoozedTabsModal')).SnoozedTabsModal,
 }));
-const CrossTabSearchModal = createRetryableLazy(async () => ({
-	default: (await import('../CrossTabSearchModal')).CrossTabSearchModal,
-}));
 const PromptLinksModal = createRetryableLazy(async () => ({
 	default: (await import('../PromptLinks/PromptLinksModal')).PromptLinksModal,
 }));
 const RecallModal = createRetryableLazy(async () => ({
 	default: (await import('../Recall/RecallModal')).RecallModal,
+}));
+const TaskBrowserModal = createRetryableLazy(async () => ({
+	default: (await import('../TaskBrowser/TaskBrowserModal')).TaskBrowserModal,
 }));
 const PromptComposerModal = createRetryableLazy(async () => ({
 	default: (await import('../PromptComposerModal')).PromptComposerModal,
@@ -361,11 +360,6 @@ export interface AppUtilityModalsProps {
 	/** Whether colorblind-friendly colors should be used for extension badges */
 	colorBlindMode?: boolean;
 
-	// CrossTabSearchModal
-	crossTabSearchOpen: boolean;
-	onCloseCrossTabSearch: () => void;
-	onCrossTabSearchJump: (target: CrossTabSearchJumpTarget) => void;
-
 	// FileSearchModal
 	fuzzyFileSearchOpen: boolean;
 	filteredFileTree: FileNode[];
@@ -611,9 +605,6 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 	// TabSwitcherModal
 	tabSwitcherOpen,
 	onCloseTabSwitcher,
-	crossTabSearchOpen,
-	onCloseCrossTabSearch,
-	onCrossTabSearchJump,
 	onTabSelect,
 	onFileTabSelect,
 	onTerminalTabSelect,
@@ -715,9 +706,8 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 		promptLinksAvailable(s.encoreFeatures.promptLinks)
 	);
 	const recallOpen = useModalStore(selectModalOpen('recall'));
-	// Zero footprint while the Encore Feature is off: nothing renders, even if
-	// the modal id was left open when the flag flipped.
-	const recallEnabled = useSettingsStore((s) => s.encoreFeatures.recall === true);
+	const taskBrowserOpen = useModalStore(selectModalOpen('taskBrowser'));
+	const dataviewEnabled = useSettingsStore((s) => s.encoreFeatures.dataview === true);
 	const ompWorkbenchEnabled = useSettingsStore((s) => s.encoreFeatures.ompWorkbench === true);
 	const ompBgJobsOpen = useOmpWorkbenchStore((s) => s.bgJobsOpen);
 	const ompStackOpen = useOmpWorkbenchStore((s) => s.stackPopoverOpen);
@@ -746,6 +736,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 	);
 	const activeOmpTab = activeSession?.aiTabs?.find((t) => t.id === activeSession.activeTabId);
 	const closeRecall = modalCloser('recall');
+	const closeTaskBrowser = modalCloser('taskBrowser');
 	const closePromptLinks = modalCloser('promptLinks');
 	const closeSnoozedTabs = modalCloser('snoozedTabs');
 
@@ -808,7 +799,6 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 			prefetchQuickActions();
 			void import('../FileSearchModal').catch(() => {});
 			void import('../TabSwitcherModal').catch(() => {});
-			void import('../CrossTabSearchModal').catch(() => {});
 			void import('../ModelEffortModal').catch(() => {});
 		}, 1500);
 
@@ -1116,26 +1106,6 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 				)}
 			</LazyBoundary>
 
-			{/* --- CROSS-TAB MESSAGE SEARCH MODAL --- */}
-			<LazyBoundary
-				errorFallback={
-					crossTabSearchOpen && activeSession?.aiTabs
-						? renderLazyModalErrorFallback(theme, 'Cross-Tab Search', onCloseCrossTabSearch)
-						: null
-				}
-			>
-				{crossTabSearchOpen && activeSession?.aiTabs && (
-					<CrossTabSearchModal
-						theme={theme}
-						tabs={activeSession.aiTabs}
-						activeTabId={activeSession.activeTabId}
-						shortcut={shortcuts.searchAllTabs}
-						onJump={onCrossTabSearchJump}
-						onClose={onCloseCrossTabSearch}
-					/>
-				)}
-			</LazyBoundary>
-
 			{/* --- FUZZY FILE SEARCH MODAL --- */}
 			<LazyBoundary
 				errorFallback={
@@ -1241,15 +1211,26 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 				)}
 			</LazyBoundary>
 
-			{/* --- PROMPT LINKS (create, copy, revoke maestro://run links) --- */}
+			{/* --- SEARCH (every agent's conversations; modal id `recall`) --- */}
 			<LazyBoundary
 				errorFallback={
-					recallOpen && recallEnabled
-						? renderLazyModalErrorFallback(theme, 'Recall', closeRecall)
+					recallOpen ? renderLazyModalErrorFallback(theme, 'Search', closeRecall) : null
+				}
+			>
+				{recallOpen && <RecallModal theme={theme} onClose={closeRecall} />}
+			</LazyBoundary>
+
+			{/* --- TASKS (every task in the active agent's vault; Dataview Encore Feature) --- */}
+			<LazyBoundary
+				errorFallback={
+					taskBrowserOpen && dataviewEnabled
+						? renderLazyModalErrorFallback(theme, 'Tasks', closeTaskBrowser)
 						: null
 				}
 			>
-				{recallOpen && recallEnabled && <RecallModal theme={theme} onClose={closeRecall} />}
+				{taskBrowserOpen && dataviewEnabled && (
+					<TaskBrowserModal theme={theme} onClose={closeTaskBrowser} />
+				)}
 			</LazyBoundary>
 			<LazyBoundary
 				errorFallback={

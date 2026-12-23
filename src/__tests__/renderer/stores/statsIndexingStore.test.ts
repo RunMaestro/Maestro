@@ -30,15 +30,14 @@ describe('statsIndexingStore', () => {
 	beforeEach(() => {
 		useStatsIndexingStore.setState({
 			state: EMPTY_STATS_INDEXING_STATE,
-			presentation: 'modal',
-			preferBackground: false,
+			presentation: 'card',
 		});
 	});
 
-	it('opens a newly visible scan as the modal', () => {
+	it('opens a newly visible scan as the corner card, never the modal', () => {
 		useStatsIndexingStore.getState().hideCard();
 		useStatsIndexingStore.getState().applyState(scanning());
-		expect(useStatsIndexingStore.getState().presentation).toBe('modal');
+		expect(useStatsIndexingStore.getState().presentation).toBe('card');
 		expect(selectStatsIndexingActive(useStatsIndexingStore.getState())).toBe(true);
 	});
 
@@ -50,10 +49,11 @@ describe('statsIndexingStore', () => {
 		expect(useStatsIndexingStore.getState().presentation).toBe('hidden');
 	});
 
-	it('starts later scans as the card once the user chose background', () => {
+	it('starts the next scan as the card even when the last one was expanded', () => {
 		const store = useStatsIndexingStore.getState();
 		store.applyState(scanning());
-		store.sendToBackground();
+		store.bringToFront();
+		expect(useStatsIndexingStore.getState().presentation).toBe('modal');
 		store.applyState(EMPTY_STATS_INDEXING_STATE);
 		store.applyState(scanning());
 		expect(useStatsIndexingStore.getState().presentation).toBe('card');

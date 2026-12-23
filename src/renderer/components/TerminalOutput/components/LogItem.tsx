@@ -502,7 +502,7 @@ const LogItemInner = memo(
 						type="button"
 						onClick={handleExpandToggle}
 						aria-expanded={isExpanded}
-						className="w-full flex items-center gap-2 px-3 py-2 rounded-lg border text-left hover:opacity-80 transition-opacity"
+						className="card-button w-full flex items-center gap-2 px-3 py-2 rounded-lg border text-left hover:opacity-80 transition-opacity"
 						style={{
 							backgroundColor: theme.colors.accent + '15',
 							borderColor: theme.colors.accent + '30',

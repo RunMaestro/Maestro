@@ -7,6 +7,9 @@ import { isWebContentsAvailable } from '../../utils/safe-send';
 import { createKeyedWriteQueue } from '../../utils/atomic-json-store';
 import { normalizeRenameTabResult, type OpenFileTabOptions, type RenameTabResult } from '../types';
 import { createRendererBridge } from './remoteRequest';
+import { normalizeOpenSurfaceResult, type OpenSurfaceResult } from '../../../shared/uiSurfaces';
+import { normalizeStarTabResult, type StarTabResult } from '../../../shared/starTab';
+import { normalizeReorderTabResult, type ReorderTabResult } from '../../../shared/reorderTab';
 import {
 	normalizeDraftCommandResult,
 	type DraftCommandRequest,
@@ -44,6 +47,12 @@ import {
 	type MessageDeleteRequest,
 	type MessageDeleteResult,
 } from '../../../shared/messageDeletion';
+import {
+	SESSION_REFRESH_REPLY_MS,
+	normalizeSessionRefreshResult,
+	type SessionRefreshRequest,
+	type SessionRefreshResult,
+} from '../../../shared/sessionRefresh';
 import {
 	normalizeMessagePinCommandResult,
 	type MessagePinCommandRequest,
@@ -224,7 +233,16 @@ export function registerTabCallbacks(
 		},
 
 		starTab: async (sessionId: string, tabId: string, starred: boolean) =>
-			sessionBridge(sessionId).send('starTab', 'remote:starTab', sessionId, tabId, starred),
+			// A round trip: only the renderer knows whether the tab exists and has a
+			// provider session to star (the tab bar offers Star only then), so a send
+			// that merely arrived is not a star that took.
+			sessionBridge(sessionId).request<StarTabResult>('starTab', 'remote:starTab', {
+				args: [sessionId, tabId, starred],
+				fallback: { success: false, error: 'Maestro did not answer the star request' },
+				unavailableFallback: { success: false, error: 'Maestro window is not available' },
+				parse: normalizeStarTabResult,
+				timeoutMs: 3000,
+			}),
 
 		accountCommand: (request: AccountCommandRequest) =>
 			// A switch copies every open conversation's transcript before it commits,
@@ -319,6 +337,25 @@ export function registerTabCallbacks(
 				}
 			),
 
+		// Refresh Session from Disk (`maestro-cli tab refresh`). The renderer reads the provider
+		// transcript first, so it gets most of the caller's own deadline.
+		refreshSession: (request: SessionRefreshRequest) =>
+			sessionBridge(request.sessionId).request<SessionRefreshResult>(
+				'refreshSession',
+				'remote:refreshSession',
+				{
+					args: [request],
+					fallback: {
+						success: false,
+						error:
+							'Maestro did not answer the refresh in time. It may still finish: check the tab.',
+					},
+					unavailableFallback: { success: false, error: 'Maestro window is not available' },
+					parse: normalizeSessionRefreshResult,
+					timeoutMs: SESSION_REFRESH_REPLY_MS - 2_000,
+				}
+			),
+
 		// Draft verbs (`maestro-cli drafts`). An unsent draft lives only in the window
 		// that owns its agent (windows do not sync composer text), so a request scoped
 		// to an agent goes to that window, and an unscoped `list` asks every owning
@@ -378,14 +415,14 @@ export function registerTabCallbacks(
 				}
 			),
 
-		reorderTab: async (sessionId: string, fromIndex: number, toIndex: number) =>
-			sessionBridge(sessionId).send(
-				'reorderTab',
-				'remote:reorderTab',
-				sessionId,
-				fromIndex,
-				toIndex
-			),
+		reorderTab: async (sessionId: string, tabId: string, toIndex: number) =>
+			sessionBridge(sessionId).request<ReorderTabResult>('reorderTab', 'remote:reorderTab', {
+				args: [sessionId, tabId, toIndex],
+				fallback: { success: false, error: 'Maestro did not answer the move request' },
+				unavailableFallback: { success: false, error: 'Maestro window is not available' },
+				parse: normalizeReorderTabResult,
+				timeoutMs: 3000,
+			}),
 
 		toggleBookmark: async (sessionId: string) =>
 			sessionBridge(sessionId).send('toggleBookmark', 'remote:toggleBookmark', sessionId),
@@ -403,6 +440,17 @@ export function registerTabCallbacks(
 		refreshFileTree: async (sessionId: string) =>
 			sessionBridge(sessionId).send('refreshFileTree', 'remote:refreshFileTree', sessionId),
 
-		openModal: async (params) => sessionBridge().send('openModal', 'remote:openModal', params),
+		openModal: async (params) =>
+			sessionBridge().request<OpenSurfaceResult>('openModal', 'remote:openModal', {
+				args: [params],
+				// Longer than the renderer's own wait for the surface to mount.
+				timeoutMs: 6000,
+				fallback: {
+					success: false,
+					error: 'Maestro did not confirm in time that it opened. It may still appear.',
+				},
+				unavailableFallback: { success: false, error: 'Maestro window is not available' },
+				parse: normalizeOpenSurfaceResult,
+			}),
 	});
 }

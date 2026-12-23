@@ -17,8 +17,15 @@ type RenameCallback = (
 	newName: string
 ) => Promise<boolean | { success: boolean; error?: string }>;
 
+type StarCallback = (
+	sessionId: string,
+	tabId: string,
+	starred: boolean
+) => Promise<{ success: boolean; error?: string }>;
+
 function setup() {
 	let renameCallback: RenameCallback | undefined;
+	let starCallback: StarCallback | undefined;
 	let closeCallback: ((sessionId: string, tabId: string) => Promise<boolean>) | undefined;
 	let reopenCallback:
 		| ((sessionId: string, tabId: string) => Promise<{ tabId: string } | null>)
@@ -31,10 +38,12 @@ function setup() {
 	const server = {
 		registerCallbacks: (partial: {
 			renameTab?: RenameCallback;
+			starTab?: StarCallback;
 			closeTab?: typeof closeCallback;
 			reopenTab?: typeof reopenCallback;
 		}) => {
 			if (partial.renameTab) renameCallback = partial.renameTab;
+			if (partial.starTab) starCallback = partial.starTab;
 			if (partial.closeTab) closeCallback = partial.closeTab;
 			if (partial.reopenTab) reopenCallback = partial.reopenTab;
 		},
@@ -50,6 +59,7 @@ function setup() {
 
 	return {
 		renameCallback: renameCallback!,
+		starCallback: starCallback!,
 		closeCallback: closeCallback!,
 		reopenCallback: reopenCallback!,
 		webContents,
@@ -293,6 +303,58 @@ describe('tab callbacks', () => {
 			'render-process-gone',
 			expect.any(Function)
 		);
+	});
+});
+
+describe('star tab callback', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+	});
+
+	it('waits for the renderer before reporting the star', async () => {
+		const { starCallback, webContents } = setup();
+		const resultPromise = starCallback('session-1', 'tab-1', true);
+
+		expect(webContents.send).toHaveBeenCalledWith(
+			'remote:starTab',
+			'session-1',
+			'tab-1',
+			true,
+			expect.stringMatching(/^remote:starTab:response:/)
+		);
+		respond(webContents, 0, { success: true });
+
+		await expect(resultPromise).resolves.toEqual({ success: true });
+	});
+
+	// Regression: main used to answer `true` as soon as the IPC was sent, so a
+	// star the renderer refused (a tab with no provider session) still printed
+	// a success check in the CLI.
+	it('forwards a renderer refusal instead of claiming success', async () => {
+		const { starCallback, webContents } = setup();
+		const resultPromise = starCallback('session-1', 'fresh-tab', true);
+
+		respond(webContents, 0, { success: false, error: 'Tab fresh-tab has no conversation yet' });
+
+		await expect(resultPromise).resolves.toEqual({
+			success: false,
+			error: 'Tab fresh-tab has no conversation yet',
+		});
+	});
+
+	it('reports failure when the renderer never answers', async () => {
+		vi.useFakeTimers();
+		try {
+			const { starCallback } = setup();
+			const resultPromise = starCallback('session-1', 'tab-1', true);
+			await vi.advanceTimersByTimeAsync(5000);
+			await expect(resultPromise).resolves.toEqual({
+				success: false,
+				error: 'Maestro did not answer the star request',
+			});
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
 

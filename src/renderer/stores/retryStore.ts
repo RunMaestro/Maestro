@@ -5,7 +5,8 @@
  * resilience enabled, this store schedules an automatic resend of the exact
  * prompt instead of making the user re-type it. Two strategies (see
  * `shared/retryClassification.ts`):
- *   - availability  → exponential backoff 30s→30m, then every 30m.
+ *   - availability  → exponential backoff 30s→30m, then every 30m. A turn that
+ *     collided with another turn in its session starts at 2s instead.
  *   - token-exhaustion → wait until the parsed reset time, else 1h, then hourly.
  *
  * A third recovery has no schedule at all: a turn refused because the
@@ -29,6 +30,7 @@
  *     closed app should not silently burn quota/hours in the background.
  */
 
+import { useMemo } from 'react';
 import { create } from 'zustand';
 
 import {
@@ -37,6 +39,8 @@ import {
 	tokenExhaustionDelayMs,
 	tokenExhaustionResetAt,
 	isLocalStartupFailure,
+	isSessionCollision,
+	sessionCollisionDelayMs,
 	type RetryStrategy,
 	type ClassifiableError,
 } from '../../shared/retryClassification';
@@ -221,8 +225,9 @@ export interface OutageRecord {
 	 * Maestro host could not be reached). Same backoff as `availability`; the card names the link
 	 * instead of "Service overloaded". `startup` when Claude Code never started the turn on the
 	 * machine that ran it (`isLocalStartupFailure`): nothing reached the provider, so the card says
-	 * so, and the retry holds only its own tab's queue (`queueRetryHolds`). Undefined for a
-	 * provider outage.
+	 * so, and the retry holds only its own tab's queue (`queueRetryHolds`). `collision` when another
+	 * turn was writing the same provider session (`isSessionCollision`): it holds only its own tab
+	 * too, and the first resend goes within seconds. Undefined for a provider outage.
 	 */
 	cause?: OutageCause;
 	/**
@@ -259,7 +264,7 @@ export interface OutageRecord {
 }
 
 /** See `OutageRecord.cause`. */
-export type OutageCause = 'connection' | 'startup';
+export type OutageCause = 'connection' | 'startup' | 'collision';
 
 /** See `OutageRecord.notOnHost`. */
 export type NotOnHost = 'tab' | 'message';
@@ -320,10 +325,12 @@ export const CUT_REPLY_STOPPED_TEXT = 'The link dropped mid-reply: the text abov
 
 /**
  * The cause an outage card names for `error`: the link (SSH or hosted host), Claude Code not
- * starting on the machine that ran the turn, or (undefined) the provider.
+ * starting on the machine that ran the turn, another turn in the same session, or (undefined) the
+ * provider.
  */
 export function outageCauseOf(error: AgentError): OutageCause | undefined {
 	if (isSshTransportError(error)) return 'connection';
+	if (isSessionCollision(error)) return 'collision';
 	return isLocalStartupFailure(error) ? 'startup' : undefined;
 }
 
@@ -770,11 +777,13 @@ export function hasPendingRetry(sessionId: string, tabId: string): boolean {
 
 /**
  * How far a pending retry holds the execution queue: provider walls and link outages
- * hold the whole agent; startup failures and context compactions hold only that tab.
+ * hold the whole agent; startup failures, session collisions, and context compactions hold
+ * only that tab.
  */
 function retryHoldScope(entry: RetryEntry, state: RetryStoreState): RetryHoldScope {
 	if (entry.strategy === 'context-compaction') return 'tab';
-	return state.outages[entry.outageId]?.cause === 'startup' ? 'tab' : 'agent';
+	const cause = state.outages[entry.outageId]?.cause;
+	return cause === 'startup' || cause === 'collision' ? 'tab' : 'agent';
 }
 
 /** Every pending retry of one agent, by tab, with how far each holds the queue. */
@@ -810,7 +819,25 @@ export function isHeldByRecovery(itemId: string | null | undefined): boolean {
 	return Object.values(useRetryStore.getState().retries).some((e) => e.heldItemId === itemId);
 }
 
-/** Whether the given agent+error should be auto-retried, honoring per-agent resilience toggles. */
+/**
+ * A reactive form of hasPendingRetry: a predicate over tab ids that changes
+ * identity whenever a retry is scheduled or settles, so a queue view re-renders.
+ * It answers for ANY tab, because a retry on another tab can hold an item too
+ * (the queue head's retry freezes the whole queue). Tab ids are unique across
+ * agents, so no session is needed.
+ */
+export function useRetryPendingTabPredicate(): (tabId: string) => boolean {
+	const retries = useRetryStore((s) => s.retries);
+	return useMemo(() => {
+		const tabIds = new Set(Object.values(retries).map((entry) => entry.tabId));
+		return (tabId: string) => tabIds.has(tabId);
+	}, [retries]);
+}
+
+/**
+ * Whether the given agent+error should be auto-retried, honoring the per-agent
+ * resilience toggles. Returns the strategy, or null to fall back to the modal.
+ */
 function resolveStrategy(sessionId: string, error: ClassifiableError): RetryStrategy | null {
 	const strategy = classifyRetryableError(error);
 	if (!strategy) return null;
@@ -879,6 +906,7 @@ function computeNextRetryAt(
 ): number {
 	if (delayMsOverride !== undefined) return now + delayMsOverride;
 	if (error.interruption === 'system-sleep') return now + SLEEP_INTERRUPTION_RETRY_DELAY_MS;
+	if (isSessionCollision(error)) return now + sessionCollisionDelayMs(attempt);
 	if (strategy === 'availability') return now + availabilityDelayMs(attempt);
 	return now + tokenExhaustionDelayMs(attempt, tokenExhaustionResetAt(error, now), now);
 }

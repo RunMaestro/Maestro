@@ -5,6 +5,11 @@ import {
 	TRANSCRIPT_SCROLL_TO_BOTTOM_EVENT,
 	type TranscriptScrollToBottomDetail,
 } from '../../../services/transcriptScroll';
+import {
+	alignToTranscriptScrollAnchor,
+	captureTranscriptScrollAnchor,
+	type TranscriptScrollAnchor,
+} from '../utils/transcriptScrollAnchor';
 
 /** How long a programmatic bottom-jump keeps its scroll-event guard armed. */
 const PROGRAMMATIC_SCROLL_GUARD_MS = 100;
@@ -111,11 +116,19 @@ interface UseTerminalOutputScrollOptions {
 	contentRef?: React.RefObject<HTMLElement | null>;
 	initialScrollTop?: number;
 	initialIsAtBottom?: boolean;
+	/**
+	 * The row a scrolled-up tab was left on. Preferred over `initialScrollTop`
+	 * whenever that row is mounted: an absolute offset does not survive rows
+	 * remounting at their `content-visibility` estimate (see
+	 * transcriptScrollAnchor.ts). The offset stays the fallback.
+	 */
+	initialScrollAnchor?: TranscriptScrollAnchor;
 	sessionId: string;
 	activeTabId: string | undefined;
 	filteredLogsLength: number;
 	lastLogId?: string;
-	onScrollPositionChange?: (scrollTop: number) => void;
+	/** `anchor` is the row at the viewport top, given whenever the view is scrolled up. */
+	onScrollPositionChange?: (scrollTop: number, anchor?: TranscriptScrollAnchor) => void;
 	onAtBottomChange?: (isAtBottom: boolean) => void;
 	/**
 	 * Fired when the user scrolls within `TRANSCRIPT_BACKFILL_TOP_THRESHOLD` of
@@ -132,6 +145,7 @@ export function useTerminalOutputScroll({
 	contentRef,
 	initialScrollTop,
 	initialIsAtBottom,
+	initialScrollAnchor,
 	sessionId,
 	activeTabId,
 	filteredLogsLength,
@@ -244,7 +258,10 @@ export function useTerminalOutputScroll({
 				// mount-time bottom jump snaps the user back down. Writing both
 				// halves in the same tick, in both directions, keeps the saved pair
 				// coherent no matter when the component goes away. (Y1)
-				onScrollPositionChange?.(scrollTop);
+				onScrollPositionChange?.(
+					scrollTop,
+					atBottom ? undefined : captureTranscriptScrollAnchor(scrollContainerRef.current)
+				);
 			}
 
 			if (atBottom) {
@@ -291,8 +308,14 @@ export function useTerminalOutputScroll({
 				clearTimeout(scrollSaveTimerRef.current);
 			}
 			scrollSaveTimerRef.current = setTimeout(() => {
-				onScrollPositionChange(scrollTop);
 				scrollSaveTimerRef.current = null;
+				// Measured when the save lands, not per scroll event: finding the top
+				// row walks the mounted rows, which is too much for every frame.
+				const container = scrollContainerRef.current;
+				onScrollPositionChange(
+					scrollTop,
+					!atBottom && container ? captureTranscriptScrollAnchor(container) : undefined
+				);
 			}, 200);
 		}
 	}, [
@@ -506,9 +529,25 @@ export function useTerminalOutputScroll({
 		// across a switch would suppress persistence for the incoming tab forever.
 		restoreInFlightRef.current = false;
 		userScrolledAwayRef.current = initialIsAtBottom === false;
+		// A save still pending from the outgoing tab would land on the incoming
+		// one: the persistence callback resolves the ACTIVE tab when it fires.
+		// Dropping it costs at most the last ~200ms of scroll refinement, which
+		// the boundary write in handleScrollInner already bounds (Y1).
+		if (scrollSaveTimerRef.current) {
+			clearTimeout(scrollSaveTimerRef.current);
+			scrollSaveTimerRef.current = null;
+		}
 	}, [sessionId, activeTabId]);
 
+	// Primitive deps: a new object for the same row must not cancel a restore
+	// that is still settling.
+	const anchorLogId = initialScrollAnchor?.logId;
+	const anchorOffset = initialScrollAnchor?.offset;
 	useEffect(() => {
+		const anchor =
+			anchorLogId !== undefined && anchorOffset !== undefined
+				? { logId: anchorLogId, offset: anchorOffset }
+				: undefined;
 		// `>= 0`, not `> 0`: scrolling to the ABSOLUTE TOP of an overflowing
 		// transcript persists `scrollTop: 0` with `isAtBottom: false`, which is a
 		// perfectly ordinary deliberate position. Requiring a positive offset made
@@ -608,9 +647,27 @@ export function useTerminalOutputScroll({
 			// installed and the tab opened wherever the estimate-height content
 			// happened to end - a fixed fraction down a transcript that then grew
 			// several times taller underneath it. (#1535)
+			const holdScrolledUp = () => {
+				userScrolledAwayRef.current = true;
+				isAtBottomRef.current = false;
+				setAutoScrollPaused(true);
+				setIsAtBottom(false);
+			};
+
 			const applyRestore = (): boolean => {
 				const container = scrollContainerRef.current;
 				if (!container) return true;
+				// The row the tab was left on wins whenever it is mounted. It is
+				// re-aligned on every growth like the offset below, but from live
+				// geometry, so the rows above it settling from their estimate to
+				// their real height cannot push it off target.
+				if (anchor) {
+					const alignment = alignToTranscriptScrollAnchor(container, anchor);
+					if (alignment !== 'missing') {
+						holdScrolledUp();
+						return alignment === 'reached';
+					}
+				}
 				const { scrollHeight, clientHeight } = container;
 				const maxScroll = Math.max(0, scrollHeight - clientHeight);
 				const targetScroll = Math.min(initialScrollTop, maxScroll);
@@ -621,10 +678,7 @@ export function useTerminalOutputScroll({
 					// live bottom, and a bottom-follower claiming the view there
 					// re-pins to every growth the restore is trying to walk up
 					// through.
-					userScrolledAwayRef.current = true;
-					isAtBottomRef.current = false;
-					setAutoScrollPaused(true);
-					setIsAtBottom(false);
+					holdScrolledUp();
 				} else {
 					userScrolledAwayRef.current = false;
 				}
@@ -685,7 +739,14 @@ export function useTerminalOutputScroll({
 			});
 		}
 		return () => cancelRestoreSettleRef.current?.();
-	}, [initialScrollTop, initialIsAtBottom, scrollContainerRef, contentRef]);
+	}, [
+		initialScrollTop,
+		initialIsAtBottom,
+		anchorLogId,
+		anchorOffset,
+		scrollContainerRef,
+		contentRef,
+	]);
 
 	useEffect(() => {
 		return () => {

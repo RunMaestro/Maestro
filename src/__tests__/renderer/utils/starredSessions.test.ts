@@ -2,7 +2,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
 	persistSessionStarred,
 	onStarredSessionsChanged,
+	canStarTab,
+	tabStarredRef,
+	tabStarNoSessionError,
 } from '../../../renderer/utils/starredSessions';
+import { createMockAITab } from '../../helpers/mockTab';
+import { createMockSession } from '../../helpers/mockSession';
 
 const ref = { agentId: 'claude-code', projectPath: '/proj', agentSessionId: 'asid-1' };
 
@@ -56,5 +61,31 @@ describe('persistSessionStarred', () => {
 		expect(handler).not.toHaveBeenCalled();
 
 		unsubscribe();
+	});
+});
+
+describe('tab star eligibility', () => {
+	it('allows a tab with a provider session', () => {
+		expect(canStarTab(createMockAITab({ agentSessionId: 'asid-1' }))).toBe(true);
+	});
+
+	it('refuses a fresh tab that has not run its first turn', () => {
+		expect(canStarTab(createMockAITab({ agentSessionId: null }))).toBe(false);
+	});
+
+	it('names the tab and the way out in the refusal', () => {
+		expect(tabStarNoSessionError('tab-9')).toBe(
+			'Tab tab-9 has no conversation yet, so there is nothing to star. Star it after its first turn.'
+		);
+	});
+
+	it('resolves the provider session a star is written to', () => {
+		const session = createMockSession({ toolType: 'codex', projectRoot: '/proj' });
+		expect(tabStarredRef(session, createMockAITab({ agentSessionId: 'asid-1' }))).toEqual({
+			agentId: 'codex',
+			projectPath: '/proj',
+			agentSessionId: 'asid-1',
+		});
+		expect(tabStarredRef(session, createMockAITab({ agentSessionId: null }))).toBeNull();
 	});
 });

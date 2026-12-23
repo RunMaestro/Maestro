@@ -43,6 +43,8 @@ If the lines a comment covers change after you wrote it (you edit the file, the 
 
 The tray has the same three actions as the [diff review](./diff-review#send-the-review): **Send Review to (agent)** queues the review for the agent (a busy agent picks it up when its turn ends) and takes you to its tab, **Edit in Composer** puts it in the agent's message box instead, and **Discard** throws it away (click twice to confirm). If you were still typing a comment, it is saved and sent with the rest.
 
+The **To** dropdown picks the AI tab that takes the review, for both **Send Review** and **Edit in Composer**. It starts on **New Tab**, which opens a fresh conversation for the review. Pick one of the agent's open tabs to continue that conversation instead; type to filter the list. The choice is for one review: the next one starts on **New Tab** again.
+
 ## What the agent receives
 
 The review arrives as one message. Comments are in file order, and each one quotes the lines as they read when you commented:
@@ -87,7 +89,7 @@ maestro-cli file-review list docs/plan.md -a <agent-id>
 maestro-cli file-review edit docs/plan.md <comment-id> "Name the YAML parser" -a <agent-id>
 maestro-cli file-review remove docs/plan.md <comment-id> -a <agent-id>
 maestro-cli file-review clear docs/plan.md -a <agent-id>
-maestro-cli file-review send docs/plan.md -a <agent-id> [--compose] [--focus]
+maestro-cli file-review send docs/plan.md -a <agent-id> [--tab <tab-id>] [--compose] [--focus]
 ```
 
-`send` delivers without moving your view unless you pass `--focus`. See [CLI: Reviewing a File](cli.md#reviewing-a-file).
+`send` opens a new tab for the review unless `--tab` names one, and delivers without moving your view unless you pass `--focus`. See [CLI: Reviewing a File](cli.md#reviewing-a-file).

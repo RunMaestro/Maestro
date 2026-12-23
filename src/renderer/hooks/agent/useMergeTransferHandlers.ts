@@ -733,6 +733,7 @@ You are taking over this conversation. Based on the context above, provide a bri
 						sessionAdditionalDirectories: targetSession.additionalDirectories,
 						sessionCustomEnvVars: targetSession.customEnvVars,
 						sessionCustomModel: targetSession.customModel,
+						sessionCyberAccessProgram: targetSession.cyberAccessProgram,
 						sessionCustomContextWindow: targetSession.customContextWindow,
 						sessionSshRemoteConfig: targetSession.sessionSshRemoteConfig,
 						// Windows stdin handling - context transfer prompts contain the
