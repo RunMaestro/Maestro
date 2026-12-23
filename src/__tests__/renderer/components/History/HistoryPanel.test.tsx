@@ -11,7 +11,12 @@ import { usePeerMirrorStore } from '../../../../renderer/stores/peerMirrorStore'
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import type { HistoryEntry } from '../../../../renderer/types';
-import { AA_CONTRAST, contrastRatio, hexToRgb } from '../../../../shared/colorContrast';
+import {
+	AA_CONTRAST,
+	contrastRatio,
+	cssColorToHex,
+	hexToRgb,
+} from '../../../../shared/colorContrast';
 import { ALL_HISTORY_ENTRY_TYPES } from '../../../../shared/history';
 import { THEMES } from '../../../../shared/themes';
 import {
@@ -52,13 +57,50 @@ describe('History type filters', () => {
 	});
 });
 
-describe('hosted History navigation', () => {
+describe('History panel navigation', () => {
 	const originalMaestro = window.maestro;
 
 	afterEach(() => {
 		cleanup();
 		window.maestro = originalMaestro;
 		resetStores(usePeerMirrorStore, useSessionStore, useSettingsStore);
+	});
+
+	it('keeps the action to clear an empty time range readable and reloads all time', async () => {
+		const session = createMockSession();
+		const source = {
+			getPage: vi.fn(async () => ({ entries: [], total: 0, hasMore: false })),
+			getGraphData: async () => ({ buckets: [], earliestTimestamp: 0, latestTimestamp: 0 }),
+			getOffsetForTimestamp: async () => 0,
+			subscribe: () => () => {},
+		};
+		const get = vi
+			.spyOn(window.maestro.settings, 'get')
+			.mockImplementation(async (key) =>
+				key === `historyGraphLookback:${session.id}` ? 24 : undefined
+			);
+		try {
+			const panel = (theme: typeof mockTheme) => (
+				<HistoryPanel session={session} theme={theme} source={source} />
+			);
+			const view = render(panel(mockTheme));
+			const action = await view.findByRole('button', { name: 'Show all time' });
+			for (const theme of Object.values(THEMES)) {
+				view.rerender(panel(theme));
+				const color = cssColorToHex(getComputedStyle(action).color);
+				expect(color, theme.id).not.toBeNull();
+				expect(contrastRatio(color!, theme.colors.bgSidebar), theme.id).toBeGreaterThanOrEqual(
+					AA_CONTRAST
+				);
+			}
+			await act(async () => fireEvent.click(action));
+			expect(source.getPage).toHaveBeenLastCalledWith(
+				expect.objectContaining({ lookbackHours: null })
+			);
+			expect(action).not.toBeInTheDocument();
+		} finally {
+			get.mockRestore();
+		}
 	});
 
 	it.each([
