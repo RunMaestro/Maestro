@@ -50,7 +50,7 @@ describe('open_modal handler', () => {
 	beforeEach(() => {
 		handler = new WebSocketMessageHandler();
 		client = createMockClient();
-		openModal = vi.fn().mockResolvedValue(true);
+		openModal = vi.fn().mockResolvedValue({ success: true });
 		handler.setCallbacks({ openModal } as never);
 	});
 
@@ -148,7 +148,7 @@ describe("open_modal handler: a surface that is one agent's", () => {
 	beforeEach(() => {
 		handler = new WebSocketMessageHandler();
 		client = createMockClient();
-		openModal = vi.fn().mockResolvedValue(true);
+		openModal = vi.fn().mockResolvedValue({ success: true });
 		handler.setCallbacks({
 			openModal,
 			getSessions: () => [{ id: 'agent-1', name: 'Builder' }],
@@ -235,7 +235,7 @@ describe('open_modal handler: a surface behind an Encore Feature', () => {
 	beforeEach(() => {
 		handler = new WebSocketMessageHandler();
 		client = createMockClient();
-		openModal = vi.fn().mockResolvedValue(true);
+		openModal = vi.fn().mockResolvedValue({ success: true });
 		handler.setCallbacks({ openModal } as never);
 	});
 
@@ -296,7 +296,7 @@ describe('open_modal handler: Group Settings', () => {
 	beforeEach(() => {
 		handler = new WebSocketMessageHandler();
 		client = createMockClient();
-		openModal = vi.fn().mockResolvedValue(true);
+		openModal = vi.fn().mockResolvedValue({ success: true });
 		handler.setCallbacks({ openModal } as never);
 	});
 
