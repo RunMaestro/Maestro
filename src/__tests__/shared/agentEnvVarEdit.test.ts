@@ -99,6 +99,9 @@ describe('agentEnvVarEdit', () => {
 		expect(refreshOwnEnvVars({ A: '1' }, {})).toBeUndefined();
 		expect(refreshOwnEnvVars({ A: '1' }, { OTHER: HOST_HELD_ENV_VALUE })).toBeUndefined();
 		expect(refreshOwnEnvVars({ A: '1' }, {}, true)).toEqual({});
+		// An unnamed row left in the editor is not a variable.
+		expect(refreshOwnEnvVars({ A: '1' }, { '': '' })).toBeUndefined();
+		expect(refreshOwnEnvVars({ A: '1' }, { '': '' }, true)).toEqual({});
 	});
 
 	it('does not take an inherited property for a saved value', () => {

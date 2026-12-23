@@ -115,10 +115,13 @@ export function refreshOwnEnvVars(
 	const ownValues = new Map(Object.entries(own));
 	const refreshed = withoutHeldEnvValues(
 		Object.fromEntries(
-			Object.entries(draft).map(([key, value]) => [
-				key,
-				value === HOST_HELD_ENV_VALUE ? (ownValues.get(key) ?? value) : value,
-			])
+			Object.entries(draft)
+				// An unnamed row is not saved, so it must not keep an empty copy alive.
+				.filter(([key]) => key !== BLANK_ENV_VAR_KEY)
+				.map(([key, value]) => [
+					key,
+					value === HOST_HELD_ENV_VALUE ? (ownValues.get(key) ?? value) : value,
+				])
 		)
 	);
 	return keepEmpty || Object.keys(refreshed).length > 0 ? refreshed : undefined;

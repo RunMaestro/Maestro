@@ -4,6 +4,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { EditAgentModal } from '../../../../renderer/components/NewInstanceModal/EditAgentModal';
 import { LayerStackProvider } from '../../../../renderer/contexts/LayerStackContext';
 import { HOST_HELD_ENV_VALUE } from '../../../../shared/agentEnvVarEdit';
+import type { Session } from '../../../../renderer/types';
 import { createMockSession } from '../../../helpers/mockSession';
 import { mockTheme } from '../../../helpers/mockTheme';
 
@@ -18,6 +19,8 @@ const onSave = vi.fn();
 const onClose = vi.fn();
 /** Position of `customEnvVars` in the save arguments. */
 const ENV_ARGUMENT = 7;
+/** Position of `customEnvVarsDisabled` in the save arguments. */
+const ENV_DISABLED_ARGUMENT = 19;
 
 beforeEach(() => {
 	vi.clearAllMocks();
@@ -32,8 +35,14 @@ beforeEach(() => {
 	] as never);
 });
 
-function renderDialog(customEnvVars?: Record<string, string>) {
-	const session = createMockSession({ id: 'a1', name: 'Agent', toolType: 'codex', customEnvVars });
+function renderDialog(customEnvVars?: Record<string, string>, overrides: Partial<Session> = {}) {
+	const session = createMockSession({
+		id: 'a1',
+		name: 'Agent',
+		toolType: 'codex',
+		customEnvVars,
+		...overrides,
+	});
 	render(
 		<LayerStackProvider>
 			<EditAgentModal
@@ -48,8 +57,8 @@ function renderDialog(customEnvVars?: Record<string, string>) {
 	);
 }
 
-async function openDialog(customEnvVars?: Record<string, string>) {
-	renderDialog(customEnvVars);
+async function openDialog(customEnvVars?: Record<string, string>, overrides?: Partial<Session>) {
+	renderDialog(customEnvVars, overrides);
 	const codexHome = await screen.findByDisplayValue('/Users/me/.codex-a');
 	// The value the host held back shows as set, without its text.
 	expect(screen.getByDisplayValue(HOST_HELD_ENV_VALUE)).toBeInTheDocument();
@@ -138,4 +147,42 @@ it('saves the other fields when the env list cannot load', async () => {
 	save();
 	await waitFor(() => expect(onClose).toHaveBeenCalled());
 	expect(editEnvVars).not.toHaveBeenCalled();
+});
+
+async function pickClaude() {
+	fireEvent.click(screen.getByRole('button', { name: 'Agent Provider' }));
+	fireEvent.click(await screen.findByRole('option', { name: /claude code/i }));
+}
+
+it('hands a provider switch the variables the new provider parked, not the old ones', async () => {
+	await openDialog(
+		{ CODEX_HOME: '/Users/me/.codex-a' },
+		{
+			customEnvVarsDisabled: { OLD: '1' },
+			providerOverrides: {
+				'claude-code': {
+					customEnvVars: { CLAUDE_CONFIG_DIR: '/Users/me/.claude-b' },
+					customEnvVarsDisabled: { PARKED: '1' },
+				},
+			},
+		}
+	);
+	await pickClaude();
+	save();
+	await waitFor(() => expect(onClose).toHaveBeenCalled());
+	expect(editEnvVars).not.toHaveBeenCalled();
+	expect(onSave.mock.calls[0][ENV_ARGUMENT]).toEqual({
+		CLAUDE_CONFIG_DIR: '/Users/me/.claude-b',
+	});
+	expect(onSave.mock.calls[0][ENV_DISABLED_ARGUMENT]).toEqual({ PARKED: '1' });
+});
+
+it('refuses an env edit saved together with a provider switch', async () => {
+	const codexHome = await openDialog({ CODEX_HOME: '/Users/me/.codex-a' });
+	fireEvent.change(codexHome, { target: { value: '/Users/me/.codex-b' } });
+	await pickClaude();
+	save();
+	expect(await screen.findByText(/provider change separately/)).toBeInTheDocument();
+	expect(editEnvVars).not.toHaveBeenCalled();
+	expect(onSave).not.toHaveBeenCalled();
 });

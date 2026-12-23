@@ -855,20 +855,25 @@ export function EditAgentModal({
 						throw new Error(
 							'Save provider migration separately from binary, arguments or account environment edits'
 						);
+					// The rows are the current provider's. The switch parks them, so an
+					// edit saved with it would not reach the provider the user picked.
+					if (providerChanged)
+						throw new Error(
+							'Save the environment variable edits and the provider change separately'
+						);
 					setHostEnvVars(await window.maestro.sessions.editEnvVars(session.id, changes));
 				}
 				const edited = changes.length > 0;
+				// This client's own copy. After a switch it is what the incoming
+				// provider parked, never the outgoing provider's live record.
+				const own = providerChanged ? parkedOverrides : session;
 				const ownEnvVars = edited
-					? refreshOwnEnvVars(
-							session.customEnvVars,
-							customEnvVars,
-							selectedToolType === 'grok' && !providerChanged
-						)
-					: session.customEnvVars;
+					? refreshOwnEnvVars(own.customEnvVars, customEnvVars, selectedToolType === 'grok')
+					: own.customEnvVars;
 				savedEnvVars = converting ? undefined : ownEnvVars;
 				savedEnvVarsDisabled = edited
-					? refreshOwnEnvVars(session.customEnvVarsDisabled, customEnvVarsDisabled)
-					: session.customEnvVarsDisabled;
+					? refreshOwnEnvVars(own.customEnvVarsDisabled, customEnvVarsDisabled)
+					: own.customEnvVarsDisabled;
 			}
 			const saveArguments: Parameters<typeof onSave> = [
 				session.id,
