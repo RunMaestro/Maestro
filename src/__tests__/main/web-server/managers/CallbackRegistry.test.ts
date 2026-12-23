@@ -68,8 +68,11 @@ describe('CallbackRegistry', () => {
 			expect(registry.writeToSession('session-1', 'data')).toBe(false);
 		});
 
-		it('executeCommand() returns false when no callback set', async () => {
-			expect(await registry.executeCommand('session-1', 'ls')).toBe(false);
+		it('executeCommand() reports not-configured when no callback set', async () => {
+			expect(await registry.executeCommand('session-1', 'ls')).toEqual({
+				accepted: false,
+				reason: 'not-configured',
+			});
 		});
 
 		it('interruptSession() returns false when no callback set', async () => {
@@ -167,7 +170,7 @@ describe('CallbackRegistry', () => {
 		});
 
 		it('returns true for executeCommand after setting it', () => {
-			registry.setExecuteCommandCallback(async () => false);
+			registry.setExecuteCommandCallback(async () => ({ accepted: false }));
 			expect(registry.hasCallback('executeCommand')).toBe(true);
 		});
 
@@ -351,14 +354,17 @@ describe('CallbackRegistry', () => {
 	});
 
 	describe('setExecuteCommandCallback / executeCommand()', () => {
-		it('returns true when callback resolves to true', async () => {
-			registry.setExecuteCommandCallback(async () => true);
-			expect(await registry.executeCommand('session-1', 'ls')).toBe(true);
+		it('returns the receipt when callback resolves with one', async () => {
+			registry.setExecuteCommandCallback(async () => ({ accepted: true }));
+			expect(await registry.executeCommand('session-1', 'ls')).toEqual({ accepted: true });
 		});
 
-		it('returns false when callback resolves to false', async () => {
-			registry.setExecuteCommandCallback(async () => false);
-			expect(await registry.executeCommand('session-1', 'ls')).toBe(false);
+		it('returns the refusal reason when callback refuses', async () => {
+			registry.setExecuteCommandCallback(async () => ({ accepted: false, reason: 'busy' }));
+			expect(await registry.executeCommand('session-1', 'ls')).toEqual({
+				accepted: false,
+				reason: 'busy',
+			});
 		});
 
 		it('passes sessionId and command arguments to the callback', async () => {
@@ -370,6 +376,7 @@ describe('CallbackRegistry', () => {
 			expect(callback).toHaveBeenCalledWith(
 				'session-5',
 				'npm test',
+				undefined,
 				undefined,
 				undefined,
 				undefined,
@@ -391,6 +398,7 @@ describe('CallbackRegistry', () => {
 				undefined,
 				undefined,
 				undefined,
+				undefined,
 				undefined
 			);
 		});
@@ -405,6 +413,7 @@ describe('CallbackRegistry', () => {
 				'session-5',
 				'explain this code',
 				'ai',
+				undefined,
 				undefined,
 				undefined,
 				undefined,
@@ -425,6 +434,7 @@ describe('CallbackRegistry', () => {
 				'tab-xyz',
 				undefined,
 				undefined,
+				undefined,
 				undefined
 			);
 		});
@@ -441,6 +451,7 @@ describe('CallbackRegistry', () => {
 				'ai',
 				undefined,
 				true,
+				undefined,
 				undefined,
 				undefined
 			);
@@ -467,6 +478,7 @@ describe('CallbackRegistry', () => {
 				undefined,
 				undefined,
 				images,
+				undefined,
 				undefined
 			);
 		});
