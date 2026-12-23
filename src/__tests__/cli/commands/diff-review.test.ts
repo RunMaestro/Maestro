@@ -28,6 +28,9 @@ vi.mock('../../../cli/services/storage', () => ({
 	getSessionById: vi.fn(() => mockSession),
 	readSessions: vi.fn(() => [mockSession]),
 	getSessionHistoryMtimeMs: vi.fn(() => 0),
+	resolveStoredAiTabId: vi.fn((_agentId: string, ref: string) =>
+		'tab-1234'.startsWith(ref) ? 'tab-1234' : null
+	),
 }));
 
 import {
@@ -238,6 +241,15 @@ describe('maestro-cli diff-review', () => {
 			stubDesktop(() => ({ success: true, delivered: [COMMENTS[0]], outdated: [] }));
 			await fileReviewSend('/a.md', { agent: 'alpha' });
 			expect(sent[0]).toMatchObject({ action: 'send', file: '/a.md', background: true });
+			// No tab named: the desktop opens a new one.
+			expect(sent[0]).not.toHaveProperty('targetTab');
+		});
+
+		it('send --tab resolves a prefix and reports the tab the review went to', async () => {
+			stubDesktop(() => ({ success: true, delivered: [COMMENTS[0]], tabId: 'tab-1234' }));
+			await fileReviewSend('/a.md', { agent: 'alpha', tab: 'tab-1', json: true });
+			expect(sent[0]).toMatchObject({ action: 'send', targetTab: 'tab-1234' });
+			expect(JSON.parse(printed(spies.consoleSpy))).toMatchObject({ tabId: 'tab-1234' });
 		});
 	});
 });

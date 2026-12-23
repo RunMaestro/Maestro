@@ -27,6 +27,7 @@ import {
 import { fileReviewKey, useFileReviewStore } from '../../../renderer/stores/fileReviewStore';
 import { anchorForFileLines, type FileComment } from '../../../renderer/utils/fileReviewComments';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { useComposerInputStore } from '../../../renderer/stores/composerInputStore';
 import { createMockSession } from '../../helpers/mockSession';
 import { createMockAITab } from '../../helpers/mockTab';
 import type { Session } from '../../../renderer/types';
@@ -82,13 +83,13 @@ describe('fileReviewKey', () => {
 });
 
 describe('deliverFileReview', () => {
-	it('queues current comments as one prompt and forgets only what it sent', () => {
+	it('queues current comments as one prompt and forgets only what it sent', async () => {
 		const store = useFileReviewStore.getState();
 		store.addComment(KEY, comment('keep', 2, 'Name the parser.'));
 		// Written against a line that now reads differently: outdated.
 		store.addComment(KEY, { ...comment('stale', 3), lineContents: ['Then the TUI.'] });
 
-		const result = deliverFileReview({
+		const result = await deliverFileReview({
 			sessionId: 'agent-1',
 			key: KEY,
 			content: DOC,
@@ -106,9 +107,9 @@ describe('deliverFileReview', () => {
 		expect(useFileReviewStore.getState().commentsByKey[KEY].map((c) => c.id)).toEqual(['stale']);
 	});
 
-	it('refuses, and keeps everything, when every comment is outdated', () => {
+	it('refuses, and keeps everything, when every comment is outdated', async () => {
 		useFileReviewStore.getState().addComment(KEY, comment('c', 2));
-		const result = deliverFileReview({
+		const result = await deliverFileReview({
 			sessionId: 'agent-1',
 			key: KEY,
 			content: 'rewritten',
@@ -117,6 +118,79 @@ describe('deliverFileReview', () => {
 		expect(result.ok).toBe(false);
 		expect(queued()).toHaveLength(0);
 		expect(useFileReviewStore.getState().commentsByKey[KEY]).toHaveLength(1);
+	});
+});
+
+describe('the tab a file review goes to', () => {
+	const agent = () => useSessionStore.getState().sessions[0];
+	const deliver = (options: Partial<Parameters<typeof deliverFileReview>[0]> = {}) =>
+		deliverFileReview({ sessionId: 'agent-1', key: KEY, content: DOC, mode: 'send', ...options });
+
+	beforeEach(() => {
+		useComposerInputStore.setState({ aiValue: '', aiValueTabId: null, aiCommandMode: 'off' });
+		seed({
+			aiTabs: [
+				createMockAITab({ id: 'tab-a', name: 'Alpha', inputValue: '' }),
+				createMockAITab({ id: 'tab-b', name: 'Beta', inputValue: '' }),
+			],
+			unifiedTabOrder: [
+				{ type: 'ai', id: 'tab-a' },
+				{ type: 'ai', id: 'tab-b' },
+			],
+		});
+		useFileReviewStore.getState().addComment(KEY, comment('c', 2));
+	});
+
+	it('opens a new tab by default, queues the review there, and shows it', async () => {
+		const result = await deliver();
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(['tab-a', 'tab-b']).not.toContain(result.tabId);
+		expect(agent().aiTabs.map((t) => t.id)).toEqual(['tab-a', 'tab-b', result.tabId]);
+		expect(queued()[0].tabId).toBe(result.tabId);
+		expect(agent().activeTabId).toBe(result.tabId);
+	});
+
+	it('leaves the view alone when a new tab is opened in the background', async () => {
+		const result = await deliver({ background: true });
+		expect(result.ok).toBe(true);
+		expect(agent().aiTabs).toHaveLength(3);
+		expect(agent().activeTabId).toBe('tab-a');
+	});
+
+	it('goes to the tab the reviewer chose, and opens none', async () => {
+		const result = await deliver({ targetTab: 'tab-b' });
+		expect(result).toMatchObject({ ok: true, tabId: 'tab-b' });
+		expect(queued()[0].tabId).toBe('tab-b');
+		expect(agent().aiTabs).toHaveLength(2);
+	});
+
+	it('keeps the comments, and delivers nowhere else, when the chosen tab is gone', async () => {
+		const result = await deliver({ targetTab: 'closed' });
+		expect(result.ok).toBe(false);
+		expect(queued()).toHaveLength(0);
+		expect(useFileReviewStore.getState().commentsByKey[KEY]).toHaveLength(1);
+	});
+
+	it("puts the review in the chosen tab's composer, not the text on screen", async () => {
+		// Unowned live text belongs to the active tab, not to the one chosen.
+		useComposerInputStore.setState({ aiValue: 'typing here', aiValueTabId: null });
+		const result = await deliver({ mode: 'compose', targetTab: 'tab-b', background: true });
+		expect(result).toMatchObject({ ok: true, tabId: 'tab-b' });
+		expect(agent().aiTabs[1].inputValue).toContain('Fix it.');
+		expect(useComposerInputStore.getState().aiValue).toBe('typing here');
+		expect(queued()).toHaveLength(0);
+	});
+
+	it('takes the tab from `file-review send --tab` and answers with it', async () => {
+		const sent = await runRemoteFileReviewCommand({
+			action: 'send',
+			sessionId: 'agent-1',
+			file: FILE,
+			targetTab: 'tab-b',
+			background: true,
+		});
+		expect(sent).toMatchObject({ success: true, tabId: 'tab-b' });
 	});
 });
 
