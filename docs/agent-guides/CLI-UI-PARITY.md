@@ -670,6 +670,7 @@ No real host dialog is exercised by the fixture composition tests.
 | Cue Pipeline List, By agent header: Run Now (whole agent), queue depth, ownership warning | `cue trigger <sub>`, one per trigger group; read: `cue fleet --json` (attention), `cue status` |
 | Codex Cyber Access Program (Daybreak), New / Edit Agent | `create-agent`, `update-agent --cyber-access-program`; read: `show agent` |
 | Confirm before quitting while agents are working (Settings -> General -> Quit Confirmation; a setting, no new verb) | `settings set confirmQuitWhileBusy true\|false`; read: `settings get confirmQuitWhileBusy` |
+| Don't show this again / Turn back on in the Auto Run programme (also Settings -> General -> Auto Run Programme; a setting, no new verb) | `settings set autoRunProgrammeAutoOpen true\|false`; read: `settings get autoRunProgrammeAutoOpen` |
 
 ## Open gaps
 

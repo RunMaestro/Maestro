@@ -4,7 +4,8 @@
  *
  * Pinned: a run of another agent waits while the user is elsewhere and opens
  * once they switch to that agent; nothing opens over the programme already on
- * screen, and the waiting review opens when it closes.
+ * screen, and the waiting review opens when it closes. With the setting off,
+ * nothing opens and no agent is left waiting, even when it goes off later.
  */
 
 import type { ReactNode } from 'react';
@@ -15,6 +16,7 @@ import { LayerStackProvider } from '../../../../renderer/contexts/LayerStackCont
 
 const openPendingAutoRunReview = vi.fn((_sessionId: string) => true);
 vi.mock('../../../../renderer/services/autoRunProgramme', () => ({
+	stopWaitingAutoRunReviews: () => useAutoRunReviewStore.getState().clearAllPending(),
 	openPendingAutoRunReview: (sessionId: string) => openPendingAutoRunReview(sessionId),
 }));
 
@@ -22,6 +24,7 @@ import { useAutoRunReviewAutoOpen } from '../../../../renderer/hooks/batch/useAu
 import { useAutoRunReviewStore } from '../../../../renderer/stores/autoRunReviewStore';
 import { useModalStore } from '../../../../renderer/stores/modalStore';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
+import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 
 const wrapper = ({ children }: { children: ReactNode }) => (
 	<LayerStackProvider>{children}</LayerStackProvider>
@@ -39,6 +42,7 @@ beforeEach(() => {
 	resetStore(useAutoRunReviewStore);
 	resetStore(useModalStore);
 	useSessionStore.setState({ activeSessionId: 'agent-1' });
+	useSettingsStore.setState({ autoRunProgrammeAutoOpen: true });
 });
 
 describe('useAutoRunReviewAutoOpen', () => {
@@ -66,5 +70,17 @@ describe('useAutoRunReviewAutoOpen', () => {
 
 		act(() => useModalStore.getState().closeModal('autoRunProgramme'));
 		expect(openPendingAutoRunReview).toHaveBeenCalledWith('agent-1');
+	});
+
+	it('stops every waiting review when the setting goes off, and turning it on opens no old run', () => {
+		finished('agent-2', 'run-b');
+		renderHook(() => useAutoRunReviewAutoOpen(), { wrapper });
+
+		act(() => useSettingsStore.setState({ autoRunProgrammeAutoOpen: false }));
+		expect(useAutoRunReviewStore.getState().pendingAutoOpen).toEqual({});
+
+		act(() => useSessionStore.setState({ activeSessionId: 'agent-2' }));
+		act(() => useSettingsStore.setState({ autoRunProgrammeAutoOpen: true }));
+		expect(openPendingAutoRunReview).not.toHaveBeenCalled();
 	});
 });

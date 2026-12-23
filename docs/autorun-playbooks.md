@@ -451,7 +451,12 @@ In the programme:
 
 - **Save as image** writes the programme as a PNG.
 - **Finish the last task** starts a new Auto Run over the documents that still have unchecked tasks, with the agent's saved Auto Run prompt. It shows only when tasks remain. The run leaves the review queue and the programme closes.
+- **Don't show this again** stops the programme from opening by itself. The programme stays on screen, and the same place then offers **Turn back on**.
 - The **X** in the top corner, or `Esc`, closes it.
+
+### Turning the automatic programme off or on
+
+**Settings > General > Auto Run Programme** holds the switch, **Show the programme when an Auto Run finishes**. It is on by default, and **Don't show this again** in the programme turns it off. While it is off, a finished run does not open the programme, join the review queue, or put the unread dot on its agent. The ways above still open any run's programme, and any programme you open has the **Turn back on** button.
 
 ### When several runs finish together
 
@@ -483,6 +488,8 @@ maestro-cli autorun programme <run-id> --dismiss
 maestro-cli autorun programme --dismiss         # the run on screen
 maestro-cli autorun programme --dismiss-all
 maestro-cli autorun programme --dismiss-all -a <agent>   # one agent's runs, as Dismiss all does
+
+maestro-cli settings set autoRunProgrammeAutoOpen false  # Don't show this again (true turns it back on)
 ```
 
 `--queue` names each run's agent and marks a run whose agent waits for you as `(waiting)`. `--json` reads History directly and works with Maestro closed. `--output` asks the running app to draw the image and writes it without a dialog. The review queue lives in the running app, so `--queue`, `--step`, `--dismiss` and `--dismiss-all` need it; each prints the queue as it stands afterwards.

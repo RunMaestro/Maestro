@@ -657,6 +657,8 @@ const corePersistedSettings = createPersistedSettings({
 		sanitize: (value) => value.slice(0, 2000),
 	}),
 	autoRunDisabled: false,
+	// The finished-run programme opens by itself ("Don't show this again" turns it off).
+	autoRunProgrammeAutoOpen: persistedSetting(true, { hydrate: asBoolean }),
 	dotfilesToggleHidden: false,
 	autoRunInactivityTimeoutMin: persistedSetting(240, {
 		sanitize: (value) => {

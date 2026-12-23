@@ -19,6 +19,7 @@ import {
 	ScrollText,
 	SpellCheck as SpellCheckIcon,
 	Tag,
+	Theater,
 	Timer,
 	Volume2,
 } from 'lucide-react';
@@ -202,6 +203,25 @@ const AUTORUN_MAX_TASK_DURATION_SPEC: SettingsSectionSpec = {
 		'Absolute cap on how long a single task may run, regardless of output. Unlike the inactivity timeout, this also catches an agent that keeps emitting output but never finishes - which would otherwise hang the whole multi-document run. Choose Unlimited to disable the cap.',
 };
 
+const AUTORUN_PROGRAMME_SPEC: SettingsSectionSpec = {
+	kind: 'card',
+	icon: Theater,
+	heading: 'Auto Run Programme',
+	rows: [
+		{
+			kind: 'toggle',
+			key: 'autoRunProgrammeAutoOpen',
+			title: 'Show the programme when an Auto Run finishes',
+			description:
+				"Opens the finished run's summary by itself once you are on its agent and not typing. When off, open it with View programme on the run's History entry or finished notification, or from the command palette.",
+			getValue: (s) => s.autoRunProgrammeAutoOpen,
+			setValue: (s, v) => s.setAutoRunProgrammeAutoOpen(v),
+			ariaLabel: 'Show the programme when an Auto Run finishes',
+			clickableRow: true,
+		},
+	],
+};
+
 const READ_WRITE_OPTIONS = [
 	{ value: 'readonly' as const, label: 'Read-Only' },
 	{ value: 'readwrite' as const, label: 'Read/Write' },
@@ -281,6 +301,11 @@ function AutoRunInactivity({ theme }: SettingsSectionProps) {
 				data-setting-id="general-autorun-max-task-duration"
 				theme={theme}
 				spec={AUTORUN_MAX_TASK_DURATION_SPEC}
+			/>
+			<DeclarativeSettingsSection
+				data-setting-id="general-autorun-programme"
+				theme={theme}
+				spec={AUTORUN_PROGRAMME_SPEC}
 			/>
 		</>
 	);
@@ -627,7 +652,11 @@ export const GENERAL_SECTIONS: readonly SettingsSectionDef[] = [
 	},
 	{
 		key: 'autoRunInactivity',
-		settingIds: ['general-autorun-inactivity-timeout', 'general-autorun-max-task-duration'],
+		settingIds: [
+			'general-autorun-inactivity-timeout',
+			'general-autorun-max-task-duration',
+			'general-autorun-programme',
+		],
 		Component: AutoRunInactivity,
 	},
 	{

@@ -8,7 +8,8 @@
  * not; Dismiss shows the next run and Dismiss all clears the agent and closes;
  * Escape closes and keeps the queue; a lone run opened from History shows no
  * strip. The banner says how the run ended and names the agent, and the
- * Conductor is the agent's name with its provider under it.
+ * Conductor is the agent's name with its provider under it. "Don't show this
+ * again" keeps the sheet up, says where the setting lives, and turns back on.
  */
 
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
@@ -38,6 +39,7 @@ import { useAutoRunReviewStore } from '../../../../renderer/stores/autoRunReview
 import { useBatchStore } from '../../../../renderer/stores/batchStore';
 import { useModalStore } from '../../../../renderer/stores/modalStore';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
+import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 
 function record(title: string, undone = false): AutoRunProgrammeRecord {
 	return {
@@ -132,6 +134,7 @@ beforeEach(() => {
 		activeSessionId: 'agent-1',
 	});
 	registerAutoRunLauncher(launch);
+	useSettingsStore.setState({ autoRunProgrammeAutoOpen: true });
 });
 
 describe('stepping through finished runs', () => {
@@ -304,5 +307,21 @@ describe('the banner and the Conductor', () => {
 		const banner = await show({ ...entry('run-c', 'agent-2', 300, 'Charlie'), success: false });
 		expect(banner.dataset.outcome).toBe('failed');
 		expect(banner.textContent).toContain('Auto Run aborted - 1 task left');
+	});
+
+	it("saves Don't show this again, says where to undo it, and turns back on in place", async () => {
+		renderModal();
+		await openOn('run-a');
+		const toggle = () => screen.getByTestId('auto-run-programme-auto-open-toggle');
+
+		fireEvent.click(toggle());
+		expect(window.maestro.settings.set).toHaveBeenCalledWith('autoRunProgrammeAutoOpen', false);
+		expect(title()).toContain('Alpha');
+		expect(screen.getByTestId('auto-run-programme-auto-open').textContent).toContain(
+			'Settings > General'
+		);
+
+		fireEvent.click(toggle());
+		expect(window.maestro.settings.set).toHaveBeenLastCalledWith('autoRunProgrammeAutoOpen', true);
 	});
 });
