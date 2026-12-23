@@ -34,6 +34,7 @@ import {
 	type VoiceSendWait,
 } from '../../../shared/acappella/listen-mode';
 import { formatSendPhrases, parseSendPhrases } from '../../../shared/acappella/voice-controls';
+import { readableTextOn } from '../../../shared/colorContrast';
 import type { Theme } from '../../types';
 import { Slider } from '../widgets';
 import { isImeComposing } from '../../utils/ime';
@@ -128,8 +129,8 @@ export function VoiceWaitPicker({ theme, sendWait, onPick, onSetPhrases }: Voice
 							data-testid="voice-hud-wait-reset"
 							aria-label={`Return to the default wait (${formatSendWait(defaultMs)})`}
 							onClick={() => onPick(null)}
-							className="flex items-center gap-1 px-1 rounded hover:bg-white/10 focus:outline-none focus-visible:ring-2 transition-colors"
-							style={{ color: theme.colors.accent }}
+							className="flex items-center gap-1 px-1 rounded whitespace-nowrap focus-ring [--focus-ring-color:currentColor] hover:outline hover:outline-1"
+							style={{ color: readableTextOn(theme.colors.accent, [theme.colors.bgSidebar]) }}
 						>
 							<RotateCcw className="w-3 h-3" aria-hidden="true" />
 							Default {formatSendWait(defaultMs)}

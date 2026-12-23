@@ -11,14 +11,14 @@
 
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, act } from '@testing-library/react';
+import { render, screen, cleanup, act, fireEvent } from '@testing-library/react';
 import { VoiceHud } from '../../../../renderer/components/ACappella';
 import { VoiceIndicator } from '../../../../renderer/components/ACappella/VoiceIndicator';
 import { VoicePillMenu } from '../../../../renderer/components/VoicePillMenu';
 import { LayerStackProvider } from '../../../../renderer/contexts/LayerStackContext';
 import { useVoiceSessionStore } from '../../../../renderer/stores/voiceSessionStore';
 import { useVoiceUiStore } from '../../../../renderer/stores/voiceUiStore';
-import { contrastRatio, readableTextOn } from '../../../../shared/colorContrast';
+import { contrastRatio, cssColorToHex, readableTextOn } from '../../../../shared/colorContrast';
 import { THEMES, type Theme } from '../../../../shared/themes';
 import {
 	VOICE_HUD_STATE_LABELS,
@@ -52,12 +52,16 @@ function emit(...events: VoiceEvent[]): void {
 	});
 }
 
-function renderHud() {
-	return render(
+function hud(theme: Theme) {
+	return (
 		<LayerStackProvider>
-			<VoiceHud theme={mockTheme} enabled showDevHarness={false} />
+			<VoiceHud theme={theme} enabled showDevHarness={false} />
 		</LayerStackProvider>
 	);
+}
+
+function renderHud() {
+	return render(hud(mockTheme));
 }
 
 function startSession(): void {
@@ -207,7 +211,11 @@ describe('Keyboard reachability', () => {
 			expect(control.getAttribute('aria-label')).toBeTruthy();
 			// A control reachable by Tab but with no visible focus ring is reachable
 			// only in theory.
-			expect(control.className).toContain('focus-visible:ring');
+			expect(control).toHaveClass(
+				control.closest('[data-testid="voice-hud-controls"]')
+					? 'focus-ring'
+					: 'focus-visible:ring-2'
+			);
 		}
 	});
 
@@ -313,6 +321,34 @@ describe('Header-anchored menu placement', () => {
 describe('Contrast against every shipped theme', () => {
 	/** WCAG AA for the small text and icons this widget is made of. */
 	const AA = 4.5;
+
+	it('keeps the wait override, reset and pressed controls legible when switching themes', async () => {
+		const { rerender } = renderHud();
+		await act(async () => startSession());
+		await act(async () => {
+			fireEvent.click(screen.getByTestId('voice-hud-wait-chip'));
+		});
+		await act(async () => {
+			await useVoiceUiStore.getState().setSendWait(5000);
+			useVoiceUiStore.setState({ transcriptVisible: true, muted: true, listenMode: 'wake-word' });
+		});
+
+		for (const theme of Object.values(THEMES)) {
+			rerender(hud(theme));
+			for (const id of ['wait-chip', 'wait-reset', 'transcript-toggle', 'mute', 'listen-mode']) {
+				const control = screen.getByTestId(`voice-hud-${id}`);
+				if (!id.startsWith('wait-')) expect(control).toHaveAttribute('aria-pressed', 'true');
+				const style = getComputedStyle(control);
+				const text = cssColorToHex(style.color);
+				const fill =
+					style.backgroundColor === 'rgba(0, 0, 0, 0)'
+						? theme.colors.bgSidebar
+						: cssColorToHex(style.backgroundColor);
+				if (!text || !fill) throw new Error(`Unknown colors for ${id} in ${theme.id}`);
+				expect(contrastRatio(text, fill), `${theme.id} ${id}`).toBeGreaterThanOrEqual(AA);
+			}
+		}
+	});
 
 	it.each(Object.entries(THEMES))(
 		'%s clears AA for every voice state',
