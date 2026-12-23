@@ -90,4 +90,23 @@ describe('LightboxModal layer', () => {
 		pressRight();
 		expect(onNavigate).toHaveBeenCalledTimes(2);
 	});
+
+	it('leaves a key alone when the covering layer has registered but not rendered yet', () => {
+		const { probe, onNavigate, ui } = setup();
+		renderWithLayerStack(ui(vi.fn()));
+
+		act(() => {
+			probe.stack().registerLayer({
+				type: 'modal',
+				priority: MODAL_PRIORITIES.IMAGE_ANNOTATOR,
+				blocksLowerLayers: true,
+				capturesFocus: true,
+				focusTrap: 'strict',
+				onEscape: vi.fn(),
+			});
+			window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+		});
+
+		expect(onNavigate).not.toHaveBeenCalled();
+	});
 });

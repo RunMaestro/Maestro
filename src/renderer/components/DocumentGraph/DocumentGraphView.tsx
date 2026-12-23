@@ -588,7 +588,7 @@ export function DocumentGraphView({
 	// Preview navigation history (for back/forward through wiki link clicks)
 	const [previewHistory, setPreviewHistory] = useState<PreviewEntry[]>([]);
 	const [previewHistoryIndex, setPreviewHistoryIndex] = useState(-1);
-	/** Bumped when the graph's root or remote changes, so a preview read for the old one is dropped. */
+	/** Bumped on every open, close, Back and Forward, so only the newest preview read is shown. */
 	const previewTargetRef = useRef(0);
 
 	// All markdown files discovered during scanning (for wiki-link resolution)
@@ -1581,7 +1581,7 @@ export function DocumentGraphView({
 
 			setPreviewLoading(true);
 			setPreviewError(null);
-			const target = previewTargetRef.current;
+			const target = ++previewTargetRef.current;
 
 			try {
 				const remoteId = from ? from.remoteId : fileOpRemoteId(sshRemoteId);
@@ -1615,7 +1615,7 @@ export function DocumentGraphView({
 				setPreviewFile(null);
 				setPreviewError(err instanceof Error ? err.message : 'Failed to load preview.');
 			} finally {
-				setPreviewLoading(false);
+				if (target === previewTargetRef.current) setPreviewLoading(false);
 			}
 		},
 		[rootPath, sshRemoteId, previewHistoryIndex]
@@ -1625,6 +1625,7 @@ export function DocumentGraphView({
 	 * Close the preview panel and clear navigation history
 	 */
 	const handlePreviewClose = useCallback(() => {
+		previewTargetRef.current += 1;
 		setPreviewFile(null);
 		setPreviewLoading(false);
 		setPreviewError(null);
@@ -1636,7 +1637,6 @@ export function DocumentGraphView({
 	// and images resolve there. When the graph moves to another root or remote (the agent
 	// changed under it), the preview closes, and a read still in flight for it lands nowhere.
 	useEffect(() => {
-		previewTargetRef.current += 1;
 		handlePreviewClose();
 	}, [rootPath, sshRemoteId, handlePreviewClose]);
 
@@ -1646,6 +1646,8 @@ export function DocumentGraphView({
 		(delta: -1 | 1) => {
 			const nextIndex = clampedPreviewHistoryIndex + delta;
 			if (nextIndex < 0 || nextIndex >= previewHistory.length) return;
+			previewTargetRef.current += 1;
+			setPreviewLoading(false);
 			setPreviewHistoryIndex(nextIndex);
 			setPreviewFile(previewHistory[nextIndex]);
 			requestAnimationFrame(() => {

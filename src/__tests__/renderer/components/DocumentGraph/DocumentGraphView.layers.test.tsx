@@ -6,7 +6,7 @@ import { createLayerProbe, pressEscape } from '../../../helpers/layerProbe';
 import { mockTheme } from '../../../helpers/mockTheme';
 import { renderWithLayerStack } from '../../../helpers/renderWithLayerStack';
 
-const graph = vi.hoisted(() => ({ preview: null as null | (() => void) }));
+const graph = vi.hoisted(() => ({ preview: null as null | ((filePath?: string) => void) }));
 
 vi.mock('../../../../renderer/components/DocumentGraph/MindMap', async (importActual) => ({
 	...(await importActual<object>()),
@@ -14,7 +14,7 @@ vi.mock('../../../../renderer/components/DocumentGraph/MindMap', async (importAc
 		onNodePreview: (node: { nodeType: string; filePath: string }) => void;
 		containerRef: React.Ref<HTMLDivElement>;
 	}) => {
-		graph.preview = () => props.onNodePreview({ nodeType: 'document', filePath: 'a.md' });
+		graph.preview = (filePath = 'a.md') => props.onNodePreview({ nodeType: 'document', filePath });
 		return <div ref={props.containerRef} tabIndex={-1} data-testid="mind-map" />;
 	},
 }));
@@ -92,6 +92,7 @@ async function openGraph() {
 
 describe('DocumentGraphView layers', () => {
 	let finishRead: (content: string) => void;
+	let reads: Record<string, (content: string) => void>;
 
 	beforeEach(() => {
 		Object.assign(window.maestro, {
@@ -101,8 +102,9 @@ describe('DocumentGraphView layers', () => {
 				onFilesChanged: vi.fn(() => () => {}),
 			},
 		});
+		reads = {};
 		vi.mocked(window.maestro.fs.readFile).mockImplementation(
-			() => new Promise((resolve) => (finishRead = resolve))
+			(path) => new Promise((resolve) => (reads[path] = finishRead = resolve))
 		);
 	});
 
@@ -162,5 +164,52 @@ describe('DocumentGraphView layers', () => {
 
 		await waitFor(() => expect(above()).toEqual([]));
 		expect(onClose).not.toHaveBeenCalled();
+
+		await act(async () => finishRead('late body'));
+		expect(screen.queryByText('late body')).toBeNull();
+		expect(above()).toEqual([]);
+	});
+
+	it('a read from a closed preview does not end the loading of the next one', async () => {
+		const { above } = await openGraph();
+
+		act(() => graph.preview?.('a.md'));
+		pressEscape();
+		await waitFor(() => expect(above()).toEqual([]));
+		act(() => graph.preview?.('b.md'));
+
+		await act(async () => reads['/docs/a.md']('body a'));
+		expect(above()).toEqual([expect.objectContaining(previewLayer)]);
+
+		await act(async () => reads['/docs/b.md']('body b'));
+		await screen.findByText('body b');
+	});
+
+	it('shows the file opened last when an earlier read finishes after it', async () => {
+		await openGraph();
+
+		act(() => graph.preview?.('a.md'));
+		act(() => graph.preview?.('b.md'));
+		await act(async () => reads['/docs/b.md']('body b'));
+		await act(async () => reads['/docs/a.md']('body a'));
+
+		expect(screen.getByText('body b')).toBeInTheDocument();
+		expect(screen.queryByText('body a')).toBeNull();
+	});
+
+	it('Back while another file is loading stays on the file it went back to', async () => {
+		await openGraph();
+		for (const name of ['a', 'b']) {
+			act(() => graph.preview?.(`${name}.md`));
+			await act(async () => reads[`/docs/${name}.md`](`body ${name}`));
+			await screen.findByText(`body ${name}`);
+		}
+
+		act(() => graph.preview?.('c.md'));
+		fireEvent.keyDown(screen.getByText('Loading preview...'), { key: 'ArrowLeft' });
+		await act(async () => reads['/docs/c.md']('body c'));
+
+		expect(screen.getByText('body a')).toBeInTheDocument();
+		expect(screen.queryByText('body c')).toBeNull();
 	});
 });
