@@ -265,16 +265,18 @@ describe('Files Preload API', () => {
 
 			it('should call callback when event is received', () => {
 				const callback = vi.fn();
-				let registeredHandler: () => void;
+				let registeredHandler: (event: unknown, sessionId?: string) => void;
 
-				mockOn.mockImplementation((_channel: string, handler: () => void) => {
-					registeredHandler = handler;
-				});
+				mockOn.mockImplementation(
+					(_channel: string, handler: (event: unknown, sessionId?: string) => void) => {
+						registeredHandler = handler;
+					}
+				);
 
 				api.onExternalChange(callback);
-				registeredHandler!();
+				registeredHandler!({}, 'session-1');
 
-				expect(callback).toHaveBeenCalled();
+				expect(callback).toHaveBeenCalledWith('session-1');
 			});
 
 			it('should remove listener when cleanup is called', () => {
@@ -292,6 +294,17 @@ describe('Files Preload API', () => {
 					'history:externalChange',
 					registeredHandler!
 				);
+			});
+		});
+
+		describe('hasLocalShared', () => {
+			it('should invoke history:hasLocalShared with the project path', async () => {
+				mockInvoke.mockResolvedValue(true);
+
+				const result = await api.hasLocalShared('/test/project');
+
+				expect(mockInvoke).toHaveBeenCalledWith('history:hasLocalShared', '/test/project');
+				expect(result).toBe(true);
 			});
 		});
 

@@ -2818,7 +2818,8 @@ interface MaestroAPI {
 			lookbackHours?: number | null,
 			types?: HistoryEntryType[]
 		) => Promise<number>;
-		onExternalChange: (handler: () => void) => () => void;
+		hasLocalShared: (projectPath: string) => Promise<boolean>;
+		onExternalChange: (handler: (sessionId?: string) => void) => () => void;
 		reload: () => Promise<boolean>;
 	};
 	notification: {

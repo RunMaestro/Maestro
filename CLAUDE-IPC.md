@@ -114,7 +114,10 @@ window.maestro.history = {
   getFilePath: (sessionId) => Promise<string | null>,
   listSessions: () => Promise<string[]>,
   // External change detection:
-  onExternalChange: (handler) => () => void,
+  // The handler gets the id of the agent whose history file changed.
+  onExternalChange: (handler: (sessionId?) => void) => () => void,
+  // Whether the project's .maestro/history/ holds entries from other hosts.
+  hasLocalShared: (projectPath) => Promise<boolean>,
   reload: () => Promise<boolean>,
 };
 ```
