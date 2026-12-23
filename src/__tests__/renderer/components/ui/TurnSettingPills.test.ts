@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { composerToggleStyle } from '../../../../renderer/components/ChatComposer/composerToggle';
 import {
 	turnPillStyles,
 	TurnSettingPills,
@@ -33,6 +34,22 @@ it('keeps turn labels readable on their own fill across transcript and queue bac
 			expect(contrastRatio(color, backgroundColor), `${id} ${role}`).toBeGreaterThanOrEqual(
 				AA_CONTRAST
 			);
+		}
+	}
+});
+
+it('keeps composer controls readable in every mode on both composer surfaces', () => {
+	for (const { id, colors } of Object.values(THEMES)) {
+		for (const mode of ['standard', 'full', 'readonly', 'off', 'on', 'sticky'] as const) {
+			const style = composerToggleStyle(colors, mode);
+			for (const surface of [colors.bgMain, colors.bgSidebar]) {
+				const fill = style.backgroundColor ?? surface;
+				expect(hexToRgb(fill), `${id} ${mode} fill`).not.toBeNull();
+				expect(hexToRgb(style.color), `${id} ${mode} text`).not.toBeNull();
+				expect(contrastRatio(style.color, fill), `${id} ${mode}`).toBeGreaterThanOrEqual(
+					AA_CONTRAST
+				);
+			}
 		}
 	}
 });
