@@ -551,6 +551,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli update-agent <agent-id> --model-source maestro-server:<model-id> --model-source-context 65536',
 		'maestro-cli update-agent <agent-id> --peer docs-agent:r --remove-peer legacy-agent',
 		'maestro-cli update-agent <agent-id> --auto-drive "If it costs less than 5 dollars, go ahead." --auto-drive-model local:<model-id>',
+		'maestro-cli update-agent <agent-id> --auto-drive off',
 	],
 	'agent test-run-on': ['maestro-cli agent test-run-on <agent-id> --json'],
 	'agent footprint': [

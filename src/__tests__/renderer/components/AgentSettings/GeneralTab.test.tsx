@@ -9,6 +9,7 @@ import {
 	GeneralTab,
 	type GeneralTabProps,
 } from '../../../../renderer/components/AgentSettings/GeneralTab';
+import { AUTO_DRIVE_DEFAULT_INSTRUCTIONS } from '../../../../shared/autoDrive';
 import { createMockTheme } from '../../../helpers/mockTheme';
 
 function createProps(overrides: Partial<GeneralTabProps> = {}): GeneralTabProps {
@@ -24,7 +25,7 @@ function createProps(overrides: Partial<GeneralTabProps> = {}): GeneralTabProps 
 		onNewSessionMessageChange: vi.fn(),
 		nudgeMessage: 'always',
 		onNudgeMessageChange: vi.fn(),
-		autoDrive: { instructions: '' },
+		autoDrive: { enabled: false, instructions: '' },
 		onAutoDriveChange: vi.fn(),
 		...overrides,
 	};
@@ -63,36 +64,46 @@ describe('GeneralTab', () => {
 		expect(screen.getByTestId('extra-slot')).toBeInTheDocument();
 	});
 
-	it('edits Auto Drive, and offers its model once there are instructions', async () => {
+	it('grays out the Auto Drive text and model while it is off, and fills in an example when it goes on', () => {
 		const onAutoDriveChange = vi.fn();
-		const { rerender } = render(<GeneralTab {...createProps({ onAutoDriveChange })} />);
+		render(<GeneralTab {...createProps({ onAutoDriveChange })} />);
 		const field = within(screen.getByTestId('auto-drive-field'));
-		expect(screen.queryByLabelText('Auto Drive model')).toBeNull();
-		fireEvent.change(field.getByRole('textbox'), { target: { value: 'Say yes' } });
-		expect(onAutoDriveChange).toHaveBeenLastCalledWith({ instructions: 'Say yes' });
+		expect(field.getByRole('textbox')).toBeDisabled();
+		expect(field.getByLabelText('Auto Drive model')).toBeDisabled();
+		expect(field.getByRole('option')).toHaveTextContent(/^Default \(Housekeeping/);
 
-		rerender(
-			<GeneralTab {...createProps({ onAutoDriveChange, autoDrive: { instructions: 'Say yes' } })} />
+		fireEvent.click(field.getByRole('switch', { name: 'Auto Drive' }));
+		expect(onAutoDriveChange).toHaveBeenLastCalledWith({
+			enabled: true,
+			instructions: AUTO_DRIVE_DEFAULT_INSTRUCTIONS,
+		});
+	});
+
+	it('edits Auto Drive and its model while it is on', async () => {
+		const onAutoDriveChange = vi.fn();
+		const on = { enabled: true, instructions: 'Say yes' };
+		const { rerender } = render(
+			<GeneralTab {...createProps({ onAutoDriveChange, autoDrive: on })} />
 		);
+		const field = within(screen.getByTestId('auto-drive-field'));
+		fireEvent.change(field.getByRole('textbox'), { target: { value: 'Say no' } });
+		expect(onAutoDriveChange).toHaveBeenLastCalledWith({ ...on, instructions: 'Say no' });
+
 		const model = await screen.findByLabelText('Auto Drive model');
 		expect(model).toHaveValue('');
-		expect(within(model).getAllByRole('option')[0]).toHaveTextContent(/^Default \(Housekeeping/);
+		const options = within(model).getAllByRole('option');
+		expect(options[0]).toHaveTextContent(/^Default \(Housekeeping/);
+		expect(options.map((option) => option.getAttribute('value'))).not.toContain('off');
 		fireEvent.change(model, { target: { value: 'agent-model' } });
-		expect(onAutoDriveChange).toHaveBeenLastCalledWith({
-			instructions: 'Say yes',
-			model: 'agent-model',
-		});
+		expect(onAutoDriveChange).toHaveBeenLastCalledWith({ ...on, model: 'agent-model' });
 
-		rerender(
-			<GeneralTab
-				{...createProps({
-					onAutoDriveChange,
-					autoDrive: { instructions: 'Say yes', model: 'agent-model' },
-				})}
-			/>
-		);
+		const mapped = { ...on, model: 'agent-model' };
+		rerender(<GeneralTab {...createProps({ onAutoDriveChange, autoDrive: mapped })} />);
 		fireEvent.change(screen.getByLabelText('Auto Drive model'), { target: { value: '' } });
-		expect(onAutoDriveChange).toHaveBeenLastCalledWith({ instructions: 'Say yes' });
+		expect(onAutoDriveChange).toHaveBeenLastCalledWith(on);
+
+		fireEvent.click(field.getByRole('switch', { name: 'Auto Drive' }));
+		expect(onAutoDriveChange).toHaveBeenLastCalledWith({ ...mapped, enabled: false });
 	});
 
 	it('renders the additional directories and both messages', () => {

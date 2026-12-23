@@ -28,7 +28,7 @@ const ANSWERED = [...EARLIER, entry('q2', 'user', 100), entry('a2', 'ai', 150)];
 const agent = (tab: Partial<AITab>, session: Partial<Session> = {}) =>
 	createMockSession({
 		id: 'row',
-		autoDrive: { instructions: 'Say yes' },
+		autoDrive: { enabled: true, instructions: 'Say yes' },
 		aiTabs: [createMockAITab({ id: 't1', state: 'idle', logs: EARLIER, ...tab })],
 		...session,
 	});
@@ -75,6 +75,7 @@ describe('followHostedAutoDrive', () => {
 		['the turn was stopped here', { ...HOST, endedHere: new Set(['t1']) }, {}],
 		['the host answers on its own', { ...HOST, hostAnswers: true }, {}],
 		['the agent has no Auto Drive', HOST, { autoDrive: undefined }],
+		['it is switched off', HOST, { autoDrive: { enabled: false, instructions: 'Say yes' } }],
 	])('leaves the turn alone when %s', (_name, host, session) => {
 		followHostedAutoDrive(busy, agent({ logs: ANSWERED }, session), transcript, host);
 		expect(autoDriveFinishedTurn).not.toHaveBeenCalled();

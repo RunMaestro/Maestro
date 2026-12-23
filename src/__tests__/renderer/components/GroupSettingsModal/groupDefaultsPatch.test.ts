@@ -56,9 +56,9 @@ describe('applyGroupDefaultsPatch', () => {
 		});
 
 		it('changes one half of Auto Drive and clears it with null', () => {
-			const stored = { autoDrive: { instructions: 'Say yes.' } };
+			const stored = { autoDrive: { enabled: true, instructions: 'Say yes.' } };
 			expect(defaultsOf(apply(stored, { autoDrive: { model: 'agent-model' } }))).toEqual({
-				autoDrive: { instructions: 'Say yes.', model: 'agent-model' },
+				autoDrive: { enabled: true, instructions: 'Say yes.', model: 'agent-model' },
 			});
 			expect(defaultsOf(apply(stored, { autoDrive: { instructions: null } }))).toBeUndefined();
 			expect(apply(stored, { autoDrive: { model: 'nonsense' } })).toMatchObject({ ok: false });

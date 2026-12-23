@@ -996,16 +996,23 @@ describe('remoteRenameSession during a Move Back restore (#2199)', () => {
 });
 
 describe('remoteUpdateSessionConfig - Auto Drive', () => {
-	const stored = { instructions: 'Say yes', model: 'agent-model' };
+	const stored = { enabled: true, instructions: 'Say yes', model: 'agent-model' };
 
 	it('changes the half the patch names', async () => {
 		const updated = await applyPatch(makeSession({ autoDrive: stored }), {
 			autoDrive: { instructions: 'Ask about cost' },
 		});
-		expect(updated.autoDrive).toEqual({ instructions: 'Ask about cost', model: 'agent-model' });
+		expect(updated.autoDrive).toEqual({ ...stored, instructions: 'Ask about cost' });
 	});
 
-	it('turns off when the instructions are cleared', async () => {
+	it('switches off without losing the instructions or the model', async () => {
+		const updated = await applyPatch(makeSession({ autoDrive: stored }), {
+			autoDrive: { enabled: false },
+		});
+		expect(updated.autoDrive).toEqual({ ...stored, enabled: false });
+	});
+
+	it('is removed when the instructions are cleared', async () => {
 		const updated = await applyPatch(makeSession({ autoDrive: stored }), {
 			autoDrive: { instructions: null },
 		});

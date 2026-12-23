@@ -31,6 +31,7 @@ import {
 } from '../../shared/agentEnvironment';
 import { gatewayEnvVarsFor } from '../../shared/local-models/gateway';
 import { formatAgentDetail, formatError } from '../output/formatter';
+import { parseAutoDriveSettings } from '../../shared/autoDrive';
 import { getClaudeTokenMode } from '../../shared/claudeTokenMode';
 import { resolveCodexTransport } from '../../shared/codexTransport';
 import {
@@ -282,7 +283,7 @@ export function showAgent(agentId: string, options: ShowAgentOptions): void | Pr
 			// can read the full config without parsing raw store files.
 			...readAgentSessionSettings(agent),
 			nudgeMessage: agent.nudgeMessage ?? null,
-			autoDrive: agent.autoDrive ?? null,
+			autoDrive: parseAutoDriveSettings(agent.autoDrive) ?? null,
 			peerDescription: agent.peerDescription ?? null,
 			newSessionMessage: agent.newSessionMessage ?? null,
 			customPath: agent.customPath ?? null,

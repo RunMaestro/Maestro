@@ -46,7 +46,7 @@ const createMockParentSession = (overrides: Partial<Session> = {}): Session =>
 		customContextWindow: 200000,
 		contextWindowSource: 'user-edited' as const,
 		nudgeMessage: 'Keep going',
-		autoDrive: { instructions: 'Say yes' },
+		autoDrive: { enabled: true, instructions: 'Say yes' },
 		newSessionMessage: 'Init context',
 		autoRunFolderPath: '/autorun/docs',
 		sessionSshRemoteConfig: undefined,
@@ -143,7 +143,7 @@ describe('buildWorktreeSession', () => {
 		// being outranked in the parent.
 		expect(session.contextWindowSource).toBe('user-edited');
 		expect(session.nudgeMessage).toBe('Keep going');
-		expect(session.autoDrive).toEqual({ instructions: 'Say yes' });
+		expect(session.autoDrive).toEqual({ enabled: true, instructions: 'Say yes' });
 		expect(session.newSessionMessage).toBe('Init context');
 		expect(session.autoRunFolderPath).toBe('/autorun/docs');
 	});

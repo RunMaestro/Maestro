@@ -89,7 +89,7 @@ import { startGroupOnboarding, offboardBeforeRemoval } from '../../services/grou
 import { spawnPtyForTab } from '../../services/terminalSpawn';
 import { applySeededTokenProxy } from '../../services/groupDefaultsPublish';
 import { applyDefaultAgentTokenProxy } from '../../services/agentGateway';
-import { seedRemoteCreate } from '../../services/groupSeededCreate';
+import { seedableGroup, seedRemoteCreate } from '../../services/groupSeededCreate';
 import type { GroupDefaultsCreateFields } from '../../../shared/groupAgentDefaults';
 import { flushSessionPersistenceNow } from '../../services/sessionPersistenceFlush';
 import { readPathForOpen, revealPathInFileTree } from '../../services/fileTreeReveal';
@@ -1552,7 +1552,13 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				// The group's defaults, when the agent is created in a group that holds
 				// some (`--no-group-defaults` turns that off). What the caller set on
 				// purpose is laid over them, field by field, so a flag always wins.
-				const autoDriveEdit = parseAutoDriveEdit(config?.autoDrive ?? null);
+				// Auto Drive is a patch over the group's own: `off` must beat a group that is on.
+				const autoDriveEdit = parseAutoDriveEdit(
+					config?.autoDrive ?? null,
+					config?.seedFromGroup === false
+						? undefined
+						: seedableGroup(groupId, useSessionStore.getState().groups)?.defaults?.autoDrive
+				);
 				if (!autoDriveEdit.ok) {
 					logger.error(`[Remote] Refused create-agent Auto Drive: ${autoDriveEdit.error}`);
 					window.maestro.process.sendRemoteCreateSessionResponse(responseChannel, null);

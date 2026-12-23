@@ -23,7 +23,7 @@
  * why one reader serves both verbs.
  */
 
-import { autoDriveModelProblem, type AutoDriveSettings } from '../../shared/autoDrive';
+import { autoDriveModelProblem, type AutoDrivePatch } from '../../shared/autoDrive';
 import { toClaudeTokenModeSource, type ClaudeTokenMode } from '../../shared/claudeTokenMode';
 import { parseCodexCyberAccessInput } from '../../shared/codexCyberAccess';
 import { CODEX_TRANSPORTS, isCodexTransport } from '../../shared/codexTransport';
@@ -128,15 +128,21 @@ export function buildSshPatch(options: SshFlagOptions): Record<string, unknown> 
 
 /**
  * `--auto-drive` and `--auto-drive-model` as one patch, or `undefined` when
- * neither was passed. A flag left out keeps the agent's value; empty
- * instructions turn Auto Drive off, and an empty model (or `default`) follows
- * the task's own. The app checks the result with `parseAutoDriveEdit`.
+ * neither was passed. A flag left out keeps the agent's value. `--auto-drive`
+ * takes `on` or `off` for the switch, and any other text as instructions, which
+ * switch it on; empty instructions remove the setting. An empty model (or
+ * `default`) follows the task's own. The app checks the result with `parseAutoDriveEdit`.
  */
 export function buildAutoDrivePatch(
 	options: Pick<AgentSettingFlagOptions, 'autoDrive' | 'autoDriveModel'>
-): Partial<Record<keyof AutoDriveSettings, string | null>> | undefined {
-	const patch: Partial<Record<keyof AutoDriveSettings, string | null>> = {};
-	if (options.autoDrive !== undefined) patch.instructions = options.autoDrive.trim() || null;
+): AutoDrivePatch | undefined {
+	const patch: AutoDrivePatch = {};
+	if (options.autoDrive !== undefined) {
+		const text = options.autoDrive.trim();
+		const word = text.toLowerCase();
+		if (word === 'on' || word === 'off') patch.enabled = word === 'on';
+		else patch.instructions = text || null;
+	}
 	if (options.autoDriveModel !== undefined) {
 		const model = options.autoDriveModel.trim();
 		patch.model = model === '' || isInheritValue(model) ? null : model;

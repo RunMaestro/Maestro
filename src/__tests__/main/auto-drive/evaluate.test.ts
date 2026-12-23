@@ -26,7 +26,7 @@ import {
 
 const REQUEST: AutoDriveRequest = {
 	agentId: 'agent-1',
-	settings: { instructions: 'Say yes' },
+	settings: { enabled: true, instructions: 'Say yes' },
 	turn: { request: 'Fix it', reply: 'Shall I proceed?' },
 	launch: { agentType: 'claude-code', cwd: '/work' },
 };
@@ -61,7 +61,10 @@ describe('evaluateAutoDrive', () => {
 		expect(runLocalTask.mock.calls[0][1]).not.toHaveProperty('assignment');
 
 		await evaluateAutoDrive(
-			{ ...REQUEST, settings: { instructions: 'Say yes', model: 'endpoint:ep-1:llama3.2' } },
+			{
+				...REQUEST,
+				settings: { enabled: true, instructions: 'Say yes', model: 'endpoint:ep-1:llama3.2' },
+			},
 			deps()
 		);
 		expect(runLocalTask.mock.calls[1][1].assignment).toEqual({

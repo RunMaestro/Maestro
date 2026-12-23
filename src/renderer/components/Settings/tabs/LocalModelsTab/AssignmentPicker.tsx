@@ -13,7 +13,8 @@
  * `inherited` naming what an agent that chose nothing runs on.
  *
  * Mounting lists the installed models and the models of each ENABLED endpoint,
- * and asks main whether the one assignment would run. It starts nothing.
+ * and asks main whether the one assignment would run. It starts nothing. A
+ * `disabled` picker does none of that: it only names the source it holds.
  */
 
 import { useCallback, useMemo, useState } from 'react';
@@ -24,6 +25,7 @@ import {
 	OFF_ASSIGNMENT,
 	formatLocalModelAssignmentSpec,
 	localModelAssignmentProblem,
+	localModelAssignmentSourceLabel,
 	parseLocalModelAssignmentSpec,
 	type LocalModelAssignment,
 	type LocalModelTaskId,
@@ -36,7 +38,11 @@ import {
 import { useSettingsStore } from '../../../../stores/settingsStore';
 import type { Theme } from '../../../../types';
 import { AssignmentOptionElements } from './AssignmentOptionElements';
-import { buildAssignmentOptionGroups } from './assignmentOptions';
+import {
+	buildAssignmentOptionGroups,
+	modelMapOptionLabel,
+	type AssignmentOptionGroup,
+} from './assignmentOptions';
 import { TaskReadinessLine } from './LocalModelsAssignmentsSection';
 
 /** The select value that stands for "nothing chosen here". No assignment spec is empty. */
@@ -66,9 +72,83 @@ export interface AssignmentPickerProps extends AssignmentPickerLayout {
 	inherited?: LocalModelAssignment;
 	/** What the unassigned option reads, in place of the Models tab's "Off". */
 	offLabel?: string;
+	/** Leave "Off" out, for a host with a switch of its own. */
+	hideOff?: boolean;
+	/** Grayed out: names the source it holds and looks nothing up. */
+	disabled?: boolean;
 }
 
-export function AssignmentPicker({
+/** The label and the select, which a live and a grayed-out picker share. */
+function PickerSelect({
+	theme,
+	label,
+	selectId,
+	selectStyle,
+	labelClassName,
+	value,
+	groups,
+	onPick,
+}: Omit<AssignmentPickerLayout, 'noModelsTestId'> & {
+	value: string;
+	groups: readonly AssignmentOptionGroup[];
+	/** Absent on a grayed-out picker. */
+	onPick?: (picked: string) => void;
+}) {
+	return (
+		<>
+			<label htmlFor={selectId} className={labelClassName} style={{ color: theme.colors.textMain }}>
+				{label}
+			</label>
+			<select
+				id={selectId}
+				value={value}
+				onChange={(e) => onPick?.(e.target.value)}
+				disabled={!onPick}
+				className={`mt-1 w-full px-2 py-1 rounded border text-sm outline-none ${
+					onPick ? '' : 'opacity-50 cursor-not-allowed'
+				}`}
+				style={selectStyle}
+			>
+				<AssignmentOptionElements groups={groups} />
+			</select>
+		</>
+	);
+}
+
+function DisabledAssignmentPicker({ value, inherited, ...layout }: AssignmentPickerProps) {
+	const endpoints = useSettingsStore((s) => s.localModelEndpoints);
+	const modelMap = useSettingsStore((s) => s.modelMap);
+	const assignment = value ?? inherited ?? OFF_ASSIGNMENT;
+	const spec = formatLocalModelAssignmentSpec(assignment);
+	const source =
+		assignment.type === 'agent-model' || assignment.type === 'housekeeping-model'
+			? modelMapOptionLabel(
+					assignment.type === 'agent-model' ? 'agent' : 'housekeeping',
+					modelMap,
+					endpoints
+				)
+			: (localModelAssignmentSourceLabel(assignment, endpoints) ?? 'Off');
+	const label = value ? source : `Default (${source})`;
+	return (
+		<div className="space-y-1.5">
+			<PickerSelect
+				{...layout}
+				value={spec}
+				groups={[{ label: null, options: [{ value: spec, label }] }]}
+			/>
+		</div>
+	);
+}
+
+export function AssignmentPicker(props: AssignmentPickerProps) {
+	return props.disabled ? (
+		<DisabledAssignmentPicker {...props} />
+	) : (
+		<LiveAssignmentPicker {...props} />
+	);
+}
+
+function LiveAssignmentPicker({
 	theme,
 	taskId,
 	label,
@@ -80,6 +160,7 @@ export function AssignmentPicker({
 	onChange,
 	inherited,
 	offLabel,
+	hideOff = false,
 }: AssignmentPickerProps) {
 	const task = LOCAL_MODEL_TASKS[taskId];
 	const models = useLocalModels();
@@ -106,9 +187,11 @@ export function AssignmentPicker({
 			.flatMap((group) => group.options)
 			.find((option) => option.value === inheritedSpec)?.label;
 		return sourceGroups.map((group, index) => {
-			const options = group.options.map((option) =>
-				option.value === 'off' && offLabel ? { ...option, label: offLabel } : option
-			);
+			const options = group.options
+				.filter((option) => !hideOff || option.value !== 'off')
+				.map((option) =>
+					option.value === 'off' && offLabel ? { ...option, label: offLabel } : option
+				);
 			if (index > 0 || !inheritedSpec) return { ...group, options };
 			const inheritOption = {
 				value: INHERIT_VALUE,
@@ -116,7 +199,7 @@ export function AssignmentPicker({
 			};
 			return { ...group, options: [inheritOption, ...options] };
 		});
-	}, [sourceGroups, inheritedSpec, offLabel]);
+	}, [sourceGroups, inheritedSpec, offLabel, hideOff]);
 	// The head group is the unassigned option alone until a source can do the job.
 	const hasSources = groups.length > 1;
 
@@ -152,18 +235,16 @@ export function AssignmentPicker({
 
 	return (
 		<div className="space-y-1.5">
-			<label htmlFor={selectId} className={labelClassName} style={{ color: theme.colors.textMain }}>
-				{label}
-			</label>
-			<select
-				id={selectId}
+			<PickerSelect
+				theme={theme}
+				label={label}
+				selectId={selectId}
+				selectStyle={selectStyle}
+				labelClassName={labelClassName}
 				value={value || !inherited ? spec : INHERIT_VALUE}
-				onChange={(e) => choose(e.target.value)}
-				className="mt-1 w-full px-2 py-1 rounded border text-sm outline-none"
-				style={selectStyle}
-			>
-				<AssignmentOptionElements groups={groups} />
-			</select>
+				groups={groups}
+				onPick={choose}
+			/>
 			{problem && (
 				<p className="text-xs select-text" style={{ color: theme.colors.error }}>
 					{problem}

@@ -286,6 +286,10 @@ export interface NudgeMessageFieldProps {
 	labelSuffix?: string;
 	description?: React.ReactNode;
 	placeholder?: string;
+	/** Grayed out and read-only. */
+	disabled?: boolean;
+	/** A control at the end of the label row, such as the switch that enables the field. */
+	labelAction?: React.ReactNode;
 	/** Key the user's dragged textarea height is remembered under. */
 	sizeKey?: string;
 }

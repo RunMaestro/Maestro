@@ -13,7 +13,7 @@
 import { ipcMain } from 'electron';
 import {
 	boundAutoDriveTurn,
-	parseAutoDriveSettings,
+	activeAutoDrive,
 	type AutoDriveResult,
 } from '../../../shared/autoDrive';
 import { ipcErrorMessage } from '../../../shared/serializeError';
@@ -43,7 +43,7 @@ export function registerAutoDriveHandlers(deps: AutoDriveDependencies): void {
 		withIpcErrorLogging(
 			handlerOpts('evaluate'),
 			async (request: AutoDriveEvaluateRequest): Promise<AutoDriveResult> => {
-				const settings = parseAutoDriveSettings(request.settings);
+				const settings = activeAutoDrive(request.settings);
 				if (!settings) return { action: 'off' };
 
 				const { agentId, tabId } = request;

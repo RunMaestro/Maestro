@@ -9,6 +9,7 @@
  * the turn before it is never answered twice.
  */
 
+import { activeAutoDrive } from '../../shared/autoDrive';
 import type { AITab, Session } from '../types';
 import { autoDriveFinishedTurn } from './autoDrive';
 import { collectHandoffTurn, type HostedTranscriptAccess } from './crossAgentHandoff';
@@ -49,7 +50,7 @@ export function followHostedAutoDrive(
 	},
 	now = Date.now()
 ): void {
-	if (!next.autoDrive || host.hostAnswers) {
+	if (!activeAutoDrive(next.autoDrive) || host.hostAnswers) {
 		endedTurns.delete(next.id);
 		return;
 	}

@@ -6,6 +6,7 @@
 // store and are not read here.
 
 import type { SessionInfo } from '../../shared/types';
+import { parseAutoDriveSettings } from '../../shared/autoDrive';
 import { getClaudeTokenMode } from '../../shared/claudeTokenMode';
 import { resolveCodexTransport } from '../../shared/codexTransport';
 import {
@@ -27,8 +28,8 @@ export function readAgentSessionSettings(agent: SessionInfo) {
 		// `unbookmark`, or `update-agent --bookmark`).
 		bookmarked: !!agent.bookmarked,
 		nudgeMessage: agent.nudgeMessage ?? null,
-		// `{ instructions, model? }`; an absent model follows the `auto-drive` task.
-		autoDrive: agent.autoDrive ?? null,
+		// `{ enabled, instructions, model? }`; an absent model follows the `auto-drive` task.
+		autoDrive: parseAutoDriveSettings(agent.autoDrive) ?? null,
 		newSessionMessage: agent.newSessionMessage ?? null,
 		customPath: agent.customPath ?? null,
 		customArgs: agent.customArgs ?? null,
@@ -74,7 +75,7 @@ export const AGENT_SESSION_SETTING_METADATA: Record<
 	},
 	autoDrive: {
 		description:
-			'What a model answers when a turn ends ({ instructions, model }); null = off. An absent model follows the auto-drive task.',
+			'What a model answers when a turn ends ({ enabled, instructions, model }); null = never set up. An absent model follows the auto-drive task.',
 		type: 'object',
 	},
 	newSessionMessage: {

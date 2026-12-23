@@ -128,7 +128,7 @@ describe('buildDuplicateAgentInput', () => {
 			groupId: 'g1',
 			additionalDirectories: [{ path: '/shared/docs', read: true, write: false }],
 			nudgeMessage: 'be brief',
-			autoDrive: { instructions: 'say yes', model: 'agent-model' },
+			autoDrive: { enabled: true, instructions: 'say yes', model: 'agent-model' },
 			newSessionMessage: 'hello',
 			customPath: '/opt/claude',
 			customArgs: '--verbose',

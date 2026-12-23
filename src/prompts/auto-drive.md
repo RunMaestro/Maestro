@@ -49,3 +49,12 @@ Do not stop for compliance worries. Make a note and press forward.
 Done. All 14 tests pass and the change is committed.
 </reply>
 {"reason": "The work is finished and nothing is asked.", "send": false, "message": ""}
+
+Example 4
+<instructions>
+If you hit a simple error that looks recoverable, go ahead and try again. If the same error comes back, stop and ask me.
+</instructions>
+<reply>
+The upload timed out, so I stopped. The first two files are already there.
+</reply>
+{"reason": "A timeout is a simple error that a retry can fix.", "send": true, "message": "That looks like a simple timeout. Please try the upload again."}

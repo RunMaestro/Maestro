@@ -2979,7 +2979,8 @@ registerSubcommands(
 				'--no-group-defaults':
 					"Create a bare agent in --group, ignoring the group's defaults (no effect without --group)",
 				'--nudge <message>': 'Nudge message appended to every user message',
-				'--auto-drive <instructions>': 'What a model answers for you when a turn ends',
+				'--auto-drive <instructions>':
+					'What a model answers for you when a turn ends; "on" starts from a default',
 				'--auto-drive-model <source>':
 					"Model that reads the reply for Auto Drive: a `models assign` source (default: the auto-drive task's own)",
 				'--new-session-message <message>': 'Message prefixed to first message in new sessions',
@@ -3138,7 +3139,7 @@ registerSubcommands(
 					'Sync history entries to .maestro/history/ on the remote host (true/false)',
 				'--nudge <message>': 'Nudge message appended to every message (empty string clears)',
 				'--auto-drive <instructions>':
-					'What a model answers for you when a turn ends (empty string turns it off)',
+					'What a model answers for you when a turn ends, or "on" / "off" (empty string removes it)',
 				'--auto-drive-model <source>':
 					'Model that reads the reply for Auto Drive: a `models assign` source, or "default" for the auto-drive task\'s own',
 				'--peer-description <text>':
@@ -3303,7 +3304,7 @@ registerSubcommands(
 				'-d, --cwd <path>': 'Default working directory (empty string clears)',
 				'--nudge <message>': 'Nudge message appended to every message (empty string clears)',
 				'--auto-drive <instructions>':
-					'What a model answers for you when a turn ends (empty string turns it off)',
+					'What a model answers for you when a turn ends, or "on" / "off" (empty string removes it)',
 				'--auto-drive-model <source>':
 					'Model that reads the reply for Auto Drive: a `models assign` source, or "default" for the auto-drive task\'s own',
 				'--new-session-message <message>':

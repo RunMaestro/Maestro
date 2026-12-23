@@ -279,6 +279,8 @@ describe('update-agent command', () => {
 	it.each([
 		[{ autoDrive: 'Say yes' }, { instructions: 'Say yes' }],
 		[{ autoDriveModel: 'agent-model' }, { model: 'agent-model' }],
+		[{ autoDrive: 'On' }, { enabled: true }],
+		[{ autoDrive: 'off' }, { enabled: false }],
 		[{ autoDrive: '' }, { instructions: null }],
 		[{ autoDriveModel: 'default' }, { model: null }],
 	])('sends only the Auto Drive half that %j touches', async (flags, autoDrive) => {

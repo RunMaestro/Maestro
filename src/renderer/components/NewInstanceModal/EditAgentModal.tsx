@@ -626,7 +626,7 @@ export function EditAgentModal({
 			setSaveAttempted(false);
 			setWorkingDir(session.projectRoot);
 			setNudgeMessage(session.nudgeMessage || '');
-			setAutoDrive(session.autoDrive ?? EMPTY_AUTO_DRIVE);
+			setAutoDrive(parseAutoDriveSettings(session.autoDrive) ?? EMPTY_AUTO_DRIVE);
 			setNewSessionMessage(session.newSessionMessage || '');
 			// Clone the grants so editing a row doesn't mutate the persisted array
 			// in the session store before the user hits Save.

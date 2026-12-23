@@ -690,7 +690,7 @@ export function NewInstanceModal({
 					setInstanceName(sparse ? `${source.name} (Copy)` : source.name);
 				}
 				setNudgeMessage(source.nudgeMessage || '');
-				setAutoDrive(source.autoDrive ?? EMPTY_AUTO_DRIVE);
+				setAutoDrive(parseAutoDriveSettings(source.autoDrive) ?? EMPTY_AUTO_DRIVE);
 				setNewSessionMessage(source.newSessionMessage || '');
 
 				// The copy runs on the same model. A stored target that cannot be read is

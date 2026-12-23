@@ -46,17 +46,29 @@ export const AUTO_DRIVE_MAX_REASON_LENGTH = 300;
  */
 export const AUTO_DRIVE_MAX_CONSECUTIVE = 10;
 
-/** An agent's Auto Drive setting. Absent on an agent means it is off. */
+/** What an agent switched on with no instructions of its own starts from. */
+export const AUTO_DRIVE_DEFAULT_INSTRUCTIONS =
+	'If you hit a simple error that looks recoverable, go ahead and try again. If the same error comes back, stop and ask me.';
+
+/** An agent's Auto Drive setting. Absent on an agent means it was never set up. */
 export interface AutoDriveSettings {
-	/** What to do when a turn ends, in the user's words. Never blank. */
+	/** The switch. Off keeps the instructions and the model for the next time. */
+	enabled: boolean;
+	/** What to do when a turn ends, in the user's words. Never blank once stored. */
 	instructions: string;
 	/**
 	 * Which model decides, as a Local Models assignment spec
-	 * (`housekeeping-model`, `local:<id>`, `endpoint:<id>:<model>`, `off`).
-	 * Absent follows the `auto-drive` task in Settings > Models. `off` keeps the
-	 * instructions and pauses the agent's Auto Drive.
+	 * (`housekeeping-model`, `local:<id>`, `endpoint:<id>:<model>`). Absent
+	 * follows the `auto-drive` task in Settings > Models.
 	 */
 	model?: string;
+}
+
+/** A change to the setting: a key left out keeps the stored value, `null` clears it. */
+export interface AutoDrivePatch {
+	enabled?: boolean;
+	instructions?: string | null;
+	model?: string | null;
 }
 
 /** The hint on a queued message Auto Drive wrote, wherever a queue is listed. */
@@ -64,16 +76,43 @@ export const AUTO_DRIVE_QUEUED_TITLE =
 	"Auto Drive wrote this message from this agent's Auto Drive instructions";
 
 /** The draft a settings form starts from when the agent has no Auto Drive. */
-export const EMPTY_AUTO_DRIVE: AutoDriveSettings = Object.freeze({ instructions: '' });
+export const EMPTY_AUTO_DRIVE: AutoDriveSettings = Object.freeze({
+	enabled: false,
+	instructions: '',
+});
 
-/** Read a stored setting. Blank instructions mean there is no setting. */
+/**
+ * Read a stored setting. Blank instructions mean there is no setting. A setting
+ * saved before the switch existed was on, unless its model was `off`.
+ */
 export function parseAutoDriveSettings(value: unknown): AutoDriveSettings | undefined {
 	if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
-	const { instructions, model } = value as Record<string, unknown>;
+	const { enabled, instructions, model } = value as Record<string, unknown>;
 	if (typeof instructions !== 'string' || !instructions.trim()) return undefined;
+	const spec = typeof model === 'string' ? model.trim() : '';
 	return {
+		enabled: enabled !== false && spec !== 'off',
 		instructions: instructions.trim().slice(0, AUTO_DRIVE_MAX_INSTRUCTIONS_LENGTH),
-		...(typeof model === 'string' && model.trim() ? { model: model.trim() } : {}),
+		...(spec && spec !== 'off' ? { model: spec } : {}),
+	};
+}
+
+/** The setting an agent's turns are answered by: stored, and switched on. */
+export function activeAutoDrive(value: unknown): AutoDriveSettings | undefined {
+	const settings = parseAutoDriveSettings(value);
+	return settings?.enabled ? settings : undefined;
+}
+
+/** Flip the switch. Turning it on with nothing to follow starts from the default instructions. */
+export function withAutoDriveEnabled(
+	settings: AutoDriveSettings,
+	enabled: boolean
+): AutoDriveSettings {
+	const blank = enabled && !settings.instructions.trim();
+	return {
+		...settings,
+		enabled,
+		...(blank ? { instructions: AUTO_DRIVE_DEFAULT_INSTRUCTIONS } : {}),
 	};
 }
 
@@ -81,7 +120,10 @@ export function parseAutoDriveSettings(value: unknown): AutoDriveSettings | unde
 export function autoDriveModelProblem(spec: string): string | null {
 	const assignment = parseLocalModelAssignmentSpec(spec);
 	if (!assignment) {
-		return `"${spec}" is not a model choice. Use housekeeping-model, agent-model, local:<model>, endpoint:<id>:<model>, or off.`;
+		return `"${spec}" is not a model choice. Use housekeeping-model, agent-model, local:<model>, or endpoint:<id>:<model>.`;
+	}
+	if (assignment.type === 'off') {
+		return '"off" is not a model choice. Auto Drive has its own switch (`--auto-drive off`).';
 	}
 	return localModelAssignmentProblem(AUTO_DRIVE_TASK_ID, assignment);
 }
@@ -91,25 +133,32 @@ export type AutoDriveEdit =
 	| { ok: false; error: string };
 
 /**
- * Check a change to an agent's Auto Drive, as a patch: a key left out keeps the
- * stored value, `null` clears it. `null` for the whole setting, or for its
- * instructions, turns Auto Drive off. The one validator behind Edit Agent, New
- * Agent, and `maestro-cli create-agent` / `update-agent`.
+ * Check a change to an agent's Auto Drive (`AutoDrivePatch`). `null` for the
+ * whole setting, or for its instructions, removes it. New instructions switch it
+ * on unless the patch says otherwise, and switching on an agent that has none
+ * starts from the default ones. The one validator behind Edit Agent, New Agent,
+ * and `maestro-cli create-agent` / `update-agent` / `update-group-settings`.
  */
-export function parseAutoDriveEdit(value: unknown, base?: AutoDriveSettings): AutoDriveEdit {
+export function parseAutoDriveEdit(value: unknown, base?: unknown): AutoDriveEdit {
 	if (value === null || value === undefined) return { ok: true, autoDrive: undefined };
 	if (typeof value !== 'object' || Array.isArray(value)) {
 		return { ok: false, error: 'Auto Drive must be an object with instructions and a model.' };
 	}
 	const patch = value as Record<string, unknown>;
-	const read = (key: keyof AutoDriveSettings): string | null => {
-		const raw = key in patch ? patch[key] : base?.[key];
+	const stored = parseAutoDriveSettings(base);
+	if (patch.enabled !== undefined && typeof patch.enabled !== 'boolean') {
+		return { ok: false, error: 'The Auto Drive switch must be true or false.' };
+	}
+	const read = (key: 'instructions' | 'model'): string | null => {
+		const raw = key in patch ? patch[key] : stored?.[key];
 		return raw === null || raw === undefined ? '' : typeof raw === 'string' ? raw.trim() : null;
 	};
-	const instructions = read('instructions');
+	const given = read('instructions');
 	const model = read('model');
-	if (instructions === null) return { ok: false, error: 'Auto Drive instructions must be text.' };
+	if (given === null) return { ok: false, error: 'Auto Drive instructions must be text.' };
 	if (model === null) return { ok: false, error: 'The Auto Drive model must be text.' };
+	const instructions =
+		given || (patch.enabled && !('instructions' in patch) ? AUTO_DRIVE_DEFAULT_INSTRUCTIONS : '');
 	if (instructions.length > AUTO_DRIVE_MAX_INSTRUCTIONS_LENGTH) {
 		return {
 			ok: false,
@@ -130,7 +179,8 @@ export function parseAutoDriveEdit(value: unknown, base?: AutoDriveSettings): Au
 		const problem = autoDriveModelProblem(model);
 		if (problem) return { ok: false, error: problem };
 	}
-	return { ok: true, autoDrive: { instructions, ...(model ? { model } : {}) } };
+	const enabled = patch.enabled ?? ('instructions' in patch || stored?.enabled === true);
+	return { ok: true, autoDrive: { enabled, instructions, ...(model ? { model } : {}) } };
 }
 
 /** The agent's own model choice, or `undefined` to follow the task's assignment. */

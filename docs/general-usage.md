@@ -1057,15 +1057,31 @@ If automation needs an instruction on every turn, put it in the New Session Mess
 
 ### Auto Drive
 
-Many replies need only a "yes" or a small nudge. Auto Drive writes those for you. Put your preferences in the **Auto Drive** field, under **Nudge Message** in New Agent and Edit Agent. For example:
+Many replies need only a "yes" or a small nudge. Auto Drive writes those for you. Turn on the **Auto Drive** switch, under **Nudge Message** in New Agent and Edit Agent, and write down how you would answer. It starts with an example that you can keep, change, or replace:
 
-> If the cost is less than $5, go ahead. If the worry is compliance, we will deal with that later: make a note and press forward.
+> If you hit a simple error that looks recoverable, go ahead and try again. If the same error comes back, stop and ask me.
+
+Turn the switch off and the instructions and the model are grayed out but kept for the next time.
 
 When a turn ends, a model reads your last message and the agent's reply against those instructions. If they say what to answer, it sends that message to the same tab. If they do not cover the question, or the work is done, it sends nothing and the turn waits for you.
 
+Good instructions name a situation, a limit, and an answer. Combine the ones that fit you:
+
+| Situation          | Instruction                                                                            |
+| ------------------ | -------------------------------------------------------------------------------------- |
+| Cost               | If there is a cost question and it is less than $5, go ahead and run it.               |
+| Reversible actions | If you can take an action and it can be undone, go ahead and take it.                  |
+| Simple errors      | If a command fails on a timeout or a rate limit, try it again.                         |
+| Choices            | If you give me options and recommend one, take the one you recommend.                  |
+| Unfinished work    | If you stop with steps left that are part of what I asked for, keep going.             |
+| Worries for later  | If the worry is compliance, make a note and press forward. We will deal with it later. |
+| Hard stops         | Never approve deleting data, publishing, or messaging people. Leave those for me.      |
+
+A clear limit works better than a mood. The model can check "less than $5" against the reply; it cannot check "if it is reasonable". When a reply does not say what something costs, a cost rule does not cover it and the turn waits for you.
+
 - **It works on every turn in a tab**, whoever started it: you, `maestro-cli dispatch`, or another agent that delegated the work. The delegating agent is called back once, when the whole exchange ends.
 - **You can see which messages it wrote.** They carry an **Auto Drive** header in the chat, and an **Auto Drive** badge while they wait in the queue. Edit a queued one and it becomes yours.
-- **Pick the model that reads the reply** with **Auto Drive model**. The default follows the **Auto Drive** task in **Settings > Models > System Two**, which starts on your Housekeeping model. You can name a local model, a model on one of your servers, or the Agent model instead. **Off** pauses Auto Drive and keeps your text. A Housekeeping model left on **Session provider** uses that provider's cheap model, which spends its tokens; a local model spends none.
+- **Pick the model that reads the reply** with **Auto Drive model**. The default follows the **Auto Drive** task in **Settings > Models > System Two**, which starts on your Housekeeping model. You can name a local model, a model on one of your servers, or the Agent model instead. A Housekeeping model left on **Session provider** uses that provider's cheap model, which spends its tokens; a local model spends none.
 - **You always win.** Anything you send while it reads the reply drops its answer.
 - **It stops itself.** After 10 messages in a row it pauses until you send one. When the model cannot be reached, Maestro says so and the turn waits for you.
 - **It never grants more than the turn had.** A read-only turn gets a read-only answer, and the answer spends the same delegation budget.
@@ -1078,10 +1094,11 @@ From the CLI:
 
 ```bash
 maestro-cli update-agent <agent> --auto-drive "If the cost is less than \$5, go ahead."
+maestro-cli update-agent <agent> --auto-drive on             # switch on; an agent with no text gets the example
+maestro-cli update-agent <agent> --auto-drive off            # switch off, keep the text and the model
 maestro-cli update-agent <agent> --auto-drive-model local:<model-id>
-maestro-cli update-agent <agent> --auto-drive-model off      # pause, keep the text
 maestro-cli update-agent <agent> --auto-drive-model default  # follow the Auto Drive task
-maestro-cli update-agent <agent> --auto-drive ""             # off
+maestro-cli update-agent <agent> --auto-drive ""             # remove it
 maestro-cli update-group-settings <group> --auto-drive "..." # default for new agents in a group
 maestro-cli models assign auto-drive local:<model-id>        # the task's model, for every agent
 maestro-cli show agent <agent> --json                        # read it back (autoDrive)

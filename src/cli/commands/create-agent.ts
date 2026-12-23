@@ -311,7 +311,7 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 	} catch (error) {
 		return failCommand(errorText(error), options.json);
 	}
-	if (autoDrive?.model && !autoDrive.instructions) {
+	if (autoDrive?.model && !autoDrive.instructions && autoDrive.enabled === undefined) {
 		return failCommand('--auto-drive-model requires --auto-drive', options.json);
 	}
 
@@ -557,7 +557,7 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 
 	// Add optional config fields
 	if (options.nudge) payload.nudgeMessage = options.nudge;
-	if (autoDrive?.instructions) payload.autoDrive = autoDrive;
+	if (autoDrive) payload.autoDrive = autoDrive;
 	if (options.newSessionMessage) payload.newSessionMessage = options.newSessionMessage;
 	if (options.customPath) payload.customPath = options.customPath;
 	if (options.customArgs) payload.customArgs = options.customArgs;

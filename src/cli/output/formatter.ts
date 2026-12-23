@@ -1,7 +1,7 @@
 // Human-readable output formatter for CLI
 // Provides beautiful, colored terminal output
 
-import type { AutoDriveSettings } from '../../shared/autoDrive';
+import { parseAutoDriveSettings, type AutoDriveSettings } from '../../shared/autoDrive';
 import {
 	formatCountNoun,
 	formatDurationDecimal,
@@ -832,7 +832,9 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 	addConfig('Nudge', agent.nudgeMessage ? truncate(agent.nudgeMessage, 60) : undefined);
 	addConfig(
 		'Auto Drive',
-		agent.autoDrive ? truncate(agent.autoDrive.instructions, 60) : undefined
+		agent.autoDrive
+			? `${agent.autoDrive.enabled ? 'on' : 'off'}: ${truncate(agent.autoDrive.instructions, 60)}`
+			: undefined
 	);
 	addConfig('Auto Drive model', agent.autoDrive?.model);
 	addConfig('Peer description', agent.peerDescription);
@@ -2689,11 +2691,12 @@ export function describeGroupDefaultValue(
 		case 'systemOneOptOut':
 			return value ? 'off' : 'on';
 		case 'autoDrive': {
-			const settings = value as AutoDriveSettings | undefined;
+			const settings = parseAutoDriveSettings(value);
 			if (!settings) return '(none)';
-			return settings.model
-				? `${settings.instructions} (model ${settings.model})`
-				: settings.instructions;
+			return [
+				`${settings.enabled ? 'on' : 'off'}: ${settings.instructions}`,
+				...(settings.model ? [`(model ${settings.model})`] : []),
+			].join(' ');
 		}
 		default:
 			if (typeof value === 'boolean') return value ? 'on' : 'off';

@@ -21,7 +21,7 @@
  * hosted record once (`releaseHostedSession()`), so it works as its SSH agent.
  */
 
-import { parseAutoDriveSettings } from '../../shared/autoDrive';
+import { activeAutoDrive } from '../../shared/autoDrive';
 import type { AutoRunBroadcastState } from '../../shared/autoRunBroadcast';
 import type { HostKind, QueueExit } from '../../shared/maestro-lib/client/types';
 import { findLiftedAgent, readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
@@ -387,7 +387,7 @@ export function syncHostedAgents(): void {
 				endedHere,
 				hostAnswers:
 					hosted.hostKind === 'desktop' &&
-					parseAutoDriveSettings(hosted.link.agent.autoDrive) !== undefined,
+					activeAutoDrive(hosted.link.agent.autoDrive) !== undefined,
 			});
 		}
 		if (session.id !== activeSessionId || !hosted.connected) continue;

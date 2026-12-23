@@ -6,6 +6,8 @@
 import { describe, it, expect } from 'vitest';
 
 import {
+	activeAutoDrive,
+	AUTO_DRIVE_DEFAULT_INSTRUCTIONS,
 	AUTO_DRIVE_MAX_INSTRUCTIONS_LENGTH,
 	AUTO_DRIVE_MAX_MESSAGE_LENGTH,
 	boundAutoDriveTurn,
@@ -14,6 +16,7 @@ import {
 	parseAutoDriveEdit,
 	parseAutoDriveReply,
 	parseAutoDriveSettings,
+	withAutoDriveEnabled,
 } from '../../shared/autoDrive';
 
 describe('parseAutoDriveSettings', () => {
@@ -25,26 +28,54 @@ describe('parseAutoDriveSettings', () => {
 	it('trims, caps, and drops an empty model', () => {
 		const long = 'x'.repeat(AUTO_DRIVE_MAX_INSTRUCTIONS_LENGTH + 5);
 		expect(parseAutoDriveSettings({ instructions: ` ${long}`, model: ' ' })).toEqual({
+			enabled: true,
 			instructions: 'x'.repeat(AUTO_DRIVE_MAX_INSTRUCTIONS_LENGTH),
 		});
+	});
+
+	it('reads a setting saved before the switch: on, unless its model was off', () => {
+		expect(parseAutoDriveSettings({ instructions: 'Say yes' })?.enabled).toBe(true);
+		expect(parseAutoDriveSettings({ instructions: 'Say yes', model: 'off' })).toEqual({
+			enabled: false,
+			instructions: 'Say yes',
+		});
+	});
+
+	it('answers turns only while it is switched on', () => {
+		const settings = { enabled: true, instructions: 'Say yes' };
+		expect(activeAutoDrive(settings)).toEqual(settings);
+		expect(activeAutoDrive({ ...settings, enabled: false })).toBeUndefined();
+	});
+});
+
+describe('withAutoDriveEnabled', () => {
+	it('fills in the default only when there is nothing to follow', () => {
+		const empty = { enabled: false, instructions: ' ' };
+		expect(withAutoDriveEnabled(empty, true)).toEqual({
+			enabled: true,
+			instructions: AUTO_DRIVE_DEFAULT_INSTRUCTIONS,
+		});
+		const own = { enabled: true, instructions: 'Say yes', model: 'agent-model' };
+		expect(withAutoDriveEnabled(own, false)).toEqual({ ...own, enabled: false });
+		expect(withAutoDriveEnabled({ ...own, enabled: false }, true)).toEqual(own);
 	});
 });
 
 describe('parseAutoDriveEdit', () => {
-	const base = { instructions: 'Say yes', model: 'agent-model' };
+	const base = { enabled: true, instructions: 'Say yes', model: 'agent-model' };
 
 	it('keeps the half a patch leaves out and clears the half it nulls', () => {
 		expect(parseAutoDriveEdit({ instructions: 'Say no' }, base)).toEqual({
 			ok: true,
-			autoDrive: { instructions: 'Say no', model: 'agent-model' },
+			autoDrive: { enabled: true, instructions: 'Say no', model: 'agent-model' },
 		});
 		expect(parseAutoDriveEdit({ model: null }, base)).toEqual({
 			ok: true,
-			autoDrive: { instructions: 'Say yes' },
+			autoDrive: { enabled: true, instructions: 'Say yes' },
 		});
 	});
 
-	it('turns off on null, whole or instructions', () => {
+	it('is removed on null, whole or instructions', () => {
 		expect(parseAutoDriveEdit(null, base)).toEqual({ ok: true, autoDrive: undefined });
 		expect(parseAutoDriveEdit({ instructions: null }, base)).toEqual({
 			ok: true,
@@ -54,6 +85,29 @@ describe('parseAutoDriveEdit', () => {
 
 	it('refuses a model that could never answer', () => {
 		expect(parseAutoDriveEdit({ model: 'nonsense' }, base)).toMatchObject({ ok: false });
+		expect(parseAutoDriveEdit({ model: 'off' }, base)).toMatchObject({ ok: false });
+	});
+
+	it('flips the switch alone, and starts an agent that has nothing from the default', () => {
+		const off = { ...base, enabled: false };
+		expect(parseAutoDriveEdit({ enabled: false }, base)).toEqual({ ok: true, autoDrive: off });
+		expect(parseAutoDriveEdit({ enabled: true }, off)).toEqual({ ok: true, autoDrive: base });
+		expect(parseAutoDriveEdit({ enabled: false })).toEqual({ ok: true, autoDrive: undefined });
+		expect(parseAutoDriveEdit({ enabled: true })).toEqual({
+			ok: true,
+			autoDrive: { enabled: true, instructions: AUTO_DRIVE_DEFAULT_INSTRUCTIONS },
+		});
+	});
+
+	it('switches on for new instructions, and leaves the switch alone for a new model', () => {
+		const off = { ...base, enabled: false };
+		expect(parseAutoDriveEdit({ instructions: 'Say no' }, off)).toMatchObject({
+			autoDrive: { enabled: true },
+		});
+		expect(parseAutoDriveEdit({ model: null }, off)).toEqual({
+			ok: true,
+			autoDrive: { enabled: false, instructions: 'Say yes' },
+		});
 	});
 });
 

@@ -29,7 +29,7 @@ function seed(session: Partial<Session> = {}, tab: Partial<AITab> = {}): string 
 		sessions: [
 			createMockSession({
 				id,
-				autoDrive: { instructions: 'Say yes' },
+				autoDrive: { enabled: true, instructions: 'Say yes' },
 				executionQueue: [],
 				aiTabs: [
 					createMockAITab({
@@ -77,7 +77,7 @@ describe('autoDriveFinishedTurn', () => {
 			expect.objectContaining({
 				agentId: id,
 				tabId: 'tab-1',
-				settings: { instructions: 'Say yes' },
+				settings: { enabled: true, instructions: 'Say yes' },
 				turn: { request: 'Fix it', reply: 'Shall I proceed?' },
 			})
 		);

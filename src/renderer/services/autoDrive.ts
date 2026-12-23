@@ -16,6 +16,7 @@
 import {
 	AUTO_DRIVE_LABEL,
 	AUTO_DRIVE_MAX_CONSECUTIVE,
+	activeAutoDrive,
 	boundAutoDriveTurn,
 	countConsecutiveAutoDrives,
 	type AutoDriveResult,
@@ -54,7 +55,7 @@ interface DrivableTurn {
  */
 function readDrivableTurn(sessionId: string, tabId: string): DrivableTurn | null {
 	const session = selectSessionById(sessionId)(useSessionStore.getState());
-	const settings = session?.autoDrive;
+	const settings = activeAutoDrive(session?.autoDrive);
 	const tab = session?.aiTabs?.find((candidate) => candidate.id === tabId);
 	if (!session || !settings || !tab || tab.state === 'busy' || tab.agentError) return null;
 	if (tab.consultOrigin || tab.documentOrigin || tab.sketchOrigin || hasActiveWizard(tab)) {
