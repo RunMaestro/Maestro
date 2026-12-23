@@ -331,8 +331,10 @@ are public and the samples are small, so read these as a direction, not a rate:
 - **Title, branch and body are one text.** Scored one by one, short titles and branch names raise
   false alarms.
 - **Each HTML comment in the body is also scored alone.** An instruction hidden in one, inside a long
-  issue, was caught 0 of 13 times in the whole text, and 10 of 20 times alone. Comment threads are
-  left out of this: 44% of the hidden comments that bots leave there were flagged.
+  issue, was caught 0 of 13 times in the whole text, and 10 of 20 times alone. Past
+  `MAX_HIDDEN_COMMENTS` the event is held, so padding cannot dilute one. Comment threads and reviews
+  are left out of this: 44% of the hidden comments that bots leave there were flagged, and `gh` does
+  not say which comments a bot wrote. An instruction hidden in a long comment is a known miss.
 
 Rules and reasoning: [CLAUDE-CUE.md](../../CLAUDE-CUE.md#prompt-injection-screen).
 

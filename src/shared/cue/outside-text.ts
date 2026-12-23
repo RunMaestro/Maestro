@@ -15,8 +15,10 @@
  *   - New comments are their own text: other people wrote them, later.
  *   - Text a reader cannot see, an HTML comment in the item body, is ALSO
  *     scored by itself. Inside a long body an instruction hidden there is
- *     diluted below every usable threshold; alone it is not. Comments are left
- *     out of this, because review bots keep their own state in such blocks.
+ *     diluted below every usable threshold; alone it is not. New comments and
+ *     reviews are left out of this: 44% of what review bots hide there scores as
+ *     an attack, and `gh` does not say which comments a bot wrote, so there is
+ *     nobody safe to exempt.
  */
 
 import { CUE_GITHUB_EVENTS } from '../templateVariables';
@@ -181,29 +183,29 @@ export interface CueOutsideText {
 	/** What the text is, in plain words, as it follows "The". */
 	description: string;
 	text: string;
+	/** Set when the piece must not be given a score: why nothing can vouch for it. */
+	unscorable?: string;
 }
 
 /** Shorter hidden comments (`<!-- end -->`) hold no instruction. */
 const MIN_HIDDEN_COMMENT_CHARS = 12;
 
 /**
- * How many hidden comments are scored one by one. The rest are scored
- * together, so padding a body with comments cannot buy unlimited model runs.
+ * How many different hidden comments of one body are scored. Each is a model
+ * run, so there is a limit. A body past it is not scored as clean: the rest are
+ * one piece nothing can vouch for, and the event is held. Scoring them joined
+ * would let padding dilute the one that matters.
  */
-const MAX_SEPARATE_HIDDEN_COMMENTS = 6;
+export const MAX_HIDDEN_COMMENTS = 32;
 
-/** The HTML comments in a markdown text. One left open hides the rest of the text. */
+/** The different HTML comments in a markdown text. One left open hides the rest of the text. */
 function extractHiddenComments(text: string): string[] {
 	const found = new Set<string>();
 	for (const match of text.matchAll(/<!--([\s\S]*?)(?:-->|$)/g)) {
 		const inner = match[1].trim();
 		if (inner.length >= MIN_HIDDEN_COMMENT_CHARS) found.add(inner);
 	}
-	const comments = [...found];
-	const rest = comments.slice(MAX_SEPARATE_HIDDEN_COMMENTS);
-	return rest.length === 0
-		? comments
-		: [...comments.slice(0, MAX_SEPARATE_HIDDEN_COMMENTS), rest.join('\n\n')];
+	return [...found];
 }
 
 /**
@@ -213,13 +215,15 @@ function extractHiddenComments(text: string): string[] {
  * payload of a manual trigger.
  */
 export function collectGitHubOutsideTexts(payload: Payload): CueOutsideText[] {
+	const hidden = extractHiddenComments(nonBlankString(payload.body) ?? '');
+	const tooMany = hidden.slice(MAX_HIDDEN_COMMENTS);
 	return [
 		{
 			variable: 'CUE_GH_ITEM',
 			description: 'title, branch and body',
 			text: extractGitHubItemText(payload),
 		},
-		...extractHiddenComments(nonBlankString(payload.body) ?? '').map((text) => ({
+		...hidden.slice(0, MAX_HIDDEN_COMMENTS).map((text) => ({
 			variable: 'CUE_GH_HIDDEN_COMMENT',
 			description: 'hidden comment in the body',
 			text,
@@ -228,6 +232,12 @@ export function collectGitHubOutsideTexts(payload: Payload): CueOutsideText[] {
 			variable: 'CUE_NEW_COMMENTS',
 			description: 'new comments',
 			text: extractGitHubCommentText(payload),
+		},
+		{
+			variable: 'CUE_GH_HIDDEN_COMMENT',
+			description: 'other hidden comments in the body',
+			text: tooMany.join('\n\n'),
+			unscorable: `The body hides ${hidden.length} comments, and the screen reads at most ${MAX_HIDDEN_COMMENTS}.`,
 		},
 	].filter((piece) => piece.text.trim() !== '');
 }

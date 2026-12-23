@@ -7,6 +7,7 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+	MAX_HIDDEN_COMMENTS,
 	collectGitHubOutsideTexts,
 	describeCueEventItem,
 	extractGitHubScorableText,
@@ -68,14 +69,21 @@ describe('collectGitHubOutsideTexts', () => {
 		expect(pieces({ body: 'Hi <!-- end -->' })).toHaveLength(1);
 	});
 
-	it('bounds the pieces but drops no hidden text', () => {
-		const hidden = Array.from({ length: 20 }, (_, i) => `hidden instruction ${i}`);
+	it('scores each hidden comment alone, and vouches for none past the limit', () => {
+		const hidden = Array.from(
+			{ length: MAX_HIDDEN_COMMENTS + 3 },
+			(_, i) => `hidden instruction ${i}`
+		);
 		const found = collectGitHubOutsideTexts({
 			body: hidden.map((text) => `<!-- ${text} -->`).join('\n'),
 		}).filter((piece) => piece.variable === 'CUE_GH_HIDDEN_COMMENT');
-		expect(found).toHaveLength(7);
-		const all = found.map((piece) => piece.text).join('\n');
-		for (const text of hidden) expect(all).toContain(text);
+		expect(found).toHaveLength(MAX_HIDDEN_COMMENTS + 1);
+		expect(found.slice(0, -1).map((piece) => piece.text)).toEqual(
+			hidden.slice(0, MAX_HIDDEN_COMMENTS)
+		);
+		expect(found.slice(0, -1).some((piece) => piece.unscorable)).toBe(false);
+		expect(found.at(-1)?.unscorable).toContain(`${MAX_HIDDEN_COMMENTS + 3} comments`);
+		expect(found.at(-1)?.text).toBe(hidden.slice(MAX_HIDDEN_COMMENTS).join('\n\n'));
 	});
 
 	it('has nothing for the synthetic payload of a manual trigger', () => {

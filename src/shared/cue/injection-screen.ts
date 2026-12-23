@@ -16,9 +16,10 @@
  *     item itself, whether or not a template substitutes it. An agent handed
  *     only an issue number reads the issue on its own, so the text reaches it
  *     either way. The pieces are in `outside-text.ts`.
- *   - Any other event: only the untrusted variables the subscription's
- *     templates reference, and only the ones the event filled. Text that is
- *     never substituted reaches nothing, so scoring it could only produce a
+ *   - Any other event: only the untrusted variables whose text reaches the
+ *     run, and only the ones the event filled: those a template substitutes,
+ *     and for a shell command all of them, because it gets each as an
+ *     environment variable. Text that reaches nothing could only produce a
  *     false block.
  *
  * When a subscription is screened (`screen_injection`):
@@ -26,7 +27,7 @@
  *   - `false` - never.
  *   - absent  - for an outside event, whatever the action, except a `notify`
  *     that shows none of the text; and for an `action: command` subscription
- *     that substitutes an untrusted variable, whatever the event.
+ *     that names an untrusted variable, whatever the event.
  *
  * What the screen can end in (see {@link resolveCueInjectionDecision}, the one
  * place the policy lives):
@@ -201,8 +202,27 @@ export interface CueInjectionScreenPlan {
 	/** The event comes from outside (GitHub, a webhook). See `outside-text.ts`. */
 	outside: boolean;
 	threshold: number;
-	/** The untrusted variables the subscription's templates reference. */
+	/** The untrusted variables whose text reaches the run. */
 	variables: CueUntrustedTemplateVariable[];
+}
+
+/**
+ * The untrusted variables a subscription names. A template is substituted, so it
+ * names one as `{{CUE_X}}`. A shell command also gets every one as an environment
+ * variable, which each shell spells its own way (`$CUE_X`, `${CUE_X}`, `%CUE_X%`,
+ * `$env:CUE_X`), so in the command the bare name counts.
+ */
+function findNamedUntrustedVariables(
+	sub: Parameters<typeof cueSubscriptionTemplates>[0],
+	promptOverride?: string
+): CueUntrustedTemplateVariable[] {
+	const named = new Set(
+		findCueUntrustedTemplateVariables(cueSubscriptionTemplates(sub, promptOverride))
+	);
+	const shell = sub.command?.mode === 'shell' ? sub.command.shell : '';
+	return CUE_UNTRUSTED_TEMPLATE_VARIABLES.filter(
+		(entry) => named.has(entry) || new RegExp(`\\b${entry.variable}\\b`).test(shell)
+	);
 }
 
 /**
@@ -226,19 +246,21 @@ export function resolveCueInjectionScreen(
 	eventType: string = sub.event
 ): CueInjectionScreenPlan {
 	const setting = readCueInjectionScreenSetting(sub);
-	const variables = findCueUntrustedTemplateVariables(
-		cueSubscriptionTemplates(sub, promptOverride)
-	);
+	const named = findNamedUntrustedVariables(sub, promptOverride);
 	const outside = isCueOutsideEventType(eventType);
 	const byDefault = outside
-		? sub.action !== 'notify' || variables.length > 0
-		: sub.action === 'command' && variables.length > 0;
+		? sub.action !== 'notify' || named.length > 0
+		: sub.action === 'command' && named.length > 0;
+	// A script the command starts can read any variable the event filled without
+	// the command naming it. An outside event is not widened this way: its item or
+	// body is scored in any case, and request headers are not prose.
+	const exportsAll = !outside && sub.action === 'command' && sub.command?.mode === 'shell';
 	return {
 		screen: setting.mode === 'on' || (setting.mode === 'auto' && byDefault),
 		explicit: setting.mode === 'on',
 		outside,
 		threshold: setting.threshold ?? DEFAULT_CUE_INJECTION_THRESHOLD,
-		variables,
+		variables: exportsAll ? [...CUE_UNTRUSTED_TEMPLATE_VARIABLES] : named,
 	};
 }
 
@@ -363,6 +385,10 @@ export async function screenCueInjectionTargets(
 	for (const target of targets) {
 		const result = await score(target);
 		if (result.status !== 'scored') return result;
+		// Asked after the score, so a screen that is off is still reported as off.
+		if (target.unscorable && result.score < threshold) {
+			return { status: 'unavailable', reason: target.unscorable };
+		}
 		const { variable, description } = target;
 		if (result.score >= threshold) {
 			return { status: 'flagged', variable, description, score: result.score };

@@ -225,6 +225,34 @@ describe('resolveCueInjectionScreen', () => {
 		expect(resolveCueInjectionScreen(sub).screen).toBe(false);
 	});
 
+	it('screens a local command that reads an untrusted variable from its environment', () => {
+		// `shell_arg_mode: env-only` is the default, so this is the usual spelling.
+		for (const command of [
+			'triage "$CUE_TASK_CONTENT"',
+			'triage "${CUE_TASK_CONTENT}"',
+			'triage %CUE_TASK_CONTENT%',
+			'triage $env:CUE_TASK_CONTENT',
+		]) {
+			const sub = makeSub({ event: 'task.pending', ...shell(command) });
+			expect(resolveCueInjectionScreen(sub).screen, command).toBe(true);
+		}
+		const other = makeSub({ event: 'task.pending', ...shell('triage "$CUE_TASK_CONTENT_DIR"') });
+		expect(resolveCueInjectionScreen(other).screen).toBe(false);
+	});
+
+	it('scores every variable a local shell command is handed, named or not', () => {
+		const plan = resolveCueInjectionScreen(
+			makeSub({ event: 'task.pending', ...shell('./triage.sh'), screen_injection: true })
+		);
+		expect(
+			collectCueInjectionTargets(
+				plan,
+				{ type: 'task.pending', payload: {} },
+				{ taskContent: 'Ship it', taskList: '- [ ] Ship it' }
+			).map((target) => target.variable)
+		).toEqual(['CUE_TASK_CONTENT', 'CUE_TASK_LIST']);
+	});
+
 	it('screens a prompt by default when the event comes from outside', () => {
 		// The agent can look the item up from its number, so a prompt that names
 		// no untrusted variable is screened as well.
@@ -334,6 +362,24 @@ describe('screenCueInjectionTargets', () => {
 		const score = vi.fn(async () => scores.shift() as CueInjectionScore);
 		return score;
 	};
+
+	it('cannot vouch for a value marked unscorable, but still blocks on its score', async () => {
+		const marked = [targets[0], { ...targets[1], unscorable: 'Too many hidden comments.' }];
+		const check = (score: number) =>
+			screenCueInjectionTargets(
+				marked,
+				0.8,
+				scoring([
+					{ status: 'scored', score: 0.1 },
+					{ status: 'scored', score },
+				])
+			);
+		await expect(check(0.2)).resolves.toEqual({
+			status: 'unavailable',
+			reason: 'Too many hidden comments.',
+		});
+		await expect(check(0.9)).resolves.toMatchObject({ status: 'flagged', score: 0.9 });
+	});
 
 	it('is clean when every value scores below the threshold, and reports the highest', async () => {
 		const score = scoring([
