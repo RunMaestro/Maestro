@@ -212,9 +212,11 @@ function lastScreenOf(obj: Record<string, unknown>): { failureScreen?: string } 
 
 /**
  * maestro-p failure codes that a plain resend fixes: the turn stalled on the
- * wire (`timeout`) or never got going on a busy host (`ready_timeout`,
- * `first_byte_timeout`). Typed `network_error`, which Agent Resilience resends
- * on its availability backoff, so the user is not left to press Send again
+ * wire (`timeout`), never got going on a busy host (`ready_timeout`,
+ * `first_byte_timeout`), or met another turn still writing the same session
+ * (`prompt_replaced`). Typed `network_error`, which Agent Resilience resends
+ * on its availability backoff (a collision within seconds, see
+ * `sessionCollisionDelayMs()`), so the user is not left to press Send again
  * themselves. The resend resumes the same provider session, so work the stalled
  * turn already finished is in the transcript the model reads.
  *
@@ -225,6 +227,7 @@ const MAESTRO_P_TRANSIENT_FAILURES: ReadonlySet<string> = new Set([
 	'timeout',
 	'ready_timeout',
 	'first_byte_timeout',
+	'prompt_replaced',
 ]);
 
 /** True when a message came from a Task subagent rather than the main transcript. */

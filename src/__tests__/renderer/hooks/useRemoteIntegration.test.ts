@@ -174,6 +174,9 @@ describe('useRemoteIntegration', () => {
 	let onRemoteMessagePinCommandHandler:
 		| ((request: Record<string, unknown>, responseChannel: string) => void)
 		| undefined;
+	let onRemoteRefreshSessionHandler:
+		| ((request: Record<string, unknown>, responseChannel: string) => void)
+		| undefined;
 	let onRemoteDeleteMessageHandler:
 		| ((request: Record<string, unknown>, responseChannel: string) => void)
 		| undefined;
@@ -339,6 +342,7 @@ describe('useRemoteIntegration', () => {
 		'sendRemoteRecallCommandResponse',
 		'sendRemoteMessagePinCommandResponse',
 		'sendRemoteDeleteMessageResponse',
+		'sendRemoteRefreshSessionResponse',
 		'sendRemoteSummarizeContextResponse',
 		'sendRemoteMergeContextResponse',
 		'sendRemoteTransferContextResponse',
@@ -428,6 +432,7 @@ describe('useRemoteIntegration', () => {
 		onRemoteDeleteMessage: captureSub<NonNullable<typeof onRemoteDeleteMessageHandler>>(
 			(h) => (onRemoteDeleteMessageHandler = h)
 		),
+		onRemoteRefreshSession: captureSub((h) => (onRemoteRefreshSessionHandler = h)),
 		onRemoteSummarizeContext: captureSub((h) => (contextOpHandlers.compact = h)),
 		onRemoteMergeContext: captureSub((h) => (contextOpHandlers.merge = h)),
 		onRemoteTransferContext: captureSub((h) => (contextOpHandlers.transfer = h)),
@@ -3975,6 +3980,28 @@ describe('useRemoteIntegration', () => {
 					error: expect.stringContaining('No agent missing.'),
 				})
 			);
+		});
+	});
+
+	describe('remote session refresh', () => {
+		it('answers a refresh of an unknown tab with a failure on its own channel', async () => {
+			renderHook(() => useRemoteIntegration(createDeps()));
+
+			act(() => {
+				onRemoteRefreshSessionHandler?.(
+					{ action: 'refresh', sessionId: 'missing', tabId: 'tab-1' },
+					'refresh-response'
+				);
+			});
+
+			const send = window.maestro.process.sendRemoteRefreshSessionResponse as ReturnType<
+				typeof vi.fn
+			>;
+			await vi.waitFor(() => expect(send).toHaveBeenCalled(), { interval: 5 });
+			expect(send).toHaveBeenCalledWith('refresh-response', {
+				success: false,
+				error: 'That tab is no longer open.',
+			});
 		});
 	});
 

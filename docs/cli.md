@@ -1065,10 +1065,15 @@ maestro-cli tab compact -a <agent-id>                         # summarize into a
 maestro-cli tab merge <tab-id> --into <agent-id> [--target-tab <tab-id>]
 maestro-cli tab transfer <tab-id> --to <agent-id> --background
 
+# Reload a tab from its provider session after turns that ran outside Maestro
+maestro-cli tab refresh <tab-id> -a <agent-id>
+
 # Pin an agent to the Bookmarks section at the top of the Left Bar
 maestro-cli bookmark <agent-id>
 maestro-cli unbookmark <agent-id>
 ```
+
+`tab refresh` is the CLI half of Refresh Session from Disk (Native Workbench only). It reports whether the transcript changed and how many messages it read, or why nothing was reloaded, for example a busy tab. It raises no toast.
 
 `tab reopen` prints the restored tab's new ID; without `-a` it acts on the agent selected in the desktop, and an empty stack or a bad `--index` / `--tab` exits 1 with a message. The closed-tab stack is kept across restarts, capped at 25 entries per agent.
 

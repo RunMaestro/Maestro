@@ -72,6 +72,7 @@ import {
 import { runRemoteRecallCommand } from '../../services/recall';
 import { runRemoteMessagePinCommand } from '../../services/messagePins';
 import { runRemoteDeleteMessage } from '../../services/messageDeletion';
+import { runRemoteSessionRefresh } from '../../services/ompSessionImporter';
 import { runRemoteThroughputGaugeCommand } from '../../services/throughputGaugeCommands';
 import { answerSteeringCommand } from '../../services/autoRunSteering';
 import { runRemoteAutoRunProgrammeCommand } from '../../services/autoRunProgramme';
@@ -1799,6 +1800,12 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				proc.sendRemoteDeleteMessageResponse,
 				(request) => runRemoteDeleteMessage(request),
 				logRpcFailure('Message delete failed')
+			),
+			bindRemoteRpc(
+				proc.onRemoteRefreshSession,
+				proc.sendRemoteRefreshSessionResponse,
+				(request) => runRemoteSessionRefresh(request),
+				logRpcFailure('Session refresh failed')
 			),
 			proc.onRemoteSummarizeContext(forwardTabContextOp(proc.sendRemoteSummarizeContextResponse)),
 			proc.onRemoteMergeContext(forwardTabContextOp(proc.sendRemoteMergeContextResponse)),

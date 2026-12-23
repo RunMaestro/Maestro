@@ -1791,7 +1791,7 @@ describe('ClaudeOutputParser failed results (is_error: true)', () => {
 		['ready_timeout', /did not finish starting up in time/, 'network_error'],
 		['first_byte_timeout', /never began the turn/, 'network_error'],
 		['prompt_truncated', /dropped part of the prompt/, 'unknown'],
-		['prompt_replaced', /another turn was running in the same conversation/, 'unknown'],
+		['prompt_replaced', /another turn was running in the same conversation/, 'network_error'],
 		['workspace_untrusted', /not been trusted to work in this folder/, 'unknown'],
 		['add_dir_untrusted', /asked to add a directory and stopped/, 'unknown'],
 		['startup_dialog_blocked', /startup prompt Maestro does not know how to answer/, 'unknown'],
@@ -1816,6 +1816,7 @@ describe('ClaudeOutputParser failed results (is_error: true)', () => {
 		['timeout', 'availability'],
 		['ready_timeout', 'availability'],
 		['first_byte_timeout', 'availability'],
+		['prompt_replaced', 'availability'],
 		['prompt_truncated', null],
 		['tui_exited', null],
 	])('hands maestro-p failure %s to Agent Resilience as %s', (code, strategy) => {

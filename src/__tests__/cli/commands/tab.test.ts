@@ -41,6 +41,7 @@ import {
 	tabShow,
 	tabClosed,
 	tabReopen,
+	tabRefresh,
 	tabCompact,
 	tabMerge,
 	tabTransfer,
@@ -597,6 +598,34 @@ describe('tab commands', () => {
 			mockTab({ success: true });
 			await expect(tabReopen({ agent: 'agent-1', index })).rejects.toThrow('__exit__');
 			expect(withMaestroClient).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('tab refresh', () => {
+		it('sends the tab to refresh and reports what was reloaded', async () => {
+			const getPayload = mockTab({ success: true, changed: true, messageCount: 12 });
+			await tabRefresh('tab-bbbb', { json: true });
+			expect(getPayload()).toEqual({
+				type: 'refresh_session',
+				sessionId: 'agent-2',
+				tabId: 'tab-bbbb',
+			});
+			expect(JSON.parse(consoleSpy.mock.calls.at(-1)?.[0] as string)).toEqual({
+				success: true,
+				agentId: 'agent-2',
+				tabId: 'tab-bbbb',
+				changed: true,
+				messageCount: 12,
+			});
+		});
+
+		it("exits non-zero with the desktop's refusal", async () => {
+			mockTab({ success: false, error: 'This tab has no provider session yet' });
+			await expect(tabRefresh('tab-bbbb', { json: true })).rejects.toThrow('__exit__');
+			expect(JSON.parse(consoleSpy.mock.calls.at(-1)?.[0] as string)).toEqual({
+				success: false,
+				error: 'This tab has no provider session yet',
+			});
 		});
 	});
 

@@ -39,6 +39,7 @@ import type {
 } from '../../shared/messagePinCommands';
 import type { TabContextOpRequest, TabContextOpResult } from '../../shared/tabContextOps';
 import type { MessageDeleteRequest, MessageDeleteResult } from '../../shared/messageDeletion';
+import type { SessionRefreshRequest, SessionRefreshResult } from '../../shared/sessionRefresh';
 import type {
 	AccountCommandRequest,
 	AccountCommandResult,
@@ -581,6 +582,13 @@ export type MessagePinCommandCallback = (
  * the same delete as the message's Delete button. Resolves rather than rejects on a miss.
  */
 export type MessageDeleteCallback = (request: MessageDeleteRequest) => Promise<MessageDeleteResult>;
+/**
+ * Refresh Session from Disk (`refresh_session`), forwarded to the renderer that owns the agent.
+ * Resolves rather than rejects on a miss.
+ */
+export type SessionRefreshCallback = (
+	request: SessionRefreshRequest
+) => Promise<SessionRefreshResult>;
 /**
  * One Auto Run steering verb, forwarded to the renderer - which holds the notes
  * its run loop reads - and answered with whatever it did. Resolves rather than

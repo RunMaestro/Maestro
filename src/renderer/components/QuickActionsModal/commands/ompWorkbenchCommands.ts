@@ -8,6 +8,8 @@ export interface OmpWorkbenchCommandInputs {
 	openSessionTree: () => void;
 	createScratchpad: () => void;
 	openImportSessions: () => void;
+	/** Absent when the active tab has no provider session to reload. */
+	refreshActiveSession?: () => void;
 	compactActiveWarmSession?: () => void;
 	resetActiveWarmSession?: () => void;
 	setQuickActionOpen: (open: boolean) => void;
@@ -26,6 +28,7 @@ export function buildOmpWorkbenchCommands({
 	openSessionTree,
 	createScratchpad,
 	openImportSessions,
+	refreshActiveSession,
 	compactActiveWarmSession,
 	resetActiveWarmSession,
 	setQuickActionOpen,
@@ -85,6 +88,17 @@ export function buildOmpWorkbenchCommands({
 			},
 		},
 	];
+	if (refreshActiveSession) {
+		actions.push({
+			id: 'omp-workbench-refresh-session',
+			label: 'Refresh Session from Disk',
+			subtext: 'Reload this tab from its provider session after turns that ran outside Maestro',
+			action: () => {
+				setQuickActionOpen(false);
+				refreshActiveSession();
+			},
+		});
+	}
 	if (compactActiveWarmSession) {
 		actions.push({
 			id: 'omp-workbench-compact',

@@ -75,6 +75,12 @@ import {
 	MESSAGE_DELETE_RESULT,
 	readDeletedEntryIds,
 } from '../../shared/messageDeletion';
+import {
+	SESSION_REFRESH_COMMAND,
+	SESSION_REFRESH_REPLY_MS,
+	SESSION_REFRESH_RESULT,
+	normalizeSessionRefreshResult,
+} from '../../shared/sessionRefresh';
 import { resolveAgentId, readActiveAgentId, readLiveSessions } from '../services/storage';
 import {
 	PeerResolveError,
@@ -345,6 +351,58 @@ export async function tabDeleteMessage(
 	console.log(
 		formatSuccess(
 			`Deleted the message and its reply from tab ${owner.tabId} (${removedIds.length} entries)`
+		)
+	);
+}
+
+/**
+ * `maestro-cli tab refresh <tab-id>` - Refresh Session from Disk: reload the tab from its provider
+ * session after turns that ran outside Maestro, and report how many messages were read.
+ */
+export async function tabRefresh(tabId: string, options: TabMutateOptions): Promise<void> {
+	if (peerTabTarget(options.agent)) {
+		return failCommand(
+			"A hosted agent's session is on its host. Run `tab refresh` there.",
+			options.json
+		);
+	}
+	let owner: { agentId: string; tabId: string };
+	let response: SimpleResult;
+	try {
+		owner = await resolveTabOwner(tabId, options.agent);
+		response = await sendSimpleCommand(
+			{ type: SESSION_REFRESH_COMMAND, sessionId: owner.agentId, tabId: owner.tabId },
+			SESSION_REFRESH_RESULT,
+			SESSION_REFRESH_REPLY_MS
+		);
+	} catch (error) {
+		exitIfMaestroNotRunning(error, { json: options.json });
+		return failCommand(error instanceof Error ? error.message : String(error), options.json);
+	}
+	if (!response.success) {
+		failCommand(
+			response.error || errorFrameMessage(response) || 'The session was not refreshed',
+			options.json
+		);
+	}
+	const { changed, messageCount } = normalizeSessionRefreshResult(response);
+	if (options.json) {
+		console.log(
+			JSON.stringify({
+				success: true,
+				agentId: owner.agentId,
+				tabId: owner.tabId,
+				changed,
+				messageCount,
+			})
+		);
+		return;
+	}
+	console.log(
+		formatSuccess(
+			changed
+				? `Refreshed tab ${owner.tabId} from disk (${messageCount} messages read)`
+				: `Tab ${owner.tabId} already matches its session on disk (${messageCount} messages read)`
 		)
 	);
 }

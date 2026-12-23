@@ -48,6 +48,12 @@ import {
 	type MessageDeleteResult,
 } from '../../../shared/messageDeletion';
 import {
+	SESSION_REFRESH_REPLY_MS,
+	normalizeSessionRefreshResult,
+	type SessionRefreshRequest,
+	type SessionRefreshResult,
+} from '../../../shared/sessionRefresh';
+import {
 	normalizeMessagePinCommandResult,
 	type MessagePinCommandRequest,
 	type MessagePinCommandResult,
@@ -328,6 +334,25 @@ export function registerTabCallbacks(
 					unavailableFallback: { success: false, error: 'Maestro window is not available' },
 					parse: normalizeMessageDeleteResult,
 					timeoutMs: MESSAGE_DELETE_REPLY_MS - 2_000,
+				}
+			),
+
+		// Refresh Session from Disk (`maestro-cli tab refresh`). The renderer reads the provider
+		// transcript first, so it gets most of the caller's own deadline.
+		refreshSession: (request: SessionRefreshRequest) =>
+			sessionBridge(request.sessionId).request<SessionRefreshResult>(
+				'refreshSession',
+				'remote:refreshSession',
+				{
+					args: [request],
+					fallback: {
+						success: false,
+						error:
+							'Maestro did not answer the refresh in time. It may still finish: check the tab.',
+					},
+					unavailableFallback: { success: false, error: 'Maestro window is not available' },
+					parse: normalizeSessionRefreshResult,
+					timeoutMs: SESSION_REFRESH_REPLY_MS - 2_000,
 				}
 			),
 

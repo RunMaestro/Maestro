@@ -26,6 +26,8 @@ import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
 import { applyThroughputGaugeSettingsPatch } from '../../../shared/throughputGauge';
 import { buildPromptLinksCommands } from './commands/promptLinksCommands';
+import { refreshTabFromExternalSession } from '../../services/ompSessionImporter';
+import { getActiveTab } from '../../utils/tabHelpers';
 import { openPromptLinks, promptLinksAvailable } from '../../services/promptLinks';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { Z_LAYERS } from '../../constants/zLayers';
@@ -1005,6 +1007,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	// selection (`selectedIndex`), scroll (`firstVisibleIndex`), search query, and `now`.
 	const sessionDependentMainActions = useMemo<QuickAction[]>(() => {
 		if (mode !== 'main') return EMPTY_ACTIONS;
+		const activeAiTab = activeSession ? getActiveTab(activeSession) : undefined;
 		return [
 			...buildPromptLinksCommands({
 				promptLinksEnabled,
@@ -1027,6 +1030,12 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				openSessionTree: () => useOmpWorkbenchStore.getState().setTreeModalOpen(true),
 				createScratchpad: () => useOmpWorkbenchStore.getState().setScratchpadLauncherOpen(true),
 				openImportSessions: () => useOmpWorkbenchStore.getState().setImportSessionsOpen(true),
+				refreshActiveSession:
+					activeSession && activeAiTab?.agentSessionId
+						? () => {
+								void refreshTabFromExternalSession(activeSession.id, activeAiTab.id);
+							}
+						: undefined,
 				compactActiveWarmSession:
 					activeSession?.toolType === 'omp' || activeSession?.toolType === 'pi'
 						? () => {

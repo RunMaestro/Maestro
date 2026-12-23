@@ -67,6 +67,7 @@ import type {
 	RecallCommandCallback,
 	MessagePinCommandCallback,
 	MessageDeleteCallback,
+	SessionRefreshCallback,
 	TabContextOpCallback,
 	DraftCommandCallback,
 	AccountCommandCallback,
@@ -201,6 +202,8 @@ export interface MessageHandlerCallbacks {
 	messagePinCommand: MessagePinCommandCallback;
 	/** A message's Delete: `maestro-cli tab delete-message`, and a Federation client's Delete. */
 	deleteMessage: MessageDeleteCallback;
+	/** `maestro-cli tab refresh` - reload a tab from its provider session on disk. */
+	refreshSession: SessionRefreshCallback;
 	/** `maestro-cli drafts` - list, edit, send, delete unsent composer drafts. */
 	draftCommand: DraftCommandCallback;
 	/** `maestro-cli account` - list provider accounts, switch the agent to one. */

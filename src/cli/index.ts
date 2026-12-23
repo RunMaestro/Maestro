@@ -3029,6 +3029,13 @@ registerSubcommands(
 	{ beforeOptions: tabTargetOptions }
 );
 
+// Refresh Session from Disk belongs to Native Workbench (Encore-gated).
+tabTargetOptions(
+	encoreCommand(tab, 'refresh <tab-id>', 'ompWorkbench', encoreFlags).description(
+		'Reload a tab from its provider session on disk, after turns that ran outside Maestro (Refresh Session from Disk)'
+	)
+).action((tabId, options) => tabCmd.tabRefresh(tabId, options));
+
 registerSubcommands(
 	tab,
 	{

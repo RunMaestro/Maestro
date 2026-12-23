@@ -3246,6 +3246,15 @@ Move a tab to a position in its agent's tab bar (0-based, or "first"/"last")
 | `-a, --agent <id>` | Whose active tab, when &lt;tab-id> is "active" | -       |
 | `--json`           | Output as JSON (for scripting)                 | -       |
 
+## `maestro-cli tab refresh <tab-id>`
+
+Reload a tab from its provider session on disk, after turns that ran outside Maestro (Refresh Session from Disk)
+
+| Option             | Description                                    | Default |
+| ------------------ | ---------------------------------------------- | ------- |
+| `-a, --agent <id>` | Whose active tab, when &lt;tab-id> is "active" | -       |
+| `--json`           | Output as JSON (for scripting)                 | -       |
+
 ## `maestro-cli tab closed`
 
 List the closed tabs an agent can reopen, newest first (index 0 = Cmd+Shift+T)
