@@ -9,6 +9,7 @@
 
 import { ipcRenderer } from 'electron';
 import { subscribeIpc } from './ipc-helpers';
+import type { AgentEnvVarChange, AgentEnvVarEntry } from '../../shared/agentEnvVarEdit';
 import type { Group } from '../../shared/types';
 import type { MediaToolStatus } from '../../shared/plugins/media-tools';
 import type { SessionTranscriptPatch } from '../../shared/sessionTranscript';
@@ -65,6 +66,12 @@ export function createSessionsApi() {
 		 */
 		setMany: (updates: StoredSession[], removeIds: string[] = [], baselines?: StoredSession[]) =>
 			ipcRenderer.invoke('sessions:setMany', updates, removeIds, baselines),
+		/** An agent's env vars without their values, for a client that may not read them. */
+		getEnvVars: (sessionId: string): Promise<AgentEnvVarEntry[]> =>
+			ipcRenderer.invoke('sessions:getEnvVars', sessionId),
+		/** Change an agent's env vars one by one on the host; resolves to the new list. */
+		editEnvVars: (sessionId: string, changes: AgentEnvVarChange[]): Promise<AgentEnvVarEntry[]> =>
+			ipcRenderer.invoke('sessions:editEnvVars', sessionId, changes),
 		getActiveSessionId: () => ipcRenderer.invoke('sessions:getActiveSessionId') as Promise<string>,
 		setActiveSessionId: (id: string) => ipcRenderer.invoke('sessions:setActiveSessionId', id),
 		publishTranscript: (patch: SessionTranscriptPatch, requestId?: string) =>

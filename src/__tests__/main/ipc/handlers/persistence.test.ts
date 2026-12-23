@@ -5703,6 +5703,57 @@ describe('persistence IPC handlers', () => {
 			await expect(invoke('sessions:getFileTabContent', 'agent-1', 'missing')).resolves.toBeNull();
 		});
 
+		it('saves a browser env var edit that sessions:setMany would drop as a conflict (#2432)', async () => {
+			const bridgeEvent = { type: 'bridge', senderFrame: null };
+			const store = backSessionsStore([
+				makeSession({ customEnvVars: { CODEX_HOME: '/Users/me/.codex-a', MY_API: 'hunter2' } }),
+				makeSession({ id: 's2', customEnvVars: { MY_API: 'other' } }),
+			]);
+			const desktop = makeWindow(1);
+			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([desktop] as any);
+
+			// The bridge strips the record, so the browser's baseline has none and its edit loses.
+			await invokeWith(
+				'sessions:setMany',
+				bridgeEvent,
+				[{ id: 's1', customEnvVars: { CODEX_HOME: '/Users/me/.codex-b' } }],
+				[],
+				[{ id: 's1' }]
+			);
+			expect(store.get()[0].customEnvVars.CODEX_HOME).toBe('/Users/me/.codex-a');
+
+			const listed = await invokeWith('sessions:editEnvVars', bridgeEvent, 's1', [
+				{ key: 'CODEX_HOME', value: '/Users/me/.codex-b' },
+			]);
+			expect(store.get()[0].customEnvVars).toEqual({
+				CODEX_HOME: '/Users/me/.codex-b',
+				MY_API: 'hunter2',
+			});
+			expect(store.get()[1].customEnvVars).toEqual({ MY_API: 'other' });
+			expect(JSON.stringify(listed)).not.toContain('hunter2');
+			await expect(invokeWith('sessions:getEnvVars', bridgeEvent, 's1')).resolves.toEqual(listed);
+
+			// The desktop spawns from its own copy, so it is told.
+			const pushed = desktop.webContents.send.mock.calls.at(-1)!;
+			expect(pushed[0]).toBe(SESSION_LIFECYCLE_SYNC_CHANNEL);
+			expect(pushed[1].updated[0].customEnvVars.CODEX_HOME).toBe('/Users/me/.codex-b');
+
+			await invokeWith('sessions:editEnvVars', bridgeEvent, 's1', [
+				{ key: 'CODEX_HOME', remove: true },
+				{ key: 'MY_API', remove: true },
+			]);
+			expect(store.get()[0]).not.toHaveProperty('customEnvVars');
+		});
+
+		it('takes a browser env var edit back when it cannot be written to disk', async () => {
+			const store = backSessionsStore([makeSession({ customEnvVars: { A: '1' } })]);
+			mockFlushSessionWrites.mockRejectedValueOnce(new Error('disk full'));
+			await expect(
+				invoke('sessions:editEnvVars', 's1', [{ key: 'A', value: '2' }])
+			).rejects.toThrow('disk full');
+			expect(store.get()[0].customEnvVars).toEqual({ A: '1' });
+		});
+
 		it('preserves stored host file tab content on sparse and full saves of projected sessions while honoring explicit edits', async () => {
 			const storedSession = {
 				...BASE_SESSION,

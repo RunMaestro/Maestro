@@ -54,6 +54,15 @@ import { isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointe
 import { workingDirectoryChangeBlocker } from '../../utils/agentWorkingDirectory';
 import { isSameDirectory } from '../../../shared/sameDirectory';
 import { withBlankEnvVarRow } from '../../../shared/envVarCatalog';
+import {
+	agentEnvVarDraft,
+	diffAgentEnvVarDraft,
+	refreshOwnEnvVars,
+	withoutHeldEnvValues,
+	type AgentEnvVarEntry,
+} from '../../../shared/agentEnvVarEdit';
+import { ipcErrorMessage } from '../../../shared/serializeError';
+import { isWebDesktop } from '../../utils/runtimeContext';
 import { isImeComposing } from '../../utils/ime';
 import {
 	isCodexTransport,
@@ -122,6 +131,13 @@ export function EditAgentModal({
 	const [customEnvVars, setCustomEnvVars] = useState<Record<string, string>>({});
 	// Vars the user switched off: listed and editable, never passed to the agent.
 	const [customEnvVarsDisabled, setCustomEnvVarsDisabled] = useState<Record<string, string>>({});
+	/**
+	 * A browser never holds an agent's env vars, so there the host lists them by
+	 * name and Save sends the changes back to it (#2432). This is the list the
+	 * draft was seeded from.
+	 */
+	const hostManagesEnv = isWebDesktop();
+	const [hostEnvVars, setHostEnvVars] = useState<AgentEnvVarEntry[]>([]);
 	// Tri-state, NOT coerced to a boolean: undefined = never configured (so the
 	// SSH default - TUI - applies), false = explicit API, true = explicit
 	// maestro-p. Coercing undefined->false here (or false->undefined on save)
@@ -459,8 +475,10 @@ export function EditAgentModal({
 		setCyberAccessProgram(
 			isProviderSwitch ? '' : (session.cyberAccessProgram ?? legacy?.program ?? '')
 		);
-		setCustomEnvVars(overrides.customEnvVars ?? {});
-		setCustomEnvVarsDisabled(overrides.customEnvVarsDisabled ?? {});
+		if (!hostManagesEnv) {
+			setCustomEnvVars(overrides.customEnvVars ?? {});
+			setCustomEnvVarsDisabled(overrides.customEnvVarsDisabled ?? {});
+		}
 		// Preserve the tri-state (undefined stays undefined) so an unconfigured
 		// SSH agent keeps its "unset" signal instead of looking like explicit API.
 		setEnableMaestroP(overrides.enableMaestroP);
@@ -488,6 +506,36 @@ export function EditAgentModal({
 			stale = true;
 		};
 	}, [isOpen, session, selectedToolType]);
+
+	// Seed the env var editor from the host's list (browser only).
+	const sessionId = session?.id;
+	useEffect(() => {
+		if (!hostManagesEnv || !isOpen || !sessionId) return;
+		let stale = false;
+		setHostEnvVars([]);
+		setCustomEnvVars({});
+		setCustomEnvVarsDisabled({});
+		window.maestro.sessions
+			.getEnvVars(sessionId)
+			.then((entries) => {
+				if (stale) return;
+				const draft = agentEnvVarDraft(entries);
+				setHostEnvVars(entries);
+				// A row the user added while this loaded stays.
+				setCustomEnvVars((prev) => ({ ...draft.enabled, ...prev }));
+				setCustomEnvVarsDisabled((prev) => ({ ...draft.disabled, ...prev }));
+			})
+			.catch((err: unknown) => {
+				if (stale) return;
+				logger.error('Failed to load agent environment variables:', undefined, err);
+				setMigrationError(
+					`Could not load the saved environment variables: ${ipcErrorMessage(err)}`
+				);
+			});
+		return () => {
+			stale = true;
+		};
+	}, [hostManagesEnv, isOpen, sessionId]);
 
 	// Populate form when session changes or modal opens
 	useEffect(() => {
@@ -528,11 +576,16 @@ export function EditAgentModal({
 		!!session &&
 		trimmedWorkingDir !== '' &&
 		!isSameDirectory(trimmedWorkingDir, session.projectRoot);
+	// Discovery must never receive the placeholder of a value the host held back.
+	const knownEnvVars = useMemo(
+		() => (hostManagesEnv ? withoutHeldEnvValues(customEnvVars) : customEnvVars),
+		[hostManagesEnv, customEnvVars]
+	);
 	// Match save semantics while retaining an existing explicit empty override.
 	const draftEnvVars =
-		Object.keys(customEnvVars).length > 0 ||
+		Object.keys(knownEnvVars).length > 0 ||
 		(selectedToolType === 'grok' && !providerChanged && session?.customEnvVars !== undefined)
-			? customEnvVars
+			? knownEnvVars
 			: undefined;
 	const grokDiscoveryContext = useMemo<AgentDiscoveryRequest['context'] | undefined>(() => {
 		// A completed refresh invalidates this context so the shared hook reloads it.
@@ -634,7 +687,7 @@ export function EditAgentModal({
 	}, [pickerRemoteId, workingDir]);
 
 	// The agent's own account's model access list (Daybreak compatibility).
-	const codexModelAccess = useCodexModelAccess(selectedToolType, customEnvVars, !!isSshEnabled);
+	const codexModelAccess = useCodexModelAccess(selectedToolType, knownEnvVars, !!isSshEnabled);
 
 	/**
 	 * Advisory note for the context-window control when the stored value is NOT
@@ -768,6 +821,23 @@ export function EditAgentModal({
 		setMigrationSaving(true);
 		setMigrationError('');
 		try {
+			let savedEnvVars = editedFromParked(draftEnvVars, parkedOverrides.customEnvVars);
+			let savedEnvVarsDisabled =
+				Object.keys(customEnvVarsDisabled).length > 0 ? customEnvVarsDisabled : undefined;
+			if (hostManagesEnv) {
+				const changes = diffAgentEnvVarDraft(hostEnvVars, customEnvVars, customEnvVarsDisabled);
+				if (changes.length > 0) {
+					if (converting)
+						throw new Error(
+							'Save provider migration separately from binary, arguments or account environment edits'
+						);
+					setHostEnvVars(await window.maestro.sessions.editEnvVars(session.id, changes));
+				}
+				const ownCopy =
+					changes.length > 0 ? refreshOwnEnvVars : (own?: Record<string, string>) => own;
+				savedEnvVars = converting ? undefined : ownCopy(session.customEnvVars, customEnvVars);
+				savedEnvVarsDisabled = ownCopy(session.customEnvVarsDisabled, customEnvVarsDisabled);
+			}
 			const saveArguments: Parameters<typeof onSave> = [
 				session.id,
 				name,
@@ -776,7 +846,7 @@ export function EditAgentModal({
 				newSessionMessage.trim() || undefined,
 				editedFromParked(formCustomPath, parkedOverrides.customPath),
 				editedFromParked(formCustomArgs, parkedOverrides.customArgs),
-				editedFromParked(draftEnvVars, parkedOverrides.customEnvVars),
+				savedEnvVars,
 				modelValue,
 				effortValue,
 				contextWindowValue,
@@ -790,7 +860,7 @@ export function EditAgentModal({
 				retryOnTokenExhaustion,
 				normalizeAdditionalDirectories(additionalDirectories, homeDir),
 				contextWindowSource,
-				Object.keys(customEnvVarsDisabled).length > 0 ? customEnvVarsDisabled : undefined,
+				savedEnvVarsDisabled,
 				workingDirChanged ? trimmedWorkingDir : undefined,
 				codexAutoReset,
 				codexTransport,
@@ -833,6 +903,9 @@ export function EditAgentModal({
 		customPath,
 		customArgs,
 		draftEnvVars,
+		hostManagesEnv,
+		hostEnvVars,
+		customEnvVars,
 		customEnvVarsDisabled,
 		enableMaestroP,
 		maestroPMode,
