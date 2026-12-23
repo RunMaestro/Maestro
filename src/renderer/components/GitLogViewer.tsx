@@ -33,6 +33,8 @@ import {
 	stepGitGraphVertical,
 } from '../utils/gitGraphLayout';
 import 'react-diff-view/style/index.css';
+import { ShortcutKeys } from './ui/ShortcutKeys';
+import { Keycap } from './ui/Keycap';
 
 const VIEW_MODE_STORAGE_KEY = 'maestro:gitLogViewer:viewMode';
 const COMMIT_FETCH_LIMIT = 200;
@@ -970,71 +972,32 @@ export const GitLogViewer = memo(function GitLogViewer({
 				>
 					<div className="flex items-center gap-4" style={{ color: theme.colors.textDim }}>
 						<span>
-							<kbd
-								className="px-1 py-0.5 rounded"
-								style={{ backgroundColor: theme.colors.bgActivity }}
-							>
-								{searchFocusHint}
-							</kbd>{' '}
-							or
-							<kbd
-								className="px-1 py-0.5 rounded ml-1"
-								style={{ backgroundColor: theme.colors.bgActivity }}
-							>
+							<ShortcutKeys theme={theme} keys={['Meta', 'f']} size="sm" /> or{' '}
+							<Keycap theme={theme} size="sm">
 								/
-							</kbd>{' '}
+							</Keycap>{' '}
 							search
 						</span>
 						<span>
-							<kbd
-								className="px-1 py-0.5 rounded"
-								style={{ backgroundColor: theme.colors.bgActivity }}
-							>
-								↑↓
-							</kbd>{' '}
-							or
-							<kbd
-								className="px-1 py-0.5 rounded ml-1"
-								style={{ backgroundColor: theme.colors.bgActivity }}
-							>
-								j/k
-							</kbd>{' '}
-							navigate
+							<ShortcutKeys theme={theme} keys={['↑', '↓']} size="sm" /> or{' '}
+							<ShortcutKeys theme={theme} keys={['j', 'k']} size="sm" /> navigate
 						</span>
 						{viewMode === 'graph' && (
 							<span>
-								<kbd
-									className="px-1 py-0.5 rounded"
-									style={{ backgroundColor: theme.colors.bgActivity }}
-								>
-									←→
-								</kbd>{' '}
-								switch branch
+								<ShortcutKeys theme={theme} keys={['←', '→']} size="sm" /> switch branch
 							</span>
 						)}
 						<span>
-							<kbd
-								className="px-1 py-0.5 rounded"
-								style={{ backgroundColor: theme.colors.bgActivity }}
-							>
-								{viewToggleHint}
-							</kbd>{' '}
-							/{' '}
-							<kbd
-								className="px-1 py-0.5 rounded"
-								style={{ backgroundColor: theme.colors.bgActivity }}
-							>
+							<ShortcutKeys theme={theme} keys={['Meta', 'Shift', '[']} size="sm" /> /{' '}
+							<Keycap theme={theme} size="sm">
 								]
-							</kbd>{' '}
+							</Keycap>{' '}
 							switch view
 						</span>
 						<span>
-							<kbd
-								className="px-1 py-0.5 rounded"
-								style={{ backgroundColor: theme.colors.bgActivity }}
-							>
+							<Keycap theme={theme} size="sm">
 								Esc
-							</kbd>{' '}
+							</Keycap>{' '}
 							close
 						</span>
 					</div>

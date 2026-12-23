@@ -17,9 +17,9 @@ import { PhaseReviewScreen } from '../../../../renderer/components/Wizard/screen
 import { WizardExitConfirmModal } from '../../../../renderer/components/Wizard/WizardExitConfirmModal';
 import { LayerStackProvider } from '../../../../renderer/contexts/LayerStackContext';
 import type { Theme, AgentConfig } from '../../../../renderer/types';
-import { formatShortcutKeys } from '../../../../renderer/utils/shortcutFormatter';
 
 import { mockTheme } from '../../../helpers/mockTheme';
+import { getChord } from '../../../helpers/shortcutChord';
 // Mock lucide-react icons
 vi.mock('lucide-react', () => ({
 	Paperclip: ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
@@ -587,7 +587,7 @@ describe('Wizard Keyboard Navigation', () => {
 			renderWithProviders(<ConversationScreenWrapper theme={mockTheme} />);
 
 			// Find the keyboard shortcut label
-			const shortcutLabel = screen.getByText(formatShortcutKeys(['Meta', 'Shift', 'k']));
+			const shortcutLabel = getChord(['Meta', 'Shift', 'k']);
 			expect(shortcutLabel).toBeInTheDocument();
 			expect(shortcutLabel.tagName.toLowerCase()).toBe('kbd');
 		});
@@ -912,7 +912,7 @@ describe('Wizard Keyboard Navigation', () => {
 			});
 
 			// Verify keyboard hints are visible
-			expect(screen.getByText(formatShortcutKeys(['Meta', 'e']))).toBeInTheDocument();
+			expect(getChord(['Meta', 'e'])).toBeInTheDocument();
 			expect(screen.getByText(/toggle edit\/preview/i)).toBeInTheDocument();
 			expect(screen.getByText('Tab')).toBeInTheDocument();
 			expect(screen.getByText('Enter')).toBeInTheDocument();

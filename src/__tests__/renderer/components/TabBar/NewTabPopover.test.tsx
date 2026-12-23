@@ -33,10 +33,10 @@ describe('NewTabPopover', () => {
 		renderPopover();
 		fireEvent.click(screen.getByTitle('New tab…'));
 		expect(screen.getByText('New Terminal')).toBeInTheDocument();
-		const badges = document.querySelectorAll('span.ml-auto.text-xs');
-		expect(badges.length).toBeGreaterThanOrEqual(3);
-		for (const badge of badges) {
-			expect(badge).toHaveAttribute('data-shortcut-hint');
+		const chords = document.querySelectorAll('kbd:has(> kbd)');
+		expect(chords.length).toBeGreaterThanOrEqual(3);
+		for (const chord of chords) {
+			expect(chord.closest('[data-shortcut-hint]')).not.toBeNull();
 		}
 	});
 

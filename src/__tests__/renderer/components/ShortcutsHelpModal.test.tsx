@@ -11,7 +11,7 @@ import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext
 import type { Theme, Shortcut, KeyboardMasteryStats } from '../../../renderer/types';
 
 import { createMockTheme } from '../../helpers/mockTheme';
-import { formatShortcutKeys } from '../../../renderer/utils/shortcutFormatter';
+import { getChord } from '../../helpers/shortcutChord';
 
 // Create mock shortcuts for testing
 const createMockShortcuts = (): Record<string, Shortcut> => ({
@@ -351,7 +351,7 @@ describe('ShortcutsHelpModal', () => {
 			// The dialog is a resizable frame keyed by resizeKey, not a fixed-width box
 			const dialogBox = container.querySelector('[data-modal-resize-key="shortcuts-help"]');
 			expect(dialogBox).toBeInTheDocument();
-			expect(dialogBox).toHaveStyle({ width: '620px' });
+			expect(dialogBox).toHaveStyle({ width: '720px' });
 		});
 
 		it('has scrollable shortcuts container', () => {
@@ -863,9 +863,7 @@ describe('ShortcutsHelpModal', () => {
 					.closest('div.justify-between') as HTMLElement;
 				expect(row).not.toBeNull();
 				expect(within(row).queryByText('Unassigned')).toBeNull();
-				expect(
-					within(row).getByText(formatShortcutKeys(['Alt', 'Meta', 'ArrowUp']))
-				).toBeInTheDocument();
+				expect(getChord(['Alt', 'Meta', 'ArrowUp'], row)).toBeInTheDocument();
 				expect(within(row).getByText('twice')).toBeInTheDocument();
 			});
 

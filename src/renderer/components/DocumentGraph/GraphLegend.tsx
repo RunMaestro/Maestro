@@ -18,8 +18,8 @@
 import { memo } from 'react';
 import { X, AlertTriangle, ExternalLink, ZoomIn, Move } from 'lucide-react';
 import type { Theme } from '../../types';
-import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { SCROLL_MODE_LABELS, type GraphScrollMode } from './scrollMode';
+import { ShortcutKeys } from '../ui/ShortcutKeys';
 
 /**
  * Props for the GraphLegend component
@@ -59,7 +59,7 @@ interface EdgeLegendItem {
  * Legend item for a keyboard shortcut
  */
 interface KeyboardShortcutItem {
-	keys: string;
+	keys: string[];
 	description: string;
 }
 
@@ -91,55 +91,55 @@ const EDGE_ITEMS: EdgeLegendItem[] = [
 
 const KEYBOARD_SHORTCUTS: KeyboardShortcutItem[] = [
 	{
-		keys: '↑ ↓ ← →',
+		keys: ['↑', '↓', '←', '→'],
 		description: 'Navigate between nodes',
 	},
 	{
-		keys: 'Space',
+		keys: ['Space'],
 		description: 'Focus node in graph',
 	},
 	{
-		keys: 'Enter',
+		keys: ['Enter'],
 		description: 'Preview document in-graph',
 	},
 	{
-		keys: 'O',
+		keys: ['O'],
 		description: 'Open in main preview',
 	},
 	{
-		keys: 'Esc',
+		keys: ['Esc'],
 		description: 'Close preview / modal',
 	},
 	{
-		keys: formatShortcutKeys(['Meta', 'f']),
+		keys: ['Meta', 'f'],
 		description: 'Focus search',
 	},
 	{
-		keys: '+ / -',
+		keys: ['+', '-'],
 		description: 'Increase / decrease node spacing',
 	},
 	{
-		keys: 'L',
+		keys: ['L'],
 		description: 'Cycle layout',
 	},
 	{
-		keys: 'D',
+		keys: ['D'],
 		description: 'Widen neighbor depth',
 	},
 	{
-		keys: 'P',
+		keys: ['P'],
 		description: 'Cycle preview length (ends at Off)',
 	},
 	{
-		keys: 'F',
+		keys: ['F'],
 		description: 'Fit the whole graph on screen',
 	},
 	{
-		keys: 'S',
+		keys: ['S'],
 		description: 'Switch scroll between zoom and pan',
 	},
 	{
-		keys: 'C',
+		keys: ['C'],
 		description: 'Snapshot the graph',
 	},
 ];
@@ -258,25 +258,6 @@ const EdgePreview = memo(function EdgePreview({
 				strokeLinecap="round"
 			/>
 		</svg>
-	);
-});
-
-/**
- * Keyboard shortcut badge
- */
-const KeyboardBadge = memo(function KeyboardBadge({ keys, theme }: { keys: string; theme: Theme }) {
-	return (
-		<span
-			className="inline-flex items-center justify-center px-1.5 py-0.5 rounded text-2xs font-mono"
-			style={{
-				backgroundColor: `${theme.colors.textDim}15`,
-				color: theme.colors.textMain,
-				border: `1px solid ${theme.colors.border}`,
-				minWidth: 24,
-			}}
-		>
-			{keys}
-		</span>
 	);
 });
 
@@ -577,8 +558,8 @@ export const GraphLegend = memo(function GraphLegend({
 					</h4>
 					<div className="space-y-1.5">
 						{KEYBOARD_SHORTCUTS.map((shortcut) => (
-							<div key={shortcut.keys} className="flex items-center justify-between gap-2">
-								<KeyboardBadge keys={shortcut.keys} theme={theme} />
+							<div key={shortcut.description} className="flex items-center justify-between gap-2">
+								<ShortcutKeys theme={theme} keys={shortcut.keys} size="sm" />
 								<span
 									className="text-xs flex-1 text-right"
 									style={{ color: theme.colors.textDim, opacity: 0.8 }}

@@ -22,7 +22,6 @@ import {
 	PencilLine,
 } from 'lucide-react';
 import type { Theme } from '../../types';
-import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { getModalActions } from '../../stores/modalStore';
 import { buildMaestroUrl } from '../../utils/buildMaestroUrl';
@@ -95,13 +94,7 @@ export function HamburgerMenuContent({
 							Create a new agent session
 						</div>
 					</div>
-					<span
-						className="text-xs font-mono px-1.5 py-0.5 rounded"
-						data-shortcut-hint=""
-						style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-					>
-						{shortcuts.newInstance ? formatShortcutKeys(shortcuts.newInstance.keys) : '⌘N'}
-					</span>
+					<ShortcutHint theme={theme} keys={shortcuts.newInstance?.keys ?? []} size="md" />
 				</button>
 			)}
 			{openWizard && (
@@ -121,13 +114,7 @@ export function HamburgerMenuContent({
 							Get started with AI
 						</div>
 					</div>
-					<span
-						className="text-xs font-mono px-1.5 py-0.5 rounded"
-						data-shortcut-hint=""
-						style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-					>
-						{shortcuts.openWizard ? formatShortcutKeys(shortcuts.openWizard.keys) : '⇧⌘N'}
-					</span>
+					<ShortcutHint theme={theme} keys={shortcuts.openWizard?.keys ?? []} size="md" />
 				</button>
 			)}
 			<button
@@ -146,13 +133,7 @@ export function HamburgerMenuContent({
 						Quick actions and navigation
 					</div>
 				</div>
-				<span
-					className="text-xs font-mono px-1.5 py-0.5 rounded"
-					data-shortcut-hint=""
-					style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-				>
-					{shortcuts.quickAction ? formatShortcutKeys(shortcuts.quickAction.keys) : '⌘K'}
-				</span>
+				<ShortcutHint theme={theme} keys={shortcuts.quickAction?.keys ?? []} size="md" />
 			</button>
 			<button
 				onClick={() => {
@@ -170,7 +151,7 @@ export function HamburgerMenuContent({
 						Unread notifications and history
 					</div>
 				</div>
-				<ShortcutHint keys={shortcuts.openNotificationCenter?.keys ?? []} theme={theme} />
+				<ShortcutHint theme={theme} keys={shortcuts.openNotificationCenter?.keys ?? []} size="md" />
 			</button>
 			<button
 				onClick={() => {
@@ -188,7 +169,7 @@ export function HamburgerMenuContent({
 						Review and send unsent drafts
 					</div>
 				</div>
-				<ShortcutHint keys={shortcuts.sendAllDrafts?.keys ?? []} theme={theme} />
+				<ShortcutHint theme={theme} keys={shortcuts.sendAllDrafts?.keys ?? []} size="md" />
 			</button>
 			{startTour && !phone && (
 				<button
@@ -226,13 +207,7 @@ export function HamburgerMenuContent({
 							View all available shortcuts
 						</div>
 					</div>
-					<span
-						className="text-xs font-mono px-1.5 py-0.5 rounded"
-						data-shortcut-hint=""
-						style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-					>
-						{formatShortcutKeys(shortcuts.help.keys)}
-					</span>
+					<ShortcutHint theme={theme} keys={shortcuts.help.keys} size="md" />
 				</button>
 			)}
 			<button
@@ -251,13 +226,7 @@ export function HamburgerMenuContent({
 						Configure preferences
 					</div>
 				</div>
-				<span
-					className="text-xs font-mono px-1.5 py-0.5 rounded"
-					data-shortcut-hint=""
-					style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-				>
-					{formatShortcutKeys(shortcuts.settings.keys)}
-				</span>
+				<ShortcutHint theme={theme} keys={shortcuts.settings.keys} size="md" />
 			</button>
 			<button
 				onClick={() => {
@@ -275,13 +244,7 @@ export function HamburgerMenuContent({
 						View application logs
 					</div>
 				</div>
-				<span
-					className="text-xs font-mono px-1.5 py-0.5 rounded"
-					data-shortcut-hint=""
-					style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-				>
-					{formatShortcutKeys(shortcuts.systemLogs.keys)}
-				</span>
+				<ShortcutHint theme={theme} keys={shortcuts.systemLogs.keys} size="md" />
 			</button>
 			<button
 				onClick={() => {
@@ -299,13 +262,7 @@ export function HamburgerMenuContent({
 						View running processes
 					</div>
 				</div>
-				<span
-					className="text-xs font-mono px-1.5 py-0.5 rounded"
-					data-shortcut-hint=""
-					style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-				>
-					{formatShortcutKeys(shortcuts.processMonitor.keys)}
-				</span>
+				<ShortcutHint theme={theme} keys={shortcuts.processMonitor.keys} size="md" />
 			</button>
 			<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />
 			{/* Features, in alphabetical order. Keep new entries sorted by label. */}
@@ -327,13 +284,7 @@ export function HamburgerMenuContent({
 						</div>
 					</div>
 					{shortcuts.toggleConcerto && (
-						<span
-							className="text-xs font-mono px-1.5 py-0.5 rounded"
-							data-shortcut-hint=""
-							style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-						>
-							{formatShortcutKeys(shortcuts.toggleConcerto.keys)}
-						</span>
+						<ShortcutHint theme={theme} keys={shortcuts.toggleConcerto.keys} size="md" />
 					)}
 				</button>
 			)}
@@ -355,13 +306,7 @@ export function HamburgerMenuContent({
 						</div>
 					</div>
 					{shortcuts.directorNotes && (
-						<span
-							className="text-xs font-mono px-1.5 py-0.5 rounded"
-							data-shortcut-hint=""
-							style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-						>
-							{formatShortcutKeys(shortcuts.directorNotes.keys)}
-						</span>
+						<ShortcutHint theme={theme} keys={shortcuts.directorNotes.keys} size="md" />
 					)}
 				</button>
 			)}
@@ -383,13 +328,7 @@ export function HamburgerMenuContent({
 						</div>
 					</div>
 					{shortcuts.openCue && (
-						<span
-							className="text-xs font-mono px-1.5 py-0.5 rounded"
-							data-shortcut-hint=""
-							style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-						>
-							{formatShortcutKeys(shortcuts.openCue.keys)}
-						</span>
+						<ShortcutHint theme={theme} keys={shortcuts.openCue.keys} size="md" />
 					)}
 				</button>
 			)}
@@ -410,13 +349,7 @@ export function HamburgerMenuContent({
 							Contribute to open source
 						</div>
 					</div>
-					<span
-						className="text-xs font-mono px-1.5 py-0.5 rounded"
-						data-shortcut-hint=""
-						style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-					>
-						{shortcuts.openSymphony ? formatShortcutKeys(shortcuts.openSymphony.keys) : '⌥⌘Y'}
-					</span>
+					<ShortcutHint theme={theme} keys={shortcuts.openSymphony?.keys ?? []} size="md" />
 				</button>
 			)}
 			{encoreFeatures.pianola && (
@@ -456,13 +389,7 @@ export function HamburgerMenuContent({
 						</div>
 					</div>
 					{shortcuts.openPromptLinks && (
-						<span
-							className="text-xs font-mono px-1.5 py-0.5 rounded"
-							data-shortcut-hint=""
-							style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-						>
-							{formatShortcutKeys(shortcuts.openPromptLinks.keys)}
-						</span>
+						<ShortcutHint theme={theme} keys={shortcuts.openPromptLinks.keys} size="md" />
 					)}
 				</button>
 			)}
@@ -483,13 +410,7 @@ export function HamburgerMenuContent({
 							View usage analytics
 						</div>
 					</div>
-					<span
-						className="text-xs font-mono px-1.5 py-0.5 rounded"
-						data-shortcut-hint=""
-						style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-					>
-						{formatShortcutKeys(shortcuts.usageDashboard.keys)}
-					</span>
+					<ShortcutHint theme={theme} keys={shortcuts.usageDashboard.keys} size="md" />
 				</button>
 			)}
 			<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />

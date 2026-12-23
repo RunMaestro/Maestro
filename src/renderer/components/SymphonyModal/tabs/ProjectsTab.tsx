@@ -3,9 +3,10 @@ import { Search, Loader2, AlertCircle, Music } from 'lucide-react';
 import type { Theme } from '../../../types';
 import type { RegisteredRepository } from '../../../../shared/symphony-types';
 import { SYMPHONY_CATEGORIES } from '../../../../shared/symphony-constants';
-import { formatShortcutKeys } from '../../../utils/shortcutFormatter';
+import { formatKey } from '../../../utils/shortcutFormatter';
 import { STATUS_COLORS } from '../helpers/statusInfo';
 import { RepositoryTile, RepositoryTileSkeleton } from '../components/RepositoryTile';
+import { KeycapLegend } from '../../ui/Keycap';
 
 export interface ProjectsTabProps {
 	theme: Theme;
@@ -189,7 +190,15 @@ export const ProjectsTab = memo(function ProjectsTab({
 					{filteredRepositories.length} repositories • Contribute to open source with AI
 					{isLoadingIssueCounts && <Loader2 className="w-3 h-3 animate-spin ml-1" />}
 				</span>
-				<span>{`↑↓←→ navigate • Enter select • / search • ${formatShortcutKeys(['Meta', 'Shift'])}[] tabs`}</span>
+				<KeycapLegend
+					theme={theme}
+					items={[
+						{ keys: ['↑', '↓', '←', '→'], label: 'navigate' },
+						{ keys: ['↩'], label: 'select' },
+						{ keys: ['/'], label: 'search' },
+						{ keys: ['Meta', 'Shift', '[ / ]'].map(formatKey), label: 'tabs' },
+					]}
+				/>
 			</div>
 		</>
 	);

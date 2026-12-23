@@ -19,8 +19,8 @@ import {
 } from '../../../../../shared/plugins/first-party';
 import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
 import { DEFAULT_SHORTCUTS } from '../../../../../renderer/constants/shortcuts';
-import { formatShortcutKeys } from '../../../../../renderer/utils/shortcutFormatter';
 import type { Theme } from '../../../../../renderer/types';
+import { getChord, queryChord } from '../../../../helpers/shortcutChord';
 
 const theme = {
 	colors: {
@@ -93,11 +93,8 @@ describe('ExtensionDetails usage guide', () => {
 		renderDetails(concertoExtension());
 
 		// The keycap shows the rebound key, and the shipped default is gone.
-		const keycap = screen.getByText(formatShortcutKeys(['Meta', '9']));
-		expect(keycap).toBeInTheDocument();
-		expect(
-			screen.queryByText(formatShortcutKeys(DEFAULT_SHORTCUTS.toggleConcerto.keys))
-		).toBeNull();
+		expect(getChord(['Meta', '9'])).toBeInTheDocument();
+		expect(queryChord(DEFAULT_SHORTCUTS.toggleConcerto.keys)).toBeNull();
 	});
 
 	it('shows what an agent types to drive it', () => {

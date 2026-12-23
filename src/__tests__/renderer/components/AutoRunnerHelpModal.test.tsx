@@ -38,6 +38,7 @@ vi.mock('../../../renderer/contexts/LayerStackContext', async () => {
 
 // Mock formatShortcutKeys to return predictable output
 vi.mock('../../../renderer/utils/shortcutFormatter', () => ({
+	formatKey: (key: string) => key,
 	formatShortcutKeys: (keys: string[]) => keys.join('+'),
 	isMacOS: () => false,
 }));

@@ -17,6 +17,7 @@ import {
 } from '../constants/keyboardMastery';
 import { openUrl } from '../utils/openUrl';
 import { buildMaestroUrl } from '../utils/buildMaestroUrl';
+import { ShortcutKeys } from './ui/ShortcutKeys';
 
 interface ShortcutsHelpModalProps {
 	theme: Theme;
@@ -75,13 +76,12 @@ export function ShortcutsHelpModal({
 	// chord is NOT "Unassigned" - saying so would hide a way in the user
 	// already has. Resolved against the live binding so a rebound host chord
 	// keeps the hint truthful.
-	const doublePressHint = useCallback(
-		(id: string): string | null => {
+	const doublePressKeys = useCallback(
+		(id: string): string[] | null => {
 			const hostId = DOUBLE_PRESS_ACCESS[id];
 			if (!hostId) return null;
 			const hostKeys = allShortcuts[hostId]?.keys;
-			if (!hostKeys?.length) return null;
-			return formatShortcutKeys(hostKeys);
+			return hostKeys?.length ? hostKeys : null;
 		},
 		[allShortcuts]
 	);
@@ -264,7 +264,7 @@ export function ShortcutsHelpModal({
 			initialFocusRef={searchInputRef}
 			layerOptions={{ onBeforeClose: handleBeforeClose }}
 			resizeKey="shortcuts-help"
-			defaultSize={{ width: 620, height: 640 }}
+			defaultSize={{ width: 720, height: 640 }}
 			minSize={{ width: 420, height: 360 }}
 			contentClassName="p-6 flex-1 min-h-0 flex flex-col"
 		>
@@ -303,34 +303,16 @@ export function ShortcutsHelpModal({
 									</span>
 								)}
 							</div>
-							{sc.keys.length === 0 && doublePressHint(sc.id) ? (
+							{sc.keys.length === 0 && doublePressKeys(sc.id) ? (
 								<span
 									className="text-xs flex-shrink-0 flex items-center gap-1"
 									style={{ color: theme.colors.textDim }}
 								>
-									<kbd
-										className="px-2 py-1 rounded border font-mono text-xs font-bold"
-										style={{
-											backgroundColor: theme.colors.bgActivity,
-											borderColor: theme.colors.border,
-											color: theme.colors.textMain,
-										}}
-									>
-										{doublePressHint(sc.id)}
-									</kbd>
+									<ShortcutKeys theme={theme} keys={doublePressKeys(sc.id) ?? []} />
 									<span className="italic">twice</span>
 								</span>
 							) : sc.keys.length > 0 ? (
-								<kbd
-									className="px-2 py-1 rounded border font-mono text-xs font-bold flex-shrink-0"
-									style={{
-										backgroundColor: theme.colors.bgActivity,
-										borderColor: theme.colors.border,
-										color: theme.colors.textMain,
-									}}
-								>
-									{formatShortcutKeys(sc.keys)}
-								</kbd>
+								<ShortcutKeys theme={theme} keys={sc.keys} />
 							) : (
 								<span
 									className="text-xs italic flex-shrink-0"

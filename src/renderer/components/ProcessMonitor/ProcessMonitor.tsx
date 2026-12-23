@@ -14,6 +14,7 @@ import { ProcessListView } from './ProcessListView';
 import { ProcessDetailView } from './ProcessDetailView';
 import { KillConfirmDialog } from './KillConfirmDialog';
 import { ResizeHandles } from '../ui/ResizeHandles';
+import { KeycapLegend } from '../ui/Keycap';
 
 // Hook composition order:
 //   1. useProcessMonitorData owns polling and exposes refresh.
@@ -289,9 +290,14 @@ export function ProcessMonitor(props: ProcessMonitorProps) {
 								{sessions.length} {sessions.length === 1 ? 'session' : 'sessions'} • {groups.length}{' '}
 								{groups.length === 1 ? 'group' : 'groups'}
 							</span>
-							<span className="whitespace-nowrap" style={{ opacity: 0.7 }} data-shortcut-hint="">
-								↑↓ navigate • Enter view details • R refresh
-							</span>
+							<KeycapLegend
+								theme={theme}
+								items={[
+									{ keys: ['↑', '↓'], label: 'navigate' },
+									{ keys: ['↩'], label: 'view details' },
+									{ keys: ['R'], label: 'refresh' },
+								]}
+							/>
 						</div>
 					</>
 				)}

@@ -7,6 +7,7 @@ import { isWebDesktop } from '../../utils/runtimeContext';
 import { getTabKindColor } from './tabBarUtils';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 import { useHoverPopover } from '../../hooks/ui/useHoverPopover';
+import { ShortcutHint } from '../ui/ShortcutHint';
 
 // Single source of truth for the popover width. Used both for the overflow
 // math in the anchor effect (to decide whether to right-align near the viewport
@@ -181,13 +182,7 @@ export const NewTabPopover = memo(function NewTabPopover({
 								style={{ color: getTabKindColor('ai', theme) }}
 							/>
 							New AI Chat
-							<span
-								className="ml-auto text-xs"
-								data-shortcut-hint=""
-								style={{ color: theme.colors.textDim }}
-							>
-								{formatShortcutKeys(newTabKeys)}
-							</span>
+							<ShortcutHint theme={theme} keys={newTabKeys} />
 						</button>
 						{/* Terminal sits second: it is the most-reached-for tab after a chat. */}
 						<button
@@ -200,13 +195,7 @@ export const NewTabPopover = memo(function NewTabPopover({
 								style={{ color: getTabKindColor('terminal', theme) }}
 							/>
 							New Terminal
-							<span
-								className="ml-auto text-xs"
-								data-shortcut-hint=""
-								style={{ color: theme.colors.textDim }}
-							>
-								{formatShortcutKeys(terminalKeys)}
-							</span>
+							<ShortcutHint theme={theme} keys={terminalKeys} />
 						</button>
 						{onNewFileTab && (
 							<button
@@ -219,13 +208,7 @@ export const NewTabPopover = memo(function NewTabPopover({
 									style={{ color: getTabKindColor('file', theme) }}
 								/>
 								New File
-								<span
-									className="ml-auto text-xs"
-									data-shortcut-hint=""
-									style={{ color: theme.colors.textDim }}
-								>
-									{formatShortcutKeys(fileTabKeys)}
-								</span>
+								<ShortcutHint theme={theme} keys={fileTabKeys} />
 							</button>
 						)}
 						{/* Browser tabs rely on the Electron <webview>, which is inert in the
@@ -241,13 +224,7 @@ export const NewTabPopover = memo(function NewTabPopover({
 									style={{ color: getTabKindColor('browser', theme) }}
 								/>
 								New Browser
-								<span
-									className="ml-auto text-xs"
-									data-shortcut-hint=""
-									style={{ color: theme.colors.textDim }}
-								>
-									{formatShortcutKeys(browserTabKeys)}
-								</span>
+								<ShortcutHint theme={theme} keys={browserTabKeys} />
 							</button>
 						)}
 						{onNewBrowserTab && (

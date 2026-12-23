@@ -166,6 +166,7 @@ vi.mock('../../../renderer/utils/tokenCounter', () => ({
 
 // Mock shortcut formatter
 vi.mock('../../../renderer/utils/shortcutFormatter', () => ({
+	formatKey: (key: string) => key,
 	formatShortcutKeys: vi.fn((keys: string[]) => {
 		const keyMap: Record<string, string> = {
 			Meta: 'Ctrl',

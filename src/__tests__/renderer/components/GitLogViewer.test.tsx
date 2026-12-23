@@ -5,6 +5,7 @@ import { createMockSession } from '../../helpers/mockSession';
 import { installLocalStorageMock } from '../../helpers/mockLocalStorage';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import type { Theme } from '../../../renderer/types';
+import { getChord } from '../../helpers/shortcutChord';
 
 // Mock react-diff-view
 vi.mock('react-diff-view', () => ({
@@ -1144,8 +1145,8 @@ diff --git a/src/foo.ts b/src/foo.ts`,
 			// The navigation hints are structured with kbd elements
 			expect(screen.getByText(/navigate/)).toBeInTheDocument();
 			expect(screen.getByText(/close/)).toBeInTheDocument();
-			expect(screen.getByText('↑↓')).toBeInTheDocument();
-			expect(screen.getByText('j/k')).toBeInTheDocument();
+			expect(getChord(['↑', '↓'])).toBeInTheDocument();
+			expect(getChord(['j', 'k'])).toBeInTheDocument();
 			expect(screen.getByText('Esc')).toBeInTheDocument();
 		});
 

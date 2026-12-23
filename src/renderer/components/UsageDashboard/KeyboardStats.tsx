@@ -32,7 +32,6 @@ import {
 import { formatCalendarDay, formatNumber } from '../../../shared/formatters';
 import { fillDaySeries } from '../../../shared/daySeries';
 import { usageReadWindow } from '../../../shared/usageDashboardReads';
-import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { ChartTooltip, StatCardGrid } from '../widgets';
 import type { StatCardDatum } from '../widgets';
 import { buildShortcutsSummary } from './footerSummary';
@@ -40,6 +39,7 @@ import { usePublishFooterSummary } from './useFooterSummary';
 import { DashboardPanelState } from './DashboardPanelState';
 import { useBarChartFocus } from './useBarChartFocus';
 import { useDashboardResource } from './useDashboardResource';
+import { ShortcutKeys } from '../ui/ShortcutKeys';
 
 interface KeyboardStatsProps {
 	timeRange: StatsTimeRange;
@@ -191,22 +191,6 @@ function DailyBarChart({ series, theme }: { series: ShortcutUsageDay[]; theme: T
 				</ChartTooltip>
 			)}
 		</div>
-	);
-}
-
-function ShortcutKeys({ keys, theme }: { keys: string[]; theme: Theme }) {
-	if (keys.length === 0) return null;
-	return (
-		<kbd
-			className="px-1.5 py-0.5 rounded border font-mono text-2xs font-bold flex-shrink-0 ml-auto"
-			style={{
-				backgroundColor: theme.colors.bgActivity,
-				borderColor: theme.colors.border,
-				color: theme.colors.textMain,
-			}}
-		>
-			{formatShortcutKeys(keys)}
-		</kbd>
 	);
 }
 
@@ -462,7 +446,12 @@ export const KeyboardStats = memo(function KeyboardStats({ timeRange, theme }: K
 									>
 										{formatNumber(row.count)}
 									</span>
-									<ShortcutKeys keys={shortcut?.keys ?? []} theme={theme} />
+									<ShortcutKeys
+										theme={theme}
+										keys={shortcut?.keys ?? []}
+										size="sm"
+										className="ml-auto"
+									/>
 								</li>
 							);
 						})}
@@ -498,7 +487,7 @@ export const KeyboardStats = memo(function KeyboardStats({ timeRange, theme }: K
 								<span className="truncate" title={s.label}>
 									{s.label}
 								</span>
-								<ShortcutKeys keys={s.keys} theme={theme} />
+								<ShortcutKeys theme={theme} keys={s.keys} size="sm" className="ml-auto" />
 							</li>
 						))}
 					</ul>

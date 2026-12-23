@@ -23,11 +23,10 @@ import { Command, MousePointerClick, Terminal } from 'lucide-react';
 import type { Theme } from '../../../types';
 import type { FirstPartyUsageGuide } from '../../../../shared/plugins/first-party';
 import { useSettingsStore } from '../../../stores/settingsStore';
-import { formatShortcutKeys } from '../../../utils/shortcutFormatter';
 import { DEFAULT_SHORTCUTS } from '../../../constants/shortcuts';
-import { Keycap } from '../../ui/Keycap';
 import { buildMaestroUrl } from '../../../utils/buildMaestroUrl';
 import { openUrl } from '../../../utils/openUrl';
+import { ShortcutKeys } from '../../ui/ShortcutKeys';
 
 interface UsageGuideProps {
 	theme: Theme;
@@ -79,9 +78,7 @@ export function UsageGuide({ theme, usage }: UsageGuideProps) {
 								<div className="mt-1 flex flex-col gap-1">
 									{keys && (
 										<div className="flex items-center gap-2 text-xs">
-											<Keycap theme={theme} tone="accent">
-												{formatShortcutKeys(keys)}
-											</Keycap>
+											<ShortcutKeys theme={theme} keys={keys} />
 											<span style={{ color: theme.colors.textDim }}>hotkey</span>
 										</div>
 									)}

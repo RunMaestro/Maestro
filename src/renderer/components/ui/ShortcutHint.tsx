@@ -32,6 +32,8 @@
 import type { ReactNode } from 'react';
 import type { Theme } from '../../types';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
+import type { KeycapSize } from './Keycap';
+import { ShortcutKeys } from './ShortcutKeys';
 
 export interface ShortcutHintProps {
 	theme: Theme;
@@ -41,6 +43,8 @@ export interface ShortcutHintProps {
 	label?: string;
 	/** `chip` for an inline key-cap, `row` for a pinned dropdown header. */
 	variant?: 'chip' | 'row';
+	/** Key-cap size. `sm` suits a one-line menu row, `md` a two-line one. */
+	size?: KeycapSize;
 	/** Extra classes merged onto the root. */
 	className?: string;
 	/** `row` only: a control pinned to the row's right end. */
@@ -52,62 +56,47 @@ export function ShortcutHint({
 	keys,
 	label,
 	variant = 'chip',
+	size = 'sm',
 	className = '',
 	trailing,
 }: ShortcutHintProps) {
 	const hasKeys = !!keys && keys.length > 0;
-	const text = hasKeys
-		? label
-			? `${label} ${formatShortcutKeys(keys)}`
-			: formatShortcutKeys(keys)
-		: '';
+	if (!hasKeys && !(variant === 'row' && trailing)) return null;
 
-	if (variant === 'row' && trailing) {
-		return (
-			<div
-				className={`flex items-center gap-2 px-3 py-1 text-2xs font-mono whitespace-nowrap border-b select-none ${className}`}
-				style={{
-					backgroundColor: theme.colors.bgActivity,
-					color: theme.colors.textDim,
-					borderColor: theme.colors.border,
-				}}
-			>
-				{hasKeys && <span data-shortcut-hint="">{text}</span>}
-				<span className="ml-auto flex items-center">{trailing}</span>
-			</div>
-		);
-	}
-
-	if (!hasKeys) return null;
+	// `data-shortcut-hint` lets the phone stylesheet retire every chord badge at
+	// once: a phone has no keyboard, so a badge there advertises a dead key.
+	const chord = hasKeys && (
+		<span
+			className="inline-flex items-center gap-1.5 text-2xs whitespace-nowrap"
+			data-shortcut-hint=""
+			style={{ color: theme.colors.textDim }}
+		>
+			{label && <span>{label}</span>}
+			<ShortcutKeys theme={theme} keys={keys} size={size} />
+		</span>
+	);
 
 	if (variant === 'row') {
 		return (
 			<div
-				className={`px-3 py-1 text-2xs font-mono whitespace-nowrap border-b select-none ${className}`}
-				// Lets the phone action sheet (TabOverlayPortal) and the phone
-				// stylesheet retire every chord badge at once: a phone has no
-				// keyboard, so a badge there advertises a dead key.
-				data-shortcut-hint=""
+				className={`flex items-center gap-2 px-3 py-1 border-b select-none ${className}`}
+				// Without a trailing control the row is nothing but the chord, so the
+				// whole strip goes on a phone instead of leaving an empty bar.
+				data-shortcut-hint={trailing ? undefined : ''}
 				style={{
 					backgroundColor: theme.colors.bgActivity,
-					color: theme.colors.textDim,
 					borderColor: theme.colors.border,
 				}}
 			>
-				{text}
+				{chord}
+				{trailing && <span className="ml-auto flex items-center">{trailing}</span>}
 			</div>
 		);
 	}
 
 	return (
-		<span
-			className={`ml-auto text-2xs font-mono px-1.5 py-0.5 rounded ${className}`}
-			// See the note on the `row` variant above - the phone stylesheet
-			// hides every element carrying this attribute.
-			data-shortcut-hint=""
-			style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-		>
-			{text}
+		<span className={`ml-auto inline-flex shrink-0 ${className}`} data-shortcut-hint="">
+			{chord}
 		</span>
 	);
 }

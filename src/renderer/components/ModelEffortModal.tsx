@@ -69,6 +69,7 @@ import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { getTabDisplayName } from '../utils/tabHelpers';
 import { selectActiveSession, useSessionStore } from '../stores/sessionStore';
 import { useTabStore } from '../stores/tabStore';
+import { ShortcutKeys } from './ui/ShortcutKeys';
 
 export interface ModelEffortModalProps {
 	theme: Theme;
@@ -578,7 +579,9 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 										data-testid="model-effort-refresh"
 									>
 										<RefreshCw className={`w-3 h-3 ${refreshingModels ? 'animate-spin' : ''}`} />
-										<span data-shortcut-hint="">{formatShortcutKeys(REFRESH_KEYS)}</span>
+										<span data-shortcut-hint="">
+											<ShortcutKeys theme={theme} keys={REFRESH_KEYS} size="sm" />
+										</span>
 									</button>
 								</div>
 

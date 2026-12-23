@@ -8,6 +8,7 @@ import {
 
 import { mockTheme } from '../../../helpers/mockTheme';
 vi.mock('../../../../renderer/utils/shortcutFormatter', () => ({
+	formatKey: (key: string) => key,
 	formatShortcutKeys: (keys: string[]) => keys.join('+'),
 }));
 vi.mock('../../../../renderer/utils/tokenCounter', () => ({

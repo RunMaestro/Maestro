@@ -7,7 +7,7 @@ import { useDebouncedValue } from '../hooks/utils/useThrottle';
 import { useFocusOnMount } from '../hooks/utils/useFocusAfterRender';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { EscCloseButton } from './ui/EscCloseButton';
-import { formatShortcutKeys } from '../utils/shortcutFormatter';
+import { formatKey } from '../utils/shortcutFormatter';
 import { formatRelativeTime } from '../utils/formatters';
 import { visibleAiTabs } from '../utils/tabHelpers';
 import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
@@ -16,6 +16,8 @@ import {
 	flattenCrossTabMatches,
 	type CrossTabSearchMatch,
 } from '../utils/crossTabSearch';
+import { ShortcutHint } from './ui/ShortcutHint';
+import { KeycapLegend } from './ui/Keycap';
 
 export interface CrossTabSearchJumpTarget {
 	tabId: string;
@@ -247,11 +249,7 @@ export function CrossTabSearchModal({
 						</span>
 						{!phone && <span>{regexMode ? 'Regex' : 'Plain Text'}</span>}
 					</button>
-					{shortcut && !phone && (
-						<span className="text-xs font-mono opacity-60" style={{ color: theme.colors.textDim }}>
-							{formatShortcutKeys(shortcut.keys)}
-						</span>
-					)}
+					{shortcut && !phone && <ShortcutHint theme={theme} keys={shortcut.keys} />}
 					<EscCloseButton theme={theme} onClose={onClose} />
 				</div>
 
@@ -379,9 +377,14 @@ export function CrossTabSearchModal({
 					style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
 					data-shortcut-hint=""
 				>
-					<span>↑↓ navigate</span>
-					<span>↵ jump to message</span>
-					<span>{formatShortcutKeys(['Alt', 'Meta', 'r'])} regex</span>
+					<KeycapLegend
+						theme={theme}
+						items={[
+							{ keys: ['↑', '↓'], label: 'navigate' },
+							{ keys: ['↩'], label: 'jump to message' },
+							{ keys: ['Alt', 'Meta', 'r'].map(formatKey), label: 'regex' },
+						]}
+					/>
 				</div>
 			</div>
 		</div>

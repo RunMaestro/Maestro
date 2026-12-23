@@ -16,7 +16,6 @@ import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { logger } from '../../../renderer/utils/logger';
 import { LogViewer } from '../../../renderer/components/LogViewer';
-import { formatShortcutKeys } from '../../../renderer/utils/shortcutFormatter';
 
 import { createMockTheme, mockTheme } from '../../helpers/mockTheme';
 import {
@@ -1403,7 +1402,7 @@ describe('LogViewer', () => {
 
 			await waitFor(() => {
 				expect(screen.getByText(/Press/)).toBeInTheDocument();
-				expect(screen.getByText(formatShortcutKeys(['Meta', 'f']))).toBeInTheDocument();
+				expect(getChord(['Meta', 'f'])).toBeInTheDocument();
 				expect(screen.getByText(/to search/)).toBeInTheDocument();
 			});
 		});
@@ -1747,6 +1746,7 @@ vi.mock('../../../renderer/hooks/ui/useViewportBreakpoint', async (importOrigina
 	usePhoneLayout: vi.fn(() => false),
 }));
 import { usePhoneLayout } from '../../../renderer/hooks/ui/useViewportBreakpoint';
+import { getChord } from '../../helpers/shortcutChord';
 
 describe('LogViewer on a phone', () => {
 	afterEach(() => {

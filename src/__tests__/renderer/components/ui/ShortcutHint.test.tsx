@@ -2,14 +2,15 @@
  * Tests for ShortcutHint - the shared key-cap chip and pinned hint row that
  * advertise a keyboard shortcut next to the control it fires.
  *
- * The chord is formatted through the real formatter so these assertions hold on
- * both macOS ('⌘ ⇧ R') and Windows/Linux ('Ctrl+Shift+R').
+ * The chord is formatted through the shared formatter so these assertions hold on
+ * both macOS ('⌘ ⇧ R') and Windows/Linux ('Ctrl Shift R').
  */
 
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { ShortcutHint, shortcutSuffix } from '../../../../renderer/components/ui/ShortcutHint';
 import { formatShortcutKeys } from '../../../../renderer/utils/shortcutFormatter';
+import { chordText, getChord, queryChord } from '../../../helpers/shortcutChord';
 import { mockTheme } from '../../../helpers/mockTheme';
 
 const KEYS = ['Meta', 'Shift', 'r'];
@@ -21,13 +22,14 @@ describe('ShortcutHint', () => {
 		const chip = container.firstElementChild as HTMLElement;
 
 		expect(chip.tagName).toBe('SPAN');
-		expect(chip).toHaveTextContent(CHORD);
+		expect(chip).toHaveTextContent(chordText(KEYS));
 		expect(chip.className).toContain('ml-auto');
 	});
 
 	it('prefixes the chord with a label when one is supplied', () => {
 		render(<ShortcutHint theme={mockTheme} keys={KEYS} label="Try:" />);
-		expect(screen.getByText(`Try: ${CHORD}`)).toBeInTheDocument();
+		expect(screen.getByText('Try:')).toBeInTheDocument();
+		expect(getChord(KEYS)).toBeInTheDocument();
 	});
 
 	// An action can ship unbound. A blank key-cap would advertise a combo that
@@ -66,7 +68,7 @@ describe('ShortcutHint', () => {
 			const button = screen.getByRole('button', { name: 'Refresh' });
 
 			expect(row).not.toHaveAttribute('data-shortcut-hint');
-			expect(screen.getByText(`Try: ${CHORD}`)).toHaveAttribute('data-shortcut-hint');
+			expect(getChord(KEYS).closest('[data-shortcut-hint]')).not.toBeNull();
 			expect(button.closest('[data-shortcut-hint]')).toBeNull();
 		});
 
@@ -80,7 +82,7 @@ describe('ShortcutHint', () => {
 				/>
 			);
 			expect(screen.getByRole('button', { name: 'Refresh' })).toBeInTheDocument();
-			expect(screen.queryByText(CHORD)).toBeNull();
+			expect(queryChord(KEYS)).toBeNull();
 		});
 	});
 });

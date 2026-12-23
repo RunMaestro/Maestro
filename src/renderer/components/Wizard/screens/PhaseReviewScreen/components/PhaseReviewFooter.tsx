@@ -5,7 +5,8 @@ import { RadioGroup, type RadioOption } from '../../../../ui/RadioGroup';
 import type { Theme } from '../../../../../types';
 import type { GeneratedDocument, WizardAutoRunMode } from '../../../WizardContext';
 import type { LaunchingButton } from '../types';
-import { formatShortcutKeys } from '../../../../../utils/shortcutFormatter';
+import { ShortcutKeys } from '../../../../ui/ShortcutKeys';
+import { Keycap } from '../../../../ui/Keycap';
 
 export function PhaseReviewFooter({
 	theme,
@@ -105,50 +106,31 @@ export function PhaseReviewFooter({
 
 			<div className="mt-4 flex justify-center gap-6 flex-wrap">
 				<span className="text-xs flex items-center gap-1" style={{ color: theme.colors.textDim }}>
-					<kbd
-						className="px-1.5 py-0.5 rounded text-xs"
-						style={{ backgroundColor: theme.colors.border }}
-					>
-						{formatShortcutKeys(['Meta', 'e'])}
-					</kbd>
+					<ShortcutKeys theme={theme} keys={['Meta', 'e']} size="sm" />
 					Toggle Edit/Preview
 				</span>
 				{generatedDocuments.length > 1 && (
 					<span className="text-xs flex items-center gap-1" style={{ color: theme.colors.textDim }}>
-						<kbd
-							className="px-1.5 py-0.5 rounded text-xs"
-							style={{ backgroundColor: theme.colors.border }}
-						>
-							{formatShortcutKeys(['Meta', 'Shift'])}[]
-						</kbd>
+						<ShortcutKeys theme={theme} keys={['Meta', 'Shift', '[ / ]']} size="sm" />
 						Cycle documents
 					</span>
 				)}
 				<span className="text-xs flex items-center gap-1" style={{ color: theme.colors.textDim }}>
-					<kbd
-						className="px-1.5 py-0.5 rounded text-xs"
-						style={{ backgroundColor: theme.colors.border }}
-					>
+					<Keycap theme={theme} size="sm">
 						Tab
-					</kbd>
+					</Keycap>
 					Switch buttons
 				</span>
 				<span className="text-xs flex items-center gap-1" style={{ color: theme.colors.textDim }}>
-					<kbd
-						className="px-1.5 py-0.5 rounded text-xs"
-						style={{ backgroundColor: theme.colors.border }}
-					>
+					<Keycap theme={theme} size="sm">
 						Enter
-					</kbd>
+					</Keycap>
 					Select
 				</span>
 				<span className="text-xs flex items-center gap-1" style={{ color: theme.colors.textDim }}>
-					<kbd
-						className="px-1.5 py-0.5 rounded text-xs"
-						style={{ backgroundColor: theme.colors.border }}
-					>
+					<Keycap theme={theme} size="sm">
 						Esc
-					</kbd>
+					</Keycap>
 					Go back
 				</span>
 			</div>

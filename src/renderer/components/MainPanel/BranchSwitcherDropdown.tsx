@@ -8,6 +8,7 @@ import { gitService } from '../../services/git';
 import { notifyToast } from '../../stores/notificationStore';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import { KeycapLegend } from '../ui/Keycap';
 
 interface BranchSwitcherDropdownProps {
 	cwd: string;
@@ -248,7 +249,14 @@ export function BranchSwitcherDropdown({
 				className="px-3 py-1.5 border-t text-2xs flex items-center justify-between"
 				style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
 			>
-				<span data-shortcut-hint="">↑↓ navigate · Enter switch · Esc close</span>
+				<KeycapLegend
+					theme={theme}
+					items={[
+						{ keys: ['↑', '↓'], label: 'navigate' },
+						{ keys: ['↩'], label: 'switch' },
+						{ keys: ['Esc'], label: 'close' },
+					]}
+				/>
 				<span>{filtered.length}</span>
 			</div>
 		</div>

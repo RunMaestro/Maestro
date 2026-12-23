@@ -12,11 +12,12 @@ import { Brain, Paperclip } from 'lucide-react';
 import type { Theme } from '../../../../../types';
 import { READY_CONFIDENCE_THRESHOLD } from '../../../services/wizardPrompts';
 import type { WizardMessage } from '../../../WizardContext';
-import { formatShortcutKeys } from '../../../../../utils/shortcutFormatter';
 import { useAutosizeTextarea } from '../../../../../hooks/ui/useAutosizeTextarea';
 import { dragHasOsFiles } from '../../../../../utils/osFileDrop';
 import type { StagedPromptAttachment } from '../../../../../utils/promptAttachments';
 import { StagedAttachmentStrip } from './AttachmentStrip';
+import { ShortcutKeys } from '../../../../ui/ShortcutKeys';
+import { Keycap } from '../../../../ui/Keycap';
 
 const MAX_TEXTAREA_HEIGHT = 120;
 
@@ -285,12 +286,7 @@ export function ConversationInputPanel({
 
 			<div className="mt-4 flex justify-center gap-6 items-center">
 				<span className="text-xs flex items-center gap-1" style={{ color: theme.colors.textDim }}>
-					<kbd
-						className="px-1.5 py-0.5 rounded text-xs"
-						style={{ backgroundColor: theme.colors.border }}
-					>
-						{formatShortcutKeys(['Meta', 'Shift', 'k'])}
-					</kbd>
+					<ShortcutKeys theme={theme} keys={['Meta', 'Shift', 'k']} size="sm" />
 					<button
 						onClick={() => setShowThinking(!showThinking)}
 						className={`flex items-center gap-1 px-2 py-1 rounded hover:bg-white/5 transition-opacity focus:outline-none focus:ring-2 focus:ring-offset-1 ${
@@ -310,30 +306,19 @@ export function ConversationInputPanel({
 					</button>
 				</span>
 				<span className="text-xs flex items-center gap-1" style={{ color: theme.colors.textDim }}>
-					<kbd
-						className="px-1.5 py-0.5 rounded text-xs"
-						style={{ backgroundColor: theme.colors.border }}
-					>
-						{formatShortcutKeys(['Meta', 'Enter'])}
-					</kbd>
+					<ShortcutKeys theme={theme} keys={['Meta', 'Enter']} size="sm" />
 					Send
 				</span>
 				<span className="text-xs flex items-center gap-1" style={{ color: theme.colors.textDim }}>
-					<kbd
-						className="px-1.5 py-0.5 rounded text-xs"
-						style={{ backgroundColor: theme.colors.border }}
-					>
+					<Keycap theme={theme} size="sm">
 						Enter
-					</kbd>
+					</Keycap>
 					New line
 				</span>
 				<span className="text-xs flex items-center gap-1" style={{ color: theme.colors.textDim }}>
-					<kbd
-						className="px-1.5 py-0.5 rounded text-xs"
-						style={{ backgroundColor: theme.colors.border }}
-					>
+					<Keycap theme={theme} size="sm">
 						Esc
-					</kbd>
+					</Keycap>
 					Exit Wizard
 				</span>
 			</div>

@@ -1,3 +1,4 @@
+import { Fragment } from 'react';
 import {
 	X,
 	Zap,
@@ -18,7 +19,6 @@ import {
 } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import type { Theme } from '../types';
-import { formatShortcutKeys } from '../utils/shortcutFormatter';
 import { DEFAULT_SHORTCUTS } from '../constants/shortcuts';
 import { openUrl } from '../utils/openUrl';
 import { buildMaestroUrl } from '../utils/buildMaestroUrl';
@@ -27,7 +27,7 @@ import { useResizableModal } from '../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { CUE_COLOR } from '../../shared/cue-pipeline-types';
 import { ResizeHandles } from './ui/ResizeHandles';
-import { formatMetaKey } from '../utils/shortcutFormatter';
+import { ShortcutKeys } from './ui/ShortcutKeys';
 
 interface CueHelpContentProps {
 	theme: Theme;
@@ -1528,31 +1528,30 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 						<tbody>
 							{(
 								[
-									['P', 'Switch to Hand (pan) mode'],
-									['S', 'Switch to Pointer (select) mode'],
-									['L', 'Toggle canvas lock'],
-									['F', 'Fit graph to viewport'],
-									['+ / =', 'Zoom in'],
-									['-', 'Zoom out'],
-									['Delete / Backspace', 'Delete the selected node or edge'],
-									['Escape', 'Close open drawer, then clear selection'],
-									[`${formatMetaKey()} + S`, 'Save the pipeline'],
+									[[['P']], 'Switch to Hand (pan) mode'],
+									[[['S']], 'Switch to Pointer (select) mode'],
+									[[['L']], 'Toggle canvas lock'],
+									[[['F']], 'Fit graph to viewport'],
+									[[['+'], ['=']], 'Zoom in'],
+									[[['-']], 'Zoom out'],
+									[[['Delete'], ['Backspace']], 'Delete the selected node or edge'],
+									[[['Esc']], 'Close open drawer, then clear selection'],
+									[[['Meta', 's']], 'Save the pipeline'],
 								] as const
-							).map(([key, action], i) => (
+							).map(([chords, action], i) => (
 								<tr key={i}>
 									<td
 										className="py-1 px-2 border-b"
 										style={{ borderColor: theme.colors.border + '50' }}
 									>
-										<kbd
-											className="px-1.5 py-0.5 rounded text-2xs font-mono font-bold"
-											style={{
-												backgroundColor: theme.colors.bgActivity,
-												border: `1px solid ${theme.colors.border}`,
-											}}
-										>
-											{key}
-										</kbd>
+										<span className="inline-flex items-center gap-1">
+											{chords.map((keys, k) => (
+												<Fragment key={k}>
+													{k > 0 && '/'}
+													<ShortcutKeys theme={theme} keys={keys} size="sm" />
+												</Fragment>
+											))}
+										</span>
 									</td>
 									<td
 										className="py-1 px-2 border-b"
@@ -1572,15 +1571,11 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 						<Sparkles className="w-4 h-4 flex-shrink-0" style={{ color: theme.colors.accent }} />
 						<span>
 							<strong style={{ color: theme.colors.textMain }}>Tip:</strong> Press{' '}
-							<kbd
-								className="px-1.5 py-0.5 rounded text-2xs font-mono font-bold"
-								style={{
-									backgroundColor: theme.colors.bgActivity,
-									border: `1px solid ${theme.colors.border}`,
-								}}
-							>
-								{formatShortcutKeys(cueShortcutKeys ?? DEFAULT_SHORTCUTS.openCue.keys)}
-							</kbd>{' '}
+							<ShortcutKeys
+								theme={theme}
+								keys={cueShortcutKeys ?? DEFAULT_SHORTCUTS.openCue.keys}
+								size="sm"
+							/>{' '}
 							to open the Cue dashboard. The Pipeline Graph is the default tab.
 						</span>
 					</div>

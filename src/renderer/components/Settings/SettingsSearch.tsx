@@ -30,10 +30,10 @@ import {
 	type ToggleSettingKey,
 } from './searchableSettings';
 import { findSettingsSection, type SettingsSectionDef } from './settingsSections';
-import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { splitOnMatches } from '../../utils/highlightMatches';
 import { useScrollIntoView } from '../../hooks/ui/useScrollIntoView';
 import { useSettingsStore, type SettingsStore } from '../../stores/settingsStore';
+import { ShortcutKeys } from '../ui/ShortcutKeys';
 
 export interface SettingsSearchProps {
 	theme: Theme;
@@ -334,13 +334,9 @@ export function SettingsSearchInput({
 					>
 						{/* Phantom placeholder text positions the kbd hint right after where the real placeholder ends. */}
 						<span style={{ color: 'transparent' }}>Search settings...</span>
-						<kbd
-							data-shortcut-hint=""
-							className="text-2xs px-1.5 py-0.5 rounded font-mono opacity-40"
-							style={{ backgroundColor: theme.colors.bgActivity }}
-						>
-							{formatShortcutKeys(['Meta', 'f'])}
-						</kbd>
+						<span data-shortcut-hint="">
+							<ShortcutKeys theme={theme} keys={['Meta', 'f']} size="sm" />
+						</span>
 					</span>
 				)}
 			</div>

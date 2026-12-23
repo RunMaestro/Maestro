@@ -15,9 +15,9 @@ import {
 	type GraphLegendProps,
 } from '../../../../renderer/components/DocumentGraph/GraphLegend';
 import type { Theme } from '../../../../renderer/types';
-import { formatShortcutKeys } from '../../../../renderer/utils/shortcutFormatter';
 
 import { mockTheme } from '../../../helpers/mockTheme';
+import { getChord } from '../../../helpers/shortcutChord';
 // Mock theme for testing
 
 // Light theme for theme testing
@@ -134,7 +134,7 @@ describe('GraphLegend', () => {
 		it('displays navigation shortcut', () => {
 			render(<GraphLegend {...defaultProps} />);
 
-			expect(screen.getByText('↑ ↓ ← →')).toBeInTheDocument();
+			expect(getChord(['↑', '↓', '←', '→'])).toBeInTheDocument();
 			expect(screen.getByText('Navigate between nodes')).toBeInTheDocument();
 		});
 
@@ -169,7 +169,7 @@ describe('GraphLegend', () => {
 		it('displays search shortcut', () => {
 			render(<GraphLegend {...defaultProps} />);
 
-			expect(screen.getByText(formatShortcutKeys(['Meta', 'f']))).toBeInTheDocument();
+			expect(getChord(['Meta', 'f'])).toBeInTheDocument();
 			expect(screen.getByText('Focus search')).toBeInTheDocument();
 		});
 

@@ -15,6 +15,7 @@ import { useNotificationStore } from '../../../../renderer/stores/notificationSt
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import { selectModalOpen, useModalStore } from '../../../../renderer/stores/modalStore';
 import { mockTheme } from '../../../helpers/mockTheme';
+import { getChord } from '../../../helpers/shortcutChord';
 
 vi.mock('../../../../renderer/hooks/ui/useViewportBreakpoint', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../../renderer/hooks/ui/useViewportBreakpoint')>()),
@@ -68,13 +69,20 @@ describe('HamburgerMenuContent on a phone', () => {
 		expect(screen.getByText('Usage Dashboard')).toBeInTheDocument();
 	});
 
+	it('draws one cap per key, not the chord as one string', () => {
+		mockedUsePhoneLayout.mockReturnValue(false);
+		const { container } = renderMenu();
+		const { keys } = useSettingsStore.getState().shortcuts.settings;
+		expect(getChord(keys, container).querySelectorAll('kbd')).toHaveLength(keys.length);
+	});
+
 	it('tags every chord badge so the phone stylesheet can hide them', () => {
 		mockedUsePhoneLayout.mockReturnValue(false);
 		const { container } = renderMenu();
-		const badges = container.querySelectorAll('span.font-mono');
-		expect(badges.length).toBeGreaterThan(0);
-		for (const badge of badges) {
-			expect(badge).toHaveAttribute('data-shortcut-hint');
+		const keys = container.querySelectorAll('kbd');
+		expect(keys.length).toBeGreaterThan(0);
+		for (const key of keys) {
+			expect(key.closest('[data-shortcut-hint]')).not.toBeNull();
 		}
 	});
 });

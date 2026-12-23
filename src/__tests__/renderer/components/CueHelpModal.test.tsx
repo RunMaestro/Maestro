@@ -13,6 +13,7 @@ import { CueHelpContent } from '../../../renderer/components/CueHelpModal';
 import { mockTheme } from '../../helpers/mockTheme';
 // Mock formatShortcutKeys to return predictable output
 vi.mock('../../../renderer/utils/shortcutFormatter', () => ({
+	formatKey: (key: string) => key,
 	formatShortcutKeys: (keys: string[]) => keys.join('+'),
 	formatMetaKey: () => 'Ctrl',
 	isMacOS: () => false,
@@ -114,7 +115,7 @@ describe('CueHelpContent', () => {
 		it('should document keyboard shortcuts for editor canvas', () => {
 			expect(screen.getByText('Keyboard shortcuts')).toBeInTheDocument();
 			const kbdTexts = Array.from(document.querySelectorAll('kbd')).map((k) => k.textContent ?? '');
-			['P', 'S', 'L', 'F', '+ / =', '-', 'Delete / Backspace', 'Escape'].forEach((key) => {
+			['P', 'S', 'L', 'F', '+', '=', '-', 'Delete', 'Backspace', 'Esc'].forEach((key) => {
 				expect(kbdTexts).toContain(key);
 			});
 		});

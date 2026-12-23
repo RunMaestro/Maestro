@@ -42,7 +42,7 @@ export interface FilePreviewHeaderButton {
 	active?: boolean;
 	/** Shortcut shown in the desktop tooltip. Dropped in the sheet: a phone has
 	 *  no keyboard, matching the `data-shortcut-hint` rule. */
-	shortcut?: string;
+	shortcut?: string[];
 	testId?: string;
 }
 

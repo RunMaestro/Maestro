@@ -1699,7 +1699,9 @@ describe('ProcessMonitor', () => {
 
 			render(<ProcessMonitor theme={theme} sessions={[]} groups={[]} onClose={onClose} />);
 
-			expect(screen.getByText('↑↓ navigate • Enter view details • R refresh')).toBeInTheDocument();
+			for (const label of ['navigate', 'view details', 'refresh']) {
+				expect(screen.getByText(label)).toBeInTheDocument();
+			}
 		});
 
 		it('should not render the legacy "Running" footer legend', () => {
@@ -1771,8 +1773,9 @@ describe('ProcessMonitor', () => {
 
 			render(<ProcessMonitor theme={theme} sessions={[]} groups={[]} onClose={onClose} />);
 
-			const hint = screen.getByText('↑↓ navigate • Enter view details • R refresh');
-			const footer = hint.parentElement;
+			const hint = screen.getByText('view details').closest('[data-shortcut-hint]');
+			expect(hint).not.toBeNull();
+			const footer = hint?.parentElement;
 			expect(footer?.className ?? '').not.toMatch(/\bjustify-between\b/);
 		});
 	});

@@ -26,9 +26,9 @@ import {
 import type { Theme } from '../../types';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { Modal } from '../ui/Modal';
-import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { openUrl } from '../../utils/openUrl';
 import { buildMaestroUrl } from '../../utils/buildMaestroUrl';
+import { ShortcutKeys } from '../ui/ShortcutKeys';
 
 interface AutoRunnerHelpModalProps {
 	theme: Theme;
@@ -286,16 +286,8 @@ export function AutoRunnerHelpModal({ theme, onClose, zIndex = 50 }: AutoRunnerH
 							<Keyboard className="w-4 h-4" style={{ color: theme.colors.accent }} />
 							<span>
 								<strong style={{ color: theme.colors.textMain }}>Quick Insert:</strong> Press{' '}
-								<kbd
-									className="px-1.5 py-0.5 rounded text-2xs font-mono font-bold"
-									style={{
-										backgroundColor: theme.colors.bgActivity,
-										border: `1px solid ${theme.colors.border}`,
-									}}
-								>
-									{formatShortcutKeys(['Meta', 'l'])}
-								</kbd>{' '}
-								to insert a new checkbox at your cursor.
+								<ShortcutKeys theme={theme} keys={['Meta', 'l']} size="sm" /> to insert a new
+								checkbox at your cursor.
 							</span>
 						</div>
 						<p>
@@ -866,63 +858,33 @@ export function AutoRunnerHelpModal({ theme, onClose, zIndex = 50 }: AutoRunnerH
 					<div className="text-sm pl-7" style={{ color: theme.colors.textDim }}>
 						<div className="space-y-2">
 							<div className="flex items-center gap-3">
-								<kbd
-									className="px-2 py-1 rounded text-xs font-mono font-bold min-w-[80px] text-center"
-									style={{
-										backgroundColor: theme.colors.bgActivity,
-										border: `1px solid ${theme.colors.border}`,
-									}}
-								>
-									{formatShortcutKeys(['Meta', 'Shift', '1'])}
-								</kbd>
+								<span className="min-w-[80px]">
+									<ShortcutKeys theme={theme} keys={['Meta', 'Shift', '1']} />
+								</span>
 								<span>Open Auto Run tab</span>
 							</div>
 							<div className="flex items-center gap-3">
-								<kbd
-									className="px-2 py-1 rounded text-xs font-mono font-bold min-w-[80px] text-center"
-									style={{
-										backgroundColor: theme.colors.bgActivity,
-										border: `1px solid ${theme.colors.border}`,
-									}}
-								>
-									{formatShortcutKeys(['Meta', 'e'])}
-								</kbd>
+								<span className="min-w-[80px]">
+									<ShortcutKeys theme={theme} keys={['Meta', 'e']} />
+								</span>
 								<span>Toggle Edit/Preview mode</span>
 							</div>
 							<div className="flex items-center gap-3">
-								<kbd
-									className="px-2 py-1 rounded text-xs font-mono font-bold min-w-[80px] text-center"
-									style={{
-										backgroundColor: theme.colors.bgActivity,
-										border: `1px solid ${theme.colors.border}`,
-									}}
-								>
-									{formatShortcutKeys(['Meta', 'l'])}
-								</kbd>
+								<span className="min-w-[80px]">
+									<ShortcutKeys theme={theme} keys={['Meta', 'l']} />
+								</span>
 								<span>Insert checkbox at cursor</span>
 							</div>
 							<div className="flex items-center gap-3">
-								<kbd
-									className="px-2 py-1 rounded text-xs font-mono font-bold min-w-[80px] text-center"
-									style={{
-										backgroundColor: theme.colors.bgActivity,
-										border: `1px solid ${theme.colors.border}`,
-									}}
-								>
-									{formatShortcutKeys(['Meta', 'z'])}
-								</kbd>
+								<span className="min-w-[80px]">
+									<ShortcutKeys theme={theme} keys={['Meta', 'z']} />
+								</span>
 								<span>Undo</span>
 							</div>
 							<div className="flex items-center gap-3">
-								<kbd
-									className="px-2 py-1 rounded text-xs font-mono font-bold min-w-[80px] text-center"
-									style={{
-										backgroundColor: theme.colors.bgActivity,
-										border: `1px solid ${theme.colors.border}`,
-									}}
-								>
-									{formatShortcutKeys(['Meta', 'Shift', 'z'])}
-								</kbd>
+								<span className="min-w-[80px]">
+									<ShortcutKeys theme={theme} keys={['Meta', 'Shift', 'z']} />
+								</span>
 								<span>Redo</span>
 							</div>
 						</div>

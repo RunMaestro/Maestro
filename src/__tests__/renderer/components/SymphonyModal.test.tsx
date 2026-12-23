@@ -45,6 +45,7 @@ vi.mock('../../../renderer/utils/markdownConfig', () => ({
 }));
 
 vi.mock('../../../renderer/utils/shortcutFormatter', () => ({
+	formatKey: (key: string) => key,
 	formatShortcutKeys: (keys: string[]) => keys.join('+'),
 }));
 

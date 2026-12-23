@@ -3,7 +3,6 @@ import { logger } from '../../../renderer/utils/logger';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { QuickActionsModal } from '../../../renderer/components/QuickActionsModal';
 import { useModalStore } from '../../../renderer/stores/modalStore';
-import { formatShortcutKeys } from '../../../renderer/utils/shortcutFormatter';
 import type { Session, Group, Theme, Shortcut } from '../../../renderer/types';
 import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
 import { useUIStore } from '../../../renderer/stores/uiStore';
@@ -13,6 +12,7 @@ import { useFileExplorerStore } from '../../../renderer/stores/fileExplorerStore
 import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
 import { mockTheme } from '../../helpers/mockTheme';
 import { Z_LAYERS } from '../../../renderer/constants/zLayers';
+import { chordText, getChord } from '../../helpers/shortcutChord';
 
 /**
  * The action rows, in render order. Scoped to `[data-action-label]` rather than
@@ -99,6 +99,7 @@ vi.mock('../../../renderer/contexts/GitStatusContext', () => ({
 }));
 
 vi.mock('../../../renderer/utils/shortcutFormatter', () => ({
+	formatKey: (key: string) => key,
 	formatShortcutKeys: vi.fn((keys: string[]) => keys.join('+')),
 	formatMetaKey: vi.fn(() => 'Ctrl'),
 	isMacOS: vi.fn(() => false),
@@ -315,9 +316,7 @@ describe('QuickActionsModal', () => {
 			render(<QuickActionsModal {...props} />);
 
 			expect(screen.getByText('Toggle Sidebar')).toBeInTheDocument();
-			expect(
-				screen.getByText(formatShortcutKeys(mockShortcuts.toggleSidebar.keys))
-			).toBeInTheDocument();
+			expect(getChord(mockShortcuts.toggleSidebar.keys)).toBeInTheDocument();
 		});
 
 		it('renders Next Unread Tab action with shortcut', () => {
@@ -325,9 +324,7 @@ describe('QuickActionsModal', () => {
 			render(<QuickActionsModal {...props} />);
 
 			expect(screen.getByText('Next Unread / Draft Tab')).toBeInTheDocument();
-			expect(
-				screen.getByText(formatShortcutKeys(mockShortcuts.nextUnreadTab.keys))
-			).toBeInTheDocument();
+			expect(getChord(mockShortcuts.nextUnreadTab.keys)).toBeInTheDocument();
 		});
 
 		it('renders Previous Unread Tab with the chord that actually reaches it', () => {
@@ -337,9 +334,7 @@ describe('QuickActionsModal', () => {
 			render(<QuickActionsModal {...props} />);
 
 			expect(screen.getByText('Previous Unread / Draft Tab')).toBeInTheDocument();
-			expect(
-				screen.getByText(formatShortcutKeys(mockShortcuts.focusActiveTab.keys))
-			).toBeInTheDocument();
+			expect(getChord(mockShortcuts.focusActiveTab.keys)).toBeInTheDocument();
 		});
 
 		it('names the state the Unread Only entry puts you in, not the one you are in', () => {
@@ -374,10 +369,8 @@ describe('QuickActionsModal', () => {
 
 			expect(screen.getByText('Navigate Back')).toBeInTheDocument();
 			expect(screen.getByText('Navigate Forward')).toBeInTheDocument();
-			expect(screen.getByText(formatShortcutKeys(mockShortcuts.navBack.keys))).toBeInTheDocument();
-			expect(
-				screen.getByText(formatShortcutKeys(mockShortcuts.navForward.keys))
-			).toBeInTheDocument();
+			expect(getChord(mockShortcuts.navBack.keys)).toBeInTheDocument();
+			expect(getChord(mockShortcuts.navForward.keys)).toBeInTheDocument();
 		});
 
 		it('omits Navigate Back / Forward actions when handlers are absent', () => {
@@ -507,7 +500,7 @@ describe('QuickActionsModal', () => {
 		});
 
 		describe('Opt+Cmd+# jump chord', () => {
-			const chord = (digit: string) => formatShortcutKeys(['Alt', 'Meta', digit]);
+			const chord = (digit: string) => chordText(['Alt', 'Meta', digit]);
 			const rowFor = (label: string) => screen.getByText(label).closest('button')!;
 
 			it('shows the chord on jump rows for agents in the first ten Left Bar slots', () => {
@@ -532,9 +525,7 @@ describe('QuickActionsModal', () => {
 				render(<QuickActionsModal {...props} />);
 
 				expect(rowFor('Jump to: Agent 10').textContent).toContain(chord('0'));
-				expect(rowFor('Jump to: Agent 11').textContent).not.toContain(
-					formatShortcutKeys(['Alt', 'Meta'])
-				);
+				expect(rowFor('Jump to: Agent 11').textContent).not.toContain(chordText(['Alt', 'Meta']));
 			});
 
 			it('shows the chord in the agent switcher', () => {
@@ -1652,7 +1643,7 @@ describe('QuickActionsModal', () => {
 			});
 			render(<QuickActionsModal {...props} />);
 
-			expect(screen.getByText(formatShortcutKeys(['Alt', 'Cmd', 'R']))).toBeInTheDocument();
+			expect(getChord(['Alt', 'Cmd', 'R'])).toBeInTheDocument();
 		});
 
 		it('handles Refresh Files action', async () => {
@@ -1928,7 +1919,7 @@ describe('QuickActionsModal', () => {
 			});
 			render(<QuickActionsModal {...props} />);
 
-			expect(screen.getByText(formatShortcutKeys(['Cmd', 'Shift', 'D']))).toBeInTheDocument();
+			expect(getChord(['Cmd', 'Shift', 'D'])).toBeInTheDocument();
 		});
 	});
 
@@ -2109,7 +2100,7 @@ describe('QuickActionsModal', () => {
 			render(<QuickActionsModal {...props} />);
 
 			expect(screen.getByText('Maestro Cue')).toBeInTheDocument();
-			expect(screen.getByText(formatShortcutKeys(['Alt', 'q']))).toBeInTheDocument();
+			expect(getChord(['Alt', 'q'])).toBeInTheDocument();
 		});
 	});
 
@@ -2125,7 +2116,7 @@ describe('QuickActionsModal', () => {
 			render(<QuickActionsModal {...props} />);
 
 			expect(screen.getByText('View Execution Queue')).toBeInTheDocument();
-			expect(screen.getByText(formatShortcutKeys(['Cmd', 'Shift', 'X']))).toBeInTheDocument();
+			expect(getChord(['Cmd', 'Shift', 'X'])).toBeInTheDocument();
 		});
 	});
 

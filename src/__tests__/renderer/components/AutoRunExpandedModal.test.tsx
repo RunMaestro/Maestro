@@ -21,6 +21,7 @@ import type { Theme, BatchRunState, SessionState, Shortcut } from '../../../rend
 import { formatShortcutKeys } from '../../../renderer/utils/shortcutFormatter';
 
 import { createMockTheme } from '../../helpers/mockTheme';
+import { chordText } from '../../helpers/shortcutChord';
 
 // Mock createPortal to render in same container
 // CodeMirror cannot lay itself out in jsdom, so the Auto Run source editor is
@@ -128,6 +129,7 @@ vi.mock('../../../renderer/components/AutoRun/AutoRun', () => ({
 
 // Mock shortcut formatter
 vi.mock('../../../renderer/utils/shortcutFormatter', () => ({
+	formatKey: (key: string) => key,
 	formatShortcutKeys: vi.fn((keys: string[]) => {
 		const keyMap: Record<string, string> = {
 			Meta: 'Ctrl',
@@ -966,7 +968,7 @@ describe('AutoRunExpandedModal', () => {
 			// Find the shortcut hint element
 			const shortcutHint = container.querySelector('span.opacity-0.group-hover\\:opacity-100');
 			expect(shortcutHint).toBeInTheDocument();
-			expect(shortcutHint).toHaveTextContent(formatShortcutKeys(['Meta', 's']));
+			expect(shortcutHint).toHaveTextContent(chordText(['Meta', 's']));
 		});
 	});
 	describe('Cmd+E is claimed by the modal', () => {

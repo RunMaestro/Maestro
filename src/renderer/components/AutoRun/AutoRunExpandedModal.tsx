@@ -36,6 +36,7 @@ import {
 	AutoRunDocumentProgress,
 	AutoRunOverallProgress,
 } from './AutoRunRunProgress';
+import { ShortcutKeys } from '../ui/ShortcutKeys';
 
 interface AutoRunExpandedModalProps {
 	theme: Theme;
@@ -465,7 +466,7 @@ export function AutoRunExpandedModal({
 											border: `1px solid ${theme.colors.border}`,
 										}}
 									>
-										{formatShortcutKeys(['Meta', 's'])}
+										<ShortcutKeys theme={theme} keys={['Meta', 's']} size="sm" />
 									</span>
 								</button>
 							</>

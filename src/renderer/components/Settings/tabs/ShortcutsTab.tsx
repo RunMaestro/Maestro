@@ -17,6 +17,7 @@ import { GhostIconButton } from '../../ui/GhostIconButton';
 import { FIXED_SHORTCUTS } from '../../../constants/shortcuts';
 import { SettingsSectionHeading } from '../SettingsSectionHeading';
 import type { Theme, Shortcut } from '../../../types';
+import { ShortcutKeys } from '../../ui/ShortcutKeys';
 
 export interface ShortcutsTabProps {
 	theme: Theme;
@@ -197,14 +198,16 @@ export function ShortcutsTab({ theme, hasNoAgents, onRecordingChange }: Shortcut
 						} as React.CSSProperties
 					}
 				>
-					{recordingId === sc.id
-						? 'Press keys...'
-						: sc.keys?.length
-							? formatShortcutKeys(sc.keys)
-							: // An action registered with no default chord (keys: []) formats to an
-								// empty string, which renders as a blank button the user cannot tell
-								// is clickable. Label it so it reads as "assign one here".
-								'Not set'}
+					{recordingId === sc.id ? (
+						'Press keys...'
+					) : sc.keys?.length ? (
+						<ShortcutKeys theme={theme} keys={sc.keys} size="sm" />
+					) : (
+						// An action registered with no default chord (keys: []) formats to an
+						// empty string, which renders as a blank button the user cannot tell
+						// is clickable. Label it so it reads as "assign one here".
+						'Not set'
+					)}
 				</button>
 				{sc.keys?.length && recordingId !== sc.id ? (
 					<GhostIconButton
@@ -306,13 +309,8 @@ export function ShortcutsTab({ theme, hasNoAgents, onRecordingChange }: Shortcut
 			)}
 			<p className="text-xs mb-3" style={{ color: theme.colors.textDim }}>
 				Not all shortcuts can be modified. Press{' '}
-				<kbd
-					className="px-1.5 py-0.5 rounded font-mono"
-					style={{ backgroundColor: theme.colors.bgActivity }}
-				>
-					{formatShortcutKeys(['Meta', '/'])}
-				</kbd>{' '}
-				from the main interface to view the full list of keyboard shortcuts.
+				<ShortcutKeys theme={theme} keys={['Meta', '/']} size="sm" /> from the main interface to
+				view the full list of keyboard shortcuts.
 			</p>
 			<div className="space-y-5 flex-1 overflow-y-auto pr-2 scrollbar-thin">
 				{/* General Shortcuts Section */}

@@ -7,6 +7,7 @@ import { createRef } from 'react';
 import { render, fireEvent } from '@testing-library/react';
 
 vi.mock('../../../../../renderer/utils/shortcutFormatter', () => ({
+	formatKey: (key: string) => key,
 	formatShortcutKeys: (keys: string[]) => keys.join('+'),
 }));
 
@@ -144,6 +145,8 @@ describe('ProjectsTab', () => {
 
 	it('renders the shortcut hint in the footer', () => {
 		const { getByText } = render(<ProjectsTab {...baseProps()} />);
-		expect(getByText(/Meta\+Shift\[\] tabs/)).toBeTruthy();
+		expect(getByText('tabs').closest('[data-shortcut-hint]')).toHaveTextContent(
+			'MetaShift[ / ]tabs'
+		);
 	});
 });

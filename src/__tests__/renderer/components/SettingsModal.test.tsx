@@ -50,6 +50,7 @@ vi.mock('../../../renderer/contexts/LayerStackContext', () => ({
 
 // Mock formatShortcutKeys
 vi.mock('../../../renderer/utils/shortcutFormatter', () => ({
+	formatKey: (key: string) => key,
 	formatShortcutKeys: vi.fn((keys: string[]) => keys.join('+')),
 	isMacOS: vi.fn(() => false), // Test environment is not Mac
 	formatMetaKey: vi.fn(() => 'Ctrl'),
@@ -69,6 +70,7 @@ vi.mock('../../../renderer/utils/jumpHighlight', async (importOriginal) => {
 	return { ...actual, jumpToElement: vi.fn(actual.jumpToElement) };
 });
 import { jumpToElement } from '../../../renderer/utils/jumpHighlight';
+import { getChord } from '../../helpers/shortcutChord';
 
 vi.mock('../../../renderer/components/AICommandsPanel', () => ({
 	AICommandsPanel: ({ theme }: { theme: Theme }) => (
@@ -1321,7 +1323,7 @@ describe('SettingsModal', () => {
 				await vi.advanceTimersByTimeAsync(100);
 			});
 
-			const shortcutButton = screen.getByText('Meta+n');
+			const shortcutButton = getChord(['Meta', 'n']).closest('button')!;
 			fireEvent.click(shortcutButton);
 
 			expect(screen.getByText('Press keys...')).toBeInTheDocument();
@@ -1336,7 +1338,7 @@ describe('SettingsModal', () => {
 			});
 
 			// Click to enter recording mode
-			const shortcutButton = screen.getByText('Meta+n');
+			const shortcutButton = getChord(['Meta', 'n']).closest('button')!;
 			fireEvent.click(shortcutButton);
 
 			// Press new key combination
@@ -1362,7 +1364,7 @@ describe('SettingsModal', () => {
 			});
 
 			// Click to enter recording mode
-			const shortcutButton = screen.getByText('Meta+n');
+			const shortcutButton = getChord(['Meta', 'n']).closest('button')!;
 			fireEvent.click(shortcutButton);
 
 			expect(screen.getByText('Press keys...')).toBeInTheDocument();
@@ -1376,7 +1378,7 @@ describe('SettingsModal', () => {
 
 			// Should exit recording mode without calling setShortcuts
 			expect(mockSetShortcuts).not.toHaveBeenCalled();
-			expect(screen.getByText('Meta+n')).toBeInTheDocument();
+			expect(getChord(['Meta', 'n'])).toBeInTheDocument();
 		});
 	});
 
@@ -1901,7 +1903,7 @@ describe('SettingsModal', () => {
 			});
 
 			// Enter recording mode (this triggers onRecordingChange(true) on the shell's ref)
-			const shortcutButton = screen.getByText('Meta+n');
+			const shortcutButton = getChord(['Meta', 'n']).closest('button')!;
 			fireEvent.click(shortcutButton);
 
 			expect(screen.getByText('Press keys...')).toBeInTheDocument();
@@ -2110,7 +2112,7 @@ describe('SettingsModal', () => {
 			});
 
 			// Click to enter recording mode
-			const shortcutButton = screen.getByText('Meta+n');
+			const shortcutButton = getChord(['Meta', 'n']).closest('button')!;
 			fireEvent.click(shortcutButton);
 
 			// Press Ctrl+k combination
@@ -2137,7 +2139,7 @@ describe('SettingsModal', () => {
 			});
 
 			// Click to enter recording mode
-			const shortcutButton = screen.getByText('Meta+n');
+			const shortcutButton = getChord(['Meta', 'n']).closest('button')!;
 			fireEvent.click(shortcutButton);
 
 			// Press Alt+k combination
@@ -2164,7 +2166,7 @@ describe('SettingsModal', () => {
 			});
 
 			// Click to enter recording mode
-			const shortcutButton = screen.getByText('Meta+n');
+			const shortcutButton = getChord(['Meta', 'n']).closest('button')!;
 			fireEvent.click(shortcutButton);
 
 			// Press Shift+k combination
@@ -2191,7 +2193,7 @@ describe('SettingsModal', () => {
 			});
 
 			// Click to enter recording mode
-			const shortcutButton = screen.getByText('Meta+n');
+			const shortcutButton = getChord(['Meta', 'n']).closest('button')!;
 			fireEvent.click(shortcutButton);
 
 			// Press just Control key

@@ -17,7 +17,7 @@ import { useResizableModal } from '../hooks/ui/useResizableModal';
 import { useListNavigation } from '../hooks';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { getContextColor } from '../utils/theme';
-import { formatShortcutKeys } from '../utils/shortcutFormatter';
+import { formatMetaKey } from '../utils/shortcutFormatter';
 import { formatTokensCompact, formatRelativeTime, formatCost } from '../utils/formatters';
 import {
 	calculateContextDisplay,
@@ -35,6 +35,8 @@ import { ResizeHandles } from './ui/ResizeHandles';
 import { EscCloseButton } from './ui/EscCloseButton';
 import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import { getTabKindColor } from './TabBar/tabBarUtils';
+import { ShortcutHint } from './ui/ShortcutHint';
+import { KeycapLegend } from './ui/Keycap';
 
 /** Normalize a project path for comparison (strip trailing slashes) */
 function normalizePath(p: string): string {
@@ -825,14 +827,7 @@ export function TabSwitcherModal({
 						onKeyDown={handleKeyDown}
 					/>
 					<div className="flex items-center gap-2">
-						{shortcut && !phone && (
-							<span
-								className="text-xs font-mono opacity-60"
-								style={{ color: theme.colors.textDim }}
-							>
-								{formatShortcutKeys(shortcut.keys)}
-							</span>
-						)}
+						{shortcut && !phone && <ShortcutHint theme={theme} keys={shortcut.keys} />}
 						<EscCloseButton theme={theme} onClose={onClose} />
 					</div>
 				</div>
@@ -1387,7 +1382,14 @@ export function TabSwitcherModal({
 							{filteredItems.length}{' '}
 							{viewMode === 'open' ? 'tabs' : viewMode === 'starred' ? 'starred' : 'sessions'}
 						</span>
-						<span>{`↑↓ navigate • Enter select • ${formatShortcutKeys(['Meta'])}1-9 quick select`}</span>
+						<KeycapLegend
+							theme={theme}
+							items={[
+								{ keys: ['↑', '↓'], label: 'navigate' },
+								{ keys: ['↩'], label: 'select' },
+								{ keys: [formatMetaKey(), '1-9'], label: 'quick select' },
+							]}
+						/>
 					</div>
 				)}
 			</div>

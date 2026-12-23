@@ -21,7 +21,7 @@ import { useFocusOnMount } from '../hooks/utils/useFocusAfterRender';
 import { useResizableModal } from '../hooks/ui/useResizableModal';
 import { useDebouncedValue } from '../hooks/utils/useThrottle';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
-import { formatShortcutKeys } from '../utils/shortcutFormatter';
+import { formatMetaKey } from '../utils/shortcutFormatter';
 import { isAbsolutePath, getBasename, formatNumber } from '../../shared/formatters';
 import {
 	FILE_CATEGORIES,
@@ -34,6 +34,8 @@ import {
 import { getMediaKind } from '../../shared/mediaTypes';
 import { ResizeHandles } from './ui/ResizeHandles';
 import { EscCloseButton } from './ui/EscCloseButton';
+import { ShortcutHint } from './ui/ShortcutHint';
+import { KeycapLegend } from './ui/Keycap';
 
 /** Flattened file item for the search list */
 export interface FlatFileItem {
@@ -425,14 +427,7 @@ export function FileSearchModal({
 						onKeyDown={handleKeyDown}
 					/>
 					<div className="flex items-center gap-2">
-						{shortcut && (
-							<span
-								className="text-xs font-mono opacity-60"
-								style={{ color: theme.colors.textDim }}
-							>
-								{formatShortcutKeys(shortcut.keys)}
-							</span>
-						)}
+						{shortcut && <ShortcutHint theme={theme} keys={shortcut.keys} />}
 						<EscCloseButton theme={theme} onClose={onClose} />
 					</div>
 				</div>
@@ -637,7 +632,14 @@ export function FileSearchModal({
 					) : (
 						<>
 							<span>{filteredFiles.length} files</span>
-							<span data-shortcut-hint="">{`↑↓ navigate • Enter select • ${formatShortcutKeys(['Meta'])}1-9 quick select`}</span>
+							<KeycapLegend
+								theme={theme}
+								items={[
+									{ keys: ['↑', '↓'], label: 'navigate' },
+									{ keys: ['↩'], label: 'select' },
+									{ keys: [formatMetaKey(), '1-9'], label: 'quick select' },
+								]}
+							/>
 						</>
 					)}
 				</div>

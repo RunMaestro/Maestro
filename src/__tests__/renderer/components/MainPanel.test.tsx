@@ -269,6 +269,7 @@ vi.mock('../../../renderer/utils/tabHelpers', async (importOriginal) => {
 
 // Mock shortcut formatter
 vi.mock('../../../renderer/utils/shortcutFormatter', () => ({
+	formatKey: (key: string) => key,
 	formatShortcutKeys: vi.fn((keys: string[]) => keys?.join('+') || ''),
 	isMacOS: vi.fn(() => false),
 }));

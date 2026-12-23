@@ -17,8 +17,10 @@ import { ShortcutsTab } from '../../../../../renderer/components/Settings/tabs/S
 import type { Shortcut } from '../../../../../renderer/types';
 
 import { mockTheme } from '../../../../helpers/mockTheme';
+import { getChord } from '../../../../helpers/shortcutChord';
 // Mock formatShortcutKeys
 vi.mock('../../../../../renderer/utils/shortcutFormatter', () => ({
+	formatKey: (key: string) => key,
 	formatShortcutKeys: vi.fn((keys: string[]) => keys.join('+')),
 }));
 
@@ -122,7 +124,7 @@ describe('ShortcutsTab', () => {
 			await vi.advanceTimersByTimeAsync(100);
 		});
 
-		const shortcutButton = screen.getByText('Meta+n');
+		const shortcutButton = getChord(['Meta', 'n']).closest('button')!;
 		fireEvent.click(shortcutButton);
 
 		expect(screen.getByText('Press keys...')).toBeInTheDocument();
@@ -136,7 +138,7 @@ describe('ShortcutsTab', () => {
 		});
 
 		// Click to enter recording mode
-		const shortcutButton = screen.getByText('Meta+n');
+		const shortcutButton = getChord(['Meta', 'n']).closest('button')!;
 		fireEvent.click(shortcutButton);
 
 		// Press new key combination
@@ -161,7 +163,7 @@ describe('ShortcutsTab', () => {
 		});
 
 		// Click to enter recording mode
-		const shortcutButton = screen.getByText('Meta+n');
+		const shortcutButton = getChord(['Meta', 'n']).closest('button')!;
 		fireEvent.click(shortcutButton);
 
 		expect(screen.getByText('Press keys...')).toBeInTheDocument();
@@ -175,7 +177,7 @@ describe('ShortcutsTab', () => {
 
 		// Should exit recording mode without calling setShortcuts
 		expect(mockSetShortcuts).not.toHaveBeenCalled();
-		expect(screen.getByText('Meta+n')).toBeInTheDocument();
+		expect(getChord(['Meta', 'n'])).toBeInTheDocument();
 	});
 
 	it('should call onRecordingChange when recording starts and stops', async () => {
@@ -191,7 +193,7 @@ describe('ShortcutsTab', () => {
 		onRecordingChange.mockClear();
 
 		// Click to enter recording mode
-		const shortcutButton = screen.getByText('Meta+n');
+		const shortcutButton = getChord(['Meta', 'n']).closest('button')!;
 		fireEvent.click(shortcutButton);
 
 		expect(onRecordingChange).toHaveBeenCalledWith(true);
@@ -236,7 +238,7 @@ describe('ShortcutsTab', () => {
 		});
 
 		// Click to enter recording mode
-		const shortcutButton = screen.getByText('Meta+n');
+		const shortcutButton = getChord(['Meta', 'n']).closest('button')!;
 		fireEvent.click(shortcutButton);
 
 		// Press Alt+L (which on macOS produces ¬)
@@ -261,7 +263,7 @@ describe('ShortcutsTab', () => {
 			await vi.advanceTimersByTimeAsync(100);
 		});
 
-		const shortcutButton = screen.getByText('Meta+n');
+		const shortcutButton = getChord(['Meta', 'n']).closest('button')!;
 		fireEvent.click(shortcutButton);
 
 		fireEvent.keyDown(shortcutButton, {
@@ -287,7 +289,7 @@ describe('ShortcutsTab', () => {
 		});
 
 		// Click the tab shortcut button to enter recording mode
-		const sendButton = screen.getByText('Enter');
+		const sendButton = getChord(['Enter']).closest('button')!;
 		fireEvent.click(sendButton);
 
 		// Press new key combination
@@ -308,7 +310,7 @@ describe('ShortcutsTab', () => {
 			await vi.advanceTimersByTimeAsync(100);
 		});
 
-		const shortcutButton = screen.getByText('Meta+n');
+		const shortcutButton = getChord(['Meta', 'n']).closest('button')!;
 		fireEvent.click(shortcutButton);
 
 		fireEvent.keyDown(shortcutButton, {
@@ -331,7 +333,7 @@ describe('ShortcutsTab', () => {
 			await vi.advanceTimersByTimeAsync(100);
 		});
 
-		const shortcutButton = screen.getByText('Meta+n');
+		const shortcutButton = getChord(['Meta', 'n']).closest('button')!;
 		fireEvent.click(shortcutButton);
 
 		fireEvent.keyDown(shortcutButton, {
@@ -354,7 +356,7 @@ describe('ShortcutsTab', () => {
 			await vi.advanceTimersByTimeAsync(100);
 		});
 
-		const shortcutButton = screen.getByText('Meta+n');
+		const shortcutButton = getChord(['Meta', 'n']).closest('button')!;
 		fireEvent.click(shortcutButton);
 
 		fireEvent.keyDown(shortcutButton, {
@@ -378,7 +380,7 @@ describe('ShortcutsTab', () => {
 			await vi.advanceTimersByTimeAsync(100);
 		});
 
-		const shortcutButton = screen.getByText('Meta+n');
+		const shortcutButton = getChord(['Meta', 'n']).closest('button')!;
 		fireEvent.click(shortcutButton);
 
 		// Press just the Meta key (no main key)
@@ -401,7 +403,7 @@ describe('ShortcutsTab', () => {
 			await vi.advanceTimersByTimeAsync(100);
 		});
 
-		const shortcutButton = screen.getByText('Meta+n');
+		const shortcutButton = getChord(['Meta', 'n']).closest('button')!;
 		fireEvent.click(shortcutButton);
 
 		fireEvent.keyDown(shortcutButton, {
@@ -511,7 +513,7 @@ describe('ShortcutsTab', () => {
 			await vi.advanceTimersByTimeAsync(100);
 		});
 
-		const shortcutButton = screen.getByText('Meta+n');
+		const shortcutButton = getChord(['Meta', 'n']).closest('button')!;
 		fireEvent.click(shortcutButton);
 		fireEvent.keyDown(shortcutButton, { key: 'Backspace' });
 
@@ -528,7 +530,7 @@ describe('ShortcutsTab', () => {
 			await vi.advanceTimersByTimeAsync(100);
 		});
 
-		const shortcutButton = screen.getByText('Meta+n');
+		const shortcutButton = getChord(['Meta', 'n']).closest('button')!;
 		fireEvent.click(shortcutButton);
 		fireEvent.keyDown(shortcutButton, { key: 'Backspace', metaKey: true });
 

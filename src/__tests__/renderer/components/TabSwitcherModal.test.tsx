@@ -16,7 +16,6 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { logger } from '../../../renderer/utils/logger';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { TabSwitcherModal } from '../../../renderer/components/TabSwitcherModal';
-import { formatShortcutKeys } from '../../../renderer/utils/shortcutFormatter';
 import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
 import type { Theme, AITab } from '../../../renderer/types';
 
@@ -39,6 +38,7 @@ vi.mock('../../../renderer/hooks/ui/useViewportBreakpoint', async (importOrigina
 	usePhoneLayout: vi.fn(() => false),
 }));
 import { usePhoneLayout } from '../../../renderer/hooks/ui/useViewportBreakpoint';
+import { getChord } from '../../helpers/shortcutChord';
 const mockedUsePhoneLayout = vi.mocked(usePhoneLayout);
 
 // Live wizard activity comes from InlineWizardProvider, which wraps this modal in the app
@@ -738,7 +738,7 @@ describe('TabSwitcherModal', () => {
 
 			expect(screen.getByText(/Open Tabs/)).toBeInTheDocument();
 			expect(screen.getByText(/All Named/)).toBeInTheDocument();
-			expect(screen.getByText(/↑↓ navigate • Enter select/)).toBeInTheDocument();
+			expect(screen.getByText('navigate')).toBeInTheDocument();
 		});
 
 		it('renders footer with navigation hints', () => {
@@ -757,11 +757,10 @@ describe('TabSwitcherModal', () => {
 			);
 
 			expect(screen.getByText('2 tabs')).toBeInTheDocument();
-			expect(
-				screen.getByText(
-					`↑↓ navigate • Enter select • ${formatShortcutKeys(['Meta'])}1-9 quick select`
-				)
-			).toBeInTheDocument();
+			for (const label of ['navigate', 'select', 'quick select']) {
+				expect(screen.getByText(label)).toBeInTheDocument();
+			}
+			expect(screen.getByText('1-9').tagName).toBe('KBD');
 		});
 
 		it('renders shortcut hint when provided', () => {
@@ -780,7 +779,7 @@ describe('TabSwitcherModal', () => {
 				/>
 			);
 
-			expect(screen.getByText(formatShortcutKeys(['Meta', 'T']))).toBeInTheDocument();
+			expect(getChord(['Meta', 'T'])).toBeInTheDocument();
 		});
 
 		it('renders empty state for no tabs', () => {

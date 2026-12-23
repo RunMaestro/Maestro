@@ -2,13 +2,12 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { ModelEffortPills } from '../../../../../renderer/components/InputArea/components/ModelEffortPills';
 import { inputAreaTheme } from '../_fixtures';
-import { formatShortcutKeys } from '../../../../../renderer/utils/shortcutFormatter';
+import { getChord } from '../../../../helpers/shortcutChord';
 
 // Formatted through the real formatter rather than spelled out: the chord
 // renders as '⌘X' on macOS and 'Ctrl+X' elsewhere, and hardcoding either makes
 // the test pass on one platform's CI and fail on the other's.
 const HINT_KEYS = ['Meta', 'x'];
-const HINT_TEXT = `Try: ${formatShortcutKeys(HINT_KEYS)}`;
 
 describe('ModelEffortPills', () => {
 	function renderPills(overrides = {}) {
@@ -91,11 +90,11 @@ describe('ModelEffortPills', () => {
 	describe('shortcut hint header', () => {
 		it('renders the hint at the top of both menus when one is supplied', () => {
 			const { unmount } = renderPills({ modelMenuOpen: true, shortcutKeys: HINT_KEYS });
-			expect(screen.getByText(HINT_TEXT)).toBeInTheDocument();
+			expect(getChord(HINT_KEYS)).toBeInTheDocument();
 			unmount();
 
 			renderPills({ effortMenuOpen: true, shortcutKeys: HINT_KEYS });
-			expect(screen.getByText(HINT_TEXT)).toBeInTheDocument();
+			expect(getChord(HINT_KEYS)).toBeInTheDocument();
 		});
 
 		it('renders no header when no hint is supplied', () => {
@@ -109,7 +108,7 @@ describe('ModelEffortPills', () => {
 		it('is not focusable and is not one of the menu buttons', () => {
 			renderPills({ modelMenuOpen: true, shortcutKeys: HINT_KEYS });
 
-			const hint = screen.getByText(HINT_TEXT);
+			const hint = getChord(HINT_KEYS);
 			expect(hint.tagName).not.toBe('BUTTON');
 			expect(hint.closest('button')).toBeNull();
 			expect(hint).not.toHaveAttribute('tabindex');
@@ -135,7 +134,7 @@ describe('ModelEffortPills', () => {
 			expect(onRefreshModels).toHaveBeenCalledTimes(1);
 			// The point of refreshing is to see the new model in this same list.
 			expect(setModelMenuOpen).not.toHaveBeenCalled();
-			expect(screen.getByText(HINT_TEXT)).toBeInTheDocument();
+			expect(getChord(HINT_KEYS)).toBeInTheDocument();
 		});
 
 		it('is offered even where no shortcut hint is shown', () => {

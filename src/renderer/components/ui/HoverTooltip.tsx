@@ -14,12 +14,13 @@ import { useState, useRef, useLayoutEffect, type ReactNode, type CSSProperties }
 import { createPortal } from 'react-dom';
 import type { Theme } from '../../types';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import { ShortcutKeys } from './ShortcutKeys';
 
 export interface HoverTooltipProps {
 	/** Main label rendered in the tooltip. */
 	label: ReactNode;
-	/** Optional shortcut hint rendered in muted text after the label. */
-	shortcut?: string;
+	/** Chord drawn as key caps after the label, e.g. `['Meta', 's']`. */
+	shortcut?: string[];
 	/** Single trigger element (button, link, etc.). */
 	children: ReactNode;
 	theme: Theme;
@@ -85,6 +86,9 @@ export function HoverTooltip({
 	openOnFocus = false,
 	tooltipId,
 }: HoverTooltipProps) {
+	// Callers pass the chord as an array literal, so the measuring effect keys
+	// on its contents rather than on a new identity every render.
+	const shortcutId = shortcut?.join('+');
 	const triggerRef = useRef<HTMLSpanElement>(null);
 	const tooltipRef = useRef<HTMLDivElement>(null);
 	const [open, setOpen] = useState(false);
@@ -142,7 +146,7 @@ export function HoverTooltip({
 		if (left < VIEWPORT_MARGIN) left = VIEWPORT_MARGIN;
 
 		setPos({ left, top });
-	}, [open, label, shortcut, placement, maxWidth]);
+	}, [open, label, shortcutId, placement, maxWidth]);
 
 	if (disabled || !label) {
 		return <>{children}</>;
@@ -189,11 +193,7 @@ export function HoverTooltip({
 						}}
 					>
 						<span>{label}</span>
-						{shortcut && (
-							<span className="opacity-60" style={{ color: theme.colors.textDim }}>
-								{shortcut}
-							</span>
-						)}
+						{shortcut && <ShortcutKeys theme={theme} keys={shortcut} size="sm" />}
 					</div>,
 					portalTarget
 				)}

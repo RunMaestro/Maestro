@@ -15,13 +15,13 @@ import {
 } from 'lucide-react';
 import { GhostIconButton } from './ui/GhostIconButton';
 import type { Theme, Shortcut } from '../types';
-import { formatShortcutKeys } from '../utils/shortcutFormatter';
 import { useClickOutside } from '../hooks';
 import { WelcomeContent } from './WelcomeContent';
 import { buildMaestroUrl } from '../utils/buildMaestroUrl';
 import { openUrl } from '../utils/openUrl';
 import { PluginUiItemsSlot } from './plugins/PluginUiItemsSlot';
 import { elevatedSurfaceStyle } from '../utils/elevatedSurface';
+import { ShortcutHint } from './ui/ShortcutHint';
 
 interface EmptyStateViewProps {
 	theme: Theme;
@@ -94,7 +94,7 @@ export function EmptyStateView({
 					{/* Menu Overlay */}
 					{menuOpen && (
 						<div
-							className="absolute top-full right-0 mt-2 w-72 rounded-lg z-50 overflow-hidden"
+							className="absolute top-full right-0 mt-2 w-[22rem] rounded-lg z-50 overflow-hidden"
 							style={{
 								...elevatedSurfaceStyle(theme),
 							}}
@@ -116,15 +116,7 @@ export function EmptyStateView({
 											Get started with AI
 										</div>
 									</div>
-									<span
-										className="text-xs font-mono px-1.5 py-0.5 rounded"
-										style={{
-											backgroundColor: theme.colors.bgActivity,
-											color: theme.colors.textDim,
-										}}
-									>
-										{shortcuts.openWizard ? formatShortcutKeys(shortcuts.openWizard.keys) : '⇧⌘N'}
-									</span>
+									<ShortcutHint theme={theme} keys={shortcuts.openWizard?.keys ?? []} size="md" />
 								</button>
 
 								{onStartTour && (
@@ -162,15 +154,7 @@ export function EmptyStateView({
 											Settings
 										</div>
 									</div>
-									<span
-										className="text-xs font-mono px-1.5 py-0.5 rounded"
-										style={{
-											backgroundColor: theme.colors.bgActivity,
-											color: theme.colors.textDim,
-										}}
-									>
-										{shortcuts.settings ? formatShortcutKeys(shortcuts.settings.keys) : '⌘,'}
-									</span>
+									<ShortcutHint theme={theme} keys={shortcuts.settings?.keys ?? []} size="md" />
 								</button>
 
 								<button
@@ -186,15 +170,7 @@ export function EmptyStateView({
 											Keyboard Shortcuts
 										</div>
 									</div>
-									<span
-										className="text-xs font-mono px-1.5 py-0.5 rounded"
-										style={{
-											backgroundColor: theme.colors.bgActivity,
-											color: theme.colors.textDim,
-										}}
-									>
-										{shortcuts.help ? formatShortcutKeys(shortcuts.help.keys) : '?'}
-									</span>
+									<ShortcutHint theme={theme} keys={shortcuts.help?.keys ?? []} size="md" />
 								</button>
 
 								<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />

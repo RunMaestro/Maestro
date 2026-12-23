@@ -46,7 +46,6 @@ import {
 } from './useAnnotatorState';
 import { ANNOTATOR_PALETTE, paletteHotkeyIndex } from './annotatorConstants';
 import { isAnnotatorTextEntry } from './annotatorKeyboard';
-import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 
 interface AnnotatorToolbarProps {
@@ -242,7 +241,7 @@ export const AnnotatorToolbar = memo(function AnnotatorToolbar({
 		const fillable = isFillableShapeTool(value);
 		const fullLabel = fillable ? `${label} (${shapeFilled ? 'filled' : 'border'})` : label;
 		return (
-			<HoverTooltip label={fullLabel} shortcut={shortcut} theme={theme} placement="left">
+			<HoverTooltip label={fullLabel} shortcut={[shortcut]} theme={theme} placement="left">
 				<GhostIconButton
 					onClick={() => activateTool(value)}
 					ariaLabel={label}
@@ -325,7 +324,7 @@ export const AnnotatorToolbar = memo(function AnnotatorToolbar({
 			    the toolbar the rest of the time. Always enabled: the crop tool opens
 			    on an inset default frame, so there is always something to apply. */}
 			{tool === 'crop' && (
-				<HoverTooltip label="Apply crop" shortcut="Enter" theme={theme} placement="left">
+				<HoverTooltip label="Apply crop" shortcut={['Enter']} theme={theme} placement="left">
 					<GhostIconButton
 						onClick={() => void onApplyCrop()}
 						ariaLabel="Apply crop"
@@ -340,12 +339,7 @@ export const AnnotatorToolbar = memo(function AnnotatorToolbar({
 
 			{divider}
 
-			<HoverTooltip
-				label="Undo"
-				shortcut={formatShortcutKeys(['Meta', 'z'], '')}
-				theme={theme}
-				placement="left"
-			>
+			<HoverTooltip label="Undo" shortcut={['Meta', 'z']} theme={theme} placement="left">
 				<GhostIconButton
 					onClick={undo}
 					ariaLabel="Undo"
@@ -418,7 +412,7 @@ export const AnnotatorToolbar = memo(function AnnotatorToolbar({
 			<div ref={colorWrapRef} style={{ position: 'relative' }}>
 				<HoverTooltip
 					label="Color"
-					shortcut="1-8"
+					shortcut={['1-8']}
 					theme={theme}
 					placement="left"
 					disabled={colorPickerOpen}
@@ -502,12 +496,7 @@ export const AnnotatorToolbar = memo(function AnnotatorToolbar({
 				</GhostIconButton>
 			</HoverTooltip>
 
-			<HoverTooltip
-				label="Copy"
-				shortcut={formatShortcutKeys(['Meta', 'c'], '')}
-				theme={theme}
-				placement="left"
-			>
+			<HoverTooltip label="Copy" shortcut={['Meta', 'c']} theme={theme} placement="left">
 				<GhostIconButton
 					onClick={() => void handleCopy()}
 					ariaLabel="Copy to clipboard"
@@ -518,12 +507,7 @@ export const AnnotatorToolbar = memo(function AnnotatorToolbar({
 				</GhostIconButton>
 			</HoverTooltip>
 
-			<HoverTooltip
-				label="Save"
-				shortcut={formatShortcutKeys(['Meta', 's'], '')}
-				theme={theme}
-				placement="left"
-			>
+			<HoverTooltip label="Save" shortcut={['Meta', 's']} theme={theme} placement="left">
 				<GhostIconButton
 					onClick={handleSave}
 					ariaLabel="Save"
@@ -534,7 +518,7 @@ export const AnnotatorToolbar = memo(function AnnotatorToolbar({
 				</GhostIconButton>
 			</HoverTooltip>
 
-			<HoverTooltip label="Cancel" shortcut="Esc" theme={theme} placement="left">
+			<HoverTooltip label="Cancel" shortcut={['Esc']} theme={theme} placement="left">
 				<GhostIconButton
 					onClick={onCancel}
 					ariaLabel="Cancel"
