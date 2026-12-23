@@ -738,7 +738,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 		// each item on what it was queued with. Falls back to the live values only
 		// for items queued before the capture existed.
 		const settings = codifyQueuedTurnSettings(item, targetTab, session);
-		const { turnModel, turnEffort } = settings;
+		const { turnModel, turnEffort, turnCyberAccessProgram } = settings;
 		updateSessionWith(sessionId, (s) => ({
 			...s,
 			aiTabs: s.aiTabs.map((tab) => (tab.id === translationTabId ? { ...tab, ...settings } : tab)),
@@ -1022,7 +1022,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 						effort: turnEffort,
 						runOn: settings.turnRunOnTarget,
 					}),
-					sessionCyberAccessProgram: session.cyberAccessProgram,
+					sessionCyberAccessProgram: turnCyberAccessProgram,
 					sessionCustomContextWindow: session.customContextWindow,
 					sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 					// A turn another agent delegated runs in the chain that agent
@@ -1281,7 +1281,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 							effort: turnEffort,
 							runOn: settings.turnRunOnTarget,
 						}),
-						sessionCyberAccessProgram: session.cyberAccessProgram,
+						sessionCyberAccessProgram: turnCyberAccessProgram,
 						sessionCustomContextWindow: session.customContextWindow,
 						sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 						...(item.consultChain ? { consultChain: item.consultChain } : {}),

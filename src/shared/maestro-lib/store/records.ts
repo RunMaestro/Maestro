@@ -18,6 +18,7 @@
  */
 
 import type { NativeSessionBinding, ProviderTabSession } from '../agents/providerSwap';
+import type { CodexCyberAccessProgram } from '../../codexCyberAccess';
 
 /** Keys a record carries that this build does not name. Kept, never dropped. */
 export interface UnknownFields {
@@ -86,6 +87,8 @@ export interface AITabRecord extends UnknownFields {
 	customEffort?: string;
 	/** Explicit harness pin. Absent follows the agent default; unknown ids survive reads. */
 	tabProvider?: string;
+	/** Codex only: the Cyber Access Program (Daybreak). A tab's own value wins over its agent's. */
+	cyberAccessProgram?: CodexCyberAccessProgram;
 	/** Composer chips: what a turn sent from this tab saves, shows, and allows. */
 	saveToHistory?: boolean;
 	showThinking?: string;
@@ -148,6 +151,8 @@ export interface AgentRecord extends UnknownFields {
 	unifiedTabOrder?: TabRefRecord[];
 	customModel?: string;
 	customEffort?: string;
+	/** Codex only: the Cyber Access Program (Daybreak). A tab's own value wins over its agent's. */
+	cyberAccessProgram?: CodexCyberAccessProgram;
 	/** Where the agent runs; the same directory as `cwd` and `projectRoot` unless a record was hand-edited. */
 	fullPath?: string;
 	shellCwd?: string;

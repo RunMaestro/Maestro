@@ -6,6 +6,7 @@ import { Argument, Command, InvalidArgumentError, Option } from 'commander';
 import { asThinkingMode, type ThinkingMode } from '../shared/types';
 import { BROWSER_VIEWPORT_PRESETS } from '../shared/browserViewport';
 import { parseCliBool, parseCliPort, parseCliSeconds, isInheritValue } from './utils/parse';
+import { parseCodexCyberAccessInput } from '../shared/codexCyberAccess';
 import {
 	DEFAULT_CHAT_SHELL_TAIL_LINES,
 	DEFAULT_CHAT_SHELL_WAIT_SECONDS,
@@ -779,6 +780,8 @@ registerSubcommands(program, {
 			'--no-synopsis': 'Skip the synopsis turn; the History entry carries the response instead',
 			'--json': ALWAYS_JSON_DESC,
 			'--effort <level>': 'peer:agent only: the effort for this one turn, your own choice',
+			'--cyber-access-program <program>':
+				'peer:agent only, Codex: the Cyber Access Program for this one turn: standard (Daybreak off) | daybreak_blue | daybreak_red',
 		},
 		send,
 	],
@@ -801,6 +804,8 @@ registerSubcommands(program, {
 			'--queue':
 				'If the target tab is busy, queue the prompt into the execution queue (FIFO) instead of rejecting it; an idle target tab dispatches immediately, even while another tab of the agent is working. Cannot be combined with --new-tab or --force. Returns the queue position.',
 			'--wait': 'Alias for --queue',
+			'--if-last-message <message-id>':
+				"Deliver only if this is still the tab's last message (the last `id` from `session show <tab-id> --json`) and no turn is running. Otherwise nothing is sent and the code is LAST_MESSAGE_CHANGED. Requires --tab; cannot be combined with --new-tab, --queue, --held, --force or --shell. Not available for a hosted agent (UNSUPPORTED).",
 			'--routing <mode>':
 				"How the message's @mentions run, like the composer's routing strip: parallel (both answer, this agent waits for the reply), consult-first (the mentioned agent answers first), handoff (this agent's answer is sent on), or only (just the mentioned agents answer). Overrides what the wording implies. Requires an @mention of another agent in the message; read it back with `queue list`.",
 			'--held':
@@ -3574,7 +3579,7 @@ registerSubcommands(
 				tabCmd.tabSaveToHistory(tabId, tabBoolArg(bool, 'save-to-history'), options),
 		],
 		'show <tab-id>': [
-			"Show one tab's settings (model, effort, thinking, access, history)",
+			"Show one tab's settings (model, effort, cyber access, thinking, access, history)",
 			(tabId, options) => tabCmd.tabShow(tabId, options),
 		],
 		'thinking <tab-id> <mode>': [
@@ -3611,6 +3616,19 @@ registerSubcommands(
 			(tabId, level, options) =>
 				tabCmd.tabEffort(tabId, isInheritValue(level) ? null : level, options),
 		],
+		'cyber-access <tab-id> <program>': [
+			'Override the Codex Cyber Access Program for this tab: standard (Daybreak off) | daybreak_blue | daybreak_red ("inherit" clears it)',
+			(tabId, value, options) => {
+				const program = isInheritValue(value) ? null : parseCodexCyberAccessInput(value);
+				if (program === undefined) {
+					console.error(
+						`Invalid program "${value}". Use standard, daybreak_blue, daybreak_red, or inherit.`
+					);
+					process.exit(1);
+				}
+				return tabCmd.tabCyberAccess(tabId, program, options);
+			},
+		],
 		'enter-to-send <tab-id> <bool>': [
 			'Per-tab send key: true = Enter, false = Cmd+Enter, "inherit" = global setting',
 			(tabId, bool, options) =>
@@ -3640,6 +3658,13 @@ registerSubcommands(
 	},
 	{ json: true }
 );
+
+// Refresh Session from Disk belongs to Native Workbench (Encore-gated).
+tabTargetOptions(
+	encoreCommand(tab, 'refresh <tab-id>', 'ompWorkbench', encoreFlags).description(
+		'Reload a tab from its provider session on disk, after turns that ran outside Maestro (Refresh Session from Disk)'
+	)
+).action((tabId, options) => tabCmd.tabRefresh(tabId, options));
 
 registerSubcommands(
 	tab,

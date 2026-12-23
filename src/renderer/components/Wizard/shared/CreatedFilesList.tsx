@@ -32,7 +32,7 @@ function CreatedFileEntry({
 		>
 			<button
 				onClick={onToggle}
-				className="w-full px-4 py-2.5 flex items-center justify-between text-sm text-left hover:opacity-80 transition-opacity"
+				className="card-button w-full px-4 py-2.5 flex items-center justify-between text-sm text-left hover:opacity-80 transition-opacity"
 				style={{ backgroundColor: isExpanded ? `${theme.colors.accent}10` : 'transparent' }}
 			>
 				<div className="flex items-center gap-2 min-w-0">

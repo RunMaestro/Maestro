@@ -2185,13 +2185,13 @@ describe('runAgentTurn: the Claude token source', () => {
 	});
 });
 
-describe('runAgentTurn: the system prompt file (Windows host)', () => {
-	it('writes it, appends the file argument, and removes it when the turn ends', async () => {
+describe('runAgentTurn: the system prompt file', () => {
+	it('writes it, appends the file argument, keeps the prompt off argv, and removes the file when the turn ends', async () => {
 		const argvOut = outFile('argv');
 		const turn = assembleWithFakeAgent('claude-code', {
 			recording: 'captured-claude-code-normal',
 			hold: true,
-			context: { isWindowsHost: true },
+			text: 'clean up the harness folder',
 			env: { FAKE_AGENT_ARGV_OUT: argvOut },
 		});
 		expect(turn.systemPromptDelivery).toEqual({ via: 'file' });
@@ -2214,6 +2214,8 @@ describe('runAgentTurn: the system prompt file (Windows host)', () => {
 		expect(fs.readFileSync(file, 'utf8')).toBe(turn.systemPrompt);
 		if (process.platform !== 'win32') expect(fs.statSync(file).mode & 0o777).toBe(0o600);
 		expect(argv).not.toContain('--append-system-prompt');
+		// `pkill -f harness`, run by any other agent, must not match this process.
+		expect(argv.join(' ')).not.toContain('harness');
 
 		run.terminate();
 		await run.result;
@@ -2227,7 +2229,6 @@ describe('runAgentTurn: the system prompt file cannot be written', () => {
 		const argvOut = outFile('argv');
 		const turn = assembleWithFakeAgent('claude-code', {
 			recording: 'captured-claude-code-normal',
-			context: { isWindowsHost: true },
 			env: { FAKE_AGENT_ARGV_OUT: argvOut },
 		});
 

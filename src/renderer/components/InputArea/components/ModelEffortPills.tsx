@@ -15,6 +15,13 @@ import { Check, Gauge, RefreshCw, Search, Sparkles } from 'lucide-react';
 import type { Theme } from '../../../types';
 import { ShortcutHint, shortcutSuffix } from '../../ui/ShortcutHint';
 import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
+import {
+	DaybreakModelMark,
+	DaybreakSwitchRow,
+	daybreakNameOpacity,
+} from '../../shared/CodexDaybreak';
+import { useDaybreakSwitch } from '../../../hooks/agent/useCodexDaybreak';
+import type { CodexDaybreakControl } from '../../../../shared/codexCyberAccess';
 import { isImeComposing } from '../../../utils/ime';
 import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
 import { getAgentDisplayName } from '../../../../shared/agentMetadata';
@@ -200,6 +207,11 @@ interface ModelEffortPillsProps {
 	providerShownBeside?: boolean;
 	lastReportedModel?: string;
 	availableModels: string[];
+	/** Codex: the Daybreak switch and per-model support, or null to draw neither. */
+	daybreak?: CodexDaybreakControl | null;
+	onDaybreakChange?: (on: boolean) => void;
+	/** Why some models are missing from the list; drawn under it. */
+	hiddenModelsNote?: string | null;
 	availableEfforts: string[];
 	/**
 	 * What the Auto model choice says for this agent (`useAutoModelChoice`):
@@ -261,6 +273,9 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	providerShownBeside = false,
 	lastReportedModel,
 	availableModels,
+	hiddenModelsNote,
+	daybreak,
+	onDaybreakChange,
 	availableEfforts,
 	autoModelTitle,
 	onModelChange,
@@ -279,6 +294,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	menuAlign,
 }: ModelEffortPillsProps) {
 	const [typedModel, setTypedModel] = useState('');
+	const daybreakSwitch = useDaybreakSwitch(daybreak, currentModel ?? '', onDaybreakChange);
 	const [highlightedModelIdx, setHighlightedModelIdx] = useState(-1);
 	const modelTriggerRef = useRef<HTMLButtonElement>(null);
 	const effortTriggerRef = useRef<HTMLButtonElement>(null);
@@ -401,6 +417,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 		highlightedIdx: highlightedModelIdx,
 		onHighlight: setHighlightedModelIdx,
 		autoModelTitle,
+		daybreak,
 		onProviderModel: chooseProviderModel,
 	};
 	const modelTitle = sourceFixedHere
@@ -496,6 +513,15 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 									model source in Edit Agent &gt; Models.
 								</p>
 							)}
+							{daybreak && (
+								<DaybreakSwitchRow
+									theme={theme}
+									on={daybreak.on}
+									onToggle={daybreakSwitch.toggle}
+									refusal={daybreakSwitch.refusal}
+									className="border-b px-3 py-2"
+								/>
+							)}
 							<div
 								className="border-b px-2.5 py-1.5 flex items-center gap-1.5"
 								style={{ borderColor: theme.colors.border }}
@@ -574,6 +600,15 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 									<ModelMenuRows {...menuRowProps} />
 								)}
 							</div>
+							{hiddenModelsNote && (
+								<p
+									className="border-t px-3 py-1.5 text-2xs"
+									style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
+									data-testid="hidden-models-note"
+								>
+									{hiddenModelsNote}
+								</p>
+							)}
 						</AnchoredDropdownPortal>
 					)}
 				</div>
@@ -707,6 +742,8 @@ interface ModelMenuRowsProps {
 	highlightedIdx: number;
 	onHighlight: (idx: number) => void;
 	autoModelTitle?: string;
+	/** Codex: which provider rows carry a Daybreak mark. */
+	daybreak?: CodexDaybreakControl | null;
 	onProviderModel: (model: string) => void;
 	/** The source models under the provider's, when the menu lists them. */
 	sourceMenu?: ModelSourceMenu & { providerLabel: string; onPicked: () => void };
@@ -727,6 +764,7 @@ function ModelMenuRows({
 	highlightedIdx,
 	onHighlight,
 	autoModelTitle,
+	daybreak,
 	onProviderModel,
 	sourceMenu,
 }: ModelMenuRowsProps) {
@@ -752,6 +790,8 @@ function ModelMenuRows({
 			idx?: number;
 			highlighted?: boolean;
 			wrap?: boolean;
+			opacity?: number;
+			trailing?: ReactNode;
 		}
 	) => (
 		<button
@@ -781,9 +821,11 @@ function ModelMenuRows({
 						? 'min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]'
 						: 'truncate flex-1'
 				}
+				style={{ opacity: extra?.opacity }}
 			>
 				{label}
 			</span>
+			{extra?.trailing}
 		</button>
 	);
 	return (
@@ -801,6 +843,8 @@ function ModelMenuRows({
 						idx,
 						highlighted: idx === highlightedIdx,
 						wrap: studio && chosen,
+						opacity: daybreakNameOpacity(daybreak, model),
+						trailing: <DaybreakModelMark theme={theme} control={daybreak} model={model} />,
 					}
 				);
 			})}

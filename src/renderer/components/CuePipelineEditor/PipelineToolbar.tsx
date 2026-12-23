@@ -134,7 +134,7 @@ export const PipelineToolbar = React.memo(function PipelineToolbar({
 						<button
 							data-testid="pipeline-scope-back"
 							onClick={onReturnToScope}
-							className="flex items-center gap-1 px-2 py-1 rounded text-xs"
+							className="min-w-0 max-w-full flex items-center gap-1 px-2 py-1 rounded text-xs"
 							style={{
 								color: theme.colors.textDim,
 								border: `1px solid ${theme.colors.border}`,
@@ -144,7 +144,7 @@ export const PipelineToolbar = React.memo(function PipelineToolbar({
 						>
 							<ChevronLeft size={12} />
 							<Bot size={12} />
-							{parentScope.sessionName}
+							<span className="truncate">{parentScope.sessionName}</span>
 						</button>
 					)}
 					<PipelineSelector

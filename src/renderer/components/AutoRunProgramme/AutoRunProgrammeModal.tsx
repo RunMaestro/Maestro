@@ -15,6 +15,10 @@
  * finishes while the modal is open joins; the counter grows and the run on
  * screen stays. Escape and the X close the modal and keep the queue.
  *
+ * "Don't show this again" at the foot stops it opening by itself
+ * (`autoRunProgrammeAutoOpen`). The sheet stays up and the same spot then says
+ * where to turn it back on, with a button that does.
+ *
  * Set as the playbill on runmaestro.ai: cream card stock under a status banner
  * (complete, stopped with tasks left, aborted) naming the agent, a mono kicker
  * over the title, a double rule, the running order with leader dots, then the
@@ -50,6 +54,7 @@ import {
 	stepAutoRunReview,
 } from '../../services/autoRunProgramme';
 import { useAutoRunReviewStore } from '../../stores/autoRunReviewStore';
+import { useSettingsStore } from '../../stores/settingsStore';
 import type { Theme } from '../../types';
 import { isTextEntryTarget } from '../../utils/messageScrollNavigation';
 import { GhostIconButton } from '../ui/GhostIconButton';
@@ -85,9 +90,9 @@ const ACTS_ALWAYS_SHOWN = 3;
 /** The stage art strip under the banner; it shrinks to nothing before the acts do. */
 const STAGE_ART_HEIGHT = 64;
 /** Everything on the sheet but the act rows and the notes: banner, art, head, footer, buttons. */
-const SHEET_CHROME_HEIGHT = 570;
+const SHEET_CHROME_HEIGHT = 600;
 /** Smallest sheet: the banner, the head, three acts and the footer still fit. */
-const MIN_SHEET_HEIGHT = 560;
+const MIN_SHEET_HEIGHT = 590;
 /** Room the notes take, estimated before they render: a heading and a few lines per passage. */
 const NOTES_HEADING_HEIGHT = 44;
 const NOTE_PASSAGE_HEIGHT = 122;
@@ -121,8 +126,8 @@ const PAPER_BACKGROUND = [
 	`linear-gradient(90deg, ${C.paper}, ${C.paper} 70%, ${C.paperDeep})`,
 ].join(', ');
 
-/** A small-caps text control on the review strip (Dismiss, Dismiss all). */
-function StripButton({
+/** A small-caps text control on the sheet (Dismiss, Dismiss all, Don't show this again). */
+function TextButton({
 	onClick,
 	children,
 	testId,
@@ -259,19 +264,19 @@ export function AutoRunProgrammeModal({ theme }: AutoRunProgrammeModalProps) {
 									<span />
 								)}
 								<div className="flex items-center gap-4">
-									<StripButton
+									<TextButton
 										onClick={() => dismissAutoRunReview(review.entryId)}
 										testId="auto-run-programme-dismiss"
 									>
 										Dismiss
-									</StripButton>
+									</TextButton>
 									{total > 1 && (
-										<StripButton
+										<TextButton
 											onClick={() => dismissAllAutoRunReviews({ sessionId: review.sessionId })}
 											testId="auto-run-programme-dismiss-all"
 										>
 											Dismiss all
-										</StripButton>
+										</TextButton>
 									)}
 								</div>
 							</div>
@@ -501,10 +506,39 @@ function ProgrammeSheet({ programme }: { programme: AutoRunProgramme }) {
 				)}
 			</div>
 
+			<AutoOpenControl />
+
 			<p className="shrink-0 text-center mt-3" style={smallCaps(12)}>
 				{PROGRAMME_COLOPHON}
 			</p>
 		</>
+	);
+}
+
+/** Stop the programme opening by itself, and, once stopped, the way to turn it back on. */
+function AutoOpenControl() {
+	const autoOpen = useSettingsStore((state) => state.autoRunProgrammeAutoOpen);
+	const setAutoOpen = useSettingsStore((state) => state.setAutoRunProgrammeAutoOpen);
+	return (
+		<div
+			className="shrink-0 flex flex-wrap items-center justify-center gap-x-3 mt-3 text-center"
+			aria-live="polite"
+			data-testid="auto-run-programme-auto-open"
+		>
+			{!autoOpen && (
+				<span style={{ fontSize: 14 }}>
+					Opens only when you ask. Change this in Settings &gt; General.
+				</span>
+			)}
+			<TextButton
+				onClick={() => setAutoOpen(!autoOpen)}
+				testId="auto-run-programme-auto-open-toggle"
+			>
+				<span className="underline underline-offset-4">
+					{autoOpen ? "Don't show this again" : 'Turn back on'}
+				</span>
+			</TextButton>
+		</div>
 	);
 }
 

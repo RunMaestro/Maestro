@@ -704,6 +704,25 @@ describe('parsePeerAgentAction', () => {
 			itemId: 'q1',
 			edit: { text: 'new', turnSettings: { model: 'm' }, images: [] },
 		});
+		// `null` is a captured "none was set" and must survive; an unknown program must not.
+		for (const [sent, kept] of [
+			[null, { cyberAccessProgram: null }],
+			['standard', { cyberAccessProgram: 'standard' }],
+			['daybreak_green', {}],
+		] as const) {
+			const turnSettings = { model: 'm', cyberAccessProgram: sent };
+			expect(
+				parsePeerAgentAction({
+					kind: 'edit-queued',
+					itemId: 'q1',
+					edit: { text: 'n', turnSettings },
+				})
+			).toEqual({
+				kind: 'edit-queued',
+				itemId: 'q1',
+				edit: { text: 'n', turnSettings: { model: 'm', ...kept } },
+			});
+		}
 		expect(
 			parsePeerAgentAction({ kind: 'edit-queued', itemId: 'q1', edit: { text: 'only text' } })
 		).toEqual({ kind: 'edit-queued', itemId: 'q1', edit: { text: 'only text' } });

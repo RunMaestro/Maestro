@@ -46,6 +46,12 @@ export const FEDERATION_NOT_RUNNING_MESSAGE =
 	'Federation is not running yet. Wait for Maestro to finish starting, then try again.';
 
 /**
+ * Receipt reason when `dispatch --if-last-message` names a hosted agent's tab: the host's send
+ * has no guard, so the prompt is refused rather than sent unguarded.
+ */
+export const HOST_CANNOT_GUARD_REASON = 'host-cannot-guard';
+
+/**
  * The code a lift (Move to Host, `maestro-cli lift`) fails with when the host's Maestro predates
  * `import_agent`: the remote needs a newer Maestro, which only the person there can install.
  */

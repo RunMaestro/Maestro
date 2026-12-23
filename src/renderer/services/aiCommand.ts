@@ -92,7 +92,7 @@ export async function requestAiCommand(options: {
 	// the model and effort the composer's pills advertise. Settings are codified
 	// here, at send time, for the same reason a chat turn codifies them: changing
 	// the model while the suggestion is in flight applies to the NEXT request.
-	const { turnModel, turnEffort } = codifyTurnSettings(tab, session);
+	const { turnModel, turnEffort, turnCyberAccessProgram } = codifyTurnSettings(tab, session);
 
 	// Mined from THIS tab's transcript, so "actually just the count" refines the
 	// command the user is looking at. Read here rather than in the main process:
@@ -131,7 +131,7 @@ export async function requestAiCommand(options: {
 			customEnvVars: providerSession.customEnvVars,
 			customModel: turnModel,
 			customEffort: turnEffort,
-			cyberAccessProgram: providerSession.cyberAccessProgram,
+			cyberAccessProgram: turnCyberAccessProgram,
 			claudeTokenSource: getClaudeTokenSourceFields(providerSession),
 			recentCommands,
 		});

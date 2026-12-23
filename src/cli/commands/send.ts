@@ -18,6 +18,7 @@ import {
 } from '../services/session-command';
 import { CallerRunUnavailableError } from '../services/caller-run-unavailable';
 import { errorText } from '../../shared/serializeError';
+import { parseCodexCyberAccessInput } from '../../shared/codexCyberAccess';
 import { prepareMaestroSystemPromptCli } from '../services/system-prompt';
 import { requestCliSynopsis } from '../services/synopsis';
 import { admitCliConsult } from '../services/consult-budget-guard';
@@ -103,6 +104,8 @@ interface SendOptions {
 	synopsis?: boolean;
 	/** Peer targets only: this turn's effort. */
 	effort?: string;
+	/** Peer targets only: this turn's Codex Cyber Access Program. */
+	cyberAccessProgram?: string;
 }
 
 /** Longest summary line kept when the response stands in for a synopsis. */
@@ -365,6 +368,16 @@ export async function send(
 	message: string,
 	options: SendOptions
 ): Promise<void> {
+	if (
+		options.cyberAccessProgram !== undefined &&
+		!parseCodexCyberAccessInput(options.cyberAccessProgram)
+	) {
+		return emitCodedError(
+			`--cyber-access-program expects standard, daybreak_blue, or daybreak_red, got "${options.cyberAccessProgram}"`,
+			'INVALID_OPTION',
+			{ exitCode: ExitCode.InvalidUsage }
+		);
+	}
 	const route = routeAgentTarget(agentIdArg);
 	if (route.kind === 'peer') return sendToPeer(route.target, message, options);
 	// Resolve agent ID (supports partial IDs)
@@ -395,11 +408,17 @@ export async function send(
 	if (hostRoute) return sendToPeer(hostRoute, message, options);
 
 	// Past this point the turn runs from this machine. `--model` applies to this one turn here
-	// too; `--effort` applies to one turn only on a host (a `peer:agent` target, or a hosted
-	// agent's own id above). For a local agent, set the effort with update-agent.
-	if (options.effort !== undefined) {
+	// too; these flags apply to one turn only on a host (a `peer:agent` target, or a hosted
+	// agent's own id above). For a local agent, set them with update-agent.
+	const hostOnlyFlag =
+		options.effort !== undefined
+			? '--effort'
+			: options.cyberAccessProgram !== undefined
+				? '--cyber-access-program'
+				: undefined;
+	if (hostOnlyFlag) {
 		return emitCodedError(
-			"--effort is for an agent that runs on a host (peer:agent, or a hosted agent's own id), where it applies to this one turn. For a local agent, set the effort with update-agent.",
+			`${hostOnlyFlag} is for an agent that runs on a host (peer:agent, or a hosted agent's own id), where it applies to this one turn. For a local agent, set it with update-agent.`,
 			'INVALID_OPTION',
 			{ exitCode: ExitCode.InvalidUsage }
 		);
@@ -761,6 +780,7 @@ export function peerTurnOverrides(options: SendOptions): TurnOverrides | undefin
 	return normalizeTurnOverrides({
 		model: options.model,
 		effort: options.effort,
+		cyberAccessProgram: parseCodexCyberAccessInput(options.cyberAccessProgram ?? ''),
 		...(options.readOnly ? { readOnly: true } : {}),
 		...(options.history === false ? { saveToHistory: false } : {}),
 	});

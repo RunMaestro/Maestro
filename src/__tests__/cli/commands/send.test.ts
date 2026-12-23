@@ -868,6 +868,24 @@ describe('send command', () => {
 		expect(spawnAgent).not.toHaveBeenCalled();
 	});
 
+	it('refuses an unknown Cyber Access Program, and any program on a local agent', async () => {
+		await send('agent-abc', 'Hello', { cyberAccessProgram: 'daybreak_green' });
+		expect(spies.getJsonOutput()).toMatchObject({
+			code: 'INVALID_OPTION',
+			error: expect.stringContaining('daybreak_green'),
+		});
+
+		consoleSpy.mockClear();
+		vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+		vi.mocked(getSessionById).mockReturnValueOnce(mockAgent());
+		await send('agent-abc', 'Hello', { cyberAccessProgram: 'standard' });
+		expect(spies.getJsonOutput()).toMatchObject({
+			code: 'INVALID_OPTION',
+			error: expect.stringContaining('--cyber-access-program is for an agent that runs on a host'),
+		});
+		expect(spawnAgent).not.toHaveBeenCalled();
+	});
+
 	it('lets a lifted agent through as an SSH agent while hosting was never switched on', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('agent-term-1');
 		vi.mocked(getSessionById).mockReturnValue(

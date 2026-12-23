@@ -504,7 +504,7 @@ export function CrewModelParetoScatter({
 											key={entry.modelKey}
 											type="button"
 											onClick={() => onSelectCell(entry.modelKey, targetBucketId)}
-											className="inline-flex items-center gap-2 rounded-lg border px-2.5 py-1.5 min-h-[44px] text-xs cursor-pointer motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
+											className="min-w-0 max-w-full inline-flex items-center gap-2 rounded-lg border px-2.5 py-1.5 min-h-[44px] text-xs cursor-pointer motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
 											style={{
 												backgroundColor: isSelected ? accentTint : theme.colors.bgSidebar,
 												borderColor: isSelected ? accentColor : theme.colors.border,
@@ -532,7 +532,7 @@ export function CrewModelParetoScatter({
 												{isInProgressOnly ? `${activeCount} active` : `n=${entry.n}`}
 											</span>
 											<span
-												className="inline-flex items-center rounded-full border px-2 py-0.5 text-3xs font-semibold"
+												className="truncate inline-flex items-center rounded-full border px-2 py-0.5 text-3xs font-semibold"
 												style={{
 													backgroundColor: isInProgressOnly ? accentTint : warningTint,
 													borderColor: isInProgressOnly ? accentColor : warningColor,

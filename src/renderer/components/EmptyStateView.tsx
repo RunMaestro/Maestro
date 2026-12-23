@@ -94,7 +94,7 @@ export function EmptyStateView({
 					{/* Menu Overlay */}
 					{menuOpen && (
 						<div
-							className="absolute top-full right-0 mt-2 w-72 rounded-lg z-50 overflow-hidden"
+							className="absolute top-full right-0 mt-2 w-[22rem] rounded-lg z-50 overflow-hidden"
 							style={{
 								...elevatedSurfaceStyle(theme),
 							}}
@@ -105,7 +105,7 @@ export function EmptyStateView({
 										onOpenWizard();
 										setMenuOpen(false);
 									}}
-									className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+									className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 								>
 									<Wand2 className="w-5 h-5" style={{ color: theme.colors.accent }} />
 									<div className="flex-1">
@@ -116,7 +116,7 @@ export function EmptyStateView({
 											Get started with AI
 										</div>
 									</div>
-									<ShortcutHint theme={theme} keys={shortcuts.openWizard?.keys ?? []} />
+									<ShortcutHint theme={theme} keys={shortcuts.openWizard?.keys ?? []} size="md" />
 								</button>
 
 								{onStartTour && (
@@ -125,7 +125,7 @@ export function EmptyStateView({
 											onStartTour();
 											setMenuOpen(false);
 										}}
-										className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+										className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 									>
 										<Compass className="w-5 h-5" style={{ color: theme.colors.accent }} />
 										<div className="flex-1">
@@ -146,7 +146,7 @@ export function EmptyStateView({
 										onOpenSettings();
 										setMenuOpen(false);
 									}}
-									className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+									className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 								>
 									<Settings className="w-5 h-5" style={{ color: theme.colors.textDim }} />
 									<div className="flex-1">
@@ -154,7 +154,7 @@ export function EmptyStateView({
 											Settings
 										</div>
 									</div>
-									<ShortcutHint theme={theme} keys={shortcuts.settings?.keys ?? []} />
+									<ShortcutHint theme={theme} keys={shortcuts.settings?.keys ?? []} size="md" />
 								</button>
 
 								<button
@@ -162,7 +162,7 @@ export function EmptyStateView({
 										onOpenShortcutsHelp();
 										setMenuOpen(false);
 									}}
-									className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+									className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 								>
 									<HelpCircle className="w-5 h-5" style={{ color: theme.colors.textDim }} />
 									<div className="flex-1">
@@ -170,7 +170,7 @@ export function EmptyStateView({
 											Keyboard Shortcuts
 										</div>
 									</div>
-									<ShortcutHint theme={theme} keys={shortcuts.help?.keys ?? []} />
+									<ShortcutHint theme={theme} keys={shortcuts.help?.keys ?? []} size="md" />
 								</button>
 
 								<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />
@@ -180,7 +180,7 @@ export function EmptyStateView({
 										onCheckForUpdates();
 										setMenuOpen(false);
 									}}
-									className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+									className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 								>
 									<RefreshCw className="w-5 h-5" style={{ color: theme.colors.textDim }} />
 									<div className="flex-1">
@@ -198,7 +198,7 @@ export function EmptyStateView({
 										openUrl(buildMaestroUrl('https://runmaestro.ai'));
 										setMenuOpen(false);
 									}}
-									className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+									className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 								>
 									<Globe className="w-5 h-5" style={{ color: theme.colors.textDim }} />
 									<div className="flex-1">
@@ -217,7 +217,7 @@ export function EmptyStateView({
 										openUrl(buildMaestroUrl('https://docs.runmaestro.ai'));
 										setMenuOpen(false);
 									}}
-									className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+									className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 								>
 									<BookOpen className="w-5 h-5" style={{ color: theme.colors.textDim }} />
 									<div className="flex-1">
@@ -236,7 +236,7 @@ export function EmptyStateView({
 										onOpenAbout();
 										setMenuOpen(false);
 									}}
-									className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+									className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
 								>
 									<Info className="w-5 h-5" style={{ color: theme.colors.textDim }} />
 									<div className="flex-1">

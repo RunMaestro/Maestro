@@ -48,6 +48,7 @@ import { StudioComposerMenu } from './StudioComposerMenu';
 import { StudioWorkspaceChips } from './StudioWorkspaceChips';
 import { OmpStudioComposerChips } from '../../OmpWorkbench/OmpStudioComposerChips';
 import { isWebDesktop } from '../../../utils/runtimeContext';
+import type { CodexDaybreakControl } from '../../../../shared/codexCyberAccess';
 
 /**
  * The composer toolbar. It knows nothing about agents, tabs or rooms: which
@@ -142,6 +143,8 @@ export interface ToolbarControlsProps {
 	currentEffort?: string;
 	lastReportedModel?: string;
 	availableModels?: string[];
+	daybreak?: CodexDaybreakControl | null;
+	onDaybreakChange?: (on: boolean) => void;
 	availableEfforts?: string[];
 	loadingModelOptions?: boolean;
 	onModelChange?: (model: string) => void;
@@ -209,6 +212,8 @@ export const ToolbarControls = memo(function ToolbarControls({
 	currentEffort,
 	lastReportedModel,
 	availableModels = NO_OPTIONS,
+	daybreak,
+	onDaybreakChange,
 	availableEfforts = NO_OPTIONS,
 	loadingModelOptions,
 	onModelChange,
@@ -644,6 +649,8 @@ export const ToolbarControls = memo(function ToolbarControls({
 						modelSources={capabilities.modelEffort ? modelSources : undefined}
 						availableModels={availableModels}
 						autoModelTitle={autoModelTitle}
+						daybreak={daybreak}
+						onDaybreakChange={onDaybreakChange}
 						onModelChange={capabilities.modelEffort ? onModelChange : undefined}
 						currentEffort={currentEffort}
 						availableEfforts={availableEfforts}
@@ -777,6 +784,8 @@ export const ToolbarControls = memo(function ToolbarControls({
 						providerShownBeside={showProviderPicker}
 						lastReportedModel={lastReportedModel}
 						availableModels={availableModels}
+						daybreak={daybreak}
+						onDaybreakChange={onDaybreakChange}
 						availableEfforts={availableEfforts}
 						autoModelTitle={autoModelTitle}
 						onModelChange={onModelChange}

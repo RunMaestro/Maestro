@@ -34,6 +34,13 @@ import {
 	PhoneSheetSwitchRow,
 } from '../../ui/PhoneSheetRows';
 import { useModelSourceMenu, type ModelSourceMenuBinding } from '../../shared/ModelSourceDetails';
+import {
+	DaybreakModelMark,
+	DaybreakSwitchRow,
+	daybreakNameOpacity,
+} from '../../shared/CodexDaybreak';
+import { useDaybreakSwitch } from '../../../hooks/agent/useCodexDaybreak';
+import type { CodexDaybreakControl } from '../../../../shared/codexCyberAccess';
 
 export type PermissionMode = 'full' | 'standard' | 'readonly';
 
@@ -77,6 +84,9 @@ interface ComposerOptionsSheetProps {
 	/** What the Auto row says for this agent. Auto itself is in `availableModels`. */
 	autoModelTitle?: string;
 	onModelChange?: (model: string) => void;
+	/** Codex: the tab's Daybreak switch and per-model support, or null to draw neither. */
+	daybreak?: CodexDaybreakControl | null;
+	onDaybreakChange?: (on: boolean) => void;
 	currentEffort?: string;
 	availableEfforts: string[];
 	onEffortChange?: (effort: string) => void;
@@ -116,11 +126,14 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 	availableModels,
 	autoModelTitle,
 	onModelChange,
+	daybreak,
+	onDaybreakChange,
 	currentEffort,
 	availableEfforts,
 	onEffortChange,
 	extraRows,
 }: ComposerOptionsSheetProps) {
+	const daybreakSwitch = useDaybreakSwitch(daybreak, currentModel ?? '', onDaybreakChange);
 	const [expanded, setExpanded] = useState<string | null>(initialSection);
 	const [modelFilter, setModelFilter] = useState('');
 	const sectionRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -388,6 +401,15 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 								source in Edit Agent &gt; Models.
 							</p>
 						)}
+						{daybreak && (
+							<DaybreakSwitchRow
+								theme={theme}
+								on={daybreak.on}
+								onToggle={daybreakSwitch.toggle}
+								refusal={daybreakSwitch.refusal}
+								className="py-3 pl-11 pr-4"
+							/>
+						)}
 						{onModelChange && modelOptions.length > 15 && (
 							<div className="px-4 pb-2">
 								<div
@@ -427,6 +449,8 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 										onClose();
 									}}
 									theme={theme}
+									trailing={<DaybreakModelMark theme={theme} control={daybreak} model={model} />}
+									labelOpacity={daybreakNameOpacity(daybreak, model)}
 								/>
 							))}
 						{onModelChange && filteredModels.length > displayedModels.length && (

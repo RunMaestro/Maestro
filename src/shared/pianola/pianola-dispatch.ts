@@ -4,6 +4,7 @@ import { isPianolaScopeCursor, type PianolaScopeCursor } from './pianola-scope-c
 /** Dispatch receipts and the host-only admission journal. Queue prepares retain the exact held row. */
 import type { CallerRunIdentity } from '../agentDelegation';
 import { isPianolaScopeId } from './pianola-scope';
+import type { QueuedTurnSettingsWire } from '../maestro-lib/client/types';
 
 export type PianolaDispatchOutcome = 'not-started' | 'queued' | 'accepted' | 'unknown' | 'rejected';
 export interface PianolaDispatchReceipt {
@@ -315,6 +316,6 @@ export interface PianolaQueueItem {
 	crossAgentOnly?: boolean;
 	consultChain?: import('../consultBudget').ConsultChain;
 	mentionRouting?: MentionRouting;
-	turnSettings?: { model?: string; effort?: string };
+	turnSettings?: QueuedTurnSettingsWire;
 	paused?: boolean;
 }

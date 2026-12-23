@@ -57,6 +57,8 @@ interface AutoRunReviewActions {
 	markPending: (sessionId: string, entryId: string) => void;
 	/** The agent's review showed (or it has nothing left to show): stop waiting. */
 	clearPending: (sessionId: string) => void;
+	/** No review opens by itself any more (the setting went off): no agent waits. */
+	clearAllPending: () => void;
 }
 
 export type AutoRunReviewStore = AutoRunReviewState & AutoRunReviewActions;
@@ -128,6 +130,11 @@ export const useAutoRunReviewStore = create<AutoRunReviewStore>()((set) => ({
 			const { [sessionId]: _cleared, ...rest } = state.pendingAutoOpen;
 			return { pendingAutoOpen: rest };
 		}),
+
+	clearAllPending: () =>
+		set((state) =>
+			Object.keys(state.pendingAutoOpen).length === 0 ? state : { pendingAutoOpen: {} }
+		),
 }));
 
 /** Whether an agent has a finished run waiting to open by itself (the Left Bar row's dot). */

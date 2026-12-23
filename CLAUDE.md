@@ -67,7 +67,7 @@ This is the INDEX: one line per entry (name, canonical symbols, home file). If a
 
 Keep rationale OUT of this list. `npm run docs:verify` fails when an index line grows past one line of symbols and paths, when an entry exists in only one of the two files, or when this file grows past its size budget (`MAX_INDEX_DOC_CHARS`; Claude Code stops loading CLAUDE.md in full at 150k characters). Over budget, move a domain's lines to its guide and add the guide to `SPILL_DOCS` in `scripts/verify-docs-paths.mjs`.
 
-Some domains keep their index lines in their own guide, under `## Commonly-reimplemented functions: <domain>`. Read that section before writing code in the domain: Federation and hosted agents ([FEDERATION.md](docs/agent-guides/FEDERATION.md)), the SQLite viewer ([SQLITE-VIEWER.md](docs/agent-guides/SQLITE-VIEWER.md)), stats and the Usage Dashboard ([STATS-ANALYTICS.md](docs/agent-guides/STATS-ANALYTICS.md)), Cue ([CUE-PIPELINE.md](docs/agent-guides/CUE-PIPELINE.md)), group chat and cross-agent consults ([GROUP-CHAT.md](docs/agent-guides/GROUP-CHAT.md)), Dataview ([DATAVIEW.md](docs/agent-guides/DATAVIEW.md)), phone and touch ([WEB-MOBILE.md](docs/agent-guides/WEB-MOBILE.md)), Local Models and voice ([LOCAL-MODELS.md](docs/agent-guides/LOCAL-MODELS.md)), providers and translation ([AGENT-INFRA.md](docs/agent-guides/AGENT-INFRA.md)), peers and consults ([PEER-AGENTS.md](docs/agent-guides/PEER-AGENTS.md)), UI components, keyboard shortcuts, theatre surfaces, settings forms and Sketch Book ([UI-PATTERNS.md](docs/agent-guides/UI-PATTERNS.md)), CLI verbs ([CLI-PLAYBOOKS.md](docs/agent-guides/CLI-PLAYBOOKS.md)), and processes and logs ([PROCESS-SYSTEM.md](docs/agent-guides/PROCESS-SYSTEM.md)).
+Some domains keep their index lines in their own guide, under `## Commonly-reimplemented functions: <domain>`. Read that section before writing code in the domain: Federation and hosted agents ([FEDERATION.md](docs/agent-guides/FEDERATION.md)), the SQLite viewer ([SQLITE-VIEWER.md](docs/agent-guides/SQLITE-VIEWER.md)), stats and the Usage Dashboard ([STATS-ANALYTICS.md](docs/agent-guides/STATS-ANALYTICS.md)), Cue ([CUE-PIPELINE.md](docs/agent-guides/CUE-PIPELINE.md)), group chat and cross-agent consults ([GROUP-CHAT.md](docs/agent-guides/GROUP-CHAT.md)), Dataview ([DATAVIEW.md](docs/agent-guides/DATAVIEW.md)), phone and touch ([WEB-MOBILE.md](docs/agent-guides/WEB-MOBILE.md)), Local Models and voice ([LOCAL-MODELS.md](docs/agent-guides/LOCAL-MODELS.md)), providers, Codex accounts and translation ([AGENT-INFRA.md](docs/agent-guides/AGENT-INFRA.md)), peers and consults ([PEER-AGENTS.md](docs/agent-guides/PEER-AGENTS.md)), UI components, keyboard shortcuts, theatre surfaces, settings forms and Sketch Book ([UI-PATTERNS.md](docs/agent-guides/UI-PATTERNS.md)), CLI verbs ([CLI-PLAYBOOKS.md](docs/agent-guides/CLI-PLAYBOOKS.md)), and processes and logs ([PROCESS-SYSTEM.md](docs/agent-guides/PROCESS-SYSTEM.md)).
 
 #### Formatting, IDs, and pricing
 
@@ -76,7 +76,7 @@ Some domains keep their index lines in their own guide, under `## Commonly-reimp
 - **Shuffling a list:** `shuffle()`, `shuffleWithSeed(array, seed)` in `src/shared/shuffle.ts`
 - **Cutting a spotlight hole in an overlay:** `getElementRect()`, `getSpotlightClipPath()` in `src/renderer/utils/spotlight.ts`
 - **Format file size:** `formatSize()` in `src/shared/formatters.ts`
-- **Format numbers:** `formatNumber()` (compact), `formatCount()` (exact), `formatCountNoun()` (exact count and its noun), `formatContextWindow()` (`128K`, `1M`) in `src/shared/formatters.ts`
+- **Format numbers:** `formatNumber()` (compact), `formatNumberWhole()` (compact, no decimal), `formatCount()` (exact), `formatCountNoun()` (exact count and its noun), `formatContextWindow()` (`128K`, `1M`) in `src/shared/formatters.ts`
 - **Format tokens:** `formatTokens()`, `formatTokensCompact()`, `estimateTokenCount()`, `estimateTokensFromBytes()` in `src/shared/formatters.ts`
 - **Model display names:** `formatModelDisplayName()` in `src/renderer/utils/modelFamily.ts`
 - **Truncate prose without splitting a word:** `truncateAtWordBoundary()` in `src/shared/formatters.ts`
@@ -114,8 +114,6 @@ Some domains keep their index lines in their own guide, under `## Commonly-reimp
 - **Remote worktree aliases:** `resolveWorktreeAliasesRemote()` in `src/main/utils/remote-git.ts`
 - **Safe remote file writes and links:** `writeFileAtomicRemote()`, `createExclusiveRemote()`, `lstatRemote()`, `realpathRemote()`, `readlinkRemote()`, `symlinkRemote()` in `src/main/utils/remote-fs.ts`
 - **Remote native directory names:** `readDirNamesRemote()` in `src/main/utils/remote-fs.ts`
-- **A path the user typed on the CLI:** `resolveCliPath(input)` in `src/cli/utils/parse.ts`
-- **An image file the user named on the CLI:** `readCliImageFile(input, maxBytes)` in `src/cli/utils/imageFiles.ts`
 - **Classifying a file by extension:** `getFileCategory()`, `isPreviewableFile()`, `matchesFileCategory()`, `getFileExtension()`, `isHtmlFile()` in `src/shared/fileCategories.ts`
 - **Skill or subagent frontmatter read the way Claude Code reads it:** `lenientFrontmatterFields()` in `src/shared/frontmatterFields.ts`
 - **Whether text content looks binary (a NUL, or many control characters):** `isBinaryContent()` in `src/shared/fileKinds.ts`, beside `isBinaryExtension()`
@@ -167,8 +165,6 @@ Some domains keep their index lines in their own guide, under `## Commonly-reimp
 - **Web permissions on a browser-tab session:** `hardenBrowserTabSession()`, `isBrowserTabPermissionGranted()` in `src/main/app-lifecycle/guest-webview-security.ts`
 - **Whether a Coworking browser op skips the interaction gate and per-call approval:** `isUngatedBrowserOp(kind)`, `UNGATED_BROWSER_OP_KINDS` in `src/shared/coworkingBrowser.ts`
 - **One log entry as one JSON line (`--log-format json`):** `formatJsonLogLine()`, `buildJsonLogLine()`, `JSON_LOG_ID_FIELDS` in `src/shared/jsonLogLine.ts`
-- **A CLI verb that needs the desktop app, when the app is absent:** `exitIfMaestroNotRunning(error, options)` / `failFromError()` in `src/cli/services/session-command.ts`, over `MaestroNotRunningError`
-- **An explicit data directory on a CLI verb (`--data-dir`):** `applyDataDirOption()`, `requireDataDirOrExit()` in `src/cli/services/data-dir-option.ts` (sets `MAESTRO_USER_DATA` so every reader agrees; never creates the folder)
 - **Reading or writing `maestro-agent-configs.json` without Electron:** `readAgentConfigsStoreFile(dataDir)`, `writeAgentConfigsStoreFile()` in `src/main/stores/agent-configs-store-file.ts`
 - **Reading or writing `maestro-sessions.json` without Electron:** `readSessionsStoreFile(dataDir)`, `writeSessionsStoreFile()` in `src/main/stores/sessions-store-file.ts`
 - **What a bug report says about the app (version, commit, OS, architecture):** `getAppDiagnostics()` in `src/main/utils/app-diagnostics.ts`, `formatAppDiagnostics()` in `src/shared/appDiagnostics.ts`, `copyAppDiagnostics()` in `src/renderer/services/copyDiagnostics.ts`
@@ -225,7 +221,6 @@ Some domains keep their index lines in their own guide, under `## Commonly-reimp
 - **Keeping a recursive watcher or scan out of dependency, build and cache trees:** `ignoreUnderRoot()` (`skipCacheTaggedDirs`), `isTaggedCacheDir()` in `src/main/utils/watcher-ignore.ts`; Cue globs use `cueGlobIgnored()` in `src/main/cue/cue-file-watcher.ts`
 - **Encore Feature flags and their defaults:** `ENCORE_FEATURE_DEFAULTS`, `resolveEncoreFeatures(raw)`, `isEncoreFeatureEnabled()`, `requireEncoreFeature()` in `src/shared/encoreFeatureDefaults.ts`; background services follow the flag via `createEncoreFeatureLifecycle()` in `src/main/encore-feature-lifecycle.ts`
 - **Whether a stored agent is live (a switched-off Pianola is dormant):** `filterLiveAgents()`, `isAgentDormant()` in `src/shared/agentVisibility.ts`; per process `getLiveSessions()` (main getters), `readLiveSessions()` (CLI storage), `useLiveSessions()` in `src/renderer/hooks/session/useLiveSessions.ts`
-- **A maestro-cli verb that belongs to an Encore Feature:** `encoreCommand()`, `requireEncore()`, `requireEncoreForOptions()` in `src/cli/utils/encore-gate.ts`
 - **Filing GitHub feedback (check gh, search, +1, submit):** `submitFeedbackConversation()`, `searchFeedbackIssues()` in `src/main/feedback/index.ts`
 - **Launching Maestro from a Playwright spec on a throwaway data directory:** `isolatedLaunchEnv(dataDir)`, `FIRST_RUN_SEEN_SETTINGS` in `e2e/fixtures/isolation.ts` (also exported by `e2e/fixtures/electron-app.ts`; never redirect only `HOME`)
 
@@ -235,7 +230,7 @@ Some domains keep their index lines in their own guide, under `## Commonly-reimp
 - **maestro-lib as a library for a program outside this repository:** `MAESTRO_LIB_VERSION`, `planSessionTurn` in `src/shared/maestro-lib/index.ts`, built by `npm run build:maestro-lib` and documented in `docs/maestro-lib.md`
 - **Escaping for a Windows cmd.exe launch:** `escapeCmdArgs()` in `src/shared/maestro-lib/launch/windows-shell-escape.ts`, `windowsShellReason()`, `cmdShellArgProblem()`, `cmdShellArgsRefusal()` in `src/shared/maestro-lib/launch/windows-command.ts`
 - **Launching an agent (env layers, prompt delivery, SSH target):** `buildAgentLaunchPlan()` in `src/shared/maestro-lib/launch/launch-plan.ts` (env in `launch/env.ts`, prompt in `launch/prompt-delivery.ts`, SSH target in `launch/ssh-remote-resolver.ts`)
-- **Whether a prompt fits on the command line:** `promptExceedsArgvLimit()`, `windowsCommandLineLength()`, `windowsQuotedArgLength()`, `WINDOWS_PROMPT_ARGV_MAX_CHARS`, `POSIX_PROMPT_ARGV_MAX_BYTES` in `src/shared/maestro-lib/launch/prompt-delivery.ts` (Windows: as libuv quotes it; POSIX: UTF-8 bytes)
+- **Whether a prompt fits on the command line, or must stay off it:** `promptGoesOverStdin()`, `promptExceedsArgvLimit()`, `windowsCommandLineLength()`, `windowsQuotedArgLength()`, `WINDOWS_PROMPT_ARGV_MAX_CHARS`, `POSIX_PROMPT_ARGV_MAX_BYTES` in `src/shared/maestro-lib/launch/prompt-delivery.ts`
 - **Writing a prompt to a CLI's stdin (raw text or a message envelope):** `encodeStdinPrompt()` in `src/shared/maestro-lib/launch/prompt-delivery.ts`, over a definition's `stdinPromptArgs` / `stdinPromptEncoder`
 - **Pre-answering a provider's folder-trust question:** `folderTrustEnv()`, `ensureFolderTrust()`, `buildRemoteFolderTrustLine()`, `applyFolderTrustFile()` in `src/shared/maestro-lib/launch/folder-trust.ts`
 - **Answering a Claude TUI startup dialog (harness rules, built-in and downloaded):** `BUILT_IN_HARNESS_RULES`, `mergeHarnessRules()`, `verifyHarnessRulesPack()`, `resolveHarnessRules()`, `harnessRulesSpawnEnv()` in `src/shared/harness-rules/`; `readDialogSelection()` in `src/maestro-p/dialog-shape.ts`
@@ -931,9 +926,13 @@ size is remembered. If its content owns live state, closing must park it
 (`Modal`'s `hidden` prop), not unmount it. Full rules:
 [UI-PATTERNS.md → Every Surface Needs Three Ways In](docs/agent-guides/UI-PATTERNS.md#every-surface-needs-three-ways-in-and-two-ways-out).
 
+### Pills and Buttons Are One Line
+
+No button, pill, or tag ever shows two lines (ESLint enforced). Shorten, use an icon, truncate, or wrap the row: [UI-PATTERNS.md](docs/agent-guides/UI-PATTERNS.md#pills-and-buttons-are-one-line).
+
 ### Click-Driven Modals: Disable Text Selection
 
-If a modal's primary purpose is _clicking_ (buttons, tabs, rows, cards, graph nodes, chips, toggles), put `select-none` on its root, and `select-text` on any nested content-driven subtree (detail views, code, log bodies, paths, AI output, error messages). Skip the rule on modals whose purpose is reading or editing text. Decide when you add the modal; retrofitting means hunting down every nested view. Rationale: [UI-PATTERNS.md → Text Selection in Modals](docs/agent-guides/UI-PATTERNS.md#text-selection-in-modals).
+If a modal is for _clicking_ (buttons, tabs, rows), put `select-none` on its root and `select-text` on nested content (detail views, code, logs, paths, AI output, errors). Skip it on reading or editing modals. Why: [UI-PATTERNS.md](docs/agent-guides/UI-PATTERNS.md#text-selection-in-modals).
 
 ### UI / UX Changes Require Screenshots
 

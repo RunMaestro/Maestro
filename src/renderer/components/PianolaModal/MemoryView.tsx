@@ -251,7 +251,7 @@ export function MemoryView({ theme }: { theme: Theme }) {
 									})
 								}
 							>
-								Retry failed or interrupted work (may incur another charge)
+								Retry failed work (may cost again)
 							</button>
 						</div>
 					)}
@@ -400,7 +400,7 @@ export function MemoryView({ theme }: { theme: Theme }) {
 							{memories.map((memory) => (
 								<button
 									key={memory.id}
-									className="w-full text-left border rounded p-3 space-y-1"
+									className="card-button w-full text-left border rounded p-3 space-y-1"
 									style={{
 										...style,
 										borderColor:

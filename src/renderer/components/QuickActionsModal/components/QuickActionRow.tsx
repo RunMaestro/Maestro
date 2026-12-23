@@ -35,7 +35,7 @@ export const QuickActionRow = memo(function QuickActionRow({
 			onClick={() => onClick(action)}
 			onMouseEnter={() => setIsHovered(true)}
 			onMouseLeave={() => setIsHovered(false)}
-			className="w-full text-left px-4 py-3 flex items-center gap-3"
+			className="card-button w-full text-left px-4 py-3 flex items-center gap-3"
 			style={{
 				backgroundColor: isSelected
 					? theme.colors.accent

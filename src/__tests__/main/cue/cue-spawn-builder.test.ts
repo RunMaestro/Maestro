@@ -1437,7 +1437,7 @@ describe('cue-spawn-builder', () => {
 			supportsAppendSystemPrompt: true,
 		});
 
-		it('passes the native flag for agents that support it, before the prompt positional', async () => {
+		it('passes a system prompt file to agents that take one, before the prompt positional', async () => {
 			mockGetAgentCapabilities.mockReturnValueOnce(nativeCaps() as any);
 
 			const result = await buildSpawnSpec(createConfig({ appendSystemPrompt: 'SYS' }), 'Do it');
@@ -1445,9 +1445,10 @@ describe('cue-spawn-builder', () => {
 			expect(result.ok).toBe(true);
 			if (!result.ok) return;
 			const args = result.spec.args;
-			const flagIdx = args.indexOf('--append-system-prompt');
+			const flagIdx = args.indexOf('--append-system-prompt-file');
 			expect(flagIdx).toBeGreaterThan(-1);
-			expect(args[flagIdx + 1]).toBe('SYS');
+			expect(args[flagIdx + 1]).toContain('maestro-sysprompt-');
+			expect(args).not.toContain('SYS');
 			// The user prompt is untouched and still last.
 			expect(args.slice(-2)).toEqual(['--', 'Do it']);
 		});

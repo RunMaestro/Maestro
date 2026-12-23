@@ -71,6 +71,7 @@ import type {
 	TurnSendReceipt,
 	TurnsApi,
 	Unsubscribe,
+	QueuedTurnSettingsWire,
 } from '../client/types';
 import {
 	normalizeOriginHost,
@@ -220,8 +221,8 @@ interface TurnItem extends QueueItem {
 	/** The decoded bytes of `images` together, recorded at admission, for a merge's bounds. */
 	imageBytes?: number;
 	queuedAt: number;
-	/** Model and effort at the moment it was queued (a model change before it runs must not relabel it). */
-	turnSettings: { model?: string; effort?: string; runOn?: RunOnTarget };
+	/** The settings at the moment it was queued (a model change before it runs must not relabel it). */
+	turnSettings: QueuedTurnSettingsWire & { runOn?: RunOnTarget };
 	/**
 	 * The provider captured when queued. Later agent edits cannot reroute this message.
 	 */
@@ -717,7 +718,13 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 			text: item.text,
 			...(item.images?.length ? { images: item.images } : {}),
 			// Queuing is sending: provider, model and effort remain the captured choice.
-			turnSettings: settings,
+			// A command's levels and Auto decide model and effort only, so the captured program stays.
+			turnSettings: {
+				...settings,
+				...(item.turnSettings.cyberAccessProgram !== undefined && {
+					cyberAccessProgram: item.turnSettings.cyberAccessProgram,
+				}),
+			},
 			...(command ? { command } : {}),
 			...(item.readOnly ? { readOnly: true } : {}),
 			...(item.overrides?.readOnly !== undefined ? { tabReadOnly: item.overrides.readOnly } : {}),
@@ -1318,6 +1325,13 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 				model: overrides?.model ?? tab.customModel ?? agent.customModel,
 				effort: overrides?.effort ?? tab.customEffort ?? agent.customEffort,
 				runOn: structuredClone(runOn.target),
+				...(agent.toolType === 'codex' && {
+					cyberAccessProgram:
+						overrides?.cyberAccessProgram ??
+						tab.cyberAccessProgram ??
+						agent.cyberAccessProgram ??
+						null,
+				}),
 			},
 			settingsProvider: agent.toolType,
 		};

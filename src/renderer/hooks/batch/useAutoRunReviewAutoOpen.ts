@@ -9,18 +9,27 @@
  * should lift. A run of another agent waits (its Left Bar row shows the unread
  * dot) and opens once the user switches to that agent.
  *
+ * With the `autoRunProgrammeAutoOpen` setting off it opens nothing and drops
+ * the reviews already waiting, however the setting was changed (the programme,
+ * Settings, or `maestro-cli settings set`).
+ *
  * Mounted once, beside the programme modal (`AppStandaloneModals`).
  */
 
 import { useEffect, useState } from 'react';
 import { useHasOpenModal } from '../../contexts/LayerStackContext';
-import { openPendingAutoRunReview } from '../../services/autoRunProgramme';
+import {
+	openPendingAutoRunReview,
+	stopWaitingAutoRunReviews,
+} from '../../services/autoRunProgramme';
 import { selectReviewWaiting, useAutoRunReviewStore } from '../../stores/autoRunReviewStore';
 import { selectModalOpen, useModalStore } from '../../stores/modalStore';
 import { useSessionStore } from '../../stores/sessionStore';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { userInputHold } from '../../utils/userInputActivity';
 
 export function useAutoRunReviewAutoOpen(): void {
+	const autoOpen = useSettingsStore((s) => s.autoRunProgrammeAutoOpen);
 	const activeSessionId = useSessionStore((s) => s.activeSessionId);
 	const waiting = useAutoRunReviewStore(selectReviewWaiting(activeSessionId));
 	const programmeOpen = useModalStore(selectModalOpen('autoRunProgramme'));
@@ -29,9 +38,13 @@ export function useAutoRunReviewAutoOpen(): void {
 	const [recheck, setRecheck] = useState(0);
 
 	useEffect(() => {
+		if (!autoOpen) stopWaitingAutoRunReviews();
+	}, [autoOpen]);
+
+	useEffect(() => {
 		// Another modal re-runs this effect when it closes, and switching agents
 		// re-runs it too, so neither needs a timer.
-		if (!activeSessionId || !waiting || programmeOpen || otherModalOpen) return;
+		if (!autoOpen || !activeSessionId || !waiting || programmeOpen || otherModalOpen) return;
 		const hold = userInputHold();
 		if (!hold) {
 			openPendingAutoRunReview(activeSessionId);
@@ -39,5 +52,5 @@ export function useAutoRunReviewAutoOpen(): void {
 		}
 		const timer = setTimeout(() => setRecheck((n) => n + 1), hold.retryInMs);
 		return () => clearTimeout(timer);
-	}, [activeSessionId, waiting, programmeOpen, otherModalOpen, recheck]);
+	}, [autoOpen, activeSessionId, waiting, programmeOpen, otherModalOpen, recheck]);
 }

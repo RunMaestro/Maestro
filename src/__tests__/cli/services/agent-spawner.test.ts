@@ -263,8 +263,8 @@ describe('agent-spawner', () => {
 		pathProbeResolver = DEFAULT_PATH_PROBE;
 		mockCheckBinaryExists.mockImplementation(answerPathProbe);
 		// The host decides how a prompt travels: on Windows an agent that reads
-		// stdin gets it there, everywhere else it goes on the command line. The
-		// tests below describe the command line, so they pin a POSIX host; the
+		// stdin gets it there, everywhere else it goes on the command line
+		// (Claude Code's never does). The tests below pin a POSIX host; the
 		// Windows cases set `win32` themselves.
 		Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
 	});
@@ -918,10 +918,11 @@ describe('agent-spawner', () => {
 					'stream-json',
 					'--dangerously-skip-permissions',
 					'--session-id',
-					'--',
-					'Test prompt',
 				])
 			);
+			// The prompt goes over stdin, so `pkill -f <word>` cannot match it.
+			expect(args).not.toContain('Test prompt');
+			expect(mockStdin.write).toHaveBeenCalledWith('Test prompt', expect.any(Function));
 			expect(options.cwd).toBe('/project/path');
 			expect(options.env.PATH).toBeDefined();
 			expect(result.success).toBe(true);
@@ -968,9 +969,9 @@ describe('agent-spawner', () => {
 			const { command, args, options } = spawnCall();
 			expect(command).toBe(process.execPath);
 			expect(String(args[0])).toMatch(/maestro-p\.js$/);
-			expect(args).toEqual(
-				expect.arrayContaining(['--dangerously-skip-permissions', '--', 'Test prompt'])
-			);
+			expect(args).toContain('--dangerously-skip-permissions');
+			expect(args).not.toContain('Test prompt');
+			expect(mockStdin.write).toHaveBeenCalledWith('Test prompt', expect.any(Function));
 			expect(options.env.MAESTRO_CLAUDE_BIN).toBeTruthy();
 			expect(result.success).toBe(true);
 		});
@@ -3096,9 +3097,9 @@ describe('agent-spawner', () => {
 			);
 		});
 
-		it('does NOT write to stdin when running locally (no sshStdinScript)', async () => {
+		it('writes only the prompt to stdin when running locally (no sshStdinScript)', async () => {
 			await driveSpawnToCompletion(spawnAgent('claude-code', '/p', 'hi'), 0, CLAUDE_OK());
-			expect(mockStdin.write).not.toHaveBeenCalled();
+			expect(mockStdin.write).toHaveBeenCalledExactlyOnceWith('hi', expect.any(Function));
 			expect(mockStdin.end).toHaveBeenCalled();
 		});
 
@@ -3921,10 +3922,8 @@ describe('agent-spawner', () => {
 			expect(args).toContain('--output-format');
 			expect(args).toContain('stream-json');
 			expect(args).toContain('--dangerously-skip-permissions');
-			// prompt is appended as positional after '--'
-			const sep = args.indexOf('--');
-			expect(sep).toBeGreaterThan(0);
-			expect(args[sep + 1]).toBe('hi');
+			expect(args).not.toContain('hi');
+			expect(mockStdin.write).toHaveBeenCalledWith('hi', expect.any(Function));
 		});
 
 		it('Claude read-only mode uses --permission-mode plan instead of --dangerously-skip-permissions', async () => {
@@ -4014,8 +4013,9 @@ describe('agent-spawner', () => {
 			mockSpawn.mockReturnValue(mockChild);
 		});
 
-		it('passes the Maestro system prompt to Claude via --append-system-prompt (non-Windows)', async () => {
+		it('keeps the Maestro system prompt and the prompt off a local Claude command line', async () => {
 			await withPlatform('darwin', async () => {
+				const writeSpy = vi.spyOn(fs, 'writeFileSync').mockImplementation(() => undefined);
 				await driveSpawnToCompletion(
 					spawnAgent('claude-code', '/p', 'user msg', undefined, {
 						appendSystemPrompt: 'maestro context here',
@@ -4024,12 +4024,16 @@ describe('agent-spawner', () => {
 					CLAUDE_OK()
 				);
 				const { args } = spawnCall();
-				const flagIdx = args.indexOf('--append-system-prompt');
-				const sepIdx = args.indexOf('--');
-				expect(flagIdx).toBeGreaterThanOrEqual(0);
-				expect(args[flagIdx + 1]).toBe('maestro context here');
-				expect(flagIdx).toBeLessThan(sepIdx);
-				expect(args[sepIdx + 1]).toBe('user msg');
+				const tempPath = args[args.indexOf('--append-system-prompt-file') + 1];
+				expect(tempPath).toMatch(/maestro-sysprompt-/);
+				expect(writeSpy).toHaveBeenCalledWith(tempPath, 'maestro context here', {
+					encoding: 'utf-8',
+					mode: 0o600,
+					flag: 'wx',
+				});
+				expect(args.join(' ')).not.toContain('maestro context here');
+				expect(args).not.toContain('user msg');
+				expect(mockStdin.write).toHaveBeenCalledWith('user msg', expect.any(Function));
 			});
 		});
 
@@ -4051,12 +4055,12 @@ describe('agent-spawner', () => {
 				expect(writeSpy).toHaveBeenCalledWith(
 					expect.stringMatching(/maestro-sysprompt-/),
 					'sysprompt',
-					'utf-8'
+					{ encoding: 'utf-8', mode: 0o600, flag: 'wx' }
 				);
 			});
 		});
 
-		it('sanitizes the session tag in the Windows temp-file path to block traversal', async () => {
+		it('sanitizes the session tag in the temp-file path to block traversal', async () => {
 			await withPlatform('win32', async () => {
 				vi.spyOn(fs, 'writeFileSync').mockImplementation(() => undefined);
 				await driveSpawnToCompletion(
@@ -4072,8 +4076,27 @@ describe('agent-spawner', () => {
 				const tempPath = args[fileFlagIdx + 1];
 				expect(tempPath).not.toMatch(/\.\.\//);
 				expect(tempPath).not.toMatch(/\.\.\\/);
-				expect(tempPath).toMatch(/maestro-sysprompt-[A-Za-z0-9_-]+-\d+\.txt$/);
+				expect(tempPath).toMatch(/maestro-sysprompt-[A-Za-z0-9_-]+-\d+-[0-9a-f]{8}\.txt$/);
 			});
+		});
+
+		it('removes the temp file when the CLI process exits', async () => {
+			vi.spyOn(fs, 'writeFileSync').mockImplementation(() => undefined);
+			const unlink = vi.spyOn(fs, 'unlinkSync').mockImplementation(() => undefined);
+			const before = new Set(process.listeners('exit'));
+			const { spawnAgent: freshSpawnAgent } = await freshSpawner();
+			await driveSpawnToCompletion(
+				freshSpawnAgent('claude-code', '/p', 'hi', undefined, { appendSystemPrompt: 'sysprompt' }),
+				0,
+				CLAUDE_OK()
+			);
+			const { args } = spawnCall();
+			const tempPath = args[args.indexOf('--append-system-prompt-file') + 1];
+			const added = process.listeners('exit').filter((listener) => !before.has(listener));
+			expect(added).toHaveLength(1);
+			added[0](0);
+			expect(unlink).toHaveBeenCalledWith(tempPath);
+			expect(process.listeners('exit').filter((listener) => !before.has(listener))).toEqual([]);
 		});
 
 		it('uses inline --append-system-prompt on Windows when SSH is enabled (cmd is in a shell script)', async () => {
@@ -4100,6 +4123,7 @@ describe('agent-spawner', () => {
 
 		it('still injects the Maestro system prompt on resume (Claude reads it every turn)', async () => {
 			await withPlatform('darwin', async () => {
+				vi.spyOn(fs, 'writeFileSync').mockImplementation(() => undefined);
 				await driveSpawnToCompletion(
 					spawnAgent('claude-code', '/p', 'follow-up', 'session-abc', {
 						appendSystemPrompt: 'maestro context',
@@ -4109,9 +4133,7 @@ describe('agent-spawner', () => {
 				);
 				const { args } = spawnCall();
 				expect(args).toEqual(expect.arrayContaining(['--resume', 'session-abc']));
-				const flagIdx = args.indexOf('--append-system-prompt');
-				expect(flagIdx).toBeGreaterThanOrEqual(0);
-				expect(args[flagIdx + 1]).toBe('maestro context');
+				expect(args).toContain('--append-system-prompt-file');
 			});
 		});
 

@@ -50,7 +50,7 @@ export function FeedbackDraftsList({ theme, drafts, onResume, onDelete }: Feedba
 						<button
 							type="button"
 							onClick={() => onResume(draft.id)}
-							className="flex-1 min-w-0 text-left transition-opacity hover:opacity-90"
+							className="card-button flex-1 min-w-0 text-left transition-opacity hover:opacity-90"
 							title="Resume this draft"
 						>
 							<p

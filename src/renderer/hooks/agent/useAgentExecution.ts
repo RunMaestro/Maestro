@@ -176,6 +176,7 @@ export interface UseAgentExecutionReturn {
 			customEnvVars?: Record<string, string>;
 			customModel?: string;
 			customEffort?: string;
+			cyberAccessProgram?: Session['cyberAccessProgram'];
 			customContextWindow?: number;
 			runOnOverride?: RunOnTarget;
 			enableMaestroP?: boolean;
@@ -887,6 +888,7 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 				customEnvVars?: Record<string, string>;
 				customModel?: string;
 				customEffort?: string;
+				cyberAccessProgram?: Session['cyberAccessProgram'];
 				customContextWindow?: number;
 				runOnOverride?: RunOnTarget;
 				// Claude token-source selection. The synopsis spawns under a synthetic
@@ -1168,6 +1170,10 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 							sessionCustomEffort: options?.keepTurnSettings
 								? sessionConfig?.customEffort
 								: synopsisTurn.effort,
+							// Goes with the kept model: without it Codex can refuse the pair.
+							...(options?.keepTurnSettings && {
+								sessionCyberAccessProgram: sessionConfig?.cyberAccessProgram,
+							}),
 							sessionCustomContextWindow: sessionConfig?.customContextWindow,
 							runOnOverride: sessionConfig?.runOnOverride,
 							// Forward the agent's Claude token source. The synopsis runs under a

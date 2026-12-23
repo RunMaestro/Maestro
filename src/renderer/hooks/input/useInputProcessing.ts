@@ -36,6 +36,7 @@ import {
 	resolveTabProvider,
 	withCommandTurnLevels,
 } from '../../utils/providerTabSessions';
+import { queuedCyberAccessProgram } from '../../../shared/queuedTurnSettings';
 import { routeQueuedAutoItem, settleAutoTurn, turnSpawnSettings } from '../../services/autoTurn';
 import type { AutoRouteStamp } from '../../../shared/autoTurn';
 import { buildQueuedMessageItem, sendQueuedItemNow } from '../../services/queuedPrompt';
@@ -2024,7 +2025,10 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 								effort: directQueuedItem.turnSettings?.effort,
 								runOn: directQueuedItem.turnSettings?.runOn,
 							}),
-							sessionCyberAccessProgram: freshSession.cyberAccessProgram,
+							sessionCyberAccessProgram: queuedCyberAccessProgram(
+								directQueuedItem.turnSettings,
+								freshSession.cyberAccessProgram
+							),
 							sessionCustomContextWindow: freshSession.customContextWindow,
 							sessionSshRemoteConfig: freshSession.sessionSshRemoteConfig,
 							codexTransport: freshSession.codexTransport,

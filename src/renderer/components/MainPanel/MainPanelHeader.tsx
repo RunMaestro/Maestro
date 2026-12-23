@@ -30,6 +30,7 @@ import { Spinner } from '../ui/Spinner';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { GitStatusWidget } from '../GitStatusWidget';
 import { GitPillMenu } from '../GitPillMenu';
+import { HoverTooltip } from '../ui/HoverTooltip';
 import { useHoverTooltip } from '../../hooks/ui/useHoverTooltip';
 import { useGitAgentActions } from '../../hooks/git/useGitAgentActions';
 import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
@@ -484,6 +485,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 		setActiveAgentSessionId(null);
 		setAgentSessionsOpen(true);
 	};
+	const rightPanelToggleLabel = `${studio && rightPanelOpen ? 'Hide' : 'Show'} right panel`;
 	const studioMoreItems: StudioHeaderMoreItem[] = [];
 	if (studio && showMemoryViewer) {
 		studioMoreItems.push({
@@ -1494,30 +1496,44 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 					<>
 						{/* Memory Viewer Button - only show if agent maintains per-project memory */}
 						{showMemoryViewer && (
-							<button
-								onClick={() => setMemoryViewerOpen(true)}
-								className="header-secondary-btn p-2 rounded hover:bg-white/5"
-								data-header-tool="memory"
-								title={`Memory Viewer (${formatShortcutKeys(memoryViewerKeys)})`}
-								aria-label="Memory Viewer"
-								data-tour="memory-viewer-button"
+							<HoverTooltip
+								theme={theme}
+								label="Memory Viewer"
+								shortcut={memoryViewerKeys}
+								triggerClassName="header-secondary-btn inline-flex"
+								closeOnClick
 							>
-								<Brain className="w-4 h-4" style={{ color: theme.colors.textDim }} />
-							</button>
+								<button
+									onClick={() => setMemoryViewerOpen(true)}
+									className="p-2 rounded hover:bg-white/5"
+									data-header-tool="memory"
+									aria-label="Memory Viewer"
+									data-tour="memory-viewer-button"
+								>
+									<Brain className="w-4 h-4" style={{ color: theme.colors.textDim }} />
+								</button>
+							</HoverTooltip>
 						)}
 
 						{/* Agent Sessions Button - only show if agent supports session storage */}
 						{showAgentSessions && (
-							<button
-								onClick={openAgentSessions}
-								className="header-secondary-btn p-2 rounded hover:bg-white/5"
-								data-header-tool="sessions"
-								title={`Agent Sessions (${formatShortcutKeys(agentSessionsKeys)})`}
-								aria-label="Agent Sessions"
-								data-tour="agent-sessions-button"
+							<HoverTooltip
+								theme={theme}
+								label="Agent Sessions"
+								shortcut={agentSessionsKeys}
+								triggerClassName="header-secondary-btn inline-flex"
+								closeOnClick
 							>
-								<List className="w-4 h-4" style={{ color: theme.colors.textDim }} />
-							</button>
+								<button
+									onClick={openAgentSessions}
+									className="p-2 rounded hover:bg-white/5"
+									data-header-tool="sessions"
+									aria-label="Agent Sessions"
+									data-tour="agent-sessions-button"
+								>
+									<List className="w-4 h-4" style={{ color: theme.colors.textDim }} />
+								</button>
+							</HoverTooltip>
 						)}
 					</>
 				)}
@@ -1525,31 +1541,55 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 				{/* Quick Actions / command palette opener. On Studio phone this lives inside
 				    the "..." sheet so the 390px header stays calm and uncluttered. */}
 				{isNarrow && !(studio && isPhone) && (
-					<button
-						onClick={() =>
-							useModalStore.getState().openModal('quickAction', { initialMode: 'main' })
-						}
-						className="p-2 rounded hover:bg-white/5"
-						aria-label="Quick Actions"
-						title={`Quick Actions (${formatShortcutKeys(shortcuts.quickAction.keys)})`}
+					<HoverTooltip
+						theme={theme}
+						label="Quick Actions"
+						shortcut={shortcuts.quickAction.keys}
+						closeOnClick
 					>
-						<Command className="w-4 h-4" style={{ color: theme.colors.textDim }} />
-					</button>
+						<button
+							onClick={() =>
+								useModalStore.getState().openModal('quickAction', { initialMode: 'main' })
+							}
+							className="p-2 rounded hover:bg-white/5"
+							aria-label="Quick Actions"
+						>
+							<Command className="w-4 h-4" style={{ color: theme.colors.textDim }} />
+						</button>
+					</HoverTooltip>
 				)}
 
 				{/* Studio keeps this toggle in place while the Right Bar is open,
 				    drawn pressed, so its state reads from the title row the way the
 				    references' panel toggles do. Classic shows it only to reopen. */}
 				{(studio || !rightPanelOpen) && (
-					<button
-						onClick={() => useUIStore.getState().setRightPanelOpen(studio ? !rightPanelOpen : true)}
-						className="ml-1 p-2 rounded hover:bg-white/5"
-						data-header-tool="right-panel"
-						aria-pressed={studio ? rightPanelOpen : undefined}
-						title={`${studio && rightPanelOpen ? 'Hide' : 'Show'} right panel (${formatShortcutKeys(shortcuts.toggleRightPanel.keys)})`}
+					<HoverTooltip
+						theme={theme}
+						label="Show right panel"
+						shortcut={shortcuts.toggleRightPanel.keys}
+						triggerClassName="ml-1 inline-flex"
+						// Studio draws the header tools as one segmented group, styled by
+						// sibling selectors, so there the button stays unwrapped.
+						disabled={studio}
+						closeOnClick
 					>
-						<Columns className="w-4 h-4" />
-					</button>
+						<button
+							onClick={() =>
+								useUIStore.getState().setRightPanelOpen(studio ? !rightPanelOpen : true)
+							}
+							className={`${studio ? 'ml-1 ' : ''}p-2 rounded hover:bg-white/5`}
+							data-header-tool="right-panel"
+							aria-pressed={studio ? rightPanelOpen : undefined}
+							aria-label={rightPanelToggleLabel}
+							title={
+								studio
+									? `${rightPanelToggleLabel} (${formatShortcutKeys(shortcuts.toggleRightPanel.keys)})`
+									: undefined
+							}
+						>
+							<Columns className="w-4 h-4" />
+						</button>
+					</HoverTooltip>
 				)}
 			</div>
 		</div>

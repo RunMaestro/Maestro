@@ -621,7 +621,9 @@ export async function handleGetSessionHistory(
 		return;
 	}
 
-	if (!ctx.callbacks.getSessionHistory) {
+	const currentTurn = message.currentTurn === true;
+	const { getSessionHistory, getStoredSessionHistory } = ctx.callbacks;
+	if (currentTurn ? !getStoredSessionHistory : !getSessionHistory) {
 		ctx.send(client, {
 			type: 'session_history_result',
 			success: false,
@@ -641,7 +643,6 @@ export async function handleGetSessionHistory(
 			? Math.floor(message.tail)
 			: undefined;
 
-	const currentTurn = message.currentTurn === true;
 	let expectedCursor: CurrentTurnCursor | undefined;
 	let deltaBase: CurrentTurnCursor | undefined;
 	for (const field of ['expectedCursor', 'deltaBase'] as const) {
@@ -660,7 +661,7 @@ export async function handleGetSessionHistory(
 		else deltaBase = value;
 	}
 	// A hosted agent's tab: its transcript lives on its host, so read it there. A local tab
-	// answers null at once and keeps the synchronous read below.
+	// answers null at once and takes the live read below.
 	const hosted = currentTurn
 		? null
 		: (ctx.callbacks.getHostedSessionHistory?.(tabId, { sinceMs, tail }) ?? null);
@@ -683,18 +684,30 @@ export async function handleGetSessionHistory(
 		sendSessionHistory(ctx, client, message, read);
 		return;
 	}
-	const result = ctx.callbacks.getSessionHistory(
-		tabId,
-		currentTurn
-			? {
+	let result: SessionHistoryResult | null;
+	try {
+		result = currentTurn
+			? (getStoredSessionHistory?.(tabId, {
 					currentTurn,
 					expectedCursor,
 					deltaBase,
 					currentTurnInterest: message.currentTurnInterest === 'pianola' ? 'pianola' : undefined,
 					observationClient: client.socket,
-				}
-			: { sinceMs, tail }
-	);
+				}) ?? null)
+			: ((await getSessionHistory?.(tabId, { sinceMs, tail })) ?? null);
+	} catch (error) {
+		captureException(error instanceof Error ? error : new Error(String(error)), {
+			extra: { area: 'web-server', handler: 'get_session_history', tabId },
+		});
+		ctx.send(client, {
+			type: 'session_history_result',
+			success: false,
+			error: `Failed to read session history: ${error instanceof Error ? error.message : String(error)}`,
+			code: 'COMMAND_FAILED',
+			requestId: message.requestId,
+		});
+		return;
+	}
 	if (!result) {
 		ctx.send(client, {
 			type: 'session_history_result',

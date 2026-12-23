@@ -73,6 +73,7 @@ export function buildWorktreeSession(params: BuildWorktreeSessionParams): Sessio
 		// Carry selections, never conversation IDs, bindings, logs or usage.
 		customModel: parentTab?.customModel,
 		customEffort: parentTab?.customEffort,
+		cyberAccessProgram: parentTab?.cyberAccessProgram,
 		...permissionModeFields(resolveTabPermissionMode(parentTab)),
 	};
 
@@ -128,6 +129,9 @@ export function buildWorktreeSession(params: BuildWorktreeSessionParams): Sessio
 		systemOneOptOut: params.parentSession.systemOneOptOut,
 		customModel: params.parentSession.customModel,
 		customEffort: params.parentSession.customEffort,
+		// Travels with the model: a model without Daybreak needs the parent's
+		// Standard, or config.toml's `daybreak = true` fails every turn.
+		cyberAccessProgram: params.parentSession.cyberAccessProgram,
 		// New model inherits these; legacy does not
 		customContextWindow: isLegacy ? undefined : params.parentSession.customContextWindow,
 		// Provenance travels WITH the value it describes (finding AD1). Copying

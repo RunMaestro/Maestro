@@ -93,7 +93,7 @@ describe('cueSafetyAttention', () => {
 				susFactorFailOpen: true,
 				failOpenAcknowledged: false,
 			})
-		).toEqual({ count: 5, critical: true });
+		).toEqual({ count: 5, critical: true, failOpen: true });
 
 		expect(
 			countCueSafetyAttention({
@@ -102,6 +102,6 @@ describe('cueSafetyAttention', () => {
 				susFactorFailOpen: true,
 				failOpenAcknowledged: true,
 			})
-		).toEqual({ count: 1, critical: false });
+		).toEqual({ count: 1, critical: false, failOpen: false });
 	});
 });

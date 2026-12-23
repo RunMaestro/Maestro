@@ -746,6 +746,7 @@ You are taking over this conversation. Based on the context above, provide a bri
 						sessionCustomEnvVars: launchSession.customEnvVars,
 						sessionCustomModel: launchSession.customModel,
 						sessionCustomEffort: launchSession.customEffort,
+						sessionCyberAccessProgram: launchSession.cyberAccessProgram,
 						sessionCustomContextWindow: launchSession.customContextWindow,
 						sessionSshRemoteConfig: targetSession.sessionSshRemoteConfig,
 						// Windows stdin handling - context transfer prompts contain the

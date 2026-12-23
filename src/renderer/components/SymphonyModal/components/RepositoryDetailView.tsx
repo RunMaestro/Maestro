@@ -135,12 +135,12 @@ export function RepositoryDetailView({
 							Maestro Symphony:{' '}
 							<button
 								type="button"
-								className="hover:underline inline-flex items-center gap-1"
+								className="min-w-0 max-w-full hover:underline inline-flex items-center gap-1"
 								style={{ color: theme.colors.accent }}
 								onClick={() => handleOpenExternal(repo.url)}
 								title="View repository on GitHub"
 							>
-								{repo.name}
+								<span className="truncate">{repo.name}</span>
 								<ExternalLink className="w-3.5 h-3.5" />
 							</button>
 						</h2>
@@ -193,11 +193,13 @@ export function RepositoryDetailView({
 						{repo.maintainer.url ? (
 							<button
 								type="button"
-								className="text-sm hover:underline inline-flex items-center gap-1"
+								className="min-w-0 max-w-full text-sm hover:underline inline-flex items-center gap-1"
 								style={{ color: theme.colors.accent }}
 								onClick={() => handleOpenExternal(repo.maintainer.url!)}
 							>
-								{repo.maintainer.name}
+								<span className="truncate" title={repo.maintainer.name}>
+									{repo.maintainer.name}
+								</span>
 								<ExternalLink className="w-3 h-3" />
 							</button>
 						) : (
@@ -395,7 +397,8 @@ export function RepositoryDetailView({
 													onClick={() => handleSelectDoc(index)}
 													onMouseEnter={() => setHoveredDocIndex(index)}
 													onMouseLeave={() => setHoveredDocIndex(null)}
-													className="w-full px-3 py-2 text-sm text-left transition-colors"
+													className="truncate w-full px-3 py-2 text-sm text-left transition-colors"
+													title={doc.name}
 													style={{
 														color:
 															selectedDocIndex === index

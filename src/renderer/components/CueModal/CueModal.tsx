@@ -629,7 +629,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 							safetyWaivers={cuePolicy.waivers}
 							safetyEscalations={cuePolicy.escalations}
 							safetyNowMs={cuePolicy.nowMs}
-							susFactorFailOpen={susFactorFailOpen}
+							susFactorFailOpen={safetyAttention.failOpen}
 							screenStatus={cuePolicy.screenStatus}
 							onOpenEscalations={() => handleOpenEscalationDrawer()}
 							safetyAttentionCount={safetyAttention.count}
@@ -640,7 +640,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 							<CueRuntimeAlertBanner
 								theme={theme}
 								escalations={cuePolicy.escalations}
-								susFactorFailOpen={susFactorFailOpen && !failOpenAcknowledged}
+								susFactorFailOpen={safetyAttention.failOpen}
 								onInspectEscalations={handleOpenEscalationDrawer}
 								onApproveEscalation={cuePolicy.approveEscalation}
 								onAbortEscalation={cuePolicy.abortEscalation}

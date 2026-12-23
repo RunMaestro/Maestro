@@ -130,15 +130,15 @@ describe('applySystemPromptDelivery', () => {
 		args: ['--print'],
 		prompt: 'user prompt',
 		isResume: false,
-		isWindowsHost: false,
 		sshRemote: false,
 	};
 
-	it('passes the system prompt inline to a provider with the flag', () => {
+	it('passes the system prompt inline over SSH to a provider with the flag', () => {
 		const out = applySystemPromptDelivery({
 			...base,
 			systemPrompt: 'SYS',
 			supportsAppendSystemPrompt: true,
+			sshRemote: true,
 		});
 		expect(out.delivery).toEqual({ via: 'flag' });
 		expect(out.args).toEqual(['--print', '--append-system-prompt', 'SYS']);
@@ -151,30 +151,19 @@ describe('applySystemPromptDelivery', () => {
 			systemPrompt: 'SYS',
 			supportsAppendSystemPrompt: true,
 			isResume: true,
+			sshRemote: true,
 		});
 		expect(out.args).toContain('--append-system-prompt');
 	});
 
-	it('leaves the file form to the caller on a Windows host', () => {
+	it('leaves the file form to the caller for a local turn', () => {
 		const out = applySystemPromptDelivery({
 			...base,
 			systemPrompt: 'SYS',
 			supportsAppendSystemPrompt: true,
-			isWindowsHost: true,
 		});
 		expect(out.delivery).toEqual({ via: 'file' });
 		expect(out.args).toEqual(['--print']);
-	});
-
-	it('keeps the inline flag over SSH even on a Windows host', () => {
-		const out = applySystemPromptDelivery({
-			...base,
-			systemPrompt: 'SYS',
-			supportsAppendSystemPrompt: true,
-			isWindowsHost: true,
-			sshRemote: true,
-		});
-		expect(out.delivery).toEqual({ via: 'flag' });
 	});
 
 	it('embeds the system prompt in the first turn of a provider with no flag', () => {

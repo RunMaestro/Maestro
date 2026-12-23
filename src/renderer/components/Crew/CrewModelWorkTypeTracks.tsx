@@ -673,7 +673,7 @@ export function CrewModelWorkTypeTracks({
 										key={`${row.track.bucketId}-${model.key}`}
 										type="button"
 										onClick={() => onSelectCell(model.key, row.track.bucketId)}
-										className="inline-flex items-center gap-1.5 rounded-full border border-dashed px-2 py-0.5 text-2xs font-medium tabular-nums cursor-pointer motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
+										className="min-w-0 max-w-full inline-flex items-center gap-1.5 rounded-full border border-dashed px-2 py-0.5 text-2xs font-medium tabular-nums cursor-pointer motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
 										style={{
 											backgroundColor: isSelected
 												? transparentize(accentColor, theme.colors.bgMain, 0.14)
@@ -690,7 +690,7 @@ export function CrewModelWorkTypeTracks({
 											colorBlindMode={colorBlindMode}
 											size={10}
 										/>
-										<span>{sanitizeBoardDisplayText(model.key)}</span>
+										<span className="truncate">{sanitizeBoardDisplayText(model.key)}</span>
 										<span style={{ color: theme.colors.textDim }}>
 											{sanitizeBoardDisplayText(row.track.short)} · In progress ({activeCount}{' '}
 											active)

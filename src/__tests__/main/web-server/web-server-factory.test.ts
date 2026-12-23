@@ -950,6 +950,8 @@ describe('web-server/web-server-factory', () => {
 			tabId: string,
 			options?: Record<string, unknown>
 		) => {
+			// No window to ask, so the persisted store answers.
+			deps.getMainWindow = vi.fn().mockReturnValue(null);
 			vi.mocked(mockSessionsStore.get).mockReturnValue(stockSession(logs));
 			return callbackOf('getSessionHistory')(tabId, options);
 		};
@@ -960,12 +962,12 @@ describe('web-server/web-server-factory', () => {
 			{ id: 'log-3', source: 'user', text: 'c', timestamp: 300 },
 		];
 
-		it('returns null when the tab id does not match any open tab', () => {
-			expect(runHistory([threeLogs[0]], 'tab-bogus')).toBeNull();
+		it('returns null when the tab id does not match any open tab', async () => {
+			expect(await runHistory([threeLogs[0]], 'tab-bogus')).toBeNull();
 		});
 
-		it('returns the full transcript with derived roles when no filters are passed', () => {
-			const result = runHistory(
+		it('returns the full transcript with derived roles when no filters are passed', async () => {
+			const result = await runHistory(
 				[
 					{ id: 'log-1', source: 'user', text: 'hi', timestamp: 100 },
 					{ id: 'log-2', source: 'ai', text: 'hello', timestamp: 200 },
@@ -987,9 +989,9 @@ describe('web-server/web-server-factory', () => {
 			]);
 		});
 
-		it('drops messages at or before --sinceMs (cursor is exclusive)', () => {
+		it('drops messages at or before --sinceMs (cursor is exclusive)', async () => {
 			// `> sinceMs` (not `>=`) keeps the cursor exclusive for polling bots.
-			const result = runHistory(threeLogs, 'tab-1', { sinceMs: 200 });
+			const result = await runHistory(threeLogs, 'tab-1', { sinceMs: 200 });
 
 			expect(result.messages.map((m: { id: string }) => m.id)).toEqual(['log-3']);
 		});
@@ -1008,8 +1010,8 @@ describe('web-server/web-server-factory', () => {
 				99,
 				['log-1', 'log-2'],
 			],
-		] as const)('%s', (_label, logs, tail, expectedIds) => {
-			const result = runHistory(logs, 'tab-1', { tail });
+		] as const)('%s', async (_label, logs, tail, expectedIds) => {
+			const result = await runHistory(logs, 'tab-1', { tail });
 
 			expect(result.messages.map((m: { id: string }) => m.id)).toEqual(expectedIds);
 		});
@@ -1054,7 +1056,10 @@ describe('web-server/web-server-factory', () => {
 		it('answers a receipt that says the host queued it with the queued item', async () => {
 			const pending = callbackOf('executeCommand')('session-1', 'work', 'ai', 'tab', true);
 			answerReceipt(true, undefined, { itemId: 'q-7', position: 2 });
-			await expect(pending).resolves.toEqual({ queued: true, itemId: 'q-7', queuePosition: 2 });
+			await expect(pending).resolves.toMatchObject({
+				accepted: true,
+				queued: { itemId: 'q-7', queuePosition: 2 },
+			});
 		});
 
 		it.each([
@@ -1066,7 +1071,7 @@ describe('web-server/web-server-factory', () => {
 		])('reads a receipt whose queued field is %s as plainly accepted', async (_label, queued) => {
 			const pending = callbackOf('executeCommand')('session-1', 'work', 'ai', 'tab', true);
 			answerReceipt(true, undefined, queued);
-			await expect(pending).resolves.toBe(true);
+			await expect(pending).resolves.toEqual({ accepted: true, reason: undefined });
 		});
 
 		it('forwards the host dispatch marker and waits for the owning renderer receipt', async () => {
@@ -1095,16 +1100,19 @@ describe('web-server/web-server-factory', () => {
 				{ chainId: 'chain', depth: 1 },
 				undefined,
 				'dispatch-id',
+				undefined,
 				expect.any(String)
 			);
 			answerReceipt(true);
-			await expect(pending).resolves.toBe(true);
+			await expect(pending).resolves.toEqual({ accepted: true, reason: undefined });
 		});
 
-		it('should return false when mainWindow is null', async () => {
+		it('should refuse when mainWindow is null', async () => {
 			deps.getMainWindow = vi.fn().mockReturnValue(null);
 
-			await expect(callbackOf('executeCommand')('session-1', 'test command')).resolves.toBe(false);
+			await expect(
+				callbackOf('executeCommand')('session-1', 'test command')
+			).resolves.toMatchObject({ accepted: false });
 			expect(logger.warn).toHaveBeenCalled();
 		});
 
@@ -1122,8 +1130,10 @@ describe('web-server/web-server-factory', () => {
 				undefined,
 				undefined,
 				undefined,
+				undefined,
+				undefined,
 			]);
-			await expect(resultPromise).resolves.toBe(true);
+			await expect(resultPromise).resolves.toMatchObject({ accepted: true });
 		});
 
 		it('forwards tabId to the renderer so `dispatch --session <tabId>` writes into the requested tab', async () => {
@@ -1140,8 +1150,10 @@ describe('web-server/web-server-factory', () => {
 				undefined,
 				undefined,
 				undefined,
+				undefined,
+				undefined,
 			]);
-			await expect(resultPromise).resolves.toBe(true);
+			await expect(resultPromise).resolves.toMatchObject({ accepted: true });
 		});
 
 		it('forwards force=true to the renderer so `dispatch --force` bypasses the renderer busy guard', async () => {
@@ -1164,8 +1176,10 @@ describe('web-server/web-server-factory', () => {
 				undefined,
 				undefined,
 				undefined,
+				undefined,
+				undefined,
 			]);
-			await expect(resultPromise).resolves.toBe(true);
+			await expect(resultPromise).resolves.toMatchObject({ accepted: true });
 		});
 
 		it('forwards images so pasted attachments reach the renderer alongside the prompt', async () => {
@@ -1190,12 +1204,14 @@ describe('web-server/web-server-factory', () => {
 				undefined,
 				undefined,
 				undefined,
+				undefined,
+				undefined,
 			]);
-			await expect(resultPromise).resolves.toBe(true);
+			await expect(resultPromise).resolves.toMatchObject({ accepted: true });
 		});
 
 		// V1 secondary defect: `success` now means the renderer accepted the command.
-		it('resolves false when the renderer rejects the command (nonexistent target)', async () => {
+		it('refuses when the renderer rejects the command (nonexistent target)', async () => {
 			const resultPromise = callbackOf('executeCommand')(
 				'session-1',
 				'test command',
@@ -1204,7 +1220,7 @@ describe('web-server/web-server-factory', () => {
 			);
 			answerReceipt(false, 'tab-not-found:no-such-tab');
 
-			await expect(resultPromise).resolves.toBe(false);
+			await expect(resultPromise).resolves.toMatchObject({ accepted: false });
 			// Only the reason CODE is logged (CWE-532, review of PR #1357).
 			expect(logger.warn).toHaveBeenCalledWith(
 				expect.stringContaining('tab-not-found'),
@@ -1237,19 +1253,19 @@ describe('web-server/web-server-factory', () => {
 					expect(receipt).not.toHaveBeenCalled();
 					answerReceipt(accepted, accepted ? undefined : 'remote-spawn-error:Native refusal');
 					await result;
-					expect(receipt).toHaveBeenCalledExactlyOnceWith(accepted);
+					expect(receipt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ accepted }));
 				});
 			}
 		);
 
-		it('resolves false when no renderer claims the command within the window', async () => {
+		it('refuses when no renderer claims the command within the window', async () => {
 			await withFakeTimers(async () => {
 				const resultPromise = callbackOf('executeCommand')('session-1', 'test command', 'ai');
 				// No renderer claim at all - a wedged renderer. Must not hang the
 				// CLI, must not lie: an unclaimed command is never run.
 				await vi.advanceTimersByTimeAsync(3000);
 
-				await expect(resultPromise).resolves.toBe(false);
+				await expect(resultPromise).resolves.toMatchObject({ accepted: false });
 				expect(logger.warn).toHaveBeenCalledWith(
 					expect.stringContaining('No renderer claimed the command'),
 					'WebServer'
@@ -1276,7 +1292,7 @@ describe('web-server/web-server-factory', () => {
 				// Past the claim window, and past the outcome window after it.
 				await vi.advanceTimersByTimeAsync(3000 + 4000);
 
-				await expect(resultPromise).resolves.toBe(true);
+				await expect(resultPromise).resolves.toMatchObject({ accepted: true });
 				expect(logger.warn).not.toHaveBeenCalledWith(
 					expect.stringContaining('No renderer claimed the command'),
 					'WebServer'
@@ -1284,11 +1300,11 @@ describe('web-server/web-server-factory', () => {
 			});
 		});
 
-		it('resolves false when the renderer answers with a malformed receipt', async () => {
+		it('refuses when the renderer answers with a malformed receipt', async () => {
 			const resultPromise = callbackOf('executeCommand')('session-1', 'test command', 'ai');
 			answerRemoteRequest('remote:executeCommand', 'sure thing');
 
-			await expect(resultPromise).resolves.toBe(false);
+			await expect(resultPromise).resolves.toMatchObject({ accepted: false });
 		});
 
 		it('preserves consult chains and mention routing while strict native delivery requires a receipt', async () => {
@@ -1319,6 +1335,8 @@ describe('web-server/web-server-factory', () => {
 					true,
 					consultChain,
 					routing,
+					undefined,
+					undefined,
 					expect.any(String)
 				);
 				await vi.advanceTimersByTimeAsync(3000);
@@ -2951,9 +2969,11 @@ describe('web-server/web-server-factory', () => {
 				undefined,
 				undefined,
 				undefined,
+				undefined,
+				undefined,
 				expect.any(String),
 			]);
-			await expect(resultPromise).resolves.toBe(true);
+			await expect(resultPromise).resolves.toMatchObject({ accepted: true });
 		});
 
 		it('routes tab requests only to the window that owns the session', async () => {

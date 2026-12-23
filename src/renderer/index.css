@@ -62,6 +62,35 @@ html.floating-widget-window #root {
 	background: transparent !important;
 }
 
+/* ==========================================================================
+   House rule: a button, pill, tag, badge or key cap is ONE line, always
+   ==========================================================================
+
+   The label never wraps. When space runs out, use a shorter label, drop to an
+   icon, truncate, or let the ROW wrap whole pills. See "Pills and Buttons Are
+   One Line" in docs/agent-guides/UI-PATTERNS.md; ESLint holds the same line
+   (`one-line/no-wrapping-controls`).
+
+   `:where()` keeps every selector at zero specificity, so a utility class on
+   the element still wins.
+
+   A `<button>` that is really a content card or a multi-line list row (a title
+   over a description) opts out by name with `card-button`. Tags inside a card
+   stay on one line. */
+:where(button, kbd, .rounded-full, a[class*='rounded'][class*='px-']),
+:where(span[class*='rounded'][class*='px-']) {
+	white-space: nowrap;
+}
+
+:where(button.card-button) {
+	white-space: normal;
+}
+
+/* Prose elements inside a button are content, not its label. */
+:where(button) :where(p, li, [class*='line-clamp-']) {
+	white-space: normal;
+}
+
 /* Placeholder text styling - ensure clear distinction from actual input values */
 /* Uses lower opacity and italic to clearly indicate placeholder state */
 input::placeholder,

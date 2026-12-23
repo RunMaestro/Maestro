@@ -62,6 +62,7 @@ export type HiddenTurnSpawner = (
 		customEnvVars?: Record<string, string>;
 		customModel?: string;
 		customEffort?: string;
+		cyberAccessProgram?: Session['cyberAccessProgram'];
 		customContextWindow?: number;
 		enableMaestroP?: boolean;
 		maestroPMode?: 'interactive' | 'dynamic';
@@ -161,6 +162,7 @@ export async function compactTabContext(
 				customEnvVars: session.customEnvVars,
 				customModel: turnSettings.model ?? session.customModel,
 				customEffort: turnSettings.effort ?? session.customEffort,
+				cyberAccessProgram: turnSettings.cyberAccessProgram ?? undefined,
 				customContextWindow: session.customContextWindow,
 				...getClaudeTokenSourceFields(session),
 				sessionSshRemoteConfig: session.sessionSshRemoteConfig,

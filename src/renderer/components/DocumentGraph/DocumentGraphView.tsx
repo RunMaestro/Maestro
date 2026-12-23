@@ -384,7 +384,7 @@ function ScreenshotActionButton({
 		<button
 			ref={buttonRef}
 			onClick={onClick}
-			className="w-full flex items-center gap-3 px-3 py-2.5 rounded text-sm text-left transition-colors"
+			className="card-button w-full flex items-center gap-3 px-3 py-2.5 rounded text-sm text-left transition-colors"
 			style={{
 				backgroundColor: `${theme.colors.accent}10`,
 				color: theme.colors.textMain,

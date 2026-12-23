@@ -40,7 +40,10 @@ describe('CallbackRegistry', () => {
 		});
 
 		it('returns safe async defaults when no callbacks are registered', async () => {
-			expect(await registry.executeCommand('session-1', 'ls')).toBe(false);
+			expect(await registry.executeCommand('session-1', 'ls')).toEqual({
+				accepted: false,
+				reason: 'not-configured',
+			});
 			expect(await registry.interruptSession('session-1', 'tab-1')).toMatchObject({
 				success: false,
 				code: 'RENDERER_UNAVAILABLE',
@@ -113,7 +116,7 @@ describe('CallbackRegistry', () => {
 				getTheme: () => null,
 				getCustomCommands: () => [],
 				writeToSession: () => false,
-				executeCommand: async () => false,
+				executeCommand: async () => ({ accepted: false }),
 				interruptSession: async () => interruptTurnFailure('session-1', null, 'SIGNAL_FAILED', 'x'),
 				switchMode: async () => false,
 				selectSession: async () => false,
@@ -202,10 +205,10 @@ describe('CallbackRegistry', () => {
 
 	describe('async and custom callback dispatch', () => {
 		it('executeCommand preserves positional args and trims absent trailing receipt/dispatch args', async () => {
-			const callback = vi.fn().mockResolvedValue(true);
+			const callback = vi.fn().mockResolvedValue({ accepted: true });
 			registry.registerCallbacks({ executeCommand: callback });
 
-			expect(await registry.executeCommand('session-5', 'npm test')).toBe(true);
+			expect(await registry.executeCommand('session-5', 'npm test')).toEqual({ accepted: true });
 			expect(callback).toHaveBeenLastCalledWith(
 				'session-5',
 				'npm test',
@@ -257,6 +260,33 @@ describe('CallbackRegistry', () => {
 				undefined,
 				true,
 				'dispatch-1'
+			);
+
+			await registry.executeCommand(
+				'session-5',
+				'answer',
+				'ai',
+				'tab-1',
+				false,
+				undefined,
+				true,
+				undefined,
+				undefined,
+				undefined,
+				'log-9'
+			);
+			expect(callback).toHaveBeenLastCalledWith(
+				'session-5',
+				'answer',
+				'ai',
+				'tab-1',
+				false,
+				undefined,
+				true,
+				undefined,
+				undefined,
+				undefined,
+				'log-9'
 			);
 		});
 
@@ -387,12 +417,12 @@ describe('CallbackRegistry', () => {
 			expect(view.getSessions()).toEqual([{ id: 'second' }]);
 			expect(first).toHaveBeenCalledTimes(1);
 
-			const firstExec = vi.fn().mockResolvedValue(true);
-			const secondExec = vi.fn().mockResolvedValue(false);
+			const firstExec = vi.fn().mockResolvedValue({ accepted: true });
+			const secondExec = vi.fn().mockResolvedValue({ accepted: false, reason: 'busy' });
 			registry.registerCallbacks({ executeCommand: firstExec });
-			expect(await view.executeCommand('s1', 'cmd1')).toBe(true);
+			expect(await view.executeCommand('s1', 'cmd1')).toEqual({ accepted: true });
 			registry.registerCallbacks({ executeCommand: secondExec });
-			expect(await view.executeCommand('s1', 'cmd2')).toBe(false);
+			expect(await view.executeCommand('s1', 'cmd2')).toEqual({ accepted: false, reason: 'busy' });
 			expect(firstExec).toHaveBeenCalledTimes(1);
 			expect(secondExec).toHaveBeenCalledTimes(1);
 		});

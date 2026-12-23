@@ -40,6 +40,10 @@ import {
 	type PromptFileDestination,
 	type SystemPromptDelivery,
 } from '../../shared/maestro-lib/launch/prompt-delivery';
+import {
+	SYSTEM_PROMPT_TEMP_FILE_TTL_MS,
+	systemPromptTempFileName,
+} from '../../shared/maestro-lib/turns/args';
 import { buildChildProcessEnv } from '../../shared/maestro-lib/launch/env';
 import { checkBinaryExists, checkCustomPath } from '../../shared/maestro-lib/launch/path-prober';
 import { withOpenCodeUserDenyRules } from '../../main/agents/opencode-config';
@@ -62,7 +66,6 @@ import { resolveAgentBinary } from '../../shared/maestro-lib/launch/agent-binary
 import { generateUUID } from '../../shared/uuid';
 import type { QuerySource } from '../../shared/querySource';
 import { buildConsultChainEnv, type ConsultChain } from '../../shared/consultBudget';
-import { sanitizeSessionId } from '../../shared/history';
 import { isWindows } from '../../shared/platformDetection';
 import { embedSystemPromptInPrompt } from '../../shared/embeddedSystemPrompt';
 import {
@@ -450,15 +453,41 @@ function localPluginMcp(
 	return { args: injection.globalArgs, env: injection.env };
 }
 
+/** How long a prompt file delivered on Windows (`promptFileArgs`) may live. */
+const PROMPT_FILE_CLEANUP_MS = 30_000;
+
 /**
- * Maximum command-line length we'll accept before falling back to
- * `--append-system-prompt-file <tmp>` on Windows. Matches the threshold logic
- * in `src/main/ipc/handlers/process.ts` - Windows CreateProcess caps the
- * cmdline at ~32K, so a large inline system prompt would silently truncate.
- * SSH sessions are exempt: the command runs inside a shell script, not the OS
- * cmdline. The 30s cleanup mirrors the desktop handler's safety window.
+ * System prompt files this CLI process wrote and has not removed yet. A CLI run
+ * usually ends before the lifetime timer fires, so one exit hook removes them.
  */
-const SYSTEM_PROMPT_TMPFILE_CLEANUP_MS = 30_000;
+const liveSystemPromptFiles = new Set<string>();
+
+function trackSystemPromptFile(tempFile: string): void {
+	if (liveSystemPromptFiles.size === 0) process.once('exit', removeLiveSystemPromptFiles);
+	liveSystemPromptFiles.add(tempFile);
+	const timer = setTimeout(() => removeSystemPromptFile(tempFile), SYSTEM_PROMPT_TEMP_FILE_TTL_MS);
+	// The timer must not keep the CLI alive after the agent has answered.
+	timer.unref?.();
+}
+
+function removeSystemPromptFile(tempFile: string): void {
+	liveSystemPromptFiles.delete(tempFile);
+	if (liveSystemPromptFiles.size === 0) process.off('exit', removeLiveSystemPromptFiles);
+	try {
+		fs.unlinkSync(tempFile);
+	} catch (unlinkErr) {
+		// ENOENT: the OS already cleaned tmpdir. Anything else is worth a line.
+		if ((unlinkErr as NodeJS.ErrnoException).code !== 'ENOENT') {
+			console.error(
+				`[maestro-cli] system prompt tempfile cleanup failed (${String(unlinkErr)}) at ${tempFile}`
+			);
+		}
+	}
+}
+
+function removeLiveSystemPromptFiles(): void {
+	for (const tempFile of [...liveSystemPromptFiles]) removeSystemPromptFile(tempFile);
+}
 
 /**
  * Prompts longer than this go through a file on Windows for agents that
@@ -515,7 +544,7 @@ function buildPromptFileArgs(
 			}
 		}
 	};
-	const cleanupTimer = setTimeout(cleanup, SYSTEM_PROMPT_TMPFILE_CLEANUP_MS);
+	const cleanupTimer = setTimeout(cleanup, PROMPT_FILE_CLEANUP_MS);
 	cleanupTimer.unref?.();
 	return { args: def.promptFileArgs(tempFile), cleanup };
 }
@@ -645,8 +674,8 @@ function planCliLaunch(
 
 /**
  * Decide how this turn's system prompt travels, with the rule desktop chat
- * uses (`resolveSystemPromptDelivery`): the flag every turn for a provider that
- * has it (a temp file on a Windows host), otherwise embedded in the first turn
+ * uses (`resolveSystemPromptDelivery`): a temp file every turn for a provider that
+ * takes one (the inline flag over SSH), otherwise embedded in the first turn
  * and skipped on resume.
  */
 function cliSystemPromptDelivery(
@@ -659,7 +688,6 @@ function cliSystemPromptDelivery(
 	return resolveSystemPromptDelivery({
 		systemPrompt,
 		supportsAppendSystemPrompt: hasCapability(toolType, 'supportsAppendSystemPrompt'),
-		isWindowsHost: isWindows(),
 		sshRemote: !!sshRemoteConfig?.enabled,
 		isResume,
 		hasUserPrompt: !!prompt,
@@ -680,11 +708,9 @@ function promptWithSystemPrompt(
 
 /**
  * The args that carry the system prompt for a `flag` or `file` delivery; none
- * for any other. For `file` the prompt is written to a temp file and passed via
- * `--append-system-prompt-file` to dodge CreateProcess's ~32K cmdline limit.
- * The temp-file cleanup is fire-and-forget: scheduled 30s out so the agent has
- * plenty of time to read it before deletion, regardless of whether the spawn
- * succeeded.
+ * for any other. For `file` the prompt is written to an owner-only temp file and
+ * passed via `--append-system-prompt-file`, which keeps it off the command line.
+ * The file goes when this CLI process exits, or after its lifetime in a long run.
  */
 function buildAppendSystemPromptArgs(
 	delivery: SystemPromptDelivery,
@@ -693,15 +719,13 @@ function buildAppendSystemPromptArgs(
 ): string[] {
 	if (!content || (delivery.via !== 'flag' && delivery.via !== 'file')) return [];
 	if (delivery.via === 'file') {
-		// Sanitize the session tag before interpolating into a tmp path.
-		// `path.join('/tmp', '../etc/passwd')` normalizes upward, escaping
-		// `os.tmpdir()`, so a hostile session id could redirect the write.
-		// `sanitizeSessionId` (shared with history file naming) collapses
-		// anything outside [A-Za-z0-9_-] to `_`.
-		const safeTag = sanitizeSessionId(sessionTag) || 'session';
-		const tempFile = path.join(os.tmpdir(), `maestro-sysprompt-${safeTag}-${Date.now()}.txt`);
+		// `systemPromptTempFileName` reduces the tag to a safe slug, so a hostile
+		// session id cannot point the write outside `os.tmpdir()`.
+		const tempFile = path.join(os.tmpdir(), systemPromptTempFileName(sessionTag));
 		try {
-			fs.writeFileSync(tempFile, content, 'utf-8');
+			// Owner-only and never over an existing path: the prompt carries the
+			// user's own context.
+			fs.writeFileSync(tempFile, content, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
 		} catch (writeErr) {
 			// If we can't write the temp file, fall back to inline. The agent
 			// may truncate on Windows cmdline limits, but that's better than
@@ -714,23 +738,7 @@ function buildAppendSystemPromptArgs(
 			);
 			return ['--append-system-prompt', content];
 		}
-		// `.unref()` so the 30s cleanup timer doesn't keep the CLI alive after
-		// the agent already exited - without it, `maestro-cli send` would
-		// appear to hang on Windows until the timer fires.
-		const cleanupTimer = setTimeout(() => {
-			fs.promises.unlink(tempFile).catch((unlinkErr: NodeJS.ErrnoException) => {
-				// ENOENT means the file is already gone - expected if the OS
-				// cleaned tmpdir or a parallel run won the race. Other errors
-				// indicate a real problem (permissions, FS issue): surface them
-				// on stderr so the user has a breadcrumb.
-				if (unlinkErr.code !== 'ENOENT') {
-					console.error(
-						`[maestro-cli] system prompt tempfile cleanup failed (${unlinkErr.message}) at ${tempFile}`
-					);
-				}
-			});
-		}, SYSTEM_PROMPT_TMPFILE_CLEANUP_MS);
-		cleanupTimer.unref?.();
+		trackSystemPromptFile(tempFile);
 		return ['--append-system-prompt-file', tempFile];
 	}
 	return ['--append-system-prompt', content];

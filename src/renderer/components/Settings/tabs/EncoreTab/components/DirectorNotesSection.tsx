@@ -114,7 +114,7 @@ export function DirectorNotesSection({ theme, isOpen }: SettingsSectionProps) {
 									autoSelectProvider: !dnAutoProvider,
 								})
 							}
-							className="w-full flex items-center justify-between gap-3 mb-3 text-left"
+							className="card-button w-full flex items-center justify-between gap-3 mb-3 text-left"
 							role="switch"
 							aria-checked={dnAutoProvider}
 							aria-label="Use the first available provider for Director's Notes"

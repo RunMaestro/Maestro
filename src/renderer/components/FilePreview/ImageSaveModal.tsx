@@ -133,7 +133,7 @@ export function ImageSaveModal({
 					type="button"
 					disabled={isSaving}
 					onClick={onOverwrite}
-					className="flex items-start gap-3 p-3 rounded-lg border text-left transition-colors hover:bg-white/5 disabled:opacity-50 disabled:cursor-not-allowed"
+					className="card-button flex items-start gap-3 p-3 rounded-lg border text-left transition-colors hover:bg-white/5 disabled:opacity-50 disabled:cursor-not-allowed"
 					style={{ borderColor: theme.colors.border }}
 				>
 					{isSaving ? (
@@ -168,7 +168,7 @@ export function ImageSaveModal({
 					type="button"
 					disabled={isSaving}
 					onClick={() => setPhase('name')}
-					className="flex items-start gap-3 p-3 rounded-lg border text-left transition-colors hover:bg-white/5 disabled:opacity-50 disabled:cursor-not-allowed"
+					className="card-button flex items-start gap-3 p-3 rounded-lg border text-left transition-colors hover:bg-white/5 disabled:opacity-50 disabled:cursor-not-allowed"
 					style={{ borderColor: theme.colors.border }}
 				>
 					<FilePlus2

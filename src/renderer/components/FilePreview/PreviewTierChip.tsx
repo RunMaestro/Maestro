@@ -216,7 +216,7 @@ const MenuRow: React.FC<MenuRowProps> = ({ theme, active, label, description, ic
 		// keep the accent-tinted background via inline style - leaving that off
 		// when inactive lets `:hover` win (an inline `background: transparent`
 		// would otherwise override the hover class).
-		className={`w-full text-left px-3 py-2 flex items-start gap-2 transition-colors ${
+		className={`card-button w-full text-left px-3 py-2 flex items-start gap-2 transition-colors ${
 			active ? '' : 'hover:bg-white/10'
 		}`}
 		style={{

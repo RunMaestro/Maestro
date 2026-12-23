@@ -150,7 +150,7 @@ export function GistPublishModal({
 				zIndex={10000}
 				initialFocusRef={copyButtonRef}
 				footer={
-					<div className="flex items-center justify-between w-full">
+					<div className="flex-wrap flex items-center justify-between w-full">
 						<button
 							type="button"
 							onClick={onClose}
@@ -250,7 +250,7 @@ export function GistPublishModal({
 			zIndex={10000}
 			initialFocusRef={secretButtonRef}
 			footer={
-				<div className="flex items-center justify-between w-full">
+				<div className="flex-wrap flex items-center justify-between w-full">
 					<button
 						type="button"
 						onClick={showRepublishOptions ? () => setShowRepublishOptions(false) : onClose}

@@ -13,7 +13,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, cleanup } from '@testing-library/react';
-import type { Session, CustomAICommand } from '../../../renderer/types';
+import type { Session, LogEntry, CustomAICommand } from '../../../renderer/types';
 import { createMockSessionWithTab } from '../../helpers/mockSession';
 import { AGENT_CAPABILITIES } from '../../../shared/maestro-lib/providers/capabilities';
 
@@ -2687,6 +2687,42 @@ describe('useRemoteHandlers', () => {
 				})
 			);
 		});
+
+		it("spawns on the tab's own model, effort and Cyber Access Program", async () => {
+			const session = createMockSession({
+				inputMode: 'ai',
+				toolType: 'codex',
+				customModel: 'gpt-6-sol',
+				cyberAccessProgram: 'daybreak_blue',
+			} as any);
+			session.aiTabs[0] = {
+				...session.aiTabs[0],
+				customModel: 'gpt-6.3-astra',
+				customEffort: 'high',
+				cyberAccessProgram: 'standard',
+			};
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' } as any);
+			const deps = createMockDeps({ sessionsRef: { current: [session] } });
+
+			renderHook(() => useRemoteHandlers(deps));
+			const handler = getRemoteCommandHandler();
+
+			await act(async () => {
+				await handler(
+					new CustomEvent('maestro:remoteCommand', {
+						detail: { sessionId: 'session-1', command: 'test', inputMode: 'ai' },
+					})
+				);
+			});
+
+			expect(window.maestro.process.spawn).toHaveBeenCalledWith(
+				expect.objectContaining({
+					sessionCustomModel: 'gpt-6.3-astra',
+					sessionCustomEffort: 'high',
+					sessionCyberAccessProgram: 'standard',
+				})
+			);
+		});
 	});
 
 	// ========================================================================
@@ -2860,6 +2896,53 @@ describe('useRemoteHandlers', () => {
 			});
 
 			expect(receipts()).toEqual([[RECEIPT_CHANNEL, false, 'session-not-found']]);
+		});
+
+		describe('--if-last-message', () => {
+			const asked: LogEntry = { id: 'log-1', timestamp: 100, source: 'ai', text: 'Which one?' };
+			const newer: LogEntry = { id: 'log-2', timestamp: 200, source: 'user', text: 'Never mind' };
+			const detail = {
+				sessionId: 'session-1',
+				tabId: 'tab-1',
+				command: 'The first',
+				inputMode: 'ai',
+				ifLastMessageId: 'log-1',
+			};
+			const sessionWithLogs = (logs: LogEntry[]) => {
+				const session = createMockSession({ inputMode: 'ai' });
+				session.aiTabs = [{ ...session.aiTabs[0], id: 'tab-1', logs }];
+				useSessionStore.setState({ sessions: [session] } as any);
+				return session;
+			};
+
+			it('delivers while the named message is still the last one', async () => {
+				await dispatchWithReceipt(sessionWithLogs([asked]), detail);
+
+				expect(window.maestro.process.spawn).toHaveBeenCalled();
+				expect(receipts()).toEqual([[RECEIPT_CHANNEL, true, undefined]]);
+			});
+
+			it('refuses once the tab has a newer message', async () => {
+				await dispatchWithReceipt(sessionWithLogs([asked, newer]), detail);
+
+				expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+				expect(receipts()).toEqual([[RECEIPT_CHANNEL, false, 'last-message-changed']]);
+			});
+
+			it('refuses when the newer message arrives while the send is being prepared', async () => {
+				const session = sessionWithLogs([asked]);
+				const getAgent = vi.mocked(window.maestro.agents.get);
+				const agent = await getAgent('claude-code');
+				getAgent.mockImplementationOnce(async () => {
+					sessionWithLogs([asked, newer]);
+					return agent;
+				});
+
+				await dispatchWithReceipt(session, detail);
+
+				expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+				expect(receipts()).toEqual([[RECEIPT_CHANNEL, false, 'last-message-changed']]);
+			});
 		});
 
 		it.each(['claude-code', 'grok'] as const)(
@@ -3587,6 +3670,24 @@ describe('useRemoteHandlers', () => {
 				{ itemId: 'q-7', position: 2 }
 			);
 			expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+		});
+
+		it('hosted: a guarded send is refused, because the host cannot check the last message', async () => {
+			const session = createMockSession(agentModeFields('hosted'));
+			await renderAndDispatch(session, {
+				sessionId: session.id,
+				command: 'hello',
+				inputMode: 'ai',
+				ifLastMessageId: 'log-1',
+				receiptChannel: 'receipt',
+			});
+
+			expect(act$).not.toHaveBeenCalled();
+			expect(window.maestro.process.sendRemoteCommandReceipt).toHaveBeenCalledExactlyOnceWith(
+				'receipt',
+				false,
+				'host-cannot-guard'
+			);
 		});
 
 		it('hosted: a host that refuses the message acks it undelivered and spawns nothing', async () => {

@@ -321,18 +321,13 @@ describe('background turns', () => {
 	});
 
 	describe('the system prompt a turn carries', () => {
-		it('rides the native flag for an agent that has one', async () => {
+		it('goes to a temp file for an agent that takes one, never the command line', async () => {
 			const { background, provider } = turns(() => ({ text: 'ok' }));
 			await background.groupChatRunner(handlers).start(spawnOf({ appendSystemPrompt: 'BE BRIEF' }));
 
 			const args = provider!.calls[0].spec.args;
-			if (process.platform === 'win32') {
-				// A Windows host cannot hold a large prompt on its command line: it goes to a temp file.
-				expect(args).toContain('--append-system-prompt-file');
-				expect(args).not.toContain('BE BRIEF');
-			} else {
-				expect(args[args.indexOf('--append-system-prompt') + 1]).toBe('BE BRIEF');
-			}
+			expect(args).toContain('--append-system-prompt-file');
+			expect(args).not.toContain('BE BRIEF');
 			await vi.waitFor(() => expect(background.activeCount()).toBe(0));
 		});
 

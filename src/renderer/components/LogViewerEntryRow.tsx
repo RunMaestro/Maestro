@@ -43,7 +43,7 @@ function AgentPill({ theme, label, color, sessionId, tabId, onSessionClick }: Ag
 	const canNavigate = !!(onSessionClick && sessionId);
 	return (
 		<span
-			className={`text-xs px-1.5 py-0.5 rounded flex items-center gap-1${canNavigate ? ' cursor-pointer hover:brightness-125' : ''}`}
+			className={`min-w-0 max-w-full text-xs px-1.5 py-0.5 rounded flex items-center gap-1${canNavigate ? ' cursor-pointer hover:brightness-125' : ''}`}
 			style={agentPillStyle(theme, color)}
 			onClick={
 				canNavigate
@@ -55,8 +55,8 @@ function AgentPill({ theme, label, color, sessionId, tabId, onSessionClick }: Ag
 			}
 			title={canNavigate ? `Jump to ${label}` : undefined}
 		>
-			<Pencil className="w-3 h-3" />
-			{label}
+			<Pencil className="w-3 h-3 shrink-0" />
+			<span className="truncate">{label}</span>
 		</span>
 	);
 }
@@ -153,7 +153,8 @@ export const LogViewerEntryRow = memo(function LogViewerEntryRow({
 							log.level !== 'cue' &&
 							log.context && (
 								<span
-									className="text-xs px-1.5 py-0.5 rounded font-mono"
+									className="truncate min-w-0 max-w-full text-xs px-1.5 py-0.5 rounded font-mono"
+									title={log.context}
 									style={{ backgroundColor: theme.colors.bgMain, color: theme.colors.accent }}
 								>
 									{log.context}

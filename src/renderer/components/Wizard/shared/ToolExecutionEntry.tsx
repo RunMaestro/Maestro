@@ -24,7 +24,8 @@ export function ToolExecutionEntry({
 			style={{ color: theme.colors.textDim }}
 		>
 			<span
-				className="px-1.5 py-0.5 rounded text-2xs shrink-0"
+				className="truncate max-w-full px-1.5 py-0.5 rounded text-2xs shrink-0"
+				title={tool.toolName}
 				style={{
 					backgroundColor:
 						status === 'complete' ? `${theme.colors.success}30` : `${theme.colors.accent}30`,

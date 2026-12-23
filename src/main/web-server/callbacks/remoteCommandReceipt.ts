@@ -74,8 +74,10 @@ export interface RemoteExecuteCommand {
 	background?: boolean;
 	consultChain?: ConsultChain;
 	mentionRouting?: MentionRouting;
-	/** A Pianola dispatch to confirm; the preload reads it only beside a receipt channel. */
+	/** A Pianola dispatch to confirm. */
 	pianolaDispatchId?: string;
+	/** Refuse unless this is still the tab's last message (`dispatch --if-last-message`). */
+	ifLastMessageId?: string;
 }
 
 /** The positional arguments of `remote:executeCommand`, receipt channel last. */
@@ -93,7 +95,8 @@ export function remoteExecuteCommandArgs(
 		request.background,
 		request.consultChain,
 		request.mentionRouting,
-		...(request.pianolaDispatchId ? [request.pianolaDispatchId] : []),
+		request.pianolaDispatchId,
+		request.ifLastMessageId,
 		receiptChannel,
 	];
 }

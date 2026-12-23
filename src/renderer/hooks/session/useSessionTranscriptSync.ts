@@ -398,6 +398,7 @@ export function useSessionTranscriptSync(whenSessionsLoaded: () => Promise<void>
 								showThinking: tab.showThinking,
 								customModel: tab.customModel,
 								customEffort: tab.customEffort,
+								cyberAccessProgram: tab.cyberAccessProgram,
 								...runtimeOf(tab),
 								clearRuntimeFields: fieldsFor(tab).filter(
 									(key) => Reflect.get(tab, key) === undefined

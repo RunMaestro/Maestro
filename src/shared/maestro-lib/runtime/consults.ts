@@ -162,6 +162,7 @@ function toTargetSession(record: AgentRecord): CrossAgentTargetSession | undefin
 		customEnvVars: agent.customEnvVars,
 		customModel: agent.customModel,
 		customEffort: agent.customEffort,
+		cyberAccessProgram: agent.cyberAccessProgram,
 		customContextWindow: agent.customContextWindow,
 		enableMaestroP: record.enableMaestroP === true ? true : undefined,
 		maestroPMode: mode === 'interactive' || mode === 'dynamic' ? mode : undefined,

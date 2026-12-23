@@ -971,7 +971,7 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 						onClick={() => setRollbackOpen((open) => !open)}
 						aria-expanded={showRollback}
 						disabled={activeDownloadKind === 'rollback' && (isDownloading || isDownloaded)}
-						className="w-full flex items-center gap-2 text-left text-sm font-bold disabled:cursor-default"
+						className="card-button w-full flex items-center gap-2 text-left text-sm font-bold disabled:cursor-default"
 						style={{ color: theme.colors.textMain }}
 					>
 						{showRollback ? (

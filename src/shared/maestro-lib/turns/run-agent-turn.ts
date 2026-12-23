@@ -565,7 +565,7 @@ export async function runAgentTurn(
 	// a system-prompt file. Grant validation stays solely in the shared planner.
 	let planned = providerId === 'grok' ? planLaunch() : undefined;
 
-	// Windows hands a large system prompt to the agent in a file, through the realization every
+	// A local agent gets its system prompt in a file, through the realization every
 	// spawn shares: owner-only, removed after its lifetime, and the inline flag when the write
 	// fails. The flag goes into the arguments before the final plan places the prompt after them.
 	let systemPromptFile: string | undefined;

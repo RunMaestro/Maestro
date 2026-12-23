@@ -23,7 +23,10 @@ export interface CueSafetyHeaderPillProps {
 	waivers: CueWaiverRecord[];
 	escalations: CuePendingEscalationSummary[];
 	nowMs: number;
-	/** Only while SusFactor is in force: see `isSusFactorFailOpen`. */
+	/**
+	 * Fail-open while SusFactor is in force (`isSusFactorFailOpen`) and not yet accepted: once
+	 * the user accepts the risk, the pill goes.
+	 */
 	susFactorFailOpen?: boolean;
 	/** The screen outside events go through now, for the preset pill's tooltip. */
 	screenStatus?: CueScreenStatus | null;

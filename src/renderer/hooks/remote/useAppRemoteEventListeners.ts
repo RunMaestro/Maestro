@@ -1998,7 +1998,9 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 							? typeof value === 'boolean'
 							: kind === 'string'
 								? typeof value === 'string'
-								: asThinkingMode(value) !== undefined;
+								: kind === 'cyber'
+									? session.toolType === 'codex' && isCodexCyberAccessProgram(value)
+									: asThinkingMode(value) !== undefined;
 					if (!valid) {
 						reply.fail(`Invalid value for tab field '${key}'`);
 						return;

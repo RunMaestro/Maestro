@@ -703,6 +703,7 @@ Send a message to an agent and get a JSON response
 | `--no-synopsis`                    | Skip the synopsis turn; the History entry carries the response instead                                                                                                                                                          | -       |
 | `--json`                           | Output as JSON (this verb always does; accepted so every verb takes --json)                                                                                                                                                     | -       |
 | `--effort <level>`                 | peer:agent only: the effort for this one turn, your own choice                                                                                                                                                                  | -       |
+| `--cyber-access-program <program>` | peer:agent only, Codex: the Cyber Access Program for this one turn: standard (Daybreak off) \| daybreak_blue \| daybreak_red                                                                                                    | -       |
 
 ```bash
 maestro-cli send <agent-id> "Summarize the open TODOs" --json
@@ -725,6 +726,7 @@ Dispatch a prompt to an agent in the Maestro desktop app and return its tab/sess
 | `--focus`                         | Switch to and focus the target agent/tab when dispatching (by default dispatch runs in the background without stealing focus)                                                                                                                                                                                                                                                                  | -       |
 | `--queue`                         | If the target tab is busy, queue the prompt into the execution queue (FIFO) instead of rejecting it; an idle target tab dispatches immediately, even while another tab of the agent is working. Cannot be combined with --new-tab or --force. Returns the queue position.                                                                                                                      | -       |
 | `--wait`                          | Alias for --queue                                                                                                                                                                                                                                                                                                                                                                              | -       |
+| `--if-last-message <message-id>`  | Deliver only if this is still the tab's last message (the last `id` from `session show <tab-id> --json`) and no turn is running. Otherwise nothing is sent and the code is LAST_MESSAGE_CHANGED. Requires --tab; cannot be combined with --new-tab, --queue, --held, --force or --shell. Not available for a hosted agent (UNSUPPORTED).                                                       | -       |
 | `--routing <mode>`                | How the message's @mentions run, like the composer's routing strip: parallel (both answer, this agent waits for the reply), consult-first (the mentioned agent answers first), handoff (this agent's answer is sent on), or only (just the mentioned agents answer). Overrides what the wording implies. Requires an @mention of another agent in the message; read it back with `queue list`. | -       |
 | `--held`                          | Queue the prompt PAUSED, even when the agent is idle, like the Send menu's Queue Held. It keeps its place until `queue resume <item-id>`. Implies --queue; returns the item id.                                                                                                                                                                                                                | -       |
 | `--notify-on-complete <agent-id>` | Wake this agent with a real turn in its live tab when THIS dispatch finishes. Correlated to the dispatched tab, fires exactly once, and waits for a multi-task Auto Run to finish rather than firing per task. Requires --new-tab or --tab.                                                                                                                                                    | -       |
@@ -4890,7 +4892,7 @@ maestro-cli tab save-to-history <tab-id> false
 
 ## `maestro-cli tab show <tab-id>`
 
-Show one tab's settings (model, effort, thinking, access, history)
+Show one tab's settings (model, effort, cyber access, thinking, access, history)
 
 | Option             | Description                                    | Default |
 | ------------------ | ---------------------------------------------- | ------- |
@@ -4970,6 +4972,19 @@ Override the effort/reasoning level for this tab ("inherit" clears it)
 maestro-cli tab effort <tab-id> high
 ```
 
+## `maestro-cli tab cyber-access <tab-id> <program>`
+
+Override the Codex Cyber Access Program for this tab: standard (Daybreak off) | daybreak_blue | daybreak_red ("inherit" clears it)
+
+| Option             | Description                                    | Default |
+| ------------------ | ---------------------------------------------- | ------- |
+| `-a, --agent <id>` | Whose active tab, when &lt;tab-id> is "active" | -       |
+| `--json`           | Output as JSON (for scripting)                 | -       |
+
+```bash
+maestro-cli tab cyber-access <tab-id> daybreak_blue
+```
+
 ## `maestro-cli tab enter-to-send <tab-id> <bool>`
 
 Per-tab send key: true = Enter, false = Cmd+Enter, "inherit" = global setting
@@ -5006,6 +5021,19 @@ Suggest tabs to close, snooze, or wake across every agent (read-only; uses the T
 
 ```bash
 maestro-cli tab suggest-cleanup --json
+```
+
+## `maestro-cli tab refresh <tab-id>`
+
+Reload a tab from its provider session on disk, after turns that ran outside Maestro (Refresh Session from Disk)
+
+| Option             | Description                                    | Default |
+| ------------------ | ---------------------------------------------- | ------- |
+| `-a, --agent <id>` | Whose active tab, when &lt;tab-id> is "active" | -       |
+| `--json`           | Output as JSON (for scripting)                 | -       |
+
+```bash
+maestro-cli tab refresh <tab-id>
 ```
 
 ## `maestro-cli tab closed`

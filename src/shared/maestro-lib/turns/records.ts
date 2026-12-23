@@ -12,6 +12,7 @@ import { isValidAgentId } from '../../agentIds';
 import { sshRecordOf } from '../agents/rules';
 import type { AgentRecord, AITabRecord } from '../store/records';
 import type { TurnAgent, TurnTab } from './assemble';
+import { isCodexCyberAccessProgram } from '../../codexCyberAccess';
 
 const str = (value: unknown): string | undefined =>
 	typeof value === 'string' && value !== '' ? value : undefined;
@@ -103,6 +104,9 @@ export function toTurnAgent(record: AgentRecord): TurnAgent | undefined {
 		customEnvVars: stringMap(record.customEnvVars),
 		customModel: str(record.customModel),
 		customEffort: str(record.customEffort),
+		cyberAccessProgram: isCodexCyberAccessProgram(record.cyberAccessProgram)
+			? record.cyberAccessProgram
+			: undefined,
 		customContextWindow: num(record.customContextWindow),
 		sessionSshRemoteConfig: sshConfig,
 		agentCommands: agentCommands(record.agentCommands),
@@ -123,6 +127,9 @@ export function toTurnTab(record: AITabRecord): TurnTab {
 		agentSessionId: str(record.agentSessionId) ?? null,
 		customModel: str(record.customModel),
 		customEffort: str(record.customEffort),
+		cyberAccessProgram: isCodexCyberAccessProgram(record.cyberAccessProgram)
+			? record.cyberAccessProgram
+			: undefined,
 		readOnlyMode: bool(record.readOnlyMode),
 		permissionMode: mode,
 		pendingMergedContext: str(record.pendingMergedContext),

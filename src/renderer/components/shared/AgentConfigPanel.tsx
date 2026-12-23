@@ -43,6 +43,8 @@ import { useRemoteAgentDetection } from '../../hooks/agent/useRemoteAgentDetecti
 import { openUrl } from '../../utils/openUrl';
 import { logger } from '../../utils/logger';
 import { AgentEnvVarsSection, type AgentEnvVarsSectionProps } from './AgentEnvVarsSection';
+import { useCodexDaybreak } from '../../hooks/agent/useCodexDaybreak';
+import { DaybreakModelMark, daybreakNameOpacity } from './CodexDaybreak';
 import { useAutoModelChoice } from '../../hooks/agent/useAutoModelChoice';
 import { isAutoModel } from '../../../shared/autoModel';
 import {
@@ -67,10 +69,12 @@ import {
 	CODEX_DAYBREAK_APPLY_URL,
 	CODEX_DAYBREAK_HELP_URL,
 	describeCodexModelIssue,
-	filterModelsForCyberProgram,
+	codexListedModels,
+	codexDaybreakPatchForModel,
 	isCodexCyberAccessProgram,
 	type CodexAccountAccess,
 	type CodexCyberAccessProgram,
+	type CodexDaybreakControl,
 } from '../../../shared/codexCyberAccess';
 
 /**
@@ -159,6 +163,8 @@ interface ModelTextInputProps {
 	sources?: ModelSourceChoices;
 	/** Heads the provider's own models while sources are listed under them. */
 	providerLabel?: string;
+	/** Codex: marks each model with its Daybreak support. */
+	daybreak?: CodexDaybreakControl | null;
 }
 
 function ModelTextInput({
@@ -174,6 +180,7 @@ function ModelTextInput({
 	autoModel,
 	sources,
 	providerLabel,
+	daybreak,
 }: ModelTextInputProps): JSX.Element {
 	const [showDropdown, setShowDropdown] = useState(false);
 	const [filterText, setFilterText] = useState('');
@@ -414,8 +421,8 @@ function ModelTextInput({
 											closeDropdown();
 											commitProviderModel(model);
 										}}
-										title={isAutoModel(model) ? autoModel?.title : undefined}
-										className="w-full text-left px-3 py-2 text-xs font-mono hover:bg-white/10 transition-colors"
+										title={isAutoModel(model) ? autoModel?.title : model}
+										className="w-full flex items-center justify-between gap-3 text-left px-3 py-2 text-xs font-mono hover:bg-white/10 transition-colors"
 										style={{
 											color:
 												model === value && !selectedSource
@@ -425,12 +432,18 @@ function ModelTextInput({
 												model === value && !selectedSource ? 'rgba(255,255,255,0.05)' : undefined,
 										}}
 									>
-										{modelChoiceLabel(model)}
-										{isAutoModel(model) && autoModel && (
-											<span className="ml-2 font-sans" style={{ color: theme.colors.textDim }}>
-												{autoModelAxesNote(autoModel.support)}
-											</span>
-										)}
+										<span
+											className="min-w-0 truncate"
+											style={{ opacity: daybreakNameOpacity(daybreak, model) }}
+										>
+											{modelChoiceLabel(model)}
+											{isAutoModel(model) && autoModel && (
+												<span className="ml-2 font-sans" style={{ color: theme.colors.textDim }}>
+													{autoModelAxesNote(autoModel.support)}
+												</span>
+											)}
+										</span>
+										<DaybreakModelMark theme={theme} control={daybreak} model={model} />
 									</button>
 								))}
 								{filteredSourceGroups.map((group, index) => (
@@ -673,7 +686,8 @@ export interface AgentConfigPanelProps extends Pick<
 	/**
 	 * The agent's account access data (`models_cache.json` and config.toml under
 	 * its own CODEX_HOME), from `useCodexModelAccess`. With it the Model picker
-	 * drops models the selected setting cannot run on, and the panel warns when
+	 * lists that account's models and marks their Daybreak support, picking one
+	 * without it sets this form to Standard, and the panel warns when
 	 * the model cannot run, the account is not enrolled, or the model is missing
 	 * from the account's list (retired).
 	 */
@@ -1188,6 +1202,7 @@ export function AgentConfigPanel({
 				loadingDynamicOptions={loadingDynamicOptions}
 				compact={compact}
 				cyberAccessProgram={cyberAccessProgram}
+				onCyberAccessProgramChange={onCyberAccessProgramChange}
 				codexModelAccess={codexModelAccess}
 			/>
 
@@ -1321,9 +1336,9 @@ function codexCyberProgramOf(
 }
 
 /**
- * Codex: the models the Model field offers under the selected Cyber Access
- * setting, and the warning for a saved model that cannot run or is gone from
- * the account's list. Any other provider gets its list unchanged.
+ * Codex: the models the Model field offers, which of them support Daybreak, and
+ * the warning for a saved model that cannot run or is gone from the account's
+ * list. Any other provider gets its list unchanged.
  */
 function useCodexModelChoices(
 	agentId: string,
@@ -1331,24 +1346,25 @@ function useCodexModelChoices(
 	currentModel: string,
 	cyberAccessProgram: CodexCyberAccessProgram | '',
 	codexModelAccess: CodexAccountAccess | null
-): { modelOptions: string[]; codexModelIssue: string | null } {
+): {
+	modelOptions: string[];
+	codexModelIssue: string | null;
+	daybreak: CodexDaybreakControl | null;
+} {
 	const isCodex = agentId === 'codex';
 	const program = codexCyberProgramOf(agentId, cyberAccessProgram);
 	const codexCatalog = codexModelAccess?.models ?? null;
-	const daybreakDefault = codexModelAccess?.daybreakDefault ?? false;
-	const modelOptions = useMemo(() => {
-		if (!isCodex) return availableModels;
-		// The agent's own account list when we have it: `availableModels` is read
-		// from Maestro's default CODEX_HOME, which may be a different account.
-		const base = codexCatalog
-			? codexCatalog.filter((m) => !m.hidden).map((m) => m.slug)
-			: availableModels;
-		return filterModelsForCyberProgram(base, codexCatalog, program, currentModel, daybreakDefault);
-	}, [isCodex, availableModels, codexCatalog, program, currentModel, daybreakDefault]);
+	// The agent's own account list when we have it: `availableModels` is read
+	// from Maestro's default CODEX_HOME, which may be a different account.
+	const modelOptions = useMemo(
+		() => (isCodex && codexCatalog ? codexListedModels(codexCatalog) : availableModels),
+		[isCodex, availableModels, codexCatalog]
+	);
+	const daybreak = useCodexDaybreak(isCodex ? codexModelAccess : null, program, program, '');
 	const codexModelIssue = isCodex
 		? describeCodexModelIssue(codexModelAccess, currentModel, program)
 		: null;
-	return { modelOptions, codexModelIssue };
+	return { modelOptions, codexModelIssue, daybreak };
 }
 
 export type AgentConfigOptionScope = 'all' | 'harness' | 'model';
@@ -1369,6 +1385,7 @@ export interface AgentConfigOptionsProps extends Pick<
 	| 'loadingDynamicOptions'
 	| 'compact'
 	| 'cyberAccessProgram'
+	| 'onCyberAccessProgramChange'
 	| 'codexModelAccess'
 > {
 	/**
@@ -1409,6 +1426,7 @@ export function AgentConfigOptions({
 	loadingDynamicOptions = false,
 	compact = false,
 	cyberAccessProgram = '',
+	onCyberAccessProgramChange,
 	codexModelAccess = null,
 }: AgentConfigOptionsProps): JSX.Element | null {
 	const callOnConfigBlurSafely = (key: string, committedValue: any) => {
@@ -1422,13 +1440,21 @@ export function AgentConfigOptions({
 	const autoModel = useAutoModelChoice(
 		autoModelFor ? { toolType: agent.id as ToolType, ...autoModelFor } : null
 	);
-	const { modelOptions, codexModelIssue } = useCodexModelChoices(
+	const { modelOptions, codexModelIssue, daybreak } = useCodexModelChoices(
 		agent.id,
 		availableModels,
 		typeof agentConfig.model === 'string' ? agentConfig.model : '',
 		cyberAccessProgram,
 		codexModelAccess
 	);
+	const handleConfigChange = (key: string, value: any) => {
+		onConfigChange(key, value);
+		// A model without Daybreak takes the form to Standard with it. The Cyber
+		// Access field is in the same form, so the user sees it before Save.
+		if (key === 'model' && codexDaybreakPatchForModel(daybreak, String(value ?? ''))) {
+			onCyberAccessProgramChange?.('standard');
+		}
+	};
 	const padding = compact ? 'p-2' : 'p-3';
 	const options = (agent.configOptions ?? []).filter(
 		(option) => scope === 'all' || isModelConfigOption(option.key) === (scope === 'model')
@@ -1478,7 +1504,7 @@ export function AgentConfigOptions({
 								theme={theme}
 								option={option}
 								value={agentConfig[option.key] ?? option.default}
-								onChange={(value) => onConfigChange(option.key, value)}
+								onChange={(value) => handleConfigChange(option.key, value)}
 								onBlur={(committedValue) => callOnConfigBlurSafely(option.key, committedValue)}
 								availableOptions={
 									option.key === 'model' ? modelOptions : (dynamicOptions[option.key] ?? [])
@@ -1486,6 +1512,7 @@ export function AgentConfigOptions({
 								loadingOptions={option.key === 'model' ? loadingModels : loadingDynamicOptions}
 								disabled={option.key === 'model' && !agent.capabilities?.supportsModelSelection}
 								autoModel={option.key === 'model' ? autoModel : null}
+								daybreak={option.key === 'model' ? daybreak : null}
 								sources={sourcesHere}
 								providerLabel={agent.name}
 								onRefreshModels={

@@ -774,7 +774,7 @@ export function MergeSessionModal({
 																	onClick={() => handleSelectItem(item)}
 																	role="option"
 																	aria-selected={isTarget}
-																	className={`w-full px-2 py-2 flex items-center gap-2 rounded text-left transition-all duration-150 ${isTarget ? 'animate-highlight-pulse' : ''}`}
+																	className={`card-button w-full px-2 py-2 flex items-center gap-2 rounded text-left transition-all duration-150 ${isTarget ? 'animate-highlight-pulse' : ''}`}
 																	style={
 																		{
 																			backgroundColor: isTarget

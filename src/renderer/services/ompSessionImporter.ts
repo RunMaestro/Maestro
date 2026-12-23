@@ -13,6 +13,7 @@ import {
 	withBridgeReadRecovery,
 } from '../../shared/bridgeError';
 import { writeCachedTabTail } from './webTranscriptCache';
+import type { SessionRefreshRequest, SessionRefreshResult } from '../../shared/sessionRefresh';
 import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../shared/newAgentRecord';
 import { updateAiTab, useSessionStore } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
@@ -42,7 +43,7 @@ const WEB_DESKTOP_HYDRATE_READ_LIMIT = 60;
 const WEB_DESKTOP_WIDENED_READ_LIMIT = 240;
 
 /** Single-flight deduplication per tabKey so concurrent callers never race or double-read disk. */
-const refreshInflightByTab = new Map<string, Promise<boolean>>();
+const refreshInflightByTab = new Map<string, Promise<SessionRefreshResult>>();
 
 // Deliberately excludes `claude-code` so Claude subscriptions remain on stock CLI/PTY.
 const NATIVE_IMPORT_HARNESSES = new Set<string>([
@@ -357,8 +358,34 @@ export async function importRecentSessionsAsThreads(
 export async function refreshTabFromExternalSession(
 	maestroSessionId: string,
 	tabId: string,
-	options?: { silent?: boolean; prefetchedDiskState?: OmpSessionSyncState }
+	options?: RefreshTabOptions
 ): Promise<boolean> {
+	return (await refreshTabWithResult(maestroSessionId, tabId, options)).success;
+}
+
+/**
+ * Answer one `refresh_session` (`maestro-cli tab refresh`). An explicit refresh, like the menu
+ * item, but the caller gets the outcome, so nothing is raised on the user's screen.
+ */
+export function runRemoteSessionRefresh(
+	request: SessionRefreshRequest
+): Promise<SessionRefreshResult> {
+	return refreshTabWithResult(request.sessionId, request.tabId, { suppressToasts: true });
+}
+
+interface RefreshTabOptions {
+	/** A background sync: no toasts, and a warm process survives unless messages arrived. */
+	silent?: boolean;
+	/** An explicit refresh whose caller reports the outcome itself. */
+	suppressToasts?: boolean;
+	prefetchedDiskState?: OmpSessionSyncState;
+}
+
+function refreshTabWithResult(
+	maestroSessionId: string,
+	tabId: string,
+	options?: RefreshTabOptions
+): Promise<SessionRefreshResult> {
 	const tabKey = externalSyncTabKey(maestroSessionId, tabId);
 	const existingFlight = refreshInflightByTab.get(tabKey);
 	if (existingFlight) return existingFlight;
@@ -374,28 +401,51 @@ export async function refreshTabFromExternalSession(
 	return flight;
 }
 
+const REFRESH_BUSY_MESSAGE = 'Wait for the current turn to finish before refreshing from disk.';
+
+/** The host's `reason` codes, in words. */
+const REFRESH_FAILURE_MESSAGES: Record<string, string> = {
+	busy: REFRESH_BUSY_MESSAGE,
+	stale: 'The tab changed while its session was being read. Try again.',
+	'not-found': 'Maestro has no saved provider session for this tab yet.',
+	'ambiguous-overlap':
+		'External transcript diverged too far to safely merge without losing history.',
+};
+
+function refreshFailureMessage(result: { ambiguous: boolean; reason?: string }): string {
+	const reason = result.ambiguous ? 'ambiguous-overlap' : result.reason;
+	if (!reason) return 'No messages were found on disk for this session.';
+	return REFRESH_FAILURE_MESSAGES[reason] ?? `Could not read the session on disk (${reason}).`;
+}
+
+function refreshFailure(error: string): SessionRefreshResult {
+	return { success: false, error };
+}
+
 async function refreshTabFromExternalSessionInner(
 	maestroSessionId: string,
 	tabId: string,
-	options?: { silent?: boolean; prefetchedDiskState?: OmpSessionSyncState }
-): Promise<boolean> {
+	options?: RefreshTabOptions
+): Promise<SessionRefreshResult> {
 	const silent = Boolean(options?.silent);
+	const showToasts = !silent && !options?.suppressToasts;
 	const sessionStore = useSessionStore.getState();
 	const session = sessionStore.sessions.find((s) => s.id === maestroSessionId);
 	const tab = session?.aiTabs?.find((t) => t.id === tabId);
-	if (!session || !tab || !tab.agentSessionId) return false;
-	if (session.deferredContent?.tabIds.includes(tabId)) return false;
+	if (!session || !tab) return refreshFailure('That tab is no longer open.');
+	if (!tab.agentSessionId) {
+		return refreshFailure('This tab has no provider session yet, so there is nothing to refresh.');
+	}
+	if (session.deferredContent?.tabIds.includes(tabId)) {
+		return refreshFailure('The conversation in this tab is still loading.');
+	}
 
 	const expectedAgentSessionId = tab.agentSessionId;
 	if (tab.state === 'busy') {
-		if (!silent) {
-			notifyToast({
-				type: 'info',
-				title: 'Session Busy',
-				message: 'Wait for the current turn to finish before refreshing from disk.',
-			});
+		if (showToasts) {
+			notifyToast({ type: 'info', title: 'Session Busy', message: REFRESH_BUSY_MESSAGE });
 		}
-		return false;
+		return refreshFailure(REFRESH_BUSY_MESSAGE);
 	}
 
 	const tabKey = externalSyncTabKey(maestroSessionId, tabId);
@@ -432,10 +482,10 @@ async function refreshTabFromExternalSessionInner(
 			latestTab.agentSessionId !== expectedAgentSessionId ||
 			latestSession.deferredContent?.tabIds.includes(tabId)
 		) {
-			return false;
+			return refreshFailure(REFRESH_FAILURE_MESSAGES.stale);
 		}
 		if (latestTab.state === 'busy') {
-			return false;
+			return refreshFailure(REFRESH_BUSY_MESSAGE);
 		}
 
 		const logsChanged = result.changed;
@@ -468,34 +518,26 @@ async function refreshTabFromExternalSessionInner(
 				.recordSessionSyncCheck(tabKey, expectedAgentSessionId, result.diskState, true);
 		}
 
-		if (!silent) {
-			if (result.ambiguous) {
-				notifyToast({
-					type: 'warning',
-					title: 'Refresh Skipped',
-					message: 'External transcript diverged too far to safely merge without losing history.',
-				});
-			} else {
-				notifyToast({
-					type: 'success',
-					title: 'Session Refreshed',
-					message:
-						result.messageCount > 0
-							? `Reloaded ${result.messageCount} messages from disk.`
-							: 'Checked session on disk.',
-				});
-			}
+		if (!result.ok || result.ambiguous) {
+			const message = refreshFailureMessage(result);
+			if (showToasts) notifyToast({ type: 'warning', title: 'Refresh Skipped', message });
+			return refreshFailure(message);
 		}
-		return result.ok && !result.ambiguous;
-	} catch (error) {
-		if (!silent) {
+		if (showToasts) {
 			notifyToast({
-				type: 'error',
-				title: 'Refresh Failed',
-				message: formatUserFacingBridgeError(error, 'Could not reload session from disk.'),
+				type: 'success',
+				title: 'Session Refreshed',
+				message:
+					result.messageCount > 0
+						? `Reloaded ${result.messageCount} messages from disk.`
+						: 'Checked session on disk.',
 			});
 		}
-		return false;
+		return { success: true, changed: result.changed, messageCount: result.messageCount };
+	} catch (error) {
+		const message = formatUserFacingBridgeError(error, 'Could not reload session from disk.');
+		if (showToasts) notifyToast({ type: 'error', title: 'Refresh Failed', message });
+		return refreshFailure(message);
 	} finally {
 		useOmpWorkbenchStore.getState().setTabSyncRefreshing(tabKey, false);
 	}

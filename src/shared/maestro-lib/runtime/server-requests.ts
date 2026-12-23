@@ -65,6 +65,7 @@ import {
 	type LiveTabsLookup,
 } from './server-frames';
 import { isHarnessControlMode } from '../providers/native-control';
+import { isCodexCyberAccessProgram } from '../../codexCyberAccess';
 
 /** An agent record as a reply carries it: with its live tab state, when the host knows it. */
 type LiveAgent = (agent: AgentRecord) => AgentRecord;
@@ -152,6 +153,7 @@ export function tabPatchFromConfig(config: Record<string, unknown>): TabPatch {
 	take('showThinking', 'thinking');
 	take('customModel', 'model');
 	take('customEffort', 'effort');
+	take('cyberAccessProgram', 'cyberAccessProgram');
 	take('saveToHistory', 'saveToHistory');
 	take('enterToSend', 'enterToSend');
 	take('agentSessionId', 'agentSessionId');
@@ -425,6 +427,9 @@ function importTabFromWire(entry: unknown): AgentImportTab | undefined {
 		...(bool(tab.readOnlyMode) !== undefined ? { readOnlyMode: bool(tab.readOnlyMode) } : {}),
 		...(str(tab.customModel) ? { model: str(tab.customModel) } : {}),
 		...(str(tab.customEffort) ? { effort: str(tab.customEffort) } : {}),
+		...(isCodexCyberAccessProgram(tab.cyberAccessProgram)
+			? { cyberAccessProgram: tab.cyberAccessProgram }
+			: {}),
 		...(obj(tab.usageStats) ? { usageStats: obj(tab.usageStats) as unknown as UsageStats } : {}),
 	};
 }

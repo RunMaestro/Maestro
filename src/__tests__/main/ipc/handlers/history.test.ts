@@ -44,6 +44,7 @@ vi.mock('../../../../main/shared-history-manager', () => ({
 	writeEntryLocal: vi.fn(),
 	readRemoteEntriesSsh: vi.fn(() => Promise.resolve([])),
 	readRemoteEntriesLocal: vi.fn(() => []),
+	hasLocalSharedHistory: vi.fn(() => false),
 }));
 
 describe('history IPC handlers', () => {
@@ -125,6 +126,7 @@ describe('history IPC handlers', () => {
 			const expectedChannels = [
 				'history:getAll',
 				'history:getAllPaginated',
+				'history:hasLocalShared',
 				'history:reload',
 				'history:add',
 				'history:clear',
@@ -1096,6 +1098,16 @@ describe('history IPC handlers', () => {
 			// offset 2 - proving the filter is what aligns the offset.
 			const unfiltered = await handler!({} as any, 'session-1', 2000, null);
 			expect(unfiltered).toBe(2);
+		});
+	});
+
+	describe('history:hasLocalShared', () => {
+		it('should report whether the project holds entries from other hosts', async () => {
+			vi.mocked(sharedHistoryModule.hasLocalSharedHistory).mockReturnValueOnce(true);
+			const handler = handlers.get('history:hasLocalShared');
+
+			expect(await handler!({} as any, '/test/project')).toBe(true);
+			expect(sharedHistoryModule.hasLocalSharedHistory).toHaveBeenCalledWith('/test/project');
 		});
 	});
 

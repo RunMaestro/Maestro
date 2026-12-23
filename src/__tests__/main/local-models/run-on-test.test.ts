@@ -45,7 +45,6 @@ vi.mock('../../../shared/platformDetection', async (importOriginal) => {
 	return { ...actual, isWindows: () => host.windows ?? actual.isWindows() };
 });
 
-import { isWindows } from '../../../shared/platformDetection';
 import {
 	configureAgentRunOn,
 	resetAgentRunOnForTests,
@@ -196,15 +195,10 @@ describe('testAgentRunOn: a turn on the target', () => {
 		expect(spec.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe('65536');
 		const modelFlag = spec.args.indexOf('--model');
 		expect(spec.args[modelFlag + 1]).toBe('qwen3:latest');
-		// The prompt goes where a desktop tab turn puts it on this host: over
-		// stdin on Windows (the CreateProcess command-line cap), argv elsewhere.
-		if (isWindows()) {
-			expect(spec.args).not.toContain(RUN_ON_TEST_PROMPT);
-			expect(spec.stdin).toContain(RUN_ON_TEST_PROMPT);
-		} else {
-			expect(spec.args).toContain(RUN_ON_TEST_PROMPT);
-			expect(spec.stdin).toBeUndefined();
-		}
+		// The prompt goes where a desktop tab turn puts a Claude prompt on every
+		// host: over stdin, never in argv, which other processes can read.
+		expect(spec.args).not.toContain(RUN_ON_TEST_PROMPT);
+		expect(spec.stdin).toContain(RUN_ON_TEST_PROMPT);
 	});
 
 	it('hands the prompt over stdin on a Windows host, as a desktop tab turn does', async () => {

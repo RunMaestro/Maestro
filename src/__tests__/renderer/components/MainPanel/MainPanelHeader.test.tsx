@@ -10,15 +10,17 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 
 import { MainPanelHeader } from '../../../../renderer/components/MainPanel/MainPanelHeader';
 import { GitStatusProvider } from '../../../../renderer/contexts/GitStatusContext';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
+import { useUIStore } from '../../../../renderer/stores/uiStore';
 import { createMockSession } from '../../../helpers/mockSession';
 import { createMockAITab } from '../../../helpers/mockTab';
 import { mockTheme } from '../../../helpers/mockTheme';
+import { getShortcutKeys } from '../../../helpers/shortcutKeys';
 
 function renderHeader(name: string) {
 	const tab = createMockAITab({ id: 'tab-name' });
@@ -81,5 +83,30 @@ describe('MainPanelHeader agent name', () => {
 		expect(name.classList.contains('truncate')).toBe(true);
 		const widthClasses = [...name.classList].filter((c) => /(^|:)(min|max)-w-/.test(c));
 		expect(widthClasses).toEqual([]);
+	});
+});
+
+describe('MainPanelHeader button shortcuts', () => {
+	afterEach(() => {
+		useSessionStore.setState({ sessions: [], activeSessionId: '' });
+	});
+
+	it.each([
+		['Agent Sessions', 'agentSessions'],
+		['Show right panel', 'toggleRightPanel'],
+	])('draws the %s shortcut as key caps on hover and drops it on click', (name, shortcutId) => {
+		useUIStore.setState({ rightPanelOpen: false });
+		renderHeader('rc');
+		const button = screen.getByLabelText(name);
+		expect(button).not.toHaveAttribute('title');
+
+		fireEvent.mouseEnter(button.parentElement!);
+		const tooltip = screen.getByRole('tooltip');
+		expect(tooltip).toHaveTextContent(name);
+		const { keys } = useSettingsStore.getState().shortcuts[shortcutId];
+		expect(getShortcutKeys(keys, tooltip).querySelectorAll('kbd')).toHaveLength(keys.length);
+
+		fireEvent.click(button);
+		expect(screen.queryByRole('tooltip')).toBeNull();
 	});
 });

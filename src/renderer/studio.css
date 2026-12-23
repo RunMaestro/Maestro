@@ -1049,7 +1049,7 @@ html[data-studio] [data-panel='right'] .sticky {
 	background-color: var(--bg-main) !important;
 }
 
-html[data-studio] [data-panel='right'] [data-panel-header] > button[data-tour] {
+html[data-studio] [data-panel='right'] [data-panel-header] button[data-tour] {
 	font-weight: 600;
 	border-bottom-width: 2px;
 }
@@ -5605,7 +5605,7 @@ html[data-studio][data-runtime='web-desktop'][data-bp='xs']
 html[data-studio][data-runtime='web-desktop'][data-bp='xs']
 	[data-panel='right']
 	[data-panel-header]
-	> button[data-tour] {
+	button[data-tour] {
 	height: 100% !important;
 	min-height: 0 !important;
 	align-self: stretch !important;

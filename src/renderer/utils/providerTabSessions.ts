@@ -38,6 +38,7 @@ import { resolveCommandTurnSettings, type CommandLevels } from '../../shared/cus
 import {
 	codifyTurnSettings as codifyBaseTurnSettings,
 	captureQueuedTurnSettings as captureBaseQueuedTurnSettings,
+	queuedCyberAccessProgram,
 } from '../../shared/queuedTurnSettings';
 import { useSettingsStore } from '../stores/settingsStore';
 import {
@@ -64,6 +65,7 @@ export type CodifiedTurn = Pick<
 	| 'turnProvider'
 	| 'turnModel'
 	| 'turnEffort'
+	| 'turnCyberAccessProgram'
 	| 'turnRunOn'
 	| 'turnRunOnSource'
 	| 'turnAuto'
@@ -108,7 +110,10 @@ export function codifyTurnSettings(
 	({ agent: session, tab } = projectTabProvider(session, tab));
 	const model = tab?.customModel ?? session.customModel;
 	const effort = tab?.customEffort ?? session.customEffort;
-	if (isAutoModel(model)) return codifyAutoTurn(tab, session, effort, route);
+	if (isAutoModel(model)) {
+		const program = tab?.cyberAccessProgram ?? session.cyberAccessProgram;
+		return codifyAutoTurn(tab, session, effort, program, route);
+	}
 	return {
 		turnSessionId: tab?.agentSessionId || undefined,
 		...codifyBaseTurnSettings(tab, session),
@@ -195,11 +200,12 @@ function resolveTabAutoTurn(
 	});
 }
 
-/** Codify a turn sent on Auto. `agentEffort` is the effort frozen with the send. */
+/** Codify a turn sent on Auto. `agentEffort` and `program` are what was frozen with the send. */
 function codifyAutoTurn(
 	tab: AITab | undefined,
 	session: Session,
 	agentEffort: string | undefined,
+	program: CodifiedTurn['turnCyberAccessProgram'],
 	route: AutoRouteStamp | undefined,
 	routing?: TierRouting
 ): CodifiedTurn {
@@ -209,6 +215,7 @@ function codifyAutoTurn(
 	// keeps, the agent's own effort), and the stamp says the router is still out.
 	return {
 		...codifiedAutoTurn(route ? turn : { ...turn, stamp: pendingAutoTurnStamp(hold) }, session),
+		turnCyberAccessProgram: program,
 		turnSessionId: tab?.agentSessionId || undefined,
 		turnRouting: routing ?? tierRoutingOf(session),
 		lastReportedModel: undefined,
@@ -479,16 +486,18 @@ export function codifyQueuedTurnSettings(
 	)
 		return live;
 	const { model, effort, route } = item.turnSettings;
+	const program = queuedCyberAccessProgram(item.turnSettings, live.turnCyberAccessProgram);
 	// Queued on Auto: the item's own answer from the router when it has one
 	// (final at once), else a pending stamp the dispatch settles. Rule 1 is
 	// decided now, from the tab as it stands when the turn takes it.
 	if (isAutoModel(model))
-		return codifyAutoTurn(tab, session, effort, route, item.turnSettings.routing);
+		return codifyAutoTurn(tab, session, effort, program, route, item.turnSettings.routing);
 	return {
 		turnProvider: session.toolType,
 		turnSessionId: tab?.agentSessionId || undefined,
 		turnModel: model,
 		turnEffort: effort,
+		turnCyberAccessProgram: program,
 		lastReportedModel: undefined,
 		...codifiedRunOn(session),
 		turnRunOnTarget: session.runOn ?? { type: 'provider' },

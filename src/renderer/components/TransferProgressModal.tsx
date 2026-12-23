@@ -138,7 +138,7 @@ export function TransferProgressModal({
 			{/* Agent Transfer Indicator */}
 			<div className="flex items-center justify-center gap-2 mb-4">
 				<span
-					className="text-xs font-medium px-2 py-1 rounded"
+					className="truncate min-w-0 max-w-full text-xs font-medium px-2 py-1 rounded"
 					style={{
 						backgroundColor: theme.colors.bgMain,
 						color: theme.colors.textDim,
@@ -148,7 +148,7 @@ export function TransferProgressModal({
 				</span>
 				<ArrowRight className="w-4 h-4" style={{ color: theme.colors.accent }} />
 				<span
-					className="text-xs font-medium px-2 py-1 rounded"
+					className="truncate min-w-0 max-w-full text-xs font-medium px-2 py-1 rounded"
 					style={{
 						backgroundColor: `${theme.colors.accent}20`,
 						color: theme.colors.accent,

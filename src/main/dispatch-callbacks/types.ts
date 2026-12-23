@@ -103,10 +103,14 @@ export interface DispatchCallbackEntry extends DispatchCallbackRegistration {
 	startedAt?: number;
 	exitCode?: number | null;
 	/**
-	 * The turn failed whatever its exit code said: a hosted turn whose host classified it `crashed`
-	 * (an in-band provider error with exit 0). Local exits leave it unset.
+	 * The turn failed whatever its exit code said. Claude Code exits 0 when it is
+	 * stopped, and a provider error can end a turn in band with exit 0.
 	 */
 	turnFailed?: boolean;
+	/** Maestro ended the turn on request (Stop, a closed tab, a watchdog). */
+	stopped?: boolean;
+	/** The error the agent raised in the turn that ended. */
+	errorMessage?: string;
 	durationMs?: number;
 	/**
 	 * The renderer reported a pending retry for this tab while the process was
@@ -121,11 +125,23 @@ export interface DispatchCallbackEntry extends DispatchCallbackRegistration {
 	output?: string;
 }
 
+/** What the exit of a dispatched turn says beyond its code. */
+export interface DispatchExitFacts {
+	/** See `DispatchCallbackEntry.turnFailed`. */
+	turnFailed?: boolean;
+	/** See `DispatchCallbackEntry.stopped`. A stopped turn did not complete. */
+	stopped?: boolean;
+	/** The agent's error, when the source of the exit carries it (a hosted turn). */
+	errorMessage?: string;
+}
+
 /** Payload handed to the delivery side when a callback fires. */
 export interface DispatchCallbackFire {
 	entry: DispatchCallbackEntry;
 	status: DispatchCallbackStatus;
 	exitCode: number | null;
+	/** Why it failed, in one line (`describeDispatchFailure`). Set on `failed`. */
+	failureReason?: string;
 	durationMs: number;
 	/** Captured tail of the dispatched turn's output (see DispatchCallbackEntry.output). */
 	output?: string;

@@ -195,7 +195,7 @@ export function EnvVarKeyInput({
 								commitSuggestion(suggestion.key);
 							}}
 							onMouseEnter={() => setActiveIndex(index)}
-							className="w-full text-left px-2 py-1.5 text-xs font-mono flex flex-col gap-0.5"
+							className="card-button w-full text-left px-2 py-1.5 text-xs font-mono flex flex-col gap-0.5"
 							style={{
 								backgroundColor: index === activeIndex ? `${theme.colors.accent}22` : 'transparent',
 								color: theme.colors.textMain,

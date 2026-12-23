@@ -3010,6 +3010,26 @@ describe('agentStore', () => {
 			});
 		});
 
+		it('sends a queued Codex message under the Cyber Access Program it was queued with', async () => {
+			seedTabSession(
+				{ agentSessionId: 'conv-1' },
+				{ toolType: 'codex', cyberAccessProgram: 'daybreak_blue' }
+			);
+
+			await processItem({
+				tabId: 'tab-1',
+				text: 'Hello',
+				turnSettings: { model: 'gpt-6.3-astra', cyberAccessProgram: 'standard' },
+			});
+
+			expect(mockSpawn).toHaveBeenCalledWith(
+				expect.objectContaining({
+					sessionCustomModel: 'gpt-6.3-astra',
+					sessionCyberAccessProgram: 'standard',
+				})
+			);
+		});
+
 		it('tracks pendingAICommandForSynopsis for command items', async () => {
 			seedTabSession({ agentSessionId: 'conv-1' });
 

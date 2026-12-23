@@ -37,6 +37,9 @@ import {
 	appendAgentNotes,
 	PROMPT_LAYER_SEPARATOR,
 } from './prompt';
+import { queuedCyberAccessProgram } from '../../queuedTurnSettings';
+import type { QueuedTurnSettingsWire } from '../client/types';
+import type { CodexCyberAccessProgram } from '../../codexCyberAccess';
 
 /** The environment variable that names the data directory a process should use. */
 const USER_DATA_ENV_VAR = 'MAESTRO_USER_DATA';
@@ -69,6 +72,7 @@ export interface TurnAgent {
 	customEnvVars?: Record<string, string>;
 	customModel?: string;
 	customEffort?: string;
+	cyberAccessProgram?: CodexCyberAccessProgram;
 	customContextWindow?: number;
 	sessionSshRemoteConfig?: AgentSshRemoteConfig | null;
 	/** Commands the provider discovered that carry a prompt (`resolveSlashCommand`). */
@@ -81,6 +85,7 @@ export interface TurnTab {
 	agentSessionId?: string | null;
 	customModel?: string;
 	customEffort?: string;
+	cyberAccessProgram?: CodexCyberAccessProgram;
 	readOnlyMode?: boolean;
 	permissionMode?: 'full' | 'standard' | 'readonly';
 	pendingMergedContext?: string;
@@ -93,7 +98,7 @@ export interface TurnMessage {
 	/** Set when the text named a Maestro command (`resolveSlashCommand`). */
 	command?: { command: string; description?: string; prompt: string; args: string };
 	/** Frozen when the message was queued. Absent: read the live tab. */
-	turnSettings?: { model?: string; effort?: string };
+	turnSettings?: QueuedTurnSettingsWire;
 	/** The queue item was read-only when it was queued. */
 	readOnly?: boolean;
 	/**
@@ -278,6 +283,10 @@ export function assembleTurn(
 	const effort = message.turnSettings
 		? message.turnSettings.effort
 		: (tab.customEffort ?? agent.customEffort);
+	const cyberAccessProgram = queuedCyberAccessProgram(
+		message.turnSettings,
+		tab.cyberAccessProgram ?? agent.cyberAccessProgram
+	);
 	const resumeSessionId = tab.agentSessionId || undefined;
 
 	// The user prompt.
@@ -370,6 +379,7 @@ export function assembleTurn(
 		providerConfig: context.providerConfig,
 		sessionCustomModel: model,
 		sessionCustomEffort: effort,
+		sessionCyberAccessProgram: cyberAccessProgram,
 		sessionCustomArgs: agent.customArgs,
 		sessionCustomEnvVars: agent.customEnvVars,
 		...(sideQuestion ? { ephemeralFork: true, disableTools: true } : {}),
@@ -380,7 +390,6 @@ export function assembleTurn(
 		prompt: userPrompt,
 		supportsAppendSystemPrompt: !!provider.capabilities.supportsAppendSystemPrompt,
 		isResume: !!resumeSessionId,
-		isWindowsHost: context.isWindowsHost,
 		sshRemote: sshEnabled,
 	});
 	const finalPrompt =
@@ -510,9 +519,10 @@ export interface SideQuestionTurnInput {
 	question: string;
 	/** The tab's provider session, forked and never written. Absent: a turn that saves none. */
 	resumeSessionId?: string;
-	/** The tab's model and effort, codified when the question was asked. */
+	/** The tab's model, effort and Cyber Access Program, codified when the question was asked. */
 	model?: string;
 	effort?: string;
+	cyberAccessProgram?: CodexCyberAccessProgram | null;
 }
 
 /**
@@ -534,7 +544,11 @@ export function assembleSideQuestionTurn(
 		{ id: '', agentSessionId: input.resumeSessionId ?? null, permissionMode: 'readonly' },
 		{
 			text: buildSideQuestionPrompt(input.question),
-			turnSettings: { model: input.model, effort: input.effort },
+			turnSettings: {
+				model: input.model,
+				effort: input.effort,
+				cyberAccessProgram: input.cyberAccessProgram,
+			},
 			sideQuestion: true,
 		},
 		{ ...context, autoRunHoldsTree: false }

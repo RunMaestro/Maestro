@@ -875,7 +875,6 @@ async function handleProcessSpawnImpl(
 				systemPrompt: config.appendSystemPrompt,
 				supportsAppendSystemPrompt: !!agent.capabilities?.supportsAppendSystemPrompt,
 				isResume: !!config.agentSessionId,
-				isWindowsHost: isWindows(),
 				sshRemote: !!config.sessionSshRemoteConfig?.enabled,
 			})
 		: undefined;
@@ -1461,7 +1460,7 @@ async function handleProcessSpawnImpl(
 
 	signal.throwIfAborted();
 	// ========================================================================
-	// System prompt delivery (flag / Windows temp file / embed / resume skip).
+	// System prompt delivery (temp file / SSH flag / embed / resume skip).
 	// The rules live in applySystemPromptDelivery so Cue and Group Chat spawns
 	// deliver the prompt exactly the way an interactive tab does.
 	// ========================================================================

@@ -516,7 +516,9 @@ export function CustomThemeBuilder({
 												<div className="flex-1" style={{ backgroundColor: t.colors.bgMain }} />
 												<div className="flex-1" style={{ backgroundColor: t.colors.accent }} />
 											</div>
-											{t.name}
+											<span className="truncate" title={t.name}>
+												{t.name}
+											</span>
 											{customThemeBaseId === t.id && (
 												<span className="ml-auto text-3xs" style={{ color: theme.colors.textDim }}>
 													current base

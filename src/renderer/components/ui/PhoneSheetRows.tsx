@@ -70,7 +70,9 @@ export function PhoneSheetSection({
 				data-testid={testId}
 			>
 				<Icon className="w-4 h-4 shrink-0" style={{ color: accent }} />
-				<span className="text-sm flex-1 min-w-0">{label}</span>
+				<span className="truncate text-sm flex-1 min-w-0" title={label}>
+					{label}
+				</span>
 				<span className="text-xs font-mono truncate max-w-[45%]" style={{ color: accent }}>
 					{value}
 				</span>
@@ -94,6 +96,10 @@ export interface PhoneSheetOptionRowProps {
 	accent: string;
 	onSelect: () => void;
 	theme: Theme;
+	/** Drawn right of the label, before the check mark (a badge, a consequence). */
+	trailing?: React.ReactNode;
+	/** Dims the label of an option that stays pickable but has a cost. */
+	labelOpacity?: number;
 	testId?: string;
 }
 
@@ -105,6 +111,8 @@ export function PhoneSheetOptionRow({
 	accent,
 	onSelect,
 	theme,
+	trailing,
+	labelOpacity,
 	testId,
 }: PhoneSheetOptionRowProps) {
 	return (
@@ -112,7 +120,7 @@ export function PhoneSheetOptionRow({
 			type="button"
 			onClick={onSelect}
 			disabled={disabled}
-			className="flex w-full items-center gap-3 pl-11 pr-4 text-left disabled:opacity-60 disabled:cursor-not-allowed"
+			className="card-button flex w-full items-center gap-3 pl-11 pr-4 text-left disabled:opacity-60 disabled:cursor-not-allowed"
 			style={{
 				minHeight: PHONE_SHEET_OPTION_HEIGHT,
 				color: selected ? accent : theme.colors.textMain,
@@ -122,13 +130,16 @@ export function PhoneSheetOptionRow({
 			data-testid={testId}
 		>
 			<span className="flex-1 min-w-0">
-				<span className="text-sm block truncate">{label}</span>
+				<span className="text-sm block truncate" style={{ opacity: labelOpacity }}>
+					{label}
+				</span>
 				{description && (
 					<span className="text-2xs block" style={{ color: theme.colors.textDim }}>
 						{description}
 					</span>
 				)}
 			</span>
+			{trailing}
 			{selected && <Check className="w-4 h-4 shrink-0" aria-hidden="true" />}
 		</button>
 	);
@@ -169,7 +180,9 @@ export function PhoneSheetActionRow({
 			data-testid={testId}
 		>
 			<Icon className="w-4 h-4 shrink-0" style={{ color: iconColor ?? theme.colors.textDim }} />
-			<span className="text-sm flex-1 min-w-0">{label}</span>
+			<span className="truncate text-sm flex-1 min-w-0" title={label}>
+				{label}
+			</span>
 		</button>
 	);
 }
@@ -210,7 +223,9 @@ export function PhoneSheetSwitchRow({
 			data-testid={testId}
 		>
 			<Icon className="w-4 h-4 shrink-0" style={{ color: tint }} />
-			<span className="text-sm flex-1 min-w-0">{label}</span>
+			<span className="truncate text-sm flex-1 min-w-0" title={label}>
+				{label}
+			</span>
 			<span className="text-xs font-mono" style={{ color: tint }}>
 				{checked ? 'On' : 'Off'}
 			</span>

@@ -1166,7 +1166,7 @@ export function CrewRosterView({
 													onClick={() => {
 														if (!isViewingHostedPeer) setSelectedPersonaId(profile.id);
 													}}
-													className="flex items-center gap-2 text-left disabled:cursor-default"
+													className="card-button flex items-center gap-2 text-left disabled:cursor-default"
 												>
 													<CrewAvatar
 														profile={profile}

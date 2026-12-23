@@ -781,13 +781,14 @@ describe('buildAgentLaunchPlan', () => {
 			}
 		});
 
-		it('keeps the prompt out of launchArgs and at the end of args', () => {
+		it('keeps the prompt out of argv and hands it over stdin', () => {
 			const result = buildAgentLaunchPlan(claudeInput({ args: ['--print'] }));
 
 			if (!result.ok) throw new Error(result.error);
 			expect(result.plan.launchArgs).not.toContain('fix the bug');
 			expect(result.plan.args.slice(0, 3)).toEqual(result.plan.launchArgs);
-			expect(result.plan.args[result.plan.args.length - 1]).toBe('fix the bug');
+			expect(result.plan.args).not.toContain('fix the bug');
+			expect(result.plan.stdin).toBe('fix the bug');
 		});
 
 		it('names only the variables in its record, never the key', () => {

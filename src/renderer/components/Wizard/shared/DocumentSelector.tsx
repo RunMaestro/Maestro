@@ -155,7 +155,7 @@ export function DocumentSelector({
 									onSelect(index);
 									setIsOpen(false);
 								}}
-								className="w-full text-left px-3 py-2 text-sm transition-colors hover:bg-white/5"
+								className="card-button w-full text-left px-3 py-2 text-sm transition-colors hover:bg-white/5"
 								style={{
 									color: index === selectedIndex ? theme.colors.accent : theme.colors.textMain,
 									backgroundColor:
@@ -164,7 +164,9 @@ export function DocumentSelector({
 							>
 								{showTaskCounts ? (
 									<div className="flex items-center justify-between">
-										<span>{doc.filename}</span>
+										<span className="truncate" title={doc.filename}>
+											{doc.filename}
+										</span>
 										{doc.taskCount > 0 && (
 											<span
 												className="text-xs px-1.5 py-0.5 rounded"

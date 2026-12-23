@@ -65,6 +65,7 @@ import { useModalStore } from '../../../renderer/stores/modalStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useBatchStore } from '../../../renderer/stores/batchStore';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 
 const record: AutoRunProgrammeRecord = {
 	kind: 'spec-driven',
@@ -123,6 +124,7 @@ beforeEach(() => {
 	resetStore(useAutoRunReviewStore);
 	resetStore(useBatchStore);
 	resetStore(useNotificationStore);
+	useSettingsStore.setState({ autoRunProgrammeAutoOpen: true });
 	entriesBySession = {
 		'agent-1': [entry('turn', 'agent-1', 50, false)],
 		'agent-2': [entry('run-2', 'agent-2', 20)],
@@ -327,6 +329,17 @@ describe('the review queue', () => {
 		queueAutoRunReview({ sessionId: 'agent-2', entryId: 'run-b', finishedAt: 200 });
 	}
 	const pending = () => useAutoRunReviewStore.getState().pendingAutoOpen;
+
+	it('queues nothing while the automatic open is off, and still opens a run on request', async () => {
+		useSettingsStore.setState({ autoRunProgrammeAutoOpen: false });
+		finishAll();
+		await settle();
+		expect(queuedIds()).toEqual([]);
+		expect(pending()).toEqual({});
+
+		await openAutoRunProgramme({ sessionId: 'agent-2', entryId: 'run-b' });
+		expect(openedProgramme()?.entryId).toBe('run-b');
+	});
 
 	it('queues one review per finished run, in finish order, and marks each agent waiting without opening', async () => {
 		finishAll();

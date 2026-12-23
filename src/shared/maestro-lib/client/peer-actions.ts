@@ -63,6 +63,7 @@ import {
 	readTurnAgentText,
 	readTurnEntryId,
 } from './types';
+import { isCodexCyberAccessProgram } from '../../codexCyberAccess';
 
 /** One thing to do to a peer's agent. */
 export type PeerAgentAction =
@@ -939,6 +940,7 @@ const TAB_PATCH_CHECKS: Record<keyof TabPatch, FieldCheck> = {
 	thinking: (value) => asThinkingMode(value) !== undefined,
 	model: orNull(isString),
 	effort: orNull(isString),
+	cyberAccessProgram: orNull(isCodexCyberAccessProgram),
 	saveToHistory: isBoolean,
 	enterToSend: orNull(isBoolean),
 	agentSessionId: isNonEmptyString,
@@ -948,6 +950,7 @@ const TAB_PATCH_CHECKS: Record<keyof TabPatch, FieldCheck> = {
 const TURN_OVERRIDE_CHECKS: Record<keyof TurnOverrides, FieldCheck> = {
 	model: isNonEmptyString,
 	effort: isNonEmptyString,
+	cyberAccessProgram: isCodexCyberAccessProgram,
 	readOnly: isBoolean,
 	saveToHistory: isBoolean,
 	autoDrive: (value) => value === true,

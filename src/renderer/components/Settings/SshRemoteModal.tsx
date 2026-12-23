@@ -670,7 +670,7 @@ export function SshRemoteModal({
 													key={configHost.host}
 													type="button"
 													onClick={() => handleSelectSshConfigHost(configHost)}
-													className="w-full px-3 py-2 text-left transition-colors"
+													className="card-button w-full px-3 py-2 text-left transition-colors"
 													style={{
 														color: theme.colors.textMain,
 														backgroundColor:

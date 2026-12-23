@@ -7,17 +7,12 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-vi.mock('../../../shared/platformDetection', () => ({
-	isWindows: vi.fn(() => false),
-}));
-
 vi.mock('fs/promises', () => ({
 	writeFile: vi.fn().mockResolvedValue(undefined),
 	unlink: vi.fn().mockResolvedValue(undefined),
 }));
 
 import * as fsp from 'fs/promises';
-import { isWindows } from '../../../shared/platformDetection';
 import {
 	applySystemPromptDelivery,
 	redactSystemPromptArg,
@@ -41,7 +36,6 @@ const base = (overrides: Partial<SystemPromptDeliveryInput> = {}): SystemPromptD
 describe('applySystemPromptDelivery', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
-		vi.mocked(isWindows).mockReturnValue(false);
 	});
 
 	afterEach(() => {
@@ -55,8 +49,8 @@ describe('applySystemPromptDelivery', () => {
 		expect(result.delivery).toBeUndefined();
 	});
 
-	it('passes the native flag inline for supporting agents (and leaves the prompt alone)', async () => {
-		const input = base();
+	it('passes the native flag inline over SSH (and leaves the prompt alone)', async () => {
+		const input = base({ isSshSession: true });
 		const result = await applySystemPromptDelivery(input);
 		expect(result.args).toEqual(['--print', '--append-system-prompt', 'SYSTEM']);
 		expect(result.prompt).toBe('do the thing');
@@ -65,15 +59,14 @@ describe('applySystemPromptDelivery', () => {
 		expect(input.args).toEqual(['--print']);
 	});
 
-	it('re-sends the native flag on resume (the flag is not in the transcript)', async () => {
+	it('sends it again on resume (it is not kept in the transcript)', async () => {
 		const result = await applySystemPromptDelivery(base({ isResume: true }));
-		expect(result.delivery).toBe('cli-arg');
-		expect(result.args).toContain('--append-system-prompt');
+		expect(result.delivery).toBe('file');
+		expect(result.args).toContain('--append-system-prompt-file');
 	});
 
-	it('writes a temp file on Windows local and schedules its cleanup', async () => {
+	it('writes a temp file for a local agent and schedules its cleanup', async () => {
 		vi.useFakeTimers();
-		vi.mocked(isWindows).mockReturnValue(true);
 
 		const result = await applySystemPromptDelivery(base());
 
@@ -85,13 +78,14 @@ describe('applySystemPromptDelivery', () => {
 			mode: 0o600,
 		});
 
+		// A start held back by another writer still finds its file.
+		await vi.advanceTimersByTimeAsync(2 * 60_000);
 		expect(fsp.unlink).not.toHaveBeenCalled();
 		await vi.advanceTimersByTimeAsync(SYSTEM_PROMPT_TEMP_FILE_TTL_MS + 1);
 		expect(fsp.unlink).toHaveBeenCalledWith(result.tempFile);
 	});
 
-	it('builds a Windows-safe temp file name from a user-typed session id', async () => {
-		vi.mocked(isWindows).mockReturnValue(true);
+	it('builds a file-system-safe temp file name from a user-typed session id', async () => {
 		const result = await applySystemPromptDelivery(
 			base({ sessionId: 'group-chat-1-participant-feature/auth a|b what?:*"<>\\' })
 		);
@@ -108,7 +102,6 @@ describe('applySystemPromptDelivery', () => {
 	});
 
 	it('falls back to the inline flag (no throw) when the temp file write fails', async () => {
-		vi.mocked(isWindows).mockReturnValue(true);
 		vi.mocked(fsp.writeFile).mockRejectedValueOnce(new Error('EINVAL'));
 
 		const result = await applySystemPromptDelivery(base());
@@ -119,8 +112,7 @@ describe('applySystemPromptDelivery', () => {
 		expect(fsp.unlink).not.toHaveBeenCalled();
 	});
 
-	it('passes inline over SSH even on Windows (no CreateProcess limit in a stdin script)', async () => {
-		vi.mocked(isWindows).mockReturnValue(true);
+	it('writes no local file for an SSH agent, which could not read it', async () => {
 		const result = await applySystemPromptDelivery(base({ isSshSession: true }));
 		expect(result.delivery).toBe('cli-arg');
 		expect(fsp.writeFile).not.toHaveBeenCalled();

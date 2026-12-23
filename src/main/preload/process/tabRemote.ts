@@ -16,6 +16,7 @@ import type {
 } from '../../../shared/messagePinCommands';
 import type { MessageDeleteRequest, MessageDeleteResult } from '../../../shared/messageDeletion';
 import type { NavigateRequest, NavigateResult } from '../../../shared/interfaceNavigation';
+import type { SessionRefreshRequest, SessionRefreshResult } from '../../../shared/sessionRefresh';
 import type {
 	ThroughputGaugeCommandRequest,
 	ThroughputGaugeCommandResult,
@@ -286,6 +287,21 @@ export function createTabRemoteApi() {
 		sendRemoteDeleteMessageResponse: (
 			responseChannel: string,
 			result: MessageDeleteResult
+		): void => {
+			ipcRenderer.send(responseChannel, result);
+		},
+
+		/**
+		 * Subscribe to a remote Refresh Session from Disk (`maestro-cli tab refresh`). A round
+		 * trip: answered with what was reloaded, or why nothing was.
+		 */
+		onRemoteRefreshSession: (
+			callback: (request: SessionRefreshRequest, responseChannel: string) => void
+		): (() => void) => subscribeIpc('remote:refreshSession', callback),
+
+		sendRemoteRefreshSessionResponse: (
+			responseChannel: string,
+			result: SessionRefreshResult
 		): void => {
 			ipcRenderer.send(responseChannel, result);
 		},

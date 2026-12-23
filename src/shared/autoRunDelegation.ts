@@ -97,6 +97,8 @@ export interface AutoRunDelegationEvent {
 	status?: Exclude<AutoRunDelegationStatus, 'pending'>;
 	/** The delegated agent's report, already capped by main. Set on `settled`. */
 	output?: string;
+	/** Why it failed, in one line. Set on a `failed` settlement. */
+	failureReason?: string;
 	durationMs?: number;
 }
 
@@ -111,6 +113,7 @@ export interface AutoRunDelegation {
 	startedAt: number;
 	status: AutoRunDelegationStatus;
 	output?: string;
+	failureReason?: string;
 	durationMs?: number;
 	/** Set once the result was handed to a turn (or recorded at run end). */
 	reported?: boolean;
@@ -170,6 +173,7 @@ export function parseAutoRunDelegationEvent(raw: unknown): AutoRunDelegationEven
 			? { status: status as Exclude<AutoRunDelegationStatus, 'pending'> }
 			: {}),
 		...(typeof r.output === 'string' ? { output: r.output } : {}),
+		...(nonEmptyString(r.failureReason) ? { failureReason: r.failureReason as string } : {}),
 		...(typeof r.durationMs === 'number' && Number.isFinite(r.durationMs)
 			? { durationMs: r.durationMs }
 			: {}),
@@ -214,6 +218,7 @@ export function applyAutoRunDelegationEvent(
 			...base,
 			status: event.status ?? 'completed',
 			...(event.output !== undefined ? { output: event.output } : {}),
+			...(event.failureReason ? { failureReason: event.failureReason } : {}),
 			...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
 		},
 	};
@@ -271,6 +276,7 @@ function describeDelegation(d: AutoRunDelegation, index: number): string[] {
 		`### ${index + 1}. ${d.targetName} - ${STATUS_LABEL[d.status]}${duration}`,
 		'',
 		`- **Task you handed over:** ${delegationSubject(d.prompt)}`,
+		...(d.failureReason ? [`- **Why it failed:** ${d.failureReason}`] : []),
 		`- **Follow up in the same conversation:** \`maestro-cli dispatch ${d.targetAgentId} "<message>" --tab ${d.targetTabId}\``,
 		'',
 	];

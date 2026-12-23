@@ -611,7 +611,7 @@ function createMockCallbacks(): MessageHandlerCallbacks {
 			inputMode: 'ai',
 			agentSessionId: 'claude-123',
 		}),
-		executeCommand: vi.fn().mockResolvedValue(true),
+		executeCommand: vi.fn().mockResolvedValue({ accepted: true }),
 		consultAgent: vi.fn().mockResolvedValue({ success: true, answer: 'Because HMAC.' }),
 		noteAgentDelegation: vi.fn(),
 		switchMode: vi.fn().mockResolvedValue(true),
@@ -818,7 +818,8 @@ function createMockCallbacks(): MessageHandlerCallbacks {
 			importedAssets: [],
 		}),
 		listDesktopSessions: vi.fn().mockReturnValue([]),
-		getSessionHistory: vi.fn().mockReturnValue(null),
+		getSessionHistory: vi.fn().mockResolvedValue(null),
+		getStoredSessionHistory: vi.fn().mockReturnValue(null),
 	};
 }
 
@@ -1573,7 +1574,7 @@ describe('WebSocketMessageHandler', () => {
 
 		it('does not mark a dispatch the renderer rejected, or one with no caller', async () => {
 			mockRecordActivityCounter.mockClear();
-			(callbacks.executeCommand as any).mockResolvedValueOnce(false);
+			(callbacks.executeCommand as any).mockResolvedValueOnce({ accepted: false });
 			handler.handleMessage(client, {
 				type: 'send_command',
 				sessionId: 'session-1',
@@ -1665,10 +1666,65 @@ describe('WebSocketMessageHandler', () => {
 			expect(response.success).toBe(true);
 		});
 
+		it.each([
+			['last-message-changed', 'LAST_MESSAGE_CHANGED'],
+			['host-cannot-guard', 'UNSUPPORTED'],
+			['busy', 'DISPATCH_REFUSED'],
+		])('answers a guarded send refused as %s with %s', async (reason, code) => {
+			(callbacks.executeCommand as any).mockResolvedValueOnce({ accepted: false, reason });
+
+			handler.handleMessage(client, {
+				type: 'send_command_if_last_message',
+				sessionId: 'session-1',
+				tabId: 'tab-1',
+				command: 'Yes, do it',
+				inputMode: 'ai',
+				ifLastMessageId: 'log-9',
+				requestId: 'req-guard',
+			});
+			await vi.waitFor(() => expect(client.socket.send).toHaveBeenCalledTimes(1));
+			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
+
+			expect(callbacks.executeCommand).toHaveBeenCalledWith(
+				'session-1',
+				'Yes, do it',
+				'ai',
+				'tab-1',
+				false,
+				undefined,
+				false,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				'log-9'
+			);
+			expect(response).toMatchObject({
+				type: 'command_result',
+				success: false,
+				code,
+				requestId: 'req-guard',
+			});
+		});
+
+		it('never delivers a guarded send that names no message', () => {
+			handler.handleMessage(client, {
+				type: 'send_command_if_last_message',
+				sessionId: 'session-1',
+				tabId: 'tab-1',
+				command: 'Yes, do it',
+				inputMode: 'ai',
+			});
+			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
+
+			expect(callbacks.executeCommand).not.toHaveBeenCalled();
+			expect(response).toMatchObject({ success: false, code: 'INVALID_OPTIONS' });
+		});
+
 		it('answers a renderer refusal as a command_result error the caller can match', async () => {
 			// The CLI waits for `command_result` by requestId. A bare `error` frame
 			// matched nothing and left `dispatch --tab` hanging until its timeout.
-			(callbacks.executeCommand as any).mockResolvedValue(false);
+			(callbacks.executeCommand as any).mockResolvedValue({ accepted: false });
 
 			handler.handleMessage(client, {
 				type: 'send_command',
@@ -1694,9 +1750,8 @@ describe('WebSocketMessageHandler', () => {
 		// M19: a hosted agent's host has no `--force`; the CLI must print queued, not delivered.
 		it('answers a command a hosted agent host queued as a queued command_result with its item', async () => {
 			(callbacks.executeCommand as any).mockResolvedValue({
-				queued: true,
-				itemId: 'q-7',
-				queuePosition: 2,
+				accepted: true,
+				queued: { itemId: 'q-7', queuePosition: 2 },
 			});
 
 			handler.handleMessage(client, {
@@ -4785,7 +4840,7 @@ describe('WebSocketMessageHandler', () => {
 		});
 
 		it('cancels the armed callback when the dispatch is rejected', async () => {
-			vi.mocked(callbacks.executeCommand!).mockResolvedValue(false);
+			vi.mocked(callbacks.executeCommand!).mockResolvedValue({ accepted: false });
 			handler.handleMessage(client, {
 				type: 'send_command',
 				sessionId: 'session-1',
@@ -8341,8 +8396,8 @@ describe('WebSocketMessageHandler', () => {
 			],
 		};
 
-		it('forwards tabId / sinceMs / tail to the callback and returns the result', () => {
-			(callbacks.getSessionHistory as any).mockReturnValue(mockHistory);
+		it('forwards tabId / sinceMs / tail to the callback and returns the result', async () => {
+			(callbacks.getSessionHistory as any).mockResolvedValue(mockHistory);
 
 			handler.handleMessage(client, {
 				type: 'get_session_history',
@@ -8357,6 +8412,7 @@ describe('WebSocketMessageHandler', () => {
 				tail: 5,
 			});
 
+			await vi.waitFor(() => expect(client.socket.send).toHaveBeenCalledTimes(1));
 			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
 			expect(response.type).toBe('session_history_result');
 			expect(response.success).toBe(true);
@@ -8378,8 +8434,8 @@ describe('WebSocketMessageHandler', () => {
 			expect(callbacks.getSessionHistory).not.toHaveBeenCalled();
 		});
 
-		it('emits TAB_NOT_FOUND when the desktop has no matching tab', () => {
-			(callbacks.getSessionHistory as any).mockReturnValue(null);
+		it('emits TAB_NOT_FOUND when the desktop has no matching tab', async () => {
+			(callbacks.getSessionHistory as any).mockResolvedValue(null);
 
 			handler.handleMessage(client, {
 				type: 'get_session_history',
@@ -8387,6 +8443,7 @@ describe('WebSocketMessageHandler', () => {
 				requestId: 'req-3',
 			});
 
+			await vi.waitFor(() => expect(client.socket.send).toHaveBeenCalledTimes(1));
 			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
 			expect(response.type).toBe('session_history_result');
 			expect(response.success).toBe(false);
@@ -8436,7 +8493,7 @@ describe('WebSocketMessageHandler', () => {
 			// desktop side ("everything except the last N" instead of "last N").
 			// Drop it at the boundary so a buggy caller can never poison the
 			// desktop's read.
-			(callbacks.getSessionHistory as any).mockReturnValue(mockHistory);
+			(callbacks.getSessionHistory as any).mockResolvedValue(mockHistory);
 
 			handler.handleMessage(client, {
 				type: 'get_session_history',
@@ -11835,7 +11892,7 @@ describe('Grok through the web message routes', () => {
 		await vi.waitFor(() => expect(replies()).toHaveLength(1));
 		// Main forwards to the renderer, which knows which tab owns the running turn.
 		vi.mocked(callbacks.getSessionDetail!).mockReturnValue(grokDetail({ state: 'busy' }));
-		vi.mocked(callbacks.executeCommand!).mockResolvedValueOnce(false);
+		vi.mocked(callbacks.executeCommand!).mockResolvedValueOnce({ accepted: false });
 		const reconnected = createMockClient('grok-socket-reconnected');
 		handler.handleMessage(reconnected, message);
 

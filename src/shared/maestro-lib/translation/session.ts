@@ -66,6 +66,7 @@ export function switchTabProvider<T extends Omit<TranslationTab, 'id' | 'tabProv
 		customModel: tab.customModel,
 		customEffort: tab.customEffort,
 		runOn: tab.runOn,
+		cyberAccessProgram: tab.cyberAccessProgram,
 		lastReportedModel: tab.lastReportedModel,
 	};
 	const restored = parked[toProvider];
@@ -78,6 +79,7 @@ export function switchTabProvider<T extends Omit<TranslationTab, 'id' | 'tabProv
 		customModel: restored?.customModel,
 		customEffort: restored?.customEffort,
 		runOn: restored?.runOn,
+		cyberAccessProgram: restored?.cyberAccessProgram,
 		lastReportedModel: restored?.lastReportedModel,
 		awaitingSessionId: false,
 		...(tab.pendingProviderHandoff ? { pendingProviderHandoff: undefined } : {}),

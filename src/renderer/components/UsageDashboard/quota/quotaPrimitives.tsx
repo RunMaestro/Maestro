@@ -144,7 +144,7 @@ export const QuotaAccountPill = memo(function QuotaAccountPill({
 }) {
 	return (
 		<span
-			className="inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium"
+			className="min-w-0 max-w-full inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium"
 			style={{
 				color: theme.colors.accent,
 				backgroundColor: `${theme.colors.accent}15`,
@@ -152,7 +152,7 @@ export const QuotaAccountPill = memo(function QuotaAccountPill({
 			}}
 			title={accountKey}
 		>
-			{displayName}
+			<span className="truncate">{displayName}</span>
 		</span>
 	);
 });

@@ -33,6 +33,8 @@ import { useSessionStore, selectActiveSession, updateSessionWith } from '../../s
 import { useStoreWithEqualityFn } from 'zustand/traditional';
 import { mainPanelChromeEquality } from '../../stores/sessionEquality';
 import { useTabStore } from '../../stores/tabStore';
+import { useCodexDaybreak } from '../../hooks/agent/useCodexDaybreak';
+import { pickTabModel, setTabDaybreak } from '../../services/codexDaybreak';
 import { getTabDerivedState } from '../../hooks/tabs/useTabHandlers';
 import {
 	breakApartGroup,
@@ -523,6 +525,7 @@ export const MainPanel = React.memo(
 		]);
 		const {
 			models: pillModels,
+			codexAccess: pillCodexAccess,
 			efforts: pillEfforts,
 			defaultModel: agentDefaultModel,
 			defaultEffort: agentDefaultEffort,
@@ -617,15 +620,28 @@ export const MainPanel = React.memo(
 			{ defaultModel: agentDefaultModel, defaultEffort: agentDefaultEffort }
 		);
 
-		const setTabModel = useTabStore((s) => s.setTabModel);
+		const pillDaybreak = useCodexDaybreak(
+			pillCodexAccess,
+			activeTab?.cyberAccessProgram ?? activeSession?.cyberAccessProgram,
+			activeSession?.cyberAccessProgram,
+			activeSession?.customModel || agentDefaultModel
+		);
+
 		const setTabEffort = useTabStore((s) => s.setTabEffort);
 
 		const handleModelChange = useCallback(
 			(model: string) => {
 				if (!activeTab) return;
-				setTabModel(activeTab.id, model || undefined);
+				pickTabModel(activeTab.id, model, pillDaybreak);
 			},
-			[activeTab, setTabModel]
+			[activeTab, pillDaybreak]
+		);
+
+		const handleDaybreakChange = useCallback(
+			(on: boolean) => {
+				if (activeTab && pillDaybreak) setTabDaybreak(activeTab.id, pillDaybreak, on);
+			},
+			[activeTab, pillDaybreak]
 		);
 
 		const handleEffortChange = useCallback(
@@ -1730,7 +1746,11 @@ export const MainPanel = React.memo(
 									// Model/Effort quick-change pills
 									currentModel={resolvedModel}
 									currentEffort={resolvedEffort}
-									availableModels={pillModels}
+									// With the switch on screen every model is listed: it says what
+									// picking one does, so nothing needs hiding.
+									availableModels={pillDaybreak?.models ?? pillModels}
+									daybreak={pillDaybreak}
+									onDaybreakChange={handleDaybreakChange}
 									availableEfforts={pillEfforts}
 									loadingModelOptions={studio && !phone && !discoveryLoaded}
 									onModelChange={handleModelChange}
@@ -1745,7 +1765,7 @@ export const MainPanel = React.memo(
 									modelEffortTabId === activeTab.id && (
 										<button
 											type="button"
-											className="relative z-[3] shrink-0 px-3 py-1 text-xs text-left border-t hover:brightness-110"
+											className="card-button relative z-[3] shrink-0 px-3 py-1 text-xs text-left border-t hover:brightness-110"
 											style={{
 												color: theme.colors.textDim,
 												backgroundColor: theme.colors.bgMain,

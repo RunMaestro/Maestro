@@ -820,7 +820,7 @@ export function CrewProgressBar({
 													e.stopPropagation();
 													onSelectNode?.(node.id);
 												}}
-												className="text-left focus-visible:outline-2 focus-visible:outline-offset-2"
+												className="card-button text-left focus-visible:outline-2 focus-visible:outline-offset-2"
 												style={{ outlineColor: theme.colors.accent }}
 											>
 												<div className="font-medium" style={{ color: theme.colors.textMain }}>

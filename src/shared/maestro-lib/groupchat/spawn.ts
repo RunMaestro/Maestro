@@ -51,7 +51,7 @@ import {
 	type SshRemoteSettingsStore,
 	type SshRemoteResolveResult,
 } from '../launch/ssh-remote-resolver';
-import { promptExceedsArgvLimit } from '../launch/prompt-delivery';
+import { promptGoesOverStdin } from '../launch/prompt-delivery';
 import {
 	sshUnresolvedRemoteMessage,
 	withQuerySource,
@@ -489,10 +489,9 @@ export async function prepareGroupChatSpawn(
 		);
 	}
 
-	// A prompt too long for this machine's command line goes over stdin, for an agent that reads
-	// it there. The Windows config above already does that for every Windows prompt; this covers
-	// Linux and macOS, where a synthesis or a consult carrying a long history otherwise fails the
-	// spawn with E2BIG. An SSH turn is skipped: its prompt already travels in the remote script.
+	// The Windows config above already sends every Windows prompt over stdin; this covers Linux and
+	// macOS, for an agent whose prompt never rides argv and for one too long for it (a synthesis or
+	// a consult carrying a long history otherwise fails the spawn with E2BIG). An SSH turn is skipped: its prompt already travels in the remote script.
 	// A prompt delivered as a file (the Grok route) is never also sent over stdin.
 	const sendPromptViaStdin = fileDelivery ? false : winConfig.sendPromptViaStdin;
 	let sendPromptViaStdinRaw = fileDelivery ? false : winConfig.sendPromptViaStdinRaw;
@@ -503,15 +502,12 @@ export async function prepareGroupChatSpawn(
 		!sshRemoteConfig?.enabled &&
 		!sendPromptViaStdin &&
 		!sendPromptViaStdinRaw &&
-		(agent.capabilities?.supportsPromptViaStdin ?? false) &&
-		promptExceedsArgvLimit(spawnPrompt, isWindows())
+		promptGoesOverStdin(agent, spawnPrompt, { isWindowsHost: false, hostIsWindows: isWindows() })
 	) {
 		sendPromptViaStdinRaw = true;
-		logger.info(
-			`Prompt for ${debugLabel ?? processId} is too long for the command line; sending it over stdin`,
-			LOG_CONTEXT,
-			{ promptLength: spawnPrompt.length }
-		);
+		logger.debug(`Sending the prompt for ${debugLabel ?? processId} over stdin`, LOG_CONTEXT, {
+			promptLength: spawnPrompt.length,
+		});
 	}
 
 	// Start the clock at the single choke point every turn shape goes through

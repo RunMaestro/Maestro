@@ -59,6 +59,7 @@ describe('Process CommandRemote Preload API', () => {
 				{ chainId: 'chain', depth: 1 },
 				undefined,
 				'dispatch-id',
+				'log-9',
 				'reply-channel'
 			);
 			await settleClaim();
@@ -74,7 +75,8 @@ describe('Process CommandRemote Preload API', () => {
 				{ chainId: 'chain', depth: 1 },
 				undefined,
 				'reply-channel',
-				'dispatch-id'
+				'dispatch-id',
+				'log-9'
 			);
 		});
 
@@ -92,6 +94,8 @@ describe('Process CommandRemote Preload API', () => {
 				background?: boolean,
 				consultChain?: { chainId: string; depth: number },
 				mentionRouting?: string,
+				pianolaDispatchId?: string,
+				ifLastMessageId?: string,
 				receiptChannel?: string
 			) => void;
 
@@ -114,6 +118,8 @@ describe('Process CommandRemote Preload API', () => {
 				true,
 				{ chainId: 'chain-1', depth: 2 },
 				'handoff',
+				undefined,
+				undefined,
 				'receipt-channel'
 			);
 			await settleClaim();
@@ -128,7 +134,9 @@ describe('Process CommandRemote Preload API', () => {
 				true,
 				{ chainId: 'chain-1', depth: 2 },
 				'handoff',
-				'receipt-channel'
+				'receipt-channel',
+				undefined,
+				undefined
 			);
 		});
 
@@ -145,6 +153,8 @@ describe('Process CommandRemote Preload API', () => {
 				background?: boolean,
 				consultChain?: { chainId: string; depth: number },
 				mentionRouting?: string,
+				pianolaDispatchId?: string,
+				ifLastMessageId?: string,
 				receiptChannel?: string
 			) => void;
 
@@ -163,6 +173,8 @@ describe('Process CommandRemote Preload API', () => {
 				'session-123',
 				'test command',
 				'ai',
+				undefined,
+				undefined,
 				undefined,
 				undefined,
 				undefined,
@@ -189,6 +201,8 @@ describe('Process CommandRemote Preload API', () => {
 				background?: boolean,
 				consultChain?: { chainId: string; depth: number },
 				mentionRouting?: string,
+				pianolaDispatchId?: string,
+				ifLastMessageId?: string,
 				receiptChannel?: string
 			) => void;
 
@@ -220,6 +234,8 @@ describe('Process CommandRemote Preload API', () => {
 				false,
 				undefined,
 				undefined,
+				undefined,
+				undefined,
 				undefined
 			);
 		});
@@ -241,6 +257,8 @@ describe('Process CommandRemote Preload API', () => {
 				false,
 				undefined,
 				false,
+				undefined,
+				undefined,
 				undefined,
 				undefined,
 				'receipt-channel'
@@ -289,6 +307,41 @@ describe('Process CommandRemote Preload API', () => {
 			await settleClaim();
 
 			expect(callback).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('onRemoteReadTabHistory', () => {
+		const register = (callback: Parameters<typeof api.onRemoteReadTabHistory>[0]) => {
+			let handler: ((...args: unknown[]) => void) | undefined;
+			mockOn.mockImplementation((_channel: string, registered: typeof handler) => {
+				handler = registered;
+			});
+			api.onRemoteReadTabHistory(callback);
+			return handler!;
+		};
+
+		it('replies with what the callback returns', () => {
+			const history = {
+				agentId: 'agent-1',
+				agentSessionId: null,
+				messages: [],
+				lastTimestamp: 5,
+			};
+			const callback = vi.fn(() => history);
+
+			register(callback)({}, 'tab-1', { tail: 1 }, 'reply-channel');
+
+			expect(callback).toHaveBeenCalledWith('tab-1', { tail: 1 });
+			expect(mockSend).toHaveBeenCalledWith('reply-channel', history);
+		});
+
+		it('still replies when the callback throws, so the caller falls back at once', () => {
+			const handler = register(() => {
+				throw new Error('boom');
+			});
+
+			expect(() => handler({}, 'tab-1', {}, 'reply-channel')).toThrow('boom');
+			expect(mockSend).toHaveBeenCalledWith('reply-channel', null);
 		});
 	});
 

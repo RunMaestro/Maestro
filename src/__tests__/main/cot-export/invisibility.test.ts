@@ -544,8 +544,8 @@ describe.each(SCENARIOS)('a turn of $label', (scenario) => {
 			SpawnOptions,
 		];
 
-		// On Windows the handler puts the system prompt in a temp file and
-		// removes it half a minute later. Remove it now.
+		// The handler puts Claude's system prompt in a temp file and removes it
+		// minutes later. Remove it now.
 		const fileFlag = managerConfig.args.indexOf('--append-system-prompt-file');
 		if (fileFlag !== -1) fs.rmSync(managerConfig.args[fileFlag + 1], { force: true });
 

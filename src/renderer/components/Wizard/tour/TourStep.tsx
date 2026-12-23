@@ -9,11 +9,11 @@
 import React from 'react';
 import type { Theme, Shortcut } from '../../../types';
 import type { TourStepConfig, SpotlightInfo } from './useTour';
-import { formatShortcutKeys } from '../../../utils/shortcutFormatter';
 import { measureTextWidth } from '../../../utils/measureTextWidth';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { resolveSurfaceFontSize } from '../../../../shared/typography';
 import { withMonoFallback } from '../../../../shared/fontStack';
+import { ShortcutKeys } from '../../ui/ShortcutKeys';
 
 /**
  * Render description text with shortcut placeholders replaced by styled kbd badges.
@@ -40,19 +40,14 @@ function renderDescriptionWithBadges(
 		const shortcutId = match[1];
 		const shortcut = shortcuts[shortcutId];
 		if (shortcut?.keys) {
-			const formatted = formatShortcutKeys(shortcut.keys);
 			parts.push(
-				<kbd
+				<ShortcutKeys
 					key={`kbd-${match.index}`}
-					className="inline-block px-1.5 py-0.5 mx-0.5 rounded text-xs font-mono font-semibold"
-					style={{
-						backgroundColor: theme.colors.accent + '25',
-						color: theme.colors.accent,
-						border: `1px solid ${theme.colors.accent}40`,
-					}}
-				>
-					{formatted}
-				</kbd>
+					theme={theme}
+					keys={shortcut.keys}
+					size="sm"
+					className="mx-0.5"
+				/>
 			);
 		} else {
 			// Shortcut not found, keep placeholder as-is

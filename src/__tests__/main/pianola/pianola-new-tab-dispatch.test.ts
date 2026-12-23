@@ -350,7 +350,7 @@ describe('native new-tab Pianola admission adapter', () => {
 								'DispatchHandoverBoundaryMissing'
 							);
 						};
-						return true;
+						return { accepted: true };
 					}
 					if (mode === 'paused') f.snapshot.tabs[0].paused = true;
 					let guard;
@@ -369,7 +369,7 @@ describe('native new-tab Pianola admission adapter', () => {
 						guard();
 					} catch {
 						guard?.notStarted();
-						return mode === 'wrong-text'; // A renderer acknowledgement can precede native refusal.
+						return { accepted: mode === 'wrong-text' }; // A renderer acknowledgement can precede native refusal.
 					}
 					spawn();
 					if (mode !== 'missing-capture') {
@@ -390,7 +390,7 @@ describe('native new-tab Pianola admission adapter', () => {
 						pianolaNewTabSpawns.captured(key, run.id, f.request.dispatchId);
 					}
 					pianolaNewTabSpawns.started(key, undefined, f.request.dispatchId);
-					return true;
+					return { accepted: true };
 				});
 				const adapter = new PianolaNewTabDispatch({ ...f.deps, executeCommand });
 				const request = { ...f.request, targetTabId: tabId, ...(hasImage && { images: [image] }) };
@@ -484,7 +484,7 @@ describe('native new-tab Pianola admission adapter', () => {
 				cursorAvailable: true,
 				cursor: null,
 			});
-			const executeCommand = vi.fn(async () => true);
+			const executeCommand = vi.fn(async () => ({ accepted: true }));
 			const adapter = new PianolaNewTabDispatch({ ...f.deps, executeCommand });
 			const write = f.store.writeDispatchAdmission.bind(f.store);
 			vi.spyOn(f.store, 'writeDispatchAdmission').mockImplementation((record) => {

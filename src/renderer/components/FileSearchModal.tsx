@@ -18,7 +18,8 @@ import { useBracketCycle } from '../hooks/utils/useBracketTabCycle';
 import { useFocusOnMount } from '../hooks/utils/useFocusAfterRender';
 import { useDebouncedValue } from '../hooks/utils/useThrottle';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
-import { formatShortcutKeys } from '../utils/shortcutFormatter';
+import { formatMetaKey } from '../utils/shortcutFormatter';
+import { KeycapLegend } from './ui/Keycap';
 import { isAbsolutePath, getBasename, formatNumber } from '../../shared/formatters';
 import {
 	FILE_CATEGORIES,
@@ -379,7 +380,14 @@ export function FileSearchModal({
 					) : (
 						<>
 							<span>{filteredFiles.length} files</span>
-							<span data-shortcut-hint="">{`↑↓ navigate • Enter select • ${formatShortcutKeys(['Meta'])}1-9 quick select`}</span>
+							<KeycapLegend
+								theme={theme}
+								items={[
+									{ keys: ['↑', '↓'], label: 'navigate' },
+									{ keys: ['↩'], label: 'select' },
+									{ keys: [formatMetaKey(), '1-9'], label: 'quick select' },
+								]}
+							/>
 						</>
 					)}
 				</div>

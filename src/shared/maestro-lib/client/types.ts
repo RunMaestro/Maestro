@@ -41,6 +41,7 @@ import type { AutoRunRunEvent } from '../autorun/run-tracker';
 import type { GroupChatCreateInput, GroupChatEvent, GroupChatRecord } from '../groupchat/chat';
 import type { ExplicitHostEndpointSource } from './discovery';
 import type { CrossAgentTranscriptEntry } from '../../crossAgentTypes';
+import { isCodexCyberAccessProgram, type CodexCyberAccessProgram } from '../../codexCyberAccess';
 
 // ---------------------------------------------------------------------------
 // Results and errors
@@ -264,6 +265,7 @@ export interface AgentImportTab {
 	readOnlyMode?: boolean;
 	model?: string;
 	effort?: string;
+	cyberAccessProgram?: CodexCyberAccessProgram;
 	usageStats?: UsageStats;
 	/** The transcript, oldest first, as the source persisted it. */
 	logs: LogEntryRecord[];
@@ -440,6 +442,8 @@ export interface TabPatch {
 	thinking?: ThinkingMode;
 	model?: string | null;
 	effort?: string | null;
+	/** Codex only: the tab's Daybreak choice; `null` inherits the agent's. */
+	cyberAccessProgram?: CodexCyberAccessProgram | null;
 	saveToHistory?: boolean;
 	enterToSend?: boolean | null;
 	/**
@@ -643,6 +647,8 @@ export function parseHostCapabilities(raw: unknown): HostCapability[] {
 export interface TurnOverrides {
 	model?: string;
 	effort?: string;
+	/** Codex only: the sender's Daybreak choice. */
+	cyberAccessProgram?: CodexCyberAccessProgram;
 	readOnly?: boolean;
 	saveToHistory?: boolean;
 	/**
@@ -663,6 +669,9 @@ export function normalizeTurnOverrides(value: unknown): TurnOverrides | undefine
 	const overrides: TurnOverrides = {};
 	if (typeof raw.model === 'string' && raw.model.trim()) overrides.model = raw.model.trim();
 	if (typeof raw.effort === 'string' && raw.effort.trim()) overrides.effort = raw.effort.trim();
+	if (isCodexCyberAccessProgram(raw.cyberAccessProgram)) {
+		overrides.cyberAccessProgram = raw.cyberAccessProgram;
+	}
 	if (typeof raw.readOnly === 'boolean') overrides.readOnly = raw.readOnly;
 	if (typeof raw.saveToHistory === 'boolean') overrides.saveToHistory = raw.saveToHistory;
 	if (raw.autoDrive === true) overrides.autoDrive = true;
@@ -773,22 +782,31 @@ export function parseQueuedTurnImages(raw: unknown): string[] | undefined {
 	return images.length > 0 ? images : undefined;
 }
 
-/** A waiting message's own model and effort, as the queue wire carries them. */
+/** A waiting message's own model, effort and Cyber Access Program, as the queue wire carries them. */
 export interface QueuedTurnSettingsWire {
 	model?: string;
 	effort?: string;
+	/**
+	 * Codex Cyber Access Program in force when the item was queued. `null` means
+	 * none was set (Codex follows config.toml); absent means the item was queued
+	 * by a build that did not capture it, so the live value applies.
+	 */
+	cyberAccessProgram?: CodexCyberAccessProgram | null;
 }
 
 /**
- * A waiting message's `turnSettings` off the wire: only its non-empty string fields, or
+ * A waiting message's `turnSettings` off the wire: only its well-formed fields, or
  * `undefined` when there is no object at all (the host did not say).
  */
 export function parseQueuedTurnSettings(raw: unknown): QueuedTurnSettingsWire | undefined {
 	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-	const { model, effort } = raw as Record<string, unknown>;
+	const { model, effort, cyberAccessProgram } = raw as Record<string, unknown>;
 	return {
 		...(typeof model === 'string' && model ? { model } : {}),
 		...(typeof effort === 'string' && effort ? { effort } : {}),
+		...(cyberAccessProgram === null || isCodexCyberAccessProgram(cyberAccessProgram)
+			? { cyberAccessProgram }
+			: {}),
 	};
 }
 

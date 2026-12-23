@@ -33,6 +33,13 @@ import { captureQueuedTurnSettings, projectTabProvider } from '../utils/provider
 import { useAutoModelChoice } from '../hooks/agent/useAutoModelChoice';
 import { withAutoModelOption } from '../../shared/autoTurn';
 import { getSessionSshRemoteId } from '../utils/sessionHelpers';
+import { useCodexDaybreak } from '../hooks/agent/useCodexDaybreak';
+import { flashDaybreakOff } from '../services/codexDaybreak';
+import {
+	codexDaybreakPatch,
+	codexDaybreakPatchForModel,
+	type CodexCyberAccessPatch,
+} from '../../shared/codexCyberAccess';
 import { isImeComposing } from '../utils/ime';
 import { useModalSave } from '../hooks/ui/useModalSave';
 import { ModalSaveError } from './ui/ModalSaveError';
@@ -161,10 +168,22 @@ export function QueuedItemEditModal({
 		discoveryContext,
 		session
 	);
+	const agentProgram = nativeAgent?.cyberAccessProgram;
+	const daybreak = useCodexDaybreak(
+		providerOptions.codexAccess,
+		turnSettings.cyberAccessProgram === undefined ? agentProgram : turnSettings.cyberAccessProgram,
+		agentProgram,
+		providerOptions.defaultModel
+	);
+	// This item holds a whole value, not an override, so "follow the agent"
+	// becomes the agent's program as it stands now.
+	const daybreakSettings = (patch: CodexCyberAccessPatch | null) =>
+		patch && { cyberAccessProgram: patch.cyberAccessProgram ?? agentProgram ?? null };
 	const autoModel = useAutoModelChoice(nativeAgent);
+	const offeredModels = daybreak?.models ?? providerOptions.models;
 	const modelOptions = useMemo(
-		() => withAutoModelOption(providerOptions.models, autoModel),
-		[providerOptions.models, autoModel]
+		() => withAutoModelOption(offeredModels, autoModel),
+		[offeredModels, autoModel]
 	);
 	const menus = useModelEffortMenus();
 	// Currently-viewed image in the local carousel; null when the carousel is closed.
@@ -400,10 +419,24 @@ export function QueuedItemEditModal({
 								currentEffort={turnSettings.effort ?? providerOptions.defaultEffort}
 								availableModels={modelOptions}
 								autoModelTitle={autoModel?.title}
-								availableEfforts={providerOptions.efforts}
-								onModelChange={(model) =>
-									setTurnSettings((prev) => ({ ...prev, model: model || undefined }))
+								daybreak={daybreak}
+								onDaybreakChange={(on) =>
+									daybreak &&
+									setTurnSettings((prev) => ({
+										...prev,
+										...daybreakSettings(codexDaybreakPatch(daybreak, on)),
+									}))
 								}
+								availableEfforts={providerOptions.efforts}
+								onModelChange={(model) => {
+									const patch = codexDaybreakPatchForModel(daybreak, model);
+									setTurnSettings((prev) => ({
+										...prev,
+										model: model || undefined,
+										...daybreakSettings(patch),
+									}));
+									if (patch) flashDaybreakOff(model || (daybreak?.inheritedModel ?? ''), 'message');
+								}}
 								onEffortChange={(effort) =>
 									setTurnSettings((prev) => ({ ...prev, effort: effort || undefined }))
 								}

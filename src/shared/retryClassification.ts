@@ -39,6 +39,13 @@ export const AVAILABILITY_BASE_DELAY_MS = 30 * 1000;
 /** Ceiling for the availability backoff: once reached, retries repeat every 30m. */
 export const AVAILABILITY_MAX_DELAY_MS = 30 * 60 * 1000;
 /**
+ * Waits before the first resends of a turn that collided with another turn in
+ * the same provider session. The other turn is usually one that is just ending,
+ * so the first resend goes almost at once. Past the last step the collision is
+ * a long turn, and the availability backoff takes over.
+ */
+export const SESSION_COLLISION_STEPS_MS: readonly number[] = [2 * 1000, 5 * 1000, 15 * 1000];
+/**
  * The token-exhaustion poll cadence, written out rather than computed.
  *
  * An explicit table because the two things this schedule has to satisfy pull in
@@ -300,20 +307,30 @@ const LOCAL_STARTUP_FAILURE_CODES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Whether this error is a local startup failure (see
- * {@link LOCAL_STARTUP_FAILURE_CODES}). Read from the failed `result` envelope
- * the parser keeps on `parsedJson`, never from prose, so a curated rewrite of
- * the message cannot change the answer.
+ * The maestro-p failure code an error carries. Read from the failed `result`
+ * envelope the parser keeps on `parsedJson`, never from prose, so a curated
+ * rewrite of the message cannot change the answer.
  */
-export function isLocalStartupFailure(error: Pick<ClassifiableError, 'parsedJson'>): boolean {
+function maestroPFailureCode(error: Pick<ClassifiableError, 'parsedJson'>): string | undefined {
 	const json = error.parsedJson;
-	if (!json || typeof json !== 'object' || Array.isArray(json)) return false;
+	if (!json || typeof json !== 'object' || Array.isArray(json)) return undefined;
 	const obj = json as Record<string, unknown>;
-	return (
-		obj.type === 'result' &&
-		typeof obj.error === 'string' &&
-		LOCAL_STARTUP_FAILURE_CODES.has(obj.error.trim())
-	);
+	return obj.type === 'result' && typeof obj.error === 'string' ? obj.error.trim() : undefined;
+}
+
+/** Whether this error is a local startup failure (see {@link LOCAL_STARTUP_FAILURE_CODES}). */
+export function isLocalStartupFailure(error: Pick<ClassifiableError, 'parsedJson'>): boolean {
+	const code = maestroPFailureCode(error);
+	return code !== undefined && LOCAL_STARTUP_FAILURE_CODES.has(code);
+}
+
+/**
+ * Whether this turn was stopped, before Claude acted on it, because another turn
+ * was writing the same provider session (`prompt_replaced`). Nothing is down:
+ * the message only has to wait for the other turn.
+ */
+export function isSessionCollision(error: Pick<ClassifiableError, 'parsedJson'>): boolean {
+	return maestroPFailureCode(error) === 'prompt_replaced';
 }
 
 /**
@@ -375,6 +392,19 @@ export function availabilityDelayMs(attempt: number): number {
 	// negative int32 via `<<`, but ** stays a float - still clamp for sanity).
 	if (safeAttempt >= 31) return AVAILABILITY_MAX_DELAY_MS;
 	return Math.min(AVAILABILITY_BASE_DELAY_MS * 2 ** safeAttempt, AVAILABILITY_MAX_DELAY_MS);
+}
+
+/**
+ * Delay before resending a turn that hit a session collision: the
+ * {@link SESSION_COLLISION_STEPS_MS} steps, then the availability backoff from
+ * its start. `attempt` is 0-indexed (0 = the first retry).
+ */
+export function sessionCollisionDelayMs(attempt: number): number {
+	const safeAttempt = Math.max(0, Math.floor(attempt));
+	return (
+		SESSION_COLLISION_STEPS_MS[safeAttempt] ??
+		availabilityDelayMs(safeAttempt - SESSION_COLLISION_STEPS_MS.length)
+	);
 }
 
 /**

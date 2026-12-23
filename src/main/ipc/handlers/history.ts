@@ -663,6 +663,16 @@ export function registerHistoryHandlers(deps: HistoryHandlerDependencies): void 
 		)
 	);
 
+	// Whether a project's `.maestro/history/` holds entries from other hosts.
+	// The renderer asks before it skips a History refresh: those rows raise no
+	// change event of their own.
+	ipcMain.handle(
+		'history:hasLocalShared',
+		withIpcErrorLogging(handlerOpts('hasLocalShared'), async (projectPath: string) =>
+			hasLocalSharedHistory(projectPath)
+		)
+	);
+
 	// Force reload history from disk (no-op for new format since we read fresh each time)
 	// Kept for API compatibility
 	ipcMain.handle(

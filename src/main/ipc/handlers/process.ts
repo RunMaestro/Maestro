@@ -6,7 +6,10 @@ import {
 	getLiveRelayConversationTurns,
 } from '../../plugins/relay-conversations';
 import { canonicalJson } from '../../../shared/canonicalJson';
-import { queuedItemRunsReadOnly } from '../../../shared/queuedTurnSettings';
+import {
+	queuedItemRunsReadOnly,
+	queuedCyberAccessProgram,
+} from '../../../shared/queuedTurnSettings';
 import { prependNewSessionMessageOnFirstTurn } from '../../../shared/newSessionMessage';
 import { prependProviderHandoff } from '../../../shared/maestro-lib/turns/prompt';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
@@ -497,6 +500,10 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					sessionCustomEffort: settings
 						? settings.effort
 						: (tab.customEffort ?? agent.customEffort),
+					sessionCyberAccessProgram: queuedCyberAccessProgram(
+						settings,
+						tab.cyberAccessProgram ?? agent.cyberAccessProgram
+					),
 					readOnlyMode: readOnly,
 					permissionMode: readOnly ? 'readonly' : resolveTabPermissionMode(tab),
 					sessionCustomPath: agent.customPath,
@@ -534,6 +541,8 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					(settings ? settings.model : (tab.customModel ?? agent.customModel)) ||
 				config.sessionCustomEffort !==
 					(settings ? settings.effort : (tab.customEffort ?? agent.customEffort)) ||
+				config.sessionCyberAccessProgram !==
+					queuedCyberAccessProgram(settings, tab.cyberAccessProgram ?? agent.cyberAccessProgram) ||
 				config.readOnlyMode !== readOnly ||
 				config.permissionMode !== (readOnly ? 'readonly' : resolveTabPermissionMode(tab)) ||
 				canonicalJson(config.images ?? []) !== canonicalJson(item.images ?? []) ||

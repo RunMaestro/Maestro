@@ -510,7 +510,7 @@ describe('Auto Run + RightPanel Integration', () => {
 			fireEvent.change(textarea, { target: { value: 'Content before collapse' } });
 
 			// Find toggle button and collapse
-			const toggleButton = screen.getByTitle(/collapse right panel/i);
+			const toggleButton = screen.getByLabelText(/collapse right panel/i);
 			fireEvent.click(toggleButton);
 
 			// Panel should be collapsed

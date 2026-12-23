@@ -1,3 +1,4 @@
+import type { ExecuteCommandResult } from '../../../main/web-server/types';
 import * as os from 'os';
 import {
 	configureImageStore,
@@ -122,7 +123,9 @@ function fixture() {
 		}
 	);
 	const send = vi.fn();
-	const executeCommand = vi.fn(async (..._args: unknown[]) => true);
+	const executeCommand = vi.fn(
+		async (..._args: unknown[]): Promise<ExecuteCommandResult> => ({ accepted: true })
+	);
 	const enqueueCommand = vi.fn(async (..._args: unknown[]) => ({
 		success: true,
 		tabId: 'tab',
@@ -503,7 +506,7 @@ describe('existing-tab production dispatch admission', () => {
 			pianolaNewTabSpawns.claim(key, id)();
 			pianolaNewTabSpawns.captured(key, 'run:actual-existing', id);
 			pianolaNewTabSpawns.started(key, undefined, id);
-			return true;
+			return { accepted: true };
 		});
 		return f;
 	}
@@ -584,11 +587,35 @@ describe('existing-tab production dispatch admission', () => {
 			expect(() => pianolaNewTabSpawns.claim('worker-ai-tab', args[10] as string)).toThrow(
 				'DispatchTargetIdentityChanged'
 			);
-			return false;
+			return { accepted: false };
 		});
 		expect(await send(f, generateUUID(), 'tab')).toMatchObject({
 			success: false,
 			admission: { outcome: 'rejected' },
+		});
+	});
+
+	it('carries --if-last-message to the renderer and answers its refusal', async () => {
+		const f = await existingFixture();
+		f.executeCommand.mockImplementation(async (...args: unknown[]) => {
+			expect(args[11]).toBe('log-9');
+			return { accepted: false, reason: 'last-message-changed' };
+		});
+		handleSendCommand(f.ctx, f.client, {
+			type: 'send_command_if_last_message',
+			sessionId: 'worker',
+			command: 'work',
+			inputMode: 'ai',
+			dispatchId: generateUUID(),
+			tabId: 'tab',
+			background: true,
+			ifLastMessageId: 'log-9',
+		});
+		await vi.waitFor(() => expect(f.send).toHaveBeenCalled());
+		expect(f.executeCommand).toHaveBeenCalledTimes(1);
+		expect(f.send.mock.calls[0][1]).toMatchObject({
+			success: false,
+			code: 'LAST_MESSAGE_CHANGED',
 		});
 	});
 
@@ -611,7 +638,7 @@ describe('existing-tab production dispatch admission', () => {
 			expect(() => pianolaNewTabSpawns.claim('worker-ai-tab')).toThrow('DispatchIdentityMismatch');
 			(f.snapshot.sessions[0] as { supervision: { paused: boolean } }).supervision.paused = true;
 			expect(() => pianolaNewTabSpawns.claim('worker-ai-tab', args[10] as string)).toThrow();
-			return false;
+			return { accepted: false };
 		});
 		expect(await send(f, generateUUID(), 'tab')).toMatchObject({
 			success: false,

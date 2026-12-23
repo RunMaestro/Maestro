@@ -36,6 +36,7 @@ import {
 } from '../../consultBudget';
 import { getAgentDisplayName } from '../../agentMetadata';
 import { getClaudeTokenMode } from '../../claudeTokenMode';
+import type { CodexCyberAccessProgram } from '../../codexCyberAccess';
 import type { CrossAgentRequest, CrossAgentResponseChunk } from '../../crossAgentTypes';
 import { CROSS_AGENT_SESSION_PREFIX } from '../../crossAgentTypes';
 import type { AgentSshRemoteConfig, ToolType } from '../../types';
@@ -113,7 +114,7 @@ export interface CrossAgentTargetSession extends ProviderAgentOverrides {
 	/** Per-session reasoning/effort override (threaded through like model/args). */
 	customEffort?: string;
 	/** Codex Cyber access program (Daybreak); unset is Off. */
-	cyberAccessProgram?: string;
+	cyberAccessProgram?: CodexCyberAccessProgram;
 	/** Per-session context-window override (folded into agentConfigValues.contextWindow). */
 	customContextWindow?: number;
 	/** Claude token-source opt-in (Claude Code targets only). */

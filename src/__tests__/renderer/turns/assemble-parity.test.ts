@@ -425,12 +425,11 @@ describe('assembleTurn parity with the desktop', () => {
 			expect(turn.userPrompt).toBe(config.prompt);
 			expect(turn.prompt).toBe(recorded.prompt);
 
-			// The argument list. On a Windows host the file form is the caller's to add.
-			if (fixture.windows) {
+			// The argument list. A system prompt file is the caller's to write and add.
+			if (turn.systemPromptDelivery.via === 'file') {
 				const fileFlag = recorded.args.indexOf('--append-system-prompt-file');
 				expect(fileFlag).toBeGreaterThan(-1);
 				expect(recorded.args.slice(0, fileFlag)).toEqual(turn.launch.args);
-				expect(turn.systemPromptDelivery).toEqual({ via: 'file' });
 				expect(recorded.args).not.toContain('--append-system-prompt');
 			} else {
 				expect(turn.launch.args).toEqual(recorded.args);

@@ -204,6 +204,12 @@ export interface AgentConfig extends BaseAgentConfig {
 	 * input is a message format can still take long prompts off the command line.
 	 */
 	stdinPromptEncoder?: (prompt: string) => string;
+	/**
+	 * Send every local prompt over stdin, on every host, so it never shows in the
+	 * process list and `pkill -f <word>` cannot match it. Set it only for a CLI
+	 * whose stdin prompt is verified; needs `supportsPromptViaStdin`.
+	 */
+	keepPromptOffArgv?: boolean;
 	noPromptSeparator?: boolean; // If true, don't add '--' before the prompt in batch mode (OpenCode doesn't support it)
 	defaultEnvVars?: Record<string, string>; // Default environment variables for this agent (merged with user customEnvVars)
 	readOnlyEnvOverrides?: Record<string, string>; // Env var overrides applied in read-only mode (replaces keys from defaultEnvVars)
@@ -401,6 +407,9 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		// based on per-tab Claude interactive mode state.
 		command: 'claude',
 		args: ['--print', '--verbose', '--output-format', 'stream-json'],
+		// Verified on 2.1.355: `claude --print` and maestro-p both read the prompt
+		// (slash commands included) from stdin when argv has none.
+		keepPromptOffArgv: true,
 		apiCommand: 'claude',
 		apiModeArgs: ['--print', '--verbose', '--output-format', 'stream-json'],
 		interactiveCommand: 'maestro-p',

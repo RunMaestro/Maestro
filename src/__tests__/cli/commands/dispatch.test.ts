@@ -109,6 +109,53 @@ describe('dispatch command', () => {
 		expect(withMaestroClient).not.toHaveBeenCalled();
 	});
 
+	describe('--if-last-message', () => {
+		it('sends the guarded message type, which a desktop without the guard rejects', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+			const sendCommand = vi.fn().mockResolvedValue({
+				success: false,
+				error: 'Nothing was sent: the tab has moved on',
+				code: 'LAST_MESSAGE_CHANGED',
+			});
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+
+			const result = await runDispatch('agent-abc', 'Yes', {
+				tab: 'tab-1',
+				ifLastMessage: 'log-9',
+			});
+
+			expect(sendCommand).toHaveBeenCalledWith(
+				expect.objectContaining({
+					type: 'send_command_if_last_message',
+					tabId: 'tab-1',
+					ifLastMessageId: 'log-9',
+				}),
+				'command_result'
+			);
+			expect(result).toMatchObject({ success: false, code: 'LAST_MESSAGE_CHANGED' });
+		});
+
+		it.each([
+			['no --tab', {}],
+			['an empty id', { tab: 'tab-1', ifLastMessage: ' ' }],
+			['--new-tab', { newTab: true }],
+			['--queue', { tab: 'tab-1', queue: true }],
+			['--held', { tab: 'tab-1', held: true }],
+			['--force', { tab: 'tab-1', force: true }],
+			['--shell', { tab: 'tab-1', shell: true }],
+		])('rejects %s before contacting the desktop', async (_label, options) => {
+			const result = await runDispatch('agent-abc', 'Yes', {
+				ifLastMessage: 'log-9',
+				...options,
+			});
+
+			expect(result).toMatchObject({ success: false, code: 'INVALID_OPTIONS' });
+			expect(withMaestroClient).not.toHaveBeenCalled();
+		});
+	});
+
 	it('preserves an unknown new-tab receipt even without a tab ID', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
 		const sendCommand = vi

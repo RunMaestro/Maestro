@@ -248,7 +248,8 @@ function Picker({ theme, pending }: { theme: Theme; pending: HostFolderRequest }
 					{listing?.entries.map((entry) => (
 						<button
 							key={entry.path}
-							className="block w-full text-left rounded px-2 py-2 hover:bg-white/10"
+							className="truncate block w-full text-left rounded px-2 py-2 hover:bg-white/10"
+							title={entry.name}
 							onClick={() => void navigate(entry.path)}
 						>
 							{entry.name}

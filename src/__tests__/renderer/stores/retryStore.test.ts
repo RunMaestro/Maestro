@@ -40,6 +40,7 @@ import {
 	isAwaitingContextCompaction,
 	registerAgentErrorSurfacer,
 	outageCauseOf,
+	queueRetryHolds,
 	noteOutageCutReply,
 	withSleepContinuation,
 	SLEEP_CONTINUATION_NOTE,
@@ -356,6 +357,46 @@ describe('scheduleRetryForError - backoff continuation', () => {
 		expect(entry?.attempt).toBe(1);
 		expect(entry?.nextRetryAt).toBe(NOW + availabilityDelayMs(1));
 		expect(availabilityDelayMs(1)).toBeGreaterThan(availabilityDelayMs(0));
+	});
+});
+
+describe('scheduleRetryForError - another turn held the session', () => {
+	const collision = () =>
+		err({
+			type: 'network_error',
+			message: 'Claude Code recorded a different prompt than the one Maestro typed.',
+			parsedJson: { type: 'result', is_error: true, error: 'prompt_replaced' },
+		});
+
+	it('resends the message by itself after 2 seconds', async () => {
+		setupSession('c1', 't1');
+		seedSnapshot('c1', 't1');
+
+		expect(scheduleRetryForError('c1', 't1', collision())).toBe(true);
+		await vi.advanceTimersByTimeAsync(1_999);
+		expect(processQueuedItem).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(processQueuedItem).toHaveBeenCalledTimes(1);
+		expect(processQueuedItem.mock.calls[0][1]).toMatchObject({ id: 'item-1', text: 'hi' });
+	});
+
+	it('waits longer each time the other turn is still running', async () => {
+		setupSession('c1', 't1');
+		seedSnapshot('c1', 't1');
+
+		scheduleRetryForError('c1', 't1', collision());
+		await vi.advanceTimersByTimeAsync(2_000);
+		scheduleRetryForError('c1', 't1', collision());
+		expect(getRetryEntry('c1', 't1')!.nextRetryAt - Date.now()).toBe(5_000);
+	});
+
+	it('names a collision on the card and holds only its own tab', () => {
+		setupTabs('c1', ['t1', 't2']);
+		seedSnapshot('c1', 't1');
+
+		scheduleRetryForError('c1', 't1', collision());
+		expect(outageCauseOf(collision())).toBe('collision');
+		expect(queueRetryHolds('c1')).toEqual(new Map([['t1', 'tab']]));
 	});
 });
 

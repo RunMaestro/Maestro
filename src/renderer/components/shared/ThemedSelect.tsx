@@ -330,7 +330,7 @@ export function ThemedSelect({
 										transition: 'background-color 0.1s',
 									}}
 								>
-									<span>{opt.label}</span>
+									<span className="block min-w-0 truncate">{opt.label}</span>
 									{/* The space keeps the badge a separate word in the option's
 									    accessible name ("Beta Carry Over", not "BetaCarry Over");
 									    a flex container does not render it. */}

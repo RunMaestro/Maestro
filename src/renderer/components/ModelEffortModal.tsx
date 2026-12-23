@@ -32,6 +32,11 @@
  * than a bare R because every bare letter is already a type-to-jump, and the
  * app's own Cmd+R (read-only toggle) is blocked while a modal is open.
  *
+ * On a Codex account with Daybreak, a switch above the wheel (Space) turns it on
+ * or off for this tab, and each model says whether it supports it. Like the two
+ * axes it is a draft until Enter. A model without Daybreak turns it off on
+ * commit; the switch refuses to go on while such a model is selected.
+ *
  * Typing a letter jumps the wheel to the matching model, which is what makes a
  * thirty-model catalog usable without arrowing through it. Repeating the same
  * letter walks every model that starts with it.
@@ -99,6 +104,11 @@ import {
 	sourceWheelEntryId,
 	type ModelWheelEntry,
 } from '../utils/modelWheelEntries';
+import { useCodexDaybreak, useDaybreakSwitch } from '../hooks/agent/useCodexDaybreak';
+import { pickTabModel } from '../services/codexDaybreak';
+import { DaybreakModelMark, DaybreakSwitchRow } from './shared/CodexDaybreak';
+import { Keycap } from './ui/Keycap';
+import { ShortcutKeys } from './ui/ShortcutKeys';
 
 export interface ModelEffortModalProps {
 	theme: Theme;
@@ -216,14 +226,18 @@ function ModelEffortConsole({
 	const selectionKey = JSON.stringify([activeSession?.id, tabId, agentId, sshRemoteId]);
 	// The model pick is a wheel row id, so a provider model and a source model
 	// with the same name stay two different picks.
-	const [picks, setPicks] = useState<{ key: string; entryId?: string; effort?: string }>({
-		key: selectionKey,
-	});
+	const [picks, setPicks] = useState<{
+		key: string;
+		entryId?: string;
+		effort?: string;
+		daybreak?: boolean;
+	}>({ key: selectionKey });
 	const pickedEntryId = picks.key === selectionKey ? picks.entryId : undefined;
 	const pickedTarget =
 		pickedEntryId === undefined ? undefined : parseModelWheelEntryId(pickedEntryId);
 	const pickedModel = pickedTarget?.kind === 'model' ? pickedTarget.model : undefined;
 	const pickedEffort = picks.key === selectionKey ? picks.effort : undefined;
+	const pickedDaybreak = picks.key === selectionKey ? picks.daybreak : undefined;
 	const setPickedEntry = useCallback(
 		(entryId: string) =>
 			setPicks((prev) => ({
@@ -243,6 +257,15 @@ function ModelEffortConsole({
 				...(prev.key === selectionKey ? prev : {}),
 				key: selectionKey,
 				effort,
+			})),
+		[selectionKey]
+	);
+	const setPickedDaybreak = useCallback(
+		(daybreak: boolean) =>
+			setPicks((prev) => ({
+				...(prev.key === selectionKey ? prev : {}),
+				key: selectionKey,
+				daybreak,
 			})),
 		[selectionKey]
 	);
@@ -287,7 +310,8 @@ function ModelEffortConsole({
 		pickedEffort,
 	]);
 	const {
-		models,
+		models: offeredModels,
+		codexAccess,
 		efforts,
 		defaultModel,
 		defaultEffort,
@@ -306,6 +330,14 @@ function ModelEffortConsole({
 			defaultEffort,
 		}
 	);
+
+	const daybreak = useCodexDaybreak(
+		codexAccess,
+		nativeTab?.cyberAccessProgram ?? nativeAgent?.cyberAccessProgram,
+		nativeAgent?.cyberAccessProgram,
+		nativeAgent?.customModel || defaultModel
+	);
+	const models = daybreak?.models ?? offeredModels;
 
 	// '' (inherit the agent default) is always offered as the first choice, the
 	// same way the composer pills offer it. Auto follows it, for an agent it can
@@ -342,6 +374,13 @@ function ModelEffortConsole({
 	// The provider model the selection names (the Grok form edits it as text).
 	const selectedModel = selectedTarget.kind === 'model' ? selectedTarget.model : currentModel;
 	const selectedEffort = pickedEffort ?? currentEffort;
+	// A source model runs outside the Codex account, so Daybreak has no say in it.
+	const daybreakApplies = selectedTarget.kind === 'model';
+	const draftDaybreak = useMemo(
+		() => (daybreakApplies ? daybreak && { ...daybreak, on: pickedDaybreak ?? daybreak.on } : null),
+		[daybreak, daybreakApplies, pickedDaybreak]
+	);
+	const daybreakSwitch = useDaybreakSwitch(draftDaybreak, selectedModel, setPickedDaybreak);
 
 	// Where the selection sits in each list. -1 (a value the agent no longer
 	// offers, or a list that hasn't loaded) falls back to the first row so the
@@ -423,17 +462,17 @@ function ModelEffortConsole({
 	const handleConfirm = useCallback(
 		(overrides?: { entryId?: string; effort?: string }) => {
 			if (!tab) return;
-			const { setTabModel, setTabEffort } = useTabStore.getState();
 			const target = overrides?.entryId
 				? parseModelWheelEntryId(overrides.entryId)
 				: selectedTarget;
 			if (target.kind === 'source') {
 				if (target.spec !== currentSpec) sources?.menu.onSelect(target.spec);
 			} else {
-				setTabModel(tabId, target.model || undefined);
+				pickTabModel(tabId, target.model, daybreak, draftDaybreak?.on);
 				if (currentSpec !== null) sources?.binding.onChange({ type: 'provider' });
 			}
 			if (manualGrokOptions || effortOptions.length > 0) {
+				const { setTabEffort } = useTabStore.getState();
 				setTabEffort(tabId, (overrides?.effort ?? selectedEffort) || undefined);
 			}
 			onClose();
@@ -447,6 +486,8 @@ function ModelEffortConsole({
 			selectedEffort,
 			manualGrokOptions,
 			effortOptions.length,
+			daybreak,
+			draftDaybreak,
 			onClose,
 		]
 	);
@@ -477,6 +518,9 @@ function ModelEffortConsole({
 				e.preventDefault();
 				e.stopPropagation();
 				handleConfirm();
+			} else if (e.key === ' ' && daybreak) {
+				e.preventDefault();
+				daybreakSwitch.toggle();
 			} else if (isRefreshKey(e)) {
 				e.preventDefault();
 				e.stopPropagation();
@@ -499,6 +543,8 @@ function ModelEffortConsole({
 			jumpToTyped,
 			refreshModels,
 			refreshingModels,
+			daybreak,
+			daybreakSwitch,
 		]
 	);
 
@@ -585,6 +631,9 @@ function ModelEffortConsole({
 		const depth = WHEEL_DEPTH[Math.min(Math.abs(offset), WHEEL_DEPTH.length - 1)];
 		const isSelected = offset === 0;
 		const isCurrent = entry.id === currentEntryId;
+		// Daybreak marks the provider's own models; a source model has no program.
+		const target = parseModelWheelEntryId(entry.id);
+		const providerModel = target.kind === 'model' ? target.model : null;
 		return (
 			<button
 				key={entry.id}
@@ -620,6 +669,9 @@ function ModelEffortConsole({
 				}}
 			>
 				<span className="truncate">{entry.label}</span>
+				{providerModel !== null && (
+					<DaybreakModelMark theme={theme} control={draftDaybreak} model={providerModel} />
+				)}
 				{isCurrent && !isSelected && (
 					<span
 						className="w-1 h-1 rounded-full shrink-0"
@@ -846,11 +898,30 @@ function ModelEffortConsole({
 									>
 										<RefreshCw className={`w-3 h-3 ${refreshingModels ? 'animate-spin' : ''}`} />
 										<span>Refresh</span>
-										<span data-shortcut-hint="" className="font-mono opacity-70">
-											{formatShortcutKeys(REFRESH_KEYS)}
+										<span data-shortcut-hint="">
+											<ShortcutKeys theme={theme} keys={REFRESH_KEYS} size="sm" />
 										</span>
 									</button>
 								</div>
+
+								{draftDaybreak && (
+									// Keep focus on the console, as Refresh does.
+									<div className="w-64" onMouseDown={(e) => e.preventDefault()}>
+										<DaybreakSwitchRow
+											theme={theme}
+											on={draftDaybreak.on}
+											onToggle={daybreakSwitch.toggle}
+											refusal={daybreakSwitch.refusal}
+											hint={
+												<span data-shortcut-hint="">
+													<Keycap theme={theme} size="sm">
+														Space
+													</Keycap>
+												</span>
+											}
+										/>
+									</div>
+								)}
 
 								<div
 									className="relative w-full"

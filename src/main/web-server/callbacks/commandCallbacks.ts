@@ -6,7 +6,7 @@ import { isWebContentsAvailable } from '../../utils/safe-send';
 import { createRendererBridge } from './remoteRequest';
 import { requestRemoteCommandReceipt } from './remoteCommandReceipt';
 import { REMOTE_COMMAND_CLAIM_TIMEOUT_MS } from '../../../shared/remoteCommandReceipt';
-import type { ConsultAgentResult, ExecuteCommandQueued } from '../types';
+import type { ConsultAgentResult } from '../types';
 import type { ConsultChain } from '../../../shared/consultBudget';
 import type { MentionRouting } from '../../../shared/crossAgentContext';
 import { snapshotAiTurnProcesses, waitForAiTurnsToExit } from '../../utils/agent-busy';
@@ -95,12 +95,13 @@ export function registerCommandCallbacks(
 			consultChain?: ConsultChain,
 			mentionRouting?: MentionRouting,
 			requireDeliveryReceipt?: boolean,
-			pianolaDispatchId?: string
+			pianolaDispatchId?: string,
+			ifLastMessageId?: string
 		) => {
 			const targetWindow = resolveSessionWindow(sessionId);
 			if (!targetWindow) {
 				logger.warn('No owning window is available for executeCommand', 'WebServer');
-				return false;
+				return { accepted: false, reason: 'window-unavailable' };
 			}
 
 			const sessions = sessionsStore.get<StoredSession[]>('sessions', []);
@@ -118,7 +119,7 @@ export function registerCommandCallbacks(
 			);
 			if (!isWebContentsAvailable(targetWindow)) {
 				logger.warn('webContents is not available for executeCommand', 'WebServer');
-				return false;
+				return { accepted: false, reason: 'window-unavailable' };
 			}
 			// Wait for the renderer's delivery receipt instead of reporting
 			// success for the mere fact that an IPC send was issued. `success`
@@ -140,6 +141,7 @@ export function registerCommandCallbacks(
 					consultChain,
 					mentionRouting,
 					pianolaDispatchId,
+					ifLastMessageId,
 				},
 				{ outcomeTimeoutMs: REMOTE_COMMAND_OUTCOME_TIMEOUT_MS }
 			);
@@ -161,14 +163,15 @@ export function registerCommandCallbacks(
 			if (requireDeliveryReceipt && (receipt.timedOut || receipt.reason === 'malformed-receipt')) {
 				throw new Error('Renderer delivery outcome unknown');
 			}
-			if (receipt.accepted && receipt.queued) {
-				return {
-					queued: true,
-					itemId: receipt.queued.itemId,
-					queuePosition: receipt.queued.position,
-				} satisfies ExecuteCommandQueued;
-			}
-			return receipt.accepted;
+			return {
+				accepted: receipt.accepted,
+				reason: receipt.reason,
+				...(receipt.queued
+					? {
+							queued: { itemId: receipt.queued.itemId, queuePosition: receipt.queued.position },
+						}
+					: {}),
+			};
 		},
 
 		// Cross-agent consult (`maestro-cli ask`).

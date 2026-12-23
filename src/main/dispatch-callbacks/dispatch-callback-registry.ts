@@ -17,7 +17,9 @@ import type {
 	DispatchCallbackFire,
 	DispatchCallbackRegistration,
 	DispatchCallbackStatus,
+	DispatchExitFacts,
 } from './types';
+import { describeDispatchFailure } from '../../shared/dispatchCallbackCard';
 import { DISPATCH_OUTPUT_MAX_CHARS } from './dispatch-callback-prompt';
 
 /** Cap on simultaneously armed callbacks - a cheap runaway guard. */
@@ -130,8 +132,10 @@ export class DispatchCallbackRegistry {
 	/** processSessionId -> last observed exit (see SPAWN_LOOKBACK_MS). */
 	private recentExits = new Map<
 		string,
-		{ at: number; exitCode: number | null; turnFailed?: boolean }
+		{ at: number; exitCode: number | null; facts: DispatchExitFacts }
 	>();
+	/** processSessionId -> the last error its running turn raised. */
+	private turnErrors = new Map<string, { at: number; message: string }>();
 	/**
 	 * processSessionId -> output since its last spawn, kept only while that spawn
 	 * is inside SPAWN_LOOKBACK_MS. Lets a late `--new-tab` registration adopt
@@ -187,7 +191,7 @@ export class DispatchCallbackRegistry {
 		// --new-tab only: the renderer may already have spawned the agent before
 		// this registration landed. The tab id is brand new, so a recent spawn
 		// against it can only be our dispatch.
-		let replayExit: { at: number; exitCode: number | null; turnFailed?: boolean } | undefined;
+		let replayExit: { at: number; exitCode: number | null; facts: DispatchExitFacts } | undefined;
 		if (registration.armFromRecentSpawn && !registration.pendingAdmissionId) {
 			const spawnedAt = this.recentSpawns.get(entry.processSessionId);
 			if (spawnedAt !== undefined && now - spawnedAt <= SPAWN_LOOKBACK_MS) {
@@ -212,9 +216,7 @@ export class DispatchCallbackRegistry {
 			this.deps.logger?.info(
 				`[DispatchCallback] ${entry.callbackId} replaying exit observed before registration`
 			);
-			this.noteExit(entry.processSessionId, replayExit.exitCode, {
-				turnFailed: replayExit.turnFailed,
-			});
+			this.noteExit(entry.processSessionId, replayExit.exitCode, replayExit.facts);
 		}
 		return entry;
 	}
@@ -243,6 +245,7 @@ export class DispatchCallbackRegistry {
 		const now = this.now();
 		this.recentSpawns.set(processSessionId, now);
 		this.recentOutput.delete(processSessionId);
+		this.turnErrors.delete(processSessionId);
 		this.prunePendingSpawns(now);
 		for (const entry of this.entries.values()) {
 			if (entry.processSessionId !== processSessionId) continue;
@@ -287,6 +290,15 @@ export class DispatchCallbackRegistry {
 		}
 	}
 
+	/**
+	 * The running turn raised an error. Kept until its exit, which reports it to
+	 * the caller as the reason the dispatch failed.
+	 */
+	noteError(processSessionId: string, message: string): void {
+		if (!message.trim()) return;
+		this.turnErrors.set(processSessionId, { at: this.now(), message });
+	}
+
 	/** Keep the spawn/exit lookback maps from growing without bound. */
 	private prunePendingSpawns(now: number): void {
 		for (const [key, at] of this.recentSpawns) {
@@ -297,6 +309,13 @@ export class DispatchCallbackRegistry {
 		}
 		for (const [key, exit] of this.recentExits) {
 			if (now - exit.at > SPAWN_LOOKBACK_MS) this.recentExits.delete(key);
+		}
+		// A turn can run on long after an error it recovered from, so an error an
+		// entry still waits on stays; every other one belongs to no dispatch.
+		for (const [key, turnError] of this.turnErrors) {
+			if (now - turnError.at <= SPAWN_LOOKBACK_MS) continue;
+			if (![...this.entries.values()].some((entry) => entry.processSessionId === key))
+				this.turnErrors.delete(key);
 		}
 	}
 
@@ -319,21 +338,25 @@ export class DispatchCallbackRegistry {
 	noteExit(
 		processSessionId: string,
 		exitCode: number | null,
-		opts: { turnFailed?: boolean } = {}
+		exitFacts: DispatchExitFacts = {}
 	): void {
 		const observedAt = this.now();
-		const turnFailed = opts.turnFailed === true ? true : undefined;
-		this.recentExits.set(processSessionId, {
-			at: observedAt,
-			exitCode,
-			...(turnFailed ? { turnFailed } : {}),
-		});
+		const turnError = this.turnErrors.get(processSessionId);
+		this.turnErrors.delete(processSessionId);
+		const facts: DispatchExitFacts = {
+			turnFailed: exitFacts.turnFailed === true || exitFacts.stopped === true || undefined,
+			stopped: exitFacts.stopped === true || undefined,
+			errorMessage: exitFacts.errorMessage ?? turnError?.message,
+		};
+		this.recentExits.set(processSessionId, { at: observedAt, exitCode, facts });
 		this.prunePendingSpawns(observedAt);
 		for (const entry of [...this.entries.values()]) {
 			if (entry.processSessionId !== processSessionId) continue;
 			if (entry.state !== 'armed') continue;
 			entry.exitCode = exitCode;
-			entry.turnFailed = turnFailed;
+			entry.turnFailed = facts.turnFailed;
+			entry.stopped = facts.stopped;
+			entry.errorMessage = facts.errorMessage;
 			entry.durationMs = this.now() - (entry.startedAt ?? entry.createdAt);
 
 			if (entry.retryPending && !exitedOk(entry)) {
@@ -557,6 +580,7 @@ export class DispatchCallbackRegistry {
 		this.recentSpawns.clear();
 		this.recentExits.clear();
 		this.recentOutput.clear();
+		this.turnErrors.clear();
 	}
 
 	private countActive(): number {
@@ -587,6 +611,15 @@ export class DispatchCallbackRegistry {
 			entry,
 			status,
 			exitCode: entry.exitCode ?? null,
+			...(status === 'failed'
+				? {
+						failureReason: describeDispatchFailure({
+							exitCode: entry.exitCode ?? null,
+							stopped: entry.stopped,
+							errorMessage: entry.errorMessage,
+						}),
+					}
+				: {}),
 			durationMs: entry.durationMs ?? this.now() - entry.createdAt,
 			...(entry.output ? { output: entry.output } : {}),
 			...(awaitedAutoRun ? { awaitedAutoRun: true } : {}),

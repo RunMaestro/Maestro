@@ -21,6 +21,7 @@ import {
 import type { TranslationReport } from './maestro-lib/translation/types';
 import { isValidAgentId } from './agentIds';
 import { formatRunOnSpec, parseRunOnTarget, type RunOnTarget } from './local-models/run-on';
+import type { CodexCyberAccessProgram } from './codexCyberAccess';
 import type { StripTabType, TabStripVisibility } from './tabStripMembership';
 
 /** Safe inspection fields. Never expose environment values or parked native slots. */
@@ -131,6 +132,11 @@ export interface DesktopTabEntry extends TabProviderInspection {
 	 * or null to follow the agent's. Optional: absent means an older desktop.
 	 */
 	modelSource?: string | null;
+	/**
+	 * Per-tab Codex Cyber Access (Daybreak) override, or null to inherit the
+	 * agent's setting, then its config.toml. Optional: absent means an older desktop.
+	 */
+	cyberAccessProgram?: CodexCyberAccessProgram | null;
 	/** Per-tab send-key override, or null to inherit the `enterToSendAI` setting. */
 	enterToSend: boolean | null;
 	/** Metadata for consumers that need to resolve project ownership and a baseline.

@@ -91,16 +91,16 @@ describe('requestRemoteCommandReceipt', () => {
 /**
  * The slot order `onRemoteCommand` in `src/main/preload/process/commandRemote.ts`
  * decodes: (sessionId, command, inputMode, tabId, force, images, background,
- * consultChain, mentionRouting, [pianolaDispatchId,] receiptChannel). A
+ * consultChain, mentionRouting, pianolaDispatchId, ifLastMessageId, receiptChannel). A
  * receipt channel in any other slot is never claimed, and the sender reports
  * a prompt that ran as "not delivered (renderer-timeout)".
  */
 describe('remoteExecuteCommandArgs', () => {
-	it('puts the receipt channel in the slot after mentionRouting, every field absent', () => {
+	it('puts the receipt channel in the last slot, every field absent', () => {
 		const args = remoteExecuteCommandArgs({ sessionId: 'agent-1', command: 'do it' }, 'rc');
 
-		expect(args).toHaveLength(10);
-		expect(args[9]).toBe('rc');
+		expect(args).toHaveLength(12);
+		expect(args[11]).toBe('rc');
 	});
 
 	it('places every named field in its slot', () => {
@@ -117,6 +117,8 @@ describe('remoteExecuteCommandArgs', () => {
 				background: true,
 				consultChain,
 				mentionRouting,
+				pianolaDispatchId: 'pd-1',
+				ifLastMessageId: 'log-9',
 			},
 			'rc'
 		);
@@ -131,17 +133,19 @@ describe('remoteExecuteCommandArgs', () => {
 			true,
 			consultChain,
 			mentionRouting,
+			'pd-1',
+			'log-9',
 			'rc',
 		]);
 	});
 
-	it('puts a Pianola dispatch id before the receipt channel', () => {
+	it('keeps the message guard in its own slot when there is no Pianola dispatch', () => {
 		const args = remoteExecuteCommandArgs(
-			{ sessionId: 'agent-1', command: 'do it', pianolaDispatchId: 'pd-1' },
+			{ sessionId: 'agent-1', command: 'do it', ifLastMessageId: 'log-9' },
 			'rc'
 		);
 
-		expect(args.slice(9)).toEqual(['pd-1', 'rc']);
+		expect(args.slice(9)).toEqual([undefined, 'log-9', 'rc']);
 	});
 });
 

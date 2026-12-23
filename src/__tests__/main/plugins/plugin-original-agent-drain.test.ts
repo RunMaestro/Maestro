@@ -167,7 +167,13 @@ describe(
 				let close: Promise<unknown> | undefined;
 				try {
 					await vi.waitFor(() => expect(native.spawn).toHaveBeenCalledOnce());
-					const prompt = (native.spawn.mock.calls[0][1] as string[]).join('\n');
+					const args = (native.spawn.mock.calls[0][1] as string[]).join('\n');
+					// Claude reads its prompt from stdin; Codex takes it as an argument.
+					const prompt =
+						type === 'claude-code'
+							? String((child.stdin as unknown as PassThrough).read() ?? '')
+							: args;
+					if (type === 'claude-code') expect(args).not.toContain('Read original');
 					const receipt = JSON.parse(
 						prompt
 							.split('[Host original audio attachment - staging receipt only]\n')[1]

@@ -9,7 +9,7 @@
 // The literal "active" targets whatever tab is on screen (of --agent's agent,
 // or of the focused agent). Find tab IDs with "maestro-cli session list".
 //
-// The per-tab settings verbs (thinking, read-only, model, effort,
+// The per-tab settings verbs (thinking, read-only, model, effort, cyber-access,
 // enter-to-send, save-to-history) are the CLI half of the composer chips: one
 // tab's state, written through the allowlisted + flushed config path so a
 // script can set a value and read it straight back with "tab show".
@@ -48,6 +48,9 @@ import {
 	failFromError,
 	ACTIVE_TAB_KEYWORD,
 } from '../services/session-command';
+import { getSessionById } from '../services/storage';
+import { describeAgentCodexModelIssue, readAgentCodexAccess } from '../services/codex-access';
+import { codexCyberAccessLabel, type CodexCyberAccessProgram } from '../../shared/codexCyberAccess';
 import { withMaestroClient, CommandTimeoutError } from '../services/maestro-client';
 import { ExitCode, exitWith } from '../exit-codes';
 import {
@@ -87,6 +90,12 @@ import {
 	MESSAGE_DELETE_RESULT,
 	readDeletedEntryIds,
 } from '../../shared/messageDeletion';
+import {
+	SESSION_REFRESH_COMMAND,
+	SESSION_REFRESH_REPLY_MS,
+	SESSION_REFRESH_RESULT,
+	normalizeSessionRefreshResult,
+} from '../../shared/sessionRefresh';
 import { resolveAgentId, readActiveAgentId, readLiveSessions } from '../services/storage';
 import {
 	PeerResolveError,
@@ -358,6 +367,58 @@ export async function tabDeleteMessage(
 	);
 }
 
+/**
+ * `maestro-cli tab refresh <tab-id>` - Refresh Session from Disk: reload the tab from its provider
+ * session after turns that ran outside Maestro, and report how many messages were read.
+ */
+export async function tabRefresh(tabId: string, options: TabMutateOptions): Promise<void> {
+	if (peerTabTarget(options.agent)) {
+		return failCommand(
+			"A hosted agent's session is on its host. Run `tab refresh` there.",
+			options.json
+		);
+	}
+	let owner: { agentId: string; tabId: string };
+	let response: SimpleResult;
+	try {
+		owner = await resolveTabOwner(tabId, options.agent);
+		response = await sendSimpleCommand(
+			{ type: SESSION_REFRESH_COMMAND, sessionId: owner.agentId, tabId: owner.tabId },
+			SESSION_REFRESH_RESULT,
+			SESSION_REFRESH_REPLY_MS
+		);
+	} catch (error) {
+		exitIfMaestroNotRunning(error, { json: options.json });
+		return failCommand(error instanceof Error ? error.message : String(error), options.json);
+	}
+	if (!response.success) {
+		failCommand(
+			response.error || errorFrameMessage(response) || 'The session was not refreshed',
+			options.json
+		);
+	}
+	const { changed, messageCount } = normalizeSessionRefreshResult(response);
+	if (options.json) {
+		console.log(
+			JSON.stringify({
+				success: true,
+				agentId: owner.agentId,
+				tabId: owner.tabId,
+				changed,
+				messageCount,
+			})
+		);
+		return;
+	}
+	console.log(
+		formatSuccess(
+			changed
+				? `Refreshed tab ${owner.tabId} from disk (${messageCount} messages read)`
+				: `Tab ${owner.tabId} already matches its session on disk (${messageCount} messages read)`
+		)
+	);
+}
+
 export async function tabRename(
 	tabId: string,
 	newName: string,
@@ -476,7 +537,8 @@ async function writeTabPatch(
 	owner: { agentId: string; tabId: string },
 	patch: Record<string, unknown>,
 	successMessage: string,
-	options: TabMutateOptions
+	options: TabMutateOptions,
+	jsonExtra?: Record<string, unknown>
 ): Promise<void> {
 	try {
 		const result: SimpleResult = await sendSimpleCommand(
@@ -490,7 +552,7 @@ async function writeTabPatch(
 		reportResult(result, {
 			json: options.json,
 			successMessage,
-			jsonExtra: { tabId: owner.tabId, agentId: owner.agentId, ...patch },
+			jsonExtra: { tabId: owner.tabId, agentId: owner.agentId, ...patch, ...jsonExtra },
 		});
 	} catch (error) {
 		failFromError(error, options.json);
@@ -610,7 +672,7 @@ export async function tabModel(
 	model: string | null,
 	options: TabMutateOptions
 ): Promise<void> {
-	await tabFlag(
+	await writeModelSetting(
 		tabId,
 		{ customModel: isAutoModel(model) ? AUTO_MODEL : model },
 		(owner) =>
@@ -618,6 +680,68 @@ export async function tabModel(
 				? `Tab ${owner.tabId} now inherits its provider's model`
 				: `Set tab ${owner.tabId} model to ${model}`,
 		options
+	);
+}
+
+/**
+ * Override the Codex Cyber Access Program (Daybreak) for one tab, or `null` to
+ * follow the agent's setting again, then its config.toml. The CLI half of the
+ * Daybreak switch in the model menu.
+ */
+export async function tabCyberAccess(
+	tabId: string,
+	program: CodexCyberAccessProgram | null,
+	options: TabMutateOptions
+): Promise<void> {
+	await writeModelSetting(
+		tabId,
+		{ cyberAccessProgram: program },
+		(owner) =>
+			program === null
+				? `Tab ${owner.tabId} now inherits the agent's Cyber Access setting`
+				: `Set tab ${owner.tabId} Cyber Access to ${codexCyberAccessLabel(program)}`,
+		options
+	);
+}
+
+/**
+ * Write one half of a tab's model and Cyber Access pair, and warn when the two
+ * no longer work together. The UI switches Daybreak off with the model; a script
+ * sets exactly what it names, so it is told instead of being second-guessed.
+ */
+async function writeModelSetting(
+	tabId: string,
+	patch: { customModel: string | null } | { cyberAccessProgram: CodexCyberAccessProgram | null },
+	successMessage: (entry: DesktopTabEntry) => string,
+	options: TabMutateOptions
+): Promise<void> {
+	let entry: DesktopTabEntry;
+	try {
+		entry = await resolveTabEntry(tabId, options.agent);
+	} catch (error) {
+		exitIfMaestroNotRunning(error, { json: options.json });
+		return failCommand(error instanceof Error ? error.message : String(error), options.json);
+	}
+	if ('cyberAccessProgram' in patch && entry.toolType !== 'codex') {
+		return failCommand(
+			`Cyber Access only applies to Codex agents; tab ${entry.tabId} belongs to a ${entry.toolType} agent.`,
+			options.json
+		);
+	}
+	const agent = entry.toolType === 'codex' ? getSessionById(entry.agentId) : undefined;
+	const warning =
+		agent &&
+		describeAgentCodexModelIssue(agent, readAgentCodexAccess(agent), {
+			model: 'customModel' in patch ? patch.customModel : entry.model,
+			cyberAccessProgram:
+				'cyberAccessProgram' in patch ? patch.cyberAccessProgram : entry.cyberAccessProgram,
+		});
+	await writeTabPatch(
+		entry,
+		patch,
+		warning ? `${successMessage(entry)}\nWarning: ${warning}` : successMessage(entry),
+		options,
+		agent && { codexModelWarning: warning }
 	);
 }
 
@@ -762,6 +886,12 @@ export async function tabShow(tabId: string, options: TabMutateOptions): Promise
 	row('Model', inherited(entry.model));
 	row('Effort', inherited(entry.effort));
 	row('Model source', inherited(entry.modelSource));
+	if (entry.toolType === 'codex') {
+		row(
+			'Cyber access',
+			inherited(entry.cyberAccessProgram && codexCyberAccessLabel(entry.cyberAccessProgram))
+		);
+	}
 	row('Thinking', entry.thinking ?? 'off');
 	row('Read-only', String(entry.readOnly ?? false));
 	row('Save to History', String(entry.saveToHistory ?? false));

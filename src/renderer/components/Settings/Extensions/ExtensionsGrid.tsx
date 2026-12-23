@@ -183,7 +183,7 @@ export function ExtensionsGrid({
 							onSelect(ext);
 						}}
 						onFocus={() => onActiveIndexChange(index)}
-						className="flex flex-col gap-2 rounded-lg border p-3 text-left transition-colors hover:bg-white/5 outline-none"
+						className="card-button flex flex-col gap-2 rounded-lg border p-3 text-left transition-colors hover:bg-white/5 outline-none"
 						style={{
 							borderColor: isEnabled ? theme.colors.accent : theme.colors.border,
 							backgroundColor: isEnabled ? `${theme.colors.accent}08` : 'transparent',

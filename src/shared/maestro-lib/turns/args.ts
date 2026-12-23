@@ -19,7 +19,6 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { embedSystemPromptInPrompt } from '../../embeddedSystemPrompt';
-import { isWindows } from '../../platformDetection';
 import type { AdditionalDirectory } from '../../types';
 import { captureException, logger } from '../host';
 import {
@@ -55,6 +54,7 @@ export interface TurnArgsInput {
 	providerConfig: Readonly<Record<string, unknown>>;
 	sessionCustomModel?: string;
 	sessionCustomEffort?: string;
+	sessionCyberAccessProgram?: string;
 	sessionCustomArgs?: string;
 	sessionCustomEnvVars?: Record<string, string>;
 	/**
@@ -102,6 +102,7 @@ export function buildTurnArgs(input: TurnArgsInput): TurnArgs {
 		agentConfigValues: input.providerConfig as Record<string, unknown>,
 		sessionCustomModel: input.sessionCustomModel,
 		sessionCustomEffort: input.sessionCustomEffort,
+		sessionCyberAccessProgram: input.sessionCyberAccessProgram,
 		sessionCustomArgs: input.sessionCustomArgs,
 		sessionCustomEnvVars: input.sessionCustomEnvVars,
 	});
@@ -120,8 +121,7 @@ export interface SystemPromptPlacementInput {
 	prompt: string | undefined;
 	supportsAppendSystemPrompt: boolean;
 	isResume: boolean;
-	isWindowsHost: boolean;
-	/** The turn runs on an SSH remote: no command-line limit, so never a file. */
+	/** The turn runs on an SSH remote, which cannot read a local temp file. */
 	sshRemote: boolean;
 }
 
@@ -134,10 +134,11 @@ export interface SystemPromptPlacement {
 /**
  * Put Maestro's system prompt where the provider takes it.
  *
- * - `flag`: `--append-system-prompt <text>` on the command line, every turn (the flag is
- *   not kept in the provider's transcript, so a resumed turn needs it again).
- * - `file`: a Windows host cannot hold a large inline prompt. The caller writes the text
- *   to a temp file and appends `--append-system-prompt-file <path>`; nothing changes here.
+ * - `file`: every local turn of a provider that takes one. The caller writes the text to a
+ *   temp file and appends `--append-system-prompt-file <path>`; nothing changes here. Inline,
+ *   it overflows a Windows command line, and on every host `pkill -f <word>` matches it.
+ * - `flag`: `--append-system-prompt <text>` in the SSH script. Like the file, it is sent
+ *   every turn: neither is kept in the provider's transcript.
  * - `embed`: a provider with no flag gets the prompt at the top of its FIRST user turn
  *   (`embedSystemPromptInPrompt`, a wire format the transcript reader takes apart again).
  * - `skip-on-resume`: that first turn is already in the transcript, so a resume sends nothing.
@@ -149,7 +150,6 @@ export function applySystemPromptDelivery(
 	const delivery = resolveSystemPromptDelivery({
 		systemPrompt: input.systemPrompt,
 		supportsAppendSystemPrompt: input.supportsAppendSystemPrompt,
-		isWindowsHost: input.isWindowsHost,
 		sshRemote: input.sshRemote,
 		isResume: input.isResume,
 		hasUserPrompt: !!input.prompt,
@@ -177,13 +177,17 @@ export function applySystemPromptDelivery(
 	}
 }
 
-/** How long a Windows temp prompt file lives; the agent reads it at startup. */
-export const SYSTEM_PROMPT_TEMP_FILE_TTL_MS = 30_000;
+/**
+ * How long a system prompt file lives. The agent reads it at startup, but a
+ * start can be held back for over a minute (a synopsis still writing the same
+ * session, a loaded machine), and a file gone by then fails the turn.
+ */
+export const SYSTEM_PROMPT_TEMP_FILE_TTL_MS = 10 * 60_000;
 
 /**
  * What happened to the system prompt.
- * - `file`: `--append-system-prompt-file <tmp>` (Windows local)
- * - `cli-arg`: `--append-system-prompt <text>`
+ * - `file`: `--append-system-prompt-file <tmp>` (local)
+ * - `cli-arg`: `--append-system-prompt <text>` (SSH, or the file could not be written)
  * - `embedded`: wrapped into the user prompt
  * - `skipped-resume`: not re-sent; already in the resumed transcript
  * - `sole-prompt`: no user prompt, so the system prompt was sent as the prompt
@@ -227,14 +231,14 @@ export type SystemPromptCleanupReporter = (
 export interface SystemPromptDeliveryResult {
 	args: string[];
 	prompt: string | undefined;
-	/** Set when the prompt went to a Windows temp file (cleaned up after the TTL). */
+	/** Set when the prompt went to a temp file (cleaned up after the TTL). */
 	tempFile?: string;
 	/** Undefined when there was no system prompt to deliver. */
 	delivery?: DeliveredSystemPrompt;
 }
 
 /**
- * Temp file name for a Windows system prompt. The session id can carry a
+ * Temp file name for a system prompt. The session id can carry a
  * user-typed agent name (Group Chat participant ids do: `feature/auth`, `a|b`,
  * `what?`), which Windows rejects in a file name, so it is reduced to a safe,
  * capped slug. The random suffix keeps two spawns in the same millisecond apart.
@@ -264,8 +268,7 @@ export interface SystemPromptFileInput {
 
 /**
  * The `file` delivery: write the system prompt to an owner-only temp file and append
- * `--append-system-prompt-file <path>`, because a Windows host's command line cannot hold a
- * large inline prompt. A caller whose placement already chose the file (`assembleTurn`) calls
+ * `--append-system-prompt-file <path>`, which keeps it off the command line. A caller whose placement already chose the file (`assembleTurn`) calls
  * this directly; `deliverSystemPrompt` calls it for everyone else.
  */
 export async function writeSystemPromptFile(
@@ -273,7 +276,6 @@ export async function writeSystemPromptFile(
 ): Promise<SystemPromptDeliveryResult> {
 	const { args, prompt, systemPrompt, agentId, logContext } = input;
 	const reportCleanupError = input.captureException ?? captureException;
-	// Windows local: write to temp file to avoid CLI length limits
 	const tempFile = path.join(
 		input.tempDir ?? os.tmpdir(),
 		systemPromptTempFileName(input.sessionId)
@@ -282,8 +284,8 @@ export async function writeSystemPromptFile(
 		// Owner-only: the prompt carries the user's own context.
 		await fsp.writeFile(tempFile, systemPrompt, { encoding: 'utf-8', mode: 0o600 });
 	} catch (writeErr) {
-		// A failed write must not cost the agent its spawn. Inline is what every
-		// non-Windows spawn does; only a very long prompt risks the CLI limit.
+		// A failed write must not cost the agent its spawn. Inline works too; only
+		// a very long prompt on Windows risks the command-line limit.
 		logger.warn(
 			'System prompt temp file write failed; falling back to inline --append-system-prompt',
 			logContext,
@@ -302,7 +304,7 @@ export async function writeSystemPromptFile(
 	// Schedule cleanup early so the file is removed even if spawn fails.
 	// Fire-and-forget unlink mirrors process-manager/utils/imageUtils.cleanupTempFiles:
 	// silence ENOENT (file already gone), capture other codes via Sentry.
-	setTimeout(() => {
+	const cleanupTimer = setTimeout(() => {
 		fsp.unlink(tempFile).catch((cleanupErr: unknown) => {
 			if ((cleanupErr as NodeJS.ErrnoException).code !== 'ENOENT') {
 				void reportCleanupError(
@@ -315,11 +317,13 @@ export async function writeSystemPromptFile(
 			}
 		});
 	}, SYSTEM_PROMPT_TEMP_FILE_TTL_MS);
-	logger.debug(
-		'Using --append-system-prompt-file for system prompt delivery (Windows)',
-		logContext,
-		{ agentId, systemPromptLength: systemPrompt.length, tempFile }
-	);
+	// Never hold a headless host open just to remove a temp file.
+	cleanupTimer.unref?.();
+	logger.debug('Using --append-system-prompt-file for system prompt delivery', logContext, {
+		agentId,
+		systemPromptLength: systemPrompt.length,
+		tempFile,
+	});
 	return {
 		args: [...args, '--append-system-prompt-file', tempFile],
 		prompt,
@@ -329,8 +333,8 @@ export async function writeSystemPromptFile(
 }
 
 /**
- * Deliver a system prompt to one spawn: place it (`applySystemPromptDelivery`, on this host's
- * platform), realize the Windows temp file when that is the placement, and log what happened.
+ * Deliver a system prompt to one spawn: place it (`applySystemPromptDelivery`), realize the
+ * temp file when that is the placement, and log what happened.
  * Returns new values; the inputs are not mutated. Shared by the desktop `process:spawn` handler,
  * Cue, Group Chat and consults, and the headless runtime's background turns.
  */
@@ -345,7 +349,6 @@ export async function deliverSystemPrompt(
 		prompt,
 		supportsAppendSystemPrompt: input.supportsAppendSystemPrompt,
 		isResume: input.isResume,
-		isWindowsHost: isWindows(),
 		sshRemote: input.isSshSession,
 	});
 	if (!systemPrompt || placed.delivery.via === 'none') return { args, prompt };
@@ -363,7 +366,7 @@ export async function deliverSystemPrompt(
 				captureException: input.captureException,
 			});
 		case 'flag':
-			// Non-Windows or SSH: pass inline (no command-line length concern)
+			// SSH: the remote script carries it inline
 			logger.debug('Using --append-system-prompt for system prompt delivery', logContext, {
 				agentId,
 				systemPromptLength: systemPrompt.length,

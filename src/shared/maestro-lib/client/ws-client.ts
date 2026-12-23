@@ -375,6 +375,7 @@ function importTabWireFields(tab: AgentImportTab): Record<string, unknown> {
 		['readOnlyMode', tab.readOnlyMode],
 		['customModel', tab.model],
 		['customEffort', tab.effort],
+		['cyberAccessProgram', tab.cyberAccessProgram],
 		['usageStats', tab.usageStats],
 	];
 	for (const [key, value] of optional) if (value !== undefined) fields[key] = value;

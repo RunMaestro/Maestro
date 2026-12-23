@@ -325,7 +325,8 @@ export function TransferErrorModal({
 				>
 					{error.sourceAgent && (
 						<span
-							className="text-xs font-medium px-2 py-1 rounded"
+							className="truncate min-w-0 max-w-full text-xs font-medium px-2 py-1 rounded"
+							title={sourceAgentName}
 							style={{
 								backgroundColor: theme.colors.bgMain,
 								color: theme.colors.textDim,
@@ -337,7 +338,8 @@ export function TransferErrorModal({
 					<ArrowRight className="w-4 h-4" style={{ color: theme.colors.textDim }} />
 					{error.targetAgent && (
 						<span
-							className="text-xs font-medium px-2 py-1 rounded"
+							className="truncate min-w-0 max-w-full text-xs font-medium px-2 py-1 rounded"
+							title={targetAgentName}
 							style={{
 								backgroundColor: `${errorColor}20`,
 								color: errorColor,
@@ -423,7 +425,7 @@ export function TransferErrorModal({
 						type="button"
 						onClick={onRetry}
 						disabled={isRetrying}
-						className="w-full flex items-center gap-3 px-4 py-3 rounded border transition-colors hover:brightness-110 disabled:opacity-50"
+						className="card-button w-full flex items-center gap-3 px-4 py-3 rounded border transition-colors hover:brightness-110 disabled:opacity-50"
 						style={{
 							backgroundColor: theme.colors.accent,
 							borderColor: theme.colors.accent,

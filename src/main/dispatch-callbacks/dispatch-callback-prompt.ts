@@ -70,7 +70,14 @@ export function buildDispatchVariables(input: RenderCallbackPromptInput): Record
 		DISPATCH_STATUS: fire.status,
 		DISPATCH_EXIT_CODE: fire.exitCode === null ? 'n/a' : String(fire.exitCode),
 		DISPATCH_DURATION: duration,
-		DISPATCH_STATUS_NOTE: dispatchStatusNote(fire.status, duration, entry.targetTabId),
+		DISPATCH_FAILURE_REASON: fire.failureReason ?? '',
+		DISPATCH_STATUS_NOTE: dispatchStatusNote({
+			status: fire.status,
+			duration,
+			tabId: entry.targetTabId,
+			targetAgentId: entry.targetAgentId,
+			failureReason: fire.failureReason,
+		}),
 		DISPATCH_OUTPUT: text || '(no output captured - read the tab for the full transcript)',
 		DISPATCH_OUTPUT_TRUNCATED: truncated ? 'true' : 'false',
 		DISPATCH_TASKS_COMPLETED:

@@ -7,7 +7,7 @@
 
 import { canonicalJson } from './canonicalJson';
 import type { MentionRouting } from './crossAgentContext';
-import type { QueueExit } from './maestro-lib/client/types';
+import type { QueueExit, QueuedTurnSettingsWire } from './maestro-lib/client/types';
 
 /**
  * A single queued item, mirrored from the renderer's executionQueue. Tracks the renderer
@@ -44,7 +44,7 @@ export interface QueuedItemSnapshot {
 	/** The `@mention` routing picked for this item (strip or `dispatch --routing`). */
 	mentionRouting?: MentionRouting;
 	/** Model and effort captured when it was queued. */
-	turnSettings?: { model?: string; effort?: string };
+	turnSettings?: QueuedTurnSettingsWire;
 	/**
 	 * The images it was queued with: store refs from the renderer; data URLs on the wire when the
 	 * client asked for them (`list_queue` `inlineImages`), and left out otherwise.

@@ -122,6 +122,20 @@ describe('feedHostedTurnToDispatchCallbacks', () => {
 		expect(h.fires[0]).toMatchObject({ status: 'failed', exitCode: 0 });
 	});
 
+	it('fails the callback of a hosted turn stopped on its host, and says so', () => {
+		const h = harness();
+		const record = { id: ROW, ...agentModeFields('hosted') };
+		const feed = (push: MirrorPush) =>
+			feedHostedTurnToDispatchCallbacks(push, () => [record], h.registry);
+		feed(turn({ kind: 'started', at: 1 }));
+		feed(turn({ kind: 'outcome', at: 3, outcome: 'interrupted', exitCode: 0 }));
+		h.runTimers();
+		expect(h.fires[0]).toMatchObject({
+			status: 'failed',
+			failureReason: 'The turn was stopped in Maestro before it finished.',
+		});
+	});
+
 	it('fails the callback when the exit says its turn failed, whatever the code', () => {
 		const h = harness();
 		const id = buildProcessSessionId(ROW, TAB);

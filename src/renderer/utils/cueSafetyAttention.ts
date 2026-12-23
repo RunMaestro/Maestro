@@ -93,6 +93,8 @@ export interface CueSafetyAttentionCount {
 	count: number;
 	/** True when one of them is a Tier 3 (critical) escalation. */
 	critical: boolean;
+	/** SusFactor is fail-open and the user has not accepted that risk yet. */
+	failOpen: boolean;
 }
 
 /**
@@ -107,9 +109,10 @@ export function countCueSafetyAttention(input: {
 	failOpenAcknowledged: boolean;
 }): CueSafetyAttentionCount {
 	const pending = pendingCueEscalations(input.escalations);
-	const failOpen = input.susFactorFailOpen && !input.failOpenAcknowledged ? 1 : 0;
+	const failOpen = input.susFactorFailOpen && !input.failOpenAcknowledged;
 	return {
-		count: pending.length + input.quarantinedDeliveries + failOpen,
+		count: pending.length + input.quarantinedDeliveries + (failOpen ? 1 : 0),
 		critical: pending.some((e) => e.tier === 3),
+		failOpen,
 	};
 }

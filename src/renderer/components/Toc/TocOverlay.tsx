@@ -16,11 +16,29 @@
  * behavior rather than a re-implementation that drifts.
  */
 
-import React, { RefObject, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import React, {
+	RefObject,
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+	type ReactNode,
+} from 'react';
 import { useScrollIntoView } from '../../hooks/ui/useScrollIntoView';
 import { List, ChevronUp, ChevronDown } from 'lucide-react';
 import type { Theme } from '../../types';
 import type { TocEntry } from './types';
+import {
+	describeTocDepth,
+	filterTocByDepth,
+	loadTocDepth,
+	nextTocDepth,
+	resolveTocDepth,
+	saveTocDepth,
+	tocLevels,
+	visibleTocIndex,
+} from './tocDepth';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 import { FilterInput } from '../ui/FilterInput';
 import { isImeComposing } from '../../utils/ime';
@@ -119,7 +137,7 @@ interface TocOverlayProps {
 
 export const TocOverlay = React.memo(function TocOverlay({
 	theme,
-	entries,
+	entries: allEntries,
 	width,
 	open,
 	onOpenChange,
@@ -128,7 +146,7 @@ export const TocOverlay = React.memo(function TocOverlay({
 	buttonRef,
 	overlayRef,
 	onSelectEntry,
-	activeIndex,
+	activeIndex: documentIndex,
 	buttonTitle = 'Table of Contents',
 	searchShortcutKey,
 	placement = 'bottom-right',
@@ -143,6 +161,15 @@ export const TocOverlay = React.memo(function TocOverlay({
 	renderEntryEditor,
 	onEntryKeyDown,
 }: TocOverlayProps) {
+	// Everything below works on the LISTED entries. The host keeps speaking in
+	// terms of the full list, so its index is translated here, once.
+	const [preferredDepth, setPreferredDepth] = useState(loadTocDepth);
+	const levels = useMemo(() => tocLevels(allEntries), [allEntries]);
+	const depth = resolveTocDepth(levels, preferredDepth);
+	const entries = useMemo(() => filterTocByDepth(allEntries, depth), [allEntries, depth]);
+	const activeIndex =
+		documentIndex === undefined ? undefined : visibleTocIndex(allEntries, depth, documentIndex);
+
 	// The row this list LIGHTS, which is not the same question as where the
 	// document is scrolled - see the `activeIndex` prop. `-1` is a real value:
 	// the reader is above the first heading, so no row is lit and the Top sash
@@ -194,6 +221,15 @@ export const TocOverlay = React.memo(function TocOverlay({
 			setSelectedIndex(entries.length - 1);
 		}
 	}, [entries.length, selectedIndex]);
+
+	const cycleDepth = () => {
+		const next = nextTocDepth(levels, depth);
+		// Keep the light on the same section: rows shift when levels come and go.
+		const lit = selectedIndex < 0 ? -1 : allEntries.indexOf(entries[selectedIndex]);
+		setSelectedIndex(visibleTocIndex(allEntries, next, lit));
+		setPreferredDepth(next);
+		saveTocDepth(next);
+	};
 
 	const scrollToEntry = useCallback(
 		(entry: TocEntry, behavior: ScrollBehavior) => {
@@ -329,7 +365,20 @@ export const TocOverlay = React.memo(function TocOverlay({
 							className="text-2xs flex items-center gap-1.5"
 							style={{ color: theme.colors.textDim }}
 						>
-							<span>{countLabel ?? `${entries.length} headings`}</span>
+							{levels.length > 1 ? (
+								<button
+									type="button"
+									data-testid="toc-depth-button"
+									onClick={cycleDepth}
+									className="px-1 rounded whitespace-nowrap tabular-nums hover:bg-white/10 transition-colors"
+									style={{ color: depth === null ? undefined : theme.colors.accent }}
+									title="Click to change how many heading levels are listed"
+								>
+									{describeTocDepth(levels, depth, entries.length, allEntries.length)}
+								</button>
+							) : (
+								<span>{countLabel ?? `${entries.length} headings`}</span>
+							)}
 							{searchShortcutKey && (
 								<kbd
 									className="px-1 rounded font-mono"
@@ -429,7 +478,7 @@ export const TocOverlay = React.memo(function TocOverlay({
 										// Panel stays open so the user can click several entries.
 										// Dismiss with a click outside or Escape.
 									}}
-									className={`${actions ? 'flex-1 min-w-0' : 'w-full'} px-2 py-1.5 text-left text-sm rounded hover:bg-white/10 transition-colors flex items-center gap-1 focus:outline-none`}
+									className={`card-button ${actions ? 'flex-1 min-w-0' : 'w-full'} px-2 py-1.5 text-left text-sm rounded hover:bg-white/10 transition-colors flex items-center gap-1 focus:outline-none`}
 									style={{
 										color: entryColor,
 										paddingLeft: `${(entry.level - 1) * 12 + 8}px`,

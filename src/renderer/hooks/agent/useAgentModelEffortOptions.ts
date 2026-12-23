@@ -20,8 +20,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentDiscoveryRequest, AgentDiscoveryResult } from '../../../shared/types';
 import { readEffortFromConfig } from '../../utils/agentEffort';
 import {
+	describeHiddenCodexModels,
 	filterModelsForCyberProgram,
 	isCodexCyberAccessProgram,
+	type CodexAccountAccess,
 } from '../../../shared/codexCyberAccess';
 import { useCodexModelAccess } from './useCodexModelAccess';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
@@ -31,6 +33,14 @@ import { useDebouncedValue } from '../utils/useThrottle';
 export interface AgentModelEffortOptions {
 	/** Model ids the agent offers. Empty when the agent has no model selection. */
 	models: string[];
+	/** Why some models are missing from `models` (Codex Cyber Access), or null when none are. */
+	hiddenModelsNote: string | null;
+	/**
+	 * The Codex account's model access, for a surface that draws the Daybreak
+	 * switch (`useCodexDaybreak`) and so lists every model instead of `models`.
+	 * Null for another provider, an SSH agent, or while loading.
+	 */
+	codexAccess: CodexAccountAccess | null;
 	/** Effort levels the agent offers. Empty when the agent has no effort knob. */
 	efforts: string[];
 	/** Agent-level default model, used when neither tab nor session overrides it. */
@@ -113,8 +123,12 @@ export function useAgentModelEffortOptions(
 	const debouncedContext = useDebouncedValue(scopedContext, 300);
 	// Legacy requests have no context, even while a prior Grok context is debouncing.
 	const discoveryContext = agentId === 'grok' ? debouncedContext : undefined;
+	// The discovery result. The fields left out are computed from it on each render.
 	const [result, setResult] = useState<
-		Omit<AgentModelEffortOptions, 'refreshModels' | 'refreshingModels'> & {
+		Omit<
+			AgentModelEffortOptions,
+			'refreshModels' | 'refreshingModels' | 'hiddenModelsNote' | 'codexAccess'
+		> & {
 			agentId?: string;
 			sshRemoteId?: string;
 			context?: DiscoveryContext;
@@ -279,19 +293,23 @@ export function useAgentModelEffortOptions(
 	const codexAccess = useCodexModelAccess(
 		agentId === 'codex' ? agentId : null,
 		agent?.customEnvVars,
-		!!agent?.sessionSshRemoteConfig?.enabled
+		!!agent?.sessionSshRemoteConfig?.enabled,
+		// A new list means a fresh discovery, so Refresh re-reads this too.
+		result.models
 	);
-	const offeredModels = useMemo(
-		() =>
-			filterModelsForCyberProgram(
-				result.models,
-				codexAccess?.models,
-				program,
-				undefined,
-				codexAccess?.daybreakDefault ?? false
-			),
-		[result.models, codexAccess, program]
-	);
+	const { offeredModels, hiddenModelsNote } = useMemo(() => {
+		const args = [
+			result.models,
+			codexAccess?.models,
+			program,
+			undefined,
+			codexAccess?.daybreakDefault ?? false,
+		] as const;
+		return {
+			offeredModels: filterModelsForCyberProgram(...args),
+			hiddenModelsNote: describeHiddenCodexModels(...args)?.note ?? null,
+		};
+	}, [result.models, codexAccess, program]);
 
 	// Hide the previous scope synchronously, including the render before the
 	// effect runs. A slow response must never offer another provider's knobs,
@@ -306,9 +324,18 @@ export function useAgentModelEffortOptions(
 		resultAgent === agentId &&
 		resultHost === sshRemoteId &&
 		resultContext === scopedContext
-		? { ...options, models: offeredModels, refreshModels, refreshingModels }
+		? {
+				...options,
+				models: offeredModels,
+				hiddenModelsNote,
+				codexAccess,
+				refreshModels,
+				refreshingModels,
+			}
 		: {
 				models: [],
+				hiddenModelsNote: null,
+				codexAccess,
 				efforts: [],
 				defaultModel: '',
 				defaultEffort: '',

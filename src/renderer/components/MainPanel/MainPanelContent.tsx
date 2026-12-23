@@ -73,6 +73,7 @@ import type {
 	QueuedItemEditPatch,
 } from '../../types';
 import type { SlashCommand } from './types';
+import type { CodexDaybreakControl } from '../../../shared/codexCyberAccess';
 import type {
 	TabCompletionSuggestion,
 	TabCompletionFilter,
@@ -361,6 +362,8 @@ export interface MainPanelContentProps {
 	currentModel?: string;
 	currentEffort?: string;
 	availableModels?: string[];
+	daybreak?: CodexDaybreakControl | null;
+	onDaybreakChange?: (on: boolean) => void;
 	availableEfforts?: string[];
 	loadingModelOptions?: boolean;
 	onModelChange?: (model: string) => void;
@@ -532,6 +535,8 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 		currentModel,
 		currentEffort,
 		availableModels,
+		daybreak,
+		onDaybreakChange,
 		availableEfforts,
 		loadingModelOptions,
 		onModelChange,
@@ -1354,6 +1359,8 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 						currentModel={currentModel}
 						currentEffort={currentEffort}
 						availableModels={availableModels}
+						daybreak={daybreak}
+						onDaybreakChange={onDaybreakChange}
 						availableEfforts={availableEfforts}
 						loadingModelOptions={loadingModelOptions}
 						onModelChange={onModelChange}

@@ -3,7 +3,7 @@
  * @description Tests for the tab CLI command group
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
 import {
 	installCliProcessSpies,
 	type CliProcessSpies,
@@ -20,6 +20,11 @@ vi.mock('../../../cli/services/storage', () => ({
 	readActiveAgentId: vi.fn(() => null),
 	getSessionById: vi.fn(),
 	readLiveSessions: vi.fn(() => []),
+	getSessionById: vi.fn(() => undefined),
+}));
+vi.mock('../../../cli/services/codex-access', () => ({
+	readAgentCodexAccess: vi.fn(() => null),
+	describeAgentCodexModelIssue: vi.fn(() => null),
 }));
 vi.mock('../../../cli/services/local-model-settings', () => ({
 	readHarnessTierDefaults: vi.fn(() => ({})),
@@ -51,10 +56,12 @@ import {
 	tabModel,
 	tabModelSource,
 	tabEffort,
+	tabCyberAccess,
 	tabEnterToSend,
 	tabShow,
 	tabClosed,
 	tabReopen,
+	tabRefresh,
 	tabCompact,
 	tabContinuity,
 	tabTranslate,
@@ -74,6 +81,7 @@ import {
 	readLiveSessions,
 } from '../../../cli/services/storage';
 import { readHarnessTierDefaults } from '../../../cli/services/local-model-settings';
+import { describeAgentCodexModelIssue } from '../../../cli/services/codex-access';
 import { formatError } from '../../../cli/output/formatter';
 
 // agent-1 owns three tabs in tab-bar order so reordering has something to move
@@ -450,6 +458,64 @@ describe('tab commands', () => {
 		});
 	});
 
+	describe('tab cyber-access', () => {
+		const codexTab = entry('tab-codex', 'agent-codex', {
+			toolType: 'codex',
+			model: 'gpt-6.3-astra',
+			cyberAccessProgram: 'standard',
+		});
+		beforeEach(() => SESSIONS.push(codexTab));
+		afterEach(() => {
+			SESSIONS.pop();
+			vi.mocked(getSessionById).mockReturnValue(undefined);
+			vi.mocked(describeAgentCodexModelIssue).mockReturnValue(null);
+		});
+
+		it('sets the override and clears it with null', async () => {
+			const getSet = mockTab({ success: true });
+			await tabCyberAccess('tab-codex', 'daybreak_blue', {});
+			expect(getSet().configPatch).toEqual({
+				tabId: 'tab-codex',
+				cyberAccessProgram: 'daybreak_blue',
+			});
+
+			const getClear = mockTab({ success: true });
+			await tabCyberAccess('tab-codex', null, {});
+			expect(getClear().configPatch).toEqual({ tabId: 'tab-codex', cyberAccessProgram: null });
+		});
+
+		it('judges the new program against the tab model and returns the warning', async () => {
+			const agent = { id: 'agent-codex', toolType: 'codex' } as never;
+			vi.mocked(getSessionById).mockReturnValue(agent);
+			vi.mocked(describeAgentCodexModelIssue).mockReturnValue('Codex refuses every turn');
+			mockTab({ success: true });
+
+			await tabCyberAccess('tab-codex', null, { json: true });
+
+			expect(describeAgentCodexModelIssue).toHaveBeenCalledWith(agent, null, {
+				model: 'gpt-6.3-astra',
+				cyberAccessProgram: null,
+			});
+			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
+				cyberAccessProgram: null,
+				codexModelWarning: 'Codex refuses every turn',
+			});
+		});
+
+		it('refuses a tab of another provider', async () => {
+			mockTab({ success: true });
+			await expect(tabCyberAccess('tab-cccc', 'standard', {})).rejects.toThrow('__exit__');
+			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('only applies to Codex'));
+		});
+
+		it('tab show names the override', async () => {
+			mockTab({ success: true });
+			await tabShow('tab-codex', {});
+			const out = consoleSpy.mock.calls.map((c: unknown[]) => c[0]).join('\n');
+			expect(out).toMatch(/Cyber access:\s+Standard/);
+		});
+	});
+
 	it('"active" targets the agent named by --agent', async () => {
 		const getPayload = mockTab({ success: true });
 		await tabThinking('active', 'off', { agent: 'agent-2' });
@@ -699,6 +765,34 @@ describe('tab commands', () => {
 			mockTab({ success: true });
 			await expect(tabReopen({ agent: 'agent-1', index })).rejects.toThrow('__exit__');
 			expect(withMaestroClient).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('tab refresh', () => {
+		it('sends the tab to refresh and reports what was reloaded', async () => {
+			const getPayload = mockTab({ success: true, changed: true, messageCount: 12 });
+			await tabRefresh('tab-bbbb', { json: true });
+			expect(getPayload()).toEqual({
+				type: 'refresh_session',
+				sessionId: 'agent-2',
+				tabId: 'tab-bbbb',
+			});
+			expect(JSON.parse(consoleSpy.mock.calls.at(-1)?.[0] as string)).toEqual({
+				success: true,
+				agentId: 'agent-2',
+				tabId: 'tab-bbbb',
+				changed: true,
+				messageCount: 12,
+			});
+		});
+
+		it("exits non-zero with the desktop's refusal", async () => {
+			mockTab({ success: false, error: 'This tab has no provider session yet' });
+			await expect(tabRefresh('tab-bbbb', { json: true })).rejects.toThrow('__exit__');
+			expect(JSON.parse(consoleSpy.mock.calls.at(-1)?.[0] as string)).toEqual({
+				success: false,
+				error: 'This tab has no provider session yet',
+			});
 		});
 	});
 

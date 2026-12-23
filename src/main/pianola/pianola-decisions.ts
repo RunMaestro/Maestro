@@ -36,7 +36,7 @@ import { canonicalJson } from '../../shared/canonicalJson';
 type NativeCallbacks = Partial<
 	Pick<
 		MessageHandlerCallbacks,
-		'listDesktopSessions' | 'getSessionHistory' | 'executeCommand' | 'notifyToast'
+		'listDesktopSessions' | 'getStoredSessionHistory' | 'executeCommand' | 'notifyToast'
 	>
 >;
 type DecisionStore = Parameters<typeof validatePianolaScopeDelivery>[2] &
@@ -49,7 +49,7 @@ type DecisionStore = Parameters<typeof validatePianolaScopeDelivery>[2] &
  */
 function currentAsk(callbacks: NativeCallbacks, record: PianolaDecisionRecord) {
 	const cursor = record.lifecycle!.guard.cursor;
-	const history = callbacks.getSessionHistory?.(
+	const history = callbacks.getStoredSessionHistory?.(
 		record.tabId,
 		cursor.native
 			? { currentTurn: true, currentTurnInterest: 'pianola', expectedCursor: cursor.native }
@@ -211,7 +211,7 @@ async function sendClaimedDecision(
 				);
 			}
 			sent = true;
-			const accepted = await callbacks.executeCommand(
+			const { accepted } = await callbacks.executeCommand(
 				destination.agentId,
 				command,
 				'ai',
@@ -469,7 +469,7 @@ export async function resolvePianolaDecision(
 	}
 	if (!life.guard.nativeQuestion && !callbacks.executeCommand)
 		throw new Error('Native send callback unavailable');
-	const history = callbacks.getSessionHistory?.(record.tabId);
+	const history = callbacks.getStoredSessionHistory?.(record.tabId);
 	const question = history?.messages.find((message) => message.id === life.guard.messageId);
 	const owner = snapshot.owners.find((candidate) => candidate.id === record.agentId);
 	const humanEvidence =

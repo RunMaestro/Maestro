@@ -1212,7 +1212,7 @@ export function CrewSessionRosterTab({
 									onMouseEnter={() => setHoveredParticipantId(member.id)}
 									onMouseLeave={() => setHoveredParticipantId(null)}
 									aria-pressed={isSelected}
-									className="rounded-md border p-2.5 text-left space-y-1.5 transition-colors cursor-pointer"
+									className="card-button rounded-md border p-2.5 text-left space-y-1.5 transition-colors cursor-pointer"
 									style={{
 										backgroundColor: isSelected
 											? personaTokens.tint
@@ -1746,7 +1746,8 @@ export function CrewSessionRosterTab({
 							</span>
 							{selectedMember.providerLabel && (
 								<span
-									className="px-2 py-1 rounded border"
+									className="truncate min-w-0 max-w-full px-2 py-1 rounded border"
+									title={selectedMember.providerLabel}
 									style={{
 										backgroundColor: theme.colors.bgSidebar,
 										borderColor: theme.colors.border,
@@ -1762,7 +1763,8 @@ export function CrewSessionRosterTab({
 							)}
 							{selectedMember.tabName && (
 								<span
-									className="px-2 py-1 rounded border"
+									className="truncate min-w-0 max-w-full px-2 py-1 rounded border"
+									title={selectedMember.tabName}
 									style={{
 										backgroundColor: theme.colors.bgSidebar,
 										borderColor: theme.colors.border,

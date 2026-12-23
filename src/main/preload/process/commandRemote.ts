@@ -6,6 +6,10 @@ import type { InterruptTurnResult } from '../../../shared/turnInterrupt';
 import type { MentionRouting } from '../../../shared/crossAgentContext';
 import { REMOTE_COMMAND_CLAIM_CHANNEL } from '../../../shared/remoteCommandReceipt';
 import type { RemoteAskerContext } from '../../../shared/crossAgentTypes';
+import type {
+	GetSessionHistoryOptions,
+	LiveTabHistory,
+} from '../../../shared/sessionHistoryMessages';
 
 /** Helper to log via the main process logger. */
 const log = (message: string, data?: unknown) => {
@@ -49,7 +53,8 @@ export function createCommandRemoteApi() {
 				consultChain?: ConsultChain,
 				mentionRouting?: MentionRouting,
 				receiptChannel?: string,
-				pianolaDispatchId?: string
+				pianolaDispatchId?: string,
+				ifLastMessageId?: string
 			) => void
 		): (() => void) => {
 			log('Registering onRemoteCommand listener');
@@ -64,8 +69,9 @@ export function createCommandRemoteApi() {
 					background?: boolean,
 					consultChain?: ConsultChain,
 					mentionRouting?: MentionRouting,
-					dispatchOrReceipt?: string,
-					replyChannel?: string,
+					pianolaDispatchId?: string,
+					ifLastMessageId?: string,
+					receiptChannel?: string,
 				]
 			>(
 				'remote:executeCommand',
@@ -79,11 +85,10 @@ export function createCommandRemoteApi() {
 					background,
 					consultChain,
 					mentionRouting,
-					dispatchOrReceipt,
-					replyChannel
+					pianolaDispatchId,
+					ifLastMessageId,
+					receiptChannel
 				) => {
-					const receiptChannel = replyChannel ?? dispatchOrReceipt;
-					const pianolaDispatchId = replyChannel ? dispatchOrReceipt : undefined;
 					log('Received remote:executeCommand IPC', {
 						sessionId,
 						commandPreview: command?.substring(0, 50),
@@ -108,7 +113,8 @@ export function createCommandRemoteApi() {
 								consultChain,
 								mentionRouting,
 								receiptChannel,
-								...(pianolaDispatchId ? [pianolaDispatchId] : [])
+								pianolaDispatchId,
+								ifLastMessageId
 							);
 						} catch (error) {
 							logCallbackError('remote command', error);
@@ -163,6 +169,25 @@ export function createCommandRemoteApi() {
 			log('Sending remote command receipt', { receiptChannel, accepted, reason, queued });
 			ipcRenderer.send(receiptChannel, { accepted, reason, ...(queued ? { queued } : {}) });
 		},
+
+		/**
+		 * Subscribe to live transcript reads from the CLI (`session show`). Answer
+		 * with null for a tab this renderer does not hold.
+		 */
+		onRemoteReadTabHistory: (
+			callback: (tabId: string, options: GetSessionHistoryOptions) => LiveTabHistory | null
+		): (() => void) =>
+			subscribeIpc<[tabId: string, options: GetSessionHistoryOptions, responseChannel: string]>(
+				'remote:readTabHistory',
+				(tabId, options, responseChannel) => {
+					let history: LiveTabHistory | null = null;
+					try {
+						history = callback(tabId, options);
+					} finally {
+						ipcRenderer.send(responseChannel, history);
+					}
+				}
+			),
 
 		/**
 		 * Subscribe to cross-agent consults asked for over the CLI

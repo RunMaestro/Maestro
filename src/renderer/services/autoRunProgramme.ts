@@ -48,6 +48,7 @@ import { useModalStore } from '../stores/modalStore';
 import { notifyToast } from '../stores/notificationStore';
 import { selectActiveSession, useSessionStore } from '../stores/sessionStore';
 import { useBatchStore } from '../stores/batchStore';
+import { useSettingsStore } from '../stores/settingsStore';
 import { generateId } from '../utils/ids';
 import { saveImageDataUrlToDisk } from '../utils/imageExport';
 import { captureException } from '../utils/sentry';
@@ -146,12 +147,17 @@ export function openPendingAutoRunReview(sessionId: string): boolean {
  * this run waiting. The same completion twice queues it once. The programme is
  * built now, while the run is fresh in History, so the queue can name it; the
  * modal builds it again on demand if this load fails.
+ *
+ * With `autoRunProgrammeAutoOpen` off ("Don't show this again") the run is not
+ * queued at all: nobody would be dismissing the pile. View programme still
+ * opens it from its History entry, the finished notice, or the palette.
  */
 export function queueAutoRunReview(target: {
 	sessionId: string;
 	entryId: string;
 	finishedAt?: number;
 }): void {
+	if (!useSettingsStore.getState().autoRunProgrammeAutoOpen) return;
 	const store = useAutoRunReviewStore.getState();
 	store.enqueue({
 		entryId: target.entryId,
@@ -162,6 +168,11 @@ export function queueAutoRunReview(target: {
 		store.markPending(target.sessionId, target.entryId);
 	}
 	void loadQueuedReview({ entryId: target.entryId, sessionId: target.sessionId });
+}
+
+/** The programme no longer opens by itself: drop every wait, and its Left Bar dot. */
+export function stopWaitingAutoRunReviews(): void {
+	useAutoRunReviewStore.getState().clearAllPending();
 }
 
 /**

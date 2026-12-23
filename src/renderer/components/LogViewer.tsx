@@ -28,6 +28,7 @@ import { useLogFileSources } from '../hooks/utils/useLogFileSources';
 import { downloadBlobToClient } from '../utils/clientDownload';
 import { buildSystemLogKeys, buildSystemLogTimeline } from '../utils/systemLogView';
 import { LogViewerEntryRow, type LogLevelColor, type SystemLogEntry } from './LogViewerEntryRow';
+import { ShortcutKeys } from './ui/ShortcutKeys';
 
 /** How long typing pauses before the list is filtered again. */
 const SEARCH_DEBOUNCE_MS = 120;
@@ -819,14 +820,8 @@ export function LogViewer({
 						color: theme.colors.textDim,
 					}}
 				>
-					Press{' '}
-					<kbd
-						className="px-1.5 py-0.5 rounded mx-1 font-bold"
-						style={{ backgroundColor: theme.colors.bgActivity }}
-					>
-						{formatShortcutKeys(['Meta', 'f'])}
-					</kbd>{' '}
-					to search
+					Press <ShortcutKeys theme={theme} keys={['Meta', 'f']} size="sm" className="mx-1" /> to
+					search
 				</div>
 			)}
 

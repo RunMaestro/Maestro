@@ -113,7 +113,7 @@ describe('scope worker current-turn wire consumer', () => {
 			handleGetSessionHistory(
 				{
 					callbacks: {
-						getSessionHistory: (
+						getStoredSessionHistory: (
 							_tabId: string,
 							options: { expectedCursor?: never; deltaBase?: never }
 						) => ({
@@ -333,8 +333,8 @@ describe('native host -> wire -> worker -> cycle -> native delivery', () => {
 				registerCallbacks: (partial: Record<string, unknown>) => {
 					if (partial.listDesktopSessions)
 						callbacks.listDesktopSessions = partial.listDesktopSessions as never;
-					if (partial.getSessionHistory)
-						callbacks.getSessionHistory = partial.getSessionHistory as never;
+					if (partial.getStoredSessionHistory)
+						callbacks.getStoredSessionHistory = partial.getStoredSessionHistory as never;
 				},
 			} as never,
 			{
@@ -466,7 +466,7 @@ describe('native host -> wire -> worker -> cycle -> native delivery', () => {
 				sends(text);
 				if (mode === 'unknown') throw new Error('Receipt lost');
 				pianolaNewTabSpawns.started('agent-ai-tab', undefined, dispatchId);
-				return true;
+				return { accepted: true };
 			} catch (error) {
 				if (mode !== 'unknown') claim.notStarted();
 				throw error;
@@ -1673,7 +1673,7 @@ describe('active native AskUserQuestion -> wire -> worker -> request response', 
 		});
 		const scopeId = '11111111-1111-4111-8111-111111111111';
 		const callbacks: Partial<MessageHandlerCallbacks> = {};
-		const execute = vi.fn(async () => true);
+		const execute = vi.fn(async () => ({ accepted: true }));
 		callbacks.executeCommand = execute;
 		const sessions = [
 			{
@@ -1698,8 +1698,8 @@ describe('active native AskUserQuestion -> wire -> worker -> request response', 
 				registerCallbacks: (partial: Record<string, unknown>) => {
 					if (partial.listDesktopSessions)
 						callbacks.listDesktopSessions = partial.listDesktopSessions as never;
-					if (partial.getSessionHistory)
-						callbacks.getSessionHistory = partial.getSessionHistory as never;
+					if (partial.getStoredSessionHistory)
+						callbacks.getStoredSessionHistory = partial.getStoredSessionHistory as never;
 				},
 			} as never,
 			{

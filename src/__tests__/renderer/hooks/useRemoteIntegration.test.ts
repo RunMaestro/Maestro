@@ -178,6 +178,9 @@ describe('useRemoteIntegration', () => {
 	let onRemoteMessagePinCommandHandler:
 		| ((request: Record<string, unknown>, responseChannel: string) => void)
 		| undefined;
+	let onRemoteRefreshSessionHandler:
+		| ((request: Record<string, unknown>, responseChannel: string) => void)
+		| undefined;
 	let onRemoteDeleteMessageHandler:
 		| ((request: Record<string, unknown>, responseChannel: string) => void)
 		| undefined;
@@ -224,6 +227,9 @@ describe('useRemoteIntegration', () => {
 		| undefined;
 	let onRemoteSetQueueItemPausedHandler:
 		| ((sessionId: string, itemId: string, paused: boolean, responseChannel: string) => void)
+		| undefined;
+	let onRemoteReadTabHistoryHandler:
+		| Parameters<typeof window.maestro.process.onRemoteReadTabHistory>[0]
 		| undefined;
 	let onRemoteListQueueHandler:
 		| ((sessionId: string | undefined, responseChannel: string) => void)
@@ -329,6 +335,7 @@ describe('useRemoteIntegration', () => {
 		'sendRemoteRecallCommandResponse',
 		'sendRemoteMessagePinCommandResponse',
 		'sendRemoteDeleteMessageResponse',
+		'sendRemoteRefreshSessionResponse',
 		'sendRemoteSummarizeContextResponse',
 		'sendRemoteMergeContextResponse',
 		'sendRemoteTransferContextResponse',
@@ -420,6 +427,7 @@ describe('useRemoteIntegration', () => {
 		onRemoteDeleteMessage: captureSub<NonNullable<typeof onRemoteDeleteMessageHandler>>(
 			(h) => (onRemoteDeleteMessageHandler = h)
 		),
+		onRemoteRefreshSession: captureSub((h) => (onRemoteRefreshSessionHandler = h)),
 		onRemoteSummarizeContext: captureSub((h) => (contextOpHandlers.compact = h)),
 		onRemoteMergeContext: captureSub((h) => (contextOpHandlers.merge = h)),
 		onRemoteTransferContext: captureSub((h) => (contextOpHandlers.transfer = h)),
@@ -434,6 +442,7 @@ describe('useRemoteIntegration', () => {
 		onRemoteCrossAgentAsk: captureSub((h) => (onRemoteCrossAgentAskHandler = h)),
 		onRemoteAgentDelegation: captureSub((h) => (onRemoteAgentDelegationHandler = h)),
 		onRemoteEnqueueCommand: captureSub((h) => (onRemoteEnqueueCommandHandler = h)),
+		onRemoteReadTabHistory: captureSub((h) => (onRemoteReadTabHistoryHandler = h)),
 		onRemoteListQueue: captureSub((h) => (onRemoteListQueueHandler = h)),
 		onRemoteRemoveQueueItem: captureSub((h) => (onRemoteRemoveQueueItemHandler = h)),
 		onRemoteSteerQueueItem: captureSub((h) => (onRemoteSteerQueueItemHandler = h)),
@@ -513,6 +522,7 @@ describe('useRemoteIntegration', () => {
 		onRemoteCrossAgentAskHandler = undefined;
 		onRemoteAgentDelegationHandler = undefined;
 		onRemoteEnqueueCommandHandler = undefined;
+		onRemoteReadTabHistoryHandler = undefined;
 		onRemoteListQueueHandler = undefined;
 		onRemoteRemoveQueueItemHandler = undefined;
 		onRemoteSteerQueueItemHandler = undefined;
@@ -681,7 +691,9 @@ describe('useRemoteIntegration', () => {
 						true,
 						undefined,
 						'consult-first',
-						'receipt-1'
+						'receipt-1',
+						undefined,
+						'log-9'
 					);
 				});
 
@@ -692,6 +704,7 @@ describe('useRemoteIntegration', () => {
 							command: 'check with @Backend',
 							mentionRouting: 'consult-first',
 							receiptChannel: 'receipt-1',
+							ifLastMessageId: 'log-9',
 						}),
 					})
 				);
@@ -3642,6 +3655,30 @@ describe('useRemoteIntegration', () => {
 		});
 	});
 
+	describe('live transcript read (session show)', () => {
+		it('answers from the live store, including a turn that is still running', () => {
+			const tab = createMockTab({
+				id: 'tab-1',
+				state: 'busy',
+				agentSessionId: 'provider-1',
+				logs: [
+					{ id: 'log-1', timestamp: 100, source: 'ai', text: 'Which one?' },
+					{ id: 'log-2', timestamp: 200, source: 'user', text: 'The first' },
+				],
+			});
+			const session = createMockSession({ id: 'session-1', aiTabs: [tab] });
+			useSessionStore.setState({ sessions: [session] });
+			mountRemote({ sessions: [session] });
+
+			expect(onRemoteReadTabHistoryHandler?.('tab-1', { tail: 1 })).toMatchObject({
+				agentId: 'session-1',
+				agentSessionId: 'provider-1',
+				messages: [{ id: 'log-2', role: 'user', content: 'The first' }],
+				lastTimestamp: 200,
+			});
+			expect(onRemoteReadTabHistoryHandler?.('tab-elsewhere', {})).toBeNull();
+		});
+	});
 	describe('remote queue admin (queue list / remove / steer)', () => {
 		it('lists sessions with queued items and acks the snapshot', () => {
 			const tab = createMockTab({ id: 'tab-1', name: 'PR review' });
@@ -4326,6 +4363,28 @@ describe('useRemoteIntegration', () => {
 					error: expect.stringContaining('No agent missing.'),
 				})
 			);
+		});
+	});
+
+	describe('remote session refresh', () => {
+		it('answers a refresh of an unknown tab with a failure on its own channel', async () => {
+			renderHook(() => useRemoteIntegration(createDeps()));
+
+			act(() => {
+				onRemoteRefreshSessionHandler?.(
+					{ action: 'refresh', sessionId: 'missing', tabId: 'tab-1' },
+					'refresh-response'
+				);
+			});
+
+			const send = window.maestro.process.sendRemoteRefreshSessionResponse as ReturnType<
+				typeof vi.fn
+			>;
+			await vi.waitFor(() => expect(send).toHaveBeenCalled(), { interval: 5 });
+			expect(send).toHaveBeenCalledWith('refresh-response', {
+				success: false,
+				error: 'That tab is no longer open.',
+			});
 		});
 	});
 
