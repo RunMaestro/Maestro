@@ -1300,6 +1300,89 @@ describe('useMergeSessionWithSessions: Grok carry-over', () => {
 			expect(created).toMatchObject(settings);
 		});
 
+		describe('a tab whose messages the browser app has unloaded', () => {
+			const getDeferredContent = vi.fn();
+			const original = window.maestro.sessions.getDeferredContent;
+			beforeEach(() => {
+				getDeferredContent.mockReset();
+				window.maestro.sessions.getDeferredContent = getDeferredContent;
+			});
+			afterEach(() => {
+				window.maestro.sessions.getDeferredContent = original;
+			});
+			const unloaded = (session: Session): Session => ({
+				...session,
+				aiTabs: session.aiTabs.map((tab) => ({ ...tab, logs: [] })),
+				deferredContent: { tabIds: session.aiTabs.map((tab) => tab.id) },
+			});
+			const waitingInLogs = {
+				pendingMergedContext: 'User: UNLOADED_MESSAGE',
+				pendingContextInLogs: true,
+			};
+
+			it.each([
+				['source', 'grok-source', 'grok-tab'],
+				['target', 'target', 'target-tab'],
+			])('is loaded before the merge reads the %s', async (side, sessionId, tabId) => {
+				const source = grokSource(question('SOURCE_QUESTION'));
+				const other = target('claude-code', waitingInLogs);
+				const from = side === 'source' ? unloaded(source) : source;
+				seed(from, side === 'target' ? unloaded(other) : other);
+				getDeferredContent.mockResolvedValue({ logs: question('UNLOADED_MESSAGE') });
+				const { merge, created } = await mergeIntoNewAgent(from);
+
+				expect(merge?.success).toBe(true);
+				expect(getDeferredContent.mock.calls).toEqual([[sessionId, tabId, false]]);
+				const [tab] = created!.aiTabs;
+				const kept = side === 'source' ? 'TARGET_OWN_HISTORY' : 'SOURCE_QUESTION';
+				for (const text of ['UNLOADED_MESSAGE', kept]) {
+					expect([text, tab.pendingMergedContext!.split(text).length - 1]).toEqual([text, 1]);
+					expect(tab.logs.filter((log) => log.text === text)).toHaveLength(1);
+				}
+				// Loaded for the merge only: the unloaded agent stays as it was.
+				const stored = sessions.find((session) => session.id === sessionId)!;
+				expect(stored.aiTabs.find((item) => item.id === tabId)!.logs).toEqual([]);
+			});
+
+			it.each([
+				['the read fails', () => getDeferredContent.mockRejectedValue(new Error('disk'))],
+				['nothing comes back', () => getDeferredContent.mockResolvedValue({})],
+			])('stops the merge when %s', async (_name, answer) => {
+				const source = grokSource(question('SOURCE_QUESTION'));
+				seed(source, unloaded(target('claude-code', waitingInLogs)));
+				answer();
+				const { merge, created } = await mergeIntoNewAgent(source);
+
+				expect(merge).toEqual({
+					success: false,
+					error:
+						'The messages of Target could not be loaded, so nothing was merged. Open that agent and try again.',
+				});
+				expect(created).toBeUndefined();
+				expect(sessions).toHaveLength(2);
+			});
+
+			it('is loaded for a merge into an existing tab only when it is the source', async () => {
+				const source = unloaded(grokSource(question('SOURCE_QUESTION')));
+				seed(source, unloaded(target('claude-code')));
+				getDeferredContent.mockResolvedValue({ logs: question('UNLOADED_MESSAGE') });
+				await mergeIntoNewAgent(source, { ...intoNewAgent, createNewSession: false });
+
+				expect(getDeferredContent.mock.calls).toEqual([['grok-source', 'grok-tab', false]]);
+				expect(injectedTab().pendingMergedContext).toContain('UNLOADED_MESSAGE');
+			});
+
+			it('keeps a message that arrived after the older ones were unloaded', async () => {
+				const source = unloaded(grokSource(question('SOURCE_QUESTION')));
+				source.aiTabs[0].logs = [{ id: 's-2', timestamp: 6, source: 'ai', text: 'LIVE_MESSAGE' }];
+				seed(source, target('claude-code'));
+				getDeferredContent.mockResolvedValue({ logs: question('UNLOADED_MESSAGE') });
+				await mergeIntoNewAgent(source, { ...intoNewAgent, createNewSession: false });
+
+				expect(injectedTab().pendingMergedContext).toMatch(/UNLOADED_MESSAGE[^]*LIVE_MESSAGE/);
+			});
+		});
+
 		const withMode = (session: Session, mode: Partial<AITab>): Session => ({
 			...session,
 			aiTabs: session.aiTabs.map((tab) => ({ ...tab, ...mode })),
@@ -1322,6 +1405,19 @@ describe('useMergeSessionWithSessions: Grok carry-over', () => {
 				'read-only over standard',
 				{ permissionMode: 'standard' },
 				{ readOnlyMode: true },
+				'readonly',
+			],
+			// `tab read-only` sets only the older flag, and a turn obeys it over the mode.
+			[
+				'a full access source put into read-only',
+				{ permissionMode: 'full', readOnlyMode: true },
+				{ permissionMode: 'full' },
+				'readonly',
+			],
+			[
+				'a standard target put into read-only',
+				{ permissionMode: 'full' },
+				{ permissionMode: 'standard', readOnlyMode: true },
 				'readonly',
 			],
 			['a standard source', { permissionMode: 'standard' }, {}, 'standard'],

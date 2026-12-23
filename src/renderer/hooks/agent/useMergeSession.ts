@@ -53,6 +53,8 @@ import { getSessionDisplayName, recordAgentCreated } from '../../utils/sessionHe
 import { makeUniqueConversationName } from '../../utils/studioThreads';
 import { estimateTokensFromLogs } from '../../../shared/formatters';
 import { logger } from '../../utils/logger';
+import { captureException } from '../../utils/sentry';
+import { mergeDeferredLogs } from '../../../shared/deferredSessionContent';
 
 // Re-export types from the canonical store location
 export type { MergeState, TabMergeState } from '../../stores/operationStore';
@@ -112,6 +114,34 @@ function orderMergedLogs(
 		return combined;
 	}
 	return combined.sort((a, b) => a.timestamp - b.timestamp);
+}
+
+/**
+ * The agent with this tab's messages in place, or undefined when they cannot be
+ * read. The browser app unloads the messages of agents that are off screen, and a
+ * merge must not take such a tab for an empty one. The store is left as it is.
+ */
+async function withLoadedLogs(
+	session: Session,
+	tabId: string | undefined
+): Promise<Session | undefined> {
+	if (!tabId || !session.deferredContent?.tabIds.includes(tabId)) return session;
+	try {
+		const { logs } = await window.maestro.sessions.getDeferredContent(session.id, tabId, false);
+		return (
+			logs && {
+				...session,
+				aiTabs: session.aiTabs.map((tab) =>
+					tab.id === tabId ? { ...tab, logs: mergeDeferredLogs(logs, tab.logs) } : tab
+				),
+			}
+		);
+	} catch (error) {
+		captureException(error, {
+			extra: { operation: 'merge.loadDeferredContent', sessionId: session.id, tabId },
+		});
+		return undefined;
+	}
 }
 
 /**
@@ -265,10 +295,11 @@ type PermissionMode = ReturnType<typeof resolveTabPermissionMode>;
 /**
  * The stricter of the two merged tabs' permission modes. The new agent holds
  * both conversations, so it may do no more than either tab could. Never left
- * unset: that means Full Access.
+ * unset: that means Full Access. `tab read-only` sets `readOnlyMode` alone, and a
+ * turn obeys it over the mode, so it counts first here too.
  */
 function mergedPermissionMode(...tabs: AITab[]): PermissionMode {
-	const modes = tabs.map(resolveTabPermissionMode);
+	const modes = tabs.map((tab) => (tab.readOnlyMode ? 'readonly' : resolveTabPermissionMode(tab)));
 	if (modes.includes('readonly')) return 'readonly';
 	return modes.includes('standard') ? 'standard' : 'full';
 }
@@ -903,7 +934,7 @@ export function useMergeSessionWithSessions(
 	 */
 	const executeMerge = useCallback(
 		async (
-			sourceSession: Session,
+			requestedSource: Session,
 			sourceTabId: string,
 			targetSessionId: string,
 			targetTabId: string | undefined,
@@ -912,28 +943,41 @@ export function useMergeSessionWithSessions(
 		): Promise<MergeResult> => {
 			// PERF: Resolve sessions at event time so App need not subscribe to the
 			// full array (streaming rebuilds would otherwise wake the console shell).
-			const targetSession = getSessionById(targetSessionId);
-			if (!targetSession) {
+			const requestedTarget = getSessionById(targetSessionId);
+			if (!requestedTarget) {
 				return {
 					success: false,
 					error: `Target session not found: ${targetSessionId}`,
 				};
 			}
-			const sourceTab = sourceSession.aiTabs.find((t) => t.id === sourceTabId);
-			const targetTab = targetTabId
-				? targetSession.aiTabs.find((t) => t.id === targetTabId)
-				: getActiveTab(targetSession);
+			const mergedTargetTabId = targetTabId ?? getActiveTab(requestedTarget)?.id;
 			// Read live each time: a mode can change, or a tab close, while grooming runs.
 			const planNewAgent = () =>
 				planMergedAgent(
-					sourceSession,
-					getSessionAiTab(sourceSession.id, sourceTabId),
-					getSessionAiTab(targetSession.id, targetTab?.id)
+					requestedSource,
+					getSessionAiTab(requestedSource.id, sourceTabId),
+					getSessionAiTab(requestedTarget.id, mergedTargetTabId)
 				);
 			if (options.createNewSession) {
 				const plan = planNewAgent();
 				if ('blocker' in plan) return { success: false, error: plan.blocker };
 			}
+
+			// One at a time: each can be a large reply. A merge into an existing tab
+			// carries only the source's messages.
+			const sourceSession = await withLoadedLogs(requestedSource, sourceTabId);
+			const targetSession = options.createNewSession
+				? await withLoadedLogs(requestedTarget, mergedTargetTabId)
+				: requestedTarget;
+			if (!sourceSession || !targetSession) {
+				const unread = getSessionDisplayName(sourceSession ? requestedTarget : requestedSource);
+				return {
+					success: false,
+					error: `The messages of ${unread} could not be loaded, so nothing was merged. Open that agent and try again.`,
+				};
+			}
+			const sourceTab = sourceSession.aiTabs.find((t) => t.id === sourceTabId);
+			const targetTab = targetSession.aiTabs.find((t) => t.id === mergedTargetTabId);
 
 			// Execute the merge
 			const result = await baseHook.startMerge({

@@ -617,8 +617,10 @@ describe('tabs', () => {
 				const replaced = applyTabPatch(marked, { pendingMergedContext });
 				expect(replaced.ok && 'pendingContextInLogs' in replaced.value).toBe(false);
 			}
-			const starred = applyTabPatch(marked, { starred: true });
-			expect(starred.ok && starred.value.pendingContextInLogs).toBe(true);
+			for (const patch of [{ starred: true }, { pendingMergedContext: 'old' }]) {
+				const same = applyTabPatch(marked, patch);
+				expect(same.ok && same.value.pendingContextInLogs).toBe(true);
+			}
 		});
 
 		it("adopts a provider session and drops the old one's binding", () => {
