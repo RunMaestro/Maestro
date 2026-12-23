@@ -3,6 +3,7 @@ import { Bot, User, Zap, MessagesSquare } from 'lucide-react';
 import type { Theme, HistoryEntryType } from '../../types';
 import { CUE_COLOR } from '../../../shared/cue-pipeline-types';
 import { AGENT_COLOR } from '../../../shared/crossAgentTypes';
+import { readableTextOn, transparentize } from '../../../shared/colorContrast';
 
 // Double checkmark SVG component for validated entries
 export const DoubleCheck = ({
@@ -56,32 +57,38 @@ export { AGENT_COLOR };
  * Tinted pill scheme from one hex color: faint fill, full-strength text, and a
  * border between the two. Every history type pill (AI and group chat) uses it.
  */
-export const tintedPillColors = (color: string) => ({
-	bg: color + '20',
-	text: color,
-	border: color + '40',
-});
+export const tintedPillColors = (color: string, surface?: string) => {
+	const bg = surface ? transparentize(color, surface, 0x20 / 255) : color + '20';
+	return {
+		bg,
+		text: surface ? readableTextOn(color, [bg]) : color,
+		border: color + '40',
+	};
+};
 
-/** Get pill color scheme based on entry type */
+// A row selection or hover must not change the contrast of its type label.
+// Share the opaque fills across the filters, virtualized rows and detail modal.
+const historyPills = new WeakMap<
+	Theme['colors'],
+	Record<HistoryEntryType, ReturnType<typeof tintedPillColors>>
+>();
+
 export const getPillColor = (type: HistoryEntryType, theme: Theme) => {
-	switch (type) {
-		case 'AUTO':
-			return tintedPillColors(theme.colors.warning);
-		case 'USER':
-			return tintedPillColors(theme.colors.accent);
-		case 'CUE':
-			return tintedPillColors(CUE_COLOR);
-		case 'AGENT':
-			return tintedPillColors(AGENT_COLOR);
-		case 'RELAY':
-			return tintedPillColors(theme.colors.accent);
-		default:
-			return {
-				bg: theme.colors.bgActivity,
-				text: theme.colors.textDim,
-				border: theme.colors.border,
-			};
+	const { colors } = theme;
+	let pills = historyPills.get(colors);
+	if (!pills) {
+		const pill = (tint: string) => tintedPillColors(tint, colors.bgSidebar);
+		const accent = pill(colors.accent);
+		pills = {
+			USER: accent,
+			RELAY: accent,
+			AUTO: pill(colors.warning),
+			CUE: pill(CUE_COLOR),
+			AGENT: pill(AGENT_COLOR),
+		};
+		historyPills.set(colors, pills);
 	}
+	return pills[type] ?? { bg: colors.bgActivity, text: colors.textDim, border: colors.border };
 };
 
 /** Get icon component for entry type */

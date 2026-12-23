@@ -154,10 +154,9 @@ export const HistoryFilterToggle = memo(function HistoryFilterToggle({
 				return (
 					<button
 						key={type}
+						aria-pressed={isActive}
 						onClick={() => onToggleFilter(type)}
-						className={`flex items-center gap-1.5 py-1.5 rounded-full font-bold whitespace-nowrap transition-all ${type === 'RELAY' ? '' : 'uppercase'} ${
-							isActive ? 'opacity-100' : 'opacity-40'
-						}`}
+						className={`flex items-center gap-1.5 py-1.5 rounded-full font-bold whitespace-nowrap transition-colors motion-reduce:transition-none ${type === 'RELAY' ? '' : 'uppercase'}`}
 						style={{
 							...PILL_TYPE_STYLE,
 							fontSize: `${density.fontRem}rem`,
@@ -165,7 +164,7 @@ export const HistoryFilterToggle = memo(function HistoryFilterToggle({
 							paddingRight: `${density.padXRem}rem`,
 							backgroundColor: isActive ? colors.bg : 'transparent',
 							color: isActive ? colors.text : theme.colors.textDim,
-							border: `1px solid ${isActive ? colors.border : theme.colors.border}`,
+							border: isActive ? `1px solid ${colors.border}` : '1px dashed currentColor',
 						}}
 					>
 						{density.icon && <Icon className="w-3 h-3" />}

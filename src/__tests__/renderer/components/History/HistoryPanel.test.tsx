@@ -1,6 +1,8 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { createRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { HistoryFilterToggle } from '../../../../renderer/components/History/HistoryFilterToggle';
+import { getPillColor } from '../../../../renderer/components/History/historyConstants';
 import {
 	HistoryPanel,
 	type HistoryPanelHandle,
@@ -9,6 +11,9 @@ import { usePeerMirrorStore } from '../../../../renderer/stores/peerMirrorStore'
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import type { HistoryEntry } from '../../../../renderer/types';
+import { AA_CONTRAST, contrastRatio, hexToRgb } from '../../../../shared/colorContrast';
+import { ALL_HISTORY_ENTRY_TYPES } from '../../../../shared/history';
+import { THEMES } from '../../../../shared/themes';
 import {
 	createMirroredPeer,
 	replacePeerAgents,
@@ -17,6 +22,35 @@ import { resetStores } from '../../../helpers';
 import { createMockSession } from '../../../helpers/mockSession';
 import { createMockAITab } from '../../../helpers/mockTab';
 import { mockTheme } from '../../../helpers/mockTheme';
+
+describe('History type filters', () => {
+	afterEach(cleanup);
+
+	it('keeps every entry type readable on its own fill even over a selected row', () => {
+		for (const theme of Object.values(THEMES)) {
+			for (const type of ALL_HISTORY_ENTRY_TYPES) {
+				const { bg, text } = getPillColor(type, theme);
+				const label = `${theme.id} ${type}`;
+				// contrastRatio treats unparseable colors as passing, including alpha hex.
+				expect(hexToRgb(bg), label).not.toBeNull();
+				expect(hexToRgb(text), label).not.toBeNull();
+				expect(contrastRatio(text, bg), label).toBeGreaterThanOrEqual(AA_CONTRAST);
+			}
+		}
+	});
+
+	it('reports an excluded type as unpressed and lets the user restore it', () => {
+		const onToggleFilter = vi.fn();
+		const props = { theme: mockTheme, onToggleFilter };
+		const { getByRole, rerender } = render(
+			<HistoryFilterToggle {...props} activeFilters={new Set(['USER'])} />
+		);
+		fireEvent.click(getByRole('button', { name: 'AGENT', pressed: false }));
+		expect(onToggleFilter).toHaveBeenCalledWith('AGENT');
+		rerender(<HistoryFilterToggle {...props} activeFilters={new Set(['USER', 'AGENT'])} />);
+		expect(getByRole('button', { name: 'AGENT', pressed: true })).toBeEnabled();
+	});
+});
 
 describe('hosted History navigation', () => {
 	const originalMaestro = window.maestro;
