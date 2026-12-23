@@ -1530,6 +1530,26 @@ describe('useAppRemoteEventListeners - Session config allowlist', () => {
 			expect(updated.aiTabs[0].logs).toBe(sessions[0].aiTabs[0].logs);
 		});
 
+		it.each([
+			['new', undefined],
+			['old', true],
+		])('a merged context patched to "%s" leaves its in-logs mark %s', async (context, mark) => {
+			const sessions = [twoTabSession()];
+			sessions[0].aiTabs[1] = {
+				...sessions[0].aiTabs[1],
+				pendingMergedContext: 'old',
+				pendingContextInLogs: true,
+			};
+			const { setSessions } = setup(sessions);
+
+			dispatchPatch('session-1', { tabId: 'tab-2', pendingMergedContext: context });
+			await flush();
+
+			const [updated] = applyUpdate(setSessions, sessions);
+			expect(updated.aiTabs[1].pendingMergedContext).toBe(context);
+			expect(updated.aiTabs[1].pendingContextInLogs).toBe(mark);
+		});
+
 		it("adopts the provider session a wizard that ran elsewhere hands the tab, dropping the old one's binding", async () => {
 			const sessions = [twoTabSession()];
 			sessions[0].aiTabs[1] = {

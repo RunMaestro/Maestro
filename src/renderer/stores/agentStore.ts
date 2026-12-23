@@ -53,6 +53,7 @@ import {
 	selectSessionById,
 	consumePendingProviderHandoff,
 	peekPendingProviderHandoff,
+	restorePendingMergedContext,
 	restorePendingProviderHandoff,
 	takePendingMergedContext,
 	takePendingProviderHandoff,
@@ -690,6 +691,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 		let synopsisBeforeCommand: Session['pendingAICommandForSynopsis'];
 		let commandSynopsisWritten = false;
 		let claimedProviderHandoff: NonNullable<AITab['pendingProviderHandoff']> | undefined;
+		let takenMergedContext: string | undefined;
 		let managedProviderHandoff: NonNullable<AITab['pendingProviderHandoff']> | undefined;
 		const plainQueueKey =
 			managedQueue && !item.crossAgentMention ? item.pendingAdmissionId : undefined;
@@ -805,7 +807,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					effectivePrompt = peeked.prompt;
 					managedProviderHandoff = peeked.claimed;
 				} else {
-					const mergedPrompt = takePendingMergedContext(
+					const merged = takePendingMergedContext(
 						sessionId,
 						targetTab.id,
 						prependNewSessionMessageOnFirstTurn(
@@ -814,11 +816,12 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 							tabAgentSessionId
 						)
 					);
+					takenMergedContext = merged.taken;
 					const handoffResult = takePendingProviderHandoff(
 						sessionId,
 						targetTab.id,
 						session.toolType,
-						mergedPrompt
+						merged.prompt
 					);
 					claimedProviderHandoff = handoffResult.claimed;
 					effectivePrompt = appendAgentNotes(
@@ -853,6 +856,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 
 				if (deps.isCancelled?.()) {
 					restorePendingProviderHandoff(sessionId, targetTab.id, claimedProviderHandoff);
+					restorePendingMergedContext(sessionId, targetTab.id, takenMergedContext);
 					updateSessionWith(sessionId, (s) => applyQueuedItemRelease(s, targetTab.id));
 					return false;
 				}
@@ -1220,6 +1224,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 			}
 
 			restorePendingProviderHandoff(sessionId, targetTab.id, claimedProviderHandoff);
+			restorePendingMergedContext(sessionId, targetTab.id, takenMergedContext);
 
 			// This is the ONE owner of dispatch-failure recovery. It used to only do
 			// the bookkeeping half (idle the tab, write an error frame) and leave the

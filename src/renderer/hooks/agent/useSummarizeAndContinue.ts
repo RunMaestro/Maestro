@@ -276,7 +276,7 @@ export function useSummarizeAndContinue(): UseSummarizeAndContinueResult {
 						fields: {
 							logs: summarizeResult.summarizedLogs,
 							saveToHistory: sourceTab.saveToHistory,
-							...(pendingMergedContext ? { pendingMergedContext } : {}),
+							...(pendingMergedContext ? { pendingMergedContext, pendingContextInLogs: true } : {}),
 						},
 						...(options.background ? { background: true } : {}),
 					});
@@ -301,7 +301,9 @@ export function useSummarizeAndContinue(): UseSummarizeAndContinueResult {
 						? {
 								...tabResult.session,
 								aiTabs: tabResult.session.aiTabs.map((tab) =>
-									tab.id === newTabId ? { ...tab, pendingMergedContext } : tab
+									tab.id === newTabId
+										? { ...tab, pendingMergedContext, pendingContextInLogs: true }
+										: tab
 								),
 							}
 						: tabResult.session;

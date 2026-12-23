@@ -33,15 +33,28 @@ import {
 import { extractTabContext, formatLogsForContextInjection } from '../../utils/contextExtractor';
 import { resolveContextWindow } from '../../utils/contextWindowPrecedence';
 import { getContextWindowForAgent } from '../../../shared/agentConstants';
-import { getAgentDisplayName } from '../../../shared/agentMetadata';
+import {
+	getAgentDisplayName,
+	getPermissionModeLabel,
+	hasStandardApprovalChannel,
+	resolveTabPermissionMode,
+} from '../../../shared/agentMetadata';
+import { resolveHarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
+import { hasCapability } from '../../../shared/maestro-lib/providers/capabilities';
+import { buildDuplicateAgentInput } from '../../../shared/newAgentRecord';
 import { createMergedSession, getActiveTab } from '../../utils/tabHelpers';
+import { permissionModeFields } from '../../utils/tabHelpers/focusFields';
 import { generateId } from '../../utils/ids';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { useOperationStore, selectIsAnyMerging } from '../../stores/operationStore';
 import type { MergeState, TabMergeState } from '../../stores/operationStore';
-import { getSessionById } from '../../stores/sessionStore';
+import { getSessionAiTab, getSessionById, useSessionStore } from '../../stores/sessionStore';
 import { getSessionDisplayName, recordAgentCreated } from '../../utils/sessionHelpers';
+import { makeUniqueConversationName } from '../../utils/studioThreads';
 import { estimateTokensFromLogs } from '../../../shared/formatters';
 import { logger } from '../../utils/logger';
+import { captureException } from '../../utils/sentry';
+import { mergeDeferredLogs } from '../../../shared/deferredSessionContent';
 
 // Re-export types from the canonical store location
 export type { MergeState, TabMergeState } from '../../stores/operationStore';
@@ -58,6 +71,11 @@ const MAX_CONTEXT_TOKENS_WARNING = 100000;
  */
 const MERGE_CONTEXT_WINDOW_SHARE = 0.5;
 
+interface MergeContextBudget {
+	maxTokens: number;
+	windowKnown: boolean;
+}
+
 /**
  * Token budget for context injected into a target tab. Uses the same window
  * ranking as the header gauge (model marker, user-edited, provider-reported,
@@ -65,10 +83,7 @@ const MERGE_CONTEXT_WINDOW_SHARE = 0.5;
  * selected model reports one) gets the conservative fixed bound, never a
  * figure derived from cumulative usage totals.
  */
-function resolveMergeContextBudget(
-	targetSession: Session,
-	targetTab: AITab
-): { maxTokens: number; windowKnown: boolean } {
+function resolveMergeContextBudget(targetSession: Session, targetTab: AITab): MergeContextBudget {
 	const { window } = resolveContextWindow({
 		customModel: targetTab.customModel ?? targetSession.customModel,
 		customContextWindow: targetSession.customContextWindow,
@@ -102,32 +117,248 @@ function orderMergedLogs(
 }
 
 /**
- * Identity a merged agent inherits from its source: the provider account
- * (custom env such as GROK_HOME), host, binary, model and working directory.
- * Without it a merged Grok agent would run under the process-global account
- * or locally instead of on the source's SSH remote.
+ * The agent with this tab's messages in place, or undefined when they cannot be
+ * read. The browser app unloads the messages of agents that are off screen, and a
+ * merge must not take such a tab for an empty one. The store is left as it is.
+ */
+async function withLoadedLogs(
+	session: Session,
+	tabId: string | undefined
+): Promise<Session | undefined> {
+	if (!tabId || !session.deferredContent?.tabIds.includes(tabId)) return session;
+	try {
+		const { logs } = await window.maestro.sessions.getDeferredContent(session.id, tabId, false);
+		return (
+			logs && {
+				...session,
+				aiTabs: session.aiTabs.map((tab) =>
+					tab.id === tabId ? { ...tab, logs: mergeDeferredLogs(logs, tab.logs) } : tab
+				),
+			}
+		);
+	} catch (error) {
+		captureException(error, {
+			extra: { operation: 'merge.loadDeferredContent', sessionId: session.id, tabId },
+		});
+		return undefined;
+	}
+}
+
+/**
+ * The context still waiting on a tab (a background merge, Send to Agent), as the
+ * entry its next message would add. None when the tab's logs already show it.
+ */
+function waitingContextEntry(tab: AITab | undefined): LogEntry | undefined {
+	if (!tab?.pendingMergedContext || tab.pendingContextInLogs) return undefined;
+	return {
+		id: generateId(),
+		timestamp: tab.logs[tab.logs.length - 1]?.timestamp ?? Date.now(),
+		source: 'user',
+		text: tab.pendingMergedContext,
+	};
+}
+
+/** The tab with its waiting context as the last entry, so a merge carries that too. */
+function withWaitingContext<T extends AITab | undefined>(tab: T): T {
+	const waiting = waitingContextEntry(tab);
+	return tab && waiting ? { ...tab, logs: [...tab.logs, waiting] } : tab;
+}
+
+/**
+ * Split a budget between two texts: each gets half plus whatever the other
+ * leaves unused, so a long one cannot push the other out.
+ */
+function shareBudget(maxTokens: number, firstSize: number, secondSize: number): [number, number] {
+	const half = Math.floor(maxTokens / 2);
+	return [Math.max(half, maxTokens - secondSize), Math.max(half, maxTokens - firstSize)];
+}
+
+/** One side of a merge. `waiting` is context its tab has not sent yet. */
+interface MergeSide {
+	session: Session;
+	logs: LogEntry[];
+	waiting?: LogEntry;
+}
+
+function formatSide(session: Session, logs: LogEntry[], maxTokens?: number) {
+	return formatLogsForContextInjection(logs, { sourceAgentType: session.toolType, maxTokens });
+}
+
+/**
+ * One agent's conversation as context for another agent's prompt, or undefined
+ * when nothing in it can be carried. Order, tools vs prose, notices, reasoning
+ * visibility, images and the budget are the shared formatter's job.
+ */
+function describeAgentContext(
+	{ session, logs, waiting }: MergeSide,
+	budget: MergeContextBudget
+): string | undefined {
+	const waitingLogs = waiting ? [waiting] : [];
+	const [logsBudget, waitingBudget] = shareBudget(
+		budget.maxTokens,
+		formatSide(session, logs).estimatedTokens,
+		formatSide(session, waitingLogs).estimatedTokens
+	);
+	const injected = formatSide(session, logs, logsBudget);
+	const text = [injected.text, formatSide(session, waitingLogs, waitingBudget).text]
+		.filter(Boolean)
+		.join('\n\n');
+	if (!text) return undefined;
+
+	const disclosures: string[] = [];
+	if (injected.omittedForBudget > 0) {
+		disclosures.push(
+			budget.windowKnown
+				? `Earlier entries were left out to fit this agent's context window.`
+				: `Earlier entries were left out to fit a conservative bound; this agent's context window is unknown.`
+		);
+	}
+	if (injected.omittedImages > 0) {
+		disclosures.push(`${injected.omittedImages} image attachment(s) were not carried over.`);
+	}
+	// Provider and working directory let the target read relative paths
+	// and tool evidence correctly. No account identifiers are included.
+	const header = `Additional context from another agent (${getSessionDisplayName(session)}; ${getAgentDisplayName(
+		session.toolType
+	)}; working directory ${session.cwd || session.projectRoot}):`;
+	return [header, ...disclosures, text].join('\n\n');
+}
+
+/**
+ * What a new merged agent is told about the two conversations. Its tab shows
+ * them, but its provider session starts empty, so this goes with the agent's
+ * first message. The two sides share the budget (`shareBudget()`).
+ *
+ * `groomedLogs` is the one summary grooming made of both sides, when it ran.
+ */
+function describeMergedContext(
+	source: MergeSide,
+	target: MergeSide,
+	groomedLogs: LogEntry[] | undefined,
+	budget: MergeContextBudget
+): string | undefined {
+	if (groomedLogs) {
+		const grokSide = [source, target].find(({ session }) => session.toolType === 'grok');
+		const { text } = formatLogsForContextInjection(groomedLogs, {
+			sourceAgentType: grokSide?.session.toolType,
+			maxTokens: budget.maxTokens,
+		});
+		const names = [source, target].map(({ session }) => getSessionDisplayName(session));
+		return text ? `Additional context merged from ${names.join(' and ')}:\n\n${text}` : undefined;
+	}
+
+	const sizeOf = ({ session, logs, waiting }: MergeSide) =>
+		formatSide(session, waiting ? [...logs, waiting] : logs).estimatedTokens;
+	const [sourceBudget, targetBudget] = shareBudget(
+		budget.maxTokens,
+		sizeOf(source),
+		sizeOf(target)
+	);
+	const parts = [
+		describeAgentContext(source, { ...budget, maxTokens: sourceBudget }),
+		describeAgentContext(target, { ...budget, maxTokens: targetBudget }),
+	].filter(Boolean);
+	return parts.length > 0 ? parts.join('\n\n') : undefined;
+}
+
+/**
+ * What a merged agent inherits from its source: the settings a duplicate gets
+ * (`buildDuplicateAgentInput()`), plus the exact host and directory the source
+ * runs in. Without them a merged Grok agent would run under the process-global
+ * account, or locally instead of on the source's SSH remote.
  */
 function mergedSessionIdentity(source: Session): Partial<Session> {
-	const identity: Partial<Session> = { cwd: source.cwd };
-	const keys = [
-		'customPath',
-		'customArgs',
-		'customEnvVars',
-		'customModel',
-		'customEffort',
-		'cyberAccessProgram',
-		'customContextWindow',
-		'contextWindowSource',
-		'sshRemoteId',
-		'sessionSshRemoteConfig',
-		'additionalDirectories',
-	] as const;
-	for (const key of keys) {
-		if (source[key] !== undefined) {
-			(identity as Record<string, unknown>)[key] = source[key];
-		}
+	const {
+		name: _name,
+		toolType: _toolType,
+		cwd: _cwd,
+		groupId: _groupId,
+		sessionSshRemoteConfig: _sshConfig,
+		...settings
+	} = buildDuplicateAgentInput(source);
+	return {
+		...settings,
+		cyberAccessProgram: source.cyberAccessProgram,
+		cwd: source.cwd,
+		contextWindowSource: source.contextWindowSource,
+		sshRemoteId: source.sshRemoteId,
+		sessionSshRemoteConfig: source.sessionSshRemoteConfig,
+		isGitRepo: source.isGitRepo,
+		gitBranches: source.gitBranches,
+		gitTags: source.gitTags,
+		gitRefsCacheTime: source.gitRefsCacheTime,
+	};
+}
+
+type PermissionMode = ReturnType<typeof resolveTabPermissionMode>;
+
+/**
+ * The stricter of the two merged tabs' permission modes. The new agent holds
+ * both conversations, so it may do no more than either tab could. Never left
+ * unset: that means Full Access. `tab read-only` sets `readOnlyMode` alone, and a
+ * turn obeys it over the mode, so it counts first here too.
+ */
+function mergedPermissionMode(...tabs: AITab[]): PermissionMode {
+	const modes = tabs.map((tab) => (tab.readOnlyMode ? 'readonly' : resolveTabPermissionMode(tab)));
+	if (modes.includes('readonly')) return 'readonly';
+	return modes.includes('standard') ? 'standard' : 'full';
+}
+
+/**
+ * Whether an agent with the source's provider and settings can run in this mode:
+ * the composer's rule, plus the Standard launches `handle-spawn` refuses over SSH.
+ */
+function canRunIn(mode: PermissionMode, source: Session): boolean {
+	if (mode === 'full') return true;
+	if (mode === 'readonly') return hasCapability(source.toolType, 'supportsReadOnlyMode');
+	const sshEnabled = source.sessionSshRemoteConfig?.enabled === true;
+	if (
+		sshEnabled &&
+		(source.toolType === 'claude-code' || resolveHarnessControlMode(source) === 'native')
+	) {
+		return false;
 	}
-	return identity;
+	return (
+		hasCapability(source.toolType, 'supportsStandardPermissionMode') &&
+		hasStandardApprovalChannel({
+			toolType: source.toolType,
+			harnessControlMode: source.harnessControlMode,
+			codexTransport: source.codexTransport,
+			opencodeServer: useSettingsStore.getState().encoreFeatures.opencodeServer === true,
+			sshEnabled,
+		})
+	);
+}
+
+/**
+ * The permission mode a new agent made from this source runs in, or why none can
+ * be made. An agent on a paired host has no SSH remote of its own, so a new agent
+ * would run on this machine, in a directory that only exists on the host. A tab
+ * that is gone cannot say what it was allowed to do. And a provider that lacks the
+ * merged tabs' mode would run with more access than they had.
+ */
+function planMergedAgent(
+	source: Session,
+	sourceTab: AITab | undefined,
+	targetTab: AITab | undefined
+): { permissionMode: PermissionMode } | { blocker: string } {
+	if (source.liftedTo && !source.sessionSshRemoteConfig?.enabled) {
+		return {
+			blocker: `${getSessionDisplayName(source)} runs on a paired host, so its tabs cannot be merged into a new agent. Merge into an existing tab instead.`,
+		};
+	}
+	if (!sourceTab || !targetTab) {
+		return {
+			blocker:
+				'One of the merged tabs is no longer open, so no agent was created. Reopen it and merge again.',
+		};
+	}
+	const permissionMode = mergedPermissionMode(sourceTab, targetTab);
+	return canRunIn(permissionMode, source)
+		? { permissionMode }
+		: {
+				blocker: `${getAgentDisplayName(source.toolType)} has no ${getPermissionModeLabel(permissionMode)} mode for this agent, so a new agent could not keep the merged tabs' permissions. Change their permission mode, or merge into an existing tab instead.`,
+			};
 }
 
 /**
@@ -347,15 +578,17 @@ export function useMergeSession(activeTabId?: string): UseMergeSessionResult {
 
 		try {
 			// Step 1: Validate inputs and get tabs
-			const sourceTab = sourceSession.aiTabs.find((t) => t.id === sourceTabId);
+			const sourceTab = withWaitingContext(sourceSession.aiTabs.find((t) => t.id === sourceTabId));
 			if (!sourceTab) {
 				throw new Error('Source tab not found');
 			}
 
 			const resolvedTargetTabId = targetTabId ?? getActiveTab(targetSession)?.id;
-			const targetTab = resolvedTargetTabId
-				? targetSession.aiTabs.find((t) => t.id === resolvedTargetTabId)
-				: getActiveTab(targetSession);
+			const targetTab = withWaitingContext(
+				resolvedTargetTabId
+					? targetSession.aiTabs.find((t) => t.id === resolvedTargetTabId)
+					: getActiveTab(targetSession)
+			);
 			if (!targetTab) {
 				throw new Error('Target tab not found');
 			}
@@ -620,6 +853,8 @@ export function useMergeSession(activeTabId?: string): UseMergeSessionResult {
  * Information passed to onSessionCreated callback
  */
 export interface MergeSessionCreatedInfo {
+	/** The tab the merge started from, whose merge state is now finished. */
+	sourceTabId: string;
 	sessionId: string;
 	sessionName: string;
 	sourceSessionName?: string;
@@ -699,7 +934,7 @@ export function useMergeSessionWithSessions(
 	 */
 	const executeMerge = useCallback(
 		async (
-			sourceSession: Session,
+			requestedSource: Session,
 			sourceTabId: string,
 			targetSessionId: string,
 			targetTabId: string | undefined,
@@ -708,13 +943,42 @@ export function useMergeSessionWithSessions(
 		): Promise<MergeResult> => {
 			// PERF: Resolve sessions at event time so App need not subscribe to the
 			// full array (streaming rebuilds would otherwise wake the console shell).
-			const targetSession = getSessionById(targetSessionId);
-			if (!targetSession) {
+			const requestedTarget = getSessionById(targetSessionId);
+			if (!requestedTarget) {
 				return {
 					success: false,
 					error: `Target session not found: ${targetSessionId}`,
 				};
 			}
+			const mergedTargetTabId = targetTabId ?? getActiveTab(requestedTarget)?.id;
+			// Read live each time: a mode can change, or a tab close, while grooming runs.
+			const planNewAgent = () =>
+				planMergedAgent(
+					requestedSource,
+					getSessionAiTab(requestedSource.id, sourceTabId),
+					getSessionAiTab(requestedTarget.id, mergedTargetTabId)
+				);
+			if (options.createNewSession) {
+				const plan = planNewAgent();
+				if ('blocker' in plan) return { success: false, error: plan.blocker };
+			}
+
+			// One at a time: each can be a large reply. A merge into an existing tab
+			// carries only the source's messages.
+			const sourceSession = await withLoadedLogs(requestedSource, sourceTabId);
+			const targetSession = options.createNewSession
+				? await withLoadedLogs(requestedTarget, mergedTargetTabId)
+				: requestedTarget;
+			if (!sourceSession || !targetSession) {
+				const unread = getSessionDisplayName(sourceSession ? requestedTarget : requestedSource);
+				return {
+					success: false,
+					error: `The messages of ${unread} could not be loaded, so nothing was merged. Open that agent and try again.`,
+				};
+			}
+			const sourceTab = sourceSession.aiTabs.find((t) => t.id === sourceTabId);
+			const targetTab = targetSession.aiTabs.find((t) => t.id === mergedTargetTabId);
+
 			// Execute the merge
 			const result = await baseHook.startMerge({
 				sourceSession,
@@ -730,19 +994,25 @@ export function useMergeSessionWithSessions(
 					// The createMergedSession in startMerge only creates the session object,
 					// we need to spawn the agent process and add it to state
 
-					// Get the source tab for merged logs
-					const sourceTab = sourceSession.aiTabs.find((t) => t.id === sourceTabId);
-					const targetTab = targetTabId
-						? targetSession.aiTabs.find((t) => t.id === targetTabId)
-						: getActiveTab(targetSession);
-
 					if (sourceTab && targetTab) {
-						// Create merged session with proper initialization
-						const mergedName = generateMergedSessionName(
-							sourceSession,
-							sourceTab,
-							targetSession,
-							targetTab
+						const plan = planNewAgent();
+						if ('blocker' in plan) {
+							// startMerge already recorded a finished merge for an agent that will not exist.
+							const refused: MergeResult = { success: false, error: plan.blocker };
+							useOperationStore.getState().updateMergeTabState(sourceTabId, {
+								state: 'error',
+								progress: null,
+								result: refused,
+								error: plan.blocker,
+							});
+							return refused;
+						}
+
+						// Create merged session with proper initialization. Agent names are
+						// unique, so a second merge of the same pair gets a number.
+						const mergedName = makeUniqueConversationName(
+							useSessionStore.getState().sessions,
+							generateMergedSessionName(sourceSession, sourceTab, targetSession, targetTab)
 						);
 
 						// The logs startMerge produced: the groomed output when grooming
@@ -751,10 +1021,16 @@ export function useMergeSessionWithSessions(
 						const mergedLogs =
 							result.mergedLogs ??
 							orderMergedLogs(
-								extractTabContext(sourceTab, getSessionDisplayName(sourceSession), sourceSession)
-									.logs,
-								extractTabContext(targetTab, getSessionDisplayName(targetSession), targetSession)
-									.logs,
+								extractTabContext(
+									withWaitingContext(sourceTab),
+									getSessionDisplayName(sourceSession),
+									sourceSession
+								).logs,
+								extractTabContext(
+									withWaitingContext(targetTab),
+									getSessionDisplayName(targetSession),
+									targetSession
+								).logs,
 								options.preserveTimestamps
 							);
 
@@ -768,7 +1044,32 @@ export function useMergeSessionWithSessions(
 						const newSession: Session = {
 							...createdSession,
 							...mergedSessionIdentity(sourceSession),
+							aiTabs: createdSession.aiTabs.map((tab) => ({
+								...tab,
+								...permissionModeFields(plan.permissionMode),
+							})),
 						};
+						const pendingMergedContext = describeMergedContext(
+							{
+								session: sourceSession,
+								logs: sourceTab.logs,
+								waiting: waitingContextEntry(sourceTab),
+							},
+							{
+								session: targetSession,
+								logs: targetTab.logs,
+								waiting: waitingContextEntry(targetTab),
+							},
+							result.groomed ? mergedLogs : undefined,
+							resolveMergeContextBudget(newSession, newSession.aiTabs[0])
+						);
+						if (pendingMergedContext) {
+							newSession.aiTabs = newSession.aiTabs.map((tab) => ({
+								...tab,
+								pendingMergedContext,
+								pendingContextInLogs: true,
+							}));
+						}
 
 						// Add new session to state
 						setSessions((prev) => [...prev, newSession]);
@@ -801,6 +1102,7 @@ export function useMergeSessionWithSessions(
 						if (onSessionCreated) {
 							onSessionCreated(
 								{
+									sourceTabId,
 									sessionId: newSession.id,
 									sessionName: mergedName,
 									sourceSessionName: result.sourceSessionName,
@@ -828,7 +1130,6 @@ export function useMergeSessionWithSessions(
 					// the source alone, so its output is injected (and only then is it
 					// called cleaned). Otherwise result.mergedLogs holds both sides, so
 					// the source tab's own logs are injected.
-					const sourceTab = sourceSession.aiTabs.find((t) => t.id === sourceTabId);
 					const injectGroomed = result.groomed === true && result.mergedLogs !== undefined;
 					const logsToInject = injectGroomed ? result.mergedLogs! : (sourceTab?.logs ?? []);
 					const injectTargetTab = targetSession.aiTabs.find((t) => t.id === result.targetTabId);
@@ -836,35 +1137,15 @@ export function useMergeSessionWithSessions(
 						? resolveMergeContextBudget(targetSession, injectTargetTab)
 						: { maxTokens: MAX_CONTEXT_TOKENS_WARNING, windowKnown: false };
 
-					// Order, tools vs prose, notices, reasoning visibility, images and
-					// the budget are the shared formatter's job, not an inline map.
-					const injected = formatLogsForContextInjection(logsToInject, {
-						sourceAgentType: sourceSession.toolType,
-						maxTokens: budget.maxTokens,
-					});
-
 					const sourceName = getSessionDisplayName(sourceSession);
-					const disclosures: string[] = [];
-					if (injected.omittedForBudget > 0) {
-						disclosures.push(
-							budget.windowKnown
-								? `Earlier entries were left out to fit this agent's context window.`
-								: `Earlier entries were left out to fit a conservative bound; this agent's context window is unknown.`
-						);
-					}
-					if (injected.omittedImages > 0) {
-						disclosures.push(
-							`${injected.omittedImages} image attachment(s) were not carried over.`
-						);
-					}
-					// Provider and working directory let the target read relative paths
-					// and tool evidence correctly. No account identifiers are included.
-					const header = `Additional context from another agent (${sourceName}; ${getAgentDisplayName(
-						sourceSession.toolType
-					)}; working directory ${sourceSession.cwd || sourceSession.projectRoot}):`;
-					const formattedMergedContext = injected.text
-						? [header, ...disclosures, injected.text].join('\n\n')
-						: undefined;
+					const formattedMergedContext = describeAgentContext(
+						{
+							session: sourceSession,
+							logs: logsToInject,
+							waiting: injectGroomed ? undefined : waitingContextEntry(sourceTab),
+						},
+						budget
+					);
 
 					// Create a log entry to show the context was merged
 					const mergeLogEntry: LogEntry = {
@@ -892,6 +1173,7 @@ export function useMergeSessionWithSessions(
 										...tab,
 										logs: [...tab.logs, mergeLogEntry],
 										pendingMergedContext: formattedMergedContext,
+										pendingContextInLogs: undefined,
 										inputValue: introMessage,
 										autoSendOnActivate: true,
 									};

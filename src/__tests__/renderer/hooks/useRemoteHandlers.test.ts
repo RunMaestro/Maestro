@@ -100,13 +100,22 @@ import {
 import { agentAlreadyRunningMessage } from '../../../shared/processErrors';
 import { enqueuePromptForTab } from '../../../renderer/services/queuedPrompt';
 import { applyQueuedItemDispatch } from '../../../renderer/utils/executionQueue';
-import { closeTab, restoreOrphanedTab } from '../../../renderer/utils/tabHelpers';
+import {
+	addAiTabToUnifiedHistory,
+	closeTab,
+	reopenClosedAiTabById,
+	restoreOrphanedTab,
+} from '../../../renderer/utils/tabHelpers';
 import {
 	planCrossAgentMentions,
 	dispatchCrossAgentMentions,
 } from '../../../renderer/services/crossAgentMentions';
 import { requestTabAutoNameForMessage } from '../../../renderer/services/tabAutoNaming';
-import { updateAiTab, useSessionStore } from '../../../renderer/stores/sessionStore';
+import {
+	updateAiTab,
+	updateSessionWith,
+	useSessionStore,
+} from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
 import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
@@ -977,6 +986,104 @@ describe('useRemoteHandlers', () => {
 				expect(window.maestro.process.spawn).toHaveBeenCalledWith(
 					expect.objectContaining({ prompt: expectedPrompt })
 				);
+			});
+		});
+
+		describe('context waiting on the tab from a merge', () => {
+			const merged = (tab: Record<string, unknown> = {}) =>
+				createMockSession({
+					inputMode: 'ai',
+					newSessionMessage: 'Always check linting',
+					aiTabs: [makeTab({ pendingMergedContext: 'BOTH CONVERSATIONS', ...tab })],
+				});
+			const dispatched = { sessionId: 'session-1', command: 'hello', inputMode: 'ai' };
+			const waiting = () => getStoredSession()?.aiTabs[0].pendingMergedContext;
+
+			it('goes with the dispatch, once, and stays out of the visible message', async () => {
+				await renderAndDispatch(merged(), dispatched);
+
+				expect(window.maestro.process.spawn).toHaveBeenCalledWith(
+					expect.objectContaining({
+						prompt: 'BOTH CONVERSATIONS\n\n---\n\nAlways check linting\n\n---\n\nhello',
+					})
+				);
+				expect(waiting()).toBeUndefined();
+				expect(getStoredSession()?.aiTabs[0].logs.at(-1)?.text).toBe('hello');
+			});
+
+			it('stays on the tab when the dispatch is refused', async () => {
+				await renderAndDispatch(merged({ state: 'busy' }), dispatched);
+
+				expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+				expect(waiting()).toBe('BOTH CONVERSATIONS');
+			});
+
+			it.each([
+				['is refused', () => Promise.resolve({ success: false, pid: 0, error: 'refused' })],
+				['throws', () => Promise.reject(new Error('Spawn failed'))],
+			])('goes with the next dispatch when the spawn %s', async (_name, fail) => {
+				const spawn = window.maestro.process.spawn as unknown as ReturnType<typeof vi.fn>;
+				spawn.mockImplementationOnce(fail);
+
+				await renderAndDispatch(merged(), dispatched);
+				expect(spawn).toHaveBeenCalledTimes(1);
+				expect(waiting()).toBe('BOTH CONVERSATIONS');
+
+				await act(async () => {
+					await fireRemoteCommand(dispatched);
+				});
+
+				expect(spawn).toHaveBeenCalledTimes(2);
+				const { prompt } = spawn.mock.calls[1][0];
+				expect(prompt.split('BOTH CONVERSATIONS')).toHaveLength(2);
+				expect(waiting()).toBeUndefined();
+			});
+
+			it.each([
+				['is refused', () => ({ success: false, pid: 0, error: 'refused' })],
+				[
+					'throws',
+					() => {
+						throw new Error('Spawn failed');
+					},
+				],
+			])(
+				'comes back with a tab closed while the spawn that %s was pending',
+				async (_name, fail) => {
+					const spawn = window.maestro.process.spawn as unknown as ReturnType<typeof vi.fn>;
+					spawn.mockImplementationOnce(async () => {
+						updateSessionWith('session-1', (s) => {
+							const { closedTab, session } = closeTab(s, 'tab-1')!;
+							return addAiTabToUnifiedHistory(session, closedTab.tab, 0);
+						});
+						return fail();
+					});
+
+					await renderAndDispatch(merged(), dispatched);
+
+					const closed = getStoredSession()!;
+					expect(closed.aiTabs.some((tab) => tab.id === 'tab-1')).toBe(false);
+					const reopened = reopenClosedAiTabById(closed, 'tab-1')!;
+					// Idle too: a tab left busy would refuse the message that carries the context.
+					expect(reopened.session.aiTabs.find((tab) => tab.id === reopened.tabId)).toMatchObject({
+						pendingMergedContext: 'BOTH CONVERSATIONS',
+						state: 'idle',
+					});
+				}
+			);
+
+			it('is left out of a managed dispatch, as it is in the managed queue', async () => {
+				const session = merged();
+				await renderAndDispatch(session, {
+					...dispatched,
+					tabId: session.aiTabs[0].id,
+					pianolaDispatchId: 'dispatch-id',
+				});
+
+				expect(window.maestro.process.spawn).toHaveBeenCalledWith(
+					expect.objectContaining({ prompt: 'Always check linting\n\n---\n\nhello' })
+				);
+				expect(waiting()).toBe('BOTH CONVERSATIONS');
 			});
 		});
 

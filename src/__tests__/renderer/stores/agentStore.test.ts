@@ -27,6 +27,11 @@ import {
 import { applyQueuedItemDispatch } from '../../../renderer/utils/executionQueue';
 import { gitService } from '../../../renderer/services/git';
 import { substituteTemplateVariables } from '../../../renderer/utils/templateVariables';
+import {
+	addAiTabToUnifiedHistory,
+	closeTab,
+	reopenClosedAiTabById,
+} from '../../../renderer/utils/tabHelpers';
 
 // ============================================================================
 // Helpers
@@ -1537,6 +1542,64 @@ describe('agentStore', () => {
 				})
 			);
 			expect(getSession().aiTabs[0].pendingMergedContext).toBeUndefined();
+		});
+
+		it.each([
+			['the spawn throws', () => mockSpawn.mockRejectedValueOnce(new Error('ENOENT: claude'))],
+			[
+				'the spawn is refused',
+				() => mockSpawn.mockResolvedValueOnce({ success: false, pid: 0, error: 'refused' }),
+			],
+			['it is cancelled before the spawn', undefined],
+		])('keeps the merged context for the next message when %s', async (_name, fail) => {
+			seedTabSession({ pendingMergedContext: '# Prior Conversation' });
+			fail?.();
+
+			await withSilencedLogger('error', async () => {
+				await processItem(
+					{ tabId: 'tab-1', text: 'Please do and deploy' },
+					// Cancelled only once the send has taken the context off the tab.
+					fail
+						? defaultDeps
+						: { ...defaultDeps, isCancelled: () => !getSession().aiTabs[0].pendingMergedContext }
+				).catch(() => undefined);
+			});
+
+			expect(mockSpawn).toHaveBeenCalledTimes(fail ? 1 : 0);
+			expect(getSession().aiTabs[0].pendingMergedContext).toBe('# Prior Conversation');
+		});
+
+		it.each([
+			['the first send', 0],
+			['a retry after a failed send', 1],
+		])('sends the merged context of a closed tab with %s, once', async (_name, failures) => {
+			const item = { tabId: 'tab-1', text: 'Please do and deploy' };
+			seedTabSession(
+				{ pendingMergedContext: '# Prior Conversation' },
+				{ executionQueue: [createQueuedItem(item)] }
+			);
+			// Closed with its message still queued, so the message goes out in the background.
+			useSessionStore.getState().updateSession('session-1', (s) => {
+				const { closedTab, session } = closeTab(s, 'tab-1')!;
+				return addAiTabToUnifiedHistory(session, closedTab.tab, 0);
+			});
+			if (failures) mockSpawn.mockRejectedValueOnce(new Error('ENOENT: claude'));
+
+			await withSilencedLogger('error', async () => {
+				for (let i = 0; i < failures; i++) await processItem(item).catch(() => undefined);
+			});
+			await processItem(item);
+
+			expect(getSession().aiTabs.some((tab) => tab.id === 'tab-1')).toBe(false);
+			expect(mockSpawn).toHaveBeenCalledTimes(failures + 1);
+			expect(mockSpawn).toHaveBeenLastCalledWith(
+				expect.objectContaining({ prompt: '# Prior Conversation\n\n---\n\nPlease do and deploy' })
+			);
+			// Spent: the reopened tab must not send it a second time.
+			const reopened = reopenClosedAiTabById(getSession(), 'tab-1')!;
+			expect(
+				reopened.session.aiTabs.find((tab) => tab.id === reopened.tabId)?.pendingMergedContext
+			).toBeUndefined();
 		});
 
 		it.each([

@@ -23,6 +23,8 @@ import {
 	useSessionStore,
 	updateAiTab,
 	updateSessionWith,
+	takePendingMergedContext,
+	restorePendingMergedContext,
 	takePendingProviderHandoff,
 	restorePendingProviderHandoff,
 } from '../../stores/sessionStore';
@@ -792,6 +794,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			let claimedProviderHandoff:
 				| NonNullable<Session['aiTabs'][number]['pendingProviderHandoff']>
 				| undefined;
+			let takenMergedContext: string | undefined;
 			try {
 				// Managed sends read the same host prompt as the spawn guard. Resolve it
 				// after routing so a customized default remains literal image prompt text.
@@ -936,6 +939,12 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					return;
 				}
 
+				// A managed dispatch leaves the context on the tab, as the managed queue does.
+				if (!pianolaDispatchId) {
+					const merged = takePendingMergedContext(sessionId, dispatchTabId, agentPrompt);
+					takenMergedContext = merged.taken;
+					agentPrompt = merged.prompt;
+				}
 				const handoffResult = takePendingProviderHandoff(
 					sessionId,
 					dispatchTabId,
@@ -1024,6 +1033,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 
 				// The native process now owns the busy interval and settles it on exit.
 				busyOwner = undefined;
+				takenMergedContext = undefined;
 				reportDelivery(true);
 				logger.info(`[Remote] ${session.toolType} spawn initiated successfully`);
 				// Trailing mention: this agent answers AND the mentioned agent is
@@ -1033,6 +1043,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				}
 			} catch (error: unknown) {
 				restorePendingProviderHandoff(sessionId, dispatchTabId, claimedProviderHandoff);
+				restorePendingMergedContext(sessionId, dispatchTabId, takenMergedContext);
 				// A remote command that lands while the agent is mid-turn is refused
 				// by ProcessManager, on purpose - the session already owns a live
 				// process. That is an ordinary race, not a fault: the caller gets an

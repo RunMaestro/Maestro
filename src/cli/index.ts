@@ -3141,9 +3141,11 @@ registerSubcommands(
 			{
 				'!--into <agent>': 'The agent whose tab receives the context',
 				'--target-tab <tab-id>': "The tab that receives it (default: that agent's active tab)",
+				'--new-agent':
+					'Combine both tabs into a new agent and print its id; neither tab changes, and the context goes with its first message',
 				...focusOpts(
 					'Stay put; the context waits on the target tab and sends when that tab is opened',
-					'Jump to the target tab, which sends the context (default)'
+					'Jump to the target tab, which sends the context, or to the new agent (default)'
 				),
 			},
 			(tabId, options) => tabCmd.tabMerge(tabId, options),

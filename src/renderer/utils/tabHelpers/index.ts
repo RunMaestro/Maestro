@@ -1760,6 +1760,15 @@ export function restoreOrphanedTab(
 }
 
 /**
+ * A closed tab brought back under `id`. A turn belongs to its tab's id, so under a
+ * new one none can be running: a tab closed mid-turn comes back idle, or it would
+ * stay busy for good and refuse every message.
+ */
+function restoreTabAs(tab: AITab, id: string): AITab {
+	return id === tab.id ? tab : { ...tab, id, state: 'idle', thinkingStartTime: undefined };
+}
+
+/**
  * Result of reopening a closed tab.
  */
 export interface ReopenTabResult {
@@ -1849,10 +1858,7 @@ export function reopenClosedTab(session: Session): ReopenTabResult | null {
 
 	// No duplicate - restore the tab
 	// Generate a new ID to avoid any ID conflicts
-	const restoredTab: AITab = {
-		...tabToRestore,
-		id: generateId(),
-	};
+	const restoredTab = restoreTabAs(tabToRestore, generateId());
 
 	// Insert at original index if possible, otherwise append
 	const insertIndex = Math.min(closedTabEntry.index, session.aiTabs.length);
@@ -2143,10 +2149,7 @@ function restoreClosedAiTab(
 	}
 
 	// No duplicate - restore the tab
-	const restoredTab: AITab = {
-		...tabToRestore,
-		id: restoredTabId ?? generateId(),
-	};
+	const restoredTab = restoreTabAs(tabToRestore, restoredTabId ?? generateId());
 
 	const placed = insertAiTabAtUnifiedIndex(session, restoredTab, unifiedIndex);
 

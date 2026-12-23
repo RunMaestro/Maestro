@@ -3359,14 +3359,15 @@ Context: Compact - summarize a tab into a new tab beside it (default: the active
 
 Context: Merge Into - send a tab's transcript, verbatim, into another agent's tab (default: the active tab)
 
-| Option                  | Description                                                                     | Default |
-| ----------------------- | ------------------------------------------------------------------------------- | ------- |
-| `-a, --agent <id>`      | Whose active tab, when &lt;tab-id> is "active"                                  | -       |
-| `--json`                | Output as JSON (for scripting)                                                  | -       |
-| `--into <agent>`        | The agent whose tab receives the context                                        | -       |
-| `--target-tab <tab-id>` | The tab that receives it (default: that agent's active tab)                     | -       |
-| `--background`          | Stay put; the context waits on the target tab and sends when that tab is opened | -       |
-| `--focus`               | Jump to the target tab, which sends the context (default)                       | -       |
+| Option                  | Description                                                                                                           | Default |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id>`      | Whose active tab, when &lt;tab-id> is "active"                                                                        | -       |
+| `--json`                | Output as JSON (for scripting)                                                                                        | -       |
+| `--into <agent>`        | The agent whose tab receives the context                                                                              | -       |
+| `--target-tab <tab-id>` | The tab that receives it (default: that agent's active tab)                                                           | -       |
+| `--new-agent`           | Combine both tabs into a new agent and print its id; neither tab changes, and the context goes with its first message | -       |
+| `--background`          | Stay put; the context waits on the target tab and sends when that tab is opened                                       | -       |
+| `--focus`               | Jump to the target tab, which sends the context, or to the new agent (default)                                        | -       |
 
 ## `maestro-cli tab transfer [tab-id]`
 

@@ -3872,6 +3872,65 @@ describe('tabHelpers', () => {
 		);
 	});
 
+	describe('reopening a tab that was closed mid-turn', () => {
+		const closedMidTurn = () => {
+			const tab = createMockTab({ id: 'closed', state: 'busy', thinkingStartTime: 5 });
+			const session = createMockSession({
+				state: 'busy',
+				aiTabs: [tab, createMockTab({ id: 'other' })],
+				activeTabId: 'closed',
+				unifiedTabOrder: [
+					{ type: 'ai', id: 'closed' },
+					{ type: 'ai', id: 'other' },
+				],
+			});
+			return { tab, session: closeTab(session, 'closed')!.session };
+		};
+		const reopen = {
+			'by id': (session: Session) => reopenClosedAiTabById(session, 'closed')!,
+			'as the most recent one': (session: Session) => reopenUnifiedClosedTab(session)!,
+			'from the older AI-only history': (session: Session) => {
+				const result = reopenClosedTab({ ...session, unifiedClosedTabHistory: [] })!;
+				return { session: result.session, tabId: result.tab.id };
+			},
+		};
+		const names = Object.keys(reopen) as Array<keyof typeof reopen>;
+
+		it.each(names)('comes back idle once its turn has ended: %s', (how) => {
+			const { tab, session } = closedMidTurn();
+			const ended = settleTabThinkingState(addAiTabToUnifiedHistory(session, tab, 0), 'closed');
+			const result = reopen[how](ended);
+
+			const back = result.session.aiTabs.find((t) => t.id === result.tabId)!;
+			expect(back.id).not.toBe('closed');
+			expect(back.state).toBe('idle');
+			expect(back.thinkingStartTime).toBeUndefined();
+			expect(result.session.state).toBe('idle');
+		});
+
+		it.each(names)('stays busy while its turn is still running: %s', (how) => {
+			const { tab, session } = closedMidTurn();
+			const result = reopen[how](addAiTabToUnifiedHistory(session, tab, 0));
+
+			expect(result.tabId).toBe('closed');
+			expect(result.session.aiTabs.find((t) => t.id === 'closed')).toMatchObject({
+				state: 'busy',
+				thinkingStartTime: 5,
+			});
+		});
+
+		it('stays busy in a browser when the desktop reopened it under its own id', () => {
+			const { tab, session } = closedMidTurn();
+			const result = reopenClosedAiTabById(
+				addAiTabToUnifiedHistory({ ...session, orphanedThinkingTabs: undefined }, tab, 0),
+				'closed',
+				'closed'
+			)!;
+
+			expect(result.session.aiTabs.find((t) => t.id === 'closed')?.state).toBe('busy');
+		});
+	});
+
 	describe('reopenClosedAiTabById', () => {
 		it('returns null when no closed AI tab matches the id', () => {
 			const session = createMockSession({
