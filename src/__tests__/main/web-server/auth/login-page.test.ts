@@ -64,7 +64,7 @@ describe('renderLoginPage', () => {
 	it('renders the wordmark and the two named fields', () => {
 		const html = render();
 
-		expect(html).toContain('MAESTRO');
+		expect(html).toContain('aria-label="MAESTRO"');
 		expect(html).toContain('name="username"');
 		expect(html).toContain('name="password"');
 		expect(html).toContain('autocomplete="current-password"');
