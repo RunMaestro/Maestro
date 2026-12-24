@@ -378,8 +378,9 @@ export function execFileStreaming(
 			// SIGTERM to the direct child is not enough: `git push` runs its hooks
 			// as children, so signalling git alone leaves a pre-push test suite
 			// running and the transfer neither dead nor finished. Kill the tree.
+			// No pid means the spawn failed, and `child.kill()` would then signal
+			// this process and its whole group on POSIX. `error` settles the result.
 			if (child.pid) killProcessTreeNow(child.pid, { label: `exec:${command}` });
-			else child.kill();
 		},
 	};
 }

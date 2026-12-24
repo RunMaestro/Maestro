@@ -269,8 +269,13 @@ function createLadder(target: StopTarget, key: object): Ladder {
 	let removeExitListener: (() => void) | undefined;
 	let context: { sessionId?: string; label?: string } = {};
 
+	// A spawn that failed leaves a child with no pid. Until Node reports the
+	// error, its `kill()` signals pid 0 on POSIX: this process and its whole group.
+	const neverStarted =
+		!isWindows() && !hasPid && target.child !== undefined && target.child.pid === undefined;
+
 	const isRunning = (): boolean => {
-		if (exited) return false;
+		if (exited || neverStarted) return false;
 		if (target.child) return target.child.exitCode === null && target.child.signalCode === null;
 		return true;
 	};

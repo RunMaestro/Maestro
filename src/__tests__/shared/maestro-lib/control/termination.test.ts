@@ -223,6 +223,26 @@ describe('stopProcess on a POSIX pipe child', () => {
 		expect(handle.stage()).toBeUndefined();
 	});
 
+	it.each([
+		['interrupt', {}],
+		['terminate', {}],
+		['kill', {}],
+		['terminate', { immediate: true }],
+		['terminate', { includeDescendants: false }],
+	] as const)('sends nothing from %s to a child that never started (%o)', (from, extra) => {
+		const child = fakeChild({ pid: undefined });
+		const onStopRequested = vi.fn();
+
+		stopProcess({ child: asChild(child) }, { from, graceMs: GRACE_MS, onStopRequested, ...extra });
+		vi.advanceTimersByTime(GRACE_MS * 3);
+
+		expect(child.kill).not.toHaveBeenCalled();
+		expect(mocks.killProcessTreeNow).not.toHaveBeenCalled();
+		expect(onStopRequested).toHaveBeenCalledOnce();
+		expect(vi.getTimerCount()).toBe(0);
+		expect(child.listenerCount('exit')).toBe(0);
+	});
+
 	it('kills only through the handle when the pid is not a child of this process', () => {
 		// A reused pid, or a pid that was never ours. Its tree is not ours to kill.
 		mocks.snapshotProcessTree.mockReturnValue({ owned: false, descendants: [] });
