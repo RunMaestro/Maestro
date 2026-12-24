@@ -55,7 +55,10 @@ export interface PianolaMessage {
 	id: string;
 	role: PianolaMessageRole;
 	source: string;
+	/** What the author wrote, and nothing else: rules and replies are matched against it. */
 	content: string;
+	/** Serialized payload that came with the text (tool input, metadata). Rated for risk only. */
+	structured?: string;
 	/** ISO-8601 timestamp. */
 	timestamp: string;
 	/** Structured awaiting-input marker, when the parser layer provides one. */
