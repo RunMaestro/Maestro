@@ -444,6 +444,22 @@ describe('credential stores in the data folder', () => {
 		).toBe(false);
 	});
 
+	it('refuses to delete, archive or fetch a remote folder that holds the stores', async () => {
+		const context = { ...ctx, sshRemoteIds: ['box'] };
+		for (const folder of [
+			'/home/u/.config/maestro',
+			'/home/u/.config/',
+			'/Users/u/Library/Application Support/maestro-dev',
+			'~/Library/Application Support',
+		]) {
+			for (const channel of ['fs:delete', 'fs:compressFolder', 'fs:downloadRemoteFolder']) {
+				expect(await refused(channel, [folder, 'box'], context)).toBe(true);
+			}
+			expect(await refused('fs:readDir', [folder, 'box'], context)).toBe(false);
+		}
+		expect(await refused('fs:delete', ['/home/u/Projects/Maestro', 'box'], context)).toBe(false);
+	});
+
 	it('still saves an agent whose transcript names a settings file', async () => {
 		const log = { toolState: { input: { file_path: inData('maestro-settings.json') } } };
 		expect(await refused('sessions:setMany', [[{ id: 'a', logs: [log] }]])).toBe(false);

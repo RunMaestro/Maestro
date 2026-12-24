@@ -35,6 +35,7 @@ import { parseMentionRoutingField } from '../../../../shared/crossAgentContext';
 import fs from 'fs/promises';
 import { logger } from '../../../utils/logger';
 import { bridgeGuardViolation } from '../bridgePathGuard';
+import { savedAgentRemoteId } from '../remoteSpawnEnv';
 import {
 	validateCallbackRequest,
 	armDispatchCallback,
@@ -465,7 +466,9 @@ export function handleOpenFileTab(
 	// The stores that hold credentials are the exception: the tab's content is
 	// readable over the bridge, so a browser may not open one here either.
 	const refusal =
-		client.cli === true || remoteMedia ? null : bridgeGuardViolation('open_file_tab', [resolved]);
+		client.cli === true || remoteMedia
+			? null
+			: bridgeGuardViolation('open_file_tab', [resolved, filePath, savedAgentRemoteId(sessionId)]);
 	if (refusal) {
 		sendErrorResult(refusal);
 		return;

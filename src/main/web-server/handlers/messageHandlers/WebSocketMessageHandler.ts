@@ -204,6 +204,9 @@ const HOST_PATH_MESSAGE_TYPES: ReadonlySet<string> = new Set([
 	'profiling_stop',
 ]);
 
+/** The fields those messages carry a path in. Checked alone, so no other content can crowd them out. */
+const HOST_PATH_FIELDS = ['path', 'destPath', 'outputPath', 'outputDir'] as const;
+
 /**
  * WebSocket Message Handler Class
  *
@@ -303,7 +306,10 @@ export class WebSocketMessageHandler {
 			// maestro-cli runs as the local user, who already has the files.
 			const refusal =
 				client.cli !== true && HOST_PATH_MESSAGE_TYPES.has(message.type)
-					? bridgeGuardViolation(message.type, [message])
+					? bridgeGuardViolation(
+							message.type,
+							HOST_PATH_FIELDS.map((field) => message[field])
+						)
 					: null;
 			if (refusal) {
 				logger.warn(`Refused "${message.type}" from ${client.id}: ${refusal}`, LOG_CONTEXT);

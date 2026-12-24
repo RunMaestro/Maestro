@@ -20,6 +20,8 @@ import {
 	type WebClientMessage,
 } from '../../../../main/web-server/handlers/messageHandlers';
 import { setBridgeGuardContextProvider } from '../../../../main/web-server/handlers/bridgePathGuard';
+import { setRemoteSpawnSessionsProvider } from '../../../../main/web-server/handlers/remoteSpawnEnv';
+import type { StoredSession } from '../../../../main/stores/types';
 
 const userData = path.join(os.tmpdir(), 'maestro-host-path-messages');
 const openFileTab = vi.fn(async () => true);
@@ -50,7 +52,10 @@ beforeEach(() => {
 		getSessions: () => [{ id: 'a', cwd: path.join(userData, 'project') }],
 	} as unknown as Partial<MessageHandlerCallbacks>);
 });
-afterEach(() => setBridgeGuardContextProvider(null));
+afterEach(() => {
+	setBridgeGuardContextProvider(null);
+	setRemoteSpawnSessionsProvider(null);
+});
 
 const store = path.join(userData, 'web-users.json');
 
@@ -88,6 +93,39 @@ describe('messages that name a host path', () => {
 			}),
 		]);
 		expect(openFileTab).not.toHaveBeenCalled();
+	});
+
+	it('refuses a browser a file tab on a store of the SSH remote the agent runs on', () => {
+		setBridgeGuardContextProvider(() => ({
+			userDataDir: userData,
+			encoreFeatures: {},
+			platform: process.platform,
+			sshRemoteIds: ['box'],
+		}));
+		setRemoteSpawnSessionsProvider(() => [
+			{ id: 'a', sessionSshRemoteConfig: { enabled: true, remoteId: 'box' } } as StoredSession,
+		]);
+		const { client, frames } = clientOf();
+		handler.handleMessage(client, {
+			type: 'open_file_tab',
+			sessionId: 'a',
+			filePath: '/home/u/.config/maestro/web-users.json',
+		} as WebClientMessage);
+		expect(frames()).toEqual([expect.objectContaining({ success: false })]);
+		expect(openFileTab).not.toHaveBeenCalled();
+	});
+
+	it('checks the path however much else the message carries', () => {
+		const { client, frames } = clientOf();
+		handler.handleMessage(client, {
+			type: 'sqlite_run_query',
+			params: Array.from({ length: 3000 }, (_, i) => `value ${i}`),
+			path: path.join(userData, 'Cookies'),
+			sql: 'select 1',
+		} as unknown as WebClientMessage);
+		expect(frames()).toEqual([
+			expect.objectContaining({ type: 'error', message: expect.stringMatching(/may not touch/) }),
+		]);
 	});
 
 	it('still opens an ordinary file for a browser, and any file for the CLI', async () => {

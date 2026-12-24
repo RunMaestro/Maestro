@@ -306,7 +306,17 @@ function matchStores(
 const RECORD_CHANNELS: ReadonlySet<string> = new Set(['sessions:setAll', 'sessions:setMany']);
 
 /** Channels whose path can be on an SSH remote named in another argument. */
-const REMOTE_FILE_CHANNEL_RE = /^(?:fs|files):/;
+const REMOTE_FILE_CHANNEL_RE = /^(?:(?:fs|files):|open_file_tab$)/;
+
+/** Channels that take a whole remote folder, on top of those {@link TREE_CHANNEL_RE} names. */
+const REMOTE_FOLDER_FETCH_RE = /download.*folder/i;
+
+/**
+ * A folder that holds, or is the usual parent of, a Maestro data folder on another computer. By
+ * name, so a home folder or a data folder moved elsewhere is not recognized.
+ */
+const REMOTE_DATA_FOLDER_RE =
+	/(?:^|\/)(?:\.config|library(?:\/application support)?|appdata(?:\/roaming)?)(?:\/maestro[^/]*)?$/;
 
 /**
  * A store named on an SSH remote, which may run Maestro too. By name only: a
@@ -320,9 +330,13 @@ function findRemoteStoreArg(
 	if (!REMOTE_FILE_CHANNEL_RE.test(channel) || !ctx.sshRemoteIds?.length) return null;
 	const remotes = new Set(ctx.sshRemoteIds);
 	if (!strings.some((s) => remotes.has(s))) return null;
+	const takesFolder = TREE_CHANNEL_RE.test(channel) || REMOTE_FOLDER_FETCH_RE.test(channel);
 	for (const s of strings) {
 		if (s.length > MAX_PATH_CHARS || s.includes('\n')) continue;
 		const segments = path.posix.normalize(s.trim()).toLowerCase().split('/').filter(Boolean);
+		if (takesFolder && REMOTE_DATA_FOLDER_RE.test(segments.join('/'))) {
+			return { argument: s, protectedPath: segments[segments.length - 1] };
+		}
 		const base = segments[segments.length - 1] ?? '';
 		const file = PROTECTED_STORE_FILES.find((name) => {
 			const lower = name.toLowerCase();
