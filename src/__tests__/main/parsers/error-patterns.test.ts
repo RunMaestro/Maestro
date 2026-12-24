@@ -1598,6 +1598,17 @@ describe('Grok canonical error boundary', () => {
 		expect(matchErrorPattern(getErrorPatterns('antigravity'), message)?.type).toBe(type);
 	});
 
+	it('looks for an agy notice only a short way past the error that wraps it', () => {
+		const type = (gap: number) =>
+			matchErrorPattern(
+				getErrorPatterns('antigravity'),
+				`failed ${'x'.repeat(gap)}: individual quota reached`
+			)?.type;
+
+		expect(type(150)).toBe('rate_limited');
+		expect(type(300)).toBeUndefined();
+	});
+
 	it('keeps the reset time agy names, which the automatic retry waits for', () => {
 		const message = (text: string) =>
 			matchErrorPattern(getErrorPatterns('antigravity'), text)?.message;

@@ -1628,11 +1628,12 @@ const GROK_ERROR_PATTERNS: AgentErrorPatterns = {
  * Match a notice only where agy prints it: at the start of a line, or after an error that wraps
  * it ("failed to generate: individual quota reached"), and with nothing but punctuation next.
  * A synopsis can name the same notice ("Fixed: Model quota reached error in billing"), and
- * `isFailedSynopsisResponse` discards a synopsis that matches.
+ * `isFailedSynopsisResponse` discards a synopsis that matches. The wrapping text is bounded
+ * because a failed run's whole stderr is matched, and an open scan is quadratic on a long line.
  */
 function agyNotice(notice: string, tail = ''): RegExp {
 	return new RegExp(
-		`(?:^|\\b(?:error|failed)\\b[^\\n]*:\\s*)${notice}(?=\\s*(?:[.:(]|$))${tail}`,
+		`(?:^|\\b(?:error|failed)\\b[^\\n]{0,200}:\\s*)${notice}(?=\\s*(?:[.:(]|$))${tail}`,
 		'im'
 	);
 }
