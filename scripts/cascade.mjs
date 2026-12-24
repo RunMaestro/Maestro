@@ -8,7 +8,10 @@
  *
  * Each stage waits for the branch's agent to go idle, opens one tab in it, and
  * sends the maintainer's own slash commands there (/commit, the sync command,
- * /maestro-build). This script decides only what to send and whether it worked.
+ * /maestro-build). Between the commit and the sync, main and rc also take their
+ * recent pull requests: the agent reviews the ones that lib/cascade-prs.mjs lets
+ * through and merges those it approves. This script decides only what to send
+ * and whether it worked.
  *
  * Exit codes:
  *   0  every branch is committed, pushed and synced, and the build is fresh
@@ -21,11 +24,14 @@
  *     slash commands runs the next one even when the last one failed.
  *   - Every stage first checks what is still needed, so running it again after a
  *     failure resumes at the stage that stopped.
- *   - A stage starts when the whole agent is idle, so existing work gets finished.
+ *   - A stage starts when every agent in the checkout is idle, so existing work
+ *     gets finished.
  *     After that it waits only for its own tab: the maintainer keeps working in
  *     other tabs, and waiting for those too would never end.
  *   - The source commit is pinned when a stage starts. A push to main during the
  *     rc sync would otherwise fail a sync that did its job.
+ *   - A PR that the agent does not merge never stops the cascade. Holding one is
+ *     a normal answer, and the final toast reports it.
  *   - An idle agent may have left a push running. The pre-push hook runs the full
  *     test suite, which outlives an agent's command timeout, so the push often
  *     goes to the background and the turn ends first. So a stage waits for any
@@ -44,6 +50,7 @@ import { fileURLToPath } from 'node:url';
 import {
 	COMMAND_TURN,
 	STAGES,
+	behindNote,
 	commitProblem,
 	leftoverNote,
 	needsCommit,
@@ -51,7 +58,9 @@ import {
 	planStage,
 	pushPids,
 	syncProblem,
+	unpushedProblem,
 } from './lib/cascade-plan.mjs';
+import { PR_FIELDS, prNote, recentPrSearch, reviewPrompt, triagePrs } from './lib/cascade-prs.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WAIT_SCRIPT = path.join(ROOT, 'scripts', 'wait-for-agent.mjs');
@@ -62,6 +71,7 @@ const WAIT_TIMEOUT_SEC = 2 * 60 * 60;
 const TAB_NAME = 'Cascade';
 const TAB_VISIBLE_TIMEOUT_MS = 30_000;
 const PUSH_TIMEOUT_MS = 60 * 60 * 1000;
+const MERGEABLE_TIMEOUT_MS = 60_000;
 
 class Stop extends Error {
 	constructor(message, { code = 1, agentId, tabId } = {}) {
@@ -82,6 +92,7 @@ function run(cmd, args, cwd = ROOT) {
 }
 const cli = (...args) => run(process.execPath, [CLI, ...args]);
 const git = (cwd, ...args) => run('git', args, cwd);
+const gh = (...args) => run('gh', args);
 
 function isAncestor(ancestor, ref) {
 	const { status, stderr } = spawnSync('git', ['merge-base', '--is-ancestor', ancestor, ref], {
@@ -103,12 +114,19 @@ function checkoutOf(branch) {
 	throw new Stop(`no checkout is on ${branch}`, { code: 2 });
 }
 
-function agentAt(cwd, agents) {
-	const matches = agents.filter((agent) => agent.cwd && path.resolve(agent.cwd) === cwd);
-	if (matches.length !== 1) {
-		throw new Stop(`${matches.length} agents work in ${cwd}, need exactly 1`, { code: 2 });
+/**
+ * The agent that runs a checkout's stage, and any others that work there. The
+ * runner is the Claude Code one, because COMMAND_TURN names Claude models.
+ */
+function agentsAt(cwd, agents) {
+	const here = agents.filter((agent) => agent.cwd && path.resolve(agent.cwd) === cwd);
+	const runners = here.filter((agent) => agent.toolType === 'claude-code');
+	if (runners.length !== 1) {
+		throw new Stop(`${runners.length} Claude Code agents work in ${cwd}, need exactly 1`, {
+			code: 2,
+		});
 	}
-	return matches[0];
+	return { agent: runners[0], neighbors: here.filter((agent) => agent !== runners[0]) };
 }
 
 function readState({ branch, cwd }, sourceSha) {
@@ -118,6 +136,7 @@ function readState({ branch, cwd }, sourceSha) {
 		trackedDirty: status.some((line) => !line.startsWith('??')),
 		head: git(cwd, 'rev-parse', 'HEAD'),
 		ahead: Number(git(cwd, 'rev-list', '--count', `origin/${branch}..${branch}`)),
+		behind: Number(git(cwd, 'rev-list', '--count', `${branch}..origin/${branch}`)),
 		hasSource: sourceSha === null || isAncestor(sourceSha, `origin/${branch}`),
 	};
 }
@@ -206,14 +225,61 @@ function waitForPush(stage) {
 	fetchOrigin();
 }
 
-/** Send one slash command and return when the agent has finished it. */
-function sendCommand(stage, command) {
+/**
+ * The branch's recent PRs, split into review and held. GitHub works out whether a
+ * PR conflicts only when asked, and answers UNKNOWN until it has.
+ */
+function readPrs({ branch }) {
+	const deadline = Date.now() + MERGEABLE_TIMEOUT_MS;
+	const list = ['pr', 'list', '--base', branch, '--state', 'open', '--limit', '100'];
+	const query = ['--search', recentPrSearch(Date.now()), '--json', PR_FIELDS.join(',')];
+	let prs = JSON.parse(gh(...list, ...query));
+	while (prs.some((pr) => pr.mergeable === 'UNKNOWN') && Date.now() < deadline) {
+		spawnSync('sleep', ['5']);
+		prs = JSON.parse(gh(...list, ...query));
+	}
+	const writers = gh(
+		'api',
+		'repos/{owner}/{repo}/collaborators',
+		'--paginate',
+		'--jq',
+		'.[] | select(.permissions.push) | .login'
+	).split('\n');
+	return triagePrs(prs, writers);
+}
+
+const isMerged = (pr) =>
+	gh('pr', 'view', String(pr.number), '--json', 'state', '--jq', '.state') === 'MERGED';
+
+/** Have the agent review the branch's PRs and merge the good ones. Returns the report line. */
+function takePrs(stage) {
+	const { review, held } = readPrs(stage);
+	if (review.length > 0) {
+		sendCommand(stage, reviewPrompt(stage.branch, review), `review ${review.length} PR(s)`);
+		waitForPush(stage);
+	}
+	const merged = review.filter(isMerged);
+	const declined = review.filter((pr) => !merged.includes(pr));
+	return prNote(stage.branch, { merged, declined, held });
+}
+
+/** Bring the checkout up to origin. Git refuses when that would touch uncommitted work. */
+function pullDown({ branch, cwd }) {
+	const { status, stderr } = spawnSync('git', ['merge', '--ff-only', `origin/${branch}`], {
+		cwd,
+		encoding: 'utf-8',
+	});
+	if (status !== 0) log(`${branch}: could not fast-forward the checkout: ${stderr.trim()}`);
+}
+
+/** Send one slash command or prompt and return when the agent has finished it. */
+function sendCommand(stage, command, label = command) {
 	const { agent } = stage;
 	stage.tabId ??= openTab(agent);
 	const { model = 'inherit', effort = 'inherit' } = COMMAND_TURN[command] ?? {};
 	cli('tab', 'model', stage.tabId, model);
 	cli('tab', 'effort', stage.tabId, effort);
-	log(`${stage.branch}: ${command}`);
+	log(`${stage.branch}: ${label}`);
 	cli('dispatch', agent.id, command, '--tab', stage.tabId, '--background');
 	waitForIdle(agent, stage.tabId);
 }
@@ -232,11 +298,13 @@ function assertFreshBuild(stage, startedAt) {
 	}
 }
 
+/** Run one stage. Returns the lines it adds to the final report. */
 function runStage(stage) {
+	const notes = [];
 	const check = (problem) => {
 		if (problem) throw new Stop(problem, { agentId: stage.agent.id, tabId: stage.tabId });
 	};
-	waitForIdle(stage.agent);
+	for (const agent of [...stage.neighbors, stage.agent]) waitForIdle(agent);
 	waitForPush(stage);
 	const sourceSha = stage.source && git(ROOT, 'rev-parse', `origin/${stage.source}`);
 
@@ -245,6 +313,13 @@ function runStage(stage) {
 		sendCommand(stage, '/commit');
 		waitForPush(stage);
 		check(commitProblem(stage, before, readState(stage, sourceSha)));
+	}
+	if (stage.takesPrs) {
+		notes.push(takePrs(stage));
+		pullDown(stage);
+		const after = readState(stage, sourceSha);
+		check(unpushedProblem(stage, after));
+		notes.push(behindNote(stage, after));
 	}
 	if (needsSync(stage, readState(stage, sourceSha))) {
 		sendCommand(stage, stage.sync);
@@ -257,6 +332,7 @@ function runStage(stage) {
 		assertFreshBuild(stage, startedAt);
 	}
 	log(`${stage.branch}: done`);
+	return notes.filter(Boolean);
 }
 
 /** One cascade at a time. A lock left by a dead process is taken over. */
@@ -296,7 +372,7 @@ function main() {
 		const agents = JSON.parse(cli('list', 'agents', '--json'));
 		const stages = STAGES.map((stage) => {
 			const cwd = checkoutOf(stage.branch);
-			return { ...stage, cwd, agent: agentAt(cwd, agents) };
+			return { ...stage, cwd, ...agentsAt(cwd, agents) };
 		});
 		if (dryRun) {
 			fetchOrigin();
@@ -304,17 +380,22 @@ function main() {
 				const sourceSha = stage.source && git(ROOT, 'rev-parse', `origin/${stage.source}`);
 				const plan = planStage(stage, readState(stage, sourceSha));
 				console.log(`${stage.branch} (${stage.agent.name}): ${plan.join(', ') || 'nothing to do'}`);
+				if (!stage.takesPrs) continue;
+				const { review, held } = readPrs(stage);
+				for (const pr of review) console.log(`  #${pr.number}: review`);
+				for (const pr of held) console.log(`  #${pr.number}: held, ${pr.hold}`);
 			}
 			console.log('Later stages are read as of now. A new commit upstream adds a sync to them.');
 			return 0;
 		}
+		const notes = [];
 		for (const stage of stages) {
 			current = stage.branch;
-			runStage(stage);
+			notes.push(...runStage(stage));
 		}
-		const notes = stages
-			.map((stage) => leftoverNote(stage, readState(stage, null)))
-			.filter(Boolean);
+		notes.push(
+			...stages.map((stage) => leftoverNote(stage, readState(stage, null))).filter(Boolean)
+		);
 		const summary = `${stages.map((stage) => stage.branch).join(', ')} are in step, and the build is fresh.`;
 		toast('Cascade done', [summary, ...notes].join(' '), 'green');
 		return 0;
