@@ -13,15 +13,20 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const PR_FIELDS = [
 	'number',
 	'author',
+	'comments',
 	'headRefOid',
-	'isCrossRepository',
 	'mergeable',
 	'reviewDecision',
+	'reviews',
 	'statusCheckRollup',
 ];
 
 /** CI does not run on an outside fork until it is approved, so a missing leg is not a pass. */
 const REQUIRED_CHECKS = ['lint-and-format', 'ubuntu-latest', 'windows-latest'];
+
+/** The review bots this repository installed. Their comments may reach the reviewing agent. */
+const REVIEW_BOTS = ['coderabbitai', 'greptile-apps'];
+
 const PASSED = new Set(['SUCCESS', 'NEUTRAL', 'SKIPPED']);
 
 /** The GitHub search for PRs worth a look: ready for review and opened recently. */
@@ -44,12 +49,18 @@ function checksPassed(checks) {
 
 /**
  * Why a PR does not go to review, or null when it does. The reviewing agent can
- * merge and nobody watches it, so a stranger's PR text never reaches it.
+ * merge and nobody watches it, so it reads only what trusted authors wrote. That
+ * holds every bot's PR too: a dependency bump quotes the changelog of a stranger.
+ * Anyone can comment on a public PR, so one outside comment also holds it.
  * @param {object} pr       One `gh pr list --json` entry
  * @param {string[]} writers Logins with write access to the repository
  */
 export function prHoldReason(pr, writers) {
-	if (pr.isCrossRepository && !writers.includes(pr.author.login)) return 'outside contributor';
+	if (!writers.includes(pr.author.login)) return 'outside contributor';
+	const trusted = [...writers, ...REVIEW_BOTS];
+	if ([...pr.comments, ...pr.reviews].some((entry) => !trusted.includes(entry.author.login))) {
+		return 'outside comment';
+	}
 	if (pr.reviewDecision === 'CHANGES_REQUESTED') return 'changes requested';
 	if (pr.mergeable === 'CONFLICTING') return 'conflicts';
 	if (pr.mergeable !== 'MERGEABLE') return 'mergeability unknown';
@@ -94,11 +105,11 @@ const numbers = (prs) => prs.map((pr) => `#${pr.number}`).join(', ');
  *   `declined` went to review and was not merged, `held` never went
  */
 export function prNote(branch, { merged, declined, held }) {
-	const outside = held.filter((pr) => pr.hold === 'outside contributor');
+	const outside = held.filter((pr) => pr.hold.startsWith('outside'));
 	const parts = [
 		merged.length > 0 && `merged ${numbers(merged)}`,
 		declined.length > 0 && `held ${numbers(declined)}, reasons in its Cascade tab`,
-		outside.length > 0 && `left ${numbers(outside)} from outside contributors to you`,
+		outside.length > 0 && `left ${numbers(outside)} to you, written or commented on by outsiders`,
 	].filter(Boolean);
 	return parts.length > 0 ? `${branch}: ${parts.join('; ')}.` : null;
 }
