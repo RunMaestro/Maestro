@@ -58,6 +58,11 @@ function validateGitHubUrl(url: string): { valid: boolean; error?: string } {
 		if (parsed.hostname !== 'github.com' && parsed.hostname !== 'www.github.com') {
 			return { valid: false, error: 'Only GitHub repositories are allowed' };
 		}
+		// `URL` resolves `..` away, but git is given the text as written. Refuse it,
+		// so the address that was checked is the address that is cloned.
+		if (/[/\\](\.|%2e){2}([/\\?#]|$)/i.test(url)) {
+			return { valid: false, error: 'Invalid repository path' };
+		}
 		// Check for valid repo path format (owner/repo)
 		const pathParts = parsed.pathname.split('/').filter(Boolean);
 		if (pathParts.length < 2) {

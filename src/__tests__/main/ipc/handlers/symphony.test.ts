@@ -192,6 +192,19 @@ describe('Symphony IPC handlers', () => {
 				'Invalid repository path',
 			],
 			['rejects invalid URL formats', 'not-a-valid-url', false, 'Invalid URL'],
+			[
+				'rejects a path that climbs with ..',
+				'https://github.com/../../../etc/passwd',
+				false,
+				'Invalid repository path',
+			],
+			[
+				'rejects an encoded .. in the path',
+				'https://github.com/owner/repo/%2E%2e/other',
+				false,
+				'Invalid repository path',
+			],
+			['accepts dots inside a name', 'https://github.com/owner/repo..name', true],
 			['accepts www.github.com URLs', 'https://www.github.com/owner/repo', true],
 		])('%s', async (_label, repoUrl, expectedSuccess, expectedErr) => {
 			if (expectedSuccess) {
@@ -3353,6 +3366,25 @@ describe('Symphony IPC handlers', () => {
 				expect(result.success).toBe(false);
 				expect(result.error).toContain(expectedErr);
 			});
+
+			it.each(['github.com', 'raw.githubusercontent.com', 'objects.githubusercontent.com'])(
+				'should start with a document on %s, as the preview does',
+				async (host) => {
+					vi.mocked(execFileNoThrow).mockImplementation(createGitExecImpl());
+					mockFetch.mockResolvedValue({
+						ok: true,
+						arrayBuffer: () => Promise.resolve(new ArrayBuffer(10)),
+					});
+					vi.mocked(fs.readFile).mockResolvedValue('{}');
+
+					const result = await ipc.invoke('symphony:startContribution', {
+						...validStartContributionParams,
+						documentPaths: [{ name: 'doc.md', path: `https://${host}/a/doc.md`, isExternal: true }],
+					});
+
+					expect(result).toMatchObject({ success: true });
+				}
+			);
 
 			it('should skip validation for external document URLs', async () => {
 				vi.mocked(execFileNoThrow).mockImplementation(createGitExecImpl());

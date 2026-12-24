@@ -462,6 +462,7 @@ const SYMPHONY_ALLOWED_EXTERNAL_DOC_HOSTS = [
 	'github.com',
 	'www.github.com',
 	'raw.githubusercontent.com',
+	'objects.githubusercontent.com',
 	'user-images.githubusercontent.com',
 	'camo.githubusercontent.com',
 ] as const;
