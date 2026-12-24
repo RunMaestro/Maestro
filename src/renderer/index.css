@@ -1872,7 +1872,7 @@ html.motion-paused .progress-bar-animated::after {
 :root[data-bp='sm'] [data-panel='left'][data-collapsed='false'][data-hidden='false'],
 html[data-phone='true'] [data-panel='left'][data-collapsed='false'][data-hidden='false'] {
 	position: fixed !important;
-	top: 0;
+	top: var(--title-strip-height, 0px);
 	bottom: 0;
 	left: 0;
 	width: min(85vw, 320px) !important;
@@ -1899,7 +1899,7 @@ html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
 :root[data-bp='md'] [data-panel='right'],
 :root[data-right-drawer='true'] [data-panel='right'] {
 	position: fixed !important;
-	top: 0;
+	top: var(--title-strip-height, 0px);
 	bottom: 0;
 	right: 0;
 	width: min(85vw, 340px) !important;

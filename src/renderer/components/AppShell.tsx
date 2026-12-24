@@ -285,7 +285,6 @@ export function AppShell({
 	const showTitleBar = shouldShowAppTitleStrip({
 		isMobileLandscape,
 		useNativeTitleBar,
-		isMdDownViewport,
 	});
 
 	return (
@@ -307,6 +306,9 @@ export function AppShell({
 					fontFamily: 'var(--maestro-font-interface, ui-monospace, Menlo, monospace)',
 					fontSize: 'var(--maestro-size-interface, 14px)',
 					'--keyboard-offset': `${keyboardShellOffset}px`,
+					// The side drawers are fixed to the window, outside this padding.
+					// In rem like the strip's own `h-10`, so they meet at any font size.
+					'--title-strip-height': showTitleBar ? '2.5rem' : '0px',
 				} as React.CSSProperties
 			}
 			// Panel-opening edge swipes. Empty unless a panel may open.
