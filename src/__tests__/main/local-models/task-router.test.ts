@@ -150,6 +150,19 @@ describe('runLocalTask', () => {
 		vi.mocked(captureException).mockClear();
 	});
 
+	it('refuses the Maestro Pool for a task the pool does not run', async () => {
+		// A hand-edited setting: the picker and the CLI refuse this pair.
+		assign('ai-command', {
+			type: 'endpoint',
+			endpointId: 'maestro-pool',
+			model: QWEN3_1_7B_ID,
+		});
+		await expect(runLocalTask('ai-command', { prompt: 'list files' })).resolves.not.toMatchObject({
+			status: 'ok',
+		});
+		expect(generate.generateText).not.toHaveBeenCalled();
+	});
+
 	describe('assignments that run no model', () => {
 		it('answers off for a new task on its default, and records nothing', async () => {
 			await expect(runLocalTask('git-drafts', { prompt: 'diff' })).resolves.toEqual({

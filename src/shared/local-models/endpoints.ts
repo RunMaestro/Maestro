@@ -19,6 +19,7 @@ import {
 	MODEL_SERVER_ENDPOINT_ID,
 	MODEL_SERVER_NAME,
 } from './model-server';
+import { isPoolEndpointRef, POOL_ENDPOINT_ID, POOL_NAME } from './pool';
 
 /**
  * Which wire dialect the server speaks. All three serve `/v1/chat/completions`;
@@ -214,8 +215,8 @@ export function validateLocalModelEndpoint(value: unknown): LocalModelEndpointVa
  * Read the persisted `localModelEndpoints` setting. Anything that is not a list
  * reads as empty, invalid records are dropped, and a repeated id keeps its first
  * record, so a hand-edited settings file cannot hand a caller an endpoint it
- * would refuse to save. That includes a record claiming the Maestro model
- * server's id, which is built in and never saved.
+ * would refuse to save. That includes a record claiming a built-in
+ * source's id (the Maestro model server, the Maestro Pool), which is never saved.
  */
 export function parseLocalModelEndpoints(value: unknown): LocalModelEndpoint[] {
 	if (!Array.isArray(value)) return [];
@@ -224,7 +225,7 @@ export function parseLocalModelEndpoints(value: unknown): LocalModelEndpoint[] {
 	for (const entry of value) {
 		const result = validateLocalModelEndpoint(entry);
 		if (!result.ok || seen.has(result.endpoint.id)) continue;
-		if (result.endpoint.id === MODEL_SERVER_ENDPOINT_ID) continue;
+		if (BUILT_IN_ENDPOINTS.has(result.endpoint.id)) continue;
 		seen.add(result.endpoint.id);
 		endpoints.push(result.endpoint);
 	}
@@ -362,20 +363,33 @@ export type LocalModelEndpointListChange =
 	| { ok: true; endpoints: LocalModelEndpoint[]; endpoint: LocalModelEndpoint }
 	| { ok: false; message: string };
 
-/**
- * The refusal for any edit of the Maestro model server through the endpoint
- * list: it is built in, and only its own card and `maestro-cli models server`
- * control it.
- */
-function builtInServerRefusal(action: 'add' | 'edit' | 'remove'): LocalModelEndpointListChange {
+/** The sources Maestro builds in: never saved, and each controlled from its own card. */
+const BUILT_IN_ENDPOINTS: ReadonlyMap<string, { name: string; control: string }> = new Map([
+	[
+		MODEL_SERVER_ENDPOINT_ID,
+		{
+			name: MODEL_SERVER_NAME,
+			control: 'the Model server card, or with maestro-cli models server',
+		},
+	],
+	[
+		POOL_ENDPOINT_ID,
+		{ name: POOL_NAME, control: 'the Maestro Pool card, or with maestro-cli models pool' },
+	],
+]);
+
+/** The refusal for any edit of a built-in source through the endpoint list, or null for a saved one. */
+function builtInEndpointRefusal(
+	action: 'add' | 'edit' | 'remove',
+	id: string
+): LocalModelEndpointListChange | null {
+	const builtIn = BUILT_IN_ENDPOINTS.get(id);
+	if (!builtIn) return null;
 	const what =
 		action === 'add'
-			? `The id "${MODEL_SERVER_ENDPOINT_ID}" belongs to the ${MODEL_SERVER_NAME}`
-			: `The ${MODEL_SERVER_NAME} is built in and cannot be ${action === 'edit' ? 'edited' : 'removed'} here`;
-	return {
-		ok: false,
-		message: `${what}. Control it from the Model server card, or with maestro-cli models server.`,
-	};
+			? `The id "${id}" belongs to the ${builtIn.name}`
+			: `The ${builtIn.name} is built in and cannot be ${action === 'edit' ? 'edited' : 'removed'} here`;
+	return { ok: false, message: `${what}. Control it from ${builtIn.control}.` };
 }
 
 /**
@@ -394,7 +408,8 @@ export function addLocalModelEndpoint(
 		return { ok: false, message: validation.issues.map((issue) => issue.message).join(' ') };
 	}
 	const endpoint = validation.endpoint;
-	if (endpoint.id === MODEL_SERVER_ENDPOINT_ID) return builtInServerRefusal('add');
+	const builtIn = builtInEndpointRefusal('add', endpoint.id);
+	if (builtIn) return builtIn;
 	if (endpoints.some((existing) => existing.id === endpoint.id)) {
 		return { ok: false, message: `An endpoint with id "${endpoint.id}" already exists.` };
 	}
@@ -422,7 +437,8 @@ export function updateLocalModelEndpoint(
 	id: string,
 	candidate: unknown
 ): LocalModelEndpointListChange {
-	if (id === MODEL_SERVER_ENDPOINT_ID) return builtInServerRefusal('edit');
+	const builtIn = builtInEndpointRefusal('edit', id);
+	if (builtIn) return builtIn;
 	const index = endpoints.findIndex((endpoint) => endpoint.id === id);
 	if (index === -1) return { ok: false, message: `No endpoint has id "${id}".` };
 	const validation = validateLocalModelEndpoint({
@@ -456,7 +472,15 @@ export function removeLocalModelEndpoint(
 	endpoints: readonly LocalModelEndpoint[],
 	ref: string
 ): LocalModelEndpointListChange {
-	if (isModelServerEndpointRef(ref)) return builtInServerRefusal('remove');
+	const builtIn = builtInEndpointRefusal(
+		'remove',
+		isModelServerEndpointRef(ref)
+			? MODEL_SERVER_ENDPOINT_ID
+			: isPoolEndpointRef(ref)
+				? POOL_ENDPOINT_ID
+				: ''
+	);
+	if (builtIn) return builtIn;
 	const found = findLocalModelEndpoint(endpoints, ref);
 	if (!found.ok) return found;
 	return {

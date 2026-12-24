@@ -51,7 +51,8 @@ import { getPrompt } from '../prompt-manager';
 import type { SafeSendFn } from '../utils/safe-send';
 import { captureException } from '../utils/sentry';
 import { getConfiguredLocalModelEndpoints } from './endpoint-service';
-import { readLocalModelAssignments, type LocalModelSource } from './sources';
+import { isHeldOnBattery } from './battery-hold';
+import { readLocalModelAssignments, sourceForAssignment, type LocalModelSource } from './sources';
 import { clearLocalTaskNotice, reportLocalTaskUnavailable } from './task-notices';
 import {
 	runLocalTask,
@@ -197,6 +198,8 @@ export interface HistoryDigestWriter {
 	 * same as an agent source with no agent: the scheduler queues nothing.
 	 */
 	hasModel(): boolean;
+	/** Whether digests wait for power now: this computer is on battery and the model would run here. */
+	isHeld(): Promise<boolean>;
 	write(request: HistoryDigestRequest): Promise<HistoryDigestResult>;
 }
 
@@ -383,6 +386,10 @@ export function createHistoryDigestWriter(
 
 	return {
 		hasModel: () => resolveLocalModelAssignment(readAssignments(), TASK_ID).type !== 'off',
+		isHeld: async () => {
+			const source = sourceForAssignment(resolveLocalModelAssignment(readAssignments(), TASK_ID));
+			return source !== null && (await isHeldOnBattery(source));
+		},
 		write,
 	};
 }

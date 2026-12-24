@@ -259,6 +259,7 @@ describe('ModelsSettingsTab', () => {
 		expect(present('local-models-host-media')).toBe(true);
 		expect(window.maestro.voice.voiceStudioStatus).not.toHaveBeenCalled();
 		expect(present('local-models-model-server')).toBe(true);
+		expect(present('local-models-pool')).toBe(true);
 		expect(present('local-models-download-source')).toBe(false);
 		expect(screen.queryByTestId('local-models-cloud-only')).toBeNull();
 		expect(screen.queryByText('Advanced')).not.toBeInTheDocument();

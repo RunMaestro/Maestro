@@ -20,6 +20,9 @@
  *   (`endpointServesNeed`). Endpoints do not report a model's kind, so every
  *   listed model is offered and readiness names a wrong pick.
  *
+ * - Models on the Maestro Pool, only for a task that may leave this computer
+ *   (`runsOnPool`) and once the pool has a member.
+ *
  * A `localFirst` task (model routing) treats System One as one router among
  * several, so its picker reads differently: local models first, in the order
  * they are recommended (an embedding model, then judge text models smallest
@@ -76,6 +79,7 @@ import {
 	type ModelMapRole,
 	type ModelMapSlot,
 } from '../../../../../shared/local-models/model-map';
+import { POOL_ENDPOINT_ID, POOL_NAME } from '../../../../../shared/local-models/pool';
 import { LOCAL_MODEL_ROLE_LABELS } from '../../../../../shared/local-models/library';
 import type { EndpointModelsState } from '../../../../hooks/localModels';
 
@@ -166,6 +170,7 @@ function unlistedLabel(
 		return `${source} (${getLocalModel(assignment.modelId) ? 'not installed' : 'not in catalog'})`;
 	}
 	if (assignment.type === 'endpoint') {
+		if (assignment.endpointId === POOL_ENDPOINT_ID) return `${source} (not offered now)`;
 		const endpoint = endpoints.find((candidate) => candidate.id === assignment.endpointId);
 		if (!endpoint) return `${source} (endpoint removed)`;
 		return `${source} (${endpoint.enabled ? 'not listed' : 'disabled'})`;
@@ -259,6 +264,16 @@ export function buildAssignmentOptionGroups(
 			if (options.length > 0) groups.push({ label: endpoint.name, options });
 		}
 	}
+	if (task.runsOnPool) {
+		const options = listedModelIds(sources.endpointModels[POOL_ENDPOINT_ID]).map((model) =>
+			option(
+				{ type: 'endpoint', endpointId: POOL_ENDPOINT_ID, model },
+				getLocalModel(model)?.displayName ?? model
+			)
+		);
+		if (options.length > 0) groups.push({ label: POOL_NAME, options });
+	}
+
 	// Last for a local-first task: an engine is one option among several there.
 	if (systemOneOption && localFirst) {
 		groups.push({ label: SYSTEM_ONE_GROUP_LABEL, options: [systemOneOption] });
@@ -298,6 +313,8 @@ export function buildModelMapSlotOptionGroups(
 		current,
 		sources
 	)) {
+		// A slot serves tasks that may not leave this computer (`modelMapSlotProblem`).
+		if (group.label === POOL_NAME) continue;
 		if (group.label === null) {
 			// The head: Off and the slots themselves are not choices for a slot.
 			// What is left is a current source no other group covers.

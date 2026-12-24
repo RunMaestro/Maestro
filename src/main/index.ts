@@ -112,6 +112,7 @@ import type { createCadenzaDelivery } from './cadenza-bridge';
 import { setMaestroLibCrewMirrorProvider } from '../shared/maestro-lib/host';
 import { logger } from './utils/logger';
 import { powerManager } from './power-manager';
+import { installPowerSource } from './power-source';
 import {
 	isEncoreFeatureEnabled,
 	requireEncoreFeature,
@@ -1331,6 +1332,9 @@ app
 				getLoadedMainModule<typeof import('./local-models/server/supervisor')>(
 					'./local-models/server/supervisor'
 				)?.stopModelServerNow();
+				getLoadedMainModule<typeof import('./local-models/pool/pool-connections')>(
+					'./local-models/pool/pool-connections'
+				)?.closePoolConnections();
 			},
 			// The indexer first, so no batch is mid-write when the file is released.
 			closeEmbeddingStore: () => {
@@ -2112,6 +2116,9 @@ app
 						color: 'orange',
 					});
 				});
+
+				// Battery or mains, for the hold on background model work and the Maestro Pool.
+				installPowerSource(powerMonitor);
 
 				// Presence signals (lock/unlock, suspend/resume, idle time) for the
 				// presence.return / presence.leave triggers. Stays inert until a

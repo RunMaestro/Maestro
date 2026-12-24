@@ -45,7 +45,9 @@ function scheduler(
 		getConfig: () => config,
 		getConsult: () => consult as never,
 		getLocalWriter: () =>
-			localWriter ? ({ hasModel: () => true, write: localWriter } as never) : null,
+			localWriter
+				? ({ hasModel: () => true, isHeld: async () => false, write: localWriter } as never)
+				: null,
 		now: () => now,
 	});
 	s.start();

@@ -311,6 +311,9 @@ export async function computerHistoryStatus(options: JsonOption): Promise<void> 
 			`Latest digests:   15m ${latest15m ? windowLabel(latest15m) : 'none'}; 6h ${latest6h ? windowLabel(latest6h) : 'none'}`
 		);
 	}
+	if (live?.digests?.heldOnBattery) {
+		lines.push(`Digests waiting:  ${live.digests.pending}, until this computer has power`);
+	}
 	if (live?.digests?.lastError) lines.push(`Digest error:     ${live.digests.lastError}`);
 	console.log(lines.join('\n'));
 }

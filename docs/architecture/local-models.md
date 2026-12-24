@@ -4452,6 +4452,48 @@ manual check measured about 3,000 tokens/s on Claude Code's first request. With 
 MCP servers, Claude Code's prompt is about 10,560 tokens, well under the 40,960 floor; a real user
 configuration adds to it, which is why the floor is not lower.
 
+## Maestro Pool
+
+The user's own desktops run background text tasks for each other. The pool is a built-in endpoint,
+`maestro-pool`, next to `maestro-server`: assignments store `endpoint:maestro-pool:<catalog id>`.
+
+| File                                                   | Holds                                                                |
+| ------------------------------------------------------ | -------------------------------------------------------------------- |
+| `src/shared/local-models/pool.ts`                      | The setting, the wire shapes and their parsers, the ranking          |
+| `src/main/local-models/pool/pool-host.ts`              | The lending side: the offer, running a job, cancelling it            |
+| `src/main/local-models/pool/pool-router.ts`            | The borrowing side: `runOnPool()`, readiness, the model list, report |
+| `src/main/local-models/pool/pool-connections.ts`       | Connections to members                                               |
+| `src/main/web-server/handlers/messageHandlers/pool.ts` | `pool_offer`, `pool_generate`, `pool_cancel`                         |
+| `src/main/power-source.ts`                             | On battery or not, and waiting for a change                          |
+| `src/main/local-models/battery-hold.ts`                | Whether background work waits for power                              |
+
+Rules the code keeps:
+
+- **The same model means the same file.** An offer carries the SHA-256 of each GGUF. A job carries it
+  too, and the lender checks it again.
+- **The lender decides last.** Offers are cached for 15 seconds, so a member can unplug after it
+  offered. `runPoolJob()` checks sharing, battery and load itself and refuses; the caller goes to the
+  next member.
+- **Only this boot's CLI secret opens the pool** (`client.cli`). Reading it takes a login on that
+  machine, which SSH provides. A paired device holds a narrower grant and is refused, and
+  `parsePoolSettings()` drops a paired station from the members.
+- **No substitution.** `runOnPool()` throws when no machine can run the model. It has no path to
+  another model or to a cloud provider.
+- **`runsOnPool` is per task** in `LOCAL_MODEL_TASKS`. `localModelAssignmentProblem()` refuses the
+  rest, and the task router refuses them again for a hand-edited setting.
+- **Its own connections.** The pool borrows Federation's client when a remote is connected. It opens
+  its own otherwise, so it works with hosted agents off. Dials run one at a time, a quiet connection
+  closes after five minutes, and the SSH and WebSocket code loads on the first dial.
+
+An older build or a headless host does not know the messages, and the client reads that as
+`unsupported`.
+
+Agents do not run on the pool, and one request never spreads over two machines.
+
+The battery hold covers Computer History digests and the semantic index. A held digest stays in the
+scheduler's queue, whose cap of 24 is six hours of them. Director's Notes is not held: a person waits
+for it.
+
 ## Curated text models and load checks
 
 The catalog carries 12 text models above the small default, pinned to a Hugging Face commit with

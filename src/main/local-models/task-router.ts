@@ -59,6 +59,7 @@ import type {
 	SystemOneTaskRequest,
 } from '../../shared/local-models/system-one';
 import type { SystemOneEngineChoice } from '../../shared/local-models/system-one-settings';
+import { POOL_ENDPOINT_ID } from '../../shared/local-models/pool';
 import {
 	buildSystemOneTaskRequest,
 	isLocalModelTaskId,
@@ -71,6 +72,7 @@ import {
 	type LocalModelTaskId,
 	type SystemOneTaskId,
 	type SystemOneTaskInputs,
+	poolTaskRefusal,
 } from '../../shared/local-models/tasks';
 import type { LocalModelRun, LocalModelRunSourceType } from '../../shared/stats-types';
 import { getStatsDB } from '../stats/singleton';
@@ -841,6 +843,19 @@ async function runThroughAssignment<T>(
 	}
 	const source = sourceForAssignment(assignment);
 	if (!source) return { status: assignment.type === 'off' ? 'off' : 'use-provider' };
+	// Checked here too: a hand-edited setting or an override skips the picker.
+	if (
+		source.type === 'endpoint' &&
+		source.endpointId === POOL_ENDPOINT_ID &&
+		!LOCAL_MODEL_TASKS[taskId].runsOnPool
+	) {
+		return {
+			status: 'unavailable',
+			source,
+			reason: poolTaskRefusal(taskId),
+			code: 'endpoint-unsupported',
+		};
+	}
 
 	const startedAt = Date.now();
 	const span = beginSleepAwareSpan();

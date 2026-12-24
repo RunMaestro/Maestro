@@ -46,6 +46,8 @@ import { extractJsonObject } from '../../shared/jsonUtils';
 import { createKeyedWriteQueue } from '../../shared/keyedWriteQueue';
 import { beginSleepAwareSpan, sleepAwareElapsedMs } from '../utils/sleep-tracker';
 import { chatWithLocalModelEndpoint } from './endpoint-service';
+import { runOnPool } from './pool/pool-router';
+import { POOL_ENDPOINT_ID } from '../../shared/local-models/pool';
 import { endpointChat, type EndpointChatMessage, type EndpointChatResult } from './endpoint-client';
 import {
 	isLocalModelCancelled,
@@ -177,6 +179,12 @@ export async function generateText(request: GenerateTextRequest): Promise<Genera
 				...(request.contextTokens !== undefined ? { contextTokens: request.contextTokens } : {}),
 			});
 		}
+	} else if (source.endpointId === POOL_ENDPOINT_ID) {
+		// Here or on another of the user's machines, always on this exact model.
+		const { source: _pool, ...work } = request;
+		reply = await runOnPool({ ...work, temperature, model: source.model }, () =>
+			generateText({ ...work, source: { type: 'local', modelId: source.model } })
+		);
 	} else {
 		reply = chatReply(
 			await chatWithLocalModelEndpoint(source.endpointId, { ...chatRequest, model: source.model })

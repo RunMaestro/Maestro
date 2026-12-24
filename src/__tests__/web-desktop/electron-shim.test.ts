@@ -818,6 +818,7 @@ describe('web-desktop electron-shim bridge reconnect', () => {
 		['localModels:taskReadiness', 'Readiness unavailable'],
 		['localModels:userModels', 'Store unavailable'],
 		['localModels:server:report', 'Report unavailable'],
+		['localModels:pool:report', 'Report unavailable'],
 		['localModels:systemOne:report', 'Report unavailable'],
 		[
 			'acappella:input-devices',

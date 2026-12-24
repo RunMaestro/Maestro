@@ -877,6 +877,13 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli models proxy cache prune',
 		'maestro-cli models proxy cache prune --older-than 7d --json',
 	],
+	'models pool status': ['maestro-cli models pool status --json'],
+	'models pool set': [
+		'maestro-cli models pool set --share on',
+		'maestro-cli models pool set --hold-on-battery off',
+	],
+	'models pool add': ['maestro-cli models pool add studio'],
+	'models pool remove': ['maestro-cli models pool remove studio'],
 	'models server status': ['maestro-cli models server status --json'],
 	'models server start': ['maestro-cli models server start'],
 	'models server stop': ['maestro-cli models server stop'],

@@ -26,6 +26,7 @@
 
 import { formatNameList } from '../../shared/formatters';
 import { getLocalModel } from '../../shared/local-models/model-catalog';
+import { POOL_ENDPOINT_ID } from '../../shared/local-models/pool';
 import {
 	endpointServesNeed,
 	isLocalModelTaskId,
@@ -42,6 +43,7 @@ import {
 	type LocalModelAssignments,
 	type LocalModelTaskDefinition,
 	type LocalModelTaskId,
+	poolTaskRefusal,
 } from '../../shared/local-models/tasks';
 import {
 	modelsSettingsLocation,
@@ -79,6 +81,7 @@ import {
 } from './sources';
 import { MODEL_MAP_ROLE_LABELS, type ModelMapTaskRole } from '../../shared/local-models/model-map';
 import { getSystemOneReport } from './system-one/service';
+import { poolModelReadiness } from './pool/pool-router';
 
 const NEED_LABELS: Record<LocalModelTaskDefinition['needs'], string> = {
 	'text-gen': 'text-generation',
@@ -115,6 +118,8 @@ export interface ResolveTaskReadinessOptions {
 	listEndpointModels?: (endpoint: LocalModelEndpoint) => Promise<EndpointModelsResult>;
 	/** Whether the Maestro model server's engine is downloaded. Defaults to the engine store. */
 	isServerEngineInstalled?: () => Promise<boolean>;
+	/** Whether the Maestro Pool can run a model now. Defaults to asking its members. */
+	readPoolModel?: typeof poolModelReadiness;
 	/** The System One engine in force, read from its settings. Defaults to the service's report. */
 	readSystemOne?: () => Promise<SystemOneEngineStanding>;
 	/**
@@ -418,6 +423,35 @@ async function resolveLocal(
 	);
 }
 
+/** The Maestro Pool: ready while this computer or a member that shares can run the model. */
+async function resolvePool(
+	task: LocalModelTaskDefinition,
+	model: string,
+	options: ResolveTaskReadinessOptions
+): Promise<Verdict> {
+	const elsewhere = `assign another source in ${taskAssignmentLocation(task.id)}`;
+	if (!task.runsOnPool) {
+		return unavailable(
+			'endpoint-unsupported',
+			poolTaskRefusal(task.id),
+			`Assign a local model in ${taskAssignmentLocation(task.id)}.`
+		);
+	}
+	const pool = await (options.readPoolModel ?? poolModelReadiness)(model);
+	if (pool.ok) return { state: 'ready', detail: pool.detail };
+	return pool.known
+		? unavailable(
+				'endpoint-unreachable',
+				pool.message,
+				`Download the model here, connect a machine that shares it, or ${elsewhere}.`
+			)
+		: unavailable(
+				'endpoint-model-missing',
+				pool.message,
+				`Choose a Library text model, or ${elsewhere}.`
+			);
+}
+
 async function resolveEndpoint(
 	task: LocalModelTaskDefinition,
 	endpointId: string,
@@ -433,6 +467,7 @@ async function resolveEndpoint(
 	}
 
 	if (endpointId === MODEL_SERVER_ENDPOINT_ID) return resolveModelServer(task, model, options);
+	if (endpointId === POOL_ENDPOINT_ID) return resolvePool(task, model, options);
 
 	const found = (options.findEndpoint ?? findUsableLocalModelEndpoint)(endpointId);
 	if (!found.ok) {

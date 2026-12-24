@@ -57,6 +57,7 @@ import { LocalModelsAssignmentsSection } from './LocalModelsAssignmentsSection';
 import { LocalModelsEndpointsSection } from './LocalModelsEndpointsSection';
 import { LocalModelsGatewaySection } from './LocalModelsGatewaySection';
 import { LocalModelsModelsSection } from './LocalModelsModelsSection';
+import { LocalModelsPoolSection } from './LocalModelsPoolSection';
 import { LocalModelsServerSection } from './LocalModelsServerSection';
 import { VoiceStudioSourceSection } from './VoiceStudioSourceSection';
 import { HostMediaSourceSection } from './HostMediaSourceSection';
@@ -135,6 +136,7 @@ export function ModelsSettingsTab({ theme, nav }: ModelsSettingsTabProps) {
 			)}
 
 			{panel === 'sources' && <LocalModelsServerSection theme={theme} />}
+			{panel === 'sources' && <LocalModelsPoolSection theme={theme} />}
 			{panel === 'sources' && <VoiceStudioSourceSection theme={theme} />}
 			{panel === 'sources' && <HostMediaSourceSection theme={theme} />}
 

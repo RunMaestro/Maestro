@@ -55,6 +55,13 @@ const server = vi.hoisted(() => ({
 
 vi.mock('../../../main/local-models/server/server-endpoint', () => server);
 
+const pool = vi.hoisted(() => ({
+	listPoolModels: vi.fn(async () => ({ ok: true, models: [{ id: 'qwen3-1.7b' }] })),
+	poolUnsupported: vi.fn((what: string) => new Error(`text only, not ${what}`)),
+}));
+
+vi.mock('../../../main/local-models/pool/pool-router', () => pool);
+
 import {
 	chatWithLocalModelEndpoint,
 	detectNewLocalModelEndpoints,
@@ -86,6 +93,24 @@ describe('endpoint-service', () => {
 		expect(getConfiguredLocalModelEndpoints()).toEqual([
 			{ ...saved, baseUrl: 'https://llm.example.com' },
 		]);
+	});
+
+	it('lists the Maestro Pool from its members, and refuses it anything but text', async () => {
+		await expect(listLocalModelEndpointModels('maestro-pool')).resolves.toEqual({
+			ok: true,
+			models: [{ id: 'qwen3-1.7b' }],
+		});
+		await expect(testLocalModelEndpoint('Maestro Pool')).resolves.toMatchObject({
+			ok: false,
+			error: { message: expect.stringContaining('models pool status') },
+		});
+		await expect(
+			embedWithLocalModelEndpoint('maestro-pool', { model: 'm', input: ['x'] } as never)
+		).rejects.toThrow('not embeddings');
+		await expect(
+			transcribeWithLocalModelEndpoint('maestro-pool', { model: 'm' } as never)
+		).rejects.toThrow('not speech-to-text');
+		expect(client.listEndpointModelsResult).not.toHaveBeenCalled();
 	});
 
 	it('hands detection the configured list', async () => {

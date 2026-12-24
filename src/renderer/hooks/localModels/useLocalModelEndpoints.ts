@@ -29,6 +29,7 @@ import {
 	type LocalModelEndpoint,
 	type LocalModelEndpointListChange,
 } from '../../../shared/local-models/endpoints';
+import { POOL_ENDPOINT_ID } from '../../../shared/local-models/pool';
 import { ipcErrorMessage } from '../../../shared/serializeError';
 import { useSettingsStore } from '../../stores/settingsStore';
 
@@ -56,7 +57,7 @@ export type EndpointTestState = { status: 'testing' } | EndpointTestVerdict;
 
 export interface LocalModelEndpointsState {
 	endpoints: LocalModelEndpoint[];
-	/** Per endpoint id. Absent until the list is first fetched. */
+	/** Per endpoint id, and the Maestro Pool's once it has a member. Absent until first fetched. */
 	models: Record<string, EndpointModelsState>;
 	/** Per endpoint id. Absent until the user clicks Test. */
 	tests: Record<string, EndpointTestState>;
@@ -126,6 +127,32 @@ export function useLocalModelEndpoints(): LocalModelEndpointsState {
 			void fetchModels(endpoint);
 		}
 	}, [endpoints, fetchModels]);
+
+	// The Maestro Pool is built in, so no saved list carries it. It is listed only
+	// once the user added a machine: before that there is nothing to choose it for.
+	const poolMembers = useSettingsStore((s) => s.localModelsPool.members);
+	useEffect(() => {
+		if (poolMembers.length === 0) {
+			setModels((prev) => {
+				if (!(POOL_ENDPOINT_ID in prev)) return prev;
+				const { [POOL_ENDPOINT_ID]: _pool, ...rest } = prev;
+				return rest;
+			});
+			return;
+		}
+		let current = true;
+		window.maestro.localModels.endpoints.listModels(POOL_ENDPOINT_ID).then(
+			(result) => {
+				if (current) setModels((prev) => ({ ...prev, [POOL_ENDPOINT_ID]: result }));
+			},
+			(error: unknown) => {
+				if (current) setModels((prev) => ({ ...prev, [POOL_ENDPOINT_ID]: failureFrom(error) }));
+			}
+		);
+		return () => {
+			current = false;
+		};
+	}, [poolMembers]);
 
 	const refreshModels = useCallback(
 		async (id: string) => {

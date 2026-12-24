@@ -25,6 +25,11 @@ import {
 	type ModelServerReport,
 } from '../../shared/local-models/model-server';
 import {
+	POOL_MEMBER_STATE_LABELS,
+	POOL_NAME,
+	type PoolReport,
+} from '../../shared/local-models/pool';
+import {
 	MODEL_USAGE_SOURCE_KIND_LABELS,
 	describeModelUsageRequestSplit,
 	isModelUsageEmpty,
@@ -1787,6 +1792,46 @@ export function formatModelUsage(usage: ModelUsage): string {
 			);
 		}
 		lines.push(...proxyEffectivenessLines(proxy));
+	}
+	return lines.join('\n');
+}
+
+/** `maestro-cli models pool status`: this computer, each member, and the models. */
+export function formatPoolReport(report: PoolReport): string {
+	const row = (label: string, value: string) => `  ${c('white', label.padEnd(12))}  ${value}`;
+	const lines = [
+		`${bold(c('cyan', POOL_NAME.toUpperCase()))}`,
+		'',
+		row(
+			'Shares',
+			report.share
+				? report.onBattery
+					? c('yellow', 'on, but takes no work while on battery')
+					: c('green', 'on')
+				: dim('off')
+		),
+		row('Power', report.onBattery ? c('yellow', 'battery') : 'plugged in'),
+		row('On battery', report.holdOnBattery ? 'background work waits' : 'background work runs'),
+	];
+	if (report.jobs > 0) lines.push(row('Running', `${formatCountNoun(report.jobs, 'job')} for others`));
+
+	lines.push('', bold('Computers this one may ask'));
+	if (report.members.length === 0) {
+		lines.push(dim('  None. Add one with maestro-cli models pool add <ssh-remote>'));
+	}
+	for (const member of report.members) {
+		const state = c(member.state === 'ready' ? 'green' : 'yellow', POOL_MEMBER_STATE_LABELS[member.state]);
+		lines.push(`  ${member.name}  ${state}${member.detail ? `  ${dim(member.detail)}` : ''}`);
+		for (const model of member.models) {
+			lines.push(`    ${model.id}${model.loaded ? dim('  loaded') : ''}`);
+		}
+	}
+
+	lines.push('', bold('Models the pool can run'));
+	if (report.models.length === 0) lines.push(dim('  None'));
+	for (const model of report.models) {
+		const where = [...(model.here ? ['this computer'] : []), ...model.members];
+		lines.push(`  ${model.id}  ${dim(where.join(', '))}`);
 	}
 	return lines.join('\n');
 }

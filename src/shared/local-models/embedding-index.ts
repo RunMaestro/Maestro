@@ -125,7 +125,8 @@ export interface SemanticIndexPage {
  * - `idle`        - the last pass finished; everything it could read is indexed.
  * - `indexing`    - a pass is embedding.
  * - `paused`      - a pass is waiting for an interactive Local Models task to
- *                   finish before it takes the model again.
+ *                   finish before it takes the model again, or for power while
+ *                   this computer is on battery (`reason` says so).
  * - `unavailable` - the assigned source could not run. `reason` names it.
  */
 export const SEMANTIC_INDEX_STATES = ['off', 'idle', 'indexing', 'paused', 'unavailable'] as const;

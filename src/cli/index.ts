@@ -381,6 +381,10 @@ const modelsTiersOptions = lazyFn('models', 'modelsTiersOptions');
 const modelsTiersReset = lazyFn('models', 'modelsTiersReset');
 const modelsTiersSet = lazyFn('models', 'modelsTiersSet');
 const modelsTiersSuggest = lazyFn('models', 'modelsTiersSuggest');
+const modelsPoolAdd = lazyFn('models', 'modelsPoolAdd');
+const modelsPoolRemove = lazyFn('models', 'modelsPoolRemove');
+const modelsPoolSet = lazyFn('models', 'modelsPoolSet');
+const modelsPoolStatus = lazyFn('models', 'modelsPoolStatus');
 const modelsServerKey = lazyFn('models', 'modelsServerKey');
 const modelsServerSet = lazyFn('models', 'modelsServerSet');
 const modelsServerStart = lazyFn('models', 'modelsServerStart');
@@ -5479,6 +5483,46 @@ modelServer
 	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(modelsServerKey);
+
+const modelPool = models
+	.command('pool')
+	.description(
+		'The Maestro Pool: your own computers running background text tasks for each other on the same local model'
+	);
+
+modelPool
+	.command('status')
+	.description(
+		'What each computer in the pool offers now, and every model the pool can run (requires the desktop app)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsPoolStatus);
+
+modelPool
+	.command('set')
+	.description('Share this computer with your others, or hold background model work on battery')
+	.option(
+		'--share <on|off>',
+		"Whether your other computers may use this one's models (default off)"
+	)
+	.option(
+		'--hold-on-battery <on|off>',
+		'Whether digests and semantic indexing wait for power (default on)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsPoolSet);
+
+modelPool
+	.command('add <ssh-remote>')
+	.description('Let this computer ask an SSH remote (name, ID or ID prefix) to run tasks')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsPoolAdd);
+
+modelPool
+	.command('remove <ssh-remote>')
+	.description('Stop asking an SSH remote to run tasks')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsPoolRemove);
 
 // System One: the engine that answers typed questions (yes or no, pick one,
 // rate on a rubric). Every verb runs in the desktop app.

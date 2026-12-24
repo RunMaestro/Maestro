@@ -91,6 +91,15 @@ import {
 } from '../../projectTokenUsage';
 import { CREW_MIRROR_REQUEST_TYPE, CREW_MIRROR_RESULT_TYPE } from '../../crew/types';
 import {
+	POOL_CANCEL_REQUEST,
+	POOL_CANCEL_RESULT,
+	POOL_GENERATE_REQUEST,
+	POOL_GENERATE_RESULT,
+	POOL_OFFER_REQUEST,
+	POOL_OFFER_RESULT,
+	type PoolJob,
+} from '../../local-models/pool';
+import {
 	BridgeConnection,
 	CommandTimeoutError,
 	ConnectionClosedError,
@@ -676,6 +685,20 @@ class WsMaestroClient implements MaestroClient {
 	readonly crewMirror = {
 		getSnapshot: (options?: { maxTasks?: number; includeRoster?: boolean; timeoutMs?: number }) =>
 			this.crewMirrorGetSnapshot(options),
+	};
+
+	readonly inference = {
+		offer: (options: { timeoutMs?: number } = {}) =>
+			this.send('inference.offer', { type: POOL_OFFER_REQUEST }, POOL_OFFER_RESULT, options),
+		generate: (job: PoolJob, options: { timeoutMs?: number } = {}) =>
+			this.send(
+				'inference.generate',
+				{ type: POOL_GENERATE_REQUEST, job },
+				POOL_GENERATE_RESULT,
+				options
+			),
+		cancel: (jobId: string) =>
+			this.send('inference.cancel', { type: POOL_CANCEL_REQUEST, jobId }, POOL_CANCEL_RESULT),
 	};
 
 	readonly settings = {

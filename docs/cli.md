@@ -1275,6 +1275,7 @@ It reads only these places: the agent's project root (the instruction files, `.m
 | Run a task now                                  | `models run <task> --input "<text>"`, `models run git-drafts --cwd <repo>`, `models run dictation --audio <wav>`                                             |
 | Score a text for prompt injection               | `models screen --input "<text>"`, `models screen --file <path>`, or a pipe (`--model <id>`, `--threshold <n>`, `--json`)                                     |
 | See and drive the model server                  | `models server status\|start\|stop\|key`, `models server set --bind local\|network --max-models <n> --rotate-key --start-on-launch on\|off --build <choice>` |
+| Share models between your own computers         | `models pool status`, `models pool set --share on\|off --hold-on-battery on\|off`, `models pool add\|remove <ssh-host>`                                      |
 | Use a model server you run                      | `models endpoints list\|add\|update\|remove\|models\|test\|detect`                                                                                           |
 | Read the model server log                       | `models server status` prints the path, then `open-file <path>`                                                                                              |
 | Point Maestro at VoiceStudio                    | `settings set acappella.voiceStudio.baseUrl\|engine\|seed <value>` (no verb checks the connection)                                                           |
@@ -1303,6 +1304,11 @@ maestro-cli models run tab-naming --input "Name this tab: fix the login redirect
 # Start the Maestro model server and read its key and address
 maestro-cli models server start
 maestro-cli models server status --json
+
+# Let your plugged-in desktop write git drafts for this laptop (sharing must be on there)
+maestro-cli models pool add <ssh-host>
+maestro-cli models pool status
+maestro-cli models assign git-drafts endpoint:maestro-pool:<model-id>
 
 # Use an Ollama you already run
 maestro-cli models endpoints add --kind ollama

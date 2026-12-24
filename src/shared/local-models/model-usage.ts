@@ -33,6 +33,7 @@ import { MODEL_SERVER_ENDPOINT_ID, MODEL_SERVER_NAME } from './model-server';
 import { isSystemOneRemoteEngineId } from './system-one-settings';
 import { systemOneEngineHost, systemOneEngineLabel } from './system-one';
 import type { SystemOneDecisionOutcome } from './system-one-ledger';
+import { POOL_ENDPOINT_ID, POOL_NAME } from './pool';
 
 /**
  * Where a source's model is:
@@ -178,6 +179,10 @@ export function describeModelUsageSource(
 			};
 		}
 		case 'endpoint': {
+			if (ref.id === POOL_ENDPOINT_ID) {
+				// A job may run here or on another machine, and the run does not say which.
+				return { label: POOL_NAME, onDevice: null, endpointKind: null };
+			}
 			const endpoint = names.endpoints?.find((candidate) => candidate.id === ref.id);
 			if (!endpoint) {
 				return {

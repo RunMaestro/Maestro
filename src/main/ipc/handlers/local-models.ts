@@ -168,6 +168,9 @@ import {
 import type { HardwareProfile } from '../../../shared/local-models/model-fit';
 import type { LocalModelEntry } from '../../../shared/local-models/types';
 import type { UserModelResult } from '../../../shared/local-models/user-models';
+import type { PoolReport } from '../../../shared/local-models/pool';
+import { runningPoolJobs } from '../../local-models/pool/pool-host';
+import { getPoolReport } from '../../local-models/pool/pool-router';
 import { withIpcErrorLogging, type CreateHandlerOptions } from '../../utils/ipcHandler';
 import type { SafeSendFn } from '../../utils/safe-send';
 
@@ -531,6 +534,15 @@ export function registerLocalModelsHandlers(deps: LocalModelsHandlerDependencies
 					hash,
 					range === undefined ? undefined : validateTokenProxyOriginalLineRange(range)
 				)
+		)
+	);
+
+	// The Maestro Pool as it is now. Asks every member; changes nothing.
+	ipcMain.handle(
+		'localModels:pool:report',
+		withIpcErrorLogging(
+			handlerOpts('pool:report'),
+			async (): Promise<PoolReport> => getPoolReport(runningPoolJobs())
 		)
 	);
 

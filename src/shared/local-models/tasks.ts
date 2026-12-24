@@ -34,6 +34,7 @@ import { formatNameList } from '../formatters';
 import { QWEN3_1_7B_ID, allLocalModels, getLocalModel } from './model-catalog';
 import { modelRoutingSystemOneRequest, type ModelRoutingInput } from './model-routing-task';
 import { MODEL_SERVER_ENDPOINT_ID, MODEL_SERVER_NAME } from './model-server';
+import { POOL_ENDPOINT_ID, POOL_NAME } from './pool';
 import type { SystemOneFailPolicy, SystemOneTaskRequest } from './system-one';
 import type { LocalModelKind } from './types';
 
@@ -258,6 +259,12 @@ export interface LocalModelTaskDefinition {
 	 * Text-to-Speech choice when it is local, the system voice otherwise).
 	 */
 	readonly alsoNeeds?: readonly LocalModelTaskNeed[];
+	/**
+	 * Whether the task may run on the Maestro Pool, so its text may go to another
+	 * of the user's computers. Only a task that writes text and can stand a slow
+	 * answer: never a screen, a gate, a judgment, or one that blocks a turn.
+	 */
+	readonly runsOnPool?: true;
 	/** Whether `agent-model` and `housekeeping-model` (inherit a Model Map slot) are valid assignments. */
 	readonly allowsModelMap: boolean;
 	/**
@@ -341,6 +348,7 @@ export const LOCAL_MODEL_TASKS: Readonly<Record<LocalModelTaskId, LocalModelTask
 		'tab-naming': defineTask({
 			id: 'tab-naming',
 			system: 'two',
+			runsOnPool: true,
 			label: 'Tab naming',
 			description: 'Names a new AI tab from the first message sent in it.',
 			needs: 'text-gen',
@@ -351,6 +359,7 @@ export const LOCAL_MODEL_TASKS: Readonly<Record<LocalModelTaskId, LocalModelTask
 		'tab-summary': defineTask({
 			id: 'tab-summary',
 			system: 'two',
+			runsOnPool: true,
 			label: 'Summaries',
 			description:
 				'Writes context summaries for Summarize & Continue and the group chat participant summary.',
@@ -398,6 +407,7 @@ export const LOCAL_MODEL_TASKS: Readonly<Record<LocalModelTaskId, LocalModelTask
 		'git-drafts': defineTask({
 			id: 'git-drafts',
 			system: 'two',
+			runsOnPool: true,
 			label: 'Git drafts',
 			description:
 				'Drafts a pull request title and description from the branch commits and changed files. Fills the fields, never submits.',
@@ -556,6 +566,7 @@ export const LOCAL_MODEL_TASKS: Readonly<Record<LocalModelTaskId, LocalModelTask
 		'history-digests': defineTask({
 			id: 'history-digests',
 			system: 'two',
+			runsOnPool: true,
 			label: 'Computer History digests',
 			description:
 				'Writes the 15-minute digests and 6-hour roll-ups of Computer History. Used while the digest source in the Computer History settings is the local model.',
@@ -570,6 +581,7 @@ export const LOCAL_MODEL_TASKS: Readonly<Record<LocalModelTaskId, LocalModelTask
 		'directors-notes': defineTask({
 			id: 'directors-notes',
 			system: 'two',
+			runsOnPool: true,
 			label: "Director's Notes",
 			description:
 				"Writes the Director's Notes synopsis from the history of every agent. Used while the synopsis in the Director's Notes settings is written by a local model.",
@@ -609,6 +621,7 @@ export const LOCAL_MODEL_TASKS: Readonly<Record<LocalModelTaskId, LocalModelTask
 		'delegation-summary': defineTask({
 			id: 'delegation-summary',
 			system: 'two',
+			runsOnPool: true,
 			label: 'Delegation summaries',
 			description:
 				'When a chat hands work to other agents and the last result is in, writes one closing card: who was involved, what each got done, and what still needs you.',
@@ -908,7 +921,18 @@ export function localModelAssignmentProblem(
 	if (assignment.type === 'endpoint' && !endpointServesNeed(task.needs)) {
 		return `${task.label} needs a ${task.needs} model, which an endpoint cannot serve. Choose off or a local model.`;
 	}
+	if (assignment.type === 'endpoint' && assignment.endpointId === POOL_ENDPOINT_ID) {
+		if (!task.runsOnPool) return poolTaskRefusal(taskId);
+		if (getLocalModel(assignment.model)?.kind !== 'text-gen') {
+			return `The ${POOL_NAME} serves the Library's text models only, and "${assignment.model}" is not one.`;
+		}
+	}
 	return null;
+}
+
+/** Why a task that may not leave this computer is refused the Maestro Pool. */
+export function poolTaskRefusal(taskId: LocalModelTaskId): string {
+	return `${LOCAL_MODEL_TASKS[taskId].label} cannot run on the ${POOL_NAME}: it runs background text tasks only.`;
 }
 
 /** The sources a task takes besides System One, for a refusal that names them. */
@@ -1035,6 +1059,9 @@ export function localModelAssignmentSourceLabel(
 		// The Maestro model server is built in, so no saved list carries it.
 		if (assignment.endpointId === MODEL_SERVER_ENDPOINT_ID) {
 			return `${getLocalModel(assignment.model)?.displayName ?? assignment.model} on ${MODEL_SERVER_NAME}`;
+		}
+		if (assignment.endpointId === POOL_ENDPOINT_ID) {
+			return `${getLocalModel(assignment.model)?.displayName ?? assignment.model} on ${POOL_NAME}`;
 		}
 		const endpoint = endpoints.find((candidate) => candidate.id === assignment.endpointId);
 		return endpoint ? `${assignment.model} on ${endpoint.name}` : assignment.model;

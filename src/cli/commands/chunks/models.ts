@@ -46,6 +46,7 @@ export {
 	modelsServerStatus,
 	modelsServerStop,
 } from '../models-server';
+export { modelsPoolAdd, modelsPoolRemove, modelsPoolSet, modelsPoolStatus } from '../models-pool';
 export {
 	systemOneKeyClear,
 	systemOneKeySet,

@@ -31,7 +31,8 @@ vi.mock('../../../main/local-models/task-router', () => router);
 vi.mock('../../../main/local-models/task-notices', () => notices);
 // What the real reader returns with nothing stored: the inherited Housekeeping
 // model is the session provider, resolved to off for a task with no agent path.
-vi.mock('../../../main/local-models/sources', () => ({
+vi.mock('../../../main/local-models/sources', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../main/local-models/sources')>()),
 	readLocalModelAssignments: vi.fn(() => ({ 'history-digests': { type: 'off' } })),
 }));
 vi.mock('../../../main/local-models/endpoint-service', () => ({
@@ -279,6 +280,16 @@ describe('createHistoryDigestWriter: the verdicts', () => {
 			'history-digests',
 			expect.objectContaining({ background: true })
 		);
+	});
+});
+
+describe('createHistoryDigestWriter: isHeld', () => {
+	it('is not held on mains power, nor with no model assigned', async () => {
+		const assigned = createHistoryDigestWriter({
+			readAssignments: () => ({ 'history-digests': SOURCE }),
+		});
+		await expect(assigned.isHeld()).resolves.toBe(false);
+		await expect(createHistoryDigestWriter().isHeld()).resolves.toBe(false);
 	});
 });
 

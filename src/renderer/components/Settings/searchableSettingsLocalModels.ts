@@ -282,6 +282,24 @@ export const LOCAL_MODELS_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'local-models-pool',
+		...inPanel('sources'),
+		label: 'Maestro Pool',
+		description:
+			'Let your own computers run background text tasks for each other, and hold background model work on battery',
+		keywords: [
+			'pool',
+			'maestro pool',
+			'share models',
+			'other computers',
+			'distributed inference',
+			'battery',
+			'hold on battery',
+			'power',
+			'plugged in',
+		],
+	},
+	{
 		id: 'local-models-voice-studio',
 		...inPanel('sources'),
 		label: 'VoiceStudio',

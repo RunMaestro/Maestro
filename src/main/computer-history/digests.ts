@@ -220,6 +220,7 @@ export class DigestScheduler {
 	private lastRollupFile: string | null = null;
 	private lastRollupAt: string | null = null;
 	private lastError: string | null = null;
+	private heldOnBattery = false;
 	private cancelSeq = 0;
 	private cancellations: Array<{ seq: number; sinceMs: number }> = [];
 
@@ -341,6 +342,7 @@ export class DigestScheduler {
 	status(): DigestStatus {
 		return {
 			pending: this.queue.length,
+			heldOnBattery: this.heldOnBattery && this.queue.length > 0,
 			last15mFile: this.last15mFile,
 			last15mAt: this.last15mAt,
 			lastRollupFile: this.lastRollupFile,
@@ -410,12 +412,23 @@ export class DigestScheduler {
 		return null;
 	}
 
+	/** The writer that may have to wait for power. A digest agent runs elsewhere, so it never does. */
+	private localWriter() {
+		return this.deps.getConfig().digests.source === 'local' ? this.deps.getLocalWriter() : null;
+	}
+
 	private async drain(): Promise<void> {
 		if (this.running) return;
 		this.running = true;
 		try {
 			while (!this.stopped && this.queue.length > 0) {
-				const job = this.queue.shift()!;
+				// The jobs stay queued; the next tick asks again.
+				const local = this.localWriter();
+				this.heldOnBattery = local ? await local.isHeld() : false;
+				if (this.heldOnBattery) return;
+				const job = this.queue.shift();
+				// History was cleared, or the scheduler stopped, during the check.
+				if (!job || this.stopped) return;
 				try {
 					if (job.kind === '15m') await this.digest15m(job.entry, job.startMs);
 					else await this.rollup(job.blockStartMs);

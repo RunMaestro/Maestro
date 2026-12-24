@@ -19,6 +19,7 @@ import {
 } from '../../shared/local-models/tasks';
 import { setUserLocalModels } from '../../shared/local-models/model-catalog';
 import { readModelMap, type ModelMap } from '../../shared/local-models/model-map';
+import { parsePoolSettings, type PoolSettings } from '../../shared/local-models/pool';
 import { parseHarnessTierDefaults, type HarnessTierDefaults } from '../../shared/modelTiers';
 import {
 	USER_LOCAL_MODELS_FILE,
@@ -51,6 +52,16 @@ export function readLocalModelAssignments(): LocalModelAssignments {
 /** Write the assignments back; the settings watcher reloads every window. */
 export function writeLocalModelAssignments(assignments: LocalModelAssignments): void {
 	writeSettingValue('localModelAssignments', assignments);
+}
+
+/** The Maestro Pool setting, through the parser the desktop reads it with. */
+export function readPoolSettings(): PoolSettings {
+	return parsePoolSettings(readSettings().localModelsPool);
+}
+
+/** Write the pool setting back; the settings watcher reloads every window. */
+export function writePoolSettings(settings: PoolSettings): void {
+	writeSettingValue('localModelsPool', settings);
 }
 
 /**

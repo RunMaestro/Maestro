@@ -1168,6 +1168,36 @@ describe('models a task does not offer', () => {
 	});
 });
 
+describe('the Maestro Pool as a source', () => {
+	const pool = { type: 'endpoint', endpointId: 'maestro-pool', model: QWEN3_1_7B_ID } as const;
+
+	it('takes background text tasks and no other', () => {
+		const allowed = LOCAL_MODEL_TASK_IDS.filter(
+			(id) => localModelAssignmentProblem(id, pool) === null
+		);
+		expect([...allowed].sort()).toEqual(
+			[
+				'delegation-summary',
+				'directors-notes',
+				'git-drafts',
+				'history-digests',
+				'tab-naming',
+				'tab-summary',
+			].sort()
+		);
+		expect(localModelAssignmentProblem('ai-command', pool)).toMatch(/Maestro Pool/);
+	});
+
+	it('serves the text models of the Library only', () => {
+		expect(localModelAssignmentProblem('git-drafts', { ...pool, model: 'llama3.2' })).toMatch(
+			/text models only/
+		);
+		expect(localModelAssignmentProblem('git-drafts', { ...pool, model: BGE_SMALL_EN_ID })).toMatch(
+			/text models only/
+		);
+	});
+});
+
 describe('Dictation language persistence', () => {
 	const german = { type: 'local', modelId: 'whisper-base', language: 'de' } as const;
 	it('preserves the explicit language through settings parsing and CLI round trips', () => {
