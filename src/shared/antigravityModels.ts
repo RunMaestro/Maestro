@@ -200,3 +200,36 @@ export function antigravitySdkSelection(
 	const split = splitAntigravityModelEffort(trimmedModel);
 	return { model: split.base, effort: trimmedEffort ?? split.effort };
 }
+
+/**
+ * The model named by an `agy` refusal of an unknown model, or `null` when `text` is
+ * not one. Verified on agy 1.6.4:
+ *
+ *   invalid model selection (--model "nope" --effort ""): model nope is not recognized as a known model or custom model in settings
+ *   invalid model selection (--model "nope" --effort "high"): --effort is not supported for model "nope"
+ *
+ * agy also uses the second form for a real model with no effort levels, but Maestro
+ * drops `--effort` for those at launch (`resolveAntigravityModelEffortArgs`).
+ */
+export function parseAntigravityUnknownModel(text: string | null | undefined): string | null {
+	const match =
+		/model (\S+) is not recognized as a known model/.exec(text ?? '') ??
+		/--effort is not supported for model \\?"([^"\\]+)\\?"/.exec(text ?? '');
+	return match?.[1] ?? null;
+}
+
+/**
+ * What to tell the user. Ends with the first line agy printed: headless callers read a
+ * refused effort out of the message (`parseEffortRejection`). The rest is agy's whole
+ * model list, which the picker shows better.
+ */
+export function describeAntigravityUnknownModel(model: string, text: string): string {
+	const reason = text
+		.slice(Math.max(0, text.indexOf('invalid model selection')))
+		.split('\n', 1)[0]
+		.trim();
+	const orNoEffort = reason.includes('--effort is not supported')
+		? ', or it takes no effort level'
+		: '';
+	return `Unknown model "${model}". Antigravity does not offer it to this account${orNoEffort}. Choose another model. (agy: ${reason})`;
+}

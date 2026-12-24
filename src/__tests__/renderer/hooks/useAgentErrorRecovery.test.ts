@@ -151,6 +151,31 @@ describe('useAgentErrorRecovery', () => {
 		expect(onNewSession).not.toHaveBeenCalled();
 	});
 
+	it('offers the model picker first when Antigravity does not know the model', () => {
+		const onChooseModel = vi.fn();
+		const { result } = renderHook(() =>
+			useAgentErrorRecovery({
+				error: {
+					...baseError,
+					agentId: 'antigravity',
+					type: 'unknown',
+					message:
+						'Unknown model "nope". (agy: invalid model selection (--model "nope" --effort "high"): --effort is not supported for model "nope")',
+				},
+				agentId: 'antigravity',
+				sessionId: 's1',
+				onRetry: vi.fn(),
+				onChooseModel,
+			})
+		);
+		expect(result.current.recoveryActions.map(({ id, primary }) => [id, primary])).toEqual([
+			['choose-model', true],
+			['retry', false],
+		]);
+		act(() => result.current.handleRecovery('choose-model'));
+		expect(onChooseModel).toHaveBeenCalledTimes(1);
+	});
+
 	it.each([
 		['codex', 'Run "codex login" here'],
 		['opencode', 'Run "opencode auth login" here'],

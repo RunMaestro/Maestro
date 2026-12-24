@@ -32,6 +32,10 @@ import type { ToolType, AgentError } from '../../types';
 import type { ParsedEvent } from './agent-output-parser';
 import { BaseOutputParser, normalizeToolLifecycleStatus } from './base-output-parser';
 import { cleanToolOutputText } from '../../toolOutput';
+import {
+	describeAntigravityUnknownModel,
+	parseAntigravityUnknownModel,
+} from '../../antigravityModels';
 import { antigravityStepStore, type AntigravityStepStore } from '../host';
 
 /** Token metrics reported on step_update and on the terminal result envelope. */
@@ -578,10 +582,26 @@ export class AntigravityOutputParser extends BaseOutputParser {
 		// would silently start a fresh conversation instead of resuming this one.
 		// The ExitHandler flush overwrites this with the Maestro session id, but
 		// mid-stream callers see the provider's id.
-		return this.classifyErrorText(errorText, {
-			sessionId: parsed.result?.conversation_id,
-			parsedJson: parsed,
-		});
+		const options = { sessionId: parsed.result?.conversation_id, parsedJson: parsed };
+		return this.unknownModelError(errorText, options) ?? this.classifyErrorText(errorText, options);
+	}
+
+	/**
+	 * agy refused the model. Typed `unknown`, as before: `agent_crashed` would offer a
+	 * restart, and the same launch is refused again.
+	 */
+	private unknownModelError(
+		text: string,
+		options: Parameters<BaseOutputParser['buildAgentError']>[3]
+	): AgentError | null {
+		const model = parseAntigravityUnknownModel(text);
+		if (!model) return null;
+		return this.buildAgentError(
+			'unknown',
+			describeAntigravityUnknownModel(model, text),
+			true,
+			options
+		);
 	}
 
 	override detectErrorFromExit(
@@ -598,6 +618,9 @@ export class AntigravityOutputParser extends BaseOutputParser {
 				: null;
 		}
 
-		return super.detectErrorFromExit(exitCode, stderr, stdout);
+		return (
+			this.unknownModelError(stderr, { raw: { exitCode, stderr, stdout } }) ??
+			super.detectErrorFromExit(exitCode, stderr, stdout)
+		);
 	}
 }

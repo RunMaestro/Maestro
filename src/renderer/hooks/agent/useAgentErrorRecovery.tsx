@@ -20,6 +20,7 @@
 
 import { useMemo, useCallback } from 'react';
 import {
+	Cpu,
 	Download,
 	KeyRound,
 	MessageSquarePlus,
@@ -39,6 +40,7 @@ import {
 	getAgentInstallCommand,
 	missingRuntimeLabel,
 } from '../../../shared/agentInstall';
+import { parseAntigravityUnknownModel } from '../../../shared/antigravityModels';
 import { getPlatform } from '../../utils/platformUtils';
 import type { AgentError, ToolType } from '../../types';
 import type { RecoveryAction } from '../../components/AgentErrorModal';
@@ -62,6 +64,8 @@ export interface UseAgentErrorRecoveryOptions {
 	onAuthenticate?: () => void;
 	/** Callback to open the provider CLI install dialog (it installs where the agent runs) */
 	onInstall?: () => void;
+	/** Callback to pick another model for the tab that failed */
+	onChooseModel?: () => void;
 	/** Whether the agent runs on an SSH remote host: its install is the remote's command */
 	isRemote?: boolean;
 }
@@ -243,18 +247,34 @@ function getRecoveryActionsForError(
 			}
 			break;
 
-		default:
+		default: {
+			// The same model is refused again, so picking another one comes first.
+			const chooseModel =
+				agentId === 'antigravity' && parseAntigravityUnknownModel(error.message)
+					? options.onChooseModel
+					: undefined;
+			if (chooseModel) {
+				actions.push({
+					id: 'choose-model',
+					label: 'Choose Model',
+					description: 'Pick a model this account can use',
+					primary: true,
+					icon: <Cpu className="w-4 h-4" />,
+					onClick: chooseModel,
+				});
+			}
 			// Unknown error - offer generic retry
 			if (options.onRetry) {
 				actions.push({
 					id: 'retry',
 					label: 'Try Again',
 					description: 'Retry the operation',
-					primary: true,
+					primary: !chooseModel,
 					icon: <RefreshCw className="w-4 h-4" />,
 					onClick: options.onRetry,
 				});
 			}
+		}
 	}
 
 	return actions;
@@ -276,6 +296,7 @@ export function useAgentErrorRecovery(
 		error,
 		agentId,
 		options.onAuthenticate,
+		options.onChooseModel,
 		options.onInstall,
 		options.isRemote,
 		options.onNewSession,
