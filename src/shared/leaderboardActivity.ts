@@ -1,7 +1,7 @@
 /**
  * Conductor activity a leaderboard submission carries, beyond the time and
- * delegation split: lifetime tokens, weekly busy time and concurrency, and
- * lifetime delegation counts. All per install, all optional on the wire, each
+ * delegation split: lifetime tokens, weekly busy time and concurrency,
+ * lifetime delegation counts, and all-time peaks. All per install, all optional on the wire, each
  * group sent or omitted on its own. The site stores them for internal ranking
  * (`conductor_install_stats`, `conductor_install_weeks` in RunMaestro.ai).
  *
@@ -13,7 +13,10 @@
 
 import type { ActivityCounts } from './activityCounters';
 import type { AgentActivityWeek } from './agentActivityWeeks';
+import type { DelegationDayPeaks } from './delegation';
 import { billableInputTokens, resolveAgentPricing } from './modelPricing';
+import type { TokenHourPeaks } from './tokenSpeed';
+import { mergeUsagePeaks, type UsagePeaks } from './usagePeaks';
 
 /** How many ISO weeks (including the current one) each submission reports. */
 export const LEADERBOARD_ACTIVITY_WEEKS = 8;
@@ -60,10 +63,18 @@ export interface LeaderboardTokenUsage extends TokenTotals {
 	byProvider?: Array<TokenTotals & { agentType: string }>;
 }
 
+/**
+ * All-time records for this install: the busiest token hour, the most delegated
+ * day, and the high-water marks the achievement card shows. Magnitudes only,
+ * never when a record was set.
+ */
+export type LeaderboardPeaks = TokenHourPeaks & DelegationDayPeaks & UsagePeaks;
+
 export interface LeaderboardActivityFields {
 	tokenUsage?: LeaderboardTokenUsage;
 	activityWeeks?: AgentActivityWeek[];
 	delegationCounts?: ActivityCounts;
+	peaks?: LeaderboardPeaks;
 }
 
 /**
@@ -191,4 +202,25 @@ export function leaderboardActivityWeeks(weeks: AgentActivityWeek[]): AgentActiv
 		});
 	}
 	return result;
+}
+
+/**
+ * The peaks for a submission as whole numbers, or null when none was ever set.
+ * `usagePeaks` comes straight from settings, so it is sanitized here; a bad
+ * computed figure reads 0, which can never lower a record the site holds.
+ */
+export function leaderboardPeaks(
+	tokens: TokenHourPeaks,
+	delegation: DelegationDayPeaks,
+	usagePeaks: Partial<UsagePeaks> | null | undefined
+): LeaderboardPeaks | null {
+	const whole = (n: number) => (isCount(n) ? Math.round(n) : 0);
+	const peaks: LeaderboardPeaks = {
+		maxOutputTokensPerHour: whole(tokens.maxOutputTokensPerHour),
+		maxTokensPerHour: whole(tokens.maxTokensPerHour),
+		maxDelegatedMsPerDay: whole(delegation.maxDelegatedMsPerDay),
+		maxDelegationsPerDay: whole(delegation.maxDelegationsPerDay),
+		...mergeUsagePeaks(null, usagePeaks),
+	};
+	return Object.values(peaks).some((n) => n > 0) ? peaks : null;
 }

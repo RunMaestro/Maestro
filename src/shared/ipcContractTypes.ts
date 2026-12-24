@@ -109,13 +109,14 @@ export interface LeaderboardSubmitData {
 	delegatedTimeMs?: number;
 	/**
 	 * Conductor activity for internal ranking, THIS install only: lifetime
-	 * tokens, the last weeks of busy time and concurrency, and lifetime
-	 * delegation counts. Set by the handler, never by the caller (see
+	 * tokens, the last weeks of busy time and concurrency, lifetime delegation
+	 * counts, and all-time peaks. Set by the handler, never by the caller (see
 	 * `readLeaderboardActivityFields`); each group is sent or omitted alone.
 	 */
 	tokenUsage?: LeaderboardActivityFields['tokenUsage'];
 	activityWeeks?: LeaderboardActivityFields['activityWeeks'];
 	delegationCounts?: LeaderboardActivityFields['delegationCounts'];
+	peaks?: LeaderboardActivityFields['peaks'];
 }
 
 /** Response from leaderboard submission. */

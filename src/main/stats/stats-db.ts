@@ -76,8 +76,15 @@ import {
 	getShortcutUsageTotal,
 	getShortcutUsageByShortcut,
 } from './shortcut-usage';
-import { recordTokenSpeedSample, getTokenSpeedSources, clearTokenSpeedCache } from './token-speed';
-import type { TokenSpeedSample, TokenSpeedSource } from '../../shared/tokenSpeed';
+import {
+	recordTokenSpeedSample,
+	getTokenSpeedSources,
+	getTokenHourPeaks,
+	raiseTokenHourPeaks,
+	clearTokenSpeedCache,
+	type StoredTokenHourPeaks,
+} from './token-speed';
+import type { TokenHourPeaks, TokenSpeedSample, TokenSpeedSource } from '../../shared/tokenSpeed';
 import {
 	getTokenTotalsByAgentType,
 	getQueryBusyIntervals,
@@ -1226,6 +1233,16 @@ export class StatsDB {
 	// ============================================================================
 	// Conductor Activity (delegated)
 	// ============================================================================
+
+	/** The busiest token hours on record, and when a scan last checked them. */
+	getTokenHourPeaks(): StoredTokenHourPeaks {
+		return getTokenHourPeaks(this.database);
+	}
+
+	/** Raise the busiest token hours on record; they never go down. */
+	raiseTokenHourPeaks(peaks: TokenHourPeaks, at?: number): void {
+		raiseTokenHourPeaks(this.database, peaks, at);
+	}
 
 	/** Lifetime token and cost totals per provider, over every recorded turn. */
 	getTokenTotalsByAgentType(): AgentTypeTokenTotals[] {

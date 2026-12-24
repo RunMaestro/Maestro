@@ -3036,6 +3036,10 @@ app
 		const { wireActivityCounters } =
 			require('./stats/activity-counter-sink') as typeof import('./stats/activity-counter-sink');
 		wireActivityCounters(store);
+		// Keep the leaderboard's busiest token hour current from every token scan.
+		const { observeTokenHourPeaks } =
+			require('./stats/token-hour-peaks') as typeof import('./stats/token-hour-peaks');
+		observeTokenHourPeaks(store);
 
 		// Register boot-critical IPC handlers BEFORE `loadWindow()` calls `loadURL()`
 		// so the renderer's very first IPC calls never fail with "No handler registered".

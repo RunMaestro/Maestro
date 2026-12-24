@@ -105,9 +105,14 @@ export function trackedMs(totals: DelegationTotals): number {
 	return interactiveMs(totals) + delegatedMs(totals);
 }
 
+/** Turns and runs that ran without you: Auto Run plus Cue. */
+export function delegatedCount(totals: DelegationTotals): number {
+	return totals.autoRun.count + totals.cue.count;
+}
+
 /** Delegated turns/runs plus interactive turns. */
 export function trackedCount(totals: DelegationTotals): number {
-	return totals.interactive.count + totals.autoRun.count + totals.cue.count;
+	return totals.interactive.count + delegatedCount(totals);
 }
 
 /**
@@ -129,7 +134,7 @@ export function delegationPercent(totals: DelegationTotals): number {
 export function delegationPercentByCount(totals: DelegationTotals): number {
 	const total = trackedCount(totals);
 	if (total <= 0) return 0;
-	return ((totals.autoRun.count + totals.cue.count) / total) * 100;
+	return (delegatedCount(totals) / total) * 100;
 }
 
 /**
@@ -208,6 +213,24 @@ export function sumDelegationDays(days: DelegationDay[]): DelegationTotals {
 		totals.cue.durationMs += day.cue.durationMs;
 	}
 	return totals;
+}
+
+/** The most a conductor ever delegated in one local day. */
+export interface DelegationDayPeaks {
+	/** Agent time, summed over parallel runs, so it can pass 24 hours. */
+	maxDelegatedMsPerDay: number;
+	/** Auto Run turns plus Cue runs. */
+	maxDelegationsPerDay: number;
+}
+
+/** Both peaks over a per-day series; they may come from different days. */
+export function delegationDayPeaks(days: Iterable<DelegationDay>): DelegationDayPeaks {
+	const peaks: DelegationDayPeaks = { maxDelegatedMsPerDay: 0, maxDelegationsPerDay: 0 };
+	for (const day of days) {
+		peaks.maxDelegatedMsPerDay = Math.max(peaks.maxDelegatedMsPerDay, delegatedMs(day));
+		peaks.maxDelegationsPerDay = Math.max(peaks.maxDelegationsPerDay, delegatedCount(day));
+	}
+	return peaks;
 }
 
 /**

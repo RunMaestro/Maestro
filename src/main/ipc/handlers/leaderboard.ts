@@ -35,18 +35,26 @@ import type {
 	ResendConfirmationResponse,
 } from '../../../shared/ipcContractTypes';
 import type { LeaderboardStandingResponse } from '../../../shared/leaderboardStanding';
-import { getAgentActivityWeeks, getDelegationTotals } from '../../stats/usage-dashboard-reads';
-import { getStatsDB } from '../../stats/singleton';
 import {
+	getAgentActivityWeeks,
+	getDelegationByDay,
+	getDelegationTotals,
+} from '../../stats/usage-dashboard-reads';
+import { getStatsDB } from '../../stats/singleton';
+import { readTokenHourPeaks } from '../../stats/token-hour-peaks';
+import {
+	delegationDayPeaks,
 	leaderboardDelegationFields,
 	type LeaderboardDelegationFields,
 } from '../../../shared/delegation';
 import {
 	LEADERBOARD_ACTIVITY_WEEKS,
 	leaderboardActivityWeeks,
+	leaderboardPeaks,
 	leaderboardTokenUsage,
 	type LeaderboardActivityFields,
 } from '../../../shared/leaderboardActivity';
+import type { UsagePeaks } from '../../../shared/usagePeaks';
 
 export type {
 	AuthStatusResponse,
@@ -130,12 +138,16 @@ function readActivityGroup<T>(group: string, read: () => T): T | undefined {
 /**
  * This install's conductor activity for a submission: lifetime tokens per
  * provider, busy time and concurrency for the last
- * `LEADERBOARD_ACTIVITY_WEEKS` ISO weeks, and lifetime delegation counts.
+ * `LEADERBOARD_ACTIVITY_WEEKS` ISO weeks, lifetime delegation counts, and
+ * all-time peaks.
  * Read here, beside `readLeaderboardDelegationFields`, so every path that
  * POSTs a submission carries the same figures. Each group is read on its own:
  * one that fails or holds nothing is omitted and the rest still go.
  */
-export function readLeaderboardActivityFields(now: number = Date.now()): LeaderboardActivityFields {
+export function readLeaderboardActivityFields(
+	settingsStore: Store<MaestroSettings>,
+	now: number = Date.now()
+): LeaderboardActivityFields {
 	const fields: LeaderboardActivityFields = {};
 	const tokenUsage = readActivityGroup('token usage', () =>
 		leaderboardTokenUsage(getStatsDB().getTokenTotalsByAgentType())
@@ -149,6 +161,14 @@ export function readLeaderboardActivityFields(now: number = Date.now()): Leaderb
 		getStatsDB().getActivityCounts()
 	);
 	if (delegationCounts) fields.delegationCounts = delegationCounts;
+	const peaks = readActivityGroup('peaks', () =>
+		leaderboardPeaks(
+			readTokenHourPeaks(settingsStore, now),
+			delegationDayPeaks(getDelegationByDay('all')),
+			settingsStore.get('usageStats') as Partial<UsagePeaks> | undefined
+		)
+	);
+	if (peaks) fields.peaks = peaks;
 	return fields;
 }
 
@@ -198,8 +218,9 @@ export function registerLeaderboardHandlers(deps: LeaderboardHandlerDependencies
 					tokenUsage: undefined,
 					activityWeeks: undefined,
 					delegationCounts: undefined,
+					peaks: undefined,
 					...readLeaderboardDelegationFields(settingsStore),
-					...readLeaderboardActivityFields(),
+					...readLeaderboardActivityFields(settingsStore),
 					installId: installationId,
 				};
 

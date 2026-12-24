@@ -12,6 +12,7 @@ import {
 	localHourStart,
 	summarizeTokenSpeed,
 	tokenGranularityFor,
+	tokenHourPeaks,
 	tokenSliceEnd,
 	tokenSliceStart,
 	tokenSliceStarts,
@@ -553,5 +554,33 @@ describe('StreamCallTimer', () => {
 		const t = new StreamCallTimer('fallback-model');
 		t.signal({ kind: 'start' }, T0);
 		expect(t.signal(end(1, 1), T0 + 2_000)[0].model).toBe('fallback-model');
+	});
+});
+
+describe('tokenHourPeaks', () => {
+	const HOUR = 60 * 60 * 1000;
+	const hour = (startMs: number, inputTokens: number, outputTokens: number): TokenSpeedBucket => ({
+		startMs,
+		model: 'm',
+		calls: 1,
+		inputTokens,
+		outputTokens,
+		durationMs: 1_000,
+	});
+
+	it('adds every agent in an hour and takes each record from its own hour', () => {
+		expect(
+			tokenHourPeaks([
+				{ agentType: 'claude-code', buckets: [hour(BASE, 10, 300), hour(BASE + HOUR, 9_000, 50)] },
+				{ agentType: 'codex', buckets: [hour(BASE, 0, 200)] },
+			])
+		).toEqual({ maxOutputTokensPerHour: 500, maxTokensPerHour: 9_050 });
+	});
+
+	it('leaves out hours before the start, keeping the hour that holds it', () => {
+		const sources = [
+			{ agentType: 'codex', buckets: [hour(BASE - HOUR, 0, 900), hour(BASE, 0, 100)] },
+		];
+		expect(tokenHourPeaks(sources, BASE + 5 * 60_000).maxOutputTokensPerHour).toBe(100);
 	});
 });
