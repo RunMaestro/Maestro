@@ -23,7 +23,6 @@ import {
 	useSessionStore,
 	updateAiTab,
 	updateSessionWith,
-	getSessionAiTab,
 	restorePendingMergedContext,
 	restorePendingProviderHandoff,
 } from '../../stores/sessionStore';
@@ -953,7 +952,6 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 
 				// A typed message's layers, less the nudge: a dispatch is not typed. Agent-only: the
 				// user bubble keeps the plain `promptToSend`. Taken only now that the tab is ours.
-				claimedMergedContext = getSessionAiTab(sessionId, dispatchTabId)?.pendingMergedContext;
 				const turnPrompt = takeTurnPrompt({
 					sessionId,
 					tabId: dispatchTabId,
@@ -965,6 +963,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				});
 				const agentPrompt = turnPrompt.prompt;
 				claimedProviderHandoff = turnPrompt.claimed;
+				claimedMergedContext = turnPrompt.mergedContext;
 
 				logger.info('[Remote] Spawning agent:', undefined, {
 					maestroSessionId: sessionId,
@@ -1056,7 +1055,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				}
 			} catch (error: unknown) {
 				restorePendingProviderHandoff(sessionId, dispatchTabId, claimedProviderHandoff);
-				restorePendingMergedContext(sessionId, dispatchTabId, claimedMergedContext);
+				restorePendingMergedContext(sessionId, dispatchTabId, claimedMergedContext, error);
 				// A remote command that lands while the agent is mid-turn is refused
 				// by ProcessManager, on purpose - the session already owns a live
 				// process. That is an ordinary race, not a fault: the caller gets an

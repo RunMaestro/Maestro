@@ -53,6 +53,7 @@ import {
 	selectSessionById,
 	consumePendingProviderHandoff,
 	peekPendingProviderHandoff,
+	restorePendingMergedContext,
 	restorePendingProviderHandoff,
 	takePendingProviderHandoff,
 	mapSessionTab,
@@ -691,6 +692,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 		let synopsisBeforeCommand: Session['pendingAICommandForSynopsis'];
 		let commandSynopsisWritten = false;
 		let claimedProviderHandoff: NonNullable<AITab['pendingProviderHandoff']> | undefined;
+		let claimedMergedContext: string | undefined;
 		let managedProviderHandoff: NonNullable<AITab['pendingProviderHandoff']> | undefined;
 		const plainQueueKey =
 			managedQueue && !item.crossAgentMention ? item.pendingAdmissionId : undefined;
@@ -820,6 +822,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 						readOnly: isReadOnly,
 					});
 					claimedProviderHandoff = handoffResult.claimed;
+					claimedMergedContext = handoffResult.mergedContext;
 					effectivePrompt = appendAgentNotes(
 						withMentionTurnNotes(handoffResult.prompt, mentionDispatch),
 						item.agentNotes
@@ -852,6 +855,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 
 				if (deps.isCancelled?.()) {
 					restorePendingProviderHandoff(sessionId, targetTab.id, claimedProviderHandoff);
+					restorePendingMergedContext(sessionId, targetTab.id, claimedMergedContext);
 					updateSessionWith(sessionId, (s) => applyQueuedItemRelease(s, targetTab.id));
 					return false;
 				}
@@ -1221,6 +1225,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 			}
 
 			restorePendingProviderHandoff(sessionId, targetTab.id, claimedProviderHandoff);
+			restorePendingMergedContext(sessionId, targetTab.id, claimedMergedContext, error);
 
 			// This is the ONE owner of dispatch-failure recovery. It used to only do
 			// the bookkeeping half (idle the tab, write an error frame) and leave the

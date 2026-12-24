@@ -1596,6 +1596,46 @@ describe('agentStore', () => {
 		});
 
 		it.each([
+			['throws', () => mockSpawn.mockRejectedValueOnce(new Error('Spawn failed'))],
+			[
+				'is refused',
+				() => mockSpawn.mockResolvedValueOnce({ success: false, pid: 0, error: 'Spawn failed' }),
+			],
+		])(
+			'keeps the merged context when the spawn %s, and the retry sends it once',
+			async (_label, failSpawn) => {
+				failSpawn();
+				await withSilencedLogger('error', async () => {
+					seedTabSession({ pendingMergedContext: '# Prior Conversation' });
+					await expect(processItem({ tabId: 'tab-1', text: 'Go on' })).rejects.toThrow(
+						'Spawn failed'
+					);
+				});
+				expect(getSession().aiTabs[0].pendingMergedContext).toBe('# Prior Conversation');
+
+				await processItem({ tabId: 'tab-1', text: 'Go on' });
+				await processItem({ tabId: 'tab-1', text: 'And then?' });
+
+				expect(mockSpawn.mock.calls.map(([config]) => config.prompt)).toEqual([
+					'# Prior Conversation\n\n---\n\nGo on',
+					'# Prior Conversation\n\n---\n\nGo on',
+					'And then?',
+				]);
+			}
+		);
+
+		it('keeps the merged context when Stop cancels the item before it spawns', async () => {
+			seedTabSession({ pendingMergedContext: '# Prior Conversation' });
+			// Stopped only once the prompt is built: the context is taken by then.
+			const isCancelled = () => !getSession().aiTabs[0].pendingMergedContext;
+
+			await processItem({ tabId: 'tab-1', text: 'Go on' }, { ...defaultDeps, isCancelled });
+
+			expect(mockSpawn).not.toHaveBeenCalled();
+			expect(getSession().aiTabs[0].pendingMergedContext).toBe('# Prior Conversation');
+		});
+
+		it.each([
 			{
 				label: 'prepends system prompt for new sessions (no agentSessionId)',
 				agentSessionId: null,

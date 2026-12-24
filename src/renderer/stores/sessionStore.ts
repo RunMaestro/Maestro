@@ -31,6 +31,7 @@ import {
 	setGroupParent as updateGroupParent,
 } from '../../shared/groupHierarchy';
 import { useContextTimelineStore } from './contextTimelineStore';
+import { isBridgeTransportError } from '../../shared/bridgeError';
 import { prependMergedContext } from '../../shared/maestro-lib/turns/prompt';
 import { forgetContextTimelineCaptures } from '../services/contextTimelineHydration';
 
@@ -658,20 +659,29 @@ export function updateBrowserTab(
  *
  * Reads the live store, so it is safe to call from async spawn code.
  */
-export function takePendingMergedContext(sessionId: string, tabId: string, prompt: string): string {
+export function takePendingMergedContext(
+	sessionId: string,
+	tabId: string,
+	prompt: string
+): { prompt: string; mergedContext?: string } {
 	const context = getSessionAiTab(sessionId, tabId)?.pendingMergedContext;
-	if (!context) return prompt;
+	if (!context) return { prompt };
 	updateAiTab(sessionId, tabId, (tab) => ({ ...tab, pendingMergedContext: undefined }));
-	return prependMergedContext(prompt, context);
+	return { prompt: prependMergedContext(prompt, context), mergedContext: context };
 }
 
-/** Put a taken merged context back when its turn did not start. A newer one on the tab stays. */
+/**
+ * Put a taken merged context back when its turn did not start. A newer one on the tab stays.
+ * Pass the failure as `error`: when the host may have run the turn all the same, the context stays
+ * spent, or the next message would send it a second time.
+ */
 export function restorePendingMergedContext(
 	sessionId: string,
 	tabId: string,
-	context: string | undefined
+	context: string | undefined,
+	error?: unknown
 ): void {
-	if (!context) return;
+	if (!context || (isBridgeTransportError(error) && error.submission === 'unknown')) return;
 	updateAiTab(sessionId, tabId, (tab) =>
 		tab.pendingMergedContext ? tab : { ...tab, pendingMergedContext: context }
 	);

@@ -82,6 +82,7 @@ import {
 	mapSessionTab,
 	updateAiTab,
 	updateSessionWith,
+	restorePendingMergedContext,
 	restorePendingProviderHandoff,
 } from '../../stores/sessionStore';
 import { logger } from '../../utils/logger';
@@ -1777,6 +1778,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			if (isBatchModeAgent) {
 				(async () => {
 					let claimedProviderHandoff: NonNullable<AITab['pendingProviderHandoff']> | undefined;
+					let claimedMergedContext: string | undefined;
 					try {
 						const freshSession =
 							getSessionById(resolvedSessionId) ??
@@ -1850,6 +1852,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						});
 						const effectivePrompt = withMentionTurnNotes(handoffResult.prompt, mentionDispatch);
 						claimedProviderHandoff = handoffResult.claimed;
+						claimedMergedContext = handoffResult.mergedContext;
 
 						const appendSystemPrompt = await prepareMaestroSystemPrompt({
 							session: freshSession,
@@ -1894,6 +1897,12 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					} catch (error) {
 						if (targetTabId) {
 							restorePendingProviderHandoff(resolvedSessionId, targetTabId, claimedProviderHandoff);
+							restorePendingMergedContext(
+								resolvedSessionId,
+								targetTabId,
+								claimedMergedContext,
+								error
+							);
 						}
 						if (isBridgeNotSentError(error)) {
 							logger.info(

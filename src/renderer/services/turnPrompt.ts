@@ -24,11 +24,12 @@ export interface TurnPromptInput {
  * message and a dispatch each lost the read-only instruction while every path had its own copy.
  *
  * Takes the tab's pending merged context and provider handoff. A caller that does not start the
- * turn gives `claimed` back with `restorePendingProviderHandoff()`.
+ * turn gives `claimed` back with `restorePendingProviderHandoff()`, and `mergedContext` with
+ * `restorePendingMergedContext()`.
  */
 export function takeTurnPrompt(
 	input: TurnPromptInput
-): ReturnType<typeof takePendingProviderHandoff> {
+): ReturnType<typeof takePendingProviderHandoff> & { mergedContext?: string } {
 	const layered = buildMessagePrompt({
 		text: appendNudgeMessage(input.text, input.nudgeMessage),
 		hasImages: false,
@@ -38,10 +39,9 @@ export function takeTurnPrompt(
 		newSessionMessage: input.newSessionMessage,
 		readOnly: input.readOnly,
 	});
-	return takePendingProviderHandoff(
-		input.sessionId,
-		input.tabId,
-		input.toolType,
-		takePendingMergedContext(input.sessionId, input.tabId, layered)
-	);
+	const merged = takePendingMergedContext(input.sessionId, input.tabId, layered);
+	return {
+		...takePendingProviderHandoff(input.sessionId, input.tabId, input.toolType, merged.prompt),
+		mergedContext: merged.mergedContext,
+	};
 }
