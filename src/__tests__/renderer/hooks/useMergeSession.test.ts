@@ -1033,6 +1033,32 @@ describe('useMergeSessionWithSessions: Grok carry-over', () => {
 		expect(sessions).toBe(before);
 	});
 
+	// The new agent's tab shows the merged history, but its provider session is
+	// empty: only `pendingMergedContext` reaches the model, with the next message.
+	it('a new merged agent hands both conversations to the model, not only to the transcript', async () => {
+		const source = grokSource([
+			{ id: 's-1', timestamp: 1, source: 'user', text: 'SOURCE_QUESTION' },
+			{ id: 's-2', timestamp: 2, source: 'system', text: 'MAESTRO_NOTICE' },
+		]);
+		seed(source, target('claude-code'));
+		const { result } = render();
+		await act(async () => {
+			await result.current.executeMerge(source, 'grok-tab', 'target', 'target-tab', {
+				groomContext: false,
+				createNewSession: true,
+				preserveTimestamps: false,
+			});
+		});
+
+		const [tab] = sessions.find((s) => s.id === 'new-merged-session-id')!.aiTabs;
+		expect(tab.logs.map((log) => log.text)).toContain('SOURCE_QUESTION');
+		expect(tab.pendingMergedContext).toContain('User: SOURCE_QUESTION');
+		expect(tab.pendingMergedContext).toContain('TARGET_OWN_HISTORY');
+		expect(tab.pendingMergedContext).not.toContain('MAESTRO_NOTICE');
+		// The next message carries it. Nothing is sent on the person's behalf.
+		expect(tab.autoSendOnActivate).toBeFalsy();
+	});
+
 	// The groomed output is
 	// what a merge carries, and only groomed context is called cleaned.
 	describe('grooming results', () => {
@@ -1061,6 +1087,8 @@ describe('useMergeSessionWithSessions: Grok carry-over', () => {
 			});
 			const created = sessions.find((s) => s.id === 'new-merged-session-id')!;
 			expect(created.aiTabs[0].logs.map((log) => log.text)).toEqual(['GROOMED_SUMMARY']);
+			expect(created.aiTabs[0].pendingMergedContext).toContain('GROOMED_SUMMARY');
+			expect(created.aiTabs[0].pendingMergedContext).not.toContain('RAW_SOURCE');
 		});
 
 		it('a merge into a tab never labels raw injected context as cleaned', async () => {
