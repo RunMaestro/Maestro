@@ -13,7 +13,10 @@ import {
 } from '../../shared/maestro-lib/runtime/agent-run-ledger';
 import { fail, ok } from '../../shared/maestro-lib/runtime/result';
 import { parseWireAskerKey } from '../../shared/crossAgentTypes';
+import { runShellAsk } from '../../shared/maestro-lib/runtime/shell-process';
+import { LIVE_OUTPUT_TAIL_MAX_BYTES } from '../../shared/boundedRingBuffer';
 import { liftedSendRefusal } from '../../shared/maestro-lib/agents/lift-pointer';
+import { trackCueProcess } from '../cue/cue-process-lifecycle';
 import { getHeadlessAgentRunner } from '../plugins/plugin-manager-singleton';
 import { getLiveSessions } from '../stores';
 
@@ -31,6 +34,32 @@ function hostRuns(): AgentRunLedger {
 			if (!agent) return fail(METHOD, 'not-found', `No agent with id ${ask.agentId}`);
 			const moved = liftedSendRefusal(agent);
 			if (moved) return fail(METHOD, 'rejected', moved);
+			if (ask.shell) {
+				const { prompt: command, shell, querySource } = ask;
+				// In Cue's process registry, so the Process Monitor lists it and quitting ends it.
+				let untrack = (): void => undefined;
+				try {
+					return await runShellAsk(
+						{ command, shell, querySource },
+						agent,
+						signal,
+						(running, output) => {
+							untrack = trackCueProcess(ask.runKey, {
+								child: running.child,
+								command: running.file,
+								args: running.args,
+								cwd: shell.cwd ?? agent.cwd,
+								toolType: 'terminal',
+								startTime: Date.now(),
+								getStdout: () => output.stdout.tail(LIVE_OUTPUT_TAIL_MAX_BYTES),
+								getStderr: () => output.stderr.tail(LIVE_OUTPUT_TAIL_MAX_BYTES),
+							});
+						}
+					);
+				} finally {
+					untrack();
+				}
+			}
 			const run = getHeadlessAgentRunner();
 			if (!run) return fail(METHOD, 'failed', 'This desktop is not ready to run agents yet.');
 			const reply = await run(
@@ -48,6 +77,7 @@ function hostRuns(): AgentRunLedger {
 					...(ask.model ? { model: ask.model } : {}),
 					...(ask.effort ? { effort: ask.effort } : {}),
 					...(ask.querySource ? { querySource: ask.querySource } : {}),
+					...(ask.images ? { images: ask.images } : {}),
 				}
 			);
 			if (!reply.success) return fail(METHOD, 'failed', reply.error ?? 'The run failed.');
@@ -87,13 +117,14 @@ export async function answerAgentRunAsk(
 	};
 	const result = await hostRuns().ask(ask);
 	if (!result.ok) return refuse(result.error.message, result.error.code);
-	const { answer, agentName, agentSessionId, usage } = result.value;
+	const { answer, agentName, agentSessionId, usage, shell } = result.value;
 	return {
 		success: true,
 		answer,
 		...(agentName ? { targetAgentName: agentName } : {}),
 		...(agentSessionId ? { agentSessionId } : {}),
 		...(usage ? { usage } : {}),
+		...(shell ? { shell } : {}),
 	};
 }
 

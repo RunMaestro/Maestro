@@ -47,6 +47,7 @@ import { readStoreDocument } from '../store/io';
 import type { StoreReadResult } from '../store/read-stores';
 import { fail, ok } from './result';
 import type { RuntimeMessageDelete } from './message-delete';
+import type { RuntimeShellCommand } from './shell-commands';
 import { withInlineEntryImages } from '../launch/image-refs';
 import { sliceTranscript, transcriptOf, type LogEntryRecord } from '../store/transcript';
 
@@ -89,6 +90,8 @@ export interface RuntimeClientDeps {
 	history: HistoryApi;
 	/** A message's Delete: the turn leaves the provider session, then the tab. */
 	deleteMessage: RuntimeMessageDelete;
+	/** Command mode (`!`) of a tab: run, read, or stop a shell command here. */
+	shellCommand: RuntimeShellCommand;
 }
 
 interface SettingsFileFingerprint {
@@ -312,6 +315,11 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 				guarded('tabs.update', () => repository.updateTab(agentId, tabId, patch)),
 			deleteMessage: (agentId, tabId, messageId) =>
 				guarded('tabs.deleteMessage', () => deps.deleteMessage(agentId, tabId, messageId)),
+			// A command a fenced runtime started could not be recorded; reading and stopping still work.
+			shellCommand: (agentId, request) =>
+				Promise.resolve(
+					gate('tabs.shellCommand', request.action === 'run') ?? deps.shellCommand(agentId, request)
+				),
 			transcript: (agentId: string, tabId: string, options?: TranscriptOptions) =>
 				guarded('tabs.transcript', (): ClientResult<LogEntryRecord[]> => {
 					if (!repository.getAgent(agentId)) {

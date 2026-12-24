@@ -22,6 +22,7 @@ import {
 	parseWireHandoffAnswer,
 	parseWireTranscript,
 } from '../../crossAgentTypes';
+import { parseChatShellCommandRequest } from '../../chatShellCommands';
 import { parseWireAgentRun } from '../client/agent-run';
 import { parseProcessId } from '../client/bridge-frames';
 import { parseClosedTabCommandRequest } from '../../closedTabCommands';
@@ -763,6 +764,24 @@ export function createRequestHandler(
 				);
 			}
 
+			// Command mode (`!`): a hosted agent's, and `maestro-cli dispatch --shell` / `shell`.
+			case 'chat_shell_command': {
+				const type = 'chat_shell_command_result';
+				const parsed = parseChatShellCommandRequest(message);
+				if (!parsed.ok) return refusal(type, parsed.error);
+				if (!client.tabs.shellCommand) {
+					return refusal(type, 'This host cannot run a shell command.');
+				}
+				const { sessionId: agentId, ...request } = parsed.request;
+				const answered = await client.tabs.shellCommand(agentId, request);
+				if (answered.ok) return { type, success: true, run: answered.value };
+				const missing = request.action === 'run' ? 'TAB_NOT_FOUND' : 'RUN_NOT_FOUND';
+				const code = { 'not-found': missing, rejected: 'DISPATCH_REFUSED' }[
+					answered.error.code as string
+				];
+				return refusal(type, errorText(answered), code ? { code } : {});
+			}
+
 			// -- turns ------------------------------------------------------
 			// The three ways `maestro-cli dispatch` hands over a prompt. Each replies with the type
 			// and fields the desktop replies with, so the CLI prints what it prints for a desktop.
@@ -1193,7 +1212,7 @@ export function createRequestHandler(
 					...(agentRun ? { agentRun: agentRun.request } : {}),
 				});
 				if (result.ok) {
-					const { agentName, agentSessionId, usage } = result.value;
+					const { agentName, agentSessionId, usage, shell } = result.value;
 					return {
 						type: 'cross_agent_ask_result',
 						success: true,
@@ -1201,6 +1220,7 @@ export function createRequestHandler(
 						...(agentName ? { targetAgentName: agentName } : {}),
 						...(agentSessionId ? { agentSessionId } : {}),
 						...(usage ? { usage } : {}),
+						...(shell ? { shell } : {}),
 					};
 				}
 				// A consult the caller's Stop ended is not the target failing to answer.

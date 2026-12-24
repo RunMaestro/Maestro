@@ -468,6 +468,8 @@ export interface AutoRunTurnInput {
 	permissionMode?: 'full' | 'standard' | 'readonly';
 	/** Default `auto`. */
 	querySource?: QuerySource;
+	/** Images an agent run carries, as data URLs. */
+	images?: string[];
 }
 
 /**
@@ -498,6 +500,7 @@ export function assembleAutoRunTurn(
 		},
 		{
 			text: input.prompt,
+			...(input.images?.length ? { images: input.images } : {}),
 			// Present even when a field inside is undefined: the engine resolved "the agent's own".
 			turnSettings: { model: input.model, effort: input.effort },
 		},

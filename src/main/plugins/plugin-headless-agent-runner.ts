@@ -176,6 +176,7 @@ export function createPluginHeadlessAgentRunner(
 					...(providerSessionId ? { resumeSessionId: providerSessionId } : {}),
 					...(turn?.model ? { model: turn.model } : {}),
 					...(turn?.effort ? { effort: turn.effort } : {}),
+					...(turn?.images ? { images: turn.images } : {}),
 					timeoutMs: Math.max(1, deadlineAt - Date.now()),
 					signal,
 				});
@@ -308,6 +309,7 @@ export function createPluginHeadlessAgentRunner(
 				customEffort: turn?.effort ?? agent.customEffort,
 				...(turn?.permissionMode ? { permissionMode: turn.permissionMode } : {}),
 				...(turn?.permissionMode === 'readonly' ? { readOnlyMode: true } : {}),
+				...(turn?.images ? { images: turn.images } : {}),
 				customArgs: agent.customArgs,
 				customEnvVars: agent.customEnvVars,
 				globalEnvVars: deps.getGlobalEnvVars?.(),

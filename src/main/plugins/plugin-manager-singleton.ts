@@ -37,6 +37,8 @@ export interface HeadlessTurnSettings {
 	permissionMode?: 'full' | 'standard' | 'readonly';
 	model?: string;
 	effort?: string;
+	/** Data URLs, already admitted (`admitTurnImages()`). Refused by a provider that takes none. */
+	images?: string[];
 	/** Wins over the one `origin` stamps. */
 	querySource?: import('../../shared/querySource').QuerySource;
 }

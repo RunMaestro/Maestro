@@ -63,7 +63,7 @@ const METHODS: Record<string, string> = {
 	// host lifecycle (setupHost, stopHost, autoRun, comeHome, lift, unlift, migrateStations,
 	// windowRequest) stay desktop + CLI only.
 	federation:
-		'act autoStatus createAgent historyDelete historyGraph historyOffset historyPage historyUpdate hostStatus lastComeHomeReport linkStation listModels listProviders peers reconnect snapshot stations status transcript unlinkStation',
+		'act autoStatus createAgent historyDelete historyGraph historyOffset historyPage historyUpdate hostStatus lastComeHomeReport linkStation listModels listProviders peers reconnect snapshot stations status transcript turnCancel turnStart turnWait unlinkStation',
 	feedback:
 		'check-gh-auth compose-prompt drafts:delete drafts:list drafts:save get-conversation-prompt gh-login-command issues:delete issues:list issues:refresh-states list-accounts remember-account search-issues submit submit-conversation subscribe-issue',
 	fonts: 'detect',

@@ -273,6 +273,8 @@ async function askRoutingModel(
 				readOnly: true,
 				disableTools: true,
 				timeoutMs: ROUTE_MODEL_TIMEOUT_MS,
+				ownerAgentId: session.id,
+				quickChatRoute: true,
 			}
 		);
 		return parseRouteAnswer(response, shortlist.length);

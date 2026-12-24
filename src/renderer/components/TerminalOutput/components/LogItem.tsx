@@ -557,6 +557,7 @@ const LogItemInner = memo(
 						theme={theme}
 						fontFamily={fontFamily}
 						ansiConverter={ansiConverter}
+						showSender={showSender}
 						onDelete={onDeleteLog}
 						deleteConfirmLogId={deleteConfirmLogId}
 						onSetDeleteConfirmLogId={onSetDeleteConfirmLogId}

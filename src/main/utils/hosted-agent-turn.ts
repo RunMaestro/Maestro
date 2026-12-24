@@ -1,6 +1,7 @@
 /**
  * One unattended turn of a hosted agent, run on the host that owns it (`agent-run`), for a feature
- * of this desktop that keeps the record itself: a Cue run, a group chat turn, a plugin turn.
+ * of this desktop that keeps the record itself: a Cue run, a group chat turn, a plugin turn, a
+ * wizard turn, a grooming turn.
  *
  * Nothing starts here, ever: a host that cannot be reached, or is too old, is a failed turn that
  * says so. The host keeps working while this machine sleeps or its link is down, so an answer lost
@@ -11,6 +12,7 @@ import { generateUUID } from '../../shared/uuid';
 import {
 	agentRunAskerTabId,
 	type AgentRunRequest,
+	type ShellRunResult,
 } from '../../shared/maestro-lib/client/agent-run';
 import { liftedAgentRef, type LiftedToPointer } from '../../shared/maestro-lib/agents/lift-pointer';
 import type { MirroredPeerAddress } from '../../shared/maestro-lib/client/peer-mirror';
@@ -39,7 +41,14 @@ export interface HostedAgentTurn extends Omit<AgentRunRequest, 'attach'> {
 }
 
 export type HostedAgentTurnResult =
-	| { status: 'completed'; answer: string; agentSessionId?: string; usage?: UsageStats }
+	| {
+			status: 'completed';
+			answer: string;
+			agentSessionId?: string;
+			usage?: UsageStats;
+			/** How the command of a `shell` run ended, a non-zero exit and a timeout included. */
+			shell?: ShellRunResult;
+	  }
 	/** `started`: the host may have run some of it. */
 	| { status: 'failed' | 'timeout'; error: string; started: boolean }
 	| { status: 'stopped'; started: boolean };
@@ -65,7 +74,7 @@ function hostStartedIt(answer: ActFailure, attaching: boolean): boolean {
 }
 
 export async function runHostedAgentTurn(turn: HostedAgentTurn): Promise<HostedAgentTurnResult> {
-	const { agentId, pointer, prompt, timeoutMs, signal, ...request } = turn;
+	const { agentId, pointer, prompt, timeoutMs, signal, images, ...request } = turn;
 	const ref = liftedAgentRef({ liftedTo: pointer }) ?? pointer.peer;
 	const peer = addressOf(pointer);
 	const runId = generateUUID();
@@ -87,7 +96,8 @@ export async function runHostedAgentTurn(turn: HostedAgentTurn): Promise<HostedA
 			prompt,
 			timeoutMs: waitMs,
 			...request,
-			...(attach ? { attach: true } : {}),
+			// The host already holds the images of a run it is only asked to answer for.
+			...(attach ? { attach: true } : images?.length ? { images } : {}),
 		});
 	};
 
@@ -117,12 +127,13 @@ export async function runHostedAgentTurn(turn: HostedAgentTurn): Promise<HostedA
 				if (answer.result.kind !== 'agent-run') {
 					return { status: 'failed', started: true, error: `${ref} gave an unexpected answer.` };
 				}
-				const { answer: said, agentSessionId, usage } = answer.result;
+				const { answer: said, agentSessionId, usage, shell } = answer.result;
 				return {
 					status: 'completed',
 					answer: said,
 					...(agentSessionId ? { agentSessionId } : {}),
 					...(usage ? { usage } : {}),
+					...(shell ? { shell } : {}),
 				};
 			}
 			if (signal?.aborted) return { status: 'stopped', started: true };

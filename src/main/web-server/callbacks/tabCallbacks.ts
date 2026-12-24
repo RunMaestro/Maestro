@@ -313,7 +313,11 @@ export function registerTabCallbacks(
 				'remote:chatShellCommand',
 				{
 					args: [request],
-					fallback: { success: false, error: 'Maestro did not answer the shell request' },
+					fallback: {
+						success: false,
+						error: 'Maestro did not answer the shell request',
+						code: 'NO_ANSWER',
+					},
 					unavailableFallback: { success: false, error: 'Maestro window is not available' },
 					parse: normalizeChatShellCommandResult,
 				}

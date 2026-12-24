@@ -96,6 +96,20 @@ describe('run', () => {
 		expect(processId().startsWith(buildShellRunSessionId('s1', ''))).toBe(true);
 	});
 
+	it('answers a run it already has instead of starting it twice (a lost first answer)', async () => {
+		const sent = { runId: 'named', originHost: 'laptop', env: { A: '1' } };
+		expect((await start(sent)).runId).toBe('named');
+		expect(await start(sent)).toMatchObject({ runId: 'named', status: 'running' });
+		expect(runCommand).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ env: { A: '1' } })
+		);
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].logs).toMatchObject([
+			{ id: 'named', sentFrom: 'laptop' },
+		]);
+		emit('\u001b[32mone');
+		expect((await ok({ runId: 'named', rawFrom: 5 })).raw).toBe('one');
+	});
+
 	it('leaves the view and the scroll position alone in the background', async () => {
 		await start();
 		expect(jumpToAgent).not.toHaveBeenCalled();

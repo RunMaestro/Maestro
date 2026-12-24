@@ -168,6 +168,9 @@ describe('federation IPC handlers', () => {
 			'federation:status',
 			'federation:stopHost',
 			'federation:transcript',
+			'federation:turnCancel',
+			'federation:turnStart',
+			'federation:turnWait',
 			'federation:unlift',
 			'federation:unlinkStation',
 		]);

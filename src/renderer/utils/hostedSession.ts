@@ -300,8 +300,29 @@ function sameEntries(a: readonly LogEntry[], b: readonly LogEntry[]): boolean {
 			entry === b[i] ||
 			(entry.text === b[i].text &&
 				!!entry.delivered === !!b[i].delivered &&
-				sameMetadata(entry.metadata, b[i].metadata))
+				sameMetadata(entry.metadata, b[i].metadata) &&
+				sameShellCard(entry, b[i]))
 	);
+}
+
+/** Whether two entries carry the same command card (`!command`): its status is what moves. */
+function sameShellCard(a: LogEntry, b: LogEntry): boolean {
+	return (
+		a.shellCommand === b.shellCommand ||
+		canonicalJson(a.shellCommand ?? null) === canonicalJson(b.shellCommand ?? null)
+	);
+}
+
+/**
+ * The command card to draw when this record and the host both hold it. The host stores a card when
+ * its command starts and when it ends, so its running copy never carries output this machine already
+ * read (`hostedShellCommand.ts`), and a read from before the end never reopens a finished card.
+ */
+function currentShellCard(local: LogEntry | undefined, host: LogEntry): LogEntry {
+	if (!local?.shellCommand || host.shellCommand?.status !== 'running') return host;
+	const localIsAhead =
+		local.shellCommand.status !== 'running' || local.text.length >= host.text.length;
+	return localIsAhead ? local : host;
 }
 
 const persistedViews = new WeakMap<readonly LogEntryRecord[], LogEntry[]>();
@@ -368,6 +389,10 @@ function byTime(local: readonly LogEntry[], host: readonly LogEntry[]): LogEntry
 /** Sources of an agent's answer text. */
 const ANSWER_SOURCES = new Set<LogEntry['source']>(['stdout', 'ai']);
 
+/** Whether an entry is the agent's answer: a command's card is `stdout` too, and is not one. */
+const isAnswer = (entry: LogEntry): boolean =>
+	ANSWER_SOURCES.has(entry.source) && !entry.shellCommand;
+
 /**
  * `entry` with its delivered tick set to `answered`, as one object per entry and value across
  * merges: the host's saved entries are cached objects (`persistedView()`), and a new copy on every
@@ -414,7 +439,7 @@ function withAnswerDelivery(entries: LogEntry[], fromHost: ReadonlySet<string>):
 			settle();
 			pendingUser = i;
 			answered = false;
-		} else if (ANSWER_SOURCES.has(entry.source) && !entry.hostLive) {
+		} else if (isAnswer(entry) && !entry.hostLive) {
 			answered = true;
 		}
 	});
@@ -582,7 +607,10 @@ export function mergeHostedLogs(
 					}
 				: entry
 		);
-	const hostEntries = persisted ? persistedView(persisted).map(rewritten) : [];
+	const cards = new Map(kept.filter((entry) => entry.shellCommand).map((e) => [e.id, e]));
+	const hostEntries = (persisted ? persistedView(persisted).map(rewritten) : []).map((entry) =>
+		entry.shellCommand ? currentShellCard(cards.get(entry.id), entry) : entry
+	);
 	const hostIds = new Set(hostEntries.map((entry) => entry.id));
 	const older = persisted ? kept.filter((entry) => !hostIds.has(entry.id)) : kept;
 	const seen = new Set([...older.map((entry) => entry.id), ...hostIds]);
@@ -620,7 +648,10 @@ export function mergeHostedLogs(
 		const tickChanged = next.some((entry, i) => !!entry.delivered !== !!local[i].delivered);
 		// A saved entry the host rewrote in place (a command's progress line settled to its
 		// outcome, M22) keeps its id: its text is what changed.
-		const savedChanged = next.some((entry, i) => !entry.hostLive && entry.text !== local[i].text);
+		const savedChanged = next.some(
+			(entry, i) =>
+				!entry.hostLive && (entry.text !== local[i].text || !sameShellCard(entry, local[i]))
+		);
 		const keptChanged = next.some((entry, i) => !!entry.keptForHost !== !!local[i].keptForHost);
 		if (!liveChanged && !tickChanged && !savedChanged && !keptChanged) return local;
 	}
@@ -814,9 +845,7 @@ function answerArrived(local: AITab, logs: readonly LogEntry[]): boolean {
 	const watchedRun = local.state === 'busy' || prior.some((entry) => entry.hostLive);
 	if (!watchedRun) return false;
 	const drawn = new Set(prior.map((entry) => entry.id));
-	return logs.some(
-		(entry) => !entry.hostLive && ANSWER_SOURCES.has(entry.source) && !drawn.has(entry.id)
-	);
+	return logs.some((entry) => !entry.hostLive && isAnswer(entry) && !drawn.has(entry.id));
 }
 
 /**

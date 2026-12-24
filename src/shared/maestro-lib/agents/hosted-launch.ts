@@ -7,7 +7,7 @@
  *
  * - `process:spawn` refuses a process id that starts with a hosted agent's id
  *   (`liftedOwnerOfProcess`), unless the id names one of the stateless helpers below.
- * - Every other launch for an existing agent record (group chat, a consult, a Cue run, a groomed
+ * - Every other launch for an existing agent record (group chat, a consult, a Cue run, a stateless
  *   one-shot) names the agent and its feature; main refuses a feature this file does not allow
  *   (`HOSTED_STATELESS_HELPERS` and `HOSTED_SSH_RUNS` are the allowed ones).
  *
@@ -37,6 +37,11 @@ export const HOSTED_STATELESS_HELPERS = {
 	 * the tab's own provider session, which reads the conversation and never writes it.
 	 */
 	'side-question': 'an ephemeral fork; reads the conversation, never writes it',
+	/**
+	 * Quick Chat's choice of tab: one cheap answer with no tools, within a deadline of seconds, and
+	 * a person waits for it. Without an answer the message keeps to the conversation in progress.
+	 */
+	'quick-chat-route': 'one cheap answer with no tools; picks a tab, writes nothing',
 } as const;
 
 export type HostedStatelessHelper = keyof typeof HOSTED_STATELESS_HELPERS;

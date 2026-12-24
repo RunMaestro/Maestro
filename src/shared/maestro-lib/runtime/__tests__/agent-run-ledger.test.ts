@@ -61,6 +61,15 @@ describe('createAgentRunLedger', () => {
 		expect(start).toHaveBeenCalledTimes(1);
 	});
 
+	it('refuses images out of bounds before any turn starts', async () => {
+		const { start } = turns();
+		const ledger = createAgentRunLedger({ start });
+		expect(await ledger.ask(ask({ images: ['file:///etc/passwd'] }))).toMatchObject({
+			error: { code: 'invalid' },
+		});
+		expect(start).not.toHaveBeenCalled();
+	});
+
 	it('stops a run by its key, and one whose cancel came before it', async () => {
 		const { start } = turns();
 		const ledger = createAgentRunLedger({ start });
@@ -72,6 +81,28 @@ describe('createAgentRunLedger', () => {
 		expect(ledger.cancel('k2')).toBe(0);
 		expect(await ledger.ask(ask({ runKey: 'k2' }))).toMatchObject({ error: { code: 'rejected' } });
 		expect(start).toHaveBeenCalledTimes(1);
+	});
+
+	it('says a timeout is one, so a shell command can still answer with its output so far', async () => {
+		const answer = ok({ answer: '', shell: { exitCode: null, stdout: 'up', stderr: '' } });
+		const reasons: unknown[] = [];
+		const ledger = createAgentRunLedger({
+			start: (_ask, signal) =>
+				new Promise((resolve) =>
+					signal.addEventListener('abort', () => {
+						reasons.push((signal.reason as Error).name);
+						resolve(answer);
+					})
+				),
+		});
+		const slow = ledger.ask(ask({ timeoutMs: 20_000, shell: {} }));
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(await slow).toEqual(answer);
+		const stopped = ledger.ask(ask({ runKey: 'k2', shell: {} }));
+		await vi.advanceTimersByTimeAsync(0);
+		ledger.cancel('k2');
+		await stopped;
+		expect(reasons).toEqual(['TimeoutError', 'AbortError']);
 	});
 
 	it('ends a run at its timeout as a timeout, and every run when the host closes', async () => {
@@ -104,6 +135,19 @@ describe('the agent run on the wire', () => {
 				attach: 1,
 			})
 		).toEqual({ ok: true, request: { permissionMode: 'readonly' } });
+		expect(parseWireAgentRun({ permissionMode: 'full', images: 'one' })).toMatchObject({
+			ok: false,
+		});
+	});
+
+	it('is an error when its shell cannot be read, never a prompt for the agent', () => {
+		const parse = (shell: unknown) => parseWireAgentRun({ permissionMode: 'full', shell });
+		expect(parse('bash')).toMatchObject({ ok: false });
+		expect(parse({ env: { A: 1 } })).toMatchObject({ ok: false });
+		expect(parse({ cwd: '/srv', env: { A: 'x', 'B;rm': 'y' } })).toEqual({
+			ok: true,
+			request: { permissionMode: 'full', shell: { cwd: '/srv', env: { A: 'x' } } },
+		});
 	});
 
 	it('names its cancel apart from a consult, and holds the time to its bounds', () => {

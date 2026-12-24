@@ -161,6 +161,8 @@ export interface PeerMirrorServiceDeps {
 	 * stays down (`MIRROR_IDLE_REDIAL_MAX_MS`). Absent: every host redials at the forward's own pace.
 	 */
 	hostsAgents?(peerId: string, remoteId: string): boolean;
+	/** Settings -> Environment on this machine: a `!command` on an SSH remote's host gets them. */
+	readShellEnvVars?(): Record<string, string>;
 }
 
 /** What `snapshot()` answers: every peer with its agents, live turns, and monotonic watermarks. */
@@ -773,7 +775,7 @@ export class PeerMirrorService {
 				error: `Agent "${agent.name || agentId}" on peer "${peerId}" is a remote pointer and cannot be driven across another Federation hop.`,
 			};
 		}
-		const result = await runPeerAgentAction(client, agent, action, {
+		const result = await runPeerAgentAction(client, agent, this.withShellEnv(entry, action), {
 			originHost: this.deps.originHost ?? os.hostname(),
 		});
 		if (!result.ok) {
@@ -786,6 +788,19 @@ export class PeerMirrorService {
 			};
 		}
 		return { ok: true, result: result.value };
+	}
+
+	/**
+	 * A `!command` with the variables the same command over SSH gets: the remote's own, then
+	 * Settings -> Environment, then what the sender added. Read here because a browser window is
+	 * never told their values. A paired station is no SSH remote, and gets the sender's alone.
+	 */
+	private withShellEnv(entry: PeerEntry, action: PeerAgentAction): PeerAgentAction {
+		if (action.kind !== 'chat-shell' || action.action !== 'run') return action;
+		const remote = this.deps.readRemotes().find(({ id }) => id === entry.state.remoteId);
+		if (!remote) return action;
+		const env = { ...remote.remoteEnv, ...this.deps.readShellEnvVars?.(), ...action.env };
+		return Object.keys(env).length > 0 ? { ...action, env } : action;
 	}
 
 	/**

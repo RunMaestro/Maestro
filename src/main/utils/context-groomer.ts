@@ -11,6 +11,9 @@
  * - Collecting response data with idle timeout detection
  * - Overall timeout for long-running operations
  * - Proper cleanup on completion or error
+ *
+ * A turn that belongs to a hosted agent (`ownerAgentId`) spawns nothing here: it
+ * runs on the agent's host (`groomOnHost`), unless it is a stateless helper.
  */
 
 import { generateUUID as uuidv4 } from '../../shared/uuid';
@@ -38,8 +41,15 @@ import {
 } from '../../shared/maestro-lib/launch/prompt-delivery';
 import { newRemotePromptFileDestination } from '../../shared/maestro-lib/launch/ssh-command-builder';
 import { argsResumeSession, resumeIdFromArgs } from '../../shared/maestro-lib/run/pipe-spawn';
-import type { HostedLaunchFeature } from '../../shared/maestro-lib/agents/hosted-launch';
-import { checkHostedAgentLaunch } from './hosted-launch-guard';
+import {
+	isHostedStatelessHelper,
+	type HostedLaunchFeature,
+} from '../../shared/maestro-lib/agents/hosted-launch';
+import {
+	checkHostedAgentLaunch,
+	hostedTurnRunner,
+	type HostedTurnRunner,
+} from './hosted-launch-guard';
 
 const LOG_CONTEXT = '[ContextGroomer]';
 
@@ -260,8 +270,8 @@ export interface GroomContextOptions {
 	onProgress?: (update: GroomProgressUpdate) => void;
 	/**
 	 * The Maestro agent record this turn runs for, and the feature asking. Set whenever the turn
-	 * belongs to one agent: a hosted agent's launch from here is checked against
-	 * `HOSTED_STATELESS_HELPERS` (see `checkHostedAgentLaunch`).
+	 * belongs to one agent: a hosted agent's turn runs on its host, and only a feature
+	 * `HOSTED_STATELESS_HELPERS` names still launches from here (see `checkHostedAgentLaunch`).
 	 */
 	ownerAgentId?: string;
 	launchFeature?: HostedLaunchFeature;
@@ -295,9 +305,12 @@ export async function groomContext(
 	processManager: GroomingProcessManager,
 	agentDetector: AgentDetector
 ): Promise<GroomContextResult> {
-	if (options.ownerAgentId) {
-		checkHostedAgentLaunch(options.ownerAgentId, options.launchFeature ?? 'groom-context');
-	}
+	const { ownerAgentId, launchFeature = 'groom-context' } = options;
+	const runOnHost =
+		ownerAgentId && !isHostedStatelessHelper(launchFeature)
+			? hostedTurnRunner(ownerAgentId)
+			: undefined;
+	if (ownerAgentId && !runOnHost) checkHostedAgentLaunch(ownerAgentId, launchFeature);
 	let groomerSessionId = `groomer-${uuidv4()}`;
 	const controller = new AbortController();
 	activeGroomingSessions.set(groomerSessionId, {
@@ -306,6 +319,7 @@ export async function groomContext(
 		cancel: () => controller.abort(new Error('Grooming cancelled by user')),
 	});
 	try {
+		if (runOnHost) return await groomOnHost(options, runOnHost, controller.signal);
 		return await groomContextOnce(
 			options,
 			processManager,
@@ -317,7 +331,8 @@ export async function groomContext(
 		// Grok callers provide no automatic-hint provenance or validated distinct
 		// fallback. Clearing this value can inherit the same refusal or silently
 		// change an explicit selection. The process error listener still records it.
-		if (options.agentType === 'grok' || controller.signal.aborted) throw error;
+		// A host retries a refused effort itself, so its failure is final here.
+		if (runOnHost || options.agentType === 'grok' || controller.signal.aborted) throw error;
 
 		// The provider refused the effort level this turn asked for (see
 		// `shared/effortRejection.ts`). Callers pass an effort Maestro picked off
@@ -353,6 +368,49 @@ export async function groomContext(
 	} finally {
 		activeGroomingSessions.delete(groomerSessionId);
 	}
+}
+
+/**
+ * Run a hosted agent's grooming turn on the agent's host, with the agent's own provider, account and
+ * binary there. The caller's `agentType`, SSH config, path, arguments and environment describe a
+ * launch from this machine and are not sent.
+ *
+ * Always read-only: a groomed turn only answers. What the host cannot be told is refused, never
+ * dropped.
+ */
+async function groomOnHost(
+	options: GroomContextOptions,
+	runOnHost: HostedTurnRunner,
+	signal: AbortSignal
+): Promise<GroomContextResult> {
+	if (options.disableTools || options.requireDisabledTools || options.ephemeralFork) {
+		throw new Error(
+			'This turn must run without tools or as a fork, which a Federation host cannot do. Nothing was run.'
+		);
+	}
+	const startTime = Date.now();
+	const model = options.sessionCustomModel || options.modelId;
+	logger.info('Grooming on the host of a hosted agent', LOG_CONTEXT, {
+		ownerAgentId: options.ownerAgentId,
+		promptLength: options.prompt.length,
+	});
+	const turn = await runOnHost({
+		prompt: options.prompt,
+		permissionMode: 'readonly',
+		timeoutMs: options.timeoutMs ?? DEFAULT_GROOMING_TIMEOUT_MS,
+		signal,
+		...(options.agentSessionId ? { resumeSessionId: options.agentSessionId } : {}),
+		...(model ? { model } : {}),
+		...(options.sessionCustomEffort ? { effort: options.sessionCustomEffort } : {}),
+	});
+	signal.throwIfAborted();
+	if (turn.status === 'stopped') throw new Error('Grooming cancelled by user');
+	if (turn.status !== 'completed') throw new Error(turn.error);
+	return {
+		response: turn.answer,
+		durationMs: Date.now() - startTime,
+		completionReason: 'completed on the host',
+	};
 }
 
 async function groomContextOnce(

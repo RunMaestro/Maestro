@@ -3566,6 +3566,57 @@ describe('createWsMaestroClient', () => {
 			expect(bridge.sent('cross_agent_ask')).toHaveLength(0);
 		});
 
+		it('sends a shell command only to a host that runs them, from a chat or from Cue', async () => {
+			setReply('host_capabilities', { capabilities: ['agent-run'] });
+			const tooOld = {
+				ok: false,
+				error: { code: 'unsupported', message: expect.stringContaining('Update Maestro') },
+			};
+			expect(
+				await client.consults.ask({
+					targetAgentId: 'a2',
+					question: 'make',
+					agentRun: { permissionMode: 'full', shell: {} },
+				})
+			).toMatchObject(tooOld);
+			const run = { action: 'run', tabId: 't1', command: 'make', runId: 'r1' } as const;
+			expect(await client.tabs.shellCommand?.('a2', run)).toMatchObject(tooOld);
+			expect(bridge.sent('cross_agent_ask')).toHaveLength(0);
+			expect(bridge.sent('chat_shell_command')).toHaveLength(0);
+		});
+
+		it('tells a run the host refused from one that may have started', async () => {
+			setReply('host_capabilities', { capabilities: ['shell-command'] });
+			const run = { action: 'run', tabId: 't1', command: 'make', runId: 'r1' } as const;
+			const failWith = async (code?: string) => {
+				setReply('chat_shell_command', { success: false, error: 'no', ...(code ? { code } : {}) });
+				const answer = await client.tabs.shellCommand?.('a2', run);
+				return answer?.ok === false ? answer.error.code : undefined;
+			};
+			expect(await failWith('DISPATCH_REFUSED')).toBe('rejected');
+			expect(await failWith('RUN_NOT_FOUND')).toBe('not-found');
+			expect(await failWith('NO_ANSWER')).toBe('timeout');
+			expect(await failWith()).toBe('failed');
+		});
+
+		it('sends the images of an agent run only to a host that takes them', async () => {
+			const agentRun = {
+				permissionMode: 'readonly',
+				images: ['data:image/png;base64,aGk='],
+			} as const;
+			const run = {
+				targetAgentId: 'a2',
+				question: 'go',
+				agentRun: { ...agentRun, images: [...agentRun.images] },
+			};
+			setReply('host_capabilities', { capabilities: ['agent-run'] });
+			expect(await client.consults.ask(run)).toMatchObject({
+				ok: false,
+				error: { code: 'unsupported', message: expect.stringContaining('Update Maestro') },
+			});
+			expect(bridge.sent('cross_agent_ask')).toHaveLength(0);
+		});
+
 		it('reads the provider session and usage an agent run answers with', async () => {
 			const usage = {
 				inputTokens: 1,

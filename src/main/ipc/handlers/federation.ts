@@ -13,7 +13,8 @@
  *
  * Web interface: remote-safe read, station link/unlink, and hosted-agent controls (`act`,
  * `snapshot`, `transcript`, `reconnect`, `stations`, `linkStation`, `unlinkStation`,
- * `createAgent`, `listProviders`, `listModels`, the History reads and edits, and the `event` /
+ * `createAgent`, `listProviders`, `listModels`, `turnStart`, `turnWait`, `turnCancel`, the History
+ * reads and edits, and the `event` /
  * `reset` / `stationsChanged` pushes) are allowlisted in `bridgeDenyList.ts`. Pairing,
  * paired-station management, host lifecycle, and lift mutations stay desktop-only (marked via
  * `markDesktopOnlyChannel` and sender-verified).
@@ -21,6 +22,13 @@
 
 import { app, ipcMain } from 'electron';
 import type { DesktopHostStatusAnswer } from '../../federation/host-status';
+import {
+	cancelHostedTurn,
+	readHostedTurnRequest,
+	startHostedTurn,
+	waitForHostedTurn,
+	type HostedTurnWait,
+} from '../../federation/hosted-turn-jobs';
 import { FEDERATION_NOT_RUNNING_MESSAGE } from '../../../shared/federationCommands';
 import type {
 	MirroredPeerAddress,
@@ -586,6 +594,36 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 					parsePeerAgentAction(await inlineSendImageRefs(action))
 				);
 			}
+		)
+	);
+	// One turn a window keeps the record of (the inline wizard), run on the agent's host. `turnId`
+	// names it: `turnStart` answers at once, and `turnWait` is asked until it has the answer.
+	ipcMain.handle(
+		'federation:turnStart',
+		withIpcErrorLogging(
+			opts('turnStart'),
+			async (agentId: unknown, turnId: unknown, request: unknown): Promise<void> =>
+				startHostedTurn(
+					requireId(agentId, 'agent id'),
+					requireId(turnId, 'turn id'),
+					readHostedTurnRequest(request),
+					inlineImageList
+				)
+		)
+	);
+	ipcMain.handle(
+		'federation:turnWait',
+		withIpcErrorLogging(
+			opts('turnWait'),
+			async (turnId: unknown): Promise<HostedTurnWait> =>
+				waitForHostedTurn(requireId(turnId, 'turn id'))
+		)
+	);
+	ipcMain.handle(
+		'federation:turnCancel',
+		withIpcErrorLogging(
+			opts('turnCancel'),
+			async (turnId: unknown): Promise<boolean> => cancelHostedTurn(requireId(turnId, 'turn id'))
 		)
 	);
 	ipcMain.handle(

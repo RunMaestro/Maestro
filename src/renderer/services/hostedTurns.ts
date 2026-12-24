@@ -12,7 +12,7 @@ import type { ClosedTabTarget } from '../../shared/closedTabCommands';
  * - `openHostedTab()`, `closeHostedTab()`, `renameHostedTab()`, `starHostedTab()`: the strip.
  * - `startHostedConversation()`: a new tab this machine built (Fork, Summarize & Continue).
  * - `updateHostedTab()`: a tab setting the host must hold before a turn starts (thinking).
- * - `settleHostedWizardTab()`: a wizard that ran here hands its tab name and session to the host.
+ * - `settleHostedWizardTab()`: a wizard kept in this window hands its tab name and session to the host.
  * - `startHostedAutoRun()`, `controlHostedAutoRun()`: the Auto Run panel's Run, Stop, and pause
  *   choices. The host runs the loop; its progress draws here as this record's run
  *   (`hostedAgentSync.ts`).
@@ -401,7 +401,7 @@ interface OwedHostTabClose {
 const closeWhenListed = new Map<string, OwedHostTabClose>();
 
 /** Whether a refused action may still have been done by the host (its answer was lost). */
-function mayHaveBeenDone(answer: MirroredActionAnswer | null): boolean {
+export function mayHaveBeenDone(answer: MirroredActionAnswer | null): boolean {
 	if (!answer || answer.ok || answer.notSent) return false;
 	return (
 		answer.unknown === true ||
@@ -843,6 +843,64 @@ function eraseSentBubble(sessionId: string, tabId: string, bubbleId: string): vo
 }
 
 /**
+ * The host tab that takes a message or a command typed in `tabId`, opened there first when the tab
+ * is not on the host yet: a tab made while the host was away, or the copy of a conversation kept
+ * from before the move (it goes on in a new tab, and a toast says so). Null when no tab could be
+ * opened, which its own toast says. `localTabId` is this machine's tab the input came from.
+ */
+export async function hostTabForInput(
+	session: Session,
+	target: HostedTarget,
+	tabId: string | undefined,
+	tab = session.aiTabs.find((candidate) => candidate.id === tabId)
+): Promise<{ hostTabId: string; localTabId: string | undefined } | null> {
+	let hostTabId = tabId;
+	// The id of this machine's tab the input came from: the pending tab's own, or the host's once
+	// this record's tab took it (an older host, nothing keyed on the tab). Its merged context is
+	// read and spent there (CodeRabbit on #2161).
+	let localTabId = tabId;
+	if (tab?.pendingHostTab && tabId && !isHostTab(target, tabId)) {
+		// A tab opened here while the host was not connected: made on the host now, under its id.
+		hostTabId = (await createPendingHostTab(session.id, tabId)) ?? undefined;
+		if (!hostTabId) return null;
+		const tabsNow = selectSessionById(session.id)(useSessionStore.getState())?.aiTabs ?? [];
+		if (!tabsNow.some((candidate) => candidate.id === tabId)) localTabId = hostTabId;
+		if (hostTabId !== tabId && !hostTabAdopted(session.id, hostTabId)) {
+			// An older host gave it its own id while this tab holds a kept message: a copy here.
+			notifyToast({
+				flashWhenToastsOff: true,
+				color: 'theme',
+				title: 'Sent in a new tab',
+				message: `The Maestro host on ${target.peerId} made that tab under its own id, so the message continues in a new tab there.`,
+			});
+		}
+	}
+	// The copy of a pending tab an older host made under its own id (the link-back path made it):
+	// its message goes into that host tab, as the first send would have.
+	const madeForCopy = tabId ? copyHostTabs.get(hostTabKey(target, tabId)) : undefined;
+	if (!isHostTab(target, hostTabId) && madeForCopy && isHostTab(target, madeForCopy)) {
+		hostTabId = madeForCopy;
+		notifyToast({
+			flashWhenToastsOff: true,
+			color: 'theme',
+			title: 'Sent in a new tab',
+			message: `The Maestro host on ${target.peerId} made that tab under its own id, so the message continues in a new tab there.`,
+		});
+	}
+	if (!isHostTab(target, hostTabId)) {
+		hostTabId = (await openHostedTab(session)) ?? undefined;
+		if (!hostTabId) return null;
+		notifyToast({
+			flashWhenToastsOff: true,
+			color: 'theme',
+			title: 'Sent in a new tab',
+			message: `That conversation is the copy kept from before the move, so it continues in a new tab on ${target.peerId}.`,
+		});
+	}
+	return hostTabId ? { hostTabId, localTabId } : null;
+}
+
+/**
  * Send what the person typed to the host. A tab the host does not have (a conversation kept from
  * before the move) cannot resume there, so the message opens a new host tab. The host's receipt
  * when it took the message (ran, queued, or held), null when it did not; the caller clears the
@@ -919,49 +977,13 @@ export async function sendHostedTurn(
 	// Tab creation and context handoff can wait for the host. Keep the whole send on
 	// the owning SSH remote even if its peer label is reused during either wait.
 	const peer = target.tabPeer;
-	let hostTabId = tabId;
-	// The id of this machine's tab the message came from: the pending tab's own, or the host's once
-	// this record's tab took it (an older host, nothing keyed on the tab). Its merged context is
-	// read and spent there (CodeRabbit on #2161).
-	let localTabId = tabId;
-	if (tab?.pendingHostTab && tabId && !isHostTab(target, tabId)) {
-		// A tab opened here while the host was not connected: made on the host now, under its id.
-		hostTabId = (await createPendingHostTab(session.id, tabId)) ?? undefined;
-		if (!hostTabId) return null;
-		const tabsNow = selectSessionById(session.id)(useSessionStore.getState())?.aiTabs ?? [];
-		if (!tabsNow.some((candidate) => candidate.id === tabId)) localTabId = hostTabId;
-		if (hostTabId !== tabId && !hostTabAdopted(session.id, hostTabId)) {
-			// An older host gave it its own id while this tab holds a kept message: a copy here.
-			notifyToast({
-				flashWhenToastsOff: true,
-				color: 'theme',
-				title: 'Sent in a new tab',
-				message: `The Maestro host on ${target.peerId} made that tab under its own id, so the message continues in a new tab there.`,
-			});
-		}
-	}
-	// The copy of a pending tab an older host made under its own id (the link-back path made it):
-	// its message goes into that host tab, as the first send would have.
-	const madeForCopy = tabId ? copyHostTabs.get(hostTabKey(target, tabId)) : undefined;
-	if (!isHostTab(target, hostTabId) && madeForCopy && isHostTab(target, madeForCopy)) {
-		hostTabId = madeForCopy;
-		notifyToast({
-			flashWhenToastsOff: true,
-			color: 'theme',
-			title: 'Sent in a new tab',
-			message: `The Maestro host on ${target.peerId} made that tab under its own id, so the message continues in a new tab there.`,
-		});
-	}
-	if (!isHostTab(target, hostTabId)) {
-		hostTabId = (await openHostedTab(session)) ?? undefined;
-		if (!hostTabId) return null;
-		notifyToast({
-			flashWhenToastsOff: true,
-			color: 'theme',
-			title: 'Sent in a new tab',
-			message: `That conversation is the copy kept from before the move, so it continues in a new tab on ${target.peerId}.`,
-		});
-	}
+	// Not awaited for a tab the host has: the message is drawn in the same tick it was sent.
+	const placed =
+		tabId && isHostTab(target, tabId)
+			? { hostTabId: tabId, localTabId: tabId }
+			: await hostTabForInput(session, target, tabId, tab);
+	if (!placed) return null;
+	const { hostTabId, localTabId } = placed;
 	// The message drawn now, as a local send draws it before the agent answers (`drawSentBubble()`).
 	// Not a slash command: the host may run or expand it under an entry of its own, and a bubble no
 	// host entry replaces would stay drawn twice.

@@ -286,7 +286,7 @@ Error codes: `INVALID_OPTIONS`, `AGENT_NOT_FOUND`, `FORCE_NOT_ALLOWED`, `MAESTRO
 
 ### Run a Shell Command in an AI Chat (`dispatch --shell`)
 
-`dispatch --shell` runs the message as a shell command in the chat instead of sending it to the agent. It is [command mode](./general-usage#command-mode-) (the composer's `!`) from the command line: the same live card in the transcript, the same working directory (on the agent's SSH remote, if it has one), and the same up-arrow history. The agent never sees the command or its output.
+`dispatch --shell` runs the message as a shell command in the chat instead of sending it to the agent. It is [command mode](./general-usage#command-mode-) (the composer's `!`) from the command line: the same live card in the transcript, the same working directory (on the agent's SSH remote or Maestro host, if it has one), and the same up-arrow history. The agent never sees the command or its output.
 
 ```bash
 # Run in the agent's active AI tab, or in a named one

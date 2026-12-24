@@ -748,13 +748,14 @@ pipeline` reaches the graph but cannot name what it shows. Pure view state
    or on the host.
 7. **What a headless host (`maestro-cli host`) still refuses.** An audit of
    every refusal (#2140) found none left that a person reaches from a hosted
-   agent's desktop UI, because the desktop does each one itself: it runs
-   `!command` over SSH (`runShellCommand()`), saves the playbook, creates the
-   Auto Run worktree as an SSH worktree agent and moves it to the host before
+   agent's desktop UI, because the desktop does each one itself: it saves the
+   playbook, creates the Auto Run worktree as an SSH worktree agent and moves it to the host before
    the run starts (`resolveAutoRunDispatchTarget()`), always sends
    `launch: true`,
    switches or converts a provider locally and syncs only `toolType`, and
-   opens `/wizard` in a host tab. The host keeps these refusals for a verb sent
+   opens `/wizard` in a host tab. `!command` runs on the host
+   (`runHostedShellCommand()`), and `dispatch --shell`, `shell read`, and
+   `shell stop` reach it there. The host keeps these refusals for a verb sent
    straight to it (`peer:agent`), each with the reason: a terminal command,
    `dispatch --notify-on-complete`, `dispatch --routing`, `auto-run --save-as`,
    `auto-run --worktree`, an Auto Run configuration without `--launch`, a

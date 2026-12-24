@@ -11,6 +11,7 @@
 
 import { clampAgentRunTimeout, type AgentRunRequest } from '../client/agent-run';
 import type { ClientResult, ConsultAnswer } from '../client/types';
+import { admitTurnImages } from '../launch/image-delivery';
 import { fail } from './result';
 
 const METHOD = 'consults.ask' as const;
@@ -27,7 +28,7 @@ export interface AgentRunAsk extends AgentRunRequest {
 }
 
 export interface AgentRunLedgerOptions {
-	/** Run the turn to its end. `signal` aborts on a cancel, the timeout, and `dispose`. */
+	/** Run the turn to its end. `signal` aborts on a cancel, the timeout (reason `TimeoutError`), and `dispose`. */
 	start(ask: AgentRunAsk, signal: AbortSignal): Promise<ClientResult<ConsultAnswer>>;
 	/** The agent's name, for the message of a run that was stopped or ran out of time. */
 	nameOf?(agentId: string): string | undefined;
@@ -75,7 +76,7 @@ export function createAgentRunLedger(options: AgentRunLedgerOptions): AgentRunLe
 		let timedOut = false;
 		const timer = setTimeout(() => {
 			timedOut = true;
-			entry.controller.abort();
+			entry.controller.abort(new DOMException('The run ran out of time.', 'TimeoutError'));
 		}, timeoutMs);
 		timer.unref?.();
 		try {
@@ -119,6 +120,8 @@ export function createAgentRunLedger(options: AgentRunLedgerOptions): AgentRunLe
 				);
 			}
 			if (disposed) return fail(METHOD, 'failed', 'The host is closing.');
+			const admitted = admitTurnImages(ask.images);
+			if (!admitted.ok) return fail(METHOD, 'invalid', admitted.error);
 			const entry: Entry = { agentId: ask.agentId, controller: new AbortController() };
 			entries.set(ask.runKey, entry);
 			entry.answer = run(ask, entry);

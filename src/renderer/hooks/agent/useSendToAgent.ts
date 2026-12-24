@@ -310,6 +310,7 @@ export function useSendToAgent(): UseSendToAgentResult {
 					targetAgent,
 					targetProjectRoot: sourceSession.projectRoot,
 					groomingPrompt: transferPrompt,
+					ownerAgentId: sourceSession.id,
 				};
 
 				const groomingResult = await groomingServiceRef.current.groomContexts(

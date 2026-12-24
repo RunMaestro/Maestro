@@ -156,6 +156,8 @@ const ACTION_FAILURE_TITLES: Record<PeerAgentActionKind, string> = {
 	'star-tab': 'Could not change the star',
 	'close-tab': 'Could not close the tab',
 	'delete-message': 'Message was not deleted',
+	// A `run` that fails says so on its card; only a Stop raises this.
+	'chat-shell': 'Could not stop the command',
 	'remove-queued': 'Could not remove the queued message',
 	'pause-queued': 'Could not hold or resume the queued message',
 	'merge-queued': 'Could not merge the queued message',

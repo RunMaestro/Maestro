@@ -8,7 +8,7 @@
 // (`remove_queue_item`), `turns.queue.setPaused` (`set_queue_item_paused`), `turns.queue.merge`
 // (`merge_queue_item`), `turns.queue.steer` (`steer_queue_item`), `turns.queue.edit`
 // (`edit_queue_item`), `turns.queue.move` (`move_queue_item`), and `turns.queue.sendNow`
-// (`send_queue_item_now`). A `/btw` side question is `consults.ask` with `sideQuestion`
+// (`send_queue_item_now`). Command mode (`!`) is `tabs.shellCommand` (`chat_shell_command`). A `/btw` side question is `consults.ask` with `sideQuestion`
 // (`cross_agent_ask`): the host forks its own tab, as a `/btw` typed there does. Auto Run is
 // `autoRun.launch` (`configure_auto_run`), `autoRun.launchGoal` (`launch_goal_run`), and the run's
 // controls `autoRun.stop` / `resume` / `skip` / `abort`: the host runs the loop. The CLI reaches the host over its own short-lived forward
@@ -31,6 +31,11 @@ import {
 	parseWireTranscript,
 	type RemoteAskerContext,
 } from '../../crossAgentTypes';
+import {
+	parseChatShellCommandRequest,
+	type ChatShellCommandRequest,
+	type ChatShellRun,
+} from '../../chatShellCommands';
 import { parseWireClosedTabs } from '../../closedTabHistory';
 import type { ClosedTabSummary, ClosedTabTarget } from '../../closedTabCommands';
 import { parseNativeSessionBinding } from '../agents/providerSwap';
@@ -45,7 +50,7 @@ import {
 import { asThinkingMode, type TaskSelectionMode, type UsageStats } from '../../types';
 import { isHarnessControlMode } from '../providers/native-control';
 import type { AgentRecord } from '../store/records';
-import { agentRunAskerTabId, type AgentRunRequest } from './agent-run';
+import { agentRunAskerTabId, type AgentRunRequest, type ShellRunResult } from './agent-run';
 import type {
 	AgentPatch,
 	AgentPatchField,
@@ -66,6 +71,9 @@ import {
 	readTurnEntryId,
 } from './types';
 import { isCodexCyberAccessProgram } from '../../codexCyberAccess';
+
+/** A `chat_shell_command` without its agent, which an action names apart. */
+export type ChatShellRequest = Omit<ChatShellCommandRequest, 'sessionId'>;
 
 /** One thing to do to a peer's agent. */
 export type PeerAgentAction =
@@ -109,6 +117,11 @@ export type PeerAgentAction =
 	 * agent's provider session on the host (the message's Delete). Every client drops it.
 	 */
 	| { kind: 'delete-message'; tabId: string; messageId: string }
+	/**
+	 * Command mode (`!`) of a tab: run a shell command on the host, read its card, or stop it
+	 * (`TabsApi.shellCommand`). `runId` names the run on both machines.
+	 */
+	| ({ kind: 'chat-shell' } & ChatShellRequest)
 	/** Take a message that still waits out of the host's execution queue. */
 	| { kind: 'remove-queued'; itemId: string }
 	/** Hold a waiting message (it keeps its place) or release it. */
@@ -246,6 +259,7 @@ export type PeerAgentActionResult =
 	| { kind: 'close-tab'; tabId: string }
 	/** `removedIds`: the entries that left the tab, the message first. */
 	| { kind: 'delete-message'; tabId: string; removedIds: string[] }
+	| { kind: 'chat-shell'; run: ChatShellRun }
 	/** `removed: false`: the message no longer waits (it started, or another client removed it). */
 	| { kind: 'remove-queued'; itemId: string; removed: boolean }
 	/** `found: false`: the message no longer waits. */
@@ -265,7 +279,14 @@ export type PeerAgentActionResult =
 	| { kind: 'consult'; answer: string; agentName?: string }
 	/** `canceled`: how many consults the host stopped (0: none was running, or it already ended). */
 	| { kind: 'consult-cancel'; canceled: number }
-	| { kind: 'agent-run'; answer: string; agentSessionId?: string; usage?: UsageStats }
+	/** `shell`: how a run that was a shell command ended. */
+	| {
+			kind: 'agent-run';
+			answer: string;
+			agentSessionId?: string;
+			usage?: UsageStats;
+			shell?: ShellRunResult;
+	  }
 	/** The host's stack, newest first, bounded (`parseWireClosedTabs()`). */
 	| { kind: 'closed-tabs'; closedTabs: ClosedTabSummary[] }
 	/** `tabId`: the tab open on the host now. `wasDuplicate`: it was already open. */
@@ -292,6 +313,7 @@ const ACTION_KINDS: readonly PeerAgentActionKind[] = [
 	'star-tab',
 	'close-tab',
 	'delete-message',
+	'chat-shell',
 	'remove-queued',
 	'pause-queued',
 	'merge-queued',
@@ -446,6 +468,18 @@ export async function runPeerAgentAction(
 					}
 				: deleted;
 		}
+		case 'chat-shell': {
+			if (!client.tabs.shellCommand) {
+				return unsupportedAction('tabs.shellCommand', 'run a shell command');
+			}
+			const { kind, ...request } = action;
+			const originHost = request.originHost ?? context.originHost;
+			const answered = await client.tabs.shellCommand(agent.id, {
+				...request,
+				...(request.action === 'run' && originHost ? { originHost } : {}),
+			});
+			return answered.ok ? { ok: true, value: { kind, run: answered.value } } : answered;
+		}
 		case 'remove-queued': {
 			const removed = await client.turns.queue.remove(agent.id, action.itemId);
 			return removed.ok
@@ -558,7 +592,7 @@ export async function runPeerAgentAction(
 				agentRun,
 			});
 			if (!ran.ok) return ran;
-			const { answer, agentSessionId, usage } = ran.value;
+			const { answer, agentSessionId, usage, shell } = ran.value;
 			return {
 				ok: true,
 				value: {
@@ -566,6 +600,7 @@ export async function runPeerAgentAction(
 					answer,
 					...(agentSessionId ? { agentSessionId } : {}),
 					...(usage ? { usage } : {}),
+					...(shell ? { shell } : {}),
 				},
 			};
 		}
@@ -733,6 +768,12 @@ export function parsePeerAgentAction(raw: unknown): PeerAgentAction {
 		case 'delete-message':
 			if (!nonEmptyString(value.messageId)) throw new Error('Missing message id');
 			return { kind, tabId: tabId(), messageId: value.messageId.trim() };
+		case 'chat-shell': {
+			const parsed = parseChatShellCommandRequest({ ...value, sessionId: 'agent' });
+			if (!parsed.ok) throw new Error(parsed.error);
+			const { sessionId: _agent, ...request } = parsed.request;
+			return { kind, ...request };
+		}
 		case 'remove-queued':
 			if (!nonEmptyString(value.itemId)) throw new Error('Missing queued item id');
 			return { kind, itemId: value.itemId };

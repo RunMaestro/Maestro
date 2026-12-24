@@ -79,6 +79,15 @@ describe('runHostedAgentTurn', () => {
 		expect(sent.map((action) => action.attach)).toEqual([undefined, true, true]);
 	});
 
+	it('sends images with the run, and not again with an attach', async () => {
+		act.mockResolvedValueOnce(lost).mockResolvedValueOnce(answered);
+		const images = ['data:image/png;base64,aGk='];
+		const result = runHostedAgentTurn(turn({ images }));
+		await vi.advanceTimersByTimeAsync(5_000);
+		expect(await result).toMatchObject({ status: 'completed' });
+		expect(act.mock.calls.map((call) => call[2].images)).toEqual([images, undefined]);
+	});
+
 	it('gives up on a host that stays away, and says the run may have finished there', async () => {
 		act.mockResolvedValue(lost);
 		const result = runHostedAgentTurn(turn());

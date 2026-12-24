@@ -307,6 +307,7 @@ export interface GroomingConfig {
 export function groomingIdentityOf(
 	session: Pick<
 		Session,
+		| 'id'
 		| 'sessionSshRemoteConfig'
 		| 'customPath'
 		| 'customArgs'
@@ -325,8 +326,10 @@ export function groomingIdentityOf(
 	| 'customEnvVars'
 	| 'customModel'
 	| 'claudeTokenSource'
+	| 'ownerAgentId'
 > {
 	return {
+		ownerAgentId: session.id,
 		sshRemoteConfig: session.sessionSshRemoteConfig,
 		customPath: session.customPath,
 		customArgs: session.customArgs,
@@ -357,6 +360,7 @@ function groomingTurnOptions(
 		customEnvVars: request.customEnvVars,
 		customModel: request.customModel,
 		claudeTokenSource: request.claudeTokenSource,
+		ownerAgentId: request.ownerAgentId,
 	};
 }
 

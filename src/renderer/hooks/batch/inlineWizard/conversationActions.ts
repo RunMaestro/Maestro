@@ -14,6 +14,7 @@ import {
 	type ExistingDocumentWithContent,
 	type InlineWizardConversationSession,
 } from '../../../services/inlineWizardConversation';
+import { stopHostedUnattendedTurn } from '../../../services/hostedUnattendedTurn';
 import {
 	beginWizardRun,
 	countWizardExchange,
@@ -181,6 +182,7 @@ export function useInlineWizardConversationActions({
 					effectiveAutoRunFolderPath
 				) {
 					const session = startInlineWizardConversation({
+						ownerAgentId: sessionId,
 						mode,
 						agentType,
 						directoryPath: projectPath || effectiveAutoRunFolderPath,
@@ -309,6 +311,7 @@ export function useInlineWizardConversationActions({
 				) {
 					logger.info('[useInlineWizard] Auto-creating session for direct message in ask mode');
 					session = startInlineWizardConversation({
+						ownerAgentId: currentState.sessionId ?? undefined,
 						mode: 'new',
 						agentType: currentState.agentType,
 						directoryPath: currentState.projectPath || effectiveAutoRunFolderPath,
@@ -475,7 +478,10 @@ export function useInlineWizardConversationActions({
 			const session = conversationSessionsMap.current.get(tabId);
 			if (session) {
 				try {
-					await window.maestro.process.kill(session.sessionId);
+					// A hosted agent's turn is stopped on its host; there is no process here.
+					if (!stopHostedUnattendedTurn(session.sessionId)) {
+						await window.maestro.process.kill(session.sessionId);
+					}
 				} catch (error) {
 					logger.warn('[useInlineWizard] Failed to kill wizard process on cancel', undefined, {
 						sessionId: session.sessionId,
@@ -536,6 +542,7 @@ export function useInlineWizardConversationActions({
 					effectiveAutoRunFolderPath
 				) {
 					const session = startInlineWizardConversation({
+						ownerAgentId: currentState.sessionId ?? undefined,
 						mode: newMode,
 						agentType: currentState.agentType,
 						directoryPath: currentState.projectPath || effectiveAutoRunFolderPath,

@@ -5,6 +5,8 @@
  * The turn is the one an Auto Run task gets (`createAutoRunTurnRunner`): this host's system prompt,
  * environment, token source, and watchdog, with the permission the asker named. Its process is
  * registered beside the agent's tabs, so shutdown and fencing stop it and no tab reads busy for it.
+ *
+ * A run that asks for a `shell` is a command of this host instead (`shell-process.ts`).
  */
 
 import { liftedSendRefusal } from '../agents/lift-pointer';
@@ -13,6 +15,7 @@ import type { StatsRecordResult } from '../turns/stats';
 import { createAgentRunLedger, type AgentRunLedger } from './agent-run-ledger';
 import { createAutoRunTurnRunner } from './autorun-turns';
 import { fail, ok } from './result';
+import { runShellAsk } from './shell-process';
 import type { RuntimeSideQuestionsOptions } from './side-questions';
 
 /** The registry slot of one run: beside the tabs, one per run. */
@@ -43,6 +46,12 @@ export function createRuntimeAgentRuns(options: RuntimeAgentRunsOptions): AgentR
 			if (!record) return fail(method, 'not-found', `No agent with id ${ask.agentId}`);
 			const moved = liftedSendRefusal(record);
 			if (moved) return fail(method, 'rejected', moved);
+			if (ask.shell) {
+				const { prompt: command, shell, querySource } = ask;
+				return runShellAsk({ command, shell, querySource }, record, signal, (running) =>
+					options.registry.registerShell(record.id, running.turn)
+				);
+			}
 			const runner = createAutoRunTurnRunner({
 				agentId: record.id,
 				paths: options.paths,
@@ -56,6 +65,7 @@ export function createRuntimeAgentRuns(options: RuntimeAgentRunsOptions): AgentR
 				agentRun: {
 					permissionMode: ask.permissionMode,
 					...(ask.querySource ? { querySource: ask.querySource } : {}),
+					...(ask.images ? { images: ask.images } : {}),
 				},
 			});
 			const result = await runner.run({

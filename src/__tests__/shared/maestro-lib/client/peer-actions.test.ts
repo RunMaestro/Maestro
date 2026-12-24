@@ -460,6 +460,31 @@ describe('runPeerAgentAction', () => {
 		expect(() => parsePeerAgentAction({ kind: 'agent-run', prompt: 'go' })).toThrow();
 	});
 
+	it('runs a chat shell command on the host, naming the computer it was typed on', async () => {
+		const { client, asClient } = fakeClient();
+		const run = { runId: 'r1', tabId: 't2', command: 'make', cwd: '/srv', status: 'running' };
+		const shellCommand = vi.fn(async () => ok(run));
+		Object.assign(client.tabs, { shellCommand });
+		const action = parsePeerAgentAction({
+			kind: 'chat-shell',
+			action: 'run',
+			tabId: 't2',
+			command: 'make',
+			runId: 'r1',
+		});
+		expect(await runPeerAgentAction(asClient, agent, action, { originHost: 'laptop' })).toEqual(
+			ok({ kind: 'chat-shell', run })
+		);
+		expect(shellCommand).toHaveBeenCalledWith('a1', {
+			action: 'run',
+			tabId: 't2',
+			command: 'make',
+			runId: 'r1',
+			originHost: 'laptop',
+		});
+		expect(() => parsePeerAgentAction({ kind: 'chat-shell', action: 'run' })).toThrow();
+	});
+
 	it("asks a /btw side question of the host's tab, as `ask --btw` does", async () => {
 		const { client, asClient } = fakeClient();
 		expect(

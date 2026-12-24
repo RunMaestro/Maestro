@@ -3730,6 +3730,30 @@ describe('agent-spawner', () => {
 			expect(args).not.toContain('--dangerously-skip-permissions');
 		});
 
+		it('sends the images of a turn to Claude on stdin, with the prompt', async () => {
+			const p = spawnAgent('claude-code', '/p', 'hi', undefined, {
+				images: ['data:image/png;base64,aGk='],
+			});
+			await driveSpawnToCompletion(p, 0, CLAUDE_OK());
+
+			const { args } = spawnCall();
+			expect(args.join(' ')).toContain('--input-format stream-json');
+			const sent = String(vi.mocked(mockStdin.write).mock.calls[0][0]);
+			expect(sent).toContain('"hi"');
+			expect(sent).toContain('aGk=');
+		});
+
+		it('starts nothing when the provider cannot take the images of a turn', async () => {
+			const result = await spawnAgent('qwen3-coder', '/p', 'hi', undefined, {
+				images: ['data:image/png;base64,aGk='],
+			});
+			expect(result).toMatchObject({
+				success: false,
+				error: expect.stringContaining('without images'),
+			});
+			expect(mockSpawn).not.toHaveBeenCalled();
+		});
+
 		it('Claude resumes existing agent session when agentSessionId is provided', async () => {
 			const p = spawnAgent('claude-code', '/p', 'hi', 'agent-session-xyz');
 			await driveSpawnToCompletion(p, 0, CLAUDE_OK());

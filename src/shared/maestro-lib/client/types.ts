@@ -2,6 +2,7 @@ import type {
 	GroupChatWorkflowAction,
 	GroupChatWorkflowRun,
 } from '../../group-chat-workflow-types';
+import type { ChatShellCommandRequest, ChatShellRun } from '../../chatShellCommands';
 import type { ClosedTabSummary, ClosedTabTarget } from '../../closedTabCommands';
 import type { PianolaDispatchReceipt } from '../../pianola/pianola-dispatch';
 /**
@@ -38,7 +39,7 @@ import type { HarnessControlMode } from '../providers/native-control';
 import type { AutoRunLaunchInput, GoalRunLaunchInput } from '../autorun/launch';
 import type { AutoRunRunEvent } from '../autorun/run-tracker';
 import type { GroupChatCreateInput, GroupChatEvent, GroupChatRecord } from '../groupchat/chat';
-import type { AgentRunRequest } from './agent-run';
+import type { AgentRunRequest, ShellRunResult } from './agent-run';
 import type { ExplicitHostEndpointSource } from './discovery';
 import type { CrossAgentTranscriptEntry } from '../../crossAgentTypes';
 import { isCodexCyberAccessProgram, type CodexCyberAccessProgram } from '../../codexCyberAccess';
@@ -112,6 +113,7 @@ export type ClientMethod =
 	| 'tabs.closed'
 	| 'tabs.reopen'
 	| 'tabs.deleteMessage'
+	| 'tabs.shellCommand'
 	| 'turns.send'
 	| 'turns.interrupt'
 	| 'turns.queue.list'
@@ -505,6 +507,17 @@ export interface TabsApi {
 		tabId: string,
 		messageId: string
 	): Promise<ClientResult<{ removedIds: string[] }>>;
+	/**
+	 * Command mode (`!`) of a tab on the host: run a command in the agent's directory there, read a
+	 * run's output, or stop it. The command is the host's own process and its card is in the host's
+	 * transcript, so every client sees it and no client's link ends it. A `run` whose `runId` the tab
+	 * already has is answered, not started again. Refused as `unsupported`, with nothing sent, on a
+	 * host without the `shell-command` capability.
+	 */
+	shellCommand?(
+		agentId: string,
+		request: Omit<ChatShellCommandRequest, 'sessionId'>
+	): Promise<ClientResult<ChatShellRun>>;
 	/** CH-5. The tab's transcript as the host persisted it, oldest first. */
 	transcript(
 		agentId: string,
@@ -617,8 +630,18 @@ export type TurnAgentText = Pick<TurnInput, 'agentContext' | 'agentNotes'>;
  *   waits paused there; a host without it runs that message at once (R57).
  * - `agent-run`: it runs one unattended turn for another machine (`ConsultAskInput.agentRun`); a
  *   host without it would answer a read-only consult instead.
+ * - `agent-run-images`: that turn can carry images (`AgentRunRequest.images`); a host without it
+ *   would drop them.
+ * - `shell-command`: it runs a shell command for a hosted agent (`TabsApi.shellCommand`, and an
+ *   agent run's `shell`); a host without it would give a Cue command to the agent as a prompt.
  */
-export type HostCapability = 'turn-agent-text' | 'import-held' | 'scoped-tab-reopen' | 'agent-run';
+export type HostCapability =
+	| 'turn-agent-text'
+	| 'import-held'
+	| 'scoped-tab-reopen'
+	| 'agent-run'
+	| 'agent-run-images'
+	| 'shell-command';
 
 /** Every capability a host of this build has: both host kinds answer `host_capabilities` with it. */
 export const HOST_CAPABILITIES: readonly HostCapability[] = [
@@ -626,6 +649,8 @@ export const HOST_CAPABILITIES: readonly HostCapability[] = [
 	'import-held',
 	'scoped-tab-reopen',
 	'agent-run',
+	'agent-run-images',
+	'shell-command',
 ];
 
 /** The capabilities a host's `host_capabilities_result` names; anything this build does not know goes. */
@@ -1155,6 +1180,8 @@ export interface ConsultAnswer {
 	/** An agent run's provider session and usage, when the provider reported them. */
 	agentSessionId?: string;
 	usage?: UsageStats;
+	/** How an agent run's shell command ended (`AgentRunRequest.shell`); `answer` is then empty. */
+	shell?: ShellRunResult;
 }
 
 /**

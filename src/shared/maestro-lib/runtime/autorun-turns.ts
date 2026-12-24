@@ -134,9 +134,9 @@ export interface AutoRunTurnRunnerOptions {
 	sideQuestion?: boolean;
 	/**
 	 * Each turn is an agent run another machine asked for (`runtime/agent-runs.ts`): it has the
-	 * permission that machine named, and no usage row, since the asker records the run.
+	 * permission and images that machine sent, and no usage row, since the asker records the run.
 	 */
-	agentRun?: Pick<AgentRunRequest, 'permissionMode' | 'querySource'>;
+	agentRun?: Pick<AgentRunRequest, 'permissionMode' | 'querySource' | 'images'>;
 }
 
 export interface AutoRunTurnRunner {

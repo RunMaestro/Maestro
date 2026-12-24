@@ -1292,6 +1292,38 @@ describe('PeerMirrorService', () => {
 			return { turns, tabs };
 		}
 
+		it("gives a !command the variables it gets over SSH, and nothing to the run's reads", async () => {
+			const a = fakeHost('a');
+			const shellCommand = vi.fn(async () => ({
+				ok: true,
+				value: { runId: 'r1', tabId: 't1', command: 'make', cwd: '/', status: 'running' },
+			}));
+			Object.assign(a.client.tabs, { shellCommand });
+			const h = harness(
+				[remoteOf('a', { remoteEnv: { A: 'remote', B: 'remote' } })],
+				{ a },
+				{ readShellEnvVars: () => ({ B: 'settings', C: 'settings' }) }
+			);
+			h.service.start();
+			await settle();
+			const run = { kind: 'chat-shell', tabId: 't1', runId: 'r1' } as const;
+			await h.service.act('a', 'a-a1', {
+				...run,
+				action: 'run',
+				command: 'make',
+				env: { C: 'sender' },
+			});
+			expect(shellCommand).toHaveBeenLastCalledWith(
+				'a-a1',
+				expect.objectContaining({ env: { A: 'remote', B: 'settings', C: 'sender' } })
+			);
+			await h.service.act('a', 'a-a1', { ...run, action: 'read' });
+			expect(shellCommand).toHaveBeenLastCalledWith(
+				'a-a1',
+				expect.not.objectContaining({ env: expect.anything() })
+			);
+		});
+
 		it('keeps send and Stop usable across stations with different host capabilities', async () => {
 			const older = fakeHost('older');
 			const newer = fakeHost('newer');

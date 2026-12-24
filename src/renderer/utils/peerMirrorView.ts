@@ -38,6 +38,27 @@ function mirrorAgentError(value: unknown): AgentError | undefined {
 	}
 	return value as AgentError;
 }
+
+type ShellCard = NonNullable<LogEntry['shellCommand']>;
+const SHELL_STATUSES: readonly ShellCard['status'][] = ['running', 'finished', 'cancelled'];
+
+/** A host entry's command card (`!command`), read off the wire. Anything else draws as its text. */
+function mirrorShellCard(value: unknown): ShellCard | undefined {
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+	const card = value as Record<string, unknown>;
+	const status = SHELL_STATUSES.find((known) => known === card.status);
+	if (!status || typeof card.command !== 'string' || typeof card.cwd !== 'string') return undefined;
+	return {
+		command: card.command,
+		...(typeof card.request === 'string' && card.request ? { request: card.request } : {}),
+		cwd: card.cwd,
+		status,
+		...(typeof card.exitCode === 'number' ? { exitCode: card.exitCode } : {}),
+		...(typeof card.durationMs === 'number' ? { durationMs: card.durationMs } : {}),
+		...(card.truncated === true ? { truncated: true } : {}),
+	};
+}
+
 const TOOL_STATUSES = new Set(['running', 'completed', 'error', 'failed']);
 
 /** One host transcript entry as the renderer draws it. An unknown kind shows as a system line. */
@@ -83,6 +104,8 @@ export function mirrorLogEntry(record: LogEntryRecord): LogEntry {
 	// carries the provider's raw output.
 	const agentError = mirrorAgentError(record.agentError);
 	if (agentError) entry.agentError = agentError;
+	const shellCommand = mirrorShellCard(record.shellCommand);
+	if (shellCommand) entry.shellCommand = shellCommand;
 	const toolState = record.metadata?.toolState;
 	const parentToolUseId = record.metadata?.parentToolUseId;
 	if (toolState || parentToolUseId) {

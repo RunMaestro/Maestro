@@ -3476,6 +3476,7 @@ app
 				safeSend,
 				// A host nothing here is hosted on redials slowly while it stays down.
 				hostsAgents: hostsAgentsOn,
+				readShellEnvVars: () => store.get('shellEnvVars', {}) ?? {},
 				hosting: hostingSetting,
 			});
 		};

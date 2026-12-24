@@ -53,6 +53,8 @@ export interface RunCommandConfig {
 	cwd: string;
 	shell?: string;
 	sessionSshRemoteConfig?: SessionSshRemoteConfig;
+	/** Variables on top of the ones in Settings -> Environment, for this command alone. */
+	env?: Record<string, string>;
 }
 
 /**

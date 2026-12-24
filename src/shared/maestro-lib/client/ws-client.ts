@@ -122,7 +122,13 @@ import {
 	type ProcessFrame,
 	type ProcessTarget,
 } from './bridge-frames';
-import { clampAgentRunTimeout, parseWireRunUsage } from './agent-run';
+import {
+	parseChatShellRun,
+	type ChatShellCommandRequest,
+	type ChatShellErrorCode,
+	type ChatShellRun,
+} from '../../chatShellCommands';
+import { clampAgentRunTimeout, parseWireRunUsage, parseWireShellResult } from './agent-run';
 import { ClientMirror, type ProjectedAgent, type ProjectedTab } from './mirror';
 import type {
 	AgentCreateInput,
@@ -185,6 +191,18 @@ const MIN_CONSULT_TIMEOUT_MS = 10_000;
 const MAX_CONSULT_TIMEOUT_MS = 3_600_000;
 /** Extra wait on the socket so the HOST's timeout, which names the agent that went quiet, is the one that fires. */
 const CONSULT_WAIT_GRACE_MS = 15_000;
+const SHELL_COMMAND_UNSUPPORTED =
+	'This host is too old to run a shell command for another machine. Update Maestro on it.';
+
+/** What a host's refusal of a chat shell command means to a client. */
+const SHELL_FAILURE_CODES: Readonly<Record<ChatShellErrorCode, ClientErrorCode>> = {
+	SESSION_NOT_FOUND: 'not-found',
+	TAB_NOT_FOUND: 'not-found',
+	RUN_NOT_FOUND: 'not-found',
+	DISPATCH_REFUSED: 'rejected',
+	NO_ANSWER: 'timeout',
+};
+
 /**
  * How a host may say an agent run failed; anything else reads as `failed`. The connection codes are
  * left out: they mean the answer was lost, and only this client can say that.
@@ -590,6 +608,8 @@ class WsMaestroClient implements MaestroClient {
 			this.tabsUpdate(agentId, tabId, patch),
 		deleteMessage: (agentId: string, tabId: string, messageId: string) =>
 			this.tabsDeleteMessage(agentId, tabId, messageId),
+		shellCommand: (agentId: string, request: Omit<ChatShellCommandRequest, 'sessionId'>) =>
+			this.tabsShellCommand(agentId, request),
 		transcript: (agentId: string, tabId: string, options?: TranscriptOptions) =>
 			this.tabsTranscript(agentId, tabId, options),
 	};
@@ -2311,6 +2331,33 @@ class WsMaestroClient implements MaestroClient {
 		);
 	}
 
+	private async tabsShellCommand(
+		agentId: string,
+		request: Omit<ChatShellCommandRequest, 'sessionId'>
+	): Promise<ClientResult<ChatShellRun>> {
+		const method: ClientMethod = 'tabs.shellCommand';
+		// An older desktop knows the message but not the run's id: a lost answer would then leave a
+		// command nobody could name, so nothing is sent.
+		const capabilities = await this.hostCapabilities(method);
+		if (!capabilities.ok) return capabilities;
+		if (!capabilities.value.includes('shell-command')) {
+			return this.fail(method, 'unsupported', SHELL_COMMAND_UNSUPPORTED);
+		}
+		const sent = await this.send(
+			method,
+			{ type: 'chat_shell_command', ...request, sessionId: agentId },
+			'chat_shell_command_result'
+		);
+		if (!sent.ok) return sent;
+		const run = parseChatShellRun(sent.value.run);
+		if (sent.value.success === true && run) return ok(run);
+		return this.fail(
+			method,
+			SHELL_FAILURE_CODES[sent.value.code as ChatShellErrorCode] ?? 'failed',
+			asString(sent.value.error) ?? 'The host did not say what became of the command.'
+		);
+	}
+
 	private async tabsUpdate(
 		agentId: string,
 		tabId: string,
@@ -3288,6 +3335,16 @@ class WsMaestroClient implements MaestroClient {
 					'This host is too old to run a turn for another machine. Update Maestro on it.'
 				);
 			}
+			if (input.agentRun.images?.length && !capabilities.value.includes('agent-run-images')) {
+				return this.fail(
+					method,
+					'unsupported',
+					'This host is too old to take images with this turn. Update Maestro on it, or send the message without them.'
+				);
+			}
+			if (input.agentRun.shell && !capabilities.value.includes('shell-command')) {
+				return this.fail(method, 'unsupported', SHELL_COMMAND_UNSUPPORTED);
+			}
 		}
 		const timeoutMs = input.agentRun
 			? clampAgentRunTimeout(input.timeoutMs)
@@ -3322,11 +3379,16 @@ class WsMaestroClient implements MaestroClient {
 		if (reply.success === true) {
 			const agentSessionId = asString(reply.agentSessionId);
 			const usage = parseWireRunUsage(reply.usage);
+			const shell = parseWireShellResult(reply.shell);
+			if (input.agentRun?.shell && !shell) {
+				return this.fail(method, 'failed', 'The host did not say how the command ended.');
+			}
 			return ok({
 				answer: asString(reply.answer) ?? '',
 				agentName,
 				...(agentSessionId ? { agentSessionId } : {}),
 				...(usage ? { usage } : {}),
+				...(shell ? { shell } : {}),
 			});
 		}
 		if (input.agentRun) {

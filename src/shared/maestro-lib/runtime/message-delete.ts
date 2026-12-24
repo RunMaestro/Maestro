@@ -146,6 +146,13 @@ export function createRuntimeMessageDelete(
 		const index = logs.findIndex((entry) => entry?.id === messageId);
 		if (index === -1) return fail(METHOD, 'not-found', `No message ${messageId} in this tab.`);
 		const message = logs[index];
+		// A `!command` card stands alone: the agent never saw it, so there is no reply to take with it.
+		if (asRecord(message.shellCommand)) {
+			const written = await repository.deleteTranscriptEntries(agentId, tabId, [messageId]);
+			if (!written.ok) return written;
+			options.transcriptChanged(agentId, tabId);
+			return ok({ removedIds: [messageId] });
+		}
 		if (message.source !== 'user') {
 			return fail(
 				METHOD,

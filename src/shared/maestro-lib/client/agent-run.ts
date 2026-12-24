@@ -1,7 +1,8 @@
 /**
  * An agent run: one unattended turn of a host's agent, asked for by another machine and answered to
  * it alone. A hosted agent's Cue prompt, group chat turn, or plugin turn runs this way, on the host
- * that owns the agent, while the asking machine keeps the record (Cue activity, the group chat).
+ * that owns the agent, while the asking machine keeps the record (Cue activity, the group chat, the
+ * wizard's conversation).
  *
  * It travels as a `cross_agent_ask` with `agentRun`, beside `sideQuestion`, and is not a consult:
  * the prompt goes as it is, the turn has the permission the asker names, it opens no tab, and it
@@ -13,12 +14,31 @@
  * Pure.
  */
 
+import { ENV_VAR_NAME_PATTERN } from '../../dotEnv';
 import type { QuerySource } from '../../querySource';
 import type { UsageStats } from '../../types';
 
 export type AgentRunPermissionMode = 'full' | 'standard' | 'readonly';
 
 const PERMISSION_MODES: readonly AgentRunPermissionMode[] = ['full', 'standard', 'readonly'];
+
+/** How a shell run's command starts. */
+export interface AgentRunShell {
+	/** The directory on the host. Absent: the agent's own. */
+	cwd?: string;
+	/** Variables on top of the host's own environment. */
+	env?: Record<string, string>;
+}
+
+/** How a shell run ended. Each stream is capped by the host (`BoundedRingBuffer`). */
+export interface ShellRunResult {
+	/** Null when a signal ended it. */
+	exitCode: number | null;
+	stdout: string;
+	stderr: string;
+	/** The host stopped it at the run's timeout; the streams hold what it printed until then. */
+	timedOut?: true;
+}
 
 /** What an agent run asks for beyond its prompt. The run is named by the ask's `askerKey`. */
 export interface AgentRunRequest {
@@ -30,6 +50,17 @@ export interface AgentRunRequest {
 	/** Absent: the agent's own model and effort on the host. */
 	model?: string;
 	effort?: string;
+	/**
+	 * Images that go with the prompt, as data URLs, bounded by the host (`admitTurnImages()`). Asked
+	 * only of a host with the `agent-run-images` capability: an older one would drop them unsaid.
+	 */
+	images?: string[];
+	/**
+	 * Run the prompt as a shell command (`bash -c`) instead of as a turn of the agent: a hosted
+	 * agent's Cue shell command. Asked only of a host with the `shell-command` capability: an older
+	 * one would drop it and give the command to the agent as a prompt.
+	 */
+	shell?: AgentRunShell;
 	/**
 	 * Only wait for the run this key already names: it never starts one. How an asker whose link
 	 * dropped gets the answer without the prompt running twice.
@@ -65,6 +96,38 @@ const text = (value: unknown): string | undefined =>
 	typeof value === 'string' && value.trim() ? value.trim() : undefined;
 
 /**
+ * Read a shell command's variables off the wire. Null when they are not a record of text. A name no
+ * shell takes is left out, as the SSH command line leaves it out.
+ */
+export function parseWireShellEnv(value: unknown): Record<string, string> | null {
+	if (value === undefined) return {};
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+	const entries = Object.entries(value);
+	if (!entries.every(([, held]) => typeof held === 'string')) return null;
+	return Object.fromEntries(entries.filter(([name]) => ENV_VAR_NAME_PATTERN.test(name)));
+}
+
+/** Read a run's `shell` off the wire. Null when it cannot be read. */
+function parseWireShell(value: unknown): AgentRunShell | null | undefined {
+	if (value === undefined) return undefined;
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+	const raw = value as Record<string, unknown>;
+	const env = parseWireShellEnv(raw.env);
+	if (!env || (raw.cwd !== undefined && typeof raw.cwd !== 'string')) return null;
+	const cwd = text(raw.cwd);
+	return { ...(cwd ? { cwd } : {}), env };
+}
+
+/** Read how a shell run ended off the wire. Undefined when the reply has none that can be read. */
+export function parseWireShellResult(value: unknown): ShellRunResult | undefined {
+	if (!value || typeof value !== 'object') return undefined;
+	const { exitCode, stdout, stderr, timedOut } = value as Record<string, unknown>;
+	if (exitCode !== null && typeof exitCode !== 'number') return undefined;
+	if (typeof stdout !== 'string' || typeof stderr !== 'string') return undefined;
+	return { exitCode, stdout, stderr, ...(timedOut === true ? { timedOut } : {}) };
+}
+
+/**
  * Read an ask's `agentRun` off the wire. Undefined when the message has none. A present one that
  * cannot be read is an error, never dropped: without it the ask would run as a consult.
  */
@@ -83,6 +146,14 @@ export function parseWireAgentRun(
 	const resumeSessionId = text(raw.resumeSessionId);
 	const model = text(raw.model);
 	const effort = text(raw.effort);
+	const images: unknown = raw.images ?? [];
+	if (!Array.isArray(images) || !images.every((image) => typeof image === 'string')) {
+		return { ok: false, error: 'agentRun.images must be a list of data URLs.' };
+	}
+	const shell = parseWireShell(raw.shell);
+	if (shell === null) {
+		return { ok: false, error: 'agentRun.shell must name a cwd and text variables.' };
+	}
 	return {
 		ok: true,
 		request: {
@@ -93,6 +164,8 @@ export function parseWireAgentRun(
 			...(resumeSessionId ? { resumeSessionId } : {}),
 			...(model ? { model } : {}),
 			...(effort ? { effort } : {}),
+			...(images.length > 0 ? { images } : {}),
+			...(shell ? { shell } : {}),
 			...(raw.attach === true ? { attach: true } : {}),
 		},
 	};
