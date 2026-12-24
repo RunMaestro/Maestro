@@ -35,6 +35,7 @@ import type { LiftPlan, LiftPlanSummary } from './lift-plan';
 import {
 	liftedTokenSource,
 	peerAgentRef,
+	readLiftedTo,
 	runningTurnWhere,
 	type LiftedToPointer,
 } from './lift-pointer';
@@ -66,6 +67,18 @@ export class LiftRunError extends Error {
 		super(message);
 		this.name = 'LiftRunError';
 		this.code = code;
+	}
+}
+
+/**
+ * Thrown by `LiftRunDeps.setPointer` when it cannot tell whether the pointer was saved (the window
+ * did not answer, and may still save it). The saved pointer takes the moved messages off this
+ * machine's queue, so the host's copy may then be the only place they are.
+ */
+export class LiftUnsettledError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'LiftUnsettledError';
 	}
 }
 
@@ -107,8 +120,16 @@ export interface LiftRunDeps {
 	connect(remote: SshRemoteConfig, peer: string): Promise<LiftHostConnection>;
 	/** A failed host call as the error to throw. Default: `LIFT_HOST_FAILED` naming the peer. */
 	hostCallError?(peer: string, error: Pick<ClientError, 'code' | 'message'>): Error;
-	/** Make the local agent a pointer and take the moved queue items off its queue. Throws on failure. */
+	/**
+	 * Make the local agent a pointer and take the moved queue items off its queue. Throws on failure,
+	 * and `LiftUnsettledError` when it cannot tell whether that was saved.
+	 */
 	setPointer(agentId: string, pointer: LiftedToPointer, movedQueueItemIds: string[]): Promise<void>;
+	/**
+	 * The agent records on disk, with every pending save written first. Only this can show that an
+	 * unsettled pointer was NOT saved. Without it, one that `readAgents()` does not show stays unsettled.
+	 */
+	readSavedAgents?(): Promise<AgentRecord[]>;
 	now?(): number;
 }
 
@@ -224,6 +245,26 @@ async function rollBack(connection: LiftHostConnection, hostAgentId: string): Pr
 	if (removed.ok) return `The host's copy was removed again, so the agent stays here, unchanged.`;
 	const ref = peerAgentRef(connection.peer, hostAgentId);
 	return `The host's copy (${ref}) could not be removed: ${removed.error.message} Once the host answers, run: maestro-cli remove-agent ${ref}`;
+}
+
+/**
+ * Whether the pointer to `hostAgentId` was saved although `setPointer` could not tell. Undefined when
+ * the disk cannot say, and then the host keeps its copy: two owners can be sorted out, lost messages
+ * cannot.
+ */
+async function pointerSaved(
+	deps: LiftRunDeps,
+	agentId: string,
+	hostAgentId: string
+): Promise<boolean | undefined> {
+	try {
+		const records = deps.readSavedAgents ? await deps.readSavedAgents() : deps.readAgents();
+		const record = records.find((candidate) => candidate.id === agentId);
+		if (readLiftedTo(record?.liftedTo)?.agentId === hostAgentId) return true;
+		return record && deps.readSavedAgents ? false : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 /** The host copy an earlier Move Back left behind, read for a lift that replaces it. */
@@ -683,17 +724,29 @@ export async function runLift(
 		try {
 			await deps.setPointer(agent.id, pointer, plan.movedQueueItemIds);
 		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
-			// A lift that replaced the earlier copy holds tabs only the host had, and that copy is
-			// gone: removing the new one would lose them. It stays, and the error says where.
-			const kept = peerAgentRef(connection.peer, hostAgentId);
-			const undo = stale
-				? `The host's copy (${kept}) is kept: it holds tabs from its earlier copy that this machine does not have. To get the agent back with them, add it to the Left Bar (maestro-cli federation add ${kept}) and move it back from there; to drop them instead: maestro-cli remove-agent ${kept}`
-				: await rollBack(connection, hostAgentId);
-			throw new LiftRunError(
-				'LIFT_POINTER_FAILED',
-				`Could not mark "${agent.name}" as moved: ${message}. ${undo}`
-			);
+			const saved =
+				error instanceof LiftUnsettledError
+					? await pointerSaved(deps, agent.id, hostAgentId)
+					: false;
+			if (saved !== true) {
+				const message = error instanceof Error ? error.message : String(error);
+				const kept = peerAgentRef(connection.peer, hostAgentId);
+				if (saved === undefined) {
+					throw new LiftRunError(
+						'LIFT_POINTER_UNSETTLED',
+						`Could not tell whether "${agent.name}" was marked as moved: ${message}. The host's copy (${kept}) is kept, with the messages that moved. If the agent still runs from this machine, remove that copy: maestro-cli remove-agent ${kept}`
+					);
+				}
+				// A lift that replaced the earlier copy holds tabs only the host had, and that copy is
+				// gone: removing the new one would lose them. It stays, and the error says where.
+				const undo = stale
+					? `The host's copy (${kept}) is kept: it holds tabs from its earlier copy that this machine does not have. To get the agent back with them, add it to the Left Bar (maestro-cli federation add ${kept}) and move it back from there; to drop them instead: maestro-cli remove-agent ${kept}`
+					: await rollBack(connection, hostAgentId);
+				throw new LiftRunError(
+					'LIFT_POINTER_FAILED',
+					`Could not mark "${agent.name}" as moved: ${message}. ${undo}`
+				);
+			}
 		}
 
 		return {

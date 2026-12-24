@@ -53,6 +53,7 @@ import {
 	type DesktopLiftDeps,
 } from '../../../main/federation/lift';
 import type { PeerMirrorService } from '../../../main/federation/peer-mirror-service';
+import { LiftUnsettledError } from '../../../shared/maestro-lib/agents/lift-run';
 import { RestoreUnsettledError } from '../../../shared/maestro-lib/agents/lift-return';
 import type { AgentRecord } from '../../../shared/maestro-lib/store/records';
 import type { SshRemoteConfig } from '../../../shared/types';
@@ -481,14 +482,30 @@ describe('setLiftPointerInWindow', () => {
 
 	it('asks the window over remote:updateSessionConfig with the pointer and moved items', async () => {
 		requestFromRenderer.mockResolvedValue({ success: true });
-		await setLiftPointerInWindow(win, 'agent-1', pointer, ['q1']);
+		await setLiftPointerInWindow(win, 'agent-1', pointer, ['q1'], () => NOW);
 		expect(requestFromRenderer).toHaveBeenCalledWith(
 			win,
 			'remote:updateSessionConfig',
 			expect.objectContaining({
-				args: ['agent-1', { liftedTo: pointer, liftedQueueItemIds: ['q1'] }],
-				timeoutMs: LIFT_POINTER_TIMEOUT_MS,
+				args: [
+					'agent-1',
+					{
+						liftedTo: pointer,
+						liftedQueueItemIds: ['q1'],
+						liftBy: NOW + LIFT_POINTER_TIMEOUT_MS,
+					},
+				],
+				timeoutMs: LIFT_POINTER_TIMEOUT_MS + RESTORE_ANSWER_GRACE_MS,
 			})
+		);
+	});
+
+	it('no answer at all is unsettled (the window may still save it), not a refusal', async () => {
+		requestFromRenderer.mockImplementation(
+			async (_w, _c, options: { fallback: unknown }) => options.fallback
+		);
+		await expect(setLiftPointerInWindow(win, 'agent-1', pointer, [])).rejects.toBeInstanceOf(
+			LiftUnsettledError
 		);
 	});
 

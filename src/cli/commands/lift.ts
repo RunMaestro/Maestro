@@ -22,6 +22,7 @@
 
 import {
 	LiftRunError,
+	LiftUnsettledError,
 	formatLiftPlan,
 	providerEnvVarsOf,
 	runLift,
@@ -48,6 +49,8 @@ import {
 	type PeerConnection,
 } from '../services/peer-resolver';
 import {
+	DESKTOP_NO_ANSWER,
+	DESKTOP_WINDOW_DEADLINE_MS,
 	errorFrameMessage,
 	sendSimpleCommand,
 	type SimpleResult,
@@ -152,7 +155,11 @@ const defaultDeps: LiftDeps = {
 			{
 				type: 'update_session_config',
 				sessionId: agentId,
-				configPatch: { liftedTo: pointer, liftedQueueItemIds: movedQueueItemIds },
+				configPatch: {
+					liftedTo: pointer,
+					liftedQueueItemIds: movedQueueItemIds,
+					liftBy: Date.now() + DESKTOP_WINDOW_DEADLINE_MS,
+				},
 			},
 			'update_session_config_result'
 		),
@@ -176,7 +183,10 @@ const defaultDeps: LiftDeps = {
 	now: () => Date.now(),
 };
 
-/** Set the local pointer through whoever owns the store. Throws on failure. */
+/**
+ * Set the local pointer through whoever owns the store. Throws on failure, and `LiftUnsettledError`
+ * when it cannot tell whether the window saved it (no answer in time, or a dropped link).
+ */
 async function setPointer(
 	deps: LiftDeps,
 	owner: LocalStoreOwner,
@@ -185,15 +195,21 @@ async function setPointer(
 	moved: string[]
 ): Promise<void> {
 	if (owner === 'desktop') {
+		let result: SimpleResult | undefined;
 		try {
-			const result = await deps.setPointerInDesktop(agentId, pointer, moved);
-			if (result.success) return;
+			result = await deps.setPointerInDesktop(agentId, pointer, moved);
+		} catch (error) {
+			// The desktop quit since the check: nothing owns the store now, so the file is ours.
+			if (!(error instanceof MaestroNotRunningError)) {
+				throw new LiftUnsettledError(error instanceof Error ? error.message : String(error));
+			}
+		}
+		if (result?.success) return;
+		if (result?.error === DESKTOP_NO_ANSWER) throw new LiftUnsettledError(result.error);
+		if (result) {
 			throw new Error(
 				result.error || errorFrameMessage(result) || 'The desktop refused the pointer'
 			);
-		} catch (error) {
-			// The desktop quit since the check: nothing owns the store now, so the file is ours.
-			if (!(error instanceof MaestroNotRunningError)) throw error;
 		}
 	}
 	await deps.setPointerOnDisk(agentId, pointer, moved);

@@ -23,6 +23,7 @@ import {
 	keepDivergentHostTabs,
 	liftErrorCode,
 	providerEnvVarsOf,
+	LiftUnsettledError,
 	runLift,
 	type LiftHostConnection,
 	type LiftRunDeps,
@@ -428,6 +429,43 @@ describe('runLift', () => {
 		expect(error.message).toContain('window refused');
 		expect(error.message).toContain("The host's copy was removed again");
 		expect(remove).toHaveBeenCalledWith('host-1');
+	});
+
+	describe('when the window did not say whether it saved the pointer', () => {
+		const saved = (agentId?: string) => ({
+			...sshAgent(),
+			...(agentId ? { liftedTo: { peer: 'build-box', agentId, at: 1 } } : {}),
+		});
+		const unsettled = () => vi.fn().mockRejectedValue(new LiftUnsettledError('no answer in time'));
+
+		it('is done when the saved record is the pointer', async () => {
+			const { deps, remove } = depsWith(sshAgent(), {
+				setPointer: unsettled(),
+				readSavedAgents: async () => [saved('host-1')],
+			});
+			expect((await runLift('agent-1', {}, deps)).target).toBe('build-box:host-1');
+			expect(remove).not.toHaveBeenCalled();
+		});
+
+		it("removes the host's copy when the disk shows the agent never moved", async () => {
+			const { deps, remove } = depsWith(sshAgent(), {
+				setPointer: unsettled(),
+				readSavedAgents: async () => [saved()],
+			});
+			expect((await refusalOf(runLift('agent-1', {}, deps))).code).toBe('LIFT_POINTER_FAILED');
+			expect(remove).toHaveBeenCalledWith('host-1');
+		});
+
+		it.each([
+			['the disk cannot be read', { readSavedAgents: () => Promise.reject(new Error('EIO')) }],
+			['the caller cannot flush pending saves', {}],
+		])("keeps the host's copy when %s", async (_name, overrides) => {
+			const { deps, remove } = depsWith(sshAgent(), { setPointer: unsettled(), ...overrides });
+			const error = await refusalOf(runLift('agent-1', {}, deps));
+			expect(error.code).toBe('LIFT_POINTER_UNSETTLED');
+			expect(error.message).toContain('maestro-cli remove-agent build-box:host-1');
+			expect(remove).not.toHaveBeenCalled();
+		});
 	});
 
 	it('names the manual fix when the roll back fails too', async () => {

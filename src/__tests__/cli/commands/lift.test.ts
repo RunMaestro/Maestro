@@ -20,6 +20,7 @@ import { getSyncDir } from '../../../cli/services/storage';
 import { createSessionImageStore } from '../../../shared/maestro-lib/store/session-images';
 import { ExitCode } from '../../../cli/exit-codes';
 import { PeerResolveError, type PeerConnection } from '../../../cli/services/peer-resolver';
+import { DESKTOP_NO_ANSWER as NO_ANSWER } from '../../../cli/services/session-command';
 import { MaestroNotRunningError } from '../../../cli/services/maestro-not-running';
 import type { AgentRecord } from '../../../shared/maestro-lib/store/records';
 import type { SshRemoteConfig } from '../../../shared/types';
@@ -304,6 +305,19 @@ describe('lift', () => {
 		await lift('agent-1', { json: true }, deps);
 		expect(deps.setPointerOnDisk).toHaveBeenCalled();
 		expect(lastJson()).toMatchObject({ success: true });
+	});
+
+	it.each([
+		['the window gave no answer', () => Promise.resolve({ success: false, error: NO_ANSWER })],
+		['the link dropped', () => Promise.reject(new Error('Connection closed'))],
+	])('keeps the host copy when %s', async (_name, answer) => {
+		const { deps, remove } = depsWith(sshAgent(), {
+			setPointerInDesktop: vi.fn().mockImplementation(answer),
+		});
+		await lift('agent-1', { json: true }, deps);
+		expect(remove).not.toHaveBeenCalled();
+		expect(deps.setPointerOnDisk).not.toHaveBeenCalled();
+		expect(lastJson()).toMatchObject({ success: false, code: 'LIFT_POINTER_UNSETTLED' });
 	});
 
 	it('removes the host copy again when the desktop refuses the pointer', async () => {

@@ -1771,6 +1771,62 @@ describe('useAppRemoteEventListeners - Session config allowlist', () => {
 			useRetryStore.setState({ retries: {} });
 		});
 
+		it('keeps the queue and its retry when the save fails, and says so', async () => {
+			const session = createMockSession({
+				id: 'agent',
+				executionQueue: [
+					{ id: 'q1', timestamp: 1, tabId: 't', type: 'message', text: 'moves' },
+				] as any,
+				aiTabs: [createMockAITab({ id: 't' })],
+			});
+			const { setSessions } = setup([session]);
+			const retry = { key: 'agent:t', sessionId: 'agent', tabId: 't', heldItemId: 'q1' };
+			useRetryStore.setState({ retries: { 'agent:t': { ...retry, status: 'waiting' } } as any });
+			for (const fail of [
+				() => setMany.mockResolvedValueOnce(false),
+				() => setMany.mockRejectedValueOnce(new Error('disk full')),
+			]) {
+				fail();
+				ack.mockClear();
+				dispatchPatch(session.id, { liftedTo: pointer, liftedQueueItemIds: ['q1'] });
+				await flush();
+				expect(ack).toHaveBeenCalledWith('ch', {
+					success: false,
+					error: expect.stringContaining('Could not save the agent'),
+				});
+			}
+			expect(setSessions).not.toHaveBeenCalled();
+			expect(getRetryEntry('agent', 't')).toBeDefined();
+			useRetryStore.setState({ retries: {} });
+		});
+
+		it('takes nothing off the queue until the save is done', async () => {
+			const session = createMockSession({ id: 'agent' });
+			const { setSessions } = setup([session]);
+			let saved: (ok: boolean) => void = () => {};
+			setMany.mockReturnValueOnce(new Promise<boolean>((resolve) => (saved = resolve)));
+			dispatchPatch(session.id, { liftedTo: pointer, liftedQueueItemIds: ['q1'] });
+			await flush();
+			expect(setSessions).not.toHaveBeenCalled();
+			saved(true);
+			await flush();
+			expect(applyUpdate(setSessions, [session])[0].liftedTo).toEqual(pointer);
+			expect(ack).toHaveBeenCalledWith('ch', { success: true });
+		});
+
+		it('refuses a pointer that arrives after main stopped waiting for it', async () => {
+			const session = createMockSession({ id: 'agent' });
+			const { setSessions } = setup([session]);
+			dispatchPatch(session.id, { liftedTo: pointer, liftBy: Date.now() - 1 });
+			await flush();
+			expect(ack).toHaveBeenCalledWith('ch', {
+				success: false,
+				error: expect.stringContaining('stopped waiting'),
+			});
+			expect(setMany).not.toHaveBeenCalled();
+			expect(setSessions).not.toHaveBeenCalled();
+		});
+
 		it('writes the token source the lift chose with the pointer', async () => {
 			const session = createMockSession({ id: 'agent' });
 			const { setSessions } = setup([session]);
