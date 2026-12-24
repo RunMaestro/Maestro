@@ -145,6 +145,74 @@ describe('translate at send', () => {
 		expect(session.aiTabs[0].agentSessionId).toBeNull();
 		expect(host.onProgress).toHaveBeenLastCalledWith(undefined);
 	});
+	describe('nothing converts between the two providers', () => {
+		const NO_CONVERTER = [
+			{
+				code: 'unsupported-provider',
+				severity: 'block' as const,
+				message: 'No translation adapter for antigravity.',
+			},
+			{
+				code: 'unsupported-direction',
+				severity: 'block' as const,
+				message: 'No declared translation contract.',
+			},
+		];
+		function unsupported() {
+			const s = scenario();
+			s.session.toolType = 'antigravity';
+			s.plan.destination.provider = 'antigravity';
+			s.plan.status = 'blocked';
+			s.plan.limitations = [...NO_CONVERTER];
+			return s;
+		}
+		it('asks how the tab continues instead of for a review that cannot pass', async () => {
+			const { host } = unsupported();
+			const held = await prepareTabForSend('tab', 'antigravity', host).catch((e: unknown) => e);
+			expect(held).toBeInstanceOf(TranslationSendHeldError);
+			expect(held).toMatchObject({ unsupported: true, deferred: false });
+			expect((held as Error).message).toContain('cannot be converted for Antigravity');
+			expect((held as Error).message).not.toContain('Review context translation');
+			expect(host.translate).toHaveBeenCalledTimes(1);
+		});
+		it('names a block that says more, such as a version to update', async () => {
+			const { host, plan } = unsupported();
+			plan.limitations.push({
+				code: 'unsupported-version',
+				severity: 'block',
+				message: 'Update Claude Code.',
+			});
+			await expect(prepareTabForSend('tab', 'antigravity', host)).rejects.toThrow(
+				'Update Claude Code.'
+			);
+		});
+		it('sends fresh, planning nothing, once the user chose to continue there', async () => {
+			const { host, session } = unsupported();
+			session.aiTabs[0].translationDeclinedFor = 'antigravity';
+			expect(await prepareTabForSend('tab', 'antigravity', host)).toBeUndefined();
+			expect(host.translate).not.toHaveBeenCalled();
+			// The choice covers that provider alone.
+			expect(pendingTranslationSource(session, 'tab', 'opencode')).toBe('claude-code');
+		});
+		it('sends when plain-text context already waits for this provider, and only this one', async () => {
+			const { host, session } = unsupported();
+			const handoff = { fromProvider: 'claude-code' as const, context: 'earlier turns' };
+			session.aiTabs[0].pendingProviderHandoff = { ...handoff, toProvider: 'antigravity' };
+			expect(await prepareTabForSend('tab', 'antigravity', host)).toBeUndefined();
+			session.aiTabs[0].pendingProviderHandoff = { ...handoff, toProvider: 'opencode' };
+			await expect(prepareTabForSend('tab', 'antigravity', host)).rejects.toMatchObject({
+				unsupported: true,
+			});
+		});
+		it('keeps the review for a block a review can explain', async () => {
+			const { host, plan } = scenario();
+			plan.status = 'blocked';
+			plan.limitations = [{ code: 'truncated-history', severity: 'block', message: 'Truncated.' }];
+			await expect(prepareTabForSend('tab', 'codex', host)).rejects.toMatchObject({
+				unsupported: false,
+			});
+		});
+	});
 	it('never holds a send on advisory warnings, even with no consent on record', async () => {
 		// The 2026-12-21 repro: a Codex -> Claude swap after a CLI update parked the first send.
 		const { session, host, plan } = scenario();
@@ -243,7 +311,10 @@ describe('translate at send', () => {
 	it('holds ambiguous parked sources', async () => {
 		const { host, session } = scenario();
 		session.aiTabs[0].providerSessions!.opencode = { agentSessionId: 'other-branch' };
-		await expect(prepareTabForSend('tab', 'codex', host)).rejects.toThrow('Multiple parked');
+		const held = await prepareTabForSend('tab', 'codex', host).catch((error: unknown) => error);
+		expect((held as Error).message).toContain('Multiple parked');
+		// No review can pick a source either, so it offers the same choice.
+		expect(held).toMatchObject({ unsupported: true });
 		expect(host.translate).not.toHaveBeenCalled();
 	});
 });

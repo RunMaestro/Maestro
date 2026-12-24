@@ -1066,8 +1066,12 @@ function refuseTranslationHeldSend(
 ): false {
 	notifyToast({
 		color: 'yellow',
-		title: 'Review the context translation first',
-		message: `This message waits on a context translation review, and Force Send cannot skip it. ${hold.reason}`,
+		title: hold.unsupported
+			? 'Choose how this tab continues first'
+			: 'Review the context translation first',
+		message: hold.unsupported
+			? hold.reason
+			: `This message waits on a context translation review, and Force Send cannot skip it. ${hold.reason}`,
 		sessionId,
 		tabId,
 		clickAction: { kind: 'review-translation', sessionId, tabId, provider: hold.provider },

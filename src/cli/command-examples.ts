@@ -631,6 +631,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'tab translate': [
 		'maestro-cli tab translate <tab-id>',
 		'maestro-cli tab translate <tab-id> --apply --migration-plan <plan-id> --accept-translation-limitations',
+		'maestro-cli tab translate <tab-id> --continue transcript',
 	],
 	'tab merge': ['maestro-cli tab merge <tab-id> --into <agent-id> --background'],
 	'tab transfer': ['maestro-cli tab transfer <tab-id> --to <agent-id> --background'],

@@ -411,6 +411,7 @@ const tabProviderFields = [
 	'agentSessionId',
 	'providerSessions',
 	'pendingTranslation',
+	'translationDeclinedFor',
 	'usageStats',
 	'customModel',
 	'customEffort',
@@ -422,6 +423,7 @@ const tabIdentityFields = [
 	'agentSessionId',
 	'providerSessions',
 	'pendingTranslation',
+	'translationDeclinedFor',
 ] as const;
 
 function mergeRows(

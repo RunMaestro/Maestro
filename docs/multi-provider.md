@@ -425,8 +425,11 @@ Each limitation in a plan has one of three severities:
 
 Open **Edit Agent -> Provider** (`Opt+Cmd+,` / `Alt+Ctrl+,`) and pick a
 provider. Changing it is a plain switch by default: tabs, transcripts, drafts,
-queue and file previews are kept, each tab that follows the agent starts a fresh
-conversation on the new provider, and switching back resumes the old one.
+queue and file previews are kept, and switching back resumes the old conversation.
+What a tab does with its earlier conversation is settled at its next message. A
+provider with a converter gets the conversation translated
+([Conversion on next use](#conversion-on-next-use)). For any other provider,
+Maestro asks how the tab continues ([No converter](#no-converter)).
 
 Destinations with a converter from the current provider show a **Carry Over**
 pill in the list. They also offer **Convert memory and session history**, which
@@ -480,7 +483,8 @@ the tab's review: it says which tab and messages are held and why, and lists
 the plan with every warning. Check **Allow experimental carry-over** to accept
 the warnings, then **Translate and Send** translates that tab and sends the
 held messages. The review saves no other agent setting. Blocking limitations
-must be resolved before sending. Previously accepted warnings carry forward only when
+must be resolved before sending, except when the two providers have
+[no converter](#no-converter). Previously accepted warnings carry forward only when
 the direction, both provider versions and the warnings themselves match. Held
 messages stay in the draft or queue, and queued messages keep the provider,
 model and effort selected when queued.
@@ -494,6 +498,33 @@ The headless runtime (`maestro-cli host`) uses the same conversion checks on
 send and keeps held messages. It cannot switch an agent's provider: it refuses
 with "Provider translation requires the desktop app; the headless host cannot
 migrate native conversations."
+
+### No converter
+
+Nothing converts a conversation to or from a provider outside the table above,
+such as Antigravity or OpenCode. The tab's next message is held once, and its
+queued card shows **Choose How to Continue**. Click it, or the toast, and pick:
+
+- **Carry the transcript**: the conversation in the tab goes ahead of your next
+  message as plain text, word for word. When it is longer than half of the new
+  provider's context window, the earliest entries are left out and the text says
+  so. Images are not carried.
+- **Start fresh**: the new provider sees only your next message.
+
+**Continue and Send** then sends the held messages, and the tab does not ask again
+on that provider. The original conversation is kept, so switching the agent back
+resumes it. A tab with conversations parked on several providers offers the same
+choice.
+
+From the CLI:
+
+```bash
+maestro-cli tab translate <tab-id> --continue transcript
+maestro-cli tab translate <tab-id> --continue fresh
+```
+
+The headless runtime holds the message with the same reason, but the choice needs
+the desktop app.
 
 ### Tabs that keep their own provider
 

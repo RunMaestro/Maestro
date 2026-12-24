@@ -1,6 +1,12 @@
+import { getAgentDisplayName } from '../../agentMetadata';
 import type { ToolType } from '../../types';
 import { resolveTabProvider } from '../agents/providerSwap';
-import { limitationsNeedingAcceptance, translationWarningsAccepted } from './limitations';
+import {
+	blocksBesideNoConverter,
+	limitationsNeedingAcceptance,
+	translationHasNoConverter,
+	translationWarningsAccepted,
+} from './limitations';
 import { migrationHoldsTurns, translationSessionTabs, type TranslatableSession } from './session';
 import type { TranslationReport, TranslationRequest } from './types';
 
@@ -11,6 +17,8 @@ export function pendingTranslationSource(
 	destination: ToolType
 ): ToolType | 'ambiguous' | undefined {
 	const [tab] = translationSessionTabs(session, tabId);
+	// The user already chose to continue here without a conversion.
+	if (tab.translationDeclinedFor === destination) return undefined;
 	if (tab.pendingTranslation && tab.pendingTranslation !== destination) {
 		const sourceId =
 			tab.pendingTranslation === resolveTabProvider(tab, session)
@@ -81,11 +89,22 @@ export class TranslationSendHeldError extends Error {
 	constructor(
 		message: string,
 		readonly deferred = false,
-		readonly report?: TranslationReport
+		readonly report?: TranslationReport,
+		/** Nothing converts this context, so no review can release it: the user picks a fallback. */
+		readonly unsupported = false
 	) {
 		super(message);
 		this.name = 'TranslationSendHeldError';
 	}
+}
+
+function unsupportedHold(reason: string, report?: TranslationReport): TranslationSendHeldError {
+	return new TranslationSendHeldError(
+		`${reason} Choose how this tab continues: carry its transcript as plain text, or start fresh.`,
+		false,
+		report,
+		true
+	);
 }
 
 export interface TranslationSendHost {
@@ -111,15 +130,6 @@ export async function prepareTabForSend(
 					true
 				)
 			: new TranslationSendHeldError('Provider translation requires review before sending.');
-	let source: ToolType | undefined;
-	try {
-		const pending = pendingTranslationSource(session, tabId, provider);
-		if (pending === 'ambiguous')
-			throw new Error('Multiple parked source providers; select the source before translation');
-		source = pending;
-	} catch (error) {
-		throw new TranslationSendHeldError(error instanceof Error ? error.message : String(error));
-	}
 	const nativeId = () => {
 		const current = host.getSession();
 		const [tab] = translationSessionTabs(current, tabId);
@@ -129,6 +139,20 @@ export async function prepareTabForSend(
 				: tab.providerSessions?.[provider]?.agentSessionId) || undefined
 		);
 	};
+	// Plain-text context already waits for this provider, so there is nothing left to choose.
+	const handedOff = () =>
+		translationSessionTabs(host.getSession()).find((tab) => tab.id === tabId)
+			?.pendingProviderHandoff?.toProvider === provider;
+	let source: ToolType | undefined;
+	try {
+		const pending = pendingTranslationSource(session, tabId, provider);
+		if (pending === 'ambiguous')
+			throw new Error('Multiple parked source providers; none can be picked for translation');
+		source = pending;
+	} catch (error) {
+		if (handedOff()) return nativeId();
+		throw unsupportedHold(`${error instanceof Error ? error.message : String(error)}.`);
+	}
 	if (!source) return nativeId();
 	if (await host.isBusy())
 		throw new TranslationSendHeldError(
@@ -151,6 +175,16 @@ export async function prepareTabForSend(
 				false,
 				preflight
 			);
+		if (translationHasNoConverter(plan)) {
+			if (handedOff()) return nativeId();
+			throw unsupportedHold(
+				[
+					`${getAgentDisplayName(source)} conversations cannot be converted for ${getAgentDisplayName(provider)}.`,
+					...blocksBesideNoConverter(plan).map((limitation) => limitation.message),
+				].join(' '),
+				preflight
+			);
+		}
 		if (plan.status === 'deferred')
 			throw new TranslationSendHeldError(
 				'Waiting for the source turn to finish before translating context.',

@@ -26,8 +26,9 @@ export interface QueuedItemSnapshot {
 	/**
 	 * Held until the tab's context translation to `provider` is reviewed: `reason` is why. Review
 	 * it with `maestro-cli tab translate <tab-id>` (or the card's Review Translation button).
+	 * `unsupported`: nothing converts it, so `tab translate <tab-id> --continue` picks a fallback.
 	 */
-	translationHold?: { provider: string; reason: string };
+	translationHold?: { provider: string; reason: string; unsupported?: true };
 	/** Whether the item runs read-only when it is dispatched (`queuedItemRunsReadOnly()`). */
 	readOnly?: boolean;
 	/** `'sender'`: `readOnly` is the sender's own choice (`turnReadOnly`), not the tab's. */
@@ -76,6 +77,7 @@ export function toQueuedItemSnapshot(item: QueuedItemSource): QueuedItemSnapshot
 					translationHold: {
 						provider: item.translationHold.provider,
 						reason: item.translationHold.reason,
+						...(item.translationHold.unsupported ? { unsupported: true as const } : {}),
 					},
 				}
 			: {}),

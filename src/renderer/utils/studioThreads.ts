@@ -377,6 +377,11 @@ export function groupConversationsByProject(
 	return result;
 }
 
+/** The line that opens a conversation handed from one provider to another as plain text. */
+export function providerHandoffHeader(fromProvider: ToolType, toProvider: ToolType): string {
+	return `[Conversation handoff from ${getAgentDisplayName(fromProvider)} to ${getAgentDisplayName(toProvider)}. Continue seamlessly from the prior turns below.]`;
+}
+
 /**
  * Format recent turns from a tab's transcript into a compact handoff context when
  * switching CLIs mid-thread. Delivered once via `AITab.pendingProviderHandoff` so
@@ -396,7 +401,7 @@ export function buildProviderHandoffContext(
 	);
 	if (conversational.length === 0) return null;
 
-	const header = `[Conversation handoff from ${getAgentDisplayName(fromProvider)} to ${getAgentDisplayName(toProvider)}. Continue seamlessly from the prior turns below.]`;
+	const header = providerHandoffHeader(fromProvider, toProvider);
 	const lines: string[] = [];
 	let budget = maxChars - header.length - 64;
 

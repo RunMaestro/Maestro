@@ -699,6 +699,8 @@ export interface QueuedTranslationHold {
 	provider: ToolType;
 	/** The refusal `prepareTabForSend` gave, shown on the card and printed by the CLI. */
 	reason: string;
+	/** Nothing converts the context: the user picks a fallback (`continueWithoutTranslation()`). */
+	unsupported?: true;
 }
 
 export interface QueuedItem {
@@ -1258,6 +1260,11 @@ export interface AITab {
 	runOn?: RunOnTarget;
 	/** Latest native owner awaiting lazy translation, even if the destination has an older slot. */
 	pendingTranslation?: ToolType;
+	/**
+	 * The provider the user chose to continue this tab on without a conversion, because nothing
+	 * converts its context (`continueWithoutTranslation()`). A provider switch clears it.
+	 */
+	translationDeclinedFor?: ToolType;
 	/**
 	 * The provider that owns the turn most recently sent from this tab, captured
 	 * at send time. Settings are codified when the user hits send, so a provider

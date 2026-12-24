@@ -34,6 +34,7 @@ import {
 	buildMessagePrompt,
 	expandCommandArguments,
 	prependMergedContext,
+	prependProviderHandoff,
 	appendAgentNotes,
 	PROMPT_LAYER_SEPARATOR,
 } from './prompt';
@@ -89,6 +90,8 @@ export interface TurnTab {
 	readOnlyMode?: boolean;
 	permissionMode?: 'full' | 'standard' | 'readonly';
 	pendingMergedContext?: string;
+	/** Plain-text context waiting for one provider (a tab continued with no converter). */
+	pendingProviderHandoff?: { toProvider?: string; context?: string };
 }
 
 export interface TurnMessage {
@@ -214,6 +217,8 @@ export interface AssembledTurn {
 	resumeSessionId?: string;
 	/** `tab.pendingMergedContext` went into `prompt`: clear it when the turn starts (PA17). */
 	consumedMergedContext: boolean;
+	/** `tab.pendingProviderHandoff` went into `prompt`: clear it when the turn starts. */
+	consumedProviderHandoff: boolean;
 	/** For usage reports. */
 	contextWindow: number;
 	/**
@@ -292,6 +297,11 @@ export function assembleTurn(
 	// The user prompt.
 	let userPrompt: string;
 	let consumedMergedContext = false;
+	// Text a tab carries to a provider its conversation could not be converted for. It rides
+	// typed messages and commands alike, as on the desktop.
+	const handoff = sideQuestion ? undefined : tab.pendingProviderHandoff;
+	const consumedProviderHandoff =
+		!!handoff?.context?.trim() && handoff.toProvider === agent.toolType;
 	let entry: TurnUserEntry;
 	if (sideQuestion) {
 		// The caller built the whole prompt: no nudge, no new-session message, no read-only layer.
@@ -317,12 +327,16 @@ export function assembleTurn(
 		// instructions ride it like a typed message. Agent-only: the transcript keeps the bare
 		// command prompt.
 		userPrompt = appendAgentNotes(
-			prependNewSessionMessageOnFirstTurn(
-				message.agentContext
-					? `${message.agentContext}${PROMPT_LAYER_SEPARATOR}${commandPrompt}`
-					: commandPrompt,
-				agent.newSessionMessage,
-				tab.agentSessionId
+			prependProviderHandoff(
+				prependNewSessionMessageOnFirstTurn(
+					message.agentContext
+						? `${message.agentContext}${PROMPT_LAYER_SEPARATOR}${commandPrompt}`
+						: commandPrompt,
+					agent.newSessionMessage,
+					tab.agentSessionId
+				),
+				handoff,
+				agent.toolType
 			),
 			message.agentNotes
 		);
@@ -344,7 +358,11 @@ export function assembleTurn(
 			...(message.agentContext ? { agentContext: message.agentContext } : {}),
 		});
 		userPrompt = appendAgentNotes(
-			prependMergedContext(layered, tab.pendingMergedContext),
+			prependProviderHandoff(
+				prependMergedContext(layered, tab.pendingMergedContext),
+				handoff,
+				agent.toolType
+			),
 			message.agentNotes
 		);
 		consumedMergedContext = !!tab.pendingMergedContext;
@@ -424,6 +442,7 @@ export function assembleTurn(
 			permissionMode,
 			resumeSessionId,
 			consumedMergedContext,
+			consumedProviderHandoff,
 			contextWindow: getContextWindowValue(
 				provider,
 				context.providerConfig as Record<string, unknown>,

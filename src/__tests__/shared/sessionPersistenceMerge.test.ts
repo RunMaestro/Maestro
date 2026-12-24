@@ -307,6 +307,7 @@ describe('Ensemble slot persistence', () => {
 		customEffort: 'low',
 		runOn: { type: 'provider' },
 		pendingTranslation: 'claude-code',
+		translationDeclinedFor: 'codex',
 		providerSessions: {
 			'claude-code': {
 				agentSessionId: 'claude-id',

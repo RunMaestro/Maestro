@@ -1067,6 +1067,15 @@ describe('beginTurnRecord', () => {
 		expect(kept.pendingMergedContext).toBe('from another tab');
 	});
 
+	it('clears a provider handoff the prompt carried, and keeps one it did not', () => {
+		const pending = tab('t1', { pendingProviderHandoff: { context: 'earlier turns' } });
+		const begin = { userEntry, provider: 'codex' as const, consumedMergedContext: false };
+		expect(
+			beginTurnRecord(pending, { ...begin, consumedProviderHandoff: true })
+		).not.toHaveProperty('pendingProviderHandoff');
+		expect(beginTurnRecord(pending, begin)).toHaveProperty('pendingProviderHandoff');
+	});
+
 	it('starts a transcript without retaining an old attempt when turnId is omitted', () => {
 		const after = beginTurnRecord(
 			{ id: 't1', runtimeTurnId: 'old-attempt' },

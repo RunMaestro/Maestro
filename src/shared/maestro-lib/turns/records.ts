@@ -117,6 +117,7 @@ const PERMISSION_MODES = ['full', 'standard', 'readonly'] as const;
 
 /** The tab fields a turn reads. */
 export function toTurnTab(record: AITabRecord): TurnTab {
+	const handoff = record.pendingProviderHandoff as Record<string, unknown> | null | undefined;
 	const mode = PERMISSION_MODES.find((candidate) => candidate === record.permissionMode);
 	return {
 		id: record.id,
@@ -133,5 +134,13 @@ export function toTurnTab(record: AITabRecord): TurnTab {
 		readOnlyMode: bool(record.readOnlyMode),
 		permissionMode: mode,
 		pendingMergedContext: str(record.pendingMergedContext),
+		...(handoff && typeof handoff === 'object'
+			? {
+					pendingProviderHandoff: {
+						toProvider: str(handoff.toProvider),
+						context: str(handoff.context),
+					},
+				}
+			: {}),
 	};
 }

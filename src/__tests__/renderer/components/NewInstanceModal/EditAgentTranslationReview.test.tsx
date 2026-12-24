@@ -182,6 +182,60 @@ describe('Edit Agent as the context translation review', () => {
 		expect(queued.paused).toBe(false);
 	});
 
+	describe('when nothing converts the conversation', () => {
+		beforeEach(() => {
+			useSessionStore.setState({
+				sessions: [
+					{
+						...agent,
+						executionQueue: [
+							{
+								...heldItem,
+								translationHold: { provider: 'claude-code', reason: 'choose', unsupported: true },
+							},
+						],
+					},
+				],
+			});
+			translateProvider.mockResolvedValue({
+				success: true,
+				plan: {
+					...plan,
+					status: 'blocked',
+					limitations: [
+						{ code: 'unsupported-direction', severity: 'block', message: 'No contract.' },
+					],
+				},
+			});
+		});
+
+		it('offers a choice with a working button, not a blocked plan', async () => {
+			renderReview();
+			expect(
+				await screen.findByRole('radiogroup', { name: 'How this tab continues' })
+			).toBeInTheDocument();
+			expect(screen.getByRole('radio', { name: /Carry the transcript/ })).toBeChecked();
+			expect(screen.queryByText('Translation blocked.')).not.toBeInTheDocument();
+			expect(screen.getByRole('button', { name: 'Continue and Send' })).toBeEnabled();
+		});
+
+		it('releases the held message with the answer the user picked', async () => {
+			const onClose = renderReview();
+			fireEvent.click(await screen.findByRole('radio', { name: /Start fresh/ }));
+			await act(async () => {
+				fireEvent.click(screen.getByRole('button', { name: 'Continue and Send' }));
+			});
+			expect(onClose).toHaveBeenCalled();
+			const [session] = useSessionStore.getState().sessions;
+			expect(session.executionQueue[0].translationHold).toBeUndefined();
+			expect(session.aiTabs[0].translationDeclinedFor).toBe('claude-code');
+			expect(session.aiTabs[0].pendingProviderHandoff).toBeUndefined();
+			expect(translateProvider).not.toHaveBeenCalledWith(
+				expect.objectContaining({ action: 'apply' })
+			);
+		});
+	});
+
 	it('names the failure when no plan can be made', async () => {
 		translateProvider.mockResolvedValue({
 			success: false,

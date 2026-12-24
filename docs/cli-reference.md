@@ -5254,18 +5254,20 @@ maestro-cli tab continuity <tab-id> --json
 
 Review a tab's context translation (default: the active tab): why its sends are held, and the plan. --apply commits it and its held messages send, as Review Translation on a held queued card does
 
-| Option                             | Description                                                                                  | Default |
-| ---------------------------------- | -------------------------------------------------------------------------------------------- | ------- |
-| `-a, --agent <id>`                 | Whose active tab, when &lt;tab-id> is "active"                                               | -       |
-| `--json`                           | Output as JSON (for scripting)                                                               | -       |
-| `--apply`                          | Commit the translation (default: plan only, nothing changes)                                 | -       |
-| `--accept-translation-limitations` | With --apply: accept the warnings the plan lists (the review checkbox)                       | -       |
-| `--migration-plan <id>`            | With --apply: the reviewed plan id the plan printed                                          | -       |
-| `--provider <type>`                | Translate to this provider (default: what the held message runs on, else the tab's provider) | -       |
+| Option                             | Description                                                                                                                                   | Default |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id>`                 | Whose active tab, when &lt;tab-id> is "active"                                                                                                | -       |
+| `--json`                           | Output as JSON (for scripting)                                                                                                                | -       |
+| `--apply`                          | Commit the translation (default: plan only, nothing changes)                                                                                  | -       |
+| `--accept-translation-limitations` | With --apply: accept the warnings the plan lists (the review checkbox)                                                                        | -       |
+| `--migration-plan <id>`            | With --apply: the reviewed plan id the plan printed                                                                                           | -       |
+| `--continue <transcript\|fresh>`   | When nothing converts the conversation: carry its transcript as plain text ahead of the next message, or start fresh. Held messages then send | -       |
+| `--provider <type>`                | Translate to this provider (default: what the held message runs on, else the tab's provider)                                                  | -       |
 
 ```bash
 maestro-cli tab translate <tab-id>
 maestro-cli tab translate <tab-id> --apply --migration-plan <plan-id> --accept-translation-limitations
+maestro-cli tab translate <tab-id> --continue transcript
 ```
 
 ## `maestro-cli tab merge [tab-id]`

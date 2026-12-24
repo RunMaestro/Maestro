@@ -6,14 +6,20 @@
  * `ContextTranslationReview` is what a held message's Review Translation button opens: it says
  * which tab and messages wait on the translation, and why, above that summary. It replaces the
  * settings tabs while it is open, because accepting it translates the tab and nothing else.
+ * `TranslationFallbackChoice` takes the summary's place when nothing converts between the two
+ * providers: there is no plan to accept, so the user picks how the tab continues.
  */
 
 import type { ReactNode } from 'react';
 import { ArrowRightLeft } from 'lucide-react';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { formatCount } from '../../../shared/formatters';
-import type { TranslationPlan } from '../../../shared/maestro-lib/translation/types';
+import type {
+	TranslationFallback,
+	TranslationPlan,
+} from '../../../shared/maestro-lib/translation/types';
 import type { Theme } from '../../types';
+import { RadioGroup, type RadioOption } from '../ui/RadioGroup';
 import { Spinner } from '../ui/Spinner';
 import { StatCardGrid } from '../widgets';
 import { TranslationLimitationList } from '../TranslationLimitationList';
@@ -84,6 +90,52 @@ export function TranslationPlanSummary({
 	);
 }
 
+const FALLBACK_OPTIONS: ReadonlyArray<RadioOption<TranslationFallback>> = [
+	{
+		value: 'transcript',
+		label: 'Carry the transcript',
+		description:
+			'The conversation in this tab goes ahead of your next message as plain text. Images are not carried.',
+	},
+	{
+		value: 'fresh',
+		label: 'Start fresh',
+		description: 'The new provider sees only your next message. The transcript stays in the tab.',
+	},
+];
+
+export interface TranslationFallbackChoiceProps {
+	theme: Theme;
+	value: TranslationFallback;
+	onChange: (value: TranslationFallback) => void;
+	/** The provider the tab leaves, once known. */
+	source?: string;
+}
+
+/** How a tab continues on a provider its conversation cannot be converted for. */
+export function TranslationFallbackChoice({
+	theme,
+	value,
+	onChange,
+	source,
+}: TranslationFallbackChoiceProps): React.ReactElement {
+	return (
+		<div className="space-y-2">
+			<RadioGroup
+				theme={theme}
+				ariaLabel="How this tab continues"
+				value={value}
+				onChange={onChange}
+				options={FALLBACK_OPTIONS}
+			/>
+			<p style={{ color: theme.colors.textDim }}>
+				The original conversation is kept. Switch the agent back to{' '}
+				{source ? getAgentDisplayName(source) : 'its old provider'} to resume it.
+			</p>
+		</div>
+	);
+}
+
 export interface ContextTranslationReviewProps {
 	theme: Theme;
 	/** The held tab's display name. */
@@ -95,7 +147,9 @@ export interface ContextTranslationReviewProps {
 	/** The provider the tab's context comes from, once the plan says. */
 	source?: string;
 	destination: string;
-	/** The plan summary and any error, drawn under the explanation. */
+	/** Nothing converts between the two providers, so the review is a choice, not a plan. */
+	unsupported?: boolean;
+	/** The plan summary (or the choice) and any error, drawn under the explanation. */
 	children: ReactNode;
 }
 
@@ -107,6 +161,7 @@ export function ContextTranslationReview({
 	reason,
 	source,
 	destination,
+	unsupported = false,
 	children,
 }: ContextTranslationReviewProps): React.ReactElement {
 	const destinationName = getAgentDisplayName(destination);
@@ -139,11 +194,20 @@ export function ContextTranslationReview({
 					aria-hidden
 				/>
 				<div className="space-y-1">
-					<h3 className="text-sm font-bold">Review context translation</h3>
-					<p>
-						The {conversation} in tab "{tabName}" must be carried over to {destinationName} before{' '}
-						{held}. {outcome}
-					</p>
+					<h3 className="text-sm font-bold">
+						{unsupported ? 'Choose how this tab continues' : 'Review context translation'}
+					</h3>
+					{unsupported ? (
+						<p>
+							The {conversation} in tab "{tabName}" cannot be converted for {destinationName}.
+							Choose how to go on, and {held}.
+						</p>
+					) : (
+						<p>
+							The {conversation} in tab "{tabName}" must be carried over to {destinationName} before{' '}
+							{held}. {outcome}
+						</p>
+					)}
 				</div>
 			</div>
 			{reason && (

@@ -65,8 +65,15 @@ import {
 } from '../../shared/tabContextOps';
 import { formatError, formatSuccess } from '../output/formatter';
 import { printTranslationReport } from '../services/translation-report';
-import type { TranslationReport } from '../../shared/maestro-lib/translation/types';
-import { limitationsNeedingAcceptance } from '../../shared/maestro-lib/translation/limitations';
+import {
+	isTranslationFallback,
+	TRANSLATION_FALLBACKS,
+	type TranslationReport,
+} from '../../shared/maestro-lib/translation/types';
+import {
+	limitationsNeedingAcceptance,
+	translationHasNoConverter,
+} from '../../shared/maestro-lib/translation/limitations';
 import type { QueuedItemSnapshot } from '../../shared/queueSnapshot';
 import { AGENT_IDS } from '../../shared/agentIds';
 import { AUTO_MODEL, isAutoModel } from '../../shared/autoModel';
@@ -1307,6 +1314,7 @@ export async function tabCompact(
 
 interface TabTranslateOptions extends TabMutateOptions {
 	apply?: boolean;
+	continue?: string;
 	acceptTranslationLimitations?: boolean;
 	migrationPlan?: string;
 	provider?: string;
@@ -1321,7 +1329,8 @@ const TRANSLATE_PROVIDERS: ReadonlySet<string> = new Set(
  * Review Translation button on a held queued card (and the review toast) opens in Edit Agent.
  * Without `--apply` it plans and prints why the tab's sends are held; `--apply` commits the
  * translation, which releases the held messages to send. Same bridge operation as
- * `update-agent --provider`, scoped to the tab.
+ * `update-agent --provider`, scoped to the tab. `--continue` is the choice the review offers when
+ * nothing converts between the two providers.
  */
 export async function tabTranslate(
 	tabId: string | undefined,
@@ -1341,6 +1350,14 @@ export async function tabTranslate(
 			'--accept-translation-limitations and --migration-plan only apply with --apply.',
 			options.json
 		);
+	const fallback = options.continue?.trim().toLowerCase();
+	if (fallback !== undefined && !isTranslationFallback(fallback))
+		failCommand(
+			`Invalid --continue "${options.continue}". Must be one of: ${TRANSLATION_FALLBACKS.join(', ')}`,
+			options.json
+		);
+	if (fallback !== undefined && options.apply)
+		failCommand('Use --continue or --apply, not both.', options.json);
 	const entry = await resolveContextTab(tabId, options.agent, options.json);
 
 	let report: TranslationReport;
@@ -1353,9 +1370,11 @@ export async function tabTranslate(
 					sessionId: entry.agentId,
 					configPatch: {
 						tabId: entry.tabId,
-						migrationAction: options.apply ? 'apply' : 'plan',
+						migrationAction: fallback ? 'continue' : options.apply ? 'apply' : 'plan',
 						...(provider && { toolType: provider }),
-						acceptTranslationLimitations: options.acceptTranslationLimitations === true,
+						...(fallback
+							? { translationFallback: fallback }
+							: { acceptTranslationLimitations: options.acceptTranslationLimitations === true }),
 						...(migrationPlan && { migrationPlanId: migrationPlan }),
 					},
 				},
@@ -1395,6 +1414,20 @@ export async function tabTranslate(
 			for (const item of held) console.log(`  ${item.id}: ${item.translationHold?.reason}`);
 		}
 		printTranslationReport(report);
+		if (fallback && report.success)
+			console.log(
+				fallback === 'transcript'
+					? 'The tab continues with its transcript as plain text ahead of its next message.'
+					: 'The tab continues without its earlier conversation.'
+			);
+		if (
+			!fallback &&
+			((report.plan && translationHasNoConverter(report.plan)) ||
+				held.some((item) => item.translationHold?.unsupported))
+		)
+			console.log(
+				`Nothing converts this conversation. To continue: maestro-cli tab translate ${entry.tabId} --continue <${TRANSLATION_FALLBACKS.join('|')}>`
+			);
 		if (
 			!options.apply &&
 			report.success &&

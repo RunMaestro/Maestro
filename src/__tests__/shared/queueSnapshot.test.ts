@@ -48,6 +48,10 @@ describe('toQueuedItemSnapshot', () => {
 			toQueuedItemSnapshot(message('q1', 'hi', { paused: true, translationHold }))
 		).toMatchObject({ paused: true, translationHold });
 		expect(toQueuedItemSnapshot(message('q1', 'hi'))).not.toHaveProperty('translationHold');
+		const unsupported = { ...translationHold, unsupported: true as const };
+		expect(
+			toQueuedItemSnapshot(message('q1', 'hi', { translationHold: unsupported })).translationHold
+		).toEqual(unsupported);
 	});
 
 	it("carries the sender's own read-only choice, either way, and nothing when it made none (#2203)", () => {

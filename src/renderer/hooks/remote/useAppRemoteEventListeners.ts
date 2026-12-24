@@ -10,6 +10,7 @@ import { parseAutoDriveEdit } from '../../../shared/autoDrive';
 import React, { useEffect, useRef } from 'react';
 import {
 	requestProviderTranslation,
+	continueWithoutTranslation,
 	switchProviderWithoutConversion,
 	translationReviewDestination,
 } from '../../services/providerTranslation';
@@ -33,6 +34,7 @@ import {
 	isSessionRemote,
 	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
 } from '../../utils/sessionHelpers';
+import { isTranslationFallback } from '../../../shared/maestro-lib/translation/types';
 import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../../shared/newAgentRecord';
 import { asThinkingMode } from '../../../shared/types';
 import { parseTierTargetsEdit } from '../../../shared/modelTiers';
@@ -1839,6 +1841,24 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 						if (saved === false) throw new Error('Failed to save switched provider');
 					}
 					reply.ok({ notices });
+				} catch (error) {
+					reply.fail(errorMessage(error));
+				}
+				return;
+			}
+			// One tab goes on without a conversion: the choice the card's review offers.
+			if (migrationAction === 'continue') {
+				try {
+					const tabId = typeof patchObj.tabId === 'string' ? patchObj.tabId : undefined;
+					if (!tabId || !isTranslationFallback(patchObj.translationFallback))
+						throw new Error('Continuing without a conversion requires a tab and a choice');
+					continueWithoutTranslation(
+						sessionId,
+						tabId,
+						requestedToolType ?? translationReviewDestination(session, tabId),
+						patchObj.translationFallback
+					);
+					reply.ok();
 				} catch (error) {
 					reply.fail(errorMessage(error));
 				}

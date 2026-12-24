@@ -6,16 +6,18 @@ import { canonicalJson } from '../../../shared/canonicalJson';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import {
+	continueWithoutTranslation,
 	notifyProviderSwitchNotices,
 	prepareProviderTranslationForSend,
 	requestProviderTranslation,
 	resumeDeferredProviderTranslations,
+	switchProviderWithoutConversion,
 	translationHoldOf,
 	translationReviewDestination,
 } from '../../../renderer/services/providerTranslation';
 import { registerSessionPersistenceFlush } from '../../../renderer/services/sessionPersistenceFlush';
 import { TranslationSendHeldError } from '../../../shared/maestro-lib/translation/send';
-import type { QueuedItem } from '../../../renderer/types';
+import type { AITab, LogEntry, QueuedItem } from '../../../renderer/types';
 import type {
 	TranslationPlan,
 	TranslationReport,
@@ -930,6 +932,9 @@ describe('a held send', () => {
 
 	it('names the hold only for a refusal that needs review', () => {
 		expect(translationHoldOf(new TranslationSendHeldError(hold.reason), 'codex')).toEqual(hold);
+		expect(
+			translationHoldOf(new TranslationSendHeldError('choose', false, undefined, true), 'codex')
+		).toEqual({ provider: 'codex', reason: 'choose', unsupported: true });
 		// A deferred refusal resumes on its own; any other failure is not a translation hold.
 		expect(translationHoldOf(new TranslationSendHeldError('wait', true), 'codex')).toBeUndefined();
 		expect(translationHoldOf(new Error('spawn refused'), 'codex')).toBeUndefined();
@@ -982,6 +987,106 @@ describe('a held send', () => {
 		expect(released).toMatchObject({ id: 'held', paused: false });
 		expect(released).not.toHaveProperty('translationHold');
 		expect(untouched).toEqual(other);
+	});
+});
+
+describe('continueWithoutTranslation', () => {
+	const held: QueuedItem = {
+		id: 'held',
+		timestamp: 0,
+		tabId: 'tab',
+		type: 'message',
+		text: 'send me',
+		paused: true,
+		translationHold: { provider: 'antigravity', reason: 'choose', unsupported: true },
+	};
+	/** The live repro: a finished Claude conversation on an agent switched to Antigravity. */
+	function switched(tab: Partial<AITab> = {}) {
+		const original = useSessionStore.getState().sessions[0];
+		const logs = [
+			{ id: 'u', timestamp: 1, source: 'user', text: 'The codeword is PELICAN.' },
+			{ id: 'a', timestamp: 2, source: 'stdout', text: 'Noted.' },
+		] as LogEntry[];
+		useSessionStore.setState({
+			sessions: [
+				{
+					...original,
+					toolType: 'antigravity',
+					executionQueue: [held, { ...held, id: 'other', tabId: 'other' }],
+					aiTabs: [
+						createMockAITab({
+							id: 'tab',
+							agentSessionId: null,
+							logs,
+							providerSessions: { 'claude-code': { agentSessionId: 'source-final' } },
+							...tab,
+						}),
+					],
+				},
+			],
+		});
+	}
+	const current = () => useSessionStore.getState().sessions[0];
+
+	it('carries the transcript as plain text, releases only that tab, and keeps the old session', () => {
+		switched();
+		continueWithoutTranslation('agent', 'tab', 'antigravity', 'transcript');
+		const [tab] = current().aiTabs;
+		expect(tab.pendingProviderHandoff).toMatchObject({
+			fromProvider: 'claude-code',
+			toProvider: 'antigravity',
+		});
+		expect(tab.pendingProviderHandoff?.context).toContain('The codeword is PELICAN.');
+		expect(tab.providerSessions?.['claude-code']?.agentSessionId).toBe('source-final');
+		const [released, untouched] = current().executionQueue;
+		expect(released).not.toHaveProperty('translationHold');
+		expect(released.paused).toBe(false);
+		expect(untouched.translationHold).toBeDefined();
+	});
+
+	it('starts fresh, then lets the tab send without asking again', async () => {
+		switched();
+		continueWithoutTranslation('agent', 'tab', 'antigravity', 'fresh');
+		expect(current().aiTabs[0].pendingProviderHandoff).toBeUndefined();
+		expect(await prepareProviderTranslationForSend('agent', 'tab', 'antigravity')).toBeUndefined();
+		expect(translateProvider).not.toHaveBeenCalled();
+	});
+
+	it('forgets the choice on a provider switch, and switching back resumes the old session', () => {
+		switched();
+		continueWithoutTranslation('agent', 'tab', 'antigravity', 'transcript');
+		switchProviderWithoutConversion('agent', 'claude-code');
+		const [tab] = current().aiTabs;
+		expect(tab.agentSessionId).toBe('source-final');
+		expect(tab.translationDeclinedFor).toBeUndefined();
+		expect(tab.pendingProviderHandoff).toBeUndefined();
+	});
+
+	it('names the provider the text came from when several are parked', () => {
+		switched({
+			turnProvider: 'claude-code',
+			providerSessions: {
+				opencode: { agentSessionId: 'oc' },
+				'claude-code': { agentSessionId: 'source-final' },
+			},
+		});
+		continueWithoutTranslation('agent', 'tab', 'antigravity', 'transcript');
+		expect(current().aiTabs[0].pendingProviderHandoff?.fromProvider).toBe('claude-code');
+	});
+
+	it('refuses, changing nothing, mid-turn or on a transcript this client has not loaded', () => {
+		switched({ state: 'busy' });
+		expect(() => continueWithoutTranslation('agent', 'tab', 'antigravity', 'fresh')).toThrow(
+			'mid-turn'
+		);
+		switched();
+		useSessionStore.setState({
+			sessions: [{ ...current(), deferredContent: { tabIds: ['tab'] } }],
+		});
+		expect(() => continueWithoutTranslation('agent', 'tab', 'antigravity', 'transcript')).toThrow(
+			'still loading'
+		);
+		expect(current().executionQueue[0].translationHold).toBeDefined();
 	});
 });
 

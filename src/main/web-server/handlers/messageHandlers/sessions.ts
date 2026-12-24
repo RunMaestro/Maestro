@@ -12,6 +12,7 @@ import { AGENT_IDS } from '../../../../shared/agentIds';
 import { canonicalJson } from '../../../../shared/canonicalJson';
 import { isCurrentTurnCursor, type CurrentTurnCursor } from '../../../../shared/currentTurn';
 import { readBackgroundField } from '../../../../shared/focusPlacement';
+import { isTranslationFallback } from '../../../../shared/maestro-lib/translation/types';
 import { importInputFromMessage } from '../../../../shared/maestro-lib/runtime/server-requests';
 import {
 	buildDesktopAgentImportDeps,
@@ -519,6 +520,7 @@ export function handleProviderTranslation(
 		'selectedUserResources',
 		'migrationPlanId',
 		'projectResourcesIntoRepo',
+		'translationFallback',
 	];
 	if (Object.keys(patch).some((key) => !allowedKeys.includes(key))) {
 		ctx.sendError(client, 'Provider translation cannot include unrelated settings edits');
@@ -526,7 +528,9 @@ export function handleProviderTranslation(
 	}
 	if (
 		typeof patch.migrationAction !== 'string' ||
-		!['plan', 'apply', 'status', 'recover', 'rollback', 'switch'].includes(patch.migrationAction)
+		!['plan', 'apply', 'status', 'recover', 'rollback', 'switch', 'continue'].includes(
+			patch.migrationAction
+		)
 	) {
 		ctx.sendError(client, 'Invalid provider translation action');
 		return;
@@ -534,6 +538,14 @@ export function handleProviderTranslation(
 	// `switch` changes the provider WITHOUT converting, so it needs a destination.
 	if (patch.migrationAction === 'switch' && patch.toolType === undefined) {
 		ctx.sendError(client, 'Switching provider requires a destination provider');
+		return;
+	}
+	// `continue` settles ONE tab whose context nothing converts, by the user's explicit choice.
+	if (
+		(patch.migrationAction === 'continue') !== isTranslationFallback(patch.translationFallback) ||
+		(patch.migrationAction === 'continue' && patch.tabId === undefined)
+	) {
+		ctx.sendError(client, 'Continuing without a conversion requires a tab and a choice');
 		return;
 	}
 	if (

@@ -735,6 +735,8 @@ export interface TurnBegin {
 	provider: ToolType;
 	/** `pendingMergedContext` went into the prompt, so it is spent (PA17). */
 	consumedMergedContext: boolean;
+	/** `pendingProviderHandoff` went into the prompt, so it is spent too. */
+	consumedProviderHandoff?: boolean;
 }
 
 /** A user message as a resend names it (`TurnInput.entryId`): its entry id, text, and images. */
@@ -1268,8 +1270,9 @@ function withUserEntry(logs: readonly unknown[], entry: LogEntryRecord): unknown
  * context the prompt carried is cleared in the same write that sends it.
  */
 export function beginTurnRecord(tab: AITabRecord, begin: TurnBegin): AITabRecord {
-	const { pendingMergedContext: _spent, ...kept } = tab;
-	const base = begin.consumedMergedContext ? kept : tab;
+	const base = { ...tab };
+	if (begin.consumedMergedContext) delete base.pendingMergedContext;
+	if (begin.consumedProviderHandoff) delete base.pendingProviderHandoff;
 	return {
 		...base,
 		turnProvider: begin.provider,

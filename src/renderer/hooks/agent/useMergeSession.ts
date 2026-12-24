@@ -30,10 +30,11 @@ import {
 	contextGroomingService,
 	groomingIdentityOf,
 } from '../../services/contextGroomer';
-import { projectTabProvider } from '../../utils/providerTabSessions';
-import { extractTabContext, formatLogsForContextInjection } from '../../utils/contextExtractor';
-import { resolveContextWindow } from '../../utils/contextWindowPrecedence';
-import { getContextWindowForAgent } from '../../../shared/agentConstants';
+import {
+	buildInjectedContext,
+	extractTabContext,
+	MAX_CONTEXT_TOKENS_WARNING,
+} from '../../utils/contextExtractor';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { createMergedSession, getActiveTab } from '../../utils/tabHelpers';
 import { applyDefaultAgentTokenProxy } from '../../services/agentGateway';
@@ -47,45 +48,6 @@ import { logger } from '../../utils/logger';
 
 // Re-export types from the canonical store location
 export type { MergeState, TabMergeState } from '../../stores/operationStore';
-
-/**
- * Maximum recommended context tokens before warning the user
- * Default: 100,000 tokens (safe for most models)
- */
-const MAX_CONTEXT_TOKENS_WARNING = 100000;
-
-/**
- * Share of the target's context window merged-in context may take, leaving
- * room for the target's own conversation and the reply.
- */
-const MERGE_CONTEXT_WINDOW_SHARE = 0.5;
-
-/**
- * Token budget for context injected into a target tab. Uses the same window
- * ranking as the header gauge (model marker, user-edited, provider-reported,
- * stored, agent default). A provider with no known window (Grok until its
- * selected model reports one) gets the conservative fixed bound, never a
- * figure derived from cumulative usage totals.
- */
-function resolveMergeContextBudget(
-	targetAgent: Session,
-	targetTab: AITab
-): { maxTokens: number; windowKnown: boolean } {
-	// The tab's own provider decides the window, not the agent's default one.
-	const { agent: targetSession } = projectTabProvider(targetAgent, targetTab);
-	const { window } = resolveContextWindow({
-		customModel: targetTab.customModel ?? targetSession.customModel,
-		customContextWindow: targetSession.customContextWindow,
-		contextWindowSource: targetSession.contextWindowSource,
-		reportedWindow: targetTab.usageStats?.contextWindow,
-		reportedResolved: targetTab.usageStats?.contextWindowResolved,
-		configuredWindow: getContextWindowForAgent(targetSession.toolType),
-	});
-	if (window > 0) {
-		return { maxTokens: Math.floor(window * MERGE_CONTEXT_WINDOW_SHARE), windowKnown: true };
-	}
-	return { maxTokens: MAX_CONTEXT_TOKENS_WARNING, windowKnown: false };
-}
 
 /**
  * Combine two tabs' logs for a merged agent. Each side keeps its own order;
@@ -838,39 +800,20 @@ export function useMergeSessionWithSessions(
 					const injectGroomed = result.groomed === true && result.mergedLogs !== undefined;
 					const logsToInject = injectGroomed ? result.mergedLogs! : (sourceTab?.logs ?? []);
 					const injectTargetTab = targetSession.aiTabs.find((t) => t.id === result.targetTabId);
-					const budget = injectTargetTab
-						? resolveMergeContextBudget(targetSession, injectTargetTab)
-						: { maxTokens: MAX_CONTEXT_TOKENS_WARNING, windowKnown: false };
-
-					// Order, tools vs prose, notices, reasoning visibility, images and
-					// the budget are the shared formatter's job, not an inline map.
-					const injected = formatLogsForContextInjection(logsToInject, {
-						sourceAgentType: sourceSession.toolType,
-						maxTokens: budget.maxTokens,
-					});
-
 					const sourceName = getSessionDisplayName(sourceSession);
-					const disclosures: string[] = [];
-					if (injected.omittedForBudget > 0) {
-						disclosures.push(
-							budget.windowKnown
-								? `Earlier entries were left out to fit this agent's context window.`
-								: `Earlier entries were left out to fit a conservative bound; this agent's context window is unknown.`
-						);
-					}
-					if (injected.omittedImages > 0) {
-						disclosures.push(
-							`${injected.omittedImages} image attachment(s) were not carried over.`
-						);
-					}
 					// Provider and working directory let the target read relative paths
 					// and tool evidence correctly. No account identifiers are included.
 					const header = `Additional context from another agent (${sourceName}; ${getAgentDisplayName(
 						sourceSession.toolType
 					)}; working directory ${sourceSession.cwd || sourceSession.projectRoot}):`;
-					const formattedMergedContext = injected.text
-						? [header, ...disclosures, injected.text].join('\n\n')
-						: undefined;
+					// Order, tools vs prose, notices, reasoning visibility, images and
+					// the budget are the shared builder's job, not an inline map.
+					const formattedMergedContext = buildInjectedContext(logsToInject, {
+						header,
+						sourceAgentType: sourceSession.toolType,
+						target: targetSession,
+						targetTab: injectTargetTab,
+					});
 
 					// Create a log entry to show the context was merged
 					const mergeLogEntry: LogEntry = {

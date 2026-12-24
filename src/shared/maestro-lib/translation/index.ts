@@ -2,7 +2,11 @@
 export * from './types';
 export type { TranslationFs, TranslationFsStat, TranslationFsWriteOptions } from './fs-port';
 export { localTranslationFs } from './local-fs';
-export { limitationsNeedingAcceptance, translationWarningsAccepted } from './limitations';
+export {
+	limitationsNeedingAcceptance,
+	translationHasNoConverter,
+	translationWarningsAccepted,
+} from './limitations';
 export {
 	prepareTabForSend,
 	pendingTranslationSource,

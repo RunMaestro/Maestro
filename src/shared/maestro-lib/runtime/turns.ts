@@ -825,6 +825,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 					userEntry,
 					provider: provider as ToolType,
 					consumedMergedContext: turn.consumedMergedContext,
+					consumedProviderHandoff: turn.consumedProviderHandoff,
 				},
 				...(writeGuard ? [writeGuard] : [])
 			);

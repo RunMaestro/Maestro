@@ -1,6 +1,15 @@
-import { requestProviderTranslation } from '../../services/providerTranslation';
-import type { TranslationPlan } from '../../../shared/maestro-lib/translation/types';
-import { limitationsNeedingAcceptance } from '../../../shared/maestro-lib/translation/limitations';
+import {
+	continueWithoutTranslation,
+	requestProviderTranslation,
+} from '../../services/providerTranslation';
+import type {
+	TranslationFallback,
+	TranslationPlan,
+} from '../../../shared/maestro-lib/translation/types';
+import {
+	limitationsNeedingAcceptance,
+	translationHasNoConverter,
+} from '../../../shared/maestro-lib/translation/limitations';
 import { getDeclaredTranslationDirection } from '../../../shared/maestro-lib/translation/support';
 import { providerOverridesFor } from '../../../shared/maestro-lib/agents/providerSwap';
 import { canonicalJson } from '../../../shared/canonicalJson';
@@ -65,6 +74,7 @@ import {
 	BrowseFolderButton,
 	buildAgentSettingsTabs,
 	ContextTranslationReview,
+	TranslationFallbackChoice,
 	EDIT_AGENT_TAB_IDS,
 	ProviderEnvironmentSection,
 	firstTabWithError,
@@ -359,6 +369,18 @@ export function EditAgentModal({
 		currentMigration?.operationId === migrationPlan?.id
 			? currentMigration?.state
 			: migrationPlan?.status;
+	const heldForReview = translationReview
+		? ((liveSession ?? session)?.executionQueue ?? []).filter(
+				(item) => item.tabId === translationReview.tabId && item.translationHold
+			)
+		: [];
+	// Nothing converts between the two providers: the review offers a choice instead of a plan.
+	const choosingFallback =
+		!!translationReview &&
+		(heldForReview.some((item) => item.translationHold?.unsupported) ||
+			(!!migrationPlan && translationHasNoConverter(migrationPlan)));
+	const [translationFallback, setTranslationFallback] = useState<TranslationFallback>('transcript');
+	const [fallbackError, setFallbackError] = useState('');
 	const needsTranslationAcceptance =
 		!!migrationPlan &&
 		!migrationLoading &&
@@ -924,6 +946,20 @@ export function EditAgentModal({
 
 	const handleSave = useCallback(async () => {
 		if (!session || migrationSaving) return;
+		if (translationReview && choosingFallback) {
+			try {
+				continueWithoutTranslation(
+					session.id,
+					translationReview.tabId,
+					translationReview.provider,
+					translationFallback
+				);
+				onClose();
+			} catch (error) {
+				setFallbackError(error instanceof Error ? error.message : String(error));
+			}
+			return;
+		}
 		if (
 			(!!translationReview || conversionRunnable) &&
 			(!migrationPlan ||
@@ -1119,6 +1155,8 @@ export function EditAgentModal({
 		}
 	}, [
 		translationReview,
+		choosingFallback,
+		translationFallback,
 		translationRequested,
 		migrationSaving,
 		convertingProvider,
@@ -1219,6 +1257,8 @@ export function EditAgentModal({
 
 	// Check if form is valid for submission
 	const isFormValid = useMemo(() => {
+		// The choice saves no agent setting, so nothing in the form can hold it back.
+		if (choosingFallback) return true;
 		// Path validation only blocks a NEW directory (newWorkingDirUnverified).
 		// The existing path stays informational so an agent whose remote is offline
 		// can still be edited.
@@ -1237,6 +1277,7 @@ export function EditAgentModal({
 						acceptTranslationLimitations)))
 		);
 	}, [
+		choosingFallback,
 		instanceName,
 		validation.valid,
 		workingDirError,
@@ -1469,7 +1510,11 @@ export function EditAgentModal({
 	// A held message's Review Translation button opens this form as the review alone: accepting
 	// it translates the tab and saves nothing else, so no settings tab is drawn beside it where an
 	// edit would be dropped unseen.
-	const modalTitle = translationReview ? 'Review Context Translation' : 'Edit Agent';
+	const modalTitle = choosingFallback
+		? 'Choose How to Continue'
+		: translationReview
+			? 'Review Context Translation'
+			: 'Edit Agent';
 	const shownTab = translationReview ? undefined : activeTab;
 	const reviewedAgent = liveSession ?? session;
 	const reviewedTab = translationReview
@@ -1477,11 +1522,6 @@ export function EditAgentModal({
 				(tab) => tab.id === translationReview.tabId
 			)
 		: undefined;
-	const heldForReview = translationReview
-		? (reviewedAgent.executionQueue ?? []).filter(
-				(item) => item.tabId === translationReview.tabId && item.translationHold
-			)
-		: [];
 	const translationPlanStatus = conversionFailed
 		? 'Saving switches without converting.'
 		: migrationError || migrationPlan?.status === 'blocked'
@@ -1558,7 +1598,7 @@ export function EditAgentModal({
 				}
 				footer={
 					<>
-						{translationRequested && !migrationSaving && (
+						{translationRequested && !migrationSaving && !choosingFallback && (
 							<div className="mr-auto text-xs" style={{ color: theme.colors.textDim }}>
 								{needsTranslationAcceptance ? (
 									<label className="flex items-center gap-2">
@@ -1591,11 +1631,15 @@ export function EditAgentModal({
 									? migrationState === 'deferred'
 										? 'Waiting for current turn'
 										: 'Translating provider'
-									: translationReview
+									: choosingFallback
 										? heldForReview.length > 0
-											? 'Translate and Send'
-											: 'Translate Context'
-										: 'Save Changes'
+											? 'Continue and Send'
+											: 'Continue'
+										: translationReview
+											? heldForReview.length > 0
+												? 'Translate and Send'
+												: 'Translate Context'
+											: 'Save Changes'
 							}
 							confirmDisabled={!isFormValid}
 						/>
@@ -1622,11 +1666,22 @@ export function EditAgentModal({
 							reason={heldForReview[0]?.translationHold?.reason}
 							source={migrationPlan?.source.provider}
 							destination={translationReview.provider}
+							unsupported={choosingFallback}
 						>
-							{translationPlanSummary}
-							{migrationError && (
+							{choosingFallback ? (
+								<TranslationFallbackChoice
+									theme={theme}
+									value={translationFallback}
+									onChange={setTranslationFallback}
+									source={migrationPlan?.source.provider}
+								/>
+							) : (
+								translationPlanSummary
+							)}
+							{/* The choice replaces the plan, so only its own refusal is shown over it. */}
+							{(choosingFallback ? fallbackError : migrationError) && (
 								<div role="alert" className="break-words" style={{ color: theme.colors.error }}>
-									{migrationError}
+									{choosingFallback ? fallbackError : migrationError}
 								</div>
 							)}
 						</ContextTranslationReview>

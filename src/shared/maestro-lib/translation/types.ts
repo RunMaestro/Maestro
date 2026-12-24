@@ -279,6 +279,17 @@ export interface TranslationRequest {
 	projectResourcesIntoRepo?: boolean;
 }
 
+/**
+ * How a tab continues on a provider its conversation cannot be converted for: with the visible
+ * transcript as plain text ahead of the next message, or without the earlier conversation.
+ */
+export const TRANSLATION_FALLBACKS = ['transcript', 'fresh'] as const;
+export type TranslationFallback = (typeof TRANSLATION_FALLBACKS)[number];
+
+export function isTranslationFallback(value: unknown): value is TranslationFallback {
+	return (TRANSLATION_FALLBACKS as readonly unknown[]).includes(value);
+}
+
 export interface TranslationReport {
 	success: boolean;
 	plan?: TranslationPlan;

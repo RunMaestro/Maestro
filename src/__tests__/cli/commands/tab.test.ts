@@ -1410,6 +1410,42 @@ describe('tab translate', () => {
 		expect(processExitSpy).toHaveBeenCalledWith(1);
 	});
 
+	it('names the way out when nothing converts the conversation, and offers no --apply', async () => {
+		mockTranslate({
+			success: true,
+			plan: {
+				...PLAN,
+				status: 'blocked',
+				limitations: [
+					{ code: 'unsupported-direction', severity: 'block', message: 'No contract.' },
+				],
+			},
+		});
+		await tabTranslate('tab-cccc', {});
+		expect(printed()).toContain('maestro-cli tab translate tab-cccc --continue <transcript|fresh>');
+		expect(printed()).not.toContain('To apply:');
+	});
+
+	it('--continue sends the choice alone, and says what the tab does next', async () => {
+		const sent = mockTranslate({ success: true }, []);
+		await tabTranslate('tab-cccc', { continue: 'Transcript' });
+		expect(sent[0].configPatch).toEqual({
+			tabId: 'tab-cccc',
+			migrationAction: 'continue',
+			translationFallback: 'transcript',
+		});
+		expect(printed()).toContain('continues with its transcript as plain text');
+	});
+
+	it('refuses an unknown --continue choice, or one beside --apply, sending nothing', async () => {
+		const sent = mockTranslate({ success: true });
+		await expect(tabTranslate('tab-cccc', { continue: 'summary' })).rejects.toThrow('__exit__');
+		await expect(tabTranslate('tab-cccc', { continue: 'fresh', apply: true })).rejects.toThrow(
+			'__exit__'
+		);
+		expect(sent).toHaveLength(0);
+	});
+
 	it('refuses acceptance or a plan id without --apply, sending nothing', async () => {
 		const sent = mockTranslate({ success: true, plan: PLAN });
 		await expect(tabTranslate('tab-cccc', { acceptTranslationLimitations: true })).rejects.toThrow(

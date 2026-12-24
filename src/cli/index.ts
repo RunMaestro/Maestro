@@ -3818,6 +3818,8 @@ registerSubcommands(
 				'--accept-translation-limitations':
 					'With --apply: accept the warnings the plan lists (the review checkbox)',
 				'--migration-plan <id>': 'With --apply: the reviewed plan id the plan printed',
+				'--continue <transcript|fresh>':
+					'When nothing converts the conversation: carry its transcript as plain text ahead of the next message, or start fresh. Held messages then send',
 				'--provider <type>':
 					"Translate to this provider (default: what the held message runs on, else the tab's provider)",
 			},

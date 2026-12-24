@@ -1,4 +1,6 @@
 import {
+	migrationHoldsTab,
+	pendingTranslationSource,
 	prepareTabForSend,
 	TranslationSendHeldError,
 } from '../../shared/maestro-lib/translation/send';
@@ -7,6 +9,7 @@ import { probeSessionAiProcesses } from './process';
 import { useSessionStore, updateSessionWith } from '../stores/sessionStore';
 import { isWebDesktop } from '../utils/runtimeContext';
 import { canonicalJson } from '../../shared/canonicalJson';
+import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { limitationsNeedingAcceptance } from '../../shared/maestro-lib/translation/limitations';
 import {
 	commitTranslationSession,
@@ -19,11 +22,14 @@ import {
 	switchAgentProvider,
 } from '../../shared/maestro-lib/agents/providerSwap';
 import type {
+	TranslationFallback,
 	TranslationReport,
 	TranslationRequest,
 } from '../../shared/maestro-lib/translation/types';
-import type { QueuedTranslationHold, Session, ToolType } from '../types';
+import type { AITab, QueuedTranslationHold, Session, ToolType } from '../types';
+import { buildInjectedContext } from '../utils/contextExtractor';
 import { releaseTranslationHolds } from '../utils/executionQueue';
+import { providerHandoffHeader } from '../utils/studioThreads';
 import { prepareSessionForPersistence } from '../hooks/utils/useDebouncedPersistence';
 import { flushSessionPersistenceNow, hasSessionPersistenceFlush } from './sessionPersistenceFlush';
 
@@ -112,7 +118,11 @@ export function translationHoldOf(
 	provider: ToolType
 ): QueuedTranslationHold | undefined {
 	return error instanceof TranslationSendHeldError && !error.deferred
-		? { provider, reason: error.message }
+		? {
+				provider,
+				reason: error.message,
+				...(error.unsupported ? { unsupported: true as const } : {}),
+			}
 		: undefined;
 }
 
@@ -315,6 +325,79 @@ export function switchProviderWithoutConversion(agentId: string, destination: To
 	return notices;
 }
 
+/** The provider a tab's waiting conversation came from: its last turn's when several are parked. */
+function handoffSource(session: Session, tab: AITab, provider: ToolType): ToolType {
+	try {
+		const source = pendingTranslationSource(session, tab.id, provider);
+		if (source && source !== 'ambiguous') return source;
+	} catch {
+		// No native identity to convert from; the transcript still names its last provider.
+	}
+	const parked = Object.entries(tab.providerSessions ?? {})
+		.filter(([, slot]) => slot?.agentSessionId)
+		.map(([id]) => id as ToolType);
+	const known = [tab.turnProvider, tab.pendingTranslation, ...parked];
+	return known.find((id) => id && id !== provider) ?? session.toolType;
+}
+
+/**
+ * Continue a tab on `provider` when nothing converts its conversation (`TranslationSendHeldError`
+ * with `unsupported`): the review's choice and `maestro-cli tab translate --continue`.
+ *
+ * `transcript` puts the visible conversation, as plain text, ahead of the tab's next message.
+ * `fresh` sends without it. Neither touches the source provider's parked session, so switching
+ * back resumes it, and the messages the translation held run again.
+ */
+export function continueWithoutTranslation(
+	agentId: string,
+	tabId: string,
+	provider: ToolType,
+	fallback: TranslationFallback
+): void {
+	const session = useSessionStore.getState().sessions.find((s) => s.id === agentId);
+	if (!session) throw new Error('Agent not found');
+	const tab = [...session.aiTabs, ...(session.orphanedThinkingTabs ?? [])].find(
+		(candidate) => candidate.id === tabId
+	);
+	if (!tab) throw new Error(`Open the tab first: ${tabId} is not an open tab of this agent.`);
+	if (migrationHoldsTab(session, tabId))
+		throw new Error('A provider conversion is in progress for this tab. Wait for it to finish.');
+	if (tab.state === 'busy')
+		throw new Error('The tab is mid-turn. Wait for its turn to finish, then choose.');
+	// A browser client may hold only part of a conversation: never carry less than the user sees.
+	if (fallback === 'transcript' && session.deferredContent?.tabIds.includes(tabId))
+		throw new Error("The tab's transcript is still loading. Open the tab, then choose again.");
+	const from = handoffSource(session, tab, provider);
+	const context =
+		fallback === 'transcript'
+			? buildInjectedContext(tab.logs, {
+					header: providerHandoffHeader(from, provider),
+					// Any Grok turn in the transcript keeps the redaction its export has.
+					sourceAgentType: tab.providerSessions?.grok?.agentSessionId ? 'grok' : from,
+					target: session,
+					targetTab: tab,
+					targetProvider: provider,
+				})
+			: undefined;
+	const settle = (candidate: AITab): AITab =>
+		candidate.id === tabId
+			? {
+					...candidate,
+					pendingTranslation: undefined,
+					translationDeclinedFor: provider,
+					pendingProviderHandoff: context
+						? { fromProvider: from, toProvider: provider, context }
+						: undefined,
+				}
+			: candidate;
+	updateSessionWith(agentId, (s) => ({
+		...s,
+		aiTabs: s.aiTabs.map(settle),
+		orphanedThinkingTabs: s.orphanedThinkingTabs?.map(settle),
+		executionQueue: releaseTranslationHolds(s.executionQueue ?? [], new Set([tabId]), provider),
+	}));
+}
+
 /** Tell the user what a plain provider switch cleared, one toast per line it returned. */
 export function notifyProviderSwitchNotices(notices: string[]): void {
 	for (const message of notices)
@@ -382,7 +465,9 @@ export async function prepareProviderTranslationForSend(
 		if (!held.deferred)
 			notifyToast({
 				color: 'yellow',
-				title: 'Context translation needs review',
+				title: held.unsupported
+					? `Choose how to continue on ${getAgentDisplayName(provider)}`
+					: 'Context translation needs review',
 				message: held.message,
 				sessionId: agentId,
 				tabId,

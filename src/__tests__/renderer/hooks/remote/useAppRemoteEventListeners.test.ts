@@ -39,6 +39,7 @@ const { setTabThinkingMode, selectTabProvider } = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../../renderer/services/providerTranslation', () => ({
+	continueWithoutTranslation: vi.fn(),
 	requestProviderTranslation: vi.fn(),
 }));
 vi.mock('../../../../renderer/stores/sessionStore', async (importOriginal) => {
@@ -102,7 +103,10 @@ vi.mock('../../../../renderer/utils/sentry', () => ({
 	captureMessage: vi.fn(),
 }));
 
-import { requestProviderTranslation } from '../../../../renderer/services/providerTranslation';
+import {
+	continueWithoutTranslation,
+	requestProviderTranslation,
+} from '../../../../renderer/services/providerTranslation';
 import { selectSessionById, useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { spawnPtyForTab } from '../../../../renderer/services/terminalSpawn';
 import { notifyToast } from '../../../../renderer/stores/notificationStore';
@@ -1393,6 +1397,35 @@ describe('useAppRemoteEventListeners - Session config allowlist', () => {
 				})
 			);
 			expect(ack).toHaveBeenCalledWith('ch', { success: true });
+		});
+
+		it('continues one tab without a conversion, and reports why it cannot', async () => {
+			setup([createMockSession({ id: 'session-1' })]);
+			const patch = {
+				toolType: 'antigravity',
+				tabId: 'selected-tab',
+				migrationAction: 'continue',
+				translationFallback: 'fresh',
+			};
+			dispatchPatch('session-1', patch);
+			await flush();
+			expect(continueWithoutTranslation).toHaveBeenCalledWith(
+				'session-1',
+				'selected-tab',
+				'antigravity',
+				'fresh'
+			);
+			expect(ack).toHaveBeenCalledWith('ch', { success: true });
+
+			vi.mocked(continueWithoutTranslation).mockImplementationOnce(() => {
+				throw new Error('The tab is mid-turn.');
+			});
+			dispatchPatch('session-1', patch);
+			await flush();
+			expect(ack).toHaveBeenLastCalledWith('ch', {
+				success: false,
+				error: 'The tab is mid-turn.',
+			});
 		});
 
 		it('writes the bookmark flag so the CLI can pin an agent in the Left Bar', async () => {

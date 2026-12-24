@@ -198,6 +198,11 @@ export interface ProviderSwitchTab extends ProviderTabSession {
 	awaitingSessionId?: boolean;
 	/** Latest native source to translate before the next send. */
 	pendingTranslation?: ToolType;
+	/**
+	 * The provider the user chose to continue this tab on without translating its context, because
+	 * nothing converts it. A send on that provider asks no more; a provider switch clears it.
+	 */
+	translationDeclinedFor?: ToolType;
 	providerSessions?: Partial<Record<ToolType, ProviderTabSession>>;
 	/** The provider that owns the tab's most recent turn, captured at send. */
 	turnProvider?: ToolType;

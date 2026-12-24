@@ -741,11 +741,15 @@ function QueuedItemRow({
 						backgroundColor: theme.colors.warning + '33',
 						color: theme.colors.warning,
 					}}
-					title={`${translationHold?.reason ?? ''} Opens the review; accepting it sends this message.`.trim()}
+					title={`${translationHold?.reason ?? ''} ${
+						translationHold?.unsupported
+							? 'Opens the choice; your answer sends this message.'
+							: 'Opens the review; accepting it sends this message.'
+					}`.trim()}
 					data-testid="queued-review-translation"
 				>
 					<Languages className="w-3.5 h-3.5" />
-					Review Translation
+					{translationHold?.unsupported ? 'Choose How to Continue' : 'Review Translation'}
 				</button>
 			)}
 			{showForceSendButton && (

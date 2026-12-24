@@ -25,6 +25,26 @@ export const ADVISORY_LIMITATION_CODES: ReadonlySet<string> = new Set([
 	'instruction-semantics-unverified',
 ]);
 
+/** Blocks that say the pair has no converter: no review of the plan can ever clear them. */
+const NO_CONVERTER_CODES: ReadonlySet<string> = new Set([
+	'unsupported-provider',
+	'unsupported-direction',
+]);
+
+/** Whether a plan is refused because nothing converts between its two providers. */
+export function translationHasNoConverter(plan: Pick<TranslationPlan, 'limitations'>): boolean {
+	return plan.limitations.some((limitation) => NO_CONVERTER_CODES.has(limitation.code));
+}
+
+/** The blocks of a plan with no converter that say more than that (a version to update, say). */
+export function blocksBesideNoConverter(
+	plan: Pick<TranslationPlan, 'limitations'>
+): TranslationLimitation[] {
+	return plan.limitations.filter(
+		(limitation) => limitation.severity === 'block' && !NO_CONVERTER_CODES.has(limitation.code)
+	);
+}
+
 /** Warnings whose consent changes the outcome. Info is advisory and blocks cannot be accepted. */
 export function limitationsNeedingAcceptance(
 	limitations: readonly TranslationLimitation[]
