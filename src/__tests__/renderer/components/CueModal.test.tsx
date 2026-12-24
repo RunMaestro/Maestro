@@ -316,6 +316,13 @@ describe('CueModal', () => {
 	});
 
 	describe('fleet panels', () => {
+		/** Opens the failing Nightly Digest item, which names its pipeline. */
+		async function openNightlyDigestFromAttention() {
+			const failing = await screen.findByTestId('cue-attention-failing');
+			fireEvent.click(within(failing).getByRole('button', { expanded: false }));
+			fireEvent.click(within(failing).getByTitle('Open on the Pipeline Graph tab'));
+		}
+
 		it('fetches the fleet summary for the Dashboard and draws its panels', async () => {
 			mockGetFleetSummary.mockResolvedValue(makeFleet());
 
@@ -389,9 +396,7 @@ describe('CueModal', () => {
 			await waitFor(() =>
 				expect(screen.getByTestId('cue-fleet-strip')).toHaveTextContent('1 pipeline')
 			);
-			fireEvent.click(
-				within((await screen.findAllByTestId('cue-flow-step'))[0]).getByRole('button')
-			);
+			await openNightlyDigestFromAttention();
 
 			expect(capturedEditorProps.initialGraphTarget?.id).toBe('pipeline-Nightly Digest');
 			expect(screen.getByTestId('cue-pipeline-editor')).toBeInTheDocument();
@@ -405,9 +410,7 @@ describe('CueModal', () => {
 
 			render(<CueModal theme={mockTheme} onClose={mockOnClose} />);
 			// Clicked before the graph data arrives: the name cannot resolve yet.
-			fireEvent.click(
-				within((await screen.findAllByTestId('cue-flow-step'))[0]).getByRole('button')
-			);
+			await openNightlyDigestFromAttention();
 			expect(screen.getByTestId('cue-pipeline-editor')).toBeInTheDocument();
 			expect(capturedEditorProps.initialGraphTarget).toBeUndefined();
 
@@ -451,9 +454,7 @@ describe('CueModal', () => {
 			await act(async () => {});
 			// The mount read failed, so the name cannot resolve; the graph tab's
 			// refetch is still in flight.
-			fireEvent.click(
-				within((await screen.findAllByTestId('cue-flow-step'))[0]).getByRole('button')
-			);
+			await openNightlyDigestFromAttention();
 			expect(screen.getByTestId('cue-pipeline-editor')).toBeInTheDocument();
 			await act(async () => {});
 			expect(capturedEditorProps.initialGraphTarget).toBeUndefined();
@@ -514,9 +515,7 @@ describe('CueModal', () => {
 
 			render(<CueModal theme={mockTheme} onClose={mockOnClose} />);
 			await waitFor(() => expect(mockGetGraphData).toHaveBeenCalledTimes(1));
-			fireEvent.click(
-				within((await screen.findAllByTestId('cue-flow-step'))[0]).getByRole('button')
-			);
+			await openNightlyDigestFromAttention();
 			await waitFor(() => expect(mockGetGraphData).toHaveBeenCalledTimes(2));
 			await act(async () => {});
 			// A failed read is not a load: the editor is not sent to All Pipelines,
@@ -542,9 +541,7 @@ describe('CueModal', () => {
 			mockGetFleetSummary.mockResolvedValue(makeFleet());
 
 			render(<CueModal theme={mockTheme} onClose={mockOnClose} />);
-			fireEvent.click(
-				within((await screen.findAllByTestId('cue-flow-step'))[0]).getByRole('button')
-			);
+			await openNightlyDigestFromAttention();
 			expect(screen.getByTestId('cue-pipeline-editor')).toBeInTheDocument();
 			fireEvent.click(screen.getByText('Activity Log'));
 
