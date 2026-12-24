@@ -90,3 +90,22 @@ jobs:
           # user temp dir is on C:. Keep temp-heavy suites on D: to avoid severe I/O stalls.
           TEMP: ${{ matrix.os == 'windows-latest' && runner.temp || '/tmp' }}
           TMP: ${{ matrix.os == 'windows-latest' && runner.temp || '/tmp' }}
+
+  integration:
+    name: Integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - name: Stub Electron binary for plain-Node integration tests
+        run: node -e "const fs=require('fs'),p='node_modules/electron';fs.mkdirSync(p+'/dist',{recursive:true});fs.writeFileSync(p+'/path.txt','electron');fs.writeFileSync(p+'/dist/electron','');"
+      # No provider flag or key is set, so the live provider tests stay skipped.
+      # --bail=0 reports every failure; the config stops at the first one.
+      - run: npm run test:integration -- --bail=0 --maxWorkers=4
+      - run: npm run test:integration:pianola
+        if: ${{ !cancelled() }}
