@@ -538,6 +538,8 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'Open Notification Center',
 		keys: [],
 	},
+	// Brings back a report or form an agent opened that is waiting or set aside.
+	agentModals: { id: 'agentModals', label: 'Open Waiting Agent Modal', keys: [] },
 	didYouKnow: { id: 'didYouKnow', label: 'Did You Know?', keys: [] },
 	autoRunProgramme: {
 		id: 'autoRunProgramme',

@@ -165,6 +165,7 @@ Maestro Crew (`encoreFeatures.crew`, documented in [docs/crew.md](../crew.md)) k
 - A hosted chat turn's `agent.completed` and its Usage Dashboard query belong to the computer that sent the message (`createHostedTurnEndFeed()`). A turn whose events were lost (`gap`) produces neither. A host too old to name the sender makes Cue fire on every connected computer and records no query.
 - The mirror composer's model picker lists this machine's models; the mirror's Edit Agent uses the host's (it presents the agent as running over SSH on its remote).
 - The Federation Settings Conflicts modal has no hotkey on purpose: it is reached from the conflicts toast, the command palette, and the menu, and only while conflicts exist.
+- Agent modals (`maestro-cli modal`) are machine-local: a modal shows on the desktop the agent's CLI is connected to. An agent on a headless host cannot open one on a client.
 - A secret env var on a desktop host cannot be compared or sent by the settings sync, because the host gives only its name. `maestro-cli update-agent <peer:agent> --env` still sets it.
 
 ## Verifying a change

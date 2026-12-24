@@ -855,6 +855,86 @@ Read whether the curtains are closed
 | -------- | ---------------------------------- | ------- |
 | `--json` | Output as JSON (closed, changedAt) | -       |
 
+## `maestro-cli modal`
+
+Show the user a report or a form you built, and get the answer back (style guide: maestro-cli prompts get \_agent-modals)
+
+## `maestro-cli modal open [id]`
+
+Open a modal. The answer comes back on stdout with --wait, else as a message in your tab
+
+| Option                       | Description                                                                                                | Default |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------- | ------- |
+| `--title <title>`            | The title, in the frame Maestro draws                                                                      | -       |
+| `--body <json>`              | The content, as a JSON array of blocks                                                                     | -       |
+| `--body-file <path>`         | Read the blocks from a file                                                                                | -       |
+| `--markdown <text>`          | The content, as Markdown                                                                                   | -       |
+| `--markdown-file <path>`     | Read the Markdown from a file                                                                              | -       |
+| `--html-file <path>`         | The content, as an HTML page (sandboxed, no network, themed style kit)                                     | -       |
+| `--data <json>`              | JSON the HTML page reads as maestro.data                                                                   | -       |
+| `--data-file <path>`         | Read that JSON from a file                                                                                 | -       |
+| `--size <size>`              | sm, md, lg, xl, or full (default: md)                                                                      | -       |
+| `--action <id:label[:tone]>` | A footer button: its id is the action you get back. Tone: primary, neutral, danger (repeatable, at most 5) | `[]`    |
+| `-a, --agent <id>`           | The agent it is from, for a call made outside an agent (an agent is always itself)                         | -       |
+| `--wait`                     | Wait for the answer and print it (exit 1 when dismissed, 5 on timeout)                                     | -       |
+| `--timeout <seconds>`        | With --wait: how long to wait. The modal stays open after it (default: no limit)                           | -       |
+| `--background`               | Announce it and let the user open it when ready, instead of coming up                                      | -       |
+| `--focus`                    | Bring it up by itself, once nothing else has the user's attention (default)                                | -       |
+| `--json`                     | Output as JSON (for scripting)                                                                             | -       |
+
+## `maestro-cli modal update <id>`
+
+Change an open modal in place. What the user has entered stays
+
+| Option                       | Description                                                                                                | Default |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------- | ------- |
+| `--title <title>`            | A new title                                                                                                | -       |
+| `--body <json>`              | The content, as a JSON array of blocks                                                                     | -       |
+| `--body-file <path>`         | Read the blocks from a file                                                                                | -       |
+| `--markdown <text>`          | The content, as Markdown                                                                                   | -       |
+| `--markdown-file <path>`     | Read the Markdown from a file                                                                              | -       |
+| `--html-file <path>`         | The content, as an HTML page (sandboxed, no network, themed style kit)                                     | -       |
+| `--data <json>`              | JSON the HTML page reads as maestro.data                                                                   | -       |
+| `--data-file <path>`         | Read that JSON from a file                                                                                 | -       |
+| `--size <size>`              | sm, md, lg, xl, or full (default: md)                                                                      | -       |
+| `--action <id:label[:tone]>` | A footer button: its id is the action you get back. Tone: primary, neutral, danger (repeatable, at most 5) | `[]`    |
+| `--json`                     | Output as JSON (for scripting)                                                                             | -       |
+
+## `maestro-cli modal close <id>`
+
+Take a modal down without an answer
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli modal list`
+
+List the open modals
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli modal result <id>`
+
+Read how a modal ended, or that it is still open (kept for an hour)
+
+| Option                | Description                                       | Default |
+| --------------------- | ------------------------------------------------- | ------- |
+| `--wait`              | Wait for the answer first                         | -       |
+| `--timeout <seconds>` | With --wait: how long to wait (default: no limit) | -       |
+| `--json`              | Output as JSON (for scripting)                    | -       |
+
+## `maestro-cli modal inspect <id>`
+
+Save a PNG of a modal as the user sees it, and print what its page logged
+
+| Option                | Description                    | Default |
+| --------------------- | ------------------------------ | ------- |
+| `-o, --output <path>` | Where to save the PNG          | -       |
+| `--json`              | Output as JSON (for scripting) | -       |
+
 ## `maestro-cli session`
 
 Inspect open desktop tabs and their conversation history

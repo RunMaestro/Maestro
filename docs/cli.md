@@ -1683,6 +1683,22 @@ maestro-cli curtains open            # raise them
 maestro-cli curtains status --json   # { "closed": true, "changedAt": 1765650000000 }
 ```
 
+### Agent Modals
+
+Show a report or a form in a frame that says an agent made it, and get the answer back. See [Agent Modals](./agent-modals) for what the user sees, and `maestro-cli prompts get _agent-modals` for the content vocabulary and the style guide.
+
+```bash
+maestro-cli modal open pick-db --title "Pick a database" --body-file ./form.json --wait --timeout 300
+maestro-cli modal open tuner --title "Tune it" --html-file ./tuner.html --data '{"base": 2}'
+maestro-cli modal update tuner --data '{"base": 5}'
+maestro-cli modal result tuner --json
+maestro-cli modal inspect tuner --output ./tuner.png
+maestro-cli modal list
+maestro-cli modal close tuner
+```
+
+Give one kind of content: `--body` / `--body-file` (JSON blocks), `--markdown` / `--markdown-file`, or `--html-file`. `--action id:Label[:tone]` adds a button (up to five). `--background` announces the modal and waits for the user to open it. Without `--wait`, the answer arrives as a message in the calling agent's tab. Exit codes: `0` submitted, `1` dismissed or closed, `2` invalid content, `5` `--timeout` passed.
+
 ### Custom Theme Palette
 
 `set-theme` only switches between built-in themes. The `theme` command group manages the user-configurable **Custom** theme palette (the same two settings the in-app Custom Theme Builder edits: `customThemeColors` and `customThemeBaseId`). Activate the result with `set-theme custom`.

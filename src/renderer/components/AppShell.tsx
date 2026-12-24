@@ -28,6 +28,7 @@ import { ThroughputGaugeHost } from './ThroughputGauge';
 import { PermissionPrompt } from './PermissionPrompt';
 import { HarnessInteractionPrompt } from './HarnessInteractionPrompt';
 import { StatsIndexingHost } from './StatsIndexing/StatsIndexingHost';
+import { AgentModalHost } from './AgentModal/AgentModalHost';
 import { CurtainsHost } from './Curtains/CurtainsHost';
 import { useHostedAgentSettingsStore } from '../stores/hostedAgentSettingsStore';
 import { useZoomViewerStore } from './ZoomViewer/zoomViewerStore';
@@ -570,6 +571,10 @@ export function AppShell({
 			    A version upgrade re-reads all session history once; this shows it
 			    as a modal, then a corner card, instead of a silent stall. */}
 			<StatsIndexingHost theme={theme} />
+			{/* --- AGENT MODALS ---
+			    Reports and forms agents open with maestro-cli modal, in one frame
+			    Maestro draws around all of them. Renders nothing while none is open. */}
+			<AgentModalHost theme={theme} />
 			{/* --- CURTAINS ---
 			    The theatre curtain over the whole window (Cmd+K "Curtains", its
 			    hotkey, or maestro-cli curtains). Renders nothing while open. */}

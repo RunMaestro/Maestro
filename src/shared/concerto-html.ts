@@ -7,13 +7,17 @@ export const CONCERTO_DESIGNER_CHANNEL = 'maestro-concerto-designer-v1';
  * `visualization` is a Codex `visualize` content reference: an HTML fragment
  * the agent wrote to disk, served in the same isolated frame as Concerto's own
  * documents but under the CSP Codex's visualize skill was written against.
+ *
+ * `agent-modal` is the page of an HTML modal (`maestro-cli modal open
+ * --html-file`), served under Concerto's own policy. See src/shared/agentModal.ts.
  */
-export type ConcertoHtmlSurface = 'movement' | 'cadenza' | 'visualization';
+export type ConcertoHtmlSurface = 'movement' | 'cadenza' | 'visualization' | 'agent-modal';
 
 const CONCERTO_HTML_SURFACES: ReadonlySet<string> = new Set<ConcertoHtmlSurface>([
 	'movement',
 	'cadenza',
 	'visualization',
+	'agent-modal',
 ]);
 
 export function isConcertoHtmlSurface(value: unknown): value is ConcertoHtmlSurface {

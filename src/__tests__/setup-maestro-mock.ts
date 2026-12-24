@@ -771,6 +771,12 @@ export function createMockMaestro() {
 			checkCli: vi.fn().mockResolvedValue({ available: false }),
 			validateApiKey: vi.fn().mockResolvedValue({ valid: false }),
 		},
+		agentModals: {
+			list: vi.fn().mockResolvedValue([]),
+			respond: vi.fn().mockResolvedValue({ success: true }),
+			onChanged: vi.fn().mockReturnValue(() => {}),
+			onRequestSnapshot: vi.fn().mockReturnValue(() => {}),
+		},
 		curtains: {
 			getState: vi.fn().mockResolvedValue({ closed: false, changedAt: null }),
 			setClosed: vi

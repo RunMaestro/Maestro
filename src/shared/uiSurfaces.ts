@@ -491,6 +491,16 @@ export const UI_SURFACES: UiSurface[] = [
 		click: 'Did You Know? in the Left Bar hamburger menu',
 	},
 	{
+		id: 'agent-modals',
+		label: 'Agent Modals',
+		aliases: ['agent-modal', 'agent-reports'],
+		modal: 'agentModals',
+		description: 'The oldest report or form an agent opened that is waiting or set aside.',
+		shortcutId: 'agentModals',
+		commandPalette: 'Open Waiting Agent Modal',
+		click: 'its notice, or Agent Modals in the Left Bar hamburger menu while one waits',
+	},
+	{
 		id: 'auto-run-programme',
 		label: 'Auto Run Programme',
 		aliases: ['programme', 'program', 'autorun-programme'],

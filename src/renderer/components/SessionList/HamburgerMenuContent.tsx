@@ -16,6 +16,7 @@ import {
 	Globe,
 	BookOpen,
 	BarChart3,
+	Bot,
 	Music,
 	Command,
 	Zap,
@@ -41,6 +42,7 @@ import { useModalStore } from '../../stores/modalStore';
 import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
 import { useCrewStore } from '../../stores/crewStore';
 import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
+import { selectWaitingAgentModals, useAgentModalStore } from '../../stores/agentModalStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useWindowContextOptional } from '../../contexts/WindowContext';
 import { buildMaestroUrl } from '../../utils/buildMaestroUrl';
@@ -169,6 +171,7 @@ export function HamburgerMenuContent({
 	// The same drafts the Draft Messages review lists, so the row never opens an
 	// empty review and its count never disagrees with the review's header.
 	const ownsSession = useWindowContextOptional()?.ownsSession;
+	const waitingAgentModalCount = useAgentModalStore((s) => selectWaitingAgentModals(s).length);
 	const draftCount = useSessionStore(
 		(s) => collectDraftMessages(scopeSessionsToOwningWindow(s.sessions, ownsSession)).length
 	);
@@ -402,6 +405,24 @@ export function HamburgerMenuContent({
 					description="Unread notifications and history"
 					onSelect={select(() => openUiSurface('notification-center'))}
 					shortcut={shortcuts.openNotificationCenter?.keys}
+				/>
+			)}
+			{waitingAgentModalCount > 0 && (
+				<MenuRow
+					theme={theme}
+					icon={Bot}
+					label="Agent Modals"
+					description="Reports and forms from your agents"
+					onSelect={select(() => openUiSurface('agent-modals'))}
+					shortcut={shortcuts.agentModals?.keys}
+					iconBadge={
+						<CornerCountBadge
+							count={waitingAgentModalCount}
+							theme={theme}
+							ariaLabel={`${waitingAgentModalCount} waiting`}
+							data-testid="hamburger-agent-modal-count"
+						/>
+					}
 				/>
 			)}
 			{draftCount > 0 && (

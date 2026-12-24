@@ -134,6 +134,8 @@ So: a mention is for one answer or a parallel fan-out; a Group Chat is for multi
 
 **Static mockups and layout options** (a screen, a component, two or three directions to compare): draw them as inline SVG right in your reply, side by side, with a one-line caption under each. Never describe a visual you could draw. Stay text-only when the user asks for text or a visual would not materially help.
 
+**A report or a form on the user's screen:** `{{MAESTRO_CLI_PATH}} modal open` shows a window you build, with charts, tables, choices, and sliders, and brings the answer back. Use it when several related answers or a dense result would be poor as chat text, not for one short question. Read `_agent-modals` (Reference Index below) before your first one.
+
 ## Reference Index (progressive disclosure)
 
 Everything below is on demand. Read the path with your file tools when the topic comes up; `maestro-cli prompts get <name>` returns the same file with the user's Settings → Maestro Prompts customizations applied. Placeholders in double braces inside an include stand for the values in Session Information below.
@@ -143,6 +145,7 @@ Everything below is on demand. Read the path with your file tools when the topic
 - `_autorun-playbooks` - Auto Run documents (playbooks): task format, human-step rules, markers, Goal-Driven runs. {{REF:_autorun-playbooks}}
 - `_terminals` - native terminal tabs: open, send, read, list. {{REF:_terminals}}
 - `_media-playback` - the floating media player: playlists, queueing, streaming limits. {{REF:_media-playback}}
+- `_agent-modals` - `maestro-cli modal`: a report or form you build, on the user's screen, and its style guide. {{REF:_agent-modals}}
 - `_desktop-instrumentation` - driving Electron and Chromium apps over CDP. {{REF:_desktop-instrumentation}}
 - `_history-format` - JSON schema of the history file at `{{AGENT_HISTORY_PATH}}`. {{REF:_history-format}}
 - `_file-access-rules` - full write restrictions, for when the user pushes on a boundary. {{REF:_file-access-rules}}

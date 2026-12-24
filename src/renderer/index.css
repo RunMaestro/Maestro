@@ -2853,3 +2853,33 @@ html[data-theme-mode='light'] .row-hover {
 .row-hover:hover {
 	background-image: linear-gradient(var(--row-hover-wash), var(--row-hover-wash));
 }
+
+/* Agent modals: the blocks of a report or form arrive one after another. */
+.agent-modal-blocks > div > * {
+	animation: agent-modal-block-in 0.36s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.agent-modal-blocks > div > :nth-child(2) {
+	animation-delay: 50ms;
+}
+
+.agent-modal-blocks > div > :nth-child(3) {
+	animation-delay: 100ms;
+}
+
+.agent-modal-blocks > div > :nth-child(n + 4) {
+	animation-delay: 150ms;
+}
+
+@keyframes agent-modal-block-in {
+	from {
+		opacity: 0;
+		transform: translateY(8px);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.agent-modal-blocks > div > * {
+		animation: none;
+	}
+}
