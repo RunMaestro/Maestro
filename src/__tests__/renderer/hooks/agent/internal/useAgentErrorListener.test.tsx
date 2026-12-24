@@ -25,6 +25,7 @@ import { getSessionSshRemoteId } from '../../../../../renderer/utils/sessionHelp
 import { useAgentStore } from '../../../../../renderer/stores/agentStore';
 import { registerContextCompactionSpawner } from '../../../../../renderer/services/contextCompaction';
 import { useAuthOutageStore } from '../../../../../renderer/stores/authOutageStore';
+import { useGroupChatStore } from '../../../../../renderer/stores/groupChatStore';
 import * as runtimeContext from '../../../../../renderer/utils/runtimeContext';
 import { useSshOutageStore } from '../../../../../renderer/stores/sshOutageStore';
 import {
@@ -160,6 +161,42 @@ describe('useAgentErrorListener', () => {
 		const updated = useSessionStore.getState().sessions.find((s) => s.id === 'sess-bg')!;
 		expect(updated.state).toBe('error');
 		expect(updated.aiTabs[0].agentError?.type).toBe('agent_crashed');
+	});
+
+	it('treats the active agent as hidden while a group chat covers it', () => {
+		useNotificationStore.setState({ toasts: [] });
+		const session = createMockSession({ id: 'sess-1', aiTabs: [createMockAITab({ id: 'tab-1' })] });
+		useSessionStore.setState({ sessions: [session], activeSessionId: 'sess-1' } as any);
+		useGroupChatStore.setState({ activeGroupChatId: 'chat-1' });
+		const { unmount } = renderHook(() => useAgentErrorListener(makeDeps()));
+		try {
+			handler!('sess-1-ai-tab-1', { ...baseError, type: 'agent_crashed' });
+			expect(useModalStore.getState().modals.get('agentError')?.open ?? false).toBe(false);
+			expect(useNotificationStore.getState().toasts).toHaveLength(1);
+		} finally {
+			unmount();
+			useGroupChatStore.setState({ activeGroupChatId: null });
+		}
+	});
+
+	it('toasts in a browser too, but leaves the notification command to the host', () => {
+		const remote = vi.spyOn(runtimeContext, 'isWebDesktop').mockReturnValue(true);
+		useNotificationStore.setState({ toasts: [] });
+		const session = createMockSession({
+			id: 'sess-bg',
+			aiTabs: [createMockAITab({ id: 'tab-1' })],
+		});
+		useSessionStore.setState({ sessions: [session], activeSessionId: 'sess-front' } as any);
+		const { unmount } = renderHook(() => useAgentErrorListener(makeDeps()));
+		try {
+			handler!('sess-bg-ai-tab-1', { ...baseError, type: 'agent_crashed' });
+			expect(useNotificationStore.getState().toasts).toEqual([
+				expect.objectContaining({ sessionId: 'sess-bg', skipCustomNotification: true }),
+			]);
+		} finally {
+			unmount();
+			remote.mockRestore();
+		}
 	});
 
 	it('renders remote errors without scheduling a second host retry', () => {

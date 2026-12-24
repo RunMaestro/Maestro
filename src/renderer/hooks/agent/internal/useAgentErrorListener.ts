@@ -655,19 +655,25 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 					if (opened && providerKey) openModal('reauth', { providerKey });
 				} else if (!batchHandlesErrorUi) {
 					// The dialog blocks the whole window, so only the agent on screen may
-					// raise it. An agent in the background says it with a toast that jumps
-					// there; its Left Bar badge and the error in its tab stay either way. A
-					// synthetic id (tab naming) has no agent to show or to jump to.
+					// raise it (an open group chat covers the active agent). An agent in the
+					// background says it with a toast that jumps there; its Left Bar badge and
+					// the error in its tab stay either way. A synthetic id (tab naming) has no
+					// agent to show or to jump to. Every client shows its own toast, a browser
+					// too, but only the owner runs the host's notification command.
 					const showAgentError = () => {
-						if (useSessionStore.getState().activeSessionId === actualSessionId) {
+						const isOnScreen =
+							useSessionStore.getState().activeSessionId === actualSessionId &&
+							useGroupChatStore.getState().activeGroupChatId === null;
+						if (isOnScreen) {
 							openModal('agentError', { sessionId: actualSessionId });
-						} else if (ownsSideEffects && erroredSession) {
+						} else if (erroredSession) {
 							notifyToast({
 								type: 'error',
 								title: getErrorTitleForType(agentError.type),
 								message: inlineErrorText(agentError.message),
 								sessionId: actualSessionId,
 								tabId: tabIdFromSession,
+								skipCustomNotification: !ownsSideEffects,
 							});
 						}
 					};
