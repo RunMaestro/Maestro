@@ -1382,6 +1382,27 @@ describe('agentStore', () => {
 			}
 		);
 
+		// The nudge rides every message, whether it was sent at once or waited behind a turn. The
+		// transcript never shows it, so a queued message that lost it looked no different.
+		it('appends the nudge to a queued message, between the agent context and the notes', async () => {
+			seedTabSession(
+				{ agentSessionId: 'existing-conv-id' },
+				{ nudgeMessage: 'Always write tests' }
+			);
+
+			await processItem({
+				tabId: 'tab-1',
+				text: 'Finish your answer.',
+				agentContext: 'Replies:\nBackend: fine.',
+				agentNotes: 'Your answer goes to Backend.',
+			});
+
+			expect(mockSpawn).toHaveBeenCalledTimes(1);
+			expect(mockSpawn.mock.calls[0][0].prompt).toBe(
+				'Replies:\nBackend: fine.\n\n---\n\nFinish your answer.\n\n---\n\nAlways write tests\n\n---\n\nYour answer goes to Backend.'
+			);
+		});
+
 		it("lays a received command's agent-only text around its expanded prompt, as assembleTurn() does (Greptile on #2148)", async () => {
 			seedTabSession({ agentSessionId: 'existing-conv-id' });
 			await processItem(

@@ -67,6 +67,7 @@ import { noteDispatch } from './retryStore';
 import {
 	appendAgentNotes,
 	expandCommandArguments,
+	appendNudgeMessage,
 	withTurnAgentText,
 } from '../../shared/maestro-lib/turns/prompt';
 import {
@@ -790,6 +791,8 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 				// A queued message that is the tab's FIRST turn opens a new provider
 				// session, so it carries the New Session Message like a typed one does.
 				// A message queued behind a running turn resumes, and gets nothing.
+				// The nudge rides every message, as on a direct send. A managed prompt
+				// stays the exact text the host journal holds, so it carries none.
 				let effectivePrompt: string;
 				if (managedQueue) {
 					const baseManagedPrompt = prependNewSessionMessageOnFirstTurn(
@@ -810,7 +813,9 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 						sessionId,
 						targetTab.id,
 						prependNewSessionMessageOnFirstTurn(
-							withTurnAgentText(messagePrompt, { agentContext: item.agentContext }),
+							withTurnAgentText(appendNudgeMessage(messagePrompt, session.nudgeMessage), {
+								agentContext: item.agentContext,
+							}),
 							session.newSessionMessage,
 							tabAgentSessionId
 						)
