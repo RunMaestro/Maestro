@@ -1251,8 +1251,8 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		if (finalized) return;
 		// Distinct from 'tui_exited': the PTY is still alive, but the
 		// startup handshake (READY_REGEX or blind taps) never cleared
-		// whatever modal the TUI is parked on. finalize() drives quit()
-		// which will SIGTERM the PTY if it doesn't /quit gracefully.
+		// whatever modal the TUI is parked on. finalize() drives quit(),
+		// which before `ready` types nothing and terminates the TUI.
 		// Dump the screen first: a still-painting boot and a stuck modal look
 		// different, and the screen is gone once finalize() quits the TUI.
 		process.stderr.write(

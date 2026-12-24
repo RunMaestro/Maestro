@@ -1509,6 +1509,20 @@ export class TuiDriver extends EventEmitter {
 	// "<prompt>/quit" to the model, so the TUI is terminated instead.
 	async quit(options: { discardTypedInput?: boolean } = {}): Promise<void> {
 		if (!this.ptyProcess || this.exited) return;
+		// Before `ready` no input editor was seen, so what is on screen is a boot or
+		// a dialog, known or not, and the Enter in `/quit\r` would confirm the
+		// dialog's default. Measured on claude 2.1.358: its "Resume from summary"
+		// dialog took that Enter and compacted a 340k-token conversation. So nothing
+		// more is typed, by this method or by the startup timers, and the TUI is
+		// terminated at once: with no `/quit` sent there is no exit to wait for.
+		const neverReady = !this.readyEmitted;
+		if (neverReady) {
+			this.clearReadyTimers();
+			this.clearTrustSelectionTimers();
+			process.stderr.write(
+				'maestro-p: not sending /quit - claude never reached its input prompt. Terminating the TUI instead.\n'
+			);
+		}
 		// An injection still typing must stop BEFORE `/quit` is typed, or the two
 		// share one composer and claude receives "<half a steer>/quit" as a message.
 		// beginShutdown() makes it bail at its next checkpoint, so the wait is short;
@@ -1535,7 +1549,9 @@ export class TuiDriver extends EventEmitter {
 		// turn without anyway, while a false negative approves a filesystem write, a
 		// command, or a push.
 		let skipQuit =
-			this.dialogBlockingQuit() || (options.discardTypedInput === true && this.inputTyped);
+			neverReady ||
+			this.dialogBlockingQuit() ||
+			(options.discardTypedInput === true && this.inputTyped);
 		if (!skipQuit && this.unsubmittedInjection !== null) {
 			// An injection was cut off (by this shutdown, or refused before its Enter)
 			// and its text is still in the composer, where `/quit` would be appended to
@@ -1564,7 +1580,7 @@ export class TuiDriver extends EventEmitter {
 				return;
 			}
 			let settled = false;
-			let timer: NodeJS.Timeout;
+			let timer: NodeJS.Timeout | undefined;
 			const onExit = () => {
 				if (settled) return;
 				settled = true;
@@ -1577,7 +1593,7 @@ export class TuiDriver extends EventEmitter {
 				this.off('exit', onExit);
 				resolve();
 			};
-			timer = setTimeout(() => {
+			const terminate = () => {
 				if (settled) return;
 				try {
 					// killPty, not ptyProcess.kill('SIGTERM'): node-pty's Windows
@@ -1596,8 +1612,10 @@ export class TuiDriver extends EventEmitter {
 				// Wait for the exit SIGTERM causes, so claude's last rows are on disk
 				// before the caller reports and exits (see QUIT_TERM_GRACE_MS).
 				timer = setTimeout(giveUp, QUIT_TERM_GRACE_MS);
-			}, QUIT_GRACE_MS);
+			};
 			this.once('exit', onExit);
+			if (neverReady) terminate();
+			else timer = setTimeout(terminate, QUIT_GRACE_MS);
 		});
 	}
 

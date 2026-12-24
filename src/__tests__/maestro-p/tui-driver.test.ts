@@ -1556,6 +1556,42 @@ describe('TuiDriver', () => {
 			expect(writes()).toHaveLength(4);
 		});
 
+		it('resumes a large idle conversation whole, never from its summary', async () => {
+			// Rows as claude 2.1.358 draws them. Its default option runs /compact on
+			// the user's conversation.
+			const driver = await makeRulesDriver(BUILT_IN_HARNESS_RULES, ['--resume', 'abc']);
+			const answered = onEvent(driver, 'dialog-answered');
+			const readyHandler = onEvent(driver, 'ready');
+			const dialog = (selected: number) => [
+				EDITOR_RULE,
+				'  This session is 2h 40m old and 340.9k tokens.',
+				'',
+				'  Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.',
+				'',
+				...[
+					'1. Resume from summary (instant, recommended)',
+					'2. Resume full session as-is',
+					"3. Don't ask again",
+				].map((option, i) => `  ${i === selected ? '❯' : ' '} ${option}`),
+				'',
+				'  enter to confirm · esc to cancel',
+			];
+
+			feed(inkFrame(dialog(0)));
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b[B']);
+			feed(inkRepaint(10, dialog(1)));
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\x1b[B', '\r']);
+			expect(answered).toHaveBeenCalledWith('resume-full-session');
+			expect(readyHandler).not.toHaveBeenCalled();
+
+			feed(`\x1b[10A\r\x1b[J${EDITOR}`);
+			vi.advanceTimersByTime(RESUME_READY_QUIET_MS);
+			expect(readyHandler).toHaveBeenCalledTimes(1);
+			expect(writes()).toEqual(['\x1b[B', '\r']);
+		});
+
 		it('emits dialog-answered with the built-in id when a built-in answers', async () => {
 			const driver = await makeRulesDriver(BUILT_IN_HARNESS_RULES, ['--resume', 'abc']);
 			const answered = vi.fn();
@@ -2444,6 +2480,7 @@ describe('TuiDriver', () => {
 
 		it('writes /quit\\r and resolves on natural exit within 2s', async () => {
 			const driver = await makeDriver();
+			feed('❯ \n');
 			const promise = driver.quit();
 			expect(mockPtyProcess.write).toHaveBeenCalledWith('/quit\r');
 			triggerExit(0);
@@ -2453,6 +2490,7 @@ describe('TuiDriver', () => {
 
 		it('falls through to SIGTERM after 2s if exit never fires', async () => {
 			const driver = await makeDriver();
+			feed('❯ \n');
 			const promise = driver.quit();
 			expect(mockPtyProcess.write).toHaveBeenCalledWith('/quit\r');
 			await vi.advanceTimersByTimeAsync(QUIT_GRACE_MS);
@@ -2464,6 +2502,7 @@ describe('TuiDriver', () => {
 
 		it('waits for the exit SIGTERM causes, so claude finishes writing its transcript', async () => {
 			const driver = await makeDriver();
+			feed('❯ \n');
 			let resolved = false;
 			const promise = driver.quit().then(() => {
 				resolved = true;
@@ -2496,12 +2535,66 @@ describe('TuiDriver', () => {
 
 		it('still types /quit when nothing was typed, even if asked to discard', async () => {
 			const driver = await makeDriver();
+			feed('❯ \n');
 			const promise = driver.quit({ discardTypedInput: true });
 			await vi.advanceTimersByTimeAsync(0);
 			expect(mockPtyProcess.write).toHaveBeenCalledWith('/quit\r');
 			triggerExit(0);
 			await promise;
 			expect(mockPtyProcess.kill).not.toHaveBeenCalled();
+		});
+
+		it('terminates at once, typing nothing, when claude never reached ready', async () => {
+			// No rule knows this dialog, and its default is destructive: the Enter in
+			// `/quit\r` would confirm it.
+			const driver = new TuiDriver({
+				binPath: 'claude',
+				args: ['--resume', 'abc'],
+				cwd: '/work',
+				env: {},
+			});
+			await driver.start();
+			feed(
+				inkFrame([
+					'  A dialog no rule knows',
+					'',
+					'  ❯ 1. Replace the conversation (recommended)',
+					'    2. Keep it',
+					'',
+					'  enter to confirm · esc to cancel',
+				])
+			);
+			const timedOut = onEvent(driver, 'ready-timeout');
+			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS);
+			expect(timedOut).toHaveBeenCalledTimes(1);
+
+			const promise = driver.quit({ discardTypedInput: true });
+			await vi.advanceTimersByTimeAsync(0);
+			expect(mockPtyProcess.kill).toHaveBeenCalledWith('SIGTERM');
+			triggerExit(0);
+			await promise;
+			expect(writes()).toEqual([]);
+		});
+
+		it('stops the startup taps and dialog answers when stopped during the boot', async () => {
+			const driver = await makeDriver();
+			feed(
+				inkFrame([
+					'  This session is 2h 40m old and 340.9k tokens.',
+					'',
+					'    1. Resume from summary (instant, recommended)',
+					'  ❯ 2. Resume full session as-is',
+					"    3. Don't ask again",
+					'',
+					'  enter to confirm · esc to cancel',
+				])
+			);
+			await vi.advanceTimersByTimeAsync(ADD_DIR_SETTLE_MS);
+			const promise = driver.quit();
+			await vi.advanceTimersByTimeAsync(READY_TAP_INTERVAL_MS * READY_MAX_TAPS);
+			await promise;
+			expect(writes()).toEqual([]);
+			expect(mockPtyProcess.kill).toHaveBeenCalledWith('SIGTERM');
 		});
 
 		it('is a no-op when called before start()', async () => {
