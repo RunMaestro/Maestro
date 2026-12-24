@@ -98,7 +98,7 @@ const COLUMNS: Array<{
 	{
 		key: 'auto',
 		label: 'Auto %',
-		title: 'Sort by share of Auto Run / Cue queries',
+		title: 'Sort by share of Auto Run, Auto Drive, and Cue queries',
 		align: 'right',
 	},
 	{ key: 'recent', label: 'Last Active', title: 'Sort by recency', align: 'right' },
@@ -536,7 +536,7 @@ const TabRow = memo(function TabRow({ stat, theme, isOdd, sortKey }: TabRowProps
 				title={
 					stat.autoPercent === null
 						? 'No recorded queries'
-						: `${stat.autoPercent}% of queries from Auto Run / Cue`
+						: `${stat.autoPercent}% of queries from Auto Run, Auto Drive, and Cue`
 				}
 				data-testid="tab-row-auto-pct"
 			>

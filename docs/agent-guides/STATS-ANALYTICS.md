@@ -41,22 +41,22 @@ Uses WAL (Write-Ahead Logging) journal mode for better concurrent access.
 
 Tracks individual AI query/response cycles:
 
-| Column            | Type             | Description                                                                     |
-| ----------------- | ---------------- | ------------------------------------------------------------------------------- |
-| `id`              | TEXT PK          | UUID                                                                            |
-| `session_id`      | TEXT NOT NULL    | Maestro agent id (no tab part)                                                  |
-| `agent_type`      | TEXT NOT NULL    | Agent type (e.g. `claude-code`)                                                 |
-| `source`          | TEXT NOT NULL    | `'user'` or `'auto'` (Auto Run)                                                 |
-| `start_time`      | INTEGER NOT NULL | Unix timestamp (ms)                                                             |
-| `duration`        | INTEGER NOT NULL | Duration in ms                                                                  |
-| `project_path`    | TEXT             | Normalized project path                                                         |
-| `tab_id`          | TEXT             | AI tab that issued the query                                                    |
-| `is_remote`       | INTEGER          | SSH remote flag (added in v2)                                                   |
-| `is_worktree`     | INTEGER          | Worktree agent flag (v5)                                                        |
-| `user_name`       | TEXT             | Web Login sender (v12)                                                          |
-| `run_on_endpoint` | TEXT             | model source the turn launched on: saved endpoint id, or `maestro-server` (v22) |
-| `run_on_model`    | TEXT             | The model that source ran, written WITH `run_on_endpoint` (v22)                 |
-| `routed_tier`     | TEXT             | Tier Auto's router chose: `low`, `medium` or `high` (v22)                       |
+| Column            | Type             | Description                                                                                 |
+| ----------------- | ---------------- | ------------------------------------------------------------------------------------------- |
+| `id`              | TEXT PK          | UUID                                                                                        |
+| `session_id`      | TEXT NOT NULL    | Maestro agent id (no tab part)                                                              |
+| `agent_type`      | TEXT NOT NULL    | Agent type (e.g. `claude-code`)                                                             |
+| `source`          | TEXT NOT NULL    | `'user'` or `'auto'` (Auto Run, or a chat turn Auto Drive started: `chatTurnStatsSource()`) |
+| `start_time`      | INTEGER NOT NULL | Unix timestamp (ms)                                                                         |
+| `duration`        | INTEGER NOT NULL | Duration in ms                                                                              |
+| `project_path`    | TEXT             | Normalized project path                                                                     |
+| `tab_id`          | TEXT             | AI tab that issued the query                                                                |
+| `is_remote`       | INTEGER          | SSH remote flag (added in v2)                                                               |
+| `is_worktree`     | INTEGER          | Worktree agent flag (v5)                                                                    |
+| `user_name`       | TEXT             | Web Login sender (v12)                                                                      |
+| `run_on_endpoint` | TEXT             | model source the turn launched on: saved endpoint id, or `maestro-server` (v22)             |
+| `run_on_model`    | TEXT             | The model that source ran, written WITH `run_on_endpoint` (v22)                             |
+| `routed_tier`     | TEXT             | Tier Auto's router chose: `low`, `medium` or `high` (v22)                                   |
 
 `user_name` is the Web Login account that SENT the turn, and NULL means "nobody
 was signed in" - a turn typed at the desktop, which is every turn while Web

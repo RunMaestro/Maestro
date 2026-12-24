@@ -34,7 +34,8 @@ export const QUERY_SOURCE_ENV_VAR = 'MAESTRO_QUERY_SOURCE';
 /**
  * - `user` - a human sent this prompt: the composer, a slash command, the
  *   web/mobile remote, a fork or transfer. The default for anything that has
- *   not said otherwise.
+ *   not said otherwise. A message Auto Drive sent launches as `user` too; only
+ *   its stats row is filed as `auto` (`chatTurnStatsSource()` in `autoDrive.ts`).
  * - `auto` - Auto Run dispatched it from a playbook or task list.
  * - `cue`  - a Cue subscription fired it (file change, schedule, PR event,
  *   chained completion).

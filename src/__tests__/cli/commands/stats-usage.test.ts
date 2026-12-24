@@ -103,7 +103,7 @@ describe('stats usage verbs', () => {
 			);
 			const text = output();
 			expect(text).toContain('Delegated:       67% of tracked time');
-			expect(text).toContain('Nov 13, 2026: 10 interactive / 2 Auto Run / 1 Cue');
+			expect(text).toContain('Nov 13, 2026: 10 interactive, 2 Auto Run/Drive, 1 Cue');
 			expect(text).not.toContain('Nov 8, 2026:');
 		});
 

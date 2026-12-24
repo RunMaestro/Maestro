@@ -64,6 +64,7 @@ import {
 	type StatsRecorder,
 } from './stats';
 import { summarizeAnswer } from './summary';
+import { chatTurnStatsSource } from '../../autoDrive';
 import { thinkingLogsRecorded, turnDidMeaningfulWork } from '../../synopsis';
 
 /** The stderr kept in a failure entry when the provider named no error. */
@@ -107,6 +108,8 @@ export interface RecordedTurn {
 	 * place of the tab's `saveToHistory`. Absent: the tab's chip decides.
 	 */
 	saveToHistory?: boolean;
+	/** Auto Drive wrote the message (`TurnOverrides.autoDrive`): the stats file it as delegated. */
+	autoDrive?: boolean;
 	/**
 	 * What the turn streamed, as `foldLiveTurn()` folded its events (the live tail a client drew).
 	 * Its thinking and tool entries are written before the answer when the tab keeps them past the
@@ -487,7 +490,7 @@ export function createTurnRecorder(options: TurnRecorderOptions): TurnRecorder {
 		const stats = await statsRecorder.recordQuery({
 			sessionId: agent.id,
 			agentType: provider,
-			source: 'user',
+			source: chatTurnStatsSource(turn),
 			startTime: turn.startedAt,
 			duration: turn.endedAt - turn.startedAt,
 			projectPath: turn.scope?.projectPath ?? agent.cwd,

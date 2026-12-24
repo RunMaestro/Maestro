@@ -2,8 +2,8 @@
  * DelegationScoreCard
  *
  * The Overview's headline answer to "how much of my AI work runs without me".
- * One number - the share of all retained AI time that came from Auto Run and
- * Cue rather than from a prompt you typed and waited on - drawn on a milestone
+ * One number - the share of all retained AI time that came from Auto Run, Auto
+ * Drive and Cue rather than from a prompt you typed and waited on - drawn on a milestone
  * track at 25 / 50 / 75 / 100%.
  *
  * Two marks on one track, and they mean different things:
@@ -53,9 +53,9 @@ interface DelegationScoreCardProps {
 
 const TOOLTIP_LABEL = (
 	<span>
-		<strong>Delegated</strong> time is work that ran without you: Auto Run documents and Maestro Cue
-		pipelines. Time you spent prompting an agent and waiting on the reply is interactive, and does
-		not count.
+		<strong>Delegated</strong> time is work that ran without you: Auto Run documents, messages Auto
+		Drive sent for you, and Maestro Cue pipelines. Time you spent prompting an agent and waiting on
+		the reply is interactive, and does not count.
 		<br />
 		<br />
 		Move repeat work into an Auto Run document or a Cue trigger and this climbs. It counts every
@@ -237,7 +237,7 @@ export const DelegationScoreCard = memo(function DelegationScoreCard({
 			{/* What moves the number next */}
 			<div className="text-xs mb-3" style={{ color: theme.colors.textDim }}>
 				{!hasData ? (
-					<span>Auto Run and Cue runs are what count here.</span>
+					<span>Auto Run, Auto Drive, and Cue are what count here.</span>
 				) : next ? (
 					<span data-testid="delegation-next-milestone">
 						Next: {next}% {DELEGATION_MILESTONE_LABELS[next]}

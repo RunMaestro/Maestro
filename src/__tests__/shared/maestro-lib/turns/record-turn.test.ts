@@ -704,6 +704,13 @@ describe('turn records', () => {
 		expect(entry.sessionName).toBe('ABCD1234');
 	});
 
+	it('files a turn Auto Drive started as delegated work in usage', async () => {
+		seed();
+		const { recorder: records } = await recorder();
+		await records.recordTurn(turn({ autoDrive: true }));
+		expect(statsEvents).toMatchObject([{ source: 'auto' }]);
+	});
+
 	it('records the turn in usage with the per-turn token deltas and the agent facts', async () => {
 		seed({ parentSessionId: 'parent', sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } });
 		const { recorder: records } = await recorder();

@@ -465,6 +465,29 @@ describe('useAgentExitListener', () => {
 			expect(row).not.toHaveProperty('runOnEndpoint');
 		});
 
+		it('files a turn by who started it, not by who steered it', async () => {
+			const said = (id: string, extra = {}) => ({
+				id,
+				timestamp: 1,
+				source: 'user',
+				text: 'Go on.',
+				...extra,
+			});
+			const reply = { id: 'r', timestamp: 2, source: 'stdout', text: 'Done.' };
+			const driven = said('d', { autoDrive: true });
+
+			const rows = [];
+			for (const logs of [
+				[said('p'), reply, driven, reply],
+				[driven, said('s', { steered: true }), reply],
+				[driven, reply, said('p'), reply],
+			]) {
+				(window as any).maestro.stats.recordQuery.mockClear();
+				rows.push((await recordedRow({ logs })).source);
+			}
+			expect(rows).toEqual(['auto', 'auto', 'user']);
+		});
+
 		it('records no tier for an Auto turn no router decided', async () => {
 			const off = await recordedRow({
 				turnAuto: {

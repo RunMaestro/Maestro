@@ -58,22 +58,22 @@ The Overview tab summarizes the selected range. It shows these sections, from to
 
 **Summary Cards:** Each card covers the selected range, except the cards that show a different scope beside the label.
 
-| Card                          | What it shows                                                                                                                                                                 |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Agents** (now)              | Agents that exist now, with a breakdown by status, and how many are shown in the Left Bar versus parked in a hidden group. Terminal-only agents are not counted.              |
-| **Open Tabs** (now)           | Every tab open now (AI, file, browser, and terminal), with a breakdown by type. A note at the right of the header counts the AI tabs with replies you have not read.          |
-| **Total Queries**             | Agent turns in the range, with a sparkline.                                                                                                                                   |
-| **Queries/Agent**             | Queries per active agent. An active agent is one that ran at least one query in the range.                                                                                    |
-| **Tokens**                    | Input, output, and cache tokens from the per-turn records. When some queries have no token data, the card says how many of the queries are priced.                            |
-| **Cost** / **Est. Cost**      | API-equivalent cost of those tokens. The label changes to **Est. Cost**, and the value gets a `~`, when some of the cost is estimated from model rates.                       |
-| **Total Time**                | Total time spent on agent turns, with a sparkline.                                                                                                                            |
-| **Avg Duration**              | Average time per query.                                                                                                                                                       |
-| **Top Provider**              | The provider with the most queries, and its query count.                                                                                                                      |
-| **Current Streak** (all time) | Consecutive days with at least one query, with your best streak. It counts all recorded history, so a short range does not cut it off.                                        |
-| **Best Day**                  | The day with the most queries in the range.                                                                                                                                   |
-| **Active Days**               | Days with at least one query, out of the days in the range.                                                                                                                   |
-| **Image Annotations**         | Images you annotated in the range.                                                                                                                                            |
-| **Interactive vs Delegated**  | How the range's AI **time** divides between prompts you typed and work that ran without you (Auto Run and Cue). A split bar shows the ratio. Hidden if the split cannot load. |
+| Card                          | What it shows                                                                                                                                                                              |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Agents** (now)              | Agents that exist now, with a breakdown by status, and how many are shown in the Left Bar versus parked in a hidden group. Terminal-only agents are not counted.                           |
+| **Open Tabs** (now)           | Every tab open now (AI, file, browser, and terminal), with a breakdown by type. A note at the right of the header counts the AI tabs with replies you have not read.                       |
+| **Total Queries**             | Agent turns in the range, with a sparkline.                                                                                                                                                |
+| **Queries/Agent**             | Queries per active agent. An active agent is one that ran at least one query in the range.                                                                                                 |
+| **Tokens**                    | Input, output, and cache tokens from the per-turn records. When some queries have no token data, the card says how many of the queries are priced.                                         |
+| **Cost** / **Est. Cost**      | API-equivalent cost of those tokens. The label changes to **Est. Cost**, and the value gets a `~`, when some of the cost is estimated from model rates.                                    |
+| **Total Time**                | Total time spent on agent turns, with a sparkline.                                                                                                                                         |
+| **Avg Duration**              | Average time per query.                                                                                                                                                                    |
+| **Top Provider**              | The provider with the most queries, and its query count.                                                                                                                                   |
+| **Current Streak** (all time) | Consecutive days with at least one query, with your best streak. It counts all recorded history, so a short range does not cut it off.                                                     |
+| **Best Day**                  | The day with the most queries in the range.                                                                                                                                                |
+| **Active Days**               | Days with at least one query, out of the days in the range.                                                                                                                                |
+| **Image Annotations**         | Images you annotated in the range.                                                                                                                                                         |
+| **Interactive vs Delegated**  | How the range's AI **time** divides between prompts you typed and work that ran without you (Auto Run, Auto Drive, and Cue). A split bar shows the ratio. Hidden if the split cannot load. |
 
 <Note>
 Cue keeps its run history only for the number of days in its retention setting (14 days by default). When the range is longer, the **Interactive vs Delegated** card says that its Cue time covers only the retained days.
@@ -81,7 +81,7 @@ Cue keeps its run history only for the number of days in its retention setting (
 
 **Tokens per Second:** Average and peak token speed for input, output, and the two combined. This row reads the same data as the [Token speed](#token-speed) section on the Tokens tab. Reading that data parses every agent transcript, which can be slow the first time. So the row shows a cached result, or a button that loads it. After you load it once, Maestro remembers the choice.
 
-**Delegation Score (all time):** One number for how much of your AI work runs without you. Auto Run and Maestro Cue count as delegated. A turn you typed and waited on does not. It is a share of **time**, not of turns, because an Auto Run batch is a few long turns while an afternoon of chat is hundreds of short ones.
+**Delegation Score (all time):** One number for how much of your AI work runs without you. Auto Run, turns that Auto Drive started for you, and Maestro Cue count as delegated. A turn you typed and waited on does not. It is a share of **time**, not of turns, because an Auto Run batch is a few long turns while an afternoon of chat is hundreds of short ones.
 
 The track has milestones at 25%, 50%, 75%, and 100%:
 
@@ -91,7 +91,7 @@ The track has milestones at 25%, 50%, 75%, and 100%:
 Under the track, Maestro names the next milestone and how much more delegated time it needs. The score covers all recorded history, so the range dropdown does not change it.
 
 <Note>
-Interactive and Auto Run records are never deleted, so they go back to your install. Cue run records are deleted after the Cue retention period. So the score takes its Cue time from a lifetime Cue time counter that this deletion does not touch.
+Interactive, Auto Run, and Auto Drive records are never deleted, so they go back to your install. Auto Drive turns from before Maestro counted them as delegated stay counted as interactive. Cue run records are deleted after the Cue retention period. So the score takes its Cue time from a lifetime Cue time counter that this deletion does not touch.
 </Note>
 
 **Query Duration Percentiles:** p50, p75, p90, p95, p99, and maximum query time, with the same figures for each provider. These show the long tail that an average hides.
@@ -103,7 +103,7 @@ Interactive and Auto Run records are never deleted, so they go back to your inst
 **Query Source:** A donut that splits the range's work by source:
 
 - **Interactive** - prompts you typed
-- **Auto Run** - Auto Run document work
+- **Auto Run/Drive** - Auto Run document work, and turns that [Auto Drive](/general-usage#auto-drive) started for you
 - **Cue** - Maestro Cue runs (only when Maestro Cue is enabled)
 
 Toggle between **Queries**, **Time**, and **Tokens**. Queries and Time use the same split as the **Interactive vs Delegated** card and the Delegation Score, so the three always agree. When the range is longer than Cue's retention, the chart says that the Cue slice covers only the retained days.
@@ -127,7 +127,7 @@ Agent Overview and **Agents** answer different questions. Agent Overview shows a
 
 ### Agents
 
-The Agents tab shows one card for each agent that exists now. Deleted agents have no card. Each card shows the agent name, a live status dot, and three stats for the selected range: **Queries**, **Tabs** (AI tabs open now), and **Auto %** (the share of the agent's queries that came from Auto Run). Below the stats is a sparkline of the last 7 calendar days. Worktree agents show a dashed border, a **WT** badge, and their checked-out branch.
+The Agents tab shows one card for each agent that exists now. Deleted agents have no card. Each card shows the agent name, a live status dot, and three stats for the selected range: **Queries**, **Tabs** (AI tabs open now), and **Auto %** (the share of the agent's queries that came from Auto Run or Auto Drive). Below the stats is a sparkline of the last 7 calendar days. Worktree agents show a dashed border, a **WT** badge, and their checked-out branch.
 
 **Sorting:** The **Sort by** control orders the cards by **Queries** (the default), Name, Created, Recent, Tabs, Auto %, or Provider. Provider groups the cards one account at a time. The stat you sort on is highlighted on every card. The corner badge of a card normally shows the agent's age. Under **Recent**, it shows the time of the agent's last query, and agents with no query in the range go to the bottom.
 
@@ -153,7 +153,7 @@ The **N agents** chip on each row of the Anthropic Usage and OpenAI Usage tabs o
 - **Tokens & Cost**: total tokens, input and output, cache reads, and cost. A note shows when some queries have no token data. A separate line shows the agent's lifetime tokens and cost since it was created.
 - **Daily Activity** for every day of the range.
 - **Time per Query**: minimum, median, p95, and maximum.
-- **Query Source**: the split between your prompts and Auto Run.
+- **Query Source**: the split between your prompts and the turns that Auto Run and Auto Drive started.
 - **Auto Run**: **Runs**, **Tasks completed**, **Longest run**, and **Total run time** for the agent's Auto Runs in the range.
 - The worktree relationship (the parent of a worktree, or the number of worktrees of a parent).
 - The tab breakdown, described below.
@@ -181,7 +181,7 @@ One tile for each Left Bar group, which adds up the activity of every agent in t
 
 ![The Groups tab, with one tile per Left Bar group](./screenshots/usage-dashboard-groups.png)
 
-Each tile shows the group's emoji and name, the providers its agents use, the number of agents, an **auto** badge for the Auto Run share, and four values: **Queries**, **Time**, **Tokens**, and **Cost**. Below them is a sparkline of the last 14 calendar days.
+Each tile shows the group's emoji and name, the providers its agents use, the number of agents, an **auto** badge for the share that Auto Run and Auto Drive started, and four values: **Queries**, **Time**, **Tokens**, and **Cost**. Below them is a sparkline of the last 14 calendar days.
 
 - **Filter groups** narrows the tiles by name.
 - **Sort by** orders them by Queries (the default), Name, Time, Cost, or Agents.
@@ -349,7 +349,7 @@ How often a provider refused work (a quota limit or an overload) and [Agent Resi
 
 The Activity tab shows when and how you work over time.
 
-**Prompts:** How often you prompt your agents. A prompt is a message you sent to an agent. Auto Run is not included, which is the difference from **Queries** (every agent turn). The cards show:
+**Prompts:** How often you prompt your agents. A prompt is a message you sent to an agent. Auto Run and the messages Auto Drive sent for you are not included, which is the difference from **Queries** (every agent turn). The cards show:
 
 - **Total Prompts**, with the number of active days.
 - **Average / Day**, and the average per active day.
@@ -361,7 +361,7 @@ The Activity tab shows when and how you work over time.
 
 Below the cards are charts of prompts per day (with the range average and a 7-day rolling average), prompts by hour of day, the average for each weekday, and the full percentiles for prompts per day and time between prompts. Days are calendar days, and quiet days count as zero. Today is left out of the per-day figures because it is not complete. `maestro-cli stats` prints the same numbers, and `--json` puts them under `prompts`.
 
-**Interactive vs Delegated:** Stacked bars, one per day, that split each day into interactive work and delegated work (Auto Run and Cue). Toggle between **Time** and **Queries**. Hover over a bar to see the day's Interactive, Auto Run, and Cue values, and its delegated share. On a long range, days are grouped into equal blocks, and quiet days show as gaps. When the range is longer than Cue's retention, the older days have no Cue data, and the chart says so.
+**Interactive vs Delegated:** Stacked bars, one per day, that split each day into interactive work and delegated work (Auto Run, Auto Drive, and Cue). Toggle between **Time** and **Queries**. Hover over a bar to see the day's Interactive, Auto Run/Drive, and Cue values, and its delegated share. On a long range, days are grouped into equal blocks, and quiet days show as gaps. When the range is longer than Cue's retention, the older days have no Cue data, and the chart says so.
 
 **Auto Drive:** How often [Auto Drive](./general-usage#auto-drive) answered a finished turn for you. The cards show:
 
@@ -571,7 +571,7 @@ Every figure on the dashboard is also available from `maestro-cli`, which reads 
 | `maestro-cli stats`            | The dashboard totals for a range, including the Prompts figures                                               |
 | `maestro-cli stats-tokens`     | Token use, cost, and token speed by provider and model. `--refresh` reads changed transcripts                 |
 | `maestro-cli stats-lifetime`   | Lifetime totals (About Maestro's Global Statistics), the first-use date, and agents not counted               |
-| `maestro-cli stats-delegation` | The interactive, Auto Run, and Cue split for a range and for each day                                         |
+| `maestro-cli stats-delegation` | The interactive, Auto Run/Drive, and Cue split for a range and for each day                                   |
 | `maestro-cli stats-cue`        | The Cue tab. `--exclude-trigger <type>` works like the trigger type chips                                     |
 | `maestro-cli stats-plan-usage` | The last plan quota reading for each Claude and Codex account. `--provider claude` or `codex`                 |
 | `maestro-cli stats-agents`     | Agents Over Time: agents for each day, with created and deleted counts                                        |
@@ -600,7 +600,7 @@ When an update changes how Maestro counts tokens or cost, Maestro reads your pro
 
 Usage & Stats records this data in a local stats database:
 
-- **Query events** - Each agent turn: the agent, the provider, the source (interactive or Auto Run), the start time and duration, the project path, the AI tab, whether it ran over SSH or in a worktree, and the tokens and cost when the provider reports them.
+- **Query events** - Each agent turn: the agent, the provider, the source (interactive, or automated by Auto Run or Auto Drive), the start time and duration, the project path, the AI tab, whether it ran over SSH or in a worktree, and the tokens and cost when the provider reports them.
 - **Auto Run runs and tasks** - Each Auto Run, and each agent turn on a document in that run.
 - **Agent lifecycle** - When each agent was created and deleted.
 - **Image annotations** - When you annotate an image.

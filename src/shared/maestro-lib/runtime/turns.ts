@@ -852,6 +852,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 				writeGuard,
 				userEntryId: userEntry.id,
 				...(item.originHost ? { originHost: item.originHost } : {}),
+				...(item.overrides?.autoDrive ? { autoDrive: true } : {}),
 				...(item.overrides?.saveToHistory !== undefined
 					? { saveToHistory: item.overrides.saveToHistory }
 					: {}),
@@ -884,10 +885,12 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		originHost?: string;
 		/** The sender's save-to-History chip for this turn (`TurnOverrides.saveToHistory`). */
 		saveToHistory?: boolean;
+		/** Auto Drive wrote the message (`TurnOverrides.autoDrive`). */
+		autoDrive?: boolean;
 	}): Promise<void> {
 		const { agentId, tabId, turn, run, startedAt, expected, writeGuard, originHost } = input;
 		const { userEntryId } = input;
-		const { saveToHistory } = input;
+		const { saveToHistory, autoDrive } = input;
 		const provider = turn.settings.provider;
 		const mapper = createTurnEventMapper({
 			agentId: provider,
@@ -1035,6 +1038,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 				writeGuard: provider === 'grok' ? () => !identityFailure && writeGuard!() : undefined,
 				...(originHost ? { originHost } : {}),
 				...(saveToHistory !== undefined ? { saveToHistory } : {}),
+				...(autoDrive ? { autoDrive } : {}),
 			});
 			if (!recorded.transcript.ok && recorded.transcript.error.code !== 'not-found') {
 				logger.warn(

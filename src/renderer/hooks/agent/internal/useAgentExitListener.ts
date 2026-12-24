@@ -66,6 +66,9 @@ import { drainTurnUsage, turnUsageStatsFields } from '../../../../shared/turnUsa
 import { turnModelStatsFields, type TurnModelStatsFields } from '../../../../shared/autoTurn';
 import { getPrompt } from '../../../services/promptCache';
 import { autoDriveFinishedTurn } from '../../../services/autoDrive';
+import { chatTurnStatsSource } from '../../../../shared/autoDrive';
+import { isUserTurnStart } from '../../../../shared/maestro-lib/agents/rules';
+import type { QueryEvent } from '../../../../shared/stats-types';
 import { checkFinishedTurnForDecline } from '../../../services/declinedStep';
 import { handBackDetachedTurn } from '../../../services/detachedTurn';
 import { summarizeFinishedDelegations } from '../../../services/delegationSummary';
@@ -264,6 +267,8 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 				isRemote?: boolean;
 				/** Where the turn ran and what Auto chose, as frozen on the tab at send. */
 				modelStats?: TurnModelStatsFields;
+				/** Who the stats say started the turn. A message steered into it did not. */
+				statsSource: QueryEvent['source'];
 				/** The turn ended in an agent error (raised before this exit): it did not complete. */
 				endedOnError?: boolean;
 			} | null = null;
@@ -396,6 +401,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 							runOn: completedTab?.turnRunOnSource,
 							auto: completedTab?.turnAuto,
 						}),
+						statsSource: chatTurnStatsSource([...logs].reverse().find(isUserTurnStart)),
 						// onAgentError lands before the exit and stamps the tab. An error from
 						// before this turn began (a stale stamp a queued send did not clear) is
 						// not this turn's outcome.
@@ -838,7 +844,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 					.recordQuery({
 						sessionId: sessionIdForStats,
 						agentType: toastData.agentType,
-						source: isAutoRunQuery ? 'auto' : 'user',
+						source: isAutoRunQuery ? 'auto' : toastData.statsSource,
 						startTime: toastData.startTime,
 						duration: toastData.duration,
 						projectPath: toastData.projectPath,

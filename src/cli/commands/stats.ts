@@ -6,7 +6,7 @@
 //   maestro-cli stats-tokens [--range <r>] [--json]      -> Tokens tab: totals + speed
 //   maestro-cli stats-lifetime [--json]                  -> About's Global Statistics
 //   maestro-cli stats-indexing [--wait] [--json]         -> progress of a usage-data scan
-//   maestro-cli stats-delegation [--range <r>] [--json]  -> interactive vs Auto Run vs Cue
+//   maestro-cli stats-delegation [--range <r>] [--json]  -> interactive vs Auto Run/Drive vs Cue
 //   maestro-cli stats-cue [--range <r>] [--json]         -> Cue tab statistics
 //   maestro-cli stats-plan-usage [--json]                -> Anthropic / OpenAI plan usage
 //   maestro-cli stats-agents [--range <r>] [--json]      -> Agents Over Time
@@ -20,6 +20,7 @@
 import { withMaestroClient } from '../services/maestro-client';
 import { ExitCode, exitCodeForError } from '../exit-codes';
 import { formatModelUsage } from '../output/formatter';
+import { AUTO_SLICE_LABEL } from '../../shared/delegation';
 import type { ModelUsage } from '../../shared/local-models/model-usage';
 import { isStatsTimeRange, STATS_TIME_RANGES, type StatsTimeRange } from '../../shared/stats-types';
 import {
@@ -643,7 +644,7 @@ function printAggregationSummary(range: string, data: StatsAggregation): void {
 
 /**
  * The Usage Dashboard's Prompts section: interactive turns only (Auto Run
- * excluded), calendar-day window. Per-day figures leave out today.
+ * and Auto Drive excluded), calendar-day window. Per-day figures leave out today.
  */
 function promptCadenceLines(p: PromptCadence): string[] {
 	const rate = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
@@ -793,7 +794,7 @@ function windowLine(window: { startYmd: string; endYmd: string }): string {
 
 /**
  * `maestro-cli stats-delegation` - the Overview delegation score and the
- * Activity tab's delegation trend: interactive turns vs Auto Run tasks vs Cue
+ * Activity tab's delegation trend: interactive vs Auto Run/Drive turns vs Cue
  * runs, for the range and per day.
  */
 export async function statsDelegation(options: RangeOptions): Promise<void> {
@@ -807,7 +808,7 @@ export async function statsDelegation(options: RangeOptions): Promise<void> {
 				`Delegation (${range}, ${windowLine(data.window)})`,
 				`  Delegated:       ${Math.round(data.percent)}% of tracked time`,
 				`  Interactive:     ${formatCount(totals.interactive.count)} turns, ${formatDurationHuman(totals.interactive.durationMs)}`,
-				`  Auto Run:        ${formatCount(totals.autoRun.count)} tasks, ${formatDurationHuman(totals.autoRun.durationMs)}`,
+				`  ${`${AUTO_SLICE_LABEL}:`.padEnd(17)}${formatCount(totals.autoRun.count)} turns, ${formatDurationHuman(totals.autoRun.durationMs)}`,
 				`  Cue:             ${formatCount(totals.cue.count)} runs, ${formatDurationHuman(totals.cue.durationMs)}`,
 			];
 			const active = data.byDay.filter(
@@ -817,7 +818,7 @@ export async function statsDelegation(options: RangeOptions): Promise<void> {
 				lines.push('  By day (days with activity):');
 				for (const day of active) {
 					lines.push(
-						`    ${formatCalendarDay(day.date)}: ${day.interactive.count} interactive / ${day.autoRun.count} Auto Run / ${day.cue.count} Cue`
+						`    ${formatCalendarDay(day.date)}: ${day.interactive.count} interactive, ${day.autoRun.count} ${AUTO_SLICE_LABEL}, ${day.cue.count} Cue`
 					);
 				}
 			}
