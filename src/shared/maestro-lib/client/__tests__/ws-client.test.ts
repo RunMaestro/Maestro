@@ -3464,6 +3464,12 @@ describe('createWsMaestroClient', () => {
 			expect(bridge.sent('group_chat_workflow')).toEqual([
 				expect.objectContaining({ chatId: CHAT, action: 'approve' }),
 			]);
+			const edit = { op: 'remove', stageId: 'a' };
+			await client.groupChats.workflow(CHAT, 'edit-stage', edit);
+			expect(bridge.sent('group_chat_workflow').at(-1)).toMatchObject({
+				action: 'edit-stage',
+				edit,
+			});
 			setFail('group_chat_workflow', { error: 'Nothing to cancel.' });
 			expect(await client.groupChats.workflow(CHAT, 'cancel')).toMatchObject({
 				ok: false,

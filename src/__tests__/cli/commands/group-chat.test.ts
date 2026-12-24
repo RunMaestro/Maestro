@@ -30,6 +30,7 @@ import {
 	groupChatStatus,
 	groupChatStop,
 	groupChatWorkflow,
+	groupChatStage,
 	formatWorkflowRun,
 	groupChatArchive,
 	groupChatUnread,
@@ -641,6 +642,68 @@ describe('group-chat commands', () => {
 				'process.exit'
 			);
 			expect(withMaestroClient).not.toHaveBeenCalled();
+		});
+
+		describe('stage', () => {
+			const openBridge = (edited: unknown = run) =>
+				mockBridge({
+					get_group_chats: { type: 'group_chats_list', chats: [chat('abc123', 'Release')] },
+					group_chat_workflow: { type: 'group_chat_workflow_result', success: true, run: edited },
+				});
+
+			it('prints one stage in full, by number, without editing', async () => {
+				const { sent } = openBridge();
+				await groupChatStage('Release', '1', {});
+				expect(sent).toHaveLength(2);
+				expect(sent[1]).toMatchObject({ action: 'show' });
+				expect(spies.consoleSpy).toHaveBeenCalledWith(
+					'1. Review [running] (id: a)\nAgents: @Alice (serial)\nInstruction: Review'
+				);
+			});
+
+			it.each([
+				[
+					{ name: 'Ship', expects: '' },
+					{ op: 'update', changes: { name: 'Ship', expects: null } },
+				],
+				[{ agent: ['Bob'] }, { op: 'update', changes: { agents: ['Bob'], autoRun: null } }],
+				[{ move: '1' }, { op: 'move', index: 0 }],
+				[{ remove: true }, { op: 'remove' }],
+			])('sends %j as an edit of the plan it read', async (options, edit) => {
+				const { sent } = openBridge();
+				await groupChatStage('Release', 'publish', options);
+				expect(sent[2]).toMatchObject({
+					action: 'edit-stage',
+					edit: { ...edit, runId: 'run-1', stageId: 'b' },
+				});
+			});
+
+			it('adds a stage at a position', async () => {
+				const { sent } = openBridge();
+				await groupChatStage('Release', undefined, {
+					add: true,
+					at: '2',
+					name: 'Test',
+					agent: ['Alice'],
+					instruction: 'Test it',
+				});
+				expect(sent[2]).toMatchObject({
+					edit: { op: 'add', index: 1, stage: { name: 'Test', instruction: 'Test it' } },
+				});
+			});
+
+			it.each([
+				['2', { remove: true, move: '1' }],
+				['2', { remove: true, name: 'X' }],
+				['2', { add: true, name: 'X' }],
+				['2', { move: '0' }],
+				['2', { mode: 'sideways' }],
+				['2', { agent: ['Bob'], autoRun: 'Bob' }],
+				[undefined, { name: 'X' }],
+			])('refuses stage %s with %j before it connects', async (stage, options) => {
+				await expect(groupChatStage('Release', stage, options)).rejects.toThrow('process.exit');
+				expect(withMaestroClient).not.toHaveBeenCalled();
+			});
 		});
 
 		it('formats each stage with its status and assignees', () => {

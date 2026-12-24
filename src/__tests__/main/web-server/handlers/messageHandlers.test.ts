@@ -2861,7 +2861,19 @@ describe('WebSocketMessageHandler', () => {
 					run,
 					requestId: 'req-w1',
 				});
-				expect(callbacks.groupChatWorkflow).toHaveBeenCalledWith('chat-1', 'approve');
+				expect(callbacks.groupChatWorkflow).toHaveBeenCalledWith('chat-1', 'approve', undefined);
+			});
+
+			it('passes a stage edit through', async () => {
+				const edit = { op: 'remove', stageId: 'a' };
+				await sendAndAwaitReply({
+					type: 'group_chat_workflow',
+					chatId: 'chat-1',
+					action: 'edit-stage',
+					edit,
+					requestId: 'req-w4',
+				});
+				expect(callbacks.groupChatWorkflow).toHaveBeenCalledWith('chat-1', 'edit-stage', edit);
 			});
 
 			it('answers a refusal as a result with its reason', async () => {

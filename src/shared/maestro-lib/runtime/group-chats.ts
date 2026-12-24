@@ -659,7 +659,7 @@ export function createRuntimeGroupChats(options: RuntimeGroupChatsOptions): Runt
 			}
 		},
 
-		workflow: async (chatId, action) => {
+		workflow: async (chatId, action, edit) => {
 			const method: ClientMethod = 'groupChats.workflow';
 			if (!(await store.loadGroupChat(chatId).catch(() => null))) {
 				return fail(method, 'not-found', `No group chat ${chatId}.`);
@@ -670,6 +670,7 @@ export function createRuntimeGroupChats(options: RuntimeGroupChatsOptions): Runt
 						getRun: (id) => engine.getWorkflowRun(id),
 						cancel: (id) => engine.cancelWorkflow(id),
 						dismiss: (id) => engine.dismissWorkflow(id),
+						editStage: (id, change) => engine.editWorkflowStage(id, change),
 						// The approval is a message like any other: refused while the chat works.
 						sendApproval: async (id, message) => {
 							const sent = await api.send(id, message);
@@ -677,7 +678,8 @@ export function createRuntimeGroupChats(options: RuntimeGroupChatsOptions): Runt
 						},
 					},
 					chatId,
-					action
+					action,
+					edit
 				);
 				return result.ok ? ok(result.run) : fail(method, 'rejected', result.error);
 			} catch (error) {

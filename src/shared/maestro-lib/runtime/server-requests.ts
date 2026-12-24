@@ -14,7 +14,10 @@
  */
 
 import { HEADLESS_GROUP_CHAT_NO_QUEUE_DETAIL } from '../../groupChatSteering';
-import { isGroupChatWorkflowAction } from '../../group-chat-workflow-types';
+import {
+	GROUP_CHAT_WORKFLOW_ACTION_ERROR,
+	isGroupChatWorkflowAction,
+} from '../../group-chat-workflow-types';
 import type { AgentRecord } from '../store/records';
 import {
 	parseWireAgentName,
@@ -1184,14 +1187,11 @@ export function createRequestHandler(
 			case 'group_chat_workflow': {
 				const action = message.action ?? 'show';
 				if (!isGroupChatWorkflowAction(action)) {
-					return refusal(
-						'group_chat_workflow_result',
-						'action must be show, approve, cancel, or dismiss'
-					);
+					return refusal('group_chat_workflow_result', GROUP_CHAT_WORKFLOW_ACTION_ERROR);
 				}
 				return outcome(
 					'group_chat_workflow_result',
-					await client.groupChats.workflow(str(message.chatId) ?? '', action),
+					await client.groupChats.workflow(str(message.chatId) ?? '', action, message.edit),
 					(run) => ({ run, action })
 				);
 			}

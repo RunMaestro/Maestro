@@ -35,6 +35,8 @@ import {
 	stripWorkflowPlanBlock,
 } from './plan';
 import { buildCurrentStageContext, buildPlanContextBlock } from './prompt-context';
+import { applyStageEdit } from './stage-edit';
+import type { WorkflowEditResult } from './actions';
 import {
 	abortRun,
 	approveRun,
@@ -245,6 +247,24 @@ export function createGroupChatWorkflows(options: GroupChatWorkflowsOptions) {
 		return dismissed;
 	}
 
+	/**
+	 * Change a stage that has not started. The moderator reads the plan from the run on every
+	 * turn, so the change holds from the next one; the chat gets a line that says what changed.
+	 */
+	async function editStage(chat: GroupChat, edit: unknown): Promise<WorkflowEditResult> {
+		const run = await get(chat.id);
+		if (!run) return { error: 'This chat has no workflow plan.' };
+		const outcome = applyStageEdit(
+			run,
+			edit,
+			chat.participants.map((participant) => participant.name)
+		);
+		if ('error' in outcome || outcome.summary === null) return outcome;
+		await put(chat.id, outcome.run);
+		await announce(chat, outcome.summary);
+		return { run: outcome.run };
+	}
+
 	/** Fail the running stage: a turn timed out, or the moderator said so. */
 	async function failRunningStage(chat: GroupChat, reason: string): Promise<boolean> {
 		const run = await get(chat.id);
@@ -294,7 +314,13 @@ export function createGroupChatWorkflows(options: GroupChatWorkflowsOptions) {
 			return { kind: 'settle' };
 		}
 
-		const advanced = completeStage(run, {
+		// Posting the prose took a moment, and the user may have edited a later stage in it:
+		// advance the run as it is now, not the copy read before.
+		const latest = await get(chat.id);
+		if (latest?.status !== 'running' || latest.plan.runId !== run.plan.runId) {
+			return { kind: 'settle' };
+		}
+		const advanced = completeStage(latest, {
 			stageId: stage.id,
 			stageName: stage.name,
 			summary: directive.body,
@@ -303,7 +329,7 @@ export function createGroupChatWorkflows(options: GroupChatWorkflowsOptions) {
 		await put(chat.id, advanced);
 		await store.addGroupChatHistoryEntry(chat.id, {
 			timestamp: Date.now(),
-			summary: `Stage ${run.currentStageIndex + 1} of ${run.plan.stages.length} complete: ${stage.name}.`,
+			summary: `Stage ${run.currentStageIndex + 1} of ${latest.plan.stages.length} complete: ${stage.name}.`,
 			participantName: 'Moderator',
 			participantColor: '#808080',
 			type: 'synthesis',
@@ -313,14 +339,14 @@ export function createGroupChatWorkflows(options: GroupChatWorkflowsOptions) {
 			await dropArtifacts(chat.id, advanced);
 			await announce(
 				chat,
-				`Workflow complete: all ${run.plan.stages.length} stages finished.${directive.body ? `\n\n${directive.body}` : ''}`
+				`Workflow complete: all ${latest.plan.stages.length} stages finished.${directive.body ? `\n\n${directive.body}` : ''}`
 			);
 			return { kind: 'settle' };
 		}
 		const next = advanced.plan.stages[advanced.currentStageIndex];
 		await announce(
 			chat,
-			`Stage ${run.currentStageIndex + 1} of ${run.plan.stages.length} complete: ${stage.name}. Starting ${stageLabel(advanced, next)}.`
+			`Stage ${run.currentStageIndex + 1} of ${latest.plan.stages.length} complete: ${stage.name}. Starting ${stageLabel(advanced, next)}.`
 		);
 		return { kind: 'next-stage' };
 	}
@@ -514,6 +540,7 @@ export function createGroupChatWorkflows(options: GroupChatWorkflowsOptions) {
 		failRunningStage,
 		cancel,
 		dismiss,
+		editStage,
 		promptSection,
 		projectHistory,
 		noteParticipantRemoved,

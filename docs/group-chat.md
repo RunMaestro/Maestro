@@ -234,9 +234,16 @@ list of stages, each with its agents. Nothing runs until you approve it.
 
 - **Start** the plan with the **Start** button on the strip above the composer,
   or type `go`.
-- **Change** it by telling the moderator what to change. It answers with a
-  revised plan, which again waits for you.
+- **Change** it yourself: click the plan's title on the strip to open its stages,
+  then edit, move, remove, or add one. Or tell the moderator what to change; it
+  answers with a revised plan, which again waits for you.
 - **Drop** it with **Discard**, or type `cancel`.
+
+Click the strip's title at any time to read every stage in full: its agents, its
+instruction, its expected output, and its result once it finishes. While the
+workflow runs you can still change the stages that have not started. A stage that
+is running or finished is fixed; to redirect the running one, message the
+moderator. Each change is noted in the chat.
 
 Once started, the stages run one at a time. The moderator engages only the
 current stage's agents, and the strip shows which stage is running. When a
@@ -255,4 +262,12 @@ cancel it.
 
 From the CLI, `maestro-cli group-chat workflow <chat>` shows the plan and its
 stages, `--approve` starts it, `--cancel` ends it, and `--dismiss` hides a
-finished run's strip.
+finished run's strip. `maestro-cli group-chat stage <chat> [stage]` prints the
+stages in full, and changes one that has not started:
+
+```bash
+maestro-cli group-chat stage "Release" 3                          # read stage 3
+maestro-cli group-chat stage "Release" 3 --instruction "Run the full suite"
+maestro-cli group-chat stage "Release" 3 --move 2
+maestro-cli group-chat stage "Release" --add --name "Publish" --agent Carol --instruction "Publish it"
+```

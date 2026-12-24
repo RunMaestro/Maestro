@@ -1043,6 +1043,26 @@ Show a group chat's staged workflow run; --approve starts its plan, --cancel end
 | `--dismiss` | Dismiss a finished (complete or failed) run's banner in the chat | -       |
 | `--json`    | Output as JSON (for scripting)                                   | -       |
 
+## `maestro-cli group-chat stage <chat> [stage]`
+
+Show a workflow's stages in full (or one: its number, ID, or name), or change a stage that has not started
+
+| Option                      | Description                                                          | Default |
+| --------------------------- | -------------------------------------------------------------------- | ------- |
+| `--name <text>`             | Rename the stage                                                     | -       |
+| `--agent <name>`            | Give the stage to this participant (repeatable; replaces its agents) | -       |
+| `--mode <mode>`             | How several agents work: serial or parallel                          | -       |
+| `--instruction <text>`      | What the agents do in the stage                                      | -       |
+| `--instruction-file <path>` | Read the instruction from a file                                     | -       |
+| `--expects <text>`          | What the stage hands to the next one (empty clears it)               | -       |
+| `--auto-run <agent>`        | Start this participant's Auto Run in the stage (replaces its agents) | -       |
+| `--auto-run-file <file>`    | With --auto-run: the document to run                                 | -       |
+| `--add`                     | Add a stage with the fields above (at the end, or --at)              | -       |
+| `--at <number>`             | With --add: the place of the new stage in the plan                   | -       |
+| `--move <number>`           | Move the stage to this place in the plan                             | -       |
+| `--remove`                  | Remove the stage                                                     | -       |
+| `--json`                    | Output as JSON (for scripting)                                       | -       |
+
 ## `maestro-cli group-chat add <chat> <agent>`
 
 Add an agent (ID, ID prefix, or name) to a group chat without an @mention; linked by ID

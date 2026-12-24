@@ -1138,12 +1138,14 @@ export interface GroupChatsApi {
 	stop(chatId: string): Promise<ClientResult<void>>;
 	/**
 	 * The chat's staged workflow run (null: none): read it, approve its plan (the
-	 * moderator is sent `go`, so the chat must be idle), or cancel it. A plan that
-	 * is not waiting, or no run to cancel, is `rejected`.
+	 * moderator is sent `go`, so the chat must be idle), cancel it, or change a stage
+	 * that has not started (`edit-stage`, with `edit` a `GroupChatWorkflowStageEdit`).
+	 * A plan that is not waiting, no run to cancel, or a stage that started is `rejected`.
 	 */
 	workflow(
 		chatId: string,
-		action: GroupChatWorkflowAction
+		action: GroupChatWorkflowAction,
+		edit?: unknown
 	): Promise<ClientResult<GroupChatWorkflowRun | null>>;
 	/** GC-1. The desktop's Left Bar reads the new name after its next load (gap G15). */
 	rename(chatId: string, name: string): Promise<ClientResult<void>>;

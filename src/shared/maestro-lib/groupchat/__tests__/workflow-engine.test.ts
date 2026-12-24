@@ -200,6 +200,54 @@ describe('staged workflows in the group chat engine', () => {
 		expect(log.at(-1)?.content).toContain('Workflow complete: all 2 stages finished.');
 	});
 
+	it('gives the moderator an edited stage when it starts, saves it, and says so in the chat', async () => {
+		const chat = await approvedChat();
+		const edited = await h.engine.editWorkflowStage(chat.id, {
+			op: 'update',
+			stageId: 'integrate',
+			changes: { instruction: 'Rebase, then merge' },
+		});
+		expect('error' in edited).toBe(false);
+		expect((await h.store.loadWorkflowRun(chat.id))?.plan.stages[1].instruction).toBe(
+			'Rebase, then merge'
+		);
+		expect(h.runs.at(-1)?.plan.stages[1].instruction).toBe('Rebase, then merge');
+		const log = await readLog(chat.logPath);
+		expect(log.at(-1)).toMatchObject({
+			from: 'system',
+			content: expect.stringContaining('stage 2, Integrate (instruction)'),
+		});
+
+		await moderatorSays('@Alice please review the change');
+		await participantSays('Alice', 'Fine.');
+		await moderatorSays('!stage-complete\nReviewed.');
+		// The history below still quotes the plan as it was proposed; the workflow state must not.
+		const [workflowState, history] = lastModeratorPrompt().split('## Recent Chat History');
+		expect(history).toBeDefined();
+		expect(workflowState).toContain('Instruction: Rebase, then merge');
+		expect(workflowState).not.toContain('Merge the change');
+	});
+
+	it('keeps an edit that lands while the moderator closes the stage before', async () => {
+		const chat = await approvedChat();
+		await moderatorSays('@Alice please review the change');
+		await participantSays('Alice', 'Fine.');
+		const closing = moderatorSays('!stage-complete\nReviewed.');
+		const edited = await h.engine.editWorkflowStage(chat.id, {
+			op: 'add',
+			stage: { name: 'Announce', agents: ['Alice'], instruction: 'Tell everyone' },
+		});
+		await closing;
+		expect('error' in edited).toBe(false);
+		const run = await h.engine.getWorkflowRun(chat.id);
+		expect(run?.plan.stages.map((stage) => stage.name)).toEqual([
+			'Review',
+			'Integrate',
+			'Announce',
+		]);
+		expect(run?.currentStageIndex).toBe(1);
+	});
+
 	it('saves a long stage reply to a file and hands the next stage its path', async () => {
 		const chat = await approvedChat();
 		await moderatorSays('@Alice please review the change');

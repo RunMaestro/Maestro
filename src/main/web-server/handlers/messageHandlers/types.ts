@@ -484,7 +484,8 @@ export interface MessageHandlerCallbacks {
 	) => Promise<{ outcome: GroupChatQueueEditOutcome }>;
 	groupChatWorkflow?: (
 		chatId: string,
-		action: GroupChatWorkflowAction
+		action: GroupChatWorkflowAction,
+		edit?: unknown
 	) => Promise<GroupChatWorkflowActionResult>;
 	tabContextOp: TabContextOpCallback;
 	createGist: (
