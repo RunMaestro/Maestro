@@ -40,8 +40,8 @@ export interface CueFileWatcherConfig {
 	 * Optional gate: when this returns `false`, debounced events are dropped
 	 * instead of dispatched. The chokidar watcher itself stays subscribed
 	 * (OS file-watch is nearly free) - only the downstream emit + filter +
-	 * dispatch is skipped. Used by the visibility-aware pause; see
-	 * CLAUDE-PERFORMANCE.md§"Visibility-Aware Operations". Defaults to
+	 * dispatch is skipped, and a dropped event never comes back. The
+	 * `file.changed` trigger source does not pass it. Defaults to
 	 * always-active when omitted.
 	 */
 	isActive?: () => boolean;
@@ -300,9 +300,8 @@ export function createCueFileWatcher(config: CueFileWatcherConfig): () => void {
 			setTimeout(() => {
 				debounceTimers.delete(filePath);
 
-				// Visibility-aware pause: drop the event when inactive. We don't
-				// queue it for later - file changes that happened while hidden
-				// can be re-discovered on resume via re-scan paths.
+				// Optional pause: the event is dropped for good. Nothing scans for
+				// it again on resume, so no Cue trigger source passes this gate.
 				if (!isActive()) return;
 
 				// Self-edit loop guard (F-05): suppress file events triggered during

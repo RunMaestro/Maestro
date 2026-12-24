@@ -319,7 +319,7 @@ All entry surfaces (Desktop IPC, `maestro-cli`, WebSocket bridge, standalone eng
 | `cue:getFleetHourRuns`    | What ran in one window of the fleet chart                            |
 | `cue:enable`              | Start the Cue engine                                                 |
 | `cue:disable`             | Stop the Cue engine                                                  |
-| `cue:setActive`           | Visibility-aware pause/resume for background scanners                |
+| `cue:setActive`           | Records window visibility; no trigger source is paused by it         |
 | `cue:stopRun`             | Stop a specific running execution                                    |
 | `cue:stopAll`             | Stop all running executions                                          |
 | `cue:triggerSubscription` | Manual "Run Now" by name                                             |

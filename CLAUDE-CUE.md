@@ -425,7 +425,7 @@ Hot-path callers (`recordTriggerFired`, `recordRunCompleted`) MUST be non-throwi
 - `backup/cue-backup-manager.ts` - zip snapshots and restore of every workspace's `cue.yaml` plus `.maestro/prompts/*.md`.
 - `cue-pipeline-rename.ts` - renames a pipeline across every participating `cue.yaml`.
 - `cue-cleanup-service.ts` - heartbeat-driven sweep of stale fan-in trackers and `time.scheduled` dedup keys.
-- `cue-active-state.ts` - pauses scanners while the renderer is hidden (`cue:setActive` IPC).
+- `cue-active-state.ts` - the renderer's visibility flag (`cue:setActive` IPC). No trigger source reads it: a trigger skipped while the window is hidden is lost, so `task.pending` (#1164), `file.changed` and `github.*` all keep running.
 - `cue-first-party.ts` - first-party plugin supervisor hooks; the engine emits `cue.runStarted` / `cue.runFinished` plugin events.
 - `src/shared/maestro-lib/launch/agent-binary.ts` (`resolveAgentBinary()`) - which binary a prompt run executes (same precedence as a tab spawn; shared with the CLI and group chat).
 - `cue-metrics.ts`, `cue-query-service.ts`, `cue-yaml-write.ts`, `config/cue-yaml-lock.ts`, `pipeline-layout-store.ts`, `pipeline-layout-mutations.ts` - in-process counters, read-side query projections, shared atomic `cue.yaml` writers + per-root write lock, and the editor's persisted canvas layout plus its CLI mutations.

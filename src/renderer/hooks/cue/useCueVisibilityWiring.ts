@@ -2,8 +2,8 @@
  * useCueVisibilityWiring.ts
  *
  * Forwards the renderer's visibilitychange events to the main-process Cue
- * scanner subsystem so it can pause expensive background work (file walks,
- * gh CLI fetches, file-event dispatch) while the app is hidden.
+ * subsystem (`src/main/cue/cue-active-state.ts`). No trigger source is paused
+ * by it: a trigger skipped while the app is hidden is lost.
  *
  * Mounts once in App.tsx, gated on the `maestroCue` Encore flag. The hook is
  * fire-and-forget: failures to invoke `cue:setActive` are logged at debug
