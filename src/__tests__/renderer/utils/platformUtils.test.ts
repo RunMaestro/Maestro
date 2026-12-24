@@ -7,6 +7,7 @@ import {
 	isWindowsPlatform,
 	isMacOSPlatform,
 	isLinuxPlatform,
+	isWebKitEngine,
 } from '../../../renderer/utils/platformUtils';
 
 describe('platformUtils', () => {
@@ -122,6 +123,40 @@ describe('platformUtils', () => {
 		it('returns "Open in Finder" for unknown platforms', () => {
 			expect(getOpenInLabel('freebsd')).toBe('Open in Finder');
 			expect(getOpenInLabel('')).toBe('Open in Finder');
+		});
+	});
+
+	describe('isWebKitEngine', () => {
+		const IPHONE =
+			'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko)';
+
+		it.each([
+			['iPhone Safari', `${IPHONE} Version/26.0 Mobile/15E148 Safari/604.1`],
+			['an iPhone home-screen app', `${IPHONE} Mobile/15E148`],
+			['Chrome on iPhone', `${IPHONE} CriOS/153.0.0.0 Mobile/15E148 Safari/604.1`],
+			[
+				'desktop Safari',
+				'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3 Safari/605.1.15',
+			],
+		])('is true for %s', (_name, userAgent) => {
+			expect(isWebKitEngine(userAgent)).toBe(true);
+		});
+
+		it.each([
+			[
+				'Electron',
+				'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Maestro/1.0.7 Chrome/142.0.0.0 Electron/39.0.0 Safari/537.36',
+			],
+			[
+				'Chrome on Android',
+				'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Mobile Safari/537.36',
+			],
+			[
+				'Firefox',
+				'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:150.0) Gecko/20100101 Firefox/150.0',
+			],
+		])('is false for %s', (_name, userAgent) => {
+			expect(isWebKitEngine(userAgent)).toBe(false);
 		});
 	});
 });
