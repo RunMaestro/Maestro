@@ -535,18 +535,22 @@ export async function buildSshCommandWithStdin(
 		remoteOptions.images.length > 0 &&
 		(remoteOptions.imageArgs || remoteOptions.imagePromptBuilder)
 	) {
-		const timestamp = Date.now();
+		// The folder is shared with every account on the remote, so the names cannot be guessed.
+		const batch = randomUUID();
 		for (let i = 0; i < remoteOptions.images.length; i++) {
 			const parsed = parseDataUrl(remoteOptions.images[i]);
 			if (!parsed) continue;
 			const ext = parsed.mediaType.split('/')[1] || 'png';
-			const remoteTempPath = `/tmp/maestro-image-${timestamp}-${i}.${ext}`;
+			const remoteTempPath = `/tmp/maestro-image-${batch}-${i}.${ext}`;
 			allRemoteTempPaths.push(remoteTempPath);
 			// Use heredoc + base64 decode to create the file on the remote host
 			// Heredoc avoids shell argument length limits for large images
-			// Base64 alphabet (A-Za-z0-9+/=) is safe in heredocs
-			scriptLines.push(`base64 -d > ${shellEscape(remoteTempPath)} <<'MAESTRO_IMG_${i}_EOF'`);
-			scriptLines.push(parsed.base64);
+			// Only the base64 alphabet (A-Za-z0-9+/=) goes in, so no line of it can be the end mark.
+			// The file is the user's alone, and noclobber refuses one that is already there.
+			scriptLines.push(
+				`(umask 077; set -C; base64 -d > ${shellEscape(remoteTempPath)}) <<'MAESTRO_IMG_${i}_EOF'`
+			);
+			scriptLines.push(parsed.base64.replace(/[^A-Za-z0-9+/=]+/g, ''));
 			scriptLines.push(`MAESTRO_IMG_${i}_EOF`);
 			if (remoteOptions.imagePromptBuilder || remoteOptions.imageResumeMode === 'prompt-embed') {
 				// Resume mode: collect paths for prompt embedding instead of CLI args
@@ -605,12 +609,16 @@ export async function buildSshCommandWithStdin(
 	const remoteCommandLine = cmdParts.join(' ');
 
 	// When remote temp files exist, don't use exec (which replaces the shell) so that
-	// cleanup commands can run after the agent exits. When no temp files, use exec for
+	// cleanup commands can run after the agent exits. Bash reads the script a line at a time, and what
+	// follows this line is the prompt, so the SAME line ends the shell: otherwise bash would run what the
+	// agent left unread. It ends with the agent's status, not that of `rm`. When no temp files, use exec for
 	// a cleaner process tree. When stdinInput is provided, the prompt will be appended
 	// after the script and passed through to the command via stdin inheritance.
 	if (allRemoteTempPaths.length > 0) {
 		const rmPaths = allRemoteTempPaths.map((p) => shellEscape(p)).join(' ');
-		scriptLines.push(`${cmdParts.join(' ')}; rm -f ${rmPaths}`);
+		scriptLines.push(
+			`${cmdParts.join(' ')}; __maestro_status=$?; rm -f ${rmPaths}; exit "$__maestro_status"`
+		);
 	} else {
 		scriptLines.push(`exec ${cmdParts.join(' ')}`);
 	}
