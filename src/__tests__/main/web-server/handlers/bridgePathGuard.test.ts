@@ -385,6 +385,7 @@ describe('credential stores in the data folder', () => {
 
 	it.each([
 		'web-users.json',
+		'prompt-links.json',
 		'lite-paired-devices.json',
 		'lite-device-credentials.json',
 		'lite-profiles.json',
@@ -398,6 +399,57 @@ describe('credential stores in the data folder', () => {
 	])('refuses to read or write %s', async (name) => {
 		expect(await refused('fs:readFile', [inData(name)])).toBe(true);
 		expect(await refused('fs:writeFile', [inData(name), '{}'])).toBe(true);
+	});
+
+	it.skipIf(process.platform === 'win32')(
+		'follows a link before the `..` after it, as the file system does',
+		async () => {
+			fs.mkdirSync(inData('project'));
+			fs.writeFileSync(inData('web-users.json'), 'users');
+			const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-guard-link-'));
+			try {
+				fs.symlinkSync(inData('project'), path.join(elsewhere, 'link'));
+				const through = `${elsewhere}/link/../web-users.json`;
+				expect(fs.readFileSync(through, 'utf8')).toBe('users');
+				expect(await refused('fs:readFile', [through])).toBe(true);
+				// One that is not there yet, and the whole folder.
+				expect(await refused('fs:writeFile', [`${elsewhere}/link/../system-one.json`, ''])).toBe(
+					true
+				);
+				expect(await refused('fs:delete', [`${elsewhere}/link/..`])).toBe(true);
+				expect(await refused('fs:readFile', [`${elsewhere}/link/../notes.md`])).toBe(false);
+			} finally {
+				fs.rmSync(elsewhere, { recursive: true, force: true });
+			}
+		}
+	);
+
+	it('refuses a store named apart from its folder, or inside an option', async () => {
+		expect(await refused('git:showFile', [userData, 'HEAD', 'web-users.json'])).toBe(true);
+		expect(await refused('git:stage', [userData, ['notes.md', 'web-users.json']])).toBe(true);
+		expect(await refused('git:stage', [inData('project'), ['../web-users.json']])).toBe(true);
+		const relative = path.relative(process.cwd(), userData);
+		expect(await refused('any:read', [relative, 'web-users.json'])).toBe(true);
+		expect(await refused('any:read', [`${relative}/Partitions/..`, 'web-users.json'])).toBe(true);
+		expect(await refused('any:read', ['/repo', `--output=${inData('web-users.json')}`])).toBe(true);
+		expect(await refused('git:stage', [inData('project'), ['web-users.json']])).toBe(false);
+		expect(await refused('any:read', ['/repo', '--stat=80'])).toBe(false);
+	});
+
+	it('refuses any call whose arguments are too large or too deep to scan', async () => {
+		const many = Array.from({ length: 20001 }, (_, i) => `f${i}`);
+		expect(await refused('any:read', [{ padding: many, path: inData('web-users.json') }])).toBe(
+			true
+		);
+		expect(
+			await refused('any:read', [{ padding: many.slice(0, 3000), path: inData('web-users.json') }])
+		).toBe(true);
+		let deep: unknown = inData('web-users.json');
+		for (let i = 0; i < 10; i++) deep = [deep];
+		expect(await refused('any:read', [deep])).toBe(true);
+		for (let i = 0; i < 30; i++) deep = [deep];
+		expect(await refused('any:read', [deep])).toBe(true);
+		expect(await refused('fs:deleteMany', [many.slice(0, 3000)])).toBe(false);
 	});
 
 	it('refuses the temporary and backup copies a store leaves beside it', async () => {

@@ -1717,6 +1717,12 @@ describe('bridge.invoke and bridge.send refuse the same calls', () => {
 			args: ['webAuthToken', 'x'],
 		},
 		{ name: 'a channel that is not offered', channel: 'updates:rollback', args: [] },
+		{
+			name: 'a new Storage Location, which copies the stores there',
+			channel: 'sync:setCustomPath',
+			args: ['/tmp/x'],
+		},
+		{ name: 'the default Storage Location', channel: 'sync:setCustomPath', args: [null] },
 	];
 
 	it.each(cases)('$name', async ({ channel, args, run, cli }) => {

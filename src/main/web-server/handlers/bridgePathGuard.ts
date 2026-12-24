@@ -24,9 +24,9 @@
  *    Channels that
  *    destroy, move, or duplicate a whole tree also refuse an ANCESTOR of those
  *    paths, so `fs:delete <userData>` cannot take the store with it and
- *    `fs:copyPath <userData> <elsewhere>` cannot carry it out. On the generic
- *    `fs:` verbs a call whose arguments are too large or too deep to scan is
- *    refused rather than waved through.
+ *    `fs:copyPath <userData> <elsewhere>` cannot carry it out. A call
+ *    whose arguments are too large or too deep to scan is refused rather than
+ *    waved through, except a save of agent records (`RECORD_CHANNELS`).
  * 2. The Computer History flag. `settings:set` writes that would change
  *    `encoreFeatures.computerHistory`, and the marketplace toggle for that
  *    flag, are refused; a browser may not turn recording on or off. The WS
@@ -74,6 +74,8 @@ const PROTECTED_STORE_FILES = [
 	'cli-server.json',
 	// Web Login: password hashes and signed-in sessions.
 	'web-users.json',
+	// Prompt Links: every stored prompt, and what lets a link run one.
+	'prompt-links.json',
 	// Paired devices, the access granted to them, and saved hosts with their URL token.
 	'lite-paired-devices.json',
 	'lite-device-credentials.json',
@@ -288,9 +290,7 @@ function matchStores(
 		const inside =
 			store.kind === 'dir'
 				? isPathWithin(candidateFolded, store.folded)
-				: candidateFolded === store.folded ||
-					(candidateFolded.startsWith(store.folded) &&
-						STORE_COPY_SUFFIX_RE.test(candidateFolded.slice(store.folded.length)));
+				: isStoreFileName(candidateFolded, store.folded);
 		if (inside || (destructive && isPathWithin(store.folded, candidateFolded))) {
 			return { argument: rawArg, protectedPath: store.raw };
 		}
@@ -354,14 +354,9 @@ function findRemoteStoreArg(
 			return { argument: s, protectedPath: joined || '/' };
 		}
 		const base = segments[segments.length - 1] ?? '';
-		const file = PROTECTED_STORE_FILES.find((name) => {
-			const lower = name.toLowerCase();
-			return (
-				lower.includes('.') &&
-				(base === lower ||
-					(base.startsWith(lower) && STORE_COPY_SUFFIX_RE.test(base.slice(lower.length))))
-			);
-		});
+		const file = PROTECTED_STORE_FILES.find(
+			(name) => name.includes('.') && isStoreFileName(base, name.toLowerCase())
+		);
 		const dir = PROTECTED_STORE_DIRS.find((name) =>
 			segments.some(
 				(segment, i) => segment === name.toLowerCase() && segments[i - 1]?.startsWith('maestro')
@@ -752,61 +747,127 @@ function matchCandidateAgainstProtected(
 const TREE_CHANNEL_RE =
 	/(delete|remove|rename|move|trash|unlink|rmdir|wipe|clear|copy|compress|archive|zip|backup|upload)/i;
 
-const MAX_SCAN_DEPTH = 8;
-const MAX_SCAN_STRINGS = 2000;
+interface ScanLimits {
+	depth: number;
+	strings: number;
+}
+/** Far above what any call but a {@link RECORD_CHANNELS} save sends. Past them a call is refused. */
+const SCAN_LIMITS: ScanLimits = { depth: 32, strings: 20000 };
+/**
+ * A {@link RECORD_CHANNELS} save carries every transcript, so it is large by design: the scan
+ * stops early and the save goes through, since these channels open none of the strings.
+ */
+const RECORD_SCAN_LIMITS: ScanLimits = { depth: 8, strings: 2000 };
+/** Most folder and file name pairs a call may need checked. Past it the call is refused. */
+const MAX_JOINS = 1000;
 /** Longest path any OS accepts (Windows extended-length paths). */
 const MAX_PATH_CHARS = 32767;
 const ASYNC_CANDIDATE_CHUNK_SIZE = 32;
 
 /**
- * Namespaces whose calls carry a path and a small payload, so arguments too
- * large or too deep to scan are refused. Other namespaces send big trees by
- * design (`sessions:setMany` carries every transcript), where refusing would
- * break ordinary saves.
+ * The absolute paths an argument can lead to, or none when it cannot be a path.
+ * Two when it has `..` in it: a handler that normalizes the text drops the
+ * folder before the `..`, while the OS follows that folder first if it is a link.
  */
-const STRICT_SCAN_CHANNEL_RE = /^fs:/;
-
-/** Turn an argument string into an absolute path the way a handler would. */
-function toPath(value: string): string | null {
+function toPaths(value: string): string[] {
 	let v = value.trim();
 	// The cap is the longest path an OS accepts, not a typical one: Windows
 	// collapses `.\` padding in a long path back onto the real file.
-	if (!v || v.length > MAX_PATH_CHARS || v.includes('\0')) return null;
+	if (!v || v.length > MAX_PATH_CHARS || v.includes('\0')) return [];
 	if (v.startsWith('file://')) {
 		try {
 			v = fileURLToPath(v);
 		} catch {
-			return null;
+			return [];
 		}
 	}
-	if (v === '~' || v.startsWith('~/') || v.startsWith('~\\'))
-		v = path.join(os.homedir(), v.slice(1));
-	return path.resolve(v);
+	if (v === '~' || v.startsWith('~/') || v.startsWith('~\\')) {
+		v = `${os.homedir()}${v.slice(1)}`;
+	}
+	const normalized = path.resolve(v);
+	if (!v.includes('..')) return [normalized];
+	return [normalized, path.isAbsolute(v) ? v : `${process.cwd()}${path.sep}${v}`];
 }
 
 /**
  * Every string at any depth in `args` (bounded). Returns false when a bound
  * cut the scan short, so some strings were never looked at.
  */
-function collectStrings(value: unknown, out: string[], depth: number): boolean {
-	if (out.length >= MAX_SCAN_STRINGS || depth > MAX_SCAN_DEPTH) return false;
+function collectStrings(value: unknown, out: string[], limits: ScanLimits, depth = 0): boolean {
+	if (out.length >= limits.strings || depth > limits.depth) return false;
 	if (typeof value === 'string') {
 		out.push(value);
 		return true;
 	}
 	let complete = true;
 	if (Array.isArray(value)) {
-		for (const item of value) complete = collectStrings(item, out, depth + 1) && complete;
+		for (const item of value) complete = collectStrings(item, out, limits, depth + 1) && complete;
 		return complete;
 	}
 	if (value && typeof value === 'object') {
 		for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-			complete = collectStrings(k, out, depth + 1) && complete;
-			complete = collectStrings(v, out, depth + 1) && complete;
+			complete = collectStrings(k, out, limits, depth + 1) && complete;
+			complete = collectStrings(v, out, limits, depth + 1) && complete;
 		}
 	}
 	return complete;
 }
+
+/** Whether `base` is the store file `name`, or a copy of it left beside it. */
+function isStoreFileName(base: string, name: string): boolean {
+	return (
+		base === name || (base.startsWith(name) && STORE_COPY_SUFFIX_RE.test(base.slice(name.length)))
+	);
+}
+
+/** Whether a relative path names a store by itself, whatever folder it is taken from. */
+function namesStore(relative: string, platform: NodeJS.Platform): boolean {
+	const segments = foldPathCase(relative, platform).split(/[/\\]/);
+	const base = segments[segments.length - 1];
+	return (
+		PROTECTED_STORE_FILES.some((name) => isStoreFileName(base, foldPathCase(name, platform))) ||
+		PROTECTED_STORE_DIRS.some((name) => segments.includes(foldPathCase(name, platform)))
+	);
+}
+
+/**
+ * The strings to check as paths: each one, the value of an option (`--name=<path>`),
+ * and a store's file name joined to every other string in the same call, for handlers
+ * that take a folder and a file apart. Null when there are too many to check.
+ */
+function pathCandidates(strings: readonly string[], platform: NodeJS.Platform): string[] | null {
+	const found = new Set(strings);
+	for (const s of strings) {
+		const option = /^\s*-[^=]*=(.+)$/s.exec(s);
+		if (option) found.add(option[1]);
+	}
+	const names = [...found].filter((s) => !path.isAbsolute(s) && namesStore(s, platform));
+	if (names.length === 0) return [...found];
+	const folders = [...found].filter((s) => s !== '');
+	if (names.length * folders.length > MAX_JOINS) return null;
+	for (const folder of folders) for (const name of names) found.add(`${folder}/${name}`);
+	return [...found];
+}
+
+/** What one call asks for: the strings in it, and those to check as paths (null: too many). */
+function scanArgs(
+	channel: string,
+	args: readonly unknown[],
+	platform: NodeJS.Platform
+): { strings: string[]; candidates: string[] | null } {
+	const strings: string[] = [];
+	if (RECORD_CHANNELS.has(channel)) {
+		collectStrings(args, strings, RECORD_SCAN_LIMITS);
+		return { strings, candidates: strings };
+	}
+	const complete = collectStrings(args, strings, SCAN_LIMITS);
+	return { strings, candidates: complete ? pathCandidates(strings, platform) : null };
+}
+
+const TOO_LARGE_HIT: ProtectedPathHit = {
+	argument: '(arguments too large to check)',
+	protectedPath: 'a protected store',
+};
 
 export interface ProtectedPathHit {
 	argument: string;
@@ -822,9 +883,9 @@ export function findProtectedPathArg(
 	args: readonly unknown[],
 	ctx: BridgeGuardContext
 ): ProtectedPathHit | null {
-	const strings: string[] = [];
-	const complete = collectStrings(args, strings, 0);
-	if (complete && strings.length === 0) return null;
+	const { strings, candidates: toCheck } = scanArgs(channel, args, ctx.platform);
+	if (!toCheck) return TOO_LARGE_HIT;
+	if (toCheck.length === 0) return null;
 	const remoteHit = findRemoteStoreArg(channel, strings, ctx);
 	if (remoteHit) return remoteHit;
 	const matchesStores = !RECORD_CHANNELS.has(channel);
@@ -833,32 +894,29 @@ export function findProtectedPathArg(
 	const { protectedRoots, protectedFiles } = snapshot;
 	const destructive = TREE_CHANNEL_RE.test(channel);
 
-	if (!complete && STRICT_SCAN_CHANNEL_RE.test(channel) && protectedRoots.length > 0) {
-		return { argument: '(arguments too large to check)', protectedPath: protectedRoots[0].raw };
-	}
 	const checked = new Set<string>();
-	for (const s of strings) {
+	for (const s of toCheck) {
 		const trimmed = s.trim();
 		if (!trimmed || trimmed.length > MAX_PATH_CHARS || trimmed.includes('\0')) continue;
 		if (checked.has(trimmed)) continue;
 		checked.add(trimmed);
 		if (canFastRejectSingleSegment(trimmed, snapshot, ctx.platform, destructive)) continue;
-		const resolved = toPath(trimmed);
-		if (!resolved) continue;
-		const candidate = foldPathCase(snapshot.resolveReal(resolved), ctx.platform);
-		const hit = matchCandidateAgainstProtected(
-			s,
-			candidate,
-			protectedRoots,
-			protectedFiles,
-			destructive
-		);
-		if (hit) return hit;
-		if (!matchesStores) continue;
-		const storeHit =
-			matchStores(s, candidate, snapshot.protectedStores, destructive) ??
-			matchStores(s, candidate, snapshot.getLinkedStores(), destructive);
-		if (storeHit) return storeHit;
+		for (const resolved of toPaths(trimmed)) {
+			const candidate = foldPathCase(snapshot.resolveReal(resolved), ctx.platform);
+			const hit = matchCandidateAgainstProtected(
+				s,
+				candidate,
+				protectedRoots,
+				protectedFiles,
+				destructive
+			);
+			if (hit) return hit;
+			if (!matchesStores) continue;
+			const storeHit =
+				matchStores(s, candidate, snapshot.protectedStores, destructive) ??
+				matchStores(s, candidate, snapshot.getLinkedStores(), destructive);
+			if (storeHit) return storeHit;
+		}
 	}
 	return null;
 }
@@ -873,9 +931,9 @@ export async function findProtectedPathArgAsync(
 	args: readonly unknown[],
 	ctx: BridgeGuardContext
 ): Promise<ProtectedPathHit | null> {
-	const strings: string[] = [];
-	const complete = collectStrings(args, strings, 0);
-	if (complete && strings.length === 0) return null;
+	const { strings, candidates: toCheck } = scanArgs(channel, args, ctx.platform);
+	if (!toCheck) return TOO_LARGE_HIT;
+	if (toCheck.length === 0) return null;
 	const remoteHit = findRemoteStoreArg(channel, strings, ctx);
 	if (remoteHit) return remoteHit;
 	const matchesStores = !RECORD_CHANNELS.has(channel);
@@ -884,13 +942,9 @@ export async function findProtectedPathArgAsync(
 	const { protectedRoots, protectedFiles } = snapshot;
 	const destructive = TREE_CHANNEL_RE.test(channel);
 
-	if (!complete && STRICT_SCAN_CHANNEL_RE.test(channel) && protectedRoots.length > 0) {
-		return { argument: '(arguments too large to check)', protectedPath: protectedRoots[0].raw };
-	}
-
 	const candidates: Array<{ raw: string; trimmed: string }> = [];
 	const checked = new Set<string>();
-	for (const s of strings) {
+	for (const s of toCheck) {
 		const trimmed = s.trim();
 		if (!trimmed || trimmed.length > MAX_PATH_CHARS || trimmed.includes('\0')) continue;
 		if (checked.has(trimmed)) continue;
@@ -908,21 +962,28 @@ export async function findProtectedPathArgAsync(
 		) {
 			return null;
 		}
-		const resolved = toPath(candidate.trimmed);
-		if (!resolved) return null;
-		const resolvedFolded = foldPathCase(await snapshot.resolveReal(resolved), ctx.platform);
-		const hit = matchCandidateAgainstProtected(
-			candidate.raw,
-			resolvedFolded,
-			protectedRoots,
-			protectedFiles,
-			destructive
-		);
-		if (hit || !matchesStores) return hit;
-		return (
-			matchStores(candidate.raw, resolvedFolded, snapshot.protectedStores, destructive) ??
-			matchStores(candidate.raw, resolvedFolded, await snapshot.getLinkedStores(), destructive)
-		);
+		for (const resolved of toPaths(candidate.trimmed)) {
+			const resolvedFolded = foldPathCase(await snapshot.resolveReal(resolved), ctx.platform);
+			const hit =
+				matchCandidateAgainstProtected(
+					candidate.raw,
+					resolvedFolded,
+					protectedRoots,
+					protectedFiles,
+					destructive
+				) ??
+				(matchesStores
+					? (matchStores(candidate.raw, resolvedFolded, snapshot.protectedStores, destructive) ??
+						matchStores(
+							candidate.raw,
+							resolvedFolded,
+							await snapshot.getLinkedStores(),
+							destructive
+						))
+					: null);
+			if (hit) return hit;
+		}
+		return null;
 	};
 
 	if (candidates.length === 1) {
@@ -997,7 +1058,7 @@ export function bridgeGuardMayRequireCheck(channel: string, args: readonly unkno
 	// Walk small argument trees synchronously so zero-string payloads like
 	// `sessions:getBootstrap({ lightweight: true })` skip async suspension and
 	// protected-path I/O completely. Any non-empty string, deep nesting, or
-	// large container falls through to the full async guard (preserving strictScan).
+	// large container falls through to the full async guard, which refuses what it cannot scan.
 	let visited = 0;
 	const stack: Array<{ value: unknown; depth: number }> = [];
 	for (let i = 0; i < args.length; i++) {
