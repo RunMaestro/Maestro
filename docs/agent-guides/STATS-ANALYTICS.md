@@ -287,6 +287,24 @@ server's close handler.
   writer to compile. `proxy-requests-telemetry.test.ts` checks that a row which states everything
   fills every column of the real table.
 
+#### `auto_drive_events` (Migration v26)
+
+One row per finished turn Auto Drive looked at, written by the renderer's
+`services/autoDrive.ts` once the outcome is known. A turn is not recorded when
+Auto Drive is off or its model is Off. The Activity tab and
+`maestro-cli stats-activity` both total the rows with `summarizeAutoDriveEvents()`
+(`src/shared/autoDriveStats.ts`):
+
+| Column       | Type             | Description                                                                            |
+| ------------ | ---------------- | -------------------------------------------------------------------------------------- |
+| `id`         | TEXT PK          | UUID                                                                                   |
+| `session_id` | TEXT NOT NULL    | Maestro agent id                                                                       |
+| `agent_type` | TEXT NOT NULL    | Provider of the turn                                                                   |
+| `outcome`    | TEXT NOT NULL    | `sent`, `left`, `no-question`, `held`, `limit`, `superseded`, `unavailable` (no CHECK) |
+| `decided_at` | INTEGER NOT NULL | Time of the outcome (ms)                                                               |
+
+**Indexes**: `decided_at`
+
 #### `_migrations`
 
 Migration tracking table:
@@ -363,6 +381,8 @@ Defined in `src/main/stats/migrations.ts`. Migrations are sequential and recorde
 | v22     | Rebuild `local_model_runs` (wider `source_type`, `agent_id`); add model source and `routed_tier` columns to `query_events` |
 | v23     | Add the provider's token counts (`provider_*_tokens`) to `proxy_requests`                                                  |
 | v24     | Add `effective_mode`, block counts and provider reportedness to `proxy_requests`                                           |
+| v25     | Add `activity_counters` table                                                                                              |
+| v26     | Add `auto_drive_events` table                                                                                              |
 
 To add a new migration:
 
@@ -577,6 +597,7 @@ duration forever.
 | `stats:record-session-created`  | Insert a `SessionLifecycleEvent` (session launched).                    |
 | `stats:record-session-closed`   | Update `SessionLifecycleEvent` with `closedAt` and computed `duration`. |
 | `stats:record-resilience`       | Insert a resolved Agent Resilience outage.                              |
+| `stats:record-auto-drive`       | Insert what became of one turn Auto Drive looked at.                    |
 | `stats:record-wizard-run`       | Upsert one Auto Run wizard run (every milestone).                       |
 | `stats:record-shortcut-usage`   | Bump the day's (and the shortcut's) firing counter.                     |
 | `stats:record-image-annotation` | Insert an image annotation save.                                        |
@@ -673,7 +694,7 @@ the blocks come from the panel's own fetch, not the shared aggregation.
 
 Every write broadcasts `stats:updated` with the `StatsTable` it touched as the
 event argument (`'query_events'`, `'auto_run'`, `'session_lifecycle'`,
-`'shortcut_usage'`, `'image_annotations'`, `'wizard_runs'`, `'resilience'`), to
+`'shortcut_usage'`, `'image_annotations'`, `'wizard_runs'`, `'resilience'`, `'auto_drive'`), to
 EVERY window (`BrowserWindow.getAllWindows()`, since any window can open the
 dashboard) and to web-desktop bridge clients.
 
@@ -927,6 +948,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Usage Dashboard metric tile:** `<MetricCard>` in `src/renderer/components/UsageDashboard/SummaryCards.tsx`
 - **Color for the Nth chart series:** `getSeriesColor(index, theme, colorBlindMode?)` in `src/renderer/components/UsageDashboard/chartUtils.ts`
 - **Loading / error / empty states for a dashboard panel:** `useDashboardResource()`, `<DashboardPanelState>` in `src/renderer/components/UsageDashboard/`
+- **The bars of a `<DayBarTimeline>`:** `buildDayBars()` in `src/renderer/components/UsageDashboard/dayBars.ts`
 - **Per-day chart series with idle days kept:** `fillDaySeries()`, `localDaysBetween()` in `src/shared/daySeries.ts`; `usageReadWindow()` in `src/shared/statsTimeRange.ts`
 - **Usage Dashboard reads for the CLI and export:** `src/main/stats/usage-dashboard-reads.ts` over `src/shared/usageDashboardReads.ts`
 - **Which tabs the Usage Dashboard offers right now:** `isUsageDashboardTabAvailable()`, `buildUsageDashboardTabs()`, `loadUsageDashboardTabData()` in `src/renderer/components/UsageDashboard/availableTabs.ts`

@@ -25,6 +25,7 @@ import type {
 	AutoRunSession,
 	AutoRunTask,
 	SessionLifecycleEvent,
+	AutoDriveEvent,
 	ResilienceEvent,
 	WizardRun,
 	StatsTimeRange,
@@ -268,6 +269,14 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 	});
 
 	registerStatsWrite({
+		channel: 'stats:record-auto-drive',
+		op: 'recordAutoDrive',
+		table: 'auto_drive',
+		disabledLabel: 'Auto Drive event',
+		run: (db, event: AutoDriveEvent) => db.recordAutoDriveEvent(event),
+	});
+
+	registerStatsWrite({
 		channel: 'stats:record-wizard-run',
 		op: 'recordWizardRun',
 		table: 'wizard_runs',
@@ -373,6 +382,9 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 	);
 	registerStatsRead('stats:get-resilience', 'getResilience', (range: StatsTimeRange) =>
 		getStatsDB().getResilienceEvents(range)
+	);
+	registerStatsRead('stats:get-auto-drive', 'getAutoDrive', (range: StatsTimeRange) =>
+		getStatsDB().getAutoDriveEvents(range)
 	);
 	registerStatsRead('stats:get-wizard-runs', 'getWizardRuns', (range: StatsTimeRange) =>
 		getStatsDB().getWizardRuns(range)

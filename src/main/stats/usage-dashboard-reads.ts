@@ -180,10 +180,10 @@ export async function getUsageDashboardCueStats(
 }
 
 // ============================================================================
-// Activity: Auto Run, wizard, resilience, shortcuts
+// Activity: Auto Run, wizard, resilience, Auto Drive, shortcuts
 // ============================================================================
 
-/** Daily counts and totals for the Auto Run, wizard, resilience and shortcut panels. */
+/** Daily counts and totals for the Auto Run, wizard, resilience, Auto Drive and shortcut panels. */
 export function getUsageActivityStats(
 	range: StatsTimeRange,
 	now: number = Date.now()
@@ -194,6 +194,7 @@ export function getUsageActivityStats(
 		autoRunSessions: db.getAutoRunSessions(range),
 		wizardRuns: db.getWizardRuns(range),
 		resilienceEvents: db.getResilienceEvents(range),
+		autoDriveEvents: db.getAutoDriveEvents(range),
 		shortcutUsageByDay: db.getShortcutUsageByDay(range),
 		shortcutTotal: db.getShortcutUsageTotal(range),
 		shortcutUsageByShortcut: db.getShortcutUsageByShortcut(range),

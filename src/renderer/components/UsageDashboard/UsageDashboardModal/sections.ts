@@ -34,6 +34,7 @@ export const TOKENS_SECTIONS = ['token-stats', 'resilience'] as const;
 export const ACTIVITY_SECTIONS = [
 	'prompt-cadence',
 	'delegation-trend',
+	'auto-drive',
 	'activity-heatmap',
 	'duration-trends',
 ] as const;
@@ -70,6 +71,7 @@ const SECTION_LABELS: Record<SectionId, string> = {
 	'delegation-score': 'Delegation Score',
 	'prompt-cadence': 'Prompts',
 	'delegation-trend': 'Interactive vs Delegated Trend',
+	'auto-drive': 'Auto Drive',
 	'query-percentiles': 'Query Duration Percentiles',
 	'autorun-task-percentiles': 'Auto Run Agent Turn Duration Percentiles',
 	'agent-overview-cards': 'Agent Cards',

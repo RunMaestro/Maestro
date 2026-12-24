@@ -6790,7 +6790,7 @@ const statsCommands: SubcommandMap = {
 		{ json: 'Output the daily series as JSON' },
 	],
 	'stats-activity': [
-		'Show Auto Run runs, wizard runs, resilience outages, and shortcut presses for a range and per day',
+		'Show Auto Run runs, wizard runs, resilience outages, Auto Drive answers, and shortcut presses for a range and per day',
 		rangeOpt(),
 		statsCmd.statsActivity,
 		{ json: 'Output totals and the daily counts as JSON' },

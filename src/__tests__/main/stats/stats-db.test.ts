@@ -209,7 +209,7 @@ describe('StatsDB class (mocked)', () => {
 			const db = new StatsDB();
 			db.initialize();
 
-			// Migrations v1-v25: initial schema, is_remote column, session_lifecycle
+			// Migrations v1-v26: initial schema, is_remote column, session_lifecycle
 			// table, compound indexes, is_worktree column, image_annotations table,
 			// shortcut_usage_daily table, multi_window_usage_daily table,
 			// query_events token/cost columns, resilience_events table,
@@ -221,8 +221,8 @@ describe('StatsDB class (mocked)', () => {
 			// local_model_runs rebuild with the query_events Run on and routed tier
 			// columns, the proxy_requests provider usage columns, the proxy_requests
 			// telemetry columns (effective mode, block counts, provider reportedness),
-			// and the activity_counters table (v25).
-			expect(db.getTargetVersion()).toBe(25);
+			// the activity_counters table (v25), and the auto_drive_events table (v26).
+			expect(db.getTargetVersion()).toBe(26);
 		});
 
 		it('should return false from hasPendingMigrations() when up to date', async () => {
@@ -258,8 +258,8 @@ describe('StatsDB class (mocked)', () => {
 			db.initialize();
 
 			// At target version, no pending migrations
-			expect(db.getCurrentVersion()).toBe(25);
-			expect(db.getTargetVersion()).toBe(25);
+			expect(db.getCurrentVersion()).toBe(26);
+			expect(db.getTargetVersion()).toBe(26);
 			expect(db.hasPendingMigrations()).toBe(false);
 		});
 

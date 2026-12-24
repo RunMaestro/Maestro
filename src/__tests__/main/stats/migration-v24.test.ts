@@ -394,7 +394,7 @@ describe.skipIf(!canLoadNodeSqlite())('stats migration v24', () => {
 
 	it('is the target version', () => {
 		expect(getTargetVersion()).toBe(25);
-		expect(STATS_DB_VERSION).toBe(25);
+		expect(STATS_DB_VERSION).toBe(26);
 	});
 
 	describe('the seeded fixture', () => {

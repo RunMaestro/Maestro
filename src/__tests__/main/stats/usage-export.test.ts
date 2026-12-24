@@ -91,6 +91,7 @@ function fakeDb(): UsageExportStatsSource {
 		} as unknown as UsageExportStatsSource['database'],
 		getSessionLifecycleEvents: vi.fn(() => []),
 		getResilienceEvents: vi.fn(() => []),
+		getAutoDriveEvents: vi.fn(() => []),
 		getWizardRuns: vi.fn(() => [
 			{
 				id: 'w-1',
@@ -351,6 +352,7 @@ describe('usageExportToCsvFiles', () => {
 			'auto-run-tasks.csv',
 			'session-lifecycle.csv',
 			'resilience-events.csv',
+			'auto-drive-events.csv',
 			'wizard-runs.csv',
 			'shortcut-usage-by-day.csv',
 			'multi-window-usage.csv',

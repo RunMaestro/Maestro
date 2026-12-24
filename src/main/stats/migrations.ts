@@ -54,6 +54,8 @@ import {
 	CREATE_LOCAL_MODEL_RUNS_REBUILD_SQL,
 	LOCAL_MODEL_RUNS_REBUILD_TABLE,
 	LOCAL_MODEL_RUNS_V15_COLUMNS,
+	CREATE_AUTO_DRIVE_EVENTS_SQL,
+	CREATE_AUTO_DRIVE_EVENTS_INDEXES_SQL,
 	runStatements,
 } from './schema';
 import { LOG_CONTEXT } from './utils';
@@ -247,6 +249,12 @@ function getMigrations(): Migration[] {
 				'Add activity_counters table (lifetime consult, dispatch, group chat and Cue run counts)',
 			up: (db) => migrateV25(db),
 			isApplied: (db) => hasTable(db, 'activity_counters'),
+		},
+		{
+			version: 26,
+			description: 'Add auto_drive_events table for the turns Auto Drive looked at',
+			up: (db) => migrateV26(db),
+			isApplied: (db) => hasTable(db, 'auto_drive_events'),
 		},
 	];
 }
@@ -757,6 +765,13 @@ function countRows(db: Database.Database, table: string): number {
 function migrateV25(db: Database.Database): void {
 	db.prepare(CREATE_ACTIVITY_COUNTERS_SQL).run();
 	logger.debug('Created activity_counters table', LOG_CONTEXT);
+}
+
+/** Migration v26: auto_drive_events, one row per finished turn Auto Drive looked at. */
+function migrateV26(db: Database.Database): void {
+	runStatements(db, CREATE_AUTO_DRIVE_EVENTS_SQL);
+	runStatements(db, CREATE_AUTO_DRIVE_EVENTS_INDEXES_SQL);
+	logger.debug('Created auto_drive_events table', LOG_CONTEXT);
 }
 
 /**

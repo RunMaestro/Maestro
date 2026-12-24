@@ -149,6 +149,7 @@ describe('stats IPC handlers', () => {
 			getInitializationResult: vi.fn().mockReturnValue(null),
 			clearInitializationResult: vi.fn(),
 			recordResilienceEvent: vi.fn().mockReturnValue('resilience-id'),
+			recordAutoDriveEvent: vi.fn().mockReturnValue('auto-drive-id'),
 			recordWizardRun: vi.fn().mockReturnValue('wizard-run-id'),
 			getDatabaseSize: vi.fn().mockReturnValue({ sizeBytes: 1024, sizeFormatted: '1 KB' }),
 			recordSessionCreated: vi.fn().mockReturnValue('session-lifecycle-id'),
@@ -973,6 +974,19 @@ describe('stats IPC handlers', () => {
 
 			expect(result).toBe('resilience-id');
 			expect(mockMainWindow.webContents.send).toHaveBeenCalledWith('stats:updated', 'resilience');
+		});
+
+		it('broadcasts the Auto Drive table after a turn is counted', async () => {
+			const result = await handlers.get('stats:record-auto-drive')!({} as any, {
+				id: 'event-1',
+				sessionId: 'session-1',
+				agentType: 'claude-code',
+				outcome: 'sent',
+				decidedAt: 1,
+			});
+
+			expect(result).toBe('auto-drive-id');
+			expect(mockMainWindow.webContents.send).toHaveBeenCalledWith('stats:updated', 'auto_drive');
 		});
 
 		it('broadcasts the wizard table after a wizard milestone', async () => {

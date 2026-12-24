@@ -33,6 +33,7 @@ import {
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
 import type {
+	AutoDriveEvent,
 	AutoRunSession,
 	AutoRunTask,
 	MultiWindowUsage,
@@ -83,6 +84,7 @@ export type UsageExportStatsSource = Pick<
 	| 'getAutoRunSessions'
 	| 'getSessionLifecycleEvents'
 	| 'getResilienceEvents'
+	| 'getAutoDriveEvents'
 	| 'getWizardRuns'
 	| 'getShortcutUsageByDay'
 	| 'getMultiWindowUsage'
@@ -130,6 +132,7 @@ export interface UsageExportBundle {
 	autoRunTasks: UsageExportLabeled<AutoRunTask>[];
 	sessionLifecycle: UsageExportLabeled<SessionLifecycleEvent>[];
 	resilienceEvents: UsageExportLabeled<ResilienceEvent>[];
+	autoDriveEvents: UsageExportLabeled<AutoDriveEvent>[];
 	wizardRuns: UsageExportLabeled<WizardRun>[];
 	shortcutUsageByDay: ShortcutUsageDay[];
 	multiWindowUsage: MultiWindowUsage;
@@ -221,6 +224,7 @@ export function buildUsageExport(input: UsageExportInput): UsageExportBundle {
 		autoRunTasks: getAutoRunTasksSince(db.database, input.sinceMs).map(label),
 		sessionLifecycle: db.getSessionLifecycleEvents(range).map(label),
 		resilienceEvents: db.getResilienceEvents(range).map(label),
+		autoDriveEvents: db.getAutoDriveEvents(range).map(label),
 		wizardRuns: db.getWizardRuns(range).map(label),
 		shortcutUsageByDay: db.getShortcutUsageByDay(range),
 		multiWindowUsage: db.getMultiWindowUsage(range),
@@ -241,6 +245,7 @@ export function countUsageExportRows(bundle: UsageExportBundle): Record<string, 
 		'auto-run-tasks': bundle.autoRunTasks.length,
 		'session-lifecycle': bundle.sessionLifecycle.length,
 		'resilience-events': bundle.resilienceEvents.length,
+		'auto-drive-events': bundle.autoDriveEvents.length,
 		'wizard-runs': bundle.wizardRuns.length,
 		'shortcut-usage-by-day': bundle.shortcutUsageByDay.length,
 		'delegation-totals': DELEGATION_SOURCES.length,
@@ -371,6 +376,15 @@ const RESILIENCE_COLUMNS: readonly (keyof UsageExportLabeled<ResilienceEvent>)[]
 	'startedAt',
 	'resolvedAt',
 	'retries',
+	...AGENT_LABEL_COLUMNS,
+];
+
+const AUTO_DRIVE_COLUMNS: readonly (keyof UsageExportLabeled<AutoDriveEvent>)[] = [
+	'id',
+	'sessionId',
+	'agentType',
+	'outcome',
+	'decidedAt',
 	...AGENT_LABEL_COLUMNS,
 ];
 
@@ -674,6 +688,10 @@ export function usageExportToCsvFiles(bundle: UsageExportBundle): UsageExportFil
 		{
 			name: 'resilience-events.csv',
 			content: rowsToCsv(bundle.resilienceEvents, RESILIENCE_COLUMNS),
+		},
+		{
+			name: 'auto-drive-events.csv',
+			content: rowsToCsv(bundle.autoDriveEvents, AUTO_DRIVE_COLUMNS),
 		},
 		{ name: 'wizard-runs.csv', content: rowsToCsv(bundle.wizardRuns, WIZARD_RUN_COLUMNS) },
 		{

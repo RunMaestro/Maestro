@@ -100,7 +100,7 @@ describe.skipIf(!canLoadNodeSqlite())('s1_decisions', () => {
 			]);
 			expect(getCurrentVersion(db)).toBe(25);
 			expect(getTargetVersion()).toBe(25);
-			expect(STATS_DB_VERSION).toBe(25);
+			expect(STATS_DB_VERSION).toBe(26);
 		});
 
 		it('indexes the two columns a read filters on', () => {

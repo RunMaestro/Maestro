@@ -105,6 +105,13 @@ describe('buildUsageActivityStats', () => {
 					retries: 3,
 				},
 			],
+			autoDriveEvents: (['sent', 'sent', 'left', 'no-question'] as const).map((outcome, i) => ({
+				id: `d${i}`,
+				sessionId: 's',
+				agentType: 'claude-code',
+				outcome,
+				decidedAt: at(13),
+			})),
 			shortcutUsageByDay: [{ date: '2026-11-14', count: 7 }],
 			shortcutTotal: 7,
 		});
@@ -118,6 +125,7 @@ describe('buildUsageActivityStats', () => {
 			resilienceEvents: 1,
 		});
 		expect(byDate['2026-11-13'].wizardRuns).toBe(2);
+		expect(byDate['2026-11-13'].autoDriveSent).toBe(2);
 		expect(byDate['2026-11-14'].shortcutPresses).toBe(7);
 		expect(byDate['2026-11-08'].autoRuns).toBe(0);
 		expect(stats.totals).toEqual({
@@ -136,6 +144,7 @@ describe('buildUsageActivityStats', () => {
 			resilienceEvents: 1,
 			resilienceRecovered: 1,
 			resilienceRetries: 3,
+			autoDrive: expect.objectContaining({ turns: 4, sent: 2, needed: 3, answerRate: 67 }),
 			shortcutPresses: 7,
 		});
 	});
@@ -163,6 +172,7 @@ describe('buildUsageActivityStats', () => {
 			],
 			wizardRuns: [],
 			resilienceEvents: [],
+			autoDriveEvents: [],
 			shortcutUsageByDay: [],
 			shortcutTotal: 0,
 			shortcutUsageByShortcut: [
@@ -188,6 +198,7 @@ describe('buildUsageActivityStats', () => {
 			autoRunSessions: [],
 			wizardRuns: [],
 			resilienceEvents: [],
+			autoDriveEvents: [],
 			shortcutUsageByDay: [{ date: '2026-11-10', count: 1 }],
 			shortcutTotal: 1,
 		});

@@ -636,6 +636,29 @@ export const CREATE_S1_DECISIONS_INDEXES_SQL = `
 `;
 
 // ============================================================================
+// Auto Drive Events (Migration v26)
+// ============================================================================
+
+/**
+ * One row per finished turn Auto Drive looked at. `outcome` has no CHECK: a
+ * CHECK cannot be widened without a rebuild of the table (see v22), and the only
+ * writer is typed.
+ */
+export const CREATE_AUTO_DRIVE_EVENTS_SQL = `
+  CREATE TABLE IF NOT EXISTS auto_drive_events (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    agent_type TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    decided_at INTEGER NOT NULL
+  )
+`;
+
+export const CREATE_AUTO_DRIVE_EVENTS_INDEXES_SQL = `
+  CREATE INDEX IF NOT EXISTS idx_auto_drive_decided ON auto_drive_events(decided_at)
+`;
+
+// ============================================================================
 // Compound Indexes (Migration v4)
 // ============================================================================
 

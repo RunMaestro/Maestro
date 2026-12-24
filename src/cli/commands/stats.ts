@@ -10,7 +10,7 @@
 //   maestro-cli stats-cue [--range <r>] [--json]         -> Cue tab statistics
 //   maestro-cli stats-plan-usage [--json]                -> Anthropic / OpenAI plan usage
 //   maestro-cli stats-agents [--range <r>] [--json]      -> Agents Over Time
-//   maestro-cli stats-activity [--range <r>] [--json]    -> Auto Run, wizard, resilience, shortcuts
+//   maestro-cli stats-activity [--range <r>] [--json]    -> Auto Run, wizard, resilience, Auto Drive, shortcuts
 //   maestro-cli stats-export --format <f> --output <p>   -> the dashboard's Export button
 //
 // All route through the running desktop app over the WebSocket bridge, which
@@ -984,7 +984,7 @@ export async function statsAgents(options: RangeOptions): Promise<void> {
 
 /**
  * `maestro-cli stats-activity` - the Auto Run tab (runs, wizard runs), Agent
- * Resilience, and the Shortcuts tab's press counts, as range totals and daily
+ * Resilience, Auto Drive, and the Shortcuts tab's press counts, as range totals and daily
  * counts.
  */
 export async function statsActivity(options: RangeOptions): Promise<void> {
@@ -999,10 +999,17 @@ export async function statsActivity(options: RangeOptions): Promise<void> {
 				`  Auto Runs:       ${formatCount(t.autoRuns)} (${t.autoRunGoalRuns} goal, ${t.autoRunUnfinished} unfinished), ${formatDurationHuman(t.autoRunDurationMs)}, ${formatCount(t.autoRunTasksCompleted)} of ${formatCount(t.autoRunTasksTotal)} tasks done (${t.autoRunSuccessRate}%)`,
 				`  Wizard runs:     ${formatCount(t.wizardRuns)} (${t.wizardRunsGenerated} wrote documents: ${t.wizardDocuments} docs, ${t.wizardTasks} tasks), ${formatDurationHuman(t.wizardActiveMs)} active`,
 				`  Resilience:      ${formatCount(t.resilienceEvents)} outages (${t.resilienceRecovered} recovered), ${formatCount(t.resilienceRetries)} retries`,
+				`  Auto Drive:      ${formatCount(t.autoDrive.sent)} messages sent, ${t.autoDrive.answerRate}% of ${formatCount(t.autoDrive.needed)} turns that may need an answer (${formatCount(t.autoDrive.leftForUser)} left for you, ${formatCount(t.autoDrive.unavailable)} not checked)`,
 				`  Shortcuts:       ${formatCount(t.shortcutPresses)} presses`,
 			];
 			const active = data.byDay.filter(
-				(day) => day.autoRuns + day.wizardRuns + day.resilienceEvents + day.shortcutPresses > 0
+				(day) =>
+					day.autoRuns +
+						day.wizardRuns +
+						day.resilienceEvents +
+						day.autoDriveSent +
+						day.shortcutPresses >
+					0
 			);
 			const turns = data.autoRunTurnsByHour.filter((h) => h.count > 0);
 			if (turns.length > 0) {
@@ -1022,7 +1029,7 @@ export async function statsActivity(options: RangeOptions): Promise<void> {
 				lines.push('  By day (days with activity):');
 				for (const day of active) {
 					lines.push(
-						`    ${formatCalendarDay(day.date)}: ${day.autoRuns} Auto Runs, ${day.wizardRuns} wizard, ${day.resilienceEvents} outages, ${day.shortcutPresses} shortcuts`
+						`    ${formatCalendarDay(day.date)}: ${day.autoRuns} Auto Runs, ${day.wizardRuns} wizard, ${day.resilienceEvents} outages, ${day.autoDriveSent} Auto Drive, ${day.shortcutPresses} shortcuts`
 					);
 				}
 			}

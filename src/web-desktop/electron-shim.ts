@@ -205,6 +205,7 @@ const BACKGROUND_CHANNELS = new Set([
 	'web:broadcastUserInput',
 	'claude:usage:refresh-all',
 	'codex:usage:refresh-all',
+	'stats:record-auto-drive',
 	'stats:record-image-annotation',
 	'stats:record-query',
 	'stats:record-resilience',

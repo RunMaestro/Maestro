@@ -21,6 +21,7 @@ import type {
 	AutoRunTask,
 	AutoRunTurnsByHour,
 	SessionLifecycleEvent,
+	AutoDriveEvent,
 	ResilienceEvent,
 	WizardRun,
 	LocalModelRun,
@@ -63,6 +64,7 @@ import {
 	recordSessionClosed,
 	getSessionLifecycleEvents,
 } from './session-lifecycle';
+import { recordAutoDriveEvent, getAutoDriveEvents } from './auto-drive-events';
 import { recordResilienceEvent, getResilienceEvents } from './resilience';
 import { recordWizardRun, getWizardRuns } from './wizard-runs';
 import {
@@ -1151,6 +1153,18 @@ export class StatsDB {
 
 	getResilienceEvents(range: StatsTimeRange): ResilienceEvent[] {
 		return getResilienceEvents(this.database, range);
+	}
+
+	// ============================================================================
+	// Auto Drive Events (delegated)
+	// ============================================================================
+
+	recordAutoDriveEvent(event: AutoDriveEvent): string {
+		return recordAutoDriveEvent(this.database, event);
+	}
+
+	getAutoDriveEvents(range: StatsTimeRange): AutoDriveEvent[] {
+		return getAutoDriveEvents(this.database, range);
 	}
 
 	// ============================================================================

@@ -363,6 +363,16 @@ Below the cards are charts of prompts per day (with the range average and a 7-da
 
 **Interactive vs Delegated:** Stacked bars, one per day, that split each day into interactive work and delegated work (Auto Run and Cue). Toggle between **Time** and **Queries**. Hover over a bar to see the day's Interactive, Auto Run, and Cue values, and its delegated share. On a long range, days are grouped into equal blocks, and quiet days show as gaps. When the range is longer than Cue's retention, the older days have no Cue data, and the chart says so.
 
+**Auto Drive:** How often [Auto Drive](./general-usage#auto-drive) answered a finished turn for you. The cards show:
+
+- **Messages Sent**, and the number of agents that got one.
+- **Answer Rate**: the messages sent, as a share of the turns that may have needed an answer.
+- **Left for You**: turns that waited for you. The model left them, the agent held the question for you, Auto Drive reached its limit of messages in a row, or you got to the tab first.
+- **Asked for Nothing**: turns whose reply asked for nothing your instructions cover. No model read them, and they do not count in the answer rate.
+- **Not Checked**: turns where the model gave no decision, for example because it was not running.
+
+The bars show the turns that may have needed an answer on each day. Counting started with the version that added this section, so earlier messages are not included.
+
 **Activity Heatmap:** When the work happened, from real hourly data. The layout depends on the length of the range:
 
 - Up to a week: one column per day and one row per hour.
@@ -545,7 +555,7 @@ The export contains:
 
 - Your agents, with the agent name and group name beside the agent id on every row.
 - Query events, with per-turn tokens and cost.
-- Auto Run runs and tasks, agent lifecycle (created and deleted), Agent Resilience outages, wizard runs, daily shortcut presses, and multi-window use.
+- Auto Run runs and tasks, agent lifecycle (created and deleted), Agent Resilience outages, Auto Drive outcomes, wizard runs, daily shortcut presses, and multi-window use.
 - The delegation totals and the split for each day.
 - Token use by agent, model, project, account, and over time, and token speed by provider, model, hour of day, and over time.
 - When Maestro Cue is on: Cue runs, and the Cue tab's totals by pipeline, agent, subscription, trigger type, hour of day, and over time.
@@ -556,19 +566,19 @@ Cue keeps only its retained days of run history, so a longer range includes only
 
 Every figure on the dashboard is also available from `maestro-cli`, which reads the same data as the running app. The commands that take `-r, --range` accept `day`, `week`, `month`, `quarter`, `year`, or `all` (`week` by default). Add `--json` for machine-readable output.
 
-| Command                        | What it shows                                                                                   |
-| ------------------------------ | ----------------------------------------------------------------------------------------------- |
-| `maestro-cli stats`            | The dashboard totals for a range, including the Prompts figures                                 |
-| `maestro-cli stats-tokens`     | Token use, cost, and token speed by provider and model. `--refresh` reads changed transcripts   |
-| `maestro-cli stats-lifetime`   | Lifetime totals (About Maestro's Global Statistics), the first-use date, and agents not counted |
-| `maestro-cli stats-delegation` | The interactive, Auto Run, and Cue split for a range and for each day                           |
-| `maestro-cli stats-cue`        | The Cue tab. `--exclude-trigger <type>` works like the trigger type chips                       |
-| `maestro-cli stats-plan-usage` | The last plan quota reading for each Claude and Codex account. `--provider claude` or `codex`   |
-| `maestro-cli stats-agents`     | Agents Over Time: agents for each day, with created and deleted counts                          |
-| `maestro-cli stats-activity`   | Auto Runs, wizard runs, resilience outages, and shortcut presses for a range and each day       |
-| `maestro-cli stats-export`     | The Export button. `-o <path>` is required, and `-f csv` (default) or `-f json` sets the format |
-| `maestro-cli stats-indexing`   | The progress of a usage data scan. See [Upgrading Usage Data](#upgrading-usage-data)            |
-| `maestro-cli stats-query`      | A read-only SQL query against the stats database                                                |
+| Command                        | What it shows                                                                                                 |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| `maestro-cli stats`            | The dashboard totals for a range, including the Prompts figures                                               |
+| `maestro-cli stats-tokens`     | Token use, cost, and token speed by provider and model. `--refresh` reads changed transcripts                 |
+| `maestro-cli stats-lifetime`   | Lifetime totals (About Maestro's Global Statistics), the first-use date, and agents not counted               |
+| `maestro-cli stats-delegation` | The interactive, Auto Run, and Cue split for a range and for each day                                         |
+| `maestro-cli stats-cue`        | The Cue tab. `--exclude-trigger <type>` works like the trigger type chips                                     |
+| `maestro-cli stats-plan-usage` | The last plan quota reading for each Claude and Codex account. `--provider claude` or `codex`                 |
+| `maestro-cli stats-agents`     | Agents Over Time: agents for each day, with created and deleted counts                                        |
+| `maestro-cli stats-activity`   | Auto Runs, wizard runs, resilience outages, Auto Drive answers, and shortcut presses for a range and each day |
+| `maestro-cli stats-export`     | The Export button. `-o <path>` is required, and `-f csv` (default) or `-f json` sets the format               |
+| `maestro-cli stats-indexing`   | The progress of a usage data scan. See [Upgrading Usage Data](#upgrading-usage-data)                          |
+| `maestro-cli stats-query`      | A read-only SQL query against the stats database                                                              |
 
 ## Reopening the Dashboard
 
@@ -598,6 +608,7 @@ Usage & Stats records this data in a local stats database:
 - **Token speed** - For providers timed from their live output, the calls, tokens and call time per provider, model and clock hour.
 - **Multi-window use** - For each day, how many windows you opened and the most that were open at the same time.
 - **Resilience outages** - Each Agent Resilience outage, recorded when it ends.
+- **Auto Drive outcomes** - For each finished turn that Auto Drive looked at: the agent, the provider, the time, and what it did. The text is not kept.
 - **Wizard runs** - Each Auto Run wizard conversation, with its counts of messages, documents, and tasks.
 
 Two more sources feed the dashboard but are not in the stats database:

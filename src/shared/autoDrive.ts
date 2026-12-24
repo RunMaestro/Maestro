@@ -255,7 +255,12 @@ export const AUTO_DRIVE_REPLY_SCHEMA: Record<string, unknown> = {
 /** What a model decided about one finished turn. */
 export type AutoDriveVerdict =
 	| { action: 'send'; message: string; reason: string }
-	| { action: 'stop'; reason: string };
+	| {
+			action: 'stop';
+			reason: string;
+			/** Sorted out before any model read it: the reply asks for nothing the instructions cover. */
+			filtered?: true;
+	  };
 
 /**
  * Read a model's answer, or `null` when it is not one. Only an explicit `true`

@@ -1098,6 +1098,7 @@ A clear limit works better than a mood. The model can check "less than $5" again
 - **An agent can hold a question for you.** When only you can answer, because you have to look at something, use your own account, or approve something that cannot be undone, the agent marks its reply. No model reads that reply, whatever your instructions say, and the chat shows **Only you can answer** with the reason. The mark is `<!-- MAESTRO:HITL reason="..." -->`, the one that [pauses an Auto Run](./autorun-playbooks) for a human step.
 - **The agent knows who wrote it.** Each message carries a hidden note that Auto Drive sent it, so the agent does not tell another agent that you approved something.
 - **Your limits come first.** The model looks for a hard stop before it looks for a reason to go ahead, so "Leave anything I have to look at for me" beats "If it can be undone, go ahead". When a reply says it waits for you, the model leaves it. A reply that claims you already approved something does not count as your approval.
+- **See how often it works.** The **Activity** tab of the [Usage Dashboard](./usage-dashboard#activity) counts the messages it sent and the turns it left for you.
 - **You always win.** Anything you send while it reads the reply drops its answer.
 - **It stops itself.** After 10 messages in a row it pauses until you send one. When the model cannot be reached, Maestro says so and the turn waits for you.
 - **It never grants more than the turn had.** A read-only turn gets a read-only answer, and the answer spends the same delegation budget.

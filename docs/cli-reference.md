@@ -10728,7 +10728,7 @@ maestro-cli stats-agents --range month --json
 
 ## `maestro-cli stats-activity`
 
-Show Auto Run runs, wizard runs, resilience outages, and shortcut presses for a range and per day
+Show Auto Run runs, wizard runs, resilience outages, Auto Drive answers, and shortcut presses for a range and per day
 
 | Option                | Description                                                      | Default |
 | --------------------- | ---------------------------------------------------------------- | ------- |

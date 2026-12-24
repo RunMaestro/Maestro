@@ -262,6 +262,18 @@ describe('stats usage verbs', () => {
 						resilienceEvents: 1,
 						resilienceRecovered: 1,
 						resilienceRetries: 4,
+						autoDrive: {
+							turns: 40,
+							sent: 12,
+							agentsAnswered: 3,
+							noQuestion: 10,
+							leftForUser: 17,
+							held: 2,
+							limited: 0,
+							unavailable: 1,
+							needed: 30,
+							answerRate: 40,
+						},
 						shortcutPresses: 42,
 					},
 					byShortcut: [{ shortcutId: 'toggleSidebar', count: 9 }],
@@ -273,6 +285,7 @@ describe('stats usage verbs', () => {
 							autoRunTasksCompleted: 8,
 							wizardRuns: 0,
 							resilienceEvents: 0,
+							autoDriveSent: 12,
 							shortcutPresses: 0,
 						},
 					],
@@ -286,6 +299,9 @@ describe('stats usage verbs', () => {
 			expect(text).toContain('Most used shortcuts: toggleSidebar 9');
 			expect(text).toContain('Agent turns by hour: 9 AM 5');
 			expect(text).toContain('Resilience:      1 outages (1 recovered), 4 retries');
+			expect(text).toContain(
+				'Auto Drive:      12 messages sent, 40% of 30 turns that may need an answer (17 left for you, 1 not checked)'
+			);
 			expect(text).toContain('Shortcuts:       42 presses');
 			expect(text).toContain('Nov 12, 2026: 3 Auto Runs');
 		});

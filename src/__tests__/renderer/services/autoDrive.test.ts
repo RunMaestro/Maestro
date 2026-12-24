@@ -49,12 +49,16 @@ function seed(session: Partial<Session> = {}, tab: Partial<AITab> = {}): string 
 }
 
 const api = () => vi.mocked(window.maestro.autoDrive);
+const recordAutoDrive = () => vi.mocked(window.maestro.stats.recordAutoDrive);
+/** What each finished turn was counted as, in order. */
+const counted = () => recordAutoDrive().mock.calls.map(([event]) => event.outcome);
 const toasts = () => useNotificationStore.getState().toasts;
 
 beforeEach(() => {
 	enqueuePromptForTab.mockReset().mockReturnValue({ id: 'q1' });
 	api().evaluate.mockReset().mockResolvedValue({ action: 'send', message: 'Go.', reason: '' });
 	api().release.mockReset();
+	recordAutoDrive().mockReset().mockResolvedValue('id');
 	useNotificationStore.setState(useNotificationStore.getInitialState(), true);
 });
 
@@ -142,6 +146,7 @@ describe('autoDriveFinishedTurn', () => {
 		expect(enqueuePromptForTab).not.toHaveBeenCalled();
 		// A dispatch callback held for the answer is let go.
 		expect(api().release).toHaveBeenCalledWith(id, 'tab-1');
+		expect(counted()).toEqual(['superseded']);
 	});
 
 	it('stops after its limit in a row and says so', async () => {
@@ -152,6 +157,7 @@ describe('autoDriveFinishedTurn', () => {
 		await autoDriveFinishedTurn(seed({}, { logs }), 'tab-1');
 		expect(api().evaluate).not.toHaveBeenCalled();
 		expect(toasts()).toHaveLength(1);
+		expect(counted()).toEqual(['limit']);
 	});
 
 	it('says once that the model is down, until it answers again', async () => {
@@ -167,5 +173,26 @@ describe('autoDriveFinishedTurn', () => {
 		await autoDriveFinishedTurn(id, 'tab-1');
 		expect(toasts()).toHaveLength(2);
 		expect(enqueuePromptForTab).not.toHaveBeenCalled();
+		// Every turn is counted, also the ones with no notice.
+		expect(counted()).toEqual(['unavailable', 'unavailable', 'left', 'unavailable']);
+	});
+
+	it('counts each turn once, by what became of it', async () => {
+		await autoDriveFinishedTurn(seed(), 'tab-1');
+		api().evaluate.mockResolvedValueOnce({ action: 'stop', reason: '', filtered: true });
+		await autoDriveFinishedTurn(seed(), 'tab-1');
+		const held = 'Watch it.\n\n<!-- MAESTRO:HITL reason="Watch the clip" -->';
+		await autoDriveFinishedTurn(
+			seed({}, { logs: [entry('user', 'Fix it'), entry('ai', held)] }),
+			'tab-1'
+		);
+		expect(counted()).toEqual(['sent', 'no-question', 'held']);
+
+		// Nothing looked at these: the model is Off, and the setting is off.
+		recordAutoDrive().mockClear();
+		api().evaluate.mockResolvedValueOnce({ action: 'off' });
+		await autoDriveFinishedTurn(seed(), 'tab-1');
+		await autoDriveFinishedTurn(seed({ autoDrive: undefined }), 'tab-1');
+		expect(counted()).toEqual([]);
 	});
 });

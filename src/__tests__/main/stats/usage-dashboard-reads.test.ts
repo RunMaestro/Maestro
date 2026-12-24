@@ -11,6 +11,7 @@ const mockDb = {
 	getAutoRunSessions: vi.fn(() => []),
 	getWizardRuns: vi.fn(() => []),
 	getResilienceEvents: vi.fn(() => []),
+	getAutoDriveEvents: vi.fn(() => []),
 	getShortcutUsageByDay: vi.fn(() => []),
 	getShortcutUsageTotal: vi.fn(() => 0),
 	getShortcutUsageByShortcut: vi.fn(() => []),
