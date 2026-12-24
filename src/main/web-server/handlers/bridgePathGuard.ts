@@ -16,7 +16,12 @@
  *    objects, is resolved like a path (`~` and `file://` expanded,
  *    `path.resolve`, symlinks resolved through the nearest existing ancestor,
  *    case-insensitive on macOS and Windows) and refused when it is inside
- *    `<userData>/computer-history` or is the CLI discovery file. Channels that
+ *    `<userData>/computer-history`, is the CLI discovery file, or is one of
+ *    the stores that hold credentials (`PROTECTED_STORE_FILES` and
+ *    `PROTECTED_STORE_DIRS`, in every folder Maestro keeps stores in), with the
+ *    temporary and backup copies beside them. On an SSH remote the same stores
+ *    are refused by name, since links there cannot be resolved from here.
+ *    Channels that
  *    destroy, move, or duplicate a whole tree also refuse an ANCESTOR of those
  *    paths, so `fs:delete <userData>` cannot take the store with it and
  *    `fs:copyPath <userData> <elsewhere>` cannot carry it out. On the generic
@@ -26,6 +31,10 @@
  *    `encoreFeatures.computerHistory`, and the marketplace toggle for that
  *    flag, are refused; a browser may not turn recording on or off. The WS
  *    `set_setting` message applies the same check (see settings.ts).
+ *
+ * The guard also covers the surfaces beside the bridge that take a host path:
+ * the file download route (routes/fileRoutes.ts) and the WS messages listed in
+ * `HOST_PATH_MESSAGE_TYPES`.
  *
  * What this does NOT do: the bridge still exposes every other handler to a
  * signed-in browser, which is broad access to the machine by design
@@ -51,11 +60,57 @@ export interface BridgeGuardContext {
 	/** Current `encoreFeatures` value from the settings store. */
 	encoreFeatures: unknown;
 	platform: NodeJS.Platform;
+	/** Other folders that hold stores: a custom Storage Location, the shared agent configs folder. */
+	storeDirs?: readonly string[];
+	/** Configured SSH remotes. An argument naming one makes the other arguments paths on it. */
+	sshRemoteIds?: readonly string[];
 }
+
+/**
+ * Files that hold credentials, or that decide who may sign in. A browser reads
+ * and writes these through handlers that leave the secrets out, never as files.
+ */
+const PROTECTED_STORE_FILES = [
+	'cli-server.json',
+	// Web Login: password hashes and signed-in sessions.
+	'web-users.json',
+	// Paired devices, the access granted to them, and saved hosts with their URL token.
+	'lite-paired-devices.json',
+	'lite-device-credentials.json',
+	'lite-lan-access.json',
+	'lite-tailnet-access.json',
+	'lite-profiles.json',
+	'lite-last-connection.json',
+	// Settings, provider configs and agents carry API keys and environment variables.
+	'maestro-settings.json',
+	'maestro-agent-configs.json',
+	'maestro-sessions.json',
+	// Names the folder the stores above are read from.
+	'maestro-bootstrap.json',
+	// Provider keys, sealed.
+	'system-one.json',
+	'model-server.json',
+	'plugin-authorization.bin',
+	// Sign-ins of the built-in browser.
+	'Cookies',
+] as const;
+
+/** Folders of the same kind. */
+const PROTECTED_STORE_DIRS = [
+	COMPUTER_HISTORY_DIR_NAME,
+	'plugin-tool-run-proofs',
+	'policy-receipts',
+	'Partitions',
+] as const;
+
+/** What follows a store's name in a copy left beside it: `.tmp`, `.bak-1`, `-journal`, `~`. */
+const STORE_COPY_SUFFIX_RE = /^[-.:~ ]/;
 
 function defaultContext(): BridgeGuardContext {
 	let userDataDir: string | null = null;
 	let encoreFeatures: unknown = undefined;
+	let storeDirs: string[] = [];
+	let sshRemoteIds: string[] = [];
 	try {
 		// Lazy so this module loads in tests that mock electron without `app`.
 		const { app } = require('electron') as typeof import('electron');
@@ -64,13 +119,17 @@ function defaultContext(): BridgeGuardContext {
 		userDataDir = null;
 	}
 	try {
-		const { getSettingsStore } =
+		const { getSettingsStore, getSyncPath, getProductionDataPath } =
 			require('../../stores/getters') as typeof import('../../stores/getters');
 		encoreFeatures = getSettingsStore().get('encoreFeatures');
+		sshRemoteIds = getSettingsStore()
+			.get('sshRemotes', [])
+			.map((remote) => remote.id);
+		storeDirs = [getSyncPath(), getProductionDataPath()];
 	} catch {
-		encoreFeatures = undefined;
+		// The stores are not open yet (tests, early startup): userData alone is guarded.
 	}
-	return { userDataDir, encoreFeatures, platform: process.platform };
+	return { userDataDir, encoreFeatures, platform: process.platform, storeDirs, sshRemoteIds };
 }
 
 let contextProvider: () => BridgeGuardContext = defaultContext;
@@ -85,9 +144,18 @@ interface ProtectedPathEntry {
 	folded: string;
 }
 
+/**
+ * A credential store by name. `folded` resolves its FOLDER only, so building one
+ * costs no lookup per store; a store that is itself a link is resolved on demand.
+ */
+interface ProtectedStoreEntry extends ProtectedPathEntry {
+	kind: 'file' | 'dir';
+}
+
 interface LiveProtectedPathsSnapshotBase {
 	protectedRoots: ProtectedPathEntry[];
 	protectedFiles: ProtectedPathEntry[];
+	protectedStores: ProtectedStoreEntry[];
 	getProtectedBasenames: () => Set<string>;
 	getProtectedSegments: () => Set<string>;
 	cwd: string;
@@ -102,6 +170,8 @@ interface LiveProtectedPathsSnapshot extends LiveProtectedPathsSnapshotBase {
 	cwdSymlinkMemo: Map<string, boolean>;
 	/** Per-call positive realpath memo (never retained across calls). */
 	resolveReal: (resolved: string) => string;
+	/** Where the stores that are links point, looked up at most once per call. */
+	getLinkedStores: () => ProtectedStoreEntry[];
 }
 
 interface LiveProtectedPathsSnapshotAsync extends LiveProtectedPathsSnapshotBase {
@@ -109,6 +179,8 @@ interface LiveProtectedPathsSnapshotAsync extends LiveProtectedPathsSnapshotBase
 	cwdSymlinkMemo: Map<string, Promise<boolean>>;
 	/** Per-call realpath memo (never retained across calls). */
 	resolveReal: (resolved: string) => Promise<string>;
+	/** Where the stores that are links point, looked up at most once per call. */
+	getLinkedStores: () => Promise<ProtectedStoreEntry[]>;
 }
 
 const NON_EXISTENT_LSTAT_CODES = new Set(['ENOENT', 'ENOTDIR', 'EINVAL', 'ENAMETOOLONG']);
@@ -174,12 +246,111 @@ function collectProtectedPaths(ctx: BridgeGuardContext): { roots: string[]; file
 	return { roots, files };
 }
 
+/** The folders that hold stores, each once. */
+function storeFolders(ctx: BridgeGuardContext): string[] {
+	const dirs = [ctx.userDataDir, ...(ctx.storeDirs ?? [])].filter((dir): dir is string => !!dir);
+	return [...new Set(dirs.map((dir) => path.resolve(dir)))];
+}
+
+function storesIn(
+	dir: string,
+	realDir: string,
+	platform: NodeJS.Platform
+): Array<ProtectedStoreEntry> {
+	const entry = (name: string, kind: ProtectedStoreEntry['kind']): ProtectedStoreEntry => ({
+		raw: path.join(dir, name),
+		folded: foldPathCase(path.join(realDir, name), platform),
+		kind,
+	});
+	return [
+		...PROTECTED_STORE_FILES.map((name) => entry(name, 'file')),
+		...PROTECTED_STORE_DIRS.map((name) => entry(name, 'dir')),
+	];
+}
+
+/** The stores whose own path is a link, at the place it leads to. */
+function linkedStore(
+	store: ProtectedStoreEntry,
+	real: string,
+	platform: NodeJS.Platform
+): ProtectedStoreEntry[] {
+	const folded = foldPathCase(real, platform);
+	return folded === store.folded ? [] : [{ ...store, folded }];
+}
+
+function matchStores(
+	rawArg: string,
+	candidateFolded: string,
+	stores: readonly ProtectedStoreEntry[],
+	destructive: boolean
+): ProtectedPathHit | null {
+	for (const store of stores) {
+		const inside =
+			store.kind === 'dir'
+				? isPathWithin(candidateFolded, store.folded)
+				: candidateFolded === store.folded ||
+					(candidateFolded.startsWith(store.folded) &&
+						STORE_COPY_SUFFIX_RE.test(candidateFolded.slice(store.folded.length)));
+		if (inside || (destructive && isPathWithin(store.folded, candidateFolded))) {
+			return { argument: rawArg, protectedPath: store.raw };
+		}
+	}
+	return null;
+}
+
+/**
+ * Channels that save agent records. They store the strings they are handed and
+ * open none of them, and a transcript often names a settings file, so matching
+ * the stores here would refuse an ordinary save.
+ */
+const RECORD_CHANNELS: ReadonlySet<string> = new Set(['sessions:setAll', 'sessions:setMany']);
+
+/** Channels whose path can be on an SSH remote named in another argument. */
+const REMOTE_FILE_CHANNEL_RE = /^(?:fs|files):/;
+
+/**
+ * A store named on an SSH remote, which may run Maestro too. By name only: a
+ * folder counts inside a Maestro data folder, not in a source tree.
+ */
+function findRemoteStoreArg(
+	channel: string,
+	strings: readonly string[],
+	ctx: BridgeGuardContext
+): ProtectedPathHit | null {
+	if (!REMOTE_FILE_CHANNEL_RE.test(channel) || !ctx.sshRemoteIds?.length) return null;
+	const remotes = new Set(ctx.sshRemoteIds);
+	if (!strings.some((s) => remotes.has(s))) return null;
+	for (const s of strings) {
+		if (s.length > MAX_PATH_CHARS || s.includes('\n')) continue;
+		const segments = path.posix.normalize(s.trim()).toLowerCase().split('/').filter(Boolean);
+		const base = segments[segments.length - 1] ?? '';
+		const file = PROTECTED_STORE_FILES.find((name) => {
+			const lower = name.toLowerCase();
+			return (
+				lower.includes('.') &&
+				(base === lower ||
+					(base.startsWith(lower) && STORE_COPY_SUFFIX_RE.test(base.slice(lower.length))))
+			);
+		});
+		const dir = PROTECTED_STORE_DIRS.find((name) =>
+			segments.some(
+				(segment, i) => segment === name.toLowerCase() && segments[i - 1]?.startsWith('maestro')
+			)
+		);
+		const name = file ?? dir;
+		if (name) return { argument: s, protectedPath: name };
+	}
+	return null;
+}
+
 function buildProtectedBasenames(
 	protectedRoots: readonly ProtectedPathEntry[],
 	protectedFiles: readonly ProtectedPathEntry[],
+	protectedStores: readonly ProtectedStoreEntry[],
 	platform: NodeJS.Platform
 ): Set<string> {
 	const basenames = new Set<string>();
+	for (const store of protectedStores) basenames.add(path.basename(store.folded));
 	for (const root of protectedRoots) {
 		basenames.add(foldPathCase(path.basename(root.raw), platform));
 		basenames.add(foldPathCase(path.basename(root.folded), platform));
@@ -194,9 +365,14 @@ function buildProtectedBasenames(
 function buildProtectedSegments(
 	protectedRoots: readonly ProtectedPathEntry[],
 	protectedFiles: readonly ProtectedPathEntry[],
+	protectedStores: readonly ProtectedStoreEntry[],
 	platform: NodeJS.Platform
 ): Set<string> {
 	const segments = new Set<string>();
+	for (const store of protectedStores) {
+		addPathSegments(segments, store.raw, platform);
+		addPathSegments(segments, store.folded, platform);
+	}
 	for (const root of protectedRoots) {
 		addPathSegments(segments, root.raw, platform);
 		addPathSegments(segments, root.folded, platform);
@@ -211,10 +387,18 @@ function buildProtectedSegments(
 function computeCwdFlags(
 	cwdFolded: string,
 	protectedRoots: readonly ProtectedPathEntry[],
-	protectedFiles: readonly ProtectedPathEntry[]
+	protectedFiles: readonly ProtectedPathEntry[],
+	protectedStores: readonly ProtectedStoreEntry[]
 ): { cwdIsInsideProtected: boolean; cwdIsAncestorOfProtected: boolean } {
 	let cwdIsInsideProtected = false;
 	let cwdIsAncestorOfProtected = false;
+	for (const store of protectedStores) {
+		// Beside the stores a bare name can be a copy of one, so none is waved through.
+		if (path.dirname(store.folded) === cwdFolded || isPathWithin(cwdFolded, store.folded)) {
+			cwdIsInsideProtected = true;
+		}
+		if (isPathWithin(store.folded, cwdFolded)) cwdIsAncestorOfProtected = true;
+	}
 	for (const root of protectedRoots) {
 		if (isPathWithin(cwdFolded, root.folded)) cwdIsInsideProtected = true;
 		if (isPathWithin(root.folded, cwdFolded)) cwdIsAncestorOfProtected = true;
@@ -229,6 +413,7 @@ function computeCwdFlags(
 function createLazyProtectedSets(
 	protectedRoots: readonly ProtectedPathEntry[],
 	protectedFiles: readonly ProtectedPathEntry[],
+	protectedStores: readonly ProtectedStoreEntry[],
 	platform: NodeJS.Platform
 ): { getProtectedBasenames: () => Set<string>; getProtectedSegments: () => Set<string> } {
 	let basenamesCache: Set<string> | null = null;
@@ -236,13 +421,23 @@ function createLazyProtectedSets(
 	return {
 		getProtectedBasenames: () => {
 			if (!basenamesCache) {
-				basenamesCache = buildProtectedBasenames(protectedRoots, protectedFiles, platform);
+				basenamesCache = buildProtectedBasenames(
+					protectedRoots,
+					protectedFiles,
+					protectedStores,
+					platform
+				);
 			}
 			return basenamesCache;
 		},
 		getProtectedSegments: () => {
 			if (!segmentsCache) {
-				segmentsCache = buildProtectedSegments(protectedRoots, protectedFiles, platform);
+				segmentsCache = buildProtectedSegments(
+					protectedRoots,
+					protectedFiles,
+					protectedStores,
+					platform
+				);
 			}
 			return segmentsCache;
 		},
@@ -285,23 +480,30 @@ function buildLiveProtectedPathsSnapshot(ctx: BridgeGuardContext): LiveProtected
 	const fold = (p: string) => foldPathCase(resolveReal(path.resolve(p)), ctx.platform);
 	const protectedRoots = roots.map((r) => ({ raw: r, folded: fold(r) }));
 	const protectedFiles = files.map((f) => ({ raw: f, folded: fold(f) }));
+	const protectedStores = storeFolders(ctx).flatMap((dir) =>
+		storesIn(dir, resolveReal(dir), ctx.platform)
+	);
+	let linkedStores: ProtectedStoreEntry[] | null = null;
 
 	const cwdReal = resolveReal(cwd);
 	const cwdFolded = foldPathCase(cwdReal, ctx.platform);
 	const { cwdIsInsideProtected, cwdIsAncestorOfProtected } = computeCwdFlags(
 		cwdFolded,
 		protectedRoots,
-		protectedFiles
+		protectedFiles,
+		protectedStores
 	);
 	const { getProtectedBasenames, getProtectedSegments } = createLazyProtectedSets(
 		protectedRoots,
 		protectedFiles,
+		protectedStores,
 		ctx.platform
 	);
 
 	return {
 		protectedRoots,
 		protectedFiles,
+		protectedStores,
 		getProtectedBasenames,
 		getProtectedSegments,
 		cwd,
@@ -311,6 +513,10 @@ function buildLiveProtectedPathsSnapshot(ctx: BridgeGuardContext): LiveProtected
 		cwdIsAncestorOfProtected,
 		cwdSymlinkMemo: new Map<string, boolean>(),
 		resolveReal,
+		getLinkedStores: () =>
+			(linkedStores ??= protectedStores.flatMap((store) =>
+				linkedStore(store, resolveReal(store.raw), ctx.platform)
+			)),
 	};
 }
 
@@ -357,22 +563,31 @@ async function buildLiveProtectedPathsSnapshotAsync(
 		Promise.all(files.map(async (raw) => ({ raw, folded: await foldAsync(raw) }))),
 		resolveReal(cwd),
 	]);
+	const protectedStores = (
+		await Promise.all(
+			storeFolders(ctx).map(async (dir) => storesIn(dir, await resolveReal(dir), ctx.platform))
+		)
+	).flat();
+	let linkedStores: Promise<ProtectedStoreEntry[]> | null = null;
 
 	const cwdFolded = foldPathCase(cwdReal, ctx.platform);
 	const { cwdIsInsideProtected, cwdIsAncestorOfProtected } = computeCwdFlags(
 		cwdFolded,
 		protectedRoots,
-		protectedFiles
+		protectedFiles,
+		protectedStores
 	);
 	const { getProtectedBasenames, getProtectedSegments } = createLazyProtectedSets(
 		protectedRoots,
 		protectedFiles,
+		protectedStores,
 		ctx.platform
 	);
 
 	return {
 		protectedRoots,
 		protectedFiles,
+		protectedStores,
 		getProtectedBasenames,
 		getProtectedSegments,
 		cwd,
@@ -382,6 +597,12 @@ async function buildLiveProtectedPathsSnapshotAsync(
 		cwdIsAncestorOfProtected,
 		cwdSymlinkMemo: new Map<string, Promise<boolean>>(),
 		resolveReal,
+		getLinkedStores: () =>
+			(linkedStores ??= Promise.all(
+				protectedStores.map(async (store) =>
+					linkedStore(store, await resolveReal(store.raw), ctx.platform)
+				)
+			).then((found) => found.flat())),
 	};
 }
 
@@ -574,6 +795,9 @@ export function findProtectedPathArg(
 	const strings: string[] = [];
 	const complete = collectStrings(args, strings, 0);
 	if (complete && strings.length === 0) return null;
+	const remoteHit = findRemoteStoreArg(channel, strings, ctx);
+	if (remoteHit) return remoteHit;
+	const matchesStores = !RECORD_CHANNELS.has(channel);
 
 	const snapshot = buildLiveProtectedPathsSnapshot(ctx);
 	const { protectedRoots, protectedFiles } = snapshot;
@@ -600,6 +824,11 @@ export function findProtectedPathArg(
 			destructive
 		);
 		if (hit) return hit;
+		if (!matchesStores) continue;
+		const storeHit =
+			matchStores(s, candidate, snapshot.protectedStores, destructive) ??
+			matchStores(s, candidate, snapshot.getLinkedStores(), destructive);
+		if (storeHit) return storeHit;
 	}
 	return null;
 }
@@ -617,6 +846,9 @@ export async function findProtectedPathArgAsync(
 	const strings: string[] = [];
 	const complete = collectStrings(args, strings, 0);
 	if (complete && strings.length === 0) return null;
+	const remoteHit = findRemoteStoreArg(channel, strings, ctx);
+	if (remoteHit) return remoteHit;
+	const matchesStores = !RECORD_CHANNELS.has(channel);
 
 	const snapshot = await buildLiveProtectedPathsSnapshotAsync(ctx);
 	const { protectedRoots, protectedFiles } = snapshot;
@@ -649,12 +881,17 @@ export async function findProtectedPathArgAsync(
 		const resolved = toPath(candidate.trimmed);
 		if (!resolved) return null;
 		const resolvedFolded = foldPathCase(await snapshot.resolveReal(resolved), ctx.platform);
-		return matchCandidateAgainstProtected(
+		const hit = matchCandidateAgainstProtected(
 			candidate.raw,
 			resolvedFolded,
 			protectedRoots,
 			protectedFiles,
 			destructive
+		);
+		if (hit || !matchesStores) return hit;
+		return (
+			matchStores(candidate.raw, resolvedFolded, snapshot.protectedStores, destructive) ??
+			matchStores(candidate.raw, resolvedFolded, await snapshot.getLinkedStores(), destructive)
 		);
 	};
 

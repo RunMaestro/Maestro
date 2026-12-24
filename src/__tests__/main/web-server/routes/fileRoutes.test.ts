@@ -32,6 +32,7 @@ vi.mock('../../../../main/utils/remote-fs', () => ({
 }));
 
 import { FileRoutes } from '../../../../main/web-server/routes/fileRoutes';
+import { setBridgeGuardContextProvider } from '../../../../main/web-server/handlers/bridgePathGuard';
 import { registerAttachmentsHandlers } from '../../../../main/ipc/handlers/attachments';
 import { getHostDirectoryInfo } from '../../../../main/utils/host-directory';
 import { readBinaryFileBlockRemoteAsBase64, statRemote } from '../../../../main/utils/remote-fs';
@@ -196,5 +197,65 @@ describe('host directory navigation', () => {
 		const file = path.join(directory, 'file');
 		await fs.writeFile(file, 'not a directory');
 		await expect(getHostDirectoryInfo(file)).rejects.toThrow('not a directory');
+	});
+
+	describe('files the web interface may not reach', () => {
+		beforeEach(() => {
+			setBridgeGuardContextProvider(() => ({
+				userDataDir: directory,
+				encoreFeatures: {},
+				platform: process.platform,
+				sshRemoteIds: ['box'],
+			}));
+		});
+		afterEach(() => {
+			setBridgeGuardContextProvider(null);
+			sshStore.remotes.clear();
+			vi.mocked(statRemote).mockReset();
+		});
+
+		it.each(['cli-server.json', 'web-users.json'])('refuses %s on this computer', async (name) => {
+			await fs.writeFile(path.join(directory, name), 'private');
+			const response = await download(path.join(directory, name));
+			expect(response.status).toBe(403);
+			expect(await response.text()).not.toContain('private');
+		});
+
+		it('refuses a link to one, and still serves an ordinary file beside it', async () => {
+			await fs.writeFile(path.join(directory, 'cli-server.json'), 'private');
+			await fs.writeFile(path.join(directory, 'notes.txt'), 'notes');
+			await fs.symlink(path.join(directory, 'cli-server.json'), path.join(directory, 'link.txt'));
+			expect((await download(path.join(directory, 'link.txt'))).status).toBe(403);
+			const ordinary = await download(path.join(directory, 'notes.txt'));
+			expect(ordinary.status).toBe(200);
+			expect(await ordinary.text()).toBe('notes');
+		});
+
+		it('refuses the same store on an SSH remote before asking the remote', async () => {
+			sshStore.remotes.set('box', { id: 'box', host: 'box', port: 22, username: 'u' });
+			const response = await download(
+				'/home/u/.config/maestro/cli-server.json',
+				'&sshRemoteId=box'
+			);
+			expect(response.status).toBe(403);
+			expect(statRemote).not.toHaveBeenCalled();
+		});
+	});
+
+	it('closes the file when its stat fails', async () => {
+		await fs.writeFile(path.join(directory, 'notes.txt'), 'notes');
+		const close = vi.fn(async () => undefined);
+		const open = vi.spyOn(fs, 'open').mockResolvedValue({
+			stat: async () => {
+				throw Object.assign(new Error('stat failed'), { code: 'EIO' });
+			},
+			close,
+		} as unknown as Awaited<ReturnType<typeof fs.open>>);
+		try {
+			expect((await download(path.join(directory, 'notes.txt'))).status).toBe(500);
+			expect(close).toHaveBeenCalledTimes(1);
+		} finally {
+			open.mockRestore();
+		}
 	});
 });

@@ -15,6 +15,7 @@ import {
 	handleBridgeInvoke as dispatchBridgeInvoke,
 	handleBridgeSend as dispatchBridgeSend,
 } from '../bridgeHandlers';
+import { bridgeGuardViolation } from '../bridgePathGuard';
 import { sendBounded } from '../../services/socket-send';
 import { LOG_CONTEXT, type MessageHandlerFn } from './shared';
 import type {
@@ -190,6 +191,20 @@ const HANDLERS: Record<string, MessageHandlerFn> = {
 };
 
 /**
+ * Messages that open or write the host path they carry. A browser's are held to
+ * the guard its `bridge.invoke` calls are, since each is another way to a file.
+ * `open_file_tab` asks the guard itself, once it has resolved the path against
+ * the agent's folder.
+ */
+const HOST_PATH_MESSAGE_TYPES: ReadonlySet<string> = new Set([
+	...Object.keys(SQLITE_HANDLERS),
+	'codex_visualization_open',
+	'stats_export',
+	'support_package_create',
+	'profiling_stop',
+]);
+
+/**
  * WebSocket Message Handler Class
  *
  * Handles all incoming WebSocket messages from web clients.
@@ -285,6 +300,16 @@ export class WebSocketMessageHandler {
 			typeof message.type === 'string' &&
 			Object.prototype.hasOwnProperty.call(HANDLERS, message.type)
 		) {
+			// maestro-cli runs as the local user, who already has the files.
+			const refusal =
+				client.cli !== true && HOST_PATH_MESSAGE_TYPES.has(message.type)
+					? bridgeGuardViolation(message.type, [message])
+					: null;
+			if (refusal) {
+				logger.warn(`Refused "${message.type}" from ${client.id}: ${refusal}`, LOG_CONTEXT);
+				this.sendError(client, refusal, { requestId: message.requestId });
+				return;
+			}
 			void HANDLERS[message.type](this.ctx, client, message);
 			return;
 		}
