@@ -115,6 +115,7 @@ describe('Remote Tab Rename Integration Tests', () => {
 		persistDelayByName = new Map();
 
 		isolated.directory = mkdtempSync(path.join(os.tmpdir(), 'maestro-remote-rename-'));
+		vi.stubEnv('MAESTRO_USER_DATA', isolated.directory);
 		setWebUserStoreForTests(new WebUserStore(path.join(isolated.directory, 'web-users.json')));
 		server = new WebServer(0);
 		server.registerCallbacks({
@@ -174,6 +175,7 @@ describe('Remote Tab Rename Integration Tests', () => {
 		await server.stop();
 		ipcMain.removeAllListeners();
 		setWebUserStoreForTests(null);
+		vi.unstubAllEnvs();
 		rmSync(isolated.directory, { recursive: true, force: true });
 	});
 

@@ -118,6 +118,7 @@ describe('Remote Control Integration Tests', () => {
 
 	beforeEach(async () => {
 		isolated.directory = mkdtempSync(path.join(os.tmpdir(), 'maestro-remote-control-'));
+		vi.stubEnv('MAESTRO_USER_DATA', isolated.directory);
 		setWebUserStoreForTests(new WebUserStore(path.join(isolated.directory, 'web-users.json')));
 		// Create fresh server with random port
 		server = new WebServer(0);
@@ -157,6 +158,7 @@ describe('Remote Control Integration Tests', () => {
 	afterEach(async () => {
 		await server.stop();
 		setWebUserStoreForTests(null);
+		vi.unstubAllEnvs();
 		rmSync(isolated.directory, { recursive: true, force: true });
 	});
 
