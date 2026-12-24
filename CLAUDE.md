@@ -569,7 +569,7 @@ Some domains keep their index lines in their own guide, under `## Commonly-reimp
 - **A dropdown that picks one of many options by typing (filterable select):** `<FilterableSelect>` in `src/renderer/components/ui/FilterableSelect.tsx`
 - **A filter-expression box over a data viewer (Parquet, SQLite):** `<FilterExpressionBar>` in `src/renderer/components/ui/FilterExpressionBar.tsx`, `quoteFilterColumnName()` in `src/shared/parquet/filterExpression.ts`
 - **Auto Run run and task totals:** `computeAutoRunMetrics()` in `src/shared/autoRunMetrics.ts`
-- **A label that must not truncate:** `useOptionalLabelFits(rowRef)` in `src/renderer/hooks/ui/useOptionalLabelFits.ts`
+- **A label that must not truncate:** `useOptionalLabelFits(rowRef)`, `useFittingStep(rowRef, { steps })` in `src/renderer/hooks/ui/useOptionalLabelFits.ts`
 - **A button label that must never wrap (swap to a short label):** `<FittingLabel>` in `src/renderer/components/ui/FittingLabel.tsx`
 - **A line of text that scrolls sideways when it does not fit:** `<ScrollingText>` in `src/renderer/components/ui/ScrollingText.tsx`
 - **A Settings section the search can show inline:** `GENERAL_SECTIONS`, `DISPLAY_SECTIONS`, `ENCORE_SECTIONS` in each tab's `sections.tsx`, `findSettingsSection(settingId)` in `src/renderer/components/Settings/settingsSections.ts`

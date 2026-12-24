@@ -39,6 +39,7 @@ vi.mock('../../../renderer/hooks/batch/batchUtils', () => ({
 	DEFAULT_BATCH_PROMPT: 'DEFAULT PROMPT',
 }));
 
+import { PROGRAMME_STOCKS } from '../../../renderer/components/AutoRunProgramme/programmeStyle';
 import {
 	closeAutoRunReview,
 	dismissAllAutoRunReviews,
@@ -284,10 +285,15 @@ describe('Finish the last task', () => {
 	});
 });
 
+/** The CLI bridge, on a light theme's stock. */
+const runCommand = (request: Parameters<typeof runRemoteAutoRunProgrammeCommand>[0]) =>
+	runRemoteAutoRunProgrammeCommand(request, PROGRAMME_STOCKS.cream);
+
 describe('the image', () => {
 	it('saves through the shared save path under a name from the title', async () => {
 		const programme = (await loadAutoRunProgramme({ sessionId: 'agent-2', entryId: 'run-2' }))!;
-		await saveAutoRunProgrammeImage(programme);
+		await saveAutoRunProgrammeImage(programme, PROGRAMME_STOCKS.midnight);
+		expect(renderAutoRunProgrammeImage).toHaveBeenCalledWith(programme, PROGRAMME_STOCKS.midnight);
 		expect(saveImageDataUrlToDisk).toHaveBeenCalledWith(
 			'data:image/png;base64,AAAA',
 			'maestro-programme-ship-it.png'
@@ -296,9 +302,13 @@ describe('the image', () => {
 
 	it('draws the run the CLI names, and says when there is none', async () => {
 		await expect(
-			runRemoteAutoRunProgrammeCommand({ action: 'render', sessionId: 'agent-2', entryId: 'run-2' })
+			runCommand({ action: 'render', sessionId: 'agent-2', entryId: 'run-2' })
 		).resolves.toEqual({ success: true, dataUrl: 'data:image/png;base64,AAAA' });
-		const missing = await runRemoteAutoRunProgrammeCommand({
+		expect(renderAutoRunProgrammeImage).toHaveBeenCalledWith(
+			expect.objectContaining({ entryId: 'run-2' }),
+			PROGRAMME_STOCKS.cream
+		);
+		const missing = await runCommand({
 			action: 'render',
 			sessionId: 'agent-1',
 			entryId: 'turn',
@@ -491,7 +501,7 @@ describe('the review queue', () => {
 		await settle();
 		await openAutoRunProgramme({ sessionId: 'agent-2', entryId: 'run-b' });
 
-		const read = await runRemoteAutoRunProgrammeCommand({ action: 'queue' });
+		const read = await runCommand({ action: 'queue' });
 		expect(read).toEqual({
 			success: true,
 			queue: {
@@ -529,29 +539,29 @@ describe('the review queue', () => {
 			},
 		});
 
-		const stepped = await runRemoteAutoRunProgrammeCommand({ action: 'step', direction: 'next' });
+		const stepped = await runCommand({ action: 'step', direction: 'next' });
 		expect(stepped.queue?.counter).toBe('Auto Run 2 of 2');
 		expect(openedProgramme()?.entryId).toBe('run-c');
-		await runRemoteAutoRunProgrammeCommand({ action: 'step', direction: 'prev' });
+		await runCommand({ action: 'step', direction: 'prev' });
 		expect(openedProgramme()?.entryId).toBe('run-b');
 
-		const one = await runRemoteAutoRunProgrammeCommand({ action: 'dismiss', entryId: 'run-b' });
+		const one = await runCommand({ action: 'dismiss', entryId: 'run-b' });
 		expect(one.queue?.counter).toBe('Auto Run 1 of 1');
 		expect(one.queue?.reviews.map((review) => review.entryId)).toEqual(['run-a', 'run-c']);
 		expect(openedProgramme()?.entryId).toBe('run-c');
 
-		const missing = await runRemoteAutoRunProgrammeCommand({ action: 'dismiss', entryId: 'run-b' });
+		const missing = await runCommand({ action: 'dismiss', entryId: 'run-b' });
 		expect(missing).toEqual({ success: false, error: 'Run run-b is not in the review queue' });
 
 		// --dismiss-all --agent: only that agent's runs.
-		const agentOnly = await runRemoteAutoRunProgrammeCommand({
+		const agentOnly = await runCommand({
 			action: 'dismiss-all',
 			sessionId: 'agent-1',
 		});
 		expect(agentOnly.queue?.reviews.map((review) => review.entryId)).toEqual(['run-c']);
 		expect(useModalStore.getState().isOpen('autoRunProgramme')).toBe(true);
 
-		const all = await runRemoteAutoRunProgrammeCommand({ action: 'dismiss-all' });
+		const all = await runCommand({ action: 'dismiss-all' });
 		expect(all).toEqual({ success: true, queue: { open: false, counter: null, reviews: [] } });
 	});
 });

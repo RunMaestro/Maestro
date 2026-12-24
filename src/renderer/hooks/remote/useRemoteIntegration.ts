@@ -13,7 +13,7 @@ import { lastLogTimestamp, toSessionHistoryMessages } from '../../../shared/sess
 import { getLiveSessionsSnapshot } from '../session/useLiveSessions';
 import { useEffect, useRef } from 'react';
 import { flushSync } from 'react-dom';
-import type { Session, ThinkingMode, QueuedItem, CustomAICommand } from '../../types';
+import type { Session, Theme, ThinkingMode, QueuedItem, CustomAICommand } from '../../types';
 import type { MentionRouting } from '../../../shared/crossAgentContext';
 import { planCrossAgentMentions } from '../../services/crossAgentMentions';
 import { cueService } from '../../services/cue';
@@ -77,6 +77,7 @@ import { runRemoteDeleteMessage } from '../../services/messageDeletion';
 import { runRemoteSessionRefresh } from '../../services/ompSessionImporter';
 import { runRemoteThroughputGaugeCommand } from '../../services/throughputGaugeCommands';
 import { answerSteeringCommand } from '../../services/autoRunSteering';
+import { programmeStock } from '../../components/AutoRunProgramme/programmeStyle';
 import { runRemoteAutoRunProgrammeCommand } from '../../services/autoRunProgramme';
 import { runRemoteAchievementCardCommand } from '../../services/achievementShare';
 import { runRemoteDraftCommand } from '../../services/draftMessages';
@@ -158,6 +159,8 @@ export interface UseRemoteIntegrationDeps {
 	defaultSaveToHistory: boolean;
 	/** Default value for showThinking on new tabs */
 	defaultShowThinking: ThinkingMode;
+	/** Ref to the active theme, for images the CLI asks this window to draw */
+	themeRef: React.MutableRefObject<Theme>;
 	/** Prompt-backed commands available to the ordinary command queue. */
 	customAICommandsRef?: React.RefObject<CustomAICommand[]>;
 	speckitCommandsRef?: React.RefObject<CustomAICommand[]>;
@@ -724,6 +727,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 		setActiveSessionId,
 		defaultSaveToHistory,
 		defaultShowThinking,
+		themeRef,
 	} = deps;
 
 	const notifyRemoteWebActivityRef = useRef<(() => void) | null>(null);
@@ -2436,7 +2440,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			bindRemoteRpc(
 				proc?.onRemoteAutoRunProgrammeCommand,
 				proc?.sendRemoteAutoRunProgrammeCommandResponse,
-				(request) => runRemoteAutoRunProgrammeCommand(request),
+				(request) => runRemoteAutoRunProgrammeCommand(request, programmeStock(themeRef.current)),
 				logRpcFailure('Programme command failed')
 			),
 			bindRemoteRpc(

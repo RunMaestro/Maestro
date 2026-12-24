@@ -8,6 +8,7 @@ import { useRemoteIntegration } from '../../../renderer/hooks/remote/useRemoteIn
 import type { Session, AITab } from '../../../renderer/types';
 import { createMockAITab, createMockDesignPick } from '../../helpers/mockTab';
 import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import { mockTheme } from '../../helpers/mockTheme';
 import { updateAiTab, useSessionStore } from '../../../renderer/stores/sessionStore';
 import {
 	holdHostedTabLine,
@@ -598,6 +599,7 @@ describe('useRemoteIntegration', () => {
 			setActiveSessionId,
 			defaultSaveToHistory: true,
 			defaultShowThinking: 'off' as const,
+			themeRef: { current: mockTheme },
 		};
 	};
 

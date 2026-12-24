@@ -904,7 +904,6 @@ describe('CrewModal, App Wiring & Setup Card', () => {
 						shortcuts={DEFAULT_SHORTCUTS}
 						showUnreadAgentsOnly={false}
 						hasUnreadAgents={false}
-						sidebarWidth={340}
 						addNewSession={vi.fn()}
 						toggleShowUnreadAgentsOnly={vi.fn()}
 					/>
@@ -934,7 +933,6 @@ describe('CrewModal, App Wiring & Setup Card', () => {
 						shortcuts={DEFAULT_SHORTCUTS}
 						showUnreadAgentsOnly={false}
 						hasUnreadAgents={false}
-						sidebarWidth={340}
 						addNewSession={vi.fn()}
 						toggleShowUnreadAgentsOnly={vi.fn()}
 					/>

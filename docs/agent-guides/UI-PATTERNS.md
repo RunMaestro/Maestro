@@ -1548,7 +1548,7 @@ House rule, no exceptions: a button, pill, tag, badge, or key cap never shows tw
 **When the label does not fit**, in this order:
 
 1. Shorten it. The `title` can carry the long form ("Achievements", not "View Achievements").
-2. Drop to a short label or an icon when space runs out: `<FittingLabel>`, or `useOptionalLabelFits()` on the row. An icon-only button needs an `aria-label`. `HistoryEntryFooter` is the reference.
+2. Drop to a short label or an icon when space runs out: `<FittingLabel>`, or `useOptionalLabelFits()` on the row (`useFittingStep()` for more than one stage). An icon-only button needs an `aria-label` and a `title`. Buttons that sit side by side change together: measure the row once, not each button. `HistoryEntryFooter` and the Left Bar footer (`SidebarActions`) are the references.
 3. Truncate text you do not control (agent, host, file, and model names) with `truncate`, `min-w-0`, and a `title`. In a flex button, put `truncate` on the text's own `<span>`; the button itself cannot draw the ellipsis.
 4. Let the row wrap whole pills (`flex-wrap`), or drop whole pills (`<FittingPillRow>`).
 

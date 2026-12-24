@@ -19,7 +19,8 @@
  * (`autoRunProgrammeAutoOpen`). The sheet stays up and the same spot then says
  * where to turn it back on, with a button that does.
  *
- * Set as the playbill on runmaestro.ai: cream card stock under a status banner
+ * Set as the playbill on runmaestro.ai, on cream card stock under a light theme
+ * and midnight velvet under a dark one (`programmeStock()`): a status banner
  * (complete, stopped with tasks left, aborted) naming the agent, a mono kicker
  * over the title, a double rule, the running order with leader dots, then the
  * Programme Notes. The sheet is drawn in the DOM here and on a canvas by
@@ -64,8 +65,8 @@ import { ScrollingText } from '../ui/ScrollingText';
 import { TheatreButton } from '../ui/TheatreButton';
 import {
 	PROGRAMME_BANNER_FILLS,
+	PROGRAMME_BANNER_INK,
 	PROGRAMME_COLOPHON,
-	PROGRAMME_COLORS as C,
 	PROGRAMME_KICKER,
 	PROGRAMME_MONO,
 	PROGRAMME_NOTES_HEADING,
@@ -75,7 +76,9 @@ import {
 	PROGRAMME_STRONG_WEIGHT,
 	PROGRAMME_TEXT_WEIGHT,
 	programmeFooter,
+	programmeStock,
 	programmeSubLine,
+	type ProgrammeStock,
 } from './programmeStyle';
 
 export interface AutoRunProgrammeModalProps {
@@ -109,6 +112,25 @@ function defaultHeight(programme: AutoRunProgramme | undefined): number {
 	return Math.max(MIN_SHEET_HEIGHT, Math.min(wanted, available));
 }
 
+/** The stock's colours as CSS variables, set once on the sheet's root (`stockVars()`). */
+const C: ProgrammeStock = {
+	paper: 'var(--programme-paper)',
+	paperDeep: 'var(--programme-paperDeep)',
+	sheen: 'var(--programme-sheen)',
+	sheenEnd: 'var(--programme-sheenEnd)',
+	ink: 'var(--programme-ink)',
+	inkSoft: 'var(--programme-inkSoft)',
+	rule: 'var(--programme-rule)',
+	rust: 'var(--programme-rust)',
+	gilt: 'var(--programme-gilt)',
+};
+
+function stockVars(stock: ProgrammeStock): CSSProperties {
+	return Object.fromEntries(
+		Object.entries(stock).map(([name, color]) => [`--programme-${name}`, color])
+	);
+}
+
 const serif: CSSProperties = { fontFamily: PROGRAMME_SERIF };
 /** The playbill's small print: mono capitals, lightly tracked so they still read. */
 const smallCaps = (fontSize = 13): CSSProperties => ({
@@ -122,7 +144,7 @@ const smallCaps = (fontSize = 13): CSSProperties => ({
 
 /** Card stock: a sheen at the top and a deeper tone at the edge. No texture under the type. */
 const PAPER_BACKGROUND = [
-	'radial-gradient(ellipse 120% 80% at 50% 0%, rgba(255, 255, 255, 0.35), transparent 60%)',
+	`radial-gradient(ellipse 120% 80% at 50% 0%, ${C.sheen}, ${C.sheenEnd} 60%)`,
 	`linear-gradient(90deg, ${C.paper}, ${C.paper} 70%, ${C.paperDeep})`,
 ].join(', ');
 
@@ -190,6 +212,7 @@ export function AutoRunProgrammeModal({ theme }: AutoRunProgrammeModalProps) {
 	);
 
 	if (!review) return null;
+	const stock = programmeStock(theme);
 	const position = reviewPosition(queue);
 	// The strip shows when there is a queue to step through, or a queued
 	// completion to dismiss. A lone run opened from History looks as it always did.
@@ -213,6 +236,7 @@ export function AutoRunProgrammeModal({ theme }: AutoRunProgrammeModalProps) {
 			<div
 				className="relative flex-1 flex flex-col min-h-0 p-2.5"
 				style={{
+					...stockVars(stock),
 					background: PAPER_BACKGROUND,
 					color: C.ink,
 					fontWeight: PROGRAMME_TEXT_WEIGHT,
@@ -283,7 +307,7 @@ export function AutoRunProgrammeModal({ theme }: AutoRunProgrammeModalProps) {
 						)}
 
 						{programme ? (
-							<ProgrammeSheet key={programme.entryId} programme={programme} />
+							<ProgrammeSheet key={programme.entryId} programme={programme} stock={stock} />
 						) : (
 							<p
 								className="flex-1 flex items-center justify-center italic text-center"
@@ -303,7 +327,13 @@ export function AutoRunProgrammeModal({ theme }: AutoRunProgrammeModalProps) {
 }
 
 /** The sheet of one run: the head, the acts, the notes, the footer and its buttons. */
-function ProgrammeSheet({ programme }: { programme: AutoRunProgramme }) {
+function ProgrammeSheet({
+	programme,
+	stock,
+}: {
+	programme: AutoRunProgramme;
+	stock: ProgrammeStock;
+}) {
 	const [busy, setBusy] = useState<'save' | 'finish' | null>(null);
 	const remaining = Math.max(0, programme.tasksTotal - programme.tasksCompleted);
 
@@ -311,7 +341,7 @@ function ProgrammeSheet({ programme }: { programme: AutoRunProgramme }) {
 		if (busy) return;
 		setBusy('save');
 		try {
-			await saveAutoRunProgrammeImage(programme);
+			await saveAutoRunProgrammeImage(programme, stock);
 		} finally {
 			setBusy(null);
 		}
@@ -553,7 +583,7 @@ function ProgrammeBanner({ programme }: { programme: AutoRunProgramme }) {
 		<div
 			role="status"
 			className="shrink-0 text-center rounded-sm px-4 py-2.5 select-text"
-			style={{ background: PROGRAMME_BANNER_FILLS[programme.outcome], color: C.bannerInk }}
+			style={{ background: PROGRAMME_BANNER_FILLS[programme.outcome], color: PROGRAMME_BANNER_INK }}
 			data-testid="auto-run-programme-banner"
 			data-outcome={programme.outcome}
 		>

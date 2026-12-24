@@ -17,8 +17,8 @@ import { loadImageElement } from '../../utils/loadImage';
 import { fitCanvasText, wrapCanvasText } from '../../utils/canvasText';
 import {
 	PROGRAMME_BANNER_FILLS,
+	PROGRAMME_BANNER_INK,
 	PROGRAMME_COLOPHON,
-	PROGRAMME_COLORS as C,
 	PROGRAMME_KICKER,
 	PROGRAMME_MONO,
 	PROGRAMME_NOTES_HEADING,
@@ -31,6 +31,7 @@ import {
 	PROGRAMME_WEBFONT,
 	programmeFooter,
 	programmeSubLine,
+	type ProgrammeStock,
 } from './programmeStyle';
 
 /** CSS-pixel width of the image; the PNG is `scale` times that. */
@@ -141,10 +142,12 @@ function rule(ctx: CanvasRenderingContext2D, y: number, width: number, color: st
 /**
  * Render the programme and return it as a PNG data URL.
  *
+ * @param C - The card stock to print on (`programmeStock(theme)`)
  * @param scale - Device pixels per CSS pixel (2 = retina)
  */
 export async function renderAutoRunProgrammeImage(
 	programme: AutoRunProgramme,
+	C: ProgrammeStock,
 	scale = 2
 ): Promise<string> {
 	const art = await loadImageElement(PROGRAMME_STAGE_ART);
@@ -172,8 +175,8 @@ export async function renderAutoRunProgrammeImage(
 	ctx.fillStyle = edge;
 	ctx.fillRect(0, 0, WIDTH, height);
 	const sheen = ctx.createRadialGradient(WIDTH / 2, 0, 0, WIDTH / 2, 0, WIDTH * 0.7);
-	sheen.addColorStop(0, 'rgba(255, 255, 255, 0.35)');
-	sheen.addColorStop(1, 'rgba(255, 255, 255, 0)');
+	sheen.addColorStop(0, C.sheen);
+	sheen.addColorStop(1, C.sheenEnd);
 	ctx.fillStyle = sheen;
 	ctx.fillRect(0, 0, WIDTH, height);
 
@@ -200,7 +203,7 @@ export async function renderAutoRunProgrammeImage(
 	ctx.fillRect(INNER, y, contentWidth, banner);
 	ctx.textAlign = 'center';
 	ctx.textBaseline = 'alphabetic';
-	ctx.fillStyle = C.bannerInk;
+	ctx.fillStyle = PROGRAMME_BANNER_INK;
 	setType(ctx, font('serif', 28, { weight: 700 }), 28 * 0.08);
 	ctx.fillText(
 		fitCanvasText(ctx, programmeHeadline(programme).toUpperCase(), contentWidth - 32),
