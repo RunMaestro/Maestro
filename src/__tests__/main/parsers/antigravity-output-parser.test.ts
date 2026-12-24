@@ -875,6 +875,36 @@ describe('AntigravityOutputParser with the conversation store', () => {
 		});
 	});
 
+	// agy 1.6 streams the status line, so an SSH remote's failed command (no local
+	// store to read) is known too, and the badge shows what the command printed.
+	it.each([
+		['with the store', { 2: 'Command exited with code 3.\n\nCommand output:\nout\r\nerr\r\n' }],
+		['with no store', {}],
+	])('reads the exit code agy 1.6 streams, %s', (_name, results) => {
+		const { parser } = parserWith({ results });
+
+		const done = parser.parseJsonObject(
+			step({
+				step_index: 2,
+				state: 'DONE',
+				step_type: 'tool',
+				tool_name: 'run_command',
+				tool_info: {
+					name: 'run_command',
+					parameters: { CommandLine: 'exit 3' },
+					output: 'Command exited with code 3.\n\nCommand output:\nout\r\nerr\r\n',
+				},
+			})
+		);
+
+		expect(done?.toolState).toEqual({
+			status: 'failed',
+			input: { CommandLine: 'exit 3' },
+			output: 'out\nerr',
+			exitCode: 3,
+		});
+	});
+
 	it("keeps the stream's own output, cleaned of CRLF, for a successful command", () => {
 		const { parser } = parserWith({
 			results: { 2: '\nThe command exited with code 0.\nOutput:\ntotal 8\r\n' },
