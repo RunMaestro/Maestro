@@ -9,7 +9,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { webcrypto } from 'node:crypto';
 import { logger } from '../../../renderer/utils/logger';
 import { renderHook, act } from '@testing-library/react';
-import { withTurnAgentText } from '../../../shared/maestro-lib/turns/prompt';
+import {
+	READ_ONLY_PLAN_INSTRUCTION,
+	withTurnAgentText,
+} from '../../../shared/maestro-lib/turns/prompt';
 import { useAgentStore } from '../../../renderer/stores/agentStore';
 import type { ProcessQueuedItemDeps } from '../../../renderer/stores/agentStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
@@ -1400,6 +1403,27 @@ describe('agentStore', () => {
 			expect(mockSpawn).toHaveBeenCalledTimes(1);
 			expect(mockSpawn.mock.calls[0][0].prompt).toBe(
 				'Replies:\nBackend: fine.\n\n---\n\nFinish your answer.\n\n---\n\nAlways write tests\n\n---\n\nYour answer goes to Backend.'
+			);
+		});
+
+		// A direct send of the same text ends this way too: both go through `takeTurnPrompt()`.
+		it('asks a queued read-only message for its plan in the reply, as a direct send does', async () => {
+			seedTabSession(
+				{ agentSessionId: 'existing-conv-id' },
+				{ nudgeMessage: 'Always write tests' }
+			);
+
+			await processItem({
+				tabId: 'tab-1',
+				text: 'How would you do it?',
+				readOnlyMode: true,
+				agentNotes: 'Your answer goes to Backend.',
+			});
+
+			expect(mockSpawn).toHaveBeenCalledTimes(1);
+			expect(mockSpawn.mock.calls[0][0].readOnlyMode).toBe(true);
+			expect(mockSpawn.mock.calls[0][0].prompt).toBe(
+				`How would you do it?\n\n---\n\nAlways write tests${READ_ONLY_PLAN_INSTRUCTION}\n\n---\n\nYour answer goes to Backend.`
 			);
 		});
 

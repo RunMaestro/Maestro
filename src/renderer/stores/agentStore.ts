@@ -54,12 +54,12 @@ import {
 	consumePendingProviderHandoff,
 	peekPendingProviderHandoff,
 	restorePendingProviderHandoff,
-	takePendingMergedContext,
 	takePendingProviderHandoff,
 	mapSessionTab,
 	updateSessionWith,
 } from './sessionStore';
 import { probeSessionAiProcesses } from '../services/process';
+import { takeTurnPrompt } from '../services/turnPrompt';
 // Agent Resilience: snapshot dispatched prompts for auto-retry. Import cycle
 // with retryStore is safe - both sides only touch each other inside runtime
 // callbacks, never at module-eval time.
@@ -67,7 +67,6 @@ import { noteDispatch } from './retryStore';
 import {
 	appendAgentNotes,
 	expandCommandArguments,
-	appendNudgeMessage,
 	withTurnAgentText,
 } from '../../shared/maestro-lib/turns/prompt';
 import {
@@ -787,12 +786,12 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 				// `agentContext` is agent-only text the transcript never shows (a
 				// released consult hold carries the replies verbatim in it), and
 				// `agentNotes` (a Federation sender's `@mention` notes) goes behind.
-				// Both are laid out as a host lays them (`withTurnAgentText()`).
+				// `takeTurnPrompt()` lays every layer, as on a direct send.
 				// A queued message that is the tab's FIRST turn opens a new provider
 				// session, so it carries the New Session Message like a typed one does.
 				// A message queued behind a running turn resumes, and gets nothing.
-				// The nudge rides every message, as on a direct send. A managed prompt
-				// stays the exact text the host journal holds, so it carries none.
+				// A managed prompt stays the exact text the host journal holds, so it
+				// carries neither the nudge nor the read-only instruction.
 				let effectivePrompt: string;
 				if (managedQueue) {
 					const baseManagedPrompt = prependNewSessionMessageOnFirstTurn(
@@ -809,23 +808,17 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					effectivePrompt = peeked.prompt;
 					managedProviderHandoff = peeked.claimed;
 				} else {
-					const mergedPrompt = takePendingMergedContext(
+					const handoffResult = takeTurnPrompt({
 						sessionId,
-						targetTab.id,
-						prependNewSessionMessageOnFirstTurn(
-							withTurnAgentText(appendNudgeMessage(messagePrompt, session.nudgeMessage), {
-								agentContext: item.agentContext,
-							}),
-							session.newSessionMessage,
-							tabAgentSessionId
-						)
-					);
-					const handoffResult = takePendingProviderHandoff(
-						sessionId,
-						targetTab.id,
-						session.toolType,
-						mergedPrompt
-					);
+						tabId: targetTab.id,
+						toolType: session.toolType,
+						text: messagePrompt,
+						agentContext: item.agentContext,
+						nudgeMessage: session.nudgeMessage,
+						newSessionMessage: session.newSessionMessage,
+						agentSessionId: tabAgentSessionId,
+						readOnly: isReadOnly,
+					});
 					claimedProviderHandoff = handoffResult.claimed;
 					effectivePrompt = appendAgentNotes(
 						withMentionTurnNotes(handoffResult.prompt, mentionDispatch),

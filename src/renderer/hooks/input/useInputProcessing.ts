@@ -22,7 +22,6 @@ import { generateId } from '../../utils/ids';
 import { broadcastUserInput } from '../../services/userInputBroadcast';
 import { captureQueuedTurnSettings, codifyTurnSettings } from '../../utils/providerTabSessions';
 import { buildQueuedMessageItem } from '../../services/queuedPrompt';
-import { prependNewSessionMessageOnFirstTurn } from '../../../shared/newSessionMessage';
 import {
 	deriveConversationTitle,
 	isArchivedConversation,
@@ -84,8 +83,6 @@ import {
 	updateAiTab,
 	updateSessionWith,
 	restorePendingProviderHandoff,
-	takePendingMergedContext,
-	takePendingProviderHandoff,
 } from '../../stores/sessionStore';
 import { logger } from '../../utils/logger';
 import { requestWebBridgeReconcile } from '../../services/webBridgeReconcile';
@@ -99,6 +96,7 @@ import { isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointe
 import { inHostTabOrder, keepTurnForHost } from '../../services/hostedQueuedTurn';
 import { hostedTabHoldsLine } from '../../utils/hostedTabLine';
 import { originHostFields, sentFromFields } from '../../services/thisComputer';
+import { takeTurnPrompt } from '../../services/turnPrompt';
 
 let cachedImageOnlyPrompt: string = '';
 let inputProcessingPromptsLoaded = false;
@@ -1836,42 +1834,21 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 								// Non-fatal: fall back to current value if prompt bridge is unavailable
 							}
 						}
-						let effectivePrompt: string;
-						if (hasImages && hasNoText) {
-							const imagePromptWithCrew = crewDraftPreamble
-								? prependCrewDraftPreamble(DEFAULT_IMAGE_ONLY_PROMPT, crewDraftPreamble)
-								: DEFAULT_IMAGE_ONLY_PROMPT;
-							effectivePrompt =
-								nudgeMessage && currentMode === 'ai'
-									? `${imagePromptWithCrew}\n\n---\n\n${nudgeMessage}`
-									: imagePromptWithCrew;
-						} else {
-							effectivePrompt = capturedInputValue;
-						}
-
-						effectivePrompt = prependNewSessionMessageOnFirstTurn(
-							effectivePrompt,
-							freshSession.newSessionMessage,
-							tabAgentSessionId
-						);
-
-						if (isReadOnly) {
-							effectivePrompt +=
-								'\n\n---\n\nIMPORTANT: You are in read-only/plan mode. Do NOT write a plan file. Instead, return your plan directly to the user in beautiful markdown formatting.';
-						}
-
-						effectivePrompt = takePendingMergedContext(
-							resolvedSessionId,
-							freshActiveTab.id,
-							effectivePrompt
-						);
-						const handoffResult = takePendingProviderHandoff(
-							resolvedSessionId,
-							freshActiveTab.id,
-							freshSession.toolType,
-							effectivePrompt
-						);
-						effectivePrompt = withMentionTurnNotes(handoffResult.prompt, mentionDispatch);
+						const messageText =
+							hasImages && hasNoText ? DEFAULT_IMAGE_ONLY_PROMPT : effectiveInputValue;
+						const handoffResult = takeTurnPrompt({
+							sessionId: resolvedSessionId,
+							tabId: freshActiveTab.id,
+							toolType: freshSession.toolType,
+							text: crewDraftPreamble
+								? prependCrewDraftPreamble(messageText, crewDraftPreamble)
+								: messageText,
+							nudgeMessage: activeSession.nudgeMessage,
+							newSessionMessage: freshSession.newSessionMessage,
+							agentSessionId: tabAgentSessionId,
+							readOnly: isReadOnly,
+						});
+						const effectivePrompt = withMentionTurnNotes(handoffResult.prompt, mentionDispatch);
 						claimedProviderHandoff = handoffResult.claimed;
 
 						const appendSystemPrompt = await prepareMaestroSystemPrompt({
