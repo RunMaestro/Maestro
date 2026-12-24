@@ -123,6 +123,27 @@ export const defaultProcessLockDeps: ProcessLockDeps = {
 	},
 };
 
+/**
+ * The record a desktop wrote into `cue-engine.lock` before its lease had a file of its own, as a lock.
+ * A desktop of that version can still be running beside this one, and it is an engine all the same.
+ */
+function lockFromLeaseRecord(record: Record<string, unknown>): Record<string, unknown> {
+	const { instanceId, mode, acquiredAt, heartbeatAt } = record;
+	if (mode !== undefined || typeof instanceId !== 'string') return record;
+	if (!isTimestamp(acquiredAt) || !isTimestamp(heartbeatAt)) return record;
+	return {
+		pid: record.pid,
+		mode: 'desktop',
+		startedAt: new Date(acquiredAt).toISOString(),
+		heartbeatAt: new Date(heartbeatAt).toISOString(),
+	};
+}
+
+/** Whether a value is a time `Date` can hold, so writing it as text cannot throw. */
+function isTimestamp(value: unknown): value is number {
+	return typeof value === 'number' && !Number.isNaN(new Date(value).getTime());
+}
+
 /** Parse lock file contents. Null for anything without a numeric `pid` and a string `mode`. */
 export function parseProcessLock<M extends string = string>(
 	raw: string
@@ -133,8 +154,11 @@ export function parseProcessLock<M extends string = string>(
 	} catch {
 		return null;
 	}
-	const info = parsed as Partial<ProcessLockInfo<M>> | null;
-	if (!info || typeof info.pid !== 'number' || typeof info.mode !== 'string') return null;
+	if (!parsed || typeof parsed !== 'object') return null;
+	const info = lockFromLeaseRecord(parsed as Record<string, unknown>) as Partial<
+		ProcessLockInfo<M>
+	>;
+	if (typeof info.pid !== 'number' || typeof info.mode !== 'string') return null;
 	return {
 		pid: info.pid,
 		mode: info.mode,

@@ -1929,7 +1929,7 @@ app
 				require('./agents/model-discovery') as typeof import('./agents/model-discovery');
 			const { CueEngine: CueEngineCtor } =
 				require('./cue/cue-engine') as typeof import('./cue/cue-engine');
-			const { createCueEngineLease } =
+			const { createCueEngineLease, cueEngineLeasePath } =
 				require('./cue/cue-engine-lease') as typeof import('./cue/cue-engine-lease');
 			const { executeCuePrompt, stopCueRun } =
 				require('./cue/cue-executor') as typeof import('./cue/cue-executor');
@@ -2187,7 +2187,7 @@ app
 				getCueHistoryRetentionDays: () =>
 					store.get('cueHistoryRetentionDays', DEFAULT_CUE_HISTORY_RETENTION_DAYS),
 				engineLease: createCueEngineLease({
-					lockPath: path.join(app.getPath('userData'), 'cue-engine.lock'),
+					lockPath: cueEngineLeasePath(app.getPath('userData')),
 					version: app.getVersion(),
 					ownsDataDirectory: () => app.hasSingleInstanceLock(),
 				}),

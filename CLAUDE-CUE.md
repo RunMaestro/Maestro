@@ -73,7 +73,7 @@ A `github.pull_request` event for a chained subscription, traced from trigger to
 
 `start(reason)` runs in this order - order matters:
 
-0. `engineLease.acquire()` (when the `engineLease` dep is wired, which `index.ts` always does) - takes `<userData>/cue-engine.lock` so only ONE process runs Cue per data directory. Returns early with a warning if another live Maestro holds it. See [Cross-process engine lease](#cross-process-engine-lease).
+0. `acquireCueEngineLock()` - takes `<userData>/cue-engine.lock`, the lock the desktop shares with `maestro-cli cue engine`. Then `engineLease.acquire()` (when the `engineLease` dep is wired, which `index.ts` always does) - takes `<userData>/cue-engine.lease`, which settles two desktops. Two files on purpose: the records differ, and in one file each reads the other as corrupt and takes it. Returns early with a warning if another live Maestro holds either. See [Cross-process engine lease](#cross-process-engine-lease).
 1. `recoveryService.init()` - opens the SQLite DB, prunes `cue_events` rows older than the user's `cueHistoryRetentionDays` setting (read fresh on every init; default 14 days, options 7/14/30/60/90/365 in `src/shared/cue/retention.ts`; `EVENT_PRUNE_AGE_MS` in `cue-recovery-service.ts` is only the fallback when the setting is unusable). Returns early if init fails.
 2. `hydrateActivityLogFromDb()` - rehydrates the in-memory activity log from `cue_events` so the Cue Modal shows recent runs after a restart. Must run after the DB is open and before live runs push to the log.
 3. Set `enabled = true`, reset metrics so uptime reflects this start.
