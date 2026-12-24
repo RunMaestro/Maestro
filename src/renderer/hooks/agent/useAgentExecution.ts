@@ -82,7 +82,7 @@ export interface SpawnAgentOptions {
 	isAutoRun?: boolean;
 	/** Overrides session.customModel for this spawn only */
 	modelOverride?: string;
-	/** Overrides session.customEffort for this spawn only */
+	/** Overrides session.customEffort for this spawn only; `''` sends no session effort at all */
 	effortOverride?: string;
 	/**
 	 * The Auto Run this spawn is a task of. Stamped into the agent's env so a
@@ -438,6 +438,10 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 								// Hand this promise to a second attempt without the override
 								// (which is not armed, so it cannot loop) and skip the exit
 								// bookkeeping below - that attempt's own exit does it.
+								// A task on a tier model carries the agent's own effort as its
+								// override, and that model may not have it (Carbon has no xhigh).
+								// Dropping the override would send the refused value again, so
+								// then the retry clears the effort and the model's default runs.
 								const effortRejection = settleEffortFallback(targetSessionId);
 								const retry = spawnAgentForSessionRef.current;
 								if (effortRejection && retry && !settled) {
@@ -450,7 +454,8 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 									);
 									void retry(sessionId, prompt, cwdOverride, {
 										...options,
-										effortOverride: undefined,
+										effortOverride:
+											options?.effortOverride === session.customEffort ? '' : undefined,
 									}).then(resolve);
 									return;
 								}
