@@ -499,6 +499,40 @@ function mergeLogs(
 		.map(({ row }) => row);
 }
 
+type LiveRow = { id?: unknown; hostLive?: unknown; source?: unknown; text?: unknown };
+
+/**
+ * This machine's rows without its copies of what the host streamed (`LogEntry.hostLive`): the host
+ * saves a reply under an id of its own, so a copy still here when the agent comes home would stay
+ * as a second reply, and the next Move to Host would send both. A copy goes only when the host
+ * holds the same text after the last row both sides have; one the host never saved stays, as an
+ * ordinary row.
+ */
+function withoutStreamedCopies(localLogs: unknown[], hostLogs: unknown[]): unknown[] {
+	if (!localLogs.some((row) => (row as LiveRow | null)?.hostLive)) return localLogs;
+	const hostAt = new Map(hostLogs.map((row, index) => [entryId(row), index]));
+	const flat = (row: unknown): string => {
+		const text = (row as LiveRow | null)?.text;
+		return typeof text === 'string' ? collapseWhitespace(text) : '';
+	};
+	let lastShared = -1;
+	return localLogs.flatMap((row) => {
+		const id = entryId(row);
+		const at = id === undefined ? undefined : hostAt.get(id);
+		if (at !== undefined) lastShared = Math.max(lastShared, at);
+		if (!(row as LiveRow | null)?.hostLive) return [row];
+		const { hostLive: _hostLive, ...saved } = row as LiveRow;
+		const onHost =
+			at !== undefined ||
+			hostLogs
+				.slice(lastShared + 1)
+				.some(
+					(host) => (host as LiveRow).source === saved.source && flat(host).includes(flat(row))
+				);
+		return onHost ? [] : [saved];
+	});
+}
+
 /**
  * The transcript a returned tab keeps (a Move Back, not a stale-copy merge): the side that holds
  * the other entry for entry (`transcriptContains()`), even when the two count the same turns and
@@ -600,7 +634,7 @@ export function withReturnedFromHost<T extends Record<string, unknown>>(
 		const host = hostById.get(local.id);
 		if (!host) return local;
 		const hostLogs = Array.isArray(host.logs) ? host.logs : [];
-		const localLogs = Array.isArray(local.logs) ? local.logs : [];
+		const localLogs = withoutStreamedCopies(Array.isArray(local.logs) ? local.logs : [], hostLogs);
 		const side =
 			sides && Object.prototype.hasOwnProperty.call(sides, local.id) ? sides[local.id] : undefined;
 		if (side === 'host' || side === 'local') return keepLocalTab(local, host, side, options);

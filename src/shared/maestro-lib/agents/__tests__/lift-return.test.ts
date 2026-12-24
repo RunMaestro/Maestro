@@ -381,6 +381,25 @@ describe('withReturnedFromHost', () => {
 		expect((back.aiTabs as AITabRecord[])[0].logs).toEqual([ask, finished]);
 	});
 
+	it('drops the copy of a reply it drew while the host streamed it, and keeps one the host never saved', () => {
+		const ask = { id: 'u1', timestamp: 1, source: 'user', text: 'go' };
+		const saved = { id: 'h1', timestamp: 2, source: 'stdout', text: 'DONE2', turnEnded: true };
+		const drawn = { id: 'l1', timestamp: 3, source: 'stdout', text: 'DONE2', hostLive: true };
+		const home = (local: unknown[], host: unknown[]) => {
+			const merged = withReturnedFromHost(
+				{ liftedTo: { peer: 'box', agentId: 'h', at: 1 }, aiTabs: [{ id: 'tab-1', logs: local }] },
+				{ tabs: [{ id: 'tab-1', logs: host } as AITabRecord] }
+			);
+			return (merged.aiTabs as AITabRecord[])[0].logs;
+		};
+		expect(home([ask, drawn], [ask, saved])).toEqual([ask, saved]);
+		const { hostLive: _hostLive, ...kept } = drawn;
+		expect(home([ask, drawn], [ask])).toEqual([ask, kept]);
+		// The same words in an older reply are not this reply.
+		const older = { id: 'h0', timestamp: 0, source: 'stdout', text: 'DONE2' };
+		expect(home([older, ask, drawn], [older, ask])).toEqual([older, ask, kept]);
+	});
+
 	it('when one side holds the other, keeps that side as it was (no reordering, no merge)', () => {
 		const record = hostedAgent({
 			aiTabs: [{ id: 'tab-1', logs: [log('a', 1)] }],
