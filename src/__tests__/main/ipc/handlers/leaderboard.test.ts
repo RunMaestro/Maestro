@@ -370,6 +370,39 @@ describe('Leaderboard IPC Handlers', () => {
 				expect(body.delegationCounts).toEqual(counts);
 			});
 
+			it('reads the activity weeks once for an hour of submissions', async () => {
+				vi.useFakeTimers({ toFake: ['Date'] });
+				try {
+					mockStatsDb.getTokenTotalsByAgentType.mockReturnValue(tokenRows);
+					mockGetAgentActivityWeeks.mockReturnValue(weeks);
+					mockStatsDb.getActivityCounts.mockReturnValue(counts);
+
+					await submitAndReadBody();
+					await submitAndReadBody();
+					expect(mockGetAgentActivityWeeks).toHaveBeenCalledTimes(1);
+					expect(JSON.parse(mockFetch.mock.calls[1][1].body).activityWeeks).toEqual(weeks);
+
+					vi.setSystemTime(Date.now() + 61 * 60_000);
+					await submitAndReadBody();
+					expect(mockGetAgentActivityWeeks).toHaveBeenCalledTimes(2);
+				} finally {
+					vi.useRealTimers();
+				}
+			});
+
+			it('reads the activity weeks again after a failed read', async () => {
+				mockStatsDb.getTokenTotalsByAgentType.mockReturnValue([]);
+				mockStatsDb.getActivityCounts.mockReturnValue(counts);
+				mockGetAgentActivityWeeks.mockImplementationOnce(() => {
+					throw new Error('stats DB not initialized');
+				});
+				mockGetAgentActivityWeeks.mockReturnValue(weeks);
+
+				await submitAndReadBody();
+				await submitAndReadBody();
+				expect(JSON.parse(mockFetch.mock.calls[1][1].body).activityWeeks).toEqual(weeks);
+			});
+
 			it('omits a group that holds nothing and keeps the rest', async () => {
 				mockStatsDb.getTokenTotalsByAgentType.mockReturnValue([]);
 				mockGetAgentActivityWeeks.mockReturnValue([]);

@@ -49,7 +49,7 @@ function seedRun(id: string, createdAt: number, status: 'completed' | 'failed', 
  * Run `read`, capture the SQL it prepares, and return SQLite's plan for it on
  * the same connection. Reads the real query, so the test cannot drift from it.
  */
-function planOf(read: () => void): string {
+function planOf(read: () => void, params: number[] = [0]): string {
 	const prepare = vi.spyOn(Database.prototype, 'prepare');
 	read();
 	const call = prepare.mock.calls.findIndex(([sql]) => /FROM cue_events/.test(String(sql)));
@@ -57,7 +57,7 @@ function planOf(read: () => void): string {
 	const sql = String(prepare.mock.calls[call][0]);
 	const db = prepare.mock.contexts[call] as InstanceType<typeof Database>;
 	prepare.mockRestore();
-	const rows = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(0) as Array<{ detail: string }>;
+	const rows = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as Array<{ detail: string }>;
 	return rows.map((r) => r.detail).join('\n');
 }
 
@@ -111,6 +111,11 @@ describe.skipIf(!canLoadNodeSqlite())('Cue run totals (real SQLite)', () => {
 	it('reads the totals from the covering index, never the table rows', () => {
 		const plan = planOf(() => getCueRunTotals(0));
 		expect(plan).toContain('USING COVERING INDEX idx_cue_events_run_totals');
+	});
+
+	it('reads the busy intervals from their covering index', () => {
+		const plan = planOf(() => getCueRunIntervals(BASE_MS), [0, 0]);
+		expect(plan).toContain('USING COVERING INDEX idx_cue_events_run_intervals');
 	});
 
 	it('reads the per-day totals from the covering index too', () => {

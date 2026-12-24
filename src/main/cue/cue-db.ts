@@ -164,6 +164,7 @@ const CUE_EVENTS_ADDITIVE_COLUMNS: readonly SqliteColumnSpec[] = [
 const CREATE_CUE_EVENTS_INDEXES_SQL = `
   CREATE INDEX IF NOT EXISTS idx_cue_events_created ON cue_events(created_at);
   CREATE INDEX IF NOT EXISTS idx_cue_events_run_totals ON cue_events(status, created_at, completed_at);
+  CREATE INDEX IF NOT EXISTS idx_cue_events_run_intervals ON cue_events(created_at, completed_at, session_id);
   CREATE INDEX IF NOT EXISTS idx_cue_events_session ON cue_events(session_id);
   CREATE INDEX IF NOT EXISTS idx_cue_events_pipeline ON cue_events(pipeline_id);
   CREATE INDEX IF NOT EXISTS idx_cue_events_chain_root ON cue_events(chain_root_id);
