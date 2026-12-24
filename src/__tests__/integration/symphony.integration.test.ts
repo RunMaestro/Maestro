@@ -815,12 +815,10 @@ describe('Symphony Integration Tests', () => {
 				});
 			});
 
-			try {
-				await ipc.invoke('symphony:getRegistry', true);
-				expect.fail('Should have thrown');
-			} catch (error) {
-				expect(error).toBeDefined();
-			}
+			expect(await ipc.invoke('symphony:getRegistry', true)).toEqual({
+				success: false,
+				error: expect.stringContaining('registry'),
+			});
 		});
 
 		it('should handle GitHub API rate limiting (403)', async () => {
@@ -830,12 +828,10 @@ describe('Symphony Integration Tests', () => {
 				statusText: 'Forbidden',
 			}));
 
-			try {
-				await ipc.invoke('symphony:getIssues', 'owner/repo', true);
-				expect.fail('Should have thrown');
-			} catch (error) {
-				expect(error).toBeDefined();
-			}
+			expect(await ipc.invoke('symphony:getIssues', 'owner/repo', true)).toEqual({
+				success: false,
+				error: expect.stringContaining('403'),
+			});
 		});
 
 		it('should handle GitHub API not found (404)', async () => {
@@ -845,12 +841,10 @@ describe('Symphony Integration Tests', () => {
 				statusText: 'Not Found',
 			}));
 
-			try {
-				await ipc.invoke('symphony:getIssues', 'nonexistent/repo', true);
-				expect.fail('Should have thrown');
-			} catch (error) {
-				expect(error).toBeDefined();
-			}
+			expect(await ipc.invoke('symphony:getIssues', 'nonexistent/repo', true)).toEqual({
+				success: false,
+				error: expect.stringContaining('404'),
+			});
 		});
 
 		it('should handle network disconnection during clone', async () => {
