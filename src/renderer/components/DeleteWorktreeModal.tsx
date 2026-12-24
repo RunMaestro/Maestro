@@ -183,7 +183,7 @@ export function DeleteWorktreeModal({
 				>
 					<AlertTriangle className="w-5 h-5" style={{ color: theme.colors.error }} />
 				</div>
-				<div className="space-y-3">
+				<div className="min-w-0 flex-1 space-y-3">
 					<p className="leading-relaxed" style={{ color: theme.colors.textMain }}>
 						Delete worktree session "<span className="font-semibold">{session.name}</span>"?
 					</p>
