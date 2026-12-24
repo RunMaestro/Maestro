@@ -703,7 +703,9 @@ export const RunOnAgentTiles = memo(function RunOnAgentTiles({
 			) : (
 				<div
 					className="grid gap-3"
-					style={{ gridTemplateColumns: tileGridColumns(AGENT_TILE_MIN_WIDTH, 1) }}
+					style={{
+						gridTemplateColumns: tileGridColumns(AGENT_TILE_MIN_WIDTH, 1, { repeat: 'auto-fit' }),
+					}}
 					data-testid="model-usage-agents"
 				>
 					{runOn.map((agent, index) => {
@@ -742,19 +744,29 @@ export const RunOnAgentTiles = memo(function RunOnAgentTiles({
 // System One
 // ---------------------------------------------------------------------------
 
+/**
+ * Centers a block's title and content in its column. Only paragraphs get
+ * `text-center`: on the block itself it would inherit into a donut's legend and
+ * pull the labels off their left edge. `justify-center` keeps a donut centered
+ * when its legend wraps under it.
+ */
+const CENTERED_BLOCK_CLASS = 'flex flex-col items-center [&>p]:text-center [&>div]:justify-center';
+
 function TitledBlock({
 	theme,
 	title,
 	children,
 	testId,
+	centered = false,
 }: {
 	theme: Theme;
 	title: string;
 	children: ReactNode;
 	testId: string;
+	centered?: boolean;
 }) {
 	return (
-		<div className="min-w-0" data-testid={testId}>
+		<div className={`min-w-0 ${centered ? CENTERED_BLOCK_CLASS : ''}`} data-testid={testId}>
 			<div
 				className="text-2xs uppercase tracking-wide mb-2"
 				style={{ color: theme.colors.textDim }}
@@ -808,7 +820,12 @@ export const SystemOneSection = memo(function SystemOneSection({
 	return (
 		<SectionCard theme={theme} title="System One" icon={Scale}>
 			<div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-				<TitledBlock theme={theme} title="How decisions ended" testId="model-usage-outcomes">
+				<TitledBlock
+					theme={theme}
+					title="How decisions ended"
+					testId="model-usage-outcomes"
+					centered
+				>
 					{systemOne.decisions > 0 ? (
 						<>
 							<TypeBreakdown theme={theme} slices={outcomeSlices} />
@@ -822,7 +839,12 @@ export const SystemOneSection = memo(function SystemOneSection({
 						<SectionEmpty theme={theme}>No decision in this range.</SectionEmpty>
 					)}
 				</TitledBlock>
-				<TitledBlock theme={theme} title="Auto routing, by tier" testId="model-usage-tiers">
+				<TitledBlock
+					theme={theme}
+					title="Auto routing, by tier"
+					testId="model-usage-tiers"
+					centered
+				>
 					{routedTurns > 0 ? (
 						<>
 							<TypeBreakdown theme={theme} slices={tierSlices} />
