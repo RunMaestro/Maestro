@@ -14,10 +14,12 @@ import React, { useState, useCallback, useEffect } from 'react';
 import { SessionList } from '../../renderer/components/SessionList';
 import { AutoRun, AutoRunHandle } from '../../renderer/components/AutoRun';
 import { LayerStackProvider } from '../../renderer/contexts/LayerStackContext';
+import { InlineWizardProvider } from '../../renderer/contexts/InlineWizardContext';
 import { createMockTheme } from '../helpers/mockTheme';
 import type { Session, Group, Shortcut, BatchRunState, SessionState } from '../../renderer/types';
 import { createMockSession as baseCreateMockSession } from '../helpers/mockSession';
 import { createMockGroup } from '../helpers/mockTab';
+import { resetAllStores } from '../helpers/resetStores';
 import { seedSidebarNav, resetSidebarNavStore } from '../helpers/seedSidebarNav';
 import { useSessionStore } from '../../renderer/stores/sessionStore';
 import { useUIStore } from '../../renderer/stores/uiStore';
@@ -40,16 +42,16 @@ vi.mock('react-syntax-highlighter', async () =>
 	(await import('../helpers/autoRunTestHarness')).reactSyntaxHighlighterModuleMock()
 );
 vi.mock('react-syntax-highlighter/dist/esm/styles/prism', () => ({ vscDarkPlus: {}, vs: {} }));
-vi.mock('../../renderer/components/AutoRunnerHelpModal', async () =>
+vi.mock('../../renderer/components/AutoRun/AutoRunnerHelpModal', async () =>
 	(await import('../helpers/autoRunTestHarness')).autoRunnerHelpModalModuleMock()
 );
 vi.mock('../../renderer/components/MermaidRenderer', async () =>
 	(await import('../helpers/autoRunTestHarness')).mermaidRendererModuleMock()
 );
-vi.mock('../../renderer/components/AutoRunDocumentSelector', async () =>
+vi.mock('../../renderer/components/AutoRun/AutoRunDocumentSelector', async () =>
 	(await import('../helpers/autoRunTestHarness')).autoRunDocumentSelectorModuleMock()
 );
-vi.mock('../../renderer/hooks/useTemplateAutocomplete', async () =>
+vi.mock('../../renderer/hooks/input/useTemplateAutocomplete', async () =>
 	(await import('../helpers/autoRunTestHarness')).useTemplateAutocompleteModuleMock()
 );
 vi.mock('../../renderer/components/TemplateAutocompleteDropdown', async () =>
@@ -61,7 +63,7 @@ vi.mock('../../renderer/utils/shortcutFormatter', () => ({
 	isMacOS: vi.fn(() => false),
 }));
 
-vi.mock('../../renderer/hooks/useGitStatusPolling', () => ({
+vi.mock('../../renderer/hooks/git/useGitStatusPolling', () => ({
 	useGitStatusPolling: () => ({
 		gitFileCounts: new Map(),
 	}),
@@ -80,9 +82,16 @@ vi.mock('../../renderer/contexts/GitStatusContext', () => ({
 		getFileCount: () => 0,
 		hasChanges: () => false,
 	}),
+	useGitBranch: () => ({
+		getBranchInfo: () => undefined,
+	}),
+	useGitDetail: () => ({
+		getFileDetails: () => undefined,
+		refreshGitStatus: vi.fn().mockResolvedValue(undefined),
+	}),
 }));
 
-vi.mock('../../renderer/hooks/useLiveOverlay', () => ({
+vi.mock('../../renderer/hooks/remote/useLiveOverlay', () => ({
 	useLiveOverlay: () => ({
 		liveOverlayOpen: false,
 		setLiveOverlayOpen: vi.fn(),
@@ -329,139 +338,148 @@ const IntegrationTestWrapper = ({
 
 	return (
 		<LayerStackProvider>
-			<div style={{ display: 'flex', height: '100vh' }}>
-				{/* Session List */}
-				<SessionList
-					theme={theme}
-					isLiveMode={false}
-					webInterfaceUrl={null}
-					toggleGlobalLive={() => {}}
-					restartWebServer={async () => null}
-					toggleGroup={(groupId) => {
-						setGroups((prev) =>
-							prev.map((g) => (g.id === groupId ? { ...g, collapsed: !g.collapsed } : g))
-						);
-					}}
-					handleDragStart={(sessionId) => setDraggingSessionId(sessionId)}
-					handleDragOver={(e) => e.preventDefault()}
-					handleDropOnGroup={(groupId) => {
-						if (draggingSessionId) {
-							setSessions((prev) =>
-								prev.map((s) => (s.id === draggingSessionId ? { ...s, groupId } : s))
+			<InlineWizardProvider>
+				<div style={{ display: 'flex', height: '100vh' }}>
+					{/* Session List */}
+					<SessionList
+						theme={theme}
+						isLiveMode={false}
+						webInterfaceUrl={null}
+						toggleGlobalLive={() => {}}
+						restartWebServer={async () => null}
+						toggleGroup={(groupId) => {
+							setGroups((prev) =>
+								prev.map((g) => (g.id === groupId ? { ...g, collapsed: !g.collapsed } : g))
 							);
-							setDraggingSessionId(null);
-						}
-					}}
-					handleDropOnUngrouped={() => {
-						if (draggingSessionId) {
-							setSessions((prev) =>
-								prev.map((s) => (s.id === draggingSessionId ? { ...s, groupId: undefined } : s))
+						}}
+						handleDragStart={(sessionId) => setDraggingSessionId(sessionId)}
+						handleDragOver={(e) => e.preventDefault()}
+						handleDropOnGroup={(groupId) => {
+							if (draggingSessionId) {
+								setSessions((prev) =>
+									prev.map((s) => (s.id === draggingSessionId ? { ...s, groupId } : s))
+								);
+								setDraggingSessionId(null);
+							}
+						}}
+						handleDropOnUngrouped={() => {
+							if (draggingSessionId) {
+								setSessions((prev) =>
+									prev.map((s) => (s.id === draggingSessionId ? { ...s, groupId: undefined } : s))
+								);
+								setDraggingSessionId(null);
+							}
+						}}
+						finishRenamingGroup={(groupId, newName) => {
+							setGroups((prev) =>
+								prev.map((g) => (g.id === groupId ? { ...g, name: newName } : g))
 							);
-							setDraggingSessionId(null);
+							setEditingGroupId(null);
+						}}
+						finishRenamingSession={(sessId, newName) => {
+							setSessions((prev) =>
+								prev.map((s) => (s.id === sessId ? { ...s, name: newName } : s))
+							);
+							setEditingSessionId(null);
+						}}
+						startRenamingGroup={(groupId) => setEditingGroupId(groupId)}
+						startRenamingSession={(sessId) => setEditingSessionId(sessId)}
+						showConfirmation={handleConfirmation}
+						createNewGroup={() => {
+							const newGroup: Group = {
+								id: `group-${Date.now()}`,
+								name: 'New Group',
+								emoji: '📁',
+								collapsed: false,
+							};
+							setGroups((prev) => [...prev, newGroup]);
+						}}
+						setGroupParent={() => {}}
+						addNewSession={() => {
+							const newSession = createMockSession({
+								id: `session-${Date.now()}`,
+								name: `New Session`,
+								autoRunFolderPath: undefined,
+								autoRunSelectedFile: undefined,
+								autoRunContent: '',
+							});
+							setSessions((prev) => [...prev, newSession]);
+							setActiveSessionId(newSession.id);
+						}}
+						onDeleteSession={(sessionId) =>
+							// The app confirms the removal in its own window, not in the list
+							handleConfirmation('Remove this agent?', () => handleDeleteSession(sessionId))
 						}
-					}}
-					finishRenamingGroup={(groupId, newName) => {
-						setGroups((prev) => prev.map((g) => (g.id === groupId ? { ...g, name: newName } : g)));
-						setEditingGroupId(null);
-					}}
-					finishRenamingSession={(sessId, newName) => {
-						setSessions((prev) => prev.map((s) => (s.id === sessId ? { ...s, name: newName } : s)));
-						setEditingSessionId(null);
-					}}
-					startRenamingGroup={(groupId) => setEditingGroupId(groupId)}
-					startRenamingSession={(sessId) => setEditingSessionId(sessId)}
-					showConfirmation={handleConfirmation}
-					createNewGroup={() => {
-						const newGroup: Group = {
-							id: `group-${Date.now()}`,
-							name: 'New Group',
-							emoji: '📁',
-							collapsed: false,
-						};
-						setGroups((prev) => [...prev, newGroup]);
-					}}
-					setGroupParent={() => {}}
-					addNewSession={() => {
-						const newSession = createMockSession({
-							id: `session-${Date.now()}`,
-							name: `New Session`,
-							autoRunFolderPath: undefined,
-							autoRunSelectedFile: undefined,
-							autoRunContent: '',
-						});
-						setSessions((prev) => [...prev, newSession]);
-						setActiveSessionId(newSession.id);
-					}}
-					onDeleteSession={handleDeleteSession}
-					onEditAgent={() => {}}
-					onNewAgentSession={() => {}}
-				/>
+						onEditAgent={() => {}}
+						onNewAgentSession={() => {}}
+					/>
 
-				{/* Auto Run Panel (only render if active session exists) */}
-				{activeSession && activeSession.autoRunFolderPath && (
-					<div style={{ flex: 1 }} data-testid="autorun-container">
-						<AutoRun
-							theme={theme}
-							sessionId={activeSession.id}
-							folderPath={activeSession.autoRunFolderPath}
-							selectedFile={activeSession.autoRunSelectedFile || ''}
-							documentList={['Phase 1', 'Phase 2']}
-							content={activeSession.autoRunContent || ''}
-							contentVersion={activeSession.autoRunContentVersion || 0}
-							onContentChange={(content) => {
-								setSessions((prev) =>
-									prev.map((s) =>
-										s.id === activeSessionId ? { ...s, autoRunContent: content } : s
-									)
-								);
-							}}
-							mode={activeSession.autoRunMode || 'edit'}
-							onModeChange={(mode) => {
-								setSessions((prev) =>
-									prev.map((s) => (s.id === activeSessionId ? { ...s, autoRunMode: mode } : s))
-								);
-							}}
-							onOpenSetup={() => {}}
-							onRefresh={() => {}}
-							onSelectDocument={(filename) => {
-								setSessions((prev) =>
-									prev.map((s) =>
-										s.id === activeSessionId ? { ...s, autoRunSelectedFile: filename } : s
-									)
-								);
-							}}
-							onCreateDocument={async () => true}
-							onOpenBatchRunner={() => {}}
-							onStopBatchRun={() => {}}
-							sessionState={activeSession.state}
-						/>
-					</div>
-				)}
+					{/* Auto Run Panel (only render if active session exists) */}
+					{activeSession && activeSession.autoRunFolderPath && (
+						<div style={{ flex: 1 }} data-testid="autorun-container">
+							<AutoRun
+								theme={theme}
+								sessionId={activeSession.id}
+								folderPath={activeSession.autoRunFolderPath}
+								selectedFile={activeSession.autoRunSelectedFile || ''}
+								documentList={['Phase 1', 'Phase 2']}
+								content={activeSession.autoRunContent || ''}
+								contentVersion={activeSession.autoRunContentVersion || 0}
+								onContentChange={(content) => {
+									setSessions((prev) =>
+										prev.map((s) =>
+											s.id === activeSessionId ? { ...s, autoRunContent: content } : s
+										)
+									);
+								}}
+								mode={activeSession.autoRunMode || 'edit'}
+								onModeChange={(mode) => {
+									setSessions((prev) =>
+										prev.map((s) => (s.id === activeSessionId ? { ...s, autoRunMode: mode } : s))
+									);
+								}}
+								onOpenSetup={() => {}}
+								onRefresh={() => {}}
+								onSelectDocument={(filename) => {
+									setSessions((prev) =>
+										prev.map((s) =>
+											s.id === activeSessionId ? { ...s, autoRunSelectedFile: filename } : s
+										)
+									);
+								}}
+								onCreateDocument={async () => true}
+								onOpenBatchRunner={() => {}}
+								onStopBatchRun={() => {}}
+								sessionState={activeSession.state}
+							/>
+						</div>
+					)}
 
-				{/* Auto Run not configured message */}
-				{activeSession && !activeSession.autoRunFolderPath && (
-					<div data-testid="autorun-not-configured">Auto Run not configured for this session</div>
-				)}
+					{/* Auto Run not configured message */}
+					{activeSession && !activeSession.autoRunFolderPath && (
+						<div data-testid="autorun-not-configured">Auto Run not configured for this session</div>
+					)}
 
-				{/* Confirmation Dialog Mock */}
-				{showConfirmDialog && (
-					<div data-testid="confirm-dialog">
-						<p>{showConfirmDialog.message}</p>
-						<button
-							data-testid="confirm-yes"
-							onClick={() => {
-								showConfirmDialog.onConfirm();
-								setShowConfirmDialog(null);
-							}}
-						>
-							Yes
-						</button>
-						<button data-testid="confirm-no" onClick={() => setShowConfirmDialog(null)}>
-							No
-						</button>
-					</div>
-				)}
-			</div>
+					{/* Confirmation Dialog Mock */}
+					{showConfirmDialog && (
+						<div data-testid="confirm-dialog">
+							<p>{showConfirmDialog.message}</p>
+							<button
+								data-testid="confirm-yes"
+								onClick={() => {
+									showConfirmDialog.onConfirm();
+									setShowConfirmDialog(null);
+								}}
+							>
+								Yes
+							</button>
+							<button data-testid="confirm-no" onClick={() => setShowConfirmDialog(null)}>
+								No
+							</button>
+						</div>
+					)}
+				</div>
+			</InlineWizardProvider>
 		</LayerStackProvider>
 	);
 };
@@ -470,6 +488,7 @@ describe('Auto Run + Session List Integration', () => {
 	let mockMaestro: ReturnType<typeof configureAutoRunMaestroMock>;
 
 	beforeEach(() => {
+		resetAllStores();
 		resetSidebarNavStore();
 		mockMaestro = configureAutoRunMaestroMock();
 		vi.useFakeTimers({ shouldAdvanceTime: true });

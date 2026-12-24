@@ -25,6 +25,8 @@ import {
 } from '../../renderer/contexts/InlineWizardContext';
 import { WizardConversationView } from '../../renderer/components/InlineWizard/WizardConversationView';
 import { parseWizardIntent } from '../../renderer/services/wizardIntentParser';
+import { setCapabilitiesCache } from '../../renderer/hooks/agent/useAgentCapabilities';
+import { getAgentCapabilities } from '../../shared/maestro-lib/providers/capabilities';
 
 import { createMockTheme } from '../helpers/mockTheme';
 
@@ -50,6 +52,8 @@ const mockMaestro = {
 beforeEach(() => {
 	(window as any).maestro = mockMaestro;
 	vi.clearAllMocks();
+	// The app fills this cache at startup; without it no provider supports the wizard.
+	setCapabilitiesCache('claude-code', getAgentCapabilities('claude-code'));
 });
 
 afterEach(() => {
