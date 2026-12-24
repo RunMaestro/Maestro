@@ -32,6 +32,13 @@ import { ResizeHandles } from '../../ui/ResizeHandles';
 import { isAutoModel } from '../../../../shared/autoModel';
 import { modelChoiceLabel } from '../../../../shared/autoTurn';
 import {
+	buildModelWheelEntries,
+	parseModelWheelEntryId,
+	providerWheelEntryId,
+	sourceWheelEntryId,
+	typedModelTarget,
+} from '../../../utils/modelWheelEntries';
+import {
 	useModelSourceMenu,
 	type ModelSourceMenu,
 	type ModelSourceMenuBinding,
@@ -295,29 +302,14 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 }: ModelEffortPillsProps) {
 	const [typedModel, setTypedModel] = useState('');
 	const daybreakSwitch = useDaybreakSwitch(daybreak, currentModel ?? '', onDaybreakChange);
-	const [highlightedModelIdx, setHighlightedModelIdx] = useState(-1);
 	const modelTriggerRef = useRef<HTMLButtonElement>(null);
 	const effortTriggerRef = useRef<HTMLButtonElement>(null);
-	const modelFilterInputRef = useRef<HTMLInputElement>(null);
-	const modelListRef = useRef<HTMLDivElement>(null);
 	const effortListRef = useRef<HTMLDivElement>(null);
 	// Reported models describe past execution, never the selection sent to the provider.
 	const studio = useSettingsStore(selectStudioEnabled);
 
 	useEffect(() => {
-		if (!modelMenuOpen) {
-			setTypedModel('');
-			setHighlightedModelIdx(-1);
-			return;
-		}
-		setHighlightedModelIdx(-1);
-		const frame = requestAnimationFrame(() => {
-			modelFilterInputRef.current?.focus();
-			modelListRef.current
-				?.querySelector('[aria-checked="true"]')
-				?.scrollIntoView({ block: 'nearest' });
-		});
-		return () => cancelAnimationFrame(frame);
+		if (!modelMenuOpen) setTypedModel('');
 	}, [modelMenuOpen]);
 
 	useEffect(() => {
@@ -357,18 +349,6 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 		return head;
 	}, [filteredModels, currentModel]);
 
-	useEffect(() => {
-		setHighlightedModelIdx(-1);
-	}, [typedModel]);
-
-	useEffect(() => {
-		if (highlightedModelIdx < 0) return;
-		const item = modelListRef.current?.querySelector<HTMLElement>(
-			`[data-model-option-idx="${highlightedModelIdx}"]`
-		);
-		item?.scrollIntoView({ block: 'nearest' });
-	}, [highlightedModelIdx]);
-
 	if (!isVisible) {
 		return null;
 	}
@@ -395,27 +375,31 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 			? (modelLabel.match(/[-_:]([a-z0-9.]{3,8})$/i)?.[1].length ?? 6)
 			: 0;
 
+	const closeModelMenu = () => {
+		setTypedModel('');
+		setModelMenuOpen(false);
+		modelTriggerRef.current?.focus();
+	};
 	// A provider model (listed, typed or the default) runs the tab on its
 	// provider again: picking it must not leave a source in force that hides it.
 	const chooseProviderModel = (model: string) => {
 		onModelChange?.(model);
 		if (modelSources?.value.type === 'source') modelSources.onChange({ type: 'provider' });
-		setTypedModel('');
-		setModelMenuOpen(false);
-		modelTriggerRef.current?.focus();
+		closeModelMenu();
 	};
 	// Source pills say where the model runs; with no way to change it here, the
 	// tooltip and the menu point at Edit Agent.
 	const sourceFixedHere = runOn && !modelSources;
-	const menuRowProps: ModelMenuRowsProps = {
+	const menuProps: ModelMenuProps = {
 		theme,
 		studio,
 		models: displayedModels,
 		filteredCount: filteredModels.length,
+		totalCount: allModelOptions.length,
 		typedModel,
+		onType: setTypedModel,
+		onClose: closeModelMenu,
 		currentModel,
-		highlightedIdx: highlightedModelIdx,
-		onHighlight: setHighlightedModelIdx,
 		autoModelTitle,
 		daybreak,
 		onProviderModel: chooseProviderModel,
@@ -522,84 +506,11 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 									className="border-b px-3 py-2"
 								/>
 							)}
-							<div
-								className="border-b px-2.5 py-1.5 flex items-center gap-1.5"
-								style={{ borderColor: theme.colors.border }}
-							>
-								<Search
-									className="w-3 h-3 shrink-0 opacity-50"
-									style={{ color: theme.colors.textDim }}
-								/>
-								<input
-									ref={modelFilterInputRef}
-									type="text"
-									value={typedModel}
-									onChange={(e) => setTypedModel(e.target.value)}
-									onKeyDown={(e) => {
-										e.stopPropagation();
-										if (e.key === 'Escape') {
-											setTypedModel('');
-											setModelMenuOpen(false);
-											modelTriggerRef.current?.focus();
-											return;
-										}
-										if (e.key === 'ArrowDown') {
-											if (displayedModels.length === 0) return;
-											e.preventDefault();
-											setHighlightedModelIdx((prev) =>
-												prev < displayedModels.length - 1 ? prev + 1 : 0
-											);
-											return;
-										}
-										if (e.key === 'ArrowUp') {
-											if (displayedModels.length === 0) return;
-											e.preventDefault();
-											setHighlightedModelIdx((prev) =>
-												prev > 0 ? prev - 1 : displayedModels.length - 1
-											);
-											return;
-										}
-										if (e.key !== 'Enter') return;
-										if (isImeComposing(e)) return;
-										if (highlightedModelIdx >= 0 && highlightedModelIdx < displayedModels.length) {
-											e.preventDefault();
-											chooseProviderModel(displayedModels[highlightedModelIdx]);
-											return;
-										}
-										const next = typedModel.trim();
-										if (!next) return;
-										// If filter narrowed to an exact or single match, pick it; otherwise apply typed ID.
-										const target =
-											filteredModels.length === 1 && filteredModels[0] !== ''
-												? filteredModels[0]
-												: next;
-										chooseProviderModel(target);
-									}}
-									placeholder={
-										allModelOptions.length > 15
-											? `Filter ${allModelOptions.length} models or type ID...`
-											: 'Filter or type a model ID...'
-									}
-									aria-label="Filter models or enter a custom model ID"
-									className="w-full bg-transparent text-xs font-mono outline-none placeholder:opacity-70"
-									style={{ color: theme.colors.textMain }}
-								/>
-							</div>
-							<div
-								ref={modelListRef}
-								className="flex-1 min-h-0 overflow-y-auto scrollbar-thin flex flex-col"
-							>
-								{modelSources ? (
-									<ModelMenuRowsWithSources
-										{...menuRowProps}
-										binding={modelSources}
-										query={typedModel}
-										onSourcePicked={() => setModelMenuOpen(false)}
-									/>
-								) : (
-									<ModelMenuRows {...menuRowProps} />
-								)}
-							</div>
+							{modelSources ? (
+								<ModelMenuWithSources {...menuProps} binding={modelSources} />
+							) : (
+								<ModelMenu {...menuProps} />
+							)}
 							{hiddenModelsNote && (
 								<p
 									className="border-t px-3 py-1.5 text-2xs"
@@ -729,47 +640,116 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	);
 });
 
-interface ModelMenuRowsProps {
+interface ModelMenuProps {
 	theme: Theme;
 	studio: boolean;
 	/** The provider's models left after the filter and the row cap, `''` for the agent default. */
 	models: readonly string[];
 	/** How many provider models the filter matched before the row cap. */
 	filteredCount: number;
+	/** How many provider models there are to filter. */
+	totalCount: number;
 	typedModel: string;
+	onType: (text: string) => void;
+	/** Close the menu and give the focus back to its pill. */
+	onClose: () => void;
 	currentModel?: string;
-	/** Keyboard-highlighted provider row, `-1` for none. */
-	highlightedIdx: number;
-	onHighlight: (idx: number) => void;
 	autoModelTitle?: string;
 	/** Codex: which provider rows carry a Daybreak mark. */
 	daybreak?: CodexDaybreakControl | null;
 	onProviderModel: (model: string) => void;
 	/** The source models under the provider's, when the menu lists them. */
-	sourceMenu?: ModelSourceMenu & { providerLabel: string; onPicked: () => void };
+	sourceMenu?: ModelSourceMenu & { providerLabel: string };
 }
 
 /**
- * The model menu's rows: the provider's models, then each source's under its
- * name. The provider's are headed by the provider's name only while a source
- * group follows them, the way the Model field in Edit Agent draws them.
+ * The open model menu: the filter, the provider's models, then each source's
+ * under its name. The provider's are headed by the provider's name only while a
+ * source group follows them, the way the Model field in Edit Agent draws them.
+ * The arrow keys and Enter in the filter reach every row, whichever kind it is.
  */
-function ModelMenuRows({
+function ModelMenu({
 	theme,
 	studio,
 	models,
 	filteredCount,
+	totalCount,
 	typedModel,
+	onType,
+	onClose,
 	currentModel,
-	highlightedIdx,
-	onHighlight,
 	autoModelTitle,
 	daybreak,
 	onProviderModel,
 	sourceMenu,
-}: ModelMenuRowsProps) {
+}: ModelMenuProps) {
+	const filterRef = useRef<HTMLInputElement>(null);
+	const listRef = useRef<HTMLDivElement>(null);
 	const selectedSpec = sourceMenu?.selectedSpec ?? null;
 	const groups = sourceMenu?.groups ?? [];
+	const entries = buildModelWheelEntries(models, groups, (model) =>
+		model ? modelChoiceLabel(model) : '(default)'
+	);
+	// Held by id, so a source that answers late never moves the highlight.
+	const [highlightedId, setHighlightedId] = useState<string | null>(null);
+
+	useEffect(() => {
+		const frame = requestAnimationFrame(() => {
+			filterRef.current?.focus();
+			listRef.current?.querySelector('[aria-checked="true"]')?.scrollIntoView({ block: 'nearest' });
+		});
+		return () => cancelAnimationFrame(frame);
+	}, []);
+
+	useEffect(() => {
+		setHighlightedId(null);
+	}, [typedModel]);
+
+	const pick = (id: string) => {
+		const target = parseModelWheelEntryId(id);
+		if (target.kind === 'model') {
+			onProviderModel(target.model);
+			return;
+		}
+		sourceMenu?.onSelect(target.spec);
+		onClose();
+	};
+
+	const highlightedIdx = entries.findIndex((entry) => entry.id === highlightedId);
+	const moveHighlight = (step: 1 | -1) => {
+		if (entries.length === 0) return;
+		const from = highlightedIdx === -1 && step === -1 ? 0 : highlightedIdx;
+		const next = (from + step + entries.length) % entries.length;
+		setHighlightedId(entries[next].id);
+		listRef.current
+			?.querySelectorAll('[data-model-option]')
+			[next]?.scrollIntoView({ block: 'nearest' });
+	};
+
+	const onFilterKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+		e.stopPropagation();
+		if (e.key === 'Escape') {
+			onClose();
+			return;
+		}
+		if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+			e.preventDefault();
+			moveHighlight(e.key === 'ArrowDown' ? 1 : -1);
+			return;
+		}
+		if (e.key !== 'Enter' || isImeComposing(e)) return;
+		if (highlightedIdx !== -1) {
+			e.preventDefault();
+			pick(entries[highlightedIdx].id);
+			return;
+		}
+		const typed = typedModel.trim();
+		if (!typed) return;
+		// A source has not listed its models yet, so what was typed may be one of them.
+		if (entries.length === 0 && sourceMenu?.loading) return;
+		pick(typedModelTarget(typed, entries));
+	};
+
 	const header = (label: string) => (
 		<div
 			className="px-3 pt-2 pb-1 text-2xs font-bold uppercase tracking-wide"
@@ -779,36 +759,34 @@ function ModelMenuRows({
 		</div>
 	);
 	const row = (
-		key: string,
+		id: string,
 		label: string,
 		chosen: boolean,
-		onClick: () => void,
 		extra?: {
 			title?: string;
 			testId?: string;
 			value?: string;
-			idx?: number;
-			highlighted?: boolean;
 			wrap?: boolean;
 			opacity?: number;
 			trailing?: ReactNode;
 		}
 	) => (
 		<button
-			key={key}
+			key={id}
 			type="button"
 			role="menuitemradio"
 			aria-checked={chosen}
-			data-model-option-idx={extra?.idx}
+			data-model-option=""
+			data-highlighted={id === highlightedId || undefined}
 			data-testid={extra?.testId}
 			data-value={extra?.value}
-			onMouseEnter={extra?.idx !== undefined ? () => onHighlight(extra.idx!) : undefined}
-			onClick={onClick}
+			onMouseEnter={() => setHighlightedId(id)}
+			onClick={() => pick(id)}
 			className="w-full flex items-center gap-2 text-left px-3 py-1.5 text-xs font-mono hover:bg-[var(--bg-hover-wash)] transition-colors"
 			style={{
 				color: chosen ? theme.colors.accent : theme.colors.textMain,
 				backgroundColor:
-					chosen || extra?.highlighted ? 'var(--studio-active, var(--bg-hover-wash))' : undefined,
+					chosen || id === highlightedId ? 'var(--studio-active, var(--bg-hover-wash))' : undefined,
 			}}
 			title={extra?.title ?? label}
 		>
@@ -830,89 +808,92 @@ function ModelMenuRows({
 	);
 	return (
 		<>
-			{sourceMenu && groups.length > 0 && models.length > 0 && header(sourceMenu.providerLabel)}
-			{models.map((model, idx) => {
-				const chosen = model === (currentModel || '') && !selectedSpec;
-				return row(
-					model || '__default__',
-					model ? modelChoiceLabel(model) : '(default)',
-					chosen,
-					() => onProviderModel(model),
-					{
-						title: isAutoModel(model) ? autoModelTitle : model || '(default)',
-						idx,
-						highlighted: idx === highlightedIdx,
-						wrap: studio && chosen,
-						opacity: daybreakNameOpacity(daybreak, model),
-						trailing: <DaybreakModelMark theme={theme} control={daybreak} model={model} />,
+			<div
+				className="border-b px-2.5 py-1.5 flex items-center gap-1.5"
+				style={{ borderColor: theme.colors.border }}
+			>
+				<Search className="w-3 h-3 shrink-0 opacity-50" style={{ color: theme.colors.textDim }} />
+				<input
+					ref={filterRef}
+					type="text"
+					value={typedModel}
+					onChange={(e) => onType(e.target.value)}
+					onKeyDown={onFilterKeyDown}
+					placeholder={
+						totalCount > 15
+							? `Filter ${totalCount} models or type ID...`
+							: 'Filter or type a model ID...'
 					}
-				);
-			})}
-			{filteredCount > models.length && (
-				<div className="px-3 py-1.5 text-2xs" style={{ color: theme.colors.textDim }}>
-					Showing {models.length} of {filteredCount} models. Type to filter.
-				</div>
-			)}
-			{sourceMenu &&
-				groups.map((group) => (
+					aria-label="Filter models or enter a custom model ID"
+					className="w-full bg-transparent text-xs font-mono outline-none placeholder:opacity-70"
+					style={{ color: theme.colors.textMain }}
+				/>
+			</div>
+			<div ref={listRef} className="flex-1 min-h-0 overflow-y-auto scrollbar-thin flex flex-col">
+				{sourceMenu && groups.length > 0 && models.length > 0 && header(sourceMenu.providerLabel)}
+				{models.map((model) => {
+					const chosen = model === (currentModel || '') && !selectedSpec;
+					return row(
+						providerWheelEntryId(model),
+						model ? modelChoiceLabel(model) : '(default)',
+						chosen,
+						{
+							title: isAutoModel(model) ? autoModelTitle : model || '(default)',
+							wrap: studio && chosen,
+							opacity: daybreakNameOpacity(daybreak, model),
+							trailing: <DaybreakModelMark theme={theme} control={daybreak} model={model} />,
+						}
+					);
+				})}
+				{filteredCount > models.length && (
+					<div className="px-3 py-1.5 text-2xs" style={{ color: theme.colors.textDim }}>
+						Showing {models.length} of {filteredCount} models. Type to filter.
+					</div>
+				)}
+				{groups.map((group) => (
 					<div key={group.label} data-testid="model-source-group">
 						{header(group.label)}
 						{group.options.map((option) =>
-							row(
-								option.value,
-								option.label,
-								option.value === selectedSpec,
-								() => {
-									sourceMenu.onSelect(option.value);
-									sourceMenu.onPicked();
-								},
-								{ testId: 'model-source-option', value: option.value }
-							)
+							row(sourceWheelEntryId(option.value), option.label, option.value === selectedSpec, {
+								testId: 'model-source-option',
+								value: option.value,
+							})
 						)}
 					</div>
 				))}
-			{sourceMenu?.loading && (
-				<div className="px-3 py-2 text-xs" style={{ color: theme.colors.textDim }}>
-					Listing model sources...
-				</div>
-			)}
-			{filteredCount === 0 && groups.length === 0 && typedModel.trim() && (
-				<button
-					type="button"
-					onClick={() => onProviderModel(typedModel.trim())}
-					className="w-full text-left px-3 py-2 text-xs font-mono hover:bg-[var(--bg-hover-wash)] transition-colors"
-					style={{ color: theme.colors.accent }}
-				>
-					Use custom ID: {typedModel.trim()}
-				</button>
-			)}
+				{sourceMenu?.loading && (
+					<div className="px-3 py-2 text-xs" style={{ color: theme.colors.textDim }}>
+						Listing model sources...
+					</div>
+				)}
+				{filteredCount === 0 && groups.length === 0 && typedModel.trim() && (
+					<button
+						type="button"
+						onClick={() => onProviderModel(typedModel.trim())}
+						className="w-full text-left px-3 py-2 text-xs font-mono hover:bg-[var(--bg-hover-wash)] transition-colors"
+						style={{ color: theme.colors.accent }}
+					>
+						Use custom ID: {typedModel.trim()}
+					</button>
+				)}
+			</div>
 		</>
 	);
 }
 
 /**
- * {@link ModelMenuRows} with the agent's source models. Its own component so the
+ * {@link ModelMenu} with the agent's source models. Its own component so the
  * sources are asked for their models only while the menu is open.
  */
-function ModelMenuRowsWithSources({
+function ModelMenuWithSources({
 	binding,
-	query,
-	onSourcePicked,
 	...props
-}: Omit<ModelMenuRowsProps, 'sourceMenu'> & {
-	binding: ModelSourceMenuBinding;
-	query: string;
-	onSourcePicked: () => void;
-}) {
-	const menu = useModelSourceMenu(binding, query);
+}: Omit<ModelMenuProps, 'sourceMenu'> & { binding: ModelSourceMenuBinding }) {
+	const menu = useModelSourceMenu(binding, props.typedModel);
 	return (
-		<ModelMenuRows
+		<ModelMenu
 			{...props}
-			sourceMenu={{
-				...menu,
-				providerLabel: getAgentDisplayName(binding.toolType),
-				onPicked: onSourcePicked,
-			}}
+			sourceMenu={{ ...menu, providerLabel: getAgentDisplayName(binding.toolType) }}
 		/>
 	);
 }

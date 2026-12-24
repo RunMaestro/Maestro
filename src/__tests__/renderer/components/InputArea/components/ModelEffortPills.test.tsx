@@ -2,9 +2,10 @@
  * The composer's model menu opens above its pill and is resizable by drag.
  * It keeps the edges beside its pill fixed while it resizes, and remembers its
  * size under the `composer-model-picker` key, for both `menuAlign` directions.
+ * Its filter picks source models from the keyboard like the provider's own.
  */
 import { createRef } from 'react';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelEffortPills } from '../../../../../renderer/components/InputArea/components/ModelEffortPills';
 import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
@@ -148,5 +149,75 @@ describe('ModelEffortPills model menu resize', () => {
 		dragHandle('n', 0, -5000);
 		// 600px above the pill, less the 6px gap and the 8px window padding.
 		expect(menu.style.height).toBe(`${ANCHOR.top - 6 - 8}px`);
+	});
+});
+
+describe('ModelEffortPills model menu keyboard', () => {
+	const DEEPSEEK = 'deepseek-v4.1-flash:cloud';
+
+	async function openWithSource() {
+		useSettingsStore.setState({
+			localModelEndpoints: [
+				{
+					id: 'ep-ollama',
+					name: 'Ollama',
+					kind: 'ollama',
+					baseUrl: 'http://127.0.0.1:11434',
+					enabled: true,
+				},
+			],
+		});
+		vi.mocked(window.maestro.localModels.endpoints.listModels).mockImplementation(
+			async (endpoint) => ({
+				ok: true,
+				models: typeof endpoint === 'string' ? [] : [{ id: DEEPSEEK }],
+			})
+		);
+		const onModelChange = vi.fn();
+		const onSourceChange = vi.fn();
+		render(
+			<ModelEffortPills
+				isVisible
+				theme={mockTheme}
+				currentModel="opus"
+				availableModels={['opus', 'sonnet']}
+				availableEfforts={[]}
+				onModelChange={onModelChange}
+				modelSources={{
+					toolType: 'claude-code',
+					value: { type: 'provider' },
+					onChange: onSourceChange,
+				}}
+				modelMenuOpen
+				setModelMenuOpen={vi.fn()}
+				modelMenuRef={createRef<HTMLDivElement>()}
+				effortMenuOpen={false}
+				setEffortMenuOpen={vi.fn()}
+				effortMenuRef={createRef<HTMLDivElement>()}
+			/>
+		);
+		await waitFor(() => expect(screen.getByTestId('model-source-option')).toBeTruthy());
+		return { onModelChange, onSourceChange, filter: screen.getByRole('textbox') };
+	}
+
+	const deepseekPicked = expect.objectContaining({ type: 'source', model: DEEPSEEK });
+
+	it('Enter picks the source model the filter left, not a provider model of that name', async () => {
+		const { onModelChange, onSourceChange, filter } = await openWithSource();
+
+		fireEvent.change(filter, { target: { value: 'deep' } });
+		fireEvent.keyDown(filter, { key: 'Enter' });
+
+		expect(onSourceChange).toHaveBeenCalledWith(deepseekPicked);
+		expect(onModelChange).not.toHaveBeenCalled();
+	});
+
+	it('the arrow keys reach the source models past the provider rows', async () => {
+		const { onSourceChange, filter } = await openWithSource();
+
+		fireEvent.keyDown(filter, { key: 'ArrowUp' });
+		fireEvent.keyDown(filter, { key: 'Enter' });
+
+		expect(onSourceChange).toHaveBeenCalledWith(deepseekPicked);
 	});
 });

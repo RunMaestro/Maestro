@@ -1094,14 +1094,14 @@ async function handleProcessSpawnImpl(
 
 	// A refusal Maestro will side-step has to reach Maestro: Claude Code would
 	// otherwise answer on a fallback model of its own choosing, and keep it for the
-	// rest of the session. Only `claude --print` ends the turn on a refusal with
-	// this set; the TUI stops and asks, which nothing here could answer. The user's
-	// own value wins. Same injection point as above, for the SSH path too.
+	// rest of the session. With this set, `claude --print` and the TUI both end the
+	// turn on the refusal. It also outranks `switchModelsOnFlag: false`, whose
+	// dialog would park the TUI (measured on 2.1.357). The user's own value wins.
+	// Same injection point as above, for the SSH path too.
 	if (
 		isClaudeCode &&
 		launchTabId &&
 		!config.pianolaDispatchId &&
-		claudeResolvedMode !== 'interactive' &&
 		effectiveCustomEnvVars?.[CLAUDE_DISABLE_REFUSAL_FALLBACK_ENV] === undefined &&
 		wouldSideStepRefusal((key) => settingsStore.get(key), {
 			provider: config.toolType,

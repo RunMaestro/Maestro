@@ -512,6 +512,19 @@ describe("Claude Code's own refusal fallback", () => {
 		expect(await fallbackEnv(sideStepOn)).toBe('1');
 	});
 
+	// The TUI ends the turn on the refusal with this set, as `claude --print` does.
+	it('is turned off for a TUI turn too', async () => {
+		const { config } = await spawnNativeWithResult(
+			'claude-code',
+			{ sessionCustomModel: 'opus', sessionCustomPath: '/Users/x/dist/cli/maestro-p.js' },
+			{},
+			{ settings: sideStepOn }
+		);
+
+		expect(config?.command).toContain('maestro-p');
+		expect(config?.customEnvVars?.[CLAUDE_DISABLE_REFUSAL_FALLBACK_ENV]).toBe('1');
+	});
+
 	it('stays on when Maestro would not: the switch is off, or this is the turn asking again', async () => {
 		expect(await fallbackEnv({ ...sideStepOn, refusalSideStepEnabled: false })).toBeUndefined();
 		expect(await fallbackEnv(sideStepOn, { sessionCustomModel: 'sonnet' })).toBeUndefined();

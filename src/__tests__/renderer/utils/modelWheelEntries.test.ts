@@ -11,6 +11,7 @@ import {
 	parseModelWheelEntryId,
 	providerWheelEntryId,
 	sourceWheelEntryId,
+	typedModelTarget,
 } from '../../../renderer/utils/modelWheelEntries';
 
 const label = (model: string) => model || '(default)';
@@ -83,5 +84,29 @@ describe('findModelWheelTypeahead', () => {
 
 	it('matches nothing for an empty query', () => {
 		expect(findModelWheelTypeahead(entries, '', 0)).toBe(-1);
+	});
+});
+
+// `entries` are what the filter left for the typed text, as the composer's menu passes them.
+describe('typedModelTarget', () => {
+	it('takes the source model when only a source lists a match', () => {
+		const entries = buildModelWheelEntries([], [OLLAMA], label);
+		expect(typedModelTarget('glm', entries)).toBe(sourceWheelEntryId('ollama:glm-5.3:cloud'));
+	});
+
+	it('prefers an exact provider id, then the only provider match', () => {
+		expect(
+			typedModelTarget('opus', buildModelWheelEntries(['opus', 'opus[1m]'], [OLLAMA], label))
+		).toBe(providerWheelEntryId('opus'));
+		expect(typedModelTarget('hai', buildModelWheelEntries(['haiku'], [OLLAMA], label))).toBe(
+			providerWheelEntryId('haiku')
+		);
+	});
+
+	it('keeps the text as a provider model id when nothing, or no single row, matches', () => {
+		expect(typedModelTarget('claude-next', [])).toBe(providerWheelEntryId('claude-next'));
+		expect(
+			typedModelTarget('son', buildModelWheelEntries(['sonnet', 'sonnet[1m]'], [], label))
+		).toBe(providerWheelEntryId('son'));
 	});
 });

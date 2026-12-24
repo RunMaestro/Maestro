@@ -327,7 +327,7 @@ maestro-cli settings get refusalSideStepEnabled
 What to know:
 
 - **It works with Claude Code agents.** This automatic path acts on the refusal signal the provider sends, never on the wording of a reply, and Claude Code is the provider that sends one Maestro reads. A refusal written into an ordinary reply gets [an offer instead](#a-step-declined-inside-a-reply).
-- **Claude Code has a fallback of its own**, which picks the model for you and stays on it for the rest of the session. While side-stepping is on, Maestro turns that off for the turns it can side-step. In the interactive (TUI) token mode it stays on, and Claude Code's own fallback answers first. If that model refuses too, Maestro side-steps the message.
+- **Claude Code has a fallback of its own**, which picks the model for you and stays on it for the rest of the session. While side-stepping is on, Maestro turns that off for the turns it can side-step.
 - **Another provider as the Refusal model** needs the conversation translated first. If that translation wants your review, the message waits in the queue and its card says so.
 - **A message is asked again once.** If the Refusal model declines too, you see its refusal.
 - **Chat tabs only.** Auto Run tasks, group chats and agents hosted on another Maestro keep their usual behavior.

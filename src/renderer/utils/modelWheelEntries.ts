@@ -1,6 +1,6 @@
 /**
- * The rows of the model and effort console's model wheel (`ModelEffortModal`):
- * the provider's own models first, then every model a Local Models source
+ * The rows of the model and effort console's model wheel (`ModelEffortModal`)
+ * and of the composer's model menu (`ModelEffortPills`): the provider's own models first, then every model a Local Models source
  * serves, grouped by source, in the order the composer's model menu lists them.
  *
  * A row is addressed by an id that says which kind it is, because a provider
@@ -106,4 +106,23 @@ export function findModelWheelTypeahead(
 		}
 	}
 	return -1;
+}
+
+/**
+ * What Enter means for text typed in a model filter with no row highlighted, as
+ * a row id. `entries` are the rows the filter left.
+ *
+ * Text is a provider model id unless only a source lists a match: sent to the
+ * provider, 'deep' for an Ollama DeepSeek would name a model it does not have.
+ * One provider match is taken for the text; several are not a choice, and the
+ * text can be an alias the provider knows ('opus').
+ */
+export function typedModelTarget(typed: string, entries: readonly ModelWheelEntry[]): string {
+	const exact = providerWheelEntryId(typed);
+	if (entries.some((entry) => entry.id === exact)) return exact;
+	const provider = entries.filter((entry) => entry.sourceLabel === undefined);
+	if (provider.length === 0) return entries[0]?.id ?? exact;
+	return provider.length === 1 && provider[0].id !== providerWheelEntryId('')
+		? provider[0].id
+		: exact;
 }
