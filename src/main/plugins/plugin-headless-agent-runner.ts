@@ -14,6 +14,7 @@ import type { PluginToolReceipt, PluginToolRunEvidence } from './plugin-tool-run
 import { MCP_CONFIG_BY_AGENT } from '../../shared/plugins/mcp-agent-config';
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
+import { hostedTurnRunner } from '../utils/hosted-launch-guard';
 import { getClaudeTokenMode } from '../../shared/claudeTokenMode';
 import { trackHeadlessAgentActivity } from '../utils/headless-agent-activity';
 import { MediaError } from './plugin-media-tools';
@@ -107,7 +108,10 @@ export function createPluginHeadlessAgentRunner(
 		const deadlineAt = Date.now() + HEADLESS_RUN_TIMEOUT_MS;
 		const agent = deps.getAgent(agentId);
 		if (!agent) throw new Error(`agents.send: no agent "${agentId}"`);
-		const local = !agent.sessionSshRemoteConfig?.enabled;
+		// A hosted agent's turn runs on its host. Like a turn over SSH it has no attachment staged in
+		// this machine's files and no authenticated plugin tools, so a turn that needs either is refused.
+		const runOnHost = hostedTurnRunner(agentId);
+		const local = !runOnHost && !agent.sessionSshRemoteConfig?.enabled;
 		const attachment = turn?.originalAttachment;
 		const config = deps.getAgentConfig?.(agent.toolType);
 		if (attachment) {
@@ -163,6 +167,37 @@ export function createPluginHeadlessAgentRunner(
 		let conversationId = providerSessionId;
 		let attachmentReceipt: OriginalAttachmentReceipt | undefined;
 		try {
+			if (runOnHost) {
+				deps.audit(agent.id, !!providerSessionId);
+				const outcome = await runOnHost({
+					prompt,
+					permissionMode: turn?.permissionMode ?? 'full',
+					querySource: turn?.querySource ?? 'auto',
+					...(providerSessionId ? { resumeSessionId: providerSessionId } : {}),
+					...(turn?.model ? { model: turn.model } : {}),
+					...(turn?.effort ? { effort: turn.effort } : {}),
+					timeoutMs: Math.max(1, deadlineAt - Date.now()),
+					signal,
+				});
+				if (outcome.status !== 'completed') {
+					return {
+						success: false,
+						executionStarted: outcome.started,
+						response: null,
+						sessionId: null,
+						error: outcome.status === 'stopped' ? 'Agent run cancelled' : outcome.error,
+					};
+				}
+				conversationId = outcome.agentSessionId || providerSessionId;
+				const answered = outcome.answer.trim().length > 0;
+				return {
+					success: answered,
+					response: answered ? outcome.answer : null,
+					sessionId: outcome.agentSessionId ?? null,
+					usageStats: outcome.usage,
+					...(answered ? {} : { error: 'Agent run failed or returned no final text' }),
+				};
+			}
 			let stopPreflight: () => void = () => {};
 			const stopped = new Promise<undefined>((resolve) => {
 				stopPreflight = () => resolve(undefined);
@@ -269,8 +304,10 @@ export function createPluginHeadlessAgentRunner(
 			}
 			const result = await deps.spawn(agent.toolType, agent.cwd, prompt, providerSessionId, {
 				...(attachment ? { requireProcessExit: true } : {}),
-				customModel: agent.customModel,
-				customEffort: agent.customEffort,
+				customModel: turn?.model ?? agent.customModel,
+				customEffort: turn?.effort ?? agent.customEffort,
+				...(turn?.permissionMode ? { permissionMode: turn.permissionMode } : {}),
+				...(turn?.permissionMode === 'readonly' ? { readOnlyMode: true } : {}),
 				customArgs: agent.customArgs,
 				customEnvVars: agent.customEnvVars,
 				globalEnvVars: deps.getGlobalEnvVars?.(),
@@ -282,7 +319,7 @@ export function createPluginHeadlessAgentRunner(
 				enableMaestroP: agent.enableMaestroP,
 				maestroPMode: agent.maestroPMode,
 				maestroPPath: agent.maestroPPath,
-				querySource: origin === 'relay' ? 'auto' : origin,
+				querySource: turn?.querySource ?? (origin === 'relay' ? 'auto' : origin),
 				pluginRunProofFile,
 				mcpCliScriptPath: deps.cliScriptPath(),
 				timeoutMs: Math.max(1, deadlineAt - Date.now()),

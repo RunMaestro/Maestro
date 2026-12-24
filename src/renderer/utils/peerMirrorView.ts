@@ -5,7 +5,7 @@
  */
 
 import { isSteerBubbleState } from '../../shared/chatSteering';
-import type { QueuedTurn } from '../../shared/maestro-lib/client/types';
+import { normalizeOriginHost, type QueuedTurn } from '../../shared/maestro-lib/client/types';
 import type { MirroredPeer } from '../../shared/maestro-lib/client/peer-mirror';
 import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
 import type { AITabRecord } from '../../shared/maestro-lib/store/records';
@@ -51,6 +51,9 @@ export function mirrorLogEntry(record: LogEntryRecord): LogEntry {
 	if (record.images?.length) entry.images = record.images;
 	if (record.delivered !== undefined) entry.delivered = record.delivered;
 	if (record.readOnly !== undefined) entry.readOnly = record.readOnly;
+	// Which computer sent it: everyone who shares the agent sees whose message it is.
+	const sentFrom = normalizeOriginHost(record.sentFrom);
+	if (sentFrom) entry.sentFrom = sentFrom;
 	// A message the host steered into its running turn wears the same header as a local one.
 	if (record.steered === true) entry.steered = true;
 	// What the agent did with it: a `queued` steer ran as a turn of its own, and is drawn so.
@@ -213,6 +216,7 @@ export function mirrorQueuedItem(item: QueuedTurn): QueuedItem {
 		...(item.paused ? { paused: true } : {}),
 		...(item.turnSettings ? { turnSettings: item.turnSettings } : {}),
 		...(item.images?.length ? { images: [...item.images] } : {}),
+		...(item.originHost ? { originHost: item.originHost } : {}),
 		// Images an older desktop host said were unchanged before this window held them (M28).
 		...(item.imagesKept && !item.images?.length ? { hostImagesPending: true } : {}),
 	};

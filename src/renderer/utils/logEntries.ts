@@ -154,3 +154,19 @@ export function canAppendToLogEntry(
 export function steerJoinsRunningTurn(entry: LogEntry | undefined): boolean {
 	return Boolean(entry?.source === 'user' && entry.steered && entry.steerState !== 'queued');
 }
+
+/**
+ * Whether another computer sent a message of this conversation, so its messages should name their
+ * senders. Without this computer's own name nothing can be told apart, and nothing is named.
+ */
+export function isSharedConversation(
+	logs: ReadonlyArray<Pick<LogEntry, 'source' | 'sentFrom'>>,
+	thisComputer: string | undefined
+): boolean {
+	return (
+		!!thisComputer &&
+		logs.some(
+			(entry) => entry.source === 'user' && !!entry.sentFrom && entry.sentFrom !== thisComputer
+		)
+	);
+}

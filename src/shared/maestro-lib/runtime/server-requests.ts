@@ -22,6 +22,7 @@ import {
 	parseWireHandoffAnswer,
 	parseWireTranscript,
 } from '../../crossAgentTypes';
+import { parseWireAgentRun } from '../client/agent-run';
 import { parseProcessId } from '../client/bridge-frames';
 import { parseClosedTabCommandRequest } from '../../closedTabCommands';
 import {
@@ -122,6 +123,7 @@ export function agentPatchFromConfig(config: Record<string, unknown>): AgentPatc
 	take('customPath', 'customPath');
 	take('customArgs', 'customArgs');
 	take('customEnvVars', 'env');
+	if ('customEnvVars' in config) take('customEnvVarsKeep', 'envKeep');
 	take('nudgeMessage', 'nudgeMessage');
 	take('newSessionMessage', 'newSessionMessage');
 	take('bookmarked', 'bookmarked');
@@ -441,6 +443,7 @@ function importQueueItemFromWire(entry: unknown): AgentImportQueuedMessage | und
 		...(images ? { images } : {}),
 		...(item.held === true ? { held: true } : {}),
 		...(overrides ? { overrides } : {}),
+		...originHostOf(item),
 	};
 }
 
@@ -1172,6 +1175,8 @@ export function createRequestHandler(
 				const fromAgentName = parseWireAgentName(message.fromAgentName);
 				const handoffAnswer = parseWireHandoffAnswer(message.handoffAnswer);
 				const askerKey = parseWireAskerKey(message.askerKey);
+				const agentRun = parseWireAgentRun(message.agentRun);
+				if (agentRun && !agentRun.ok) return refusal('cross_agent_ask_result', agentRun.error);
 				const result = await client.consults.ask({
 					targetAgentId: sessionId(message),
 					question: typeof message.question === 'string' ? message.question : '',
@@ -1185,13 +1190,17 @@ export function createRequestHandler(
 					...(handoffAnswer !== undefined ? { handoffAnswer } : {}),
 					...(message.sideQuestion === true ? { sideQuestion: true } : {}),
 					...(str(message.targetTabId) ? { targetTabId: str(message.targetTabId) } : {}),
+					...(agentRun ? { agentRun: agentRun.request } : {}),
 				});
 				if (result.ok) {
+					const { agentName, agentSessionId, usage } = result.value;
 					return {
 						type: 'cross_agent_ask_result',
 						success: true,
 						answer: result.value.answer,
-						...(result.value.agentName ? { targetAgentName: result.value.agentName } : {}),
+						...(agentName ? { targetAgentName: agentName } : {}),
+						...(agentSessionId ? { agentSessionId } : {}),
+						...(usage ? { usage } : {}),
 					};
 				}
 				// A consult the caller's Stop ended is not the target failing to answer.
@@ -1201,6 +1210,7 @@ export function createRequestHandler(
 					type: 'cross_agent_ask_result',
 					success: false,
 					error: errorText(result),
+					...(agentRun ? { errorCode: result.error.code } : {}),
 					...(stopped ? { canceled: true } : {}),
 				};
 			}

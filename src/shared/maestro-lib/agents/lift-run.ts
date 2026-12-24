@@ -30,7 +30,12 @@ import type { AgentRecord } from '../store/records';
 import { staleCopyMismatch } from './import-plan';
 import { formatHostTabMerge, liftRefusal, liftSshRemoteId, planAgentLift } from './lift-plan';
 import type { LiftPlan, LiftPlanSummary } from './lift-plan';
-import { peerAgentRef, runningTurnWhere, type LiftedToPointer } from './lift-pointer';
+import {
+	liftedTokenSource,
+	peerAgentRef,
+	runningTurnWhere,
+	type LiftedToPointer,
+} from './lift-pointer';
 import {
 	containingTranscript,
 	readLeftOnHost,
@@ -86,6 +91,11 @@ export interface LiftRunDeps {
 	providerEnvVars(provider: string): Record<string, string> | undefined;
 	/** Settings -> Environment, which an SSH turn sends beneath the agent's env. */
 	globalEnvVars?(): Record<string, string> | undefined;
+	/**
+	 * Whether `remote` has a maestro-p an SSH turn could run, undefined when that is not known. Asked
+	 * only for a Claude agent with no token source chosen, whose SSH turns depended on it.
+	 */
+	remoteMaestroPAvailable?(remote: SshRemoteConfig): Promise<boolean | undefined>;
 	/** Why the agent is busy where its record cannot show it (a CLI run, a live process). */
 	busyReason(agentId: string): string | undefined;
 	/** A refusal of the caller's own, checked last before the host is reached. */
@@ -581,6 +591,11 @@ export async function runLift(
 		const queueChanged = movedQueueChange(planned, deps.readAgents(), plan.movedQueueItemIds);
 		if (queueChanged) throw new LiftRunError('LIFT_QUEUE_CHANGED', queueChanged);
 
+		// Asked before anything moves: the probe is an SSH call that can take a while.
+		const tokenSource = liftedTokenSource(agent)
+			? liftedTokenSource(agent, await deps.remoteMaestroPAvailable?.(remote))
+			: undefined;
+
 		const imported = await connection.client.agents.import(plan.input);
 		if (!imported.ok) {
 			const error =
@@ -594,7 +609,7 @@ export async function runLift(
 		// The settings an import cannot carry go right after it, so the hosted copy starts whole
 		// and the first settings sync finds nothing to ask about. A refusal here does not undo the
 		// lift: the agent moved, and the sync shows what still differs.
-		const followUp = liftFollowUpPatch(agent);
+		const followUp = liftFollowUpPatch({ ...agent, ...tokenSource });
 		if (followUp) {
 			const updated = await connection.client.agents.update(hostAgentId, followUp);
 			if (!updated.ok) {
@@ -605,6 +620,7 @@ export async function runLift(
 			peer: connection.peer,
 			agentId: hostAgentId,
 			at: (deps.now ?? Date.now)(),
+			...(tokenSource ? { tokenSource } : {}),
 		};
 
 		try {

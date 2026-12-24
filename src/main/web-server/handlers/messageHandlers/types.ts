@@ -307,7 +307,9 @@ export interface MessageHandlerCallbacks {
 		turnOverrides?: import('../../../../shared/maestro-lib/client/types').TurnOverrides,
 		agentText?: import('../../../../shared/maestro-lib/client/types').TurnAgentText,
 		/** The id a Federation client named for the message's entry (`TurnInput.entryId`). */
-		entryId?: string
+		entryId?: string,
+		/** The computer the person sent it from (`TurnInput.originHost`). */
+		originHost?: string
 	) => Promise<EnqueueCommandResult>;
 	confirmQueueItem?: import('../../../stores/queue-item-receipt').ConfirmQueueItem;
 	releaseQueueItem?: import('../../../stores/queue-item-receipt').ReleaseQueueItem;

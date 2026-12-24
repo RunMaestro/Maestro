@@ -10,6 +10,7 @@ import {
 	AGENT_PATCH_FEDERATION,
 	TAB_PATCH_FEDERATION,
 	applyLiftSyncPull,
+	hostEnvUnknown,
 	liftFollowUpPatch,
 	liftSyncAgentValues,
 	liftSyncFieldLabel,
@@ -414,6 +415,122 @@ describe('planLiftedSettingsSync', () => {
 				A: '9',
 				SECRET_TOKEN: 'kept',
 			});
+		});
+
+		it('sends a var added here that the host never had', () => {
+			const hostRecord = host({ customEnvVars: { A: '1', KEEP: 'x' } });
+			const plan = planLiftedSettingsSync({
+				local: local({ customEnvVars: { A: '1', NEW: 'n' } }),
+				host: hostRecord,
+				baseline: agreed(local({ customEnvVars: { A: '1' } }), hostRecord),
+				now: 0,
+			});
+			expect(plan.conflicts).toEqual([]);
+			expect(plan.pushes.map((push) => push.action)).toEqual([
+				{ kind: 'update-agent', patch: { env: { A: '1', KEEP: 'x', NEW: 'n' } } },
+			]);
+			// It stays an unsettled change until the host has it, never a question.
+			const again = planLiftedSettingsSync({
+				local: local({ customEnvVars: { A: '1', NEW: 'n' } }),
+				host: hostRecord,
+				baseline: plan.baseline,
+				now: 0,
+			});
+			expect(again.conflicts).toEqual([]);
+			expect(again.pushes).toHaveLength(1);
+		});
+
+		it('asks about a var added here that the host has with another value', () => {
+			const plan = planLiftedSettingsSync({
+				local: local({ customEnvVars: { A: '1', NEW: 'mine' } }),
+				host: host({ customEnvVars: { A: '1', NEW: 'theirs' } }),
+				baseline: agreed(local({ customEnvVars: { A: '1' } }), host({ customEnvVars: { A: '1' } })),
+				now: 0,
+			});
+			expect(plan.pushes).toEqual([]);
+			expect(plan.conflicts).toEqual([
+				expect.objectContaining({ id: 'env:NEW', local: 'mine', host: 'theirs' }),
+			]);
+		});
+
+		it('keeps asking about a var that already waits for an answer', () => {
+			const localRecord = local({ customEnvVars: { A: '1' } });
+			const first = planLiftedSettingsSync({ local: localRecord, host: host(), now: 0 });
+			expect(first.conflicts.map((conflict) => conflict.id)).toEqual(['env:A']);
+			const second = planLiftedSettingsSync({
+				local: localRecord,
+				host: host(),
+				baseline: first.baseline,
+				now: 0,
+			});
+			expect(second.pushes).toEqual([]);
+			expect(second.conflicts.map((conflict) => conflict.id)).toEqual(['env:A']);
+		});
+
+		it.each([
+			['desktop', {}, true],
+			[undefined, {}, true],
+			['headless', {}, false],
+			['in-process', {}, false],
+			['desktop', { customEnvVarsWithheld: [] }, false],
+		] as const)('reads the env of a %s host sending %j as unknown: %s', (kind, extra, unknown) => {
+			expect(hostEnvUnknown(kind, host({ ...extra } as Partial<AgentRecord>))).toBe(unknown);
+		});
+
+		it('decides nothing about env while the host does not report it, and keeps what was agreed', () => {
+			const localRecord = local({ customEnvVars: { A: '1', B: '2' } });
+			const baseline = agreed(localRecord, host({ customEnvVars: { A: '1', B: '2' } }));
+			const plan = planLiftedSettingsSync({
+				local: local({ customEnvVars: { A: 'edited', NEW: 'n' }, customModel: 'sonnet' }),
+				host: host(),
+				baseline,
+				envUnknown: true,
+				now: 0,
+			});
+			expect(plan.conflicts).toEqual([]);
+			expect(plan.pull.env).toEqual({});
+			expect(plan.pushes.map((push) => push.action)).toEqual([
+				{ kind: 'update-agent', patch: { model: 'sonnet' } },
+			]);
+			expect(plan.baseline.envKeys).toEqual(['A', 'B']);
+			expect(plan.baseline.values).toMatchObject({ 'env:A': '1', 'env:B': '2' });
+
+			// The host is updated and reports its env: the edits made meanwhile are sent.
+			const after = planLiftedSettingsSync({
+				local: local({ customEnvVars: { A: 'edited', NEW: 'n' } }),
+				host: host({ customEnvVars: { A: '1', B: '2' }, customEnvVarsWithheld: [] }),
+				baseline: plan.baseline,
+				now: 0,
+			});
+			expect(after.conflicts).toEqual([]);
+			expect(after.pushes.map((push) => push.action)).toEqual([
+				{ kind: 'update-agent', patch: { env: { A: 'edited', NEW: 'n' }, envKeep: [] } },
+			]);
+		});
+
+		it('tells the host to keep the secret vars it named without their values', () => {
+			const reported = {
+				customEnvVars: { A: '1', CLAUDE_CONFIG_DIR: '~/.claude-work' },
+				customEnvVarsWithheld: ['API_TOKEN'],
+			};
+			const before = local({ customEnvVars: { A: '1', API_TOKEN: 'sk-local' } });
+			const plan = planLiftedSettingsSync({
+				local: local({ customEnvVars: { A: '2', API_TOKEN: 'sk-changed' } }),
+				host: host(reported),
+				baseline: agreed(before, host(reported)),
+				now: 0,
+			});
+			expect(plan.conflicts).toEqual([]);
+			expect(plan.pushes.map((push) => push.action)).toEqual([
+				{
+					kind: 'update-agent',
+					patch: {
+						env: { A: '2', CLAUDE_CONFIG_DIR: '~/.claude-work' },
+						envKeep: ['API_TOKEN'],
+					},
+				},
+			]);
+			expect(JSON.stringify(plan)).not.toContain('sk-');
 		});
 	});
 

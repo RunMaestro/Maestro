@@ -86,6 +86,7 @@ import {
 	resolveHarnessInteractionResponse,
 } from '../../harness-control/integration';
 import { releaseConcertoHtmlDocument, restoreConcertoHtmlDocument } from '../../concerto-html';
+import { displayHostName } from '../../../shared/hostName';
 
 const LOG_CONTEXT = '[ProcessManager]';
 
@@ -176,7 +177,7 @@ function withTerminalComputer(
 	const remote = live ? live.terminalSshRemote : requested;
 	return {
 		...result,
-		computer: remote ? sshRemoteLabel(remote) : os.hostname().replace(/\.local$/i, ''),
+		computer: remote ? sshRemoteLabel(remote) : displayHostName(os.hostname()),
 	};
 }
 
@@ -341,6 +342,8 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 	installHostedLaunchGuard({
 		sessions: () => deps.sessionsStore.get('sessions', []),
 		hostedEnabled: () => readHostingSwitches(settingsStore)[HOSTED_AGENTS_SETTING],
+		runTurn: async (turn) =>
+			(await import('../../utils/hosted-agent-turn')).runHostedAgentTurn(turn),
 	});
 
 	// Wire the Claude Code permission relay: surface requests to the renderer

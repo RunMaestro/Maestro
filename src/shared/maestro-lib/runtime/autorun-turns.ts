@@ -42,6 +42,7 @@ import { createIdleWatchdog } from '../control/idle-watchdog';
 import { logger } from '../host';
 import { toolActivityState } from '../../toolActivityLabel';
 import { createOutputParser } from '../parsers/parser-factory';
+import type { AgentRunRequest } from '../client/agent-run';
 import type { TurnToolCall } from '../client/types';
 import type { MaestroPaths } from '../paths/resolve';
 import { readSettingsStore } from '../store/read-stores';
@@ -131,6 +132,11 @@ export interface AutoRunTurnRunnerOptions {
 	 * `sideQuestion:ask` writes none.
 	 */
 	sideQuestion?: boolean;
+	/**
+	 * Each turn is an agent run another machine asked for (`runtime/agent-runs.ts`): it has the
+	 * permission that machine named, and no usage row, since the asker records the run.
+	 */
+	agentRun?: Pick<AgentRunRequest, 'permissionMode' | 'querySource'>;
 }
 
 export interface AutoRunTurnRunner {
@@ -214,7 +220,11 @@ export function createAutoRunTurnRunner(options: AutoRunTurnRunnerOptions): Auto
 					},
 					loaded.context
 				)
-			: assembleAutoRunTurn(agent, { ...input, prompt: request.prompt }, loaded.context);
+			: assembleAutoRunTurn(
+					agent,
+					{ ...input, ...options.agentRun, prompt: request.prompt },
+					loaded.context
+				);
 		if (!assembled.ok) return attempt(failure(assembled.message));
 		const turn = assembled.turn;
 		const provider = turn.settings.provider;
@@ -232,6 +242,7 @@ export function createAutoRunTurnRunner(options: AutoRunTurnRunnerOptions): Auto
 				? {}
 				: { claudeTokenSource: getClaudeTokenSourceFields(record as ClaudeTokenSourceFields) }),
 			maestroPBinPath: host.maestroPBinPath ?? null,
+			...(options.agentRun ? { unattended: true } : {}),
 			...(request.signal ? { signal: request.signal } : {}),
 			...(host.grokLaunchScope ? { grokLaunchScope: host.grokLaunchScope } : {}),
 			...(options.retainedNativeSessionBinding
@@ -313,7 +324,7 @@ export function createAutoRunTurnRunner(options: AutoRunTurnRunnerOptions): Auto
 		const endedAt = deps.now();
 
 		// The usage row the desktop writes for every turn it spawns, marked as automation.
-		if (!options.sideQuestion) {
+		if (!options.sideQuestion && !options.agentRun) {
 			await statsRecorder.recordQuery({
 				sessionId: agentId,
 				agentType: provider,

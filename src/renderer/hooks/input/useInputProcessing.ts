@@ -98,6 +98,7 @@ import { hostedTargetOf, hostingEnabled, sendHostedTurn } from '../../services/h
 import { isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { inHostTabOrder, keepTurnForHost } from '../../services/hostedQueuedTurn';
 import { hostedTabHoldsLine } from '../../utils/hostedTabLine';
+import { originHostFields, sentFromFields } from '../../services/thisComputer';
 
 let cachedImageOnlyPrompt: string = '';
 let inputProcessingPromptsLoaded = false;
@@ -1343,6 +1344,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				querySource,
 				text: effectiveInputValue,
 				images: [...effectiveImages],
+				...originHostFields(),
 				...designPickFields,
 				...queuedMentionFields(crossAgentMentionPlan),
 				...extras,
@@ -1411,6 +1413,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					source: 'user' as const,
 					text: effectiveInputValue,
 					images: [...effectiveImages],
+					...sentFromFields(),
 				} satisfies LogEntry;
 
 				updateSessionWith(resolvedSessionId, (s) => {
@@ -1599,6 +1602,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				source: 'user' as const,
 				text: effectiveInputValue,
 				images: [...effectiveImages],
+				...sentFromFields(),
 				...(isReadOnlyEntry && { readOnly: true }),
 				...(isForceParallel && { forceParallel: true }),
 			} satisfies LogEntry;

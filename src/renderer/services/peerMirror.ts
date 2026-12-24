@@ -166,6 +166,7 @@ const ACTION_FAILURE_TITLES: Record<PeerAgentActionKind, string> = {
 	'side-question': 'Could not ask the side question',
 	consult: 'Could not consult the agent',
 	'consult-cancel': 'Could not stop the consult',
+	'agent-run': 'The host did not run the turn',
 	'closed-tabs': 'Could not read the closed tabs',
 	'reopen-tab': 'Could not reopen the tab',
 	'update-agent': 'Could not change the agent on its host',
@@ -300,7 +301,7 @@ export async function sendToMirroredTab(
 	overrides?: TurnOverrides,
 	images?: readonly string[],
 	held?: boolean,
-	agentText: Pick<TurnInput, 'agentContext' | 'agentNotes' | 'entryId'> = {},
+	agentText: Pick<TurnInput, 'agentContext' | 'agentNotes' | 'entryId' | 'originHost'> = {},
 	/**
 	 * Takes a refusal that sent nothing because the peer is not connected
 	 * (`isHostUnavailableAnswer()`), instead of the red toast: the caller keeps the message for a
@@ -319,6 +320,7 @@ export async function sendToMirroredTab(
 		...(agentText.agentContext ? { agentContext: agentText.agentContext } : {}),
 		...(agentText.agentNotes ? { agentNotes: agentText.agentNotes } : {}),
 		...(agentText.entryId ? { entryId: agentText.entryId } : {}),
+		...(agentText.originHost ? { originHost: agentText.originHost } : {}),
 	};
 	const answer = await callMirroredAgentAction(peerId, agentId, action);
 	if (onHostUnavailable && answer && !answer.ok && isHostUnavailableAnswer(answer)) {

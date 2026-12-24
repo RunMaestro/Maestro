@@ -233,7 +233,8 @@ describe('useRemoteIntegration', () => {
 				control?: import('../../../shared/pianola/pianola-dispatch').PianolaQueueControl,
 				turnOverrides?: import('../../../shared/maestro-lib/client/types').TurnOverrides,
 				agentText?: import('../../../shared/maestro-lib/client/types').TurnAgentText,
-				entryId?: string
+				entryId?: string,
+				originHost?: string
 		  ) => void)
 		| undefined;
 	let onRemoteSetQueueItemPausedHandler:
@@ -3165,7 +3166,8 @@ describe('useRemoteIntegration', () => {
 						undefined,
 						undefined,
 						undefined,
-						'kept-1'
+						'kept-1',
+						'laptop.local'
 					);
 				});
 			const queuedItem = () =>
@@ -3182,7 +3184,7 @@ describe('useRemoteIntegration', () => {
 						expect(dispatchEventSpy).not.toHaveBeenCalledWith(
 							expect.objectContaining({ type: 'maestro:remoteCommand' })
 						);
-						expect(queuedItem()).toMatchObject({ entryId: 'kept-1' });
+						expect(queuedItem()).toMatchObject({ entryId: 'kept-1', originHost: 'laptop.local' });
 						expect(sendQueuedItemNow).toHaveBeenCalledWith('session-1', queuedItem()?.id);
 					});
 				}
@@ -3191,7 +3193,7 @@ describe('useRemoteIntegration', () => {
 			it('rides on the item a busy tab queues', () => {
 				mountQueuedSession({ state: 'busy' }, { state: 'busy' });
 				enqueue('chan-entry-id-busy');
-				expect(queuedItem()).toMatchObject({ entryId: 'kept-1' });
+				expect(queuedItem()).toMatchObject({ entryId: 'kept-1', originHost: 'laptop.local' });
 			});
 		});
 

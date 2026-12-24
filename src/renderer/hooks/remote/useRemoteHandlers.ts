@@ -66,6 +66,7 @@ import {
 } from '../../services/maestroBuiltinCommands';
 import { parseMaestroBuiltinCommand } from '../../../shared/maestroBuiltinCommands';
 import { logger } from '../../utils/logger';
+import { sentFromFields } from '../../services/thisComputer';
 
 // ============================================================================
 // Dependencies interface
@@ -765,6 +766,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					timestamp: Date.now(),
 					source: 'user',
 					text: command,
+					...sentFromFields(),
 					...(images && images.length > 0 && { images }),
 				};
 				updateAiTab(sessionId, writeTabId, (tab) => ({
@@ -850,6 +852,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					timestamp: Date.now(),
 					source: 'user',
 					text: promptToSend,
+					...sentFromFields(),
 					...(remoteImages && { images: remoteImages }),
 				};
 

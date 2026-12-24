@@ -220,7 +220,8 @@ export function handleImportAgent(
 		text,
 		images,
 		held,
-		overrides
+		overrides,
+		originHost
 	) => {
 		if (!ctx.callbacks.enqueueCommand) {
 			return Promise.resolve({ success: false, error: 'Enqueue not configured' });
@@ -236,7 +237,9 @@ export function handleImportAgent(
 		];
 		// The settings it was queued with ride in the overrides slot, after the routing,
 		// dispatch-callback and admission slots this path leaves empty (R55).
-		if (overrides) args.push(undefined, undefined, undefined, overrides);
+		if (overrides || originHost) args.push(undefined, undefined, undefined, overrides);
+		// The computer it was sent from, after the agent-only text and entry id slots.
+		if (originHost) args.push(undefined, undefined, originHost);
 		return ctx.callbacks.enqueueCommand(...args);
 	};
 

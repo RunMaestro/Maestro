@@ -1384,6 +1384,18 @@ describe('agent-spawner', () => {
 			expect(args).not.toContain('--yolo');
 		});
 
+		it('standard permissions leave the approval bypass out', async () => {
+			await driveSpawnToCompletion(
+				spawnAgent('claude-code', '/project', 'prompt', undefined, { permissionMode: 'standard' }),
+				0,
+				CLAUDE_OK()
+			);
+			expect(spawnCall().args).not.toContain('--dangerously-skip-permissions');
+			const codex = getAgentDefinition('codex');
+			expect(resolveCliBatchModeArgs(codex, false, 'full')).toEqual(codex?.batchModeArgs);
+			expect(resolveCliBatchModeArgs(codex, false, 'standard')).toEqual([]);
+		});
+
 		it('should not include read-only args when readOnlyMode is false', async () => {
 			await driveSpawnToCompletion(
 				spawnAgent('claude-code', '/project', 'prompt', undefined, { readOnlyMode: false }),

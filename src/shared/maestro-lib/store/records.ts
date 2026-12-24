@@ -158,6 +158,11 @@ export interface AgentRecord extends UnknownFields {
 	customPath?: string;
 	customArgs?: string;
 	customEnvVars?: Record<string, string>;
+	/**
+	 * Federation, on a record read from a desktop host, never stored: the names of the secret env
+	 * vars it keeps to itself. Present (even empty) means `customEnvVars` is the host's report.
+	 */
+	customEnvVarsWithheld?: string[];
 	customContextWindow?: number;
 	contextWindowSource?: string;
 	/** Federation: local pointer to an agent on a host. Read it through `readLiftedTo()`. */

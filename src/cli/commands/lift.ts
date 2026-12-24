@@ -82,6 +82,8 @@ export interface LiftDeps {
 	providerEnvVars(provider: string): Record<string, string> | undefined;
 	/** Settings -> Environment, which an SSH turn sends beneath the agent's env. */
 	globalEnvVars?(): Record<string, string> | undefined;
+	/** `LiftRunDeps.remoteMaestroPAvailable`. */
+	remoteMaestroPAvailable?(remote: SshRemoteConfig): Promise<boolean | undefined>;
 	/** A run another CLI instance started on the agent. */
 	cliBusy(agentId: string): BusyCheckResult;
 	localStoreOwner(): LocalStoreOwner;
@@ -112,6 +114,7 @@ export function withLiftPointer(
 	const { hostedOptOut: _hostedOptOut, ...rest } = record;
 	return {
 		...rest,
+		...pointer.tokenSource,
 		liftedTo: pointer,
 		...(queue
 			? {
@@ -137,6 +140,10 @@ const defaultDeps: LiftDeps = {
 	resolveAgentId: (ref) => resolveAgentId(ref),
 	providerEnvVars: (provider) => providerEnvVarsOf(readAgentConfig(provider).customEnvVars),
 	globalEnvVars: () => providerEnvVarsOf(readSettingValue('shellEnvVars')),
+	remoteMaestroPAvailable: async (remote) => {
+		const { ensureRemoteMaestroPProbed } = await import('../../main/agents/probeRemoteMaestroP');
+		return ensureRemoteMaestroPProbed(remote);
+	},
 	cliBusy: (agentId) => checkAgentBusy(agentId),
 	localStoreOwner,
 	connect: (peerRef) => connectPeer(peerRef),
@@ -201,6 +208,7 @@ function sharedDeps(deps: LiftDeps): LiftRunDeps {
 		resolveAgentId: deps.resolveAgentId,
 		providerEnvVars: deps.providerEnvVars,
 		globalEnvVars: deps.globalEnvVars,
+		remoteMaestroPAvailable: deps.remoteMaestroPAvailable,
 		busyReason: (agentId) => {
 			const busy = deps.cliBusy(agentId);
 			return busy.busy ? busy.reason : undefined;

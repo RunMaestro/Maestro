@@ -818,6 +818,7 @@ export async function buildSpawnSpec(
 			interactiveModeArgs: agentDef.interactiveModeArgs,
 			remoteClaudeBin: claudeSpawnDecision.claudeRealBinPath,
 			maxWaitSeconds: Math.ceil(config.timeoutMs / 1000),
+			permissionMode: effectivePermissionMode,
 		});
 		const sshWrapConfig: SshSpawnWrapConfig = {
 			command: plan.command,
@@ -891,6 +892,7 @@ export async function buildSpawnSpec(
 			// prompt dispatch through maestro-p was capped at 300s regardless of
 			// `timeout_minutes`, killing every long-running background turn.
 			maxWaitSeconds: Math.ceil(config.timeoutMs / 1000),
+			permissionMode: effectivePermissionMode,
 		});
 		command = applied.command;
 		spawnArgs = applied.args;

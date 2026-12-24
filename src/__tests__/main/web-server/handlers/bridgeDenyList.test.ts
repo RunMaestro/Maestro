@@ -10,12 +10,14 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+	conductorEnvArgs,
 	isRemoteEventAllowed,
 	isRemoteMethodAllowed,
 	isRemoteSettingWritable,
 	remoteDeniedChannelError,
 	sanitizeRemoteConfiguration,
 	sanitizeRemoteResult,
+	withConductorEnv,
 } from '../../../../main/web-server/handlers/bridgeDenyList';
 
 describe('remote method inventory', () => {
@@ -31,6 +33,7 @@ describe('remote method inventory', () => {
 	});
 	it('lets a browser client read the host diagnostics for a bug report', () => {
 		expect(isRemoteMethodAllowed('app:getDiagnostics')).toBe(true);
+		expect(isRemoteMethodAllowed('app:getHostName')).toBe(true);
 	});
 	it('allows web-desktop file explorer remote tree listing methods', () => {
 		expect(isRemoteMethodAllowed('fs:listTreeRemote')).toBe(true);
@@ -229,5 +232,49 @@ describe('remote method inventory', () => {
 				agents: [{ id: 'a1', name: 'Builder' }],
 			});
 		});
+	});
+});
+
+describe('the env report a Federation conductor gets', () => {
+	const env = { CLAUDE_CONFIG_DIR: '~/.claude-work', API_TOKEN: 'sk-secret' };
+	const report = {
+		customEnvVars: { CLAUDE_CONFIG_DIR: '~/.claude-work' },
+		customEnvVarsWithheld: ['API_TOKEN'],
+	};
+
+	it('is added to a sanitized list, whose own env stays stripped', () => {
+		const raw = [{ id: 'a', customEnvVars: env }, { id: 'b' }];
+		const sanitized = sanitizeRemoteResult('sessions:getBootstrap', raw);
+		expect(JSON.stringify(sanitized)).not.toContain('customEnvVars');
+		expect(withConductorEnv(raw, sanitized)).toEqual([
+			{ id: 'a', ...report },
+			{ id: 'b', customEnvVarsWithheld: [] },
+		]);
+	});
+
+	it('follows a change for the agents it adds and those whose env changed', () => {
+		const same = { id: 'same', customEnvVars: env };
+		expect(
+			conductorEnvArgs({
+				added: [{ id: 'new', customEnvVars: env }],
+				updated: [same, { id: 'cleared' }, { id: 'no-baseline', customEnvVars: env }],
+				baselines: [
+					{
+						id: 'same',
+						customEnvVars: { API_TOKEN: 'sk-secret', CLAUDE_CONFIG_DIR: '~/.claude-work' },
+					},
+					{ id: 'cleared', customEnvVars: env },
+				],
+			})
+		).toEqual([
+			{
+				agents: [
+					{ id: 'new', ...report },
+					{ id: 'cleared', customEnvVarsWithheld: [] },
+					{ id: 'no-baseline', ...report },
+				],
+			},
+		]);
+		expect(conductorEnvArgs({ updated: [same], baselines: [same] })).toBeUndefined();
 	});
 });

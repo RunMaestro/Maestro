@@ -122,6 +122,8 @@ import {
 	readStatsCollectionEnabled,
 	type StatsConnectionConstructor,
 } from '../turns/stats';
+import type { AgentRunLedger } from './agent-run-ledger';
+import { createRuntimeAgentRuns } from './agent-runs';
 import { createRuntimeBuiltinCommands } from './builtin-commands';
 import { createRuntimeSideQuestions, type RuntimeSideQuestions } from './side-questions';
 import { createRuntimeSteering, type SteeredTurnHandle } from './steering';
@@ -197,6 +199,8 @@ export interface RuntimeTurns {
 	drain(agentId: string): void;
 	/** `/btw` side questions about this host's tabs, which `consults.ask` hands over (M6). */
 	readonly sideQuestions: Pick<RuntimeSideQuestions, 'ask'>;
+	/** One unattended turn for another machine. The consults own its Stop and shutdown. */
+	readonly agentRuns: AgentRunLedger;
 	/** Stop looking at queues: nothing more starts. Running turns are left to `registry.stopAll`. */
 	dispose(): void;
 }
@@ -270,6 +274,7 @@ function toQueuedTurn(item: TurnItem, handOver: HandOver | undefined): QueuedTur
 		// The images ride along, so a hosted card draws them as a local card does. The item holds
 		// store refs, which name this machine's disk: the client gets the bytes (M10).
 		...(item.images?.length ? inlineQueuedImages(item.images) : {}),
+		...(item.originHost ? { originHost: item.originHost } : {}),
 		readOnly: item.readOnly === true,
 		...(item.overrides?.readOnly !== undefined ? { readOnlyChoice: 'sender' as const } : {}),
 		...(item.overrides?.saveToHistory !== undefined
@@ -418,6 +423,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		deps,
 		rules: ctx,
 	});
+	const agentRuns = createRuntimeAgentRuns({ paths, repository, registry, host, deps });
 
 	const queues = new Map<string, ExecutionQueue<TurnItem>>();
 	/**
@@ -706,6 +712,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 			const built: LogEntryRecord = {
 				...buildUserTranscriptEntry(turn.entry, startedAt, ctx),
 				queuedItemId: item.id,
+				...(item.originHost ? { sentFrom: item.originHost } : {}),
 			};
 			// Asked again now: an edit or a merge while it waited makes it another message.
 			const entryId = item.entryId
@@ -1409,6 +1416,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 	return {
 		api,
 		sideQuestions: { ask: sideQuestions.ask },
+		agentRuns,
 		drain: (agentId) => queues.get(agentId)?.drain(),
 		dispose() {
 			disposed = true;

@@ -40,7 +40,12 @@ vi.mock('../../../cli/output/formatter', () => ({
 }));
 
 import { showAgent } from '../../../cli/commands/show-agent';
-import { getSessionById, readHistory, readGroups } from '../../../cli/services/storage';
+import {
+	getSessionById,
+	readGroups,
+	readHistory,
+	readSettings,
+} from '../../../cli/services/storage';
 import { formatAgentDetail, formatError } from '../../../cli/output/formatter';
 import { readCodexAccountAccess } from '../../../main/agents/codex-model-access';
 import { parseCodexModelAccess } from '../../../shared/codexCyberAccess';
@@ -473,6 +478,33 @@ describe('show-agent command', () => {
 
 			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
 			expect(parsed.harnessControlMode).toBe(expected);
+		});
+
+		// A hosted agent keeps its SSH remote but runs on its host, where an unset token source is API.
+		it.each([
+			['an SSH agent', undefined, true, 'interactive'],
+			['a hosted agent', { peer: 'box', agentId: 'host-1', at: 1 }, true, 'api'],
+			[
+				'a lifted agent while hosting is off',
+				{ peer: 'box', agentId: 'host-1', at: 1 },
+				false,
+				'interactive',
+			],
+		])('should report the unset token source of %s', (_label, liftedTo, hosting, expected) => {
+			vi.mocked(getSessionById).mockReturnValue(
+				mockSession({
+					sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
+					liftedTo,
+				} as never)
+			);
+			vi.mocked(readSettings).mockReturnValue({ federationHostedAgents: hosting } as never);
+			vi.mocked(readGroups).mockReturnValue([]);
+			vi.mocked(readHistory).mockReturnValue([]);
+
+			showAgent('agent-123', { json: true });
+
+			vi.mocked(readSettings).mockReturnValue({} as never);
+			expect(JSON.parse(consoleSpy.mock.calls[0][0]).tokenSource).toBe(expected);
 		});
 
 		it('should report worktreeBasePath as null when no worktree directory is configured', () => {

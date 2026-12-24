@@ -6,6 +6,7 @@ import { findPlaybookById } from '../services/playbooks';
 import { runPlaybook as executePlaybook } from '../services/batch-processor';
 import { formatInfo } from '../output/formatter';
 import {
+	autoRunLaunchCommand,
 	failJsonl,
 	printRunOverrideInfo,
 	requireRunnableAgent,
@@ -49,7 +50,21 @@ export async function runPlaybook(playbookId: string, options: RunPlaybookOption
 		}
 
 		const agent = getSessionById(agentId)!;
-		await requireRunnableAgent(agent, { wait: options.wait, useJson, busyWaitHint: true });
+		await requireRunnableAgent(agent, {
+			wait: options.wait,
+			useJson,
+			busyWaitHint: true,
+			hostCommand: autoRunLaunchCommand(
+				agent.id,
+				playbook.documents.map((doc) => `${doc.filename}.md`),
+				{
+					loop: playbook.loopEnabled,
+					maxLoops: playbook.maxLoops,
+					resetOnCompletion: playbook.documents.some((doc) => doc.resetOnCompletion),
+					prompt: playbook.prompt,
+				}
+			),
+		});
 
 		// Determine Auto Run folder path
 		const folderPath = agent.autoRunFolderPath;

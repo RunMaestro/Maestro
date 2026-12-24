@@ -25,17 +25,30 @@
  * remote (`liftRemoteCwd()`), a playbook folder only inside it (`liftedAutoRunFolder()`), and env
  * vars the person set on the agent. A secret env var crosses only when the host already holds it
  * (a lift `--with-env` sent it); one the lift withheld stays here. A host env var this agent never
- * set (a provider-level default the lift folded in) is never pulled or removed. Not synced: the
+ * set (a provider-level default the lift folded in) is never pulled or removed. A desktop host
+ * names its secret vars without their values, and an older one reports no env at all: nothing is
+ * decided about a var that cannot be read. Not synced: the
  * Left Bar group (each machine has its own groups), the SSH settings (the host agent runs there),
  * and the maestro-p binary path (a path on this machine).
  *
  * Pure: no I/O, no clock. The caller runs the actions, applies the pull, and keeps the baseline.
  */
 
-import { isSecretEnvKey, isBlankEnvKey, isBlankEnvValue } from '../../agentEnvironment';
+import {
+	isBlankEnvKey,
+	isBlankEnvValue,
+	isEnvKeepList,
+	isSecretEnvKey,
+} from '../../agentEnvironment';
 import { isCodexTransport } from '../../codexTransport';
 import type { PeerAgentAction } from '../client/peer-actions';
-import type { AgentPatch, AgentPatchField, TabPatch, TurnOverrides } from '../client/types';
+import type {
+	AgentPatch,
+	AgentPatchField,
+	HostKind,
+	TabPatch,
+	TurnOverrides,
+} from '../client/types';
 import { isHarnessControlMode } from '../providers/native-control';
 import { visibleAiTabsOf } from '../store/read-stores';
 import type { AgentRecord, AITabRecord } from '../store/records';
@@ -90,6 +103,8 @@ export interface LiftSyncInput {
 	baseline?: LiftSyncBaseline;
 	awaiting?: Readonly<Record<string, LiftSyncEcho>>;
 	resolutions?: Readonly<Record<string, LiftSyncResolution>>;
+	/** The host's record says nothing about env (`hostEnvUnknown()`): env vars are left alone. */
+	envUnknown?: boolean;
 	now: number;
 }
 
@@ -424,6 +439,29 @@ function envOf(record: AgentRecord): Record<string, string> {
 	return env;
 }
 
+/** The env var names the host says it holds and does not show, or undefined when it reported none. */
+function envWithheldBy(host: AgentRecord): string[] | undefined {
+	const names: unknown = host.customEnvVarsWithheld;
+	return isEnvKeepList(names) ? names : undefined;
+}
+
+/**
+ * Whether a host's record says nothing about the agent's env. A headless host sends its records
+ * whole, so "no env" there is an answer. A desktop host strips env from what it sends unless it
+ * reports it (`customEnvVarsWithheld`), so without that report, and from a host whose kind is not
+ * known, an empty env must not be read as one.
+ */
+export function hostEnvUnknown(hostKind: HostKind | undefined, host: AgentRecord): boolean {
+	if (envWithheldBy(host)) return false;
+	return hostKind !== 'headless' && hostKind !== 'in-process';
+}
+
+/** Whether `id` is an env var whose value on the host cannot be read, so nothing settles it. */
+export function isUnreadHostEnv(id: string, host: AgentRecord, envUnknown: boolean): boolean {
+	if (!id.startsWith(ENV_PREFIX)) return false;
+	return envUnknown || envWithheldBy(host)?.includes(id.slice(ENV_PREFIX.length)) === true;
+}
+
 export function fromStored(value: StoredSyncValue | undefined): SyncValue {
 	return value === null ? undefined : value;
 }
@@ -492,6 +530,8 @@ export function planLiftedSettingsSync(input: LiftSyncInput): LiftSyncPlan {
 	const pushed: LiftSyncPlan['pushed'] = {};
 	const pull: LiftSyncPull = { agent: {}, env: {}, tabs: {} };
 	const conflicts: LiftSyncConflict[] = [];
+	/** Env vars added here after the first sync that the host does not have: known to be unset there. */
+	const added = new Set<string>();
 	let pulls = false;
 
 	/**
@@ -510,7 +550,7 @@ export function planLiftedSettingsSync(input: LiftSyncInput): LiftSyncPlan {
 			values[id] = toStored(l);
 			return { decision: 'same', value: l };
 		}
-		const known = prior !== undefined && id in prior.values;
+		const known = prior !== undefined && (id in prior.values || added.has(id));
 		if (resolution) {
 			if (resolution.take === 'host') {
 				values[id] = toStored(r);
@@ -523,7 +563,7 @@ export function planLiftedSettingsSync(input: LiftSyncInput): LiftSyncPlan {
 				pulls = true;
 				return { decision: 'pull', value: r };
 			}
-			if (known) values[id] = prior.values[id];
+			if (known) values[id] = prior.values[id] ?? null;
 			else delete values[id];
 			pushed[id] = { local: chosen, host: r };
 			if (chosen !== l) {
@@ -599,12 +639,25 @@ export function planLiftedSettingsSync(input: LiftSyncInput): LiftSyncPlan {
 	// -- env vars, one field per name ----------------------------------------
 	const localEnv = envOf(local);
 	const hostEnv = envOf(host);
-	const scope = new Set([...Object.keys(localEnv), ...(prior?.envKeys ?? [])]);
+	const withheld = envWithheldBy(host);
+	const followed = new Set(prior?.envKeys ?? []);
+	const scope = new Set([...Object.keys(localEnv), ...followed]);
 	const envKeys: string[] = [];
 	const envChanges: Record<string, string | undefined> = {};
 	for (const key of [...scope].sort()) {
+		if (input.envUnknown === true || withheld?.includes(key)) {
+			// Nothing to compare with: what was followed stays followed. A name found here before the
+			// first comparison is followed too, so it is not taken for one added later.
+			if (!prior || followed.has(key)) envKeys.push(key);
+			continue;
+		}
 		if (isSecretEnvKey(key) && !(key in hostEnv)) continue;
 		const id = envId(key);
+		// A var added here since the last sync, which the host has never had: sent, not asked about.
+		if (prior && !followed.has(key) && !(id in prior.values) && !(key in hostEnv)) {
+			added.add(id);
+			values[id] = null;
+		}
 		const { decision, value } = decide(id, localEnv[key], hostEnv[key], () => true, false);
 		let after: SyncValue = localEnv[key];
 		if (decision === 'push') {
@@ -622,7 +675,8 @@ export function planLiftedSettingsSync(input: LiftSyncInput): LiftSyncPlan {
 	}
 	const envChangeKeys = Object.keys(envChanges);
 	if (envChangeKeys.length > 0) {
-		// The patch replaces the host's whole map, so what this agent does not follow is kept.
+		// The patch replaces the host's whole map, so what this agent does not follow is kept, and
+		// the host is told to keep what it did not show.
 		const next: Record<string, string> = {};
 		const raw = host.customEnvVars;
 		if (raw && typeof raw === 'object') {
@@ -635,7 +689,11 @@ export function planLiftedSettingsSync(input: LiftSyncInput): LiftSyncPlan {
 			if (value === undefined) delete next[key];
 			else next[key] = value;
 		}
-		agentPatch = { ...agentPatch, env: Object.keys(next).length > 0 ? next : null };
+		agentPatch = {
+			...agentPatch,
+			env: Object.keys(next).length > 0 ? next : null,
+			...(withheld ? { envKeep: withheld } : {}),
+		};
 		const ids = envChangeKeys.map(envId);
 		agentIds.push(...ids);
 		fieldIds.env = ids;

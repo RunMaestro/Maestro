@@ -12,8 +12,17 @@ import { collapseWhitespace } from '../../stringUtils';
 import { PLAYBOOKS_DIR } from '../../maestro-paths';
 import type { QueuedTurn } from '../client/types';
 import type { AITabRecord } from '../store/records';
-import { isStationPointer, readLiftedTo, type LiftedToPointer } from './lift-pointer';
-import { type QueuedTurnSettingsWire, parseQueuedTurnSettings } from '../client/types';
+import {
+	isStationPointer,
+	readLiftedTo,
+	withoutLiftedTokenSource,
+	type LiftedToPointer,
+} from './lift-pointer';
+import {
+	normalizeOriginHost,
+	type QueuedTurnSettingsWire,
+	parseQueuedTurnSettings,
+} from '../client/types';
 
 /** A message that waited in the host's queue, to wait in the local queue once the agent is back. */
 export type ReturnedQueuedMessage = Pick<
@@ -26,6 +35,7 @@ export type ReturnedQueuedMessage = Pick<
 	| 'readOnly'
 	| 'readOnlyChoice'
 	| 'saveToHistory'
+	| 'originHost'
 > & {
 	/** Absent: a message (a value written before the kind was carried). */
 	kind?: QueuedTurn['kind'];
@@ -66,6 +76,7 @@ function asLocalQueueItem(item: ReturnedQueuedMessage, tabId: string): Record<st
 		...(item.paused ? { paused: true } : {}),
 		...returnedReadOnly(item),
 		...(item.saveToHistory !== undefined ? { turnSaveToHistory: item.saveToHistory } : {}),
+		...(item.originHost ? { originHost: item.originHost } : {}),
 	};
 	const commandText = item.text.trim();
 	if (item.kind !== 'command' || !commandText.startsWith('/')) {
@@ -651,7 +662,7 @@ export function withReturnedFromHost<T extends Record<string, unknown>>(
 		leftOnHost: _leftOnHost,
 		hostCopyLeft: _hostCopyLeft,
 		...rest
-	} = record;
+	} = withoutLiftedTokenSource(record);
 	// Only an actual ownership return receives the local default. A stale-copy merge
 	// during lift planning also calls this helper, but must preserve an unset folder.
 	const root = record.projectRoot || record.cwd;
@@ -719,6 +730,7 @@ function readReturnedQueue(value: unknown): ReturnedQueuedMessage[] | undefined 
 			? raw.images.filter((image): image is string => typeof image === 'string')
 			: [];
 		const turnSettings = parseQueuedTurnSettings(raw.turnSettings);
+		const originHost = normalizeOriginHost(raw.originHost);
 		queue.push({
 			itemId: raw.itemId,
 			tabId: raw.tabId,
@@ -728,6 +740,7 @@ function readReturnedQueue(value: unknown): ReturnedQueuedMessage[] | undefined 
 			...(typeof raw.readOnly === 'boolean' ? { readOnly: raw.readOnly } : {}),
 			...(raw.readOnlyChoice === 'sender' ? { readOnlyChoice: 'sender' as const } : {}),
 			...(typeof raw.saveToHistory === 'boolean' ? { saveToHistory: raw.saveToHistory } : {}),
+			...(originHost ? { originHost } : {}),
 			...(raw.kind === 'command' ? { kind: 'command' as const } : {}),
 			...(images.length > 0 ? { images } : {}),
 			...(turnSettings ? { turnSettings } : {}),

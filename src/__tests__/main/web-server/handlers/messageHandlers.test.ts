@@ -3664,6 +3664,26 @@ describe('WebSocketMessageHandler', () => {
 			});
 		});
 
+		it('forwards the computer a message was sent from, and drops one that is not a hostname', async () => {
+			const send = (command: string, originHost: unknown) =>
+				handler.handleMessage(client, {
+					type: 'enqueue_command',
+					sessionId: 'session-1',
+					command,
+					inputMode: 'ai',
+					tabId: 'tab-1',
+					background: true,
+					originHost,
+				});
+			send('Mine', ' laptop.local ');
+			send('Other', 'bad\u0007host');
+
+			await vi.waitFor(() => expect(callbacks.enqueueCommand).toHaveBeenCalledTimes(2));
+			const [named, unnamed] = vi.mocked(callbacks.enqueueCommand).mock.calls;
+			expect(named[13]).toBe('laptop.local');
+			expect(unnamed[13]).toBeUndefined();
+		});
+
 		// Parity R19: the resend of a message this tab already answered (the client lost track of
 		// the turn: a cut link, a restart) never runs again, as a headless host refuses it.
 		describe('the resend of a message the tab already answered (entryId, R19)', () => {
@@ -3950,7 +3970,7 @@ describe('WebSocketMessageHandler', () => {
 				type: 'host_capabilities_result',
 				requestId: 'r1',
 				success: true,
-				capabilities: ['turn-agent-text', 'import-held', 'scoped-tab-reopen'],
+				capabilities: ['turn-agent-text', 'import-held', 'scoped-tab-reopen', 'agent-run'],
 			});
 		});
 

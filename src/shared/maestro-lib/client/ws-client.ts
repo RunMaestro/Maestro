@@ -106,11 +106,13 @@ import {
 	type ExplicitHostEndpoint,
 } from './discovery';
 import {
+	AGENT_ENV_CHANNEL,
 	CUSTOM_COMMANDS_STORE_KEY,
 	THEME_STORE_KEY,
 	changedWebSettingKeys,
 	classifyFailure,
 	isUnsupportedInvokeError,
+	parseAgentEnvFrame,
 	parseBatchFrame,
 	parseProcessFrame,
 	parseTranscriptChangedFrame,
@@ -120,6 +122,7 @@ import {
 	type ProcessFrame,
 	type ProcessTarget,
 } from './bridge-frames';
+import { clampAgentRunTimeout, parseWireRunUsage } from './agent-run';
 import { ClientMirror, type ProjectedAgent, type ProjectedTab } from './mirror';
 import type {
 	AgentCreateInput,
@@ -182,6 +185,17 @@ const MIN_CONSULT_TIMEOUT_MS = 10_000;
 const MAX_CONSULT_TIMEOUT_MS = 3_600_000;
 /** Extra wait on the socket so the HOST's timeout, which names the agent that went quiet, is the one that fires. */
 const CONSULT_WAIT_GRACE_MS = 15_000;
+/**
+ * How a host may say an agent run failed; anything else reads as `failed`. The connection codes are
+ * left out: they mean the answer was lost, and only this client can say that.
+ */
+const AGENT_RUN_FAILURE_CODES = [
+	'timeout',
+	'rejected',
+	'not-found',
+	'invalid',
+	'unsupported',
+] as const;
 const DEFAULT_RECONNECT_INITIAL_MS = 500;
 const DEFAULT_RECONNECT_MAX_MS = 15_000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000;
@@ -248,6 +262,7 @@ export function parseQueuedTurns(raw: unknown): QueuedTurn[] {
 		const args = asString(item.commandArgs);
 		const turnSettings = parseQueuedTurnSettings(item.turnSettings);
 		const images = parseQueuedTurnImages(item.images);
+		const originHost = normalizeOriginHost(item.originHost);
 		return {
 			itemId: asString(item.id) ?? '',
 			tabId: asString(item.tabId) ?? '',
@@ -267,6 +282,7 @@ export function parseQueuedTurns(raw: unknown): QueuedTurn[] {
 			...(typeof item.readOnly === 'boolean' ? { readOnly: item.readOnly } : {}),
 			...(item.readOnlyChoice === 'sender' ? { readOnlyChoice: 'sender' as const } : {}),
 			...(typeof item.saveToHistory === 'boolean' ? { saveToHistory: item.saveToHistory } : {}),
+			...(originHost ? { originHost } : {}),
 		};
 	});
 }
@@ -1414,7 +1430,7 @@ class WsMaestroClient implements MaestroClient {
 					...(Array.isArray(payload.updated) ? (payload.updated as unknown[]) : []),
 				];
 				for (const agent of agentsOf({ sessions: records })) {
-					this.emitAll(this.mirror.upsert(this.withRunningTurns(agent)));
+					this.emitAll(this.mirror.upsert(this.withReportedEnv(this.withRunningTurns(agent))));
 				}
 				if (Array.isArray(payload.removedIds)) {
 					for (const id of payload.removedIds) {
@@ -1423,6 +1439,11 @@ class WsMaestroClient implements MaestroClient {
 				}
 				return;
 			}
+			case AGENT_ENV_CHANNEL:
+				for (const { id, customEnvVars, customEnvVarsWithheld } of parseAgentEnvFrame(args)) {
+					this.emitAll(this.mirror.patchAgent(id, { customEnvVars, customEnvVarsWithheld }));
+				}
+				return;
 			case 'settings:externalChange':
 				this.emit({ type: 'settings.changed', keys: 'unknown' });
 				return;
@@ -1550,6 +1571,21 @@ class WsMaestroClient implements MaestroClient {
 			return { ...tab, state: 'busy' as const };
 		});
 		return changed ? { ...agent, aiTabs } : agent;
+	}
+
+	/**
+	 * A desktop host's live record is broadcast to every client, browsers included, so it carries no
+	 * env. It says nothing about env: keep what the host reported for this agent before. A full read
+	 * is not folded through here, since the host's own answer there is the newest report.
+	 */
+	private withReportedEnv(agent: AgentRecord): AgentRecord {
+		const known = this.mirror.getAgent(agent.id);
+		if (agent.customEnvVarsWithheld || !known?.customEnvVarsWithheld) return agent;
+		return {
+			...agent,
+			customEnvVars: known.customEnvVars,
+			customEnvVarsWithheld: known.customEnvVarsWithheld,
+		};
 	}
 
 	private handleProcessFrame(agentId: string, tabId: string, frame: ProcessFrame): void {
@@ -3241,10 +3277,24 @@ class WsMaestroClient implements MaestroClient {
 		if (input.fromAgentId && input.fromAgentId === input.targetAgentId) {
 			return this.fail(method, 'invalid', 'An agent cannot consult itself.');
 		}
-		const timeoutMs = Math.min(
-			Math.max(input.timeoutMs ?? DEFAULT_CONSULT_TIMEOUT_MS, MIN_CONSULT_TIMEOUT_MS),
-			MAX_CONSULT_TIMEOUT_MS
-		);
+		if (input.agentRun) {
+			// An older host drops the field and would answer a read-only consult: ask it nothing.
+			const capabilities = await this.hostCapabilities(method);
+			if (!capabilities.ok) return capabilities;
+			if (!capabilities.value.includes('agent-run')) {
+				return this.fail(
+					method,
+					'unsupported',
+					'This host is too old to run a turn for another machine. Update Maestro on it.'
+				);
+			}
+		}
+		const timeoutMs = input.agentRun
+			? clampAgentRunTimeout(input.timeoutMs)
+			: Math.min(
+					Math.max(input.timeoutMs ?? DEFAULT_CONSULT_TIMEOUT_MS, MIN_CONSULT_TIMEOUT_MS),
+					MAX_CONSULT_TIMEOUT_MS
+				);
 		const sent = await this.send(
 			method,
 			{
@@ -3261,6 +3311,7 @@ class WsMaestroClient implements MaestroClient {
 				...(input.handoffAnswer !== undefined ? { handoffAnswer: input.handoffAnswer } : {}),
 				...(input.sideQuestion === true ? { sideQuestion: true } : {}),
 				...(input.targetTabId ? { targetTabId: input.targetTabId } : {}),
+				...(input.agentRun ? { agentRun: input.agentRun } : {}),
 			},
 			'cross_agent_ask_result',
 			{ timeoutMs: timeoutMs + CONSULT_WAIT_GRACE_MS }
@@ -3268,7 +3319,20 @@ class WsMaestroClient implements MaestroClient {
 		if (!sent.ok) return sent;
 		const reply = sent.value;
 		const agentName = asString(reply.targetAgentName);
-		if (reply.success === true) return ok({ answer: asString(reply.answer) ?? '', agentName });
+		if (reply.success === true) {
+			const agentSessionId = asString(reply.agentSessionId);
+			const usage = parseWireRunUsage(reply.usage);
+			return ok({
+				answer: asString(reply.answer) ?? '',
+				agentName,
+				...(agentSessionId ? { agentSessionId } : {}),
+				...(usage ? { usage } : {}),
+			});
+		}
+		if (input.agentRun) {
+			const code = AGENT_RUN_FAILURE_CODES.find((known) => known === reply.errorCode) ?? 'failed';
+			return this.fail(method, code, asString(reply.error) ?? 'The run failed.');
+		}
 		const who = agentName ?? 'the agent';
 		if (reply.canceled === true) {
 			return this.fail(method, 'rejected', `The consult with ${who} was stopped.`);

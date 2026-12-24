@@ -42,6 +42,7 @@ function sshAgent(overrides: Partial<AgentRecord> = {}): AgentRecord {
 		id: 'agent-1',
 		name: 'Docs',
 		toolType: 'claude-code',
+		enableMaestroP: false,
 		cwd: '/Users/me/placeholder',
 		state: 'idle',
 		sessionSshRemoteConfig: {
@@ -68,11 +69,12 @@ function fakeConnection(
 ) {
 	const importAgent = vi.fn().mockResolvedValue(importResult);
 	const remove = vi.fn().mockResolvedValue({ ok: true, value: undefined });
+	const update = vi.fn().mockResolvedValue({ ok: true, value: { applied: [] } });
 	const release = vi.fn().mockResolvedValue(undefined);
 	const connection = {
 		peer: 'build-box',
 		remote,
-		client: { agents: { import: importAgent, remove } },
+		client: { agents: { import: importAgent, remove, update } },
 		release,
 	} as unknown as PeerConnection;
 	return { connection, importAgent, remove, release };
@@ -91,6 +93,7 @@ function depsWith(
 			return agent.id;
 		},
 		providerEnvVars: () => undefined,
+		remoteMaestroPAvailable: async () => undefined,
 		cliBusy: () => ({ busy: false }),
 		localStoreOwner: () => 'desktop',
 		connect: vi.fn().mockResolvedValue(connection.connection),
@@ -415,5 +418,15 @@ describe('withLiftPointer', () => {
 		const pointer = { peer: 'build-box', agentId: 'host-1', at: NOW };
 		const lifted = withLiftPointer({ id: 'agent-1', hostedOptOut: true }, pointer, []);
 		expect(lifted).toEqual({ id: 'agent-1', liftedTo: pointer });
+	});
+
+	it('writes the token source the lift chose onto the local copy too', () => {
+		const tokenSource = { enableMaestroP: true, maestroPMode: 'interactive' } as const;
+		const pointer = { peer: 'build-box', agentId: 'host-1', at: NOW, tokenSource };
+		expect(withLiftPointer({ id: 'agent-1' }, pointer, [])).toEqual({
+			id: 'agent-1',
+			...tokenSource,
+			liftedTo: pointer,
+		});
 	});
 });

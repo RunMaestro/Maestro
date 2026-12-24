@@ -41,6 +41,7 @@ import { openLocalPath } from '../../utils/open-local-path';
 import { getAppDiagnostics } from '../../utils/app-diagnostics';
 import { getAppStartedAt } from '../../utils/app-uptime';
 import { evaluateHostDeletePathSafety } from './ompWorkbench';
+import * as os from 'os';
 
 /** Answered while startup has not registered the Live mode controller yet. */
 const LIVE_MODE_NOT_READY = 'Live mode is not available yet. Try again in a moment.';
@@ -416,6 +417,9 @@ export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
 
 	// When the app started (ms), for the uptime the About modal and palette show.
 	ipcMain.handle('app:getStartedAt', () => getAppStartedAt());
+
+	// This computer's hostname, stamped on every message sent from it.
+	ipcMain.handle('app:getHostName', () => os.hostname());
 
 	// Clipboard operations - copy text/image to system clipboard via Electron native API
 	ipcMain.handle('clipboard:writeText', async (_event, text: string) => {

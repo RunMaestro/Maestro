@@ -111,6 +111,7 @@ import { groomContext, GroomingAgentError } from '../../utils/context-groomer';
 import { createSshRemoteStoreAdapter } from '../../utils/ssh-remote-resolver';
 import { getSessionsStore, getSettingsStore } from '../../stores';
 import { generateUUID as uuidv4 } from '../../../shared/uuid';
+import { hostedTurnRunner } from '../../utils/hosted-launch-guard';
 import { captureException } from '../../utils/sentry';
 import { cheapTurnSettings } from '../../../shared/modelTiers';
 import type { AgentErrorType, ToolType } from '../../../shared/types';
@@ -1122,47 +1123,51 @@ Respond with ONLY the summary text, no additional commentary.`;
 
 				// Use the shared groomContext utility to get the summary
 				// This spawns a batch process, collects the response, and handles cleanup
-				let summaryResponse = '';
-				try {
-					const result = await groomContext(
-						{
-							projectRoot: effectiveCwd,
-							agentType: participant.agentId,
-							prompt: summaryPrompt,
-							agentSessionId: participant.agentSessionId, // Resume existing session for context
-							readOnlyMode: true, // Summary is read-only
-							timeoutMs: 60000, // 60 second timeout for summary
-							// Pinned to the bottom of both ladders, same as a history
-							// synopsis. Safe because this is a LEAF turn: it resumes the
-							// participant's finished session and the caller keeps only
-							// `response` and `durationMs`, discarding any session id - so
-							// the cheap model cannot follow the conversation forward into
-							// the participant's next real turn.
-							sessionCustomModel: cheapSummary.model,
-							sessionCustomEffort: cheapSummary.effort,
-							sessionSshRemoteConfig: participantSshRemoteConfig,
-							claudeTokenSource: resolveParticipantClaudeTokenSource(participant),
-							sshStore: participantSshRemoteConfig?.enabled
-								? createSshRemoteStoreAdapter(getSettingsStore())
-								: undefined,
-						},
-						processManager,
-						agentDetector
-					);
-					summaryResponse = result.response;
-					logger.info(`Context summary collected for ${participantName}`, LOG_CONTEXT, {
-						responseLength: summaryResponse.length,
-						durationMs: result.durationMs,
-					});
-				} catch (error) {
-					// Expected grooming failures are fully recovered by the fresh-session
-					// fallback just below, so they aren't worth a Sentry breadcrumb. Only
-					// unexpected grooming failures get reported.
-					if (!isExpectedGroomingFailure(error)) {
-						void captureException(error);
+				let summaryResponse = 'No summary available - starting fresh session.';
+				// A hosted participant's session is on its host. The summary seeds nothing yet, so the
+				// reset goes on without one instead of resuming that session over SSH from here.
+				const sourceAgentId = findParticipantSourceSession(participant)?.id;
+				if (!sourceAgentId || !hostedTurnRunner(sourceAgentId)) {
+					try {
+						const result = await groomContext(
+							{
+								projectRoot: effectiveCwd,
+								agentType: participant.agentId,
+								prompt: summaryPrompt,
+								agentSessionId: participant.agentSessionId, // Resume existing session for context
+								readOnlyMode: true, // Summary is read-only
+								timeoutMs: 60000, // 60 second timeout for summary
+								// Pinned to the bottom of both ladders, same as a history
+								// synopsis. Safe because this is a LEAF turn: it resumes the
+								// participant's finished session and the caller keeps only
+								// `response` and `durationMs`, discarding any session id - so
+								// the cheap model cannot follow the conversation forward into
+								// the participant's next real turn.
+								sessionCustomModel: cheapSummary.model,
+								sessionCustomEffort: cheapSummary.effort,
+								sessionSshRemoteConfig: participantSshRemoteConfig,
+								claudeTokenSource: resolveParticipantClaudeTokenSource(participant),
+								sshStore: participantSshRemoteConfig?.enabled
+									? createSshRemoteStoreAdapter(getSettingsStore())
+									: undefined,
+							},
+							processManager,
+							agentDetector
+						);
+						summaryResponse = result.response;
+						logger.info(`Context summary collected for ${participantName}`, LOG_CONTEXT, {
+							responseLength: summaryResponse.length,
+							durationMs: result.durationMs,
+						});
+					} catch (error) {
+						// Expected grooming failures are fully recovered by the fresh-session
+						// fallback just below, so they aren't worth a Sentry breadcrumb. Only
+						// unexpected grooming failures get reported.
+						if (!isExpectedGroomingFailure(error)) {
+							void captureException(error);
+						}
+						logger.warn(`Summary generation failed for ${participantName}: ${error}`, LOG_CONTEXT);
 					}
-					logger.warn(`Summary generation failed for ${participantName}: ${error}`, LOG_CONTEXT);
-					summaryResponse = 'No summary available - starting fresh session.';
 				}
 
 				// Generate a new agent session ID (the actual UUID will be set when the agent responds)

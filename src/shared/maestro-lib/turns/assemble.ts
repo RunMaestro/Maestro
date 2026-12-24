@@ -39,6 +39,7 @@ import {
 import { queuedCyberAccessProgram } from '../../queuedTurnSettings';
 import type { QueuedTurnSettingsWire } from '../client/types';
 import type { CodexCyberAccessProgram } from '../../codexCyberAccess';
+import type { QuerySource } from '../../querySource';
 
 /** The environment variable that names the data directory a process should use. */
 const USER_DATA_ENV_VAR = 'MAESTRO_USER_DATA';
@@ -463,6 +464,10 @@ export interface AutoRunTurnInput {
 	/** Resolved by the engine for this turn: the document's hint, the run override, the agent. */
 	model?: string;
 	effort?: string;
+	/** An agent run another machine asked for (`client/agent-run.ts`). Default `full`, as a run has. */
+	permissionMode?: 'full' | 'standard' | 'readonly';
+	/** Default `auto`. */
+	querySource?: QuerySource;
 }
 
 /**
@@ -474,7 +479,7 @@ export interface AutoRunTurnInput {
  * is a finished prompt, and the nudge belongs to what a person types), and the agent's
  * new-session message is the engine's to place (it prepends it to every task, as the desktop
  * does), so it is not added twice. The run always writes: `permissionMode: 'full'`, never
- * read-only, and the turn is marked `querySource: 'auto'` so delegation reporting downstream does
+ * read-only (unless `input.permissionMode` says otherwise), and the turn is marked `querySource: 'auto'` so delegation reporting downstream does
  * not count it as hands-on work.
  */
 export function assembleAutoRunTurn(
@@ -482,12 +487,14 @@ export function assembleAutoRunTurn(
 	input: AutoRunTurnInput,
 	context: TurnContext
 ): AssembleTurnResult {
+	const permissionMode = input.permissionMode ?? 'full';
+	const readOnly = permissionMode === 'readonly';
 	const result = assembleTurn(
 		{ ...agent, nudgeMessage: undefined, newSessionMessage: undefined },
 		{
 			id: '',
 			agentSessionId: input.resumeSessionId ?? null,
-			permissionMode: 'full',
+			permissionMode,
 		},
 		{
 			text: input.prompt,
@@ -502,9 +509,13 @@ export function assembleAutoRunTurn(
 		ok: true,
 		turn: {
 			...result.turn,
-			readOnly: false,
-			permissionMode: 'full',
-			launch: { ...result.turn.launch, readOnlyMode: false, querySource: 'auto' },
+			readOnly,
+			permissionMode,
+			launch: {
+				...result.turn.launch,
+				readOnlyMode: readOnly,
+				querySource: input.querySource ?? 'auto',
+			},
 		},
 	};
 }

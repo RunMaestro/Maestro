@@ -92,6 +92,7 @@ import {
 	getClaudeTokenSourceFields,
 	type ClaudeTokenSourceFields,
 } from '../../shared/claudeTokenMode';
+import type { LaunchPermissionMode } from '../../shared/maestro-lib/launch/env';
 import {
 	resolveClaudeSpawnModeCore,
 	applyClaudeSpawnDecision,
@@ -173,6 +174,7 @@ async function maybeWrapSpawnWithSsh(
 
 type SpawnOverrides = Pick<
 	SpawnAgentOptions,
+	| 'permissionMode'
 	| 'customModel'
 	| 'customEffort'
 	| 'cyberAccessProgram'
@@ -1170,7 +1172,7 @@ async function spawnClaudeAgent(
 	const preOverrideArgs = [...CLAUDE_ARGS];
 	if (readOnlyMode) {
 		if (def?.readOnlyArgs) preOverrideArgs.push(...def.readOnlyArgs);
-	} else {
+	} else if (overrides.permissionMode !== 'standard') {
 		preOverrideArgs.push(...CLAUDE_YOLO_ARGS);
 	}
 	preOverrideArgs.push(...buildAdditionalDirArgs(def, overrides.additionalDirectories));
@@ -1233,6 +1235,7 @@ async function spawnClaudeAgent(
 			interactiveModeArgs: def?.interactiveModeArgs,
 			remoteClaudeBin: spawnDecision.claudeRealBinPath,
 			maxWaitSeconds: overrides.maestroPMaxWaitSeconds,
+			permissionMode: overrides.permissionMode,
 		});
 		const remoteEnv = plan.envVars;
 		const wrapped = await maybeWrapSpawnWithSsh(
@@ -1259,6 +1262,7 @@ async function spawnClaudeAgent(
 			args: plan.args,
 			customEnvVars: {},
 			maxWaitSeconds: overrides.maestroPMaxWaitSeconds,
+			permissionMode: overrides.permissionMode,
 		});
 		spawnCommand = applied.command;
 		spawnArgs = applied.args;
@@ -1427,9 +1431,15 @@ function applySshWrapResult(wrapped: SshSpawnWrapResult): {
 /** Select batch-mode args without carrying permission grants or duplicates into read-only. */
 export function resolveCliBatchModeArgs(
 	def: ReturnType<typeof getAgentDefinition>,
-	readOnlyMode?: boolean
+	readOnlyMode?: boolean,
+	permissionMode?: LaunchPermissionMode
 ): string[] {
 	if (!def?.batchModeArgs) {
+		return [];
+	}
+
+	// The same rule as the desktop's `buildAgentArgs()`: these args are what bypasses approvals.
+	if (permissionMode === 'standard' && !readOnlyMode && def.skipBatchModeArgsInStandardMode) {
 		return [];
 	}
 
@@ -1478,7 +1488,7 @@ async function spawnJsonLineAgent(
 
 	if (def?.batchModePrefix) preOverrideArgs.push(...def.batchModePrefix);
 
-	preOverrideArgs.push(...resolveCliBatchModeArgs(def, readOnlyMode));
+	preOverrideArgs.push(...resolveCliBatchModeArgs(def, readOnlyMode, overrides.permissionMode));
 
 	if (def?.jsonOutputArgs) preOverrideArgs.push(...def.jsonOutputArgs);
 	if (readOnlyMode && def?.readOnlyArgs) preOverrideArgs.push(...def.readOnlyArgs);
@@ -2019,6 +2029,7 @@ async function spawnAgentOnce(
 		appendSystemPrompt: options?.appendSystemPrompt,
 		additionalDirectories: options?.additionalDirectories,
 		querySource: options?.querySource,
+		permissionMode: options?.permissionMode,
 		maestroPMaxWaitSeconds: options?.maestroPMaxWaitSeconds,
 	};
 	// Single source of truth for the token-source triple (never a partial forward).

@@ -33,7 +33,7 @@ import { inlineEntryImages, inlineImageList } from '../launch/image-refs';
 import { liftBusyReason, peerAgentRef, readLiftedTo } from './lift-pointer';
 import { planLiftEnv, type SessionDirSelector } from './lift-env';
 import { sshRecordOf } from './rules';
-import { parseQueuedTurnSettings } from '../client/types';
+import { normalizeOriginHost, parseQueuedTurnSettings } from '../client/types';
 import { isCodexCyberAccessProgram } from '../../codexCyberAccess';
 
 /** Why an agent cannot be lifted. Stable: `--json` reports it as `LIFT_<CODE>`. */
@@ -289,6 +289,7 @@ interface StoredQueueItem {
 	text?: unknown;
 	images?: unknown;
 	command?: unknown;
+	originHost?: unknown;
 	paused?: unknown;
 	turnSettings?: unknown;
 	readOnlyMode?: unknown;
@@ -364,6 +365,7 @@ function planQueue(
 			});
 		}
 		const overrides = storedQueueItemOverrides(item);
+		const originHost = normalizeOriginHost(item.originHost);
 		queue.push({
 			tabId: item.tabId,
 			text: item.text,
@@ -373,6 +375,7 @@ function planQueue(
 			// The model, effort, read-only and save to History choices it was queued with: settings
 			// are codified at send, so it runs on the host as it would have here (R55).
 			...(overrides ? { overrides } : {}),
+			...(originHost ? { originHost } : {}),
 		});
 		moved.push(id);
 	}

@@ -139,9 +139,9 @@ export function readCueEntries(
 }
 
 /**
- * The local records a Federation host now runs as `agentId` on `peerId` (their `liftedTo`). Cue
- * runs a hosted agent's subscriptions start still run on this machine, so `cue_events` holds them
- * under the local record's id, not the host's.
+ * The local records a Federation host now runs as `agentId` on `peerId` (their `liftedTo`). A Cue
+ * run this machine's subscriptions start runs on the host, which writes no History for it: this
+ * machine's `cue_events` holds it, under the local record's id, not the host's.
  */
 export function hostedCueScopeAgents(
 	records: Array<Record<string, unknown>>,

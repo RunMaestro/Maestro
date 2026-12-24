@@ -70,6 +70,54 @@ export function isSecretEnvKey(key: string): boolean {
 }
 
 /**
+ * An agent's env as a desktop host reports it to a Federation conductor: the values of its
+ * non-secret vars, and only the names of the secret ones. The name list is present even when empty:
+ * a record that has it reported its env, and one from a desktop host without it says nothing.
+ */
+export interface ConductorEnvReport {
+	customEnvVars?: Record<string, string>;
+	customEnvVarsWithheld: string[];
+}
+
+/** The {@link ConductorEnvReport} of a stored env record. A value that is not text is withheld. */
+export function conductorEnvReport(vars: unknown): ConductorEnvReport {
+	if (!vars || typeof vars !== 'object' || Array.isArray(vars)) {
+		return { customEnvVarsWithheld: [] };
+	}
+	const shown: [string, string][] = [];
+	const withheld: string[] = [];
+	for (const [key, value] of Object.entries(vars)) {
+		if (typeof value === 'string' && !isSecretEnvKey(key)) shown.push([key, value]);
+		else withheld.push(key);
+	}
+	return { customEnvVars: Object.fromEntries(shown), customEnvVarsWithheld: withheld };
+}
+
+/** Whether an untyped value is the `keep` list of {@link withKeptEnvVars}. */
+export function isEnvKeepList(value: unknown): value is string[] {
+	return Array.isArray(value) && value.every((name) => typeof name === 'string');
+}
+
+/**
+ * The env record to store when a writer that could not see all of `current` replaces it with
+ * `next`: every var it named in `keep` stays, and so does every secret one `next` does not set (one
+ * added after the writer last read the record is not in `keep`). Returns null when nothing is left
+ * and `next` was null, which clears the field.
+ */
+export function withKeptEnvVars(
+	next: Readonly<Record<string, string>> | null | undefined,
+	current: Readonly<Record<string, string>> | null | undefined,
+	keep: readonly string[]
+): Record<string, string> | null {
+	const written = new Map(Object.entries(next ?? {}));
+	const kept = Object.entries(current ?? {}).filter(
+		([key]) => !written.has(key) && (keep.includes(key) || isSecretEnvKey(key))
+	);
+	if (!next && kept.length === 0) return null;
+	return Object.fromEntries([...kept, ...written]);
+}
+
+/**
  * Mask a secret value. Pass its key to keep credential bundles and gateway
  * URLs wholly opaque; other secrets keep the last few characters.
  *

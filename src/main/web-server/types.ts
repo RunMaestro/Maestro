@@ -808,7 +808,9 @@ export type EnqueueCommandCallback = (
 	/** A Federation client's agent-only text for this turn (`TurnInput.agentContext`, `agentNotes`). */
 	agentText?: TurnAgentText,
 	/** The id a Federation client named for the message's entry (`TurnInput.entryId`). */
-	entryId?: string
+	entryId?: string,
+	/** The computer the person sent it from (`TurnInput.originHost`). */
+	originHost?: string
 ) => Promise<EnqueueCommandResult>;
 /** A single queued item, mirrored from the renderer's executionQueue (`src/shared/queueSnapshot.ts`). */
 export type { QueuedItemSnapshot };

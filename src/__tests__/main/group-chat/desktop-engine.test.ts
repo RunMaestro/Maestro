@@ -8,7 +8,7 @@
  * the shims, `group-chat-router.test.ts`.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('electron', () => ({ app: { getPath: vi.fn(() => '/tmp/maestro-test') } }));
 vi.mock('electron-store', async () =>
@@ -23,9 +23,11 @@ vi.mock('../../../main/group-chat/spawnGroupChatAgent', () => ({
 
 import {
 	createDesktopGroupChatLauncher,
+	desktopGroupChatEngine,
 	desktopLauncherFor,
 	setSshStore,
 } from '../../../main/group-chat/desktop-engine';
+import { installHostedLaunchGuard } from '../../../main/utils/hosted-launch-guard';
 import type { IProcessManager } from '../../../main/group-chat/group-chat-moderator';
 import type { GroupChatSpawn } from '../../../shared/maestro-lib/groupchat/types';
 
@@ -96,6 +98,81 @@ describe('desktop group chat launcher', () => {
 		launcher.runner.stop('group-chat-abc-moderator-1');
 
 		expect(processManager.kill).toHaveBeenCalledWith('group-chat-abc-moderator-1');
+	});
+
+	describe('a hosted participant', () => {
+		const runTurn = vi.fn();
+		const processId = 'group-chat-abc-participant-Docs-1';
+		const participant: GroupChatSpawn = {
+			...spawn,
+			processId,
+			launchFeature: 'group-chat-participant',
+			ownerAgentId: 'agent-1',
+			readOnlyMode: false,
+			resumeProviderSessionId: 's0',
+		};
+		const reports = () => ({
+			session: vi.spyOn(desktopGroupChatEngine, 'sessionAnnounced').mockResolvedValue(undefined),
+			ended: vi.spyOn(desktopGroupChatEngine, 'turnEnded').mockResolvedValue(undefined as never),
+		});
+
+		beforeEach(() => {
+			installHostedLaunchGuard({
+				sessions: () => [{ id: 'agent-1', liftedTo: { peer: 'box', agentId: 'h1', at: 1 } }],
+				hostedEnabled: () => true,
+				runTurn,
+			});
+		});
+		afterEach(() => {
+			installHostedLaunchGuard(null);
+			vi.restoreAllMocks();
+		});
+
+		it('takes its turn on the host, resuming its session, and reports the answer', async () => {
+			const { session, ended } = reports();
+			runTurn.mockResolvedValue({ status: 'completed', answer: 'I agree', agentSessionId: 's1' });
+			const launcher = createDesktopGroupChatLauncher(processManager, detector);
+
+			await expect(launcher.runner.start(participant)).resolves.toEqual({ success: true });
+			await vi.waitFor(() => expect(ended).toHaveBeenCalled(), { interval: 5 });
+
+			expect(runTurn).toHaveBeenCalledWith(
+				expect.objectContaining({ prompt: 'hello', permissionMode: 'full', resumeSessionId: 's0' })
+			);
+			expect(session).toHaveBeenCalledWith(processId, 's1');
+			expect(ended).toHaveBeenCalledWith(
+				{ processId, text: 'I agree', rawOutput: '', exitCode: 0 },
+				launcher
+			);
+			expect(mockSpawnGroupChatAgent).not.toHaveBeenCalled();
+		});
+
+		it('ends the turn with the reason when the host cannot run it, and starts nothing here', async () => {
+			const { ended } = reports();
+			runTurn.mockResolvedValue({ status: 'failed', error: 'box is offline', started: false });
+			await createDesktopGroupChatLauncher(processManager, detector).runner.start(participant);
+			await vi.waitFor(() => expect(ended).toHaveBeenCalled(), { interval: 5 });
+			expect(ended.mock.calls[0][0]).toMatchObject({
+				text: expect.stringContaining('box is offline'),
+				exitCode: null,
+			});
+			expect(mockSpawnGroupChatAgent).not.toHaveBeenCalled();
+		});
+
+		it('stops the turn on the host, not a process here', async () => {
+			const { ended } = reports();
+			runTurn.mockImplementation(
+				({ signal }: { signal: AbortSignal }) =>
+					new Promise((resolve) =>
+						signal.addEventListener('abort', () => resolve({ status: 'stopped', started: true }))
+					)
+			);
+			const launcher = createDesktopGroupChatLauncher(processManager, detector);
+			await launcher.runner.start(participant);
+			launcher.runner.stop(processId);
+			await vi.waitFor(() => expect(ended).toHaveBeenCalled(), { interval: 5 });
+			expect(processManager.kill).not.toHaveBeenCalled();
+		});
 	});
 
 	it('resolves an agent through the detector', async () => {

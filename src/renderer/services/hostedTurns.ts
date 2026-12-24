@@ -89,6 +89,7 @@ import {
 	watchHostedHistoryCommand,
 	watchHostedTurnSynopsis,
 } from './historyEntryToast';
+import { sentFromFields } from './thisComputer';
 
 export interface HostedTarget {
 	peerId: string;
@@ -816,7 +817,8 @@ function drawSentBubble(
 	sessionId: string,
 	tabId: string,
 	text: string,
-	images: readonly string[]
+	images: readonly string[],
+	originHost: string | undefined
 ): string {
 	const bubble: LogEntry = {
 		id: generateId(),
@@ -824,6 +826,7 @@ function drawSentBubble(
 		source: 'user',
 		text,
 		...(images.length > 0 ? { images: [...images] } : {}),
+		...sentFromFields(originHost),
 		sentToHost: true,
 	};
 	updateAiTab(sessionId, tabId, (tab) => ({ ...tab, logs: [...tab.logs, bubble] }));
@@ -875,6 +878,8 @@ export async function sendHostedTurn(
 		agentNotes?: string;
 		/** The transcript entry the message already is (`QueuedItem.hostEntryId`): drawn once. */
 		entryId?: string;
+		/** The computer that sent it, when this one only passes it on (`QueuedItem.originHost`). */
+		originHost?: string;
 	} = {}
 ): Promise<TurnSendReceipt | null> {
 	const target = hostedTargetOf(session);
@@ -964,7 +969,7 @@ export async function sendHostedTurn(
 	const sentBubbleId =
 		opts.entryId || opts.held || text.trimStart().startsWith('/')
 			? undefined
-			: drawSentBubble(session.id, hostTabId as string, text, images);
+			: drawSentBubble(session.id, hostTabId as string, text, images, opts.originHost);
 	// Merge context, Send to Agent, and session recovery leave context for the tab's next turn. A
 	// local send prepends it to the prompt (`takePendingMergedContext()`); the host does the same
 	// from its own tab, so it goes there first and the transcript shows only the typed message.
@@ -1002,6 +1007,7 @@ export async function sendHostedTurn(
 			...(opts.agentContext ? { agentContext: opts.agentContext } : {}),
 			...(opts.agentNotes ? { agentNotes: opts.agentNotes } : {}),
 			...(opts.entryId || sentBubbleId ? { entryId: opts.entryId ?? sentBubbleId } : {}),
+			...(opts.originHost ? { originHost: opts.originHost } : {}),
 		},
 		opts.onHostUnavailable
 	);
@@ -1436,8 +1442,9 @@ export class HostedAutoRunNotStartedError extends Error {
  * reads on the host's machine over SSH), prompt, loop, model, and effort. True when the host took it;
  * a refusal shows as a toast. A no-op (false) for an agent that is not hosted.
  *
- * Also carried: the task selection mode and the run's auto-resume fields. A worktree run does not
- * come here: `resolveAutoRunDispatchTarget()` hands it to the worktree's own agent first.
+ * Also carried: the task selection mode and the run's auto-resume fields. A worktree run comes here
+ * as the worktree agent's run (`resolveAutoRunDispatchTarget()`). The host opens no pull request at
+ * its end, so a run that asked for one says so.
  */
 export async function startHostedAutoRun(
 	session: Pick<Session, 'name' | 'liftedTo' | 'autoRunFolderPath'>,
@@ -1459,7 +1466,9 @@ export async function startHostedAutoRun(
 				...(config.effort ? { effort: config.effort } : {}),
 			},
 		});
-		return result?.kind === 'goal-run';
+		if (result?.kind !== 'goal-run') return false;
+		warnNoPullRequest(session, config);
+		return true;
 	}
 	// The documents were listed from `folderPath`, the folder the panel reads on the host's machine
 	// over SSH, so each is named by its full path under it. The host's own folder is only a fallback:
@@ -1488,7 +1497,20 @@ export async function startHostedAutoRun(
 			...autoResumeFields(config),
 		},
 	});
-	return result?.kind === 'auto-run';
+	if (result?.kind !== 'auto-run') return false;
+	warnNoPullRequest(session, config);
+	return true;
+}
+
+/** The run was asked to open a pull request, which a run on a host does not do. */
+function warnNoPullRequest(session: Pick<Session, 'name'>, config: BatchRunConfig): void {
+	if (!config.worktree?.createPROnCompletion) return;
+	notifyToast({
+		color: 'yellow',
+		title: 'No pull request will be opened',
+		message: `"${session.name}" runs on its host, which opens no pull request when the run ends. Create it from the worktree agent's git menu (branch ${config.worktree.branchName}) once the run is done.`,
+		flashWhenToastsOff: true,
+	});
 }
 
 /**

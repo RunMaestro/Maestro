@@ -1414,12 +1414,18 @@ describe('runtime turns', () => {
 
 			hold = false;
 			value(await runtime.turns.send('a1', 't1', { text: 'second', originHost: 'laptop.local' }));
+			expect(value(await runtime.turns.queue.list('a1'))[0].originHost).toBe('laptop.local');
 			expect(value(await runtime.turns.interrupt('a1', 't1'))).toEqual({ stopped: true });
 			await turn.outcome(2);
 
 			// The interrupted first turn writes no entry; the queued one is stamped with its sender.
 			const [entry] = await historyWritten(runtime);
 			expect(entry.hostname).toBe('laptop.local');
+			// So does the message itself, for every computer that shows the tab.
+			const sent = (await transcript(runtime))
+				.filter((log) => log.source === 'user')
+				.map((log) => log.sentFrom);
+			expect(sent).toEqual([undefined, 'laptop.local']);
 		});
 
 		it('holds a write on another tab while one runs, since the tabs share a working directory', async () => {

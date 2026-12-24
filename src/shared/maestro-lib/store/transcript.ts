@@ -62,6 +62,8 @@ export interface LogEntryRecord extends UnknownFields {
 	images?: string[];
 	/** User messages: false while the agent has not accepted the message. */
 	delivered?: boolean;
+	/** User messages: the hostname of the computer it was sent from (`TurnInput.originHost`). */
+	sentFrom?: string;
 	readOnly?: boolean;
 	/** A user message steered into the turn already running (`SteeredMessageHeader`). */
 	steered?: boolean;

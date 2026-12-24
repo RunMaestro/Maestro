@@ -8,7 +8,7 @@
  * - `process:spawn` refuses a process id that starts with a hosted agent's id
  *   (`liftedOwnerOfProcess`), unless the id names one of the stateless helpers below.
  * - Every other launch for an existing agent record (group chat, a consult, a Cue run, a groomed
- *   one-shot) names the agent and its feature; main reports a feature this file does not allow
+ *   one-shot) names the agent and its feature; main refuses a feature this file does not allow
  *   (`HOSTED_STATELESS_HELPERS` and `HOSTED_SSH_RUNS` are the allowed ones).
  *
  * A stateless helper writes nothing into the agent's transcript or tabs: it may run over the
@@ -23,7 +23,7 @@ import { isStationPointer, readLiftedTo } from './lift-pointer';
 /**
  * The launches that may run here for a hosted agent, each with the reason it is safe. A new
  * feature that launches a provider for an agent record must be added here on purpose, or it is
- * reported.
+ * refused.
  */
 export const HOSTED_STATELESS_HELPERS = {
 	/** The Cue YAML editor's assistant: its own conversation, edits only `cue.yaml`. */
@@ -42,17 +42,11 @@ export const HOSTED_STATELESS_HELPERS = {
 export type HostedStatelessHelper = keyof typeof HOSTED_STATELESS_HELPERS;
 
 /**
- * Real runs that still start here for a hosted agent, over the SSH remote its record keeps, by a
- * recorded decision (docs/parity/agent-ux-parity.md). Each writes nothing into the agent's tabs,
- * and the reason names what keeps the user's view the same as for a local agent.
+ * Real runs that still start here for a hosted agent, over the SSH remote its record keeps, each
+ * with what stops it from running on the host. Everything else runs there (`agent-run`,
+ * `client/agent-run.ts`): an SSH child of this machine dies when the machine sleeps.
  */
 export const HOSTED_SSH_RUNS = {
-	/** A Cue prompt run: a fresh provider session per run, shown in Cue activity. */
-	'cue-run':
-		"a fresh session per run; its entry reaches the agent's History through withHostedCueRuns()",
-	/** A group chat turn: writes only to the group chat's own transcript. */
-	'group-chat-participant':
-		'writes only to the group chat transcript; the moderator reads the host busy state through isBusyOnHost()',
 	/**
 	 * A Pianola-managed consult or hand-off (`managedQueue`): the native queue admits, journals, and
 	 * releases it on this machine (process id, pid, step generation), which a host cannot do for a
@@ -70,7 +64,9 @@ export type HostedLaunchFeature =
 	| HostedStatelessHelper
 	| HostedSshRun
 	| 'consult'
-	| 'groom-context';
+	| 'groom-context'
+	| 'cue-run'
+	| 'group-chat-participant';
 
 export function isHostedStatelessHelper(feature: string): feature is HostedStatelessHelper {
 	return Object.prototype.hasOwnProperty.call(HOSTED_STATELESS_HELPERS, feature);
@@ -101,8 +97,8 @@ export function statelessHelperOfProcess(
 /**
  * What a launch of `feature` for this agent record is: `not-hosted` (no pointer, or hosted agents
  * are off: it runs as the SSH or local agent it is), `allowed` (a stateless helper, or a run
- * `HOSTED_SSH_RUNS` names), or `unlisted` (a hosted agent's launch this file does not allow: the
- * caller reports it), or `blocked` (a station pointer, which cannot start a provider here).
+ * `HOSTED_SSH_RUNS` names), `unlisted` (a hosted agent's launch this file does not allow: the
+ * caller refuses it), or `blocked` (a station pointer, which cannot start a provider here).
  */
 export function hostedLaunchVerdict(
 	agent: { liftedTo?: unknown } | undefined,
@@ -113,4 +109,13 @@ export function hostedLaunchVerdict(
 	if (!readLiftedTo(agent?.liftedTo)) return 'not-hosted';
 	if (!(typeof hostedEnabled === 'function' ? hostedEnabled() : hostedEnabled)) return 'not-hosted';
 	return isHostedStatelessHelper(feature) || isHostedSshRun(feature) ? 'allowed' : 'unlisted';
+}
+
+/** Why an `unlisted` launch did not start, for the person who asked for it. */
+export function hostedLaunchRefusal(
+	agentName: string | undefined,
+	feature: HostedLaunchFeature
+): string {
+	const who = agentName ? `"${agentName}"` : 'This agent';
+	return `${who} runs on its Federation host, so this computer does not start it (${feature}).`;
 }

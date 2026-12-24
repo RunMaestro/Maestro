@@ -106,6 +106,7 @@ import {
 	getQueuedCommandSpawnSelection,
 } from '../services/queuedPrompt';
 import { getSessionSshRemoteId } from '../utils/sessionHelpers';
+import { sentFromFields } from '../services/thisComputer';
 
 // ============================================================================
 // Store Types
@@ -1009,6 +1010,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 							text: nativeText,
 							aiCommand: { command: item.command, description: 'Grok native command' },
 							queuedItemId: item.id,
+							...sentFromFields(item.originHost),
 							...(item.forceParallel && { forceParallel: true }),
 						},
 						targetTab.id
@@ -1115,6 +1117,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 							// this entry is written before the spawn, so a spawn that throws
 							// has to be able to take it back out again.
 							queuedItemId: item.id,
+							...sentFromFields(item.originHost),
 							...(item.forceParallel && { forceParallel: true }),
 						},
 						targetTab.id

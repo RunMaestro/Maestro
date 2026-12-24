@@ -139,6 +139,16 @@ describe('update_session_config', () => {
 		expect(tabs.find((tab) => tab.id === 't1')?.pendingMergedContext).toBe('Additional context');
 	});
 
+	it('keeps the env vars a conductor could not read, and replaces the map without a keep list', async () => {
+		await update({ customEnvVars: { A: '1', HIDDEN: 'h', API_TOKEN: 'sk-1' } });
+		expect(
+			await update({ customEnvVars: { A: '2' }, customEnvVarsKeep: ['HIDDEN'] })
+		).toMatchObject({ success: true });
+		expect((await stored()).customEnvVars).toEqual({ A: '2', HIDDEN: 'h', API_TOKEN: 'sk-1' });
+		await update({ customEnvVars: { A: '3' } });
+		expect((await stored()).customEnvVars).toEqual({ A: '3' });
+	});
+
 	it('clears every allowlisted key on null', async () => {
 		for (const key of AGENT_EDITABLE_KEYS) {
 			expect(await update({ [key]: SAMPLE[key] }), key).toMatchObject({ success: true });
@@ -959,6 +969,24 @@ describe('cross_agent_ask', () => {
 			expect.not.objectContaining({ sideQuestion: true }),
 		]);
 	});
+
+	it('hands an agent run over whole, and refuses one it cannot read instead of consulting', async () => {
+		const host = recordingClient();
+		const agentRun = { permissionMode: 'standard', querySource: 'cue', resumeSessionId: 's1' };
+		await host.handle({ type: 'cross_agent_ask', sessionId: 'a1', question: 'go', agentRun });
+		expect(host.named('consults.ask').map((call) => call.args[0])).toEqual([
+			expect.objectContaining({ question: 'go', agentRun }),
+		]);
+
+		const refused = await host.handle({
+			type: 'cross_agent_ask',
+			sessionId: 'a1',
+			question: 'go',
+			agentRun: { permissionMode: 'everything' },
+		});
+		expect(refused).toMatchObject({ success: false });
+		expect(host.named('consults.ask')).toHaveLength(1);
+	});
 });
 
 describe("a sender's turn overrides on a send", () => {
@@ -1048,7 +1076,7 @@ describe('host_capabilities (M16)', () => {
 		expect(await host.handle({ type: 'host_capabilities' })).toEqual({
 			type: 'host_capabilities_result',
 			success: true,
-			capabilities: ['turn-agent-text', 'import-held', 'scoped-tab-reopen'],
+			capabilities: ['turn-agent-text', 'import-held', 'scoped-tab-reopen', 'agent-run'],
 		});
 	});
 });

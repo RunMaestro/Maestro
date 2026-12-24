@@ -66,6 +66,8 @@ export interface HistoryEntryInput {
 	 * consulted it).
 	 */
 	sourceAgentName?: string;
+	/** The computer the turn was sent from, when that is not this one. */
+	hostname?: string;
 }
 
 /**
@@ -262,6 +264,7 @@ export function useAgentSessionManagement(
 					elapsedTimeMs: entry.elapsedTimeMs,
 					// Cross-agent attribution: which agent consulted this one (if any)
 					...(entry.sourceAgentName ? { sourceAgentName: entry.sourceAgentName } : {}),
+					...(entry.hostname ? { hostname: entry.hostname } : {}),
 				},
 				// Keyed on the entry's OWN agent. Building this from the active
 				// session mirrored every background agent's entries into the SSH

@@ -27,6 +27,7 @@ import { isSessionIdLabel } from '../../../../utils/tabHelpers';
 import type { ToolType, Session, LogEntry } from '../../../../types';
 import type { UseAgentListenersDeps } from '../types';
 import type { RightPanelHandle } from '../../../../components/RightPanel';
+import { thisComputerName } from '../../../../services/thisComputer';
 
 export interface SynopsisData {
 	sessionId: string;
@@ -40,6 +41,8 @@ export interface SynopsisData {
 	tabId?: string;
 	lastSynopsisTime?: number;
 	taskDuration?: number;
+	/** The computer another person sent the turn from (`turnSenderHost()`): the entry's `hostname`. */
+	hostname?: string;
 	toolType?: ToolType;
 	sessionConfig?: {
 		customPath?: string;
@@ -180,6 +183,7 @@ export async function runExitSynopsis(
 			projectPath: synopsisData.cwd,
 			sessionName: synopsisData.tabName,
 			elapsedTimeMs: synopsisData.taskDuration,
+			...(synopsisData.hostname ? { hostname: synopsisData.hostname } : {}),
 		});
 
 		persistTabNameAfterSynopsis(synopsisData);
@@ -305,6 +309,20 @@ export function turnSavesToHistory(
 		break;
 	}
 	return tab?.saveToHistory === true;
+}
+
+/**
+ * The computer the turn that just finished on `tab` was sent from, when that is not this one: a
+ * History entry with no `hostname` reads as written here.
+ */
+export function turnSenderHost(
+	tab: { logs?: ReadonlyArray<Pick<LogEntry, 'source' | 'sentFrom'>> } | undefined
+): string | undefined {
+	const logs = tab?.logs ?? [];
+	let at = logs.length - 1;
+	while (at >= 0 && logs[at].source !== 'user') at--;
+	const sentFrom = logs[at]?.sentFrom;
+	return sentFrom === thisComputerName() ? undefined : sentFrom;
 }
 
 // The activity gate lives in shared code so a headless Federation host applies the same rule to

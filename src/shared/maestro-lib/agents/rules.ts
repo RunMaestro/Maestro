@@ -15,7 +15,7 @@
  * (DD-5), so a field this build has never heard of survives.
  */
 
-import { stripBlankEnvVars } from '../../agentEnvironment';
+import { isEnvKeepList, stripBlankEnvVars, withKeptEnvVars } from '../../agentEnvironment';
 import { isValidAgentId } from '../../agentIds';
 import { isSameDirectory, rebasePathOntoRoot } from '../../agentWorkingDirectory';
 import { canonicalJson } from '../../canonicalJson';
@@ -1657,6 +1657,7 @@ export function buildAgentConfigPatch(patch: AgentPatch): {
 	if (patch.customArgs !== undefined) put('customArgs', 'customArgs', patch.customArgs);
 	if (patch.env !== undefined) {
 		put('env', 'customEnvVars', patch.env === null ? null : stripBlankEnvVars(patch.env));
+		if (patch.envKeep !== undefined) out.customEnvVarsKeep = patch.envKeep;
 	}
 	if (patch.nudgeMessage !== undefined) put('nudgeMessage', 'nudgeMessage', patch.nudgeMessage);
 	if (patch.newSessionMessage !== undefined) {
@@ -1687,6 +1688,9 @@ export function buildAgentConfigPatch(patch: AgentPatch): {
  * `codexTransport` is the one validated key: only a known transport is written,
  * and `exec`, the default, is stored the way the Edit Agent form stores it, as
  * an unset field. Anything else fails the whole patch, before any key is applied.
+ *
+ * `customEnvVarsKeep` says how `customEnvVars` is written (`withKeptEnvVars()`): against the
+ * record as it is now, so a var the writer could not see is never dropped.
  */
 export function applyAgentConfigPatch(
 	agent: AgentRecord,
@@ -1709,6 +1713,10 @@ export function applyAgentConfigPatch(
 	) {
 		return invalid("Invalid value for field 'sessionKind'");
 	}
+	const keepEnv = patch.customEnvVarsKeep;
+	if (keepEnv !== undefined && !isEnvKeepList(keepEnv)) {
+		return invalid("Invalid value for field 'customEnvVarsKeep'");
+	}
 	const next: AgentRecord = { ...agent };
 	let touched = 0;
 	for (const key of Object.keys(patch)) {
@@ -1718,6 +1726,9 @@ export function applyAgentConfigPatch(
 		if (key === 'customEffort' && typeof value === 'string') value = value.trim() || null;
 		if (key === 'harnessControlMode' && value === 'current') value = null;
 		if (key === 'sessionKind' && value === 'agent') value = null;
+		if (key === 'customEnvVars' && keepEnv) {
+			value = withKeptEnvVars(value as Record<string, string> | null, agent.customEnvVars, keepEnv);
+		}
 		if (value === null) delete next[key];
 		else next[key] = value;
 	}

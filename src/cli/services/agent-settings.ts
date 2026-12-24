@@ -8,18 +8,20 @@
 import type { SessionInfo } from '../../shared/types';
 import { getClaudeTokenMode } from '../../shared/claudeTokenMode';
 import { resolveCodexTransport } from '../../shared/codexTransport';
+import { hostedAgentsEnabled, turnsRunOverSsh } from '../../shared/maestro-lib/agents/lift-pointer';
 import {
 	resolveHarnessControlMode,
 	supportsNativeControl,
 } from '../../shared/maestro-lib/providers/native-control';
+import { readSettings } from './storage';
 
 export function readAgentSessionSettings(agent: SessionInfo) {
 	// Resolve the Claude token source to the friendly tri-state (api | tui via
-	// 'interactive' | dynamic) the Edit Agent modal shows. SSH enablement flips
-	// the default for an unconfigured agent, so pass it through.
+	// 'interactive' | dynamic) the Edit Agent modal shows. Turns over SSH flip
+	// the default for an unconfigured agent; a hosted agent's run on its host.
 	const tokenSource = getClaudeTokenMode(
 		{ enableMaestroP: agent.enableMaestroP, maestroPMode: agent.maestroPMode },
-		{ sshEnabled: agent.sessionSshRemoteConfig?.enabled === true }
+		{ sshEnabled: turnsRunOverSsh(agent, () => hostedAgentsEnabled(readSettings())) }
 	);
 
 	return {

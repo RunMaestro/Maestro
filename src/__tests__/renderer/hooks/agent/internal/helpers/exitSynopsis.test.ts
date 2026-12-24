@@ -4,6 +4,7 @@ import {
 	runExitSynopsis,
 	shouldRunSynopsisOnExit,
 	turnDidMeaningfulWork,
+	turnSenderHost,
 	type SynopsisData,
 	type RunExitSynopsisDeps,
 } from '../../../../../../renderer/hooks/agent/internal/helpers/exitSynopsis';
@@ -13,6 +14,10 @@ import { parseSynopsis } from '../../../../../../shared/synopsis';
 
 vi.mock('../../../../../../renderer/stores/notificationStore', () => ({
 	notifyToast: vi.fn(),
+}));
+
+vi.mock('../../../../../../renderer/services/thisComputer', () => ({
+	thisComputerName: () => 'desk',
 }));
 
 vi.mock('../../../../../../shared/synopsis', async (importOriginal) => ({
@@ -456,5 +461,21 @@ describe('runExitSynopsis', () => {
 		const deps = makeDeps();
 		deps.spawn.mockRejectedValue(new Error('boom'));
 		await expect(runExitSynopsis(makeSynopsisData(), deps)).resolves.toBeUndefined();
+	});
+});
+
+describe('turnSenderHost', () => {
+	const logs = (...sentFrom: (string | undefined)[]) => ({
+		logs: [
+			...sentFrom.map((host) => ({ source: 'user' as const, sentFrom: host })),
+			{ source: 'ai' as const },
+		],
+	});
+
+	it('names the computer the last message came from, unless it is this one', () => {
+		expect(turnSenderHost(logs('desk', 'laptop'))).toBe('laptop');
+		expect(turnSenderHost(logs('laptop', 'desk'))).toBeUndefined();
+		expect(turnSenderHost(logs('laptop', undefined))).toBeUndefined();
+		expect(turnSenderHost(undefined)).toBeUndefined();
 	});
 });

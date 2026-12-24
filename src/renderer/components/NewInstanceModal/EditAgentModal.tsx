@@ -50,7 +50,8 @@ import type { EditAgentModalProps } from './types';
 import { SUPPORTED_AGENTS, NEW_SESSION_MESSAGE_MAX_LENGTH } from './types';
 import { logger } from '../../utils/logger';
 import { isAbsolutePath } from '../../../shared/formatters';
-import { isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
+import { hostedPointer, isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { workingDirectoryChangeBlocker } from '../../utils/agentWorkingDirectory';
 import { isSameDirectory } from '../../../shared/sameDirectory';
 import { withBlankEnvVarRow } from '../../../shared/envVarCatalog';
@@ -588,6 +589,8 @@ export function EditAgentModal({
 		};
 	}, [grokDiscoveryContext, isOpen, selectedToolType]);
 	const stationOwned = isStationPointer(session?.liftedTo);
+	const hostingOn = useSettingsStore((s) => s.federationHostedAgents === true);
+	const runsOnHost = !!session && hostedPointer(session, hostingOn) !== undefined;
 	const workingDirBlocker = session ? workingDirectoryChangeBlocker(session) : null;
 	// A local path is typed as well as picked, so it is checked for shape here
 	// and for existence below. A remote path may start with `~`, which only the
@@ -932,12 +935,13 @@ export function EditAgentModal({
 	const agentName = getAgentDisplayName(selectedToolType);
 	// Whether a turn of this agent can run through the claude TUI, as the form
 	// stands now, by the spawn's own rule (`claudeTurnMayUseTui()`): the same
-	// answer for every agent that runs that way, local, SSH or hosted.
+	// answer for every agent that runs that way. A hosted agent's host runs it
+	// as a local agent of its own.
 	const usesInteractiveTokenSource =
 		selectedToolType === 'claude-code' &&
 		claudeTurnMayUseTui(
 			{ enableMaestroP, maestroPMode, customPath: customPath.trim() || undefined },
-			{ sshEnabled: !!isSshEnabled }
+			{ sshEnabled: !!isSshEnabled && !runsOnHost }
 		);
 
 	return (
@@ -1364,6 +1368,7 @@ export function EditAgentModal({
 							showBuiltInEnvVars
 							isSshEnabled={isSshEnabled}
 							sshRemoteId={sshRemoteConfig?.remoteId ?? undefined}
+							runsOnHost={runsOnHost}
 							enableMaestroP={enableMaestroP}
 							onEnableMaestroPChange={setEnableMaestroP}
 							maestroPMode={maestroPMode}

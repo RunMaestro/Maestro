@@ -74,6 +74,7 @@ import {
 	findGroupPaneForTab,
 	findGroupPaneForAiTab,
 } from './groupFocus';
+import { sentFromFields } from '../../services/thisComputer';
 
 // Both live in unifiedTabOrderUtils so terminalTabHelpers can reach them without a
 // circular import; re-exported here because tabHelpers is where callers look for
@@ -1068,6 +1069,7 @@ export function markTabRunningQueuedItem(tab: AITab, item: QueuedItem, session: 
 			source: 'user',
 			text: item.text ?? '',
 			images: item.images,
+			...sentFromFields(item.originHost),
 			// Stamped so a dispatch that throws before spawning can take this card
 			// back out again - the prompt never reached a model, and leaving the
 			// card behind makes the re-dispatch look like the user sent it twice.

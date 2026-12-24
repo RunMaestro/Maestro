@@ -38,6 +38,7 @@ import type { HarnessControlMode } from '../providers/native-control';
 import type { AutoRunLaunchInput, GoalRunLaunchInput } from '../autorun/launch';
 import type { AutoRunRunEvent } from '../autorun/run-tracker';
 import type { GroupChatCreateInput, GroupChatEvent, GroupChatRecord } from '../groupchat/chat';
+import type { AgentRunRequest } from './agent-run';
 import type { ExplicitHostEndpointSource } from './discovery';
 import type { CrossAgentTranscriptEntry } from '../../crossAgentTypes';
 import { isCodexCyberAccessProgram, type CodexCyberAccessProgram } from '../../codexCyberAccess';
@@ -288,6 +289,8 @@ export interface AgentImportQueuedMessage {
 	 * (`normalizeTurnOverrides()`). A host older than this field runs it on the host tab's settings.
 	 */
 	overrides?: TurnOverrides;
+	/** The computer the person sent it from (`TurnInput.originHost`). */
+	originHost?: string;
 }
 
 /**
@@ -340,6 +343,11 @@ export interface AgentPatch {
 	customPath?: string | null;
 	customArgs?: string | null;
 	env?: Record<string, string> | null;
+	/**
+	 * Goes with `env`, from a caller that could not see the host's whole map: the host keeps these
+	 * vars, and every secret one `env` does not set, as they are (`withKeptEnvVars()`).
+	 */
+	envKeep?: string[];
 	/** Merged onto the stored settings. */
 	ssh?: Partial<AgentSshSettings>;
 	autoRunFolderPath?: string;
@@ -362,7 +370,8 @@ export interface AgentPatch {
 	sessionKind?: 'agent' | 'conversation' | null;
 }
 
-export type AgentPatchField = keyof AgentPatch;
+/** A setting of the agent. `envKeep` is not one: it says how `env` is written. */
+export type AgentPatchField = Exclude<keyof AgentPatch, 'envKeep'>;
 
 export interface AgentUpdateReceipt {
 	/** The fields applied, in the order they were applied. */
@@ -519,8 +528,9 @@ export interface TurnInput {
 	/** P2 (CH-8): images as data URLs. */
 	images?: string[];
 	/**
-	 * The hostname of the machine the person sent this from. A host stamps the turn's History
-	 * entry with it, so the shared History names whose work it was (`normalizeOriginHost()`).
+	 * The hostname of the machine the person sent this from. A host stamps the message's transcript
+	 * entry (`LogEntryRecord.sentFrom`) and the turn's History entry with it, so every computer that
+	 * shares the agent sees whose work it was (`normalizeOriginHost()`).
 	 * A host that does not know the field ignores it.
 	 */
 	originHost?: string;
@@ -605,14 +615,17 @@ export type TurnAgentText = Pick<TurnInput, 'agentContext' | 'agentNotes'>;
  * - `turn-agent-text`: it puts a turn's `agentContext` and `agentNotes` into the prompt.
  * - `import-held`: an imported agent's held queued message (`AgentImportQueuedMessage.held`)
  *   waits paused there; a host without it runs that message at once (R57).
+ * - `agent-run`: it runs one unattended turn for another machine (`ConsultAskInput.agentRun`); a
+ *   host without it would answer a read-only consult instead.
  */
-export type HostCapability = 'turn-agent-text' | 'import-held' | 'scoped-tab-reopen';
+export type HostCapability = 'turn-agent-text' | 'import-held' | 'scoped-tab-reopen' | 'agent-run';
 
 /** Every capability a host of this build has: both host kinds answer `host_capabilities` with it. */
 export const HOST_CAPABILITIES: readonly HostCapability[] = [
 	'turn-agent-text',
 	'import-held',
 	'scoped-tab-reopen',
+	'agent-run',
 ];
 
 /** The capabilities a host's `host_capabilities_result` names; anything this build does not know goes. */
@@ -713,6 +726,8 @@ export interface QueuedTurn {
 	readOnlyChoice?: 'sender';
 	/** The sender's save to History choice for this one message. Absent: the tab's own chip. */
 	saveToHistory?: boolean;
+	/** The computer the person sent it from. Absent: the host did not say, or it was sent there. */
+	originHost?: string;
 	/**
 	 * The item waits for its own tab alone (the hand-over, `handOverItem()`): it starts the moment
 	 * the tab's own hold ends, so a client draws the tab busy and a Stop there ends it as it starts.
@@ -1124,6 +1139,12 @@ export interface ConsultAskInput {
 	sideQuestion?: boolean;
 	/** With `sideQuestion`: the target's AI tab to fork. */
 	targetTabId?: string;
+	/**
+	 * Run `question` as one unattended turn of the target instead of consulting it
+	 * (`client/agent-run.ts`). `askerKey` names the run and is required; `cancel` with it stops the
+	 * run. Refused as `unsupported`, with nothing sent, on a host without the `agent-run` capability.
+	 */
+	agentRun?: AgentRunRequest;
 }
 
 export interface ConsultAnswer {
@@ -1131,6 +1152,9 @@ export interface ConsultAnswer {
 	answer: string;
 	/** The consulted agent's name, as the host reports it. */
 	agentName?: string;
+	/** An agent run's provider session and usage, when the provider reported them. */
+	agentSessionId?: string;
+	usage?: UsageStats;
 }
 
 /**

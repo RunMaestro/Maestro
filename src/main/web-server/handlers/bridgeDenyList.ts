@@ -4,6 +4,9 @@
  * Host lifecycle, security administration, native client UI, trusted renderer
  * request/reply channels and credential management are deliberately absent.
  */
+import { conductorEnvReport } from '../../../shared/agentEnvironment';
+import { canonicalJson } from '../../../shared/canonicalJson';
+
 const METHODS: Record<string, string> = {
 	agent: 'clearError retryAfterError',
 	agentRun: 'cancel event events list merge record resolveFinding retry show',
@@ -12,8 +15,8 @@ const METHODS: Record<string, string> = {
 	agents:
 		'translateProvider consumeCodexResetCredit detect discoverSlashCommands get getAllCapabilities getAllCustomArgs getAllCustomEnvVars getAllCustomPaths getAllSnapshots getCapabilities getClaudeUsageAccountKeys getClaudeUsageSnapshots getCodexResetCredits getCodexUsageAccountKeys getCodexUsageSnapshots getConfig getConfigOptions getConfigValue getCustomArgs getCustomEnvVars getCustomPath getKnownAuthDirs getKnownEnvVarKeys getLimitResetAt getMaestroPDetectedPath getModels getRemoteMaestroPAvailable getSnapshot refresh reprobe setConfig setConfigValue setCustomArgs setCustomPath',
 	aiCommand: 'suggest',
-	// Read-only: what a bug report says about the host (version, commit, OS).
-	app: 'getDiagnostics',
+	// Read-only: what a bug report says about the host (version, commit, OS), and its hostname.
+	app: 'getDiagnostics getHostName',
 	attachments: 'delete getPath list load save',
 	autorun:
 		'countTasks createBackup createWorkingCopy deleteBackups deleteFolder deleteImage hasDocuments listDocs listImages readDoc replaceImage restoreBackup saveImage unwatchFolder unwatchStatus watchFolder watchStatus writeDoc',
@@ -284,4 +287,43 @@ export function sanitizeRemoteResult(channel: string, result: unknown): unknown 
 		return sanitizeRemoteConfiguration(result);
 	}
 	return result;
+}
+
+type EnvHolder = { id?: unknown; customEnvVars?: unknown };
+
+/**
+ * A sanitized agent list for a Federation conductor: each record gets its env report back, read
+ * from the raw record at the same place. Only for a client that proved the CLI secret or a peer
+ * grant, which can already run code here. A browser never gets it.
+ */
+export function withConductorEnv(raw: unknown, sanitized: unknown): unknown {
+	if (!Array.isArray(raw) || !Array.isArray(sanitized)) return sanitized;
+	return sanitized.map((record: unknown, index) =>
+		record && typeof record === 'object'
+			? { ...record, ...conductorEnvReport((raw[index] as EnvHolder).customEnvVars) }
+			: record
+	);
+}
+
+/**
+ * The arguments of the `AGENT_ENV_CHANNEL` frame that goes to conductors beside a
+ * `sessions:lifecycleSync` payload: the env report of each agent it adds, and of each it updates
+ * with another env than before. Undefined when there is nothing to tell.
+ */
+export function conductorEnvArgs(lifecyclePayload: unknown): unknown[] | undefined {
+	const list = (value: unknown) => (Array.isArray(value) ? (value as EnvHolder[]) : []);
+	const { added, updated, baselines } = (lifecyclePayload ?? {}) as Record<string, unknown>;
+	const before = new Map(list(baselines).map((record) => [record.id, record]));
+	const changed = list(updated).filter((record) => {
+		const prior = before.get(record.id);
+		return (
+			!prior ||
+			canonicalJson(prior.customEnvVars ?? null) !== canonicalJson(record.customEnvVars ?? null)
+		);
+	});
+	const agents = [...list(added), ...changed].map((record) => ({
+		id: record.id,
+		...conductorEnvReport(record.customEnvVars),
+	}));
+	return agents.length > 0 ? [{ agents }] : undefined;
 }

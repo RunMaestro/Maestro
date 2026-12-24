@@ -73,6 +73,7 @@ import { SessionRecoveryCardConnector } from './SessionRecoveryCardConnector';
 import { StudioThinkingFold } from './StudioThinkingFold';
 import { ToolBadge } from './ToolBadge';
 import { codexDirectivesLiveForSource } from '../../../services/codexFollowup';
+import { OriginHostPill } from '../../ui/OriginHostPill';
 
 /**
  * Shallow content comparison for the nested subagent tool entries. Identity is
@@ -257,6 +258,7 @@ const LogItemInner = memo(
 		userMessageAlignment,
 		responseDurationMs,
 		steerRunContinues,
+		showSender,
 		codexDirectives,
 		codexFollowupTabId,
 		isClaudeCode,
@@ -781,6 +783,11 @@ const LogItemInner = memo(
 					    consult tints it red. In a group fan-out it's what tells each
 					    response apart. */}
 					{crossAgent && <CrossAgentResponseHeader crossAgent={crossAgent} theme={theme} />}
+					{showSender && isUserMessage && log.sentFrom && (
+						<div className="flex mb-1.5">
+							<OriginHostPill hostname={log.sentFrom} theme={theme} titlePrefix="Sent from" />
+						</div>
+					)}
 					{isSteered && <SteeredMessageHeader state={log.steerState} theme={theme} />}
 					{/* Local filter icon for system output only */}
 					{log.source !== 'user' && isTerminal && (
@@ -1514,6 +1521,8 @@ const LogItemInner = memo(
 			// neighbor's verdict changes whether this row's connector runs on.
 			prevProps.log.steerState === nextProps.log.steerState &&
 			prevProps.steerRunContinues === nextProps.steerRunContinues &&
+			prevProps.showSender === nextProps.showSender &&
+			prevProps.log.sentFrom === nextProps.log.sentFrom &&
 			prevProps.log.renderStyle === nextProps.log.renderStyle &&
 			prevProps.log.metadata?.hiddenProgress === nextProps.log.metadata?.hiddenProgress &&
 			prevProps.log.metadata?.toolState?.status === nextProps.log.metadata?.toolState?.status &&

@@ -999,6 +999,30 @@ describe('hosted Auto Run', () => {
 		});
 	});
 
+	it('says that the host opens no pull request when the run asked for one', async () => {
+		const said = () =>
+			useNotificationStore
+				.getState()
+				.toasts.filter((toast) => toast.title === 'No pull request will be opened');
+		resetStores(useNotificationStore);
+		const worktree = {
+			enabled: true,
+			path: '/wt',
+			branchName: 'nightly',
+			createPROnCompletion: true,
+			prTargetBranch: 'rc',
+		};
+		act$.mockResolvedValue({ ok: true, result: { kind: 'auto-run' } });
+		await startHostedAutoRun(
+			row(),
+			{ ...runConfig, worktree: { ...worktree, createPROnCompletion: false } },
+			''
+		);
+		expect(said()).toHaveLength(0);
+		await startHostedAutoRun(row(), { ...runConfig, worktree }, '');
+		expect(said()).toHaveLength(1);
+	});
+
 	it('answers false when the host refused, and does nothing for an agent that is not hosted', async () => {
 		act$.mockResolvedValue({ ok: false, error: 'busy' });
 		await expect(startHostedAutoRun(row(), runConfig, '/x')).resolves.toBe(false);

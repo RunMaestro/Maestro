@@ -115,6 +115,17 @@ describe('runPeerAgentAction', () => {
 			dispatchId: 'd1',
 			originHost: 'laptop.local',
 		});
+		// A message this machine only passes on keeps the name of the one that sent it.
+		await runPeerAgentAction(
+			asClient,
+			agent,
+			{ kind: 'send', tabId: 't2', text: 'hi', originHost: 'phone' },
+			{ originHost: 'laptop.local' }
+		);
+		expect(client.turns.send).toHaveBeenLastCalledWith('a1', 't2', {
+			text: 'hi',
+			originHost: 'phone',
+		});
 		// An empty origin is left out.
 		await runPeerAgentAction(
 			asClient,
@@ -422,6 +433,31 @@ describe('runPeerAgentAction', () => {
 		expect(
 			await runPeerAgentAction(asClient, agent, { kind: 'steer-queued', itemId: 'gone' })
 		).toEqual(ok({ kind: 'steer-queued', itemId: 'gone', result: { outcome: 'not-found' } }));
+	});
+
+	it('asks the host for an agent run under a key of its own, and never takes one from a window', async () => {
+		const { client, asClient } = fakeClient();
+		expect(
+			await runPeerAgentAction(asClient, agent, {
+				kind: 'agent-run',
+				askerAgentId: 'local-1',
+				runId: 'r1',
+				prompt: 'go',
+				timeoutMs: 60_000,
+				permissionMode: 'readonly',
+				querySource: 'cue',
+			})
+		).toMatchObject({ ok: true, value: { kind: 'agent-run', answer: 'src/foo.ts' } });
+		expect(client.consults.ask).toHaveBeenCalledWith(
+			expect.objectContaining({
+				targetAgentId: 'a1',
+				question: 'go',
+				askerKey: expect.stringMatching(/local-1\/agent-run\.r1$/),
+				timeoutMs: 60_000,
+				agentRun: { permissionMode: 'readonly', querySource: 'cue' },
+			})
+		);
+		expect(() => parsePeerAgentAction({ kind: 'agent-run', prompt: 'go' })).toThrow();
 	});
 
 	it("asks a /btw side question of the host's tab, as `ask --btw` does", async () => {
@@ -842,6 +878,12 @@ describe('parsePeerAgentAction', () => {
 		expect(() =>
 			parsePeerAgentAction({ kind: 'update-agent', patch: { env: { FOO: 1 } } })
 		).toThrow("Invalid value for agent settings field 'env'");
+		expect(() =>
+			parsePeerAgentAction({ kind: 'update-agent', patch: { env: {}, envKeep: 'API_TOKEN' } })
+		).toThrow("Invalid value for agent settings field 'envKeep'");
+		expect(() =>
+			parsePeerAgentAction({ kind: 'update-agent', patch: { envKeep: ['API_TOKEN'] } })
+		).toThrow("The agent settings field 'envKeep' needs 'env'");
 		expect(() =>
 			parsePeerAgentAction({ kind: 'update-agent', patch: { codexTransport: 'pipe' } })
 		).toThrow("Invalid value for agent settings field 'codexTransport'");

@@ -1776,3 +1776,46 @@ describe('tabRunsUserEntry', () => {
 		expect(tabRunsUserEntry(logs, sent, running)).toBe(runs);
 	});
 });
+
+describe('a config patch from a writer that cannot see every env var', () => {
+	const source = {
+		id: 'a1',
+		name: 'Docs',
+		toolType: 'claude-code',
+		cwd: '/srv/docs',
+		customEnvVars: { A: '1', HIDDEN: 'h', API_TOKEN: 'sk-1' },
+	};
+
+	it('sends the keep list only beside an env map', () => {
+		expect(buildAgentConfigPatch({ env: { A: '2' }, envKeep: ['API_TOKEN'] })).toEqual({
+			fields: ['env'],
+			patch: { customEnvVars: { A: '2' }, customEnvVarsKeep: ['API_TOKEN'] },
+		});
+		const none = buildAgentConfigPatch({ model: 'opus', envKeep: ['API_TOKEN'] });
+		expect(JSON.stringify(none)).not.toContain('customEnvVarsKeep');
+	});
+
+	it('merges the kept vars from the current record', () => {
+		const result = applyAgentConfigPatch(source, {
+			customEnvVars: { A: '2' },
+			customEnvVarsKeep: ['HIDDEN'],
+		});
+		expect(result.ok && result.value.customEnvVars).toEqual({
+			A: '2',
+			HIDDEN: 'h',
+			API_TOKEN: 'sk-1',
+		});
+		expect(result.ok && result.value).not.toHaveProperty('customEnvVarsKeep');
+	});
+
+	it('replaces the whole map without a keep list', () => {
+		const result = applyAgentConfigPatch(source, { customEnvVars: { A: '2' } });
+		expect(result.ok && result.value.customEnvVars).toEqual({ A: '2' });
+	});
+
+	it('refuses a malformed keep list', () => {
+		expect(
+			applyAgentConfigPatch(source, { customEnvVars: { A: '2' }, customEnvVarsKeep: 'HIDDEN' })
+		).toMatchObject({ ok: false });
+	});
+});

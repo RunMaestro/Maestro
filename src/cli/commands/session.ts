@@ -13,6 +13,7 @@
 // CLI fails loudly with `MAESTRO_NOT_RUNNING` so callers can react rather than
 // silently get back stale data.
 
+import { displayHostName } from '../../shared/hostName';
 import { withMaestroClient } from '../services/maestro-client';
 import {
 	emitCodedError,
@@ -52,6 +53,8 @@ interface SessionMessage {
 	source: string;
 	content: string;
 	timestamp: string;
+	/** The computer a user message was sent from. Absent on older hosts and messages. */
+	sentFrom?: string;
 }
 
 interface SessionShowResult {
@@ -296,7 +299,8 @@ export async function sessionShow(tabId: string, options: SessionShowOptions): P
 
 		console.log('');
 		for (const msg of payload.messages) {
-			console.log(`[${msg.timestamp}] ${msg.role}`);
+			const from = msg.sentFrom ? ` from ${displayHostName(msg.sentFrom)}` : '';
+			console.log(`[${msg.timestamp}] ${msg.role}${from}`);
 			console.log(msg.content);
 			console.log('');
 		}

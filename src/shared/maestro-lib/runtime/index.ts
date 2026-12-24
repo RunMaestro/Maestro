@@ -445,6 +445,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 		...(options.turns ? { options: options.turns } : {}),
 		// `/btw` forks one of this host's tabs, which is the chat turns' work.
 		sideQuestions: turns.sideQuestions,
+		agentRuns: turns.agentRuns,
 		...(deps.consults?.minTimeoutMs !== undefined
 			? { minTimeoutMs: deps.consults.minTimeoutMs }
 			: {}),
@@ -519,6 +520,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 			api: consults.api,
 			cancelForSource: consults.cancelForSource,
 			cancelForRemoteAsker: consults.cancelForRemoteAsker,
+			cancelAgentRun: consults.cancelAgentRun,
 		},
 		history: history.api,
 		deleteMessage,

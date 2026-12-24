@@ -754,6 +754,8 @@ export function createMockMaestro() {
 			confirmQuit: vi.fn(),
 			cancelQuit: vi.fn(),
 			getStartedAt: vi.fn().mockResolvedValue(Date.now() - 90 * 60 * 1000),
+			// Blank: no message is stamped with a sender unless a test names this computer.
+			getHostName: vi.fn().mockResolvedValue(''),
 			onSystemResume: vi.fn().mockReturnValue(() => {}),
 			onBrowserTabShortcutKey: vi.fn().mockReturnValue(() => {}),
 		},

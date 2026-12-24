@@ -540,7 +540,7 @@ To extract just `tabId`s with `jq`: `maestro-cli session list --json | jq '.sess
 
 #### Show Conversation History
 
-Print a tab's live conversation log, including the user message of a turn that is still running, with optional cursor (`--since`) and cap (`--tail`) filters applied desktop-side so the wire payload stays small even on long conversations.
+Print a tab's live conversation log, including the user message of a turn that is still running, with optional cursor (`--since`) and cap (`--tail`) filters applied desktop-side so the wire payload stays small even on long conversations. A message you sent names the computer it was sent from, when that is known (`sentFrom` in the JSON output).
 
 ```bash
 # Default: formatted transcript (header + per-message blocks)
@@ -1441,6 +1441,8 @@ Notes:
   "Use agent default". See [Auto Run](autorun-playbooks.md).
 
 > **`playbook` vs `run-doc` vs `auto-run --launch`:** use `playbook <id>` for a saved playbook and `run-doc <docs>` for raw documents - both run headlessly with no desktop dependency. `auto-run --launch` instead hands the run to the running desktop app (needed only when you want the run to appear and be controlled in the desktop UI).
+
+> **Hosted agents:** `playbook`, `run-doc`, and `goal-run` without `--visible` run the agent from this process, so they refuse an agent that is [hosted](federation.md) (error code `AGENT_HOSTED`) and print the `auto-run --launch` or `goal-run --visible` command that runs it on its host.
 
 > **`--agent` accepts a name:** the `-a, --agent` flag on these commands resolves an agent by ID (full or partial) **or** by display name. This lets a group-chat participant target itself with `--agent "<its name>"`.
 

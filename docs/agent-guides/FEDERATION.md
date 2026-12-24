@@ -39,6 +39,20 @@ Every setting has one of three scopes, recorded in code:
 
 The tables are `AGENT_PATCH_FEDERATION`, `TAB_PATCH_FEDERATION`, and `TURN_OVERRIDE_FIELDS` in `src/shared/maestro-lib/agents/lift-settings-sync.ts`. They are `Record`s over `AgentPatchField`, `keyof TabPatch`, and `keyof TurnOverrides`, so a new field does not compile until someone decides its scope, and a test checks that every `shared` agent field is actually synced.
 
+### What a conductor can know about a hosted agent's env
+
+An env map is written whole, so a conductor that misreads the host's map wipes it. Three cases:
+
+- **Headless host:** its records come whole. No `customEnvVars` means none is set.
+- **Desktop host:** env is stripped from every frame and reply a browser can see. A client that proved the CLI secret or a peer grant gets a report instead (`conductorEnvReport()`): the values of non-secret names in `customEnvVars`, and the names of the secret ones in `customEnvVarsWithheld`. It comes with `sessions:getBootstrap` and, for live changes, in a `sessions:agentEnv` frame of `cli` scope after the `sessions:lifecycleSync` one.
+- **Desktop host with no `customEnvVarsWithheld`** (an older version): its env is **unknown** (`hostEnvUnknown()`), never empty. No conflict, push, or pull is decided about env, and the agreed baseline stays.
+
+A push names what its writer could not see (`envKeep`, on the wire `customEnvVarsKeep`), and the host merges it into its own current record (`withKeptEnvVars()`). `update-agent --env` sends no keep list and replaces the map.
+
+### Defaults that depend on where the agent runs
+
+An unset setting can mean one thing over SSH and another on the host. An unset Claude token source is the TUI over SSH and the API locally, so a lift writes the resolved one (`liftedTokenSource()`), records it on the pointer, and a Move Back removes it. A surface that shows such a default asks `turnsRunOverSsh()`, not `sessionSshRemoteConfig.enabled`: a hosted agent keeps its SSH config but its host runs its turns.
+
 ## Checklist: adding or changing an agent setting
 
 Do this for every new field on `Session` that a person sets (Edit Agent, a toggle, a composer chip, a CLI flag), including ones that look local today.
@@ -63,7 +77,7 @@ A hosted agent's state is not in `sessionStore`; it is in the peer mirror, and i
 
 - **Does it make sense on a hosted agent?** If yes, it needs a peer action (`PeerAgentAction` and `runPeerAgentAction()`), a host-side handler, a route at the existing control's choke point (`src/renderer/services/hostedTurns.ts`), and the CLI's `peer:agent` routing (`routeAgentTarget()`), all the same change. Never a second, hosted-only control.
 - **Does it read the agent's settings?** Read the host record for a hosted agent, never the pointer's copy.
-- **Does it start a turn?** The renderer routes hosted turns through `sendHostedTurn()`. The CLI routes a local hosted-agent ID through `liftedPeerTarget()`, and direct provider launch paths use the hosted launch guards. Station rows stay remote-only when `federationHostedAgents` is off or the host is unavailable. Existing unmarked rows keep their prior behavior when hosting is off.
+- **Does it start a turn?** The renderer routes hosted turns through `sendHostedTurn()`. The CLI routes a local hosted-agent ID through `liftedPeerTarget()`, and direct provider launch paths use the hosted launch guards. An unattended turn started in the main process (a Cue prompt, a group chat participant, a plugin turn) asks `hostedTurnRunner(agentId)` before it builds a launch, and runs on the host through it. A turn that reaches a local launch anyway is refused (`checkHostedAgentLaunch()` throws). A headless CLI run (`playbook`, `run-doc`, `goal-run`) refuses a hosted agent and names the command that runs on the host. Station rows stay remote-only when `federationHostedAgents` is off or the host is unavailable. Existing unmarked rows keep their prior behavior when hosting is off.
 - **Does it name another agent by id?** Ids differ across machines: a lifted agent's id on the host is not its local id (`liftedTo.agentId`). See the peers section below.
 - **Does it remove transcript entries?** The host deletes them and writes their ids on the tab record (`deletedEntryIds`, see `withDeletedEntryIds()`). Every client filters them in `projectHostedSession()`. Never infer a delete from an entry missing from a host read: the read is a tail, and a desktop host persists only part of a tab. Message delete (`deleteTabMessage()`, the `delete-message` peer action) is the reference.
 
@@ -127,6 +141,7 @@ Maestro Crew (`encoreFeatures.crew`, documented in [docs/crew.md](../crew.md)) k
 - The settings in `HOSTED_SETTINGS_NOT_YET_SYNCED` (extra directories, the Agent Resilience retry switches, Codex auto reset, the agent-level Codex Cyber Access Program, parked env vars) have no host field yet.
 - The mirror composer's model picker lists this machine's models; the mirror's Edit Agent uses the host's (it presents the agent as running over SSH on its remote).
 - The Federation Settings Conflicts modal has no hotkey on purpose: it is reached from the conflicts toast, the command palette, and the menu, and only while conflicts exist.
+- A secret env var on a desktop host cannot be compared or sent by the settings sync, because the host gives only its name. `maestro-cli update-agent <peer:agent> --env` still sets it.
 
 ## Verifying a change
 
@@ -152,7 +167,10 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **A held queued message across Move to Host and Move Back (`import-held`):** `HOST_CAPABILITIES`, `HostCapability` in `src/shared/maestro-lib/client/types.ts`; `ReturnedHeldItem`, `ReturnedFromHost.heldQueue` in `src/shared/maestro-lib/agents/lift-return-record.ts`
 - **Replacing the copy an earlier Move Back left on a host (Federation):** `staleCopyMismatch()` in `src/shared/maestro-lib/agents/import-plan.ts`; `keepDivergentHostTabs()`, `HostTabMerge` in `src/shared/maestro-lib/agents/lift-run.ts`; `formatHostTabMerge()` in `src/shared/maestro-lib/agents/lift-plan.ts`
 - **Whether one transcript holds another (two copies of one tab):** `transcriptContains()`, `containingTranscript()`, `furtherTranscript()`, `conversationTurns()`, `TranscriptMatchOptions` in `src/shared/maestro-lib/agents/lift-return-record.ts`
+- **A hosted agent's env as its host reports it (withheld names, keep list, unknown):** `conductorEnvReport()`, `withKeptEnvVars()` in `src/shared/agentEnvironment.ts`; `hostEnvUnknown()` in `src/shared/maestro-lib/agents/lift-settings-sync.ts`
+- **Where a hosted agent's turns run, and the token source a lift writes:** `turnsRunOverSsh()`, `liftedTokenSource()`, `withoutLiftedTokenSource()` in `src/shared/maestro-lib/agents/lift-pointer.ts`
 - **Keeping a hosted agent's settings on its host (Federation):** `planLiftedSettingsSync()`, `liftFollowUpPatch()` in `src/shared/maestro-lib/agents/lift-settings-sync.ts`; `startLiftedAgentSettingsSync()` in `src/renderer/services/liftedAgentSettingsSync.ts`
+- **Naming the computer a message was sent from:** `sentFromFields()`, `originHostFields()` in `src/renderer/services/thisComputer.ts`; `isSharedConversation()` in `src/renderer/utils/logEntries.ts`; `<OriginHostPill>` in `src/renderer/components/ui/OriginHostPill.tsx`
 - **A `peer:agent` target on the CLI (Federation):** `routeAgentTarget()`, `resolvePeerAgent()`, `withPeerAgent()`, `connectPeer()`, `listHostAgents()`, `listFederationPeers()`, `findPeerRemote()`, `peerIdFor()`, `watchPeerConnection()`, `liftedPeerTarget()`, `hostCallError()` in `src/cli/services/peer-resolver.ts`
 - **Connecting to a Federation peer's host (CLI and desktop):** `connectPeerClient()`, `federationPeersOf()`, `peerIdFor()`, `peerForwardError()`, `watchPeerConnection()`, `PeerConnectError` in `src/shared/maestro-lib/client/peer-connection.ts`
 - **Driving a Federation peer's agent (CLI and desktop):** `runPeerAgentAction()`, `parsePeerAgentAction()` in `src/shared/maestro-lib/client/peer-actions.ts`; `PeerMirrorService.act()` in `src/main/federation/`
@@ -184,6 +202,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **A host tab's pending-retry report (a desktop host's own Agent Resilience):** `noteAiTabRetryPending()`, `isAiTabRetryPending()`, `forgetAiTabRetryState()` in `src/main/utils/ai-tab-retry-state.ts`; `AITabRecord.retryPending` in `src/shared/maestro-lib/store/records.ts`
 - **Whether a host's report is current after a reconnect:** `hostReportIsCurrent()` in `src/shared/maestro-lib/client/peer-mirror.ts`; `requestPeerReport()` in `src/renderer/services/peerMirror.ts`; `HOST_REPORT_REQUEST_MS` in `src/renderer/services/hostedLinkLoss.ts`
 - **Whether a provider launch for a hosted agent may start on this machine:** `checkHostedAgentLaunch()` in `src/main/utils/hosted-launch-guard.ts`; `HOSTED_STATELESS_HELPERS`, `statelessHelperOfProcess()`, `hostedLaunchVerdict()` in `src/shared/maestro-lib/agents/hosted-launch.ts`
+- **Running an unattended turn of a hosted agent on its host (`agent-run`):** `hostedTurnRunner()` in `src/main/utils/hosted-launch-guard.ts`; `runHostedAgentTurn()` in `src/main/utils/hosted-agent-turn.ts`; wire shape in `src/shared/maestro-lib/client/agent-run.ts`
 - **Consulting a hosted agent on its host:** `askMirrorConsult()` in `src/renderer/services/peerMirror.ts`; `RemoteAskerContext`, `parseWireTranscript()`, `buildRemoteAskerKey()`, `parseWireAskerKey()` in `src/shared/crossAgentTypes.ts`; `cancelHostedConsults()` in `src/renderer/hooks/agent/useCrossAgentDispatch.ts`
 - **A completion callback for a turn dispatched to a hosted agent (`--notify-on-complete`):** `feedHostedTurnToDispatchCallbacks()` in `src/main/dispatch-callbacks/hosted-turn-feed.ts`
 - **A save on a hosted agent that waits for its host and answers the reason (no toast):** `saveQueuedItemEdit()` in `src/renderer/services/queuedPrompt.ts`; `renameHostedTabSettled()` in `src/renderer/services/hostedTurns.ts`; `actOnMirroredAgentQuietly()` in `src/renderer/services/peerMirror.ts`

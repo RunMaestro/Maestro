@@ -58,6 +58,8 @@ import {
 	QueueDragShimmer,
 	queueDragCardStyle,
 } from './queue/queueDrag';
+import { OriginHostPill } from './ui/OriginHostPill';
+import { useThisComputerName } from '../services/thisComputer';
 
 // Single group key: the inline list only ever renders one tab's queue at a time,
 // so a constant identifies its lone drag group for the shared reorder hook.
@@ -685,6 +687,9 @@ function QueuedItemRow({
 
 	const isCommand = item.type === 'command';
 	const isPaused = !!item.paused;
+	// Another computer's message names it; one sent from here says nothing.
+	const thisComputer = useThisComputerName();
+	const sender = item.originHost !== thisComputer ? item.originHost : undefined;
 	const isWaitingForConnection = !!item.waitingForConnection;
 	const isAwaitingConsult = !!item.awaitingConsult;
 	const isHeldForRetry = useIsHeldRetryItem(item.id);
@@ -742,11 +747,13 @@ function QueuedItemRow({
 				{canDrag && <QueueDragHandle theme={theme} visible={showDragReady || showGrabbed} />}
 
 				{(isPaused ||
+					sender ||
 					isWaitingForConnection ||
 					isAwaitingConsult ||
 					isHeldForRetry ||
 					isWaitingForOtherTab) && (
 					<div className={`flex items-center gap-1.5 ${canDrag ? 'pl-4 mb-1.5' : 'mb-1.5'}`}>
+						{sender && <OriginHostPill hostname={sender} theme={theme} titlePrefix="Sent from" />}
 						{isHeldForRetry && <HeldForRetryBadge theme={theme} />}
 						{isPaused && <MiniBadge label="HELD" theme={theme} color={theme.colors.warning} />}
 						{isWaitingForConnection && (

@@ -1379,6 +1379,40 @@ describe('useAppRemoteEventListeners - Session config allowlist', () => {
 			expect(updated.name).toBe(sessions[0].name);
 		});
 
+		it('keeps the env vars a conductor could not read when it sends an env map', async () => {
+			const sessions = [
+				createMockSession({
+					id: 'session-1',
+					customEnvVars: { A: '1', HIDDEN: 'h', API_TOKEN: 'sk-1' },
+				}),
+			];
+			const { setSessions } = setup(sessions);
+
+			dispatchPatch('session-1', { customEnvVars: { A: '2' }, customEnvVarsKeep: ['HIDDEN'] });
+			await flush();
+
+			const [updated] = applyUpdate(setSessions, sessions);
+			expect(updated.customEnvVars).toEqual({ A: '2', HIDDEN: 'h', API_TOKEN: 'sk-1' });
+			expect(updated).not.toHaveProperty('customEnvVarsKeep');
+			expect(ack).toHaveBeenCalledWith('ch', { success: true });
+		});
+
+		it('replaces the whole env map without a keep list, and refuses a malformed one', async () => {
+			const sessions = [
+				createMockSession({ id: 'session-1', customEnvVars: { A: '1', API_TOKEN: 'sk-1' } }),
+			];
+			const { setSessions } = setup(sessions);
+
+			dispatchPatch('session-1', { customEnvVars: { A: '2' }, customEnvVarsKeep: 'API_TOKEN' });
+			await flush();
+			expect(setSessions).not.toHaveBeenCalled();
+			expect(ack).toHaveBeenCalledWith('ch', expect.objectContaining({ success: false }));
+
+			dispatchPatch('session-1', { customEnvVars: { A: '2' } });
+			await flush();
+			expect(applyUpdate(setSessions, sessions)[0].customEnvVars).toEqual({ A: '2' });
+		});
+
 		it('rejects a patch containing nothing editable', async () => {
 			const sessions = [createMockSession({ id: 'session-1' })];
 			const { setSessions } = setup(sessions);
@@ -1704,6 +1738,17 @@ describe('useAppRemoteEventListeners - Session config allowlist', () => {
 				[]
 			);
 			expect(ack).toHaveBeenCalledWith('ch', { success: true });
+		});
+
+		it('writes the token source the lift chose with the pointer', async () => {
+			const session = createMockSession({ id: 'agent' });
+			const { setSessions } = setup([session]);
+			const tokenSource = { enableMaestroP: true, maestroPMode: 'interactive' };
+
+			dispatchPatch(session.id, { liftedTo: { ...pointer, tokenSource } });
+			await flush();
+
+			expect(applyUpdate(setSessions, [session])[0]).toMatchObject(tokenSource);
 		});
 
 		it('rejects a malformed pointer', async () => {

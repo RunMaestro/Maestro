@@ -34,12 +34,15 @@ import {
 	isRemoteSecretField,
 	isRemoteSettingReadable,
 	isRemoteSettingWritable,
+	conductorEnvArgs,
 	sanitizeRemoteConfiguration,
 	sanitizeRemoteResult,
+	withConductorEnv,
 } from './bridgeDenyList';
 import { withHostAgentEnv } from './remoteSpawnEnv';
 import { CREW_AGENT_BLOCKED_IPC_CHANNELS } from '../../../shared/crew/ipc';
 import { createKeyedWriteQueue } from '../../../shared/keyedWriteQueue';
+import { AGENT_ENV_CHANNEL } from '../../../shared/maestro-lib/client/bridge-frames';
 
 const LOG_CONTEXT = 'WebServer:Bridge';
 
@@ -349,6 +352,13 @@ export function broadcastBridgeEvent(
 				: undefined,
 			audience
 		);
+		// The frame above reached every client, so its env is stripped. Conductors alone get this one,
+		// after it, so the env lands on the record it belongs to.
+		const envArgs =
+			channel === 'sessions:lifecycleSync' && audience !== 'browser'
+				? conductorEnvArgs(args[0])
+				: undefined;
+		if (envArgs) broadcastSink(AGENT_ENV_CHANNEL, envArgs, undefined, 'cli');
 	} catch (err) {
 		logger.warn(`bridge fanout failed: ${(err as Error).message}`, LOG_CONTEXT);
 	}
@@ -672,11 +682,15 @@ export async function handleBridgeInvoke<
 		return;
 	}
 	try {
+		const sanitized = sanitizeRemoteResult(channel, settled.value);
+		const readsAgentEnv =
+			channel === 'sessions:getBootstrap' &&
+			(client.cliAuthenticated === true || client.federationPeer === true);
 		send(client, {
 			type: 'bridge.response',
 			requestId,
 			ok: true,
-			result: sanitizeRemoteResult(channel, settled.value),
+			result: readsAgentEnv ? withConductorEnv(settled.value, sanitized) : sanitized,
 		});
 	} catch (err) {
 		const error = err instanceof Error ? err.message : String(err);

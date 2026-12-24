@@ -474,6 +474,97 @@ describe('browser conversation operations through the bridge', () => {
 	});
 });
 
+describe('agent env for a Federation conductor', () => {
+	const raw = {
+		id: 'agent',
+		name: 'Agent',
+		toolType: 'claude-code',
+		customEnvVars: { CLAUDE_CONFIG_DIR: '~/.claude-work', API_TOKEN: 'sk-secret' },
+	};
+
+	it.each([
+		['a browser', {}, false],
+		['the CLI', { cliAuthenticated: true }, true],
+		['a peer', { federationPeer: true }, true],
+	])('answers the bootstrap of %s', async (_who, flags, readsEnv) => {
+		invokeHandlers.set('sessions:getBootstrap', async () => [raw]);
+		const send = vi.fn();
+		await handleBridgeInvoke(
+			{ ...makeClient(), ...flags },
+			{ type: 'bridge.invoke', requestId: 'r', channel: 'sessions:getBootstrap', args: [] },
+			send
+		);
+		const [record] = send.mock.calls[0][1].result as Record<string, unknown>[];
+		expect(record.name).toBe('Agent');
+		if (readsEnv) {
+			expect(record.customEnvVars).toEqual({ CLAUDE_CONFIG_DIR: '~/.claude-work' });
+			expect(record.customEnvVarsWithheld).toEqual(['API_TOKEN']);
+		} else {
+			expect(record).not.toHaveProperty('customEnvVars');
+			expect(record).not.toHaveProperty('customEnvVarsWithheld');
+		}
+		expect(JSON.stringify(send.mock.calls)).not.toContain('sk-secret');
+	});
+
+	it('sends a live change to conductors in a frame of its own, never to a browser', () => {
+		const service = new BroadcastService();
+		const browser = { ...makeClient(), bridgeClient: true };
+		const conductor = { ...makeClient(), cliAuthenticated: true };
+		const peer = { ...makeClient(), federationPeer: true };
+		service.setGetWebClientsCallback(
+			() =>
+				new Map<string, ReturnType<typeof makeClient>>([
+					['browser', browser],
+					['conductor', conductor],
+					['peer', peer],
+				])
+		);
+		const frames = (client: ReturnType<typeof makeClient>) =>
+			vi
+				.mocked(client.socket.send)
+				.mock.calls.map(
+					([frame]) => JSON.parse(frame as string) as { channel: string; args: unknown[] }
+				);
+		installWebContentsBridgeHook(service);
+		try {
+			broadcastBridgeEvent('sessions:lifecycleSync', [{ updated: [raw] }]);
+			expect(frames(browser).map((frame) => frame.channel)).toEqual(['sessions:lifecycleSync']);
+			expect(JSON.stringify(frames(browser))).not.toMatch(/customEnvVars|claude-work/);
+			for (const client of [conductor, peer]) {
+				expect(frames(client).map((frame) => frame.channel)).toEqual([
+					'sessions:lifecycleSync',
+					'sessions:agentEnv',
+				]);
+				expect(frames(client)[1].args).toEqual([
+					{
+						agents: [
+							{
+								id: 'agent',
+								customEnvVars: { CLAUDE_CONFIG_DIR: '~/.claude-work' },
+								customEnvVarsWithheld: ['API_TOKEN'],
+							},
+						],
+					},
+				]);
+				expect(JSON.stringify(frames(client))).not.toContain('sk-secret');
+			}
+			// A browser that reconnects is not replayed one either.
+			const replay = service.resumeBridgeClient(
+				service.bridgeEpoch,
+				0,
+				undefined,
+				false,
+				false,
+				true,
+				false
+			);
+			expect(JSON.stringify(replay)).not.toContain('agentEnv');
+		} finally {
+			uninstallWebContentsBridgeHook();
+		}
+	});
+});
+
 describe('broadcastBridgeEvent', () => {
 	it('is a no-op when the hook is not installed', () => {
 		uninstallWebContentsBridgeHook();

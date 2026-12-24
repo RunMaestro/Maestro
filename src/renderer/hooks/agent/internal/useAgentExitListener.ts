@@ -56,6 +56,7 @@ import {
 	runExitSynopsis,
 	shouldRunSynopsisOnExit,
 	turnDidMeaningfulWork,
+	turnSenderHost,
 	type SynopsisData,
 	type RunExitSynopsisDeps,
 } from './helpers/exitSynopsis';
@@ -75,6 +76,7 @@ import type {
 	UsageStats,
 } from '../../../types';
 import type { UseAgentListenersDeps, ToolProgressState } from './types';
+import { sentFromFields } from '../../../services/thisComputer';
 
 export interface UseAgentExitListenerDeps {
 	getBatchStateRef: UseAgentListenersDeps['getBatchStateRef'];
@@ -418,6 +420,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 							tabId: completedTab?.id,
 							lastSynopsisTime: completedTab?.lastSynopsisTime,
 							taskDuration: duration,
+							hostname: turnSenderHost(completedTab),
 							toolType: currentSession.toolType,
 							sessionConfig: {
 								customPath: currentSession.customPath,
@@ -486,6 +489,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 									source: 'user',
 									text: nextItem.text,
 									images: nextItem.images,
+									...sentFromFields(nextItem.originHost),
 									...(nextItem.forceParallel && { forceParallel: true }),
 								};
 								refreshed.logs = [...refreshed.logs, logEntry];

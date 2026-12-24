@@ -450,6 +450,7 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
 			// back out and nothing can tell which queued item the card is.
 			...(logEntry.queuedItemId && { queuedItemId: logEntry.queuedItemId }),
 			...(logEntry.forceParallel && { forceParallel: true }),
+			...(logEntry.sentFrom && { sentFrom: logEntry.sentFrom }),
 		};
 
 		get().updateSession(sessionId, (session) => {

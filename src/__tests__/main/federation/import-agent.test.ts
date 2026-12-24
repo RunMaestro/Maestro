@@ -252,9 +252,9 @@ describe('importAgentIntoDesktop', () => {
 		expect(result.ok && result.receipt.queued).toBe(2);
 		const agentId = d.stored()[0].id;
 		expect(enqueue.mock.calls).toEqual([
-			[agentId, 'tA', 'first', undefined, false, undefined],
-			[agentId, 'tA', 'first', undefined, false, undefined],
-			[agentId, 'tA', 'second', ['data:image/png;base64,AA=='], false, undefined],
+			[agentId, 'tA', 'first', undefined, false, undefined, undefined],
+			[agentId, 'tA', 'first', undefined, false, undefined, undefined],
+			[agentId, 'tA', 'second', ['data:image/png;base64,AA=='], false, undefined, undefined],
 		]);
 		expect(d.sleep).toHaveBeenCalledTimes(1);
 	});
@@ -274,25 +274,38 @@ describe('importAgentIntoDesktop', () => {
 		);
 		const agentId = d.stored()[0].id;
 		expect(enqueue.mock.calls).toEqual([
-			[agentId, 'tA', 'ready', undefined, false, undefined],
-			[agentId, 'tA', 'held', undefined, true, undefined],
+			[agentId, 'tA', 'ready', undefined, false, undefined, undefined],
+			[agentId, 'tA', 'held', undefined, true, undefined, undefined],
 		]);
 	});
 
 	// Parity R55: a queued message is queued on a desktop host with the settings it was queued with.
-	it('queues a message with the settings it was queued with (R55)', async () => {
+	it('queues a message with its settings and the computer it was sent from (R55)', async () => {
 		const enqueue = vi.fn().mockResolvedValue({ success: true });
 		const d = deps({ enqueue });
 		await importAgentIntoDesktop(
 			input({
 				queue: [
-					{ tabId: 'tA', text: 'frozen', overrides: { effort: 'low', saveToHistory: false } },
+					{
+						tabId: 'tA',
+						text: 'frozen',
+						overrides: { effort: 'low', saveToHistory: false },
+						originHost: 'laptop.local',
+					},
 				],
 			}),
 			d
 		);
 		expect(enqueue.mock.calls).toEqual([
-			[d.stored()[0].id, 'tA', 'frozen', undefined, false, { effort: 'low', saveToHistory: false }],
+			[
+				d.stored()[0].id,
+				'tA',
+				'frozen',
+				undefined,
+				false,
+				{ effort: 'low', saveToHistory: false },
+				'laptop.local',
+			],
 		]);
 	});
 

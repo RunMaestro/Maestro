@@ -13,7 +13,6 @@ import {
 	ChevronLeft,
 	ChevronRight,
 	AlertTriangle,
-	Server,
 	User,
 	Check,
 } from 'lucide-react';
@@ -47,6 +46,7 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { selectSessionById, useSessionStore } from '../stores/sessionStore';
 import type { HistoryEntryItemProps } from './History/HistoryEntryItem';
 import { clampHistoryEntry } from '../../shared/history';
+import { OriginHostPill } from './ui/OriginHostPill';
 
 interface HistoryDetailModalProps {
 	theme: Theme;
@@ -389,20 +389,7 @@ export function HistoryDetailModal({
 							)}
 
 							{/* Remote hostname pill - shown for entries from other hosts */}
-							{entry.hostname && (
-								<span
-									className="min-w-0 max-w-full flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-mono font-bold"
-									style={{
-										backgroundColor: theme.colors.bgActivity,
-										color: theme.colors.textDim,
-										border: `1px solid ${theme.colors.border}`,
-									}}
-									title={`Origin: ${entry.hostname}`}
-								>
-									<Server className="w-2.5 h-2.5" />
-									<span className="truncate">{entry.hostname}</span>
-								</span>
-							)}
+							{entry.hostname && <OriginHostPill hostname={entry.hostname} theme={theme} />}
 
 							{/* Agent Name Pill - shown inline when agentName exists but isn't already in the header */}
 							{agentName && !entry.sessionName && (

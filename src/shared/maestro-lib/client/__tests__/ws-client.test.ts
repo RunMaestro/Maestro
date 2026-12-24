@@ -514,6 +514,33 @@ describe('createWsMaestroClient', () => {
 			expect(read.ok && read.value.map((a) => a.id)).toEqual([A1, 'a2']);
 		});
 
+		it("keeps a desktop host's env report over a stripped change, and takes a new one", async () => {
+			const read = async (id: string) => {
+				const list = await client.agents.list();
+				return list.ok ? list.value.find((agent) => agent.id === id) : undefined;
+			};
+			bridge.pushBridgeEvent('sessions:agentEnv', {
+				agents: [{ id: A1, customEnvVars: { A: '1' }, customEnvVarsWithheld: ['API_TOKEN'] }],
+			});
+			// The lifecycle frame every client gets has no env, which is not the same as none set.
+			bridge.pushBridgeEvent('sessions:lifecycleSync', {
+				updated: [agentRecord(A1, { customModel: 'opus' })],
+			});
+			await vi.waitFor(async () => expect(await read(A1)).toMatchObject({ customModel: 'opus' }));
+			expect(await read(A1)).toMatchObject({
+				customEnvVars: { A: '1' },
+				customEnvVarsWithheld: ['API_TOKEN'],
+			});
+
+			bridge.pushBridgeEvent('sessions:agentEnv', {
+				agents: [{ id: A1, customEnvVarsWithheld: [] }],
+			});
+			await vi.waitFor(async () =>
+				expect(await read(A1)).toMatchObject({ customEnvVarsWithheld: [] })
+			);
+			expect((await read(A1))?.customEnvVars).toBeUndefined();
+		});
+
 		it('reads one agent fresh from the host and folds the read into the mirror', async () => {
 			agents = [agentRecord(A1, { name: 'Renamed on the desktop' }), agentRecord('a2')];
 			const result = await client.agents.get(A1);
@@ -3520,6 +3547,46 @@ describe('createWsMaestroClient', () => {
 			).toEqual({ ok: true, value: { answer: 'teal' } });
 			expect(bridge.sent('cross_agent_ask')).toEqual([
 				expect.objectContaining({ sessionId: 'a2', sideQuestion: true, targetTabId: 't1' }),
+			]);
+		});
+
+		it('sends an agent run only to a host that runs them, with the time a Cue run may take', async () => {
+			const run = {
+				targetAgentId: 'a2',
+				question: 'go',
+				askerKey: 'box/a1/agent-run.r1',
+				timeoutMs: 7_200_000,
+				agentRun: { permissionMode: 'full', querySource: 'cue' } as const,
+			};
+			setReply('host_capabilities', { capabilities: ['turn-agent-text'] });
+			expect(await client.consults.ask(run)).toMatchObject({
+				ok: false,
+				error: { code: 'unsupported', message: expect.stringContaining('too old') },
+			});
+			expect(bridge.sent('cross_agent_ask')).toHaveLength(0);
+		});
+
+		it('reads the provider session and usage an agent run answers with', async () => {
+			const usage = {
+				inputTokens: 1,
+				outputTokens: 2,
+				cacheReadInputTokens: 0,
+				cacheCreationInputTokens: 0,
+				totalCostUsd: 0.1,
+				contextWindow: 200_000,
+			};
+			setReply('host_capabilities', { capabilities: ['agent-run'] });
+			setReply('cross_agent_ask', { answer: 'done', agentSessionId: 's1', usage });
+			expect(
+				await client.consults.ask({
+					targetAgentId: 'a2',
+					question: 'go',
+					timeoutMs: 7_200_000,
+					agentRun: { permissionMode: 'full' },
+				})
+			).toMatchObject({ ok: true, value: { answer: 'done', agentSessionId: 's1', usage } });
+			expect(bridge.sent('cross_agent_ask')).toEqual([
+				expect.objectContaining({ timeoutMs: 7_200_000, agentRun: { permissionMode: 'full' } }),
 			]);
 		});
 

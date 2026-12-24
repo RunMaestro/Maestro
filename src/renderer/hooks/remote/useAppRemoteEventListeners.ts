@@ -32,6 +32,7 @@ import {
 	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
 } from '../../utils/sessionHelpers';
 import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../../shared/newAgentRecord';
+import { isEnvKeepList, withKeptEnvVars } from '../../../shared/agentEnvironment';
 import { asThinkingMode } from '../../../shared/types';
 import { resolveAutoRunDocumentNames } from '../../../shared/autoRunDocumentPaths';
 import {
@@ -1687,6 +1688,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				);
 				const applyLift = (s: Session): Session => ({
 					...s,
+					...pointer.tokenSource,
 					liftedTo: pointer,
 					hostedOptOut: undefined,
 					executionQueue: (s.executionQueue ?? []).filter((item) => !moved.has(item.id)),
@@ -1880,6 +1882,15 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				updated.contextWindowSource = undefined;
 			}
 
+			// A conductor writes env without having seen the secret vars; they are kept against the
+			// record as it is when the patch is applied.
+			const keepEnv = patchObj.customEnvVarsKeep;
+			if (keepEnv !== undefined && !isEnvKeepList(keepEnv)) {
+				reply.fail("Invalid value for field 'customEnvVarsKeep'");
+				return;
+			}
+			const writtenEnv = updated.customEnvVars;
+
 			if (Object.keys(updated).length === 0 && archivedOp === undefined) {
 				reply.fail('No editable config fields in patch');
 				return;
@@ -1889,6 +1900,10 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				const previousValues: Partial<Session> = {};
 				let committedSession: Session | undefined;
 				updateSessionWith(sessionId, (s) => {
+					if (keepEnv && 'customEnvVars' in updated) {
+						updated.customEnvVars =
+							withKeptEnvVars(writtenEnv, s.customEnvVars, keepEnv) ?? undefined;
+					}
 					for (const key of Object.keys(updated) as Array<keyof Session>) {
 						(previousValues as Record<string, unknown>)[key] = s[key];
 					}

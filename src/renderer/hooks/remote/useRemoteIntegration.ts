@@ -1899,13 +1899,16 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				agentText?: TurnAgentText,
 				// The id a Federation sender named for the message's entry (`TurnInput.entryId`): the
 				// user entry takes it when the item runs, as a headless host writes it.
-				entryId?: string
+				entryId?: string,
+				// The computer the person sent it from: the message and its History entry name it.
+				originHost?: string
 			) => {
 				const withAgentText = (item: QueuedItem): QueuedItem => ({
 					...item,
 					...(agentText?.agentContext ? { agentContext: agentText.agentContext } : {}),
 					...(agentText?.agentNotes ? { agentNotes: agentText.agentNotes } : {}),
 					...(entryId ? { entryId } : {}),
+					...(originHost ? { originHost } : {}),
 				});
 				const reply = (result: {
 					success: boolean;
@@ -2041,6 +2044,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 							...(entryId ? { entryId } : {}),
 							...(agentText?.agentContext ? { agentContext: agentText.agentContext } : {}),
 							...(agentText?.agentNotes ? { agentNotes: agentText.agentNotes } : {}),
+							...(originHost ? { originHost } : {}),
 						});
 						if (!receipt) {
 							reply({ success: false, tabId: resolvedTabId, error: 'The host did not take it' });
@@ -2094,10 +2098,10 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					// path do. A provider's own `/compact` stays a message, as typed.
 					const isUserSlashCommand = matchQueuedSlashCommand(session, command) !== null;
 					// The plain remote-command path spawns on the live tab's settings and the bare text, so
-					// a message carrying the sender's own chips, agent-only text or entry id goes through the
+					// a message carrying the sender's chips, agent-only text, entry id or name goes through the
 					// queue instead and is sent at once from there (Force Send): the queued item carries them.
 					if (
-						(turnOverrides || agentText || entryId) &&
+						(turnOverrides || agentText || entryId || originHost) &&
 						targetTab.state !== 'busy' &&
 						!lineForTab &&
 						!held

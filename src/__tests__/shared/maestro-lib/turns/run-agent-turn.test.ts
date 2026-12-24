@@ -722,6 +722,11 @@ describe('runAgentTurn: refusals', () => {
 
 		expect(started).toMatchObject({ ok: false, reason: 'standard-mode-unsupported' });
 		expect(fs.existsSync(argvOut)).toBe(false);
+
+		// Nobody waits to answer an approval on an agent run: it runs, and without the bypass.
+		const run = await start(turn, { unattended: true });
+		await run.result;
+		expect(fs.readFileSync(argvOut, 'utf-8')).not.toContain('--dangerously-skip-permissions');
 	});
 
 	it('runs Standard mode for a provider with no permission relay to miss', async () => {

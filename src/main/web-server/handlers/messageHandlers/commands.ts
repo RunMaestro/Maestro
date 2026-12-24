@@ -27,6 +27,7 @@ import {
 	parseWireTranscript,
 	remoteAskerConsultKey,
 } from '../../../../shared/crossAgentTypes';
+import { isAgentRunAskerKey } from '../../../../shared/maestro-lib/client/agent-run';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
 import { getSettingsStore } from '../../../stores';
@@ -780,6 +781,22 @@ export function handleCrossAgentAsk(
 		reply({ success: false, error: 'Agent not found' });
 		return;
 	}
+	// One unattended turn for another machine, not a consult: no tab, and its own permission.
+	if (message.agentRun !== undefined && message.agentRun !== null) {
+		void import('../../../federation/host-agent-runs')
+			.then(({ answerAgentRunAsk }) => answerAgentRunAsk(message))
+			.then(reply)
+			.catch((error) => {
+				ctx.reportHandlerError(
+					client,
+					error,
+					'cross_agent_ask',
+					{ sessionId: targetSessionId, requestId: message.requestId },
+					'Failed to run the agent'
+				);
+			});
+		return;
+	}
 	if (!ctx.callbacks.consultAgent) {
 		reply({ success: false, error: 'Cross-agent consults are not configured' });
 		return;
@@ -843,6 +860,11 @@ export async function handleCrossAgentCancel(
 		return;
 	}
 	try {
+		if (isAgentRunAskerKey(askerKey)) {
+			const { cancelAgentRunAsk } = await import('../../../federation/host-agent-runs');
+			reply({ success: true, canceled: cancelAgentRunAsk(askerKey) });
+			return;
+		}
 		const { cancelCrossAgentRequestsForSource } =
 			await import('../../../cross-agent/cross-agent-router');
 		const canceled = cancelCrossAgentRequestsForSource(

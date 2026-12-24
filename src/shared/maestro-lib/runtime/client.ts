@@ -39,6 +39,7 @@ import type {
 	Unsubscribe,
 } from '../client/types';
 import { HOST_CAPABILITIES } from '../client/types';
+import { isAgentRunAskerKey } from '../client/agent-run';
 import type { SshRemoteConfig } from '../../types';
 import { parseWireAskerKey, remoteAskerConsultKey } from '../../crossAgentTypes';
 import type { MaestroPaths } from '../paths/resolve';
@@ -81,6 +82,8 @@ export interface RuntimeClientDeps {
 		cancelForSource(agentId: string): number;
 		/** Stop on an asker on another machine, including what waits in this host's queue. */
 		cancelForRemoteAsker(sourceSessionId: string): number;
+		/** Stop the agent run an asker key names. */
+		cancelAgentRun(askerKey: string): number;
 	};
 	/** An agent's History, with the shared History of its project. */
 	history: HistoryApi;
@@ -239,6 +242,7 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 				...(item.held === true ? { held: true } : {}),
 				// The settings it was queued with, not the tab's (R55).
 				...(item.overrides ? { overrides: item.overrides } : {}),
+				...(item.originHost ? { originHost: item.originHost } : {}),
 			});
 			if (sent.ok) queued += 1;
 			else
@@ -410,6 +414,9 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 				guarded<{ canceled: number }>('consults.cancel', () => {
 					const askerKey = parseWireAskerKey(input.askerKey);
 					if (!askerKey) return fail('consults.cancel', 'invalid', 'The asker key is not valid.');
+					if (isAgentRunAskerKey(askerKey)) {
+						return ok({ canceled: deps.consults.cancelAgentRun(askerKey) });
+					}
 					const key = remoteAskerConsultKey(askerKey);
 					return ok({ canceled: deps.consults.cancelForRemoteAsker(key.sourceSessionId) });
 				}),

@@ -186,7 +186,7 @@ const PARTICIPANT_RESPONSE_TIMEOUT_MS = 10 * 60 * 1000;
  * never satisfy the idle budget, so silence alone cannot bound the run. Same
  * split, and the same value, as a cross-agent consult.
  */
-const PARTICIPANT_MAX_DURATION_MS = 30 * 60 * 1000;
+export const PARTICIPANT_MAX_DURATION_MS = 30 * 60 * 1000;
 
 /** How long the moderator may stay SILENT before it is treated as timed out (10 minutes). */
 const MODERATOR_RESPONSE_TIMEOUT_MS = 10 * 60 * 1000;
@@ -1526,6 +1526,9 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 			maxWaitSeconds: Math.ceil(PARTICIPANT_RESPONSE_TIMEOUT_MS / 1000),
 			appendSystemPrompt: await systemPrompts?.forParticipant(matchingSession),
 			...(opts.isResume !== undefined ? { isResume: opts.isResume } : {}),
+			...(opts.isResume && opts.agentSessionId
+				? { resumeProviderSessionId: opts.agentSessionId }
+				: {}),
 			ownerAgentId: matchingSession?.id,
 			launchFeature: 'group-chat-participant',
 		});

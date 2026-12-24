@@ -311,6 +311,9 @@ export interface LogEntry {
 	// This machine's copy of the reply text a hosted turn streamed before its link was cut, drawn
 	// as an SSH turn's partial reply is (R58); dropped when the host turns out to have answered
 	cutReply?: boolean;
+	// For user messages - the hostname of the computer it was sent from (`sentFromFields()`), so a
+	// conversation several computers write to names who sent what. Absent on older entries.
+	sentFrom?: string;
 	// For user messages - tracks if message was sent in read-only mode
 	readOnly?: boolean;
 	// For user messages - the sender's own save to History choice for this turn (Federation
@@ -654,6 +657,8 @@ export interface QueuedItem {
 	 * the tab already holds under it, as a headless host writes it, so the client draws it once.
 	 */
 	entryId?: string;
+	/** The computer it was sent from (`TurnInput.originHost`): its entry's `sentFrom`. */
+	originHost?: string;
 	/** Dispatch ID held until host admission and its pre-start baseline are complete. */
 	pendingAdmissionId?: string;
 	/** Host-journaled release revision. Pending ID remains provenance and a

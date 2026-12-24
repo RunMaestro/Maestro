@@ -43,6 +43,17 @@ describe('mirrorLogEntry', () => {
 		).toBeUndefined();
 	});
 
+	it('keeps the computer a message was sent from, and nothing that is not a hostname', () => {
+		const sentFrom = (value: unknown) =>
+			mirrorLogEntry(entry('s1', 'hi', { source: 'user', sentFrom: value as string })).sentFrom;
+		expect(sentFrom('laptop.local')).toBe('laptop.local');
+		expect(sentFrom('bad\u0007host')).toBeUndefined();
+		expect(sentFrom(7)).toBeUndefined();
+		expect(mirrorQueuedItem(queued('q1', { originHost: 'laptop.local' })).originHost).toBe(
+			'laptop.local'
+		);
+	});
+
 	// Parity R51: what the agent did with a steer crosses the wire, so a steer run as its own turn
 	// (`queued`) is told from one folded into the running turn.
 	it('keeps what the agent did with a steered message (R51)', () => {

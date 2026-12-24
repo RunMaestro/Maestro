@@ -12,6 +12,7 @@
 
 import type { SessionInfo } from '../../shared/types';
 import { isStationPointer, liftedSendRefusal } from '../../shared/maestro-lib/agents/lift-pointer';
+import { hostedRunRefusal } from './headless-run';
 import type {
 	AutoRunDeps,
 	AutoRunTurnRequest,
@@ -99,6 +100,9 @@ export function createCliAutoRunDeps(session: SessionInfo): AutoRunDeps {
 		turns: {
 			async prepare() {
 				if (isStationPointer(session.liftedTo)) throw new Error(liftedSendRefusal(session));
+				// The commands refuse a hosted agent before they start; this holds for every other caller.
+				const hosted = hostedRunRefusal(session);
+				if (hosted) throw new Error(hosted);
 				appendSystemPrompt = await prepareMaestroSystemPromptCli(session);
 			},
 			run(request) {

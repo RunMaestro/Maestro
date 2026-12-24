@@ -29,6 +29,7 @@ import {
 } from '../lift-run';
 import { formatHostTabMerge, planAgentLift } from '../lift-plan';
 import { withReturnedFromHost } from '../lift-return-record';
+import { planLiftedSettingsSync } from '../lift-settings-sync';
 
 const NOW = 1_700_000_000_000;
 
@@ -44,6 +45,8 @@ function sshAgent(overrides: Partial<AgentRecord> = {}): AgentRecord {
 		id: 'agent-1',
 		name: 'Docs',
 		toolType: 'claude-code',
+		// A token source the person chose; an unset one is covered on its own below.
+		enableMaestroP: false,
 		cwd: '/Users/me/placeholder',
 		state: 'idle',
 		sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1', workingDirOverride: '/home/me' },
@@ -455,6 +458,7 @@ describe('runLift follow-up settings', () => {
 		expect(importAgent).toHaveBeenCalled();
 		expect(update).toHaveBeenCalledWith('host-1', {
 			bookmarked: true,
+			enableMaestroP: false,
 			maestroPMode: 'dynamic',
 			codexTransport: 'app-server',
 		});
@@ -462,9 +466,68 @@ describe('runLift follow-up settings', () => {
 	});
 
 	it('sends nothing more for an agent that sets none of them', async () => {
-		const { deps, update } = depsWith(sshAgent());
+		const { deps, update } = depsWith(sshAgent({ toolType: 'codex', enableMaestroP: undefined }));
 		await runLift('agent-1', {}, deps);
 		expect(update).not.toHaveBeenCalled();
+	});
+
+	// Unset means the TUI over SSH and API on the host, so an unset agent changed how it ran.
+	it.each([
+		['the TUI', true, { enableMaestroP: true, maestroPMode: 'interactive' }],
+		[
+			'the TUI when the probe could not tell',
+			undefined,
+			{ enableMaestroP: true, maestroPMode: 'interactive' },
+		],
+		[
+			'API when the remote has no maestro-p',
+			false,
+			{ enableMaestroP: false, maestroPMode: 'dynamic' },
+		],
+	] as const)(
+		'gives an SSH agent with no token source what it ran: %s',
+		async (_what, available, tokenSource) => {
+			const remoteMaestroPAvailable = vi.fn().mockResolvedValue(available);
+			const agent = sshAgent({ enableMaestroP: undefined });
+			const { deps, update } = depsWith(agent, { remoteMaestroPAvailable });
+			await runLift('agent-1', {}, deps);
+			expect(remoteMaestroPAvailable).toHaveBeenCalledWith(remote);
+			expect(update).toHaveBeenCalledWith('host-1', tokenSource);
+			const pointer = vi.mocked(deps.setPointer).mock.calls[0][1];
+			expect(pointer.tokenSource).toEqual(tokenSource);
+
+			// The pointer's writer puts it on the local copy, so the first sync has nothing to ask.
+			const plan = planLiftedSettingsSync({
+				local: { ...agent, ...pointer.tokenSource, liftedTo: pointer },
+				host: { ...agent, cwd: '/home/me', ...tokenSource, id: 'host-1' },
+				now: NOW,
+			});
+			expect(plan.conflicts).toEqual([]);
+			expect(plan.pushes).toEqual([]);
+		}
+	);
+
+	it('leaves a chosen token source alone, and does not probe for it', async () => {
+		const remoteMaestroPAvailable = vi.fn();
+		const { deps, update } = depsWith(sshAgent({ enableMaestroP: true, maestroPMode: 'dynamic' }), {
+			remoteMaestroPAvailable,
+		});
+		await runLift('agent-1', {}, deps);
+		expect(remoteMaestroPAvailable).not.toHaveBeenCalled();
+		expect(update).toHaveBeenCalledWith('host-1', {
+			enableMaestroP: true,
+			maestroPMode: 'dynamic',
+		});
+		expect(vi.mocked(deps.setPointer).mock.calls[0][1]).not.toHaveProperty('tokenSource');
+	});
+
+	it('does not probe on a dry run', async () => {
+		const remoteMaestroPAvailable = vi.fn();
+		const { deps } = depsWith(sshAgent({ enableMaestroP: undefined }), {
+			remoteMaestroPAvailable,
+		});
+		await runLift('agent-1', { dryRun: true }, deps);
+		expect(remoteMaestroPAvailable).not.toHaveBeenCalled();
 	});
 
 	it('keeps the lift when the follow-up is refused, and says what did not move', async () => {

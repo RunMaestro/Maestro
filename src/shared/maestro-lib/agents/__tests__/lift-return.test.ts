@@ -323,6 +323,23 @@ describe('withReturnedFromHost', () => {
 		});
 	});
 
+	it('takes off the token source its lift wrote, so the SSH default applies again', () => {
+		const written = { enableMaestroP: true, maestroPMode: 'interactive' } as const;
+		const record = hostedAgent() as unknown as Record<string, unknown>;
+		const liftedTo = { ...(record.liftedTo as object), tokenSource: written };
+		const tabs = [{ id: 'tab-1', logs: [] }];
+		const merged = withReturnedFromHost({ ...record, ...written, liftedTo }, { tabs });
+		expect(merged).not.toHaveProperty('enableMaestroP');
+		expect(merged).not.toHaveProperty('maestroPMode');
+
+		// Changed while hosted: a choice, kept.
+		const changed = withReturnedFromHost(
+			{ ...record, enableMaestroP: false, maestroPMode: 'dynamic', liftedTo },
+			{ tabs }
+		);
+		expect(changed).toMatchObject({ enableMaestroP: false, maestroPMode: 'dynamic' });
+	});
+
 	it('keeps a local transcript the host has less of', () => {
 		const record = hostedAgent() as unknown as Record<string, unknown>;
 		const merged = withReturnedFromHost(record, { tabs: [{ id: 'tab-1', logs: [] }] });
@@ -604,6 +621,7 @@ describe('runReturnFromHost', () => {
 			text: 'next',
 			paused: false,
 			readOnly: false,
+			originHost: 'laptop.local',
 		};
 		const held = {
 			itemId: 'q2',

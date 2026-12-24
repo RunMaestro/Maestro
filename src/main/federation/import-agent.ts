@@ -64,7 +64,9 @@ export interface DesktopAgentImportDeps {
 		/** Held where it came from: queued paused, until someone resumes it (R50). */
 		held?: boolean,
 		/** The choices it was queued with: it runs on them, not the tab's (R55). */
-		overrides?: TurnOverrides
+		overrides?: TurnOverrides,
+		/** The computer it was sent from (`TurnInput.originHost`). */
+		originHost?: string
 	): Promise<ImportEnqueueResult>;
 	checkCwd?: (cwd: string) => string | null;
 	sleep?: (ms: number) => Promise<void>;
@@ -207,7 +209,8 @@ export async function importAgentIntoDesktop(
 				item.text,
 				item.images,
 				item.held === true,
-				item.overrides
+				item.overrides,
+				item.originHost
 			);
 			if (result.success || result.reason !== 'session-not-found') break;
 			if (attempt < IMPORT_ENQUEUE_ATTEMPTS) await sleep(IMPORT_ENQUEUE_RETRY_MS);
