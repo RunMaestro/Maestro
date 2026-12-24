@@ -253,7 +253,7 @@ Transfer your context to a different AI agent:
 
 1. **Hover over** a tab → **"Context: Send to Agent"**, or use **Command Palette** (`Cmd+K` / `Ctrl+K`) → "Context: Send to Agent"
 2. Search for or select the target agent from the list
-3. Review the token estimate and cleaning options
+3. Review the token estimate
 4. Click **"Send to Session"**
 
 The agent you are sending from is in the list too, tagged **This agent**. Pick it to open the context in a new tab of the same agent.
@@ -266,17 +266,9 @@ The modal shows:
 
 - **Searchable agent list** with status indicators (Idle, Busy, etc.)
 - **Agent paths** to distinguish between agents with similar names
-- **Token estimate** - Shows source size and estimated size after cleaning
-- **Clean context option** - Remove duplicates and reduce size before transfer
+- **Token estimate** - Shows the size of the conversation you are sending
 
-**Context Cleaning:**
-When transferring between agents, the context can be automatically cleaned to:
-
-- Remove duplicate messages and verbose output
-- Condense while preserving key information
-- Optimize token usage for the target session
-
-Cleaning is enabled by default but can be disabled for verbatim transfers.
+The user messages and AI responses are sent word for word. Nothing is cleaned or summarized. To shrink a long conversation, run **Compact & Continue** on it first.
 
 **Use Cases:**
 
