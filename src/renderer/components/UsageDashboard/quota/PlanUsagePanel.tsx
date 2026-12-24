@@ -1,8 +1,9 @@
 /**
  * PlanUsagePanel - per-account plan quota burndown, one panel for every
- * provider (the Anthropic Usage and OpenAI Usage tabs).
+ * provider (the Anthropic Usage, OpenAI Usage, and Antigravity Usage tabs).
  *
- * One row per account (a `CLAUDE_CONFIG_DIR` or `CODEX_HOME`), each a stack of
+ * One row per account (a `CLAUDE_CONFIG_DIR`, a `CODEX_HOME`, or Antigravity's
+ * one login), each a stack of
  * horizontal bars, one per quota window. Bar fill color tracks the same limit
  * threshold the spawner consults, so a bar drawn orange is exactly what would
  * trip the auto-fallback on the next turn. A window whose reset time has passed
@@ -13,7 +14,7 @@
  * says, and the identity chips beside the account pill. The panel itself owns
  * the account list, the hide/show state, the refresh controls (Refresh button,
  * persisted auto-refresh interval, optional Cmd/Ctrl+R), and the footer
- * summary, so the two tabs cannot drift apart in layout or behavior.
+ * summary, so the tabs cannot drift apart in layout or behavior.
  *
  * Snapshots are read live from the provider store. Refresh calls the store's
  * `sample()`, which re-samples on main and pulls the map back; the sample
@@ -68,9 +69,9 @@ export interface PlanUsageRowContext<TSnapshot, TShared> {
 
 export interface PlanUsageConfig<TSnapshot extends { sampledAt?: string }, TShared = undefined> {
 	/** Agent `toolType` the accounts belong to; keys hidden accounts and the refresh interval. */
-	providerId: 'claude-code' | 'codex';
+	providerId: 'claude-code' | 'codex' | 'antigravity';
 	/** Dashboard tab whose footer this panel feeds. */
-	footerTab: 'anthropic-usage' | 'codex-usage';
+	footerTab: 'anthropic-usage' | 'codex-usage' | 'antigravity-usage';
 	/** Prefix for every `data-testid` (`claude-plan`, `codex-plan`). */
 	testIdPrefix: string;
 	/** Provider name in copy ("3 agents run against this Claude account"). */

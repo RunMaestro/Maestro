@@ -1,5 +1,6 @@
 import { useMemo, type ComponentType } from 'react';
-import type { Theme } from '../../../../types';
+import type { Theme, UsageDashboardViewMode as ViewMode } from '../../../../types';
+import { AntigravityPlanUsage } from '../../AntigravityPlanUsage';
 import { ClaudePlanUsage } from '../../ClaudePlanUsage';
 import { CodexPlanUsage } from '../../CodexPlanUsage';
 import type { PlanUsagePanelProps } from '../../quota/PlanUsagePanel';
@@ -7,8 +8,15 @@ import { DashboardSection } from '../components';
 import type { SectionId } from '../sections';
 import { DashboardTabPanel } from './DashboardTabPanel';
 
+/** The dashboard tabs this view draws, one per provider with a plan quota. */
+export type QuotaViewMode = 'anthropic-usage' | 'codex-usage' | 'antigravity-usage';
+
+export function isQuotaViewMode(mode: ViewMode): mode is QuotaViewMode {
+	return mode in PROVIDER_CONFIG;
+}
+
 interface ProviderQuotaUsageViewProps {
-	provider: 'anthropic' | 'codex';
+	viewMode: QuotaViewMode;
 	theme: Theme;
 	/**
 	 * Open the Agents grid narrowed to one account. Curried with this view's own
@@ -23,9 +31,8 @@ interface ProviderQuotaUsageViewProps {
  * shown by having no tab rather than a panel reading zero or unlimited.
  */
 const PROVIDER_CONFIG: Record<
-	ProviderQuotaUsageViewProps['provider'],
+	QuotaViewMode,
 	{
-		viewMode: 'anthropic-usage' | 'codex-usage';
 		sectionId: SectionId;
 		chartName: string;
 		/** Agent `toolType` these quota rows describe, for the account filter. */
@@ -33,28 +40,32 @@ const PROVIDER_CONFIG: Record<
 		Component: ComponentType<PlanUsagePanelProps>;
 	}
 > = {
-	anthropic: {
-		viewMode: 'anthropic-usage',
+	'anthropic-usage': {
 		sectionId: 'anthropic-usage',
 		chartName: 'Anthropic Usage',
 		toolType: 'claude-code',
 		Component: ClaudePlanUsage,
 	},
-	codex: {
-		viewMode: 'codex-usage',
+	'codex-usage': {
 		sectionId: 'codex-usage',
 		chartName: 'OpenAI Usage',
 		toolType: 'codex',
 		Component: CodexPlanUsage,
 	},
+	'antigravity-usage': {
+		sectionId: 'antigravity-usage',
+		chartName: 'Antigravity Usage',
+		toolType: 'antigravity',
+		Component: AntigravityPlanUsage,
+	},
 };
 
 export function ProviderQuotaUsageView({
-	provider,
+	viewMode,
 	theme,
 	onShowAccountAgents,
 }: ProviderQuotaUsageViewProps) {
-	const { viewMode, sectionId, chartName, toolType, Component } = PROVIDER_CONFIG[provider];
+	const { sectionId, chartName, toolType, Component } = PROVIDER_CONFIG[viewMode];
 	const showAccountAgents = useMemo(
 		() =>
 			onShowAccountAgents

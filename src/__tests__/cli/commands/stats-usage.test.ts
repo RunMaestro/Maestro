@@ -186,7 +186,10 @@ describe('stats usage verbs', () => {
 		};
 
 		it('prints each account with its windows, filtered by --provider', async () => {
-			const send = replyWith({ type: 'plan_usage', data: { claude: [], codex: [account] } });
+			const send = replyWith({
+				type: 'plan_usage',
+				data: { claude: [], codex: [account], antigravity: [] },
+			});
 			await statsPlanUsage({ provider: 'codex' });
 			expect(send).toHaveBeenCalledWith({ type: 'get_plan_usage' }, 'plan_usage', undefined);
 			const text = output();
@@ -197,10 +200,28 @@ describe('stats usage verbs', () => {
 			expect(text).toContain('Reset credits: 2 available');
 		});
 
-		it('emits both providers as JSON', async () => {
-			replyWith({ type: 'plan_usage', data: { claude: [], codex: [account] } });
+		it('emits every provider as JSON', async () => {
+			replyWith({ type: 'plan_usage', data: { claude: [], codex: [account], antigravity: [] } });
 			await statsPlanUsage({ json: true });
-			expect(JSON.parse(output())).toEqual({ claude: [], codex: [account] });
+			expect(JSON.parse(output())).toEqual({ claude: [], codex: [account], antigravity: [] });
+		});
+
+		it('prints only the Antigravity account for --provider antigravity', async () => {
+			const antigravity = {
+				...account,
+				provider: 'antigravity',
+				accountKey: '/home/me/.gemini/antigravity-cli',
+				windows: [{ name: 'Gemini (weekly)', percent: 26.1 }],
+			};
+			replyWith({
+				type: 'plan_usage',
+				data: { claude: [], codex: [account], antigravity: [antigravity] },
+			});
+			await statsPlanUsage({ provider: 'antigravity' });
+			const text = output();
+			expect(text).toContain('Antigravity Usage');
+			expect(text).toContain('Gemini (weekly): 26.1% used');
+			expect(text).not.toContain('OpenAI Usage');
 		});
 
 		it('rejects an unknown provider', async () => {

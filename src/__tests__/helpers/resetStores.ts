@@ -15,6 +15,7 @@ import { useImageAnnotatorStore } from '../../renderer/components/ImageAnnotator
 import { useAgentStore } from '../../renderer/stores/agentStore';
 import { useBatchStore } from '../../renderer/stores/batchStore';
 import { useCenterFlashStore } from '../../renderer/stores/centerFlashStore';
+import { useAntigravityUsageStore } from '../../renderer/stores/antigravityUsageStore';
 import { useClaudeUsageStore } from '../../renderer/stores/claudeUsageStore';
 import { useCodexUsageStore } from '../../renderer/stores/codexUsageStore';
 import { useComposerInputStore } from '../../renderer/stores/composerInputStore';
@@ -128,6 +129,7 @@ export const ALL_RENDERER_STORES: ResettableStore[] = [
 	useCueDirtyStore,
 	useFeedbackDraftStore,
 	useMessageGistStore,
+	useAntigravityUsageStore,
 	useClaudeUsageStore,
 	useCodexUsageStore,
 	useCrossAgentInFlightStore,

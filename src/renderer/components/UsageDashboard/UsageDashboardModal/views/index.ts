@@ -5,6 +5,6 @@ export { AutoRunView } from './AutoRunView';
 export { DashboardTabPanel } from './DashboardTabPanel';
 export { GroupsView } from './GroupsView';
 export { OverviewView } from './OverviewView';
-export { ProviderQuotaUsageView } from './ProviderQuotaUsageView';
+export { ProviderQuotaUsageView, isQuotaViewMode } from './ProviderQuotaUsageView';
 export { ShortcutsView } from './ShortcutsView';
 export { TokensView } from './TokensView';

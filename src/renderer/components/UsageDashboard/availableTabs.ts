@@ -6,12 +6,14 @@
  * dashboard then swaps for Overview.
  */
 
+import { useAntigravityUsageStore } from '../../stores/antigravityUsageStore';
 import { useClaudeUsageStore } from '../../stores/claudeUsageStore';
 import { useCodexUsageStore } from '../../stores/codexUsageStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import type { UsageDashboardViewMode } from '../../types';
 import {
 	hasUsefulAnthropicQuotaDetails,
+	hasUsefulAntigravityQuotaDetails,
 	hasUsefulCodexQuotaDetails,
 } from '../../../shared/usageQuota';
 import { BASE_VIEW_MODE_TABS } from './UsageDashboardModal/constants';
@@ -21,12 +23,14 @@ export interface UsageDashboardTabAvailability {
 	cueTabEnabled: boolean;
 	hasAnthropicUsageDetails: boolean;
 	hasCodexUsageDetails: boolean;
+	hasAntigravityUsageDetails: boolean;
 }
 
 export function buildUsageDashboardTabs({
 	cueTabEnabled,
 	hasAnthropicUsageDetails,
 	hasCodexUsageDetails,
+	hasAntigravityUsageDetails,
 }: UsageDashboardTabAvailability): UsageDashboardTab[] {
 	const tabs: UsageDashboardTab[] = [];
 	for (const tab of BASE_VIEW_MODE_TABS) {
@@ -40,6 +44,9 @@ export function buildUsageDashboardTabs({
 	}
 	if (hasCodexUsageDetails) {
 		tabs.push({ value: 'codex-usage', label: 'OpenAI Usage' });
+	}
+	if (hasAntigravityUsageDetails) {
+		tabs.push({ value: 'antigravity-usage', label: 'Antigravity Usage' });
 	}
 	return tabs;
 }
@@ -55,6 +62,11 @@ export function isUsageDashboardTabAvailable(mode: UsageDashboardViewMode): bool
 		hasCodexUsageDetails:
 			usageStats &&
 			Object.values(useCodexUsageStore.getState().snapshots).some(hasUsefulCodexQuotaDetails),
+		hasAntigravityUsageDetails:
+			usageStats &&
+			Object.values(useAntigravityUsageStore.getState().snapshots).some(
+				hasUsefulAntigravityQuotaDetails
+			),
 	}).some((tab) => tab.value === mode);
 }
 
@@ -68,6 +80,8 @@ export async function loadUsageDashboardTabData(mode: UsageDashboardViewMode): P
 			? useClaudeUsageStore
 			: mode === 'codex-usage'
 				? useCodexUsageStore
-				: null;
+				: mode === 'antigravity-usage'
+					? useAntigravityUsageStore
+					: null;
 	if (store && !store.getState().loaded) await store.getState().refresh();
 }

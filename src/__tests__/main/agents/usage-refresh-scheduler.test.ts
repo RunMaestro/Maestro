@@ -1,8 +1,8 @@
 /**
  * Tests for src/main/agents/usage-refresh-scheduler.ts
  *
- * Strategy: mock both provider samplers (`claude-usage-startup`,
- * `codex-usage-startup`) and the logger, then drive the scheduler with fake
+ * Strategy: mock the provider samplers (`claude-usage-startup`,
+ * `codex-usage-startup`, `antigravity-usage-sampler`) and the logger, then drive the scheduler with fake
  * timers and a hand-rolled settings store that exposes `get` +
  * `onDidChange`. The other deps (sessions/agentConfigs/detector) are opaque
  * pass-throughs to the mocked samplers, so they can be minimal stubs.
@@ -18,17 +18,21 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 const {
 	runClaudeMock,
 	runCodexMock,
+	runAntigravityMock,
 	loggerInfoMock,
 	loggerWarnMock,
 	claudeSnapshotsMock,
 	codexSnapshotsMock,
+	antigravitySnapshotsMock,
 } = vi.hoisted(() => ({
 	runClaudeMock: vi.fn(),
 	runCodexMock: vi.fn(),
+	runAntigravityMock: vi.fn(),
 	loggerInfoMock: vi.fn(),
 	loggerWarnMock: vi.fn(),
 	claudeSnapshotsMock: vi.fn(),
 	codexSnapshotsMock: vi.fn(),
+	antigravitySnapshotsMock: vi.fn(),
 }));
 
 vi.mock('../../../main/agents/claude-usage-startup', () => ({
@@ -39,6 +43,10 @@ vi.mock('../../../main/agents/codex-usage-startup', () => ({
 	runCodexUsageSampling: runCodexMock,
 }));
 
+vi.mock('../../../main/agents/antigravity-usage-sampler', () => ({
+	runAntigravityUsageSampling: runAntigravityMock,
+}));
+
 // Snapshot stores are electron-store backed; the warm-up path only reads them.
 vi.mock('../../../main/stores/claudeUsageStore', () => ({
 	getAllSnapshots: claudeSnapshotsMock,
@@ -46,6 +54,10 @@ vi.mock('../../../main/stores/claudeUsageStore', () => ({
 
 vi.mock('../../../main/stores/codexUsageStore', () => ({
 	getAllCodexUsageSnapshots: codexSnapshotsMock,
+}));
+
+vi.mock('../../../main/stores/antigravityUsageStore', () => ({
+	getAllAntigravityUsageSnapshots: antigravitySnapshotsMock,
 }));
 
 vi.mock('../../../main/utils/logger', () => ({
@@ -107,10 +119,12 @@ describe('UsageRefreshScheduler', () => {
 		vi.useFakeTimers();
 		runClaudeMock.mockReset().mockResolvedValue(undefined);
 		runCodexMock.mockReset().mockResolvedValue(undefined);
+		runAntigravityMock.mockReset().mockResolvedValue(undefined);
 		loggerInfoMock.mockReset();
 		loggerWarnMock.mockReset();
 		claudeSnapshotsMock.mockReset().mockReturnValue({});
 		codexSnapshotsMock.mockReset().mockReturnValue({});
+		antigravitySnapshotsMock.mockReset().mockReturnValue({});
 	});
 
 	afterEach(() => {
@@ -139,6 +153,19 @@ describe('UsageRefreshScheduler', () => {
 
 		expect(runCodexMock).toHaveBeenCalledTimes(1);
 		expect(runClaudeMock).not.toHaveBeenCalled();
+		scheduler.stop();
+	});
+
+	it('arms an antigravity timer and ticks the antigravity sampler', async () => {
+		const s = makeSettingsStore({ antigravity: MIN_INTERVAL_MS });
+		const scheduler = new UsageRefreshScheduler(makeDeps(s.store));
+		scheduler.start();
+
+		await vi.advanceTimersByTimeAsync(MIN_INTERVAL_MS);
+
+		expect(runAntigravityMock).toHaveBeenCalledTimes(1);
+		expect(runClaudeMock).not.toHaveBeenCalled();
+		expect(runCodexMock).not.toHaveBeenCalled();
 		scheduler.stop();
 	});
 
@@ -259,7 +286,16 @@ describe('UsageRefreshScheduler', () => {
 			},
 		};
 
-		it('samples both providers when neither has a usable snapshot', async () => {
+		const usefulAntigravitySnapshot = {
+			antigravity: {
+				sampledAt: new Date(0).toISOString(),
+				accountKey: '/home/u/.gemini/antigravity-cli',
+				authState: 'authenticated',
+				windows: [{ id: 'gemini-5h', label: 'Gemini (5h)', percent: 0 }],
+			},
+		};
+
+		it('samples every provider when none has a usable snapshot', async () => {
 			const s = makeSettingsStore({});
 			const scheduler = new UsageRefreshScheduler(makeDeps(s.store));
 
@@ -268,10 +304,12 @@ describe('UsageRefreshScheduler', () => {
 			expect(runClaudeMock).toHaveBeenCalledTimes(1);
 			expect(runClaudeMock.mock.calls[0][0]).toMatchObject({ mode: 'manual' });
 			expect(runCodexMock).toHaveBeenCalledTimes(1);
+			expect(runAntigravityMock).toHaveBeenCalledTimes(1);
 		});
 
 		it('samples only the cold provider', async () => {
 			claudeSnapshotsMock.mockReturnValue(usefulClaudeSnapshot);
+			antigravitySnapshotsMock.mockReturnValue(usefulAntigravitySnapshot);
 			const s = makeSettingsStore({});
 			const scheduler = new UsageRefreshScheduler(makeDeps(s.store));
 
@@ -279,11 +317,13 @@ describe('UsageRefreshScheduler', () => {
 
 			expect(runClaudeMock).not.toHaveBeenCalled();
 			expect(runCodexMock).toHaveBeenCalledTimes(1);
+			expect(runAntigravityMock).not.toHaveBeenCalled();
 		});
 
-		it('no-ops when both providers already have usable snapshots', async () => {
+		it('no-ops when every provider already has usable snapshots', async () => {
 			claudeSnapshotsMock.mockReturnValue(usefulClaudeSnapshot);
 			codexSnapshotsMock.mockReturnValue(usefulCodexSnapshot);
+			antigravitySnapshotsMock.mockReturnValue(usefulAntigravitySnapshot);
 			const s = makeSettingsStore({});
 			const scheduler = new UsageRefreshScheduler(makeDeps(s.store));
 
@@ -291,6 +331,7 @@ describe('UsageRefreshScheduler', () => {
 
 			expect(runClaudeMock).not.toHaveBeenCalled();
 			expect(runCodexMock).not.toHaveBeenCalled();
+			expect(runAntigravityMock).not.toHaveBeenCalled();
 		});
 
 		it.each([

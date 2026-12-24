@@ -241,7 +241,7 @@ export function buildShortcutsSummary(input: {
 }
 
 /**
- * Plan quota tabs (Anthropic / OpenAI): how many accounts feed this surface,
+ * Plan quota tabs (Anthropic / OpenAI / Antigravity): how many accounts feed this surface,
  * how many are locked out, and how close the tightest window is to its wall.
  * The peak is across accounts on purpose - one account at 96% is the fact that
  * matters, and an average would hide it behind three idle ones.
@@ -284,7 +284,7 @@ export function buildModalOwnedFooterSummary(
 			return buildTokensSummary(ctx.data);
 		default:
 			// Panel-owned: 'agents', 'groups', 'autorun', 'cue', 'shortcuts',
-			// 'anthropic-usage', 'codex-usage'.
+			// 'anthropic-usage', 'codex-usage', 'antigravity-usage'.
 			return null;
 	}
 }

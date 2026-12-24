@@ -1,14 +1,16 @@
 import { useEffect, useRef } from 'react';
+import { useAntigravityUsageStore } from '../../../../stores/antigravityUsageStore';
 import { useClaudeUsageStore } from '../../../../stores/claudeUsageStore';
 import { useCodexUsageStore } from '../../../../stores/codexUsageStore';
 import {
 	hasUsefulAnthropicQuotaDetails,
+	hasUsefulAntigravityQuotaDetails,
 	hasUsefulCodexQuotaDetails,
 } from '../../../../../shared/usageQuota';
 
 /**
  * Samples plan quota for the providers that HAVE a native quota contract
- * (Anthropic and OpenAI/Codex) once per open, so their tabs can appear.
+ * (Anthropic, OpenAI/Codex and Antigravity) once per open, so their tabs can appear.
  *
  * Every other provider, Grok included, has no qualified quota API, so nothing
  * is sampled for it and no quota tab exists for it. That absence means
@@ -32,6 +34,7 @@ export function useQuotaTabDiscovery(isOpen: boolean, usageStatsTabEnabled: bool
 			await Promise.all([
 				useClaudeUsageStore.getState().refresh(),
 				useCodexUsageStore.getState().refresh(),
+				useAntigravityUsageStore.getState().refresh(),
 			]);
 
 			const claudeHasData = Object.values(useClaudeUsageStore.getState().snapshots).some(
@@ -39,6 +42,9 @@ export function useQuotaTabDiscovery(isOpen: boolean, usageStatsTabEnabled: bool
 			);
 			const codexHasData = Object.values(useCodexUsageStore.getState().snapshots).some(
 				hasUsefulCodexQuotaDetails
+			);
+			const antigravityHasData = Object.values(useAntigravityUsageStore.getState().snapshots).some(
+				hasUsefulAntigravityQuotaDetails
 			);
 
 			const jobs: Promise<unknown>[] = [];
@@ -49,6 +55,9 @@ export function useQuotaTabDiscovery(isOpen: boolean, usageStatsTabEnabled: bool
 			}
 			if (!codexHasData) {
 				jobs.push(useCodexUsageStore.getState().sample());
+			}
+			if (!antigravityHasData) {
+				jobs.push(useAntigravityUsageStore.getState().sample());
 			}
 			await Promise.all(jobs);
 		})();

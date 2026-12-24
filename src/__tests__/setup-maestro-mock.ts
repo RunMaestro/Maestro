@@ -303,6 +303,8 @@ export function createMockMaestro() {
 				.mockResolvedValue({ claudeConfigDirs: [], codexHomes: [], grokHomes: [] }),
 			refreshClaudeUsageSnapshots: vi.fn().mockResolvedValue({ refreshed: 0 }),
 			refreshCodexUsageSnapshots: vi.fn().mockResolvedValue({ refreshed: 0 }),
+			getAntigravityUsageSnapshots: vi.fn().mockResolvedValue({}),
+			refreshAntigravityUsageSnapshots: vi.fn().mockResolvedValue({ refreshed: 0 }),
 		},
 		fonts: {
 			detect: vi.fn().mockResolvedValue([]),

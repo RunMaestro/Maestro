@@ -43,6 +43,7 @@ vi.mock('../../../main/stores/getters', () => ({
 
 let claudeSnapshots: Record<string, unknown> = {};
 let codexSnapshots: Record<string, unknown> = {};
+let antigravitySnapshots: Record<string, unknown> = {};
 vi.mock('../../../main/stores/claudeUsageStore', () => ({
 	SNAPSHOT_TTL_MS: 24 * 60 * 60 * 1000,
 	getRetainedSnapshots: () => claudeSnapshots,
@@ -52,6 +53,11 @@ vi.mock('../../../main/stores/codexUsageStore', () => ({
 	CODEX_USAGE_SNAPSHOT_TTL_MS: 24 * 60 * 60 * 1000,
 	getRetainedCodexUsageSnapshots: () => codexSnapshots,
 	forgetCodexUsageSnapshots: vi.fn(),
+}));
+vi.mock('../../../main/stores/antigravityUsageStore', () => ({
+	ANTIGRAVITY_USAGE_SNAPSHOT_TTL_MS: 24 * 60 * 60 * 1000,
+	getRetainedAntigravityUsageSnapshots: () => antigravitySnapshots,
+	forgetAntigravityUsageSnapshots: vi.fn(),
 }));
 vi.mock('../../../main/stores/quotaAccountsStore', () => ({
 	dropSnapshotsForMissingAccounts: async (snapshots: unknown) => snapshots,
@@ -230,6 +236,36 @@ describe('getPlanUsageReport', () => {
 					{ name: 'Weekly', percent: 50, resetsAt: '2026-11-18T00:00:00Z' },
 				],
 			}),
+		]);
+	});
+});
+
+describe('getPlanUsageReport for Antigravity', () => {
+	const snapshot = {
+		sampledAt: new Date(NOW - 60_000).toISOString(),
+		accountKey: '/home/me/.gemini/antigravity-cli',
+		authState: 'authenticated',
+		windows: [{ id: 'gemini-5h', label: 'Gemini (5h)', percent: 0 }],
+	};
+
+	it('reports the account with its windows', async () => {
+		antigravitySnapshots = { [snapshot.accountKey]: snapshot };
+		expect((await getPlanUsageReport(NOW)).antigravity).toEqual([
+			expect.objectContaining({
+				provider: 'antigravity',
+				accountKey: snapshot.accountKey,
+				stale: false,
+				windows: [{ name: 'Gemini (5h)', percent: 0, resetsAt: undefined }],
+			}),
+		]);
+	});
+
+	it('does not pass off the windows a signed-out account kept as current', async () => {
+		antigravitySnapshots = {
+			[snapshot.accountKey]: { ...snapshot, authState: 'unauthenticated', error: 'signed out' },
+		};
+		expect((await getPlanUsageReport(NOW)).antigravity).toEqual([
+			expect.objectContaining({ authState: 'unauthenticated', windows: [], error: 'signed out' }),
 		]);
 	});
 });

@@ -559,10 +559,10 @@ tone drift across tabs within a release.
 
 The rule is **whoever owns the data writes the summary**:
 
-| Owner                                         | Tabs                                                               | How                                                        |
-| --------------------------------------------- | ------------------------------------------------------------------ | ---------------------------------------------------------- |
-| `UsageDashboardModal` (holds the aggregation) | `overview`, `agent-overview`, `activity`, `tokens`                 | `buildModalOwnedFooterSummary()` -> `fallbackSummary` prop |
-| The panel (fetches or filters for itself)     | `agents`, `groups`, `autorun`, `cue`, `shortcuts`, both quota tabs | `usePublishFooterSummary(tab, buildXSummary(...))`         |
+| Owner                                         | Tabs                                                              | How                                                        |
+| --------------------------------------------- | ----------------------------------------------------------------- | ---------------------------------------------------------- |
+| `UsageDashboardModal` (holds the aggregation) | `overview`, `agent-overview`, `activity`, `tokens`                | `buildModalOwnedFooterSummary()` -> `fallbackSummary` prop |
+| The panel (fetches or filters for itself)     | `agents`, `groups`, `autorun`, `cue`, `shortcuts`, the quota tabs | `usePublishFooterSummary(tab, buildXSummary(...))`         |
 
 A published summary always beats the modal's fallback, because the panel knows
 about filter state and fetches the modal cannot see.
@@ -651,6 +651,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Keeping a plan account on the Usage Dashboard after its agents leave:** `rememberQuotaAccounts()`, `pruneMissingQuotaAccounts()` in `src/main/stores/quotaAccountsStore.ts`; `partitionSnapshotsByAge()`, `SNAPSHOT_RETENTION_MS` in `src/main/stores/usageSnapshotRetention.ts`
 - **Codex rate-limit reset credits:** spend rules (`describeCreditSpend()`) in `src/shared/codexResetCredits.ts`, primitives in `src/main/agents/codex-reset-credits.ts`, state in `src/renderer/stores/codexResetCreditsStore.ts`, automation in `src/renderer/services/codexAutoReset.ts`
 - **Claude usage-limit reset grants:** spend rules (`describeClaudeGrantSpend()`, `nextClaudeGrantToSpend()`) in `src/shared/claudeResetGrants.ts`, primitives in `src/main/agents/claude-reset-grants.ts`, state in `src/renderer/stores/claudeResetGrantsStore.ts`
+- **Which plan quota an agent draws on (one-login providers included):** `resolveQuotaAccountKey()`, `soleAccountKey()` in `src/shared/providerProfiles.ts`; Antigravity's reading in `src/main/agents/antigravity-usage-sampler.ts`, `parseAntigravityUsage()` in `src/shared/antigravityUsage.ts`
 - **Re-sampling usage after a limit reset:** `createPostResetResampler()`, `peakOfPercents()` in `src/renderer/stores/postResetResample.ts`; `<ResetCreditsSection>` in `src/renderer/components/UsageDashboard/quota/ResetCreditsSection.tsx`
 - **A Claude account's plan usage without the TUI:** `fetchClaudeOAuthUsage()` in `src/main/agents/claude-oauth-usage.ts`, over `readClaudeOAuthCredentials()`, `claudeOAuthHeaders()` in `src/main/agents/claude-oauth.ts`
 

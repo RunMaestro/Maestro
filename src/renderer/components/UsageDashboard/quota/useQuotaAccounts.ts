@@ -15,15 +15,14 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveSessions } from '../../../hooks/session/useLiveSessions';
 import {
 	effectiveAgentCustomEnvVars,
-	resolveAgentAccountKey,
-	resolveAgentBillingCredential,
+	resolveQuotaAccountKey,
 } from '../../../../shared/providerProfiles';
 import { getHomeDir, getHomeDirAsync } from '../../../utils/homeDir';
 
 export interface UseQuotaAccountsOptions {
 	/**
-	 * Provider session `toolType` that owns this quota surface. The env var and
-	 * default account subdir come from `PROVIDER_PROFILE_CONFIGS` keyed by this,
+	 * Provider session `toolType` that owns this quota surface. The account rule
+	 * comes from `resolveQuotaAccountKey()` in `providerProfiles.ts` keyed by this,
 	 * so a panel cannot attribute an agent to a different account than the
 	 * Agents grid's provider filter does.
 	 */
@@ -137,13 +136,10 @@ export function useQuotaAccounts(opts: UseQuotaAccountsOptions): UseQuotaAccount
 				s.customEnvVars as Record<string, string> | undefined,
 				agentLevelEnvVars
 			);
-			// An API key, gateway, or cloud provider outranks the config dir's
-			// login, so that agent draws nothing from this plan's quota.
-			if (resolveAgentBillingCredential(toolType, env)) continue;
-			// An agent with no env var runs against the implicit `~/<subdir>`
-			// account, so it belongs to that bucket - unless $HOME hasn't
-			// resolved yet, in which case there is no key to attribute it to.
-			const resolved = resolveAgentAccountKey(toolType, env, homeDir);
+			// Null for an agent that bills an API key, gateway, or cloud provider
+			// (those outrank the login, so it draws nothing from this plan), and
+			// until $HOME resolves the implicit `~/<subdir>` account.
+			const resolved = resolveQuotaAccountKey(toolType, env, homeDir);
 			if (!resolved) continue;
 			keys.add(resolved);
 			counts[resolved] = (counts[resolved] ?? 0) + 1;

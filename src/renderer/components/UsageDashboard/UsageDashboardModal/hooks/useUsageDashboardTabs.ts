@@ -12,6 +12,7 @@ export function useUsageDashboardTabs({
 	cueTabEnabled,
 	hasAnthropicUsageDetails,
 	hasCodexUsageDetails,
+	hasAntigravityUsageDetails,
 	contentRef,
 	onViewModeChanged,
 }: UseUsageDashboardTabsOptions) {
@@ -24,8 +25,13 @@ export function useUsageDashboardTabs({
 
 	const viewModeTabs = useMemo(
 		() =>
-			buildUsageDashboardTabs({ cueTabEnabled, hasAnthropicUsageDetails, hasCodexUsageDetails }),
-		[cueTabEnabled, hasAnthropicUsageDetails, hasCodexUsageDetails]
+			buildUsageDashboardTabs({
+				cueTabEnabled,
+				hasAnthropicUsageDetails,
+				hasCodexUsageDetails,
+				hasAntigravityUsageDetails,
+			}),
+		[cueTabEnabled, hasAnthropicUsageDetails, hasCodexUsageDetails, hasAntigravityUsageDetails]
 	);
 
 	const switchViewMode = useCallback(

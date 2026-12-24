@@ -48,6 +48,7 @@ export const CUE_SECTIONS = ['cue-stats'] as const;
 export const SHORTCUTS_SECTIONS = ['keyboard-stats'] as const;
 export const ANTHROPIC_USAGE_SECTIONS = ['anthropic-usage'] as const;
 export const CODEX_USAGE_SECTIONS = ['codex-usage'] as const;
+export const ANTIGRAVITY_USAGE_SECTIONS = ['antigravity-usage'] as const;
 
 export type SectionId =
 	| (typeof OVERVIEW_SECTIONS)[number]
@@ -61,7 +62,8 @@ export type SectionId =
 	| (typeof SHORTCUTS_SECTIONS)[number]
 	| (typeof AUTORUN_SECTIONS)[number]
 	| (typeof ANTHROPIC_USAGE_SECTIONS)[number]
-	| (typeof CODEX_USAGE_SECTIONS)[number];
+	| (typeof CODEX_USAGE_SECTIONS)[number]
+	| (typeof ANTIGRAVITY_USAGE_SECTIONS)[number];
 
 const SECTION_LABELS: Record<SectionId, string> = {
 	'year-in-pixels': 'Activity Strip',
@@ -83,6 +85,7 @@ const SECTION_LABELS: Record<SectionId, string> = {
 	'worktree-analytics': 'Worktree Analytics',
 	'anthropic-usage': 'Anthropic Usage',
 	'codex-usage': 'OpenAI Usage',
+	'antigravity-usage': 'Antigravity Usage',
 	'agent-comparison': 'Provider Comparison Chart',
 	'provider-trends': 'Provider Trends Over Time',
 	'agent-usage': 'Agent Usage Chart',
@@ -128,6 +131,8 @@ export function getSectionsForViewMode(
 			return ANTHROPIC_USAGE_SECTIONS;
 		case 'codex-usage':
 			return CODEX_USAGE_SECTIONS;
+		case 'antigravity-usage':
+			return ANTIGRAVITY_USAGE_SECTIONS;
 		case 'cue':
 			return CUE_SECTIONS;
 		case 'shortcuts':

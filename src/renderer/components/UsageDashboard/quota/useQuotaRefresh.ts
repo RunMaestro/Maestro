@@ -29,7 +29,7 @@ const MIN_VISIBLE_MS = 900;
 
 export interface UseQuotaRefreshOptions {
 	/**
-	 * Provider id this panel refreshes ('claude-code' | 'codex'). Keys the
+	 * Provider id this panel refreshes (`claude-code`, `codex`, ...). Keys the
 	 * persisted auto-refresh interval so each provider has its own cadence.
 	 */
 	providerId: string;
@@ -42,7 +42,7 @@ export interface UseQuotaRefreshOptions {
 	 *
 	 * Off by default: the chord belongs to whichever surface the user is
 	 * looking at, so only a panel that IS the visible surface may take it. The
-	 * Usage Dashboard's Anthropic Usage / OpenAI Usage tabs mount exactly one
+	 * Usage Dashboard's quota tabs mount exactly one
 	 * of these panels at a time, which is what makes the claim unambiguous
 	 * there.
 	 */

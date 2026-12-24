@@ -4,9 +4,10 @@
  * Background, window-independent driver for the Usage Dashboard's provider
  * quota auto-refresh. The dashboard's "Auto refresh" dropdown persists a
  * per-provider interval into `settingsStore.usageRefreshIntervals`
- * (`{ 'claude-code': ms, codex: ms }`, 0 = off). This module reads that map and
+ * (`{ 'claude-code': ms, codex: ms, antigravity: ms }`, 0 = off). This module reads that map and
  * runs the existing samplers (`runStartupUsageSampling` in 'manual' mode for
- * Claude, `runCodexUsageSampling` for Codex) on each provider's cadence - so the
+ * Claude, `runCodexUsageSampling` for Codex, `runAntigravityUsageSampling` for
+ * Antigravity) on each provider's cadence - so the
  * on-disk snapshots stay fresh even when the dashboard is closed, and the user
  * sees up-to-date numbers the moment they open it.
  *
@@ -37,10 +38,13 @@ import type { AgentConfigsData, MaestroSettings, SessionsData } from '../stores/
 import { logger } from '../utils/logger';
 import { runStartupUsageSampling } from './claude-usage-startup';
 import { runCodexUsageSampling } from './codex-usage-startup';
+import { runAntigravityUsageSampling } from './antigravity-usage-sampler';
+import { getAllAntigravityUsageSnapshots } from '../stores/antigravityUsageStore';
 import { getAllSnapshots as getAllClaudeUsageSnapshots } from '../stores/claudeUsageStore';
 import { getAllCodexUsageSnapshots } from '../stores/codexUsageStore';
 import {
 	hasUsefulAnthropicQuotaDetails,
+	hasUsefulAntigravityQuotaDetails,
 	hasUsefulCodexQuotaDetails,
 } from '../../shared/usageQuota';
 
@@ -49,6 +53,7 @@ const LOG_CONTEXT = '[UsageRefreshScheduler]';
 /** Provider ids that have a quota panel + sampler. Mirrors the renderer keys. */
 const CLAUDE_PROVIDER_ID = 'claude-code';
 const CODEX_PROVIDER_ID = 'codex';
+const ANTIGRAVITY_PROVIDER_ID = 'antigravity';
 
 /**
  * Floor on the persisted interval. The dropdown's smallest non-off option is
@@ -103,15 +108,20 @@ export class UsageRefreshScheduler {
 			hasUsefulAnthropicQuotaDetails
 		);
 		const codexCold = !Object.values(getAllCodexUsageSnapshots()).some(hasUsefulCodexQuotaDetails);
-		if (!claudeCold && !codexCold) return;
+		const antigravityCold = !Object.values(getAllAntigravityUsageSnapshots()).some(
+			hasUsefulAntigravityQuotaDetails
+		);
+		if (!claudeCold && !codexCold && !antigravityCold) return;
 
 		logger.info('Warming cold provider quota snapshots', LOG_CONTEXT, {
 			claude: claudeCold,
 			codex: codexCold,
+			antigravity: antigravityCold,
 		});
 		await Promise.all([
 			claudeCold ? this.tick(CLAUDE_PROVIDER_ID) : Promise.resolve(),
 			codexCold ? this.tick(CODEX_PROVIDER_ID) : Promise.resolve(),
+			antigravityCold ? this.tick(ANTIGRAVITY_PROVIDER_ID) : Promise.resolve(),
 		]);
 	}
 
@@ -129,6 +139,7 @@ export class UsageRefreshScheduler {
 		const intervals = this.readIntervals();
 		this.applyProvider(CLAUDE_PROVIDER_ID, intervals[CLAUDE_PROVIDER_ID] ?? 0);
 		this.applyProvider(CODEX_PROVIDER_ID, intervals[CODEX_PROVIDER_ID] ?? 0);
+		this.applyProvider(ANTIGRAVITY_PROVIDER_ID, intervals[ANTIGRAVITY_PROVIDER_ID] ?? 0);
 	}
 
 	private readIntervals(): Record<string, number> {
@@ -175,6 +186,13 @@ export class UsageRefreshScheduler {
 				});
 			} else if (providerId === CODEX_PROVIDER_ID) {
 				await runCodexUsageSampling({
+					sessionsStore: this.deps.sessionsStore,
+					agentConfigsStore: this.deps.agentConfigsStore,
+					agentDetector: this.deps.agentDetector,
+					settingsStore: this.deps.settingsStore,
+				});
+			} else if (providerId === ANTIGRAVITY_PROVIDER_ID) {
+				await runAntigravityUsageSampling({
 					sessionsStore: this.deps.sessionsStore,
 					agentConfigsStore: this.deps.agentConfigsStore,
 					agentDetector: this.deps.agentDetector,

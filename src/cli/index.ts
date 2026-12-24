@@ -4770,8 +4770,8 @@ const statsCommands: SubcommandMap = {
 		{ json: 'Output the full Cue statistics object as JSON' },
 	],
 	'stats-plan-usage': [
-		'Show the last sampled plan usage per Anthropic (Claude) and OpenAI (Codex) account',
-		{ '--provider <provider>': 'Only one provider: claude or codex' },
+		'Show the last sampled plan usage per Anthropic (Claude), OpenAI (Codex), and Antigravity account',
+		{ '--provider <provider>': 'Only one provider: claude, codex, or antigravity' },
 		statsCmd.statsPlanUsage,
 		{ json: 'Output the accounts as JSON' },
 	],

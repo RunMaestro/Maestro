@@ -5984,12 +5984,12 @@ Show the Usage Dashboard Cue tab: run totals, durations, and per-pipeline breakd
 
 ## `maestro-cli stats-plan-usage`
 
-Show the last sampled plan usage per Anthropic (Claude) and OpenAI (Codex) account
+Show the last sampled plan usage per Anthropic (Claude), OpenAI (Codex), and Antigravity account
 
-| Option                  | Description                        | Default |
-| ----------------------- | ---------------------------------- | ------- |
-| `--provider <provider>` | Only one provider: claude or codex | -       |
-| `--json`                | Output the accounts as JSON        | -       |
+| Option                  | Description                                      | Default |
+| ----------------------- | ------------------------------------------------ | ------- |
+| `--provider <provider>` | Only one provider: claude, codex, or antigravity | -       |
+| `--json`                | Output the accounts as JSON                      | -       |
 
 ## `maestro-cli stats-agents`
 

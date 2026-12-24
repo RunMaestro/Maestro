@@ -38,13 +38,14 @@ The dashboard opens on the tab you last viewed, and on your default time range. 
 
 ## Dashboard Tabs
 
-**Overview**, **Agent Overview**, **Agents**, **Groups**, **Tokens**, **Activity**, **Auto Run**, and **Shortcuts** are always present. Three more tabs appear only when they have something to show:
+**Overview**, **Agent Overview**, **Agents**, **Groups**, **Tokens**, **Activity**, **Auto Run**, and **Shortcuts** are always present. Four more tabs appear only when they have something to show:
 
-| Tab                 | Appears when                                                    |
-| ------------------- | --------------------------------------------------------------- |
-| **Cue**             | [Maestro Cue](./maestro-cue) is enabled alongside Usage & Stats |
-| **Anthropic Usage** | at least one Claude account has reported plan quota details     |
-| **OpenAI Usage**    | at least one Codex account has reported plan quota details      |
+| Tab                   | Appears when                                                           |
+| --------------------- | ---------------------------------------------------------------------- |
+| **Cue**               | [Maestro Cue](./maestro-cue) is enabled alongside Usage & Stats        |
+| **Anthropic Usage**   | at least one Claude account has reported plan quota details            |
+| **OpenAI Usage**      | at least one Codex account has reported plan quota details             |
+| **Antigravity Usage** | the Antigravity login on this computer has reported plan quota details |
 
 The quota tabs read what the provider reports about your plan window. An account that uses an API key instead of a plan login never produces one.
 
@@ -142,7 +143,7 @@ When a filter is set and the sort is Name, the best match goes first. Other sort
 
 **Provider accounts:** When your agents use more than one provider account, an **All providers** dropdown appears beside the filter box. It lists each account with the number of agents that use it (`Claude Code - smash (7)`, `Codex - Default account (3)`, `OpenCode (2)`). Select one to show only those agents. Every card also shows its account name as a badge. An agent that uses a plain `~/.claude` or `~/.codex` shows the provider instead (`Claude Code default`, `Codex default`), so the badges on a Claude card and a Codex card do not look the same. An account is the `CLAUDE_CONFIG_DIR` or `CODEX_HOME` that the agent runs against. Providers that keep one credential store show as one entry named after the provider. An agent that runs over SSH is filed under a separate account for its host (`smash @ myhost`), because the directory on that host holds the host's own login.
 
-The **N agents** chip on each row of the Anthropic Usage and OpenAI Usage tabs opens this tab, filtered to that account. That chip counts only local agents.
+The **N agents** chip on each row of the Anthropic Usage, OpenAI Usage, and Antigravity Usage tabs opens this tab, filtered to that account. That chip counts only local agents.
 
 **Tile size:** `+` and `-` change the size of the cards, and `0` sets the default size. The buttons beside the **Sort by** control do the same. A wider card shows more of a long agent name. A narrower card fits more agents on the screen. Maestro remembers the size. The Groups tab has its own separate size.
 
@@ -372,13 +373,20 @@ One row for each Codex account (`CODEX_HOME`), with its plan badge, its email, a
 
 A signed-in account also shows an **Available credits** line: the extra ChatGPT/Codex usage credits the account reports. It reads **Unlimited** for an account with no cap, and **Not available** when the account does not report a balance. These credits are separate from the reset credits below and from OpenAI API funds.
 
+### Antigravity Usage
+
+One row for the Antigravity login on this computer, with two bars for each model group that Google meters separately: **Gemini (5h)** and **Gemini (weekly)**, then **Claude and GPT (5h)** and **Claude and GPT (weekly)**. Each bar shows how much of the window you have used and when it resets. A window that no request has started shows **not started**.
+
+Maestro reads these numbers from the Antigravity CLI (`agy usage`), which spends no quota. It needs `agy` 1.5.28 or newer. Antigravity keeps one login per computer, so this tab never shows more than one account.
+
 #### Common controls
 
-The two quota tabs work the same way:
+The quota tabs work the same way:
 
 - **Refresh** reads the quota again. `Cmd+R` / `Ctrl+R` does the same while the tab is open. A dropdown beside it sets an automatic refresh interval.
 - A window whose reset time has passed shows 0% with **reset, awaiting sample** until the next refresh reads it.
 - The **N agents** chip shows how many local agents use the account. Click it to open the Agents tab, filtered to that account. Agents that run over SSH are not counted, because on the remote host that directory holds the host's own login.
+- Antigravity agents are one entry in the Agents tab, so there the chip opens all of them, SSH agents included.
 - A row that the last refresh could not update shows a **stale** chip with the time its bars were read.
 - A logged-out account shows a **Log in** button instead of bars.
 - You can hide an account. **Show all** brings hidden accounts back.
@@ -450,7 +458,7 @@ The dashboard opens on your default range each time. To change the default, open
 | `Up` or `Shift+Tab`                | Previous section (or back to the tab strip from the first section), while a section has focus |
 | `Home` / `End`                     | First or last section, while a section has focus                                              |
 | `+` / `-` / `0`                    | Bigger, smaller, or default tile size on the Agents and Groups tabs                           |
-| `Cmd+R` / `Ctrl+R`                 | Refresh the quota on the Anthropic Usage and OpenAI Usage tabs                                |
+| `Cmd+R` / `Ctrl+R`                 | Refresh the quota on the Anthropic, OpenAI, and Antigravity Usage tabs                        |
 | `Esc`                              | Clear the Agents filter, close the open detail view, or close the dashboard                   |
 
 The section keys work only when the section itself has focus. When a control inside a section has focus (a toggle, a sortable header, a chart), the keys belong to that control: `Tab` moves through the section's controls, and the arrow keys move inside the Activity Strip and the Activity Heatmap.
@@ -479,19 +487,19 @@ Cue keeps only its retained days of run history, so a longer range includes only
 
 Every figure on the dashboard is also available from `maestro-cli`, which reads the same data as the running app. The commands that take `-r, --range` accept `day`, `week`, `month`, `quarter`, `year`, or `all` (`week` by default). Add `--json` for machine-readable output.
 
-| Command                        | What it shows                                                                                   |
-| ------------------------------ | ----------------------------------------------------------------------------------------------- |
-| `maestro-cli stats`            | The dashboard totals for a range, including the Prompts figures                                 |
-| `maestro-cli stats-tokens`     | Token use, cost, and token speed by provider and model. `--refresh` reads changed transcripts   |
-| `maestro-cli stats-lifetime`   | Lifetime totals (About Maestro's Global Statistics), the first-use date, and agents not counted |
-| `maestro-cli stats-delegation` | The interactive, Auto Run, and Cue split for a range and for each day                           |
-| `maestro-cli stats-cue`        | The Cue tab. `--exclude-trigger <type>` works like the trigger type chips                       |
-| `maestro-cli stats-plan-usage` | The last plan quota reading for each Claude and Codex account. `--provider claude` or `codex`   |
-| `maestro-cli stats-agents`     | Agents Over Time: agents for each day, with created and deleted counts                          |
-| `maestro-cli stats-activity`   | Auto Runs, wizard runs, resilience outages, and shortcut presses for a range and each day       |
-| `maestro-cli stats-export`     | The Export button. `-o <path>` is required, and `-f csv` (default) or `-f json` sets the format |
-| `maestro-cli stats-indexing`   | The progress of a usage data scan. See [Upgrading Usage Data](#upgrading-usage-data)            |
-| `maestro-cli stats-query`      | A read-only SQL query against the stats database                                                |
+| Command                        | What it shows                                                                                              |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `maestro-cli stats`            | The dashboard totals for a range, including the Prompts figures                                            |
+| `maestro-cli stats-tokens`     | Token use, cost, and token speed by provider and model. `--refresh` reads changed transcripts              |
+| `maestro-cli stats-lifetime`   | Lifetime totals (About Maestro's Global Statistics), the first-use date, and agents not counted            |
+| `maestro-cli stats-delegation` | The interactive, Auto Run, and Cue split for a range and for each day                                      |
+| `maestro-cli stats-cue`        | The Cue tab. `--exclude-trigger <type>` works like the trigger type chips                                  |
+| `maestro-cli stats-plan-usage` | The last plan quota reading for each Claude, Codex, and Antigravity account. `--provider <name>` picks one |
+| `maestro-cli stats-agents`     | Agents Over Time: agents for each day, with created and deleted counts                                     |
+| `maestro-cli stats-activity`   | Auto Runs, wizard runs, resilience outages, and shortcut presses for a range and each day                  |
+| `maestro-cli stats-export`     | The Export button. `-o <path>` is required, and `-f csv` (default) or `-f json` sets the format            |
+| `maestro-cli stats-indexing`   | The progress of a usage data scan. See [Upgrading Usage Data](#upgrading-usage-data)                       |
+| `maestro-cli stats-query`      | A read-only SQL query against the stats database                                                           |
 
 ## Reopening the Dashboard
 

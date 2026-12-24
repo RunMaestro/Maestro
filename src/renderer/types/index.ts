@@ -106,6 +106,7 @@ export type UsageDashboardViewMode =
 	| 'autorun'
 	| 'anthropic-usage'
 	| 'codex-usage'
+	| 'antigravity-usage'
 	| 'cue'
 	| 'shortcuts';
 export type SettingsTab =

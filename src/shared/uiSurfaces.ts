@@ -199,6 +199,7 @@ export const UI_SURFACES: UiSurface[] = [
 			{ id: 'shortcuts', label: 'Shortcuts' },
 			{ id: 'anthropic-usage', label: 'Anthropic Usage' },
 			{ id: 'codex-usage', label: 'OpenAI Usage' },
+			{ id: 'antigravity-usage', label: 'Antigravity Usage' },
 		],
 		shortcutId: 'usageDashboard',
 		commandPalette: 'Usage Dashboard',

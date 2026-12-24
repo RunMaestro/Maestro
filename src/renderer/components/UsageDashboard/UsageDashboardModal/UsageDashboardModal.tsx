@@ -14,7 +14,11 @@
  */
 
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { ALL_PROFILES_VALUE, providerProfileKey } from '../../../../shared/providerProfiles';
+import {
+	ALL_PROFILES_VALUE,
+	getProviderProfileConfig,
+	providerProfileKey,
+} from '../../../../shared/providerProfiles';
 import type { StatsTimeRange } from '../../../../shared/stats-types';
 import { GroupDetailModal } from '../GroupDetailModal';
 import { AgentDetailModal } from '../AgentDetailModal';
@@ -31,6 +35,7 @@ import { useResizableModal } from '../../../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../../../constants/modalPriorities';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useSettingsStore } from '../../../stores/settingsStore';
+import { useAntigravityUsageStore } from '../../../stores/antigravityUsageStore';
 import { useClaudeUsageStore } from '../../../stores/claudeUsageStore';
 import { useCodexUsageStore } from '../../../stores/codexUsageStore';
 import { useGlobalAgentStats } from '../../../hooks/stats/useGlobalAgentStats';
@@ -40,6 +45,7 @@ import { getTimeRangeLabel } from './constants';
 import { formatSize } from '../../../../shared/formatters';
 import {
 	hasUsefulAnthropicQuotaDetails,
+	hasUsefulAntigravityQuotaDetails,
 	hasUsefulCodexQuotaDetails,
 } from '../../../../shared/usageQuota';
 import {
@@ -66,6 +72,7 @@ import {
 	DashboardTabPanel,
 	OverviewView,
 	ProviderQuotaUsageView,
+	isQuotaViewMode,
 	ShortcutsView,
 	TokensView,
 } from './views';
@@ -102,11 +109,15 @@ export function UsageDashboardModal({
 	);
 	const claudeUsageSnapshots = useClaudeUsageStore((s) => s.snapshots);
 	const codexUsageSnapshots = useCodexUsageStore((s) => s.snapshots);
+	const antigravityUsageSnapshots = useAntigravityUsageStore((s) => s.snapshots);
 	const hasAnthropicUsageDetails =
 		usageStatsTabEnabled &&
 		Object.values(claudeUsageSnapshots).some(hasUsefulAnthropicQuotaDetails);
 	const hasCodexUsageDetails =
 		usageStatsTabEnabled && Object.values(codexUsageSnapshots).some(hasUsefulCodexQuotaDetails);
+	const hasAntigravityUsageDetails =
+		usageStatsTabEnabled &&
+		Object.values(antigravityUsageSnapshots).some(hasUsefulAntigravityQuotaDetails);
 	useQuotaTabDiscovery(isOpen, usageStatsTabEnabled);
 
 	const phone = usePhoneLayout();
@@ -123,6 +134,7 @@ export function UsageDashboardModal({
 		cueTabEnabled,
 		hasAnthropicUsageDetails,
 		hasCodexUsageDetails,
+		hasAntigravityUsageDetails,
 		contentRef,
 		onViewModeChanged: handleViewModeChanged,
 	});
@@ -176,7 +188,9 @@ export function UsageDashboardModal({
 	// below: the chip has no detail view of its own to open instead.
 	const handleShowAccountAgents = useCallback(
 		(toolType: string, accountKey: string) => {
-			setAgentProfileFilter(providerProfileKey(toolType, accountKey));
+			// A provider with one login per computer is a single entry in the grid's filter.
+			const profileAccount = getProviderProfileConfig(toolType) ? accountKey : null;
+			setAgentProfileFilter(providerProfileKey(toolType, profileAccount));
 			switchViewMode('agents');
 		},
 		[switchViewMode]
@@ -293,8 +307,7 @@ export function UsageDashboardModal({
 								  viewMode === 'agent-overview' ||
 								  viewMode === 'shortcuts' ||
 								  viewMode === 'tokens' ||
-								  viewMode === 'anthropic-usage' ||
-								  viewMode === 'codex-usage'
+								  isQuotaViewMode(viewMode)
 								? 'overview'
 								: viewMode
 					}
@@ -344,11 +357,11 @@ export function UsageDashboardModal({
 			);
 		}
 
-		if (viewMode === 'anthropic-usage' || viewMode === 'codex-usage') {
+		if (isQuotaViewMode(viewMode)) {
 			return (
 				<ProviderQuotaUsageView
 					key={viewMode}
-					provider={viewMode === 'anthropic-usage' ? 'anthropic' : 'codex'}
+					viewMode={viewMode}
 					theme={theme}
 					onShowAccountAgents={handleShowAccountAgents}
 				/>

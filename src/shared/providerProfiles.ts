@@ -191,6 +191,45 @@ export function resolveAgentAccountKey(
 }
 
 /**
+ * Providers with a plan quota and exactly one login per computer: where the CLI
+ * keeps that login's state, under $HOME. Not in `PROVIDER_PROFILE_CONFIGS`,
+ * because there is no variable that selects another account.
+ */
+const SOLE_ACCOUNT_SUBDIRS: Readonly<Record<string, string>> = {
+	antigravity: '.gemini/antigravity-cli',
+};
+
+/**
+ * The account key of a provider that keeps one login per computer, or null for
+ * any other provider. Main and renderer both build it here, so the sampled row
+ * and the row the agents resolve to are the same string on every platform.
+ */
+export function soleAccountKey(toolType: string, homeDir: string | undefined): string | null {
+	const subdir = SOLE_ACCOUNT_SUBDIRS[toolType];
+	return subdir && homeDir ? `${homeDir}/${subdir}` : null;
+}
+
+/**
+ * The account whose plan quota a local agent draws on, or null when it draws on
+ * none: it bills an API key, a gateway, or a cloud provider, or $HOME has not
+ * resolved yet. `env` is the agent's effective environment.
+ */
+export function resolveQuotaAccountKey(
+	toolType: string,
+	env: Record<string, string>,
+	homeDir: string | undefined
+): string | null {
+	if (SOLE_ACCOUNT_SUBDIRS[toolType]) {
+		const credential = classifyCredentialKind(toolType, env);
+		// A fallback credential is one the CLI may never use, so it proves nothing.
+		const billsElsewhere = credential.kind !== 'oauth' && !credential.fallback;
+		return billsElsewhere ? null : soleAccountKey(toolType, homeDir);
+	}
+	if (resolveAgentBillingCredential(toolType, env)) return null;
+	return resolveAgentAccountKey(toolType, env, homeDir);
+}
+
+/**
  * The home directory an account key is resolved against for an agent whose
  * turns run on an SSH remote. This machine does not know the remote's real
  * `$HOME`, so both the main-process probe that records a remote account's data
