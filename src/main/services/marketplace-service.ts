@@ -25,6 +25,7 @@ import type {
 	MarketplacePlaybook,
 } from '../../shared/marketplace-types';
 import { MarketplaceFetchError, MarketplaceImportError } from '../../shared/marketplace-types';
+import { playbooksFilePath } from '../../shared/playbookFile';
 import { isCompatible } from '../../shared/marketplace-compatibility';
 import { isTaskSelectionMode, SshRemoteConfig, type TaskSelectionMode } from '../../shared/types';
 import { writeFileRemote, mkdirRemote } from '../utils/remote-fs';
@@ -537,6 +538,8 @@ export async function importMarketplacePlaybook(
 	const localManifest = await readLocalManifest(app);
 	const manifest = mergeManifests(officialManifest, localManifest);
 
+	// Resolved first, so an id that names no playbooks file imports nothing.
+	const playbooksFile = playbooksFilePath(app.getPath('userData'), sessionId);
 	const marketplacePlaybook = manifest.playbooks.find((p) => p.id === playbookId);
 	if (!marketplacePlaybook) {
 		throw new MarketplaceImportError(`Playbook not found: ${playbookId}`);
@@ -692,12 +695,10 @@ export async function importMarketplacePlaybook(
 		}),
 	};
 
-	const playbooksDir = path.join(app.getPath('userData'), 'playbooks');
-	await fs.mkdir(playbooksDir, { recursive: true });
-	const playbooksFilePath = path.join(playbooksDir, `${sessionId}.json`);
+	await fs.mkdir(path.dirname(playbooksFile), { recursive: true });
 	let playbooks: any[] = [];
 	try {
-		const content = await fs.readFile(playbooksFilePath, 'utf-8');
+		const content = await fs.readFile(playbooksFile, 'utf-8');
 		const data = JSON.parse(content);
 		playbooks = Array.isArray(data.playbooks) ? data.playbooks : [];
 	} catch (error) {
@@ -714,7 +715,7 @@ export async function importMarketplacePlaybook(
 		}
 	}
 	playbooks.push(newPlaybook);
-	await fs.writeFile(playbooksFilePath, JSON.stringify({ playbooks }, null, 2), 'utf-8');
+	await fs.writeFile(playbooksFile, JSON.stringify({ playbooks }, null, 2), 'utf-8');
 
 	logger.info(
 		`Successfully imported playbook "${marketplacePlaybook.title}" with ${importedDocs.length} documents and ${importedAssets.length} assets`,

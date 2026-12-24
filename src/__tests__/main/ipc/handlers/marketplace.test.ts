@@ -579,6 +579,57 @@ describe('marketplace IPC handlers', () => {
 			]);
 		});
 
+		it('writes nothing for an agent id that is not one file name', async () => {
+			vi.mocked(fs.readFile).mockResolvedValueOnce(
+				JSON.stringify({ fetchedAt: Date.now(), manifest: sampleManifest })
+			);
+			mockFetch.mockResolvedValue({ ok: true, text: () => Promise.resolve('# Doc') });
+			const result = await handlers.get('marketplace:importPlaybook')!(
+				{} as any,
+				'test-playbook-1',
+				'My Test Playbook',
+				'/autorun/folder',
+				'../maestro-settings'
+			);
+			expect(result).toMatchObject({ success: false });
+			expect(fs.writeFile).not.toHaveBeenCalled();
+		});
+
+		it('keeps every file the manifest names inside the import folder', async () => {
+			const manifest: MarketplaceManifest = {
+				...sampleManifest,
+				playbooks: [
+					{
+						...sampleManifest.playbooks[0],
+						documents: [
+							{ filename: '../../outside', resetOnCompletion: false },
+							{ filename: 'phase-1', resetOnCompletion: false },
+						],
+						assets: ['../../../outside.sh', 'ok.txt'],
+					},
+				],
+			};
+			vi.mocked(fs.readFile)
+				.mockResolvedValueOnce(JSON.stringify({ fetchedAt: Date.now(), manifest }))
+				.mockRejectedValue({ code: 'ENOENT' });
+			mockFetch.mockResolvedValue({
+				ok: true,
+				text: () => Promise.resolve('# Doc'),
+				arrayBuffer: () => Promise.resolve(new ArrayBuffer(1)),
+			});
+			const result = await handlers.get('marketplace:importPlaybook')!(
+				{} as any,
+				'test-playbook-1',
+				'My Test Playbook',
+				'/autorun/folder',
+				'session-123'
+			);
+			expect(result.importedDocs).toEqual(['phase-1']);
+			expect(result.importedAssets).toEqual(['ok.txt']);
+			const written = vi.mocked(fs.writeFile).mock.calls.map(([file]) => String(file));
+			expect(written.some((file) => file.includes('outside'))).toBe(false);
+		});
+
 		// Regression (MAESTRO-QB): four official playbooks list their document as
 		// `Agent-Prompt.md`, extension included. The import appended another `.md`,
 		// fetched `Agent-Prompt.md.md`, got a 404, and failed the whole import.

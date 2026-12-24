@@ -3,6 +3,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import crypto from 'crypto';
 import { createWriteStream } from 'fs';
+import { playbooksFilePath } from '../../../shared/playbookFile';
 import { readZipArchive } from '../../utils/zip-archive';
 import { logger } from '../../utils/logger';
 import { createIpcHandler, createHandlerOpts } from '../../utils/ipcHandler';
@@ -25,8 +26,7 @@ export interface PlaybooksHandlerDependencies {
  * Get path to playbooks file for a session
  */
 function getPlaybooksFilePath(app: App, sessionId: string): string {
-	const userDataPath = app.getPath('userData');
-	return path.join(userDataPath, 'playbooks', `${sessionId}.json`);
+	return playbooksFilePath(app.getPath('userData'), sessionId);
 }
 
 /**

@@ -694,4 +694,28 @@ describe('playbooks IPC handlers', () => {
 			expect(fs.mkdir).toHaveBeenCalledWith('/autorun/path', { recursive: true });
 		});
 	});
+
+	describe('an agent id that is not one file name', () => {
+		const outside = ['../maestro-settings', '../../x', 'a/b', 'a\\b', '/etc/x', 'a\0'];
+
+		it.each(outside)('never reads, writes or deletes for %j', async (id) => {
+			vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify({ playbooks: [{ id: 'p1' }] }));
+			vi.mocked(fs.writeFile).mockResolvedValue(undefined);
+			vi.mocked(fs.unlink).mockResolvedValue(undefined);
+			const input = { name: 'x', documents: [], loopEnabled: false, prompt: '' };
+			for (const [channel, ...args] of [
+				['playbooks:list'],
+				['playbooks:create', input],
+				['playbooks:update', 'p1', { name: 'y' }],
+				['playbooks:delete', 'p1'],
+				['playbooks:deleteAll'],
+			] as Array<[string, ...unknown[]]>) {
+				const result = await handlers.get(channel)!({} as any, id, ...args);
+				expect(result).toMatchObject({ success: false });
+			}
+			expect(fs.readFile).not.toHaveBeenCalled();
+			expect(fs.writeFile).not.toHaveBeenCalled();
+			expect(fs.unlink).not.toHaveBeenCalled();
+		});
+	});
 });
