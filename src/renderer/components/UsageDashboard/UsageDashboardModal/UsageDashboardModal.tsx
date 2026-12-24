@@ -317,7 +317,7 @@ export function UsageDashboardModal({
 						className="px-4 py-2 rounded text-sm"
 						style={{
 							backgroundColor: theme.colors.accent,
-							color: theme.colors.bgMain,
+							color: theme.colors.accentForeground,
 						}}
 					>
 						Retry

@@ -381,7 +381,7 @@ export function RuleEditor({ theme, rule, onCancel, onSave }: RuleEditorProps) {
 						className="px-3 py-1.5 text-sm rounded-md transition-colors"
 						style={{
 							backgroundColor: validationError ? theme.colors.border : theme.colors.accent,
-							color: validationError ? theme.colors.textDim : theme.colors.bgMain,
+							color: validationError ? theme.colors.textDim : theme.colors.accentForeground,
 							cursor: validationError ? 'not-allowed' : 'pointer',
 						}}
 					>

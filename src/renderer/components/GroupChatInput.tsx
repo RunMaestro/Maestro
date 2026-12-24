@@ -519,7 +519,10 @@ export const GroupChatInput = React.memo(function GroupChatInput({
 								type="button"
 								onClick={onResumeQueue}
 								className="shrink-0 px-2 py-0.5 rounded text-2xs font-bold"
-								style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+								style={{
+									backgroundColor: theme.colors.accent,
+									color: theme.colors.accentForeground,
+								}}
 							>
 								Resume
 							</button>

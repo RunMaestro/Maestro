@@ -347,7 +347,10 @@ export function MoveToHostModal({
 								onClick={handleMove}
 								disabled={!planReady || lifting}
 								className="flex items-center gap-2 px-3 py-1.5 rounded text-xs font-medium transition-colors disabled:opacity-50"
-								style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+								style={{
+									backgroundColor: theme.colors.accent,
+									color: theme.colors.accentForeground,
+								}}
 							>
 								{lifting ? (
 									<Spinner size={14} />
@@ -364,7 +367,10 @@ export function MoveToHostModal({
 								onClick={() => void handleSetUp({ ...setupOptions, ...retry?.options })}
 								disabled={sshStatus === null || settingUp}
 								className="flex items-center gap-2 px-3 py-1.5 rounded text-xs font-medium transition-colors disabled:opacity-50"
-								style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+								style={{
+									backgroundColor: theme.colors.accent,
+									color: theme.colors.accentForeground,
+								}}
 								data-testid="move-to-host-setup"
 							>
 								{settingUp ? <Spinner size={14} /> : <Download className="w-3.5 h-3.5" />}

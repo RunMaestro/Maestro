@@ -287,7 +287,7 @@ export function BackupTab({ theme }: BackupTabProps) {
 						className="flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-colors disabled:opacity-50"
 						style={{
 							backgroundColor: theme.colors.accent,
-							color: theme.colors.bgMain,
+							color: theme.colors.accentForeground,
 						}}
 					>
 						{creating ? <Spinner size={16} decorative /> : <Plus className="w-4 h-4" />}

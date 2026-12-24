@@ -152,7 +152,7 @@ export function AgentExportModal({
 						onClick={handleExport}
 						disabled={busy}
 						className="flex items-center gap-2 px-3 py-1.5 rounded text-xs font-medium transition-colors disabled:opacity-50"
-						style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+						style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
 					>
 						{busy ? <Spinner size={14} /> : <PackageOpen className="w-3.5 h-3.5" />}
 						{busy ? 'Exporting…' : done ? 'Export Again…' : 'Export…'}

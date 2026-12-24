@@ -470,7 +470,7 @@ export const QuotaRefreshControls = memo(function QuotaRefreshControls({
 				disabled={isBusy}
 				className="relative flex items-center justify-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-colors disabled:cursor-not-allowed overflow-hidden"
 				style={{
-					color: isBusy ? theme.colors.bgMain : theme.colors.accent,
+					color: isBusy ? theme.colors.accentForeground : theme.colors.accent,
 					backgroundColor: isBusy ? theme.colors.accent : `${theme.colors.accent}15`,
 					border: `1px solid ${theme.colors.accent}40`,
 					// Floor just wide enough for the wider "Sampling..." state so the
@@ -573,7 +573,7 @@ export const QuotaShowAllToggle = memo(function QuotaShowAllToggle({
 			onClick={onToggle}
 			className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-colors"
 			style={{
-				color: revealing ? theme.colors.bgMain : theme.colors.textDim,
+				color: revealing ? theme.colors.accentForeground : theme.colors.textDim,
 				backgroundColor: revealing ? theme.colors.accent : `${theme.colors.border}55`,
 				border: `1px solid ${revealing ? `${theme.colors.accent}40` : theme.colors.border}`,
 			}}

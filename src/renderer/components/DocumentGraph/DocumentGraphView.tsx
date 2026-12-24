@@ -2257,7 +2257,10 @@ export function DocumentGraphView({
 										selectedNode.connectionCount > 0 && (
 											<span
 												className="px-2 py-0.5 rounded text-xs"
-												style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+												style={{
+													backgroundColor: theme.colors.accent,
+													color: theme.colors.accentForeground,
+												}}
 											>
 												{selectedNode.connectionCount} connection
 												{selectedNode.connectionCount !== 1 ? 's' : ''}
@@ -2344,7 +2347,7 @@ export function DocumentGraphView({
 								className="px-4 py-2 rounded text-sm"
 								style={{
 									backgroundColor: theme.colors.accent,
-									color: theme.colors.bgMain,
+									color: theme.colors.accentForeground,
 								}}
 							>
 								Retry
@@ -2631,7 +2634,7 @@ export function DocumentGraphView({
 								className="flex items-center gap-1 px-2 py-1 rounded text-xs transition-colors"
 								style={{
 									backgroundColor: theme.colors.accent,
-									color: theme.colors.bgMain,
+									color: theme.colors.accentForeground,
 									opacity: loadingMore ? 0.7 : 1,
 									cursor: loadingMore ? 'wait' : 'pointer',
 								}}
