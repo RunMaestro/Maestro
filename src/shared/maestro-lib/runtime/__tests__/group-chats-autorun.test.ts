@@ -25,7 +25,7 @@ import { createSleepTracker } from '../../../sleepTracking';
 import type { AgentRecord } from '../../store/records';
 import { createBackgroundTurns } from '../background-turns';
 import { createRuntimeGroupChats, type RuntimeGroupChats } from '../group-chats';
-import { createProcessRegistry } from '../processes';
+import { createProcessRegistry, type ProcessRegistry } from '../processes';
 
 const BUNDLED_PROMPTS = path.resolve(__dirname, '../../../../prompts');
 
@@ -53,6 +53,7 @@ describe('a participant’s !autorun in a headless chat', () => {
 	let folder: string;
 	let bus: EventBus;
 	let chats: RuntimeGroupChats;
+	let registry: ProcessRegistry;
 	let provider: FakeGroupChatProvider;
 	let launches: Array<{ agentId: string; files: string[] }>;
 	let stops: string[];
@@ -107,7 +108,7 @@ describe('a participant’s !autorun in a headless chat', () => {
 		);
 
 		const paths = resolveMaestroPaths({ env: { MAESTRO_USER_DATA: dir } });
-		const registry = createProcessRegistry({ waitMs: 2_000 });
+		registry = createProcessRegistry({ waitMs: 2_000 });
 		const tracker = createSleepTracker();
 		const metrics = createGroupChatTurnMetrics({
 			spans: { begin: tracker.beginSpan, elapsedMs: tracker.elapsedMs },
@@ -150,7 +151,10 @@ describe('a participant’s !autorun in a headless chat', () => {
 		});
 	});
 	afterEach(async () => {
+		// The order the host shuts down in. A room goes idle before its last turn has written its
+		// history entry; the registry holds that turn until it has.
 		await chats.stopAll();
+		await registry.stopAll();
 		await chats.drain();
 		fs.rmSync(dir, { recursive: true, force: true });
 	});
