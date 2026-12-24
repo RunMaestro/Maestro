@@ -1683,9 +1683,14 @@ const ANTIGRAVITY_ERROR_PATTERNS: AgentErrorPatterns = {
 		},
 		{
 			// agy 1.6. RESOURCE_EXHAUSTED comes first only when the server sent a status. The
-			// message keeps "quota reached", which is what schedules the automatic retry.
-			pattern: /(?:^|:\s*)(?:individual|third-party|model) quota reached/im,
-			message: 'Antigravity quota reached. Wait for the quota to reset and try again.',
+			// message keeps "quota reached", which is what schedules the automatic retry, and the
+			// reset time, which that retry reads.
+			pattern:
+				/(?:^|:\s*)(?:individual|third-party|model) quota reached(?:.*?\bresets in ((?:\d+[dhms]\s*)+))?/im,
+			message: (match) =>
+				match[1]
+					? `Antigravity quota reached. Resets in ${match[1].trim()}.`
+					: 'Antigravity quota reached. Wait for the quota to reset and try again.',
 			recoverable: true,
 		},
 	],

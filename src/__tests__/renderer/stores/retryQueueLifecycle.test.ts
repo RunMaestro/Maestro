@@ -32,8 +32,13 @@ import {
 	exitQueueHoldContext,
 } from '../../../renderer/hooks/agent/internal/helpers/exitDequeue';
 import { queueItemHeld } from '../../../renderer/utils/queueHolds';
-import { TOKEN_EXHAUSTION_POLL_BASE_MS } from '../../../shared/retryClassification';
-import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import {
+	RESET_TIME_BUFFER_MS,
+	TOKEN_EXHAUSTION_POLL_BASE_MS,
+} from '../../../shared/retryClassification';
+import { getErrorPatterns, matchErrorPattern } from '../../../shared/agentErrorPatterns';
+import { updateSessionWith, useSessionStore } from '../../../renderer/stores/sessionStore';
+import { settleTabThinkingState } from '../../../renderer/utils/tabHelpers';
 import { useAgentStore, type ProcessQueuedItemDeps } from '../../../renderer/stores/agentStore';
 import { takeNextRunnableQueueItem } from '../../../renderer/utils/executionQueue';
 import { createMockSession } from '../../helpers/mockSession';
@@ -213,6 +218,70 @@ describe('queued messages across a quota outage', () => {
 		expect(
 			session().executionQueue.find((item) => item.id === 'q0')?.dispatchRecoveryGeneration
 		).toBe(2);
+	});
+});
+
+describe('an Antigravity quota outage, from the message agy prints', () => {
+	const FIRST_NOTICE_AT = Date.UTC(2026, 11, 24, 6, 53, 24);
+	const RESET_AT = Date.UTC(2026, 11, 24, 9, 44, 25);
+
+	/** The error the app raises for agy's notice while `leftMs` of the wait remain. */
+	function agyQuotaError(leftMs: number): AgentError {
+		const seconds = Math.round(leftMs / 1000);
+		const parts = [
+			[Math.floor(seconds / 3600), 'h'],
+			[Math.floor(seconds / 60) % 60, 'm'],
+			[seconds % 60, 's'],
+		] as const;
+		const left = parts.flatMap(([value, unit]) => (value > 0 ? [`${value}${unit}`] : [])).join('');
+		const match = matchErrorPattern(
+			getErrorPatterns('antigravity'),
+			`Individual quota reached. Please upgrade your subscription to increase your limits. Resets in ${left}.`
+		);
+		return { ...match!, timestamp: Date.now(), agentId: 'antigravity' };
+	}
+
+	it('sends again just after the reset, survives another refusal there, then drains the queue', async () => {
+		vi.setSystemTime(FIRST_NOTICE_AT);
+		setQueue([queuedItem('q1', 'first'), queuedItem('q2', 'second')]);
+		void useAgentStore.getState().processQueuedItem(SESSION, queuedItem('q0', 'running'), deps);
+		await vi.advanceTimersByTimeAsync(0);
+
+		const refuse = (leftMs: number): number => {
+			expect(scheduleRetryForError(SESSION, TAB, agyQuotaError(leftMs))).toBe(true);
+			updateSessionWith(SESSION, (s) => settleTabThinkingState(s, TAB));
+			expect(simulateExit()).toBeNull();
+			return getRetryEntry(SESSION, TAB)!.nextRetryAt;
+		};
+		const sendAt = async (time: number) => {
+			const sent = dispatched.length;
+			await vi.advanceTimersByTimeAsync(time - Date.now());
+			expect(dispatched).toHaveLength(sent + 1);
+		};
+
+		// Every probe before the reset is refused with the time that is left.
+		let next = refuse(RESET_AT - Date.now());
+		while (next < RESET_AT) {
+			await sendAt(next);
+			next = refuse(RESET_AT - Date.now());
+		}
+		expect(next).toBe(RESET_AT + RESET_TIME_BUFFER_MS);
+
+		// The send at the reset meets the same message, with four more minutes to go.
+		await sendAt(next);
+		const secondReset = Date.now() + (4 * 60 + 9) * 1000;
+		next = refuse(secondReset - Date.now());
+		expect(next).toBe(secondReset + RESET_TIME_BUFFER_MS);
+		expect(session().executionQueue.map((i) => i.id)).toEqual(['q0', 'q1', 'q2']);
+		expect(dispatched.every((text) => text === 'running')).toBe(true);
+
+		// That one goes through, and its exits release the waiting messages in order.
+		await sendAt(next);
+		expect(getRetryEntry(SESSION, TAB)?.status).toBe('in-flight');
+		expect(simulateExit()?.id).toBe('q1');
+		expect(simulateExit()?.id).toBe('q2');
+		expect(session().executionQueue).toHaveLength(0);
+		expect(hasPendingRetry(SESSION, TAB)).toBe(false);
 	});
 });
 

@@ -465,7 +465,7 @@ export function sessionCollisionDelayMs(attempt: number): number {
  * Absolute epoch-ms timestamp to wait until for a token-exhaustion retry.
  *
  * Best-effort, in descending order of confidence: a structured retry/reset hint
- * on `parsedJson`, a `retry after N seconds/minutes` phrase, the legacy
+ * on `parsedJson`, a `retry after N seconds/minutes` or `Resets in 2h51m1s` phrase, the legacy
  * `usage limit reached|<epoch>` marker, then a wall-clock reset that names its
  * own IANA timezone ("resets 11:40am (America/Chicago)").
  *
@@ -664,7 +664,25 @@ function parseRetryAfterFromMessage(message: string, now: number): number | unde
 	const hours = /(?:retry after|try again in|wait)\s+(\d+)\s*(?:h|hr|hrs|hours?)\b/i.exec(message);
 	if (hours) return now + Number(hours[1]) * 60 * 60 * 1000;
 
-	return undefined;
+	return parseResetsInFromMessage(message, now);
+}
+
+const DURATION_UNIT_MS: Record<string, number> = {
+	d: 24 * 60 * 60 * 1000,
+	h: 60 * 60 * 1000,
+	m: 60 * 1000,
+	s: 1000,
+};
+
+/** Parse "Resets in 2h51m1s", as Antigravity says it. Zero left names no future reset. */
+function parseResetsInFromMessage(message: string, now: number): number | undefined {
+	const duration = /\bresets?\s+in\s+((?:\d+\s*[dhms]\s*)+)(?![a-z0-9])/i.exec(message)?.[1];
+	if (!duration) return undefined;
+	let total = 0;
+	for (const [, value, unit] of duration.matchAll(/(\d+)\s*([dhms])/gi)) {
+		total += Number(value) * DURATION_UNIT_MS[unit.toLowerCase()];
+	}
+	return total > 0 ? now + total : undefined;
 }
 
 /**

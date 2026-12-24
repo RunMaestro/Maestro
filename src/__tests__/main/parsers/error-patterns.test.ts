@@ -1594,6 +1594,20 @@ describe('Grok canonical error boundary', () => {
 		expect(matchErrorPattern(getErrorPatterns('antigravity'), message)?.type).toBe(type);
 	});
 
+	it('keeps the reset time agy names, which the automatic retry waits for', () => {
+		const message = (text: string) =>
+			matchErrorPattern(getErrorPatterns('antigravity'), text)?.message;
+
+		expect(
+			message(
+				'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h51m1s. (response may be truncated)'
+			)
+		).toBe('Antigravity quota reached. Resets in 2h51m1s.');
+		expect(message('Individual quota reached.')).toBe(
+			'Antigravity quota reached. Wait for the quota to reset and try again.'
+		);
+	});
+
 	it.each(['claude-code', 'codex', 'antigravity'])(
 		'preserves %s auth and throttle classification',
 		(agentId) => {
