@@ -216,6 +216,28 @@ describe('useAgentSessionIdListener', () => {
 		expect(useSessionStore.getState().sessions[0].aiTabs[0].agentSessionId).toBe('old-id');
 	});
 
+	it.each(['codex', 'claude-code'] as const)(
+		'gives a %s id that arrives after the tab closed to the closed tab',
+		async (toolType) => {
+			const session = createMockSession({
+				id: 'sess-1',
+				toolType,
+				agentSessionId: 'open-tab-id',
+				aiTabs: [createMockAITab({ id: 'open', agentSessionId: 'open-tab-id' })],
+				activeTabId: 'open',
+				orphanedThinkingTabs: [createMockAITab({ id: 'closed', agentSessionId: null })],
+			});
+			useSessionStore.setState({ sessions: [session] });
+			renderHook(() => useAgentSessionIdListener({ batchedUpdater: makeBatched() }));
+
+			await handler!('sess-1-ai-closed', 'closed-tab-id');
+
+			const updated = useSessionStore.getState().sessions[0];
+			expect(updated.orphanedThinkingTabs?.[0].agentSessionId).toBe('closed-tab-id');
+			expect(updated.aiTabs[0].agentSessionId).toBe('open-tab-id');
+		}
+	);
+
 	it('ignores batch session ids', async () => {
 		const session = createMockSession({ id: 'sess-1' });
 		useSessionStore.setState({ sessions: [session] } as any);
