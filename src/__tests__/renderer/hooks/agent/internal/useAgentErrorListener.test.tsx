@@ -123,7 +123,7 @@ describe('useAgentErrorListener', () => {
 	it('opens the agentError modal and stamps session error state', () => {
 		const tab = createMockAITab({ id: 'tab-1' });
 		const session = createMockSession({ id: 'sess-1', aiTabs: [tab], activeTabId: 'tab-1' });
-		useSessionStore.setState({ sessions: [session] } as any);
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id } as any);
 
 		renderHook(() => useAgentErrorListener(makeDeps()));
 		handler!('sess-1-ai-tab-1', { ...baseError, type: 'agent_crashed' });
@@ -138,6 +138,30 @@ describe('useAgentErrorListener', () => {
 		expect(agentErrorEntry).toBeDefined();
 		expect(agentErrorEntry?.data).toEqual({ sessionId: 'sess-1' });
 	});
+
+	it('tells about a background agent with a toast and leaves the view alone', () => {
+		useNotificationStore.setState({ toasts: [] });
+		const tab = createMockAITab({ id: 'tab-1' });
+		const background = createMockSession({ id: 'sess-bg', aiTabs: [tab], activeTabId: 'tab-1' });
+		const onScreen = createMockSession({ id: 'sess-front' });
+		useSessionStore.setState({
+			sessions: [onScreen, background],
+			activeSessionId: onScreen.id,
+		} as any);
+
+		renderHook(() => useAgentErrorListener(makeDeps()));
+		handler!('sess-bg-ai-tab-1', { ...baseError, type: 'agent_crashed' });
+
+		expect(useModalStore.getState().modals.get('agentError')?.open ?? false).toBe(false);
+		expect(useNotificationStore.getState().toasts).toEqual([
+			expect.objectContaining({ type: 'error', sessionId: 'sess-bg', tabId: 'tab-1' }),
+		]);
+		// The error itself still lands on the agent and its tab.
+		const updated = useSessionStore.getState().sessions.find((s) => s.id === 'sess-bg')!;
+		expect(updated.state).toBe('error');
+		expect(updated.aiTabs[0].agentError?.type).toBe('agent_crashed');
+	});
+
 	it('renders remote errors without scheduling a second host retry', () => {
 		const remote = vi.spyOn(runtimeContext, 'isWebDesktop').mockReturnValue(true);
 		const tab = createMockAITab({ id: 'remote-tab' });
@@ -338,7 +362,7 @@ describe('useAgentErrorListener', () => {
 				activeTabId: activeTab.id,
 				contextUsage: 37,
 			});
-			useSessionStore.setState({ sessions: [session] });
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
 			seedSnapshot(session.id, tab.id);
 			const deps = makeDeps();
 			const error = {
@@ -860,7 +884,7 @@ describe('useAgentErrorListener', () => {
 	it('falls back to the error modal when there is no prompt to resend', () => {
 		const tab = createMockAITab({ id: 'tab-2' });
 		const session = createMockSession({ id: 'sess-2', aiTabs: [tab], activeTabId: 'tab-2' });
-		useSessionStore.setState({ sessions: [session] } as any);
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id } as any);
 		// No seedSnapshot → nothing captured → cannot auto-retry.
 
 		renderHook(() => useAgentErrorListener(makeDeps()));
@@ -981,7 +1005,7 @@ describe('useAgentErrorListener', () => {
 			aiTabs: [tab],
 			activeTabId: 'tab-1',
 		});
-		useSessionStore.setState({ sessions: [session] } as any);
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id } as any);
 		seedSnapshot('sess-1', 'tab-1');
 
 		renderHook(() => useAgentErrorListener(makeDeps()));
@@ -1151,7 +1175,7 @@ describe('useAgentErrorListener', () => {
 				aiTabs: [tab],
 				activeTabId: 'tab-1',
 			});
-			useSessionStore.setState({ sessions: [session] } as any);
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id } as any);
 			noteDispatch(
 				id,
 				{ id: `turn-${id}`, timestamp: 1, tabId: 'tab-1', type: 'message', text: PROMPT },
@@ -1290,7 +1314,7 @@ describe('useAgentErrorListener - SSH transport errors', () => {
 	function seedSshSession() {
 		const tab = createMockAITab({ id: 'tab-1' });
 		const session = createMockSession({ id: 'sess-ssh', aiTabs: [tab], activeTabId: 'tab-1' });
-		useSessionStore.setState({ sessions: [session] } as any);
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id } as any);
 	}
 
 	function mockReachability(reachable: boolean) {

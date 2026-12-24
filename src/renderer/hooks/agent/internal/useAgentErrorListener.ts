@@ -654,6 +654,23 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 					});
 					if (opened && providerKey) openModal('reauth', { providerKey });
 				} else if (!batchHandlesErrorUi) {
+					// The dialog blocks the whole window, so only the agent on screen may
+					// raise it. An agent in the background says it with a toast that jumps
+					// there; its Left Bar badge and the error in its tab stay either way. A
+					// synthetic id (tab naming) has no agent to show or to jump to.
+					const showAgentError = () => {
+						if (useSessionStore.getState().activeSessionId === actualSessionId) {
+							openModal('agentError', { sessionId: actualSessionId });
+						} else if (ownsSideEffects && erroredSession) {
+							notifyToast({
+								type: 'error',
+								title: getErrorTitleForType(agentError.type),
+								message: inlineErrorText(agentError.message),
+								sessionId: actualSessionId,
+								tabId: tabIdFromSession,
+							});
+						}
+					};
 					if (isSshTransportError(agentError)) {
 						// ssh could not reach the host. When the remote is confirmed down,
 						// the one SSH outage dialog speaks for every agent on it; a
@@ -664,10 +681,10 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 							// A live turn died on it: show the outage even if the user
 							// is looking at another agent.
 							if (down) useSshOutageStore.getState().surface(remoteId);
-							else openModal('agentError', { sessionId: actualSessionId });
+							else showAgentError();
 						});
 					} else {
-						openModal('agentError', { sessionId: actualSessionId });
+						showAgentError();
 					}
 				}
 			}
