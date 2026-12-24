@@ -947,8 +947,8 @@ export class StatsDB {
 	}
 
 	/**
-	 * Remove stale WAL and SHM sidecar files for a database path.
-	 * These can cause false corruption detection when left over from crashes.
+	 * Remove stale WAL and SHM sidecar files of a BACKUP, which is a complete file
+	 * on its own. Never for the live database, whose WAL can hold committed rows.
 	 */
 	private removeStaleWalFiles(dbFilePath: string): void {
 		const walPath = `${dbFilePath}-wal`;
@@ -979,13 +979,11 @@ export class StatsDB {
 	/**
 	 * Attempt to open and validate a database, handling corruption if detected.
 	 *
-	 * Removes stale WAL/SHM sidecar files before opening to prevent false
-	 * corruption detection caused by leftover files from previous crashes.
+	 * A WAL left by a crash stays where it is: it can hold rows that were committed
+	 * and never checkpointed, and SQLite replays it on open (a torn tail is skipped
+	 * by its checksums).
 	 */
 	private openWithCorruptionHandling(): Database.Database | null {
-		// Remove stale WAL/SHM files that may cause false corruption detection
-		this.removeStaleWalFiles(this.dbPath);
-
 		let db: Database.Database | null = null;
 		try {
 			db = new Database(this.dbPath);
