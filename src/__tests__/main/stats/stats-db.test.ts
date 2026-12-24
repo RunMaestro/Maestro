@@ -227,7 +227,7 @@ describe('StatsDB class (mocked)', () => {
 
 		it('should return false from hasPendingMigrations() when up to date', async () => {
 			mockDb.pragma.mockImplementation((sql: string) => {
-				if (sql === 'user_version') return [{ user_version: 25 }];
+				if (sql === 'user_version') return [{ user_version: 26 }];
 				return undefined;
 			});
 
@@ -243,7 +243,7 @@ describe('StatsDB class (mocked)', () => {
 			// by checking current version < target version
 
 			// Simulate a database that's already at the target version
-			let currentVersion = 25;
+			let currentVersion = 26;
 			mockDb.pragma.mockImplementation((sql: string) => {
 				if (sql === 'user_version') return [{ user_version: currentVersion }];
 				// Handle version updates from migration
