@@ -29,6 +29,9 @@ export function createMockMaestro() {
 		autoDrive: {
 			evaluate: vi.fn().mockResolvedValue({ action: 'off' }),
 			release: vi.fn(),
+			getFilter: vi.fn().mockResolvedValue({ writing: false }),
+			writeFilter: vi.fn().mockResolvedValue(undefined),
+			onFilterChanged: vi.fn(() => () => {}),
 		},
 		// No reply declines anything unless a test says so.
 		refusalCheck: {

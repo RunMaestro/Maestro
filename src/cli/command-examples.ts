@@ -207,6 +207,10 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'group-chat edit': [
 		'maestro-cli group-chat edit <chat> --item <queued-id> "Also cover the Windows path"',
 	],
+	'auto-drive filter': [
+		'maestro-cli auto-drive filter --agent <agent-id>',
+		'maestro-cli auto-drive filter --agent <agent-id> --regenerate',
+	],
 	'steer-auto-run send': [
 		'maestro-cli steer-auto-run send "Keep the public API unchanged" --agent <agent-id>',
 	],

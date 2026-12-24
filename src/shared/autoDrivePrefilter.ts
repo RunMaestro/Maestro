@@ -14,6 +14,16 @@
  * - `standing`: the instructions act on finished work too ("when you are done,
  *   run the tests"), so no reply can be skipped.
  * - `finished`: the reply reports finished work and nothing in it waits. Skip.
+ *
+ * An agent's own filter (`autoDriveFilter.ts`), written by a model from its
+ * instructions, adds one class and takes one away:
+ *
+ * - `named`: the reply holds something these instructions are about. Read it.
+ * - `standing` is a guess, from a word list, that the instructions act on
+ *   finished work. The filter says which finished work, so it replaces the guess.
+ *
+ * The built-in signals stay underneath it. A generated filter can send a waiting
+ * or an unclear reply nowhere but to the model.
  */
 
 import { patternIds, scanReply, type ReplyPattern } from './replyPrefilter';
@@ -72,7 +82,10 @@ export const AUTO_DRIVE_FINISHED_PATTERNS: readonly ReplyPattern[] = [
 const STANDING_INSTRUCTIONS =
 	/\b(?:finish\w*|done|complet\w*|every|each|always|whenever|when|after|once|until|then|next|continue|keep (?:going|working)|commit|push|test(?:s|ing)?|review|report|summar\w*)\b/i;
 
-export type AutoDriveReplyClass = 'waiting' | 'unclear' | 'standing' | 'finished';
+export type AutoDriveReplyClass = 'waiting' | 'named' | 'unclear' | 'standing' | 'finished';
+
+/** Goes before the id of a pattern from the agent's own filter, in the log. */
+const OWN_PATTERN_PREFIX = 'own:';
 
 export interface AutoDrivePrefilter {
 	/** Only `finished` is skipped. */
@@ -91,15 +104,47 @@ function outcomeOf(reply: string): string {
 	return [paragraphs[0], ...paragraphs.slice(-CLOSING_PARAGRAPHS)].join('\n\n');
 }
 
-/** Sort one finished turn. */
-export function prefilterAutoDriveReply(reply: string, instructions: string): AutoDrivePrefilter {
+/** Replies that say the work is done and nothing about what the work was. */
+const BARE_FINISHED_REPLIES = [
+	'Done.',
+	'All done.',
+	'It is done.',
+	'Finished.',
+	'I am finished.',
+	'The work is complete.',
+	'Completed.',
+	'Everything is finished.',
+];
+
+/**
+ * Whether a filter is about finished work as such ("when you finish, run the
+ * tests"), not about a subject. It shows by catching a bare "Done." No word list
+ * covers that: "Fixed the menu" and "Renamed it" are finished work too.
+ */
+export function coversAllFinishedWork(own: readonly ReplyPattern[]): boolean {
+	return BARE_FINISHED_REPLIES.some((reply) => scanReply(reply, own).length > 0);
+}
+
+/**
+ * Sort one finished turn. `own` is the filter written for these very
+ * instructions; without one the built-in signals decide alone.
+ */
+export function prefilterAutoDriveReply(
+	reply: string,
+	instructions: string,
+	own?: readonly ReplyPattern[]
+): AutoDrivePrefilter {
 	const waiting = patternIds([
 		...scanReply(reply, AUTO_DRIVE_ASKING_PATTERNS),
 		...scanReply(outcomeOf(reply), AUTO_DRIVE_OPEN_PATTERNS),
 	]);
-	if (waiting.length > 0) return { class: 'waiting', patterns: waiting };
+	const named = patternIds(scanReply(reply, own ?? [])).map((id) => OWN_PATTERN_PREFIX + id);
+	if (waiting.length > 0) return { class: 'waiting', patterns: [...waiting, ...named] };
+	if (named.length > 0) return { class: 'named', patterns: named };
 	const finished = patternIds(scanReply(reply, AUTO_DRIVE_FINISHED_PATTERNS));
 	if (finished.length === 0) return { class: 'unclear', patterns: [] };
-	if (STANDING_INSTRUCTIONS.test(instructions)) return { class: 'standing', patterns: finished };
+	if (own ? coversAllFinishedWork(own) : STANDING_INSTRUCTIONS.test(instructions)) {
+		return { class: 'standing', patterns: finished };
+	}
 	return { class: 'finished', patterns: finished };
 }

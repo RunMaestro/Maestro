@@ -178,6 +178,13 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 		category: 'commands',
 	},
 	{
+		id: 'auto-drive-filter',
+		filename: 'auto-drive-filter.md',
+		description:
+			"Auto Drive filter: reads an agent's Auto Drive instructions when they are saved, and writes the word patterns that pick the replies they act on, with test replies, as JSON",
+		category: 'commands',
+	},
+	{
 		id: 'refusal-check',
 		filename: 'refusal-check.md',
 		description:
@@ -646,6 +653,7 @@ export const PROMPT_IDS = {
 	TAB_CLEANUP_LOCAL: 'tab-cleanup-local',
 	SPOKEN_NOTICE_LOCAL: 'spoken-notice-local',
 	AUTO_DRIVE: 'auto-drive',
+	AUTO_DRIVE_FILTER: 'auto-drive-filter',
 	REFUSAL_CHECK: 'refusal-check',
 	DELEGATION_SUMMARY: 'delegation-summary',
 	CUE_GATE_LOCAL: 'cue-gate-local',

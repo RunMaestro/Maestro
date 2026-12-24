@@ -18,9 +18,8 @@ import {
 	type DelegationSummaryResult,
 } from '../../shared/delegationSummary';
 import type { HelperTurnLaunch } from '../../shared/helperTurnLaunch';
-import { extractJsonObject } from '../../shared/jsonUtils';
-import { answerOnProvider, type ProviderAnswerDependencies } from '../local-models/provider-answer';
-import { runLocalTask } from '../local-models/task-router';
+import { answerHelperTask } from '../local-models/helper-answer';
+import type { ProviderAnswerDependencies } from '../local-models/provider-answer';
 import { getPrompt } from '../prompt-manager';
 
 /** Long enough for a cold local model to load and read every report. */
@@ -40,49 +39,33 @@ export async function summarizeDelegations(
 	deps: ProviderAnswerDependencies
 ): Promise<DelegationSummaryResult> {
 	const agentCount = input.agents.length;
-	const system = getPrompt('delegation-summary');
-	const prompt = formatDelegationSummaryInput(input);
-	const readReply = (json: unknown): DelegationSummaryResult => {
-		const prose = parseDelegationSummaryReply(json, agentCount);
-		return prose
-			? { status: 'ok', ...prose }
-			: { status: 'unavailable', reason: 'The model did not give a summary Maestro could read.' };
-	};
-
-	const verdict = await runLocalTask(DELEGATION_SUMMARY_TASK_ID, {
-		system,
-		prompt,
-		maxTokens: DELEGATION_SUMMARY_MAX_TOKENS,
-		contextTokens: DELEGATION_SUMMARY_CONTEXT_TOKENS,
-		jsonSchema: delegationSummaryReplySchema(agentCount),
-		signal: AbortSignal.timeout(DELEGATION_SUMMARY_TIMEOUT_MS),
-		agentId,
-	});
-
-	switch (verdict.status) {
+	const answer = await answerHelperTask(
+		{
+			taskId: DELEGATION_SUMMARY_TASK_ID,
+			system: getPrompt('delegation-summary'),
+			prompt: formatDelegationSummaryInput(input),
+			maxTokens: DELEGATION_SUMMARY_MAX_TOKENS,
+			contextTokens: DELEGATION_SUMMARY_CONTEXT_TOKENS,
+			jsonSchema: delegationSummaryReplySchema(agentCount),
+			timeoutMs: DELEGATION_SUMMARY_TIMEOUT_MS,
+			agentId,
+			launch,
+			launchFeature: DELEGATION_SUMMARY_TASK_ID,
+		},
+		deps
+	);
+	switch (answer.status) {
 		case 'off':
 			return { status: 'off' };
-		case 'use-provider': {
-			const answer = await answerOnProvider(
-				{
-					taskId: DELEGATION_SUMMARY_TASK_ID,
-					prompt: `${system}\n\n${prompt}`,
-					agentId,
-					launch,
-					launchFeature: DELEGATION_SUMMARY_TASK_ID,
-					timeoutMs: DELEGATION_SUMMARY_TIMEOUT_MS,
-				},
-				deps
-			);
-			return answer.ok
-				? readReply(extractJsonObject(answer.response))
-				: { status: 'unavailable', reason: answer.reason };
-		}
-		case 'cancelled':
+		case 'timed-out':
 			return { status: 'unavailable', reason: 'The model took too long to answer.' };
 		case 'unavailable':
-			return { status: 'unavailable', reason: verdict.reason };
-		case 'ok':
-			return readReply(verdict.json ?? extractJsonObject(verdict.text));
+			return { status: 'unavailable', reason: answer.reason };
+		case 'ok': {
+			const prose = parseDelegationSummaryReply(answer.json, agentCount);
+			return prose
+				? { status: 'ok', ...prose }
+				: { status: 'unavailable', reason: 'The model did not give a summary Maestro could read.' };
+		}
 	}
 }

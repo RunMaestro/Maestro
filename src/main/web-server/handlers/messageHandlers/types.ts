@@ -68,6 +68,7 @@ import type {
 	RecallCommandCallback,
 	MessagePinCommandCallback,
 	DeclinedStepCommandCallback,
+	AutoDriveFilterCommandCallback,
 	MessageDeleteCallback,
 	SessionRefreshCallback,
 	TabContextOpCallback,
@@ -218,6 +219,8 @@ export interface MessageHandlerCallbacks {
 	recallCommand: RecallCommandCallback;
 	/** `maestro-cli tab pins` - list, add, remove, rename, and show a tab's message pins. */
 	messagePinCommand: MessagePinCommandCallback;
+	/** `maestro-cli auto-drive filter` - read an agent's reply filter, or have it written again. */
+	autoDriveFilterCommand: AutoDriveFilterCommandCallback;
 	/** `maestro-cli tab refusals` - list, preview, ask for, and dismiss a tab's declined steps. */
 	declinedStepCommand: DeclinedStepCommandCallback;
 	/** A message's Delete: `maestro-cli tab delete-message`, and a Federation client's Delete. */

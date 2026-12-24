@@ -7,9 +7,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const runLocalTask = vi.hoisted(() => vi.fn());
 const groomContext = vi.hoisted(() => vi.fn());
+const filters = vi.hoisted(() => ({ compiled: vi.fn(), write: vi.fn() }));
 
 vi.mock('../../../main/local-models/task-router', () => ({ runLocalTask }));
 vi.mock('../../../main/utils/context-groomer', () => ({ groomContext }));
+vi.mock('../../../main/auto-drive/filter-store', () => ({ getAutoDriveFilters: () => filters }));
 vi.mock('../../../main/prompt-manager', () => ({ getPrompt: (id: string) => `PROMPT:${id}` }));
 vi.mock('../../../main/stores/getters', () => ({
 	getSettingsStore: () => ({ get: (_key: string, fallback?: unknown) => fallback }),
@@ -41,6 +43,8 @@ function deps(available = true): ProviderAnswerDependencies {
 beforeEach(() => {
 	runLocalTask.mockReset();
 	groomContext.mockReset();
+	filters.compiled.mockReset().mockResolvedValue(null);
+	filters.write.mockReset().mockResolvedValue(undefined);
 });
 
 describe('evaluateAutoDrive', () => {
@@ -70,6 +74,27 @@ describe('evaluateAutoDrive', () => {
 			model: 'llama3.2',
 		});
 		expect(groomContext).not.toHaveBeenCalled();
+	});
+
+	it("sorts by the filter written for the agent's instructions, and asks for a missing one", async () => {
+		runLocalTask.mockResolvedValue({ status: 'ok', json: { reason: 'No', send: false } });
+		const settings = { enabled: true, instructions: 'When you open a pull request, say so.' };
+		const finished = { ...REQUEST, settings, turn: { reply: 'Done. The button is blue.' } };
+
+		// None yet: the instructions may act on finished work, so the model reads it.
+		await evaluateAutoDrive(finished, deps());
+		expect(runLocalTask).toHaveBeenCalledTimes(1);
+		expect(filters.write.mock.calls[0][0]).toMatchObject({
+			agentId: 'agent-1',
+			instructions: settings.instructions,
+		});
+
+		filters.compiled.mockResolvedValue({ patterns: [{ id: 'pr', pattern: /\bPR\b/i }] });
+		await expect(evaluateAutoDrive(finished, deps())).resolves.toMatchObject({ action: 'stop' });
+		expect(runLocalTask).toHaveBeenCalledTimes(1);
+		await evaluateAutoDrive({ ...finished, turn: { reply: 'Done. Opened PR #4.' } }, deps());
+		expect(runLocalTask).toHaveBeenCalledTimes(2);
+		expect(filters.write).toHaveBeenCalledTimes(1);
 	});
 
 	it('asks no model about a reply that reports finished work', async () => {

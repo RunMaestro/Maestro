@@ -129,6 +129,7 @@ import { useMainPanelProps, useSessionListProps, useRightPanelProps } from './ho
 import { useAgentListeners } from './hooks/agent/useAgentListeners';
 import { useSshReachability } from './hooks/remote/useSshReachability';
 import { useTokenProxyDefaultSync } from './hooks/localModels/useTokenProxyDefaultSync';
+import { useAutoDriveFilterSync } from './hooks/agent/useAutoDriveFilterSync';
 import { installFeedbackLiveStateHook } from './services/feedbackLiveState';
 import { installAutoRunSnapshotResponder } from './services/debugPackage';
 import { installFeedbackDraftRestartResponder } from './services/autoUpdate';
@@ -1823,6 +1824,7 @@ function MaestroConsoleInner() {
 
 	// Agents that follow the Maestro proxy default move with it, wherever it changed.
 	useTokenProxyDefaultSync();
+	useAutoDriveFilterSync();
 
 	// --- AGENT IPC LISTENERS ---
 	// Extracted hook for all window.maestro.process.onXxx listeners

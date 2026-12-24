@@ -18,6 +18,10 @@ import type {
 	DeclinedStepCommandRequest,
 	DeclinedStepCommandResult,
 } from '../../../shared/declinedStepCommands';
+import type {
+	AutoDriveFilterCommandRequest,
+	AutoDriveFilterCommandResult,
+} from '../../../shared/autoDriveFilterCommand';
 import type { MessageDeleteRequest, MessageDeleteResult } from '../../../shared/messageDeletion';
 import type { NavigateRequest, NavigateResult } from '../../../shared/interfaceNavigation';
 import type { SessionRefreshRequest, SessionRefreshResult } from '../../../shared/sessionRefresh';
@@ -288,6 +292,18 @@ export function createTabRemoteApi() {
 		sendRemoteDeclinedStepCommandResponse: (
 			responseChannel: string,
 			result: DeclinedStepCommandResult
+		): void => {
+			ipcRenderer.send(responseChannel, result);
+		},
+
+		/** Subscribe to `maestro-cli auto-drive filter`. A round trip. */
+		onRemoteAutoDriveFilterCommand: (
+			callback: (request: AutoDriveFilterCommandRequest, responseChannel: string) => void
+		): (() => void) => subscribeIpc('remote:autoDriveFilterCommand', callback),
+
+		sendRemoteAutoDriveFilterCommandResponse: (
+			responseChannel: string,
+			result: AutoDriveFilterCommandResult
 		): void => {
 			ipcRenderer.send(responseChannel, result);
 		},

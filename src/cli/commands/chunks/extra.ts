@@ -54,6 +54,7 @@ export * as statsCmd from '../stats';
 export * as leaderboardCmd from '../leaderboard';
 export * as autoRunCtrlCmd from '../auto-run-control';
 export * as steerAutoRunCmd from '../steer-auto-run';
+export * as autoDriveCmd from '../auto-drive';
 export * as reviewCmd from '../diff-review';
 export * as promptLinkCmd from '../prompt-link';
 export { recallOpen, recallSearch } from '../recall';

@@ -305,6 +305,7 @@ const renameGroup = lazyFn('extra', 'renameGroup');
 const updateGroup = lazyFn('extra', 'updateGroup');
 const autoRunCtrlCmd = lazyNs('extra', 'autoRunCtrlCmd');
 const steerAutoRunCmd = lazyNs('extra', 'steerAutoRunCmd');
+const autoDriveCmd = lazyNs('extra', 'autoDriveCmd');
 const autoRunProgramme = lazyFn('extra', 'autoRunProgramme');
 const achievementCard = lazyFn('extra', 'achievementCard');
 const reviewCmd = lazyNs('extra', 'reviewCmd');
@@ -1737,6 +1738,26 @@ registerGroup(program, 'autorun', 'Read finished Auto Runs', {
 		{ json: 'Output the programme as JSON' },
 	],
 });
+
+// The CLI half of the reply filter under Auto Drive in Edit Agent. The setting
+// itself is `update-agent --auto-drive`.
+registerGroup(
+	program,
+	'auto-drive',
+	'The reply filter an agent writes from its Auto Drive instructions',
+	{
+		filter: [
+			'Show the filter that picks which replies the Auto Drive model reads, or have the agent write it again',
+			{
+				...agentOpt('Agent whose filter to read', { required: true }),
+				'--regenerate':
+					'Have the agent write another; the current one stays in use until the new one passes its tests',
+			},
+			autoDriveCmd.autoDriveFilter,
+			{ json: 'Output the state, the patterns and their test replies as JSON' },
+		],
+	}
+);
 
 // Steering commands - the CLI half of the Thought Stream's Steer Auto Run bar.
 registerGroup(program, 'steer-auto-run', 'Course-correct a running Auto Run without stopping it', {

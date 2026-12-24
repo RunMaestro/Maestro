@@ -1,3 +1,4 @@
+import type { AutoDriveSettings } from '../../shared/autoDrive';
 import type { TranslationReport } from '../../shared/maestro-lib/translation/types';
 // Update agent command - mutate fields on an existing agent in the Maestro
 // desktop app (group assignment, working directory, and SSH execution config).
@@ -434,6 +435,11 @@ function printConfigLines(config: Record<string, unknown>): void {
 			// Off is not "unset", it is every request going to the provider.
 			console.log(
 				`  ${label}: ${formatBackgroundRequestsSpec(value as BackgroundRequests | null)}`
+			);
+		} else if (key === 'autoDrive') {
+			const drive = value as AutoDriveSettings | null;
+			console.log(
+				`  ${label}: ${drive ? `${drive.enabled ? 'on' : 'off'}, "${drive.instructions}"` : 'removed'}`
 			);
 		} else if (key === 'tokenProxyRetrieval') {
 			// Off is not "cleared", it is the model without the retrieve tool.

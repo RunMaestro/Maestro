@@ -11,6 +11,7 @@ import { parseAccountCommandRequest } from '../../../../shared/agentAccountComma
 import { parseSteeringCommandRequest } from '../../../../shared/autoRunSteeringCommands';
 import { parseProgrammeCommandRequest } from '../../../../shared/autoRunProgrammeCommands';
 import { parseAchievementCardCommandRequest } from '../../../../shared/achievementCardCommands';
+import { parseAutoDriveFilterCommandRequest } from '../../../../shared/autoDriveFilterCommand';
 import { parseClosedTabCommandRequest } from '../../../../shared/closedTabCommands';
 import { parseDiffReviewCommandRequest } from '../../../../shared/diffReviewCommands';
 import { parseDraftCommandRequest } from '../../../../shared/draftCommands';
@@ -84,6 +85,17 @@ export const DOMAIN_COMMAND_HANDLERS: Record<string, MessageHandlerFn> = {
 		getSessionId: (request) => request.sessionId,
 		logLine: (request) =>
 			`[Web] Received message_pin_command: action=${request.action}, session=${request.sessionId}, tab=${request.tabId}`,
+	}),
+
+	auto_drive_filter_command: createDomainCommandHandler({
+		resultType: 'auto_drive_filter_command_result',
+		parse: parseAutoDriveFilterCommandRequest,
+		callbackKey: 'autoDriveFilterCommand',
+		notConfiguredError: 'Auto Drive filters are not configured',
+		errorLabel: 'Auto Drive filter',
+		getSessionId: (request) => request.sessionId,
+		logLine: (request) =>
+			`[Web] Received auto_drive_filter_command: action=${request.action}, session=${request.sessionId}`,
 	}),
 
 	declined_step_command: createDomainCommandHandler({

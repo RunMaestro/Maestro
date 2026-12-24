@@ -51,6 +51,10 @@ import type {
 	DeclinedStepCommandRequest,
 	DeclinedStepCommandResult,
 } from '../../shared/declinedStepCommands';
+import type {
+	AutoDriveFilterCommandRequest,
+	AutoDriveFilterCommandResult,
+} from '../../shared/autoDriveFilterCommand';
 import type { TabContextOpRequest, TabContextOpResult } from '../../shared/tabContextOps';
 import type { MessageDeleteRequest, MessageDeleteResult } from '../../shared/messageDeletion';
 import type { SessionRefreshRequest, SessionRefreshResult } from '../../shared/sessionRefresh';
@@ -627,6 +631,13 @@ export type MessagePinCommandCallback = (
 export type DeclinedStepCommandCallback = (
 	request: DeclinedStepCommandRequest
 ) => Promise<DeclinedStepCommandResult>;
+/**
+ * `maestro-cli auto-drive filter`, forwarded to the renderer that owns the
+ * agent. Resolves rather than rejects on a miss.
+ */
+export type AutoDriveFilterCommandCallback = (
+	request: AutoDriveFilterCommandRequest
+) => Promise<AutoDriveFilterCommandResult>;
 /**
  * A message's Delete (`delete_message`), forwarded to the renderer that owns the agent, which runs
  * the same delete as the message's Delete button. Resolves rather than rejects on a miss.

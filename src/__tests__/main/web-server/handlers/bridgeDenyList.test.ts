@@ -87,6 +87,8 @@ describe('remote method inventory', () => {
 	});
 	it('lets a browser client drop a queued Auto Drive message, but not run its model', () => {
 		expect(isRemoteMethodAllowed('autoDrive:release')).toBe(true);
+		expect(isRemoteMethodAllowed('autoDrive:getFilter')).toBe(true);
+		expect(isRemoteMethodAllowed('autoDrive:writeFilter')).toBe(true);
 		expect(isRemoteMethodAllowed('autoDrive:evaluate')).toBe(false);
 	});
 	it('leaves writing a delegation summary to the desktop that owns the agent', () => {

@@ -1683,6 +1683,7 @@ export function EditAgentModal({
 							onNudgeMessageChange={setNudgeMessage}
 							autoDrive={autoDrive}
 							onAutoDriveChange={setAutoDrive}
+							autoDriveAgent={session}
 							extra={
 								// Voice wake phrase. Renders nothing unless A Cappella is switched on,
 								// and then neither does its badge.

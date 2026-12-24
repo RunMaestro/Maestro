@@ -16,7 +16,8 @@ const METHODS: Record<string, string> = {
 	app: 'getDiagnostics',
 	attachments: 'delete getPath list load save',
 	// Removing a queued Auto Drive message lets go of the callback that waits for it.
-	autoDrive: 'release',
+	// The reply filter is read and rewritten from the browser's Edit Agent too.
+	autoDrive: 'getFilter release writeFilter',
 	autorun:
 		'countTasks createBackup createWorkingCopy deleteBackups deleteFolder deleteImage hasDocuments listDocs listImages readDoc replaceImage restoreBackup saveImage unwatchFolder unwatchStatus watchFolder watchStatus writeDoc',
 	bmad: 'getCommand getMetadata getPrompts refresh resetPrompt savePrompt',

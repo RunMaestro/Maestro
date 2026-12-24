@@ -2238,6 +2238,25 @@ maestro-cli autorun programme --agent <agent-id> --json
 maestro-cli autorun programme <run-id> --output ~/Desktop/programme.png
 ```
 
+## `maestro-cli auto-drive`
+
+The reply filter an agent writes from its Auto Drive instructions
+
+## `maestro-cli auto-drive filter`
+
+Show the filter that picks which replies the Auto Drive model reads, or have the agent write it again
+
+| Option             | Description                                                                                   | Default |
+| ------------------ | --------------------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id>` | Agent whose filter to read                                                                    | -       |
+| `--regenerate`     | Have the agent write another; the current one stays in use until the new one passes its tests | -       |
+| `--json`           | Output the state, the patterns and their test replies as JSON                                 | -       |
+
+```bash
+maestro-cli auto-drive filter --agent <agent-id>
+maestro-cli auto-drive filter --agent <agent-id> --regenerate
+```
+
 ## `maestro-cli steer-auto-run`
 
 Course-correct a running Auto Run without stopping it

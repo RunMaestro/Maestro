@@ -21,19 +21,22 @@ import {
 	resolveLocalModelAssignment,
 } from '../../../shared/local-models/tasks';
 import { useSettingsStore } from '../../stores/settingsStore';
-import type { Theme } from '../../types';
+import type { Session, Theme } from '../../types';
 import { NudgeMessageField } from '../NewInstanceModal/NudgeMessageField';
 import { AssignmentPicker } from '../Settings/tabs/LocalModelsTab/AssignmentPicker';
 import { ToggleSwitch } from '../ui/ToggleSwitch';
+import { AutoDriveFilterView } from './AutoDriveFilterView';
 
 export interface AutoDriveFieldProps {
 	theme: Theme;
 	/** The draft. Saving one with blank instructions stores nothing. */
 	value: AutoDriveSettings;
 	onChange: (value: AutoDriveSettings) => void;
+	/** The agent being edited. Absent on a form for an agent that does not exist yet. */
+	agent?: Session;
 }
 
-export function AutoDriveField({ theme, value, onChange }: AutoDriveFieldProps) {
+export function AutoDriveField({ theme, value, onChange, agent }: AutoDriveFieldProps) {
 	const assignments = useSettingsStore((s) => s.localModelAssignments);
 	const inherited = resolveLocalModelAssignment(assignments, AUTO_DRIVE_TASK_ID);
 	const own = autoDriveAssignment(value) ?? null;
@@ -60,6 +63,9 @@ export function AutoDriveField({ theme, value, onChange }: AutoDriveFieldProps) 
 				placeholder="If it costs less than $5, go ahead. If it can be undone, go ahead..."
 				sizeKey="auto-drive"
 			/>
+			{agent && value.enabled && value.instructions.trim() && (
+				<AutoDriveFilterView theme={theme} agent={agent} instructions={value.instructions} />
+			)}
 			<AssignmentPicker
 				theme={theme}
 				taskId={AUTO_DRIVE_TASK_ID}

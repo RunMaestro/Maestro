@@ -80,6 +80,7 @@ import {
 } from '../../services/closedTabCommands';
 import { runRemoteRecallCommand } from '../../services/recall';
 import { runRemoteDeclinedStepCommand } from '../../services/declinedStep';
+import { runRemoteAutoDriveFilterCommand } from '../../services/autoDriveFilter';
 import { runRemoteMessagePinCommand } from '../../services/messagePins';
 import { runRemoteDeleteMessage } from '../../services/messageDeletion';
 import { runRemoteSketchCommand } from '../../services/sketchRemoteCommands';
@@ -1871,6 +1872,12 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				proc.sendRemoteDeclinedStepCommandResponse,
 				(request) => runRemoteDeclinedStepCommand(request),
 				logRpcFailure('Declined step command failed')
+			),
+			bindRemoteRpc(
+				proc.onRemoteAutoDriveFilterCommand,
+				proc.sendRemoteAutoDriveFilterCommandResponse,
+				runRemoteAutoDriveFilterCommand,
+				logRpcFailure('Auto Drive filter command failed')
 			),
 			bindRemoteRpc(
 				proc.onRemoteDeleteMessage,

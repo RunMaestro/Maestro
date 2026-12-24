@@ -7,16 +7,25 @@
  * back when the whole exchange is over, not after its first turn. `release`
  * drops that hold for a message the renderer decided not to send after all.
  *
- * Neither is offered to web clients: the desktop owns a turn's side effects.
+ * `getFilter` and `writeFilter` are the filter an agent writes from its
+ * instructions (`auto-drive/filter-store.ts`).
+ *
+ * `evaluate` is not offered to web clients: the desktop owns a turn's side
+ * effects. The other three are (`bridgeDenyList.ts`).
  */
 
-import { ipcMain } from 'electron';
+import { BrowserWindow, ipcMain } from 'electron';
 import {
 	boundAutoDriveTurn,
 	activeAutoDrive,
 	type AutoDriveResult,
 } from '../../../shared/autoDrive';
+import type { AutoDriveFilterState } from '../../../shared/autoDriveFilter';
 import { ipcErrorMessage } from '../../../shared/serializeError';
+import {
+	getAutoDriveFilters,
+	type AutoDriveFilterWriteRequest,
+} from '../../auto-drive/filter-store';
 import { evaluateAutoDrive, type AutoDriveRequest } from '../../auto-drive/evaluate';
 import { buildProcessSessionId } from '../../dispatch-callbacks/dispatch-callback-registry';
 import { getDispatchCallbackRegistry } from '../../dispatch-callbacks';
@@ -24,6 +33,7 @@ import type { ProviderAnswerDependencies } from '../../local-models/provider-ans
 import { getTurnConsultChain } from '../../peer-consults/running-chains';
 import { createHandlerOpts, withIpcErrorLogging } from '../../utils/ipcHandler';
 import { logger } from '../../utils/logger';
+import { createSafeSend } from '../../utils/safe-send';
 import { captureException } from '../../utils/sentry';
 
 const LOG_CONTEXT = '[AutoDrive]';
@@ -71,6 +81,30 @@ export function registerAutoDriveHandlers(deps: ProviderAnswerDependencies): voi
 			}
 		)
 	);
+
+	ipcMain.handle(
+		'autoDrive:getFilter',
+		withIpcErrorLogging(
+			handlerOpts('getFilter'),
+			(instructions: string): Promise<AutoDriveFilterState> =>
+				getAutoDriveFilters().state(instructions)
+		)
+	);
+
+	// Answers once the writing has started: it takes a model a while, and
+	// `autoDrive:filterChanged` tells when it is over.
+	ipcMain.handle(
+		'autoDrive:writeFilter',
+		withIpcErrorLogging(
+			handlerOpts('writeFilter'),
+			async (request: AutoDriveFilterWriteRequest): Promise<void> => {
+				void getAutoDriveFilters().write(request, deps);
+			}
+		)
+	);
+
+	const broadcast = createSafeSend(() => BrowserWindow.getAllWindows());
+	getAutoDriveFilters().onChanged(() => broadcast('autoDrive:filterChanged'));
 
 	ipcMain.on('autoDrive:release', (_event, agentId: unknown, tabId: unknown) => {
 		if (typeof agentId !== 'string' || typeof tabId !== 'string') return;

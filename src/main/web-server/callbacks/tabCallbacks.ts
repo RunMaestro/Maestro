@@ -60,6 +60,11 @@ import {
 	type MessagePinCommandResult,
 } from '../../../shared/messagePinCommands';
 import {
+	normalizeAutoDriveFilterCommandResult,
+	type AutoDriveFilterCommandRequest,
+	type AutoDriveFilterCommandResult,
+} from '../../../shared/autoDriveFilterCommand';
+import {
 	normalizeDeclinedStepCommandResult,
 	type DeclinedStepCommandRequest,
 	type DeclinedStepCommandResult,
@@ -427,6 +432,20 @@ export function registerTabCallbacks(
 					unavailableFallback: { success: false, error: 'Maestro window is not available' },
 					parse: normalizeDeclinedStepCommandResult,
 					timeoutMs: 3000,
+				}
+			),
+
+		// `maestro-cli auto-drive filter`. The agent's window knows how it launches.
+		autoDriveFilterCommand: (request: AutoDriveFilterCommandRequest) =>
+			sessionBridge(request.sessionId).request<AutoDriveFilterCommandResult>(
+				'autoDriveFilterCommand',
+				'remote:autoDriveFilterCommand',
+				{
+					args: [request],
+					fallback: { success: false, error: 'Maestro did not answer the Auto Drive request' },
+					unavailableFallback: { success: false, error: 'Maestro window is not available' },
+					parse: normalizeAutoDriveFilterCommandResult,
+					timeoutMs: 5000,
 				}
 			),
 

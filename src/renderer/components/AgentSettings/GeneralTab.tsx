@@ -19,6 +19,7 @@ import {
 	type AdditionalDirectoriesSectionProps,
 } from '../shared/AdditionalDirectoriesSection';
 import { NudgeMessageField } from '../NewInstanceModal/NudgeMessageField';
+import type { Session } from '../../types';
 import { NEW_SESSION_MESSAGE_MAX_LENGTH } from '../NewInstanceModal/types';
 import { AutoDriveField } from './AutoDriveField';
 import { AgentSettingsPanel, type AgentSettingsPanelBaseProps } from './AgentSettingsPanel';
@@ -55,6 +56,8 @@ interface GeneralTabBodyProps extends AgentSettingsPanelBaseProps {
 	/** The Auto Drive draft; blank instructions mean off. */
 	autoDrive: AutoDriveSettings;
 	onAutoDriveChange: (value: AutoDriveSettings) => void;
+	/** The agent being edited, for the reply filter it wrote. */
+	autoDriveAgent?: Session;
 	/** Sections after Auto Drive, such as the voice wake phrase. */
 	extra?: ReactNode;
 }
@@ -80,6 +83,7 @@ export function GeneralTab({
 	onNudgeMessageChange,
 	autoDrive,
 	onAutoDriveChange,
+	autoDriveAgent,
 	extra,
 }: GeneralTabProps) {
 	return (
@@ -133,7 +137,12 @@ export function GeneralTab({
 			</FederatedSetting>
 
 			<FederatedSetting field="autoDrive">
-				<AutoDriveField theme={theme} value={autoDrive} onChange={onAutoDriveChange} />
+				<AutoDriveField
+					theme={theme}
+					value={autoDrive}
+					onChange={onAutoDriveChange}
+					agent={autoDriveAgent}
+				/>
 			</FederatedSetting>
 
 			{extra}
