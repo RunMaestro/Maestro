@@ -206,10 +206,10 @@ export function AutoRunExpandedModal({
 
 	// Save handler
 	const handleSave = useCallback(async () => {
-		if (autoRunRef.current) {
-			await autoRunRef.current.save();
-			setIsDirty(false);
-		}
+		if (!autoRunRef.current) return false;
+		const saved = await autoRunRef.current.save();
+		if (saved) setIsDirty(false);
+		return saved;
 	}, []);
 
 	// Revert handler
@@ -506,11 +506,10 @@ export function AutoRunExpandedModal({
 							</button>
 						) : (
 							<button
-								onClick={() => {
-									// Save before opening batch runner if dirty
-									if (isDirty) {
-										handleSave();
-									}
+								onClick={async () => {
+									// The run reads the file, so text that did not reach it must not
+									// start one. Ask the editor itself: `isDirty` here is polled.
+									if (autoRunRef.current?.isDirty() && !(await handleSave())) return;
 									onOpenBatchRunner?.();
 								}}
 								disabled={isAgentBusy}

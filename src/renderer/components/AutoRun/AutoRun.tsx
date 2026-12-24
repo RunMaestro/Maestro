@@ -94,10 +94,9 @@ import { useAutoRunMarkdown } from '../../hooks/batch/useAutoRunMarkdown';
 import { useAutoRunScrollSync } from '../../hooks/batch/useAutoRunScrollSync';
 import { Maximize2, Edit as EditIcon, Eye, Search, Brain, Folder, Square } from 'lucide-react';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
-import { logger } from '../../utils/logger';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
-import { notifyToast } from '../../stores/notificationStore';
+import { writeAutoRunDocument } from '../../services/autoRunDocumentWrite';
 import { useImageAnnotatorStore } from '../ImageAnnotator/imageAnnotatorStore';
 import {
 	MIRRORED_RUN_CONTROL_TITLE,
@@ -378,21 +377,12 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 		// persisting the draft would bake the user's unsaved edits into the file
 		// and leave Revert nothing to discard.
 		const resetSaved = uncheckAll(savedContent);
-		try {
-			await window.maestro.autorun.writeDoc(
-				folderPath,
-				selectedFile + '.md',
-				resetSaved,
-				sshRemoteId
-			);
-			setSavedContent(resetSaved);
+		if (!(await writeAutoRunDocument(folderPath, selectedFile, resetSaved, sshRemoteId))) return;
+		setSavedContent(resetSaved);
 
-			// Show flash notification with the count of reset tasks
-			if (onShowFlash && resetCount > 0) {
-				onShowFlash(`${resetCount} task${resetCount !== 1 ? 's' : ''} reverted to incomplete`);
-			}
-		} catch (err) {
-			logger.error('Failed to save after reset:', undefined, err);
+		// Show flash notification with the count of reset tasks
+		if (onShowFlash && resetCount > 0) {
+			onShowFlash(`${resetCount} task${resetCount !== 1 ? 's' : ''} reverted to incomplete`);
 		}
 	}, [
 		folderPath,
@@ -440,24 +430,14 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 			// longer discard them. Save commits both together.
 			if (hasUnsavedEdits) return true;
 
-			try {
-				await window.maestro.autorun.writeDoc(
-					folderPath,
-					selectedFile + '.md',
-					result.content,
-					sshRemoteId
-				);
-				setSavedContent(result.content);
-				return true;
-			} catch (err) {
-				logger.error('Failed to save toggled task:', undefined, err);
-				notifyToast({
-					color: 'red',
-					title: 'Could not save task',
-					message: err instanceof Error ? err.message : String(err),
-				});
-				return false;
-			}
+			const saved = await writeAutoRunDocument(
+				folderPath,
+				selectedFile,
+				result.content,
+				sshRemoteId
+			);
+			if (saved) setSavedContent(result.content);
+			return saved;
 		},
 		[
 			folderPath,
