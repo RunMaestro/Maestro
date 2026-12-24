@@ -20,8 +20,11 @@ import { atomicWriteFile, createKeyedWriteQueue } from '../utils/atomic-json-sto
 /** The folder under userData that holds the render cache. */
 export const DATAVIEW_RENDER_CACHE_DIR_NAME = 'dataview-render-cache';
 
-/** Bump when a cached output changes shape: a file of another version reads as a miss. */
-export const DATAVIEW_RENDER_CACHE_VERSION = 1;
+/**
+ * Bump when a cached output changes shape, or when the guest draws the same source differently (the cache keeps
+ * its HTML): a file of another version reads as a miss.
+ */
+export const DATAVIEW_RENDER_CACHE_VERSION = 2;
 
 /** The largest output kept, as JSON. */
 export const DATAVIEW_RENDER_CACHE_MAX_VALUE_BYTES = 4 * 1024 * 1024;
