@@ -145,6 +145,18 @@ describe('classifyRetryableError', () => {
 		}
 	});
 
+	it('retries the quota notice Antigravity raises, which names no reset time', () => {
+		expect(
+			classifyRetryableError(
+				err({
+					agentId: 'antigravity',
+					type: 'rate_limited',
+					message: 'Antigravity quota reached. Wait for the quota to reset and try again.',
+				})
+			)
+		).toBe('token-exhaustion');
+	});
+
 	it('classifies plan/quota exhaustion messages as token-exhaustion', () => {
 		for (const message of [
 			'Usage limit reached. Check your plan for available quota.',

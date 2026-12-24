@@ -1636,8 +1636,14 @@ const GROK_ERROR_PATTERNS: AgentErrorPatterns = {
 const ANTIGRAVITY_ERROR_PATTERNS: AgentErrorPatterns = {
 	auth_expired: [
 		{
-			// "You are not logged into Antigravity." is agy 1.6's own wording.
-			pattern: /not (?:signed in|logged in(?:to)?|authenticated)\b/i,
+			pattern: /not (?:signed in|authenticated)/i,
+			message: 'Not signed in. Run "agy" once interactively to complete the Google sign-in.',
+			recoverable: true,
+		},
+		{
+			// agy 1.6. Anchored like its quota notice below, so a synopsis that mentions a login
+			// bug is not taken for a failed turn (`isFailedSynopsisResponse`).
+			pattern: /(?:^|:\s*)you are not logged into antigravity/im,
 			message: 'Not signed in. Run "agy" once interactively to complete the Google sign-in.',
 			recoverable: true,
 		},
@@ -1671,10 +1677,15 @@ const ANTIGRAVITY_ERROR_PATTERNS: AgentErrorPatterns = {
 			recoverable: true,
 		},
 		{
-			// agy 1.6 says "Individual quota reached", "third-party quota reached" and "Model quota
-			// reached", with RESOURCE_EXHAUSTED in front only when the server sent a status.
-			pattern: /(?:quota|credits?).*(?:exceeded|exhausted|depleted)|\bquota reached\b/i,
+			pattern: /(?:quota|credits?).*(?:exceeded|exhausted|depleted)/i,
 			message: 'Out of AI credits. Resume when your Antigravity quota resets.',
+			recoverable: true,
+		},
+		{
+			// agy 1.6. RESOURCE_EXHAUSTED comes first only when the server sent a status. The
+			// message keeps "quota reached", which is what schedules the automatic retry.
+			pattern: /(?:^|:\s*)(?:individual|third-party|model) quota reached/im,
+			message: 'Antigravity quota reached. Wait for the quota to reset and try again.',
 			recoverable: true,
 		},
 	],

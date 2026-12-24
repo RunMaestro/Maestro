@@ -1581,13 +1581,15 @@ describe('Grok canonical error boundary', () => {
 		);
 	});
 
-	// Wording from agy 1.6.4. Unmatched, a used-up quota read as a crash and was never retried.
+	// Wording from agy 1.6.4. Unmatched, a used-up quota read as a crash.
 	it.each([
 		['Individual quota reached.', 'rate_limited'],
 		['third-party quota reached', 'rate_limited'],
 		['Model quota reached', 'rate_limited'],
 		['You are not logged into Antigravity.', 'auth_expired'],
-		['The quota page was reached', undefined],
+		['failed to generate: individual quota reached', 'rate_limited'],
+		['Fixed the Model quota reached error in billing', undefined],
+		['Fixed a bug for users who are not logged into Antigravity', undefined],
 	])('classifies the agy message "%s" as %s', (message, type) => {
 		expect(matchErrorPattern(getErrorPatterns('antigravity'), message)?.type).toBe(type);
 	});
