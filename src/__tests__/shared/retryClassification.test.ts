@@ -145,17 +145,23 @@ describe('classifyRetryableError', () => {
 		}
 	});
 
-	it('retries the quota notice Antigravity raises, which names no reset time', () => {
+	it('does not take an unreachable quota service for a used-up quota', () => {
 		expect(
 			classifyRetryableError(
-				err({
-					agentId: 'antigravity',
-					type: 'rate_limited',
-					message: 'Antigravity quota reached. Wait for the quota to reset and try again.',
-				})
+				err({ type: 'unknown', message: 'The quota service could not be reached' })
 			)
-		).toBe('token-exhaustion');
+		).toBeNull();
 	});
+
+	it.each(['reached', 'exhausted'])(
+		'retries the "quota %s" notice Antigravity raises, which names no reset time',
+		(word) => {
+			const message = `Antigravity quota ${word}. Wait for the quota to reset and try again.`;
+			expect(classifyRetryableError(err({ agentId: 'antigravity', message }))).toBe(
+				'token-exhaustion'
+			);
+		}
+	);
 
 	it('classifies plan/quota exhaustion messages as token-exhaustion', () => {
 		for (const message of [

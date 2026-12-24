@@ -101,7 +101,7 @@ const NON_RETRYABLE_TYPES: ReadonlySet<AgentErrorType> = new Set<AgentErrorType>
  * strategy rather than the fast backoff.
  */
 const TOKEN_EXHAUSTION_RE =
-	/usage[\s-]?limit|quota\b[^.]*\b(?:exceeded|reached)|exceeded\b[^.]*\bquota|hit your.*limit|plan\s+limit|weekly\s+limit|5[\s-]?hour\s+limit|limit\s+reached|reached your.*limit|out of (?:credits|tokens)|insufficient.*(?:quota|credit|balance)|resets?\s+(?:at|on|in)\b/i;
+	/usage[\s-]?limit|quota\b[^.]*\bexceeded|quota\s+(?:reached|exhausted)|exceeded\b[^.]*\bquota|hit your.*limit|plan\s+limit|weekly\s+limit|5[\s-]?hour\s+limit|limit\s+reached|reached your.*limit|out of (?:credits|tokens)|insufficient.*(?:quota|credit|balance)|resets?\s+(?:at|on|in)\b/i;
 
 /**
  * Transient upstream availability / throttling phrasing. HTTP status codes use
