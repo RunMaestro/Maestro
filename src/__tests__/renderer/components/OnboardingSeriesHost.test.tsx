@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import { OnboardingSeriesHost } from '../../../renderer/components/OnboardingSeriesHost';
 import { useOnboardingSeriesStore } from '../../../renderer/stores/onboardingSeriesStore';
+import { selectModalOpen, useModalStore } from '../../../renderer/stores/modalStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { mockTheme } from '../../helpers/mockTheme';
 
@@ -15,9 +16,23 @@ const modalLoadSpies = vi.hoisted(() => ({
 vi.mock('../../../renderer/components/TypographyChoiceModal', () => {
 	modalLoadSpies.typography();
 	return {
-		TypographyChoiceModal: ({ onDismiss }: { onDismiss: () => void }) => (
+		TypographyChoiceModal: ({
+			onDismiss,
+			onOpenDisplaySettings,
+		}: {
+			onDismiss: () => void;
+			onOpenDisplaySettings: () => void;
+		}) => (
 			<div data-testid="typography-modal">
 				<button onClick={onDismiss}>Finish Typography</button>
+				<button
+					onClick={() => {
+						onDismiss();
+						onOpenDisplaySettings();
+					}}
+				>
+					Fine-tune in Settings
+				</button>
 			</div>
 		),
 	};
@@ -159,5 +174,26 @@ describe('OnboardingSeriesHost', () => {
 		fireEvent.click(screen.getByText('Finish Updates'));
 		expect(useSettingsStore.getState().updatesPromptSeen).toBe(false);
 		expect(useOnboardingSeriesStore.getState().queue).toEqual([]);
+	});
+
+	it('waits behind Settings, then goes on with the next step', async () => {
+		useOnboardingSeriesStore.getState().start({ audience: 'new', queue: ['typography', 'theme'] });
+		render(
+			<OnboardingSeriesHost
+				theme={mockTheme}
+				themes={{ dracula: mockTheme }}
+				isReturningUser={false}
+				onOpenSettings={(tab) => useModalStore.getState().openModal('settings', { tab })}
+				hasActiveAgent={false}
+			/>
+		);
+
+		fireEvent.click(await screen.findByText('Fine-tune in Settings'));
+		expect(selectModalOpen('settings')(useModalStore.getState())).toBe(true);
+		await act(async () => {});
+		expect(screen.queryByTestId('theme-modal')).toBeNull();
+
+		act(() => useModalStore.getState().closeModal('settings'));
+		expect(await screen.findByTestId('theme-modal')).toBeInTheDocument();
 	});
 });

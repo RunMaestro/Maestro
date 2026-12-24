@@ -14,6 +14,7 @@
 
 import { lazy, Suspense, useCallback, useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
+import { selectModalOpen, useModalStore } from '../stores/modalStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useComposerInputStore } from '../stores/composerInputStore';
 import {
@@ -133,7 +134,11 @@ export function OnboardingSeriesHost({
 		[hasActiveAgent, setAiValue]
 	);
 
-	if (!step) return null;
+	// "Fine-tune in Settings" answers a step and opens Settings in one click. The
+	// next step waits until Settings closes, or it would cover it.
+	const settingsOpen = useModalStore(selectModalOpen('settings'));
+
+	if (!step || settingsOpen) return null;
 
 	let modal: JSX.Element;
 	if (step === 'typography') {
