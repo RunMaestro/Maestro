@@ -147,6 +147,12 @@ describe('runComeHome', () => {
 		expect(store.get('a')?.liftedTo).toBeUndefined();
 	});
 
+	it('asks each online return to leave a copy that belongs to another computer', async () => {
+		const { deps, calls } = world([agent('a', true)], ok);
+		await runComeHome(deps);
+		expect(calls[0].options).toMatchObject({ keepOthersHostCopy: true });
+	});
+
 	it('a remote opted out during a retry wait is not dialed again: offline, and the notice says why', async () => {
 		const { deps, calls } = world([agent('a')], (_id, options) =>
 			options.offline ? ok() : refused('PEER_NOT_CONNECTED', 'host-down')
@@ -196,7 +202,7 @@ describe('runComeHome', () => {
 
 		hostUp = true;
 		const second = await runComeHome(deps);
-		expect(calls.slice(3)).toEqual([{ id: 'a', options: {} }]);
+		expect(calls.slice(3)).toEqual([{ id: 'a', options: { keepOthersHostCopy: true } }]);
 		expect(second.agents[0]).toMatchObject({ id: 'a', result: 'online' });
 		expect(second.agents[0].notices.join(' ')).toContain('old copy on build-box is removed');
 		expect(store.get('a')?.hostCopyLeft).toBeUndefined();
@@ -221,7 +227,7 @@ describe('runComeHome', () => {
 		} as AgentRecord;
 		const { deps, store, calls } = world([home], () => refused('PEER_NOT_CONNECTED'));
 		const report = await runComeHome(deps);
-		expect(calls).toEqual([{ id: 'a', options: {} }]);
+		expect(calls).toEqual([{ id: 'a', options: { keepOthersHostCopy: true } }]);
 		expect(deps.sleep).not.toHaveBeenCalled();
 		expect(report.agents).toEqual([]);
 		expect(store.get('a')?.hostCopyLeft).toBeDefined();
@@ -391,7 +397,9 @@ describe('runComeHome', () => {
 			);
 			const report = await runComeHome(deps, { onlineAttempts: 2 });
 			expect(report.agents[0].notices.join(' ')).toContain('The host answered with an error: boom');
-			expect(calls.filter((c) => c.id === 'b')).toEqual([{ id: 'b', options: {} }]);
+			expect(calls.filter((c) => c.id === 'b')).toEqual([
+				{ id: 'b', options: { keepOthersHostCopy: true } },
+			]);
 			expect(report.agents[1].result).toBe('online');
 		});
 	});

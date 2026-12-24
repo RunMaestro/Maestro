@@ -612,6 +612,34 @@ describe('runReturnFromHost', () => {
 		expect(result.notices?.[0]).toMatch(/keeps its copy/);
 	});
 
+	it("leaves another computer's copy and its queue alone when asked, and takes back its own", async () => {
+		const queue = ok([{ itemId: 'q1', tabId: 'tab-1', queuedAt: 1, text: 'next', paused: false }]);
+		const copy = (liftedFromAgentId?: string) =>
+			hostClient({ queue, agent: ok({ id: 'host-1', aiTabs: [], liftedFromAgentId }) });
+		const back = async (client: ReturnType<typeof hostClient>, added?: true) => {
+			const record = hostedAgent();
+			const pointer = { ...(record.liftedTo as object), ...(added ? { added } : {}) };
+			const d = deps(hostedAgent({ liftedTo: pointer } as Partial<AgentRecord>), client);
+			const result = await runReturnFromHost('agent-1', { keepOthersHostCopy: true }, d.value);
+			return { d, result };
+		};
+		for (const [client, added] of [
+			[copy('agent-elsewhere'), undefined],
+			[copy(), true],
+		] as const) {
+			const { d, result } = await back(client, added);
+			expect(client.agents.remove).not.toHaveBeenCalled();
+			expect(client.turns.queue.setPaused).not.toHaveBeenCalled();
+			expect(result.hostCopyRemoved).toBe(false);
+			// Not recorded either: a later return here must never remove it.
+			expect(d.restore.mock.calls[0][1]).not.toHaveProperty('hostCopyLeft');
+			expect(d.restore.mock.calls[0][1].queue ?? []).toEqual([]);
+		}
+		for (const client of [copy('agent-1'), copy()]) {
+			expect((await back(client)).result.hostCopyRemoved).toBe(true);
+		}
+	});
+
 	it('refuses an agent that is not hosted, or has no SSH remote, before dialing', async () => {
 		for (const [agent, code] of [
 			[hostedAgent({ liftedTo: undefined }), 'RETURN_NOT_HOSTED'],

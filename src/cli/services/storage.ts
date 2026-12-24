@@ -403,11 +403,17 @@ export function readGroups(): Group[] {
 // ============================================================================
 
 /**
- * Check if migration to per-session history format has been completed
+ * Whether history is in the per-session format. The desktop writes the marker when it converts the
+ * legacy single file. A computer that only ever ran the headless host has neither: its History is
+ * per-session from the first entry.
  */
 function hasMigrated(): boolean {
-	const markerPath = path.join(getConfigDir(), 'history-migrated.json');
-	return fs.existsSync(markerPath);
+	if (fs.existsSync(path.join(getConfigDir(), 'history-migrated.json'))) return true;
+	const legacyFile = 'maestro-history.json';
+	return (
+		fs.existsSync(getHistoryDir()) &&
+		!fs.existsSync(path.join(getStoreFileDir(legacyFile), legacyFile))
+	);
 }
 
 /**

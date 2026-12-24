@@ -37,6 +37,8 @@ export interface LiftedToPointer {
 	 * (`liftedTokenSource()`). A Move Back that still finds it takes it off again.
 	 */
 	tokenSource?: Required<ClaudeTokenModeSource>;
+	/** This computer added a row for an agent the host already ran: it never moved it there. */
+	added?: true;
 }
 
 /**
@@ -63,7 +65,7 @@ export function peerAgentRef(peer: string, agentId: string): string {
 /** The stored pointer, or undefined when the field is absent or malformed. */
 export function readLiftedTo(value: unknown): LiftedToPointer | undefined {
 	if (!value || typeof value !== 'object') return undefined;
-	const { peer, agentId, at, stationRemoteId, hostRemoteId, tokenSource } = value as Record<
+	const { peer, agentId, at, stationRemoteId, hostRemoteId, tokenSource, added } = value as Record<
 		string,
 		unknown
 	>;
@@ -77,7 +79,23 @@ export function readLiftedTo(value: unknown): LiftedToPointer | undefined {
 		...(typeof stationRemoteId === 'string' && stationRemoteId.trim() ? { stationRemoteId } : {}),
 		...(typeof hostRemoteId === 'string' && hostRemoteId.trim() ? { hostRemoteId } : {}),
 		...(isTokenSource(tokenSource) ? { tokenSource } : {}),
+		...(added === true ? { added } : {}),
 	};
+}
+
+/**
+ * Whether the host copy `pointer` names is another computer's: this one added a row for it, or the
+ * copy names the agent of another computer it was moved from (`liftedFromAgentId`). A copy with no
+ * such name (moved before v1.1.3-RC) is this computer's unless the row says it was added.
+ */
+export function isOthersHostCopy(
+	pointer: Pick<LiftedToPointer, 'added'>,
+	copy: { liftedFromAgentId?: unknown } | undefined,
+	agentId: string
+): boolean {
+	if (pointer.added) return true;
+	const movedFrom = copy?.liftedFromAgentId;
+	return typeof movedFrom === 'string' && movedFrom !== '' && movedFrom !== agentId;
 }
 
 function isTokenSource(value: unknown): value is Required<ClaudeTokenModeSource> {

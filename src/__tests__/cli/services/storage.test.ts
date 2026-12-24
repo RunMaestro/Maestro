@@ -1392,6 +1392,18 @@ describe('storage service', () => {
 			});
 		});
 
+		it('reads the per-session files of a host that never ran the desktop (no migration marker)', () => {
+			const file = 'session-123.json';
+			vi.mocked(fs.existsSync).mockImplementation((filepath: fs.PathLike) => {
+				const pathStr = path.normalize(String(filepath));
+				return pathStr.endsWith(`${path.sep}history`) || pathStr.includes(file);
+			});
+			vi.mocked(fs.readFileSync).mockReturnValue(
+				`${JSON.stringify(mockHistoryEntry({ id: 'e1', sessionId: 'session-123' }))}\n`
+			);
+			expect(readHistory(undefined, 'session-123').map((entry) => entry.id)).toEqual(['e1']);
+		});
+
 		describe('readHistory with per-session storage', () => {
 			it('should read from session file when sessionId provided', () => {
 				const sessionEntries = [

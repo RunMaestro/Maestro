@@ -60,6 +60,20 @@ function mirrorShellCard(value: unknown): ShellCard | undefined {
 	};
 }
 
+type SnoozeReturn = NonNullable<LogEntry['snoozeReturn']>;
+
+/**
+ * An entry's "Back from snooze" card, read off the wire. A move to the host carries the card this
+ * computer wrote, and the host's copy then stands in for it here.
+ */
+function mirrorSnoozeReturn(value: unknown): SnoozeReturn | undefined {
+	if (typeof value !== 'object' || value === null) return undefined;
+	const { note, snoozedAt, wakeAt, resolution } = value as Record<string, unknown>;
+	if (typeof snoozedAt !== 'number' || typeof wakeAt !== 'number') return undefined;
+	if (resolution !== 'woke' && resolution !== 'unsnoozed') return undefined;
+	return { ...(typeof note === 'string' ? { note } : {}), snoozedAt, wakeAt, resolution };
+}
+
 const TOOL_STATUSES = new Set(['running', 'completed', 'error', 'failed']);
 
 /** One host transcript entry as the renderer draws it. An unknown kind shows as a system line. */
@@ -107,6 +121,8 @@ export function mirrorLogEntry(record: LogEntryRecord): LogEntry {
 	if (agentError) entry.agentError = agentError;
 	const shellCommand = mirrorShellCard(record.shellCommand);
 	if (shellCommand) entry.shellCommand = shellCommand;
+	const snoozeReturn = mirrorSnoozeReturn((record as { snoozeReturn?: unknown }).snoozeReturn);
+	if (snoozeReturn) entry.snoozeReturn = snoozeReturn;
 	const toolState = record.metadata?.toolState;
 	const parentToolUseId = record.metadata?.parentToolUseId;
 	if (toolState || parentToolUseId) {

@@ -47,7 +47,13 @@ import { formatDurationWords } from '../../duration';
 import { errorText } from '../../serializeError';
 import { asRecord } from '../../typeGuards';
 import type { HistoryEntry, SshRemoteConfig } from '../../types';
-import { isStationPointer, peerAgentRef, readLiftedTo, type LiftedToPointer } from './lift-pointer';
+import {
+	isOthersHostCopy,
+	isStationPointer,
+	peerAgentRef,
+	readLiftedTo,
+	type LiftedToPointer,
+} from './lift-pointer';
 import { LiftRunError } from './lift-run';
 import {
 	HOST_COPY_RETRY_MS,
@@ -116,6 +122,11 @@ export interface ReturnRunOptions {
 	offline?: boolean;
 	/** Leave the agent on the host too (it then has two owners until one is removed). */
 	keepHostCopy?: boolean;
+	/**
+	 * Leave the host copy, and its queue, alone when it is another computer's (`isOthersHostCopy()`):
+	 * for a return nobody asked for by name, which must not take the agent from that computer.
+	 */
+	keepOthersHostCopy?: boolean;
 }
 
 /** A client attached to the agent's host. `release()` is the caller's. */
@@ -243,6 +254,7 @@ export async function runReturnFromHost(
 		agentId: pointer.agentId,
 		at: pointer.at,
 		...(remoteId ? { hostRemoteId: remoteId } : {}),
+		...(pointer.added ? { added: pointer.added } : {}),
 	};
 	const copyLeft = (fetched: boolean, carried: readonly string[] = []): HostCopyLeft => {
 		const all = [...new Set([...(left?.carried ?? []), ...carried])];
@@ -322,6 +334,11 @@ export async function runReturnFromHost(
 		const hostAgent = await connection.client.agents.get(pointer.agentId);
 		const hostGone = !hostAgent.ok && hostAgent.error.code === 'not-found';
 		if (!hostAgent.ok && !hostGone) throw hostError(connection.peer, hostAgent.error);
+		const othersCopy =
+			options.keepOthersHostCopy === true &&
+			hostAgent.ok &&
+			isOthersHostCopy(pointer, hostAgent.value, agent.id);
+		const keepHostCopy = options.keepHostCopy === true || othersCopy;
 		/**
 		 * Take the messages that came home out of the kept host copy's queue. The note of the copy
 		 * stays on the record for any the host would not take out, so the next return (or launch)
@@ -429,6 +446,8 @@ export async function runReturnFromHost(
 			 * so it cannot start there while it moves here.
 			 */
 			holdWaiting = async (): Promise<NonNullable<ReturnedFromHost['queue']>> => {
+				// Its messages wait there for the computers that still use it.
+				if (othersCopy) return [];
 				const listed = await connection.client.turns.queue.list(pointer.agentId);
 				if (!listed.ok) return await failReleasing(hostError(connection.peer, listed.error));
 				carriedOnHost = listed.value
@@ -570,7 +589,7 @@ export async function runReturnFromHost(
 			keptQueue = [...queue.map((item) => item.itemId), ...carriedOnHost];
 			returned = {
 				tabs: withLogs,
-				...(options.keepHostCopy
+				...(keepHostCopy
 					? keptQueue.length > 0
 						? { hostCopyLeft: { ...copyLeft(true, keptQueue), keep: true } }
 						: {}
@@ -617,13 +636,18 @@ export async function runReturnFromHost(
 			? await bringHistoryHome(connection, deps, pointer.agentId, agent.id)
 			: undefined;
 		/** The host copy is the only one with that History, and the next return may still get it. */
-		const keepForHistory = historyProblem?.retry === true && !options.keepHostCopy;
+		const keepForHistory = historyProblem?.retry === true && !keepHostCopy;
 
 		// The host's copy is recorded on the agent until its removal is confirmed (it is removed
 		// below, after the restore), so a kept copy, or one whose removal fails, is replaced by a
 		// later Move to Host. A pointer to a copy since removed is harmless: the lift finds no copy.
 		try {
-			await restoreOrThrow(deps, agent, hostAgent.ok ? { ...returned, leftOnHost } : returned);
+			// Another computer's copy is never this one's to replace, so it is not recorded.
+			await restoreOrThrow(
+				deps,
+				agent,
+				hostAgent.ok && !othersCopy ? { ...returned, leftOnHost } : returned
+			);
 		} catch (error) {
 			// A restore that answered late (the window timed out) may have been written anyway: the
 			// messages it carried then wait here, and releasing them on the host would run them twice.
@@ -656,7 +680,7 @@ export async function runReturnFromHost(
 			// A message the host took after the last read is in neither the restore nor the held set:
 			// bring it home (held on the host first) before the copy goes, or keep the copy (marked)
 			// for the next return when the host keeps taking them.
-			let lateQueueSettled = !holdWaiting || options.keepHostCopy === true;
+			let lateQueueSettled = !holdWaiting || keepHostCopy;
 			let lateNotice = `The agent is back, but its host (${from}) kept taking new messages, so its copy stays for now. Each message it took came back here. Maestro removes the copy at the next launch.`;
 			if (holdWaiting && !lateQueueSettled) {
 				const cameHome = new Set([
@@ -704,9 +728,9 @@ export async function runReturnFromHost(
 			}
 			if (keepForHistory) {
 				// The marker the restore wrote brings the next return back to this copy.
-			} else if (hostAgent.ok && !options.keepHostCopy && !lateQueueSettled) {
+			} else if (hostAgent.ok && !keepHostCopy && !lateQueueSettled) {
 				notices.push(lateNotice);
-			} else if (hostAgent.ok && !options.keepHostCopy) {
+			} else if (hostAgent.ok && !keepHostCopy) {
 				const removed = await connection.client.agents.remove(pointer.agentId);
 				if (removed.ok) {
 					hostCopyRemoved = true;
@@ -723,7 +747,7 @@ export async function runReturnFromHost(
 			}
 		} catch (error) {
 			notices.push(
-				options.keepHostCopy
+				keepHostCopy
 					? `The agent is back, but the host (${from}) stopped answering before the messages that came back left its queue: ${errorText(error)} Maestro takes them out at the next launch; do not resume them there.`
 					: `The agent is back, but the host (${from}) stopped answering before its copy was removed: ${errorText(error)} Maestro removes it at the next launch.`
 			);

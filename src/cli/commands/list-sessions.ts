@@ -26,7 +26,7 @@ import { formatSessions, formatError, formatWarning, SessionDisplay } from '../o
 import { computeTabConversationStats } from '../../shared/tabConversationStats';
 import type { SessionInfo, ToolType } from '../../shared/types';
 import { mapWithConcurrency } from '../../main/utils/concurrency';
-import { hostCallError, readFromHost, type HostedRead } from '../services/peer-resolver';
+import type { HostedRead } from '../services/peer-resolver';
 
 interface ListSessionsOptions {
 	limit?: string;
@@ -193,10 +193,9 @@ function listTabSessions(
 }
 
 /** The host's tabs of a moved agent with their transcripts; undefined for one that runs here. */
-function readHostTabs(
-	agent: SessionInfo | undefined
-): Promise<HostedRead<StoredAiTab[]>> | undefined {
-	if (!agent) return undefined;
+async function readHostTabs(agent: SessionInfo): Promise<HostedRead<StoredAiTab[]> | undefined> {
+	// Loaded for a moved agent only: it pulls in the host client, and this command is an everyday one.
+	const { hostCallError, readFromHost } = await import('../services/peer-resolver');
 	return readFromHost(agent, ({ client, agent: hostAgent, peer }) =>
 		mapWithConcurrency(
 			(hostAgent.aiTabs ?? []).filter((tab) => tab.agentSessionId),
@@ -220,8 +219,9 @@ export function listSessions(
 	} catch {
 		// Reported by the listing below.
 	}
-	const hosted = readHostTabs(agent);
-	if (hosted) return hosted.then((host) => printSessions(agentIdArg, options, host));
+	if (agent?.liftedTo) {
+		return readHostTabs(agent).then((host) => printSessions(agentIdArg, options, host));
+	}
 	printSessions(agentIdArg, options);
 }
 

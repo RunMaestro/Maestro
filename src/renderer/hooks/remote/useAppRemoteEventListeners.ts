@@ -20,6 +20,7 @@ import {
 	updateSessionWith,
 } from '../../stores/sessionStore';
 import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
+import { getRetryEntry, settleRetryOnHost } from '../../stores/retryStore';
 import {
 	archiveConversation,
 	switchSessionProviderInline,
@@ -1699,6 +1700,12 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					hostedOptOut: undefined,
 					executionQueue: (s.executionQueue ?? []).filter((item) => !moved.has(item.id)),
 				});
+				// A moved message kept for an automatic retry waits in the host's queue now: the retry here
+				// ends, or it would send its own copy as well.
+				for (const tab of session.aiTabs) {
+					const heldItemId = getRetryEntry(sessionId, tab.id)?.heldItemId;
+					if (heldItemId && moved.has(heldItemId)) settleRetryOnHost(sessionId, tab.id);
+				}
 				updateSessionWith(sessionId, applyLift);
 				await persistSessionBestEffort(applyLift(session), 'lift pointer');
 				reply.ok();

@@ -222,7 +222,7 @@ export function parseHostEndpointReport(
 	if (typeof record.error === 'string') return { error: record.error };
 	if (record.running === false) return 'not-running';
 	if (record.running !== true) return null;
-	const { port, token, cliSecret, version, pid } = record;
+	const { port, token, cliSecret, version, hostKind, pid } = record;
 	if (!isPort(port) || typeof token !== 'string' || !token || typeof pid !== 'number') return null;
 	if (!optionalString(cliSecret) || !optionalString(version)) return null;
 	return {
@@ -230,6 +230,7 @@ export function parseHostEndpointReport(
 		token,
 		...(cliSecret !== undefined ? { cliSecret } : {}),
 		...(version !== undefined ? { version } : {}),
+		...(hostKind === 'headless' ? { hostKind } : {}),
 		pid,
 	};
 }

@@ -93,6 +93,7 @@ import { requestProviderTranslation } from '../../../../renderer/services/provid
 import { selectSessionById, useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { spawnPtyForTab } from '../../../../renderer/services/terminalSpawn';
 import { notifyToast } from '../../../../renderer/stores/notificationStore';
+import { getRetryEntry, useRetryStore } from '../../../../renderer/stores/retryStore';
 import { resolveAutoRunDispatchTarget } from '../../../../renderer/services/autoRunDispatchTarget';
 import { spawnWorktreeAgentAndDispatch } from '../../../../renderer/utils/worktreeSpawn';
 import { registerSessionPersistenceFlush } from '../../../../renderer/services/sessionPersistenceFlush';
@@ -1738,6 +1739,36 @@ describe('useAppRemoteEventListeners - Session config allowlist', () => {
 				[]
 			);
 			expect(ack).toHaveBeenCalledWith('ch', { success: true });
+		});
+
+		it('ends the automatic retry of a message that moved to the host queue, and keeps any other', async () => {
+			const session = createMockSession({
+				id: 'agent',
+				executionQueue: [
+					{ id: 'q1', timestamp: 1, tabId: 'gone', type: 'message', text: 'moves' },
+					{ id: 'q2', timestamp: 2, tabId: 'stays', type: 'message', text: 'stays' },
+				] as any,
+				aiTabs: [createMockAITab({ id: 'gone' }), createMockAITab({ id: 'stays' })],
+			});
+			setup([session]);
+			const retry = (tabId: string, heldItemId: string) => ({
+				key: `agent:${tabId}`,
+				sessionId: 'agent',
+				tabId,
+				outageId: `o-${tabId}`,
+				status: 'waiting',
+				heldItemId,
+			});
+			useRetryStore.setState({
+				retries: { 'agent:gone': retry('gone', 'q1'), 'agent:stays': retry('stays', 'q2') } as any,
+			});
+
+			dispatchPatch(session.id, { liftedTo: pointer, liftedQueueItemIds: ['q1'] });
+			await flush();
+
+			expect(getRetryEntry('agent', 'gone')).toBeUndefined();
+			expect(getRetryEntry('agent', 'stays')).toBeDefined();
+			useRetryStore.setState({ retries: {} });
 		});
 
 		it('writes the token source the lift chose with the pointer', async () => {

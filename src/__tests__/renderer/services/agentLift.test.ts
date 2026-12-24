@@ -29,6 +29,7 @@ import {
 import { notifyToast } from '../../../renderer/stores/notificationStore';
 import { useModalStore } from '../../../renderer/stores/modalStore';
 import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
+import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import {
 	createMirroredPeer,
@@ -145,6 +146,20 @@ describe('requestMoveBackFromHost', () => {
 		await vi.waitFor(() => expect(unlift).toHaveBeenLastCalledWith('s1', { offline: true }), {
 			interval: 5,
 		});
+	});
+
+	it('warns when another computer moved the agent there and this one only added it', () => {
+		const agent = (added?: true) =>
+			({
+				id: 's1',
+				liftedTo: { peer: 'box', agentId: 'h1', at: 1, ...(added && { added }) },
+			}) as never;
+		useSessionStore.setState({ sessions: [agent()] });
+		requestMoveBackFromHost('s1', 'Archer', 'box');
+		expect(confirmModal()!.message).not.toContain('other computers');
+		useSessionStore.setState({ sessions: [agent(true)] });
+		requestMoveBackFromHost('s1', 'Archer', 'box');
+		expect(confirmModal()!.message).toContain('other computers that use "Archer" on box lose it');
 	});
 
 	it('offers no fallback for a refusal an offline return cannot help', () => {

@@ -507,6 +507,48 @@ describe('hostedAgentSync', () => {
 				expect(toastMock).toHaveBeenCalledTimes(1);
 			});
 
+			it('reads how a run ended from the host History when it ended while the link was down', async () => {
+				const row = (id: string, timestamp: number, extra: Record<string, unknown>) => ({
+					id,
+					type: 'AUTO',
+					timestamp,
+					projectPath: '/p',
+					...extra,
+				});
+				const historyPage = vi.fn(async () => ({
+					entries: [
+						row('end', 90, { summary: 'Auto Run completed: 4 tasks', elapsedTimeMs: 38_000 }),
+						row('b', 80, { summary: 'did b', completedTaskCount: 3, success: true }),
+						row('a', 60, { summary: 'did a', completedTaskCount: 1, success: true }),
+						row('old', 10, { summary: 'earlier run', completedTaskCount: 9, success: true }),
+					],
+				}));
+				maestro.federation = { transcript, historyPage };
+				stop = startHostedAgentSync({ announcesRunEnds: true });
+				pushRun(across(1) as never);
+				syncHostedAgents();
+				const link = (connection: 'connected' | 'reconnecting', autoRun: 'keep' | 'gone') => {
+					const { peers } = usePeerMirrorStore.getState();
+					const peer = peers.box;
+					usePeerMirrorStore
+						.getState()
+						.hydrate([{ ...peer, connection, ...(autoRun === 'gone' ? { autoRuns: {} } : {}) }]);
+					syncHostedAgents();
+				};
+				link('reconnecting', 'keep');
+				link('connected', 'gone');
+				await flush();
+				await flush();
+				expect(historyPage).toHaveBeenCalledTimes(1);
+				expect(toastMock).toHaveBeenCalledTimes(1);
+				expect(toastMock).toHaveBeenCalledWith(
+					expect.objectContaining({ message: 'All 4 tasks completed successfully' })
+				);
+				expect(cueReport).toHaveBeenCalledWith(
+					expect.objectContaining({ completedTasks: 4, status: 'completed' })
+				);
+			});
+
 			it('says a stopped run stopped', () => {
 				stop = startHostedAgentSync({ announcesRunEnds: true });
 				pushRun(across(2, { isStopping: true }) as never);

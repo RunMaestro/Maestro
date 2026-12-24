@@ -366,7 +366,7 @@ A lift refuses, and moves nothing, while a tab is running a turn, when no host r
 
 ## Switch hosting off
 
-Hosting is off by default. Turn off **Run hosted agents on their host** in **Settings > SSH Hosts**, or run **Turn Hosted Agents Off** from the command palette. Agents you moved to a host can resume plain SSH execution. Rows added by a station stay visible with **Federation off** on the group and require hosting to be turned back on before they can run. From the CLI:
+Hosting is off by default. Turn off **Run hosted agents on their host** in **Settings > SSH Hosts**, or run **Turn Hosted Agents Off** from the command palette. Agents you moved to a host can resume plain SSH execution. An agent you only added from a host's list, or one another computer moved there, becomes an SSH agent here with its conversations, and the host keeps running its copy for the other computers. Rows added by a station stay visible with **Federation off** on the group and require hosting to be turned back on before they can run. From the CLI:
 
 ```bash
 maestro-cli settings set federationHostedAgents false   # hosting off (the default)
@@ -377,7 +377,7 @@ While hosting is off, drive a moved agent from one machine at a time. Both machi
 
 ## Move a hosted agent back
 
-**Move Back from Host** is for agents you moved to a host. To remove rows added by a linked station, use **Unlink Station**.
+**Move Back from Host** is for agents you moved to a host. To remove rows added by a linked station, use **Unlink Station**. A computer that only added an agent another computer moved there is warned first: moving it back takes the agent from the others.
 
 Right-click a hosted agent and choose **Move Back from Host**, or run it from the command palette. The agent becomes an SSH agent again, with everything an SSH agent has (terminal mode, browser tabs, the full Main Window):
 

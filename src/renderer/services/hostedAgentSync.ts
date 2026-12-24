@@ -22,6 +22,7 @@
  */
 
 import type { AutoRunBroadcastState } from '../../shared/autoRunBroadcast';
+import { finishedAutoRunFromHistory } from '../../shared/autoRunHistoryReconciliation';
 import type { QueueExit } from '../../shared/maestro-lib/client/types';
 import { findLiftedAgent, readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
 import { liveTurnKey } from '../../shared/maestro-lib/client/live-turn';
@@ -49,6 +50,7 @@ import {
 	mirroredRunCompleteInfo,
 	notifyAutoRunComplete,
 	reportAutoRunCompletedToCue,
+	type AutoRunCompleteToastInfo,
 } from './autoRunCompletion';
 import {
 	drainDeferredHostedHandoffs,
@@ -170,6 +172,39 @@ function withSnoozedTabIds(
 /** The host frame each record's Auto Run mirror was last built from, by record id. */
 const appliedAutoRuns = new Map<string, AutoRunBroadcastState | null>();
 
+/** Records whose host went out of reach while it drove a run, and sent no frame of it since. */
+const cutAutoRuns = new Set<string>();
+
+/** How many of the host's newest AUTO entries are read for a run that ended out of reach. */
+const CUT_RUN_HISTORY_PAGE = 200;
+
+/**
+ * `info`, the last counts drawn here, with how the run really ended when it ended while the host
+ * was out of reach: no final frame came, so the host's History says it. `info` as it is when the
+ * History holds no end for the run or cannot be read.
+ */
+async function withHostRunEnd(
+	info: AutoRunCompleteToastInfo,
+	startedAt: number | undefined,
+	link: HostLink
+): Promise<AutoRunCompleteToastInfo> {
+	if (startedAt === undefined) return info;
+	try {
+		const page = await window.maestro.federation.historyPage(
+			link.address ?? link.peerId,
+			link.agentId,
+			{ types: ['AUTO'], pagination: { offset: 0, limit: CUT_RUN_HISTORY_PAGE } }
+		);
+		const end = finishedAutoRunFromHistory(page?.entries ?? [], startedAt);
+		return end
+			? { ...info, ...end, totalTasks: Math.max(info.totalTasks, end.completedTasks) }
+			: info;
+	} catch {
+		// The link went down again: the last counts drawn are all there is.
+		return info;
+	}
+}
+
 /**
  * Draw the host's run as this record's run. A frame is applied once (the projection runs on every
  * store change); a record whose host has no run, or that is no longer hosted, drops its mirror.
@@ -179,10 +214,14 @@ function syncHostedAutoRun(
 	sessionId: string,
 	sessionName: string,
 	frame: AutoRunBroadcastState | null,
-	connected: boolean
+	connected: boolean,
+	link: HostLink
 ): void {
+	if (!connected && frame?.isRunning) cutAutoRuns.add(sessionId);
 	if (appliedAutoRuns.has(sessionId) && appliedAutoRuns.get(sessionId) === frame) return;
 	appliedAutoRuns.set(sessionId, frame);
+	const endedOutOfReach = cutAutoRuns.has(sessionId) && !frame?.isRunning;
+	if (connected) cutAutoRuns.delete(sessionId);
 	const before = useBatchStore.getState().batchRunStates[sessionId];
 	applyAutoRunMirrorFrame(sessionId, frame);
 	// The host ended the run it drove (its last frame is no run). A host that went out of reach
@@ -194,10 +233,18 @@ function syncHostedAutoRun(
 		useBatchStore.getState().batchRunStates[sessionId] === undefined;
 	if (ended && connected && announcesRunEnds && !readOnlyProjection) {
 		// The peer mirror hands the sync only running frames and `null` (`setAgentAutoRun()`), and a
-		// host sends its final counts before that `null`, so the last mirror holds how it ended.
+		// host sends its final counts before that `null`, so the last mirror holds how it ended. A run
+		// that ended while the link was down sent them to nobody.
 		const info = mirroredRunCompleteInfo(sessionId, sessionName, before);
-		notifyAutoRunComplete(info);
-		reportAutoRunCompletedToCue(info);
+		const announce = (end: AutoRunCompleteToastInfo) => {
+			notifyAutoRunComplete(end);
+			reportAutoRunCompletedToCue(end);
+		};
+		if (endedOutOfReach && !before.goalMode) {
+			void withHostRunEnd(info, before.startTime, link).then(announce);
+		} else {
+			announce(info);
+		}
 	}
 	if (ended) {
 		// The run's end drops the notes no task took, as a local run's end does. The host records a
@@ -253,6 +300,7 @@ function dropStaleAutoRuns(hostedIds: ReadonlySet<string>): void {
 		if (hostedIds.has(sessionId)) continue;
 		if (appliedAutoRuns.get(sessionId) !== null) applyAutoRunMirrorFrame(sessionId, null);
 		appliedAutoRuns.delete(sessionId);
+		cutAutoRuns.delete(sessionId);
 		forgetHostedRun(sessionId);
 	}
 }
@@ -359,7 +407,8 @@ export function syncHostedAgents(): void {
 			session.id,
 			session.name || session.cwd.split('/').pop() || 'Unknown',
 			hosted.autoRun,
-			hosted.connected
+			hosted.connected,
+			hosted.link
 		);
 		// A lost link ends the turns the host last reported running, as a cut SSH link does; once
 		// the host is back, how each one ended is read from the host.

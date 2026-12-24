@@ -1044,6 +1044,22 @@ describe('a turn cut by a lost link is kept under the retry card, drawn once (R1
 		expect(linkNotes()).toHaveLength(1);
 	});
 
+	it('keeps the message drawn here a moment before the host stamped its turn', () => {
+		updateSessionWith('row', (session) => ({
+			...session,
+			aiTabs: session.aiTabs.map((tab) => ({
+				...tab,
+				logs: tab.logs.map((entry) =>
+					entry.id === QUESTION.id ? { ...entry, sentToHost: true } : entry
+				),
+			})),
+		}));
+		hostReports('busy', 'reconnecting', QUESTION.timestamp + 11);
+		confirmOutage();
+		syncHostedAgents();
+		expect(queue().map((item) => item.text)).toEqual([QUESTION.text]);
+	});
+
 	// Parity R60: a reload while the host is down keeps the queue (the kept copy) and loses the cut
 	// and the retry. The cut the reloaded window notes again keeps that same copy, never a second
 	// one, and the card ends on "Connection restored" once it is sent.

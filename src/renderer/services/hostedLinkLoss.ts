@@ -319,6 +319,10 @@ const cutKey = (sessionId: string, tabId: string) => `${sessionId}:${tabId}`;
  * A queued steer is the exception: it is written while the turn before it runs, so it is older than
  * its own turn's start. It is the running turn's message while its own turn has no end stamp yet
  * (`userTurnSpan()`); one whose turn ended is a previous turn's like any other (CodeRabbit on #2171).
+ *
+ * So is a message typed here: until the host's transcript is read again it is this machine's own
+ * bubble (`sentToHost`), stamped by this clock when it was sent, before the turn it started. It is
+ * drawn only for a tab that runs nothing (a queued one has a card), so it is the running turn's.
  */
 function cutTurnMessage(
 	logs: readonly LogEntry[] | undefined,
@@ -326,7 +330,7 @@ function cutTurnMessage(
 ): LogEntry | undefined {
 	const message = lastUserMessage(logs);
 	if (!message || turnStartedAt === undefined) return message;
-	if (message.timestamp >= turnStartedAt) return message;
+	if (message.timestamp >= turnStartedAt || message.sentToHost) return message;
 	if (message.steered !== true) return undefined;
 	const span = userTurnSpan(logs!, logs!.indexOf(message));
 	const ended = !!span && logs!.slice(span.from, span.to).some((entry) => entry.turnEnded === true);
