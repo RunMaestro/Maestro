@@ -296,20 +296,37 @@ describe('RecallModal', () => {
 			expect(screen.queryAllByTestId('recall-hit')).toHaveLength(0);
 		});
 
-		it('Tab and Shift+Tab step through All, Messages and Tabs', () => {
+		it('Cmd+Shift+[ and ] step through All, Messages and Tabs from the search box', () => {
 			seedTabs(1);
 			renderModal();
 			typeQuery('needle');
 			const input = screen.getByTestId('recall-input');
-			fireEvent.keyDown(input, { key: 'Tab' });
+			const press = (code: 'BracketLeft' | 'BracketRight') =>
+				fireEvent.keyDown(input, {
+					code,
+					key: code === 'BracketLeft' ? '{' : '}',
+					metaKey: true,
+					shiftKey: true,
+				});
+			press('BracketRight');
 			expect(screen.getByTestId('recall-scope-messages').getAttribute('aria-selected')).toBe(
 				'true'
 			);
 			expect(screen.queryAllByTestId('recall-tab-hit')).toHaveLength(0);
-			fireEvent.keyDown(input, { key: 'Tab', shiftKey: true });
-			fireEvent.keyDown(input, { key: 'Tab', shiftKey: true });
+			press('BracketLeft');
+			press('BracketLeft');
 			expect(screen.getByTestId('recall-scope-tabs').getAttribute('aria-selected')).toBe('true');
 			expect(screen.queryAllByTestId('recall-hit')).toHaveLength(0);
+		});
+
+		it('leaves Tab to move focus, so the scope chips and filters can be reached', () => {
+			seedTabs(1);
+			renderModal();
+			typeQuery('needle');
+			// `true` means nothing prevented the default, which is to move focus.
+			expect(fireEvent.keyDown(screen.getByTestId('recall-input'), { key: 'Tab' })).toBe(true);
+			expect(screen.getByTestId('recall-scope-all').getAttribute('aria-selected')).toBe('true');
+			expect(screen.getByTestId('recall-scope-tabs').tabIndex).toBe(0);
 		});
 
 		it('previews a tab as its first and last turns with a gap that expands, and Enter opens it', () => {

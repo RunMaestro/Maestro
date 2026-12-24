@@ -324,8 +324,8 @@ Bar opens if it was closed.
 Any window with its own row of tabs takes `Cmd+Shift+[` / `Cmd+Shift+]` for those tabs
 while it is open: Settings, Maestro Cue, the Usage Dashboard, Director's Notes, Symphony,
 the Playbook Exchange, Auto Run (Spec or Goal), the Execution Queue and Draft Messages
-(Current Agent or All Agents), the Tab Switcher, Git Log (List or Graph), Git Diff (one
-file per tab), the Agent Run Dashboard, Pianola, Merge Session, File Search (its category
+(Current Agent or All Agents), Search (All, Messages or Tabs), the Tab Switcher, Git Log
+(List or Graph), Git Diff (one file per tab), the Agent Run Dashboard, Pianola, Merge Session, File Search (its category
 pills), and the wizard's document review. When one of these opens on top of another,
 the one on top takes the keys.
 
