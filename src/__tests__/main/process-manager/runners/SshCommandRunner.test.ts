@@ -53,6 +53,12 @@ describe.skipIf(process.platform === 'win32')('SshCommandRunner', () => {
 		return fs.readFileSync(path.join(dir, 'out'), 'utf8');
 	}
 
+	it('runs the command and its environment as written', async () => {
+		expect(await run('printf %s "hi!x" > out')).toBe('hi!x');
+		expect(await run(`printf %s 'a!b $c \`d\` "e" \\f' > out`)).toBe('a!b $c `d` "e" \\f');
+		expect(await run('printf %s "$TOKEN" > out', { TOKEN: `p!w'$x` })).toBe(`p!w'$x`);
+	});
+
 	it('logs the names of the environment variables, never their values', async () => {
 		await run('printf ok > out', { TOKEN: 'secret-value' });
 		expect(JSON.stringify(logged)).not.toContain('secret-value');
