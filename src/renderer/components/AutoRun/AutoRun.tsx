@@ -308,6 +308,8 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 
 	// Scroll sync: switchMode, toggleMode, scroll position preservation
 	const { switchMode, toggleMode, handlePreviewScroll } = useAutoRunScrollSync({
+		sessionId,
+		selectedFile,
 		mode,
 		setMode,
 		editorRef,

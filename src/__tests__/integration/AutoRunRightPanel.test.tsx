@@ -273,14 +273,14 @@ describe('Auto Run + RightPanel Integration', () => {
 		});
 
 		it('preserves cursor position when switching tabs', async () => {
-			// The recorded position is put back each time the editor opens
 			renderPanel({ session: { autoRunCursorPosition: 10 } });
-			expect((await findEditor()).selectionStart).toBe(10);
+			await waitFor(async () => expect((await findEditor()).selectionStart).toBe(10));
+			(await findEditor()).setSelectionRange(6, 6);
 
 			openTab('Files');
+			expect(activeSession().autoRunCursorPosition).toBe(6);
 			openTab('Auto Run');
-			expect((await findEditor()).selectionStart).toBe(10);
-			expect(activeSession().autoRunCursorPosition).toBe(10);
+			await waitFor(async () => expect((await findEditor()).selectionStart).toBe(6));
 		});
 
 		it('dirty state indicator shows when content is modified', async () => {
