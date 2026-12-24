@@ -665,6 +665,18 @@ export function takePendingMergedContext(sessionId: string, tabId: string, promp
 	return prependMergedContext(prompt, context);
 }
 
+/** Put a taken merged context back when its turn did not start. A newer one on the tab stays. */
+export function restorePendingMergedContext(
+	sessionId: string,
+	tabId: string,
+	context: string | undefined
+): void {
+	if (!context) return;
+	updateAiTab(sessionId, tabId, (tab) =>
+		tab.pendingMergedContext ? tab : { ...tab, pendingMergedContext: context }
+	);
+}
+
 const inFlightProviderHandoffs = new Map<string, NonNullable<AITab['pendingProviderHandoff']>>();
 
 function handoffKey(sessionId: string, tabId: string): string {

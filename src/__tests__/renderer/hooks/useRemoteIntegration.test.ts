@@ -2698,6 +2698,7 @@ describe('useRemoteIntegration', () => {
 					text: 'Second task',
 					tabId: 'tab-1',
 					tabName: 'PR review',
+					automated: true,
 				});
 				expect(mockProcess.sendRemoteEnqueueCommandResponse).toHaveBeenCalledWith(
 					'chan-q',
@@ -3194,6 +3195,8 @@ describe('useRemoteIntegration', () => {
 				mountQueuedSession({ state: 'busy' }, { state: 'busy' });
 				enqueue('chan-entry-id-busy');
 				expect(queuedItem()).toMatchObject({ entryId: 'kept-1', originHost: 'laptop.local' });
+				// A person typed it on the other computer.
+				expect(queuedItem()?.automated).toBeUndefined();
 			});
 		});
 

@@ -10,6 +10,7 @@ export interface TurnPromptInput {
 	text: string;
 	/** Agent-only text ahead of the message (a released consult's replies). */
 	agentContext?: string;
+	/** Leave it out for a turn no person typed (a dispatch, a scheduled prompt, a snooze wake). */
 	nudgeMessage?: string;
 	newSessionMessage?: string;
 	/** The tab's provider session. Without one this is a first turn. */
@@ -18,9 +19,9 @@ export interface TurnPromptInput {
 }
 
 /**
- * The prompt of a typed message on this machine, sent at once or drained from the queue. Both go
- * through here, so a queued message cannot lose a layer the direct one has: it lost the nudge and
- * then the read-only instruction while each path had its own copy.
+ * The prompt of a message on this machine: sent at once, drained from the queue, or dispatched
+ * (`useRemoteHandlers`). All go through here, so none can lose a layer the others have: a queued
+ * message and a dispatch each lost the read-only instruction while every path had its own copy.
  *
  * Takes the tab's pending merged context and provider handoff. A caller that does not start the
  * turn gives `claimed` back with `restorePendingProviderHandoff()`.

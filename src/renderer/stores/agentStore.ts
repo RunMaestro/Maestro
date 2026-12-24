@@ -814,7 +814,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 						toolType: session.toolType,
 						text: messagePrompt,
 						agentContext: item.agentContext,
-						nudgeMessage: session.nudgeMessage,
+						nudgeMessage: item.automated ? undefined : session.nudgeMessage,
 						newSessionMessage: session.newSessionMessage,
 						agentSessionId: tabAgentSessionId,
 						readOnly: isReadOnly,

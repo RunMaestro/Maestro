@@ -1908,7 +1908,8 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					...(agentText?.agentContext ? { agentContext: agentText.agentContext } : {}),
 					...(agentText?.agentNotes ? { agentNotes: agentText.agentNotes } : {}),
 					...(entryId ? { entryId } : {}),
-					...(originHost ? { originHost } : {}),
+					// Only a Federation sender names the person's computer. The rest is `dispatch`.
+					...(originHost ? { originHost } : { automated: true }),
 				});
 				const reply = (result: {
 					success: boolean;

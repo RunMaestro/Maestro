@@ -924,12 +924,12 @@ Agents are the core of Maestro - each agent represents an AI coding assistant ru
 
 #### When Each Message Is Sent
 
-The two messages follow different rules. The New Session Message goes with the first turn of a new provider session, no matter how that turn starts. The Nudge Message goes only with a message you type and send straight to the agent.
+The two messages follow different rules. The New Session Message goes with the first turn of a new provider session, no matter how that turn starts. The Nudge Message goes only with a message you type, sent at once or queued.
 
 | How the turn starts                            | New Session Message            | Nudge Message |
 | ---------------------------------------------- | ------------------------------ | ------------- |
 | Message typed to an idle agent                 | First turn of a new tab        | Every message |
-| Message typed while the agent is busy (queued) | First turn of a new tab        | No            |
+| Message typed while the agent is busy (queued) | First turn of a new tab        | Every message |
 | Slash command                                  | First turn of a new tab        | No            |
 | `maestro-cli dispatch`, a snooze wake prompt   | First turn of a new tab        | No            |
 | `maestro-cli send`                             | Every send without `--session` | No            |

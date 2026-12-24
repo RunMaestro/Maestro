@@ -617,6 +617,7 @@ export function mergeQueuedItemIntoPrevious(
 		...target,
 		// Combining queued data cannot promote automatic/unknown work to a human turn.
 		querySource: target.querySource === 'user' ? item.querySource : target.querySource,
+		automated: target.automated || item.automated || undefined,
 		text,
 		images,
 		crossAgentMention: target.crossAgentMention || item.crossAgentMention || undefined,

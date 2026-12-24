@@ -193,6 +193,17 @@ describe('mergeQueuedItemIntoPrevious', () => {
 		expect(result?.queue[0].querySource).toBe(expected);
 	});
 
+	it.each([
+		[true, undefined],
+		[undefined, true],
+	])('keeps a merge with an automated message automated (%s + %s)', (first, second) => {
+		const result = mergeQueuedItemIntoPrevious(
+			[msg('a', { automated: first }), msg('b', { automated: second })],
+			'b'
+		);
+		expect(result?.queue[0].automated).toBe(true);
+	});
+
 	const msg = (id: string, overrides: Partial<QueuedItem> = {}): QueuedItem => ({
 		id,
 		timestamp: 0,

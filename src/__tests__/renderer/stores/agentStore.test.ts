@@ -1385,7 +1385,18 @@ describe('agentStore', () => {
 			}
 		);
 
-		// The nudge rides every message, whether it was sent at once or waited behind a turn. The
+		it('keeps the nudge off a queued dispatch, scheduled prompt or snooze wake', async () => {
+			seedTabSession(
+				{ agentSessionId: 'existing-conv-id' },
+				{ nudgeMessage: 'Always write tests' }
+			);
+
+			await processItem({ tabId: 'tab-1', text: 'Run the build', automated: true });
+
+			expect(mockSpawn.mock.calls[0][0].prompt).toBe('Run the build');
+		});
+
+		// The nudge rides every typed message, sent at once or queued behind a turn. The
 		// transcript never shows it, so a queued message that lost it looked no different.
 		it('appends the nudge to a queued message, between the agent context and the notes', async () => {
 			seedTabSession(

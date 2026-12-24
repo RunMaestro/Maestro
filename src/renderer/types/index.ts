@@ -601,6 +601,11 @@ export interface QueuedItem {
 	type: QueuedItemType; // 'message' or 'command'
 	/** Set by known send paths; absent on legacy/programmatic items, which remain unattended. */
 	querySource?: ProcessConfig['querySource'];
+	/**
+	 * Sent by a dispatch, a scheduled prompt or a snooze wake, not typed by a person: the agent's
+	 * Nudge Message stays off it. Not `querySource`, which also decides how a turn is attended.
+	 */
+	automated?: boolean;
 	// For messages
 	text?: string; // Message text
 	images?: string[]; // Attached images (base64)

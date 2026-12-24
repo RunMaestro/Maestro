@@ -98,6 +98,7 @@ import {
 	type UseRemoteHandlersDeps,
 } from '../../../renderer/hooks/remote/useRemoteHandlers';
 import { agentAlreadyRunningMessage } from '../../../shared/processErrors';
+import { READ_ONLY_PLAN_INSTRUCTION } from '../../../shared/maestro-lib/turns/prompt';
 import { enqueuePromptForTab } from '../../../renderer/services/queuedPrompt';
 import { applyQueuedItemDispatch } from '../../../renderer/utils/executionQueue';
 import { closeTab, restoreOrphanedTab } from '../../../renderer/utils/tabHelpers';
@@ -977,6 +978,68 @@ describe('useRemoteHandlers', () => {
 				expect(window.maestro.process.spawn).toHaveBeenCalledWith(
 					expect.objectContaining({ prompt: expectedPrompt })
 				);
+			});
+		});
+
+		// The layers of a dispatched message are a typed one's (`takeTurnPrompt()`), less the nudge.
+		describe('prompt layers', () => {
+			const send = { sessionId: 'session-1', command: 'hello', inputMode: 'ai' };
+			const sentPrompt = () => vi.mocked(window.maestro.process.spawn).mock.calls[0][0].prompt;
+
+			it('asks a read-only turn for its plan in the reply', async () => {
+				await renderAndDispatch(
+					createMockSession({
+						inputMode: 'ai',
+						aiTabs: [makeTab({ agentSessionId: 'conv-1', readOnlyMode: true })],
+					}),
+					send
+				);
+
+				expect(sentPrompt()).toBe(`hello${READ_ONLY_PLAN_INSTRUCTION}`);
+			});
+
+			it("sends the tab's merged context once, ahead of one New Session Message", async () => {
+				await renderAndDispatch(
+					createMockSession({
+						inputMode: 'ai',
+						newSessionMessage: 'Always check linting',
+						aiTabs: [makeTab({ pendingMergedContext: 'Merged history' })],
+					}),
+					send
+				);
+
+				expect(sentPrompt()).toBe('Merged history\n\n---\n\nAlways check linting\n\n---\n\nhello');
+				expect(getStoredSession()?.aiTabs[0].pendingMergedContext).toBeUndefined();
+				// The transcript shows the message alone.
+				expect(getStoredSession()?.aiTabs[0].logs.at(-1)?.text).toBe('hello');
+			});
+
+			it('gives the merged context back when the turn does not start', async () => {
+				vi.mocked(window.maestro.process.spawn).mockRejectedValueOnce(new Error('Spawn failed'));
+				await renderAndDispatch(
+					createMockSession({
+						inputMode: 'ai',
+						aiTabs: [makeTab({ pendingMergedContext: 'Merged history' })],
+					}),
+					send
+				);
+
+				expect(sentPrompt()).toBe('Merged history\n\n---\n\nhello');
+				expect(getStoredSession()?.aiTabs[0].pendingMergedContext).toBe('Merged history');
+			});
+
+			it('leaves the nudge to typed messages, on the send and on its retry', async () => {
+				await renderAndDispatch(
+					createMockSession({
+						inputMode: 'ai',
+						nudgeMessage: 'Always write tests',
+						aiTabs: [makeTab({ agentSessionId: 'conv-1' })],
+					}),
+					send
+				);
+
+				expect(sentPrompt()).toBe('hello');
+				expect(noteDirectDispatchMock.mock.calls[0][1]).toMatchObject({ automated: true });
 			});
 		});
 
