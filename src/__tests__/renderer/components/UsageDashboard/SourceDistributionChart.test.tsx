@@ -19,6 +19,7 @@ import { SourceDistributionChart } from '../../../../renderer/components/UsageDa
 import type { StatsAggregation } from '../../../../renderer/hooks/stats/useStats';
 import type { DelegationTotals } from '../../../../shared/delegation';
 import { THEMES } from '../../../../shared/themes';
+import { DONUT_LEGEND_MIN_WIDTH } from '../../../../renderer/components/UsageDashboard/chartUtils';
 import { COLORBLIND_BINARY_PALETTE } from '../../../../renderer/constants/colorblindPalettes';
 
 const { mockTokenSeries } = vi.hoisted(() => ({
@@ -143,6 +144,18 @@ describe('SourceDistributionChart', () => {
 		expect(screen.getByRole('figure').getAttribute('aria-label')).toContain('tokens by source');
 		expect(screen.getByText('4.0K')).toBeInTheDocument();
 		expect(screen.getByText('tokens')).toBeInTheDocument();
+	});
+
+	it('holds the legend at one minimum width in every mode, so the toggle stays aligned', () => {
+		render(
+			<SourceDistributionChart data={data} theme={theme} delegation={delegation} includeCue />
+		);
+		for (const mode of ['count', 'duration']) {
+			fireEvent.click(screen.getByTestId(`metric-mode-${mode}`));
+			expect(screen.getByRole('list', { name: /chart legend/i })).toHaveStyle({
+				minWidth: DONUT_LEGEND_MIN_WIDTH,
+			});
+		}
 	});
 
 	it('adds Cue tokens to the Cue slice in Tokens mode', () => {

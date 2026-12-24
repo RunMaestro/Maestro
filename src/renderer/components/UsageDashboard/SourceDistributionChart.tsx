@@ -27,6 +27,7 @@ import {
 import { useTokenSeries } from './TokenSeriesContext';
 import { ChartLoadingOverlay } from './ChartLoadingOverlay';
 import { DistributionDonut, type DonutSliceDatum } from './DistributionDonut';
+import { DONUT_HEADER_INSET } from './chartUtils';
 import { delegationColors } from './delegationColors';
 import { usePersistedChoice } from '../../hooks/ui/usePersistedChoice';
 
@@ -143,14 +144,17 @@ export const SourceDistributionChart = memo(function SourceDistributionChart({
 				<h3 className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
 					Query Source
 				</h3>
-				<MetricModeToggle
-					mode={metricMode}
-					onChange={stored.setValue}
-					theme={theme}
-					modes={modes}
-					labels={OVERVIEW_METRIC_LABELS}
-					tokensLoading={tokensLoading}
-				/>
+				{/* Lines the toggle's right edge up with the centered donut + legend block. */}
+				<div style={{ marginRight: DONUT_HEADER_INSET }}>
+					<MetricModeToggle
+						mode={metricMode}
+						onChange={stored.setValue}
+						theme={theme}
+						modes={modes}
+						labels={OVERVIEW_METRIC_LABELS}
+						tokensLoading={tokensLoading}
+					/>
+				</div>
 			</div>
 
 			<div className="relative">

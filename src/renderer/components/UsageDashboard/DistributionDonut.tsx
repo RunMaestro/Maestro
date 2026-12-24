@@ -13,7 +13,7 @@
 import { memo, useMemo, useState, type MouseEvent } from 'react';
 import type { Theme } from '../../types';
 import { ChartTooltip } from '../widgets';
-import { DONUT_CHART, describeDonutArc } from './chartUtils';
+import { DONUT_CHART, DONUT_LEGEND_MIN_WIDTH, describeDonutArc } from './chartUtils';
 
 export interface DonutSliceDatum {
 	key: string;
@@ -122,7 +122,12 @@ export const DistributionDonut = memo(function DistributionDonut({
 			</div>
 
 			{/* The legend carries every value in text, so nothing here is hover-only. */}
-			<div className="flex flex-col gap-3" role="list" aria-label="Chart legend">
+			<div
+				className="flex flex-col gap-3"
+				style={{ minWidth: DONUT_LEGEND_MIN_WIDTH }}
+				role="list"
+				aria-label="Chart legend"
+			>
 				{visible.map((slice) => (
 					<div
 						key={slice.key}
