@@ -40,6 +40,7 @@ import {
 	toWebviewSrc,
 } from '../../utils/browserTabPersistence';
 import { isWebDesktop } from '../../utils/runtimeContext';
+import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import {
 	buildGuestFindPositionsScript,
 	buildGuestScrollToFractionScript,
@@ -1304,7 +1305,7 @@ export const BrowserTabView = React.memo(
 							disabled={!tab.canGoBack}
 							className="flex items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
 							style={{ color: theme.colors.textMain }}
-							title="Back"
+							title={`Back (${formatShortcutKeys(['Meta', 'ArrowLeft'])})`}
 						>
 							<ArrowLeft className="w-4 h-4" />
 						</button>
@@ -1314,7 +1315,7 @@ export const BrowserTabView = React.memo(
 							disabled={!tab.canGoForward}
 							className="flex items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
 							style={{ color: theme.colors.textMain }}
-							title="Forward"
+							title={`Forward (${formatShortcutKeys(['Meta', 'ArrowRight'])})`}
 						>
 							<ArrowRight className="w-4 h-4" />
 						</button>

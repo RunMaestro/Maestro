@@ -3387,27 +3387,6 @@ describe('DocumentGraphView', () => {
 				expect(buttonStyle.opacity).toBe(0.4);
 				expect(buttonStyle.cursor).toBe('default');
 			});
-
-			it('keyboard handler only responds to unmodified arrow keys', () => {
-				// Should handle: ArrowLeft, ArrowRight without modifiers
-				// Should ignore: Cmd/Ctrl/Alt/Shift + arrows
-				const shouldHandle = (e: {
-					key: string;
-					metaKey?: boolean;
-					ctrlKey?: boolean;
-					altKey?: boolean;
-					shiftKey?: boolean;
-				}) => {
-					if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return false;
-					return e.key === 'ArrowLeft' || e.key === 'ArrowRight';
-				};
-
-				expect(shouldHandle({ key: 'ArrowLeft' })).toBe(true);
-				expect(shouldHandle({ key: 'ArrowRight' })).toBe(true);
-				expect(shouldHandle({ key: 'ArrowLeft', metaKey: true })).toBe(false);
-				expect(shouldHandle({ key: 'ArrowRight', ctrlKey: true })).toBe(false);
-				expect(shouldHandle({ key: 'ArrowUp' })).toBe(false);
-			});
 		});
 	});
 });

@@ -730,22 +730,23 @@ you are half-way through typing.
 
 ## Document Graph
 
-| Action                             | Key          |
-| ---------------------------------- | ------------ |
-| Navigate to connected nodes        | `Arrow Keys` |
-| Preview document in-graph          | `Enter`      |
-| Open URL (external link)           | `Enter`      |
-| Re-center the graph on a node      | `Space`      |
-| Open document in File Preview      | `O`          |
-| Focus the search box               | `Cmd+F`      |
-| Cycle layout                       | `L`          |
-| Widen neighbor depth               | `D`          |
-| Cycle preview length               | `P`          |
-| Fit the whole graph on screen      | `F`          |
-| Switch scroll between zoom and pan | `S`          |
-| Snapshot the graph                 | `C`          |
-| Increase / decrease node spacing   | `+` / `-`    |
-| Close the preview, then the graph  | `Esc`        |
+| Action                             | Key                      |
+| ---------------------------------- | ------------------------ |
+| Navigate to connected nodes        | `Arrow Keys`             |
+| Preview document in-graph          | `Enter`                  |
+| Back / forward in the preview      | `Cmd+Left` / `Cmd+Right` |
+| Open URL (external link)           | `Enter`                  |
+| Re-center the graph on a node      | `Space`                  |
+| Open document in File Preview      | `O`                      |
+| Focus the search box               | `Cmd+F`                  |
+| Cycle layout                       | `L`                      |
+| Widen neighbor depth               | `D`                      |
+| Cycle preview length               | `P`                      |
+| Fit the whole graph on screen      | `F`                      |
+| Switch scroll between zoom and pan | `S`                      |
+| Snapshot the graph                 | `C`                      |
+| Increase / decrease node spacing   | `+` / `-`                |
+| Close the preview, then the graph  | `Esc`                    |
 
 `P` walks the node preview length through Off, 50, 100, 200, 350, and 500
 characters. At **Off** each document is drawn as a filename pill with no body

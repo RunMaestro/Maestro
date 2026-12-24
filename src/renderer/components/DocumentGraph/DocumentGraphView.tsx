@@ -102,6 +102,7 @@ import {
 } from './previewCharLimit';
 import { NodeContextMenu } from './NodeContextMenu';
 import { GraphLegend } from './GraphLegend';
+import { previewHistoryStep } from './previewHistoryKeys';
 import {
 	DEFAULT_SCROLL_MODE,
 	SCROLL_MODE_LABELS,
@@ -124,6 +125,7 @@ import { countMarkdownTasks } from '../FilePreview/filePreviewUtils';
 import { logger } from '../../utils/logger';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 
 /** Debounce delay for graph rebuilds when settings change (ms) */
 const GRAPH_REBUILD_DEBOUNCE_DELAY = 300;
@@ -1472,22 +1474,20 @@ export function DocumentGraphView({
 	const canGoForward = previewHistoryIndex < previewHistory.length - 1;
 
 	/**
-	 * Handle keyboard navigation in preview panel (left/right arrow keys)
+	 * Walk the preview history from the keyboard (Left/Right, with or without Cmd/Ctrl)
 	 */
 	const handlePreviewKeyDown = useCallback(
 		(e: React.KeyboardEvent) => {
-			// Only handle arrow keys without modifiers
-			if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-
-			if (e.key === 'ArrowLeft' && canGoBack) {
-				e.preventDefault();
-				handlePreviewBack();
-			} else if (e.key === 'ArrowRight' && canGoForward) {
-				e.preventDefault();
-				handlePreviewForward();
-			}
+			const step = previewHistoryStep(e);
+			if (!step) return;
+			e.preventDefault();
+			// Cmd+Left/Right also drives a browser tab open behind the graph.
+			e.stopPropagation();
+			// Both are no-ops at the end of the trail.
+			if (step === 'back') handlePreviewBack();
+			else handlePreviewForward();
 		},
-		[canGoBack, canGoForward, handlePreviewBack, handlePreviewForward]
+		[handlePreviewBack, handlePreviewForward]
 	);
 
 	/**
@@ -2434,7 +2434,11 @@ export function DocumentGraphView({
 												(e.currentTarget.style.backgroundColor = `${theme.colors.accent}20`)
 											}
 											onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
-											title={canGoBack ? 'Go back (←)' : 'No previous document'}
+											title={
+												canGoBack
+													? `Go back (${formatShortcutKeys(['Meta', 'ArrowLeft'])})`
+													: 'No previous document'
+											}
 											aria-label="Go back"
 										>
 											<ChevronLeft className="w-4 h-4" />
@@ -2453,7 +2457,11 @@ export function DocumentGraphView({
 												(e.currentTarget.style.backgroundColor = `${theme.colors.accent}20`)
 											}
 											onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
-											title={canGoForward ? 'Go forward (→)' : 'No next document'}
+											title={
+												canGoForward
+													? `Go forward (${formatShortcutKeys(['Meta', 'ArrowRight'])})`
+													: 'No next document'
+											}
 											aria-label="Go forward"
 										>
 											<ChevronRight className="w-4 h-4" />
