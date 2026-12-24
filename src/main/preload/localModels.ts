@@ -142,8 +142,8 @@ function createLocalRuntimesApi() {
 function createLocalModelEndpointsApi() {
 	return {
 		/**
-		 * Probe the default Ollama and LM Studio ports on loopback and return the
-		 * running servers that are not configured. Adds nothing.
+		 * Probe the default Ollama, LM Studio and Colibri ports on loopback and
+		 * return the running servers that are not configured. Adds nothing.
 		 */
 		detect: (): Promise<DetectedEndpoint[]> => ipcRenderer.invoke('localModels:endpoints:detect'),
 

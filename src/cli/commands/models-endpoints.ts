@@ -382,11 +382,16 @@ export async function modelsEndpointsDetect(options: JsonOption): Promise<void> 
 	// Detection never saves anything. Print the exact command that does, so the
 	// add stays an explicit choice.
 	for (const server of detected) {
+		// A server with no kind of its own would be saved under the kind's name.
+		const name =
+			server.name === LOCAL_MODEL_ENDPOINT_KIND_LABELS[server.kind]
+				? ''
+				: ` --name "${server.name}"`;
 		console.log(
 			`${colorize('cyan', server.name)} at ${server.baseUrl} (${server.models.length} model${server.models.length === 1 ? '' : 's'})`
 		);
 		console.log(
-			`  Add it: maestro-cli models endpoints add --kind ${server.kind} --url ${server.baseUrl}`
+			`  Add it: maestro-cli models endpoints add --kind ${server.kind} --url ${server.baseUrl}${name}`
 		);
 	}
 }

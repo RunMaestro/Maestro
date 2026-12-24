@@ -13,6 +13,7 @@ import {
 	endpointChat,
 	endpointEmbed,
 	endpointTranscribe,
+	isEndpointRouteMissing,
 	listEndpointModels,
 	listEndpointModelsResult,
 	testEndpoint,
@@ -613,6 +614,30 @@ describe('endpoint-client', () => {
 	describe('detectLocalEndpoints', () => {
 		const OLLAMA_TAGS = 'http://127.0.0.1:11434/api/tags';
 		const LMSTUDIO_MODELS = 'http://127.0.0.1:1234/v1/models';
+		const COLIBRI_MODELS = 'http://127.0.0.1:8000/v1/models';
+
+		it('finds Colibri by what its models say, as an OpenAI-compatible server', async () => {
+			urlFetch({
+				[COLIBRI_MODELS]: jsonResponse(200, { data: [{ id: 'glm-5.2', owned_by: 'colibri' }] }),
+			});
+
+			expect(await detectLocalEndpoints([])).toEqual([
+				{
+					kind: 'openai-compatible',
+					name: 'Colibri',
+					baseUrl: 'http://127.0.0.1:8000',
+					models: [{ id: 'glm-5.2', ownedBy: 'colibri' }],
+				},
+			]);
+		});
+
+		it("does not call another server on Colibri's port Colibri", async () => {
+			urlFetch({
+				[COLIBRI_MODELS]: jsonResponse(200, { data: [{ id: 'llama', owned_by: 'vllm' }] }),
+			});
+
+			await expect(detectLocalEndpoints([])).resolves.toEqual([]);
+		});
 
 		it('finds Ollama and LM Studio on their default loopback ports, with their models', async () => {
 			urlFetch({
@@ -638,13 +663,13 @@ describe('endpoint-client', () => {
 			]);
 		});
 
-		it('probes only loopback, and only the two default routes', async () => {
+		it('probes only loopback, and only the known default routes', async () => {
 			const mock = urlFetch({});
 
 			await detectLocalEndpoints([]);
 
 			const probed = mock.mock.calls.map(([url]) => url).sort();
-			expect(probed).toEqual([OLLAMA_TAGS, LMSTUDIO_MODELS]);
+			expect(probed).toEqual([OLLAMA_TAGS, LMSTUDIO_MODELS, COLIBRI_MODELS]);
 			for (const url of probed) expect(new URL(url).hostname).toBe('127.0.0.1');
 		});
 
@@ -664,7 +689,7 @@ describe('endpoint-client', () => {
 
 			expect(found.map((candidate) => candidate.kind)).toEqual(['lmstudio']);
 			// A configured server is not even probed.
-			expect(mock.mock.calls.map(([url]) => url)).toEqual([LMSTUDIO_MODELS]);
+			expect(mock.mock.calls.map(([url]) => url)).toEqual([LMSTUDIO_MODELS, COLIBRI_MODELS]);
 		});
 
 		it('treats a port that accepts and never answers as nothing there, within the budget', async () => {
@@ -685,6 +710,48 @@ describe('endpoint-client', () => {
 			});
 
 			await expect(detectLocalEndpoints([])).resolves.toEqual([]);
+		});
+	});
+
+	describe('isEndpointRouteMissing', () => {
+		const ROUTE = '/v1/responses';
+		const missing = () =>
+			isEndpointRouteMissing(endpoint('openai-compatible'), ROUTE, 'big-model', { timeoutMs: 20 });
+
+		it('names the model and sends no input, so nothing is generated', async () => {
+			const mock = routeFetch({ [ROUTE]: jsonResponse(400, { error: { message: 'no input' } }) });
+
+			expect(await missing()).toBe(false);
+			expect(requestBody(mock, 0)).toEqual({ model: 'big-model' });
+		});
+
+		it.each([404, 405, 501])(
+			'reads HTTP %i as a route the server does not have',
+			async (status) => {
+				routeFetch({ [ROUTE]: jsonResponse(status, { error: { message: 'Not found.' } }) });
+
+				expect(await missing()).toBe(true);
+			}
+		);
+
+		it('reads a 404 about the model as no proof', async () => {
+			routeFetch({
+				[ROUTE]: jsonResponse(404, { error: { message: 'The model `big-model` does not exist.' } }),
+			});
+
+			expect(await missing()).toBe(false);
+		});
+
+		it.each([401, 422, 500])('reads HTTP %i as no proof', async (status) => {
+			routeFetch({ [ROUTE]: jsonResponse(status, { error: { message: 'no' } }) });
+
+			expect(await missing()).toBe(false);
+		});
+
+		it('reads a server that never answers as no proof', async () => {
+			urlFetch({ [`http://127.0.0.1:1234${ROUTE}`]: never });
+
+			expect(await missing()).toBe(false);
 		});
 	});
 

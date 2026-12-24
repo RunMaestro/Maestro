@@ -477,6 +477,19 @@ function testPassedAt(
 	return pass.signature === setupSignature(resolved) ? pass.at : null;
 }
 
+/**
+ * Whether the engine in force gives calibrated numbers, or null when off. The
+ * last Test of this setup is the evidence when it found that they are not.
+ */
+function calibratedAsSetUp(
+	resolved: ResolvedSystemOneEngine,
+	pass: SystemOneTestPass | null
+): boolean | null {
+	if (resolved.id === 'off') return null;
+	if (testPassedAt(resolved, pass) !== null && pass?.calibrated === false) return false;
+	return isSystemOneEngineCalibrated(resolved.id);
+}
+
 /** What the agent service needs before it answers an agent: one read of the file. */
 export interface SystemOneForAgents {
 	resolved: ResolvedSystemOneEngine;
@@ -488,6 +501,8 @@ export interface SystemOneForAgents {
 	keepInputs: boolean;
 	/** When the engine in force passed its Test as it is set up now, or null. */
 	testPassedAt: number | null;
+	/** Whether the engine in force gives calibrated numbers, as its Test found. Null when off. */
+	calibrated: boolean | null;
 	/**
 	 * What separates one engine's cached answers from another's, beside the
 	 * request itself: where the engine is called, and the model that is ASKED
@@ -516,6 +531,7 @@ export async function resolveSystemOneForAgents(): Promise<SystemOneForAgents> {
 		agents: settings.agents,
 		keepInputs: settings.keepInputs,
 		testPassedAt: testPassedAt(resolved, testPass),
+		calibrated: calibratedAsSetUp(resolved, testPass),
 		cacheScope: { baseUrl: remote?.engine.baseUrl ?? null, model },
 	};
 }
@@ -542,7 +558,7 @@ async function buildReport(
 		model: judge?.spec ?? pinned,
 		modelLabel: judge?.label ?? pinned,
 		timeoutMs: resolved.id === 'off' ? null : resolved.timeoutMs,
-		calibrated: resolved.id === 'off' ? null : isSystemOneEngineCalibrated(resolved.id),
+		calibrated: calibratedAsSetUp(resolved, testPass),
 		keys,
 		problem: resolved.id === 'off' ? null : (resolved.refusal?.message ?? null),
 		testPassedAt: testPassedAt(resolved, testPass),
@@ -667,6 +683,7 @@ export async function testSystemOne(): Promise<SystemOneTestResult> {
 			engine,
 			signature: setupSignature(resolved),
 			at: Date.now(),
+			...(isSystemOneEngineCalibrated(engine) && !result.calibrated ? { calibrated: false } : {}),
 		});
 		announceChange();
 		return {

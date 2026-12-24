@@ -35,13 +35,14 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 
 import { canonicalJson } from '../../../shared/canonicalJson';
-import type {
-	SystemOneAnswer,
-	SystemOneAnswers,
-	SystemOneEngineId,
-	SystemOneQuestion,
-	SystemOneQuestions,
-	SystemOneState,
+import {
+	isSystemOneEngineCalibrated,
+	type SystemOneAnswer,
+	type SystemOneAnswers,
+	type SystemOneEngineId,
+	type SystemOneQuestion,
+	type SystemOneQuestions,
+	type SystemOneState,
 } from '../../../shared/local-models/system-one';
 import { atomicWriteFile } from '../../utils/atomic-json-store';
 import { logger } from '../../utils/logger';
@@ -79,6 +80,8 @@ export interface CachedSystemOneAnswer {
 	/** The model the engine said answered. */
 	model: string;
 	answers: SystemOneAnswers;
+	/** Whether the answers' numbers are calibrated. An entry without it reads as its engine does. */
+	calibrated: boolean;
 }
 
 /**
@@ -164,7 +167,16 @@ function readEntry(
 		if (!answer) return null;
 		answers[id] = answer;
 	}
-	return { storedAt: raw.storedAt, engine: scope.engine, model: raw.model, answers };
+	return {
+		storedAt: raw.storedAt,
+		engine: scope.engine,
+		model: raw.model,
+		answers,
+		calibrated:
+			typeof raw.calibrated === 'boolean'
+				? raw.calibrated
+				: isSystemOneEngineCalibrated(scope.engine),
+	};
 }
 
 /**

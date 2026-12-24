@@ -40,6 +40,18 @@ export const DEFAULT_ENDPOINT_BASE_URLS: Readonly<Partial<Record<LocalModelEndpo
 		lmstudio: 'http://127.0.0.1:1234',
 	};
 
+/**
+ * Local servers with no kind of their own that still say what they are. They
+ * speak the `openai-compatible` dialect, on a port many programs use, so an
+ * answer there proves nothing: a server counts as found only when the models
+ * it lists name it in `owned_by`.
+ */
+export const RECOGNIZED_COMPATIBLE_SERVERS: readonly {
+	name: string;
+	baseUrl: string;
+	ownedBy: string;
+}[] = [{ name: 'Colibri', baseUrl: 'http://127.0.0.1:8000', ownedBy: 'colibri' }];
+
 /** What each kind is called in front of a person, and the name a detected server is offered under. */
 export const LOCAL_MODEL_ENDPOINT_KIND_LABELS: Readonly<Record<LocalModelEndpointKind, string>> = {
 	ollama: 'Ollama',

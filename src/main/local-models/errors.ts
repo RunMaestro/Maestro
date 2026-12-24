@@ -133,6 +133,8 @@ export interface LocalModelEndpointErrorOptions {
 	/** The URL that was requested. Carries no credentials: those are refused at save time. */
 	url: string;
 	httpStatus?: number;
+	/** The server's own explanation of an HTTP failure, when its body has one. */
+	detail?: string;
 	cause?: unknown;
 }
 
@@ -147,6 +149,7 @@ export class LocalModelEndpointError extends Error {
 	readonly endpointName: string;
 	readonly url: string;
 	readonly httpStatus?: number;
+	readonly detail?: string;
 
 	constructor(message: string, options: LocalModelEndpointErrorOptions) {
 		super(message);
@@ -157,6 +160,7 @@ export class LocalModelEndpointError extends Error {
 		this.endpointName = options.endpointName;
 		this.url = options.url;
 		this.httpStatus = options.httpStatus;
+		this.detail = options.detail;
 	}
 }
 

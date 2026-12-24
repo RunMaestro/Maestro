@@ -8063,7 +8063,7 @@ maestro-cli models endpoints test <endpoint> --model <model>
 
 ## `maestro-cli models endpoints detect`
 
-Probe this machine for Ollama and LM Studio not yet configured; adds nothing (requires the desktop app)
+Probe this machine for Ollama, LM Studio and Colibri not yet configured; adds nothing (requires the desktop app)
 
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |

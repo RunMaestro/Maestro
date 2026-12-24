@@ -72,6 +72,8 @@ export interface SystemOneTestPass {
 	signature: string;
 	/** Epoch ms. */
 	at: number;
+	/** Stored only when the answer was not calibrated on an engine that normally is. */
+	calibrated?: false;
 }
 
 interface StoredState extends SystemOneSettings {
@@ -89,7 +91,12 @@ function normalizeTestPass(value: unknown): SystemOneTestPass | null {
 	) {
 		return null;
 	}
-	return { engine: record.engine, signature: record.signature, at: record.at };
+	return {
+		engine: record.engine,
+		signature: record.signature,
+		at: record.at,
+		...(record.calibrated === false ? { calibrated: false } : {}),
+	};
 }
 
 function normalizeState(parsed: unknown): StoredState {

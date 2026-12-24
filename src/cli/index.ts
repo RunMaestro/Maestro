@@ -5765,7 +5765,7 @@ modelEndpoints
 modelEndpoints
 	.command('detect')
 	.description(
-		'Probe this machine for Ollama and LM Studio not yet configured; adds nothing (requires the desktop app)'
+		'Probe this machine for Ollama, LM Studio and Colibri not yet configured; adds nothing (requires the desktop app)'
 	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(modelsEndpointsDetect);

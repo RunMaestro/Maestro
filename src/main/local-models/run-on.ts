@@ -28,6 +28,7 @@
  */
 
 import { applyEnvVarMerges } from '../../shared/agentEnvironment';
+import { getAgentDisplayName } from '../../shared/agentMetadata';
 import {
 	resolveEndpointApiKey,
 	type LocalModelEndpoint,
@@ -60,14 +61,24 @@ import {
 } from '../../shared/maestro-lib/launch/ssh-remote-resolver';
 import type { AgentSshRemoteConfig } from '../../shared/types';
 import { logger } from '../utils/logger';
+import { createTtlPromiseCache } from '../utils/ttl-promise-cache';
 import { writeCodexModelCatalog } from './codex-model-catalog';
-import { listEndpointModels, type EndpointModel } from './endpoint-client';
+import { isEndpointRouteMissing, listEndpointModels, type EndpointModel } from './endpoint-client';
 import { isLocalModelEndpointError } from './errors';
 
 const LOG_CONTEXT = 'RunOn';
 
 /** How many of a source's models a "does not serve" refusal names. */
 const SERVED_MODELS_SHOWN = 5;
+
+/** How long a source that has a harness's route is not asked about it again. */
+const ROUTE_CHECK_TTL_MS = 10 * 60_000;
+
+/**
+ * Whether a source lacks a route, by source and route. Only "not missing" is
+ * kept: a server the user has just updated is asked again on the next launch.
+ */
+const routeMissingCache = createTtlPromiseCache<boolean>(ROUTE_CHECK_TTL_MS, (missing) => !missing);
 
 /** The Maestro model server, ready for one model, or why it is not. */
 export type RunOnModelServer =
@@ -88,6 +99,8 @@ export interface AgentRunOnDeps {
 	modelServer: (model: string) => Promise<RunOnModelServer>;
 	/** Lists what a source serves. A seam for tests. */
 	listModels?: typeof listEndpointModels;
+	/** Asks whether a source lacks a route. A seam for tests. */
+	routeMissing?: typeof isEndpointRouteMissing;
 }
 
 let deps: AgentRunOnDeps | null = null;
@@ -260,6 +273,25 @@ export async function prepareAgentRunOn(
 	}
 	if (!models.some((model) => model.id === target.model)) {
 		return runOnUnavailable('run-on-model-not-served', target, known, servedDetail(models));
+	}
+
+	// Only an OpenAI-compatible source is asked: it is a base URL and nothing
+	// else, where the other kinds are known to serve every route a recipe uses.
+	const route = support.supported ? support.route : undefined;
+	if (route && known.kind === 'openai-compatible') {
+		const missing = await routeMissingCache.get(`${known.baseUrl} ${route}`, () =>
+			(resolver.routeMissing ?? isEndpointRouteMissing)(known, route, target.model, {
+				shellEnvVars,
+			})
+		);
+		if (missing) {
+			return runOnUnavailable(
+				'run-on-route-not-served',
+				target,
+				known,
+				`${getAgentDisplayName(request.toolType)} sends its turns to ${route}`
+			);
+		}
 	}
 	return ready(known, key);
 }
@@ -486,4 +518,5 @@ export function logRunOnLaunch(
 /** Forget the stores, so each test starts from a process that was never configured. */
 export function resetAgentRunOnForTests(): void {
 	deps = null;
+	routeMissingCache.clear();
 }

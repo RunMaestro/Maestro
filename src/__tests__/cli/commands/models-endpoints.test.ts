@@ -413,6 +413,27 @@ describe('models endpoints command', () => {
 			expect(logSpy.mock.calls.flat().join('\n')).toContain(
 				'maestro-cli models endpoints add --kind ollama --url http://127.0.0.1:11434'
 			);
+			expect(logSpy.mock.calls.flat().join('\n')).not.toContain('--name');
+		});
+
+		it('names a server that has no kind of its own in the add command', async () => {
+			mockSend({
+				success: true,
+				detected: [
+					{
+						kind: 'openai-compatible',
+						name: 'Colibri',
+						baseUrl: 'http://127.0.0.1:8000',
+						models: [],
+					},
+				],
+			});
+
+			await modelsEndpointsDetect({});
+
+			expect(logSpy.mock.calls.flat().join('\n')).toContain(
+				'--kind openai-compatible --url http://127.0.0.1:8000 --name "Colibri"'
+			);
 		});
 	});
 });

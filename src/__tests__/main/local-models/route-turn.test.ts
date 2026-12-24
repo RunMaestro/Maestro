@@ -681,6 +681,7 @@ describe('routeTurn on System One', () => {
 			engine: 'openjev',
 			engineLabel: 'OpenJev at jev.lan',
 			answers: answered(0, 0),
+			calibrated: true,
 		});
 
 		await routeTurn(TURN);
@@ -689,12 +690,16 @@ describe('routeTurn on System One', () => {
 		expect(mocks.keepSystemOneDecision).not.toHaveBeenCalled();
 	});
 
-	it('says the System One local judge is not calibrated', async () => {
+	it.each([
+		['the System One local judge', 'local-judge', 'Local judge (Qwen), not calibrated'],
+		['an ordinary model behind an OpenJev address', 'openjev', 'OpenJev at jev.lan'],
+	])('says %s is not calibrated', async (_name, engine, engineLabel) => {
 		mocks.runSystemOneTask.mockResolvedValue({
 			status: 'ok',
-			engine: 'local-judge',
-			engineLabel: 'Local judge (Qwen), not calibrated',
+			engine,
+			engineLabel,
 			answers: answered(1, 1),
+			calibrated: false,
 		});
 
 		const result = await routeTurn(TURN);

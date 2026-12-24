@@ -28,10 +28,14 @@ vi.mock('../../../cli/services/maestro-client', () => ({
 	}),
 }));
 
-const endpointClient = vi.hoisted(() => ({ listEndpointModels: vi.fn() }));
+const endpointClient = vi.hoisted(() => ({
+	listEndpointModels: vi.fn(),
+	isEndpointRouteMissing: vi.fn(),
+}));
 vi.mock('../../../main/local-models/endpoint-client', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../main/local-models/endpoint-client')>()),
 	listEndpointModels: endpointClient.listEndpointModels,
+	isEndpointRouteMissing: endpointClient.isEndpointRouteMissing,
 }));
 
 vi.mock('../../../main/utils/logger', () => ({
@@ -73,6 +77,7 @@ beforeEach(() => {
 	);
 	storage.readSshRemotes.mockReturnValue([]);
 	endpointClient.listEndpointModels.mockResolvedValue([{ id: 'big-model' }]);
+	endpointClient.isEndpointRouteMissing.mockResolvedValue(false);
 });
 
 afterEach(() => {

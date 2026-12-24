@@ -84,6 +84,7 @@ beforeEach(() => {
 		shellEnvVars: vi.fn(() => ({})),
 		modelServer: vi.fn(async () => ({ ok: true, baseUrl: SERVER_URL, key: 'sk-server' })),
 		listModels: vi.fn(async () => [{ id: 'qwen3:latest' }]),
+		routeMissing: vi.fn(async () => false),
 	};
 	configureAgentRunOn(deps as unknown as AgentRunOnDeps);
 });

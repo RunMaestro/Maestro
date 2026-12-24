@@ -174,6 +174,18 @@ describe('askSystemOne on OpenJev', () => {
 		expect(result.costUsd).toBe(0);
 	});
 
+	it.each([
+		['decision' as const, true],
+		['chat' as const, false],
+	])('reads a colibri answer from its %s path as calibrated: %s', async (colibri, calibrated) => {
+		await server.close();
+		await start({ colibri });
+
+		const result = await askSystemOne(openjev(), STATE, QUESTIONS);
+
+		expect(result.calibrated).toBe(calibrated);
+	});
+
 	it('sends the optional key and a pinned model', async () => {
 		await askSystemOne(openjev({ apiKey: 'shim-key' }), STATE, QUESTIONS, { model: 'openjev' });
 		expect(server.requests[0].headers.authorization).toBe('Bearer shim-key');

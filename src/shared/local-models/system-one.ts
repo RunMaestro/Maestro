@@ -107,7 +107,11 @@ export function systemOneEngineLabel(
 		: 'Local judge, not calibrated';
 }
 
-/** True when the engine's probabilities are trained to be calibrated. */
+/**
+ * True when the engine's probabilities are trained to be calibrated. This is
+ * the engine as documented. A server at the engine's address can answer with an
+ * ordinary model, so where there is an answer, read `SystemOneResult.calibrated`.
+ */
 export function isSystemOneEngineCalibrated(id: SystemOneEngineId): boolean {
 	return id !== 'local-judge';
 }
@@ -343,7 +347,10 @@ export interface SystemOneResult {
 	costUsd: number;
 	/** Round trip, from send to parsed answer. */
 	latencyMs: number;
-	/** False for the local judge. A consumer must not act on its numbers as if they were Jev's. */
+	/**
+	 * False for the local judge, and for a remote server that answered with an
+	 * ordinary model. A consumer must not act on its numbers as if they were Jev's.
+	 */
 	calibrated: boolean;
 	/** True when a secret-shaped span was removed from the request before it was sent. */
 	redacted: boolean;

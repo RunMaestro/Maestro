@@ -102,6 +102,8 @@ export interface SystemOneEngineStanding {
 	engine: SystemOneEngineChoice;
 	/** Why the engine cannot answer as set up, or null. A change asks readiness again. */
 	problem: string | null;
+	/** Whether its numbers are calibrated. Absent, the engine itself decides. */
+	calibrated?: boolean;
 }
 
 /** What the fail policy column shows and how it changes a value. */
@@ -231,6 +233,7 @@ export function LocalModelsAssignmentsSection({
 						models={models}
 						endpoints={endpoints}
 						systemOneEngine={systemOneEngine?.engine}
+						systemOneCalibrated={systemOneEngine?.calibrated}
 						modelMap={modelMap}
 						readiness={readiness.readiness[task.id]}
 						checking={readiness.loading}
@@ -259,6 +262,8 @@ interface TaskAssignmentRowProps {
 	endpoints: LocalModelEndpointsState;
 	/** The System One engine in force, for the label of its source option. */
 	systemOneEngine: SystemOneEngineChoice | undefined;
+	/** Whether its numbers are calibrated, for the same label. */
+	systemOneCalibrated: boolean | undefined;
 	/** The Model Map in force, so the slot options name what they run on. */
 	modelMap: ModelMap;
 	readiness: LocalModelTaskReadiness | undefined;
@@ -282,6 +287,7 @@ function TaskAssignmentRow({
 	models,
 	endpoints,
 	systemOneEngine,
+	systemOneCalibrated,
 	modelMap,
 	readiness,
 	checking,
@@ -297,6 +303,7 @@ function TaskAssignmentRow({
 				endpoints: endpoints.endpoints,
 				endpointModels: endpoints.models,
 				...(systemOneEngine ? { systemOneEngine } : {}),
+				...(systemOneCalibrated !== undefined ? { systemOneCalibrated } : {}),
 				modelMap,
 			}),
 		[
@@ -306,6 +313,7 @@ function TaskAssignmentRow({
 			endpoints.endpoints,
 			endpoints.models,
 			systemOneEngine,
+			systemOneCalibrated,
 			modelMap,
 		]
 	);

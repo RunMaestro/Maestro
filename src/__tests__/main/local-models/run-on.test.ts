@@ -90,6 +90,7 @@ function configure(sessions: Array<Record<string, unknown>> = []): void {
 		shellEnvVars: vi.fn(() => ({ WORKSTATION_KEY: 'sk-workstation' })),
 		modelServer: vi.fn(async () => ({ ok: true, baseUrl: SERVER_URL, key: 'sk-server' })),
 		listModels: vi.fn(async () => [{ id: 'qwen3:latest' }, { id: 'big-model' }]),
+		routeMissing: vi.fn(async () => false),
 	};
 	configureAgentRunOn(deps as unknown as AgentRunOnDeps);
 }
@@ -140,6 +141,40 @@ describe('prepareAgentRunOn: a saved source', () => {
 			shellEnvVars: { WORKSTATION_KEY: 'sk-workstation' },
 		});
 		expect(deps.modelServer).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		['claude-code' as const, '/v1/messages'],
+		['codex' as const, '/v1/responses'],
+	])('refuses %s on a source without its route, %s', async (toolType, route) => {
+		deps.routeMissing.mockResolvedValue(true);
+
+		const prepared = await prepare({ toolType, target: BIG });
+
+		expect(deps.routeMissing).toHaveBeenCalledWith(WORKSTATION, route, 'big-model', {
+			shellEnvVars: { WORKSTATION_KEY: 'sk-workstation' },
+		});
+		expect(prepared).toMatchObject({ kind: 'refused', code: 'run-on-route-not-served' });
+		if (prepared.kind !== 'refused') throw new Error('expected a refusal');
+		expect(prepared.message).toContain(route);
+		expect(prepared.message).toContain('Workstation');
+	});
+
+	it('asks about a route once while the source has it, and every time while it does not', async () => {
+		deps.routeMissing.mockResolvedValueOnce(true);
+
+		expect((await prepare({ target: BIG })).kind).toBe('refused');
+		expect((await prepare({ target: BIG })).kind).toBe('ready');
+		expect((await prepare({ target: BIG })).kind).toBe('ready');
+
+		expect(deps.routeMissing).toHaveBeenCalledTimes(2);
+	});
+
+	it('asks about no route for Chat Completions, or of a kind that serves them all', async () => {
+		await prepare({ toolType: 'opencode', target: BIG });
+		await prepare({ toolType: 'codex', target: QWEN });
+
+		expect(deps.routeMissing).not.toHaveBeenCalled();
 	});
 
 	it('hands back no key for a source that has none', async () => {

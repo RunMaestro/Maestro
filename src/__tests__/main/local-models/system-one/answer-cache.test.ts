@@ -85,6 +85,7 @@ const entry = (overrides: Partial<CachedSystemOneAnswer> = {}): CachedSystemOneA
 	engine: 'jev-cloud',
 	model: 'jev-1.13.0',
 	answers: ANSWERS,
+	calibrated: true,
 	...overrides,
 });
 const fileOf = (key: string) =>
@@ -176,10 +177,24 @@ describe('storing and reading', () => {
 			model: 'local:qwen',
 		};
 		const key = systemOneCacheKey(scope, STATE, QUESTIONS);
-		const stored = entry({ engine: 'local-judge', model: 'local:qwen', answers: judged });
+		const stored = entry({
+			engine: 'local-judge',
+			model: 'local:qwen',
+			answers: judged,
+			calibrated: false,
+		});
 		await storeCachedSystemOneAnswer(dir, key, stored);
 
 		expect(await read(NOW, QUESTIONS, scope, key)).toEqual(stored);
+	});
+
+	it('keeps that an answer was not calibrated, and reads an entry without the mark as its engine', async () => {
+		await storeCachedSystemOneAnswer(dir, KEY, entry({ calibrated: false }));
+		expect((await read())?.calibrated).toBe(false);
+
+		const { calibrated: _calibrated, ...older } = entry();
+		await plant(older);
+		expect((await read())?.calibrated).toBe(true);
 	});
 
 	it('holds the answers and nothing of what was judged', async () => {
@@ -189,6 +204,7 @@ describe('storing and reading', () => {
 
 		expect(Object.keys(JSON.parse(text)).sort()).toEqual([
 			'answers',
+			'calibrated',
 			'engine',
 			'model',
 			'storedAt',

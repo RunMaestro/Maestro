@@ -889,6 +889,11 @@ describe('runOnUnavailable', () => {
 			undefined,
 			'the source "Ollama" does not serve "qwen3:latest"',
 		],
+		[
+			'run-on-route-not-served' as const,
+			'Codex sends its turns to /v1/responses',
+			'the source "Ollama" does not serve the route this agent\'s provider uses (Codex sends its turns to /v1/responses)',
+		],
 	])('words %s in one place', (code, detail, expected) => {
 		const refusal = runOnUnavailable(code, QWEN, OLLAMA, detail);
 

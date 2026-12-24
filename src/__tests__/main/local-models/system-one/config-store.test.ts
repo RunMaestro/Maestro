@@ -239,6 +239,11 @@ describe('the Test pass', () => {
 		expect(await stored()).toEqual(openPass);
 	});
 
+	it('keeps that the answer was not calibrated', async () => {
+		await storeSystemOneTestPass(dir, { ...openPass, calibrated: false });
+		expect(await stored()).toEqual({ ...openPass, calibrated: false });
+	});
+
 	it('is not part of the settings, and survives a change to them', async () => {
 		await storeSystemOneTestPass(dir, jevPass);
 

@@ -212,6 +212,12 @@ export type AgentRunOnSupport =
 			/** The variable that carries the source's key. */
 			keyEnvVar: string;
 			/**
+			 * The route the harness sends its turns to, when it is not Chat
+			 * Completions, which every source serves. A source that lacks it refuses
+			 * the launch.
+			 */
+			route?: '/v1/messages' | '/v1/responses';
+			/**
 			 * The provider's own credential variables that the harness would send to
 			 * the source as well. Set blank for the launch (rule 5).
 			 */
@@ -250,6 +256,7 @@ const RUN_ON_SUPPORT: Record<AgentId, AgentRunOnSupport> = {
 		supported: true,
 		baseUrlEnvVar: 'ANTHROPIC_BASE_URL',
 		keyEnvVar: 'ANTHROPIC_AUTH_TOKEN',
+		route: '/v1/messages',
 		// Sent as `x-api-key` beside the token. A blank value sends no such header;
 		// `CLAUDE_CODE_OAUTH_TOKEN` is not sent while the token is set (both
 		// measured 2026-10-12).
@@ -285,6 +292,7 @@ const RUN_ON_SUPPORT: Record<AgentId, AgentRunOnSupport> = {
 	codex: {
 		supported: true,
 		keyEnvVar: RUN_ON_KEY_ENV_VAR,
+		route: '/v1/responses',
 		modelCatalog: 'codex',
 		recipe: ({ baseUrl, key, contextTokens, modelCatalogPath }) => ({
 			envVars: { [RUN_ON_KEY_ENV_VAR]: key },
@@ -758,7 +766,7 @@ export function runOnPillLabel(
  * Why a launch was refused.
  *
  * The first five are decided here, from the stored target and the source's
- * record. The last three need the network or the model server, so the main
+ * record. The last four need the network or the model server, so the main
  * process decides them and words them with {@link runOnUnavailable}.
  *
  *   - `run-on-unsupported-provider`: the harness has no verified recipe.
@@ -768,6 +776,7 @@ export function runOnPillLabel(
  *   - `run-on-loopback-on-remote`: an SSH remote cannot reach a loopback source.
  *   - `run-on-source-unreachable`: the source did not answer.
  *   - `run-on-model-not-served`: the source answered, without this model.
+ *   - `run-on-route-not-served`: the source lacks the route the harness uses.
  *   - `run-on-server-failed`: the Maestro model server could not serve it.
  */
 export type RunOnRefusalCode =
@@ -781,6 +790,7 @@ export type RunOnRefusalCode =
 export type RunOnUnavailableCode =
 	| 'run-on-source-unreachable'
 	| 'run-on-model-not-served'
+	| 'run-on-route-not-served'
 	| 'run-on-server-failed';
 
 export interface RunOnRefusal {
@@ -981,8 +991,8 @@ export function resolveRunOnLaunch(input: RunOnLaunchInput): RunOnLaunchResoluti
 /**
  * The refusal for a target whose source cannot serve the model right now. The
  * main process calls it after asking the source (or starting the Maestro model
- * server), so the three failures only it can see are worded in one place.
- * `detail` is what the source or the server said.
+ * server), so the four failures only it can see are worded in one place.
+ * `detail` is what the source or the server said, or the route that is missing.
  */
 export function runOnUnavailable(
 	code: RunOnUnavailableCode,
@@ -995,6 +1005,7 @@ export function runOnUnavailable(
 	const what: Record<RunOnUnavailableCode, string> = {
 		'run-on-source-unreachable': `the source "${endpoint.name}" did not answer${said}`,
 		'run-on-model-not-served': `the source "${endpoint.name}" does not serve "${target.model}"${said}`,
+		'run-on-route-not-served': `the source "${endpoint.name}" does not serve the route this agent's provider uses${said}`,
 		'run-on-server-failed': `the ${endpoint.name} could not serve it${said}`,
 	};
 	return {

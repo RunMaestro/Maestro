@@ -918,6 +918,7 @@ describe('cue-spawn-builder', () => {
 						key: 'sk-server',
 					})),
 					listModels: vi.fn(async () => [{ id: 'qwen3:latest' }]),
+					routeMissing: vi.fn(async () => false),
 				};
 				configureAgentRunOn(runOnDeps as unknown as AgentRunOnDeps);
 			});

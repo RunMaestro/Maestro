@@ -101,6 +101,8 @@ export interface AssignmentOptionSources {
 	 * that does not read it, or a report still loading) reads as no engine.
 	 */
 	systemOneEngine?: SystemOneEngineChoice;
+	/** Whether that engine's numbers are calibrated, from its report. Absent, the engine decides. */
+	systemOneCalibrated?: boolean;
 	/** The Model Map in force, so each slot option names what it runs on. */
 	modelMap?: ModelMap;
 }
@@ -136,11 +138,12 @@ function recommendedFirst(
 function withRouterNote(
 	label: string,
 	assignment: LocalModelAssignment,
-	systemOneEngine: SystemOneEngineChoice
+	systemOneEngine: SystemOneEngineChoice,
+	systemOneCalibrated: boolean | undefined
 ): string {
 	const kind = modelRouterKind(assignment);
 	if (!kind) return label;
-	const note = modelRouterSourceNote(kind, systemOneEngine);
+	const note = modelRouterSourceNote(kind, systemOneEngine, systemOneCalibrated);
 	return kind === 'system-one' ? `${label}, ${note}` : `${label} (${note})`;
 }
 
@@ -197,7 +200,9 @@ export function buildAssignmentOptionGroups(
 	/** An option for a source, labeled the way this task's picker labels one. */
 	const option = (assignment: LocalModelAssignment, label: string): AssignmentOption => ({
 		value: formatLocalModelAssignmentSpec(assignment),
-		label: localFirst ? withRouterNote(label, assignment, systemOneEngine) : label,
+		label: localFirst
+			? withRouterNote(label, assignment, systemOneEngine, sources.systemOneCalibrated)
+			: label,
 	});
 
 	const head: AssignmentOption[] = [{ value: 'off', label: 'Off' }];

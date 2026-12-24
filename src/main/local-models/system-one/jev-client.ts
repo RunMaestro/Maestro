@@ -65,6 +65,12 @@ export const SYSTEM_ONE_MODELS_TIMEOUT_MS = 5_000;
 /** The header the hosted API stamps each response with. */
 const REQUEST_ID_HEADER = 'x-typesafe-request-id';
 
+/** What a colibri server calls itself in a reply's `provider`. */
+const COLIBRI_PROVIDER = 'colibri';
+
+/** The header colibri sets only when a decision model gave the answer. */
+const COLIBRI_DECISION_HEADER = 'x-colibri-engine-ms';
+
 /** Longest server-supplied body quoted into a message when it has no error field. */
 const MAX_ERROR_BODY_CHARS = 200;
 
@@ -132,7 +138,7 @@ export async function askSystemOne(
 		usage,
 		costUsd: systemOneCostUsd(engine.id, usage.inputTokens),
 		latencyMs,
-		calibrated: isSystemOneEngineCalibrated(engine.id),
+		calibrated: isAnswerCalibrated(engine, payload, response),
 		redacted: request.redacted,
 		...(requestId ? { requestId } : {}),
 	};
@@ -233,6 +239,22 @@ function parseAnswer(question: SystemOneQuestion, raw: unknown): SystemOneAnswer
 		probabilities.push(p);
 	}
 	return { type: 'score', score: position, probabilities, confidence };
+}
+
+/**
+ * Whether THIS answer's numbers are calibrated, which the engine alone cannot
+ * say: the address may lead to a server that speaks the Jev API over any model.
+ * colibri does. It answers from a decision model, calibrated by its authors, or
+ * by scoring the options with an ordinary chat model, which is not.
+ */
+function isAnswerCalibrated(
+	engine: SystemOneRemoteEngine,
+	payload: unknown,
+	response: Response
+): boolean {
+	if (!isSystemOneEngineCalibrated(engine.id)) return false;
+	if ((payload as { provider?: unknown }).provider !== COLIBRI_PROVIDER) return true;
+	return response.headers.get(COLIBRI_DECISION_HEADER) !== null;
 }
 
 /** What the engine counted. A server that reports no usage reads as zeros. */

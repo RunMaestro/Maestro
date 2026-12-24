@@ -168,6 +168,7 @@ export function ModelsSettingsTab({ theme, nav }: ModelsSettingsTabProps) {
 								? {
 										engine: systemOne.report.settings.engine,
 										problem: systemOne.report.problem,
+										calibrated: systemOne.report.calibrated ?? undefined,
 									}
 								: undefined
 						}

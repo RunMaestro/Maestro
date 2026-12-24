@@ -39,7 +39,6 @@
 
 import type { CallerIdentity } from '../../../shared/agentDelegation';
 import {
-	isSystemOneEngineCalibrated,
 	redactSystemOneRequest,
 	type SystemOneAnswer,
 	type SystemOneAnswers,
@@ -346,7 +345,7 @@ export async function getSystemOneAgentAccess(agentId?: string): Promise<SystemO
 		reason: gate ? systemOneAgentGateReason(gate, gateDetail(setup, budget)) : null,
 		engine: setup.resolved.id,
 		engineLabel: setup.engineLabel,
-		calibrated: setup.resolved.id === 'off' ? null : isSystemOneEngineCalibrated(setup.resolved.id),
+		calibrated: setup.calibrated,
 		budget,
 	};
 }
@@ -425,6 +424,7 @@ type RequestOutcome =
 			status: 'answered';
 			answers: SystemOneAnswers;
 			model: string;
+			calibrated: boolean;
 			cached: boolean;
 			usage: SystemOneUsage;
 			costUsd: number;
@@ -507,6 +507,7 @@ async function answerRequest(
 				status: 'answered',
 				answers: hit.answers,
 				model: hit.model,
+				calibrated: hit.calibrated,
 				cached: true,
 				usage,
 				costUsd: 0,
@@ -539,6 +540,7 @@ async function answerRequest(
 			engine: result.engine,
 			model: result.model,
 			answers: result.answers,
+			calibrated: result.calibrated,
 		});
 		record(context, state, questions, {
 			outcome: 'ok',
@@ -553,6 +555,7 @@ async function answerRequest(
 			status: 'answered',
 			answers: result.answers,
 			model: result.model,
+			calibrated: result.calibrated,
 			cached: false,
 			usage: result.usage,
 			costUsd: result.costUsd,
@@ -621,6 +624,8 @@ async function runJobs(context: CallContext, jobs: Job[]): Promise<RequestOutcom
 /** What a job's requests came to, for the answer's own account of itself. */
 interface JobTotals {
 	model: string;
+	/** False when any answer was not calibrated. */
+	calibrated: boolean;
 	answered: number;
 	cachedRequests: number;
 	failedRequests: number;
@@ -634,6 +639,7 @@ interface JobTotals {
 function totalsOf(outcomes: RequestOutcome[]): JobTotals {
 	const totals: JobTotals = {
 		model: '',
+		calibrated: true,
 		answered: 0,
 		cachedRequests: 0,
 		failedRequests: 0,
@@ -654,6 +660,7 @@ function totalsOf(outcomes: RequestOutcome[]): JobTotals {
 				totals.answered += 1;
 				if (outcome.cached) totals.cachedRequests += 1;
 				if (!totals.model) totals.model = outcome.model;
+				totals.calibrated &&= outcome.calibrated;
 				totals.tokens.inputTokens += outcome.usage.inputTokens;
 				totals.tokens.outputTokens += outcome.usage.outputTokens;
 				totals.costUsd += outcome.costUsd;
@@ -680,14 +687,15 @@ function answerMeta(
 	context: CallContext,
 	totals: Pick<
 		JobTotals,
-		'model' | 'answered' | 'cachedRequests' | 'tokens' | 'costUsd' | 'redacted'
+		'model' | 'calibrated' | 'answered' | 'cachedRequests' | 'tokens' | 'costUsd' | 'redacted'
 	>,
 	latencyMs: number
 ): SystemOneAgentAnswerMeta {
 	return {
 		engine: context.engine.id,
 		engineLabel: context.setup.engineLabel,
-		calibrated: isSystemOneEngineCalibrated(context.engine.id),
+		// With no answer to go by, what the engine's Test found.
+		calibrated: totals.answered > 0 ? totals.calibrated : context.setup.calibrated === true,
 		model: totals.model,
 		cached: totals.answered > 0 && totals.cachedRequests === totals.answered,
 		latencyMs,

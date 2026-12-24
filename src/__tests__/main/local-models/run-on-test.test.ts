@@ -143,6 +143,7 @@ function configure(
 		shellEnvVars: vi.fn(() => ({ WORKSTATION_KEY: 'sk-workstation' })),
 		modelServer: vi.fn(async () => ({ ok: true, baseUrl: 'http://127.0.0.1:52100', key: 'sk' })),
 		listModels: vi.fn(async () => [{ id: 'qwen3:latest' }, { id: 'big-model' }]),
+		routeMissing: vi.fn(async () => false),
 	};
 	configureAgentRunOn(runOnDeps as unknown as AgentRunOnDeps);
 	runTurn = vi.fn(async () => turn());

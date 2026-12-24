@@ -609,6 +609,20 @@ describe('the Test pass', () => {
 		expect(await passedAt()).toBeNull();
 	});
 
+	it('decides whether an OpenJev server is shown as calibrated, until the setup changes', async () => {
+		server = await startMockJevServer({ colibri: 'chat' });
+		await updateSystemOneSettingsRequest({ engine: 'openjev', openJevUrl: server.baseUrl });
+		expect((await getSystemOneReport()).calibrated).toBe(true);
+
+		expect(await testSystemOne()).toMatchObject({ ok: true, calibrated: false });
+
+		expect((await getSystemOneReport()).calibrated).toBe(false);
+		expect((await resolveSystemOneForAgents()).calibrated).toBe(false);
+
+		await updateSystemOneSettingsRequest({ openJevUrl: 'http://gpu.lan:8000' });
+		expect((await getSystemOneReport()).calibrated).toBe(true);
+	});
+
 	it('never appears in the stored settings a surface reads, and holds no key', async () => {
 		await hostedReady();
 		await testSystemOne();

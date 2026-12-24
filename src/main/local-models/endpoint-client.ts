@@ -31,6 +31,7 @@
 import {
 	DEFAULT_ENDPOINT_BASE_URLS,
 	LOCAL_MODEL_ENDPOINT_KIND_LABELS,
+	RECOGNIZED_COMPATIBLE_SERVERS,
 	isLoopbackEndpointUrl,
 	isSameEndpointServer,
 	resolveEndpointApiKey,
@@ -115,6 +116,8 @@ export interface EndpointModel {
 	 * Absent means the server did not say.
 	 */
 	contextTokens?: number;
+	/** Who the server says serves the model (`owned_by`), when an OpenAI-compatible one says. */
+	ownedBy?: string;
 }
 
 export interface EndpointChatMessage {
@@ -232,7 +235,12 @@ export async function listEndpointModels(
 			throw malformed(endpoint, '/v1/models', 'a model with no id');
 		}
 		const contextTokens = readReportedContextTokens(entry);
-		return contextTokens === undefined ? { id } : { id, contextTokens };
+		const ownedBy = (entry as { owned_by?: unknown }).owned_by;
+		return {
+			id,
+			...(contextTokens !== undefined ? { contextTokens } : {}),
+			...(typeof ownedBy === 'string' && ownedBy !== '' ? { ownedBy } : {}),
+		};
 	});
 }
 
@@ -433,6 +441,25 @@ export type EndpointTestResult =
 	  }
 	| { ok: false; error: EndpointFailure };
 
+/** Where detection looks, and what a server there must say to count as found. */
+interface DetectionCandidate {
+	kind: LocalModelEndpointKind;
+	name: string;
+	baseUrl: string;
+	/** The `owned_by` a listed model must carry. Absent where the dialect itself is the proof. */
+	ownedBy?: string;
+}
+
+const DETECTION_CANDIDATES: readonly DetectionCandidate[] = [
+	...(Object.entries(DEFAULT_ENDPOINT_BASE_URLS) as [LocalModelEndpointKind, string][]).map(
+		([kind, baseUrl]) => ({ kind, baseUrl, name: LOCAL_MODEL_ENDPOINT_KIND_LABELS[kind] })
+	),
+	...RECOGNIZED_COMPATIBLE_SERVERS.map((server) => ({
+		...server,
+		kind: 'openai-compatible' as const,
+	})),
+];
+
 /** A running server on this machine that is not configured yet. Nothing is saved. */
 export interface DetectedEndpoint {
 	kind: LocalModelEndpointKind;
@@ -458,8 +485,9 @@ export function toEndpointFailure(error: LocalModelEndpointError): EndpointFailu
 }
 
 /**
- * Look for Ollama and LM Studio on their default loopback ports and return the
- * ones not already in `configured`.
+ * Look for Ollama, LM Studio and the servers in `RECOGNIZED_COMPATIBLE_SERVERS`
+ * on their default loopback ports and return the ones not already in
+ * `configured`.
  *
  * Read-only by contract: it never adds an endpoint. A found server is an OFFER
  * the user accepts with an explicit click, because a server on a port is not
@@ -472,16 +500,14 @@ export async function detectLocalEndpoints(
 	configured: readonly Pick<LocalModelEndpoint, 'baseUrl'>[],
 	options: Pick<EndpointCallOptions, 'timeoutMs' | 'signal'> = {}
 ): Promise<DetectedEndpoint[]> {
-	const candidates = (
-		Object.entries(DEFAULT_ENDPOINT_BASE_URLS) as [LocalModelEndpointKind, string][]
-	).filter(
-		([, baseUrl]) =>
+	const candidates = DETECTION_CANDIDATES.filter(
+		({ baseUrl }) =>
 			isLoopbackEndpointUrl(baseUrl) &&
 			!configured.some((endpoint) => isSameEndpointServer(endpoint.baseUrl, baseUrl))
 	);
 
-	const probes = candidates.map(async ([kind, baseUrl]): Promise<DetectedEndpoint | null> => {
-		const name = LOCAL_MODEL_ENDPOINT_KIND_LABELS[kind];
+	const probes = candidates.map(async (candidate): Promise<DetectedEndpoint | null> => {
+		const { kind, name, baseUrl, ownedBy } = candidate;
 		const probe: LocalModelEndpoint = {
 			id: `detected-${kind}`,
 			name,
@@ -494,6 +520,7 @@ export async function detectLocalEndpoints(
 				timeoutMs: options.timeoutMs ?? ENDPOINT_DETECT_TIMEOUT_MS,
 				...(options.signal ? { signal: options.signal } : {}),
 			});
+			if (ownedBy && !models.some((model) => model.ownedBy === ownedBy)) return null;
 			return { kind, name, baseUrl, models };
 		} catch (error) {
 			if (isLocalModelEndpointError(error)) return null;
@@ -514,6 +541,45 @@ export async function listEndpointModelsResult(
 	} catch (error) {
 		if (isLocalModelEndpointError(error)) return { ok: false, error: toEndpointFailure(error) };
 		throw error;
+	}
+}
+
+/** HTTP statuses a server gives a route it does not have. */
+const ROUTE_ABSENT_STATUSES: ReadonlySet<number> = new Set([404, 405, 501]);
+
+/**
+ * Whether the server plainly lacks a POST route.
+ *
+ * Asks with a body that names the model and nothing else. A server that has the
+ * route refuses it for the missing input, so nothing is generated; one that does
+ * not have it says so by status. The model is named because some servers check
+ * it before the route, and a 404 that talks about a model is about the model.
+ *
+ * `false` means "not proved missing": a timeout, a refused key or a server
+ * error says nothing about the route, and must not stop a launch that could work.
+ */
+export async function isEndpointRouteMissing(
+	endpoint: LocalModelEndpoint,
+	path: string,
+	model: string,
+	options: EndpointCallOptions = {}
+): Promise<boolean> {
+	try {
+		await requestJson(
+			endpoint,
+			'POST',
+			path,
+			{ model },
+			{ ...options, timeoutMs: options.timeoutMs ?? ENDPOINT_LIST_TIMEOUT_MS }
+		);
+		return false;
+	} catch (error) {
+		if (!isLocalModelEndpointError(error)) throw error;
+		return (
+			error.httpStatus !== undefined &&
+			ROUTE_ABSENT_STATUSES.has(error.httpStatus) &&
+			!/\bmodel\b/i.test(error.detail ?? '')
+		);
 	}
 }
 
@@ -649,7 +715,7 @@ function endpointError(
 	kind: LocalModelEndpointErrorKind,
 	message: string,
 	url: string,
-	extra: { httpStatus?: number; cause?: unknown } = {}
+	extra: { httpStatus?: number; detail?: string; cause?: unknown } = {}
 ): LocalModelEndpointError {
 	return new LocalModelEndpointError(message, {
 		kind,
@@ -823,7 +889,10 @@ async function requestJson(
 			kind === 'auth'
 				? `${describeEndpoint(endpoint)} rejected the request (HTTP ${status}). Check the API key in ${endpoint.apiKeyEnvVar ?? 'Settings -> Environment'}`
 				: `${describeEndpoint(endpoint)} answered HTTP ${status} for ${path}`;
-		throw endpointError(endpoint, kind, `${lead}${suffix}`, url, { httpStatus: status });
+		throw endpointError(endpoint, kind, `${lead}${suffix}`, url, {
+			httpStatus: status,
+			...(detail ? { detail } : {}),
+		});
 	}
 
 	try {

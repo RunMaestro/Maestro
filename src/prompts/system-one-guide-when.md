@@ -23,7 +23,7 @@ You reach it through `maestro-cli s1`. Maestro holds the key, counts the spend a
 
 The line under every answer names the engine (`engine` and `calibrated` with `--json`).
 
-- `jev-cloud`, `openjev`: **calibrated.** Of the answers given 0.8, about 80% are true. Act on thresholds.
+- `jev-cloud`, `openjev`: **calibrated.** Of the answers given 0.8, about 80% are true. Act on thresholds. An `openjev` address can also lead to an ordinary model: the answer then says `not calibrated`.
 - `local-judge`: **not calibrated.** A general model's opinion. Read the answer (yes or no, the option, the level), not the number, and never gate a destructive action on it.
 
 ## One question

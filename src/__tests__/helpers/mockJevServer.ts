@@ -48,6 +48,11 @@ export interface MockJevServerOptions {
 	answer?: (id: string, question: Record<string, unknown>) => unknown;
 	/** Leave `usage` out of every answer, the way a minimal shim might. */
 	omitUsage?: boolean;
+	/**
+	 * Answer the way a colibri server does: from a decision model (its timing
+	 * header is set) or by scoring the options with a chat model (it is not).
+	 */
+	colibri?: 'decision' | 'chat';
 }
 
 export interface MockJevServer {
@@ -203,8 +208,12 @@ export async function startMockJevServer(
 		requestCount += 1;
 		send(res, {
 			status: 200,
-			headers: { 'x-typesafe-request-id': `req_mock_${requestCount}` },
+			headers: {
+				'x-typesafe-request-id': `req_mock_${requestCount}`,
+				...(options.colibri === 'decision' ? { 'x-colibri-engine-ms': '12.5' } : {}),
+			},
 			body: {
+				...(options.colibri ? { provider: 'colibri' } : {}),
 				model: model === 'jev-latest' ? MOCK_JEV_VERSION : model,
 				answers,
 				...(options.omitUsage

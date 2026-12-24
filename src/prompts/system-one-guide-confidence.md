@@ -4,7 +4,7 @@ A choice and a score carry `probabilities` (the whole distribution) and `confide
 
 **Calibration** means that across many answers given 0.8, about 80% turn out true. It describes groups of answers, not any single one. A confidence of 1.0 is not a guarantee.
 
-**Only `jev-cloud` and `openjev` are calibrated.** The engine line under every answer says which engine gave it. The local judge is a general model: its noul number is its own stated confidence, and it reports no confidence for a choice or a score. Use its answers to sort and to shortlist, and never gate a risky action on its numbers.
+**Only `jev-cloud` and `openjev` are calibrated.** The engine line under every answer says which engine gave it. An `openjev` address can also lead to an ordinary model: the answer then says `not calibrated`. The local judge is a general model: its noul number is its own stated confidence, and it reports no confidence for a choice or a score. Use its answers to sort and to shortlist, and never gate a risky action on its numbers.
 
 ## Three bands
 

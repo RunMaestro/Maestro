@@ -260,7 +260,7 @@ export interface ModelRoutingEngine {
 	id: ModelRoutingEngineId;
 	/** "Embedding router (EmbeddingGemma 300M), not calibrated", "Jev (TypeSafe cloud)". */
 	label: string;
-	/** True only for Jev and OpenJev. */
+	/** Only Jev and OpenJev can be, and not when an ordinary model answered at their address. */
 	calibrated: boolean;
 }
 
@@ -306,17 +306,17 @@ export function modelRouterKind(assignment: LocalModelAssignment): ModelRouterKi
 /**
  * What a source picker says beside a routing source: which router it is, and
  * whether its answer is calibrated. `systemOneEngine` is the engine in force,
- * read only for the `system-one` assignment.
+ * and `calibrated` what its report says; both are read only for the
+ * `system-one` assignment. Without a report the engine itself decides.
  */
 export function modelRouterSourceNote(
 	kind: ModelRouterKind,
-	systemOneEngine: SystemOneEngineId | 'off' = 'off'
+	systemOneEngine: SystemOneEngineId | 'off' = 'off',
+	calibrated: boolean = systemOneEngine !== 'off' && isSystemOneEngineCalibrated(systemOneEngine)
 ): string {
 	if (kind === EMBEDDING_ROUTER_ENGINE_ID) return 'embedding router, not calibrated';
 	if (kind === 'local-judge') return 'local judge, not calibrated';
-	return systemOneEngine !== 'off' && isSystemOneEngineCalibrated(systemOneEngine)
-		? 'calibrated'
-		: 'not calibrated';
+	return calibrated ? 'calibrated' : 'not calibrated';
 }
 
 /**

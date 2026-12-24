@@ -210,7 +210,7 @@ function DetectedOffers({
 	if (offers.length === 0) {
 		return (
 			<p className="text-xs opacity-70" data-testid="local-models-detect-none">
-				No new Ollama or LM Studio server is running on this machine.
+				No new Ollama, LM Studio or Colibri server is running on this machine.
 			</p>
 		);
 	}

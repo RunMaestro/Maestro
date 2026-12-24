@@ -225,7 +225,7 @@ An endpoint is a model server you run yourself. Endpoints live in **Models -> So
 
 An endpoint serves text generation and embeddings, and on some servers speech-to-text. Endpoints are a core part of Maestro, not an Encore Feature. They have no shortcut; Settings search finds **Endpoints** and lands on the list.
 
-- **Detect local servers** looks for Ollama and LM Studio at their default addresses on this machine, skipping any you already added, and offers each one it finds with its model count and an **Add** button. It runs only when you click it, and adds nothing on its own. When it finds none: "No new Ollama or LM Studio server is running on this machine." (`maestro-cli models endpoints detect`)
+- **Detect local servers** looks for Ollama, LM Studio and [Colibri](https://github.com/JustVugg/colibri) at their default addresses on this machine, skipping any you already added, and offers each one it finds with its model count and an **Add** button. It runs only when you click it, and adds nothing on its own. When it finds none: "No new Ollama, LM Studio or Colibri server is running on this machine." (`maestro-cli models endpoints detect`)
 - **Add endpoint** and **Edit** open a small form: the kind (Ollama, LM Studio, or OpenAI-compatible), **Name**, **Base URL**, and **API key variable (optional)**. Choosing a kind fills in its default name and address unless you typed your own. **Test** sends a one-token request to the first model the server lists and shows which model answered and how many milliseconds it took, or the error, before you save. **Add endpoint** or **Save** stores it, and **Cancel** discards it. (`maestro-cli models endpoints add --kind <ollama|lmstudio|openai-compatible> [--url <url>] [--name <name>] [--api-key-env <VAR>] [--disabled]`, and `models endpoints update <endpoint>` with the same fields)
 - Each endpoint has an **enabled** switch, the list of models it serves, and **Test**, **Refresh models**, **Edit**, and **Remove**. A disabled endpoint stays configured and is never called; a task assigned to it is unavailable until you enable it again. (`maestro-cli models endpoints update <endpoint> --enable` or `--disable`, `models endpoints models <endpoint>`, `models endpoints test <endpoint> [--model <model>]`)
 - **Remove** warns first when a task is assigned to the endpoint. It names the task, which stays unavailable until you add the endpoint again or assign another source. Choose **Remove anyway** or **Keep it**. `maestro-cli models endpoints remove <endpoint>` removes it at once, without that warning.
@@ -719,6 +719,8 @@ Everything in this section is on **Settings -> Models -> System One** (`maestro-
 
 **Calibrated** means that when Jev says 0.9, it is right about nine times in ten. A local judge does not claim that. It names a side and says how sure it is, and the number is not a measured probability. Every surface says which engine answered: the Test result, the Cue event's reason, the decision ledger, and `maestro-cli s1`. A local judge is never shown as Jev.
 
+An OpenJev address can lead to a server that answers with an ordinary model. [Colibri](https://github.com/JustVugg/colibri) does that when it runs a chat model, and gives calibrated answers when it runs a decision model. Maestro reads which one answered from each reply, and marks a chat model's answers not calibrated. Until you press **Test**, an OpenJev engine is shown as calibrated.
+
 OpenJev needs a CUDA GPU, so on a Mac it is a server at another address, not `localhost`.
 
 <Warning>
@@ -1061,7 +1063,7 @@ Every verb takes `--json`. `status` and `start` print the address, and `key` mak
 
 ### Sources in the web interface
 
-Everything on **Models -> Sources** runs on the computer running Maestro, whichever screen you press the button on. **Detect local servers** looks for Ollama and LM Studio on that computer, not on the device the browser runs on, and **Test** calls the endpoint from there.
+Everything on **Models -> Sources** runs on the computer running Maestro, whichever screen you press the button on. **Detect local servers** looks for Ollama, LM Studio and Colibri on that computer, not on the device the browser runs on, and **Test** calls the endpoint from there.
 
 - **The model server key stays on the host.** From a browser you can start, stop, install, change the bind mode and the model count, and **Rotate** the key, but **Copy** is refused. Read the key in the desktop app or with `maestro-cli models server key` on that computer.
 - **Open log** shows the log in the browser's System Log Viewer, read from the computer running Maestro.
@@ -1132,7 +1134,7 @@ Codex knows only OpenAI's models. For any other model it warns "Model metadata f
 
 Copilot CLI picks its tools from the model's name, and a name it takes for a GPT model gets a tool that `llama-server` rejects. Maestro therefore tells Copilot CLI the model is called `maestro-run-on` and sends the source the model's real name.
 
-Maestro checks that the source lists the model. It does not check that the source speaks the route the harness uses. Ollama and LM Studio serve the routes above; a server that serves only Chat Completions works with OpenCode and Copilot CLI, and a turn from the others fails with the harness's own error. Claude Code was measured against Ollama and the Maestro model server, Codex against the Maestro model server, and OpenCode and Copilot CLI against the Maestro model server with `gpt-oss 20B`.
+Maestro checks that the source lists the model. Ollama and LM Studio serve the routes above. For an OpenAI-compatible source, Maestro also checks that it has the route Claude Code (`/v1/messages`) or Codex (`/v1/responses`) uses, and refuses the launch when it does not. The check sends the model's name and no input, so nothing is generated. A server that serves only Chat Completions works with OpenCode and Copilot CLI. Claude Code was measured against Ollama and the Maestro model server, Codex against the Maestro model server, and OpenCode and Copilot CLI against the Maestro model server with `gpt-oss 20B`.
 
 An agent on a source keeps to the mode its recipe was measured in. Claude Code runs as `claude --print`, never through the maestro-p TUI, so the **Token source** setting on the **Harness** tab does not apply. Codex runs as `codex exec`, so the **Codex transport** setting does not apply.
 
@@ -1154,6 +1156,7 @@ An agent on a source keeps to the mode its recipe was measured in. Claude Code r
 | The agent is on an SSH remote and the source is loopback | The remote's name and the address it cannot reach                              | `run-on-loopback-on-remote`   |
 | The source did not answer                                | The source's name and what it said                                             | `run-on-source-unreachable`   |
 | The source does not serve the model                      | The model, and up to five that the source does serve                           | `run-on-model-not-served`     |
+| The source does not have the harness's route             | The source, the provider and the route                                         | `run-on-route-not-served`     |
 | The Maestro model server could not serve it              | The server's own reason: engine not installed, port in use, not enough memory  | `run-on-server-failed`        |
 
 Every refusal says how to recover, and every one offers to set the model source to Provider. The same message is what a Cue run, an Auto Run and `maestro-cli send` report.
@@ -1664,7 +1667,7 @@ maestro-cli models runtimes list                 # the engines: state, size, and
 maestro-cli models runtimes install <onnx|llama> # install or update one engine on its own
 
 maestro-cli models endpoints list
-maestro-cli models endpoints detect              # probe for Ollama and LM Studio; adds nothing
+maestro-cli models endpoints detect              # probe for Ollama, LM Studio, Colibri; adds nothing
 maestro-cli models endpoints add --kind ollama [--url <url>] [--name <name>] [--api-key-env <VAR>] [--disabled]
 maestro-cli models endpoints update <endpoint> [--name <name>] [--url <url>] [--kind <kind>] [--api-key-env <VAR> | --clear-api-key-env] [--enable | --disable]
 maestro-cli models endpoints models <endpoint>   # the models the server lists now, for `assign endpoint:...`

@@ -425,7 +425,10 @@ async function routeOnSystemOne(input: RouteTurnInput, signals: AttemptSignals):
 			: {
 					id: verdict.engine,
 					label: verdict.engineLabel,
-					calibrated: isSystemOneEngineCalibrated(verdict.engine),
+					calibrated:
+						verdict.status === 'ok'
+							? verdict.calibrated
+							: isSystemOneEngineCalibrated(verdict.engine),
 				};
 	switch (verdict.status) {
 		case 'ok': {

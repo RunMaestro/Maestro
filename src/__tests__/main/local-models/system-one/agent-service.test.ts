@@ -1205,6 +1205,26 @@ describe.skipIf(!canLoadNodeSqlite())('runAgentSystemOneRequest', () => {
 			}
 		});
 
+		it('says an ordinary model behind an OpenJev address is not calibrated, cached or not', async () => {
+			server = await startMockJevServer({ colibri: 'chat' });
+			await updateSystemOneSettingsRequest({ engine: 'openjev', openJevUrl: server.baseUrl });
+			expect((await testSystemOne()).ok).toBe(true);
+
+			expect(await getSystemOneAgentAccess('agent-1')).toMatchObject({
+				allowed: true,
+				engine: 'openjev',
+				calibrated: false,
+			});
+			expect(answered<SystemOneAgentAskResult>(await ask())).toMatchObject({
+				calibrated: false,
+				cached: false,
+			});
+			expect(answered<SystemOneAgentAskResult>(await ask())).toMatchObject({
+				calibrated: false,
+				cached: true,
+			});
+		});
+
 		it("survives a restart: the day's spend is read back from the ledger", async () => {
 			await jevReady();
 			await updateSystemOneSettingsRequest({ agents: { dailyBudgetUsd: ONE_REQUEST_BUDGET } });

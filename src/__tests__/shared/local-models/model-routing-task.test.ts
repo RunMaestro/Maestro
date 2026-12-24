@@ -284,6 +284,8 @@ describe('what a router is called', () => {
 		expect(modelRouterSourceNote('system-one', 'jev-cloud')).toBe('calibrated');
 		expect(modelRouterSourceNote('system-one', 'openjev')).toBe('calibrated');
 		expect(modelRouterSourceNote('system-one', 'local-judge')).toBe('not calibrated');
+		// The engine's report knows more than its name does.
+		expect(modelRouterSourceNote('system-one', 'openjev', false)).toBe('not calibrated');
 		// No engine chosen answers nothing, so it is never called calibrated.
 		expect(modelRouterSourceNote('system-one', 'off')).toBe('not calibrated');
 		expect(modelRouterSourceNote('system-one')).toBe('not calibrated');
