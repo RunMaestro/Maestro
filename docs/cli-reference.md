@@ -4499,7 +4499,7 @@ Run an ad-hoc DQL query with `this` bound to the note; start with = for an inlin
 
 ## `maestro-cli dataview tasks`
 
-List the tasks in an agent's vault, filtered as in the Tasks modal (Opt+Cmd+K)
+List the tasks in an agent's vault, filtered as in the Tasks modal (Opt+Cmd+X)
 
 | Option               | Description                                                                             | Default |
 | -------------------- | --------------------------------------------------------------------------------------- | ------- |

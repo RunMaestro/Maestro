@@ -76,7 +76,7 @@ The two system-wide hotkeys cannot share a combo. If you set one to the other's 
 | Maestro Cue                   | `Opt+Q`                 | `Alt+Q`                   |
 | Maestro Cue Safety            | `Opt+Cmd+Shift+S`       | `Alt+Ctrl+Shift+S`        |
 | Computer History              | `Ctrl+Cmd+H`            | `Ctrl+Win+H`              |
-| Tasks (Dataview)              | `Opt+Cmd+K`             | `Alt+Ctrl+K`              |
+| Tasks (Dataview)              | `Opt+Cmd+X`             | `Alt+Ctrl+X`              |
 | Maestro Crew HQ               | `Ctrl+Cmd+C`            | `Ctrl+Win+C`              |
 | Show/Hide Concerto Stage      | `Opt+Cmd+C`             | `Alt+Ctrl+C`              |
 | Show/Hide All Cadenzas        | `Opt+Cmd+Shift+C`       | `Alt+Ctrl+Shift+C`        |

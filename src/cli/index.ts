@@ -4119,7 +4119,7 @@ registerSubcommands(
 			(file, dql, options) => dataviewCmdMod.dataviewEval(file, dql, options),
 		],
 		tasks: [
-			"List the tasks in an agent's vault, filtered as in the Tasks modal (Opt+Cmd+K)",
+			"List the tasks in an agent's vault, filtered as in the Tasks modal (Opt+Cmd+X)",
 			{
 				'--agent <id>':
 					'Agent whose vault to read (default: the agent whose folder holds the current directory)',

@@ -1,5 +1,5 @@
 /**
- * TaskBrowserModal - Tasks (Opt+Cmd+K): every Obsidian-style task in the active agent's vault, filtered.
+ * TaskBrowserModal - Tasks (Opt+Cmd+X): every Obsidian-style task in the active agent's vault, filtered.
  *
  * Part of the Dataview Encore Feature. The filters become an Obsidian Tasks query
  * (`buildTaskBrowserQuery()`, shared with `maestro-cli dataview tasks`), and the result renders through the same
