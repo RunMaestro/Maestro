@@ -580,6 +580,101 @@ describe('main/auto-updater', () => {
 		});
 	});
 
+	describe('updates:download handler - macOS architecture compatibility (#2437)', () => {
+		const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+		const originalArch = Object.getOwnPropertyDescriptor(process, 'arch');
+
+		beforeEach(() => {
+			mockAutoUpdater.checkForUpdates.mockReset();
+			mockAutoUpdater.downloadUpdate.mockReset();
+			mockAutoUpdater.setFeedURL.mockReset();
+		});
+
+		afterEach(() => {
+			if (originalPlatform) {
+				Object.defineProperty(process, 'platform', originalPlatform);
+			}
+			if (originalArch) {
+				Object.defineProperty(process, 'arch', originalArch);
+			}
+		});
+
+		function setMacArch(arch: 'x64' | 'arm64') {
+			Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+			Object.defineProperty(process, 'arch', { value: arch, configurable: true });
+		}
+
+		async function getDownloadHandler() {
+			const { initAutoUpdater, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0]);
+			return ipcHandlers.get('updates:download')!;
+		}
+
+		const arm64OnlyInfo = {
+			version: '1.1.4-RC',
+			files: [{ url: 'maestro-1.1.4-RC-arm64-mac.zip' }, { url: 'maestro-1.1.4-RC-arm64-mac.dmg' }],
+		};
+		const bothArchInfo = {
+			version: '1.1.4-RC',
+			files: [{ url: 'maestro-1.1.4-RC-arm64-mac.zip' }, { url: 'maestro-1.1.4-RC-x64-mac.zip' }],
+		};
+
+		it('explains that no Intel build is available instead of downloading an arm64-only release', async () => {
+			setMacArch('x64');
+			mockAutoUpdater.checkForUpdates.mockResolvedValue({ updateInfo: arm64OnlyInfo });
+
+			const handler = await getDownloadHandler();
+			const result = (await handler({}, 'v1.1.4-RC')) as { success: boolean; error: string };
+
+			expect(result.success).toBe(false);
+			expect(result.error).toContain('v1.1.4-RC has no macOS Intel (x64) build available');
+			expect(result.error).toContain('https://github.com/RunMaestro/Maestro/releases');
+			expect(mockAutoUpdater.downloadUpdate).not.toHaveBeenCalled();
+		});
+
+		it('downloads when the manifest lists an x64 build for an Intel Mac', async () => {
+			setMacArch('x64');
+			mockAutoUpdater.checkForUpdates.mockResolvedValue({ updateInfo: bothArchInfo });
+			mockAutoUpdater.downloadUpdate.mockResolvedValue(undefined);
+
+			const handler = await getDownloadHandler();
+			const result = (await handler({}, 'v1.1.4-RC')) as { success: boolean; version: string };
+
+			expect(result).toEqual({ success: true, version: '1.1.4-RC' });
+			expect(mockAutoUpdater.downloadUpdate).toHaveBeenCalledTimes(1);
+		});
+
+		it('allows an arm64-only manifest on Apple Silicon', async () => {
+			setMacArch('arm64');
+			mockAutoUpdater.checkForUpdates.mockResolvedValue({ updateInfo: arm64OnlyInfo });
+			mockAutoUpdater.downloadUpdate.mockResolvedValue(undefined);
+
+			const handler = await getDownloadHandler();
+			const result = (await handler({}, 'v1.1.4-RC')) as { success: boolean; version: string };
+
+			expect(result).toEqual({ success: true, version: '1.1.4-RC' });
+			expect(mockAutoUpdater.downloadUpdate).toHaveBeenCalledTimes(1);
+		});
+
+		it('reads the legacy path field when files is absent', async () => {
+			setMacArch('x64');
+			mockAutoUpdater.checkForUpdates.mockResolvedValue({
+				updateInfo: { version: '1.1.4-RC', path: 'maestro-1.1.4-RC-arm64-mac.zip' },
+			});
+
+			const handler = await getDownloadHandler();
+			const result = (await handler({}, 'v1.1.4-RC')) as { success: boolean; error: string };
+
+			expect(result.success).toBe(false);
+			expect(result.error).toContain('no macOS Intel (x64) build available');
+			expect(mockAutoUpdater.downloadUpdate).not.toHaveBeenCalled();
+		});
+	});
+
 	describe('updates:rollback handler', () => {
 		beforeEach(() => {
 			vi.useFakeTimers();

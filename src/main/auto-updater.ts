@@ -91,6 +91,35 @@ function describeUpdateError(error: unknown): string {
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
+ * Why electron-updater cannot install `info` on this Mac, or null when it can.
+ *
+ * electron-updater's MacUpdater filters update files itself: on Apple Silicon it
+ * prefers files whose URL contains "arm64", and on Intel it drops those files.
+ * A `latest-mac.yml` written by an arm64-only build therefore leaves an Intel
+ * Mac with no files at all, and electron-updater fails with the opaque "No
+ * files provided" error (#2437). Check the manifest before downloading so the
+ * person gets told which architecture is missing instead.
+ */
+export function incompatibleMacUpdateMessage(
+	info: { version?: string; path?: string; files?: ReadonlyArray<{ url: string }> },
+	platform: string = process.platform,
+	arch: string = process.arch
+): string | null {
+	if (platform !== 'darwin' || arch !== 'x64') return null;
+	const urls = info.files?.length
+		? info.files.map((file) => file.url)
+		: info.path
+			? [info.path]
+			: [];
+	// An empty manifest is electron-updater's own "No files provided" case.
+	if (urls.length === 0) return null;
+	// Match MacUpdater's URL check: any file not named arm64 is an Intel build.
+	if (urls.some((url) => !url.toLowerCase().includes('arm64'))) return null;
+	const version = info.version ? `v${info.version}` : 'This release';
+	return `${version} has no macOS Intel (x64) build available. Download the installer from ${RELEASES_URL}`;
+}
+
+/**
  * Run a GitHub-hitting updater operation, retrying transient failures with
  * exponential backoff. Non-transient errors (and the final attempt) rethrow so
  * the caller surfaces them.
@@ -524,6 +553,18 @@ export async function downloadRelease(
 		}
 
 		const version = checkResult.updateInfo.version;
+		const incompatible = incompatibleMacUpdateMessage(checkResult.updateInfo);
+		if (incompatible) {
+			logger.error(`Download refused: ${incompatible}`, 'AutoUpdater', {
+				version,
+				platform: process.platform,
+				arch: process.arch,
+				targetTag,
+			});
+			currentStatus = { status: 'error', error: incompatible };
+			sendStatusToRenderer();
+			return { success: false, error: incompatible };
+		}
 		logger.info(
 			`Starting download of v${version}${allowDowngrade ? ' (rollback)' : ''}`,
 			'AutoUpdater',
