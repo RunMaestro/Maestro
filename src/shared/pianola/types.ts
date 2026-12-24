@@ -57,7 +57,10 @@ export interface PianolaMessage {
 	source: string;
 	/** What the author wrote, and nothing else: rules and replies are matched against it. */
 	content: string;
-	/** Serialized payload that came with the text (tool input, metadata). Rated for risk only. */
+	/**
+	 * Serialized payload that came with the text (tool input, metadata). It is not
+	 * part of the wording: rules and answers match `content` alone. Anything that judges the message (risk rating, the handoff prompt) must read this too.
+	 */
 	structured?: string;
 	/** ISO-8601 timestamp. */
 	timestamp: string;
