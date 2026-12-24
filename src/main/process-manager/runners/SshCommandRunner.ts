@@ -134,7 +134,8 @@ export class SshCommandRunner {
 			sshHost: sshConfig.host,
 			remoteCwd,
 			command,
-			fullSshCommand: `ssh ${sshArgs.join(' ')}`,
+			// Names only: a value can be a credential, and the log is kept on disk.
+			envKeys: Object.keys(mergedEnv),
 		});
 
 		// Register the run BEFORE awaiting resolveSshPath() so main-side restart
