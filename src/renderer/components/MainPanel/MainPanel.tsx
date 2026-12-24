@@ -27,6 +27,7 @@ import { useAgentCapabilities } from '../../hooks/agent/useAgentCapabilities';
 import {
 	useAgentModelEffortOptions,
 	resolveModelEffort,
+	shownModelEffort,
 } from '../../hooks/agent/useAgentModelEffortOptions';
 import { useUIStore } from '../../stores/uiStore';
 import { useSessionStore, selectActiveSession, updateSessionWith } from '../../stores/sessionStore';
@@ -598,10 +599,12 @@ export const MainPanel = React.memo(
 		);
 
 		// Resolved current model/effort: tab override > session override > agent config > empty
-		const { model: resolvedModel, effort: resolvedEffort } = resolveModelEffort(
-			activeTab,
-			activeSession,
-			{ defaultModel: agentDefaultModel, defaultEffort: agentDefaultEffort }
+		const { model: resolvedModel, effort: resolvedEffort } = shownModelEffort(
+			activeSession?.toolType,
+			resolveModelEffort(activeTab, activeSession, {
+				defaultModel: agentDefaultModel,
+				defaultEffort: agentDefaultEffort,
+			})
 		);
 
 		const pillDaybreak = useCodexDaybreak(

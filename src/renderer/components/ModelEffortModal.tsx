@@ -70,6 +70,7 @@ import { useFocusOnMount } from '../hooks/utils/useFocusAfterRender';
 import {
 	useAgentModelEffortOptions,
 	resolveModelEffort,
+	shownModelEffort,
 } from '../hooks/agent/useAgentModelEffortOptions';
 import { getModelFamily } from '../utils/modelFamily';
 import { formatShortcutKeys } from '../utils/shortcutFormatter';
@@ -265,10 +266,10 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 		refreshingModels,
 	} = useAgentModelEffortOptions(agentId, discoveryContext, activeSession);
 	const manualGrokOptions = agentId === 'grok';
-	const { model: currentModel, effort: currentEffort } = resolveModelEffort(tab, activeSession, {
-		defaultModel,
-		defaultEffort,
-	});
+	const { model: currentModel, effort: currentEffort } = shownModelEffort(
+		agentId,
+		resolveModelEffort(tab, activeSession, { defaultModel, defaultEffort })
+	);
 
 	const daybreak = useCodexDaybreak(
 		codexAccess,
