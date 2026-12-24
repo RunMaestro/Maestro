@@ -69,6 +69,14 @@ vi.mock('../../main/utils/sentry', () => ({
 	captureException: (...args: unknown[]) => mockCaptureException(...args),
 }));
 
+const mockExecFileSync = vi.fn();
+vi.mock('child_process', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('child_process')>();
+	const execFileSync = ((...args: unknown[]) =>
+		mockExecFileSync(...args)) as typeof actual.execFileSync;
+	return { ...actual, default: { ...actual, execFileSync }, execFileSync };
+});
+
 // The rollback guard looks the target release up on GitHub; tests decide the
 // verdict instead of hitting the network.
 const mockRollbackTargetRefusal =
@@ -588,6 +596,7 @@ describe('main/auto-updater', () => {
 			mockAutoUpdater.checkForUpdates.mockReset();
 			mockAutoUpdater.downloadUpdate.mockReset();
 			mockAutoUpdater.setFeedURL.mockReset();
+			mockExecFileSync.mockReset();
 		});
 
 		afterEach(() => {
@@ -672,6 +681,62 @@ describe('main/auto-updater', () => {
 			expect(result.success).toBe(false);
 			expect(result.error).toContain('no macOS Intel (x64) build available');
 			expect(mockAutoUpdater.downloadUpdate).not.toHaveBeenCalled();
+		});
+
+		it('allows an arm64-only manifest for an x64 build running under Rosetta', async () => {
+			setMacArch('x64');
+			mockExecFileSync.mockReturnValue('1\n');
+			mockAutoUpdater.checkForUpdates.mockResolvedValue({ updateInfo: arm64OnlyInfo });
+			mockAutoUpdater.downloadUpdate.mockResolvedValue(undefined);
+
+			const handler = await getDownloadHandler();
+			const result = (await handler({}, 'v1.1.4-RC')) as { success: boolean; version: string };
+
+			expect(result).toEqual({ success: true, version: '1.1.4-RC' });
+			expect(mockAutoUpdater.downloadUpdate).toHaveBeenCalledTimes(1);
+			expect(mockExecFileSync).toHaveBeenCalledWith(
+				'sysctl',
+				['-n', 'sysctl.proc_translated'],
+				expect.any(Object)
+			);
+		});
+
+		it('refuses an x64 .dmg whose only .zip is arm64', async () => {
+			setMacArch('x64');
+			mockExecFileSync.mockReturnValue('0\n');
+			const { incompatibleMacUpdateMessage } = await import('../../main/auto-updater');
+			const message = incompatibleMacUpdateMessage({
+				version: '1.1.4-RC',
+				files: [{ url: 'maestro-1.1.4-RC-x64-mac.dmg' }, { url: 'maestro-1.1.4-RC-arm64-mac.zip' }],
+			});
+
+			expect(message).toContain('no macOS Intel (x64) build available');
+		});
+
+		it('allows a native Intel x64 .zip', async () => {
+			setMacArch('x64');
+			mockExecFileSync.mockReturnValue('0\n');
+			const { incompatibleMacUpdateMessage } = await import('../../main/auto-updater');
+
+			expect(
+				incompatibleMacUpdateMessage({
+					version: '1.1.4-RC',
+					files: [{ url: 'maestro-1.1.4-RC-x64-mac.zip' }],
+				})
+			).toBeNull();
+		});
+
+		it('allows a native Intel x64 non-pkg/non-dmg fallback file', async () => {
+			setMacArch('x64');
+			mockExecFileSync.mockReturnValue('0\n');
+			const { incompatibleMacUpdateMessage } = await import('../../main/auto-updater');
+
+			expect(
+				incompatibleMacUpdateMessage({
+					version: '1.1.4-RC',
+					files: [{ url: 'maestro-1.1.4-RC-x64-mac.tar.gz' }],
+				})
+			).toBeNull();
 		});
 	});
 

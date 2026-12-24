@@ -10,6 +10,7 @@
 import type { UpdateInfo, ProgressInfo, AppUpdater, UpdateDownloadedEvent } from 'electron-updater';
 import { app, BrowserWindow, ipcMain } from 'electron';
 import { readFileSync } from 'fs';
+import { execFileSync } from 'child_process';
 import path from 'path';
 import { isLinux } from '../shared/platformDetection';
 import { logger } from './utils/logger';
@@ -91,21 +92,55 @@ function describeUpdateError(error: unknown): string {
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
+ * Whether this process is an x64 build running under Rosetta 2 on Apple Silicon.
+ * `sysctl.proc_translated` is `1` only when macOS is translating x86_64 to arm64.
+ * Any failure (non-macOS, missing binary, non-zero exit) is treated as native.
+ */
+export function isRunningUnderRosetta(): boolean {
+	try {
+		return (
+			execFileSync('sysctl', ['-n', 'sysctl.proc_translated'], {
+				encoding: 'utf8',
+				stdio: ['ignore', 'pipe', 'ignore'],
+			}).trim() === '1'
+		);
+	} catch {
+		return false;
+	}
+}
+
+/** The path portion of a file URL, ignoring query strings and fragments. */
+function urlPathname(url: string): string {
+	try {
+		return new URL(url, 'https://example.invalid/').pathname;
+	} catch {
+		return url.split(/[?#]/, 1)[0];
+	}
+}
+
+/**
  * Why electron-updater cannot install `info` on this Mac, or null when it can.
  *
- * electron-updater's MacUpdater filters update files itself: on Apple Silicon it
- * prefers files whose URL contains "arm64", and on Intel it drops those files.
- * A `latest-mac.yml` written by an arm64-only build therefore leaves an Intel
- * Mac with no files at all, and electron-updater fails with the opaque "No
- * files provided" error (#2437). Check the manifest before downloading so the
- * person gets told which architecture is missing instead.
+ * electron-updater's MacUpdater filters update files itself: on Apple Silicon
+ * it prefers files whose URL contains "arm64", and on Intel it drops those
+ * files and then skips `.pkg`/`.dmg` assets when looking for a downloadable
+ * ZIP. A `latest-mac.yml` written by an arm64-only build therefore leaves an
+ * Intel Mac with no files at all, and electron-updater fails with the opaque
+ * "No files provided" error (#2437). Check the manifest before downloading so
+ * the person gets told which architecture is missing instead.
+ *
+ * An x64 build running under Rosetta reports `process.arch === 'x64'` on Apple
+ * Silicon; MacUpdater detects that and installs the arm64 ZIP, so do not
+ * refuse it.
  */
 export function incompatibleMacUpdateMessage(
 	info: { version?: string; path?: string; files?: ReadonlyArray<{ url: string }> },
 	platform: string = process.platform,
-	arch: string = process.arch
+	arch: string = process.arch,
+	rosettaCheck: () => boolean = isRunningUnderRosetta
 ): string | null {
 	if (platform !== 'darwin' || arch !== 'x64') return null;
+	if (rosettaCheck()) return null;
 	const urls = info.files?.length
 		? info.files.map((file) => file.url)
 		: info.path
@@ -113,8 +148,15 @@ export function incompatibleMacUpdateMessage(
 			: [];
 	// An empty manifest is electron-updater's own "No files provided" case.
 	if (urls.length === 0) return null;
-	// Match MacUpdater's URL check: any file not named arm64 is an Intel build.
-	if (urls.some((url) => !url.toLowerCase().includes('arm64'))) return null;
+	// Match MacUpdater's file selection: drop arm64 URLs, then accept only a
+	// non-arm64 file that is not a `.pkg` or `.dmg` (e.g. the macOS `.zip`).
+	const hasNativeMacFile = urls.some((url) => {
+		const lowercase = url.toLowerCase();
+		if (lowercase.includes('arm64')) return false;
+		const pathname = urlPathname(url).toLowerCase();
+		return !pathname.endsWith('.pkg') && !pathname.endsWith('.dmg');
+	});
+	if (hasNativeMacFile) return null;
 	const version = info.version ? `v${info.version}` : 'This release';
 	return `${version} has no macOS Intel (x64) build available. Download the installer from ${RELEASES_URL}`;
 }
