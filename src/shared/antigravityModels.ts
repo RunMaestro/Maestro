@@ -228,8 +228,9 @@ export function describeAntigravityUnknownModel(model: string, text: string): st
 		.slice(Math.max(0, text.indexOf('invalid model selection')))
 		.split('\n', 1)[0]
 		.trim();
-	const orNoEffort = reason.includes('--effort is not supported')
-		? ', or it takes no effort level'
-		: '';
-	return `Unknown model "${model}". Antigravity does not offer it to this account${orNoEffort}. Choose another model. (agy: ${reason})`;
+	// agy words an unknown model and a model with no effort levels the same way.
+	const problem = reason.includes('--effort is not supported')
+		? `Antigravity does not know the model "${model}", or that model takes no effort level. Choose another model or clear the effort.`
+		: `Unknown model "${model}". Antigravity does not offer it to this account. Choose another model.`;
+	return `${problem} (agy: ${reason})`;
 }

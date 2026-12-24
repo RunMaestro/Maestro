@@ -324,3 +324,15 @@ export function resolveModelEffort(
 		effort: tab?.customEffort || session?.customEffort || defaults.defaultEffort,
 	};
 }
+
+/**
+ * The rows of a model picker: '' (inherit the default) first, then what the agent offers. A
+ * current model the list lacks (a retired or mistyped id) gets a row too. Without one the
+ * highlight sat on '(default)' while Enter saved the missing model again.
+ */
+export function modelPickerRows(models: string[], currentModel: string): string[] {
+	const offered = models.includes('') ? models : ['', ...models];
+	return models.length > 0 && !offered.includes(currentModel)
+		? ['', currentModel, ...offered.filter(Boolean)]
+		: offered;
+}

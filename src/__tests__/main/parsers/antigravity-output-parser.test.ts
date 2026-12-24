@@ -536,7 +536,7 @@ describe('AntigravityOutputParser', () => {
 			parser.detectErrorFromExit(1, `error: ${text}\n`, ''),
 		]) {
 			expect(error?.type).toBe('unknown');
-			expect(error?.message).toMatch(/^Unknown model "nope-9"\./);
+			expect(error?.message).toMatch(/^(Unknown|Antigravity does not know the) model "nope-9"/);
 			expect(error?.message).not.toContain('Available models');
 			// Headless callers read the refused effort out of the message to retry without it.
 			expect(parseEffortRejection(error?.message)?.value ?? null).toBe(refusedEffort);

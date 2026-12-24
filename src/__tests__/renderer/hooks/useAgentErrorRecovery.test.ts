@@ -160,7 +160,7 @@ describe('useAgentErrorRecovery', () => {
 					agentId: 'antigravity',
 					type: 'unknown',
 					message:
-						'Unknown model "nope". (agy: invalid model selection (--model "nope" --effort "high"): --effort is not supported for model "nope")',
+						'Antigravity does not know the model "nope". (agy: invalid model selection (--model "nope" --effort "high"): --effort is not supported for model "nope")',
 				},
 				agentId: 'antigravity',
 				sessionId: 's1',

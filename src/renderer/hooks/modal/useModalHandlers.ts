@@ -300,14 +300,17 @@ export function useModalHandlers(
 		[inputRef]
 	);
 
-	// The picker edits a tab of the agent on screen, so go to the tab that failed first.
+	// The picker edits a tab of the agent on screen, so go to the tab that failed first (or
+	// to the active one, when the failed tab was closed under the dialog).
 	const handleChooseModelAfterError = useCallback(
 		(sessionId: string, failedTabId?: string) => {
-			const tabId =
-				failedTabId ?? selectSessionById(sessionId)(useSessionStore.getState())?.activeTabId;
+			const session = selectSessionById(sessionId)(useSessionStore.getState());
+			const tab =
+				session?.aiTabs.find((t) => t.id === failedTabId) ??
+				session?.aiTabs.find((t) => t.id === session.activeTabId);
 			handleClearAgentError(sessionId, failedTabId);
-			if (tabId && jumpToAgent(sessionId, { tabId, stayInTiledGroup: true })) {
-				useModalStore.getState().openModal('modelEffort', { tabId });
+			if (tab && jumpToAgent(sessionId, { tabId: tab.id, stayInTiledGroup: true })) {
+				useModalStore.getState().openModal('modelEffort', { tabId: tab.id });
 			}
 		},
 		[handleClearAgentError]
