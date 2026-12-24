@@ -41,6 +41,7 @@ import {
 import { logger } from '../../utils/logger';
 import { AUTO_RUN_TURN_ABORTED } from '../batch/internal/autoRunTurnAbort';
 import { armEffortFallback, settleEffortFallback } from '../../services/effortRejection';
+import { closestSupportedEffort } from '../../../shared/effortRejection';
 
 /**
  * Result from agent spawn operations.
@@ -84,6 +85,8 @@ export interface SpawnAgentOptions {
 	modelOverride?: string;
 	/** Overrides session.customEffort for this spawn only; `''` sends no session effort at all */
 	effortOverride?: string;
+	/** This spawn already is the retry of a refused effort, so another refusal ends it. */
+	isEffortRetry?: boolean;
 	/**
 	 * The Auto Run this spawn is a task of. Stamped into the agent's env so a
 	 * `maestro-cli dispatch` it runs reports back to the run (see
@@ -335,7 +338,7 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 					// the agent's own effort instead of parking the whole Auto Run.
 					// Grok has no hint provenance or validated distinct fallback here.
 					// Leave its normal error path active, even for a familiar ladder value.
-					if (session.toolType !== 'grok' && options?.effortOverride) {
+					if (session.toolType !== 'grok' && options?.effortOverride && !options.isEffortRetry) {
 						armEffortFallback(targetSessionId);
 					}
 
@@ -441,21 +444,24 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 								// A task on a tier model carries the agent's own effort as its
 								// override, and that model may not have it (Carbon has no xhigh).
 								// Dropping the override would send the refused value again, so
-								// then the retry clears the effort and the model's default runs.
+								// then the retry names the nearest level the model accepts.
 								const effortRejection = settleEffortFallback(targetSessionId);
 								const retry = spawnAgentForSessionRef.current;
 								if (effortRejection && retry && !settled) {
 									settled = true;
 									cleanup();
 									logger.warn(
-										'[spawnAgentForSession] Effort rejected by the provider; retrying at the agent default',
+										'[spawnAgentForSession] Effort rejected by the provider; retrying at another level',
 										undefined,
 										{ sessionId, effort: options?.effortOverride, ...effortRejection }
 									);
 									void retry(sessionId, prompt, cwdOverride, {
 										...options,
+										isEffortRetry: true,
 										effortOverride:
-											options?.effortOverride === session.customEffort ? '' : undefined,
+											options?.effortOverride === session.customEffort
+												? (closestSupportedEffort(effortRejection) ?? '')
+												: undefined,
 									}).then(resolve);
 									return;
 								}

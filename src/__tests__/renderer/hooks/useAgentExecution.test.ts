@@ -1140,7 +1140,7 @@ describe('useAgentExecution', () => {
 		// override. Carbon has no xhigh, so retrying at session.customEffort sent the
 		// refused value again and parked the run.
 		it.each([
-			{ configured: 'xhigh', retried: '' },
+			{ configured: 'xhigh', retried: 'high' },
 			{ configured: 'medium', retried: 'medium' },
 		])(
 			'retries a refused xhigh with "$retried" when the agent is configured at $configured',
