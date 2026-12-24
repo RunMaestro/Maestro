@@ -422,10 +422,11 @@ describe('runLift', () => {
 
 	it("removes the host's copy when the pointer cannot be set", async () => {
 		const { deps, remove } = depsWith(sshAgent(), {
-			setPointer: vi.fn().mockRejectedValue(new Error('window refused')),
+			setPointer: vi.fn().mockRejectedValue(new Error('window refused.')),
 		});
 		const error = await refusalOf(runLift('agent-1', {}, deps));
 		expect(error.code).toBe('LIFT_POINTER_FAILED');
+		expect(error.message).toContain('as moved: window refused. The host');
 		expect(error.message).toContain('window refused');
 		expect(error.message).toContain("The host's copy was removed again");
 		expect(remove).toHaveBeenCalledWith('host-1');

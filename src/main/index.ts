@@ -3450,7 +3450,7 @@ app
 		// Federation runs only while hosted agents are on: then the peer mirror probes each
 		// enabled SSH remote that has not opted out, one at a time, and mirrors the ones that run
 		// a host. Off (the default), the federation module is not even loaded until enabled.
-		const { hostingSettingOf, settleHostingAfterExternalChange } =
+		const { hostingSettingOf, settleHostingAfterExternalChange, watchSshRemotes } =
 			require('./federation/hosting-gate') as typeof import('./federation/hosting-gate');
 		const hostingSetting = hostingSettingOf(store);
 		let stopFederation: (() => void) | null = null;
@@ -3464,7 +3464,7 @@ app
 			const sharedDeviceCredentials = getFederationDeviceCredentials(app.getPath('userData'));
 			stopFederation = loadFederation().startFederationWhileHosting({
 				readRemotes: () => (store.get('sshRemotes', []) ?? []) as SshRemoteConfig[],
-				watchRemotes: (onChange) => store.onDidChange('sshRemotes', () => onChange()),
+				watchRemotes: (onChange) => watchSshRemotes(store, onChange),
 				readPairedStations: () => loadFederation().getPairedStationsStore().list(),
 				watchPairedStations: (onChange) =>
 					loadFederation().getPairedStationsStore().watch(onChange),

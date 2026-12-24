@@ -729,7 +729,8 @@ export async function runLift(
 					? await pointerSaved(deps, agent.id, hostAgentId)
 					: false;
 			if (saved !== true) {
-				const message = error instanceof Error ? error.message : String(error);
+				// The reason may be a whole sentence of its own (a busy agent's); it is joined to more below.
+				const message = (error instanceof Error ? error.message : String(error)).replace(/\.$/, '');
 				const kept = peerAgentRef(connection.peer, hostAgentId);
 				if (saved === undefined) {
 					throw new LiftRunError(
