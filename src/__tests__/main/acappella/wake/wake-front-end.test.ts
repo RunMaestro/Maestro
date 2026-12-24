@@ -4,10 +4,11 @@
  * The wake word's front-end graphs run on every 80 ms hop for as long as
  * hands-free is on. They must open with the single-thread always-on policy: the
  * ONNX Runtime default (one spinning worker per core) held about one and a half
- * cores busy on an idle 18-core machine.
+ * cores busy on an idle 18-core machine. They must also run in worker threads,
+ * because the runtime infers synchronously on whichever thread calls it.
  */
 
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('../../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 vi.mock('../../../../main/utils/logger', () => ({
@@ -17,9 +18,15 @@ vi.mock('../../../../main/local-models/model-store', () => ({
 	modelFilePath: (id: string, file: string) => `/models/${id}/${file}`,
 }));
 
-const create = vi.fn(async () => ({ inputNames: ['x'], outputNames: ['y'], run: vi.fn() }));
-vi.mock('../../../../main/acappella/providers/local/runtime', () => ({
-	loadVoiceRuntime: vi.fn(async () => ({ InferenceSession: { create }, Tensor: class {} })),
+const release = vi.fn(async () => {});
+const create = vi.fn(async () => ({
+	inputNames: ['x'],
+	outputNames: ['y'],
+	run: vi.fn(),
+	release,
+}));
+vi.mock('../../../../main/local-models/runtime/onnx-worker-session', () => ({
+	loadOnnxWorkerRuntime: vi.fn(async () => ({ InferenceSession: { create }, Tensor: class {} })),
 }));
 
 import { loadWakeFrontEndModels } from '../../../../main/acappella/wake/wake-front-end';
@@ -29,6 +36,20 @@ import {
 } from '../../../../main/local-models/runtime/onnx-types';
 
 describe('loadWakeFrontEndModels', () => {
+	beforeEach(() => {
+		create.mockClear();
+		release.mockClear();
+	});
+
+	it('ends the first graph worker when the second graph cannot open', async () => {
+		create
+			.mockResolvedValueOnce({ inputNames: ['x'], outputNames: ['y'], run: vi.fn(), release })
+			.mockRejectedValueOnce(new Error('missing file'));
+
+		expect(await loadWakeFrontEndModels()).toBeNull();
+		expect(release).toHaveBeenCalledTimes(1);
+	});
+
 	it.each([
 		['darwin', 'arm64', true],
 		['darwin', 'x64', false],
