@@ -189,7 +189,7 @@ export function parseAgentErrorEffortRejection(
 }
 
 /** Every provider's effort levels, weakest first. */
-const EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+const EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 
 /**
  * The level the model accepts that is nearest to the refused one, or `undefined` when the

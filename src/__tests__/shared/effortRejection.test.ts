@@ -243,6 +243,7 @@ describe('closestSupportedEffort', () => {
 		['minimal', ['low', 'medium', 'high'], 'low'],
 		['low', ['medium'], 'medium'],
 		['high', [], undefined],
+		['ultra', ['high', 'xhigh', 'max'], 'max'],
 	])('takes %s to the nearest of %j', (value, supported, expected) => {
 		expect(closestSupportedEffort({ value, supported })).toBe(expected);
 	});
