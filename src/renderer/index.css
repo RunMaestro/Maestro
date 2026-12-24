@@ -2820,6 +2820,30 @@ html[data-theme-mode='light'] .chrome-raised-active {
    run, and what paints for a custom theme whose `textMain` is not a hex colour.
    ============================================================================ */
 
+/* The same two fallbacks for `hover:bg-[var(--bg-hover-wash)]`, which cannot
+   carry one per theme mode. `useThemeStyles` sets the inline value on <html>,
+   so these paint only when it has none to give. */
+:root {
+	--bg-hover-wash: rgb(255 255 255 / 0.06);
+}
+
+:root[data-theme-mode='light'] {
+	--bg-hover-wash: rgb(0 0 0 / 0.05);
+}
+
+/* `hover:bg-white/5` and `/10` predate the wash and paint nothing on a white
+   page, so a light theme swaps them for it here. `hover:bg-white/20` is left
+   alone: it is used only on the lightboxes, which are dark in every theme.
+   Tailwind emits its variants last, so the bare `html` is what outranks the
+   utility, and `:where()` keeps `disabled:hover:` ahead of this.
+   New code writes `hover:bg-[var(--bg-hover-wash)]`. */
+html:where([data-theme-mode='light']) .hover\:bg-white\/5:hover,
+html:where([data-theme-mode='light']) .hover\:bg-white\/10:hover,
+html:where([data-theme-mode='light']) .enabled\:hover\:bg-white\/5:hover:enabled,
+html:where([data-theme-mode='light']) .group:hover .group-hover\:bg-white\/5 {
+	background-color: var(--bg-hover-wash);
+}
+
 .row-hover {
 	--row-hover-wash: var(--bg-hover-wash, rgb(255 255 255 / 0.06));
 }
