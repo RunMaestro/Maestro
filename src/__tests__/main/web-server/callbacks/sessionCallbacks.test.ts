@@ -266,6 +266,17 @@ describe('Grok agents through the session callbacks', () => {
 		]);
 	});
 
+	it('answers a wait for an unlisted tab with an empty, incomplete snapshot', () => {
+		const callbacks = setupAll([grokAgent()]);
+		expect(callbacks.listDesktopSessions({ awaitTabId: 'tab-new' })).toMatchObject({
+			complete: false,
+			owners: [],
+			sessions: [],
+			tabs: [],
+		});
+		expect(callbacks.listDesktopSessions({ awaitTabId: 'tab-b' }).sessions).toHaveLength(3);
+	});
+
 	it("answers a Grok tab history with that tab's id, never the agent-level sibling id", async () => {
 		const getHistory = setupAll([grokAgent()]).getSessionHistory;
 		expect(await getHistory('tab-a')).toMatchObject({

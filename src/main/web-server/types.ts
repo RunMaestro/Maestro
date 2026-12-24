@@ -1383,8 +1383,20 @@ export interface GetStoredSessionHistoryOptions extends GetSessionHistoryOptions
 	deltaBase?: import('../../shared/currentTurn').CurrentTurnCursor;
 }
 
+/** Options of one listing read. */
+export interface ListDesktopSessionsOptions {
+	/**
+	 * The caller only waits for this AI tab to reach the listing. While no stored
+	 * agent holds it, the answer is an empty, incomplete snapshot: a full listing
+	 * is megabytes on a large install, and the caller polls.
+	 */
+	awaitTabId?: string;
+}
+
 /** Callback to enumerate all open AI tabs across all desktop agents. */
-export type ListDesktopSessionsCallback = () => DesktopSessionEntry[] | DesktopSessionsSnapshot;
+export type ListDesktopSessionsCallback = (
+	options?: ListDesktopSessionsOptions
+) => DesktopSessionEntry[] | DesktopSessionsSnapshot;
 
 /** Callback to fetch a tab's full conversation history by tabId. */
 export type GetSessionHistoryCallback = (

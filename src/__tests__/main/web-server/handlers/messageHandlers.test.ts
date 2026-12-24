@@ -8298,6 +8298,14 @@ describe('WebSocketMessageHandler', () => {
 			expect(response.requestId).toBe('req-1');
 		});
 
+		it('passes the tab a poller waits for to the callback', () => {
+			(callbacks.listDesktopSessions as any).mockReturnValue([]);
+			handler.handleMessage(client, { type: 'list_desktop_sessions', awaitTabId: 'tab-new' });
+			expect(callbacks.listDesktopSessions).toHaveBeenLastCalledWith({ awaitTabId: 'tab-new' });
+			handler.handleMessage(client, { type: 'list_desktop_sessions' });
+			expect(callbacks.listDesktopSessions).toHaveBeenLastCalledWith(undefined);
+		});
+
 		it('preserves the versioned native owner census and its original host capture time', () => {
 			const snapshot = {
 				supervisionVersion: 1,

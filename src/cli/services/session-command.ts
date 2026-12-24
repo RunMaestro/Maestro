@@ -402,24 +402,35 @@ const NEW_TAB_LISTING_POLL_MS = 300;
  * its saved state, which lands a few seconds after `tab new` prints the new ID,
  * so a command sent straight to that ID was refused as "Tab not found". Only a
  * full ID waits: a name or a prefix that matches nothing is a typo.
+ *
+ * The polls name the tab they wait for, so the desktop answers with an empty
+ * listing until it holds that tab. Building the full one blocks its main process
+ * (about 65ms and 4.5MB on an install with 2,700 tabs), every 300ms. The last
+ * read asks for the full listing, for the caller's own not-found message.
  */
 async function readListingWithTab(tabId: string): Promise<Required<DesktopTabListing>> {
-	const deadline = Date.now() + (isAgentGuid(tabId) ? NEW_TAB_LISTING_WAIT_MS : 0);
-	for (;;) {
-		const listing = await readDesktopTabListing();
-		if (listing.sessions.some((t) => t.tabId === tabId) || Date.now() >= deadline) return listing;
+	if (!isAgentGuid(tabId)) return readDesktopTabListing();
+	const deadline = Date.now() + NEW_TAB_LISTING_WAIT_MS;
+	while (Date.now() < deadline) {
+		const listing = await readDesktopTabListing(tabId);
+		if (listing.sessions.some((t) => t.tabId === tabId)) return listing;
 		await new Promise((resolve) => setTimeout(resolve, NEW_TAB_LISTING_POLL_MS));
 	}
+	return readDesktopTabListing();
 }
 
 /** The open tabs of a `list_desktop_sessions` reply. */
 type DesktopTabListing = Pick<DesktopSessionsSnapshot, 'sessions' | 'tabs'>;
 
-/** The whole listing: the AI tabs, plus the file, browser and terminal tabs. */
-async function readDesktopTabListing(): Promise<Required<DesktopTabListing>> {
+/**
+ * The whole listing: the AI tabs, plus the file, browser and terminal tabs. With
+ * `awaitTabId`, an empty one while the desktop does not hold that tab yet (a
+ * desktop older than the field sends the whole listing either way).
+ */
+async function readDesktopTabListing(awaitTabId?: string): Promise<Required<DesktopTabListing>> {
 	const res = await withMaestroClient((client) =>
 		client.sendCommand<Partial<DesktopTabListing>>(
-			{ type: 'list_desktop_sessions' },
+			{ type: 'list_desktop_sessions', ...(awaitTabId ? { awaitTabId } : {}) },
 			'desktop_sessions_list'
 		)
 	);

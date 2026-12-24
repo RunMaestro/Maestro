@@ -81,6 +81,26 @@ describe('resolveTabEntry with a tab the desktop has just made', () => {
 			await vi.advanceTimersByTimeAsync(1_000);
 			await expect(resolved).resolves.toMatchObject({ tabId: NEW_TAB });
 			expect(sendCommand).toHaveBeenCalledTimes(2);
+			// Each poll names the tab, so the desktop does not build the whole listing.
+			for (const [message] of sendCommand.mock.calls) {
+				expect(message).toEqual({ type: 'list_desktop_sessions', awaitTabId: NEW_TAB });
+			}
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('reads the whole listing once when the wait runs out', async () => {
+		vi.useFakeTimers();
+		try {
+			const sendCommand = vi.fn().mockResolvedValue({ sessions: [] });
+			vi.mocked(withMaestroClient).mockImplementation(async (fn) => fn({ sendCommand } as never));
+			const refused = expect(resolveTabEntry(NEW_TAB)).rejects.toThrow('Tab not found');
+			await vi.advanceTimersByTimeAsync(9_000);
+			await refused;
+			const full = sendCommand.mock.calls.filter(([message]) => !('awaitTabId' in message));
+			expect(full).toHaveLength(1);
+			expect(sendCommand.mock.calls.at(-1)?.[0]).toEqual({ type: 'list_desktop_sessions' });
 		} finally {
 			vi.useRealTimers();
 		}
