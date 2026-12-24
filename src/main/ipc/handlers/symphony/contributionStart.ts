@@ -17,7 +17,7 @@ import {
 	LOG_CONTEXT,
 	handlerOpts,
 	readState,
-	writeState,
+	updateState,
 	broadcastSymphonyUpdate,
 	getReposDir,
 	getSymphonyDir,
@@ -360,8 +360,10 @@ export function registerContributionStartHandlers({
 				};
 
 				// Save state
-				state.active.push(contribution);
-				await writeState(app, state);
+				await updateState(app, (current) => {
+					current.active.push(contribution);
+					return { changed: true, result: undefined };
+				});
 
 				logger.info('Contribution started', LOG_CONTEXT, {
 					contributionId,

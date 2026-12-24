@@ -6,12 +6,16 @@ import { createSafeSend } from '../../../utils/safe-send';
 import { createIpcHandler } from '../../../utils/ipcHandler';
 import { fetchWithTimeout } from '../../../utils/fetchWithTimeout';
 import { GITHUB_API_BASE } from '../../../../shared/symphony-constants';
-import type { CompletedContribution } from '../../../../shared/symphony-types';
+import type {
+	ActiveContribution,
+	CompletedContribution,
+	SymphonyState,
+} from '../../../../shared/symphony-types';
 import {
 	LOG_CONTEXT,
 	handlerOpts,
 	readState,
-	writeState,
+	updateState,
 	writeCache,
 	broadcastSymphonyUpdate,
 	getSymphonyDir,
@@ -88,6 +92,64 @@ async function discoverPRByBranch(
 	}
 }
 
+/** What a status check learned about an active contribution's pull request. */
+interface PrFindings {
+	contribution: ActiveContribution;
+	/** Set once GitHub says the pull request is merged or closed. */
+	outcome?: Pick<CompletedContribution, 'wasMerged' | 'mergedAt' | 'wasClosed'> & {
+		completedAt: string;
+	};
+}
+
+/**
+ * Bring a status check's findings into the state as it is now. The check ran on
+ * a copy while it waited for GitHub, so only what it found is applied: progress
+ * made in the meantime stays, and a contribution that has left the active list
+ * (cancelled, completed, moved by another check) is not touched.
+ */
+function applyPrFindings(state: SymphonyState, { contribution: found, outcome }: PrFindings): void {
+	const index = state.active.findIndex((c) => c.id === found.id);
+	if (index === -1) return;
+	const current = state.active[index];
+
+	if (!current.draftPrNumber && found.draftPrNumber) {
+		current.draftPrNumber = found.draftPrNumber;
+		current.draftPrUrl = found.draftPrUrl;
+	}
+	if (!current.isFork && found.isFork) {
+		current.isFork = found.isFork;
+		current.forkSlug = found.forkSlug;
+		current.upstreamSlug = found.upstreamSlug;
+	}
+	if (current.status === 'running' && found.status === 'ready_for_review') {
+		current.status = found.status;
+	}
+	if (!outcome || !current.draftPrNumber) return;
+
+	// The pull request is finished: move to history
+	state.active.splice(index, 1);
+	state.history.push({
+		id: current.id,
+		repoSlug: current.repoSlug,
+		repoName: current.repoName,
+		issueNumber: current.issueNumber,
+		issueTitle: current.issueTitle,
+		documentsProcessed: current.progress.completedDocuments,
+		tasksCompleted: current.progress.completedTasks,
+		timeSpent: current.timeSpent,
+		startedAt: current.startedAt,
+		prUrl: current.draftPrUrl || '',
+		prNumber: current.draftPrNumber,
+		tokenUsage: {
+			inputTokens: current.tokenUsage.inputTokens,
+			outputTokens: current.tokenUsage.outputTokens,
+			totalCost: current.tokenUsage.estimatedCost,
+		},
+		...outcome,
+	});
+	if (outcome.wasMerged) state.stats.totalMerged += 1;
+}
+
 /**
  * Register sync Symphony IPC handlers: checkPRStatuses, syncContribution, clearCache.
  */
@@ -109,7 +171,10 @@ export function registerSyncHandlers({ app, getMainWindow }: SymphonyHandlerDepe
 				closed: number;
 				errors: string[];
 			}> => {
+				// A copy to work on while GitHub answers; the findings are applied at the end.
 				const state = await readState(app);
+				const historyFindings: CompletedContribution[] = [];
+				const outcomes = new Map<string, PrFindings['outcome']>();
 				const results = {
 					checked: 0,
 					merged: 0,
@@ -153,7 +218,7 @@ export function registerSyncHandlers({ app, getMainWindow }: SymphonyHandlerDepe
 							// PR was merged - update history entry and stats
 							completed.wasMerged = true;
 							completed.mergedAt = pr.merged_at || new Date().toISOString();
-							state.stats.totalMerged += 1;
+							historyFindings.push(completed);
 							results.merged++;
 
 							logger.info('PR merged detected', LOG_CONTEXT, {
@@ -163,6 +228,7 @@ export function registerSyncHandlers({ app, getMainWindow }: SymphonyHandlerDepe
 						} else if (pr.state === 'closed') {
 							// PR was closed without merge
 							completed.wasClosed = true;
+							historyFindings.push(completed);
 							results.closed++;
 
 							logger.info('PR closed detected', LOG_CONTEXT, {
@@ -253,9 +319,7 @@ export function registerSyncHandlers({ app, getMainWindow }: SymphonyHandlerDepe
 
 				// Also check active contributions that have a draft PR
 				// These might have been merged/closed externally
-				const activeToMove: number[] = [];
-				for (let i = 0; i < state.active.length; i++) {
-					const contribution = state.active[i];
+				for (const contribution of state.active) {
 					// Check any active contribution with a PR (not just ready_for_review)
 					if (!contribution.draftPrNumber) continue;
 
@@ -288,35 +352,14 @@ export function registerSyncHandlers({ app, getMainWindow }: SymphonyHandlerDepe
 						};
 
 						if (pr.merged || pr.state === 'closed') {
-							// Move to history
-							const completed: CompletedContribution = {
-								id: contribution.id,
-								repoSlug: contribution.repoSlug,
-								repoName: contribution.repoName,
-								issueNumber: contribution.issueNumber,
-								issueTitle: contribution.issueTitle,
-								documentsProcessed: contribution.progress.completedDocuments,
-								tasksCompleted: contribution.progress.completedTasks,
-								timeSpent: contribution.timeSpent,
-								startedAt: contribution.startedAt,
+							outcomes.set(contribution.id, {
 								completedAt: new Date().toISOString(),
-								prUrl: contribution.draftPrUrl || '',
-								prNumber: contribution.draftPrNumber,
-								tokenUsage: {
-									inputTokens: contribution.tokenUsage.inputTokens,
-									outputTokens: contribution.tokenUsage.outputTokens,
-									totalCost: contribution.tokenUsage.estimatedCost,
-								},
 								wasMerged: pr.merged,
 								mergedAt: pr.merged ? pr.merged_at || new Date().toISOString() : undefined,
 								wasClosed: pr.state === 'closed' && !pr.merged,
-							};
-
-							state.history.push(completed);
-							activeToMove.push(i);
+							});
 
 							if (pr.merged) {
-								state.stats.totalMerged += 1;
 								results.merged++;
 							} else {
 								results.closed++;
@@ -334,12 +377,27 @@ export function registerSyncHandlers({ app, getMainWindow }: SymphonyHandlerDepe
 					}
 				}
 
-				// Remove moved contributions from active (in reverse order to preserve indices)
-				for (let i = activeToMove.length - 1; i >= 0; i--) {
-					state.active.splice(activeToMove[i], 1);
-				}
-
-				await writeState(app, state);
+				await updateState(app, (current) => {
+					for (const found of historyFindings) {
+						const entry = current.history.find(
+							(c) =>
+								c.id === found.id && c.repoSlug === found.repoSlug && c.prNumber === found.prNumber
+						);
+						// Another check may have recorded the merge already; count it once.
+						if (!entry || entry.wasMerged) continue;
+						if (found.wasMerged) {
+							entry.wasMerged = true;
+							entry.mergedAt = found.mergedAt;
+							current.stats.totalMerged += 1;
+						} else {
+							entry.wasClosed = true;
+						}
+					}
+					for (const contribution of state.active) {
+						applyPrFindings(current, { contribution, outcome: outcomes.get(contribution.id) });
+					}
+					return { changed: true, result: undefined };
+				});
 
 				if (results.merged > 0 || results.closed > 0 || prInfoSynced) {
 					broadcastSymphonyUpdate(safeSend);
@@ -370,8 +428,8 @@ export function registerSyncHandlers({ app, getMainWindow }: SymphonyHandlerDepe
 				prClosed?: boolean;
 				error?: string;
 			}> => {
-				const state = await readState(app);
-				const contribution = state.active.find((c) => c.id === contributionId);
+				// A copy to work on while GitHub answers; the findings are applied at the end.
+				const contribution = (await readState(app)).active.find((c) => c.id === contributionId);
 
 				if (!contribution) {
 					return { success: false, error: 'Contribution not found' };
@@ -381,6 +439,7 @@ export function registerSyncHandlers({ app, getMainWindow }: SymphonyHandlerDepe
 				let prCreated = false;
 				let prMerged = false;
 				let prClosed = false;
+				let outcome: PrFindings['outcome'];
 
 				try {
 					// Step 1: Check if we have PR info or fork info in metadata but not in state
@@ -499,65 +558,13 @@ export function registerSyncHandlers({ app, getMainWindow }: SymphonyHandlerDepe
 							if (pr.merged) {
 								// PR was merged - move to history
 								prMerged = true;
-								const completed: CompletedContribution = {
-									id: contribution.id,
-									repoSlug: contribution.repoSlug,
-									repoName: contribution.repoName,
-									issueNumber: contribution.issueNumber,
-									issueTitle: contribution.issueTitle,
-									documentsProcessed: contribution.progress.completedDocuments,
-									tasksCompleted: contribution.progress.completedTasks,
-									timeSpent: contribution.timeSpent,
-									startedAt: contribution.startedAt,
-									completedAt: pr.merged_at || new Date().toISOString(),
-									prUrl: contribution.draftPrUrl || '',
-									prNumber: contribution.draftPrNumber,
-									tokenUsage: {
-										inputTokens: contribution.tokenUsage.inputTokens,
-										outputTokens: contribution.tokenUsage.outputTokens,
-										totalCost: contribution.tokenUsage.estimatedCost,
-									},
-									wasMerged: true,
-									mergedAt: pr.merged_at || new Date().toISOString(),
-								};
-
-								// Remove from active, add to history
-								const index = state.active.findIndex((c) => c.id === contributionId);
-								if (index !== -1) {
-									state.active.splice(index, 1);
-								}
-								state.history.push(completed);
-								state.stats.totalMerged += 1;
+								const mergedAt = pr.merged_at || new Date().toISOString();
+								outcome = { completedAt: mergedAt, wasMerged: true, mergedAt };
 								message = `PR #${contribution.draftPrNumber} was merged!`;
 							} else if (pr.state === 'closed') {
 								// PR was closed without merge
 								prClosed = true;
-								const completed: CompletedContribution = {
-									id: contribution.id,
-									repoSlug: contribution.repoSlug,
-									repoName: contribution.repoName,
-									issueNumber: contribution.issueNumber,
-									issueTitle: contribution.issueTitle,
-									documentsProcessed: contribution.progress.completedDocuments,
-									tasksCompleted: contribution.progress.completedTasks,
-									timeSpent: contribution.timeSpent,
-									startedAt: contribution.startedAt,
-									completedAt: new Date().toISOString(),
-									prUrl: contribution.draftPrUrl || '',
-									prNumber: contribution.draftPrNumber,
-									tokenUsage: {
-										inputTokens: contribution.tokenUsage.inputTokens,
-										outputTokens: contribution.tokenUsage.outputTokens,
-										totalCost: contribution.tokenUsage.estimatedCost,
-									},
-									wasClosed: true,
-								};
-
-								const index = state.active.findIndex((c) => c.id === contributionId);
-								if (index !== -1) {
-									state.active.splice(index, 1);
-								}
-								state.history.push(completed);
+								outcome = { completedAt: new Date().toISOString(), wasClosed: true };
 								message = `PR #${contribution.draftPrNumber} was closed`;
 							} else if (!pr.draft && contribution.status === 'running') {
 								// PR is no longer draft but status shows running - update to ready_for_review
@@ -579,7 +586,10 @@ export function registerSyncHandlers({ app, getMainWindow }: SymphonyHandlerDepe
 					}
 
 					// Save updated state
-					await writeState(app, state);
+					await updateState(app, (state) => {
+						applyPrFindings(state, { contribution, outcome });
+						return { changed: true, result: undefined };
+					});
 					broadcastSymphonyUpdate(safeSend);
 
 					return {
