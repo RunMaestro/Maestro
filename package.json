@@ -76,6 +76,7 @@
 		"refresh-openspec": "node scripts/refresh-openspec.mjs",
 		"refresh-bmad": "node scripts/refresh-bmad.mjs",
 		"refresh-model-pricing": "node scripts/refresh-model-pricing.mjs",
+		"dmg:background": "node scripts/render-dmg-background.mjs",
 		"fonts:fetch": "node scripts/fetch-webfonts.mjs",
 		"fonts:check": "node scripts/fetch-webfonts.mjs --check"
 	},
@@ -182,6 +183,23 @@
 				{
 					"from": "examples/plugins/agent-flow",
 					"to": "plugins/agent-flow"
+				}
+			]
+		},
+		"dmg": {
+			"background": "dmg/background.tiff",
+			"iconSize": 128,
+			"iconTextSize": 13,
+			"contents": [
+				{
+					"x": 165,
+					"y": 168
+				},
+				{
+					"x": 495,
+					"y": 168,
+					"type": "link",
+					"path": "/Applications"
 				}
 			]
 		},

@@ -137,7 +137,7 @@ export const SearchPopover = memo(function SearchPopover({
 				ref={btnRef}
 				onClick={handleClick}
 				{...popover.triggerHandlers}
-				className="relative flex items-center justify-center w-6 h-6 rounded hover:bg-white/10 transition-colors"
+				className="group/search relative flex items-center justify-center w-6 h-6 rounded hover:bg-white/10 transition-colors"
 				style={{ color: theme.colors.textDim }}
 				title={
 					phone
@@ -150,9 +150,12 @@ export const SearchPopover = memo(function SearchPopover({
 				}
 			>
 				<Search className="w-4 h-4" />
+				{/* Grows on hover so the count is easy to read. A transform, so nothing
+				    in the bar moves; z-10 keeps it above the bell beside it. Not on a
+				    phone, where a tap leaves :hover stuck on. */}
 				{badgeCount != null && (
 					<span
-						className="absolute -top-1 -right-1.5 px-1 rounded-full text-3xs font-medium leading-[13px] min-w-[13px] text-center pointer-events-none"
+						className={`absolute z-10 -top-1 -right-1.5 px-1 rounded-full text-3xs font-medium leading-[13px] min-w-[13px] text-center pointer-events-none transition-transform ${phone ? '' : 'group-hover/search:scale-150'}`}
 						style={{
 							backgroundColor: theme.colors.bgSidebar,
 							color: theme.colors.accent,

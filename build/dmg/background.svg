@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="400" viewBox="0 0 660 400">
+  <!-- Background of the macOS DMG window. Finder draws the app icon at (165,168) and the Applications link at
+       (495,168), both 128pt, with their labels below (positions: "dmg" in package.json).
+       The window is 660x400 in total, so Finder's own bars cover the bottom of the art: about 370pt show by
+       default, and about 276pt when the user shows the tab, path and status bars. Keep all content above y=270.
+       Finder can draw labels in black or in white. The pills behind them are #9146FF because both colors pass
+       4.5:1 on it. Render with: npm run dmg:background -->
+  <defs>
+    <linearGradient id="wash" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fbf9ff"/>
+      <stop offset="1" stop-color="#efe6ff"/>
+    </linearGradient>
+    <linearGradient id="ink" gradientUnits="userSpaceOnUse" x1="250" y1="0" x2="410" y2="0">
+      <stop offset="0" stop-color="#db5aff"/>
+      <stop offset="0.7" stop-color="#9146ff"/>
+    </linearGradient>
+  </defs>
+  <rect width="660" height="400" fill="url(#wash)"/>
+  <!-- A music staff fills the space that Finder's optional bars may cover. -->
+  <g fill="none" stroke="#9146ff" stroke-opacity="0.16" stroke-width="1.5">
+    <path d="M -10 318 C 150 282, 300 354, 450 318 S 610 290, 670 304"/>
+    <path d="M -10 328 C 150 292, 300 364, 450 328 S 610 300, 670 314"/>
+    <path d="M -10 338 C 150 302, 300 374, 450 338 S 610 310, 670 324"/>
+    <path d="M -10 348 C 150 312, 300 384, 450 348 S 610 320, 670 334"/>
+    <path d="M -10 358 C 150 322, 300 394, 450 358 S 610 330, 670 344"/>
+  </g>
+  <g font-family="Helvetica Neue, Helvetica, Arial, sans-serif" text-anchor="middle">
+    <text x="330" y="48" font-size="22" font-weight="600" fill="#1c0b33">Drag Maestro into Applications</text>
+    <text x="330" y="73" font-size="14" fill="#5c4a73">Then open it from your Applications folder.</text>
+  </g>
+  <path d="M 252 178 C 290 130, 364 130, 396 166" fill="none" stroke="url(#ink)" stroke-width="6" stroke-linecap="round" stroke-dasharray="0.1 14"/>
+  <path d="M 412 184 L 385 174 L 397 168 L 402 155 Z" fill="#9146ff" stroke="#9146ff" stroke-width="2" stroke-linejoin="round"/>
+  <rect x="115" y="240" width="100" height="24" rx="12" fill="#9146ff"/>
+  <rect x="435" y="240" width="120" height="24" rx="12" fill="#9146ff"/>
+</svg>

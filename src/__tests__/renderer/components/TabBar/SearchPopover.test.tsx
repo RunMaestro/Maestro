@@ -115,6 +115,12 @@ describe('SearchPopover tab count', () => {
 		expect(screen.getByTitle('Search… (7 open tabs)')).toBeInTheDocument();
 	});
 
+	it('enlarges the badge while the magnifier is hovered', () => {
+		setup();
+		expect(screen.getByTitle('Search… (7 open tabs)')).toHaveClass('group/search');
+		expect(screen.getByLabelText('7 open tabs')).toHaveClass('group-hover/search:scale-150');
+	});
+
 	// The count lives in exactly one place. Two copies of the same number on
 	// screen at once read as two different counts.
 	it('drops the popover pill while the badge is on', () => {

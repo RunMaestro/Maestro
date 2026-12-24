@@ -1200,6 +1200,15 @@ describe('MarkdownRenderer', () => {
 			expect(callout!.textContent).not.toContain('[!WARNING]');
 		});
 
+		it('renders an unknown label and a nested callout', () => {
+			const { container } = renderMd('> [!money] Budget\n> body\n>\n> > [!bug]\n> > inner');
+			const outer = container.querySelector('.markdown-alert[data-alert-type="note"]');
+			const inner = outer?.querySelector('.markdown-alert[data-alert-type="bug"]');
+			expect(outer?.querySelector('.markdown-alert-title')?.textContent).toBe('Budget');
+			expect(inner?.querySelector('.markdown-alert-title')?.textContent).toBe('Bug');
+			expect(container.querySelector('blockquote')).toBeNull();
+		});
+
 		it('renders inline formatting inside a callout body', () => {
 			const { container } = renderMd('> [!TIP]\n> Use **bold** and `code` here.');
 			const callout = container.querySelector('.markdown-alert[data-alert-type="tip"]');

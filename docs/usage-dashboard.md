@@ -251,7 +251,7 @@ How fast tokens moved, in tokens per second. The **Output / Input / Total** togg
 - **Tokens per second over time**, with the average and the peak for each period (each hour on **Today**, and each day, week, or month on longer ranges).
 - **Speed by provider** and **speed by model** over time, one line each. The model chart shows the six busiest models.
 - **Speed by hour of day**, with the fastest and the slowest hour.
-- **By Provider** and **By Model** tables with calls, average rates, and peak rates. Click a column header to sort.
+- **Token Speed by Provider** and **Token Speed by Model** tables with calls, average rates, and peak rates. They are at the bottom of the tab, below the cost breakdowns. Click a column header to sort.
 
 How the numbers are calculated:
 

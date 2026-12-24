@@ -216,6 +216,25 @@ describe('TokenStats framing', () => {
 		expect(coverage.textContent).toContain('Grok');
 	});
 
+	it('puts the speed tables last, under the charts and breakdowns', async () => {
+		const speed = emptyTokenSpeedSummary();
+		const measured = { ...speed.overall, calls: 1 };
+		mountWith({
+			speed: {
+				...speed,
+				overall: measured,
+				byAgent: [{ ...measured, key: 'codex', label: 'Codex' }],
+				byModel: [{ ...measured, key: 'gpt-6.1', label: 'gpt-6.1' }],
+			},
+		});
+		const tables = await screen.findByTestId('token-speed-tables');
+		for (const above of ['token-speed-by-hour', 'token-by-agent', 'token-by-project']) {
+			expect(
+				screen.getByTestId(above).compareDocumentPosition(tables) & Node.DOCUMENT_POSITION_FOLLOWING
+			).toBeTruthy();
+		}
+	});
+
 	it('shows the error, not an empty state, when the read fails', async () => {
 		(window as unknown as { maestro: unknown }).maestro = {
 			stats: { getTokenUsage: vi.fn().mockRejectedValue(new Error('disk on fire')) },

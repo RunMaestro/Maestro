@@ -1974,11 +1974,15 @@ would scroll that same padding away and land a few pixels short.
 blockquote delegates to `<AlertCallout>`. `<Markdown>` wires both automatically
 (`alerts: true`); surfaces that assemble their own remark stack must push
 `remarkAlert` right after GFM and before `remark-breaks`, or the marker stays
-literal text. Labels, accents, and icon geometry live in
+literal text. Accents and icon geometry live in
 `components/Markdown/alertMeta.ts` so the React callout and the File Preview
 Fast tier (which emits HTML strings via `markdownFast/alertTagger.ts`) cannot
-drift. Both tiers match `ALERT_MARKER_RE`: text after the marker on the same line
-(`> [!WARNING] Revised on Friday`, the Obsidian form) replaces the default label.
+drift. Both tiers match with `parseAlertMarker()`, which accepts ANY label: a
+known type or alias gets its own style, and an unknown one (`[!money]`) gets the
+note style headed by its own name, as in Obsidian. Text after the marker on the
+same line (`> [!WARNING] Revised on Friday`) replaces the label. Callouts nest.
+To add a style, extend `ALERT_TYPES`; the compiler then asks for its icon and
+color.
 
 Separate engines, intentionally not part of `<Markdown>`: `MarkdownPreviewFast`
 (markdown-it, virtualized for 64KB+ files) and `MobileMarkdownRenderer` (web

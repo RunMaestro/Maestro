@@ -248,6 +248,17 @@ describe('session-image-store', () => {
 			expect(second.sessions[0]).toBe(first.sessions[0]);
 		});
 
+		it('relocates images on a closed tab kept for its queued messages', async () => {
+			const parked = { id: 't', logs: [{ id: 'l', images: [IMG_A] }], stagedImages: [IMG_B] };
+			const result = await relocateSessionImages([
+				{ id: 's', aiTabs: [], orphanedThinkingTabs: [parked] },
+			]);
+			expect(result.relocated).toBe(2);
+			const [tab] = result.sessions[0].orphanedThinkingTabs;
+			expect(isImageRef(tab.logs[0].images[0])).toBe(true);
+			expect(isImageRef(tab.stagedImages[0])).toBe(true);
+		});
+
 		it('leaves a session object untouched (same reference) when it has no inline images', async () => {
 			const clean = { id: 's', aiTabs: [{ id: 't', logs: [{ id: 'l', text: 'x' }] }] };
 			const result = await relocateSessionImages([clean]);

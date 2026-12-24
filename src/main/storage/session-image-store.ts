@@ -248,7 +248,8 @@ export function resolveToDataUrlSync(value: string): string | null {
  * `aiTabs[].stagedDesignPicks[].screenshot`, and `executionQueue[].images` -
  * the four fields that carry pasted or captured images. A Design Mode chip
  * owns its screenshot (it is never copied into `stagedImages`), which is why
- * the chips get a walk of their own.
+ * the chips get a walk of their own. `orphanedThinkingTabs[]` gets the same
+ * walk as `aiTabs[]`.
  *
  * @returns the (possibly new) sessions array plus the number of images relocated.
  */
@@ -306,12 +307,14 @@ export async function relocateSessionImages<T>(
 			const patch: Record<string, unknown> = {};
 
 			// aiTabs[].logs[].images + aiTabs[].stagedImages +
-			// aiTabs[].stagedDesignPicks[].screenshot
-			const aiTabs = session.aiTabs as Array<Record<string, unknown>> | undefined;
-			if (Array.isArray(aiTabs)) {
+			// aiTabs[].stagedDesignPicks[].screenshot, and the same fields on closed
+			// tabs kept because the queue still holds a message for them.
+			for (const key of ['aiTabs', 'orphanedThinkingTabs'] as const) {
+				const tabs = session[key] as Array<Record<string, unknown>> | undefined;
+				if (!Array.isArray(tabs)) continue;
 				let tabsChanged = false;
 				const nextTabs = await Promise.all(
-					aiTabs.map(async (tab) => {
+					tabs.map(async (tab) => {
 						let tabChanged = false;
 						const tabPatch: Record<string, unknown> = {};
 
@@ -354,7 +357,7 @@ export async function relocateSessionImages<T>(
 					})
 				);
 				if (tabsChanged) {
-					patch.aiTabs = nextTabs;
+					patch[key] = nextTabs;
 					sessionChanged = true;
 				}
 			}

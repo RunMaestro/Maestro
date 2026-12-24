@@ -326,10 +326,14 @@ export function useAgentSessionManagement(
 				return false;
 			}
 
-			// Check if a tab with this agentSessionId already exists
-			const existingTab = targetSession.aiTabs?.find(
-				(tab) => tab.agentSessionId === agentSessionId
-			);
+			// Check if a tab with this agentSessionId already exists. A closed tab that
+			// is still parked (mid-turn, or holding queued messages) counts: opening a
+			// second tab with a new id would strand its queued messages.
+			const findHeldTab = (s: Session) =>
+				[...(s.aiTabs ?? []), ...(s.orphanedThinkingTabs ?? [])].find(
+					(tab) => tab.agentSessionId === agentSessionId
+				);
+			const existingTab = findHeldTab(targetSession);
 			if (existingTab && existingTab.logs && existingTab.logs.length > 0) {
 				// Reveal and focus the existing tab instead of creating a duplicate.
 				setSessions((prev) =>
@@ -443,12 +447,14 @@ export function useAgentSessionManagement(
 						// the pre-await dedup with no tab present. Re-checking here means the
 						// second update sees the first's committed tab and focuses it instead
 						// of creating a duplicate. There must never be two tabs for one session.
-						const freshExistingTab = s.aiTabs?.find((tab) => tab.agentSessionId === agentSessionId);
+						const freshExistingTab = findHeldTab(s);
 
 						// If a tab already exists for this session, repopulate (if needed) and
 						// focus it instead of creating a duplicate.
 						if (freshExistingTab) {
-							const updatedTabs = s.aiTabs.map((tab) =>
+							// Focus first: it moves a parked tab back into aiTabs, id intact.
+							const focused = focusAiTabInSession(s, freshExistingTab.id);
+							const updatedTabs = focused.aiTabs.map((tab) =>
 								tab.id === freshExistingTab.id
 									? {
 											...tab,
@@ -459,7 +465,7 @@ export function useAgentSessionManagement(
 										}
 									: tab
 							);
-							return focusAiTabInSession({ ...s, aiTabs: updatedTabs }, freshExistingTab.id);
+							return { ...focused, aiTabs: updatedTabs };
 						}
 
 						// Create tab from the CURRENT session state (not stale closure value)

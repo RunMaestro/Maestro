@@ -11,13 +11,17 @@
  * - Empty-data state of the activity bar shows the placeholder row
  * - Per-branch breakdown sorts by query count descending and shows the
  *   branch name + sparkline; absent worktrees render the empty hint
+ * - By Branch shows the top rows only, with a button to expand and collapse
  * - Terminal sessions are excluded from agent counts
  * - Card-enter staggered animations are applied
  */
 
 import { describe, it, expect } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
-import { WorktreeAnalytics } from '../../../../renderer/components/UsageDashboard/WorktreeAnalytics';
+import { fireEvent, render, screen, within } from '@testing-library/react';
+import {
+	TOP_BRANCH_COUNT,
+	WorktreeAnalytics,
+} from '../../../../renderer/components/UsageDashboard/WorktreeAnalytics';
 import type { StatsAggregation } from '../../../../renderer/hooks/stats/useStats';
 import type { Session } from '../../../../renderer/types';
 import { THEMES } from '../../../../shared/themes';
@@ -340,6 +344,69 @@ describe('WorktreeAnalytics', () => {
 			render(<WorktreeAnalytics sessions={sessions} data={data} theme={theme} />);
 
 			expect(screen.queryByTestId('worktree-branch-deleted')).not.toBeInTheDocument();
+		});
+	});
+
+	describe('top branches', () => {
+		const buildWorktrees = (count: number) => ({
+			sessions: Array.from({ length: count }, (_, i) =>
+				buildSession({ id: `wt${i}`, parentSessionId: 'p1', worktreeBranch: `feat/${i}` })
+			),
+			// Later agents are busier, so the top rows are the last ones built.
+			bySessionByDay: Object.fromEntries(
+				Array.from({ length: count }, (_, i) => [
+					`wt${i}`,
+					[{ date: '2024-12-21', count: i + 1, duration: 0 }],
+				])
+			),
+		});
+		const branchNames = () =>
+			screen.getAllByTestId('worktree-branch-name').map((el) => el.textContent);
+
+		it('shows only the busiest branches until expanded, then folds back', () => {
+			const total = TOP_BRANCH_COUNT + 3;
+			const { sessions, bySessionByDay } = buildWorktrees(total);
+			render(
+				<WorktreeAnalytics sessions={sessions} data={buildData({ bySessionByDay })} theme={theme} />
+			);
+			const top = Array.from({ length: TOP_BRANCH_COUNT }, (_, i) => `feat/${total - 1 - i}`);
+			expect(branchNames()).toEqual(top);
+
+			const button = screen.getByTestId('worktree-branch-show-more');
+			expect(button).toHaveTextContent(/^Show 3 more$/);
+			fireEvent.click(button);
+			expect(branchNames()).toHaveLength(total);
+			expect(button).toHaveTextContent('Show fewer');
+			// Revealed rows do not wait out a long stagger.
+			expect(screen.getAllByTestId('worktree-branch-row')[total - 1].style.animationDelay).toBe(
+				'0ms'
+			);
+
+			fireEvent.click(button);
+			expect(branchNames()).toEqual(top);
+		});
+
+		it('offers no button when every branch already fits', () => {
+			const { sessions, bySessionByDay } = buildWorktrees(TOP_BRANCH_COUNT);
+			render(
+				<WorktreeAnalytics sessions={sessions} data={buildData({ bySessionByDay })} theme={theme} />
+			);
+			expect(branchNames()).toHaveLength(TOP_BRANCH_COUNT);
+			expect(screen.queryByTestId('worktree-branch-show-more')).not.toBeInTheDocument();
+		});
+
+		it('holds the deleted-agents remainder row back until the list is expanded', () => {
+			const { sessions, bySessionByDay } = buildWorktrees(TOP_BRANCH_COUNT + 1);
+			render(
+				<WorktreeAnalytics
+					sessions={sessions}
+					data={buildData({ bySessionByDay, worktreeQueries: 1000 })}
+					theme={theme}
+				/>
+			);
+			expect(screen.queryByTestId('worktree-branch-deleted')).not.toBeInTheDocument();
+			fireEvent.click(screen.getByTestId('worktree-branch-show-more'));
+			expect(screen.getByTestId('worktree-branch-deleted')).toBeInTheDocument();
 		});
 	});
 

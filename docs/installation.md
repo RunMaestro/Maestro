@@ -13,6 +13,30 @@ Download the latest release for your platform from the [Releases](https://github
 - **Linux**: `.AppImage`, `.deb`, or `.rpm` (available for both x86_64 and arm64)
 - **Upgrading**: Simply replace the old binary with the new one. All your data (sessions, settings, playbooks, history) persists in your [config directory](./configuration).
 
+## Homebrew
+
+On macOS and Linux, you can install Maestro from the command line with [Homebrew](https://brew.sh):
+
+```bash
+brew install --cask maestro
+```
+
+On Linux, this installs the AppImage as `~/Applications/Maestro.AppImage`.
+
+Maestro updates itself, so `brew upgrade` skips it by default. To upgrade through Homebrew instead, run `brew upgrade --cask --greedy maestro`.
+
+If you already installed Maestro on macOS from the `.dmg`, let Homebrew take over the existing app:
+
+```bash
+brew install --cask --adopt maestro
+```
+
+To uninstall, run `brew uninstall --cask maestro`. Your data stays in place.
+
+<Warning>
+`brew uninstall --zap --cask maestro` also moves your Maestro data (sessions, settings, playbooks, history) to the trash.
+</Warning>
+
 ## Requirements
 
 - At least one supported AI coding agent installed and authenticated:

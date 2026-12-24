@@ -31,6 +31,7 @@ import {
 import {
 	formatTokenSlice,
 	TokenSpeedStats as TokenSpeedSection,
+	TokenSpeedTables,
 } from '../../../../renderer/components/UsageDashboard/TokenSpeedStats';
 import { clearCachedResources } from '../../../../renderer/hooks/utils/useCachedResource';
 
@@ -196,22 +197,14 @@ describe('formatTokenSlice', () => {
 });
 
 describe('TokenSpeedStats section', () => {
-	it('draws the charts and both tables', () => {
+	it('draws the charts and leaves the tables to TokenSpeedTables', () => {
 		render(<TokenSpeedSection speed={summary()} theme={theme} />);
 
 		expect(screen.getByTestId('token-speed-timeline')).toBeInTheDocument();
 		expect(screen.getByTestId('token-speed-by-agent-chart')).toBeInTheDocument();
 		expect(screen.getByTestId('token-speed-by-model-chart')).toBeInTheDocument();
-		expect(screen.getAllByTestId('token-speed-by-agent-row')).toHaveLength(2);
-		expect(screen.getAllByTestId('token-speed-by-model-row')).toHaveLength(2);
-	});
-
-	it('describes the peak columns as model-hours, which is what they measure', () => {
-		render(<TokenSpeedSection speed={summary()} theme={theme} />);
-		const header = screen.getByTestId('token-speed-by-agent-sort-peakOutputTps');
-		expect(within(header).getByRole('button').getAttribute('title')).toContain(
-			'Fastest model-hour'
-		);
+		expect(screen.queryByTestId('token-speed-by-agent-row')).not.toBeInTheDocument();
+		expect(screen.queryByTestId('token-speed-by-model-row')).not.toBeInTheDocument();
 	});
 
 	it('names the fastest and slowest hour of day', () => {
@@ -232,8 +225,32 @@ describe('TokenSpeedStats section', () => {
 		expect(storage.get('usageDashboard.tokens.speedMetric')).toBe('input');
 	});
 
+	it('keeps only the cards when nothing was measured', () => {
+		render(<TokenSpeedSection speed={emptyTokenSpeedSummary()} theme={theme} />);
+		expect(screen.getByTestId('token-speed-empty')).toBeInTheDocument();
+		expect(screen.queryByTestId('token-speed-timeline')).not.toBeInTheDocument();
+	});
+});
+
+describe('TokenSpeedTables', () => {
+	it('lists every provider and model under a heading that names the metric', () => {
+		render(<TokenSpeedTables speed={summary()} theme={theme} />);
+		expect(screen.getByRole('table', { name: 'Token Speed by Provider' })).toBeInTheDocument();
+		expect(screen.getByRole('table', { name: 'Token Speed by Model' })).toBeInTheDocument();
+		expect(screen.getAllByTestId('token-speed-by-agent-row')).toHaveLength(2);
+		expect(screen.getAllByTestId('token-speed-by-model-row')).toHaveLength(2);
+	});
+
+	it('describes the peak columns as model-hours, which is what they measure', () => {
+		render(<TokenSpeedTables speed={summary()} theme={theme} />);
+		const header = screen.getByTestId('token-speed-by-agent-sort-peakOutputTps');
+		expect(within(header).getByRole('button').getAttribute('title')).toContain(
+			'Fastest model-hour'
+		);
+	});
+
 	it('sorts a table by the clicked column', () => {
-		render(<TokenSpeedSection speed={summary()} theme={theme} />);
+		render(<TokenSpeedTables speed={summary()} theme={theme} />);
 		const rows = () =>
 			screen.getAllByTestId('token-speed-by-model-row').map((r) => r.firstChild?.textContent);
 
@@ -255,9 +272,8 @@ describe('TokenSpeedStats section', () => {
 		expect(rows()).toEqual(['gpt-6.1', 'claude-opus-5-5']);
 	});
 
-	it('keeps only the cards when nothing was measured', () => {
-		render(<TokenSpeedSection speed={emptyTokenSpeedSummary()} theme={theme} />);
-		expect(screen.getByTestId('token-speed-empty')).toBeInTheDocument();
-		expect(screen.queryByTestId('token-speed-timeline')).not.toBeInTheDocument();
+	it('renders nothing when no call was measured', () => {
+		render(<TokenSpeedTables speed={emptyTokenSpeedSummary()} theme={theme} />);
+		expect(screen.queryByTestId('token-speed-tables')).not.toBeInTheDocument();
 	});
 });

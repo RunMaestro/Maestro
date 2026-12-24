@@ -1109,6 +1109,8 @@ npm run package:linux     # Linux (.AppImage, .deb, .rpm)
 
 Output in `release/` directory.
 
+The macOS DMG window (background art, icon positions) comes from `build.dmg` in `package.json` and `build/dmg/background.svg`. After you edit the SVG, run `npm run dmg:background` (macOS, needs `brew install librsvg`) and commit the new `background.tiff`.
+
 ### GitHub Actions
 
 Create a release tag to trigger automated builds:

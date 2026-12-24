@@ -15,10 +15,13 @@
 import type { LogEntry, QueuedItem, QueuedItemEditPatch, Session, SessionState } from '../types';
 import { generateId } from './ids';
 import {
+	createTab,
+	focusAiTabInSession,
 	getBusyTabs,
 	getTabDisplayName,
 	markTabRunningQueuedItem,
 	markTabRunningTurn,
+	reopenClosedAiTabById,
 	resolveQueuedItemTarget,
 } from './tabHelpers';
 
@@ -457,6 +460,57 @@ export function resolveQueuedItemTabName(
 		if (tab) return getTabDisplayName(tab);
 	}
 	return item.tabName;
+}
+
+/**
+ * Labels a queued item records for a tab with no name yet. They identify no
+ * conversation, and stored as a real name they would opt a tab out of auto-naming.
+ */
+const UNNAMED_TAB_LABELS = new Set(['New', 'New Session']);
+
+/**
+ * Show the tab a queued item belongs to, reopening it when it is closed.
+ *
+ * An open tab, or a closed one still parked in `orphanedThinkingTabs`, keeps its
+ * id, so focusing it is enough. Anything else means the item points at a tab id
+ * that no longer exists: its message is drawn under no tab, and dispatch would
+ * send it to whichever tab is active. Those items are moved onto the tab this
+ * lands on, in order of confidence:
+ *
+ *   1. the closed-tab history entry, which comes back under a new id;
+ *   2. the one open tab with the name the item recorded (the user reopened the
+ *      conversation from History, which also mints a new id). Two tabs with that
+ *      name is a guess, so it is not taken;
+ *   3. a blank tab under the item's own id, so the message is visible and editable
+ *      even though its conversation is gone.
+ */
+export function focusQueuedItemTab(session: Session, tabId: string): Session {
+	const isKnown = [...(session.aiTabs ?? []), ...(session.orphanedThinkingTabs ?? [])].some(
+		(tab) => tab.id === tabId
+	);
+	const queued = session.executionQueue?.find((item) => item.tabId === tabId);
+	if (isKnown || !queued) return focusAiTabInSession(session, tabId);
+
+	const label = queued.tabName && !UNNAMED_TAB_LABELS.has(queued.tabName) ? queued.tabName : null;
+	const reopened = reopenClosedAiTabById(session, tabId);
+	const namesakes = label
+		? (session.aiTabs ?? []).filter((tab) => getTabDisplayName(tab) === label)
+		: [];
+	const hostId = reopened?.tabId ?? (namesakes.length === 1 ? namesakes[0].id : undefined);
+	if (hostId) {
+		const host = reopened?.session ?? session;
+		return focusAiTabInSession(
+			{
+				...host,
+				executionQueue: host.executionQueue.map((item) =>
+					item.tabId === tabId ? { ...item, tabId: hostId } : item
+				),
+			},
+			hostId
+		);
+	}
+
+	return createTab(session, { id: tabId, name: label })?.session ?? session;
 }
 
 // ============================================================================

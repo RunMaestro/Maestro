@@ -37,19 +37,24 @@ export interface DeferredContentPayload {
 }
 
 /**
- * Map every AI tab an agent holds, open or snoozed (alone or inside a snoozed
- * group). Returning `undefined` drops the tab; a snoozed group left with no
+ * Map every AI tab an agent holds: open, closed with messages still queued, or
+ * snoozed (alone or inside a snoozed group). Returning `undefined` drops the tab; a snoozed group left with no
  * members is dropped with it.
  */
 function mapStoredAiTabs(
 	session: StoredSession,
 	mapTab: (tab: StoredAiTab) => StoredAiTab | undefined
 ): StoredSession {
-	return {
-		...session,
-		aiTabs: session.aiTabs?.flatMap((tab: StoredAiTab) => {
+	const mapTabs = (tabs: StoredAiTab[] | undefined) =>
+		tabs?.flatMap((tab) => {
 			const mapped = mapTab(tab);
 			return mapped ? [mapped] : [];
+		});
+	return {
+		...session,
+		aiTabs: mapTabs(session.aiTabs),
+		...(session.orphanedThinkingTabs && {
+			orphanedThinkingTabs: mapTabs(session.orphanedThinkingTabs),
 		}),
 		snoozedTabs: session.snoozedTabs?.flatMap((entry: StoredSession) => {
 			if (entry.type === 'group') {
@@ -67,10 +72,11 @@ function mapStoredAiTabs(
 	};
 }
 
-/** Find an AI tab by id, whether it is open or parked in a snooze. */
+/** Find an AI tab by id: open, closed with messages still queued, or snoozed. */
 export function findStoredAiTab(session: StoredSession, tabId: string): StoredAiTab | undefined {
-	const open = (session.aiTabs as StoredAiTab[] | undefined)?.find((tab) => tab.id === tabId);
-	if (open) return open;
+	const held: StoredAiTab[] = [...(session.aiTabs ?? []), ...(session.orphanedThinkingTabs ?? [])];
+	const found = held.find((tab) => tab.id === tabId);
+	if (found) return found;
 	for (const entry of session.snoozedTabs ?? []) {
 		if (entry.type === 'ai' && entry.tab?.id === tabId) return entry.tab;
 		if (entry.type === 'group') {

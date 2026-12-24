@@ -12,10 +12,10 @@
 
 import { useCallback } from 'react';
 import type { QueuedItem, QueuedItemEditPatch } from '../../types';
-import { aiTabFocusFields } from '../../utils/tabHelpers';
 import {
 	applyQueuedItemDispatch,
 	applyQueuedItemEdit,
+	focusQueuedItemTab,
 	getQueueBusyContext,
 } from '../../utils/executionQueue';
 import { useSessionStore } from '../../stores/sessionStore';
@@ -38,7 +38,7 @@ export interface UseQueueHandlersDeps {
 export interface UseQueueHandlersReturn {
 	/** Remove a queued item from a session's execution queue */
 	handleRemoveQueueItem: (sessionId: string, itemId: string) => void;
-	/** Switch active session to the given session and optionally activate a specific tab */
+	/** Switch to the given session and optionally show a specific tab, reopening it if closed */
 	handleSwitchQueueSession: (sessionId: string, tabId?: string) => void;
 	/** Reorder queued items within a session (move item from fromIndex to toIndex) */
 	handleReorderQueueItems: (sessionId: string, fromIndex: number, toIndex: number) => void;
@@ -76,12 +76,7 @@ export function useQueueHandlers({
 		setActiveSessionId(sessionId);
 		if (tabId) {
 			setSessions((prev) =>
-				prev.map((s) => {
-					if (s.id === sessionId && s.aiTabs?.some((t) => t.id === tabId)) {
-						return { ...s, ...aiTabFocusFields(tabId) };
-					}
-					return s;
-				})
+				prev.map((s) => (s.id === sessionId ? focusQueuedItemTab(s, tabId) : s))
 			);
 		}
 	}, []);

@@ -47,6 +47,18 @@ describe('projectWebSession', () => {
 		});
 	});
 
+	it('strips, reads, and merges back a closed tab that still holds queued messages', () => {
+		const stored = storedAgent({
+			orphanedThinkingTabs: [{ id: 'tab-o', logs: [{ id: 'o1', timestamp: 4 }] }],
+		});
+		const projected = projectWebSession(stored);
+		expect(projected.orphanedThinkingTabs[0].logs).toEqual([]);
+		expect(projected.deferredContent.tabIds).toContain('tab-o');
+		expect(readDeferredContent(stored, 'agent-1', 'tab-o', false).logs).toHaveLength(1);
+		const merged = mergeDeferredSessionContent(projected, stored);
+		expect(merged.orphanedThinkingTabs[0].logs).toEqual([{ id: 'o1', timestamp: 4 }]);
+	});
+
 	it('derives createdAt for a legacy agent from the oldest log it is about to drop', () => {
 		const projected = projectWebSession(storedAgent({ createdAt: undefined }));
 		expect(projected.createdAt).toBe(1);
