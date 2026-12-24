@@ -264,6 +264,11 @@ describe('remote method inventory', () => {
 			expect(isRemoteSettingWritable('federationAutoMove')).toBe(false);
 		});
 
+		it('lets a browser read the Maestro Pool, but not change who shares with whom', () => {
+			expect(isRemoteMethodAllowed('localModels:pool:report')).toBe(true);
+			expect(isRemoteSettingWritable('localModelsPool')).toBe(false);
+		});
+
 		it('sanitizes secret fields out of federation:snapshot results', () => {
 			const snapshot = {
 				peers: [

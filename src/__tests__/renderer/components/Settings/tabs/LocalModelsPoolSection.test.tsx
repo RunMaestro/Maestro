@@ -6,6 +6,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
+const runtime = vi.hoisted(() => ({ web: false }));
+vi.mock('../../../../../renderer/utils/runtimeContext', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../../../renderer/utils/runtimeContext')>()),
+	isWebDesktop: () => runtime.web,
+}));
+
 import type { Theme } from '../../../../../renderer/types';
 import {
 	LocalModelsPoolCard,
@@ -38,6 +44,7 @@ const REMOTES = new Map([
 ]);
 
 beforeEach(() => {
+	runtime.web = false;
 	useSettingsStore.setState({
 		localModelsPool: { share: false, members: [] },
 		localModelsHoldOnBattery: true,
@@ -63,6 +70,16 @@ describe('poolMemberLine', () => {
 });
 
 describe('LocalModelsPoolCard', () => {
+	it('shows who shares with whom read-only in a browser', () => {
+		runtime.web = true;
+		const state = pool({ settings: { share: false, members: ['r1'] } });
+		render(<LocalModelsPoolCard theme={theme} pool={state} remotes={REMOTES} />);
+		fireEvent.click(screen.getByLabelText("Share this computer's models"));
+		fireEvent.click(screen.getByLabelText('Ask attic'));
+		expect(state.setShare).not.toHaveBeenCalled();
+		expect(state.setMember).not.toHaveBeenCalled();
+	});
+
 	it('adds the machine whose switch was pressed', () => {
 		const state = pool({ settings: { share: false, members: ['r1'] } });
 		render(<LocalModelsPoolCard theme={theme} pool={state} remotes={REMOTES} />);

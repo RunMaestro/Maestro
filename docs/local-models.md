@@ -1073,7 +1073,7 @@ The card is on **Models -> Sources**, below the model server. Sharing is off unt
 2. On the computer that asks, add the first one as an SSH host, then turn it on under **Computers this one may ask**. (`maestro-cli models pool add <ssh-host>`)
 3. On the computer that asks, assign a task to a model in the **Maestro Pool** group of its picker. (`maestro-cli models assign git-drafts endpoint:maestro-pool:<model-id>`)
 
-Maestro must be running on both computers. Setting this up works in one direction; do it again from the other side to share both ways.
+Maestro must be running on both computers. Setting this up works in one direction; do it again from the other side to share both ways. Set it on the desktop app or with the CLI: a browser shows these switches but cannot change them.
 
 - **Which tasks.** Tab naming, Summaries, Git drafts, Computer History digests, Director's Notes and Delegation summaries. Screens, gates, judgments, embeddings, speech and agents never use the pool. Neither does a Model Map slot.
 - **The same model, always.** You choose one Library text model, and only a computer with the same file runs it. If no computer can, the task fails with the reason. Maestro never tries another model or a cloud service instead.

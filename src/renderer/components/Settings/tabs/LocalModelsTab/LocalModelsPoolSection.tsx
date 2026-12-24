@@ -4,7 +4,8 @@
  * and whether background work waits for power.
  *
  * Every control has a `maestro-cli models pool` verb that writes the same
- * setting through the same helper.
+ * setting through the same helper. Who shares with whom is set on the desktop:
+ * the web bridge refuses the write, so a browser shows those switches read-only.
  */
 
 import { Network, RefreshCw } from 'lucide-react';
@@ -20,6 +21,7 @@ import { useModelPool, type ModelPoolHookState } from '../../../../hooks/localMo
 import { useSshRemoteNames } from '../../../../hooks/remote/useSshRemoteNames';
 import { useSettingsStore } from '../../../../stores/settingsStore';
 import type { Theme } from '../../../../types';
+import { isWebDesktop } from '../../../../utils/runtimeContext';
 import { SettingsSectionHeading } from '../../SettingsSectionHeading';
 import { SectionCard, ToggleSettingRow } from '../../primitives';
 import { CardButton } from './CardButton';
@@ -45,6 +47,10 @@ export function LocalModelsPoolCard({ theme, pool, remotes }: LocalModelsPoolCar
 	const holdOnBattery = useSettingsStore((s) => s.localModelsHoldOnBattery);
 	const setHoldOnBattery = useSettingsStore((s) => s.setLocalModelsHoldOnBattery);
 	const { settings, report, loading, error } = pool;
+	const desktopOnly = isWebDesktop();
+	const switchTitle = desktopOnly
+		? `Change the ${POOL_NAME} on the Maestro desktop app`
+		: undefined;
 	const machines = [...remotes].filter(([id]) => !isPairedStationRemoteId(id));
 
 	return (
@@ -60,6 +66,8 @@ export function LocalModelsPoolCard({ theme, pool, remotes }: LocalModelsPoolCar
 				checked={settings.share}
 				onChange={pool.setShare}
 				ariaLabel="Share this computer's models"
+				disabled={desktopOnly}
+				switchTitle={switchTitle}
 			/>
 			<ToggleSettingRow
 				theme={theme}
@@ -106,6 +114,8 @@ export function LocalModelsPoolCard({ theme, pool, remotes }: LocalModelsPoolCar
 								checked={included}
 								onChange={(next) => pool.setMember(id, next)}
 								ariaLabel={`Ask ${name}`}
+								disabled={desktopOnly}
+								switchTitle={switchTitle}
 							/>
 						);
 					})

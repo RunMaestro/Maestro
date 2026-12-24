@@ -11,9 +11,18 @@ const state = vi.hoisted(() => ({
 	connect: vi.fn(),
 	release: vi.fn(async () => {}),
 	lost: undefined as (() => void) | undefined,
+	remotesChanged: new Set<() => void>(),
 }));
 
-vi.mock('../../../../main/stores/getters', () => ({ getSshRemoteById: () => state.remote }));
+vi.mock('../../../../main/stores/getters', () => ({
+	getSshRemoteById: (id: string) => state.remote && { ...state.remote, id },
+	getSettingsStore: () => ({
+		onDidChange: (_key: string, listener: () => void) => {
+			state.remotesChanged.add(listener);
+			return () => state.remotesChanged.delete(listener);
+		},
+	}),
+}));
 vi.mock('../../../../main/federation/auto-state', () => ({
 	getPeerMirrorService: () => state.mirror,
 }));
@@ -99,6 +108,47 @@ describe('withPoolClient', () => {
 		state.remote = remote;
 		await expect(use()).rejects.toThrow(message);
 		expect(state.connect).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		['switched off', { enabled: false }, /switched off/],
+		['opted out of hosted agents', { federation: false }, /Hosted agents are switched off/],
+	])('never reuses a connection to a remote since %s', async (_name, change, message) => {
+		await use();
+		state.remote = { ...state.remote, ...change };
+		await expect(use()).rejects.toThrow(message);
+		expect(state.release).toHaveBeenCalledOnce();
+		expect(state.connect).toHaveBeenCalledOnce();
+	});
+
+	it('dials the new host once the remote points somewhere else', async () => {
+		await use();
+		state.remote = { ...state.remote, host: 'other.local' };
+		await use();
+		expect(state.release).toHaveBeenCalledOnce();
+		expect(state.connect.mock.calls[1][1]).toMatchObject({ host: 'other.local' });
+	});
+
+	it('cuts off a running job when its remote changes, and ignores other edits', async () => {
+		let finish = () => {};
+		const job = withPoolClient('r1', () => new Promise<void>((resolve) => (finish = resolve)));
+		await vi.waitFor(() => expect(state.remotesChanged.size).toBe(1), { interval: 5 });
+		for (const changed of [...state.remotesChanged]) changed();
+		expect(state.release).not.toHaveBeenCalled();
+		state.remote = undefined;
+		for (const changed of [...state.remotesChanged]) changed();
+		expect(state.release).toHaveBeenCalledOnce();
+		expect(state.remotesChanged.size).toBe(0);
+		finish();
+		await job;
+	});
+
+	it('does not borrow a Federation connection to a remote that is switched off', async () => {
+		const hostClient = vi.fn(() => ({ client: {} }));
+		state.mirror = { isRemoteConnected: () => true, hostClient };
+		state.remote = { ...state.remote, enabled: false };
+		await expect(use()).rejects.toThrow(/switched off/);
+		expect(hostClient).not.toHaveBeenCalled();
 	});
 
 	it('closes the connections of machines no longer in the pool, and keeps the rest', async () => {

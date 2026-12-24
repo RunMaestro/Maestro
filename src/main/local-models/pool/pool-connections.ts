@@ -9,14 +9,20 @@
  * A connection opens on first use, one machine at a time (tunnelled remotes fail
  * under concurrent dials), and closes after five quiet minutes. With no member
  * asked, nothing runs, and the SSH and WebSocket client code is not even loaded.
+ *
+ * A connection never outlives the user's word for it: each use checks the SSH
+ * remote again, and a remote that is edited, switched off or removed closes its
+ * connection at once, with whatever job is on it.
  */
 
 import type { PeerClient } from '../../../shared/maestro-lib/client/peer-connection';
 import type { MaestroClient } from '../../../shared/maestro-lib/client/types';
 import { isFederationRemote } from '../../../shared/federationRemote';
+import { canonicalJson } from '../../../shared/canonicalJson';
 import { createKeyedWriteQueue } from '../../../shared/keyedWriteQueue';
+import type { SshRemoteConfig } from '../../../shared/types';
 import { getPeerMirrorService } from '../../federation/auto-state';
-import { getSshRemoteById } from '../../stores/getters';
+import { getSettingsStore, getSshRemoteById } from '../../stores/getters';
 import { logger } from '../../utils/logger';
 
 const LOG_CONTEXT = '[MaestroPool]';
@@ -26,6 +32,8 @@ const DIAL_QUEUE = 'dial';
 
 interface PoolConnection {
 	client: MaestroClient;
+	/** The SSH remote as it was dialed, to tell when the user changed it. */
+	dialed: string;
 	/** Jobs using it now. A connection in use never closes for being idle. */
 	users: number;
 	idleTimer?: ReturnType<typeof setTimeout>;
@@ -40,42 +48,8 @@ function mirroredClient(remoteId: string): MaestroClient | null {
 	return mirror?.isRemoteConnected(remoteId) ? mirror.hostClient(remoteId).client : null;
 }
 
-function armIdleClose(connection: PoolConnection): void {
-	clearTimeout(connection.idleTimer);
-	if (connection.users > 0) return;
-	connection.idleTimer = setTimeout(() => connection.close(), IDLE_CLOSE_MS);
-	connection.idleTimer.unref?.();
-}
-
-function keep(
-	remoteId: string,
-	opened: PeerClient,
-	watch: (opened: PeerClient, onLost: () => void) => () => void
-): PoolConnection {
-	let closed = false;
-	const connection: PoolConnection = {
-		client: opened.client,
-		users: 0,
-		close: () => {
-			if (closed) return;
-			closed = true;
-			clearTimeout(connection.idleTimer);
-			unwatch();
-			if (connections.get(remoteId) === connection) connections.delete(remoteId);
-			opened.release().catch((error: unknown) => {
-				logger.warn(`Could not close a pool connection cleanly: ${String(error)}`, LOG_CONTEXT);
-			});
-		},
-	};
-	const unwatch = watch(opened, () => connection.close());
-	connections.set(remoteId, connection);
-	armIdleClose(connection);
-	return connection;
-}
-
-async function open(remoteId: string): Promise<PoolConnection> {
-	const held = connections.get(remoteId);
-	if (held) return held;
+/** The SSH remote of a member, when Maestro may connect to it. Throws the reason otherwise. */
+function allowedRemote(remoteId: string): SshRemoteConfig {
 	const remote = getSshRemoteById(remoteId);
 	if (!remote) throw new Error('Its SSH remote is no longer configured.');
 	if (remote.enabled === false) throw new Error('Its SSH remote is switched off.');
@@ -84,6 +58,66 @@ async function open(remoteId: string): Promise<PoolConnection> {
 			'Hosted agents are switched off for its SSH remote, so Maestro does not dial it.'
 		);
 	}
+	return remote;
+}
+
+/** Whether a connection still goes where the user's SSH remote says. */
+function isCurrent(remoteId: string, connection: PoolConnection): boolean {
+	const remote = getSshRemoteById(remoteId);
+	return remote !== undefined && canonicalJson(remote) === connection.dialed;
+}
+
+/** The open connection to a member, closing it instead when its SSH remote changed. */
+function heldConnection(remoteId: string): PoolConnection | undefined {
+	const held = connections.get(remoteId);
+	if (!held || isCurrent(remoteId, held)) return held;
+	held.close();
+	return undefined;
+}
+
+function armIdleClose(connection: PoolConnection): void {
+	clearTimeout(connection.idleTimer);
+	if (connection.users > 0) return;
+	connection.idleTimer = setTimeout(() => connection.close(), IDLE_CLOSE_MS);
+	connection.idleTimer.unref?.();
+}
+
+function keep(
+	remote: SshRemoteConfig,
+	opened: PeerClient,
+	watch: (opened: PeerClient, onLost: () => void) => () => void
+): PoolConnection {
+	const remoteId = remote.id;
+	let closed = false;
+	const connection: PoolConnection = {
+		client: opened.client,
+		dialed: canonicalJson(remote),
+		users: 0,
+		close: () => {
+			if (closed) return;
+			closed = true;
+			clearTimeout(connection.idleTimer);
+			unwatch();
+			unwatchRemotes();
+			if (connections.get(remoteId) === connection) connections.delete(remoteId);
+			opened.release().catch((error: unknown) => {
+				logger.warn(`Could not close a pool connection cleanly: ${String(error)}`, LOG_CONTEXT);
+			});
+		},
+	};
+	const unwatch = watch(opened, () => connection.close());
+	const unwatchRemotes = getSettingsStore().onDidChange('sshRemotes', () => {
+		if (!isCurrent(remoteId, connection)) connection.close();
+	});
+	connections.set(remoteId, connection);
+	armIdleClose(connection);
+	return connection;
+}
+
+async function open(remoteId: string): Promise<PoolConnection> {
+	const held = heldConnection(remoteId);
+	if (held) return held;
+	const remote = allowedRemote(remoteId);
 	const [{ connectPeerClient, watchPeerConnection }, { getSshForwardManager }, ws] =
 		await Promise.all([
 			import('../../../shared/maestro-lib/client/peer-connection'),
@@ -94,7 +128,12 @@ async function open(remoteId: string): Promise<PoolConnection> {
 		acquireForward: (target) => getSshForwardManager().acquire(target),
 		createClient: (endpoint) => ws.createWsMaestroClient({ endpoint }),
 	});
-	return keep(remoteId, opened, watchPeerConnection);
+	const connection = keep(remote, opened, watchPeerConnection);
+	if (!isCurrent(remoteId, connection)) {
+		connection.close();
+		throw new Error('Its SSH remote changed while Maestro was connecting.');
+	}
+	return connection;
 }
 
 /**
@@ -105,10 +144,11 @@ export async function withPoolClient<T>(
 	remoteId: string,
 	work: (client: MaestroClient) => Promise<T>
 ): Promise<T> {
+	const held = heldConnection(remoteId);
+	allowedRemote(remoteId);
 	const mirrored = mirroredClient(remoteId);
 	if (mirrored) return work(mirrored);
-	const connection =
-		connections.get(remoteId) ?? (await dials.enqueue(DIAL_QUEUE, () => open(remoteId)));
+	const connection = held ?? (await dials.enqueue(DIAL_QUEUE, () => open(remoteId)));
 	connection.users += 1;
 	clearTimeout(connection.idleTimer);
 	try {

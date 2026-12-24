@@ -4483,7 +4483,10 @@ Rules the code keeps:
   rest, and the task router refuses them again for a hand-edited setting.
 - **Its own connections.** The pool borrows Federation's client when a remote is connected. It opens
   its own otherwise, so it works with hosted agents off. Dials run one at a time, a quiet connection
-  closes after five minutes, and the SSH and WebSocket code loads on the first dial.
+  closes after five minutes, and the SSH and WebSocket code loads on the first dial. Every use checks the SSH
+  remote again, and a remote that is edited, switched off or removed closes its connection at once.
+- **A browser reads the pool, never changes it.** `localModelsPool` is in the web bridge's write deny
+  list, so a signed-in browser cannot start sharing or add a member.
 
 An older build or a headless host does not know the messages, and the client reads that as
 `unsupported`.
