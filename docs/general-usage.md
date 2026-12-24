@@ -588,7 +588,7 @@ Every card here also carries a **Send Now** button, which runs that one item imm
 
 ### Draft Messages review
 
-A tab with unsent text, staged images or Design Mode picks shows a pencil on its tab. To review those drafts across every agent at once, choose **Send All Draft Messages** in the command palette (`Cmd+K` / `Ctrl+K`) or **Draft Messages** in the main menu, or press `Opt+Cmd+Shift+D` (`Alt+Ctrl+Shift+D` on Windows and Linux). Rebind it in **Settings -> Shortcuts**.
+A tab with unsent text, staged images or Design Mode picks shows a pencil on its tab. To review those drafts across every agent at once, choose **Send All Draft Messages** in the command palette (`Cmd+K` / `Ctrl+K`) or **Draft Messages** in the main menu (shown with a count while you have drafts), or press `Opt+Cmd+Shift+D` (`Alt+Ctrl+Shift+D` on Windows and Linux). Rebind it in **Settings -> Shortcuts**.
 
 The review lists one card per draft, grouped by agent, with the same Current Agent / All Agents switch as the Execution Queue. Hover a card to edit its text in place or delete it. Check drafts one by one, or use **Select all**, then click **Send** or **Delete**. Both actions confirm first and list the tabs they touch. A sent draft goes to its own tab through that agent's queue, so it starts at once on an idle agent and waits its turn on a busy one. Drafts in shell or AI-command mode (`!`) and Maestro's own commands (`/history`, `/wizard`) are never listed. From the keyboard: `Up` / `Down` move, `Space` checks, `Enter` edits, `Delete` removes, `Cmd+A` / `Ctrl+A` checks all. The window size you set is remembered. A slash command you saved is sent as that command, and anything staged beside it stays on the tab.
 

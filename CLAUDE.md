@@ -541,6 +541,7 @@ Some domains keep their index lines in their own guide, under `## Commonly-reimp
 - **A pulsing placeholder bar while content loads:** `<SkeletonBox>` in `src/renderer/components/ui/SkeletonBox.tsx`
 - **"How this works" text for a surface:** `<HelpHoverIcon>` in `src/renderer/components/ui/HelpHoverIcon.tsx`
 - **The computer a terminal's shell is on:** `<TerminalComputerBadge>` in `src/renderer/components/ui/TerminalComputerBadge.tsx`, `terminalTabComputer()` in `src/renderer/utils/terminalTabHelpers.ts`
+- **A round count on an icon's corner:** `<CornerCountBadge>` in `src/renderer/components/ui/CornerCountBadge.tsx`
 - **Tiny uppercase state chip:** `<MiniBadge>` in `src/renderer/components/ui/MiniBadge.tsx`
 - **Maestro's outward links (website, Discord, docs, swag shop, privacy):** `MAESTRO_LINKS`, `DiscordIcon` in `src/renderer/components/ui/MaestroLinks.tsx`
 - **Pills between two groups of controls that must drop when space is tight:** `<FittingPillRow>`, `FITTING_PILL_GRID` in `src/renderer/components/ui/FittingPillRow.tsx`

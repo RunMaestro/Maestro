@@ -1,6 +1,7 @@
 import { useState, useRef, useCallback, useLayoutEffect, memo } from 'react';
 import { createPortal } from 'react-dom';
 import { Search, Clock, ScanSearch } from 'lucide-react';
+import { CornerCountBadge } from '../ui/CornerCountBadge';
 import { ShortcutHint } from '../ui/ShortcutHint';
 import type { Theme } from '../../types';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -151,17 +152,11 @@ export const SearchPopover = memo(function SearchPopover({
 			>
 				<Search className="w-4 h-4" />
 				{badgeCount != null && (
-					<span
-						className="absolute -top-1 -right-1.5 px-1 rounded-full text-3xs font-medium leading-[13px] min-w-[13px] text-center pointer-events-none"
-						style={{
-							backgroundColor: theme.colors.bgSidebar,
-							color: theme.colors.accent,
-							border: `1px solid ${theme.colors.accent}60`,
-						}}
-						aria-label={`${badgeCount} open tabs`}
-					>
-						{badgeCount > 99 ? '99+' : badgeCount}
-					</span>
+					<CornerCountBadge
+						count={badgeCount}
+						theme={theme}
+						ariaLabel={`${badgeCount} open tabs`}
+					/>
 				)}
 			</button>
 
