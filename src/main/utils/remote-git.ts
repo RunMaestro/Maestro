@@ -1110,6 +1110,41 @@ export async function worktreeSetupRemote(
 }
 
 /**
+ * Delete a worktree folder on a remote host.
+ *
+ * git removes it. With `force`, a folder git will not remove is deleted
+ * recursively, as the local path does (`src/main/utils/worktree-removal.ts`).
+ *
+ * @param worktreePath Path to the worktree on the remote
+ * @param force Discard uncommitted work, and delete a folder git will not remove
+ * @param sshRemote SSH remote configuration
+ */
+export async function removeWorktreeRemote(
+	worktreePath: string,
+	force: boolean,
+	sshRemote: SshRemoteConfig
+): Promise<RemoteGitResult<void>> {
+	const script = [
+		`cd ${shellEscapeRemotePath(worktreePath)} || exit 1`,
+		'wt=$(pwd -P)',
+		...(force
+			? [
+					'git worktree remove --force "$wt" 2>/dev/null && exit 0',
+					// Never the root or the home folder, whatever path the agent carries.
+					'case "$wt" in "/"|"$(cd ~ && pwd -P)") echo "Refusing to delete $wt" >&2; exit 1;; esac',
+					'cd / && rm -rf -- "$wt"',
+				]
+			: ['git worktree remove "$wt"']),
+	].join('\n');
+
+	const result = await execRemoteShellCommand(script, sshRemote);
+	if (result.exitCode !== 0) {
+		return { success: false, error: result.stderr.trim() || 'Failed to remove remote worktree' };
+	}
+	return { success: true };
+}
+
+/**
  * Worktree checkout result.
  */
 export interface RemoteWorktreeCheckoutResult extends Record<string, unknown> {

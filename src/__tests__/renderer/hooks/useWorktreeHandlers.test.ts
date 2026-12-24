@@ -69,6 +69,12 @@ const mockGit = {
 	onWorktreeRemoved: vi.fn().mockReturnValue(() => {}),
 	worktreeSetup: vi.fn().mockResolvedValue({ success: true }),
 	removeWorktree: vi.fn().mockResolvedValue({ success: true }),
+	worktreeRemovalStatus: vi.fn().mockResolvedValue({
+		isLinkedWorktree: true,
+		branch: 'feature-1',
+		uncommittedChanges: 0,
+		unmergedCommits: 0,
+	}),
 	// Default: not a git repo. Tests that exercise the repoRoot filter override
 	// this per-test to return matching/mismatching repoRoots.
 	worktreeInfo: vi.fn().mockResolvedValue({ success: true, exists: false, isWorktree: false }),
@@ -1357,11 +1363,73 @@ describe('handleConfirmAndDeleteWorktreeOnDisk', () => {
 			await result.current.handleConfirmAndDeleteWorktreeOnDisk();
 		});
 
-		expect(mockGit.removeWorktree).toHaveBeenCalledWith('/projects/worktrees/feature-1', true);
+		expect(mockGit.removeWorktree).toHaveBeenCalledWith(
+			'/projects/worktrees/feature-1',
+			false,
+			undefined
+		);
 
 		const sessions = useSessionStore.getState().sessions;
 		expect(sessions.length).toBe(1);
 		expect(sessions[0].id).toBe('parent-1');
+	});
+
+	// Deleting with force destroys uncommitted files without a word, so force is
+	// the person's explicit choice in the dialog and never the default.
+	it('forces the removal only when told to', async () => {
+		const childSession = createChildSession({ id: 'child-force', cwd: '/projects/wt/a' });
+		const { result } = mountHandlers([mockParentSession, childSession], 'parent-1');
+		useModalStore.getState().openModal('deleteWorktree', { session: childSession });
+
+		await act(async () => {
+			await result.current.handleConfirmAndDeleteWorktreeOnDisk();
+		});
+		expect(mockGit.removeWorktree).toHaveBeenLastCalledWith('/projects/wt/a', false, undefined);
+
+		await act(async () => {
+			await result.current.handleConfirmAndDeleteWorktreeOnDisk({ force: true });
+		});
+		expect(mockGit.removeWorktree).toHaveBeenLastCalledWith('/projects/wt/a', true, undefined);
+	});
+
+	it("deletes a remote agent's worktree on its SSH remote, not on this machine", async () => {
+		const childSession = createChildSession({
+			id: 'child-remote',
+			cwd: '/home/me/wt/a',
+			sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+		});
+		const { result } = mountHandlers([mockParentSession, childSession], 'parent-1');
+		useModalStore.getState().openModal('deleteWorktree', { session: childSession });
+
+		await act(async () => {
+			await result.current.handleConfirmAndDeleteWorktreeOnDisk();
+		});
+
+		expect(mockGit.removeWorktree).toHaveBeenCalledWith('/home/me/wt/a', false, 'remote-1');
+	});
+
+	it('leaves the running agent alone when uncommitted work stops the removal', async () => {
+		const childSession = createChildSession({ id: 'child-dirty', cwd: '/projects/wt/a' });
+		const { result } = mountHandlers([mockParentSession, childSession], 'parent-1');
+		useModalStore.getState().openModal('deleteWorktree', { session: childSession });
+		mockGit.worktreeRemovalStatus.mockResolvedValueOnce({
+			isLinkedWorktree: true,
+			branch: 'a',
+			uncommittedChanges: 2,
+			unmergedCommits: 0,
+		});
+		const kill = vi.mocked(window.maestro.process.kill);
+		kill.mockClear();
+
+		await expect(
+			act(async () => {
+				await result.current.handleConfirmAndDeleteWorktreeOnDisk();
+			})
+		).rejects.toThrow(/2 uncommitted changes/);
+
+		expect(kill).not.toHaveBeenCalled();
+		expect(mockGit.removeWorktree).not.toHaveBeenCalled();
+		expect(useSessionStore.getState().sessions).toHaveLength(2);
 	});
 
 	it('throws error on IPC failure', async () => {

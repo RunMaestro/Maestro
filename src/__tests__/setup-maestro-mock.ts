@@ -174,6 +174,12 @@ export function createMockMaestro() {
 			onWorktreeDiscovered: vi.fn().mockReturnValue(() => {}),
 			onWorktreeRemoved: vi.fn().mockReturnValue(() => {}),
 			removeWorktree: vi.fn().mockResolvedValue({ success: true }),
+			worktreeRemovalStatus: vi.fn().mockResolvedValue({
+				isLinkedWorktree: true,
+				branch: 'main',
+				uncommittedChanges: 0,
+				unmergedCommits: 0,
+			}),
 			info: vi.fn().mockResolvedValue({
 				branch: 'main',
 				remote: '',

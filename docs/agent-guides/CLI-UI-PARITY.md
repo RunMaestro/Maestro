@@ -892,7 +892,9 @@ still missing. Grouped, highest value first:
   main and the CLI cannot import; move it to `src/shared/` to close this).
 - **Media player:** play/pause/next/prev/seek/volume; list, remove, and reorder
   the play queue.
-- **Agents/groups:** worktree folder + scan, `remove-agent --erase`.
+- **Agents/groups:** worktree folder + scan, `remove-agent --erase`, and Remove and Delete on a
+  worktree agent (a verb must go through `removeWorktree()` in `src/main/utils/worktree-removal.ts`
+  and take `--force` only from the caller).
 - **Symphony** contributions; **low value:** devtools, tour, leaderboard, clear
   terminal, `gist --file`, deep link, reveal in Finder.
 

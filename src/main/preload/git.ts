@@ -15,6 +15,7 @@ import type {
 	GitRunCommandResult,
 	GitStreamingOperation,
 } from '../../shared/gitUtils';
+import type { WorktreeRemovalStatus } from '../../shared/worktreeRemoval';
 
 /**
  * Git worktree information
@@ -361,9 +362,13 @@ export function createGitApi() {
 			'unwatchWorktreeDirectory'
 		),
 		removeWorktree: invoke<
-			[worktreePath: string, force?: boolean],
+			[worktreePath: string, force?: boolean, sshRemoteId?: string],
 			{ success: boolean; error?: string; hasUncommittedChanges?: boolean }
 		>('removeWorktree'),
+		worktreeRemovalStatus: invoke<
+			[worktreePath: string, sshRemoteId?: string],
+			WorktreeRemovalStatus
+		>('worktreeRemovalStatus'),
 		onWorktreeDiscovered: (callback: (data: WorktreeDiscoveredData) => void): (() => void) =>
 			subscribeIpc('worktree:discovered', callback),
 		onWorktreeRemoved: (callback: (data: WorktreeRemovedData) => void): (() => void) =>
