@@ -280,7 +280,7 @@ export function readAgentDirectory(): { agents: UsageAgentRecord[]; groups: Usag
 }
 
 // ============================================================================
-// Plan usage (Anthropic Usage / OpenAI Usage / Antigravity Usage tabs)
+// Plan usage (the Provider Usage tab)
 // ============================================================================
 
 /**
@@ -394,7 +394,7 @@ export function antigravityPlanAccount(
 }
 
 /**
- * The cached plan usage the quota tabs draw, one row per account. Reads the
+ * The cached plan usage the Provider Usage tab draws, one row per account. Reads the
  * snapshots main already holds; it never re-samples (that is the tabs' Refresh,
  * a separate write).
  */

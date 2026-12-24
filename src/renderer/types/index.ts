@@ -104,9 +104,7 @@ export type UsageDashboardViewMode =
 	| 'tokens'
 	| 'activity'
 	| 'autorun'
-	| 'anthropic-usage'
-	| 'codex-usage'
-	| 'antigravity-usage'
+	| 'provider-usage'
 	| 'cue'
 	| 'shortcuts';
 export type SettingsTab =

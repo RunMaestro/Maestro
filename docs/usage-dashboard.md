@@ -38,16 +38,14 @@ The dashboard opens on the tab you last viewed, and on your default time range. 
 
 ## Dashboard Tabs
 
-**Overview**, **Agent Overview**, **Agents**, **Groups**, **Tokens**, **Activity**, **Auto Run**, and **Shortcuts** are always present. Four more tabs appear only when they have something to show:
+**Overview**, **Agent Overview**, **Agents**, **Groups**, **Tokens**, **Activity**, **Auto Run**, and **Shortcuts** are always present. Two more tabs appear only when they have something to show:
 
-| Tab                   | Appears when                                                           |
-| --------------------- | ---------------------------------------------------------------------- |
-| **Cue**               | [Maestro Cue](./maestro-cue) is enabled alongside Usage & Stats        |
-| **Anthropic Usage**   | at least one Claude account has reported plan quota details            |
-| **OpenAI Usage**      | at least one Codex account has reported plan quota details             |
-| **Antigravity Usage** | the Antigravity login on this computer has reported plan quota details |
+| Tab                | Appears when                                                                   |
+| ------------------ | ------------------------------------------------------------------------------ |
+| **Cue**            | [Maestro Cue](./maestro-cue) is enabled alongside Usage & Stats                |
+| **Provider Usage** | at least one Claude, Codex, or Antigravity account has reported its plan quota |
 
-The quota tabs read what the provider reports about your plan window. An account that uses an API key instead of a plan login never produces one.
+**Provider Usage** reads what each provider reports about your plan window. An account that uses an API key instead of a plan login never produces one.
 
 When the selected range has no recorded queries, only **Overview** and **Activity** show the "No usage data yet" message. The other tabs read other data (the live agent list, Auto Run records, Cue runs, transcripts, or plan quota), so they still show their content.
 
@@ -143,7 +141,7 @@ When a filter is set and the sort is Name, the best match goes first. Other sort
 
 **Provider accounts:** When your agents use more than one provider account, an **All providers** dropdown appears beside the filter box. It lists each account with the number of agents that use it (`Claude Code - smash (7)`, `Codex - Default account (3)`, `OpenCode (2)`). Select one to show only those agents. Every card also shows its account name as a badge. An agent that uses a plain `~/.claude` or `~/.codex` shows the provider instead (`Claude Code default`, `Codex default`), so the badges on a Claude card and a Codex card do not look the same. An account is the `CLAUDE_CONFIG_DIR` or `CODEX_HOME` that the agent runs against. Providers that keep one credential store show as one entry named after the provider. An agent that runs over SSH is filed under a separate account for its host (`smash @ myhost`), because the directory on that host holds the host's own login.
 
-The **N agents** chip on each row of the Anthropic Usage, OpenAI Usage, and Antigravity Usage tabs opens this tab, filtered to that account. That chip counts only local agents.
+The **N agents** chip on each row of the Provider Usage tab opens this tab, filtered to that account. That chip counts only local agents.
 
 **Tile size:** `+` and `-` change the size of the cards, and `0` sets the default size. The buttons beside the **Sort by** control do the same. A wider card shows more of a long agent name. A narrower card fits more agents on the screen. Maestro remembers the size. The Groups tab has its own separate size.
 
@@ -361,29 +359,35 @@ How much of the keyboard you use. The tab labels which figures follow the range 
 
 The mastery figure counts only shortcuts that have a key bound to them. An action with no key assigned cannot be pressed, so it is not in the total and not in the unused list. The same numbers drive the mastery bar in the keyboard shortcuts help, so the two always agree.
 
-### Anthropic Usage
+### Provider Usage
+
+How much of each plan you have used, for every provider that reports it. The tab has one group for each source, in alphabetical order: **Anthropic** (Claude), **Antigravity**, and **OpenAI** (Codex). A source with nothing to report has no group.
+
+**Refresh all** reads every source again. Each group also has its own **Refresh** button and its own automatic refresh interval.
+
+#### Anthropic
 
 One row for each Claude account (`CLAUDE_CONFIG_DIR`), with a bar for each quota window: **Session window** (when Claude reports one), **Week (all models)**, and the weekly window for the model tier that Claude meters separately (for example, **Week (Opus)**). Each bar shows when the window resets. Accounts that log in to the same Anthropic account share one quota, and a chip says so.
 
 Maestro reads these numbers from Anthropic with the sign-in that Claude Code stored for the account, which takes less than a second. When it cannot (the account uses an API key or an environment token, or its sign-in has expired), it starts Claude Code in the background and reads its `/usage` screen instead. Maestro never renews a sign-in itself: that would sign Claude Code out of the account.
 
-### OpenAI Usage
+#### Antigravity
+
+One row for the Antigravity login on this computer, with two bars for each model group that Google meters separately: **Gemini (5h)** and **Gemini (weekly)**, then **Claude and GPT (5h)** and **Claude and GPT (weekly)**. Each bar shows how much of the window you have used and when it resets. A window that no request has started shows **not started**.
+
+Maestro reads these numbers from the Antigravity CLI (`agy usage`), which spends no quota. It needs `agy` 1.5.28 or newer. Antigravity keeps one login per computer, so this group never shows more than one account.
+
+#### OpenAI
 
 One row for each Codex account (`CODEX_HOME`), with its plan badge, its email, and a bar for each quota window: **Session (5h)**, **Weekly**, and any per-model limits that the account reports. Each bar shows when the window resets.
 
 A signed-in account also shows an **Available credits** line: the extra ChatGPT/Codex usage credits the account reports. It reads **Unlimited** for an account with no cap, and **Not available** when the account does not report a balance. These credits are separate from the reset credits below and from OpenAI API funds.
 
-### Antigravity Usage
-
-One row for the Antigravity login on this computer, with two bars for each model group that Google meters separately: **Gemini (5h)** and **Gemini (weekly)**, then **Claude and GPT (5h)** and **Claude and GPT (weekly)**. Each bar shows how much of the window you have used and when it resets. A window that no request has started shows **not started**.
-
-Maestro reads these numbers from the Antigravity CLI (`agy usage`), which spends no quota. It needs `agy` 1.5.28 or newer. Antigravity keeps one login per computer, so this tab never shows more than one account.
-
 #### Common controls
 
-The quota tabs work the same way:
+Every group works the same way:
 
-- **Refresh** reads the quota again. `Cmd+R` / `Ctrl+R` does the same while the tab is open. A dropdown beside it sets an automatic refresh interval.
+- **Refresh** reads that source's quota again. `Cmd+R` / `Ctrl+R` reads every source while the tab is open. A dropdown beside the button sets an automatic refresh interval for that source.
 - A window whose reset time has passed shows 0% with **reset, awaiting sample** until the next refresh reads it.
 - The **N agents** chip shows how many local agents use the account. Click it to open the Agents tab, filtered to that account. Agents that run over SSH are not counted, because on the remote host that directory holds the host's own login.
 - Antigravity agents are one entry in the Agents tab, so there the chip opens all of them, SSH agents included.
@@ -405,7 +409,7 @@ A reset credit opens again only the windows that are used now. If you redeem one
 
 An account with no credits shows no block.
 
-Anthropic also gives some Claude plans **limit resets** (for example, one full reset a month). When Anthropic reports them for an account, the Anthropic Usage tab shows the same **Usage resets** block: each reset with what it clears (the session limit, the weekly limit, or all limits), when it lapses, and a **Reset now** button. A reset that Anthropic accepts only while the account is at a limit has its button turned off until then, and its tooltip says why. The same rules apply: Maestro asks first, warns when the reset would clear nothing, and reads your usage again after the reset.
+Anthropic also gives some Claude plans **limit resets** (for example, one full reset a month). When Anthropic reports them for an account, the Anthropic group shows the same **Usage resets** block: each reset with what it clears (the session limit, the weekly limit, or all limits), when it lapses, and a **Reset now** button. A reset that Anthropic accepts only while the account is at a limit has its button turned off until then, and its tooltip says why. The same rules apply: Maestro asks first, warns when the reset would clear nothing, and reads your usage again after the reset.
 
 #### Automatic resets
 
@@ -458,7 +462,7 @@ The dashboard opens on your default range each time. To change the default, open
 | `Up` or `Shift+Tab`                | Previous section (or back to the tab strip from the first section), while a section has focus |
 | `Home` / `End`                     | First or last section, while a section has focus                                              |
 | `+` / `-` / `0`                    | Bigger, smaller, or default tile size on the Agents and Groups tabs                           |
-| `Cmd+R` / `Ctrl+R`                 | Refresh the quota on the Anthropic, OpenAI, and Antigravity Usage tabs                        |
+| `Cmd+R` / `Ctrl+R`                 | Refresh every source on the Provider Usage tab                                                |
 | `Esc`                              | Clear the Agents filter, close the open detail view, or close the dashboard                   |
 
 The section keys work only when the section itself has focus. When a control inside a section has focus (a toggle, a sortable header, a chart), the keys belong to that control: `Tab` moves through the section's controls, and the arrow keys move inside the Activity Strip and the Activity Heatmap.

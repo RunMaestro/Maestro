@@ -242,13 +242,13 @@ export interface AgentCountStats extends AgentCountTimeline {
 }
 
 // ============================================================================
-// Plan usage (Anthropic Usage / OpenAI Usage / Antigravity Usage tabs)
+// Plan usage (the Provider Usage tab)
 // ============================================================================
 
 export type PlanUsageProvider = 'claude-code' | 'codex' | 'antigravity';
 
 export interface PlanUsageWindow {
-	/** The row label the quota tab draws ("Week (all models)", "Weekly"...). */
+	/** The row label the quota panel draws ("Week (all models)", "Weekly"...). */
 	name: string;
 	/** 0-100. */
 	percent: number;

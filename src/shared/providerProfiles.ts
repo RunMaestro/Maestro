@@ -119,7 +119,7 @@ export interface QuotaAccountKeyHelpers {
  * Full `path.resolve()` semantics live on the main side; user-configured
  * account dirs are clean absolute paths in practice, so a string-level
  * normalize is enough here. If a renderer-derived key ever drifts from a
- * main-side snapshot key the quota tab simply shows the "Refresh to sample"
+ * main-side snapshot key the quota panel simply shows the "Refresh to sample"
  * CTA instead of bars - graceful degradation rather than a crash.
  */
 export function makeAccountKeyHelpers(prefix: string): QuotaAccountKeyHelpers {

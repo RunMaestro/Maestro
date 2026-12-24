@@ -559,10 +559,10 @@ tone drift across tabs within a release.
 
 The rule is **whoever owns the data writes the summary**:
 
-| Owner                                         | Tabs                                                              | How                                                        |
-| --------------------------------------------- | ----------------------------------------------------------------- | ---------------------------------------------------------- |
-| `UsageDashboardModal` (holds the aggregation) | `overview`, `agent-overview`, `activity`, `tokens`                | `buildModalOwnedFooterSummary()` -> `fallbackSummary` prop |
-| The panel (fetches or filters for itself)     | `agents`, `groups`, `autorun`, `cue`, `shortcuts`, the quota tabs | `usePublishFooterSummary(tab, buildXSummary(...))`         |
+| Owner                                         | Tabs                                                                | How                                                        |
+| --------------------------------------------- | ------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `UsageDashboardModal` (holds the aggregation) | `overview`, `agent-overview`, `activity`, `tokens`                  | `buildModalOwnedFooterSummary()` -> `fallbackSummary` prop |
+| The panel (fetches or filters for itself)     | `agents`, `groups`, `autorun`, `cue`, `shortcuts`, `provider-usage` | `usePublishFooterSummary(tab, buildXSummary(...))`         |
 
 A published summary always beats the modal's fallback, because the panel knows
 about filter state and fetches the modal cannot see.
@@ -664,4 +664,5 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Loading / error / empty states for a dashboard panel:** `useDashboardResource()`, `<DashboardPanelState>` in `src/renderer/components/UsageDashboard/`
 - **Per-day chart series with idle days kept:** `fillDaySeries()`, `localDaysBetween()` in `src/shared/daySeries.ts`; `usageReadWindow()` in `src/shared/statsTimeRange.ts`
 - **Usage Dashboard reads for the CLI and export:** `src/main/stats/usage-dashboard-reads.ts` over `src/shared/usageDashboardReads.ts`
+- **The providers with a readable plan quota (Provider Usage groups):** `QUOTA_SOURCES`, `useAvailableQuotaSources()`, `quotaSourceLabel()` in `src/renderer/components/UsageDashboard/quota/quotaSources.ts`
 - **Which tabs the Usage Dashboard offers right now:** `isUsageDashboardTabAvailable()`, `buildUsageDashboardTabs()`, `loadUsageDashboardTabData()` in `src/renderer/components/UsageDashboard/availableTabs.ts`

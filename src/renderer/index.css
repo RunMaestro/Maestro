@@ -488,7 +488,7 @@ textarea::placeholder {
    Wider than the button so the gradient enters from offscreen on the left,
    passes through, and exits offscreen on the right - reads as a recurring
    light sweep rather than a strobing flash. */
-@keyframes claude-plan-refresh-sweep {
+@keyframes quota-refresh-sweep {
 	0% {
 		transform: translateX(-100%);
 	}
@@ -497,9 +497,8 @@ textarea::placeholder {
 	}
 }
 
-.claude-plan-refresh-sweep,
-.codex-plan-refresh-sweep {
-	animation: claude-plan-refresh-sweep 1.2s ease-in-out infinite;
+.quota-refresh-sweep {
+	animation: quota-refresh-sweep 1.2s ease-in-out infinite;
 }
 
 /* Usage Dashboard - Skeleton loading animation */
@@ -1660,8 +1659,7 @@ html.motion-paused
 		.animate-spin,
 		.animate-bounce,
 		.animate-status-pulse,
-		.claude-plan-refresh-sweep,
-		.codex-plan-refresh-sweep,
+		.quota-refresh-sweep,
 		svg.wand-sparkle-active,
 		svg.wand-profiling-active,
 		.wand-glint,

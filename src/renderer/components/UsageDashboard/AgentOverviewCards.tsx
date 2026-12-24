@@ -228,7 +228,7 @@ interface AgentOverviewCardsProps {
 	/**
 	 * Provider-profile filter, when the parent owns it - which it does whenever
 	 * another surface can select one, e.g. clicking an account's agent-count
-	 * badge on a quota tab. Omit both and the dropdown keeps its own state.
+	 * badge on the Provider Usage tab. Omit both and the dropdown keeps its own state.
 	 */
 	profileFilter?: string;
 	onProfileFilterChange?: (value: string) => void;
@@ -291,7 +291,7 @@ export const AgentOverviewCards = memo(function AgentOverviewCards({
 	const profileFilter = profileFilterProp ?? internalProfileFilter;
 	const setProfileFilter = onProfileFilterChange ?? setInternalProfileFilter;
 
-	// Which provider account backs each agent. Shared with the quota tabs'
+	// Which provider account backs each agent. Shared with the Provider Usage tab's
 	// per-account badges, so a badge's count is this grid's card count.
 	const profileIndex: ProviderProfileIndex = useProviderProfiles(sessions);
 

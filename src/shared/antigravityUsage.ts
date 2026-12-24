@@ -27,7 +27,7 @@ export interface AntigravityUsageSnapshot {
 	authState: AntigravityUsageAuthState;
 	/**
 	 * What the account last reported. A signed-out sample keeps the previous
-	 * windows, so the quota tab stays and can offer the login.
+	 * windows, so the quota group stays and can offer the login.
 	 */
 	windows: AntigravityUsageWindow[];
 	error?: string;
@@ -80,7 +80,7 @@ export function parseAntigravityUsage(
 		// "Claude and GPT models" does not fit the label column with its window.
 		const groupLabel = text(group.name).replace(/\s+models$/i, '') || 'Quota';
 		const buckets = (group.buckets as AgyQuotaBucket[]).slice();
-		// The short window first, as the other quota tabs draw it.
+		// The short window first, as the other quota panels draw it.
 		buckets.sort((a, b) => Number(a?.window === 'weekly') - Number(b?.window === 'weekly'));
 		for (const bucket of buckets) {
 			const parsed = parseBucket(groupLabel, bucket);

@@ -866,8 +866,7 @@ function planAccountLines(account: PlanUsageAccount): string[] {
 }
 
 /**
- * `maestro-cli stats-plan-usage` - the Anthropic, OpenAI and Antigravity Usage tabs:
- * the last sampled plan quota per account. Reads the cached snapshots; it does
+ * `maestro-cli stats-plan-usage` - the Provider Usage tab: the last sampled plan quota per account. Reads the cached snapshots; it does
  * not re-sample.
  */
 export async function statsPlanUsage(options: StatsPlanUsageOptions): Promise<void> {
@@ -896,8 +895,8 @@ export async function statsPlanUsage(options: StatsPlanUsageOptions): Promise<vo
 			for (const account of accounts) lines.push(...planAccountLines(account));
 		};
 		section('Anthropic Usage (Claude)', report.claude);
-		section('OpenAI Usage (Codex)', report.codex);
 		section('Antigravity Usage', report.antigravity);
+		section('OpenAI Usage (Codex)', report.codex);
 		console.log(lines.join('\n'));
 	} catch (error) {
 		handleCommandError(error, options.json);

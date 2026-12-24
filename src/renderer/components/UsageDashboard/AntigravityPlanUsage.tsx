@@ -1,5 +1,5 @@
 /**
- * AntigravityPlanUsage - the Antigravity Usage tab: plan quota per model group.
+ * AntigravityPlanUsage - the Antigravity group of the Provider Usage tab: plan quota per model group.
  *
  * agy keeps one login per computer, so the shared `PlanUsagePanel` draws one
  * account row here, with a five-hour and a weekly bar for each model group.
@@ -17,10 +17,8 @@ import { quotaAuthStateNeedsLogin } from './quota/useQuotaAccountLogin';
 
 const ANTIGRAVITY_PLAN_CONFIG: PlanUsageConfig<AntigravityUsageSnapshot> = {
 	providerId: 'antigravity',
-	footerTab: 'antigravity-usage',
 	testIdPrefix: 'antigravity-plan',
 	providerLabel: 'Antigravity',
-	heading: 'Antigravity Plan Usage',
 	accountDirPrefix: 'antigravity-cli',
 	useSnapshots: () => useAntigravityUsageStore((s) => s.snapshots),
 	useBusy: () => useAntigravityUsageStore((s) => s.refreshing || s.sampling),

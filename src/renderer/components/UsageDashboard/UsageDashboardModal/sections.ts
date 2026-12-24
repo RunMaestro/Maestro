@@ -1,4 +1,5 @@
 import type { UsageDashboardViewMode as ViewMode } from '../../../types';
+import { QUOTA_SOURCES, type QuotaSectionId } from '../quota/quotaSources';
 
 export const OVERVIEW_SECTIONS = [
 	'year-in-pixels',
@@ -46,9 +47,9 @@ export const AUTORUN_SECTIONS = [
 ] as const;
 export const CUE_SECTIONS = ['cue-stats'] as const;
 export const SHORTCUTS_SECTIONS = ['keyboard-stats'] as const;
-export const ANTHROPIC_USAGE_SECTIONS = ['anthropic-usage'] as const;
-export const CODEX_USAGE_SECTIONS = ['codex-usage'] as const;
-export const ANTIGRAVITY_USAGE_SECTIONS = ['antigravity-usage'] as const;
+export const PROVIDER_USAGE_SECTIONS: readonly QuotaSectionId[] = QUOTA_SOURCES.map(
+	(source) => source.sectionId
+);
 
 export type SectionId =
 	| (typeof OVERVIEW_SECTIONS)[number]
@@ -61,9 +62,7 @@ export type SectionId =
 	| (typeof CUE_SECTIONS)[number]
 	| (typeof SHORTCUTS_SECTIONS)[number]
 	| (typeof AUTORUN_SECTIONS)[number]
-	| (typeof ANTHROPIC_USAGE_SECTIONS)[number]
-	| (typeof CODEX_USAGE_SECTIONS)[number]
-	| (typeof ANTIGRAVITY_USAGE_SECTIONS)[number];
+	| QuotaSectionId;
 
 const SECTION_LABELS: Record<SectionId, string> = {
 	'year-in-pixels': 'Activity Strip',
@@ -127,12 +126,8 @@ export function getSectionsForViewMode(
 			return ACTIVITY_SECTIONS;
 		case 'autorun':
 			return AUTORUN_SECTIONS;
-		case 'anthropic-usage':
-			return ANTHROPIC_USAGE_SECTIONS;
-		case 'codex-usage':
-			return CODEX_USAGE_SECTIONS;
-		case 'antigravity-usage':
-			return ANTIGRAVITY_USAGE_SECTIONS;
+		case 'provider-usage':
+			return PROVIDER_USAGE_SECTIONS;
 		case 'cue':
 			return CUE_SECTIONS;
 		case 'shortcuts':

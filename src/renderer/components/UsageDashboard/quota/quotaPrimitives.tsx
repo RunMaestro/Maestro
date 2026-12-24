@@ -403,6 +403,71 @@ export const QuotaPendingRow = memo(function QuotaPendingRow({
 	);
 });
 
+/** Manual Refresh button: spinner and sweep while a reading is in flight. */
+export const QuotaRefreshButton = memo(function QuotaRefreshButton({
+	theme,
+	label = 'Refresh',
+	onRefresh,
+	isBusy,
+	testId,
+	ariaLabel,
+	showHotkeyHint = false,
+}: {
+	theme: Theme;
+	label?: string;
+	onRefresh: () => void;
+	isBusy: boolean;
+	testId: string;
+	ariaLabel: string;
+	/**
+	 * Advertise the Cmd/Ctrl+R chord in the tooltip. Only true where the surface
+	 * actually claims the chord (`refreshHotkey`), so the hint can never promise
+	 * a key that does nothing.
+	 */
+	showHotkeyHint?: boolean;
+}) {
+	return (
+		<button
+			type="button"
+			onClick={onRefresh}
+			disabled={isBusy}
+			className="relative flex items-center justify-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-colors disabled:cursor-not-allowed overflow-hidden"
+			style={{
+				color: isBusy ? theme.colors.accentForeground : theme.colors.accent,
+				backgroundColor: isBusy ? theme.colors.accent : `${theme.colors.accent}15`,
+				border: `1px solid ${theme.colors.accent}40`,
+				// Floor just wide enough for the wider "Sampling..." state so the
+				// button doesn't resize between states; justify-center keeps the
+				// narrower "Refresh" content from drifting against the right edge.
+				minWidth: '6.75rem',
+			}}
+			data-testid={testId}
+			aria-label={ariaLabel}
+			title={showHotkeyHint ? `${label} (${formatShortcutKeys(['Meta', 'r'])})` : undefined}
+			aria-busy={isBusy}
+		>
+			{isBusy ? (
+				<>
+					<span
+						className="absolute inset-0 pointer-events-none quota-refresh-sweep"
+						style={{
+							backgroundImage: `linear-gradient(90deg, transparent 0%, ${theme.colors.bgMain}66 50%, transparent 100%)`,
+						}}
+						aria-hidden="true"
+					/>
+					<Spinner size={14} className="relative" decorative />
+					<span className="relative">Sampling...</span>
+				</>
+			) : (
+				<>
+					<RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+					<span>{label}</span>
+				</>
+			)}
+		</button>
+	);
+});
+
 /** Auto-refresh interval dropdown + manual Refresh button with sampling sweep. */
 export const QuotaRefreshControls = memo(function QuotaRefreshControls({
 	theme,
@@ -411,7 +476,6 @@ export const QuotaRefreshControls = memo(function QuotaRefreshControls({
 	onRefresh,
 	isBusy,
 	testIdPrefix,
-	sweepClassName,
 	intervalAriaLabel,
 	buttonAriaLabel,
 	showHotkeyHint = false,
@@ -422,15 +486,8 @@ export const QuotaRefreshControls = memo(function QuotaRefreshControls({
 	onRefresh: () => void;
 	isBusy: boolean;
 	testIdPrefix: string;
-	/** CSS animation class for the in-flight sweep (per-provider keyframe alias). */
-	sweepClassName: string;
 	intervalAriaLabel: string;
 	buttonAriaLabel: string;
-	/**
-	 * Advertise the Cmd/Ctrl+R chord in the button tooltip. Only true where the
-	 * panel actually claims the chord (`refreshHotkey`), so the hint can never
-	 * promise a key that does nothing.
-	 */
 	showHotkeyHint?: boolean;
 }) {
 	return (
@@ -464,44 +521,14 @@ export const QuotaRefreshControls = memo(function QuotaRefreshControls({
 					aria-hidden="true"
 				/>
 			</label>
-			<button
-				type="button"
-				onClick={onRefresh}
-				disabled={isBusy}
-				className="relative flex items-center justify-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-colors disabled:cursor-not-allowed overflow-hidden"
-				style={{
-					color: isBusy ? theme.colors.accentForeground : theme.colors.accent,
-					backgroundColor: isBusy ? theme.colors.accent : `${theme.colors.accent}15`,
-					border: `1px solid ${theme.colors.accent}40`,
-					// Floor just wide enough for the wider "Sampling..." state so the
-					// button doesn't resize between states; justify-center keeps the
-					// narrower "Refresh" content from drifting against the right edge.
-					minWidth: '6.75rem',
-				}}
-				data-testid={`${testIdPrefix}-refresh`}
-				aria-label={buttonAriaLabel}
-				title={showHotkeyHint ? `Refresh (${formatShortcutKeys(['Meta', 'r'])})` : undefined}
-				aria-busy={isBusy}
-			>
-				{isBusy ? (
-					<>
-						<span
-							className={`absolute inset-0 pointer-events-none ${sweepClassName}`}
-							style={{
-								backgroundImage: `linear-gradient(90deg, transparent 0%, ${theme.colors.bgMain}66 50%, transparent 100%)`,
-							}}
-							aria-hidden="true"
-						/>
-						<Spinner size={14} className="relative" decorative />
-						<span className="relative">Sampling...</span>
-					</>
-				) : (
-					<>
-						<RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-						<span>Refresh</span>
-					</>
-				)}
-			</button>
+			<QuotaRefreshButton
+				theme={theme}
+				onRefresh={onRefresh}
+				isBusy={isBusy}
+				testId={`${testIdPrefix}-refresh`}
+				ariaLabel={buttonAriaLabel}
+				showHotkeyHint={showHotkeyHint}
+			/>
 		</div>
 	);
 });
