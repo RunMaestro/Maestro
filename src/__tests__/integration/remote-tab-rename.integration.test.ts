@@ -16,16 +16,17 @@
  *    request order, so the NEWEST rename is the last one persisted and painted
  *    and the results go back on the wire in that same order.
  *
- * Run with: RUN_INTEGRATION_TESTS=true npm run test:integration
+ * Run with: npm run test:integration
  *
  * @vitest-environment node
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { EventEmitter } from 'events';
+import { mkdtempSync, rmSync } from 'fs';
+import os from 'os';
+import path from 'path';
 import WebSocket from 'ws';
-
-const runTests = process.env.RUN_INTEGRATION_TESTS === 'true';
 
 // A live listener registry standing in for ipcMain: the callback registers a
 // one-shot listener on a response channel and the stand-in renderer answers on
@@ -72,9 +73,11 @@ const { ipcMain } = vi.hoisted(() => {
 	};
 });
 
+// The server keeps its stores in the app's data folder; give it an empty one.
+const isolated = vi.hoisted(() => ({ directory: '' }));
 vi.mock('electron', () => ({
 	ipcMain,
-	app: { getVersion: () => '0.0.0-test', getPath: () => '/tmp' },
+	app: { getVersion: () => '0.0.0-test', getPath: () => isolated.directory },
 	BrowserWindow: class {},
 }));
 
@@ -82,12 +85,14 @@ vi.mock('../../main/utils/logger', () => ({
 	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-vi.mock('../../main/utils/networkUtils', () => ({
+vi.mock('../../main/utils/networkUtils', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../main/utils/networkUtils')>()),
 	getLocalIpAddress: () => Promise.resolve('localhost'),
 	getLocalIpAddressSync: () => 'localhost',
 }));
 
 import { WebServer } from '../../main/web-server';
+import { WebUserStore, setWebUserStoreForTests } from '../../main/web-server/auth/web-user-store';
 import { registerTabCallbacks } from '../../main/web-server/callbacks/tabCallbacks';
 
 /** One rename as the stand-in renderer received it. */
@@ -98,7 +103,7 @@ interface ReceivedRename {
 	receivedAt: number;
 }
 
-describe.skipIf(!runTests)('Remote Tab Rename Integration Tests', () => {
+describe('Remote Tab Rename Integration Tests', () => {
 	let server: WebServer;
 	let wsUrl: string;
 	let received: ReceivedRename[];
@@ -109,6 +114,8 @@ describe.skipIf(!runTests)('Remote Tab Rename Integration Tests', () => {
 		received = [];
 		persistDelayByName = new Map();
 
+		isolated.directory = mkdtempSync(path.join(os.tmpdir(), 'maestro-remote-rename-'));
+		setWebUserStoreForTests(new WebUserStore(path.join(isolated.directory, 'web-users.json')));
 		server = new WebServer(0);
 		server.registerCallbacks({
 			getSessions: () => [
@@ -166,6 +173,8 @@ describe.skipIf(!runTests)('Remote Tab Rename Integration Tests', () => {
 	afterEach(async () => {
 		await server.stop();
 		ipcMain.removeAllListeners();
+		setWebUserStoreForTests(null);
+		rmSync(isolated.directory, { recursive: true, force: true });
 	});
 
 	async function createWebClient(): Promise<WebSocket> {

@@ -77,6 +77,7 @@
 		"test:e2e:headed": "bun run build:main && bun run build:renderer && playwright test --headed",
 		"test:lite-native": "node --test src/__tests__/integration/lite-native-ipc.test.cjs",
 		"test:integration": "node scripts/ensure-native-runtime.mjs node && vitest run --config vitest.integration.config.ts",
+		"test:integration:pianola": "node scripts/ensure-native-runtime.mjs node && vitest run --config src/__tests__/integration/pianola-native-acceptance.config.ts",
 		"test:integration:watch": "node scripts/ensure-native-runtime.mjs node && vitest --config vitest.integration.config.ts",
 		"test:performance": "node scripts/ensure-native-runtime.mjs node && vitest run --config vitest.performance.config.mts",
 		"test:maestro-p:live": "node scripts/maestro-p-suite.mjs",
