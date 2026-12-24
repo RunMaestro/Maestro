@@ -227,14 +227,27 @@ export function useAgentSessionIdListener(deps: UseAgentSessionIdListenerDeps): 
 							targetTab = s.aiTabs?.find((tab) => tab.id === tabId);
 							if (!targetTab) {
 								logger.info(
-									'[onSessionId] Tab was closed, storing session ID at session level only:',
+									'[onSessionId] Tab was closed, storing session ID on its closed copy:',
 									undefined,
 									{
 										tabId: tabId.substring(0, 8),
 										agentSessionId: agentSessionId.substring(0, 8),
 									}
 								);
-								return isClaudeCode ? s : { ...s, agentSessionId };
+								// The turn still runs, and its History synopsis resumes only the
+								// closed tab's own conversation (`exitConversationId`).
+								const orphanedThinkingTabs = s.orphanedThinkingTabs?.map((tab) =>
+									tab.id === tabId &&
+									!tab.agentSessionId &&
+									resolveTurnProvider(tab, s) === s.toolType
+										? { ...tab, agentSessionId }
+										: tab
+								);
+								return {
+									...s,
+									...(orphanedThinkingTabs && { orphanedThinkingTabs }),
+									...(!isClaudeCode && { agentSessionId }),
+								};
 							}
 						}
 
