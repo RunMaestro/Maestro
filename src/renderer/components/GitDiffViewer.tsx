@@ -45,6 +45,7 @@ import {
 import { diffReviewKey, useDiffReviewStore } from '../stores/diffReviewStore';
 import { selectReviewComments } from '../stores/reviewCommentStore';
 import { deliverDiffReview, type DiffReviewDeliveryMode } from '../services/diffReview';
+import { useReviewDelivery } from '../hooks/session/useReviewDelivery';
 import { resolveGitSshRemoteId } from '../hooks/git/useGitAgentActions';
 import { generateId } from '../utils/ids';
 import { isEditingTextTarget } from '../utils/editableTarget';
@@ -569,22 +570,35 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 	// delivered, so a failed delivery (agent gone, no AI tab) keeps every
 	// comment. A comment still open in its box is saved first, so sending never
 	// drops what the user just typed.
+	const {
+		destination,
+		sending,
+		deliver: runDelivery,
+	} = useReviewDelivery({
+		sessionId,
+		reviewKey,
+		active: canReview && comments.length > 0,
+		layerPriority: (priority ?? MODAL_PRIORITIES.GIT_DIFF) + 1,
+	});
 	const deliverReview = useCallback(
-		async (mode: DiffReviewDeliveryMode) => {
-			if (!canReview || !sessionId) return;
-			if (editingRef.current && draftBodyRef.current.trim()) saveComment(draftBodyRef.current);
-			const result = await deliverDiffReview({
-				sessionId,
-				key: reviewKey,
-				cwd,
-				files: parsedFiles,
-				mode,
-			});
-			if (!result.ok) return;
-			dropEditor();
-			onCloseRef.current();
-		},
-		[canReview, sessionId, reviewKey, cwd, parsedFiles, saveComment, dropEditor]
+		(mode: DiffReviewDeliveryMode) =>
+			runDelivery(async (targetTab) => {
+				if (!canReview || !sessionId) return false;
+				if (editingRef.current && draftBodyRef.current.trim()) saveComment(draftBodyRef.current);
+				const result = await deliverDiffReview({
+					sessionId,
+					key: reviewKey,
+					cwd,
+					files: parsedFiles,
+					mode,
+					targetTab,
+				});
+				if (!result.ok) return false;
+				dropEditor();
+				onCloseRef.current();
+				return true;
+			}),
+		[runDelivery, canReview, sessionId, reviewKey, cwd, parsedFiles, saveComment, dropEditor]
 	);
 	const sendReview = useCallback(() => void deliverReview('send'), [deliverReview]);
 	const editReviewInComposer = useCallback(() => void deliverReview('compose'), [deliverReview]);
@@ -1351,6 +1365,8 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 					sendKeys={FIXED_SHORTCUTS.gitDiffSendReview.keys}
 					outdatedIds={outdatedIds}
 					targetName={agentName}
+					destination={destination}
+					sending={sending}
 					onEdit={editComment}
 					onRemove={removeComment}
 					onDiscard={discardReview}

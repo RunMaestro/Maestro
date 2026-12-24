@@ -2469,8 +2469,9 @@ maestro-cli diff-review remove <comment-id> -a <agent-id>
 maestro-cli diff-review clear -a <agent-id>
 
 # Send every current comment as one queued prompt
-maestro-cli diff-review send -a <agent-id>
-maestro-cli diff-review send -a <agent-id> --compose   # put it in the agent's message box instead
+maestro-cli diff-review send -a <agent-id>                  # in a new tab
+maestro-cli diff-review send -a <agent-id> --tab <tab-id>   # in one of the agent's tabs
+maestro-cli diff-review send -a <agent-id> --compose        # put it in that tab's message box instead
 ```
 
 The lines must be ones the diff shows, inside one hunk, as in the viewer. A comment whose lines changed since it was written is outdated: `list` flags it, and `send` leaves it pending and reports it rather than point the agent at the wrong code. `send` is quiet by default (no agent or tab switch, no flash), since an agent calling it is not the person looking at the screen; `--focus` takes the user to the agent the way the button does.

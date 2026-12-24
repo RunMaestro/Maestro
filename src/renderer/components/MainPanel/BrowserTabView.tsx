@@ -129,22 +129,22 @@ interface BrowserTabViewProps {
 	 * Hands a Design Mode pick to the agent: an element the user clicked or a
 	 * region they dragged out, with its cropped screenshot (null when there is
 	 * none). `reveal` false means the user keeps picking. `targetTabId` is the
-	 * AI tab chosen in the pick card, or undefined for the agent's default.
-	 * Resolves false when it could not be delivered. The Design Mode toggle is
+	 * pick card's "To" choice (an AI tab, or `NEW_AI_TAB`). Resolves the id of the
+	 * AI tab it landed in, or null when it could not be delivered. The Design Mode toggle is
 	 * only offered when this is provided.
 	 */
 	onDesignPick?: (
 		capture: DesignPickCapture & { note: string; reveal: boolean; targetTabId?: string }
-	) => Promise<boolean>;
+	) => Promise<string | null>;
 	/**
 	 * Queues a pick (an element or a region) as its own message for the agent
 	 * instead of adding it to the draft, and the user keeps picking. Resolves the
-	 * name of the tab it was queued on, or null when it could not be queued. The
+	 * tab it was queued on, or null when it could not be queued. The
 	 * pick card offers Queue only when this is provided.
 	 */
 	onDesignQueue?: (
 		capture: DesignPickCapture & { note: string; targetTabId?: string }
-	) => Promise<{ tabName: string } | null>;
+	) => Promise<{ aiTabId: string; tabName: string } | null>;
 	/** The AI tabs the pick card's "To" dropdown offers (see BrowserDesignModeLayer). */
 	designTargets?: DesignPickTargets;
 }
@@ -527,7 +527,7 @@ const NativeBrowserTabView = React.memo(
 				targetTabId?: string
 			) => {
 				const deliver = onDesignPickRef.current;
-				if (!deliver) return false;
+				if (!deliver) return null;
 				return deliver({ ...capture, note, reveal: !keepPicking, targetTabId });
 			},
 			[]

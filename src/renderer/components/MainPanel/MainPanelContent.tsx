@@ -1502,11 +1502,13 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 											handleBrowserTabUpdate?.(activeSession.id, tid, updates)
 										}
 										onDesignPick={async (capture) =>
-											!!(await deliverDesignPick({
-												...capture,
-												sessionId: activeSession.id,
-												browserTabId: tabId,
-											}))
+											(
+												await deliverDesignPick({
+													...capture,
+													sessionId: activeSession.id,
+													browserTabId: tabId,
+												})
+											)?.aiTabId ?? null
 										}
 										onDesignQueue={(capture) =>
 											queueDesignPick({

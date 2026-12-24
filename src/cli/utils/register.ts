@@ -315,12 +315,8 @@ export function registerReviewCommands(parent: Command, spec: ReviewCommandSpec)
 			{
 				...agentOpt('Agent to send the review to', { required: true }),
 				'--compose': "Put the review in the agent's message box instead of sending it",
-				...(spec.fileScoped
-					? {
-							'--tab <tab-id>':
-								'AI tab that takes the review, by id or unique prefix (default: a new tab)',
-						}
-					: {}),
+				'--tab <tab-id>':
+					'AI tab that takes the review, by id or unique prefix (default: a new tab)',
 				...focusOpts(
 					'Deliver without switching the view (the default)',
 					'Take the user to the agent, as the Send Review button does'

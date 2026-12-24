@@ -14,7 +14,6 @@
 import type { Session } from '../types';
 import { fileReviewKey, useFileReviewStore } from '../stores/fileReviewStore';
 import {
-	NEW_REVIEW_TAB,
 	deliverPendingReview,
 	runRemoteReviewCommand,
 	type ReviewDeliveryMode,
@@ -24,6 +23,7 @@ import {
 import { resolveGitSshRemoteId } from '../hooks/git/useGitAgentActions';
 import { generateId } from '../utils/ids';
 import { toRelativePath } from '../utils/fileLinks/matcher';
+import { NEW_AI_TAB } from '../../shared/aiTabTarget';
 import { getBasename, isAbsolutePath, joinPath } from '../../shared/formatters';
 import { getLanguageFromFilename } from '../components/FilePreview/filePreviewUtils';
 import {
@@ -59,7 +59,7 @@ export function deliverFileReview({
 	content,
 	mode,
 	background,
-	targetTab = NEW_REVIEW_TAB,
+	targetTab = NEW_AI_TAB,
 }: {
 	sessionId: string;
 	key: string;

@@ -49,6 +49,7 @@ import { useCoworkingBrowserKeepAliveStore } from '../../stores/coworkingBrowser
 import { createBrowserTab, normalizeBrowserTabUpdates } from '../tabs/internal/browserTabHelpers';
 import { closeBrowserTab } from '../../utils/tabHelpers';
 import { insertAfterActiveInUnifiedTabOrder } from '../../utils/unifiedTabOrderUtils';
+import { NEW_AI_TAB } from '../../../shared/aiTabTarget';
 import { deliverDesignPick, queueDesignPick } from '../../services/designModePick';
 import {
 	DEFAULT_BROWSER_TAB_URL,
@@ -363,11 +364,14 @@ async function pickElement(
 	if (!landed) {
 		return {
 			ok: false,
-			content: op.aiTabId
-				? `This agent has no visible AI tab ${op.aiTabId} to ${op.queue ? 'queue' : 'add'} the ${what} ${op.queue ? 'into' : 'to'}.`
-				: op.queue
-					? `This agent has no AI tab to queue the ${what} into.`
-					: `This agent has no AI tab to add the ${what} to.`,
+			content:
+				op.aiTabId === NEW_AI_TAB
+					? `Could not open a new AI tab to ${op.queue ? 'queue' : 'add'} the ${what} ${op.queue ? 'into' : 'to'}.`
+					: op.aiTabId
+						? `This agent has no visible AI tab ${op.aiTabId} to ${op.queue ? 'queue' : 'add'} the ${what} ${op.queue ? 'into' : 'to'}.`
+						: op.queue
+							? `This agent has no AI tab to queue the ${what} into.`
+							: `This agent has no AI tab to add the ${what} to.`,
 		};
 	}
 	const meta = handle.getMeta();

@@ -1193,17 +1193,17 @@ Close a browser tab in the Maestro desktop app (owning agent resolved by tab ID)
 
 Add an element or a region of a browser tab to the agent's message, as Design Mode does (tab: id from open-browser, or browser:N)
 
-| Option                 | Description                                                                          | Default |
-| ---------------------- | ------------------------------------------------------------------------------------ | ------- |
-| `-s, --selector <css>` | CSS selector of the element (the first match is used)                                | -       |
-| `--rect <x,y,w,h>`     | Pick a region: x,y,width,height in viewport CSS px                                   | -       |
-| `--note <text>`        | Note added under the pick, as typed in the pick card                                 | -       |
-| `-a, --agent <id>`     | Agent that owns the tab (defaults to active)                                         | -       |
-| `--ai-tab <tab-id>`    | AI tab the pick goes to (exact or unique prefix; default: the agent's active AI tab) | -       |
-| `--background`         | Add it without switching the view to the AI tab                                      | -       |
-| `--focus`              | Switch to the AI tab the pick lands in (default)                                     | -       |
-| `--queue`              | Queue it as its own message instead of a chip                                        | -       |
-| `--json`               | Output as JSON (for scripting)                                                       | -       |
+| Option                 | Description                                                                                              | Default |
+| ---------------------- | -------------------------------------------------------------------------------------------------------- | ------- |
+| `-s, --selector <css>` | CSS selector of the element (the first match is used)                                                    | -       |
+| `--rect <x,y,w,h>`     | Pick a region: x,y,width,height in viewport CSS px                                                       | -       |
+| `--note <text>`        | Note added under the pick, as typed in the pick card                                                     | -       |
+| `-a, --agent <id>`     | Agent that owns the tab (defaults to active)                                                             | -       |
+| `--ai-tab <tab-id>`    | AI tab the pick goes to (exact or unique prefix, or new to open one; default: the agent's active AI tab) | -       |
+| `--background`         | Add it without switching the view to the AI tab                                                          | -       |
+| `--focus`              | Switch to the AI tab the pick lands in (default)                                                         | -       |
+| `--queue`              | Queue it as its own message instead of a chip                                                            | -       |
+| `--json`               | Output as JSON (for scripting)                                                                           | -       |
 
 ## `maestro-cli browser-picks`
 
@@ -1531,13 +1531,14 @@ Discard every pending comment
 
 Send every current comment to the agent as one queued prompt
 
-| Option             | Description                                                        | Default |
-| ------------------ | ------------------------------------------------------------------ | ------- |
-| `-a, --agent <id>` | Agent to send the review to                                        | -       |
-| `--compose`        | Put the review in the agent's message box instead of sending it    | -       |
-| `--background`     | Deliver without switching the view (the default)                   | -       |
-| `--focus`          | Take the user to the agent, as the Send Review button does         | -       |
-| `--json`           | Output what was sent, what was left behind, and the prompt as JSON | -       |
+| Option             | Description                                                               | Default |
+| ------------------ | ------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id>` | Agent to send the review to                                               | -       |
+| `--compose`        | Put the review in the agent's message box instead of sending it           | -       |
+| `--tab <tab-id>`   | AI tab that takes the review, by id or unique prefix (default: a new tab) | -       |
+| `--background`     | Deliver without switching the view (the default)                          | -       |
+| `--focus`          | Take the user to the agent, as the Send Review button does                | -       |
+| `--json`           | Output what was sent, what was left behind, and the prompt as JSON        | -       |
 
 ## `maestro-cli file-review`
 

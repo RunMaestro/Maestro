@@ -1261,7 +1261,7 @@ registerSubcommands(
 				'--note <text>': 'Note added under the pick, as typed in the pick card',
 				'-a, --agent <id>': 'Agent that owns the tab (defaults to active)',
 				'--ai-tab <tab-id>':
-					"AI tab the pick goes to (exact or unique prefix; default: the agent's active AI tab)",
+					"AI tab the pick goes to (exact or unique prefix, or new to open one; default: the agent's active AI tab)",
 				...focusOpts(
 					'Add it without switching the view to the AI tab',
 					'Switch to the AI tab the pick lands in (default)'
