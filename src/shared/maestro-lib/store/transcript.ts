@@ -100,8 +100,8 @@ export interface LogEntryRecord extends UnknownFields {
 	/** When that follow-up ended, epoch ms; `turnEndedAt` stays the end of the turn before it. */
 	steerTurnEndedAt?: number;
 	/**
-	 * A desktop's Agent Resilience card: the turn's error was taken over by that desktop's own
-	 * automatic retry, and this is the id of its outage (`RetryStatusCard`). A Federation client
+	 * An Agent Resilience card: the turn's error was taken over by the automatic retry of the desktop
+	 * or headless host that ran it, and this is the id of its outage (`RetryStatusCard`). A Federation client
 	 * reading a hosted tab tells from it that the host retries the message itself (`hostRetriesTurn()`).
 	 */
 	retryOutageId?: string;

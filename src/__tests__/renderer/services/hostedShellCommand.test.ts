@@ -16,6 +16,7 @@ import {
 	isShellCommandRunning,
 	runShellCommand,
 } from '../../../renderer/services/shellCommand';
+import { startHostedShellFollowing } from '../../../renderer/services/hostedShellCommand';
 import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
@@ -186,6 +187,80 @@ describe('a hosted shell command', () => {
 		await done;
 		expect(verbs('stop')).toEqual([expect.objectContaining({ runId: 'r1', tabId: 't1' })]);
 		expect(card().shellCommand?.status).toBe('cancelled');
+	});
+
+	it('gives up on a run the host never confirms, and says it may have run', async () => {
+		host.run = () => ({ ok: false, code: 'timeout', error: 'no answer from the host' });
+		host.read = () => ({ ok: false, code: 'timeout', error: 'no answer from the host' });
+		const done = run();
+		await vi.advanceTimersByTimeAsync(90_000);
+		await done;
+		expect(card()).toMatchObject({
+			text: expect.stringContaining('may or may not have run'),
+			shellCommand: { status: 'cancelled' },
+		});
+	});
+
+	it('keeps following a confirmed run while its host has no window to answer from', async () => {
+		let answers: Answer = { status: 'running', raw: 'up\n' };
+		host.read = () => answers;
+		const done = run();
+		await vi.advanceTimersByTimeAsync(300);
+		answers = { ok: false, code: 'rejected', error: 'Maestro window is not available' };
+		await vi.advanceTimersByTimeAsync(120_000);
+		expect(card().shellCommand?.status).toBe('running');
+		answers = { status: 'finished', exitCode: 0, raw: 'end\n' };
+		await vi.advanceTimersByTimeAsync(6_000);
+		await done;
+		expect(card()).toMatchObject({ text: 'up\nend\n', shellCommand: { status: 'finished' } });
+	});
+
+	it('writes nothing and reads less often while the command is quiet', async () => {
+		let printed = '';
+		host.read = ({ rawFrom }) => ({ status: 'running', raw: printed.slice(rawFrom) });
+		const done = run();
+		await vi.advanceTimersByTimeAsync(20_000);
+		const before = useSessionStore.getState().sessions;
+		const reads = verbs('read').length;
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(useSessionStore.getState().sessions).toBe(before);
+		expect(verbs('read').length - reads).toBe(4);
+
+		printed = 'late\n';
+		await vi.advanceTimersByTimeAsync(5_000);
+		expect(card().text).toBe('late\n');
+		host.read = () => ({ status: 'finished', exitCode: 0 });
+		await vi.advanceTimersByTimeAsync(5_000);
+		await done;
+	});
+
+	it('follows a running card nobody here follows once its host is connected', async () => {
+		setLink('lost');
+		useSessionStore.getState().updateAiTab('row', 't1', (tab) => ({
+			...tab,
+			logs: [
+				{
+					id: 'r1',
+					timestamp: 1,
+					source: 'stdout',
+					text: 'one\n',
+					shellCommand: { command: 'make', cwd: '/srv/app', status: 'running' },
+				},
+			],
+		}));
+		host.read = ({ rawFrom }) => ({
+			status: 'finished',
+			exitCode: 0,
+			raw: 'one\ntwo\n'.slice(rawFrom),
+		});
+		const stop = startHostedShellFollowing();
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(act).not.toHaveBeenCalled();
+		setLink('connected');
+		await vi.advanceTimersByTimeAsync(1_000);
+		stop();
+		expect(card()).toMatchObject({ text: 'one\ntwo\n', shellCommand: { status: 'finished' } });
+		expect(verbs('run')).toHaveLength(0);
 	});
 
 	it('stops a card another computer started, and follows it to its end', async () => {

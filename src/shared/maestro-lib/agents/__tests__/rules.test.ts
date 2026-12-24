@@ -647,6 +647,23 @@ describe('tabs', () => {
 			});
 		});
 
+		it('keeps the pins of a client, an empty list as "cleared", and drops malformed ones', () => {
+			const pin = {
+				id: 'p1',
+				logId: 'l1',
+				source: 'stdout',
+				timestamp: 10,
+				title: 'Plan',
+				excerpt: 'Plan',
+				pinnedAt: 20,
+			};
+			const pinned = applyTabPatch(tab('t'), { pinnedMessages: [pin, { id: 'broken' }] });
+			expect(pinned).toMatchObject({ ok: true, value: { pinnedMessages: [pin] } });
+			const cleared = applyTabPatch(tab('t'), { pinnedMessages: [] });
+			expect(cleared).toMatchObject({ ok: true, value: { pinnedMessages: [] } });
+			expect(applyTabPatch(tab('t'), { pinnedMessages: 'all' }).ok).toBe(false);
+		});
+
 		it('ignores keys outside the allowlist and refuses a patch with none', () => {
 			expect(applyTabPatch(tab('t'), { logs: [] })).toMatchObject({ ok: false });
 			expect(applyTabPatch(tab('t'), { logs: [], starred: true })).toMatchObject({

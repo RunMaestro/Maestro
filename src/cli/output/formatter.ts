@@ -566,6 +566,8 @@ export interface AgentDetailDisplay {
 	peer?: string;
 	/** Federation: the host's tabs, so a turn started from here can be found again. */
 	tabs?: { id: string; name: string | null; state: 'idle' | 'busy' }[];
+	/** The peer that runs this agent, for a local agent that moved to a host. */
+	hostedOn?: string;
 	/** Null for a peer's agent: its History lives on the host, and the bridge does not carry it. */
 	stats: {
 		historyEntries: number;
@@ -619,6 +621,9 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 	lines.push(`  ${c('white', 'Directory:')}  ${dim(agent.cwd)}`);
 	if (agent.peer) {
 		lines.push(`  ${c('white', 'Peer:')}       ${c('magenta', agent.peer)}`);
+	}
+	if (agent.hostedOn) {
+		lines.push(`  ${c('white', 'Hosted on:')}  ${c('magenta', agent.hostedOn)}`);
 	}
 
 	if (agent.groupName) {

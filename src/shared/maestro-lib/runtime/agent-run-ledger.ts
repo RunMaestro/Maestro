@@ -18,6 +18,8 @@ const METHOD = 'consults.ask' as const;
 /** How long a finished run answers a second ask, and how many are kept. */
 const KEEP_FINISHED_MS = 24 * 60 * 60_000;
 const MAX_FINISHED = 200;
+/** How much text the finished answers may hold together: a shell command's output is up to 1 MB. */
+const MAX_KEPT_ANSWER_CHARS = 8 * 1024 * 1024;
 
 export interface AgentRunAsk extends AgentRunRequest {
 	/** The asker key naming the run. */
@@ -34,7 +36,7 @@ export interface AgentRunLedgerOptions {
 	nameOf?(agentId: string): string | undefined;
 	now?(): number;
 	/** Test seam: replaces the bounds on `timeoutMs`. */
-	clampTimeout?(timeoutMs: number | undefined): number;
+	clampTimeout?: typeof clampAgentRunTimeout;
 }
 
 export interface AgentRunLedger {
@@ -53,6 +55,14 @@ interface Entry {
 	/** Absent for a cancel that arrived before its ask. */
 	answer?: Promise<ClientResult<ConsultAnswer>>;
 	endedAt?: number;
+	/** How much text a finished run's answer holds. */
+	kept?: number;
+}
+
+function answerChars(answer: ClientResult<ConsultAnswer>): number {
+	if (!answer.ok) return 0;
+	const { answer: text, shell } = answer.value;
+	return text.length + (shell ? shell.stdout.length + shell.stderr.length : 0);
 }
 
 export function createAgentRunLedger(options: AgentRunLedgerOptions): AgentRunLedger {
@@ -70,9 +80,29 @@ export function createAgentRunLedger(options: AgentRunLedgerOptions): AgentRunLe
 		});
 	}
 
+	/**
+	 * Let go of the answers that ended first while the finished ones hold too much together. Their
+	 * keys stay known, so asking again never runs the prompt twice. The newest answer is kept
+	 * whatever its size: its asker may be about to come back for it.
+	 */
+	function trimAnswers(): void {
+		const holding = [...entries.values()]
+			.filter((entry) => entry.kept)
+			.sort((a, b) => (a.endedAt ?? 0) - (b.endedAt ?? 0));
+		let total = holding.reduce((sum, entry) => sum + (entry.kept ?? 0), 0);
+		for (const entry of holding.slice(0, -1)) {
+			if (total <= MAX_KEPT_ANSWER_CHARS) return;
+			total -= entry.kept ?? 0;
+			entry.kept = 0;
+			entry.answer = Promise.resolve(
+				fail(METHOD, 'failed', 'The run ended, but the host no longer keeps its answer.')
+			);
+		}
+	}
+
 	async function run(ask: AgentRunAsk, entry: Entry): Promise<ClientResult<ConsultAnswer>> {
 		const name = options.nameOf?.(ask.agentId) ?? ask.agentId;
-		const timeoutMs = clamp(ask.timeoutMs);
+		const timeoutMs = clamp(ask.timeoutMs, ask.shell !== undefined);
 		let timedOut = false;
 		const timer = setTimeout(() => {
 			timedOut = true;
@@ -81,6 +111,7 @@ export function createAgentRunLedger(options: AgentRunLedgerOptions): AgentRunLe
 		timer.unref?.();
 		try {
 			const answer = await options.start(ask, entry.controller.signal);
+			entry.kept = answerChars(answer);
 			if (answer.ok) return answer;
 			if (timedOut) {
 				return fail(
@@ -99,6 +130,7 @@ export function createAgentRunLedger(options: AgentRunLedgerOptions): AgentRunLe
 		} finally {
 			clearTimeout(timer);
 			entry.endedAt = now();
+			trimAnswers();
 		}
 	}
 

@@ -7,6 +7,11 @@
  */
 
 import { canonicalJson } from '../../canonicalJson';
+import {
+	isRunningShellCard,
+	SHELL_LEFT_HOST_NOTE,
+	withShellCardsClosed,
+} from '../../chatShellCommands';
 import { sessionImageRefSha256 } from '../../sessionImageRefs';
 import { collapseWhitespace } from '../../stringUtils';
 import { PLAYBOOKS_DIR } from '../../maestro-paths';
@@ -394,7 +399,7 @@ function pinsOnHostEntries(
 	host: AITabRecord,
 	options: TranscriptMatchOptions
 ): unknown[] | undefined {
-	const pins = (local as { pinnedMessages?: unknown }).pinnedMessages;
+	const pins = local.pinnedMessages;
 	if (!Array.isArray(pins) || pins.length === 0) return undefined;
 	const localLogs = Array.isArray(local.logs) ? local.logs : [];
 	const hostLogs = Array.isArray(host.logs) ? host.logs : [];
@@ -598,6 +603,31 @@ export function hostDraftsNotKept(
 }
 
 /**
+ * The tabs of an agent that leaves its host, with no `!command` card left running: the host's copy of
+ * the card where it has one (it holds how the command ended), else the card closed.
+ */
+function withHostCommandsSettled(
+	localTabs: AITabRecord[],
+	hostTabs: readonly AITabRecord[]
+): AITabRecord[] {
+	const settled = localTabs.map((tab) => {
+		const logs: unknown = tab.logs;
+		if (!Array.isArray(logs) || !logs.some(isRunningShellCard)) return tab;
+		const hostLogs: unknown = hostTabs.find((host) => host.id === tab.id)?.logs;
+		const onHost = new Map(
+			(Array.isArray(hostLogs) ? hostLogs : []).map((row) => [entryId(row), row])
+		);
+		return {
+			...tab,
+			logs: logs.map((row) =>
+				isRunningShellCard(row) ? (onHost.get(entryId(row) ?? '') ?? row) : row
+			),
+		};
+	});
+	return withShellCardsClosed(settled, SHELL_LEFT_HOST_NOTE);
+}
+
+/**
  * The local record once the agent is back: no `liftedTo`, `hostedOptOut` set, and the host's tabs
  * merged in by tab id.
  *
@@ -624,7 +654,10 @@ export function withReturnedFromHost<T extends Record<string, unknown>>(
 	returned: ReturnedFromHost,
 	options: TranscriptMatchOptions = {}
 ): T {
-	const localTabs = (Array.isArray(record.aiTabs) ? record.aiTabs : []) as AITabRecord[];
+	const storedTabs = (Array.isArray(record.aiTabs) ? record.aiTabs : []) as AITabRecord[];
+	const localTabs = readLiftedTo(record.liftedTo)
+		? withHostCommandsSettled(storedTabs, returned.tabs)
+		: storedTabs;
 	const homeAlready =
 		readLiftedTo(record.liftedTo) === undefined &&
 		readHostCopyLeft(record.hostCopyLeft) !== undefined;
@@ -645,6 +678,10 @@ export function withReturnedFromHost<T extends Record<string, unknown>>(
 				: (host.agentSessionId ?? local.agentSessionId ?? null),
 			name: homeAlready ? (local.name ?? host.name ?? null) : (host.name ?? local.name ?? null),
 			starred: homeAlready ? local.starred === true : host.starred === true,
+			// A host that never held pins (an older one) says nothing about the ones here.
+			...(host.pinnedMessages !== undefined && !(homeAlready && local.pinnedMessages !== undefined)
+				? { pinnedMessages: host.pinnedMessages }
+				: {}),
 			logs: returnedLogs(hostLogs, localLogs, options),
 			...mergedComposer(host, local),
 			...(host.usageStats ? { usageStats: host.usageStats } : {}),

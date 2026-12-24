@@ -31,6 +31,9 @@ export type Frame = Record<string, unknown>;
 /** The agent's tabs with a process running now, and when each started: `MaestroRuntime.liveTabs`. */
 export type LiveTabsLookup = (agentId: string) => ReadonlyMap<string, number>;
 
+/** The agent's tabs whose failed turn the host retries now: `MaestroRuntime.retryingTabs`. */
+export type RetryingTabsLookup = (agentId: string) => ReadonlySet<string>;
+
 /**
  * One tab with its live state: busy, with the turn's start time, while a process runs for it, and
  * idle otherwise. A stored `busy` is stale by definition (the process registry is the truth), so it
@@ -50,16 +53,19 @@ function withLiveTab(tab: AITabRecord, startedAt: number | undefined): AITabReco
 /**
  * The record a host sends for an agent: each tab's state from the live process registry, and the
  * agent busy while any of its tabs is. An agent whose stored state is not `busy` (an error) keeps
- * it when nothing runs.
+ * it when nothing runs. With `retrying`, each tab also says whether the host holds its failed turn
+ * for a retry (`AITabRecord.retryPending`), so a client leaves that message to the host.
  */
 export function withLiveTabState(
 	agent: AgentRecord,
-	running: ReadonlyMap<string, number>
+	running: ReadonlyMap<string, number>,
+	retrying?: ReadonlySet<string>
 ): AgentRecord {
 	if (!Array.isArray(agent.aiTabs)) return agent;
 	let changed = false;
 	const aiTabs = agent.aiTabs.map((tab) => {
-		const next = withLiveTab(tab, running.get(tab.id));
+		const live = withLiveTab(tab, running.get(tab.id));
+		const next = retrying ? { ...live, retryPending: retrying.has(tab.id) } : live;
 		if (next !== tab) changed = true;
 		return next;
 	});
@@ -228,10 +234,18 @@ export interface FrameState {
 	erroredTurns: Set<string>;
 	/** The live tab state agent frames carry. Absent: records go out as stored. */
 	liveTabs?: LiveTabsLookup;
+	retryingTabs?: RetryingTabsLookup;
 }
 
-export function createFrameState(liveTabs?: LiveTabsLookup): FrameState {
-	return { erroredTurns: new Set(), ...(liveTabs ? { liveTabs } : {}) };
+export function createFrameState(
+	liveTabs?: LiveTabsLookup,
+	retryingTabs?: RetryingTabsLookup
+): FrameState {
+	return {
+		erroredTurns: new Set(),
+		...(liveTabs ? { liveTabs } : {}),
+		...(retryingTabs ? { retryingTabs } : {}),
+	};
 }
 
 function turnFrames(agentId: string, tabId: string, event: TurnEvent, state: FrameState): Frame[] {
@@ -401,7 +415,11 @@ export function framesForEvent(event: MaestroEvent, state: FrameState): Frame[] 
 		case 'agent.added':
 		case 'agent.updated': {
 			const agent = state.liveTabs
-				? withLiveTabState(event.agent, state.liveTabs(event.agent.id))
+				? withLiveTabState(
+						event.agent,
+						state.liveTabs(event.agent.id),
+						state.retryingTabs?.(event.agent.id)
+					)
 				: event.agent;
 			return [bridgeEvent('sessions:lifecycleSync', { added: [agent], removedIds: [] })];
 		}

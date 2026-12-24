@@ -12,6 +12,7 @@ import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import type { Session } from '../../../renderer/types';
 import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
 import { createMockSession } from '../../helpers/mockSession';
+import { createMockAITab } from '../../helpers/mockTab';
 import {
 	dispatchRemoteEvent,
 	mountRemoteEventListeners,
@@ -65,6 +66,26 @@ afterEach(() => {
 	useSessionStore.setState({ sessions: [] });
 });
 
+describe('remoteUpdateSessionConfig - a tab of a desktop host', () => {
+	it("writes a Federation client's pins on the tab, an empty list too", async () => {
+		const pin = {
+			id: 'p1',
+			logId: 'l1',
+			source: 'stdout',
+			timestamp: 10,
+			title: 'Plan',
+			excerpt: 'Plan',
+			pinnedAt: 20,
+		};
+		const session = makeSession({ aiTabs: [createMockAITab({ id: 't1' })], activeTabId: 't1' });
+		const pinned = await applyPatch(session, { tabId: 't1', pinnedMessages: [pin] });
+		expect(pinned.aiTabs?.[0].pinnedMessages).toEqual([pin]);
+		cleanup();
+		const cleared = await applyPatch(pinned as Session, { tabId: 't1', pinnedMessages: [] });
+		expect(cleared.aiTabs?.[0].pinnedMessages).toEqual([]);
+	});
+});
+
 describe('remoteUpdateSessionConfig - context window provenance (finding AD1)', () => {
 	it('writes contextWindowSource through the editable-key allowlist', async () => {
 		// Without the allowlist entry the CLI writes the number but not its
@@ -100,6 +121,25 @@ describe('remoteUpdateSessionConfig - context window provenance (finding AD1)', 
 
 		expect(updated.customModel).toBe('opus');
 		expect(updated.contextWindowSource).toBe('user-edited');
+	});
+});
+
+describe('remoteUpdateSessionConfig - run settings from a conductor', () => {
+	it('stores them, and refuses the whole patch for a value it could not run with', async () => {
+		const additionalDirectories = [{ path: '/data', read: true, write: false }];
+		const updated = await applyPatch(makeSession(), {
+			additionalDirectories,
+			retryOnTokenExhaustion: false,
+		});
+		expect(updated).toMatchObject({ additionalDirectories, retryOnTokenExhaustion: false });
+
+		cleanup();
+		const refused = await applyPatch(makeSession({ toolType: 'claude-code' }), {
+			customModel: 'opus',
+			cyberAccessProgram: 'daybreak_blue',
+		});
+		expect(refused.customModel).toBeUndefined();
+		expect(refused.cyberAccessProgram).toBeUndefined();
 	});
 });
 

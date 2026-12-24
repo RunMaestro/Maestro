@@ -3277,6 +3277,30 @@ describe('useRemoteHandlers', () => {
 			);
 		});
 
+		it('hosted: a terminal-mode command runs on the host as a card, never here over SSH', async () => {
+			const session = createMockSession(agentModeFields('hosted'));
+			await renderAndDispatch(session, {
+				sessionId: session.id,
+				command: 'git status',
+				inputMode: 'terminal',
+				receiptChannel: 'receipt',
+			});
+			expect(window.maestro.process.runCommand).not.toHaveBeenCalled();
+			expect(window.maestro.process.sendRemoteCommandReceipt).toHaveBeenCalledWith(
+				'receipt',
+				true,
+				undefined
+			);
+			const live = useSessionStore.getState().sessions[0];
+			expect(live.state).toBe('idle');
+			expect(live.aiTabs[0].logs.at(-1)?.shellCommand).toMatchObject({ command: 'git status' });
+			expect(act$).toHaveBeenCalledWith(
+				expect.anything(),
+				expect.anything(),
+				expect.objectContaining({ kind: 'chat-shell', action: 'run', command: 'git status' })
+			);
+		});
+
 		it('hosted: a host that refuses the message acks it undelivered and spawns nothing', async () => {
 			act$.mockResolvedValue(null);
 

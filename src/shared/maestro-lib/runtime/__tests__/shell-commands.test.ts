@@ -12,7 +12,7 @@ import { isWindows } from '../../../platformDetection';
 import type { AgentRecord } from '../../store/records';
 import type { LogEntryRecord } from '../../store/transcript';
 import { createProcessRegistry } from '../processes';
-import { createRuntimeShellCommands } from '../shell-commands';
+import { closeInterruptedShellCards, createRuntimeShellCommands } from '../shell-commands';
 
 let cwd: string;
 beforeEach(() => {
@@ -32,20 +32,23 @@ function setup(agent: Partial<AgentRecord> = {}) {
 	};
 	const transcriptChanged = vi.fn();
 	const registry = createProcessRegistry();
+	const repository: Parameters<typeof createRuntimeShellCommands>[0]['repository'] &
+		Parameters<typeof closeInterruptedShellCards>[0]['repository'] = {
+		listAgents: () => [record as AgentRecord],
+		getAgent: (id) => (id === 'a1' ? (record as AgentRecord) : undefined),
+		getTab: (_agentId, tabId) => (tabId === 't1' ? tab : undefined),
+		appendTranscript: async (_agentId, _tabId, entries) => {
+			tab.logs.push(...entries);
+			return { ok: true, value: undefined } as never;
+		},
+		replaceTranscriptEntry: async (_agentId, _tabId, entry) => {
+			tab.logs = tab.logs.map((log) => (log.id === entry.id ? entry : log));
+			return { ok: true, value: undefined } as never;
+		},
+	};
 	const shell = createRuntimeShellCommands({
 		paths: { settingsFile: path.join(cwd, 'no-settings.json') },
-		repository: {
-			getAgent: (id) => (id === 'a1' ? (record as AgentRecord) : undefined),
-			getTab: (_agentId, tabId) => (tabId === 't1' ? tab : undefined),
-			appendTranscript: async (_agentId, _tabId, entries) => {
-				tab.logs.push(...entries);
-				return { ok: true, value: undefined } as never;
-			},
-			replaceTranscriptEntry: async (_agentId, _tabId, entry) => {
-				tab.logs = tab.logs.map((log) => (log.id === entry.id ? entry : log));
-				return { ok: true, value: undefined } as never;
-			},
-		},
+		repository,
 		registry,
 		bus: { subscribe: () => () => {} },
 		transcriptChanged,
@@ -60,7 +63,8 @@ function setup(agent: Partial<AgentRecord> = {}) {
 			() => expect((tab.logs[0].shellCommand as { status: string }).status).not.toBe('running'),
 			{ timeout: 8_000, interval: 10 }
 		);
-	return { tab, ask, ended, shell, registry, transcriptChanged };
+	const restart = () => closeInterruptedShellCards({ repository, transcriptChanged });
+	return { tab, ask, ended, shell, registry, transcriptChanged, restart };
 }
 
 describe.skipIf(isWindows())('createRuntimeShellCommands', () => {
@@ -103,6 +107,52 @@ describe.skipIf(isWindows())('createRuntimeShellCommands', () => {
 		await ask({ action: 'stop' });
 		await ended();
 		expect(await ask({})).toMatchObject({ status: 'cancelled', output: 'up' });
+	});
+
+	it('ends a server left in the background when the run is stopped', async () => {
+		const { tab, ask, ended } = setup();
+		await ask({ action: 'run', command: 'sleep 60 & echo ok' });
+		await vi.waitFor(async () => expect((await ask({ rawFrom: 0 })).raw).toContain('ok'), {
+			timeout: 8_000,
+			interval: 10,
+		});
+		expect((await ask({})).status).toBe('running');
+		await ask({ action: 'stop' });
+		await ended();
+		expect(tab.logs[0]).toMatchObject({ shellCommand: { status: 'cancelled' } });
+	});
+
+	it('leaves a card deleted while its command ran gone', async () => {
+		const { tab, ask, registry } = setup();
+		await ask({ action: 'run', command: 'echo done' });
+		tab.logs = [];
+		await registry.stopAll();
+		expect(tab.logs).toEqual([]);
+	});
+
+	it("closes the cards a stopped host left running when the next one starts, but not a moved agent's", async () => {
+		const running = (): LogEntryRecord => ({
+			id: 'r1',
+			timestamp: 1,
+			source: 'stdout',
+			text: '',
+			shellCommand: { command: 'make', cwd, status: 'running' },
+		});
+		const here = setup();
+		here.tab.logs.push(running());
+		await here.restart();
+		expect(here.tab.logs[0]).toMatchObject({
+			text: expect.stringContaining('host stopped'),
+			shellCommand: { status: 'cancelled' },
+		});
+		expect(here.transcriptChanged).toHaveBeenCalledExactlyOnceWith('a1', 't1');
+
+		const moved = setup({
+			liftedTo: { peer: 'box', agentId: 'h1', at: 1 },
+		} as Partial<AgentRecord>);
+		moved.tab.logs.push(running());
+		await moved.restart();
+		expect(moved.tab.logs[0]).toEqual(running());
 	});
 
 	it('closes a card whose host stopped mid-command, instead of leaving it running for good', async () => {

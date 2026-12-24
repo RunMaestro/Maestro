@@ -25,6 +25,8 @@ import {
 	runRemoteDeleteMessage,
 } from '../../../renderer/services/messageDeletion';
 import { hostedTargetOf } from '../../../renderer/services/hostedTurns';
+import { runShellCommand } from '../../../renderer/services/shellCommand';
+import { SHELL_DELETE_REFUSAL } from '../../../shared/chatShellCommands';
 import { actOnMirroredAgentQuietly } from '../../../renderer/services/peerMirror';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
@@ -94,6 +96,20 @@ describe('deleteTabMessage', () => {
 		expect(outcome).toMatchObject({ ok: false, color: 'red' });
 		expect(!outcome.ok && outcome.message).toBe("It remains in the agent's context. disk full");
 		expect(tabOf().logs).toHaveLength(3);
+	});
+
+	it('refuses to delete the card of a command that still runs here', async () => {
+		vi.mocked(window.maestro.process.runCommand).mockReturnValue(new Promise(() => {}));
+		const session = useSessionStore.getState().sessions[0];
+		void runShellCommand({ session, tabId: 't1', command: 'npm test', logId: 'c1', reveal: false });
+		expect(await deleteTabMessage('a1', 't1', 'c1')).toMatchObject({
+			ok: false,
+			message: SHELL_DELETE_REFUSAL,
+		});
+		// Nor inside the span of a message it was run after.
+		expect(await deleteTabMessage('a1', 't1', 'm2')).toMatchObject({ ok: false });
+		expect(tabOf().logs.map((log) => log.id)).toEqual(['m1', 'r1', 'm2', 'c1']);
+		expect(window.maestro.agentSessions.deleteMessagePair).not.toHaveBeenCalled();
 	});
 
 	it("deletes a hosted agent's command card on its host too, so no computer draws it again", async () => {

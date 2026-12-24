@@ -27,8 +27,13 @@
  *   the provider the turn was sent under, so a swap mid-turn, or swap-and-back after one, resumes
  *   the right conversation.
  *
- * The queue is in memory. A host that exits drops what was waiting; a turn that was running is
- * stopped and recorded as interrupted (`stopAll`), which is what the person asked for by quitting.
+ * - **A provider wall is waited out.** A turn that ends on an overload or a spent quota goes back
+ *   to the head of the queue and is sent again on the desktop's own schedule (`turn-retries.ts`),
+ *   and the messages behind it wait instead of hitting the same wall one by one.
+ *
+ * What waits is on disk (`waiting-turns-store.ts`) after every change, and `restore()` takes it up
+ * when the host starts. A turn that was running is stopped and recorded as interrupted (`stopAll`),
+ * which is what the person asked for by quitting, and never runs again from the file.
  */
 
 import { getClaudeTokenSourceFields, type ClaudeTokenSourceFields } from '../../claudeTokenMode';
@@ -39,6 +44,7 @@ import type { AgentRepository, TabWriteGuard } from '../agents/repository';
 import { matchesNativeSessionBinding, type NativeSessionBinding } from '../agents/providerSwap';
 import {
 	DEFAULT_RULE_CONTEXT,
+	hostRetryCardStands,
 	isSameUserEntry,
 	recordTabSession,
 	turnEntryIdFor,
@@ -49,6 +55,7 @@ import {
 	type TabSessionUpdate,
 } from '../agents/rules';
 import { liftedSendRefusal } from '../agents/lift-pointer';
+import type { AgentRecord, AITabRecord } from '../store/records';
 import { parseMaestroBuiltinCommand, runsOutsideComposer } from '../../maestroBuiltinCommands';
 import { errorText } from '../../serializeError';
 import type { EventBus } from '../client/event-bus';
@@ -130,6 +137,8 @@ import { createRuntimeSteering, type SteeredTurnHandle } from './steering';
 import type { DataDirVerdict } from './data-dir-lock';
 import type { ProcessRegistry } from './processes';
 import { createSshRemoteStore } from './ssh-store';
+import { createTurnRetries, retryEndedText, retryWaitingText } from './turn-retries';
+import { createWaitingTurnsStore, type TurnRetry } from './waiting-turns-store';
 
 const LOG_CONTEXT = '[RuntimeTurns]';
 
@@ -201,6 +210,12 @@ export interface RuntimeTurns {
 	readonly sideQuestions: Pick<RuntimeSideQuestions, 'ask'>;
 	/** One unattended turn for another machine. The consults own its Stop and shutdown. */
 	readonly agentRuns: AgentRunLedger;
+	/** The agent's tabs whose failed turn this host retries (`AITabRecord.retryPending`). */
+	retryingTabs(agentId: string): ReadonlySet<string>;
+	/** Take up the messages the last host left waiting. Once, when everything a turn needs is up. */
+	restore(): Promise<void>;
+	/** Settles when what waits is on disk. */
+	saved(): Promise<void>;
 	/** Stop looking at queues: nothing more starts. Running turns are left to `registry.stopAll`. */
 	dispose(): void;
 }
@@ -241,6 +256,8 @@ interface TurnItem extends QueueItem {
 	 * (a resend of a message the host wrote down before its turn died), no second one is written.
 	 */
 	entryId?: string;
+	/** Its turn began and failed on a provider error, and an automatic retry put it back to run again. */
+	resend?: true;
 }
 
 type Verdict = { ok: true } | { ok: false; message: string };
@@ -280,6 +297,64 @@ function toQueuedTurn(item: TurnItem, handOver: HandOver | undefined): QueuedTur
 		...(item.overrides?.saveToHistory !== undefined
 			? { saveToHistory: item.overrides.saveToHistory }
 			: {}),
+	};
+}
+
+/** The settings a message runs with, as they stand now: the sender's own choice, else the tab's, else the agent's. */
+function turnSettingsNow(
+	record: AgentRecord,
+	tabRecord: AITabRecord,
+	overrides: TurnOverrides | undefined
+): Pick<TurnItem, 'turnSettings' | 'settingsProvider'> {
+	const agent = toTurnAgent(record);
+	const tab = toTurnTab(tabRecord);
+	return {
+		turnSettings: {
+			model: overrides?.model ?? tab.customModel ?? agent?.customModel,
+			effort: overrides?.effort ?? tab.customEffort ?? agent?.customEffort,
+			...(record.toolType === 'codex' && {
+				cyberAccessProgram:
+					overrides?.cyberAccessProgram ??
+					tab.cyberAccessProgram ??
+					agent?.cyberAccessProgram ??
+					null,
+			}),
+		},
+		settingsProvider: record.toolType,
+	};
+}
+
+/** A message read back from `waiting-turns-store.ts`, or undefined when it is not one. */
+function parseSavedItem(raw: Record<string, unknown>): TurnItem | undefined {
+	const { id, tabId, text, queuedAt } = raw;
+	if (typeof id !== 'string' || !id || typeof tabId !== 'string' || typeof text !== 'string') {
+		return undefined;
+	}
+	const images = Array.isArray(raw.images)
+		? raw.images.filter((image): image is string => typeof image === 'string')
+		: [];
+	const string = (key: 'originHost' | 'agentContext' | 'agentNotes' | 'entryId') =>
+		typeof raw[key] === 'string' && raw[key] ? { [key]: raw[key] as string } : {};
+	const overrides = normalizeTurnOverrides(raw.overrides);
+	return {
+		id,
+		tabId,
+		text,
+		queuedAt: typeof queuedAt === 'number' ? queuedAt : 0,
+		turnSettings: parseQueuedTurnSettings(raw.turnSettings) ?? {},
+		settingsProvider: typeof raw.settingsProvider === 'string' ? raw.settingsProvider : '',
+		readOnly: raw.readOnly === true,
+		...(raw.paused === true ? { paused: true } : {}),
+		...(raw.forceParallel === true ? { forceParallel: true } : {}),
+		...(images.length > 0
+			? { images, imageBytes: typeof raw.imageBytes === 'number' ? raw.imageBytes : 0 }
+			: {}),
+		...(overrides ? { overrides } : {}),
+		...string('originHost'),
+		...string('agentContext'),
+		...string('agentNotes'),
+		...string('entryId'),
+		...(raw.resend === true ? { resend: true } : {}),
 	};
 }
 
@@ -426,6 +501,79 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 	const agentRuns = createRuntimeAgentRuns({ paths, repository, registry, host, deps });
 
 	const queues = new Map<string, ExecutionQueue<TurnItem>>();
+	const waiting = createWaitingTurnsStore<TurnItem>({
+		userDataDir: paths.userDataDir,
+		fence: options.fence,
+		parseItem: parseSavedItem,
+	});
+	const retries = createTurnRetries({
+		now: () => deps.now(),
+		newId: () => ctx.newId(),
+		schedule:
+			deps.schedule ??
+			((run, ms) => {
+				const timer = setTimeout(run, ms);
+				timer.unref?.();
+				return () => clearTimeout(timer);
+			}),
+		agent: (agentId) => repository.getAgent(agentId),
+		isRunning: (agentId, retry) => queues.get(agentId)?.busyItemId(retry.tabId) === retry.itemId,
+		onDue: (agentId) => queues.get(agentId)?.drain(),
+	});
+
+	/** Put what an agent's queue holds on disk. A stopping host saves nothing: what waits stays saved. */
+	function saveQueue(agentId: string): Promise<void> {
+		if (disposed) return Promise.resolve();
+		return waiting.save(
+			agentId,
+			(queues.get(agentId)?.unstarted() ?? []).map(({ item, starting }) => {
+				const retry = retries.of(agentId, item.tabId);
+				return {
+					item,
+					...(starting ? { starting: true as const } : {}),
+					...(retry?.itemId === item.id ? { retry } : {}),
+				};
+			})
+		);
+	}
+
+	/**
+	 * A tab's retry is over: let the queue go on, and say how it ended on its card. A `stopped` card
+	 * tells a client that the message is the person's to send (`hostRetriesTurn()`).
+	 */
+	async function endRetry(
+		agentId: string,
+		tabId: string,
+		how: Parameters<typeof retryEndedText>[1]
+	): Promise<void> {
+		const [retry] = retries.end(agentId, tabId);
+		if (!retry) return;
+		void saveQueue(agentId);
+		await closeCard(agentId, retry, how);
+	}
+
+	async function closeCard(
+		agentId: string,
+		retry: TurnRetry,
+		how: Parameters<typeof retryEndedText>[1]
+	): Promise<void> {
+		const { tabId } = retry;
+		const tab = repository.getTab(agentId, tabId);
+		const card =
+			tab &&
+			[...transcriptOf(tab)].reverse().find((entry) => entry.retryOutageId === retry.outageId);
+		if (!card) return;
+		const written = await repository.replaceTranscriptEntry(agentId, tabId, {
+			...card,
+			text: retryEndedText(retry, how),
+			...(how === 'recovered' || how === 'failed' ? {} : { retryStopped: true }),
+		});
+		if (!written.ok) {
+			logger.warn(`A retry's card was not updated: ${written.error.message}`, LOG_CONTEXT);
+		} else if (!queues.get(agentId)?.isTabBusy(tabId)) {
+			emitTurn(agentId, tabId, { kind: 'gap' });
+		}
+	}
 	/**
 	 * An entry written to a tab outside its turn's own stream (a steer, `/skills`, `/history`).
 	 * Mid-turn it joins the live turn in order; on an idle tab `gap` tells clients to read the tab
@@ -510,13 +658,18 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		if (!waits) startedEntries.delete(key);
 	};
 
-	async function startItem(agentId: string, item: TurnItem): Promise<QueuedTurnHandle> {
+	async function startItem(agentId: string, queued: TurnItem): Promise<QueuedTurnHandle> {
+		let item = queued;
 		const record = repository.getAgent(agentId);
 		if (!record) throw new Error(`No agent ${agentId}.`);
 		const lifted = liftedSendRefusal(record);
 		if (lifted) throw new Error(lifted);
 		const tabRecord = repository.getTab(agentId, item.tabId);
 		if (!tabRecord) throw new Error(`The tab ${item.tabId} no longer exists.`);
+		// A resend runs on what is chosen now: a new model is often what ends the outage.
+		if (retries.of(agentId, item.tabId)?.itemId === item.id) {
+			item = { ...item, ...turnSettingsNow(record, tabRecord, item.overrides) };
+		}
 		// The tab's previous process has not gone yet, or a `/history` synopsis holds its provider
 		// session: a timing collision, not a verdict on the item.
 		if (registry.isBusy(agentId, item.tabId) || synopsisHolds.has(waiterKey(agentId, item.tabId))) {
@@ -657,6 +810,9 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		// the item stays held instead of starting a process that is stopped at its first record.
 		const fenced = repository.writeRefusal();
 		if (fenced) throw new Error(fenced);
+		// On disk as starting before the provider can have it: should the host die before the message
+		// is written down, the next one holds it for the person and never runs it again by itself.
+		await saveQueue(agentId);
 		// A fresh socket per spawn: a steer meant for a turn that just ended can never reach the next.
 		const steeringSocketPath = steeringSocketPathFor(`${agentId}-ai-${item.tabId}:${ctx.newId()}`);
 		// Bound once the run exists; a verdict can only follow a steer, which needs the run.
@@ -745,7 +901,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 
 			done = streamTurn({
 				agentId,
-				tabId: item.tabId,
+				item,
 				turn,
 				run,
 				startedAt,
@@ -774,7 +930,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 
 	async function streamTurn(input: {
 		agentId: string;
-		tabId: string;
+		item: TurnItem;
 		turn: AssembledTurn;
 		run: AgentTurnRun;
 		startedAt: number;
@@ -787,7 +943,8 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		/** The sender's save-to-History chip for this turn (`TurnOverrides.saveToHistory`). */
 		saveToHistory?: boolean;
 	}): Promise<void> {
-		const { agentId, tabId, turn, run, startedAt, expected, writeGuard, originHost } = input;
+		const { agentId, item, turn, run, startedAt, expected, writeGuard, originHost } = input;
+		const { tabId } = item;
 		const { userEntryId } = input;
 		const { saveToHistory } = input;
 		const provider = turn.settings.provider;
@@ -920,6 +1077,28 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 			completed = { ...completed, sessionId: observedSession };
 		}
 
+		// A provider wall: the message goes back to the head of the queue, on disk, before the
+		// transcript says it is retried, and the queue waits with it. Into the same transcript entry,
+		// so the person's message is never written twice.
+		const failure = completed.outcome === 'crashed' ? completed.error : undefined;
+		const queue = queues.get(agentId);
+		const prior = retries.of(agentId, tabId);
+		const retry: TurnRetry | undefined =
+			failure && queue && !disposed && !identityFailure
+				? retries.take(agentId, { tabId, itemId: item.id, error: failure, progressed: ranTool })
+				: undefined;
+		if (retry) {
+			// Not held, even if it was sent from a hold (Force Send): the retry waits for the provider.
+			queue?.returnToFront({ ...item, entryId: userEntryId, resend: true, paused: false });
+			await saveQueue(agentId);
+			logger.info(
+				`Provider error (${retry.strategy}); sending again at ${new Date(retry.nextRetryAt).toISOString()}`,
+				LOG_CONTEXT
+			);
+			// The resend got through and did work before this failure: that outage was over.
+			if (prior && prior.outageId !== retry.outageId) await closeCard(agentId, prior, 'recovered');
+		}
+
 		try {
 			const recorded = await recorder.recordTurn({
 				agentId,
@@ -932,6 +1111,14 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 				userEntryId,
 				...(streamed ? { streamed: streamed.entries } : {}),
 				ranTool,
+				...(retry && failure
+					? {
+							retryCard: {
+								outageId: retry.outageId,
+								text: retryWaitingText(retry, failure, endedAt),
+							},
+						}
+					: {}),
 				scope,
 				nativeSessionBinding,
 				writeGuard: provider === 'grok' ? () => !identityFailure && writeGuard!() : undefined,
@@ -981,6 +1168,18 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 			completed = { ...completed, outcome: 'crashed', sessionId: undefined, error };
 			emitTurn(agentId, tabId, { kind: 'error', error });
 		}
+		// The end of a resend that no further retry took over, before the queue looks again.
+		if (!retry && retries.of(agentId, tabId)?.itemId === item.id && !disposed) {
+			await endRetry(
+				agentId,
+				tabId,
+				completed.outcome === 'interrupted'
+					? 'interrupted'
+					: completed.outcome === 'crashed'
+						? 'failed'
+						: 'recovered'
+			);
+		}
 		if (completed.sessionId && completed.sessionId !== mapper.sessionId()) {
 			emitTurn(agentId, tabId, { kind: 'session', providerSessionId: completed.sessionId });
 		}
@@ -1025,6 +1224,22 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 						? { itemId: event.item.id, exit: 'removed' }
 						: undefined
 			);
+		}
+		if (event.type !== 'ended') void saveQueue(agentId);
+		const retry = retries.of(agentId, event.item.tabId);
+		const isRetried = retry?.itemId === event.item.id;
+		// The person held the message, or took it out, or its resend could not start (it is held with
+		// the reason): the retry is over. Another message sent on the tab by hand replaces it.
+		if (isRetried && event.type === 'removed') void endRetry(agentId, retry!.tabId, 'removed');
+		else if (
+			isRetried &&
+			((event.type === 'updated' && event.item.paused) ||
+				(event.type === 'dispatch-failed' && event.held))
+		) {
+			// A hold does not look at the queue again by itself, and the retry held the messages behind.
+			void endRetry(agentId, retry!.tabId, 'held').then(() => queues.get(agentId)?.drain());
+		} else if (retry && !isRetried && event.type === 'started') {
+			void endRetry(agentId, retry.tabId, 'removed');
 		}
 		switch (event.type) {
 			case 'started':
@@ -1077,6 +1292,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 				// A `/history` synopsis holding the tab's provider session holds the tab's queue, as a
 				// retry does: the send waits, never spends its collision attempts, and runs at release.
 				isRetryHeld: (tabId) => synopsisHolds.has(waiterKey(agentId, tabId)),
+				retryScope: (tabId) => retries.scope(agentId, tabId),
 				holdsTree: () => options.autoRunHolds?.(agentId) ?? false,
 				...(deps.recheckMs !== undefined ? { recheckMs: deps.recheckMs } : {}),
 				...(deps.schedule ? { schedule: deps.schedule } : {}),
@@ -1094,7 +1310,11 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 				const queue = queues.get(event.agentId);
 				queue?.dispose();
 				queues.delete(event.agentId);
+				retries.end(event.agentId);
+				void saveQueue(event.agentId);
 				builtins.stop(event.agentId);
+			} else if (event.type === 'agent.updated') {
+				retries.agentChanged(event.agent.id);
 			} else if (event.type === 'tab.removed') {
 				// A closed tab's `/history` synopsis has nowhere to write: it stops with the tab.
 				builtins.stop(event.agentId, event.tabId);
@@ -1104,7 +1324,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 				}
 			}
 		},
-		{ types: ['agent.removed', 'tab.removed'] }
+		{ types: ['agent.removed', 'agent.updated', 'tab.removed'] }
 	);
 
 	// -----------------------------------------------------------------------
@@ -1192,13 +1412,29 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		const tabLogs = (Array.isArray(currentTab.logs) ? currentTab.logs : []) as LogEntryRecord[];
 		const sentEntry = { id: entryId ?? '', text, images };
 		const busyItemId = queues.get(agentId)?.busyItemId(tabId);
+		// This host holds the message itself after a provider error: waiting for its retry, or held for
+		// the person once that was stopped. Its queue sends it, never a second copy of it.
+		const held = entryId
+			? queues
+					.get(agentId)
+					?.unstarted()
+					.find(
+						({ item }) => item.tabId === tabId && item.entryId === entryId && item.text === text
+					)
+			: undefined;
+		if (held && retries.of(agentId, tabId)?.itemId === held.item.id) {
+			return ok({ status: 'retrying' });
+		}
 		const runsNow =
 			!!entryId &&
 			tabRunsUserEntry(tabLogs, sentEntry, {
 				busy: !!busyItemId && busyItemId === currentTab.runtimeTurnId,
 				itemId: busyItemId,
 			});
-		if (entryId && (runsNow || userEntryAnswered(tabLogs, sentEntry))) {
+		const entryAt = tabLogs.findIndex((entry) => isSameUserEntry(entry, sentEntry));
+		// A retry's card with no message behind it here (its queue file was lost): nobody would send it.
+		const orphanedCard = !held && entryAt !== -1 && hostRetryCardStands(tabLogs, entryAt);
+		if (entryId && (runsNow || (userEntryAnswered(tabLogs, sentEntry) && !orphanedCard))) {
 			return ok({ status: 'answered' });
 		}
 
@@ -1210,18 +1446,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 			queuedAt: deps.now(),
 			readOnly:
 				(overrides?.readOnly ?? tab.readOnlyMode === true) || tab.permissionMode === 'readonly',
-			turnSettings: {
-				model: overrides?.model ?? tab.customModel ?? agent.customModel,
-				effort: overrides?.effort ?? tab.customEffort ?? agent.customEffort,
-				...(agent.toolType === 'codex' && {
-					cyberAccessProgram:
-						overrides?.cyberAccessProgram ??
-						tab.cyberAccessProgram ??
-						agent.cyberAccessProgram ??
-						null,
-				}),
-			},
-			settingsProvider: agent.toolType,
+			...turnSettingsNow(record, tabRecord, overrides),
 		};
 		// Queue Held: queued paused, even on an idle tab, until someone resumes it.
 		if (input.held === true) item.paused = true;
@@ -1239,14 +1464,17 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		const { queued } = queue.submit(item);
 		if (queued) {
 			verdicts.delete(item.id);
-			const waiting = queue.items();
-			return ok({
+			const line = queue.items();
+			const receipt: TurnSendReceipt = {
 				status: 'queued',
 				itemId: item.id,
 				// 1-based: the position the message holds in line, as the desktop reports it.
-				position: waiting.findIndex((entry) => entry.id === item.id) + 1,
-				queueLength: waiting.length,
-			});
+				position: line.findIndex((entry) => entry.id === item.id) + 1,
+				queueLength: line.length,
+			};
+			// A sender told that its message waits here lets go of it, so it is on disk first.
+			await saveQueue(agentId);
+			return ok(receipt);
 		}
 		const verdict = await attempt;
 		if (verdict.ok) return ok({ status: 'started' });
@@ -1262,6 +1490,13 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 
 		interrupt: async (agentId, tabId) => {
 			const queue = queues.get(agentId);
+			const retry = retries.of(agentId, tabId);
+			if (retry && !queue?.isTabBusy(tabId)) {
+				// Stop while the host waits out a provider wall: the wait ends, and the message is held for
+				// the person, as Stop leaves it on a desktop.
+				if (!queue?.setPaused(retry.itemId, true)) await endRetry(agentId, tabId, 'removed');
+				return ok({ stopped: true });
+			}
 			if (!queue?.isTabBusy(tabId)) {
 				// The hand-over: the tab's next message waits only for the tab (its last turn's History
 				// synopsis holds the session), and a client draws the tab busy through it (U2). Stop
@@ -1418,8 +1653,34 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		sideQuestions: { ask: sideQuestions.ask },
 		agentRuns,
 		drain: (agentId) => queues.get(agentId)?.drain(),
+		retryingTabs: (agentId) => retries.tabs(agentId),
+		restore: async () => {
+			const saved = await waiting.load();
+			// In one step from here: a turn that starts meanwhile must not save a half restored queue.
+			for (const [agentId, turns] of saved) {
+				for (const { item, starting, retry } of turns) {
+					const tab = repository.getTab(agentId, item.tabId);
+					if (!tab) continue;
+					// Its turn began, whatever became of it: never a second time. One a retry put back (held
+					// since, or not) began before, and waits to begin again.
+					if (!item.resend && transcriptOf(tab).some((entry) => entry.queuedItemId === item.id))
+						continue;
+					if (retry && !starting && !item.paused) retries.restore(agentId, retry);
+					queueFor(agentId).submit(starting ? { ...item, paused: true } : item);
+					if (starting) {
+						logger.warn(
+							`A message was being sent when the host stopped; it is held for you to send (tab ${item.tabId})`,
+							LOG_CONTEXT
+						);
+					}
+				}
+				void saveQueue(agentId);
+			}
+		},
+		saved: () => waiting.settled(),
 		dispose() {
 			disposed = true;
+			retries.dispose();
 			unsubscribeLifecycle();
 			builtins.stop();
 			sideQuestions.dispose();

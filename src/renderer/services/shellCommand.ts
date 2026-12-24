@@ -135,8 +135,6 @@ export interface RunShellCommandOptions {
 	 * agent's command must not move a user who is reading history.
 	 */
 	reveal?: boolean;
-	/** Variables on top of Settings -> Environment, from the computer that sent the command. */
-	env?: Record<string, string>;
 	/** The computer that sent the command, when it is not this one. */
 	originHost?: string;
 }
@@ -284,7 +282,7 @@ export async function runShellCommand(options: RunShellCommandOptions): Promise<
 			command,
 			cwd,
 			sessionSshRemoteConfig: session.sessionSshRemoteConfig,
-			...(options.env ? { env: options.env } : {}),
+			runId: outputLogId,
 		});
 	} catch (error) {
 		logger.error('[shellCommand] Failed to run command', undefined, error);

@@ -30,6 +30,10 @@
  * (`fetched: false`): a later return that reaches the host brings what the host wrote since (the
  * transcripts merge row by row, so the rows this machine wrote meanwhile stay), then removes it.
  *
+ * The History the host recorded comes home too, by entry id (so a second round trip repeats
+ * nothing), before the restore: the History panel that opens on the returned agent shows it. When it
+ * cannot be read or written, the host copy stays and the next return tries again.
+ *
  * Tabs are never dropped: a local tab the host no longer has stays, and a host transcript shorter
  * than the local one does not replace it.
  */
@@ -38,9 +42,11 @@ import type { ClientError, MaestroClient } from '../client/types';
 import { peerIdFor } from '../client/peer-connection';
 import type { AITabRecord, AgentRecord } from '../store/records';
 import { getTabDisplayName } from '../store/tab-display';
+import { isRunningShellCard, withShellCardsClosed } from '../../chatShellCommands';
 import { formatDurationWords } from '../../duration';
 import { errorText } from '../../serializeError';
-import type { SshRemoteConfig } from '../../types';
+import { asRecord } from '../../typeGuards';
+import type { HistoryEntry, SshRemoteConfig } from '../../types';
 import { isStationPointer, peerAgentRef, readLiftedTo, type LiftedToPointer } from './lift-pointer';
 import { LiftRunError } from './lift-run';
 import {
@@ -117,12 +123,18 @@ export interface ReturnHostConnection {
 	peer: string;
 	/** `connection` names the host kind: a desktop host does not send a queued message's images. */
 	client: Pick<MaestroClient, 'agents' | 'tabs' | 'turns'> &
-		Partial<Pick<MaestroClient, 'connection'>>;
+		Partial<Pick<MaestroClient, 'connection' | 'history'>>;
 	release(): Promise<void>;
 }
 
 export interface ReturnRunDeps {
 	readAgents(): AgentRecord[];
+	/**
+	 * The stored records as they are ON DISK, for a caller whose `readAgents` answers from memory.
+	 * Asked when a restore's outcome is unknown: the host's copy goes on this proof. Default:
+	 * `readAgents()`, for a caller that reads the file.
+	 */
+	readSavedAgents?(): Promise<AgentRecord[]>;
 	readRemotes(): SshRemoteConfig[];
 	/** The agent id `ref` names. Throws when it names none. Default: `ref` is the id. */
 	resolveAgentId?(ref: string): string;
@@ -131,6 +143,11 @@ export interface ReturnRunDeps {
 	hostCallError?(peer: string, error: Pick<ClientError, 'code' | 'message'>): Error;
 	/** Write the restored record (see `withReturnedFromHost()`). Throws on failure. */
 	restore(agentId: string, returned: ReturnedFromHost): Promise<void>;
+	/**
+	 * Add the entries the host recorded to the agent's own History here, skipping ids it has. Throws
+	 * on failure. Absent: the History stays on the host.
+	 */
+	importHistory?(agentId: string, entries: HistoryEntry[]): Promise<void>;
 	/** Epoch milliseconds, for `HostCopyLeft.returnedAt`. Default `Date.now()`. */
 	now?(): number;
 }
@@ -472,7 +489,45 @@ export async function runReturnFromHost(
 				return { ...tab, logs: transcript.value };
 			};
 			const withLogs: AITabRecord[] = [];
-			for (const tab of tabs.value) withLogs.push(await withTranscript(tab));
+			/**
+			 * A host tab as it comes home. Removing the host's copy ends its commands, so a `!command`
+			 * the host still runs refuses the return as a running turn does; one it no longer runs (the
+			 * host stopped mid-command) comes home with its card closed.
+			 */
+			const readTab = async (tab: AITabRecord): Promise<AITabRecord> => {
+				const read = await withTranscript(tab);
+				let ended = false;
+				for (const entry of Array.isArray(read.logs) ? read.logs : []) {
+					const runId = asRecord(entry)?.id;
+					if (typeof runId !== 'string' || !isRunningShellCard(entry)) continue;
+					const run = await connection.client.tabs.shellCommand?.(pointer.agentId, {
+						action: 'read',
+						tabId: tab.id,
+						runId,
+						tail: 1,
+					});
+					// A host that cannot run one, or no longer has it.
+					if (!run) continue;
+					if (!run.ok) {
+						if (run.error.code === 'unsupported' || run.error.code === 'not-found') continue;
+						return await failRead(run.error);
+					}
+					if (run.value.status === 'running') {
+						return await failReleasing(
+							new LiftRunError(
+								'RETURN_BUSY',
+								`"${agent.name}" is running a command on its host (${run.value.command}, tab "${getTabDisplayName(tab)}"). Wait for it to finish, or stop it, then move it back.`
+							)
+						);
+					}
+					ended = true;
+				}
+				// One that ended after the transcript was read: its card has its output now.
+				const current = ended ? await withTranscript(tab) : read;
+				// With the note of a host that stopped: no process of the host runs them.
+				return withShellCardsClosed([current])[0];
+			};
+			for (const tab of tabs.value) withLogs.push(await readTab(tab));
 			/**
 			 * The host tabs a late batch of messages belongs to that this return did not read yet (a tab
 			 * opened on the host during the return), read now, so each message reaches its own
@@ -491,7 +546,7 @@ export async function runReturnFromHost(
 				const fresh: AITabRecord[] = [];
 				for (const tab of listed.value) {
 					if (known.has(tab.id) || !wanted.has(tab.id)) continue;
-					fresh.push(await withTranscript(tab));
+					fresh.push(await readTab(tab));
 				}
 				return fresh;
 			};
@@ -558,6 +613,12 @@ export async function runReturnFromHost(
 			);
 		}
 
+		const historyProblem = hostAgent.ok
+			? await bringHistoryHome(connection, deps, pointer.agentId, agent.id)
+			: undefined;
+		/** The host copy is the only one with that History, and the next return may still get it. */
+		const keepForHistory = historyProblem?.retry === true && !options.keepHostCopy;
+
 		// The host's copy is recorded on the agent until its removal is confirmed (it is removed
 		// below, after the restore), so a kept copy, or one whose removal fails, is replaced by a
 		// later Move to Host. A pointer to a copy since removed is harmless: the lift finds no copy.
@@ -571,7 +632,7 @@ export async function runReturnFromHost(
 			// timed-out restore is checked for having landed. Treating a refused one as home would go
 			// on to remove the host copy and the messages it holds.
 			const unsettled = error instanceof LiftRunError && error.code === 'RETURN_RESTORE_UNSETTLED';
-			if (!unsettled || !restoreLanded(deps, agent.id, left !== undefined, heldIds)) {
+			if (!unsettled || !(await restoreLanded(deps, agent.id, left !== undefined, heldIds))) {
 				// The window may still write it: release nothing, so no message can run in both places.
 				// A held message comes home held at the next return.
 				if (error instanceof LiftRunError && error.code === 'RETURN_RESTORE_UNSETTLED') {
@@ -636,7 +697,14 @@ export async function runReturnFromHost(
 					};
 				}
 			}
-			if (hostAgent.ok && !options.keepHostCopy && !lateQueueSettled) {
+			if (historyProblem) {
+				notices.push(
+					`The agent is back, but the History its host (${from}) recorded could not be brought here: ${historyProblem.reason} ${keepForHistory ? 'The host copy stays for now, and Maestro tries again at the next launch.' : 'It stays on the host.'}`
+				);
+			}
+			if (keepForHistory) {
+				// The marker the restore wrote brings the next return back to this copy.
+			} else if (hostAgent.ok && !options.keepHostCopy && !lateQueueSettled) {
 				notices.push(lateNotice);
 			} else if (hostAgent.ok && !options.keepHostCopy) {
 				const removed = await connection.client.agents.remove(pointer.agentId);
@@ -685,6 +753,36 @@ export async function runReturnFromHost(
 }
 
 /**
+ * Bring home the History the host recorded for the agent, under its id here. Only the agent's own
+ * entries: what other Maestros shared in its project folder is read from there, as before the move.
+ * Never throws. Undefined when done; `retry` says a later return may manage what this one did not.
+ */
+async function bringHistoryHome(
+	connection: ReturnHostConnection,
+	deps: ReturnRunDeps,
+	hostAgentId: string,
+	agentId: string
+): Promise<{ reason: string; retry: boolean } | undefined> {
+	if (!deps.importHistory || !connection.client.history) return undefined;
+	try {
+		const listed = await connection.client.history.list(hostAgentId, {
+			timeoutMs: RETURN_TRANSCRIPT_RETRY_TIMEOUT_MS,
+		});
+		if (!listed.ok) {
+			return { reason: listed.error.message, retry: listed.error.code !== 'unsupported' };
+		}
+		const own = listed.value.filter((entry) => entry.sessionId === hostAgentId);
+		await deps.importHistory(
+			agentId,
+			own.map((entry) => ({ ...entry, sessionId: agentId }))
+		);
+		return undefined;
+	} catch (error) {
+		return { reason: errorText(error), retry: true };
+	}
+}
+
+/**
  * The host copy is gone (or, `kept`, its queue holds nothing of this agent's any more): write the
  * record without the marker, so no later run dials for it. A copy that is still on the host
  * (`stillOnHost`) keeps its `leftOnHost` pointer, so a later Move to Host replaces it; only a copy
@@ -711,15 +809,23 @@ async function clearHostCopyLeft(
 /**
  * Whether the restore was written although it reported a failure: the stored record is home, and
  * (for a record that was home already, finishing an earlier return) every message this return held
- * on the host is in its queue or in its note of the host copy.
+ * on the host is in its queue or in its note of the host copy. Read from disk: a record that is home
+ * only in memory is not home after a crash, and the host's copy is removed on this answer.
  */
-function restoreLanded(
+async function restoreLanded(
 	deps: ReturnRunDeps,
 	agentId: string,
 	finishing: boolean,
 	heldIds: readonly string[]
-): boolean {
-	const current = deps.readAgents().find((record) => record.id === agentId);
+): Promise<boolean> {
+	let records: AgentRecord[];
+	try {
+		records = deps.readSavedAgents ? await deps.readSavedAgents() : deps.readAgents();
+	} catch {
+		// The disk cannot say, so the host keeps its copy and what it holds, and the next try finishes.
+		return false;
+	}
+	const current = records.find((record) => record.id === agentId);
 	if (!current || readLiftedTo(current.liftedTo)) return false;
 	if (!finishing) return true;
 	const carried = new Set(readHostCopyLeft(current.hostCopyLeft)?.carried ?? []);

@@ -48,6 +48,28 @@ describe.skipIf(isWindows())('runShellAsk', () => {
 		});
 		expect(await abortAfterOutput()).toMatchObject({ ok: false, error: { code: 'rejected' } });
 	});
+
+	it('ends a command whose shell exited and left a child in the background', async () => {
+		const controller = new AbortController();
+		let leftover = 0;
+		const answer = await runShellAsk(
+			{ command: 'sleep 60 & echo $!', shell: {} },
+			agent,
+			controller.signal,
+			(running) => {
+				running.child.stdout?.once('data', (text: string) => (leftover = Number(text)));
+				running.child.once('exit', () =>
+					setImmediate(() => controller.abort(new DOMException('late', 'TimeoutError')))
+				);
+			}
+		);
+		expect(answer).toMatchObject({
+			ok: true,
+			value: { shell: { exitCode: 0, stdout: `${leftover}\n`, timedOut: true } },
+		});
+		expect(leftover).toBeGreaterThan(0);
+		await vi.waitFor(() => expect(() => process.kill(leftover, 0)).toThrow(), { interval: 5 });
+	});
 });
 
 describe('runShellAsk refusals', () => {

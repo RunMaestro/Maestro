@@ -8,6 +8,7 @@ import type { Session, LogEntry, UsageStats, ThinkingMode, HistoryEntryType } fr
 import { useSessionStore, selectSessionById, selectActiveSession } from '../../stores/sessionStore';
 import { focusAiTabInSession, createTab, getActiveTab } from '../../utils/tabHelpers';
 import { generateId } from '../../utils/ids';
+import { resumesOnHost } from '../../services/hostedTurns';
 import { buildSharedHistoryContext } from '../../utils/sessionHelpers';
 import { resolveSessionProjectPath } from '../../components/AgentSessionsBrowser/utils/sessionProjectPath';
 import type { RightPanelHandle } from '../../components/RightPanel';
@@ -478,9 +479,14 @@ export function useAgentSessionManagement(
 						const nextSession = {
 							...result.session,
 							aiTabs: result.session.aiTabs.map((tab) =>
-								tab.id === result.tab.id && nativeSessionBinding
-									? updateProviderSlot(tab, s, s.toolType, { nativeSessionBinding })
-									: tab
+								tab.id !== result.tab.id
+									? tab
+									: {
+											...(nativeSessionBinding
+												? updateProviderSlot(tab, s, s.toolType, { nativeSessionBinding })
+												: tab),
+											...resumesOnHost(s),
+										}
 							),
 						};
 						if (!selectionIsCurrent(s, nextSession)) return s;

@@ -21,7 +21,7 @@
 
 import type { CueHistoryGroup, HistoryEntry } from '../../shared/types';
 import { mergeEntriesById } from '../../shared/history';
-import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
+import { findLiftedAgent } from '../../shared/maestro-lib/agents/lift-pointer';
 import { logger } from './logger';
 import { captureException } from './sentry';
 import type {
@@ -141,18 +141,19 @@ export function readCueEntries(
 /**
  * The local records a Federation host now runs as `agentId` on `peerId` (their `liftedTo`). A Cue
  * run this machine's subscriptions start runs on the host, which writes no History for it: this
- * machine's `cue_events` holds it, under the local record's id, not the host's.
+ * machine's `cue_events` holds it, under the local record's id, not the host's. `remoteId` is the
+ * SSH remote the peer is on: a pointer bound to a remote is matched by it, whatever its label.
  */
 export function hostedCueScopeAgents(
 	records: Array<Record<string, unknown>>,
 	peerId: string,
-	agentId: string
+	agentId: string,
+	remoteId?: string
 ): CueScopeAgent[] {
 	const agents: CueScopeAgent[] = [];
 	for (const record of records) {
 		const id = sessionField(record, 'id');
-		const pointer = readLiftedTo(record?.liftedTo);
-		if (id && pointer?.peer === peerId && pointer.agentId === agentId) {
+		if (id && findLiftedAgent([record], peerId, agentId, remoteId)) {
 			agents.push(cueScopeAgentFromRecord(id, record));
 		}
 	}
@@ -175,7 +176,7 @@ export function withHostedCueRuns(
 	const read = { since: options.since };
 	const cueEntries = options.groupCue
 		? readCueGroupedEntries(queries.groups, agents, read)
-		: readCueEntries(queries.entries, agents, read);
+		: dropCueRowsAlreadyInJsonl(hostEntries, readCueEntries(queries.entries, agents, read));
 	return mergeEntriesById(hostEntries, cueEntries);
 }
 

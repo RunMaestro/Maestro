@@ -12,7 +12,9 @@
  *    A copy of the SAME agent that an earlier Move Back left on this host (`leftOnHost`) is read
  *    first: its tabs merge into what moves, and the import replaces it (`replacesAgentId`), so the
  *    move is not refused for the name that copy holds and nothing said there is lost.
- * 3. `import_agent` on the host, then the local pointer. The two writes cannot be one
+ * 3. `import_agent` on the host, then the local pointer. The host must be one that has the agent on
+ *    disk before it answers (`importRefusal()`): the pointer gives up the local copy on that answer.
+ *    The two writes cannot be one
  *    transaction: when the pointer cannot be set, the host's copy is removed again, so the agent
  *    never has two owners.
  *
@@ -25,7 +27,7 @@ import type { SshRemoteConfig } from '../../types';
 import { federationOffMessage, peerIdFor } from '../client/peer-connection';
 import { isFederationRemote } from '../../federationRemote';
 import { LIFT_HOST_TOO_OLD } from '../../federationCommands';
-import type { ClientError, MaestroClient } from '../client/types';
+import type { ClientError, ClientResult, HostCapability, MaestroClient } from '../client/types';
 import type { AgentRecord } from '../store/records';
 import { staleCopyMismatch } from './import-plan';
 import { formatHostTabMerge, liftRefusal, liftSshRemoteId, planAgentLift } from './lift-plan';
@@ -44,6 +46,7 @@ import {
 	type TranscriptSide,
 } from './lift-return-record';
 import { liftFollowUpPatch } from './lift-settings-sync';
+import { runSettingsIn, withoutRunSettings } from './run-settings';
 import type { AITabRecord } from '../store/records';
 import { sessionImageContentSha256 } from '../store/session-images';
 import { truncateAtWordBoundary } from '../../formatters';
@@ -185,7 +188,11 @@ export function formatLiftPlan(summary: LiftPlanSummary, dryRun: boolean): strin
 						? `Auto Run folder ${stay.ref}`
 						: stay.kind === 'transcript-image'
 							? `Images of tab ${stay.ref}`
-							: `Queue item ${stay.ref}`;
+							: stay.kind === 'parked-env'
+								? `Switched-off env var ${stay.ref}`
+								: stay.kind === 'run-setting'
+									? stay.ref
+									: `Queue item ${stay.ref}`;
 		lines.push(`  ${what}: ${stay.reason}`);
 	}
 	return lines.join('\n');
@@ -498,14 +505,37 @@ function hasHeldQueuedMessage(agent: AgentRecord): boolean {
 	);
 }
 
+/** What the host says it can do. A client with no capabilities call reads as an older build. */
+type AskedCapabilities = ClientResult<HostCapability[]>;
+
 /**
- * Whether the host keeps a moved held message held (`import-held`). A host that cannot say (an
- * older build, a failed ask, a client with no capabilities call) is taken not to: a held message
- * is never run by mistake.
+ * Why this host must not be handed the agent, or undefined. A desktop host without `import-durable`
+ * answers an import from memory: the pointer would then give up this machine's copy for one that a
+ * restart of that app can lose. A headless host has always written the agent before it answered,
+ * so an older one is fine.
  */
-async function hostKeepsHeldMessages(connection: LiftHostConnection): Promise<boolean> {
-	const asked = await connection.client.connection?.capabilities?.();
-	return asked?.ok === true && asked.value.includes('import-held');
+function importRefusal(
+	connection: LiftHostConnection,
+	asked: AskedCapabilities
+): Pick<ClientError, 'code' | 'message'> | undefined {
+	if (connection.client.connection?.host?.()?.kind === 'headless') return undefined;
+	// The host did not answer: that is a link problem, not an old build.
+	if (!asked.ok) return asked.error;
+	if (asked.value.includes('import-durable')) return undefined;
+	return {
+		code: 'unsupported',
+		message: `Update Maestro on the host. The Maestro running there is an older build that can accept a moved agent without saving it to its disk. Update Maestro.app on ${connection.peer} and relaunch it, then move again.`,
+	};
+}
+
+/**
+ * An import with no answer may still have landed on the host. The agent stays here either way; the
+ * message says what to look for, so the next move is not refused for a name nobody recognizes.
+ */
+function maybeImported(name: string, code: ClientError['code']): string {
+	return code === 'timeout' || code === 'host-lost'
+		? ` The agent stays here. If "${name}" now shows on that host too, remove it there before you move again.`
+		: '';
 }
 
 /**
@@ -558,6 +588,8 @@ export async function runLift(
 
 	const peer = peerIdFor(remote, remotes);
 	let hostKeepsHeld = true;
+	let hostTakesRunSettings = true;
+	let hostIsHeadless = false;
 	const planFor = (record: AgentRecord) =>
 		planAgentLift({
 			agent: record,
@@ -567,23 +599,42 @@ export async function runLift(
 			globalEnvVars: deps.globalEnvVars?.(),
 			withEnv: options.withEnv === true,
 			hostKeepsHeld,
+			hostTakesRunSettings,
+			hostIsHeadless,
 		});
 
 	const connection = await deps.connect(remote, peer);
 	try {
 		const hostError = deps.hostCallError ?? defaultHostCallError;
+		let asked: Promise<AskedCapabilities> | undefined;
+		const askCapabilities = () =>
+			(asked ??=
+				connection.client.connection?.capabilities?.() ?? Promise.resolve({ ok: true, value: [] }));
 		const stale = await readStaleHostCopy(agent, connection, remote.id, hostError);
 		// The record the plan is built from: a stale host copy's tabs merged in can carry a held
 		// message this machine's record does not (R63 c).
 		const planned = stale ? stale.merged : agent;
 		// A held message moves held only to a host that keeps it held; an older one would run it at
-		// once, so it stays here, held, and the plan says so (R57).
-		if (hasHeldQueuedMessage(planned)) hostKeepsHeld = await hostKeepsHeldMessages(connection);
+		// once, so it stays here, held, and the plan says so (R57). So it does when the host cannot say.
+		if (hasHeldQueuedMessage(planned)) {
+			const said = await askCapabilities();
+			hostKeepsHeld = said.ok && said.value.includes('import-held');
+		}
+		hostIsHeadless = connection.client.connection?.host?.()?.kind === 'headless';
+		// An older host drops these settings and says it took them, so they are not sent and the plan
+		// names them. Asked only when the agent sets one.
+		if (runSettingsIn(liftFollowUpPatch(planned) ?? {}).length > 0) {
+			const said = await askCapabilities();
+			hostTakesRunSettings = said.ok && said.value.includes('agent-run-settings');
+		}
 		const plan = stale
 			? withReplacement(planFor(planned), stale.ref, stale.pointer.agentId, stale.tabMerge)
 			: planFor(planned);
 		onPlan(plan);
 		if (options.dryRun) return { plan: plan.summary, dryRun: true };
+
+		const notDurable = importRefusal(connection, await askCapabilities());
+		if (notDurable) throw hostError(connection.peer, notDurable);
 
 		// The queue moves as it was planned: a message held, resumed, or removed since the plan was
 		// read would move in its old state (a held one running on the host). Read it again just
@@ -601,16 +652,22 @@ export async function runLift(
 			const error =
 				imported.error.code === 'unsupported'
 					? { ...imported.error, message: importUnsupportedMessage(connection.peer) }
-					: imported.error;
+					: {
+							...imported.error,
+							message: imported.error.message + maybeImported(agent.name, imported.error.code),
+						};
 			throw hostError(connection.peer, error);
 		}
 		const { agentId: hostAgentId, queued } = imported.value;
 		const notices = [...(imported.value.notices ?? [])];
 		// The settings an import cannot carry go right after it, so the hosted copy starts whole
-		// and the first settings sync finds nothing to ask about. A refusal here does not undo the
-		// lift: the agent moved, and the sync shows what still differs.
-		const followUp = liftFollowUpPatch({ ...agent, ...tokenSource });
-		if (followUp) {
+		// and the first settings sync finds nothing to ask about. A refusal or a timeout here does
+		// not undo the lift: the host has the agent on disk (`import-durable`), its moved messages may
+		// already run there, and the update may have landed without its answer. Taking the copy away
+		// would risk work to save a setting, which the settings sync shows and repairs.
+		const settings = liftFollowUpPatch({ ...agent, ...tokenSource }) ?? {};
+		const followUp = hostTakesRunSettings ? settings : withoutRunSettings(settings);
+		if (Object.keys(followUp).length > 0) {
 			const updated = await connection.client.agents.update(hostAgentId, followUp);
 			if (!updated.ok) {
 				notices.push(`Some settings did not reach the host: ${updated.error.message}`);

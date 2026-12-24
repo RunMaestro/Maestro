@@ -66,6 +66,7 @@ import {
 	openingHostTabIds,
 	hostTabEditsOf,
 	createPendingHostTabs,
+	offerLocalPins,
 	hostedTargetOf,
 	hostingEnabled,
 	nextPendingHostTabRetryAt,
@@ -78,6 +79,7 @@ import {
 } from './autoRunSteering';
 import { useAutoRunSteeringStore } from '../stores/autoRunSteeringStore';
 import { readMirrorTranscript } from './peerMirror';
+import { collectSnoozedAiTabs } from '../utils/snoozeHelpers';
 import {
 	hostLinkLostError,
 	hostedTurnsEndedHere,
@@ -141,7 +143,7 @@ function hostedInput(session: Session):
 			transcripts: mirror.transcripts[peerId],
 			liveTurns: peer.liveTurns,
 			queue: peer.queues[agent.id],
-			closing: closingHostTabIds(target, session),
+			closing: withSnoozedTabIds(closingHostTabIds(target, session), session),
 			opening: openingHostTabIds(target),
 			editing: hostTabEditsOf(target),
 			handingOver: hostedTabsHandingOver(session.id),
@@ -149,6 +151,20 @@ function hostedInput(session: Session):
 			handOverClock: hostHandOverClock(session.id, now),
 		},
 	};
+}
+
+/**
+ * `closing` with the AI tabs snoozed on this computer. A snooze is personal: the tab stays open on
+ * the host and on every other computer, and is not drawn back here until it wakes.
+ */
+function withSnoozedTabIds(
+	closing: Set<string>,
+	session: Pick<Session, 'snoozedTabs'>
+): Set<string> {
+	for (const entry of session.snoozedTabs ?? []) {
+		for (const tab of collectSnoozedAiTabs(entry)) closing.add(tab.id);
+	}
+	return closing;
 }
 
 /** The host frame each record's Auto Run mirror was last built from, by record id. */
@@ -352,7 +368,11 @@ export function syncHostedAgents(): void {
 			if (linkLost) noteHostedTurnsCut(session, hosted.link, linkLost);
 			else if (hosted.connected) settleCutHostedTurns(session.id, hosted.link);
 			// A tab opened here while the host was down is made there once the link is back (R15).
-			if (hosted.connected) createPendingHostTabs(session);
+			if (hosted.connected) {
+				createPendingHostTabs(session);
+				// Pins made here before the host could keep them become everyone's.
+				offerLocalPins(session, hostConnected.get(session.id) !== true);
+			}
 			// The host is back: a kept message's retry fires now (R18).
 			noteHostConnected(session.id, hosted.connected);
 		}

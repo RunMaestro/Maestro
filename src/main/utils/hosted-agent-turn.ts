@@ -53,7 +53,8 @@ export type HostedAgentTurnResult =
 	| { status: 'failed' | 'timeout'; error: string; started: boolean }
 	| { status: 'stopped'; started: boolean };
 
-function addressOf(pointer: LiftedToPointer): MirroredPeerAddress {
+/** The peer mirror's address of the host a pointer names. */
+export function hostedPeerAddress(pointer: LiftedToPointer): MirroredPeerAddress {
 	const remoteId = pointer.stationRemoteId ?? pointer.hostRemoteId;
 	return remoteId ? { remoteId } : pointer.peer;
 }
@@ -76,7 +77,7 @@ function hostStartedIt(answer: ActFailure, attaching: boolean): boolean {
 export async function runHostedAgentTurn(turn: HostedAgentTurn): Promise<HostedAgentTurnResult> {
 	const { agentId, pointer, prompt, timeoutMs, signal, images, ...request } = turn;
 	const ref = liftedAgentRef({ liftedTo: pointer }) ?? pointer.peer;
-	const peer = addressOf(pointer);
+	const peer = hostedPeerAddress(pointer);
 	const runId = generateUUID();
 	if (signal?.aborted) return { status: 'stopped', started: false };
 

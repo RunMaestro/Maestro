@@ -9,6 +9,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const broadcastSessionLifecycle = vi.fn();
 vi.mock('../../../main/ipc/handlers/persistence', () => ({
 	broadcastSessionLifecycle: (...args: unknown[]) => broadcastSessionLifecycle(...args),
+	runInSessionsSaveQueue: (task: () => Promise<unknown>) => task(),
+}));
+vi.mock('../../../main/stores/saved-sessions', () => ({ readSavedSessions: vi.fn() }));
+const captureException = vi.fn();
+vi.mock('../../../main/utils/sentry', () => ({
+	captureException: (...args: unknown[]) => captureException(...args),
 }));
 const stores: Record<string, Record<string, unknown>> = {};
 const fakeStore = (name: string) => ({
@@ -35,6 +41,7 @@ import * as os from 'os';
 import * as path from 'path';
 import {
 	IMPORT_ENQUEUE_ATTEMPTS,
+	IMPORT_SAVE_TIMEOUT_MS,
 	buildDesktopAgentImportDeps,
 	desktopAgentProcesses,
 	importAgentIntoDesktop,
@@ -78,6 +85,8 @@ function deps(extra: Partial<DesktopAgentImportDeps> = {}) {
 		setSessions: vi.fn((next: StoredSession[]) => {
 			sessions = next;
 		}),
+		saveExclusively: (task) => task(),
+		readSaved: async () => sessions,
 		getGroupIds: () => [],
 		getSettings: () => ({}),
 		announceAdded: vi.fn(),
@@ -337,6 +346,89 @@ describe('importAgentIntoDesktop', () => {
 		const d = deps({ enqueue });
 		await importAgentIntoDesktop(input({ queue: [{ tabId: 'tA', text: 'first' }] }), d);
 		expect(enqueue).toHaveBeenCalledTimes(1);
+	});
+});
+
+// Seen on a real host: the import answered ok from memory, the agent was served for days, and it
+// never reached maestro-sessions.json, while the computer it came from had given up its copy.
+describe('an import is only accepted once it is on disk', () => {
+	const stale = {
+		id: 'stale-1',
+		liftedFromAgentId: 'local-1',
+		name: 'Substrate',
+		cwd: '/work/substrate',
+	} as StoredSession;
+	const other = { id: 'other', name: 'Other', cwd: '/work/other' } as StoredSession;
+	const replacing = () => input({ replacesAgentId: 'stale-1', liftedFromAgentId: 'local-1' });
+
+	beforeEach(() => captureException.mockReset());
+
+	it('answers, and tells the windows, only after the file has the agent', async () => {
+		const disk = Promise.withResolvers<void>();
+		const d = deps({ readSaved: () => disk.promise.then(() => d.stored()) });
+		let answered = false;
+		const result = importAgentIntoDesktop(input({ queue: [{ tabId: 'tA', text: 'go' }] }), d).then(
+			(value) => {
+				answered = true;
+				return value;
+			}
+		);
+		await vi.waitFor(() => expect(d.setSessions).toHaveBeenCalled(), { interval: 5 });
+		expect(answered).toBe(false);
+		expect(d.announceAdded).not.toHaveBeenCalled();
+		expect(d.enqueue).not.toHaveBeenCalled();
+		disk.resolve();
+		expect(await result).toMatchObject({ ok: true, receipt: { queued: 1 } });
+		expect(d.announceAdded).toHaveBeenCalledTimes(1);
+	});
+
+	it.each([
+		[
+			'the write failed',
+			async () => {
+				throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+			},
+			/no space left on device/,
+			0,
+		],
+		['the file does not have it', async () => [other], /not in the saved agent list/, 1],
+	])('refuses, and leaves the list as it was, when %s', async (_case, readSaved, why, reported) => {
+		const d = deps({ readSaved });
+		d.setSessions([stale, other]);
+		const result = await importAgentIntoDesktop(replacing(), d);
+		expect(result).toMatchObject({
+			ok: false,
+			code: 'failed',
+			message: expect.stringMatching(why),
+		});
+		expect(d.stored()).toEqual([stale, other]);
+		expect(d.announceAdded).not.toHaveBeenCalled();
+		expect(d.removeFiles).not.toHaveBeenCalled();
+		expect(captureException).toHaveBeenCalledTimes(reported);
+	});
+
+	it('refuses when a tab of the agent did not reach the file', async () => {
+		const d = deps({
+			readSaved: async () => d.stored().map((session) => ({ ...session, aiTabs: [] })),
+		});
+		expect(await importAgentIntoDesktop(input(), d)).toMatchObject({ ok: false, code: 'failed' });
+		expect(d.stored()).toEqual([]);
+	});
+
+	it('refuses in a bounded time behind a save that never ends, and never adds the agent late', async () => {
+		vi.useFakeTimers();
+		try {
+			const stuck = Promise.withResolvers<void>();
+			const d = deps({ saveExclusively: (task) => stuck.promise.then(task) });
+			const result = importAgentIntoDesktop(input(), d);
+			await vi.advanceTimersByTimeAsync(IMPORT_SAVE_TIMEOUT_MS);
+			expect(await result).toMatchObject({ ok: false, code: 'failed' });
+			stuck.resolve();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(d.setSessions).not.toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
 

@@ -119,6 +119,11 @@ export interface RecordedTurn {
 	 * some cards and not the tool's. Absent or false: `streamed` says whether a tool ran.
 	 */
 	ranTool?: boolean;
+	/**
+	 * The host's automatic retry took this turn's error over: its card (`LogEntryRecord.retryOutageId`)
+	 * stands in the transcript in place of the error, one card for the whole outage.
+	 */
+	retryCard?: { outageId: string; text: string };
 }
 
 /** What a turn that ran a tool shows the History gate when its cards were not folded. */
@@ -149,7 +154,10 @@ export interface TurnRecorderOptions {
 	paths: Pick<MaestroPaths, 'historyDir' | 'statsFile' | 'settingsFile'>;
 	repository: Pick<AgentRepository, 'getAgent' | 'getTab' | 'appendTranscript'> &
 		Partial<
-			Pick<AgentRepository, 'withTabWriteGuard' | 'replaceTranscriptEntry' | 'stampTurnEnded'>
+			Pick<
+				AgentRepository,
+				'withTabWriteGuard' | 'replaceTranscriptEntry' | 'stampTurnEnded' | 'recordTabSession'
+			>
 		>;
 	/** The host's `better-sqlite3` loader (the CLI's `loadBetterSqlite3`). It throws when the module cannot load. */
 	loadSqlite: () => StatsConnectionConstructor;
@@ -245,13 +253,25 @@ export function buildTurnTranscript(
 		});
 	}
 
-	if (turn.completed.outcome === 'crashed') {
+	if (turn.completed.outcome === 'crashed' && turn.retryCard) {
+		entries.push({
+			id: ctx.newId(),
+			timestamp: turn.endedAt,
+			source: 'system',
+			text: turn.retryCard.text,
+			retryOutageId: turn.retryCard.outageId,
+		});
+	} else if (turn.completed.outcome === 'crashed') {
 		entries.push({
 			id: ctx.newId(),
 			timestamp: turn.endedAt,
 			source: 'error',
 			text: turn.completed.error?.message ?? describeCrash(turn.completed.exit),
 			...(turn.completed.error ? { agentError: turn.completed.error } : {}),
+			// The card that sends the message again with the conversation as context, as a desktop's.
+			...(lostProviderSession(turn) && entry.text.trim()
+				? { recoveryAction: { lastUserPrompt: entry.text, tabId: turn.tabId } }
+				: {}),
 		});
 	}
 	// A turn the person stopped ends on the note a local Stop writes, so every mode reads the same.
@@ -265,6 +285,17 @@ export function buildTurnTranscript(
 	}
 	// The turn ended, however it ended: its last entry says so (a host that died mid-turn writes none).
 	return markTurnEnded(entries, 0, turn.endedAt);
+}
+
+/**
+ * Whether the turn could not resume because the provider no longer has the session (its file is not
+ * on this machine). Not Grok: a failed resume there keeps its native id (`useAgentErrorListener`).
+ */
+function lostProviderSession(turn: Pick<RecordedTurn, 'assembled' | 'completed'>): boolean {
+	return (
+		turn.completed.error?.type === 'session_not_found' &&
+		turn.assembled.settings.provider !== 'grok'
+	);
 }
 
 export function createTurnRecorder(options: TurnRecorderOptions): TurnRecorder {
@@ -309,12 +340,38 @@ export function createTurnRecorder(options: TurnRecorderOptions): TurnRecorder {
 		}
 
 		const entries = buildTurnTranscript(turn, ctx, tab.showThinking);
-		const appended = await options.repository.appendTranscript(
-			turn.agentId,
-			turn.tabId,
-			entries,
-			...(turn.writeGuard ? [turn.writeGuard] : [])
-		);
+		// A resend that failed with nothing new to show brings its outage's card up to date, never a
+		// second one: the card is still the tab's last entry then. Claude also prints a refusal as its
+		// answer, so the same words again are nothing new.
+		const logs = (Array.isArray(tab.logs) ? tab.logs : []) as Array<LogEntryRecord | null>;
+		const card = turn.retryCard && entries.at(-1);
+		const last = logs.at(-1);
+		const repeated = entries
+			.slice(0, -1)
+			.every((entry) => entry.source === 'stdout' && entry.text === logs.at(-2)?.text);
+		const standing =
+			card?.retryOutageId && last?.retryOutageId === card.retryOutageId && repeated
+				? last
+				: undefined;
+		const guard = turn.writeGuard ? [turn.writeGuard] : [];
+		const appended =
+			card && standing && options.repository.replaceTranscriptEntry
+				? await options.repository.replaceTranscriptEntry(
+						turn.agentId,
+						turn.tabId,
+						{ ...card, id: standing.id },
+						...guard
+					)
+				: await options.repository.appendTranscript(turn.agentId, turn.tabId, entries, ...guard);
+		// The dead session goes, or every later message would fail on it, the recovery's too.
+		if (appended.ok && lostProviderSession(turn)) {
+			await options.repository.recordTabSession?.(
+				turn.agentId,
+				turn.tabId,
+				turn.assembled.settings.provider,
+				{ agentSessionId: null }
+			);
+		}
 		// Nothing of its own that stays (no entry, or only thinking and tool cards a later exit may
 		// drop): the end goes on the message's entry the runtime wrote.
 		const stampsMessage =

@@ -10,6 +10,7 @@
  * them, and on a hosted tab they hide the entries until the host's record names them.
  */
 
+import { SHELL_DELETE_REFUSAL } from '../../shared/chatShellCommands';
 import { resolveTurnProvider } from '../../shared/maestro-lib/agents/providerSwap';
 import {
 	messageDeletionSpan,
@@ -30,6 +31,7 @@ import { logger } from '../utils/logger';
 import { hostedTargetOf, isHostTab } from './hostedTurns';
 import { actOnMirroredAgentQuietly, callMirroredAgentAction } from './peerMirror';
 import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
+import { isShellCommandRunning } from './shellCommand';
 import { announceTranscriptChanged } from './transcriptAnnounce';
 
 /** What a delete did: the ids that left the tab, or why nothing did, in words to show. */
@@ -143,6 +145,18 @@ export async function deleteTabMessage(
 		};
 	}
 
+	const span = log
+		? log.shellCommand
+			? { from: index, to: index + 1 }
+			: messageDeletionSpan(logs, index)
+		: null;
+	// Its output would go on into a card that is gone, with nothing left to stop it. On a hosted tab
+	// the host says so, for the commands it runs.
+	const spanEntries = span ? logs.slice(span.from, span.to) : [];
+	if (!hostTarget && spanEntries.some((entry) => isShellCommandRunning(entry.id))) {
+		return { ok: false, title: NOT_DELETED, color: 'yellow', message: SHELL_DELETE_REFUSAL };
+	}
+
 	if (log?.shellCommand) {
 		if (hostTarget) {
 			const answer = await callMirroredAgentAction(hostTarget.tabPeer, hostTarget.agentId, {
@@ -191,8 +205,7 @@ export async function deleteTabMessage(
 		};
 	}
 
-	const span = log ? messageDeletionSpan(logs, index) : null;
-	const spanIds = span ? logs.slice(span.from, span.to).map((entry) => entry.id) : [];
+	const spanIds = spanEntries.map((entry) => entry.id);
 
 	if (hostTarget) {
 		// The host owns the provider session and the tab: it deletes for every client. What this

@@ -226,8 +226,8 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 	}
 
 	/**
-	 * Store the agent, then hand its queued messages to the turn service in order: the queue is in
-	 * memory, so it is the turn service's to hold. The first starts as soon as the agent is free,
+	 * Store the agent, then hand its queued messages to the turn service in order: the queue is the
+	 * turn service's to hold, and it answers once the message is on disk or running. The first starts as soon as the agent is free,
 	 * the rest wait behind it. A message the service refuses is reported, never retried: the agent
 	 * is already here.
 	 */

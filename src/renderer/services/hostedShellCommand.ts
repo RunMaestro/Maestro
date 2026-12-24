@@ -12,7 +12,11 @@
  */
 
 import type { LogEntry } from '../types';
-import type { ChatShellRun } from '../../shared/chatShellCommands';
+import {
+	isRunningShellCard,
+	SHELL_HOST_STOPPED_NOTE,
+	type ChatShellRun,
+} from '../../shared/chatShellCommands';
 import type { ChatShellRequest } from '../../shared/maestro-lib/client/peer-actions';
 import { selectSessionById, useSessionStore } from '../stores/sessionStore';
 import { usePeerMirrorStore } from '../stores/peerMirrorStore';
@@ -28,22 +32,33 @@ import { drawShellCard, patchShellCard } from './shellCard';
 import type { RunShellCommandOptions } from './shellCommand';
 import { requestTranscriptScrollToBottom } from './transcriptScroll';
 
-/** How often a running command's new output is read, once it has run for a moment. */
+/** The longest wait between two reads while a command prints. */
 export const HOSTED_SHELL_POLL_MS = 1_000;
 /** The wait before the first read; each one after waits twice as long, so a quick command is quick. */
 const FIRST_POLL_MS = 200;
+/**
+ * The longest wait while it prints nothing. How it ended does not wait for a read: the host stores
+ * the finished card, and its transcript change brings it here.
+ */
+export const HOSTED_SHELL_QUIET_POLL_MS = 5_000;
+/** The wait while nobody looks at this window; showing it reads at once. */
+export const HOSTED_SHELL_HIDDEN_POLL_MS = 15_000;
 /** How often the link is looked at again while the host cannot be read. */
 export const HOSTED_SHELL_RETRY_MS = 5_000;
 /** Reads in a row that must not find a run whose start was never confirmed before it counts as lost. */
 const LOST_RUN_READS = 2;
+/** Reads without an answer to tell whether a host has a run whose start was never confirmed. */
+const UNCONFIRMED_RUN_READS = 12;
+
+const isHidden = (): boolean => typeof document !== 'undefined' && document.hidden;
 
 interface Follow {
 	/** Settles once the host answered the `run`, or its answer was lost: a Stop waits for it. */
 	asked: Promise<void>;
 	/** Ends the wait between two reads. */
 	wake: () => void;
-	/** Called once after the next read. */
-	onRead?: () => void;
+	/** Called once after the next read, then dropped. */
+	onRead: (() => void)[];
 }
 
 /** Cards of this window whose command runs on a host, by card id. */
@@ -119,17 +134,26 @@ function endCard(place: CardPlace, status: 'finished' | 'cancelled', note: strin
 	);
 }
 
-/** Bring the card up to what the host answered. `from`: where `run.raw` starts in the card. */
+/**
+ * Bring the card up to what the host answered. `from`: where `run.raw` starts in the card. Nothing
+ * is written when the answer brings nothing new, so a quiet command costs no store update.
+ */
 function applyRun(place: CardPlace, run: ChatShellRun, from: number): void {
 	if (run.status === 'interrupted') {
 		applyRun(place, { ...run, status: 'running' }, from);
-		endCard(place, 'cancelled', 'The host stopped while this command was running.');
+		endCard(place, 'cancelled', SHELL_HOST_STOPPED_NOTE);
 		return;
 	}
 	const { status } = run;
 	patchShellCard(place.sessionId, place.tabId, place.logId, (entry) => {
 		// The host's stored card can land first (`mergeHostedLogs()`): it is whole, and it is final.
 		if (entry.shellCommand?.status !== 'running') return entry;
+		const isNews =
+			!!run.raw ||
+			status !== 'running' ||
+			run.cwd !== entry.shellCommand.cwd ||
+			(run.truncated === true && !entry.shellCommand.truncated);
+		if (!isNews) return entry;
 		return {
 			...entry,
 			text: run.raw ? entry.text.slice(0, from) + run.raw : entry.text,
@@ -151,6 +175,7 @@ function applyRun(place: CardPlace, run: ChatShellRun, from: number): void {
  */
 async function followRun(place: CardPlace, follow: Follow, lost?: string): Promise<void> {
 	let missing = 0;
+	let unconfirmed = 0;
 	let poll = FIRST_POLL_MS;
 	let delay = poll;
 	for (;;) {
@@ -186,10 +211,10 @@ async function followRun(place: CardPlace, follow: Follow, lost?: string): Promi
 			lost = undefined;
 			missing = 0;
 			applyRun(place, run, from);
-			follow.onRead?.();
+			tellReaders(follow);
 			if (run.status !== 'running') return;
-			poll = Math.min(poll * 2, HOSTED_SHELL_POLL_MS);
-			delay = poll;
+			poll = Math.min(poll * 2, run.raw ? HOSTED_SHELL_POLL_MS : HOSTED_SHELL_QUIET_POLL_MS);
+			delay = isHidden() ? HOSTED_SHELL_HIDDEN_POLL_MS : poll;
 			continue;
 		}
 		const code = answer && !answer.ok ? answer.code : undefined;
@@ -201,11 +226,25 @@ async function followRun(place: CardPlace, follow: Follow, lost?: string): Promi
 			else endCard(place, 'cancelled', 'The host no longer has this command.');
 			return;
 		}
-		if (code === 'unsupported' || code === 'invalid' || code === 'rejected') {
+		if (code === 'unsupported' || code === 'invalid') {
 			endCard(place, 'cancelled', `This command cannot be followed: ${refusal(answer)}`);
 			return;
 		}
+		// Anything else passes (a slow answer, a desktop host with no window open), so a run the host
+		// is known to have is read again. One it never confirmed is not waited for without end.
+		if (lost && ++unconfirmed >= UNCONFIRMED_RUN_READS) {
+			endCard(
+				place,
+				'cancelled',
+				`The host never confirmed this command, so it may or may not have run: ${lost}`
+			);
+			return;
+		}
 	}
+}
+
+function tellReaders(follow: Follow): void {
+	for (const tell of follow.onRead.splice(0)) tell();
 }
 
 function refusal(answer: MirroredActionAnswer | null): string {
@@ -213,7 +252,7 @@ function refusal(answer: MirroredActionAnswer | null): string {
 }
 
 function beginFollow(logId: string, asked: Promise<void>): Follow {
-	const follow: Follow = { asked, wake: () => {} };
+	const follow: Follow = { asked, wake: () => {}, onRead: [] };
 	follows.set(logId, follow);
 	return follow;
 }
@@ -266,7 +305,6 @@ export async function runHostedShellCommand(
 			background: true,
 			...(request ? { request } : {}),
 			...(options.originHost ? { originHost: options.originHost } : {}),
-			...(options.env ? { env: options.env } : {}),
 		});
 		asked();
 		const run = runOf(answer);
@@ -320,14 +358,76 @@ export async function followHostedShellCommand(logId: string): Promise<void> {
 		follow = beginFollow(logId, Promise.resolve());
 		void followRun(place, follow).finally(() => {
 			follows.delete(logId);
-			follow?.onRead?.();
+			if (follow) tellReaders(follow);
 		});
 	}
 	const current = follow;
 	const read = new Promise<void>((resolve) => {
-		current.onRead = resolve;
+		current.onRead.push(resolve);
 		setTimeout(resolve, HOSTED_SHELL_RETRY_MS);
 	});
 	current.wake();
 	await read;
+}
+
+/** The running cards of a transcript, once per array: a store update leaves most of them as they are. */
+const runningCards = new WeakMap<readonly LogEntry[], string[]>();
+
+function runningCardIds(logs: readonly LogEntry[]): string[] {
+	let ids = runningCards.get(logs);
+	if (!ids) {
+		ids = logs.filter(isRunningShellCard).map((entry) => entry.id);
+		runningCards.set(logs, ids);
+	}
+	return ids;
+}
+
+/** Follow every running card a connected host has and this window does not follow yet. */
+function followUnfollowedCards(): void {
+	const { peers } = usePeerMirrorStore.getState();
+	for (const session of useSessionStore.getState().sessions) {
+		if (!session.liftedTo) continue;
+		const ids = session.aiTabs.flatMap((tab) => runningCardIds(tab.logs));
+		if (ids.every((id) => follows.has(id))) continue;
+		const target = hostedTargetOf(session);
+		// Its agent list not read yet: an answer could not be told from an agent that is gone.
+		if (!target?.agent || peers[target.peerId]?.connection !== 'connected') continue;
+		for (const id of ids) if (!follows.has(id)) void followHostedShellCommand(id);
+	}
+}
+
+/**
+ * Keep the output of hosted agents' running commands live in this window, whoever started them:
+ * another computer, or this one before a reload. A card is followed as soon as it is here and its
+ * host's link is up. Returns the stop.
+ */
+export function startHostedShellFollowing(): () => void {
+	let scheduled = false;
+	let stopped = false;
+	const schedule = (): void => {
+		if (scheduled || stopped) return;
+		scheduled = true;
+		queueMicrotask(() => {
+			scheduled = false;
+			if (!stopped) followUnfollowedCards();
+		});
+	};
+	const readNow = (): void => {
+		if (!isHidden()) for (const follow of follows.values()) follow.wake();
+	};
+	const offSessions = useSessionStore.subscribe((state, prev) => {
+		if (state.sessions !== prev.sessions) schedule();
+	});
+	const offPeers = usePeerMirrorStore.subscribe((state, prev) => {
+		if (state.peers !== prev.peers) schedule();
+	});
+	const page = typeof document === 'undefined' ? undefined : document;
+	page?.addEventListener('visibilitychange', readNow);
+	schedule();
+	return () => {
+		stopped = true;
+		offSessions();
+		offPeers();
+		page?.removeEventListener('visibilitychange', readNow);
+	};
 }

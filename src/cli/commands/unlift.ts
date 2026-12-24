@@ -13,6 +13,8 @@
 // function the desktop runs too. This file adds the CLI's own: its SSH forward, the store owner
 // check, the write through the desktop or the store file, and the output.
 
+import * as os from 'os';
+
 import { LiftRunError } from '../../shared/maestro-lib/agents/lift-run';
 import {
 	RestoreUnsettledError,
@@ -24,7 +26,9 @@ import {
 } from '../../shared/maestro-lib/agents/lift-return';
 import { isStationPointer, readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
 import type { AgentRecord } from '../../shared/maestro-lib/store/records';
-import type { SshRemoteConfig } from '../../shared/types';
+import { withOwnHostAsLocal } from '../../shared/history';
+import { createHistoryWriter } from '../../shared/maestro-lib/turns/history';
+import type { HistoryEntry, SshRemoteConfig } from '../../shared/types';
 import {
 	readSessionsStoreFile,
 	writeSessionsStoreFile,
@@ -44,7 +48,13 @@ import {
 	sendSimpleCommand,
 	type SimpleResult,
 } from '../services/session-command';
-import { getSyncDir, readSessions, readSshRemotes, resolveAgentId } from '../services/storage';
+import {
+	getHistoryDir,
+	getSyncDir,
+	readSessions,
+	readSshRemotes,
+	resolveAgentId,
+} from '../services/storage';
 import { localStoreOwner, type LocalStoreOwner } from './lift';
 
 export interface UnliftOptions {
@@ -66,6 +76,8 @@ export interface UnliftDeps {
 	restoreInDesktop(agentId: string, returned: ReturnedFromHost): Promise<SimpleResult>;
 	/** Restore in the store file. Only while nothing else owns the store. */
 	restoreOnDisk(agentId: string, returned: ReturnedFromHost): Promise<void>;
+	/** Add the entries the host recorded to the agent's own History file. Throws on failure. */
+	importHistory(agentId: string, entries: HistoryEntry[]): Promise<void>;
 }
 
 const defaultDeps: UnliftDeps = {
@@ -103,6 +115,12 @@ const defaultDeps: UnliftDeps = {
 				: session
 		);
 		await writeSessionsStoreFile(dir, { ...data, sessions: updated });
+	},
+	// An append, so it is safe beside a running desktop, which reads the file again when it changes.
+	importHistory: async (agentId, entries) => {
+		const writer = createHistoryWriter({ paths: { historyDir: getHistoryDir() } });
+		const written = await writer.appendMissing(agentId, withOwnHostAsLocal(entries, os.hostname()));
+		if (!written.ok) throw new Error(written.message);
 	},
 };
 
@@ -165,6 +183,7 @@ function sharedDeps(deps: UnliftDeps): ReturnRunDeps {
 		connect: (remoteId) => deps.connect(remoteId),
 		hostCallError,
 		restore: (agentId, returned) => restore(deps, agentId, returned),
+		importHistory: deps.importHistory,
 	};
 }
 

@@ -34,6 +34,7 @@ import {
 	updateSessionWith,
 } from '../stores/sessionStore';
 import { useUIStore } from '../stores/uiStore';
+import { pinHostedTab } from './hostedTurns';
 import { resolveSessionProjectPath } from '../components/AgentSessionsBrowser/utils/sessionProjectPath';
 import { collapseAiResponseLogs } from '../components/TerminalOutput/utils/collapseAiResponseLogs';
 import { buildRenderedIdMap } from '../components/TerminalOutput/utils/renderedLogIds';
@@ -76,7 +77,26 @@ export function persistTabPins(session: Session, tab: AITab): void {
 }
 
 /**
- * Apply `change` to a tab's pins, write the tab, and mirror it. Returns the
+ * Give a tab the pins `pins`: the tab, the provider session's record, and the
+ * host of a hosted agent. An empty list is kept as one: a Federation client
+ * tells "the last pin was removed" from "this host never held pins" by it.
+ */
+export function setTabPins(sessionId: string, tabId: string, pins: MessagePin[]): void {
+	updateAiTab(sessionId, tabId, (t) => ({ ...t, pinnedMessages: pins }));
+	const session = getSessionById(sessionId);
+	const tab = session?.aiTabs.find((t) => t.id === tabId);
+	if (session && tab) {
+		persistTabPins(session, tab);
+		pinHostedTab(session, tabId, pins);
+	}
+	// The panel has nothing to show once the last pin goes.
+	if (pins.length === 0 && useUIStore.getState().messagePinsTabId === tabId) {
+		useUIStore.getState().setMessagePinsTabId(null);
+	}
+}
+
+/**
+ * Apply `change` to a tab's pins and write them (`setTabPins()`). Returns the
  * new pins, or null when the tab is gone or nothing changed.
  */
 function commitPins(
@@ -89,18 +109,7 @@ function commitPins(
 	const current = tab.pinnedMessages ?? [];
 	const next = change(current, tab);
 	if (next === current) return null;
-	updateAiTab(sessionId, tabId, (t) => {
-		if (next.length > 0) return { ...t, pinnedMessages: next };
-		const { pinnedMessages: _cleared, ...rest } = t;
-		return rest;
-	});
-	const updatedSession = getSessionById(sessionId);
-	const updatedTab = updatedSession?.aiTabs.find((t) => t.id === tabId);
-	if (updatedSession && updatedTab) persistTabPins(updatedSession, updatedTab);
-	// The panel has nothing to show once the last pin goes.
-	if (next.length === 0 && useUIStore.getState().messagePinsTabId === tabId) {
-		useUIStore.getState().setMessagePinsTabId(null);
-	}
+	setTabPins(sessionId, tabId, next);
 	return next;
 }
 

@@ -41,6 +41,7 @@ import {
 	hostTabKey,
 	hostedTargetOf,
 	reopenHostedClosedTab,
+	resumesOnHost,
 	type HostedTarget,
 } from './hostedTurns';
 import { reopenHostedClosedEntry } from './closedTabCommands';
@@ -667,11 +668,16 @@ export async function reopenClosedConversation(
 		return {
 			...created.session,
 			aiTabs: created.session.aiTabs.map((tab) =>
-				tab.id === created.tab.id && resumable.nativeSessionBinding
-					? updateProviderSlot(tab, s, s.toolType, {
-							nativeSessionBinding: resumable.nativeSessionBinding,
-						})
-					: tab
+				tab.id !== created.tab.id
+					? tab
+					: {
+							...(resumable.nativeSessionBinding
+								? updateProviderSlot(tab, s, s.toolType, {
+										nativeSessionBinding: resumable.nativeSessionBinding,
+									})
+								: tab),
+							...resumesOnHost(s),
+						}
 			),
 		};
 	});

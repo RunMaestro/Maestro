@@ -31,6 +31,7 @@ import {
 	MESSAGE_DELETE_RESULT,
 	parseMessageDeleteRequest,
 } from '../../messageDeletion';
+import { normalizeMessagePins } from '../../messagePins';
 import { parseSteeringCommandRequest } from '../../autoRunSteeringCommands';
 import type { TaskSelectionMode, ThinkingMode, UsageStats } from '../../types';
 import type {
@@ -59,11 +60,13 @@ import {
 	groupChatToWire,
 	queuedTurnsToWire,
 	withLiveTabState,
+	type RetryingTabsLookup,
 	type Frame,
 	type LiveTabsLookup,
 } from './server-frames';
 import { isHarnessControlMode } from '../providers/native-control';
 import { isCodexCyberAccessProgram } from '../../codexCyberAccess';
+import { AGENT_RUN_SETTINGS } from '../agents/run-settings';
 
 /** An agent record as a reply carries it: with its live tab state, when the host knows it. */
 type LiveAgent = (agent: AgentRecord) => AgentRecord;
@@ -136,6 +139,7 @@ export function agentPatchFromConfig(config: Record<string, unknown>): AgentPatc
 	take('codexTransport', 'codexTransport');
 	take('harnessControlMode', 'harnessControlMode');
 	take('sessionKind', 'sessionKind');
+	for (const key of AGENT_RUN_SETTINGS) take(key, key);
 	return patch as AgentPatch;
 }
 
@@ -154,6 +158,7 @@ export function tabPatchFromConfig(config: Record<string, unknown>): TabPatch {
 	take('enterToSend', 'enterToSend');
 	take('agentSessionId', 'agentSessionId');
 	take('pendingMergedContext', 'mergedContext');
+	take('pinnedMessages', 'pinnedMessages');
 	return patch as TabPatch;
 }
 
@@ -416,6 +421,9 @@ function importTabFromWire(entry: unknown): AgentImportTab | undefined {
 			? { name: tab.name as string | null }
 			: {}),
 		...(bool(tab.starred) !== undefined ? { starred: bool(tab.starred) } : {}),
+		...(Array.isArray(tab.pinnedMessages)
+			? { pinnedMessages: normalizeMessagePins(tab.pinnedMessages) }
+			: {}),
 		...(str(tab.agentSessionId) ? { agentSessionId: str(tab.agentSessionId) } : {}),
 		...(num(tab.createdAt) !== undefined ? { createdAt: num(tab.createdAt) } : {}),
 		...(bool(tab.saveToHistory) !== undefined ? { saveToHistory: bool(tab.saveToHistory) } : {}),
@@ -575,6 +583,8 @@ export type RequestHandler = (message: Request) => Promise<Frame | undefined>;
 export interface RequestHandlerOptions {
 	/** The runtime's live tab state, laid over every agent record a reply carries. */
 	liveTabs?: LiveTabsLookup;
+	/** The tabs whose failed turn the runtime retries, laid over them the same way. */
+	retryingTabs?: RetryingTabsLookup;
 }
 
 /** Answer the desktop bridge's typed messages with `client`. */
@@ -583,9 +593,9 @@ export function createRequestHandler(
 	options: RequestHandlerOptions = {}
 ): RequestHandler {
 	const sessionId = (message: Request): string => str(message.sessionId) ?? '';
-	const { liveTabs } = options;
+	const { liveTabs, retryingTabs } = options;
 	const live: LiveAgent = liveTabs
-		? (agent) => withLiveTabState(agent, liveTabs(agent.id))
+		? (agent) => withLiveTabState(agent, liveTabs(agent.id), retryingTabs?.(agent.id))
 		: (agent) => agent;
 
 	return async (message) => {

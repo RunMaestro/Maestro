@@ -361,7 +361,7 @@ export function startLiftedAgentSettingsSync(): () => void {
 	const syncPointer = async (
 		key: string,
 		session: Session,
-		{ peerId, hostKind }: MirroredPeer,
+		{ peerId, hostKind, takesRunSettings }: MirroredPeer,
 		host: AgentRecord,
 		remoteId?: string
 	): Promise<void> => {
@@ -379,6 +379,7 @@ export function startLiftedAgentSettingsSync(): () => void {
 				awaiting: echoes,
 				resolutions,
 				envUnknown: hostEnvUnknown(hostKind, host),
+				hostTakesRunSettings: takesRunSettings,
 				now,
 			});
 			reportConflicts(key, peerId, host, plan, remoteId);
@@ -434,6 +435,7 @@ export function startLiftedAgentSettingsSync(): () => void {
 				baseline: { values: edit.base, envKeys: edit.envKeys },
 				resolutions,
 				envUnknown,
+				hostTakesRunSettings: peer.takesRunSettings,
 				now: Date.now(),
 			});
 			reportConflicts(key, peer.peerId, host, plan, remoteId);

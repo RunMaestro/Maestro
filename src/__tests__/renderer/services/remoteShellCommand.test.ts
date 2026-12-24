@@ -97,12 +97,13 @@ describe('run', () => {
 	});
 
 	it('answers a run it already has instead of starting it twice (a lost first answer)', async () => {
-		const sent = { runId: 'named', originHost: 'laptop', env: { A: '1' } };
-		expect((await start(sent)).runId).toBe('named');
-		expect(await start(sent)).toMatchObject({ runId: 'named', status: 'running' });
-		expect(runCommand).toHaveBeenCalledExactlyOnceWith(
-			expect.objectContaining({ env: { A: '1' } })
-		);
+		const sent = { runId: 'named', originHost: 'laptop' };
+		// The second can come while the first is on its way, or for a card that landed in another tab.
+		const [first, second] = await Promise.all([start(sent), start(sent)]);
+		expect([first.runId, second.runId]).toEqual(['named', 'named']);
+		expect(await start({ ...sent, tabId: 't2' })).toMatchObject({ tabId: 't1', status: 'running' });
+		// Main adds the variables the sender sent, by this id.
+		expect(runCommand).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ runId: 'named' }));
 		expect(useSessionStore.getState().sessions[0].aiTabs[0].logs).toMatchObject([
 			{ id: 'named', sentFrom: 'laptop' },
 		]);

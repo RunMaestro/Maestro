@@ -16,7 +16,7 @@ The matrix in [[agent-ux-parity]] was written from a list of surfaces. This cens
 
 Line numbers are from that commit and will move.
 
-This file is the first reading and is kept as it was. The status of each row now lives in the matrix under "Census rows": 25 commits after this reading, the mode labels (class C) and B2.3 and B2.13 were already closed, and the rest were re-checked and folded in as open rows.
+This file is the first reading. Class A was brought up to date on 2026-12-23; classes B and C are kept as they were read. The status of each row now lives in the matrix under "Census rows": 25 commits after this reading, the mode labels (class C) and B2.3 and B2.13 were already closed, and the rest were re-checked and folded in as open rows.
 
 ## The rule, restated
 
@@ -34,29 +34,29 @@ There are only three ways. Each has one grep that finds every case.
 
 ## Class A: turns that do not reach the host
 
-Main refuses a local spawn for a hosted record in one place only: `process:spawn` (`src/main/ipc/handlers/process.ts:278`), and only when the process id starts with the agent id (`liftedOwnerOfProcess`, `lift-pointer.ts`). A path that spawns another way, or with another id, is not refused: it runs from this machine.
+Main refuses a local launch for a hosted record in two places. `process:spawn` (`src/main/ipc/handlers/process.ts:437`) refuses a process id that starts with the agent id (`liftedOwnerOfProcess`, `lift-pointer.ts`), unless it names an allowed helper. Every launch that does not go through `process:spawn` names its agent and its feature to `checkHostedAgentLaunch()` (`src/main/utils/hosted-launch-guard.ts`), which refuses a feature that `HOSTED_STATELESS_HELPERS` or `HOSTED_SSH_RUNS` (`src/shared/maestro-lib/agents/hosted-launch.ts`) does not list.
 
-### A1. Not in the matrix, no hosted check on the path
+### A1. Not in the matrix when it was read
 
-| #     | Feature                                       | Entry point                                              | What a hosted agent gets today                                                                                           |
-| ----- | --------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| A1.1  | Goal-Driven Auto Run                          | `useBatchProcessor.ts:353` → `useGoalRunner.ts`          | Raw spawn refusal. The Auto Run guard (`useBatchRunner.ts:239`) is on the document branch only.                          |
-| A1.2  | Send to Agent into an existing agent          | `useMergeTransferHandlers.ts:413`, `:686`                | Raw spawn refusal after a local "From:" tab was made.                                                                    |
-| A1.3  | Queue drain of an item queued here            | `agentStore.ts:800`, `:895`, `:1010`                     | Raw spawn refusal. Host-queued items are skipped; items queued here (Send to Agent, Quick Chat, remote enqueue) are not. |
-| A1.4  | Send from a web or phone client               | `useRemoteHandlers.ts:751`                               | Raw spawn refusal. No check in main's web-server path.                                                                   |
-| A1.5  | Quick Chat                                    | `quickChatEngine.ts:972`, `quickChatRouter.ts:191`       | The routing call runs from here, then the turn is refused.                                                               |
-| A1.6  | Cue AI chat (YAML editor assistant)           | `useCueAiChat.ts:202`                                    | "Failed to start agent."                                                                                                 |
-| A1.7  | `@mention` consult of a hosted agent          | `crossAgentMentions.ts:231` → `consult-runner.ts:109`    | Runs from this machine (`cross-agent-` id, direct `processManager.spawn`).                                               |
-| A1.8  | Cue prompt subscription on a hosted agent     | `cue-run-router.ts:437` → `cue-executor.ts:260`          | Runs on the host (`agent-run`, `src/main/utils/hosted-agent-turn.ts`).                                                   |
-| A1.9  | Group chat participant that is a hosted agent | `router.ts:1238`, `:1740` → `spawnGroupChatAgent.ts:287` | Runs on the host (`agent-run`, `src/main/utils/hosted-agent-turn.ts`).                                                   |
-| A1.10 | Inline wizard from the Auto Run panel button  | `useWizardHandlers.ts:1091`                              | Its tab is a host tab, and its turns run on the host (`agent-run`, `src/renderer/services/hostedUnattendedTurn.ts`).     |
-| A1.11 | Rename Tab, "Auto" button                     | `useSessionLifecycle.ts:464` → `tabNaming.ts:750`        | Runs from this machine, then pushes the name to the host.                                                                |
-| A1.12 | AI command suggestion (command mode)          | `useInputProcessing.ts:509` → `aiCommand.ts`             | Runs from this machine. It runs before the hosted check at `:559`.                                                       |
-| A1.13 | Pianola watchers                              | `pianola-supervisor.ts:292`                              | Not determined.                                                                                                          |
+| #     | Feature                                       | Entry point                                              | What a hosted agent gets today                                                                                                                                                       |
+| ----- | --------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| A1.1  | Goal-Driven Auto Run                          | `useBatchProcessor.ts:353` → `useGoalRunner.ts`          | Runs on the host (`startHostedAutoRun()`, the `goal-run` peer action).                                                                                                               |
+| A1.2  | Send to Agent into an existing agent          | `useMergeTransferHandlers.ts:413`, `:686`                | The "From:" tab opens on the host, and its first turn runs there (`startHostedConversation()`).                                                                                      |
+| A1.3  | Queue drain of an item queued here            | `agentStore.ts:800`, `:895`, `:1010`                     | The item goes to the host (`handQueuedItemToHost()`, `sendTakenItemToHost()`). One the host refuses comes back held.                                                                 |
+| A1.4  | Send from a web or phone client               | `useRemoteHandlers.ts:751`                               | Goes to the host as typed (`sendHostedTurn()`), and the receipt is the host's.                                                                                                       |
+| A1.5  | Quick Chat                                    | `quickChatEngine.ts:972`, `quickChatRouter.ts:191`       | The turn runs on the host. The routing call runs here by design: one cheap answer with no tools (`quick-chat-route`, an allowed helper).                                             |
+| A1.6  | Cue AI chat (YAML editor assistant)           | `useCueAiChat.ts:202`                                    | Works. It is an allowed helper (`cue-assist`) and runs from here over the record's SSH remote.                                                                                       |
+| A1.7  | `@mention` consult of a hosted agent          | `crossAgentMentions.ts:231` → `consult-runner.ts:109`    | Runs on the host (the `consult` peer action). A Pianola-managed consult still starts here (`managed-consult` in `HOSTED_SSH_RUNS`), because the native queue that admits it is here. |
+| A1.8  | Cue prompt subscription on a hosted agent     | `cue-run-router.ts:437` → `cue-executor.ts:260`          | Runs on the host (`agent-run`, `src/main/utils/hosted-agent-turn.ts`).                                                                                                               |
+| A1.9  | Group chat participant that is a hosted agent | `router.ts:1238`, `:1740` → `spawnGroupChatAgent.ts:287` | Runs on the host (`agent-run`, `src/main/utils/hosted-agent-turn.ts`).                                                                                                               |
+| A1.10 | Inline wizard from the Auto Run panel button  | `useWizardHandlers.ts:1091`                              | Its tab is a host tab, and its turns run on the host (`agent-run`, `src/renderer/services/hostedUnattendedTurn.ts`).                                                                 |
+| A1.11 | Rename Tab, "Auto" button                     | `useSessionLifecycle.ts:464` → `tabNaming.ts:750`        | An allowed helper (`tab-naming`): runs from here, then the name goes to the host.                                                                                                    |
+| A1.12 | AI command suggestion (command mode)          | `useInputProcessing.ts:509` → `aiCommand.ts`             | An allowed helper (`ai-command`): runs from here and writes nothing into the agent.                                                                                                  |
+| A1.13 | Pianola watchers                              | `pianola-supervisor.ts:292`                              | A dispatch that Pianola manages is refused for a hosted agent: its admission stays on this machine (`useRemoteHandlers.ts`), and `process:spawn` refuses the turn.                   |
 
-### A2. In the matrix, refused with a toast
+### A2. In the matrix, once refused with a toast
 
-Fork, Merge context, Session recovery, Summarize & Continue, Auto Run (document mode), `/wizard` and the inline wizard from the composer.
+All of these run on the host now. Fork, Merge context, Session recovery, Summarize & Continue, Auto Run (document mode), `/wizard` and the inline wizard from the composer.
 
 ### A3. Decision needed for one-shot calls
 

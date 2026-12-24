@@ -43,6 +43,7 @@ import {
 	checkAgentImportInput,
 	MAX_AGENT_NAME_LENGTH,
 } from '../agents/rules';
+import { AGENT_RUN_SETTINGS_UNSUPPORTED, runSettingsIn } from '../agents/run-settings';
 import { createEventBus } from './event-bus';
 import { getAgentDisplayName } from '../../agentMetadata';
 import {
@@ -401,6 +402,7 @@ function importTabWireFields(tab: AgentImportTab): Record<string, unknown> {
 	const optional: Array<[string, unknown]> = [
 		['name', tab.name],
 		['starred', tab.starred],
+		['pinnedMessages', tab.pinnedMessages],
 		['agentSessionId', tab.agentSessionId],
 		['createdAt', tab.createdAt],
 		['saveToHistory', tab.saveToHistory],
@@ -2089,6 +2091,14 @@ class WsMaestroClient implements MaestroClient {
 		if (patch.autoRunFolderPath !== undefined && !patch.autoRunFolderPath.trim()) {
 			return this.fail(method, 'invalid', 'The Auto Run folder cannot be empty.');
 		}
+		if (runSettingsIn(patch).length > 0) {
+			// An older host drops these and answers that it applied them.
+			const capabilities = await this.hostCapabilities(method);
+			if (!capabilities.ok) return capabilities;
+			if (!capabilities.value.includes('agent-run-settings')) {
+				return this.fail(method, 'unsupported', AGENT_RUN_SETTINGS_UNSUPPORTED);
+			}
+		}
 
 		const applied: AgentPatchField[] = [];
 		const config = buildAgentConfigPatch(patch);
@@ -2365,6 +2375,14 @@ class WsMaestroClient implements MaestroClient {
 	): Promise<ClientResult<void>> {
 		const tabPatch = buildTabConfigPatch(patch);
 		if (Object.keys(tabPatch).length === 0) return ok(undefined);
+		if (patch.pinnedMessages !== undefined) {
+			// An older host drops the field, or refuses the patch as empty: said here in one code.
+			const capabilities = await this.hostCapabilities('tabs.update');
+			if (!capabilities.ok) return capabilities;
+			if (!capabilities.value.includes('message-pins')) {
+				return this.fail('tabs.update', 'unsupported', 'This host does not keep pinned messages.');
+			}
+		}
 
 		return this.sendCheckedVoid(
 			'tabs.update',
@@ -2830,15 +2848,18 @@ class WsMaestroClient implements MaestroClient {
 		agentId: string,
 		options: HistoryListOptions = {}
 	): Promise<ClientResult<HistoryEntry[]>> {
+		const wait = options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {};
 		if (this.desktopHost()) {
 			// The project folder lets the host merge the shared History other Maestros wrote there,
 			// as the desktop's own History panel does for a local agent.
 			const agent = this.mirror.getAgent(agentId);
 			const projectPath = agent?.projectRoot || agent?.cwd || undefined;
-			const read = await this.invoke<unknown>('history.list', 'history:getAll', [
-				projectPath,
-				agentId,
-			]);
+			const read = await this.invoke<unknown>(
+				'history.list',
+				'history:getAll',
+				[projectPath, agentId],
+				wait
+			);
 			if (!read.ok) return read;
 			const entries = historyEntriesFrom(read.value);
 			return ok(options.limit !== undefined ? entries.slice(0, options.limit) : entries);
@@ -2851,7 +2872,8 @@ class WsMaestroClient implements MaestroClient {
 				...(options.limit !== undefined ? { limit: options.limit } : {}),
 			},
 			'get_history_result',
-			(reply) => ok(historyEntriesFrom(reply.entries))
+			(reply) => ok(historyEntriesFrom(reply.entries)),
+			wait
 		);
 	}
 
@@ -3347,7 +3369,7 @@ class WsMaestroClient implements MaestroClient {
 			}
 		}
 		const timeoutMs = input.agentRun
-			? clampAgentRunTimeout(input.timeoutMs)
+			? clampAgentRunTimeout(input.timeoutMs, input.agentRun.shell !== undefined)
 			: Math.min(
 					Math.max(input.timeoutMs ?? DEFAULT_CONSULT_TIMEOUT_MS, MIN_CONSULT_TIMEOUT_MS),
 					MAX_CONSULT_TIMEOUT_MS

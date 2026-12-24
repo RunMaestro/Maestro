@@ -305,6 +305,12 @@ maestro-cli shell stop <agent-id> <run-id>
 
 `dispatch --shell` returns as soon as the card exists, so it does not wait for the command. The reply adds two fields to the usual ones: `runId`, which names the run for `shell read` and `shell stop`, and `cwd`, where it runs.
 
+A failure carries `runId` too, except when the options or the agent were wrong. If the answer was lost on the way (a timeout, a dropped connection), the command may have started. Retry with that id, and a command that did start is answered instead of run a second time:
+
+```bash
+maestro-cli dispatch <agent-id> --shell --run-id <run-id> "npm test"
+```
+
 - **It runs now**, even while the agent is mid-turn. There is no turn to queue behind or be called back about, so `--new-tab`, `--force`, `--queue`, and the `--notify-on-complete` family are refused with `INVALID_OPTIONS`.
 - **Your view and scroll position stay put** unless you pass `--focus`.
 - **Typing `!` in the message does not do this.** `dispatch <agent-id> "!ls"` sends the text `!ls` to the agent.
@@ -428,6 +434,8 @@ maestro-cli list sessions <agent-id> -l 50 -k 0 -s "refactor" --json
 | `-k, --skip <count>`     | Number of sessions to skip (for pagination)        | 0       |
 | `-s, --search <keyword>` | Filter by keyword in session name or first message | -       |
 | `--json`                 | Output as JSON                                     | -       |
+
+For a [hosted agent](./federation) the sessions are the open tabs on its host. When the host does not answer, the ones this computer has are listed with a warning. JSON then has `hostedOn` (the peer), `source` (`host` or `local`), and `hostError`.
 
 JSON output includes full session metadata:
 
@@ -1207,7 +1215,8 @@ maestro-cli list agents --hidden-only    # only agents in a hidden group
 maestro-cli list agents --peer build-box
 maestro-cli list agents --all-peers --json
 
-# Show agent details (history, usage stats, cost)
+# Show agent details (history, usage stats, cost). For a hosted agent these come from its
+# host; `historySource` is `local`, with `hostError`, when the host did not answer
 maestro-cli show agent <agent-id>
 
 # List all playbooks (or filter by agent)
@@ -2701,7 +2710,7 @@ The host is the only record of its agents: Maestro reads them fresh every time a
 These verbs take a `peer:agent` target (an agent ID, ID prefix, or name after the first colon) and act on the host's agent. Each prints what it prints for a local agent, plus a `peer` field in its JSON:
 
 ```bash
-maestro-cli show agent build-box:docs --json        # the host's record and its tabs; stats is null
+maestro-cli show agent build-box:docs --json        # the host's record, its tabs, stats, and recent history
 maestro-cli send build-box:docs "Summarize the open PRs"
 maestro-cli send build-box:docs "Plan the refactor" --model sonnet --read-only   # your choices, this turn only
 maestro-cli update-agent build-box:docs --model opus --nudge "Run the tests first"  # every conductor sees it
@@ -2722,7 +2731,7 @@ maestro-cli queue remove <item-id> --agent build-box:docs
 | `ask`                                                                                                                                  | Sends the same consult to the host. `--from` names the asker there. `--with-context` forwards a local transcript the host cannot read, so it is refused.                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `dispatch`                                                                                                                             | Sends the same message as a local dispatch to the host. `--notify-on-complete`, the `--callback-*` flags and `--routing` are refused, because they name local agents. A lost acknowledgement is `DISPATCH_UNKNOWN`. Reconciliation by dispatch IDs requires durable admission. A hosted agent of this machine, named by its own ID or name rather than `peer:agent`, goes through the desktop app instead, as a local agent does, so `--notify-on-complete` and `--routing` work for it; only while the desktop is not running does it go to the host, where they are refused.        |
 | `interrupt`                                                                                                                            | Stops every busy tab of the agent on the host, or the one `--tab` names.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `update-agent`                                                                                                                         | Changes the agent's shared settings on the host, which every conductor then sees: `--model`, `--effort`, `--nudge`, `--new-session-message`, `--custom-path`, `--custom-args`, `--env` / `--clear-env`, `--context-window`, `--token-source`, `--codex-transport`, `--control-mode`, `--bookmark`, `--provider` (a switch, on its own), and `--cwd` (an absolute path on the host). `--group`, the `--ssh-*` flags, `--maestro-p-path`, and provider conversion are refused.                                                                                                          |
+| `update-agent`                                                                                                                         | Changes the agent's shared settings on the host, which every conductor then sees: `--model`, `--effort`, `--nudge`, `--new-session-message`, `--custom-path`, `--custom-args`, `--env` / `--clear-env`, `--context-window`, `--token-source`, `--codex-transport`, `--control-mode`, `--cyber-access-program` (Codex, a host on this version or newer), `--bookmark`, `--provider` (a switch, on its own), and `--cwd` (an absolute path on the host). `--group`, the `--ssh-*` flags, `--maestro-p-path`, and provider conversion are refused.                                       |
 | `tab new`, `tab rename`, `tab star`, `tab unstar`                                                                                      | With `--agent <peer:agent>`, open, rename, star or unstar a tab of the host's agent. `<tab-id>` is an ID, a unique prefix, or `active`, matched against the host's tabs. `tab new --prompt` is refused: open the tab, then `send`, or use `dispatch`. `tab delete-message <tab-id> <message-id> --agent <peer:agent>` deletes a message you sent and its reply on the host, for every conductor; a headless host refuses it for any provider but Claude Code.                                                                                                                         |
 | `queue list`, `queue remove`, `queue hold`, `queue resume`, `queue merge`, `queue steer`, `queue edit`, `queue move`, `queue send-now` | With `--agent <peer:agent>`, read or change the messages waiting in the host's queue for that agent. `queue list` prints the local shape plus `peer`, with `sessionId` set to the `peer:agent` target. A message that already started is `ITEM_NOT_FOUND`, a merge with nothing above it is `NOT_MERGEABLE`, and a steer reports the host's outcome with the local codes, as they are locally. A headless host steers a Claude Code turn that runs through maestro-p and a Codex turn on `codex app-server`; it refuses any other turn with the reason, and the message stays queued. |
 
@@ -3218,6 +3227,8 @@ maestro-cli director-notes history -f markdown -d 1
 maestro-cli director-notes synopsis -d 1
 maestro-cli director-notes synopsis --json
 ```
+
+The history includes what each [hosted agent](./federation) recorded on its host. A host that does not answer is named on stderr, or in `unreadHosts` with `--json`, and only the entries recorded on this computer are listed for its agents.
 
 | Subcommand | Flag                  | Description                                                                                   |
 | ---------- | --------------------- | --------------------------------------------------------------------------------------------- |

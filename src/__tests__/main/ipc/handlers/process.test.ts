@@ -68,6 +68,7 @@ import {
  */
 
 import { trackHeadlessAgentActivity } from '../../../../main/utils/headless-agent-activity';
+import { holdShellRunEnv } from '../../../../main/utils/shell-run-env';
 import * as os from 'os';
 import * as fsp from 'fs/promises';
 import { observePathRemote, type RemoteGrokLaunchIdentity } from '../../../../main/utils/remote-fs';
@@ -3319,6 +3320,20 @@ describe('process IPC handlers', () => {
 
 			expect(mockProcessManager.runCommand).toHaveBeenCalledWith(...expectedArgs);
 			expect(result).toEqual(resolved);
+		});
+
+		it("adds the variables another computer sent for this run, over this computer's own", async () => {
+			setSettings({ shellEnvVars: { A: 'settings', B: 'settings' } });
+			mockProcessManager.runCommand.mockResolvedValue({ exitCode: 0 });
+			holdShellRunEnv('r1', { B: 'sender' });
+			const payload = { sessionId: 'session-1', command: 'env', cwd: '/test' };
+			for (const runId of ['r1', 'r2']) {
+				await handlers.get('process:runCommand')!({} as any, { ...payload, runId });
+			}
+			expect(mockProcessManager.runCommand.mock.calls.map((call) => call[4])).toEqual([
+				{ A: 'settings', B: 'sender' },
+				{ A: 'settings', B: 'settings' },
+			]);
 		});
 	});
 

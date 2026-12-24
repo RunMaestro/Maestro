@@ -33,6 +33,8 @@ import * as path from 'path';
 import {
 	HISTORY_JSONL_EXT,
 	HISTORY_LEGACY_JSON_EXT,
+	missingHistoryEntries,
+	parseHistoryJsonl,
 	sanitizeSessionId,
 	serializeHistoryEntryLine,
 } from '../../history';
@@ -94,6 +96,15 @@ export interface HistoryWriter {
 	drain(): Promise<void>;
 }
 
+/** The writer of a machine an agent comes home to. */
+export interface HistoryImporter {
+	/**
+	 * Append the entries of `entries` that `agentId`'s History has no id of, in one write: the
+	 * History a hosted agent brings home. `onAppended` is not called: nothing new happened.
+	 */
+	appendMissing(agentId: string, entries: readonly HistoryEntry[]): Promise<HistoryAppendResult>;
+}
+
 async function exists(file: string): Promise<boolean> {
 	try {
 		await fsp.access(file);
@@ -127,7 +138,9 @@ function isEntryWithId(value: unknown, entryId: string): value is HistoryEntry {
 	);
 }
 
-export function createHistoryWriter(options: HistoryWriterOptions): HistoryWriter {
+export function createHistoryWriter(
+	options: HistoryWriterOptions
+): HistoryWriter & HistoryImporter {
 	const queue = createKeyedWriteQueue();
 
 	function agentFiles(agentId: string): { file: string; legacy: string } {
@@ -196,7 +209,10 @@ export function createHistoryWriter(options: HistoryWriterOptions): HistoryWrite
 		}
 	}
 
-	async function appendNow(agentId: string, entry: HistoryEntry): Promise<HistoryAppendResult> {
+	async function appendNow(
+		agentId: string,
+		select: (file: string, exists: boolean) => readonly HistoryEntry[] | Promise<HistoryEntry[]>
+	): Promise<HistoryAppendResult> {
 		const verdict = options.fence?.();
 		if (verdict && !verdict.ok) return { ok: false, reason: 'fenced', message: verdict.reason };
 
@@ -211,10 +227,12 @@ export function createHistoryWriter(options: HistoryWriterOptions): HistoryWrite
 					message: `${path.basename(legacy)} has not been migrated to JSONL yet; open the desktop once so it can, then new entries will be recorded.`,
 				};
 			}
+			const entries = await select(file, hasJsonl);
+			if (entries.length === 0) return { ok: true, file };
 			const prefix = hasJsonl && !(await endsCleanly(file)) ? '\n' : '';
 			// O_APPEND: the kernel seeks to EOF as part of the write, so another process
 			// appending at the same moment cannot overwrite these bytes.
-			await fsp.appendFile(file, prefix + serializeHistoryEntryLine(entry), 'utf-8');
+			await fsp.appendFile(file, prefix + entries.map(serializeHistoryEntryLine).join(''), 'utf-8');
 			return { ok: true, file };
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
@@ -226,7 +244,7 @@ export function createHistoryWriter(options: HistoryWriterOptions): HistoryWrite
 	return {
 		append: (agentId, entry) =>
 			queue.enqueue(agentId, async () => {
-				const result = await appendNow(agentId, entry);
+				const result = await appendNow(agentId, () => [entry]);
 				if (result.ok && options.onAppended) {
 					try {
 						options.onAppended(agentId, entry);
@@ -237,6 +255,13 @@ export function createHistoryWriter(options: HistoryWriterOptions): HistoryWrite
 				}
 				return result;
 			}),
+		appendMissing: (agentId, entries) =>
+			queue.enqueue(agentId, () =>
+				appendNow(agentId, async (file, exists) => {
+					const raw = exists ? await fsp.readFile(file, 'utf-8') : '';
+					return missingHistoryEntries(parseHistoryJsonl(stripJsonBom(raw)).entries, entries);
+				})
+			),
 		remove: (agentId, entryId) =>
 			queue.enqueue(agentId, () => rewriteNow(agentId, entryId, () => null)),
 		update: (agentId, entryId, updates) =>

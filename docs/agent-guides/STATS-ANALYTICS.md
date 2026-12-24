@@ -634,6 +634,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Where a dashboard time range starts:** `getTimeRangeStart()` in `src/shared/statsTimeRange.ts` (re-exported from `src/main/stats/utils.ts`)
 - **Agent busy time and concurrency per ISO week:** `summarizeAgentActivityWeeks()` in `src/shared/agentActivityWeeks.ts`, fed by `getAgentActivityWeeks()` in `src/main/stats/usage-dashboard-reads.ts`
 - **Counting a delegation action:** `recordActivityCounter()` in `src/main/stats/record-activity.ts`, over `ACTIVITY_COUNTERS` in `src/shared/activityCounters.ts`
+- **Recording a finished turn as a query (one row of `query_events`):** `recordQueryEvent()` in `src/main/stats/record-query.ts`
 - **Token usage of projects on another computer:** `projectTokenUsage()`, `collectProjectBreakdowns()` in `src/main/stats/token-usage/project-breakdowns.ts`; `collectRemoteBreakdowns()` in `src/main/stats/token-usage/remote-breakdowns.ts`; wire in `src/shared/projectTokenUsage.ts`
 - **Lifetime usage totals (About's Global Statistics, `stats-lifetime`):** `getLifetimeUsage()` in `src/main/stats/lifetime-usage/lifetime-usage-service.ts`, `summarizeLifetimeUsage()` in `src/main/stats/lifetime-usage/lifetime-summary.ts`, `loadFirstUsedMs()` in `src/main/stats/lifetime-usage/first-used.ts`
 - **Leaderboard standing (About's standing strip, `leaderboard-standing`):** `readLeaderboardStanding()` in `src/main/leaderboard/standing.ts`; `locateLeaderboardStanding()`, `leaderboardStandingWindow()` in `src/shared/leaderboardStanding.ts`

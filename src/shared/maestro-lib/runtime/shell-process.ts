@@ -16,7 +16,12 @@ import { liftedSendRefusal } from '../agents/lift-pointer';
 import { sshRecordOf } from '../agents/rules';
 import type { AgentRunShell } from '../client/agent-run';
 import type { ClientResult, ConsultAnswer } from '../client/types';
-import { BACKGROUND_STOP_GRACE_MS, stopProcess } from '../control/termination';
+import { killQuiet } from '../control/process-tree';
+import {
+	BACKGROUND_STOP_GRACE_MS,
+	markProcessGroupLeader,
+	stopProcess,
+} from '../control/termination';
 import { unusableCwdReason } from '../launch/cwd';
 import { buildPtyTerminalEnv, filterServerProcessEnv, isServerModeActive } from '../launch/env';
 import type { AgentRecord } from '../store/records';
@@ -84,32 +89,57 @@ function shellInvocation(options: ShellProcessOptions): {
 
 export function startShellProcess(options: ShellProcessOptions): ShellProcess {
 	const { file, args, shell } = shellInvocation(options);
+	// Its own process group, so what it leaves in the background can be ended after it has exited.
+	const leadsGroup = !isWindows();
 	const child = spawn(file, args, {
 		cwd: options.cwd,
 		env: shellProcessEnv(options),
 		stdio: ['ignore', 'pipe', 'pipe'],
 		windowsHide: true,
+		...(leadsGroup ? { detached: true } : {}),
 		...(shell ? { shell } : {}),
 	});
+	if (leadsGroup && child.pid) markProcessGroupLeader(child);
 	for (const stream of ['stdout', 'stderr'] as const) {
 		child[stream]?.setEncoding('utf8');
 		child[stream]?.on('data', (text: string) => options.onOutput(text, stream));
 	}
 
 	let stopping = false;
+	let exited: ShellProcessEnd | undefined;
+	let settle: (end: ShellProcessEnd) => void = () => {};
 	const done = new Promise<ShellProcessEnd>((resolve) => {
+		settle = resolve;
 		child.on('error', (error) => {
 			// A signal that could not be sent is an `error` too; only a failed start has no pid.
 			if (child.pid === undefined) resolve({ exitCode: null, error: error.message });
 		});
 		child.once('exit', (exitCode) => {
-			// Something it started may hold its pipes open; a stopped run does not wait for that.
-			if (stopping) setTimeout(() => resolve({ exitCode }), CLOSE_AFTER_STOP_MS).unref();
+			exited = { exitCode };
+			if (stopping) settleWithoutClose(exited);
 		});
 		child.once('close', (exitCode) => resolve({ exitCode }));
 	});
+	/** Something it started may hold its pipes open; a stopped run does not wait for that. */
+	function settleWithoutClose(end: ShellProcessEnd): void {
+		setTimeout(() => {
+			settle(end);
+			child.stdout?.destroy();
+			child.stderr?.destroy();
+		}, CLOSE_AFTER_STOP_MS).unref();
+	}
 	const stop = (from: 'terminate' | 'kill', immediate = false): void => {
+		const first = !stopping;
 		stopping = true;
+		if (exited) {
+			// The shell is gone and what it left in the background (`server &`) keeps the run open.
+			// `stopProcess()` leaves a child that ended before the stop alone, so end its group here.
+			// Windows has no group to signal: there the run ends and the leftover goes on.
+			if (!first) return;
+			if (leadsGroup && child.pid) killQuiet(-child.pid, 'SIGKILL');
+			settleWithoutClose(exited);
+			return;
+		}
 		stopProcess(
 			{ child },
 			{ from, graceMs: BACKGROUND_STOP_GRACE_MS, immediate, label: 'shell command' }

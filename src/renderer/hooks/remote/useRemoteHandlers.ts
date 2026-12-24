@@ -60,6 +60,7 @@ import {
 import { noteDirectDispatch } from '../../stores/retryStore';
 import { requestTabAutoNameForMessage } from '../../services/tabAutoNaming';
 import { hostedTargetOf, sendHostedTurn } from '../../services/hostedTurns';
+import { dispatchShellCommand } from '../../services/shellCommand';
 import {
 	runMaestroBuiltinCommand,
 	runsOutsideComposer,
@@ -308,6 +309,23 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			}
 			// Handle terminal mode commands
 			if (effectiveInputMode === 'terminal') {
+				// A hosted agent's folder is on its host, so the command runs there, as the chat's
+				// `!command` does. Its card is where the output goes: this path has no other view of it.
+				if (hostedTargetOf(session)) {
+					const tab = requestedTabId
+						? session.aiTabs?.find((t) => t.id === requestedTabId)
+						: getActiveTab(session);
+					if (!tab) {
+						reportDelivery(
+							false,
+							requestedTabId ? `tab-not-found:${requestedTabId}` : 'no-target-tab'
+						);
+						return;
+					}
+					void dispatchShellCommand({ session, tabId: tab.id, command, reveal: false });
+					reportDelivery(true);
+					return;
+				}
 				logger.info('[Remote] Terminal mode - using runCommand for clean output');
 
 				// Add user message to shell logs and set state to busy

@@ -85,9 +85,10 @@ export function isAgentRunAskerKey(askerKey: string): boolean {
 	return askerKey.slice(askerKey.lastIndexOf('/') + 1).startsWith(AGENT_RUN_KEY_PREFIX);
 }
 
-export function clampAgentRunTimeout(timeoutMs: number | undefined): number {
+/** A shell command keeps a limit under `MIN_AGENT_RUN_TIMEOUT_MS`: no provider has to start first. */
+export function clampAgentRunTimeout(timeoutMs: number | undefined, isShell = false): number {
 	return Math.min(
-		Math.max(timeoutMs ?? MAX_AGENT_RUN_TIMEOUT_MS, MIN_AGENT_RUN_TIMEOUT_MS),
+		Math.max(timeoutMs ?? MAX_AGENT_RUN_TIMEOUT_MS, isShell ? 1 : MIN_AGENT_RUN_TIMEOUT_MS),
 		MAX_AGENT_RUN_TIMEOUT_MS
 	);
 }

@@ -3,6 +3,7 @@ import type {
 	GroupChatWorkflowRun,
 } from '../../group-chat-workflow-types';
 import type { ChatShellCommandRequest, ChatShellRun } from '../../chatShellCommands';
+import type { AdditionalDirectory } from '../../types';
 import type { ClosedTabSummary, ClosedTabTarget } from '../../closedTabCommands';
 import type { PianolaDispatchReceipt } from '../../pianola/pianola-dispatch';
 /**
@@ -33,6 +34,7 @@ import type {
 import type { CodexTransport } from '../../codexTransport';
 import type { QueueSteerResult } from '../../chatSteering';
 import type { GroupChatSteerResult } from '../../groupChatSteering';
+import type { MessagePin } from '../../messagePins';
 import type { SteeringCommandInput, SteeringCommandResult } from '../../autoRunSteeringCommands';
 import type { ProjectTokenUsage, ProjectTokenUsageProject } from '../../projectTokenUsage';
 import type { HarnessControlMode } from '../providers/native-control';
@@ -256,6 +258,7 @@ export interface AgentImportTab {
 	id: string;
 	name?: string | null;
 	starred?: boolean;
+	pinnedMessages?: MessagePin[];
 	/**
 	 * The provider session id. The SAME id on the host, so the next turn resumes the conversation
 	 * from the provider's own session files, which already sit on the host.
@@ -370,6 +373,20 @@ export interface AgentPatch {
 	harnessControlMode?: HarnessControlMode | null;
 	/** Studio Left Bar kind. `'agent'` and `null` are stored as unset (default long-lasting agent). */
 	sessionKind?: 'agent' | 'conversation' | null;
+	/**
+	 * The run settings (`AGENT_RUN_SETTINGS`): a host without `agent-run-settings` in its
+	 * capabilities is not asked, the update answers `unsupported`. A directory the host does not
+	 * have is kept and left out of its launches.
+	 */
+	additionalDirectories?: AdditionalDirectory[] | null;
+	/** Agent Resilience: retry on 529 and outages. Unset means on. */
+	retryOnAvailabilityErrors?: boolean | null;
+	/** Agent Resilience: retry when the quota comes back. Unset means on. */
+	retryOnTokenExhaustion?: boolean | null;
+	/** Codex only: spend a saved limit reset when the quota runs out. A desktop host does it. */
+	codexAutoResetOnExhaustion?: boolean | null;
+	/** Codex only: the agent's own program. A tab's choice is `TabPatch.cyberAccessProgram`. */
+	cyberAccessProgram?: CodexCyberAccessProgram | null;
 }
 
 /** A setting of the agent. `envKeep` is not one: it says how `env` is written. */
@@ -454,6 +471,11 @@ export interface TabPatch {
 	 * prompt and clears it, as a local send does, so the transcript shows only the typed message.
 	 */
 	mergedContext?: string;
+	/**
+	 * The tab's pinned messages, the whole list; empty when the last one goes. A host without
+	 * `message-pins` in its capabilities is not asked: the update answers `unsupported`.
+	 */
+	pinnedMessages?: MessagePin[];
 }
 
 export interface TranscriptOptions {
@@ -628,29 +650,41 @@ export type TurnAgentText = Pick<TurnInput, 'agentContext' | 'agentNotes'>;
  * - `turn-agent-text`: it puts a turn's `agentContext` and `agentNotes` into the prompt.
  * - `import-held`: an imported agent's held queued message (`AgentImportQueuedMessage.held`)
  *   waits paused there; a host without it runs that message at once (R57).
+ * - `import-durable`: an `ok` to an import means the agent is in the host's sessions file. A desktop
+ *   host without it answered from memory, and a restart there could lose the agent. A headless host
+ *   has always written first.
  * - `agent-run`: it runs one unattended turn for another machine (`ConsultAskInput.agentRun`); a
  *   host without it would answer a read-only consult instead.
  * - `agent-run-images`: that turn can carry images (`AgentRunRequest.images`); a host without it
  *   would drop them.
  * - `shell-command`: it runs a shell command for a hosted agent (`TabsApi.shellCommand`, and an
  *   agent run's `shell`); a host without it would give a Cue command to the agent as a prompt.
+ * - `agent-run-settings`: it stores the settings in `AGENT_RUN_SETTINGS` (additional directories,
+ *   Agent Resilience, two Codex choices); a host without it drops them and still answers that they
+ *   were applied.
  */
 export type HostCapability =
 	| 'turn-agent-text'
 	| 'import-held'
+	| 'import-durable'
 	| 'scoped-tab-reopen'
 	| 'agent-run'
 	| 'agent-run-images'
-	| 'shell-command';
+	| 'shell-command'
+	| 'message-pins'
+	| 'agent-run-settings';
 
 /** Every capability a host of this build has: both host kinds answer `host_capabilities` with it. */
 export const HOST_CAPABILITIES: readonly HostCapability[] = [
 	'turn-agent-text',
 	'import-held',
+	'import-durable',
 	'scoped-tab-reopen',
 	'agent-run',
 	'agent-run-images',
 	'shell-command',
+	'message-pins',
+	'agent-run-settings',
 ];
 
 /** The capabilities a host's `host_capabilities_result` names; anything this build does not know goes. */
@@ -712,8 +746,8 @@ export type TurnSendReceipt =
 	 */
 	| { status: 'answered' }
 	/**
-	 * The send named a message whose turn ended on an error the host retries itself (a desktop
-	 * host's Agent Resilience holds it, `TurnInput.entryId`): the host's own retry sends it, so
+	 * The send named a message whose turn ended on an error the host retries itself (its
+	 * Agent Resilience holds it, `TurnInput.entryId`): the host's own retry sends it, so
 	 * nothing ran now and the sender keeps no copy of its own. An older host never says it.
 	 */
 	| { status: 'retrying' }
@@ -1219,6 +1253,8 @@ export interface SettingsChange {
 export interface HistoryListOptions {
 	/** The newest this many entries. Default: the agent's whole History. */
 	limit?: number;
+	/** How long to wait for the host. Default: the client's own wait. */
+	timeoutMs?: number;
 }
 
 export interface HistoryApi {

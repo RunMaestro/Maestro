@@ -36,12 +36,14 @@ import { notifyToast } from '../stores/notificationStore';
 import { notifyCenterFlash } from '../stores/centerFlashStore';
 import {
 	buildSnoozeHistoryRecord,
+	collectSnoozedAiTabs,
 	collectSnoozedTabs,
 	getSnoozedTabLabel,
 	toSnoozedTabSummary,
 } from '../utils/snoozeHelpers';
 import { mirrorSnoozedTranscript, releaseSnoozedTranscript } from '../utils/snoozeTranscriptMirror';
 import { formatSnoozeTarget } from '../../shared/snooze';
+import { closeHostedTab } from './hostedTurns';
 
 /** Look up a session and one of its snoozes as they are right now. */
 function readSnooze(
@@ -133,6 +135,9 @@ export function dismissSnoozeNow(
 	if (!found) return null;
 
 	useTabStore.getState().dismissSnoozedTab(sessionId, snoozeId);
+	// On a hosted agent the tab stayed open on its host: discarding it closes it there too, as
+	// closing it would have, or the next sync would draw it back.
+	for (const tab of collectSnoozedAiTabs(found.entry)) closeHostedTab(found.session, tab.id);
 
 	// Dismiss discards Maestro's tab, not the conversation - rehydrate the
 	// provider file before releasing so it stays reachable from the Session

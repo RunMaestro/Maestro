@@ -100,8 +100,11 @@ export async function startRuntimeServer(options: RuntimeServerOptions): Promise
 	const { runtime } = options;
 	const epoch = crypto.randomUUID();
 	// Every agent record the host sends carries its live tab state, in replies and in pushes alike.
-	const handle = createRequestHandler(runtime, { liveTabs: runtime.liveTabs });
-	const frameState = createFrameState(runtime.liveTabs);
+	const handle = createRequestHandler(runtime, {
+		liveTabs: runtime.liveTabs,
+		retryingTabs: runtime.retryingTabs,
+	});
+	const frameState = createFrameState(runtime.liveTabs, runtime.retryingTabs);
 	const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES });
 	const sockets = new Set<WebSocket>();
 	const expectedPath = `/${options.token}/ws`;

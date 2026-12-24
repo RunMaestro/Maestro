@@ -12,12 +12,18 @@ import type {
 	ChatShellRun,
 	ChatShellRunStatus,
 } from '../../chatShellCommands';
-import { DEFAULT_CHAT_SHELL_TAIL_LINES, SHELL_COMMAND_OUTPUT_LIMIT } from '../../chatShellCommands';
+import {
+	closedShellCard,
+	DEFAULT_CHAT_SHELL_TAIL_LINES,
+	isRunningShellCard,
+	SHELL_COMMAND_OUTPUT_LIMIT,
+} from '../../chatShellCommands';
 import { expandTilde } from '../../pathUtils';
 import { processCarriageReturns, stripAnsiCodes, tailLines } from '../../stringUtils';
 import { asRecord } from '../../typeGuards';
 import { generateUUID } from '../../uuid';
 import type { AgentRepository } from '../agents/repository';
+import { readLiftedTo } from '../agents/lift-pointer';
 import type { ClientResult } from '../client/types';
 import { logger } from '../host';
 import { unusableCwdReason } from '../launch/cwd';
@@ -94,6 +100,45 @@ function describe(tabId: string, entry: ShellEntry, status: ChatShellRunStatus):
 	};
 }
 
+type CardStore = Pick<RuntimeShellCommandsOptions, 'repository' | 'transcriptChanged'>;
+
+async function storeCard(
+	{ repository, transcriptChanged }: CardStore,
+	{ agentId, tabId, entry }: Pick<LiveRun, 'agentId' | 'tabId' | 'entry'>
+): Promise<void> {
+	// Gone with its tab, or by a delete: a write would bring it back at the end of the transcript.
+	const logs = repository.getTab(agentId, tabId)?.logs;
+	if (!Array.isArray(logs) || !logs.some((held) => asRecord(held)?.id === entry.id)) return;
+	const written = await repository.replaceTranscriptEntry(agentId, tabId, structuredClone(entry));
+	if (written.ok) transcriptChanged(agentId, tabId);
+	else {
+		logger.warn(`A command's card was not stored: ${written.error.message}`, LOG_CONTEXT, {
+			agentId,
+			tabId,
+		});
+	}
+}
+
+/**
+ * Close the cards that still say running when a host starts: the host before it stopped mid-command,
+ * and its commands and their output went with it. An agent that moved to another host keeps its
+ * cards, which are that host's.
+ */
+export async function closeInterruptedShellCards(
+	options: CardStore & { repository: Pick<AgentRepository, 'listAgents'> }
+): Promise<void> {
+	for (const agent of options.repository.listAgents()) {
+		if (readLiftedTo(agent.liftedTo)) continue;
+		for (const { id: tabId } of agent.aiTabs ?? []) {
+			const logs = options.repository.getTab(agent.id, tabId)?.logs;
+			for (const entry of Array.isArray(logs) ? logs : []) {
+				if (!isShellEntry(entry) || !isRunningShellCard(entry)) continue;
+				await storeCard(options, { agentId: agent.id, tabId, entry: closedShellCard(entry) });
+			}
+		}
+	}
+}
+
 export function createRuntimeShellCommands(
 	options: RuntimeShellCommandsOptions
 ): RuntimeShellCommand {
@@ -130,19 +175,6 @@ export function createRuntimeShellCommands(
 		run.process?.kill();
 	}
 
-	async function store(run: LiveRun): Promise<void> {
-		const { agentId, tabId, entry } = run;
-		if (!repository.getTab(agentId, tabId)) return;
-		const written = await repository.replaceTranscriptEntry(agentId, tabId, structuredClone(entry));
-		if (written.ok) options.transcriptChanged(agentId, tabId);
-		else {
-			logger.warn(`A command's card was not stored: ${written.error.message}`, LOG_CONTEXT, {
-				agentId,
-				tabId,
-			});
-		}
-	}
-
 	async function settle(run: LiveRun, exitCode: number, note = ''): Promise<void> {
 		const { entry } = run;
 		entry.text += note;
@@ -153,7 +185,7 @@ export function createRuntimeShellCommands(
 			durationMs: Date.now() - entry.timestamp,
 		};
 		// Read as finished from here on; the stored card answers once it is written.
-		await store(run);
+		await storeCard(options, run);
 		live.delete(entry.id);
 	}
 
@@ -269,27 +301,6 @@ export function createRuntimeShellCommands(
 		return undefined;
 	}
 
-	/**
-	 * A stored card that says running with no process behind it: this host stopped mid-command. Its
-	 * output went with the host, so the card is closed with a line that says so.
-	 */
-	async function closeInterrupted(
-		agentId: string,
-		tabId: string,
-		entry: ShellEntry
-	): Promise<void> {
-		await store({
-			agentId,
-			tabId,
-			cancelled: true,
-			entry: {
-				...entry,
-				text: `${entry.text}\nThe host stopped while this command was running.`,
-				shellCommand: { ...entry.shellCommand, status: 'cancelled' },
-			},
-		});
-	}
-
 	return async (agentId, request) => {
 		const agent = repository.getAgent(agentId);
 		if (!agent) return fail(METHOD, 'not-found', `No agent ${agentId}.`);
@@ -321,7 +332,10 @@ export function createRuntimeShellCommands(
 		const { entry } = found;
 		const stored = entry.shellCommand.status;
 		const interrupted = stored === 'running' && !found.run;
-		if (interrupted) await closeInterrupted(agentId, found.tabId, entry);
+		// One the start's sweep could not store (`closeInterruptedShellCards()`).
+		if (interrupted) {
+			await storeCard(options, { agentId, tabId: found.tabId, entry: closedShellCard(entry) });
+		}
 		const answer = describe(found.tabId, entry, interrupted ? 'interrupted' : stored);
 
 		if (request.action === 'stop') {

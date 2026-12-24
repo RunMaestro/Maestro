@@ -10,6 +10,12 @@
  * - It is written to the sessions store and announced with `broadcastSessionLifecycle()`, the push
  *   every window and web-desktop client already applies when an agent appears from another client
  *   (`useSessionLifecycleSync`). The windows restore it exactly like an agent read from disk.
+ * - The answer waits for the disk. The store holds its document in memory and writes it later, and
+ *   the computer the agent comes from gives up its own copy on an `ok`: an import that only reached
+ *   memory was served for days and gone at the next start. So the record is written alone among the
+ *   sessions saves (`runInSessionsSaveQueue()`), flushed, and read back from the file, in a bounded
+ *   time. When any of that fails, the record is taken out again and the import is refused. The
+ *   `import-durable` host capability is this promise.
  * - Queued messages go through the bridge's own `enqueueCommand`, the path `dispatch --queue`
  *   takes. A window applies the push asynchronously, so a message that finds no agent yet is
  *   retried for a short, bounded time. A message still refused after that is reported as a notice,
@@ -23,12 +29,15 @@ import type {
 } from '../../shared/maestro-lib/client/types';
 import { planAgentImport, type AgentImportPlan } from '../../shared/maestro-lib/agents/import-plan';
 import { tabDefaultsFromSettings } from '../../shared/maestro-lib/agents/rules';
-import { broadcastSessionLifecycle } from '../ipc/handlers/persistence';
+import { errorText } from '../../shared/serializeError';
+import { broadcastSessionLifecycle, runInSessionsSaveQueue } from '../ipc/handlers/persistence';
 import { getGroupsStore, getSessionsStore, getSettingsStore } from '../stores/getters';
+import { readSavedSessions } from '../stores/saved-sessions';
 import type { StoredSession } from '../stores/types';
 import { removeAgentFiles } from '../../shared/maestro-lib/agents/removal-files';
 import { isAgentBusy, type ProcessLivenessProbe } from '../utils/agent-busy';
 import { getAppUserDataDir } from '../utils/app-user-data';
+import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
 
 /** What `enqueueCommand` answers, as far as an import reads it. */
@@ -42,6 +51,10 @@ export interface DesktopAgentImportDeps {
 	/** Every stored agent, dormant ones included: an imported name must not collide with any. */
 	getSessions(): StoredSession[];
 	setSessions(sessions: StoredSession[]): void;
+	/** Run `task` alone among the sessions saves, so no save in progress erases the import. */
+	saveExclusively<T>(task: () => Promise<T>): Promise<T>;
+	/** The agents in the sessions file once what is pending is written. Rejects within a bound. */
+	readSaved(): Promise<StoredSession[]>;
 	getGroupIds(): string[];
 	getSettings(): Record<string, unknown>;
 	/**
@@ -76,9 +89,23 @@ export interface DesktopAgentImportDeps {
 export const IMPORT_ENQUEUE_RETRY_MS = 250;
 export const IMPORT_ENQUEUE_ATTEMPTS = 20;
 
-export type DesktopAgentImportResult =
-	| { ok: true; receipt: AgentImportReceipt }
-	| { ok: false; code: Extract<AgentImportPlan, { ok: false }>['code']; message: string };
+/**
+ * How long an import waits for its turn among the sessions saves, and then again for the disk. Both
+ * together stay well under the 60 s the other computer waits for the answer, so it gets a reason.
+ */
+export const IMPORT_SAVE_TIMEOUT_MS = 10_000;
+
+/** Disk errors with nothing for a developer to fix, or (`ESTALLED`) reported where they happened. */
+const EXPECTED_SAVE_ERRORS = new Set(['ENOSPC', 'ENFILE', 'EMFILE', 'ESTALLED']);
+
+interface ImportRefusal {
+	ok: false;
+	/** `failed`: the import was fine, and this computer could not save it. */
+	code: Extract<AgentImportPlan, { ok: false }>['code'] | 'failed';
+	message: string;
+}
+
+export type DesktopAgentImportResult = { ok: true; receipt: AgentImportReceipt } | ImportRefusal;
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -126,6 +153,8 @@ export function buildDesktopAgentImportDeps(
 			return Array.isArray(sessions) ? sessions : [];
 		},
 		setSessions: (sessions) => getSessionsStore().set('sessions', sessions),
+		saveExclusively: runInSessionsSaveQueue,
+		readSaved: () => readSavedSessions(IMPORT_SAVE_TIMEOUT_MS),
 		getGroupIds: () => {
 			const groups = getGroupsStore().get('groups', []);
 			return Array.isArray(groups) ? groups.map((group) => group.id) : [];
@@ -137,11 +166,36 @@ export function buildDesktopAgentImportDeps(
 	};
 }
 
-/** Store an imported agent on this desktop, then queue its waiting messages in order. */
-export async function importAgentIntoDesktop(
+function notSaved(why: string): ImportRefusal {
+	return {
+		ok: false,
+		code: 'failed',
+		message: `Maestro on that computer could not save the agent to its disk, so it did not take it: ${why}. Nothing was moved. Check that computer's disk, then try again.`,
+	};
+}
+
+/** Prove the import is in the sessions file. Throws the reason it is not. */
+async function confirmSaved(agent: StoredSession, deps: DesktopAgentImportDeps): Promise<void> {
+	// The file is what a restart reads. The live store is checked too: another main-process write
+	// during the read could have dropped the agent again.
+	for (const sessions of [await deps.readSaved(), deps.getSessions()]) {
+		const saved = sessions.find((session) => session.id === agent.id);
+		if (!saved) throw new Error('the agent is not in the saved agent list');
+		const savedTabs = new Set((saved.aiTabs ?? []).map((tab: { id: string }) => tab.id));
+		if ((agent.aiTabs ?? []).some((tab: { id: string }) => !savedTabs.has(tab.id))) {
+			throw new Error('a tab of the agent is not in the saved agent list');
+		}
+	}
+}
+
+/**
+ * Store the imported agent and hold the answer until it is on disk. Runs alone among the sessions
+ * saves. A refusal leaves the stored list without the agent, and with the copy it would replace.
+ */
+async function storeImportedAgent(
 	input: AgentImportInput,
 	deps: DesktopAgentImportDeps
-): Promise<DesktopAgentImportResult> {
+): Promise<{ ok: true; agent: StoredSession; replaced?: StoredSession } | ImportRefusal> {
 	const sessions = deps.getSessions();
 	const planned = planAgentImport(input, {
 		agents: sessions,
@@ -180,6 +234,60 @@ export async function importAgentIntoDesktop(
 	const agent = planned.agent as unknown as StoredSession;
 	const kept = replaced ? sessions.filter((session) => session.id !== replaced.id) : sessions;
 	deps.setSessions([...kept, agent]);
+	try {
+		await confirmSaved(agent, deps);
+	} catch (error) {
+		const restored = deps.getSessions().filter((session) => session.id !== agent.id);
+		if (replaced && !restored.some((session) => session.id === replaced.id)) {
+			restored.splice(sessions.indexOf(replaced), 0, replaced);
+		}
+		deps.setSessions(restored);
+		logger.error(`An imported agent could not be saved: ${errorText(error)}`, 'Federation', {
+			agentId: agent.id,
+		});
+		if (!EXPECTED_SAVE_ERRORS.has((error as NodeJS.ErrnoException)?.code ?? '')) {
+			void captureException(error, { area: 'federation', operation: 'import-save' });
+		}
+		return notSaved(errorText(error));
+	}
+	return { ok: true, agent, ...(replaced ? { replaced } : {}) };
+}
+
+/** `storeImportedAgent()` in its turn among the sessions saves, refused when that never comes. */
+function storeInTurn(
+	input: AgentImportInput,
+	deps: DesktopAgentImportDeps
+): ReturnType<typeof storeImportedAgent> {
+	return new Promise((resolve, reject) => {
+		let waiting = true;
+		const timer = setTimeout(() => {
+			waiting = false;
+			logger.error('An import was refused: another save of the agents never ended', 'Federation');
+			resolve(notSaved('another save of its agents has not finished'));
+		}, IMPORT_SAVE_TIMEOUT_MS);
+		deps
+			.saveExclusively(async () => {
+				// Refused while it waited: the agent must not appear here after that answer.
+				if (!waiting) return;
+				clearTimeout(timer);
+				resolve(await storeImportedAgent(input, deps));
+			})
+			.catch((error) => {
+				clearTimeout(timer);
+				reject(error);
+			});
+	});
+}
+
+/** Store an imported agent on this desktop, then queue its waiting messages in order. */
+export async function importAgentIntoDesktop(
+	input: AgentImportInput,
+	deps: DesktopAgentImportDeps
+): Promise<DesktopAgentImportResult> {
+	const stored = await storeInTurn(input, deps);
+	if (!stored.ok) return stored;
+	const { agent, replaced } = stored;
+	// Past here the save queue is free again: the windows save the agent they are told about.
 	deps.announceAdded(agent, replaced ? [replaced.id] : []);
 	const notices: string[] = [];
 	if (replaced) {

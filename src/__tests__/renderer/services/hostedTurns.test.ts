@@ -59,7 +59,7 @@ const row = () =>
 		activeTabId: 't1',
 		aiTabs: [
 			createMockAITab({ id: 't1', customModel: 'opus', readOnlyMode: true }),
-			createMockAITab({ id: 'kept', agentSessionId: 'older' }),
+			createMockAITab({ id: 'kept', agentSessionId: null }),
 		],
 	});
 
@@ -330,7 +330,7 @@ describe('hostedTurns', () => {
 		);
 	});
 
-	it('opens a new host tab for a tab the host does not have, then sends there', async () => {
+	it('opens a new host tab for a tab the host does not have and no session to resume, then sends there', async () => {
 		hydrateHost();
 		const session = row();
 		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });

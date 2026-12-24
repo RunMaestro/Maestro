@@ -17,6 +17,7 @@ import * as path from 'path';
 import * as os from 'os';
 import { resolveAgentAccountDir } from '../../agentAccountDir';
 import { getAgentDisplayName } from '../../agentMetadata';
+import { isRunningShellCard, SHELL_DELETE_REFUSAL } from '../../chatShellCommands';
 import { messageDeletionSpan } from '../../messageDeletion';
 import { encodeClaudeProjectPath } from '../../pathUtils';
 import { asRecord } from '../../typeGuards';
@@ -146,8 +147,13 @@ export function createRuntimeMessageDelete(
 		const index = logs.findIndex((entry) => entry?.id === messageId);
 		if (index === -1) return fail(METHOD, 'not-found', `No message ${messageId} in this tab.`);
 		const message = logs[index];
+		const isCard = asRecord(message.shellCommand) !== undefined;
+		const span = isCard ? { from: index, to: index + 1 } : messageDeletionSpan(logs, index);
+		if (logs.slice(span.from, span.to).some(isRunningShellCard)) {
+			return fail(METHOD, 'rejected', SHELL_DELETE_REFUSAL);
+		}
 		// A `!command` card stands alone: the agent never saw it, so there is no reply to take with it.
-		if (asRecord(message.shellCommand)) {
+		if (isCard) {
 			const written = await repository.deleteTranscriptEntries(agentId, tabId, [messageId]);
 			if (!written.ok) return written;
 			options.transcriptChanged(agentId, tabId);
@@ -199,7 +205,6 @@ export function createRuntimeMessageDelete(
 			}
 		}
 
-		const span = messageDeletionSpan(logs, index);
 		const removedIds = logs.slice(span.from, span.to).map((entry) => entry.id);
 		const written = await repository.deleteTranscriptEntries(agentId, tabId, removedIds);
 		if (!written.ok) return written;

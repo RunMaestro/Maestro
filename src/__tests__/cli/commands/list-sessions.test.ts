@@ -27,6 +27,14 @@ vi.mock('../../../cli/services/agent-sessions', () => ({
 	listClaudeSessions: vi.fn(),
 }));
 
+// The host of an agent that moved: what it answers, or a throw for one that cannot be reached.
+const hostClient = vi.hoisted(() => ({ read: vi.fn() }));
+vi.mock('../../../cli/services/peer-resolver', async (importOriginal) => ({
+	...(await importOriginal<object>()),
+	readFromHost: (agent: { liftedTo?: { peer: string } }, read: (host: unknown) => unknown) =>
+		agent.liftedTo && hostClient.read(agent.liftedTo.peer, read),
+}));
+
 import { listSessions } from '../../../cli/commands/list-sessions';
 import { resolveAgentId, getSessionById, readSessions } from '../../../cli/services/storage';
 import { listClaudeSessions } from '../../../cli/services/agent-sessions';
@@ -89,6 +97,59 @@ describe('list sessions command', () => {
 		vi.clearAllMocks();
 		spies = installCliProcessSpies({ exitBehavior: 'noop' });
 		({ consoleSpy, consoleErrorSpy, processExitSpy } = spies);
+	});
+
+	describe('of an agent that moved to a host', () => {
+		beforeEach(() => {
+			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+			vi.mocked(getSessionById).mockReturnValue(
+				mockAgent({ liftedTo: { peer: 'box', agentId: 'host-1', at: 1 } })
+			);
+			vi.mocked(listClaudeSessions).mockReturnValue(mockSessionResult);
+		});
+
+		it("lists the host's conversations, not this machine's", async () => {
+			const transcript = vi.fn(async () => ({
+				ok: true,
+				value: [
+					{ id: '1', source: 'user', text: 'hi', timestamp: 1000 },
+					{ id: '2', source: 'stdout', text: 'Hello from the host', timestamp: 61_000 },
+				],
+			}));
+			hostClient.read.mockImplementation(async (peer, read) => ({
+				peer,
+				value: await read({
+					peer,
+					client: { tabs: { transcript } },
+					agent: {
+						id: 'host-1',
+						aiTabs: [{ id: 't1', agentSessionId: 's-host', name: 'Main' }, { id: 't2' }],
+					},
+				}),
+			}));
+			await listSessions('agent-abc', { json: true });
+			expect(spies.getJsonOutput()).toMatchObject({
+				agentId: 'agent-abc-123',
+				hostedOn: 'box',
+				source: 'host',
+				totalCount: 1,
+				sessions: [{ sessionId: 's-host', firstMessage: 'Hello from the host', messageCount: 2 }],
+			});
+			expect(transcript).toHaveBeenCalledExactlyOnceWith('host-1', 't1');
+			expect(listClaudeSessions).not.toHaveBeenCalled();
+		});
+
+		it('falls back to the local listing, labelled, when the host cannot be read', async () => {
+			hostClient.read.mockResolvedValue({ peer: 'box', error: 'No host is running.' });
+			await listSessions('agent-abc', { json: true });
+			expect(spies.getJsonOutput()).toMatchObject({
+				source: 'local',
+				hostError: 'No host is running.',
+				totalCount: 10,
+			});
+			await listSessions('agent-abc', {});
+			expect(consoleErrorSpy.mock.calls[0][0]).toContain('No host is running.');
+		});
 	});
 
 	it('should list sessions for an agent with default limit', () => {

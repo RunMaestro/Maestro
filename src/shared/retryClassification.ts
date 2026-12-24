@@ -26,13 +26,17 @@
  * actually means the *context window* is full, which retrying can't fix).
  */
 
-import type { AgentErrorType } from './types';
+import type { AgentError, AgentErrorType } from './types';
+import { resilienceEnabled } from './agentConstants';
 import type { TurnTerminal } from './maestro-lib/streaming/turn-outcome';
 import { getErrorPatterns, matchErrorPattern, stripJsonEventLines } from './agentErrorPatterns';
 import { withoutFailureScreen } from './failureScreen';
 
 /** Which backoff strategy applies to a retryable error. */
 export type RetryStrategy = 'availability' | 'token-exhaustion';
+
+/** How far a pending retry holds an agent's queue: only its own tab, or every tab. */
+export type RetryHoldScope = 'tab' | 'agent';
 
 /** Base delay for the availability backoff: first retry waits 30s. */
 export const AVAILABILITY_BASE_DELAY_MS = 30 * 1000;
@@ -379,6 +383,56 @@ export function classifyRetryableError(error: ClassifiableError): RetryStrategy 
 		return 'availability';
 	}
 	return null;
+}
+
+/** An agent's Agent Resilience switches, as its record holds them (absent reads as on). */
+export interface ResilienceSwitches {
+	retryOnAvailabilityErrors?: boolean;
+	retryOnTokenExhaustion?: boolean;
+}
+
+/** The retry that takes `error` over on this agent, or null when none does (its switch is off). */
+export function retryStrategyFor(
+	error: ClassifiableError,
+	agent: ResilienceSwitches
+): RetryStrategy | null {
+	const strategy = classifyRetryableError(error);
+	if (!strategy) return null;
+	const enabled =
+		strategy === 'availability' ? agent.retryOnAvailabilityErrors : agent.retryOnTokenExhaustion;
+	return resilienceEnabled(enabled) ? strategy : null;
+}
+
+/**
+ * A provider wall holds every tab of the agent: the next one would hit it too. A turn that never
+ * reached the provider (a startup failure, a session collision) holds only its own tab.
+ */
+export function retryHoldScopeFor(error: Pick<ClassifiableError, 'parsedJson'>): RetryHoldScope {
+	return isLocalStartupFailure(error) || isSessionCollision(error) ? 'tab' : 'agent';
+}
+
+/**
+ * A turn the wake-stall guard ended has already waited out its grace period,
+ * and the network is back by then, so the first resend goes almost at once
+ * rather than after the availability strategy's 30s opening delay. A resend
+ * that fails again falls back to the normal backoff.
+ */
+const SLEEP_INTERRUPTION_RETRY_DELAY_MS = 2 * 1000;
+
+/**
+ * When the resend after `error` goes, epoch ms. `attempt` is 0-indexed (0 = the first retry). The
+ * one schedule: the desktop's retry store and a headless host's queue both read it.
+ */
+export function nextRetryAt(
+	strategy: RetryStrategy,
+	error: ClassifiableError & Pick<AgentError, 'interruption'>,
+	attempt: number,
+	now: number
+): number {
+	if (error.interruption === 'system-sleep') return now + SLEEP_INTERRUPTION_RETRY_DELAY_MS;
+	if (isSessionCollision(error)) return now + sessionCollisionDelayMs(attempt);
+	if (strategy === 'availability') return now + availabilityDelayMs(attempt);
+	return now + tokenExhaustionDelayMs(attempt, tokenExhaustionResetAt(error, now), now);
 }
 
 /**

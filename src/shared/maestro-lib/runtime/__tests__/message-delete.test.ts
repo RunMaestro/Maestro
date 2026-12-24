@@ -148,6 +148,25 @@ describe('createRuntimeMessageDelete', () => {
 		expect(repository.deleteTranscriptEntries).toHaveBeenCalledWith('a1', 't1', ['c1']);
 	});
 
+	it('refuses to take the card of a running command, alone or behind the message before it', async () => {
+		const card = {
+			id: 'c1',
+			source: 'stdout',
+			text: '',
+			timestamp: 2,
+			shellCommand: { command: 'make', cwd: CWD, status: 'running' },
+		};
+		const sent = { id: 'm1', source: 'user', text: 'first', timestamp: 1 };
+		const { deleteMessage, repository } = setup({}, { logs: [sent, card] });
+		for (const id of ['c1', 'm1']) {
+			expect(await deleteMessage('a1', 't1', id)).toMatchObject({
+				ok: false,
+				error: { code: 'rejected', message: expect.stringContaining('Stop it') },
+			});
+		}
+		expect(repository.deleteTranscriptEntries).not.toHaveBeenCalled();
+	});
+
 	it('refuses an entry that is not a message the person sent, or one the tab does not hold', async () => {
 		const { deleteMessage, repository } = setup();
 		const reply = await deleteMessage('a1', 't1', 'r1');

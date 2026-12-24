@@ -105,6 +105,24 @@ describe('createAgentRunLedger', () => {
 		expect(reasons).toEqual(['TimeoutError', 'AbortError']);
 	});
 
+	it('lets the oldest answers go once they hold too much, without forgetting that they ran', async () => {
+		const stdout = 'x'.repeat(3 * 1024 * 1024);
+		const answer = ok({ answer: '', shell: { exitCode: 0, stdout, stderr: '' } });
+		const start = vi.fn(async () => answer);
+		const ledger = createAgentRunLedger({ start });
+		for (const runKey of ['k1', 'k2', 'k3']) {
+			expect(await ledger.ask(ask({ runKey, shell: {} }))).toEqual(answer);
+			await vi.advanceTimersByTimeAsync(1);
+		}
+		// Asked as a new run: the key is still known, so the command does not run a second time.
+		expect(await ledger.ask(ask({ shell: {} }))).toMatchObject({
+			ok: false,
+			error: { message: expect.stringContaining('no longer keeps') },
+		});
+		expect(await ledger.ask(ask({ runKey: 'k2', shell: {} }))).toEqual(answer);
+		expect(start).toHaveBeenCalledTimes(3);
+	});
+
 	it('ends a run at its timeout as a timeout, and every run when the host closes', async () => {
 		const { start } = turns();
 		const ledger = createAgentRunLedger({ start, nameOf: () => 'Docs' });
@@ -155,5 +173,7 @@ describe('the agent run on the wire', () => {
 		expect(isAgentRunAskerKey('box/agent-run.x/tab-1')).toBe(false);
 		expect(clampAgentRunTimeout(1)).toBe(10_000);
 		expect(clampAgentRunTimeout(9e9)).toBe(MAX_AGENT_RUN_TIMEOUT_MS);
+		// A shell command's own short limit is kept.
+		expect(clampAgentRunTimeout(2_000, true)).toBe(2_000);
 	});
 });

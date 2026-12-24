@@ -111,6 +111,11 @@ describe('update_session_config', () => {
 		harnessControlMode: 'native',
 		bookmarked: true,
 		sessionKind: 'conversation',
+		additionalDirectories: [{ path: '/srv/extra', access: 'read' }],
+		retryOnAvailabilityErrors: false,
+		retryOnTokenExhaustion: false,
+		codexAutoResetOnExhaustion: true,
+		cyberAccessProgram: 'daybreak_blue',
 	};
 
 	it('applies every allowlisted key it is sent on its own, or says why not', async () => {
@@ -1079,10 +1084,13 @@ describe('host_capabilities (M16)', () => {
 			capabilities: [
 				'turn-agent-text',
 				'import-held',
+				'import-durable',
 				'scoped-tab-reopen',
 				'agent-run',
 				'agent-run-images',
 				'shell-command',
+				'message-pins',
+				'agent-run-settings',
 			],
 		});
 	});

@@ -5,6 +5,7 @@
  */
 
 import { isSteerBubbleState } from '../../shared/chatSteering';
+import { normalizeMessagePins } from '../../shared/messagePins';
 import { normalizeOriginHost, type QueuedTurn } from '../../shared/maestro-lib/client/types';
 import type { MirroredPeer } from '../../shared/maestro-lib/client/peer-mirror';
 import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
@@ -222,6 +223,9 @@ export function mirrorTab(record: AITabRecord): AITab {
 		...(record.customEffort ? { customEffort: record.customEffort } : {}),
 		...(record.cyberAccessProgram ? { cyberAccessProgram: record.cyberAccessProgram } : {}),
 		...(usageStats ? { usageStats } : {}),
+		...(record.pinnedMessages !== undefined
+			? { pinnedMessages: normalizeMessagePins(record.pinnedMessages) }
+			: {}),
 	};
 }
 

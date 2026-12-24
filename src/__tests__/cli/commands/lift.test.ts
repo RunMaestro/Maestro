@@ -74,7 +74,13 @@ function fakeConnection(
 	const connection = {
 		peer: 'build-box',
 		remote,
-		client: { agents: { import: importAgent, remove, update } },
+		client: {
+			agents: { import: importAgent, remove, update },
+			connection: {
+				host: () => ({ kind: 'desktop', label: 'desktop' }),
+				capabilities: async () => ({ ok: true, value: ['import-durable'] }),
+			},
+		},
 		release,
 	} as unknown as PeerConnection;
 	return { connection, importAgent, remove, release };

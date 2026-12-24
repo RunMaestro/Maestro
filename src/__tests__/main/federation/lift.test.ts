@@ -90,7 +90,16 @@ function fakeService(connected = true) {
 	const hostClient = vi.fn((remoteId: string) => {
 		if (!connected) throw new Error(`Not connected to peer "build-box" (lost). Nothing moved.`);
 		expect(remoteId).toBe('remote-1');
-		return { peer: 'build-box', client: { agents: { import: importAgent, remove, update } } };
+		return {
+			peer: 'build-box',
+			client: {
+				agents: { import: importAgent, remove, update },
+				connection: {
+					host: () => ({ kind: 'desktop', label: 'desktop' }),
+					capabilities: async () => ({ ok: true, value: ['import-durable'] }),
+				},
+			},
+		};
 	});
 	return {
 		service: { hostClient } as unknown as PeerMirrorService,

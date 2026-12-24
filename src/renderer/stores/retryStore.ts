@@ -34,25 +34,18 @@ import { useMemo } from 'react';
 import { create } from 'zustand';
 
 import {
-	classifyRetryableError,
-	availabilityDelayMs,
-	tokenExhaustionDelayMs,
-	tokenExhaustionResetAt,
 	isLocalStartupFailure,
 	isSessionCollision,
-	sessionCollisionDelayMs,
+	nextRetryAt as computeNextRetryAt,
+	retryStrategyFor,
+	type RetryHoldScope,
 	type RetryStrategy,
 	type ClassifiableError,
 } from '../../shared/retryClassification';
-import { resilienceEnabled } from '../../shared/agentConstants';
 import { parseQuotaLimitDetail, type QuotaLimitDetail } from '../../shared/quotaLimitDetail';
 import { generateId } from '../utils/ids';
 import { captureQueuedTurnSettings } from '../utils/providerTabSessions';
-import {
-	agentRetryWallTabId,
-	type QueueRetryHolds,
-	type RetryHoldScope,
-} from '../utils/queueHolds';
+import { agentRetryWallTabId, type QueueRetryHolds } from '../utils/queueHolds';
 import {
 	applyReplayDispatch,
 	recoverQueuedItem,
@@ -163,14 +156,6 @@ export interface RetryEntry {
 	 */
 	continueAfterSleep?: boolean;
 }
-
-/**
- * A turn the wake-stall guard ended has already waited out its grace period,
- * and the network is back by then, so the first resend goes almost at once
- * rather than after the availability strategy's 30s opening delay. A resend
- * that fails again falls back to the normal backoff.
- */
-const SLEEP_INTERRUPTION_RETRY_DELAY_MS = 2 * 1000;
 
 /**
  * Agent-only text sent ahead of a resent turn that machine sleep cut off. The
@@ -841,19 +826,8 @@ export function useRetryPendingTabPredicate(): (tabId: string) => boolean {
  * resilience toggles. Returns the strategy, or null to fall back to the modal.
  */
 function resolveStrategy(sessionId: string, error: ClassifiableError): RetryStrategy | null {
-	const strategy = classifyRetryableError(error);
-	if (!strategy) return null;
-
 	const session = getSessionById(sessionId);
-	if (!session) return null;
-
-	if (strategy === 'availability' && !resilienceEnabled(session.retryOnAvailabilityErrors)) {
-		return null;
-	}
-	if (strategy === 'token-exhaustion' && !resilienceEnabled(session.retryOnTokenExhaustion)) {
-		return null;
-	}
-	return strategy;
+	return session ? retryStrategyFor(error, session) : null;
 }
 
 /** Whether `error` on this agent would be taken over by an automatic retry, without scheduling. */
@@ -899,20 +873,6 @@ export function scheduleRetryForError(
 	return armRetry(sessionId, tabId, error, strategy, opts);
 }
 
-function computeNextRetryAt(
-	strategy: RetryStrategy,
-	error: AgentError,
-	attempt: number,
-	now: number,
-	delayMsOverride?: number
-): number {
-	if (delayMsOverride !== undefined) return now + delayMsOverride;
-	if (error.interruption === 'system-sleep') return now + SLEEP_INTERRUPTION_RETRY_DELAY_MS;
-	if (isSessionCollision(error)) return now + sessionCollisionDelayMs(attempt);
-	if (strategy === 'availability') return now + availabilityDelayMs(attempt);
-	return now + tokenExhaustionDelayMs(attempt, tokenExhaustionResetAt(error, now), now);
-}
-
 /**
  * Hold the failed turn and arm its retry under `strategy`: shared by
  * `scheduleRetryForError()` and `scheduleHarnessRulesRetry()`.
@@ -946,7 +906,10 @@ function armRetry(
 	const outageId = existing?.outageId ?? generateId();
 	const startedAt = existing?.startedAt ?? now;
 	const continueAfterSleep = existing?.continueAfterSleep || error.interruption === 'system-sleep';
-	const nextRetryAt = computeNextRetryAt(strategy, error, attempt, now, opts?.delayMs);
+	const nextRetryAt =
+		opts?.delayMs !== undefined
+			? now + opts.delayMs
+			: computeNextRetryAt(strategy, error, attempt, now);
 
 	clearTimer(key);
 	const heldSnapshot = mode === 'resend' ? snapshots.get(key) : undefined;

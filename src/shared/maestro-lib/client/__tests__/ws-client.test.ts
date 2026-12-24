@@ -965,6 +965,36 @@ describe('createWsMaestroClient', () => {
 			expect(bridge.sent('update_session_config')).toHaveLength(1);
 		});
 
+		it('sends pins only to a host that keeps them, and says so without asking an older one', async () => {
+			bridge.typed.set('update_session_config', reply('update_session_config_result'));
+			setReply('host_capabilities', { capabilities: ['shell-command'] });
+			expect(await client.tabs.update(A1, 'a1-t1', { pinnedMessages: [] })).toMatchObject({
+				ok: false,
+				error: { code: 'unsupported' },
+			});
+			expect(bridge.sent('update_session_config')).toHaveLength(0);
+		});
+
+		it('refuses a run setting for a host that would drop it and say it worked', async () => {
+			bridge.typed.set('update_session_config', reply('update_session_config_result'));
+			setReply('host_capabilities', { capabilities: ['message-pins'] });
+			expect(
+				await client.agents.update(A1, { model: 'opus', retryOnTokenExhaustion: false })
+			).toMatchObject({ ok: false, error: { code: 'unsupported' } });
+			expect(bridge.sent('update_session_config')).toHaveLength(0);
+		});
+
+		it('sends a cleared pin list as an empty one', async () => {
+			bridge.typed.set('update_session_config', reply('update_session_config_result'));
+			setReply('host_capabilities', { capabilities: ['message-pins'] });
+			expect(await client.tabs.update(A1, 'a1-t1', { pinnedMessages: [] })).toMatchObject({
+				ok: true,
+			});
+			expect(bridge.sent('update_session_config')[0]).toMatchObject({
+				configPatch: { tabId: 'a1-t1', pinnedMessages: [] },
+			});
+		});
+
 		describe('transcript', () => {
 			const logs = [1, 2, 3, 4].map((n) => ({
 				id: `e${n}`,

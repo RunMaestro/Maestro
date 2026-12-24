@@ -16,6 +16,7 @@
 
 import { parseWireShellEnv } from './maestro-lib/client/agent-run';
 import { normalizeOriginHost, readTurnEntryId } from './maestro-lib/client/types';
+import { asRecord } from './typeGuards';
 
 export const CHAT_SHELL_ACTIONS = ['run', 'read', 'stop'] as const;
 
@@ -34,6 +35,48 @@ export const DEFAULT_CHAT_SHELL_WAIT_SECONDS = 120;
  * card is flagged `truncated`.
  */
 export const SHELL_COMMAND_OUTPUT_LIMIT = 200_000;
+
+/** The line a card is closed with when its host stopped while the command ran. */
+export const SHELL_HOST_STOPPED_NOTE = 'The host stopped while this command was running.';
+/** The same for an agent that came home without the end of the command. */
+export const SHELL_LEFT_HOST_NOTE = 'The agent left its host while this command was running.';
+
+/** Why a delete that would take the card of a running command with it is refused. */
+export const SHELL_DELETE_REFUSAL = 'Its command is still running. Stop it, then delete it.';
+
+/** Whether a transcript entry is the card of a command that still says it runs. */
+export function isRunningShellCard(entry: unknown): boolean {
+	const card = asRecord(asRecord(entry)?.shellCommand);
+	return typeof card?.command === 'string' && card.status === 'running';
+}
+
+/** `entry`, a running card, closed with `note`: nothing runs its command any more. */
+export function closedShellCard<T extends object>(entry: T, note = SHELL_HOST_STOPPED_NOTE): T {
+	const { text, shellCommand } = entry as { text?: unknown; shellCommand?: object };
+	return {
+		...entry,
+		text: `${typeof text === 'string' && text ? `${text}\n` : ''}${note}`,
+		shellCommand: { ...shellCommand, status: 'cancelled' },
+	};
+}
+
+/**
+ * `tabs` with every running card closed, for a host that has just started (no process outlives it)
+ * and for a transcript that leaves its host. The same array when none runs.
+ */
+export function withShellCardsClosed<T extends object>(tabs: T[], note?: string): T[] {
+	let changed = false;
+	const closed = tabs.map((tab) => {
+		const logs = asRecord(tab)?.logs;
+		if (!Array.isArray(logs) || !logs.some(isRunningShellCard)) return tab;
+		changed = true;
+		return {
+			...tab,
+			logs: logs.map((entry) => (isRunningShellCard(entry) ? closedShellCard(entry, note) : entry)),
+		};
+	});
+	return changed ? closed : tabs;
+}
 
 export interface ChatShellCommandRequest {
 	action: ChatShellAction;

@@ -38,6 +38,7 @@ import {
 } from '../../chatShellCommands';
 import { parseWireClosedTabs } from '../../closedTabHistory';
 import type { ClosedTabSummary, ClosedTabTarget } from '../../closedTabCommands';
+import { AGENT_RUN_SETTINGS, isRunSettingValue } from '../agents/run-settings';
 import { parseNativeSessionBinding } from '../agents/providerSwap';
 import { isCodexTransport } from '../../codexTransport';
 import {
@@ -1018,6 +1019,9 @@ const AGENT_PATCH_CHECKS: Partial<Record<keyof AgentPatch, FieldCheck>> = {
 	maestroPPath: orNull(isString),
 	codexTransport: orNull(isCodexTransport),
 	harnessControlMode: orNull(isHarnessControlMode),
+	...Object.fromEntries(
+		AGENT_RUN_SETTINGS.map((key) => [key, (value: unknown) => isRunSettingValue(key, value)])
+	),
 };
 
 const TAB_PATCH_CHECKS: Record<keyof TabPatch, FieldCheck> = {
@@ -1030,6 +1034,7 @@ const TAB_PATCH_CHECKS: Record<keyof TabPatch, FieldCheck> = {
 	enterToSend: orNull(isBoolean),
 	agentSessionId: isNonEmptyString,
 	mergedContext: isNonEmptyString,
+	pinnedMessages: Array.isArray,
 };
 
 const TURN_OVERRIDE_CHECKS: Record<keyof TurnOverrides, FieldCheck> = {

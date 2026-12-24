@@ -94,8 +94,14 @@ import {
 import { isCodexTransport } from '../../../shared/codexTransport';
 import { isCodexCyberAccessProgram } from '../../../shared/codexCyberAccess';
 import { isHarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
+import {
+	AGENT_RUN_SETTINGS,
+	runSettingsProblem,
+} from '../../../shared/maestro-lib/agents/run-settings';
 import { TAB_EDITABLE_KEYS, withAgentInGroup } from '../../../shared/maestro-lib/agents/rules';
 import { setTabThinkingMode } from '../../services/tabThinkingMode';
+import { setTabPins } from '../../services/messagePins';
+import { normalizeMessagePins } from '../../../shared/messagePins';
 import { hostedTargetOf, starHostedTab, updateHostedTab } from '../../services/hostedTurns';
 import {
 	isStationPointer,
@@ -311,10 +317,10 @@ const EDITABLE_SESSION_CONFIG_KEYS: ReadonlySet<string> = new Set([
 	'maestroPPath',
 	'codexTransport',
 	'harnessControlMode',
-	// Codex Daybreak program; value checked in the handler.
-	'cyberAccessProgram',
 	'bookmarked',
 	'sessionKind',
+	// Values checked in the handler (`runSettingsProblem()`).
+	...AGENT_RUN_SETTINGS,
 ]);
 
 const VALID_MIGRATION_ACTIONS = new Set(['plan', 'apply', 'status', 'recover', 'rollback']);
@@ -1781,7 +1787,9 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 								? typeof value === 'string'
 								: kind === 'cyber'
 									? session.toolType === 'codex' && isCodexCyberAccessProgram(value)
-									: asThinkingMode(value) !== undefined;
+									: kind === 'pins'
+										? Array.isArray(value)
+										: asThinkingMode(value) !== undefined;
 					if (!valid) {
 						reply.fail(`Invalid value for tab field '${key}'`);
 						return;
@@ -1800,6 +1808,9 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				const thinking =
 					'showThinking' in tabPatch ? (asThinkingMode(tabPatch.showThinking) ?? 'off') : undefined;
 				delete tabPatch.showThinking;
+				const pins =
+					'pinnedMessages' in tabPatch ? normalizeMessagePins(tabPatch.pinnedMessages) : undefined;
+				delete tabPatch.pinnedMessages;
 
 				const applyTabPatch = (s: Session): Session => ({
 					...s,
@@ -1814,6 +1825,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 
 				if (Object.keys(tabPatch).length > 0) updateSessionWith(sessionId, applyTabPatch);
 				if (thinking !== undefined) setTabThinkingMode(sessionId, targetTabId, thinking);
+				if (pins) setTabPins(sessionId, targetTabId, pins);
 				if (typeof tabPatch.starred === 'boolean') {
 					starHostedTab(session, targetTabId, tabPatch.starred);
 				}
@@ -1838,6 +1850,11 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				archivedOp = patchObj.archived;
 			}
 
+			const runProblem = runSettingsProblem(patchObj, session.toolType);
+			if (runProblem) {
+				reply.fail(runProblem);
+				return;
+			}
 			const updated: Partial<Session> = {};
 			for (const key of Object.keys(patchObj)) {
 				if (!EDITABLE_SESSION_CONFIG_KEYS.has(key)) continue;
@@ -1849,18 +1866,6 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				if (key === 'harnessControlMode' && value !== null && !isHarnessControlMode(value)) {
 					reply.fail(`Invalid value for field '${key}'`);
 					return;
-				}
-				// Daybreak is a Codex flag, and an unknown program would make Codex
-				// refuse every turn, so reject rather than persist either.
-				if (key === 'cyberAccessProgram' && value !== null) {
-					if (session.toolType !== 'codex') {
-						reply.fail('Cyber access program only applies to Codex agents');
-						return;
-					}
-					if (!isCodexCyberAccessProgram(value)) {
-						reply.fail(`Invalid cyber access program '${String(value)}'`);
-						return;
-					}
 				}
 				if (key === 'harnessControlMode' && value === 'current') {
 					updated.harnessControlMode = undefined;

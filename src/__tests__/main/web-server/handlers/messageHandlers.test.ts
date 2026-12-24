@@ -3973,10 +3973,13 @@ describe('WebSocketMessageHandler', () => {
 				capabilities: [
 					'turn-agent-text',
 					'import-held',
+					'import-durable',
 					'scoped-tab-reopen',
 					'agent-run',
 					'agent-run-images',
 					'shell-command',
+					'message-pins',
+					'agent-run-settings',
 				],
 			});
 		});

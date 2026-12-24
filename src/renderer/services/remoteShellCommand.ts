@@ -110,6 +110,23 @@ function tabNotFound(tabId: string | undefined): ChatShellCommandResult {
 	};
 }
 
+/** Named runs on their way to a card (a hosted agent's tab may be opened first), by run id. */
+const starting = new Map<string, Promise<ChatShellCommandResult>>();
+
+/** Start a run, or join the one its caller already asked for under the same id. */
+function startRunOnce(
+	session: Session,
+	request: ChatShellCommandRequest
+): Promise<ChatShellCommandResult> {
+	const { runId } = request;
+	if (!runId) return startRun(session, request);
+	const running = starting.get(runId);
+	if (running) return running;
+	const started = startRun(session, request).finally(() => starting.delete(runId));
+	starting.set(runId, started);
+	return started;
+}
+
 async function startRun(
 	session: Session,
 	request: ChatShellCommandRequest
@@ -120,7 +137,8 @@ async function startRun(
 	// A caller that names its run may ask twice (its first answer was lost): the run it has is the
 	// answer, never a second one.
 	if (request.runId) {
-		const known = findRun(session, { ...request, action: 'read' });
+		// In any tab: a hosted agent's host may have run it in another than the one asked for.
+		const known = findRun(session, { ...request, action: 'read', tabId: undefined });
 		if (!('error' in known)) return { success: true, run: describeRun(known.tab, known.entry) };
 	}
 	// The wizard's conversation replaces the transcript, so the card would be
@@ -153,7 +171,6 @@ async function startRun(
 		command: request.command,
 		request: request.request,
 		originHost: request.originHost,
-		env: request.env,
 		logId: runId,
 		reveal: !background,
 	}).catch((error) => {
@@ -188,17 +205,15 @@ export async function runRemoteChatShellCommand(
 		};
 	}
 
-	if (request.action === 'run') return startRun(session, request);
+	if (request.action === 'run') return startRunOnce(session, request);
 
 	const found = findRun(session, request);
 	if ('error' in found) return found.error;
 	const { tab, entry } = found;
 
 	if (request.action === 'read') {
-		// A card another computer started on the agent's host says what the host last stored: read on.
-		if (entry.shellCommand.status === 'running' && !isShellCommandRunning(entry.id)) {
-			await followHostedShellCommand(entry.id);
-		}
+		// The card of a command on the agent's host says what was last read of it: read on.
+		if (entry.shellCommand.status === 'running') await followHostedShellCommand(entry.id);
 		const current = findRun(currentSession(session.id) ?? session, { ...request, runId: entry.id });
 		if ('error' in current) return current.error;
 		return readRun(current.tab, current.entry, request);

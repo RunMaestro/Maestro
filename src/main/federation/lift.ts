@@ -20,6 +20,8 @@
  *   items, keep every tab, flush to disk before the ack).
  */
 
+import * as os from 'os';
+
 import type { BrowserWindow } from 'electron';
 import { FEDERATION_NOT_RUNNING_MESSAGE } from '../../shared/federationCommands';
 import { createKeyedWriteQueue } from '../../shared/keyedWriteQueue';
@@ -44,9 +46,12 @@ import { connectPeerClient } from '../../shared/maestro-lib/client/peer-connecti
 import { getSshForwardManager } from '../../shared/maestro-lib/client/ssh-forward';
 import { createWsMaestroClient } from '../../shared/maestro-lib/client/ws-client';
 import type { AgentRecord } from '../../shared/maestro-lib/store/records';
-import type { SshRemoteConfig } from '../../shared/types';
+import { withOwnHostAsLocal } from '../../shared/history';
+import type { HistoryEntry, SshRemoteConfig } from '../../shared/types';
 import { ensureRemoteMaestroPProbed } from '../agents/probeRemoteMaestroP';
+import { readSavedSessions } from '../stores/saved-sessions';
 import { isAgentBusy, type ProcessLivenessProbe } from '../utils/agent-busy';
+import { getHistoryManager } from '../history-manager';
 import { isWebContentsAvailable } from '../utils/safe-send';
 import { requestFromRenderer } from '../web-server/callbacks/remoteRequest';
 import type { PeerMirrorService } from './peer-mirror-service';
@@ -78,6 +83,10 @@ export interface DesktopLiftDeps {
 	setPointer(agentId: string, pointer: LiftedToPointer, movedQueueItemIds: string[]): Promise<void>;
 	/** Move Back: make the agent an SSH agent again with the host's tabs merged in. */
 	restore(agentId: string, returned: ReturnedFromHost): Promise<void>;
+	/** The stored agent records as they are on disk (`ReturnRunDeps.readSavedAgents`). */
+	readSavedAgents?(): Promise<AgentRecord[]>;
+	/** Move Back: add the entries the host recorded to the agent's own History. */
+	importHistory?(agentId: string, entries: HistoryEntry[]): Promise<void>;
 	/**
 	 * Move Back with no mirror running (hosting off): open one connection to the host on SSH
 	 * remote `remoteId`. Throws when it cannot. The caller releases it. Absent: refuse instead.
@@ -142,6 +151,8 @@ async function returnAgentNow(
 				}
 			},
 			restore: deps.restore,
+			importHistory: deps.importHistory,
+			...(deps.readSavedAgents ? { readSavedAgents: deps.readSavedAgents } : {}),
 		});
 		return { ok: true, result };
 	} catch (error) {
@@ -254,6 +265,9 @@ export async function setLiftPointerInWindow(
  */
 export const RESTORE_ANSWER_GRACE_MS = 3000;
 
+/** How long a return without the window's answer waits for the disk to show what was saved. */
+export const RESTORE_SAVED_TIMEOUT_MS = 10_000;
+
 const NO_RESTORE_ANSWER = 'The window did not answer in time';
 
 /**
@@ -318,6 +332,11 @@ export function buildDesktopLiftDeps(runtime: DesktopLiftRuntime): DesktopLiftDe
 			setLiftPointerInWindow(runtime.getMainWindow(), agentId, pointer, moved),
 		restore: (agentId, returned) =>
 			restoreReturnedAgentInWindow(runtime.getMainWindow(), agentId, returned),
+		readSavedAgents: async () =>
+			arrayOf<AgentRecord>(await readSavedSessions(RESTORE_SAVED_TIMEOUT_MS)),
+		// A turn sent from here carries this computer's name on the host; at home it reads as local.
+		importHistory: (agentId, entries) =>
+			getHistoryManager().importEntries(agentId, withOwnHostAsLocal(entries, os.hostname())),
 		connectHost: (remoteId, peer) =>
 			connectHostForReturn(arrayOf<SshRemoteConfig>(runtime.readSshRemotes()), remoteId, peer),
 	};

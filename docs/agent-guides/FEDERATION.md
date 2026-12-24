@@ -31,13 +31,32 @@ The merge is three-way per field against the last value both sides agreed on: a 
 
 Every setting has one of three scopes, recorded in code:
 
-| Scope      | Meaning                                                                                                | Examples                                                                           |
-| ---------- | ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
-| `shared`   | On the host; every conductor sees it; the sync sends and takes it                                      | model, effort, nudge, env, working directory, tab name, tab star                   |
-| `personal` | Each conductor's own; sent with that conductor's messages as `TurnOverrides`, never stored on the host | a tab's model, effort, read-only, save to History; thinking display, Enter to send |
-| `machine`  | Means something on one machine only; never sent                                                        | Left Bar group, SSH settings, the maestro-p binary path                            |
+| Scope      | Meaning                                                                                                | Examples                                                                                                                                 |
+| ---------- | ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `shared`   | On the host; every conductor sees it; the sync sends and takes it                                      | model, effort, nudge, env, working directory, Additional Directories, the Agent Resilience switches, tab name, tab star, pinned messages |
+| `personal` | Each conductor's own; sent with that conductor's messages as `TurnOverrides`, never stored on the host | a tab's model, effort, read-only, save to History; thinking display, Enter to send, snoozes, tab order, unread                           |
+| `machine`  | Means something on one machine only; never sent                                                        | Left Bar group, SSH settings, the maestro-p binary path                                                                                  |
 
 The tables are `AGENT_PATCH_FEDERATION`, `TAB_PATCH_FEDERATION`, and `TURN_OVERRIDE_FIELDS` in `src/shared/maestro-lib/agents/lift-settings-sync.ts`. They are `Record`s over `AgentPatchField`, `keyof TabPatch`, and `keyof TurnOverrides`, so a new field does not compile until someone decides its scope, and a test checks that every `shared` agent field is actually synced.
+
+**Pinned messages are shared, like the star** (decided 2026-12-23): a pin is about the conversation, which is the host's. `TabPatch.pinnedMessages` carries the whole list and the last write stands. On a host's record an absent list means "this host never held pins" and the client keeps its own; `[]` means cleared, so an unpin of the last one must store `[]`. A host without the `message-pins` capability gets no pin, the pin stays local, and nothing is said. A pin names a transcript row by id, and a row drawn live has another id than the entry the host saves, so always resolve it with `resolvePinnedRow()`, which falls back to the row's text.
+
+**A snooze is personal** (decided 2026-12-23): `hostedAgentSync.ts` passes the ids of the snoozed AI tabs to the projection as `closing`, so the host keeps the tab and nobody else sees a change. Waking clears `hostSeenAt`, so a tab closed on another computer while it slept comes back as a local conversation that resumes on the host at its next send.
+
+### The run settings (Additional Directories, resilience, Codex auto reset, Cyber Access)
+
+`AGENT_RUN_SETTINGS` (`src/shared/maestro-lib/agents/run-settings.ts`) names five fields the host reads when it launches or retries a turn. All five are `shared`, and each has a limit:
+
+| Field                                                 | On the host                                                                                                                    |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `additionalDirectories`                               | Paths on the host. The setting keeps every entry; a launch leaves out one that is proven absent there (`presentDirectories()`) |
+| `retryOnAvailabilityErrors`, `retryOnTokenExhaustion` | Read off the agent's own record by a desktop host and a headless one. Absent means on                                          |
+| `codexAutoResetOnExhaustion`                          | Stored everywhere, acted on by a desktop host only. A move to a headless host names it in the plan                             |
+| `cyberAccessProgram`                                  | Codex agents only. A tab's own Daybreak switch still goes with each message                                                    |
+
+**A host that does not know them drops them and answers success.** Read back, that looks like "the host cleared them", and a sync would clear them here too. So they are sent, compared, and taken only when the host reports the `agent-run-settings` capability (`MirroredPeer.takesRunSettings`, asked on every attach). Without it the sync leaves them alone and the move names them as staying. Give a later shared field its own capability for the same reason.
+
+Parked env vars (`customEnvVarsDisabled`) never leave this machine. The plan names them and never prints a value.
 
 ### What a conductor can know about a hosted agent's env
 
@@ -138,7 +157,12 @@ Maestro Crew (`encoreFeatures.crew`, documented in [docs/crew.md](../crew.md)) k
 
 ## Known gaps on rc
 
-- The settings in `HOSTED_SETTINGS_NOT_YET_SYNCED` (extra directories, the Agent Resilience retry switches, Codex auto reset, the agent-level Codex Cyber Access Program, parked env vars) have no host field yet.
+- A snooze made on a desktop HOST closes the tab on its clients: `tabs_changed` and the `get_sessions` projection list only the open tabs, so a parked one reads as closed. Fixing it needs the parked ids in both.
+- Tab order is each computer's own. There is no reorder action for a host tab, and a tab opened elsewhere is added at the end.
+- A conversation resumed into a host tab brings its provider session, not its earlier transcript: the other computers draw only what follows.
+- Parked env vars (`HOSTED_SETTINGS_NOT_YET_SYNCED`) have no host field. Codex auto reset has one, and a headless host does not act on it.
+- The entries a hosted agent recorded before its move are shown only on the computer it moved from. A synopsis its host is still writing when a Move Back reads the History does not come home.
+- A hosted chat turn's `agent.completed` and its Usage Dashboard query belong to the computer that sent the message (`createHostedTurnEndFeed()`). A turn whose events were lost (`gap`) produces neither. A host too old to name the sender makes Cue fire on every connected computer and records no query.
 - The mirror composer's model picker lists this machine's models; the mirror's Edit Agent uses the host's (it presents the agent as running over SSH on its remote).
 - The Federation Settings Conflicts modal has no hotkey on purpose: it is reached from the conflicts toast, the command palette, and the menu, and only while conflicts exist.
 - A secret env var on a desktop host cannot be compared or sent by the settings sync, because the host gives only its name. `maestro-cli update-agent <peer:agent> --env` still sets it.
@@ -174,8 +198,11 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **A `peer:agent` target on the CLI (Federation):** `routeAgentTarget()`, `resolvePeerAgent()`, `withPeerAgent()`, `connectPeer()`, `listHostAgents()`, `listFederationPeers()`, `findPeerRemote()`, `peerIdFor()`, `watchPeerConnection()`, `liftedPeerTarget()`, `hostCallError()` in `src/cli/services/peer-resolver.ts`
 - **Connecting to a Federation peer's host (CLI and desktop):** `connectPeerClient()`, `federationPeersOf()`, `peerIdFor()`, `peerForwardError()`, `watchPeerConnection()`, `PeerConnectError` in `src/shared/maestro-lib/client/peer-connection.ts`
 - **Driving a Federation peer's agent (CLI and desktop):** `runPeerAgentAction()`, `parsePeerAgentAction()` in `src/shared/maestro-lib/client/peer-actions.ts`; `PeerMirrorService.act()` in `src/main/federation/`
+- **An agent's run settings on its host (Additional Directories, resilience, Codex auto reset, Cyber Access):** `AGENT_RUN_SETTINGS`, `runSettingsProblem()` in `src/shared/maestro-lib/agents/run-settings.ts`; `liftSyncValueText()` in `src/shared/maestro-lib/agents/lift-settings-sync.ts`
+- **Additional Directories from an unchecked value, and the ones that exist here:** `readAdditionalDirectories()` in `src/shared/additionalDirectories.ts`; `presentDirectories()` in `src/shared/maestro-lib/launch/cwd.ts`
+- **Reading a hosted agent's data from its host by local id (CLI, falls back to local):** `readFromHost()`, `HostedRead` in `src/cli/services/peer-resolver.ts`
 - **Mirroring a Federation peer in memory (desktop):** `applyPeerEvent()`, `mirrorKey()`, `replacePeerAgents()` in `src/shared/maestro-lib/client/peer-mirror.ts`; `foldLiveTurn()`, `coalesceTurnEvents()` in `src/shared/maestro-lib/client/live-turn.ts`; `getPeerMirrorService()` in `src/main/federation/index.ts`
-- **How often the peer mirror redials a host that is down:** `MIRROR_IDLE_REDIAL_MAX_MS` in `src/main/federation/peer-mirror-service.ts`; `noteHostedAgentsChanged()` in `src/main/federation/index.ts`; `withHostedAgentsNote()` in `src/main/ipc/bootstrap/sessions-persisted.ts`
+- **How often the peer mirror redials a host that is down:** `MIRROR_IDLE_REDIAL_MAX_MS`, `MIRROR_ACT_PROBE_COOLDOWN_MS` in `src/main/federation/peer-mirror-service.ts`; `noteHostedAgentsChanged()` in `src/main/federation/index.ts`; `withHostedAgentsNote()` in `src/main/ipc/bootstrap/sessions-persisted.ts`
 - **The peer mirror's History cache (a host announcing a History write, merged pushes):** `MIRROR_UNANNOUNCED_HISTORY_TTL_MS` in `src/main/federation/peer-mirror-service.ts`; `MIRROR_HISTORY_PUSH_MERGE_MS` in `src/shared/maestro-lib/client/peer-mirror.ts`
 - **How an item left a host's queue (started or removed):** `queueExitOf()` in `src/shared/maestro-lib/client/peer-mirror.ts`; `desktopQueueChanges()`, `toQueuedItemSnapshot()` in `src/shared/queueSnapshot.ts`; `broadcastDesktopQueueChanges()` in `src/main/web-server/queue-change-broadcast.ts`
 - **A desktop host's queue frames as changes (a sequence, a client capability):** `QUEUE_CHANGES_QUERY_PARAM`, `QueueChangesFrame` in `src/shared/queueSnapshot.ts`; `queueChangesSeq()`, `queueChangesSeqs()`, `recordFramedQueue()`, `forgetFramedQueue()` in `src/main/web-server/queue-change-frames.ts`
@@ -191,6 +218,8 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Merging a host's transcript into a hosted tab (rows keep their objects):** `mergeHostedLogs()` in `src/renderer/utils/hostedSession.ts`; `MirrorTranscriptSlot.carryoverVersion` in `src/renderer/stores/peerMirrorStore.ts`; `LogEntry.rowKey` in `src/renderer/types/index.ts`
 - **Keeping a closed hosted tab closed while its host catches up:** `closingHostTabIds()`, `closeHostedTab()` in `src/renderer/services/hostedTurns.ts`, fed to `projectHostedSession()` as `closing`
 - **A tab opened while its host is down, made on the host later:** `openHostedTabOrHere()`, `createPendingHostTabs()`, `pruneHostedTabBooks()` in `src/renderer/services/hostedTurns.ts`; `readRequestedTabId()` in `src/shared/maestro-lib/client/types.ts`; `retargetLeafTab()` in `src/renderer/utils/panelLayout.ts`
+- **A past conversation reopened on a hosted agent (its tab, then its provider session):** `resumesOnHost()`, `hostTabForInput()` in `src/renderer/services/hostedTurns.ts`
+- **Sharing a tab's pinned messages with its host:** `setTabPins()` in `src/renderer/services/messagePins.ts`; `pinHostedTab()`, `offerLocalPins()` in `src/renderer/services/hostedTurns.ts`; `sameMessagePins()`, `resolvePinnedRow()` in `src/shared/messagePins.ts`
 - **A turn queued on this machine for a hosted agent:** `handQueuedItemToHost()`, `sendTakenItemToHost()`, `isQueuedItemForHost()`, `queuedItemHostSend()`, `queuedItemHostOverrides()` in `src/renderer/services/hostedQueuedTurn.ts`; `ExecuteCommandQueued` in `src/main/web-server/types.ts`
 - **A hosted tab's line (later messages wait while a turn or a consult is on its way to the host):** `holdHostedTabLine()`, `releaseHostedTabLine()`, `hostedTabHoldsLine()`, `onHostedTabLineChanged()` in `src/renderer/utils/hostedTabLine.ts`; `hostedTabHasLocalLine()` in `src/renderer/services/hostedQueuedTurn.ts`
 - **Drawing a hosted tab busy through a hand-over:** `hostQueueHandOver()`, `UNNAMED_HAND_OVER_MS` in `src/renderer/utils/hostedSession.ts`; `hostedTabsHandingOver()`, `hostHandOverClock()`, `nextHostHandOverDeadline()`, `pruneHostHandOvers()` in `src/renderer/utils/hostedTabLine.ts`
@@ -199,6 +228,9 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **A hosted turn cut by a lost link to its host:** `hostLinkLostError()`, `noteHostedTurnsCut()`, `settleCutHostedTurns()`, `endHostedTurnsHere()`, `cutTurnUndecided()`, `pruneHostedLinkLoss()` in `src/renderer/services/hostedLinkLoss.ts`; `hostLinkNoteId()` in `src/renderer/utils/hostedSession.ts`
 - **Whether a kept message already ran on its host:** `cutTurnFate()` in `src/renderer/services/hostedLinkLoss.ts`; `userEntryAnswered()`, `turnEndedAfter()`, `isSameUserEntry()`, `turnEntryIdFor()` in `src/shared/maestro-lib/agents/rules.ts`; `invokeAsBridge()` in `src/main/web-server/handlers/bridgeHandlers.ts`
 - **An errored hosted turn, and who owns its retry:** `hostRetriesTurn()`, `hostRetryCardStands()` in `src/shared/maestro-lib/agents/rules.ts`; `HOST_RETRIES_TEXT`, `HOST_TURN_ERRORED_TEXT`, `hostSettledText()`, `heldOnHostOf()` in `src/renderer/stores/retryStore.ts`
+- **A failed turn a headless host retries (shared schedule):** `createTurnRetries()` in `src/shared/maestro-lib/runtime/turn-retries.ts`; `retryStrategyFor()`, `nextRetryAt()`, `retryHoldScopeFor()` in `src/shared/retryClassification.ts`; `ExecutionQueueOptions.retryScope` in `src/shared/maestro-lib/turns/queue.ts`
+- **The messages waiting on a headless host, on disk:** `createWaitingTurnsStore()` in `src/shared/maestro-lib/runtime/waiting-turns-store.ts`, restored by `RuntimeTurns.restore()`
+- **Proving an agent main adds is on disk (the sessions save queue):** `runInSessionsSaveQueue()` in `src/main/ipc/handlers/persistence.ts`, `readSavedSessions()` in `src/main/stores/saved-sessions.ts`
 - **A host tab's pending-retry report (a desktop host's own Agent Resilience):** `noteAiTabRetryPending()`, `isAiTabRetryPending()`, `forgetAiTabRetryState()` in `src/main/utils/ai-tab-retry-state.ts`; `AITabRecord.retryPending` in `src/shared/maestro-lib/store/records.ts`
 - **Whether a host's report is current after a reconnect:** `hostReportIsCurrent()` in `src/shared/maestro-lib/client/peer-mirror.ts`; `requestPeerReport()` in `src/renderer/services/peerMirror.ts`; `HOST_REPORT_REQUEST_MS` in `src/renderer/services/hostedLinkLoss.ts`
 - **Whether a provider launch for a hosted agent may start on this machine:** `checkHostedAgentLaunch()` in `src/main/utils/hosted-launch-guard.ts`; `HOSTED_STATELESS_HELPERS`, `statelessHelperOfProcess()`, `hostedLaunchVerdict()` in `src/shared/maestro-lib/agents/hosted-launch.ts`
@@ -207,15 +239,17 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Running a hosted agent's turn on its host from a window (the inline wizard):** `runHostedUnattendedTurn()`, `stopHostedUnattendedTurn()`, `runsOnFederationHost()` in `src/renderer/services/hostedUnattendedTurn.ts`
 - **Consulting a hosted agent on its host:** `askMirrorConsult()` in `src/renderer/services/peerMirror.ts`; `RemoteAskerContext`, `parseWireTranscript()`, `buildRemoteAskerKey()`, `parseWireAskerKey()` in `src/shared/crossAgentTypes.ts`; `cancelHostedConsults()` in `src/renderer/hooks/agent/useCrossAgentDispatch.ts`
 - **A completion callback for a turn dispatched to a hosted agent (`--notify-on-complete`):** `feedHostedTurnToDispatchCallbacks()` in `src/main/dispatch-callbacks/hosted-turn-feed.ts`
+- **What follows the end of a hosted agent's chat turn (Cue `agent.completed`, the Usage Dashboard):** `createHostedTurnEndFeed()` in `src/main/federation/hosted-turn-end.ts`
 - **A save on a hosted agent that waits for its host and answers the reason (no toast):** `saveQueuedItemEdit()` in `src/renderer/services/queuedPrompt.ts`; `renameHostedTabSettled()` in `src/renderer/services/hostedTurns.ts`; `actOnMirroredAgentQuietly()` in `src/renderer/services/peerMirror.ts`
 - **A hosted agent's History with this machine's Cue runs:** `withHostedCueRuns()`, `hostedCueScopeAgents()` in `src/main/utils/cue-history-merge.ts`
+- **An agent's History across Move to Host and Move Back:** `withLocalHistoryOfHosted()`, `missingHistoryEntries()` in `src/shared/history.ts`; `HistoryManager.importEntries()` in `src/main/history-manager.ts`; `HistoryImporter.appendMissing()` in `src/shared/maestro-lib/turns/history.ts`
 - **The peer mirror's store and record adapters (renderer):** `usePeerMirrorStore`, `reducePeerMirrorPush()` in `src/renderer/stores/peerMirrorStore.ts`; `mirrorTab()`, `mirrorLogEntry()`, `mirrorUsageStats()` in `src/renderer/utils/peerMirrorView.ts`
 - **A loopback port for an SSH local forward:** `availableLocalPort()`, `waitForLocalPort()` in `src/shared/maestro-lib/client/local-port.ts`
 
 #### Composer, queue, and transcript
 
 - **Drawing a tab its host wrote outside a turn (`/skills`, `/history`):** `TRANSCRIPT_CHANGED_CHANNEL`, `transcriptChangedArgs()`, `parseTranscriptChangedFrame()` in `src/shared/maestro-lib/client/bridge-frames.ts`; `announceTranscriptChanged()` in `src/renderer/services/transcriptAnnounce.ts`
-- **A hosted agent's `!command` on its host (one run, followed by reads):** `runHostedShellCommand()`, `stopHostedShellCommand()`, `followHostedShellCommand()` in `src/renderer/services/hostedShellCommand.ts`; `createRuntimeShellCommands()` in `src/shared/maestro-lib/runtime/shell-commands.ts`
+- **A hosted agent's `!command` on its host (one run, followed by reads):** `runHostedShellCommand()`, `stopHostedShellCommand()`, `startHostedShellFollowing()` in `src/renderer/services/hostedShellCommand.ts`; `createRuntimeShellCommands()` in `src/shared/maestro-lib/runtime/shell-commands.ts`
 - **The settings a queued message carries to a host:** `queuedTurnOverrides()`, `withQueuedTurnOverrides()`, `queuedItemRunsReadOnly()` in `src/shared/queuedTurnSettings.ts`; `normalizeTurnOverrides()` in `src/shared/maestro-lib/client/types.ts`
 
 #### Cross-agent consults
@@ -229,5 +263,6 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 #### Auto Run, Cue, Group Chat, Director's Notes
 
+- **Hosted agents' History in Director's Notes:** `collectHostedHistory()`, `hasHostedAgents()` in `src/main/utils/director-notes-hosted-history.ts`; `hostedPeerAddress()` in `src/main/utils/hosted-agent-turn.ts`
 - **Steering a hosted agent's Auto Run (its notes live on its host):** `createSteeringLedger()` in `src/shared/maestro-lib/runtime/autorun-steering.ts`; `refreshHostedSteering()`, `answerSteeringCommand()` in `src/renderer/services/autoRunSteering.ts`; `steerMirrorAutoRun()` in `src/renderer/services/peerMirror.ts`
 - **A hosted steering note its host did not take:** `forgetHostedSteering()` in `src/renderer/services/autoRunSteering.ts`; `MirrorSteeringAnswer` in `src/renderer/services/peerMirror.ts`; `returnDraft()`, `takeReturnedDrafts()` in `src/renderer/stores/autoRunSteeringStore.ts`

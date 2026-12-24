@@ -30,6 +30,10 @@ import type {
 	MirrorPeerSummary,
 	PeerMirrorConnection,
 } from '../../shared/maestro-lib/client/peer-mirror';
+import {
+	liftSyncValueText,
+	type SyncValue,
+} from '../../shared/maestro-lib/agents/lift-settings-sync';
 import type { ProviderInfo } from '../../shared/maestro-lib/client/types';
 import type { DiscoveryPairingState } from '../../shared/lite-discovery';
 import { formatRelativeTime } from '../../shared/formatters';
@@ -323,10 +327,9 @@ export async function federationAutoRun(options: FederationOptions): Promise<voi
 // Settings conflicts of hosted agents
 // ---------------------------------------------------------------------------
 
-function shownValue(value: unknown): string {
-	if (value === undefined || value === null) return '(not set)';
+function shownValue(id: string, value: SyncValue | null): string {
 	if (typeof value === 'boolean') return value ? 'on' : 'off';
-	const text = String(value);
+	const text = liftSyncValueText(id, value)?.replace(/\n/g, ', ') ?? '(not set)';
 	return text.length > 120 ? `${text.slice(0, 117)}...` : text;
 }
 
@@ -342,8 +345,8 @@ export function formatSettingsConflicts(sets: HostedSettingsConflictSummary[]): 
 				.filter(Boolean)
 				.join(', ');
 			lines.push(`  ${conflict.id}: ${conflict.label}${extras ? `  [${extras}]` : ''}`);
-			lines.push(`    host:  ${shownValue(conflict.host)}`);
-			lines.push(`    local: ${shownValue(conflict.local)}`);
+			lines.push(`    host:  ${shownValue(conflict.id, conflict.host)}`);
+			lines.push(`    local: ${shownValue(conflict.id, conflict.local)}`);
 		}
 	}
 	lines.push('');

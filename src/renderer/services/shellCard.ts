@@ -50,8 +50,10 @@ export function patchShellCard(
 	updateAiTab(sessionId, tabId, (tab) => {
 		const index = tab.logs.findIndex((l) => l.id === logId);
 		if (index === -1) return tab;
+		const patched = patch(tab.logs[index]);
+		if (patched === tab.logs[index]) return tab;
 		const logs = [...tab.logs];
-		logs[index] = patch(logs[index]);
+		logs[index] = patched;
 		return { ...tab, logs };
 	});
 }

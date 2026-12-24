@@ -37,6 +37,7 @@ import type { LogEntryRecord } from '../../shared/maestro-lib/store/transcript';
 import { HAND_OVER_MAX_MS } from '../../shared/maestro-lib/turns/queue';
 import { logsKeptAtTurnEnd, logsShownMidTurn, type AgentError } from '../../shared/types';
 import { getClaudeTokenMode } from '../../shared/claudeTokenMode';
+import { normalizeMessagePins, sameMessagePins, type MessagePin } from '../../shared/messagePins';
 import type { AITab, LogEntry, QueuedItem, Session, UnifiedTabRef } from '../types';
 import { mirrorLogEntry, mirrorQueuedItem, mirrorTab, mirrorUsageStats } from './peerMirrorView';
 import { ensureAgentHasVisibleTab, isAiTabHidden } from './unifiedTabOrderUtils';
@@ -96,14 +97,15 @@ function withHostTranscriptNote(
 	return sameEntries(next, prior) ? (prior as LogEntry[]) : next;
 }
 
-/** A tab's name or star changed here and sent to its host, which has not reported it yet. */
+/** A tab's name, star or pins changed here and sent to its host, which has not reported them yet. */
 export interface HostTabEdit {
 	name?: string;
 	starred?: boolean;
+	pinnedMessages?: MessagePin[];
 }
 
 /** The host's tab with the edits it has not reported yet laid over it. */
-export function withHostTabEdit<T extends Pick<AITabRecord, 'name' | 'starred'>>(
+export function withHostTabEdit<T extends Pick<AITabRecord, 'name' | 'starred' | 'pinnedMessages'>>(
 	host: T,
 	edit: HostTabEdit | undefined
 ): T {
@@ -112,6 +114,7 @@ export function withHostTabEdit<T extends Pick<AITabRecord, 'name' | 'starred'>>
 		...host,
 		...(edit.name !== undefined ? { name: edit.name } : {}),
 		...(edit.starred !== undefined ? { starred: edit.starred } : {}),
+		...(edit.pinnedMessages !== undefined ? { pinnedMessages: edit.pinnedMessages } : {}),
 	};
 }
 
@@ -913,6 +916,13 @@ function projectTab(
 	const name = host.name ?? null;
 	const agentSessionId = host.agentSessionId ?? local.agentSessionId ?? null;
 	const starred = host.starred === true;
+	// A host that never held pins for the tab (an older one, or none made yet) leaves the ones here.
+	const hostPins =
+		host.pinnedMessages === undefined ? undefined : normalizeMessagePins(host.pinnedMessages);
+	const pinnedMessages =
+		hostPins && !sameMessagePins(hostPins, local.pinnedMessages ?? [])
+			? hostPins
+			: local.pinnedMessages;
 	const state = busy ? 'busy' : 'idle';
 	const agentError =
 		noted && link.lost ? link.lost : hostedTabError(local, busy, logs, link.lost !== undefined);
@@ -932,6 +942,7 @@ function projectTab(
 		local.name === name &&
 		local.agentSessionId === agentSessionId &&
 		local.starred === starred &&
+		local.pinnedMessages === pinnedMessages &&
 		local.state === state &&
 		local.thinkingStartTime === thinkingStartTime &&
 		local.logs === logs &&
@@ -947,6 +958,7 @@ function projectTab(
 		name,
 		agentSessionId,
 		starred,
+		...(pinnedMessages ? { pinnedMessages } : {}),
 		state,
 		thinkingStartTime,
 		logs,
@@ -1209,12 +1221,13 @@ export function projectHostedSession(incoming: Session, input: HostedProjectionI
 			},
 			nextWaitingSince.get(local.id)
 		);
-		// Its first report is the host's blank tab: the name and pills given here stay, and go to
+		// Its first report is the host's blank tab: the name, star and pills given here stay, and go to
 		// the host with the answer to its creation (`createPendingHostTab()`).
 		const next = local.pendingHostTab
 			? {
 					...projected,
 					name: local.name ?? projected.name,
+					starred: local.starred || projected.starred,
 					saveToHistory: local.saveToHistory,
 					showThinking: local.showThinking,
 				}

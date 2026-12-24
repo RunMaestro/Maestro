@@ -64,6 +64,14 @@ function sshAgent(overrides: Partial<AgentRecord> = {}): AgentRecord {
 	};
 }
 
+/** The `connection` part of a client on a host of `kind` that names `capabilities`. */
+function hostThatSays(capabilities: readonly string[], kind = 'desktop') {
+	return {
+		host: () => ({ kind, label: kind }),
+		capabilities: vi.fn().mockResolvedValue({ ok: true, value: capabilities }),
+	};
+}
+
 function connectionWith(
 	importResult: unknown = { ok: true, value: { agentId: 'host-1', queued: 1 } },
 	removeResult: unknown = { ok: true, value: undefined },
@@ -75,7 +83,10 @@ function connectionWith(
 	const release = vi.fn().mockResolvedValue(undefined);
 	const connection = {
 		peer: 'build-box',
-		client: { agents: { import: importAgent, remove, update } },
+		client: {
+			agents: { import: importAgent, remove, update },
+			connection: hostThatSays(['import-durable']),
+		},
 		release,
 	} as unknown as LiftHostConnection;
 	return { connection, importAgent, remove, update, release };
@@ -200,43 +211,34 @@ describe('runLift', () => {
 	// Parity R57: a held message moves held only to a host that says it keeps one held
 	// (`import-held`); to an older host, or one that cannot say, it stays here, held.
 	it.each([
-		['keeps it held', ['turn-agent-text', 'import-held'], true],
-		['is too old to say so', [], false],
-		['cannot be asked', undefined, false],
-	] as const)(
-		'moves a held message only to a host that %s (R57)',
-		async (_how, capabilities, moves) => {
-			const conn = connectionWith();
-			const capabilitiesCall = vi.fn().mockResolvedValue({ ok: true, value: capabilities });
-			if (capabilities) {
-				(conn.connection.client as { connection?: unknown }).connection = {
-					capabilities: capabilitiesCall,
-				};
-			}
-			const agent = sshAgent({
-				executionQueue: [
-					{ id: 'q1', tabId: 'tab-1', type: 'message', text: 'ready' },
-					{ id: 'q2', tabId: 'tab-1', type: 'message', text: 'held', paused: true },
-				],
-			});
-			const { deps, importAgent } = depsWith(agent, {}, conn);
-			await runLift('agent-1', {}, deps);
-			expect(importAgent.mock.calls[0][0].queue).toEqual(
-				moves
-					? [
-							{ tabId: 'tab-1', text: 'ready' },
-							{ tabId: 'tab-1', text: 'held', held: true },
-						]
-					: [{ tabId: 'tab-1', text: 'ready' }]
-			);
-			const pointer = { peer: 'build-box', agentId: 'host-1', at: NOW };
-			expect(deps.setPointer).toHaveBeenCalledWith(
-				'agent-1',
-				pointer,
-				moves ? ['q1', 'q2'] : ['q1']
-			);
-		}
-	);
+		['keeps it held', { ok: true, value: ['turn-agent-text', 'import-held'] }, true],
+		['is too old to say so', { ok: true, value: [] }, false],
+		['cannot say', { ok: false, error: { code: 'timeout', message: 'no answer' } }, false],
+	] as const)('moves a held message only to a host that %s (R57)', async (_how, answer, moves) => {
+		const conn = connectionWith();
+		(conn.connection.client as { connection?: unknown }).connection = {
+			...hostThatSays([], 'headless'),
+			capabilities: vi.fn().mockResolvedValue(answer),
+		};
+		const agent = sshAgent({
+			executionQueue: [
+				{ id: 'q1', tabId: 'tab-1', type: 'message', text: 'ready' },
+				{ id: 'q2', tabId: 'tab-1', type: 'message', text: 'held', paused: true },
+			],
+		});
+		const { deps, importAgent } = depsWith(agent, {}, conn);
+		await runLift('agent-1', {}, deps);
+		expect(importAgent.mock.calls[0][0].queue).toEqual(
+			moves
+				? [
+						{ tabId: 'tab-1', text: 'ready' },
+						{ tabId: 'tab-1', text: 'held', held: true },
+					]
+				: [{ tabId: 'tab-1', text: 'ready' }]
+		);
+		const pointer = { peer: 'build-box', agentId: 'host-1', at: NOW };
+		expect(deps.setPointer).toHaveBeenCalledWith('agent-1', pointer, moves ? ['q1', 'q2'] : ['q1']);
+	});
 
 	// CodeRabbit on #2171: a message held (or removed) while the move was planned would move in its
 	// old state, a held one running on the host. The queue is read again before the import.
@@ -269,9 +271,9 @@ describe('runLift', () => {
 		'preserves held messages and an unset folder when replacing a stale copy saved as $savedPeer (R63)',
 		async ({ savedPeer, savedRemote }) => {
 			const conn = connectionWith();
-			const capabilitiesCall = vi.fn().mockResolvedValue({ ok: true, value: [] });
 			const client = conn.connection.client as unknown as Record<string, unknown>;
-			client.connection = { capabilities: capabilitiesCall };
+			const said = hostThatSays(['import-durable']);
+			client.connection = said;
 			(client.agents as Record<string, unknown>).get = vi.fn().mockResolvedValue({
 				ok: true,
 				value: { id: 'host-old', name: 'Docs', liftedFromAgentId: 'agent-1', aiTabs: [] },
@@ -291,7 +293,7 @@ describe('runLift', () => {
 			} as Partial<AgentRecord>);
 			const { deps, importAgent } = depsWith(agent, {}, conn);
 			await runLift('agent-1', {}, deps);
-			expect(capabilitiesCall).toHaveBeenCalledTimes(1);
+			expect(said.capabilities).toHaveBeenCalledTimes(1);
 			expect(importAgent.mock.calls[0][0].agent).not.toHaveProperty('autoRunFolderPath');
 			expect(importAgent.mock.calls[0][0]).toMatchObject({
 				replacesAgentId: 'host-old',
@@ -305,15 +307,48 @@ describe('runLift', () => {
 		}
 	);
 
-	it('asks nothing about held messages when the queue holds none (R57)', async () => {
-		const conn = connectionWith();
-		const capabilitiesCall = vi.fn();
-		(conn.connection.client as { connection?: unknown }).connection = {
-			capabilities: capabilitiesCall,
+	describe('a host that may lose the agent it accepts (import-durable)', () => {
+		const onHost = (host: ReturnType<typeof hostThatSays>) => {
+			const conn = connectionWith();
+			(conn.connection.client as { connection?: unknown }).connection = host;
+			return depsWith(sshAgent(), {}, conn);
 		};
+
+		it('refuses an older desktop host before anything moves, naming the update', async () => {
+			const { deps, importAgent, release } = onHost(hostThatSays(['import-held']));
+			const error = await refusalOf(runLift('agent-1', {}, deps));
+			expect(error.code).toBe(LIFT_HOST_TOO_OLD);
+			expect(error.message).toContain('Update Maestro on the host');
+			expect(importAgent).not.toHaveBeenCalled();
+			expect(deps.setPointer).not.toHaveBeenCalled();
+			expect(release).toHaveBeenCalled();
+		});
+
+		it('moves to an older headless host, which always wrote the agent first', async () => {
+			const { deps } = onHost(hostThatSays([], 'headless'));
+			await runLift('agent-1', {}, deps);
+			expect(deps.setPointer).toHaveBeenCalled();
+		});
+
+		it('reports a desktop host that does not answer as that, not as an old build', async () => {
+			const host = hostThatSays([]);
+			host.capabilities.mockResolvedValue({
+				ok: false,
+				error: { code: 'timeout', message: 'no answer in 10 s' },
+			});
+			const { deps, importAgent } = onHost(host);
+			const error = await refusalOf(runLift('agent-1', {}, deps));
+			expect(error.code).toBe('LIFT_HOST_FAILED');
+			expect(importAgent).not.toHaveBeenCalled();
+		});
+	});
+
+	it('says what to look for when the import had no answer, and keeps the agent here', async () => {
+		const conn = connectionWith({ ok: false, error: { code: 'timeout', message: 'no answer.' } });
 		const { deps } = depsWith(sshAgent(), {}, conn);
-		await runLift('agent-1', {}, deps);
-		expect(capabilitiesCall).not.toHaveBeenCalled();
+		const error = await refusalOf(runLift('agent-1', {}, deps));
+		expect(error.message).toContain('If "Docs" now shows on that host too, remove it there');
+		expect(deps.setPointer).not.toHaveBeenCalled();
 	});
 
 	it('withholds secret env vars unless withEnv is set', async () => {
@@ -465,6 +500,61 @@ describe('runLift follow-up settings', () => {
 		expect(result).not.toHaveProperty('notices');
 	});
 
+	const runSettings = {
+		additionalDirectories: [{ path: '/data', read: true, write: false }],
+		retryOnTokenExhaustion: false,
+	};
+
+	it('sends the run settings to a host that keeps them', async () => {
+		const conn = connectionWith();
+		(conn.connection.client as { connection: unknown }).connection = hostThatSays([
+			'import-durable',
+			'agent-run-settings',
+		]);
+		const { deps, update } = depsWith(sshAgent(runSettings), {}, conn);
+		const result = await runLift('agent-1', {}, deps);
+		expect(update).toHaveBeenCalledWith('host-1', { enableMaestroP: false, ...runSettings });
+		expect(result.plan.stays.map((stay) => stay.kind)).not.toContain('run-setting');
+	});
+
+	it('names them in the plan, and sends the rest, for a host that would drop them', async () => {
+		const { deps, update } = depsWith(sshAgent(runSettings));
+		const result = await runLift('agent-1', {}, deps);
+		expect(update).toHaveBeenCalledWith('host-1', { enableMaestroP: false });
+		expect(
+			result.plan.stays.filter((stay) => stay.kind === 'run-setting').map((stay) => stay.ref)
+		).toEqual(['Additional directories', 'Agent Resilience for quota (off)']);
+	});
+
+	it('names a switched-off env var and never its value', async () => {
+		const { deps, importAgent, update } = depsWith(
+			sshAgent({ customEnvVarsDisabled: { OLD_API_KEY: 'sk-parked' } })
+		);
+		const result = await runLift('agent-1', {}, deps);
+		expect(formatLiftPlan(result.plan, false)).toContain('Switched-off env var OLD_API_KEY');
+		expect(JSON.stringify([result, importAgent.mock.calls, update.mock.calls])).not.toContain(
+			'sk-parked'
+		);
+	});
+
+	it('says a headless host does not spend a Codex reset', async () => {
+		const conn = connectionWith();
+		(conn.connection.client as { connection: unknown }).connection = hostThatSays(
+			['agent-run-settings'],
+			'headless'
+		);
+		const { deps, update } = depsWith(
+			sshAgent({ toolType: 'codex', codexAutoResetOnExhaustion: true }),
+			{},
+			conn
+		);
+		const result = await runLift('agent-1', {}, deps);
+		expect(result.plan.stays).toContainEqual(
+			expect.objectContaining({ kind: 'run-setting', ref: 'Codex auto reset' })
+		);
+		expect(update.mock.calls[0][1]).toMatchObject({ codexAutoResetOnExhaustion: true });
+	});
+
 	it('sends nothing more for an agent that sets none of them', async () => {
 		const { deps, update } = depsWith(sshAgent({ toolType: 'codex', enableMaestroP: undefined }));
 		await runLift('agent-1', {}, deps);
@@ -530,17 +620,21 @@ describe('runLift follow-up settings', () => {
 		expect(remoteMaestroPAvailable).not.toHaveBeenCalled();
 	});
 
-	it('keeps the lift when the follow-up is refused, and says what did not move', async () => {
+	it.each([
+		['refused', 'invalid', 'bad transport'],
+		['never answered', 'timeout', 'no answer'],
+	])('keeps the lift when the follow-up is %s, and says so', async (_how, code, message) => {
 		const conn = connectionWith(undefined, undefined, {
 			ok: false,
-			error: { code: 'invalid', message: 'bad transport', method: 'agents.update' },
+			error: { code, message, method: 'agents.update' },
 		});
 		const { deps } = depsWith(sshAgent({ bookmarked: true }), {}, conn);
 		const result = await runLift('agent-1', {}, deps);
 		expect(deps.setPointer).toHaveBeenCalled();
+		expect(conn.remove).not.toHaveBeenCalled();
 		expect(result).toMatchObject({
 			dryRun: false,
-			notices: ['Some settings did not reach the host: bad transport'],
+			notices: [`Some settings did not reach the host: ${message}`],
 		});
 	});
 });

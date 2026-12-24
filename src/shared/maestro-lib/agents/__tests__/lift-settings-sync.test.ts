@@ -14,6 +14,7 @@ import {
 	liftFollowUpPatch,
 	liftSyncAgentValues,
 	liftSyncFieldLabel,
+	liftSyncValueText,
 	overlaySyncValues,
 	planLiftedSettingsSync,
 	readLiftSyncBaseline,
@@ -571,6 +572,104 @@ describe('planLiftedSettingsSync', () => {
 	});
 });
 
+describe('run settings (directories, resilience, Codex choices)', () => {
+	const dirs = [{ path: '/data/shared', read: true, write: false, description: 'fixtures' }];
+	/** An agent synced by a build that did not follow these settings yet. */
+	const before = (): LiftSyncBaseline => {
+		const { values, envKeys } = agreed();
+		const { additionalDirectories: _d, retryOnTokenExhaustion: _r, ...rest } = values;
+		return { values: rest, envKeys };
+	};
+
+	it('sends what an earlier build left out, without asking, and stores a list whole', () => {
+		const pointer = local({ additionalDirectories: dirs, retryOnTokenExhaustion: false });
+		const plan = planLiftedSettingsSync({
+			local: pointer,
+			host: host(),
+			baseline: before(),
+			hostTakesRunSettings: true,
+			now: 0,
+		});
+		expect(plan.conflicts).toEqual([]);
+		expect(plan.pushes.map((push) => push.action)).toEqual([
+			{
+				kind: 'update-agent',
+				patch: { additionalDirectories: dirs, retryOnTokenExhaustion: false },
+			},
+		]);
+
+		// The host's echo settles it, whatever order its record keeps the keys in.
+		const settled = settleLiftSyncBaseline(plan, plan.baseline, plan.pushes[0].ids);
+		const after = planLiftedSettingsSync({
+			local: pointer,
+			host: host({
+				additionalDirectories: [
+					{ description: 'fixtures', write: false, read: true, path: '/data/shared' },
+				],
+				retryOnTokenExhaustion: false,
+			}),
+			baseline: settled,
+			hostTakesRunSettings: true,
+			now: 0,
+		});
+		expect(after).toMatchObject({ pushes: [], pulls: false, conflicts: [] });
+	});
+
+	it('takes a list set on the host as a list, and clears one the host cleared', () => {
+		const taken = planLiftedSettingsSync({
+			local: local(),
+			host: host({ additionalDirectories: dirs }),
+			baseline: before(),
+			hostTakesRunSettings: true,
+			now: 0,
+		});
+		const pulled = applyLiftSyncPull(local(), taken.pull);
+		expect(pulled.additionalDirectories).toEqual(dirs);
+
+		const cleared = planLiftedSettingsSync({
+			local: pulled,
+			host: host(),
+			baseline: taken.baseline,
+			hostTakesRunSettings: true,
+			now: 0,
+		});
+		expect(applyLiftSyncPull(pulled, cleared.pull)).not.toHaveProperty('additionalDirectories');
+	});
+
+	it('never clears them for a host too old to keep them, even after they were agreed', () => {
+		const pointer = local({ additionalDirectories: dirs, retryOnTokenExhaustion: false });
+		const known = planLiftedSettingsSync({
+			local: pointer,
+			host: { ...pointer, id: 'host-1', cwd: '/home/me/docs' },
+			hostTakesRunSettings: true,
+			now: 0,
+		}).baseline;
+		const plan = planLiftedSettingsSync({
+			local: pointer,
+			host: host(),
+			baseline: known,
+			now: 0,
+		});
+		expect(plan).toMatchObject({ pushes: [], pulls: false, conflicts: [] });
+		expect(plan.baseline.values.additionalDirectories).toBe(known.values.additionalDirectories);
+	});
+
+	it('reads resilience switched on as unset, and a program on another provider as none', () => {
+		const values = liftSyncAgentValues(
+			local({ retryOnAvailabilityErrors: true, cyberAccessProgram: 'daybreak_blue' })
+		);
+		expect(values.retryOnAvailabilityErrors).toBeUndefined();
+		expect(values.cyberAccessProgram).toBeUndefined();
+	});
+
+	it('shows a list to a person as paths, not JSON', () => {
+		const value = liftSyncAgentValues(local({ additionalDirectories: dirs })).additionalDirectories;
+		expect(liftSyncValueText('additionalDirectories', value)).toBe(
+			'/data/shared (Read only): fixtures'
+		);
+	});
+});
+
 describe('pending edits on a mirrored agent', () => {
 	it('stands for the host record with the edited fields in it', () => {
 		const record = overlaySyncValues(host({ customEnvVars: { A: '1' } }), {
@@ -665,10 +764,10 @@ describe('the Federation decision table', () => {
 		expect([...syncedAgentPatchFields()].sort()).toEqual(shared);
 	});
 
-	it('shares no tab setting through tabs.update, only the conversation and its next context', () => {
+	it('shares no tab setting through tabs.update, only the conversation, its next context and its pins', () => {
 		const shared = Object.entries(TAB_PATCH_FEDERATION)
 			.filter(([, rule]) => rule.scope === 'shared')
 			.map(([field]) => field);
-		expect(shared).toEqual(['agentSessionId', 'mergedContext']);
+		expect(shared).toEqual(['agentSessionId', 'mergedContext', 'pinnedMessages']);
 	});
 });

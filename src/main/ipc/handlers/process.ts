@@ -41,6 +41,7 @@ import {
 } from '../../utils/ipcHandler';
 import { getSshRemoteConfig, createSshRemoteStoreAdapter } from '../../utils/ssh-remote-resolver';
 import { shellEscape, shellEscapeRemotePath } from '../../utils/shell-escape';
+import { takeShellRunEnv } from '../../utils/shell-run-env';
 import { resolveSshPath } from '../../utils/cliDetection';
 import type { SshRemoteConfig } from '../../../shared/types';
 import { buildSshOptionArgs } from '../../../shared/sshOptions';
@@ -87,7 +88,6 @@ import {
 } from '../../harness-control/integration';
 import { releaseConcertoHtmlDocument, restoreConcertoHtmlDocument } from '../../concerto-html';
 import { displayHostName } from '../../../shared/hostName';
-import { parseWireShellEnv } from '../../../shared/maestro-lib/client/agent-run';
 
 const LOG_CONTEXT = '[ProcessManager]';
 
@@ -1264,8 +1264,8 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					remoteId: string | null;
 					workingDirOverride?: string;
 				};
-				/** For this command alone, from the computer that sent it. */
-				env?: Record<string, string>;
+				/** The run another computer asked for, whose variables wait in `shell-run-env.ts`. */
+				runId?: string;
 			}) => {
 				if (isPairedStationProcess(config.sessionId, config.sessionSshRemoteConfig)) {
 					logger.warn('Refusing runCommand for paired Zero-SSH station session', LOG_CONTEXT, {
@@ -1284,11 +1284,9 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 				const shell = config.shell || resolveConfiguredShell(settingsStore);
 
 				// Get shell env vars for passing to runCommand
-				const sentEnv = parseWireShellEnv(config.env);
-				if (!sentEnv) throw new Error('Invalid env: must be names with text values');
 				const shellEnvVars = {
 					...(settingsStore.get('shellEnvVars', {}) as Record<string, string>),
-					...sentEnv,
+					...takeShellRunEnv(config.runId),
 				};
 
 				// ========================================================================

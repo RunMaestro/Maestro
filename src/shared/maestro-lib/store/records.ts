@@ -53,6 +53,12 @@ export interface AITabRecord extends UnknownFields {
 	name?: string | null;
 	starred?: boolean;
 	/**
+	 * The tab's pinned messages, unchecked (`normalizeMessagePins()`). Absent: this store never held
+	 * pins for the tab; an empty list: the last one was removed. A Federation client keeps its own
+	 * pins only in the first case.
+	 */
+	pinnedMessages?: unknown[];
+	/**
 	 * The tab's transcript. Left `unknown[]` because an entry is not validated
 	 * until it is read: use `transcriptOf` (`transcript.ts`) for typed entries.
 	 */
@@ -65,10 +71,10 @@ export interface AITabRecord extends UnknownFields {
 	 */
 	thinkingStartTime?: number;
 	/**
-	 * A desktop host's own Agent Resilience holds this tab's failed turn for a resend right now
-	 * (`isAiTabRetryPending()` on that host), as it reports it on every agent list it sends; never
-	 * stored. Absent: a host that does not report it (a headless host has no retry of its own, and
-	 * an older desktop host), so a reader falls back to the transcript's retry card
+	 * The host's own Agent Resilience holds this tab's failed turn for a resend right now
+	 * (`isAiTabRetryPending()` on a desktop host, `RuntimeTurns.retryingTabs` on a headless one), as
+	 * it reports it on every agent list it sends; never stored. Absent: an older host, which does not
+	 * report it, so a reader falls back to the transcript's retry card
 	 * (`hostRetriesTurn()`, R56).
 	 */
 	retryPending?: boolean;
