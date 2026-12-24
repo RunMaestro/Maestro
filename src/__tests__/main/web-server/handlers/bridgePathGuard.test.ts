@@ -451,13 +451,23 @@ describe('credential stores in the data folder', () => {
 			'/home/u/.config/',
 			'/Users/u/Library/Application Support/maestro-dev',
 			'~/Library/Application Support',
+			'/',
+			'~',
+			'/home/u/',
+			'/home/u/Projects/..',
+			'/root',
+			'/Users',
+			'C:\\Users\\u',
+			'C:\\Users\\u\\AppData\\Roaming\\maestro',
 		]) {
 			for (const channel of ['fs:delete', 'fs:compressFolder', 'fs:downloadRemoteFolder']) {
 				expect(await refused(channel, [folder, 'box'], context)).toBe(true);
 			}
 			expect(await refused('fs:readDir', [folder, 'box'], context)).toBe(false);
 		}
-		expect(await refused('fs:delete', ['/home/u/Projects/Maestro', 'box'], context)).toBe(false);
+		for (const folder of ['/home/u/Projects/Maestro', '/srv/home', '/data/users/u', 'C:\\work']) {
+			expect(await refused('fs:delete', [folder, 'box'], context)).toBe(false);
+		}
 	});
 
 	it('still saves an agent whose transcript names a settings file', async () => {
