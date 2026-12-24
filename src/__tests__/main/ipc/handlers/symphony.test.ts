@@ -181,6 +181,44 @@ describe('Symphony IPC handlers', () => {
 	});
 
 	describe('validateGitHubUrl', () => {
+		it.each([
+			['a www address', 'https://www.github.com/owner/repo'],
+			['a trailing slash', 'https://github.com/owner/repo/'],
+			['an upper-case host', 'HTTPS://GitHub.com/owner/repo'],
+		])('gives git the address it checked, for %s', async (_label, repoUrl) => {
+			vi.mocked(execFileNoThrow).mockResolvedValue(execOk());
+
+			const result = await ipc.invoke('symphony:cloneRepo', { repoUrl, localPath: '/tmp/repo' });
+
+			expect(result.success).toBe(true);
+			expect(execFileNoThrow).toHaveBeenCalledWith('git', [
+				'clone',
+				'--depth=1',
+				'https://github.com/owner/repo',
+				'/tmp/repo',
+			]);
+		});
+
+		it.each([
+			['a backslash', 'https://github.com\\@example.com/repo'],
+			['a user name', 'https://user@github.com/owner/repo'],
+			['a password', 'https://user:secret@github.com/owner/repo'],
+			['a port', 'https://github.com:8443/owner/repo'],
+			['a line break', 'https://github.com/owner/re\npo'],
+			['a space around it', ' https://github.com/owner/repo'],
+			['a query', 'https://github.com/owner/repo?x=1'],
+			['a fragment', 'https://github.com/owner/repo#x'],
+			['more than owner and repository', 'https://github.com/owner/repo/tree/main'],
+			['an owner GitHub does not allow', 'https://github.com/-owner/repo'],
+		])('never clones an address with %s', async (_label, repoUrl) => {
+			vi.mocked(execFileNoThrow).mockResolvedValue(execOk());
+
+			const result = await ipc.invoke('symphony:cloneRepo', { repoUrl, localPath: '/tmp/repo' });
+
+			expect(result.success).toBe(false);
+			expect(execFileNoThrow).not.toHaveBeenCalled();
+		});
+
 		it.each<[string, string, boolean, string?]>([
 			['accepts valid HTTPS github.com URLs', 'https://github.com/owner/repo', true],
 			['rejects HTTP protocol', 'http://github.com/owner/repo', false, 'HTTPS'],
