@@ -100,13 +100,24 @@ describe('Symphony Integration Tests', () => {
 	let mockMainWindow: BrowserWindow;
 	let mockDeps: SymphonyHandlerDependencies;
 	let testTempDir: string;
+	/** The agents in the app. Symphony hides a contribution whose agent is gone. */
+	let agents: { id: string }[];
+
+	/** Register a contribution the way the app does: its agent exists first. */
+	const registerActive = (params: { sessionId: string } & Record<string, unknown>) => {
+		agents.push({ id: params.sessionId });
+		return ipc.invoke('symphony:registerActive', params);
+	};
 
 	beforeEach(async () => {
 		vi.clearAllMocks();
 		ipc.clear();
 
 		testTempDir = await createTempDir();
-		({ mockApp, mockMainWindow, mockDeps } = createSymphonyDeps(testTempDir));
+		const deps = createSymphonyDeps(testTempDir);
+		({ mockApp, mockMainWindow, mockDeps } = deps);
+		agents = [];
+		deps.mockSessionsStore.get.mockImplementation(() => agents);
 
 		// Default fetch mock (successful responses)
 		mockFetch.mockImplementation(async (url: string) => {
@@ -124,6 +135,11 @@ describe('Symphony Integration Tests', () => {
 			if (cmd === 'git' && ['clone', 'checkout', 'push'].includes(args?.[0] ?? '')) return execOk();
 			if (cmd === 'git' && args?.[0] === 'symbolic-ref') return execOk('refs/remotes/origin/main');
 			if (cmd === 'git' && args?.[0] === 'rev-list') return execOk('1');
+			// The signed-in user can push to the repository, so no fork is made
+			if (cmd === 'gh' && args?.[0] === 'api' && args?.[1] === 'user') return execOk('test-user');
+			if (cmd === 'gh' && args?.[0] === 'api' && args?.includes('.permissions.push')) {
+				return execOk('true');
+			}
 			if (cmd === 'git' && args?.[0] === 'rev-parse') return execOk('symphony/issue-1-test');
 			if (cmd === 'gh' && args?.[0] === 'pr' && args?.[1] === 'create') {
 				return execOk('https://github.com/test-owner/test-repo/pull/1');
@@ -143,6 +159,7 @@ describe('Symphony Integration Tests', () => {
 
 	afterEach(async () => {
 		handlers.clear();
+		vi.useRealTimers();
 		// Clean up temp directory after each test
 		if (testTempDir) {
 			await cleanupTempDir(testTempDir);
@@ -229,7 +246,7 @@ describe('Symphony Integration Tests', () => {
 			expect(startResult.branchName).toMatch(/^symphony\/issue-1-/);
 
 			// 2. Register the active contribution (simulating App.tsx behavior)
-			const registerResult = (await ipc.invoke('symphony:registerActive', {
+			const registerResult = (await registerActive({
 				contributionId: 'contrib_test',
 				sessionId: 'session-123',
 				repoSlug: 'test-owner/test-repo',
@@ -327,7 +344,7 @@ describe('Symphony Integration Tests', () => {
 			const repoDir = path.join(testTempDir, 'symphony-repos', 'persist-test');
 			await fs.mkdir(repoDir, { recursive: true });
 
-			await ipc.invoke('symphony:registerActive', {
+			await registerActive({
 				contributionId: 'persist_test',
 				sessionId: 'session-persist',
 				repoSlug: 'test-owner/test-repo',
@@ -358,7 +375,7 @@ describe('Symphony Integration Tests', () => {
 				const repoDir = path.join(testTempDir, 'symphony-repos', `concurrent-${contributions[i]}`);
 				await fs.mkdir(repoDir, { recursive: true });
 
-				await ipc.invoke('symphony:registerActive', {
+				await registerActive({
 					contributionId: contributions[i],
 					sessionId: `session-${contributions[i]}`,
 					repoSlug: `test-owner/repo-${i}`,
@@ -404,7 +421,7 @@ describe('Symphony Integration Tests', () => {
 			await fs.mkdir(repoDir, { recursive: true });
 
 			// Start a contribution
-			await ipc.invoke('symphony:registerActive', {
+			await registerActive({
 				contributionId: 'recovery_test',
 				sessionId: 'session-recovery',
 				repoSlug: 'test-owner/recovery-repo',
@@ -440,7 +457,7 @@ describe('Symphony Integration Tests', () => {
 	describe('State Persistence', () => {
 		it('should survive state across handler registrations', async () => {
 			// Create initial state
-			await ipc.invoke('symphony:registerActive', {
+			await registerActive({
 				contributionId: 'state_persist_1',
 				sessionId: 'session-1',
 				repoSlug: 'owner/repo1',
@@ -479,7 +496,7 @@ describe('Symphony Integration Tests', () => {
 
 		it('should create state file that is readable', async () => {
 			// Create some state
-			await ipc.invoke('symphony:registerActive', {
+			await registerActive({
 				contributionId: 'state_file_test',
 				sessionId: 'session-state',
 				repoSlug: 'owner/repo',
@@ -632,7 +649,7 @@ describe('Symphony Integration Tests', () => {
 		it('should truncate extremely long repo names (>100 chars)', async () => {
 			const longRepoName = 'a'.repeat(150);
 
-			await ipc.invoke('symphony:registerActive', {
+			await registerActive({
 				contributionId: 'long_name_test',
 				sessionId: 'session-long',
 				repoSlug: `owner/${longRepoName}`,
@@ -653,7 +670,7 @@ describe('Symphony Integration Tests', () => {
 		});
 
 		it('should handle repo names with unicode characters', async () => {
-			await ipc.invoke('symphony:registerActive', {
+			await registerActive({
 				contributionId: 'unicode_test',
 				sessionId: 'session-unicode',
 				repoSlug: 'owner/测试仓库',
@@ -685,7 +702,7 @@ describe('Symphony Integration Tests', () => {
 		});
 
 		it('should handle document paths with encoded characters', async () => {
-			await ipc.invoke('symphony:registerActive', {
+			await registerActive({
 				contributionId: 'encoded_path_test',
 				sessionId: 'session-encoded',
 				repoSlug: 'owner/repo',
@@ -1368,7 +1385,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 			const repoDir = path.join(testTempDir, 'symphony-repos', 'overflow-test');
 			await fs.mkdir(repoDir, { recursive: true });
 
-			await ipc.invoke('symphony:registerActive', {
+			await registerActive({
 				contributionId: 'overflow_contrib',
 				sessionId: 'session-overflow',
 				repoSlug: 'owner/overflow-repo',
@@ -1399,14 +1416,14 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 		});
 
 		it('should handle streak calculation across year boundary', async () => {
-			// Test streak that spans December 31 -> January 1
+			// Streaks count ISO weeks: the last week of 2024 is followed by 2025-W1,
+			// which holds January 1
 			const state = (await ipc.invoke('symphony:getState')) as {
 				state: SymphonyState;
 			};
 
-			// Set last contribution to December 31, 2024
-			const dec31 = new Date('2024-12-31T23:59:59Z');
-			state.state.stats.lastContributionDate = dec31.toDateString();
+			// Set last contribution to the week of December 23 to 29, 2024
+			state.state.stats.lastContributionDate = '2024-W52';
 			state.state.stats.currentStreak = 5;
 			state.state.stats.longestStreak = 5;
 			state.state.stats.totalContributions = 5;
@@ -1449,7 +1466,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 			);
 
 			// Register the active contribution
-			await ipc.invoke('symphony:registerActive', {
+			await registerActive({
 				contributionId: 'year_boundary_contrib',
 				sessionId: 'session-year',
 				repoSlug: 'owner/year-repo',
@@ -1469,7 +1486,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 				draftPrUrl: 'https://github.com/owner/year-repo/pull/42',
 			});
 
-			// Mock the date to be January 1, 2025 (one day after Dec 31)
+			// Mock the date to be January 1, 2025 (the week after 2024-W52)
 			const originalDate = global.Date;
 			const mockDate = class extends Date {
 				constructor(...args: Parameters<typeof Date>) {
@@ -1508,7 +1525,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 					state: SymphonyState;
 				};
 
-				// Streak should have increased since Jan 1 is the day after Dec 31
+				// Streak should have increased since 2025-W1 is the week after 2024-W52
 				expect(finalState.state.stats.currentStreak).toBe(6);
 				expect(finalState.state.stats.longestStreak).toBe(6);
 			} finally {
@@ -1517,14 +1534,15 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 		});
 
 		it('should handle streak calculation with timezone edge cases', async () => {
-			// Test when contribution is made near midnight in different timezone interpretation
+			// Sunday, one minute before midnight: still the same ISO week where the user
+			// is, already the next one in time zones to the east
+			vi.useFakeTimers({ toFake: ['Date'], now: new Date(2025, 0, 19, 23, 59) });
 			const state = (await ipc.invoke('symphony:getState')) as {
 				state: SymphonyState;
 			};
 
-			// Last contribution was "today" according to local time
-			const today = new Date();
-			state.state.stats.lastContributionDate = today.toDateString();
+			// Last contribution was earlier in the same local week, January 13 to 19
+			state.state.stats.lastContributionDate = '2025-W3';
 			state.state.stats.currentStreak = 3;
 			state.state.stats.longestStreak = 10;
 
@@ -1559,7 +1577,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 				})
 			);
 
-			await ipc.invoke('symphony:registerActive', {
+			await registerActive({
 				contributionId: 'tz_contrib',
 				sessionId: 'session-tz',
 				repoSlug: 'owner/tz-repo',
@@ -1578,7 +1596,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 				draftPrUrl: 'https://github.com/owner/tz-repo/pull/99',
 			});
 
-			// Complete on the same day - streak should stay the same (not increment)
+			// Complete in the same week - streak should stay the same (not increment)
 			await ipc.invoke('symphony:complete', {
 				contributionId: 'tz_contrib',
 				stats: {
@@ -1595,17 +1613,16 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 				state: SymphonyState;
 			};
 
-			// Same day contribution should increment streak (behavior: today or yesterday counts)
-			// The implementation checks: if lastDate === yesterday || lastDate === today, increment
-			expect(finalState.state.stats.currentStreak).toBe(4);
+			// A week counts once: only a contribution in the week after adds to the streak
+			expect(finalState.state.stats.currentStreak).toBe(3);
+			expect(finalState.state.stats.lastContributionDate).toBe('2025-W3');
 			// Longest streak should not change since current < longest
 			expect(finalState.state.stats.longestStreak).toBe(10);
 		});
 
 		it('should handle concurrent state updates without file corruption', async () => {
 			// Test that concurrent operations don't corrupt the state file (malformed JSON)
-			// Note: Due to read-modify-write race conditions, some entries may be lost,
-			// but the file structure should remain valid JSON
+			// and that no update is lost to another one
 
 			const concurrentUpdates = 10;
 
@@ -1614,7 +1631,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 				const repoDir = path.join(testTempDir, 'symphony-repos', `concurrent-${i}`);
 				await fs.mkdir(repoDir, { recursive: true });
 
-				await ipc.invoke('symphony:registerActive', {
+				await registerActive({
 					contributionId: `concurrent_${i}`,
 					sessionId: `session-concurrent-${i}`,
 					repoSlug: `owner/concurrent-repo-${i}`,
@@ -1660,7 +1677,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 				throw new Error(`State file corrupted after concurrent writes: ${error}`);
 			}
 
-			// Verify structure is intact (regardless of which updates "won")
+			// Verify structure is intact
 			expect(Array.isArray(state.active)).toBe(true);
 			expect(Array.isArray(state.history)).toBe(true);
 			expect(state.stats).toBeDefined();
@@ -1675,6 +1692,13 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 				expect(typeof contrib.repoSlug).toBe('string');
 				expect(typeof contrib.progress.totalTasks).toBe('number');
 				expect(typeof contrib.tokenUsage.inputTokens).toBe('number');
+			}
+
+			// Every update should have been kept
+			for (let i = 0; i < concurrentUpdates; i++) {
+				const contrib = state.active.find((c) => c.id === `concurrent_${i}`);
+				expect(contrib?.progress.completedTasks).toBe(i);
+				expect(contrib?.tokenUsage.inputTokens).toBe(100 * (i + 1));
 			}
 		});
 	});
@@ -2478,7 +2502,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 			];
 
 			for (const payload of xssPayloads) {
-				const result = (await ipc.invoke('symphony:registerActive', {
+				const result = (await registerActive({
 					contributionId: `xss_test_${Math.random().toString(36).substring(2, 8)}`,
 					sessionId: 'session-xss',
 					repoSlug: 'owner/repo',
@@ -2524,7 +2548,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 
 			for (const payload of sqlPayloads) {
 				const contributionId = `sql_test_${Math.random().toString(36).substring(2, 8)}`;
-				const result = (await ipc.invoke('symphony:registerActive', {
+				const result = (await registerActive({
 					contributionId,
 					sessionId: 'session-sql',
 					repoSlug: 'owner/repo',
@@ -2590,7 +2614,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 			// The key security property is that duplicate IDs don't overwrite existing contributions
 
 			// First, create a contribution
-			const result1 = (await ipc.invoke('symphony:registerActive', {
+			const result1 = (await registerActive({
 				contributionId: 'legit_contrib_123',
 				sessionId: 'session-legit',
 				repoSlug: 'owner/legit-repo',
@@ -2606,7 +2630,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 			expect(result1.success).toBe(true);
 
 			// Try to register another contribution with the same ID (should be idempotent, not overwrite)
-			const result2 = (await ipc.invoke('symphony:registerActive', {
+			const result2 = (await registerActive({
 				contributionId: 'legit_contrib_123', // Same ID
 				sessionId: 'session-evil',
 				repoSlug: 'owner/evil-repo', // Different repo
@@ -2765,7 +2789,7 @@ error: failed to push some refs to 'https://github.com/owner/protected-repo.git'
 			const writePromises = [];
 			for (let i = 0; i < 10; i++) {
 				writePromises.push(
-					ipc.invoke('symphony:registerActive', {
+					registerActive({
 						contributionId: `atomic_test_${i}`,
 						sessionId: `session-atomic-${i}`,
 						repoSlug: `owner/repo-${i}`,
