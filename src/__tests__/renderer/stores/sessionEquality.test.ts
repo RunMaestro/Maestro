@@ -569,6 +569,34 @@ describe('mainPanelChromeEquality', () => {
 		expect(mainPanelChromeEquality(base, streamed)).toBe(true);
 	});
 
+	// The composer's pills are drawn from these. One missing here leaves the pill on
+	// its old value after a pick that was saved.
+	it('returns false when a provider, model or model source selection changes', () => {
+		const source = { type: 'source', endpointId: 'ollama', model: 'deepseek' } as const;
+		const base = createMockSession({ id: 'mp-1', activeTabId: 't1', aiTabs: [tab({ id: 't1' })] });
+
+		for (const change of [
+			{ runOn: source },
+			{ tabProvider: 'codex' },
+			{ turnProvider: 'codex' },
+			{ pendingTranslation: 'codex' },
+			{ providerSessions: { codex: { agentSessionId: 'c1', runOn: source } } },
+		] as Partial<AITab>[]) {
+			const next = { ...base, aiTabs: [{ ...base.aiTabs[0], ...change }] };
+			expect(mainPanelChromeEquality(base, next), JSON.stringify(change)).toBe(false);
+		}
+		for (const change of [
+			{ runOn: source },
+			{ tierTargets: {} },
+			{ cyberAccessProgram: 'daybreak' },
+			{ providerOverrides: { codex: { customModel: 'gpt' } } },
+		] as Partial<Session>[]) {
+			expect(mainPanelChromeEquality(base, { ...base, ...change }), JSON.stringify(change)).toBe(
+				false
+			);
+		}
+	});
+
 	it('returns false when MainPanel chrome fields change', () => {
 		const base = createMockSession({
 			id: 'mp-1',

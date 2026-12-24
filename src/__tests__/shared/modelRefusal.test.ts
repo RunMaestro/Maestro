@@ -7,6 +7,7 @@
 
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+	claudeRefusalNoticeFrame,
 	createClaudeRefusalTracker,
 	parseClaudeRefusalMessage,
 	type RefusalTracker,
@@ -142,5 +143,40 @@ describe('createClaudeRefusalTracker', () => {
 	it('starts each turn clean', () => {
 		feed(refused(), result());
 		expect(feed(reply(), result())).toEqual([null, null]);
+	});
+});
+
+// A turn in the TUI, as Claude Code 2.1.357 wrote it: Opus 5.6 refused, the
+// fallback Opus 4.8 refused too, and the turn ended as a bare API error.
+describe('claudeRefusalNoticeFrame', () => {
+	const row = (subtype: string, originalModel: string) => ({
+		type: 'system',
+		subtype,
+		content: '',
+		originalModel,
+		apiRefusalCategory: 'cyber',
+		apiRefusalExplanation: 'Flagged.',
+		refusedUserMessageUuid: 'user-1',
+	});
+
+	it('carries a refusal the fallback model also gave through to the tracker', () => {
+		const tracker = createClaudeRefusalTracker();
+		const fallback = claudeRefusalNoticeFrame(row('model_refusal_fallback', 'claude-opus-5-6'));
+		const gaveUp = claudeRefusalNoticeFrame(row('model_refusal_no_fallback', 'claude-opus-4-8'));
+
+		expect(tracker.observe(fallback)).toBeNull();
+		expect(tracker.observe(gaveUp)).toBeNull();
+		expect(tracker.observe(result({ is_error: true, stop_reason: 'refusal' }))).toEqual({
+			model: 'claude-opus-4-8',
+			category: 'cyber',
+			explanation: 'Flagged.',
+			userMessageId: 'user-1',
+		});
+	});
+
+	it('forwards no other row', () => {
+		for (const other of [null, { type: 'system', subtype: 'informational' }, refused()]) {
+			expect(claudeRefusalNoticeFrame(other)).toBeNull();
+		}
 	});
 });

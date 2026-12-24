@@ -72,6 +72,24 @@ describe('removeClaudeMessagePair', () => {
 		).toMatchObject({ found: true, emptied: false });
 	});
 
+	it("takes Claude Code's own notes for the prompt with it, and stops at the next prompt", () => {
+		const refusedTurn = { ...user('u1', 'scan it'), promptId: 'p1' };
+		const note = {
+			...user('m1', 'Your response above was stopped by a safety classifier.'),
+			isMeta: true,
+			promptId: 'p1',
+		};
+		const nextNote = { ...user('m2', 'Caveat'), isMeta: true, promptId: 'p2' };
+		const next = { ...user('u2', 'two'), promptId: 'p2' };
+
+		const result = removeClaudeMessagePair(
+			jsonl(refusedTurn, note, assistant([text('API Error')]), nextNote, next),
+			'u1'
+		);
+
+		expect(result.found && result.content).toBe(jsonl(nextNote, next));
+	});
+
 	it('reports not found and leaves nothing to write', () => {
 		expect(removeClaudeMessagePair(jsonl(user('u1', 'one')), 'nope', 'missing')).toEqual({
 			found: false,

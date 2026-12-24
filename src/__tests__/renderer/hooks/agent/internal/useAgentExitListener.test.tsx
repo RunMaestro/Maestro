@@ -1089,6 +1089,9 @@ describe('useAgentExitListener', () => {
 			thinkingStartTime: 0,
 			agentSessionId: 'claude-abc',
 			saveToHistory: true,
+			// Tool calls are not recorded, so the turn counts as work and only the
+			// pending repair keeps the synopsis off the session being repaired.
+			showThinking: 'off',
 		});
 		const session = createMockSession({
 			id: 'sess-1',

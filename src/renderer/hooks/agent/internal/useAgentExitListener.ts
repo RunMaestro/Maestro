@@ -1022,7 +1022,14 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 				}, 0);
 			}
 
-			if (synopsisData && ownsSideEffects) {
+			// A turn that will run again gets its synopsis from the run that finishes. A
+			// refused turn's session is also being edited right now, and a synopsis
+			// resumes, and writes, that same session.
+			if (
+				synopsisData &&
+				ownsSideEffects &&
+				!(tabIdFromSession && isRetryPending(tabIdFromSession))
+			) {
 				dispatchSynopsis(synopsisData, synopsisDidWork);
 			}
 		});

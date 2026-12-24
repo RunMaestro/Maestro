@@ -9,12 +9,18 @@
  * The pair ends at the next REAL user turn. Claude records each tool result as
  * a `type: "user"` line, so stopping at the first `user` line cut the pair off
  * after the first tool call and left the rest of the reply in the transcript.
+ * Neither do the notes Claude Code writes for the same prompt end it: after a
+ * refusal it adds "Your response above was stopped by a safety classifier ...
+ * Do not produce that content again", and leaving that behind tells the model
+ * asked next to refuse too.
  */
 
 interface ClaudeTranscriptEntry {
 	type?: string;
 	uuid?: string;
 	isMeta?: boolean;
+	/** The prompt a `user` line belongs to; Claude Code's own notes carry their prompt's. */
+	promptId?: string;
 	message?: { content?: unknown };
 }
 
@@ -80,6 +86,14 @@ function isUserTurn(entry: ClaudeTranscriptEntry | null): boolean {
 	return entry?.type === 'user' && !isToolResultOnly(entry);
 }
 
+/** A line Claude Code wrote itself while answering `prompt`, not a new turn. */
+function isNoteOfPrompt(
+	entry: ClaudeTranscriptEntry | null,
+	prompt: ClaudeTranscriptEntry | null
+): boolean {
+	return entry?.isMeta === true && !!entry.promptId && entry.promptId === prompt?.promptId;
+}
+
 function findUserMessageIndex(
 	lines: ParsedLine[],
 	userMessageUuid: string,
@@ -127,7 +141,7 @@ export function removeClaudeMessagePair(
 	const deletedToolUseIds = new Set<string>();
 	for (let i = start + 1; i < lines.length; i++) {
 		const entry = lines[i].entry;
-		if (isUserTurn(entry)) {
+		if (isUserTurn(entry) && !isNoteOfPrompt(entry, lines[start].entry)) {
 			end = i;
 			break;
 		}

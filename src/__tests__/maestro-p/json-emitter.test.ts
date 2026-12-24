@@ -47,6 +47,23 @@ describe('JsonEmitter', () => {
 		});
 	}
 
+	it('reports a refused turn: the notice under the session id, then the stop reason', () => {
+		const emitter = new JsonEmitter();
+		emitter.emitInit({ sessionId: 'abc', model: null, cwd: '/cwd' });
+		emitter.emitRefusalNotice({ type: 'system', subtype: 'model_refusal_no_fallback' });
+		emitter.emitResult({
+			sessionId: 'abc',
+			durationMs: 1,
+			isError: true,
+			error: 'API Error',
+			stopReason: 'refusal',
+		});
+		expect(parseEmissions().slice(1)).toEqual([
+			{ type: 'system', subtype: 'model_refusal_no_fallback', session_id: 'abc' },
+			expect.objectContaining({ type: 'result', is_error: true, stop_reason: 'refusal' }),
+		]);
+	});
+
 	describe('writeLine EPIPE handling', () => {
 		it('swallows EPIPE when the stdout reader has gone (no crash)', () => {
 			const epipe = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });

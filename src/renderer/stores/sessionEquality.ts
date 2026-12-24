@@ -542,8 +542,13 @@ function mainPanelAiTabEqual(a: AITab, b: AITab): boolean {
 		a.saveToHistory === b.saveToHistory &&
 		a.showThinking === b.showThinking &&
 		a.enterToSend === b.enterToSend &&
+		a.tabProvider === b.tabProvider &&
+		a.turnProvider === b.turnProvider &&
+		a.pendingTranslation === b.pendingTranslation &&
+		providerTabSettingsEqual(a.providerSessions, b.providerSessions) &&
 		a.customModel === b.customModel &&
 		a.customEffort === b.customEffort &&
+		a.runOn === b.runOn &&
 		a.cyberAccessProgram === b.cyberAccessProgram &&
 		a.lastReportedModel === b.lastReportedModel &&
 		a.awaitingSessionId === b.awaitingSessionId &&
@@ -634,6 +639,10 @@ export function mainPanelChromeEquality(a: Session | null, b: Session | null): b
 		a.customEnvVars !== b.customEnvVars ||
 		a.customModel !== b.customModel ||
 		a.customEffort !== b.customEffort ||
+		a.runOn !== b.runOn ||
+		a.tierTargets !== b.tierTargets ||
+		a.cyberAccessProgram !== b.cyberAccessProgram ||
+		a.providerOverrides !== b.providerOverrides ||
 		a.customContextWindow !== b.customContextWindow ||
 		a.contextWindowSource !== b.contextWindowSource ||
 		a.providerTranslationKnowledgeDirectory !== b.providerTranslationKnowledgeDirectory ||

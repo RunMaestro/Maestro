@@ -97,6 +97,31 @@ function parseClaudeRefusalNotice(event: JsonRecord): ModelRefusal {
 	};
 }
 
+/** The rows Claude Code writes about a refusal: its fallback model answers, or nothing does. */
+const CLAUDE_REFUSAL_NOTICES: ReadonlySet<unknown> = new Set([
+	'model_refusal_fallback',
+	'model_refusal_no_fallback',
+]);
+
+/**
+ * A refusal row from Claude Code's transcript as `claude --print` spells it on
+ * its stream, or null for any other row. maestro-p forwards these, so a turn
+ * refused in the TUI reaches {@link createClaudeRefusalTracker} like any other.
+ */
+export function claudeRefusalNoticeFrame(raw: unknown): JsonRecord | null {
+	const row = record(raw);
+	if (row?.type !== 'system' || !CLAUDE_REFUSAL_NOTICES.has(row.subtype)) return null;
+	const notice = parseClaudeRefusalNotice(row);
+	return {
+		type: 'system',
+		subtype: row.subtype,
+		original_model: notice.model,
+		api_refusal_category: notice.category,
+		api_refusal_explanation: notice.explanation,
+		refused_user_message_uuid: notice.userMessageId,
+	};
+}
+
 export interface RefusalTracker {
 	/** Read one raw event. Returns the refusal on the event that ends a refused turn, else null. */
 	observe(raw: unknown): ModelRefusal | null;
