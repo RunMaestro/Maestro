@@ -55,6 +55,7 @@ import {
 	installWebContentsBridgeHook,
 	uninstallWebContentsBridgeHook,
 } from '../../../../main/web-server/handlers/bridgeHandlers';
+import { hostCallerRuns } from '../../../../main/agent-run/caller-identity';
 import { getActingUser } from '../../../../main/web-server/auth/acting-user';
 import {
 	__resetDesktopOnlyChannelsForTests,
@@ -1685,6 +1686,59 @@ describe('bridge async path guard dispatch ordering', () => {
 			expect(sentLogs).toEqual([]);
 		} finally {
 			lstatSpy.mockRestore();
+		}
+	});
+});
+
+describe('bridge.invoke and bridge.send refuse the same calls', () => {
+	const override = { reposDirOverride: '/tmp/x' };
+	const cases = [
+		{
+			name: 'a Crew control call by an agent',
+			channel: 'crew:posture-set',
+			args: ['high'],
+			run: true,
+		},
+		{ name: 'a Crew folder override', channel: 'crew:settings-set', args: [override] },
+		{
+			name: 'a Crew folder override from the CLI',
+			channel: 'crew:settings-set',
+			args: [{ configDirOverride: '/tmp/x' }],
+			cli: true,
+		},
+		{
+			name: 'a Crew inference endpoint from a browser',
+			channel: 'crew:settings-set',
+			args: [{ localInference: { endpoint: 'http://127.0.0.1:1' } }],
+		},
+		{
+			name: 'a setting that is not writable',
+			channel: 'settings:set',
+			args: ['webAuthToken', 'x'],
+		},
+		{ name: 'a channel that is not offered', channel: 'updates:rollback', args: [] },
+	];
+
+	it.each(cases)('$name', async ({ channel, args, run, cli }) => {
+		const reached = vi.fn();
+		invokeHandlers.set(channel, reached);
+		sendListeners.set(channel, reached);
+		const isRunClient = vi.spyOn(hostCallerRuns, 'isRunClient').mockReturnValue(run === true);
+		try {
+			const client = { ...makeClient(), ...(cli || run ? { cli: true } : {}) };
+			await handleBridgeSend(client, { type: 'bridge.send', channel, args });
+			const responses: Array<Record<string, unknown>> = [];
+			await handleBridgeInvoke(
+				client,
+				{ type: 'bridge.invoke', requestId: 'r', channel, args },
+				(_client, payload) => responses.push(payload as Record<string, unknown>)
+			);
+			expect(responses).toEqual([expect.objectContaining({ ok: false })]);
+			expect(reached).not.toHaveBeenCalled();
+		} finally {
+			isRunClient.mockRestore();
+			invokeHandlers.delete(channel);
+			sendListeners.delete(channel);
 		}
 	});
 });

@@ -20,7 +20,12 @@ import {
 } from '../../../federation/import-agent';
 import { captureException } from '../../../utils/sentry';
 import type { CreateSessionConfig, SessionHistoryResult } from '../../types';
-import { enrichSessionWithLiveInfo, invokeCallbackReply, type MessageHandlerFn } from './shared';
+import {
+	enrichSessionWithLiveInfo,
+	hostRequestRefusal,
+	invokeCallbackReply,
+	type MessageHandlerFn,
+} from './shared';
 import type {
 	WebClient,
 	WebClientMessage,
@@ -209,6 +214,11 @@ export function handleImportAgent(
 	const reply = (frame: Record<string, unknown>) =>
 		ctx.send(client, { type, ...frame, requestId: message.requestId });
 
+	const refusal = hostRequestRefusal(client);
+	if (refusal) {
+		reply({ success: false, error: refusal });
+		return;
+	}
 	const parsed = importInputFromMessage(message);
 	if (!parsed.ok) {
 		reply({ success: false, error: parsed.error });

@@ -15,7 +15,12 @@ import {
 	wantsDispatchCallback,
 } from './dispatchCallbacks';
 import { noteDispatchDelegation } from './agentDelegation';
-import { getSessionMetadata, LOG_CONTEXT, type MessageHandlerFn } from './shared';
+import {
+	getSessionMetadata,
+	hostRequestRefusal,
+	LOG_CONTEXT,
+	type MessageHandlerFn,
+} from './shared';
 import { interruptTurnFailure } from '../../../../shared/turnInterrupt';
 import { parseMentionRoutingField } from '../../../../shared/crossAgentContext';
 import { HOST_CANNOT_GUARD_REASON } from '../../../../shared/federationCommands';
@@ -783,6 +788,11 @@ export function handleCrossAgentAsk(
 	}
 	// One unattended turn for another machine, not a consult: no tab, and its own permission.
 	if (message.agentRun !== undefined && message.agentRun !== null) {
+		const refusal = hostRequestRefusal(client);
+		if (refusal) {
+			reply({ success: false, error: refusal });
+			return;
+		}
 		void import('../../../federation/host-agent-runs')
 			.then(({ answerAgentRunAsk }) => answerAgentRunAsk(message))
 			.then(reply)
