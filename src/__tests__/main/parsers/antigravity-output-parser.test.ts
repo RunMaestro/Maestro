@@ -3,6 +3,7 @@ import { AntigravityOutputParser } from '../../../shared/maestro-lib/parsers/ant
 import { MAX_PERSISTED_TOOL_OUTPUT_CHARS } from '../../../shared/toolOutput';
 import { initializeOutputParsers } from '../../../main/parsers';
 import { classifyRetryableError } from '../../../shared/retryClassification';
+import { parseEffortRejection } from '../../../shared/effortRejection';
 
 beforeAll(() => {
 	// detectErrorFromParsed / detectErrorFromExit consult the error-pattern registry.
@@ -513,6 +514,42 @@ describe('AntigravityOutputParser', () => {
 		expect(error).toEqual(
 			expect.objectContaining({ type: 'network_error', recoverable: true, agentId: 'antigravity' })
 		);
+	});
+
+	// Both verbatim from agy 1.6.4. With an effort, agy blames the effort for a model it
+	// does not know.
+	it.each([
+		[
+			'invalid model selection (--model "nope-9" --effort ""): model nope-9 is not recognized as a known model or custom model in settings\nAvailable models:\n  Gemini Neon (High)',
+			null,
+		],
+		[
+			'invalid model selection (--model "nope-9" --effort "high"): --effort is not supported for model "nope-9"',
+			'high',
+		],
+	])('names the unknown model in %s', (text, refusedEffort) => {
+		const parser = new AntigravityOutputParser();
+		const line = JSON.stringify({ event: 'result', result: { status: 'ERROR', error: text } });
+
+		for (const error of [
+			parser.detectErrorFromLine(line),
+			parser.detectErrorFromExit(1, `error: ${text}\n`, ''),
+		]) {
+			expect(error?.type).toBe('unknown');
+			expect(error?.message).toMatch(/^(Unknown|Antigravity does not know the) model "nope-9"/);
+			expect(error?.message).not.toContain('Available models');
+			// Headless callers read the refused effort out of the message to retry without it.
+			expect(parseEffortRejection(error?.message)?.value ?? null).toBe(refusedEffort);
+		}
+	});
+
+	it('leaves a refused effort on a known model as it is', () => {
+		const text =
+			'invalid model selection (--model "gemini-4-carbon" --effort "xhigh"): gemini-4-carbon has no "xhigh" effort (available: low, medium, high)';
+		const error = new AntigravityOutputParser().detectErrorFromLine(
+			JSON.stringify({ event: 'result', result: { status: 'ERROR', error: text } })
+		);
+		expect(error?.message).toBe(text);
 	});
 
 	// agy 1.2.x+ returns the partial answer and exits 0 when --print-timeout

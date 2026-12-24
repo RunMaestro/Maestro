@@ -69,6 +69,7 @@ import { useModalLayer } from '../hooks/ui/useModalLayer';
 import { useFocusOnMount } from '../hooks/utils/useFocusAfterRender';
 import {
 	useAgentModelEffortOptions,
+	modelPickerRows,
 	resolveModelEffort,
 } from '../hooks/agent/useAgentModelEffortOptions';
 import { getModelFamily } from '../utils/modelFamily';
@@ -280,7 +281,7 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 
 	// '' (inherit the agent default) is always offered as the first choice, the
 	// same way the composer pills offer it.
-	const modelOptions = useMemo(() => (models.includes('') ? models : ['', ...models]), [models]);
+	const modelOptions = useMemo(() => modelPickerRows(models, currentModel), [models, currentModel]);
 	const effortOptions = useMemo(() => {
 		if (efforts.length === 0) return [];
 		return efforts.includes('') ? efforts : ['', ...efforts];
