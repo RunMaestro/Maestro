@@ -1034,5 +1034,57 @@ describe('execFile.ts', () => {
 				expect(result).not.toHaveProperty('signal');
 			});
 		});
+
+		describe('Windows cmd.exe shell hardening', () => {
+			it('quotes spaced .cmd paths, escapes metacharacters, and refuses cmd.exe injection args', async () => {
+				const originalDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+				Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+				try {
+					mockExecFile.mockImplementation(
+						(_cmd: string, _args: readonly string[], _options: any, callback?: any) => {
+							if (callback) callback(null, 'ok', '');
+							return {} as any;
+						}
+					);
+
+					const { execFileNoThrow, execFileBufferNoThrow, execFileStreaming } =
+						await import('../../../main/utils/execFile');
+
+					const ok = await execFileNoThrow(
+						'C:\\Users\\First Last\\AppData\\Roaming\\npm\\tool.cmd',
+						['--arg', 'a & calc.exe']
+					);
+					expect(ok.exitCode).toBe(0);
+					expect(mockExecFile).toHaveBeenCalledWith(
+						'"C:\\Users\\First Last\\AppData\\Roaming\\npm\\tool.cmd"',
+						['--arg', '"a & calc.exe"'],
+						expect.objectContaining({ shell: true }),
+						expect.any(Function)
+					);
+
+					mockExecFile.mockClear();
+					const refusedLineBreak = await execFileNoThrow('tool.cmd', ['safe\ncalc.exe']);
+					expect(refusedLineBreak.exitCode).toBe(1);
+					expect(refusedLineBreak.stderr).toContain('line break');
+					expect(mockExecFile).not.toHaveBeenCalled();
+
+					const refusedPercent = await execFileBufferNoThrow('tool.cmd', ['%COMSPEC%']);
+					expect(refusedPercent.exitCode).toBe(1);
+					expect(refusedPercent.stderr).toContain('%NAME%');
+					expect(mockExecFile).not.toHaveBeenCalled();
+
+					const streamHandle = execFileStreaming('tool.cmd', ['bad^arg'], {
+						onChunk: () => {},
+					});
+					const streamResult = await streamHandle.result;
+					expect(streamResult.exitCode).toBe(1);
+					expect(streamResult.stderr).toContain('^');
+				} finally {
+					if (originalDescriptor) {
+						Object.defineProperty(process, 'platform', originalDescriptor);
+					}
+				}
+			});
+		});
 	});
 });

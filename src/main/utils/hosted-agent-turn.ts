@@ -160,16 +160,38 @@ export async function runHostedAgentTurn(turn: HostedAgentTurn): Promise<HostedA
 					error: `The link to ${ref} dropped and the answer could not be read back. The run may have finished on the host. ${answer.error}`,
 				};
 			}
-			await new Promise((resolve) => setTimeout(resolve, ATTACH_RETRY_MS));
+			await new Promise<void>((resolve) => {
+				if (signal?.aborted) {
+					resolve();
+					return;
+				}
+				const onSleepAbort = () => {
+					clearTimeout(timer);
+					resolve();
+				};
+				const timer = setTimeout(() => {
+					signal?.removeEventListener('abort', onSleepAbort);
+					resolve();
+				}, ATTACH_RETRY_MS);
+				signal?.addEventListener('abort', onSleepAbort, { once: true });
+			});
 			if (signal?.aborted) return { status: 'stopped', started: true };
 		}
 	};
 
 	// A Stop ends the wait even while an ask is out, whose answer then goes to nobody.
+	let onAbort: (() => void) | undefined;
 	const stopped = new Promise<'stopped'>((resolve) => {
-		signal?.addEventListener('abort', () => resolve('stopped'), { once: true });
+		if (!signal) return;
+		onAbort = () => resolve('stopped');
+		signal.addEventListener('abort', onAbort, { once: true });
 	});
-	const outcome = await Promise.race([follow(), stopped]);
+	let outcome: HostedAgentTurnResult | 'stopped';
+	try {
+		outcome = await Promise.race([follow(), stopped]);
+	} finally {
+		if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+	}
 	if (outcome !== 'stopped') return outcome;
 	await stopOnHost();
 	return { status: 'stopped', started: true };

@@ -130,7 +130,27 @@ function pulledIds(plan: LiftSyncPlan): string[] {
 	return [
 		...Object.keys(plan.pull.agent),
 		...Object.keys(plan.pull.env).map((key) => `env:${key}`),
+		...Object.entries(plan.pull.tabs).flatMap(([tabId, fields]) =>
+			Object.keys(fields).map((field) => `tab:${tabId}:${field}`)
+		),
 	];
+}
+
+/**
+ * Resolution keys settled by this sync pass: pushed fields the host answered,
+ * pulled fields (including tab metadata) not still awaiting a push, and
+ * previously resolved fields that have already converged (`l === r`).
+ */
+function settledResolutionIds(
+	plan: LiftSyncPlan,
+	outcomeSettled: readonly string[],
+	resolutions?: Readonly<Record<string, unknown>>
+): string[] {
+	const conflictIds = new Set(plan.conflicts.map((conflict) => conflict.id));
+	const converged = resolutions
+		? Object.keys(resolutions).filter((id) => !conflictIds.has(id) && !(id in plan.pushed))
+		: [];
+	return [...outcomeSettled, ...pulledIds(plan).filter((id) => !(id in plan.pushed)), ...converged];
 }
 
 /** Keep linked settings keys disjoint from legacy peer:agent keys, even for arbitrary labels. */
@@ -401,10 +421,7 @@ export function startLiftedAgentSettingsSync(): () => void {
 			);
 			again = outcome.refused;
 			// A merged value is pulled AND pushed: its pick stays until the host has taken it.
-			const settled = [
-				...outcome.settledIds,
-				...pulledIds(plan).filter((id) => !(id in plan.pushed)),
-			];
+			const settled = settledResolutionIds(plan, outcome.settledIds, resolutions);
 			useHostedAgentSettingsStore.getState().clearResolutions(key, settled);
 			baselines.set(session.id, outcome.baseline);
 			awaiting.set(key, echoes);
@@ -450,10 +467,7 @@ export function startLiftedAgentSettingsSync(): () => void {
 			);
 			again = outcome.refused;
 			// What the host took, refused, or already holds is no pending edit any more.
-			const done = new Set([
-				...outcome.settledIds,
-				...pulledIds(plan).filter((id) => !(id in plan.pushed)),
-			]);
+			const done = new Set(settledResolutionIds(plan, outcome.settledIds, resolutions));
 			const hostValues = liftSyncAgentValues(host);
 			for (const id of Object.keys(edit.values)) {
 				if (isUnreadHostEnv(id, host, envUnknown)) continue;

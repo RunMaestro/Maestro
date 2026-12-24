@@ -207,6 +207,15 @@ describe('runtime server', () => {
 				unchanged: true,
 				version: first.version,
 			});
+
+			// Non-object JSON frames (null, primitives, arrays) must be ignored without crashing the host.
+			ws.send('null');
+			ws.send('42');
+			ws.send('[]');
+			const thirdPromise = nextFrame('req-3');
+			ws.send(JSON.stringify({ type: 'get_sessions', requestId: 'req-3' }));
+			const third = await thirdPromise;
+			expect(third.type).toBe('sessions_list');
 		} finally {
 			ws.close();
 		}

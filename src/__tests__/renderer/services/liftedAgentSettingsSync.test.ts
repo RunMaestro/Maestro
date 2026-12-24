@@ -222,6 +222,27 @@ describe('services/liftedAgentSettingsSync', () => {
 			expect(useHostedAgentSettingsStore.getState().conflicts[KEY]).toBeUndefined();
 		});
 
+		it('clears tab-name take-host resolutions and converged resolutions so future edits push cleanly', async () => {
+			showPeer(hostAgent({ aiTabs: [{ id: 'tab-1', name: 'Host Tab' }] }));
+			showPointer({ aiTabs: [createMockAITab({ id: 'tab-1', name: 'Local Tab' })] });
+			stop = startLiftedAgentSettingsSync();
+			await pass();
+			expect(useHostedAgentSettingsStore.getState().conflicts[KEY]?.conflicts).toEqual(
+				expect.arrayContaining([expect.objectContaining({ id: 'tab:tab-1:name' })])
+			);
+
+			useHostedAgentSettingsStore.getState().resolve(KEY, 'tab:tab-1:name', { take: 'host' });
+			await pass();
+			expect(pointer().aiTabs[0].name).toBe('Host Tab');
+			expect(useHostedAgentSettingsStore.getState().resolutions[KEY]).toBeUndefined();
+
+			// A resolution left for a field that has already converged is also cleared.
+			useHostedAgentSettingsStore.getState().resolve(KEY, 'nudgeMessage', { take: 'host' });
+			showPeer(hostAgent({ aiTabs: [{ id: 'tab-1', name: 'Host Tab' }] }));
+			await pass();
+			expect(useHostedAgentSettingsStore.getState().resolutions[KEY]).toBeUndefined();
+		});
+
 		it('brings the host value back, with a toast, when the host refuses', async () => {
 			act$.mockResolvedValue({ ok: false, error: 'Peer "box": bad value', code: 'invalid' });
 			showPeer(hostAgent());

@@ -656,7 +656,10 @@ export function nextPendingHostTabRetryAt(sessions: readonly Session[]): number 
 		}
 		for (const tab of session.aiTabs) {
 			if (!tab.pendingHostTab) continue;
-			const failedAt = pendingTabFailedAt.get(hostTabKey(target, tab.id));
+			const key = hostTabKey(target, tab.id);
+			// A retry already in flight carries its own RPC timeout; do not spin 1ms rechecks.
+			if (pendingTabCreations.has(key)) continue;
+			const failedAt = pendingTabFailedAt.get(key);
 			if (failedAt === undefined) continue;
 			const at = failedAt + PENDING_HOST_TAB_RETRY_MS;
 			if (soonest === undefined || at < soonest) soonest = at;
