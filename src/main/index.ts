@@ -38,6 +38,7 @@ import {
 import { CueEngine } from './cue/cue-engine';
 import { createCueEngineLease } from './cue/cue-engine-lease';
 import { getCueSubscriptionTriggerStats } from './cue/cue-db';
+import { resolveCueRunAttribution } from './cue/stats/cue-run-attribution';
 import { HOUR_MS } from '../shared/cue/fleet-summary';
 import { createCueSupervisorHooks } from './cue/cue-first-party';
 import { PianolaSupervisor } from './pianola/pianola-supervisor';
@@ -150,7 +151,7 @@ import {
 } from './ipc/handlers';
 import { setupIpcHandlers } from './ipc/bootstrap';
 import { stopCoworkingBridge } from './coworking/coworking-bridge';
-import { initializeStatsDB, closeStatsDB } from './stats';
+import { initializeStatsDB, closeStatsDB, getStatsDB } from './stats';
 import { wireActivityCounters } from './stats/activity-counter-sink';
 import { createSshRemoteStoreAdapter } from './utils/ssh-remote-resolver';
 import { stopSessionCleanup } from './group-chat/group-chat-moderator';
@@ -1739,6 +1740,13 @@ app
 			// next time Cue is enabled, without an app restart.
 			getCueHistoryRetentionDays: () =>
 				store.get('cueHistoryRetentionDays', DEFAULT_CUE_HISTORY_RETENTION_DAYS),
+			// Runs find their provider through the stats DB. Without it every token
+			// figure would be rolled up as zero for good, so refuse instead: the
+			// prune then waits for the next engine start.
+			resolveRunAttribution: async (runs) => {
+				if (!getStatsDB().isReady()) throw new Error('Stats database is not ready');
+				return resolveCueRunAttribution(runs);
+			},
 			// One engine per data directory. The lease lives beside cue.db;
 			// `ownsDataDirectory` is only consulted when `probeProcess` is
 			// inconclusive (`'unknown'`), since `dev:prod-data` shares the

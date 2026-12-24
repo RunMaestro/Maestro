@@ -8,8 +8,8 @@
  * and the only symptom is seven date labels printed on top of each other on a
  * 390px screen.
  *
- * Also: the bars span the whole selected window, the Cue retention caption
- * reads the user's retention setting, the Time/Queries choice is remembered,
+ * Also: the bars span the whole selected window, the Cue notice appears only
+ * when the window starts before Cue statistics do, the Time/Queries choice is remembered,
  * and the tooltip is the shared ChartTooltip.
  */
 
@@ -18,7 +18,6 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { DelegationTrendChart } from '../../../../renderer/components/UsageDashboard/DelegationTrendChart';
 import type { DelegationDay } from '../../../../shared/delegation';
 import { THEMES } from '../../../../shared/themes';
-import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 
 const storage = new Map<string, string>();
 vi.mock('../../../../renderer/utils/safeLocalStorage', () => ({
@@ -89,10 +88,9 @@ describe('DelegationTrendChart axis labels', () => {
 	});
 });
 
-describe('DelegationTrendChart window, retention, and persistence', () => {
+describe('DelegationTrendChart window, Cue notice, and persistence', () => {
 	beforeEach(() => {
 		storage.clear();
-		useSettingsStore.setState({ cueHistoryRetentionDays: 7 } as never);
 	});
 
 	it('draws a bar for every day of the window, not just first to last active day', () => {
@@ -118,24 +116,21 @@ describe('DelegationTrendChart window, retention, and persistence', () => {
 		expect(screen.queryAllByTestId('delegation-trend-bar')).toHaveLength(0);
 	});
 
-	it('names the retention setting in the Cue caption, and drops it inside the window', () => {
-		useSettingsStore.setState({ cueHistoryRetentionDays: 14 } as never);
-		const window30 = { startYmd: '2026-09-01', endYmd: '2026-09-30' };
-		const { unmount } = render(
-			<DelegationTrendChart days={monthOfDays()} dayWindow={window30} theme={theme} />
-		);
-		expect(screen.getByTestId('delegation-trend-cue-notice')).toHaveTextContent(
-			'Cue runs older than 14 days are pruned'
-		);
-		unmount();
-
-		render(
+	it('says where Cue statistics start, and nothing when they cover the window', () => {
+		const chart = (cueStatsSince: string) => (
 			<DelegationTrendChart
-				days={monthOfDays().slice(0, 7)}
-				dayWindow={{ startYmd: '2026-09-01', endYmd: '2026-09-07' }}
+				days={monthOfDays()}
+				dayWindow={{ startYmd: '2026-09-01', endYmd: '2026-09-30' }}
+				cueStatsSince={cueStatsSince}
 				theme={theme}
 			/>
 		);
+		const { rerender } = render(chart('2026-09-12'));
+		expect(screen.getByTestId('delegation-trend-cue-notice')).toHaveTextContent(
+			'Cue stats start Sep 12, 2026'
+		);
+
+		rerender(chart('2026-09-01'));
 		expect(screen.queryByTestId('delegation-trend-cue-notice')).toBeNull();
 	});
 

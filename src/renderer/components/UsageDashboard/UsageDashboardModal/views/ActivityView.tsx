@@ -12,6 +12,7 @@ export function ActivityView({
 	theme,
 	colorBlindMode,
 	delegationByDay,
+	cueStatsSince,
 	focusedSection,
 	setSectionRef,
 	handleSectionKeyDown,
@@ -43,6 +44,7 @@ export function ActivityView({
 					<DelegationTrendChart
 						days={delegationByDay}
 						dayWindow={data.window}
+						cueStatsSince={cueStatsSince}
 						theme={theme}
 						colorBlindMode={colorBlindMode}
 					/>

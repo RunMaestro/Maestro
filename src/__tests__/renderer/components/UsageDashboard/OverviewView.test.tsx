@@ -2,8 +2,8 @@
  * Tests for OverviewView wiring: which props reach the Overview charts.
  *
  * - The Query Source donut gets the real per-source split and Cue gating
- * - The Cue retention caption is requested only when the range outruns Cue's
- *   history retention (a user setting)
+ * - The Cue start note is requested only when the range starts before Cue
+ *   statistics do
  * - The location donut is drawn only when some query ran over SSH
  * - The percentile breakdown is labeled by provider
  */
@@ -73,6 +73,7 @@ function makeData(days: number, remote = 0): StatsAggregation {
 			count: 1,
 			duration: 1,
 		})),
+		window: { startYmd: '2026-01-01', endYmd: `2026-01-${String(days).padStart(2, '0')}` },
 		byLocation: { local: 5, remote },
 		queryDurationPercentiles: { count: 0, min: 0, p50: 0, p75: 0, p90: 0, p95: 0, p99: 0, max: 0 },
 		queryDurationPercentilesByAgent: {
@@ -87,7 +88,7 @@ const delegation: DelegationTotals = {
 	cue: { count: 1, durationMs: 1 },
 };
 
-function renderOverview(data: StatsAggregation) {
+function renderOverview(data: StatsAggregation, statsSince: string | null = '2025-06-01') {
 	return render(
 		<OverviewView
 			data={data}
@@ -96,7 +97,7 @@ function renderOverview(data: StatsAggregation) {
 			colorBlindMode={false}
 			sessions={[] as Session[]}
 			layout={{ chartGridCols: 2, summaryCardsCols: 3, autoRunStatsCols: 3 } as never}
-			cueSourceTotals={{ occurrences: 3, totalDurationMs: 10, tokens: 777 }}
+			cueSourceTotals={{ occurrences: 3, totalDurationMs: 10, tokens: 777, statsSince }}
 			delegationTotals={delegation}
 			lifetimeDelegation={null}
 			focusedSection={null}
@@ -106,11 +107,10 @@ function renderOverview(data: StatsAggregation) {
 	);
 }
 
-function setCue(enabled: boolean, retentionDays: number) {
+function setCue(enabled: boolean) {
 	const state = useSettingsStore.getState();
 	useSettingsStore.setState({
 		encoreFeatures: { ...state.encoreFeatures, maestroCue: enabled },
-		cueHistoryRetentionDays: retentionDays,
 	});
 }
 
@@ -122,38 +122,33 @@ beforeEach(() => {
 
 describe('OverviewView', () => {
 	it('feeds the Query Source donut the real split and Cue tokens', () => {
-		setCue(true, 14);
+		setCue(true);
 		renderOverview(makeData(7));
 		expect(captured.source).toMatchObject({
 			delegation,
 			includeCue: true,
 			cueTokens: 777,
-			cueRetentionDays: null,
+			cueStatsNote: null,
 		});
-		expect(captured.summary).toMatchObject({ delegation, cueRetentionDays: null });
+		expect(captured.summary).toMatchObject({ delegation, cueStatsNote: null });
 	});
 
-	it('asks for the Cue retention caption when the range outruns retention', () => {
-		setCue(true, 14);
-		renderOverview(makeData(30));
-		expect(captured.source).toMatchObject({ cueRetentionDays: 14 });
-		expect(captured.summary).toMatchObject({ cueRetentionDays: 14 });
+	it('notes where Cue statistics start when the range starts before them', () => {
+		setCue(true);
+		renderOverview(makeData(30), '2026-01-10');
+		const cueStatsNote = 'Cue stats start Jan 10, 2026';
+		expect(captured.source).toMatchObject({ cueStatsNote });
+		expect(captured.summary).toMatchObject({ cueStatsNote });
 	});
 
-	it('reads the retention from the user setting', () => {
-		setCue(true, 60);
-		renderOverview(makeData(30));
-		expect(captured.source).toMatchObject({ cueRetentionDays: null });
-	});
-
-	it('drops Cue from the donut and the caption when Cue is off', () => {
-		setCue(false, 14);
-		renderOverview(makeData(30));
-		expect(captured.source).toMatchObject({ includeCue: false, cueRetentionDays: null });
+	it('drops Cue from the donut and the note when Cue is off', () => {
+		setCue(false);
+		renderOverview(makeData(30), '2026-01-10');
+		expect(captured.source).toMatchObject({ includeCue: false, cueStatsNote: null });
 	});
 
 	it('draws the location donut only when a query ran over SSH', () => {
-		setCue(false, 14);
+		setCue(false);
 		const { unmount } = renderOverview(makeData(7, 0));
 		expect(screen.queryByText('Location mock')).not.toBeInTheDocument();
 		expect(screen.queryByTestId('section-location-distribution')).not.toBeInTheDocument();

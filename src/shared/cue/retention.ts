@@ -1,7 +1,8 @@
 /**
  * Cue history retention
  *
- * How long a Cue run stays in `cue_events` before the engine prunes it. The
+ * How long a Cue run stays in `cue_events` before the engine prunes it. Only the
+ * run itself goes: its day's statistics move to the daily rollup and stay. The
  * value is a user setting (`cueHistoryRetentionDays`), so the default lives
  * here rather than being spelled out again in settings metadata, the renderer
  * store, and the main-process defaults - three copies of `14` is three places

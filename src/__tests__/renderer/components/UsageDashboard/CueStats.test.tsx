@@ -10,7 +10,8 @@
  * - Coverage warnings stay hidden even when present
  * - 'CueStatsDisabled' IPC error renders the friendly disabled note
  * - A real failure renders an error, never "no Cue activity"
- * - The retention caption, and its warning when the range outruns it
+ * - The footer line, replaced by a warning when the range starts before Cue
+ *   statistics do
  * - Slowest Runs comes from main's ranked list, sorts, and shows status
  * - Cue engine activity refreshes the tab
  */
@@ -19,9 +20,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { CueStats } from '../../../../renderer/components/UsageDashboard/CueStats';
-import { rangeExceedsRetention } from '../../../../renderer/components/UsageDashboard/CueStats/RetentionNote';
+import { useFooterSummaryStore } from '../../../../renderer/components/UsageDashboard/useFooterSummary';
 import { averageRunMs } from '../../../../renderer/components/UsageDashboard/CueStats/cueStatsUtils';
-import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import { THEMES } from '../../../../shared/themes';
 import type { CueStatsAggregation, CueStatsTotals } from '../../../../shared/cue-stats-types';
 
@@ -69,12 +69,14 @@ const emptyAggregation: CueStatsAggregation = {
 	timeSeries: [],
 	bucketSizeMs: 3_600_000,
 	coverageWarnings: [],
+	statsSince: null,
 };
 
 const populatedAggregation: CueStatsAggregation = {
 	timeRange: 'week',
 	windowStartMs: 1_700_000_000_000,
 	windowEndMs: 1_700_604_800_000,
+	statsSince: '2023-01-01',
 	totals: makeTotals({
 		occurrences: 12,
 		successCount: 9,
@@ -332,7 +334,6 @@ beforeEach(() => {
 			getAggregation: mockGetAggregation,
 		},
 	};
-	useSettingsStore.setState({ cueHistoryRetentionDays: 14 });
 });
 
 afterEach(() => {
@@ -677,30 +678,33 @@ describe('CueStats', () => {
 		});
 	});
 
-	describe('Retention caption', () => {
-		beforeEach(() => {
+	describe('Footer line', () => {
+		const footer = () => useFooterSummaryStore.getState().summaries.cue;
+
+		it('is the run summary when Cue statistics cover the range', async () => {
 			mockGetAggregation.mockResolvedValue(populatedAggregation);
-		});
-
-		it('states the retention and warns when the range reaches past it', async () => {
-			render(<CueStats timeRange="quarter" theme={theme} />);
-			const note = await screen.findByTestId('cue-stats-retention');
-			expect(note).toHaveAttribute('data-exceeds', 'true');
-			expect(note).toHaveTextContent('only shows the last 14 days');
-		});
-
-		it('only states the retention when the range fits inside it', async () => {
 			render(<CueStats timeRange="week" theme={theme} />);
-			const note = await screen.findByTestId('cue-stats-retention');
-			expect(note).toHaveAttribute('data-exceeds', 'false');
-			expect(note).toHaveTextContent('Cue keeps 14 days of run history');
+			await waitFor(() => expect(footer()).toMatchObject({ tone: 'default' }));
+			expect(footer()?.text).toContain('12 runs');
+			expect(screen.queryByTestId('cue-stats-retention')).not.toBeInTheDocument();
 		});
 
-		it('compares the range to the retention setting', () => {
-			expect(rangeExceedsRetention('week', 14)).toBe(false);
-			expect(rangeExceedsRetention('month', 14)).toBe(true);
-			expect(rangeExceedsRetention('month', 30)).toBe(false);
-			expect(rangeExceedsRetention('all', 365)).toBe(true);
+		it('is a warning instead when the range starts before Cue statistics do', async () => {
+			mockGetAggregation.mockResolvedValue({ ...populatedAggregation, statsSince: '2023-11-18' });
+			render(<CueStats timeRange="week" theme={theme} />);
+			await waitFor(() =>
+				expect(footer()).toEqual({ text: 'Cue stats start Nov 18, 2023', tone: 'warning' })
+			);
+		});
+
+		it('never warns on All Time, which has no first day to fall short of', async () => {
+			mockGetAggregation.mockResolvedValue({
+				...populatedAggregation,
+				windowStartMs: 0,
+				statsSince: '2023-11-18',
+			});
+			render(<CueStats timeRange="all" theme={theme} />);
+			await waitFor(() => expect(footer()).toMatchObject({ tone: 'default' }));
 		});
 	});
 

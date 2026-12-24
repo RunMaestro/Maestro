@@ -76,7 +76,7 @@ The Overview tab summarizes the selected range. It shows these sections, from to
 | **Interactive vs Delegated**  | How the range's AI **time** divides between prompts you typed and work that ran without you (Auto Run and Cue). A split bar shows the ratio. Hidden if the split cannot load. |
 
 <Note>
-Cue keeps its run history only for the number of days in its retention setting (14 days by default). When the range is longer, the **Interactive vs Delegated** card says that its Cue time covers only the retained days.
+When the range starts before the first day that has Cue statistics, the **Interactive vs Delegated** card shows that day, for example "Cue stats start Dec 10, 2026".
 </Note>
 
 **Tokens per Second:** Average and peak token speed for input, output, and the two combined. This row reads the same data as the [Token speed](#token-speed) section on the Tokens tab. Reading that data parses every agent transcript, which can be slow the first time. So the row shows a cached result, or a button that loads it. After you load it once, Maestro remembers the choice.
@@ -91,7 +91,7 @@ The track has milestones at 25%, 50%, 75%, and 100%:
 Under the track, Maestro names the next milestone and how much more delegated time it needs. The score covers all recorded history, so the range dropdown does not change it.
 
 <Note>
-Interactive and Auto Run records are never deleted, so they go back to your install. Cue run records are deleted after the Cue retention period. So the score takes its Cue time from a lifetime Cue time counter that this deletion does not touch.
+Interactive and Auto Run records are never deleted, so they go back to your install. Cue statistics can start later, because older versions of Maestro deleted them with the run history. So the score takes its Cue time from a lifetime Cue time counter that this deletion did not touch.
 </Note>
 
 **Query Duration Percentiles:** p50, p75, p90, p95, p99, and maximum query time, with the same figures for each provider. These show the long tail that an average hides.
@@ -106,7 +106,7 @@ Interactive and Auto Run records are never deleted, so they go back to your inst
 - **Auto Run** - Auto Run document work
 - **Cue** - Maestro Cue runs (only when Maestro Cue is enabled)
 
-Toggle between **Queries**, **Time**, and **Tokens**. Queries and Time use the same split as the **Interactive vs Delegated** card and the Delegation Score, so the three always agree. When the range is longer than Cue's retention, the chart says that the Cue slice covers only the retained days.
+Toggle between **Queries**, **Time**, and **Tokens**. Queries and Time use the same split as the **Interactive vs Delegated** card and the Delegation Score, so the three always agree. When the range starts before the first day that has Cue statistics, the chart says that the Cue slice covers only part of the range.
 
 **Query Location:** A donut that splits queries between **Local** and **SSH Remote**. It appears only when at least one query in the range ran over SSH.
 
@@ -284,7 +284,7 @@ The Activity tab shows when and how you work over time.
 
 Below the cards are charts of prompts per day (with the range average and a 7-day rolling average), prompts by hour of day, the average for each weekday, and the full percentiles for prompts per day and time between prompts. Days are calendar days, and quiet days count as zero. Today is left out of the per-day figures because it is not complete. `maestro-cli stats` prints the same numbers, and `--json` puts them under `prompts`.
 
-**Interactive vs Delegated:** Stacked bars, one per day, that split each day into interactive work and delegated work (Auto Run and Cue). Toggle between **Time** and **Queries**. Hover over a bar to see the day's Interactive, Auto Run, and Cue values, and its delegated share. On a long range, days are grouped into equal blocks, and quiet days show as gaps. When the range is longer than Cue's retention, the older days have no Cue data, and the chart says so.
+**Interactive vs Delegated:** Stacked bars, one per day, that split each day into interactive work and delegated work (Auto Run and Cue). Toggle between **Time** and **Queries**. Hover over a bar to see the day's Interactive, Auto Run, and Cue values, and its delegated share. On a long range, days are grouped into equal blocks, and quiet days show as gaps. Days before the first day that has Cue statistics have no Cue data, and the chart says so.
 
 **Activity Heatmap:** When the work happened, from real hourly data. The layout depends on the length of the range:
 
@@ -335,7 +335,9 @@ Older builds also subtracted the time the window was hidden, which on macOS incl
 
 The Cue tab shows [Maestro Cue](./maestro-cue) runs in the range. It appears only when Maestro Cue and Usage & Stats are both enabled.
 
-A note at the top says how much run history Cue keeps. Cue deletes runs older than its **history retention** setting (14 days by default), which you change in the Cue Activity Log. When the selected range is longer than that, the note says that the tab shows only the retained days.
+Cue deletes the details of runs older than its **history retention** setting (14 days by default), which you change in the Cue Activity Log. The statistics stay: before Cue deletes a day of runs, it saves the totals of that day. For those older days, the duration percentiles are accurate to about 5%, and **Slowest Runs** lists only the 10 slowest runs of each trigger type per day.
+
+When the selected range starts before the first day that has Cue statistics, the bottom of the dashboard shows that day in place of the run summary, for example "Cue stats start Dec 10, 2026".
 
 - **Trigger type chips** - One chip for each trigger type in the range. Turn a chip off to remove that trigger type from every panel below. This is useful when a frequent heartbeat trigger hides everything else.
 - **Summary cards** - **Runs**, **Success Rate** (runs that succeeded and failed), **Run Time** (with the average), and **Total Tokens** when any run used tokens. Run time counts completed runs only.
@@ -521,7 +523,7 @@ Usage & Stats records this data in a local stats database:
 
 Two more sources feed the dashboard but are not in the stats database:
 
-- **Cue runs** are kept in Maestro Cue's own database, and are deleted after the Cue history retention period.
+- **Cue runs** are kept in Maestro Cue's own database. The run details are deleted after the Cue history retention period, and the daily totals are kept.
 - **Token totals on the Tokens tab** are read from the provider transcripts on disk.
 
 ### What's NOT Tracked
@@ -532,7 +534,7 @@ Two more sources feed the dashboard but are not in the stats database:
 
 ### Data Retention
 
-Maestro never deletes stats automatically. There is no retention period for the stats database, so **All Time** goes back to when the database was created. Only Cue runs have a retention period (see [Cue](#cue)).
+Maestro never deletes stats automatically. There is no retention period for the stats database, so **All Time** goes back to when the database was created. Only the details of Cue runs have a retention period. Their daily totals are kept (see [Cue](#cue)).
 
 If Maestro finds that the stats database is damaged when it starts, it replaces it with a backup copy or with a new, empty database. It then shows a **Usage Statistics Reset** notification one time. The notification stays until you dismiss it, because it explains why history is missing from the dashboard.
 

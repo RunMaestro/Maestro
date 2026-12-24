@@ -122,7 +122,10 @@ describe('CueEngine sleep/wake detection', () => {
 
 		expect(mockPruneCueEvents).toHaveBeenCalledTimes(1);
 		// No getCueHistoryRetentionDays dep -> the setting's default window.
-		expect(mockPruneCueEvents).toHaveBeenCalledWith(DEFAULT_CUE_HISTORY_RETENTION_MS);
+		expect(mockPruneCueEvents).toHaveBeenCalledWith(
+			DEFAULT_CUE_HISTORY_RETENTION_MS,
+			expect.anything()
+		);
 
 		engine.stop();
 	});
@@ -132,7 +135,7 @@ describe('CueEngine sleep/wake detection', () => {
 		const engine = new CueEngine(deps);
 		engine.start();
 
-		expect(mockPruneCueEvents).toHaveBeenCalledWith(30 * 24 * 60 * 60 * 1000);
+		expect(mockPruneCueEvents).toHaveBeenCalledWith(30 * 24 * 60 * 60 * 1000, expect.anything());
 
 		engine.stop();
 	});

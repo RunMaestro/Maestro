@@ -200,7 +200,7 @@ Heartbeat writer and sleep/wake detection.
 
 - Writes timestamp to SQLite every 30 seconds
 - On engine start, checks gap since last heartbeat; if > 2 minutes, triggers reconciler
-- 7-day event prune age
+- Starts the history prune at engine start (`cueHistoryRetentionDays`, default 14 days); each pruned day is rolled up into `cue_daily_stats` / `cue_daily_profiles` first
 
 ### cue-reconciler.ts (~67 lines)
 
@@ -259,6 +259,8 @@ SQLite persistence using `better-sqlite3` with WAL mode.
 **Tables:**
 
 - `cue_events` - Event journal (id, type, trigger_name, session_id, subscription_name, status, created_at, completed_at, payload). Indexed on `created_at` and `session_id`.
+- `cue_daily_stats` - Sums per local day, trigger type, agent, subscription, pipeline and provider, for days pruned out of `cue_events`. Never pruned. Read by `getCueDailyStats()`.
+- `cue_daily_profiles` - Hourly split, run-duration histogram and slowest runs (JSON) per local day and trigger type, for the same days. Never pruned. Read by `getCueDailyProfiles()`.
 - `cue_heartbeat` - Single-row table (id=1, last_seen) for sleep detection.
 - `cue_github_seen` - Tracks seen GitHub items per subscription (subscription_id, item_key, seen_at). Indexed on `seen_at`.
 

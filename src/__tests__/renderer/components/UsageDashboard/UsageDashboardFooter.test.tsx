@@ -16,14 +16,23 @@ import { UsageDashboardFooter } from '../../../../renderer/components/UsageDashb
 import {
 	useFooterSummaryStore,
 	usePublishFooterSummary,
+	type FooterSummaryTone,
 } from '../../../../renderer/components/UsageDashboard/useFooterSummary';
 import type { FooterSummaryTab } from '../../../../renderer/components/UsageDashboard/footerSummary';
 import { THEMES } from '../../../../shared/themes';
 
 const theme = THEMES['dracula'];
 
-function Publisher({ tab, summary }: { tab: FooterSummaryTab; summary: string | null }) {
-	usePublishFooterSummary(tab, summary);
+function Publisher({
+	tab,
+	summary,
+	tone,
+}: {
+	tab: FooterSummaryTab;
+	summary: string | null;
+	tone?: FooterSummaryTone;
+}) {
+	usePublishFooterSummary(tab, summary, tone);
 	return null;
 }
 
@@ -119,6 +128,21 @@ describe('UsageDashboardFooter', () => {
 		expect(screen.getByTestId('usage-dashboard-footer-summary')).toHaveTextContent('84 agents');
 	});
 
+	it('draws a warning in the warning color, and drops it when the tone changes back', () => {
+		const line = (tone?: FooterSummaryTone) => (
+			<>
+				<Publisher tab="cue" summary="Cue stats start Dec 10, 2026" tone={tone} />
+				<Footer viewMode="cue" />
+			</>
+		);
+		const { rerender } = render(line('warning'));
+		const warning = { color: theme.colors.warning };
+		expect(screen.getByTestId('usage-dashboard-footer-summary')).toHaveStyle(warning);
+
+		rerender(line());
+		expect(screen.getByTestId('usage-dashboard-footer-summary')).not.toHaveStyle(warning);
+	});
+
 	it('survives the mount-before-unmount order of a tab switch', () => {
 		// React mounts the incoming panel before unmounting the outgoing one. A
 		// single "latest publisher wins" slot would let the outgoing panel's
@@ -167,7 +191,7 @@ describe('UsageDashboardFooter', () => {
 	it('publishes from a panel rendered standalone without throwing', () => {
 		// Panels are unit-tested outside the dashboard; publishing must be safe there.
 		expect(() => render(<Publisher tab="agents" summary="24 of 84 agents" />)).not.toThrow();
-		expect(useFooterSummaryStore.getState().summaries.agents).toBe('24 of 84 agents');
+		expect(useFooterSummaryStore.getState().summaries.agents?.text).toBe('24 of 84 agents');
 	});
 });
 
@@ -196,6 +220,19 @@ describe('UsageDashboardFooter on a phone', () => {
 		expect(screen.queryByText('Press Esc to close')).not.toBeInTheDocument();
 		// The range label is redundant with the header's own time-range select.
 		expect(screen.queryByText('Showing Last 30 Days')).not.toBeInTheDocument();
+	});
+
+	it('draws a warning in the warning color', () => {
+		vi.mocked(usePhoneLayout).mockReturnValue(true);
+		render(
+			<>
+				<Publisher tab="cue" summary="Cue stats start Dec 10, 2026" tone="warning" />
+				<Footer viewMode="cue" />
+			</>
+		);
+		expect(screen.getByTestId('usage-dashboard-footer-summary')).toHaveStyle({
+			color: theme.colors.warning,
+		});
 	});
 
 	it('falls back to the range label when the tab publishes no summary', () => {

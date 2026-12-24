@@ -171,6 +171,8 @@ describe('stats usage verbs', () => {
 					byTriggerType: [],
 					excludedTriggerTypes: ['time.heartbeat'],
 					coverageWarnings: ['Codex sessions report partial token coverage'],
+					windowStartMs: new Date(2026, 10, 25).getTime(),
+					statsSince: '2026-12-10',
 				},
 			});
 			await statsCue({ range: 'month', excludeTrigger: ['time.heartbeat'] });
@@ -185,6 +187,7 @@ describe('stats usage verbs', () => {
 			expect(text).toContain('Nightly: 5 runs');
 			expect(text).toContain('Excluded:        time.heartbeat');
 			expect(text).toContain('Note: Codex sessions report partial token coverage');
+			expect(text).toContain('Note: Cue stats start Dec 10, 2026');
 		});
 	});
 

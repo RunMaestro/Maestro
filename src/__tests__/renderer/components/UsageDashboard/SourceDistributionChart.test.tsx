@@ -8,7 +8,7 @@
  * - Without the split, Queries falls back to the aggregation and Time is not offered
  * - Tokens mode reads the token series, shows its error, and labels the center
  * - Stable title, metricModeNoun aria/center caption, persisted mode
- * - Cue retention caption
+ * - Note on where Cue statistics start
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
@@ -202,16 +202,16 @@ describe('SourceDistributionChart', () => {
 		);
 	});
 
-	it('notes Cue retention only when the Cue slice is drawn and the range outruns it', () => {
+	it('notes where Cue statistics start only when the Cue slice is drawn', () => {
 		const { rerender } = render(
 			<SourceDistributionChart
 				data={data}
 				theme={theme}
 				delegation={delegation}
-				cueRetentionDays={14}
+				cueStatsNote="Cue stats start Dec 10, 2026"
 			/>
 		);
-		expect(screen.queryByTestId('source-cue-retention')).not.toBeInTheDocument();
+		expect(screen.queryByTestId('source-cue-stats-note')).not.toBeInTheDocument();
 
 		rerender(
 			<SourceDistributionChart
@@ -219,11 +219,11 @@ describe('SourceDistributionChart', () => {
 				theme={theme}
 				delegation={delegation}
 				includeCue
-				cueRetentionDays={14}
+				cueStatsNote="Cue stats start Dec 10, 2026"
 			/>
 		);
-		expect(screen.getByTestId('source-cue-retention')).toHaveTextContent(
-			'Cue keeps 14 days of run history'
+		expect(screen.getByTestId('source-cue-stats-note')).toHaveTextContent(
+			'Cue stats start Dec 10, 2026'
 		);
 	});
 });

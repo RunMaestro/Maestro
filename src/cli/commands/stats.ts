@@ -40,6 +40,7 @@ import type { TokenUsageAggregate } from '../../shared/tokenUsage';
 import type { TokenSpeedStats } from '../../shared/tokenSpeed';
 import type { StatsAggregation, UsageExportResult } from '../../shared/stats-types';
 import type { CueStatsAggregation, CueStatsByGroup } from '../../shared/cue-stats-types';
+import { cueAggregationStartNote } from '../../shared/cue/stats-since';
 import type {
 	AgentCountStats,
 	DelegationStats,
@@ -560,6 +561,8 @@ export async function statsCue(options: StatsCueOptions): Promise<void> {
 		lines.push(...cueGroupLines('By pipeline', data.byPipeline));
 		lines.push(...cueGroupLines('By provider', data.byAgent));
 		lines.push(...cueGroupLines('By trigger', data.byTriggerType));
+		const startNote = cueAggregationStartNote(data);
+		if (startNote) lines.push(`  Note: ${startNote}`);
 		for (const warning of data.coverageWarnings) lines.push(`  Note: ${warning}`);
 		console.log(lines.join('\n'));
 	} catch (error) {

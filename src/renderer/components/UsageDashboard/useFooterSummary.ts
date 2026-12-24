@@ -27,17 +27,25 @@ import { useEffect } from 'react';
 import { create } from 'zustand';
 import type { FooterSummaryTab } from './footerSummary';
 
-type FooterSummaries = Partial<Record<FooterSummaryTab, string>>;
+/** `warning` draws the line in the theme's warning color. */
+export type FooterSummaryTone = 'default' | 'warning';
+
+export interface FooterSummaryEntry {
+	text: string;
+	tone: FooterSummaryTone;
+}
+
+type FooterSummaries = Partial<Record<FooterSummaryTab, FooterSummaryEntry>>;
 
 interface FooterSummaryState {
 	summaries: FooterSummaries;
-	publish: (tab: FooterSummaryTab, summary: string | null) => void;
+	publish: (tab: FooterSummaryTab, summary: string | null, tone?: FooterSummaryTone) => void;
 	clear: (tab: FooterSummaryTab) => void;
 }
 
 export const useFooterSummaryStore = create<FooterSummaryState>((set) => ({
 	summaries: {},
-	publish: (tab, summary) =>
+	publish: (tab, summary, tone = 'default') =>
 		set((state) => {
 			const current = state.summaries[tab];
 			// A null summary means "nothing to say" and is stored as absence, so
@@ -48,8 +56,8 @@ export const useFooterSummaryStore = create<FooterSummaryState>((set) => ({
 				delete next[tab];
 				return { summaries: next };
 			}
-			if (current === summary) return state;
-			return { summaries: { ...state.summaries, [tab]: summary } };
+			if (current?.text === summary && current.tone === tone) return state;
+			return { summaries: { ...state.summaries, [tab]: { text: summary, tone } } };
 		}),
 	clear: (tab) =>
 		set((state) => {
@@ -67,15 +75,22 @@ export const useFooterSummaryStore = create<FooterSummaryState>((set) => ({
  * Call it unconditionally, above any early return for loading / empty / error
  * states - it is a hook, and a panel that bails early is exactly the panel that
  * needs to clear a stale summary.
+ *
+ * There is one line, so a panel with something to warn about publishes the
+ * warning INSTEAD of its usual summary, with `tone: 'warning'`.
  */
-export function usePublishFooterSummary(tab: FooterSummaryTab, summary: string | null): void {
+export function usePublishFooterSummary(
+	tab: FooterSummaryTab,
+	summary: string | null,
+	tone: FooterSummaryTone = 'default'
+): void {
 	useEffect(() => {
-		useFooterSummaryStore.getState().publish(tab, summary);
+		useFooterSummaryStore.getState().publish(tab, summary, tone);
 		return () => useFooterSummaryStore.getState().clear(tab);
-	}, [tab, summary]);
+	}, [tab, summary, tone]);
 }
 
 /** Read the published summary for a tab, if any panel has written one. */
-export function usePublishedFooterSummary(tab: FooterSummaryTab): string | null {
+export function usePublishedFooterSummary(tab: FooterSummaryTab): FooterSummaryEntry | null {
 	return useFooterSummaryStore((s) => s.summaries[tab] ?? null);
 }

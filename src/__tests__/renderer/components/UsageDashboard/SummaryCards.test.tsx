@@ -181,17 +181,22 @@ describe('SummaryCards', () => {
 			expect(screen.queryByTestId('summary-delegation-ratio')).not.toBeInTheDocument();
 		});
 
-		it('notes Cue retention on the ratio card only when asked to', () => {
+		it('notes where Cue statistics start on the ratio card only when asked to', () => {
 			const { rerender } = render(
 				<SummaryCards data={mockData} theme={theme} delegation={delegation} />
 			);
-			expect(screen.queryByTestId('summary-cue-retention')).not.toBeInTheDocument();
+			expect(screen.queryByTestId('summary-cue-stats-note')).not.toBeInTheDocument();
 
 			rerender(
-				<SummaryCards data={mockData} theme={theme} delegation={delegation} cueRetentionDays={14} />
+				<SummaryCards
+					data={mockData}
+					theme={theme}
+					delegation={delegation}
+					cueStatsNote="Cue stats start Dec 10, 2026"
+				/>
 			);
-			expect(screen.getByTestId('summary-cue-retention')).toHaveTextContent(
-				'Cue time covers only the last 14 days'
+			expect(screen.getByTestId('summary-cue-stats-note')).toHaveTextContent(
+				'Cue stats start Dec 10, 2026'
 			);
 		});
 

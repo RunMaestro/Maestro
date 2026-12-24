@@ -44,7 +44,8 @@ export const UsageDashboardFooter = memo(function UsageDashboardFooter({
 	databaseSizeLabel,
 }: UsageDashboardFooterProps) {
 	const published = usePublishedFooterSummary(viewMode);
-	const summary = published ?? fallbackSummary;
+	const summary = published?.text ?? fallbackSummary;
+	const warning = published?.tone === 'warning';
 	// Three equal columns need ~110px each on a phone, which truncates every one
 	// of them to nothing - "Showing Last 30 Days" became "S..". The Esc hint
 	// is already gone there (`data-shortcut-hint`), so the row becomes the two
@@ -60,6 +61,7 @@ export const UsageDashboardFooter = memo(function UsageDashboardFooter({
 			>
 				<span
 					className="truncate flex-1 min-w-0"
+					style={warning ? { color: theme.colors.warning } : undefined}
 					title={summary ?? rangeLabel}
 					data-testid="usage-dashboard-footer-summary"
 				>
@@ -107,7 +109,7 @@ export const UsageDashboardFooter = memo(function UsageDashboardFooter({
 				{summary && (
 					<span
 						className="truncate inline-block max-w-full"
-						style={{ opacity: 0.85 }}
+						style={warning ? { color: theme.colors.warning } : { opacity: 0.85 }}
 						title={summary}
 						data-testid="usage-dashboard-footer-summary"
 					>

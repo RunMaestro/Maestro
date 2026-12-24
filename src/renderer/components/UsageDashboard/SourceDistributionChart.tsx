@@ -56,10 +56,10 @@ interface SourceDistributionChartProps {
 	/** Input + output tokens across Cue runs in range, for Tokens mode. */
 	cueTokens?: number | null;
 	/**
-	 * Set when the range reaches further back than Cue keeps its run history: the
-	 * Cue slice then only covers the last N days, and the chart says so.
+	 * Set when the range starts before Cue statistics do (`cueStatsStartNote()`):
+	 * the Cue slice then covers only part of the range, and the chart says so.
 	 */
-	cueRetentionDays?: number | null;
+	cueStatsNote?: string | null;
 }
 
 export const SourceDistributionChart = memo(function SourceDistributionChart({
@@ -69,7 +69,7 @@ export const SourceDistributionChart = memo(function SourceDistributionChart({
 	delegation = null,
 	includeCue = false,
 	cueTokens = null,
-	cueRetentionDays = null,
+	cueStatsNote = null,
 }: SourceDistributionChartProps) {
 	const stored = usePersistedChoice(METRIC_STORAGE_KEY, METRIC_MODES, 'count');
 	const modes = useMemo<ChartMetricMode[]>(
@@ -182,14 +182,13 @@ export const SourceDistributionChart = memo(function SourceDistributionChart({
 				)}
 			</div>
 
-			{includeCue && cueRetentionDays != null && (
+			{includeCue && cueStatsNote && (
 				<p
 					className="mt-3 text-2xs"
 					style={{ color: theme.colors.textDim }}
-					data-testid="source-cue-retention"
+					data-testid="source-cue-stats-note"
 				>
-					Cue keeps {cueRetentionDays} days of run history, so the Cue slice covers only the last{' '}
-					{cueRetentionDays} days of this range.
+					{cueStatsNote}, so the Cue slice covers only part of this range.
 				</p>
 			)}
 		</div>

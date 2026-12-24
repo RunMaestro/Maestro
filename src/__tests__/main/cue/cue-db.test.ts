@@ -707,19 +707,19 @@ describe('cue-db pruning', () => {
 		prepareCalls.length = 0;
 	});
 
-	it('should delete events older than specified age', () => {
+	// What the prune keeps and deletes is tested on real SQLite in
+	// `cue-daily-rollup.test.ts`; this mock has no rows to move.
+	it('looks for runs before the local midnight of the cutoff day', async () => {
 		const olderThanMs = 7 * 24 * 60 * 60 * 1000;
-		const before = Date.now();
-		pruneCueEvents(olderThanMs);
+		await pruneCueEvents(olderThanMs, { orphanedMessage: 'orphaned' });
 
 		expect(mockDb.prepare).toHaveBeenCalledWith(
-			expect.stringContaining('DELETE FROM cue_events WHERE created_at < ?')
+			expect.stringContaining('FROM cue_events WHERE created_at < ?')
 		);
-		const lastRun = runCalls[runCalls.length - 1];
-		const cutoff = lastRun[0] as number;
-		// The cutoff should be approximately Date.now() - olderThanMs
-		expect(cutoff).toBeLessThanOrEqual(before);
-		expect(cutoff).toBeGreaterThan(before - olderThanMs - 1000);
+		const cutoff = new Date(allCalls[allCalls.length - 1][0] as number);
+		const expected = new Date(Date.now() - olderThanMs);
+		expected.setHours(0, 0, 0, 0);
+		expect(cutoff.getTime()).toBe(expected.getTime());
 	});
 });
 

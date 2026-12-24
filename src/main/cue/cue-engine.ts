@@ -88,6 +88,7 @@ import { loadCueConfigDetailed } from './cue-yaml-loader';
 import { getCueFleetHourRuns, getCueFleetSummary, type CueFleetSources } from './cue-fleet-summary';
 import type { CueFleetRunGroup, CueFleetSummary } from '../../shared/cue/fleet-summary';
 import { resolveCueHistoryRetentionDays } from '../../shared/cue/retention';
+import type { ResolveCueRunAttribution } from './stats/cue-run-attribution';
 import { readCueConfigFile, writeCueConfigFile } from './config/cue-config-repository';
 import { removeSubscriptionFromYaml, type SelfDestructResult } from './cue-self-destruct';
 import { CueYamlConflictError, guardedCueYamlWriteSync, updateCueYaml } from './cue-yaml-write';
@@ -161,6 +162,8 @@ export interface CueEngineDeps {
 	 * an app restart. Omit (tests) to prune with the default window.
 	 */
 	getCueHistoryRetentionDays?: () => unknown;
+	/** Forwarded to the recovery service: tokens and provider of the runs the prune rolls up. */
+	resolveRunAttribution?: ResolveCueRunAttribution;
 	/**
 	 * Cross-process lease that keeps one engine per data directory (see
 	 * `cue-engine-lease.ts`). `start()` refuses to run while another live
@@ -610,6 +613,7 @@ export class CueEngine {
 				this.dispatchService.dispatchSubscription(sessionId, sub, event, sessionId);
 			},
 			getCueHistoryRetentionDays: deps.getCueHistoryRetentionDays,
+			resolveRunAttribution: deps.resolveRunAttribution,
 		});
 	}
 
@@ -648,7 +652,7 @@ export class CueEngine {
 
 		// Rehydrate the activity log from sqlite so the Cue Modal shows recent
 		// runs after an app restart instead of starting blank. Must run after
-		// recoveryService.init() (which opens the DB and prunes 7-day-old rows)
+		// recoveryService.init() (which opens the DB and starts the history prune)
 		// and before live runs start pushing to the in-memory log.
 		this.hydrateActivityLogFromDb();
 
