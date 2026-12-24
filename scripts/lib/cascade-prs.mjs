@@ -9,7 +9,7 @@
 const RECENT_DAYS = 14;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** The `gh pr list --json` fields `prHoldReason` reads. */
+/** The `gh pr list --json` fields `prHoldReason` and the report read. `reviewPrompt` never gets the title. */
 export const PR_FIELDS = [
 	'number',
 	'author',
@@ -19,6 +19,8 @@ export const PR_FIELDS = [
 	'reviewDecision',
 	'reviews',
 	'statusCheckRollup',
+	'title',
+	'url',
 ];
 
 /** CI does not run on an outside fork until it is approved, so a missing leg is not a pass. */
