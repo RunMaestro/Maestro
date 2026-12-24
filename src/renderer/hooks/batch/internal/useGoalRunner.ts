@@ -45,6 +45,8 @@ import { logger } from '../../../utils/logger';
 import { notifyToast } from '../../../stores/notificationStore';
 import { useSessionStore, selectSessionById } from '../../../stores/sessionStore';
 import { takeAutoRunEndedOnAgentError, useBatchStore } from '../../../stores/batchStore';
+import { clearAutoResume } from '../../../stores/autoRunResumeStore';
+import { resolveAutoResumePolicy } from '../../../../shared/autorunAutoResume';
 import {
 	noteAutoRunStatsId,
 	trackAutoRunLaunch,
@@ -385,6 +387,7 @@ export function useGoalRunner({
 				// A steering note belongs to the run it was typed during. Anything left
 				// over from a previous run must not open this run's first iteration.
 				clearSteeringNotes(sessionId);
+				clearAutoResume(sessionId);
 
 				// Goal mode expresses progress as a percent, so we model it as 100 "tasks".
 				// Empty documents/lockedDocuments arrays mark this as a document-less run.
@@ -407,6 +410,7 @@ export function useGoalRunner({
 						cumulativeTaskTimeMs: 0,
 						accumulatedElapsedMs: carriedElapsedMs,
 						lastActiveTimestamp: goalStartTime,
+						autoResumePolicy: resolveAutoResumePolicy(runConfig),
 					},
 				});
 
@@ -1120,6 +1124,7 @@ export function useGoalRunner({
 
 			// Always flush debounced updates and dispatch COMPLETE_BATCH to clean up state.
 			flushDebouncedUpdate(sessionId);
+			clearAutoResume(sessionId);
 			dispatch({ type: 'COMPLETE_BATCH', sessionId, finalSessionIds: agentSessionIds });
 			broadcastAutoRunState(sessionId, null);
 

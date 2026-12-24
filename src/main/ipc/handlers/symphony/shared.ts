@@ -606,6 +606,65 @@ export function recordCompletedContributionStats(
 }
 
 /**
+ * Budget for resolving a cached GitHub token via `gh auth token` for Symphony
+ * API calls. Raising Symphony from unauthenticated (60 req/hr) to authenticated
+ * (5,000 req/hr) avoids rate-limit failures when browsing registries or syncing
+ * PR statuses, while silently falling back to unauthenticated headers if `gh`
+ * is missing or not logged in.
+ */
+const SYMPHONY_GH_TOKEN_TTL_MS = 5 * 60 * 1000;
+const SYMPHONY_GH_TOKEN_TIMEOUT_MS = 3_000;
+
+let cachedGhToken: { value: string | null; expiresAt: number } | null = null;
+
+/** Reset cached GitHub token (for tests). */
+export function resetSymphonyGhTokenCache(): void {
+	cachedGhToken = null;
+}
+
+async function resolveSymphonyGhToken(): Promise<string | null> {
+	const envToken = (process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '').trim();
+	if (envToken) return envToken;
+
+	const now = Date.now();
+	if (cachedGhToken && cachedGhToken.expiresAt > now) {
+		return cachedGhToken.value;
+	}
+
+	try {
+		const ghPath = await resolveGhPath();
+		const result = await execFileNoThrow(ghPath, ['auth', 'token'], undefined, {
+			env: getExpandedEnv(),
+			timeout: SYMPHONY_GH_TOKEN_TIMEOUT_MS,
+		});
+		const token = result.exitCode === 0 ? result.stdout.trim() : '';
+		const value = token.length > 0 ? token : null;
+		cachedGhToken = { value, expiresAt: now + SYMPHONY_GH_TOKEN_TTL_MS };
+		return value;
+	} catch {
+		cachedGhToken = { value: null, expiresAt: now + SYMPHONY_GH_TOKEN_TTL_MS };
+		return null;
+	}
+}
+
+/**
+ * Standard GitHub REST/Search API headers for Symphony, including an
+ * Authorization header from `GH_TOKEN`/`GITHUB_TOKEN` or `gh auth token`
+ * whenever available. Never logs the token value.
+ */
+export async function getSymphonyGitHubHeaders(): Promise<Record<string, string>> {
+	const headers: Record<string, string> = {
+		Accept: 'application/vnd.github.v3+json',
+		'User-Agent': 'Maestro-Symphony',
+	};
+	const token = await resolveSymphonyGhToken();
+	if (token) {
+		headers.Authorization = `Bearer ${token}`;
+	}
+	return headers;
+}
+
+/**
  * Log that symphony handlers were registered. Called once, from the composer,
  * after every domain's registerXHandlers() has run.
  */

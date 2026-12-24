@@ -12,6 +12,7 @@
 
 import type { Session } from '../types';
 import { getSessionById } from '../stores/sessionStore';
+import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
 import { diffReviewKey, useDiffReviewStore } from '../stores/diffReviewStore';
 import {
 	deliverPendingReview,
@@ -128,12 +129,14 @@ export async function runRemoteDiffReviewCommand(
 			key: repo.key,
 			resultMeta: { cwd: repo.cwd },
 			getStore: () => useDiffReviewStore.getState(),
-			loadSnapshot: async () => ({
-				ok: true,
-				snapshot: parseGitDiff(
-					(await gitService.getDiff(repo.cwd, undefined, repo.sshRemoteId)).diff
-				),
-			}),
+			loadSnapshot: async () => {
+				const { diff } =
+					selectStudioEnabled(useSettingsStore.getState()) &&
+					typeof gitService.getReviewDiff === 'function'
+						? await gitService.getReviewDiff(repo.cwd, repo.sshRemoteId)
+						: await gitService.getDiff(repo.cwd, undefined, repo.sshRemoteId);
+				return { ok: true, snapshot: parseGitDiff(diff) };
+			},
 			createComment: (files) => {
 				const resolved = anchorForLines(
 					files,

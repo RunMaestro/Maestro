@@ -5042,4 +5042,37 @@ This is a Symphony task document.
 			expect(result.issues.find((i: any) => i.number === 2).labels).toHaveLength(0);
 		});
 	});
+
+	describe('getSymphonyGitHubHeaders', () => {
+		it('includes Bearer authorization when GH_TOKEN is set and falls back when absent', async () => {
+			const { getSymphonyGitHubHeaders, resetSymphonyGhTokenCache } =
+				await import('../../../../main/ipc/handlers/symphony/shared');
+			const prevGh = process.env.GH_TOKEN;
+			const prevGithub = process.env.GITHUB_TOKEN;
+			try {
+				resetSymphonyGhTokenCache();
+				process.env.GH_TOKEN = 'gho_test_token_123';
+				const authed = await getSymphonyGitHubHeaders();
+				expect(authed.Authorization).toBe('Bearer gho_test_token_123');
+				expect(authed['User-Agent']).toBe('Maestro-Symphony');
+
+				delete process.env.GH_TOKEN;
+				delete process.env.GITHUB_TOKEN;
+				resetSymphonyGhTokenCache();
+				vi.mocked(execFileNoThrow).mockResolvedValueOnce({
+					stdout: '',
+					stderr: 'not logged in',
+					exitCode: 1,
+				});
+				const unauthed = await getSymphonyGitHubHeaders();
+				expect(unauthed.Authorization).toBeUndefined();
+			} finally {
+				if (prevGh === undefined) delete process.env.GH_TOKEN;
+				else process.env.GH_TOKEN = prevGh;
+				if (prevGithub === undefined) delete process.env.GITHUB_TOKEN;
+				else process.env.GITHUB_TOKEN = prevGithub;
+				resetSymphonyGhTokenCache();
+			}
+		});
+	});
 });

@@ -20,8 +20,13 @@ vi.mock('../../../renderer/services/crossAgentMentions', () => ({
 	queuedMentionFields: () => ({}),
 }));
 const mockGetDiff = vi.fn(async (..._args: unknown[]) => ({ diff: '' }));
+const mockGetReviewDiff = vi.fn<(...args: unknown[]) => Promise<{ diff: string }>>();
 vi.mock('../../../renderer/services/git', () => ({
-	gitService: { getDiff: (...args: unknown[]) => mockGetDiff(...args) },
+	gitService: {
+		getDiff: (...args: unknown[]) => mockGetDiff(...args),
+		getReviewDiff: (...args: unknown[]) =>
+			mockGetReviewDiff.getMockImplementation() ? mockGetReviewDiff(...args) : mockGetDiff(...args),
+	},
 }));
 
 import {
@@ -497,5 +502,37 @@ describe('runRemoteDiffReviewCommand (maestro-cli diff-review)', () => {
 		expect((await runRemoteDiffReviewCommand({ action: 'list', sessionId: 'gone' })).success).toBe(
 			false
 		);
+	});
+
+	it('reads full working-tree review diff (including untracked/staged files) via getReviewDiff when Studio is on', async () => {
+		const { useSettingsStore } = await import('../../../renderer/stores/settingsStore');
+		const prevEncore = useSettingsStore.getState().encoreFeatures;
+		useSettingsStore.setState({ encoreFeatures: { ...prevEncore, studio: true } });
+		seed();
+		const untrackedDiff = [
+			'diff --git a/dev/null b/src/new-file.ts',
+			'new file mode 100644',
+			'--- /dev/null',
+			'+++ b/src/new-file.ts',
+			'@@ -0,0 +1,2 @@',
+			'+export const added = true;',
+			'+export const count = 2;',
+		].join('\n');
+		mockGetReviewDiff.mockImplementation(async () => ({ diff: untrackedDiff }));
+		try {
+			const result = await runRemoteDiffReviewCommand({
+				action: 'add',
+				sessionId: 'agent-1',
+				path: 'src/new-file.ts',
+				startLine: 1,
+				side: 'new',
+				body: 'Review untracked file',
+			});
+			expect(result.success).toBe(true);
+			expect(mockGetReviewDiff).toHaveBeenCalledWith(target().cwd, undefined);
+		} finally {
+			mockGetReviewDiff.mockReset();
+			useSettingsStore.setState({ encoreFeatures: prevEncore });
+		}
 	});
 });

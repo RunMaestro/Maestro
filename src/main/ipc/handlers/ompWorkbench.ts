@@ -119,9 +119,12 @@ export function evaluateHostDeletePathSafety(
 ): DirectoryDeleteGuardVerdict {
 	const enabled = isEncoreFeatureEnabled(settingsStore, 'ompWorkbench');
 	const wbSettings = resolveOmpWorkbenchSettings(settingsStore.get(OMP_WORKBENCH_SETTINGS_KEY));
-	if (!enabled || !wbSettings.deletePathGuards) {
-		return { allowed: true, reason: null };
-	}
+	// Core host filesystem protections (roots, OS dirs, ~, ~/Projects, shared
+	// agent directories, nested git repos) are ALWAYS enforced regardless of
+	// whether the experimental Native Workbench plugin is enabled. Only the
+	// stricter "only allow deleting worktree children" rule remains gated by
+	// `ompWorkbench && deletePathGuards`.
+	const enforceWorktreeOnly = enabled && wbSettings.deletePathGuards;
 	const absTarget = path.resolve(request.targetPath);
 	const normTarget = absTarget.replace(/\\/g, '/').toLowerCase();
 	const sessions = (sessionsStore?.get('sessions', []) ?? []) as Array<{
@@ -149,7 +152,7 @@ export function evaluateHostDeletePathSafety(
 	return checkWorkingDirectoryDeleteSafety({
 		targetPath: absTarget,
 		homeDir: os.homedir(),
-		isWorktreeChild,
+		isWorktreeChild: enforceWorktreeOnly ? isWorktreeChild : undefined,
 		sharedByOtherSessions,
 		containsNestedRepos,
 	});

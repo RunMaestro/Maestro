@@ -1812,5 +1812,35 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 			expect(mockOnSpawnAgent).toHaveBeenCalledTimes(1);
 			expect(mockOnSpawnAgent.mock.calls[0][1]).toContain(validCrewPrompt);
 		});
+
+		it('stores autoResumePolicy on batch state during a Goal-Driven run', async () => {
+			let capturedPolicy: unknown;
+			mockOnSpawnAgent.mockImplementation(async () => {
+				const { useBatchStore } = await import('../../../../renderer/stores/batchStore');
+				capturedPolicy = useBatchStore.getState().batchRunStates[SESSION_ID]?.autoResumePolicy;
+				return {
+					success: true,
+					agentSessionId: 'goal-agent-autoresume',
+					response: progressResponse(100, 'done'),
+				};
+			});
+
+			const { result } = renderProcessor([createMockSession()], [createMockGroup()]);
+			const configWithAutoResume: BatchRunConfig = {
+				...goalConfig('Recover automatically', 'All checks green', 2),
+				autoResumeOnError: true,
+				autoResumeAfterMin: 10,
+				maxAutoResumes: 4,
+			};
+
+			await act(async () => {
+				await result.current.startBatchRun(SESSION_ID, configWithAutoResume, '/test/folder');
+			});
+
+			expect(capturedPolicy).toEqual({
+				delayMs: 10 * 60_000,
+				maxAttempts: 4,
+			});
+		});
 	});
 });
