@@ -795,6 +795,34 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 		expect(mockPowerRemoveReason).toHaveBeenCalledWith(`autorun:${SESSION_ID}`);
 	});
 
+	it('ends the run when an error is thrown between iterations', async () => {
+		mockOnSpawnAgent.mockResolvedValue({
+			success: true,
+			response: progressResponse(10, 'going'),
+			agentSessionId: 'a',
+		});
+		// The first entry says the run started; the second is the first iteration's own.
+		mockOnAddHistoryEntry
+			.mockImplementationOnce(() => undefined)
+			.mockImplementationOnce(() => {
+				throw new Error('disk went away');
+			});
+		const { result } = renderProcessor([createMockSession()], [createMockGroup()]);
+
+		await act(async () => {
+			await expect(
+				result.current.startBatchRun(SESSION_ID, goalConfig('Goal', 'Done', null), '/test/folder')
+			).rejects.toThrow('disk went away');
+		});
+
+		expect(result.current.getBatchState(SESSION_ID).isRunning).toBe(false);
+		expect(mockPowerRemoveReason).toHaveBeenCalledWith(`autorun:${SESSION_ID}`);
+		expect(mockOnComplete).toHaveBeenCalledTimes(1);
+		expect(mockOnComplete).toHaveBeenCalledWith(
+			expect.objectContaining({ failed: true, result: expect.stringContaining('disk went away') })
+		);
+	});
+
 	it('breaks the loop with "stopped-by-user" when a stop is requested mid-run', async () => {
 		// First (and only) spawn is held until we request a stop.
 		let resolveAgent: (value: {

@@ -55,6 +55,7 @@ import { extractGoalSynopsis } from '../../../../shared/maestro-lib/autorun/syno
 import { formatGoalStartDetails } from '../../../../shared/maestro-lib/autorun/history-entries';
 import type { BatchAction } from '../batchReducer';
 import type { ErrorResolutionAction, ErrorResolutionEntry } from './useBatchControlActions';
+import { guardAutoRun, type AutoRunGuardDeps, type AutoRunLaunch } from './guardedAutoRun';
 import { claimFlushState, type AutoRunFlushStateRefs } from './batchFlushState';
 import { getClientInstanceId } from '../../../utils/clientInstance';
 import type { BatchCompleteInfo, NewAutoRunHistoryEntry } from '../useBatchProcessor';
@@ -162,6 +163,7 @@ export interface UseGoalRunnerDeps {
 	onAddHistoryEntry: (entry: NewAutoRunHistoryEntry) => void | Promise<void>;
 	onComplete?: (info: BatchCompleteInfo) => void;
 	onProcessQueueAfterCompletion?: (sessionId: string) => void;
+	endFailedRun: AutoRunGuardDeps['endFailedRun'];
 }
 
 export interface UseGoalRunnerReturn {
@@ -219,9 +221,15 @@ export function useGoalRunner({
 	onAddHistoryEntry,
 	onComplete,
 	onProcessQueueAfterCompletion,
+	endFailedRun,
 }: UseGoalRunnerDeps): UseGoalRunnerReturn {
-	const startGoalRun = useCallback(
-		async (sessionId: string, config: BatchRunConfig, folderPath: string) => {
+	const runGoal = useCallback(
+		async (
+			sessionId: string,
+			config: BatchRunConfig,
+			folderPath: string,
+			launch: AutoRunLaunch
+		) => {
 			// Global Auto Run kill switch - same gate as the document runner.
 			if (useSettingsStore.getState().autoRunDisabled) {
 				window.maestro.logger.log(
@@ -421,6 +429,7 @@ export function useGoalRunner({
 					true
 				);
 				startPublished = true;
+				launch.published = true;
 			} finally {
 				if (!startPublished) {
 					try {
@@ -1142,11 +1151,7 @@ export function useGoalRunner({
 				setTimeout(() => onProcessQueueAfterCompletion(sessionId), 0);
 			}
 
-			// Clean up tracking and the stop flag, then allow the system to sleep.
-			timeTracking.stopTracking(sessionId);
-			delete stopRequestedRefs.current[sessionId];
-			window.maestro.power.removeReason(`autorun:${sessionId}`);
-			untrackAutoRunLaunch(sessionId);
+			// guardAutoRun gives back the time tracker, the stop flag and the power blocker.
 		},
 		[
 			audioFeedbackCommandRef,
@@ -1167,6 +1172,31 @@ export function useGoalRunner({
 			stopRequestedRefs,
 			timeTracking,
 			updateBatchStateAndBroadcastRef,
+		]
+	);
+
+	const startGoalRun = useCallback(
+		(sessionId: string, config: BatchRunConfig, folderPath: string) =>
+			guardAutoRun(
+				sessionId,
+				{
+					stopRequestedRefs,
+					errorResolutionRefs,
+					timeTracking,
+					isMountedRef,
+					onProcessQueueAfterCompletion,
+					endFailedRun,
+				},
+				(launch) => runGoal(sessionId, config, folderPath, launch)
+			),
+		[
+			endFailedRun,
+			errorResolutionRefs,
+			isMountedRef,
+			onProcessQueueAfterCompletion,
+			runGoal,
+			stopRequestedRefs,
+			timeTracking,
 		]
 	);
 
