@@ -1625,6 +1625,19 @@ const GROK_ERROR_PATTERNS: AgentErrorPatterns = {
 };
 
 /**
+ * Match a notice only where agy prints it: at the start of a line, or after an error that wraps
+ * it ("failed to generate: individual quota reached"), and with nothing but punctuation next.
+ * A synopsis can name the same notice ("Fixed: Model quota reached error in billing"), and
+ * `isFailedSynopsisResponse` discards a synopsis that matches.
+ */
+function agyNotice(notice: string, tail = ''): RegExp {
+	return new RegExp(
+		`(?:^|\\b(?:error|failed)\\b[^\\n]*:\\s*)${notice}(?=\\s*(?:[.:(]|$))${tail}`,
+		'im'
+	);
+}
+
+/**
  * Antigravity CLI (`agy`) error patterns.
  *
  * Antigravity authenticates against a Google account and shares the Gemini
@@ -1641,9 +1654,8 @@ const ANTIGRAVITY_ERROR_PATTERNS: AgentErrorPatterns = {
 			recoverable: true,
 		},
 		{
-			// agy 1.6. Anchored like its quota notice below, so a synopsis that mentions a login
-			// bug is not taken for a failed turn (`isFailedSynopsisResponse`).
-			pattern: /(?:^|:\s*)you are not logged into antigravity/im,
+			// agy 1.6.
+			pattern: agyNotice('you are not logged into antigravity'),
 			message: 'Not signed in. Run "agy" once interactively to complete the Google sign-in.',
 			recoverable: true,
 		},
@@ -1685,8 +1697,10 @@ const ANTIGRAVITY_ERROR_PATTERNS: AgentErrorPatterns = {
 			// agy 1.6. RESOURCE_EXHAUSTED comes first only when the server sent a status. The
 			// message keeps "quota reached", which is what schedules the automatic retry, and the
 			// reset time, which that retry reads.
-			pattern:
-				/(?:^|:\s*)(?:individual|third-party|model) quota reached(?:.*?\bresets in ((?:\d+[dhms]\s*)+))?/im,
+			pattern: agyNotice(
+				'(?:individual|third-party|model) quota reached',
+				'(?:.*?\\bresets in ((?:\\d+[dhms]\\s*)+))?'
+			),
 			message: (match) =>
 				match[1]
 					? `Antigravity quota reached. Resets in ${match[1].trim()}.`

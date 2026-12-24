@@ -1588,7 +1588,11 @@ describe('Grok canonical error boundary', () => {
 		['Model quota reached', 'rate_limited'],
 		['You are not logged into Antigravity.', 'auth_expired'],
 		['failed to generate: individual quota reached', 'rate_limited'],
+		['Error: You are not logged into Antigravity.', 'auth_expired'],
 		['Fixed the Model quota reached error in billing', undefined],
+		['Fixed: Model quota reached error in billing', undefined],
+		['Fixed: Model quota reached.', undefined],
+		['Fixed: You are not logged into Antigravity shown after sign-in', undefined],
 		['Fixed a bug for users who are not logged into Antigravity', undefined],
 	])('classifies the agy message "%s" as %s', (message, type) => {
 		expect(matchErrorPattern(getErrorPatterns('antigravity'), message)?.type).toBe(type);
