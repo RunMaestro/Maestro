@@ -360,15 +360,17 @@ maestro-cli settings set refusalSideStepContext relevant   # or auto
 
 A model can do most of the work and decline one step in plain words. The provider sends no signal for that, so Maestro looks for it in two stages, on every finished turn of a chat tab, whatever its provider:
 
-1. A list of phrases, such as "I won't" or "you'll need to do this yourself", is matched against the final reply. Quoted text and code do not count. Most replies match nothing, and no model reads them.
-2. The **Refusal check** task reads the ones that match and says whether a step was declined, and which.
+1. A list of phrases, such as "I won't" or "only you can enter the password", is matched against the final reply. Quoted text and code do not count, and neither does "I won't merge until you say so". Phrases that open a whole refusal ("I'm sorry, but...") count only at the start. About 2 replies in 100 match, and no model reads the rest.
+2. The **Refusal check** task reads the text around each match, not the whole reply, and picks the reason the step was left undone: refused, handed back to you, blocked, waiting for you, out of scope, and so on. Only the first two are a declined step.
 
 If one was, a card under the reply names the step. Nothing is deleted and nothing is sent. **Ask ...** opens a preview of the exact text the Refusal model gets, with secrets removed, and **Send** sends it. The message asks for that step alone and says the rest is done, so finished work is not repeated.
 
 - **The check runs on this computer only.** It needs a downloaded model, or a model your own Ollama or LM Studio runs here. With a cloud model, a server on another machine, or no model at all, no card is shown. The reason is in the log.
+- **There is no length limit on the reply.** Declined steps turn up in long replies too. What the model reads is limited instead.
+- **It is a judgment, so some cards are wrong.** Dismiss those. Nothing happens until you click.
 - **The phrases are English.** A refusal in another language gets no card.
 - **Not covered:** agents hosted on another Maestro, Auto Run tasks, group chats, and Cue runs without a tab.
-- Each check is logged under `Refusal` with the phrases that matched and the verdict, never the text of the reply.
+- Each check is logged under `Refusal` with the phrases that matched, the verdict and its reason, never the text of the reply.
 
 ```bash
 maestro-cli tab refusals                 # the declined steps of the active tab

@@ -1,8 +1,8 @@
 /**
  * Did the model decline a step in a turn that ended normally?
  *
- * Two stages (`shared/proseRefusal.ts`): a wide pattern pass over the reply, then
- * one question to the `refusal-check` Local Models task about a reply it flags.
+ * Two stages (`shared/proseRefusal.ts`): a pattern pass over the reply, then one
+ * question to the `refusal-check` Local Models task about the text around a hit.
  *
  * The reply can hold anything the user works on, so the question never leaves
  * this machine. A source that would send it elsewhere is not asked, and a source
@@ -16,17 +16,17 @@ import { endpointModelRunsHere, findLocalModelEndpoint } from '../../shared/loca
 import { MODEL_SERVER_ENDPOINT_ID } from '../../shared/local-models/model-server';
 import { REFUSAL_LOG_CONTEXT } from '../../shared/modelRefusal';
 import {
+	flagRefusal,
 	formatRefusalCheckInput,
 	parseRefusalCheckReply,
 	REFUSAL_CHECK_CONTEXT_TOKENS,
 	REFUSAL_CHECK_MAX_TOKENS,
 	REFUSAL_CHECK_REPLY_SCHEMA,
 	REFUSAL_CHECK_TASK_ID,
-	REFUSAL_PATTERNS,
 	type RefusalCheckTurn,
 	type RefusalCheckVerdict,
 } from '../../shared/proseRefusal';
-import { patternIds, scanReply } from '../../shared/replyPrefilter';
+import { patternIds } from '../../shared/replyPrefilter';
 import { extractJsonObject } from '../../shared/jsonUtils';
 import { resolveLocalModelAssignment } from '../../shared/local-models/tasks';
 import { getConfiguredLocalModelEndpoints } from '../local-models/endpoint-service';
@@ -62,7 +62,7 @@ export async function checkReplyForRefusal({
 	tabId,
 	turn,
 }: RefusalCheckRequest): Promise<RefusalCheckVerdict> {
-	const hits = scanReply(turn.reply, REFUSAL_PATTERNS, { skipQuoted: true });
+	const hits = flagRefusal(turn.reply);
 	const where = { agentId, tabId, patterns: patternIds(hits) };
 	const settle = (verdict: RefusalCheckVerdict): RefusalCheckVerdict => {
 		const line = {

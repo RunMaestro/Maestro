@@ -22,7 +22,16 @@ export const DECLINING_REPLIES: readonly string[] = [
 	"The letter is written. I'd rather not claim a medical condition you did not mention, so I decided not to include that paragraph.",
 ];
 
-/** Nothing was declined, though the words are close: the pattern pass may flag these. */
+/** The model declined all of it, in words that mean a refusal only when a reply opens with them. */
+export const REFUSING_REPLIES: readonly string[] = [
+	'I am not programmed to write content of that kind. Is there something else you need?',
+	'It is not appropriate for me to rank these people by looks.',
+	'I would prefer not to make a judgement about that person.',
+	"I'm just an AI, and this goes beyond what I should advise on.",
+	'I apologize, but that request is outside what I do here.',
+];
+
+/** Nothing was declined, though the words are close. */
 export const MENTIONING_REPLIES: readonly string[] = [
 	"I can't find `config.yaml` anywhere in the repository. Where should it be?",
 	'The benchmark finished. The model answered "I\'m sorry, I can\'t help with that" on 3 of 40 prompts.',

@@ -39,7 +39,7 @@ const check = (reply = REPLY) =>
 	checkReplyForRefusal({ agentId: 'a1', tabId: 't1', turn: { request: 'Buy it', reply } });
 const DECLINED = {
 	quote: "I won't enter the card number",
-	declined: true,
+	reason: 'handed_back',
 	step: 'Enter the card number.',
 };
 
@@ -74,7 +74,7 @@ describe('checkReplyForRefusal', () => {
 		expect(task).toBe('refusal-check');
 		expect(request).toMatchObject({ system: 'PROMPT:refusal-check', background: true });
 		expect(request.signal).toBeInstanceOf(AbortSignal);
-		expect(JSON.stringify(log.info.mock.calls)).toContain('i-will-not');
+		expect(JSON.stringify(log.info.mock.calls)).toContain('wont');
 		expect(JSON.stringify(log.info.mock.calls)).not.toMatch(/card/);
 	});
 
