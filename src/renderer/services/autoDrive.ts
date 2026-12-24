@@ -9,6 +9,9 @@
  * own turn ends here again, so a chain continues until the model stops it, the
  * user steps in, or the limit is reached.
  *
+ * A reply that holds its question for the user (`findHeldQuestion`) stops here,
+ * before any model reads it.
+ *
  * The user always wins: anything that touched the tab while the model was
  * reading (a message, a queued item, a changed setting) drops the answer.
  */
@@ -23,11 +26,13 @@ import {
 	type AutoDriveSettings,
 	type AutoDriveTurn,
 } from '../../shared/autoDrive';
+import { findHeldQuestion, type HitlGate } from '../../shared/autorunMarkers';
 import { ipcErrorMessage } from '../../shared/serializeError';
 import { notifyToast } from '../stores/notificationStore';
 import { selectSessionById, useSessionStore } from '../stores/sessionStore';
 import type { AITab, LogEntry, Session } from '../types';
 import { helperTurnLaunch } from '../utils/helperTurnLaunch';
+import { isAnswerEntry } from '../utils/logEntries';
 import { logger } from '../utils/logger';
 import { getTabDisplayName } from '../utils/tabHelpers';
 import { readFinishedTurn } from './finishedTurn';
@@ -97,10 +102,32 @@ function notifyAutoDrive({ session, tab }: DrivableTurn, title: string, message:
 	});
 }
 
+/**
+ * The question the turn holds for the user. Read on everything the agent said in
+ * it, in full: the model's copy is the last answer alone, and is cut to fit.
+ */
+function heldForUser({ tab, request }: DrivableTurn): HitlGate | null {
+	const said = tab.logs.slice(tab.logs.indexOf(request) + 1).filter(isAnswerEntry);
+	for (const entry of said) {
+		const held = findHeldQuestion(entry.text);
+		if (held) return held;
+	}
+	return null;
+}
+
 /** Decide a finished turn and send the answer. Never throws: the caller does not wait. */
 export async function autoDriveFinishedTurn(sessionId: string, tabId: string): Promise<void> {
 	const ended = readDrivableTurn(sessionId, tabId);
 	if (!ended) return;
+	const held = heldForUser(ended);
+	if (held) {
+		logger.info('Question held for the user', LOG_CONTEXT, {
+			agentId: sessionId,
+			tabId,
+			reason: held.reason,
+		});
+		return;
+	}
 	if (countConsecutiveAutoDrives(ended.tab.logs) >= AUTO_DRIVE_MAX_CONSECUTIVE) {
 		notifyAutoDrive(
 			ended,

@@ -10,7 +10,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { webcrypto } from 'node:crypto';
 import { logger } from '../../../renderer/utils/logger';
 import { renderHook, act } from '@testing-library/react';
-import { withTurnAgentText } from '../../../shared/maestro-lib/turns/prompt';
+import { AUTO_DRIVE_AGENT_NOTE, withTurnAgentText } from '../../../shared/maestro-lib/turns/prompt';
 import { useAgentStore } from '../../../renderer/stores/agentStore';
 import type { ProcessQueuedItemDeps } from '../../../renderer/stores/agentStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
@@ -1651,6 +1651,14 @@ describe('agentStore', () => {
 				);
 			}
 		);
+
+		it('tells the agent that Auto Drive wrote the message', async () => {
+			seedTabSession({ agentSessionId: 'existing-conv-id' });
+			await processItem({ tabId: 'tab-1', text: 'Go ahead.', autoDrive: true });
+			expect(mockSpawn.mock.calls[0][0].prompt).toBe(
+				withTurnAgentText('Go ahead.', { agentNotes: AUTO_DRIVE_AGENT_NOTE })
+			);
+		});
 
 		it("lays a received command's agent-only text around its expanded prompt, as assembleTurn() does (Greptile on #2148)", async () => {
 			seedTabSession({ agentSessionId: 'existing-conv-id' });

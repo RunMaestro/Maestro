@@ -74,7 +74,9 @@ import { CrossAgentResponseHeader } from '../../CrossAgentResponseHeader';
 import { SteeredMessageHeader, SteerTurnConnector } from '../../SteeredMessageHeader';
 import { BubbleHeaderBar } from '../../ui/BubbleHeaderBar';
 import { AUTO_DRIVE_LABEL } from '../../../../shared/autoDrive';
-import { steerJoinsRunningTurn } from '../../../utils/logEntries';
+import { findHeldQuestion } from '../../../../shared/autorunMarkers';
+import { MarkerPill } from '../../Markdown/components/MarkerPill';
+import { isAnswerEntry, steerJoinsRunningTurn } from '../../../utils/logEntries';
 import { isHiddenProgressEntry } from '../utils/collapseAiResponseLogs';
 import { SessionRecoveryCardConnector } from './SessionRecoveryCardConnector';
 import { StudioThinkingFold } from './StudioThinkingFold';
@@ -463,6 +465,10 @@ const LogItemInner = memo(
 			codexDirectivesLiveForSource(log.source) && codexFollowupTabId
 				? { sessionId, tabId: codexFollowupTabId }
 				: undefined;
+
+		// A question only the user can answer. Its marker is a comment, which renders
+		// as nothing, so the pill is how the user sees that Auto Drive left it alone.
+		const heldQuestion = isAIMode && isAnswerEntry(log) ? findHeldQuestion(log.text) : null;
 
 		const isUserMessage = log.source === 'user';
 		const isReversed = isUserMessage
@@ -1329,6 +1335,19 @@ const LogItemInner = memo(
 								)}
 							</>
 						))}
+					{heldQuestion && (
+						<div className="mt-2">
+							<MarkerPill
+								kind="hitl"
+								status="live"
+								scope="document"
+								label="Only you can answer"
+								detail={heldQuestion.reason}
+								artifact={heldQuestion.artifact}
+								theme={theme}
+							/>
+						</div>
+					)}
 					{/* Session-not-found recovery card. Rendered inline directly
 					    under the system message that announced the dead session. The
 					    card reads the tab from the store so we don't have to pass the

@@ -30,6 +30,7 @@ import type { HistoryEntry } from '../../../types';
 import { parseSynopsis } from '../../../synopsis';
 import { readHistory } from '../../store/read-history';
 import { sharedHistoryDir, sharedHistoryFilename } from '../../store/shared-history';
+import { AUTO_DRIVE_AGENT_NOTE } from '../../turns/prompt';
 import { runAgentTurn, type RunAgentTurnOptions } from '../../turns/run-agent-turn';
 import { discoverClaudeSkills } from '../../agents/claude-skills';
 import {
@@ -2034,6 +2035,20 @@ describe('runtime turns', () => {
 				expect(entries[0]).toMatchObject({ source: 'user', text: 'hello' });
 				expect(JSON.stringify(entries)).not.toContain('BACKEND IS CONSULTING');
 				expect(JSON.stringify(entries)).not.toContain('REPLIES FROM BACKEND');
+			});
+
+			it('tells the agent that Auto Drive wrote the message, and records the message alone', async () => {
+				const runtime = await start();
+				const turn = watch(runtime);
+				value(
+					await runtime.turns.send('a1', 't1', {
+						text: 'Go ahead.',
+						overrides: { autoDrive: true },
+					})
+				);
+				await turn.outcome();
+				expect(sentPrompt(0)).toContain(`Go ahead.\n\n---\n\n${AUTO_DRIVE_AGENT_NOTE}`);
+				expect((await transcript(runtime))[0]).toMatchObject({ source: 'user', text: 'Go ahead.' });
 			});
 
 			it('keeps it on a message that waits, until the message runs', async () => {

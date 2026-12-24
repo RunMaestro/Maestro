@@ -81,6 +81,7 @@ import { probeSessionAiProcesses } from '../services/process';
 import { noteDispatch } from './retryStore';
 import {
 	appendAgentNotes,
+	turnAgentNotes,
 	expandCommandArguments,
 	withTurnAgentText,
 } from '../../shared/maestro-lib/turns/prompt';
@@ -921,7 +922,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					claimedProviderHandoff = handoffResult.claimed;
 					effectivePrompt = appendAgentNotes(
 						withMentionTurnNotes(handoffResult.prompt, mentionDispatch),
-						item.agentNotes
+						turnAgentNotes(item)
 					);
 				}
 
@@ -1274,7 +1275,10 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 								baseCommandPrompt
 							);
 					claimedProviderHandoff = commandHandoff.claimed;
-					const effectiveCommandPrompt = appendAgentNotes(commandHandoff.prompt, item.agentNotes);
+					const effectiveCommandPrompt = appendAgentNotes(
+						commandHandoff.prompt,
+						turnAgentNotes(item)
+					);
 
 					// Spawn agent with the prompt through the existing admission boundary.
 					const result = await window.maestro.process.spawn({

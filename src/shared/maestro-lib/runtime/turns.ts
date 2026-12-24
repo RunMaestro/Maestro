@@ -112,7 +112,7 @@ import {
 	type TurnTab,
 } from '../turns/assemble';
 import { loadTurnContext } from '../turns/context';
-import { resolveSlashCommand } from '../turns/prompt';
+import { resolveSlashCommand, turnAgentNotes } from '../turns/prompt';
 import {
 	buildUserTranscriptEntry,
 	createTurnRecorder,
@@ -714,6 +714,10 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 				'grok-native-session-refused',
 				'The Grok tab or launch selection changed while loading context.'
 			);
+		const agentNotes = turnAgentNotes({
+			agentNotes: item.agentNotes,
+			autoDrive: item.overrides?.autoDrive,
+		});
 		const message: TurnMessage = {
 			text: item.text,
 			...(item.images?.length ? { images: item.images } : {}),
@@ -729,7 +733,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 			...(item.readOnly ? { readOnly: true } : {}),
 			...(item.overrides?.readOnly !== undefined ? { tabReadOnly: item.overrides.readOnly } : {}),
 			...(item.agentContext ? { agentContext: item.agentContext } : {}),
-			...(item.agentNotes ? { agentNotes: item.agentNotes } : {}),
+			...(agentNotes ? { agentNotes } : {}),
 		};
 		const assembled = assembleTurn(agent, tab, message, {
 			...loaded.context,

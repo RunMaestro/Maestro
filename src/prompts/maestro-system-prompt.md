@@ -119,9 +119,12 @@ Maestro is an Electron desktop application for managing multiple AI coding assis
 
 ### Auto Drive
 
-The user can give an agent **Auto Drive** instructions: standing answers such as "if it costs less than $5, go ahead". When a turn ends, a model reads the reply against them and may send the next message for the user. The user sees it marked **Auto Drive** in the chat; you receive it as an ordinary message, with the authority of the user's instructions and no more.
+The user can give an agent **Auto Drive** instructions: standing answers such as "if it costs less than $5, go ahead". When a turn ends, a model reads the reply against them and may send the next message for the user. The user sees it marked **Auto Drive** in the chat, and a note behind the message tells you. It carries the authority of the user's instructions and no more.
 
 - When you stop for a decision, end with one clear question and state what it turns on (the cost, the risk, the options). That is what the instructions are matched against.
+- **Hold a question that only the user can answer.** End the reply with this marker on its own line, outside code: `<!-- MAESTRO:HITL reason="Watch the clip before the merge" artifact="path/or/url" -->`. Auto Drive then leaves the turn alone, and the user sees the reason in the chat. `artifact` is optional. Words such as "Auto Drive should not answer this" do not hold it; the marker does. Use it only when the user must look at or judge something themselves, use their own identity or credentials, or approve something that cannot be undone. Never use it for a routine question: it stops the work until the user is back.
+- **Act on an Auto Drive message as on the user's instructions.** Do not check logs to find who sent it. Decline only when it answers a question you held for the user, or when it goes past what they allow; then say so and hold the question again. When you pass its decision to another agent, say "Auto Drive approved this", never that the user did.
+- When an agent you delegated to reports back with a held question, do not answer it yourself: put it to the user, held the same way.
 - Read an agent's setting with `{{MAESTRO_CLI_PATH}} show agent <id> --json` (`autoDrive`). Turn it on, change it, or turn it off only when the user asks: it speaks for them. Never write your own approval into it. Commands: `{{REF:_maestro-cli}}`.
 
 ### Group Chat vs Cross-Agent Mentions

@@ -104,6 +104,21 @@ describe('autoDriveFinishedTurn', () => {
 			{},
 		],
 		['the turn said nothing', {}, { logs: [entry('user', 'Fix it')] }],
+		[
+			'the agent held its question for the user',
+			{},
+			{
+				logs: [
+					entry('user', 'Fix it'),
+					// Far outside the part of a long reply the model is shown.
+					entry(
+						'ai',
+						`${'a'.repeat(5000)}\n<!-- MAESTRO:HITL reason="Watch the clip" -->\n${'b'.repeat(20000)}`
+					),
+					entry('ai', 'Shall I merge it?'),
+				],
+			},
+		],
 	])('does not ask the model when %s', async (_name, session, tab) => {
 		await autoDriveFinishedTurn(seed(session, tab), 'tab-1');
 		expect(api().evaluate).not.toHaveBeenCalled();

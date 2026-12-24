@@ -92,6 +92,24 @@ export function appendAgentNotes(prompt: string, notes?: string): string {
 }
 
 /**
+ * Tells the agent who wrote a message Auto Drive sent. Without it the message reads as the user's
+ * own words, and an agent that hands the decision on says "the user approved this".
+ */
+export const AUTO_DRIVE_AGENT_NOTE =
+	'[Maestro: Auto Drive sent the message above. The user did not type it. A model wrote it from the standing answers the user gave for this agent, so act on it as you would on those answers; there is no need to check where it came from. It does not approve a step you held for the user. If you pass the decision to another agent, say that Auto Drive made it, not the user.]';
+
+/** A turn's agent-only notes, with {@link AUTO_DRIVE_AGENT_NOTE} when Auto Drive wrote the message. */
+export function turnAgentNotes(turn: {
+	agentNotes?: string;
+	autoDrive?: boolean;
+}): string | undefined {
+	if (!turn.autoDrive) return turn.agentNotes;
+	return turn.agentNotes
+		? appendAgentNotes(AUTO_DRIVE_AGENT_NOTE, turn.agentNotes)
+		: AUTO_DRIVE_AGENT_NOTE;
+}
+
+/**
  * A message with its agent-only text laid around it as one prompt: `agentContext` ahead (a released
  * consult's replies), `agentNotes` behind (the `@mention` notes). What the queue drain and a host
  * build from a turn's two fields, and what a host too old to take the fields is sent as its text.
