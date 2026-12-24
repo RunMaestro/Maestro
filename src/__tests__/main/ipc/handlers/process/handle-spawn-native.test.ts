@@ -1,7 +1,10 @@
 import { pianolaNewTabSpawns } from '../../../../../main/pianola/pianola-new-tab-dispatch';
 import { generateUUID } from '../../../../../shared/uuid';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { EventEmitter } from 'events';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { hostCallerRuns } from '../../../../../main/agent-run/caller-identity';
 import { CALLER_RUN_PROOF_FILE_ENV_VAR } from '../../../../../shared/agentDelegation';
 import {
@@ -514,14 +517,20 @@ describe("Claude Code's own refusal fallback", () => {
 
 	// The TUI ends the turn on the refusal with this set, as `claude --print` does.
 	it('is turned off for a TUI turn too', async () => {
+		// The handler ignores a custom path that is not an executable file.
+		const dir = mkdtempSync(join(tmpdir(), 'maestro-p-'));
+		onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+		const maestroP = join(dir, 'maestro-p.js');
+		writeFileSync(maestroP, '', { mode: 0o755 });
+
 		const { config } = await spawnNativeWithResult(
 			'claude-code',
-			{ sessionCustomModel: 'opus', sessionCustomPath: '/Users/x/dist/cli/maestro-p.js' },
+			{ sessionCustomModel: 'opus', sessionCustomPath: maestroP },
 			{},
 			{ settings: sideStepOn }
 		);
 
-		expect(config?.command).toContain('maestro-p');
+		expect(config?.command).toBe(maestroP);
 		expect(config?.customEnvVars?.[CLAUDE_DISABLE_REFUSAL_FALLBACK_ENV]).toBe('1');
 	});
 

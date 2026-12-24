@@ -124,14 +124,20 @@ const BARE_FINISHED_REPLIES = [
 	'Everything is finished.',
 ];
 
+/** The same replies without the word that says so: what a filler pattern ("is") catches in them. */
+const FINISHED_REPLY_FILLER = ['All.', 'It is.', 'I am.', 'The work is.', 'Everything is.'];
+
 /**
  * Whether a filter is about finished work as such ("when you finish, run the
- * tests"), not about a subject. It shows by catching a bare "Done." No word list
- * covers that: "Fixed the menu" and "Renamed it" are finished work too.
+ * tests"), not about a subject. It shows by a pattern catching a bare "Done."
+ * for the word that says so, not for the filler around it. No word list covers
+ * finished work: "Fixed the menu" and "Renamed it" are finished work too.
  */
 export function coversAllFinishedWork(own: readonly AutoDriveOwnPattern[]): boolean {
-	const always = alwaysOf(own);
-	return BARE_FINISHED_REPLIES.some((reply) => scanReply(reply, always).length > 0);
+	return alwaysOf(own).some((pattern) => {
+		const catches = (reply: string) => scanReply(reply, [pattern]).length > 0;
+		return BARE_FINISHED_REPLIES.some(catches) && !FINISHED_REPLY_FILLER.some(catches);
+	});
 }
 
 /** What the patterns alone say about a reply. A filter's test replies are run through this. */

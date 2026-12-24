@@ -448,6 +448,7 @@ describe('resolveSystemOneForAgents', () => {
 			agents: DEFAULT_SYSTEM_ONE_AGENT_SETTINGS,
 			keepInputs: false,
 			testPassedAt: null,
+			calibrated: null,
 			cacheScope: { baseUrl: null, model: null },
 		});
 	});
