@@ -9,15 +9,23 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
-import React, { createRef, useState } from 'react';
+import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
+import React, { createRef } from 'react';
 import { RightPanel, RightPanelHandle } from '../../renderer/components/RightPanel';
-import { AutoRun, AutoRunHandle } from '../../renderer/components/AutoRun';
-import type { Session, Shortcut, BatchRunState, RightPanelTab } from '../../renderer/types';
+import type { Session, BatchRunState, RightPanelTab } from '../../renderer/types';
+import { useBatchStore } from '../../renderer/stores/batchStore';
+import { updateSessionWith, useSessionStore } from '../../renderer/stores/sessionStore';
+import { useSettingsStore } from '../../renderer/stores/settingsStore';
+import { useUIStore } from '../../renderer/stores/uiStore';
+import { RIGHT_PANEL_MAX_WIDTH, RIGHT_PANEL_MIN_WIDTH } from '../../renderer/constants/rightPanel';
 import { createMockSession as baseCreateMockSession } from '../helpers/mockSession';
 import { LayerStackProvider } from '../../renderer/contexts/LayerStackContext';
 import { createMockTheme } from '../helpers/mockTheme';
-import { configureAutoRunMaestroMock } from '../helpers/autoRunTestHarness';
+import {
+	configureAutoRunMaestroMock,
+	createMockBatchRunState,
+} from '../helpers/autoRunTestHarness';
+import { resetAllStores } from '../helpers/resetStores';
 
 // Mock external dependencies
 // CodeMirror cannot lay itself out in jsdom, so the Auto Run source editor is
@@ -35,7 +43,7 @@ vi.mock('react-syntax-highlighter', async () =>
 	(await import('../helpers/autoRunTestHarness')).reactSyntaxHighlighterModuleMock()
 );
 vi.mock('react-syntax-highlighter/dist/esm/styles/prism', () => ({ vscDarkPlus: {}, vs: {} }));
-vi.mock('../../renderer/components/AutoRunnerHelpModal', async () =>
+vi.mock('../../renderer/components/AutoRun/AutoRunnerHelpModal', async () =>
 	(await import('../helpers/autoRunTestHarness')).autoRunnerHelpModalModuleMock()
 );
 vi.mock('../../renderer/components/MermaidRenderer', async () =>
@@ -52,10 +60,10 @@ vi.mock('../../renderer/components/HistoryPanel', () => ({
 	HistoryPanel: vi.fn(() => <div data-testid="history-panel">HistoryPanel</div>),
 }));
 
-vi.mock('../../renderer/components/AutoRunDocumentSelector', async () =>
+vi.mock('../../renderer/components/AutoRun/AutoRunDocumentSelector', async () =>
 	(await import('../helpers/autoRunTestHarness')).autoRunDocumentSelectorModuleMock()
 );
-vi.mock('../../renderer/hooks/useTemplateAutocomplete', async () =>
+vi.mock('../../renderer/hooks/input/useTemplateAutocomplete', async () =>
 	(await import('../helpers/autoRunTestHarness')).useTemplateAutocompleteModuleMock()
 );
 vi.mock('../../renderer/components/TemplateAutocompleteDropdown', async () =>
@@ -67,11 +75,12 @@ vi.mock('../../renderer/utils/shortcutFormatter', () => ({
 	isMacOS: vi.fn(() => false),
 }));
 
-// Thin wrapper: seeds auto run state so the right panel shows the auto
-// run tab with content.
+const DOCUMENT = '# Test Document\n\n- [ ] Task 1\n- [ ] Task 2';
+const ID = 'test-session-1';
+
 const createMockSession = (overrides: Partial<Session> = {}): Session =>
 	baseCreateMockSession({
-		id: 'test-session-1',
+		id: ID,
 		cwd: '/test/path',
 		fullPath: '/test/path',
 		projectRoot: '/test/path',
@@ -83,6 +92,8 @@ const createMockSession = (overrides: Partial<Session> = {}): Session =>
 		activeTabId: 'tab-1',
 		autoRunFolderPath: '/test/autorun',
 		autoRunSelectedFile: 'Phase 1',
+		autoRunContent: DOCUMENT,
+		autoRunContentVersion: 0,
 		autoRunMode: 'edit',
 		autoRunCursorPosition: 0,
 		autoRunEditScrollPos: 0,
@@ -90,99 +101,52 @@ const createMockSession = (overrides: Partial<Session> = {}): Session =>
 		...overrides,
 	});
 
-// Create mock shortcuts
-const createMockShortcuts = (): Record<string, Shortcut> => ({
-	toggleRightPanel: {
-		id: 'toggleRightPanel',
-		name: 'Toggle Right Panel',
-		keys: ['Cmd', 'B'],
-		description: 'Toggle the right panel',
-		category: 'Navigation',
-	},
-	expandAutoRun: {
-		id: 'expandAutoRun',
-		name: 'Expand Auto Run',
-		keys: ['Cmd', 'Shift', 'E'],
-		description: 'Expand Auto Run to modal',
-		category: 'Auto Run',
-	},
-});
+/** The agent on screen, as the store holds it now. */
+const activeSession = () => {
+	const { sessions, activeSessionId } = useSessionStore.getState();
+	return sessions.find((session) => session.id === activeSessionId)!;
+};
+/** A change to the document that did not come from the editor (disk, another window). */
+const changeOutside = (content: string) =>
+	act(() =>
+		updateSessionWith(ID, (session) => ({
+			...session,
+			autoRunContent: content,
+			autoRunContentVersion: (session.autoRunContentVersion ?? 0) + 1,
+		}))
+	);
 
-// Wrapper component to test RightPanel with state management
-const RightPanelTestWrapper = ({
-	initialTab = 'autorun' as RightPanelTab,
-	initialContent = '# Test Document\n\n- [ ] Task 1\n- [ ] Task 2',
-	initialWidth = 400,
-	onContentChange,
-	onModeChange,
-	onStateChange,
-}: {
-	initialTab?: RightPanelTab;
-	initialContent?: string;
-	initialWidth?: number;
-	onContentChange?: (content: string) => void;
+interface PanelOptions {
+	tab?: RightPanelTab;
+	/** `null` shows the panel with no agent at all. */
+	session?: Partial<Session> | null;
+	batchRunState?: BatchRunState;
 	onModeChange?: (mode: 'edit' | 'preview') => void;
-	onStateChange?: (state: any) => void;
-}) => {
-	const [activeRightTab, setActiveRightTab] = useState<RightPanelTab>(initialTab);
-	const [rightPanelWidth, setRightPanelWidth] = useState(initialWidth);
-	const [autoRunContent, setAutoRunContent] = useState(initialContent);
-	const [session, setSession] = useState(() => createMockSession());
-	const [rightPanelOpen, setRightPanelOpen] = useState(true);
-	const [activeFocus, setActiveFocus] = useState('right');
+}
 
-	const fileTreeContainerRef = React.useRef<HTMLDivElement>(null);
-	const fileTreeFilterInputRef = React.useRef<HTMLInputElement>(null);
-
-	const handleContentChange = (content: string) => {
-		setAutoRunContent(content);
-		onContentChange?.(content);
-	};
-
-	const handleModeChange = (mode: 'edit' | 'preview') => {
-		setSession((prev) => ({ ...prev, autoRunMode: mode }));
-		onModeChange?.(mode);
-	};
-
-	const handleStateChange = (state: {
-		mode: 'edit' | 'preview';
-		cursorPosition: number;
-		editScrollPos: number;
-		previewScrollPos: number;
-	}) => {
-		setSession((prev) => ({
-			...prev,
-			autoRunMode: state.mode,
-			autoRunCursorPosition: state.cursorPosition,
-			autoRunEditScrollPos: state.editScrollPos,
-			autoRunPreviewScrollPos: state.previewScrollPos,
-		}));
-		onStateChange?.(state);
-	};
-
-	return (
+/** The panel over the real stores, with handlers that write back to them as the app's do. */
+function renderPanel({
+	tab = 'autorun',
+	session = {},
+	batchRunState,
+	onModeChange,
+}: PanelOptions = {}) {
+	const agents = session ? [createMockSession(session)] : [];
+	useSessionStore.setState({ sessions: agents, activeSessionId: agents[0]?.id ?? '' });
+	useUIStore.setState({ rightPanelOpen: true, activeRightTab: tab, activeFocus: 'right' });
+	useSettingsStore.setState({ rightPanelWidth: 500 });
+	useBatchStore.setState({ documentList: ['Phase 1', 'Phase 2', 'Phase 3'], documentTree: [] });
+	const update = (fields: Partial<Session>) =>
+		updateSessionWith(activeSession().id, (current) => ({ ...current, ...fields }));
+	const ref = createRef<RightPanelHandle>();
+	const view = render(
 		<LayerStackProvider>
 			<RightPanel
-				session={session}
+				ref={ref}
 				theme={createMockTheme()}
-				shortcuts={createMockShortcuts()}
-				rightPanelOpen={rightPanelOpen}
-				setRightPanelOpen={setRightPanelOpen}
-				rightPanelWidth={rightPanelWidth}
-				setRightPanelWidthState={setRightPanelWidth}
-				activeRightTab={activeRightTab}
-				setActiveRightTab={setActiveRightTab}
-				activeFocus={activeFocus}
-				setActiveFocus={setActiveFocus}
-				fileTreeFilter=""
-				setFileTreeFilter={() => {}}
-				fileTreeFilterOpen={false}
-				setFileTreeFilterOpen={() => {}}
-				filteredFileTree={[]}
-				selectedFileIndex={0}
-				setSelectedFileIndex={() => {}}
-				fileTreeContainerRef={fileTreeContainerRef}
-				fileTreeFilterInputRef={fileTreeFilterInputRef}
+				setActiveRightTab={(next) => useUIStore.setState({ activeRightTab: next })}
+				fileTreeContainerRef={createRef<HTMLDivElement>() as React.RefObject<HTMLDivElement>}
+				fileTreeFilterInputRef={createRef<HTMLInputElement>() as React.RefObject<HTMLInputElement>}
 				toggleFolder={() => {}}
 				toggleFolderRecursive={() => {}}
 				handleFileClick={async () => {}}
@@ -190,31 +154,66 @@ const RightPanelTestWrapper = ({
 				collapseAllFolders={() => {}}
 				updateSessionWorkingDirectory={async () => {}}
 				refreshFileTree={async () => undefined}
-				setSessions={() => {}}
-				showHiddenFiles={false}
-				setShowHiddenFiles={() => {}}
-				autoRunDocumentList={['Phase 1', 'Phase 2', 'Phase 3']}
-				autoRunDocumentTree={[]}
-				autoRunContent={autoRunContent}
-				autoRunContentVersion={0}
-				autoRunIsLoadingDocuments={false}
-				onAutoRunContentChange={handleContentChange}
-				onAutoRunModeChange={handleModeChange}
-				onAutoRunStateChange={handleStateChange}
-				onAutoRunSelectDocument={() => {}}
+				cancelFileTreeLoad={() => {}}
+				onAutoRunContentChange={(content) => update({ autoRunContent: content })}
+				onAutoRunModeChange={(mode) => {
+					update({ autoRunMode: mode });
+					onModeChange?.(mode);
+				}}
+				onAutoRunStateChange={(state) => {
+					update({
+						autoRunMode: state.mode,
+						autoRunCursorPosition: state.cursorPosition,
+						autoRunEditScrollPos: state.editScrollPos,
+						autoRunPreviewScrollPos: state.previewScrollPos,
+					});
+				}}
+				onAutoRunSelectDocument={(file) =>
+					update({
+						autoRunSelectedFile: file,
+						autoRunContent: `Content of ${file}`,
+						autoRunContentVersion: (activeSession().autoRunContentVersion ?? 0) + 1,
+					})
+				}
 				onAutoRunCreateDocument={async () => true}
 				onAutoRunRefresh={() => {}}
 				onAutoRunOpenSetup={() => {}}
+				currentSessionBatchState={batchRunState}
 			/>
 		</LayerStackProvider>
 	);
+	return { ...view, ref };
+}
+
+/** The editor. Auto Run loads on first use, so the first look has to wait for it. */
+const findEditor = () => screen.findByRole<HTMLTextAreaElement>('textbox');
+const editor = () => screen.getByRole<HTMLTextAreaElement>('textbox');
+const openTab = (name: 'Files' | 'History' | 'Auto Run') =>
+	fireEvent.click(screen.getByRole('button', { name }));
+const type = (value: string) => fireEvent.change(editor(), { target: { value } });
+const saveButton = () => screen.queryByRole('button', { name: /save/i });
+/** The preview is on screen, and the mode button offers the way back to the editor. */
+const expectPreview = () => {
+	expect(screen.getByTestId('react-markdown')).toBeInTheDocument();
+	expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+	expect(screen.getByTitle('Switch to edit')).toBeInTheDocument();
 };
+/** Drag the panel's left edge sideways and return the width the panel ends up with. */
+function dragEdge(container: HTMLElement, ...stops: number[]): number {
+	const handle = container.querySelector('.cursor-col-resize') as HTMLElement;
+	expect(handle).toBeInTheDocument();
+	fireEvent.pointerDown(handle, { clientX: 500, pointerId: 1 });
+	for (const clientX of stops) fireEvent.pointerMove(handle, { clientX, pointerId: 1 });
+	fireEvent.pointerUp(handle, { clientX: stops.at(-1), pointerId: 1 });
+	return useSettingsStore.getState().rightPanelWidth;
+}
 
 describe('Auto Run + RightPanel Integration', () => {
-	let mockMaestro: ReturnType<typeof configureAutoRunMaestroMock>;
+	let maestro: ReturnType<typeof configureAutoRunMaestroMock>;
 
 	beforeEach(() => {
-		mockMaestro = configureAutoRunMaestroMock();
+		resetAllStores();
+		maestro = configureAutoRunMaestroMock();
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 		vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
 			cb(0);
@@ -230,1185 +229,377 @@ describe('Auto Run + RightPanel Integration', () => {
 
 	describe('Tab Switching Preserves Auto Run State', () => {
 		it('unsaved content changes persist when switching tabs (via shared state)', async () => {
-			// Note: RightPanel manages shared draft state that persists across tab switches.
-			// This allows users to switch tabs without losing their unsaved changes.
-			render(<RightPanelTestWrapper />);
+			// RightPanel holds the draft, so it outlives the editor that wrote it
+			renderPanel();
+			expect(await findEditor()).toHaveValue(DOCUMENT);
 
-			// Find the textarea in Auto Run
-			const textarea = screen.getByRole('textbox');
-			expect(textarea).toHaveValue('# Test Document\n\n- [ ] Task 1\n- [ ] Task 2');
+			type('Modified content');
+			expect(editor()).toHaveValue('Modified content');
 
-			// Type some content (updates shared state in RightPanel)
-			fireEvent.change(textarea, { target: { value: 'Modified content' } });
-			expect(textarea).toHaveValue('Modified content');
-
-			// Switch to files tab
-			const filesTab = screen.getByRole('button', { name: 'Files' });
-			fireEvent.click(filesTab);
-
-			// Verify Auto Run is not rendered
+			openTab('Files');
+			expect(await screen.findByTestId('file-explorer-panel')).toBeInTheDocument();
 			expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
-			expect(screen.getByTestId('file-explorer-panel')).toBeInTheDocument();
 
-			// Switch back to autorun tab
-			const autorunTab = screen.getByRole('button', { name: 'Auto Run' });
-			fireEvent.click(autorunTab);
-
-			// Content is preserved from shared state (not reverted to saved content)
-			const newTextarea = screen.getByRole('textbox');
-			expect(newTextarea).toHaveValue('Modified content');
+			openTab('Auto Run');
+			expect(await findEditor()).toHaveValue('Modified content');
 		});
 
 		it('external content changes (via contentVersion) persist across tab switches', async () => {
-			// Test that content persists when parent state is updated via contentVersion
-			const TestComponent = () => {
-				const [activeTab, setActiveTab] = useState<RightPanelTab>('autorun');
-				const [content, setContent] = useState('Initial content');
-				const [version, setVersion] = useState(0);
-				const fileTreeContainerRef = React.useRef<HTMLDivElement>(null);
-				const fileTreeFilterInputRef = React.useRef<HTMLInputElement>(null);
+			renderPanel({ session: { autoRunContent: 'Initial content' } });
+			expect(await findEditor()).toHaveValue('Initial content');
 
-				return (
-					<LayerStackProvider>
-						<div>
-							<button
-								data-testid="external-change"
-								onClick={() => {
-									setContent('Externally updated content');
-									setVersion((v) => v + 1);
-								}}
-							>
-								External Change
-							</button>
-							<RightPanel
-								session={createMockSession()}
-								theme={createMockTheme()}
-								shortcuts={createMockShortcuts()}
-								rightPanelOpen={true}
-								setRightPanelOpen={() => {}}
-								rightPanelWidth={400}
-								setRightPanelWidthState={() => {}}
-								activeRightTab={activeTab}
-								setActiveRightTab={setActiveTab}
-								activeFocus="right"
-								setActiveFocus={() => {}}
-								fileTreeFilter=""
-								setFileTreeFilter={() => {}}
-								fileTreeFilterOpen={false}
-								setFileTreeFilterOpen={() => {}}
-								filteredFileTree={[]}
-								selectedFileIndex={0}
-								setSelectedFileIndex={() => {}}
-								fileTreeContainerRef={fileTreeContainerRef}
-								fileTreeFilterInputRef={fileTreeFilterInputRef}
-								toggleFolder={() => {}}
-								toggleFolderRecursive={() => {}}
-								handleFileClick={async () => {}}
-								expandAllFolders={() => {}}
-								collapseAllFolders={() => {}}
-								updateSessionWorkingDirectory={async () => {}}
-								refreshFileTree={async () => undefined}
-								setSessions={() => {}}
-								showHiddenFiles={false}
-								setShowHiddenFiles={() => {}}
-								autoRunDocumentList={['Phase 1']}
-								autoRunDocumentTree={[]}
-								autoRunContent={content}
-								autoRunContentVersion={version}
-								autoRunIsLoadingDocuments={false}
-								onAutoRunContentChange={setContent}
-								onAutoRunModeChange={() => {}}
-								onAutoRunStateChange={() => {}}
-								onAutoRunSelectDocument={() => {}}
-								onAutoRunCreateDocument={async () => true}
-								onAutoRunRefresh={() => {}}
-								onAutoRunOpenSetup={() => {}}
-							/>
-						</div>
-					</LayerStackProvider>
-				);
-			};
+			changeOutside('Externally updated content');
+			await waitFor(() => expect(editor()).toHaveValue('Externally updated content'));
 
-			render(<TestComponent />);
-
-			// Initial content
-			expect(screen.getByRole('textbox')).toHaveValue('Initial content');
-
-			// Simulate external change
-			fireEvent.click(screen.getByTestId('external-change'));
-
-			// Content should be updated
-			await waitFor(() => {
-				expect(screen.getByRole('textbox')).toHaveValue('Externally updated content');
-			});
-
-			// Switch to files tab
-			fireEvent.click(screen.getByRole('button', { name: 'Files' }));
-
-			// Switch back to autorun tab
-			fireEvent.click(screen.getByRole('button', { name: 'Auto Run' }));
-
-			// Content should persist
-			expect(screen.getByRole('textbox')).toHaveValue('Externally updated content');
+			openTab('Files');
+			openTab('Auto Run');
+			expect(await findEditor()).toHaveValue('Externally updated content');
 		});
 
 		it('preserves mode (edit/preview) when switching tabs', async () => {
 			const onModeChange = vi.fn();
-			render(<RightPanelTestWrapper onModeChange={onModeChange} />);
+			renderPanel({ onModeChange });
+			await findEditor();
 
-			// Find the mode toggle and switch to preview
-			const previewButton = screen.getByRole('button', { name: /preview/i });
-			fireEvent.click(previewButton);
+			fireEvent.click(screen.getByTitle('Switch to preview'));
 			expect(onModeChange).toHaveBeenCalledWith('preview');
 
-			// Switch to history tab
-			const historyTab = screen.getByRole('button', { name: 'History' });
-			fireEvent.click(historyTab);
+			openTab('History');
+			expect(await screen.findByTestId('history-panel')).toBeInTheDocument();
+			openTab('Auto Run');
 
-			// Switch back to autorun tab
-			const autorunTab = screen.getByRole('button', { name: 'Auto Run' });
-			fireEvent.click(autorunTab);
-
-			// Preview mode should still be active (button should be styled as selected)
-			const previewButtonAfter = screen.getByRole('button', { name: /preview/i });
-			expect(previewButtonAfter).toHaveClass('font-semibold');
+			await screen.findByTestId('react-markdown');
+			expectPreview();
 		});
 
 		it('preserves cursor position when switching tabs', async () => {
-			const onStateChange = vi.fn();
-			render(<RightPanelTestWrapper onStateChange={onStateChange} />);
+			// The recorded position is put back each time the editor opens
+			renderPanel({ session: { autoRunCursorPosition: 10 } });
+			expect((await findEditor()).selectionStart).toBe(10);
 
-			const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
-
-			// Simulate cursor position change
-			fireEvent.focus(textarea);
-			textarea.setSelectionRange(10, 10);
-			fireEvent.blur(textarea);
-
-			// The state change should have been triggered (cursor position is saved)
-			// Switch tabs and back
-			fireEvent.click(screen.getByRole('button', { name: 'Files' }));
-			fireEvent.click(screen.getByRole('button', { name: 'Auto Run' }));
-
-			// Verify the component is still functional
-			const newTextarea = screen.getByRole('textbox');
-			expect(newTextarea).toBeInTheDocument();
+			openTab('Files');
+			openTab('Auto Run');
+			expect((await findEditor()).selectionStart).toBe(10);
+			expect(activeSession().autoRunCursorPosition).toBe(10);
 		});
 
 		it('dirty state indicator shows when content is modified', async () => {
-			render(<RightPanelTestWrapper />);
+			renderPanel();
+			await findEditor();
+			expect(saveButton()).not.toBeInTheDocument();
 
-			const textarea = screen.getByRole('textbox');
-
-			// Initially no Save button (clean state)
-			expect(screen.queryByRole('button', { name: /save/i })).not.toBeInTheDocument();
-
-			// Make content dirty - wrap in act for state update
-			await act(async () => {
-				fireEvent.change(textarea, {
-					target: { value: 'Modified content that creates dirty state' },
-				});
-			});
-
-			// Check for Save button (indicates dirty state)
-			await waitFor(() => {
-				expect(screen.queryByRole('button', { name: /save/i })).toBeInTheDocument();
-			});
+			type('Modified content that creates dirty state');
+			await waitFor(() => expect(saveButton()).toBeInTheDocument());
 		});
 
 		it('dirty state persists when switching tabs (via shared state)', async () => {
-			// Note: RightPanel manages shared draft state that includes dirty state tracking
-			render(<RightPanelTestWrapper />);
+			renderPanel();
+			await findEditor();
+			type('Modified content');
+			await waitFor(() => expect(saveButton()).toBeInTheDocument());
 
-			const textarea = screen.getByRole('textbox');
-
-			// Make content dirty - wrap in act for state update
-			await act(async () => {
-				fireEvent.change(textarea, { target: { value: 'Modified content' } });
-			});
-
-			await waitFor(() => {
-				expect(screen.queryByRole('button', { name: /save/i })).toBeInTheDocument();
-			});
-
-			// Switch to history tab and back
-			fireEvent.click(screen.getByRole('button', { name: 'History' }));
-			fireEvent.click(screen.getByRole('button', { name: 'Auto Run' }));
-
-			// Dirty state is preserved because shared state includes both local and saved content
-			await waitFor(() => {
-				expect(screen.queryByRole('button', { name: /save/i })).toBeInTheDocument();
-			});
+			openTab('History');
+			expect(saveButton()).not.toBeInTheDocument();
+			openTab('Auto Run');
+			await waitFor(() => expect(saveButton()).toBeInTheDocument());
 		});
 
 		it('preserves document selection when switching tabs', async () => {
-			render(<RightPanelTestWrapper />);
+			renderPanel();
+			await findEditor();
+			fireEvent.change(screen.getByTestId('doc-select'), { target: { value: 'Phase 2' } });
 
-			// Select a different document
-			const docSelect = screen.getByTestId('doc-select');
-			fireEvent.change(docSelect, { target: { value: 'Phase 2' } });
+			openTab('Files');
+			openTab('Auto Run');
 
-			// Switch to files tab and back
-			fireEvent.click(screen.getByRole('button', { name: 'Files' }));
-			fireEvent.click(screen.getByRole('button', { name: 'Auto Run' }));
-
-			// Document selection should be preserved via session state
-			// (The actual persistence is handled by parent component props)
-			expect(screen.getByTestId('doc-select')).toBeInTheDocument();
+			expect(await findEditor()).toHaveValue('Content of Phase 2');
+			expect(screen.getByTestId('doc-select')).toHaveValue('Phase 2');
 		});
 
 		it('handles rapid tab switching without crashes', async () => {
-			// Tests that rapid tab switching doesn't cause errors
-			render(<RightPanelTestWrapper />);
-
-			// Rapid tab switching
+			renderPanel();
+			await findEditor();
 			for (let i = 0; i < 5; i++) {
-				fireEvent.click(screen.getByRole('button', { name: 'Files' }));
-				fireEvent.click(screen.getByRole('button', { name: 'History' }));
-				fireEvent.click(screen.getByRole('button', { name: 'Auto Run' }));
+				openTab('Files');
+				openTab('History');
+				openTab('Auto Run');
 			}
-
-			// Component should still be functional
-			const finalTextarea = screen.getByRole('textbox');
-			expect(finalTextarea).toBeInTheDocument();
+			expect(await findEditor()).toHaveValue(DOCUMENT);
 		});
 	});
 
 	describe('Panel Resize Does Not Lose Content', () => {
 		it('preserves content during panel width resize', async () => {
-			const onContentChange = vi.fn();
-			const { container } = render(<RightPanelTestWrapper onContentChange={onContentChange} />);
+			const { container } = renderPanel();
+			await findEditor();
+			type('Content during resize');
 
-			// Modify content
-			const textarea = screen.getByRole('textbox');
-			fireEvent.change(textarea, { target: { value: 'Content during resize' } });
-
-			// Simulate resize interaction
-			const resizeHandle = container.querySelector('.cursor-col-resize') as HTMLElement;
-			expect(resizeHandle).toBeInTheDocument();
-
-			// Start resize
-			fireEvent.mouseDown(resizeHandle, { clientX: 500 });
-
-			// Move to resize
-			fireEvent.mouseMove(document, { clientX: 550 });
-			fireEvent.mouseMove(document, { clientX: 600 });
-
-			// End resize
-			fireEvent.mouseUp(document);
-
-			// Content should still be preserved
-			expect(screen.getByRole('textbox')).toHaveValue('Content during resize');
+			expect(dragEdge(container, 470, 440)).toBe(560);
+			expect(editor()).toHaveValue('Content during resize');
 		});
 
 		it('preserves content when panel is collapsed and reopened', async () => {
-			const onContentChange = vi.fn();
-			render(<RightPanelTestWrapper onContentChange={onContentChange} />);
+			renderPanel();
+			await findEditor();
+			type('Content before collapse');
 
-			// Modify content
-			const textarea = screen.getByRole('textbox');
-			fireEvent.change(textarea, { target: { value: 'Content before collapse' } });
+			fireEvent.click(screen.getByLabelText(/collapse right panel/i));
+			expect(useUIStore.getState().rightPanelOpen).toBe(false);
 
-			// Find toggle button and collapse
-			const toggleButton = screen.getByLabelText(/collapse right panel/i);
-			fireEvent.click(toggleButton);
-
-			// Panel should be collapsed
-			// (In the wrapper component, the panel width changes to 0)
-
-			// Reopen panel
-			fireEvent.click(toggleButton);
-
-			// Content should be preserved
-			const reopenedTextarea = screen.getByRole('textbox');
-			expect(reopenedTextarea).toHaveValue('Content before collapse');
+			fireEvent.click(screen.getByLabelText(/expand right panel/i));
+			expect(useUIStore.getState().rightPanelOpen).toBe(true);
+			expect(await findEditor()).toHaveValue('Content before collapse');
 		});
 
 		it('preserves mode during panel resize', async () => {
-			const onModeChange = vi.fn();
-			const { container } = render(<RightPanelTestWrapper onModeChange={onModeChange} />);
+			const { container } = renderPanel();
+			await findEditor();
+			fireEvent.click(screen.getByTitle('Switch to preview'));
 
-			// Switch to preview mode
-			const previewButton = screen.getByRole('button', { name: /preview/i });
-			fireEvent.click(previewButton);
-
-			// Simulate resize
-			const resizeHandle = container.querySelector('.cursor-col-resize') as HTMLElement;
-			fireEvent.mouseDown(resizeHandle, { clientX: 500 });
-			fireEvent.mouseMove(document, { clientX: 600 });
-			fireEvent.mouseUp(document);
-
-			// Mode should still be preview
-			const previewButtonAfter = screen.getByRole('button', { name: /preview/i });
-			expect(previewButtonAfter).toHaveClass('font-semibold');
+			expect(dragEdge(container, 440)).toBe(560);
+			expectPreview();
 		});
 
 		it('maintains scroll position during resize', async () => {
-			const onStateChange = vi.fn();
-			const { container } = render(<RightPanelTestWrapper onStateChange={onStateChange} />);
-
-			const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
-
-			// Simulate scroll (by setting scrollTop property)
-			Object.defineProperty(textarea, 'scrollTop', {
-				value: 150,
-				writable: true,
-				configurable: true,
-			});
+			const { container } = renderPanel();
+			const textarea = await findEditor();
+			textarea.scrollTop = 150;
 			fireEvent.scroll(textarea);
 
-			// Simulate resize
-			const resizeHandle = container.querySelector('.cursor-col-resize') as HTMLElement;
-			fireEvent.mouseDown(resizeHandle, { clientX: 500 });
-			fireEvent.mouseMove(document, { clientX: 600 });
-			fireEvent.mouseUp(document);
-
-			// Textarea should still be present (scroll position is managed internally)
-			expect(screen.getByRole('textbox')).toBeInTheDocument();
+			expect(dragEdge(container, 440)).toBe(560);
+			expect(editor()).toBe(textarea);
+			expect(textarea.scrollTop).toBe(150);
 		});
 
 		it('handles resize to minimum width without losing content', async () => {
-			const { container } = render(<RightPanelTestWrapper />);
+			const { container } = renderPanel();
+			await findEditor();
+			type('Content at min width');
 
-			// Modify content
-			const textarea = screen.getByRole('textbox');
-			fireEvent.change(textarea, { target: { value: 'Content at min width' } });
-
-			// Simulate resize to minimum (384px is min)
-			const resizeHandle = container.querySelector('.cursor-col-resize') as HTMLElement;
-			fireEvent.mouseDown(resizeHandle, { clientX: 500 });
-
-			// Try to resize beyond minimum
-			fireEvent.mouseMove(document, { clientX: 900 }); // This would make it very narrow
-			fireEvent.mouseUp(document);
-
-			// Content should still be preserved
-			expect(screen.getByRole('textbox')).toHaveValue('Content at min width');
+			expect(dragEdge(container, 5000)).toBe(RIGHT_PANEL_MIN_WIDTH);
+			expect(editor()).toHaveValue('Content at min width');
 		});
 
 		it('handles resize to maximum width without losing content', async () => {
-			const { container } = render(<RightPanelTestWrapper />);
+			const { container } = renderPanel();
+			await findEditor();
+			type('Content at max width');
 
-			// Modify content
-			const textarea = screen.getByRole('textbox');
-			fireEvent.change(textarea, { target: { value: 'Content at max width' } });
-
-			// Simulate resize to maximum (800px is max)
-			const resizeHandle = container.querySelector('.cursor-col-resize') as HTMLElement;
-			fireEvent.mouseDown(resizeHandle, { clientX: 500 });
-
-			// Try to resize beyond maximum
-			fireEvent.mouseMove(document, { clientX: -500 }); // This would make it very wide
-			fireEvent.mouseUp(document);
-
-			// Content should still be preserved
-			expect(screen.getByRole('textbox')).toHaveValue('Content at max width');
+			expect(dragEdge(container, -5000)).toBe(RIGHT_PANEL_MAX_WIDTH);
+			expect(editor()).toHaveValue('Content at max width');
 		});
 	});
 
 	describe('Expanded Modal Syncs With Panel', () => {
 		it('expanded modal receives same content as panel', async () => {
-			// Use the standalone RightPanel to access expanded modal functionality
-			const TestComponent = () => {
-				const session = createMockSession();
-				const ref = createRef<RightPanelHandle>();
-				const theme = createMockTheme();
-				const [content, setContent] = useState('# Initial Content\n\n- [ ] Task 1');
-				const fileTreeContainerRef = React.useRef<HTMLDivElement>(null);
-				const fileTreeFilterInputRef = React.useRef<HTMLInputElement>(null);
+			const { ref } = renderPanel();
+			await findEditor();
+			type('Draft from the panel');
 
-				return (
-					<LayerStackProvider>
-						<RightPanel
-							ref={ref}
-							session={session}
-							theme={theme}
-							shortcuts={createMockShortcuts()}
-							rightPanelOpen={true}
-							setRightPanelOpen={() => {}}
-							rightPanelWidth={400}
-							setRightPanelWidthState={() => {}}
-							activeRightTab="autorun"
-							setActiveRightTab={() => {}}
-							activeFocus="right"
-							setActiveFocus={() => {}}
-							fileTreeFilter=""
-							setFileTreeFilter={() => {}}
-							fileTreeFilterOpen={false}
-							setFileTreeFilterOpen={() => {}}
-							filteredFileTree={[]}
-							selectedFileIndex={0}
-							setSelectedFileIndex={() => {}}
-							fileTreeContainerRef={fileTreeContainerRef}
-							fileTreeFilterInputRef={fileTreeFilterInputRef}
-							toggleFolder={() => {}}
-							toggleFolderRecursive={() => {}}
-							handleFileClick={async () => {}}
-							expandAllFolders={() => {}}
-							collapseAllFolders={() => {}}
-							updateSessionWorkingDirectory={async () => {}}
-							refreshFileTree={async () => undefined}
-							setSessions={() => {}}
-							showHiddenFiles={false}
-							setShowHiddenFiles={() => {}}
-							autoRunDocumentList={['Phase 1']}
-							autoRunDocumentTree={[]}
-							autoRunContent={content}
-							autoRunContentVersion={0}
-							autoRunIsLoadingDocuments={false}
-							onAutoRunContentChange={setContent}
-							onAutoRunModeChange={() => {}}
-							onAutoRunStateChange={() => {}}
-							onAutoRunSelectDocument={() => {}}
-							onAutoRunCreateDocument={async () => true}
-							onAutoRunRefresh={() => {}}
-							onAutoRunOpenSetup={() => {}}
-						/>
-					</LayerStackProvider>
-				);
-			};
-
-			render(<TestComponent />);
-
-			// Verify content is shown
-			const textarea = screen.getByRole('textbox');
-			expect(textarea).toHaveValue('# Initial Content\n\n- [ ] Task 1');
-
-			// The expand button should be accessible
-			// Look for the expand/maximize button
-			const expandButton = screen.queryByTitle(/expand/i);
-			expect(expandButton || screen.queryByRole('button')).toBeTruthy(); // Panel should have buttons
+			act(() => ref.current!.toggleAutoRunExpanded());
+			const dialog = await screen.findByRole('dialog');
+			expect(await within(dialog).findByRole('textbox')).toHaveValue('Draft from the panel');
 		});
 
 		it('changes in panel content reflect in session state', async () => {
-			const onStateChange = vi.fn();
-			render(<RightPanelTestWrapper onStateChange={onStateChange} />);
+			renderPanel();
+			await findEditor();
+			type('Updated content from panel');
+			await waitFor(() => expect(saveButton()).toBeInTheDocument());
+			expect(maestro.autorun.writeDoc).not.toHaveBeenCalled();
 
-			const textarea = screen.getByRole('textbox');
+			// Saving writes the file; the file watcher then brings it to the agent's record
+			await act(async () => {
+				fireEvent.click(saveButton()!);
+			});
+			expect(maestro.autorun.writeDoc).toHaveBeenCalledWith(
+				'/test/autorun',
+				'Phase 1.md',
+				'Updated content from panel',
+				undefined
+			);
+			changeOutside('Updated content from panel');
 
-			// Make content changes
-			fireEvent.change(textarea, { target: { value: 'Updated content from panel' } });
-
-			// State change handler should be called for mode/position changes
-			fireEvent.blur(textarea);
-
-			// The content change should propagate through the component hierarchy
-			expect(textarea).toHaveValue('Updated content from panel');
+			expect(activeSession().autoRunContent).toBe('Updated content from panel');
+			expect(editor()).toHaveValue('Updated content from panel');
+			expect(saveButton()).not.toBeInTheDocument();
 		});
 
 		it('mode changes in panel are persisted', async () => {
 			const onModeChange = vi.fn();
-			render(<RightPanelTestWrapper onModeChange={onModeChange} />);
+			renderPanel({ onModeChange });
+			await findEditor();
 
-			// Switch to preview
-			const previewButton = screen.getByRole('button', { name: /preview/i });
-			fireEvent.click(previewButton);
+			fireEvent.click(screen.getByTitle('Switch to preview'));
+			expect(onModeChange).toHaveBeenLastCalledWith('preview');
+			expect(activeSession().autoRunMode).toBe('preview');
 
-			expect(onModeChange).toHaveBeenCalledWith('preview');
-
-			// Switch back to edit - use title selector to be more specific
-			const editButton = screen.getByTitle('Edit document');
-			fireEvent.click(editButton);
-
-			expect(onModeChange).toHaveBeenCalledWith('edit');
+			fireEvent.click(screen.getByTitle('Switch to edit'));
+			expect(onModeChange).toHaveBeenLastCalledWith('edit');
+			expect(activeSession().autoRunMode).toBe('edit');
+			expect(await findEditor()).toBeInTheDocument();
 		});
 
 		it('panel updates content version when external changes occur', async () => {
-			// This tests that contentVersion prop triggers re-sync
-			const TestComponent = () => {
-				const [content, setContent] = useState('Initial content');
-				const [version, setVersion] = useState(0);
-				const fileTreeContainerRef = React.useRef<HTMLDivElement>(null);
-				const fileTreeFilterInputRef = React.useRef<HTMLInputElement>(null);
+			renderPanel({ session: { autoRunContent: 'Initial content' } });
+			expect(await findEditor()).toHaveValue('Initial content');
 
-				return (
-					<LayerStackProvider>
-						<div>
-							<button
-								data-testid="external-update"
-								onClick={() => {
-									setContent('External update content');
-									setVersion((v) => v + 1);
-								}}
-							>
-								External Update
-							</button>
-							<RightPanel
-								session={createMockSession()}
-								theme={createMockTheme()}
-								shortcuts={createMockShortcuts()}
-								rightPanelOpen={true}
-								setRightPanelOpen={() => {}}
-								rightPanelWidth={400}
-								setRightPanelWidthState={() => {}}
-								activeRightTab="autorun"
-								setActiveRightTab={() => {}}
-								activeFocus="right"
-								setActiveFocus={() => {}}
-								fileTreeFilter=""
-								setFileTreeFilter={() => {}}
-								fileTreeFilterOpen={false}
-								setFileTreeFilterOpen={() => {}}
-								filteredFileTree={[]}
-								selectedFileIndex={0}
-								setSelectedFileIndex={() => {}}
-								fileTreeContainerRef={fileTreeContainerRef}
-								fileTreeFilterInputRef={fileTreeFilterInputRef}
-								toggleFolder={() => {}}
-								toggleFolderRecursive={() => {}}
-								handleFileClick={async () => {}}
-								expandAllFolders={() => {}}
-								collapseAllFolders={() => {}}
-								updateSessionWorkingDirectory={async () => {}}
-								refreshFileTree={async () => undefined}
-								setSessions={() => {}}
-								showHiddenFiles={false}
-								setShowHiddenFiles={() => {}}
-								autoRunDocumentList={['Phase 1']}
-								autoRunDocumentTree={[]}
-								autoRunContent={content}
-								autoRunContentVersion={version}
-								autoRunIsLoadingDocuments={false}
-								onAutoRunContentChange={setContent}
-								onAutoRunModeChange={() => {}}
-								onAutoRunStateChange={() => {}}
-								onAutoRunSelectDocument={() => {}}
-								onAutoRunCreateDocument={async () => true}
-								onAutoRunRefresh={() => {}}
-								onAutoRunOpenSetup={() => {}}
-							/>
-						</div>
-					</LayerStackProvider>
-				);
-			};
-
-			render(<TestComponent />);
-
-			// Initial content
-			expect(screen.getByRole('textbox')).toHaveValue('Initial content');
-
-			// Simulate external update
-			fireEvent.click(screen.getByTestId('external-update'));
-
-			// Content should be updated
-			await waitFor(() => {
-				expect(screen.getByRole('textbox')).toHaveValue('External update content');
-			});
+			changeOutside('External update content');
+			await waitFor(() => expect(editor()).toHaveValue('External update content'));
+			expect(saveButton()).not.toBeInTheDocument();
 		});
 
 		it('toggleAutoRunExpanded method works via ref', async () => {
-			const ref = createRef<RightPanelHandle>();
-			const fileTreeContainerRef = React.createRef<HTMLDivElement>();
-			const fileTreeFilterInputRef = React.createRef<HTMLInputElement>();
+			const { ref } = renderPanel();
+			await findEditor();
+			expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
-			render(
-				<LayerStackProvider>
-					<RightPanel
-						ref={ref}
-						session={createMockSession()}
-						theme={createMockTheme()}
-						shortcuts={createMockShortcuts()}
-						rightPanelOpen={true}
-						setRightPanelOpen={() => {}}
-						rightPanelWidth={400}
-						setRightPanelWidthState={() => {}}
-						activeRightTab="autorun"
-						setActiveRightTab={() => {}}
-						activeFocus="right"
-						setActiveFocus={() => {}}
-						fileTreeFilter=""
-						setFileTreeFilter={() => {}}
-						fileTreeFilterOpen={false}
-						setFileTreeFilterOpen={() => {}}
-						filteredFileTree={[]}
-						selectedFileIndex={0}
-						setSelectedFileIndex={() => {}}
-						fileTreeContainerRef={fileTreeContainerRef}
-						fileTreeFilterInputRef={fileTreeFilterInputRef}
-						toggleFolder={() => {}}
-						toggleFolderRecursive={() => {}}
-						handleFileClick={async () => {}}
-						expandAllFolders={() => {}}
-						collapseAllFolders={() => {}}
-						updateSessionWorkingDirectory={async () => {}}
-						refreshFileTree={async () => undefined}
-						setSessions={() => {}}
-						showHiddenFiles={false}
-						setShowHiddenFiles={() => {}}
-						autoRunDocumentList={['Phase 1']}
-						autoRunDocumentTree={[]}
-						autoRunContent="Test content"
-						autoRunContentVersion={0}
-						autoRunIsLoadingDocuments={false}
-						onAutoRunContentChange={() => {}}
-						onAutoRunModeChange={() => {}}
-						onAutoRunStateChange={() => {}}
-						onAutoRunSelectDocument={() => {}}
-						onAutoRunCreateDocument={async () => true}
-						onAutoRunRefresh={() => {}}
-						onAutoRunOpenSetup={() => {}}
-					/>
-				</LayerStackProvider>
-			);
+			act(() => ref.current!.toggleAutoRunExpanded());
+			expect(await screen.findByRole('dialog')).toBeInTheDocument();
 
-			// Verify ref is available
-			expect(ref.current).toBeTruthy();
-			expect(typeof ref.current?.toggleAutoRunExpanded).toBe('function');
-
-			// Call toggle method
-			act(() => {
-				ref.current?.toggleAutoRunExpanded();
-			});
-
-			// The expanded modal should now be visible (it renders with role="dialog" or similar)
-			// Due to mocking, we can verify the method doesn't throw
+			act(() => ref.current!.toggleAutoRunExpanded());
+			await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 		});
 	});
 
 	describe('Focus Management Between Panel and AutoRun', () => {
 		it('focuses AutoRun when switching to autorun tab', async () => {
-			render(<RightPanelTestWrapper initialTab="files" />);
+			renderPanel({ tab: 'files' });
+			expect(await screen.findByTestId('file-explorer-panel')).toBeInTheDocument();
 
-			// Initially on files tab
-			expect(screen.getByTestId('file-explorer-panel')).toBeInTheDocument();
-
-			// Switch to autorun
-			const autorunTab = screen.getByRole('button', { name: 'Auto Run' });
-			fireEvent.click(autorunTab);
-
-			// AutoRun should be visible
-			expect(screen.getByRole('textbox')).toBeInTheDocument();
+			openTab('Auto Run');
+			const textarea = await findEditor();
+			await waitFor(() => {
+				expect(document.activeElement).not.toBe(document.body);
+				expect(document.activeElement!.contains(textarea)).toBe(true);
+			});
 		});
 
 		it('focusAutoRun ref method works', async () => {
-			const ref = createRef<RightPanelHandle>();
-			const fileTreeContainerRef = React.createRef<HTMLDivElement>();
-			const fileTreeFilterInputRef = React.createRef<HTMLInputElement>();
+			const { ref } = renderPanel();
+			const textarea = await findEditor();
+			(document.activeElement as HTMLElement | null)?.blur();
+			expect(document.activeElement).toBe(document.body);
 
-			render(
-				<LayerStackProvider>
-					<RightPanel
-						ref={ref}
-						session={createMockSession()}
-						theme={createMockTheme()}
-						shortcuts={createMockShortcuts()}
-						rightPanelOpen={true}
-						setRightPanelOpen={() => {}}
-						rightPanelWidth={400}
-						setRightPanelWidthState={() => {}}
-						activeRightTab="autorun"
-						setActiveRightTab={() => {}}
-						activeFocus="right"
-						setActiveFocus={() => {}}
-						fileTreeFilter=""
-						setFileTreeFilter={() => {}}
-						fileTreeFilterOpen={false}
-						setFileTreeFilterOpen={() => {}}
-						filteredFileTree={[]}
-						selectedFileIndex={0}
-						setSelectedFileIndex={() => {}}
-						fileTreeContainerRef={fileTreeContainerRef}
-						fileTreeFilterInputRef={fileTreeFilterInputRef}
-						toggleFolder={() => {}}
-						toggleFolderRecursive={() => {}}
-						handleFileClick={async () => {}}
-						expandAllFolders={() => {}}
-						collapseAllFolders={() => {}}
-						updateSessionWorkingDirectory={async () => {}}
-						refreshFileTree={async () => undefined}
-						setSessions={() => {}}
-						showHiddenFiles={false}
-						setShowHiddenFiles={() => {}}
-						autoRunDocumentList={['Phase 1']}
-						autoRunDocumentTree={[]}
-						autoRunContent="Test content"
-						autoRunContentVersion={0}
-						autoRunIsLoadingDocuments={false}
-						onAutoRunContentChange={() => {}}
-						onAutoRunModeChange={() => {}}
-						onAutoRunStateChange={() => {}}
-						onAutoRunSelectDocument={() => {}}
-						onAutoRunCreateDocument={async () => true}
-						onAutoRunRefresh={() => {}}
-						onAutoRunOpenSetup={() => {}}
-					/>
-				</LayerStackProvider>
-			);
-
-			// Call focusAutoRun
-			expect(() => {
-				act(() => {
-					ref.current?.focusAutoRun();
-				});
-			}).not.toThrow();
+			act(() => ref.current!.focusAutoRun());
+			expect(document.activeElement).not.toBe(document.body);
+			expect(document.activeElement!.contains(textarea)).toBe(true);
 		});
 	});
 
 	describe('State Persistence Across Tab Visibility Changes', () => {
 		it('AutoRun draft content persists across tab switches via shared state', async () => {
-			// Note: RightPanel now manages shared draft state that persists across tab switches.
-			// This allows users to switch tabs without losing unsaved changes.
-			render(<RightPanelTestWrapper />);
+			renderPanel();
+			await findEditor();
+			type('Modified content');
 
-			// Initial content
-			const textarea = screen.getByRole('textbox');
-			expect(textarea).toHaveValue('# Test Document\n\n- [ ] Task 1\n- [ ] Task 2');
-
-			// Modify content (creates dirty state in shared state)
-			fireEvent.change(textarea, { target: { value: 'Modified content' } });
-
-			// Wait for state to propagate
-			await waitFor(() => {
-				expect(textarea).toHaveValue('Modified content');
-			});
-
-			// Switch away - AutoRun unmounts but shared state persists in RightPanel
-			fireEvent.click(screen.getByRole('button', { name: 'Files' }));
+			openTab('Files');
 			expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+			// Still only a draft: the agent's record keeps the saved text
+			expect(activeSession().autoRunContent).toBe(DOCUMENT);
 
-			// Switch back - AutoRun remounts with draft content from shared state
-			fireEvent.click(screen.getByRole('button', { name: 'Auto Run' }));
-
-			// Content is preserved from the shared draft state
-			await waitFor(() => {
-				expect(screen.getByRole('textbox')).toHaveValue('Modified content');
-			});
+			openTab('Auto Run');
+			expect(await findEditor()).toHaveValue('Modified content');
 		});
 
 		it('saved content persists across tab switches', async () => {
-			// Test that saved content persists - we need to simulate a save and content sync
-			const TestComponent = () => {
-				const [activeTab, setActiveTab] = useState<RightPanelTab>('autorun');
-				const [content, setContent] = useState('Initial content');
-				const [version, setVersion] = useState(0);
-				const fileTreeContainerRef = React.useRef<HTMLDivElement>(null);
-				const fileTreeFilterInputRef = React.useRef<HTMLInputElement>(null);
+			renderPanel({ session: { autoRunContent: 'Initial content' } });
+			expect(await findEditor()).toHaveValue('Initial content');
 
-				return (
-					<LayerStackProvider>
-						<div>
-							<button
-								data-testid="simulate-save"
-								onClick={() => {
-									setContent('Saved content');
-									setVersion((v) => v + 1);
-								}}
-							>
-								Simulate Save
-							</button>
-							<RightPanel
-								session={createMockSession()}
-								theme={createMockTheme()}
-								shortcuts={createMockShortcuts()}
-								rightPanelOpen={true}
-								setRightPanelOpen={() => {}}
-								rightPanelWidth={400}
-								setRightPanelWidthState={() => {}}
-								activeRightTab={activeTab}
-								setActiveRightTab={setActiveTab}
-								activeFocus="right"
-								setActiveFocus={() => {}}
-								fileTreeFilter=""
-								setFileTreeFilter={() => {}}
-								fileTreeFilterOpen={false}
-								setFileTreeFilterOpen={() => {}}
-								filteredFileTree={[]}
-								selectedFileIndex={0}
-								setSelectedFileIndex={() => {}}
-								fileTreeContainerRef={fileTreeContainerRef}
-								fileTreeFilterInputRef={fileTreeFilterInputRef}
-								toggleFolder={() => {}}
-								toggleFolderRecursive={() => {}}
-								handleFileClick={async () => {}}
-								expandAllFolders={() => {}}
-								collapseAllFolders={() => {}}
-								updateSessionWorkingDirectory={async () => {}}
-								refreshFileTree={async () => undefined}
-								setSessions={() => {}}
-								showHiddenFiles={false}
-								setShowHiddenFiles={() => {}}
-								autoRunDocumentList={['Phase 1']}
-								autoRunDocumentTree={[]}
-								autoRunContent={content}
-								autoRunContentVersion={version}
-								autoRunIsLoadingDocuments={false}
-								onAutoRunContentChange={setContent}
-								onAutoRunModeChange={() => {}}
-								onAutoRunStateChange={() => {}}
-								onAutoRunSelectDocument={() => {}}
-								onAutoRunCreateDocument={async () => true}
-								onAutoRunRefresh={() => {}}
-								onAutoRunOpenSetup={() => {}}
-							/>
-						</div>
-					</LayerStackProvider>
-				);
-			};
-
-			render(<TestComponent />);
-
-			// Initial content
-			expect(screen.getByRole('textbox')).toHaveValue('Initial content');
-
-			// Simulate save (which would update parent state and version)
-			fireEvent.click(screen.getByTestId('simulate-save'));
-
-			// Switch away
-			fireEvent.click(screen.getByRole('button', { name: 'Files' }));
-
-			// Switch back
-			fireEvent.click(screen.getByRole('button', { name: 'Auto Run' }));
-
-			// Saved content should persist
-			await waitFor(() => {
-				expect(screen.getByRole('textbox')).toHaveValue('Saved content');
+			type('Saved content');
+			await waitFor(() => expect(saveButton()).toBeInTheDocument());
+			await act(async () => {
+				fireEvent.click(saveButton()!);
 			});
+			await waitFor(() => expect(saveButton()).not.toBeInTheDocument());
+
+			openTab('Files');
+			openTab('Auto Run');
+			expect(await findEditor()).toHaveValue('Saved content');
+			expect(saveButton()).not.toBeInTheDocument();
 		});
 
 		it('handles session change while on different tab', async () => {
-			const TestComponent = () => {
-				const [activeTab, setActiveTab] = useState<RightPanelTab>('autorun');
-				const [session, setSession] = useState(() => createMockSession({ id: 'session-1' }));
-				const [content, setContent] = useState('Session 1 content');
-				const fileTreeContainerRef = React.useRef<HTMLDivElement>(null);
-				const fileTreeFilterInputRef = React.useRef<HTMLInputElement>(null);
+			renderPanel({ session: { autoRunContent: 'Session 1 content' } });
+			expect(await findEditor()).toHaveValue('Session 1 content');
 
-				return (
-					<LayerStackProvider>
-						<div>
-							<button
-								data-testid="switch-session"
-								onClick={() => {
-									setSession(createMockSession({ id: 'session-2', name: 'Session 2' }));
-									setContent('Session 2 content');
-								}}
-							>
-								Switch Session
-							</button>
-							<RightPanel
-								session={session}
-								theme={createMockTheme()}
-								shortcuts={createMockShortcuts()}
-								rightPanelOpen={true}
-								setRightPanelOpen={() => {}}
-								rightPanelWidth={400}
-								setRightPanelWidthState={() => {}}
-								activeRightTab={activeTab}
-								setActiveRightTab={setActiveTab}
-								activeFocus="right"
-								setActiveFocus={() => {}}
-								fileTreeFilter=""
-								setFileTreeFilter={() => {}}
-								fileTreeFilterOpen={false}
-								setFileTreeFilterOpen={() => {}}
-								filteredFileTree={[]}
-								selectedFileIndex={0}
-								setSelectedFileIndex={() => {}}
-								fileTreeContainerRef={fileTreeContainerRef}
-								fileTreeFilterInputRef={fileTreeFilterInputRef}
-								toggleFolder={() => {}}
-								toggleFolderRecursive={() => {}}
-								handleFileClick={async () => {}}
-								expandAllFolders={() => {}}
-								collapseAllFolders={() => {}}
-								updateSessionWorkingDirectory={async () => {}}
-								refreshFileTree={async () => undefined}
-								setSessions={() => {}}
-								showHiddenFiles={false}
-								setShowHiddenFiles={() => {}}
-								autoRunDocumentList={['Phase 1']}
-								autoRunDocumentTree={[]}
-								autoRunContent={content}
-								autoRunContentVersion={0}
-								autoRunIsLoadingDocuments={false}
-								onAutoRunContentChange={setContent}
-								onAutoRunModeChange={() => {}}
-								onAutoRunStateChange={() => {}}
-								onAutoRunSelectDocument={() => {}}
-								onAutoRunCreateDocument={async () => true}
-								onAutoRunRefresh={() => {}}
-								onAutoRunOpenSetup={() => {}}
-							/>
-						</div>
-					</LayerStackProvider>
-				);
-			};
+			openTab('Files');
+			act(() => {
+				const other = createMockSession({
+					id: 'session-2',
+					name: 'Session 2',
+					autoRunContent: 'Session 2 content',
+				});
+				useSessionStore.setState((state) => ({
+					sessions: [...state.sessions, other],
+					activeSessionId: other.id,
+				}));
+			});
+			openTab('Auto Run');
 
-			render(<TestComponent />);
-
-			// Initial content
-			expect(screen.getByRole('textbox')).toHaveValue('Session 1 content');
-
-			// Switch to files tab
-			fireEvent.click(screen.getByRole('button', { name: 'Files' }));
-
-			// Switch session while on files tab
-			fireEvent.click(screen.getByTestId('switch-session'));
-
-			// Switch back to autorun
-			fireEvent.click(screen.getByRole('button', { name: 'Auto Run' }));
-
-			// Should show new session's content
-			expect(screen.getByRole('textbox')).toHaveValue('Session 2 content');
+			expect(await findEditor()).toHaveValue('Session 2 content');
 		});
 	});
 
 	describe('Edge Cases', () => {
 		it('handles null session gracefully', () => {
-			const fileTreeContainerRef = React.createRef<HTMLDivElement>();
-			const fileTreeFilterInputRef = React.createRef<HTMLInputElement>();
-
-			const { container } = render(
-				<RightPanel
-					session={null}
-					theme={createMockTheme()}
-					shortcuts={createMockShortcuts()}
-					rightPanelOpen={true}
-					setRightPanelOpen={() => {}}
-					rightPanelWidth={400}
-					setRightPanelWidthState={() => {}}
-					activeRightTab="autorun"
-					setActiveRightTab={() => {}}
-					activeFocus="right"
-					setActiveFocus={() => {}}
-					fileTreeFilter=""
-					setFileTreeFilter={() => {}}
-					fileTreeFilterOpen={false}
-					setFileTreeFilterOpen={() => {}}
-					filteredFileTree={[]}
-					selectedFileIndex={0}
-					setSelectedFileIndex={() => {}}
-					fileTreeContainerRef={fileTreeContainerRef}
-					fileTreeFilterInputRef={fileTreeFilterInputRef}
-					toggleFolder={() => {}}
-					toggleFolderRecursive={() => {}}
-					handleFileClick={async () => {}}
-					expandAllFolders={() => {}}
-					collapseAllFolders={() => {}}
-					updateSessionWorkingDirectory={async () => {}}
-					refreshFileTree={async () => undefined}
-					setSessions={() => {}}
-					showHiddenFiles={false}
-					setShowHiddenFiles={() => {}}
-					autoRunDocumentList={[]}
-					autoRunDocumentTree={[]}
-					autoRunContent=""
-					autoRunContentVersion={0}
-					autoRunIsLoadingDocuments={false}
-					onAutoRunContentChange={() => {}}
-					onAutoRunModeChange={() => {}}
-					onAutoRunStateChange={() => {}}
-					onAutoRunSelectDocument={() => {}}
-					onAutoRunCreateDocument={async () => true}
-					onAutoRunRefresh={() => {}}
-					onAutoRunOpenSetup={() => {}}
-				/>
-			);
-
-			// Should render nothing when session is null
+			const { container } = renderPanel({ session: null });
 			expect(container.firstChild).toBeNull();
 		});
 
-		it('handles empty content gracefully', () => {
-			render(<RightPanelTestWrapper initialContent="" />);
-
-			const textarea = screen.getByRole('textbox');
-			expect(textarea).toHaveValue('');
+		it('handles empty content gracefully', async () => {
+			renderPanel({ session: { autoRunContent: '' } });
+			expect(await findEditor()).toHaveValue('');
 		});
 
-		it('handles very long content without crashing', () => {
+		it('handles very long content without crashing', async () => {
 			const longContent = '# Test\n\n' + '- [ ] Task\n'.repeat(1000);
-			render(<RightPanelTestWrapper initialContent={longContent} />);
-
-			const textarea = screen.getByRole('textbox');
-			expect(textarea.value.length).toBeGreaterThan(10000);
+			renderPanel({ session: { autoRunContent: longContent } });
+			expect(await findEditor()).toHaveValue(longContent);
 		});
 
-		it('handles special characters in content', () => {
+		it('handles special characters in content', async () => {
 			const specialContent =
 				'# Test <script>alert("xss")</script>\n\n- [ ] Task with "quotes" & <brackets>';
-			render(<RightPanelTestWrapper initialContent={specialContent} />);
-
-			const textarea = screen.getByRole('textbox');
-			expect(textarea).toHaveValue(specialContent);
+			renderPanel({ session: { autoRunContent: specialContent } });
+			expect(await findEditor()).toHaveValue(specialContent);
 		});
 
-		it('handles unicode content', () => {
+		it('handles unicode content', async () => {
 			const unicodeContent = '# テスト 🎉\n\n- [ ] 任务 一\n- [ ] Tâche avec accénts';
-			render(<RightPanelTestWrapper initialContent={unicodeContent} />);
-
-			const textarea = screen.getByRole('textbox');
-			expect(textarea).toHaveValue(unicodeContent);
+			renderPanel({ session: { autoRunContent: unicodeContent } });
+			expect(await findEditor()).toHaveValue(unicodeContent);
 		});
 	});
 
 	describe('Batch Run State Integration', () => {
+		const batchRunState = createMockBatchRunState({
+			isRunning: true,
+			totalTasks: 5,
+			completedTasks: 2,
+			currentDocTasksTotal: 5,
+			currentDocTasksCompleted: 2,
+			totalTasksAcrossAllDocs: 5,
+			completedTasksAcrossAllDocs: 2,
+		});
+
 		it('batch run progress shows in RightPanel regardless of active tab', async () => {
-			const fileTreeContainerRef = React.createRef<HTMLDivElement>();
-			const fileTreeFilterInputRef = React.createRef<HTMLInputElement>();
+			renderPanel({ tab: 'files', batchRunState });
+			expect(await screen.findByTestId('file-explorer-panel')).toBeInTheDocument();
 
-			const batchRunState: BatchRunState = {
-				isRunning: true,
-				isStopping: false,
-				documents: ['Phase 1'],
-				lockedDocuments: ['Phase 1'],
-				currentDocumentIndex: 0,
-				totalTasks: 5,
-				completedTasks: 2,
-				currentTaskIndex: 0,
-				currentDocTasksTotal: 5,
-				currentDocTasksCompleted: 2,
-				totalTasksAcrossAllDocs: 5,
-				completedTasksAcrossAllDocs: 2,
-				loopEnabled: false,
-				loopIteration: 0,
-				folderPath: '/test/folder',
-				worktreeActive: false,
-				originalContent: '',
-			};
-
-			render(
-				<RightPanel
-					session={createMockSession()}
-					theme={createMockTheme()}
-					shortcuts={createMockShortcuts()}
-					rightPanelOpen={true}
-					setRightPanelOpen={() => {}}
-					rightPanelWidth={400}
-					setRightPanelWidthState={() => {}}
-					activeRightTab="files"
-					setActiveRightTab={() => {}}
-					activeFocus="right"
-					setActiveFocus={() => {}}
-					fileTreeFilter=""
-					setFileTreeFilter={() => {}}
-					fileTreeFilterOpen={false}
-					setFileTreeFilterOpen={() => {}}
-					filteredFileTree={[]}
-					selectedFileIndex={0}
-					setSelectedFileIndex={() => {}}
-					fileTreeContainerRef={fileTreeContainerRef}
-					fileTreeFilterInputRef={fileTreeFilterInputRef}
-					toggleFolder={() => {}}
-					toggleFolderRecursive={() => {}}
-					handleFileClick={async () => {}}
-					expandAllFolders={() => {}}
-					collapseAllFolders={() => {}}
-					updateSessionWorkingDirectory={async () => {}}
-					refreshFileTree={async () => undefined}
-					setSessions={() => {}}
-					showHiddenFiles={false}
-					setShowHiddenFiles={() => {}}
-					autoRunDocumentList={['Phase 1']}
-					autoRunDocumentTree={[]}
-					autoRunContent="# Test"
-					autoRunContentVersion={0}
-					autoRunIsLoadingDocuments={false}
-					onAutoRunContentChange={() => {}}
-					onAutoRunModeChange={() => {}}
-					onAutoRunStateChange={() => {}}
-					onAutoRunSelectDocument={() => {}}
-					onAutoRunCreateDocument={async () => true}
-					onAutoRunRefresh={() => {}}
-					onAutoRunOpenSetup={() => {}}
-					currentSessionBatchState={batchRunState}
-				/>
-			);
-
-			// Should show progress even when on files tab
 			expect(screen.getByText('Auto Run Active')).toBeInTheDocument();
 			expect(screen.getByTestId('autorun-stat-progress-sub')).toHaveTextContent('2 / 5 tasks');
 		});
 
 		it('switching to autorun tab during batch run shows locked editor', async () => {
-			const fileTreeContainerRef = React.createRef<HTMLDivElement>();
-			const fileTreeFilterInputRef = React.createRef<HTMLInputElement>();
+			renderPanel({ tab: 'files', batchRunState });
+			expect(await screen.findByTestId('file-explorer-panel')).toBeInTheDocument();
 
-			const TestComponent = () => {
-				const [activeTab, setActiveTab] = useState<RightPanelTab>('files');
-
-				const batchRunState: BatchRunState = {
-					isRunning: true,
-					isStopping: false,
-					documents: ['Phase 1'],
-					lockedDocuments: ['Phase 1'],
-					currentDocumentIndex: 0,
-					totalTasks: 5,
-					completedTasks: 2,
-					currentTaskIndex: 0,
-					currentDocTasksTotal: 5,
-					currentDocTasksCompleted: 2,
-					totalTasksAcrossAllDocs: 5,
-					completedTasksAcrossAllDocs: 2,
-					loopEnabled: false,
-					loopIteration: 0,
-					folderPath: '/test/folder',
-					worktreeActive: false,
-					originalContent: '',
-				};
-
-				return (
-					<LayerStackProvider>
-						<RightPanel
-							session={createMockSession()}
-							theme={createMockTheme()}
-							shortcuts={createMockShortcuts()}
-							rightPanelOpen={true}
-							setRightPanelOpen={() => {}}
-							rightPanelWidth={400}
-							setRightPanelWidthState={() => {}}
-							activeRightTab={activeTab}
-							setActiveRightTab={setActiveTab}
-							activeFocus="right"
-							setActiveFocus={() => {}}
-							fileTreeFilter=""
-							setFileTreeFilter={() => {}}
-							fileTreeFilterOpen={false}
-							setFileTreeFilterOpen={() => {}}
-							filteredFileTree={[]}
-							selectedFileIndex={0}
-							setSelectedFileIndex={() => {}}
-							fileTreeContainerRef={fileTreeContainerRef}
-							fileTreeFilterInputRef={fileTreeFilterInputRef}
-							toggleFolder={() => {}}
-							toggleFolderRecursive={() => {}}
-							handleFileClick={async () => {}}
-							expandAllFolders={() => {}}
-							collapseAllFolders={() => {}}
-							updateSessionWorkingDirectory={async () => {}}
-							refreshFileTree={async () => undefined}
-							setSessions={() => {}}
-							showHiddenFiles={false}
-							setShowHiddenFiles={() => {}}
-							autoRunDocumentList={['Phase 1']}
-							autoRunDocumentTree={[]}
-							autoRunContent="# Test content"
-							autoRunContentVersion={0}
-							autoRunIsLoadingDocuments={false}
-							onAutoRunContentChange={() => {}}
-							onAutoRunModeChange={() => {}}
-							onAutoRunStateChange={() => {}}
-							onAutoRunSelectDocument={() => {}}
-							onAutoRunCreateDocument={async () => true}
-							onAutoRunRefresh={() => {}}
-							onAutoRunOpenSetup={() => {}}
-							currentSessionBatchState={batchRunState}
-						/>
-					</LayerStackProvider>
-				);
-			};
-
-			render(<TestComponent />);
-
-			// Initially on files tab
-			expect(screen.getByTestId('file-explorer-panel')).toBeInTheDocument();
-
-			// Switch to autorun
-			fireEvent.click(screen.getByRole('button', { name: 'Auto Run' }));
-
-			// Editor should be locked (readonly)
-			const textarea = screen.getByRole('textbox');
-			expect(textarea).toHaveAttribute('readonly');
+			openTab('Auto Run');
+			// A run shows the document rendered, and there is no way into the editor
+			expect(await screen.findByTestId('react-markdown')).toBeInTheDocument();
+			expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+			expect(screen.getByTitle(/Editing disabled while Auto Run active/i)).toBeDisabled();
 		});
 	});
 });
