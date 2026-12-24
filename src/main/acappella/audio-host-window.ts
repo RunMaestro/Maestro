@@ -156,6 +156,7 @@ export function ensureAcappellaAudioHostWindow(deps: AudioHostWindowDeps): Brows
 	win.on('closed', () => {
 		if (audioWindow !== win) return;
 		audioHostReady = false;
+		readyWaiters = [];
 		if (audioWindowId) {
 			deps.windowRegistry.remove(audioWindowId);
 			audioWindowId = null;
@@ -189,9 +190,29 @@ export function ensureAcappellaAudioHostWindow(deps: AudioHostWindowDeps): Brows
  */
 let audioHostReady = false;
 
+/** What to run once the booting host can hear it, in the order it was asked. */
+let readyWaiters: Array<() => void> = [];
+
 /** Record the host's `ready` announcement. Called by the status listener. */
 export function markAcappellaAudioHostReady(): void {
-	if (audioWindow && !audioWindow.isDestroyed()) audioHostReady = true;
+	if (!audioWindow || audioWindow.isDestroyed()) return;
+	audioHostReady = true;
+	const waiters = readyWaiters;
+	readyWaiters = [];
+	for (const run of waiters) run();
+}
+
+/**
+ * Run `action` now if the host is listening, or when it announces `ready`.
+ *
+ * For a command that cannot be asked for again, such as a paired device's
+ * connection offer: sent into a window still loading its bundle it is lost, and
+ * the device waits out its whole connect timeout. Dropped if the window closes
+ * first, or was never open.
+ */
+export function whenAcappellaAudioHostReady(action: () => void): void {
+	if (isAcappellaAudioHostReady()) action();
+	else if (getAcappellaAudioHostWindow()) readyWaiters.push(action);
 }
 
 export function isAcappellaAudioHostReady(): boolean {

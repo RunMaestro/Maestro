@@ -195,6 +195,34 @@ describe('main/acappella/audio-host-window', () => {
 		expect(registry.getByKind('acappella-audio')).toBeDefined();
 	});
 
+	it('holds what a booting host cannot hear yet, and delivers it once, in order', async () => {
+		const mod = await loadModule();
+		const ran: string[] = [];
+		mod.whenAcappellaAudioHostReady(() => ran.push('no window'));
+
+		mod.ensureAcappellaAudioHostWindow(deps());
+		mod.whenAcappellaAudioHostReady(() => ran.push('offer'));
+		mod.whenAcappellaAudioHostReady(() => ran.push('ice'));
+		expect(ran).toEqual([]);
+
+		mod.markAcappellaAudioHostReady();
+		mod.whenAcappellaAudioHostReady(() => ran.push('now'));
+		mod.markAcappellaAudioHostReady();
+		expect(ran).toEqual(['offer', 'ice', 'now']);
+	});
+
+	it('drops what it was holding when the host closes before it was ready', async () => {
+		const mod = await loadModule();
+		const stale = vi.fn();
+		mod.ensureAcappellaAudioHostWindow(deps());
+		mod.whenAcappellaAudioHostReady(stale);
+		mod.closeAcappellaAudioHostWindow();
+
+		mod.ensureAcappellaAudioHostWindow(deps());
+		mod.markAcappellaAudioHostReady();
+		expect(stale).not.toHaveBeenCalled();
+	});
+
 	it('closing when nothing is open is a no-op', async () => {
 		const { closeAcappellaAudioHostWindow } = await loadModule();
 		expect(() => closeAcappellaAudioHostWindow()).not.toThrow();

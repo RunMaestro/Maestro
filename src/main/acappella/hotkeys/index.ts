@@ -15,7 +15,7 @@
 
 import type { BrowserWindow } from 'electron';
 
-import type { VoiceOrigin, VoiceScope } from '../../../shared/acappella/protocol';
+import type { VoiceEvent, VoiceOrigin, VoiceScope } from '../../../shared/acappella/protocol';
 import type { Shortcut } from '../../../shared/shortcut-types';
 import { isACappellaEnabled } from '../../../shared/acappella/feature-flag';
 import { getGlobalHotkeyRegistry, summonMainWindow } from '../../global-hotkey-manager';
@@ -45,6 +45,12 @@ export interface InstallVoiceHotkeysDeps {
 	settingsStore: VoiceHotkeySettingsStore;
 	/** The floor's view of the session service. Supplied by the IPC layer. */
 	session: FloorControlSession;
+	/**
+	 * Follow the live session, so the floor learns of a session it did not open or
+	 * close itself: the stop word, the HUD, the wake word. Without it the floor
+	 * still believes it is open, and the next press closes nothing or does nothing.
+	 */
+	subscribeToSession?: (listener: (event: VoiceEvent) => void) => () => void;
 	getMainWindow: () => BrowserWindow | null;
 	/**
 	 * The agent the user is looking at, in the FOCUSED window when there are
@@ -137,6 +143,8 @@ export function installVoiceHotkeys(deps: InstallVoiceHotkeysDeps): VoiceHotkeyI
 		return floor;
 	};
 
+	const unsubscribeFromSession = deps.subscribeToSession?.((event) => floor?.handleEvent(event));
+
 	const controller = new VoiceHotkeyController({
 		registry,
 		checkAvailability: () => {
@@ -213,6 +221,7 @@ export function installVoiceHotkeys(deps: InstallVoiceHotkeysDeps): VoiceHotkeyI
 			),
 		dispose: () => {
 			controller.dispose();
+			unsubscribeFromSession?.();
 			void floor?.dispose();
 			floor = null;
 		},

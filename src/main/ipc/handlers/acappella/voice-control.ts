@@ -20,11 +20,15 @@ import type { VoiceCredentialService } from '../../../../shared/acappella/provid
 import { ACAPPELLA_WEBRTC_COMMAND_CHANNEL } from '../../../../shared/acappella/webrtc-host';
 import {
 	disposeACappellaTransport,
+	ensureAcappellaAudioHostWindow,
 	getAcappellaAudioHostWindow,
 	getACappellaTransport,
 	getVoiceSessionService,
 	initACappellaTransport,
+	subscribeToVoiceSession,
+	whenAcappellaAudioHostReady,
 } from '../../../acappella';
+import type { FloorControlSession } from '../../../acappella/audio/floor-control';
 import type { ACappellaTransport } from '../../../acappella/transport';
 import type { VoiceHotkeyInstallation } from '../../../acappella/hotkeys';
 import { readVoiceProviderSettings } from '../../../acappella/providers/provider-registry';
@@ -98,7 +102,11 @@ export function releaseVoiceControlRegistration(): void {
 
 export function initTransportAndDevices(
 	deps: ACappellaHandlerDependencies,
-	hotkeys: VoiceHotkeyInstallation
+	hotkeys: VoiceHotkeyInstallation,
+	session: { floorSession: FloorControlSession } & Pick<
+		VoiceControlSessionActions,
+		'sendNow' | 'setListening'
+	>
 ): void {
 	const { settingsStore } = deps;
 
@@ -115,12 +123,34 @@ export function initTransportAndDevices(
 		settingsStore,
 		userDataPath: app.getPath('userData'),
 		sendToAudioHost: (command) => {
-			const win = getAcappellaAudioHostWindow();
-			if (!win || win.webContents.isDestroyed()) return;
-			win.webContents.send(ACAPPELLA_WEBRTC_COMMAND_CHANNEL, command);
+			// A device connecting is what opens the audio host: its peer connection
+			// lives there. Nothing else does, because every other command is about a
+			// peer that would already be in it.
+			if (command.kind === 'accept-offer' && deps.audioHostDeps) {
+				ensureAcappellaAudioHostWindow(deps.audioHostDeps);
+			}
+			whenAcappellaAudioHostReady(() => {
+				const win = getAcappellaAudioHostWindow();
+				if (!win || win.webContents.isDestroyed()) return;
+				win.webContents.send(ACAPPELLA_WEBRTC_COMMAND_CHANNEL, command);
+			});
 		},
 		acquireFloor: (scope, origin) => hotkeys.acquireFloor(scope, origin),
-		getSession: () => getVoiceSessionService(),
+		session: {
+			...session.floorSession,
+			subscribe: subscribeToVoiceSession,
+			hardStop: async (source, phrase) => {
+				await getVoiceSessionService()?.hardStop(source, phrase);
+			},
+			listen: (action) => {
+				if (action === 'send-now') return session.sendNow();
+				session.setListening({
+					listening: action === 'open' || action === 'hold',
+					hold: action === 'hold',
+					send: action === 'release',
+				});
+			},
+		},
 		getServerToken: () => deps.getWebServer?.()?.getSecurityToken() ?? null,
 		getServerPort: () => deps.getWebServer?.()?.getPort() ?? null,
 		getAppVersion: () => app.getVersion(),

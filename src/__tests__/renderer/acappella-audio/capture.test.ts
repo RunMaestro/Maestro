@@ -65,17 +65,34 @@ describe('MicCapture', () => {
 			onStatus: (status) => statuses.push(status),
 		});
 
+	/** Every media element the capture created. */
+	let players: Array<{ muted: boolean; srcObject: MediaStream | null; play: unknown }>;
+
 	beforeEach(() => {
 		context = createFakeAudioContext();
 		media = installMediaDevicesMock();
 		worklet = installAudioWorkletNodeMock();
 		frames = [];
 		statuses = [];
+		players = [];
+		vi.stubGlobal(
+			'Audio',
+			class {
+				muted = false;
+				srcObject: MediaStream | null = null;
+				play = vi.fn(async () => {});
+				pause = vi.fn();
+				constructor() {
+					players.push(this);
+				}
+			}
+		);
 	});
 
 	afterEach(() => {
 		media.restore();
 		worklet.restore();
+		vi.unstubAllGlobals();
 		vi.restoreAllMocks();
 	});
 
@@ -225,6 +242,43 @@ describe('MicCapture', () => {
 		expect(statuses.filter((status) => status.kind === 'capture-start')).toHaveLength(
 			announced + 1
 		);
+	});
+
+	it('keeps the remote microphone when a slower local open lands after it', async () => {
+		let openLocal!: () => void;
+		media.getUserMedia.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					openLocal = () => resolve(media.stream);
+				})
+		);
+		const capture = build();
+		const local = capture.start();
+		const remote = { getAudioTracks: () => [], getTracks: () => [] } as unknown as MediaStream;
+
+		await capture.startWithStream(remote, { deviceId: 'ipad' });
+		openLocal();
+		await local;
+
+		// The device holds the floor: the late local microphone is closed, not used.
+		expect(media.stream.track.stop).toHaveBeenCalled();
+		expect(worklet.nodes).toHaveLength(1);
+		expect(statuses.filter((status) => status.kind === 'capture-start')).toEqual([
+			expect.objectContaining({ device: { deviceId: 'ipad', label: 'Remote device' } }),
+		]);
+	});
+
+	it('plays a remote stream muted while it is captured, or WebAudio hears silence', async () => {
+		const remote = { getAudioTracks: () => [], getTracks: () => [] } as unknown as MediaStream;
+		const capture = build();
+
+		await capture.startWithStream(remote, { deviceId: 'ipad' });
+		expect(players).toHaveLength(1);
+		expect(players[0]).toMatchObject({ srcObject: remote, muted: true });
+		expect(players[0].play).toHaveBeenCalled();
+
+		capture.stop();
+		expect(players[0].srcObject).toBeNull();
 	});
 
 	it('does not re-announce a capture that was stopped', async () => {

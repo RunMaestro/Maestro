@@ -219,17 +219,18 @@ acknowledgement, so a client cannot detect this by waiting for a complaint.
 
 ### Client to desktop
 
-Exactly five types. The desktop's `DEVICE_ORIGINATED_MESSAGES` list is
-`['hello', 'floor', 'interrupt', 'audio-level', 'link-quality']`; anything else arriving from a device
+Exactly six types. The desktop's `DEVICE_ORIGINATED_MESSAGES` list is
+`['hello', 'floor', 'interrupt', 'listen', 'audio-level', 'link-quality']`; anything else arriving from a device
 is not the client's to send.
 
-| Type           | Payload                                                      | Channel | When                                             |
-| -------------- | ------------------------------------------------------------ | ------- | ------------------------------------------------ |
-| `hello`        | `{ identity: { deviceId, name, platform, appVersion? } }`    | `state` | First frame after the state channel opens        |
-| `floor`        | `{ action: 'press' \| 'release', scope?: VoiceScope }`       | `live`  | Push-to-talk, and a wake-word hit                |
-| `interrupt`    | `{ kind: 'barge-in' \| 'stop-word' }`                        | `live`  | Talking over the reply, or the stop word         |
-| `audio-level`  | `{ level: number, speech: boolean, transcribing?: boolean }` | `live`  | ~20/s **while the floor is open, and only then** |
-| `link-quality` | `{ rttMs, jitterMs, packetLoss, candidateType }`             | `live`  | Every ~2 s from a throttled `getStats()`         |
+| Type           | Payload                                                             | Channel | When                                             |
+| -------------- | ------------------------------------------------------------------- | ------- | ------------------------------------------------ |
+| `hello`        | `{ identity: { deviceId, name, platform, appVersion? } }`           | `state` | First frame after the state channel opens        |
+| `floor`        | `{ action: 'press' \| 'release', scope?: VoiceScope }`              | `live`  | Push-to-talk, and a wake-word hit                |
+| `interrupt`    | `{ kind: 'barge-in' \| 'stop-word' }`                               | `live`  | Talking over the reply, or the stop word         |
+| `listen`       | `{ action: 'open' \| 'mute' \| 'hold' \| 'release' \| 'send-now' }` | `state` | Muting or push-to-talk inside a session it holds |
+| `audio-level`  | `{ level: number, speech: boolean, transcribing?: boolean }`        | `live`  | ~20/s **while the floor is open, and only then** |
+| `link-quality` | `{ rttMs, jitterMs, packetLoss, candidateType }`                    | `live`  | Every ~2 s from a throttled `getStats()`         |
 
 `VoiceScope` is `{ kind: 'conductor' }` or `{ kind: 'agent', sessionId: string }`, where `sessionId`
 is an **agent** id from the roster, never a voice session id. Omitting `scope` means conductor.
@@ -512,7 +513,7 @@ client, because a limit a conforming client never reaches is a limit nobody has 
 | C-17 | `acappella-live` is created with `{ordered:false, maxRetransmits:0}`; `acappella-state` with `{ordered:true}`.           |
 | C-18 | Every outbound frame carries a numeric `v` equal to the negotiated version.                                              |
 | C-19 | `hello` is the first frame on `acappella-state` and carries a complete `identity`.                                       |
-| C-20 | Only the five device-originated types are ever sent. No `voice-event`, `floor-state`, `welcome`, or `revoked`.           |
+| C-20 | Only the six device-originated types are ever sent. No `voice-event`, `floor-state`, `welcome`, or `revoked`.            |
 | C-21 | Each message goes out on the channel the routing table names, with no exceptions.                                        |
 | C-22 | Malformed or unknown inbound frames are ignored without closing the channel or the peer.                                 |
 | C-23 | An unknown `voice-event.type` and an unknown field are both ignored, and processing continues.                           |

@@ -220,6 +220,29 @@ export interface DeviceInterruptMessage extends DeviceMessageBase {
 }
 
 /**
+ * What a device holding the floor may do to the microphone without ending the
+ * session. The same five gestures the HUD has:
+ *
+ *   - `open` / `mute`: the microphone toggle. Muting drops a half-said thought.
+ *   - `hold` / `release`: push-to-talk. The release sends what was said.
+ *   - `send-now`: send what was said and keep listening.
+ */
+export const DEVICE_LISTEN_ACTIONS = ['open', 'mute', 'hold', 'release', 'send-now'] as const;
+export type DeviceListenAction = (typeof DEVICE_LISTEN_ACTIONS)[number];
+
+/**
+ * Device -> desktop: gate the microphone of the session this device holds.
+ *
+ * Not a floor `release`, which gives the floor back and does nothing at all in
+ * the default tap-to-toggle mode: a device that could only say `release` had no
+ * way to mute.
+ */
+export interface DeviceListenMessage extends DeviceMessageBase {
+	type: 'listen';
+	action: DeviceListenAction;
+}
+
+/**
  * Device -> desktop, ~20/s while the floor is open: the local input level.
  *
  * The desktop draws the same meter for a remote talker as for a local one, and
@@ -269,6 +292,7 @@ export type DeviceMessage =
 	| DeviceVoiceEventMessage
 	| DeviceFloorMessage
 	| DeviceInterruptMessage
+	| DeviceListenMessage
 	| DeviceAudioLevelMessage
 	| DeviceLinkQualityMessage
 	| DeviceFloorStateMessage
@@ -339,7 +363,8 @@ export function deviceChannelForVoiceEvent(type: VoiceEventType): DeviceChannelK
  * gesture traffic, per the design note in this file's header. A dropped RELEASE
  * cannot leave a hot microphone: the floor's idle timeout
  * (`audio/floor-control.ts`) closes it, the next press is idempotent, and the
- * device re-sends the floor state it observes.
+ * device re-sends the floor state it observes. `listen` is reliable, because a
+ * lost mute would leave a microphone open with nothing to close it.
  */
 export function deviceChannelForMessage(message: DeviceMessage): DeviceChannelKind {
 	switch (message.type) {
@@ -354,6 +379,7 @@ export function deviceChannelForMessage(message: DeviceMessage): DeviceChannelKi
 		case 'welcome':
 		case 'version-rejected':
 		case 'floor-state':
+		case 'listen':
 		case 'revoked':
 			return 'reliable';
 	}
@@ -407,6 +433,10 @@ export function decodeDeviceMessage(raw: unknown): DeviceMessage | null {
 		const action = (message as Partial<DeviceFloorMessage>).action;
 		if (action !== 'press' && action !== 'release') return null;
 	}
+	if (message.type === 'listen') {
+		const action = (message as Partial<DeviceListenMessage>).action;
+		if (!action || !DEVICE_LISTEN_ACTIONS.includes(action)) return null;
+	}
 	return message as DeviceMessage;
 }
 
@@ -417,6 +447,7 @@ const DEVICE_MESSAGE_TYPES: ReadonlySet<string> = new Set<DeviceMessageType>([
 	'voice-event',
 	'floor',
 	'interrupt',
+	'listen',
 	'audio-level',
 	'link-quality',
 	'floor-state',
@@ -432,6 +463,7 @@ export const DEVICE_ORIGINATED_MESSAGES: readonly DeviceMessageType[] = [
 	'hello',
 	'floor',
 	'interrupt',
+	'listen',
 	'audio-level',
 	'link-quality',
 ] as const;

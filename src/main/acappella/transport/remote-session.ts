@@ -41,9 +41,11 @@
 import {
 	deviceChannelForMessage,
 	type DeviceCandidateType,
+	type DeviceListenAction,
 	type DeviceMessage,
 } from '../../../shared/acappella/device-protocol';
 import type { VoiceEvent, VoiceOrigin, VoiceScope } from '../../../shared/acappella/protocol';
+import type { VoiceSessionState } from '../../../shared/acappella/session-state';
 import type { PeerConnectionState } from '../../../shared/acappella/webrtc-host';
 import { isTerminalPeerState } from '../../../shared/acappella/webrtc-host';
 import { logger } from '../../utils/logger';
@@ -63,8 +65,10 @@ export interface RemoteVoiceSession {
 	subscribe(listener: (event: VoiceEvent) => void): () => void;
 	interrupt(source: 'voice' | 'client-button'): boolean;
 	hardStop(source: 'voice' | 'client-button', phrase?: string): Promise<void>;
-	stopSession(reason: 'user' | 'shutdown' | 'error'): Promise<void>;
-	getState(): string;
+	stopSession(reason: 'user' | 'shutdown'): Promise<void>;
+	/** Gate the live session's microphone, as the HUD's own controls do. */
+	listen(action: DeviceListenAction): void;
+	getState(): VoiceSessionState;
 }
 
 /** Sends protocol messages to devices. In production, the audio host's peers. */
@@ -193,6 +197,10 @@ export class RemoteSessionCoordinator {
 				if (message.kind === 'stop-word') void this.options.session.hardStop('client-button');
 				else this.options.session.interrupt('client-button');
 				return;
+			case 'listen':
+				// Same rule: a device may only mute the microphone it is holding.
+				if (this.holder === deviceId) this.options.session.listen(message.action);
+				return;
 			case 'audio-level':
 			case 'hello':
 			case 'link-quality':
@@ -230,15 +238,31 @@ export class RemoteSessionCoordinator {
 				deviceName: this.name(deviceId),
 			};
 			const floor = this.options.acquireFloor(scope ?? { kind: 'conductor' }, origin);
-			// A takeover is a new session, not a second tap on the old microphone.
-			// Reset the shared controller's held/toggle state before pressing again.
-			if (previous) await floor.close('toggle');
+			// A device's press is always a new session, never a second tap on an old
+			// one. A device sends no release for a tap, so without this the shared
+			// controller still counts the last press as held and ignores the next.
+			await floor.close('toggle');
 			if (!this.connected.has(deviceId)) return;
 			this.holder = deviceId;
+			// Before the press, so the session's first capture is this device's
+			// microphone and this computer's own is never opened for it.
+			this.options.onFloorChange?.(deviceId);
 			// `press()` on the shared controller: the session it opens is a normal
 			// session in every respect, which is the point.
 			await floor.press('remote-device');
-			this.options.onFloorChange?.(deviceId);
+			// Nothing opened (the session said why on the event stream), so the device
+			// must not be told to open its microphone, and its next press must count.
+			const state = this.options.session.getState();
+			if (this.holder === deviceId && (state === 'idle' || state === 'error')) {
+				this.holder = null;
+				this.options.onFloorChange?.(null);
+			}
+			logger.info(
+				this.holder === deviceId
+					? `'${this.name(deviceId)}' holds the microphone`
+					: `'${this.name(deviceId)}' pressed talk, but no voice session is open (${state})`,
+				LOG_CONTEXT
+			);
 			this.publishFloorState();
 		});
 	}
@@ -294,7 +318,13 @@ export class RemoteSessionCoordinator {
 
 		// The floor is released by the SESSION ending, not by the release message,
 		// so this is where a remote holder stops being the holder.
-		if (event.type === 'listen-stop' || event.type === 'stop-word') {
+		// A failure parks the session in `error` with no `listen-stop`, and a device
+		// still credited with it would have its next press ignored as a repeat.
+		if (
+			event.type === 'listen-stop' ||
+			event.type === 'stop-word' ||
+			event.type === 'session-error'
+		) {
 			if (this.holder && this.holder !== 'local') {
 				this.holder = null;
 				this.options.onFloorChange?.(null);

@@ -13,7 +13,11 @@ import { VoiceControlRefusal } from '../../../acappella/voice-control-service';
 import type { GlobalHotkeyStatus } from '../../../../shared/global-hotkeys';
 import { DEFAULT_WAKE_PHRASE } from '../../../../shared/acappella/voice-controls';
 import type { WakeEnrollmentReply } from '../../../../shared/acappella/wake-enrollment';
-import { ensureAcappellaAudioHostWindow, getVoiceSessionService } from '../../../acappella';
+import {
+	ensureAcappellaAudioHostWindow,
+	getVoiceSessionService,
+	subscribeToVoiceSession,
+} from '../../../acappella';
 import {
 	ACAPPELLA_SETTINGS_KEY,
 	readVoiceProviderSettings,
@@ -317,6 +321,7 @@ export function initVoiceHotkeys(
 	return (voiceHotkeys ??= installVoiceHotkeys({
 		settingsStore,
 		session: floorSession,
+		subscribeToSession: subscribeToVoiceSession,
 		getMainWindow: deps.getMainWindow,
 		getFocusedAgentSessionId: deps.getFocusedAgentSessionId ?? (() => null),
 		// Two halves of one gesture, and both are needed. The bridge owns the

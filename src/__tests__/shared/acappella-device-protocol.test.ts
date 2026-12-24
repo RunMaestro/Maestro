@@ -96,6 +96,8 @@ describe('channel routing', () => {
 				return { type: 'floor', action: 'press' };
 			case 'interrupt':
 				return { type: 'interrupt', kind: 'barge-in' };
+			case 'listen':
+				return { type: 'listen', action: 'mute' };
 			case 'audio-level':
 				return { type: 'audio-level', level: 0.4, speech: true };
 			case 'link-quality':
@@ -201,10 +203,24 @@ describe('encode and decode', () => {
 });
 
 describe('device-originated messages', () => {
-	it('lets a device originate only its own five', () => {
+	it('lets a device originate only its own six', () => {
 		expect([...DEVICE_ORIGINATED_MESSAGES].sort()).toEqual(
-			['audio-level', 'floor', 'hello', 'interrupt', 'link-quality'].sort()
+			['audio-level', 'floor', 'hello', 'interrupt', 'link-quality', 'listen'].sort()
 		);
+	});
+
+	it('sends listen on the reliable channel, since a lost mute leaves the microphone open', () => {
+		expect(deviceChannelForMessage({ type: 'listen', action: 'mute' })).toBe('reliable');
+	});
+
+	it('accepts only the five listen actions', () => {
+		for (const action of ['open', 'mute', 'hold', 'release', 'send-now']) {
+			const decoded = decodeDeviceMessage(JSON.stringify({ v: 1, type: 'listen', action }));
+			expect(decoded).toMatchObject({ type: 'listen', action });
+		}
+		for (const raw of ['{"v":1,"type":"listen"}', '{"v":1,"type":"listen","action":"wiggle"}']) {
+			expect(decodeDeviceMessage(raw)).toBeNull();
+		}
 	});
 
 	it('refuses a device that tries to originate desktop state', () => {

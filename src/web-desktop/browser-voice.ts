@@ -49,7 +49,7 @@ export type BrowserVoiceClient = Pick<
 	| 'connect'
 	| 'disconnect'
 	| 'pressFloor'
-	| 'releaseFloor'
+	| 'setListening'
 	| 'requestBargeIn'
 	| 'requestStop'
 	| 'reportAudioLevel'
@@ -337,13 +337,21 @@ export function createBrowserVoice(deps: BrowserVoiceDeps): BrowserVoice {
 			return true;
 		},
 		endUtterance: async () => {
-			live()?.releaseFloor();
+			live()?.setListening('send-now');
 		},
-		setListening: async ({ listening }) => {
+		setListening: async ({ listening, hold, send }) => {
 			const target = live();
 			if (!target) return false;
-			if (listening) await press(target, lastScope);
-			else target.releaseFloor();
+			const holding = target.snapshot().sending;
+			if (!listening) {
+				if (!holding) return false;
+				target.setListening(send ? 'release' : 'mute');
+				return true;
+			}
+			// Without the floor there is no session of this page's to open, so the
+			// press starts one; its microphone opens with it.
+			if (!holding) await press(target, lastScope);
+			if (holding || hold) target.setListening(hold ? 'hold' : 'open');
 			return true;
 		},
 		// A live remote floor cannot be rebound; the next press carries the scope.

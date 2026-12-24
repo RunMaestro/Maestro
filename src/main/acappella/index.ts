@@ -9,6 +9,7 @@
  */
 
 import { ACappellaTransport } from './transport';
+import type { VoiceEvent } from '../../shared/acappella/protocol';
 import type { ACappellaTransportDeps as ACappellaTransportOptions } from './transport';
 import { VoiceSessionService } from './voice-session-service';
 import type { VoiceSessionServiceOptions } from './voice-session-service';
@@ -19,6 +20,7 @@ export {
 	ensureAcappellaAudioHostWindow,
 	getAcappellaAudioHostWindow,
 	isAcappellaAudioHostContents,
+	whenAcappellaAudioHostReady,
 	isAcappellaAudioHostReady,
 	markAcappellaAudioHostReady,
 	type AudioHostWindowDeps,
@@ -82,6 +84,24 @@ export type { PairedDeviceView, PairingOffer, PairingRequest } from './pairing/p
 
 let instance: VoiceSessionService | null = null;
 
+/** Followers of whichever session service is live. See `subscribeToVoiceSession`. */
+const sessionListeners = new Set<(event: VoiceEvent) => void>();
+
+/**
+ * Follow the voice session's events for as long as the app runs.
+ *
+ * The service is built on the first start and rebuilt on every provider change,
+ * and each rebuild drops its subscribers. Anything built once at boot (the floor,
+ * the paired-device transport) subscribes here instead of to an instance: at boot
+ * there is no instance yet, and the one it found later would not be the last.
+ */
+export function subscribeToVoiceSession(listener: (event: VoiceEvent) => void): () => void {
+	sessionListeners.add(listener);
+	return () => {
+		sessionListeners.delete(listener);
+	};
+}
+
 /**
  * The paired-device transport, or null when nothing has ever paired a device.
  *
@@ -125,6 +145,9 @@ export async function initVoiceSessionService(
 ): Promise<VoiceSessionService> {
 	await disposeVoiceSessionService();
 	instance = new VoiceSessionService(options);
+	instance.subscribe((event) => {
+		for (const listener of [...sessionListeners]) listener(event);
+	});
 	return instance;
 }
 

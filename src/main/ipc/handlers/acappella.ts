@@ -160,7 +160,7 @@ export function registerACappellaHandlers(deps: ACappellaHandlerDependencies): v
 	initWakeEnrollment(deps);
 	initNoticeSpeech(deps);
 	const hotkeys = initVoiceHotkeys(deps, session.floorSession);
-	initTransportAndDevices(deps, hotkeys);
+	initTransportAndDevices(deps, hotkeys, session);
 
 	const audio = createAudioHostHandlers(deps);
 	const routing = createRoutingHandlers();

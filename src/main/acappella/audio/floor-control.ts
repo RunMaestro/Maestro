@@ -352,8 +352,13 @@ export class FloorController {
 
 		// A roster push or a tab change is the app talking to itself, not a human in
 		// the room. Counting it as activity would keep a forgotten microphone alive
-		// for as long as the user keeps working in another window.
-		const activity = event.type !== 'agent-roster' && event.type !== 'tab-state';
+		// for as long as the user keeps working in another window. The level meter
+		// ticks ten times a second in a silent room, so only a tick that heard speech
+		// counts.
+		const activity =
+			event.type === 'audio-level'
+				? event.speech
+				: event.type !== 'agent-roster' && event.type !== 'tab-state';
 		this.syncIdleTimer(activity);
 	}
 
@@ -392,6 +397,14 @@ export class FloorController {
 				// the floor must not be left claiming to be open.
 				this.held = false;
 				this.report(error as Error, 'acappella.floorControl.start');
+				return;
+			}
+			// A classified failure (or a cancelled start) comes back as a snapshot,
+			// not a throw. A floor that opened on it would make the user's next press
+			// close nothing instead of trying again.
+			const started = this.options.session.getState();
+			if (started === 'idle' || started === 'error') {
+				this.held = false;
 				return;
 			}
 		}

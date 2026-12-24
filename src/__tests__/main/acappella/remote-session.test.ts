@@ -82,6 +82,7 @@ beforeEach(() => {
 		interrupt: vi.fn(() => true),
 		stopSession: vi.fn(async () => {}),
 		hardStop: vi.fn(async () => {}),
+		listen: vi.fn(),
 		getState: () => 'listening',
 	} as unknown as typeof session;
 	sink = {
@@ -387,6 +388,106 @@ it.each(['tap-to-toggle', 'hold-to-talk'] as const)(
 		}
 	}
 );
+
+it('lets only the device holding the microphone mute it', async () => {
+	coordinator.handleConnected('phone');
+	coordinator.handleConnected('laptop');
+	await coordinator.requestFloor('phone');
+
+	coordinator.handleDeviceMessage('laptop', { type: 'listen', action: 'mute' });
+	expect(session.listen).not.toHaveBeenCalled();
+
+	coordinator.handleDeviceMessage('phone', { type: 'listen', action: 'mute' });
+	expect(session.listen).toHaveBeenCalledWith('mute');
+	expect(coordinator.floorHolder).toBe('phone');
+});
+
+describe('pressing again, and presses that open nothing', () => {
+	beforeEach(() => coordinator.handleConnected('phone'));
+
+	it('starts a second session after the first one ended elsewhere', async () => {
+		let state: VoiceSessionState = 'idle';
+		const startSession = vi.fn(async () => {
+			state = 'listening';
+		});
+		// No `handleEvent` feed: the floor still believes the first tap is held.
+		const sharedFloor = new FloorController({
+			idleTimeoutMs: 0,
+			session: {
+				getState: () => state,
+				startSession,
+				stopSession: async () => {
+					state = 'idle';
+				},
+				interrupt: () => false,
+			},
+		});
+		coordinator.dispose();
+		coordinator = new RemoteSessionCoordinator({
+			session: { ...session, getState: () => state },
+			sink,
+			getDeviceName: (id) => id,
+			acquireFloor: () => sharedFloor,
+		});
+		coordinator.handleConnected('phone');
+
+		await coordinator.requestFloor('phone');
+		state = 'idle';
+		emit({ type: 'listen-stop', reason: 'stopped' });
+		await coordinator.requestFloor('phone');
+
+		expect(startSession).toHaveBeenCalledTimes(2);
+		expect(coordinator.floorHolder).toBe('phone');
+		await sharedFloor.dispose();
+	});
+
+	it('names the device before the press, so its microphone is the first one captured', async () => {
+		const order: string[] = [];
+		vi.mocked(floor.press).mockImplementation(async () => void order.push('press'));
+		coordinator.dispose();
+		coordinator = new RemoteSessionCoordinator({
+			session,
+			sink,
+			getDeviceName: (id) => id,
+			acquireFloor: () => floor,
+			onFloorChange: (holder) => order.push(`holder:${holder}`),
+		});
+		coordinator.handleConnected('phone');
+
+		await coordinator.requestFloor('phone');
+
+		expect(order).toEqual(['holder:phone', 'press']);
+	});
+
+	it.each(['idle', 'error'] as const)(
+		'does not hand over the microphone when the press leaves the session %s',
+		async (state) => {
+			session.getState = () => state;
+			sink.sent.length = 0;
+
+			await coordinator.requestFloor('phone');
+
+			expect(coordinator.floorHolder).toBeNull();
+			expect(sentTo('phone', 'floor-state')).not.toContainEqual(
+				expect.objectContaining({ isSelf: true })
+			);
+		}
+	);
+
+	it('releases the device when the session fails, so its next press counts', async () => {
+		await coordinator.requestFloor('phone');
+		emit({
+			type: 'session-error',
+			code: 'provider-unavailable',
+			message: 'gone',
+			recoverable: true,
+		} as Partial<VoiceEvent> & { type: 'session-error' });
+		expect(coordinator.floorHolder).toBeNull();
+
+		await coordinator.requestFloor('phone');
+		expect(floor.press).toHaveBeenCalledTimes(2);
+	});
+});
 
 describe('event fan-out', () => {
 	it('forwards the session stream to connected devices', () => {

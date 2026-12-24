@@ -31,6 +31,7 @@ import {
 	deviceChannelForMessage,
 	encodeDeviceMessage,
 	type DeviceChannelKind,
+	type DeviceListenAction,
 	type DeviceMessage,
 	type DeviceIdentity,
 } from '../../shared/acappella/device-protocol';
@@ -320,6 +321,11 @@ export class ACappellaReferenceClient {
 
 	releaseFloor(): void {
 		this.send({ type: 'floor', action: 'release' });
+	}
+
+	/** Mute, push-to-talk, or send now, in the session this device is holding. */
+	setListening(action: DeviceListenAction): void {
+		this.send({ type: 'listen', action });
 	}
 
 	/**

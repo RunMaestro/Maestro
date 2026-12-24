@@ -61,8 +61,8 @@ export function createAudioHostController(
 	let playback: TtsPlayback | null = null;
 	let disposed = false;
 
-	/** The device whose microphone is currently feeding the capture pipeline. */
-	let remoteCaptureDeviceId: string | null = null;
+	/** The paired device holding the floor, and the microphone it is sending. */
+	let remoteCapture: { deviceId: string; stream: MediaStream } | null = null;
 	/** The tap that turns the shared playback output into a sendable track. */
 	let outboundDestination: MediaStreamAudioDestinationNode | null = null;
 
@@ -112,6 +112,15 @@ export function createAudioHostController(
 		if (disposed) return;
 		switch (command.kind) {
 			case 'start-capture':
+				// While a device holds the floor, ITS microphone is the one a session
+				// reopens after a pause. Opening this machine's instead would listen to
+				// the wrong room.
+				if (remoteCapture) {
+					void ensureCapture().startWithStream(remoteCapture.stream, {
+						deviceId: remoteCapture.deviceId,
+					});
+					break;
+				}
 				void ensureCapture()
 					.start(command.deviceId)
 					// Labels are readable once a capture has been granted, so this is the
@@ -162,15 +171,15 @@ export function createAudioHostController(
 	 */
 	const peerAudio: PeerAudioBinding = {
 		attachRemoteStream: (stream, deviceId) => {
-			remoteCaptureDeviceId = deviceId;
+			remoteCapture = { deviceId, stream };
 			void ensureCapture().startWithStream(stream, { deviceId });
 		},
 		detachRemoteStream: (deviceId) => {
 			// Only the device that actually holds the capture may close it: a
 			// detach from a device that already lost the floor would shut the
 			// microphone of the one that just took it.
-			if (remoteCaptureDeviceId !== deviceId) return;
-			remoteCaptureDeviceId = null;
+			if (remoteCapture?.deviceId !== deviceId) return;
+			remoteCapture = null;
 			capture?.stop('requested');
 		},
 		getOutboundTrack: () => {

@@ -46,7 +46,11 @@ import {
 	readAndMigrateIceSettings,
 	type IceTransportSettings,
 } from './ice-config';
-import { RemoteSessionCoordinator, type RemoteFloor } from './remote-session';
+import {
+	RemoteSessionCoordinator,
+	type RemoteFloor,
+	type RemoteVoiceSession,
+} from './remote-session';
 import { SignalingService, type SignalingServerMessage } from './signaling';
 
 const LOG_CONTEXT = 'ACappella';
@@ -85,8 +89,13 @@ export interface ACappellaTransportDeps {
 	sendToAudioHost: (command: WebRtcHostCommand) => void;
 	/** The one floor controller, from the hotkey installation. */
 	acquireFloor: (scope: VoiceScope, origin?: VoiceOrigin) => RemoteFloor;
-	/** The live voice session, or null before one has ever been built. */
-	getSession: () => import('./remote-session').RemoteVoiceSession | null;
+	/**
+	 * The voice session, whichever service instance is behind it.
+	 *
+	 * Never an instance itself: this transport is built at boot, before the first
+	 * voice start has built a service, and outlives every one that follows.
+	 */
+	session: RemoteVoiceSession;
 	/** The web server's security token and port, for the QR code and the fingerprint. */
 	getServerToken: () => string | null;
 	getServerPort: () => number | null;
@@ -109,7 +118,7 @@ export class ACappellaTransport {
 	readonly pairing: PairingService;
 	readonly signaling: SignalingService;
 	readonly discovery: DiscoveryService;
-	private readonly remote: RemoteSessionCoordinator | null = null;
+	private readonly remote: RemoteSessionCoordinator;
 	private readonly deps: ACappellaTransportDeps;
 	private readonly quality = new Map<string, PeerQualityStats>();
 	private readonly probes = new Map<string, (result: IceProbeResult) => void>();
@@ -146,29 +155,26 @@ export class ACappellaTransport {
 			},
 			onDeviceOffline: (deviceId, reason) => {
 				this.quality.delete(deviceId);
-				this.remote?.handleDisconnected(deviceId, reason);
+				this.remote.handleDisconnected(deviceId, reason);
 				deps.onDevicesChanged?.();
 			},
 		});
 
-		const session = deps.getSession();
-		if (session) {
-			this.remote = new RemoteSessionCoordinator({
-				session,
-				acquireFloor: (scope, origin) => deps.acquireFloor(scope, origin),
-				sink: {
-					send: (deviceId, message) => this.send({ kind: 'send', deviceId, message }),
-					broadcast: (message) => this.send({ kind: 'broadcast', message }),
-				},
-				getDeviceName: (deviceId) => this.names.get(deviceId) ?? '',
-				onFloorChange: (holder) => {
-					// The audio host gates which remote track reaches the capture
-					// pipeline, so it needs to be told before the next frame arrives.
-					this.send({ kind: 'set-floor-holder', deviceId: holder === 'local' ? null : holder });
-					deps.onDevicesChanged?.();
-				},
-			});
-		}
+		this.remote = new RemoteSessionCoordinator({
+			session: deps.session,
+			acquireFloor: (scope, origin) => deps.acquireFloor(scope, origin),
+			sink: {
+				send: (deviceId, message) => this.send({ kind: 'send', deviceId, message }),
+				broadcast: (message) => this.send({ kind: 'broadcast', message }),
+			},
+			getDeviceName: (deviceId) => this.names.get(deviceId) ?? '',
+			onFloorChange: (holder) => {
+				// The audio host gates which remote track reaches the capture
+				// pipeline, so it needs to be told before the next frame arrives.
+				this.send({ kind: 'set-floor-holder', deviceId: holder === 'local' ? null : holder });
+				deps.onDevicesChanged?.();
+			},
+		});
 
 		this.discovery = new DiscoveryService({
 			getPort: deps.getServerPort,
@@ -184,7 +190,7 @@ export class ACappellaTransport {
 
 	dispose(): void {
 		this.signaling.dispose();
-		this.remote?.dispose();
+		this.remote.dispose();
 		void this.discovery.stop();
 	}
 
@@ -277,7 +283,7 @@ export class ACappellaTransport {
 		return devices.map((device) => ({
 			...device,
 			online: this.signaling.isOnline(device.id),
-			holdsFloor: this.remote?.floorHolder === device.id,
+			holdsFloor: this.remote.floorHolder === device.id,
 			quality: this.quality.get(device.id) ?? null,
 		}));
 	}
@@ -310,7 +316,7 @@ export class ACappellaTransport {
 				this.signaling.deliverIceCandidate(event.deviceId, event.candidate);
 				return;
 			case 'connection-state':
-				this.remote?.handlePeerState(event.deviceId, event.state);
+				this.remote.handlePeerState(event.deviceId, event.state);
 				if (event.state === 'connected') {
 					void this.pairing.noteConnected(
 						event.deviceId,
@@ -346,7 +352,7 @@ export class ACappellaTransport {
 			this.names.set(deviceId, message.identity.name);
 			this.deps.onDevicesChanged?.();
 		}
-		this.remote?.handleDeviceMessage(deviceId, message);
+		this.remote.handleDeviceMessage(deviceId, message);
 	}
 
 	// -- Test Connection ------------------------------------------------------

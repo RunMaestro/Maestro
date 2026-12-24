@@ -27,7 +27,10 @@ import {
 	type AudioHostStatus,
 	type CaptureStopReason,
 } from '../../shared/acappella/audio-host';
+import { logger } from '../utils/logger';
 import type { PcmWorkletFrameMessage } from './pcm-worklet';
+
+const LOG_CONTEXT = 'ACappellaAudioHost';
 
 /**
  * Chromium's libwebrtc audio processing chain. `channelCount: 1` is not just a
@@ -129,6 +132,8 @@ export class MicCapture {
 	private moduleAdded = false;
 	/** True when the live stream came from a peer connection rather than a device. */
 	private externalStream = false;
+	/** Keeps a peer's audio flowing into the graph. See `pumpRemoteStream`. */
+	private remotePump: HTMLAudioElement | null = null;
 	private starting: Promise<boolean> | null = null;
 	private disposed = false;
 	/** The announcement for the live capture, repeated to a later `start()`. */
@@ -200,10 +205,6 @@ export class MicCapture {
 		info: { deviceId?: string; label?: string } = {}
 	): Promise<boolean> {
 		if (this.disposed) return false;
-		// A remote stream displaces a local one rather than mixing: two microphones
-		// summed into one utterance transcribe as neither.
-		if (this.active) this.stop('requested');
-
 		const { onStatus } = this.options;
 		try {
 			await this.ensureWorklet();
@@ -212,13 +213,41 @@ export class MicCapture {
 			return false;
 		}
 		if (this.disposed) return false;
+		if (this.stream === stream) {
+			// Answered rather than reopened, for the reason `start()` gives.
+			if (this.startedStatus) onStatus(this.startedStatus);
+			return true;
+		}
+		// A remote stream displaces a local one rather than mixing: two microphones
+		// summed into one utterance transcribe as neither. After the await, because a
+		// local open that was in flight can land during it.
+		if (this.active) this.stop('requested');
 
 		this.externalStream = true;
+		this.pumpRemoteStream(stream);
 		this.attachStream(stream, {
 			deviceId: info.deviceId ?? '',
 			label: info.label ?? 'Remote device',
 		});
 		return true;
+	}
+
+	/**
+	 * Play a peer's stream into a muted element so WebAudio can hear it.
+	 *
+	 * Chromium only decodes a remote WebRTC track while a media element is
+	 * consuming it. A `MediaStreamAudioSourceNode` on its own runs, delivers a
+	 * frame every 20 ms, and every sample in them is zero.
+	 */
+	private pumpRemoteStream(stream: MediaStream): void {
+		const element = new Audio();
+		element.muted = true;
+		element.srcObject = stream;
+		this.remotePump = element;
+		void element.play()?.catch((error: unknown) => {
+			// Replaced or stopped before it began, which the next attach covers.
+			logger.debug(`Remote audio element did not start: ${errorMessage(error)}`, LOG_CONTEXT);
+		});
 	}
 
 	private async startInternal(deviceId?: string): Promise<boolean> {
@@ -261,6 +290,13 @@ export class MicCapture {
 		if (this.disposed) {
 			stream.getTracks().forEach((track) => track.stop());
 			return false;
+		}
+
+		// A paired device's microphone was attached while this one was opening. The
+		// device holds the floor, so the late local microphone is the one to drop.
+		if (this.active) {
+			stream.getTracks().forEach((track) => track.stop());
+			return true;
 		}
 
 		this.externalStream = false;
@@ -348,6 +384,11 @@ export class MicCapture {
 		this.stream = null;
 		this.startedStatus = null;
 		this.externalStream = false;
+		if (this.remotePump) {
+			this.remotePump.pause();
+			this.remotePump.srcObject = null;
+			this.remotePump = null;
+		}
 
 		if (this.node) {
 			this.node.port.onmessage = null;

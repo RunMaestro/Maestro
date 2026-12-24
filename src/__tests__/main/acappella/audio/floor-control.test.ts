@@ -438,6 +438,21 @@ describe('idle timeout', () => {
 		expect(h.session.stops).toEqual(['timeout']);
 	});
 
+	it('is not kept alive by a level meter in a silent room, but is by speech', async () => {
+		const h = harness({ idleTimeoutMs: 10_000 });
+		await h.floor.press();
+
+		await vi.advanceTimersByTimeAsync(9_000);
+		h.floor.handleEvent(event({ type: 'audio-level', level: 0.3, speech: true }));
+		await vi.advanceTimersByTimeAsync(9_000);
+		expect(h.session.stops).toEqual([]);
+
+		h.floor.handleEvent(event({ type: 'audio-level', level: 0.01, speech: false }));
+		await vi.advanceTimersByTimeAsync(1_000);
+		await h.floor.whenSettled();
+		expect(h.session.stops).toEqual(['timeout']);
+	});
+
 	it('is restarted by a transcript', async () => {
 		const h = harness({ idleTimeoutMs: 10_000 });
 		await h.floor.press();
@@ -466,6 +481,20 @@ describe('idle timeout', () => {
 // ---------------------------------------------------------------------------
 
 describe('session events', () => {
+	it('stays closed when the start fails without throwing, so the next press retries', async () => {
+		const h = harness();
+		const start = vi.spyOn(h.session, 'startSession').mockImplementationOnce(async () => {
+			h.session.state = 'error';
+		});
+
+		await h.floor.press();
+		expect(h.floor.isFloorOpen).toBe(false);
+
+		await h.floor.press();
+		expect(start).toHaveBeenCalledTimes(2);
+		expect(h.floor.isFloorOpen).toBe(true);
+	});
+
 	it('adopts a floor opened by the wake word', () => {
 		const h = harness();
 		h.session.state = 'listening';

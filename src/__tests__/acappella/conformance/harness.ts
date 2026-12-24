@@ -414,6 +414,7 @@ function createFakeSession(): FakeVoiceSession {
 		interrupt: vi.fn(() => true),
 		hardStop: vi.fn(async () => {}),
 		stopSession: vi.fn(async () => {}),
+		listen: vi.fn(),
 		getState: () => 'listening',
 		emit(event: Partial<VoiceEvent> & { type: VoiceEvent['type'] }) {
 			session.seq += 1;
@@ -616,7 +617,7 @@ export async function createConformanceWorld(): Promise<ConformanceWorld> {
 			presses.push({ scope, origin: origin ?? { kind: 'local' } });
 			return floor;
 		},
-		getSession: () => session,
+		session,
 		getServerToken: () => SERVER_TOKEN,
 		getServerPort: () => SERVER_PORT,
 		getAppVersion: () => DESKTOP_APP_VERSION,

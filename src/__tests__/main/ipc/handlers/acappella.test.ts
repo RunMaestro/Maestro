@@ -60,6 +60,7 @@ vi.mock('../../../../main/acappella/audio-host-window', async (importOriginal) =
 		closeAcappellaAudioHostWindow: vi.fn(),
 		getAcappellaAudioHostWindow: vi.fn(() => audioHost),
 		isAcappellaAudioHostContents: vi.fn(() => audioHost.isHostContents),
+		whenAcappellaAudioHostReady: vi.fn((action: () => void) => action()),
 	};
 });
 vi.mock('../../../../main/acappella/permissions/mic-permission', async (importOriginal) => {
@@ -1762,13 +1763,19 @@ describe('A Cappella IPC handlers - audio host transport', () => {
 		await disposeVoiceSessionService();
 		resetACappellaHandlerState();
 		register();
+		const hostWindow = await import('../../../../main/acappella/audio-host-window');
+		vi.mocked(hostWindow.getAcappellaAudioHostWindow).mockReturnValue(null);
 
-		await handlerFor('acappella:start-session')({});
-		pushStatus({ kind: 'ready' });
+		try {
+			await handlerFor('acappella:start-session')({});
+			pushStatus({ kind: 'ready' });
 
-		// A session with no audio host is text-in, which is exactly what the mock
-		// tier promises; it must not reach for a device that is not there.
-		expect(audioCommands()).toEqual([]);
+			// A session with no audio host is text-in, which is exactly what the mock
+			// tier promises; it must not reach for a device that is not there.
+			expect(audioCommands()).toEqual([]);
+		} finally {
+			vi.mocked(hostWindow.getAcappellaAudioHostWindow).mockImplementation(() => audioHost);
+		}
 	});
 
 	// -- Wake phrase enrollment: recording a phrase with no session behind it ---
@@ -2262,12 +2269,13 @@ describe('A Cappella IPC handlers - resetACappellaHandlerState order', () => {
 			.mockImplementation(async () => {
 				order.push('wakeEnrollment.dispose');
 			});
-		const origSetClear = Set.prototype.clear;
-		const setClearSpy = vi.spyOn(Set.prototype, 'clear').mockImplementation(function (
-			this: Set<unknown>
-		) {
+		// Spy on the wake-test tap set itself. Spying on `Set.prototype.clear` also
+		// counts every other set the transport clears on teardown.
+		const { sharedState } = await import('../../../../main/ipc/handlers/acappella/state');
+		const origWakeTapsClear = sharedState.wakeTestTaps.clear.bind(sharedState.wakeTestTaps);
+		const setClearSpy = vi.spyOn(sharedState.wakeTestTaps, 'clear').mockImplementation(() => {
 			order.push('wakeTestTaps.clear');
-			return origSetClear.call(this);
+			origWakeTapsClear();
 		});
 		const origDictation = dictation.unregister.getMockImplementation();
 		const origNotices = notices.unregister.getMockImplementation();

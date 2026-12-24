@@ -55,7 +55,7 @@ function createFakeClient() {
 		connect: vi.fn(() => setState({ phase: 'authenticating' })),
 		disconnect: vi.fn(() => setState({ phase: 'terminal', ready: false })),
 		pressFloor: vi.fn<(scope?: VoiceScope) => void>(),
-		releaseFloor: vi.fn(),
+		setListening: vi.fn(),
 		requestBargeIn: vi.fn(),
 		requestStop: vi.fn(),
 		reportAudioLevel: vi.fn(),
@@ -234,6 +234,29 @@ describe('the session as the renderer sees it', () => {
 		await started;
 		await voice.stop();
 		expect(fake.fake.requestStop).toHaveBeenCalledTimes(1);
+	});
+
+	it('mutes, reopens and sends without ending the session', async () => {
+		const voice = create();
+		const started = voice.start();
+		await connectAndGrantFloor();
+		await started;
+
+		expect(await voice.setListening({ listening: false })).toBe(true);
+		expect(await voice.setListening({ listening: true })).toBe(true);
+		await voice.setListening({ listening: true, hold: true });
+		await voice.setListening({ listening: false, send: true });
+		await voice.endUtterance();
+
+		expect(fake.fake.setListening.mock.calls.flat()).toEqual([
+			'mute',
+			'open',
+			'hold',
+			'release',
+			'send-now',
+		]);
+		// Reopening is not a second press: that would be a second session.
+		expect(fake.fake.pressFloor).toHaveBeenCalledTimes(1);
 	});
 
 	it('makes sure the reply plays as the microphone opens and as a reply starts (iPad Safari)', async () => {

@@ -13,7 +13,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { render } from '@testing-library/react';
 
-import { createFakeAudioContext } from '../../helpers/mockWebAudio';
+import {
+	createFakeAudioContext,
+	installAudioWorkletNodeMock,
+	installMediaDevicesMock,
+} from '../../helpers/mockWebAudio';
 import type {
 	AudioHostCommand,
 	AudioHostStatus,
@@ -230,6 +234,51 @@ describe('createAudioHostController', () => {
 		// voice at the configured volume rather than a second rendering of it.
 		await vi.waitFor(() => expect(peer.addedTracks).toHaveLength(1));
 		controller.dispose();
+	});
+
+	it("reopens the device's microphone, not this computer's, while the device holds the floor", async () => {
+		const media = installMediaDevicesMock();
+		const worklet = installAudioWorkletNodeMock();
+		vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+		vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+		const harness = createHarness();
+		const peer = createFakePeerConnection();
+		const controller = createAudioHostController({
+			bridge: harness.bridge,
+			createContext: () => createFakeAudioContext() as unknown as AudioContext,
+			createPeerConnection: () => peer as unknown as RTCPeerConnection,
+		});
+		try {
+			harness.sendWebRtc({
+				kind: 'accept-offer',
+				deviceId: 'ipad',
+				offer: { type: 'offer', sdp: 'v=0\r\na=rtpmap:111 opus/48000/2' },
+				iceServers: [],
+				audio: DEFAULT_REMOTE_AUDIO_CONFIG,
+			});
+			harness.sendWebRtc({ kind: 'set-floor-holder', deviceId: 'ipad' });
+			const stream = { getAudioTracks: () => [], getTracks: () => [] } as unknown as MediaStream;
+			(peer.ontrack as unknown as (event: unknown) => void)({ streams: [stream], track: {} });
+
+			// What a session sends when it starts, and again when it is unmuted.
+			harness.send({ kind: 'stop-capture' });
+			harness.send({ kind: 'start-capture' });
+
+			await vi.waitFor(() =>
+				expect(harness.statuses).toContainEqual(
+					expect.objectContaining({
+						kind: 'capture-start',
+						device: expect.objectContaining({ deviceId: 'ipad' }),
+					})
+				)
+			);
+			expect(media.getUserMedia).not.toHaveBeenCalled();
+		} finally {
+			controller.dispose();
+			media.restore();
+			worklet.restore();
+			vi.restoreAllMocks();
+		}
 	});
 
 	it('ignores peer commands that arrive after dispose', () => {

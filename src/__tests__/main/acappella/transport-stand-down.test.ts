@@ -27,6 +27,8 @@ import * as path from 'path';
 
 import { PairingService } from '../../../main/acappella/pairing/pairing-service';
 import { ACappellaTransport } from '../../../main/acappella/transport';
+import type { RemoteFloor } from '../../../main/acappella/transport/remote-session';
+import type { VoiceSessionState } from '../../../shared/acappella/session-state';
 import type { WebRtcHostCommand } from '../../../shared/acappella/webrtc-host';
 
 vi.mock('../../../main/utils/logger', () => ({
@@ -37,6 +39,9 @@ let dir: string;
 let settings: Record<string, unknown>;
 let hostCommands: WebRtcHostCommand[];
 let transport: ACappellaTransport;
+/** What the live session says. `idle` is also what "never built yet" reads as. */
+let sessionState: VoiceSessionState;
+let press: ReturnType<typeof vi.fn>;
 
 function createTransport(): ACappellaTransport {
 	return new ACappellaTransport({
@@ -45,10 +50,21 @@ function createTransport(): ACappellaTransport {
 		},
 		userDataPath: dir,
 		sendToAudioHost: (command) => hostCommands.push(command),
-		acquireFloor: () => {
-			throw new Error('no floor in this test');
+		acquireFloor: () =>
+			({
+				press,
+				release: async () => {},
+				close: async () => {},
+				isFloorOpen: false,
+			}) as unknown as RemoteFloor,
+		session: {
+			subscribe: () => () => {},
+			interrupt: () => false,
+			hardStop: async () => {},
+			stopSession: async () => {},
+			listen: () => {},
+			getState: () => sessionState,
 		},
-		getSession: () => null,
 		getServerToken: () => 'server-token',
 		getServerPort: () => 4123,
 		getAppVersion: () => '0.0.0-test',
@@ -60,6 +76,10 @@ beforeEach(async () => {
 	dir = await fs.mkdtemp(path.join(os.tmpdir(), 'acappella-transport-'));
 	settings = { encoreFeatures: { aCappella: true } };
 	hostCommands = [];
+	sessionState = 'idle';
+	press = vi.fn(async () => {
+		sessionState = 'listening';
+	});
 	transport = createTransport();
 });
 
@@ -82,6 +102,30 @@ describe('ACappellaTransport.featureEnabled', () => {
 	it('is false when no flags have ever been written', () => {
 		settings = {};
 		expect(transport.featureEnabled()).toBe(false);
+	});
+});
+
+describe('a device pressing talk', () => {
+	// The transport is built at boot, before any voice session exists. It used to
+	// look for one there, find none, and drop every press for the life of the app.
+	it('opens the floor when no session had started before it connected', async () => {
+		transport.handleHostEvent({ kind: 'connection-state', deviceId: 'ipad', state: 'connected' });
+		transport.handleHostEvent({
+			kind: 'message',
+			deviceId: 'ipad',
+			message: { type: 'floor', action: 'press' },
+		});
+
+		await vi.waitFor(
+			() =>
+				expect(hostCommands).toContainEqual({
+					kind: 'send',
+					deviceId: 'ipad',
+					message: { type: 'floor-state', holder: 'ipad', isSelf: true },
+				}),
+			{ interval: 5 }
+		);
+		expect(press).toHaveBeenCalledWith('remote-device');
 	});
 });
 
