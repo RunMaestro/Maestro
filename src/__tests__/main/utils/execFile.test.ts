@@ -6,7 +6,9 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import path from 'path';
 import type { ExecResult } from '../../../main/utils/execFile';
+import { createScratchDir } from '../../shared/maestro-lib/run/fakeAgent';
 
 // Create mock function
 const mockExecFile = vi.fn();
@@ -252,6 +254,27 @@ describe('execFile.ts', () => {
 				// kill(pid, 0) throws ESRCH once the process is gone.
 				expect(() => process.kill(grandchildPid, 0)).toThrow();
 			});
+		});
+
+		it('cancel() signals nothing when the process failed to start', async () => {
+			const { execFileStreaming } = await import('../../../main/utils/execFile');
+			const { ChildProcess } = await import('child_process');
+			const scratch = createScratchDir('maestro-failed-start');
+			// Stubbed: Node would signal this test run's own process group.
+			const kill = vi.spyOn(ChildProcess.prototype, 'kill').mockReturnValue(true);
+			try {
+				const handle = execFileStreaming(NODE, ['-e', '0'], {
+					cwd: path.join(scratch.dir, 'no-such-folder'),
+					onChunk: () => {},
+				});
+				handle.cancel();
+
+				expect((await handle.result).exitCode).toBe('ENOENT');
+				expect(kill).not.toHaveBeenCalled();
+			} finally {
+				kill.mockRestore();
+				scratch.cleanup();
+			}
 		});
 
 		it('resolves with the spawn error code when the binary is missing', async () => {

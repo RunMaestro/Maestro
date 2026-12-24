@@ -846,6 +846,31 @@ describe('stopping a turn', () => {
 		expect(exit.interrupted).toBe(true);
 	});
 
+	posixIt('a turn cancelled before its process failed to start signals nothing', async () => {
+		// Stubbed: Node would signal this test run's own process group.
+		const kill = vi.spyOn(childProcess.ChildProcess.prototype, 'kill').mockReturnValue(true);
+		const controller = new AbortController();
+		controller.abort();
+		try {
+			const turn = startTurn(
+				{
+					command: process.execPath,
+					args: ['-e', '0'],
+					cwd: path.join(scratch.dir, 'no-such-folder'),
+				},
+				{},
+				{ ...OPTIONS, signal: controller.signal }
+			);
+			const exit = await turn.done;
+
+			expect(kill).not.toHaveBeenCalled();
+			expect(exit.interrupted).toBe(true);
+			expect(exit.spawnError).toMatchObject({ code: 'ENOENT' });
+		} finally {
+			kill.mockRestore();
+		}
+	});
+
 	it('a turn that finished on its own is not marked interrupted by a late abort', async () => {
 		const controller = new AbortController();
 		const turn = startTurn(
