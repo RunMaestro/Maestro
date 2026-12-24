@@ -240,8 +240,11 @@ export function validatePipelines(pipelines: CuePipeline[]): string[] {
 				// `cue-config-validator.ts` accepts an empty prompt there. Any
 				// agent fed by a `cue schedule --notify` task has such an edge,
 				// and demanding a prompt for it reported a permanent phantom
-				// error that blocked Save for EVERY pipeline in the editor.
-				const allEdgesHavePrompts = triggerEdges.every((e) => e.notify || e.prompt?.trim());
+				// error that blocked Save for EVERY pipeline in the editor. An
+				// Auto Run edge carries its documents instead, the same way.
+				const allEdgesHavePrompts = triggerEdges.every(
+					(e) => e.notify || e.autoRun || e.prompt?.trim()
+				);
 				if (!hasNodePrompt && !allEdgesHavePrompts) {
 					const name = agentData.sessionName;
 					errors.push(`"${pipeline.name}": agent "${name}" is missing a prompt`);

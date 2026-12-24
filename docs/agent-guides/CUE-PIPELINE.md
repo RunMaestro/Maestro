@@ -540,6 +540,10 @@ Three invariants the implementation depends on:
   empty canvas - pipelines can be renamed or deleted between the click and the
   render. Any manual selection clears the scope: the user navigated elsewhere.
 
+#### Fields the graph does not show
+
+A save rewrites the whole cue.yaml from the graph. Whatever the graph does not show rides along: per-subscription fields (`enabled: false`, limits, debounce) on `PipelineEdge.carried`, an Auto Run payload on `PipelineEdge.autoRun`, and everything outside `subscriptions` through `readRootFieldsFromYaml()`. A new `CueSubscription` field must be placed in `src/shared/cue/editor-carried-fields.ts`; the type check fails until it is.
+
 #### Visual node identity round-trip (`target_node_key` / `fan_out_node_keys`)
 
 Every agent and command node dropped onto the canvas gets a stable
@@ -712,6 +716,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Editing one Cue subscription in place:** `patchSubscriptionInYaml()`, `setSubscriptionTurnSettings()`, `findSubscriptionsByName()` in `src/main/cue/cue-subscription-edit.ts`; `applyCueTurnSettingsPatch()` in `src/shared/cue/turn-settings.ts`
 - **The allowed range of a Cue setting or subscription field:** `CUE_TIMEOUT_MINUTES_BOUNDS`, `CUE_QUEUE_SIZE_BOUNDS`, `CUE_MAX_CONCURRENT_BOUNDS`, `CUE_CHAIN_DEPTH_BOUNDS`, `CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS`, `CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS` and siblings in `src/shared/cue/policy-registry.ts`
 - **Whether two subscriptions are the same visual trigger:** `triggerGroupKey(sub)` in `src/shared/cue/trigger-group-key.ts`
+- **Which subscription fields the pipeline editor carries through a save:** `carriedFieldsOf(sub)` in `src/shared/cue/editor-carried-fields.ts`
 - **How big a pipeline is on the canvas:** `pipelineCardBounds()`, `nodeFootprintWidth()`, `estimateNodeWidth()` in `src/renderer/components/CuePipelineEditor/utils/nodeFootprint.ts`
 - **Which pipelines belong to an agent:** `pipelinesForSession()`, `pipelineInvolvesSession()`, `pipelineNamesDeclaredBySession()` in `src/renderer/components/CuePipelineEditor/utils/pipelineMembership.ts`
 - **Where a pipeline is drawn (its one home agent):** `resolvePipelineHomes()` in `src/renderer/components/CuePipelineEditor/utils/pipelineMembership.ts`, over `resolvePipelineOwners()` in `src/shared/cue/pipeline-suspension.ts`; cluster box geometry `agentClusterBounds()` in `nodeFootprint.ts`

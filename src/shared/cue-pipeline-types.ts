@@ -7,14 +7,17 @@
  */
 
 import type {
+	CueAutoRunConfig,
 	CueCommand,
 	CueCommandMode,
 	CueEventType,
+	CueGitHubState,
 	CueNotifyConfig,
 	CuePermissionMode,
 	CueGraphSession as SharedCueGraphSession,
 } from './cue';
 export type { CueCommand, CueCommandMode, CueEventType, CueNotifyConfig } from './cue';
+import type { CueCarriedFields } from './cue/editor-carried-fields';
 import type { EffortLevel, ModelTier } from './modelTiers';
 
 /** Cue brand color - single source of truth for all Cue UI */
@@ -75,6 +78,8 @@ export interface TriggerNodeData {
 		repo?: string;
 		poll_minutes?: number;
 		filter?: Record<string, string | number | boolean>;
+		/** GitHub item state. See `CueSubscription.gh_state`. Round-tripped, not editable. */
+		gh_state?: CueGitHubState;
 		/** `github.label` only: pull requests, issues, or both. See
 		 *  `CueSubscription.gh_label_target`. */
 		gh_label_target?: 'pr' | 'issue' | 'both';
@@ -178,6 +183,11 @@ export interface CommandNodeData {
 	cliMessage?: string;
 	/** Send into a fresh AI tab when using `mode === 'cli'`. */
 	cliNewTab?: boolean;
+	/** AI tab of the target to send into. Round-tripped, not editable. See
+	 *  `CueCommandCliCall.tab`. */
+	cliTab?: string;
+	/** `CueCommand.shell_arg_mode`. Round-tripped, not editable. */
+	shellArgMode?: Extract<CueCommand, { mode: 'shell' }>['shell_arg_mode'];
 	/** Owning session that provides cwd/project root + agent_id binding. */
 	owningSessionId: string;
 	/** Cached owning session name for display. */
@@ -222,7 +232,12 @@ export interface PipelineNode {
 /** Convert a CommandNodeData to the wire-format CueCommand object. */
 export function commandNodeDataToCueCommand(data: CommandNodeData): CueCommand | undefined {
 	if (data.mode === 'shell') {
-		return data.shell ? { mode: 'shell', shell: data.shell } : undefined;
+		if (!data.shell) return undefined;
+		return {
+			mode: 'shell',
+			shell: data.shell,
+			...(data.shellArgMode ? { shell_arg_mode: data.shellArgMode } : {}),
+		};
 	}
 	if (data.cliTarget) {
 		return {
@@ -232,6 +247,8 @@ export function commandNodeDataToCueCommand(data: CommandNodeData): CueCommand |
 				target: data.cliTarget,
 				message: data.cliMessage || undefined,
 				...(data.cliNewTab !== undefined ? { new_tab: data.cliNewTab } : {}),
+				// The two exclude each other, and a new tab is the newer choice.
+				...(data.cliTab && !data.cliNewTab ? { tab: data.cliTab } : {}),
 			},
 		};
 	}
@@ -243,10 +260,21 @@ export function cueCommandToCommandNodeFields(
 	cmd: CueCommand
 ): Pick<
 	CommandNodeData,
-	'mode' | 'shell' | 'cliCommand' | 'cliTarget' | 'cliMessage' | 'cliNewTab'
+	| 'mode'
+	| 'shell'
+	| 'shellArgMode'
+	| 'cliCommand'
+	| 'cliTarget'
+	| 'cliMessage'
+	| 'cliNewTab'
+	| 'cliTab'
 > {
 	if (cmd.mode === 'shell') {
-		return { mode: 'shell', shell: cmd.shell };
+		return {
+			mode: 'shell',
+			shell: cmd.shell,
+			...(cmd.shell_arg_mode ? { shellArgMode: cmd.shell_arg_mode } : {}),
+		};
 	}
 	return {
 		mode: 'cli',
@@ -254,6 +282,7 @@ export function cueCommandToCommandNodeFields(
 		cliTarget: cmd.cli.target,
 		cliMessage: cmd.cli.message,
 		...(cmd.cli.new_tab !== undefined ? { cliNewTab: cmd.cli.new_tab } : {}),
+		...(cmd.cli.tab ? { cliTab: cmd.cli.tab } : {}),
 	};
 }
 
@@ -274,6 +303,13 @@ export interface PipelineEdge {
 	 *  prompt edge and a notify edge - exactly the pair that
 	 *  `maestro-cli cue schedule --prompt --notify` writes. */
 	notify?: CueNotifyConfig;
+	/** Auto Run payload when this edge represents an `action: autorun`
+	 *  subscription. Exclusive with `prompt` and `notify`, and on the edge for
+	 *  the same reason `notify` is. Round-tripped, not editable. */
+	autoRun?: CueAutoRunConfig;
+	/** What the loaded subscription says that the graph does not show, `enabled:
+	 *  false` included. Written back on save. */
+	carried?: CueCarriedFields;
 	/** YAML subscription name this edge serializes to. Preserved across saves
 	 *  for the same reason `TriggerNodeData.subscriptionName` is: sub names are
 	 *  stable identities that `source_sub`, the layout store, and the Scheduled
