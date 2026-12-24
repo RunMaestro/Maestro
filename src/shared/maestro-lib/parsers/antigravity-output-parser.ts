@@ -140,6 +140,12 @@ function isAntigravityStreamMessage(data: unknown): data is AntigravityStreamMes
 const COMMAND_STATUS =
 	/^\s*(?:Duration: [^\n]*\n\s*)?((?:The command|Command) exited with code (-?\d+)\.)/;
 
+/**
+ * The status line at the top of a STREAMED result. Only agy 1.6 puts one there; before, the
+ * stream held just what the command printed, so the older wording is the command's own text.
+ */
+const STREAMED_COMMAND_STATUS = /^\s*(?:Duration: [^\n]*\n\s*)?Command exited with code -?\d+\./;
+
 /** The label between the status line and what the command printed. */
 const COMMAND_OUTPUT_LABEL = /^\s*\n(Output|Stdout|Command output):\n/;
 
@@ -159,10 +165,6 @@ export function commandExitCode(toolName: string | undefined, result: string): n
 export function storedResultSummary(result: string): string {
 	// CRLF separators would miss the LF-only patterns below and fall through to the status line.
 	result = result.replace(/\r\n/g, '\n');
-	const diffs = [...result.matchAll(/\[diff_block_start\]\n?([\s\S]*?)\n?\[diff_block_end\]/g)].map(
-		(match) => match[1].trimEnd()
-	);
-	if (diffs.length > 0) return cleanToolOutputText(diffs.join('\n'));
 	// run_command: the status line, then "Output:\n<out>", "Stdout:\n<out>\nStderr:\n<err>", or
 	// (agy 1.6) "Command output:\n<both streams>". Anchored to the status line so a file that
 	// contains "Output:" is not mistaken for it.
@@ -179,6 +181,11 @@ export function storedResultSummary(result: string): string {
 		const body = streams.map((part) => part?.trim()).filter(Boolean);
 		return cleanToolOutputText(body.length > 0 ? body.join('\n') : status[1]);
 	}
+	// An edit. Looked for only after the status line, because a command can print these markers.
+	const diffs = [...result.matchAll(/\[diff_block_start\]\n?([\s\S]*?)\n?\[diff_block_end\]/g)].map(
+		(match) => match[1].trimEnd()
+	);
+	if (diffs.length > 0) return cleanToolOutputText(diffs.join('\n'));
 	return cleanToolOutputText(result.split('\n').find((line) => line.trim()) ?? '');
 }
 
@@ -321,7 +328,9 @@ export class AntigravityOutputParser extends BaseOutputParser {
 					: '';
 			const calledTool = toolInfo?.name || step.tool_name;
 			const streamed = typeof toolInfo?.output === 'string' ? toolInfo.output : '';
-			const streamedExitCode = commandExitCode(calledTool, streamed);
+			const streamedExitCode = STREAMED_COMMAND_STATUS.test(streamed)
+				? commandExitCode(calledTool, streamed)
+				: undefined;
 			const exitCode =
 				status === 'running'
 					? undefined

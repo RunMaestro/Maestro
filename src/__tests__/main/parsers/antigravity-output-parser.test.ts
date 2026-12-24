@@ -1,5 +1,8 @@
 import { describe, it, expect, beforeAll } from 'vitest';
-import { AntigravityOutputParser } from '../../../shared/maestro-lib/parsers/antigravity-output-parser';
+import {
+	AntigravityOutputParser,
+	storedResultSummary,
+} from '../../../shared/maestro-lib/parsers/antigravity-output-parser';
 import { MAX_PERSISTED_TOOL_OUTPUT_CHARS } from '../../../shared/toolOutput';
 import { initializeOutputParsers } from '../../../main/parsers';
 import { classifyRetryableError } from '../../../shared/retryClassification';
@@ -903,6 +906,33 @@ describe('AntigravityOutputParser with the conversation store', () => {
 			output: 'out\nerr',
 			exitCode: 3,
 		});
+	});
+
+	// Before 1.6 the stream was the command's own text, so a printed status line is not one.
+	it('does not read a status line that a command printed', () => {
+		const printed = 'The command exited with code 1.\nOutput:\nfrom a saved log\n';
+		const { parser } = parserWith({ results: {} });
+
+		const done = parser.parseJsonObject(
+			step({
+				step_index: 2,
+				state: 'DONE',
+				step_type: 'tool',
+				tool_name: 'run_command',
+				tool_info: { name: 'run_command', parameters: {}, output: printed },
+			})
+		);
+
+		expect(done?.toolState).toMatchObject({ status: 'completed', output: printed.trim() });
+		expect(done?.toolState).not.toHaveProperty('exitCode', 1);
+	});
+
+	it('keeps all of what a command printed when it contains edit markers', () => {
+		expect(
+			storedResultSummary(
+				'Command exited with code 1.\n\nCommand output:\nbefore\n[diff_block_start]\n+x\n[diff_block_end]\nafter\n'
+			)
+		).toBe('before\n[diff_block_start]\n+x\n[diff_block_end]\nafter');
 	});
 
 	it("keeps the stream's own output, cleaned of CRLF, for a successful command", () => {
