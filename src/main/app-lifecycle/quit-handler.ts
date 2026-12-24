@@ -1097,6 +1097,20 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 			}
 		}
 
+		// End the Federation ssh forwards. The Federation stop is asynchronous and this process
+		// exits before it finishes, which left one `ssh -N` per host running after every quit. The
+		// signal is sent before the first await, so there is nothing to wait for.
+		const sshForwardMod = getLoadedModule<
+			typeof import('../../shared/maestro-lib/client/ssh-forward')
+		>('../../shared/maestro-lib/client/ssh-forward');
+		if (sshForwardMod) {
+			void sshForwardMod.disposeSshForwardManager().catch((error: unknown) => {
+				logger.warn('A Federation ssh forward may still be running', 'Shutdown', {
+					error: String(error),
+				});
+			});
+		}
+
 		// Flush every open starred tab's transcript to Maestro's own mirror. Done
 		// synchronously (not fire-and-forget) because the process is SIGKILLed
 		// shortly after cleanup - async copies could be cut off. Each copy is

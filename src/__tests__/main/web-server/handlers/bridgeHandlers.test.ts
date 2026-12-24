@@ -14,6 +14,7 @@
  * `electron` module so the test doesn't need a real Electron runtime.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { AGENT_ENV_CHANNEL } from '../../../../shared/maestro-lib/client/bridge-frames';
 import fsp from 'node:fs/promises';
 import { ipcRenderer } from 'electron';
 
@@ -626,7 +627,11 @@ describe('broadcastBridgeEvent', () => {
 
 			expect(legacyBrowser.socket.send).toHaveBeenCalledOnce();
 			expect(sparseBrowser.socket.send).toHaveBeenCalledOnce();
-			expect(cli.socket.send).toHaveBeenCalledOnce();
+			// A conductor gets the env report as a second frame, which no browser is sent.
+			expect(cli.socket.send).toHaveBeenCalledTimes(2);
+			const frames = (client: typeof cli) =>
+				vi.mocked(client.socket.send).mock.calls.map(([frame]) => JSON.parse(String(frame)));
+			expect(frames(cli).map((frame) => frame.channel)).toEqual([channel, AGENT_ENV_CHANNEL]);
 			const epoch = service.bridgeEpoch;
 			for (const { client, args, replay } of [
 				{
@@ -645,9 +650,9 @@ describe('broadcastBridgeEvent', () => {
 					replay: service.resumeBridgeClient(epoch, 0, undefined, true),
 				},
 			]) {
-				const frame = lastSend(client);
-				expect(frame).toMatchObject({ channel, args });
-				expect(replay?.map((message) => JSON.parse(message))).toEqual([frame]);
+				const sent = frames(client);
+				expect(sent[0]).toMatchObject({ channel, args });
+				expect(replay?.map((message) => JSON.parse(message))).toEqual(sent);
 			}
 		} finally {
 			uninstallWebContentsBridgeHook();

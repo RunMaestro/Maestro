@@ -24,6 +24,10 @@ vi.mock('../../../../main/web-server/callbacks/remoteRequest', () => ({
 vi.mock('../../../../main/utils/safe-send', () => ({
 	isWebContentsAvailable: (win: unknown) => Boolean(win),
 }));
+// Moving a Claude agent asks its remote for maestro-p over ssh.
+vi.mock('../../../../main/agents/probeRemoteMaestroP', () => ({
+	ensureRemoteMaestroPProbed: vi.fn(async () => false),
+}));
 vi.mock('../../../../main/utils/agent-busy', () => ({
 	isAgentBusy: () => false,
 }));
@@ -86,7 +90,9 @@ const call = (channel: string, ...args: unknown[]) => ipc.invoke(channel, ...arg
 
 function fakeService() {
 	const importAgent = vi.fn(async () => ({ ok: true, value: { agentId: 'host-1', queued: 0 } }));
+	const updateAgent = vi.fn(async () => ({ ok: true, value: {} }));
 	return {
+		updateAgent,
 		peers: vi.fn(() => [{ peerId: 'a', connection: 'connected', agentCount: 2 }]),
 		snapshot: vi.fn(() => ({ peers: [{ peerId: 'a' }] })),
 		transcript: vi.fn(async () => [{ id: 'e1' }]),
@@ -98,7 +104,7 @@ function fakeService() {
 		importAgent,
 		hostClient: vi.fn(() => ({
 			peer: 'build-box',
-			client: { agents: { import: importAgent, remove: vi.fn() } },
+			client: { agents: { import: importAgent, update: updateAgent, remove: vi.fn() } },
 		})),
 	};
 }
@@ -406,6 +412,11 @@ describe('federation IPC handlers', () => {
 			const answer = await call('federation:lift', 'agent-1', { withEnv: 'yes' });
 			expect(answer).toMatchObject({ ok: true, result: { target: 'build-box:host-1' } });
 			expect(service.importAgent).toHaveBeenCalledTimes(1);
+			// The host must run the token source this agent used over SSH, not its own default.
+			expect(service.updateAgent).toHaveBeenCalledExactlyOnceWith(
+				'host-1',
+				expect.objectContaining({ enableMaestroP: false, maestroPMode: 'dynamic' })
+			);
 			expect(requestFromRenderer).toHaveBeenCalledWith(
 				mainWindow,
 				'remote:updateSessionConfig',

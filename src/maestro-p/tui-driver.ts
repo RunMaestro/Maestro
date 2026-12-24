@@ -2002,8 +2002,8 @@ export class TuiDriver extends EventEmitter {
 	 * Once output pauses, look for a permission prompt to refuse. Only on a turn
 	 * that keeps its own `--permission-mode`, only once the turn has started (the
 	 * startup dialogs have their own rules), and only while the newest output
-	 * shows a prompt's amendment hint, so a turn with no prompt never replays the
-	 * screen for it.
+	 * holds some of a prompt's text, so a turn with no prompt does not replay the
+	 * screen for each frame.
 	 */
 	private schedulePermissionCheck(): void {
 		if (!this.options.refusePermissionPrompts || !this.turnStarted || this.shuttingDown) return;

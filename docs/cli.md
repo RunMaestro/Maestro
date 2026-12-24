@@ -652,7 +652,7 @@ Error codes: `AGENT_NOT_FOUND`, `NO_IMAGES`, `IMAGE_NOT_FOUND`, `AMBIGUOUS_IMAGE
 
 ### Timeline and User Journey
 
-`timeline` shows what happened around an agent in one list, oldest first: agent turns from [History](./history), your actions in Maestro from the [User Journey](./history#user-journey), and git commits. It shows only the newest events, and ends with the commands that read more. Both verbs read from disk, so they work while the desktop app is closed.
+`timeline` shows what happened around an agent in one list, oldest first: agent turns from [History](./history), your actions in Maestro from the [User Journey](./history#user-journey), and git commits. It shows only the newest events, and ends with the commands that read more. Both verbs read from disk, so they work while the desktop app is closed. For a hosted agent named with `--agent`, the turns its host recorded are read from the host; if the host cannot be reached, a note says so and the rest still prints.
 
 ```bash
 # The last day for one agent (default: --since 1d, newest 30 events)

@@ -751,6 +751,7 @@ describe('runReturnFromHost', () => {
 					tabId: 'tab-1',
 					type: 'message',
 					text: 'next',
+					originHost: 'laptop.local',
 				},
 				{
 					id: 'q2',
