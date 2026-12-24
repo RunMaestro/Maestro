@@ -9,6 +9,8 @@ import React from 'react';
 import { ArrowRight, MessageCircle, FileText, Trash2 } from 'lucide-react';
 import type { Theme } from '../../../types';
 import type { PipelineEdge, EdgeMode, PipelineNode } from '../../../../shared/cue-pipeline-types';
+import { MiniBadge } from '../../ui/MiniBadge';
+import { edgeStateLabels } from '../utils/edgeState';
 import { BottomConfigPanel } from './BottomConfigPanel';
 
 interface EdgeConfigPanelProps {
@@ -87,6 +89,16 @@ function EdgeConfigPanelInner({
 						<span style={{ margin: '0 4px', color: theme.colors.textDim }}>&rarr;</span>
 						{getNodeLabel(targetNode)}
 					</span>
+					{edgeStateLabels(selectedEdge).map(({ kind, label, title }) => (
+						<MiniBadge
+							key={kind}
+							label={label}
+							title={title}
+							theme={theme}
+							color={kind === 'paused' ? theme.colors.warning : pipelineColor}
+							testId={`cue-edge-${kind}`}
+						/>
+					))}
 				</>
 			}
 			headerActions={
