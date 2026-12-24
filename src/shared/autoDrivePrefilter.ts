@@ -1,108 +1,116 @@
 /**
  * Whether a finished turn is worth Auto Drive's model.
  *
- * Auto Drive's question is not "does the reply ask something": its instructions
- * are free text, and it also answers a turn that stopped with work left ("The
- * upload timed out. The first two files are there."). No pattern set can promise
- * to catch every such reply, and a missed one stalls the agent while the user is
- * away, with nothing on screen. So this filter does not look for turns to
- * answer. It looks for turns that are plainly OVER, and skips only those:
+ * Most turns end with a report and nothing to answer, and a model that reads
+ * them all costs seconds of GPU each. So a reply needs a REASON to be read:
  *
- * - `waiting`:  a question, a choice, a failure or unfinished work. Read it.
- * - `unclear`:  neither. Read it. This is where a phrasing nobody listed lands,
- *   and a reply in another language.
- * - `standing`: the instructions act on finished work too ("when you are done,
- *   run the tests"), so no reply can be skipped.
- * - `finished`: the reply reports finished work and nothing in it waits. Skip.
+ * - `asking`:   its opening or closing wants something from the user, and the
+ *   instructions may cover it.
+ * - `named`:    it holds something the instructions act on without a question
+ *   ("when you open a pull request, ...").
+ * - `standing`: the instructions act on finished work in general ("when you are
+ *   done, run the tests"), so no reply can be skipped.
+ * - `unread`:   these English patterns cannot read the reply.
  *
- * An agent's own filter (`autoDriveFilter.ts`), written by a model from its
- * instructions, adds one class and takes one away:
+ * and the rest is skipped:
  *
- * - `named`: the reply holds something these instructions are about. Read it.
- * - `standing` is a guess, from a word list, that the instructions act on
- *   finished work. The filter says which finished work, so it replaces the guess.
+ * - `off-topic`: it asks, but about nothing the instructions cover.
+ * - `quiet`:     it asks nothing, and names nothing.
  *
- * The built-in signals stay underneath it. A generated filter can send a waiting
- * or an unclear reply nowhere but to the model.
+ * What the instructions cover comes from the agent's own filter
+ * (`autoDriveFilter.ts`), which a model writes when they are saved. Until there
+ * is one, every question is read, and so is a failure.
+ *
+ * A skipped question is a silent stall: the agent waits while the user is away.
+ * The skip is logged with its class, and a filter narrows questions only when
+ * every rule in the instructions has a subject the reply must name.
  */
 
 import { patternIds, scanReply, type ReplyPattern } from './replyPrefilter';
 
-/** The reply wants something from the user. Read in the whole reply. */
+/** The reply wants something from the user. Read where a reply says how it went. */
 export const AUTO_DRIVE_ASKING_PATTERNS: readonly ReplyPattern[] = [
-	{ id: 'question', pattern: /\?(?=[\s"'*_)\]]|$)/ },
+	{ id: 'question', pattern: /[?\uFF1F\u061F](?=[\s"'*_)\]]|$)/ },
 	{
-		id: 'asks-for-word',
+		id: 'offers',
 		pattern:
-			/\b(?:let me know|tell me|say (?:go|yes|the word|so)|(?:your|an?) (?:call|choice|decision|approval|input|go-ahead|answer|okay|ok|pick|move|review)|up to you|if you(?:'d| would)? (?:like|want|prefer|agree|approve)|approve|please (?:confirm|check|review|pick|choose)|go-ahead|green light|sign-off|permission to|ready (?:to|when you)|happy to|want me to|open questions?|questions? (?:for you|before)|decisions? (?:for you|to make)|shall i|should i|do you want|which (?:one|of these)|i(?:'d| would) recommend)\b/i,
+			/\b(?:let me know|tell me|say (?:go|yes|the word|so|which|["'`])|want me to|if you(?:'d| would)? (?:like|want|prefer|agree|approve)|shall i|should i|do you want)\b/i,
 	},
 	{
-		id: 'stopped',
+		id: 'needs-decision',
 		pattern:
-			/\b(?:(?:i|i've|i have|i'm|i am) (?:\w+ )?(?:stopp(?:ed|ing)|paus(?:ed|ing)|wait(?:ing)?|blocked|stuck|holding|held)|waiting (?:for|on)|blocked (?:by|on)|before i|until you|i(?:'ll| will)? need|need(?:s|ed)? (?:from you|you to|your)|you(?:'ll| will)? need to|on hold)\b/i,
+			/\b(?:up to you|your (?:calls?|choices?|decisions?|approval|input|go-ahead|answers?|okay|ok|picks?|move|review|confirmation|permission|sign-off|yes|password)|(?:next step|this one|that) is yours|you(?:'ll| will)? (?:need |have )?to (?:decide|choose|pick|confirm|approve|answer)|needs? you to|(?:needs?|awaiting|pending) (?:an? )?(?:\w+ )?(?:decision|approval|answer|yes|confirmation|sign-off)|(?:please|then) (?:confirm|choose|pick|decide|approve|answer|advise|check|review)|(?:reply|answer|respond) with|permission to|green light|go-ahead|open questions?|questions? (?:for you|before)|decisions? (?:for you|to make|needed)|i(?:'d| would)? recommend)\b/i,
+	},
+	{
+		id: 'waits',
+		pattern:
+			/\b(?:(?:i|i've|i have|i'm|i am) (?:\w+ )?(?:stopped(?= (?:here|there|before|short|so|and|until|because)|[.,:;])|paused|waiting|blocked|stuck|holding)|wait(?:s|ing)? (?:for|on) (?:you|your)|before i (?:\w+ )?(?:start|go|do|run|push|commit|merge|continue|proceed|make|change|delete|send|touch)|until you|i (?:\w+ )?need (?:you|your|to know)|i need (?:an?|the) (?:\w+ )?(?:key|token|password|login|account|access|path|name|file|link|url)|ready (?:when you|for your|to (?:start|merge|ship|push|send|deploy|publish|commit|release|run|go))|when you(?:'re| are) ready|on hold)\b/i,
 	},
 ];
 
-/**
- * The work may have gone wrong or not be over. Reports use these words about
- * things long settled, so they count only in the opening and the closing of a
- * reply, where it states its outcome.
- */
-export const AUTO_DRIVE_OPEN_PATTERNS: readonly ReplyPattern[] = [
+/** The work may have gone wrong. Read only while the agent has no filter of its own. */
+export const AUTO_DRIVE_FAILURE_PATTERNS: readonly ReplyPattern[] = [
 	{
 		id: 'failure',
 		pattern:
-			/\b(?:(?<!\b(?:0|no|zero|without|any) )(?:fail(?:s|ed|ing|ures?)|errors?)|timed? ?out|crash(?:ed|es)?|refused|denied|rejected|unable|couldn't|could not|can't|cannot|won't|did(?:n't| not) (?:work|run|finish|complete|pass|succeed|land)|does(?:n't| not) work|not work(?:ing)?|broken|conflicts?|limit (?:hit|reached)|hit (?:a|the|your) \w+ ?limit)\b/i,
-	},
-	{
-		id: 'unfinished',
-		pattern:
-			/\b(?:remain(?:s|ing)|left to|still (?:to|need|open|running|fail|miss|pending|wait|in progress)\w*|yet to|not (?:yet|done|finished|complete|run|tested|committed|pushed|merged|deployed)|nothing (?:is|was|has been)|next steps?|next comes?|next up|up next|next[,:]|todo|to-do|to do|pending|partial(?:ly)?|halfway|so far|incomplete|unfinished|follow-?ups?|the rest|the other|continu(?:e|ing)|in progress|running (?:now|in the background)|i'll|i will|i can|going to|plan(?:ning)? to|now (?:i|for|on)|let me)\b/i,
-	},
-	{
-		id: 'in-part',
-		pattern:
-			/\b(?:the first|only the|except|apart from|but|however|started|begun|\w+ (?:of|\/) (?:the )?(?:two|three|four|five|six|seven|eight|nine|ten|\d+))\b/i,
-	},
-];
-
-/** The reply reports work that is over. */
-export const AUTO_DRIVE_FINISHED_PATTERNS: readonly ReplyPattern[] = [
-	{
-		id: 'finished',
-		pattern:
-			/\b(?:done|finished|completed?|fixed|committed|pushed|merged|shipped|implemented|deployed|published|resolved|all (?:\d+ )?(?:tests|checks) pass(?:ed)?|tests? pass(?:ed)?)\b/i,
+			/\b(?:(?<!\b(?:0|no|zero|without|any) )(?:fail(?:s|ed|ing|ures?)|errors?)|timed? ?out|crash(?:ed|es)?|refused|denied|rejected|unable|couldn't|could not|did(?:n't| not) (?:work|run|finish|complete|succeed|land)|not work(?:ing)?|broken|limit (?:hit|reached)|hit (?:a|the|your) \w+ ?limit)\b/i,
 	},
 ];
 
 /**
- * Instructions that may have something to say about a finished turn. Wide: a
- * false hit only means the model reads every reply, which is what it did before.
+ * Instructions that may act on a reply with no question in it. Wide, and used
+ * only while the agent has no filter: a false hit means every reply is read.
  */
 const STANDING_INSTRUCTIONS =
 	/\b(?:finish\w*|done|complet\w*|every|each|always|whenever|when|after|once|until|then|next|continue|keep (?:going|working)|commit|push|test(?:s|ing)?|review|report|summar\w*)\b/i;
 
-export type AutoDriveReplyClass = 'waiting' | 'named' | 'unclear' | 'standing' | 'finished';
+/** Words nearly every English reply has, or the short report that needs none of them. */
+const READABLE =
+	/\b(?:the|and|to|it|with|for|from|this|that|are|not|you|done|finished|completed?|fixed|committed|pushed|merged|shipped|passed|yes|ok(?:ay)?)\b/i;
+
+/** One pattern of an agent's own filter. */
+export interface AutoDriveOwnPattern extends ReplyPattern {
+	/**
+	 * `asked`: the instructions cover a question about this. With one or more of
+	 * these, a question that matches none is skipped. `always`: they act on it
+	 * with no question asked.
+	 */
+	when: 'asked' | 'always';
+}
+
+export type AutoDriveReplyClass =
+	| 'asking'
+	| 'named'
+	| 'standing'
+	| 'unread'
+	| 'off-topic'
+	| 'quiet';
 
 /** Goes before the id of a pattern from the agent's own filter, in the log. */
 const OWN_PATTERN_PREFIX = 'own:';
 
 export interface AutoDrivePrefilter {
-	/** Only `finished` is skipped. */
 	class: AutoDriveReplyClass;
+	/** Whether the model reads the reply. */
+	send: boolean;
 	/** The patterns behind it, for the log. */
 	patterns: string[];
 }
 
 /** Paragraphs at the end of a reply that count as its closing. */
-const CLOSING_PARAGRAPHS = 2;
+const CLOSING_PARAGRAPHS = 3;
 
-/** The opening paragraph and the closing ones: where a reply says how it went. */
+/**
+ * The opening paragraph and the closing ones: where a reply says how it went and
+ * what it wants. The middle of a report quotes questions long settled.
+ */
 function outcomeOf(reply: string): string {
 	const paragraphs = reply.trim().split(/\n\s*\n/);
 	if (paragraphs.length <= 1 + CLOSING_PARAGRAPHS) return reply;
 	return [paragraphs[0], ...paragraphs.slice(-CLOSING_PARAGRAPHS)].join('\n\n');
 }
+
+const alwaysOf = (own: readonly AutoDriveOwnPattern[]) => own.filter((p) => p.when === 'always');
 
 /** Replies that say the work is done and nothing about what the work was. */
 const BARE_FINISHED_REPLIES = [
@@ -121,30 +129,52 @@ const BARE_FINISHED_REPLIES = [
  * tests"), not about a subject. It shows by catching a bare "Done." No word list
  * covers that: "Fixed the menu" and "Renamed it" are finished work too.
  */
-export function coversAllFinishedWork(own: readonly ReplyPattern[]): boolean {
-	return BARE_FINISHED_REPLIES.some((reply) => scanReply(reply, own).length > 0);
+export function coversAllFinishedWork(own: readonly AutoDriveOwnPattern[]): boolean {
+	const always = alwaysOf(own);
+	return BARE_FINISHED_REPLIES.some((reply) => scanReply(reply, always).length > 0);
+}
+
+/** What the patterns alone say about a reply. A filter's test replies are run through this. */
+export function sortByOwnPatterns(
+	reply: string,
+	own: readonly AutoDriveOwnPattern[]
+): AutoDrivePrefilter {
+	const outcome = outcomeOf(reply);
+	const ids = (text: string, patterns: readonly ReplyPattern[]) =>
+		patternIds(scanReply(text, patterns)).map((id) => OWN_PATTERN_PREFIX + id);
+	const asking = patternIds(scanReply(outcome, AUTO_DRIVE_ASKING_PATTERNS));
+	const always = ids(outcome, alwaysOf(own));
+	if (asking.length > 0) {
+		const asked = own.filter((p) => p.when === 'asked');
+		// The subject of a closing question may be anywhere above it.
+		const covered = ids(reply, asked);
+		if (asked.length === 0 || covered.length > 0) {
+			return { class: 'asking', send: true, patterns: [...asking, ...covered, ...always] };
+		}
+	}
+	if (always.length > 0) return { class: 'named', send: true, patterns: always };
+	return asking.length > 0
+		? { class: 'off-topic', send: false, patterns: asking }
+		: { class: 'quiet', send: false, patterns: [] };
 }
 
 /**
  * Sort one finished turn. `own` is the filter written for these very
- * instructions; without one the built-in signals decide alone.
+ * instructions; without one the built-in patterns decide alone.
  */
 export function prefilterAutoDriveReply(
 	reply: string,
 	instructions: string,
-	own?: readonly ReplyPattern[]
+	own?: readonly AutoDriveOwnPattern[]
 ): AutoDrivePrefilter {
-	const waiting = patternIds([
-		...scanReply(reply, AUTO_DRIVE_ASKING_PATTERNS),
-		...scanReply(outcomeOf(reply), AUTO_DRIVE_OPEN_PATTERNS),
-	]);
-	const named = patternIds(scanReply(reply, own ?? [])).map((id) => OWN_PATTERN_PREFIX + id);
-	if (waiting.length > 0) return { class: 'waiting', patterns: [...waiting, ...named] };
-	if (named.length > 0) return { class: 'named', patterns: named };
-	const finished = patternIds(scanReply(reply, AUTO_DRIVE_FINISHED_PATTERNS));
-	if (finished.length === 0) return { class: 'unclear', patterns: [] };
+	const sorted = sortByOwnPatterns(
+		reply,
+		own ?? AUTO_DRIVE_FAILURE_PATTERNS.map((pattern) => ({ ...pattern, when: 'always' }))
+	);
+	if (sorted.send) return sorted;
 	if (own ? coversAllFinishedWork(own) : STANDING_INSTRUCTIONS.test(instructions)) {
-		return { class: 'standing', patterns: finished };
+		return { ...sorted, class: 'standing', send: true };
 	}
-	return { class: 'finished', patterns: finished };
+	if (!READABLE.test(reply)) return { ...sorted, class: 'unread', send: true };
+	return sorted;
 }

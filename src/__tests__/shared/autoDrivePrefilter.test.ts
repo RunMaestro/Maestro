@@ -1,78 +1,109 @@
 import { describe, expect, it } from 'vitest';
 import { AUTO_DRIVE_DEFAULT_INSTRUCTIONS } from '../../shared/autoDrive';
 import { prefilterAutoDriveReply } from '../../shared/autoDrivePrefilter';
-import { readAutoDriveFilter } from '../../shared/autoDriveFilter';
-import { PR_FILTER, PR_INSTRUCTIONS } from '../helpers/autoDriveFilterFixture';
-import { FINISHED_REPLIES, UNCLEAR_REPLIES, WAITING_REPLIES } from '../helpers/replyFixtures';
+import { readAutoDriveFilter, type AutoDriveFilter } from '../../shared/autoDriveFilter';
+import {
+	COST_FILTER,
+	COST_INSTRUCTIONS,
+	PR_FILTER,
+	PR_INSTRUCTIONS,
+} from '../helpers/autoDriveFilterFixture';
+import { ASKING_REPLIES, FINISHED_REPLIES, REPORTING_REPLIES } from '../helpers/replyFixtures';
 
 const INSTRUCTIONS = 'If you ask for permission, say yes.';
-const sort = (reply: string, instructions = INSTRUCTIONS) =>
-	prefilterAutoDriveReply(reply, instructions).class;
+
+function patternsOf(filter: AutoDriveFilter) {
+	const reading = readAutoDriveFilter(filter);
+	if (!reading.ok) throw new Error(reading.problems.join(' '));
+	return reading.patterns;
+}
 
 describe('prefilterAutoDriveReply', () => {
-	it.each(FINISHED_REPLIES)('skips finished work: %s', (reply) => {
-		expect(sort(reply)).toBe('finished');
+	const sort = (reply: string) => prefilterAutoDriveReply(reply, INSTRUCTIONS, []);
+
+	// The one that matters: a skipped question leaves the agent waiting, unseen.
+	it.each(ASKING_REPLIES)('sends a reply that asks: %s', (reply) => {
+		expect(sort(reply)).toMatchObject({ class: 'asking', send: true });
 	});
 
-	// The one that matters: a turn Auto Drive had to answer must never be skipped.
-	it.each([...WAITING_REPLIES, ...UNCLEAR_REPLIES])('sends to the model: %s', (reply) => {
-		expect(sort(reply)).not.toBe('finished');
+	it.each([...FINISHED_REPLIES, ...REPORTING_REPLIES])('skips a report: %s', (reply) => {
+		expect(sort(reply)).toEqual({ class: 'quiet', send: false, patterns: [] });
 	});
 
-	it('sends everything when the instructions act on finished work', () => {
-		for (const reply of FINISHED_REPLIES) {
-			expect(sort(reply, 'When you are done, run the linter.')).toBe('standing');
-		}
+	it('looks for a question where a reply ends, not in the report it gives', () => {
+		const report = ['Fixed the form.', 'It asked "Are you sure?" twice.', 'One.', 'Two.', 'Three.'];
+		expect(sort(report.join('\n\n')).send).toBe(false);
+		expect(sort([...report, 'Shall I push it?'].join('\n\n')).send).toBe(true);
 	});
 
-	it('names the patterns behind a class, for the log', () => {
-		expect(prefilterAutoDriveReply('All done. Shall I push?', INSTRUCTIONS)).toEqual({
-			class: 'waiting',
-			patterns: expect.arrayContaining(['question', 'asks-for-word']),
+	it('sends a reply the English patterns cannot read', () => {
+		expect(sort('La página está lista. Falta subir las fotos.')).toMatchObject({
+			class: 'unread',
+			send: true,
 		});
 	});
 
-	it('still skips finished work under the default instructions, which act on errors', () => {
-		expect(sort('Fixed.', AUTO_DRIVE_DEFAULT_INSTRUCTIONS)).toBe('finished');
-		expect(sort('Fixed one. The other failed.', AUTO_DRIVE_DEFAULT_INSTRUCTIONS)).toBe('waiting');
+	it('names the patterns behind a class, for the log', () => {
+		expect(sort('All done. Shall I push?').patterns).toEqual(
+			expect.arrayContaining(['question', 'offers'])
+		);
+	});
+});
+
+describe('prefilterAutoDriveReply before the agent has a filter', () => {
+	it('sends a failure, which the default instructions act on', () => {
+		const sort = (reply: string) => prefilterAutoDriveReply(reply, AUTO_DRIVE_DEFAULT_INSTRUCTIONS);
+		expect(sort('The upload timed out. The first two files are there.').send).toBe(true);
+		expect(sort('Fixed. The tests pass with no errors.').send).toBe(false);
+	});
+
+	it('sends everything when the instructions look like they act on finished work', () => {
+		for (const reply of [...FINISHED_REPLIES, ...REPORTING_REPLIES]) {
+			expect(prefilterAutoDriveReply(reply, 'When you are done, run the linter.')).toMatchObject({
+				class: 'standing',
+				send: true,
+			});
+		}
 	});
 });
 
 describe("prefilterAutoDriveReply with the agent's own filter", () => {
-	const reading = readAutoDriveFilter(PR_FILTER);
-	if (!reading.ok) throw new Error(reading.problems.join(' '));
-	const sortOwn = (reply: string) =>
-		prefilterAutoDriveReply(reply, PR_INSTRUCTIONS, reading.patterns);
+	const pr = patternsOf(PR_FILTER);
+	const cost = patternsOf(COST_FILTER);
 
-	it('sends finished work the instructions are about, and names the pattern', () => {
-		expect(sortOwn('Done. Opened PR #412.')).toEqual({
+	it('sends work the instructions act on without a question, and names the pattern', () => {
+		expect(prefilterAutoDriveReply('Done. Opened PR #412.', PR_INSTRUCTIONS, pr)).toEqual({
 			class: 'named',
+			send: true,
 			patterns: ['own:pull-request'],
 		});
+		expect(prefilterAutoDriveReply('The button is blue.', PR_INSTRUCTIONS, pr).send).toBe(false);
 	});
 
-	it('skips finished work they are not about, which the word list alone could not', () => {
-		expect(sort('Done. The button is blue on hover.', PR_INSTRUCTIONS)).toBe('standing');
-		expect(sortOwn('Done. The button is blue on hover.').class).toBe('finished');
+	it('still sends every question when no pattern narrows them', () => {
+		expect(prefilterAutoDriveReply('Shall I rename it?', PR_INSTRUCTIONS, pr).send).toBe(true);
 	});
 
-	// The floor: a generated filter that says nothing about a reply cannot hide it.
-	it.each([...WAITING_REPLIES, ...UNCLEAR_REPLIES])('still sends: %s', (reply) => {
-		expect(sortOwn(reply).class).not.toBe('finished');
-	});
-
-	it('logs its own hits beside the built-in ones', () => {
-		expect(sortOwn('Opened PR #412. Shall I merge it?').patterns).toEqual(
-			expect.arrayContaining(['question', 'own:pull-request'])
-		);
+	it('skips a question about something else when the instructions only cover one subject', () => {
+		const sort = (reply: string) => prefilterAutoDriveReply(reply, COST_INSTRUCTIONS, cost);
+		expect(sort('Shall I rename it?')).toMatchObject({ class: 'off-topic', send: false });
+		// A price nobody asks about is a report.
+		expect(sort('Done. The run came to $2.')).toMatchObject({ class: 'quiet', send: false });
+		// The price may be far above the question it belongs to.
+		const long = ['The plan is ready.', 'It costs $3.', 'One.', 'Two.', 'Three.', 'Shall I start?'];
+		expect(sort(long.join('\n\n'))).toMatchObject({
+			class: 'asking',
+			patterns: expect.arrayContaining(['question', 'own:states-a-price']),
+		});
 	});
 
 	// "Fixed the menu" is finished work that no list of words for "done" catches.
 	it('skips nothing when the filter is about finished work in general', () => {
-		const own = [{ id: 'done', pattern: /\b(?:done|finished)\b/iu }];
+		const own = [{ id: 'done', when: 'always' as const, pattern: /\b(?:done|finished)\b/iu }];
 		const german = 'Wenn du fertig bist, teste es.';
-		expect(prefilterAutoDriveReply('Fixed the menu. All tests pass.', german, own).class).toBe(
-			'standing'
-		);
+		expect(prefilterAutoDriveReply('Fixed the menu. All tests pass.', german, own)).toMatchObject({
+			class: 'standing',
+			send: true,
+		});
 	});
 });

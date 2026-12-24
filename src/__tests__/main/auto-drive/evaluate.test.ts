@@ -89,7 +89,9 @@ describe('evaluateAutoDrive', () => {
 			instructions: settings.instructions,
 		});
 
-		filters.compiled.mockResolvedValue({ patterns: [{ id: 'pr', pattern: /\bPR\b/i }] });
+		filters.compiled.mockResolvedValue({
+			patterns: [{ id: 'pr', when: 'always', pattern: /\bPR\b/i }],
+		});
 		await expect(evaluateAutoDrive(finished, deps())).resolves.toMatchObject({ action: 'stop' });
 		expect(runLocalTask).toHaveBeenCalledTimes(1);
 		await evaluateAutoDrive({ ...finished, turn: { reply: 'Done. Opened PR #4.' } }, deps());
@@ -97,11 +99,11 @@ describe('evaluateAutoDrive', () => {
 		expect(filters.write).toHaveBeenCalledTimes(1);
 	});
 
-	it('asks no model about a reply that reports finished work', async () => {
+	it('asks no model about a reply that asks for nothing', async () => {
 		const turn = { request: 'Fix it', reply: 'Fixed, and the tests pass.' };
 		await expect(evaluateAutoDrive({ ...REQUEST, turn }, deps())).resolves.toEqual({
 			action: 'stop',
-			reason: expect.stringMatching(/finished work/),
+			reason: expect.stringMatching(/asks for nothing/),
 		});
 		expect(runLocalTask).not.toHaveBeenCalled();
 

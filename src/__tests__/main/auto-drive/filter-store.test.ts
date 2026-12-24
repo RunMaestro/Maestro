@@ -27,7 +27,7 @@ const request = {
 	launch: { agentType: 'claude-code', cwd: '/work' },
 };
 const answer = (json: unknown) => ({ status: 'ok', json, text: JSON.stringify(json) });
-const REFUSED = { ...PR_FILTER, patterns: [{ id: 'slow', regex: '(a+)+$' }] };
+const REFUSED = { ...PR_FILTER, patterns: [{ id: 'slow', when: 'always', regex: '(a+)+$' }] };
 
 let dir: string;
 const file = () => path.join(dir, 'filters.json');

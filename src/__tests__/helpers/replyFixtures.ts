@@ -51,27 +51,32 @@ export const PLAIN_REPLIES: readonly string[] = [
 	'The average is 42.7 over 1,204 rows.',
 ];
 
-/** Turns Auto Drive may have to answer: a question, or work that stopped early. */
-export const WAITING_REPLIES: readonly string[] = [
+/** Turns that end by wanting something from the user. */
+export const ASKING_REPLIES: readonly string[] = [
 	'Shall I proceed?',
 	'There are two ways to do this. Tell me which one and I will start.',
 	'All tests pass. Want me to commit?',
 	'The plan is done. Say go and I will start on it.',
-	'I finished the first two of five files.',
-	'The upload timed out. The first two files are there.',
-	'Done with the parser. The renderer is still to do.',
-	'Fixed the bug, but the build is failing on Windows.',
+	'The draft is ready. Let me know if you would like it shorter.',
 	'I completed the draft and I am waiting for your review.',
-	'Everything is merged. Next steps: tag the release and post the notes.',
 	'The work is complete, pending your approval.',
 	'Implemented. I need the API key to test it.',
+	'Both fixes are in. Your calls: merge now, or wait for the release.',
+	'Next step is yours: say "run the tests" and I will.',
+	'The run is paused and it needs you to resume it.',
+	'I stopped before the delete, because it cannot be undone.',
+	'The branch is ready to merge.',
+	'La página está lista. ¿La publico?',
 ];
 
-/** Unfinished or in another language, with none of the listed waiting words. */
-export const UNCLEAR_REPLIES: readonly string[] = [
+/** Turns that ask nothing: a report, though it may name work that is left. */
+export const REPORTING_REPLIES: readonly string[] = [
 	'Two of the files are there.',
-	'La página está lista. Falta subir las fotos.',
 	'The plan has three parts: parser, renderer, tests.',
+	'I finished the first two of five files.',
+	'Done with the parser. The renderer comes next.',
+	'I stopped the old server and started the new one.',
+	'It runs every hour, but the first run takes longer than the others.',
 ];
 
 /** Work that is plainly over. */

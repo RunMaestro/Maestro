@@ -8,7 +8,7 @@ import {
 	type SimpleResult,
 } from '../services/session-command';
 import type { AutoDriveFilterCommandResult } from '../../shared/autoDriveFilterCommand';
-import { describeAutoDriveFilterState } from '../../shared/autoDriveFilter';
+import { autoDrivePatternLabel, describeAutoDriveFilterState } from '../../shared/autoDriveFilter';
 import { errorText } from '../../shared/serializeError';
 
 export interface AutoDriveFilterOptions {
@@ -44,5 +44,7 @@ export async function autoDriveFilter(options: AutoDriveFilterOptions): Promise<
 	}
 	if (!enabled) console.log('Auto Drive is off on this agent.');
 	console.log(describeAutoDriveFilterState(state));
-	for (const { id, regex } of state.filter?.patterns ?? []) console.log(`  ${id}: ${regex}`);
+	for (const pattern of state.filter?.patterns ?? []) {
+		console.log(`  ${autoDrivePatternLabel(pattern)}: ${pattern.regex}`);
+	}
 }

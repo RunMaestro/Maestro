@@ -3,8 +3,7 @@ import { patternIds, scanReply, type ReplyPattern } from '../../shared/replyPref
 import { REFUSAL_PATTERNS } from '../../shared/proseRefusal';
 import {
 	AUTO_DRIVE_ASKING_PATTERNS,
-	AUTO_DRIVE_FINISHED_PATTERNS,
-	AUTO_DRIVE_OPEN_PATTERNS,
+	AUTO_DRIVE_FAILURE_PATTERNS,
 } from '../../shared/autoDrivePrefilter';
 
 const PATTERNS: ReplyPattern[] = [
@@ -43,8 +42,7 @@ describe('scanReply', () => {
 		const started = performance.now();
 		scanReply(reply, REFUSAL_PATTERNS, { skipQuoted: true });
 		scanReply(reply, AUTO_DRIVE_ASKING_PATTERNS);
-		scanReply(reply, AUTO_DRIVE_OPEN_PATTERNS);
-		scanReply(reply, AUTO_DRIVE_FINISHED_PATTERNS);
+		scanReply(reply, AUTO_DRIVE_FAILURE_PATTERNS);
 		expect(performance.now() - started).toBeLessThan(2000);
 	});
 });

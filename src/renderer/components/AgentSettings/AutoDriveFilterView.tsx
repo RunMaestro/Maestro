@@ -12,6 +12,7 @@ import { RefreshCw } from 'lucide-react';
 
 import { parseAutoDriveSettings } from '../../../shared/autoDrive';
 import {
+	autoDrivePatternLabel,
 	describeAutoDriveFilterState,
 	type AutoDriveFilterState,
 } from '../../../shared/autoDriveFilter';
@@ -99,26 +100,26 @@ export function AutoDriveFilterView({ theme, agent, instructions }: AutoDriveFil
 				)}
 			</div>
 			<p>
-				The agent writes this from your instructions. A reply that matches goes to the Auto Drive
-				model, and so does any question, problem, or unfinished work.
+				The agent writes this from your instructions. The Auto Drive model reads only the replies it
+				lets through: a question you may have answered here, or work you act on without one.
 			</p>
 			{!isSaved && <p>Save to have the agent write a filter for the new text.</p>}
 			{state && <p>{describeAutoDriveFilterState(state)}</p>}
 			{problem && <p style={{ color: theme.colors.warning }}>{problem}</p>}
 			{filter && (
 				<ul className="space-y-1 max-h-48 overflow-y-auto select-text">
-					{filter.patterns.map(({ id, regex }, index) => (
+					{filter.patterns.map((pattern, index) => (
 						<li key={index}>
-							<span style={{ color: theme.colors.textMain }}>{id}</span>{' '}
-							<code className="font-mono break-all">{regex}</code>
+							<span style={{ color: theme.colors.textMain }}>{autoDrivePatternLabel(pattern)}</span>{' '}
+							<code className="font-mono break-all">{pattern.regex}</code>
 						</li>
 					))}
 				</ul>
 			)}
 			{filter && showTests && (
 				<div className="space-y-2 max-h-64 overflow-y-auto select-text">
-					<TestReplies title="Must match" replies={filter.match} />
-					<TestReplies title="Must not match" replies={filter.skip} />
+					<TestReplies title="Must be read" replies={filter.match} />
+					<TestReplies title="Must be skipped" replies={filter.skip} />
 				</div>
 			)}
 		</div>

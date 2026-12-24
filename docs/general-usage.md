@@ -1056,14 +1056,24 @@ Turn the switch off and the instructions and the model are grayed out but kept f
 
 When a turn ends, a model reads your last message and the agent's reply against those instructions. If they say what to answer, it sends that message to the same tab. If they do not cover the question, or the work is done, it sends nothing and the turn waits for you.
 
-A reply that plainly reports finished work is not sent to the model at all. Everything else is, so a question is not missed: any sign of a question, a problem, or work left over, and any reply Maestro cannot place.
+Most turns end with a report and nothing to answer, so most replies never reach the model. A fast check reads the opening and the end of each reply first. It lets through:
 
-**The reply filter.** Finished work can still matter to you: "when you open a pull request, ask for a review" acts on a reply that says it is done. So when you save instructions, the agent's own model reads them once and writes a filter: a short list of word patterns for the replies those instructions are about, with test replies it must and must not catch. A finished reply that matches goes to the Auto Drive model; the rest are left alone. The filter never holds back a question, a problem, unfinished work, or a reply Maestro cannot place.
+- **A question**, a choice, a request for approval, or an agent that says it is waiting for you.
+- **Work your instructions act on without a question**, such as "when you open a pull request, ask for a review".
+
+**The reply filter.** What your instructions cover is in the text, so the text decides the check. When you save instructions, the agent's own model reads them once and writes a filter: a short list of word patterns, with test replies that must be read and must be skipped.
+
+| Instructions                            | What the model reads                                                          |
+| --------------------------------------- | ----------------------------------------------------------------------------- |
+| "If it costs less than $5, go ahead."   | Questions that mention a cost. Other questions are skipped.                   |
+| "If it can be undone, go ahead."        | Every question.                                                               |
+| "If you hit a simple error, try again." | Replies that report an error, and questions about trying again.               |
+| "When you finish, run the tests."       | Every reply, because any of them may be finished work. This is the slow case. |
 
 - The filter belongs to the exact text. Change the instructions and the agent writes another. Agents with the same instructions share one.
-- Maestro checks it before use: every pattern must be fast on any text, and must pass its own test replies. If it fails three times, or the model is down, there is no filter.
-- Instructions about finished work in general ("when you finish, run the tests") skip nothing: every reply goes to the model.
-- With no filter, Maestro sorts by the built-in signals alone. If your instructions look like they act on finished work, every reply goes to the model.
+- Maestro checks it before use: every pattern must be fast on any text, must pass its own test replies, and must not catch many plain reports. If it fails three times, or the model is down, there is no filter.
+- With no filter, every question and every failure goes to the model. If your instructions look like they act on finished work, every reply does.
+- A reply in a language other than English goes to the model if the check cannot read it.
 - **Edit Agent > Auto Drive > Reply filter** shows the patterns and test replies. **Regenerate** has the agent write another. The current one stays in use until the new one passes.
 
 The System Logs show how each reply was sorted, and by which patterns, under the context `[AutoDrive]`. A pattern from the agent's own filter starts with `own:`.

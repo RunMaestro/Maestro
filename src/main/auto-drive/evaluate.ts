@@ -6,10 +6,9 @@
  * left on a provider answers as one cheap, tool-less turn of that provider, the
  * way tab naming and AI command mode do.
  *
- * A reply that plainly reports finished work never reaches the model
- * (`shared/autoDrivePrefilter.ts`), unless the filter written from the agent's
- * instructions says they act on it (`filter-store.ts`). Everything the sorting is
- * unsure of does.
+ * Most replies never reach the model. One does when it asks something the
+ * instructions may cover, or holds something they act on without a question
+ * (`shared/autoDrivePrefilter.ts`, with the filter from `filter-store.ts`).
  *
  * Nothing here falls back: a model that cannot answer is `unavailable`, with a
  * reason a person can act on, and the turn waits for the user. An answer that is
@@ -73,10 +72,9 @@ export async function evaluateAutoDrive(
 		agentId,
 		...sorted,
 		filter: own ? 'own' : 'built-in only',
-		sentToModel: sorted.class !== 'finished',
 	});
-	if (sorted.class === 'finished') {
-		return { action: 'stop', reason: 'The reply reports finished work and asks for nothing.' };
+	if (!sorted.send) {
+		return { action: 'stop', reason: 'The reply asks for nothing these instructions cover.' };
 	}
 
 	const answer = await answerHelperTask(
