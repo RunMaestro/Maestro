@@ -212,4 +212,20 @@ describe('DocumentGraphView layers', () => {
 		expect(screen.getByText('body a')).toBeInTheDocument();
 		expect(screen.queryByText('body c')).toBeNull();
 	});
+
+	it('Back after a file failed to load replaces the error with the earlier file', async () => {
+		await openGraph();
+		for (const name of ['a', 'b']) {
+			act(() => graph.preview?.(`${name}.md`));
+			await act(async () => reads[`/docs/${name}.md`](`body ${name}`));
+			await screen.findByText(`body ${name}`);
+		}
+
+		vi.mocked(window.maestro.fs.readFile).mockRejectedValueOnce(new Error('no such file'));
+		await act(async () => graph.preview?.('c.md'));
+		fireEvent.keyDown(await screen.findByText('no such file'), { key: 'ArrowLeft' });
+
+		expect(await screen.findByText('body a')).toBeInTheDocument();
+		expect(screen.queryByText('no such file')).toBeNull();
+	});
 });

@@ -1648,6 +1648,7 @@ export function DocumentGraphView({
 			if (nextIndex < 0 || nextIndex >= previewHistory.length) return;
 			previewTargetRef.current += 1;
 			setPreviewLoading(false);
+			setPreviewError(null);
 			setPreviewHistoryIndex(nextIndex);
 			setPreviewFile(previewHistory[nextIndex]);
 			requestAnimationFrame(() => {
