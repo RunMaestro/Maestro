@@ -29,17 +29,24 @@ import {
 	type SessionTokenSummary,
 } from '../../../main/cue/stats/cue-token-accessor';
 import type { UsageAccounting, UsageCost } from '../../../shared/types';
+import type { CueDailyProfile, CueDailyStats } from '../../../main/cue/stats/cue-daily-rollup';
 
 // ─── Mocks ──────────────────────────────────────────────────────────────────
 
 let mockEvents: Array<CueEventRecord & { orphaned?: boolean }> = [];
 let mockSummaries = new Map<string, SessionTokenSummary>();
 let mockAgentTypes = new Map<string, string>();
+let mockDailyStats: CueDailyStats[] = [];
+let mockDailyProfiles: Array<CueDailyProfile & { day: string }> = [];
+let mockStatsSince: string | null = null;
 
 vi.mock('../../../main/cue/cue-db', () => ({
 	getCueEventsForStats: vi.fn((sinceMs: number) =>
 		mockEvents.filter((e) => e.createdAt >= sinceMs)
 	),
+	getCueDailyStats: vi.fn(() => mockDailyStats),
+	getCueDailyProfiles: vi.fn(() => mockDailyProfiles),
+	getCueStatsSince: vi.fn(() => mockStatsSince),
 }));
 
 vi.mock('../../../main/cue/cue-recovery-service', () => ({
@@ -77,6 +84,8 @@ vi.mock('../../../main/cue/stats/cue-token-accessor', async (importOriginal) => 
 	}),
 }));
 
+import { addLocalDays, toLocalYmd } from '../../../shared/localDay';
+import { emptyRunTotals } from '../../../main/cue/stats/cue-run-totals';
 import {
 	getCueStatsAggregation,
 	getCueStatsSourceTotals,
@@ -139,6 +148,9 @@ describe('cue-stats-query - getCueStatsAggregation', () => {
 		mockEvents = [];
 		mockSummaries = new Map();
 		mockAgentTypes = new Map();
+		mockDailyStats = [];
+		mockDailyProfiles = [];
+		mockStatsSince = null;
 	});
 
 	afterEach(() => {
@@ -1054,6 +1066,107 @@ describe('cue-stats-query - getCueStatsAggregation', () => {
 				occurrences: 2,
 				totalDurationMs: 3_000,
 				tokens: 17,
+				statsSince: null,
+			});
+		});
+	});
+
+	describe('rolled-up days', () => {
+		/** Three days ago: 5 completed runs of 2 s each, all in the 09:00 hour. */
+		const seedRolledUpDay = (type = 'time.heartbeat') => {
+			const day = addLocalDays(toLocalYmd(Date.now()), -3);
+			mockStatsSince = day;
+			mockDailyStats = [
+				{
+					type,
+					sessionId: 'session-1',
+					subscriptionName: 'sub-default',
+					pipelineId: '',
+					agentType: 'claude-code',
+					totals: {
+						...emptyRunTotals(),
+						occurrences: 5,
+						successCount: 5,
+						totalDurationMs: 10_000,
+						timedRunCount: 5,
+						totalInputTokens: 100,
+						totalOutputTokens: 50,
+						costSum: 0.5,
+						knownCostRuns: 5,
+					},
+				},
+			];
+			mockDailyProfiles = [
+				{
+					day,
+					type,
+					hours: new Map([
+						[
+							9,
+							{
+								occurrences: 5,
+								successCount: 5,
+								failureCount: 0,
+								inputTokens: 100,
+								outputTokens: 50,
+							},
+						],
+					]),
+					durations: new Map([[2_000, 5]]),
+					slowest: [
+						{
+							eventId: 'rolled-up',
+							sessionId: 'session-1',
+							subscriptionName: 'sub-default',
+							pipelineId: null,
+							agentType: 'claude-code',
+							status: 'completed',
+							startedAtMs: Date.now() - 3 * 86_400_000,
+							durationMs: 2_000,
+							tokens: 150,
+						},
+					],
+				},
+			];
+		};
+
+		it('adds them to the runs still in the history', async () => {
+			seedRolledUpDay();
+			const now = Date.now();
+			mockEvents = [makeEvent({ id: 'live', createdAt: now - 9_000, completedAt: now })];
+
+			const result = await getCueStatsAggregation('month');
+			expect(result.totals).toMatchObject({
+				occurrences: 6,
+				successCount: 6,
+				totalDurationMs: 19_000,
+				timedRunCount: 6,
+			});
+			expect(result.bySubscription).toHaveLength(1);
+			expect(result.bySubscription[0].totals.occurrences).toBe(6);
+			expect(result.durationPercentiles).toMatchObject({ count: 6, min: 2_000, max: 9_000 });
+			expect(result.slowestRuns.map((run) => run.eventId)).toEqual(['live', 'rolled-up']);
+			expect(result.byHourOfDay[9].occurrences).toBeGreaterThanOrEqual(5);
+			expect(result.timeSeries.reduce((sum, b) => sum + b.occurrences, 0)).toBe(6);
+			expect(result.statsSince).toBe(mockStatsSince);
+			// Chains need the individual runs.
+			expect(result.chains).toHaveLength(1);
+		});
+
+		it('starts an all-time series at the first rolled-up day', async () => {
+			seedRolledUpDay();
+			const result = await getCueStatsAggregation('all');
+			expect(result.timeSeries).toHaveLength(4);
+			expect(result.timeSeries[0].occurrences).toBe(5);
+		});
+
+		it('counts them in the source totals', async () => {
+			seedRolledUpDay();
+			expect(await getCueStatsSourceTotals('month')).toEqual({
+				occurrences: 5,
+				totalDurationMs: 10_000,
+				tokens: 150,
+				statsSince: mockStatsSince,
 			});
 		});
 	});

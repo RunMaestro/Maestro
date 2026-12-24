@@ -30,7 +30,6 @@
  *     closed app should not silently burn quota/hours in the background.
  */
 
-import { useMemo } from 'react';
 import { create } from 'zustand';
 
 import {
@@ -72,6 +71,7 @@ import {
 	updateAiTab,
 	updateSessionWith,
 } from './sessionStore';
+import { noteBlockedTabDispatched } from './authOutageStore';
 import { notifyToast } from './notificationStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from './agentStore';
 import type { AgentError, LogEntry, QueuedItem, Session } from '../types';
@@ -745,6 +745,7 @@ export function noteDispatch(
 ): void {
 	const key = keyFor(sessionId, item.tabId);
 	snapshots.set(key, { item, deps });
+	noteBlockedTabDispatched(sessionId, item.tabId);
 
 	const active = getRetry(key);
 	if (active && active.status === 'scheduled') {
@@ -804,21 +805,6 @@ export function useIsHeldRetryItem(itemId: string): boolean {
 export function isHeldByRecovery(itemId: string | null | undefined): boolean {
 	if (!itemId) return false;
 	return Object.values(useRetryStore.getState().retries).some((e) => e.heldItemId === itemId);
-}
-
-/**
- * A reactive form of hasPendingRetry: a predicate over tab ids that changes
- * identity whenever a retry is scheduled or settles, so a queue view re-renders.
- * It answers for ANY tab, because a retry on another tab can hold an item too
- * (the queue head's retry freezes the whole queue). Tab ids are unique across
- * agents, so no session is needed.
- */
-export function useRetryPendingTabPredicate(): (tabId: string) => boolean {
-	const retries = useRetryStore((s) => s.retries);
-	return useMemo(() => {
-		const tabIds = new Set(Object.values(retries).map((entry) => entry.tabId));
-		return (tabId: string) => tabIds.has(tabId);
-	}, [retries]);
 }
 
 /**

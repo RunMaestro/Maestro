@@ -99,6 +99,7 @@ import {
 } from './previewCharLimit';
 import { NodeContextMenu } from './NodeContextMenu';
 import { GraphLegend } from './GraphLegend';
+import { previewHistoryStep } from './previewHistoryKeys';
 import {
 	DEFAULT_SCROLL_MODE,
 	SCROLL_MODE_LABELS,
@@ -125,6 +126,7 @@ import { fileOpRemoteId } from '../../services/pathPicker';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 import { isTextInputTarget } from '../../utils/messageScrollNavigation';
+import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 
 /** Debounce delay for graph rebuilds when settings change (ms) */
 const GRAPH_REBUILD_DEBOUNCE_DELAY = 300;
@@ -1677,22 +1679,20 @@ export function DocumentGraphView({
 		clampedPreviewHistoryIndex >= 0 && clampedPreviewHistoryIndex < previewHistory.length - 1;
 
 	/**
-	 * Handle keyboard navigation in preview panel (left/right arrow keys)
+	 * Walk the preview history from the keyboard (Left/Right, with or without Cmd/Ctrl)
 	 */
 	const handlePreviewKeyDown = useCallback(
 		(e: React.KeyboardEvent) => {
-			// Only handle arrow keys without modifiers
-			if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-
-			if (e.key === 'ArrowLeft' && canGoBack) {
-				e.preventDefault();
-				handlePreviewBack();
-			} else if (e.key === 'ArrowRight' && canGoForward) {
-				e.preventDefault();
-				handlePreviewForward();
-			}
+			const step = previewHistoryStep(e);
+			if (!step) return;
+			e.preventDefault();
+			// Cmd+Left/Right also drives a browser tab open behind the graph.
+			e.stopPropagation();
+			// Both are no-ops at the end of the trail.
+			if (step === 'back') handlePreviewBack();
+			else handlePreviewForward();
 		},
-		[canGoBack, canGoForward, handlePreviewBack, handlePreviewForward]
+		[handlePreviewBack, handlePreviewForward]
 	);
 
 	/**
@@ -2471,7 +2471,9 @@ export function DocumentGraphView({
 													key: 'back',
 													enabled: canGoBack,
 													onClick: handlePreviewBack,
-													title: canGoBack ? 'Go back (←)' : 'No previous document',
+													title: canGoBack
+														? `Go back (${formatShortcutKeys(['Meta', 'ArrowLeft'])})`
+														: 'No previous document',
 													ariaLabel: 'Go back',
 													Icon: ChevronLeft,
 												},
@@ -2479,7 +2481,9 @@ export function DocumentGraphView({
 													key: 'forward',
 													enabled: canGoForward,
 													onClick: handlePreviewForward,
-													title: canGoForward ? 'Go forward (→)' : 'No next document',
+													title: canGoForward
+														? `Go forward (${formatShortcutKeys(['Meta', 'ArrowRight'])})`
+														: 'No next document',
 													ariaLabel: 'Go forward',
 													Icon: ChevronRight,
 												},

@@ -41,7 +41,7 @@ function generateAlertCss(theme: Theme): string {
 	const perType = ALERT_TYPES.map(
 		(type) => `
 		.${FAST_BLOCK_CLASS} .markdown-alert-${type} { border-left: 4px solid ${alertAccent(type, theme)}; background: ${alertTint(type, theme)}; }
-		.${FAST_BLOCK_CLASS} .markdown-alert-${type} .${ALERT_TITLE_CLASS} { color: ${alertAccent(type, theme)}; }`
+		.${FAST_BLOCK_CLASS} .markdown-alert-${type} > .${ALERT_TITLE_CLASS} { color: ${alertAccent(type, theme)}; }`
 	).join('');
 	return base + perType;
 }

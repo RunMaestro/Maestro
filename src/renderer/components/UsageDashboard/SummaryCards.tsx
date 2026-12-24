@@ -117,10 +117,10 @@ interface SummaryCardsProps {
 	 */
 	delegation?: DelegationTotals | null;
 	/**
-	 * Set when the range reaches further back than Cue keeps its run history:
-	 * the ratio card's Cue share then covers only the last N days, and it says so.
+	 * Set when the range starts before Cue statistics do (`cueStatsStartNote()`):
+	 * the ratio card's Cue share then covers only part of the range, and it says so.
 	 */
-	cueRetentionDays?: number | null;
+	cueStatsNote?: string | null;
 	/** Enable colorblind-friendly colors in the ratio card's split bar. */
 	colorBlindMode?: boolean;
 }
@@ -507,7 +507,7 @@ export const SummaryCards = memo(function SummaryCards({
 	sessions,
 	groups,
 	delegation = null,
-	cueRetentionDays = null,
+	cueStatsNote = null,
 	colorBlindMode = false,
 }: SummaryCardsProps) {
 	// Agents that exist right now (terminal-only agents excluded). Without the
@@ -902,13 +902,13 @@ export const SummaryCards = memo(function SummaryCards({
 					<div className="text-2xs mt-1" style={{ color: theme.colors.textDim }}>
 						{delegatedPct}% ran without you
 					</div>
-					{cueRetentionDays != null && (
+					{cueStatsNote && (
 						<div
 							className="text-2xs mt-1"
 							style={{ color: theme.colors.textDim }}
-							data-testid="summary-cue-retention"
+							data-testid="summary-cue-stats-note"
 						>
-							Cue time covers only the last {cueRetentionDays} days (Cue history retention)
+							{cueStatsNote}
 						</div>
 					)}
 				</div>

@@ -195,6 +195,22 @@ export const DONUT_CHART = {
 } as const;
 
 /**
+ * Minimum width of the donut's legend column. Holding it steady keeps the
+ * donut + legend block the same width when the metric mode changes the values.
+ */
+export const DONUT_LEGEND_MIN_WIDTH = '7.5rem';
+
+/** Width of the centered donut + legend block; 2rem is the row's `gap-8`. */
+export const DONUT_BLOCK_WIDTH = `(${DONUT_CHART.size}px + 2rem + ${DONUT_LEGEND_MIN_WIDTH})`;
+
+/**
+ * Right margin that lines a chart header control up with the right edge of the
+ * centered donut block. Percent margins resolve against the header's width, so
+ * no measuring is needed; a card narrower than the block gets no margin.
+ */
+export const DONUT_HEADER_INSET = `max(0px, calc((100% - ${DONUT_BLOCK_WIDTH}) / 2))`;
+
+/**
  * SVG arc path generator for donut chart segments.
  *
  * Angles are degrees clockwise from 12 o'clock. A sweep of (near) 360 degrees

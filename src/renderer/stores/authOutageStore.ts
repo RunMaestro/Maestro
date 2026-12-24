@@ -241,6 +241,34 @@ export function reportAuthFailure({
 }
 
 /**
+ * Forget a blocked tab's lost turn because the tab was just sent a new one.
+ *
+ * The prompt can stay open while another client (a browser, the CLI, a second
+ * desktop) sends the failed message again. Resume would then replay whatever the
+ * tab sent last, a turn that may already have succeeded. The agent stays on the
+ * roster so resume still clears its error, and a new turn that fails on the same
+ * credentials puts the tab back.
+ */
+export function noteBlockedTabDispatched(sessionId: string, tabId: string): void {
+	const { outages, setOutage } = useAuthOutageStore.getState();
+	for (const [key, outage] of Object.entries(outages) as [ProviderAuthKey, AuthOutage][]) {
+		const agent = outage.blocked.find((b) => b.sessionId === sessionId);
+		if (!agent?.tabIds.includes(tabId)) continue;
+		setOutage(key, {
+			...outage,
+			blocked: outage.blocked.map((b) =>
+				b === agent ? { ...b, tabIds: b.tabIds.filter((id) => id !== tabId) } : b
+			),
+		});
+		logger.info('[auth-outage] Blocked tab was sent a new turn; nothing to replay', undefined, {
+			providerKey: key,
+			sessionId,
+			tabId,
+		});
+	}
+}
+
+/**
  * Start a re-authentication the user asked for, with nothing broken yet.
  *
  * Deliberately the same outage record the failure path builds, so the login

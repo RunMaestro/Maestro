@@ -38,6 +38,8 @@ export interface AgentsBaseViewProps extends DashboardViewBaseProps {
 export interface ActivityViewProps extends StatsViewProps {
 	/** Per-day interactive vs delegated series for the selected range. */
 	delegationByDay: DelegationDay[];
+	/** First local day Cue statistics cover, or null when unknown or Cue is off. */
+	cueStatsSince?: string | null;
 }
 
 export interface AutoRunViewProps extends DashboardViewBaseProps {

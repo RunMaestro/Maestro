@@ -50,7 +50,7 @@ import { usePersistedToggle } from '../../hooks/ui/usePersistedToggle';
 import { ChartErrorBoundary } from './ChartErrorBoundary';
 import { DashboardPanelState } from './DashboardPanelState';
 import { MetricCard } from './SummaryCards';
-import { formatTokenSlice, TokenSpeedStats } from './TokenSpeedStats';
+import { formatTokenSlice, TokenSpeedStats, TokenSpeedTables } from './TokenSpeedStats';
 import { useTokenUsage } from './useTokenUsage';
 import {
 	HorizontalBarList,
@@ -671,6 +671,11 @@ export const TokenStats = memo(function TokenStats({
 						/>
 					</ChartErrorBoundary>
 				</div>
+
+				{/* Reference tables last, so every chart sits above them. */}
+				<ChartErrorBoundary theme={theme} chartName="Token Speed Tables">
+					<TokenSpeedTables speed={data.speed} theme={theme} />
+				</ChartErrorBoundary>
 
 				{/* Provenance footer: what the numbers mean, what they leave out,
 				    and how fresh they are. */}

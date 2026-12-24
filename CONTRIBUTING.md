@@ -1122,6 +1122,8 @@ Output in `release/` directory.
 
 The `package*` scripts also build the Computer History helper (`native/maestro-computer-history`), so they need the Rust toolchain. Packaging fails when the helper is missing from the package. To package without it anyway, set `MAESTRO_ALLOW_MISSING_COMPUTER_HISTORY_HELPER=1` and run `electron-builder` directly.
 
+The macOS DMG window (background art, icon positions) comes from `build.dmg` in `package.json` and `build/dmg/background.svg`. After you edit the SVG, run `npm run dmg:background` (macOS, needs `brew install librsvg`) and commit the new `background.tiff`.
+
 ### GitHub Actions
 
 Create a release tag to trigger automated builds:

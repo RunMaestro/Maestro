@@ -365,8 +365,14 @@ export function useAgentSessionManagement(
 				return false;
 			}
 
-			// Check if a tab with this agentSessionId already exists
-			const existingTab = targetSession.aiTabs?.find((tab) => matchesTab(tab));
+			// Check if a tab with this agentSessionId already exists. A closed tab that
+			// is still parked (mid-turn, or holding queued messages) counts: opening a
+			// second tab with a new id would strand its queued messages.
+			const findHeldTab = (s: Session, binding = opts?.nativeSessionBinding) =>
+				[...(s.aiTabs ?? []), ...(s.orphanedThinkingTabs ?? [])].find((tab) =>
+					matchesTab(tab, binding)
+				);
+			const existingTab = findHeldTab(targetSession);
 
 			try {
 				if (!selectionIsCurrent(targetSession)) return false;
@@ -420,7 +426,9 @@ export function useAgentSessionManagement(
 						// Closing or rebinding a tab during the read invalidates that selection.
 						if (
 							existingTab &&
-							!s.aiTabs.some((tab) => tab.id === existingTab.id && matchesTab(tab))
+							![...s.aiTabs, ...(s.orphanedThinkingTabs ?? [])].some(
+								(tab) => tab.id === existingTab.id && matchesTab(tab)
+							)
 						) {
 							return s;
 						}
@@ -432,12 +440,14 @@ export function useAgentSessionManagement(
 						// the pre-await dedup with no tab present. Re-checking here means the
 						// second update sees the first's committed tab and focuses it instead
 						// of creating a duplicate. There must never be two tabs for one session.
-						const freshExistingTab = s.aiTabs?.find((tab) => matchesTab(tab, nativeSessionBinding));
+						const freshExistingTab = findHeldTab(s, nativeSessionBinding);
 
 						// If a tab already exists for this session, repopulate (if needed) and
 						// focus it instead of creating a duplicate.
 						if (freshExistingTab) {
-							const updatedTabs = s.aiTabs.map((tab) => {
+							// Focus first: it moves a parked tab back into aiTabs, id intact.
+							const focused = focusAiTabInSession(s, freshExistingTab.id);
+							const updatedTabs = focused.aiTabs.map((tab) => {
 								if (tab.id !== freshExistingTab.id) return tab;
 								// Already-loaded tabs own newer metadata than History's snapshot.
 								if (tab.logs?.length) return { ...tab, origin: origin ?? tab.origin };
@@ -453,10 +463,7 @@ export function useAgentSessionManagement(
 										: {}),
 								};
 							});
-							const nextSession = focusAiTabInSession(
-								{ ...s, aiTabs: updatedTabs },
-								freshExistingTab.id
-							);
+							const nextSession = { ...focused, aiTabs: updatedTabs };
 							if (!selectionIsCurrent(s, nextSession)) return s;
 							resumed = true;
 							return nextSession;

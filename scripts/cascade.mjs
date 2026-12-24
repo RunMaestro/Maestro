@@ -8,7 +8,10 @@
  *
  * Each stage waits for the branch's agent to go idle, opens one tab in it, and
  * sends the maintainer's own slash commands there (/commit, the sync command,
- * /maestro-build). This script decides only what to send and whether it worked.
+ * /maestro-build). Between the commit and the sync, main and rc also take their
+ * recent pull requests: the agent reviews the ones that lib/cascade-prs.mjs lets
+ * through and merges those it approves. This script decides only what to send
+ * and whether it worked.
  *
  * Exit codes:
  *   0  every branch is committed, pushed and synced, and the build is fresh
@@ -21,11 +24,17 @@
  *     slash commands runs the next one even when the last one failed.
  *   - Every stage first checks what is still needed, so running it again after a
  *     failure resumes at the stage that stopped.
- *   - A stage starts when the whole agent is idle, so existing work gets finished.
+ *   - A stage starts when every agent in the checkout is idle, so existing work
+ *     gets finished.
  *     After that it waits only for its own tab: the maintainer keeps working in
  *     other tabs, and waiting for those too would never end.
  *   - The source commit is pinned when a stage starts. A push to main during the
  *     rc sync would otherwise fail a sync that did its job.
+ *   - A PR that the agent does not merge never stops the cascade. Holding one is
+ *     a normal answer, and the final report names it.
+ *   - The report is an agent modal: live while the cascade runs, and brought up
+ *     when it ends. A stopped cascade waits there for "Try again". Everything
+ *     about it is optional: an app without `modal` gets the old toasts.
  *   - An idle agent may have left a push running. The pre-push hook runs the full
  *     test suite, which outlives an agent's command timeout, so the push often
  *     goes to the background and the turn ends first. So a stage waits for any
@@ -44,6 +53,7 @@ import { fileURLToPath } from 'node:url';
 import {
 	COMMAND_TURN,
 	STAGES,
+	behindNote,
 	commitProblem,
 	leftoverNote,
 	needsCommit,
@@ -51,7 +61,10 @@ import {
 	planStage,
 	pushPids,
 	syncProblem,
+	unpushedProblem,
 } from './lib/cascade-plan.mjs';
+import { PR_FIELDS, recentPrSearch, reviewPrompt, triagePrs } from './lib/cascade-prs.mjs';
+import { newRun, reportBlocks, runNotes } from './lib/cascade-report.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WAIT_SCRIPT = path.join(ROOT, 'scripts', 'wait-for-agent.mjs');
@@ -62,6 +75,12 @@ const WAIT_TIMEOUT_SEC = 2 * 60 * 60;
 const TAB_NAME = 'Cascade';
 const TAB_VISIBLE_TIMEOUT_MS = 30_000;
 const PUSH_TIMEOUT_MS = 60 * 60 * 1000;
+const MERGEABLE_TIMEOUT_MS = 60_000;
+const MODAL_ID = 'cascade';
+/** Cue holds a slot for as long as a stopped cascade waits for an answer. */
+const RETRY_WAIT_MS = 30 * 60 * 1000;
+/** The exit code of `modal result --wait` when --timeout passed. */
+const TIMED_OUT = 5;
 
 class Stop extends Error {
 	constructor(message, { code = 1, agentId, tabId } = {}) {
@@ -70,9 +89,13 @@ class Stop extends Error {
 	}
 }
 
+/** The run this process reports on, and whether its live modal still takes updates. */
+let run = null;
+let liveModal = false;
+
 const log = (line) => console.log(`[${new Date().toTimeString().slice(0, 8)}] ${line}`);
 
-function run(cmd, args, cwd = ROOT) {
+function exec(cmd, args, cwd = ROOT) {
 	return execFileSync(cmd, args, {
 		cwd,
 		encoding: 'utf-8',
@@ -80,8 +103,51 @@ function run(cmd, args, cwd = ROOT) {
 		maxBuffer: 64 * 1024 * 1024,
 	}).trim();
 }
-const cli = (...args) => run(process.execPath, [CLI, ...args]);
-const git = (cwd, ...args) => run('git', args, cwd);
+const cli = (...args) => exec(process.execPath, [CLI, ...args]);
+const git = (cwd, ...args) => exec('git', args, cwd);
+const gh = (...args) => exec('gh', args);
+
+const modalContent = () => ['--body', JSON.stringify(reportBlocks(run))];
+
+/** Put the report on screen. False when this app cannot, so the caller falls back to a toast. */
+function openModal(title, agentId, ...options) {
+	try {
+		// A modal the user still has open would only change in place. This one is news.
+		spawnSync(process.execPath, [CLI, 'modal', 'close', MODAL_ID]);
+		cli(
+			'modal',
+			'open',
+			MODAL_ID,
+			'--title',
+			title,
+			'--agent',
+			agentId,
+			...modalContent(),
+			...options
+		);
+		return true;
+	} catch (error) {
+		// The message starts with the whole command, body included. stderr has the reason.
+		log(`no report modal: ${(error.stderr || error.message).trim().split('\n')[0]}`);
+		return false;
+	}
+}
+
+/** Record what a stage is doing, and show it in the live modal if that is still open. */
+function report(stage, changes) {
+	Object.assign(stage.run, changes);
+	if (!liveModal) return;
+	try {
+		cli('modal', 'update', MODAL_ID, ...modalContent());
+	} catch {
+		// The user closed it. The final report comes up on its own.
+		liveModal = false;
+	}
+}
+
+function addNote(stage, note) {
+	if (note) stage.run.notes.push(note);
+}
 
 function isAncestor(ancestor, ref) {
 	const { status, stderr } = spawnSync('git', ['merge-base', '--is-ancestor', ancestor, ref], {
@@ -103,12 +169,19 @@ function checkoutOf(branch) {
 	throw new Stop(`no checkout is on ${branch}`, { code: 2 });
 }
 
-function agentAt(cwd, agents) {
-	const matches = agents.filter((agent) => agent.cwd && path.resolve(agent.cwd) === cwd);
-	if (matches.length !== 1) {
-		throw new Stop(`${matches.length} agents work in ${cwd}, need exactly 1`, { code: 2 });
+/**
+ * The agent that runs a checkout's stage, and any others that work there. The
+ * runner is the Claude Code one, because COMMAND_TURN names Claude models.
+ */
+function agentsAt(cwd, agents) {
+	const here = agents.filter((agent) => agent.cwd && path.resolve(agent.cwd) === cwd);
+	const runners = here.filter((agent) => agent.toolType === 'claude-code');
+	if (runners.length !== 1) {
+		throw new Stop(`${runners.length} Claude Code agents work in ${cwd}, need exactly 1`, {
+			code: 2,
+		});
 	}
-	return matches[0];
+	return { agent: runners[0], neighbors: here.filter((agent) => agent !== runners[0]) };
 }
 
 function readState({ branch, cwd }, sourceSha) {
@@ -118,6 +191,7 @@ function readState({ branch, cwd }, sourceSha) {
 		trackedDirty: status.some((line) => !line.startsWith('??')),
 		head: git(cwd, 'rev-parse', 'HEAD'),
 		ahead: Number(git(cwd, 'rev-list', '--count', `origin/${branch}..${branch}`)),
+		behind: Number(git(cwd, 'rev-list', '--count', `${branch}..origin/${branch}`)),
 		hasSource: sourceSha === null || isAncestor(sourceSha, `origin/${branch}`),
 	};
 }
@@ -178,11 +252,11 @@ const commonGitDir = (cwd) => path.resolve(cwd, git(cwd, 'rev-parse', '--git-com
 
 /** Whether a `git push` from any checkout of this repository is still running. */
 function isPushRunning() {
-	const pids = pushPids(run('ps', ['-axo', 'pid=,command=']));
+	const pids = pushPids(exec('ps', ['-axo', 'pid=,command=']));
 	return pids.some((pid) => {
 		// Either call fails when the push ends in between, or runs outside a repository.
 		try {
-			const cwd = run('lsof', ['-a', '-p', pid, '-d', 'cwd', '-Fn']).match(/^n(.+)$/m)?.[1];
+			const cwd = exec('lsof', ['-a', '-p', pid, '-d', 'cwd', '-Fn']).match(/^n(.+)$/m)?.[1];
 			return cwd !== undefined && commonGitDir(cwd) === commonGitDir(ROOT);
 		} catch {
 			return false;
@@ -194,7 +268,10 @@ function isPushRunning() {
 function waitForPush(stage) {
 	const deadline = Date.now() + PUSH_TIMEOUT_MS;
 	for (let polls = 0; isPushRunning(); polls++) {
-		if (polls === 0) log(`${stage.branch}: waiting for a running push`);
+		if (polls === 0) {
+			log(`${stage.branch}: waiting for a running push`);
+			report(stage, { activity: 'Waiting for a running push' });
+		}
 		if (Date.now() >= deadline) {
 			throw new Stop('a push has run for over an hour', {
 				agentId: stage.agent.id,
@@ -206,14 +283,62 @@ function waitForPush(stage) {
 	fetchOrigin();
 }
 
-/** Send one slash command and return when the agent has finished it. */
-function sendCommand(stage, command) {
+/**
+ * The branch's recent PRs, split into review and held. GitHub works out whether a
+ * PR conflicts only when asked, and answers UNKNOWN until it has.
+ */
+function readPrs({ branch }) {
+	const deadline = Date.now() + MERGEABLE_TIMEOUT_MS;
+	const list = ['pr', 'list', '--base', branch, '--state', 'open', '--limit', '100'];
+	const query = ['--search', recentPrSearch(Date.now()), '--json', PR_FIELDS.join(',')];
+	let prs = JSON.parse(gh(...list, ...query));
+	while (prs.some((pr) => pr.mergeable === 'UNKNOWN') && Date.now() < deadline) {
+		spawnSync('sleep', ['5']);
+		prs = JSON.parse(gh(...list, ...query));
+	}
+	const writers = gh(
+		'api',
+		'repos/{owner}/{repo}/collaborators',
+		'--paginate',
+		'--jq',
+		'.[] | select(.permissions.push) | .login'
+	).split('\n');
+	return triagePrs(prs, writers);
+}
+
+const isMerged = (pr) =>
+	gh('pr', 'view', String(pr.number), '--json', 'state', '--jq', '.state') === 'MERGED';
+
+/** Have the agent review the branch's PRs and merge the good ones. */
+function takePrs(stage) {
+	const { review, held } = readPrs(stage);
+	if (review.length > 0) {
+		sendCommand(stage, reviewPrompt(stage.branch, review), `PR review (${review.length})`);
+		waitForPush(stage);
+	}
+	const merged = review.filter(isMerged);
+	const declined = review.filter((pr) => !merged.includes(pr));
+	report(stage, { prs: { merged: [...stage.run.prs.merged, ...merged], declined, held } });
+}
+
+/** Bring the checkout up to origin. Git refuses when that would touch uncommitted work. */
+function pullDown({ branch, cwd }) {
+	const { status, stderr } = spawnSync('git', ['merge', '--ff-only', `origin/${branch}`], {
+		cwd,
+		encoding: 'utf-8',
+	});
+	if (status !== 0) log(`${branch}: could not fast-forward the checkout: ${stderr.trim()}`);
+}
+
+/** Send one slash command or prompt and return when the agent has finished it. */
+function sendCommand(stage, command, label = command) {
 	const { agent } = stage;
 	stage.tabId ??= openTab(agent);
 	const { model = 'inherit', effort = 'inherit' } = COMMAND_TURN[command] ?? {};
 	cli('tab', 'model', stage.tabId, model);
 	cli('tab', 'effort', stage.tabId, effort);
-	log(`${stage.branch}: ${command}`);
+	log(`${stage.branch}: ${label}`);
+	report(stage, { activity: `Running ${label}`, did: [...stage.run.did, label] });
 	cli('dispatch', agent.id, command, '--tab', stage.tabId, '--background');
 	waitForIdle(agent, stage.tabId);
 }
@@ -236,7 +361,11 @@ function runStage(stage) {
 	const check = (problem) => {
 		if (problem) throw new Stop(problem, { agentId: stage.agent.id, tabId: stage.tabId });
 	};
-	waitForIdle(stage.agent);
+	report(stage, { status: 'active', startedAt: Date.now() });
+	for (const agent of [...stage.neighbors, stage.agent]) {
+		report(stage, { activity: `Waiting for ${agent.name} to go idle` });
+		waitForIdle(agent);
+	}
 	waitForPush(stage);
 	const sourceSha = stage.source && git(ROOT, 'rev-parse', `origin/${stage.source}`);
 
@@ -245,6 +374,13 @@ function runStage(stage) {
 		sendCommand(stage, '/commit');
 		waitForPush(stage);
 		check(commitProblem(stage, before, readState(stage, sourceSha)));
+	}
+	if (stage.takesPrs) {
+		takePrs(stage);
+		pullDown(stage);
+		const after = readState(stage, sourceSha);
+		check(unpushedProblem(stage, after));
+		addNote(stage, behindNote(stage, after));
 	}
 	if (needsSync(stage, readState(stage, sourceSha))) {
 		sendCommand(stage, stage.sync);
@@ -257,6 +393,7 @@ function runStage(stage) {
 		assertFreshBuild(stage, startedAt);
 	}
 	log(`${stage.branch}: done`);
+	report(stage, { status: 'done', endedAt: Date.now() });
 }
 
 /** One cascade at a time. A lock left by a dead process is taken over. */
@@ -271,7 +408,15 @@ function takeLock() {
 		}
 		fs.writeFileSync(LOCK, String(process.pid));
 	}
-	process.on('exit', () => fs.rmSync(LOCK, { force: true }));
+}
+
+/** Only this process's own lock: another cascade may start while this one waits for an answer. */
+function releaseLock() {
+	try {
+		if (fs.readFileSync(LOCK, 'utf-8') === String(process.pid)) fs.rmSync(LOCK);
+	} catch (error) {
+		if (error.code !== 'ENOENT') throw error;
+	}
 }
 
 function toast(title, message, color, { agentId, tabId } = {}) {
@@ -283,6 +428,103 @@ function toast(title, message, color, { agentId, tabId } = {}) {
 	}
 }
 
+function findStages() {
+	const agents = JSON.parse(cli('list', 'agents', '--json'));
+	return STAGES.map((stage) => {
+		const cwd = checkoutOf(stage.branch);
+		return { ...stage, cwd, ...agentsAt(cwd, agents) };
+	});
+}
+
+function printPlan() {
+	const stages = findStages();
+	fetchOrigin();
+	for (const stage of stages) {
+		const sourceSha = stage.source && git(ROOT, 'rev-parse', `origin/${stage.source}`);
+		const plan = planStage(stage, readState(stage, sourceSha));
+		console.log(`${stage.branch} (${stage.agent.name}): ${plan.join(', ') || 'nothing to do'}`);
+		if (!stage.takesPrs) continue;
+		const { review, held } = readPrs(stage);
+		for (const pr of review) console.log(`  #${pr.number}: review`);
+		for (const pr of held) console.log(`  #${pr.number}: held, ${pr.hold}`);
+	}
+	console.log('Later stages are read as of now. A new commit upstream adds a sync to them.');
+}
+
+/** Run every stage and report the end. Throws when a stage stops. */
+function runCascade() {
+	const previous = run;
+	run = null;
+	takeLock();
+	const stages = findStages();
+	run = newRun(
+		stages.map((stage) => stage.branch),
+		Date.now(),
+		previous
+	);
+	stages.forEach((stage, i) => (stage.run = run.stages[i]));
+	const owner = stages[0].agent.id;
+	liveModal = openModal('Branch cascade', owner, '--action', 'close:Close:neutral', '--background');
+	let current;
+	try {
+		for (current of stages) runStage(current);
+		// An error here counts against the last stage, so it is still reported as a stop.
+		for (const stage of stages) addNote(stage, leftoverNote(stage, readState(stage, null)));
+	} catch (error) {
+		run.problem = error.message.trim().replace(/\.$/, '');
+		run.endedAt = Date.now();
+		Object.assign(current.run, { status: 'error', endedAt: run.endedAt });
+		// A Stop may already name another agent: the neighbor that did not go idle.
+		error.agentId ??= current.agent.id;
+		error.tabId ??= current.tabId;
+		throw Object.assign(error, { owner });
+	}
+	run.endedAt = Date.now();
+	if (!openModal('Cascade done', owner)) {
+		const summary = `${stages.map((stage) => stage.branch).join(', ')} are in step, and the build is fresh.`;
+		toast('Cascade done', [summary, ...runNotes(run)].join(' '), 'green');
+	}
+}
+
+/**
+ * Show why the cascade stopped and wait a while for "Try again". Opening the tab
+ * keeps the offer: the report comes back as a notice, to click after the fix.
+ */
+function wantsRetry(title, { owner, agentId, tabId }) {
+	const deadline = Date.now() + RETRY_WAIT_MS;
+	const tab = tabId ? ['--action', 'tab:Open the tab:neutral'] : [];
+	let background = [];
+	for (;;) {
+		const shown = openModal(title, owner, '--action', 'retry:Try again', ...tab, ...background);
+		if (!shown) return null;
+		const seconds = Math.max(1, Math.ceil((deadline - Date.now()) / 1000));
+		const wait = ['modal', 'result', MODAL_ID, '--wait', '--timeout', String(seconds), '--json'];
+		const { status, stdout } = spawnSync(process.execPath, [CLI, ...wait], { encoding: 'utf-8' });
+		if (status === TIMED_OUT) {
+			// Nobody listens to "Try again" from here on, so take the button away.
+			const closeOnly = ['--action', 'close:Close:neutral'];
+			spawnSync(process.execPath, [
+				CLI,
+				'modal',
+				'update',
+				MODAL_ID,
+				...modalContent(),
+				...closeOnly,
+			]);
+			return false;
+		}
+		if (status !== 0) return false;
+		const { action } = JSON.parse(stdout);
+		if (action !== 'tab') return action === 'retry';
+		try {
+			cli('focus-agent', agentId, '--tab', tabId);
+		} catch (error) {
+			log(`could not open the tab: ${error.message.split('\n')[0]}`);
+		}
+		background = ['--background'];
+	}
+}
+
 function main() {
 	const args = process.argv.slice(2);
 	const dryRun = args.includes('--dry-run');
@@ -290,39 +532,24 @@ function main() {
 		console.error('Usage: node scripts/cascade.mjs [--dry-run]');
 		return 2;
 	}
-	let current = null;
-	try {
-		if (!dryRun) takeLock();
-		const agents = JSON.parse(cli('list', 'agents', '--json'));
-		const stages = STAGES.map((stage) => {
-			const cwd = checkoutOf(stage.branch);
-			return { ...stage, cwd, agent: agentAt(cwd, agents) };
-		});
-		if (dryRun) {
-			fetchOrigin();
-			for (const stage of stages) {
-				const sourceSha = stage.source && git(ROOT, 'rev-parse', `origin/${stage.source}`);
-				const plan = planStage(stage, readState(stage, sourceSha));
-				console.log(`${stage.branch} (${stage.agent.name}): ${plan.join(', ') || 'nothing to do'}`);
-			}
-			console.log('Later stages are read as of now. A new commit upstream adds a sync to them.');
+	process.on('exit', releaseLock);
+	for (;;) {
+		try {
+			if (dryRun) printPlan();
+			else runCascade();
 			return 0;
+		} catch (error) {
+			const failed = run?.stages.find((stage) => stage.status === 'error');
+			const where = failed ? `Cascade stopped at ${failed.branch}` : 'Cascade did not start';
+			console.error(`${where}: ${error.message}`);
+			const code = error instanceof Stop ? error.code : 1;
+			if (dryRun) return code;
+			releaseLock();
+			const retry = failed ? wantsRetry(where, error) : null;
+			if (retry === null) toast(where, error.message, 'red', error);
+			if (!retry) return code;
+			log('trying again');
 		}
-		for (const stage of stages) {
-			current = stage.branch;
-			runStage(stage);
-		}
-		const notes = stages
-			.map((stage) => leftoverNote(stage, readState(stage, null)))
-			.filter(Boolean);
-		const summary = `${stages.map((stage) => stage.branch).join(', ')} are in step, and the build is fresh.`;
-		toast('Cascade done', [summary, ...notes].join(' '), 'green');
-		return 0;
-	} catch (error) {
-		const where = current ? `Cascade stopped at ${current}` : 'Cascade did not start';
-		console.error(`${where}: ${error.message}`);
-		if (!dryRun) toast(where, error.message, 'red', error);
-		return error instanceof Stop ? error.code : 1;
 	}
 }
 

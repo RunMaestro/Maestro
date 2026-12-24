@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
 	remarkAlert,
+	alertLabel,
 	alertTypeFromClassName,
+	parseAlertMarker,
 } from '../../../../renderer/components/Markdown/remarkAlert';
 
 // Build the mdast shape remark produces for `> [!TYPE]\n> body`: a blockquote
@@ -28,11 +30,13 @@ describe('remarkAlert', () => {
 	it('tags a [!NOTE] blockquote with the alert classes and strips the marker', () => {
 		const bq = runAlert(blockquote('[!NOTE]\nBody text here.'));
 		expect(bq.data?.hProperties?.className).toEqual(['markdown-alert', 'markdown-alert-note']);
-		// Marker removed; body preserved.
-		expect(bq.children[0].children[0].value).toBe('Body text here.');
+		// Marker removed; label becomes the header; body preserved.
+		expect(bq.children[0].data.hProperties.className).toEqual(['markdown-alert-title']);
+		expect(bq.children[0].children[0].value).toBe('Note');
+		expect(bq.children[1].children[0].value).toBe('Body text here.');
 	});
 
-	it('recognizes all five alert types case-insensitively', () => {
+	it('recognizes the GitHub alert types case-insensitively', () => {
 		const types = [
 			['[!TIP]\nx', 'tip'],
 			['[!IMPORTANT]\nx', 'important'],
@@ -100,15 +104,83 @@ describe('remarkAlert', () => {
 		expect(runAlert(blockquote('[!NOTE]text\nbody')).data).toBeUndefined();
 	});
 
-	it('drops the empty paragraph for a marker-only blockquote (no blank first line)', () => {
-		const bq = runAlert(blockquote('[!CAUTION]'));
-		expect(bq.data?.hProperties?.className).toEqual(['markdown-alert', 'markdown-alert-caution']);
-		expect(bq.children.length).toBe(0);
+	it('tags callouts nested in callouts and in list items', () => {
+		const inner = blockquote('[!todo] Inner').children[0];
+		const listed = blockquote('[!bug] Listed').children[0];
+		const tree = blockquote('[!question] Outer');
+		tree.children[0].children.push(inner);
+		tree.children.push({ type: 'list', children: [{ type: 'listItem', children: [listed] }] });
+		remarkAlert()(tree);
+		expect(tree.children[0].data.hProperties.className).toContain('markdown-alert-question');
+		expect(inner.data.hProperties.className).toContain('markdown-alert-todo');
+		expect(listed.data.hProperties.className).toContain('markdown-alert-bug');
 	});
 
-	it('ignores an unknown bracket marker', () => {
-		const bq = runAlert(blockquote('[!INFO]\nnot a real type'));
-		expect(bq.data).toBeUndefined();
+	it('leaves only the header for a marker-only blockquote (no blank first line)', () => {
+		const bq = runAlert(blockquote('[!CAUTION]'));
+		expect(bq.data?.hProperties?.className).toEqual(['markdown-alert', 'markdown-alert-caution']);
+		expect(bq.children).toHaveLength(1);
+		expect(bq.children[0].children[0].value).toBe('Caution');
+	});
+
+	it('renders an unknown label as a note headed by its own name', () => {
+		const bq = runAlert(blockquote('[!money]\nbody'));
+		expect(bq.data.hProperties.className).toEqual(['markdown-alert', 'markdown-alert-note']);
+		expect(bq.children[0].children[0].value).toBe('Money');
+	});
+});
+
+describe('parseAlertMarker', () => {
+	it('maps aliases to the type they borrow and keeps their own name', () => {
+		for (const [label, type, header] of [
+			['tldr', 'abstract', 'TLDR'],
+			['HINT', 'tip', 'Hint'],
+			['done', 'success', 'Done'],
+			['faq', 'question', 'FAQ'],
+			['attention', 'warning', 'Attention'],
+			['missing', 'failure', 'Missing'],
+			['error', 'danger', 'Error'],
+			['cite', 'quote', 'Cite'],
+		]) {
+			expect(parseAlertMarker(`[!${label}]`)).toMatchObject({ type, label: header });
+		}
+	});
+
+	it('accepts free text and drops pipe metadata', () => {
+		expect(parseAlertMarker('[!Key takeaway 2]')).toMatchObject({
+			type: 'note',
+			label: 'Key takeaway 2',
+		});
+		expect(parseAlertMarker('[!warning|wide] T')).toMatchObject({
+			type: 'warning',
+			label: 'Warning',
+			length: 16,
+		});
+	});
+
+	it('does not resolve a label through the object prototype', () => {
+		expect(parseAlertMarker('[!constructor]')?.type).toBe('note');
+	});
+
+	it('rejects an empty label, an image link, and a link', () => {
+		for (const text of [
+			'[!]',
+			'[! ]',
+			'[!|wide]',
+			'[![badge](a)](b)',
+			'[!text](url)',
+			'a [!note]',
+		]) {
+			expect(parseAlertMarker(text)).toBeNull();
+		}
+	});
+});
+
+describe('alertLabel', () => {
+	it('recases single-case labels, splits separators, and keeps mixed case', () => {
+		expect(alertLabel('custom-question_type')).toBe('Custom question type');
+		expect(alertLabel('SECURITY')).toBe('Security');
+		expect(alertLabel('API keys')).toBe('API keys');
 	});
 });
 
