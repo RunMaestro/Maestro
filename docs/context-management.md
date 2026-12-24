@@ -216,12 +216,12 @@ During compaction, you'll see status updates:
 
 ## Merging Sessions
 
-Combine context from multiple sessions or tabs into one:
+Bring the conversation of the tab you are on into another tab:
 
 1. **Hover over** a tab → **"Context: Merge Into"**, or use **Command Palette** (`Cmd+K` / `Ctrl+K`) → "Context: Merge Into"
-2. Search for or select the target session/tab from the modal
+2. Search for or select the tab that receives the context
 3. Review the merge preview showing estimated token count
-4. Optionally enable **Clean context** to remove duplicates and reduce size
+4. Leave **Clean context** on to have the AI remove duplicates and reduce size first, or turn it off to merge the conversation as it is
 5. Click **"Merge Into"**
 
 ![Merge Modal](./screenshots/tab-merge.png)
@@ -233,19 +233,20 @@ The modal shows:
 - **Token estimate** - Shows source size and estimated size after cleaning
 - **Agent grouping** - Tabs organized by agent with tab counts
 
-The merged context creates a new tab in the target session with conversation history from both sources. Use this to consolidate related conversations or bring context from an older session into a current one.
+The context goes into the tab you picked. No new tab is created. Maestro opens that tab, adds a "Context merged from ..." line to it, and sends its agent the context with a short message that asks it to review the context and say when it is ready. The tab you merged from stays open and unchanged.
 
 **What gets merged:**
 
-- Full conversation history (user messages and AI responses)
-- Token estimates are shown before merge to help you stay within context limits
+- With **Clean context** on, the version the AI cleaned up
+- With it off, your messages, the AI responses, and the tool calls. Long tool results are cut short
+- Images are counted, not carried over. The agent is told how many were left out
+- If the conversation is too long for the receiving agent's context window, the oldest entries are left out and the agent is told so
 
 **Tips:**
 
-- You can merge tabs within the same session or across different sessions
-- Large merges (100k+ tokens) will show a warning but still proceed
-- Self-merge (same tab to itself) is prevented
-- Enable "Clean context" for large merges to reduce token count
+- You can merge tabs of the same agent or of different agents
+- Compare the estimated merged size with the receiving agent's context window before you merge. A large merge is trimmed, not refused
+- A tab cannot be merged into itself, and an empty tab has nothing to merge
 
 ## Sending to Another Agent
 
