@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	agentModalAsks,
 	agentModalFooter,
+	agentModalTakesInput,
 	formatAgentModalAnswer,
 	parseAgentModalCommand,
 	parseAgentModalResponse,
@@ -92,6 +93,12 @@ describe('what a modal asks', () => {
 		const form = { ...report, blocks: [{ kind: 'group' as const, children: [field] }] };
 		expect(agentModalAsks(form)).toBe(true);
 		expect(agentModalFooter(form).map((action) => action.id)).toEqual(['submit']);
+	});
+
+	it('is an answer, but takes no input, when there are only buttons', () => {
+		const choice = { ...report, actions: [{ id: 'go', label: 'Go', tone: 'primary' as const }] };
+		expect(agentModalAsks(choice)).toBe(true);
+		expect(agentModalTakesInput(choice)).toBe(false);
 	});
 
 	it('may be an answer for a page, which draws its own buttons', () => {

@@ -6,7 +6,7 @@
 
 import { Bot, Minimize2 } from 'lucide-react';
 import type { Theme } from '../../types';
-import { agentModalAsks, type AgentModalRecord } from '../../../shared/agentModal';
+import { agentModalTakesInput, type AgentModalRecord } from '../../../shared/agentModal';
 import { EscCloseButton } from '../ui/EscCloseButton';
 import { HeaderActionButton } from '../ui/HeaderActionButton';
 
@@ -45,10 +45,10 @@ export function AgentModalBanner({ theme, modal, onSetAside, onClose }: AgentMod
 				>
 					{modal.agentName ? (
 						<>
-							Built by <strong>{modal.agentName}</strong>, not by Maestro
+							Built by the agent <strong>{modal.agentName}</strong>, not by the app
 						</>
 					) : (
-						'Built by a script, not by Maestro'
+						'Built by a script, not by the app'
 					)}
 				</span>
 				{/* A solid patch, so the stripes do not run behind the labels. */}
@@ -74,7 +74,7 @@ export function AgentModalBanner({ theme, modal, onSetAside, onClose }: AgentMod
 				<h2 className="text-lg font-bold leading-snug" style={{ color: textMain }}>
 					{modal.title}
 				</h2>
-				{agentModalAsks(modal) && (
+				{agentModalTakesInput(modal) && (
 					<p className="mt-0.5 text-xs" style={{ color: textDim }}>
 						Your answer goes to the agent. Do not enter passwords or keys here.
 					</p>

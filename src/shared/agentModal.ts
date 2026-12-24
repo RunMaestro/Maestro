@@ -278,6 +278,11 @@ export function parseAgentModalResponse(raw: unknown): AgentModalResponse | null
 	};
 }
 
+/** Whether the user can enter something: a field, or anything at all on an HTML page. */
+export function agentModalTakesInput(modal: Pick<AgentModalRecord, 'mode' | 'blocks'>): boolean {
+	return modal.mode === 'html' || collectFields(toBlocks(modal.blocks)).length > 0;
+}
+
 /**
  * Whether the modal asks the user something. A blocks modal with no field and
  * no button of its own is a report: closing it is reading it, and nothing is
@@ -286,11 +291,7 @@ export function parseAgentModalResponse(raw: unknown): AgentModalResponse | null
 export function agentModalAsks(
 	modal: Pick<AgentModalRecord, 'mode' | 'blocks' | 'actions'>
 ): boolean {
-	return (
-		modal.mode === 'html' ||
-		modal.actions.length > 0 ||
-		collectFields(toBlocks(modal.blocks)).length > 0
-	);
+	return modal.actions.length > 0 || agentModalTakesInput(modal);
 }
 
 /** The buttons in the footer: the agent's own, or the ones its content implies. */

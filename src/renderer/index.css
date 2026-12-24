@@ -2854,6 +2854,11 @@ html[data-theme-mode='light'] .row-hover {
 	background-image: linear-gradient(var(--row-hover-wash), var(--row-hover-wash));
 }
 
+/* <Markdown> insets chat prose inline. In a modal it lines up with the other blocks. */
+.agent-modal-blocks .prose {
+	padding-left: 0 !important;
+}
+
 /* Agent modals: the blocks of a report or form arrive one after another. */
 .agent-modal-blocks > div > * {
 	animation: agent-modal-block-in 0.36s cubic-bezier(0.2, 0.8, 0.2, 1) both;

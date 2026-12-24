@@ -2,7 +2,7 @@
 
 `maestro-cli modal` puts a window you built on the user's screen: a report they read, or a form they answer. It is ephemeral. Nothing is saved to disk, and it is gone once the user is done with it.
 
-Maestro draws the frame. Every agent modal has the same accent border and the same banner ("AGENT-MADE, Built by <your name>"), with a way to close it and a way to set it aside. You cannot change or hide them, so do not draw your own title bar, close button, or Maestro logo. You own what is inside.
+Maestro draws the frame. Every agent modal has the same accent border and the same banner ("AGENT-MADE, Built by the agent <your name>"), with a way to close it and a way to set it aside. You cannot change or hide them, so do not draw your own title bar, close button, or Maestro logo. You own what is inside.
 
 ## When to open one
 
