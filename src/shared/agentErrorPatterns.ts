@@ -1636,7 +1636,8 @@ const GROK_ERROR_PATTERNS: AgentErrorPatterns = {
 const ANTIGRAVITY_ERROR_PATTERNS: AgentErrorPatterns = {
 	auth_expired: [
 		{
-			pattern: /not (?:signed in|authenticated)/i,
+			// "You are not logged into Antigravity." is agy 1.6's own wording.
+			pattern: /not (?:signed in|logged in(?:to)?|authenticated)\b/i,
 			message: 'Not signed in. Run "agy" once interactively to complete the Google sign-in.',
 			recoverable: true,
 		},
@@ -1670,7 +1671,9 @@ const ANTIGRAVITY_ERROR_PATTERNS: AgentErrorPatterns = {
 			recoverable: true,
 		},
 		{
-			pattern: /(?:quota|credits?).*(?:exceeded|exhausted|depleted)/i,
+			// agy 1.6 says "Individual quota reached", "third-party quota reached" and "Model quota
+			// reached", with RESOURCE_EXHAUSTED in front only when the server sent a status.
+			pattern: /(?:quota|credits?).*(?:exceeded|exhausted|depleted)|\bquota reached\b/i,
 			message: 'Out of AI credits. Resume when your Antigravity quota resets.',
 			recoverable: true,
 		},
