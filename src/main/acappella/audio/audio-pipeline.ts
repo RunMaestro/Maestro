@@ -37,6 +37,14 @@
  * state or capture run, another recogniser. Otherwise the utterance ends on the
  * detector's own silence, as it always did.
  *
+ * **Sound with no words in it does not hold an utterance open.** The detector
+ * hears level, not language, so a running tap or a clattering keyboard as loud as
+ * the speaker looks like more speech. While an utterance stays open the pipeline
+ * asks a recogniser that can `peek` what it has every {@link WORD_CHECK_MS}. Two
+ * reads in a row with the same words (or a first read with none) mean the rest is
+ * noise: the utterance ends there, and the detector is told to hold out for
+ * something louder.
+ *
  * Deliberately free of Electron and of the concrete session service: frames,
  * commands, and the session come in as injected seams. That keeps the whole thing
  * unit-testable with generated PCM, and lets Phase 10's phone drive the identical
@@ -84,6 +92,13 @@ const DEFAULT_DUCK_RAMP_MS = 60;
 
 /** Dropped frames between warnings: 500 frames is 10 s of audio going nowhere. */
 const DROP_LOG_INTERVAL = 500;
+
+/**
+ * How long an utterance may stay open without a new word. Longer than a drawn-out
+ * "hmm" and than the recogniser's own partial cadence, so the read it asks for is
+ * normally one that was due anyway.
+ */
+export const WORD_CHECK_MS = 2500;
 
 // ---------------------------------------------------------------------------
 // Seams
@@ -146,8 +161,9 @@ export interface AudioPipelineOptions {
 	 * timed from either would silently exclude the decode. It is the zero point of
 	 * every span in `telemetry/turn-metrics.ts`.
 	 *
-	 * `ending` says which endpoint it was: the detector's own silence, or one the
-	 * early look forced at a pause ({@link onSpeechPause}).
+	 * `ending` says which endpoint it was: the detector's own silence, one the
+	 * early look forced at a pause ({@link onSpeechPause}), or one forced because
+	 * the sound that went on had no words in it.
 	 */
 	onSpeechEnd?: (ending: SpeechEnding) => void;
 	/**
@@ -213,6 +229,8 @@ export interface AudioPipelineStats {
 	 * counted in `speechEnds`: each is the same endpoint, only sooner.
 	 */
 	earlyEndpoints: number;
+	/** Endpoints forced because sound went on with no new words. Also in `speechEnds`. */
+	noiseEndpoints: number;
 	/** Loudest frame this run, RMS 0 to 1. */
 	peakRms: number;
 }
@@ -283,6 +301,10 @@ export class AudioPipeline {
 	 * objects across every utterance of a run, and across runs.
 	 */
 	private lookGeneration = 0;
+	/** The open utterance's word check, or null when no utterance is being fed. */
+	private wordCheck: WordCheck | null = null;
+	/** Utterances the recogniser is still finishing. It cannot read a new one meanwhile. */
+	private settling = 0;
 	private stats = emptyStats();
 
 	constructor(options: AudioPipelineOptions) {
@@ -534,6 +556,7 @@ export class AudioPipeline {
 
 		if (!canFeed) {
 			this.feeding = false;
+			this.wordCheck = null;
 			this.preRoll.push(samples);
 			this.stats.framesDropped += 1;
 			this.countDropForLogging();
@@ -555,6 +578,7 @@ export class AudioPipeline {
 		if (result.event?.type === 'speech-start') {
 			this.stats.speechStarts += 1;
 			logger.debug('Speech started', LOG_CONTEXT);
+			this.wordCheck = { words: '', frames: 0, asking: false };
 			this.options.onSpeechStart?.();
 		}
 		if (
@@ -564,6 +588,7 @@ export class AudioPipeline {
 			this.lookEarly(stt);
 		}
 		if (result.event?.type === 'speech-end') this.endpoint(stt, 'silence');
+		else this.checkForWords(stt);
 		return true;
 	}
 
@@ -607,6 +632,8 @@ export class AudioPipeline {
 	 */
 	private endpoint(stt: SttProvider, ending: SpeechEnding): void {
 		this.stats.speechEnds += 1;
+		this.wordCheck = null;
+		this.settling += 1;
 		logger.debug('Speech ended; asking the recogniser for a final transcript', LOG_CONTEXT);
 		// Before the flush, not after: the flush is what starts the decode being
 		// measured, so stamping afterwards would exclude a synchronous recogniser's
@@ -622,7 +649,59 @@ export class AudioPipeline {
 					providerId: stt.id,
 				});
 			})
-			.finally(() => this.options.onUtteranceSettled?.());
+			.finally(() => {
+				this.settling -= 1;
+				this.options.onUtteranceSettled?.();
+			});
+	}
+
+	/**
+	 * Ask, every {@link WORD_CHECK_MS} of an open utterance, whether it is still
+	 * gaining words, and end it when it is not.
+	 *
+	 * Only about a recogniser that can `peek`: silence from any other says nothing.
+	 * Counted in frames, like the detector, and not while an earlier utterance is
+	 * still being decoded, because a busy recogniser also answers "nothing".
+	 */
+	private checkForWords(stt: SttProvider): void {
+		const check = this.wordCheck;
+		if (!check || check.asking || !stt.peek) return;
+		if (this.settling > 0) {
+			check.frames = 0;
+			return;
+		}
+		check.frames += 1;
+		if (check.frames * this.frameMs < WORD_CHECK_MS) return;
+
+		check.asking = true;
+		void stt
+			.peek()
+			.then((heard) => {
+				check.asking = false;
+				check.frames = 0;
+				// The utterance moved on during the read: it ended, or capture did.
+				if (this.wordCheck !== check) return;
+				const words = heard?.trim() ?? '';
+				if (words !== check.words) {
+					check.words = words;
+					return;
+				}
+				this.endAsNoise(stt);
+			})
+			// Left `asking`: a recogniser that cannot be read is not asked again
+			// this utterance, which then ends on the detector's own silence.
+			.catch((error: unknown) => this.reportLookFailure(stt, error));
+	}
+
+	/** End the utterance because what holds it open is not speech. */
+	private endAsNoise(stt: SttProvider): void {
+		if (this.options.getStt() !== stt) return;
+		if (this.options.session.getState() !== 'listening') return;
+		if (!this.vad.rejectAsNoise()) return;
+		this.lookGeneration += 1;
+		this.stats.noiseEndpoints += 1;
+		logger.info('Sound went on with no new words; ending the utterance', LOG_CONTEXT);
+		this.endpoint(stt, 'noise');
 	}
 
 	/**
@@ -704,7 +783,7 @@ export class AudioPipeline {
 			`Audio run: ${framesReceived} frames, ${framesDelivered} delivered, ` +
 			`${framesDropped} dropped, ${sequenceGaps} lost in transit, ${feedErrors} feed errors, ` +
 			`${this.stats.speechStarts} speech starts, ${this.stats.speechEnds} endpoints ` +
-			`(${this.stats.earlyEndpoints} early), ` +
+			`(${this.stats.earlyEndpoints} early, ${this.stats.noiseEndpoints} on noise), ` +
 			`peak level ${this.stats.peakRms.toFixed(3)}`;
 		if (sequenceGaps > 0 || feedErrors > 0) logger.warn(message, LOG_CONTEXT);
 		else logger.info(message, LOG_CONTEXT);
@@ -719,6 +798,7 @@ export class AudioPipeline {
 		this.reportedFeedError = false;
 		this.lastState = this.options.session.getState();
 		this.lookGeneration += 1;
+		this.wordCheck = null;
 		this.stats = emptyStats();
 	}
 }
@@ -728,6 +808,16 @@ export function createAudioPipeline(options: AudioPipelineOptions): AudioPipelin
 }
 
 // ---------------------------------------------------------------------------
+
+/** One open utterance's progress through {@link AudioPipeline.checkForWords}. */
+interface WordCheck {
+	/** The recogniser's words at the last read. Empty before the first. */
+	words: string;
+	/** Frames since that read. */
+	frames: number;
+	/** A read is running, or failed for good. */
+	asking: boolean;
+}
 
 function emptyStats(): AudioPipelineStats {
 	return {
@@ -741,6 +831,7 @@ function emptyStats(): AudioPipelineStats {
 		speechStarts: 0,
 		speechEnds: 0,
 		earlyEndpoints: 0,
+		noiseEndpoints: 0,
 		peakRms: 0,
 	};
 }

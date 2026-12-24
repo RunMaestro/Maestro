@@ -203,10 +203,11 @@ export const DEFAULT_COMMAND_SOUNDS = true;
 
 /**
  * How an utterance ended: `silence` on the detector's endpoint silence, `early`
- * at a pause, because the early look read it as a finished command. Recorded per
+ * at a pause, because the early look read it as a finished command, `noise` when
+ * sound went on but the recogniser found no new words in it. Recorded per
  * turn by the latency telemetry, so it is shared with the surfaces that show it.
  */
-export type SpeechEnding = 'early' | 'silence';
+export type SpeechEnding = 'early' | 'silence' | 'noise';
 
 /**
  * Phrases that mean "I am finished, send it", matched at the END of a turn.

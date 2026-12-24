@@ -99,6 +99,7 @@ export const UTTERANCE_ENDING_LABEL = 'Utterance ended';
 const ENDING_TEXT: Record<SpeechEnding, string> = {
 	early: 'at a pause',
 	silence: 'on silence',
+	noise: 'over background noise',
 };
 
 /**

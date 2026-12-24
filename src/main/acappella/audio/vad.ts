@@ -15,7 +15,7 @@
  * and silence arrays with no audio device anywhere near it.
  *
  * The classifier is energy plus zero-crossing rate, the classic pairing, with
- * three things bolted on that the textbook version leaves out and that decide
+ * four things bolted on that the textbook version leaves out and that decide
  * whether it is usable in a real room:
  *
  *   1. **Hysteresis.** Opening takes `enterRms`, closing takes the lower
@@ -30,13 +30,20 @@
  *      exactly one room and one microphone. The floor follows the quiet parts
  *      down fast and drifts up slowly, so a laptop fan spinning up raises the
  *      bar rather than holding the mic open.
+ *   4. **A foreground bar.** While an utterance is open, "silence" is judged
+ *      against the speaker and the room as they are NOW, not only as they were
+ *      before the first word. Sound well below the speaker's own level (a
+ *      television, someone else in the room) is background, and so is a level
+ *      that never once dipped in over a second, because speech always dips
+ *      between syllables. Without it the first word froze the noise estimate, and
+ *      any noise that arrived after it held the microphone open.
  *
  * The limitation worth stating rather than papering over: no energy/ZCR detector
  * can tell a cough from a word. The defences here are the ZCR band (a cough is a
  * broadband burst) and `enterFrames`, which demands sustained evidence before
- * opening. Anything that survives both is the transcript's problem, and the
- * backstop for a floor that opens and will not close is the idle timeout in
- * `floor-control.ts`, not a cleverer VAD.
+ * opening. Sound that survives both and is as loud as the speaker is settled by
+ * the one party that can tell: when the recogniser finds no new words in it, the
+ * pipeline calls {@link VoiceActivityDetector.rejectAsNoise}.
  */
 
 import { ACAPPELLA_AUDIO_FRAME_MS } from '../../../shared/acappella/audio-host';
@@ -108,6 +115,15 @@ export interface VadConfig {
 	 * {@link maxNoiseFloor} bounds how wrong a calibration on speech can be.
 	 */
 	calibrationFrames: number;
+	/**
+	 * Share of the speaker's own level under which sound inside an open utterance
+	 * is background. Low on purpose: measured on mixed speech, it drops a voice
+	 * 16 dB under the speaker and keeps a sentence that trails off by 10 dB.
+	 * Cutting that tail is worse than hearing a loud television.
+	 */
+	foregroundExitRatio: number;
+	/** The same share for opening the next utterance. Never below the exit ratio. */
+	foregroundEnterRatio: number;
 }
 
 /**
@@ -132,6 +148,8 @@ export const DEFAULT_VAD_CONFIG: VadConfig = {
 	noiseFloorExitMargin: 1.8,
 	maxNoiseFloor: 0.03,
 	calibrationFrames: 10,
+	foregroundExitRatio: 0.2,
+	foregroundEnterRatio: 0.2,
 };
 
 /** How fast the tracked floor follows a quieter room. Fast: quiet is trustworthy. */
@@ -143,6 +161,37 @@ const NOISE_FLOOR_FALL = 0.5;
 const NOISE_FLOOR_RISE = 0.005;
 /** Rise rate during calibration. ~5 frames to the room's level, not four seconds. */
 const NOISE_FLOOR_CALIBRATION_RISE = 0.3;
+
+/**
+ * How much sound the in-utterance floor is the quietest frame of. Longer than
+ * any stretch of speech without a dip, short enough that a fan starting
+ * mid-sentence costs the speaker one extra second.
+ */
+const OPEN_FLOOR_WINDOW_MS = 1500;
+/** How fast the speaker's level follows a louder frame: a few frames, so one click cannot set it. */
+const SPEECH_LEVEL_ATTACK = 0.2;
+/**
+ * Half-life of the speaker's level while they talk. Long: a level that fades
+ * within one sentence lets the television back in at the end of it.
+ */
+const SPEECH_LEVEL_HALF_LIFE_MS = 20_000;
+/** Half-life of the reopening bar after speech, so someone who leans back is heard again. */
+const REOPEN_HALF_LIFE_MS = 10_000;
+/**
+ * Half-life of the bar after rejected noise. Short, because that bar has no
+ * ceiling: the noise may stop, and the next words may be quieter than it was.
+ */
+const REJECTED_NOISE_HALF_LIFE_MS = 3000;
+/**
+ * Ceiling on both speaker-relative thresholds. The same bound `maxNoiseFloor`
+ * puts on the exit threshold, for the same reason: it stays under ordinary
+ * conversational speech, however loud the last sentence was.
+ */
+const MAX_FOREGROUND_RMS = 0.05;
+/** How far above rejected noise a sound must be to open the floor again. */
+const REJECTED_NOISE_MARGIN = 1.25;
+/** The latest stretch of an utterance, checked for someone who has just started to talk. */
+const RECENT_LEVEL_MS = 300;
 
 /**
  * Fill in and sanitise a partial config.
@@ -160,6 +209,11 @@ export function resolveVadConfig(overrides: Partial<VadConfig> = {}): VadConfig 
 	const hangoverFrames = Math.max(
 		0,
 		Math.round(finite(merged.hangoverFrames, DEFAULT_VAD_CONFIG.hangoverFrames))
+	);
+	const foregroundExitRatio = clamp(
+		finite(merged.foregroundExitRatio, DEFAULT_VAD_CONFIG.foregroundExitRatio),
+		0,
+		1
 	);
 	// One frame of silence is the shortest endpoint that can exist; anything
 	// less would fire `speech-end` on the same frame as `speech-start`.
@@ -208,6 +262,12 @@ export function resolveVadConfig(overrides: Partial<VadConfig> = {}): VadConfig 
 		calibrationFrames: Math.max(
 			0,
 			Math.round(finite(merged.calibrationFrames, DEFAULT_VAD_CONFIG.calibrationFrames))
+		),
+		foregroundExitRatio,
+		// Below the exit ratio, a sound could open an utterance it could not sustain.
+		foregroundEnterRatio: Math.max(
+			foregroundExitRatio,
+			clamp(finite(merged.foregroundEnterRatio, DEFAULT_VAD_CONFIG.foregroundEnterRatio), 0, 1)
 		),
 	};
 }
@@ -338,6 +398,21 @@ export class VoiceActivityDetector {
 	private speechStartedAtMs = 0;
 	/** Frame index just past the last frame that counted as speech. */
 	private lastVoicedFrame = 0;
+	/** The speaker's level in the open utterance: quick to rise, slow to fall. */
+	private speechLevel = 0;
+	/** The last frames of the open utterance, oldest first. Its minimum is the room under the speech. */
+	private openLevels: number[] = [];
+	/**
+	 * What a sound must reach to open the floor, set by the utterance that just
+	 * ended and fading from there: a share of the speaker's level, or just above a
+	 * noise the recogniser found no words in.
+	 */
+	private reopenRms = 0;
+	/** Per-frame decay of {@link reopenRms}, by what set it. */
+	private reopenDecay = 1;
+	private readonly openFloorFrames: number;
+	/** Per-frame decay of {@link speechLevel}. */
+	private readonly speechLevelDecay: number;
 	private readonly endpointFrames: number;
 	/** Silent frames that raise `speech-pause`. Zero when the early look is off. */
 	private readonly pauseFrames: number;
@@ -349,6 +424,8 @@ export class VoiceActivityDetector {
 			Math.ceil(this.config.endpointSilenceMs / this.config.frameMs)
 		);
 		this.pauseFrames = Math.ceil(this.config.earlyLookSilenceMs / this.config.frameMs);
+		this.openFloorFrames = Math.max(1, Math.round(OPEN_FLOOR_WINDOW_MS / this.config.frameMs));
+		this.speechLevelDecay = this.decayPerFrame(SPEECH_LEVEL_HALF_LIFE_MS);
 	}
 
 	get state(): VadState {
@@ -378,6 +455,9 @@ export class VoiceActivityDetector {
 		this.noiseFloorValue = 0;
 		this.speechStartedAtMs = 0;
 		this.lastVoicedFrame = 0;
+		this.speechLevel = 0;
+		this.openLevels = [];
+		this.reopenRms = 0;
 	}
 
 	/**
@@ -392,6 +472,29 @@ export class VoiceActivityDetector {
 	forceEndpoint(): Extract<VadEvent, { type: 'speech-end' }> | null {
 		if (this.currentState !== 'speech') return null;
 		return this.endpoint();
+	}
+
+	/**
+	 * End the open utterance because the recogniser finds no new words in it.
+	 *
+	 * The same `speech-end` as {@link forceEndpoint}, and the sound that held the
+	 * utterance open does not open the next one: the floor now takes something
+	 * louder than it. That bar fades within seconds, so a noise that stops leaves
+	 * nothing behind and one that goes on is judged again.
+	 *
+	 * Refused (`null`, nothing changed) while the last moments are louder than the
+	 * noise: someone has just started to talk over it, and the recogniser's answer
+	 * is older than their first word.
+	 */
+	rejectAsNoise(): Extract<VadEvent, { type: 'speech-end' }> | null {
+		if (this.currentState !== 'speech') return null;
+		const level = mean(this.openLevels);
+		const recentFrames = Math.max(1, Math.round(RECENT_LEVEL_MS / this.config.frameMs));
+		if (mean(this.openLevels.slice(-recentFrames)) > level * REJECTED_NOISE_MARGIN) return null;
+		const event = this.endpoint();
+		this.reopenRms = level * REJECTED_NOISE_MARGIN;
+		this.reopenDecay = this.decayPerFrame(REJECTED_NOISE_HALF_LIFE_MS);
+		return event;
 	}
 
 	/** Convenience over the wire type. Uses the samples, not `frame.rms`, so there is one measure. */
@@ -426,6 +529,8 @@ export class VoiceActivityDetector {
 		if (this.currentState === 'silence' && (calibrating || this.candidateFrames === 0)) {
 			this.trackNoiseFloor(rms, calibrating);
 		}
+
+		this.trackForeground(rms);
 
 		this.frameIndex += 1;
 		let event: VadEvent | null = null;
@@ -499,6 +604,20 @@ export class VoiceActivityDetector {
 			durationMs: atMs - this.speechStartedAtMs,
 			trailingSilenceMs: this.silenceFrames * this.config.frameMs,
 		};
+		// What the utterance taught about the room outlives it. Otherwise a noise
+		// that started mid-sentence would open the next utterance by itself.
+		const openFloor = this.openFloor();
+		this.noiseFloorValue = Math.min(
+			this.config.maxNoiseFloor,
+			Math.max(this.noiseFloorValue, openFloor)
+		);
+		this.reopenRms = Math.max(
+			openFloor * this.config.noiseFloorExitMargin,
+			this.foregroundRms(this.config.foregroundEnterRatio)
+		);
+		this.reopenDecay = this.decayPerFrame(REOPEN_HALF_LIFE_MS);
+		this.speechLevel = 0;
+		this.openLevels = [];
 		this.currentState = 'silence';
 		this.candidateFrames = 0;
 		this.silenceFrames = 0;
@@ -507,14 +626,57 @@ export class VoiceActivityDetector {
 
 	private enterThreshold(): number {
 		if (!this.config.adaptiveNoiseFloor) return this.config.enterRms;
-		return Math.max(this.config.enterRms, this.noiseFloorValue * this.config.noiseFloorEnterMargin);
+		return Math.max(
+			this.config.enterRms,
+			this.noiseFloorValue * this.config.noiseFloorEnterMargin,
+			this.reopenRms
+		);
 	}
 
 	private exitThreshold(): number {
 		if (!this.config.adaptiveNoiseFloor) return this.config.exitRms;
-		// Monotone in both arguments and the exit margin is below the enter margin,
-		// so this can never climb above `enterThreshold()`.
-		return Math.max(this.config.exitRms, this.noiseFloorValue * this.config.noiseFloorExitMargin);
+		const floor = Math.max(this.noiseFloorValue, this.openFloor());
+		return Math.max(
+			this.config.exitRms,
+			floor * this.config.noiseFloorExitMargin,
+			this.foregroundRms(this.config.foregroundExitRatio)
+		);
+	}
+
+	private decayPerFrame(halfLifeMs: number): number {
+		return Math.pow(0.5, this.config.frameMs / halfLifeMs);
+	}
+
+	/** A share of the speaker's level, bounded so a shout cannot deafen the detector. */
+	private foregroundRms(ratio: number): number {
+		return Math.min(MAX_FOREGROUND_RMS, this.speechLevel * ratio);
+	}
+
+	/**
+	 * The room's level under the open utterance: its quietest recent frame.
+	 *
+	 * Zero until a whole window has been heard, since the quietest frame of a
+	 * first syllable is speech. Not bounded by `maxNoiseFloor`, which guards an
+	 * estimate that may have been taken on speech: a whole window without one dip
+	 * is not speech, however loud it is.
+	 */
+	private openFloor(): number {
+		if (!this.config.adaptiveNoiseFloor || this.openLevels.length < this.openFloorFrames) return 0;
+		return Math.min(...this.openLevels);
+	}
+
+	/** Follow the speaker while the floor is open, and let the reopening bar fade while it is not. */
+	private trackForeground(rms: number): void {
+		if (this.currentState === 'silence') {
+			this.reopenRms *= this.reopenDecay;
+			return;
+		}
+		this.speechLevel =
+			rms > this.speechLevel
+				? this.speechLevel + SPEECH_LEVEL_ATTACK * (rms - this.speechLevel)
+				: this.speechLevel * this.speechLevelDecay;
+		this.openLevels.push(rms);
+		if (this.openLevels.length > this.openFloorFrames) this.openLevels.shift();
 	}
 
 	private trackNoiseFloor(rms: number, calibrating: boolean): void {
@@ -538,6 +700,11 @@ export function createVoiceActivityDetector(
 // ---------------------------------------------------------------------------
 // Measurement
 // ---------------------------------------------------------------------------
+
+function mean(values: readonly number[]): number {
+	if (values.length === 0) return 0;
+	return values.reduce((sum, value) => sum + value, 0) / values.length;
+}
 
 /** Full-scale magnitude of a signed 16-bit sample. */
 const INT16_SCALE = 0x8000;
