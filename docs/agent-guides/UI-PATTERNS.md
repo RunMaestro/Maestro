@@ -84,7 +84,7 @@ Both share `BaseLayer` fields: `id`, `priority`, `blocksLowerLayers`, `capturesF
 
 Focus trap modes:
 
-- `strict` - Tab cycles within the layer (default for modals)
+- `strict` - Tab cycles within the layer (default for modals). `LayerStackProvider` does this, inside the element passed as `containerRef`, which the type requires. A control that calls `preventDefault()` on Tab keeps it
 - `lenient` - Layer captures keyboard events but focus can leave
 - `none` - No focus trapping
 
@@ -110,9 +110,10 @@ import { useModalLayer } from '../../hooks';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 
 function MyModal({ onClose }: { onClose: () => void }) {
-	useModalLayer(MODAL_PRIORITIES.MY_MODAL, 'My Modal', onClose);
+	const containerRef = useRef<HTMLDivElement>(null);
+	useModalLayer(MODAL_PRIORITIES.MY_MODAL, 'My Modal', onClose, { containerRef });
 
-	return <div>...</div>;
+	return <div ref={containerRef}>...</div>;
 }
 ```
 
@@ -120,6 +121,7 @@ With options (dirty state, before-close confirmation):
 
 ```tsx
 useModalLayer(MODAL_PRIORITIES.EDITOR, 'Editor', onClose, {
+	containerRef,
 	isDirty: hasUnsavedChanges,
 	onBeforeClose: async () => {
 		return await confirmDiscard();

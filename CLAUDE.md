@@ -492,7 +492,7 @@ Some domains keep their index lines in their own guide, under `## Commonly-reimp
 - **Whether a modal takes the window over:** `DESTINATION_MODALS`, `registerExternalDestination()` in `src/renderer/stores/modalStore.ts`
 - **Opening a modal from inside Settings:** `launchFromSettings(open)` in `src/renderer/utils/launchFromSettings.ts`
 - **Covering every window with the Curtains (close, raise, key guard):** `closeCurtains()`, `openCurtains()`, `toggleCurtains()`, `installCurtainsKeyGuard()` in `src/renderer/services/curtains.ts`; `createCurtainsController()` in `src/main/curtains.ts`; `curtainsAudienceLine()` in `src/shared/curtains.ts`
-- **Modal layer:** `useModalLayer()` in `src/renderer/hooks/ui/useModalLayer.ts` (do NOT use manual `registerLayer()` boilerplate)
+- **Modal layer and its Tab trap:** `useModalLayer()` in `src/renderer/hooks/ui/useModalLayer.ts` (do NOT use manual `registerLayer()` boilerplate); `trapTabKey()` in `src/renderer/utils/focusTrap.ts`
 - **A modal whose save can be refused (it closes only on a save that landed):** `useModalSave()`, `MODAL_SAVE_CHANGED_REASON` in `src/renderer/hooks/ui/useModalSave.ts`; `<ModalSaveError>` in `src/renderer/components/ui/ModalSaveError.tsx`; `ModalSaveOutcome` in `src/renderer/types/index.ts`
 - **Whether a surface is the topmost layer:** `useIsTopLayer(priority)` in `src/renderer/hooks/ui/useIsTopLayer.ts`
 - **Modal / find-bar ESC pill:** `<EscCloseButton>` in `src/renderer/components/ui/EscCloseButton.tsx`

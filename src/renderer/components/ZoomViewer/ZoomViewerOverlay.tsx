@@ -86,7 +86,7 @@ export function ZoomViewerOverlay({ request, theme, onClose }: ZoomViewerOverlay
 	const { containerRef, zoom, dragging, transform, onMouseDown, zoomIn, zoomOut, fitToView } =
 		panZoom;
 
-	useModalLayer(MODAL_PRIORITIES.ZOOM_VIEWER, 'Zoomed view', onClose);
+	useModalLayer(MODAL_PRIORITIES.ZOOM_VIEWER, 'Zoomed view', onClose, { containerRef: rootRef });
 	useFocusOnMount(rootRef);
 	const isTop = useIsTopLayer(MODAL_PRIORITIES.ZOOM_VIEWER);
 

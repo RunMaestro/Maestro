@@ -157,13 +157,21 @@ export function HistoryDetailModal({
 		enabled: !showDeleteConfirm,
 	});
 
-	useModalLayer(MODAL_PRIORITIES.CONFIRM, undefined, () => {
-		if (showDeleteConfirm) {
-			setShowDeleteConfirm(false);
-			return;
-		}
-		onCloseRef.current();
-	});
+	const cardRef = useRef<HTMLDivElement>(null);
+	const deleteConfirmRef = useRef<HTMLDivElement>(null);
+	useModalLayer(
+		MODAL_PRIORITIES.CONFIRM,
+		undefined,
+		() => {
+			if (showDeleteConfirm) {
+				setShowDeleteConfirm(false);
+				return;
+			}
+			onCloseRef.current();
+		},
+		// The delete confirmation shares this layer but is drawn beside the card.
+		{ containerRef: showDeleteConfirm ? deleteConfirmRef : cardRef }
+	);
 
 	// Focus delete button when confirmation modal appears
 	useEffect(() => {
@@ -236,6 +244,7 @@ export function HistoryDetailModal({
 		resizeKey: 'history-detail',
 		defaultSize: { width: 960, height: 720 },
 		minSize: { width: 640, height: 420 },
+		externalRef: cardRef,
 	});
 
 	// Body portal: this modal mounts inside the right-panel drawer, which is
@@ -759,6 +768,7 @@ export function HistoryDetailModal({
 				>
 					<div className="absolute inset-0 bg-black/60" />
 					<div
+						ref={deleteConfirmRef}
 						className="relative modal-w-xs border rounded-lg shadow-2xl overflow-hidden"
 						style={{
 							backgroundColor: theme.colors.bgSidebar,

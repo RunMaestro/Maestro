@@ -200,7 +200,9 @@ function ActionsMenu({
 }) {
 	const menuRef = useRef<HTMLDivElement>(null);
 	const position = useContextMenuPosition(menuRef, state.x, state.y);
-	useModalLayer(MODAL_PRIORITIES.RECALL_ACTIONS, 'Search actions', onClose);
+	useModalLayer(MODAL_PRIORITIES.RECALL_ACTIONS, 'Search actions', onClose, {
+		containerRef: menuRef,
+	});
 
 	const copy = useCallback(
 		async (text: string, detail: string) => {

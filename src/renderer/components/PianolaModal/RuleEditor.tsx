@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import type { Theme } from '../../types';
@@ -68,7 +68,10 @@ function toDraft(rule: PianolaRule): Draft {
  * since the policy refuses to auto-answer an unconstrained rule.
  */
 export function RuleEditor({ theme, rule, onCancel, onSave }: RuleEditorProps) {
-	useModalLayer(MODAL_PRIORITIES.PIANOLA_RULE_EDITOR, 'Pianola Rule Editor', onCancel);
+	const cardRef = useRef<HTMLDivElement>(null);
+	useModalLayer(MODAL_PRIORITIES.PIANOLA_RULE_EDITOR, 'Pianola Rule Editor', onCancel, {
+		containerRef: cardRef,
+	});
 
 	const base = useMemo(() => rule ?? newBlankRule(), [rule]);
 	const [draft, setDraft] = useState<Draft>(() => toDraft(base));
@@ -150,6 +153,7 @@ export function RuleEditor({ theme, rule, onCancel, onSave }: RuleEditorProps) {
 			<div className="absolute inset-0 bg-black/40" />
 
 			<div
+				ref={cardRef}
 				className="relative rounded-xl shadow-2xl flex flex-col"
 				style={{
 					width: '90vw',

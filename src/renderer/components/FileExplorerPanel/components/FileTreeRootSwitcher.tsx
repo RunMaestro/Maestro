@@ -75,7 +75,9 @@ function RootMenu({ theme, options, currentRoot, anchorRef, onPick, onClose }: R
 	const menuRef = useRef<HTMLDivElement>(null);
 	const { left, top, maxHeight, ready } = useAnchoredMenuPosition(menuRef, anchorRef);
 
-	useModalLayer(MODAL_PRIORITIES.FILE_TREE_ROOT_MENU, 'Files Directory Menu', onClose);
+	useModalLayer(MODAL_PRIORITIES.FILE_TREE_ROOT_MENU, 'Files Directory Menu', onClose, {
+		containerRef: menuRef,
+	});
 	useClickOutside([menuRef, anchorRef], onClose, true, { delay: true, eventType: 'click' });
 	useFocusAfterRender(menuRef, true);
 

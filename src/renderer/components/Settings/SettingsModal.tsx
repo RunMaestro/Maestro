@@ -454,7 +454,7 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 			if (promptsEscapeHandlerRef.current?.()) return;
 			onCloseRef.current();
 		},
-		{ enabled: isOpen }
+		{ enabled: isOpen, containerRef: resizableModal.modalRef }
 	);
 
 	// Tab navigation with Cmd/Ctrl+Shift+[ and ]. A shortcut being recorded on

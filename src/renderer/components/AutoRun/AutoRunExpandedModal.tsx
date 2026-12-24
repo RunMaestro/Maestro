@@ -240,9 +240,15 @@ export function AutoRunExpandedModal({
 		onClose();
 	}, [handleRevert, onClose]);
 
-	useModalLayer(MODAL_PRIORITIES.AUTORUN_EXPANDED, undefined, () => {
-		handleCloseRef.current();
-	});
+	const cardRef = useRef<HTMLDivElement>(null);
+	useModalLayer(
+		MODAL_PRIORITIES.AUTORUN_EXPANDED,
+		undefined,
+		() => {
+			handleCloseRef.current();
+		},
+		{ containerRef: cardRef }
+	);
 
 	// Focus the AutoRun component on mount
 	useEffect(() => {
@@ -339,6 +345,7 @@ export function AutoRunExpandedModal({
 		resizeKey: 'auto-run-expanded',
 		defaultSize: { width: 960, height: 720 },
 		minSize: { width: 680, height: 460 },
+		externalRef: cardRef,
 	});
 
 	return createPortal(

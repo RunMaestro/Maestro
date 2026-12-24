@@ -30,7 +30,7 @@ export function KillConfirmDialog({
 }: KillConfirmDialogProps) {
 	const dialogRef = useRef<HTMLDivElement>(null);
 
-	useModalLayer(MODAL_PRIORITIES.CONFIRM, 'Kill Process', onCancel);
+	useModalLayer(MODAL_PRIORITIES.CONFIRM, 'Kill Process', onCancel, { containerRef: dialogRef });
 
 	useEffect(() => {
 		dialogRef.current?.focus();

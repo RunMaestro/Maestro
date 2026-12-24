@@ -111,9 +111,10 @@ export function CueEscalationDrawer({
 		useState<CuePendingEscalationSummary | null>(null);
 
 	const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
+	const drawerRef = useRef<HTMLElement>(null);
 
 	useModalLayer(MODAL_PRIORITIES.CUE_ESCALATION_DRAWER, 'Pending Escalations', onClose, {
-		focusTrap: 'strict',
+		containerRef: drawerRef,
 		blocksLowerLayers: true,
 	});
 
@@ -307,6 +308,7 @@ export function CueEscalationDrawer({
 			<div className="absolute inset-0 bg-black/40" aria-hidden="true" />
 
 			<aside
+				ref={drawerRef}
 				role="dialog"
 				aria-modal="true"
 				aria-label="Pending Escalations"
@@ -316,7 +318,10 @@ export function CueEscalationDrawer({
 					borderColor: theme.colors.border,
 				}}
 				onClick={(e) => e.stopPropagation()}
-				onKeyDown={(e) => e.stopPropagation()}
+				onKeyDown={(e) => {
+					// Tab goes on to the layer stack, which keeps it inside the drawer.
+					if (e.key !== 'Tab') e.stopPropagation();
+				}}
 				data-testid="cue-escalation-drawer"
 			>
 				{/* Header */}
