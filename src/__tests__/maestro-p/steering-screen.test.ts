@@ -16,7 +16,7 @@ import {
 	editorIsAcceptingInput,
 	editorShowsTypedText,
 	findEditorRegion,
-	MAX_EDITOR_ROWS,
+	readKeyboardOwner,
 	screenShowsTypedText,
 } from '../../maestro-p/steering-screen';
 
@@ -162,9 +162,70 @@ describe('findEditorRegion', () => {
 		expect(editorIsAcceptingInput(screen)).toBe(false);
 	});
 
-	it('does not stretch one box across rules that are too far apart', () => {
-		const filler = Array.from({ length: MAX_EDITOR_ROWS + 1 }, (_, i) => `row ${i}`);
-		expect(findEditorRegion([RULE, '❯ x', ...filler, RULE].join('\n'))).toBeNull();
+	it('does not stretch one box across rows the composer never draws', () => {
+		// Everything typed is indented, so a row at the left edge is not the composer.
+		expect(findEditorRegion([RULE, '❯ x', '⏺ A reply.', RULE].join('\n'))).toBeNull();
+	});
+
+	it('reads a composer of any height', () => {
+		const lines = Array.from({ length: 200 }, (_, i) => `  line ${i}`);
+		expect(findEditorRegion([RULE, '❯ first', ...lines, RULE].join('\n'))).toHaveLength(201);
+	});
+});
+
+describe('readKeyboardOwner', () => {
+	const long = Array.from({ length: 40 }, (_, i) => `  line ${i}`);
+	const scrolled = `─── ↑ 70 more ${'─'.repeat(106)}`;
+	const quoted = PERMISSION_SCREEN.split('\n').map((row) => `  ${row}`);
+
+	it('is the editor when idle and mid-turn', () => {
+		expect(readKeyboardOwner(IDLE_SCREEN)).toBe('editor');
+		expect(readKeyboardOwner(STREAMING_SCREEN)).toBe('editor');
+	});
+
+	it('is a dialog for a permission, a trust and an unseen numbered dialog', () => {
+		expect(readKeyboardOwner(PERMISSION_SCREEN)).toBe('dialog');
+		expect(readKeyboardOwner(TRUST_SCREEN)).toBe('dialog');
+		expect(readKeyboardOwner(' New thing?\n ❯ 1. Proceed\n   2. Later')).toBe('dialog');
+	});
+
+	it('is a dialog when the screen names Enter as its key, options or not', () => {
+		expect(readKeyboardOwner('  Welcome back\n\n  Press Enter to continue')).toBe('dialog');
+	});
+
+	it('is unknown for a boot, a panel and an empty screen', () => {
+		expect(readKeyboardOwner('Loading MCP servers...')).toBe('unknown');
+		expect(readKeyboardOwner('  Current session\n  23% used\n  Esc to close')).toBe('unknown');
+		expect(readKeyboardOwner('')).toBe('unknown');
+	});
+
+	it('is the editor when a long prompt scrolled the top of the box', () => {
+		// claude 2.1.358, fullscreen renderer: no prompt glyph is in view.
+		expect(readKeyboardOwner([scrolled, ...long, RULE, '  status'].join('\n'))).toBe('editor');
+	});
+
+	it('is the editor when the top border is off the screen, but only past dialog height', () => {
+		expect(readKeyboardOwner([...long, ...long, RULE].join('\n'))).toBe('editor');
+		expect(readKeyboardOwner(['  a short frame', '  of a dialog', RULE].join('\n'))).toBe(
+			'unknown'
+		);
+	});
+
+	it('is the editor when a dialog is quoted above it or inside it', () => {
+		const above = [...PERMISSION_SCREEN.split('\n'), RULE, '❯', RULE, '  status'];
+		expect(readKeyboardOwner(above.join('\n'))).toBe('editor');
+		const inside = [RULE, '❯ explain this', ...quoted, RULE, '  status'];
+		expect(readKeyboardOwner(inside.join('\n'))).toBe('editor');
+	});
+
+	it('is the editor with the command menu drawn under the box', () => {
+		const menu = [RULE, '❯ /mod', RULE, '❯ /model    Set the AI model', '  /memory   Edit memory'];
+		expect(readKeyboardOwner(menu.join('\n'))).toBe('editor');
+	});
+
+	it('is a dialog when one is drawn under a box still on screen', () => {
+		const under = [RULE, '❯', RULE, ' Allow this?', ' ❯ 1. Yes', '   2. No'];
+		expect(readKeyboardOwner(under.join('\n'))).toBe('dialog');
 	});
 });
 

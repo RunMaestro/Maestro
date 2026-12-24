@@ -86,7 +86,12 @@ vi.mock('../../shared/platformDetection', async (importOriginal) => ({
 
 // ── Imports (after mocks) ──────────────────────────────────────────────────
 
-import { QUIT_GRACE_MS, QUIT_TERM_GRACE_MS, TuiDriver } from '../../maestro-p/tui-driver';
+import {
+	QUIT_GRACE_MS,
+	QUIT_TERM_GRACE_MS,
+	READY_CHECK_QUIET_MS,
+	TuiDriver,
+} from '../../maestro-p/tui-driver';
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -139,7 +144,9 @@ describe('TuiDriver PTY teardown on Windows', () => {
 
 	it("quit()'s grace-timer escalation hands node-pty no signal on Windows", async () => {
 		const driver = await makeDriver();
-		for (const listener of [...dataListeners]) listener('❯ \n');
+		const rule = '─'.repeat(80);
+		for (const listener of [...dataListeners]) listener(`${rule}\r\n❯ \r\n${rule}\r\n`);
+		vi.advanceTimersByTime(READY_CHECK_QUIET_MS);
 
 		const promise = driver.quit();
 		expect(fakePty.write).toHaveBeenCalledWith('/quit\r');
