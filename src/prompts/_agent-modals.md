@@ -11,12 +11,12 @@ Maestro draws the frame. Every agent modal has the same accent border and the sa
 | An answer to one short question                                      | Your normal reply                               |
 | Several related answers, a ranking, a comparison they choose from    | A modal with fields                             |
 | A result with numbers, a table, or states that a reply would flatten | A modal report                                  |
-| A view that stays up while they work, or a mockup                    | Concerto, when it is on                         |
+| A static mockup or layout options                                    | Inline SVG in your reply                        |
 | A file they will keep                                                | A document, opened with `maestro-cli open-file` |
 
 A modal takes the user's attention, so it must earn it. One per task is usual. Never open one to say that you finished.
 
-- **Not for unattended work.** In an Auto Run or a Cue turn there may be nobody there. Open it with `--background` and carry on.
+- **Not for unattended work.** In an Auto Run or a Cue turn there may be nobody there. Open it with `--background`, never with `--wait`, and carry on without the answer.
 - **Not a permission prompt.** An answer here does not approve a destructive command on its own. Follow the normal rules.
 - **Never ask for a password, token, or key.** There is no password field, and the banner tells the user not to enter one.
 
