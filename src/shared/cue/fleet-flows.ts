@@ -1,6 +1,6 @@
 /**
- * Flows: every Cue pipeline read from its trigger down. The Dashboard's Flows
- * panel and `maestro-cli cue fleet` both draw this.
+ * Flows: every Cue pipeline read from its trigger down. `maestro-cli cue
+ * fleet` prints this, and Needs Attention takes its unreachable steps from it.
  *
  * One flow per ROOT: an enabled or switched-off subscription whose event is
  * not `agent.completed`, or an agent outside Cue whose own finished turns start
@@ -24,10 +24,10 @@
  *
  * Status comes from the inputs the rest of the summary already reads: the
  * newest run per agent and subscription and the engine's failure streaks.
- * Needs Attention then reads these rows (their red steps through the same
+ * Needs Attention then reads these rows (their failed steps through the same
  * streaks, their orphan rows directly), and {@link applyCueAttentionToFlows}
  * hands its verdict back as `needsAttention`. Nothing is worked out twice, so
- * the two panels cannot disagree.
+ * the two cannot disagree.
  */
 
 import type { CueEventType, CueRunStatus } from './contracts';
@@ -63,7 +63,7 @@ export type CueFlowGroupKind =
 	| 'agent'
 	| 'orphan';
 
-/** Order the groups are drawn in. "No trigger reaches it" is always last. */
+/** Order the groups are listed in. "No trigger reaches it" is always last. */
 export const CUE_FLOW_GROUP_ORDER: readonly CueFlowGroupKind[] = [
 	'schedule',
 	'heartbeat',
@@ -166,7 +166,7 @@ export interface CueFlowStep {
 export interface CueFlow {
 	id: string;
 	kind: CueFlowGroupKind;
-	/** The root subscription's event, for its icon. Unset on `agent` and `orphan` flows. */
+	/** The root subscription's event. Unset on `agent` and `orphan` flows. */
 	event?: CueEventType;
 	/** The trigger in plain words: `Daily 06:30`, `Every 5m`, `docs/**`, `At app start`. */
 	trigger: string;

@@ -322,7 +322,6 @@ describe('CueModal', () => {
 			render(<CueModal theme={mockTheme} onClose={mockOnClose} />);
 
 			expect(await screen.findByTestId('cue-fleet-when')).toBeInTheDocument();
-			expect(screen.getByTestId('cue-fleet-flows')).toBeInTheDocument();
 			expect(screen.getByTestId('cue-fleet-attention')).toBeInTheDocument();
 			expect(screen.getByTestId('cue-fleet-strip')).toHaveTextContent('2 agents');
 		});

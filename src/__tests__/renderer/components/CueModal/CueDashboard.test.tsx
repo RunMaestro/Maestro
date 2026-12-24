@@ -2,7 +2,7 @@
  * Tests for CueDashboard - the Dashboard tab body.
  *
  * The dashboard answers fleet-wide questions: the stat strip, When it runs,
- * Needs attention, Flows, and Active Runs. Per-agent rows and
+ * Needs attention, and Active Runs. Per-agent rows and
  * their actions moved to Pipeline List's By agent headers, so nothing here
  * lists agents one by one.
  */
@@ -96,7 +96,6 @@ describe('CueDashboard', () => {
 			render(<CueDashboard {...makeProps()} />);
 			expect(screen.getByTestId('cue-fleet-strip')).toBeInTheDocument();
 			expect(screen.getByTestId('cue-fleet-when')).toBeInTheDocument();
-			expect(screen.getByTestId('cue-fleet-flows')).toBeInTheDocument();
 			expect(screen.getByTestId('cue-fleet-attention')).toBeInTheDocument();
 			expect(screen.getByTestId('active-runs')).toBeInTheDocument();
 			expect(screen.queryByText('Loading the fleet summary...')).not.toBeInTheDocument();
@@ -131,22 +130,23 @@ describe('CueDashboard', () => {
 			expect(screen.getByTestId('cue-fleet-strip')).toHaveTextContent('0 failing');
 		});
 
-		it('puts Needs attention beside When it runs, and Flows on its own full-width row', () => {
+		it('puts When it runs and Needs attention in one row that stretches both to one height', () => {
 			render(<CueDashboard {...makeProps()} />);
 			const when = screen.getByTestId('cue-fleet-when');
 			const attention = screen.getByTestId('cue-fleet-attention');
-			const flows = screen.getByTestId('cue-fleet-flows');
 			const row = attention.parentElement!;
-			expect(row).toContainElement(when);
-			expect(row).not.toContainElement(flows);
+			// Both cards are items of the row itself: a wrapper around the chart
+			// would stretch in its place and leave the card short.
+			expect(when.parentElement).toBe(row);
+			expect(row.className).not.toMatch(/\bitems-/);
 		});
 
-		it('opens a pipeline by name from Flows', () => {
-			const props = makeProps();
-			render(<CueDashboard {...props} />);
-			const flows = screen.getByTestId('cue-fleet-flows');
-			fireEvent.click(within(flows).getByText('step 2').closest('button')!);
-			expect(props.onOpenPipeline).toHaveBeenCalledWith('Inbox Sweep');
+		it('opens the hour detail as its own full-width item of the row, after both cards', () => {
+			render(<CueDashboard {...makeProps()} />);
+			fireEvent.click(screen.getByTestId('cue-fleet-bar-future-16'));
+			const detail = screen.getByTestId('cue-fleet-hour-detail');
+			expect(detail.parentElement).toBe(screen.getByTestId('cue-fleet-attention').parentElement);
+			expect(detail).toHaveClass('basis-full', 'order-last');
 		});
 
 		it('opens a pipeline by name from When it runs', () => {
@@ -192,8 +192,6 @@ describe('CueDashboard', () => {
 			expect(strip).toHaveTextContent('0 failing');
 
 			expect(screen.getByTestId('cue-fleet-all-good')).toBeInTheDocument();
-			expect(screen.getByText('No pipelines yet.')).toBeInTheDocument();
-			expect(screen.getByTestId('cue-flows-total')).toHaveTextContent('0 pipelines');
 		});
 	});
 
@@ -220,7 +218,6 @@ describe('CueDashboard', () => {
 			render(<CueDashboard {...makeProps({ fleet: null })} />);
 			expect(screen.getByText('Loading the fleet summary...')).toBeInTheDocument();
 			expect(screen.queryByTestId('cue-fleet-when')).not.toBeInTheDocument();
-			expect(screen.queryByTestId('cue-fleet-flows')).not.toBeInTheDocument();
 			expect(screen.queryByTestId('cue-fleet-attention')).not.toBeInTheDocument();
 
 			const strip = screen.getByTestId('cue-fleet-strip');
