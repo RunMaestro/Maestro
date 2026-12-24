@@ -910,7 +910,7 @@ describe('ClaudePlanUsage - window whose reset has passed', () => {
 		const values = screen.getAllByRole('progressbar').map((b) => b.getAttribute('aria-valuenow'));
 		expect(values).toEqual(['0', '40', '12']);
 		expect(screen.getByText('reset, awaiting sample')).toBeInTheDocument();
-		expect(useFooterSummaryStore.getState().summaries['anthropic-usage']).toContain(
+		expect(useFooterSummaryStore.getState().summaries['anthropic-usage']?.text).toContain(
 			'peak window 40%'
 		);
 	});
