@@ -1,6 +1,11 @@
-import { memo, useMemo } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import type { LogEntry, Theme } from '../../../types';
 import { useGitDetail } from '../../../contexts/GitStatusContext';
+import { usePhoneLayout } from '../../../hooks/ui/useViewportBreakpoint';
+import { resolveGitCwd, resolveGitSshRemoteId } from '../../../hooks/git/useGitAgentActions';
+import { gitService } from '../../../services/git';
+import { selectModalOpen, useModalStore } from '../../../stores/modalStore';
+import { useSessionStore } from '../../../stores/sessionStore';
 import { editedPaths, isEditedPath } from '../../../utils/threadChanges';
 
 const LISTED_FILES = 3;
@@ -24,8 +29,27 @@ export const StudioChangesCard = memo(function StudioChangesCard({
 	onReview: () => void;
 }) {
 	const { getFileDetails } = useGitDetail();
-	const uncommitted = getFileDetails(sessionId)?.fileChanges;
 	const edited = useMemo(() => editedPaths(logs), [logs]);
+	// A phone browser polls no file list, to save its connection, so the list is
+	// read here instead: when a turn rests, and again after the review closes.
+	const readsItself = usePhoneLayout() && edited.length > 0;
+	const reviewing = useModalStore(selectModalOpen('gitDiff'));
+	const [read, setRead] = useState<{ path: string }[]>();
+	useEffect(() => {
+		if (!readsItself || reviewing) return;
+		const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+		if (!session) return;
+		let live = true;
+		void gitService
+			.getStatus(resolveGitCwd(session), resolveGitSshRemoteId(session))
+			.then((status) => {
+				if (live) setRead(status.files);
+			});
+		return () => {
+			live = false;
+		};
+	}, [readsItself, reviewing, edited, sessionId]);
+	const uncommitted = readsItself ? read : getFileDetails(sessionId)?.fileChanges;
 	const changed = uncommitted?.filter((file) => isEditedPath(edited, file.path)) ?? [];
 	if (!uncommitted || changed.length === 0) return null;
 	const hidden = changed.length - LISTED_FILES;

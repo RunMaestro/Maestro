@@ -1,7 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { FolderOpen } from 'lucide-react';
 import type { Theme } from '../types';
-import { getPermissionModeLabel, hasStandardApprovalChannel } from '../../shared/agentMetadata';
+import {
+	getAgentDisplayName,
+	getPermissionModeLabel,
+	hasStandardApprovalChannel,
+} from '../../shared/agentMetadata';
 import { pickDirectory } from '../services/pathPicker';
 import { createQuickConversation } from '../services/studioProviderSwitch';
 import { useAgentStore } from '../stores/agentStore';
@@ -26,6 +30,12 @@ export function StudioFirstRun({ theme, onNewAgent }: { theme: Theme; onNewAgent
 		hasStandardApprovalChannel({ toolType: provider });
 	const modes: PermissionMode[] = canAsk ? ['full', 'standard', 'readonly'] : ['full', 'readonly'];
 
+	// What it may do depends on the CLI, so the installed ones are looked up here.
+	useEffect(() => {
+		const { agentsDetected, refreshAgents } = useAgentStore.getState();
+		if (!agentsDetected) void refreshAgents();
+	}, []);
+
 	const openFolder = async () => {
 		const folder = await pickDirectory({ title: 'Open Project Folder' });
 		if (!folder) return;
@@ -41,8 +51,10 @@ export function StudioFirstRun({ theme, onNewAgent }: { theme: Theme; onNewAgent
 		<div data-studio-first-run>
 			<h1 style={{ color: theme.colors.textMain }}>What should we work on?</h1>
 			<p style={{ color: theme.colors.textDim }}>
-				Open a project folder to start a thread: one conversation about that project. Maestro runs
-				the coding CLI you already use, with its own login, settings and tools.
+				Open a project folder to start a thread: one conversation about that project.{' '}
+				{agentsDetected && !provider
+					? 'No coding CLI was found on this computer. Install one, such as Claude Code or Codex, first.'
+					: `Maestro runs ${agentsDetected && provider ? getAgentDisplayName(provider) : 'the coding CLI you already use'}, with its own login, settings and tools.`}
 			</p>
 			<fieldset>
 				<legend style={{ color: theme.colors.textMain }}>What may it do?</legend>

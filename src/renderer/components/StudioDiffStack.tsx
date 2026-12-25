@@ -176,22 +176,23 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 						)
 					: await gitService[action](cwd, selected, sshRemoteId);
 			if (action === 'commit' && result.success) setCommitOpen(false);
-			const committed = 'committed' in result ? result.committed : undefined;
-			const doneTitle: Record<typeof action, string> = {
-				stage: 'Staged',
-				unstage: 'Unstaged',
-				revert: 'Reverted',
-				commit: committed ? 'Committed' : 'Nothing to commit',
-			};
-			notifyToast({
-				color: result.success ? 'green' : 'red',
-				title: result.success ? doneTitle[action] : `Git ${action} failed`,
-				message: result.success
-					? action === 'commit'
-						? message!
-						: selected.join('\n')
-					: result.error || `git ${action} failed`,
-			});
+			// A staged file says so on its own row, so only the rest is announced.
+			if (!result.success) {
+				notifyToast({
+					color: 'red',
+					title: `Git ${action} failed`,
+					message: result.error || `git ${action} failed`,
+				});
+			} else if (action === 'revert') {
+				notifyToast({ color: 'green', title: 'Reverted', message: selected.join('\n') });
+			} else if (action === 'commit') {
+				const committed = 'committed' in result && result.committed;
+				notifyToast({
+					color: 'green',
+					title: committed ? 'Committed' : 'Nothing to commit',
+					message: message!,
+				});
+			}
 		} catch (error) {
 			notifyToast({ color: 'red', title: `Git ${action} failed`, message: ipcErrorMessage(error) });
 		} finally {

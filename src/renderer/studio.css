@@ -3843,6 +3843,10 @@ html[data-studio] [data-studio-changes] {
 	}
 }
 
+html[data-studio][data-phone='true'] [data-studio-changes] {
+	width: calc(100% - 32px);
+}
+
 html[data-studio][data-phone='true'] [data-studio-changes] button {
 	min-height: 44px;
 	padding-inline: 16px;
@@ -6962,6 +6966,10 @@ html[data-studio][data-phone='true'] [data-studio-diff-stack] .diff-unified {
 }
 
 /* The absent side of a changed row is space, not a change. */
+html[data-studio] [data-studio-diff-stack] td.diff-gutter-omit::before {
+	display: none;
+}
+
 html[data-studio] [data-studio-diff-stack] :is(td.diff-gutter-omit, td.diff-code-omit) {
 	background-color: color-mix(in srgb, var(--text-main) 3%, var(--bg-main)) !important;
 	box-shadow: none !important;
@@ -6970,4 +6978,49 @@ html[data-studio] [data-studio-diff-stack] :is(td.diff-gutter-omit, td.diff-code
 /* Unchecked boxes and radios follow the theme instead of the browser's white. */
 html[data-studio][data-theme-mode='dark'] input:is([type='checkbox'], [type='radio']) {
 	color-scheme: dark;
+}
+
+/* Phone review: the code gets the width, and a file's actions stay plain text
+   with a full tap target around them. */
+html[data-studio][data-phone='true'] {
+	& [data-modal-resize-key='git-diff'] :has(> .text-sm > [data-studio-diff-stack]) {
+		padding: 14px 10px;
+	}
+
+	& [data-studio-diff-header] [data-studio-diff-actions] button {
+		padding-inline: 8px;
+		border-color: transparent;
+	}
+
+	& [data-studio-diff-scopes] {
+		flex-wrap: nowrap;
+		overflow-x: auto;
+		scrollbar-width: none;
+
+		& button {
+			flex: none;
+			min-height: 44px;
+		}
+	}
+
+	&
+		:is(
+			[data-studio-diff-list-toggle],
+			[data-studio-diff-viewed],
+			[data-studio-diff-files] li > button
+		) {
+		min-height: 44px;
+	}
+
+	& [data-studio-commit] :is(li label, div > button) {
+		min-height: 44px;
+	}
+}
+
+/* Dialogs on a phone: the way out and the answers are finger sized. */
+html[data-studio][data-phone='true']
+	.modal-overlay
+	:is([aria-label='Close modal'], .border-t.justify-end > button) {
+	min-width: 44px;
+	min-height: 44px;
 }
