@@ -555,6 +555,7 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 				content,
 			});
 		},
+		recordHistory: recordGroupChatHistory,
 		runChanged: (groupChatId, run) => events.workflowRun?.(groupChatId, run),
 		newRunId: options.newId ?? randomUUID,
 	});
@@ -2631,6 +2632,29 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 		// settling, whether or not any other participant was engaged.
 		await reportQueuedForBusyAgents(groupChatId, updatedChat.logPath, busyQueuedParticipants);
 
+		// Add history entry for the moderator turn now that delegation is known.
+		// - synthesis round  -> 'synthesis'
+		// - forwarded work to participant(s) -> 'delegation'
+		// - otherwise (plain/final response) -> 'response'
+		// This closes the turn's measurement, so it must come before the workflow retry
+		// below starts the next moderator turn: written after it, this entry would claim
+		// the new turn and leave that one's own entry with no time, tokens or cost.
+		if (shouldPersistModeratorMessage) {
+			const moderatorEntryType = isSynthesisRound
+				? 'synthesis'
+				: participantsToRespond.size > 0
+					? 'delegation'
+					: 'response';
+			await recordGroupChatHistory(groupChatId, {
+				timestamp: Date.now(),
+				summary: extractFirstSentence(displayMessage),
+				participantName: 'Moderator',
+				participantColor: '#808080', // Gray for moderator
+				type: moderatorEntryType,
+				fullResponse: displayMessage,
+			});
+		}
+
 		// If no actionable participant work was started (all directives invalid/skipped, no mentions),
 		// clean up lifecycle state so power blocks don't leak.
 		// A running stage whose moderator started nothing has stalled: tell it to act
@@ -2666,26 +2690,6 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 			}
 
 			settleGroupChatToIdle(groupChatId);
-		}
-
-		// Add history entry for the moderator turn now that delegation is known.
-		// - synthesis round  -> 'synthesis'
-		// - forwarded work to participant(s) -> 'delegation'
-		// - otherwise (plain/final response) -> 'response'
-		if (shouldPersistModeratorMessage) {
-			const moderatorEntryType = isSynthesisRound
-				? 'synthesis'
-				: participantsToRespond.size > 0
-					? 'delegation'
-					: 'response';
-			await recordGroupChatHistory(groupChatId, {
-				timestamp: Date.now(),
-				summary: extractFirstSentence(displayMessage),
-				participantName: 'Moderator',
-				participantColor: '#808080', // Gray for moderator
-				type: moderatorEntryType,
-				fullResponse: displayMessage,
-			});
 		}
 
 		// Log final pending state (registration now happens incrementally per-participant above)
@@ -3367,9 +3371,13 @@ Review the agent responses above. Either:
 	 * measurement.
 	 * An unknown window clears the previous measurement instead of reusing another model's window.
 	 * Card updates are queued; the ledger is recorded immediately so turn completion cannot miss it.
+	 *
+	 * A context window correction is ignored: its token and cost fields are zeroed because the turn
+	 * was already counted, so reading it as a measurement would drop the card to 0% and $0.
 	 */
 	function usageReported(processId: string, usage: UsageStats): void {
 		if (!processId.startsWith(GROUP_CHAT_PREFIX)) return;
+		if (usage.contextWindowCorrectionOnly) return;
 		metrics.recordUsage(processId, usage);
 
 		// Read now: the turn can finish while its card update is still queued.
