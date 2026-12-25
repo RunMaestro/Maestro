@@ -24,6 +24,7 @@ vi.mock('../../../cli/services/storage', () => ({
 
 import { createCliAutoRunDeps } from '../../../cli/services/autorun-cli-deps';
 import { spawnAgent } from '../../../cli/services/agent-spawner';
+import { readSettings } from '../../../cli/services/storage';
 import type { SessionInfo } from '../../../shared/types';
 import type { AutoRunTurnRequest } from '../../../shared/maestro-lib/autorun/engine-types';
 
@@ -60,4 +61,19 @@ describe('createCliAutoRunDeps', () => {
 			});
 		}
 	);
+
+	it('prepares no turn for a hosted agent, and runs it over SSH only while hosting is off', async () => {
+		const hosted = {
+			...session,
+			liftedTo: { peer: 'box', agentId: 'host-1', at: 1 },
+		} as unknown as SessionInfo;
+
+		vi.mocked(readSettings).mockReturnValue({ federationHostedAgents: true });
+		await expect(createCliAutoRunDeps(hosted).turns.prepare?.()).rejects.toThrow(
+			'runs on its Federation host "box"'
+		);
+
+		vi.mocked(readSettings).mockReturnValue({});
+		await expect(createCliAutoRunDeps(hosted).turns.prepare?.()).resolves.toBeUndefined();
+	});
 });

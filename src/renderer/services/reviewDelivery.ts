@@ -19,7 +19,7 @@
  * `--background` gets the same delivery with nothing moved.
  *
  * Either one can name the AI tab the review goes to (`targetTab`): one of the
- * agent's tabs, or `NEW_REVIEW_TAB` for a tab opened for it. Left out, it goes
+ * agent's tabs, or `NEW_AI_TAB` for a tab opened for it. Left out, it goes
  * to the tab the agent's composer is on.
  */
 
@@ -30,8 +30,8 @@ import { notifyToast } from '../stores/notificationStore';
 import { enqueuePromptForTab } from './queuedPrompt';
 import { insertIntoAgentComposer, resolveComposerTarget } from './quoteIntoComposer';
 import { jumpToAgent } from './agentNavigation';
-import { openNewAiTab } from './newAiTab';
-import { logger } from '../utils/logger';
+import { openAiTabForDelivery } from './newAiTab';
+import { NEW_AI_TAB } from '../../shared/aiTabTarget';
 import type {
 	DiffReviewCommandRequest,
 	DiffReviewCommandResult,
@@ -46,15 +46,12 @@ export function canReceiveReview(session: Pick<Session, 'toolType'> | null | und
 	return !!session && session.toolType !== 'terminal';
 }
 
-/** `targetTab` value for "open a new AI tab and deliver there". Not a tab id. */
-export const NEW_REVIEW_TAB = 'new';
-
 /** How a review is handed over, and whether the user is taken to it. */
 export interface ReviewDeliveryOptions {
 	/** Write it and move nothing: no agent or tab switch, no flash. */
 	background?: boolean;
 	/**
-	 * An AI tab id, or {@link NEW_REVIEW_TAB}. Default: the agent's composer
+	 * An AI tab id, or {@link NEW_AI_TAB}. Default: the agent's composer
 	 * target. A named tab that is gone or hidden is a miss, never a reason to
 	 * deliver somewhere else.
 	 */
@@ -66,18 +63,13 @@ export interface ReviewDeliveryOptions {
  * opened without moving the view: the delivery itself shows it.
  */
 async function resolveReviewTab(session: Session, targetTab?: string): Promise<string | null> {
-	if (targetTab !== NEW_REVIEW_TAB) return resolveComposerTarget(session, targetTab)?.tabId ?? null;
-	try {
-		return await openNewAiTab(session.id, { activate: false });
-	} catch (error) {
-		logger.error('[reviewDelivery] Could not open a new tab for a review:', undefined, error);
-		return null;
-	}
+	if (targetTab === NEW_AI_TAB) return openAiTabForDelivery(session.id);
+	return resolveComposerTarget(session, targetTab)?.tabId ?? null;
 }
 
 /** Why {@link resolveReviewTab} found no tab, ending with what became of the comments. */
 function missingReviewTabMessage(session: Session, targetTab?: string): string {
-	if (targetTab === NEW_REVIEW_TAB) {
+	if (targetTab === NEW_AI_TAB) {
 		return `Could not open a new tab on ${session.name}. Your comments are kept.`;
 	}
 	return targetTab
@@ -226,7 +218,7 @@ export async function deliverPendingReview<C extends { id: string; body: string 
 			outdated,
 			error: !targetTab
 				? 'The agent has no AI tab to receive the review'
-				: targetTab === NEW_REVIEW_TAB
+				: targetTab === NEW_AI_TAB
 					? 'Could not open a new tab for the review'
 					: `The agent has no visible AI tab ${targetTab}`,
 		};

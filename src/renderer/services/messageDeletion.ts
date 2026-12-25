@@ -10,6 +10,7 @@
  * them, and on a hosted tab they hide the entries until the host's record names them.
  */
 
+import { SHELL_DELETE_REFUSAL } from '../../shared/chatShellCommands';
 import { resolveTurnProvider } from '../../shared/maestro-lib/agents/providerSwap';
 import {
 	messageDeletionSpan,
@@ -33,8 +34,10 @@ import {
 	updateProviderSlot,
 } from '../utils/providerTabSessions';
 import { hostedTargetOf, isHostTab } from './hostedTurns';
-import { actOnMirroredAgentQuietly } from './peerMirror';
+import { actOnMirroredAgentQuietly, callMirroredAgentAction } from './peerMirror';
 import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
+import { isShellCommandRunning } from './shellCommand';
+import { announceTranscriptChanged } from './transcriptAnnounce';
 
 /** What a delete did: the ids that left the tab, or why nothing did, in words to show. */
 export type TabMessageDeleteOutcome =
@@ -177,7 +180,35 @@ export async function deleteTabMessage(
 		};
 	}
 
+	const span = log
+		? log.shellCommand
+			? { from: index, to: index + 1 }
+			: messageDeletionSpan(logs, index)
+		: null;
+	// Its output would go on into a card that is gone, with nothing left to stop it. On a hosted tab
+	// the host says so, for the commands it runs.
+	const spanEntries = span ? logs.slice(span.from, span.to) : [];
+	if (!hostTarget && spanEntries.some((entry) => isShellCommandRunning(entry.id))) {
+		return { ok: false, title: NOT_DELETED, color: 'yellow', message: SHELL_DELETE_REFUSAL };
+	}
+
 	if (log?.shellCommand) {
+		if (hostTarget) {
+			const answer = await callMirroredAgentAction(hostTarget.tabPeer, hostTarget.agentId, {
+				kind: 'delete-message',
+				tabId,
+				messageId,
+			});
+			// Not on the host: a card from before its commands ran there. It goes from here alone.
+			if (!answer || (!answer.ok && answer.code !== 'not-found')) {
+				return {
+					ok: false,
+					title: 'Command was not deleted',
+					color: 'red',
+					message: answer ? answer.error : 'Federation is not available in this window.',
+				};
+			}
+		}
 		useSessionStore.getState().setSessions((prev: Session[]) =>
 			deleteShellCommandLog(prev, {
 				sessionId,
@@ -186,6 +217,7 @@ export async function deleteTabMessage(
 				command: log.shellCommand!.command,
 			})
 		);
+		if (!hostTarget) announceTranscriptChanged({ sessionId, tabId });
 		return { ok: true, removedIds: [messageId] };
 	}
 
@@ -208,8 +240,7 @@ export async function deleteTabMessage(
 		};
 	}
 
-	const span = log ? messageDeletionSpan(logs, index) : null;
-	const spanIds = span ? logs.slice(span.from, span.to).map((entry) => entry.id) : [];
+	const spanIds = spanEntries.map((entry) => entry.id);
 
 	if (hostTarget) {
 		// The host owns the provider session and the tab: it deletes for every client. What this
@@ -245,15 +276,8 @@ export async function deleteTabMessage(
 		};
 	}
 	removeFromTab(sessionId, tabId, spanIds, options.keepRecall ? undefined : log.text, emptied);
-	// This desktop's Federation clients read the stored tab: flush, then tell them it changed.
-	void flushSessionPersistenceNow()
-		.then(() => window.maestro?.process?.broadcastTranscriptChanged?.(sessionId, tabId))
-		.catch((error: unknown) => {
-			// The tab record names the removed ids either way: a client drops them at its next read.
-			logger.warn('[deleteTabMessage] could not tell clients the tab changed', undefined, {
-				error: error instanceof Error ? error.message : String(error),
-			});
-		});
+	// The tab record names the removed ids either way: a client that misses this drops them later.
+	announceTranscriptChanged({ sessionId, tabId });
 	return { ok: true, removedIds: spanIds };
 }
 

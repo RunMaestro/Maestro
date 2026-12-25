@@ -11,7 +11,7 @@ interface AgentsViewProps extends AgentsBaseViewProps {
 	groups?: GroupLike[];
 	/**
 	 * Provider-account filter. Owned by the modal rather than by the grid so the
-	 * quota tabs' "N agents" chips can select an account and land the user here
+	 * Provider Usage "N agents" chips can select an account and land the user here
 	 * already narrowed to it.
 	 */
 	profileFilter?: string;

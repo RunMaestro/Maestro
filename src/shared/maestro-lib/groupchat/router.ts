@@ -61,6 +61,7 @@ import { calculateContextTokens } from '../parsers/usage-aggregator';
 import { logger, captureException } from '../host';
 import { appendToLog, formatChatHistoryForPrompt, readLog, saveImage } from './log';
 import { createGroupChatWorkflows } from './workflow/controller';
+import type { WorkflowEditResult } from './workflow/actions';
 import type { GroupChatWorkflowRun } from '../../group-chat-workflow-types';
 import { createGroupChatModerators, type GroupChatProcessControl } from './moderator';
 import { createGroupChatParticipants } from './participants';
@@ -186,7 +187,7 @@ const PARTICIPANT_RESPONSE_TIMEOUT_MS = 10 * 60 * 1000;
  * never satisfy the idle budget, so silence alone cannot bound the run. Same
  * split, and the same value, as a cross-agent consult.
  */
-const PARTICIPANT_MAX_DURATION_MS = 30 * 60 * 1000;
+export const PARTICIPANT_MAX_DURATION_MS = 30 * 60 * 1000;
 
 /** How long the moderator may stay SILENT before it is treated as timed out (10 minutes). */
 const MODERATOR_RESPONSE_TIMEOUT_MS = 10 * 60 * 1000;
@@ -1541,6 +1542,9 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 			maxWaitSeconds: Math.ceil(PARTICIPANT_RESPONSE_TIMEOUT_MS / 1000),
 			appendSystemPrompt: await systemPrompts?.forParticipant(matchingSession),
 			...(opts.isResume !== undefined ? { isResume: opts.isResume } : {}),
+			...(opts.isResume && opts.agentSessionId
+				? { resumeProviderSessionId: opts.agentSessionId }
+				: {}),
 			ownerAgentId: matchingSession?.id,
 			launchFeature: 'group-chat-participant',
 		});
@@ -2825,6 +2829,15 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 		return chat ? workflows.cancel(chat, reason) : null;
 	}
 
+	/** Change a stage of a chat's active workflow that has not started. */
+	async function editWorkflowStage(
+		groupChatId: string,
+		edit: unknown
+	): Promise<WorkflowEditResult> {
+		const chat = await loadGroupChat(groupChatId);
+		return chat ? workflows.editStage(chat, edit) : { error: `No group chat ${groupChatId}.` };
+	}
+
 	/** A participant left: warn when a workflow stage still lists it. */
 	async function noteWorkflowParticipantRemoved(
 		groupChatId: string,
@@ -3483,6 +3496,7 @@ Review the agent responses above. Either:
 		// Staged workflows
 		getWorkflowRun: (groupChatId: string) => workflows.get(groupChatId),
 		cancelWorkflow,
+		editWorkflowStage,
 		dismissWorkflow: (groupChatId: string) => workflows.dismiss(groupChatId),
 		forgetWorkflow: (groupChatId: string) => workflows.forget(groupChatId),
 		noteWorkflowParticipantRemoved,

@@ -81,6 +81,11 @@ export function createContextApi() {
 				timeoutMs?: number;
 				// The agent's Claude token source: a TUI agent runs this turn through maestro-p.
 				claudeTokenSource?: ClaudeTokenSourceFields;
+				// The agent this turn belongs to: a hosted agent's turn runs on its host,
+				// read-only, with the agent's own provider.
+				ownerAgentId?: string;
+				// Quick Chat's tab routing, which runs from here for a hosted agent too.
+				quickChatRoute?: boolean;
 			}
 		): Promise<string> =>
 			ipcRenderer.invoke('context:groomContext', projectRoot, agentType, prompt, options),

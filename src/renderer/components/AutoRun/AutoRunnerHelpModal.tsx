@@ -309,8 +309,8 @@ export function AutoRunnerHelpModal({ theme, onClose, zIndex = 50 }: AutoRunnerH
 					</div>
 					<div className="text-sm space-y-2 pl-7" style={{ color: theme.colors.textDim }}>
 						<p>
-							Paste images directly into your documents or click the camera button to attach files.
-							Images are saved to an <code>images/</code> subfolder and linked with relative paths.
+							Paste images directly into your documents. Images are saved to an <code>images/</code>{' '}
+							subfolder and linked with relative paths.
 						</p>
 						<p>
 							Use images to provide visual context - screenshots of bugs, UI mockups, diagrams, or

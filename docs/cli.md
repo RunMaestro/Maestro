@@ -293,7 +293,7 @@ Error codes: `INVALID_OPTIONS`, `AGENT_NOT_FOUND`, `FORCE_NOT_ALLOWED`, `MAESTRO
 
 ### Run a Shell Command in an AI Chat (`dispatch --shell`)
 
-`dispatch --shell` runs the message as a shell command in the chat instead of sending it to the agent. It is [command mode](./general-usage#command-mode-) (the composer's `!`) from the command line: the same live card in the transcript, the same working directory (on the agent's SSH remote, if it has one), and the same up-arrow history. The agent never sees the command or its output.
+`dispatch --shell` runs the message as a shell command in the chat instead of sending it to the agent. It is [command mode](./general-usage#command-mode-) (the composer's `!`) from the command line: the same live card in the transcript, the same working directory (on the agent's SSH remote or Maestro host, if it has one), and the same up-arrow history. The agent never sees the command or its output.
 
 ```bash
 # Run in the agent's active AI tab, or in a named one
@@ -311,6 +311,12 @@ maestro-cli shell stop <agent-id> <run-id>
 ```
 
 `dispatch --shell` returns as soon as the card exists, so it does not wait for the command. The reply adds two fields to the usual ones: `runId`, which names the run for `shell read` and `shell stop`, and `cwd`, where it runs.
+
+A failure carries `runId` too, except when the options or the agent were wrong. If the answer was lost on the way (a timeout, a dropped connection), the command may have started. Retry with that id, and a command that did start is answered instead of run a second time:
+
+```bash
+maestro-cli dispatch <agent-id> --shell --run-id <run-id> "npm test"
+```
 
 - **It runs now**, even while the agent is mid-turn. There is no turn to queue behind or be called back about, so `--new-tab`, `--force`, `--queue`, and the `--notify-on-complete` family are refused with `INVALID_OPTIONS`.
 - **Your view and scroll position stay put** unless you pass `--focus`.
@@ -437,6 +443,8 @@ maestro-cli list sessions <agent-id> -l 50 -k 0 -s "refactor" --json
 | `-s, --search <keyword>` | Filter by keyword in session name or first message | -       |
 | `--json`                 | Output as JSON                                     | -       |
 
+For a [hosted agent](./federation) the sessions are the open tabs on its host. When the host does not answer, the ones this computer has are listed with a warning. JSON then has `hostedOn` (the peer), `source` (`host` or `local`), and `hostError`.
+
 JSON output includes full session metadata:
 
 ```json
@@ -548,7 +556,7 @@ To extract just `tabId`s with `jq`: `maestro-cli session list --json | jq '.sess
 
 #### Show Conversation History
 
-Print a tab's live conversation log, including the user message of a turn that is still running, with optional cursor (`--since`) and cap (`--tail`) filters applied desktop-side so the wire payload stays small even on long conversations.
+Print a tab's live conversation log, including the user message of a turn that is still running, with optional cursor (`--since`) and cap (`--tail`) filters applied desktop-side so the wire payload stays small even on long conversations. A message you sent names the computer it was sent from, when that is known (`sentFrom` in the JSON output).
 
 ```bash
 # Default: formatted transcript (header + per-message blocks)
@@ -660,7 +668,7 @@ Error codes: `AGENT_NOT_FOUND`, `NO_IMAGES`, `IMAGE_NOT_FOUND`, `AMBIGUOUS_IMAGE
 
 ### Timeline and User Journey
 
-`timeline` shows what happened around an agent in one list, oldest first: agent turns from [History](./history), your actions in Maestro from the [User Journey](./history#user-journey), and git commits. It shows only the newest events, and ends with the commands that read more. Both verbs read from disk, so they work while the desktop app is closed.
+`timeline` shows what happened around an agent in one list, oldest first: agent turns from [History](./history), your actions in Maestro from the [User Journey](./history#user-journey), and git commits. It shows only the newest events, and ends with the commands that read more. Both verbs read from disk, so they work while the desktop app is closed. For a hosted agent named with `--agent`, the turns its host recorded are read from the host; if the host cannot be reached, a note says so and the rest still prints.
 
 ```bash
 # The last day for one agent (default: --since 1d, newest 30 events)
@@ -1666,7 +1674,8 @@ maestro-cli list agents --reachable --from <agent-id> --json
 maestro-cli list agents --peer build-box
 maestro-cli list agents --all-peers --json
 
-# Show agent details (history, usage stats, cost)
+# Show agent details (history, usage stats, cost). For a hosted agent these come from its
+# host; `historySource` is `local`, with `hostError`, when the host did not answer
 maestro-cli show agent <agent-id>
 
 # List all playbooks (or filter by agent)
@@ -1918,6 +1927,8 @@ Notes:
 
 > **`playbook` vs `run-doc` vs `auto-run --launch`:** use `playbook <id>` for a saved playbook and `run-doc <docs>` for raw documents - both run headlessly with no desktop dependency. `auto-run --launch` instead hands the run to the running desktop app (needed only when you want the run to appear and be controlled in the desktop UI).
 
+> **Hosted agents:** `playbook`, `run-doc`, and `goal-run` without `--visible` run the agent from this process, so they refuse an agent that is [hosted](federation.md) (error code `AGENT_HOSTED`) and print the `auto-run --launch` or `goal-run --visible` command that runs it on its host.
+
 > **`--agent` accepts a name:** the `-a, --agent` flag on these commands resolves an agent by ID (full or partial) **or** by display name. This lets a group-chat participant target itself with `--agent "<its name>"`.
 
 ### Prompt Customization
@@ -2158,6 +2169,22 @@ maestro-cli curtains close           # bring the curtains across every window
 maestro-cli curtains open            # raise them
 maestro-cli curtains status --json   # { "closed": true, "changedAt": 1765650000000 }
 ```
+
+### Agent Modals
+
+Show a report or a form in a frame that says an agent made it, and get the answer back. See [Agent Modals](./agent-modals) for what the user sees, and `maestro-cli prompts get _agent-modals` for the content vocabulary and the style guide.
+
+```bash
+maestro-cli modal open pick-db --title "Pick a database" --body-file ./form.json --wait --timeout 300
+maestro-cli modal open tuner --title "Tune it" --html-file ./tuner.html --data '{"base": 2}'
+maestro-cli modal update tuner --data '{"base": 5}'
+maestro-cli modal result tuner --json
+maestro-cli modal inspect tuner --output ./tuner.png
+maestro-cli modal list
+maestro-cli modal close tuner
+```
+
+Give one kind of content: `--body` / `--body-file` (JSON blocks), `--markdown` / `--markdown-file`, or `--html-file`. `--action id:Label[:tone]` adds a button (up to five). `--background` announces the modal and waits for the user to open it. Without `--wait`, the answer arrives as a message in the calling agent's tab. Exit codes: `0` submitted, `1` dismissed or closed, `2` invalid content, `5` `--timeout` passed.
 
 ### Custom Theme Palette
 
@@ -3082,8 +3109,9 @@ maestro-cli diff-review remove <comment-id> -a <agent-id>
 maestro-cli diff-review clear -a <agent-id>
 
 # Send every current comment as one queued prompt
-maestro-cli diff-review send -a <agent-id>
-maestro-cli diff-review send -a <agent-id> --compose   # put it in the agent's message box instead
+maestro-cli diff-review send -a <agent-id>                  # in a new tab
+maestro-cli diff-review send -a <agent-id> --tab <tab-id>   # in one of the agent's tabs
+maestro-cli diff-review send -a <agent-id> --compose        # put it in that tab's message box instead
 ```
 
 The lines must be ones the diff shows, inside one hunk, as in the viewer. A comment whose lines changed since it was written is outdated: `list` flags it, and `send` leaves it pending and reports it rather than point the agent at the wrong code. `send` is quiet by default (no agent or tab switch, no flash), since an agent calling it is not the person looking at the screen; `--focus` takes the user to the agent the way the button does.
@@ -3323,7 +3351,7 @@ The host is the only record of its agents: Maestro reads them fresh every time a
 These verbs take a `peer:agent` target (an agent ID, ID prefix, or name after the first colon) and act on the host's agent. Each prints what it prints for a local agent, plus a `peer` field in its JSON:
 
 ```bash
-maestro-cli show agent build-box:docs --json        # the host's record and its tabs; stats is null
+maestro-cli show agent build-box:docs --json        # the host's record, its tabs, stats, and recent history
 maestro-cli send build-box:docs "Summarize the open PRs"
 maestro-cli send build-box:docs "Plan the refactor" --model sonnet --read-only   # your choices, this turn only
 maestro-cli update-agent build-box:docs --model opus --nudge "Run the tests first"  # every conductor sees it
@@ -3344,7 +3372,7 @@ maestro-cli queue remove <item-id> --agent build-box:docs
 | `ask`                                                                                                                                  | Sends the same consult to the host. `--from` names the asker there. `--with-context` forwards a local transcript the host cannot read, so it is refused.                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `dispatch`                                                                                                                             | Sends the same message as a local dispatch to the host. `--notify-on-complete`, the `--callback-*` flags and `--routing` are refused, because they name local agents. A lost acknowledgement is `DISPATCH_UNKNOWN`. Reconciliation by dispatch IDs requires durable admission. A hosted agent of this machine, named by its own ID or name rather than `peer:agent`, goes through the desktop app instead, as a local agent does, so `--notify-on-complete` and `--routing` work for it; only while the desktop is not running does it go to the host, where they are refused.        |
 | `interrupt`                                                                                                                            | Stops every busy tab of the agent on the host, or the one `--tab` names.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `update-agent`                                                                                                                         | Changes the agent's shared settings on the host, which every conductor then sees: `--model`, `--effort`, `--nudge`, `--new-session-message`, `--custom-path`, `--custom-args`, `--env` / `--clear-env`, `--context-window`, `--token-source`, `--codex-transport`, `--control-mode`, `--bookmark`, `--provider` (a switch, on its own), and `--cwd` (an absolute path on the host). `--group`, the `--ssh-*` flags, `--maestro-p-path`, and provider conversion are refused.                                                                                                          |
+| `update-agent`                                                                                                                         | Changes the agent's shared settings on the host, which every conductor then sees: `--model`, `--effort`, `--nudge`, `--new-session-message`, `--custom-path`, `--custom-args`, `--env` / `--clear-env`, `--context-window`, `--token-source`, `--codex-transport`, `--control-mode`, `--cyber-access-program` (Codex, a host on this version or newer), `--bookmark`, `--provider` (a switch, on its own), and `--cwd` (an absolute path on the host). `--group`, the `--ssh-*` flags, `--maestro-p-path`, and provider conversion are refused.                                       |
 | `tab new`, `tab rename`, `tab star`, `tab unstar`                                                                                      | With `--agent <peer:agent>`, open, rename, star or unstar a tab of the host's agent. `<tab-id>` is an ID, a unique prefix, or `active`, matched against the host's tabs. `tab new --prompt` is refused: open the tab, then `send`, or use `dispatch`. `tab delete-message <tab-id> <message-id> --agent <peer:agent>` deletes a message you sent and its reply on the host, for every conductor; a headless host refuses it for any provider but Claude Code.                                                                                                                         |
 | `queue list`, `queue remove`, `queue hold`, `queue resume`, `queue merge`, `queue steer`, `queue edit`, `queue move`, `queue send-now` | With `--agent <peer:agent>`, read or change the messages waiting in the host's queue for that agent. `queue list` prints the local shape plus `peer`, with `sessionId` set to the `peer:agent` target. A message that already started is `ITEM_NOT_FOUND`, a merge with nothing above it is `NOT_MERGEABLE`, and a steer reports the host's outcome with the local codes, as they are locally. A headless host steers a Claude Code turn that runs through maestro-p and a Codex turn on `codex app-server`; it refuses any other turn with the reason, and the message stays queued. |
 
@@ -3878,6 +3906,8 @@ maestro-cli director-notes history -f markdown -d 1
 maestro-cli director-notes synopsis -d 1
 maestro-cli director-notes synopsis --json
 ```
+
+The history includes what each [hosted agent](./federation) recorded on its host. A host that does not answer is named on stderr, or in `unreadHosts` with `--json`, and only the entries recorded on this computer are listed for its agents.
 
 | Subcommand | Flag                  | Description                                                                                   |
 | ---------- | --------------------- | --------------------------------------------------------------------------------------------- |

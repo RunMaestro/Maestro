@@ -194,7 +194,8 @@ export function describeToolActivity(toolName: string, input: unknown): ToolActi
 		'path',
 		'file',
 		'target_file',
-		// Antigravity spells its parameters in PascalCase.
+		// Antigravity spells its parameters in PascalCase (one 'Path' from agy 1.6).
+		'Path',
 		'AbsolutePath',
 		'TargetFile',
 		'DirectoryPath',

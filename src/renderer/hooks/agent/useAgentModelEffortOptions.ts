@@ -29,6 +29,7 @@ import { useCodexModelAccess } from './useCodexModelAccess';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { describeModelsRefresh, summarizeModelsRefresh } from '../../../shared/agentModelsRefresh';
 import { useDebouncedValue } from '../utils/useThrottle';
+import { antigravitySdkSelection } from '../../../shared/antigravityModels';
 
 export interface AgentModelEffortOptions {
 	/** Model ids the agent offers. Empty when the agent has no model selection. */
@@ -363,4 +364,23 @@ export function resolveModelEffort(
 		model: tab?.customModel || session?.customModel || defaults.defaultModel,
 		effort: tab?.customEffort || session?.customEffort || defaults.defaultEffort,
 	};
+}
+
+/**
+ * A resolved model and effort as the pickers show them.
+ *
+ * Antigravity accepts an effort inside the model id (`gemini-4-neon-high`), and
+ * agents saved before its catalogue was split still store that spelling. The
+ * pickers list the base model and the effort separately, so an unsplit id
+ * matches no row and hides the effort. An explicit effort still wins over the
+ * suffix, as it does at launch. For display only: launch paths keep the stored
+ * value.
+ */
+export function shownModelEffort(
+	toolType: string | undefined,
+	resolved: { model: string; effort: string }
+): { model: string; effort: string } {
+	if (toolType !== 'antigravity') return resolved;
+	const { model = '', effort = '' } = antigravitySdkSelection(resolved.model, resolved.effort);
+	return { model, effort };
 }

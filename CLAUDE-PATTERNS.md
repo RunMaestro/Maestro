@@ -62,8 +62,9 @@ import { useModalLayer } from '../hooks/ui/useModalLayer';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 
 function MyModal({ onClose }: { onClose: () => void }) {
-	useModalLayer(MODAL_PRIORITIES.MY_MODAL, 'My Modal', onClose);
-	return <div>...</div>;
+	const containerRef = useRef<HTMLDivElement>(null);
+	useModalLayer(MODAL_PRIORITIES.MY_MODAL, 'My Modal', onClose, { containerRef });
+	return <div ref={containerRef}>...</div>;
 }
 ```
 

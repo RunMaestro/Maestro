@@ -1,3 +1,4 @@
+import { fuzzyMatchWithScore } from '../../../../shared/fuzzyMatch';
 import {
 	AGENT_BUCKET_ORDER,
 	getAgentBucket,
@@ -15,27 +16,68 @@ export function alphabetizeKey(label: string): string {
 	return (stripped || label).toLocaleLowerCase();
 }
 
+interface ScoredAction {
+	action: QuickAction;
+	/** The label contains the query as typed, not just its letters in order. */
+	inLabel: boolean;
+	score: number;
+}
+
+function scoreAction(action: QuickAction, query: string): ScoredAction | null {
+	const label = fuzzyMatchWithScore(action.label, query);
+	const subtext = fuzzyMatchWithScore(action.subtext ?? '', query);
+	// Keywords are opt-in and almost nothing declares them, so this is a second
+	// chance for the handful of commands whose name is not the word a user would
+	// search for - not a broadening of the match rule.
+	const inKeywords = !!action.keywords?.some((keyword) =>
+		keyword.toLowerCase().includes(query.toLowerCase())
+	);
+	if (!label.matches && !subtext.matches && !inKeywords) return null;
+	return {
+		action,
+		inLabel: action.label.toLowerCase().includes(query.toLowerCase()),
+		score: Math.max(label.score, subtext.score),
+	};
+}
+
+/**
+ * Filter by a fuzzy match on label and subtext, or a keyword, best match first. An empty query
+ * scores every action the same, so the order is then alphabetical.
+ */
 export function filterAndSortQuickActions(
 	actions: QuickAction[],
 	search: string,
 	mode: QuickActionMode
 ): QuickAction[] {
-	const searchLower = search.toLowerCase();
-	const showDebugCommands = searchLower.includes('debug');
+	const query = search.trim();
+	const showDebugCommands = query.toLowerCase().includes('debug');
 
-	return actions
-		.filter((a) => {
-			const isDebugCommand = a.label.toLowerCase().startsWith('debug:');
-			if (isDebugCommand && !showDebugCommands) {
-				return false;
-			}
-			if (a.label.toLowerCase().includes(searchLower)) return true;
-			// Keywords are opt-in and almost nothing declares them, so this is a
-			// second chance for the handful of commands whose name is not the word
-			// a user would search for - not a broadening of the match rule.
-			return !!a.keywords?.some((keyword) => keyword.toLowerCase().includes(searchLower));
-		})
-		.sort((a, b) => {
+	let scored = actions
+		.filter((a) => showDebugCommands || !a.label.toLowerCase().startsWith('debug:'))
+		.map((a) => scoreAction(a, query))
+		.filter((s): s is ScoredAction => s !== null);
+
+	// Buckets outrank the score in agents mode, so a loose match on a live agent
+	// would sit above the idle agent whose name was typed, and Enter would jump to
+	// the wrong one. Loose matches only fill in when no name contains the query.
+	if (mode === 'agents' && scored.some((s) => s.inLabel)) {
+		scored = scored.filter((s) => s.inLabel);
+	}
+
+	// Rows for one agent name rank together, so the bookmark decides between them
+	// and not which of their labels is shorter.
+	const nameScores = new Map<string, number>();
+	for (const { action, score } of scored) {
+		if (action.agentSortKey === undefined) continue;
+		nameScores.set(action.agentSortKey, Math.max(score, nameScores.get(action.agentSortKey) ?? 0));
+	}
+	const rankOf = ({ action, score }: ScoredAction) =>
+		action.agentSortKey === undefined ? score : (nameScores.get(action.agentSortKey) ?? score);
+
+	return scored
+		.sort((left, right) => {
+			const a = left.action;
+			const b = right.action;
 			// Buckets outrank everything in agents mode: the list is drawn under
 			// one header per bucket, so a row sorted out of its tier renders under
 			// the wrong header. The sort key is the agent's NAME, which two agents
@@ -45,6 +87,9 @@ export function filterAndSortQuickActions(
 				const bBucket = AGENT_BUCKET_ORDER.indexOf(getAgentBucket(b));
 				if (aBucket !== bBucket) return aBucket - bBucket;
 			}
+			if (left.inLabel !== right.inLabel) return left.inLabel ? -1 : 1;
+			const byScore = rankOf(right) - rankOf(left);
+			if (byScore !== 0) return byScore;
 			const sameAgent =
 				a.agentSortKey !== undefined &&
 				b.agentSortKey !== undefined &&
@@ -56,7 +101,8 @@ export function filterAndSortQuickActions(
 				return alphabetizeKey(a.label).localeCompare(alphabetizeKey(b.label));
 			}
 			return a.label.localeCompare(b.label);
-		});
+		})
+		.map((s) => s.action);
 }
 
 /**

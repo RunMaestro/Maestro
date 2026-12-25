@@ -99,6 +99,7 @@ import {
 } from './previewCharLimit';
 import { NodeContextMenu } from './NodeContextMenu';
 import { GraphLegend } from './GraphLegend';
+import { previewHistoryStep } from './previewHistoryKeys';
 import {
 	DEFAULT_SCROLL_MODE,
 	SCROLL_MODE_LABELS,
@@ -127,6 +128,7 @@ import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 import { GraphLayoutMenu } from '../ui/GraphLayoutMenu';
 import { GraphToolbarButton } from '../ui/GraphToolbarButton';
 import { isTextInputTarget } from '../../utils/messageScrollNavigation';
+import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 
 /** Debounce delay for graph rebuilds when settings change (ms) */
 const GRAPH_REBUILD_DEBOUNCE_DELAY = 300;
@@ -1679,22 +1681,20 @@ export function DocumentGraphView({
 		clampedPreviewHistoryIndex >= 0 && clampedPreviewHistoryIndex < previewHistory.length - 1;
 
 	/**
-	 * Handle keyboard navigation in preview panel (left/right arrow keys)
+	 * Walk the preview history from the keyboard (Left/Right, with or without Cmd/Ctrl)
 	 */
 	const handlePreviewKeyDown = useCallback(
 		(e: React.KeyboardEvent) => {
-			// Only handle arrow keys without modifiers
-			if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-
-			if (e.key === 'ArrowLeft' && canGoBack) {
-				e.preventDefault();
-				handlePreviewBack();
-			} else if (e.key === 'ArrowRight' && canGoForward) {
-				e.preventDefault();
-				handlePreviewForward();
-			}
+			const step = previewHistoryStep(e);
+			if (!step) return;
+			e.preventDefault();
+			// Cmd+Left/Right also drives a browser tab open behind the graph.
+			e.stopPropagation();
+			// Both are no-ops at the end of the trail.
+			if (step === 'back') handlePreviewBack();
+			else handlePreviewForward();
 		},
-		[canGoBack, canGoForward, handlePreviewBack, handlePreviewForward]
+		[handlePreviewBack, handlePreviewForward]
 	);
 
 	/**
@@ -2229,7 +2229,10 @@ export function DocumentGraphView({
 										selectedNode.connectionCount > 0 && (
 											<span
 												className="px-2 py-0.5 rounded text-xs"
-												style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+												style={{
+													backgroundColor: theme.colors.accent,
+													color: theme.colors.accentForeground,
+												}}
 											>
 												{selectedNode.connectionCount} connection
 												{selectedNode.connectionCount !== 1 ? 's' : ''}
@@ -2316,7 +2319,7 @@ export function DocumentGraphView({
 								className="px-4 py-2 rounded text-sm"
 								style={{
 									backgroundColor: theme.colors.accent,
-									color: theme.colors.bgMain,
+									color: theme.colors.accentForeground,
 								}}
 							>
 								Retry
@@ -2440,7 +2443,9 @@ export function DocumentGraphView({
 													key: 'back',
 													enabled: canGoBack,
 													onClick: handlePreviewBack,
-													title: canGoBack ? 'Go back (←)' : 'No previous document',
+													title: canGoBack
+														? `Go back (${formatShortcutKeys(['Meta', 'ArrowLeft'])})`
+														: 'No previous document',
 													ariaLabel: 'Go back',
 													Icon: ChevronLeft,
 												},
@@ -2448,7 +2453,9 @@ export function DocumentGraphView({
 													key: 'forward',
 													enabled: canGoForward,
 													onClick: handlePreviewForward,
-													title: canGoForward ? 'Go forward (→)' : 'No next document',
+													title: canGoForward
+														? `Go forward (${formatShortcutKeys(['Meta', 'ArrowRight'])})`
+														: 'No next document',
 													ariaLabel: 'Go forward',
 													Icon: ChevronRight,
 												},
@@ -2603,7 +2610,7 @@ export function DocumentGraphView({
 								className="flex items-center gap-1 px-2 py-1 rounded text-xs transition-colors"
 								style={{
 									backgroundColor: theme.colors.accent,
-									color: theme.colors.bgMain,
+									color: theme.colors.accentForeground,
 									opacity: loadingMore ? 0.7 : 1,
 									cursor: loadingMore ? 'wait' : 'pointer',
 								}}

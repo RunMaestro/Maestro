@@ -254,13 +254,13 @@ export interface AgentCountStats extends AgentCountTimeline {
 }
 
 // ============================================================================
-// Plan usage (Anthropic Usage / OpenAI Usage tabs)
+// Plan usage (the Provider Usage tab)
 // ============================================================================
 
-export type PlanUsageProvider = 'claude-code' | 'codex';
+export type PlanUsageProvider = 'claude-code' | 'codex' | 'antigravity';
 
 export interface PlanUsageWindow {
-	/** The row label the quota tab draws ("Week (all models)", "Weekly"...). */
+	/** The row label the quota panel draws ("Week (all models)", "Weekly"...). */
 	name: string;
 	/** 0-100. */
 	percent: number;
@@ -269,7 +269,7 @@ export interface PlanUsageWindow {
 
 export interface PlanUsageAccount {
 	provider: PlanUsageProvider;
-	/** Canonical `CLAUDE_CONFIG_DIR` / `CODEX_HOME`. */
+	/** Canonical `CLAUDE_CONFIG_DIR` / `CODEX_HOME`, or agy's state directory. */
 	accountKey: string;
 	email?: string;
 	organization?: string;
@@ -288,4 +288,5 @@ export interface PlanUsageAccount {
 export interface PlanUsageReport {
 	claude: PlanUsageAccount[];
 	codex: PlanUsageAccount[];
+	antigravity: PlanUsageAccount[];
 }

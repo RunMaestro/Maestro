@@ -18,7 +18,7 @@ import { lastLogTimestamp, toSessionHistoryMessages } from '../../../shared/sess
 import { getLiveSessionsSnapshot } from '../session/useLiveSessions';
 import { useEffect, useRef } from 'react';
 import { flushSync } from 'react-dom';
-import type { Session, ThinkingMode, QueuedItem, CustomAICommand } from '../../types';
+import type { Session, Theme, ThinkingMode, QueuedItem, CustomAICommand } from '../../types';
 import type { MentionRouting } from '../../../shared/crossAgentContext';
 import { planCrossAgentMentions } from '../../services/crossAgentMentions';
 import { cueService } from '../../services/cue';
@@ -88,6 +88,7 @@ import { useSketchSessionStore } from '../../stores/sketchSessionStore';
 import { runRemoteSessionRefresh } from '../../services/ompSessionImporter';
 import { runRemoteThroughputGaugeCommand } from '../../services/throughputGaugeCommands';
 import { answerSteeringCommand } from '../../services/autoRunSteering';
+import { programmeStock } from '../../components/AutoRunProgramme/programmeStyle';
 import { runRemoteAutoRunProgrammeCommand } from '../../services/autoRunProgramme';
 import { runRemoteAchievementCardCommand } from '../../services/achievementShare';
 import { runRemoteDraftCommand } from '../../services/draftMessages';
@@ -170,6 +171,8 @@ export interface UseRemoteIntegrationDeps {
 	defaultSaveToHistory: boolean;
 	/** Default value for showThinking on new tabs */
 	defaultShowThinking: ThinkingMode;
+	/** Ref to the active theme, for images the CLI asks this window to draw */
+	themeRef: React.MutableRefObject<Theme>;
 	/** Prompt-backed commands available to the ordinary command queue. */
 	customAICommandsRef?: React.RefObject<CustomAICommand[]>;
 	speckitCommandsRef?: React.RefObject<CustomAICommand[]>;
@@ -750,6 +753,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 		setActiveSessionId,
 		defaultSaveToHistory,
 		defaultShowThinking,
+		themeRef,
 	} = deps;
 
 	const notifyRemoteWebActivityRef = useRef<(() => void) | null>(null);
@@ -1997,6 +2001,8 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				// The id a Federation sender named for the message's entry (`TurnInput.entryId`): the
 				// user entry takes it when the item runs, as a headless host writes it.
 				entryId?: string,
+				// The computer the person sent it from: the message and its History entry name it.
+				originHost?: string,
 				// Sent over the client protocol (a Federation conductor): the turn is a hosted
 				// agent's. It always takes the queue path, which carries the mark to the spawn.
 				hostedTurn?: boolean
@@ -2006,6 +2012,8 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					...(agentText?.agentContext ? { agentContext: agentText.agentContext } : {}),
 					...(agentText?.agentNotes ? { agentNotes: agentText.agentNotes } : {}),
 					...(entryId ? { entryId } : {}),
+					// Only a Federation sender names the person's computer. The rest is `dispatch`.
+					...(originHost ? { originHost } : { automated: true }),
 				});
 				const reply = (result: {
 					success: boolean;
@@ -2141,6 +2149,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 							...(entryId ? { entryId } : {}),
 							...(agentText?.agentContext ? { agentContext: agentText.agentContext } : {}),
 							...(agentText?.agentNotes ? { agentNotes: agentText.agentNotes } : {}),
+							...(originHost ? { originHost } : {}),
 						});
 						if (!receipt) {
 							reply({ success: false, tabId: resolvedTabId, error: 'The host did not take it' });
@@ -2194,11 +2203,11 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					// path do. A provider's own `/compact` stays a message, as typed.
 					const isUserSlashCommand = matchQueuedSlashCommand(session, command) !== null;
 					// The plain remote-command path spawns on the live tab's settings and the bare text, so
-					// a message carrying the sender's own chips, agent-only text or entry id (or a hosted
+					// a message carrying the sender's chips, agent-only text, entry id or name (or a hosted
 					// agent's turn mark) goes through the queue instead and is sent at once from there
 					// (Force Send): the queued item carries them.
 					if (
-						(turnOverrides || agentText || entryId || hostedTurn) &&
+						(turnOverrides || agentText || entryId || originHost || hostedTurn) &&
 						targetTab.state !== 'busy' &&
 						!lineForTab &&
 						!held
@@ -2554,7 +2563,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			bindRemoteRpc(
 				proc?.onRemoteAutoRunProgrammeCommand,
 				proc?.sendRemoteAutoRunProgrammeCommandResponse,
-				(request) => runRemoteAutoRunProgrammeCommand(request),
+				(request) => runRemoteAutoRunProgrammeCommand(request, programmeStock(themeRef.current)),
 				logRpcFailure('Programme command failed')
 			),
 			bindRemoteRpc(

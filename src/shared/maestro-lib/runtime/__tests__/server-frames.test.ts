@@ -373,6 +373,14 @@ describe('withLiveTabState', () => {
 		expect(withLiveTabState(tabless, new Map([['t1', 7]]))).toBe(tabless);
 	});
 
+	it('says of every tab whether the host retries its failed turn', () => {
+		const live = withLiveTabState(agent(), new Map(), new Set(['t2']));
+		expect(live.aiTabs).toEqual([
+			{ id: 't1', state: 'idle', retryPending: false },
+			{ id: 't2', state: 'idle', retryPending: true },
+		]);
+	});
+
 	it('keeps a stored state other than busy when nothing runs, and overrides it while a tab runs', () => {
 		const errored = agent({ state: 'error' });
 		expect(withLiveTabState(errored, new Map())).toBe(errored);

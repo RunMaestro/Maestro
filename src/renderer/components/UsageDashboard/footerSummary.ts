@@ -268,20 +268,23 @@ export function buildShortcutsSummary(input: {
 	]);
 }
 
-/**
- * Plan quota tabs (Anthropic / OpenAI): how many accounts feed this surface,
- * how many are locked out, and how close the tightest window is to its wall.
- * The peak is across accounts on purpose - one account at 96% is the fact that
- * matters, and an average would hide it behind three idle ones.
- */
-export function buildQuotaSummary(input: {
+/** What one quota source, or several added up, says in the footer. */
+export interface QuotaTotals {
 	accounts: number;
 	needsLogin: number;
 	/** Highest window usage seen across accounts, 0-100. Null when unsampled. */
 	peakPercent: number | null;
 	/** Epoch ms of the most recent sample, or null when nothing has sampled. */
 	sampledAtMs: number | null;
-}): string | null {
+}
+
+/**
+ * Provider Usage: how many accounts feed this surface, how many are locked out,
+ * and how close the tightest window is to its wall.
+ * The peak is across accounts on purpose - one account at 96% is the fact that
+ * matters, and an average would hide it behind three idle ones.
+ */
+export function buildQuotaSummary(input: QuotaTotals): string | null {
 	if (input.accounts === 0) return null;
 	return join([
 		count(input.accounts, 'account'),
@@ -289,6 +292,21 @@ export function buildQuotaSummary(input: {
 		input.peakPercent !== null ? `peak window ${Math.round(input.peakPercent)}%` : null,
 		input.sampledAtMs !== null ? `sampled ${formatRelativeTime(input.sampledAtMs)}` : null,
 	]);
+}
+
+/** One line's worth of totals from several quota sources. */
+export function mergeQuotaTotals(all: readonly QuotaTotals[]): QuotaTotals {
+	const highest = (a: number | null, b: number | null) =>
+		a === null ? b : b === null ? a : Math.max(a, b);
+	return all.reduce<QuotaTotals>(
+		(sum, next) => ({
+			accounts: sum.accounts + next.accounts,
+			needsLogin: sum.needsLogin + next.needsLogin,
+			peakPercent: highest(sum.peakPercent, next.peakPercent),
+			sampledAtMs: highest(sum.sampledAtMs, next.sampledAtMs),
+		}),
+		{ accounts: 0, needsLogin: 0, peakPercent: null, sampledAtMs: null }
+	);
 }
 
 /**
@@ -312,7 +330,7 @@ export function buildModalOwnedFooterSummary(
 			return buildTokensSummary(ctx.data);
 		default:
 			// Panel-owned: 'agents', 'groups', 'autorun', 'cue', 'shortcuts',
-			// 'models', 'anthropic-usage', 'codex-usage'.
+			// 'models', 'provider-usage'.
 			return null;
 	}
 }

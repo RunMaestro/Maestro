@@ -3,6 +3,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { atomicWriteFileSync, withFileLockSync } from '../../shared/crossProcessLock';
 import { resolveUserDataDir } from '../../shared/userDataDir';
 import {
 	readSessionsStoreFile,
@@ -303,20 +304,32 @@ function readStoreFile<T>(filename: string, dir = getStoreFileDir(filename)): T 
 }
 
 /**
- * Write a JSON value back to an Electron Store JSON file.
- * Creates the file (and parent directory) if it doesn't exist.
+ * Change a JSON file the desktop also reads: read it, apply `update` and write it back, as one step
+ * among every `maestro-cli` running now. The rename keeps each reader on a whole file; a half
+ * written one reads as corrupt, and the desktop then sets the store aside. The desktop does not
+ * take this lock for its own writes.
+ *
+ * `update` must read the file itself, so that it starts from what the last writer left. It returns
+ * the new contents, or undefined to leave the file alone.
  */
-function writeStoreFile<T>(
-	filename: string,
-	data: T,
-	dirPath = getStoreFileDir(filename, true)
-): void {
-	if (!fs.existsSync(dirPath)) {
-		fs.mkdirSync(dirPath, { recursive: true });
-	}
-	const filePath = path.join(dirPath, filename);
-	invalidateCachePath(filePath);
-	fs.writeFileSync(filePath, JSON.stringify(data, null, '\t'), 'utf-8');
+function updateSharedFile(filePath: string, update: () => string | undefined): void {
+	withFileLockSync(`${filePath}.lock`, () => {
+		invalidateCachePath(filePath);
+		const contents = update();
+		if (contents === undefined) return;
+		// The rename puts a new file in place, so the permissions the user set are carried over.
+		const mode = fs.statSync(filePath, { throwIfNoEntry: false })?.mode;
+		atomicWriteFileSync(filePath, contents, mode === undefined ? {} : { mode: mode & 0o777 });
+		invalidateCachePath(filePath);
+	});
+}
+
+/** {@link updateSharedFile} for a store file, in the layout Electron Store writes. */
+function updateStoreFile<T>(filename: string, dir: string, update: () => T | undefined): void {
+	updateSharedFile(path.join(dir, filename), () => {
+		const data = update();
+		return data === undefined ? undefined : JSON.stringify(data, null, '\t');
+	});
 }
 
 // Store file structures (as used by Electron Store)
@@ -403,17 +416,23 @@ export function readGroups(): Group[] {
 // ============================================================================
 
 /**
- * Check if migration to per-session history format has been completed
+ * Whether history is in the per-session format. The desktop writes the marker when it converts the
+ * legacy single file. A computer that only ever ran the headless host has neither: its History is
+ * per-session from the first entry.
  */
 function hasMigrated(): boolean {
-	const markerPath = path.join(getConfigDir(), 'history-migrated.json');
-	return fs.existsSync(markerPath);
+	if (fs.existsSync(path.join(getConfigDir(), 'history-migrated.json'))) return true;
+	const legacyFile = 'maestro-history.json';
+	return (
+		fs.existsSync(getHistoryDir()) &&
+		!fs.existsSync(path.join(getStoreFileDir(legacyFile), legacyFile))
+	);
 }
 
 /**
  * Get the history directory path
  */
-function getHistoryDir(): string {
+export function getHistoryDir(): string {
 	return path.join(getConfigDir(), 'history');
 }
 
@@ -607,9 +626,11 @@ export function writeSettingValue(key: string, value: unknown): boolean {
 
 /** `writeSettingValue` against a settings directory the caller already resolved. */
 export function writeSettingValueIn(dir: string, key: string, value: unknown): void {
-	const settings = readStoreFile<SettingsStore>(SETTINGS_FILE, dir) || {};
-	setNestedValue(settings, key, value);
-	writeStoreFile(SETTINGS_FILE, settings, dir);
+	updateStoreFile(SETTINGS_FILE, dir, () => {
+		const settings = readStoreFile<SettingsStore>(SETTINGS_FILE, dir) || {};
+		setNestedValue(settings, key, value);
+		return settings;
+	});
 }
 
 /**
@@ -619,11 +640,12 @@ export function writeSettingValueIn(dir: string, key: string, value: unknown): v
  */
 export function deleteSettingValue(key: string): boolean {
 	const dir = getStoreFileDir(SETTINGS_FILE, true);
-	const settings = readStoreFile<SettingsStore>(SETTINGS_FILE, dir) || {};
-	const removed = deleteNestedValue(settings, key);
-	if (removed) {
-		writeStoreFile(SETTINGS_FILE, settings, dir);
-	}
+	let removed = false;
+	updateStoreFile(SETTINGS_FILE, dir, () => {
+		const settings = readStoreFile<SettingsStore>(SETTINGS_FILE, dir) || {};
+		removed = deleteNestedValue(settings, key);
+		return removed ? settings : undefined;
+	});
 	return removed;
 }
 
@@ -718,13 +740,16 @@ export function readAgentConfigValue(agentId: string, key: string): unknown {
  * Write a single agent config value.
  */
 export function writeAgentConfigValue(agentId: string, key: string, value: unknown): boolean {
-	const file = readCachedAgentConfigsStoreFile(getConfigDir());
-	const data: AgentConfigsStore = { ...file.data, configs: file.configs };
-	if (!data.configs[agentId]) {
-		data.configs[agentId] = {};
-	}
-	data.configs[agentId][key] = value;
-	writeStoreFile('maestro-agent-configs.json', data);
+	const dir = getConfigDir();
+	updateStoreFile<AgentConfigsStore>(AGENT_CONFIGS_STORE_FILENAME, dir, () => {
+		const file = readCachedAgentConfigsStoreFile(dir);
+		const data: AgentConfigsStore = { ...file.data, configs: file.configs };
+		if (!data.configs[agentId]) {
+			data.configs[agentId] = {};
+		}
+		data.configs[agentId][key] = value;
+		return data;
+	});
 	return true;
 }
 
@@ -733,18 +758,23 @@ export function writeAgentConfigValue(agentId: string, key: string, value: unkno
  * Returns true if the key existed and was removed.
  */
 export function deleteAgentConfigValue(agentId: string, key: string): boolean {
-	const file = readCachedAgentConfigsStoreFile(getConfigDir());
-	const data: AgentConfigsStore = { ...file.data, configs: file.configs };
-	if (!data.configs[agentId] || !(key in data.configs[agentId])) {
-		return false;
-	}
-	delete data.configs[agentId][key];
-	// Clean up empty agent config objects
-	if (Object.keys(data.configs[agentId]).length === 0) {
-		delete data.configs[agentId];
-	}
-	writeStoreFile('maestro-agent-configs.json', data);
-	return true;
+	const dir = getConfigDir();
+	let removed = false;
+	updateStoreFile<AgentConfigsStore>(AGENT_CONFIGS_STORE_FILENAME, dir, () => {
+		const file = readCachedAgentConfigsStoreFile(dir);
+		const data: AgentConfigsStore = { ...file.data, configs: file.configs };
+		if (!data.configs[agentId] || !(key in data.configs[agentId])) {
+			return undefined;
+		}
+		delete data.configs[agentId][key];
+		// Clean up empty agent config objects
+		if (Object.keys(data.configs[agentId]).length === 0) {
+			delete data.configs[agentId];
+		}
+		removed = true;
+		return data;
+	});
+	return removed;
 }
 
 /**
@@ -1067,12 +1097,11 @@ export function addHistoryEntry(entry: HistoryEntry): void {
 		} else {
 			// Use legacy format
 			const filePath = path.posix.join(getConfigDir(), 'maestro-history.json');
-			const data = readStoreFile<HistoryStore>('maestro-history.json') || { entries: [] };
-
-			data.entries.unshift(entry); // Add to beginning (most recent first)
-
-			invalidateCachePath(filePath);
-			fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf-8');
+			updateSharedFile(filePath, () => {
+				const data = readStoreFile<HistoryStore>('maestro-history.json') || { entries: [] };
+				data.entries.unshift(entry); // Add to beginning (most recent first)
+				return JSON.stringify(data, null, 2);
+			});
 		}
 	} catch (error) {
 		// Log error but don't throw - history writing shouldn't break playbook execution

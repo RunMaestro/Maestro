@@ -785,6 +785,7 @@ describe('useAgentExitListener', () => {
 		runModelOverride?: string;
 		turnProvider?: string;
 		turnModel?: string;
+		tabConversation?: string | null;
 	}) {
 		const tab = createMockAITab({
 			id: 'tab-1',
@@ -792,7 +793,7 @@ describe('useAgentExitListener', () => {
 			turnModel: opts.turnModel,
 			state: 'busy',
 			thinkingStartTime: 0,
-			agentSessionId: 'asid-1',
+			agentSessionId: opts.tabConversation === undefined ? 'asid-1' : opts.tabConversation,
 			// Auto Run tabs opt into the exit-path synopsis via saveToHistory.
 			saveToHistory: true,
 			// Thinking on -> tool logs are recorded, so the activity gate trusts the
@@ -810,6 +811,8 @@ describe('useAgentExitListener', () => {
 			state: 'busy',
 			toolType: 'codex',
 			customModel: opts.sessionCustomModel,
+			// What another tab of this agent reported last.
+			agentSessionId: 'asid-other-tab',
 		});
 		useSessionStore.setState({ sessions: [session] } as any);
 
@@ -871,6 +874,25 @@ describe('useAgentExitListener', () => {
 		const sessionConfig = spawn.mock.calls[0][5];
 		expect(sessionConfig.customModel).toBe('run-opus');
 	});
+
+	it.each([
+		{ tabConversation: 'asid-1', resumed: ['asid-1'] },
+		{ tabConversation: null, resumed: [] },
+	])(
+		'resumes only the finished tab own conversation (tab: $tabConversation)',
+		async ({ tabConversation, resumed }) => {
+			const { deps, spawn } = setupSynopsisRun({ tabConversation });
+
+			renderHook(() => useAgentExitListener(deps));
+			await act(async () => {
+				await handler!('sess-1-ai-tab-1', 0);
+				await new Promise((r) => setTimeout(r, 0));
+			});
+
+			// 3rd arg is the conversation the synopsis resumes.
+			expect(spawn.mock.calls.map((call) => call[2])).toEqual(resumed);
+		}
+	);
 
 	it('falls back to the session model when the run has no model override', async () => {
 		const { deps, spawn } = setupSynopsisRun({

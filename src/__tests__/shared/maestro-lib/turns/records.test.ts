@@ -1,6 +1,8 @@
 /**
  * Stored records to assembly inputs: a field of the wrong type reads as absent.
  */
+import os from 'os';
+import path from 'path';
 import { describe, it, expect } from 'vitest';
 import { toTurnAgent, toTurnTab } from '../../../../shared/maestro-lib/turns/records';
 import type { AgentRecord, AITabRecord } from '../../../../shared/maestro-lib/store/records';
@@ -81,6 +83,24 @@ describe('toTurnAgent', () => {
 		expect(turn?.isGitRepo).toBeUndefined();
 		expect(turn?.additionalDirectories).toBeUndefined();
 		expect(turn?.sessionSshRemoteConfig).toBeUndefined();
+	});
+
+	it('leaves out a directory this computer does not have, but not one on an SSH remote', () => {
+		const here = { path: os.tmpdir(), read: true, write: true };
+		const elsewhere = { path: path.join(os.tmpdir(), 'only-on-the-other-computer'), read: true };
+		const additionalDirectories = [here, elsewhere];
+		expect(toTurnAgent(agent({ additionalDirectories }))?.additionalDirectories).toEqual([here]);
+		expect(
+			toTurnAgent(agent({ additionalDirectories: [elsewhere] }))?.additionalDirectories
+		).toBeUndefined();
+		expect(
+			toTurnAgent(
+				agent({
+					additionalDirectories,
+					sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
+				})
+			)?.additionalDirectories
+		).toHaveLength(2);
 	});
 
 	it('reads SSH as off unless it is literally on', () => {

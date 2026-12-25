@@ -10,6 +10,7 @@
 
 import { useHostedAgentSettingsStore } from '../stores/hostedAgentSettingsStore';
 import { openRandomDidYouKnowTip } from '../services/didYouKnow';
+import { openWaitingAgentModal } from '../services/agentModals';
 import { openLastAutoRunProgramme } from '../services/autoRunProgramme';
 import type { CueModalData, ModalId } from '../stores/modalStore';
 import { useModalStore } from '../stores/modalStore';
@@ -80,6 +81,10 @@ export function openUiSurface(request: OpenUiSurfaceRequest): OpenUiSurfaceResul
 		case 'did-you-know':
 			openRandomDidYouKnowTip();
 			return { ok: true };
+		case 'agent-modals': {
+			const refusal = openWaitingAgentModal();
+			return refusal ? { ok: false, error: refusal } : { ok: true };
+		}
 		case 'auto-run-programme':
 			// The modal needs a run; the service finds the newest one, or says
 			// there is none.

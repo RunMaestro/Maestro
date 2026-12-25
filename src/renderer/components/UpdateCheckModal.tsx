@@ -649,7 +649,7 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 							className="w-full flex items-center justify-center gap-2 p-2 rounded text-sm font-bold transition-colors hover:opacity-90 disabled:opacity-50"
 							style={{
 								backgroundColor: theme.colors.accent,
-								color: theme.colors.bgMain,
+								color: theme.colors.accentForeground,
 							}}
 						>
 							{savingAutoRuns ? <Spinner size={16} /> : <RotateCcw className="w-4 h-4" />}
@@ -694,7 +694,7 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 								className="w-full flex items-center justify-center gap-2 p-2 rounded text-sm font-bold transition-colors hover:opacity-90 disabled:opacity-50"
 								style={{
 									backgroundColor: theme.colors.accent,
-									color: theme.colors.bgMain,
+									color: theme.colors.accentForeground,
 								}}
 							>
 								<Clock className="w-4 h-4" />
@@ -902,7 +902,10 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 									onClick={handleDownloadUpdate}
 									disabled={isDownloading}
 									className="w-full flex items-center justify-center gap-2 p-3 rounded-lg font-bold text-sm transition-colors hover:opacity-90 disabled:opacity-50"
-									style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+									style={{
+										backgroundColor: theme.colors.accent,
+										color: theme.colors.accentForeground,
+									}}
 								>
 									{isDownloading ? (
 										<>

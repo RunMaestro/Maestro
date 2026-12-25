@@ -32,10 +32,7 @@ import { captureException } from '../utils/sentry';
 import { isExpectedBridgeError } from '../../shared/bridgeError';
 import { buildTerminalOwnerEnv } from '../../shared/agentDelegation';
 import { canonicalJson } from '../../shared/canonicalJson';
-import {
-	isPairedStationSession,
-	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
-} from '../../shared/executionTarget';
+import { refuseStationTerminal, stationTerminalRefusal } from './stationTerminal';
 import type { Session, TerminalTab } from '../types';
 
 /**
@@ -108,6 +105,7 @@ const pendingCommands = new Map<
 >();
 
 export function openTerminalForCommand(session: Session, command: string): void {
+	if (refuseStationTerminal(session)) return;
 	const target = terminalCommandTarget(session);
 	const tab = {
 		...createTerminalTab(undefined, target.cwd, 'Interactive command'),
@@ -158,14 +156,19 @@ export interface SpawnPtyForTabOptions {
 	 */
 	cols?: number;
 	rows?: number;
-	/** Called with the real PID once the shell is up. */
-	onPid: (tabId: string, pid: number) => void;
+	/** Called with the real PID once the shell is up, and the name of the computer it is on. */
+	onPid: (tabId: string, pid: number, computer?: string) => void;
 	/**
 	 * Called when the shell could not be started. The caller keeps the tab as a
 	 * restartable exited tab in every mode (local, remote, hosted): a failed start
 	 * never silently discards a tab and its config.
 	 */
 	onSpawnFailure: (tabId: string, message: string) => void;
+	/**
+	 * Called when the web-desktop bridge was down, so the host never got the request. The tab
+	 * stays idle and nothing here tries again: the caller says so and spawns it again.
+	 */
+	onSpawnDeferred?: (tabId: string) => void;
 }
 
 /**
@@ -173,7 +176,7 @@ export interface SpawnPtyForTabOptions {
  * concurrent calls for the same tab collapse to one spawn.
  */
 export async function spawnPtyForTab(options: SpawnPtyForTabOptions): Promise<void> {
-	const { session, tab, cols, rows, onPid, onSpawnFailure } = options;
+	const { session, tab, cols, rows, onPid, onSpawnFailure, onSpawnDeferred } = options;
 	const tabId = tab.id;
 	const terminalSessionId = getTerminalSessionId(session.id, tabId);
 
@@ -185,8 +188,10 @@ export async function spawnPtyForTab(options: SpawnPtyForTabOptions): Promise<vo
 	)
 		return;
 
-	if (isPairedStationSession(session)) {
-		onSpawnFailure(tabId, PAIRED_STATION_LOCAL_OP_UNAVAILABLE);
+	// No new tab gets here for such an agent; one it had before it was paired does.
+	const refusal = stationTerminalRefusal(session);
+	if (refusal) {
+		onSpawnFailure(tabId, refusal);
 		return;
 	}
 
@@ -248,7 +253,7 @@ export async function spawnPtyForTab(options: SpawnPtyForTabOptions): Promise<vo
 		});
 
 		if (result.success) {
-			onPid(tabId, result.pid);
+			onPid(tabId, result.pid, result.computer);
 			// Run the user-configured startup command. The PTY buffers stdin, so the
 			// shell will execute it once initialization (rc files, etc.) finishes.
 			if (!pending && tab.startupCommand && !result.attached) {
@@ -269,6 +274,16 @@ export async function spawnPtyForTab(options: SpawnPtyForTabOptions): Promise<vo
 		if (isExpectedBridgeError(err)) {
 			// Transient web-desktop reconnect or host-state recovery: keep the tab idle
 			// and avoid spamming "Failed to start terminal" error toasts while syncing.
+			// A one-shot command is gone from `pendingCommands` by now, so a later spawn
+			// would open a plain shell in its place: that one fails out loud.
+			if (pending) {
+				onSpawnFailure(
+					tabId,
+					'The connection to the Maestro host dropped before it confirmed the command. Run the code block again if it did not run.'
+				);
+			} else {
+				onSpawnDeferred?.(tabId);
+			}
 			return;
 		}
 		captureException(err, {

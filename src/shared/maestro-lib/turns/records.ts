@@ -7,9 +7,11 @@
  * that is the wrong type reads as absent, never as a wrong value.
  */
 
+import { readAdditionalDirectories } from '../../additionalDirectories';
 import type { AdditionalDirectory, AgentSshRemoteConfig } from '../../types';
 import { isValidAgentId } from '../../agentIds';
 import { sshRecordOf } from '../agents/rules';
+import { presentDirectories } from '../launch/cwd';
 import type { AgentRecord, AITabRecord } from '../store/records';
 import type { TurnAgent, TurnTab } from './assemble';
 import { isCodexCyberAccessProgram } from '../../codexCyberAccess';
@@ -31,22 +33,12 @@ function stringMap(value: unknown): Record<string, string> | undefined {
 	return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
-function additionalDirectories(value: unknown): AdditionalDirectory[] | undefined {
-	if (!Array.isArray(value)) return undefined;
-	const dirs = value.flatMap((entry): AdditionalDirectory[] => {
-		if (typeof entry !== 'object' || entry === null) return [];
-		const record = entry as Record<string, unknown>;
-		if (typeof record.path !== 'string' || !record.path) return [];
-		return [
-			{
-				path: record.path,
-				read: record.read === true,
-				write: record.write === true,
-				...(typeof record.description === 'string' ? { description: record.description } : {}),
-			},
-		];
-	});
-	return dirs.length > 0 ? dirs : undefined;
+/** The directories a turn grants its provider; for a turn on this computer, only those it has. */
+function additionalDirectories(record: AgentRecord): AdditionalDirectory[] | undefined {
+	const dirs = readAdditionalDirectories(record.additionalDirectories);
+	return sshRecordOf(record.sessionSshRemoteConfig)?.enabled === true
+		? dirs
+		: presentDirectories(dirs);
 }
 
 function agentCommands(value: unknown): TurnAgent['agentCommands'] {
@@ -91,7 +83,7 @@ export function toTurnAgent(record: AgentRecord): TurnAgent | undefined {
 		fullPath: str(record.fullPath),
 		groupId: str(record.groupId),
 		autoRunFolderPath: str(record.autoRunFolderPath),
-		additionalDirectories: additionalDirectories(record.additionalDirectories),
+		additionalDirectories: additionalDirectories(record),
 		worktreeConfig: worktreeBasePath ? { basePath: worktreeBasePath } : undefined,
 		isGitRepo: bool(record.isGitRepo),
 		contextUsage: num(record.contextUsage),

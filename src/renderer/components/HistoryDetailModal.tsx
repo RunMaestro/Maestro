@@ -13,7 +13,6 @@ import {
 	ChevronLeft,
 	ChevronRight,
 	AlertTriangle,
-	Server,
 	User,
 	Check,
 } from 'lucide-react';
@@ -47,6 +46,7 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { selectSessionById, useSessionStore } from '../stores/sessionStore';
 import type { HistoryEntryItemProps } from './History/HistoryEntryItem';
 import { clampHistoryEntry } from '../../shared/history';
+import { OriginHostPill } from './ui/OriginHostPill';
 
 interface HistoryDetailModalProps {
 	theme: Theme;
@@ -157,13 +157,21 @@ export function HistoryDetailModal({
 		enabled: !showDeleteConfirm,
 	});
 
-	useModalLayer(MODAL_PRIORITIES.CONFIRM, undefined, () => {
-		if (showDeleteConfirm) {
-			setShowDeleteConfirm(false);
-			return;
-		}
-		onCloseRef.current();
-	});
+	const cardRef = useRef<HTMLDivElement>(null);
+	const deleteConfirmRef = useRef<HTMLDivElement>(null);
+	useModalLayer(
+		MODAL_PRIORITIES.CONFIRM,
+		undefined,
+		() => {
+			if (showDeleteConfirm) {
+				setShowDeleteConfirm(false);
+				return;
+			}
+			onCloseRef.current();
+		},
+		// The delete confirmation shares this layer but is drawn beside the card.
+		{ containerRef: showDeleteConfirm ? deleteConfirmRef : cardRef }
+	);
 
 	// Focus delete button when confirmation modal appears
 	useEffect(() => {
@@ -236,6 +244,7 @@ export function HistoryDetailModal({
 		resizeKey: 'history-detail',
 		defaultSize: { width: 960, height: 720 },
 		minSize: { width: 640, height: 420 },
+		externalRef: cardRef,
 	});
 
 	// Body portal: this modal mounts inside the right-panel drawer, which is
@@ -389,20 +398,7 @@ export function HistoryDetailModal({
 							)}
 
 							{/* Remote hostname pill - shown for entries from other hosts */}
-							{entry.hostname && (
-								<span
-									className="min-w-0 max-w-full flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-mono font-bold"
-									style={{
-										backgroundColor: theme.colors.bgActivity,
-										color: theme.colors.textDim,
-										border: `1px solid ${theme.colors.border}`,
-									}}
-									title={`Origin: ${entry.hostname}`}
-								>
-									<Server className="w-2.5 h-2.5" />
-									<span className="truncate">{entry.hostname}</span>
-								</span>
-							)}
+							{entry.hostname && <OriginHostPill hostname={entry.hostname} theme={theme} />}
 
 							{/* Agent Name Pill - shown inline when agentName exists but isn't already in the header */}
 							{agentName && !entry.sessionName && (
@@ -772,6 +768,7 @@ export function HistoryDetailModal({
 				>
 					<div className="absolute inset-0 bg-black/60" />
 					<div
+						ref={deleteConfirmRef}
 						className="relative modal-w-xs border rounded-lg shadow-2xl overflow-hidden"
 						style={{
 							backgroundColor: theme.colors.bgSidebar,

@@ -390,6 +390,41 @@ describe('useAgentSessionManagement', () => {
 		expect(updatedSession.inputMode).toBe('ai');
 	});
 
+	it('restores a closed tab that still holds queued messages instead of duplicating it', async () => {
+		const parkedTab = createMockTab({
+			id: 'tab-parked',
+			agentSessionId: 'agent-123',
+			logs: [{ id: 'log-1', timestamp: Date.now(), source: 'user', text: 'hello' }],
+		});
+		const activeSession = createMockSession({
+			aiTabs: [createMockTab({ id: 'tab-1' })],
+			activeTabId: 'tab-1',
+			projectRoot: '/test/project',
+			orphanedThinkingTabs: [parkedTab],
+		});
+		const setSessions = vi.fn();
+
+		seedActiveSession(activeSession);
+		const { result } = renderHook(() =>
+			useAgentSessionManagement({
+				setSessions,
+				setActiveAgentSessionId: vi.fn(),
+				setAgentSessionsOpen: vi.fn(),
+				rightPanelRef: createRightPanelRef(),
+				defaultSaveToHistory: true,
+			})
+		);
+
+		await act(async () => {
+			await result.current.handleResumeSession('agent-123');
+		});
+
+		const [updatedSession] = setSessions.mock.calls[0][0]([activeSession]);
+		expect(updatedSession.activeTabId).toBe('tab-parked');
+		expect(updatedSession.aiTabs.map((t: { id: string }) => t.id)).toEqual(['tab-1', 'tab-parked']);
+		expect(updatedSession.orphanedThinkingTabs).toBeUndefined();
+	});
+
 	it('clears activeFileTabId when resuming an existing tab from file preview', async () => {
 		const existingTab = createMockTab({
 			id: 'tab-existing',
@@ -636,7 +671,7 @@ describe('useAgentSessionManagement', () => {
 			'claude-code',
 			'/remote/project',
 			'agent-remote',
-			{ offset: 0, limit: 500 },
+			{ offset: 0, limit: 500, omitToolUse: true },
 			'studio'
 		);
 	});
@@ -688,7 +723,7 @@ describe('useAgentSessionManagement', () => {
 			'claude-code',
 			'/test/project',
 			'agent-456',
-			{ offset: 0, limit: 500 },
+			{ offset: 0, limit: 500, omitToolUse: true },
 			undefined
 		);
 		expect(window.maestro.claude.getSessionOrigins).toHaveBeenCalledOnce();
@@ -1150,7 +1185,7 @@ describe('useAgentSessionManagement', () => {
 				'codex',
 				'/target/project',
 				'agent-x',
-				{ offset: 0, limit: 500 },
+				{ offset: 0, limit: 500, omitToolUse: true },
 				undefined
 			);
 			expect(setActiveAgentSessionId).toHaveBeenCalledWith('agent-x');
@@ -1234,7 +1269,13 @@ describe('useAgentSessionManagement', () => {
 				'grok',
 				'/project',
 				'collision',
-				{ offset: 0, limit: 500, ownerAgentId: 'owner', nativeSessionBinding: binding },
+				{
+					offset: 0,
+					limit: 500,
+					omitToolUse: true,
+					ownerAgentId: 'owner',
+					nativeSessionBinding: binding,
+				},
 				'remote-a'
 			);
 			expect(window.maestro.claude.getSessionOrigins).not.toHaveBeenCalled();

@@ -63,6 +63,7 @@
 
 import * as crypto from 'crypto';
 import fs from 'fs';
+import path from 'path';
 import {
 	atomicWriteFileSync,
 	FileLockTimeoutError,
@@ -102,7 +103,7 @@ export interface CueEngineLease {
 }
 
 export interface CueEngineLeaseOptions {
-	/** Absolute path of the lease file, normally `<userData>/cue-engine.lock`. */
+	/** Absolute path of the lease file, see {@link cueEngineLeasePath}. */
 	lockPath: string;
 	version?: string;
 	/**
@@ -114,6 +115,15 @@ export interface CueEngineLeaseOptions {
 	ownsDataDirectory?: () => boolean;
 	/** Heartbeat age past which an UNVERIFIABLE holder counts as dead. */
 	leaseTtlMs?: number;
+}
+
+/**
+ * The lease file of a data directory. Not `cue-engine.lock`: that is the lock every engine takes,
+ * `maestro-cli cue engine` included (`cue-engine-lock.ts`). The two records have different fields, so
+ * in one file each made the other unreadable, and an unreadable lock is free to take.
+ */
+export function cueEngineLeasePath(dataDir: string): string {
+	return path.join(dataDir, 'cue-engine.lease');
 }
 
 /**

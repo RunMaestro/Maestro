@@ -112,7 +112,7 @@ describe('findProtectedPathArg', () => {
 
 	it('leaves unrelated paths and plain strings alone', () => {
 		expect(
-			findProtectedPathArg('fs:readFile', [path.join(userData, 'maestro-settings.json')], ctx)
+			findProtectedPathArg('fs:readFile', [path.join(userData, 'stats-notes.json')], ctx)
 		).toBeNull();
 		expect(
 			findProtectedPathArg('settings:get', ['theme', 42, null, { a: 'dracula' }], ctx)
@@ -369,7 +369,161 @@ describe('findProtectedPathArgAsync & bridgeGuardViolationAsync', () => {
 			await bridgeGuardViolationAsync('fs:readFile', [path.join(store(), 'index.jsonl')])
 		).toMatch(/may not touch computer-history/);
 		expect(
-			await bridgeGuardViolationAsync('fs:readFile', [path.join(userData, 'maestro-settings.json')])
+			await bridgeGuardViolationAsync('fs:readFile', [path.join(userData, 'stats-notes.json')])
 		).toBeNull();
+	});
+});
+
+describe('credential stores in the data folder', () => {
+	const inData = (...parts: string[]) => path.join(userData, ...parts);
+	/** Both guards, which must agree. */
+	async function refused(channel: string, args: unknown[], context = ctx): Promise<boolean> {
+		const sync = findProtectedPathArg(channel, args, context) !== null;
+		expect((await findProtectedPathArgAsync(channel, args, context)) !== null).toBe(sync);
+		return sync;
+	}
+
+	it.each([
+		'web-users.json',
+		'prompt-links.json',
+		'lite-paired-devices.json',
+		'lite-device-credentials.json',
+		'lite-profiles.json',
+		'maestro-settings.json',
+		'maestro-agent-configs.json',
+		'maestro-sessions.json',
+		'system-one.json',
+		'Cookies',
+		path.join('plugin-tool-run-proofs', 'run-1'),
+		path.join('Partitions', 'browser', 'Cookies'),
+	])('refuses to read or write %s', async (name) => {
+		expect(await refused('fs:readFile', [inData(name)])).toBe(true);
+		expect(await refused('fs:writeFile', [inData(name), '{}'])).toBe(true);
+	});
+
+	it.skipIf(process.platform === 'win32')(
+		'follows a link before the `..` after it, as the file system does',
+		async () => {
+			fs.mkdirSync(inData('project'));
+			fs.writeFileSync(inData('web-users.json'), 'users');
+			const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-guard-link-'));
+			try {
+				fs.symlinkSync(inData('project'), path.join(elsewhere, 'link'));
+				const through = `${elsewhere}/link/../web-users.json`;
+				expect(fs.readFileSync(through, 'utf8')).toBe('users');
+				expect(await refused('fs:readFile', [through])).toBe(true);
+				// One that is not there yet, and the whole folder.
+				expect(await refused('fs:writeFile', [`${elsewhere}/link/../system-one.json`, ''])).toBe(
+					true
+				);
+				expect(await refused('fs:delete', [`${elsewhere}/link/..`])).toBe(true);
+				expect(await refused('fs:readFile', [`${elsewhere}/link/../notes.md`])).toBe(false);
+			} finally {
+				fs.rmSync(elsewhere, { recursive: true, force: true });
+			}
+		}
+	);
+
+	it('refuses a store named apart from its folder, or inside an option', async () => {
+		expect(await refused('git:showFile', [userData, 'HEAD', 'web-users.json'])).toBe(true);
+		expect(await refused('git:stage', [userData, ['notes.md', 'web-users.json']])).toBe(true);
+		expect(await refused('git:stage', [inData('project'), ['../web-users.json']])).toBe(true);
+		const relative = path.relative(process.cwd(), userData);
+		expect(await refused('any:read', [relative, 'web-users.json'])).toBe(true);
+		expect(await refused('any:read', [`${relative}/Partitions/..`, 'web-users.json'])).toBe(true);
+		expect(await refused('any:read', ['/repo', `--output=${inData('web-users.json')}`])).toBe(true);
+		expect(await refused('git:stage', [inData('project'), ['web-users.json']])).toBe(false);
+		expect(await refused('any:read', ['/repo', '--stat=80'])).toBe(false);
+	});
+
+	it('refuses any call whose arguments are too large or too deep to scan', async () => {
+		const many = Array.from({ length: 20001 }, (_, i) => `f${i}`);
+		expect(await refused('any:read', [{ padding: many, path: inData('web-users.json') }])).toBe(
+			true
+		);
+		expect(
+			await refused('any:read', [{ padding: many.slice(0, 3000), path: inData('web-users.json') }])
+		).toBe(true);
+		let deep: unknown = inData('web-users.json');
+		for (let i = 0; i < 10; i++) deep = [deep];
+		expect(await refused('any:read', [deep])).toBe(true);
+		for (let i = 0; i < 30; i++) deep = [deep];
+		expect(await refused('any:read', [deep])).toBe(true);
+		expect(await refused('fs:deleteMany', [many.slice(0, 3000)])).toBe(false);
+	});
+
+	it('refuses the temporary and backup copies a store leaves beside it', async () => {
+		for (const name of [
+			'cli-server.json.tmp-81af',
+			'web-users.json.1234.tmp',
+			'maestro-settings.json.bak-20261221',
+			'maestro-settings.json-backup-2025-01-02',
+		]) {
+			expect(await refused('fs:readFile', [inData(name)])).toBe(true);
+		}
+		expect(await refused('fs:readFile', [inData('web-users.jsonl')])).toBe(false);
+	});
+
+	it('refuses the file a store is linked to', async () => {
+		const target = inData('elsewhere.json');
+		fs.writeFileSync(target, '{}');
+		fs.symlinkSync(target, inData('web-users.json'));
+		expect(await refused('fs:readFile', [target])).toBe(true);
+	});
+
+	it('covers a custom Storage Location too', async () => {
+		const sync = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-guard-sync-')));
+		try {
+			const context = { ...ctx, storeDirs: [sync] };
+			const settings = path.join(sync, 'maestro-settings.json');
+			expect(await refused('fs:readFile', [settings], context)).toBe(true);
+			expect(await refused('fs:delete', [sync], context)).toBe(true);
+			expect(await refused('fs:readDir', [sync], context)).toBe(false);
+		} finally {
+			fs.rmSync(sync, { recursive: true, force: true });
+		}
+	});
+
+	it('refuses a store by name on an SSH remote, and leaves other remote files alone', async () => {
+		const context = { ...ctx, sshRemoteIds: ['box'] };
+		const remote = '/home/u/.config/maestro';
+		for (const file of ['cli-server.json', 'web-users.json.tmp', 'computer-history/index.jsonl']) {
+			expect(await refused('fs:readFile', [`${remote}/${file}`, 'box'], context)).toBe(true);
+			expect(await refused('fs:readFile', [`${remote}/${file}`], context)).toBe(false);
+		}
+		expect(
+			await refused('fs:readFile', ['/srv/app/src/computer-history/paths.ts', 'box'], context)
+		).toBe(false);
+	});
+
+	it('refuses to delete, archive or fetch a remote folder that holds the stores', async () => {
+		const context = { ...ctx, sshRemoteIds: ['box'] };
+		for (const folder of [
+			'/home/u/.config/maestro',
+			'/home/u/.config/',
+			'/Users/u/Library/Application Support/maestro-dev',
+			'~/Library/Application Support',
+			'/',
+			'~',
+			'/home/u/',
+			'/home/u/Projects/..',
+			'/root',
+			'/Users',
+			'C:\\Users\\u',
+			'C:\\Users\\u\\AppData\\Roaming\\maestro',
+		]) {
+			for (const channel of ['fs:delete', 'fs:compressFolder', 'fs:downloadRemoteFolder']) {
+				expect(await refused(channel, [folder, 'box'], context)).toBe(true);
+			}
+			expect(await refused('fs:readDir', [folder, 'box'], context)).toBe(false);
+		}
+		for (const folder of ['/home/u/Projects/Maestro', '/srv/home', '/data/users/u', 'C:\\work']) {
+			expect(await refused('fs:delete', [folder, 'box'], context)).toBe(false);
+		}
+	});
+
+	it('still saves an agent whose transcript names a settings file', async () => {
+		const log = { toolState: { input: { file_path: inData('maestro-settings.json') } } };
+		expect(await refused('sessions:setMany', [[{ id: 'a', logs: [log] }]])).toBe(false);
 	});
 });

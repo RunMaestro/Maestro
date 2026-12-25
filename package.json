@@ -81,6 +81,7 @@
 		"acappella:latency": "node scripts/acappella-speech-latency.mjs",
 		"test:lite-native": "node --test src/__tests__/integration/lite-native-ipc.test.cjs",
 		"test:integration": "node scripts/ensure-native-runtime.mjs node && vitest run --config vitest.integration.config.ts",
+		"test:integration:pianola": "node scripts/ensure-native-runtime.mjs node && vitest run --config src/__tests__/integration/pianola-native-acceptance.config.ts",
 		"test:integration:watch": "node scripts/ensure-native-runtime.mjs node && vitest --config vitest.integration.config.ts",
 		"test:performance": "node scripts/ensure-native-runtime.mjs node && vitest run --config vitest.performance.config.mts",
 		"test:maestro-p:live": "node scripts/maestro-p-suite.mjs",
@@ -89,6 +90,7 @@
 		"refresh-bmad": "node scripts/refresh-bmad.mjs",
 		"refresh-codex-base-instructions": "node scripts/refresh-codex-base-instructions.mjs",
 		"refresh-model-pricing": "node scripts/refresh-model-pricing.mjs",
+		"dmg:background": "node scripts/render-dmg-background.mjs",
 		"fonts:fetch": "node scripts/fetch-webfonts.mjs",
 		"fonts:check": "node scripts/fetch-webfonts.mjs --check"
 	},
@@ -248,6 +250,23 @@
 			]
 		},
 		"afterPack": "scripts/after-pack.js",
+		"dmg": {
+			"background": "dmg/background.tiff",
+			"iconSize": 128,
+			"iconTextSize": 13,
+			"contents": [
+				{
+					"x": 165,
+					"y": 168
+				},
+				{
+					"x": 495,
+					"y": 168,
+					"type": "link",
+					"path": "/Applications"
+				}
+			]
+		},
 		"afterSign": "scripts/notarize.js",
 		"win": {
 			"target": [

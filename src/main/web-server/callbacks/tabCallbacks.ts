@@ -5,6 +5,7 @@ import type { WebServerFactoryDependencies } from '../web-server-factory';
 import { logger } from '../../utils/logger';
 import { isWebContentsAvailable } from '../../utils/safe-send';
 import { createKeyedWriteQueue } from '../../utils/atomic-json-store';
+import { holdShellRunEnv } from '../../utils/shell-run-env';
 import { normalizeRenameTabResult, type OpenFileTabOptions, type RenameTabResult } from '../types';
 import { createRendererBridge } from './remoteRequest';
 import { requestCloseAiTab } from './tabSurfaceRequests';
@@ -312,18 +313,31 @@ export function registerTabCallbacks(
 			}),
 
 		// Command mode from the CLI (`dispatch --shell`, `shell`). The agent's own
-		// window answers: it holds both the transcript card and the live process.
-		chatShellCommand: (request: ChatShellCommandRequest) =>
-			sessionBridge(request.sessionId).request<ChatShellCommandResult>(
+		// window answers: it holds both the transcript card and the live process. Variables
+		// another computer sent may be secrets, so they wait here and never reach the window.
+		chatShellCommand: ({ env, ...request }: ChatShellCommandRequest) => {
+			const runId = request.runId ?? (env ? randomUUID() : undefined);
+			if (env && runId) holdShellRunEnv(runId, env);
+			return sessionBridge(request.sessionId).request<ChatShellCommandResult>(
 				'chatShellCommand',
 				'remote:chatShellCommand',
 				{
-					args: [request],
-					fallback: { success: false, error: 'Maestro did not answer the shell request' },
-					unavailableFallback: { success: false, error: 'Maestro window is not available' },
+					args: [runId ? { ...request, runId } : request],
+					fallback: {
+						success: false,
+						error: 'Maestro did not answer the shell request',
+						code: 'NO_ANSWER',
+					},
+					// Never sent to a window: a caller may say that nothing ran.
+					unavailableFallback: {
+						success: false,
+						error: 'Maestro window is not available',
+						code: 'DISPATCH_REFUSED',
+					},
 					parse: normalizeChatShellCommandResult,
 				}
-			),
+			);
+		},
 
 		// A message's Delete (`maestro-cli tab delete-message`, a Federation client). The renderer
 		// edits the provider transcript first, so it gets most of the caller's own deadline.

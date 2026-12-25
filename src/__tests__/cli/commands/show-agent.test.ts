@@ -68,6 +68,15 @@ vi.mock('../../../main/agents/codex-model-access', () => ({
 vi.mock('../../../cli/output/formatter', () => ({
 	formatAgentDetail: vi.fn((detail) => `Agent: ${detail.name}\nPath: ${detail.cwd}`),
 	formatError: vi.fn((msg) => `Error: ${msg}`),
+	formatWarning: vi.fn((msg) => `Warning: ${msg}`),
+}));
+
+// The host of an agent that moved: what it answers, or a throw for one that cannot be reached.
+const hostClient = vi.hoisted(() => ({ read: vi.fn() }));
+vi.mock('../../../cli/services/peer-resolver', async (importOriginal) => ({
+	...(await importOriginal<object>()),
+	readFromHost: (agent: { liftedTo?: { peer: string } }, read: (host: unknown) => unknown) =>
+		agent.liftedTo && hostClient.read(agent.liftedTo.peer, read),
 }));
 
 import { showAgent } from '../../../cli/commands/show-agent';
@@ -77,6 +86,7 @@ import {
 	readHistory,
 	readGroups,
 	readSessions,
+	readSettings,
 	readSettingValue,
 } from '../../../cli/services/storage';
 import { readHarnessTierDefaults } from '../../../cli/services/local-model-settings';
@@ -891,6 +901,37 @@ describe('show-agent command', () => {
 			expect(parsed.harnessControlMode).toBe(expected);
 		});
 
+		// A hosted agent keeps its SSH remote but runs on its host, where an unset token source is API.
+		it.each([
+			['an SSH agent', undefined, true, 'interactive'],
+			['a hosted agent', { peer: 'box', agentId: 'host-1', at: 1 }, true, 'api'],
+			[
+				'a lifted agent while hosting is off',
+				{ peer: 'box', agentId: 'host-1', at: 1 },
+				false,
+				'interactive',
+			],
+		])(
+			'should report the unset token source of %s',
+			async (_label, liftedTo, hosting, expected) => {
+				hostClient.read.mockResolvedValue({ peer: 'box', error: 'not read here' });
+				vi.mocked(getSessionById).mockReturnValue(
+					mockSession({
+						sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
+						liftedTo,
+					} as never)
+				);
+				vi.mocked(readSettings).mockReturnValue({ federationHostedAgents: hosting } as never);
+				vi.mocked(readGroups).mockReturnValue([]);
+				vi.mocked(readHistory).mockReturnValue([]);
+
+				await showAgent('agent-123', { json: true });
+
+				vi.mocked(readSettings).mockReturnValue({} as never);
+				expect(JSON.parse(consoleSpy.mock.calls[0][0]).tokenSource).toBe(expected);
+			}
+		);
+
 		it('should report worktreeBasePath as null when no worktree directory is configured', () => {
 			vi.mocked(getSessionById).mockReturnValue(mockSession({ worktreeConfig: undefined }));
 			vi.mocked(readGroups).mockReturnValue([]);
@@ -900,6 +941,66 @@ describe('show-agent command', () => {
 
 			const parsed = spies.getJsonOutput();
 			expect(parsed.worktreeBasePath).toBeNull();
+		});
+	});
+
+	describe('an agent that moved to a host', () => {
+		beforeEach(() => {
+			vi.mocked(getSessionById).mockReturnValue(
+				mockSession({
+					customModel: 'opus',
+					liftedTo: { peer: 'box', agentId: 'host-1', at: 1 },
+				} as never)
+			);
+			vi.mocked(readGroups).mockReturnValue([]);
+			vi.mocked(readHistory).mockReturnValue([mockHistoryEntry({ id: 'before', timestamp: 1 })]);
+		});
+
+		it("counts the host's turns with the ones from before the move, and keeps the settings here", async () => {
+			hostClient.read.mockImplementation(async (peer, read) => ({
+				peer,
+				value: await read({
+					peer,
+					agent: { id: 'host-1', customModel: 'other' },
+					client: {
+						history: {
+							list: async () => ({
+								ok: true,
+								value: [
+									mockHistoryEntry({ id: 'on-host', sessionId: 'host-1', timestamp: 2 }),
+									mockHistoryEntry({ id: 'before', sessionId: 'shared', timestamp: 1 }),
+								],
+							}),
+						},
+					},
+				}),
+			}));
+			await showAgent('agent-123', { json: true });
+			const output = spies.getJsonOutput();
+			expect(output).toMatchObject({
+				id: 'agent-123',
+				customModel: 'opus',
+				hostedOn: 'box',
+				historySource: 'host',
+				stats: { historyEntries: 2, totalCost: 0.02 },
+			});
+			expect(output.recentHistory.map((entry: { id: string }) => entry.id)).toEqual([
+				'on-host',
+				'before',
+			]);
+		});
+
+		it('shows what is here, labelled, when the host cannot be read', async () => {
+			hostClient.read.mockResolvedValue({ peer: 'box', error: 'No host is running.' });
+			await showAgent('agent-123', { json: true });
+			expect(spies.getJsonOutput()).toMatchObject({
+				historySource: 'local',
+				hostError: 'No host is running.',
+				stats: { historyEntries: 1 },
+			});
+			await showAgent('agent-123', {});
+			expect(consoleErrorSpy.mock.calls[0][0]).toContain('No host is running.');
+			expect(processExitSpy).not.toHaveBeenCalled();
 		});
 	});
 

@@ -139,6 +139,33 @@ describe('services/liftedAgentSettingsSync', () => {
 			);
 		});
 
+		it('leaves env alone for a desktop host that does not report it', async () => {
+			showPeer(hostAgent());
+			showPointer({ customEnvVars: { A: '1' } });
+			stop = startLiftedAgentSettingsSync();
+			await pass();
+			editPointer({ customEnvVars: { A: '2', B: '3' } });
+			await pass();
+			expect(act$).not.toHaveBeenCalled();
+			expect(useHostedAgentSettingsStore.getState().conflicts[KEY]).toBeUndefined();
+		});
+
+		it('sends an env edit with the names the host withheld', async () => {
+			const env = { customEnvVars: { A: '1', KEEP: 'k' }, customEnvVarsWithheld: ['API_TOKEN'] };
+			showPeer(hostAgent(env));
+			showPointer({ customEnvVars: { A: '1' } });
+			stop = startLiftedAgentSettingsSync();
+			await pass();
+			expect(act$).not.toHaveBeenCalled();
+			editPointer({ customEnvVars: { A: '1', B: '2' } });
+			await pass();
+			expect(act$).toHaveBeenCalledWith('box', 'host-1', {
+				kind: 'update-agent',
+				patch: { env: { A: '1', KEEP: 'k', B: '2' }, envKeep: ['API_TOKEN'] },
+			});
+			expect(useHostedAgentSettingsStore.getState().conflicts[KEY]).toBeUndefined();
+		});
+
 		it('sends nothing to the host while hosting was never switched on (undefined is off)', async () => {
 			useSettingsStore.setState({ federationHostedAgents: undefined as unknown as boolean });
 			showPeer(hostAgent());

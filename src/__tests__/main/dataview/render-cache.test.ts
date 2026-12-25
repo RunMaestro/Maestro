@@ -93,6 +93,14 @@ describe('createDataviewRenderCache', () => {
 		expect(await cache.get(key())).toBe('again');
 	});
 
+	it('reads a file of another version as a miss', async () => {
+		await cache.put(key(), 'kept');
+		const file = path.join(dir, fs.readdirSync(dir)[0]);
+		const note = JSON.parse(fs.readFileSync(file, 'utf8'));
+		fs.writeFileSync(file, JSON.stringify({ ...note, version: note.version - 1 }));
+		expect(await cache.get(key())).toBeNull();
+	});
+
 	it('clears every note at or under a vault root on that host, and nothing else', async () => {
 		await cache.put(key(), 'inside');
 		await cache.put(key({ filePath: '/vault/Note.md' }), 'root note');

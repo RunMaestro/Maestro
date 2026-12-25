@@ -36,3 +36,14 @@ describe('lastSessionMessageId', () => {
 		expect(lastSessionMessageId('tab-1', [])).toBeNull();
 	});
 });
+
+describe('toSessionHistoryMessages', () => {
+	it('names the computer a message was sent from, and leaves it off when it is not known', () => {
+		const [named, unnamed] = toSessionHistoryMessages('tab-1', [
+			{ ...row('a', 1), sentFrom: 'laptop.local' },
+			{ ...row('b', 2), sentFrom: 7 },
+		]);
+		expect(named.sentFrom).toBe('laptop.local');
+		expect(unnamed).not.toHaveProperty('sentFrom');
+	});
+});

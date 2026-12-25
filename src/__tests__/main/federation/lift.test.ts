@@ -53,6 +53,7 @@ import {
 	type DesktopLiftDeps,
 } from '../../../main/federation/lift';
 import type { PeerMirrorService } from '../../../main/federation/peer-mirror-service';
+import { LiftUnsettledError } from '../../../shared/maestro-lib/agents/lift-run';
 import { RestoreUnsettledError } from '../../../shared/maestro-lib/agents/lift-return';
 import type { AgentRecord } from '../../../shared/maestro-lib/store/records';
 import type { SshRemoteConfig } from '../../../shared/types';
@@ -71,6 +72,7 @@ function sshAgent(overrides: Partial<AgentRecord> = {}): AgentRecord {
 		id: 'agent-1',
 		name: 'Docs',
 		toolType: 'claude-code',
+		enableMaestroP: false,
 		cwd: '/Users/me/placeholder',
 		state: 'idle',
 		sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1', workingDirOverride: '/home/me' },
@@ -85,10 +87,20 @@ function fakeService(connected = true) {
 		.fn()
 		.mockResolvedValue({ ok: true, value: { agentId: 'host-1', queued: 1 } });
 	const remove = vi.fn().mockResolvedValue({ ok: true, value: undefined });
+	const update = vi.fn().mockResolvedValue({ ok: true, value: { applied: [] } });
 	const hostClient = vi.fn((remoteId: string) => {
 		if (!connected) throw new Error(`Not connected to peer "build-box" (lost). Nothing moved.`);
 		expect(remoteId).toBe('remote-1');
-		return { peer: 'build-box', client: { agents: { import: importAgent, remove } } };
+		return {
+			peer: 'build-box',
+			client: {
+				agents: { import: importAgent, remove, update },
+				connection: {
+					host: () => ({ kind: 'desktop', label: 'desktop' }),
+					capabilities: async () => ({ ok: true, value: ['import-durable'] }),
+				},
+			},
+		};
 	});
 	return {
 		service: { hostClient } as unknown as PeerMirrorService,
@@ -149,6 +161,23 @@ describe('liftAgentFromDesktop', () => {
 		);
 		expect(answer).toMatchObject({ ok: true, result: { target: 'build-box:host-1' } });
 		if (answer.ok) expect(answer.planText).toMatch(/^Lifting "Docs"/);
+	});
+
+	it('writes the token source an agent with none chosen ran over SSH', async () => {
+		const remoteMaestroPAvailable = vi.fn().mockResolvedValue(false);
+		const { deps } = depsWith({
+			readAgents: () => [sshAgent({ enableMaestroP: undefined })],
+			remoteMaestroPAvailable,
+		});
+		await liftAgentFromDesktop('agent-1', {}, deps);
+		expect(remoteMaestroPAvailable).toHaveBeenCalledWith(remote);
+		expect(deps.setPointer).toHaveBeenCalledWith(
+			'agent-1',
+			expect.objectContaining({
+				tokenSource: { enableMaestroP: false, maestroPMode: 'dynamic' },
+			}),
+			['q1']
+		);
 	});
 
 	it('refuses a peer the mirror is not connected to, without dialing', async () => {
@@ -453,14 +482,30 @@ describe('setLiftPointerInWindow', () => {
 
 	it('asks the window over remote:updateSessionConfig with the pointer and moved items', async () => {
 		requestFromRenderer.mockResolvedValue({ success: true });
-		await setLiftPointerInWindow(win, 'agent-1', pointer, ['q1']);
+		await setLiftPointerInWindow(win, 'agent-1', pointer, ['q1'], () => NOW);
 		expect(requestFromRenderer).toHaveBeenCalledWith(
 			win,
 			'remote:updateSessionConfig',
 			expect.objectContaining({
-				args: ['agent-1', { liftedTo: pointer, liftedQueueItemIds: ['q1'] }],
-				timeoutMs: LIFT_POINTER_TIMEOUT_MS,
+				args: [
+					'agent-1',
+					{
+						liftedTo: pointer,
+						liftedQueueItemIds: ['q1'],
+						liftBy: NOW + LIFT_POINTER_TIMEOUT_MS,
+					},
+				],
+				timeoutMs: LIFT_POINTER_TIMEOUT_MS + RESTORE_ANSWER_GRACE_MS,
 			})
+		);
+	});
+
+	it('no answer at all is unsettled (the window may still save it), not a refusal', async () => {
+		requestFromRenderer.mockImplementation(
+			async (_w, _c, options: { fallback: unknown }) => options.fallback
+		);
+		await expect(setLiftPointerInWindow(win, 'agent-1', pointer, [])).rejects.toBeInstanceOf(
+			LiftUnsettledError
 		);
 	});
 

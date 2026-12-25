@@ -82,6 +82,18 @@ describe('process registry', () => {
 		expect(other.terminate).not.toHaveBeenCalled();
 	});
 
+	it('stops a shell command with its agent, and never reads the agent as busy for it', async () => {
+		const registry = createProcessRegistry();
+		const command = fakeTurn();
+		registry.registerShell('a1', command);
+		expect(registry.isBusy('a1')).toBe(false);
+		expect(registry.size()).toBe(1);
+		const stopping = registry.stopAgent('a1');
+		command.finish();
+		await stopping;
+		expect(command.terminate).toHaveBeenCalledTimes(1);
+	});
+
 	it('stopAll reaches every agent', async () => {
 		const registry = createProcessRegistry();
 		const turns = [fakeTurn(), fakeTurn()];

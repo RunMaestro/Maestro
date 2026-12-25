@@ -43,6 +43,7 @@ import type {
 	PeerReconnectResult,
 	TranscriptReadOptions,
 } from '../federation/peer-mirror-service';
+import type { HostedTurnRequest, HostedTurnWait } from '../federation/hosted-turn-jobs';
 import type { AgentCreateInput, ProviderInfo } from '../../shared/maestro-lib/client/types';
 import type { AgentRecord } from '../../shared/maestro-lib/store/records';
 import type { DiscoveryPairingState } from '../../shared/lite-discovery';
@@ -126,6 +127,18 @@ export function createFederationApi() {
 			agentId: string,
 			action: PeerAgentAction
 		): Promise<PeerActionAnswer> => ipcRenderer.invoke('federation:act', peerId, agentId, action),
+		/**
+		 * Run one turn of a hosted agent on its host for a feature this window keeps the record of
+		 * (`services/hostedUnattendedTurn.ts`). `turnId` is the caller's own; a known one is joined.
+		 */
+		turnStart: (agentId: string, turnId: string, request: HostedTurnRequest): Promise<void> =>
+			ipcRenderer.invoke('federation:turnStart', agentId, turnId, request),
+		/** The turn's result, or `running` after a short wait: ask again. */
+		turnWait: (turnId: string): Promise<HostedTurnWait> =>
+			ipcRenderer.invoke('federation:turnWait', turnId),
+		/** Stop the turn, on its host too. */
+		turnCancel: (turnId: string): Promise<boolean> =>
+			ipcRenderer.invoke('federation:turnCancel', turnId),
 		/**
 		 * Move to Host: lift a local SSH agent onto its remote's host (`maestro-cli lift`). With
 		 * `dryRun` it answers the plan only; nothing moves.

@@ -162,7 +162,7 @@ export function CalendarPicker({ theme, value, onChange, minDate }: CalendarPick
 							style={{
 								backgroundColor: selected ? theme.colors.accent : 'transparent',
 								color: selected
-									? theme.colors.bgMain
+									? theme.colors.accentForeground
 									: isToday
 										? theme.colors.accent
 										: theme.colors.textMain,

@@ -48,11 +48,13 @@ export interface CueHelpModalProps {
  * reads clearly. Width is sized to the text column, not the host modal.
  */
 export function CueHelpModal({ theme, onClose, cueShortcutKeys }: CueHelpModalProps) {
-	useModalLayer(MODAL_PRIORITIES.CUE_HELP, 'Maestro Cue Guide', onClose);
 	const resizableModal = useResizableModal({
 		resizeKey: 'cue-help',
 		defaultSize: { width: 820, height: 760 },
 		minSize: { width: 560, height: 420 },
+	});
+	useModalLayer(MODAL_PRIORITIES.CUE_HELP, 'Maestro Cue Guide', onClose, {
+		containerRef: resizableModal.modalRef,
 	});
 
 	return createPortal(

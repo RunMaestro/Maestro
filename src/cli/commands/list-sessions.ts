@@ -3,6 +3,9 @@
 // Claude Code: reads rich session data from ~/.claude/projects/ on disk.
 // Other agents (Codex, OpenCode, etc.): lists aiTabs from Maestro's session store.
 //
+// An agent that moved to a host: lists the host's open tabs, whose conversations are there. The local
+// listing, labelled, is the answer only when the host cannot be read.
+//
 // Both paths report the SAME conversation figures. `computeTabConversationStats`
 // is the one definition of "how many messages, over how long", shared with the
 // Context Details popover and the HTML export, so a number the CLI prints is a
@@ -12,9 +15,11 @@
 import { resolveAgentId, getSessionById, readStoredAiTabs } from '../services/storage';
 import { resolveCliAgentAccountDir } from '../services/agent-account-dir';
 import { listClaudeSessions } from '../services/agent-sessions';
-import { formatSessions, formatError, SessionDisplay } from '../output/formatter';
+import { formatSessions, formatError, formatWarning, SessionDisplay } from '../output/formatter';
 import { computeTabConversationStats } from '../../shared/tabConversationStats';
-import type { ToolType } from '../../shared/types';
+import type { SessionInfo, ToolType } from '../../shared/types';
+import { mapWithConcurrency } from '../../main/utils/concurrency';
+import type { HostedRead } from '../services/peer-resolver';
 import { ExitCode, exitWith } from '../exit-codes';
 
 interface ListSessionsOptions {
@@ -23,6 +28,9 @@ interface ListSessionsOptions {
 	search?: string;
 	json?: boolean;
 }
+
+/** Transcripts read from a host at once: each is one frame that can be large. */
+const HOST_TRANSCRIPT_READS = 4;
 
 // Agent types with rich disk-based session listing
 const DISK_SESSION_TYPES: ToolType[] = ['claude-code'];
@@ -178,7 +186,44 @@ function listTabSessions(
 	return { sessions: paginated, totalCount, filteredCount };
 }
 
-export function listSessions(agentIdArg: string, options: ListSessionsOptions): void {
+/** The host's tabs of a moved agent with their transcripts; undefined for one that runs here. */
+async function readHostTabs(agent: SessionInfo): Promise<HostedRead<StoredAiTab[]> | undefined> {
+	// Loaded for a moved agent only: it pulls in the host client, and this command is an everyday one.
+	const { hostCallError, readFromHost } = await import('../services/peer-resolver');
+	return readFromHost(agent, ({ client, agent: hostAgent, peer }) =>
+		mapWithConcurrency(
+			(hostAgent.aiTabs ?? []).filter((tab) => tab.agentSessionId),
+			HOST_TRANSCRIPT_READS,
+			async (tab) => {
+				const transcript = await client.tabs.transcript(hostAgent.id, tab.id);
+				if (!transcript.ok) throw hostCallError(peer, transcript.error);
+				return { ...tab, logs: transcript.value } as StoredAiTab;
+			}
+		)
+	);
+}
+
+export function listSessions(
+	agentIdArg: string,
+	options: ListSessionsOptions
+): void | Promise<void> {
+	let agent: SessionInfo | undefined;
+	try {
+		agent = getSessionById(resolveAgentId(agentIdArg));
+	} catch {
+		// Reported by the listing below.
+	}
+	if (agent?.liftedTo) {
+		return readHostTabs(agent).then((host) => printSessions(agentIdArg, options, host));
+	}
+	printSessions(agentIdArg, options);
+}
+
+function printSessions(
+	agentIdArg: string,
+	options: ListSessionsOptions,
+	host?: HostedRead<StoredAiTab[]>
+): void {
 	try {
 		const agentId = resolveAgentId(agentIdArg);
 		const agent = getSessionById(agentId);
@@ -230,7 +275,9 @@ export function listSessions(agentIdArg: string, options: ListSessionsOptions): 
 		let result: { sessions: SessionDisplay[]; totalCount: number; filteredCount: number };
 		const tabs = readStoredAiTabs<StoredAiTab>(agentId);
 
-		if (DISK_SESSION_TYPES.includes(agent.toolType)) {
+		if (host && 'value' in host) {
+			result = listTabSessions(host.value, { limit, skip, search: options.search });
+		} else if (DISK_SESSION_TYPES.includes(agent.toolType)) {
 			// List the account the agent runs under, as the desktop browser does:
 			// claude resumes only from the config dir it was started with.
 			const claudeResult = listClaudeSessions(agent.cwd, {
@@ -267,6 +314,13 @@ export function listSessions(agentIdArg: string, options: ListSessionsOptions): 
 						success: true,
 						agentId,
 						agentName: agent.name,
+						...(host
+							? {
+									hostedOn: host.peer,
+									source: 'value' in host ? 'host' : 'local',
+									...('error' in host ? { hostError: host.error } : {}),
+								}
+							: {}),
 						totalCount: result.totalCount,
 						filteredCount: result.filteredCount,
 						sessions: result.sessions,
@@ -285,6 +339,13 @@ export function listSessions(agentIdArg: string, options: ListSessionsOptions): 
 					options.search
 				)
 			);
+			if (host && 'error' in host) {
+				console.error(
+					formatWarning(
+						`This agent runs on "${host.peer}", which could not be read: ${host.error} The sessions above are only what this machine has.`
+					)
+				);
+			}
 		}
 	} catch (error) {
 		const message = error instanceof Error ? error.message : 'Unknown error';

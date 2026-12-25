@@ -11,7 +11,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import type { SessionInfo } from '../../../shared/types';
 import type { TimelineEvent } from '../../../shared/timeline';
@@ -30,6 +30,14 @@ vi.mock('../../../cli/utils/encore-gate', () => ({
 	requireEncore: vi.fn((flag: 'computerHistory') => {
 		if (!encore[flag]) throw new Error('ENCORE_OFF');
 	}),
+}));
+
+/** The hosted agent, and what its host answers. */
+const host = { list: vi.fn() };
+vi.mock('../../../cli/services/peer-resolver', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../cli/services/peer-resolver')>()),
+	withPeerAgent: (_target: unknown, action: (resolved: unknown) => Promise<unknown>) =>
+		action({ client: { history: { list: host.list } }, agent: { id: 'h1' } }),
 }));
 
 import { timeline, timelineShow } from '../../../cli/commands/timeline';
@@ -68,6 +76,7 @@ const spies = useCliProcessSpies({ exitBehavior: 'noop' }, () => {
 	priorDataDir = process.env.MAESTRO_USER_DATA;
 	process.env.MAESTRO_USER_DATA = dataDir;
 	encore.computerHistory = false;
+	host.list.mockReset();
 	mockReadLiveSessions.mockReturnValue([alpha, beta]);
 	writeJsonl(path.join(dataDir, 'history', `${alpha.id}.jsonl`), [
 		{
@@ -368,5 +377,59 @@ describe('timeline show', () => {
 		await timelineShow('h-alpha', { global: true, json: true });
 		expect(showJson().error).toContain('matches 2 entries');
 		expect(spies.processExitSpy).toHaveBeenCalledTimes(3);
+	});
+});
+
+describe("a hosted agent's timeline", () => {
+	beforeEach(() => {
+		// The real pointer and the real switch decide that this agent is hosted.
+		const liftedTo = { peer: 'box', agentId: 'h1', at: 1 };
+		mockReadLiveSessions.mockReturnValue([{ ...alpha, liftedTo } as SessionInfo, beta]);
+		fs.writeFileSync(
+			path.join(dataDir, 'maestro-settings.json'),
+			JSON.stringify({
+				federationHostedAgents: true,
+				migration_federationHostingDefaultOffV1: true,
+			})
+		);
+	});
+
+	const hosted = {
+		id: 'host-entry-1',
+		type: 'USER',
+		timestamp: NOW - MIN,
+		summary: 'ran on the host',
+	};
+
+	it('adds the turns its host recorded to the ones on this machine', async () => {
+		host.list.mockResolvedValue({
+			ok: true,
+			value: [hosted, { ...hosted, id: 'x', timestamp: 1 }],
+		});
+		await timeline({ agent: alpha.id, sources: 'history', json: true });
+
+		const texts = jsonOutput().events?.map((event) => event.ref) ?? [];
+		expect(host.list).toHaveBeenCalledExactlyOnceWith('h1');
+		expect(texts.at(-1)).toMatch(/^host/);
+		expect(texts.length).toBeGreaterThan(1);
+		expect(texts).not.toContain('x');
+	});
+
+	it("still prints this machine's events when the host cannot be read, and says so", async () => {
+		host.list.mockResolvedValue({ ok: false, error: { message: 'link down' } });
+		await timeline({ agent: alpha.id, sources: 'history', json: true });
+
+		const { events, notes } = jsonOutput();
+		expect(events?.length).toBeGreaterThan(0);
+		expect(notes?.join()).toContain('link down');
+	});
+
+	it('opens one of its entries in full', async () => {
+		host.list.mockResolvedValue({
+			ok: true,
+			value: [{ ...hosted, fullResponse: 'the whole reply' }],
+		});
+		await timelineShow('host-entry', { agent: alpha.id });
+		expect(output()).toContain('the whole reply');
 	});
 });

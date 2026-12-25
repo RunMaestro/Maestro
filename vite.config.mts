@@ -4,6 +4,7 @@ import path from 'path';
 import { readFileSync } from 'fs';
 import { execSync } from 'child_process';
 import { excalidrawAssetsPlugin } from './scripts/vite-excalidraw-assets';
+import { wordmarkPlugin } from './scripts/vite-wordmark-plugin.mts';
 
 // Read version from package.json as fallback
 const packageJson = JSON.parse(readFileSync(path.join(__dirname, 'package.json'), 'utf-8'));
@@ -32,6 +33,7 @@ export default defineConfig(({ mode }) => ({
 		react({ fastRefresh: !disableHmr }),
 		// Sketch Book: ship Excalidraw's fonts locally, never the CDN.
 		excalidrawAssetsPlugin(__dirname),
+		wordmarkPlugin(),
 		// In dev mode, relax CSP to allow Vite's inline HMR/React Refresh scripts
 		mode === 'development' && {
 			name: 'dev-csp-relaxation',

@@ -57,7 +57,7 @@ export interface DiffReviewCommandRequest {
 	compose?: boolean;
 	/** `send`: deliver without switching the agent or tab, and without the flash. */
 	background?: boolean;
-	/** File review `send`: the AI tab that takes the review. Default: a new tab. */
+	/** `send`: the AI tab that takes the review, or `NEW_AI_TAB`. Default: a new tab. */
 	targetTab?: string;
 }
 
@@ -188,9 +188,6 @@ export function parseDiffReviewCommandRequest(
 
 	if (action === 'send') {
 		const targetTab = typeof message.targetTab === 'string' ? message.targetTab.trim() : '';
-		if (targetTab && !file) {
-			return { ok: false, error: 'diff-review send does not take a tab' };
-		}
 		return {
 			ok: true,
 			request: {

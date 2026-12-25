@@ -254,7 +254,7 @@ export const MODAL_PRIORITIES = {
 	/** Recall's actions menu (Cmd+Enter or right-click on a result) */
 	RECALL_ACTIONS: 716,
 
-	/** Tasks: every task in the active agent's vault (Dataview) */
+	/** Tasks: every task in the active agent's vault (Opt+Cmd+X, Dataview) */
 	TASK_BROWSER: 724,
 
 	/** OMP Workbench Background Jobs & Workers drawer (Alt+Meta+Shift+J) */
@@ -376,6 +376,11 @@ export const MODAL_PRIORITIES = {
 	/** Startup discovery notice: below group chat at 630, above registration at 620,
 	 * so it yields to deliberately opened higher-priority surfaces. */
 	DID_YOU_KNOW: 625,
+
+	/** A report or form an agent opened (`maestro-cli modal`). It comes up only over a clear screen. */
+	AGENT_MODAL: 617,
+	/** A select menu inside an agent modal, so Escape closes the menu first. */
+	AGENT_MODAL_MENU: 618,
 
 	/** Auto Run programme: opened deliberately, from a notice, History, or the palette. */
 	AUTO_RUN_PROGRAMME: 627,

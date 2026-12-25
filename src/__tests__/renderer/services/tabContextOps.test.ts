@@ -293,7 +293,7 @@ describe('transfer', () => {
 			'a',
 			'a-t2',
 			'b',
-			{ groomContext: false, targetSessionId: 'b' },
+			{ targetSessionId: 'b' },
 			{ background: true }
 		);
 		expect(result).toEqual({

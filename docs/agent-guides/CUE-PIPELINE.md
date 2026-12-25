@@ -81,7 +81,7 @@ Key public methods:
 - `start(reason?)` / `stop()` - Enable/disable the engine; `reason` (`'system-boot'` vs `'user-toggle'`) gates whether `app.startup` fires
 - `refreshSession(sessionId, projectRoot)` - Asynchronously hot-reloads YAML via `sessionRuntimeService`; callers must await or handle its rejected promise
 - `removeSession(sessionId)` - Delegates to `sessionRuntimeService` to tear down subscriptions and clear ordinary queue rows; durable rows remain parked across root moves/temporary filtering unless the raw persisted owner is actually absent. `onDurableRowsDetached` reports only detached queued rows to the engine after map mutation; it never retries synchronously. If the startup snapshot failed, these IDs are merged into the eventual snapshot without replaying still-active current-start writes. Stop All clears live state immediately; retained queued durable rows can retry on a later refresh/heartbeat while Cue remains enabled, with fresh authority. Active stopped runs are not included.
-- `notifyAgentCompleted(sessionId, completionData?)` - Handles `agent.completed` triggers; routes to `completionService`
+- `notifyAgentCompleted(sessionId, completionData?)` - Handles `agent.completed` triggers; routes to `completionService`. A hosted (Federation) agent's chat turn has no process exit here: `createHostedTurnEndFeed()` (`src/main/federation/hosted-turn-end.ts`) calls it on the turn's `outcome`, on the computer that sent the message only
 - `getStatus()` / `getActiveRuns()` / `getActivityLog()` / `getQueueStatus()` / `getSettings()` / `getGraphData()` - Read-only projections via `queryService`
 - `stopRun(runId)` / `stopAll()` / `isEnabled()` / `clearQueue()` / `clearFanInState()` / `hasCompletionSubscribers()` - Run/state control
 - `triggerSubscription(subscriptionName)` - Manual "Run Now" by subscription name
@@ -217,7 +217,7 @@ Heartbeat writer and sleep/wake detection.
 
 - Writes timestamp to SQLite every 30 seconds
 - On engine start, checks gap since last heartbeat; if > 2 minutes, triggers reconciler
-- Event history retention is governed by `cueHistoryRetentionDays` (14-day default; options 7/14/30/60/90/365 in `src/shared/cue/retention.ts`)
+- Event history retention is governed by `cueHistoryRetentionDays` (14-day default; options 7/14/30/60/90/365 in `src/shared/cue/retention.ts`). The prune starts at engine start; each pruned day is rolled up into `cue_daily_stats` / `cue_daily_profiles` first
 
 ### cue-reconciler.ts (~67 lines)
 
@@ -368,6 +368,8 @@ SQLite persistence using `better-sqlite3` with WAL mode.
 **Tables:**
 
 - `cue_events` - Event journal (`id`, `type`, `trigger_name`, `session_id`, `subscription_name`, `status`, `created_at`, `completed_at`, `payload`, plus additive `policy_receipt_id` and `policy_id`). Statuses include `paused_policy` and `blocked_policy`. Retention defaults to 14 days (`cueHistoryRetentionDays`).
+- `cue_daily_stats` - Sums per local day, trigger type, agent, subscription, pipeline and provider, for days pruned out of `cue_events`. Never pruned. Read by `getCueDailyStats()`.
+- `cue_daily_profiles` - Hourly split, run-duration histogram and slowest runs (JSON) per local day and trigger type, for the same days. Never pruned. Read by `getCueDailyProfiles()`.
 - `cue_event_queue` - Persisted execution queue (guarded physical table via `cuePhysicalTable`).
 - `cue_heartbeat` - Single-row table (`id=1`, `last_seen`) for sleep detection.
 - `cue_github_seen` - Tracks seen GitHub items per subscription (`subscription_id`, `item_key`, `seen_at`). 30-day retention.
@@ -411,7 +413,7 @@ All entry surfaces (Desktop IPC, `maestro-cli`, WebSocket bridge, standalone eng
 | `cue:getFleetHourRuns`    | What ran in one window of the fleet chart                            |
 | `cue:enable`              | Start the Cue engine                                                 |
 | `cue:disable`             | Stop the Cue engine                                                  |
-| `cue:setActive`           | Visibility-aware pause/resume for background scanners                |
+| `cue:setActive`           | Records window visibility; no trigger source is paused by it         |
 | `cue:stopRun`             | Stop a specific running execution                                    |
 | `cue:stopAll`             | Stop all running executions                                          |
 | `cue:triggerSubscription` | Manual "Run Now" by name                                             |
@@ -498,7 +500,7 @@ Dashboard modal for monitoring and controlling Cue.
 | ----------------------- | ---------------------------------------------------------------------------------------------- |
 | `CueModal.tsx`          | Main modal shell with tabs                                                                     |
 | `CueDashboard.tsx`      | Dashboard tab: stat strip, fleet panels, runs                                                  |
-| `fleet/`                | When it runs, Needs attention, Flows (every pipeline from its trigger down)                    |
+| `fleet/`                | When it runs and Needs attention, side by side at one height; the clicked hour's runs below    |
 | `ActiveRunsList.tsx`    | Currently running executions with stop controls                                                |
 | `ActivityLog.tsx`       | History of completed/failed runs                                                               |
 | `ActivityLogDetail.tsx` | Detailed view of a single run result                                                           |
@@ -631,6 +633,10 @@ Three invariants the implementation depends on:
 - **A scope that resolves to nothing falls back to the unfiltered view**, not an
   empty canvas - pipelines can be renamed or deleted between the click and the
   render. Any manual selection clears the scope: the user navigated elsewhere.
+
+#### Fields the graph does not show
+
+A save rewrites the whole cue.yaml from the graph. Whatever the graph does not show rides along: per-subscription fields (`enabled: false`, limits, debounce) on `PipelineEdge.carried`, an Auto Run payload on `PipelineEdge.autoRun`, and everything outside `subscriptions` through `readRootFieldsFromYaml()`. A new `CueSubscription` field must be placed in `src/shared/cue/editor-carried-fields.ts`; the type check fails until it is.
 
 #### Visual node identity round-trip (`target_node_key` / `fan_out_node_keys`)
 
@@ -800,10 +806,12 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Scheduled Tasks (clock-driven Cue subs):** types and pure helpers in `src/shared/cue/scheduled-tasks.ts`, filesystem work in `src/main/cue/cue-scheduled-tasks.ts`
 - **When a Cue schedule fires next or last fired:** `calculateNextScheduledTime()`, `calculatePreviousScheduledTime()` in `src/shared/cue/schedule-math.ts`.
 - **Cue fleet view (runs per hour, upcoming fires, chains, flows, needs attention):** `buildCueFleetHours()`, `buildCueFleetChains()`, `buildCueFleetFlows()`, `deriveCueAttention()` in `src/shared/cue/fleet-summary.ts`, `fleet-chains.ts`, `fleet-flows.ts`, `fleet-attention.ts` beside it
+- **Cue statistics past the history retention (daily rollup):** `getCueDailyStats()`, `getCueStatsSince()` in `src/main/cue/cue-db.ts`, `src/main/cue/stats/cue-daily-rollup.ts`, `attributeCueEvents()` in `src/main/cue/stats/cue-run-totals.ts`, `cueStatsStartNote()` in `src/shared/cue/stats-since.ts`
 - **Which agents a Cue fan-out runs on:** `resolveFanOutTargets()`, `fanOutTargetIds()` in `src/shared/cue/fan-out-targets.ts` (the dispatcher, the fleet view and the Pipeline List badges all resolve through it).
 - **Editing one Cue subscription in place:** `patchSubscriptionInYaml()`, `setSubscriptionTurnSettings()`, `findSubscriptionsByName()` in `src/main/cue/cue-subscription-edit.ts`; `applyCueTurnSettingsPatch()` in `src/shared/cue/turn-settings.ts`
 - **The allowed range of a Cue setting or subscription field:** `CUE_TIMEOUT_MINUTES_BOUNDS`, `CUE_QUEUE_SIZE_BOUNDS`, `CUE_MAX_CONCURRENT_BOUNDS`, `CUE_CHAIN_DEPTH_BOUNDS`, `CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS`, `CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS` and siblings in `src/shared/cue/policy-registry.ts`
 - **Whether two subscriptions are the same visual trigger:** `triggerGroupKey(sub)` in `src/shared/cue/trigger-group-key.ts`
+- **Which subscription fields the pipeline editor carries through a save:** `carriedFieldsOf(sub)` in `src/shared/cue/editor-carried-fields.ts`
 - **How big a pipeline is on the canvas:** `pipelineCardBounds()`, `nodeFootprintWidth()`, `estimateNodeWidth()` in `src/renderer/components/CuePipelineEditor/utils/nodeFootprint.ts`
 - **Which pipelines belong to an agent:** `pipelinesForSession()`, `pipelineInvolvesSession()`, `pipelineNamesDeclaredBySession()` in `src/renderer/components/CuePipelineEditor/utils/pipelineMembership.ts`
 - **Where a pipeline is drawn (its one home agent):** `resolvePipelineHomes()` in `src/renderer/components/CuePipelineEditor/utils/pipelineMembership.ts`, over `resolvePipelineOwners()` in `src/shared/cue/pipeline-suspension.ts`; cluster box geometry `agentClusterBounds()` in `nodeFootprint.ts`

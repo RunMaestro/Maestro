@@ -24,6 +24,8 @@ interface TerminalTabEntry {
 	state: string;
 	active: boolean;
 	startupCommand: string | null;
+	/** The computer its shell is on; absent from an older desktop. */
+	computer?: string | null;
 }
 
 export async function listTerminals(options: ListTerminalsOptions): Promise<void> {
@@ -70,14 +72,15 @@ export async function listTerminals(options: ListTerminalsOptions): Promise<void
 		}
 
 		// One tab per line so the output greps and pipes cleanly.
-		// Columns: state | active marker | tabId | agent | name | cwd.
+		// Columns: state | active marker | tabId | agent | name | cwd | computer.
 		for (const tab of tabs) {
 			const marker = tab.active ? '*' : ' ';
 			const startup = tab.startupCommand ? `  [startup: ${tab.startupCommand}]` : '';
+			const computer = tab.computer ? `  [on: ${tab.computer}]` : '';
 			console.log(
 				`${tab.state.padEnd(6)} ${marker} ${tab.tabId}  ${tab.agentName} (${tab.agentId})  ${
 					tab.name
-				}  ${tab.cwd}${startup}`
+				}  ${tab.cwd}${computer}${startup}`
 			);
 		}
 	} catch (error) {

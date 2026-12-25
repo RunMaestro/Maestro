@@ -18,9 +18,20 @@
 import type { GroupChatParticipant, ParticipantRemovalResult } from './group-chat-storage';
 import type { IProcessManager } from './group-chat-moderator';
 import { desktopGroupChatEngine as engine } from './desktop-engine';
+import { stopHostedParticipantTurn } from './hosted-participant-turns';
 import type { SessionOverrides } from '../../shared/maestro-lib/groupchat/participants';
 
 export type { SessionOverrides };
+
+/** What the engine stops a participant's turn with, wherever that turn runs. */
+function turnControl(processManager: IProcessManager | undefined) {
+	return (
+		processManager && {
+			kill: (processId: string) =>
+				stopHostedParticipantTurn(processId) || processManager.kill(processId),
+		}
+	);
+}
 
 /**
  * Record that the user explicitly removed a participant so an in-flight or
@@ -108,7 +119,7 @@ export async function removeParticipant(
 	participantName: string,
 	processManager?: IProcessManager
 ): Promise<ParticipantRemovalResult | null> {
-	return engine.removeParticipant(groupChatId, participantName, processManager);
+	return engine.removeParticipant(groupChatId, participantName, turnControl(processManager));
 }
 
 /** Gets the session ID of the task a participant is running, or undefined if not active. */
@@ -134,7 +145,7 @@ export async function clearAllParticipantSessions(
 	groupChatId: string,
 	processManager?: IProcessManager
 ): Promise<void> {
-	return engine.clearAllParticipantSessions(groupChatId, processManager);
+	return engine.clearAllParticipantSessions(groupChatId, turnControl(processManager));
 }
 
 /**

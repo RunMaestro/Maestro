@@ -104,7 +104,8 @@ export interface AutoRunHandle {
 	focus: () => void;
 	switchMode: (mode: 'edit' | 'preview') => void;
 	isDirty: () => boolean;
-	save: () => Promise<void>;
+	/** Resolves to whether the text is on disk. A failure has already been shown to the user. */
+	save: () => Promise<boolean>;
 	revert: () => void;
 	openResetTasksModal: () => void;
 	getCompletedTaskCount: () => number;

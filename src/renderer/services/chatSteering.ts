@@ -69,6 +69,7 @@ export function applyCodexTransport(
 		};
 	});
 }
+import { sentFromFields } from './thisComputer';
 
 /**
  * Steers whose socket answer has not come back yet, keyed `sessionId:itemId`. The
@@ -173,6 +174,7 @@ function steeredLogEntry(item: QueuedItem): LogEntry {
 		source: 'user',
 		text: item.text ?? '',
 		queuedItemId: item.id,
+		...sentFromFields(item.originHost),
 		// Marks the bubble as a steer (see SteeredMessageHeader). It leaves with the
 		// bubble if the item returns to the queue, so only a message the agent
 		// actually has keeps the mark.

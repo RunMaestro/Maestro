@@ -100,3 +100,34 @@ describe('account-switch-copy-confirm', () => {
 		expect(readDialogShape(screen, rule.shape).kind).toBe('none');
 	});
 });
+
+describe('resume-full-session-as-is', () => {
+	// Claude 2.1.358, resuming a large conversation after a long idle. Option 1
+	// compacts the conversation, and the selector starts on it.
+	const dialog = (selected: 1 | 2) => [
+		'  This session is 2h 40m old and 340.9k tokens.',
+		'',
+		'  Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.',
+		'',
+		`  ${selected === 1 ? '❯' : ' '} 1. Resume from summary (instant, recommended)`,
+		`  ${selected === 2 ? '❯' : ' '} 2. Resume full session as-is`,
+		"    3. Don't ask again",
+		'',
+		'  enter to confirm · esc to cancel',
+	];
+	const rule = packRule('resume-full-session-as-is');
+
+	it('finds the dialog in the stripped output, with and without its spaces', () => {
+		const stripped = dialog(1).join('\n');
+		expect(looseHeadingRegex(rule.shape.heading).test(stripped)).toBe(true);
+		expect(looseHeadingRegex(rule.shape.heading).test(stripped.replace(/ /g, ''))).toBe(true);
+	});
+
+	it('moves down off the summary option and confirms only on "as-is"', () => {
+		const start = dialog(1).join('\n');
+		expect(readDialogShape(start, rule.shape).kind).toBe('shown');
+		expect(readDialogSelection(start, rule.shape)).toBe('other');
+		expect(readDialogTargetDirection(start, rule.shape)).toBe('down');
+		expect(readDialogSelection(dialog(2).join('\n'), rule.shape)).toBe('target');
+	});
+});

@@ -38,6 +38,8 @@ import { CONDUCTOR_BADGES } from '../../constants/conductorBadges';
 import { gitService } from '../../services/git';
 import { cueService } from '../../services/cue';
 import { resumeSelectionKey } from '../../services/resumableSession';
+import { hostedTargetOf } from '../../services/hostedTurns';
+import { openHostedHistoryConversation } from '../../services/quickChatRouter';
 import { quitApp } from '../../services/appQuit';
 import type { QuitConfirmOptions } from '../../components/QuitConfirmModal';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
@@ -741,6 +743,35 @@ export function useModalHandlers(
 			) {
 				return false;
 			}
+			const showOwner = () => {
+				useSessionStore.getState().setActiveSessionId(sourceSessionId);
+				useGroupChatStore.getState().setActiveGroupChatId(null);
+				useModalStore.getState().closeModal('directorNotes');
+			};
+			if (hostedTargetOf(owner)) {
+				// The conversation is on the agent's host: open it there, as the History panel does.
+				const stillAsked = () =>
+					directorNotesResumeRequestRef.current === request &&
+					isCurrent?.() !== false &&
+					useModalStore.getState().isOpen('directorNotes');
+				const opened = await openHostedHistoryConversation(
+					owner,
+					{ agentSessionId, nativeSessionBinding: opts?.nativeSessionBinding },
+					stillAsked
+				);
+				if (!stillAsked()) return false;
+				if (opened !== true) {
+					notifyCenterFlash({
+						message: opened
+							? opened.error
+							: 'Cannot reopen this conversation on its Federation host',
+						color: 'yellow',
+					});
+					return false;
+				}
+				showOwner();
+				return true;
+			}
 			const scope = {
 				...opts,
 				targetSessionId: sourceSessionId,
@@ -828,9 +859,7 @@ export function useModalHandlers(
 				if (resumed !== true || !selectionIsCurrent()) return false;
 
 				cleanup();
-				useSessionStore.getState().setActiveSessionId(sourceSessionId);
-				useGroupChatStore.getState().setActiveGroupChatId(null);
-				useModalStore.getState().closeModal('directorNotes');
+				showOwner();
 				return true;
 			} finally {
 				cleanup();

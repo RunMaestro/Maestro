@@ -318,6 +318,14 @@ describe('group chats and consults over the wire', () => {
 		);
 		expect(provider.callsFor('participant')).toHaveLength(0);
 
+		const [stage] = value(await client.groupChats.workflow(chatId, 'show'))?.plan.stages ?? [];
+		const edited = await client.groupChats.workflow(chatId, 'edit-stage', {
+			op: 'update',
+			stageId: stage.id,
+			changes: { name: 'Renamed' },
+		});
+		expect(value(edited)?.plan.stages[0].name).toBe('Renamed');
+
 		value(await client.groupChats.workflow(chatId, 'approve'));
 		await vi.waitFor(
 			async () =>

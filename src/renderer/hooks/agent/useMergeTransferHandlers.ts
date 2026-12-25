@@ -301,7 +301,6 @@ export function useMergeTransferHandlers(
 		transferState,
 		progress: transferProgress,
 		error: _transferError,
-		executeTransfer: _executeTransfer,
 		cancelTransfer,
 		reset: resetTransfer,
 	} = useSendToAgentWithSessions({
@@ -529,9 +528,7 @@ You are taking over this conversation. Based on the context above, provide a bri
 				source: 'system',
 				text: pendingBuffer
 					? `Terminal buffer transferred from "${sourceName}"`
-					: `Context transferred from "${sourceName}" (${sourceAgentName})${
-							options.groomContext ? ' - cleaned to reduce size' : ''
-						}`,
+					: `Context transferred from "${sourceName}" (${sourceAgentName})`,
 			};
 
 			// Calculate estimated tokens for the toast

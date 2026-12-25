@@ -625,6 +625,39 @@ export interface TokenSpeedSource {
 	buckets: readonly TokenSpeedBucket[];
 }
 
+/** The most tokens every agent together processed in one clock hour. */
+export interface TokenHourPeaks {
+	/** Most generated tokens in one hour. */
+	maxOutputTokensPerHour: number;
+	/** Most tokens of every kind in one hour, cache reads included. */
+	maxTokensPerHour: number;
+}
+
+/**
+ * All-time hour records over a set of buckets, counting hours from the one
+ * holding `sinceMs`. The two may come from different hours, unlike
+ * {@link TokenSpeedBusiestHour}, which reads every figure off one hour. Divide
+ * by 3,600 for tokens per second.
+ */
+export function tokenHourPeaks(sources: Iterable<TokenSpeedSource>, sinceMs = 0): TokenHourPeaks {
+	const minStartMs = localHourStart(sinceMs);
+	const hours = new Map<number, { output: number; total: number }>();
+	for (const { buckets } of sources) {
+		for (const { startMs, inputTokens, outputTokens } of buckets) {
+			if (startMs < minStartMs) continue;
+			const hour = getOrCreate(hours, startMs, () => ({ output: 0, total: 0 }));
+			hour.output += outputTokens;
+			hour.total += inputTokens + outputTokens;
+		}
+	}
+	const peaks: TokenHourPeaks = { maxOutputTokensPerHour: 0, maxTokensPerHour: 0 };
+	for (const { output, total } of hours.values()) {
+		peaks.maxOutputTokensPerHour = Math.max(peaks.maxOutputTokensPerHour, output);
+		peaks.maxTokensPerHour = Math.max(peaks.maxTokensPerHour, total);
+	}
+	return peaks;
+}
+
 export interface TokenSpeedSummaryOptions {
 	sinceMs?: number;
 	untilMs?: number;

@@ -25,8 +25,11 @@ import {
 	runRemoteDeleteMessage,
 } from '../../../renderer/services/messageDeletion';
 import { hostedTargetOf } from '../../../renderer/services/hostedTurns';
+import { runShellCommand } from '../../../renderer/services/shellCommand';
+import { SHELL_DELETE_REFUSAL } from '../../../shared/chatShellCommands';
 import { actOnMirroredAgentQuietly } from '../../../renderer/services/peerMirror';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 
 const entry = (id: string, source: LogEntry['source'], text = id): LogEntry => ({
 	id,
@@ -121,6 +124,52 @@ describe('deleteTabMessage', () => {
 		expect(outcome).toMatchObject({ ok: false, color: 'red' });
 		expect(!outcome.ok && outcome.message).toBe("It remains in the agent's context. disk full");
 		expect(tabOf().logs).toHaveLength(3);
+	});
+
+	it('refuses to delete the card of a command that still runs here', async () => {
+		vi.mocked(window.maestro.process.runCommand).mockReturnValue(new Promise(() => {}));
+		const session = useSessionStore.getState().sessions[0];
+		void runShellCommand({ session, tabId: 't1', command: 'npm test', logId: 'c1', reveal: false });
+		expect(await deleteTabMessage('a1', 't1', 'c1')).toMatchObject({
+			ok: false,
+			message: SHELL_DELETE_REFUSAL,
+		});
+		// Nor inside the span of a message it was run after.
+		expect(await deleteTabMessage('a1', 't1', 'm2')).toMatchObject({ ok: false });
+		expect(tabOf().logs.map((log) => log.id)).toEqual(['m1', 'r1', 'm2', 'c1']);
+		expect(window.maestro.agentSessions.deleteMessagePair).not.toHaveBeenCalled();
+	});
+
+	it("deletes a hosted agent's command card on its host too, so no computer draws it again", async () => {
+		const act = vi.fn(async () => ({
+			ok: true,
+			result: { kind: 'delete-message', tabId: 't1', removedIds: ['c1'] },
+		}));
+		(window.maestro as unknown as Record<string, unknown>).federation = { act };
+		useSessionStore.getState().updateAiTab('a1', 't1', (tab) => ({
+			...tab,
+			logs: [
+				{
+					...entry('c1', 'stdout'),
+					shellCommand: { command: 'ls', cwd: '/', status: 'finished' as const },
+				},
+			],
+		}));
+		vi.mocked(hostedTargetOf).mockReturnValue({
+			peerId: 'box',
+			agentId: 'h1',
+			tabPeer: { remoteId: 'r1' },
+		});
+		useSettingsStore.setState({ federationHostedAgents: true });
+		expect(await deleteTabMessage('a1', 't1', 'c1')).toEqual({ ok: true, removedIds: ['c1'] });
+		expect(act).toHaveBeenCalledWith(
+			{ remoteId: 'r1' },
+			'h1',
+			expect.objectContaining({ kind: 'delete-message', messageId: 'c1' })
+		);
+		expect(tabOf()).toMatchObject({ logs: [], deletedEntryIds: ['c1'] });
+		useSettingsStore.setState({ federationHostedAgents: false });
+		delete (window.maestro as unknown as Record<string, unknown>).federation;
 	});
 
 	it("deletes a hosted agent's message on its host, never in a provider session here", async () => {

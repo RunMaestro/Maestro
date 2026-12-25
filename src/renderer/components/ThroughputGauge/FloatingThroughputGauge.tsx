@@ -55,7 +55,6 @@ import { usePointerDrag } from '../../hooks/utils/usePointerDrag';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import { useToastAvoidZone } from '../../hooks/ui/useToastAvoidZone';
 import { useMobileLandscape } from '../../hooks/remote/useMobileLandscape';
-import { useViewportBreakpoint } from '../../hooks/ui/useViewportBreakpoint';
 import { selectActiveSession, useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
@@ -121,11 +120,9 @@ export const FloatingThroughputGauge = memo(function FloatingThroughputGauge({
 	// two cannot disagree about where the drag region is.
 	const useNativeTitleBar = useSettingsStore((s) => s.useNativeTitleBar);
 	const isMobileLandscape = useMobileLandscape();
-	const { isMdDown: isMdDownViewport } = useViewportBreakpoint();
 	const topInset = shouldShowAppTitleStrip({
 		isMobileLandscape,
 		useNativeTitleBar,
-		isMdDownViewport,
 	})
 		? APP_TITLE_STRIP_HEIGHT
 		: 0;

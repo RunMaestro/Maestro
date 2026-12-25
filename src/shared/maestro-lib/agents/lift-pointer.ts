@@ -14,6 +14,12 @@
  * Pure.
  */
 
+import {
+	getClaudeTokenMode,
+	toClaudeTokenModeSource,
+	type ClaudeTokenModeSource,
+} from '../../claudeTokenMode';
+
 /** Where a hosted agent runs, its id there, and when this local pointer was created. */
 export interface LiftedToPointer {
 	/** The peer id it is addressed by (`peerIdFor()`): the SSH remote's name, or its id. */
@@ -26,6 +32,13 @@ export interface LiftedToPointer {
 	stationRemoteId?: string;
 	/** SSH identity confirmed by a linked station's roster for an independently managed row. */
 	hostRemoteId?: string;
+	/**
+	 * The Claude token source the lift wrote for an agent that had none chosen
+	 * (`liftedTokenSource()`). A Move Back that still finds it takes it off again.
+	 */
+	tokenSource?: Required<ClaudeTokenModeSource>;
+	/** This computer added a row for an agent the host already ran: it never moved it there. */
+	added?: true;
 }
 
 /**
@@ -83,7 +96,10 @@ export function peerAgentRef(peer: string, agentId: string): string {
 /** The stored pointer, or undefined when the field is absent or malformed. */
 export function readLiftedTo(value: unknown): LiftedToPointer | undefined {
 	if (!value || typeof value !== 'object') return undefined;
-	const { peer, agentId, at, stationRemoteId, hostRemoteId } = value as Record<string, unknown>;
+	const { peer, agentId, at, stationRemoteId, hostRemoteId, tokenSource, added } = value as Record<
+		string,
+		unknown
+	>;
 	if (typeof peer !== 'string' || !peer.trim()) return undefined;
 	if (typeof agentId !== 'string' || !agentId.trim()) return undefined;
 	if (typeof at !== 'number' || !Number.isFinite(at)) return undefined;
@@ -93,7 +109,66 @@ export function readLiftedTo(value: unknown): LiftedToPointer | undefined {
 		at,
 		...(typeof stationRemoteId === 'string' && stationRemoteId.trim() ? { stationRemoteId } : {}),
 		...(typeof hostRemoteId === 'string' && hostRemoteId.trim() ? { hostRemoteId } : {}),
+		...(isTokenSource(tokenSource) ? { tokenSource } : {}),
+		...(added === true ? { added } : {}),
 	};
+}
+
+/**
+ * Whether the host copy `pointer` names is another computer's: this one added a row for it, or the
+ * copy names the agent of another computer it was moved from (`liftedFromAgentId`). A copy with no
+ * such name (moved before v1.1.3-RC) is this computer's unless the row says it was added.
+ */
+export function isOthersHostCopy(
+	pointer: Pick<LiftedToPointer, 'added'>,
+	copy: { liftedFromAgentId?: unknown } | undefined,
+	agentId: string
+): boolean {
+	if (pointer.added) return true;
+	const movedFrom = copy?.liftedFromAgentId;
+	return typeof movedFrom === 'string' && movedFrom !== '' && movedFrom !== agentId;
+}
+
+function isTokenSource(value: unknown): value is Required<ClaudeTokenModeSource> {
+	if (!value || typeof value !== 'object') return false;
+	const { enableMaestroP, maestroPMode } = value as Record<string, unknown>;
+	return (
+		typeof enableMaestroP === 'boolean' &&
+		(maestroPMode === 'interactive' || maestroPMode === 'dynamic')
+	);
+}
+
+/**
+ * The token source a lift writes on an agent that never chose one, or undefined when there is
+ * nothing to write. Unset means the TUI over SSH and API on the machine the agent runs on
+ * (`getClaudeTokenMode()`), and a lifted agent runs on its host: left unset, the lift would change
+ * how it runs. `maestroPAvailable` false: the remote was probed and has no maestro-p, so it ran API.
+ */
+export function liftedTokenSource(
+	agent: { toolType?: string } & ClaudeTokenModeSource,
+	maestroPAvailable?: boolean
+): Required<ClaudeTokenModeSource> | undefined {
+	if (agent.toolType !== 'claude-code' || agent.enableMaestroP !== undefined) return undefined;
+	return toClaudeTokenModeSource(
+		getClaudeTokenMode(undefined, { sshEnabled: true, sshMaestroPAvailable: maestroPAvailable })
+	);
+}
+
+/**
+ * The record of an agent that came home without the token source its lift wrote, so it follows the
+ * SSH default again. One changed since (here, or on the host) is the person's own and stays.
+ */
+export function withoutLiftedTokenSource<T extends object>(record: T): T {
+	const { liftedTo, enableMaestroP, maestroPMode, ...rest } = record as Record<string, unknown>;
+	const written = readLiftedTo(liftedTo)?.tokenSource;
+	if (
+		!written ||
+		written.enableMaestroP !== enableMaestroP ||
+		written.maestroPMode !== maestroPMode
+	) {
+		return record;
+	}
+	return { ...rest, liftedTo } as T;
 }
 
 /** Whether the local row was created by linking a station. */
@@ -140,6 +215,19 @@ export function hostedPointer(
 	)
 		return undefined;
 	return pointer;
+}
+
+/**
+ * Whether an agent's turns go over SSH from this machine. A hosted agent keeps its SSH remote on
+ * its record (files, terminals, and git still use it), but its host runs its turns there, so a
+ * setting whose default differs over SSH reads as a local agent's.
+ */
+export function turnsRunOverSsh(
+	agent: { liftedTo?: unknown; sessionSshRemoteConfig?: { enabled?: boolean } | null },
+	/** `HOSTED_AGENTS_SETTING`, or a reader for it: read only for a lifted agent. */
+	hostedEnabled: boolean | (() => boolean)
+): boolean {
+	return agent.sessionSshRemoteConfig?.enabled === true && !hostedPointer(agent, hostedEnabled);
 }
 
 /**

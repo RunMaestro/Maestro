@@ -8,7 +8,7 @@
 //   maestro-cli stats-indexing [--wait] [--json]         -> progress of a usage-data scan
 //   maestro-cli stats-delegation [--range <r>] [--json]  -> interactive vs Auto Run/Drive vs Cue
 //   maestro-cli stats-cue [--range <r>] [--json]         -> Cue tab statistics
-//   maestro-cli stats-plan-usage [--json]                -> Anthropic / OpenAI plan usage
+//   maestro-cli stats-plan-usage [--json]                -> Anthropic / OpenAI / Antigravity plan usage
 //   maestro-cli stats-agents [--range <r>] [--json]      -> Agents Over Time
 //   maestro-cli stats-activity [--range <r>] [--json]    -> Auto Run, wizard, resilience, Auto Drive, shortcuts
 //   maestro-cli stats-export --format <f> --output <p>   -> the dashboard's Export button
@@ -63,6 +63,7 @@ import { usageCostUsd } from '../../shared/maestro-lib/streaming/usage-totals';
 import type { TokenSpeedStats } from '../../shared/tokenSpeed';
 import type { StatsAggregation, UsageExportResult } from '../../shared/stats-types';
 import type { CueStatsAggregation, CueStatsByGroup } from '../../shared/cue-stats-types';
+import { cueAggregationStartNote } from '../../shared/cue/stats-since';
 import type {
 	AgentCountStats,
 	DelegationStats,
@@ -881,6 +882,8 @@ export async function statsCue(options: StatsCueOptions): Promise<void> {
 			lines.push(...cueGroupLines('By pipeline', data.byPipeline));
 			lines.push(...cueGroupLines('By provider', data.byAgent));
 			lines.push(...cueGroupLines('By trigger', data.byTriggerType));
+			const startNote = cueAggregationStartNote(data);
+			if (startNote) lines.push(`  Note: ${startNote}`);
 			for (const warning of data.coverageWarnings) lines.push(`  Note: ${warning}`);
 			console.log(lines.join('\n'));
 		},
@@ -892,7 +895,7 @@ interface StatsPlanUsageOptions {
 	json?: boolean;
 }
 
-const PLAN_PROVIDERS = ['claude', 'codex'] as const;
+const PLAN_PROVIDERS = ['claude', 'codex', 'antigravity'] as const;
 
 function planAccountLines(account: PlanUsageAccount): string[] {
 	const who = [account.email, account.organization, account.plan].filter(Boolean).join(', ');
@@ -912,26 +915,22 @@ function planAccountLines(account: PlanUsageAccount): string[] {
 }
 
 /**
- * `maestro-cli stats-plan-usage` - the Anthropic Usage and OpenAI Usage tabs:
- * the last sampled plan quota per account. Reads the cached snapshots; it does
+ * `maestro-cli stats-plan-usage` - the Provider Usage tab: the last sampled plan quota per account. Reads the cached snapshots; it does
  * not re-sample.
  */
 export async function statsPlanUsage(options: StatsPlanUsageOptions): Promise<void> {
-	const provider = options.provider;
-	if (provider !== undefined && !(PLAN_PROVIDERS as readonly string[]).includes(provider)) {
+	const provider = PLAN_PROVIDERS.find((known) => known === options.provider);
+	if (options.provider !== undefined && !provider) {
 		handleCommandError(
-			new Error(`Invalid provider "${provider}". Must be one of: ${PLAN_PROVIDERS.join(', ')}`),
+			new Error(
+				`Invalid provider "${options.provider}". Must be one of: ${PLAN_PROVIDERS.join(', ')}`
+			),
 			options.json
 		);
 	}
 	try {
 		const data = await readFromApp<PlanUsageReport>({ type: 'get_plan_usage' }, 'plan_usage');
-		const report: Partial<PlanUsageReport> =
-			provider === 'claude'
-				? { claude: data.claude }
-				: provider === 'codex'
-					? { codex: data.codex }
-					: data;
+		const report: Partial<PlanUsageReport> = provider ? { [provider]: data[provider] } : data;
 		if (options.json) {
 			console.log(JSON.stringify(report, null, 2));
 			return;
@@ -945,6 +944,7 @@ export async function statsPlanUsage(options: StatsPlanUsageOptions): Promise<vo
 			for (const account of accounts) lines.push(...planAccountLines(account));
 		};
 		section('Anthropic Usage (Claude)', report.claude);
+		section('Antigravity Usage', report.antigravity);
 		section('OpenAI Usage (Codex)', report.codex);
 		console.log(lines.join('\n'));
 	} catch (error) {

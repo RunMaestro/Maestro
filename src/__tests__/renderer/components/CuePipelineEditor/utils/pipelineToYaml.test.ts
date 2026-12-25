@@ -1619,13 +1619,15 @@ describe('pipelinesToYamlByOwnerCwd - owner_agent_id preservation', () => {
 	};
 
 	it('re-attaches a preserved owner_agent_id into the cwd settings block', () => {
-		const ownerByCwd = new Map([['/shared', 'owner-agent-uuid']]);
+		const rootFieldsByCwd = new Map([
+			['/shared', { settings: { ...globalSettings, owner_agent_id: 'owner-agent-uuid' } }],
+		]);
 		const { byCwd } = pipelinesToYamlByOwnerCwd(
 			[makePipelineForRoot()],
 			globalSettings,
 			sessionsById,
 			undefined,
-			ownerByCwd
+			rootFieldsByCwd
 		);
 		expect(byCwd.get('/shared')?.yaml).toContain('owner_agent_id: owner-agent-uuid');
 	});

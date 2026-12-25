@@ -42,6 +42,7 @@ import { normalizeRootRelativePath } from '../../shared/pathContainment';
 import { isSameDirectory } from '../../shared/sameDirectory';
 import type { HistoryEntry } from '../../shared/types';
 import { renderAutoRunProgrammeImage } from '../components/AutoRunProgramme/programmeImage';
+import type { ProgrammeStock } from '../components/AutoRunProgramme/programmeStyle';
 import { DEFAULT_BATCH_PROMPT } from '../hooks/batch/batchUtils';
 import { useAutoRunReviewStore } from '../stores/autoRunReviewStore';
 import { useModalStore } from '../stores/modalStore';
@@ -322,10 +323,13 @@ export async function openLastAutoRunProgramme(): Promise<boolean> {
 	return openAutoRunProgramme({});
 }
 
-/** "Save as image": the same native save path the achievement card uses. */
-export async function saveAutoRunProgrammeImage(programme: AutoRunProgramme): Promise<void> {
+/** "Save as image", on the stock the modal shows: the same native save path the achievement card uses. */
+export async function saveAutoRunProgrammeImage(
+	programme: AutoRunProgramme,
+	stock: ProgrammeStock
+): Promise<void> {
 	try {
-		const dataUrl = await renderAutoRunProgrammeImage(programme);
+		const dataUrl = await renderAutoRunProgrammeImage(programme, stock);
 		const result = await saveImageDataUrlToDisk(dataUrl, programmeImageFileName(programme));
 		if (result.error) {
 			notifyToast({ color: 'red', title: 'Could Not Save Image', message: result.error });
@@ -436,10 +440,11 @@ export async function finishProgrammeTasks(programme: AutoRunProgramme): Promise
  * `maestro-cli autorun programme`: draw one run's programme (`--output`), read
  * the review queue (`--queue`), step through it (`--step`), or dismiss from it
  * (`--dismiss`, `--dismiss-all`), through the same functions the modal's
- * buttons call.
+ * buttons call. `stock` is the active theme's, so the PNG matches the modal.
  */
 export async function runRemoteAutoRunProgrammeCommand(
-	request: ProgrammeCommandRequest
+	request: ProgrammeCommandRequest,
+	stock: ProgrammeStock
 ): Promise<ProgrammeCommandResult> {
 	switch (request.action) {
 		case 'render': {
@@ -450,7 +455,7 @@ export async function runRemoteAutoRunProgrammeCommand(
 			if (!programme) {
 				return { success: false, error: `No Auto Run programme for run ${request.entryId}` };
 			}
-			return { success: true, dataUrl: await renderAutoRunProgrammeImage(programme) };
+			return { success: true, dataUrl: await renderAutoRunProgrammeImage(programme, stock) };
 		}
 		case 'queue':
 			return { success: true, queue: autoRunReviewSnapshot() };

@@ -225,7 +225,7 @@ export function ActivityLog({
 						data-setting-id="cue-history-retention"
 						className="flex items-center gap-1.5 pl-2 pr-1 py-1 rounded"
 						style={{ backgroundColor: theme.colors.bgActivity }}
-						title="Cue runs older than this are deleted when the Cue engine starts."
+						title="Cue runs older than this are deleted when the Cue engine starts. Their daily totals stay in the Usage Dashboard."
 					>
 						<Clock className="w-3 h-3 flex-shrink-0" style={{ color: theme.colors.textDim }} />
 						<label

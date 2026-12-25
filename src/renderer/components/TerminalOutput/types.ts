@@ -118,6 +118,8 @@ export interface LogItemProps {
 	 * down to it instead of ending at its own header.
 	 */
 	steerRunContinues?: boolean;
+	/** Name the sending computer on user messages: several computers write to this conversation. */
+	showSender?: boolean;
 	/**
 	 * This row's part in a side-stepped refusal (`refusalSideStepRows`): the
 	 * message asked again, an entry of the Refusal model's answer, or the pill

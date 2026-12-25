@@ -77,6 +77,7 @@ import { useFocusOnMount } from '../hooks/utils/useFocusAfterRender';
 import {
 	useAgentModelEffortOptions,
 	resolveModelEffort,
+	shownModelEffort,
 } from '../hooks/agent/useAgentModelEffortOptions';
 import { useAutoModelChoice } from '../hooks/agent/useAutoModelChoice';
 import { isAutoModel } from '../../shared/autoModel';
@@ -322,13 +323,9 @@ function ModelEffortConsole({
 		refreshingModels,
 	} = useAgentModelEffortOptions(agentId, sshRemoteId, discoveryContext, activeSession);
 	const manualGrokOptions = agentId === 'grok';
-	const { model: currentModel, effort: currentEffort } = resolveModelEffort(
-		provider?.tab,
-		provider?.agent,
-		{
-			defaultModel,
-			defaultEffort,
-		}
+	const { model: currentModel, effort: currentEffort } = shownModelEffort(
+		agentId,
+		resolveModelEffort(provider?.tab, provider?.agent, { defaultModel, defaultEffort })
 	);
 
 	const daybreak = useCodexDaybreak(
@@ -393,7 +390,9 @@ function ModelEffortConsole({
 
 	const containerRef = useRef<HTMLDivElement>(null);
 	useFocusOnMount(containerRef, 0);
-	useModalLayer(MODAL_PRIORITIES.MODEL_EFFORT, 'Change model and effort', onClose);
+	useModalLayer(MODAL_PRIORITIES.MODEL_EFFORT, 'Change model and effort', onClose, {
+		containerRef,
+	});
 
 	// Type-to-jump. Letters accumulate into a short-lived prefix so 'son' lands
 	// on sonnet, while the same letter pressed repeatedly cycles through every

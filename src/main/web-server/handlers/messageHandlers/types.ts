@@ -287,7 +287,7 @@ export interface MessageHandlerCallbacks {
 			inputRequired?: boolean;
 		},
 		options?: { background?: boolean }
-	) => Promise<{ success: boolean; tabId?: string }>;
+	) => Promise<{ success: boolean; tabId?: string; error?: string }>;
 	writeTerminalTab: (
 		sessionId: string,
 		payload: { tabRef?: string; data: string }
@@ -329,6 +329,9 @@ export interface MessageHandlerCallbacks {
 		agentText?: import('../../../../shared/maestro-lib/client/types').TurnAgentText,
 		/** The id a Federation client named for the message's entry (`TurnInput.entryId`). */
 		entryId?: string,
+		/** The computer the person sent it from (`TurnInput.originHost`). */
+		originHost?: string,
+		/** Sent over the client protocol: a hosted agent's turn (`MAESTRO_HOSTED_TURN`). */
 		hostedTurn?: boolean
 	) => Promise<EnqueueCommandResult>;
 	confirmQueueItem?: import('../../../stores/queue-item-receipt').ConfirmQueueItem;
@@ -508,7 +511,8 @@ export interface MessageHandlerCallbacks {
 	) => Promise<{ outcome: GroupChatQueueEditOutcome }>;
 	groupChatWorkflow?: (
 		chatId: string,
-		action: GroupChatWorkflowAction
+		action: GroupChatWorkflowAction,
+		edit?: unknown
 	) => Promise<GroupChatWorkflowActionResult>;
 	tabContextOp: TabContextOpCallback;
 	createGist: (

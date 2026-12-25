@@ -25,6 +25,7 @@ import { GrokOutputParser } from '../../../shared/maestro-lib/parsers/grok-outpu
 import * as proofIdentity from '../../../main/plugins/plugin-tool-run-identity';
 import * as wakaTime from '../../../main/wakatime-instance';
 import { logger } from '../../../main/utils/logger';
+import { installHostedLaunchGuard } from '../../../main/utils/hosted-launch-guard';
 import type { SpawnBuildResult } from '../../../main/cue/cue-spawn-builder';
 import type { ChildProcess } from 'child_process';
 import type { CueEvent, CueSubscription } from '../../../main/cue/cue-types';
@@ -394,6 +395,74 @@ describe('cue-executor', () => {
 
 			mockChild.emit('close', 0);
 			await resultPromise;
+		});
+
+		describe('a hosted agent', () => {
+			const runTurn = vi.fn();
+
+			beforeEach(() => {
+				runTurn.mockReset();
+				installHostedLaunchGuard({
+					sessions: () => [
+						{ id: createMockSession().id, liftedTo: { peer: 'box', agentId: 'h1', at: 1 } },
+					],
+					hostedEnabled: () => true,
+					runTurn,
+				});
+			});
+			afterEach(() => installHostedLaunchGuard(null));
+
+			it('runs on its host and records the answer as this run', async () => {
+				runTurn.mockResolvedValue({ status: 'completed', answer: 'done', agentSessionId: 's1' });
+				const onRunTranscript = vi.fn();
+				const signal = new AbortController().signal;
+				const result = await executeCuePrompt(
+					createExecutionConfig({
+						onRunTranscript,
+						signal,
+						sshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+						customModel: 'opus',
+					})
+				);
+
+				expect(result).toMatchObject({
+					status: 'completed',
+					stdout: 'done',
+					exitCode: 0,
+					providerSessionId: 's1',
+					executionStarted: true,
+				});
+				expect(runTurn).toHaveBeenCalledExactlyOnceWith(
+					expect.objectContaining({
+						prompt: expect.stringContaining('Default test prompt body'),
+						querySource: 'cue',
+						model: 'opus',
+						timeoutMs: 30000,
+						signal,
+					})
+				);
+				expect(onRunTranscript).toHaveBeenCalledExactlyOnceWith(
+					expect.objectContaining({ rawStdout: 'done', providerSessionId: 's1' })
+				);
+				expect(mockSpawn).not.toHaveBeenCalled();
+				expect(mockWrapSpawnWithSsh).not.toHaveBeenCalled();
+			});
+
+			it.each(['failed', 'timeout'] as const)(
+				'reports a run the host did not finish (%s) with its reason, and never falls back to SSH',
+				async (status) => {
+					runTurn.mockResolvedValue({ status, error: 'box is offline', started: false });
+					const result = await executeCuePrompt(
+						createExecutionConfig({ sshRemoteConfig: { enabled: true, remoteId: 'remote-1' } })
+					);
+					expect(result).toMatchObject({
+						status,
+						stderr: expect.stringContaining('box is offline'),
+						executionStarted: false,
+					});
+					expect(mockSpawn).not.toHaveBeenCalled();
+				}
+			);
 		});
 
 		describe('New Session Message', () => {

@@ -9,6 +9,9 @@ import { createHandlerOpts } from '../../../utils/ipcHandler';
 import { execFileNoThrow } from '../../../utils/execFile';
 import { getExpandedEnv } from '../../../agents/path-prober';
 import { resolveGhPath } from '../../../utils/cliDetection';
+import { atomicWriteJson, createKeyedWriteQueue } from '../../../utils/atomic-json-store';
+import { quarantineCorruptStore } from '../../../stores/corrupt-store-recovery';
+import { parseStoreJson } from '../../../../shared/maestro-lib/store/corrupt-store';
 import {
 	SYMPHONY_STATE_PATH,
 	SYMPHONY_CACHE_PATH,
@@ -227,29 +230,79 @@ export async function writeCache(app: App, cache: SymphonyCache): Promise<void> 
 	await fs.writeFile(getCachePath(app), JSON.stringify(cache, null, 2), 'utf-8');
 }
 
+function emptyState(): SymphonyState {
+	return {
+		active: [],
+		history: [],
+		stats: { ...DEFAULT_CONTRIBUTOR_STATS, repositoriesContributed: [] },
+	};
+}
+
 /**
- * Read symphony state from disk.
+ * Read symphony state from disk, to look at. The answer is a copy that is out
+ * of date as soon as something else writes: change the state with `updateState`.
  */
 export async function readState(app: App): Promise<SymphonyState> {
 	try {
 		const content = await fs.readFile(getStatePath(app), 'utf-8');
 		return JSON.parse(content) as SymphonyState;
 	} catch {
-		// Return default state
-		return {
-			active: [],
-			history: [],
-			stats: { ...DEFAULT_CONTRIBUTOR_STATS },
-		};
+		return emptyState();
 	}
 }
 
 /**
- * Write symphony state to disk.
+ * Read the state in order to write it back. Only a file that is not there
+ * starts empty. A file that is not JSON is moved aside first, and any other
+ * read failure is thrown, so a history we could not read is never replaced.
  */
-export async function writeState(app: App, state: SymphonyState): Promise<void> {
-	await ensureSymphonyDir(app);
-	await fs.writeFile(getStatePath(app), JSON.stringify(state, null, 2), 'utf-8');
+async function readStateForUpdate(statePath: string): Promise<SymphonyState> {
+	let content: string;
+	try {
+		content = await fs.readFile(statePath, 'utf-8');
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return emptyState();
+		throw error;
+	}
+	const parsed = parseStoreJson<SymphonyState>(content);
+	if (parsed.ok) return parsed.value;
+
+	const aside = quarantineCorruptStore(statePath, content);
+	if (!aside) throw new Error('The Symphony state file is damaged and could not be moved aside');
+	logger.warn('Symphony state file was not JSON; moved it aside', LOG_CONTEXT, {
+		aside,
+		error: parsed.error.message,
+	});
+	return emptyState();
+}
+
+const stateWrites = createKeyedWriteQueue();
+
+/**
+ * Change the symphony state. The only way to write it.
+ *
+ * Changes run one at a time, each on what is on disk at that moment, and the
+ * file is replaced whole. `change` edits the state it is given; it returns what
+ * the call resolves to, and `changed: false` leaves the file untouched.
+ *
+ * `change` is synchronous on purpose. A handler that must wait for git, gh or
+ * GitHub does that first and brings only its result here: a state held across
+ * such a wait would write back over every change made in the meantime.
+ */
+export function updateState<T>(
+	app: App,
+	change: (state: SymphonyState) => { changed: boolean; result: T }
+): Promise<T> {
+	const statePath = getStatePath(app);
+	return stateWrites.enqueue(statePath, async () => {
+		const state = await readStateForUpdate(statePath);
+		const { changed, result } = change(state);
+		if (changed) {
+			await ensureSymphonyDir(app);
+			await atomicWriteJson(statePath, state);
+		}
+		return result;
+	});
 }
 
 /**
@@ -409,6 +462,7 @@ const SYMPHONY_ALLOWED_EXTERNAL_DOC_HOSTS = [
 	'github.com',
 	'www.github.com',
 	'raw.githubusercontent.com',
+	'objects.githubusercontent.com',
 	'user-images.githubusercontent.com',
 	'camo.githubusercontent.com',
 ] as const;

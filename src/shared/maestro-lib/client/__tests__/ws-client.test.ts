@@ -514,6 +514,33 @@ describe('createWsMaestroClient', () => {
 			expect(read.ok && read.value.map((a) => a.id)).toEqual([A1, 'a2']);
 		});
 
+		it("keeps a desktop host's env report over a stripped change, and takes a new one", async () => {
+			const read = async (id: string) => {
+				const list = await client.agents.list();
+				return list.ok ? list.value.find((agent) => agent.id === id) : undefined;
+			};
+			bridge.pushBridgeEvent('sessions:agentEnv', {
+				agents: [{ id: A1, customEnvVars: { A: '1' }, customEnvVarsWithheld: ['API_TOKEN'] }],
+			});
+			// The lifecycle frame every client gets has no env, which is not the same as none set.
+			bridge.pushBridgeEvent('sessions:lifecycleSync', {
+				updated: [agentRecord(A1, { customModel: 'opus' })],
+			});
+			await vi.waitFor(async () => expect(await read(A1)).toMatchObject({ customModel: 'opus' }));
+			expect(await read(A1)).toMatchObject({
+				customEnvVars: { A: '1' },
+				customEnvVarsWithheld: ['API_TOKEN'],
+			});
+
+			bridge.pushBridgeEvent('sessions:agentEnv', {
+				agents: [{ id: A1, customEnvVarsWithheld: [] }],
+			});
+			await vi.waitFor(async () =>
+				expect(await read(A1)).toMatchObject({ customEnvVarsWithheld: [] })
+			);
+			expect((await read(A1))?.customEnvVars).toBeUndefined();
+		});
+
 		it('reads one agent fresh from the host and folds the read into the mirror', async () => {
 			agents = [agentRecord(A1, { name: 'Renamed on the desktop' }), agentRecord('a2')];
 			const result = await client.agents.get(A1);
@@ -936,6 +963,36 @@ describe('createWsMaestroClient', () => {
 			});
 			expect(await client.tabs.update(A1, 'a1-t1', {})).toEqual({ ok: true, value: undefined });
 			expect(bridge.sent('update_session_config')).toHaveLength(1);
+		});
+
+		it('sends pins only to a host that keeps them, and says so without asking an older one', async () => {
+			bridge.typed.set('update_session_config', reply('update_session_config_result'));
+			setReply('host_capabilities', { capabilities: ['shell-command'] });
+			expect(await client.tabs.update(A1, 'a1-t1', { pinnedMessages: [] })).toMatchObject({
+				ok: false,
+				error: { code: 'unsupported' },
+			});
+			expect(bridge.sent('update_session_config')).toHaveLength(0);
+		});
+
+		it('refuses a run setting for a host that would drop it and say it worked', async () => {
+			bridge.typed.set('update_session_config', reply('update_session_config_result'));
+			setReply('host_capabilities', { capabilities: ['message-pins'] });
+			expect(
+				await client.agents.update(A1, { model: 'opus', retryOnTokenExhaustion: false })
+			).toMatchObject({ ok: false, error: { code: 'unsupported' } });
+			expect(bridge.sent('update_session_config')).toHaveLength(0);
+		});
+
+		it('sends a cleared pin list as an empty one', async () => {
+			bridge.typed.set('update_session_config', reply('update_session_config_result'));
+			setReply('host_capabilities', { capabilities: ['message-pins'] });
+			expect(await client.tabs.update(A1, 'a1-t1', { pinnedMessages: [] })).toMatchObject({
+				ok: true,
+			});
+			expect(bridge.sent('update_session_config')[0]).toMatchObject({
+				configPatch: { tabId: 'a1-t1', pinnedMessages: [] },
+			});
 		});
 
 		describe('transcript', () => {
@@ -3426,6 +3483,12 @@ describe('createWsMaestroClient', () => {
 			expect(bridge.sent('group_chat_workflow')).toEqual([
 				expect.objectContaining({ chatId: CHAT, action: 'approve' }),
 			]);
+			const edit = { op: 'remove', stageId: 'a' };
+			await client.groupChats.workflow(CHAT, 'edit-stage', edit);
+			expect(bridge.sent('group_chat_workflow').at(-1)).toMatchObject({
+				action: 'edit-stage',
+				edit,
+			});
 			setFail('group_chat_workflow', { error: 'Nothing to cancel.' });
 			expect(await client.groupChats.workflow(CHAT, 'cancel')).toMatchObject({
 				ok: false,
@@ -3541,6 +3604,97 @@ describe('createWsMaestroClient', () => {
 			).toEqual({ ok: true, value: { answer: 'teal' } });
 			expect(bridge.sent('cross_agent_ask')).toEqual([
 				expect.objectContaining({ sessionId: 'a2', sideQuestion: true, targetTabId: 't1' }),
+			]);
+		});
+
+		it('sends an agent run only to a host that runs them, with the time a Cue run may take', async () => {
+			const run = {
+				targetAgentId: 'a2',
+				question: 'go',
+				askerKey: 'box/a1/agent-run.r1',
+				timeoutMs: 7_200_000,
+				agentRun: { permissionMode: 'full', querySource: 'cue' } as const,
+			};
+			setReply('host_capabilities', { capabilities: ['turn-agent-text'] });
+			expect(await client.consults.ask(run)).toMatchObject({
+				ok: false,
+				error: { code: 'unsupported', message: expect.stringContaining('too old') },
+			});
+			expect(bridge.sent('cross_agent_ask')).toHaveLength(0);
+		});
+
+		it('sends a shell command only to a host that runs them, from a chat or from Cue', async () => {
+			setReply('host_capabilities', { capabilities: ['agent-run'] });
+			const tooOld = {
+				ok: false,
+				error: { code: 'unsupported', message: expect.stringContaining('Update Maestro') },
+			};
+			expect(
+				await client.consults.ask({
+					targetAgentId: 'a2',
+					question: 'make',
+					agentRun: { permissionMode: 'full', shell: {} },
+				})
+			).toMatchObject(tooOld);
+			const run = { action: 'run', tabId: 't1', command: 'make', runId: 'r1' } as const;
+			expect(await client.tabs.shellCommand?.('a2', run)).toMatchObject(tooOld);
+			expect(bridge.sent('cross_agent_ask')).toHaveLength(0);
+			expect(bridge.sent('chat_shell_command')).toHaveLength(0);
+		});
+
+		it('tells a run the host refused from one that may have started', async () => {
+			setReply('host_capabilities', { capabilities: ['shell-command'] });
+			const run = { action: 'run', tabId: 't1', command: 'make', runId: 'r1' } as const;
+			const failWith = async (code?: string) => {
+				setReply('chat_shell_command', { success: false, error: 'no', ...(code ? { code } : {}) });
+				const answer = await client.tabs.shellCommand?.('a2', run);
+				return answer?.ok === false ? answer.error.code : undefined;
+			};
+			expect(await failWith('DISPATCH_REFUSED')).toBe('rejected');
+			expect(await failWith('RUN_NOT_FOUND')).toBe('not-found');
+			expect(await failWith('NO_ANSWER')).toBe('timeout');
+			expect(await failWith()).toBe('failed');
+		});
+
+		it('sends the images of an agent run only to a host that takes them', async () => {
+			const agentRun = {
+				permissionMode: 'readonly',
+				images: ['data:image/png;base64,aGk='],
+			} as const;
+			const run = {
+				targetAgentId: 'a2',
+				question: 'go',
+				agentRun: { ...agentRun, images: [...agentRun.images] },
+			};
+			setReply('host_capabilities', { capabilities: ['agent-run'] });
+			expect(await client.consults.ask(run)).toMatchObject({
+				ok: false,
+				error: { code: 'unsupported', message: expect.stringContaining('Update Maestro') },
+			});
+			expect(bridge.sent('cross_agent_ask')).toHaveLength(0);
+		});
+
+		it('reads the provider session and usage an agent run answers with', async () => {
+			const usage = {
+				inputTokens: 1,
+				outputTokens: 2,
+				cacheReadInputTokens: 0,
+				cacheCreationInputTokens: 0,
+				totalCostUsd: 0.1,
+				contextWindow: 200_000,
+			};
+			setReply('host_capabilities', { capabilities: ['agent-run'] });
+			setReply('cross_agent_ask', { answer: 'done', agentSessionId: 's1', usage });
+			expect(
+				await client.consults.ask({
+					targetAgentId: 'a2',
+					question: 'go',
+					timeoutMs: 7_200_000,
+					agentRun: { permissionMode: 'full' },
+				})
+			).toMatchObject({ ok: true, value: { answer: 'done', agentSessionId: 's1', usage } });
+			expect(bridge.sent('cross_agent_ask')).toEqual([
+				expect.objectContaining({ timeoutMs: 7_200_000, agentRun: { permissionMode: 'full' } }),
 			]);
 		});
 

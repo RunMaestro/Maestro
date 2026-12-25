@@ -1,8 +1,9 @@
 /**
  * PlanUsagePanel - per-account plan quota burndown, one panel for every
- * provider (the Anthropic Usage and OpenAI Usage tabs).
+ * source on the Provider Usage tab.
  *
- * One row per account (a `CLAUDE_CONFIG_DIR` or `CODEX_HOME`), each a stack of
+ * One row per account (a `CLAUDE_CONFIG_DIR`, a `CODEX_HOME`, or Antigravity's
+ * one login), each a stack of
  * horizontal bars, one per quota window. Bar fill color tracks the same limit
  * threshold the spawner consults, so a bar drawn orange is exactly what would
  * trip the auto-fallback on the next turn. A window whose reset time has passed
@@ -12,15 +13,15 @@
  * snapshots come from, which windows a snapshot has, what a logged-out row
  * says, and the identity chips beside the account pill. The panel itself owns
  * the account list, the hide/show state, the refresh controls (Refresh button,
- * persisted auto-refresh interval, optional Cmd/Ctrl+R), and the footer
- * summary, so the two tabs cannot drift apart in layout or behavior.
+ * persisted auto-refresh interval, optional Cmd/Ctrl+R), and its totals for the
+ * tab's footer, so the groups cannot drift apart in layout or behavior.
  *
  * Snapshots are read live from the provider store. Refresh calls the store's
  * `sample()`, which re-samples on main and pulls the map back; the sample
  * belongs to the store, so it keeps running when the user switches tabs.
  */
 
-import { memo, useCallback, useMemo, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Theme } from '../../../types';
 import { useUIStore } from '../../../stores/uiStore';
 import {
@@ -43,8 +44,8 @@ import {
 import { useQuotaAccounts } from './useQuotaAccounts';
 import { useQuotaRefresh } from './useQuotaRefresh';
 import { useQuotaAccountLogin } from './useQuotaAccountLogin';
-import { buildQuotaSummary } from '../footerSummary';
-import { usePublishFooterSummary } from '../useFooterSummary';
+import { quotaSourceLabel, type QuotaProviderId } from './quotaSources';
+import type { QuotaTotals } from '../footerSummary';
 
 /** One bar: a quota window as the panel draws it. */
 export interface QuotaWindowRow {
@@ -68,14 +69,11 @@ export interface PlanUsageRowContext<TSnapshot, TShared> {
 
 export interface PlanUsageConfig<TSnapshot extends { sampledAt?: string }, TShared = undefined> {
 	/** Agent `toolType` the accounts belong to; keys hidden accounts and the refresh interval. */
-	providerId: 'claude-code' | 'codex';
-	/** Dashboard tab whose footer this panel feeds. */
-	footerTab: 'anthropic-usage' | 'codex-usage';
+	providerId: QuotaProviderId;
 	/** Prefix for every `data-testid` (`claude-plan`, `codex-plan`). */
 	testIdPrefix: string;
 	/** Provider name in copy ("3 agents run against this Claude account"). */
 	providerLabel: string;
-	heading: string;
 	/** Account dir prefix the key helpers strip for display (`.claude`, `.codex`). */
 	accountDirPrefix: string;
 	useSnapshots: () => Record<string, TSnapshot>;
@@ -110,6 +108,8 @@ export interface PlanUsagePanelProps {
 	theme: Theme;
 	/** Claim Cmd/Ctrl+R for Refresh while this panel is the visible surface. */
 	refreshHotkey?: boolean;
+	/** Told this source's totals, which the tab adds up for its footer line. */
+	onTotalsChange?: (providerId: QuotaProviderId, totals: QuotaTotals) => void;
 	/**
 	 * Show the agents backed by one account. Given, each row's "N agents" chip
 	 * becomes a button that hands the account key back so the dashboard can open
@@ -227,6 +227,7 @@ function PlanUsagePanelInner<TSnapshot extends { sampledAt?: string }, TShared>(
 	config,
 	theme,
 	refreshHotkey = false,
+	onTotalsChange,
 	onShowAccountAgents,
 }: PlanUsagePanelProps & { config: PlanUsageConfig<TSnapshot, TShared> }) {
 	const { providerId, testIdPrefix } = config;
@@ -255,10 +256,10 @@ function PlanUsagePanelInner<TSnapshot extends { sampledAt?: string }, TShared>(
 		[config, snapshots, helpers]
 	);
 
-	// Footer readout. The peak is the tightest window across every account: one
+	// Totals for the tab's footer. The peak is the tightest window across every account: one
 	// account pinned at 96% is the fact worth surfacing, and any average would
 	// bury it under three idle ones. A window whose reset has passed counts at 0.
-	const quotaFooter = useMemo(() => {
+	const totals = useMemo<QuotaTotals>(() => {
 		let peak: number | null = null;
 		let needsLogin = 0;
 		const now = Date.now();
@@ -272,17 +273,14 @@ function PlanUsagePanelInner<TSnapshot extends { sampledAt?: string }, TShared>(
 				if (Number.isFinite(percent) && (peak === null || percent > peak)) peak = percent;
 			}
 		}
-		return { peak, needsLogin };
-	}, [configuredAccountKeys, snapshots, config, theme]);
-	usePublishFooterSummary(
-		config.footerTab,
-		buildQuotaSummary({
+		return {
 			accounts: configuredAccountKeys.length,
-			needsLogin: quotaFooter.needsLogin,
-			peakPercent: quotaFooter.peak,
+			needsLogin,
+			peakPercent: peak,
 			sampledAtMs: lastSampledAtMs,
-		})
-	);
+		};
+	}, [configuredAccountKeys, snapshots, config, theme, lastSampledAtMs]);
+	useEffect(() => onTotalsChange?.(providerId, totals), [onTotalsChange, providerId, totals]);
 
 	// Hidden accounts persist per provider in uiStore.
 	const hiddenKeys = useUIStore((s) => s.hiddenQuotaAccounts[providerId]);
@@ -305,6 +303,7 @@ function PlanUsagePanelInner<TSnapshot extends { sampledAt?: string }, TShared>(
 		refreshHotkey,
 	});
 
+	const sourceLabel = quotaSourceLabel(providerId);
 	const startLogin = useQuotaAccountLogin(providerId, () => void handleRefresh());
 
 	return (
@@ -316,7 +315,13 @@ function PlanUsagePanelInner<TSnapshot extends { sampledAt?: string }, TShared>(
 			{/* Stacks on a phone: the controls start under the heading, left-aligned. */}
 			<div className="flex flex-wrap items-center justify-between gap-3 mb-4">
 				<h3 className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-					{config.heading}
+					{sourceLabel}
+					{/* The agent's name, where it is not also the source's. */}
+					{sourceLabel !== config.providerLabel && (
+						<span className="ml-2 font-normal" style={{ color: theme.colors.textDim }}>
+							{config.providerLabel}
+						</span>
+					)}
 				</h3>
 				<div className="flex flex-wrap items-center justify-start gap-2 sm:justify-end">
 					{hiddenVisibleCount > 0 && (
@@ -335,7 +340,6 @@ function PlanUsagePanelInner<TSnapshot extends { sampledAt?: string }, TShared>(
 						onRefresh={handleRefresh}
 						isBusy={isBusy}
 						testIdPrefix={testIdPrefix}
-						sweepClassName={`${testIdPrefix}-refresh-sweep`}
 						intervalAriaLabel={`${config.providerLabel} usage auto refresh interval`}
 						buttonAriaLabel={`Refresh ${config.providerLabel} usage snapshots`}
 						showHotkeyHint={refreshHotkey}

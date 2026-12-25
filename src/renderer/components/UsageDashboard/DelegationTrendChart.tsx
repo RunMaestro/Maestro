@@ -17,8 +17,7 @@ import type { Theme } from '../../types';
 import { AUTO_SLICE_LABEL, type DelegationDay } from '../../../shared/delegation';
 import { formatDurationHuman, formatNumber } from '../../../shared/formatters';
 import { parseLocalYmd } from '../../../shared/localDay';
-import { resolveCueHistoryRetentionDays } from '../../../shared/cue/retention';
-import { useSettingsStore } from '../../stores/settingsStore';
+import { cueStatsStartNote } from '../../../shared/cue/stats-since';
 import { usePersistedChoice } from '../../hooks/ui/usePersistedChoice';
 import { MetricModeToggle, type ChartMetricMode } from './MetricModeToggle';
 import { computeAxisLabelIndices, PHONE_AXIS_LABELS } from './chartUtils';
@@ -49,6 +48,13 @@ interface DelegationTrendChartProps {
 	 * bars span all of it, so a quiet start or end of the range draws as quiet.
 	 */
 	dayWindow?: { startYmd: string; endYmd: string };
+	/**
+	 * First local day Cue statistics cover (`CueStatsSourceTotals.statsSince`). A
+	 * window that starts earlier draws interactive and Auto Run bars with no Cue
+	 * beside them, which reads as "I did not use Cue" rather than "that was never
+	 * counted". The chart says so instead.
+	 */
+	cueStatsSince?: string | null;
 	theme: Theme;
 	colorBlindMode?: boolean;
 }
@@ -76,6 +82,7 @@ function formatBucketLabel(bucket: DelegationBucket): string {
 export const DelegationTrendChart = memo(function DelegationTrendChart({
 	days,
 	dayWindow,
+	cueStatsSince = null,
 	theme,
 	colorBlindMode = false,
 }: DelegationTrendChartProps) {
@@ -83,9 +90,6 @@ export const DelegationTrendChart = memo(function DelegationTrendChart({
 		'usageDashboard.activity.delegationMode',
 		TREND_MODES,
 		'duration'
-	);
-	const retentionDays = resolveCueHistoryRetentionDays(
-		useSettingsStore((s) => s.cueHistoryRetentionDays)
 	);
 
 	const colors = delegationColors(theme, colorBlindMode);
@@ -133,9 +137,7 @@ export const DelegationTrendChart = memo(function DelegationTrendChart({
 			})),
 		[buckets, mode, colors.delegated, colors.interactive]
 	);
-
-	const windowDays = buckets.reduce((sum, bucket) => sum + bucket.days, 0);
-	const cueTruncated = windowDays > retentionDays;
+	const cueStatsNote = cueStatsStartNote(buckets[0]?.date, cueStatsSince);
 	const hasActivity = totals.all > 0;
 
 	return (
@@ -237,14 +239,13 @@ export const DelegationTrendChart = memo(function DelegationTrendChart({
 						</span>
 					</div>
 
-					{cueTruncated && (
+					{cueStatsNote && (
 						<div
 							className="mt-2 text-2xs"
 							style={{ color: theme.colors.textDim }}
 							data-testid="delegation-trend-cue-notice"
 						>
-							Cue runs older than {retentionDays} {retentionDays === 1 ? 'day' : 'days'} are pruned
-							(Cue history retention setting), so days before then show
+							{cueStatsNote}, so days before then show
 							{` ${AUTO_SLICE_LABEL} `}only. The Delegation Score still counts your full Cue time.
 						</div>
 					)}

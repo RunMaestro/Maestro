@@ -10,7 +10,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { webcrypto } from 'node:crypto';
 import { logger } from '../../../renderer/utils/logger';
 import { renderHook, act } from '@testing-library/react';
-import { AUTO_DRIVE_AGENT_NOTE, withTurnAgentText } from '../../../shared/maestro-lib/turns/prompt';
+import {
+	AUTO_DRIVE_AGENT_NOTE,
+	READ_ONLY_PLAN_INSTRUCTION,
+	withTurnAgentText,
+} from '../../../shared/maestro-lib/turns/prompt';
 import { useAgentStore } from '../../../renderer/stores/agentStore';
 import type { ProcessQueuedItemDeps } from '../../../renderer/stores/agentStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
@@ -1660,6 +1664,59 @@ describe('agentStore', () => {
 			);
 		});
 
+		it('keeps the nudge off a queued dispatch, scheduled prompt or snooze wake', async () => {
+			seedTabSession(
+				{ agentSessionId: 'existing-conv-id' },
+				{ nudgeMessage: 'Always write tests' }
+			);
+
+			await processItem({ tabId: 'tab-1', text: 'Run the build', automated: true });
+
+			expect(mockSpawn.mock.calls[0][0].prompt).toBe('Run the build');
+		});
+
+		// The nudge rides every typed message, sent at once or queued behind a turn. The
+		// transcript never shows it, so a queued message that lost it looked no different.
+		it('appends the nudge to a queued message, between the agent context and the notes', async () => {
+			seedTabSession(
+				{ agentSessionId: 'existing-conv-id' },
+				{ nudgeMessage: 'Always write tests' }
+			);
+
+			await processItem({
+				tabId: 'tab-1',
+				text: 'Finish your answer.',
+				agentContext: 'Replies:\nBackend: fine.',
+				agentNotes: 'Your answer goes to Backend.',
+			});
+
+			expect(mockSpawn).toHaveBeenCalledTimes(1);
+			expect(mockSpawn.mock.calls[0][0].prompt).toBe(
+				'Replies:\nBackend: fine.\n\n---\n\nFinish your answer.\n\n---\n\nAlways write tests\n\n---\n\nYour answer goes to Backend.'
+			);
+		});
+
+		// A direct send of the same text ends this way too: both go through `takeTurnPrompt()`.
+		it('asks a queued read-only message for its plan in the reply, as a direct send does', async () => {
+			seedTabSession(
+				{ agentSessionId: 'existing-conv-id' },
+				{ nudgeMessage: 'Always write tests' }
+			);
+
+			await processItem({
+				tabId: 'tab-1',
+				text: 'How would you do it?',
+				readOnlyMode: true,
+				agentNotes: 'Your answer goes to Backend.',
+			});
+
+			expect(mockSpawn).toHaveBeenCalledTimes(1);
+			expect(mockSpawn.mock.calls[0][0].readOnlyMode).toBe(true);
+			expect(mockSpawn.mock.calls[0][0].prompt).toBe(
+				`How would you do it?\n\n---\n\nAlways write tests${READ_ONLY_PLAN_INSTRUCTION}\n\n---\n\nYour answer goes to Backend.`
+			);
+		});
+
 		it("lays a received command's agent-only text around its expanded prompt, as assembleTurn() does (Greptile on #2148)", async () => {
 			seedTabSession({ agentSessionId: 'existing-conv-id' });
 			await processItem(
@@ -1877,6 +1934,46 @@ describe('agentStore', () => {
 				})
 			);
 			expect(getSession().aiTabs[0].pendingMergedContext).toBeUndefined();
+		});
+
+		it.each([
+			['throws', () => mockSpawn.mockRejectedValueOnce(new Error('Spawn failed'))],
+			[
+				'is refused',
+				() => mockSpawn.mockResolvedValueOnce({ success: false, pid: 0, error: 'Spawn failed' }),
+			],
+		])(
+			'keeps the merged context when the spawn %s, and the retry sends it once',
+			async (_label, failSpawn) => {
+				failSpawn();
+				await withSilencedLogger('error', async () => {
+					seedTabSession({ pendingMergedContext: '# Prior Conversation' });
+					await expect(processItem({ tabId: 'tab-1', text: 'Go on' })).rejects.toThrow(
+						'Spawn failed'
+					);
+				});
+				expect(getSession().aiTabs[0].pendingMergedContext).toBe('# Prior Conversation');
+
+				await processItem({ tabId: 'tab-1', text: 'Go on' });
+				await processItem({ tabId: 'tab-1', text: 'And then?' });
+
+				expect(mockSpawn.mock.calls.map(([config]) => config.prompt)).toEqual([
+					'# Prior Conversation\n\n---\n\nGo on',
+					'# Prior Conversation\n\n---\n\nGo on',
+					'And then?',
+				]);
+			}
+		);
+
+		it('keeps the merged context when Stop cancels the item before it spawns', async () => {
+			seedTabSession({ pendingMergedContext: '# Prior Conversation' });
+			// Stopped only once the prompt is built: the context is taken by then.
+			const isCancelled = () => !getSession().aiTabs[0].pendingMergedContext;
+
+			await processItem({ tabId: 'tab-1', text: 'Go on' }, { ...defaultDeps, isCancelled });
+
+			expect(mockSpawn).not.toHaveBeenCalled();
+			expect(getSession().aiTabs[0].pendingMergedContext).toBe('# Prior Conversation');
 		});
 
 		it.each([

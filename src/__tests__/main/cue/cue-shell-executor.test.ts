@@ -81,6 +81,7 @@ vi.mock('child_process', async (importOriginal) => {
 import { executeCueShell } from '../../../main/cue/cue-shell-executor';
 import { getProcessList, stopProcess } from '../../../main/cue/cue-process-lifecycle';
 import { wrapSpawnWithSsh } from '../../../shared/maestro-lib/launch/ssh-spawn-wrapper';
+import { installHostedLaunchGuard } from '../../../main/utils/hosted-launch-guard';
 
 function createSession(): SessionInfo {
 	return {
@@ -1373,6 +1374,75 @@ describe('cue-shell-executor', () => {
 		expect(result.status).toBe('failed');
 		expect(result.stderr).toContain('command not found');
 		expect(mockCaptureException).toHaveBeenCalled();
+	});
+
+	describe("a hosted agent's command", () => {
+		const runTurn = vi.fn();
+		const sshRemoteConfig = { enabled: true, remoteId: 'remote-1' };
+		const sshStore = {
+			getSshRemotes: () => [{ id: 'remote-1', remoteEnv: { TOKEN: 'from-remote' } }],
+		};
+		const execute = (overrides: Record<string, unknown> = {}) =>
+			executeCueShell(createConfig({ sshRemoteConfig, sshStore, ...overrides }) as any);
+
+		beforeEach(() => {
+			runTurn.mockReset();
+			installHostedLaunchGuard({
+				sessions: () => [{ id: 'session-1', liftedTo: { peer: 'box', agentId: 'h1', at: 1 } }],
+				hostedEnabled: () => true,
+				runTurn,
+			});
+		});
+		afterEach(() => {
+			installHostedLaunchGuard(null);
+			expect(mockSpawn).not.toHaveBeenCalled();
+			expect(mockWrapSpawnWithSsh).not.toHaveBeenCalled();
+		});
+
+		it('runs on the host, with text a stranger wrote kept out of the command line', async () => {
+			runTurn.mockResolvedValue({
+				status: 'completed',
+				answer: '',
+				shell: { exitCode: 3, stdout: 'out', stderr: 'err' },
+			});
+			const result = await execute({
+				event: {
+					...createEvent(),
+					type: 'github.pull_request',
+					payload: { number: 42, title: '$(rm -rf ~)' },
+				},
+				shellCommand: 'echo {{CUE_GH_TITLE}}',
+			});
+
+			expect(result).toMatchObject({ status: 'failed', exitCode: 3, stdout: 'out', stderr: 'err' });
+			const { prompt, shell, querySource, timeoutMs } = runTurn.mock.calls[0][0];
+			expect({ querySource, timeoutMs }).toEqual({ querySource: 'cue', timeoutMs: 30000 });
+			expect(prompt).not.toContain('rm -rf');
+			expect(Object.values(shell.env)).toContain('$(rm -rf ~)');
+			expect(shell).toMatchObject({ cwd: '/projects/test', env: { TOKEN: 'from-remote' } });
+		});
+
+		it('reports a timeout on the host with the output so far', async () => {
+			runTurn.mockResolvedValue({
+				status: 'completed',
+				answer: '',
+				shell: { exitCode: null, stdout: 'half', stderr: '', timedOut: true },
+			});
+			expect(await execute()).toMatchObject({ status: 'timeout', stdout: 'half', exitCode: null });
+		});
+
+		it('fails with the reason when the host cannot run it, and runs it nowhere else', async () => {
+			runTurn.mockResolvedValue({
+				status: 'failed',
+				error: 'Update Maestro on it.',
+				started: false,
+			});
+			expect(await execute()).toMatchObject({
+				status: 'failed',
+				stderr: 'Update Maestro on it.',
+				executionStarted: false,
+			});
+		});
 	});
 
 	describe('SSH remote execution', () => {

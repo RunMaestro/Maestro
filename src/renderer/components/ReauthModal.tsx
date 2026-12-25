@@ -21,6 +21,10 @@
  * so which account is in play is headline information, not something to go
  * looking for behind a disclosure.
  *
+ * An agent on a paired station signs in on that station. No shell can be opened there from here, and
+ * a login on this computer would replace THIS computer's account, so for such an agent the dialog
+ * runs and checks nothing: it names the host and the command to run there.
+ *
  * The PTY itself (spawn, typing the command, the sign-in URL, the exit) is
  * `LoginTerminal`, shared with the GitHub CLI login behind Send Feedback.
  */
@@ -37,6 +41,7 @@ import {
 } from './LoginTerminal';
 import { EnvVarList } from './ui/EnvVarList';
 import { AccountPill } from './ui/AccountPill';
+import { HostCommand } from './ui/HostCommand';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useSessionStore } from '../stores/sessionStore';
@@ -59,6 +64,8 @@ import {
 	getProviderProfileConfig,
 	resolveAgentProfile,
 } from '../../shared/providerProfiles';
+import { agentShellPrefix } from '../../shared/executionTarget';
+import { usePairedStation } from '../hooks/federation/usePairedStation';
 import { useSshRemoteNames } from '../hooks/stats/useProviderProfiles';
 import { getHomeDir, getHomeDirAsync } from '../utils/homeDir';
 import type { Theme } from '../types';
@@ -89,13 +96,19 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 	).agent;
 	const defaultShell = useSettingsStore((s) => s.defaultShell);
 	const shellArgs = useSettingsStore((s) => s.shellArgs);
-	const shellEnvVars = useSettingsStore((s) => s.shellEnvVars);
+	const viewerShellEnvVars = useSettingsStore((s) => s.shellEnvVars);
 	const sessions = useSessionStore((s) => s.sessions);
+
+	const station = usePairedStation(session);
+	const onStation = station !== null;
+	// This computer's variables say nothing about a paired station: a key set here would name the
+	// wrong account, or rule out a login the host needs. The agent's own vars are the host's too.
+	const shellEnvVars = onStation ? undefined : viewerShellEnvVars;
 
 	// One login shell per modal open. The `reauth-` prefix keeps the routing
 	// key from colliding with an agent's own terminal tabs (see LoginTerminal).
 	const ptySessionId = useMemo(
-		() => loginPtySessionId(`reauth-${session.id}-${outage.providerKey}`),
+		() => loginPtySessionId(`${agentShellPrefix('reauth', session.id)}-${outage.providerKey}`),
 		[session.id, outage.providerKey]
 	);
 
@@ -131,6 +144,10 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 	// auth failure is exactly when it needs to be visible. Merged the same way
 	// the spawner merges it, so this is what the login shell below actually got.
 	useEffect(() => {
+		if (onStation) {
+			setProviderEnv({});
+			return;
+		}
 		let cancelled = false;
 		void window.maestro.agents
 			.getCustomEnvVars(session.toolType)
@@ -145,7 +162,7 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 		return () => {
 			cancelled = true;
 		};
-	}, [session.toolType]);
+	}, [session.toolType, onStation]);
 
 	const effectiveEnv: ResolvedEnvVar[] = useMemo(
 		() =>
@@ -179,22 +196,24 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 	// An agent that runs on a remote host must re-authenticate on that host, not on this laptop.
 	const sshConfig = useMemo(
 		() =>
-			loginTerminalSshConfig({
-				sessionSshRemoteConfig: session.sessionSshRemoteConfig,
-				sshRemoteId: session.sshRemoteId,
-				remoteCwd: session.remoteCwd,
-			}),
-		[session.sessionSshRemoteConfig, session.sshRemoteId, session.remoteCwd]
+			onStation
+				? undefined
+				: loginTerminalSshConfig({
+						sessionSshRemoteConfig: session.sessionSshRemoteConfig,
+						sshRemoteId: session.sshRemoteId,
+						remoteCwd: session.remoteCwd,
+					}),
+		[onStation, session.sessionSshRemoteConfig, session.sshRemoteId, session.remoteCwd]
 	);
 
 	// A remote login cannot use a browser callback on the remote's localhost,
-	// so providers with a device-code flow switch to it over SSH.
+	// so providers with a device-code flow switch to it over SSH, and on a paired station.
 	const login = useMemo(
 		() =>
 			getAgentLoginCommand(session.toolType, session.customPath, {
-				remote: Boolean(sshConfig?.enabled),
+				remote: onStation || Boolean(sshConfig?.enabled),
 			}),
-		[session.toolType, session.customPath, sshConfig?.enabled]
+		[session.toolType, session.customPath, onStation, sshConfig?.enabled]
 	);
 
 	const [homeDir, setHomeDir] = useState<string | undefined>(getHomeDir);
@@ -240,14 +259,24 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 	 */
 	const profile = useMemo(() => {
 		if (providerEnv === null) return null;
-		const remoteId = sshConfig?.enabled ? (sshConfig.remoteId ?? 'default') : null;
+		const remoteId =
+			station?.remoteId ?? (sshConfig?.enabled ? (sshConfig.remoteId ?? 'default') : null);
 		return resolveAgentProfile(
 			session.toolType,
 			profileEnv,
 			homeDir,
-			remoteId ? { id: remoteId, name: remoteNames[remoteId] } : null
+			remoteId ? { id: remoteId, name: station?.name ?? remoteNames[remoteId] } : null
 		);
-	}, [providerEnv, session.toolType, profileEnv, homeDir, sshConfig, remoteNames]);
+	}, [
+		providerEnv,
+		session.toolType,
+		profileEnv,
+		homeDir,
+		station?.remoteId,
+		station?.name,
+		sshConfig,
+		remoteNames,
+	]);
 
 	/**
 	 * The one env var that decided the profile, spelled out beside the pill.
@@ -279,9 +308,10 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 	 * on disk, and the login runs only when that token is rejected or missing.
 	 * A login the user asked for (`initiatedBy: 'user'`) always runs. Fixed at
 	 * open: a failure joining a manual login later must not pull its terminal.
+	 * Never for a paired station: the token on disk here is another account's.
 	 */
 	const [checksSignIn] = useState(
-		() => outage.initiatedBy !== 'user' && session.toolType === 'codex'
+		() => outage.initiatedBy !== 'user' && session.toolType === 'codex' && !onStation
 	);
 	const [signInCheck, setSignInCheck] = useState<'checking' | 'signed-in' | 'needs-login'>(
 		checksSignIn ? 'checking' : 'needs-login'
@@ -326,12 +356,21 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 	// Null until the environment has been read, so the spawn effect below waits
 	// rather than starting a login the classification is about to rule out.
 	const commandLine =
-		providerEnv !== null && !loginBlockedReason && login && signInCheck === 'needs-login'
+		!station &&
+		providerEnv !== null &&
+		!loginBlockedReason &&
+		login &&
+		signInCheck === 'needs-login'
 			? formatAgentLoginCommand(
 					login,
 					// An SSH remote runs a posix shell regardless of this machine.
 					sshConfig?.enabled ? 'posix' : loginShellSyntaxFor(loginShell ?? '', isWindowsPlatform())
 				)
+			: null;
+	// The host's shell is not known here; a login command without paths to quote reads the same in all.
+	const hostCommand =
+		station && providerEnv !== null && !loginBlockedReason && login
+			? formatAgentLoginCommand(login, 'posix')
 			: null;
 	const handleStatusChange = useCallback((next: LoginTerminalStatus, error: string | null) => {
 		setStatus(next);
@@ -356,19 +395,21 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 
 	const statusLine = loginBlockedReason
 		? `Fix the credential this agent presents, then ${userInitiated ? 'close' : 'resume'}.`
-		: signInCheck === 'signed-in'
-			? 'Signed in. Resume to re-run what failed.'
-			: signInCheck === 'checking'
-				? 'Checking whether the account is still signed in...'
-				: status === 'failed'
-					? spawnError
-					: status === 'exited'
-						? userInitiated
-							? 'The login session ended.'
-							: 'The login session ended. Resume to re-run everything that failed.'
-						: status === 'running'
-							? `Complete the provider login above, then ${userInitiated ? 'close this dialog' : 'resume'}.`
-							: 'Starting the login shell...';
+		: station
+			? `Sign in on ${station.name}, then ${userInitiated ? 'close this dialog' : 'resume'}.`
+			: signInCheck === 'signed-in'
+				? 'Signed in. Resume to re-run what failed.'
+				: signInCheck === 'checking'
+					? 'Checking whether the account is still signed in...'
+					: status === 'failed'
+						? spawnError
+						: status === 'exited'
+							? userInitiated
+								? 'The login session ended.'
+								: 'The login session ended. Resume to re-run everything that failed.'
+							: status === 'running'
+								? `Complete the provider login above, then ${userInitiated ? 'close this dialog' : 'resume'}.`
+								: 'Starting the login shell...';
 
 	const statusColor = loginBlockedReason
 		? theme.colors.warning
@@ -441,8 +482,9 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 				{userInitiated ? (
 					<p className="text-sm leading-relaxed" style={{ color: theme.colors.textMain }}>
 						Run the <span style={{ color: theme.colors.textDim }}>{agentName}</span> login below.
-						Every agent on this provider shares the credential store, so signing in once covers all
-						of them. Nothing is stopped and no turn is interrupted.
+						Every agent on this provider{station ? ` on ${station.name}` : ''} shares the credential
+						store, so signing in once covers all of them. Nothing is stopped and no turn is
+						interrupted.
 					</p>
 				) : (
 					<p className="text-sm leading-relaxed" style={{ color: theme.colors.textMain }}>
@@ -450,7 +492,7 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 						credentials
 						{outage.fromPipeline ? ', taking Cue pipelines down with it' : ''}.{' '}
 						{blockedCount > 1
-							? `All ${blockedCount} agents on this provider are stopped until you log in again.`
+							? `All ${blockedCount} agents on this provider${station ? ` on ${station.name}` : ''} are stopped until you log in again.`
 							: 'This agent is stopped until you log in again.'}{' '}
 						Their queued messages are held, not lost.
 					</p>
@@ -558,6 +600,14 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 							</span>
 						)}
 					</div>
+				) : station && hostCommand ? (
+					<HostCommand
+						theme={theme}
+						hostName={station.name}
+						command={hostCommand}
+						followUp={login?.followUp}
+						testId="reauth-host-command"
+					/>
 				) : loginBlockedReason ? (
 					<p
 						className="text-sm select-text"
@@ -587,8 +637,8 @@ export function ReauthModal({ theme, outage, session, onClose }: ReauthModalProp
 					</p>
 				) : (
 					<p className="text-sm" style={{ color: theme.colors.error }}>
-						{agentName} has no login command Maestro can run. Re-authenticate it from a terminal,
-						then resume.
+						{agentName} has no login command Maestro can run. Re-authenticate it from a terminal
+						{station ? ` on ${station.name}` : ''}, then resume.
 					</p>
 				)}
 

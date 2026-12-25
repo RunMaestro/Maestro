@@ -125,6 +125,13 @@ import {
 } from '../../agents/claude-usage-startup';
 import { runCodexUsageSampling, discoverCodexHomes } from '../../agents/codex-usage-startup';
 import { sampleCodexUsage } from '../../agents/codex-usage-sampler';
+import { runAntigravityUsageSampling } from '../../agents/antigravity-usage-sampler';
+import {
+	forgetAntigravityUsageSnapshots,
+	getAllAntigravityUsageSnapshots,
+	getRetainedAntigravityUsageSnapshots,
+} from '../../stores/antigravityUsageStore';
+import type { AntigravityUsageSnapshot } from '../../../shared/antigravityUsage';
 import {
 	consumeCodexResetCredit,
 	fetchCodexResetCredits,
@@ -2409,5 +2416,33 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 				settingsStore,
 			}),
 		countSnapshots: () => Object.keys(getAllCodexUsageSnapshots()).length,
+	});
+
+	// Antigravity's plan quota, as `agy usage` last reported it (expired included,
+	// like the mirrors above).
+	ipcMain.handle(
+		'agents:getAntigravityUsageSnapshots',
+		withIpcErrorLogging(
+			handlerOpts('getAntigravityUsageSnapshots'),
+			async (): Promise<Record<string, AntigravityUsageSnapshot>> =>
+				dropSnapshotsForMissingAccounts(
+					getRetainedAntigravityUsageSnapshots(),
+					forgetAntigravityUsageSnapshots
+				)
+		)
+	);
+
+	registerUsageRefreshHandler({
+		channel: 'antigravity:usage:refresh-all',
+		operation: 'refreshAntigravityUsage',
+		providerLabel: 'Antigravity',
+		sample: (agentDetector) =>
+			runAntigravityUsageSampling({
+				sessionsStore: sessionsStore!,
+				agentConfigsStore,
+				agentDetector,
+				settingsStore,
+			}),
+		countSnapshots: () => Object.keys(getAllAntigravityUsageSnapshots()).length,
 	});
 }

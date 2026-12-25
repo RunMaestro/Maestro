@@ -136,6 +136,11 @@ export interface DispatchOptions {
 	 * of sending it to the agent. Read the output back with `shell read`.
 	 */
 	shell?: boolean;
+	/**
+	 * With `--shell`: the id the run takes, so a retry after an answer that was lost finds the run
+	 * the first try started instead of starting another. Made here when not given.
+	 */
+	runId?: string;
 }
 
 /** Hard cap mirrored from the main-process registry (24h). */
@@ -179,7 +184,7 @@ export interface DispatchResponse {
 	peer?: string;
 	/** Federation: the exit code a peer failure carries. Not printed. */
 	exitCode?: ExitCode;
-	/** Id of the started command (only with --shell); usable with `shell read`. */
+	/** Id of the command (only with --shell), also on a failure; usable with `shell read`. */
 	runId?: string;
 	/** Directory the command runs in (only with --shell). */
 	cwd?: string;
@@ -481,6 +486,9 @@ export async function runDispatch(
 ): Promise<DispatchResponse> {
 	// Before the Auto Run defaults: they add a turn's callback, which a shell command has no use for.
 	if (typedOptions.shell) return runShellDispatch(agentIdArg, message, typedOptions);
+	if (typedOptions.runId !== undefined) {
+		return { success: false, error: '--run-id requires --shell', code: 'INVALID_OPTIONS' };
+	}
 	const options = applyAutoRunDispatchDefaults(agentIdArg, typedOptions, process.env);
 	if (options.dispatchId && !isPianolaScopeId(options.dispatchId))
 		return {
@@ -1198,6 +1206,7 @@ async function runShellDispatch(
 		return { success: false, error: msg, code: 'AGENT_NOT_FOUND' };
 	}
 
+	const askedRunId = options.runId?.trim() || generateUUID();
 	try {
 		const result = await withMaestroClient((client) =>
 			client.sendCommand<ChatShellCommandResult>(
@@ -1206,6 +1215,7 @@ async function runShellDispatch(
 					action: 'run',
 					sessionId: agentId,
 					command,
+					runId: askedRunId,
 					...(options.tab ? { tabId: options.tab } : {}),
 					...(resolveBackgroundFlag(options, 'dispatch-new-tab') ? { background: true } : {}),
 				},
@@ -1213,12 +1223,13 @@ async function runShellDispatch(
 			)
 		);
 		if (!result.success) {
-			return { success: false, error: result.error, code: result.code ?? 'COMMAND_FAILED' };
+			const { error, code = 'COMMAND_FAILED' } = result;
+			return { success: false, error, code, runId: askedRunId };
 		}
 		const { runId, tabId, cwd } = result.run;
 		return { success: true, agentId, sessionId: tabId, tabId, runId, cwd };
 	} catch (error) {
-		return mapDispatchError(error, agentId);
+		return { ...mapDispatchError(error, agentId), runId: askedRunId };
 	}
 }
 
@@ -1240,7 +1251,10 @@ export async function dispatch(
 			return;
 		}
 		return emitCodedError(printed.error ?? 'Unknown error', printed.code ?? 'UNKNOWN', {
-			...(printed.peer ? { extra: { peer: printed.peer } } : {}),
+			extra: {
+				...(printed.peer ? { peer: printed.peer } : {}),
+				...(printed.runId ? { runId: printed.runId } : {}),
+			},
 			...(printed.code === CALLER_RUN_UNAVAILABLE_CODE
 				? { stderrNote: CALLER_RUN_UNAVAILABLE_HINT }
 				: {}),

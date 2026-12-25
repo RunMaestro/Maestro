@@ -111,7 +111,7 @@ export function handleGetCueStats(
 		});
 }
 
-/** get_plan_usage - the cached Anthropic / OpenAI plan usage per account. */
+/** get_plan_usage - the cached Anthropic / OpenAI / Antigravity plan usage per account. */
 export function handleGetPlanUsage(
 	ctx: MessageHandlerContext,
 	client: WebClient,

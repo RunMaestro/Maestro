@@ -2033,7 +2033,7 @@ app
 				require('./agents/model-discovery') as typeof import('./agents/model-discovery');
 			const { CueEngine: CueEngineCtor } =
 				require('./cue/cue-engine') as typeof import('./cue/cue-engine');
-			const { createCueEngineLease } =
+			const { createCueEngineLease, cueEngineLeasePath } =
 				require('./cue/cue-engine-lease') as typeof import('./cue/cue-engine-lease');
 			const { executeCuePrompt, stopCueRun } =
 				require('./cue/cue-executor') as typeof import('./cue/cue-executor');
@@ -2358,8 +2358,17 @@ app
 				scoreInjection: scoreCueInjectionText,
 				getCueHistoryRetentionDays: () =>
 					store.get('cueHistoryRetentionDays', DEFAULT_CUE_HISTORY_RETENTION_DAYS),
+				// Runs find their provider through the stats DB. Without it every token
+				// figure would be rolled up as zero for good, so refuse instead: the
+				// prune then waits for the next engine start.
+				resolveRunAttribution: async (runs) => {
+					const { getStatsDB } = await import('./stats');
+					if (!getStatsDB().isReady()) throw new Error('Stats database is not ready');
+					const { resolveCueRunAttribution } = await import('./cue/stats/cue-run-attribution');
+					return resolveCueRunAttribution(runs);
+				},
 				engineLease: createCueEngineLease({
-					lockPath: path.join(app.getPath('userData'), 'cue-engine.lock'),
+					lockPath: cueEngineLeasePath(app.getPath('userData')),
 					version: app.getVersion(),
 					ownsDataDirectory: () => app.hasSingleInstanceLock(),
 				}),
@@ -3237,6 +3246,10 @@ app
 		const { wireActivityCounters } =
 			require('./stats/activity-counter-sink') as typeof import('./stats/activity-counter-sink');
 		wireActivityCounters(store);
+		// Keep the leaderboard's busiest token hour current from every token scan.
+		const { observeTokenHourPeaks } =
+			require('./stats/token-hour-peaks') as typeof import('./stats/token-hour-peaks');
+		observeTokenHourPeaks(store);
 
 		// Move model and runtime installs out of the legacy A Cappella roots before
 		// any IPC handler can read the stores. Runs whether or not voice is enabled:
@@ -3680,7 +3693,7 @@ app
 		// Federation runs only while hosted agents are on: then the peer mirror probes each
 		// enabled SSH remote that has not opted out, one at a time, and mirrors the ones that run
 		// a host. Off (the default), the federation module is not even loaded until enabled.
-		const { hostingSettingOf, settleHostingAfterExternalChange } =
+		const { hostingSettingOf, settleHostingAfterExternalChange, watchSshRemotes } =
 			require('./federation/hosting-gate') as typeof import('./federation/hosting-gate');
 		const hostingSetting = hostingSettingOf(store);
 		let stopFederation: (() => void) | null = null;
@@ -3694,7 +3707,7 @@ app
 			const sharedDeviceCredentials = getFederationDeviceCredentials(app.getPath('userData'));
 			stopFederation = loadFederation().startFederationWhileHosting({
 				readRemotes: () => (store.get('sshRemotes', []) ?? []) as SshRemoteConfig[],
-				watchRemotes: (onChange) => store.onDidChange('sshRemotes', () => onChange()),
+				watchRemotes: (onChange) => watchSshRemotes(store, onChange),
 				readPairedStations: () => loadFederation().getPairedStationsStore().list(),
 				watchPairedStations: (onChange) =>
 					loadFederation().getPairedStationsStore().watch(onChange),
@@ -3706,6 +3719,7 @@ app
 				safeSend,
 				// A host nothing here is hosted on redials slowly while it stays down.
 				hostsAgents: hostsAgentsOn,
+				readShellEnvVars: () => store.get('shellEnvVars', {}) ?? {},
 				hosting: hostingSetting,
 			});
 		};

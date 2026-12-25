@@ -17,12 +17,14 @@ import {
 	describeFederationField,
 	describeFederationFields,
 	federationFieldRule,
+	hostEnvUnknown,
 	liftFollowUpPatch,
 	liftSyncPendingIds,
 	peerRowsFromHost,
 	splitPeerRowsForHost,
 	liftSyncAgentValues,
 	liftSyncFieldLabel,
+	liftSyncValueText,
 	overlaySyncValues,
 	planLiftedSettingsSync,
 	readLiftSyncBaseline,
@@ -425,6 +427,122 @@ describe('planLiftedSettingsSync', () => {
 				SECRET_TOKEN: 'kept',
 			});
 		});
+
+		it('sends a var added here that the host never had', () => {
+			const hostRecord = host({ customEnvVars: { A: '1', KEEP: 'x' } });
+			const plan = planLiftedSettingsSync({
+				local: local({ customEnvVars: { A: '1', NEW: 'n' } }),
+				host: hostRecord,
+				baseline: agreed(local({ customEnvVars: { A: '1' } }), hostRecord),
+				now: 0,
+			});
+			expect(plan.conflicts).toEqual([]);
+			expect(plan.pushes.map((push) => push.action)).toEqual([
+				{ kind: 'update-agent', patch: { env: { A: '1', KEEP: 'x', NEW: 'n' } } },
+			]);
+			// It stays an unsettled change until the host has it, never a question.
+			const again = planLiftedSettingsSync({
+				local: local({ customEnvVars: { A: '1', NEW: 'n' } }),
+				host: hostRecord,
+				baseline: plan.baseline,
+				now: 0,
+			});
+			expect(again.conflicts).toEqual([]);
+			expect(again.pushes).toHaveLength(1);
+		});
+
+		it('asks about a var added here that the host has with another value', () => {
+			const plan = planLiftedSettingsSync({
+				local: local({ customEnvVars: { A: '1', NEW: 'mine' } }),
+				host: host({ customEnvVars: { A: '1', NEW: 'theirs' } }),
+				baseline: agreed(local({ customEnvVars: { A: '1' } }), host({ customEnvVars: { A: '1' } })),
+				now: 0,
+			});
+			expect(plan.pushes).toEqual([]);
+			expect(plan.conflicts).toEqual([
+				expect.objectContaining({ id: 'env:NEW', local: 'mine', host: 'theirs' }),
+			]);
+		});
+
+		it('keeps asking about a var that already waits for an answer', () => {
+			const localRecord = local({ customEnvVars: { A: '1' } });
+			const first = planLiftedSettingsSync({ local: localRecord, host: host(), now: 0 });
+			expect(first.conflicts.map((conflict) => conflict.id)).toEqual(['env:A']);
+			const second = planLiftedSettingsSync({
+				local: localRecord,
+				host: host(),
+				baseline: first.baseline,
+				now: 0,
+			});
+			expect(second.pushes).toEqual([]);
+			expect(second.conflicts.map((conflict) => conflict.id)).toEqual(['env:A']);
+		});
+
+		it.each([
+			['desktop', {}, true],
+			[undefined, {}, true],
+			['headless', {}, false],
+			['in-process', {}, false],
+			['desktop', { customEnvVarsWithheld: [] }, false],
+		] as const)('reads the env of a %s host sending %j as unknown: %s', (kind, extra, unknown) => {
+			expect(hostEnvUnknown(kind, host({ ...extra } as Partial<AgentRecord>))).toBe(unknown);
+		});
+
+		it('decides nothing about env while the host does not report it, and keeps what was agreed', () => {
+			const localRecord = local({ customEnvVars: { A: '1', B: '2' } });
+			const baseline = agreed(localRecord, host({ customEnvVars: { A: '1', B: '2' } }));
+			const plan = planLiftedSettingsSync({
+				local: local({ customEnvVars: { A: 'edited', NEW: 'n' }, customModel: 'sonnet' }),
+				host: host(),
+				baseline,
+				envUnknown: true,
+				now: 0,
+			});
+			expect(plan.conflicts).toEqual([]);
+			expect(plan.pull.env).toEqual({});
+			expect(plan.pushes.map((push) => push.action)).toEqual([
+				{ kind: 'update-agent', patch: { model: 'sonnet' } },
+			]);
+			expect(plan.baseline.envKeys).toEqual(['A', 'B']);
+			expect(plan.baseline.values).toMatchObject({ 'env:A': '1', 'env:B': '2' });
+
+			// The host is updated and reports its env: the edits made meanwhile are sent.
+			const after = planLiftedSettingsSync({
+				local: local({ customEnvVars: { A: 'edited', NEW: 'n' } }),
+				host: host({ customEnvVars: { A: '1', B: '2' }, customEnvVarsWithheld: [] }),
+				baseline: plan.baseline,
+				now: 0,
+			});
+			expect(after.conflicts).toEqual([]);
+			expect(after.pushes.map((push) => push.action)).toEqual([
+				{ kind: 'update-agent', patch: { env: { A: 'edited', NEW: 'n' }, envKeep: [] } },
+			]);
+		});
+
+		it('tells the host to keep the secret vars it named without their values', () => {
+			const reported = {
+				customEnvVars: { A: '1', CLAUDE_CONFIG_DIR: '~/.claude-work' },
+				customEnvVarsWithheld: ['API_TOKEN'],
+			};
+			const before = local({ customEnvVars: { A: '1', API_TOKEN: 'sk-local' } });
+			const plan = planLiftedSettingsSync({
+				local: local({ customEnvVars: { A: '2', API_TOKEN: 'sk-changed' } }),
+				host: host(reported),
+				baseline: agreed(before, host(reported)),
+				now: 0,
+			});
+			expect(plan.conflicts).toEqual([]);
+			expect(plan.pushes.map((push) => push.action)).toEqual([
+				{
+					kind: 'update-agent',
+					patch: {
+						env: { A: '2', CLAUDE_CONFIG_DIR: '~/.claude-work' },
+						envKeep: ['API_TOKEN'],
+					},
+				},
+			]);
+			expect(JSON.stringify(plan)).not.toContain('sk-');
+		});
 	});
 
 	describe('tabs', () => {
@@ -461,6 +579,104 @@ describe('planLiftedSettingsSync', () => {
 			expect(plan.pushes).toEqual([]);
 			expect(plan.pull.tabs).toEqual({ 'tab-1': { name: 'Auto-named' } });
 		});
+	});
+});
+
+describe('run settings (directories, resilience, Codex choices)', () => {
+	const dirs = [{ path: '/data/shared', read: true, write: false, description: 'fixtures' }];
+	/** An agent synced by a build that did not follow these settings yet. */
+	const before = (): LiftSyncBaseline => {
+		const { values, envKeys } = agreed();
+		const { additionalDirectories: _d, retryOnTokenExhaustion: _r, ...rest } = values;
+		return { values: rest, envKeys };
+	};
+
+	it('sends what an earlier build left out, without asking, and stores a list whole', () => {
+		const pointer = local({ additionalDirectories: dirs, retryOnTokenExhaustion: false });
+		const plan = planLiftedSettingsSync({
+			local: pointer,
+			host: host(),
+			baseline: before(),
+			hostTakesRunSettings: true,
+			now: 0,
+		});
+		expect(plan.conflicts).toEqual([]);
+		expect(plan.pushes.map((push) => push.action)).toEqual([
+			{
+				kind: 'update-agent',
+				patch: { additionalDirectories: dirs, retryOnTokenExhaustion: false },
+			},
+		]);
+
+		// The host's echo settles it, whatever order its record keeps the keys in.
+		const settled = settleLiftSyncBaseline(plan, plan.baseline, plan.pushes[0].ids);
+		const after = planLiftedSettingsSync({
+			local: pointer,
+			host: host({
+				additionalDirectories: [
+					{ description: 'fixtures', write: false, read: true, path: '/data/shared' },
+				],
+				retryOnTokenExhaustion: false,
+			}),
+			baseline: settled,
+			hostTakesRunSettings: true,
+			now: 0,
+		});
+		expect(after).toMatchObject({ pushes: [], pulls: false, conflicts: [] });
+	});
+
+	it('takes a list set on the host as a list, and clears one the host cleared', () => {
+		const taken = planLiftedSettingsSync({
+			local: local(),
+			host: host({ additionalDirectories: dirs }),
+			baseline: before(),
+			hostTakesRunSettings: true,
+			now: 0,
+		});
+		const pulled = applyLiftSyncPull(local(), taken.pull);
+		expect(pulled.additionalDirectories).toEqual(dirs);
+
+		const cleared = planLiftedSettingsSync({
+			local: pulled,
+			host: host(),
+			baseline: taken.baseline,
+			hostTakesRunSettings: true,
+			now: 0,
+		});
+		expect(applyLiftSyncPull(pulled, cleared.pull)).not.toHaveProperty('additionalDirectories');
+	});
+
+	it('never clears them for a host too old to keep them, even after they were agreed', () => {
+		const pointer = local({ additionalDirectories: dirs, retryOnTokenExhaustion: false });
+		const known = planLiftedSettingsSync({
+			local: pointer,
+			host: { ...pointer, id: 'host-1', cwd: '/home/me/docs' },
+			hostTakesRunSettings: true,
+			now: 0,
+		}).baseline;
+		const plan = planLiftedSettingsSync({
+			local: pointer,
+			host: host(),
+			baseline: known,
+			now: 0,
+		});
+		expect(plan).toMatchObject({ pushes: [], pulls: false, conflicts: [] });
+		expect(plan.baseline.values.additionalDirectories).toBe(known.values.additionalDirectories);
+	});
+
+	it('reads resilience switched on as unset, and a program on another provider as none', () => {
+		const values = liftSyncAgentValues(
+			local({ retryOnAvailabilityErrors: true, cyberAccessProgram: 'daybreak_blue' })
+		);
+		expect(values.retryOnAvailabilityErrors).toBeUndefined();
+		expect(values.cyberAccessProgram).toBeUndefined();
+	});
+
+	it('shows a list to a person as paths, not JSON', () => {
+		const value = liftSyncAgentValues(local({ additionalDirectories: dirs })).additionalDirectories;
+		expect(liftSyncValueText('additionalDirectories', value)).toBe(
+			'/data/shared (Read only): fixtures'
+		);
 	});
 });
 
@@ -558,11 +774,11 @@ describe('the Federation decision table', () => {
 		expect([...syncedAgentPatchFields()].sort()).toEqual(shared);
 	});
 
-	it('shares no tab setting through tabs.update, only the conversation and its next context', () => {
+	it('shares no tab setting through tabs.update, only the conversation, its next context and its pins', () => {
 		const shared = Object.entries(TAB_PATCH_FEDERATION)
 			.filter(([, rule]) => rule.scope === 'shared')
 			.map(([field]) => field);
-		expect(shared).toEqual(['agentSessionId', 'mergedContext']);
+		expect(shared).toEqual(['agentSessionId', 'mergedContext', 'pinnedMessages']);
 	});
 });
 
@@ -690,9 +906,10 @@ describe('where each setting of a hosted agent lives', () => {
 	it('reads every scope from the tables', () => {
 		expect(federationFieldRule('model').scope).toBe('shared');
 		expect(federationFieldRule('ssh').scope).toBe('machine');
-		expect(federationFieldRule('additionalDirectories')).toEqual({
+		expect(federationFieldRule('additionalDirectories').scope).toBe('shared');
+		expect(federationFieldRule('tierTargets')).toEqual({
 			scope: 'not-synced',
-			why: HOSTED_SETTINGS_NOT_YET_SYNCED.additionalDirectories,
+			why: HOSTED_SETTINGS_NOT_YET_SYNCED.tierTargets,
 		});
 		expect(federationFieldRule('gatewayUrl')).toEqual(CONDUCTOR_ONLY_SETTINGS.gatewayUrl);
 	});

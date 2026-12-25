@@ -12,6 +12,9 @@
  * variables and each placeholder becomes a quoted expansion
  * (`substituteShellTemplateVariables`), because many of them carry text a
  * stranger wrote (a pull request title, a comment, a webhook body).
+ *
+ * A hosted agent's command runs on its host (`hostedTurnRunner`), so this machine can sleep while
+ * it works. Only the finished output comes back: there is no live output to show for such a run.
  */
 
 import { spawn, type ChildProcess } from 'child_process';
@@ -45,6 +48,9 @@ import {
 } from '../utils/ssh-spawn-wrapper';
 import type { SshRemoteSettingsStore } from '../utils/ssh-remote-resolver';
 import { noteSshExit } from '../ssh-reachability';
+import { hostedTurnRunner } from '../utils/hosted-launch-guard';
+import { MAX_AGENT_RUN_TIMEOUT_MS } from '../../shared/maestro-lib/client/agent-run';
+import { isStationPointer, liftedSendRefusal } from '../../shared/maestro-lib/agents/lift-pointer';
 import { getShellPath } from '../runtime/getShellPath';
 import { buildSpawnPath } from '../utils/spawnPath';
 import { filterServerProcessEnv, isServerModeActive } from '../../shared/maestro-lib/launch/env';
@@ -159,6 +165,10 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 		endedAt: new Date().toISOString(),
 	});
 
+	if (isStationPointer(session.liftedTo)) {
+		return failedResult(liftedSendRefusal(session) ?? 'Run Cue on the linked Federation station.');
+	}
+
 	const trimmed = shellCommand?.trim();
 	if (!trimmed) {
 		const message = `Cue subscription "${subscription.name}" has no shell command`;
@@ -180,7 +190,9 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 		maxValueChars: configuredMaxValueChars,
 	});
 
-	const runsOnRemote = !!(sshRemoteConfig?.enabled && sshStore);
+	// A hosted agent's command runs on its host, whatever SSH remote its record keeps.
+	const runOnHost = hostedTurnRunner(session.id);
+	const runsOnRemote = !!runOnHost || !!(sshRemoteConfig?.enabled && sshStore);
 	const shellArgMode: CueShellArgMode =
 		subscription.shell_arg_mode ??
 		(subscription.command?.mode === 'shell' ? subscription.command.shell_arg_mode : undefined) ??
@@ -362,6 +374,56 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 		'cue',
 		`[CUE] Executing shell run ${runId}: "${subscription.name}" -> ${substitutedCommand} (${event.type})`
 	);
+
+	if (runOnHost) {
+		if (isLaunchCancelled(signal)) {
+			return stoppedBeforeLaunchResult({
+				runId,
+				sessionId: session.id,
+				sessionName: session.name,
+				subscriptionName: subscription.name,
+				pipelineName: subscription.pipeline_name,
+				event,
+				startedAt,
+			});
+		}
+		onLog('cue', `[CUE] Shell run ${runId} executing on the agent's host`);
+		// The variables the SSH remote adds to every command, as the command over SSH got them.
+		const remote = sshStore
+			?.getSshRemotes()
+			.find((candidate) => candidate.id === sshRemoteConfig?.remoteId);
+		const outcome = await runOnHost({
+			prompt: substitutedCommand,
+			permissionMode: 'full',
+			querySource: 'cue',
+			shell: {
+				cwd: projectRoot,
+				env: {
+					...remote?.remoteEnv,
+					...pickReferencedCueEnvVars(substitutedCommand, cueEnvVars),
+					...templateEnv,
+				},
+			},
+			timeoutMs: timeoutMs > 0 ? timeoutMs : MAX_AGENT_RUN_TIMEOUT_MS,
+			signal,
+		});
+		if (outcome.status !== 'completed') {
+			const error = 'error' in outcome ? outcome.error : '';
+			if (error) onLog('error', `[CUE] Shell run ${runId}: ${error}`);
+			return { ...failedResult(error, outcome.started), status: outcome.status };
+		}
+		const ended = outcome.shell;
+		if (!ended) return failedResult('The host did not say how the command ended.', true);
+		if (ended.timedOut) {
+			onLog('cue', `[CUE] Shell run ${runId} timed out on the agent's host and was stopped`);
+		}
+		return {
+			...failedResult(ended.stderr, true),
+			status: ended.timedOut ? 'timeout' : ended.exitCode === 0 ? 'completed' : 'failed',
+			stdout: ended.stdout,
+			exitCode: ended.exitCode,
+		};
+	}
 
 	// Resolve spawn parameters. For SSH-remote sessions, wrap the command so it
 	// executes on the remote host inside `projectRoot` (which is a remote path).

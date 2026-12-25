@@ -19,6 +19,11 @@ import { logger } from '../utils/logger';
 import { substituteTemplateVariables, type TemplateContext } from '../utils/templateVariables';
 import { readGrokWizardOutput, GROK_WIZARD_GENERATION_ARGS } from '../utils/grokWizard';
 
+import {
+	runHostedUnattendedTurn,
+	runsOnFederationHost,
+	stopHostedUnattendedTurn,
+} from './hostedUnattendedTurn';
 import { getPrompt, loadPromptIds } from './promptCache';
 import {
 	GENERATION_TIMEOUT,
@@ -473,6 +478,12 @@ async function saveDocument(
 }
 
 /**
+ * How long document generation may take on a hosted agent's host. A whole budget, not one of
+ * silence: a turn there says nothing until it ends.
+ */
+const HOSTED_GENERATION_TIMEOUT_MS = 60 * 60_000;
+
+/**
  * Generate Auto Run documents based on the inline wizard conversation.
  *
  * This function:
@@ -483,6 +494,10 @@ async function saveDocument(
  * 5. Saves each document to the subfolder
  * 6. Creates a playbook for the generated documents (if sessionId provided)
  * 7. Returns the list of generated documents and playbook info
+ *
+ * A hosted agent's turn (`config.sessionId` names the agent) runs on its Federation host, which
+ * writes the documents into the agent's own folder there. They are read back from that folder over
+ * the record's SSH remote, as an SSH agent's are, so they appear while the host still works.
  *
  * @param config - Configuration for document generation
  * @returns Result containing generated documents, subfolder path, and playbook info
@@ -530,14 +545,22 @@ export async function generateInlineDocuments(
 	});
 
 	try {
+		const agentId = config.sessionId;
+		const onHost = runsOnFederationHost(agentId);
 		// Get the agent configuration
 		const agent = await window.maestro.agents.get(agentType);
 		// For SSH remote sessions, skip local availability checks since agent may be remote
 		const isRemoteSession = config.sessionSshRemoteConfig?.enabled;
-		if (!agent && !isRemoteSession && !(isGrok && config.sessionCustomPath)) {
+		if (!onHost && !agent && !isRemoteSession && !(isGrok && config.sessionCustomPath)) {
 			throw new Error(`Agent ${agentType} is not available`);
 		}
-		if (agent && !agent.available && !isRemoteSession && !(isGrok && config.sessionCustomPath)) {
+		if (
+			!onHost &&
+			agent &&
+			!agent.available &&
+			!isRemoteSession &&
+			!(isGrok && config.sessionCustomPath)
+		) {
 			throw new Error(`Agent ${agentType} is not available`);
 		}
 
@@ -559,6 +582,9 @@ export async function generateInlineDocuments(
 
 		// Spawn agent and collect output
 		const sessionId = `inline-wizard-gen-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+		const stopTurn = async (): Promise<void> => {
+			if (!stopHostedUnattendedTurn(sessionId)) await window.maestro.process.kill(sessionId);
+		};
 		const argsForSpawn = agent
 			? buildWizardGenerationArgs(agent.id, agent.args)
 			: isGrok
@@ -597,20 +623,17 @@ export async function generateInlineDocuments(
 				 */
 				const resetTimeout = () => {
 					clearTimeout(timeoutId);
+					// The host holds its own turn to a time. A timer here would fire on the first tick
+					// after this machine slept, on a turn that kept working.
+					if (onHost) return;
 
 					timeoutId = setTimeout(() => {
 						stopRequested = true;
 						logger.error('[InlineWizardDocGen] TIMEOUT fired! Session:', undefined, sessionId);
 						cleanupAll();
-						window.maestro.process
-							.kill(sessionId)
-							.catch((err) =>
-								logger.warn(
-									'[InlineWizardDocGen] Failed to kill session on timeout:',
-									undefined,
-									err
-								)
-							);
+						stopTurn().catch((err) =>
+							logger.warn('[InlineWizardDocGen] Failed to kill session on timeout:', undefined, err)
+						);
 						resolve({
 							success: false,
 							rawOutput: outputBuffer,
@@ -624,17 +647,16 @@ export async function generateInlineDocuments(
 					stopRequested = true;
 					logger.error('[InlineWizardDocGen] TIMEOUT fired! Session:', undefined, sessionId);
 					cleanupAll();
-					window.maestro.process
-						.kill(sessionId)
-						.catch((err) =>
-							logger.warn('[InlineWizardDocGen] Failed to kill session on timeout:', undefined, err)
-						);
+					stopTurn().catch((err) =>
+						logger.warn('[InlineWizardDocGen] Failed to kill session on timeout:', undefined, err)
+					);
 					resolve({
 						success: false,
 						rawOutput: outputBuffer,
 						error: 'Generation timed out after 20 minutes. Please try again.',
 					});
 				}, GENERATION_TIMEOUT);
+				if (onHost) clearTimeout(timeoutId);
 
 				function cleanupAll() {
 					settled = true;
@@ -669,11 +691,9 @@ export async function generateInlineDocuments(
 					stopRequested = true;
 					clearTimeout(timeoutId);
 					cleanupAll();
-					void window.maestro.process
-						.kill(sessionId)
-						.catch((error) =>
-							logger.warn('Failed to stop document generation', '[InlineWizardDocGen]', error)
-						);
+					void stopTurn().catch((error) =>
+						logger.warn('Failed to stop document generation', '[InlineWizardDocGen]', error)
+					);
 					resolve({
 						success: false,
 						rawOutput: outputBuffer,
@@ -748,6 +768,28 @@ export async function generateInlineDocuments(
 						logger.warn('[InlineWizardDocGen] Periodic poll failed:', undefined, err);
 					});
 				}, POLL_INTERVAL_MS);
+
+				if (onHost) {
+					void runHostedUnattendedTurn({
+						agentId,
+						key: sessionId,
+						prompt,
+						// It writes the documents.
+						permissionMode: 'full',
+						timeoutMs: HOSTED_GENERATION_TIMEOUT_MS,
+						...(config.sessionCustomModel ? { model: config.sessionCustomModel } : {}),
+						...(config.sessionCustomEffort ? { effort: config.sessionCustomEffort } : {}),
+					}).then((turn) => {
+						if (settled) return;
+						cleanupAll();
+						resolve(
+							turn.ok
+								? { success: true, rawOutput: turn.answer }
+								: { success: false, rawOutput: '', error: turn.error }
+						);
+					});
+					return;
+				}
 
 				// Set up data listener
 				dataListenerCleanup = window.maestro.process.onData(
@@ -868,7 +910,8 @@ export async function generateInlineDocuments(
 		let grokDocuments: ParsedDocument[] | undefined;
 		let grokDiskDocuments: ParsedDocument[] = [];
 		if (isGrok) {
-			const text = readGrokWizardOutput(rawOutput).text;
+			// A host answers with the text itself, not the provider's event stream.
+			const text = onHost ? rawOutput : readGrokWizardOutput(rawOutput).text;
 			const outputDocuments = parseGeneratedDocuments(text, true);
 			const diskDocs = await readDocumentsFromDisk(
 				subfolderPath,

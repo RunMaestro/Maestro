@@ -98,7 +98,9 @@ function EdgePopover({
 	const { colors } = theme;
 	const popoverRef = useRef<HTMLDivElement>(null);
 	const { left, top, maxHeight, ready } = useContextMenuPosition(popoverRef, anchor.x, anchor.y);
-	useModalLayer(MODAL_PRIORITIES.DELEGATION_GRAPH_EDGE_EDITOR, ariaLabel, onClose);
+	useModalLayer(MODAL_PRIORITIES.DELEGATION_GRAPH_EDGE_EDITOR, ariaLabel, onClose, {
+		containerRef: popoverRef,
+	});
 
 	return (
 		<div

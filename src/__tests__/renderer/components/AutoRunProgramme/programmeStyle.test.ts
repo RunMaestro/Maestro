@@ -1,30 +1,46 @@
 /**
  * The printed programme's colours stay readable.
  *
- * Pinned: every text colour on the cream sheet clears WCAG AAA (7:1) on both
- * paper tones it is printed over, and the banner's text clears AA on each
- * outcome's fill. The small print passed AA at about 6:1 and was still reported
+ * Pinned: on both card stocks every text colour clears WCAG AAA (7:1) on both
+ * paper tones it is printed over, a light theme gets cream and a dark one
+ * midnight, and the banner's text clears AA on each outcome's fill. The small print passed AA at about 6:1 and was still reported
  * as very hard to read, so AA is not the bar for the sheet.
  */
 
 import { describe, expect, it } from 'vitest';
 import { isReadableOn } from '../../../../shared/colorContrast';
+import { THEMES } from '../../../../renderer/constants/themes';
 import {
 	PROGRAMME_BANNER_FILLS,
-	PROGRAMME_COLORS as C,
+	PROGRAMME_BANNER_INK,
+	PROGRAMME_STOCKS,
 	programmeFooter,
+	programmeStock,
 } from '../../../../renderer/components/AutoRunProgramme/programmeStyle';
 
 describe('programme colours', () => {
-	it('every text colour reads on both paper tones', () => {
-		for (const ink of [C.ink, C.inkSoft, C.rust]) {
-			expect(isReadableOn(ink, [C.paper, C.paperDeep], 7)).toBe(true);
+	it.each(Object.entries(PROGRAMME_STOCKS))(
+		'every text colour reads on both paper tones of the %s stock',
+		(_name, stock) => {
+			for (const ink of [stock.ink, stock.inkSoft, stock.rust]) {
+				expect(isReadableOn(ink, [stock.paper, stock.paperDeep], 7)).toBe(true);
+			}
 		}
+	);
+
+	it('prints on cream under a light theme and on midnight under a dark one', () => {
+		expect(programmeStock(THEMES['github-light'])).toBe(PROGRAMME_STOCKS.cream);
+		expect(programmeStock(THEMES.dracula)).toBe(PROGRAMME_STOCKS.midnight);
+	});
+
+	it("follows a custom theme's background, not its fixed mode", () => {
+		const custom = { colors: { ...THEMES.custom.colors, bgMain: '#ffffff' } };
+		expect(programmeStock(custom)).toBe(PROGRAMME_STOCKS.cream);
 	});
 
 	it('the banner text reads on every outcome', () => {
 		for (const fill of Object.values(PROGRAMME_BANNER_FILLS)) {
-			expect(isReadableOn(C.bannerInk, [fill])).toBe(true);
+			expect(isReadableOn(PROGRAMME_BANNER_INK, [fill])).toBe(true);
 		}
 	});
 });

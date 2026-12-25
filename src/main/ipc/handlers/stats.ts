@@ -13,13 +13,8 @@ import { createSafeSend, SafeSendFn } from '../../utils/safe-send';
 import { getStatsDB } from '../../stats';
 import { isStatsCollectionEnabled } from '../../stats/utils';
 import { getDelegationByDay, getDelegationTotals } from '../../stats/usage-dashboard-reads';
-import {
-	enqueueQueryEvent,
-	flushQueryEventsSync,
-	setQueryEventsFlushListener,
-} from '../../stats/query-events-buffer';
-import { getActingUser } from '../../web-server/auth/acting-user';
-import { resolveTurnActor } from '../../web-server/auth/turn-attribution';
+import { flushQueryEventsSync, setQueryEventsFlushListener } from '../../stats/query-events-buffer';
+import { recordQueryEvent } from '../../stats/record-query';
 import type {
 	QueryEvent,
 	AutoRunSession,
@@ -148,16 +143,7 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 		op: 'recordQuery',
 		disabledLabel: 'query event',
 		run: (db, event: Omit<QueryEvent, 'id'>) => {
-			// Web Login attribution: a call carrying an acting user came over the
-			// bridge, and that user wins whatever the payload claims.
-			const acting = getActingUser();
-			const attributed = (() => {
-				if (!acting && event.userName) return event;
-				const username =
-					acting?.username ?? resolveTurnActor(event.sessionId, event.tabId)?.username;
-				return username ? { ...event, userName: username } : event;
-			})();
-			const id = enqueueQueryEvent(db.database, attributed);
+			const id = recordQueryEvent(db, event);
 			logger.debug(`Buffered query event: ${id}`, LOG_CONTEXT, {
 				sessionId: event.sessionId,
 				agentType: event.agentType,

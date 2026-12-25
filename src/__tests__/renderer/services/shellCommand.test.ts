@@ -293,11 +293,10 @@ describe('runShellCommand', () => {
 		await promise;
 	});
 
-	// M8: a headless host refuses a terminal command ("has no terminal to run a command in"). A
-	// hosted agent keeps its SSH fields, so this desktop runs its `!command` over SSH itself, the
-	// same way it runs an SSH agent's: the host's refusal is never reached from the composer.
+	// Hosted agents are off here, so a record that still names a host works as the SSH agent it is.
+	// With them on, the command runs on the host: `hostedShellCommand.test.ts`.
 	test.each(AGENT_MODES)(
-		'%s: runs the command where the agent works, never on its host',
+		'%s: runs the command where the agent works while hosted agents are off',
 		async (mode) => {
 			useSessionStore.setState({
 				sessions: [

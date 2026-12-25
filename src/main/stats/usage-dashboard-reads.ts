@@ -24,6 +24,12 @@ import {
 	getRetainedCodexUsageSnapshots,
 	type CodexUsageSnapshot,
 } from '../stores/codexUsageStore';
+import {
+	ANTIGRAVITY_USAGE_SNAPSHOT_TTL_MS,
+	forgetAntigravityUsageSnapshots,
+	getRetainedAntigravityUsageSnapshots,
+} from '../stores/antigravityUsageStore';
+import type { AntigravityUsageSnapshot } from '../../shared/antigravityUsage';
 import { dropSnapshotsForMissingAccounts } from '../stores/quotaAccountsStore';
 import type { UsageSnapshot } from '../agents/claude-mode-selector';
 import type { StatsTimeRange } from '../../shared/stats-types';
@@ -275,7 +281,7 @@ export function readAgentDirectory(): { agents: UsageAgentRecord[]; groups: Usag
 }
 
 // ============================================================================
-// Plan usage (Anthropic Usage / OpenAI Usage tabs)
+// Plan usage (the Provider Usage tab)
 // ============================================================================
 
 /**
@@ -295,6 +301,14 @@ export function getCodexPlanSnapshots(): Promise<Record<string, CodexUsageSnapsh
 	return dropSnapshotsForMissingAccounts(
 		getRetainedCodexUsageSnapshots(),
 		forgetCodexUsageSnapshots
+	);
+}
+
+/** The Antigravity equivalent of {@link getClaudePlanSnapshots}, keyed by agy's state directory. */
+export function getAntigravityPlanSnapshots(): Promise<Record<string, AntigravityUsageSnapshot>> {
+	return dropSnapshotsForMissingAccounts(
+		getRetainedAntigravityUsageSnapshots(),
+		forgetAntigravityUsageSnapshots
 	);
 }
 
@@ -357,13 +371,40 @@ export function codexPlanAccount(snapshot: CodexUsageSnapshot, now: number): Pla
 	};
 }
 
+export function antigravityPlanAccount(
+	snapshot: AntigravityUsageSnapshot,
+	now: number
+): PlanUsageAccount {
+	return {
+		provider: 'antigravity',
+		accountKey: snapshot.accountKey,
+		authState: snapshot.authState,
+		sampledAt: snapshot.sampledAt,
+		stale: isStale(snapshot.sampledAt, ANTIGRAVITY_USAGE_SNAPSHOT_TTL_MS, now),
+		// A signed-out snapshot carries the windows of an older sample (see its type).
+		windows:
+			snapshot.authState === 'authenticated'
+				? snapshot.windows.map(({ label, percent, resetsAt }) => ({
+						name: label,
+						percent,
+						resetsAt,
+					}))
+				: [],
+		error: snapshot.error,
+	};
+}
+
 /**
- * The cached plan usage both quota tabs draw, one row per account. Reads the
+ * The cached plan usage the Provider Usage tab draws, one row per account. Reads the
  * snapshots main already holds; it never re-samples (that is the tabs' Refresh,
  * a separate write).
  */
 export async function getPlanUsageReport(now: number = Date.now()): Promise<PlanUsageReport> {
-	const [claude, codex] = await Promise.all([getClaudePlanSnapshots(), getCodexPlanSnapshots()]);
+	const [claude, codex, antigravity] = await Promise.all([
+		getClaudePlanSnapshots(),
+		getCodexPlanSnapshots(),
+		getAntigravityPlanSnapshots(),
+	]);
 	const byKey = (a: PlanUsageAccount, b: PlanUsageAccount) =>
 		a.accountKey.localeCompare(b.accountKey);
 	return {
@@ -372,6 +413,9 @@ export async function getPlanUsageReport(now: number = Date.now()): Promise<Plan
 			.sort(byKey),
 		codex: Object.values(codex)
 			.map((s) => codexPlanAccount(s, now))
+			.sort(byKey),
+		antigravity: Object.values(antigravity)
+			.map((s) => antigravityPlanAccount(s, now))
 			.sort(byKey),
 	};
 }

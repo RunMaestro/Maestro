@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
 	changedWebSettingKeys,
 	classifyFailure,
+	parseAgentEnvFrame,
 	parseBatchFrame,
 	parseBatchProcessId,
 	parseProcessFrame,
@@ -335,5 +336,28 @@ describe('parseBatchFrame', () => {
 		expect(parseBatchFrame('process:data', [PROCESS, 7])).toBeNull();
 		expect(parseBatchFrame('process:usage', [PROCESS, 'nope'])).toBeNull();
 		expect(parseBatchFrame('process:data', [])).toBeNull();
+	});
+});
+
+describe('parseAgentEnvFrame', () => {
+	it('reads the env report of each agent and drops a malformed one', () => {
+		expect(
+			parseAgentEnvFrame([
+				{
+					agents: [
+						{ id: 'a', customEnvVars: { A: '1' }, customEnvVarsWithheld: ['API_TOKEN'] },
+						{ id: 'b', customEnvVarsWithheld: [] },
+						{ id: 'no-marker', customEnvVars: { A: '1' } },
+						{ id: 'bad-value', customEnvVars: { A: 1 }, customEnvVarsWithheld: [] },
+						{ customEnvVarsWithheld: [] },
+						null,
+					],
+				},
+			])
+		).toEqual([
+			{ id: 'a', customEnvVars: { A: '1' }, customEnvVarsWithheld: ['API_TOKEN'] },
+			{ id: 'b', customEnvVarsWithheld: [] },
+		]);
+		expect(parseAgentEnvFrame([])).toEqual([]);
 	});
 });

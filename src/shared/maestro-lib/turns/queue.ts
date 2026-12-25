@@ -15,7 +15,8 @@
  *   nothing queued or running is a writer (`canWriteBypassQueue`).
  * - Order is strict from the head: the first runnable item decides. A blocked head blocks the
  *   items behind it, except items the user has paused, which are skipped in place.
- * - A pending retry on a tab holds that tab's queue (Agent Resilience).
+ * - A pending retry on a tab holds that tab's queue (Agent Resilience). One on a provider wall
+ *   holds the agent's other tabs too; one that never reached the provider lets them go on.
  * - An Auto Run holds its agent's working tree: a write turn waits for the run to end.
  * - A dispatch that fails never loses the prompt. The item keeps its place. A collision (the
  *   tab's previous process has not gone) stays runnable and is looked at again; any other
@@ -39,6 +40,7 @@
  *   the records.
  */
 
+import type { RetryHoldScope } from '../../retryClassification';
 import { logger } from '../host';
 
 /** What the queue reads of an item. The runtime's own item shape extends it. */
@@ -95,6 +97,13 @@ export interface ExecutionQueueOptions<T extends QueueItem> {
 	/** Does this tab have a retry counting down? A tab in a retry holds its queue. */
 	isRetryHeld?(tabId: string): boolean;
 	/**
+	 * The automatic retry of a failed turn that holds this tab, and how far it holds the queue:
+	 * `agent` for a provider wall (this tab's retry, or another tab's that holds every tab), `tab`
+	 * when only this tab waits. It holds as `isRetryHeld` does; besides, a `tab` hold lets the other
+	 * tabs' messages pass it, and a message it holds is never a hand-over.
+	 */
+	retryScope?(tabId: string): RetryHoldScope | undefined;
+	/**
 	 * An Auto Run holds the agent's working tree (AE17): a turn that would write waits until it
 	 * ends, and a read-only or forced-parallel one still runs. The owner calls `drain()` when the
 	 * hold clears.
@@ -124,8 +133,20 @@ export interface QueueView<T extends QueueItem> {
 	/** Items waiting, in order, held ones included. */
 	queued: readonly T[];
 	isRetryHeld?(tabId: string): boolean;
+	/** `ExecutionQueueOptions.retryScope`. */
+	retryScope?(tabId: string): RetryHoldScope | undefined;
 	/** An Auto Run holds the working tree. */
 	holdsTree?: boolean;
+}
+
+/** Does something hold this tab: a retry, or its own hold (a synopsis on its session)? */
+function tabHeld<T extends QueueItem>(tabId: string, view: QueueView<T>): boolean {
+	return view.retryScope?.(tabId) !== undefined || view.isRetryHeld?.(tabId) === true;
+}
+
+/** The first item that would run, skipping held ones and those only their own tab's retry holds. */
+function headOf<T extends QueueItem>(view: QueueView<T>): T | undefined {
+	return view.queued.find((item) => isRunnable(item) && view.retryScope?.(item.tabId) !== 'tab');
 }
 
 /** A turn the working-tree hold keeps back: it would write, and nobody forced it past the run. */
@@ -164,11 +185,6 @@ export function collisionBackoffMs(
 /** An item that dispatch may take: the person has not paused it. */
 export function isRunnable(item: QueueItem): boolean {
 	return !item.paused;
-}
-
-/** The first item that would run, skipping held ones. */
-export function nextRunnable<T extends QueueItem>(queue: readonly T[]): T | undefined {
-	return queue.find(isRunnable);
 }
 
 /**
@@ -267,12 +283,12 @@ export function decideSubmit<T extends QueueItem>(item: T, view: QueueView<T>): 
 	if (item.paused) return 'queue';
 	// A retry counting down holds the tab even though the tab reads idle: sending now burns
 	// against the same wall. This outranks force-parallel, which only skips tab serialization.
-	if (view.isRetryHeld?.(item.tabId)) return 'queue';
+	if (tabHeld(item.tabId, view)) return 'queue';
 	if (blockedByTreeHold(item, view)) return 'queue';
 	const tabBusy = view.busy.some((turn) => turn.tabId === item.tabId);
 	if (tabBusy) return 'queue';
 	if (item.forceParallel) return 'run';
-	if (view.queued.some(isRunnable)) return 'queue';
+	if (headOf(view)) return 'queue';
 	if (item.readOnly) return 'run';
 	if (view.busy.length === 0) return 'run';
 	return canWriteBypassQueue(item, view) ? 'run' : 'queue';
@@ -292,12 +308,15 @@ export function chooseNext<T extends QueueItem>(
 	view: QueueView<T>,
 	exitingTabId?: string
 ): NextDecision<T> {
-	const head = nextRunnable(view.queued);
+	const head = headOf(view);
 	if (!head) return { action: 'none' };
 	// The exiting tab's retry means the provider is refusing work now; the head's own tab may
-	// be in a different retry, and dispatching there would discard its prompt.
-	if (exitingTabId && view.isRetryHeld?.(exitingTabId)) return { action: 'wait', item: head };
-	if (view.isRetryHeld?.(head.tabId)) return { action: 'wait', item: head };
+	// be in a different retry, and dispatching there would discard its prompt. A retry that never
+	// reached the provider says nothing about the other tabs.
+	if (exitingTabId && tabHeld(exitingTabId, view) && view.retryScope?.(exitingTabId) !== 'tab') {
+		return { action: 'wait', item: head };
+	}
+	if (tabHeld(head.tabId, view)) return { action: 'wait', item: head };
 	if (blockedByTreeHold(head, view)) return { action: 'wait', item: head };
 	if (view.busy.some((turn) => turn.tabId === head.tabId)) return { action: 'wait', item: head };
 	const othersBusy = view.busy.length > 0;
@@ -311,12 +330,13 @@ export function chooseNext<T extends QueueItem>(
  * its tab's own hold keeps it (a History synopsis holds the session, the tab's last process is
  * still exiting), so it starts the moment that ends, as a local tab's next message starts in the
  * moment its turn ends. A message behind another one, or behind a turn of another tab, is not
- * one: it waits for that. Undefined when no message waits that way.
+ * one: it waits for that. Nor is one a retry holds: it waits for the provider. Undefined when no
+ * message waits that way.
  */
 export function handOverItem<T extends QueueItem>(view: QueueView<T>): T | undefined {
 	if (view.busy.length > 0) return undefined;
-	const head = nextRunnable(view.queued);
-	if (!head || blockedByTreeHold(head, view)) return undefined;
+	const head = headOf(view);
+	if (!head || blockedByTreeHold(head, view) || view.retryScope?.(head.tabId)) return undefined;
 	return head;
 }
 
@@ -332,6 +352,8 @@ export interface ExecutionQueue<T extends QueueItem> {
 	submit(item: T): { queued: boolean };
 	/** The items waiting, in order. An item being started is not waiting. */
 	items(): readonly T[];
+	/** Every item whose turn has not started, in order: the waiting ones and those being started. */
+	unstarted(): ReadonlyArray<{ item: T; starting: boolean }>;
 	isTabBusy(tabId: string): boolean;
 	/** The id of the item whose turn runs or starts on a tab now, or undefined when none does. */
 	busyItemId(tabId: string): string | undefined;
@@ -461,6 +483,7 @@ export function createExecutionQueue<T extends QueueItem>(
 		busy: busyTurns(),
 		queued: waiting(),
 		isRetryHeld: options.isRetryHeld,
+		retryScope: options.retryScope,
 		holdsTree: options.holdsTree?.() ?? false,
 	});
 
@@ -612,6 +635,9 @@ export function createExecutionQueue<T extends QueueItem>(
 		},
 
 		items: waiting,
+
+		unstarted: () =>
+			entries.map((entry) => ({ item: entry.item, starting: entry.state === 'starting' })),
 
 		isTabBusy(tabId) {
 			return active.has(tabId) || starting.has(tabId);

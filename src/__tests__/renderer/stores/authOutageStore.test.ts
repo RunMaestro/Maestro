@@ -9,6 +9,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
+	noteBlockedTabDispatched,
 	reportAuthFailure,
 	resolveAuthOutage,
 	providerKeyForSession,
@@ -17,7 +18,7 @@ import {
 	useAuthOutageStore,
 } from '../../../renderer/stores/authOutageStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
-import { createMockSession } from '../../helpers/mockSession';
+import { createMockSession, pairedStationFields } from '../../helpers/mockSession';
 import { createMockAITab } from '../../helpers/mockTab';
 import type { Session } from '../../../renderer/types';
 
@@ -70,6 +71,16 @@ describe('providerKeyForSession', () => {
 			sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
 		});
 		expect(providerKeyForSession(remote)).not.toBe(providerKeyForSession(agent({ id: 'l' })));
+	});
+
+	// A paired station has no SSH config, and its accounts are its own.
+	it('keys an agent on a paired station by that station, not by the local install', () => {
+		const onStation = (id: string, remoteId: string) =>
+			agent({ id, toolType: 'codex', ...pairedStationFields(remoteId) });
+		const key = providerKeyForSession(onStation('p', 'paired:st1'));
+		expect(key).not.toBe(providerKeyForSession(agent({ id: 'l', toolType: 'codex' })));
+		expect(key).not.toBe(providerKeyForSession(onStation('q', 'paired:st2')));
+		expect(key).toBe(providerKeyForSession(onStation('r', 'paired:st1')));
 	});
 
 	it('ignores a disabled SSH config', () => {
@@ -164,6 +175,20 @@ describe('reportAuthFailure', () => {
 
 		expect(reportAuthFailure({ sessionId: 'a', message: 'x' }).opened).toBe(true);
 		expect(reportAuthFailure({ sessionId: 'b', message: 'x' }).opened).toBe(true);
+	});
+
+	it('never joins a paired station failure to the outage of the local install', () => {
+		seed([
+			agent({ id: 'local', toolType: 'codex' }),
+			agent({ id: 'hosted', toolType: 'codex', ...pairedStationFields('paired:st1') }),
+		]);
+		reportAuthFailure({ sessionId: 'local', message: 'x' });
+		const { opened, providerKey } = reportAuthFailure({ sessionId: 'hosted', message: 'x' });
+
+		expect(opened).toBe(true);
+		const { outages } = useAuthOutageStore.getState();
+		expect(outages[providerKey!].sshRemoteId).toBe('paired:st1');
+		expect(outages['codex'].blocked.map((b) => b.sessionId)).toEqual(['local']);
 	});
 
 	it('records each failing tab of the same agent', () => {
@@ -273,6 +298,31 @@ describe('resolveAuthOutage', () => {
 
 		expect(clearAgentError).toHaveBeenCalledWith('a');
 		expect(replayAfterAuth).toHaveBeenCalledWith('a', []);
+	});
+
+	it('does not replay a tab that was sent a new turn while the prompt was open', () => {
+		seed([agent({ id: 'a' })]);
+		reportAuthFailure({ sessionId: 'a', message: 'x', tabId: 'tab-1' });
+		reportAuthFailure({ sessionId: 'a', message: 'x', tabId: 'tab-2' });
+
+		noteBlockedTabDispatched('a', 'tab-1');
+		resolveAuthOutage('claude-code');
+		vi.runAllTimers();
+
+		expect(clearAgentError).toHaveBeenCalledWith('a');
+		expect(replayAfterAuth).toHaveBeenCalledWith('a', ['tab-2']);
+	});
+
+	it('replays a tab whose new turn failed on the same credentials', () => {
+		seed([agent({ id: 'a' })]);
+		reportAuthFailure({ sessionId: 'a', message: 'x', tabId: 'tab-1' });
+
+		noteBlockedTabDispatched('a', 'tab-1');
+		reportAuthFailure({ sessionId: 'a', message: 'x', tabId: 'tab-1' });
+		resolveAuthOutage('claude-code');
+		vi.runAllTimers();
+
+		expect(replayAfterAuth).toHaveBeenCalledWith('a', ['tab-1']);
 	});
 
 	it('is a no-op for an outage that is already gone', () => {

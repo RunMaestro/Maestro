@@ -13,6 +13,7 @@ export function ActivityView({
 	theme,
 	colorBlindMode,
 	delegationByDay,
+	cueStatsSince,
 }: ActivityViewProps) {
 	return (
 		<DashboardTabPanel viewMode="activity">
@@ -32,6 +33,7 @@ export function ActivityView({
 				<DelegationTrendChart
 					days={delegationByDay}
 					dayWindow={data.window}
+					cueStatsSince={cueStatsSince}
 					theme={theme}
 					colorBlindMode={colorBlindMode}
 				/>

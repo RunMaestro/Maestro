@@ -882,7 +882,9 @@ export type EnqueueCommandCallback = (
 	agentText?: TurnAgentText,
 	/** The id a Federation client named for the message's entry (`TurnInput.entryId`). */
 	entryId?: string,
-	/** Sent over the client protocol: the turn is a hosted agent's (`MAESTRO_HOSTED_TURN`). */
+	/** The computer the person sent it from (`TurnInput.originHost`). */
+	originHost?: string,
+	/** Sent over the client protocol: a hosted agent's turn (`MAESTRO_HOSTED_TURN`). */
 	hostedTurn?: boolean
 ) => Promise<EnqueueCommandResult>;
 /** A single queued item, mirrored from the renderer's executionQueue (`src/shared/queueSnapshot.ts`). */
@@ -1078,6 +1080,8 @@ export interface OpenTerminalTabConfig {
 export interface OpenTerminalTabResult {
 	success: boolean;
 	tabId?: string;
+	/** Why no tab was opened, when the desktop knows. */
+	error?: string;
 }
 export type OpenTerminalTabCallback = (
 	sessionId: string,
@@ -1119,6 +1123,8 @@ export interface TerminalTabInfo {
 	state: string;
 	active: boolean;
 	startupCommand: string | null;
+	/** The computer its shell is on, by name; null until the shell has started once. */
+	computer: string | null;
 }
 export type ListTerminalTabsCallback = (sessionId?: string) => Promise<TerminalTabInfo[]>;
 
@@ -1872,10 +1878,11 @@ export type EditGroupChatQueuedItemCallback = (
 	text: string
 ) => Promise<{ outcome: GroupChatQueueEditOutcome }>;
 export type GetGroupChatsCallback = () => Promise<GroupChatState[]>;
-/** Read, approve, cancel, or dismiss a chat's staged workflow run (`group_chat_workflow`). */
+/** Read, approve, cancel, dismiss, or edit a stage of a chat's staged workflow run (`group_chat_workflow`). */
 export type GroupChatWorkflowCallback = (
 	chatId: string,
-	action: GroupChatWorkflowAction
+	action: GroupChatWorkflowAction,
+	edit?: unknown
 ) => Promise<GroupChatWorkflowActionResult>;
 
 // =============================================================================

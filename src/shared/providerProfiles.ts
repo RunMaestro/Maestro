@@ -119,7 +119,7 @@ export interface QuotaAccountKeyHelpers {
  * Full `path.resolve()` semantics live on the main side; user-configured
  * account dirs are clean absolute paths in practice, so a string-level
  * normalize is enough here. If a renderer-derived key ever drifts from a
- * main-side snapshot key the quota tab simply shows the "Refresh to sample"
+ * main-side snapshot key the quota panel simply shows the "Refresh to sample"
  * CTA instead of bars - graceful degradation rather than a crash.
  */
 export function makeAccountKeyHelpers(prefix: string): QuotaAccountKeyHelpers {
@@ -188,6 +188,45 @@ export function resolveAgentAccountKey(
 		return helpers.normalizeKey(configured);
 	}
 	return homeDir ? helpers.normalizeKey(`${homeDir}/${config.defaultSubdir}`) : null;
+}
+
+/**
+ * Providers with a plan quota and exactly one login per computer: where the CLI
+ * keeps that login's state, under $HOME. Not in `PROVIDER_PROFILE_CONFIGS`,
+ * because there is no variable that selects another account.
+ */
+const SOLE_ACCOUNT_SUBDIRS: Readonly<Record<string, string>> = {
+	antigravity: '.gemini/antigravity-cli',
+};
+
+/**
+ * The account key of a provider that keeps one login per computer, or null for
+ * any other provider. Main and renderer both build it here, so the sampled row
+ * and the row the agents resolve to are the same string on every platform.
+ */
+export function soleAccountKey(toolType: string, homeDir: string | undefined): string | null {
+	const subdir = SOLE_ACCOUNT_SUBDIRS[toolType];
+	return subdir && homeDir ? `${homeDir}/${subdir}` : null;
+}
+
+/**
+ * The account whose plan quota a local agent draws on, or null when it draws on
+ * none: it bills an API key, a gateway, or a cloud provider, or $HOME has not
+ * resolved yet. `env` is the agent's effective environment.
+ */
+export function resolveQuotaAccountKey(
+	toolType: string,
+	env: Record<string, string>,
+	homeDir: string | undefined
+): string | null {
+	if (SOLE_ACCOUNT_SUBDIRS[toolType]) {
+		const credential = classifyCredentialKind(toolType, env);
+		// A fallback credential is one the CLI may never use, so it proves nothing.
+		const billsElsewhere = credential.kind !== 'oauth' && !credential.fallback;
+		return billsElsewhere ? null : soleAccountKey(toolType, homeDir);
+	}
+	if (resolveAgentBillingCredential(toolType, env)) return null;
+	return resolveAgentAccountKey(toolType, env, homeDir);
 }
 
 /**

@@ -199,6 +199,7 @@ const sketchUnlock = lazyFn('extra', 'sketchUnlock');
 const sketchUnshare = lazyFn('extra', 'sketchUnshare');
 const sketchUnsuspend = lazyFn('extra', 'sketchUnsuspend');
 const navCmd = lazyNs('core', 'navCmd');
+const modalCmd = lazyNs('core', 'modalCmd');
 const sessionList = lazyFn('extra', 'sessionList');
 const sessionShow = lazyFn('extra', 'sessionShow');
 const journey = lazyFn('extra', 'journey');
@@ -821,7 +822,9 @@ registerSubcommands(program, {
 				'Give up and fire a timeout callback after this long (default 3600, max 86400). Inside an Auto Run task it also bounds how long the run waits for this dispatch',
 			'--json': ALWAYS_JSON_DESC,
 			'--shell':
-				"Run <message> as a shell command in the chat (command mode, the composer's `!`) instead of sending it to the agent. It runs now in the agent's working directory, even mid-turn; the agent never sees it. Returns a runId for `shell read`. Takes --tab, --background and --focus only.",
+				"Run <message> as a shell command in the chat (command mode, the composer's `!`) instead of sending it to the agent. It runs now in the agent's working directory, even mid-turn; the agent never sees it. Returns a runId for `shell read`. Takes --tab, --run-id, --background and --focus only.",
+			'--run-id <id>':
+				'With --shell: the id the run takes (default: a new one). A failure prints it too: retry with it, and a command that did start is answered, never run a second time.',
 		},
 		dispatch,
 	],
@@ -1228,6 +1231,66 @@ registerGroup(
 	{ json: 'Output where the window landed as JSON' }
 );
 
+// Agent modals: a report or a form an agent builds, in a frame Maestro owns
+const modalContentOpts: OptionMap = {
+	'--body <json>': 'The content, as a JSON array of blocks',
+	'--body-file <path>': 'Read the blocks from a file',
+	'--markdown <text>': 'The content, as Markdown',
+	'--markdown-file <path>': 'Read the Markdown from a file',
+	'--html-file <path>': 'The content, as an HTML page (sandboxed, no network, themed style kit)',
+	'--data <json>': 'JSON the HTML page reads as maestro.data',
+	'--data-file <path>': 'Read that JSON from a file',
+	'--size <size>': 'sm, md, lg, xl, or full (default: md)',
+	'+--action <id:label[:tone]>':
+		'A footer button: its id is the action you get back. Tone: primary, neutral, danger (repeatable, at most 5)',
+};
+registerGroup(
+	program,
+	'modal',
+	'Show the user a report or a form you built, and get the answer back (style guide: maestro-cli prompts get _agent-modals)',
+	{
+		'open [id]': [
+			'Open a modal. The answer comes back on stdout with --wait, else as a message in your tab',
+			{
+				'!--title <title>': 'The title, in the frame Maestro draws',
+				...modalContentOpts,
+				...agentOpt(
+					'The agent it is from, for a call made outside an agent (an agent is always itself)'
+				),
+				'--wait': 'Wait for the answer and print it (exit 1 when dismissed, 5 on timeout)',
+				'--timeout <seconds>':
+					'With --wait: how long to wait. The modal stays open after it (default: no limit)',
+				...focusOpts(
+					'Announce it and let the user open it when ready, instead of coming up',
+					"Bring it up by itself, once nothing else has the user's attention (default)"
+				),
+			},
+			modalCmd.modalOpen,
+		],
+		'update <id>': [
+			'Change an open modal in place. What the user has entered stays',
+			{ '--title <title>': 'A new title', ...modalContentOpts },
+			modalCmd.modalUpdate,
+		],
+		'close <id>': ['Take a modal down without an answer', modalCmd.modalClose],
+		list: ['List the open modals', modalCmd.modalList],
+		'result <id>': [
+			'Read how a modal ended, or that it is still open (kept for an hour)',
+			{
+				'--wait': 'Wait for the answer first',
+				'--timeout <seconds>': 'With --wait: how long to wait (default: no limit)',
+			},
+			modalCmd.modalResult,
+		],
+		'inspect <id>': [
+			'Save a PNG of a modal as the user sees it, and print what its page logged',
+			{ '!-o, --output <path>': 'Where to save the PNG' },
+			modalCmd.modalInspect,
+		],
+	},
+	{ json: true }
+);
+
 // Session, timeline, and journey commands
 registerGroup(
 	program,
@@ -1405,6 +1468,25 @@ registerGroup(
 			},
 			groupChatCmd.groupChatWorkflow,
 		],
+		'stage <chat> [stage]': [
+			"Show a workflow's stages in full (or one: its number, ID, or name), or change a stage that has not started",
+			{
+				'--name <text>': 'Rename the stage',
+				'+--agent <name>': 'Give the stage to this participant (repeatable; replaces its agents)',
+				'--mode <mode>': 'How several agents work: serial or parallel',
+				'--instruction <text>': 'What the agents do in the stage',
+				'--instruction-file <path>': 'Read the instruction from a file',
+				'--expects <text>': 'What the stage hands to the next one (empty clears it)',
+				'--auto-run <agent>':
+					"Start this participant's Auto Run in the stage (replaces its agents)",
+				'--auto-run-file <file>': 'With --auto-run: the document to run',
+				'--add': 'Add a stage with the fields above (at the end, or --at)',
+				'--at <number>': 'With --add: the place of the new stage in the plan',
+				'--move <number>': 'Move the stage to this place in the plan',
+				'--remove': 'Remove the stage',
+			},
+			groupChatCmd.groupChatStage,
+		],
 		'add <chat> <agent>': [
 			'Add an agent (ID, ID prefix, or name) to a group chat without an @mention; linked by ID',
 			groupChatCmd.groupChatAdd,
@@ -1539,7 +1621,7 @@ registerSubcommands(
 				'--note <text>': 'Note added under the pick, as typed in the pick card',
 				'-a, --agent <id>': 'Agent that owns the tab (defaults to active)',
 				'--ai-tab <tab-id>':
-					"AI tab the pick goes to (exact or unique prefix; default: the agent's active AI tab)",
+					"AI tab the pick goes to (exact or unique prefix, or new to open one; default: the agent's active AI tab)",
 				...focusOpts(
 					'Add it without switching the view to the AI tab',
 					'Switch to the AI tab the pick lands in (default)'
@@ -5848,7 +5930,7 @@ registerSubcommands(
 			(file, dql, options) => dataviewCmdMod.dataviewEval(file, dql, options),
 		],
 		tasks: [
-			"List the tasks in an agent's vault, filtered as in the Tasks modal",
+			"List the tasks in an agent's vault, filtered as in the Tasks modal (Opt+Cmd+X)",
 			{
 				'--agent <id>':
 					'Agent whose vault to read (default: the agent whose folder holds the current directory)',
@@ -6778,8 +6860,8 @@ const statsCommands: SubcommandMap = {
 		{ json: 'Output the full Cue statistics object as JSON' },
 	],
 	'stats-plan-usage': [
-		'Show the last sampled plan usage per Anthropic (Claude) and OpenAI (Codex) account',
-		{ '--provider <provider>': 'Only one provider: claude or codex' },
+		'Show the last sampled plan usage per Anthropic (Claude), OpenAI (Codex), and Antigravity account',
+		{ '--provider <provider>': 'Only one provider: claude, codex, or antigravity' },
 		statsCmd.statsPlanUsage,
 		{ json: 'Output the accounts as JSON' },
 	],

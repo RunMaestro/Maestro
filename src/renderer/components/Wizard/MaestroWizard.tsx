@@ -16,7 +16,6 @@ import {
 } from './WizardContext';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useResizableModal } from '../../hooks/ui/useResizableModal';
-import { useEventListener } from '../../hooks/utils/useEventListener';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { WizardExitConfirmModal } from './shared/WizardExitConfirmModal';
 import { ScreenReaderAnnouncement } from './ScreenReaderAnnouncement';
@@ -278,6 +277,7 @@ export function MaestroWizard({
 	// Register with layer stack for Escape handling
 	useModalLayer(MODAL_PRIORITIES.WIZARD, 'Setup Wizard', handleCloseRequest, {
 		enabled: state.isOpen && !showExitConfirm,
+		containerRef: modalRef,
 	});
 
 	// Capture-phase handler for global shortcuts that should work anywhere in the modal
@@ -324,37 +324,6 @@ export function MaestroWizard({
 		modal.addEventListener('keydown', handleBubbleKeyDown, false);
 		return () => modal.removeEventListener('keydown', handleBubbleKeyDown, false);
 	}, [state.isOpen]);
-
-	// Focus trap - keep Tab navigation within the modal (capture phase)
-	useEventListener(
-		'keydown',
-		(event) => {
-			const e = event as KeyboardEvent;
-			const modal = modalRef.current;
-			if (!modal || e.key !== 'Tab') return;
-
-			const focusableArray = Array.from(
-				modal.querySelectorAll(FOCUSABLE_SELECTOR)
-			) as HTMLElement[];
-			if (focusableArray.length === 0) return;
-
-			const firstElement = focusableArray[0];
-			const lastElement = focusableArray[focusableArray.length - 1];
-			const activeElement = document.activeElement;
-			const focusIsInModal = modal.contains(activeElement);
-
-			if (e.shiftKey) {
-				if (!focusIsInModal || activeElement === firstElement) {
-					e.preventDefault();
-					lastElement.focus();
-				}
-			} else if (!focusIsInModal || activeElement === lastElement) {
-				e.preventDefault();
-				firstElement.focus();
-			}
-		},
-		{ target: document, enabled: state.isOpen && !showExitConfirm, capture: true }
-	);
 
 	// Focus the modal when it opens to ensure focus is trapped
 	useEffect(() => {

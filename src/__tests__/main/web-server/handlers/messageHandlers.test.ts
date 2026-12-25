@@ -4124,7 +4124,19 @@ describe('WebSocketMessageHandler', () => {
 						requestId: 'req-w1',
 					});
 				});
-				expect(callbacks.groupChatWorkflow).toHaveBeenCalledWith('chat-1', 'approve');
+				expect(callbacks.groupChatWorkflow).toHaveBeenCalledWith('chat-1', 'approve', undefined);
+			});
+
+			it('passes a stage edit through', async () => {
+				const edit = { op: 'remove', stageId: 'a' };
+				await sendAndAwaitReply({
+					type: 'group_chat_workflow',
+					chatId: 'chat-1',
+					action: 'edit-stage',
+					edit,
+					requestId: 'req-w4',
+				});
+				expect(callbacks.groupChatWorkflow).toHaveBeenCalledWith('chat-1', 'edit-stage', edit);
 			});
 
 			it('answers a refusal as a result with its reason', async () => {
@@ -5088,7 +5100,7 @@ describe('WebSocketMessageHandler', () => {
 			});
 		});
 
-		it('forwards the hosted-turn mark after the agent-text slot, filling the empty slots', async () => {
+		it('forwards the hosted-turn mark in the last slot, filling the empty slots', async () => {
 			handler.handleMessage(client, {
 				type: 'enqueue_command',
 				sessionId: 'session-1',
@@ -5108,6 +5120,7 @@ describe('WebSocketMessageHandler', () => {
 					undefined,
 					true,
 					false,
+					undefined,
 					undefined,
 					undefined,
 					undefined,
@@ -5149,6 +5162,26 @@ describe('WebSocketMessageHandler', () => {
 					{ agentContext: 'Replies:\nBackend: the cache is fine.' }
 				);
 			});
+		});
+
+		it('forwards the computer a message was sent from, and drops one that is not a hostname', async () => {
+			const send = (command: string, originHost: unknown) =>
+				handler.handleMessage(client, {
+					type: 'enqueue_command',
+					sessionId: 'session-1',
+					command,
+					inputMode: 'ai',
+					tabId: 'tab-1',
+					background: true,
+					originHost,
+				});
+			send('Mine', ' laptop.local ');
+			send('Other', 'bad\u0007host');
+
+			await vi.waitFor(() => expect(callbacks.enqueueCommand).toHaveBeenCalledTimes(2));
+			const [named, unnamed] = vi.mocked(callbacks.enqueueCommand).mock.calls;
+			expect(named[14]).toBe('laptop.local');
+			expect(unnamed[14]).toBeUndefined();
 		});
 
 		// Parity R19: the resend of a message this tab already answered (the client lost track of
@@ -5436,15 +5469,24 @@ describe('WebSocketMessageHandler', () => {
 		);
 
 		it('names what it does beyond the base protocol, as the headless host does (M16)', async () => {
-			handler.handleMessage(client, { type: 'host_capabilities', requestId: 'r1' });
-			await vi.waitFor(() =>
-				expect(lastSend()).toMatchObject({
-					type: 'host_capabilities_result',
-					requestId: 'r1',
-					success: true,
-					capabilities: ['turn-agent-text', 'import-held', 'scoped-tab-reopen', 'auto-drive-mark'],
-				})
-			);
+			const response = await sendAndAwaitReply({ type: 'host_capabilities', requestId: 'r1' });
+			expect(response).toMatchObject({
+				type: 'host_capabilities_result',
+				requestId: 'r1',
+				success: true,
+				capabilities: [
+					'turn-agent-text',
+					'import-held',
+					'import-durable',
+					'scoped-tab-reopen',
+					'auto-drive-mark',
+					'agent-run',
+					'agent-run-images',
+					'shell-command',
+					'message-pins',
+					'agent-run-settings',
+				],
+			});
 		});
 
 		it('forwards sessionId/command/tab/background to the callback and replies with queue info', async () => {

@@ -9,6 +9,7 @@
 // line format live in `src/shared/timeline.ts`.
 
 import { readLiveSessions, getTimelinePaths, resolveAgentId } from '../services/storage';
+import { liftedPeerTarget, withPeerAgent } from '../services/peer-resolver';
 import { formatError, formatWarning } from '../output/formatter';
 import { isEncoreEnabled, requireEncore } from '../utils/encore-gate';
 import { compileGrep } from '../../shared/computer-history/reader';
@@ -30,7 +31,7 @@ import {
 	timelineFollowUps,
 	type TimelineSource,
 } from '../../shared/timeline';
-import type { SessionInfo } from '../../shared/types';
+import type { HistoryEntry, SessionInfo } from '../../shared/types';
 
 export interface TimelineOptions {
 	agent?: string;
@@ -137,6 +138,30 @@ function toTimelineAgent(session: SessionInfo): TimelineAgent {
 	return { id: session.id, cwd: session.cwd, gitCwd: isSsh ? undefined : session.cwd };
 }
 
+/**
+ * A hosted agent's History from its host, which records its turns: this machine holds only the ones
+ * from before it moved. Undefined for an agent that runs from here. A host that cannot be read is a
+ * note, so the rest of the timeline still prints.
+ */
+async function readHostHistory(
+	hosted: SessionInfo | undefined,
+	notes: string[]
+): Promise<HistoryEntry[] | undefined> {
+	const target = liftedPeerTarget(hosted);
+	if (!target) return undefined;
+	try {
+		return await withPeerAgent(target, async ({ client, agent }) => {
+			const listed = await client.history.list(agent.id);
+			if (!listed.ok) throw new Error(listed.error.message);
+			return listed.value;
+		});
+	} catch (error) {
+		const reason = error instanceof Error ? error.message : String(error);
+		notes.push(`history: the agent's host "${target.peer}" could not be read (${reason})`);
+		return undefined;
+	}
+}
+
 export async function timeline(options: TimelineOptions): Promise<void> {
 	try {
 		const now = Date.now();
@@ -158,6 +183,11 @@ export async function timeline(options: TimelineOptions): Promise<void> {
 		}
 		const agents = agentId ? sessions.filter((s) => s.id === agentId) : sessions;
 
+		const hostNotes: string[] = [];
+		const hostEntries =
+			agentId && sources.includes('history')
+				? await readHostHistory(agents[0], hostNotes)
+				: undefined;
 		const { events, notes } = await readTimeline({
 			paths: getTimelinePaths(),
 			agents: agents.map(toTimelineAgent),
@@ -168,8 +198,10 @@ export async function timeline(options: TimelineOptions): Promise<void> {
 			perSourceTail,
 			tail,
 			computerHistory: sources.includes('computer'),
+			...(agentId && hostEntries ? { hostHistory: new Map([[agentId, hostEntries]]) } : {}),
 			now,
 		});
+		notes.push(...hostNotes);
 		if (agentId && sources.includes('git') && agents[0]?.sessionSshRemoteConfig?.enabled) {
 			notes.push('git: skipped, the agent works on an SSH remote');
 		}
@@ -258,11 +290,28 @@ export async function timelineShow(ref: string, options: TimelineShowOptions): P
 		const agentId = resolveTimelineAgentId(options, sessions);
 		const agentIds = agentId ? [agentId] : sessions.map((s) => s.id);
 		const found = await findHistoryEntries(getTimelinePaths(), agentIds, prefix);
+		const hostNotes: string[] = [];
+		if (options.agent && found.length === 0) {
+			const [agentId] = agentIds;
+			const entries =
+				(await readHostHistory(
+					sessions.find((session) => session.id === agentId),
+					hostNotes
+				)) ?? [];
+			found.push(
+				...entries
+					.filter((entry) => entry.id.startsWith(prefix))
+					.map((entry) => ({ agentId, entry }))
+			);
+		}
 		const names = new Map(sessions.map((s) => [s.id, s.name]));
 
 		if (found.length === 0) {
-			const hint = /^[0-9a-f]{7,40}$/i.test(prefix) ? ` If it is a commit: git show ${prefix}` : '';
-			throw new Error(`No history entry starts with ${prefix}.${hint}`);
+			const hint = [
+				/^[0-9a-f]{7,40}$/i.test(prefix) ? ` If it is a commit: git show ${prefix}` : '',
+				options.agent ? '' : ' For a hosted agent, name it with --agent.',
+			].join('');
+			throw new Error([`No history entry starts with ${prefix}.${hint}`, ...hostNotes].join(' '));
 		}
 		if (found.length > 1) {
 			const list = found

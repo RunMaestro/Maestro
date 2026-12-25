@@ -122,6 +122,7 @@ import { groomContext, GroomingAgentError } from '../../utils/context-groomer';
 import { createSshRemoteStoreAdapter } from '../../utils/ssh-remote-resolver';
 import { getSessionsStore, getSettingsStore, getAgentConfigsStore } from '../../stores';
 import { generateUUID as uuidv4 } from '../../../shared/uuid';
+import { hostedTurnRunner } from '../../utils/hosted-launch-guard';
 import { captureException } from '../../utils/sentry';
 import { cheapTurnSettings } from '../../../shared/modelTiers';
 import type { AgentErrorType, ToolType } from '../../../shared/types';
@@ -471,18 +472,22 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 		)
 	);
 
-	// A chat's staged workflow run: read it, approve its plan, or cancel it. The bridge's
+	// A chat's staged workflow run: read it, approve its plan, cancel it, or edit a stage. The bridge's
 	// `group_chat_workflow` message (maestro-cli group-chat workflow) calls the same function.
 	ipcMain.handle(
 		'groupChat:workflowAction',
 		withIpcErrorLogging(
 			handlerOpts('workflowAction'),
-			async (id: string, action: unknown): Promise<GroupChatWorkflowActionResult> => {
+			async (
+				id: string,
+				action: unknown,
+				edit?: unknown
+			): Promise<GroupChatWorkflowActionResult> => {
 				if (!isGroupChatWorkflowAction(action)) {
 					throw new Error(`Unknown workflow action: ${String(action)}`);
 				}
 				await waitForPromptsReady();
-				return runDesktopGroupChatWorkflowAction(id, action);
+				return runDesktopGroupChatWorkflowAction(id, action, edit);
 			}
 		)
 	);
@@ -1164,8 +1169,14 @@ Respond with ONLY the summary text, no additional commentary.`;
 
 				// Use the shared groomContext utility to get the summary
 				// This spawns a batch process, collects the response, and handles cleanup
-				let summaryResponse = assigned.handled ? (assigned.summary ?? '') : '';
-				if (!assigned.handled) {
+				let summaryResponse = assigned.handled
+					? (assigned.summary ?? '')
+					: 'No summary available - starting fresh session.';
+				// A hosted participant's session is on its host. The summary seeds nothing yet, so the
+				// reset goes on without one instead of resuming that session over SSH from here.
+				const sourceAgentId = findParticipantSourceSession(participant)?.id;
+				const runsOnHost = !!sourceAgentId && !!hostedTurnRunner(sourceAgentId);
+				if (!assigned.handled && !runsOnHost) {
 					try {
 						const result = await groomContext(
 							{
@@ -1215,7 +1226,6 @@ Respond with ONLY the summary text, no additional commentary.`;
 							void captureException(error);
 						}
 						logger.warn(`Summary generation failed for ${participantName}: ${error}`, LOG_CONTEXT);
-						summaryResponse = 'No summary available - starting fresh session.';
 					}
 				}
 

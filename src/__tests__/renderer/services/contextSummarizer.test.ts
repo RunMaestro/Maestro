@@ -281,6 +281,8 @@ Continue with implementation.`);
 					// here so a future refactor cannot silently drop the flag and put
 					// summaries back on the agent's full model.
 					cheapTurn: true,
+					// A hosted agent's summary runs on its host.
+					ownerAgentId: 'session-123',
 				}
 			);
 		});

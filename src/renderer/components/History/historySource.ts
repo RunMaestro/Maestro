@@ -4,7 +4,7 @@
  * the paging the same way for both; only this object differs.
  *
  * Both sources delete and validate an entry: a local agent's in the desktop's History, a mirrored
- * agent's on its host. The panel draws no delete or validate control for a source without a
+ * agent's on its host and in what this machine recorded before the move. The panel draws no delete or validate control for a source without a
  * handler.
  */
 

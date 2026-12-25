@@ -78,7 +78,7 @@ export function StorageLocationSection({ theme, isOpen }: SettingsSectionProps) 
 						className="flex items-center gap-2 px-3 py-1.5 rounded text-xs font-medium transition-colors disabled:opacity-50"
 						style={{
 							backgroundColor: theme.colors.accent,
-							color: theme.colors.bgMain,
+							color: theme.colors.accentForeground,
 						}}
 					>
 						<Folder className="w-3 h-3" />

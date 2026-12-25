@@ -25,6 +25,16 @@ export interface SimpleResult {
 	[key: string]: unknown;
 }
 
+/** The desktop's answer when its window did not reply (`sessionCrudCallbacks.ts`). */
+export const DESKTOP_NO_ANSWER = 'Renderer did not respond in time';
+
+/**
+ * How long the desktop window may take to accept a write that carries a deadline. Shorter than the
+ * 5 s the desktop waits for it, so a write it answered {@link DESKTOP_NO_ANSWER} for is never
+ * accepted later.
+ */
+export const DESKTOP_WINDOW_DEADLINE_MS = 4000;
+
 /**
  * Send one command to the desktop and return the typed result. Pass `timeoutMs`
  * when the desktop may legitimately take longer than the client's default reply

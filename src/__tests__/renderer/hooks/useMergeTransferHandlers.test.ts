@@ -459,6 +459,46 @@ describe('useMergeTransferHandlers', () => {
 	// ----------------------------------------------------------------
 
 	describe('handleSendToAgent', () => {
+		// The conversation goes over verbatim, so no caller's options may make the
+		// notice say it was cleaned.
+		it('sends the conversation verbatim and never calls it cleaned', async () => {
+			const base = createMockSession();
+			const sourceSession = createMockSession({
+				aiTabs: [
+					{
+						...base.aiTabs[0],
+						logs: [
+							{ id: 'l-1', timestamp: 1, source: 'user', text: 'RAW_QUESTION' },
+							{ id: 'l-2', timestamp: 2, source: 'user', text: 'RAW_QUESTION' },
+						],
+					},
+				],
+			});
+			useSessionStore.setState({
+				sessions: [sourceSession, createMockSession({ id: 'target-session', toolType: 'codex' })],
+				activeSessionId: sourceSession.id,
+			});
+			const { result } = renderHook(() => useMergeTransferHandlers(createMockDeps()));
+
+			let sent: { success: boolean; newTabId?: string } | undefined;
+			await act(async () => {
+				sent = await result.current.handleSendToAgent('target-session', {
+					groomContext: true,
+					targetSessionId: 'target-session',
+				} as any);
+			});
+
+			expect(sent?.success).toBe(true);
+			const newTab = useSessionStore
+				.getState()
+				.sessions.find((s) => s.id === 'target-session')!
+				.aiTabs.find((tab) => tab.id === sent!.newTabId)!;
+			const [notice, message] = newTab.logs;
+			expect(message.text.split('RAW_QUESTION')).toHaveLength(3);
+			expect(notice.text).toMatch(/^Context transferred from /);
+			expect(notice.text).not.toMatch(/clean/i);
+		});
+
 		it('returns error when target session is not found', async () => {
 			const deps = createMockDeps();
 			const { result } = renderHook(() => useMergeTransferHandlers(deps));
@@ -1732,7 +1772,7 @@ describe('mergeTabContext / transferTabContext', () => {
 				'source-agent',
 				'tab-2',
 				'target-agent',
-				{ groomContext: false, targetSessionId: 'target-agent' },
+				{ targetSessionId: 'target-agent' },
 				{ background: true }
 			);
 		});

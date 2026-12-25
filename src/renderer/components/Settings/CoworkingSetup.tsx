@@ -346,7 +346,7 @@ export function CoworkingSetup({ theme }: CoworkingSetupProps) {
 											className="text-xs px-2.5 py-1 rounded transition-colors disabled:opacity-40"
 											style={{
 												backgroundColor: theme.colors.accent,
-												color: theme.colors.bgMain,
+												color: theme.colors.accentForeground,
 											}}
 										>
 											{isBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : 'Install'}
@@ -412,7 +412,7 @@ export function CoworkingSetup({ theme }: CoworkingSetupProps) {
 																confirmPolicy === opt.value ? theme.colors.accent : 'transparent',
 															color:
 																confirmPolicy === opt.value
-																	? theme.colors.bgMain
+																	? theme.colors.accentForeground
 																	: theme.colors.textDim,
 														}}
 														role="radio"

@@ -51,7 +51,7 @@ History is the only place a tab's name survives once it leaves the closed-tab st
 
 Tab hits and message hits share the facet rail and the time window. **Who said it** says nothing about a tab name, so it neither counts nor hides tab hits. A tab passes the time window when its activity span (first to last message) overlaps the window.
 
-To keep many tab hits from burying the messages, the results have three scopes (chips: All, Messages, Tabs; Tab and Shift+Tab cycle them). In All, the tab hits are capped at three above the messages, with a "Show all N tabs" row that switches to Tabs. The preview of a tab shows its first two and last two turns with a gap row between, which expands in place when the tab's messages are in memory; a History tab shows History synopses, and its gap only counts.
+To keep many tab hits from burying the messages, the results have three scopes (chips: All, Messages, Tabs; Cmd+Shift+[ and Cmd+Shift+] cycle them). In All, the tab hits are capped at three above the messages, with a "Show all N tabs" row that switches to Tabs. The preview of a tab shows its first two and last two turns with a gap row between, which expands in place when the tab's messages are in memory; a History tab shows History synopses, and its gap only counts.
 
 ### D7. Time window, not When buckets
 

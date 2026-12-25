@@ -249,11 +249,41 @@ describe('deliverDiffReview', () => {
 		});
 
 		expect(result.ok).toBe(true);
+		// No tab named: the review opened one of its own.
+		expect(target().aiTabs).toHaveLength(2);
+		expect(target().executionQueue[0].tabId).toBe(result.ok && result.tabId);
+		expect(target().executionQueue[0].tabId).not.toBe('tab-a');
 		expect(target().executionQueue[0].text).toContain('Rename.');
 		expect(target().executionQueue[0].text).not.toContain('Old thought.');
 		expect(useDiffReviewStore.getState().commentsByKey['/repo'].map((c) => c.id)).toEqual([
 			'stale',
 		]);
+	});
+
+	it('goes to the tab the reviewer chose, and keeps the comments when that tab is gone', async () => {
+		const send = (targetTab: string) =>
+			deliverDiffReview({
+				sessionId: 'agent-1',
+				key: '/repo',
+				cwd: target().cwd,
+				files,
+				mode: 'send',
+				targetTab,
+			});
+		useDiffReviewStore.getState().addComment('/repo', {
+			...base,
+			id: 'c',
+			changeKeys: ['I2'],
+			lineContents: ['const fresh = 3;'],
+			body: 'Rename.',
+		});
+
+		expect(await send('closed')).toMatchObject({ ok: false });
+		expect(useDiffReviewStore.getState().commentsByKey['/repo']).toHaveLength(1);
+		expect(target().executionQueue).toHaveLength(0);
+
+		expect(await send('tab-a')).toMatchObject({ ok: true, tabId: 'tab-a' });
+		expect(target().aiTabs).toHaveLength(1);
 	});
 
 	it("names the reviewed repo when it is not the agent's working directory", async () => {

@@ -251,6 +251,8 @@ export function createAppApi() {
 		},
 		/** When the app started (ms since epoch). Format with `describeAppUptime()`. */
 		getStartedAt: (): Promise<number> => ipcRenderer.invoke('app:getStartedAt'),
+		/** This computer's hostname, raw. Show it with `displayHostName()`. */
+		getHostName: (): Promise<string> => ipcRenderer.invoke('app:getHostName'),
 		/**
 		 * Tell the main process the renderer is saving sessions before confirming quit.
 		 * Re-arms the safety timeout to a longer save deadline so slow writes can finish

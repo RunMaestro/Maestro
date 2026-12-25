@@ -31,6 +31,7 @@ import { ThroughputGaugeHost } from './ThroughputGauge';
 import { PermissionPrompt } from './PermissionPrompt';
 import { HarnessInteractionPrompt } from './HarnessInteractionPrompt';
 import { StatsIndexingHost } from './StatsIndexing/StatsIndexingHost';
+import { AgentModalHost } from './AgentModal/AgentModalHost';
 import { CurtainsHost } from './Curtains/CurtainsHost';
 import { useHostedAgentSettingsStore } from '../stores/hostedAgentSettingsStore';
 import { useZoomViewerStore } from './ZoomViewer/zoomViewerStore';
@@ -291,7 +292,6 @@ export function AppShell({
 	const showTitleBar = shouldShowAppTitleStrip({
 		isMobileLandscape,
 		useNativeTitleBar,
-		isMdDownViewport,
 	});
 
 	return (
@@ -313,6 +313,9 @@ export function AppShell({
 					fontFamily: 'var(--maestro-font-interface, ui-monospace, Menlo, monospace)',
 					fontSize: 'var(--maestro-size-interface, 14px)',
 					'--keyboard-offset': `${keyboardShellOffset}px`,
+					// The side drawers are fixed to the window, outside this padding.
+					// In rem like the strip's own `h-10`, so they meet at any font size.
+					'--title-strip-height': showTitleBar ? '2.5rem' : '0px',
 				} as React.CSSProperties
 			}
 			// Panel-opening edge swipes. Empty unless a panel may open.
@@ -597,6 +600,10 @@ export function AppShell({
 			    A version upgrade re-reads all session history once; this shows it
 			    as a modal, then a corner card, instead of a silent stall. */}
 			<StatsIndexingHost theme={theme} />
+			{/* --- AGENT MODALS ---
+			    Reports and forms agents open with maestro-cli modal, in one frame
+			    Maestro draws around all of them. Renders nothing while none is open. */}
+			<AgentModalHost theme={theme} />
 			{/* --- CURTAINS ---
 			    The theatre curtain over the whole window (Cmd+K "Curtains", its
 			    hotkey, or maestro-cli curtains). Renders nothing while open. */}

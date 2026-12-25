@@ -95,7 +95,7 @@ function PipelineEmptyStateInner({
 							className="flex items-center gap-2 px-4 py-2 rounded text-sm font-medium"
 							style={{
 								backgroundColor: theme.colors.accent,
-								color: theme.colors.bgMain,
+								color: theme.colors.accentForeground,
 								cursor: 'pointer',
 								transition: 'opacity 0.15s',
 							}}

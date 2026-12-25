@@ -974,7 +974,7 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 								className="flex items-center gap-1 px-2 py-1 rounded-full text-2xs font-semibold whitespace-nowrap"
 								style={{
 									backgroundColor: theme.colors.accent,
-									color: theme.colors.bgMain,
+									color: theme.colors.accentForeground,
 									border: `1px solid ${theme.colors.accent}`,
 								}}
 								title="An Auto Run is already active for this agent"

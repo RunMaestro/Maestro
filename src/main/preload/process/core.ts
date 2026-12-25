@@ -55,6 +55,8 @@ export interface RunCommandConfig {
 	cwd: string;
 	shell?: string;
 	sessionSshRemoteConfig?: SessionSshRemoteConfig;
+	/** The run's card id: main adds the variables another computer sent for that run, if any. */
+	runId?: string;
 }
 
 /**
@@ -271,8 +273,14 @@ export function createProcessCoreApi() {
 				remoteId: string | null;
 				workingDirOverride?: string;
 			};
-		}): Promise<{ pid: number; success: boolean; attached?: boolean; error?: string }> =>
-			ipcRenderer.invoke('process:spawnTerminalTab', config),
+		}): Promise<{
+			pid: number;
+			success: boolean;
+			attached?: boolean;
+			error?: string;
+			/** The computer the shell is on, by name. */
+			computer?: string;
+		}> => ipcRenderer.invoke('process:spawnTerminalTab', config),
 
 		/**
 		 * Write data to a process stdin
@@ -375,9 +383,11 @@ export function createProcessCoreApi() {
 		/**
 		 * Subscribe to process exit events.
 		 * `signal` is present only when the process was killed by a signal.
+		 * `neverStarted` is true only for an SSH terminal whose remote shell never started.
 		 */
-		onExit: (callback: (sessionId: string, code: number, signal?: number) => void): (() => void) =>
-			subscribeIpc('process:exit', callback),
+		onExit: (
+			callback: (sessionId: string, code: number, signal?: number, neverStarted?: boolean) => void
+		): (() => void) => subscribeIpc('process:exit', callback),
 
 		/**
 		 * Subscribe to Claude Code permission-relay requests (standard mode).

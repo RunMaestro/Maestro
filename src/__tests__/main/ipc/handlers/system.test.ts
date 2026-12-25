@@ -252,6 +252,7 @@ describe('system IPC handlers', () => {
 				'power:removeReason',
 				// Clipboard handlers
 				'app:getStartedAt',
+				'app:getHostName',
 				'clipboard:writeText',
 				'clipboard:writeImage',
 				'clipboard:readImage',

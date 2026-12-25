@@ -11,8 +11,7 @@ import type { CompletedContribution } from '../../../../shared/symphony-types';
 import {
 	LOG_CONTEXT,
 	handlerOpts,
-	readState,
-	writeState,
+	updateState,
 	broadcastSymphonyUpdate,
 	getSymphonyDir,
 	checkGhAuthentication,
@@ -176,13 +175,14 @@ export function registerContributionFinishHandlers({
 
 				// Also update the active contribution in state with PR info
 				// This is critical for checkPRStatuses to find the PR
-				const state = await readState(app);
-				const activeContrib = state.active.find((c) => c.id === contributionId);
-				if (activeContrib) {
-					activeContrib.draftPrNumber = prResult.prNumber;
-					activeContrib.draftPrUrl = prResult.prUrl;
-					await writeState(app, state);
-				}
+				await updateState(app, (state) => {
+					const activeContrib = state.active.find((c) => c.id === contributionId);
+					if (activeContrib) {
+						activeContrib.draftPrNumber = prResult.prNumber;
+						activeContrib.draftPrUrl = prResult.prUrl;
+					}
+					return { changed: !!activeContrib, result: undefined };
+				});
 
 				// Broadcast PR creation event
 				safeSend('symphony:prCreated', {
@@ -311,18 +311,6 @@ export function registerContributionFinishHandlers({
 					return { error: 'Invalid PR number' };
 				}
 
-				const state = await readState(app);
-
-				// Check if this PR is already credited
-				const existingContribution = state.history.find(
-					(c) => c.repoSlug === repoSlug && c.prNumber === prNumber
-				);
-				if (existingContribution) {
-					return {
-						error: `PR #${prNumber} is already credited (contribution: ${existingContribution.id})`,
-					};
-				}
-
 				const now = new Date().toISOString();
 				const contributionId = `manual_${issueNumber}_${Date.now()}`;
 
@@ -348,9 +336,20 @@ export function registerContributionFinishHandlers({
 					mergedAt: mergedAt,
 				};
 
-				recordCompletedContributionStats(state, completed);
-
-				await writeState(app, state);
+				const creditedAs = await updateState(app, (state) => {
+					// Check if this PR is already credited
+					const existing = state.history.find(
+						(c) => c.repoSlug === repoSlug && c.prNumber === prNumber
+					);
+					if (existing) return { changed: false, result: existing.id };
+					recordCompletedContributionStats(state, completed);
+					return { changed: true, result: null };
+				});
+				if (creditedAs !== null) {
+					return {
+						error: `PR #${prNumber} is already credited (contribution: ${creditedAs})`,
+					};
+				}
 
 				logger.info('Manual contribution credited', LOG_CONTEXT, {
 					contributionId,

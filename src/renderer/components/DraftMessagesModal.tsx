@@ -352,7 +352,7 @@ export function DraftMessagesModal({ theme, onClose }: DraftMessagesModalProps) 
 					onClick={() => requestAction('send', visibleSelected)}
 					disabled={visibleSelected.length === 0}
 					className="px-3 py-1.5 rounded-md text-sm font-semibold flex items-center gap-1.5 disabled:opacity-40"
-					style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+					style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
 				>
 					<Send className="w-3.5 h-3.5" />
 					Send {visibleSelected.length > 0 ? visibleSelected.length : ''}
@@ -626,7 +626,10 @@ function DraftRow({
 							<button
 								onClick={onSaveEdit}
 								className="px-2.5 py-1 rounded font-semibold"
-								style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+								style={{
+									backgroundColor: theme.colors.accent,
+									color: theme.colors.accentForeground,
+								}}
 							>
 								Save ({'⌘'}
 								{'↵'})

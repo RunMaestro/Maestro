@@ -286,6 +286,36 @@ describe('toolPresentation', () => {
 		expect(turn.failedCount).toBe(1);
 	});
 
+	it('reads each finished step of a turn once, and a changed step again', () => {
+		const reads: string[] = [];
+		const step = (id: string, status: 'running' | 'completed'): LogEntry => ({
+			id,
+			timestamp: 1000,
+			source: 'tool',
+			text: 'edit',
+			metadata: {
+				toolState: {
+					status,
+					get input() {
+						reads.push(id);
+						return { path: `/p/${id}.ts`, old_string: 'a', new_string: 'b' };
+					},
+				},
+			},
+		});
+		const first = step('one', 'completed');
+		summarizeTurnActivity([first]);
+		reads.length = 0;
+
+		const running = summarizeTurnActivity([first, step('two', 'running')]);
+		expect(running.runningLabel).toBe('Editing /p/two.ts');
+		const done = summarizeTurnActivity([first, step('two', 'completed')]);
+
+		expect(reads).not.toContain('one');
+		expect(done.hasRunning).toBe(false);
+		expect(done.label).toContain('Edited 2 files');
+	});
+
 	it('splits headerless multi-file unified diffs by hunk counts without dropping ---/+++ lines inside hunks', () => {
 		const multiFileUnified = [
 			'--- a/first.md',

@@ -43,6 +43,7 @@ import {
 	evaluateStall,
 } from '../../../../shared/autorunStall';
 import { createProgressPoll } from './batchProgressPoll';
+import { guardAutoRun, type AutoRunGuardDeps, type AutoRunLaunch } from './guardedAutoRun';
 import { claimFlushState, type AutoRunFlushStateRefs } from './batchFlushState';
 import { createAutoRunProgrammeLedger } from '../../../../shared/autoRunProgramme';
 import { firstMarkdownHeading, listUncheckedTaskTexts } from '../../../../shared/markdownTaskScan';
@@ -129,6 +130,7 @@ export interface UseBatchRunnerDeps {
 	onComplete?: (info: BatchCompleteInfo) => void;
 	onPRResult?: (info: PRResultInfo) => void;
 	onProcessQueueAfterCompletion?: (sessionId: string) => void;
+	endFailedRun: AutoRunGuardDeps['endFailedRun'];
 }
 
 export interface UseBatchRunnerReturn {
@@ -170,6 +172,7 @@ export function useBatchRunner({
 	onComplete,
 	onPRResult,
 	onProcessQueueAfterCompletion,
+	endFailedRun,
 }: UseBatchRunnerDeps): UseBatchRunnerReturn {
 	const readDocAndCountTasks = documentProcessor.readDocAndCountTasks;
 
@@ -179,8 +182,13 @@ export function useBatchRunner({
 	 * in a worktree - the parent session owns the Auto Run documents (folderPath)
 	 * while the worktree agent (sessionId) executes the tasks.
 	 */
-	const startBatchRun = useCallback(
-		async (sessionId: string, config: BatchRunConfig, folderPath: string) => {
+	const runDocuments = useCallback(
+		async (
+			sessionId: string,
+			config: BatchRunConfig,
+			folderPath: string,
+			launch: AutoRunLaunch
+		) => {
 			// This agent already has an Auto Run going in ANOTHER Maestro client
 			// (see useAutoRunStateMirror). Launching a second loop here would put two
 			// clients spawning tasks into the same working tree. The launch controls
@@ -536,6 +544,7 @@ export function useBatchRunner({
 					lastActiveTimestamp: batchStartTime,
 				});
 				startPublished = true;
+				launch.published = true;
 			} finally {
 				if (!startPublished) {
 					try {
@@ -611,10 +620,21 @@ export function useBatchRunner({
 
 			// Watch .maestro/STATUS.json so playbook-reported progress (feature,
 			// phase, tests, summary) surfaces live in the Auto Run panel. Watching is
-			// optional: a failure here must never abort the run. Detached below next
-			// to power.removeReason (and on app quit as a backstop).
+			// optional: a failure here must never abort the run. Released when the run
+			// ends (and on app quit as a backstop).
 			const statusProjectPath = effectiveCwd;
 			let statusCleanup: (() => void) | null = null;
+			// Give back this run's claim on the STATUS.json watcher. The main-process
+			// watcher only closes once every subscriber has released it, so a sibling
+			// agent still running Auto Run on this project keeps its live panel.
+			launch.release = async () => {
+				statusCleanup?.();
+				try {
+					await window.maestro.autorun.unwatchStatus(statusProjectPath, sessionId);
+				} catch {
+					// Ignore cleanup errors.
+				}
+			};
 			try {
 				// sessionId is the subscription identity: two agents can run Auto Run
 				// on one project, and the watcher is released only when the last of
@@ -2054,30 +2074,8 @@ export function useBatchRunner({
 				}, 0);
 			}
 
-			// Clean up time tracking, error resolution, and stop request flag
-			// Clearing stopRequestedRefs here (not just at start) ensures proper cleanup
-			// regardless of how the batch ended (normal completion, stopped, or error)
-			// Note: These cleanup operations are safe even after unmount (they only affect refs)
-			timeTracking.stopTracking(sessionId);
-			delete errorResolutionRefs.current[sessionId];
-			delete stopRequestedRefs.current[sessionId];
-
-			// Allow system to sleep now that Auto Run is complete
-			window.maestro.power.removeReason(`autorun:${sessionId}`);
-			untrackAutoRunLaunch(sessionId);
-
-			// Release this run's claim on the STATUS.json watcher. The main-process
-			// watcher only closes once every subscriber has released it, so a sibling
-			// agent still running Auto Run on this project keeps its live panel.
-			// Also torn down on app quit, so this is best-effort cleanup.
-			if (statusCleanup) {
-				statusCleanup();
-			}
-			try {
-				await window.maestro.autorun.unwatchStatus(statusProjectPath, sessionId);
-			} catch {
-				// Ignore cleanup errors.
-			}
+			// guardAutoRun gives back the rest: the time tracker, the stop flag, the power
+			// blocker and the STATUS.json watcher.
 			// Note: updateBatchStateAndBroadcast is accessed via ref to avoid stale closure in long-running async
 			// flushDebouncedUpdate is stable (empty deps in useSessionDebounce) so adding it doesn't cause re-renders
 		},
@@ -2108,6 +2106,31 @@ export function useBatchRunner({
 			timeTracking,
 			updateBatchStateAndBroadcastRef,
 			worktreeManager,
+		]
+	);
+
+	const startBatchRun = useCallback(
+		(sessionId: string, config: BatchRunConfig, folderPath: string) =>
+			guardAutoRun(
+				sessionId,
+				{
+					stopRequestedRefs,
+					errorResolutionRefs,
+					timeTracking,
+					isMountedRef,
+					onProcessQueueAfterCompletion,
+					endFailedRun,
+				},
+				(launch) => runDocuments(sessionId, config, folderPath, launch)
+			),
+		[
+			endFailedRun,
+			errorResolutionRefs,
+			isMountedRef,
+			onProcessQueueAfterCompletion,
+			runDocuments,
+			stopRequestedRefs,
+			timeTracking,
 		]
 	);
 

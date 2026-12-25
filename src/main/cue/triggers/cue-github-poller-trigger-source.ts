@@ -8,11 +8,13 @@
  * decide and record items through `cue-github-items.ts`, so a change that
  * arrives both ways fires once. Every event goes through the centralized
  * `passesFilter` helper and the SusFactor guard before it is emitted.
+ *
+ * Not gated on window visibility: a skipped poll never sees an item that opens
+ * and closes while the window is hidden, and delays every other one.
  */
 
 import { normalizeWebhookPath } from '../../../shared/cue';
 import { extractGitHubScorableText } from '../../../shared/cue/outside-text';
-import { isCueActive } from '../cue-active-state';
 import { DEFAULT_MAX_NOTIFICATIONS } from '../cue-github-items';
 import { createCueGitHubPoller } from '../cue-github-poller';
 import { GITHUB_SIGNATURE_HEADER, handleGitHubWebhookDelivery } from '../cue-github-webhook';
@@ -181,7 +183,6 @@ export function createCueGitHubPollerTriggerSource(
 				susfactorEnabled: settings?.susfactor_enabled === true,
 				susfactorMaxChars: settings?.susfactor_max_chars,
 				onLog: (level, message) => ctx.onLog(level as Parameters<typeof ctx.onLog>[0], message),
-				isActive: isCueActive,
 				onEvent: dispatch,
 				onReady: (handle) => {
 					pollNowFn = handle.pollNow;

@@ -40,12 +40,25 @@ const AMEND_HINT_REGEX = /tab\s*to\s*amend/i;
 // The prompt is the last thing claude paints, its hint the prompt's last row.
 const AMEND_HINT_LOOKBACK = 4096;
 
+// Claude repaints only the cells that changed, so a letter already on screen is
+// missing from its output (seen on 2.1.357: "tab to mend ·ctrl+x rrepot"). The
+// pre-check therefore takes any one of the prompt's texts; the replayed screen,
+// which is whole, decides.
+const PROMPT_TRACE_REGEXES: readonly RegExp[] = [
+	AMEND_HINT_REGEX,
+	/do\s*you\s*want\s*to/i,
+	/\d\.\s*yes\b/i,
+	/esc\s*to\s*cancel/i,
+];
+
 /**
  * Cheap pre-check on the ANSI-stripped output: whether its newest part can hold a
- * prompt worth replaying the screen for.
+ * prompt worth replaying the screen for. It may say yes with no prompt on screen,
+ * never no with one there.
  */
 export function mayShowPermissionPrompt(output: string): boolean {
-	return AMEND_HINT_REGEX.test(output.slice(-AMEND_HINT_LOOKBACK));
+	const newest = output.slice(-AMEND_HINT_LOOKBACK);
+	return PROMPT_TRACE_REGEXES.some((trace) => trace.test(newest));
 }
 
 /** What the amendment says. It becomes the refused tool call's result, which the model reads. */

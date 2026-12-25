@@ -51,6 +51,8 @@ export interface QueuedItemSnapshot {
 	 * client asked for them (`list_queue` `inlineImages`), and left out otherwise.
 	 */
 	images?: string[];
+	/** The computer it was sent from, when a Federation client sent it (`TurnInput.originHost`). */
+	originHost?: string;
 }
 
 /** The fields of a queued item the snapshot reads (the renderer's `QueuedItem`, or its stored copy). */
@@ -92,6 +94,7 @@ export function toQueuedItemSnapshot(item: QueuedItemSource): QueuedItemSnapshot
 		...(item.turnSettings ? { turnSettings: item.turnSettings } : {}),
 		// Store refs as held: main inlines them only for a client that asks.
 		...(item.images?.length ? { images: item.images } : {}),
+		...(item.originHost ? { originHost: item.originHost } : {}),
 	};
 }
 

@@ -108,8 +108,15 @@ import {
 	getShortcutUsageTotal,
 	getShortcutUsageByShortcut,
 } from './shortcut-usage';
-import { recordTokenSpeedSample, getTokenSpeedSources, clearTokenSpeedCache } from './token-speed';
-import type { TokenSpeedSample, TokenSpeedSource } from '../../shared/tokenSpeed';
+import {
+	recordTokenSpeedSample,
+	getTokenSpeedSources,
+	getTokenHourPeaks,
+	raiseTokenHourPeaks,
+	clearTokenSpeedCache,
+	type StoredTokenHourPeaks,
+} from './token-speed';
+import type { TokenHourPeaks, TokenSpeedSample, TokenSpeedSource } from '../../shared/tokenSpeed';
 import {
 	getTokenTotalsByAgentType,
 	getQueryBusyIntervals,
@@ -983,8 +990,8 @@ export class StatsDB {
 	}
 
 	/**
-	 * Remove stale WAL and SHM sidecar files for a database path.
-	 * These can cause false corruption detection when left over from crashes.
+	 * Remove stale WAL and SHM sidecar files of a BACKUP, which is a complete file
+	 * on its own. Never for the live database, whose WAL can hold committed rows.
 	 */
 	private removeStaleWalFiles(dbFilePath: string): void {
 		const walPath = `${dbFilePath}-wal`;
@@ -1015,13 +1022,11 @@ export class StatsDB {
 	/**
 	 * Attempt to open and validate a database, handling corruption if detected.
 	 *
-	 * Removes stale WAL/SHM sidecar files before opening to prevent false
-	 * corruption detection caused by leftover files from previous crashes.
+	 * A WAL left by a crash stays where it is: it can hold rows that were committed
+	 * and never checkpointed, and SQLite replays it on open (a torn tail is skipped
+	 * by its checksums).
 	 */
 	private openWithCorruptionHandling(): Database.Database | null {
-		// Remove stale WAL/SHM files that may cause false corruption detection
-		this.removeStaleWalFiles(this.dbPath);
-
 		let db: Database.Database | null = null;
 		try {
 			db = new Database(this.dbPath);
@@ -1335,6 +1340,16 @@ export class StatsDB {
 	// ============================================================================
 	// Conductor Activity (delegated)
 	// ============================================================================
+
+	/** The busiest token hours on record, and when a scan last checked them. */
+	getTokenHourPeaks(): StoredTokenHourPeaks {
+		return getTokenHourPeaks(this.database);
+	}
+
+	/** Raise the busiest token hours on record; they never go down. */
+	raiseTokenHourPeaks(peaks: TokenHourPeaks, at?: number): void {
+		raiseTokenHourPeaks(this.database, peaks, at);
+	}
 
 	/** Lifetime token and cost totals per provider, over every recorded turn. */
 	getTokenTotalsByAgentType(): AgentTypeTokenTotals[] {

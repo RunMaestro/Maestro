@@ -25,7 +25,7 @@ export interface AutoRunToolbarProps {
 	onOpenMarketplace?: () => void;
 	onLaunchWizard?: () => void;
 	onOpenHelp: () => void;
-	onSave: () => Promise<void>;
+	onSave: () => Promise<boolean>;
 	// File input
 	fileInputRef: React.RefObject<HTMLInputElement>;
 	onFileSelect: (e: React.ChangeEvent<HTMLInputElement>) => void;
@@ -106,14 +106,8 @@ export const AutoRunToolbar = memo(function AutoRunToolbar({
 			) : (
 				<button
 					onClick={async () => {
-						// Save before opening batch runner if dirty
-						if (isDirty) {
-							try {
-								await onSave();
-							} catch {
-								return; // Don't open runner if save failed
-							}
-						}
+						// The run reads the file, so text that did not reach it must not start one
+						if (isDirty && !(await onSave())) return;
 						onOpenBatchRunner?.();
 					}}
 					className={btnClass}

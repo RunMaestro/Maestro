@@ -6,27 +6,21 @@
  * dashboard then swaps for Overview.
  */
 
-import { useClaudeUsageStore } from '../../stores/claudeUsageStore';
-import { useCodexUsageStore } from '../../stores/codexUsageStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import type { UsageDashboardViewMode } from '../../types';
-import {
-	hasUsefulAnthropicQuotaDetails,
-	hasUsefulCodexQuotaDetails,
-} from '../../../shared/usageQuota';
+import { hasAnyQuotaDetails, QUOTA_SOURCES } from './quota/quotaSources';
 import { BASE_VIEW_MODE_TABS } from './UsageDashboardModal/constants';
 import type { UsageDashboardTab } from './UsageDashboardModal/types';
 
 export interface UsageDashboardTabAvailability {
 	cueTabEnabled: boolean;
-	hasAnthropicUsageDetails: boolean;
-	hasCodexUsageDetails: boolean;
+	/** Whether any provider has a plan-quota reading to draw. */
+	hasProviderUsage: boolean;
 }
 
 export function buildUsageDashboardTabs({
 	cueTabEnabled,
-	hasAnthropicUsageDetails,
-	hasCodexUsageDetails,
+	hasProviderUsage,
 }: UsageDashboardTabAvailability): UsageDashboardTab[] {
 	const tabs: UsageDashboardTab[] = [];
 	for (const tab of BASE_VIEW_MODE_TABS) {
@@ -35,11 +29,8 @@ export function buildUsageDashboardTabs({
 			tabs.push({ value: 'cue', label: 'Cue' });
 		}
 	}
-	if (hasAnthropicUsageDetails) {
-		tabs.push({ value: 'anthropic-usage', label: 'Anthropic Usage' });
-	}
-	if (hasCodexUsageDetails) {
-		tabs.push({ value: 'codex-usage', label: 'OpenAI Usage' });
+	if (hasProviderUsage) {
+		tabs.push({ value: 'provider-usage', label: 'Provider Usage' });
 	}
 	return tabs;
 }
@@ -49,25 +40,17 @@ export function isUsageDashboardTabAvailable(mode: UsageDashboardViewMode): bool
 	const { usageStats, maestroCue } = useSettingsStore.getState().encoreFeatures;
 	return buildUsageDashboardTabs({
 		cueTabEnabled: usageStats && maestroCue,
-		hasAnthropicUsageDetails:
-			usageStats &&
-			Object.values(useClaudeUsageStore.getState().snapshots).some(hasUsefulAnthropicQuotaDetails),
-		hasCodexUsageDetails:
-			usageStats &&
-			Object.values(useCodexUsageStore.getState().snapshots).some(hasUsefulCodexQuotaDetails),
+		hasProviderUsage: usageStats && hasAnyQuotaDetails(),
 	}).some((tab) => tab.value === mode);
 }
 
 /**
- * Load the saved plan readings a quota tab depends on. The stores fill on
+ * Load the saved plan readings the Provider Usage tab depends on. The stores fill on
  * demand, so before the first load a tab with readings on disk looks absent.
  */
 export async function loadUsageDashboardTabData(mode: UsageDashboardViewMode): Promise<void> {
-	const store =
-		mode === 'anthropic-usage'
-			? useClaudeUsageStore
-			: mode === 'codex-usage'
-				? useCodexUsageStore
-				: null;
-	if (store && !store.getState().loaded) await store.getState().refresh();
+	if (mode !== 'provider-usage') return;
+	await Promise.all(
+		QUOTA_SOURCES.filter((source) => !source.isLoaded()).map((source) => source.load())
+	);
 }

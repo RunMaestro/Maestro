@@ -31,6 +31,8 @@ import {
 	buildLiftPeerIdMap,
 	describeFederationFields,
 	fromStored,
+	hostEnvUnknown,
+	isUnreadHostEnv,
 	liftSyncAgentValues,
 	liftSyncPendingIds,
 	overlaySyncValues,
@@ -375,7 +377,7 @@ export function startLiftedAgentSettingsSync(): () => void {
 			}
 			if (remoteId && !hostReportIsCurrent(peer)) continue;
 			const host = peer.agents.find((agent) => agent.id === pointer.agentId);
-			if (host) void syncPointer(key, session, peer.peerId, host, remoteId);
+			if (host) void syncPointer(key, session, peer, host, remoteId);
 		}
 		for (const [key, edit] of Object.entries(hosted.pending)) {
 			if (targets.has(key)) continue;
@@ -441,7 +443,7 @@ export function startLiftedAgentSettingsSync(): () => void {
 	const syncPointer = async (
 		key: string,
 		session: Session,
-		peerId: string,
+		{ peerId, hostKind, takesRunSettings }: MirroredPeer,
 		host: AgentRecord,
 		remoteId?: string
 	): Promise<void> => {
@@ -461,6 +463,8 @@ export function startLiftedAgentSettingsSync(): () => void {
 				baseline: baselines.get(session.id),
 				awaiting: echoes,
 				resolutions,
+				envUnknown: hostEnvUnknown(hostKind, host),
+				hostTakesRunSettings: takesRunSettings,
 				now,
 			});
 			reportConflicts(key, peerId, host, plan, remoteId);
@@ -513,11 +517,14 @@ export function startLiftedAgentSettingsSync(): () => void {
 		let again = false;
 		try {
 			const resolutions = useHostedAgentSettingsStore.getState().resolutions[key];
+			const envUnknown = hostEnvUnknown(peer.hostKind, host);
 			const plan = planLiftedSettingsSync({
 				local: overlaySyncValues(host, edit.values),
 				host,
 				baseline: { values: edit.base, envKeys: edit.envKeys },
 				resolutions,
+				envUnknown,
+				hostTakesRunSettings: peer.takesRunSettings,
 				now: Date.now(),
 			});
 			reportConflicts(key, peer.peerId, host, plan, remoteId);
@@ -538,6 +545,7 @@ export function startLiftedAgentSettingsSync(): () => void {
 			]);
 			const hostValues = liftSyncAgentValues(host);
 			for (const id of Object.keys(edit.values)) {
+				if (isUnreadHostEnv(id, host, envUnknown)) continue;
 				if (fromStored(edit.values[id]) === hostValues[id]) done.add(id);
 			}
 			const store = useHostedAgentSettingsStore.getState();

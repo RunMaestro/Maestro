@@ -39,6 +39,7 @@ import type {
 	Unsubscribe,
 } from '../client/types';
 import { HOST_CAPABILITIES } from '../client/types';
+import { isAgentRunAskerKey } from '../client/agent-run';
 import type { SshRemoteConfig } from '../../types';
 import { parseWireAskerKey, remoteAskerConsultKey } from '../../crossAgentTypes';
 import type { MaestroPaths } from '../paths/resolve';
@@ -46,6 +47,7 @@ import { readStoreDocument } from '../store/io';
 import type { StoreReadResult } from '../store/read-stores';
 import { fail, ok } from './result';
 import type { RuntimeMessageDelete } from './message-delete';
+import type { RuntimeShellCommand } from './shell-commands';
 import { withInlineEntryImages } from '../launch/image-refs';
 import { sliceTranscript, transcriptOf, type LogEntryRecord } from '../store/transcript';
 
@@ -81,11 +83,15 @@ export interface RuntimeClientDeps {
 		cancelForSource(agentId: string): number;
 		/** Stop on an asker on another machine, including what waits in this host's queue. */
 		cancelForRemoteAsker(sourceSessionId: string): number;
+		/** Stop the agent run an asker key names. */
+		cancelAgentRun(askerKey: string): number;
 	};
 	/** An agent's History, with the shared History of its project. */
 	history: HistoryApi;
 	/** A message's Delete: the turn leaves the provider session, then the tab. */
 	deleteMessage: RuntimeMessageDelete;
+	/** Command mode (`!`) of a tab: run, read, or stop a shell command here. */
+	shellCommand: RuntimeShellCommand;
 }
 
 interface SettingsFileFingerprint {
@@ -220,8 +226,8 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 	}
 
 	/**
-	 * Store the agent, then hand its queued messages to the turn service in order: the queue is in
-	 * memory, so it is the turn service's to hold. The first starts as soon as the agent is free,
+	 * Store the agent, then hand its queued messages to the turn service in order: the queue is the
+	 * turn service's to hold, and it answers once the message is on disk or running. The first starts as soon as the agent is free,
 	 * the rest wait behind it. A message the service refuses is reported, never retried: the agent
 	 * is already here.
 	 */
@@ -239,6 +245,7 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 				...(item.held === true ? { held: true } : {}),
 				// The settings it was queued with, not the tab's (R55).
 				...(item.overrides ? { overrides: item.overrides } : {}),
+				...(item.originHost ? { originHost: item.originHost } : {}),
 			});
 			if (sent.ok) queued += 1;
 			else
@@ -308,6 +315,11 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 				guarded('tabs.update', () => repository.updateTab(agentId, tabId, patch)),
 			deleteMessage: (agentId, tabId, messageId) =>
 				guarded('tabs.deleteMessage', () => deps.deleteMessage(agentId, tabId, messageId)),
+			// A command a fenced runtime started could not be recorded; reading and stopping still work.
+			shellCommand: (agentId, request) =>
+				Promise.resolve(
+					gate('tabs.shellCommand', request.action === 'run') ?? deps.shellCommand(agentId, request)
+				),
 			transcript: (agentId: string, tabId: string, options?: TranscriptOptions) =>
 				guarded('tabs.transcript', (): ClientResult<LogEntryRecord[]> => {
 					if (!repository.getAgent(agentId)) {
@@ -389,11 +401,11 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 				Promise.resolve(gate('groupChats.steer', true) ?? deps.groupChats.steer(chatId, request)),
 			// Stopping only reduces what runs, so it stays available when fenced.
 			stop: (chatId) => guarded('groupChats.stop', () => deps.groupChats.stop(chatId)),
-			// Reading the run is always allowed; approving sends a message and cancelling writes the run.
-			workflow: (chatId, action) =>
+			// Reading the run is always allowed; approving sends a message, and the others write the run.
+			workflow: (chatId, action, edit) =>
 				Promise.resolve(
 					(action === 'show' ? undefined : gate('groupChats.workflow', true)) ??
-						deps.groupChats.workflow(chatId, action)
+						deps.groupChats.workflow(chatId, action, edit)
 				),
 			rename: (chatId, name) =>
 				Promise.resolve(gate('groupChats.rename', true) ?? deps.groupChats.rename(chatId, name)),
@@ -410,6 +422,9 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 				guarded<{ canceled: number }>('consults.cancel', () => {
 					const askerKey = parseWireAskerKey(input.askerKey);
 					if (!askerKey) return fail('consults.cancel', 'invalid', 'The asker key is not valid.');
+					if (isAgentRunAskerKey(askerKey)) {
+						return ok({ canceled: deps.consults.cancelAgentRun(askerKey) });
+					}
 					const key = remoteAskerConsultKey(askerKey);
 					return ok({ canceled: deps.consults.cancelForRemoteAsker(key.sourceSessionId) });
 				}),

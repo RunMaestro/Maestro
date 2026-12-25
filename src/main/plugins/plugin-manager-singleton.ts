@@ -48,6 +48,14 @@ export interface HeadlessTurnSettings {
 }
 export interface HeadlessTurnSettings {
 	originalAttachment?: import('./plugin-media-tools').OriginalAttachmentLease;
+	/** A turn another machine asked for (`federation/host-agent-runs.ts`) names these. Default full. */
+	permissionMode?: 'full' | 'standard' | 'readonly';
+	model?: string;
+	effort?: string;
+	/** Data URLs, already admitted (`admitTurnImages()`). Refused by a provider that takes none. */
+	images?: string[];
+	/** Wins over the one `origin` stamps. */
+	querySource?: import('../../shared/querySource').QuerySource;
 }
 
 export type HeadlessAgentRunner = (

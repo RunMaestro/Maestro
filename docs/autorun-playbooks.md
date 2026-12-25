@@ -449,9 +449,11 @@ You can also open it in one of these ways:
 
 These work for any agent's run, whichever agent is selected.
 
+The programme is printed on cream stock under a light theme and on midnight velvet under a dark one.
+
 In the programme:
 
-- **Save as image** writes the programme as a PNG.
+- **Save as image** writes the programme as a PNG, in the colours on screen.
 - **Finish the last task** starts a new Auto Run over the documents that still have unchecked tasks, with the agent's saved Auto Run prompt. It shows only when tasks remain. The run leaves the review queue and the programme closes.
 - **Don't show this again** stops the programme from opening by itself. The programme stays on screen, and the same place then offers **Turn back on**.
 - The **X** in the top corner, or `Esc`, closes it.

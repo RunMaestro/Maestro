@@ -102,7 +102,9 @@ export const VoicePillMenu = memo(function VoicePillMenu({
 	const menuRef = useRef<HTMLDivElement>(null);
 	const { left, top, ready } = useAnchoredMenuPosition(menuRef, anchorRef);
 
-	useModalLayer(MODAL_PRIORITIES.VOICE_PILL_MENU, 'Voice Pill Menu', onClose);
+	useModalLayer(MODAL_PRIORITIES.VOICE_PILL_MENU, 'Voice Pill Menu', onClose, {
+		containerRef: menuRef,
+	});
 	useClickOutside([menuRef, anchorRef], onClose, true, { delay: true, eventType: 'click' });
 
 	const iconStyle = { color: theme.colors.textDim };

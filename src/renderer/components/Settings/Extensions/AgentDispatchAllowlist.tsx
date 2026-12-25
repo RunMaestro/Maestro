@@ -230,7 +230,7 @@ export function AgentDispatchAllowlist({
 					disabled={!dirty || saving}
 					onClick={() => void save()}
 					className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
-					style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+					style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
 				>
 					<Send className="w-3.5 h-3.5" /> Save allow list
 				</button>

@@ -1,49 +1,49 @@
-import type { CSSProperties, ReactNode } from 'react';
-import { WORDMARK_FONT_STACK } from '../../../shared/fontStack';
+import type { CSSProperties } from 'react';
+import { layoutWordmark, WORDMARK_TEXT } from '../../../shared/wordmark';
 
 export interface WordmarkProps {
-	/** Size and any other layout classes. The brand's own type is not overridable. */
+	/** Size (a font-size class, the mark is 1em tall) and any layout classes. */
 	className?: string;
-	/** Colour and layout only - `fontFamily` here is ignored on purpose. */
-	style?: Omit<CSSProperties, 'fontFamily'>;
-	/** Defaults to the wordmark itself; pass children only for a variant lockup. */
-	children?: ReactNode;
+	/** Colour and layout only. */
+	style?: CSSProperties;
 	/** Rendered element. `h1` for a page's own heading, `span` inside chrome. */
 	as?: 'h1' | 'h2' | 'span' | 'div';
 	testId?: string;
 }
 
+const { widthEm, viewBox, letters } = layoutWordmark();
+
 /**
  * The MAESTRO wordmark.
  *
- * Exists so the brand mark is rendered from ONE place. It was previously four
- * copies of `font-bold tracking-widest` with no font-family, which meant the
- * logo inherited whatever the user had picked as their interface font - so
- * changing a reading preference changed the brand, and the boot splash (which
- * hard-codes its own stack) disagreed with the running app.
+ * Exists so the brand mark is rendered from ONE place. It is drawn as outlines
+ * (see src/shared/wordmark.ts), so it never waits on a font file and never
+ * follows the user's interface font: the boot splash and the running app show
+ * the same shape from the first paint.
  *
- * `fontFamily` is excluded from the style prop rather than merely defaulted:
- * this is the one string in the app that must never be re-typed, and an
- * escape hatch is how it would drift back.
- *
- * Weight and tracking stay here too, since they are as much a part of the mark
- * as the face. Size does not - a header and an About screen legitimately draw
- * the same mark at different scales, so that arrives via `className`.
+ * Size is not fixed here - a header and an About screen legitimately draw the
+ * same mark at different scales, so that arrives via `className`.
  */
-export function Wordmark({
-	className = '',
-	style,
-	children = 'MAESTRO',
-	as: Tag = 'span',
-	testId,
-}: WordmarkProps) {
+export function Wordmark({ className = '', style, as: Tag = 'span', testId }: WordmarkProps) {
 	return (
 		<Tag
-			className={`font-bold tracking-widest ${className}`.trim()}
+			className={`inline-flex items-center ${className}`.trim()}
 			data-testid={testId}
-			style={{ ...style, fontFamily: WORDMARK_FONT_STACK }}
+			style={style}
 		>
-			{children}
+			<svg
+				role="img"
+				aria-label={WORDMARK_TEXT}
+				viewBox={viewBox}
+				width={`${widthEm}em`}
+				height="1em"
+				fill="currentColor"
+				className="shrink-0"
+			>
+				{letters.map(({ x, d }) => (
+					<path key={x} transform={`translate(${x} 0)`} d={d} />
+				))}
+			</svg>
 		</Tag>
 	);
 }

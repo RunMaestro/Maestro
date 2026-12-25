@@ -13,6 +13,7 @@ import { describe, it, expect } from 'vitest';
 import {
 	hasValidQuotaWindow,
 	hasUsefulAnthropicQuotaDetails,
+	hasUsefulAntigravityQuotaDetails,
 	hasUsefulCodexQuotaDetails,
 } from '../../shared/usageQuota';
 
@@ -97,5 +98,19 @@ describe('hasUsefulCodexQuotaDetails', () => {
 		expect(hasUsefulCodexQuotaDetails({ authState: 'authenticated', additionalLimits: [] })).toBe(
 			false
 		);
+	});
+});
+
+describe('hasUsefulAntigravityQuotaDetails', () => {
+	it('accepts a window that has not started, which has no reset time', () => {
+		expect(
+			hasUsefulAntigravityQuotaDetails({
+				windows: [{ id: 'gemini-5h', label: 'Gemini (5h)', percent: 0 }],
+			})
+		).toBe(true);
+	});
+
+	it('rejects an account with no metered window', () => {
+		expect(hasUsefulAntigravityQuotaDetails({ windows: [] })).toBe(false);
 	});
 });

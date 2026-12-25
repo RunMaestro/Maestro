@@ -385,12 +385,13 @@ export const DEFAULT_SHORTCUTS = {
 		keys: ['Alt', 'Meta', 'f'],
 	},
 	// Tasks: every Obsidian-style task in the active agent's vault. A Dataview
-	// Encore Feature surface, so it is listed in SHORTCUT_ENCORE_FLAGS. Unbound
-	// here: rc's Opt+Cmd+K is New Sketch Book on this branch.
+	// Encore Feature surface, so it is listed in SHORTCUT_ENCORE_FLAGS. X as in the
+	// `[x]` that ticks a task off: Opt+Cmd+T is the Tab Switcher, and Opt+Cmd+K
+	// is New Sketch Book.
 	taskBrowser: {
 		id: 'taskBrowser',
 		label: 'Tasks',
-		keys: [],
+		keys: ['Alt', 'Meta', 'x'],
 	},
 	ompBackgroundJobs: {
 		id: 'ompBackgroundJobs',
@@ -582,6 +583,8 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'Open Notification Center',
 		keys: [],
 	},
+	// Brings back a report or form an agent opened that is waiting or set aside.
+	agentModals: { id: 'agentModals', label: 'Open Waiting Agent Modal', keys: [] },
 	didYouKnow: { id: 'didYouKnow', label: 'Did You Know?', keys: [] },
 	autoRunProgramme: {
 		id: 'autoRunProgramme',

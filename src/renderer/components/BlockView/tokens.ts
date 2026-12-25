@@ -6,7 +6,7 @@
  */
 
 import type { Theme } from '../../types';
-import type { BlockAlign, BlockColor, BlockGap } from './types';
+import type { BlockAlign, BlockColor, BlockGap } from '../../../shared/blockSpec';
 
 /** Fallback orange - no theme slot defines it (matches Center Flash / cadenzas). */
 export const ORANGE_HEX = '#f97316';

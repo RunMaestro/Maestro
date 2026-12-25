@@ -45,6 +45,18 @@ export function withoutFailureScreen(message: string): string {
 	return at < 0 ? message : message.slice(0, at);
 }
 
+// The closing advice of a failure message, which tells the user to send again.
+const RESEND_ADVICE = /\s*Send (?:the|a) message (?:again|to continue)[^.]*\.\s*$/;
+
+/**
+ * `message` without its closing "Send the message again." For a surface shown
+ * while the auto-retry is already going to send that message: a user who follows
+ * the advice then sends it twice.
+ */
+export function withoutResendAdvice(message: string): string {
+	return withoutFailureScreen(message).replace(RESEND_ADVICE, '');
+}
+
 /** Characters of an error message an inline surface (banner, toast, tooltip) shows at most. */
 export const INLINE_ERROR_MAX_CHARS = 280;
 

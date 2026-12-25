@@ -583,7 +583,7 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 			if (promptsEscapeHandlerRef.current?.()) return;
 			onCloseRef.current();
 		},
-		{ enabled: isOpen }
+		{ enabled: isOpen, containerRef: resizableModal.modalRef }
 	);
 
 	// Tab navigation with Cmd+Shift+[ and ]. It walks the sidebar's rows: a tab

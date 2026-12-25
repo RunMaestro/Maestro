@@ -8,7 +8,7 @@
  */
 
 import { useRef, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
-import { Award, Clock, Server, Ticket, User } from 'lucide-react';
+import { Award, Clock, Ticket, User } from 'lucide-react';
 import type { Theme, HistoryEntry } from '../../types';
 import { formatElapsedTime } from '../../utils/formatters';
 import { getTokenSourcePill } from '../../../shared/claudeTokenModeLabel';
@@ -16,6 +16,7 @@ import { hasAutoRunProgramme } from '../../../shared/autoRunProgramme';
 import { openAutoRunProgrammeForEntry } from '../../services/autoRunProgramme';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useOptionalContentFits } from '../../hooks/ui/useOptionalLabelFits';
+import { OriginHostPill } from '../ui/OriginHostPill';
 
 export interface HistoryEntryFooterProps {
 	entry: HistoryEntry;
@@ -105,8 +106,6 @@ export function HistoryEntryFooter({ entry, theme, onOpenAboutModal }: HistoryEn
 		return null;
 	}
 
-	// Full width while there is room, so the row can tell when it runs out.
-	const namePill = `flex items-center gap-1 ${META_PILL} ${roomy ? 'shrink-0' : 'min-w-0'}`;
 	const nameStyle: CSSProperties = {
 		backgroundColor: theme.colors.bgActivity,
 		color: theme.colors.textDim,
@@ -185,12 +184,14 @@ export function HistoryEntryFooter({ entry, theme, onOpenAboutModal }: HistoryEn
 						{roomy && sender}
 					</span>
 				)}
-				{/* Remote hostname pill - shown for entries from other hosts */}
+				{/* Remote hostname pill - shown for entries from other hosts. Full width while
+				    there is room, so the row can tell when it runs out. */}
 				{entry.hostname && (
-					<span className={namePill} style={nameStyle} title={`Origin: ${entry.hostname}`}>
-						<Server className="w-2.5 h-2.5 shrink-0" />
-						<span className="truncate">{entry.hostname}</span>
-					</span>
+					<OriginHostPill
+						hostname={entry.hostname}
+						theme={theme}
+						className={roomy ? 'shrink-0' : 'min-w-0'}
+					/>
 				)}
 			</div>
 		</div>

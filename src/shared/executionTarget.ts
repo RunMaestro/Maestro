@@ -30,24 +30,48 @@ export function isPairedStationRemoteId(remoteId: string | null | undefined): bo
 	return typeof remoteId === 'string' && remoteId.startsWith(PAIRED_STATION_REMOTE_PREFIX);
 }
 
+/** The remote id (`paired:...`) of the paired station a session runs on, or undefined. */
+export function pairedStationRemoteIdOf(
+	session: ExecutionTargetSessionLike | null | undefined
+): string | undefined {
+	if (!session) return undefined;
+	const pointer = readLiftedTo(session.liftedTo);
+	return (
+		[
+			pointer?.stationRemoteId,
+			pointer?.hostRemoteId,
+			session.sessionSshRemoteConfig?.remoteId,
+			session.sshRemoteId,
+		].find(isPairedStationRemoteId) ?? undefined
+	);
+}
+
 export function isPairedStationSession(
 	session: ExecutionTargetSessionLike | null | undefined
 ): boolean {
-	if (!session) return false;
-	const pointer = readLiftedTo(session.liftedTo);
-	if (
-		isPairedStationRemoteId(pointer?.stationRemoteId) ||
-		isPairedStationRemoteId(pointer?.hostRemoteId)
-	) {
-		return true;
-	}
-	if (
-		isPairedStationRemoteId(session.sessionSshRemoteConfig?.remoteId) ||
-		isPairedStationRemoteId(session.sshRemoteId)
-	) {
-		return true;
-	}
-	return false;
+	return pairedStationRemoteIdOf(session) !== undefined;
+}
+
+/** Why a dialog runs a shell for an agent: a provider login, or the install of its CLI. */
+const AGENT_SHELL_PURPOSES = ['reauth', 'install'] as const;
+
+/**
+ * How the process id of a shell a dialog runs for an agent starts (`reauth-<agentId>`). The word
+ * comes before the agent id, so the shell never reads as one of that agent's own terminal tabs.
+ */
+export function agentShellPrefix(
+	purpose: (typeof AGENT_SHELL_PURPOSES)[number],
+	agentId: string
+): string {
+	return `${purpose}-${agentId}`;
+}
+
+/** Whether a process id is one of this agent's: a turn, a terminal tab, or a dialog's shell. */
+export function isProcessOfAgent(processSessionId: string, agentId: string): boolean {
+	return [
+		agentId,
+		...AGENT_SHELL_PURPOSES.map((purpose) => agentShellPrefix(purpose, agentId)),
+	].some((prefix) => processSessionId === prefix || processSessionId.startsWith(`${prefix}-`));
 }
 
 export function getSessionExecutionTarget(

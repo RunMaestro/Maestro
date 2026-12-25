@@ -8,22 +8,24 @@
 
 import type { RendererBridge } from './remoteRequest';
 
-/** Renderer acks with `{ success, tabId? }`; older bare booleans stay supported. */
-function parseOpenTabReply(result: unknown): { success: boolean; tabId?: string } {
+/** Renderer acks with `{ success, tabId?, error? }`; older bare booleans stay supported. */
+function parseOpenTabReply(result: unknown): OpenTabReply {
 	if (typeof result === 'object' && result !== null) {
-		const r = result as { success?: unknown; tabId?: unknown };
+		const r = result as { success?: unknown; tabId?: unknown; error?: unknown };
 		return {
 			success: r.success === true,
 			tabId: typeof r.tabId === 'string' ? r.tabId : undefined,
+			...(typeof r.error === 'string' && { error: r.error }),
 		};
 	}
 	return { success: result === true };
 }
 
-/** What opening a tab answers: whether it opened, and the new tab's id. */
+/** What opening a tab answers: whether it opened, the new tab's id, or why it did not. */
 export interface OpenTabReply {
 	success: boolean;
 	tabId?: string;
+	error?: string;
 }
 
 /** Settings for a new terminal tab, as `maestro-cli open-terminal` takes them. */

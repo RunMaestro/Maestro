@@ -170,6 +170,7 @@ describe('ContextGroomingService', () => {
 	// grooming agent's own account and host, and a refusal is a failed result.
 	describe('Grok merge grooming invariants', () => {
 		const grokAgent = {
+			id: 'grok-agent',
 			toolType: 'grok' as const,
 			customModel: 'grok-agent-model',
 			customEnvVars: { GROK_HOME: '/accounts/source-home' },
@@ -228,6 +229,8 @@ describe('ContextGroomingService', () => {
 			expect(options.sshRemoteConfig).toEqual(grokAgent.sessionSshRemoteConfig);
 			expect(options.customPath).toBe('/bin/grok-source');
 			expect(options.customArgs).toBe('--source-arg');
+			// Main runs a hosted agent's turn on its host by this.
+			expect(options.ownerAgentId).toBe('grok-agent');
 			expect(options).not.toHaveProperty('disableTools');
 			expect(options.cheapTurn).toBeUndefined();
 		});

@@ -17,7 +17,7 @@ import {
 	LOG_CONTEXT,
 	handlerOpts,
 	readState,
-	writeState,
+	updateState,
 	broadcastSymphonyUpdate,
 	getReposDir,
 	getSymphonyDir,
@@ -46,27 +46,39 @@ function sanitizeRepoName(repoName: string): string {
 }
 
 /**
- * Validate that a URL is a GitHub repository URL.
- * Only allows HTTPS URLs to github.com.
+ * Check a GitHub repository URL and give the address to clone.
+ *
+ * `URL` tidies what it parses (it resolves `..`, turns a backslash into a
+ * slash, drops line breaks), and git reads the text its own way, so the two can
+ * disagree on where one text points. Clone `cloneUrl`, which is built from the
+ * parts checked here, and never the text that came in.
  */
-function validateGitHubUrl(url: string): { valid: boolean; error?: string } {
+function validateGitHubUrl(
+	url: string
+): { valid: true; cloneUrl: string } | { valid: false; error: string } {
+	let parsed: URL;
 	try {
-		const parsed = new URL(url);
-		if (parsed.protocol !== 'https:') {
-			return { valid: false, error: 'Only HTTPS URLs are allowed' };
-		}
-		if (parsed.hostname !== 'github.com' && parsed.hostname !== 'www.github.com') {
-			return { valid: false, error: 'Only GitHub repositories are allowed' };
-		}
-		// Check for valid repo path format (owner/repo)
-		const pathParts = parsed.pathname.split('/').filter(Boolean);
-		if (pathParts.length < 2) {
-			return { valid: false, error: 'Invalid repository path' };
-		}
-		return { valid: true };
+		parsed = new URL(url);
 	} catch {
 		return { valid: false, error: 'Invalid URL format' };
 	}
+	if (parsed.protocol !== 'https:') {
+		return { valid: false, error: 'Only HTTPS URLs are allowed' };
+	}
+	if (parsed.hostname !== 'github.com' && parsed.hostname !== 'www.github.com') {
+		return { valid: false, error: 'Only GitHub repositories are allowed' };
+	}
+	if (/[\\\s\u0000-\u001f\u007f]/.test(url) || /\/(\.|%2e){2}([/?#]|$)/i.test(url)) {
+		return { valid: false, error: 'Invalid repository path' };
+	}
+	if (parsed.username || parsed.password || parsed.port || parsed.search || parsed.hash) {
+		return { valid: false, error: 'Only a plain repository URL is allowed' };
+	}
+	const slug = parsed.pathname.split('/').filter(Boolean).join('/');
+	if (!validateRepoSlug(slug).valid) {
+		return { valid: false, error: 'Invalid repository path' };
+	}
+	return { valid: true, cloneUrl: `https://github.com/${slug}` };
 }
 
 /**
@@ -103,7 +115,7 @@ function validateContributionParams(params: {
 	repoName: string;
 	issueNumber: number;
 	documentPaths: DocumentReference[];
-}): { valid: boolean; error?: string } {
+}): { valid: boolean; error?: string; cloneUrl?: string } {
 	// Validate repo slug
 	const slugValidation = validateRepoSlug(params.repoSlug);
 	if (!slugValidation.valid) {
@@ -127,7 +139,7 @@ function validateContributionParams(params: {
 	}
 
 	// Validate document paths (check for path traversal in repo-relative paths)
-	return validateDocumentPaths(params.documentPaths);
+	return { ...validateDocumentPaths(params.documentPaths), cloneUrl: urlValidation.cloneUrl };
 }
 
 /**
@@ -218,7 +230,7 @@ export function registerContributionStartHandlers({
 					issueNumber: params.issueNumber,
 					documentPaths: params.documentPaths,
 				});
-				if (!validation.valid) {
+				if (!validation.valid || !validation.cloneUrl) {
 					return { error: validation.error };
 				}
 
@@ -228,16 +240,8 @@ export function registerContributionStartHandlers({
 					return { error: authCheck.error };
 				}
 
-				const {
-					repoSlug,
-					repoUrl,
-					repoName,
-					issueNumber,
-					issueTitle,
-					documentPaths,
-					agentType,
-					sessionId,
-				} = params;
+				const { repoSlug, repoName, issueNumber, issueTitle, documentPaths, agentType, sessionId } =
+					params;
 
 				const contributionId = generateContributionId();
 				const state = await readState(app);
@@ -264,7 +268,7 @@ export function registerContributionStartHandlers({
 				const branchName = generateBranchName(issueNumber);
 
 				// Clone repository
-				const cloneResult = await cloneRepository(repoUrl, localPath);
+				const cloneResult = await cloneRepository(validation.cloneUrl, localPath);
 				if (!cloneResult.success) {
 					return { error: `Clone failed: ${cloneResult.error}` };
 				}
@@ -360,8 +364,10 @@ export function registerContributionStartHandlers({
 				};
 
 				// Save state
-				state.active.push(contribution);
-				await writeState(app, state);
+				await updateState(app, (current) => {
+					current.active.push(contribution);
+					return { changed: true, result: undefined };
+				});
 
 				logger.info('Contribution started', LOG_CONTEXT, {
 					contributionId,
@@ -406,7 +412,7 @@ export function registerContributionStartHandlers({
 				await fs.mkdir(parentDir, { recursive: true });
 
 				// Clone with depth=1 for speed
-				const result = await cloneRepository(repoUrl, localPath);
+				const result = await cloneRepository(urlValidation.cloneUrl, localPath);
 				if (!result.success) {
 					return { success: false, error: `Clone failed: ${result.error}` };
 				}

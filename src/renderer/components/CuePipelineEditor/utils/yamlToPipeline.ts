@@ -28,8 +28,9 @@ import {
 	type CueSubscription,
 } from '../../../../shared/cue';
 import { applyWebhookToTriggerConfig } from './webhookTriggerConfig';
+import { canonicalJson } from '../../../../shared/canonicalJson';
+import { carriedFieldsOf } from '../../../../shared/cue/editor-carried-fields';
 import { cueTurnSettingsOf } from '../../../../shared/cue/turn-settings';
-import type { CuePermissionMode } from '../../../../shared/cue/policy-contracts';
 import type { EffortLevel, ModelTier } from '../../../../shared/modelTiers';
 
 /** Minimal graph session input - compatible with both local and cue-types CueGraphSession */
@@ -289,6 +290,8 @@ function isInitialTrigger(sub: CueSubscription): boolean {
  */
 function extractTriggerConfig(sub: CueSubscription): TriggerNodeData['config'] {
 	const config: TriggerNodeData['config'] = {};
+	// Valid on every event, whether or not its panel shows a filter.
+	if (sub.filter != null) config.filter = sub.filter;
 
 	// The gate applies to every event type, so it is read outside the switch.
 	// Both fields are part of `triggerGroupKey`, which is what keeps two subs
@@ -323,11 +326,11 @@ function extractTriggerConfig(sub: CueSubscription): TriggerNodeData['config'] {
 			break;
 		case 'file.changed':
 			if (sub.watch != null) config.watch = sub.watch;
-			if (sub.filter != null) config.filter = sub.filter;
 			break;
 		case 'github.pull_request':
 		case 'github.issue':
 			if (sub.repo != null) config.repo = sub.repo;
+			if (sub.gh_state != null) config.gh_state = sub.gh_state;
 			if (sub.poll_minutes != null) config.poll_minutes = sub.poll_minutes;
 			if (sub.retrigger_on_comments === true) config.retrigger_on_comments = true;
 			if (sub.max_notifications != null) config.max_notifications = sub.max_notifications;
@@ -335,6 +338,7 @@ function extractTriggerConfig(sub: CueSubscription): TriggerNodeData['config'] {
 			break;
 		case 'github.label':
 			if (sub.repo != null) config.repo = sub.repo;
+			if (sub.gh_state != null) config.gh_state = sub.gh_state;
 			if (sub.poll_minutes != null) config.poll_minutes = sub.poll_minutes;
 			if (sub.gh_label_target != null) config.gh_label_target = sub.gh_label_target;
 			if (sub.gh_labels != null) config.gh_labels = sub.gh_labels;
@@ -342,17 +346,16 @@ function extractTriggerConfig(sub: CueSubscription): TriggerNodeData['config'] {
 			break;
 		case 'task.pending':
 			if (sub.watch != null) config.watch = sub.watch;
+			if (sub.poll_minutes != null) config.poll_minutes = sub.poll_minutes;
 			break;
 		case 'presence.return':
 		case 'presence.leave':
 			if (sub.away_minutes != null) config.away_minutes = sub.away_minutes;
 			if (sub.settle_minutes != null) config.settle_minutes = sub.settle_minutes;
-			if (sub.filter != null) config.filter = sub.filter;
 			break;
 		case 'autorun.completed':
 			if (sub.source_session != null) config.source_session = sub.source_session;
 			if (sub.source_session_ids != null) config.source_session_ids = sub.source_session_ids;
-			if (sub.filter != null) config.filter = sub.filter;
 			break;
 		case 'webhook.received':
 			applyWebhookToTriggerConfig(sub.webhook, config);
@@ -360,6 +363,31 @@ function extractTriggerConfig(sub: CueSubscription): TriggerNodeData['config'] {
 	}
 
 	return config;
+}
+
+/**
+ * What an edge remembers of the subscription it was loaded from, so a save
+ * writes the same subscription back: its name, and every field the graph does
+ * not show.
+ */
+function edgeIdentityOf(sub: CueSubscription): Pick<PipelineEdge, 'subscriptionName' | 'carried'> {
+	const carried = carriedFieldsOf(sub);
+	return {
+		subscriptionName: sub.name,
+		...(Object.keys(carried).length > 0 ? { carried } : {}),
+	};
+}
+
+/**
+ * The work of an `action: notify` / `action: autorun` subscription, which lives
+ * on the edge, or undefined for one that runs a prompt. Neither spawns the
+ * agent with a prompt, so there is none to carry and the validator must not
+ * demand one.
+ */
+function edgeActionOf(sub: CueSubscription): Pick<PipelineEdge, 'notify' | 'autoRun'> | undefined {
+	if (sub.action === 'notify') return { notify: sub.notify ?? {} };
+	if (sub.action === 'autorun') return { autoRun: sub.auto_run ?? { documents: [] } };
+	return undefined;
 }
 
 /**
@@ -430,17 +458,30 @@ function getOrCreateAgentNode(
 	forceNew?: boolean,
 	nodeKey?: string,
 	nodeKeyToNode?: Map<string, PipelineNode>,
-	permissionMode?: CuePermissionMode
+	sub?: CueSubscription,
+	runByNodeId?: Map<string, string>
 ): PipelineNode {
+	const permissionMode = sub?.permission_mode;
+	// One node holds one model, effort and output prompt. A notify or Auto Run
+	// edge uses none of them, so it fits any node and settles nothing.
+	const run =
+		sub && !edgeActionOf(sub)
+			? canonicalJson({ ...cueTurnSettingsOf(sub), output_prompt: sub.output_prompt || null })
+			: undefined;
+	const canReuse = (node: PipelineNode): boolean => {
+		if (node.type !== 'agent') return false;
+		if ((node.data as AgentNodeData).permissionMode !== permissionMode) return false;
+		const settled = runByNodeId?.get(node.id);
+		return run === undefined || settled === undefined || settled === run;
+	};
+	const settle = (node: PipelineNode): PipelineNode => {
+		if (run !== undefined) runByNodeId?.set(node.id, run);
+		return node;
+	};
+
 	if (nodeKey && nodeKeyToNode) {
 		const existing = nodeKeyToNode.get(nodeKey);
-		if (
-			existing &&
-			existing.type === 'agent' &&
-			(existing.data as AgentNodeData).permissionMode === permissionMode
-		) {
-			return existing;
-		}
+		if (existing && canReuse(existing)) return settle(existing);
 	}
 
 	// Legacy dedup-by-sessionName path. Skip when we have an explicit key -
@@ -449,15 +490,12 @@ function getOrCreateAgentNode(
 	// "two trigger subs collapse into one node" bug we're fixing.
 	// Also keep separate nodes when two legacy subscriptions target the same
 	// session with different permission modes so opening and saving never
-	// elevates a readonly subscription to full access.
+	// elevates a readonly subscription to full access, and with different run
+	// settings so one's model is never written onto the other.
 	if (!forceNew && !nodeKey) {
 		for (const [, node] of nodeMap) {
-			if (
-				node.type === 'agent' &&
-				(node.data as AgentNodeData).sessionName === sessionName &&
-				(node.data as AgentNodeData).permissionMode === permissionMode
-			) {
-				return node;
+			if (canReuse(node) && (node.data as AgentNodeData).sessionName === sessionName) {
+				return settle(node);
 			}
 		}
 	}
@@ -481,7 +519,7 @@ function getOrCreateAgentNode(
 
 	nodeMap.set(nodeId, node);
 	if (canBindNodeKey && nodeKey && nodeKeyToNode) nodeKeyToNode.set(nodeKey, node);
-	return node;
+	return settle(node);
 }
 
 /**
@@ -541,6 +579,27 @@ function createCommandNode(
 }
 
 /**
+ * A chain link that fans out, as one link per target. The graph draws a chain
+ * link into one agent, so a `fan_out` on it would lose every other target. The
+ * first link keeps the name, which downstream `source_sub` references use.
+ */
+function expandChainFanOut(
+	sub: CueSubscription,
+	sessions: PipelineSessionInfo[]
+): CueSubscription[] {
+	if (isInitialTrigger(sub) || !sub.fan_out?.length) return [sub];
+	const { fan_out, fan_out_ids, fan_out_prompts, fan_out_node_keys, ...link } = sub;
+	return fan_out.map((target, i) => ({
+		...link,
+		name: i === 0 ? sub.name : `${sub.name}-${i + 1}`,
+		// An unknown name stays as the id, so it shows as a missing agent.
+		agent_id: fan_out_ids?.[i] ?? sessions.find((s) => s.name === target)?.id ?? target,
+		prompt: fan_out_prompts?.[i] ?? sub.prompt,
+		target_node_key: fan_out_node_keys?.[i],
+	}));
+}
+
+/**
  * Converts CueSubscription objects back into visual CuePipeline structures.
  *
  * Groups subscriptions by name prefix, reconstructs trigger and agent nodes,
@@ -553,7 +612,8 @@ export function subscriptionsToPipelines(
 	const groups = groupSubscriptionsByPipeline(subscriptions);
 	const pipelines: CuePipeline[] = [];
 
-	for (const [baseName, subs] of groups) {
+	for (const [baseName, groupSubs] of groups) {
+		const subs = groupSubs.flatMap((sub) => expandChainFanOut(sub, sessions));
 		const nodeMap = new Map<string, PipelineNode>();
 		const edges: PipelineEdge[] = [];
 
@@ -685,6 +745,8 @@ export function subscriptionsToPipelines(
 		// they share an agent_id. Absent keys (legacy YAML) bypass this map
 		// and fall through to the `sessionToNode` legacy dedup.
 		const nodeKeyToNode = new Map<string, PipelineNode>();
+		// The model, effort and output prompt each agent node already stands for.
+		const runByNodeId = new Map<string, string>();
 		// Map YAML subscription name → the work node (agent or command) that
 		// subscription produces. Used by chain-sub source resolution to
 		// locate a specific upstream by its `source_sub` name instead of by
@@ -791,7 +853,8 @@ export function subscriptionsToPipelines(
 							false,
 							fanOutNodeKeys?.[i],
 							nodeKeyToNode,
-							sub.permission_mode
+							sub,
+							runByNodeId
 						);
 						sessionToNode.set(sessionName, agentNode);
 						sessionColumn.set(sessionName, 1);
@@ -822,7 +885,7 @@ export function subscriptionsToPipelines(
 							source: triggerId,
 							target: agentNode.id,
 							mode: 'pass' as EdgeMode,
-							subscriptionName: sub.name,
+							...edgeIdentityOf(sub),
 							...(edgePrompt ? { prompt: edgePrompt } : {}),
 						});
 					}
@@ -852,7 +915,7 @@ export function subscriptionsToPipelines(
 						source: triggerId,
 						target: commandNode.id,
 						mode: 'pass' as EdgeMode,
-						subscriptionName: sub.name,
+						...edgeIdentityOf(sub),
 					});
 				} else {
 					// Single target - infer target from subscription context.
@@ -893,7 +956,7 @@ export function subscriptionsToPipelines(
 							source: triggerId,
 							target: errorNodeId,
 							mode: 'pass' as EdgeMode,
-							subscriptionName: sub.name,
+							...edgeIdentityOf(sub),
 							prompt: sub.prompt || undefined,
 						});
 						continue;
@@ -907,7 +970,8 @@ export function subscriptionsToPipelines(
 						false,
 						sub.target_node_key,
 						nodeKeyToNode,
-						sub.permission_mode
+						sub,
+						runByNodeId
 					);
 					sessionToNode.set(targetSessionName, agentNode);
 					subNameToNode.set(sub.name, agentNode);
@@ -917,7 +981,7 @@ export function subscriptionsToPipelines(
 					if (sub.output_prompt) {
 						(agentNode.data as AgentNodeData).outputPrompt = sub.output_prompt;
 					}
-					Object.assign(agentNode.data, cueTurnSettingsOf(sub));
+					if (!edgeActionOf(sub)) Object.assign(agentNode.data, cueTurnSettingsOf(sub));
 					if (sub.permission_mode) {
 						(agentNode.data as AgentNodeData).permissionMode = sub.permission_mode;
 					}
@@ -929,20 +993,15 @@ export function subscriptionsToPipelines(
 					// (which used to leak the first trigger's prompt onto every
 					// subsequent trigger feeding the same agent).
 					//
-					// The one exception is `action: notify`, which renders as a
-					// prompt-LESS edge carrying `notify` instead: the engine
-					// surfaces a toast through this agent and never spawns it,
-					// so there is no prompt to carry and the validator must not
-					// demand one.
-					const notifyConfig: CueNotifyConfig | undefined =
-						sub.action === 'notify' ? (sub.notify ?? {}) : undefined;
+					// The exceptions are `action: notify` and `action: autorun`,
+					// which render as a prompt-LESS edge carrying their own payload.
 					edges.push({
 						id: `edge-${edgeCount++}`,
 						source: triggerId,
 						target: agentNode.id,
 						mode: 'pass' as EdgeMode,
-						subscriptionName: sub.name,
-						...(notifyConfig ? { notify: notifyConfig } : { prompt: sub.prompt || undefined }),
+						...edgeIdentityOf(sub),
+						...(edgeActionOf(sub) ?? { prompt: sub.prompt || undefined }),
 					});
 
 					// edge.prompt is the single source of truth for trigger→agent
@@ -1058,6 +1117,7 @@ export function subscriptionsToPipelines(
 							source: sourceNode.id,
 							target: commandNode.id,
 							mode: 'pass' as EdgeMode,
+							...edgeIdentityOf(sub),
 						});
 					}
 					continue;
@@ -1195,14 +1255,15 @@ export function subscriptionsToPipelines(
 					alreadyInChain,
 					sub.target_node_key,
 					nodeKeyToNode,
-					sub.permission_mode
+					sub,
+					runByNodeId
 				);
 				sessionToNode.set(targetSessionName, targetNode);
 				subNameToNode.set(sub.name, targetNode);
 				sessionColumn.set(targetSessionName, targetCol);
 				sessionRow.set(targetSessionName, existingRows);
 
-				if (sub.prompt) {
+				if (sub.prompt && !edgeActionOf(sub)) {
 					// Strip auto-injected {{CUE_SOURCE_OUTPUT}} prefix to prevent accumulation on round-trip
 					const AUTO_PREFIX = '{{CUE_SOURCE_OUTPUT}}\n\n';
 					const BARE_TOKEN = '{{CUE_SOURCE_OUTPUT}}';
@@ -1217,7 +1278,7 @@ export function subscriptionsToPipelines(
 				if (sub.output_prompt) {
 					(targetNode.data as AgentNodeData).outputPrompt = sub.output_prompt;
 				}
-				Object.assign(targetNode.data, cueTurnSettingsOf(sub));
+				if (!edgeActionOf(sub)) Object.assign(targetNode.data, cueTurnSettingsOf(sub));
 				if (sub.permission_mode) {
 					(targetNode.data as AgentNodeData).permissionMode = sub.permission_mode;
 				}
@@ -1248,6 +1309,8 @@ export function subscriptionsToPipelines(
 						source: sourceNode.id,
 						target: targetNode.id,
 						mode: 'pass' as EdgeMode,
+						...edgeIdentityOf(sub),
+						...edgeActionOf(sub),
 					};
 					// Only set the flag when there's an explicit include list and
 					// this source isn't in it - absence of the flag means "include"

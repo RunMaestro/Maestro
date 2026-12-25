@@ -6,6 +6,6 @@ export { DashboardTabPanel } from './DashboardTabPanel';
 export { GroupsView } from './GroupsView';
 export { ModelsView } from './ModelsView';
 export { OverviewView } from './OverviewView';
-export { ProviderQuotaUsageView } from './ProviderQuotaUsageView';
+export { ProviderUsageView } from './ProviderUsageView';
 export { ShortcutsView } from './ShortcutsView';
 export { TokensView } from './TokensView';

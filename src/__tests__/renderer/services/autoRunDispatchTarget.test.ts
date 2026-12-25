@@ -9,7 +9,7 @@
  * and is kept.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { BatchRunConfig, Session } from '../../../renderer/types';
 import { createMockSession } from '../../helpers/mockSession';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
@@ -18,11 +18,23 @@ vi.mock('../../../renderer/utils/worktreeSpawn', () => ({
 	spawnWorktreeAgentAndDispatch: vi.fn(),
 }));
 vi.mock('../../../renderer/stores/notificationStore', () => ({ notifyToast: vi.fn() }));
+vi.mock('../../../renderer/services/agentLift', () => ({
+	moveAgentToHost: vi.fn(),
+	notifyMovedToHost: vi.fn(),
+}));
+vi.mock('../../../renderer/services/peerMirror', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../renderer/services/peerMirror')>()),
+	actOnMirroredAgentQuietly: vi.fn(),
+}));
 
 import { resolveAutoRunDispatchTarget } from '../../../renderer/services/autoRunDispatchTarget';
 import { spawnWorktreeAgentAndDispatch } from '../../../renderer/utils/worktreeSpawn';
 import { notifyToast } from '../../../renderer/stores/notificationStore';
 import { captureException } from '../../../renderer/utils/sentry';
+import { moveAgentToHost } from '../../../renderer/services/agentLift';
+import { actOnMirroredAgentQuietly } from '../../../renderer/services/peerMirror';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { agentModeFields } from '../../helpers/mockSession';
 
 const parent = (over: Partial<Session> = {}) =>
 	createMockSession({
@@ -196,6 +208,72 @@ describe('resolveAutoRunDispatchTarget', () => {
 				expect.objectContaining({ title: 'Worktree Error', message: 'git exploded' })
 			);
 			expect(captureException).toHaveBeenCalled();
+		});
+
+		describe('of a hosted agent', () => {
+			const folder = '/repo/.maestro/playbooks';
+			const hostedParent = () =>
+				parent({ ...agentModeFields('hosted'), autoRunFolderPath: folder });
+			const run = () =>
+				resolveAutoRunDispatchTarget(hostedParent(), runConfig({ worktreeTarget: target }));
+			const pointer = { peer: 'box', agentId: 'h2', at: 2 };
+
+			beforeEach(() => {
+				useSettingsStore.setState({ federationHostedAgents: true });
+				const opened = child({ ...agentModeFields('ssh'), autoRunFolderPath: folder });
+				useSessionStore.setState({ sessions: [hostedParent(), opened] });
+				vi.mocked(spawnWorktreeAgentAndDispatch).mockResolvedValue('child');
+				vi.mocked(actOnMirroredAgentQuietly).mockResolvedValue({
+					result: { kind: 'update-agent', applied: ['autoRunFolderPath'] },
+				});
+				vi.mocked(moveAgentToHost).mockImplementation(async (id) => {
+					useSessionStore.setState((state) => ({
+						sessions: state.sessions.map((s) => (s.id === id ? { ...s, liftedTo: pointer } : s)),
+					}));
+					return { ok: true, result: { plan: { env: { withheld: [] } } }, planText: '' } as never;
+				});
+			});
+			afterEach(() => useSettingsStore.setState({ federationHostedAgents: false }));
+
+			it('moves the new agent to the host and gives it the documents before the run starts', async () => {
+				expect(await run()).toEqual({ ok: true, sessionId: 'child' });
+				expect(moveAgentToHost).toHaveBeenCalledExactlyOnceWith('child', false);
+				expect(actOnMirroredAgentQuietly).toHaveBeenCalledExactlyOnceWith('box', 'h2', {
+					kind: 'update-agent',
+					patch: { autoRunFolderPath: folder },
+				});
+			});
+
+			it('starts no run when the agent cannot move, and says why', async () => {
+				vi.mocked(moveAgentToHost).mockResolvedValue({
+					ok: false,
+					error: 'The host is offline.',
+					code: 'LIFT_X',
+				});
+				expect(await run()).toMatchObject({
+					ok: false,
+					reason: 'host-failed',
+					message: expect.stringContaining('The host is offline.'),
+				});
+				expect(notifyToast).toHaveBeenCalledWith(
+					expect.objectContaining({ title: 'Auto Run not started' })
+				);
+			});
+
+			it('starts no run when the host cannot open the documents', async () => {
+				vi.mocked(actOnMirroredAgentQuietly).mockResolvedValue({ error: 'No such folder.' });
+				expect(await run()).toMatchObject({
+					ok: false,
+					reason: 'host-failed',
+					message: expect.stringContaining('No such folder.'),
+				});
+			});
+
+			it('leaves an SSH agent as it was while hosting is off', async () => {
+				useSettingsStore.setState({ federationHostedAgents: false });
+				expect(await run()).toEqual({ ok: true, sessionId: 'child' });
+				expect(moveAgentToHost).not.toHaveBeenCalled();
+			});
 		});
 
 		it('allows ordinary paired Auto Run without worktreeTarget and refuses worktree dispatch on paired sessions', async () => {

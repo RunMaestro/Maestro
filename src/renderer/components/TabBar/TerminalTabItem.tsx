@@ -9,12 +9,13 @@ import {
 	RotateCw,
 } from 'lucide-react';
 import type { TerminalTab, Theme } from '../../types';
-import { getTerminalTabDisplayName } from '../../utils/terminalTabHelpers';
+import { getTerminalTabDisplayName, terminalTabComputer } from '../../utils/terminalTabHelpers';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useTabStore } from '../../stores/tabStore';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import { captureException } from '../../utils/sentry';
+import { TerminalComputerBadge } from '../ui/TerminalComputerBadge';
 import { TabChipShell } from './TabChipShell';
 import {
 	TabOverlayDivider,
@@ -146,6 +147,7 @@ export const TerminalTabItem = memo(function TerminalTabItem({
 		return theme.colors.textDim;
 	}, [tab.state, tab.exitCode, theme.colors]);
 
+	const computer = terminalTabComputer(tab);
 	const displayName = useMemo(
 		() => getTerminalTabDisplayName(tab, terminalIndex),
 		[tab, terminalIndex]
@@ -159,6 +161,7 @@ export const TerminalTabItem = memo(function TerminalTabItem({
 			isActive={isActive}
 			theme={theme}
 			title={
+				(computer ? `On ${computer}\n` : '') +
 				(tab.cwd ? `${tab.shellType} - ${tab.cwd}` : tab.shellType) +
 				(tab.startupCommand ? `\nStartup: ${tab.startupCommand}` : '')
 			}
@@ -256,6 +259,8 @@ export const TerminalTabItem = memo(function TerminalTabItem({
 			>
 				{displayName}
 			</span>
+
+			<TerminalComputerBadge computer={computer} theme={theme} />
 
 			{/* Coworking id pill - agents address terminals via this id (e.g. "term:3"). Click to copy. */}
 			{coworkingPillId && (

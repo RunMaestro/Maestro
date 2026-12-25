@@ -7,6 +7,9 @@
  *
  * Unlike the onboarding wizard's conversationManager which uses a class singleton,
  * this service exports stateless functions that work with the useInlineWizard hook's state.
+ *
+ * The conversation is kept in this window for every agent. A hosted agent's turns run on its
+ * Federation host (`hostedUnattendedTurn.ts`), read-only, and answer whole: nothing streams.
  */
 
 import type { ToolType, ProcessConfig } from '../types';
@@ -19,6 +22,11 @@ import {
 	getConfidenceColor,
 } from '../components/Wizard/services/wizardPrompts';
 
+import {
+	runHostedUnattendedTurn,
+	runsOnFederationHost,
+	stopHostedUnattendedTurn,
+} from './hostedUnattendedTurn';
 import { getPrompt, loadPromptIds } from './promptCache';
 
 const INLINE_WIZARD_CONVERSATION_PROMPT_IDS = [
@@ -106,6 +114,8 @@ export interface InlineWizardSendResult {
  * Configuration for starting an inline wizard conversation.
  */
 export interface InlineWizardConversationConfig {
+	/** The agent the wizard belongs to: a hosted agent's turns run on its host. */
+	ownerAgentId?: string;
 	/** Wizard mode ('new' or 'iterate') */
 	mode: 'new' | 'iterate';
 	/** The AI agent type to use */
@@ -151,6 +161,8 @@ export interface InlineWizardConversationConfig {
 export interface InlineWizardConversationSession {
 	/** Unique session ID for this wizard conversation */
 	sessionId: string;
+	/** The agent the wizard belongs to: a hosted agent's turns run on its host. */
+	ownerAgentId?: string;
 	/** The agent type */
 	agentType: ToolType;
 	/** Working directory */
@@ -352,6 +364,7 @@ export function startInlineWizardConversation(
 
 	return {
 		sessionId,
+		ownerAgentId: config.ownerAgentId,
 		agentType: config.agentType,
 		directoryPath: config.directoryPath,
 		projectName: config.projectName,
@@ -640,6 +653,43 @@ function buildArgsForAgent(agent: any): string[] {
 	}
 }
 
+/** How long one discovery turn may take on a host, whose silence nobody here can hear. */
+const HOSTED_TURN_TIMEOUT_MS = 20 * 60_000;
+
+/** One discovery turn of a hosted agent, on its host. */
+async function sendWizardMessageOnHost(
+	session: InlineWizardConversationSession,
+	ownerAgentId: string,
+	prompt: string,
+	callbacks: ConversationCallbacks | undefined,
+	images: string[] | undefined
+): Promise<InlineWizardSendResult> {
+	callbacks?.onReceiving?.();
+	const turn = await runHostedUnattendedTurn({
+		agentId: ownerAgentId,
+		key: session.sessionId,
+		prompt,
+		permissionMode: 'readonly',
+		timeoutMs: HOSTED_TURN_TIMEOUT_MS,
+		...(images?.length ? { images } : {}),
+		...(session.sessionCustomModel ? { model: session.sessionCustomModel } : {}),
+		...(session.sessionCustomEffort ? { effort: session.sessionCustomEffort } : {}),
+	});
+	if (!turn.ok) return { success: false, error: turn.error };
+	// As for a turn run here: Grok requires validated structure and never hands on a session id.
+	const isGrok = session.agentType === 'grok';
+	const response = turn.answer.trim() ? parseWizardResponse(turn.answer, isGrok) : null;
+	const agentSessionId = isGrok ? undefined : turn.agentSessionId;
+	return response
+		? { success: true, response, rawOutput: turn.answer, agentSessionId }
+		: {
+				success: false,
+				error: 'Failed to parse agent response',
+				rawOutput: turn.answer,
+				agentSessionId,
+			};
+}
+
 /**
  * Send a message to the inline wizard conversation and wait for a response.
  *
@@ -670,6 +720,20 @@ export async function sendWizardMessage(
 	callbacks?.onSending?.();
 
 	try {
+		const { ownerAgentId } = session;
+		if (runsOnFederationHost(ownerAgentId)) {
+			const answered = await sendWizardMessageOnHost(
+				session,
+				ownerAgentId,
+				buildPromptWithContext(session, userMessage, conversationHistory),
+				callbacks,
+				images
+			);
+			if (answered.success) callbacks?.onComplete?.(answered);
+			else callbacks?.onError?.(answered.error || 'Unknown error');
+			return answered;
+		}
+
 		// Get the agent configuration
 		const agent = await window.maestro.agents.get(session.agentType);
 		// For SSH remote sessions, skip local availability checks since agent may be remote
@@ -1025,6 +1089,8 @@ export async function endInlineWizardConversation(
 
 	// Mark session as inactive
 	session.isActive = false;
+
+	if (stopHostedUnattendedTurn(session.sessionId)) return;
 
 	// Try to kill any running process
 	try {

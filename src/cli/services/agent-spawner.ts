@@ -26,6 +26,7 @@ import {
 	type AgentDefinition,
 } from '../../shared/maestro-lib/providers/definitions';
 import {
+	agentCanReadImages,
 	getAgentCapabilities,
 	hasCapability,
 } from '../../shared/maestro-lib/providers/capabilities';
@@ -36,6 +37,13 @@ import {
 } from '../../shared/maestro-lib/launch/launch-plan';
 import { windowsShellReason } from '../../shared/maestro-lib/launch/windows-command';
 import {
+	planImageDelivery,
+	writeImageTempFile,
+} from '../../shared/maestro-lib/launch/image-delivery';
+import { buildStreamJsonMessage } from '../../shared/maestro-lib/launch/stream-json-message';
+import { removeTempFiles } from '../../shared/maestro-lib/run/pipe-spawn';
+import {
+	encodeStdinPrompt,
 	resolveSystemPromptDelivery,
 	type PromptFileDestination,
 	type SystemPromptDelivery,
@@ -95,6 +103,7 @@ import {
 	getClaudeTokenSourceFields,
 	type ClaudeTokenSourceFields,
 } from '../../shared/claudeTokenMode';
+import type { LaunchPermissionMode } from '../../shared/maestro-lib/launch/env';
 import {
 	resolveClaudeSpawnModeCore,
 	applyClaudeSpawnDecision,
@@ -176,6 +185,7 @@ async function maybeWrapSpawnWithSsh(
 
 type SpawnOverrides = Pick<
 	SpawnAgentOptions,
+	| 'permissionMode'
 	| 'customModel'
 	| 'customEffort'
 	| 'cyberAccessProgram'
@@ -201,7 +211,12 @@ type SpawnOverrides = Pick<
 	| 'onProcessStarted'
 	| 'requireProcessExit'
 	| 'maestroPMaxWaitSeconds'
-> & { deadlineAt?: number };
+	| 'images'
+> & {
+	deadlineAt?: number;
+	/** The image files written for this attempt; `spawnAgentOnce` removes them when it ends. */
+	imageTempFiles?: string[];
+};
 
 /** Derive an action only from known tool names and narrow public metadata fields. */
 function publicToolSummary(tool: string, input: unknown): string | undefined {
@@ -670,6 +685,82 @@ function planCliLaunch(
 		);
 	}
 	return result;
+}
+
+type LocalCliPlan = Extract<AgentLaunchPlanResult, { ok: true }>['plan'];
+
+/**
+ * Put the turn's images into a planned local launch, the way `runAgentTurn` does. A launch that
+ * cannot carry every one of them is refused: an answer that never saw an image looks like one that
+ * did.
+ */
+function planCliImages(
+	toolType: ToolType,
+	def: AgentDefinition | undefined,
+	plan: LocalCliPlan,
+	images: string[],
+	tempFiles: string[]
+): { ok: true; plan: LocalCliPlan } | { ok: false; error: string } {
+	const capabilities = getAgentCapabilities(toolType);
+	const { prompt, deliveredPrompt } = plan;
+	const viaStdin = prompt.via === 'stdin';
+	const refuse = (why: string) => ({
+		ok: false as const,
+		error: `${why} Send the message without images. Nothing was started.`,
+	});
+	if (plan.target.kind === 'remote') {
+		return refuse('Images cannot reach an SSH remote from an unattended turn.');
+	}
+	const unsupported = `${def?.name ?? toolType} cannot take images in an unattended turn.`;
+	if (
+		!def ||
+		!agentCanReadImages(capabilities) ||
+		deliveredPrompt === undefined ||
+		!(prompt.via === 'argv' || viaStdin)
+	) {
+		return refuse(unsupported);
+	}
+	const delivery = planImageDelivery(
+		{
+			args: plan.args.slice(0, plan.args.length - prompt.args.length),
+			prompt: deliveredPrompt,
+			images,
+			capabilities,
+			imageArgs: def.imageArgs,
+			imagePromptBuilder: def.imagePromptBuilder,
+			promptArgs: def.promptArgs,
+			noPromptSeparator: def.noPromptSeparator,
+			promptViaStdin: viaStdin,
+		},
+		(image, index) => {
+			const file = writeImageTempFile(image, index);
+			if (file) tempFiles.push(file);
+			return file;
+		}
+	);
+	if (delivery.via === 'none') return refuse(unsupported);
+	if (delivery.via === 'stream-json') {
+		return {
+			ok: true,
+			plan: {
+				...plan,
+				args: delivery.args,
+				stdin: buildStreamJsonMessage(deliveredPrompt, images) + '\n',
+			},
+		};
+	}
+	if (delivery.dropped > 0) return refuse('An attached image could not be read.');
+	return {
+		ok: true,
+		plan: viaStdin
+			? {
+					...plan,
+					// The provider's stdin flags stay last, behind the image arguments.
+					args: [...delivery.args, ...prompt.args],
+					stdin: encodeStdinPrompt(def, delivery.prompt),
+				}
+			: { ...plan, args: delivery.args },
+	};
 }
 
 /**
@@ -1181,9 +1272,19 @@ async function prepareCliLaunch(input: {
 		requiredSecrets: overrides.requiredSecrets,
 	});
 	if (!planResult.ok) return { ok: false, result: spawnFailureResult(planResult.error) };
+	const withImages = overrides.images?.length
+		? planCliImages(
+				toolType,
+				def,
+				planResult.plan,
+				overrides.images,
+				(overrides.imageTempFiles ??= [])
+			)
+		: planResult;
+	if (!withImages.ok) return { ok: false, result: spawnFailureResult(withImages.error) };
 	return {
 		ok: true,
-		plan: planResult.plan,
+		plan: withImages.plan,
 		baseArgs,
 		effectivePrompt,
 		agentCommand,
@@ -1210,7 +1311,7 @@ async function spawnClaudeAgent(
 	const preOverrideArgs = [...CLAUDE_ARGS];
 	if (readOnlyMode) {
 		if (def?.readOnlyArgs) preOverrideArgs.push(...def.readOnlyArgs);
-	} else {
+	} else if (overrides.permissionMode !== 'standard') {
 		preOverrideArgs.push(...CLAUDE_YOLO_ARGS);
 	}
 	preOverrideArgs.push(...buildAdditionalDirArgs(def, overrides.additionalDirectories));
@@ -1279,6 +1380,7 @@ async function spawnClaudeAgent(
 			interactiveModeArgs: def?.interactiveModeArgs,
 			remoteClaudeBin: spawnDecision.claudeRealBinPath,
 			maxWaitSeconds: overrides.maestroPMaxWaitSeconds,
+			permissionMode: overrides.permissionMode,
 		});
 		const remoteEnv = plan.envVars;
 		const wrapped = await maybeWrapSpawnWithSsh(
@@ -1305,6 +1407,7 @@ async function spawnClaudeAgent(
 			args: plan.args,
 			customEnvVars: {},
 			maxWaitSeconds: overrides.maestroPMaxWaitSeconds,
+			permissionMode: overrides.permissionMode,
 		});
 		spawnCommand = applied.command;
 		spawnArgs = applied.args;
@@ -1473,9 +1576,15 @@ function applySshWrapResult(wrapped: SshSpawnWrapResult): {
 /** Select batch-mode args without carrying permission grants or duplicates into read-only. */
 export function resolveCliBatchModeArgs(
 	def: ReturnType<typeof getAgentDefinition>,
-	readOnlyMode?: boolean
+	readOnlyMode?: boolean,
+	permissionMode?: LaunchPermissionMode
 ): string[] {
 	if (!def?.batchModeArgs) {
+		return [];
+	}
+
+	// The same rule as the desktop's `buildAgentArgs()`: these args are what bypasses approvals.
+	if (permissionMode === 'standard' && !readOnlyMode && def.skipBatchModeArgsInStandardMode) {
 		return [];
 	}
 
@@ -1524,7 +1633,7 @@ async function spawnJsonLineAgent(
 
 	if (def?.batchModePrefix) preOverrideArgs.push(...def.batchModePrefix);
 
-	preOverrideArgs.push(...resolveCliBatchModeArgs(def, readOnlyMode));
+	preOverrideArgs.push(...resolveCliBatchModeArgs(def, readOnlyMode, overrides.permissionMode));
 
 	if (def?.jsonOutputArgs) preOverrideArgs.push(...def.jsonOutputArgs);
 	if (readOnlyMode && def?.readOnlyArgs) preOverrideArgs.push(...def.readOnlyArgs);
@@ -1559,7 +1668,10 @@ async function spawnJsonLineAgent(
 	const { plan, baseArgs, effectivePrompt, agentCommand } = prepared;
 	const artifact = plan.prompt.via === 'file' ? plan.prompt.artifact : undefined;
 
-	const promptFileArgs = buildPromptFileArgs(def, effectivePrompt, plan.target.kind === 'remote');
+	// A turn with images keeps the arguments `planCliImages` built.
+	const promptFileArgs = overrides.images?.length
+		? null
+		: buildPromptFileArgs(def, effectivePrompt, plan.target.kind === 'remote');
 	try {
 		let spawnCommand = plan.command;
 		let spawnArgs = promptFileArgs ? [...baseArgs, ...promptFileArgs.args] : plan.args;
@@ -1833,6 +1945,11 @@ export interface SpawnAgentOptions {
 	/** Stable ownership identity included in native interaction requests. */
 	nativeSessionId?: string;
 	nativeTabId?: string;
+	/**
+	 * Images that go with the prompt, as data URLs. A turn that cannot deliver all of them (an SSH
+	 * agent, a provider that takes none, native control) is refused before anything starts.
+	 */
+	images?: string[];
 	/** Per-session model override (wins over agent-level model). */
 	customModel?: string;
 	/** Per-session effort/reasoning override (wins over agent-level). */
@@ -2063,6 +2180,9 @@ async function spawnAgentOnce(
 		if (options.sshRemoteConfig?.enabled) {
 			return spawnFailureResult('Native CLI control is local-only; use the current SSH transport');
 		}
+		if (options.images?.length) {
+			return spawnFailureResult('Native CLI control takes no images. Nothing was started.');
+		}
 		const command = agentCommand ?? (await resolveLocalAgentCommand(toolType));
 		const { spawnNativeSdkAgent } = await import('./native-sdk-agent');
 		return spawnNativeSdkAgent(toolType, cwd, prompt, agentSessionId, options, command);
@@ -2095,33 +2215,39 @@ async function spawnAgentOnce(
 		additionalDirectories: options?.additionalDirectories,
 		querySource: options?.querySource,
 		consultChain: options?.consultChain,
+		permissionMode: options?.permissionMode,
 		maestroPMaxWaitSeconds: options?.maestroPMaxWaitSeconds,
+		images: options?.images,
 	};
 	// Single source of truth for the token-source triple (never a partial forward).
 	const tokenSource = getClaudeTokenSourceFields(options);
 
-	if (toolType === 'claude-code') {
-		return spawnClaudeAgent(
-			cwd,
-			prompt,
-			agentSessionId,
-			readOnly,
-			sshRemoteConfig,
-			overrides,
-			tokenSource
-		);
-	}
+	try {
+		if (toolType === 'claude-code') {
+			return await spawnClaudeAgent(
+				cwd,
+				prompt,
+				agentSessionId,
+				readOnly,
+				sshRemoteConfig,
+				overrides,
+				tokenSource
+			);
+		}
 
-	if (hasCapability(toolType, 'usesJsonLineOutput')) {
-		return spawnJsonLineAgent(
-			toolType,
-			cwd,
-			prompt,
-			agentSessionId,
-			readOnly,
-			sshRemoteConfig,
-			overrides
-		);
+		if (hasCapability(toolType, 'usesJsonLineOutput')) {
+			return await spawnJsonLineAgent(
+				toolType,
+				cwd,
+				prompt,
+				agentSessionId,
+				readOnly,
+				sshRemoteConfig,
+				overrides
+			);
+		}
+	} finally {
+		if (overrides.imageTempFiles) removeTempFiles(overrides.imageTempFiles);
 	}
 
 	return spawnFailureResult(`Unsupported agent type for batch mode: ${toolType}`);

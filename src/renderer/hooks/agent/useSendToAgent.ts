@@ -52,6 +52,11 @@ export type { TransferState } from '../../stores/operationStore';
  */
 const MAX_CONTEXT_TOKENS_WARNING = 100000;
 
+/** Transfer options, plus whether this hook grooms the context before it sends it. */
+interface GroomedTransferOptions extends SendToAgentOptions {
+	groomContext: boolean;
+}
+
 /**
  * Request to transfer context to another agent
  */
@@ -62,8 +67,8 @@ export interface TransferRequest {
 	sourceTabId: string;
 	/** Target agent type to transfer to */
 	targetAgent: ToolType;
-	/** Transfer options from the modal */
-	options: SendToAgentOptions;
+	/** Transfer options */
+	options: GroomedTransferOptions;
 }
 
 /**
@@ -315,6 +320,7 @@ export function useSendToAgent(): UseSendToAgentResult {
 					targetAgent,
 					targetProjectRoot: sourceSession.projectRoot,
 					groomingPrompt: transferPrompt,
+					ownerAgentId: sourceSession.id,
 				};
 
 				const groomingResult = await groomingServiceRef.current.groomContexts(
@@ -526,7 +532,7 @@ export interface UseSendToAgentWithSessionsResult extends UseSendToAgentResult {
 		sourceSession: Session,
 		sourceTabId: string,
 		targetAgent: ToolType,
-		options: SendToAgentOptions
+		options: GroomedTransferOptions
 	) => Promise<MergeResult>;
 }
 
@@ -567,7 +573,7 @@ export function useSendToAgentWithSessions(
 			sourceSession: Session,
 			sourceTabId: string,
 			targetAgent: ToolType,
-			options: SendToAgentOptions
+			options: GroomedTransferOptions
 		): Promise<MergeResult> => {
 			// Get source tab for name generation
 			const sourceTab = sourceSession.aiTabs.find((t) => t.id === sourceTabId);

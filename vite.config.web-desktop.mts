@@ -16,6 +16,7 @@ import path from 'path';
 import { readFileSync } from 'fs';
 import { execSync } from 'child_process';
 import { excalidrawAssetsPlugin } from './scripts/vite-excalidraw-assets';
+import { wordmarkPlugin } from './scripts/vite-wordmark-plugin.mts';
 
 const packageJson = JSON.parse(readFileSync(path.join(__dirname, 'package.json'), 'utf-8'));
 const appVersion = process.env.VITE_APP_VERSION || packageJson.version;
@@ -87,7 +88,7 @@ function bundledFontsPlugin(): PluginOption {
 }
 
 export default defineConfig(({ mode }) => ({
-	plugins: [react(), bundledFontsPlugin(), excalidrawAssetsPlugin(__dirname)],
+	plugins: [react(), wordmarkPlugin(), bundledFontsPlugin(), excalidrawAssetsPlugin(__dirname)],
 
 	root: path.join(__dirname, 'src/web-desktop'),
 	// Copy the PWA assets (manifest.json, service worker, icons/) from the shared

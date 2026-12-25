@@ -22,6 +22,12 @@
 // the same picture without the caller having to know the PTY size. Wide
 // (double-width) glyphs count as one cell; the renderer re-positions with
 // absolute column moves after them, which keeps later text aligned anyway.
+//
+// Two readers
+// -----------
+// `replayTerminalScreen()` replays a whole capture at once (`--status`).
+// `TerminalScreen` is the same replay fed chunk by chunk, so a run can read its
+// live screen at any moment without keeping the bytes that painted it.
 
 const ALT_SCREEN_MODES = new Set([47, 1047, 1049]);
 
@@ -34,188 +40,249 @@ export function capturedAlternateScreen(raw: string): boolean {
 }
 
 /**
- * Replay `raw` and return the visible screen, one row per line with trailing
- * blanks trimmed. When the stream entered the alternate screen and later left
- * it, the LAST alternate screen is returned: that is where a full-screen TUI
- * drew its panel, and quitting the TUI must not erase the reading.
+ * Rows a live screen keeps. A main-screen TUI never scrolls this grid (see
+ * Scope), so a long turn would grow it without end; past the cap the oldest rows
+ * go. claude's renderer only reaches back over the rows it drew last.
  */
-export function replayTerminalScreen(raw: string): string {
-	let grid: string[][] = [];
-	let mainGrid: string[][] | null = null;
-	let lastAltGrid: string[][] | null = null;
-	let row = 0;
-	let col = 0;
-	let saved = { row: 0, col: 0 };
+export const LIVE_SCREEN_MAX_ROWS = 6000;
+const LIVE_SCREEN_TRIM_TO = 4000;
 
-	const line = (r: number): string[] => {
-		while (grid.length <= r) grid.push([]);
-		return grid[r];
-	};
+// An escape sequence cut off by the end of a chunk waits for its rest. Past this
+// length it is not one claude sends, and it is dropped.
+const MAX_PENDING_SEQUENCE = 64 * 1024;
 
-	let i = 0;
-	while (i < raw.length) {
-		const ch = raw[i];
+const PARTIAL_CSI_RE = /\x1b(?:\[[?>=<]?[0-9;:]*[ -/]*)?$/y;
 
-		if (ch === '\x1b') {
-			const next = raw[i + 1];
-			if (next === '[') {
-				CSI_RE.lastIndex = i;
-				const m = CSI_RE.exec(raw);
-				if (!m) {
-					i += 2;
-					continue;
-				}
-				i = CSI_RE.lastIndex;
-				const [, prefix, rawParams, final] = m;
-				const params = rawParams.split(/[;:]/).map((p) => (p === '' ? 0 : parseInt(p, 10)));
-				const n = Math.max(1, params[0] || 1);
+/** A terminal screen painted chunk by chunk. */
+export class TerminalScreen {
+	private grid: string[][] = [];
+	private mainGrid: string[][] | null = null;
+	private lastAltGrid: string[][] | null = null;
+	private row = 0;
+	private col = 0;
+	private saved = { row: 0, col: 0 };
+	/** An escape sequence the last chunk cut off. */
+	private pending = '';
+	/** text() of the current grid; null once a write has changed it. */
+	private cachedText: string | null = null;
 
-				if (prefix === '?') {
-					if ((final === 'h' || final === 'l') && params.some((p) => ALT_SCREEN_MODES.has(p))) {
-						if (final === 'h' && mainGrid === null) {
-							mainGrid = grid;
-							grid = [];
-						} else if (final === 'l' && mainGrid !== null) {
-							lastAltGrid = grid;
-							grid = mainGrid;
-							mainGrid = null;
-						}
-					}
-					continue;
-				}
-				if (prefix !== '') continue;
+	/** `maxRows`: see LIVE_SCREEN_MAX_ROWS. A one-shot replay keeps every row. */
+	constructor(private readonly maxRows = LIVE_SCREEN_MAX_ROWS) {}
 
-				switch (final) {
-					case 'A':
-						row = Math.max(0, row - n);
-						break;
-					case 'B':
-					case 'e':
-						row += n;
-						break;
-					case 'C':
-					case 'a':
-						col += n;
-						break;
-					case 'D':
-						col = Math.max(0, col - n);
-						break;
-					case 'E':
-						row += n;
-						col = 0;
-						break;
-					case 'F':
-						row = Math.max(0, row - n);
-						col = 0;
-						break;
-					case 'G':
-					case '`':
-						col = n - 1;
-						break;
-					case 'd':
-						row = n - 1;
-						break;
-					case 'H':
-					case 'f':
-						row = Math.max(1, params[0] || 1) - 1;
-						col = Math.max(1, params[1] || 1) - 1;
-						break;
-					case 'K': {
-						const cells = line(row);
-						if (params[0] === 1) {
-							for (let k = 0; k <= col; k++) cells[k] = ' ';
-						} else if (params[0] === 2) {
-							cells.length = 0;
-						} else if (cells.length > col) {
-							cells.length = col;
-						}
-						break;
-					}
-					case 'J':
-						if (params[0] === 1) {
-							for (let r = 0; r < row; r++) line(r).length = 0;
-							const cells = line(row);
-							for (let k = 0; k <= col; k++) cells[k] = ' ';
-						} else if (params[0] === 2 || params[0] === 3) {
-							grid.length = 0;
-						} else {
-							const cells = line(row);
-							if (cells.length > col) cells.length = col;
-							if (grid.length > row + 1) grid.length = row + 1;
-						}
-						break;
-					case 'X': {
-						const cells = line(row);
-						for (let k = col; k < col + n; k++) cells[k] = ' ';
-						break;
-					}
-					case 's':
-						saved = { row, col };
-						break;
-					case 'u':
-						({ row, col } = saved);
-						break;
-					// SGR, device queries, scroll regions, and the rest carry no text.
-				}
-				continue;
-			}
-
-			if (next === ']' || next === 'P' || next === '_' || next === '^') {
-				// OSC / DCS / APC / PM string: runs to BEL or ST (ESC \).
-				let end = i + 2;
-				while (
-					end < raw.length &&
-					raw[end] !== '\x07' &&
-					!(raw[end] === '\x1b' && raw[end + 1] === '\\')
-				) {
-					end++;
-				}
-				i = raw[end] === '\x07' ? end + 1 : end + 2;
-				continue;
-			}
-			if (next === '7') {
-				saved = { row, col };
-			} else if (next === '8') {
-				({ row, col } = saved);
-			} else if (next === 'M') {
-				row = Math.max(0, row - 1);
-			} else if (next === 'D') {
-				row++;
-			} else if (next === 'E') {
-				row++;
-				col = 0;
-			} else if (next === 'c') {
-				grid.length = 0;
-				row = 0;
-				col = 0;
-			} else if (next === '(' || next === ')' || next === '*' || next === '+') {
-				i++; // charset designation carries one extra byte
-			}
-			i += 2;
-			continue;
-		}
-
-		if (ch === '\r') {
-			col = 0;
-		} else if (ch === '\n') {
-			row++;
-			col = 0;
-		} else if (ch === '\b') {
-			col = Math.max(0, col - 1);
-		} else if (ch === '\t') {
-			col = (Math.floor(col / 8) + 1) * 8;
-		} else if (ch >= ' ') {
-			const glyph = String.fromCodePoint(raw.codePointAt(i) as number);
-			line(row)[col] = glyph;
-			col++;
-			i += glyph.length;
-			continue;
-		}
-		i++;
+	/** Paint the next chunk of PTY output. */
+	write(data: string): void {
+		const raw = this.pending + data;
+		this.cachedText = null;
+		const rest = raw.slice(this.paint(raw));
+		this.pending = rest.length <= MAX_PENDING_SEQUENCE ? rest : '';
+		if (this.grid.length > this.maxRows) this.dropOldRows();
 	}
 
-	const screen = mainGrid !== null ? grid : (lastAltGrid ?? grid);
-	return screen
+	/**
+	 * The screen as it reads now, one row per line with trailing blanks trimmed.
+	 * Once a TUI has left the alternate screen this is the main screen again.
+	 */
+	text(): string {
+		this.cachedText ??= renderGrid(this.grid);
+		return this.cachedText;
+	}
+
+	/**
+	 * The last panel drawn: the alternate screen when the stream entered one and
+	 * later left it, else the screen as it reads now.
+	 */
+	panelText(): string {
+		return this.mainGrid === null && this.lastAltGrid !== null
+			? renderGrid(this.lastAltGrid)
+			: this.text();
+	}
+
+	private line(r: number): string[] {
+		while (this.grid.length <= r) this.grid.push([]);
+		return this.grid[r];
+	}
+
+	private dropOldRows(): void {
+		const dropped = this.grid.length - LIVE_SCREEN_TRIM_TO;
+		this.grid.splice(0, dropped);
+		this.row = Math.max(0, this.row - dropped);
+		this.saved.row = Math.max(0, this.saved.row - dropped);
+	}
+
+	// Paints `raw` and returns how far it got, which is short of the end only when
+	// the last escape sequence is incomplete.
+	private paint(raw: string): number {
+		let i = 0;
+		while (i < raw.length) {
+			const ch = raw[i];
+
+			if (ch === '\x1b') {
+				PARTIAL_CSI_RE.lastIndex = i;
+				if (PARTIAL_CSI_RE.test(raw)) return i;
+				const next = raw[i + 1];
+				if (next === '[') {
+					CSI_RE.lastIndex = i;
+					const m = CSI_RE.exec(raw);
+					if (!m) {
+						i += 2;
+						continue;
+					}
+					i = CSI_RE.lastIndex;
+					const [, prefix, rawParams, final] = m;
+					const params = rawParams.split(/[;:]/).map((p) => (p === '' ? 0 : parseInt(p, 10)));
+					const n = Math.max(1, params[0] || 1);
+
+					if (prefix === '?') {
+						if ((final === 'h' || final === 'l') && params.some((p) => ALT_SCREEN_MODES.has(p))) {
+							if (final === 'h' && this.mainGrid === null) {
+								this.mainGrid = this.grid;
+								this.grid = [];
+							} else if (final === 'l' && this.mainGrid !== null) {
+								this.lastAltGrid = this.grid;
+								this.grid = this.mainGrid;
+								this.mainGrid = null;
+							}
+						}
+						continue;
+					}
+					if (prefix !== '') continue;
+
+					switch (final) {
+						case 'A':
+							this.row = Math.max(0, this.row - n);
+							break;
+						case 'B':
+						case 'e':
+							this.row += n;
+							break;
+						case 'C':
+						case 'a':
+							this.col += n;
+							break;
+						case 'D':
+							this.col = Math.max(0, this.col - n);
+							break;
+						case 'E':
+							this.row += n;
+							this.col = 0;
+							break;
+						case 'F':
+							this.row = Math.max(0, this.row - n);
+							this.col = 0;
+							break;
+						case 'G':
+						case '`':
+							this.col = n - 1;
+							break;
+						case 'd':
+							this.row = n - 1;
+							break;
+						case 'H':
+						case 'f':
+							this.row = Math.max(1, params[0] || 1) - 1;
+							this.col = Math.max(1, params[1] || 1) - 1;
+							break;
+						case 'K': {
+							const cells = this.line(this.row);
+							if (params[0] === 1) {
+								for (let k = 0; k <= this.col; k++) cells[k] = ' ';
+							} else if (params[0] === 2) {
+								cells.length = 0;
+							} else if (cells.length > this.col) {
+								cells.length = this.col;
+							}
+							break;
+						}
+						case 'J':
+							if (params[0] === 1) {
+								for (let r = 0; r < this.row; r++) this.line(r).length = 0;
+								const cells = this.line(this.row);
+								for (let k = 0; k <= this.col; k++) cells[k] = ' ';
+							} else if (params[0] === 2 || params[0] === 3) {
+								this.grid.length = 0;
+							} else {
+								const cells = this.line(this.row);
+								if (cells.length > this.col) cells.length = this.col;
+								if (this.grid.length > this.row + 1) this.grid.length = this.row + 1;
+							}
+							break;
+						case 'X': {
+							const cells = this.line(this.row);
+							for (let k = this.col; k < this.col + n; k++) cells[k] = ' ';
+							break;
+						}
+						case 's':
+							this.saved = { row: this.row, col: this.col };
+							break;
+						case 'u':
+							({ row: this.row, col: this.col } = this.saved);
+							break;
+						// SGR, device queries, scroll regions, and the rest carry no text.
+					}
+					continue;
+				}
+
+				if (next === ']' || next === 'P' || next === '_' || next === '^') {
+					// OSC / DCS / APC / PM string: runs to BEL or ST (ESC \).
+					let end = i + 2;
+					while (
+						end < raw.length &&
+						raw[end] !== '\x07' &&
+						!(raw[end] === '\x1b' && raw[end + 1] === '\\')
+					) {
+						end++;
+					}
+					if (end >= raw.length) return i;
+					i = raw[end] === '\x07' ? end + 1 : end + 2;
+					continue;
+				}
+				if (next === '7') {
+					this.saved = { row: this.row, col: this.col };
+				} else if (next === '8') {
+					({ row: this.row, col: this.col } = this.saved);
+				} else if (next === 'M') {
+					this.row = Math.max(0, this.row - 1);
+				} else if (next === 'D') {
+					this.row++;
+				} else if (next === 'E') {
+					this.row++;
+					this.col = 0;
+				} else if (next === 'c') {
+					this.grid.length = 0;
+					this.row = 0;
+					this.col = 0;
+				} else if (next === '(' || next === ')' || next === '*' || next === '+') {
+					if (i + 2 >= raw.length) return i;
+					i++; // charset designation carries one extra byte
+				}
+				i += 2;
+				continue;
+			}
+
+			if (ch === '\r') {
+				this.col = 0;
+			} else if (ch === '\n') {
+				this.row++;
+				this.col = 0;
+			} else if (ch === '\b') {
+				this.col = Math.max(0, this.col - 1);
+			} else if (ch === '\t') {
+				this.col = (Math.floor(this.col / 8) + 1) * 8;
+			} else if (ch >= ' ') {
+				const glyph = String.fromCodePoint(raw.codePointAt(i) as number);
+				this.line(this.row)[this.col] = glyph;
+				this.col++;
+				i += glyph.length;
+				continue;
+			}
+			i++;
+		}
+		return i;
+	}
+}
+
+function renderGrid(grid: string[][]): string {
+	return grid
 		.map((cells) =>
 			Array.from(cells, (cell) => cell ?? ' ')
 				.join('')
@@ -223,4 +290,16 @@ export function replayTerminalScreen(raw: string): string {
 		)
 		.join('\n')
 		.replace(/\n+$/, '');
+}
+
+/**
+ * Replay `raw` and return the visible screen, one row per line with trailing
+ * blanks trimmed. When the stream entered the alternate screen and later left
+ * it, the LAST alternate screen is returned: that is where a full-screen TUI
+ * drew its panel, and quitting the TUI must not erase the reading.
+ */
+export function replayTerminalScreen(raw: string): string {
+	const screen = new TerminalScreen(Number.POSITIVE_INFINITY);
+	screen.write(raw);
+	return screen.panelText();
 }

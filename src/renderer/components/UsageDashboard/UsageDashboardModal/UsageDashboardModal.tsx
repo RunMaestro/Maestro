@@ -14,7 +14,11 @@
  */
 
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { ALL_PROFILES_VALUE, providerProfileKey } from '../../../../shared/providerProfiles';
+import {
+	ALL_PROFILES_VALUE,
+	getProviderProfileConfig,
+	providerProfileKey,
+} from '../../../../shared/providerProfiles';
 import type { StatsTimeRange } from '../../../../shared/stats-types';
 import { GroupDetailModal } from '../GroupDetailModal';
 import { AgentDetailModal } from '../AgentDetailModal';
@@ -31,17 +35,12 @@ import { useResizableModal } from '../../../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../../../constants/modalPriorities';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useSettingsStore } from '../../../stores/settingsStore';
-import { useClaudeUsageStore } from '../../../stores/claudeUsageStore';
-import { useCodexUsageStore } from '../../../stores/codexUsageStore';
 import { useGlobalAgentStats } from '../../../hooks/stats/useGlobalAgentStats';
 import type { UsageDashboardModalProps } from './types';
 import { getSectionsForViewMode, type SectionId } from './sections';
 import { getTimeRangeLabel } from './constants';
 import { formatSize } from '../../../../shared/formatters';
-import {
-	hasUsefulAnthropicQuotaDetails,
-	hasUsefulCodexQuotaDetails,
-} from '../../../../shared/usageQuota';
+import { useAvailableQuotaSources } from '../quota/quotaSources';
 import {
 	useQuotaTabDiscovery,
 	useUsageDashboardData,
@@ -66,7 +65,7 @@ import {
 	DashboardTabPanel,
 	ModelsView,
 	OverviewView,
-	ProviderQuotaUsageView,
+	ProviderUsageView,
 	ShortcutsView,
 	TokensView,
 } from './views';
@@ -101,13 +100,7 @@ export function UsageDashboardModal({
 	const cueTabEnabled = useSettingsStore(
 		(s) => s.encoreFeatures.maestroCue && s.encoreFeatures.usageStats
 	);
-	const claudeUsageSnapshots = useClaudeUsageStore((s) => s.snapshots);
-	const codexUsageSnapshots = useCodexUsageStore((s) => s.snapshots);
-	const hasAnthropicUsageDetails =
-		usageStatsTabEnabled &&
-		Object.values(claudeUsageSnapshots).some(hasUsefulAnthropicQuotaDetails);
-	const hasCodexUsageDetails =
-		usageStatsTabEnabled && Object.values(codexUsageSnapshots).some(hasUsefulCodexQuotaDetails);
+	const hasProviderUsage = useAvailableQuotaSources().length > 0 && usageStatsTabEnabled;
 	useQuotaTabDiscovery(isOpen, usageStatsTabEnabled);
 
 	const phone = usePhoneLayout();
@@ -122,8 +115,7 @@ export function UsageDashboardModal({
 	const handleViewModeChanged = useCallback(() => setFocusedSection(null), []);
 	const { viewMode, viewModeRef, viewModeTabs, switchViewMode } = useUsageDashboardTabs({
 		cueTabEnabled,
-		hasAnthropicUsageDetails,
-		hasCodexUsageDetails,
+		hasProviderUsage,
 		contentRef,
 		onViewModeChanged: handleViewModeChanged,
 	});
@@ -147,7 +139,7 @@ export function UsageDashboardModal({
 	});
 	const [detailSession, setDetailSession] = useState<Session | null>(null);
 	// Provider-profile filter for the Agents grid. Owned here (rather than
-	// inside the grid) so the quota tabs' "N agents" chips can select an account
+	// inside the grid) so the Provider Usage "N agents" chips can select an account
 	// and send the user to the grid already narrowed to it.
 	const [agentProfileFilter, setAgentProfileFilter] = useState<string>(ALL_PROFILES_VALUE);
 	// Groups come straight from the store rather than a prop: the dashboard is
@@ -171,13 +163,15 @@ export function UsageDashboardModal({
 		);
 	}, [detailGroupId, groups, sessions, data]);
 
-	// Clicking an account's "N agents" chip on a quota tab answers the question
+	// Clicking an account's "N agents" chip on Provider Usage answers the question
 	// the chip raises - WHICH agents? - by opening the Agents grid narrowed to
 	// that account. The tab switch is the point here, unlike the group tiles
 	// below: the chip has no detail view of its own to open instead.
 	const handleShowAccountAgents = useCallback(
 		(toolType: string, accountKey: string) => {
-			setAgentProfileFilter(providerProfileKey(toolType, accountKey));
+			// A provider with one login per computer is a single entry in the grid's filter.
+			const profileAccount = getProviderProfileConfig(toolType) ? accountKey : null;
+			setAgentProfileFilter(providerProfileKey(toolType, profileAccount));
 			switchViewMode('agents');
 		},
 		[switchViewMode]
@@ -295,8 +289,7 @@ export function UsageDashboardModal({
 								  viewMode === 'shortcuts' ||
 								  viewMode === 'tokens' ||
 								  viewMode === 'models' ||
-								  viewMode === 'anthropic-usage' ||
-								  viewMode === 'codex-usage'
+								  viewMode === 'provider-usage'
 								? 'overview'
 								: viewMode
 					}
@@ -319,7 +312,7 @@ export function UsageDashboardModal({
 						className="px-4 py-2 rounded text-sm"
 						style={{
 							backgroundColor: theme.colors.accent,
-							color: theme.colors.bgMain,
+							color: theme.colors.accentForeground,
 						}}
 					>
 						Retry
@@ -360,15 +353,8 @@ export function UsageDashboardModal({
 			);
 		}
 
-		if (viewMode === 'anthropic-usage' || viewMode === 'codex-usage') {
-			return (
-				<ProviderQuotaUsageView
-					key={viewMode}
-					provider={viewMode === 'anthropic-usage' ? 'anthropic' : 'codex'}
-					theme={theme}
-					onShowAccountAgents={handleShowAccountAgents}
-				/>
-			);
+		if (viewMode === 'provider-usage') {
+			return <ProviderUsageView theme={theme} onShowAccountAgents={handleShowAccountAgents} />;
 		}
 
 		if (!data) {
@@ -466,6 +452,7 @@ export function UsageDashboardModal({
 						theme={theme}
 						colorBlindMode={colorBlindMode}
 						delegationByDay={delegationByDay}
+						cueStatsSince={cueSourceTotals?.statsSince ?? null}
 					/>
 				);
 			default:

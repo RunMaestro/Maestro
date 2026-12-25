@@ -73,6 +73,7 @@ const READ_ONLY_CHANNELS = new Set([
 	'git:statusSummaryBatch',
 	'git:tags',
 	'git:worktreeInfo',
+	'git:worktreeRemovalStatus',
 	'groupChat:load',
 	'history:reload',
 	'images:resolve',
@@ -219,6 +220,8 @@ const BACKGROUND_CHANNELS = new Set([
 	'fs:cancelReadFile',
 	// A quiet re-ask of a host's agent list (`requestHostReport()`), safe to repeat.
 	'federation:reconnect',
+	// Asks for the answer of a turn already started, again and again.
+	'federation:turnWait',
 ]);
 
 /**

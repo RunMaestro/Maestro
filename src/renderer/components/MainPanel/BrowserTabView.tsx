@@ -49,6 +49,7 @@ import { createHostBrowserPageView } from '../../utils/browserPageView';
 import { handBrowserTabBackToDesktop } from '../../services/browserTabHandBack';
 import { sanitizeJourneyUrl } from '../../../shared/userJourney';
 import { recordJourney } from '../../services/userJourney';
+import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import {
 	buildGuestFindPositionsScript,
 	buildGuestScrollToFractionScript,
@@ -130,22 +131,22 @@ interface BrowserTabViewProps {
 	 * Hands a Design Mode pick to the agent: an element the user clicked or a
 	 * region they dragged out, with its cropped screenshot (null when there is
 	 * none). `reveal` false means the user keeps picking. `targetTabId` is the
-	 * AI tab chosen in the pick card, or undefined for the agent's default.
-	 * Resolves false when it could not be delivered. The Design Mode toggle is
+	 * pick card's "To" choice (an AI tab, or `NEW_AI_TAB`). Resolves the id of the
+	 * AI tab it landed in, or null when it could not be delivered. The Design Mode toggle is
 	 * only offered when this is provided.
 	 */
 	onDesignPick?: (
 		capture: DesignPickCapture & { note: string; reveal: boolean; targetTabId?: string }
-	) => Promise<boolean>;
+	) => Promise<string | null>;
 	/**
 	 * Queues a pick (an element or a region) as its own message for the agent
 	 * instead of adding it to the draft, and the user keeps picking. Resolves the
-	 * name of the tab it was queued on, or null when it could not be queued. The
+	 * tab it was queued on, or null when it could not be queued. The
 	 * pick card offers Queue only when this is provided.
 	 */
 	onDesignQueue?: (
 		capture: DesignPickCapture & { note: string; targetTabId?: string }
-	) => Promise<{ tabName: string } | null>;
+	) => Promise<{ aiTabId: string; tabName: string } | null>;
 	/** The AI tabs the pick card's "To" dropdown offers (see BrowserDesignModeLayer). */
 	designTargets?: DesignPickTargets;
 }
@@ -528,7 +529,7 @@ const NativeBrowserTabView = React.memo(
 				targetTabId?: string
 			) => {
 				const deliver = onDesignPickRef.current;
-				if (!deliver) return false;
+				if (!deliver) return null;
 				return deliver({ ...capture, note, reveal: !keepPicking, targetTabId });
 			},
 			[]
@@ -1431,7 +1432,7 @@ const NativeBrowserTabView = React.memo(
 							disabled={!tab.canGoBack}
 							className="flex items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
 							style={{ color: theme.colors.textMain }}
-							title="Back"
+							title={`Back (${formatShortcutKeys(['Meta', 'ArrowLeft'])})`}
 						>
 							<ArrowLeft className="w-4 h-4" />
 						</button>
@@ -1441,7 +1442,7 @@ const NativeBrowserTabView = React.memo(
 							disabled={!tab.canGoForward}
 							className="flex items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
 							style={{ color: theme.colors.textMain }}
-							title="Forward"
+							title={`Forward (${formatShortcutKeys(['Meta', 'ArrowRight'])})`}
 						>
 							<ArrowRight className="w-4 h-4" />
 						</button>

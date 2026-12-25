@@ -23,6 +23,7 @@
 import { create } from 'zustand';
 
 import { providerAuthKey, type ProviderAuthKey } from '../../shared/providerAuthIdentity';
+import { pairedStationRemoteIdOf } from '../../shared/executionTarget';
 import { logger } from '../utils/logger';
 import { useSessionStore, selectSessionById } from './sessionStore';
 import { useAgentStore } from './agentStore';
@@ -59,7 +60,7 @@ export interface AuthOutage {
 	toolType: string;
 	/** Login configuration captured from the failed tab, independent of later switches. */
 	host?: ReauthHost;
-	/** SSH remote whose credential store expired, when the agents run remotely. */
+	/** Remote (SSH, or a paired station) whose credentials expired, when the agents run there. */
 	sshRemoteId?: string;
 	/** The provider's own error text from the first failure. */
 	message: string;
@@ -115,6 +116,23 @@ export const selectAuthOutage =
 	(key: ProviderAuthKey | null | undefined) => (s: AuthOutageState) =>
 		key ? (s.outages[key] ?? null) : null;
 
+/** The fields that say which machine holds an agent's credentials. */
+type CredentialHostFields = Pick<Session, 'sshRemoteId' | 'sessionSshRemoteConfig' | 'liftedTo'>;
+
+/**
+ * The remote whose credential store an agent uses, or undefined for this computer. An agent on a
+ * paired station carries no SSH config, so its station is asked first: read as local, its failure
+ * would join the outage of this computer's own agents.
+ */
+function credentialRemoteId(session: CredentialHostFields): string | undefined {
+	const remoteId =
+		pairedStationRemoteIdOf(session) ??
+		(session.sessionSshRemoteConfig?.enabled
+			? session.sessionSshRemoteConfig.remoteId
+			: session.sshRemoteId);
+	return remoteId ?? undefined;
+}
+
 /**
  * Resolve the credential store an agent authenticates against.
  *
@@ -123,17 +141,14 @@ export const selectAuthOutage =
  * failed locally must not be grouped with one that failed on a remote host.
  */
 export function providerKeyForSession(
-	session: Pick<Session, 'toolType' | 'sshRemoteId' | 'sessionSshRemoteConfig' | 'customEnvVars'>
+	session: Pick<Session, 'toolType' | 'customEnvVars'> & CredentialHostFields
 ): ProviderAuthKey {
-	const sshRemoteId = session.sessionSshRemoteConfig?.enabled
-		? session.sessionSshRemoteConfig.remoteId
-		: session.sshRemoteId;
 	const config = getProviderProfileConfig(session.toolType);
 	const explicitAccount = config && session.customEnvVars?.[config.envVar]?.trim();
 	const accountKey = explicitAccount
 		? resolveAgentAccountKey(session.toolType, session.customEnvVars ?? {}, getHomeDir())
 		: undefined;
-	return providerAuthKey(session.toolType, sshRemoteId, accountKey);
+	return providerAuthKey(session.toolType, credentialRemoteId(session), accountKey);
 }
 
 /** A tab by id, wherever it lives: a failure can land after its tab closed. */
@@ -256,15 +271,11 @@ export function reportAuthFailure({
 		return { opened: false, providerKey: key };
 	}
 
-	const sshRemoteId = session.sessionSshRemoteConfig?.enabled
-		? session.sessionSshRemoteConfig.remoteId
-		: session.sshRemoteId;
-
 	useAuthOutageStore.getState().setOutage(key, {
 		providerKey: key,
 		toolType: failedProvider,
 		host,
-		sshRemoteId: sshRemoteId ?? undefined,
+		sshRemoteId: credentialRemoteId(host),
 		message,
 		startedAt: Date.now(),
 		blocked: withBlockedTab([], sessionId, tabId),
@@ -277,6 +288,34 @@ export function reportAuthFailure({
 		fromPipeline: !!fromPipeline,
 	});
 	return { opened: true, providerKey: key };
+}
+
+/**
+ * Forget a blocked tab's lost turn because the tab was just sent a new one.
+ *
+ * The prompt can stay open while another client (a browser, the CLI, a second
+ * desktop) sends the failed message again. Resume would then replay whatever the
+ * tab sent last, a turn that may already have succeeded. The agent stays on the
+ * roster so resume still clears its error, and a new turn that fails on the same
+ * credentials puts the tab back.
+ */
+export function noteBlockedTabDispatched(sessionId: string, tabId: string): void {
+	const { outages, setOutage } = useAuthOutageStore.getState();
+	for (const [key, outage] of Object.entries(outages) as [ProviderAuthKey, AuthOutage][]) {
+		const agent = outage.blocked.find((b) => b.sessionId === sessionId);
+		if (!agent?.tabIds.includes(tabId)) continue;
+		setOutage(key, {
+			...outage,
+			blocked: outage.blocked.map((b) =>
+				b === agent ? { ...b, tabIds: b.tabIds.filter((id) => id !== tabId) } : b
+			),
+		});
+		logger.info('[auth-outage] Blocked tab was sent a new turn; nothing to replay', undefined, {
+			providerKey: key,
+			sessionId,
+			tabId,
+		});
+	}
 }
 
 /**
@@ -322,15 +361,11 @@ export function startManualReauth(
 		return { providerKey: key };
 	}
 
-	const sshRemoteId = session.sessionSshRemoteConfig?.enabled
-		? session.sessionSshRemoteConfig.remoteId
-		: session.sshRemoteId;
-
 	useAuthOutageStore.getState().setOutage(key, {
 		providerKey: key,
 		toolType: host.toolType,
 		host,
-		sshRemoteId: sshRemoteId ?? undefined,
+		sshRemoteId: credentialRemoteId(host),
 		message: '',
 		startedAt: Date.now(),
 		blocked: [{ sessionId, tabIds: [] }],

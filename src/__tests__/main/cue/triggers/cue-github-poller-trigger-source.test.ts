@@ -126,6 +126,28 @@ describe('cue-github-poller-trigger-source', () => {
 		source.stop();
 	});
 
+	it('start() does NOT pass an isActive visibility gate (GitHub is polled while the window is hidden)', () => {
+		// A skipped poll loses any PR or issue that opens and closes while the
+		// window is hidden, and delays every other one until it is shown again.
+		// Same rule as task.pending (#1164).
+		const source = createCueGitHubPollerTriggerSource({
+			session: makeSession(),
+			subscription: makeSub('github.pull_request'),
+			registry: createCueSessionRegistry(),
+			enabled: () => true,
+			onLog: vi.fn(),
+			emit: vi.fn(),
+		})!;
+
+		source.start();
+
+		expect(mockCreateCueGitHubPoller).toHaveBeenCalledOnce();
+		const config = mockCreateCueGitHubPoller.mock.calls[0][0] as { isActive?: () => boolean };
+		expect(config.isActive).toBeUndefined();
+
+		source.stop();
+	});
+
 	it('start() wires up the GitHub poller for github.issue', () => {
 		const source = createCueGitHubPollerTriggerSource({
 			session: makeSession(),

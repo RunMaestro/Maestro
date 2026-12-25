@@ -230,6 +230,8 @@ stateDiagram-v2
 
 The workflow state machine is implemented as pure transitions. `createRun()` initializes every stage as `pending`. `approveRun()` marks the current stage `running`. `completeStage()` marks it `complete`, records or merges its handoff, advances the cursor, and either starts the next stage or ends the run. `failStage()` marks the current stage `failed` and aborts. `abortRun()` ends an active run without rewriting the current stage status.
 
+`applyStageEdit()` in `workflow/stage-edit.ts` changes the stages that have not started: update, add, remove, or move one. It is op-based rather than a new stage list, so an edit applies to the run as it is now even when a stage advanced since the caller read it, and it checks each stage with the same `parseWorkflowStage()` a proposed plan goes through. A started stage is refused, because its agents already hold the old text. `runId` on the edit refuses one made against a plan that was replaced (stage IDs repeat between plans). The moderator prompt is rebuilt from the run each turn, so an edit needs no message to the moderator; the chat gets a system line that names the change.
+
 A chat keeps its terminal `complete` or `aborted` run so the Stage Strip can show the last outcome. A new plan replaces it. Deleting or archiving the chat forgets it.
 
 ### Where It Runs
@@ -249,14 +251,16 @@ A turn that times out does not end the run: the timeout notice tells the user to
 
 ### Actions: UI and CLI
 
-`runGroupChatWorkflowAction()` in `src/shared/maestro-lib/groupchat/workflow/actions.ts` is the one implementation of show, approve, and cancel. An approval sends `go` the way the host sends a typed message, so it is queued behind earlier messages on the desktop and refused while the room works on a headless host.
+`runGroupChatWorkflowAction()` in `src/shared/maestro-lib/groupchat/workflow/actions.ts` is the one implementation of show, approve, cancel, dismiss, and edit-stage. An approval sends `go` the way the host sends a typed message, so it is queued behind earlier messages on the desktop and refused while the room works on a headless host.
 
-| Surface                                  | Path                                                                                            |
-| ---------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| Stage Strip (Start, Discard, Cancel)     | `window.maestro.groupChat.workflowAction()` -> IPC `groupChat:workflowAction`                   |
-| `maestro-cli group-chat workflow <chat>` | Bridge `group_chat_workflow` (`--approve`, `--cancel`) -> `runDesktopGroupChatWorkflowAction()` |
-| Headless host (`maestro-cli host`)       | `group_chat_workflow` -> `client.groupChats.workflow()` in `runtime/group-chats.ts`             |
-| Renderer updates                         | `GroupChatEventSink.workflowRun` -> `groupChat:workflowRunChanged`                              |
+| Surface                                            | Path                                                                                            |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Stage Strip (Start, Discard, Cancel)               | `window.maestro.groupChat.workflowAction()` -> IPC `groupChat:workflowAction`                   |
+| `maestro-cli group-chat workflow <chat>`           | Bridge `group_chat_workflow` (`--approve`, `--cancel`) -> `runDesktopGroupChatWorkflowAction()` |
+| Stage Strip's stage list (edit, move, remove, add) | `workflowAction(id, 'edit-stage', edit)` -> the same IPC channel                                |
+| `maestro-cli group-chat stage <chat> [stage]`      | Bridge `group_chat_workflow` with `action: 'edit-stage'` and `edit`                             |
+| Headless host (`maestro-cli host`)                 | `group_chat_workflow` -> `client.groupChats.workflow()` in `runtime/group-chats.ts`             |
+| Renderer updates                                   | `GroupChatEventSink.workflowRun` -> `groupChat:workflowRunChanged`                              |
 
 ### State and Artifact Lifetime
 
@@ -744,7 +748,8 @@ Group chat uses four prompt templates from `src/prompts/`:
 | `src/main/group-chat/session-parser.ts`                       | Session ID parsing                                                             |
 | `src/shared/maestro-lib/groupchat/session-recovery.ts`        | Session-not-found recovery                                                     |
 | `src/shared/maestro-lib/groupchat/workflow/controller.ts`     | The run inside a round: plans, approval, stages, nudges, handoffs, persistence |
-| `src/shared/maestro-lib/groupchat/workflow/actions.ts`        | Show, approve, and cancel, shared by every host and surface                    |
+| `src/shared/maestro-lib/groupchat/workflow/actions.ts`        | Show, approve, cancel, dismiss, and edit, shared by every host and surface     |
+| `src/shared/maestro-lib/groupchat/workflow/stage-edit.ts`     | Changing the stages of a run that have not started                             |
 | `src/shared/maestro-lib/groupchat/workflow/plan.ts`           | Workflow plan and control-directive parsing and validation                     |
 | `src/shared/maestro-lib/groupchat/workflow/state.ts`          | Pure workflow run and stage state transitions                                  |
 | `src/shared/maestro-lib/groupchat/workflow/handoff.ts`        | Unicode-aware handoff sizing, digesting, and prompt formatting                 |

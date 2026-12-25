@@ -1,6 +1,7 @@
 /**
  * TokenSpeedStats - the Tokens tab's speed section: how fast tokens moved, over
- * time, per provider, per model, and by hour of day.
+ * time, per provider, per model, and by hour of day. `TokenSpeedTables` holds
+ * the same rates as sortable tables, which the tab draws last, under every chart.
  *
  * Every chart here reads ONE metric at a time (output, input, or total) chosen
  * from the section's toggle. Input runs two to three orders of magnitude above
@@ -272,21 +273,6 @@ export const TokenSpeedStats = memo(function TokenSpeedStats({
 					color={getSeriesColor(0, theme, colorBlindMode)}
 				/>
 			</ChartErrorBoundary>
-
-			<SpeedTable
-				title="By Provider"
-				groups={speed.byAgent}
-				theme={theme}
-				testId="token-speed-by-agent"
-				labelFor={(g) => g.label || getAgentDisplayName(g.key)}
-			/>
-			<SpeedTable
-				title="By Model"
-				groups={speed.byModel}
-				theme={theme}
-				testId="token-speed-by-model"
-				labelFor={(g) => g.label}
-			/>
 		</section>
 	);
 });
@@ -368,6 +354,38 @@ const HourOfDayBars = memo(function HourOfDayBars({
 // Tables
 // ---------------------------------------------------------------------------
 
+const providerLabel = (g: TokenSpeedGroup) => g.label || getAgentDisplayName(g.key);
+const modelLabel = (g: TokenSpeedGroup) => g.label;
+
+/**
+ * The per-provider and per-model speed tables. Their titles say "speed" because
+ * they sit apart from the speed charts, near the cost breakdown's own "By Model".
+ */
+export const TokenSpeedTables = memo(function TokenSpeedTables({
+	speed,
+	theme,
+}: Pick<TokenSpeedStatsProps, 'speed' | 'theme'>) {
+	if (speed.overall.calls === 0) return null;
+	return (
+		<section className="flex flex-col gap-6" data-testid="token-speed-tables">
+			<SpeedTable
+				title="Token Speed by Provider"
+				groups={speed.byAgent}
+				theme={theme}
+				testId="token-speed-by-agent"
+				labelFor={providerLabel}
+			/>
+			<SpeedTable
+				title="Token Speed by Model"
+				groups={speed.byModel}
+				theme={theme}
+				testId="token-speed-by-model"
+				labelFor={modelLabel}
+			/>
+		</section>
+	);
+});
+
 type SpeedColumn =
 	| 'label'
 	| 'calls'
@@ -438,14 +456,17 @@ const SpeedTable = memo(function SpeedTable({
 
 	return (
 		<div data-testid={testId}>
-			<h4 className="text-xs font-semibold mb-2" style={{ color: theme.colors.textMain }}>
+			<h3 className="text-sm font-semibold mb-2" style={{ color: theme.colors.textMain }}>
 				{title}
-			</h4>
+				<span className="ml-2 font-normal text-xs" style={{ color: theme.colors.textDim }}>
+					tokens per second
+				</span>
+			</h3>
 			<div className="overflow-x-auto">
 				<table
 					className="w-full text-sm"
 					style={{ borderCollapse: 'separate', borderSpacing: 0 }}
-					aria-label={`Token speed ${title.toLowerCase()}`}
+					aria-label={title}
 				>
 					<thead>
 						<tr>

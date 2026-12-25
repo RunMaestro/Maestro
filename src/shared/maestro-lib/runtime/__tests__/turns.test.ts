@@ -1479,12 +1479,18 @@ describe('runtime turns', () => {
 
 			hold = false;
 			value(await runtime.turns.send('a1', 't1', { text: 'second', originHost: 'laptop.local' }));
+			expect(value(await runtime.turns.queue.list('a1'))[0].originHost).toBe('laptop.local');
 			expect(value(await runtime.turns.interrupt('a1', 't1'))).toEqual({ stopped: true });
 			await turn.outcome(2);
 
 			// The interrupted first turn writes no entry; the queued one is stamped with its sender.
 			const [entry] = await historyWritten(runtime);
 			expect(entry.hostname).toBe('laptop.local');
+			// So does the message itself, for every computer that shows the tab.
+			const sent = (await transcript(runtime))
+				.filter((log) => log.source === 'user')
+				.map((log) => log.sentFrom);
+			expect(sent).toEqual([undefined, 'laptop.local']);
 		});
 
 		it('holds a write on another tab while one runs, since the tabs share a working directory', async () => {
@@ -2574,6 +2580,256 @@ describe('runtime turns', () => {
 			// the agent had said by then depends on how far the replay got.)
 			const stored = sessions().sessions[0].aiTabs[0].logs;
 			expect(stored[0]).toMatchObject({ source: 'user', text: 'long job' });
+		});
+	});
+
+	describe('what waits survives the host, and a provider wall is waited out', () => {
+		/** The timers the runtime armed, to fire by hand. */
+		let timers: Array<{ run: () => void; ms: number }>;
+		const QUEUE_FILE = 'maestro-host-queue.json';
+
+		beforeEach(() => {
+			timers = [];
+		});
+
+		const timedDeps = (): Partial<RuntimeDeps> => {
+			const base = deps();
+			return {
+				...base,
+				turns: {
+					...base.turns!,
+					schedule: (run, ms) => {
+						const timer = { run, ms };
+						timers.push(timer);
+						return () => {
+							timers = timers.filter((armed) => armed !== timer);
+						};
+					},
+				},
+			};
+		};
+		/** Fire the one timer waiting about `ms` (the test clock moves a little with every read). */
+		const near = (ms: number) => timers.filter((timer) => Math.abs(timer.ms - ms) < 1_000);
+		const fire = (ms: number) => {
+			const due = near(ms);
+			expect(due, `timers: ${timers.map((timer) => timer.ms)}`).toHaveLength(1);
+			timers = timers.filter((timer) => timer !== due[0]);
+			due[0].run();
+		};
+
+		/** Stop the host and start another on the same data directory. */
+		async function restart(runtime: MaestroRuntime): Promise<MaestroRuntime> {
+			await runtime.connection.close();
+			open = open.filter((opened) => opened !== runtime);
+			timers = [];
+			const started = await createMaestroRuntime({
+				dataDir: dir,
+				mode: 'tui',
+				deps: timedDeps(),
+				turns: { bundledPromptsDir: BUNDLED_PROMPTS },
+			});
+			if (!started.ok) throw new Error(`refused: ${started.refusal.message}`);
+			open.push(started.runtime);
+			return started.runtime;
+		}
+
+		const queued = async (runtime: MaestroRuntime) =>
+			value(await runtime.turns.queue.list('a1')).map(({ tabId, text, paused }) => ({
+				tabId,
+				text,
+				paused,
+			}));
+		const sentTexts = async (runtime: MaestroRuntime, tabId = 't1') =>
+			(await transcript(runtime, tabId))
+				.filter((entry) => entry.source === 'user')
+				.map((entry) => entry.text);
+		const cards = async (runtime: MaestroRuntime, tabId = 't1') =>
+			(await transcript(runtime, tabId)).filter((entry) => entry.retryOutageId);
+
+		/** Make the provider refuse as Claude does, until `answers()`. */
+		const refuse = (text: string) => {
+			recordings['claude-code'] = writeFakeTurn(work, {
+				chunks: [
+					`${JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: text, session_id: 's-1' })}\n`,
+				],
+				close: { code: 1, signal: null },
+			});
+		};
+		const answers = () => {
+			recordings['claude-code'] = writeFakeTurn(
+				work,
+				fakeTurnFromRecording(CAPTURED_RECORDINGS['captured-claude-code-normal'])
+			);
+		};
+		const OVERLOADED = 'API Error: 529 Overloaded. Please try again later.';
+
+		it('runs a waiting message after a restart, and never the turn that had started', async () => {
+			hold = true;
+			const first = await start([seedAgent()], { deps: timedDeps() });
+			const turn = watch(first);
+			value(await first.turns.send('a1', 't1', { text: 'running' }));
+			await turn.started();
+			value(await first.turns.send('a1', 't1', { text: 'waiting' }));
+			value(await first.turns.send('a1', 't2', { text: 'held', held: true }));
+
+			hold = false;
+			const second = await restart(first);
+			await vi.waitFor(
+				async () => expect(await sentTexts(second)).toEqual(['running', 'waiting']),
+				{
+					timeout: 8_000,
+				}
+			);
+
+			expect(launched).toHaveLength(2);
+			expect(await queued(second)).toEqual([{ tabId: 't2', text: 'held', paused: true }]);
+		});
+
+		it('holds a message whose start the last host did not live to record, and drops one it did', async () => {
+			const item = (id: string, tabId: string, text: string) => ({
+				id,
+				tabId,
+				text,
+				queuedAt: T0,
+				turnSettings: {},
+				settingsProvider: 'claude-code',
+				readOnly: false,
+			});
+			fs.writeFileSync(
+				path.join(dir, QUEUE_FILE),
+				JSON.stringify({
+					version: 1,
+					agents: {
+						a1: [
+							{ item: item('q1', 't1', 'was starting'), starting: true },
+							{ item: item('q2', 't2', 'already ran') },
+							{ item: item('q3', 'gone', 'its tab is closed') },
+						],
+					},
+				})
+			);
+			const agent = seedAgent();
+			Object.assign(agent.aiTabs[1], {
+				logs: [
+					{ id: 'u2', timestamp: T0, source: 'user', text: 'already ran', queuedItemId: 'q2' },
+				],
+			});
+			const runtime = await start([agent], { deps: timedDeps() });
+
+			expect(await queued(runtime)).toEqual([{ tabId: 't1', text: 'was starting', paused: true }]);
+			expect(launched).toEqual([]);
+		});
+
+		it('sends an overloaded turn again into the same message, with the queue behind it', async () => {
+			refuse(OVERLOADED);
+			const runtime = await start([seedAgent()], { deps: timedDeps() });
+			const turn = watch(runtime);
+			const other = watch(runtime, 't2');
+			value(await runtime.turns.send('a1', 't1', { text: 'first', entryId: 'sent-1' }));
+			await turn.outcome();
+
+			expect([...runtime.retryingTabs('a1')]).toEqual(['t1']);
+			expect((await cards(runtime))[0].text).toContain('overloaded');
+			expect((await transcript(runtime)).some((entry) => entry.source === 'error')).toBe(false);
+			// The next message would hit the same wall, on any tab.
+			expect(value(await runtime.turns.send('a1', 't2', { text: 'behind' }))).toMatchObject({
+				status: 'queued',
+			});
+			// The sender asks again after a lost link: the host has it.
+			expect(
+				value(await runtime.turns.send('a1', 't1', { text: 'first', entryId: 'sent-1' }))
+			).toEqual({ status: 'retrying' });
+			expect(launched).toHaveLength(1);
+
+			// It fails again: the same card, and a longer wait.
+			fire(30_000);
+			await turn.outcome(2);
+			expect(launched).toHaveLength(2);
+			expect(await cards(runtime)).toHaveLength(1);
+
+			answers();
+			fire(60_000);
+			await turn.outcome(3);
+			await other.outcome();
+
+			expect(turn.outcomes()).toEqual(['crashed', 'crashed', 'completed']);
+			expect(await sentTexts(runtime)).toEqual(['first']);
+			expect(await sentTexts(runtime, 't2')).toEqual(['behind']);
+			expect(launched).toHaveLength(4);
+			expect([...runtime.retryingTabs('a1')]).toEqual([]);
+			const [card] = await cards(runtime);
+			expect(card.text).toContain('2 retries');
+			expect(card).not.toHaveProperty('retryStopped');
+		});
+
+		it('takes the wait up again after a restart', async () => {
+			refuse(OVERLOADED);
+			const first = await start([seedAgent()], { deps: timedDeps() });
+			const turn = watch(first);
+			value(await first.turns.send('a1', 't1', { text: 'first' }));
+			await turn.outcome();
+
+			answers();
+			const second = await restart(first);
+			expect([...second.retryingTabs('a1')]).toEqual(['t1']);
+			expect(launched).toHaveLength(1);
+			const resend = watch(second);
+			fire(30_000);
+			await resend.outcome();
+
+			expect(resend.outcomes()).toEqual(['completed']);
+			expect(await sentTexts(second)).toEqual(['first']);
+			expect(await queued(second)).toEqual([]);
+		});
+
+		it('stops waiting on Stop: the message is held, also after a restart, and the rest goes on', async () => {
+			refuse(OVERLOADED);
+			const first = await start([seedAgent()], { deps: timedDeps() });
+			const turn = watch(first);
+			const other = watch(first, 't2');
+			value(await first.turns.send('a1', 't1', { text: 'first' }));
+			await turn.outcome();
+			value(await first.turns.send('a1', 't2', { text: 'behind' }));
+
+			answers();
+			expect(value(await first.turns.interrupt('a1', 't1'))).toEqual({ stopped: true });
+			await other.outcome();
+			expect([...first.retryingTabs('a1')]).toEqual([]);
+			expect(near(30_000)).toEqual([]);
+			await vi.waitFor(async () => expect((await cards(first))[0].retryStopped).toBe(true));
+
+			const second = await restart(first);
+			expect(await queued(second)).toEqual([{ tabId: 't1', text: 'first', paused: true }]);
+			expect(launched).toHaveLength(2);
+		});
+
+		it('leaves the error standing when the agent has the retry switched off', async () => {
+			refuse(OVERLOADED);
+			const runtime = await start([seedAgent({ retryOnAvailabilityErrors: false })], {
+				deps: timedDeps(),
+			});
+			const turn = watch(runtime);
+			value(await runtime.turns.send('a1', 't1', { text: 'first' }));
+			await turn.outcome();
+
+			expect([...runtime.retryingTabs('a1')]).toEqual([]);
+			expect(await queued(runtime)).toEqual([]);
+			expect((await transcript(runtime)).map((entry) => entry.source)).toContain('error');
+		});
+
+		it('tries at once when the agent is moved to another model during the wait', async () => {
+			refuse(OVERLOADED);
+			const runtime = await start([seedAgent()], { deps: timedDeps() });
+			const turn = watch(runtime);
+			value(await runtime.turns.send('a1', 't1', { text: 'first' }));
+			await turn.outcome();
+
+			answers();
+			value(await runtime.agents.update('a1', { model: 'claude-haiku-5-5' }));
+			await turn.outcome(2);
+
+			expect(turn.outcomes()).toEqual(['crashed', 'completed']);
+			expect(launched[1].settings.model).toBe('claude-haiku-5-5');
 		});
 	});
 

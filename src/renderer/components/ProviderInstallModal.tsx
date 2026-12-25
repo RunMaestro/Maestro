@@ -14,8 +14,9 @@
  *
  * The install runs where the agent's turns run: for an agent on an SSH remote
  * (a hosted agent's host is that remote too) the shell starts on the remote,
- * as the re-auth dialog's does, and types that remote's POSIX command. The
- * dialog itself is the same in every mode.
+ * as the re-auth dialog's does, and types that remote's POSIX command. A paired
+ * station takes no shell from here, so for an agent on one the dialog installs
+ * nothing: it names the host and the command to run there, and offers Retry.
  */
 
 import { useCallback, useMemo, useState } from 'react';
@@ -28,6 +29,9 @@ import {
 	resolveLoginShell,
 	type LoginTerminalStatus,
 } from './LoginTerminal';
+import { HostCommand } from './ui/HostCommand';
+import { usePairedStation } from '../hooks/federation/usePairedStation';
+import { agentShellPrefix } from '../../shared/executionTarget';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { useSettingsStore } from '../stores/settingsStore';
 import { getPlatform, isWindowsPlatform } from '../utils/platformUtils';
@@ -56,7 +60,7 @@ export interface ProviderInstallModalProps {
 	/** Why the dialog opened (the classified error message), shown above the terminal. */
 	reason?: string;
 	onClose: () => void;
-	/** The install finished with exit code 0. Resend the failed turn. */
+	/** The install finished (exit code 0, or the user's word for a paired station). Resend the turn. */
 	onRetry: () => void;
 }
 
@@ -64,7 +68,9 @@ type Phase =
 	| { kind: 'running' }
 	| { kind: 'installed' }
 	| { kind: 'failed'; message: string }
-	| { kind: 'unavailable' };
+	| { kind: 'unavailable' }
+	/** Only the user can install it, on the paired station the agent runs on. */
+	| { kind: 'on-host'; hostName: string };
 
 export function ProviderInstallModal({
 	theme,
@@ -89,25 +95,31 @@ export function ProviderInstallModal({
 
 	const agentName = getAgentDisplayName(targetAgentId);
 	const info = getAgentInstallInfo(targetAgentId);
+	const station = usePairedStation(session);
+	const onStation = station !== null;
 	const sshConfig = useMemo(
 		() =>
-			loginTerminalSshConfig({
-				sessionSshRemoteConfig: session.sessionSshRemoteConfig,
-				sshRemoteId: session.sshRemoteId,
-				remoteCwd: session.remoteCwd,
-			}),
-		[session.sessionSshRemoteConfig, session.sshRemoteId, session.remoteCwd]
+			onStation
+				? undefined
+				: loginTerminalSshConfig({
+						sessionSshRemoteConfig: session.sessionSshRemoteConfig,
+						sshRemoteId: session.sshRemoteId,
+						remoteCwd: session.remoteCwd,
+					}),
+		[onStation, session.sessionSshRemoteConfig, session.sshRemoteId, session.remoteCwd]
 	);
-	const remote = Boolean(sshConfig?.enabled);
+	const remote = onStation || Boolean(sshConfig?.enabled);
 	const platform = agentInstallPlatform(remote, getPlatform());
 	const installCommand = info && platform ? (info.commands[platform] ?? null) : null;
 
-	const [phase, setPhase] = useState<Phase>(() =>
+	const [shellPhase, setPhase] = useState<Phase>(() =>
 		installCommand ? { kind: 'running' } : { kind: 'unavailable' }
 	);
+	const phase: Phase =
+		station && installCommand ? { kind: 'on-host', hostName: station.name } : shellPhase;
 	// A new key starts a new shell, which is all "Run Again" needs.
 	const [ptySessionId, setPtySessionId] = useState(() =>
-		loginPtySessionId(`install-${session.id}`)
+		loginPtySessionId(agentShellPrefix('install', session.id))
 	);
 
 	// The CLI is spawned as a native process, so a local install must not land in WSL.
@@ -117,11 +129,11 @@ export function ProviderInstallModal({
 	);
 
 	const commandLine = useMemo(() => {
-		if (!installCommand) return null;
+		if (!installCommand || onStation) return null;
 		// An SSH remote runs a posix shell regardless of this machine.
 		const syntax = remote ? 'posix' : loginShellSyntaxFor(installShell ?? '', isWindowsPlatform());
 		return exitWithCommandStatus(installCommand, syntax);
-	}, [installCommand, installShell, remote]);
+	}, [installCommand, installShell, onStation, remote]);
 
 	const handleExit = useCallback(
 		(code: number) => {
@@ -143,7 +155,7 @@ export function ProviderInstallModal({
 	}, []);
 
 	const handleRunAgain = useCallback(() => {
-		setPtySessionId(loginPtySessionId(`install-${session.id}`));
+		setPtySessionId(loginPtySessionId(agentShellPrefix('install', session.id)));
 		setPhase({ kind: 'running' });
 	}, [session.id]);
 
@@ -158,7 +170,9 @@ export function ProviderInstallModal({
 				? `${agentCliLabel(targetAgentId)} installed. Retry to resend the message that failed.`
 				: phase.kind === 'failed'
 					? phase.message
-					: `Maestro has no one-line install for ${agentName} on this platform. Follow the install guide, then close and resend.`;
+					: phase.kind === 'on-host'
+						? `Install it on ${phase.hostName}, then retry to resend the message that failed.`
+						: `Maestro has no one-line install for ${agentName} on this platform. Follow the install guide, then close and resend.`;
 	const statusColor =
 		phase.kind === 'installed'
 			? theme.colors.success
@@ -212,7 +226,7 @@ export function ProviderInstallModal({
 							Run Again
 						</button>
 					)}
-					{phase.kind === 'installed' && (
+					{(phase.kind === 'installed' || phase.kind === 'on-host') && (
 						<button
 							type="button"
 							onClick={onRetry}
@@ -230,7 +244,8 @@ export function ProviderInstallModal({
 				<p className="text-sm leading-relaxed" style={{ color: theme.colors.textMain }}>
 					<span style={{ color: theme.colors.textDim }}>{session.name}</span> could not start its
 					provider CLI, so every message to it fails before {agentName} sees it. Install it below,
-					then retry. Every agent on {agentName} uses the same install.
+					then retry. Every agent on {agentName}
+					{station ? ` on ${station.name}` : ''} uses the same install.
 				</p>
 				{reason && (
 					<p className="text-xs select-text" style={{ color: theme.colors.textDim }}>
@@ -238,8 +253,17 @@ export function ProviderInstallModal({
 					</p>
 				)}
 
+				{phase.kind === 'on-host' && installCommand && (
+					<HostCommand
+						theme={theme}
+						hostName={phase.hostName}
+						command={installCommand}
+						testId="provider-install-host-command"
+					/>
+				)}
+
 				<div className="flex items-center gap-2 shrink-0">
-					{installCommand && (
+					{commandLine && installCommand && (
 						<div
 							className="flex-1 min-w-0 flex items-center gap-2 text-xs font-mono px-3 py-2 rounded border select-text"
 							style={{

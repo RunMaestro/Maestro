@@ -111,7 +111,13 @@ Additional interactions: Drag nodes to reposition, scroll to zoom, use mini-map 
 
 ### Installation
 
-Download the latest release for your platform from the [Releases page](https://github.com/RunMaestro/Maestro/releases).
+On macOS or Linux, install from the command line with [Homebrew](https://brew.sh):
+
+```bash
+brew install --cask maestro
+```
+
+On Windows, or without Homebrew, download the latest release for your platform from the [Releases page](https://github.com/RunMaestro/Maestro/releases).
 
 Or build from source:
 

@@ -40,7 +40,6 @@ import { queuedCyberAccessProgram } from '../../../shared/queuedTurnSettings';
 import { routeQueuedAutoItem, settleAutoTurn, turnSpawnSettings } from '../../services/autoTurn';
 import type { AutoRouteStamp } from '../../../shared/autoTurn';
 import { buildQueuedMessageItem, sendQueuedItemNow } from '../../services/queuedPrompt';
-import { prependNewSessionMessageOnFirstTurn } from '../../../shared/newSessionMessage';
 import {
 	deriveConversationTitle,
 	isArchivedConversation,
@@ -101,9 +100,8 @@ import {
 	mapSessionTab,
 	updateAiTab,
 	updateSessionWith,
+	restorePendingMergedContext,
 	restorePendingProviderHandoff,
-	takePendingMergedContext,
-	takePendingProviderHandoff,
 } from '../../stores/sessionStore';
 import { logger } from '../../utils/logger';
 import { requestWebBridgeReconcile } from '../../services/webBridgeReconcile';
@@ -116,6 +114,8 @@ import { hostedTargetOf, hostingEnabled, sendHostedTurn } from '../../services/h
 import { isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { inHostTabOrder, keepTurnForHost } from '../../services/hostedQueuedTurn';
 import { hostedTabHoldsLine } from '../../utils/hostedTabLine';
+import { originHostFields, sentFromFields } from '../../services/thisComputer';
+import { takeTurnPrompt } from '../../services/turnPrompt';
 
 let cachedImageOnlyPrompt: string = '';
 let inputProcessingPromptsLoaded = false;
@@ -1401,6 +1401,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				querySource,
 				text: effectiveInputValue,
 				images: [...effectiveImages],
+				...originHostFields(),
 				...designPickFields,
 				...queuedMentionFields(crossAgentMentionPlan),
 				...extras,
@@ -1469,6 +1470,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					source: 'user' as const,
 					text: effectiveInputValue,
 					images: [...effectiveImages],
+					...sentFromFields(),
 				} satisfies LogEntry;
 
 				updateSessionWith(resolvedSessionId, (s) => {
@@ -1681,6 +1683,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				source: 'user' as const,
 				text: effectiveInputValue,
 				images: [...effectiveImages],
+				...sentFromFields(),
 				...(isReadOnlyEntry && { readOnly: true }),
 				...(isForceParallel && { forceParallel: true }),
 			} satisfies LogEntry;
@@ -1868,6 +1871,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					// What the model router answered for this send, when it went out on
 					// the Auto model. Outside the `try` so a collision re-queue keeps it.
 					let sentRoute: AutoRouteStamp | undefined;
+					let claimedMergedContext: string | undefined;
 					try {
 						const agent = await window.maestro.agents.get(submittedProvider!);
 						if (!agent) throw new Error(`${submittedProvider!} agent not found`);
@@ -1939,43 +1943,23 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 								// Non-fatal: fall back to current value if prompt bridge is unavailable
 							}
 						}
-						let effectivePrompt: string;
-						if (hasImages && hasNoText) {
-							const imagePromptWithCrew = crewDraftPreamble
-								? prependCrewDraftPreamble(DEFAULT_IMAGE_ONLY_PROMPT, crewDraftPreamble)
-								: DEFAULT_IMAGE_ONLY_PROMPT;
-							effectivePrompt =
-								nudgeMessage && currentMode === 'ai'
-									? `${imagePromptWithCrew}\n\n---\n\n${nudgeMessage}`
-									: imagePromptWithCrew;
-						} else {
-							effectivePrompt = capturedInputValue;
-						}
-
-						effectivePrompt = prependNewSessionMessageOnFirstTurn(
-							effectivePrompt,
-							freshSession.newSessionMessage,
-							tabAgentSessionId
-						);
-
-						if (isReadOnly) {
-							effectivePrompt +=
-								'\n\n---\n\nIMPORTANT: You are in read-only/plan mode. Do NOT write a plan file. Instead, return your plan directly to the user in beautiful markdown formatting.';
-						}
-
-						effectivePrompt = takePendingMergedContext(
-							resolvedSessionId,
-							freshActiveTab.id,
-							effectivePrompt
-						);
-						const handoffResult = takePendingProviderHandoff(
-							resolvedSessionId,
-							freshActiveTab.id,
-							freshSession.toolType,
-							effectivePrompt
-						);
-						effectivePrompt = withMentionTurnNotes(handoffResult.prompt, mentionDispatch);
+						const messageText =
+							hasImages && hasNoText ? DEFAULT_IMAGE_ONLY_PROMPT : effectiveInputValue;
+						const handoffResult = takeTurnPrompt({
+							sessionId: resolvedSessionId,
+							tabId: freshActiveTab.id,
+							toolType: freshSession.toolType,
+							text: crewDraftPreamble
+								? prependCrewDraftPreamble(messageText, crewDraftPreamble)
+								: messageText,
+							nudgeMessage: activeSession.nudgeMessage,
+							newSessionMessage: freshSession.newSessionMessage,
+							agentSessionId: tabAgentSessionId,
+							readOnly: isReadOnly,
+						});
+						const effectivePrompt = withMentionTurnNotes(handoffResult.prompt, mentionDispatch);
 						claimedProviderHandoff = handoffResult.claimed;
+						claimedMergedContext = handoffResult.mergedContext;
 
 						// A turn on the Auto model is settled here, beside the system
 						// prompt: the tab took the turn with a pending stamp, and the
@@ -2039,6 +2023,12 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					} catch (error) {
 						if (targetTabId) {
 							restorePendingProviderHandoff(resolvedSessionId, targetTabId, claimedProviderHandoff);
+							restorePendingMergedContext(
+								resolvedSessionId,
+								targetTabId,
+								claimedMergedContext,
+								error
+							);
 						}
 						if (error instanceof TranslationSendHeldError) {
 							const targetRunning =

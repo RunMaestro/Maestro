@@ -20,6 +20,7 @@ import {
 	getAccountKeyHelpers,
 	getProviderProfileConfig,
 } from '../../../../shared/providerProfiles';
+import { getAgentDisplayName } from '../../../../shared/agentMetadata';
 import { joinPath } from '../../../../shared/formatters';
 import { getHomeDir, getHomeDirAsync } from '../../../utils/homeDir';
 import type { Session } from '../../../types';
@@ -64,7 +65,8 @@ export function buildAccountLoginHost(
 	const shortName = helpers?.deriveShortName(accountKey) ?? accountKey;
 	return {
 		id: `quota-account-${toolType}-${shortName}`,
-		name: `${helpers?.deriveDisplayName(accountKey) ?? accountKey} account`,
+		// No helpers: the provider has one login, so its own name says which.
+		name: `${helpers?.deriveDisplayName(accountKey) ?? getAgentDisplayName(toolType)} account`,
 		toolType,
 		cwd: homeDir ?? '',
 		projectRoot: homeDir ?? '',

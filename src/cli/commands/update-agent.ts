@@ -213,6 +213,7 @@ const CONFIG_TO_AGENT_PATCH: Record<string, AgentPatchField> = {
 	codexTransport: 'codexTransport',
 	harnessControlMode: 'harnessControlMode',
 	bookmarked: 'bookmarked',
+	cyberAccessProgram: 'cyberAccessProgram',
 };
 
 /**

@@ -4,8 +4,6 @@
 // same JSON block vocabulary as `view --type view`). Rides the same bridge as
 // notify/view.
 
-import { mkdirSync, writeFileSync } from 'fs';
-import path from 'path';
 import {
 	CONCERTO_CREATION_PHASES,
 	CONCERTO_PROGRESS_MAX_STEPS,
@@ -25,10 +23,10 @@ import type {
 	ConcertoDesignerActionResult,
 	MovementDesignerInspection,
 } from '../../shared/concerto-html';
-import { exitIfMaestroNotRunning, failPlain, runDesktopCommand } from '../services/session-command';
+import { failPlain, runDesktopCommand } from '../services/session-command';
 import { resolveInlineOrFileBody } from '../utils/parse';
 import { ExitCode, exitWith } from '../exit-codes';
-import { parseBase64DataUrl } from '../../shared/dataUrl';
+import { savePngDataUrl } from '../services/save-png';
 import { errorText } from '../../shared/serializeError';
 
 interface MovementAddOptions {
@@ -367,24 +365,10 @@ export async function movementInspect(id: string, options: MovementInspectOption
 	if (!result?.inspection) {
 		return failPlain(result?.error || `Could not inspect HTML Movement '${id}'`, options.json);
 	}
-	const parsed = parseBase64DataUrl(result.inspection.imageDataUrl);
-	if (!parsed || parsed.mediaType !== 'image/png') {
-		return failPlain('Maestro returned an invalid designer screenshot', options.json);
-	}
-	const screenshot = Buffer.from(parsed.base64, 'base64');
-	const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-	if (
-		screenshot.length < pngSignature.length ||
-		!screenshot.subarray(0, pngSignature.length).equals(pngSignature)
-	) {
-		return failPlain('Maestro returned an invalid designer screenshot', options.json);
-	}
-	const output = path.resolve(options.output);
+	let output: string;
 	try {
-		mkdirSync(path.dirname(output), { recursive: true });
-		writeFileSync(output, screenshot);
+		output = savePngDataUrl(result.inspection.imageDataUrl, options.output);
 	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
 		return failPlain(errorText(error), options.json);
 	}
 	const report = {

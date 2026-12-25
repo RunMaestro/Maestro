@@ -44,6 +44,7 @@ import {
 	type NativeMcpConfigFacts,
 } from '../../../../shared/plugins/mcp-agent-config';
 import { parse as parseToml } from 'smol-toml';
+import { presentDirectories } from '../../../../shared/maestro-lib/launch/cwd';
 import type { InteractiveReplayController } from '../../../agents/claude-interactive-replay';
 import type {
 	NativeSessionLaunchScope,
@@ -528,6 +529,15 @@ async function handleProcessSpawnImpl(
 				requestedCustomPath,
 				fallbackPath: agent?.path || config.command,
 			});
+		}
+	}
+	// Grok refuses every grant, present or not, so its request goes to the planner as it came.
+	if (config.sessionAdditionalDirectories?.length && config.toolType !== 'grok') {
+		if (!config.sessionSshRemoteConfig?.enabled) {
+			config = {
+				...config,
+				sessionAdditionalDirectories: presentDirectories(config.sessionAdditionalDirectories),
+			};
 		}
 	}
 	const pathRefusal = refuseGrokSelection();

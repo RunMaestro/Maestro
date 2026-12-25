@@ -17,7 +17,6 @@ import { copyMediaFileName } from './copyMediaFileName';
 import { useMediaListControls } from './useMediaListControls';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import { useMobileLandscape } from '../../hooks/remote/useMobileLandscape';
-import { useViewportBreakpoint } from '../../hooks/ui/useViewportBreakpoint';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useMediaPlaybackStore } from '../../stores/mediaPlaybackStore';
 import { APP_TITLE_STRIP_HEIGHT, shouldShowAppTitleStrip } from '../../utils/appTitleStrip';
@@ -144,11 +143,9 @@ export const FloatingMediaPlayer = memo(function FloatingMediaPlayer({
 	// whenever AppShell draws it - asked through the same predicate AppShell uses.
 	const useNativeTitleBar = useSettingsStore((s) => s.useNativeTitleBar);
 	const isMobileLandscape = useMobileLandscape();
-	const { isMdDown: isMdDownViewport } = useViewportBreakpoint();
 	const topInset = shouldShowAppTitleStrip({
 		isMobileLandscape,
 		useNativeTitleBar,
-		isMdDownViewport,
 	})
 		? APP_TITLE_STRIP_HEIGHT
 		: 0;
