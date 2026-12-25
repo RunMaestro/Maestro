@@ -15,7 +15,7 @@ import type { CodexDaybreakControl } from '../../../../shared/codexCyberAccess';
 import { isImeComposing } from '../../../utils/ime';
 import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
 import { getAgentDisplayName } from '../../../../shared/agentMetadata';
-import { formatModelDisplayName } from '../../../utils/modelFamily';
+import { studioEffortName, studioModelName } from '../../../utils/modelFamily';
 import { useAnchoredMenuPosition } from '../../../hooks/ui/useAnchoredMenuPosition';
 
 function AnchoredDropdownPortal({
@@ -240,7 +240,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	const displayedModel = currentModel || lastReportedModel;
 	const modelLabel = studio
 		? displayedModel
-			? formatModelDisplayName(displayedModel)
+			? studioModelName(displayedModel)
 			: providerShownBeside
 				? 'Default model'
 				: provider
@@ -299,7 +299,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							<ShortcutHint
 								theme={theme}
 								keys={shortcutKeys ?? []}
-								label={studio ? 'Model & effort' : 'Model:'}
+								label={studio ? 'Model' : 'Model:'}
 								variant="row"
 								trailing={
 									onRefreshModels && (
@@ -437,7 +437,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 												}
 												style={{ opacity: daybreakNameOpacity(daybreak, model) }}
 											>
-												{model || '(default)'}
+												{studio ? studioModelName(model) : model || '(default)'}
 											</span>
 											<DaybreakModelMark theme={theme} control={daybreak} model={model} />
 										</button>
@@ -497,7 +497,13 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 						title={`Change effort level${shortcutSuffix(shortcutKeys)}`}
 					>
 						<Gauge className="w-3 h-3 shrink-0" />
-						<span>{currentEffort || (studio ? 'Effort' : 'default')}</span>
+						<span>
+							{studio
+								? currentEffort
+									? studioEffortName(currentEffort)
+									: 'Effort'
+								: currentEffort || 'default'}
+						</span>
 					</button>
 					{effortMenuOpen && (
 						<AnchoredDropdownPortal
@@ -512,7 +518,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							<ShortcutHint
 								theme={theme}
 								keys={shortcutKeys ?? []}
-								label={studio ? 'Model & effort' : 'Effort:'}
+								label={studio ? 'Effort' : 'Effort:'}
 								variant="row"
 							/>
 							<div
@@ -579,7 +585,9 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 											<span className="w-3.5 shrink-0 flex items-center justify-center">
 												{isSelected && <Check className="w-3 h-3" aria-hidden="true" />}
 											</span>
-											<span className="truncate flex-1">{effort || '(default)'}</span>
+											<span className="truncate flex-1">
+												{studio ? studioEffortName(effort) : effort || '(default)'}
+											</span>
 										</button>
 									);
 								})}

@@ -64,6 +64,7 @@ export const SlashCommandPopover = memo(function SlashCommandPopover({
 						setSlashCommandOpen(false);
 						inputRef.current?.focus();
 					}}
+					data-menu-selected={idx === selectedIndex || undefined}
 					onMouseEnter={() => setSelectedSlashCommandIndex(idx)}
 				>
 					<div className="font-mono text-sm leading-tight">

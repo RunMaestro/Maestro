@@ -211,6 +211,7 @@ export const StudioComposerMenu = memo(function StudioComposerMenu({
 							<span className="flex-1 whitespace-nowrap">{label}</span>
 							{badge && (
 								<span
+									data-studio-mode-value
 									className="text-3xs font-medium px-1.5 py-0.5 rounded-full whitespace-nowrap"
 									style={{
 										color:

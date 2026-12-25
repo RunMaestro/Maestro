@@ -39,6 +39,7 @@ import {
 	type PermissionMode,
 } from './ComposerOptionsSheet';
 import { ModelEffortPills } from './ModelEffortPills';
+import { StudioAccessMenu } from './StudioAccessMenu';
 import { ProviderPickerPill } from './ProviderPickerPill';
 import { useSessionProviderOptions } from './useSessionProviderOptions';
 import { StudioComposerMenu } from './StudioComposerMenu';
@@ -204,6 +205,8 @@ export const ToolbarControls = memo(function ToolbarControls({
 	const phone = usePhoneLayout();
 	const [toolbarExpanded, setToolbarExpanded] = useState(false);
 	const [optionsSheetOpen, setOptionsSheetOpen] = useState(false);
+	const [accessMenuOpen, setAccessMenuOpen] = useState(false);
+	const accessButtonRef = useRef<HTMLButtonElement>(null);
 	const [optionsSheetSection, setOptionsSheetSection] = useState<ComposerOptionsSectionKey | null>(
 		null
 	);
@@ -797,10 +800,16 @@ export const ToolbarControls = memo(function ToolbarControls({
 					)}
 					{showPermissionToggle && (
 						<button
+							ref={accessButtonRef}
+							data-studio-access={studio || undefined}
+							aria-haspopup={studio ? 'menu' : undefined}
+							aria-expanded={studio ? accessMenuOpen : undefined}
 							onClick={() =>
-								onPermissionModeChange(
-									nextPermissionMode(currentPermissionMode, hasStandardCapability)
-								)
+								studio
+									? setAccessMenuOpen((open) => !open)
+									: onPermissionModeChange(
+											nextPermissionMode(currentPermissionMode, hasStandardCapability)
+										)
 							}
 							data-permission-mode={currentPermissionMode}
 							aria-label={getPermissionModeLabel(currentPermissionMode, agentId)}
@@ -833,10 +842,22 @@ export const ToolbarControls = memo(function ToolbarControls({
 							)}${shortcutSuffix(tabShortcuts.toggleReadOnlyMode?.keys)}`}
 						>
 							<Eye className="w-3.5 h-3.5" />
+							{studio && <ChevronDown className="order-last w-3 h-3" aria-hidden="true" />}
 							{toggleLabelsFit && (
 								<span>{getPermissionModeLabel(currentPermissionMode, agentId)}</span>
 							)}
 						</button>
+					)}
+					{accessMenuOpen && (
+						<StudioAccessMenu
+							theme={theme}
+							anchorRef={accessButtonRef}
+							agentId={agentId}
+							current={currentPermissionMode}
+							hasStandard={hasStandardCapability}
+							onSelect={onPermissionModeChange}
+							onClose={() => setAccessMenuOpen(false)}
+						/>
 					)}
 					{showThinkingToggle && (
 						<button

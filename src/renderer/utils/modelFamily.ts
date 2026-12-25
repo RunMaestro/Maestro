@@ -87,3 +87,22 @@ export function formatModelDisplayName(modelId: string): string {
 	const name = match[1][0].toUpperCase() + match[1].slice(1);
 	return `${name} ${match[2]}${match[3] ? `.${match[3]}` : ''}`;
 }
+
+const MODEL_ALIAS = /^(opus|sonnet|haiku|fable|opusplan)(\[1m\])?$/;
+
+/** A model id as Studio's menus name it: aliases capitalized, no ids or parentheses. */
+export function studioModelName(modelId: string): string {
+	if (!modelId) return 'Default';
+	const alias = MODEL_ALIAS.exec(modelId);
+	if (!alias) return formatModelDisplayName(modelId);
+	const name =
+		alias[1] === 'opusplan' ? 'Opus Plan' : alias[1][0].toUpperCase() + alias[1].slice(1);
+	return alias[2] ? `${name} (1M context)` : name;
+}
+
+/** An effort level as Studio's menus name it. */
+export function studioEffortName(effort: string): string {
+	if (!effort) return 'Default';
+	if (effort === 'xhigh') return 'Extra high';
+	return effort[0].toUpperCase() + effort.slice(1);
+}

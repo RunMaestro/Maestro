@@ -4,8 +4,9 @@
  * `TabCompletionPopover`, `CommandHistoryPopover`, `SlashCommandPopover`).
  */
 
-import React, { type ReactNode } from 'react';
+import React, { useState, type ReactNode } from 'react';
 import type { Theme } from '../../../types';
+import { useEventListener } from '../../../hooks/utils/useEventListener';
 import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
 
 export interface ComposerPopoverFrameProps {
@@ -29,10 +30,16 @@ export function ComposerPopoverFrame({
 	header,
 	children,
 }: ComposerPopoverFrameProps) {
+	// A menu that opens under a resting pointer must not take its selection from
+	// it. Studio ignores the pointer (studio.css) until it really moves.
+	const [pointerIdle, setPointerIdle] = useState(true);
+	useEventListener('pointermove', () => setPointerIdle(false), { enabled: pointerIdle });
 	return (
 		<div
 			className={`absolute bottom-full rounded-lg overflow-hidden ${className}`}
 			style={elevatedSurfaceStyle(theme)}
+			data-composer-popover
+			data-pointer-idle={pointerIdle || undefined}
 		>
 			{header}
 			<div className={listClassName} style={listStyle}>
