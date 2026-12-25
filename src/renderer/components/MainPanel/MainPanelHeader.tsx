@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PhoneBottomSheet } from '../ui/PhoneBottomSheet';
 import { AgentModePill } from '../SessionList/AgentModePill';
 // Menu + Command are rc-only: the narrow-viewport sidebar opener and the Quick
@@ -218,8 +218,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 				: 'ok';
 	const { isNarrow } = useViewportBreakpoint();
 	const isPhone = usePhoneLayout();
-	const mobileContextSheetOpen = useUIStore((s) => s.contextSheetOpen);
-	const setMobileContextSheetOpen = useUIStore.getState().setContextSheetOpen;
+	const [mobileContextSheetOpen, setMobileContextSheetOpen] = useState(false);
 	// On web-desktop phones the collapsed 64px strip is hidden entirely (see
 	// index.css), so the collapsed sidebar has no visible affordance to reopen
 	// it. Surface the inline hamburger in that case too - not just when the
@@ -729,9 +728,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 				{/* Context Window Widget with Tooltip - only show on non-phone viewports
 				    when context window is configured and agent supports usage stats. Phone
 				    portrait & landscape render the dedicated mobile pill + sheet below. */}
-				{/* Studio names the usage once it is getting full; until then the thread's menu holds it. */}
 				{!isPhone &&
-					contextLevel !== 'ok' &&
 					activeSession.inputMode === 'ai' &&
 					!activeFileTabId &&
 					(activeTab?.agentSessionId || activeTabUsageStats) &&
@@ -742,15 +739,14 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 							data-testid="header-context-widget"
 							role="button"
 							tabIndex={0}
-							aria-label="Toggle context timeline"
-							// Styling hooks only (studio.css): Studio draws the readout as a
-							// fill bar, neutral until the context level reaches a warning.
-							data-context-level={contextLevel}
-							style={
-								{
-									'--studio-context-pct': `${Math.min(100, Math.max(0, activeTabContextUsage))}%`,
-								} as React.CSSProperties
+							aria-label={
+								studio
+									? `${Math.round(activeTabContextUsage)}% of the context window used. Toggle context timeline`
+									: 'Toggle context timeline'
 							}
+							// Styling hook only (studio.css): the number is quiet until the
+							// context level reaches a warning.
+							data-context-level={contextLevel}
 							{...contextTooltip.triggerHandlers}
 							onClick={(e) => toggleContextTimeline(e.currentTarget)}
 							onKeyDown={(e) => {
@@ -1160,40 +1156,16 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 					activeTabContextWindow > 0 &&
 					hasCapability('supportsUsageStats') && (
 						<>
-							{contextLevel !== 'ok' && (
+							{(activeTabContextUsage > 0 || Boolean(activeTabUsageStats)) && (
 								<button
 									type="button"
 									data-studio-mobile-context
+									data-context-level={contextLevel}
 									onClick={() => setMobileContextSheetOpen(true)}
-									className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-xs font-medium tabular-nums shrink-0 transition-colors active:bg-[var(--studio-active,var(--bg-hover-wash))]"
-									style={{
-										color: contextLevel === 'high' ? theme.colors.error : theme.colors.warning,
-										backgroundColor: `${theme.colors.textMain}08`,
-									}}
-									title={`Context ${activeTabContextUsage}%${(activeTabUsageStats?.totalCostUsd ?? 0) > 0 ? ` · ${formatCost(activeTabUsageStats?.totalCostUsd ?? 0)}` : ''}`}
-									aria-label={`Context usage ${activeTabContextUsage} percent`}
+									title={`Context ${activeTabContextUsage}% used`}
+									aria-label={`${activeTabContextUsage}% of the context window used. Show details`}
 								>
-									<svg aria-hidden="true" width="36" height="36" viewBox="0 0 36 36" fill="none">
-										<circle
-											cx="18"
-											cy="18"
-											r="16"
-											stroke="currentColor"
-											strokeWidth="2"
-											opacity="0.18"
-										/>
-										<circle
-											cx="18"
-											cy="18"
-											r="16"
-											pathLength="100"
-											stroke="currentColor"
-											strokeWidth="2"
-											strokeDasharray={`${Math.min(100, Math.max(0, activeTabContextUsage))} 100`}
-											transform="rotate(-90 18 18)"
-										/>
-									</svg>
-									<span className="absolute">{activeTabContextUsage}%</span>
+									{activeTabContextUsage}%
 								</button>
 							)}
 							<PhoneBottomSheet

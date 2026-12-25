@@ -43,7 +43,7 @@ Below it is one list: **Pinned**, then your projects with their threads, your gr
 
 Rows keep their places while you move the pointer over the list or walk it with the keyboard. A thread that starts to wait meanwhile says **Needs you** where it stands and joins the group a moment after you stop.
 
-Point at a row, or move to it with Tab, for its **...** menu and **Archive thread**. An agent also shows how many chats it holds and where it runs. A project's name folds it, and **+** beside the name starts a thread there. A folded project shows how many threads it holds, and marks for what they are doing. A project lists its newest threads; the rest are behind **N older**.
+Point at a row, or move to it with Tab, for its **...** menu and **Archive thread**. An agent also shows how many chats it holds and where it runs. A project's name folds it, and **+** beside the name starts a thread there. A folded project shows how many threads it holds, and marks for what they are doing. A project lists its newest threads; the rest are behind **N older**. On a phone only the open thread's row has a **...**, the same menu as in its header; hold any other row for its own.
 
 **New thread** opens a list of project folders. **Choose folder...** adds a project and **New agent...** starts a long-lasting agent. **Search** filters the list by name and can search every message. The bell beside it shows only what is unread, working or failed, and carries a dot while there is any. The button at the top right folds the bar to a rail, where the threads that need you also come first. **Feedback** is in the menu beside it, and so is everything else that is not about one thread.
 
@@ -57,7 +57,7 @@ A new thread nobody has typed in, named, pinned or added a file to is left out o
 
 The header names the thread and where it runs: "billing-api on main". Choose that to open the Git menu, with the changed files, push, pull and branches.
 
-Context use appears here once it reaches your context warning threshold (60% unless you changed it in Settings), the point where Maestro starts to offer a summary. Until then it is in the **...** menu as **Context**. That menu is the same as the thread's own in the Left Bar; Memory Viewer and Agent Sessions are under **More** there. The last button opens and closes the Right Bar, which folds away when you turn Studio on and in windows under 1280px wide.
+The number beside the **...** button is how much of the context window is used. Point at it for the details, or choose it for the turn by turn view. It becomes heavier at your first context warning threshold (60% unless you changed it in Settings), where Maestro starts to offer a summary, and takes a color at the second. The **...** menu is the same as the thread's own in the Left Bar; Memory Viewer and Agent Sessions are under **More** there. The last button opens and closes the Right Bar, which folds away when you turn Studio on and in windows under 1280px wide.
 
 When an agent has several tabs and there is room, they sit in this row. Tabs that do not fit are in the **hidden** menu; a dot on it means some are unread.
 
@@ -65,7 +65,7 @@ When an agent has several tabs and there is room, they sit in this row. Tabs tha
 
 The last answer has the strongest text on the page. Earlier messages, and your own, are one step quieter. Point at a message for its time, the model it ran with, and its copy, fork and save buttons. On a touch screen they are always there.
 
-The steps of a turn are one line, such as "Worked for 14s · Edited deliver.ts · Ran 1 command". Open it to see each one, and open a step to see its output. While a turn runs you see the step that is running, with its time, and the last step that failed. A failed step is not colored: the agent is still dealing with it.
+The steps of a turn are one line, such as "Worked for 14s · Edited deliver.ts · Ran 1 command". Open it to see each one, and open a step to see its output. While a turn runs the line counts the steps and names what they changed, such as "7 steps, edited deliver.ts", and below it you see the step that is running, with its time, and the last step that failed. A failed step is not colored: the agent is still dealing with it.
 
 When a turn ends, a line under the answer names the files this thread edited that are not committed yet, and how many more the folder holds, with **Review** beside it. Files changed by a shell command are only counted, because Maestro cannot tell which thread ran them.
 
@@ -99,7 +99,7 @@ Studio restyles the desktop main window and the browser build at desktop widths.
 
 The first time you open Studio with nothing in it, choose what the first thread may do, then open a project folder. The choices are the ones your CLI supports, and you can change them under the message box at any time.
 
-Before the first message, the two names under the greeting say where the thread works. The first changes its folder. The second, **Current checkout**, can give it a worktree of its own: name a branch and choose **Use a new worktree**. The thread then gets its own copy of the files on that branch and stays listed under the same project. Otherwise it shares the folder with every other thread there.
+Before the first message, the two names under the greeting say where the thread works. The first changes its folder. The second, such as **Current checkout, on main**, can give it a worktree of its own: name a branch and choose **Use a new worktree**. The thread then gets its own copy of the files on that branch and stays listed under the same project. Otherwise it shares the folder with every other thread there.
 
 Under the message box, an empty thread shows what is uncommitted in the folder and the last thing the newest threads there said. Choose one to go on with it. All of it steps aside as you type, and nothing is shown when there is nothing to add.
 
@@ -117,7 +117,7 @@ Notices stand in their own strip at the foot of the Left Bar, so they cover noth
 
 **Review** under an answer, or **View Git Diff** in the Git menu, opens the changes beside the thread. Studio includes staged, unstaged, and new files. In windows 1000px wide or less, the review covers the thread until you close it.
 
-The code comes first. A file is its name and its counts; point at it, or tab to it, for **Stage**, **Viewed** and the rest. On a touch screen they are always there.
+The code comes first. A file is its name and its counts; **Stage** is beside them. Point at the file, or tab to it, for **Viewed** and the rest. On a touch screen they are always there.
 
 - **All changes**, **This thread**, **Last turn** and **Staged** choose which files are shown. The buttons at the top act on the files shown.
 - The list button opens a list of files. At full width the list stays beside the diff. Choose a file to jump to it, and mark it **Viewed** to fold it. A file that changes again is no longer marked.

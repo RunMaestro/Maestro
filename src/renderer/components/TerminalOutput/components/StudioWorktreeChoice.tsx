@@ -1,6 +1,10 @@
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, GitBranch } from 'lucide-react';
 import type { Theme } from '../../../types';
+import { useGitBranch } from '../../../contexts/GitStatusContext';
+import { resolveGitCwd, resolveGitSshRemoteId } from '../../../hooks/git/useGitAgentActions';
+import { usePhoneLayout } from '../../../hooks/ui/useViewportBreakpoint';
+import { gitService } from '../../../services/git';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { moveConversationToWorktree } from '../../../services/studioProviderSwitch';
 
@@ -15,6 +19,26 @@ export function StudioWorktreeChoice({ theme, sessionId }: { theme: Theme; sessi
 	const [creating, setCreating] = useState(false);
 	const buttonRef = useRef<HTMLButtonElement>(null);
 	const inputId = useId();
+	const { getBranchInfo } = useGitBranch();
+	// A phone browser polls no branches, to save its connection, so it asks once.
+	const asks = usePhoneLayout();
+	const [asked, setAsked] = useState<string>();
+	const { cwd, isGitRepo } = session ?? {};
+	useEffect(() => {
+		if (!asks || !isGitRepo) return;
+		const current = useSessionStore.getState().sessions.find((x) => x.id === sessionId);
+		if (!current) return;
+		let live = true;
+		void gitService
+			.getStatus(resolveGitCwd(current), resolveGitSshRemoteId(current))
+			.then((status) => {
+				if (live) setAsked(status.branch);
+			});
+		return () => {
+			live = false;
+		};
+	}, [asks, isGitRepo, cwd, sessionId]);
+	const onBranch = getBranchInfo(sessionId)?.branch || asked;
 	if (!session?.isGitRepo) return null;
 	if (session.worktreeOf) {
 		return (
@@ -35,7 +59,9 @@ export function StudioWorktreeChoice({ theme, sessionId }: { theme: Theme; sessi
 	return (
 		<>
 			<button ref={buttonRef} type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
-				<span className="truncate">Current checkout</span>
+				<span className="truncate">
+					{onBranch ? `Current checkout, on ${onBranch}` : 'Current checkout'}
+				</span>
 				<ChevronDown size={14} className="shrink-0" aria-hidden="true" />
 			</button>
 			{open && (

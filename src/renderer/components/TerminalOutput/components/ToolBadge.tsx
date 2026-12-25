@@ -8,6 +8,8 @@ import { ToolDetailSurface } from './ToolDetailViews';
 import { ElapsedTimeDisplay } from '../../ThinkingStatusPill';
 import { AgentTaskListCard } from '../../AgentTaskListCard';
 import { extractAgentTaskList } from '../../../utils/agentTaskList';
+import { getBasename } from '../../../../shared/formatters';
+import { usePhoneLayout } from '../../../hooks/ui/useViewportBreakpoint';
 import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
 
 /**
@@ -39,6 +41,7 @@ export const ToolBadge = React.memo(
 		awaitsApproval?: boolean;
 	}) => {
 		const studio = useSettingsStore(selectStudioEnabled);
+		const phone = usePhoneLayout();
 		const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
 
 		const toolInput = log.metadata?.toolState?.input;
@@ -76,6 +79,11 @@ export const ToolBadge = React.memo(
 			const heldCommand = (toolInput as { command?: unknown } | undefined)?.command;
 			const target =
 				awaitsApproval && typeof heldCommand === 'string' ? heldCommand.trim() : desc.target;
+			// A phone has room for the file's name, not for its folder too.
+			const shownTarget =
+				phone && target && ['read', 'edit', 'write'].includes(desc.archetype)
+					? getBasename(target)
+					: target;
 			return (
 				<div
 					className="w-full min-w-0"
@@ -94,7 +102,9 @@ export const ToolBadge = React.memo(
 							data-studio-tool-toggle
 						>
 							{isRunning && !awaitsApproval && <span data-studio-spinner aria-hidden="true" />}
-							{isFailed && <X size={13} className="shrink-0 self-center" aria-hidden="true" />}
+							{isFailed && (
+								<X size={14} strokeWidth={3} data-studio-failed-mark aria-hidden="true" />
+							)}
 							<span className="shrink-0 text-xs-plus" data-studio-tool-verb>
 								{awaitsApproval
 									? 'Waiting for approval'
@@ -118,7 +128,7 @@ export const ToolBadge = React.memo(
 									data-studio-tool-preview
 									title={target}
 								>
-									<bdi dir="ltr">{target}</bdi>
+									<bdi dir="ltr">{shownTarget}</bdi>
 								</span>
 							)}
 							{!expanded && note && (

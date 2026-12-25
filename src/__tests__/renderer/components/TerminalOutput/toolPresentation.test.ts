@@ -312,6 +312,23 @@ describe('toolPresentation', () => {
 		expect(turn.failedCount).toBe(1);
 	});
 
+	it('names what a running turn has changed, and not a change that failed', () => {
+		const edit = (id: string, path: string, status: string): LogEntry => ({
+			id,
+			timestamp: 1000,
+			source: 'tool',
+			text: 'Edit',
+			metadata: { toolState: { status, input: { file_path: path } } },
+		});
+		const edited = (...logs: LogEntry[]) =>
+			summarizeTurnActivity(logs, { isTurnRunning: true }).edited;
+		const deliver = edit('1', 'src/webhooks/deliver.ts', 'completed');
+
+		expect(edited(edit('0', 'src/store.ts', 'failed'))).toBeUndefined();
+		expect(edited(deliver, { ...deliver, id: '2' })).toBe('edited deliver.ts');
+		expect(edited(deliver, edit('3', 'src/store.ts', 'completed'))).toBe('edited 2 files');
+	});
+
 	it('says a turn was stopped instead of counting its open call as a failure', () => {
 		const turn = summarizeTurnActivity(
 			[

@@ -385,6 +385,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 									<AccessIcon size={15} aria-hidden="true" />
 								)}
 								<span>{permissionLabel}</span>
+								<ChevronDown size={14} aria-hidden="true" />
 							</button>
 						)}
 						{(providerLabel || modelLabel) && (
@@ -657,6 +658,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 					>
 						{currentPermissionMode !== 'standard' && <AccessIcon size={14} aria-hidden="true" />}
 						<span>{getPermissionModeLabel(currentPermissionMode, agentId)}</span>
+						<ChevronDown size={14} aria-hidden="true" />
 					</button>
 				)}
 				{accessMenuOpen && (

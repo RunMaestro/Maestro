@@ -70,7 +70,7 @@ export const StudioChangesCard = memo(function StudioChangesCard({
 						{others > 0 && <small>{`${others} more uncommitted here`}</small>}
 					</>
 				) : (
-					<small>{`${count(others)} uncommitted in ${folder}`}</small>
+					<small>{`All work in ${folder}: ${count(others)} uncommitted`}</small>
 				)}
 			</p>
 			<button type="button" onClick={onReview}>

@@ -22,7 +22,6 @@ import {
 	Folder,
 	FolderInput,
 	FolderPlus,
-	Gauge,
 	GitBranch,
 	GitPullRequest,
 	History,
@@ -47,9 +46,6 @@ import { ShortcutKeys } from '../ui/ShortcutHint';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
 import { useGitAgentActions } from '../../hooks/git/useGitAgentActions';
 import { useAgentFederationStatus, useMoveBackTarget } from '../../hooks/federation/useAgentLift';
-import { useContextWindow } from '../../hooks/mainPanel/useContextWindow';
-import { useContextTimelineStore } from '../../stores/contextTimelineStore';
-import { useUIStore } from '../../stores/uiStore';
 import { useStudioSessionTools } from '../../hooks/session/useStudioSessionTools';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { requestMoveBackFromHost, requestMoveToHost } from '../../services/agentLift';
@@ -141,10 +137,6 @@ export function StudioSessionMenu({
 	const federation = useAgentFederationStatus(session);
 	const hosted = useMoveBackTarget(session);
 	const { viewers, workbench } = useStudioSessionTools(session);
-	const context = useContextWindow(
-		session,
-		session.aiTabs.find((tab) => tab.id === session.activeTabId) ?? null
-	);
 	const [openId, setOpenId] = useState<string | null>(null);
 	const [renamingWindowId, setRenamingWindowId] = useState<string | null>(null);
 	const flyoutRef = useRef<HTMLDivElement>(null);
@@ -369,36 +361,6 @@ export function StudioSessionMenu({
 					className="flex items-center gap-1.5 text-2xs"
 				/>
 			),
-		});
-	}
-	if (context.activeTabContextWindow > 0) {
-		work.push({
-			id: 'context',
-			label: 'Context',
-			icon: Gauge,
-			trailing: `${Math.round(context.activeTabContextUsage)}% used`,
-			title: 'How full the conversation is, turn by turn',
-			onSelect: () => {
-				onActivate();
-				if (phone) {
-					useUIStore.getState().setContextSheetOpen(true);
-					return;
-				}
-				const box = anchor?.getBoundingClientRect();
-				useContextTimelineStore.getState().togglePanel(
-					session.id,
-					box
-						? {
-								left: box.left,
-								top: box.top,
-								right: box.right,
-								bottom: box.bottom,
-								width: box.width,
-								height: box.height,
-							}
-						: null
-				);
-			},
 		});
 	}
 	if (gitItems.length > 0) {
