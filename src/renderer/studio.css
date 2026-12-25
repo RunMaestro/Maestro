@@ -6137,6 +6137,13 @@ html[data-studio][data-phone='true'] [data-testid='starred-copy-link'] {
 	place-items: center;
 }
 
+/* Choosing a project on a phone is one thing at a time: the list steps away. */
+html[data-studio][data-phone='true']
+	[data-panel='left']:has([data-studio-new-thread-popover])
+	:is([data-tour='session-list'], [data-studio-attention]) {
+	visibility: hidden;
+}
+
 html[data-studio][data-phone='true'] [data-studio-new-thread-popover] {
 	top: 54px;
 
@@ -7182,4 +7189,10 @@ html[data-studio][data-phone='true'] [data-studio-empty-subtitle] > button {
 html[data-studio] [data-testid='bookmark-icon'] {
 	color: var(--text-dim) !important;
 	fill: var(--text-dim);
+}
+
+html[data-studio][data-phone='true'][data-runtime='web-desktop']
+	:is([data-studio-working], [data-studio-tool-toggle])
+	> .font-mono:not([data-studio-tool-preview]) {
+	font-family: var(--studio-ui) !important;
 }
