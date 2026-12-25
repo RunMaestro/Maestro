@@ -47,8 +47,13 @@ export function RulesPage({
 	const names = useMemo(() => ruleNames(sessions, groups), [sessions, groups]);
 	const repeated = useMemo(() => {
 		const groupById = new Map(sessions.map((session) => [session.id, session.groupId ?? null]));
-		return repeatedAsks(decisions, rules, (id) => groupById.get(id)).slice(0, REPEATED_SHOWN);
-	}, [decisions, rules, sessions]);
+		// An ask with a suggestion waiting above does not need a second offer.
+		const offered = (suggestions?.candidates ?? []).map(({ rule }) => ({ ...rule, enabled: true }));
+		return repeatedAsks(decisions, [...rules, ...offered], (id) => groupById.get(id)).slice(
+			0,
+			REPEATED_SHOWN
+		);
+	}, [decisions, rules, sessions, suggestions]);
 	const usage = useMemo(() => {
 		const byRule = new Map<string, { count: number; last: string }>();
 		for (const { decision, dryRun, timestamp } of decisions) {
@@ -79,14 +84,16 @@ export function RulesPage({
 				</Notice>
 			)}
 
-			<Suggestions
-				suggestions={suggestions}
-				rules={rules}
-				names={names}
-				onReview={state.reviewSuggestion}
-				onEditRule={(rule) => onEdit(rule, false)}
-				onOpen={onOpen}
-			/>
+			{!malformed && (
+				<Suggestions
+					suggestions={suggestions}
+					rules={rules}
+					names={names}
+					onReview={state.reviewSuggestion}
+					onEditRule={(rule) => onEdit(rule, false)}
+					onOpen={onOpen}
+				/>
+			)}
 
 			{repeated.length > 0 && !malformed && (
 				<Section title="You keep getting these">

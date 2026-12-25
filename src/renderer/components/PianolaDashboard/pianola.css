@@ -423,6 +423,11 @@ textarea.pnl-field {
 	background: color-mix(in srgb, var(--pnl-tone) 9%, var(--bg-main));
 }
 
+.pnl-notice + *,
+* + .pnl-notice {
+	margin-top: 1rem;
+}
+
 .pnl-notice > svg {
 	flex: none;
 	color: var(--pnl-tone);
@@ -710,7 +715,7 @@ html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true']) {
 	}
 
 	:is(.pnl, .pnl-dialog) .pnl-more > summary {
-		padding: 10px 0;
+		padding: 13px 0;
 	}
 
 	/* The switch keeps its size; only the area that takes a tap grows. */

@@ -41,7 +41,13 @@ describe('deriveNeeds', () => {
 
 	it.each([
 		['the user replied', { ...origin, logs: [ask, reply] }],
-		['the chat finished', { ...origin, logs: [{ ...ask, text: 'Checkout is complete.' }] }],
+		[
+			'the chat finished',
+			{
+				...origin,
+				logs: [ask, { ...ask, id: 'done', timestamp: at(3), text: 'Checkout is complete.' }],
+			},
+		],
 		[
 			'it asks something newer',
 			{ ...origin, logs: [ask, reply, { ...ask, id: 'next', timestamp: at(4) }] },
@@ -101,6 +107,79 @@ describe('deriveNeeds', () => {
 		expect(questions(sent(at(3)))[0].reply).toBe('chat');
 	});
 
+	it.each([
+		[
+			'a rule answer the chat refused',
+			{ status: 'blocked', phase: 'answer', delivery: 'rejected' },
+		],
+		[
+			'a handoff nobody settled',
+			{ status: 'mira_processing', phase: 'judgment', delivery: 'accepted' },
+		],
+		['an ask whose chat was briefly gone', { status: 'blocked' }],
+	] as const)('brings %s back to the user', (_what, life) => {
+		expect(questions(recorded({ lifecycle: lifecycle(life) }))[0].reply).toBe('message');
+	});
+
+	it('brings back a single-chat handoff or rule answer that went quiet, but not a fresh one', () => {
+		const handedOff = {
+			action: 'escalate',
+			matchedRuleId: null,
+			reason: 'handed off to Pianola for profile-based judgment',
+		} as const;
+		const undelivered = {
+			action: 'auto_answer',
+			answer: 'Stripe',
+			matchedRuleId: 'r1',
+			reason: 'matched auto-answer rule',
+		} as const;
+		for (const decision of [handedOff, undelivered]) {
+			expect(questions(recorded({ decision }))).toHaveLength(1);
+			expect(
+				questions({ ...recorded({ decision }), timestamp: new Date(at(3)).toISOString() })
+			).toEqual([]);
+		}
+	});
+
+	it('is not misled by a rehearsal or a program tick recorded after the question', () => {
+		const open = recorded({ lifecycle: lifecycle() });
+		const rehearsal = recorded({ dryRun: true });
+		const tick = recorded();
+		const later = [
+			rehearsal,
+			{ ...tick, classification: { ...tick.classification, kind: 'none' as const } },
+		];
+		const sessions = [session({ id: 'lead', aiTabs: [origin] })];
+		expect(deriveNeeds(sessions, [open, ...later], { now: at(4) }).questions).toHaveLength(1);
+		// A question only a rehearsal has seen is still nobody's but the user's.
+		const seen = {
+			...rehearsal,
+			classification: {
+				...rehearsal.classification,
+				evidence: { ...rehearsal.classification.evidence, messageId: ask.id },
+			},
+		};
+		expect(
+			deriveNeeds(sessions, [seen], { now: at(4), watchedAgentIds: new Set(['lead']) }).earlier
+		).toHaveLength(1);
+	});
+
+	it('does not let one chat of an agent hide what another chat waits on', () => {
+		const second = createMockAITab({
+			id: 'second',
+			state: 'idle',
+			logs: [{ ...ask, id: 'weak', text: 'Both work. Let me know how to proceed.' }],
+		});
+		const needs = deriveNeeds(
+			[session({ id: 'lead', state: 'waiting_input', aiTabs: [origin, second] })],
+			[recorded({ lifecycle: lifecycle() })],
+			{ now: at(4), watchedAgentIds: new Set(['lead']) }
+		);
+		expect(needs.questions.map((question) => question.tabId)).toEqual(['origin']);
+		expect(needs.prompts).toHaveLength(1);
+		expect(needs.earlier.map((chat) => chat.tabId)).toEqual(['second']);
+	});
+
 	it('asks for a background chat it has no text for, then judges it by that text', () => {
 		const record = recorded({ lifecycle: lifecycle({ status: 'paused' }) });
 		const sessions = [
@@ -115,8 +194,9 @@ describe('deriveNeeds', () => {
 				now: at(4),
 				transcripts: new Map(logs ? [['origin', logs]] : []),
 			});
+		// Until the text arrives, a possible ask is shown rather than hidden.
 		expect(needs()).toMatchObject({
-			questions: [],
+			questions: [{ id: record.id }],
 			unread: [{ agentId: 'lead', tabId: 'origin' }],
 		});
 		expect(needs([ask])).toMatchObject({ questions: [{ id: record.id }], unread: [] });

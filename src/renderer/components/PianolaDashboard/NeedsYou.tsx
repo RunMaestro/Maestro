@@ -4,7 +4,10 @@ import { useId, useRef, useState } from 'react';
 import { ShieldAlert, ShieldQuestion } from 'lucide-react';
 import { explainDecision } from '../../../shared/pianola/decision-explain';
 import { highRiskEvidence } from '../../../shared/pianola/pianola-risk';
+import { isDismissible } from '../../../shared/pianola/pianola-decision-lifecycle';
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
+import type { PianolaRule } from '../../../shared/pianola/types';
+import { ruleTitle } from './ruleText';
 import { formatRelativeTime } from '../../../shared/formatters';
 import { useAutosizeTextarea } from '../../hooks/ui/useAutosizeTextarea';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
@@ -31,10 +34,13 @@ function explainRefusal(error: string): string {
 function QuestionCard({
 	question,
 	timesAsked,
+	rule,
 	onOpen,
 	onMakeRule,
 }: {
 	question: OpenQuestion;
+	/** The rule that sent this here, while it still exists. */
+	rule?: PianolaRule;
 	/** How often this same question came up in the recorded history. */
 	timesAsked: number;
 	onOpen: (agentId: string, tabId?: string) => void;
@@ -83,7 +89,7 @@ function QuestionCard({
 	};
 
 	const mention = question.highRisk ? highRiskEvidence(question.text) : null;
-	const { why, outcome } = explainDecision(question.record);
+	const { why, outcome } = explainDecision(question.record, rule && ruleTitle(rule));
 	const long = question.text.length > LONG_TEXT;
 	const Icon = question.highRisk ? ShieldAlert : ShieldQuestion;
 
@@ -162,7 +168,7 @@ function QuestionCard({
 					</form>
 				</>
 			) : (
-				outcome === 'waiting' && <p className="pnl-why">Answer this one in its chat.</p>
+				outcome !== 'unconfirmed' && <p className="pnl-why">Answer this one in its chat.</p>
 			)}
 			{error && (
 				<div className="mt-3">
@@ -182,7 +188,7 @@ function QuestionCard({
 						Make a rule
 					</PnlButton>
 				)}
-				{question.record.lifecycle && outcome === 'waiting' && (
+				{isDismissible(question.record) && (
 					<PnlButton
 						kind="quiet"
 						disabled={busy}
@@ -224,16 +230,21 @@ function ChatRow({
 
 export function NeedsYou({
 	needs,
+	incomplete,
 	asks,
 	stuckTasks,
 	decisions,
+	rules,
 	onOpen,
 	onMakeRule,
 }: {
 	needs: NeedsData;
+	/** A read failed, so an empty list proves nothing. */
+	incomplete: boolean;
 	asks: AskRow[];
 	stuckTasks: StuckTaskRow[];
 	decisions: readonly PianolaDecisionRecord[];
+	rules: readonly PianolaRule[];
 	onOpen: (agentId: string, tabId?: string) => void;
 	onMakeRule: (record: PianolaDecisionRecord, answer: string) => void;
 }) {
@@ -244,8 +255,9 @@ export function NeedsYou({
 			<Section title="Needs you">
 				{open === 0 ? (
 					<p className="pnl-soft">
-						Nothing is waiting. When a watched agent stops to ask you something, the question shows
-						up here and you can answer it in place.
+						{incomplete
+							? 'Pianola cannot tell whether an agent is waiting. Check your chats until this is fixed.'
+							: 'Nothing is waiting. When a watched agent stops to ask you something, the question shows up here and you can answer it in place.'}
 					</p>
 				) : (
 					<div className="pnl-stack">
@@ -256,6 +268,7 @@ export function NeedsYou({
 							<QuestionCard
 								key={question.id}
 								question={question}
+								rule={rules.find((rule) => rule.id === question.record.decision.matchedRuleId)}
 								timesAsked={
 									decisions.filter(
 										(record) =>

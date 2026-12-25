@@ -6,9 +6,12 @@
  * settles it or when the chat shows that somebody already replied.
  */
 
-import { detectAwaitingInput } from '../../../shared/pianola/pianola-awaiting-detector';
+import {
+	detectAwaitingInput,
+	enrichWithAwaitingInput,
+} from '../../../shared/pianola/pianola-awaiting-detector';
 import { classifyMessages } from '../../../shared/pianola/pianola-classifier';
-import { isAwaitingHuman } from '../../../shared/pianola/pianola-decision-lifecycle';
+import { isAwaitingHuman, isParkedAsk } from '../../../shared/pianola/pianola-decision-lifecycle';
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import type { AITab, LogEntry, Session } from '../../types';
 import { mergeDeferredLogs } from '../../../shared/deferredSessionContent';
@@ -61,8 +64,11 @@ export interface UnreadChat {
 	tabId: string;
 }
 
-/** A delivery is only worth a warning once its receipt is overdue. */
-const RECEIPT_GRACE_MS = 15_000;
+/**
+ * A single-chat watch keeps no deadline on record. Once its own answer or handoff
+ * has been quiet for this long, the question is the user's again.
+ */
+const UNTRACKED_GRACE_MS = 120_000;
 
 /** Provider replies are stored as `ai` or, for batch CLIs, `stdout` rows. */
 const isReply = (log: LogEntry): boolean => log.source === 'ai' || log.source === 'stdout';
@@ -72,25 +78,26 @@ function repliedSince(tab: AITab, since: number): boolean {
 	return tab.logs.some((log) => log.source === 'user' && log.timestamp >= since);
 }
 
-/**
- * Whether the chat still ends on the question recorded at `since`. A newer
- * reply, a user message, or a turn in flight all mean it moved on.
- */
-export function isStillAsking(tab: AITab, since: number): boolean {
-	if (tab.state !== 'idle' || repliedSince(tab, since)) return false;
-	const last = lastReply(tab);
-	if (!last || last.timestamp > since) return false;
+/** Whether anybody wrote in the chat after the question recorded at `since`. */
+function movedOn(tab: AITab, since: number): boolean {
+	return tab.logs.some((log) => (log.source === 'user' || isReply(log)) && log.timestamp > since);
+}
+
+/** Whether the agent's last turn ends on an ask, judged the way the watcher judges it. */
+function endsOnAsk(tab: AITab): boolean {
+	const turn = tab.logs.slice(tab.logs.map((log) => log.source).lastIndexOf('user') + 1);
 	return (
-		classifyMessages([
-			{
-				id: last.id,
-				role: 'assistant',
-				source: last.source,
-				content: last.text,
-				timestamp: new Date(since).toISOString(),
-				awaitingInput: detectAwaitingInput(last.text) ?? undefined,
-			},
-		]).kind !== 'none'
+		classifyMessages(
+			enrichWithAwaitingInput(
+				turn.map((log) => ({
+					id: log.id,
+					role: isReply(log) ? 'assistant' : 'system',
+					source: log.source,
+					content: log.text,
+					timestamp: new Date(log.timestamp).toISOString(),
+				}))
+			)
+		).kind !== 'none'
 	);
 }
 
@@ -126,27 +133,35 @@ export function deriveNeeds(
 	const open = new Map<string, OpenQuestion>();
 	const recordedMessages = new Set<string>();
 	const unread = new Map<string, UnreadChat>();
-	const withText = (session: Session, tab: AITab): AITab => {
+	const withText = (session: Session, tab: AITab): AITab | null => {
 		if (!session.deferredContent?.tabIds.includes(tab.id)) return tab;
 		const stored = transcripts.get(tab.id);
 		if (stored) return { ...tab, logs: mergeDeferredLogs(stored, tab.logs) };
 		unread.set(tab.id, { agentId: session.id, tabId: tab.id });
-		return tab;
+		return null;
 	};
 
 	for (const record of decisions) {
+		// A rehearsal or a program tick says nothing about the chat's real question.
+		if (record.dryRun || record.classification.kind === 'none') continue;
 		const { messageId } = record.classification.evidence ?? {};
 		if (messageId) recordedMessages.add(messageId);
 		const session = byId.get(record.agentId);
 		const tab = session?.aiTabs?.find((entry) => entry.id === record.tabId);
 		if (!session || !tab) continue;
-		const chat = `${record.agentId}\n${record.tabId}`;
-		// One chat asks one thing at a time; a later record replaces an earlier one.
-		open.delete(chat);
+		// One chat asks one thing at a time, so a later record replaces an earlier one,
+		// except where the log itself still holds the earlier one open.
+		for (const [id, earlier] of open)
+			if (
+				earlier.tabId === tab.id &&
+				earlier.agentId === session.id &&
+				!isAwaitingHuman(earlier.record, now)
+			)
+				open.delete(id);
 		if (!needsHuman(record, tab, now, () => withText(session, tab))) continue;
 		const { classification, lifecycle } = record;
 		const text = classification.questionText ?? classification.topic;
-		open.set(chat, {
+		open.set(record.id, {
 			id: record.id,
 			record,
 			agentId: session.id,
@@ -162,32 +177,36 @@ export function deriveNeeds(
 	}
 
 	const questions = [...open.values()].sort((a, b) => a.since - b.since);
-	const asking = new Set(questions.map((question) => question.agentId));
+	const askingTabs = new Set(questions.map((question) => question.tabId));
+	// A question held by a running process also puts its agent in `waiting_input`.
+	const holding = new Set(
+		questions
+			.filter((question) => question.record.lifecycle?.guard.nativeQuestion)
+			.map((question) => question.agentId)
+	);
 	const prompts: WaitingChat[] = [];
 	const earlier: WaitingChat[] = [];
 	for (const session of sessions) {
-		if (session.isPianola || asking.has(session.id)) continue;
-		if (session.state === 'waiting_input') {
+		if (session.isPianola) continue;
+		if (session.state === 'waiting_input' && !holding.has(session.id)) {
 			prompts.push({
 				agentId: session.id,
 				agentName: session.name,
 				text: 'Waiting for a permission or an answer in its chat.',
 			});
-			continue;
 		}
 		if (!watchedAgentIds.has(session.parentSessionId ?? session.id)) continue;
 		for (const tab of visibleAiTabs(session.aiTabs ?? [])) {
-			if (tab.state !== 'idle') continue;
-			const last = lastReply(tab.hasUnread ? withText(session, tab) : tab);
-			if (!last || recordedMessages.has(last.id)) continue;
-			const signal = detectAwaitingInput(last.text);
-			if (signal)
-				earlier.push({
-					agentId: session.id,
-					tabId: tab.id,
-					agentName: session.name,
-					text: signal.prompt ?? last.text,
-				});
+			if (tab.state !== 'idle' || askingTabs.has(tab.id)) continue;
+			const read = withText(session, tab);
+			const last = read && lastReply(read);
+			if (!last || recordedMessages.has(last.id) || !endsOnAsk(read)) continue;
+			earlier.push({
+				agentId: session.id,
+				tabId: tab.id,
+				agentName: session.name,
+				text: detectAwaitingInput(last.text)?.prompt ?? last.text,
+			});
 		}
 	}
 	return { questions, prompts, earlier, unread: [...unread.values()] };
@@ -196,7 +215,8 @@ export function deriveNeeds(
 function replyRoute(record: PianolaDecisionRecord, untracked: boolean): OpenQuestion['reply'] {
 	const life = record.lifecycle;
 	// An answer may already be on its way; a second one must be a deliberate act.
-	if (life?.delivery === 'unknown') return 'chat';
+	if (life?.phase === 'answer' && (life.delivery === 'unknown' || life.delivery === 'intent'))
+		return 'chat';
 	const tracked = life?.status === 'waiting_human' && !untracked;
 	// The asking process is still running, so an ordinary message would only queue.
 	if (life?.guard.nativeQuestion)
@@ -204,25 +224,37 @@ function replyRoute(record: PianolaDecisionRecord, untracked: boolean): OpenQues
 	return tracked ? 'tracked' : 'message';
 }
 
+/**
+ * Whether this record is still the user's to settle. When the chat cannot be read
+ * yet the answer is yes: an extra card costs a glance, a missing one leaves an
+ * agent stuck.
+ */
 function needsHuman(
 	record: PianolaDecisionRecord,
 	tab: AITab,
 	now: number,
-	withText: () => AITab
+	withText: () => AITab | null
 ): boolean {
 	const since = Date.parse(record.timestamp);
 	const life = record.lifecycle;
-	if (record.dryRun) return false;
-	if (!life)
-		return (
-			record.decision.action === 'escalate' &&
-			!/handed off/i.test(record.decision.reason) &&
-			isStillAsking(withText(), since)
-		);
-	if (isAwaitingHuman(record)) {
-		if (life.delivery === 'unknown') return now - Date.parse(life.updatedAt) > RECEIPT_GRACE_MS;
-		return !repliedSince(tab, since) || life.delivery === 'rejected';
+	if (life) {
+		if (isAwaitingHuman(record, now))
+			return ['unknown', 'rejected'].includes(life.delivery) || !repliedSince(tab, since);
+		// Pausing a watch parks its open questions; the agents are still stuck. A
+		// running turn means somebody answered, unless that turn is the one asking.
+		if (!isParkedAsk(record) || (tab.state === 'busy' && !life.guard.nativeQuestion)) return false;
+	} else {
+		if (tab.state === 'busy') return false;
+		const { action, reason } = record.decision;
+		const pending =
+			action === 'auto_answer'
+				? !record.dispatched
+				: action === 'escalate' && /handed off/i.test(reason);
+		if (action !== 'escalate' && !pending) return false;
+		if (pending && now < since + UNTRACKED_GRACE_MS) return false;
 	}
-	// Pausing a watch parks its open questions; the agents are still stuck.
-	return life.status === 'paused' && !life.acknowledgedAt && isStillAsking(withText(), since);
+	const read = withText();
+	if (!read) return true;
+	// Only a tracked question outlives a chat the user has cleared.
+	return (!!life || read.logs.length > 0) && !movedOn(read, since);
 }

@@ -134,6 +134,7 @@ export function WatchPicker({
 				if (!empty && !saving) void save();
 			}}
 		>
+			{viewOnly && <Notice tone="accent-color">{WATCH_ON_DESKTOP_ONLY}</Notice>}
 			<div>
 				{agents.length >= FILTER_FROM && (
 					<div className="mb-2">
@@ -259,7 +260,6 @@ export function WatchPicker({
 			</details>
 
 			{refusal && <Notice tone="error">{refusal}</Notice>}
-			{viewOnly && <Notice tone="accent-color">{WATCH_ON_DESKTOP_ONLY}</Notice>}
 
 			<div className="pnl-actions">
 				{!viewOnly && (

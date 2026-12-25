@@ -3322,43 +3322,9 @@ html[data-studio] [data-panel-footer] .grid:has([data-new-agent-button]) {
 	}
 }
 
-/* Container-responsive Pianola Command Center grids (adapt to pane width, not viewport). */
 [data-pianola-dashboard] {
 	container-type: inline-size;
 	container-name: pianola;
-}
-
-[data-testid='pianola-program-strip'] {
-	display: grid !important;
-	grid-template-columns: minmax(0, 1fr);
-	gap: 0.625rem;
-}
-
-@container pianola (min-width: 540px) {
-	[data-testid='pianola-program-strip'] {
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-	}
-}
-
-@container pianola (min-width: 640px) {
-	[data-pianola-kpis] {
-		grid-template-columns: repeat(4, minmax(0, 1fr));
-	}
-}
-
-@container pianola (min-width: 860px) {
-	[data-pianola-main-grid] {
-		grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr);
-	}
-	[data-testid='pianola-program-strip'] {
-		grid-template-columns: repeat(3, minmax(0, 1fr));
-	}
-}
-
-@container pianola (min-width: 1120px) {
-	[data-testid='pianola-program-strip'] {
-		grid-template-columns: repeat(4, minmax(0, 1fr));
-	}
 }
 
 /* Studio File Preview heading alignment: calm single-color headings matching Studio prose. */
@@ -3378,14 +3344,6 @@ html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='tr
 	[data-pianola-dashboard]
 	button {
 	min-height: 36px;
-}
-
-html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
-	[data-pianola-needs-scroll],
-html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
-	[data-pianola-working-scroll] {
-	max-height: none !important;
-	overflow-y: visible !important;
 }
 
 /* Tablet / coarse-pointer touch targets (independent of xs so iPads are tappable). */

@@ -5,7 +5,7 @@
  * The header answers "is it on, and what does it need from me" on every page.
  */
 
-import { useCallback, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Pause, Play } from 'lucide-react';
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import type { PianolaRule } from '../../../shared/pianola/types';
@@ -70,6 +70,11 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 	const supervisor = usePianolaSupervisor();
 	const rules = usePianolaRules();
 	const page = useUIStore((state) => state.pianolaPage);
+	const refreshRules = rules.refresh;
+	useEffect(() => {
+		// Suggestions and CLI edits arrive while the workspace stays open.
+		if (page === 'rules') void refreshRules();
+	}, [page, refreshRules]);
 	const setPage = useUIStore((state) => state.setPianolaPage);
 	const [picking, setPicking] = useState<{ list?: WatchListData } | null>(null);
 	const [editing, setEditing] = useState<{ rule: PianolaRule; isNew: boolean } | null>(null);
@@ -156,9 +161,11 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 	const needsYou = (
 		<NeedsYou
 			needs={needs}
+			incomplete={!!readError}
 			asks={portfolio.asks}
 			stuckTasks={portfolio.stuckTasks}
 			decisions={decisions}
+			rules={rules.rules}
 			onOpen={onJumpToAgent}
 			onMakeRule={makeRule}
 		/>
@@ -171,17 +178,23 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 					<div className="pnl-status-text">
 						<h2>
 							<Dot tone={ready ? STATUS_TONE[overview.status] : 'busy'} />
-							{ready ? statusLine(overview) : 'Loading Pianola'}
+							{!ready
+								? 'Loading Pianola'
+								: supervisor.error && overview.status === 'none'
+									? 'What is being watched is unknown'
+									: statusLine(overview)}
 						</h2>
 						{ready && !firstRun && (
 							<p className="pnl-soft" role="status">
 								{waitingCount > 0
 									? `${waitingCount} ${waitingCount === 1 ? 'thing needs' : 'things need'} you.`
-									: overview.status === 'paused'
-										? 'New questions stay in their chats until you resume.'
-										: needs.earlier.length > 0
-											? 'Nothing new needs you.'
-											: 'Nothing needs you right now.'}
+									: readError
+										? 'Some of it could not be read, so questions may be missing here.'
+										: overview.status === 'paused'
+											? 'New questions stay in their chats until you resume.'
+											: needs.earlier.length > 0
+												? 'Nothing new needs you.'
+												: 'Nothing needs you right now.'}
 							</p>
 						)}
 					</div>

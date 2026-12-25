@@ -111,6 +111,16 @@ describe('deriveHistory', () => {
 		expect(outcome(new Set())).toBe('moved-on');
 	});
 
+	it('says "waiting" for a handoff once it is back with the user', () => {
+		const record = decision('a', 'Fix the typos?', {
+			lifecycle: lifecycle({ status: 'mira_processing', phase: 'judgment' }),
+		});
+		const row = deriveHistory([record], [session({ id: 'a' })], {
+			openIds: new Set([record.id]),
+		})[0];
+		expect(row.outcome).toBe('waiting');
+	});
+
 	it('marks decisions for closed agents as not openable', () => {
 		expect(deriveHistory([decision('ghost', 'orphan')], [])[0].canOpen).toBe(false);
 	});

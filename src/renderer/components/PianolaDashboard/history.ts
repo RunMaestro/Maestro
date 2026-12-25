@@ -122,8 +122,13 @@ export function deriveHistory(
 			...(rule ? { rule } : {}),
 			at: Date.parse(record.timestamp),
 			...explained,
-			outcome:
-				explained.outcome === 'waiting' && !openIds.has(record.id) ? 'moved-on' : explained.outcome,
+			outcome: openIds.has(record.id)
+				? explained.outcome === 'deciding'
+					? 'waiting'
+					: explained.outcome
+				: explained.outcome === 'waiting'
+					? 'moved-on'
+					: explained.outcome,
 			...(loop ? { loop } : {}),
 		});
 	}
