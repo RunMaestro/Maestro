@@ -98,15 +98,19 @@ export function getAllSnapshots(): Record<string, ClaudeUsageSnapshot> {
  * fetch the first time any consumer mounts so the badge tooltip has data
  * without each render site having to wire the IPC manually.
  *
- * Lookup is forgiving in two specific ways so the popover doesn't silently
+ * An undefined key means there is no account of this computer to show: the agent
+ * runs over SSH, bills a key or gateway, or $HOME has not resolved yet. It never
+ * falls back to a snapshot, which would be another account's quota.
+ *
+ * Lookup of a known key is forgiving in two specific ways so the popover doesn't silently
  * hide the gauge when the renderer's derived key drifts from main's canonical
  * path:
  *   1. Try the exact key against snapshots (strict match, fastest path).
  *   2. Try matching by basename (e.g. ".claude-smash"). Two spellings of the
  *      same dir collapse to the same trailing segment.
  *   3. If exactly one snapshot exists in the store, use it. Single-account
- *      installs (the common case) always show their numbers regardless of
- *      env-var resolution issues.
+ *      installs (the common case) always show their numbers however the
+ *      derived key is spelled.
  */
 export function useClaudeUsageSnapshot(
 	configDirKey: string | undefined
@@ -120,15 +124,14 @@ export function useClaudeUsageSnapshot(
 		}
 	}, [loaded]);
 
-	if (configDirKey) {
-		const exact = snapshots[configDirKey];
-		if (exact) return exact;
-		const targetBasename = configDirKey.slice(configDirKey.lastIndexOf('/') + 1);
-		if (targetBasename) {
-			for (const [k, v] of Object.entries(snapshots)) {
-				const basename = k.slice(k.lastIndexOf('/') + 1);
-				if (basename === targetBasename) return v;
-			}
+	if (!configDirKey) return null;
+	const exact = snapshots[configDirKey];
+	if (exact) return exact;
+	const targetBasename = configDirKey.slice(configDirKey.lastIndexOf('/') + 1);
+	if (targetBasename) {
+		for (const [k, v] of Object.entries(snapshots)) {
+			const basename = k.slice(k.lastIndexOf('/') + 1);
+			if (basename === targetBasename) return v;
 		}
 	}
 

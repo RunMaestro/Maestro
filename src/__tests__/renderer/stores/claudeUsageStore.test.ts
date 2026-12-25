@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderHook } from '@testing-library/react';
 import {
 	getClaudeUsageSnapshotForSession,
+	useClaudeUsageSnapshot,
 	useClaudeUsageStore,
 	useResolvedClaudeConfigDirKey,
 	type ClaudeUsageSnapshot,
@@ -113,5 +114,18 @@ describe('Claude usage account ownership', () => {
 		const projected = projectTabProvider(session, session.aiTabs[0]).agent;
 		const { result } = renderHook(() => useResolvedClaudeConfigDirKey(projected));
 		expect(result.current).toBe('/accounts/claude');
+	});
+
+	it("never shows this computer's only snapshot for an agent that runs over SSH", () => {
+		useClaudeUsageStore.getState().setSnapshots({ '/accounts/claude': snapshot });
+		const shownFor = (session: ReturnType<typeof createMockSession>) =>
+			renderHook(() => useClaudeUsageSnapshot(useResolvedClaudeConfigDirKey(session))).result
+				.current;
+
+		expect(
+			shownFor(createMockSession({ sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } }))
+		).toBeNull();
+		// A local agent still finds it when its derived key is spelled differently.
+		expect(shownFor(createMockSession())).toBe(snapshot);
 	});
 });

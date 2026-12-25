@@ -93,7 +93,7 @@ function maskSecrets(
 	return Object.fromEntries(
 		Object.entries(vars).map(([key, value]) => [
 			key,
-			isSecretEnvKey(key) ? maskEnvValue(value) : value,
+			isSecretEnvKey(key) ? maskEnvValue(value, key) : value,
 		])
 	);
 }
@@ -281,7 +281,9 @@ function showLocalAgent(
 		).map((entry) => ({
 			...entry,
 			value:
-				options.showSecrets || !isSecretEnvKey(entry.key) ? entry.value : maskEnvValue(entry.value),
+				options.showSecrets || !isSecretEnvKey(entry.key)
+					? entry.value
+					: maskEnvValue(entry.value, entry.key),
 			secret: isSecretEnvKey(entry.key),
 		}));
 		const output = {
@@ -451,7 +453,8 @@ function peerAgentOutput(
 	peer: string,
 	groupName: string | null | undefined,
 	groupHidden: boolean | null,
-	history: HistoryEntry[] | null
+	history: HistoryEntry[] | null,
+	showSecrets: boolean | undefined
 ) {
 	const worktree = agent.worktreeConfig as { basePath?: string } | undefined;
 	const tabs: PeerTabRow[] = (agent.aiTabs ?? []).map((tab) => ({
@@ -476,6 +479,8 @@ function peerAgentOutput(
 		// The record mirrors the persisted `Session` fields these settings are read from; every
 		// one is optional and read with a null default, so a field the host did not send is unset.
 		...readAgentSessionSettings(agent as unknown as SessionInfo),
+		// A headless host sends its records whole, secrets included: masked as a local agent's are.
+		customEnvVars: maskSecrets(asEnvRecord(agent.customEnvVars), showSecrets),
 		peer,
 		activeTabId: agent.activeTabId ?? null,
 		tabs,
@@ -509,7 +514,8 @@ async function showPeerAgent(target: PeerTarget, options: ShowAgentOptions): Pro
 				peer,
 				groupName,
 				groupHidden,
-				history.ok ? history.value : null
+				history.ok ? history.value : null,
+				options.showSecrets
 			);
 		});
 		const federation = await readAgentFederation(output.peer, output.id);
