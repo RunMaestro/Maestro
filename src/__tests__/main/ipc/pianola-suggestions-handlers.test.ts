@@ -8,6 +8,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { runAsActingUser } from '../../../main/web-server/auth/acting-user';
 import { readPianolaOwnerIdentity } from '../../../shared/pianola/owner-identity';
+import { pianolaRuleSetRevision } from '../../../main/pianola/rule-set-revision';
 import type { PianolaFsStore } from '../../../shared/pianola/fs-store';
 import type { PianolaScopeCheckpoint } from '../../../shared/pianola/pianola-scope-checkpoint';
 import type { PianolaRule } from '../../../shared/pianola/types';
@@ -164,6 +165,69 @@ beforeEach(() => {
 	store.updateSupervisorTargetsAsync.mockImplementation(async (update) =>
 		update(store.readSupervisorTargets())
 	);
+});
+
+describe('who may choose the watched agents', () => {
+	const ownerEvent = { sender: native.sender, senderFrame: native.sender.mainFrame };
+	const register = (set = vi.fn()) => {
+		registerPianolaHandlers({
+			settingsStore: {
+				get: (key: string) =>
+					key === 'encoreFeatures'
+						? { pianola: true }
+						: key === 'pianolaLearningIdentity'
+							? { desktopIsOwner: true, ownerWebUserId: 'owner' }
+							: undefined,
+				set,
+			},
+			supervisor,
+			getAppWindows: () => [native.window as never],
+		});
+		return set;
+	};
+	const account = (id: string) => ({ id, username: id, displayName: id, role: 'user' as const });
+	const mayChoose = async (event: unknown) =>
+		(
+			(await handlers.get('pianola:supervisor-list')!(event)) as {
+				canConfigure: boolean;
+			}
+		).canConfigure;
+
+	it('is the desktop owner and the web account they named, nobody else', async () => {
+		register();
+		const web = { type: 'bridge' };
+		expect(await mayChoose(ownerEvent)).toBe(true);
+		expect(await runAsActingUser(account('owner'), () => mayChoose(web))).toBe(true);
+		expect(await mayChoose(web)).toBe(false);
+		expect(await runAsActingUser(account('guest'), () => mayChoose(web))).toBe(false);
+		expect(
+			await runAsActingUser(account('owner'), () => mayChoose({ type: 'bridge', cli: true }))
+		).toBe(false);
+	});
+
+	it('does not let a browser name the owner account, not even the owner', async () => {
+		const set = register();
+		const name = () => handlers.get('pianola:set-web-owner')!({ type: 'bridge' }, 'guest');
+		await expect(runAsActingUser(account('owner'), name)).rejects.toThrow('Only the desktop app');
+		expect(set).not.toHaveBeenCalled();
+	});
+
+	it('names the lists whose task approval predates the current rules', async () => {
+		register();
+		const list = (id: string, ruleSetRevision: string) =>
+			({
+				id,
+				kind: 'watch-scope',
+				enabled: true,
+				createdAt: 1,
+				delegationPolicy: { ruleSetRevision },
+			}) as PianolaSupervisedTarget;
+		const current = pianolaRuleSetRevision([]);
+		store.readSupervisorTargets.mockReturnValue([list('stale', 'old'), list('fresh', current)]);
+		expect(await handlers.get('pianola:supervisor-list')!(ownerEvent)).toMatchObject({
+			rulesChangedFor: ['stale'],
+		});
+	});
 });
 
 describe('supervisor scope handover adapter', () => {

@@ -21,7 +21,7 @@ import {
 	type WatchedAgentRow,
 } from './usePianolaSupervisor';
 
-export type WatchedAgentState = 'working' | 'idle' | 'joining' | 'problem' | 'paused';
+export type WatchedAgentState = 'working' | 'idle' | 'problem' | 'paused';
 
 export interface WatchedAgent {
 	agentId: string;
@@ -170,7 +170,7 @@ function listHealth(
 		(tab) => tab.status === 'blocked' || tab.status === 'stale'
 	);
 	// The host calls a list blocked while any chat still waits for its first turn.
-	// Nobody can act on that, so it only shows on the agent, as joining.
+	// Its next question counts all the same, so there is nothing to tell the user.
 	if (
 		coverage.status === 'covered' ||
 		(incomplete.length > 0 && incomplete.every((tab) => tab.awaitingTurn))
@@ -241,7 +241,6 @@ export function deriveWatchOverview(
 									children.some((child) => child.state === 'busy')
 								)
 									state = 'working';
-								else if (own.length > 0 && own.every((tab) => tab.awaitingTurn)) state = 'joining';
 								return {
 									agentId: session.id,
 									name: session.name,

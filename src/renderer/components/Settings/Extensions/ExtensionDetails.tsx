@@ -955,7 +955,7 @@ export function ExtensionDetails({
 								type="button"
 								data-testid="extension-open-pianola"
 								onClick={() => launchFromSettings(() => void openPianola())}
-								className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-sm transition-colors hover:bg-white/5"
+								className="mt-6 flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-sm transition-colors hover:bg-white/5"
 								style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 							>
 								<ArrowRight className="w-4 h-4" /> Open Pianola

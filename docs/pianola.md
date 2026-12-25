@@ -26,7 +26,7 @@ With no rules at all, Pianola is a monitor. It tells you who is stuck and stays 
 
 Pianola has one home: its pinned agent. Click it, then use the Dashboard / Chat toggle in its tab strip. **Settings -> Plugins -> Pianola**, the menu and the command palette (**Pianola**) all open the same place. Chat is a normal conversation with the manager agent.
 
-A count on the pinned agent and on the Dashboard tab shows how many questions wait for you. On the web and on your phone you can see everything and answer, but choosing agents happens in the desktop app.
+A count on the pinned agent and on the Dashboard tab shows how many questions wait for you. On the web and on your phone you can see everything and answer. Choosing agents there needs your own sign-in: turn on **Web Login**, add an account for yourself, then pick it under **Settings -> Plugins -> Pianola -> Your web account**. Signed in with that account, a browser can choose agents like the desktop can. A link to the web interface, or anyone else's account, cannot.
 
 ### Now
 
@@ -40,7 +40,9 @@ The line at the top says whether Pianola is on and how many agents it covers.
 
 A question leaves the list once the chat moves on, whether you answered here or there. High-risk questions are marked, and no rule can answer them. When a high-risk question comes from an agent that is still running and holding for the reply, answer it in its chat. If an answer cannot be confirmed as delivered, the question stays with a warning, and Pianola does not send it twice.
 
-**Asked while Pianola was not watching** shows questions your watched agents had already asked before Pianola covered that chat. It never answers those. Reply in the chat.
+An agent that cannot go on also shows here, for example when its CLI is signed out. The card names the agent and offers the sign-in. The agent that judges for Pianola is listed the same way, and until it works again its questions come to you.
+
+**Asked while Pianola was not watching** shows questions your watched agents asked before you started watching or while you paused. Pianola never answers those. Reply in the chat. A chat's first question counts from the moment you start watching, also in a chat you have never used and after a restart.
 
 **Watching** lists each agent with what it is doing. **Choose agents** adds or removes agents. **Pause** stops everything until you resume, and keeps your selection.
 
@@ -288,7 +290,7 @@ The optional pianola.sandboxRunner setting overrides the validator with a non-em
 maestro-cli pianola learn
 ```
 
-This crawls your installed CLI transcripts into a labeled decision corpus, then proposes rules and a decision profile from it. Nothing it learns takes effect on its own. Proposals wait on the Rules page for you to approve.
+This crawls your installed CLI transcripts into a labeled decision corpus, then proposes rules and a decision profile from it. Nothing it learns takes effect on its own. Proposals wait on the Rules page for you to approve. "May I run" questions qualify too, but only for the read-only Git commands Pianola knows and never above the risk a rule may answer.
 
 ## Supervision
 
@@ -296,12 +298,14 @@ The desktop app keeps watchers alive across crashes and restarts:
 
 Agents you choose in the workspace are watched as soon as you press **Start watching**. Selections made with `supervise scope` start paused unless you pass `--enable`. If the host cannot verify a selection, nothing changes and the picker says why. A chat with no conversation yet joins the watch on its first message and does not hold the others up. Choosing agents does not by itself grant permission to answer their questions.
 
-Tabs watched with `supervise watch` appear separately under **Watched chats**.
+Tabs watched with `supervise watch` appear separately under **Watched chats**. If one of them stands in the way of a list, the picker names the agent and offers to stop that watch and continue.
+
+Planned tasks need a fresh approval after you change your rules. Questions follow the new rules at once, but tasks wait until you press **Approve for tasks** on the notice Pianola shows.
 
 ```bash
 maestro-cli pianola supervise list             # stored registry
 maestro-cli pianola supervise list --live --json # host worker and coverage evidence
-maestro-cli pianola supervise watch <tab-id>
+maestro-cli pianola supervise watch <tab-id> --agent <agent-id>
 maestro-cli pianola supervise disable <id>
 ```
 
@@ -478,8 +482,12 @@ continuity retain the usual fresh-baseline behavior.
 
 Creation evidence is held in memory by the creator and consumed once. Disk
 hydration, unknown empty windows, renderer or host restart, eviction, commit
-gaps, trims and transcript resets cannot reconstruct it. These remain blocked
-until a later genuine native turn establishes a safe baseline.
+gaps, trims and transcript resets cannot reconstruct it. Such a chat reads as
+blocked, but the census still records where the host's own revision counter
+stood while the chat was idle. A native run that starts after that point is
+new whatever the chat held before, so its first question is tracked. A chat
+that was already busy at that census has no such point and waits for its next
+turn.
 
 ### Questions from a process that is still running
 

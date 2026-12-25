@@ -1,6 +1,7 @@
 /** What Pianola remembers: look it up, see where it came from, correct it. */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { stripMarkdown } from '../../../shared/markdown';
 import type {
 	ContextualMemory,
 	MemoryPacket,
@@ -174,7 +175,7 @@ export function MemoryBank({
 						if (query.trim() && !busy) void run(load);
 					}}
 				>
-					<div className="min-w-0 flex-1 basis-56">
+					<div className="min-w-0 flex-1 basis-72">
 						<FilterInput
 							theme={theme}
 							value={query}
@@ -295,7 +296,7 @@ export function MemoryBank({
 										aria-expanded={active}
 										onClick={() => open(active ? null : memory)}
 									>
-										<span className="min-w-0 break-words">{memory.text}</span>
+										<span className="min-w-0 break-words">{stripMarkdown(memory.text)}</span>
 										<span className="pnl-meta">
 											{[memory.pinned ? 'Pinned' : '', STATUS[memory.status]]
 												.filter(Boolean)

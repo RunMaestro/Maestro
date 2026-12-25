@@ -14,7 +14,6 @@ import type {
 const AGENT_STATE: Record<WatchedAgentState, { tone: Tone; label: string }> = {
 	working: { tone: 'busy', label: 'Working' },
 	idle: { tone: 'on', label: 'Idle' },
-	joining: { tone: 'off', label: 'Joins on its next message' },
 	problem: { tone: 'bad', label: 'Problem' },
 	paused: { tone: 'off', label: 'Paused' },
 };

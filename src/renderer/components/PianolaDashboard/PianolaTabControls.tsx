@@ -20,6 +20,7 @@ function NeedsCount({ theme, count }: { theme: Theme; count: number }) {
 				backgroundColor: theme.colors.warning,
 				borderColor: 'transparent',
 				color: getStatusForeground(theme.colors, 'warning'),
+				fontSize: 'max(0.6875rem, 11px)',
 			}}
 		/>
 	);
@@ -54,7 +55,7 @@ export function PianolaDashboardTab({
 			aria-pressed={active}
 			onClick={onClick}
 			title="Pianola dashboard"
-			className="flex items-center gap-1.5 px-2.5 min-h-[36px] sm:min-h-[24px] py-1 rounded-md text-xs sm:text-xs-plus shrink-0 transition-colors border"
+			className="flex items-center gap-1.5 px-2.5 min-h-[44px] sm:min-h-[24px] py-1 rounded-md text-xs-plus shrink-0 transition-colors border"
 			style={{
 				color: active ? theme.colors.accentForeground : theme.colors.textDim,
 				backgroundColor: active ? theme.colors.accent : 'transparent',

@@ -83,7 +83,7 @@ function WebOwner({ theme }: { theme: Theme }) {
 		<div data-setting-id="encore-pianola-web-owner">
 			<SettingsSectionHeading
 				icon={Globe}
-				description="Lets you choose which agents Pianola watches from a browser or phone, signed in as yourself. Anyone else who opens Maestro on the web can only look and answer."
+				description="Lets you choose which agents Pianola watches from a browser or phone, signed in as yourself. Nobody else who opens Maestro on the web can change that choice."
 			>
 				Your web account
 			</SettingsSectionHeading>

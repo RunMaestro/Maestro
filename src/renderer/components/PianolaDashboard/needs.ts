@@ -143,6 +143,7 @@ export function deriveNeeds(
 	{
 		watchedAgentIds = new Set(),
 		judgeIds = new Set(),
+		signedOutTabIds = new Set(),
 		untrackedTabIds = new Set(),
 		transcripts = new Map(),
 		now = Date.now(),
@@ -151,6 +152,8 @@ export function deriveNeeds(
 		watchedAgentIds?: ReadonlySet<string>;
 		/** Agents that judge questions no rule covers. */
 		judgeIds?: ReadonlySet<string>;
+		/** Chats whose last turn died on an expired sign-in and was not sent again. */
+		signedOutTabIds?: ReadonlySet<string>;
 		/** Chats whose current turn Pianola can no longer verify. */
 		untrackedTabIds?: ReadonlySet<string>;
 		/** Fetched chat text by tab id. A browser keeps background chats empty. */
@@ -225,7 +228,7 @@ export function deriveNeeds(
 		const watched = watchedAgentIds.has(session.parentSessionId ?? session.id);
 		const judges = judgeIds.has(session.id);
 		if (watched || judges) {
-			const chat = stoppedChat(session, judges, withText);
+			const chat = stoppedChat(session, judges, signedOutTabIds, withText);
 			if (chat) stopped.push(chat);
 		}
 		if (session.isPianola) continue;
@@ -253,10 +256,15 @@ export function deriveNeeds(
 	return { questions, prompts, stopped, earlier, unread: [...unread.values()] };
 }
 
-/** The agent's newest entry, when that is an error nobody has moved past. */
+/**
+ * The agent's newest entry, when that is an error nobody has moved past. A CLI may
+ * print its refusal after the error, which clears the error from the chat, so an
+ * expired sign-in is also taken from the record Maestro keeps of it.
+ */
 function stoppedChat(
 	session: Session,
 	judges: boolean,
+	signedOutTabIds: ReadonlySet<string>,
 	withText: (session: Session, tab: AITab) => AITab | null
 ): StoppedChat | null {
 	if (session.state === 'busy') return null;
@@ -267,14 +275,16 @@ function stoppedChat(
 			.at(-1);
 		if (log && (!newest || log.timestamp > newest.log.timestamp)) newest = { tabId: tab.id, log };
 	}
-	if (newest?.log.source !== 'error') return null;
-	const { agentError, text, timestamp } = newest.log;
+	if (!newest) return null;
+	const { agentError, source, text, timestamp } = newest.log;
+	const signedOut = agentError?.type === 'auth_expired' || signedOutTabIds.has(newest.tabId);
+	if (source !== 'error' && !signedOut) return null;
 	return {
 		agentId: session.id,
 		tabId: newest.tabId,
 		agentName: session.name,
 		provider: getAgentDisplayName(session.toolType),
-		signedOut: agentError?.type === 'auth_expired',
+		signedOut,
 		text: agentError?.message ?? text,
 		judges,
 		since: timestamp,

@@ -29,6 +29,7 @@ import { isWebDesktop } from '../../utils/runtimeContext';
 import { describeFailure } from './failure';
 import { refreshPianolaFeed } from './usePianolaFeed';
 
+const LIST_MARKER = /^\s*(?:[-*•]|\(?[\dA-Za-z][.)])\s+/;
 /** Past this the message is folded; most asks are a few lines. */
 const LONG_TEXT = 420;
 
@@ -100,7 +101,16 @@ function QuestionCard({
 
 	const mention = question.highRisk ? highRiskEvidence(question.text) : null;
 	const { why, outcome } = explainDecision(question.record, rule && ruleTitle(rule));
-	const long = question.text.length > LONG_TEXT;
+	// An option that is a button below does not need its list line as well.
+	const body =
+		question.reply === 'chat'
+			? question.text
+			: question.text
+					.split('\n')
+					.filter((line) => !question.options.includes(line.replace(LIST_MARKER, '').trim()))
+					.join('\n')
+					.trimEnd();
+	const long = body.length > LONG_TEXT;
 	const Icon = question.highRisk ? ShieldAlert : ShieldQuestion;
 
 	return (
@@ -120,7 +130,7 @@ function QuestionCard({
 				className="pnl-quote"
 				data-clamped={(long && !expanded) || undefined}
 			>
-				{question.text}
+				{body}
 			</div>
 			{long && (
 				<PnlButton kind="quiet" onClick={() => setExpanded((value) => !value)}>
@@ -239,17 +249,20 @@ function StoppedCard({
 				<span className="pnl-meta">{formatRelativeTime(chat.since)}</span>
 			</div>
 			<div id={textId} className="pnl-quote">
-				{chat.signedOut
-					? `${chat.provider} is signed out, so this agent cannot work. Sign in again, then repeat your last message.`
-					: chat.text}
-				{chat.judges && ' Until then, questions it would judge come to you.'}
+				{!chat.signedOut
+					? chat.text
+					: chat.judges
+						? `${chat.provider} is signed out, so ${chat.agentName} cannot judge questions. They come to you until you sign in again.`
+						: `${chat.provider} is signed out, so this agent cannot work. Sign in again, then repeat your last message.`}
+				{!chat.signedOut && chat.judges && ' Questions it would judge come to you.'}
 			</div>
 			<div className="pnl-card-foot">
 				{chat.signedOut && !isWebDesktop() && (
 					<PnlButton
 						onClick={() => {
 							const { providerKey } = startManualReauth(chat.agentId);
-							if (providerKey) useModalStore.getState().openModal('reauth', { providerKey });
+							if (providerKey)
+								useModalStore.getState().openModal('reauth', { providerKey, startLogin: true });
 						}}
 					>
 						Sign in to {chat.provider}

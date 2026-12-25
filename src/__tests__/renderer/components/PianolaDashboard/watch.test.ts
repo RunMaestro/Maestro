@@ -105,7 +105,7 @@ describe('deriveWatchOverview', () => {
 		expect(result.lists[0].agents.map((agent) => agent.state)).toEqual(['idle', 'working']);
 	});
 
-	it('shows a chat that waits for its first turn as joining, not as a problem', () => {
+	it('shows a chat that waits for its first turn as idle, not as a problem', () => {
 		const waiting = {
 			status: 'blocked',
 			error: 'Transcript cursor unavailable',
@@ -113,7 +113,7 @@ describe('deriveWatchOverview', () => {
 		};
 		const result = overview({ status: 'blocked', tabs: [tab('a', waiting)] });
 		expect(result.status).toBe('on');
-		expect(result.lists[0].agents[0].state).toBe('joining');
+		expect(result.lists[0].agents[0].state).toBe('idle');
 	});
 
 	it.each([

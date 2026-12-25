@@ -237,11 +237,12 @@ describe('deriveNeeds', () => {
 			expect.objectContaining({ agentId: 'judge', judges: true }),
 		]);
 		expect(countNeeds(needs)).toBe(2);
-		// The next good turn is all it takes.
-		const recovered = { ...failed(), logs: [...failed().logs, { ...ask, timestamp: at(5) }] };
-		expect(
-			deriveNeeds([session({ id: 'lead', aiTabs: [recovered] })], [], options).stopped
-		).toEqual([]);
+		// The next good turn is all it takes, unless the CLI only printed its refusal late.
+		const later = { ...failed(), logs: [...failed().logs, { ...ask, timestamp: at(5) }] };
+		const stopped = (over: object) =>
+			deriveNeeds([session({ id: 'lead', aiTabs: [later] })], [], { ...options, ...over }).stopped;
+		expect(stopped({})).toEqual([]);
+		expect(stopped({ signedOutTabIds: new Set(['failed']) })).toMatchObject([{ signedOut: true }]);
 	});
 
 	it('separates questions asked before watching began, for watched agents only', () => {

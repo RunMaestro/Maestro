@@ -16,6 +16,7 @@ import type {
 } from '../../../shared/pianola/storage';
 import { watchedAgents } from './watch';
 import type { LogEntry } from '../../types';
+import { useAuthOutageStore } from '../../stores/authOutageStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
 import { countNeeds, deriveNeeds, type NeedsData, type UnreadChat } from './needs';
@@ -143,14 +144,18 @@ export function usePianolaNeeds(untrackedTabIds?: ReadonlySet<string>): NeedsDat
 	const decisions = usePianolaFeedStore((state) => state.decisions);
 	const transcripts = usePianolaFeedStore((state) => state.transcripts);
 	const sessions = useSessionStore((state) => state.sessions);
+	const outages = useAuthOutageStore((state) => state.outages);
 	const needs = useMemo(
 		() =>
 			deriveNeeds(sessions, decisions, {
 				...watchedAgents(sessions, targets),
+				signedOutTabIds: new Set(
+					Object.values(outages).flatMap(({ blocked }) => blocked.flatMap(({ tabIds }) => tabIds))
+				),
 				untrackedTabIds,
 				transcripts,
 			}),
-		[sessions, decisions, targets, untrackedTabIds, transcripts]
+		[sessions, decisions, targets, outages, untrackedTabIds, transcripts]
 	);
 	useEffect(() => {
 		if (needs.unread.length > 0) void fetchTranscripts(needs.unread);

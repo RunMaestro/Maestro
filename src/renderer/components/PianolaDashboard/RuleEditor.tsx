@@ -254,7 +254,7 @@ export function RuleEditor({
 						</label>
 						<div className="flex flex-wrap items-center justify-between gap-x-4">
 							<span className="pnl-meta">One phrase per line. Any of them is enough.</span>
-							<label className="pnl-check !py-1">
+							<label className="pnl-check !items-center">
 								<input
 									type="checkbox"
 									checked={anyAsk}

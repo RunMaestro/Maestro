@@ -9,6 +9,10 @@ export interface Failure {
 const REMEDIES: readonly [RegExp, string][] = [
 	[/PianolaDisabled/, 'Pianola is turned off. Turn it on under Settings, Plugins.'],
 	[/\block\b/i, 'Another part of Maestro is saving right now. Try again in a moment.'],
+	[
+		/transport admission closed/i,
+		'Another copy of Maestro is still using memory. Close it, then try again.',
+	],
 	[/ENOSPC/, 'The disk is full. Free some space, then try again.'],
 	[
 		/EACCES|EPERM|EBUSY/,

@@ -45,7 +45,7 @@ html[data-studio] :is(.pnl, .pnl-dialog) {
 }
 
 .pnl-meta {
-	font-size: 0.75rem;
+	font-size: max(0.75rem, 11px);
 	color: var(--pnl-soft, var(--text-main));
 }
 
@@ -153,7 +153,7 @@ html[data-studio] :is(.pnl, .pnl-dialog) {
 	min-width: 1.25rem;
 	padding: 0 0.35rem;
 	border-radius: 999px;
-	font-size: 0.6875rem;
+	font-size: max(0.6875rem, 11px);
 	font-weight: 700;
 	line-height: 1.25rem;
 	text-align: center;
@@ -245,6 +245,17 @@ textarea.pnl-field {
 	display: block;
 	margin-bottom: 0.375rem;
 	font-weight: 500;
+}
+
+/* The shared switch paints its choices in dim and accent text, inline. Neither reads
+   well this small in every theme; the filled background marks the chosen one. */
+:is(.pnl, .pnl-dialog) [role='radio'] {
+	color: var(--text-main) !important;
+	font-size: 0.8125rem;
+}
+
+:is(.pnl, .pnl-dialog) [role='radio'][aria-checked='false'] {
+	color: var(--pnl-soft) !important;
 }
 
 .pnl-check {
@@ -419,6 +430,11 @@ textarea.pnl-field {
 	margin: 0.5rem 0 -0.25rem -0.5rem;
 }
 
+/* Quiet buttons hang into the margin so their text lines up. A framed one must not. */
+.pnl-card-foot > .pnl-btn:first-child:not([data-kind='quiet']) {
+	margin-left: 0.5rem;
+}
+
 .pnl-notice {
 	display: flex;
 	flex-wrap: wrap;
@@ -550,7 +566,7 @@ button.pnl-agent:hover {
 }
 
 .pnl-chain > li[data-off] .pnl-rule-text {
-	opacity: 0.55;
+	color: var(--pnl-soft);
 }
 
 .pnl-rule {
@@ -731,6 +747,22 @@ html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true']) {
 
 	:is(.pnl, .pnl-dialog) .pnl-more > summary {
 		padding: 13px 0;
+	}
+
+	:is(.pnl.pnl, .pnl-dialog) :is(.pnl-btn, [role='radio']) {
+		min-width: 44px;
+	}
+
+	/* The search box brings its own padding, so only the field inside can grow. */
+	.pnl-toolbar input {
+		min-height: 44px;
+		margin-block: -0.25rem;
+	}
+
+	/* The box sits near the screen edge, so the row reaches out to it. */
+	:is(.pnl.pnl, .pnl-dialog) .pnl-check:not(.pnl-card) {
+		margin-left: -14px;
+		padding: 12px 0 12px 14px;
 	}
 
 	/* The switch keeps its size; only the area that takes a tap grows. */
