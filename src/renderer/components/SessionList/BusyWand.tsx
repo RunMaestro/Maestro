@@ -1,5 +1,6 @@
-import { memo } from 'react';
+import { memo, useRef } from 'react';
 import { Wand2 } from 'lucide-react';
+import { useMotionClock } from '../../hooks/ui/useMotionClock';
 
 interface BusyWandProps {
 	/** True when any agent is working. Drives the breathe and the glints. */
@@ -43,8 +44,11 @@ export const BusyWand = memo(function BusyWand({
 	// ask for and might want to turn off.
 	const showGlints = busy && !profiling;
 
+	const wrapperRef = useRef<HTMLSpanElement>(null);
+	useMotionClock(wrapperRef, busy || profiling);
+
 	return (
-		<span className="wand-glints" style={{ color }}>
+		<span ref={wrapperRef} className="wand-glints" style={{ color }}>
 			<Wand2
 				className={`${sizeClass}${busy ? ' wand-sparkle-active' : ''}${
 					profiling ? ' wand-profiling-active' : ''

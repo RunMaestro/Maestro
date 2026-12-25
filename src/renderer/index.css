@@ -938,11 +938,12 @@ textarea::placeholder {
    to animating <path> children. That is the mistake this comment exists to
    prevent a fourth time.
 
-   The timing is `steps()`, not an ease. A smooth loop draws a frame on every
-   vsync even when it is fully composited: a Dec 2026 trace of an idle window
-   drew 120 frames a second for the whole capture, and the compositor and GPU
-   cost of that never shows up as main-thread time. A stepped loop draws only
-   when its value changes, about 20 frames a second for the whole busy wand.
+   The loop is `paused` and moved by `--motion-clock`, five times a second (see
+   src/renderer/utils/motionClock.ts). A running loop wakes the compositor and
+   the GPU process on every vsync even when it is fully composited, and that
+   cost never shows up as main-thread time: a Dec 2026 trace of an idle window
+   drew 120 frames a second for the whole capture. `steps()` only halves it,
+   because the wake-ups stay. Do not remove `paused`.
 
    `will-change` names `opacity` because that is what actually animates, and the
    classes are only present while animating, so nothing is promoted at rest. */
@@ -965,7 +966,7 @@ svg.wand-profiling-active {
 }
 
 svg.wand-sparkle-active {
-	animation: wand-breathe 2.4s steps(12) infinite;
+	animation: wand-breathe 2.4s linear var(--motion-clock, 0s) infinite paused;
 }
 
 /* ==========================================
@@ -1097,17 +1098,17 @@ button.maestro-keycap-hint:hover {
 .wand-glint-1 {
 	top: 0;
 	left: 4%;
-	animation: wand-glint 2.4s steps(6) infinite;
+	animation: wand-glint 2.4s linear var(--motion-clock, 0s) infinite paused;
 }
 .wand-glint-2 {
 	top: 16%;
 	right: 0;
-	animation: wand-glint 2.4s steps(6) 0.8s infinite;
+	animation: wand-glint 2.4s linear calc(var(--motion-clock, 0s) - 1.6s) infinite paused;
 }
 .wand-glint-3 {
 	bottom: 8%;
 	right: 20%;
-	animation: wand-glint 2.4s steps(6) 1.6s infinite;
+	animation: wand-glint 2.4s linear calc(var(--motion-clock, 0s) - 0.8s) infinite paused;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1147,7 +1148,7 @@ button.maestro-keycap-hint:hover {
 svg.wand-profiling-active {
 	color: #ef4444 !important;
 	filter: drop-shadow(0 0 3px rgba(239, 68, 68, 0.85));
-	animation: wand-profiling-pulse 1.5s steps(8) infinite;
+	animation: wand-profiling-pulse 1.6s linear var(--motion-clock, 0s) infinite paused;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1666,9 +1667,6 @@ html.motion-paused
 		.animate-bounce,
 		.animate-status-pulse,
 		.quota-refresh-sweep,
-		svg.wand-sparkle-active,
-		svg.wand-profiling-active,
-		.wand-glint,
 		.profiling-progress-indeterminate,
 		.marquee-sign,
 		.marquee-sign-title,

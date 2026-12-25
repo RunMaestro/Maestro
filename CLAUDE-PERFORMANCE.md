@@ -433,16 +433,21 @@ Measured: `background-position` stripes on a single 240x12px progress bar drove
 **744 main-thread frames in 4 seconds** (~186fps of pointless work) against a
 27-frame idle floor. The rewritten `transform` version measured at the floor.
 
-### A Composited Loop Still Draws Every Frame: Step It
+### A Composited Loop Still Wakes the GPU Every Frame: Clock It
 
 Moving a loop to the compositor frees the main thread, but the compositor and
 the GPU process still draw a frame on every vsync, 120 a second on a ProMotion
 display, for as long as the loop runs. A slow decorative loop does not need
-that. `steps()` timing draws only when the value changes. The step count applies
-to each keyframe interval, not to the whole loop.
+that. `steps()` timing cuts the frames drawn, but the animation is still running,
+so the compositor and GPU still wake on every vsync.
 
-Measured on the header wand at 60 Hz: 60 frames a second with `ease-in-out`,
-20 with `steps(12)` on the breathe and `steps(6)` on the three glints.
+For a loop that is on screen whenever agents work, declare it `paused` with
+`animation-delay: var(--motion-clock, 0s)` and call `useMotionClock(ref, active)`
+(`src/renderer/hooks/ui/useMotionClock.ts`). A shared timer seeks the paused
+animation five times a second and nothing runs in between.
+
+Measured on the header wand alone at 120 Hz (renderer plus GPU process, share of
+one core): 8.7% with `ease-in-out`, 5.2% with `steps()`, 2.5% with the clock.
 
 ### When the Repaint Is Unavoidable, Confine It
 

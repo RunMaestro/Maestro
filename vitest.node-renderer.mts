@@ -227,6 +227,7 @@ export const rendererJsdomTs: string[] = [
 	'src/__tests__/renderer/utils/mermaidCorpus.test.ts',
 	'src/__tests__/renderer/utils/messageScrollNavigation.test.ts',
 	'src/__tests__/renderer/utils/modChord.test.ts',
+	'src/__tests__/renderer/utils/motionClock.test.ts',
 	'src/__tests__/renderer/utils/osFileDrop.test.ts',
 	'src/__tests__/renderer/utils/safeLocalStorage.test.ts',
 	'src/__tests__/renderer/utils/search.test.ts',

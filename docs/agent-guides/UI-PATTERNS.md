@@ -2822,6 +2822,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 #### UI components and widgets
 
+- **A slow decorative loop that must not keep the GPU awake:** `useMotionClock(ref, active)` in `src/renderer/hooks/ui/useMotionClock.ts`, over `followMotionClock()` in `src/renderer/utils/motionClock.ts`
 - **A painting on an empty state:** `art` on `<EmptyStatePlaceholder>`, `<EmptyStateArt>` in `src/renderer/components/ui/EmptyStatePlaceholder.tsx`; `PATRON_ART` in `src/renderer/constants/patronArt.ts`
 - **The gold ornate frame at any size:** `<GiltFrame>`, `<GiltFrameBorder>` in `src/renderer/components/ui/GiltFrame.tsx`; on a modal, `<Modal frame>`; on a canvas, `paintGiltFrame()`, `giltFrameLayout()` in `src/renderer/utils/giltFrameCanvas.ts`
 - **A modal hung in the gilt frame under the velvet bar (a theatre surface):** `<TheatreModal>`, `<TheatreModalBar>` in `src/renderer/components/ui/TheatreModal.tsx`; `theatreModalDefaultSize()` in `src/renderer/components/ui/theatreModalSize.ts`
