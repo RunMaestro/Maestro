@@ -138,7 +138,7 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 	const cli = agentId ? getAgentDisplayName(agentId) : 'The CLI';
 	/** Says who decides a setting that is left at its default. */
 	const defaultNote = (name: string | undefined) =>
-		name ? `${name}, set by ${cli}` : `${cli} picks it from its own settings`;
+		name ? `${name}, the last default seen from ${cli}` : `${cli} picks it from its own settings`;
 	const [expanded, setExpanded] = useState<string | null>(initialSection);
 	const [modelFilter, setModelFilter] = useState('');
 	const sectionRefs = useRef<Record<string, HTMLDivElement | null>>({});

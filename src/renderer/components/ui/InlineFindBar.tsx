@@ -127,7 +127,7 @@ export function InlineFindBar({
 	return (
 		<div ref={containerRef} className={containerClassName} style={containerStyle}>
 			<div className="relative">
-				<div className="flex items-center gap-2">
+				<div className="flex items-center gap-2" data-inline-find>
 					{leadingControls}
 					{onClose ? (
 						<div className="relative flex-1">
@@ -164,6 +164,7 @@ export function InlineFindBar({
 								className="p-1.5 rounded hover:bg-white/10 transition-colors disabled:opacity-30"
 								style={{ color: theme.colors.textDim }}
 								title="Previous match (Shift+Enter)"
+								aria-label="Previous match"
 							>
 								<ChevronUp className="w-4 h-4" />
 							</button>
@@ -173,6 +174,7 @@ export function InlineFindBar({
 								className="p-1.5 rounded hover:bg-white/10 transition-colors disabled:opacity-30"
 								style={{ color: theme.colors.textDim }}
 								title="Next match (Enter)"
+								aria-label="Next match"
 							>
 								<ChevronDown className="w-4 h-4" />
 							</button>

@@ -7587,3 +7587,54 @@ html[data-studio] [data-testid='toast-stack'] span:is(.rounded, .rounded-full).p
 html[data-studio][data-phone='true'] [data-studio-queued-actions] > button {
 	min-width: 44px;
 }
+
+/* The find bar's mode is a label, not a link. On a phone its short mark stays
+   and every control is finger sized, so the words keep their room. */
+html[data-studio] [data-inline-find] > button[title^='Switch to'] > span:last-child {
+	color: var(--text-main);
+}
+
+html[data-studio][data-phone='true'] {
+	& [data-inline-find] {
+		gap: 2px;
+
+		& :is(input, button) {
+			min-height: 44px;
+		}
+
+		& > button,
+		& [aria-label='Close search (Esc)'] {
+			min-width: 44px;
+			justify-content: center;
+		}
+
+		& > button[title^='Switch to'] {
+			margin-left: 6px;
+			padding-inline: 6px;
+
+			& > span:last-child {
+				display: none;
+			}
+		}
+
+		& > button > svg {
+			margin-inline: auto;
+		}
+	}
+
+	& [data-scroll-to-bottom] {
+		min-width: 44px;
+		min-height: 44px;
+		justify-content: center;
+	}
+
+	/* The picker shows its folders whole above "Choose folder". */
+	& :has(> [data-studio-choose-folder]) {
+		max-height: min(24rem, 55dvh);
+	}
+
+	& [data-studio-first-run] label {
+		padding-block: 14px 10px;
+		padding-left: 16px;
+	}
+}

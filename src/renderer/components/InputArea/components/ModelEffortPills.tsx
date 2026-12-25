@@ -267,7 +267,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 		: currentModel || 'default';
 	// What the "Default" row stands for, and who decides it when Maestro cannot know.
 	const inheritedNote = (name: string | undefined, what: string) =>
-		name ? `${name}, set by ${cliName}` : `${cliName} picks the ${what}`;
+		name ? `${name}, the last default seen from ${cliName}` : `${cliName} picks the ${what}`;
 	// Keep short version or variant suffixes intact at split-screen widths.
 	const suffixLength =
 		studio && modelLabel.length > 15

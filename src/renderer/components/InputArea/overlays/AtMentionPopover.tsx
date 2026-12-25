@@ -235,7 +235,9 @@ export const AtMentionPopover = memo(function AtMentionPopover({
 										{getAgentIcon(item.toolType ?? '')}
 									</span>
 								)}
-								<span className="flex-1 truncate font-medium">{item.displayText}</span>
+								<span className="flex-1 truncate font-medium" title={item.displayText}>
+									{item.displayText}
+								</span>
 								{!isGroup && item.targetSessionId && (
 									<MentionAgentModePill theme={theme} sessionId={item.targetSessionId} />
 								)}
@@ -287,7 +289,9 @@ export const AtMentionPopover = memo(function AtMentionPopover({
 										color: item.kind === 'directory' ? theme.colors.warning : theme.colors.textDim,
 									}}
 								/>
-								<span className="flex-1 truncate">{item.fullPath}</span>
+								<span className="flex-1 truncate" title={item.fullPath}>
+									{item.fullPath}
+								</span>
 								{item.source === 'autorun' && (
 									<span
 										className="text-3xs px-1 py-0.5 rounded flex-shrink-0"
