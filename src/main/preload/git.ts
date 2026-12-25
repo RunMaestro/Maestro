@@ -286,7 +286,7 @@ export function createGitApi() {
 			{ stdout: string; stderr: string }
 		>('show'),
 		showFile: invoke<
-			[cwd: string, ref: string, filePath: string],
+			[cwd: string, ref: string, filePath: string, sshRemoteId?: string],
 			{ content?: string; error?: string }
 		>('showFile'),
 

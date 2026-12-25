@@ -102,7 +102,7 @@ When a turn ends, a card under the reply lists the files this thread edited that
 - **All changes**, **This thread**, **Last turn** and **Staged** choose which files are shown. The buttons at the top act on the files shown.
 - The file count opens a list of files. At full width the list stays beside the diff. Choose a file to jump to it, and mark it **Viewed** to fold it. A file that changes again is no longer marked.
 - **Stage** becomes **Unstage** once a file is fully staged. A file with later edits says **partly staged**.
-- **Show hidden lines** opens the unchanged code between two changes, for files on this computer.
+- **Show hidden lines** opens the unchanged code between two changes.
 - The **...** on a file or beside **Commit...** holds the rest: open the file, or revert.
 - Choose a line number to write a comment. Comments belong to the thread you wrote them in. The button names where they go: this thread, another tab, or a new one.
 
