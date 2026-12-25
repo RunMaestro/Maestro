@@ -221,6 +221,34 @@ describe('interruptTurn: one tab', () => {
 		expect(agent().state).toBe('busy');
 	});
 
+	it('closes the stopped turn above a queued message the host has already started', async () => {
+		seedAgent();
+		processApi.interrupt.mockImplementationOnce(async () => {
+			useSessionStore.setState((s) => ({
+				sessions: s.sessions.map((session) => ({
+					...session,
+					aiTabs: session.aiTabs.map((t) =>
+						t.id === 'tab-b'
+							? {
+									...t,
+									logs: [
+										...t.logs,
+										{ id: 'l4', timestamp: 4, source: 'user' as const, text: 'next' },
+									],
+								}
+							: t
+					),
+				})),
+			}));
+			return true;
+		});
+
+		await interruptTurn('agent-1', { tabId: 'tab-b' });
+
+		expect(tab('tab-b').logs.map((l) => l.text)).toEqual(['go', 'Canceled by user', 'next']);
+		expect(tab('tab-b').state).toBe('busy');
+	});
+
 	it('idles the agent when the stopped tab was its only turn', async () => {
 		seedAgent({
 			aiTabs: [

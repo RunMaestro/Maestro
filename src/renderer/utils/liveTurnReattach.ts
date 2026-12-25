@@ -20,6 +20,7 @@
  */
 
 import type { Session, SessionState, AITab } from '../types';
+import { settleOpenToolCalls } from '../../shared/types';
 import { parseSessionId } from './sessionIdParser';
 
 /**
@@ -158,5 +159,29 @@ export function applyLiveAiTurns(
 		};
 	});
 
+	return changed ? next : sessions;
+}
+
+/**
+ * Close the tool rows a turn left open on tabs nothing runs on any more: the app quit or crashed
+ * mid-call, so no exit was ever heard. `turns` is main's whole process table; a tab in it, or
+ * drawn busy for another reason (a hosted turn), keeps its open rows.
+ */
+export function settleEndedToolCalls(sessions: Session[], turns: LiveAiTurn[]): Session[] {
+	const live = new Set(turns.map((turn) => turn.tabId));
+	let changed = false;
+	const next = sessions.map((session) => {
+		let touched = false;
+		const aiTabs = session.aiTabs.map((tab) => {
+			if (tab.state === 'busy' || live.has(tab.id)) return tab;
+			const logs = settleOpenToolCalls(tab.logs);
+			if (logs === tab.logs) return tab;
+			touched = true;
+			return { ...tab, logs };
+		});
+		if (!touched) return session;
+		changed = true;
+		return { ...session, aiTabs };
+	});
 	return changed ? next : sessions;
 }
