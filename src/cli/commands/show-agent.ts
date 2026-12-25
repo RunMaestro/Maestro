@@ -31,7 +31,6 @@ import {
 import { gatewayEnvVarsFor } from '../../shared/local-models/gateway';
 import { formatAgentDetail, formatError, formatWarning } from '../output/formatter';
 import { parseAutoDriveSettings } from '../../shared/autoDrive';
-import { getClaudeTokenMode } from '../../shared/claudeTokenMode';
 import { resolveCodexTransport } from '../../shared/codexTransport';
 import {
 	formatRunOnSpec,
@@ -198,14 +197,6 @@ function showLocalAgent(
 				: localHistory;
 		const codexAccess = readAgentCodexAccess(agent);
 
-		// Resolve the Claude token source to the friendly tri-state (api | tui via
-		// 'interactive' | dynamic) the Edit Agent modal shows. SSH enablement flips
-		// the default for an unconfigured agent, so pass it through.
-		const tokenSource = getClaudeTokenMode(
-			{ enableMaestroP: agent.enableMaestroP, maestroPMode: agent.maestroPMode },
-			{ sshEnabled: agent.sessionSshRemoteConfig?.enabled === true }
-		);
-
 		// Where the agent's model runs (the Models tab's model source picker). An agent
 		// with no stored target runs on its provider's model, which is a value, not
 		// an unset field. A stored target that cannot be read is reported as it is
@@ -340,8 +331,7 @@ function showLocalAgent(
 			customModel: agent.customModel ?? null,
 			customEffort: agent.customEffort ?? null,
 			customContextWindow: agent.customContextWindow ?? null,
-			// Claude token source: friendly tri-state plus the raw stored pair.
-			tokenSource: agent.toolType === 'claude-code' ? tokenSource : null,
+			// The raw stored pair behind `tokenSource`, which `readAgentSessionSettings()` resolves.
 			enableMaestroP: agent.enableMaestroP ?? null,
 			maestroPMode: agent.maestroPMode ?? null,
 			maestroPPath: agent.maestroPPath ?? null,

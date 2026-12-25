@@ -71,7 +71,7 @@ export const EmptyState = memo(function EmptyState({
 					type="button"
 					onClick={action.onClick}
 					className="px-4 py-2 rounded text-sm"
-					style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+					style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
 					data-testid="usage-dashboard-empty-action"
 				>
 					{action.label}

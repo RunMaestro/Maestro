@@ -203,6 +203,15 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'stats-project-tokens': [
 		'maestro-cli stats-project-tokens --provider claude-code --project /srv/app --json',
 	],
+	'modal open': [
+		'maestro-cli modal open --title "Test results" --markdown-file ./report.md',
+		'maestro-cli modal open --title "Deploy?" --markdown "All checks passed." --action "go:Deploy:primary" --wait --json',
+	],
+	'modal update': ['maestro-cli modal update <id> --markdown "Step 2 of 3"'],
+	'modal close': ['maestro-cli modal close <id>'],
+	'modal list': ['maestro-cli modal list --json'],
+	'modal result': ['maestro-cli modal result <id> --wait --timeout 300 --json'],
+	'modal inspect': ['maestro-cli modal inspect <id> --output ./modal.png'],
 	'group-chat steer': ['maestro-cli group-chat steer <chat> "Focus on the failing test"'],
 	'group-chat edit': [
 		'maestro-cli group-chat edit <chat> --item <queued-id> "Also cover the Windows path"',
@@ -224,6 +233,10 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli group-chat workflow <chat> --json',
 		'maestro-cli group-chat workflow <chat> --approve',
 		'maestro-cli group-chat workflow <chat> --cancel',
+	],
+	'group-chat stage': [
+		'maestro-cli group-chat stage <chat> --json',
+		'maestro-cli group-chat stage <chat> 2 --name "Review" --agent Reviewer --mode serial',
 	],
 	'group-chat archive': [
 		'maestro-cli group-chat archive <chat>',
