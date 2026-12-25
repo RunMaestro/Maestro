@@ -668,15 +668,28 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 	}, [cursorKey]);
 
 	const renderGutter = useCallback<RenderGutter>(
-		({ inHoverState, renderDefault }) =>
-			inHoverState ? (
-				<span className="inline-flex justify-end w-full" title="Comment on this line">
-					<MessageSquarePlus className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
+		({ change, side, inHoverState, renderDefault }) => {
+			if (!inHoverState) return renderDefault();
+			const icon = (
+				<MessageSquarePlus className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
+			);
+			if (!studio) {
+				return (
+					<span className="inline-flex justify-end w-full" title="Comment on this line">
+						{icon}
+					</span>
+				);
+			}
+			// One button per line, beside its number: the old side of a removed line.
+			if (side !== (change.type === 'delete' ? 'old' : 'new')) return renderDefault();
+			return (
+				<span data-studio-diff-comment title="Comment on this line">
+					{icon}
+					{renderDefault()}
 				</span>
-			) : (
-				renderDefault()
-			),
-		[theme.colors.accent]
+			);
+		},
+		[theme.colors.accent, studio]
 	);
 
 	// Lines the selection or the open comment box covers, highlighted.

@@ -18,7 +18,11 @@ export function StudioFailureDetails({
 	lastCommand,
 	report,
 }: StudioFailureDetailsProps) {
-	const output = agentErrorOutput(error);
+	// The dialog's title already says that it stopped.
+	const cause = agentErrorCause(error).replace(/^.+? stopped: /, '');
+	const printed = agentErrorOutput(error);
+	// Output that is only the cause again adds nothing under it.
+	const output = printed === cause ? '' : printed;
 	const { command, exitCode } = error.raw ?? {};
 	const facts: Array<[label: string, value: string, code?: boolean]> = [
 		['Time', new Date(error.timestamp).toLocaleString()],
@@ -30,8 +34,7 @@ export function StudioFailureDetails({
 	return (
 		<div data-studio-failure style={{ color: theme.colors.textMain }}>
 			<div data-studio-failure-cause>
-				{/* The dialog's title already says that it stopped. */}
-				<p className="select-text">{agentErrorCause(error).replace(/^.+? stopped: /, '')}</p>
+				<p className="select-text">{cause}</p>
 				<CopyIconButton
 					value={report}
 					theme={theme}
@@ -61,6 +64,8 @@ export function StudioFailureDetails({
 					</pre>
 				</>
 			) : (
+				!printed &&
+				exitCode !== undefined &&
 				!error.failureScreen && (
 					<p style={{ color: theme.colors.textDim }}>It printed nothing before it stopped.</p>
 				)

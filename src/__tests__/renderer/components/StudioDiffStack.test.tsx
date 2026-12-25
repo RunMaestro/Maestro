@@ -100,11 +100,12 @@ describe('Studio diff actions', () => {
 	});
 
 	it.each([
-		['Revert src/a.ts', ['src/a.ts']],
-		['Revert all', ['src/a.ts', 'src/b.ts']],
-	])('confirms %s with exact paths before reverting', async (label, paths) => {
+		['More for src/a.ts', 'Revert changes...', ['src/a.ts']],
+		['More for these changes', 'Revert all...', ['src/a.ts', 'src/b.ts']],
+	])('confirms a revert from %s with exact paths', async (menu, label, paths) => {
 		render(<StudioDiffStack {...props} onRefresh={vi.fn().mockResolvedValue(undefined)} />);
-		fireEvent.click(screen.getByRole('button', { name: label as string }));
+		fireEvent.click(screen.getByRole('button', { name: menu as string }));
+		fireEvent.click(screen.getByRole('menuitem', { name: label as string }));
 		expect(gitService.revert).not.toHaveBeenCalled();
 		const dialog = screen.getByRole('dialog', { name: 'Revert changes?' });
 		for (const file of paths) expect(within(dialog).getByText(file)).toBeInTheDocument();
@@ -162,6 +163,20 @@ describe('Studio diff actions', () => {
 		);
 	});
 
+	it('checks only the files this thread changed', () => {
+		render(
+			<StudioDiffStack
+				{...props}
+				threadPaths={new Set(['src/a.ts'])}
+				onRefresh={vi.fn().mockResolvedValue(undefined)}
+			/>
+		);
+		fireEvent.click(screen.getByRole('button', { name: 'Commit...' }));
+		const dialog = screen.getByRole('dialog', { name: 'Commit' });
+		expect(within(dialog).getByLabelText('src/a.ts')).toBeChecked();
+		expect(within(dialog).getByLabelText('src/b.ts')).not.toBeChecked();
+	});
+
 	it('limits the bulk actions to the changes on screen', async () => {
 		render(
 			<StudioDiffStack
@@ -182,13 +197,7 @@ describe('Studio diff actions', () => {
 		vi.mocked(gitService.stage).mockReturnValue(promise);
 		render(<StudioDiffStack {...props} onRefresh={vi.fn().mockResolvedValue(undefined)} />);
 		fireEvent.click(screen.getByRole('button', { name: 'Stage all' }));
-		for (const name of [
-			'Stage all',
-			'Revert all',
-			'Commit...',
-			'Stage src/a.ts',
-			'Revert src/b.ts',
-		]) {
+		for (const name of ['Stage all', 'Commit...', 'Stage src/a.ts']) {
 			expect(screen.getByRole('button', { name })).toBeDisabled();
 		}
 		await act(async () => {
@@ -220,7 +229,9 @@ describe('Studio diff actions', () => {
 	it('keeps historical or synthetic diff stacks read-only', () => {
 		render(<StudioDiffStack {...props} />);
 		expect(screen.queryByRole('button', { name: 'Stage all' })).not.toBeInTheDocument();
-		expect(screen.queryByRole('button', { name: 'Revert all' })).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole('button', { name: 'More for these changes' })
+		).not.toBeInTheDocument();
 		expect(screen.queryByRole('button', { name: 'Commit...' })).not.toBeInTheDocument();
 	});
 	it.each([false, true])('only exposes working-tree buttons when Studio is %s', (studio) => {
@@ -238,11 +249,13 @@ describe('Studio diff actions', () => {
 		);
 		if (studio) {
 			expect(screen.getByRole('button', { name: 'Stage all' })).toBeInTheDocument();
-			expect(screen.getByRole('button', { name: 'Revert all' })).toBeInTheDocument();
+			expect(screen.getByRole('button', { name: 'More for these changes' })).toBeInTheDocument();
 			expect(screen.getByRole('button', { name: 'Commit...' })).toBeInTheDocument();
 		} else {
 			expect(screen.queryByRole('button', { name: 'Stage all' })).not.toBeInTheDocument();
-			expect(screen.queryByRole('button', { name: 'Revert all' })).not.toBeInTheDocument();
+			expect(
+				screen.queryByRole('button', { name: 'More for these changes' })
+			).not.toBeInTheDocument();
 			expect(screen.queryByRole('button', { name: 'Commit...' })).not.toBeInTheDocument();
 		}
 	});

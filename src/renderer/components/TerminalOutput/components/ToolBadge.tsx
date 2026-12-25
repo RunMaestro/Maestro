@@ -68,6 +68,7 @@ export const ToolBadge = React.memo(
 		ansiConverter,
 		onFileClick,
 		sshRemoteId,
+		awaitsApproval = false,
 	}: {
 		log: LogEntry;
 		theme: Theme;
@@ -75,6 +76,8 @@ export const ToolBadge = React.memo(
 		onFileClick?: (path: string) => void;
 		/** The remote the agent's files are on, when it works over SSH. */
 		sshRemoteId?: string;
+		/** Held until the person allows it: nothing has run yet. */
+		awaitsApproval?: boolean;
 	}) => {
 		const studio = useSettingsStore(selectStudioEnabled);
 		const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
@@ -110,6 +113,10 @@ export const ToolBadge = React.memo(
 			const desc = row!;
 			// Beside what ran: why it failed, else what the agent said it is for.
 			const note = isFailed ? desc.errorSummary : desc.purpose;
+			// What waits for approval is shown whole: the first line cut short says too little.
+			const heldCommand = (toolInput as { command?: unknown } | undefined)?.command;
+			const target =
+				awaitsApproval && typeof heldCommand === 'string' ? heldCommand.trim() : desc.target;
 			return (
 				<div
 					className="w-full min-w-0"
@@ -117,6 +124,7 @@ export const ToolBadge = React.memo(
 					data-tool-archetype={desc.archetype}
 					data-expanded={expanded || undefined}
 					data-tool-status={toolStatus}
+					data-awaits-approval={awaitsApproval || undefined}
 				>
 					{hasDetails ? (
 						<button
@@ -129,31 +137,33 @@ export const ToolBadge = React.memo(
 						>
 							<ToolArchetypeIcon archetype={desc.archetype} isFailed={isFailed} theme={theme} />
 							<span
-								className={`shrink-0 text-xs-plus font-medium ${isRunning ? 'studio-shimmer' : ''}`}
+								className={`shrink-0 text-xs-plus font-medium ${isRunning && !awaitsApproval ? 'studio-shimmer' : ''}`}
 								data-studio-tool-verb
 								style={isFailed ? { color: theme.colors.error } : undefined}
 							>
-								{wasStopped
-									? 'Stopped'
-									: desc.archetype !== 'bash'
-										? desc.verb
-										: isFailed
-											? expanded
-												? 'Command failed'
-												: 'Failed'
-											: expanded
-												? isRunning
-													? 'Running command'
-													: 'Command output'
-												: desc.verb}
+								{awaitsApproval
+									? 'Waiting for approval'
+									: wasStopped
+										? 'Stopped'
+										: desc.archetype !== 'bash'
+											? desc.verb
+											: isFailed
+												? expanded
+													? 'Command failed'
+													: 'Failed'
+												: expanded
+													? isRunning
+														? 'Running command'
+														: 'Command output'
+													: desc.verb}
 							</span>
 							{desc.target && !(expanded && desc.archetype === 'bash') && (
 								<span
 									className={`${!expanded && note ? 'shrink' : 'flex-1'} min-w-0 truncate text-xs font-mono`}
 									data-studio-tool-preview
-									title={desc.target}
+									title={target}
 								>
-									<bdi dir="ltr">{desc.target}</bdi>
+									<bdi dir="ltr">{target}</bdi>
 								</span>
 							)}
 							{!expanded && note && (

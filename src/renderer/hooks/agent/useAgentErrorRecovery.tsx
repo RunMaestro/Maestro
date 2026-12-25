@@ -40,6 +40,7 @@ import {
 	missingRuntimeLabel,
 } from '../../../shared/agentInstall';
 import { getPlatform } from '../../utils/platformUtils';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import type { AgentError, ToolType } from '../../types';
 import type { RecoveryAction } from '../../components/AgentErrorModal';
 
@@ -260,6 +261,11 @@ function getRecoveryActionsForError(
 	return actions;
 }
 
+const STUDIO_LABELS: Partial<Record<string, string>> = {
+	'restart-agent': 'Try Again',
+	'new-session': 'Start Fresh',
+};
+
 /**
  * Hook for generating recovery actions for agent errors
  */
@@ -267,12 +273,16 @@ export function useAgentErrorRecovery(
 	options: UseAgentErrorRecoveryOptions
 ): UseAgentErrorRecoveryResult {
 	const { error, agentId, onClearError } = options;
+	const studio = useSettingsStore(selectStudioEnabled);
 
 	// Generate recovery actions for the current error
 	const recoveryActions = useMemo(() => {
 		if (!error) return [];
-		return getRecoveryActionsForError(error, agentId, options);
+		const actions = getRecoveryActionsForError(error, agentId, options);
+		// Studio's words: the failure is a thread's, and these say what to do next.
+		return studio ? actions.map((a) => ({ ...a, label: STUDIO_LABELS[a.id] ?? a.label })) : actions;
 	}, [
+		studio,
 		error,
 		agentId,
 		options.onAuthenticate,

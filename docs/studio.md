@@ -41,7 +41,7 @@ The notification bell beside Send is hidden in Studio; notification settings sta
 
 In windows under 1200px wide the Left Bar narrows without changing your saved width. Under 768px it folds to a compact rail, and it opens again when you widen the window. On the rail, threads come first, then agents below a divider. Smaller, indented badges show each thread's worktrees.
 
-On desktop, **New thread**, **New agent** and **Search** stay above the scrolling list. In short or narrow windows, use **+** for a new agent and the magnifying glass to search. The **New thread** picker marks managed worktrees with a branch icon.
+On desktop, **New thread** and **Search** stay above the scrolling list. In short or narrow windows, the magnifying glass searches. **New agent…** is the last row of the **New thread** picker, and the **+** beside **Agents** does the same. A new thread nobody has typed in, named, pinned or added a file to is left out of the list once you leave it, and the next **New thread** in that folder opens it again. The **New thread** picker marks managed worktrees with a branch icon.
 
 A dot on the **hidden** tab count means there are unread messages outside the visible strip. The count says how many are unread; open the menu to see which ones. When you reach the last tab, the count moves beside search to point back to the earlier tabs.
 
@@ -49,7 +49,7 @@ Creating a worktree from a thread keeps the conversation in **Threads**. Expand 
 
 With the Left Bar focused, the arrow keys stop on each project's header and its **+** as well as on every thread. Left on a thread collapses its project, and Right or Left on the header opens or closes it. Press the menu key or Shift+F10 on a row to open its menu, then use the arrow keys and Enter. Right opens a second level such as **Git** or **More**, and Left or Escape steps back.
 
-When an agent needs permission or has a question, its row shows an amber dot and the request appears at the end of its thread in the Maestro app: the exact command or change, the project folder, and a warning when the action can be hard to undo or reaches outside the project. **Allow once** covers that one request. **Deny** can carry a note on what to do instead when the agent runs on Claude Code. A request you don't answer counts as Deny at the time it shows. Press Shift+Tab in the message box to reach the request, and Escape to go back.
+When an agent needs permission or has a question, its row shows an amber dot and the request appears above the message box of its thread in the Maestro app: the exact command or change, the project folder, and a warning when the action can be hard to undo or reaches outside the project. **Allow once** covers that one request. **Deny** can carry a note on what to do instead when the agent runs on Claude Code. A request you don't answer counts as Deny at the time it shows. Press Shift+Tab in the message box to reach the request, and Escape to go back.
 
 When that thread isn't open, a notification and an amber **needs you** link above the message box take you to it. A request that no open thread can show, such as one from an Auto Run task, opens in a dialog. A browser or phone can't answer requests and tells you to answer in the Maestro app.
 
@@ -57,11 +57,11 @@ When a turn fails, the bar above the thread says why and offers the fix: **Try A
 
 An archived thread you open says **Archived** in the header, with **Restore** beside it on desktop. Sending it a message also restores it. A thread that still has worktrees can't be archived until you remove them.
 
-The **running elsewhere** count above the message box lists work in other tabs and agents. Threads that wait for you are named before it and are not counted as running. Open it to switch to a turn, or press Escape to return to the composer controls. The red Stop button beside the message box stops only the current turn. **Jobs** counts background jobs and workers separately.
+The **running elsewhere** count above the message box lists work in other tabs and agents. Threads that wait for you are named before it and are not counted as running. Open it to switch to a turn, or press Escape to return to the composer controls. The red Stop button beside the message box stops only the current turn and puts the messages queued behind it on hold. **Resume** above them lets them run, and **Stop and send** on one of them stops the turn and sends that message next. **Jobs** counts background jobs and workers separately.
 
 When you type during a turn, **Queue** appears beside **Stop**. Use it to leave a message for the next turn or, if you enabled the Send Button Menu, to choose how to send it. On a touch screen, a tap on **Queue** always queues; long-press it for the menu.
 
-On a phone, tap **Write a message** or swipe up to open the composer. Fold it away to read the reply. The bar shows your unsent draft, or **Queue a message** while the agent is working.
+On a phone, tap **Write a message** or swipe up to open the composer. Fold it away to read the reply. The bar shows your unsent draft, or **Queue a message** while the agent is working. Folded, it still attaches an image, names the access and model (tap to change either), and sends a waiting draft.
 
 Expand **Thought** to read consecutive thoughts together. When tool calls are visible, tap a command or thought to inspect that step. The **Jobs** count in the desktop header and the number on **Studio tools** on a phone show running jobs and workers. Open **Background Jobs** to see their output. If a job can’t be stopped separately, **Stop entire turn** ends the turn that started it.
 
@@ -83,6 +83,10 @@ The first time you open Studio with nothing in it, choose what the first thread 
 
 A new thread works in the project's current checkout, together with every other thread there. To keep it apart, open **Current checkout** under the greeting, name a branch, and choose **Use a new worktree**. The thread gets its own copy of the files on that branch and stays listed under the same project. This is only possible before the first message.
 
+## Notices
+
+Notifications stand in their own strip above the footer of the Left Bar, so they cover nothing. Archiving a thread offers **Undo** there. When the Left Bar is folded away or a dialog is open, they appear over the window as before. What you do in the review is confirmed beside the changes.
+
 ## Finding a thread or a message
 
 `Ctrl+K` (`Cmd+K`) opens on the threads you worked in last, then the actions used most, then everything else. Type part of a name to put matching threads first. Actions that close, clear or delete something have no number key.
@@ -98,11 +102,13 @@ When a turn ends, a card under the reply lists the files this thread edited that
 - **All changes**, **This thread**, **Last turn** and **Staged** choose which files are shown. The buttons at the top act on the files shown.
 - The file count opens a list of files. At full width the list stays beside the diff. Choose a file to jump to it, and mark it **Viewed** to fold it. A file that changes again is no longer marked.
 - **Stage** becomes **Unstage** once a file is fully staged. A file with later edits says **partly staged**.
+- **Show hidden lines** opens the unchanged code between two changes, for files on this computer.
+- The **...** on a file or beside **Commit...** holds the rest: open the file, or revert.
 - Choose a line number to write a comment. Comments belong to the thread you wrote them in. The button names where they go: this thread, another tab, or a new one.
 
-**Commit...** shows the branch and every changed file with a checkbox. Staged files are checked if you staged any; otherwise all of them are. Each checked file is committed as it is on disk, and anything else you staged stays staged. The dialog says so if review comments are still unsent.
+**Commit...** shows the branch and every changed file with a checkbox. Staged files are checked if you staged any; otherwise the files this thread changed are. Everything else in the folder is listed apart and left unchecked. Each checked file is committed as it is on disk, and anything else you staged stays staged. The dialog says so if review comments are still unsent.
 
-With nothing left to commit, the pane offers **Push** and **Create pull request**.
+With nothing left to commit, the pane offers **Push** with the number of commits, and **Create pull request**. On the default branch it offers **Switch branch...** instead, because a pull request needs a branch of its own.
 
 **Revert** always shows a confirmation naming the selected files. Reverting discards both staged and working-tree changes and deletes selected new files, including staged additions. Files outside the selection and ignored files are left alone. Controls are disabled while an action runs. Local and SSH agents use the same operations.
 

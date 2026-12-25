@@ -2,8 +2,8 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode, type RefObj
 import { createPortal } from 'react-dom';
 import type React from 'react';
 import { Check, Gauge, RefreshCw, Search, Sparkles } from 'lucide-react';
-import type { Theme } from '../../../types';
-import { ShortcutHint, shortcutSuffix } from '../../ui/ShortcutHint';
+import type { Theme, ThinkingMode } from '../../../types';
+import { ShortcutHint, ShortcutKeys, shortcutSuffix } from '../../ui/ShortcutHint';
 import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
 import {
 	DaybreakModelMark,
@@ -140,7 +140,17 @@ interface ModelEffortPillsProps {
 	effortMenuOpen: boolean;
 	setEffortMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
 	effortMenuRef: React.RefObject<HTMLDivElement>;
+	/** Studio: whether reasoning shows in the thread, chosen in the effort menu. */
+	thinkingMode?: ThinkingMode;
+	onThinkingModeChange?: (mode: ThinkingMode) => void;
+	thinkingKeys?: string[];
 }
+
+const THINKING_CHOICES: { mode: ThinkingMode; label: string }[] = [
+	{ mode: 'off', label: 'Hidden' },
+	{ mode: 'on', label: 'While it works' },
+	{ mode: 'sticky', label: 'Always' },
+];
 
 export const ModelEffortPills = memo(function ModelEffortPills({
 	isVisible,
@@ -171,6 +181,9 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	effortMenuOpen,
 	setEffortMenuOpen,
 	effortMenuRef,
+	thinkingMode,
+	onThinkingModeChange,
+	thinkingKeys,
 }: ModelEffortPillsProps) {
 	const [typedModel, setTypedModel] = useState('');
 	const daybreakSwitch = useDaybreakSwitch(daybreak, currentModel ?? '', onDaybreakChange);
@@ -250,6 +263,8 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 		return null;
 	}
 
+	const hasEfforts = !!onEffortChange && availableEfforts.some((e) => e !== '');
+	const showsThinking = thinkingMode !== undefined && !!onThinkingModeChange;
 	const clearOf = studio ? COMPOSER_CARD : undefined;
 	const cliName = provider ? getAgentDisplayName(provider) : 'the CLI';
 	const inheritedModel = lastReportedModel || cliDefaultModel;
@@ -267,7 +282,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 		: currentModel || 'default';
 	// What the "Default" row stands for, and who decides it when Maestro cannot know.
 	const inheritedNote = (name: string | undefined, what: string) =>
-		name ? `${name}, set by ${cliName}` : `${cliName} picks the ${what}`;
+		name ? `${name}, the last default seen from ${cliName}` : `${cliName} picks the ${what}`;
 	// Keep short version or variant suffixes intact at split-screen widths.
 	const suffixLength =
 		studio && modelLabel.length > 15
@@ -529,7 +544,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 						)}
 					</div>
 				)}
-			{onEffortChange && availableEfforts.some((e) => e !== '') && (
+			{(hasEfforts || showsThinking) && (
 				<div className="relative" ref={effortMenuRef} data-tour="effort-selector">
 					<button
 						ref={effortTriggerRef}
@@ -556,6 +571,8 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 						<span>
 							{!studio ? (
 								currentEffort || 'default'
+							) : !hasEfforts ? (
+								'Thinking'
 							) : displayedEffort ? (
 								<>
 									{studioEffortName(displayedEffort)}
@@ -582,13 +599,13 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							<ShortcutHint
 								theme={theme}
 								keys={shortcutKeys ?? []}
-								label={studio ? 'Effort' : 'Effort:'}
+								label={studio ? (hasEfforts ? 'Effort' : 'Thinking') : 'Effort:'}
 								variant="row"
 							/>
 							<div
 								ref={effortListRef}
 								data-effort-list
-								className="max-h-64 overflow-y-auto scrollbar-thin flex flex-col"
+								className={`${studio ? 'max-h-[26rem]' : 'max-h-64'} overflow-y-auto scrollbar-thin flex flex-col`}
 								onKeyDown={(e) => {
 									const buttons = Array.from(
 										effortListRef.current?.querySelectorAll<HTMLButtonElement>(
@@ -621,48 +638,83 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 									}
 								}}
 							>
-								{availableEfforts.map((effort) => {
-									const isSelected = effort === currentEffort;
-									return (
-										<button
-											key={effort}
-											type="button"
-											role="menuitemradio"
-											aria-checked={isSelected}
-											onClick={() => {
-												onEffortChange(effort);
-												setEffortMenuOpen(false);
-												effortTriggerRef.current?.focus();
-											}}
-											className="w-full flex items-center gap-2 text-left px-3 py-1.5 text-xs whitespace-nowrap hover:bg-[var(--bg-hover-wash)] focus:bg-[var(--bg-hover-wash)] focus:outline-none transition-colors"
-											style={{
-												color: isSelected
-													? studio
-														? theme.colors.accent
-														: theme.colors.warning
-													: theme.colors.textMain,
-												backgroundColor: isSelected
-													? 'var(--studio-active, var(--bg-hover-wash))'
-													: undefined,
-											}}
-										>
-											<span className="w-3.5 shrink-0 flex items-center justify-center">
-												{isSelected && <Check className="w-3 h-3" aria-hidden="true" />}
-											</span>
-											<span className="truncate flex-1">
-												{studio ? studioEffortName(effort) : effort || '(default)'}
-											</span>
-											{studio && !effort && (
-												<span data-studio-default-note>
-													{inheritedNote(
-														cliDefaultEffort && studioEffortName(cliDefaultEffort),
-														'effort'
+								{hasEfforts &&
+									availableEfforts.map((effort) => {
+										const isSelected = effort === currentEffort;
+										return (
+											<button
+												key={effort}
+												type="button"
+												role="menuitemradio"
+												aria-checked={isSelected}
+												onClick={() => {
+													onEffortChange?.(effort);
+													setEffortMenuOpen(false);
+													effortTriggerRef.current?.focus();
+												}}
+												className="w-full flex items-center gap-2 text-left px-3 py-1.5 text-xs whitespace-nowrap hover:bg-[var(--bg-hover-wash)] focus:bg-[var(--bg-hover-wash)] focus:outline-none transition-colors"
+												style={{
+													color: isSelected
+														? studio
+															? theme.colors.accent
+															: theme.colors.warning
+														: theme.colors.textMain,
+													backgroundColor: isSelected
+														? 'var(--studio-active, var(--bg-hover-wash))'
+														: undefined,
+												}}
+											>
+												<span className="w-3.5 shrink-0 flex items-center justify-center">
+													{isSelected && <Check className="w-3 h-3" aria-hidden="true" />}
+												</span>
+												<span className="truncate flex-1">
+													{studio ? studioEffortName(effort) : effort || '(default)'}
+												</span>
+												{studio && !effort && (
+													<span data-studio-default-note>
+														{inheritedNote(
+															cliDefaultEffort && studioEffortName(cliDefaultEffort),
+															'effort'
+														)}
+													</span>
+												)}
+											</button>
+										);
+									})}
+								{showsThinking && (
+									<>
+										<div data-studio-effort-section>
+											<span>Show thinking</span>
+											{thinkingKeys && <ShortcutKeys theme={theme} keys={thinkingKeys} />}
+										</div>
+										{THINKING_CHOICES.map(({ mode, label }) => (
+											<button
+												key={mode}
+												type="button"
+												role="menuitemradio"
+												aria-checked={mode === thinkingMode}
+												onClick={() => {
+													onThinkingModeChange?.(mode);
+													setEffortMenuOpen(false);
+													effortTriggerRef.current?.focus();
+												}}
+												className="w-full flex items-center gap-2 text-left px-3 py-1.5 text-xs whitespace-nowrap hover:bg-[var(--bg-hover-wash)] focus:bg-[var(--bg-hover-wash)] focus:outline-none transition-colors"
+												style={{
+													color: theme.colors.textMain,
+													backgroundColor:
+														mode === thinkingMode ? 'var(--studio-active)' : undefined,
+												}}
+											>
+												<span className="w-3.5 shrink-0 flex items-center justify-center">
+													{mode === thinkingMode && (
+														<Check className="w-3 h-3" aria-hidden="true" />
 													)}
 												</span>
-											)}
-										</button>
-									);
-								})}
+												<span className="truncate flex-1">{label}</span>
+											</button>
+										))}
+									</>
+								)}
 							</div>
 						</AnchoredDropdownPortal>
 					)}

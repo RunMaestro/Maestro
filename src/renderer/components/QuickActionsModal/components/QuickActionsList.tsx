@@ -110,8 +110,11 @@ export function QuickActionsList({
 				const prevBucket = index > 0 ? getAgentBucket(filtered[index - 1]) : null;
 				const startsBucket = showBucketHeaders && bucket !== prevBucket;
 
+				const startsSection = action.section && action.section !== filtered[index - 1]?.section;
+
 				return (
 					<React.Fragment key={action.id}>
+						{startsSection && <div data-studio-palette-section>{action.section}</div>}
 						{startsBucket && bucket === 'live' && (
 							<SectionHeader label="LIVE" color={getStatusColor('busy', theme)} />
 						)}

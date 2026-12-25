@@ -9,9 +9,24 @@ export interface CommitFile {
 	path: string;
 	/** What Git calls it now: "staged", "partly staged", "new", "deleted". */
 	notes: string[];
+	/** This thread's own edits touched it. */
+	own?: boolean;
 }
 
 const files = (count: number) => `${count} ${count === 1 ? 'file' : 'files'}`;
+
+/** The thread's own files first; everything else apart, so it is never committed unseen. */
+function groupFiles(listed: CommitFile[]): { title: string; files: CommitFile[] }[] {
+	const own = listed.filter((file) => file.own);
+	const others = listed.filter((file) => !file.own);
+	return [
+		{ title: 'Changed by this thread', files: own },
+		{
+			title: own.length > 0 ? 'Other changes in this folder' : 'Changes in this folder',
+			files: others,
+		},
+	].filter((group) => group.files.length > 0);
+}
 
 export function StudioCommitModal({
 	theme,
@@ -39,6 +54,7 @@ export function StudioCommitModal({
 	const [selected, setSelected] = useState(initialSelection);
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const chosen = listed.filter((file) => selected.has(file.path)).map((file) => file.path);
+	const groups = groupFiles(listed);
 	const ready = !busy && chosen.length > 0 && Boolean(message.trim());
 	const submit = () => {
 		if (ready) onCommit(message.trim(), chosen);
@@ -69,7 +85,9 @@ export function StudioCommitModal({
 					theme={theme}
 					onCancel={close}
 					onConfirm={submit}
-					confirmLabel={busy ? 'Committing...' : `Commit ${files(chosen.length)}`}
+					confirmLabel={
+						busy ? 'Committing...' : chosen.length > 0 ? `Commit ${files(chosen.length)}` : 'Commit'
+					}
 					confirmDisabled={!ready}
 				/>
 			}
@@ -88,7 +106,7 @@ export function StudioCommitModal({
 					}}
 				/>
 				<div className="flex items-center justify-between">
-					<span id="studio-commit-files">Files</span>
+					<span>Files</span>
 					<button
 						type="button"
 						disabled={busy}
@@ -102,25 +120,32 @@ export function StudioCommitModal({
 						{chosen.length === listed.length ? 'Select none' : 'Select all'}
 					</button>
 				</div>
-				<ul aria-labelledby="studio-commit-files" className="scrollbar-thin">
-					{listed.map((file) => (
-						<li key={file.path}>
-							<label>
-								<input
-									type="checkbox"
-									disabled={busy}
-									checked={selected.has(file.path)}
-									onChange={() => toggle(file.path)}
-									style={{ accentColor: theme.colors.accent }}
-								/>
-								<span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{file.path}</span>
-								{file.notes.length > 0 && (
-									<span style={{ color: theme.colors.textDim }}>{file.notes.join(', ')}</span>
-								)}
-							</label>
-						</li>
+				<div data-studio-commit-files className="scrollbar-thin">
+					{groups.map((group) => (
+						<div key={group.title}>
+							{groups.length > 1 && <p style={{ color: theme.colors.textDim }}>{group.title}</p>}
+							<ul aria-label={group.title}>
+								{group.files.map((file) => (
+									<li key={file.path}>
+										<label>
+											<input
+												type="checkbox"
+												disabled={busy}
+												checked={selected.has(file.path)}
+												onChange={() => toggle(file.path)}
+												style={{ accentColor: theme.colors.accent }}
+											/>
+											<span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{file.path}</span>
+											{file.notes.length > 0 && (
+												<span style={{ color: theme.colors.textDim }}>{file.notes.join(', ')}</span>
+											)}
+										</label>
+									</li>
+								))}
+							</ul>
+						</div>
 					))}
-				</ul>
+				</div>
 				{unsentComments > 0 && (
 					<p style={{ color: theme.colors.warning }}>
 						{unsentComments === 1

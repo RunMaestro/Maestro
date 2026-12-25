@@ -710,6 +710,9 @@ const SessionItemInner = memo(function SessionItemInner({
 						}
 					>
 						<StudioStatusWord status={status} theme={theme} />
+						{recent && recent.at !== null && (
+							<span data-studio-status-age>{studioActivityAge(recent.at)}</span>
+						)}
 					</span>
 				) : (
 					recent &&

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import type { Session, Theme } from '../../types';
 import {
@@ -62,6 +62,7 @@ export function StudioRequest({
 	// Claude reads the text of a refusal. Grok's protocol only carries the choice.
 	const takesNote = session?.toolType === 'claude-code';
 	const note = instead.trim();
+	const risk = isQuestion ? null : requestRisk(request, isChange, session?.cwd);
 
 	const deny = () =>
 		respond(request.requestId, {
@@ -124,7 +125,12 @@ export function StudioRequest({
 			) : (
 				<>
 					<RequestedAction theme={theme} request={request} archetype={archetype} />
-					<RequestRisk theme={theme} request={request} isChange={isChange} cwd={session?.cwd} />
+					{risk && (
+						<p data-studio-request-risk style={{ color: theme.colors.warning }}>
+							<AlertTriangle size={15} aria-hidden="true" />
+							{risk}
+						</p>
+					)}
 					<p data-studio-request-reach>Allow covers this request only. {deadline}</p>
 					<div data-studio-request-actions>
 						{takesNote && (
@@ -144,16 +150,21 @@ export function StudioRequest({
 						</button>
 						<button
 							type="button"
-							data-primary
+							// A risky action is not the one to reach for: both answers weigh the same.
+							data-primary={!risk || undefined}
 							onClick={allow}
 							// A key held down since before the button had focus is not an answer.
 							onKeyDown={(e) => {
 								if (e.repeat) e.preventDefault();
 							}}
-							style={{
-								backgroundColor: theme.colors.accent,
-								color: theme.colors.accentForeground,
-							}}
+							style={
+								risk
+									? { color: theme.colors.textMain }
+									: {
+											backgroundColor: theme.colors.accent,
+											color: theme.colors.accentForeground,
+										}
+							}
 						>
 							Allow once
 						</button>
@@ -209,55 +220,54 @@ function RequestedAction({
 }
 
 /** A plain warning when the shared risk rules rate the action high, or it leaves the project. */
-function RequestRisk({
-	theme,
-	request,
-	isChange,
-	cwd,
-}: {
-	theme: Theme;
-	request: PermissionRequestUI;
-	isChange: boolean;
-	cwd: string | undefined;
-}) {
+function requestRisk(
+	request: PermissionRequestUI,
+	isChange: boolean,
+	cwd: string | undefined
+): string | null {
 	const action = describeAction(request);
 	// The rules read commands; the words inside an edited file say nothing about the edit.
-	const risk = isChange
-		? cwd && isAbsolutePath(action) && !isPathAtOrUnderRoot(action, cwd)
+	if (isChange) {
+		return cwd && isAbsolutePath(action) && !isPathAtOrUnderRoot(action, cwd)
 			? 'This file is outside the project folder.'
-			: null
-		: rateRisk(action) === 'high'
-			? 'High risk. This can be hard to undo or reach other people.'
 			: null;
-	if (!risk) return null;
-	return (
-		<p data-studio-request-risk style={{ color: theme.colors.warning }}>
-			<AlertTriangle size={15} aria-hidden="true" />
-			{risk}
-		</p>
-	);
+	}
+	return rateRisk(action) === 'high'
+		? 'High risk. This can be hard to undo or reach other people.'
+		: null;
+}
+
+/** The requests of one thread's turn, oldest first. */
+function useThreadRequests(sessionId: string, tabId: string | undefined): PermissionRequestUI[] {
+	const queue = usePermissionRequestStore((s) => s.queue);
+	return queue.filter((request) => {
+		const parsed = parseSessionId(request.sessionId);
+		return parsed.baseSessionId === sessionId && parsed.tabId === tabId;
+	});
+}
+
+/** The request the thread waits on here, so its transcript can bring that step into view. */
+export function useThreadRequestId(
+	sessionId: string,
+	tabId: string | undefined
+): string | undefined {
+	return useThreadRequests(sessionId, tabId)[0]?.requestId;
 }
 
 /**
- * The end of a thread while its agent waits for an answer: the request itself. Otherwise
- * `children`, the thread's usual progress line.
+ * The open thread's request, docked above the composer: in reach wherever the transcript is
+ * scrolled, and never over the text a person needs to decide.
  */
-export function StudioRequestSlot({
+export function StudioRequestDock({
 	theme,
 	session,
 	tabId,
-	children,
 }: {
 	theme: Theme;
 	session: Pick<Session, 'id' | 'toolType' | 'cwd'> & { name?: string };
 	tabId: string | undefined;
-	children: ReactNode;
 }) {
-	const queue = usePermissionRequestStore((s) => s.queue);
-	const waiting = queue.filter((request) => {
-		const parsed = parseSessionId(request.sessionId);
-		return parsed.baseSessionId === session.id && parsed.tabId === tabId;
-	});
+	const waiting = useThreadRequests(session.id, tabId);
 	const requestId = waiting[0]?.requestId;
 	const setInline = usePermissionRequestStore((s) => s.setInline);
 	const wantsFocus = usePermissionRequestStore((s) => s.focusRequestId === requestId);
@@ -291,7 +301,7 @@ export function StudioRequestSlot({
 		{ enabled: !!requestId, capture: true }
 	);
 
-	if (!requestId) return <>{children}</>;
+	if (!requestId) return null;
 	return (
 		<section
 			ref={cardRef}

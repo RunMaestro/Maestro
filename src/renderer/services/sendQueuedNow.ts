@@ -15,5 +15,5 @@ export async function stopTurnAndSendQueued(sessionId: string, itemId: string): 
 		?.executionQueue.find((queued) => queued.id === itemId);
 	if (!item || !(await moveQueuedItemSettled(sessionId, itemId, 0))) return;
 	if (!(await flushSessionPersistenceNow())) return;
-	await interruptTurnFromUI(sessionId, item.tabId);
+	await interruptTurnFromUI(sessionId, item.tabId, { sendNext: true });
 }

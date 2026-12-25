@@ -44,6 +44,7 @@ vi.mock('../../../renderer/services/peerMirror', async (importOriginal) => ({
 
 import {
 	interruptTurn,
+	interruptTurnFromUI,
 	isTurnCutByQuit,
 	keepTurnsCutByQuit,
 	registerTurnInterruptDeps,
@@ -260,6 +261,36 @@ describe('interruptTurn: one tab', () => {
 		await interruptTurn('agent-1', { tabId: 'tab-b' });
 
 		expect(agent().state).toBe('idle');
+	});
+
+	it('holds the queue behind a plain Stop in Studio, and not when the stop is there to send', async () => {
+		const queue = (['q1', 'q2'] as const).map((id) => ({
+			id,
+			timestamp: 1,
+			tabId: 'tab-b',
+			type: 'message' as const,
+			text: id,
+		}));
+		const heldAtSignal: boolean[][] = [];
+		processApi.interrupt.mockImplementation(async () => {
+			heldAtSignal.push(agent().executionQueue.map((item) => !!item.paused));
+			return true;
+		});
+		const stop = async (studio: boolean, sendNext: boolean) => {
+			useSettingsStore.setState((s) => ({ encoreFeatures: { ...s.encoreFeatures, studio } }));
+			seedAgent({ executionQueue: queue });
+			await interruptTurnFromUI('agent-1', 'tab-b', { sendNext });
+		};
+
+		await stop(true, false);
+		await stop(true, true);
+		await stop(false, false);
+
+		expect(heldAtSignal).toEqual([
+			[true, true],
+			[false, false],
+			[false, false],
+		]);
 	});
 
 	it('leaves the queue to the exit listener', async () => {

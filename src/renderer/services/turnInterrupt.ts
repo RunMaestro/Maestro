@@ -32,6 +32,8 @@ import { logsKeptAtTurnEnd, settleOpenToolCalls } from '../../shared/types';
 import type { AITab, LogEntry, QueuedItem, Session, SessionState } from '../types';
 import { useSessionStore, selectSessionById, updateSessionWith } from '../stores/sessionStore';
 import { useBatchStore } from '../stores/batchStore';
+import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
+import { holdQueue } from './queueHold';
 import { cancelContextCompaction, stopRetriesForAgent } from '../stores/retryStore';
 import { dropMentionHandoffs } from './crossAgentHandoff';
 import { dropStoppedHostStartMentions, settleStoppedHostStartMentions } from './hostedQueuedTurn';
@@ -129,11 +131,18 @@ const FORCE_KILL_PROMPT =
 	'Failed to interrupt the process gracefully. Would you like to force kill it?\n\n' +
 	'Warning: This may cause data loss or leave the process in an inconsistent state.';
 
-/** UI stops ask before escalating, whether the target is an agent or a single tab. */
-export function interruptTurnFromUI(
+/**
+ * UI stops ask before escalating, whether the target is an agent or a single tab. In Studio a stop
+ * also holds the messages queued behind the turn, unless it is there to send one (`sendNext`).
+ */
+export async function interruptTurnFromUI(
 	sessionId: string,
-	tabId?: string
+	tabId?: string,
+	{ sendNext = false }: { sendNext?: boolean } = {}
 ): Promise<InterruptTurnResult> {
+	if (!sendNext && selectStudioEnabled(useSettingsStore.getState())) {
+		await holdQueue(sessionId, tabId);
+	}
 	return interruptTurn(sessionId, { tabId, confirmForceKill: () => confirm(FORCE_KILL_PROMPT) });
 }
 
