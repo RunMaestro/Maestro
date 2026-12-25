@@ -11,7 +11,7 @@
  *
  * The lifecycle is one turn wide:
  *
- *   the spawn choke point  -> begin(sessionId)
+ *   the spawn choke point  -> begin(sessionId, agent)
  *   process 'usage' event  -> recordUsage(sessionId, usage)
  *   history entry written  -> finish(groupChatId, participantName)
  *
@@ -32,6 +32,7 @@
 import type { SleepAwareSpan } from '../../sleepTracking';
 import { recordTurnUsage, drainTurnUsage, type TurnUsage } from '../../turnUsageLedger';
 import type { UsageStats } from '../../types';
+import { resolveSessionRangeUsage, type AgentModelRef } from '../../usageStats';
 import { parseModeratorSessionId, parseParticipantSessionId } from './session-ids';
 import type { GroupChatTurnOwner } from './session-ids';
 
@@ -46,6 +47,8 @@ export interface GroupChatTurnMeasurement {
 	elapsedTimeMs?: number;
 	tokenCount?: number;
 	cost?: number;
+	/** True when `cost` is a rate-table estimate because the provider reported none. */
+	costEstimated?: boolean;
 }
 
 /**
@@ -61,6 +64,8 @@ export interface GroupChatTurnSpans {
 
 interface InFlightTurn {
 	sessionId: string;
+	/** Who runs the turn. Decides its pricing and how its token counts are read. */
+	agent?: AgentModelRef;
 	span: SleepAwareSpan;
 }
 
@@ -77,10 +82,27 @@ function turnKey(groupChatId: string, participantName: string): string {
 	return `${groupChatId}::${participantName}`;
 }
 
-function tokensOf(usage: TurnUsage): number {
-	// Cache reads count: they are real tokens the provider processed and priced,
-	// just cheaply. Matches `totalTokens` in statsGroupRollup.
-	return usage.inputTokens + usage.outputTokens + usage.cacheReadTokens + usage.cacheCreationTokens;
+/**
+ * Tokens and cost of a finished turn, read the way the Usage Dashboard reads
+ * them. Codex and Antigravity report tokens but no cost, so theirs comes from
+ * the rate table; Codex also counts cache reads inside input, which a plain sum
+ * of the buckets would count twice.
+ *
+ * A charge the ledger marks unknown is never passed on as a reported cost: the
+ * sum it holds is partial. A turn whose agent is unknown keeps its reported cost
+ * only, because there is no provider to price it for.
+ */
+function priceTurn(usage: TurnUsage, agent: AgentModelRef | undefined) {
+	return resolveSessionRangeUsage(
+		{
+			...usage,
+			costUsd: usage.costUnknown ? null : usage.costUsd,
+			pricedQueries: 1,
+			agentType: agent?.toolType ?? undefined,
+		},
+		agent,
+		{ estimate: !!agent }
+	);
 }
 
 /**
@@ -114,13 +136,22 @@ export function createGroupChatTurnMetrics(options: {
 	/** turnKey -> the turn currently running for that participant. */
 	const inFlight = new Map<string, InFlightTurn>();
 
+	/** The turn `sessionId` is running, or null when it is not the one in flight. */
+	function findTurn(sessionId: string): InFlightTurn | null {
+		const key = resolveGroupChatTurnKey(sessionId);
+		if (!key) return null;
+		const turn = inFlight.get(turnKey(key.groupChatId, key.participantName));
+		return turn?.sessionId === sessionId ? turn : null;
+	}
+
 	return {
 		/**
 		 * Start measuring a turn. Called from the single spawn choke point, so every
 		 * turn shape (moderator, participant, synthesis, recovery) is covered without
-		 * each site remembering to opt in.
+		 * each site remembering to opt in. `agent` is the provider and model the turn
+		 * runs; without it the turn keeps only a cost its provider reports.
 		 */
-		begin(sessionId: string): void {
+		begin(sessionId: string, agent?: AgentModelRef): void {
 			const key = resolveGroupChatTurnKey(sessionId);
 			if (!key) return;
 
@@ -143,7 +174,12 @@ export function createGroupChatTurnMetrics(options: {
 				}
 			}
 
-			inFlight.set(mapKey, { sessionId, span: spans.begin() });
+			inFlight.set(mapKey, { sessionId, agent, span: spans.begin() });
+		},
+
+		/** Provider running this session's turn, for reading its usage events. */
+		agentTypeOf(sessionId: string): string | undefined {
+			return findTurn(sessionId)?.agent?.toolType ?? undefined;
 		},
 
 		/**
@@ -154,11 +190,7 @@ export function createGroupChatTurnMetrics(options: {
 		 * process cannot resurrect it.
 		 */
 		recordUsage(sessionId: string, usage: UsageStats): void {
-			const key = resolveGroupChatTurnKey(sessionId);
-			if (!key) return;
-
-			const turn = inFlight.get(turnKey(key.groupChatId, key.participantName));
-			if (!turn || turn.sessionId !== sessionId) return;
+			if (!findTurn(sessionId)) return;
 
 			recordTurnUsage(sessionId, usage);
 		},
@@ -181,9 +213,10 @@ export function createGroupChatTurnMetrics(options: {
 
 			const usage = drainTurnUsage(turn.sessionId);
 			if (usage) {
-				const tokens = tokensOf(usage);
-				if (tokens > 0) measurement.tokenCount = tokens;
-				if (usage.costUsd > 0) measurement.cost = usage.costUsd;
+				const { totalTokens, costUsd, estimated } = priceTurn(usage, turn.agent);
+				if (totalTokens > 0) measurement.tokenCount = totalTokens;
+				if (costUsd > 0) measurement.cost = costUsd;
+				if (estimated) measurement.costEstimated = true;
 			}
 
 			return measurement;
