@@ -212,6 +212,7 @@ html[data-studio]:not([data-phone])
 	:is(
 		[data-studio-header-more-menu],
 		[data-studio-tab-overflow-menu],
+		[data-studio-queued-menu],
 		[data-new-tab-menu],
 		[data-studio-composer-options],
 		[data-studio-provider-menu],
@@ -1145,6 +1146,25 @@ html[data-studio]:not([data-phone])
 	padding-inline: 0;
 }
 
+/* When, how long and with what, clear of the last line of the reply. */
+html[data-studio]:not([data-phone]) [data-log-role='agent'] {
+	& > [data-log-gutter],
+	& > [data-log-bubble] > [data-message-footer-control] {
+		bottom: 0 !important;
+		height: 24px;
+		align-items: center;
+	}
+
+	/* The row itself pads 4px under the bubble the actions sit in. */
+	& > [data-log-gutter] {
+		bottom: 5px !important;
+	}
+
+	&:not([data-log-source='tool'], [data-log-source='thinking']) > [data-log-bubble] {
+		padding-bottom: 34px !important;
+	}
+}
+
 html[data-studio]:not([data-phone]) [data-log-role='agent'] > [data-log-gutter] {
 	left: 0;
 	font: 500 var(--studio-label)/1.4 var(--studio-ui);
@@ -1694,6 +1714,39 @@ html[data-studio] [data-studio-tool-facts] {
 	color: var(--studio-muted);
 }
 
+/* Why it failed, or what it was for, beside what ran. The command keeps the room it needs first. */
+html[data-studio] [data-studio-tool-note] {
+	min-width: 30%;
+	color: var(--studio-muted);
+}
+
+/* A path keeps its end, a command its start. */
+html[data-studio] [data-tool-archetype='bash'] [data-studio-tool-preview] {
+	direction: ltr;
+}
+
+html[data-studio][data-phone='true'] [data-studio-tool-note] {
+	display: none;
+}
+
+/* On a phone the reason for a failure takes its own line under the call. */
+html[data-studio][data-phone='true']
+	[data-tool-status='failed']
+	[data-studio-tool-toggle]:has([data-studio-tool-note]) {
+	flex-wrap: wrap;
+
+	& > [data-studio-tool-preview] {
+		flex: 1 1 40%;
+	}
+
+	& > [data-studio-tool-note] {
+		display: block;
+		order: 1;
+		flex: 1 0 100%;
+		padding-left: 22px;
+	}
+}
+
 html[data-studio] [data-studio-tool-preview] {
 	direction: rtl;
 	text-align: left;
@@ -1876,28 +1929,26 @@ html[data-studio]
 	display: none !important;
 }
 
-/* The model and effort a reply ran with join its hover row, centered between
-   the time and the actions. LogItem marks the row when the three would touch. */
-html[data-studio]
-	[data-log-role='agent']
-	> [data-log-bubble]
-	> [data-testid='turn-attribution-pills'] {
-	bottom: 1px;
-	opacity: 0;
+/* The model and effort a reply ran with follow its time and length on one line. */
+html[data-studio] [data-studio-turn-pills] {
+	display: flex;
+	gap: 0.375rem;
+
+	&::before {
+		content: '·';
+	}
 
 	& span {
+		padding: 0;
 		background-color: transparent !important;
-		color: var(--studio-muted) !important;
+		color: inherit !important;
 		opacity: 1 !important;
-		font: 500 var(--studio-label)/1.4 var(--studio-ui);
+		font: inherit;
 	}
 }
 
-html[data-studio]
-	[data-log-role='agent']:is(:hover, :focus-within)
-	> [data-log-bubble]
-	> [data-testid='turn-attribution-pills']:not([data-collides]) {
-	opacity: 1;
+html[data-studio] [data-message-footer-control] > button[aria-label^='Jump to top'] {
+	position: static;
 }
 
 html[data-studio] [data-log-source='thinking'] [data-log-activity] {
@@ -2408,6 +2459,32 @@ html[data-studio] [data-queued-card] {
 	}
 }
 
+/* Named actions, not a row of icons to guess at. */
+html[data-studio] [data-studio-queued-actions] {
+	display: flex;
+	gap: 4px;
+
+	& > button {
+		width: auto !important;
+		min-width: 28px;
+		min-height: 28px;
+		padding-inline: 8px;
+		border-radius: 6px;
+		font: 500 var(--studio-label)/1.4 var(--studio-ui);
+		white-space: nowrap;
+
+		&[data-primary] {
+			color: var(--text-main) !important;
+			border: 1px solid var(--studio-line-strong);
+		}
+
+		&:focus-visible {
+			outline: 2px solid var(--accent-color);
+			outline-offset: 1px;
+		}
+	}
+}
+
 html[data-studio][data-phone='true'] {
 	& :is([data-queued-heading], [data-queued-list], [data-testid='queued-waiting-note']) {
 		margin-inline: var(--studio-gutter);
@@ -2499,7 +2576,9 @@ html[data-studio] [data-studio-background-runs] > div {
 	padding: 0 !important;
 }
 
-html[data-studio] [data-studio-background-runs] [data-studio-other-runs] {
+html[data-studio]
+	[data-studio-background-runs]
+	:is([data-studio-other-runs], [data-studio-needs-you]) {
 	display: inline-flex;
 	align-items: center;
 	gap: 8px;
@@ -2507,6 +2586,13 @@ html[data-studio] [data-studio-background-runs] [data-studio-other-runs] {
 	padding-inline: 8px;
 	border-radius: var(--studio-radius);
 	color: var(--studio-muted);
+}
+
+/* A thread that waits for the person comes first and is said in full contrast. */
+html[data-studio] [data-studio-needs-you] {
+	max-width: 24rem;
+	font-weight: 600;
+	color: var(--text-main) !important;
 }
 
 html[data-studio] [data-studio-background-runs] [data-running-count] {
@@ -4032,7 +4118,9 @@ html[data-studio] [data-studio-tab-overflow] > button[aria-expanded='true'] {
 
 /* Menu rows take the Studio wash on hover and on keyboard focus; the white
    wash they carry otherwise cannot show on a light theme. */
-html[data-studio] [data-studio-tab-overflow-menu] > [role='menuitem']:is(:hover, :focus) {
+html[data-studio]
+	:is([data-studio-tab-overflow-menu], [data-studio-queued-menu])
+	> [role='menuitem']:is(:hover, :focus) {
 	background-color: var(--studio-hover) !important;
 }
 
@@ -5165,13 +5253,18 @@ html[data-studio][data-phone='true'] [data-current-turn] button[title^='Stop'] {
 	order: -1;
 }
 
-html[data-studio][data-phone='true'] [data-studio-other-runs] {
+html[data-studio][data-phone='true'] :is([data-studio-other-runs], [data-studio-needs-you]) {
 	display: inline-flex;
 	align-items: center;
 	gap: 6px;
+	min-width: 0;
 	padding-inline: 10px;
 	white-space: nowrap;
 	color: var(--studio-muted);
+}
+
+html[data-studio][data-phone='true'] [data-studio-other-runs] {
+	flex: none;
 }
 
 html[data-studio][data-phone='true'] [data-studio-turn-controls] [class~='bottom-full'] {
@@ -6625,4 +6718,279 @@ html[data-studio][data-phone='true'] [data-testid='phone-composer-handle'] {
 		position: absolute;
 		inset: -26px 0 0;
 	}
+}
+
+/* ---------------------------------------------------------------------------
+   REQUEST (StudioRequest)
+   What the agent asks, in its thread. It keeps to the end of the transcript and
+   to the bottom of the view, so scrolling up for context never loses it.
+   --------------------------------------------------------------------------- */
+html[data-studio] [data-studio-request] {
+	padding: 14px 16px;
+	border: 1px solid var(--studio-line-strong);
+	border-radius: var(--studio-radius-lg);
+	outline: none;
+	font: 400 max(14px, 0.95rem)/1.5 var(--studio-ui);
+
+	&:focus-visible {
+		border-color: var(--accent-color);
+	}
+
+	&:not([role]) {
+		position: sticky;
+		bottom: 12px;
+		z-index: 2;
+		width: min(var(--studio-measure), 100%);
+		margin: 8px auto 20px;
+	}
+
+	&[role='dialog'] {
+		width: min(560px, 90vw);
+	}
+}
+
+html[data-studio] [data-studio-request-body] {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 10px;
+	min-width: 0;
+
+	& [data-studio-request-head] {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+
+		& h2 {
+			flex: none;
+			font-weight: 600;
+		}
+
+		& > :last-child {
+			margin-left: auto;
+			min-width: 0;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+			color: var(--studio-muted);
+			font-size: max(13px, 0.875rem);
+		}
+	}
+
+	& pre {
+		max-height: 14rem;
+		overflow: auto;
+		padding: 10px 12px;
+		border: 1px solid var(--studio-line);
+		border-radius: var(--studio-radius);
+		background-color: var(--bg-main);
+		font: 400 max(13px, 0.875rem)/1.55 var(--maestro-font-mono, monospace);
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+
+	& [data-studio-request-change] {
+		max-height: 16rem;
+		overflow: auto;
+	}
+
+	& [data-studio-request-risk] {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		font-weight: 500;
+
+		& svg {
+			flex: none;
+		}
+	}
+
+	& [data-studio-request-reach] {
+		color: var(--studio-muted);
+		font-size: max(13px, 0.875rem);
+	}
+
+	& [data-studio-request-actions] {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: flex-end;
+		gap: 8px;
+	}
+
+	& input {
+		min-width: 0;
+		min-height: 36px;
+		padding-inline: 12px;
+		border: 1px solid var(--studio-line-strong);
+		border-radius: var(--studio-radius);
+		background: transparent;
+		font: inherit;
+	}
+
+	& [data-studio-request-actions] > input {
+		flex: 1 1 14rem;
+	}
+
+	/* The question picker draws its own parts: here they take the card's type and row. */
+	& .uppercase {
+		text-transform: none;
+		letter-spacing: normal;
+		color: var(--studio-muted) !important;
+	}
+
+	& [data-question-actions] {
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px;
+
+		& > p {
+			margin-right: auto;
+		}
+	}
+
+	& :is([role='radio'], [role='checkbox'], input, [data-question-actions] button) {
+		font-size: max(14px, 0.95rem);
+		border-radius: var(--studio-radius) !important;
+	}
+
+	& :is([role='radio'], [role='checkbox']) .flex-col > :last-child:not(:first-child) {
+		color: var(--studio-muted) !important;
+	}
+
+	& :is([data-studio-request-actions], [data-question-actions]) button {
+		min-height: 36px;
+		padding-inline: 14px;
+		border: 1px solid var(--studio-line-strong);
+		border-radius: var(--studio-radius);
+		font-weight: 500;
+
+		&[data-primary] {
+			border-color: transparent;
+			font-weight: 600;
+		}
+
+		&:not([data-primary]):hover {
+			background-color: var(--studio-hover);
+		}
+	}
+
+	& :is(button, input, pre):focus-visible {
+		outline: 2px solid var(--accent-color);
+		outline-offset: 2px;
+	}
+}
+
+/* ---------------------------------------------------------------------------
+   FAILURE DETAILS (StudioFailureDetails)
+   --------------------------------------------------------------------------- */
+html[data-studio] [data-studio-failure] {
+	display: grid;
+	gap: 12px;
+	min-width: 0;
+	font: 400 max(14px, 0.95rem)/1.5 var(--studio-ui);
+
+	& [data-studio-failure-cause] {
+		display: flex;
+		align-items: flex-start;
+		gap: 8px;
+
+		& p {
+			flex: 1;
+			min-width: 0;
+			font-weight: 500;
+			overflow-wrap: anywhere;
+		}
+	}
+
+	& :is(dt, h3) {
+		color: var(--studio-muted);
+	}
+
+	& h3 {
+		font-size: max(13px, 0.875rem);
+		margin-bottom: -8px;
+	}
+
+	& dl {
+		display: grid;
+		gap: 4px;
+		font-size: max(13px, 0.875rem);
+	}
+
+	& dl > div {
+		display: grid;
+		grid-template-columns: 7rem minmax(0, 1fr);
+		gap: 12px;
+	}
+
+	& dd {
+		overflow-wrap: anywhere;
+	}
+
+	& pre {
+		max-height: 18rem;
+		overflow: auto;
+		padding: 10px 12px;
+		border: 1px solid var(--studio-line);
+		border-radius: var(--studio-radius);
+		font: 400 max(13px, 0.875rem)/1.55 var(--maestro-font-mono, monospace);
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+}
+
+html[data-studio] [data-studio-failure-actions] {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 8px;
+	width: 100%;
+
+	& button {
+		min-height: 36px;
+		padding-inline: 14px;
+		border: 1px solid var(--studio-line-strong);
+		border-radius: var(--studio-radius);
+		font: 500 max(14px, 0.95rem)/1.4 var(--studio-ui);
+
+		&[data-dialog-action='primary'] {
+			border-color: transparent;
+		}
+
+		&:not([data-dialog-action='primary']):hover {
+			background-color: var(--studio-hover);
+		}
+	}
+}
+
+html[data-studio][data-phone='true'] [data-studio-failure-actions] button {
+	min-height: 44px;
+}
+
+/* On a phone the reason takes the full width, and its actions a row of their own. */
+html[data-studio][data-phone='true'] [data-agent-error-bar] {
+	flex-wrap: wrap;
+
+	& > :last-child {
+		flex: 1 0 100%;
+		justify-content: flex-end;
+	}
+
+	& button {
+		min-width: 44px;
+		min-height: 44px;
+		padding-inline: 14px;
+	}
+}
+
+html[data-studio][data-phone='true'] [data-studio-failure-cause] button {
+	min-width: 44px;
+	min-height: 44px;
+}
+
+html[data-studio][data-phone='true'] [data-studio-turn-pills] {
+	display: none;
+}
+
+html[data-studio][data-phone='true'] [data-studio-queued-actions] > button {
+	min-width: 44px;
 }
