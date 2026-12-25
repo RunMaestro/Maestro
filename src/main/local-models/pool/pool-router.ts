@@ -137,7 +137,9 @@ async function runOnMember(
 ): Promise<PoolJobReply> {
 	throwIfLocalModelCancelled(signal, CONSUMER_ID);
 	try {
-		return await withPoolClient(remoteId, (client) => sendJob(client, job, signal));
+		return await withPoolClient(remoteId, (client, moved) =>
+			sendJob(client, job, signal ? AbortSignal.any([signal, moved]) : moved)
+		);
 	} catch (error) {
 		if (isLocalModelCancelled(error)) throw error;
 		const message = error instanceof Error ? error.message : String(error);
@@ -148,14 +150,14 @@ async function runOnMember(
 async function sendJob(
 	client: MaestroClient,
 	job: PoolJob,
-	signal: AbortSignal | undefined
+	signal: AbortSignal
 ): Promise<PoolJobReply> {
 	const api = client.inference;
 	if (!api) return { ok: false, refusal: 'failed', message: 'It has no pool support.' };
 	let onAbort: (() => void) | undefined;
 	const aborted = new Promise<never>((_resolve, reject) => {
 		onAbort = () => reject(localModelCancelledError(CONSUMER_ID));
-		signal?.addEventListener('abort', onAbort, { once: true });
+		signal.addEventListener('abort', onAbort, { once: true });
 	});
 	try {
 		throwIfLocalModelCancelled(signal, CONSUMER_ID);
@@ -171,7 +173,7 @@ async function sendJob(
 		void api.cancel(job.jobId);
 		throw error;
 	} finally {
-		if (onAbort) signal?.removeEventListener('abort', onAbort);
+		if (onAbort) signal.removeEventListener('abort', onAbort);
 	}
 }
 

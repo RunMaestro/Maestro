@@ -11,6 +11,8 @@ const state = vi.hoisted(() => ({
 	members: [] as string[],
 	installed: new Set<string>(),
 	clients: new Map<string, unknown>(),
+	/** Fires when the SSH remote of the member in use moves. */
+	moved: new AbortController(),
 }));
 
 vi.mock('../../../../main/power-source', () => ({ isOnBattery: () => state.battery }));
@@ -29,10 +31,13 @@ vi.mock('../../../../main/local-models/model-store', () => ({
 }));
 vi.mock('../../../../main/local-models/pool/pool-connections', () => ({
 	closePoolConnections: vi.fn(),
-	withPoolClient: async (remoteId: string, work: (client: unknown) => Promise<unknown>) => {
+	withPoolClient: async (
+		remoteId: string,
+		work: (client: unknown, moved: AbortSignal) => Promise<unknown>
+	) => {
 		const client = state.clients.get(remoteId);
 		if (!client) throw new Error('ssh: no route to host');
-		return work(client);
+		return work(client, state.moved.signal);
 	},
 }));
 
@@ -86,6 +91,7 @@ beforeEach(() => {
 	state.members = [];
 	state.installed.clear();
 	state.clients.clear();
+	state.moved = new AbortController();
 	runLocal.mockClear();
 	resetPoolOffersForTests();
 });
@@ -166,6 +172,19 @@ describe('runOnPool', () => {
 		);
 		expect(a.cancel).toHaveBeenCalledOnce();
 		expect(b.generate).not.toHaveBeenCalled();
+	});
+});
+
+describe('a member whose SSH remote moves', () => {
+	it('is told to stop the job it already has', async () => {
+		const a = member('a');
+		a.generate.mockImplementation(async () => {
+			state.moved.abort();
+			return new Promise(() => {});
+		});
+		pool('a');
+		await expect(runOnPool(WORK, runLocal)).rejects.toThrow();
+		expect(a.cancel).toHaveBeenCalledWith(a.generate.mock.calls[0][0].jobId);
 	});
 });
 

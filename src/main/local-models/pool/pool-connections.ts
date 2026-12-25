@@ -80,11 +80,14 @@ function whenMoved(remoteId: string, dialed: SshRemoteConfig, listener: () => vo
 	});
 }
 
-/** Run `work` on a connection, failing it at once when its SSH remote changes under it. */
+/**
+ * Run `work` on a connection, failing it at once when its SSH remote changes under it.
+ * `work` gets a signal for that, to call off what it started at the old address.
+ */
 async function whileCurrent<T>(
 	remoteId: string,
 	dialed: SshRemoteConfig | undefined,
-	work: () => Promise<T>
+	work: (moved: AbortSignal) => Promise<T>
 ): Promise<T> {
 	if (!dialed || !isCurrent(remoteId, dialed)) {
 		throw new Error(
@@ -92,13 +95,16 @@ async function whileCurrent<T>(
 		);
 	}
 	let unwatch = () => {};
+	const calledOff = new AbortController();
 	const moved = new Promise<never>((_resolve, reject) => {
-		unwatch = whenMoved(remoteId, dialed, () =>
-			reject(new Error('Its SSH remote changed while the job ran.'))
-		);
+		unwatch = whenMoved(remoteId, dialed, () => {
+			// In this order: the caller hears that the remote moved, not that it cancelled.
+			reject(new Error('Its SSH remote changed while the job ran.'));
+			calledOff.abort();
+		});
 	});
 	try {
-		return await Promise.race([work(), moved]);
+		return await Promise.race([work(calledOff.signal), moved]);
 	} finally {
 		unwatch();
 	}
@@ -171,24 +177,27 @@ async function open(remoteId: string): Promise<PoolConnection> {
 
 /**
  * Run `work` with a client on the Maestro at `remoteId`, connecting first when
- * nothing is connected. Rejects when the machine cannot be reached.
+ * nothing is connected. Rejects when the machine cannot be reached, or when its SSH
+ * remote moves meanwhile; `moved` then tells `work` to stop what it started there.
  */
 export async function withPoolClient<T>(
 	remoteId: string,
-	work: (client: MaestroClient) => Promise<T>
+	work: (client: MaestroClient, moved: AbortSignal) => Promise<T>
 ): Promise<T> {
 	const held = heldConnection(remoteId);
 	allowedRemote(remoteId);
 	const mirrored = mirroredClient(remoteId);
 	if (mirrored) {
 		const dialed = (await loadForwards()).dialedRemote(remoteId);
-		return whileCurrent(remoteId, dialed, () => work(mirrored));
+		return whileCurrent(remoteId, dialed, (moved) => work(mirrored, moved));
 	}
 	const connection = held ?? (await dials.enqueue(DIAL_QUEUE, () => open(remoteId)));
 	connection.users += 1;
 	clearTimeout(connection.idleTimer);
 	try {
-		return await whileCurrent(remoteId, connection.dialed, () => work(connection.client));
+		return await whileCurrent(remoteId, connection.dialed, (moved) =>
+			work(connection.client, moved)
+		);
 	} finally {
 		connection.users -= 1;
 		if (connections.get(remoteId) === connection) armIdleClose(connection);

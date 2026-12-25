@@ -174,13 +174,22 @@ describe('withPoolClient', () => {
 
 	it('cuts off a job on a borrowed connection when its remote changes', async () => {
 		state.mirror = { isRemoteConnected: () => true, hostClient: () => ({ client: {} }) };
-		const failed = expect(withPoolClient('r1', () => new Promise(() => {}))).rejects.toThrow(
-			/changed while the job ran/
-		);
+		// The connection stays open for Federation, so the job itself has to be called off.
+		const calledOff = vi.fn();
+		const job = withPoolClient('r1', (_client, moved) => {
+			return new Promise((_resolve, reject) => {
+				moved.addEventListener('abort', () => {
+					calledOff();
+					reject(new Error('cancelled'));
+				});
+			});
+		});
+		const failed = expect(job).rejects.toThrow(/changed while the job ran/);
 		await vi.waitFor(() => expect(state.remotesChanged.size).toBe(1), { interval: 5 });
 		state.remote = { ...state.remote, username: 'someone-else' };
 		for (const changed of [...state.remotesChanged]) changed();
 		await failed;
+		expect(calledOff).toHaveBeenCalledOnce();
 	});
 
 	it('does not borrow a Federation connection to a remote that is switched off', async () => {
