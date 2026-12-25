@@ -9,7 +9,6 @@ import {
 	ShieldAlert,
 	ShieldQuestion,
 } from 'lucide-react';
-import { isAskToastTitle } from '../../../shared/pianola/ask-toast';
 import { explainDecision } from '../../../shared/pianola/decision-explain';
 import { isDismissible } from '../../../shared/pianola/pianola-decision-lifecycle';
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
@@ -36,11 +35,10 @@ const LIST_MARKER = /^\s*(?:[-*•]|\(?[\dA-Za-z][.)])\s+/;
 /** Past this the message is folded; most questions are a few lines. */
 const LONG_TEXT = 420;
 
-/** A high-risk question leaves a toast up until it is closed. Settling it closes the toast. */
-function withdrawToast(tabId: string): void {
+/** Toasts about a chat are done once the user acts on its question, and would cover the rule editor. */
+function withdrawToasts(tabId: string): void {
 	const { toasts, removeToast } = useNotificationStore.getState();
-	for (const toast of toasts)
-		if (toast.tabId === tabId && isAskToastTitle(toast.title)) removeToast(toast.id);
+	for (const toast of toasts) if (toast.tabId === tabId) removeToast(toast.id);
 }
 
 /** Delivery refusals, in words that say what to do next. */
@@ -118,7 +116,7 @@ function QuestionCard({
 			});
 			if (result.status === 'accepted') {
 				notifyCenterFlash({ message: done, color: 'theme' });
-				withdrawToast(question.tabId);
+				withdrawToasts(question.tabId);
 			} else setError(explainRefusal(result.error));
 			await refreshPianolaFeed();
 		} catch (cause) {
@@ -138,7 +136,7 @@ function QuestionCard({
 		const { agentId, tabId } = question;
 		if (enqueuePromptForTab({ sessionId: agentId, tabId, text, expandCommands: true })) {
 			notifyCenterFlash({ message: done, color: 'theme' });
-			withdrawToast(tabId);
+			withdrawToasts(tabId);
 		} else setError('Not sent: that chat is closed.');
 	};
 
@@ -312,7 +310,10 @@ function QuestionCard({
 						<PnlButton
 							kind="quiet"
 							title="Write a rule so Pianola answers this next time"
-							onClick={() => onMakeRule(question.record, answer.trim())}
+							onClick={() => {
+								withdrawToasts(question.tabId);
+								onMakeRule(question.record, answer.trim());
+							}}
 						>
 							Make a rule
 						</PnlButton>
