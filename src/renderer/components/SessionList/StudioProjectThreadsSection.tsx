@@ -67,6 +67,47 @@ function focusComposerTextarea() {
 	textarea?.focus();
 }
 
+type ThreadStatus = 'working' | 'failed' | 'waiting' | 'unread';
+
+/** What a row's one mark says. The order of the checks is the priority. */
+function threadStatus(thread: Session, isActive: boolean): ThreadStatus | null {
+	if (thread.state === 'busy' || thread.aiTabs.some((tab) => tab.state === 'busy')) {
+		return 'working';
+	}
+	if (thread.state === 'error' || thread.agentError) return 'failed';
+	if (thread.state === 'waiting_input') return 'waiting';
+	if (!isActive && hasUnreadVisibleTab(thread.aiTabs)) return 'unread';
+	return null;
+}
+
+/** A collapsed project shows the state that most needs the user. */
+const PROJECT_STATUS_ORDER = ['failed', 'waiting', 'working', 'unread'] as const;
+
+const STATUS_LABELS: Record<ThreadStatus, string> = {
+	working: 'Working',
+	failed: 'Failed',
+	waiting: 'Waiting for you',
+	unread: 'Unread',
+};
+
+function ThreadStatusMark({ status, theme }: { status: ThreadStatus; theme: Theme }) {
+	const dotColor = {
+		failed: theme.colors.error,
+		waiting: theme.colors.warning,
+		unread: theme.colors.accent,
+	};
+	return (
+		<>
+			{status === 'working' ? (
+				<Spinner size={12} color={theme.colors.accent} decorative />
+			) : (
+				<span className="w-2 h-2 rounded-full" style={{ backgroundColor: dotColor[status] }} />
+			)}
+			<span className="sr-only">{STATUS_LABELS[status]}</span>
+		</>
+	);
+}
+
 /**
  * Project-grouped single conversations in Studio's Left Bar (T3 Code style).
  *
@@ -190,7 +231,6 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 					className="flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider flex-1 min-w-0"
 					style={{ color: theme.colors.textDim }}
 				>
-					<MessageSquare className="w-3 h-3 shrink-0" aria-hidden="true" />
 					<span>Threads</span>
 				</div>
 				{sortedArchivedThreads.length > 0 && (
@@ -238,10 +278,24 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 			<div className="flex flex-col gap-0.5">
 				{projectGroups.map((project) => {
 					const isCollapsed = !!collapsedProjects[project.key];
+					const isActiveThread = (id: string) =>
+						activeSessionId === id &&
+						!activeGroupChatId &&
+						sidebarExtraSelection?.kind !== 'starred';
+					const hidden = isCollapsed
+						? project.threads.flatMap((thread) => [thread, ...worktreeChildrenFor(thread)])
+						: [];
+					const hiddenStatuses = new Set(
+						hidden.map((session) => threadStatus(session, isActiveThread(session.id)))
+					);
+					const projectStatus = PROJECT_STATUS_ORDER.find((status) => hiddenStatuses.has(status));
 					return (
 						<div key={project.key} data-studio-project={project.name} className="flex flex-col">
 							<div
 								data-studio-project-header
+								data-contains-active={
+									hidden.some((session) => isActiveThread(session.id)) || undefined
+								}
 								className="group/proj mx-2 px-1.5 py-0.5 rounded-md flex items-center gap-1 transition-colors"
 							>
 								<button
@@ -271,6 +325,17 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 									>
 										{project.name}
 									</span>
+									{isCollapsed && (
+										<span
+											data-studio-project-summary
+											className="flex items-center gap-1.5 shrink-0 tabular-nums"
+											style={{ color: theme.colors.textDim }}
+											title={projectStatus && STATUS_LABELS[projectStatus]}
+										>
+											{projectStatus && <ThreadStatusMark status={projectStatus} theme={theme} />}
+											{project.threads.length}
+										</span>
+									)}
 								</button>
 
 								{project.threads.length === 0 && project.saved && (
@@ -317,10 +382,7 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 										</button>
 									) : (
 										project.threads.map((thread) => {
-											const isActive =
-												activeSessionId === thread.id &&
-												!activeGroupChatId &&
-												sidebarExtraSelection?.kind !== 'starred';
+											const isActive = isActiveThread(thread.id);
 											const navKey = sidebarNavKey('flat', thread.id);
 											const globalIdx =
 												navIndexMap?.get(navKey) ?? sortedSessionIndexById?.get(thread.id) ?? -1;
@@ -330,11 +392,7 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 												globalIdx >= 0 &&
 												globalIdx === selectedSidebarIndex;
 											const jumpNumber = getSessionJumpNumber?.(thread.id) ?? null;
-											const isBusy =
-												thread.state === 'busy' || thread.aiTabs.some((t) => t.state === 'busy');
-											const hasUnread = !isActive && hasUnreadVisibleTab(thread.aiTabs);
-											const isError = thread.state === 'error' || !!thread.agentError;
-											const isWaiting = thread.state === 'waiting_input';
+											const status = threadStatus(thread, isActive);
 											const lastActivity = getSessionActivityTimestamp(thread);
 											const branches = worktreeChildrenFor(thread);
 											const archiveBlocker = archiveConversationBlocker(
@@ -381,24 +439,12 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 															className="flex items-center gap-2 flex-1 min-w-0 h-full text-left"
 														>
 															{/* Leading status slot aligned with Studio's status column */}
-															<span className="w-3.5 h-3.5 flex items-center justify-center shrink-0">
-																{isBusy ? (
-																	<Spinner size={12} color={theme.colors.accent} decorative />
-																) : hasUnread ? (
-																	<span
-																		className="w-2 h-2 rounded-full"
-																		style={{ backgroundColor: theme.colors.accent }}
-																	/>
-																) : isError ? (
-																	<span
-																		className="w-2 h-2 rounded-full"
-																		style={{ backgroundColor: theme.colors.error }}
-																	/>
-																) : isWaiting ? (
-																	<span
-																		className="w-2 h-2 rounded-full"
-																		style={{ backgroundColor: theme.colors.warning }}
-																	/>
+															<span
+																className="w-3.5 h-3.5 flex items-center justify-center shrink-0"
+																title={status ? STATUS_LABELS[status] : undefined}
+															>
+																{status ? (
+																	<ThreadStatusMark status={status} theme={theme} />
 																) : (
 																	<MessageSquare
 																		className="w-3 h-3"

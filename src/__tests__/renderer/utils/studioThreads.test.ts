@@ -234,6 +234,21 @@ describe('studioThreads helpers', () => {
 		expect(groups[1].threads).toEqual([]);
 	});
 
+	it('orders threads by their last message before a browser has loaded any transcript', () => {
+		const deferred = (id: string, createdAt: number, lastActivityAt: number) =>
+			makeSession({
+				id,
+				sessionKind: 'conversation',
+				createdAt,
+				deferredContent: { tabIds: ['tab-1'], lastActivityAt },
+			});
+		const [group] = groupConversationsByProject(
+			[deferred('made-last', 5000, 6000), deferred('active-last', 2000, 9000)],
+			[]
+		);
+		expect(group.threads.map((t) => t.id)).toEqual(['active-last', 'made-last']);
+	});
+
 	it('builds compact handoff context from conversational turns and skips thinking/tool noise', () => {
 		const logs: LogEntry[] = [
 			{ id: '1', timestamp: 1, source: 'system', text: 'Started' },

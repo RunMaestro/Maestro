@@ -36,6 +36,7 @@ import {
 import { logger } from '../../utils/logger';
 import { isImeComposing } from '../../utils/ime';
 import { useEventListener } from '../../hooks/utils/useEventListener';
+import { revealActiveProps, useRevealActiveItem } from '../../hooks/ui/useRevealActiveItem';
 
 interface StudioSidebarTopActionsProps {
 	theme: Theme;
@@ -72,6 +73,7 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 	const newThreadBtnRef = useRef<HTMLButtonElement>(null);
 	const defaultCliBtnRef = useRef<HTMLButtonElement>(null);
 	const filterInputRef = useRef<HTMLInputElement>(null);
+	const optionsRef = useRevealActiveItem<HTMLDivElement>(highlightedIndex);
 
 	const windowCtx = useWindowContextOptional();
 
@@ -305,7 +307,7 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 						/>
 					</div>
 
-					<div className="max-h-56 overflow-y-auto scrollbar-thin py-1">
+					<div ref={optionsRef} className="max-h-56 overflow-y-auto scrollbar-thin py-1">
 						{filteredProjects.length === 0 && (
 							<div className="px-3 py-2 text-xs" style={{ color: theme.colors.textDim }}>
 								{projects.length === 0
@@ -322,6 +324,7 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 								<button
 									key={project.key}
 									type="button"
+									{...revealActiveProps(isHighlighted)}
 									data-studio-project-option={project.name}
 									onMouseEnter={() => setHighlightedIndex(index)}
 									onClick={() => void launchThreadInFolder(project.path)}

@@ -618,8 +618,8 @@ html[data-studio] [data-unread-badge] {
 }
 
 /* Section labels (groups, Starred, Group Chats): keep custom group headers
-   quiet while top-level zone headers (`[data-studio-section-heading]`: Threads,
-   Agents) read clearly as structural dividers with their small leading icon. */
+   quieter than the top-level zones (`[data-studio-section-heading]`: Pinned,
+   Threads, Agents). Every label starts on the same edge. */
 html[data-studio] [data-panel='left'] .uppercase.tracking-wider:not([data-studio-section-heading]) {
 	margin-left: 0;
 	padding-left: 0.375rem;
@@ -633,7 +633,7 @@ html[data-studio] [data-panel='left'] .uppercase.tracking-wider:not([data-studio
 html[data-studio] [data-panel='left'] [data-studio-section-heading] {
 	margin-left: 0;
 	line-height: 1.4;
-	padding-left: 0.25rem;
+	padding-left: 0.375rem;
 	font-size: var(--studio-name);
 	font-weight: 600;
 	letter-spacing: normal;
@@ -740,6 +740,45 @@ html[data-studio] [data-group-body] {
 	border-left-color: var(--studio-line) !important;
 	margin-left: 1rem;
 	padding-left: 0.125rem;
+}
+
+/* Agents, starred tabs and threads share one icon column and one name edge. */
+html[data-studio]:not([data-phone]) [data-group-body] {
+	border-left-color: transparent !important;
+	margin-left: 11px;
+	padding-left: 0;
+}
+
+html[data-studio]:not([data-phone]) .session-row {
+	column-gap: 0;
+	padding-right: 0.5rem;
+
+	&:hover .row-actions {
+		padding-left: 0.5rem;
+	}
+}
+
+/* The agent's name sits in the date column; Copy link takes its place on
+   hover. */
+html[data-studio]:not([data-phone]) [data-group-body] [data-nav-key^='starred:'] {
+	padding-inline: 16px 1rem;
+
+	& > span.text-sm {
+		gap: 10px;
+	}
+
+	& + button {
+		position: absolute;
+		right: 0;
+	}
+}
+
+html[data-studio]:not([data-phone]) [data-group-body] :has(> [data-nav-key^='starred:']) {
+	position: relative;
+
+	&:is(:hover, :focus-within) > [data-nav-key] > span.text-xs {
+		visibility: hidden;
+	}
 }
 
 /* Let breathing room flex cleanly between primary work and bottom-anchored
@@ -2895,7 +2934,7 @@ html[data-studio] .session-row .row-actions > :last-child {
 /* The status takes the agent icon's slot instead of squeezing a second
    symbol between the active edge and the icon. */
 html[data-studio]:not([data-phone]) .session-row:has([data-studio-agent-icon]) {
-	padding-left: 12px;
+	padding-left: 6.5px;
 	padding-block: 6px;
 }
 
@@ -2914,7 +2953,7 @@ html[data-studio]:not([data-phone])
 	.session-row:has([data-studio-agent-icon])
 	.row-actions
 	> :last-child {
-	left: 12px;
+	left: 6.5px;
 	top: 6px;
 	width: 15px;
 	height: 20px;
@@ -2923,7 +2962,7 @@ html[data-studio]:not([data-phone])
 }
 
 html[data-studio]:not([data-phone]) .session-row .row-title {
-	gap: 7px;
+	gap: 9px;
 	min-height: 20px;
 }
 
@@ -3915,12 +3954,6 @@ html[data-studio]
 	content: none;
 }
 
-html[data-studio]:not([data-phone]) [data-pinned-group] > [aria-hidden] > div {
-	font-size: var(--studio-name) !important;
-	line-height: 1.4;
-	color: var(--studio-muted) !important;
-}
-
 /* ----------------------------------------------------------------------------
    DIFF REVIEW ACTIONS
    Actions wrap rather than squeeze filenames off the narrow review pane.
@@ -4233,8 +4266,63 @@ html[data-studio]
 	display: none;
 }
 
+/* Archived threads line up under the active ones and stay readable; the
+   heading's own icon repeats the one on every row. */
+html[data-studio]
+	[data-panel='left']
+	[data-studio-archived-threads]
+	> .uppercase.tracking-wider:not([data-studio-section-heading]) {
+	padding-inline: 1.125rem;
+
+	& > svg {
+		display: none;
+	}
+}
+
+html[data-studio]:not([data-phone]) [data-studio-archived-thread] {
+	margin-left: calc(12px + 0.5rem);
+	min-height: max(34px, 2.25rem);
+	border-radius: var(--studio-radius);
+}
+
+html[data-studio] [data-studio-archived-thread] {
+	opacity: 1;
+
+	& .studio-thread-title {
+		font-size: var(--studio-name);
+		line-height: 1.35;
+		color: var(--studio-muted);
+	}
+
+	& > button > span:not(.studio-thread-title) {
+		font-size: var(--studio-label);
+		color: var(--studio-faint) !important;
+	}
+}
+
 html[data-studio] [data-studio-archived-thread] [data-studio-thread-actions] {
 	background: linear-gradient(90deg, transparent, var(--bg-sidebar) 18%);
+}
+
+html[data-studio][data-phone='true'] [data-studio-archived-thread] {
+	height: max(44px, 2.75rem);
+	margin-left: calc(1.3125rem + 0.5rem);
+}
+
+/* Opening the drawer brings the active row in with its neighbours. */
+html[data-studio][data-phone='true'] :is([data-row-active], [data-thread-active]) {
+	scroll-margin-block: 72px;
+}
+
+/* A collapsed project keeps the mark and the fill of what it hides. */
+html[data-studio] [data-studio-project-summary] {
+	font-size: var(--studio-label);
+	color: var(--studio-faint) !important;
+}
+
+html[data-studio] [data-studio-project-header][data-contains-active] {
+	background-color: var(--studio-active);
+	box-shadow: inset 2px 0 0 var(--accent-color);
 }
 
 html[data-studio] [data-studio-threads-section] [data-studio-archived-thread]:hover,
@@ -4243,7 +4331,7 @@ html[data-studio] [data-studio-threads-section] [data-studio-archived-thread]:fo
 }
 
 html[data-studio] [data-studio-threads-section] [data-studio-archived-thread][data-thread-active] {
-	background-color: var(--studio-active-strong);
+	background-color: var(--studio-active);
 	box-shadow:
 		inset 2px 0 0 var(--accent-color),
 		inset 0 0 0 1px var(--studio-line-strong);
@@ -4299,9 +4387,16 @@ html[data-studio] [data-studio-new-thread-popover] button:hover {
 	background-color: var(--studio-hover) !important;
 }
 
-html[data-studio] [data-studio-new-thread-popover] input::placeholder {
-	color: var(--studio-muted);
-	opacity: 1;
+html[data-studio] [data-studio-new-thread-popover] {
+	& input::placeholder {
+		font-style: normal;
+		color: var(--studio-muted);
+		opacity: 1;
+	}
+
+	& .text-2xs {
+		color: var(--studio-muted) !important;
+	}
 }
 
 html[data-studio][data-theme-mode='light'] [data-studio-new-thread-popover] input {

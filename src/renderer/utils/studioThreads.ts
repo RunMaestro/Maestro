@@ -107,7 +107,8 @@ export function studioActivityAge(timestamp: number): string {
 
 /** Most recent activity timestamp for a session (last log message or creation time). */
 export function getSessionActivityTimestamp(session: Session): number {
-	let latest = session.createdAt || 0;
+	// A browser client boots without transcripts; the host sends their last time.
+	let latest = Math.max(session.createdAt || 0, session.deferredContent?.lastActivityAt ?? 0);
 	for (const tab of session.aiTabs ?? []) {
 		if (tab.createdAt && tab.createdAt > latest) latest = tab.createdAt;
 		const lastLog = tab.logs?.[tab.logs.length - 1];

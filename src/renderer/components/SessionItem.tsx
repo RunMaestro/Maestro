@@ -50,7 +50,7 @@ function studioRecent(session: Session): { tabName: string; at: number | null } 
 	const tabs = session.aiTabs ?? [];
 	const tab = tabs.find((t) => t.id === session.activeTabId) ?? tabs[0];
 	if (!tab) return null;
-	let at: number | null = null;
+	let at: number | null = session.deferredContent?.lastActivityAt ?? null;
 	for (const t of tabs) {
 		const last = t.logs[t.logs.length - 1]?.timestamp;
 		if (last !== undefined && (at === null || last > at)) at = last;

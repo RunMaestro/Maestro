@@ -1990,10 +1990,12 @@ function SessionListInner(props: SessionListProps) {
 			const activeEl = sidebarContainerRef?.current?.querySelector<HTMLElement>(
 				'[data-row-active], [data-thread-active]'
 			);
-			activeEl?.scrollIntoView({ block: 'center', behavior: 'instant' });
+			// Studio's creation actions scroll with the list, so it moves only as far
+			// as the active row needs.
+			activeEl?.scrollIntoView({ block: studio ? 'nearest' : 'center', behavior: 'instant' });
 		});
 		return () => cancelAnimationFrame(frame);
-	}, [isXs, leftSidebarOpen, activeSessionId]);
+	}, [isXs, leftSidebarOpen, activeSessionId, studio]);
 
 	const studioActions = studio && leftSidebarOpen && !sessionFilterOpen && (
 		<StudioSidebarTopActions
@@ -2379,6 +2381,7 @@ function SessionListInner(props: SessionListProps) {
 						<div className="mb-1" role="group" aria-label="Pinned" data-pinned-group>
 							<div className="px-3 py-1.5 flex items-center" aria-hidden="true">
 								<div
+									data-studio-section-heading
 									className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider flex-1"
 									style={{ color: theme.colors.textDim }}
 								>
@@ -2574,7 +2577,6 @@ function SessionListInner(props: SessionListProps) {
 									className="flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider flex-1"
 									style={{ color: theme.colors.textDim }}
 								>
-									<Bot className="w-3 h-3 shrink-0" aria-hidden="true" />
 									<span>Agents</span>
 								</div>
 								{!isSecondaryWindow && !activeVirtualGrouping && (
@@ -2666,6 +2668,7 @@ function SessionListInner(props: SessionListProps) {
 							const rows = expanded ? (
 								<div
 									className="flex flex-col border-l ml-4"
+									data-group-body
 									style={{ borderColor: theme.colors.border }}
 								>
 									{groupSessions.map((session) =>
