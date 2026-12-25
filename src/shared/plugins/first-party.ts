@@ -243,7 +243,8 @@ export const PIANOLA_FIRST_PARTY_PLUGIN_PERMISSIONS: readonly PermissionRequest[
  */
 export const PIANOLA_FIRST_PARTY_PLUGIN_USAGE: FirstPartyUsageGuide = {
 	overview: [
-		'Pianola watches the agents you choose. When one stops to ask you something (a permission, a plan to review, a choice), the question shows up in one place and you answer it there.',
+		'Pianola watches the agents you choose. When one stops to ask you something (a plan to review, a choice, a plain question), the question shows up in one place and you answer it there.',
+		'Permission prompts show up too, but only from agents that offer Standard access in the composer, such as Claude Code and Codex. Oh My Pi and others without it cannot ask Maestro: they run with the access you gave them, and refuse what is not allowed.',
 		'Turning it on pins one Pianola agent to the top of the Left Bar. Its Dashboard is where everything happens; it is also a real chat agent you can talk to.',
 		'Nothing is watched until you pick agents, and nothing is answered for you without a rule you wrote.',
 	],

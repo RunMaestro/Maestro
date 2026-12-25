@@ -177,6 +177,7 @@ export function MemoryPage({ theme }: { theme: Theme }) {
 				)}
 				<MemorySetup
 					state={state}
+					sources={sources}
 					config={config}
 					busy={busy}
 					onChange={setDraft}

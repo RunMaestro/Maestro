@@ -16,13 +16,14 @@ import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { FilterInput } from '../ui/FilterInput';
 import { FailureNotice, PnlButton, Section } from './controls';
+import { projectName } from './memoryText';
 
 type RecallMode = MemoryRecallIntent['mode'] | 'infer';
 
 const STATUS: Record<ContextualMemory['status'], string> = {
 	current: '',
 	proposed: 'Proposed, not settled',
-	contested: 'Contested',
+	contested: 'In dispute',
 	superseded: 'No longer true',
 };
 
@@ -33,7 +34,42 @@ const SUPPORT: Record<ContextualMemory['support'], string> = {
 	unverified: 'Not verified',
 };
 
-const projectName = (path: string): string => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+const day = (iso: string): string =>
+	new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+
+/** Which project a fact is about and since when. Two projects can each have their own truth. */
+function scopeAndDate({ projectPath, projectId, validFrom, validTo }: ContextualMemory): string {
+	const scope = projectId === null ? 'All projects' : projectPath ? projectName(projectPath) : '';
+	const time = validTo
+		? `until ${day(validTo)}`
+		: validFrom
+			? `since ${day(validFrom)}`
+			: 'no date known';
+	return [scope, time].filter(Boolean).join(', ');
+}
+
+interface MemoryGroup {
+	title?: string;
+	hint?: string;
+	items: ContextualMemory[];
+}
+
+/** While browsing: what needs a decision, then what the user wants, then what was seen. */
+function groups(memories: ContextualMemory[], browsing: boolean): MemoryGroup[] {
+	if (!browsing) return [{ items: memories }];
+	const settled = memories.filter(({ status }) => status !== 'contested');
+	const wanted = ({ kind }: ContextualMemory): boolean =>
+		kind === 'preference' || kind === 'decision' || kind === 'commitment';
+	return [
+		{
+			title: 'These disagree',
+			hint: 'Pianola uses none of them until you keep one.',
+			items: memories.filter(({ status }) => status === 'contested'),
+		},
+		{ title: 'What you prefer and decided', items: settled.filter(wanted) },
+		{ title: 'About your projects', items: settled.filter((memory) => !wanted(memory)) },
+	].filter(({ items }) => items.length > 0);
+}
 
 export function MemoryBank({
 	theme,
@@ -118,6 +154,78 @@ export function MemoryBank({
 		setSelected(memory);
 		setCorrection(null);
 	};
+
+	const list = (items: ContextualMemory[]) => (
+		<ul className="pnl-rows">
+			{items.map((memory) => {
+				const active = selected?.id === memory.id;
+				return (
+					<li key={memory.id}>
+						<button
+							type="button"
+							className="pnl-agent card-button !grid-cols-[minmax(0,1fr)_auto]"
+							aria-expanded={active}
+							onClick={() => open(active ? null : memory)}
+						>
+							<span className="min-w-0">
+								<span className="block break-words">{stripMarkdown(memory.text)}</span>
+								<span className="block pnl-meta">{scopeAndDate(memory)}</span>
+							</span>
+							<span className="pnl-meta">
+								{[memory.pinned ? 'Pinned' : '', STATUS[memory.status]].filter(Boolean).join(', ')}
+							</span>
+						</button>
+						{active && selected && (
+							<MemoryDetail
+								memory={selected}
+								sources={sources}
+								disputes={(memories ?? []).filter(({ id }) => selected.related.includes(id))}
+								correction={correction}
+								busy={busy}
+								onCorrection={setCorrection}
+								onCorrect={(text) =>
+									void run(async () => {
+										open(
+											await request<ContextualMemory>({
+												action: 'correct',
+												id: selected.id,
+												text,
+												projectPath: project || undefined,
+											})
+										);
+										await load();
+									})
+								}
+								onPin={() =>
+									void run(async () => {
+										setSelected(
+											await request<ContextualMemory>({
+												action: 'pin',
+												id: selected.id,
+												pinned: !selected.pinned,
+											})
+										);
+										await load();
+									})
+								}
+								onForget={() =>
+									openConfirmModal(
+										'Forget this for good? Pianola will not learn it again from the same chats. Your chats are not deleted.',
+										() =>
+											void run(async () => {
+												await request({ action: 'forget', id: selected.id });
+												open(null);
+												await load();
+											})
+									)
+								}
+							/>
+						)}
+					</li>
+				);
+			})}
+		</ul>
+	);
 
 	const exportBank = (): Promise<void> =>
 		run(async () => {
@@ -285,73 +393,15 @@ export function MemoryBank({
 							: 'Nothing yet. Facts appear here as your history is read.'}
 					</p>
 				) : (
-					<ul className="pnl-rows">
-						{memories.map((memory) => {
-							const active = selected?.id === memory.id;
-							return (
-								<li key={memory.id}>
-									<button
-										type="button"
-										className="pnl-agent card-button !grid-cols-[minmax(0,1fr)_auto]"
-										aria-expanded={active}
-										onClick={() => open(active ? null : memory)}
-									>
-										<span className="min-w-0 break-words">{stripMarkdown(memory.text)}</span>
-										<span className="pnl-meta">
-											{[memory.pinned ? 'Pinned' : '', STATUS[memory.status]]
-												.filter(Boolean)
-												.join(', ')}
-										</span>
-									</button>
-									{active && selected && (
-										<MemoryDetail
-											memory={selected}
-											sources={sources}
-											correction={correction}
-											busy={busy}
-											onCorrection={setCorrection}
-											onCorrect={(text) =>
-												void run(async () => {
-													open(
-														await request<ContextualMemory>({
-															action: 'correct',
-															id: selected.id,
-															text,
-															projectPath: project || undefined,
-														})
-													);
-													await load();
-												})
-											}
-											onPin={() =>
-												void run(async () => {
-													setSelected(
-														await request<ContextualMemory>({
-															action: 'pin',
-															id: selected.id,
-															pinned: !selected.pinned,
-														})
-													);
-													await load();
-												})
-											}
-											onForget={() =>
-												openConfirmModal(
-													'Forget this for good? Pianola will not learn it again from the same chats. Your chats are not deleted.',
-													() =>
-														void run(async () => {
-															await request({ action: 'forget', id: selected.id });
-															open(null);
-															await load();
-														})
-												)
-											}
-										/>
-									)}
-								</li>
-							);
-						})}
-					</ul>
+					groups(memories, query.trim() === '' && mode === 'current').map(
+						({ title, hint, items }) => (
+							<div key={title ?? 'all'} className="mb-5">
+								{title && <h4 className="font-medium">{title}</h4>}
+								{hint && <p className="pnl-soft">{hint}</p>}
+								{list(items)}
+							</div>
+						)
+					)
 				)}
 			</Section>
 		</>
@@ -361,6 +411,7 @@ export function MemoryBank({
 function MemoryDetail({
 	memory,
 	sources,
+	disputes,
 	correction,
 	busy,
 	onCorrection,
@@ -370,6 +421,8 @@ function MemoryDetail({
 }: {
 	memory: ContextualMemory;
 	sources: MemorySource[];
+	/** The facts this one cannot be true together with. */
+	disputes: ContextualMemory[];
 	correction: string | null;
 	busy: boolean;
 	onCorrection: (text: string | null) => void;
@@ -385,9 +438,14 @@ function MemoryDetail({
 			)}
 			<p className="pnl-meta">
 				{SUPPORT[memory.support]}
-				{memory.validFrom && `, true since ${memory.validFrom.slice(0, 10)}`}
-				{memory.validTo && ` until ${memory.validTo.slice(0, 10)}`}
+				{memory.validFrom && `, true since ${day(memory.validFrom)}`}
+				{memory.validTo && ` until ${day(memory.validTo)}`}
 			</p>
+			{disputes.length > 0 && (
+				<p className="mt-2">
+					Disagrees with: {disputes.map((other) => stripMarkdown(other.text)).join('; ')}
+				</p>
+			)}
 			{memory.evidence.length > 0 && (
 				<details className="pnl-more mt-2">
 					<summary>Where it comes from ({memory.evidence.length})</summary>
@@ -422,7 +480,7 @@ function MemoryDetail({
 					className="pnl-field mt-3"
 					rows={3}
 					autoFocus
-					aria-label="Corrected fact"
+					aria-label="Edit this fact"
 					value={correction}
 					onChange={(event) => onCorrection(event.target.value)}
 				/>
@@ -430,8 +488,13 @@ function MemoryDetail({
 			<div className="pnl-actions mt-3">
 				{correction === null ? (
 					<>
+						{memory.status === 'contested' && (
+							<PnlButton kind="primary" disabled={busy} onClick={() => onCorrect(memory.text)}>
+								Keep this one
+							</PnlButton>
+						)}
 						<PnlButton disabled={busy} onClick={() => onCorrection(memory.text)}>
-							Correct
+							Edit
 						</PnlButton>
 						<PnlButton kind="quiet" disabled={busy} onClick={onPin}>
 							{memory.pinned ? 'Unpin' : 'Pin'}
@@ -447,7 +510,7 @@ function MemoryDetail({
 							disabled={busy || !correction.trim()}
 							onClick={() => onCorrect(correction)}
 						>
-							Save correction
+							Save
 						</PnlButton>
 						<PnlButton kind="quiet" onClick={() => onCorrection(null)}>
 							Cancel

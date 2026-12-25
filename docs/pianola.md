@@ -4,9 +4,11 @@ description: A manager agent that watches your other agents, answers the prompts
 icon: user-gear
 ---
 
-Pianola is a manager agent that sits above your other agents. It watches the tabs you point it at, notices when one has stopped and is waiting on you (a permission prompt, a plan to review, a multiple-choice question), and decides what to do: answer it from a rule you wrote, or escalate it to you.
+Pianola is a manager agent that sits above your other agents. It watches the tabs you point it at, notices when one has stopped and is waiting on you (a plan to review, a multiple-choice question, a plain question, or a permission prompt), and decides what to do: answer it from a rule you wrote, or escalate it to you.
 
 The problem it solves is the one you hit the moment you run more than two or three agents at once. They do not fail loudly. They stop, quietly, waiting for a yes. You come back after twenty minutes and find four of them parked on questions you would have answered identically without thinking.
+
+**Permission prompts** reach Pianola only from agents that can ask through Maestro. Those are the ones that offer **Standard** access in the composer: Claude Code, Codex, Qwen3 Coder, Hermes, Factory Droid and Grok. Oh My Pi and the other agents run in a mode without prompts. If you set such an agent's own CLI to ask first, it refuses the action, says so in its reply, and Pianola has nothing to show.
 
 Pianola is an [Encore Feature](/encore-features), off by default. It ships as the first-party **Pianola** plugin.
 
@@ -69,11 +71,13 @@ Memory is off until you turn it on, and it is separate from watching. Setup asks
 
 The processing provider can use any supported Maestro CLI: **Claude Code, Codex, Antigravity, Qwen3 Coder, Hermes, Pi, Oh My Pi, OpenCode, Factory Droid, Copilot CLI, or Grok**. Local Ollama and the OpenAI/NaN APIs remain available. Maestro detects CLI executables, configured model defaults, and API credential presence automatically; secret values are never copied into the bank. CLI extraction disables tools where supported, otherwise enforces the provider's read-only mode, and always runs in an isolated temporary workspace with the same consent, checkpoints, budgets, and transport accounting as API extraction. Advanced settings are only for overrides. Maestro fills the detected defaults for you.
 
+Every fact names its project and since when it holds, because two projects can each have their own truth. When a newer fact makes an older one in the same project false, the older one stops being current and stays under **Search options**, **Look at**, **Everything, past and present** as "No longer true". When it is unclear which of two holds, for example same date, or something an agent saw against something you said, neither counts as current. They show under **These disagree**, and **Keep this one** settles it. Facts you type in yourself with **Remember** are not checked against the others.
+
 Inspect the original evidence, support label, scope, and current/proposed/contested/superseded status before relying on a claim.
 
 Memory retains preferences, project knowledge, decisions and rejected alternatives, episodes, commitments, and broader context. It uses a desktop-owned SQLite bank with lexical search and a pinned local semantic embedding model. The manager, watchers, and dispatched tasks receive bounded, relevant context, not the whole bank.
 
-You can explicitly remember information, correct a claim while retaining earlier decision history, pin or unpin a record, forget it, and export the bank. Native transcripts and external backups are not deleted by forgetting. Forgetting deletes the bank's linked evidence and indexes and persists suppression against learning the same evidence again.
+You can explicitly remember information, edit a claim while retaining earlier decision history, pin or unpin a record, forget it, and export the bank. Native transcripts and external backups are not deleted by forgetting. Forgetting deletes the bank's linked evidence and indexes and persists suppression against learning the same evidence again.
 
 ### Programs
 

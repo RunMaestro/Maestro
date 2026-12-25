@@ -68,6 +68,8 @@ export interface ContextualMemory {
 	supersedes: string | null;
 	/** Semantically verified identity; merge evidence without overwriting the existing assertion. */
 	duplicateOf?: string;
+	/** Admission only: facts that cannot be true at the same time as this one. Stored as links. */
+	conflicts?: string[];
 }
 export interface MemoryRoot {
 	provider: string;

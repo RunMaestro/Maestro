@@ -4,7 +4,13 @@
  */
 
 import type { ReactNode } from 'react';
-import type { MemoryConfig, MemoryRoot, MemoryState } from '../../../shared/pianola/memory';
+import { truncatePath } from '../../../shared/formatters';
+import type {
+	MemoryConfig,
+	MemoryRoot,
+	MemorySource,
+	MemoryState,
+} from '../../../shared/pianola/memory';
 import {
 	MEMORY_PROVIDER_PRESETS,
 	memoryProviderId,
@@ -14,6 +20,7 @@ import {
 } from '../../../shared/pianola/memory-providers';
 import { PnlButton } from './controls';
 import { MemoryAdvanced, historyProviderName } from './MemoryAdvanced';
+import { excerptRecipient, historyContents } from './memoryText';
 
 type Reader = 'device' | 'cli' | 'api';
 
@@ -36,10 +43,13 @@ function missingStep(
 }
 
 function HistoryRow({
+	contents,
 	root,
 	mine,
 	onChange,
 }: {
+	/** What was found in it; empty before the first read. */
+	contents: string;
 	root: MemoryRoot;
 	mine: boolean;
 	onChange: (update: Partial<MemoryRoot>, mine: boolean) => void;
@@ -62,8 +72,9 @@ function HistoryRow({
 				/>
 				<span className="min-w-0">
 					<span className="block">{historyProviderName(root.provider)}</span>
+					{contents && <span className="block pnl-meta">{contents}</span>}
 					<span className="block pnl-meta pnl-truncate" title={root.path}>
-						{root.path}
+						{truncatePath(root.path, 46)}
 					</span>
 				</span>
 			</label>
@@ -124,6 +135,7 @@ function ReaderChoice({
 
 export function MemorySetup({
 	state,
+	sources,
 	config,
 	busy,
 	onChange,
@@ -133,6 +145,7 @@ export function MemorySetup({
 	onClose,
 }: {
 	state: MemoryState;
+	sources: readonly MemorySource[];
 	config: MemoryConfig;
 	busy: boolean;
 	onChange: (config: MemoryConfig) => void;
@@ -174,6 +187,7 @@ export function MemorySetup({
 	const renderRow = ({ root, index, mine }: (typeof rows)[number]) => (
 		<HistoryRow
 			key={root.provider + root.path}
+			contents={historyContents(sources.filter((source) => source.root === root.path))}
 			root={root}
 			mine={mine}
 			onChange={(update, isMine) => updateRoot(index, update, isMine)}
@@ -290,7 +304,7 @@ export function MemorySetup({
 							onChange={(event) => onChange({ ...config, hostedConsent: event.target.checked })}
 						/>
 						<span>
-							Allow excerpts of the ticked history to be sent to {preset.label}
+							Allow excerpts of the ticked history to be sent to {excerptRecipient(config)}
 							<span className="block pnl-meta">
 								Known secrets are filtered out first, but filtering can miss some.
 							</span>
