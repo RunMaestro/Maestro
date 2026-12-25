@@ -90,24 +90,20 @@ vi.mock('../../main/utils/networkUtils', () => ({
 import { WebServer } from '../../main/web-server';
 import { registerTabCallbacks } from '../../main/web-server/callbacks/tabCallbacks';
 
-/** One rename as the stand-in renderer received it. */
-interface ReceivedRename {
-	tabId: string;
-	newName: string;
-	responseChannel: string;
-	receivedAt: number;
-}
-
 describe.skipIf(!runTests)('Remote Tab Rename Integration Tests', () => {
 	let server: WebServer;
 	let wsUrl: string;
-	let received: ReceivedRename[];
+	/** What the stand-in renderer did, in order: each rename's receipt and its persistence. */
+	let rendererEvents: string[];
 	/** How long the stand-in renderer takes to persist a given name. */
 	let persistDelayByName: Map<string, number>;
+	/** Names whose persistence waits for the test's own signal instead of a timer. */
+	let persistGateByName: Map<string, Promise<void>>;
 
 	beforeEach(async () => {
-		received = [];
+		rendererEvents = [];
 		persistDelayByName = new Map();
+		persistGateByName = new Map();
 
 		server = new WebServer(0);
 		server.setGetSessionsCallback(() => [
@@ -131,16 +127,19 @@ describe.skipIf(!runTests)('Remote Tab Rename Integration Tests', () => {
 			send: (
 				channel: string,
 				_sessionId: string,
-				tabId: string,
+				_tabId: string,
 				newName: string,
 				responseChannel: string
 			) => {
 				if (channel !== 'remote:renameTab') return;
-				received.push({ tabId, newName, responseChannel, receivedAt: Date.now() });
-				setTimeout(
-					() => ipcMain.emit(responseChannel, {}, { success: true }),
-					persistDelayByName.get(newName) ?? 0
-				);
+				rendererEvents.push(`received ${newName}`);
+				const persist = () => {
+					rendererEvents.push(`persisted ${newName}`);
+					ipcMain.emit(responseChannel, {}, { success: true });
+				};
+				const gate = persistGateByName.get(newName);
+				if (gate) void gate.then(persist);
+				else setTimeout(persist, persistDelayByName.get(newName) ?? 0);
 			},
 		});
 		webContents.setMaxListeners(0);
@@ -266,10 +265,16 @@ describe.skipIf(!runTests)('Remote Tab Rename Integration Tests', () => {
 
 		await waitFor(() => results.length === 2, 15000, 'both rename results');
 
-		// The renderer persisted and painted them in request order, so the last
-		// name it applied is the newest one.
-		expect(received.map((r) => r.newName)).toEqual(['Older', 'Newer']);
-		expect(received[1].receivedAt).toBeGreaterThanOrEqual(received[0].receivedAt + 400);
+		// The renderer was not handed the newer rename until it had persisted the
+		// older one, so the last name it applied is the newest one. Asserted as an
+		// order of events, not as elapsed time: a 400 ms timer can read as 399 ms
+		// on the wall clock.
+		expect(rendererEvents).toEqual([
+			'received Older',
+			'persisted Older',
+			'received Newer',
+			'persisted Newer',
+		]);
 
 		// And a client applying results as they arrive ends on the newest name.
 		expect(results.map((r) => r.newName)).toEqual(['Older', 'Newer']);
@@ -279,8 +284,10 @@ describe.skipIf(!runTests)('Remote Tab Rename Integration Tests', () => {
 	}, 30000);
 
 	it('runs renames for different tabs concurrently', async () => {
-		persistDelayByName.set('Tab One', 400);
-		persistDelayByName.set('Tab Two', 0);
+		// Tab One cannot finish persisting until this test says so, which makes the
+		// overlap certain however slowly the machine runs.
+		let releaseTabOne!: () => void;
+		persistGateByName.set('Tab One', new Promise<void>((resolve) => (releaseTabOne = resolve)));
 
 		const client = await createWebClient();
 		await new Promise((r) => setTimeout(r, 200));
@@ -303,13 +310,16 @@ describe.skipIf(!runTests)('Remote Tab Rename Integration Tests', () => {
 			})
 		);
 
-		await waitFor(() => results.length === 2, 15000, 'both rename results');
+		// Tab Two completes while Tab One is still held: the per-tab key must not
+		// turn into an app-wide rename lock. Under such a lock Tab Two would never
+		// reach the renderer, and this wait would time out.
+		await waitFor(() => results.length === 1, 15000, 'the Tab Two result while Tab One is held');
+		expect(rendererEvents).toEqual(['received Tab One', 'received Tab Two', 'persisted Tab Two']);
 
-		// Both reached the renderer without waiting on each other: the per-tab key
-		// must not turn into an app-wide rename lock.
-		expect(received.map((r) => r.newName).sort()).toEqual(['Tab One', 'Tab Two']);
-		expect(received[1].receivedAt).toBeLessThan(received[0].receivedAt + 400);
+		releaseTabOne();
+		await waitFor(() => results.length === 2, 5000, 'the Tab One result');
 		expect(results.map((r) => r.newName)).toEqual(['Tab Two', 'Tab One']);
+		expect(results.every((r) => r.success === true)).toBe(true);
 
 		client.close();
 	}, 30000);
