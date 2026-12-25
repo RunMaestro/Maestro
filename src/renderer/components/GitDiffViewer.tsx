@@ -1023,7 +1023,8 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 		<GitViewerShell
 			theme={theme}
 			title={title}
-			subtitle={agentName}
+			// Studio opens it beside the thread, which is already named there.
+			subtitle={studio && workingTree ? undefined : agentName}
 			headerMeta={
 				hasFiles ? (
 					<>
