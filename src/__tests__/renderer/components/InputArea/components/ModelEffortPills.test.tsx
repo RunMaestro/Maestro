@@ -11,7 +11,6 @@ const renderPills = (props: Partial<React.ComponentProps<typeof ModelEffortPills
 			isVisible
 			theme={mockTheme}
 			provider="claude-code"
-			providerShownBeside
 			availableModels={['opus', 'sonnet']}
 			availableEfforts={['', 'high']}
 			onModelChange={vi.fn()}
@@ -34,7 +33,7 @@ describe('ModelEffortPills in Studio', () => {
 
 	it('says the CLI decides while nothing is known', () => {
 		renderPills({});
-		expect(pills()).toEqual(['Model: CLI default', 'Effort: CLI default']);
+		expect(pills()).toEqual(['Claude Code default', 'Effort: CLI default']);
 	});
 
 	it("reads the CLI's own defaults, even before it lists any models", () => {

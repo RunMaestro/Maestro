@@ -228,10 +228,10 @@ export function PhoneComposerHandle({
 							style={{ color: theme.colors.textDim }}
 							aria-label={`${permLabel ? `${permLabel}, ` : ''}${dock.model}. Change`}
 						>
-							{permLabel && (
+							{permLabel && permMode !== 'standard' && (
 								<AccessIcon
 									className="w-4 h-4 shrink-0"
-									style={{ color: permMode === 'full' ? theme.colors.warning : undefined }}
+									style={{ color: theme.colors.textMain }}
 									aria-hidden="true"
 								/>
 							)}
