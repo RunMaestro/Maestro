@@ -105,6 +105,8 @@ export interface CueProcessInfo {
 /** Result of a process execution */
 export interface ProcessRunResult {
 	executionStarted?: boolean;
+	/** See `CueRunResult.failedOnlyOnRefusedCalls`. */
+	failedOnlyOnRefusedCalls?: boolean;
 	stdout: string;
 	stderr: string;
 	exitCode: number | null;
@@ -884,6 +886,7 @@ export async function runProcess(
 		const reason = describeUnapprovedToolCalls(unapproved);
 		onLog('error', `[CUE] Run ${runId}: ${reason}`);
 		stderrText = stderrText ? `${reason}\n${stderrText}` : reason;
+		return { ...finish(status, exit.exitCode, stderrText), failedOnlyOnRefusedCalls: true };
 	}
 	// An in-band failure has no stderr of its own, so name it there: that is
 	// where a failed run's reason is read from.
