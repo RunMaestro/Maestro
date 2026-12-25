@@ -374,7 +374,7 @@ describe('theme utilities', () => {
 		describe('edge cases', () => {
 			it('handles very large values', () => {
 				// 1000 days
-				expect(formatActiveTime(1000 * DAY)).toBe('1000D');
+				expect(formatActiveTime(1000 * DAY)).toBe(`${(1000).toLocaleString()}D`);
 			});
 		});
 	});

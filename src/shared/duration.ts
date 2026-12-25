@@ -79,6 +79,20 @@ export const DURATION_LADDER_DAYS = [
 	'second',
 ] as const satisfies readonly DurationUnit[];
 
+/**
+ * Weeks omitted, so days run straight up to a month and months to a year:
+ * `2mo 13d`, not `2mo 1w`. With a two-rung budget a week would swallow the day
+ * count. Right for totals that start in seconds and can grow to years.
+ */
+export const DURATION_LADDER_CALENDAR = [
+	'year',
+	'month',
+	'day',
+	'hour',
+	'minute',
+	'second',
+] as const satisfies readonly DurationUnit[];
+
 /** Hour-capped: a 30-hour span reads `30h`, not `1d 6h`. Right for run times, wrong for calendar gaps. */
 export const DURATION_LADDER_HOURS = [
 	'hour',
@@ -130,8 +144,10 @@ export interface HumanizeDurationOptions {
 }
 
 function renderUnit(value: number, unit: UnitSpec, style: DurationStyle): string {
-	if (style === 'long') return `${value} ${unit.long}${value === 1 ? '' : 's'}`;
-	return `${value}${style === 'caps' ? unit.caps : unit.short}`;
+	// A capped ladder can run its top rung into the thousands: `1,773h`.
+	const count = value >= 1000 ? value.toLocaleString() : String(value);
+	if (style === 'long') return `${count} ${unit.long}${value === 1 ? '' : 's'}`;
+	return `${count}${style === 'caps' ? unit.caps : unit.short}`;
 }
 
 /**
@@ -189,7 +205,8 @@ export function humanizeDuration(ms: number, options: HumanizeDurationOptions = 
 }
 
 /**
- * Hour-capped, zero-padded: `"0s"`, `"45s"`, `"5m 30s"`, `"2h 15m"`, `"30h 0m"`.
+ * Two rungs, zero-padded, carrying to years: `"0s"`, `"45s"`, `"5m 30s"`,
+ * `"2h 15m"`, `"1d 6h"`, `"2mo 13d"`, `"1y 0mo"`.
  *
  * The default for dashboards and stat cards. Padding keeps a column of these
  * from jittering between one and two segments as values tick over.
@@ -198,7 +215,7 @@ export function humanizeDuration(ms: number, options: HumanizeDurationOptions = 
  * @returns Formatted duration
  */
 export function formatDurationHuman(ms: number): string {
-	return humanizeDuration(ms, { units: DURATION_LADDER_HOURS, keepZeroUnits: true });
+	return humanizeDuration(ms, { units: DURATION_LADDER_CALENDAR, keepZeroUnits: true });
 }
 
 /**

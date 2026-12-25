@@ -786,6 +786,7 @@ export {
 	DURATION_MS,
 	DURATION_LADDER_FULL,
 	DURATION_LADDER_DAYS,
+	DURATION_LADDER_CALENDAR,
 	DURATION_LADDER_HOURS,
 } from './duration';
 export type { DurationUnit, DurationStyle, HumanizeDurationOptions } from './duration';

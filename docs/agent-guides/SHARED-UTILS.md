@@ -292,7 +292,7 @@ works. `duration.ts` is canonical and is where new duration work belongs.
 | Function                             | Signature                     | Purpose                                                                                                                                                                                            |
 | ------------------------------------ | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `humanizeDuration(ms, options?)`     | `(number, opts?) => string`   | The engine. Reach for it when no preset fits.                                                                                                                                                      |
-| `formatDurationHuman(ms)`            | `(number) => string`          | Hour-capped, zero-padded: `"45s"`, `"5m 30s"`, `"2h 15m"`, `"30h 0m"`. The default.                                                                                                                |
+| `formatDurationHuman(ms)`            | `(number) => string`          | Two rungs, zero-padded, to years: `"45s"`, `"5m 30s"`, `"1d 6h"`, `"2mo 13d"`. The default.                                                                                                        |
 | `formatDurationCompact(ms)`          | `(number) => string`          | Drops seconds past a minute: `"45s"`, `"5m"`, `"2h 15m"`.                                                                                                                                          |
 | `formatDurationVerbose(ms)`          | `(number) => string`          | Words: `"5 minutes 30 seconds"`, `"1 hour 15 minutes"`.                                                                                                                                            |
 | `formatDurationParts(ms)`            | `(number) => string`          | Up to four segments: `"500ms"`, `"2m 30s"`, `"1h 15m 20s"`, `"3d 2h 15m"`.                                                                                                                         |
@@ -306,7 +306,7 @@ works. `duration.ts` is canonical and is where new duration work belongs.
 | `formatTurnDuration(ms)`             | `(number) => string`          | Transcript turn time, day-capped and second-free: `"<1m"`, `"25m"`, `"5d 6h 25m"`.                                                                                                                 |
 
 `DURATION_MS` gives each unit's size in ms - use it instead of redeclaring
-`const DAY = 86400000`. `DURATION_LADDER_FULL` / `_DAYS` / `_HOURS` are the prebuilt
+`const DAY = 86400000`. `DURATION_LADDER_FULL` / `_CALENDAR` / `_DAYS` / `_HOURS` are the prebuilt
 ladders.
 
 ### `humanizeDuration` options
