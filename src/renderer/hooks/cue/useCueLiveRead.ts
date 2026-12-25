@@ -45,7 +45,7 @@ export function useCueLiveRead<T>(
 			setError(null);
 		} catch (err) {
 			if (!mountedRef.current) return;
-			setError(ipcErrorMessage(err, failureMessage));
+			setError(err instanceof Error ? ipcErrorMessage(err, failureMessage) : failureMessage);
 		}
 	}, [read, failureMessage]);
 

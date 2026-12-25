@@ -217,7 +217,7 @@ describe('cueTrigger command', () => {
 		it('names the run that fired it, and says that the work waits for power', async () => {
 			const sent = await triggerAs('cue', { waitingForPower: true });
 			expect(sent.startedByCue).toEqual({ runId: 'run-1' });
-			expect(spies.consoleSpy).toHaveBeenCalledWith(expect.stringContaining('waits for power'));
+			expect(spies.consoleSpy).toHaveBeenCalledWith(expect.stringContaining('It waits for power'));
 			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 

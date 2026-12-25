@@ -115,7 +115,7 @@ export async function cueList(options: CueListOptions): Promise<void> {
 					? `last: ${formatTimeAgo(sub.lastTriggered)}`
 					: 'never triggered';
 				lines.push(
-					`  ${status}  ${sub.name}${failing ? '  [FAILING]' : ''}${sub.batteryWaiting ? '  [HELD]' : ''}`
+					`  ${status}  ${sub.name}${failing ? '  [FAILING]' : ''}${sub.batteryWaiting ? '  [WAITING]' : ''}`
 				);
 				lines.push(`     event: ${sub.eventType}  |  agent: ${sub.sessionName}  |  ${triggered}`);
 				if (sub.failureStreak) {

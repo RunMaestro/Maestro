@@ -3679,6 +3679,7 @@ describe('CueEngine', () => {
 					subscriptions: [
 						{ name: 'caller', event: 'cli.trigger', enabled: true, prompt: 'x' },
 						{ name: 'started', event: 'cli.trigger', enabled: true, prompt: 'x' },
+						{ name: 'started-late', event: 'cli.trigger', enabled: true, prompt: 'x' },
 					],
 				})
 			);
@@ -3689,7 +3690,9 @@ describe('CueEngine', () => {
 			engine.triggerSubscription('caller');
 			const { runId, sessionId } = engine.getActiveRuns()[0];
 			engine.triggerSubscription('started', undefined, undefined, { origin: { runId } });
-			engine.triggerSubscription('started', undefined, undefined, { origin: { runId: 'gone' } });
+			engine.triggerSubscription('started-late', undefined, undefined, {
+				origin: { runId: 'gone' },
+			});
 
 			const origins = onCueRun.mock.calls.map(
 				(call: unknown[]) =>
