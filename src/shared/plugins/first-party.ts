@@ -243,10 +243,10 @@ export const PIANOLA_FIRST_PARTY_PLUGIN_PERMISSIONS: readonly PermissionRequest[
  */
 export const PIANOLA_FIRST_PARTY_PLUGIN_USAGE: FirstPartyUsageGuide = {
 	overview: [
-		'Pianola watches the agents you choose. When one stops to ask you something (a plan to review, a choice, a plain question), the question shows up in one place and you answer it there.',
+		'Pianola keeps your agents moving. When one stops, it answers what your request or your instructions settle, continues unfinished work, and asks for proof. Only what nobody else can decide comes to you, in one place.',
 		'Permission prompts show up too, but only from agents that offer Standard access in the composer, such as Claude Code and Codex. Oh My Pi and others without it cannot ask Maestro: they run with the access you gave them, and refuse what is not allowed.',
 		'Turning it on pins one Pianola agent to the top of the Left Bar. Its Dashboard is where everything happens; it is also a real chat agent you can talk to.',
-		'Nothing is watched until you pick agents. Nothing is answered for you unless a rule of yours fits, or you saved a decision profile it may judge from.',
+		'Nothing happens until you press Keep my agents moving. It covers all of Maestro, now and later, except what you leave out. Only watch and Pick agents are there too.',
 	],
 	access: [
 		{
@@ -259,12 +259,12 @@ export const PIANOLA_FIRST_PARTY_PLUGIN_USAGE: FirstPartyUsageGuide = {
 	],
 	steps: [
 		{
-			title: 'Choose which agents it watches',
-			body: 'Click the pinned Pianola agent, tick the agents or groups, and press Start watching. It keeps watching across restarts and covers every chat and worktree of those agents.',
+			title: 'Press Keep my agents moving',
+			body: 'Click the pinned Pianola agent. The page shows who stands still and the words Pianola decides by. Edit them, then press the button. It keeps going across restarts.',
 		},
 		{
 			title: 'Answer from one place',
-			body: 'Questions land under Needs you with the full message and any offered options. Answer there, open the chat, or dismiss the question. The Pianola row in the Left Bar shows how many are waiting, and whether Pianola has stopped or is paused.',
+			body: 'What only you can decide lands under Only you with the full message and any offered options. Answer there, open the chat, or dismiss the question. The Pianola row in the Left Bar shows how many are waiting, and whether Pianola has stopped or is paused.',
 		},
 		{
 			title: 'Turn a repeated answer into a rule',
@@ -280,9 +280,9 @@ export const PIANOLA_FIRST_PARTY_PLUGIN_USAGE: FirstPartyUsageGuide = {
 		},
 	],
 	notes: [
-		'High-risk questions always come to you. No rule can answer or silence one, because the chat it is reading is not trusted input.',
-		'When no rule fits, the question escalates to you. The one exception is a decision profile you saved: then low and medium risk questions may be answered from it. The Rules page shows this step and has the switch to turn it off.',
-		'Only the agents you choose are touched. Agents on another host cannot be watched.',
+		'High-risk steps always come to you: deploying, publishing, merging, force pushing, deleting data, spending money, messaging people, and secrets or access. No rule, instruction or model can change that, because the chat it is reading is not trusted input.',
+		'Without a model that can read a turn, everything that asks escalates to you. The model is the small one of the provider that Pianola runs on, and the Instructions page shows what that cost today and lets you choose another.',
+		'You can leave any agent or group out. Agents that run on another Maestro are shown, but not answered.',
 		'Turning Pianola off stops all watching at once. Your choices, rules, history and the Pianola agent are kept for when you turn it back on.',
 	],
 	agentCommands: [

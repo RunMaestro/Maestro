@@ -507,7 +507,7 @@ Dispatch a prompt to an agent in the Maestro desktop app and return its tab/sess
 | `--callback-prompt <text>`        | Override the callback prompt body. \{\{DISPATCH_STATUS\}\}, \{\{DISPATCH_TAB_ID\}\}, \{\{DISPATCH_TARGET_ID\}\}, \{\{DISPATCH_OUTPUT\}\}, \{\{DISPATCH_DURATION\}\}, \{\{DISPATCH_TASKS_COMPLETED\}\}, \{\{DISPATCH_TASKS_TOTAL\}\}, \{\{DISPATCH_PROMPT\}\}, \{\{DISPATCH_STATUS_NOTE\}\} and \{\{DISPATCH_CALLBACK_ID\}\} are substituted.                                                   | -       |
 | `--callback-timeout <seconds>`    | Give up and fire a timeout callback after this long (default 3600, max 86400). Inside an Auto Run task it also bounds how long the run waits for this dispatch                                                                                                                                                                                                                                 | -       |
 | `--shell`                         | Run &lt;message> as a shell command in the chat (command mode, the composer's `!`) instead of sending it to the agent. It runs now in the agent's working directory, even mid-turn; the agent never sees it. Returns a runId for `shell read`. Takes --tab, --run-id, --background and --focus only.                                                                                           | -       |
-| `--run-id <id>`                   | With --shell: the id the run takes (default: a new one). A failure prints it too: retry with it, and a command that did start is answered, never run a second time.                                                                                                                                                                                                                            |
+| `--run-id <id>`                   | With --shell: the id the run takes (default: a new one). A failure prints it too: retry with it, and a command that did start is answered, never run a second time.                                                                                                                                                                                                                            | -       |
 
 ## `maestro-cli ask <agent-id> <question>`
 
@@ -1130,7 +1130,7 @@ Show a workflow's stages in full (or one: its number, ID, or name), or change a 
 | Option                      | Description                                                          | Default |
 | --------------------------- | -------------------------------------------------------------------- | ------- |
 | `--name <text>`             | Rename the stage                                                     | -       |
-| `--agent <name>`            | Give the stage to this participant (repeatable; replaces its agents) | -       |
+| `--agent <name>`            | Give the stage to this participant (repeatable; replaces its agents) | `[]`    |
 | `--mode <mode>`             | How several agents work: serial or parallel                          | -       |
 | `--instruction <text>`      | What the agents do in the stage                                      | -       |
 | `--instruction-file <path>` | Read the instruction from a file                                     | -       |
@@ -4163,6 +4163,61 @@ Manage product programs
 | Option   | Description    | Default |
 | -------- | -------------- | ------- |
 | `--json` | Output as JSON | -       |
+
+## `maestro-cli pianola briefing`
+
+What Pianola's page shows now: what needs you, what is ready to send, what finished
+
+| Option   | Description    | Default |
+| -------- | -------------- | ------- |
+| `--json` | Output as JSON | -       |
+
+## `maestro-cli pianola keep-moving`
+
+Keep all agents moving until their work is done (the owner approves it in the app)
+
+| Option         | Description                                                   | Default |
+| -------------- | ------------------------------------------------------------- | ------- |
+| `--only-watch` | Watch all of Maestro without answering or continuing anything | -       |
+| `--json`       | Output as JSON                                                | -       |
+
+## `maestro-cli pianola drive <on|off>`
+
+Let Pianola keep the watched agents going, or only watch them
+
+| Option   | Description    | Default |
+| -------- | -------------- | ------- |
+| `--json` | Output as JSON | -       |
+
+## `maestro-cli pianola instructions [text]`
+
+Show how Pianola should decide, or replace it (the owner approves the text in the app)
+
+| Option            | Description                      | Default |
+| ----------------- | -------------------------------- | ------- |
+| `--agent <agent>` | Only for this agent (name or id) | -       |
+| `--group <group>` | Only for this group (name or id) | -       |
+| `--json`          | Output as JSON                   | -       |
+
+## `maestro-cli pianola leave-out`
+
+Stop watching one agent or group
+
+| Option            | Description      | Default |
+| ----------------- | ---------------- | ------- |
+| `--agent <agent>` | Agent name or id | -       |
+| `--group <group>` | Group name or id | -       |
+| `--json`          | Output as JSON   | -       |
+
+## `maestro-cli pianola take-back`
+
+Watch an agent or group again that was left out (the owner approves it in the app)
+
+| Option            | Description      | Default |
+| ----------------- | ---------------- | ------- |
+| `--agent <agent>` | Agent name or id | -       |
+| `--group <group>` | Group name or id | -       |
+| `--json`          | Output as JSON   | -       |
 
 ## `maestro-cli pianola escalate`
 

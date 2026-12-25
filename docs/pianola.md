@@ -16,13 +16,55 @@ Pianola is an [Encore Feature](/encore-features), off by default. It ships as th
 
 Open **Settings -> Plugins**, find **Pianola**, and turn it on. That pins one Pianola agent to the top of the Left Bar and opens its workspace.
 
-Tick the agents you want watched and press **Start watching**. That is the whole setup. You can tick a group, a single agent, or an agent you have never used. An unused one joins on its first message.
+The page then shows which of your agents stand still right now, the words Pianola would decide by, and one button: **Keep my agents moving**. That is the whole setup. It covers every agent, chat, worktree and group, now and later. **Pick agents** covers only some, and **Only watch** sees everything and answers nothing.
+
+## Keeping agents moving
+
+At the end of every turn Pianola decides, the way you would, what happens next:
+
+- **It can go on.** The agent asks something your request, your instructions or a past answer settles, stopped halfway, or says it is done without anything that shows it. Pianola writes one message in the chat. It is marked **Pianola**; click the mark for the reason.
+- **It is done.** The request is met. You get one notice for the work, not one per turn.
+- **It is yours.** It comes to you under **Only you**.
+
+A choice that can be changed later, such as a color or a library, is made without you. You find it under the finished work as **Decided for you**, with **Change**. What you change there counts for the next question like it in the same project.
+
+### What always comes to you
+
+Deploying, publishing, merging, force pushing, pushing to a shared branch, deleting data or history, spending money, messaging people, and anything with secrets or access. So does a retry of something that reached the outside and stopped halfway. No instruction, rule or model lifts this. When nobody can tell what a step does, it comes to you as well.
+
+There is one permission you can give: pushing the chat's own feature branch and opening its pull request. It takes your words in the instructions (the starter text has the line, and you can remove it), a branch Pianola can prove to be a feature branch, and an agent on this machine.
+
+### How a turn is decided
+
+A finished turn is never answered because no risky word was found. A model reads it first: what the next step is, what it does outside the checkout, and whether something would run twice. It sees what the agent's tools really did, and what the scripts and commands named in the turn contain. Only a step without outside effects goes on. The message itself is then checked once more. Without a model, everything that asks waits for you.
+
+The model is the small one of the provider Pianola's own agent runs on. **Instructions -> Who reads the end of a turn** shows what it cost today, and lets you choose the model Pianola itself uses, or one on this device through Ollama.
+
+Pianola stops and tells you when three messages in a row brought nothing new.
+
+### Your instructions
+
+**Instructions** holds plain sentences: "When you recommend one option, take it." There is one text for all of Maestro, and one for an agent or a group where it differs. Limits come first, and the closest text wins. Only you can change them. Answers you gave yourself are offered below as lines to add.
+
+### Who is covered
+
+Everything, except what you leave out: right-click an agent and choose **Leave Out of Pianola**, or open the list at the bottom of the page. Not covered are Pianola itself, an agent that judges for it, and an agent that runs on another Maestro, because nothing here can prove what was said there. An agent this computer runs over SSH is covered. If its connection drops in the middle of a turn, Pianola does not send anything, since the turn may still run there.
+
+A question that already stood in a chat when Maestro started is listed, but Pianola answers that chat only from your next message on.
+
+### A whole outcome
+
+Write what you want done at the bottom of the page, or in Pianola's chat. Pianola plans it, picks or creates agents, starts them, keeps them moving, and reports once when all of it is done.
+
+### Starting, pausing, taking over
+
+**Pause everything** stops at once, also for a turn that is being read. While you type in a chat, Pianola does not write there. Turning driving on, taking an agent back in, and changing the instructions are yours alone. An agent can ask for them from the command line, and Maestro then asks you in a dialog.
+
+If you used Pianola before, nothing changes until you press the button. Your list keeps watching what it watched, with the rules and judge you allowed. Agents you had left out or paused stay left out.
 
 ## The one thing to understand first
 
-**Nothing is watched until you choose agents, and nothing is answered for you unless you allowed it.** There are exactly two ways to allow it: a rule you wrote or approved, and a [decision profile](#who-answers-when-no-rule-fits) you saved.
-
-With no rules and no decision profile, Pianola is a monitor. It tells you who is stuck and stays out of the way. That is a genuinely useful mode and it is where you should start, because the rules worth writing are the ones your own agents teach you they need.
+**Nothing is watched until you choose, and nothing is answered unless you allowed it.** You allow it with the button above, with a rule you wrote or approved, or with a [decision profile](#who-answers-when-no-rule-fits) you saved. The rest of this page about rules, judging and lists describes Pianola while it does not keep the agents moving. Rules also work while it does: a rule that fits is used before the instructions are read.
 
 ## The workspace
 
@@ -34,7 +76,9 @@ A count on the pinned agent and on the Dashboard tab shows how many questions wa
 
 The line at the top says whether Pianola really watches your agents, and how many of them. If it is paused, stopped after errors, or covers only some of them, it says that instead and offers the button that helps. The Dashboard tab and the Left Bar row carry the same mark. Below it you see when your agents were last checked and what Pianola did in the last 24 hours.
 
-**Needs you** lists every question that waits for you, with the agent, the chat, what it said and why the question came to you. Pick a quick reply or type one, and it goes to that exact chat. Quick replies are the choices the agent listed, or yes and no when that is the whole question. You can also:
+While Pianola keeps your agents moving, the page has three parts: **Only you** for what waits for you, **Moving** for what goes on and what it was last told, and **Finished today** with what proves each piece of work. After you were away, a short summary stands on top. In the Left Bar, Pianola's row says the one thing that matters now.
+
+**Only you** lists every question that waits for you, with the agent, the chat, what it said and why the question came to you. Pick a quick reply or type one, and it goes to that exact chat. Quick replies are the choices the agent listed, or yes and no when that is the whole question. You can also:
 
 - **Open chat** to read the whole conversation.
 - **Make a rule** so the same question is answered next time.
@@ -52,7 +96,7 @@ An agent that cannot go on also shows here, for example when its CLI is signed o
 
 **Watching** lists each agent with what it is doing. **Choose agents** adds or removes agents. An agent keeps showing its own state when it is not watched, with **not watched** next to it. **Pause** stops watching until you resume and keeps your selection. Your agents keep working, nothing is answered for them, and new questions wait in their chats.
 
-### Rules
+### Instructions and rules
 
 Your rules, in the order they are tried, each written out as a sentence, with how often each one answered and how often its answer was not delivered. After the rules comes the step for questions no rule fits, with its own switch. Start a rule from a real question with **Make a rule**: the editor opens with the wording, the agent and your answer filled in, and shows which recent questions the rule would answer and which would still come to you. Turning a rule off keeps it.
 
