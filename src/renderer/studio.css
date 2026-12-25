@@ -1178,7 +1178,18 @@ html[data-studio]:not([data-phone])
 html[data-studio]:not([data-phone]) [data-log-role='agent'] {
 	& > [data-log-gutter],
 	& > [data-log-bubble] > [data-message-footer-control] {
-		bottom: 0;
+		bottom: 0 !important;
+		height: 24px;
+		align-items: center;
+	}
+
+	/* The row itself pads 4px under the bubble the actions sit in. */
+	& > [data-log-gutter] {
+		bottom: 5px !important;
+	}
+
+	&:not([data-log-source='tool'], [data-log-source='thinking']) > [data-log-bubble] {
+		padding-bottom: 34px !important;
 	}
 }
 
@@ -2480,6 +2491,7 @@ html[data-studio] [data-studio-queued-actions] {
 
 	& > button {
 		width: auto !important;
+		min-width: 28px;
 		min-height: 28px;
 		padding-inline: 8px;
 		border-radius: 6px;
@@ -7576,4 +7588,8 @@ html[data-studio] [data-queued-list] [data-testid='turn-effort-pill'] {
 /* The thread and group named on a toast are read, not decoded by color. */
 html[data-studio] [data-testid='toast-stack'] span:is(.rounded, .rounded-full).py-0\.5 {
 	color: var(--text-main) !important;
+}
+
+html[data-studio][data-phone='true'] [data-studio-queued-actions] > button {
+	min-width: 44px;
 }

@@ -1119,6 +1119,7 @@ function ThinkingStatusPillInner({
 					<button
 						type="button"
 						data-studio-needs-you
+						title={needsYou.length === 1 ? `Open ${needsYou[0].session.name}` : undefined}
 						aria-expanded={needsYou.length > 1 ? isExpanded : undefined}
 						onClick={() => {
 							if (needsYou.length > 1) setIsExpanded((open) => !open);
