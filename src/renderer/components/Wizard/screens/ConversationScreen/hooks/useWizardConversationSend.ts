@@ -39,6 +39,18 @@ const OPENING_MESSAGES: Record<WizardOpeningKind, string> = {
 		"Take a look at what's already in this folder and tell me what you make of it: what the project is, what it is built with, how it is organized, and what any planning documents, specs or task lists already cover. Then ask me only what the files cannot tell you.",
 };
 
+/**
+ * Whether the history ends with this opening and no reply: the last send was the
+ * opening, and it failed (or is still running).
+ */
+export function endsWithOpening(
+	history: WizardConversationState['conversationHistory'],
+	kind: WizardOpeningKind
+): boolean {
+	const last = history[history.length - 1];
+	return last?.role === 'user' && last.content === OPENING_MESSAGES[kind];
+}
+
 interface WizardConversationSendParams {
 	state: WizardConversationState;
 	inputValue: string;
@@ -507,10 +519,13 @@ export function useWizardConversationSend({
 			refs.initialQuestionAddedRef.current = true;
 
 			const continueMessage = OPENING_MESSAGES[kind];
-			const lastMessage = state.conversationHistory[state.conversationHistory.length - 1];
-			if (!(lastMessage?.role === 'user' && lastMessage.content === continueMessage)) {
-				addMessage(createUserMessage(continueMessage));
-			}
+			// A retry reuses the bubble already on screen. The prompt carries the message
+			// itself, so the history sent with it must not hold the same one.
+			const isRetry = endsWithOpening(state.conversationHistory, kind);
+			const priorHistory = isRetry
+				? state.conversationHistory.slice(0, -1)
+				: state.conversationHistory;
+			if (!isRetry) addMessage(createUserMessage(continueMessage));
 			setConversationLoading(true);
 			announce(
 				kind === 'existing-docs' ? 'Analyzing existing documents...' : 'Reading your project...'
@@ -547,7 +562,7 @@ export function useWizardConversationSend({
 				let handledByOnError = false;
 				const result = await conversationManager.sendMessage(
 					continueMessage,
-					state.conversationHistory,
+					priorHistory,
 					createSendCallbacks({
 						mode: 'continue',
 						agentType: state.selectedAgent,

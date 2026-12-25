@@ -30,6 +30,7 @@ import {
 	useConversationAutoContinue,
 	useConversationBootstrap,
 	useConversationScrollFocus,
+	endsWithOpening,
 	useWizardConversationSend,
 	useWizardOpeningKind,
 } from './hooks';
@@ -226,8 +227,10 @@ export function ConversationScreen({
 		void sendOpeningMessage(openingKind);
 	}, [conversationStarted, openingKind, state.conversationHistory.length, sendOpeningMessage]);
 
+	// Only when the opening is the send that failed. After a message of the user's own
+	// fails, Retry must not send the opening again behind it.
 	const canRetryOpening = Boolean(
-		openingKind && !state.conversationHistory.some((m) => m.role === 'assistant')
+		openingKind && endsWithOpening(state.conversationHistory, openingKind)
 	);
 
 	const handleRetry = useCallback(() => {

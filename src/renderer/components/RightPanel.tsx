@@ -46,6 +46,7 @@ import { HoverTooltip } from './ui/HoverTooltip';
 import { ConfirmModal } from './ConfirmModal';
 import { useResizablePanel } from '../hooks/ui/useResizablePanel';
 import { SIDE_PANEL_WIDTH_CSS_VAR } from '../utils/sidePanelWidth';
+import { handleTablistKeyDown } from '../utils/tablistKeys';
 import { useAutoRunAutoFollow } from '../hooks/batch/useAutoRunAutoFollow';
 import { useUIStore } from '../stores/uiStore';
 import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
@@ -719,7 +720,12 @@ export const RightPanel = memo(
 					style={{ borderColor: theme.colors.border }}
 					data-panel-header
 				>
-					<div role="tablist" aria-label="Right panel views" className="flex flex-1 min-w-0">
+					<div
+						role="tablist"
+						aria-label="Right panel views"
+						className="flex flex-1 min-w-0"
+						onKeyDown={handleTablistKeyDown}
+					>
 						{(['files', 'history', ...(autoRunDisabled ? [] : ['autorun'])] as const).map((tab) => {
 							const label =
 								tab === 'autorun' ? 'Auto Run' : tab.charAt(0).toUpperCase() + tab.slice(1);
@@ -745,6 +751,7 @@ export const RightPanel = memo(
 										type="button"
 										role="tab"
 										aria-selected={activeRightTab === tab}
+										tabIndex={activeRightTab === tab ? 0 : -1}
 										onClick={() => setActiveRightTab(tab as RightPanelTab)}
 										// This is the panel's HEADING - it names which of three views
 										// you are looking at - so it is the largest thing in the Right

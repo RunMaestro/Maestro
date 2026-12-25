@@ -667,6 +667,11 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 					<div
 						className="absolute right-0 top-1/2 -translate-y-1/2"
 						onMouseDown={(e) => e.preventDefault()}
+						// Enter and Space on Close press Close. The console's own keys would
+						// apply the selection instead.
+						onKeyDown={(e) => {
+							if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+						}}
 					>
 						<EscCloseButton theme={theme} onClose={onClose} label="Close (Esc)" />
 					</div>

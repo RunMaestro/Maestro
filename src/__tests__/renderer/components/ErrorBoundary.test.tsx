@@ -1,7 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import React from 'react';
 import { ErrorBoundary } from '../../../renderer/components/ErrorBoundary';
+import { SidePanelErrorBoundary } from '../../../renderer/components/SidePanelErrorBoundary';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { useUIStore } from '../../../renderer/stores/uiStore';
 
 // Get the mocked logger for assertions
 import { logger } from '../../../renderer/utils/logger';
@@ -797,19 +800,36 @@ describe('ErrorBoundary', () => {
 		});
 	});
 
-	describe('compact sidebar layout', () => {
-		it('bounds fallback to its container instead of min-h-screen when compact is true', () => {
+	describe('a side panel that fails to render', () => {
+		it('keeps the panel width, and the drawer state the stylesheet hides it by', () => {
+			useSettingsStore.setState({ leftSidebarWidth: 300, rightPanelWidth: 410 });
+			useUIStore.setState({
+				leftSidebarOpen: true,
+				leftSidebarHidden: false,
+				rightPanelOpen: false,
+			});
 			const { container } = render(
-				<ErrorBoundary compact>
-					<ThrowingComponent />
-				</ErrorBoundary>
+				<>
+					<SidePanelErrorBoundary side="left">
+						<ThrowingComponent />
+					</SidePanelErrorBoundary>
+					<SidePanelErrorBoundary side="right">
+						<ThrowingComponent />
+					</SidePanelErrorBoundary>
+				</>
 			);
+			const left = container.querySelector<HTMLElement>('[data-panel="left"]')!;
+			const right = container.querySelector<HTMLElement>('[data-panel="right"]')!;
+			expect(left).toHaveTextContent('Something went wrong');
+			expect(left.style.width).toBe('300px');
+			expect(left.dataset).toMatchObject({ collapsed: 'false', hidden: 'false' });
+			expect(parseFloat(right.style.width)).toBe(0);
+			expect(right.dataset.open).toBe('false');
 
-			const wrapper = container.firstElementChild as HTMLElement;
-			expect(wrapper).toHaveAttribute('data-error-boundary-layout', 'compact');
-			expect(wrapper.className).toContain('h-full');
-			expect(wrapper.className).not.toContain('min-h-screen');
-			expect(wrapper.style.backgroundColor).toContain('var(--bg-main');
+			act(() => useUIStore.setState({ leftSidebarHidden: true, rightPanelOpen: true }));
+			expect(left.dataset.hidden).toBe('true');
+			expect(right.style.width).toBe('410px');
+			expect(right.dataset.open).toBe('true');
 		});
 	});
 });

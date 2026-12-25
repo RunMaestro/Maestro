@@ -14,6 +14,7 @@ import {
 	Info,
 } from 'lucide-react';
 import { useSettings } from '../../hooks/settings/useSettings';
+import { handleTablistKeyDown } from '../../utils/tablistKeys';
 import type { Theme } from '../../types';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useBracketTabCycle } from '../../hooks/utils/useBracketTabCycle';
@@ -110,6 +111,7 @@ function SettingsTabButton({
 			type="button"
 			role="tab"
 			aria-selected={isActive}
+			tabIndex={isActive ? 0 : -1}
 			{...revealActiveProps(isActive)}
 			onClick={onClick}
 			className={`flex items-center gap-2.5 px-4 py-2 text-sm text-left transition-colors cursor-pointer ${orientation === 'vertical' ? 'w-full' : 'flex-shrink-0'} ${isActive ? 'font-bold' : 'opacity-70 hover:opacity-100'}`}
@@ -555,6 +557,7 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 						<nav
 							ref={tabNavRef}
 							role="tablist"
+							onKeyDown={handleTablistKeyDown}
 							aria-orientation="horizontal"
 							className="flex-shrink-0 flex border-b overflow-x-auto scrollbar-thin"
 							style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
@@ -576,6 +579,7 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 						<nav
 							ref={tabNavRef}
 							role="tablist"
+							onKeyDown={handleTablistKeyDown}
 							aria-orientation="vertical"
 							className="w-[196px] lg:w-[248px] flex-shrink-0 border-r py-2 overflow-y-auto scrollbar-thin"
 							style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}

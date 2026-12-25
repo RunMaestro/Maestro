@@ -17,7 +17,7 @@ import { RightPanel, type RightPanelHandle } from './RightPanel';
 import { MainPanel, type MainPanelHandle } from './MainPanel';
 import { EmptyStateView } from './EmptyStateView';
 import { AgentsLoadingView } from './AgentsLoadingView';
-import { ErrorBoundary } from './ErrorBoundary';
+import { SidePanelErrorBoundary } from './SidePanelErrorBoundary';
 import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import { PluginPanelSlot } from './plugins/PluginPanelSlot';
 import { ToastContainer } from './Toast';
@@ -410,7 +410,7 @@ export function AppShell({
 			    only acts on a HORIZONTAL swipe that nothing under the finger would
 			    scroll, so vertical scrolling inside a panel is untouched. */}
 			{!isMobileLandscape && hasSessions && (
-				<ErrorBoundary compact>
+				<SidePanelErrorBoundary side="left">
 					<div
 						className="contents"
 						data-testid="left-drawer-swipe-host"
@@ -418,7 +418,7 @@ export function AppShell({
 					>
 						<SessionList {...sessionListProps} />
 					</div>
-				</ErrorBoundary>
+				</SidePanelErrorBoundary>
 			)}
 
 			<PluginPanelSlot
@@ -475,7 +475,7 @@ export function AppShell({
 			/>
 
 			{!isMobileLandscape && hasSessions && !activeGroupChatId && !logViewerOpen && (
-				<ErrorBoundary compact>
+				<SidePanelErrorBoundary side="right">
 					<div
 						className="contents"
 						data-testid="right-drawer-swipe-host"
@@ -483,7 +483,7 @@ export function AppShell({
 					>
 						<RightPanel ref={rightPanelRef} {...rightPanelProps} />
 					</div>
-				</ErrorBoundary>
+				</SidePanelErrorBoundary>
 			)}
 
 			<PluginPanelSlot theme={theme} placement="right" />

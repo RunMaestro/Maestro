@@ -134,5 +134,37 @@ describe('ConversationScreen automatic continuation', () => {
 
 		expect(await screen.findByText('Found your existing docs.')).toBeInTheDocument();
 		expect(attempt).toBe(2);
+		// The prompt already carries the opening; the history must not repeat it.
+		const [firstCall, retryCall] = conversationMocks.sendMessage.mock.calls;
+		expect(retryCall[0]).toBe(firstCall[0]);
+		expect(retryCall[1]).toEqual([]);
+	});
+
+	it('does not offer to resend the opening once a message of the user has failed after it', async () => {
+		conversationMocks.sendMessage.mockReset();
+		conversationMocks.sendMessage.mockImplementation(async (_message, _history, callbacks) => {
+			callbacks.onError?.('Network timeout');
+			return { success: false, error: 'Network timeout' };
+		});
+		render(
+			<LayerStackProvider>
+				<WizardProvider>
+					<ScreenAtConversation existingDocsContinue />
+				</WizardProvider>
+			</LayerStackProvider>
+		);
+		await screen.findByRole('button', { name: 'Retry' });
+
+		fireEvent.change(screen.getByPlaceholderText('Describe your project...'), {
+			target: { value: 'Build a dashboard' },
+		});
+		fireEvent.click(screen.getByRole('button', { name: /Send/i }));
+
+		fireEvent.click(await screen.findByRole('button', { name: 'Dismiss' }));
+		expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+		expect(conversationMocks.sendMessage.mock.calls.map(([message]) => message)).toEqual([
+			expect.stringContaining('existing Auto Run documents'),
+			'Build a dashboard',
+		]);
 	});
 });

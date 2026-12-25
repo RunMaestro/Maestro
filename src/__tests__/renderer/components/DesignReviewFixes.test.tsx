@@ -34,6 +34,7 @@ import { WizardModePrompt } from '../../../renderer/components/InlineWizard/Wiza
 import { WizardExitConfirmModal } from '../../../renderer/components/Wizard/shared/WizardExitConfirmModal';
 import { HistoryDetailModal } from '../../../renderer/components/HistoryDetailModal';
 import { ModelEffortModal } from '../../../renderer/components/ModelEffortModal';
+import { handleTablistKeyDown } from '../../../renderer/utils/tablistKeys';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { createMockSession } from '../../helpers';
 
@@ -248,6 +249,23 @@ describe('Design review UI/UX fixes', () => {
 			expect(onClose).toHaveBeenCalledTimes(1);
 		});
 
+		it('leaves Enter on the ModelEffortModal close button to the button', () => {
+			const session = createMockSession({ id: 's1', name: 'Agent' });
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+			const onClose = vi.fn();
+			render(
+				<LayerStackProvider>
+					<ModelEffortModal theme={mockTheme} tab={session.aiTabs[0]} onClose={onClose} />
+				</LayerStackProvider>
+			);
+
+			// Not prevented, so the browser presses the button; and nothing was applied,
+			// which closes the modal by itself.
+			const closeBtn = screen.getByRole('button', { name: 'Close (Esc)' });
+			expect(fireEvent.keyDown(closeBtn, { key: 'Enter' })).toBe(true);
+			expect(onClose).not.toHaveBeenCalled();
+		});
+
 		it('uses alertdialog semantics and closes only the nested delete dialog on Escape in HistoryDetailModal', () => {
 			const onClose = vi.fn();
 			render(
@@ -336,6 +354,12 @@ describe('Design review UI/UX fixes', () => {
 			await act(async () => {
 				await vi.advanceTimersByTimeAsync(350);
 			});
+
+			// Enter on a button presses that button; it does not commit the folder
+			const browseBtn = screen.getByRole('button', { name: /Browse/ });
+			expect(fireEvent.keyDown(browseBtn, { key: 'Enter' })).toBe(true);
+			expect(onFolderSelected).not.toHaveBeenCalled();
+
 			fireEvent.keyDown(input, { key: 'Enter' });
 			expect(onFolderSelected).toHaveBeenCalledWith('/valid/docs');
 			expect(onClose).toHaveBeenCalledTimes(1);
@@ -343,6 +367,38 @@ describe('Design review UI/UX fixes', () => {
 	});
 
 	describe('Keyboard and ARIA semantics', () => {
+		it.each([
+			['horizontal', 'ArrowRight', 'ArrowLeft', 'ArrowDown'],
+			['vertical', 'ArrowDown', 'ArrowUp', 'ArrowRight'],
+		] as const)('moves a %s tablist with its own arrow keys', (orientation, next, prev, other) => {
+			const onSelect = vi.fn();
+			render(
+				<div role="tablist" aria-orientation={orientation} onKeyDown={handleTablistKeyDown}>
+					{['a', 'b', 'plugin'].map((id) => (
+						<button key={id} type="button" role="tab" onClick={() => onSelect(id)}>
+							{id}
+						</button>
+					))}
+				</div>
+			);
+			const press = (key: string, init = {}) =>
+				fireEvent.keyDown(document.activeElement!, { key, ...init });
+			screen.getByRole('tab', { name: 'a' }).focus();
+
+			press(prev);
+			expect(screen.getByRole('tab', { name: 'plugin' })).toHaveFocus();
+			press(next);
+			press(next);
+			press('End');
+			press('Home');
+			expect(onSelect.mock.calls.flat()).toEqual(['plugin', 'a', 'b', 'plugin', 'a']);
+
+			// The other axis and a modified arrow belong to someone else
+			expect(press(other)).toBe(true);
+			expect(press(next, { metaKey: true })).toBe(true);
+			expect(onSelect).toHaveBeenCalledTimes(5);
+		});
+
 		it('falls back to title for aria-label on GhostIconButton when ariaLabel is omitted', () => {
 			render(
 				<>

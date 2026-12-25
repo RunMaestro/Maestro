@@ -13,8 +13,10 @@ interface Props {
 	children: ReactNode;
 	fallbackComponent?: ReactNode;
 	onReset?: () => void;
-	/** Render a sidebar-bounded fallback instead of a full-viewport screen. */
+	/** Render a fallback bounded by its container instead of a full-viewport screen. */
 	compact?: boolean;
+	/** Wraps the default fallback, for a container that the failed child itself supplied. */
+	fallbackFrame?: (fallback: ReactNode) => ReactNode;
 }
 
 interface State {
@@ -154,12 +156,12 @@ export class ErrorBoundary extends Component<Props, State> {
 
 			// Default error UI
 			const compact = Boolean(this.props.compact);
-			return (
+			const fallback = (
 				<div
 					data-error-boundary-layout={compact ? 'compact' : 'full'}
 					className={
 						compact
-							? 'flex items-center justify-center h-full w-full min-w-0 p-4 overflow-auto'
+							? 'flex justify-center h-full w-full min-w-0 p-4 overflow-auto'
 							: 'flex items-center justify-center min-h-screen p-6'
 					}
 					style={{
@@ -170,7 +172,9 @@ export class ErrorBoundary extends Component<Props, State> {
 					<div
 						className={
 							compact
-								? 'w-full max-w-full rounded-lg border shadow-lg p-4'
+								? // Auto margins, not `items-center`: a card taller than the panel must
+									// still scroll from its top edge.
+									'my-auto w-full max-w-full rounded-lg border shadow-lg p-4'
 								: 'max-w-2xl w-full rounded-lg border shadow-xl p-8'
 						}
 						style={{
@@ -194,7 +198,7 @@ export class ErrorBoundary extends Component<Props, State> {
 							<div className="flex-1 min-w-0">
 								<h1
 									className={compact ? 'text-base font-bold mb-1' : 'text-2xl font-bold mb-2'}
-									style={{ color: 'var(--error, #ef4444)' }}
+									style={{ color: 'var(--text-main, #f3f4f6)' }}
 								>
 									Something went wrong
 								</h1>
@@ -225,7 +229,7 @@ export class ErrorBoundary extends Component<Props, State> {
 								>
 									<pre
 										className="text-xs font-mono whitespace-pre-wrap break-words"
-										style={{ color: 'var(--error, #ef4444)' }}
+										style={{ color: 'var(--text-main, #f3f4f6)' }}
 									>
 										{isBridgeRecoverableReadError(this.state.error)
 											? formatUserFacingBridgeError(this.state.error, 'Connection interrupted.')
@@ -290,6 +294,7 @@ export class ErrorBoundary extends Component<Props, State> {
 					</div>
 				</div>
 			);
+			return this.props.fallbackFrame ? this.props.fallbackFrame(fallback) : fallback;
 		}
 
 		return this.props.children;

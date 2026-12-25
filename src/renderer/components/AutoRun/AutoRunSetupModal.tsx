@@ -194,8 +194,9 @@ export function AutoRunSetupModal({
 			void handleSelectFolder();
 			return;
 		}
-		// Handle Enter for continue when folder is validated
-		if (e.key === 'Enter' && canContinue) {
+		// Handle Enter for continue when folder is validated. On a button (Browse, Close,
+		// Cancel) Enter presses that button.
+		if (e.key === 'Enter' && canContinue && !(e.target as Element).closest('button')) {
 			if (isImeComposing(e)) {
 				e.stopPropagation();
 				return;
