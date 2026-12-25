@@ -15,8 +15,13 @@ import type { CodexDaybreakControl } from '../../../../shared/codexCyberAccess';
 import { isImeComposing } from '../../../utils/ime';
 import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
 import { getAgentDisplayName } from '../../../../shared/agentMetadata';
-import { studioEffortName, studioModelName } from '../../../utils/modelFamily';
+import {
+	studioEffortName,
+	studioModelName,
+	studioResolvedModelName,
+} from '../../../utils/modelFamily';
 import { useAnchoredMenuPosition } from '../../../hooks/ui/useAnchoredMenuPosition';
+import { COMPOSER_CARD } from '../../../utils/composerCard';
 
 function AnchoredDropdownPortal({
 	theme,
@@ -25,6 +30,7 @@ function AnchoredDropdownPortal({
 	ariaLabel,
 	portalAttr,
 	placement = 'above',
+	clearOf,
 	className,
 	children,
 }: {
@@ -35,6 +41,7 @@ function AnchoredDropdownPortal({
 	portalAttr: 'model' | 'effort';
 	/** Which side of the pill the menu opens on (see `menuPlacement`). */
 	placement?: 'above' | 'below';
+	clearOf?: string;
 	className?: string;
 	children: ReactNode;
 }) {
@@ -47,6 +54,7 @@ function AnchoredDropdownPortal({
 		align,
 		gap: 6,
 		contentKey,
+		clearOf,
 	});
 	return createPortal(
 		<div
@@ -91,6 +99,9 @@ interface ModelEffortPillsProps {
 	/** True when an inline CLI pill sits right beside this picker, so "Default model" avoids repeating the CLI name. */
 	providerShownBeside?: boolean;
 	lastReportedModel?: string;
+	/** What the CLI's own settings file picks when nothing here does, where Maestro reads it. */
+	cliDefaultModel?: string;
+	cliDefaultEffort?: string;
 	availableModels: string[];
 	/** Codex: the Daybreak switch and per-model support, or null to draw neither. */
 	daybreak?: CodexDaybreakControl | null;
@@ -140,6 +151,8 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	provider,
 	providerShownBeside = false,
 	lastReportedModel,
+	cliDefaultModel,
+	cliDefaultEffort,
 	availableModels,
 	hiddenModelsNote,
 	daybreak,
@@ -237,16 +250,24 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 		return null;
 	}
 
-	const displayedModel = currentModel || lastReportedModel;
+	const clearOf = studio ? COMPOSER_CARD : undefined;
+	const cliName = provider ? getAgentDisplayName(provider) : 'the CLI';
+	const inheritedModel = lastReportedModel || cliDefaultModel;
+	const displayedModel = currentModel || inheritedModel;
+	const displayedEffort = currentEffort || cliDefaultEffort;
 	const modelLabel = studio
 		? displayedModel
-			? studioModelName(displayedModel)
+			? studioResolvedModelName(currentModel, inheritedModel)
 			: providerShownBeside
-				? 'Default model'
+				? // Nothing known: the pill says the CLI decides, below.
+					''
 				: provider
-					? `${getAgentDisplayName(provider)} default`
+					? `${cliName} default`
 					: 'Provider default'
 		: currentModel || 'default';
+	// What the "Default" row stands for, and who decides it when Maestro cannot know.
+	const inheritedNote = (name: string | undefined, what: string) =>
+		name ? `${name}, set by ${cliName}` : `${cliName} picks the ${what}`;
 	// Keep short version or variant suffixes intact at split-screen widths.
 	const suffixLength =
 		studio && modelLabel.length > 15
@@ -272,7 +293,17 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							color: theme.colors.accent,
 							border: `1px solid ${theme.colors.accent}25`,
 						}}
-						title={`${modelPillTitle}${studio && displayedModel ? `: ${displayedModel}` : ''}${shortcutSuffix(shortcutKeys)}`}
+						title={
+							studio
+								? `${
+										currentModel
+											? `This chat runs ${currentModel}`
+											: inheritedModel
+												? `${cliName} chose ${inheritedModel}`
+												: `${cliName} picks the model from its own settings`
+									}. ${modelPillTitle}${shortcutSuffix(shortcutKeys)}`
+								: `${modelPillTitle}${shortcutSuffix(shortcutKeys)}`
+						}
 					>
 						<Sparkles className="w-3 h-3 shrink-0" />
 						{suffixLength ? (
@@ -281,7 +312,13 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 								<span className="shrink-0">{modelLabel.slice(-suffixLength)}</span>
 							</span>
 						) : (
-							<span className="max-w-[140px] truncate">{modelLabel}</span>
+							<span className="max-w-[140px] truncate">
+								{modelLabel || (
+									<>
+										Model: CLI<span data-studio-pill-tail> default</span>
+									</>
+								)}
+							</span>
 						)}
 					</button>
 					{modelMenuOpen && (
@@ -292,6 +329,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							ariaLabel="Choose model"
 							portalAttr="model"
 							placement={menuPlacement}
+							clearOf={clearOf}
 							className={
 								studio ? 'w-[min(404px,calc(100vw-24px))]' : 'w-[min(340px,calc(100vw-24px))]'
 							}
@@ -439,6 +477,14 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 											>
 												{studio ? studioModelName(model) : model || '(default)'}
 											</span>
+											{studio && !model && (
+												<span data-studio-default-note>
+													{inheritedNote(
+														inheritedModel && studioModelName(inheritedModel),
+														'model'
+													)}
+												</span>
+											)}
 											<DaybreakModelMark theme={theme} control={daybreak} model={model} />
 										</button>
 									);
@@ -494,15 +540,26 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							color: theme.colors.warning,
 							border: `1px solid ${theme.colors.warning}25`,
 						}}
-						title={`Change effort level${shortcutSuffix(shortcutKeys)}`}
+						title={`${
+							studio && !displayedEffort
+								? `${cliName} picks the effort from its own settings. `
+								: ''
+						}Change effort level${shortcutSuffix(shortcutKeys)}`}
 					>
 						<Gauge className="w-3 h-3 shrink-0" />
 						<span>
-							{studio
-								? currentEffort
-									? studioEffortName(currentEffort)
-									: 'Effort'
-								: currentEffort || 'default'}
+							{!studio ? (
+								currentEffort || 'default'
+							) : displayedEffort ? (
+								<>
+									{studioEffortName(displayedEffort)}
+									<span data-studio-pill-tail> effort</span>
+								</>
+							) : (
+								<>
+									Effort: CLI<span data-studio-pill-tail> default</span>
+								</>
+							)}
 						</span>
 					</button>
 					{effortMenuOpen && (
@@ -513,7 +570,8 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							ariaLabel="Choose effort level"
 							portalAttr="effort"
 							placement={menuPlacement}
-							className={studio ? 'w-[244px]' : 'w-[196px]'}
+							clearOf={clearOf}
+							className={studio ? 'w-[272px]' : 'w-[196px]'}
 						>
 							<ShortcutHint
 								theme={theme}
@@ -588,6 +646,14 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 											<span className="truncate flex-1">
 												{studio ? studioEffortName(effort) : effort || '(default)'}
 											</span>
+											{studio && !effort && (
+												<span data-studio-default-note>
+													{inheritedNote(
+														cliDefaultEffort && studioEffortName(cliDefaultEffort),
+														'effort'
+													)}
+												</span>
+											)}
 										</button>
 									);
 								})}

@@ -37,6 +37,13 @@ import {
 	daybreakNameOpacity,
 } from '../../shared/CodexDaybreak';
 import { useDaybreakSwitch } from '../../../hooks/agent/useCodexDaybreak';
+import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
+import {
+	studioEffortName,
+	studioModelName,
+	studioResolvedModelName,
+} from '../../../utils/modelFamily';
+import { ACCESS_EXPLANATIONS } from './accessExplanations';
 import type { CodexDaybreakControl } from '../../../../shared/codexCyberAccess';
 
 export type PermissionMode = 'full' | 'standard' | 'readonly';
@@ -73,12 +80,15 @@ interface ComposerOptionsSheetProps {
 	tabShowThinking: ThinkingMode;
 	onThinkingModeChange?: (mode: ThinkingMode) => void;
 	currentModel?: string;
+	/** What runs while no model is picked here, when Maestro knows it. */
+	inheritedModel?: string;
 	availableModels: string[];
 	onModelChange?: (model: string) => void;
 	/** Codex: the tab's Daybreak switch and per-model support, or null to draw neither. */
 	daybreak?: CodexDaybreakControl | null;
 	onDaybreakChange?: (on: boolean) => void;
 	currentEffort?: string;
+	inheritedEffort?: string;
 	availableEfforts: string[];
 	onEffortChange?: (effort: string) => void;
 	/**
@@ -112,16 +122,23 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 	tabShowThinking,
 	onThinkingModeChange,
 	currentModel,
+	inheritedModel,
 	availableModels,
 	onModelChange,
 	daybreak,
 	onDaybreakChange,
 	currentEffort,
+	inheritedEffort,
 	availableEfforts,
 	onEffortChange,
 	extraRows,
 }: ComposerOptionsSheetProps) {
 	const daybreakSwitch = useDaybreakSwitch(daybreak, currentModel ?? '', onDaybreakChange);
+	const studio = useSettingsStore(selectStudioEnabled);
+	const cli = agentId ? getAgentDisplayName(agentId) : 'The CLI';
+	/** Says who decides a setting that is left at its default. */
+	const defaultNote = (name: string | undefined) =>
+		name ? `${name}, set by ${cli}` : `${cli} picks it from its own settings`;
 	const [expanded, setExpanded] = useState<string | null>(initialSection);
 	const [modelFilter, setModelFilter] = useState('');
 	const sectionRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -291,6 +308,7 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 							<PhoneSheetOptionRow
 								key={mode}
 								label={getPermissionModeLabel(mode, agentId)}
+								description={studio ? ACCESS_EXPLANATIONS[mode] : undefined}
 								selected={mode === permissionMode}
 								accent={mode === 'readonly' ? theme.colors.warning : theme.colors.accent}
 								onSelect={() => onPermissionModeChange(mode)}
@@ -340,7 +358,11 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 					<PhoneSheetSection
 						icon={Gauge}
 						label="Effort"
-						value={currentEffort || 'default'}
+						value={
+							studio
+								? studioEffortName(currentEffort || inheritedEffort || '')
+								: currentEffort || 'default'
+						}
 						accent={theme.colors.warning}
 						expanded={expanded === 'effort'}
 						onToggle={() => toggle('effort')}
@@ -350,7 +372,12 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 						{availableEfforts.map((effort) => (
 							<PhoneSheetOptionRow
 								key={effort || '__default__'}
-								label={effort || '(default)'}
+								label={studio ? studioEffortName(effort) : effort || '(default)'}
+								description={
+									studio && !effort
+										? defaultNote(inheritedEffort && studioEffortName(inheritedEffort))
+										: undefined
+								}
 								selected={effort === currentEffort}
 								accent={theme.colors.warning}
 								onSelect={() => onEffortChange(effort)}
@@ -370,7 +397,11 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 					<PhoneSheetSection
 						icon={Sparkles}
 						label="Model"
-						value={currentModel || 'default'}
+						value={
+							studio
+								? studioResolvedModelName(currentModel, inheritedModel)
+								: currentModel || 'default'
+						}
 						accent={theme.colors.accent}
 						expanded={expanded === 'model'}
 						onToggle={() => toggle('model')}
@@ -415,7 +446,12 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 						{displayedModels.map((model) => (
 							<PhoneSheetOptionRow
 								key={model || '__default__'}
-								label={model || '(default)'}
+								label={studio ? studioModelName(model) : model || '(default)'}
+								description={
+									studio && !model
+										? defaultNote(inheritedModel && studioModelName(inheritedModel))
+										: undefined
+								}
 								selected={model === currentModel}
 								accent={theme.colors.accent}
 								onSelect={() => {

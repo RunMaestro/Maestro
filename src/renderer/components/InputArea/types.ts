@@ -14,6 +14,8 @@ import type {
 } from '../../types/contextMerge';
 
 export interface SlashCommand {
+	/** Where the command comes from; Studio's menu groups by it. */
+	source?: string;
 	command: string;
 	description: string;
 	terminalOnly?: boolean;
@@ -122,6 +124,9 @@ export interface InputAreaProps {
 	onToggleWizardShowThinking?: () => void;
 	currentModel?: string;
 	currentEffort?: string;
+	/** What the CLI's own settings file picks when nothing here does, where Maestro reads it. */
+	cliDefaultModel?: string;
+	cliDefaultEffort?: string;
 	availableModels?: string[];
 	/** Codex: the tab's Daybreak switch and per-model support, or null to draw neither. */
 	daybreak?: CodexDaybreakControl | null;

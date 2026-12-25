@@ -100,6 +100,17 @@ export function studioModelName(modelId: string): string {
 	return alias[2] ? `${name} (1M context)` : name;
 }
 
+/**
+ * The model a turn runs, by its full name where Maestro knows it. An alias like
+ * "opus" names a family; the last turn's report says which version it stands for.
+ */
+export function studioResolvedModelName(selected: string | undefined, reported?: string): string {
+	if (!selected) return studioModelName(reported ?? '');
+	const alias = MODEL_ALIAS.exec(selected);
+	if (!alias || !reported?.includes(alias[1])) return studioModelName(selected);
+	return `${formatModelDisplayName(reported)}${alias[2] ? ' (1M context)' : ''}`;
+}
+
 /** An effort level as Studio's menus name it. */
 export function studioEffortName(effort: string): string {
 	if (!effort) return 'Default';

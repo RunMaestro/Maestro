@@ -361,6 +361,8 @@ export interface MainPanelContentProps {
 	// Model/Effort quick-change pills
 	currentModel?: string;
 	currentEffort?: string;
+	cliDefaultModel?: string;
+	cliDefaultEffort?: string;
 	availableModels?: string[];
 	daybreak?: CodexDaybreakControl | null;
 	onDaybreakChange?: (on: boolean) => void;
@@ -535,6 +537,8 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 		// Model/Effort quick-change pills
 		currentModel,
 		currentEffort,
+		cliDefaultModel,
+		cliDefaultEffort,
 		availableModels,
 		daybreak,
 		onDaybreakChange,
@@ -1346,6 +1350,8 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 						// Model/Effort quick-change pills
 						currentModel={currentModel}
 						currentEffort={currentEffort}
+						cliDefaultModel={cliDefaultModel}
+						cliDefaultEffort={cliDefaultEffort}
 						availableModels={availableModels}
 						daybreak={daybreak}
 						onDaybreakChange={onDaybreakChange}

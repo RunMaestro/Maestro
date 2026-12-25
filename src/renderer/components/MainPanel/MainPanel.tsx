@@ -1719,6 +1719,8 @@ export const MainPanel = React.memo(
 									// Model/Effort quick-change pills
 									currentModel={resolvedModel}
 									currentEffort={resolvedEffort}
+									cliDefaultModel={pillCodexAccess?.defaultModel ?? undefined}
+									cliDefaultEffort={pillCodexAccess?.defaultEffort ?? undefined}
 									// With the switch on screen every model is listed: it says what
 									// picking one does, so nothing needs hiding.
 									availableModels={pillDaybreak?.models ?? pillModels}

@@ -18,6 +18,7 @@ import type {
 import type { ForceSendEligibility, SteerEligibility } from '../../utils/executionQueue';
 
 export interface SlashCommand {
+	source?: string;
 	command: string;
 	description: string;
 }

@@ -2,14 +2,10 @@ import type { RefObject } from 'react';
 import { Check } from 'lucide-react';
 import type { Theme } from '../../../types';
 import type { PermissionMode } from './ComposerOptionsSheet';
+import { ACCESS_EXPLANATIONS } from './accessExplanations';
 import { getPermissionModeLabel } from '../../../../shared/agentMetadata';
 import { AnchoredMenuPopover } from '../../ui/AnchoredMenuPopover';
-
-const EXPLANATIONS: Record<PermissionMode, string> = {
-	full: 'Edits files and runs commands without asking',
-	standard: 'Asks you before it edits files or runs commands',
-	readonly: 'Reads and plans, and changes nothing',
-};
+import { COMPOSER_CARD } from '../../../utils/composerCard';
 
 /** What the agent may do on this thread, each choice with what it means. */
 export function StudioAccessMenu({
@@ -40,6 +36,7 @@ export function StudioAccessMenu({
 			ariaLabel="What the agent may do"
 			placement="above"
 			align="start"
+			clearOf={COMPOSER_CARD}
 			gap={6}
 			data-studio-access-menu
 		>
@@ -64,7 +61,7 @@ export function StudioAccessMenu({
 					<span>
 						<span className="block">{getPermissionModeLabel(mode, agentId)}</span>
 						<span className="block" style={{ color: theme.colors.textDim }}>
-							{EXPLANATIONS[mode]}
+							{ACCESS_EXPLANATIONS[mode]}
 						</span>
 					</span>
 				</button>
