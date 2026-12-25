@@ -88,6 +88,9 @@ import { filterSessionsVisibleInSidebar } from '../../utils/sessionVisibility';
 import { refuseStationAgentRemoval } from '../../services/localAgentRemoval';
 import { modalOpener, useModalStore } from '../../stores/modalStore';
 import { SessionContextMenu } from './SessionContextMenu';
+import { StudioSessionMenu, type StudioSessionMenuProps } from './StudioSessionMenu';
+import { StudioStatusSummary } from './StudioStatus';
+import { studioStatusIn } from '../../utils/studioStatus';
 import {
 	buildGroupWindowMoveTargets,
 	buildWindowMoveTargets,
@@ -938,14 +941,12 @@ function SessionListInner(props: SessionListProps) {
 		restartTunnel,
 	} = useLiveOverlay(isLiveMode);
 
-	// Context menu state
-	const [contextMenu, setContextMenu] = useState<{
-		x: number;
-		y: number;
-		sessionId: string;
-		/** Opened from the keyboard: the menu takes focus and hands it back. */
-		fromKeyboard?: boolean;
-	} | null>(null);
+	const SessionMenu: React.ComponentType<StudioSessionMenuProps> = studio
+		? StudioSessionMenu
+		: SessionContextMenu;
+	const contextMenu = useUIStore((s) => s.sessionMenu);
+	const setContextMenu = useUIStore.getState().setSessionMenu;
+	useEffect(() => () => setContextMenu(null), [setContextMenu]);
 	const contextMenuSession = contextMenu
 		? sessions.find((s) => s.id === contextMenu.sessionId)
 		: null;
@@ -1073,9 +1074,12 @@ function SessionListInner(props: SessionListProps) {
 			e.stopPropagation();
 			// The menu key fires a contextmenu event with no pointer behind it.
 			const pointer = e.button === 2 || !!(e.nativeEvent as PointerEvent | undefined)?.pointerType;
+			// Enter on a row's "..." button is a click at no particular point.
+			const button = !pointer && e.clientX === 0 && e.clientY === 0 && e.currentTarget;
+			const at = button ? button.getBoundingClientRect() : null;
 			setContextMenu({
-				x: e.clientX,
-				y: e.clientY,
+				x: at ? at.left : e.clientX,
+				y: at ? at.bottom : e.clientY,
 				sessionId,
 				fromKeyboard: studio && !pointer,
 			});
@@ -1308,16 +1312,22 @@ function SessionListInner(props: SessionListProps) {
 	const bookmarksSectionDrawn =
 		bookmarkedSessions.length > 0 && !showUnreadAgentsOnly && !isSecondaryWindow;
 	const renderStudioThreadsSection = studio && !isSecondaryWindow && !activeVirtualGrouping;
+	// Studio draws every row once: a pinned thread or agent is under Pinned and
+	// leaves its project or group until it is unpinned.
+	const pinnedIds = useMemo(
+		() => new Set(studio && bookmarksSectionDrawn ? sortedBookmarkedSessions.map((s) => s.id) : []),
+		[studio, bookmarksSectionDrawn, sortedBookmarkedSessions]
+	);
 	const studioSavedProjects = useStudioThreadsStore((s) => s.projectFolders);
 	const studioCollapsedProjects = useStudioThreadsStore((s) => s.collapsedProjects);
 	const studioConversationSessions = useMemo(
 		() =>
 			renderStudioThreadsSection
 				? sortedFilteredSessions.filter(
-						(s) => isStudioProjectThread(s) && !isArchivedConversation(s)
+						(s) => isStudioProjectThread(s) && !isArchivedConversation(s) && !pinnedIds.has(s.id)
 					)
 				: [],
-		[renderStudioThreadsSection, sortedFilteredSessions]
+		[renderStudioThreadsSection, sortedFilteredSessions, pinnedIds]
 	);
 	const [showArchivedThreads, setShowArchivedThreads] = useState(false);
 	const archivedConversationSessions = useMemo(
@@ -1327,33 +1337,34 @@ function SessionListInner(props: SessionListProps) {
 				.sort((a, b) => (b.archivedAt ?? 0) - (a.archivedAt ?? 0)),
 		[sortedFilteredSessions]
 	);
+	const drawnBelowThreads = useCallback(
+		(s: Session) =>
+			!isArchivedConversation(s) &&
+			!pinnedIds.has(s.id) &&
+			!(renderStudioThreadsSection && isStudioProjectThread(s)),
+		[renderStudioThreadsSection, pinnedIds]
+	);
 	const flatAgentSessions = useMemo(
-		() =>
-			renderStudioThreadsSection
-				? sortedFilteredSessions.filter(
-						(s) => !isStudioProjectThread(s) && !isArchivedConversation(s)
-					)
-				: sortedFilteredSessions.filter((s) => !isArchivedConversation(s)),
-		[renderStudioThreadsSection, sortedFilteredSessions]
+		() => sortedFilteredSessions.filter(drawnBelowThreads),
+		[sortedFilteredSessions, drawnBelowThreads]
 	);
 	const ungroupedAgentSessions = useMemo(
-		() =>
-			renderStudioThreadsSection
-				? sortedUngroupedSessions.filter(
-						(s) => !isStudioProjectThread(s) && !isArchivedConversation(s)
-					)
-				: sortedUngroupedSessions.filter((s) => !isArchivedConversation(s)),
-		[renderStudioThreadsSection, sortedUngroupedSessions]
+		() => sortedUngroupedSessions.filter(drawnBelowThreads),
+		[sortedUngroupedSessions, drawnBelowThreads]
 	);
 	const ungroupedAgentParentSessions = useMemo(
-		() =>
-			renderStudioThreadsSection
-				? sortedUngroupedParentSessions.filter(
-						(s) => !isStudioProjectThread(s) && !isArchivedConversation(s)
-					)
-				: sortedUngroupedParentSessions.filter((s) => !isArchivedConversation(s)),
-		[renderStudioThreadsSection, sortedUngroupedParentSessions]
+		() => sortedUngroupedParentSessions.filter(drawnBelowThreads),
+		[sortedUngroupedParentSessions, drawnBelowThreads]
 	);
+	const drawnGroupSessionsById = useMemo(() => {
+		if (pinnedIds.size === 0) return sortedGroupSessionsById;
+		return new Map(
+			[...sortedGroupSessionsById].map(([id, members]) => [
+				id,
+				members.filter((s) => !pinnedIds.has(s.id)),
+			])
+		);
+	}, [sortedGroupSessionsById, pinnedIds]);
 	const studioThreadGroups = useMemo(
 		() =>
 			renderStudioThreadsSection
@@ -1431,7 +1442,7 @@ function SessionListInner(props: SessionListProps) {
 					? displayGroups.filter((group) => !!stationRemoteOfGroup(group.id))
 					: displayGroups,
 				{
-					sessionsByGroupId: sortedGroupSessionsById,
+					sessionsByGroupId: drawnGroupSessionsById,
 					childrenByParentId,
 					showUnreadAgentsOnly,
 					alwaysShowGroupIds: stationsByGroupId,
@@ -1439,7 +1450,7 @@ function SessionListInner(props: SessionListProps) {
 			),
 		[
 			displayGroups,
-			sortedGroupSessionsById,
+			drawnGroupSessionsById,
 			childrenByParentId,
 			showUnreadAgentsOnly,
 			activeVirtualGrouping,
@@ -1452,10 +1463,10 @@ function SessionListInner(props: SessionListProps) {
 				? layoutVirtualGroupSections(
 						virtualGrouping,
 						virtualCollapsed,
-						sortedFilteredSessions.filter((s) => !isArchivedConversation(s))
+						sortedFilteredSessions.filter((s) => !isArchivedConversation(s) && !pinnedIds.has(s.id))
 					)
 				: [],
-		[virtualGrouping, virtualCollapsed, sortedFilteredSessions]
+		[virtualGrouping, virtualCollapsed, sortedFilteredSessions, pinnedIds]
 	);
 
 	// 'flat' when no groups are drawn, 'folder' for the Ungrouped Agents folder.
@@ -2045,22 +2056,39 @@ function SessionListInner(props: SessionListProps) {
 		pillSessions: Session[],
 		keyPrefix: string,
 		onContainerClick: () => void
-	) => (
-		<CollapsedSessionPillRows
-			sessions={pillSessions}
-			keyPrefix={keyPrefix}
-			maxPerRow={leftPanelCollapsedPillsPerRow}
-			onContainerClick={onContainerClick}
-			theme={theme}
-			activeBatchSessionIds={activeBatchSessionIds}
-			leftSidebarWidth={leftSidebarWidthState}
-			contextWarningYellowThreshold={contextWarningYellowThreshold}
-			contextWarningRedThreshold={contextWarningRedThreshold}
-			getFileCount={getFileCount}
-			getWorktreeChildren={getWorktreeChildren}
-			setActiveSessionId={setActiveSessionId}
-		/>
-	);
+	) => {
+		// Studio says in words what a closed group hides.
+		if (studio) {
+			return (
+				<div data-studio-group-summary onClick={onContainerClick}>
+					<StudioStatusSummary
+						statuses={pillSessions
+							.flatMap((s) => [s, ...worktreeChildrenFor(s)])
+							.map((s) =>
+								studioStatusIn(s, attentionCtx, activeSessionId === s.id && !activeGroupChatId)
+							)}
+						theme={theme}
+					/>
+				</div>
+			);
+		}
+		return (
+			<CollapsedSessionPillRows
+				sessions={pillSessions}
+				keyPrefix={keyPrefix}
+				maxPerRow={leftPanelCollapsedPillsPerRow}
+				onContainerClick={onContainerClick}
+				theme={theme}
+				activeBatchSessionIds={activeBatchSessionIds}
+				leftSidebarWidth={leftSidebarWidthState}
+				contextWarningYellowThreshold={contextWarningYellowThreshold}
+				contextWarningRedThreshold={contextWarningRedThreshold}
+				getFileCount={getFileCount}
+				getWorktreeChildren={getWorktreeChildren}
+				setActiveSessionId={setActiveSessionId}
+			/>
+		);
+	};
 
 	const renderBookmarkRow = (session: Session) => {
 		const group = groups.find((g) => g.id === session.groupId);
@@ -2535,6 +2563,7 @@ function SessionListInner(props: SessionListProps) {
 							activeSessionId={activeSessionId}
 							activeGroupChatId={activeGroupChatId}
 							showUnreadAgentsOnly={showUnreadAgentsOnly}
+							attention={attentionCtx}
 							onSelectSession={setActiveSessionId}
 							onArchiveSession={(id) => void archiveConversation(id)}
 							onDeleteArchivedSession={handleDeleteSession}
@@ -2693,6 +2722,7 @@ function SessionListInner(props: SessionListProps) {
 									style={{ color: theme.colors.textDim }}
 								>
 									<span>Agents</span>
+									<span data-studio-heading-note>many chats each</span>
 								</div>
 								{!isSecondaryWindow && !activeVirtualGrouping && (
 									<button
@@ -3187,7 +3217,7 @@ function SessionListInner(props: SessionListProps) {
 									)}
 									<Folder className="w-3.5 h-3.5" />
 									<span>
-										Ungrouped Agents
+										{studio ? 'Ungrouped' : 'Ungrouped Agents'}
 										{showLeftPanelGroupMemberCount && ungroupedAgentParentSessions.length > 0 && (
 											<span className="ml-1 opacity-60">
 												({ungroupedAgentParentSessions.length})
@@ -3199,7 +3229,8 @@ function SessionListInner(props: SessionListProps) {
 										generatingDocs={!!wizardRollup.groups.get(null)?.isGeneratingDocs}
 									/>
 								</div>
-								{!showUnreadAgentsOnly && (
+								{/* Studio keeps one New Group button, beside the Agents heading. */}
+								{!studio && !showUnreadAgentsOnly && (
 									<button
 										onClick={(e) => {
 											e.stopPropagation();
@@ -3424,10 +3455,16 @@ function SessionListInner(props: SessionListProps) {
 
 			{/* Session Context Menu */}
 			{contextMenu && contextMenuSession && (
-				<SessionContextMenu
+				<SessionMenu
 					x={contextMenu.x}
 					y={contextMenu.y}
 					focusOnOpen={contextMenu.fromKeyboard}
+					anchor={contextMenu.anchor}
+					onActivate={() => {
+						if (activeSessionId !== contextMenuSession.id || activeGroupChatId) {
+							setActiveSessionId(contextMenuSession.id);
+						}
+					}}
 					theme={theme}
 					session={contextMenuSession}
 					groups={groups}

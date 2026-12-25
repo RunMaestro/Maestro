@@ -1,5 +1,4 @@
 import { useState, useMemo } from 'react';
-import { isImeComposing } from '../../utils/ime';
 import {
 	Archive,
 	ArchiveRestore,
@@ -24,9 +23,6 @@ import {
 	Zap,
 	Fingerprint,
 	AppWindow,
-	Plus,
-	Pencil,
-	Check,
 	PackageOpen,
 	ServerCog,
 	Undo2,
@@ -53,8 +49,9 @@ import { canMoveToHost } from '../../utils/peerMirrorView';
 import { requestMoveBackFromHost, requestMoveToHost } from '../../services/agentLift';
 import { isArchivedConversation, isConversationSession } from '../../utils/studioThreads';
 import { sessionNoun } from '../../utils/sessionNoun';
+import { WindowTargetRows } from './WindowTargetRows';
 
-interface SessionContextMenuProps {
+export interface SessionContextMenuProps {
 	x: number;
 	y: number;
 	theme: Theme;
@@ -74,8 +71,6 @@ interface SessionContextMenuProps {
 	onRestore?: () => void;
 	onPromoteToAgent?: () => void;
 	onDismiss: () => void;
-	/** Focus the first item and take the arrow keys (opened from the keyboard). */
-	focusOnOpen?: boolean;
 	onCreatePR?: () => void;
 	onQuickCreateWorktree?: () => void;
 	onConfigureWorktrees?: () => void;
@@ -121,7 +116,6 @@ export function SessionContextMenu({
 	onRestore,
 	onPromoteToAgent,
 	onDismiss,
-	focusOnOpen,
 	onCreatePR,
 	onQuickCreateWorktree,
 	onConfigureWorktrees,
@@ -147,7 +141,6 @@ export function SessionContextMenu({
 	// flyout must NOT auto-close on mouse-leave (it would unmount the input
 	// mid-edit), so the container's close is guarded on this being null.
 	const [renamingWindowId, setRenamingWindowId] = useState<string | null>(null);
-	const [renameValue, setRenameValue] = useState('');
 
 	// Same ordering the Left Bar uses for its group headers, so the submenu
 	// reads in the order the user already scans the sidebar in.
@@ -164,25 +157,6 @@ export function SessionContextMenu({
 	// "Move to Window" appears only in a multi-window-capable app: a mover handler
 	// plus at least one enumerated window (empty before the registry hydrates).
 	const showMoveToWindow = !!onMoveToNewWindow && !!windowTargets && windowTargets.length > 0;
-
-	// Enter inline rename for a window row (seed the input with its current custom
-	// name, or empty so the generic label shows as the placeholder).
-	const beginRenameWindow = (windowId: string, currentName?: string) => {
-		setRenameValue(currentName ?? '');
-		setRenamingWindowId(windowId);
-		moveToWindow.open();
-	};
-	// Commit the rename and dismiss the whole menu (the new label shows on next
-	// open, in the OS title, and in any other window via the name-changed broadcast).
-	const commitRenameWindow = () => {
-		if (!renamingWindowId) return;
-		const id = renamingWindowId;
-		setRenamingWindowId(null);
-		onRenameWindow?.(id, renameValue.trim());
-		onDismiss();
-	};
-	// Abandon the edit without renaming; keep the menu open.
-	const cancelRenameWindow = () => setRenamingWindowId(null);
 
 	// Git actions (log / pull / push / change branch / PR). Same hook the header
 	// branch pill's dropdown uses, so both entry points behave identically -
@@ -213,7 +187,6 @@ export function SessionContextMenu({
 			excludeRefs={[moveToGroup.flyoutRef, moveToWindow.flyoutRef]}
 			zIndex={50}
 			testId="session-context-menu"
-			focusOnOpen={focusOnOpen}
 		>
 			{/* Names the agent this menu acts on. Right-clicking a row in a long
 			    Left Bar pops the menu away from that row, so without it the
@@ -488,109 +461,19 @@ export function SessionContextMenu({
 								if (!renamingWindowId) moveToWindow.scheduleClose();
 							}}
 						>
-							<button
-								type="button"
-								onClick={() => {
-									onMoveToNewWindow?.();
-									onDismiss();
+							<WindowTargetRows
+								theme={theme}
+								windowTargets={windowTargets}
+								onMoveToNewWindow={onMoveToNewWindow}
+								onMoveToWindow={onMoveToWindow}
+								onRenameWindow={onRenameWindow}
+								renamingWindowId={renamingWindowId}
+								onRenamingChange={(windowId) => {
+									setRenamingWindowId(windowId);
+									if (windowId) moveToWindow.open();
 								}}
-								className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
-								style={{ color: theme.colors.accent }}
-							>
-								<Plus className="w-3.5 h-3.5" />
-								New Window
-							</button>
-
-							<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />
-
-							{windowTargets?.map((target) =>
-								renamingWindowId === target.windowId ? (
-									// Inline rename: an input replaces the row. Enter/blur commit,
-									// Escape cancels. stopPropagation on keys so the parent menu's
-									// Escape-to-close and the flyout's key nav don't fire.
-									<div key={target.windowId} className="flex items-center gap-1 px-2 py-1">
-										<AppWindow
-											className="w-3.5 h-3.5 shrink-0"
-											style={{ color: theme.colors.textDim }}
-										/>
-										<input
-											type="text"
-											autoFocus
-											value={renameValue}
-											placeholder={target.label}
-											onChange={(e) => setRenameValue(e.target.value)}
-											onKeyDown={(e) => {
-												e.stopPropagation();
-												if (e.key === 'Enter' && !isImeComposing(e)) {
-													e.preventDefault();
-													commitRenameWindow();
-												} else if (e.key === 'Escape' && !isImeComposing(e)) {
-													e.preventDefault();
-													cancelRenameWindow();
-												}
-											}}
-											onBlur={commitRenameWindow}
-											className="flex-1 min-w-0 bg-transparent border rounded px-1.5 py-0.5 text-xs outline-none"
-											style={{
-												color: theme.colors.textMain,
-												borderColor: theme.colors.accent,
-											}}
-										/>
-										<button
-											type="button"
-											onMouseDown={(e) => {
-												// mouseDown (before the input's blur) so the click lands.
-												e.preventDefault();
-												commitRenameWindow();
-											}}
-											className="shrink-0 p-0.5 rounded hover:bg-white/10"
-											title="Save window name"
-											style={{ color: theme.colors.accent }}
-										>
-											<Check className="w-3.5 h-3.5" />
-										</button>
-									</div>
-								) : (
-									<div
-										key={target.windowId}
-										className={`w-full flex items-center hover:bg-white/5 transition-colors ${target.isCurrentOwner ? 'opacity-50' : ''}`}
-									>
-										<button
-											type="button"
-											onClick={() => {
-												if (target.isCurrentOwner) return;
-												onMoveToWindow?.(target.windowId);
-												onDismiss();
-											}}
-											className="flex-1 min-w-0 text-left pl-3 pr-1 py-1.5 text-xs flex items-center gap-2"
-											style={{ color: theme.colors.textMain }}
-											disabled={target.isCurrentOwner}
-										>
-											<AppWindow className="w-3.5 h-3.5 shrink-0" />
-											<span className="truncate">{target.label}</span>
-											{target.isCurrentOwner && (
-												<span className="text-2xs opacity-50 shrink-0">(current)</span>
-											)}
-										</button>
-										{/* Rename affordance - secondary windows only; the primary keeps
-										    the stable "Main Window" label. */}
-										{onRenameWindow && !target.isMain && (
-											<button
-												type="button"
-												onClick={(e) => {
-													e.stopPropagation();
-													beginRenameWindow(target.windowId, target.customName);
-												}}
-												className="shrink-0 p-1 mr-1.5 rounded hover:bg-white/10 opacity-60 hover:opacity-100"
-												title="Rename window"
-												style={{ color: theme.colors.textDim }}
-											>
-												<Pencil className="w-3 h-3" />
-											</button>
-										)}
-									</div>
-								)
-							)}
+								onDismiss={onDismiss}
+							/>
 						</ContextMenuFlyout>
 					)}
 				</div>

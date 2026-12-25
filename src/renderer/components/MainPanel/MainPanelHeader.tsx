@@ -4,12 +4,8 @@ import { AgentModePill } from '../SessionList/AgentModePill';
 // Menu + Command are rc-only: the narrow-viewport sidebar opener and the Quick
 // Actions button, neither of which exists on main's header.
 import {
-	Archive,
-	ArchiveRestore,
-	ArrowUpRight,
 	Wand2,
 	Columns,
-	FileDiff,
 	GitBranch,
 	List,
 	Bookmark,
@@ -17,15 +13,6 @@ import {
 	Menu,
 	MessageSquare,
 	Command,
-	Pencil,
-	Layers,
-	Network,
-	Terminal,
-	Minimize2,
-	RotateCcw,
-	RefreshCw,
-	GitFork,
-	Download,
 } from 'lucide-react';
 import { Spinner } from '../ui/Spinner';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
@@ -72,19 +59,12 @@ import {
 	profileAccountShortLabel,
 } from '../../../shared/providerProfiles';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
-import { StudioHeaderMoreMenu, type StudioHeaderMoreItem } from './StudioHeaderMoreMenu';
-import { isArchivedConversation, isConversationSession } from '../../utils/studioThreads';
-import {
-	archiveConversation,
-	promoteConversationToAgent,
-	unarchiveConversation,
-} from '../../services/studioProviderSwitch';
+import { StudioHeaderMoreMenu } from './StudioHeaderMoreMenu';
+import { isArchivedConversation } from '../../utils/studioThreads';
+import { unarchiveConversation } from '../../services/studioProviderSwitch';
 import { useSessionStore } from '../../stores/sessionStore';
-import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
-import { refreshTabFromExternalSession } from '../../services/ompSessionImporter';
 import { OmpStudioHeaderIndicators } from '../OmpWorkbench/OmpStudioHeaderIndicators';
 import { SkeletonBox } from '../ui/SkeletonBox';
-import { getHarnessWorkbenchCapabilities } from '../../../shared/ompWorkbench';
 import { STOP_BUTTON_TEXT_COLOR } from '../ui/StopTurnButton';
 
 /** Snapshot an element's viewport rect as plain numbers for the timeline anchor. */
@@ -186,11 +166,6 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 	const leftSidebarOpen = useUIStore((s) => s.leftSidebarOpen);
 	const studio = useSettingsStore(selectStudioEnabled);
 	const ompWorkbenchEnabled = useSettingsStore((s) => Boolean(s.encoreFeatures.ompWorkbench));
-	const ompWarm = useOmpWorkbenchStore((s) =>
-		ompWorkbenchEnabled
-			? Boolean(selectOmpRuntimeForTab(s.sessions, activeSession.id, activeTab?.id)?.warm)
-			: false
-	);
 	// Narrowly subscribe to live tab usageStats & session contextUsage so
 	// streaming usage ticks update the header cost/context widgets without
 	// re-rendering MainPanel, TabBar, or InputArea. Falls back cleanly to props
@@ -481,183 +456,6 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 		setAgentSessionsOpen(true);
 	};
 	const rightPanelToggleLabel = `${studio && rightPanelOpen ? 'Hide' : 'Show'} right panel`;
-	const studioMoreItems: StudioHeaderMoreItem[] = [];
-	if (studio && showMemoryViewer) {
-		studioMoreItems.push({
-			id: 'memory',
-			label: 'Memory Viewer',
-			description: 'Inspect project memory and notes',
-			icon: Brain,
-			hint: memoryViewerKeys,
-			onSelect: () => setMemoryViewerOpen(true),
-		});
-	}
-	if (studio && showAgentSessions) {
-		studioMoreItems.push({
-			id: 'sessions',
-			label: 'Agent Sessions',
-			description: 'Browse and resume past sessions',
-			icon: List,
-			hint: agentSessionsKeys,
-			onSelect: openAgentSessions,
-		});
-	}
-	if (studio && isConversationSession(activeSession)) {
-		studioMoreItems.push({
-			id: 'rename-thread',
-			label: 'Rename Thread',
-			icon: Pencil,
-			onSelect: () => {
-				useModalStore.getState().openModal('renameInstance', {
-					sessionId: activeSession.id,
-					value: activeSession.name,
-				});
-			},
-		});
-		studioMoreItems.push({
-			id: 'promote-agent',
-			label: 'Promote to Agent',
-			icon: ArrowUpRight,
-			onSelect: () => {
-				promoteConversationToAgent(activeSession.id);
-			},
-		});
-		if (isArchivedConversation(activeSession)) {
-			studioMoreItems.push({
-				id: 'restore-thread',
-				label: 'Restore Thread',
-				icon: ArchiveRestore,
-				onSelect: () => {
-					void unarchiveConversation(activeSession.id);
-				},
-			});
-		} else {
-			studioMoreItems.push({
-				id: 'archive-thread',
-				label: 'Archive Thread',
-				icon: Archive,
-				onSelect: () => {
-					void archiveConversation(activeSession.id);
-				},
-			});
-		}
-	}
-	if (studio && ompWorkbenchEnabled) {
-		const caps = getHarnessWorkbenchCapabilities(activeSession.toolType);
-		const processKey = activeTab
-			? `${activeSession.id}-ai-${activeTab.id}`
-			: `${activeSession.id}-ai`;
-		// On desktop, always expose Workbench tools in header "...". On phone, include
-		// core Workbench actions when on Dashboard/non-chat views or when Agent Actions
-		// would otherwise be nearly empty (<= 1 item), so tools stay 1 tap away.
-		const includeMobileWorkbenchActions = isPhone && studioMoreItems.length <= 1;
-		if (!isPhone || includeMobileWorkbenchActions) {
-			if (caps.stackConfig || caps.liveModes || caps.liveConfigOptions) {
-				studioMoreItems.push({
-					id: 'omp-roles',
-					label: 'Roles, Modes & Agents',
-					description: isPhone ? 'Switch model roles and agent modes' : undefined,
-					icon: Layers,
-					hint: shortcuts.ompStackSwitcher?.keys,
-					onSelect: () => useOmpWorkbenchStore.getState().setStackPopoverOpen(true),
-				});
-			}
-			if (caps.sessionTree) {
-				studioMoreItems.push({
-					id: 'omp-tree',
-					label: 'Session Tree',
-					description: isPhone ? 'Inspect branches and fork turns' : undefined,
-					icon: Network,
-					hint: shortcuts.ompSessionTree?.keys,
-					onSelect: () => useOmpWorkbenchStore.getState().setTreeModalOpen(true),
-				});
-			}
-			studioMoreItems.push({
-				id: 'omp-bgjobs',
-				label: 'Background Jobs & Workers',
-				description: isPhone ? 'Inspect background jobs and workers' : undefined,
-				icon: Terminal,
-				hint: shortcuts.ompBackgroundJobs?.keys,
-				onSelect: () => useOmpWorkbenchStore.getState().setBgJobsOpen(true, 'jobs'),
-			});
-			studioMoreItems.push({
-				id: 'omp-import-sessions',
-				label: 'Import Recent Sessions',
-				description: isPhone ? 'Bring recent CLI sessions into Threads' : undefined,
-				icon: Download,
-				onSelect: () => useOmpWorkbenchStore.getState().setImportSessionsOpen(true),
-			});
-		}
-		if (activeTab?.agentSessionId) {
-			studioMoreItems.push({
-				id: 'omp-refresh-session',
-				label: 'Refresh Session from Disk',
-				description: 'Sync new turns from the CLI session on disk',
-				icon: RefreshCw,
-				onSelect: () => {
-					void refreshTabFromExternalSession(activeSession.id, activeTab.id);
-				},
-			});
-		}
-		if (ompWarm && !isPhone) {
-			if (activeSession.toolType === 'omp' || activeSession.toolType === 'pi') {
-				studioMoreItems.push({
-					id: 'omp-compact',
-					label: 'Compact Warm Context',
-					icon: Minimize2,
-					onSelect: () => {
-						void useOmpWorkbenchStore.getState().compactSession(processKey, activeTab?.id);
-					},
-				});
-			}
-			if (caps.sessionFork && activeSession.toolType === 'antigravity') {
-				studioMoreItems.push({
-					id: 'omp-fork',
-					label: 'Fork Warm Session',
-					icon: GitFork,
-					onSelect: () => {
-						void useOmpWorkbenchStore.getState().forkTree(processKey, activeTab?.id);
-					},
-				});
-			}
-			studioMoreItems.push({
-				id: 'omp-reset-warm',
-				label: 'Reset Warm Session',
-				icon: RotateCcw,
-				onSelect: () => {
-					void useOmpWorkbenchStore.getState().resetWarmSession(activeTab?.id, activeSession.id);
-				},
-			});
-		}
-	}
-	// The phone header has no room for the branch chip, so its two Git views
-	// open from here.
-	if (studio && isPhone && activeSession.isGitRepo) {
-		studioMoreItems.unshift(
-			{
-				id: 'git-diff',
-				label: 'View Git Diff',
-				description: 'Review, stage and commit changes',
-				icon: FileDiff,
-				onSelect: () => void handleViewGitDiff(),
-			},
-			{
-				id: 'git-log',
-				label: 'View Git Log',
-				description: 'Browse commits on this branch',
-				icon: GitBranch,
-				onSelect: () => setGitLogOpen?.(true),
-			}
-		);
-	}
-	if (studio && isPhone && !ompWorkbenchEnabled) {
-		studioMoreItems.push({
-			id: 'quick-actions',
-			label: 'Quick Actions',
-			icon: Command,
-			onSelect: () => useModalStore.getState().openModal('quickAction', { initialMode: 'main' }),
-		});
-	}
 	return (
 		<div
 			ref={headerRef}
@@ -1512,16 +1310,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 					)}
 
 				{studio ? (
-					studioMoreItems.length > 0 && (
-						<StudioHeaderMoreMenu
-							theme={theme}
-							items={studioMoreItems}
-							subtitle={activeSession.name}
-							// The guided tour's Agent Sessions step points at the button
-							// that now holds it.
-							dataTour={showAgentSessions ? 'agent-sessions-button' : undefined}
-						/>
-					)
+					<StudioHeaderMoreMenu theme={theme} sessionId={activeSession.id} />
 				) : (
 					<>
 						{/* Memory Viewer Button - only show if agent maintains per-project memory */}

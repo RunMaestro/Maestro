@@ -37,7 +37,8 @@ export const StudioTabOverflowMenu = memo(function StudioTabOverflowMenu({
 	const btnRef = useRef<HTMLButtonElement>(null);
 
 	const count = items.length;
-	const hasUnread = items.some((item) => item.unread);
+	const unreadCount = items.filter((item) => item.unread).length;
+	const hasUnread = unreadCount > 0;
 	const label = `${count} more ${count === 1 ? 'tab' : 'tabs'}${hasUnread ? ', including unread' : ''}`;
 	const close = useCallback(() => setOpen(false), []);
 	const toggle = useCallback(() => setOpen((wasOpen) => !wasOpen), []);
@@ -63,7 +64,7 @@ export const StudioTabOverflowMenu = memo(function StudioTabOverflowMenu({
 					aria-expanded={open}
 				>
 					{hasUnread && <span data-tab-unread className="rounded-full" aria-hidden="true" />}
-					{count} hidden
+					{count} hidden{unreadCount > 0 && `, ${unreadCount} unread`}
 				</button>
 			</div>
 
@@ -95,10 +96,11 @@ export const StudioTabOverflowMenu = memo(function StudioTabOverflowMenu({
 							{/* The dot's slot stays when a tab is read, so names share one edge. */}
 							<span className="w-2 shrink-0 flex items-center">
 								{item.unread && (
-									<span data-tab-unread className="rounded-full" role="img" aria-label="Unread" />
+									<span data-tab-unread className="rounded-full" aria-hidden="true" />
 								)}
 							</span>
-							<span className="truncate">{item.label}</span>
+							<span className="truncate flex-1">{item.label}</span>
+							{item.unread && <span data-studio-default-note>Unread</span>}
 						</button>
 					))}
 				</AnchoredMenuPopover>

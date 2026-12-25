@@ -98,6 +98,7 @@ function SidebarNavSyncInner() {
 				headlessCounts,
 				showHiddenGroups,
 				studio: groupThreads,
+				pinnedOnce: studio && (!windowCtx || windowCtx.isMainWindow),
 				studioProjectFolders,
 				studioCollapsedProjects,
 			})
@@ -114,6 +115,8 @@ function SidebarNavSyncInner() {
 		headlessCounts,
 		showHiddenGroups,
 		groupThreads,
+		studio,
+		windowCtx?.isMainWindow,
 		studioProjectFolders,
 		studioCollapsedProjects,
 		setSortedProjection,
