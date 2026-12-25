@@ -260,6 +260,8 @@ export interface SidebarRowOrderInput {
 	drawnWorktreeChildren: (parent: Session) => readonly Session[];
 	/** Group chats as drawn: empty when the section is hidden or collapsed. */
 	groupChats: readonly { id: string }[];
+	/** Parents drawn in another section; the children they leave behind stay. */
+	drawnElsewhere?: ReadonlySet<string>;
 }
 
 /** Flatten the drawn sections into the rows a keyboard cursor can land on. */
@@ -273,11 +275,13 @@ export function buildSidebarRowOrder(input: SidebarRowOrderInput): SidebarRow[] 
 		for (const session of section.sessions) {
 			if (session.parentSessionId) continue;
 			const groupId = sidebarNavGroupId(session, section);
-			rows.push({
-				type: 'session',
-				id: session.id,
-				navKey: sidebarNavKey(section.variant, session.id, groupId),
-			});
+			if (!input.drawnElsewhere?.has(session.id)) {
+				rows.push({
+					type: 'session',
+					id: session.id,
+					navKey: sidebarNavKey(section.variant, session.id, groupId),
+				});
+			}
 			for (const child of input.drawnWorktreeChildren(session)) {
 				rows.push({
 					type: 'session',

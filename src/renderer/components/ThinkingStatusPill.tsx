@@ -35,6 +35,7 @@ import { useIsMirroredBatchRun } from '../hooks/batch/useAutoRunStateMirror';
 import { useWindowContextOptional } from '../contexts/WindowContext';
 import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
+import { useStudioBarSpeaks } from '../hooks/ui/useStudioBarSpeaks';
 import { useSessionStore } from '../stores/sessionStore';
 import { usePermissionRequestStore } from '../stores/permissionRequestStore';
 import { getBaseSessionId, parseSessionId } from '../utils/sessionIdParser';
@@ -770,6 +771,9 @@ function ThinkingStatusPillInner({
 	const [isExpanded, setIsExpanded] = useState(false);
 	const phone = usePhoneLayout();
 	const studio = useSettingsStore(selectStudioEnabled);
+	// Studio's open Left Bar already shows who waits and who works. This line speaks
+	// for it only while the bar is folded away.
+	const barSpeaks = useStudioBarSpeaks();
 	// Forwarded exactly as called: some rows name a tab, an Auto Run row does not.
 	const onSessionClick = useCallback(
 		(...args: [sessionId: string, tabId?: string]) => {
@@ -860,6 +864,8 @@ function ThinkingStatusPillInner({
 			/>
 		);
 	}
+
+	if (barSpeaks) return null;
 
 	// thinkingItems is pre-filtered by caller (PERF optimization)
 	if (thinkingItems.length === 0) {

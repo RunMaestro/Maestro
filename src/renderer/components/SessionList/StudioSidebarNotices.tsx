@@ -33,7 +33,6 @@ export function StudioSidebarNotices({ theme }: { theme: Theme }) {
 							clear();
 							void unarchiveConversation(archived.id, { silent: true });
 						}}
-						style={{ color: theme.colors.accent }}
 					>
 						Undo
 					</button>

@@ -1,48 +1,36 @@
 import type { Theme } from '../../types';
-import { Spinner } from '../ui/Spinner';
 import {
+	needsPerson,
 	STUDIO_STATUS_ORDER,
 	STUDIO_STATUS_WORDS,
 	type StudioStatus,
 } from '../../utils/studioStatus';
+import { Spinner } from '../ui/Spinner';
 
-function statusColor(status: StudioStatus, theme: Theme): string {
+/** Color is spent only on what needs a person; every other state is told by shape and weight. */
+export function studioStatusColor(status: StudioStatus, theme: Theme): string | undefined {
+	if (status === 'waiting') return theme.colors.warning;
 	if (status === 'failed') return theme.colors.error;
-	if (status === 'waiting' || status === 'retrying') return theme.colors.warning;
-	return theme.colors.accent;
+	return undefined;
 }
 
-/** The mark in a row's leading slot. The word beside the title says what it means. */
+/** The mark in a row's margin. The word it stands for is in the row, read or shown. */
 export function StudioStatusMark({ status, theme }: { status: StudioStatus; theme: Theme }) {
-	if (status === 'working' || status === 'retrying') {
-		return <Spinner size={12} color={statusColor(status, theme)} decorative />;
-	}
 	return (
 		<span
-			className="w-2 h-2 rounded-full shrink-0"
-			style={{ backgroundColor: statusColor(status, theme) }}
+			data-studio-mark={status}
+			title={STUDIO_STATUS_WORDS[status]}
+			style={{ color: studioStatusColor(status, theme) }}
 			aria-hidden="true"
-		/>
-	);
-}
-
-/** The word at the end of a row. It never truncates; the title gives way first. */
-export function StudioStatusWord({ status, theme }: { status: StudioStatus; theme: Theme }) {
-	return (
-		<span
-			data-studio-status-word={status}
-			style={{
-				color:
-					status === 'failed'
-						? theme.colors.error
-						: status === 'waiting' || status === 'retrying'
-							? theme.colors.warning
-							: undefined,
-			}}
 		>
-			{STUDIO_STATUS_WORDS[status]}
+			{(status === 'working' || status === 'retrying') && <Spinner size={12} decorative />}
 		</span>
 	);
+}
+
+/** The word itself. It never truncates; the title gives way first. */
+export function StudioStatusWord({ status }: { status: StudioStatus }) {
+	return <span data-studio-status-word={status}>{STUDIO_STATUS_WORDS[status]}</span>;
 }
 
 /**
@@ -67,7 +55,11 @@ export function StudioStatusSummary({
 				<span key={status}>
 					<StudioStatusMark status={status} theme={theme} />
 					{count > 1 && <span>{count}</span>}
-					<StudioStatusWord status={status} theme={theme} />
+					{needsPerson(status) ? (
+						<StudioStatusWord status={status} />
+					) : (
+						<span className="sr-only">{STUDIO_STATUS_WORDS[status]}</span>
+					)}
 				</span>
 			))}
 		</span>

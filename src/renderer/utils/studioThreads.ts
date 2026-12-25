@@ -117,6 +117,38 @@ export function getSessionActivityTimestamp(session: Session): number {
 	return latest;
 }
 
+/**
+ * What the list sorts by: a running turn counts from its start, so a row moves
+ * when work begins and when it ends, never with each line it writes.
+ */
+export function getSessionOrderTimestamp(session: Session): number {
+	if (session.state !== 'busy') return getSessionActivityTimestamp(session);
+	let latest = session.createdAt || 0;
+	for (const tab of session.aiTabs) {
+		const at =
+			tab.state === 'busy'
+				? (tab.thinkingStartTime ?? session.thinkingStartTime ?? 0)
+				: (tab.logs[tab.logs.length - 1]?.timestamp ?? 0);
+		if (at > latest) latest = at;
+	}
+	return latest;
+}
+
+/** Rows a project shows before the rest wait behind "N older". */
+const PROJECT_ROWS = 8;
+
+/**
+ * A project's newest threads, and any older one that `keep` still wants on
+ * screen. One thread too many is drawn rather than hidden behind a line.
+ */
+export function recentProjectThreads(
+	threads: readonly Session[],
+	keep: (thread: Session) => boolean
+): Session[] {
+	if (threads.length <= PROJECT_ROWS + 1) return [...threads];
+	return threads.filter((thread, index) => index < PROJECT_ROWS || keep(thread));
+}
+
 /** Produce a unique name not colliding (case-insensitively) with any existing session. */
 export function makeUniqueConversationName(
 	existingSessions: ReadonlyArray<Pick<Session, 'id' | 'name'>>,
@@ -329,7 +361,8 @@ export function collectProjectFolders(
  */
 export function groupConversationsByProject(
 	conversations: ReadonlyArray<Session>,
-	savedPaths: ReadonlyArray<string>
+	savedPaths: ReadonlyArray<string>,
+	orderTime: (session: Session) => number = getSessionOrderTimestamp
 ): ProjectThreadGroup[] {
 	const groups = new Map<string, ProjectThreadGroup>();
 
@@ -377,13 +410,13 @@ export function groupConversationsByProject(
 			groups.set(key, group);
 		}
 		group.threads.push(thread);
-		const ts = getSessionActivityTimestamp(thread);
+		const ts = orderTime(thread);
 		if (ts > group.lastActivityAt) group.lastActivityAt = ts;
 	}
 
 	const result = [...groups.values()];
 	for (const group of result) {
-		group.threads.sort((a, b) => getSessionActivityTimestamp(b) - getSessionActivityTimestamp(a));
+		group.threads.sort((a, b) => orderTime(b) - orderTime(a));
 	}
 	result.sort((a, b) => {
 		if (b.lastActivityAt !== a.lastActivityAt) return b.lastActivityAt - a.lastActivityAt;

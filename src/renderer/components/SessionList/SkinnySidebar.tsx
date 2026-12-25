@@ -16,8 +16,8 @@ import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 import { useAnchoredMenuPosition } from '../../hooks/ui/useAnchoredMenuPosition';
 import { isStudioProjectThread } from '../../utils/studioThreads';
 import { withFoldedWorktreeChildren } from '../../utils/sidebarRowOrder';
-import { STUDIO_STATUS_WORDS, studioStatus, type StudioStatus } from '../../utils/studioStatus';
-import { StudioStatusMark, StudioStatusWord } from './StudioStatus';
+import { STUDIO_STATUS_WORDS, type StudioStatus } from '../../utils/studioStatus';
+import { StudioStatusMark, studioStatusColor, StudioStatusWord } from './StudioStatus';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 
 /**
@@ -83,7 +83,7 @@ function SkinnySessionTooltip({
 					style={{ color: theme.colors.textMain }}
 				>
 					<StudioStatusMark status={status} theme={theme} />
-					<StudioStatusWord status={status} theme={theme} />
+					<StudioStatusWord status={status} />
 				</div>
 			)}
 			<SessionTooltipContent
@@ -116,6 +116,8 @@ interface SkinnySidebarProps {
 	visibleSessions: Session[];
 	/** Draw each agent as a two-letter badge instead of a bare status dot. */
 	showInitials: boolean;
+	/** Studio: the state of a row, as the open Left Bar draws it. */
+	statusOf?: (session: Session) => StudioStatus | null;
 	/** Every parent's worktree children, including those folded out of `sortedSessions`. */
 	worktreeChildrenByParentId?: ReadonlyMap<string, Session[]>;
 }
@@ -136,6 +138,7 @@ export const SkinnySidebar = memo(function SkinnySidebar({
 	handleContextMenu,
 	visibleSessions,
 	showInitials,
+	statusOf,
 	worktreeChildrenByParentId = NO_CHILDREN,
 }: SkinnySidebarProps) {
 	const [hovered, setHovered] = useState<{ sessionId: string; anchor: HTMLElement } | null>(null);
@@ -187,9 +190,7 @@ export const SkinnySidebar = memo(function SkinnySidebar({
 						: getStatusColor(session.state, theme);
 				const shouldPulse = session.state === 'busy' || isBusyOffState;
 				const isActive = activeSessionId === session.id;
-				const status = projectThreads
-					? studioStatus(session, { isActive, working: isBusyOffState })
-					: null;
+				const status = projectThreads ? (statusOf?.(session) ?? null) : null;
 				// Hollow means "no provider session yet": an outline, never a fill.
 				const isHollow = isUnboundClaude && !isBusyOffState;
 				const statusTitle =
@@ -202,12 +203,15 @@ export const SkinnySidebar = memo(function SkinnySidebar({
 								: undefined;
 				const initials = initialsById?.get(session.id);
 				const unreadDot = !isActive && hasUnreadTabs && (
-					<CornerDot color={theme.colors.error} title="Unread messages" />
+					<CornerDot
+						color={projectThreads ? theme.colors.textMain : theme.colors.error}
+						title="Unread messages"
+					/>
 				);
-				const badgeColor =
-					projectThreads && shouldPulse
-						? theme.colors.accent
-						: (effectiveStatusColor ?? theme.colors.textDim);
+				// Studio keeps color for what needs a person; a spinner says the rest.
+				const badgeColor = projectThreads
+					? ((status && studioStatusColor(status, theme)) ?? theme.colors.textDim)
+					: (effectiveStatusColor ?? theme.colors.textDim);
 				const badgeFill = transparentize(
 					badgeColor,
 					theme.colors.bgSidebar,
@@ -248,7 +252,7 @@ export const SkinnySidebar = memo(function SkinnySidebar({
 								{/* The fill is its own layer so a busy agent pulses its
 								    background while the letters stay readable. */}
 								<div
-									className={`absolute inset-0 rounded-full transition-[filter] ${isActive ? '' : 'group-hover:brightness-125'} ${shouldPulse ? 'animate-pulse' : ''}`}
+									className={`absolute inset-0 rounded-full transition-[filter] ${isActive ? '' : 'group-hover:brightness-125'} ${shouldPulse && !projectThreads ? 'animate-pulse' : ''}`}
 									style={
 										isHollow
 											? {
@@ -283,7 +287,7 @@ export const SkinnySidebar = memo(function SkinnySidebar({
 									<Spinner
 										size={13}
 										ariaLabel="Running"
-										color={theme.colors.accent}
+										color={theme.colors.textMain}
 										className="absolute -bottom-0.5 -right-1 rounded-full"
 										style={{ backgroundColor: theme.colors.bgSidebar }}
 									/>

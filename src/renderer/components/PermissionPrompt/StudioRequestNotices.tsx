@@ -5,14 +5,17 @@ import { jumpToAgent } from '../../services/agentNavigation';
 import { notifyToast, useNotificationStore } from '../../stores/notificationStore';
 import { usePermissionRequestStore } from '../../stores/permissionRequestStore';
 import { useSessionStore } from '../../stores/sessionStore';
+import { useStudioBarSpeaks } from '../../hooks/ui/useStudioBarSpeaks';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { revealHiddenCharacters } from '../../../shared/stringUtils';
 import { describeAction, threadOfRequest } from './describeRequest';
 
 /**
- * Studio: say that a thread waits for an answer when nothing on screen shows it. Each request is
- * announced once, stays until it is answered or its thread is opened, and opens there on a click.
- * With a dialog in the way, the click shows the request over it (`onOpenDialog`).
+ * Studio: say that a thread waits for an answer when nothing on screen shows it: not its own
+ * thread, and not the open Left Bar, whose first group names it. The system notification, sound
+ * and history entry go out once either way. A popup stays until it is answered or shown elsewhere,
+ * and opens the thread on a click. With a dialog in the way, the click shows the request over it
+ * (`onOpenDialog`).
  */
 export function StudioRequestNotices({
 	onOpenDialog,
@@ -22,6 +25,7 @@ export function StudioRequestNotices({
 	const queue = usePermissionRequestStore((s) => s.queue);
 	const inlineNow = usePermissionRequestStore((s) => s.inline);
 	const covered = useHasOpenModal();
+	const inBar = useStudioBarSpeaks();
 	const ownsSession = useWindowContextOptional()?.ownsSession;
 	const coveredRef = useRef(covered);
 	coveredRef.current = covered;
@@ -35,7 +39,7 @@ export function StudioRequestNotices({
 		const { removeToast } = useNotificationStore.getState();
 		for (const [requestId, toastId] of announced.current) {
 			const settled = !open.has(requestId);
-			if (toastId && (settled || (inline.has(requestId) && !covered))) {
+			if (toastId && (settled || ((inline.has(requestId) || inBar) && !covered))) {
 				removeToast(toastId);
 				announced.current.set(requestId, null);
 			}
@@ -43,7 +47,10 @@ export function StudioRequestNotices({
 		}
 		for (const request of queue) {
 			const { requestId } = request;
-			if (announced.current.has(requestId) || (inline.has(requestId) && !covered)) continue;
+			const again = announced.current.has(requestId);
+			if (inline.has(requestId) && !covered) continue;
+			// Already up, dismissed by the person, or named by the bar.
+			if (again && (announced.current.get(requestId) || (inBar && !covered))) continue;
 			const thread = threadOfRequest(request, useSessionStore.getState().sessions);
 			if (!thread || (ownsSession && !ownsSession(thread.session.id))) continue;
 			const agentName = getAgentDisplayName(thread.session.toolType);
@@ -58,6 +65,9 @@ export function StudioRequestNotices({
 				tabId: thread.tab.id,
 				dismissible: true,
 				showWhenToastsOff: true,
+				skipHistory: again,
+				skipOsNotification: again,
+				skipCustomNotification: again,
 				onClick: () => {
 					if (coveredRef.current) {
 						onOpenDialog(requestId);
@@ -67,9 +77,11 @@ export function StudioRequestNotices({
 					jumpToAgent(thread.session.id, { tabId: thread.tab.id, stayInTiledGroup: true });
 				},
 			});
-			announced.current.set(requestId, toastId);
+			const named = inBar && !covered;
+			if (named) removeToast(toastId);
+			announced.current.set(requestId, named ? null : toastId);
 		}
-	}, [queue, inlineNow, covered, ownsSession, onOpenDialog]);
+	}, [queue, inlineNow, covered, inBar, ownsSession, onOpenDialog]);
 
 	return null;
 }
