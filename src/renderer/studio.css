@@ -504,7 +504,7 @@ html[data-studio] [data-studio-sidebar-actions] {
 	flex: none;
 	padding: 8px 8px 10px;
 
-	& > div {
+	& > div:not([role='dialog']) {
 		display: flex;
 	}
 }
@@ -601,7 +601,10 @@ html[data-studio] [data-studio-row-side] > [data-studio-row-reason] {
 }
 
 html[data-studio]
-	[data-studio-row]:is([data-cursor], :has(> [data-studio-row-open]:focus-visible)) {
+	:is(
+		[data-panel='left']:focus-visible [data-cursor],
+		[data-studio-row]:has(> [data-studio-row-open]:focus-visible)
+	) {
 	& > [data-studio-row-open]:has([data-studio-row-reason]) {
 		grid-template-columns: var(--row-margin) minmax(0, 1fr) minmax(0, 1fr);
 	}
@@ -901,7 +904,7 @@ html[data-studio]
 	& > [data-studio-row-open] {
 		padding-right: 4px;
 
-		& > [data-studio-row-side] {
+		& > [data-studio-row-side]:not(:has([data-studio-status-word])) {
 			display: none;
 		}
 	}
@@ -912,10 +915,6 @@ html[data-studio]
 html[data-studio] [data-studio-row]:is([data-status='waiting'], [data-status='failed']) {
 	& > [data-studio-row-actions] > :not([data-studio-row-menu]) {
 		display: none;
-	}
-
-	& > [data-studio-row-open] > [data-studio-row-side] {
-		display: block;
 	}
 }
 
@@ -1010,8 +1009,9 @@ html[data-studio] [data-studio-sidebar-extras] {
 	}
 }
 
-/* The web interface switch waits with the header; once it is on, it stays. */
-html[data-studio]
+/* The web interface switch waits with the header. Once it is on it stays, and it
+   shows itself while the guided tour points at it. */
+html[data-studio]:not(:has(.tour-overlay))
 	[data-panel='left']
 	[data-panel-header]:not(:hover, :focus-within)
 	[data-tour='remote-control']:not([data-live]) {
@@ -3185,7 +3185,6 @@ html[data-studio] [data-panel='left'] [data-panel-header] {
 /* A folded run of tool calls (StudioToolRunSummary) and the call that is
    still running read as one activity group: plain rows on the same indent,
    the running call marked by its spinner rather than a card of its own. */
-html[data-studio] [data-studio-tool-run] + [data-log-source='tool'],
 html[data-studio] [data-log-source='tool']:has(.animate-pulse) {
 	margin-top: 0.125rem;
 }
@@ -3685,12 +3684,6 @@ html[data-studio] [data-log-role='user']:hover span[title='Message delivered'] {
 [data-pianola-dashboard] {
 	container-type: inline-size;
 	container-name: pianola;
-}
-
-/* Studio File Preview heading alignment: calm single-color headings matching Studio prose. */
-html[data-studio] .file-preview-prose h1,
-html[data-studio] [data-file-preview-content] .prose h1 {
-	color: var(--text-main) !important;
 }
 
 /* Mobile Pianola: readable interface font, comfortable 36px touch targets, and
@@ -6145,7 +6138,7 @@ html[data-studio][data-phone='true'] [data-testid='starred-copy-link'] {
 }
 
 html[data-studio][data-phone='true'] [data-studio-new-thread-popover] {
-	margin-top: 10px;
+	top: 54px;
 
 	& button {
 		flex-shrink: 0;

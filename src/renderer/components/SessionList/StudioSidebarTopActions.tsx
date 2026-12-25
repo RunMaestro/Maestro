@@ -384,7 +384,7 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 							onClick={() => void handleChooseFolder()}
 							className="w-full px-2.5 py-1.5 text-left flex items-center gap-2 text-xs font-medium border-t mt-1 pt-2 transition-colors"
 							style={{
-								color: theme.colors.accent,
+								color: theme.colors.textMain,
 								borderColor: theme.colors.border,
 								backgroundColor:
 									highlightedIndex === filteredProjects.length
@@ -392,7 +392,10 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 										: undefined,
 							}}
 						>
-							<FolderPlus className="w-3.5 h-3.5 shrink-0" />
+							<FolderPlus
+								className="w-3.5 h-3.5 shrink-0"
+								style={{ color: theme.colors.textDim }}
+							/>
 							<span>Choose folder…</span>
 						</button>
 						<button
