@@ -2,6 +2,7 @@ import type { PianolaQueueControl } from '../../../shared/pianola/pianola-dispat
 import { ipcRenderer } from 'electron';
 import { subscribeIpc, subscribeIpcSyncFallback } from '../ipc-helpers';
 import type { QueueSteerResult } from '../../../shared/chatSteering';
+import type { ConsultChain } from '../../../shared/consultBudget';
 import type { MentionRouting } from '../../../shared/crossAgentContext';
 import type {
 	QueuedTurnEdit,
@@ -27,6 +28,7 @@ export function createQueueRemoteApi() {
 				images?: string[],
 				background?: boolean,
 				held?: boolean,
+				consultChain?: ConsultChain,
 				mentionRouting?: MentionRouting,
 				dispatchCallback?: boolean,
 				control?: PianolaQueueControl,
@@ -37,7 +39,9 @@ export function createQueueRemoteApi() {
 				/** The id a Federation sender named for the message's entry (`TurnInput.entryId`). */
 				entryId?: string,
 				/** The computer the person sent it from (`TurnInput.originHost`). */
-				originHost?: string
+				originHost?: string,
+				/** Sent over the client protocol: a hosted agent's turn (`MAESTRO_HOSTED_TURN`). */
+				hostedTurn?: boolean
 			) => void
 		): (() => void) =>
 			subscribeIpc<Parameters<typeof callback>>(
@@ -51,13 +55,15 @@ export function createQueueRemoteApi() {
 					images,
 					background,
 					held,
+					consultChain,
 					mentionRouting,
 					dispatchCallback,
 					control,
 					turnOverrides,
 					agentText,
 					entryId,
-					originHost
+					originHost,
+					hostedTurn
 				) => {
 					try {
 						const args: Parameters<typeof callback> = [
@@ -69,14 +75,17 @@ export function createQueueRemoteApi() {
 							images,
 							background,
 							held,
+							consultChain,
 							mentionRouting,
 							dispatchCallback,
 							control,
 						];
-						if (turnOverrides || agentText || entryId || originHost) args.push(turnOverrides);
-						if (agentText || entryId || originHost) args.push(agentText);
-						if (entryId || originHost) args.push(entryId);
-						if (originHost) args.push(originHost);
+						if (turnOverrides || agentText || entryId || originHost || hostedTurn)
+							args.push(turnOverrides);
+						if (agentText || entryId || originHost || hostedTurn) args.push(agentText);
+						if (entryId || originHost || hostedTurn) args.push(entryId);
+						if (originHost || hostedTurn) args.push(originHost);
+						if (hostedTurn) args.push(true);
 						callback(...args);
 					} catch (error) {
 						ipcRenderer.send(responseChannel, { success: false });

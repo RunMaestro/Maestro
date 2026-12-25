@@ -21,6 +21,7 @@ vi.mock('../../../../main/cue/cue-github-poller', () => ({
 
 import { createCueGitHubPollerTriggerSource } from '../../../../main/cue/triggers/cue-github-poller-trigger-source';
 import { createCueSessionRegistry } from '../../../../main/cue/cue-session-registry';
+import type { SessionState } from '../../../../main/cue/cue-session-state';
 
 // The SusFactor guard is exercised in cue-susfactor.test.ts; here we only care
 // that the trigger source honours its verdict, so it is stubbed to a value the
@@ -35,7 +36,6 @@ vi.mock('../../../../main/cue/cue-susfactor', async (importOriginal) => {
 	return {
 		...actual,
 		guardGitHubEvent: vi.fn(async () => susFactorAllows),
-		extractGitHubScorableText: () => 'third-party text',
 		wouldScoreText: () => susFactorConfigured,
 		noteSusFactorUnconfigured: (...a: unknown[]) => mockNoteSusFactorUnconfigured(...a),
 	};
@@ -262,10 +262,15 @@ describe('cue-github-poller-trigger-source', () => {
 	it('emits unscored and raises the unconfigured notice when there is no token', () => {
 		susFactorConfigured = false;
 		const emit = vi.fn();
+		const registry = createCueSessionRegistry();
+		registry.register('session-1', {
+			config: { subscriptions: [], settings: { susfactor_enabled: true } },
+			triggerSources: [],
+		} as unknown as SessionState);
 		const source = createCueGitHubPollerTriggerSource({
 			session: makeSession(),
 			subscription: makeSub('github.pull_request'),
-			registry: createCueSessionRegistry(),
+			registry,
 			enabled: () => true,
 			onLog: vi.fn(),
 			emit,

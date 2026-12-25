@@ -505,11 +505,14 @@ export function useSessionRestoration(): SessionRestorationReturn {
 									shellLogs: recovering
 										? content.shellLogs
 										: mergeDeferredItems(content.shellLogs, current.shellLogs, (log) => log.id),
-									agentCommands: mergeDeferredItems(
-										content.agentCommands,
-										current.agentCommands,
-										(command) => command.command
-									),
+									agentCommands:
+										content.agentCommandsScope === current.agentCommandsScope
+											? mergeDeferredItems(
+													content.agentCommands,
+													current.agentCommands,
+													(command) => command.command
+												)
+											: current.agentCommands,
 									aiCommandHistory: mergeDeferredItems(
 										content.aiCommandHistory,
 										current.aiCommandHistory,
@@ -1019,6 +1022,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					activeFileTabId: null,
 					browserTabs: [],
 					activeBrowserTabId: null,
+					activeSketchTabId: null,
 					unifiedTabOrder: [{ type: 'ai' as const, id: defaultTabId }],
 					// Keep the stored closed tabs so Cmd+Shift+T can bring back what the
 					// corrupted record lost.

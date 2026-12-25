@@ -37,6 +37,13 @@ describe('boot splashes', () => {
 		expect(() => transform('<body></body>', { filename: 'index.html' })).toThrow(/@wordmark/);
 	});
 
+	it('leaves a page alone that the build says has no splash', () => {
+		const page = path.join(root, 'src/web-desktop/acappella-client/index.html');
+		const named = wordmarkPlugin([page]).transformIndexHtml as unknown as Transform;
+		expect(named('<body></body>', { filename: page })).toBe('<body></body>');
+		expect(() => named('<body></body>', { filename: 'index.html' })).toThrow(/@wordmark/);
+	});
+
 	it('keeps the mark free of text, so no font can restyle it', () => {
 		expect(wordmarkSvg()).not.toContain('<text');
 	});

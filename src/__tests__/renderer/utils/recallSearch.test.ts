@@ -4,6 +4,7 @@ import {
 	cycleFacetFilter,
 	hasFacetFilters,
 	nextFacetState,
+	rankedRecall,
 	resolveRecallWireFilters,
 	searchRecall,
 	speakerOf,
@@ -408,5 +409,42 @@ describe('facet filter cycling', () => {
 		expect(filters.agent?.a1).toBe('exclude');
 		filters = cycleFacetFilter(filters, 'agent', 'a1');
 		expect(hasFacetFilters(filters)).toBe(false);
+	});
+});
+
+describe('rankedRecall', () => {
+	const corpus = () => buildRecallCorpus(fixture(), groups, hostFor);
+	const matches = [
+		{ agentId: 'a1', tabId: 'closed-1', logId: 'c1', score: 0.9, snippet: 'refactor notes' },
+		{ agentId: 'a1', tabId: 't1', logId: 'gone', score: 0.8, snippet: 'trimmed away' },
+		{ agentId: 'a1', tabId: 'consult', logId: 'h1', score: 0.7, snippet: 'hidden' },
+		{ agentId: 'a2', tabId: 't2', logId: 'l4', score: 0.6, snippet: 'nothing relevant' },
+	];
+
+	it('keeps the ranking and drops turns the corpus does not hold', () => {
+		const result = rankedRecall(corpus(), matches);
+		expect(result.hits.map((h) => [h.logId, h.score])).toEqual([
+			['c1', 0.9],
+			['l4', 0.6],
+		]);
+		expect(result.hits[0]).toMatchObject({
+			agentName: 'Frontend',
+			tabName: 'Old work',
+			closed: true,
+			text: 'widget refactor notes',
+			snippet: 'refactor notes',
+		});
+		expect(result.tabHits).toEqual([]);
+	});
+
+	it('narrows by facet and time window like a text search', () => {
+		expect(
+			rankedRecall(corpus(), matches, { filters: { agent: { a2: 'include' } } }).hits.map(
+				(h) => h.logId
+			)
+		).toEqual(['l4']);
+		const recent = rankedRecall(corpus(), matches, { since: NOW - DAY });
+		expect(recent.hits.map((h) => h.logId)).toEqual(['l4']);
+		expect(recent.timeline).toHaveLength(2);
 	});
 });

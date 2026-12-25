@@ -52,6 +52,16 @@ export function serializeScrollbackWithinCap(
 }
 
 /**
+ * The composite terminal session ID that identifies a specific terminal tab within a Maestro session.
+ * Format: "{sessionId}-terminal-{tabId}". It is the PTY's id in the process
+ * manager and the key its scrollback is saved under.
+ * Distinguishes terminal sessions from AI sessions ("{sessionId}-ai-{tabId}").
+ */
+export function getTerminalSessionId(sessionId: string, tabId: string): string {
+	return `${sessionId}-terminal-${tabId}`;
+}
+
+/**
  * A snapshot is keyed by the terminal's IPC routing key
  * (`{agentId}-terminal-{tabId}`), which doubles as its file name, so anything
  * outside this grammar is refused rather than allowed near a path join.

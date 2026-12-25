@@ -65,6 +65,7 @@ import { OmpOutputParser } from '../../../../shared/maestro-lib/parsers/omp-outp
 import { PiOutputParser } from '../../../../shared/maestro-lib/parsers/pi-output-parser';
 import type { ManagedProcess } from '../../../../main/process-manager/types';
 import { logger } from '../../../../main/utils/logger';
+import { REFUSAL_LOG_CONTEXT } from '../../../../shared/modelRefusal';
 import type { AgentOutputParser } from '../../../../main/parsers/agent-output-parser';
 import {
 	setOmpModelCatalog,
@@ -1054,6 +1055,56 @@ describe('StdoutHandler', () => {
 			expect(text).toMatch(/cyber safeguards refused the request/);
 			expect(text).toMatch(/did not report an active Cyber Verification Program grant/);
 		});
+
+		const refusedResult = {
+			type: 'result',
+			subtype: 'success',
+			is_error: true,
+			stop_reason: 'refusal',
+			session_id: 'claude-session',
+			result: 'API Error: refused',
+		};
+
+		it('reports the refused turn when it ends, ahead of any error it also ends on', () => {
+			const { handler, emitter, sessionId } = createClaudeContext();
+			const heard: string[] = [];
+			const refusalSpy = vi.fn(() => heard.push('refusal'));
+			emitter.on('model-refusal', refusalSpy);
+			emitter.on('agent-error', () => heard.push('error'));
+
+			sendJsonLine(handler, sessionId, refusal);
+			expect(refusalSpy).not.toHaveBeenCalled();
+			sendJsonLine(handler, sessionId, refusedResult);
+
+			expect(refusalSpy).toHaveBeenCalledTimes(1);
+			expect(refusalSpy).toHaveBeenCalledWith(
+				sessionId,
+				expect.objectContaining({ model: 'claude-opus-5-5', category: 'cyber' })
+			);
+			expect(heard[0]).toBe('refusal');
+			// Findable in the System Logs under one context, side-stepped or not.
+			expect(logger.info).toHaveBeenCalledWith(
+				'Model refused the turn',
+				REFUSAL_LOG_CONTEXT,
+				expect.objectContaining({ sessionId, model: 'claude-opus-5-5', category: 'cyber' })
+			);
+		});
+
+		it('reports nothing for a turn the user stopped', () => {
+			const { handler, emitter, sessionId } = createClaudeContext({ interrupted: true });
+			const refusalSpy = vi.fn();
+			emitter.on('model-refusal', refusalSpy);
+
+			sendJsonLine(handler, sessionId, refusal);
+			sendJsonLine(handler, sessionId, refusedResult);
+
+			expect(refusalSpy).not.toHaveBeenCalled();
+			expect(logger.info).not.toHaveBeenCalledWith(
+				'Model refused the turn',
+				expect.anything(),
+				expect.anything()
+			);
+		});
 	});
 
 	describe('Codex nonfatal item warnings', () => {
@@ -1157,6 +1208,20 @@ describe('StdoutHandler', () => {
 			expect(proc.resultEmitted).toBe(true);
 		});
 
+		it('marks a reconnect notice as a retry notice, not as model output', () => {
+			const { handler, emitter, sessionId, proc } = createCodexContext();
+			const thinkingSpy = vi.fn();
+			const errorSpy = vi.fn();
+			emitter.on('thinking-chunk', thinkingSpy);
+			emitter.on('agent-error', errorSpy);
+
+			sendJsonLine(handler, sessionId, { type: 'error', message: 'Reconnecting... 2/5' });
+
+			expect(thinkingSpy.mock.calls).toEqual([[sessionId, 'Reconnecting... 2/5', false, true]]);
+			expect(proc.streamedText).toBe('');
+			expect(errorSpy).not.toHaveBeenCalled();
+		});
+
 		it('does not turn a warning-only completed turn into an assistant answer', () => {
 			const { handler, bufferManager, emitter, sessionId, proc } = createCodexContext();
 			const stderrSpy = vi.fn();
@@ -1258,6 +1323,33 @@ describe('StdoutHandler', () => {
 			});
 			expect(order[0]).toBe('call-usage');
 			expect(usageSpy).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('served model', () => {
+		it('emits the model the provider names at init, and nothing when it names none', () => {
+			const { handler, emitter, sessionId } = createTestContext({
+				isStreamJsonMode: true,
+				toolType: 'claude-code',
+				outputParser: new ClaudeOutputParser(),
+			});
+			const servedSpy = vi.fn();
+			emitter.on('served-model', servedSpy);
+
+			sendJsonLine(handler, sessionId, {
+				type: 'system',
+				subtype: 'init',
+				session_id: 'claude-session',
+				model: 'claude-opus-5',
+			});
+			sendJsonLine(handler, sessionId, {
+				type: 'system',
+				subtype: 'init',
+				session_id: 'claude-session',
+			});
+
+			expect(servedSpy).toHaveBeenCalledTimes(1);
+			expect(servedSpy).toHaveBeenCalledWith(sessionId, 'claude-opus-5');
 		});
 	});
 

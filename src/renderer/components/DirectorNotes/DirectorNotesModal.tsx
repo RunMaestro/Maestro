@@ -246,6 +246,8 @@ export function DirectorNotesModal({
 			{/* Tab navigation */}
 			<div
 				ref={tabStripRef}
+				role="tablist"
+				aria-label="Director's Notes sections"
 				className="flex items-center gap-1 px-4 py-2 border-b overflow-x-auto no-scrollbar"
 				style={{ borderColor: theme.colors.border }}
 			>
@@ -259,6 +261,8 @@ export function DirectorNotesModal({
 					return (
 						<button
 							key={tab.id}
+							role="tab"
+							aria-selected={isActive}
 							{...revealActiveProps(isActive)}
 							onClick={() => !isDisabled && setActiveTab(tab.id)}
 							disabled={isDisabled}

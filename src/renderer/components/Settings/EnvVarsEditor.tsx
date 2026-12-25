@@ -293,7 +293,7 @@ export function EnvVarsEditor({
 										value={entry.value}
 										knownAuthDirs={knownAuthDirs}
 										onChange={(value) => updateEntry(entry.id, 'value', value)}
-										className="flex-1 p-2 rounded border bg-transparent outline-none text-xs font-mono"
+										className="p-2 rounded border bg-transparent outline-none text-xs font-mono"
 										containerClassName="flex-1 min-w-0"
 										style={{
 											borderColor: theme.colors.border,

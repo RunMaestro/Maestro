@@ -12,6 +12,7 @@
  */
 
 import { describeClaudeCyberRefusal, parseClaudeCyberRefusal } from '../../claudeCyberRefusal';
+import { createClaudeRefusalTracker, type ModelRefusal } from '../../modelRefusal';
 import type { ToolType, AgentError, CallUsage } from '../../types';
 import type { ParsedEvent } from './agent-output-parser';
 import type { CallTimingSignal } from '../../tokenSpeed';
@@ -73,7 +74,6 @@ interface ClaudeRawMessage {
 	type: string;
 	subtype?: string;
 	session_id?: string;
-	model?: string;
 	/**
 	 * Set on assistant/user messages produced by a Task subagent; references the
 	 * tool_use id of the Task call that spawned it. Absent on main-transcript
@@ -95,6 +95,8 @@ interface ClaudeRawMessage {
 		model?: string;
 	};
 	slash_commands?: string[];
+	/** The model the session runs on, as the CLI resolved it (`system`/`init` only). */
+	model?: string;
 	modelUsage?: Record<string, ModelStats>;
 	usage?: ClaudeCallUsage;
 	total_cost_usd?: number;
@@ -306,6 +308,8 @@ export class ClaudeOutputParser extends BaseOutputParser {
 	private lastMainModel: string | undefined;
 	/** Cyber refusals already reported: Claude repeats one message per content block. */
 	private readonly reportedCyberRefusals = new Set<string>();
+	/** Whether the running turn's last word is a refusal. */
+	private readonly refusalTracker = createClaudeRefusalTracker();
 
 	/**
 	 * Replies the model finished before a Stop hook blocked the turn. The
@@ -365,6 +369,10 @@ export class ClaudeOutputParser extends BaseOutputParser {
 		return describeClaudeCyberRefusal(refusal);
 	}
 
+	extractRefusal(raw: unknown): ModelRefusal | null {
+		return this.refusalTracker.observe(raw);
+	}
+
 	private transformMessage(msg: ClaudeRawMessage): ParsedEvent {
 		// Handle system/init messages
 		if (msg.type === 'system' && msg.subtype === 'init') {
@@ -372,6 +380,7 @@ export class ClaudeOutputParser extends BaseOutputParser {
 				type: 'init',
 				sessionId: msg.session_id,
 				slashCommands: msg.slash_commands,
+				...(typeof msg.model === 'string' && msg.model ? { servedModel: msg.model } : {}),
 				raw: msg,
 			};
 		}

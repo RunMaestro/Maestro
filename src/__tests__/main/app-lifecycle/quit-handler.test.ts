@@ -162,6 +162,7 @@ describe('app-lifecycle/quit-handler', () => {
 		getHistoryManager: ReturnType<typeof vi.fn>;
 		tunnelManager: typeof mockTunnelManager;
 		closeStatsDB: ReturnType<typeof vi.fn>;
+		closeEmbeddingStore: ReturnType<typeof vi.fn>;
 		stopCliWatcher: ReturnType<typeof vi.fn>;
 		powerManager: typeof mockPowerManager;
 		stopSessionCleanup: ReturnType<typeof vi.fn>;
@@ -208,6 +209,7 @@ describe('app-lifecycle/quit-handler', () => {
 			getHistoryManager: vi.fn().mockReturnValue(mockHistoryManager),
 			tunnelManager: mockTunnelManager,
 			closeStatsDB: vi.fn(),
+			closeEmbeddingStore: vi.fn(),
 			stopCliWatcher: vi.fn(),
 			powerManager: mockPowerManager,
 			stopSessionCleanup: vi.fn(),
@@ -618,6 +620,7 @@ describe('app-lifecycle/quit-handler', () => {
 			);
 			expect(mockWebServer.stop).toHaveBeenCalled();
 			expect(deps.closeStatsDB).toHaveBeenCalled();
+			expect(deps.closeEmbeddingStore).toHaveBeenCalled();
 		});
 
 		it('releases the data-dir lock last, after the stats database closes', async () => {
@@ -691,6 +694,42 @@ describe('app-lifecycle/quit-handler', () => {
 			const killOrder = mockProcessManager.killAll.mock.invocationCallOrder[0];
 			expect(firstFlush).toBeLessThan(killOrder);
 			expect(secondFlush).toBeGreaterThan(killOrder);
+		});
+
+		it('takes the sketch rooms offline before any other cleanup', async () => {
+			const notifySketchRoomsQuitting = vi.fn();
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+
+			const quitHandler = createQuitHandler({
+				...deps,
+				notifySketchRoomsQuitting,
+			} as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+			quitHandler.confirmQuit();
+
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+
+			expect(notifySketchRoomsQuitting).toHaveBeenCalledTimes(1);
+			const notified = notifySketchRoomsQuitting.mock.invocationCallOrder[0];
+			expect(notified).toBeLessThan(mockHistoryManager.stopWatching.mock.invocationCallOrder[0]);
+			expect(notified).toBeLessThan(mockProcessManager.killAll.mock.invocationCallOrder[0]);
+		});
+
+		it('finishes cleanup when taking the sketch rooms offline throws', async () => {
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+
+			const quitHandler = createQuitHandler({
+				...deps,
+				notifySketchRoomsQuitting: () => {
+					throw new Error('window gone');
+				},
+			} as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+			quitHandler.confirmQuit();
+
+			expect(() => beforeQuitHandler!({ preventDefault: vi.fn() })).not.toThrow();
+			expect(mockProcessManager.killAll).toHaveBeenCalled();
+			expect(deps.closeStatsDB).toHaveBeenCalled();
 		});
 
 		it('disposes the Dataview indexes during cleanup', async () => {

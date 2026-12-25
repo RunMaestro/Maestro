@@ -359,6 +359,19 @@ session id, never the prefix `getModeratorSessionId()` returns. An Auto Run
 participant has no group chat process of its own, so nothing is killed there -
 the user's own agent must never be taken down to settle a room.
 
+**The moderator's roster.** `routeUserMessage()` lists every agent that is not yet a
+participant under "Available Maestro Sessions", one line each from
+`formatAvailableSessionLine()`: the mention, the provider, and the agent's group, marked
+when it is that group's lead. Agents in a hidden group (or a group whose parent is hidden)
+are left off. Hiding parks an agent and never bars it, so the user or the moderator can
+still add one by `@mention`. The placement comes from `groupChatGroupLookup()` in
+`src/shared/maestro-lib/groupchat/session-info.ts`, over `collectHiddenGroupIds()` and
+`resolveGroupLeads()`, which both hosts (the desktop's `mapSessionsForMentions()` and the
+headless runtime) call. A participant turn runs with its agent's own model, effort,
+arguments, and environment, as the agent's tab does. It does not yet honor the agent's Run
+On target (Local Models), because participant turns do not go through
+`buildAgentLaunchPlan()`.
+
 **Agent availability gate.** Before delegating (an `@mention` or an `!autorun`
 directive), the router asks whether the target agent is already working. A
 participant runs as its own process in the AGENT'S working directory, so handing
@@ -770,3 +783,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Running a consult (prompt, budgets, completion, Stop):** `createConsultService()` in `src/shared/maestro-lib/agents/consult.ts`
 - **Capping an agent's hidden consult tabs:** `MAX_CONSULT_TABS_PER_AGENT`, `consultTabToReplace()`, `consultTabLastUsedAt()` in `src/shared/maestro-lib/agents/rules.ts`
 - **Which agents a message mentions, and the `@` picker's rules:** `planMentions()`, `resolveMentionedTargetSessionIds()`, `buildAgentMentionSuggestions()` in `src/shared/maestro-lib/mentions/roster.ts`
+
+#### Markdown, text, and fonts
+
+- **A group chat's recent messages for a prompt:** `formatChatHistoryForPrompt(messages, { last, maxContentChars? })` in `src/main/group-chat/group-chat-log.ts`

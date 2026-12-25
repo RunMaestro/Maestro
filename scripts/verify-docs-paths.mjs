@@ -49,13 +49,21 @@ export const SPILL_DOCS = [
 	'docs/agent-guides/GROUP-CHAT.md',
 	'docs/agent-guides/DATAVIEW.md',
 	'docs/agent-guides/WEB-MOBILE.md',
+	'docs/agent-guides/LOCAL-MODELS.md',
 	'docs/agent-guides/AGENT-INFRA.md',
+	'docs/agent-guides/PEER-AGENTS.md',
+	'docs/agent-guides/UI-PATTERNS.md',
 	'docs/agent-guides/CLI-PLAYBOOKS.md',
+	'docs/agent-guides/PROCESS-SYSTEM.md',
 ];
 /** A spill guide's index section: `## Commonly-reimplemented functions: <domain>`. */
 export const SPILL_HEADING = '## Commonly-reimplemented functions';
 
-/** `- **Title:** ...` entries, as [title, line]. */
+/**
+ * `- **Title:** ...` entries, as [title, line]. Splits on CRLF as well as LF:
+ * a Windows checkout has CRLF endings, and a trailing `\r` would count toward
+ * the line length and fail an index line that is exactly at the limit.
+ */
 function entryLines(text) {
 	return text
 		.split(/\r?\n/)

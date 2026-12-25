@@ -391,6 +391,33 @@ describe('tabHelpers', () => {
 			useSettingsStore.setState({ newTabPlacement: 'after-current' });
 		});
 
+		it('pins a foreign History identity and restores its provider selections', () => {
+			const session = createMockSession({ toolType: 'codex' });
+			const result = createTab(session, {
+				agentSessionId: 'claude-history',
+				sourceProvider: 'claude-code',
+				providerSessions: {
+					'claude-code': {
+						agentSessionId: 'claude-history',
+						customModel: 'auto',
+						customEffort: 'high',
+						runOn: { type: 'provider' },
+					},
+					codex: { agentSessionId: 'codex-history', customModel: 'gpt' },
+				},
+			})!;
+			expect(result.tab).toMatchObject({
+				agentSessionId: 'claude-history',
+				tabProvider: 'claude-code',
+				customModel: 'auto',
+				customEffort: 'high',
+				runOn: { type: 'provider' },
+			});
+			expect(result.tab.pendingTranslation).toBeUndefined();
+			expect(result.tab.providerSessions?.['claude-code']).toBeUndefined();
+			expect(result.tab.providerSessions?.codex?.agentSessionId).toBe('codex-history');
+			expect(result.session.unifiedTabOrder).toContainEqual({ type: 'ai', id: result.tab.id });
+		});
 		it('creates a new tab with default options', () => {
 			const session = createMockSession({ aiTabs: [] });
 
@@ -1535,6 +1562,7 @@ describe('tabHelpers', () => {
 				activeFileTabId: null,
 				activeTerminalTabId: null,
 				activeBrowserTabId: null,
+				activeSketchTabId: null,
 				inputMode: 'ai',
 				// Landing on an AI tab exits any active tiled group (tab tiling).
 				activeGroupId: null,
@@ -1548,6 +1576,7 @@ describe('tabHelpers', () => {
 				activeFileTabId: null,
 				activeTerminalTabId: null,
 				activeBrowserTabId: null,
+				activeSketchTabId: null,
 				inputMode: 'ai',
 				// Landing on an AI tab exits any active tiled group (tab tiling).
 				activeGroupId: null,
@@ -1598,6 +1627,7 @@ describe('tabHelpers', () => {
 				activeTabId: 'tab-2',
 				activeFileTabId: null,
 				activeBrowserTabId: null,
+				activeSketchTabId: null,
 				activeTerminalTabId: null,
 				inputMode: 'ai',
 			});
@@ -6608,6 +6638,92 @@ describe('markTabBusyFromOutput', () => {
 	});
 });
 
+describe('Ensemble tab lifecycle', () => {
+	it('creates default tabs without copying the active tab pin or Run on', () => {
+		const original = createMockTab({
+			tabProvider: 'codex',
+			customModel: 'auto',
+			runOn: { type: 'provider' },
+		});
+		const session = createMockSession({ aiTabs: [original], activeTabId: original.id });
+		const created = createTab(session)!;
+		expect(created.tab.tabProvider).toBeUndefined();
+		expect(created.tab.runOn).toBeUndefined();
+		expect(created.tab.customModel).toBeUndefined();
+		expect(created.session.aiTabs[0]).toBe(original);
+		const closed = closeTab(session, original.id)!;
+		expect(closed.session.aiTabs[0].tabProvider).toBeUndefined();
+	});
+	it.each([false, true])(
+		'keeps the whole provider record through close/undo (unified=%s)',
+		(unified) => {
+			const original = createMockTab({
+				id: 'mixed',
+				agentSessionId: 'shared-id',
+				tabProvider: 'codex',
+				customModel: 'auto',
+				runOn: { type: 'provider' },
+				pendingTranslation: 'claude-code',
+				providerSessions: { 'claude-code': { agentSessionId: 'source', customModel: 'opus' } },
+			});
+			const other = createMockTab({ id: 'other', agentSessionId: 'shared-id' });
+			const session = createMockSession({
+				aiTabs: [original, other],
+				activeTabId: original.id,
+				unifiedTabOrder: [
+					{ type: 'ai', id: original.id },
+					{ type: 'ai', id: other.id },
+				],
+			});
+			const closed = closeTab(session, original.id)!;
+			const reopened = unified
+				? reopenUnifiedClosedTab(closed.session)!
+				: reopenClosedTab(closed.session)!;
+			expect(reopened.wasDuplicate).toBe(false);
+			const restored = reopened.session.aiTabs.find((t) => t.tabProvider === 'codex')!;
+			expect(restored).toMatchObject({ ...original, id: expect.any(String) });
+		}
+	);
+	it('reattaches the latest orphan slot after a mid-turn switch', () => {
+		const original = createMockTab({
+			id: 'running',
+			state: 'busy',
+			tabProvider: 'codex',
+			turnProvider: 'claude-code',
+			pendingTranslation: 'claude-code',
+			runOn: { type: 'provider' },
+		});
+		const session = createMockSession({ aiTabs: [original], activeTabId: original.id });
+		const closed = closeTab(session, original.id)!.session;
+		const updated = {
+			...closed,
+			orphanedThinkingTabs: [
+				{ ...original, providerSessions: { 'claude-code': { agentSessionId: 'late-source' } } },
+			],
+		};
+		const reopened = reopenUnifiedClosedTab(updated)!;
+		expect(reopened.session.aiTabs.find((t) => t.id === original.id)).toEqual(
+			updated.orphanedThinkingTabs[0]
+		);
+	});
+	it('does not mistake an orphan on another provider for the same native ID', () => {
+		const original = createMockTab({
+			id: 'closed-codex',
+			agentSessionId: 'shared',
+			tabProvider: 'codex',
+		});
+		const orphan = createMockTab({ id: 'orphan-claude', agentSessionId: 'shared', state: 'busy' });
+		const session = createMockSession({
+			aiTabs: [],
+			orphanedThinkingTabs: [orphan],
+			closedTabHistory: [{ tab: original, index: 0, closedAt: 0 }],
+		});
+		const reopened = reopenClosedTab(session)!;
+		expect(reopened.tab.tabProvider).toBe('codex');
+		expect(reopened.session.orphanedThinkingTabs).toEqual([orphan]);
+	});
+});
+
 describe('isAwaitingComeHome (a moved agent on its way home)', () => {
 	const liftedTo = { peer: 'build-box', agentId: 'host-1', at: 1 };
 
@@ -6658,23 +6774,38 @@ describe('isAwaitingComeHome (a moved agent on its way home)', () => {
 describe('isQueuedItemTargetBusy while a provider migration is in flight', () => {
 	const sessionWith = (state: 'deferred' | 'staging' | 'committed') =>
 		createMockSession({
-			aiTabs: [createMockTab({ id: 'one' }), createMockTab({ id: 'two' })],
+			toolType: 'codex',
+			aiTabs: [
+				createMockTab({ id: 'source', agentSessionId: 'live' }),
+				createMockTab({
+					id: 'pending',
+					agentSessionId: null,
+					providerSessions: { 'claude-code': { agentSessionId: 'parked' } },
+				}),
+				createMockTab({ id: 'plain', agentSessionId: 'codex-live' }),
+			],
 			providerMigration: {
 				operationId: 'op',
+				tabId: 'source',
 				destination: 'codex',
 				state,
 				verification: 'verified',
 			},
 		});
 
-	it('holds every tab while the migration is deferred or stages', () => {
-		for (const state of ['deferred', 'staging'] as const) {
-			expect(isQueuedItemTargetBusy(sessionWith(state), { tabId: 'one' })).toBe(true);
-			expect(isQueuedItemTargetBusy(sessionWith(state), { tabId: 'two' })).toBe(true);
-		}
+	it('holds the deferred tab and a tab that must translate, never an unrelated one', () => {
+		const session = sessionWith('deferred');
+		expect(isQueuedItemTargetBusy(session, { tabId: 'source' })).toBe(true);
+		expect(isQueuedItemTargetBusy(session, { tabId: 'pending' })).toBe(true);
+		expect(isQueuedItemTargetBusy(session, { tabId: 'plain' })).toBe(false);
+	});
+
+	it('holds every tab while the migration stages', () => {
+		expect(isQueuedItemTargetBusy(sessionWith('staging'), { tabId: 'plain' })).toBe(true);
 	});
 
 	it('releases the tabs once the migration settles', () => {
-		expect(isQueuedItemTargetBusy(sessionWith('committed'), { tabId: 'one' })).toBe(false);
+		expect(isQueuedItemTargetBusy(sessionWith('committed'), { tabId: 'source' })).toBe(false);
+		expect(isQueuedItemTargetBusy(sessionWith('committed'), { tabId: 'plain' })).toBe(false);
 	});
 });

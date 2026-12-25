@@ -217,6 +217,7 @@ describe('CallbackRegistry', () => {
 				undefined,
 				undefined,
 				undefined,
+				undefined,
 				undefined
 			);
 
@@ -230,6 +231,7 @@ describe('CallbackRegistry', () => {
 				true,
 				images,
 				undefined,
+				undefined,
 				undefined
 			);
 
@@ -242,6 +244,7 @@ describe('CallbackRegistry', () => {
 				undefined,
 				true,
 				undefined,
+				undefined,
 				true,
 				'dispatch-1'
 			);
@@ -253,6 +256,7 @@ describe('CallbackRegistry', () => {
 				false,
 				undefined,
 				true,
+				undefined,
 				undefined,
 				true,
 				'dispatch-1'
@@ -283,6 +287,35 @@ describe('CallbackRegistry', () => {
 				undefined,
 				undefined,
 				'log-9'
+			);
+		});
+
+		it('passes the consult chain so `dispatch` keeps spending one budget across the boundary', async () => {
+			const callback = vi.fn().mockResolvedValue(true);
+			registry.registerCallbacks({ executeCommand: callback });
+
+			const consultChain = { chainId: 'chain-1', depth: 2 };
+			await registry.executeCommand(
+				'session-5',
+				'follow up',
+				'ai',
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				consultChain
+			);
+
+			expect(callback).toHaveBeenCalledWith(
+				'session-5',
+				'follow up',
+				'ai',
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				consultChain,
+				undefined
 			);
 		});
 

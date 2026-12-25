@@ -17,6 +17,18 @@ vi.mock('../../../../renderer/services/recall', async (importOriginal) => {
 	};
 });
 
+const semanticSearch = vi.hoisted(() => ({
+	ready: false,
+	state: { hits: [], loading: false, notice: null, indexNote: null, searchedQuery: '' } as Record<
+		string,
+		unknown
+	>,
+}));
+vi.mock('../../../../renderer/hooks/localModels', () => ({
+	useSemanticSearchReady: () => semanticSearch.ready,
+	useSemanticSearch: () => semanticSearch.state,
+}));
+
 import { RecallModal } from '../../../../renderer/components/Recall/RecallModal';
 import { LayerStackProvider } from '../../../../renderer/contexts/LayerStackContext';
 import { jumpToRecallHit, openRecallTab } from '../../../../renderer/services/recall';
@@ -85,6 +97,7 @@ describe('RecallModal', () => {
 		resetAllStores();
 		vi.clearAllMocks();
 		localStorage.clear();
+		semanticSearch.ready = false;
 		seed();
 	});
 	afterEach(() => {
@@ -364,5 +377,61 @@ describe('RecallModal', () => {
 		);
 		fireEvent.click(screen.getByTestId('recall-timeline-clear'));
 		expect(screen.getAllByTestId('recall-hit')).toHaveLength(2);
+	});
+
+	it('offers no semantic mode until a model is ready', () => {
+		renderModal();
+		expect(screen.queryByTestId('recall-semantic-toggle')).toBeNull();
+	});
+
+	it('lists hits by meaning best first and jumps without seeding the Find bar', () => {
+		semanticSearch.ready = true;
+		semanticSearch.state = {
+			hits: [
+				{
+					agentId: 'alpha',
+					score: 0.9,
+					snippet: 'close',
+					transcript: { tabId: 'ta', turnId: 'a1' },
+				},
+				{ agentId: 'beta', score: 0.4, snippet: 'far', transcript: { tabId: 'tb', turnId: 'b1' } },
+			],
+			loading: false,
+			notice: null,
+			indexNote: null,
+			searchedQuery: 'lost sewing tool',
+		};
+		renderModal();
+		typeQuery('lost sewing tool');
+		expect(screen.queryAllByTestId('recall-hit')).toHaveLength(0);
+
+		fireEvent.click(screen.getByTestId('recall-semantic-toggle'));
+		const hits = screen.getAllByTestId('recall-hit');
+		expect(hits.map((h) => h.textContent)).toEqual([
+			expect.stringContaining('Alpha Agent'),
+			expect.stringContaining('Beta Agent'),
+		]);
+		expect(screen.getByTestId('recall-status').textContent).toContain('2 messages');
+
+		fireEvent.keyDown(screen.getByTestId('recall-input'), { key: 'Enter' });
+		expect(jumpToRecallHit).toHaveBeenCalledWith(
+			expect.objectContaining({ agentId: 'alpha', tabId: 'ta', logId: 'a1', query: '' })
+		);
+	});
+
+	it('says why a search by meaning could not run instead of matching text', () => {
+		semanticSearch.ready = true;
+		semanticSearch.state = {
+			hits: [],
+			loading: false,
+			notice: 'The model stopped.',
+			indexNote: null,
+			searchedQuery: 'needle',
+		};
+		renderModal();
+		typeQuery('needle');
+		fireEvent.click(screen.getByTestId('recall-semantic-toggle'));
+		expect(screen.queryAllByTestId('recall-hit')).toHaveLength(0);
+		expect(screen.getByTestId('recall-status').textContent).toBe('The model stopped.');
 	});
 });

@@ -182,6 +182,19 @@ export const CLI_BACKGROUND_DEFAULTS = {
 	 */
 	'steer-auto-run': false,
 	/**
+	 * maestro-cli sketch new - background by default, `--focus` to opt out.
+	 *
+	 * A new verb, so no caller's behaviour changes. Spec Q5: an agent may create
+	 * a Sketch Book, and it opens in a background tab like the `sketch_create`
+	 * tool's. The person asks to be taken there with `--focus`.
+	 */
+	'sketch-new': true,
+	/**
+	 * maestro-cli sketch open - shows the sketch, so it focuses the tab and its
+	 * agent unless `--background` is passed.
+	 */
+	'sketch-open': false,
+	/**
 	 * maestro-cli diff-review send - NEW verb, so it has no "today" to keep.
 	 *
 	 * The Send Review button jumps to the agent and flashes "Review sent", because

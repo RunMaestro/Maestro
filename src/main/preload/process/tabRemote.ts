@@ -2,6 +2,7 @@ import { ipcRenderer } from 'electron';
 import { subscribeIpc } from '../ipc-helpers';
 import type { AITabData } from '../../web-server/types';
 import type { MediaOpenMode } from '../../../shared/mediaTypes';
+import type { OpenUiSurfaceRequest } from '../../../shared/uiSurfaces';
 import type { SnoozeCommandRequest, SnoozeCommandResult } from '../../../shared/snoozeCommands';
 import type { DraftCommandRequest, DraftCommandResult } from '../../../shared/draftCommands';
 import type {
@@ -13,7 +14,16 @@ import type {
 	MessagePinCommandRequest,
 	MessagePinCommandResult,
 } from '../../../shared/messagePinCommands';
+import type {
+	DeclinedStepCommandRequest,
+	DeclinedStepCommandResult,
+} from '../../../shared/declinedStepCommands';
+import type {
+	AutoDriveFilterCommandRequest,
+	AutoDriveFilterCommandResult,
+} from '../../../shared/autoDriveFilterCommand';
 import type { MessageDeleteRequest, MessageDeleteResult } from '../../../shared/messageDeletion';
+import type { NavigateRequest, NavigateResult } from '../../../shared/interfaceNavigation';
 import type { SessionRefreshRequest, SessionRefreshResult } from '../../../shared/sessionRefresh';
 import type {
 	ThroughputGaugeCommandRequest,
@@ -63,6 +73,53 @@ export function createTabRemoteApi() {
 		 * Send response for remote new tab
 		 */
 		sendRemoteNewTabResponse: (responseChannel: string, result: { tabId: string } | null): void => {
+			ipcRenderer.send(responseChannel, result);
+		},
+
+		/**
+		 * Subscribe to a request to land on one specific AI tab.
+		 *
+		 * Separate from `onRemoteSelectTab` because this one ANSWERS: the caller
+		 * (A Cappella's dispatch executor) has to know whether the tab was simply
+		 * focused, woken out of a snooze, or reopened from the closed-tab history,
+		 * and only the renderer can tell it apart.
+		 */
+		onRemoteFocusAiTab: (
+			callback: (sessionId: string, tabId: string, responseChannel: string) => void
+		): (() => void) => {
+			const handler = (_: unknown, sessionId: string, tabId: string, responseChannel: string) =>
+				callback(sessionId, tabId, responseChannel);
+			ipcRenderer.on('remote:focusAiTab', handler);
+			return () => ipcRenderer.removeListener('remote:focusAiTab', handler);
+		},
+
+		/**
+		 * Subscribe to `navigate_command` (`maestro-cli nav` and the voice
+		 * Operator): the keyboard's own Next / Previous Unread, Agent, and Tab
+		 * walks, the unread filters, and a read of where the window is. A round
+		 * trip: every verb answers with where the window landed.
+		 */
+		onRemoteNavigateCommand: (
+			callback: (request: NavigateRequest, responseChannel: string) => void
+		): (() => void) => subscribeIpc('remote:navigateCommand', callback),
+
+		/** Send the answer for `remote:navigateCommand`. */
+		sendRemoteNavigateCommandResponse: (responseChannel: string, result: NavigateResult): void => {
+			ipcRenderer.send(responseChannel, result);
+		},
+
+		/**
+		 * Send response for a remote AI tab focus
+		 */
+		sendRemoteFocusAiTabResponse: (
+			responseChannel: string,
+			result: {
+				ok: boolean;
+				tabId?: string;
+				action?: 'focused' | 'woke' | 'reopened';
+				reason?: string;
+			}
+		): void => {
 			ipcRenderer.send(responseChannel, result);
 		},
 
@@ -227,6 +284,30 @@ export function createTabRemoteApi() {
 			ipcRenderer.send(responseChannel, result);
 		},
 
+		/** Subscribe to a declined-step verb (`maestro-cli tab refusals ...`). A round trip. */
+		onRemoteDeclinedStepCommand: (
+			callback: (request: DeclinedStepCommandRequest, responseChannel: string) => void
+		): (() => void) => subscribeIpc('remote:declinedStepCommand', callback),
+
+		sendRemoteDeclinedStepCommandResponse: (
+			responseChannel: string,
+			result: DeclinedStepCommandResult
+		): void => {
+			ipcRenderer.send(responseChannel, result);
+		},
+
+		/** Subscribe to `maestro-cli auto-drive filter`. A round trip. */
+		onRemoteAutoDriveFilterCommand: (
+			callback: (request: AutoDriveFilterCommandRequest, responseChannel: string) => void
+		): (() => void) => subscribeIpc('remote:autoDriveFilterCommand', callback),
+
+		sendRemoteAutoDriveFilterCommandResponse: (
+			responseChannel: string,
+			result: AutoDriveFilterCommandResult
+		): void => {
+			ipcRenderer.send(responseChannel, result);
+		},
+
 		/**
 		 * Subscribe to a remote message Delete (`maestro-cli tab delete-message`, a Federation
 		 * client deleting a hosted agent's message). A round trip: answered with the removed ids.
@@ -351,10 +432,7 @@ export function createTabRemoteApi() {
 		 * surface appeared, or why it did not.
 		 */
 		onRemoteOpenModal: (
-			callback: (
-				payload: { surface: string; tab?: string; params?: Record<string, string> },
-				responseChannel: string
-			) => void
+			callback: (params: OpenUiSurfaceRequest, responseChannel: string) => void
 		): (() => void) => subscribeIpc('remote:openModal', callback),
 
 		sendRemoteOpenModalResponse: (responseChannel: string, result: OpenSurfaceResult): void => {

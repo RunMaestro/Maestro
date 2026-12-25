@@ -34,6 +34,7 @@ import { getProviderProfileConfig } from '../../shared/providerProfiles';
 import { formatDurationHuman } from '../../shared/formatters';
 import { describeQuotaWindow } from '../../shared/quotaLimitDetail';
 import { activeStatusHalo, getConnectingColor } from '../utils/theme';
+import { CountdownBar } from './ui/CountdownBar';
 import { QuotaLimitEvidence } from './ui/QuotaLimitEvidence';
 import type { Theme } from '../types';
 
@@ -299,6 +300,15 @@ export function RetryStatusCard({
 					color={theme.colors.textMain}
 				/>
 			</div>
+
+			{!isFiring && (
+				<CountdownBar
+					endsAt={outage.nextRetryAt}
+					startsAt={outage.retryArmedAt}
+					theme={theme}
+					color={outageColor}
+				/>
+			)}
 
 			<div className="flex-wrap flex items-center gap-2">
 				<button

@@ -25,6 +25,8 @@ import type {
 	MessageHandlerContext,
 } from './types';
 
+import { ACAPPELLA_SIGNAL_MESSAGE, handleACappellaSignal } from './acappellaSignal';
+import { handleAppStats } from './appStats';
 import { AGENT_MODAL_HANDLERS } from './agentModals';
 import { AUTO_RUN_HANDLERS } from './autoRun';
 import { handleCadenza } from './cadenza';
@@ -53,18 +55,68 @@ import { HARNESS_RULES_HANDLERS } from './harnessRules';
 import { handleLiveCommand } from './live';
 import { handleMaestroRunCommand } from './maestroRun';
 import { MARKETPLACE_HANDLERS } from './marketplace';
+import {
+	handleLocalModelsCancel,
+	handleLocalModelsDownload,
+	handleLocalModelsEndpointModels,
+	handleLocalModelsEndpointsDetect,
+	handleLocalModelsEndpointTest,
+	handleLocalModelsGitDraft,
+	handleLocalModelsTranscribe,
+	handleLocalModelsList,
+	handleLocalModelsHfAdd,
+	handleLocalModelsHfRemove,
+	handleLocalModelsPause,
+	handleLocalModelsRuntimeInstall,
+	handleLocalModelsRuntimesList,
+	handleLocalModelsRemove,
+	handleLocalModelsRunOnTest,
+	handleLocalModelsTierOptions,
+	handleLocalModelsRunTask,
+	handleLocalModelsScoreInjection,
+	handleLocalModelsSemanticIndexStatus,
+	handleLocalModelsProxyStatus,
+	handleLocalModelsProxyBlock,
+	handleLocalModelsProxyCache,
+	handleLocalModelsServerEnsure,
+	handleLocalModelsServerKey,
+	handleLocalModelsServerSet,
+	handleLocalModelsServerStart,
+	handleLocalModelsPoolSet,
+	handleLocalModelsPoolStatus,
+	handleLocalModelsServerStatus,
+	handleLocalModelsServerStop,
+	handleLocalModelsSearch,
+	handleLocalModelsTabCleanup,
+	handleSystemOneAccess,
+	handleModelRouteTurn,
+	handleModelRouteCorrect,
+	handleSystemOneAgentRequest,
+	handleSystemOneKeyClear,
+	handleSystemOneKeySet,
+	handleSystemOneLedger,
+	handleSystemOneSet,
+	handleSystemOneStatus,
+	handleSystemOneTest,
+	handleSystemOneUsage,
+	handleLocalModelsTaskReadiness,
+	handleLocalModelsVerify,
+	handleNotifySpeak,
+} from './localModels';
 import { handleListAgentModels } from './models';
 import { handleListProviders } from './providers';
 import { MOVEMENT_HANDLERS } from './movement';
 import { NOTIFICATIONS_HANDLERS } from './notifications';
 import { PLAYBOOKS_HANDLERS } from './playbooks';
 import { PLUGINS_HANDLERS } from './plugins';
+import { POOL_HANDLERS } from './pool';
 import { PROFILING_HANDLERS } from './profiling';
 import { handlePromptLinkCommand } from './promptLinks';
 import { QUEUE_HANDLERS } from './queue';
 import { handleQuickChat } from './quickChat';
 import { SESSIONS_HANDLERS } from './sessions';
 import { SETTINGS_HANDLERS } from './settings';
+import { handleSketchCommand } from './sketch';
 import { SQLITE_HANDLERS } from './sqlite';
 import { SSH_REACHABILITY_HANDLERS } from './sshReachability';
 import { STATS_HANDLERS } from './stats';
@@ -73,6 +125,8 @@ import { newTabAdmission, TABS_HANDLERS } from './tabs';
 import { TERMINAL_HANDLERS } from './terminal';
 import { UPDATES_HANDLERS } from './updates';
 import { USAGE_DASHBOARD_HANDLERS } from './usageDashboard';
+import { VOICE_CONTROL_MESSAGE, handleVoiceControl } from './voiceControl';
+import { VOICE_WAKE_ENROLLMENT_MESSAGE, handleVoiceWakeEnrollment } from './voiceWake';
 
 const handleCrewMirrorRequest: MessageHandlerFn = async (ctx, client, message) => {
 	if (!isEncoreFeatureEnabled(getSettingsStore(), 'crew')) {
@@ -150,6 +204,7 @@ const HANDLERS: Record<string, MessageHandlerFn> = {
 	...FILE_TREE_HANDLERS,
 	...NOTIFICATIONS_HANDLERS,
 	...MOVEMENT_HANDLERS,
+	...POOL_HANDLERS,
 	...PROFILING_HANDLERS,
 	...SSH_REACHABILITY_HANDLERS,
 	...SYSTEM_LOGS_HANDLERS,
@@ -190,6 +245,59 @@ const HANDLERS: Record<string, MessageHandlerFn> = {
 	crew_command: handleCrewCommand,
 	[CREW_MIRROR_REQUEST_TYPE]: handleCrewMirrorRequest,
 	prompt_link_command: handlePromptLinkCommand,
+	sketch_command: handleSketchCommand,
+
+	// A Cappella voice, Local Models, System One and the model router.
+	app_stats: handleAppStats,
+	local_models_list: handleLocalModelsList,
+	local_models_download: handleLocalModelsDownload,
+	local_models_runtimes_list: handleLocalModelsRuntimesList,
+	local_models_runtime_install: handleLocalModelsRuntimeInstall,
+	local_models_pause: handleLocalModelsPause,
+	local_models_cancel: handleLocalModelsCancel,
+	local_models_verify: handleLocalModelsVerify,
+	local_models_remove: handleLocalModelsRemove,
+	local_models_hf_add: handleLocalModelsHfAdd,
+	local_models_hf_remove: handleLocalModelsHfRemove,
+	local_models_endpoints_detect: handleLocalModelsEndpointsDetect,
+	local_models_endpoint_models: handleLocalModelsEndpointModels,
+	local_models_endpoint_test: handleLocalModelsEndpointTest,
+	local_models_run_task: handleLocalModelsRunTask,
+	local_models_score_injection: handleLocalModelsScoreInjection,
+	local_models_task_readiness: handleLocalModelsTaskReadiness,
+	local_models_git_draft: handleLocalModelsGitDraft,
+	local_models_transcribe: handleLocalModelsTranscribe,
+	notify_speak: handleNotifySpeak,
+	local_models_semantic_index_status: handleLocalModelsSemanticIndexStatus,
+	local_models_proxy_status: handleLocalModelsProxyStatus,
+	local_models_proxy_block: handleLocalModelsProxyBlock,
+	local_models_proxy_cache: handleLocalModelsProxyCache,
+	local_models_pool_status: handleLocalModelsPoolStatus,
+	local_models_pool_set: handleLocalModelsPoolSet,
+	local_models_server_status: handleLocalModelsServerStatus,
+	local_models_server_start: handleLocalModelsServerStart,
+	local_models_server_stop: handleLocalModelsServerStop,
+	local_models_server_set: handleLocalModelsServerSet,
+	local_models_server_key: handleLocalModelsServerKey,
+	local_models_server_ensure: handleLocalModelsServerEnsure,
+	local_models_run_on_test: handleLocalModelsRunOnTest,
+	local_models_tier_options: handleLocalModelsTierOptions,
+	system_one_status: handleSystemOneStatus,
+	system_one_set: handleSystemOneSet,
+	system_one_key_set: handleSystemOneKeySet,
+	system_one_key_clear: handleSystemOneKeyClear,
+	system_one_test: handleSystemOneTest,
+	system_one_ledger: handleSystemOneLedger,
+	system_one_agent_request: handleSystemOneAgentRequest,
+	system_one_usage: handleSystemOneUsage,
+	system_one_access: handleSystemOneAccess,
+	model_route_turn: handleModelRouteTurn,
+	model_route_correct: handleModelRouteCorrect,
+	local_models_search: handleLocalModelsSearch,
+	local_models_tab_cleanup: handleLocalModelsTabCleanup,
+	[VOICE_WAKE_ENROLLMENT_MESSAGE]: handleVoiceWakeEnrollment,
+	[VOICE_CONTROL_MESSAGE]: handleVoiceControl,
+	[ACAPPELLA_SIGNAL_MESSAGE]: handleACappellaSignal,
 };
 
 /**

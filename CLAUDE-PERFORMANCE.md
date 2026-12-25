@@ -84,6 +84,12 @@ const result = remarkFileLinks({ indices, cwd });
 
 ## Main Process (Node.js)
 
+**Run ONNX encoder inference in a worker:**
+
+`onnxruntime-node` exposes a Promise API around synchronous native work. Calling a session from main still blocks Electron. Encoder consumers use `getOnnxEncoderPool()` in `src/main/local-models/onnx-encoder.ts`; its worker sessions share the core native loader, cap compute threads at two (one on smaller machines), and terminate on idle unload. Keep graph creation and inference inside `runtime/onnx-worker.ts`.
+
+The semantic indexer sends at most four chunks per call, including slices of long sources, and checks for interactive work between calls. It rests for the previous call's runtime, bounded to 50 to 1,000 ms, and commits a source only after every slice succeeds. Storage UI polling runs every five seconds while indexing, independently of progress pushes.
+
 **Cache expensive lookups:**
 
 ```typescript
@@ -426,6 +432,17 @@ overlay so the static paint and the animated property live on different nodes:
 Measured: `background-position` stripes on a single 240x12px progress bar drove
 **744 main-thread frames in 4 seconds** (~186fps of pointless work) against a
 27-frame idle floor. The rewritten `transform` version measured at the floor.
+
+### A Composited Loop Still Draws Every Frame: Step It
+
+Moving a loop to the compositor frees the main thread, but the compositor and
+the GPU process still draw a frame on every vsync, 120 a second on a ProMotion
+display, for as long as the loop runs. A slow decorative loop does not need
+that. `steps()` timing draws only when the value changes. The step count applies
+to each keyframe interval, not to the whole loop.
+
+Measured on the header wand at 60 Hz: 60 frames a second with `ease-in-out`,
+20 with `steps(12)` on the breathe and `steps(6)` on the three glints.
 
 ### When the Repaint Is Unavoidable, Confine It
 

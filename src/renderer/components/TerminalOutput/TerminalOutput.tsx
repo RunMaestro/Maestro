@@ -11,7 +11,8 @@ import React, {
 import { createPortal } from 'react-dom';
 import { Loader2 } from 'lucide-react';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
-import type { AITab, LogEntry } from '../../types';
+import type { AITab, LogEntry, QueuedItem } from '../../types';
+import { dispatchToastClickAction } from '../../services/toastClickActions';
 import type { TerminalOutputProps } from './types';
 import { updateSessionWith, useSessionStore } from '../../stores/sessionStore';
 import { useAnsiConverter } from '../../hooks/ui/useAnsiConverter';
@@ -45,6 +46,7 @@ import { getClaudeTokenMode } from '../../../shared/claudeTokenMode';
 import {
 	collapseAiResponseLogs,
 	createCollapseAiLogsCache,
+	isHiddenProgressEntry,
 	type CollapseAiLogsCache,
 } from './utils/collapseAiResponseLogs';
 import {
@@ -52,6 +54,7 @@ import {
 	createTurnDurationsCache,
 	type TurnDurationsCache,
 } from './utils/turnDurations';
+import { refusalSideStepRows } from './utils/refusalSideStepRows';
 import {
 	groupSubagentToolLogs,
 	createSubagentToolLogsCache,
@@ -446,7 +449,12 @@ function terminalOutputTabEquality(a: AITab | undefined, b: AITab | undefined): 
 const INITIAL_VISIBLE_LOG_COUNT = 10;
 import { useUIStore } from '../../stores/uiStore';
 import { jumpToElement } from '../../utils/jumpHighlight';
-import { isSharedConversation, steerJoinsRunningTurn } from '../../utils/logEntries';
+import {
+	isSelfContainedCard,
+	isSharedConversation,
+	steerJoinsRunningTurn,
+} from '../../utils/logEntries';
+import { providerOverridesFor } from '../../utils/providerTabSessions';
 import { LogItem } from './components/LogItem';
 import { OutputSearchBar } from './components/OutputSearchBar';
 import { ScrollToBottomButton } from '../ui/ScrollToBottomButton';
@@ -548,6 +556,21 @@ export const TerminalOutput = memo(
 			session.id,
 			session.liftedTo,
 			isAwaitingComeHome(session, hostingOn)
+		);
+		// A message held on a context translation review opens that review from its card, the
+		// same navigation the review toast's click runs (toasts can be off).
+		const sessionId = session.id;
+		const handleReviewTranslation = useCallback(
+			(item: QueuedItem) => {
+				if (!item.translationHold) return;
+				dispatchToastClickAction({
+					kind: 'review-translation',
+					sessionId,
+					tabId: item.tabId,
+					provider: item.translationHold.provider,
+				});
+			},
+			[sessionId]
 		);
 		// Another tab's provider-wall retry holds this agent's whole queue: the
 		// queued cards name which tab, instead of sitting there with no reason.
@@ -775,6 +798,32 @@ export const TerminalOutput = memo(
 				),
 			[derivationLruKey, effectiveLogs, toolsVisible]
 		);
+		// Compare owners over the complete transcript, before the render window
+		// slices it. Legacy entries have no owner and cannot change attribution.
+		const providerPillLogIds = useMemo(() => {
+			const ids = new Set<string>();
+			let previous: LogEntry['turnProvider'];
+			for (const log of filteredLogs) {
+				if (
+					!log.turnProvider ||
+					log.source === 'user' ||
+					log.source === 'tool' ||
+					log.source === 'thinking' ||
+					log.source === 'error' ||
+					log.metadata?.crossAgent ||
+					isHiddenProgressEntry(log) ||
+					isSelfContainedCard(log)
+				)
+					continue;
+				if (log.turnProvider !== previous) ids.add(log.id);
+				previous = log.turnProvider;
+			}
+			return ids;
+		}, [filteredLogs]);
+		// The question and answer of each side-stepped refusal, over the complete
+		// transcript so a pair cut by the render window still draws as one.
+		const refusalSideStepRowById = useMemo(() => refusalSideStepRows(filteredLogs), [filteredLogs]);
+		const claudeTokenMode = getClaudeTokenMode(providerOverridesFor(session, 'claude-code'));
 		const debouncedSearchQuery = useDebouncedValue(outputSearchQuery, 150);
 
 		// ============================================================================
@@ -1715,8 +1764,10 @@ export const TerminalOutput = memo(
 											bionifyAlgorithm={globalBionifyAlgorithm}
 											userMessageAlignment={userMessageAlignment}
 											responseDurationMs={responseDurationByLogId.get(log.id)}
+											showTurnProvider={providerPillLogIds.has(log.id)}
 											showSender={showSender}
 											steerRunContinues={steerJoinsRunningTurn(visibleLogs[visibleIndex + 1])}
+											refusalSideStepRow={refusalSideStepRowById.get(log.id)}
 											// Codex's assistant directives are Codex's own emitting
 											// convention, so the same string from another provider is a
 											// message about the format. The tab comes from the resolved
@@ -1724,10 +1775,10 @@ export const TerminalOutput = memo(
 											// still name a hidden consult tab - the transcript below is
 											// drawing `activeTab`'s logs, so that is the conversation a
 											// chip in them belongs to.
-											codexDirectives={session.toolType === 'codex'}
+											codexDirectives={log.turnProvider === 'codex'}
 											codexFollowupTabId={activeTab?.id}
-											isClaudeCode={session.toolType === 'claude-code'}
-											isAdaptiveMode={getClaudeTokenMode(session) === 'dynamic'}
+											isClaudeCode={log.turnProvider === 'claude-code'}
+											isAdaptiveMode={claudeTokenMode === 'dynamic'}
 											showProviderModePill={showProviderModePill}
 											chatRawTextKeys={chatRawTextKeys}
 											isStreamingThinking={
@@ -1825,6 +1876,7 @@ export const TerminalOutput = memo(
 								activeTabId={activeTabId || undefined}
 								onOpenLightbox={setLightboxImage}
 								waitingNote={queueWaitNote}
+								onReviewTranslation={handleReviewTranslation}
 							/>
 						)}
 					</div>

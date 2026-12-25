@@ -13,15 +13,79 @@
  * on this tab", so the tab inherits the agent's value (model / effort) or the
  * global setting (enter-to-send) - it is NOT the same as `false`.
  */
+import {
+	projectTabProvider,
+	type ProviderSwitchAgent,
+	type ProviderSwitchTab,
+} from './maestro-lib/agents/providerSwap';
+import type { TranslationReport } from './maestro-lib/translation/types';
+import { isValidAgentId } from './agentIds';
+import { formatRunOnSpec, parseRunOnTarget, type RunOnTarget } from './local-models/run-on';
 import type { CodexCyberAccessProgram } from './codexCyberAccess';
 import type { StripTabType, TabStripVisibility } from './tabStripMembership';
 
-export interface DesktopTabEntry {
+/** Safe inspection fields. Never expose environment values or parked native slots. */
+export interface TabProviderInspection {
+	provider?: string;
+	agentProvider?: string;
+	tabProvider?: string | null;
+	turnProvider?: string | null;
+	pendingTranslation?: string | null;
+	effectiveModel?: string | null;
+	effectiveEffort?: string | null;
+	runOn?: RunOnTarget;
+}
+
+export function inspectTabProvider(
+	tab: ProviderSwitchTab,
+	agent: Omit<ProviderSwitchAgent, 'toolType' | 'aiTabs'> & { toolType: string }
+): TabProviderInspection {
+	// Only the fields reported below, never the whole agent: this runs once per tab
+	// for every agent in a session list, and the projection copies what it is given.
+	const projected = isValidAgentId(agent.toolType)
+		? projectTabProvider(
+				{
+					toolType: agent.toolType,
+					customModel: agent.customModel,
+					customEffort: agent.customEffort,
+					runOn: agent.runOn,
+					providerOverrides: agent.providerOverrides,
+				},
+				tab
+			).agent
+		: undefined;
+	return {
+		provider: projected?.toolType ?? tab.tabProvider ?? agent.toolType,
+		agentProvider: agent.toolType,
+		tabProvider: tab.tabProvider ?? null,
+		turnProvider: tab.turnProvider ?? null,
+		pendingTranslation: tab.pendingTranslation ?? null,
+		effectiveModel: tab.customModel ?? projected?.customModel ?? null,
+		effectiveEffort: tab.customEffort ?? projected?.customEffort ?? null,
+		runOn: projected?.runOn ?? { type: 'provider' },
+	};
+}
+
+/**
+ * A tab's OWN model source as one word (`provider` or `<source id>:<model>`),
+ * or null when it has none and follows its agent's. A stored value that cannot
+ * be read is reported as null too: the launch refuses it, so nothing runs on it.
+ */
+export function tabModelSourceSpec(runOn: unknown): string | null {
+	if (runOn === undefined || runOn === null) return null;
+	const parsed = parseRunOnTarget(runOn);
+	return parsed.ok ? formatRunOnSpec(parsed.target) : null;
+}
+
+export type TabConfigResult = TranslationReport & { tab?: TabProviderInspection };
+
+export interface DesktopTabEntry extends TabProviderInspection {
 	tabId: string;
 	sessionId: string;
 	/** Maestro agent (Left Bar entity) ID this tab belongs to. */
 	agentId: string;
 	agentName: string;
+	/** Legacy agent default. `provider` is this tab's effective harness. */
 	toolType: string;
 	/** User-defined tab name; null when the user hasn't named the tab. */
 	name: string | null;
@@ -63,6 +127,11 @@ export interface DesktopTabEntry {
 	model: string | null;
 	/** Per-tab effort/reasoning override, or null to inherit the agent's effort. */
 	effort: string | null;
+	/**
+	 * The tab's own model source (`tabModelSourceSpec`): `provider`, `<source id>:<model>`,
+	 * or null to follow the agent's. Optional: absent means an older desktop.
+	 */
+	modelSource?: string | null;
 	/**
 	 * Per-tab Codex Cyber Access (Daybreak) override, or null to inherit the
 	 * agent's setting, then its config.toml. Optional: absent means an older desktop.

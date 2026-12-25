@@ -151,6 +151,22 @@ export interface RecallHit extends CrossTabSearchMatch {
 	hostKey: string;
 	hostLabel: string;
 	speaker: RecallSpeaker;
+	/** Closeness to the query, from a search by meaning. Absent on a text hit. */
+	score?: number;
+}
+
+/**
+ * One transcript turn a search by meaning found, best first in its list. The
+ * matching is done elsewhere (the embedding index in the main process); this
+ * module only places the turn in the corpus.
+ */
+export interface RecallRankedMatch {
+	agentId: string;
+	tabId: string;
+	logId: string;
+	score?: number;
+	/** The passage that matched. */
+	snippet: string;
 }
 
 /** One line of a tab hit's preview: a message, or a History synopsis. */
@@ -569,6 +585,28 @@ function sortFacetValues(dimension: RecallFacetDimension, values: RecallFacetVal
 	values.sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
 }
 
+/** What a message hit carries from its tab, whichever search found it. */
+function tabLabels(
+	agent: RecallCorpusAgent,
+	{ tab, state }: RecallCorpusTab
+): AgentLabels &
+	Pick<RecallHit, 'tabId' | 'tabName' | 'starred' | 'closed' | 'tabState' | 'agentSessionId'> {
+	return {
+		...agentLabels(agent),
+		tabId: tab.id,
+		tabName: getTabDisplayName(tab),
+		starred: tab.starred === true,
+		closed: state === 'closed',
+		tabState: state,
+		agentSessionId: tab.agentSessionId ?? null,
+	};
+}
+
+/** The agents a search covers: all of them, or only the ones named. */
+function agentsInScope(corpus: RecallCorpusAgent[], agentIds?: string[]): RecallCorpusAgent[] {
+	return agentIds?.length ? corpus.filter((a) => agentIds.includes(a.agentId)) : corpus;
+}
+
 /**
  * Search every agent of the corpus. One message hit per matching message (its
  * first match), like cross-tab search: the jump lands on the message and the
@@ -583,9 +621,7 @@ export function searchRecall(
 	query: string,
 	options: RecallSearchOptions = {}
 ): RecallSearchResult {
-	const agents = options.agentIds?.length
-		? corpus.filter((a) => options.agentIds?.includes(a.agentId))
-		: corpus;
+	const agents = agentsInScope(corpus, options.agentIds);
 	const trimmed = query.trim();
 	if (!trimmed) return emptyResult(null, agents.length);
 
@@ -595,12 +631,6 @@ export function searchRecall(
 		caseSensitive: options.caseSensitive,
 	});
 	if (!compiled.regex) return emptyResult(compiled.error, agents.length);
-
-	const filters = options.filters ?? {};
-	const scope = options.scope ?? 'all';
-	const { since, until } = options;
-	const limit = options.limit ?? RECALL_DEFAULT_LIMIT;
-	const tabLimit = options.tabLimit ?? RECALL_DEFAULT_TAB_LIMIT;
 
 	// Keep the NEWEST matches under the cap. Each tab is scanned newest first with the
 	// cap as its own limit, and the pool is cut back to the cap (newest first) whenever
@@ -616,9 +646,9 @@ export function searchRecall(
 	const tabPool: RecallTabHit[] = [];
 	for (const agent of agents) {
 		tabPool.push(...matchAgentTabs(agent, compiled.regex));
-		const labels = agentLabels(agent);
 		for (const corpusTab of agent.tabs) {
 			if (!corpusTab.tab.logs?.length) continue;
+			const labels = tabLabels(agent, corpusTab);
 			const result = searchTabsMessages([corpusTab.tab], trimmed, {
 				regex: options.regex,
 				caseSensitive: options.caseSensitive,
@@ -636,12 +666,6 @@ export function searchRecall(
 					kind: 'message',
 					key: `${agent.agentId}:${tabResult.tabId}:${match.logId}`,
 					...labels,
-					tabId: tabResult.tabId,
-					tabName: tabResult.tabName,
-					starred: tabResult.starred,
-					closed: corpusTab.state === 'closed',
-					tabState: corpusTab.state,
-					agentSessionId: corpusTab.tab.agentSessionId ?? null,
 					text: logs.get(match.logId)?.text ?? match.snippet,
 					speaker: speakerOf(match.source),
 				});
@@ -651,7 +675,70 @@ export function searchRecall(
 	}
 	trimToCap();
 
-	const pool: RecallItem[] = [...raw, ...tabPool];
+	const newestFirst = (a: RecallItem, b: RecallItem) => b.timestamp - a.timestamp;
+	raw.sort(newestFirst);
+	tabPool.sort(newestFirst);
+	return narrowRecall(raw, tabPool, options, { truncated, agentCount: agents.length });
+}
+
+/**
+ * The turns a search by meaning found, as Search results: the same hits, facets,
+ * scopes and time strip a text search gives, in the order of `matches` (best
+ * first) instead of newest first. A turn whose message is no longer in the
+ * corpus is dropped, because there is nothing to preview or jump to. Tab names
+ * are not searched by meaning, so there are no tab hits.
+ */
+export function rankedRecall(
+	corpus: RecallCorpusAgent[],
+	matches: RecallRankedMatch[],
+	options: Omit<RecallSearchOptions, 'regex' | 'caseSensitive'> = {}
+): RecallSearchResult {
+	const agents = agentsInScope(corpus, options.agentIds);
+	const byAgent = new Map(agents.map((agent) => [agent.agentId, agent]));
+	const hits: RecallHit[] = [];
+	for (const match of matches) {
+		const agent = byAgent.get(match.agentId);
+		const corpusTab = agent?.tabs.find(({ tab }) => tab.id === match.tabId);
+		const log = corpusTab?.tab.logs?.find(({ id }) => id === match.logId);
+		if (!agent || !corpusTab || !log) continue;
+		hits.push({
+			kind: 'message',
+			key: `${match.agentId}:${match.tabId}:${match.logId}`,
+			...tabLabels(agent, corpusTab),
+			logId: log.id,
+			timestamp: log.timestamp,
+			source: log.source,
+			speaker: speakerOf(log.source),
+			text: log.text,
+			snippet: match.snippet,
+			range: [0, 0],
+			truncatedStart: false,
+			truncatedEnd: false,
+			matchCount: 0,
+			score: match.score,
+		});
+	}
+	return narrowRecall(hits, [], options, { truncated: false, agentCount: agents.length });
+}
+
+/**
+ * Apply the facets, the time window, the scope and the limits to matches that
+ * are already in display order, and count what the rail, the chips and the time
+ * strip show. Shared by both searches, so they narrow the same way.
+ */
+function narrowRecall(
+	messageHits: RecallHit[],
+	tabHits: RecallTabHit[],
+	options: RecallSearchOptions,
+	found: { truncated: boolean; agentCount: number }
+): RecallSearchResult {
+	const filters = options.filters ?? {};
+	const scope = options.scope ?? 'all';
+	const { since, until } = options;
+	const limit = options.limit ?? RECALL_DEFAULT_LIMIT;
+	const tabLimit = options.tabLimit ?? RECALL_DEFAULT_TAB_LIMIT;
+
+	const pool: RecallItem[] = [...messageHits, ...tabHits];
 	const inWindow = pool.filter((item) => passesTime(item, since, until));
 
 	// Facet counts follow the scope: the rail describes what the list can show.
@@ -692,14 +779,10 @@ export function searchRecall(
 		});
 	}
 
-	const newestFirst = (a: RecallItem, b: RecallItem) => b.timestamp - a.timestamp;
 	const messages =
 		scope === 'tabs' ? [] : filtered.filter((i): i is RecallHit => i.kind === 'message');
 	const tabs =
 		scope === 'messages' ? [] : filtered.filter((i): i is RecallTabHit => i.kind === 'tab');
-	messages.sort(newestFirst);
-	tabs.sort(newestFirst);
-	if (messages.length > limit || tabs.length > tabLimit) truncated = true;
 
 	return {
 		hits: messages.slice(0, limit),
@@ -708,10 +791,10 @@ export function searchRecall(
 		totalTabMatches: tabs.length,
 		scopeCounts,
 		timeline,
-		truncated,
+		truncated: found.truncated || messages.length > limit || tabs.length > tabLimit,
 		error: null,
 		facets,
-		agentCount: agents.length,
+		agentCount: found.agentCount,
 	};
 }
 

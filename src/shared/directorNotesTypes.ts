@@ -161,8 +161,9 @@ export interface RichOverviewStats {
 export interface SynopsisOptions {
 	lookbackDays: number;
 	/**
-	 * The agent to spawn, or `'auto'` to use the first installed supported
-	 * provider (see `resolveSynopsisProvider`).
+	 * The agent to spawn, `'auto'` to use the first installed supported
+	 * provider (see `resolveSynopsisProvider`), or `'local-model'` for the model
+	 * assigned to the `directors-notes` Local Models task.
 	 */
 	provider: SynopsisProviderChoice;
 	customPath?: string;
@@ -206,4 +207,9 @@ export interface SynopsisResult {
 	narrativeRecovery?: string;
 	/** The provider that actually ran (the resolved one under auto-selection). */
 	provider?: ToolType;
+	/**
+	 * Who wrote it, as a person calls it: the provider's display name, or a
+	 * local model's name on its server (`localModelAssignmentSourceLabel`).
+	 */
+	writtenBy?: string;
 }

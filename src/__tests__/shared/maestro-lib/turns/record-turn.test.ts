@@ -178,6 +178,7 @@ describe('turn records', () => {
 				text: 'Fixed the login bug in the session handler. Tests pass.',
 				turnModel: 'opus',
 				turnEffort: 'high',
+				turnProvider: 'claude-code',
 				// The turn's end, as every host stamps it (R36), with its time.
 				turnEnded: true,
 				turnEndedAt: 1_700_000_004_200,
@@ -703,6 +704,13 @@ describe('turn records', () => {
 		expect(entry.sessionName).toBe('ABCD1234');
 	});
 
+	it('files a turn Auto Drive started as delegated work in usage', async () => {
+		seed();
+		const { recorder: records } = await recorder();
+		await records.recordTurn(turn({ autoDrive: true }));
+		expect(statsEvents).toMatchObject([{ source: 'auto' }]);
+	});
+
 	it('records the turn in usage with the per-turn token deltas and the agent facts', async () => {
 		seed({ parentSessionId: 'parent', sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } });
 		const { recorder: records } = await recorder();
@@ -1111,4 +1119,11 @@ describe('turn records', () => {
 			expect(fs.existsSync(paths.historyDir)).toBe(false);
 		});
 	});
+});
+
+it('stamps the transcript with the assembled turn provider', () => {
+	const recorded = turn();
+	recorded.assembled.settings.provider = 'codex';
+	const entries = buildTurnTranscript(recorded, context());
+	expect(entries.find((entry) => entry.source === 'stdout')?.turnProvider).toBe('codex');
 });

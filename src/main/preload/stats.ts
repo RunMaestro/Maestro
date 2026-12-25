@@ -20,11 +20,13 @@ import type {
 	StatsAggregation,
 	StatsTimeRange,
 	StatsTable,
+	AutoDriveEvent,
 	ResilienceEvent,
 	WizardRun,
 	UsageExportFormat,
 	UsageExportResult,
 } from '../../shared/stats-types';
+import type { ModelUsage } from '../../shared/local-models/model-usage';
 export type {
 	QueryEvent,
 	AutoRunSession,
@@ -83,6 +85,10 @@ export function createStatsApi() {
 			'get-autorun-turns-by-hour'
 		),
 		getAggregation: invoke<[range: StatsTimeRange], StatsAggregation>('get-aggregation'),
+		// What every model other than a provider's own did in a range, per source,
+		// task and agent (the Models tab). Names are resolved in the main process.
+		getModelUsage: (range: StatsTimeRange = 'week'): Promise<ModelUsage> =>
+			ipcRenderer.invoke('stats:get-model-usage', range),
 		// Lifetime token totals per provider, over every recorded turn.
 		getTokenTotalsByAgentType: invoke<[], AgentTypeTokenTotals[]>('get-token-totals-by-agent-type'),
 		getDelegationTotals: (range: StatsTimeRange = 'all'): Promise<DelegationTotals> =>
@@ -118,6 +124,8 @@ export function createStatsApi() {
 		recordImageAnnotation: invoke<[createdAt: number], string | null>('record-image-annotation'),
 		recordResilience: invoke<[event: ResilienceEvent], string | null>('record-resilience'),
 		getResilience: invoke<[range: StatsTimeRange], ResilienceEvent[]>('get-resilience'),
+		recordAutoDrive: invoke<[event: AutoDriveEvent], string | null>('record-auto-drive'),
+		getAutoDrive: invoke<[range: StatsTimeRange], AutoDriveEvent[]>('get-auto-drive'),
 		recordWizardRun: invoke<[run: WizardRun], string | null>('record-wizard-run'),
 		getWizardRuns: invoke<[range: StatsTimeRange], WizardRun[]>('get-wizard-runs'),
 		recordSessionCreated: invoke<[event: SessionCreatedEvent], string | null>(

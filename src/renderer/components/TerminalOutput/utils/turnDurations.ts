@@ -32,6 +32,8 @@ interface TurnDurationState {
 	turnEndedAt: number;
 	turnReplyId: string | null;
 	groupFirstId: string | null;
+	/** The open group's owner: null is unattributed agent output, undefined is none yet. */
+	groupProvider: LogEntry['turnProvider'] | null | undefined;
 }
 
 interface TurnDurationCacheEntry {
@@ -107,6 +109,7 @@ function stepTurnState(
 			state.turnReplyId = state.groupFirstId;
 			state.groupFirstId = null;
 		}
+		state.groupProvider = undefined;
 	};
 
 	const closeTurn = () => {
@@ -143,6 +146,17 @@ function stepTurnState(
 		state.turnEndedAt = Math.max(state.turnEndedAt, log.timestamp);
 		state.turnReplyId = log.id;
 	} else {
+		// A provider change splits the response group the same way
+		// collapseAiResponseLogs splits the bubble, so the badge follows the row.
+		const provider =
+			log.turnProvider ?? (log.source === 'stdout' || log.source === 'ai' ? null : undefined);
+		if (
+			provider !== undefined &&
+			state.groupProvider !== undefined &&
+			provider !== state.groupProvider
+		)
+			flushGroup();
+		if (provider !== undefined) state.groupProvider = provider;
 		// Accumulate the local agent's own response entries.
 		state.turnEndedAt = Math.max(state.turnEndedAt, log.timestamp);
 		if (state.groupFirstId === null) state.groupFirstId = log.id;
@@ -279,6 +293,7 @@ export function computeTurnDurations(
 			turnEndedAt: 0,
 			turnReplyId: null,
 			groupFirstId: null,
+			groupProvider: undefined,
 		},
 		null
 	);

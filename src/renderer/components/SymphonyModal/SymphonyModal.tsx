@@ -283,12 +283,16 @@ export function SymphonyModal({
 			}
 			tabs={
 				<div
+					role="tablist"
+					aria-label="Symphony sections"
 					className="flex items-center gap-1 px-4 py-2 border-b"
 					style={{ borderColor: theme.colors.border }}
 				>
 					{(['projects', 'active', 'history', 'stats'] as ModalTab[]).map((tab) => (
 						<button
 							key={tab}
+							role="tab"
+							aria-selected={activeTab === tab}
 							onClick={() => setActiveTab(tab)}
 							className={`px-3 py-1.5 rounded text-sm transition-colors ${activeTab === tab ? 'font-semibold' : ''}`}
 							style={{

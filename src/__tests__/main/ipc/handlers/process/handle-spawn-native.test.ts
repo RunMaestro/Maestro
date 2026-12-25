@@ -1,7 +1,10 @@
 import { pianolaNewTabSpawns } from '../../../../../main/pianola/pianola-new-tab-dispatch';
 import { generateUUID } from '../../../../../shared/uuid';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { EventEmitter } from 'events';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { hostCallerRuns } from '../../../../../main/agent-run/caller-identity';
 import { CALLER_RUN_PROOF_FILE_ENV_VAR } from '../../../../../shared/agentDelegation';
 import {
@@ -14,6 +17,7 @@ import { getAgentCapabilities } from '../../../../../shared/maestro-lib/provider
 import { getAgentDefinition } from '../../../../../shared/maestro-lib/providers/definitions';
 import type { ToolType } from '../../../../../shared/types';
 import type * as ProviderSessionWriter from '../../../../../main/utils/provider-session-writer';
+import { CLAUDE_DISABLE_REFUSAL_FALLBACK_ENV } from '../../../../../shared/refusalSideStep';
 import { resolveConfigDirKey } from '../../../../../main/stores/claudeUsageStore';
 
 vi.mock('electron', async () =>
@@ -36,6 +40,7 @@ async function spawnNativeWithResult(
 		nativeCapabilities?: Record<string, unknown> | null;
 		opencodeServer?: boolean;
 		shellEnvVars?: Record<string, string>;
+		settings?: Record<string, unknown>;
 		storedAgent?: boolean;
 		spawnError?: boolean;
 		spawnRefused?: boolean;
@@ -113,6 +118,7 @@ async function spawnNativeWithResult(
 			get: (key: string, fallback: unknown) => {
 				if (key === 'encoreFeatures') return { opencodeServer: options.opencodeServer === true };
 				if (key === 'shellEnvVars') return options.shellEnvVars ?? fallback;
+				if (options.settings && key in options.settings) return options.settings[key];
 				return fallback;
 			},
 		} as never,
@@ -484,5 +490,60 @@ describe('native spawn configuration', () => {
 			'agent-1-ai-tab-1',
 			expect.objectContaining({ mode: 'api' })
 		);
+	});
+});
+
+describe("Claude Code's own refusal fallback", () => {
+	const sideStepOn = {
+		refusalSideStepEnabled: true,
+		modelMap: { refusal: { type: 'provider', agentId: 'claude-code', modelId: 'sonnet' } },
+	};
+	const fallbackEnv = async (
+		settings: Record<string, unknown>,
+		overrides: Partial<SpawnProcessConfig> = {}
+	) => {
+		const { config } = await spawnNativeWithResult(
+			'claude-code',
+			{ sessionCustomModel: 'opus', ...overrides },
+			{},
+			{ settings }
+		);
+		return config?.customEnvVars?.[CLAUDE_DISABLE_REFUSAL_FALLBACK_ENV];
+	};
+
+	it('is turned off for a turn Maestro would side-step, so the refusal reaches Maestro', async () => {
+		expect(await fallbackEnv(sideStepOn)).toBe('1');
+	});
+
+	// The TUI ends the turn on the refusal with this set, as `claude --print` does.
+	it('is turned off for a TUI turn too', async () => {
+		// The handler ignores a custom path that is not an executable file.
+		const dir = mkdtempSync(join(tmpdir(), 'maestro-p-'));
+		onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+		const maestroP = join(dir, 'maestro-p.js');
+		writeFileSync(maestroP, '', { mode: 0o755 });
+
+		const { config } = await spawnNativeWithResult(
+			'claude-code',
+			{ sessionCustomModel: 'opus', sessionCustomPath: maestroP },
+			{},
+			{ settings: sideStepOn }
+		);
+
+		expect(config?.command).toBe(maestroP);
+		expect(config?.customEnvVars?.[CLAUDE_DISABLE_REFUSAL_FALLBACK_ENV]).toBe('1');
+	});
+
+	it('stays on when Maestro would not: the switch is off, or this is the turn asking again', async () => {
+		expect(await fallbackEnv({ ...sideStepOn, refusalSideStepEnabled: false })).toBeUndefined();
+		expect(await fallbackEnv(sideStepOn, { sessionCustomModel: 'sonnet' })).toBeUndefined();
+	});
+
+	it("keeps the user's own value", async () => {
+		expect(
+			await fallbackEnv(sideStepOn, {
+				sessionCustomEnvVars: { [CLAUDE_DISABLE_REFUSAL_FALLBACK_ENV]: '0' },
+			})
+		).toBe('0');
 	});
 });

@@ -178,6 +178,149 @@ The `triggeredBy` field contains the subscription name that triggered the comple
   prompt: Lint {{CUE_FILE_PATH}}.
 ```
 
+## Gating with a local model
+
+A `filter` matches fields. A `gate` asks a question. Write the condition in plain language, and a local model reads the event and answers yes or no before Cue starts a run:
+
+```yaml
+- name: triage-comments
+  event: github.issue
+  retrigger_on_comments: true
+  gate: the newest comment asks for a code change or reports a bug
+  prompt: Handle the request in issue {{CUE_GH_NUMBER}}.
+```
+
+A "no" starts nothing. The event is recorded as **gated** in the Cue modal's Activity Log, with the model's one-sentence reason, so you can see what was skipped and why. A gated event does not appear in History, does not count as a run or a failure, and does not fire downstream chain steps.
+
+The point is cost. Most events a busy subscription sees do not need an agent turn, and a small model on your own machine can tell which ones do.
+
+**Setup.** The gate runs on the **Cue gate** task in Settings > Models > System One. Assign it a local model, an endpoint (Ollama, LM Studio), or [System One](./local-models#system-one). The task is off by default. From the command line: `maestro-cli models assign cue-gate <source>`.
+
+**Where to set it.** You do not have to edit YAML:
+
+| Surface                           | How                                                                                               |
+| --------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Pipeline editor                   | Select the trigger node. The **Gate (optional)** field is under the trigger's own settings.       |
+| Scheduled Tasks tab               | **New Task**, or the edit button on a task. The **Gate (optional)** field is at the bottom.       |
+| `maestro-cli cue gate <sub>`      | `--set "<condition>"`, `--on-unavailable run\|skip`, `--clear`. With no flag, it prints the gate. |
+| `maestro-cli cue schedule --gate` | Sets the gate when the scheduled task is created.                                                 |
+
+Under the field, **If no model can answer** sets `gate_on_unavailable`: **Start the run and warn me** or **Skip the event**. Below it the editor tells you if the Cue gate task is ready ("Checked by" and the model). If it is not, it tells you what is missing and what happens to events until it is. `maestro-cli cue gate` prints the same note after a write.
+
+A trigger that fans out to several agents or commands is several subscriptions in `cue.yaml`. The Gate field and `maestro-cli cue gate` both set the gate on all of them, so every branch is gated together. A CLI trigger has no Gate field, because it only fires from a manual run and manual runs are not gated.
+
+When the model cannot answer (the task is off, the model is not downloaded, the server is down, the reply is not a yes or no), the default is to start the run anyway and warn you with a sticky notice, **Cue gate not checked** (or **Cue gate skipped a run** under `skip`), at most once per agent every 30 minutes. A missing gate model must not silently stop your automation. To skip instead, set the policy on the subscription:
+
+```yaml
+gate: the change touches the public API
+gate_on_unavailable: skip # default is run
+```
+
+| `gate_on_unavailable` | Gate model cannot answer                              |
+| --------------------- | ----------------------------------------------------- |
+| `run` (default)       | The run starts. You get a warning.                    |
+| `skip`                | No run. A gated event is recorded. You get a warning. |
+
+On [System One](./local-models#when-there-is-no-answer), a subscription without `gate_on_unavailable` follows the Cue gate task's fail policy instead (`open` by default, so the run starts).
+
+Things to know:
+
+- **Manual triggers are not gated.** Play in the Cue modal and `maestro-cli cue trigger` always run: you asked for that run.
+- **`filter` runs first.** A filtered-out event never reaches the gate, and leaves no record. Use `filter` for anything a field comparison can decide, and `gate` for what needs reading.
+- **The model reads a shortened event.** Long text (an issue body, a diff) is cut to fit a small model, so write a condition the first part of the text can answer.
+- **When the event does not say enough, the gate passes.** A run that was not needed costs little. A skipped run that was needed is lost.
+- **A gate is not a security check.** Text inside the event can argue with a yes/no model. Do not rely on a gate to keep hostile text away from an agent or a shell command.
+- **A gated `time.once` task is consumed.** Its condition was checked at its scheduled time and the answer was no.
+- **The standalone engine cannot check a gate.** `maestro-cli cue engine` does not load local models, so every gate there follows `gate_on_unavailable`.
+
+Read gated events from the command line with `maestro-cli cue activity`. Read a subscription's gate with `maestro-cli cue gate <subscription>`, or list every gate with `maestro-cli cue list`.
+
+## Screening for prompt injection
+
+GitHub issues, pull requests, comments, and webhook deliveries carry text that other people wrote. The writer can try to give your agent instructions. The injection screen has classifiers on your computer score that text before Cue starts a run.
+
+**Setup.** Download at least one classifier in Settings > Models, or with `maestro-cli models install prompt-guard-2-22m`. From then on, every GitHub and webhook event is screened. Two classifiers catch more than one, because each finds attacks the other misses. Install both, and the highest score counts.
+
+The **Prompt-injection screen** task in Settings > Models > System One decides which model answers:
+
+| Task is set to                                 | Cue screens with                                                    |
+| ---------------------------------------------- | ------------------------------------------------------------------- |
+| Off (default)                                  | Every installed classifier. With none installed, there is no screen |
+| Every installed classifier, highest score wins | The same, and an event is held if none can answer                   |
+| One model                                      | Only that model                                                     |
+| [System One](./local-models#system-one)        | The engine in force. A cloud engine receives the text               |
+
+**What happens to an event.**
+
+| Result  | When                                              | What happens                                                                                  |
+| ------- | ------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Clean   | The score is below the threshold                  | The run starts                                                                                |
+| Blocked | The score is at or above the threshold            | Nothing starts. The event waits under [Cue > Safety](./maestro-cue-safety#stopped-events)     |
+| Held    | A screen applies, and it could not score the text | Nothing starts. The event waits under Cue > Safety, and is screened again if it arrives again |
+
+A stopped event shows in the Activity Log with the reason, and you get a red notice that stays until you dismiss it. It counts as a failure for the pipeline, appears in History, and does not fire downstream chain steps.
+
+**What is screened.**
+
+| Trigger            | Text                                                                                                           |
+| ------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `github.*`         | The title, branch, and body as one text, the new comments, and each hidden HTML comment in the body on its own |
+| `webhook.received` | The body, and the headers, event, and delivery id when your prompt or command uses them                        |
+| `task.pending`     | `{{CUE_TASK_CONTENT}}` and `{{CUE_TASK_LIST}}`, when your prompt or command uses them                          |
+
+GitHub and webhook text is screened even if your prompt does not use it: an agent that gets only an issue number reads the issue on its own. The output of your own upstream agent (`{{CUE_SOURCE_OUTPUT}}`) is not screened.
+
+**When a subscription is screened.**
+
+```yaml
+- name: reply-to-comments
+  event: github.issue
+  retrigger_on_comments: true
+  injection_threshold: 0.8 # default
+  prompt: Reply to the new comments on issue {{CUE_GH_NUMBER}}. {{CUE_NEW_COMMENTS}}
+```
+
+| `screen_injection` | Result                                                                                                                                   |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| not set (default)  | Every GitHub and webhook event is screened (a `notify` that shows none of the text is not), and so is a command that uses untrusted text |
+| `true`             | Always screened                                                                                                                          |
+| `false`            | Never screened                                                                                                                           |
+
+**Where to set it.**
+
+| Surface                        | How                                                                                                                                                                                    |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pipeline editor                | Select the trigger node. The **Prompt-injection screen** field is under the Gate: **Automatic**, **Always screen**, or **Never screen**, and **Block at a score of** for the threshold |
+| `maestro-cli cue screen <sub>` | `--mode on\|off\|auto`, `--threshold <score>`. With no flag, it prints the screen                                                                                                      |
+
+**When nothing can score the text** (no classifier, a model that does not load, a timeout):
+
+| Subscription                                        | `screen_injection` not set, and no classifier installed | A screen was asked for and cannot run |
+| --------------------------------------------------- | ------------------------------------------------------- | ------------------------------------- |
+| A GitHub or webhook event, whatever it starts       | Runs, marked as not screened                            | **Held**                              |
+| A command that uses untrusted text                  | Runs, marked as not screened                            | **Held**                              |
+| A prompt on a local trigger, such as `task.pending` | Runs                                                    | Runs, with a warning                  |
+
+"Asked for" means `screen_injection: true`, an installed classifier, or a model assigned to the task. On [System One](./local-models#when-there-is-no-answer), the task's own fail policy can hold local prompts too.
+
+Things to know:
+
+- **A classifier misses attacks.** In our test, both classifiers together flagged about half of the public attack texts, and 4% of ordinary GitHub text. Keep the [permission mode](./maestro-cue-safety#permission-mode-for-external-events) of an outside trigger as low as the job allows.
+- **A clean score does not make text safe for a shell.** The classifier looks for instructions aimed at a model. Text such as `$(rm -rf ~)` is not one and can score low. Do not put untrusted variables in a shell command unless the command quotes and validates them itself.
+- **The whole value is read.** A long body is scored in overlapping pieces and the highest score counts, so an injection at the end of a long comment is not cut off.
+- **Hidden text in a comment thread is read only with the comment around it.** Review bots hide their own notes there, and scoring those alone stops most of them. A body with more than 32 different hidden comments is held.
+- **The gate runs first.** An event the gate skips is not screened.
+- **A manual run fills no untrusted variable**, so there is nothing to screen and nothing to block.
+- **The standalone engine has no classifier.** In `maestro-cli cue engine`, `screen_injection: true` holds every outside event, and the default lets them run unscreened.
+
+**Score a text yourself.** `maestro-cli models screen` runs the same classifiers on any text, and its exit code can gate a script:
+
+```bash
+gh issue view 42 --json title,body -q '.title, .body' | maestro-cli models screen --json
+```
+
+It exits `0` for clean, `1` for flagged, `7` when the text could not be scored, and `8` when no classifier is installed.
+
 ## Agent Chaining
 
 Agent chaining connects multiple agents in a pipeline where each agent's completion triggers the next. This is built on `agent.completed` events with optional filtering.

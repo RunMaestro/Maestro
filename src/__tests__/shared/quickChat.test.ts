@@ -11,6 +11,7 @@ import {
 	QUICK_CHAT_MIN_EXPANDED_HEIGHT,
 	QUICK_CHAT_MIN_WIDTH,
 	logsToQuickChatMessages,
+	newChatFirstRouteFlip,
 	parseQuickChatFontScaleRequest,
 	parseQuickChatImages,
 	parseQuickChatRecent,
@@ -120,6 +121,14 @@ describe('logsToQuickChatMessages', () => {
 		expect(logsToQuickChatMessages([log('1', 'stdout', '  \n')])).toEqual([]);
 	});
 
+	it('can project a full document conversation without applying the quick window cap', () => {
+		const logs = Array.from({ length: QUICK_CHAT_MAX_MESSAGES + 5 }, (_, i) =>
+			log(String(i), i % 2 === 0 ? 'user' : 'stdout', `m${i}`)
+		);
+		const messages = logsToQuickChatMessages(logs, { maxMessages: Infinity });
+		expect(messages).toHaveLength(logs.length);
+		expect(messages[0].text).toBe('m0');
+	});
 	it('keeps only the newest messages', () => {
 		const logs = Array.from({ length: QUICK_CHAT_MAX_MESSAGES + 5 }, (_, i) =>
 			log(String(i), i % 2 === 0 ? 'user' : 'stdout', `m${i}`)
@@ -241,6 +250,28 @@ describe('logsToQuickChatMessages thinking', () => {
 	it('when on, shows reasoning before any answer has arrived', () => {
 		const messages = logsToQuickChatMessages(reply.slice(0, 2), { thinking: 'on', running: true });
 		expect(messages.map((m) => m.role)).toEqual(['thinking']);
+	});
+});
+
+describe('newChatFirstRouteFlip', () => {
+	it('swaps New tab and Choose tab on an untouched chat outside Daily mode', () => {
+		expect(newChatFirstRouteFlip({ kind: 'new' }, true, false)).toBe('auto');
+		expect(newChatFirstRouteFlip({ kind: 'auto' }, true, false)).toBe('new');
+	});
+
+	it('starts a new chat once the chat is touched or headed to a named tab', () => {
+		expect(newChatFirstRouteFlip({ kind: 'new' }, false, false)).toBeNull();
+		expect(
+			newChatFirstRouteFlip({ kind: 'daily', name: 'Quick Chat 2026-12-18' }, true, false)
+		).toBeNull();
+		expect(
+			newChatFirstRouteFlip({ kind: 'tab', tabId: 't1', name: 'Work', chosen: true }, true, false)
+		).toBeNull();
+	});
+
+	it('never flips in Daily mode, so Cmd+N can step back from a new tab to today', () => {
+		expect(newChatFirstRouteFlip({ kind: 'new' }, true, true)).toBeNull();
+		expect(newChatFirstRouteFlip({ kind: 'auto' }, true, true)).toBeNull();
 	});
 });
 

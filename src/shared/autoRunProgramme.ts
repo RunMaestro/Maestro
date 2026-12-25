@@ -20,7 +20,7 @@ import type { HistoryEntry } from './types';
 import { computeAutoRunMetrics } from './autoRunMetrics';
 import { formatGoalRunDocumentPath } from './goalDriven/goalRunLabel';
 import { getAgentDisplayName } from './agentMetadata';
-import { formatCost, getBasename, truncateAtWordBoundary } from './formatters';
+import { formatCost, formatNameList, getBasename, truncateAtWordBoundary } from './formatters';
 import { formatDurationCompact } from './duration';
 import { stripMarkdown } from './markdown';
 
@@ -452,12 +452,6 @@ function actName(act: AutoRunProgrammeActRecord): string {
 	return heading || getBasename(act.name) || act.name;
 }
 
-/** `A, B and C`. */
-function joinNames(names: readonly string[]): string {
-	if (names.length <= 1) return names[0] ?? '';
-	return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
-}
-
 /**
  * A name for a run nobody named, from the documents it worked: one document's
  * heading; else the subfolder they share; else the name their files share
@@ -488,7 +482,7 @@ function titleFromDocuments(acts: readonly AutoRunProgrammeActRecord[]): string 
 	if (shared.length > 0) return shared.join(' ');
 
 	const names = acts.map(actName);
-	const all = joinNames(names);
+	const all = formatNameList(names);
 	return all.length <= MAX_TITLE_CHARS
 		? all
 		: `${names[0]} and ${countWords(names.length - 1, 'other')}`;

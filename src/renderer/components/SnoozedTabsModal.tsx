@@ -103,6 +103,7 @@ export function SnoozedTabsModal({ theme, onClose, onJumpToTab }: SnoozedTabsMod
 			<Modal
 				theme={theme}
 				title="Snoozed Tabs"
+				modalId="snoozed-tabs"
 				headerIcon={<Clock className="w-4 h-4" style={{ color: theme.colors.accent }} />}
 				priority={MODAL_PRIORITIES.SNOOZED_TABS}
 				onClose={onClose}

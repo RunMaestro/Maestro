@@ -5,8 +5,10 @@
  * options are. Three kinds of item land here:
  * - a parked run (runtime escalation): Review & Allow in the escalation drawer,
  *   or keep it blocked right from the card;
- * - a delivery SusFactor quarantined: allow it once, or dismiss it;
- * - the SusFactor fail-open posture: switch it off, or accept the risk.
+ * - an event the prompt-injection screen blocked, or held because nothing
+ *   could score it: allow it once, or dismiss it;
+ * - the SusFactor fail-open posture (only while SusFactor is in force): switch
+ *   it off, or accept the risk.
  */
 
 import { memo, useState } from 'react';
@@ -22,6 +24,12 @@ import type {
 	CuePendingEscalationSummary,
 	CuePolicyViolation,
 } from '../../../../shared/cue/policy-contracts';
+import {
+	asRecord,
+	extractGitHubScorableText,
+	extractWebhookScorableText,
+	isCueGitHubEventType,
+} from '../../../../shared/cue/outside-text';
 import { getCuePolicyRule } from '../../../../shared/cue/policy-registry';
 import type { CueSusFactorBlock } from '../../../../main/cue/cue-db';
 import type { CueSusFactorActionResult } from '../../../../main/cue/policy/cue-policy-runtime';
@@ -38,42 +46,52 @@ export function cuePolicyTitle(policyId: string): string {
 	return getCuePolicyRule(policyId)?.title ?? policyId;
 }
 
-function extractSusFactorSnippet(block: CueSusFactorBlock): string {
+/** The text the screen read: every outside piece of the event, in full. */
+function quarantinedText(block: CueSusFactorBlock): string {
 	try {
 		const parsed = JSON.parse(block.eventJson) as Record<string, unknown>;
-		const payload = (parsed?.payload as Record<string, unknown> | undefined) ?? parsed;
-		const candidates = [
-			payload?.body,
-			payload?.comment,
-			payload?.title,
-			payload?.text,
-			payload?.message,
-		];
-		for (const c of candidates) {
-			if (typeof c === 'string' && c.trim().length > 0) {
-				return c.trim();
-			}
-		}
-		return JSON.stringify(payload, null, 2);
+		const payload = asRecord(parsed.payload) ?? parsed;
+		const text = isCueGitHubEventType(block.eventType)
+			? extractGitHubScorableText(payload)
+			: block.eventType === 'webhook.received'
+				? extractWebhookScorableText(payload)
+				: '';
+		return text.trim() || JSON.stringify(payload, null, 2);
 	} catch {
 		return block.eventJson || block.itemRef;
 	}
 }
 
-function buildSusFactorViolation(block: CueSusFactorBlock): CuePolicyViolation {
-	const scorePct = formatSusFactorScore(block.score);
+/** Why the event is here, in one or two sentences. */
+function describeQuarantine(block: CueSusFactorBlock): string {
+	if (block.detector === 'susfactor') {
+		return `It looks like a prompt injection: SusFactor scored it ${formatSusFactorScore(block.score)}.`;
+	}
+	return (
+		block.reason ??
+		(block.outcome === 'held'
+			? 'The prompt-injection screen could not run, so nothing checked this text.'
+			: `It looks like a prompt injection: the local screen scored it ${formatSusFactorScore(block.score)}.`)
+	);
+}
+
+function quarantineAllowCommand(block: CueSusFactorBlock): string {
+	return `maestro-cli cue quarantine allow ${block.subscriptionId} ${block.contentHash} --dispatch`;
+}
+
+function buildQuarantineViolation(block: CueSusFactorBlock): CuePolicyViolation {
 	return {
 		policyId: 'cue.risk.susfactor-bypass',
 		tier: 2,
 		outcome: 'escalate',
 		code: 'CUE_POLICY_BLOCKED',
-		message: `SusFactor quarantined "${block.subscriptionName}" (${block.itemRef}) with prompt-injection score ${scorePct}.`,
+		message: describeQuarantine(block),
 		overridable: true,
 		allowedScopes: ['once'],
 		maxDurationMs: null,
 		requireConfirmPhrase: false,
 		requireReason: false,
-		currentValue: block.score,
+		...(block.score !== null ? { currentValue: block.score } : {}),
 		limitValue: block.threshold,
 		enterpriseLocked: false,
 		contentHash: block.contentHash,
@@ -84,9 +102,8 @@ function buildSusFactorViolation(block: CueSusFactorBlock): CuePolicyViolation {
 			triggerSource: `${block.eventType} (${block.itemRef})`,
 		},
 		remediation: {
-			summary:
-				'Inspect the flagged excerpt before allowing once, or dismiss to keep this delivery quarantined.',
-			cliCommand: `maestro-cli cue susfactor allow ${block.subscriptionId} ${block.contentHash} --dispatch`,
+			summary: 'Read the text before you allow it once, or dismiss it to keep it from running.',
+			cliCommand: quarantineAllowCommand(block),
 		},
 	};
 }
@@ -284,8 +301,9 @@ function CueSafetyAttentionInner({
 					{susFactorBlocks.map((block) => {
 						const key = `${block.subscriptionId}:${block.contentHash}`;
 						const isExpanded = expandedBlockKeys.has(key);
-						const snippet = extractSusFactorSnippet(block);
-						const cliCmd = `maestro-cli cue susfactor allow ${block.subscriptionId} ${block.contentHash} --dispatch`;
+						const snippet = quarantinedText(block);
+						const cliCmd = quarantineAllowCommand(block);
+						const isHeld = block.outcome === 'held';
 						const isDismissing = busyKey === `sf-dismiss:${key}`;
 						return (
 							<div
@@ -307,7 +325,7 @@ function CueSafetyAttentionInner({
 											}}
 										>
 											<ShieldAlert className="w-3 h-3" aria-hidden="true" />
-											QUARANTINED
+											{isHeld ? 'HELD' : 'QUARANTINED'}
 										</span>
 										<span
 											className="text-sm font-semibold"
@@ -324,11 +342,7 @@ function CueSafetyAttentionInner({
 									</span>
 								</div>
 
-								<CardLine
-									theme={theme}
-									label="Why"
-									text={`It looks like a prompt injection: SusFactor scored it ${formatSusFactorScore(block.score)}.`}
-								/>
+								<CardLine theme={theme} label="Why" text={describeQuarantine(block)} />
 
 								<div>
 									<button
@@ -343,7 +357,7 @@ function CueSafetyAttentionInner({
 										) : (
 											<ChevronRight className="w-3 h-3" />
 										)}
-										{isExpanded ? 'Hide flagged snippet' : 'Inspect flagged snippet'}
+										{isExpanded ? 'Hide the text' : 'Read the text'}
 									</button>
 									{isExpanded ? (
 										<pre
@@ -422,13 +436,13 @@ function CueSafetyAttentionInner({
 									FAIL-OPEN
 								</span>
 								<span className="text-sm font-semibold" style={{ color: theme.colors.textMain }}>
-									Unscreened external events are allowed to run
+									External events run without a SusFactor verdict
 								</span>
 							</div>
 							<CardLine
 								theme={theme}
 								label="Why"
-								text="Your preset lets an external trigger (a pull request, an issue, a webhook) run when the prompt-injection detector gives no verdict."
+								text="Your preset lets an external trigger (a pull request, an issue, a webhook) run when SusFactor cannot answer."
 							/>
 							<CardLine
 								theme={theme}
@@ -470,22 +484,26 @@ function CueSafetyAttentionInner({
 			{reviewingBlock && (
 				<CuePolicyRiskModal
 					theme={theme}
-					violations={[buildSusFactorViolation(reviewingBlock)]}
+					violations={[buildQuarantineViolation(reviewingBlock)]}
 					targetLabel={`${reviewingBlock.subscriptionName} · ${reviewingBlock.itemRef}`}
 					susFactor={{
+						screenLabel:
+							reviewingBlock.detector === 'susfactor' ? 'SusFactor score' : 'Local screen score',
 						score: reviewingBlock.score,
 						threshold: reviewingBlock.threshold,
 						detectorSource: reviewingBlock.eventType,
-						snippet: extractSusFactorSnippet(reviewingBlock),
+						snippet: quarantinedText(reviewingBlock),
 					}}
 					webDesktopOverride={webDesktopOverride}
 					onConfirm={async (requests) => {
-						await onAllowSusFactorBlock({
+						const result = await onAllowSusFactorBlock({
 							subscriptionId: reviewingBlock.subscriptionId,
 							contentHash: reviewingBlock.contentHash,
 							reason: requests[0]?.reason ?? 'Allowed once from Cue Safety Quarantine',
 							dispatch: true,
 						});
+						// The modal shows a thrown message; closing on a refusal would hide it.
+						if (!result.ok) throw new Error(result.error ?? 'The event could not be allowed.');
 						setReviewingBlock(null);
 					}}
 					onClose={() => setReviewingBlock(null)}

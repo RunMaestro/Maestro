@@ -1,4 +1,14 @@
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import {
+	memo,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+	type CSSProperties,
+	type ReactNode,
+	type RefObject,
+} from 'react';
 import { createPortal } from 'react-dom';
 import type React from 'react';
 import { Check, Gauge, RefreshCw, Search, Sparkles } from 'lucide-react';
@@ -17,6 +27,36 @@ import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsS
 import { getAgentDisplayName } from '../../../../shared/agentMetadata';
 import { formatModelDisplayName } from '../../../utils/modelFamily';
 import { useAnchoredMenuPosition } from '../../../hooks/ui/useAnchoredMenuPosition';
+import { useResizableModal } from '../../../hooks/ui/useResizableModal';
+import { ResizeHandles } from '../../ui/ResizeHandles';
+import { isAutoModel } from '../../../../shared/autoModel';
+import { modelChoiceLabel } from '../../../../shared/autoTurn';
+import {
+	buildModelWheelEntries,
+	parseModelWheelEntryId,
+	providerWheelEntryId,
+	sourceWheelEntryId,
+	typedModelTarget,
+} from '../../../utils/modelWheelEntries';
+import {
+	useModelSourceMenu,
+	type ModelSourceMenu,
+	type ModelSourceMenuBinding,
+} from '../../shared/ModelSourceDetails';
+
+/** Remembered size of the composer's model menu (Settings > modal sizes). */
+const MODEL_MENU_RESIZE_KEY = 'composer-model-picker';
+const MODEL_MENU_MIN_SIZE = { width: 260, height: 180 };
+const MENU_GAP = 6;
+/** Room kept between a menu and the window edge, as the position clamp keeps. */
+const MENU_VIEWPORT_PADDING = 8;
+
+/** The menu's edges, measured once it is placed, that stay put while it resizes. */
+interface PinnedEdges {
+	bottom: number;
+	left?: number;
+	right?: number;
+}
 
 function AnchoredDropdownPortal({
 	theme,
@@ -26,6 +66,8 @@ function AnchoredDropdownPortal({
 	portalAttr,
 	placement = 'above',
 	className,
+	alignOverride,
+	resizableDefaultSize,
 	children,
 }: {
 	theme: Theme;
@@ -36,18 +78,76 @@ function AnchoredDropdownPortal({
 	/** Which side of the pill the menu opens on (see `menuPlacement`). */
 	placement?: 'above' | 'below';
 	className?: string;
+	/** Fixed edge to line the menu up with; omit to pick the side with more room. */
+	alignOverride?: 'start' | 'end';
+	/**
+	 * Make the menu resizable by dragging, from this size until the user drags
+	 * it, and remember the size. Only the model menu passes it.
+	 */
+	resizableDefaultSize?: { width: number; height: number };
 	children: ReactNode;
 }) {
 	const menuRef = useRef<HTMLDivElement>(null);
-	const anchorLeft = anchorRef.current?.getBoundingClientRect().left ?? 0;
+	const anchorRect = anchorRef.current?.getBoundingClientRect();
+	const anchorLeft = anchorRect?.left ?? 0;
 	const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1280;
-	const align = anchorLeft < viewportW * 0.45 ? 'start' : 'end';
+	const align = alignOverride ?? (anchorLeft < viewportW * 0.45 ? 'start' : 'end');
 	const { left, top, maxHeight, ready } = useAnchoredMenuPosition(menuRef, anchorRef, {
 		placement,
 		align,
-		gap: 6,
+		gap: MENU_GAP,
 		contentKey,
 	});
+	const resizable = resizableDefaultSize !== undefined;
+	// The menu opens above its pill, so a drag grows it up, and right (`start`)
+	// or left (`end`), from the corner beside the pill. Its size is capped at the
+	// room there so a drag never pushes it off screen.
+	const resize = useResizableModal({
+		resizeKey: MODEL_MENU_RESIZE_KEY,
+		defaultSize: resizableDefaultSize ?? MODEL_MENU_MIN_SIZE,
+		minSize: MODEL_MENU_MIN_SIZE,
+		maxSize: anchorRect
+			? {
+					width: Math.max(
+						MODEL_MENU_MIN_SIZE.width,
+						align === 'end'
+							? anchorRect.right - MENU_VIEWPORT_PADDING
+							: viewportW - anchorRect.left - MENU_VIEWPORT_PADDING
+					),
+					height: Math.max(
+						MODEL_MENU_MIN_SIZE.height,
+						anchorRect.top - MENU_GAP - MENU_VIEWPORT_PADDING
+					),
+				}
+			: undefined,
+		anchor: align === 'end' ? 'bottom-right' : 'bottom-left',
+		enabled: resizable,
+		externalRef: menuRef,
+	});
+	// A drag writes the size straight to the element, between renders, so the
+	// placement's `top` cannot follow it. Pin the edges beside the pill instead,
+	// read from where the placement put the menu.
+	const [pinned, setPinned] = useState<PinnedEdges | null>(null);
+	useLayoutEffect(() => {
+		if (!resizable || !ready) return;
+		const el = menuRef.current;
+		if (!el) return;
+		const { width, height } = el.getBoundingClientRect();
+		const next: PinnedEdges =
+			align === 'end'
+				? { bottom: window.innerHeight - (top + height), right: window.innerWidth - (left + width) }
+				: { bottom: window.innerHeight - (top + height), left };
+		setPinned((prev) =>
+			prev && prev.bottom === next.bottom && prev.left === next.left && prev.right === next.right
+				? prev
+				: next
+		);
+	}, [resizable, ready, left, top, align]);
+
+	const position: CSSProperties =
+		resizable && pinned
+			? { ...resize.style, ...pinned }
+			: { left, top, maxHeight: Number.isFinite(maxHeight) ? maxHeight : undefined };
 	return createPortal(
 		<div
 			ref={menuRef}
@@ -58,14 +158,24 @@ function AnchoredDropdownPortal({
 				: { 'data-effort-menu-portal': '' })}
 			className={`fixed rounded-lg z-[100] flex flex-col overflow-hidden ${className ?? ''}`}
 			style={{
-				left,
-				top,
-				maxHeight: Number.isFinite(maxHeight) ? maxHeight : undefined,
-				opacity: ready ? 1 : 0,
+				...(resizable && !pinned ? resize.style : null),
+				...position,
+				opacity: ready && (!resizable || pinned) ? 1 : 0,
 				...elevatedSurfaceStyle(theme),
 			}}
 		>
 			{children}
+			{resizable && (
+				<ResizeHandles
+					contained
+					testIdPrefix="model-menu-resize"
+					onResizeStart={resize.onResizeStart}
+					onResetSize={resize.onResetSize}
+					canReset={resize.canReset}
+					accentColor={theme.colors.accent}
+					directions={align === 'end' ? ['n', 'w', 'nw'] : ['n', 'e', 'ne']}
+				/>
+			)}
 		</div>,
 		document.body
 	);
@@ -86,6 +196,18 @@ interface ModelEffortPillsProps {
 	 */
 	shortcutKeys?: string[];
 	currentModel?: string;
+	/** Effective model source (model and source), when they override the provider model. */
+	runOn?: string;
+	/**
+	 * The model source in force on this tab, for a menu that lists every Local
+	 * Models source model (Ollama, LM Studio, the Maestro server) under the
+	 * provider's own, as Edit Agent > Models does, and writes a pick where the
+	 * binding says (the composer: this tab's own target). Picking a provider
+	 * model while a source is in force runs the tab on its provider again. Omit
+	 * it (the queued-message editor) and the menu names the source and points at
+	 * Edit Agent instead.
+	 */
+	modelSources?: ModelSourceMenuBinding;
 	currentEffort?: string;
 	provider?: string;
 	/** True when an inline CLI pill sits right beside this picker, so "Default model" avoids repeating the CLI name. */
@@ -98,6 +220,14 @@ interface ModelEffortPillsProps {
 	/** Why some models are missing from the list; drawn under it. */
 	hiddenModelsNote?: string | null;
 	availableEfforts: string[];
+	/**
+	 * What the Auto model choice says for this agent (`useAutoModelChoice`):
+	 * which axes it acts on and which router decides. The tooltip of the Auto row
+	 * and, while Auto is the selection, of the pill. The row itself is in
+	 * `availableModels` (`withAutoModelOption`), so a caller that does not offer
+	 * Auto passes neither.
+	 */
+	autoModelTitle?: string;
 	onModelChange?: (model: string) => void;
 	onEffortChange?: (effort: string) => void;
 	/**
@@ -129,6 +259,13 @@ interface ModelEffortPillsProps {
 	effortMenuOpen: boolean;
 	setEffortMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
 	effortMenuRef: React.RefObject<HTMLDivElement>;
+	/**
+	 * Which edge of the pills the menus line up with. Omit it and each menu
+	 * opens toward the side of the window with more room. `end` opens them
+	 * leftward from the pill's right edge, for pills pushed to the right of
+	 * their container (the queued-message editor).
+	 */
+	menuAlign?: 'start' | 'end';
 }
 
 export const ModelEffortPills = memo(function ModelEffortPills({
@@ -136,6 +273,8 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	theme,
 	shortcutKeys,
 	currentModel,
+	runOn,
+	modelSources,
 	currentEffort,
 	provider,
 	providerShownBeside = false,
@@ -145,6 +284,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	daybreak,
 	onDaybreakChange,
 	availableEfforts,
+	autoModelTitle,
 	onModelChange,
 	onEffortChange,
 	onRefreshModels,
@@ -158,32 +298,18 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	effortMenuOpen,
 	setEffortMenuOpen,
 	effortMenuRef,
+	menuAlign,
 }: ModelEffortPillsProps) {
 	const [typedModel, setTypedModel] = useState('');
 	const daybreakSwitch = useDaybreakSwitch(daybreak, currentModel ?? '', onDaybreakChange);
-	const [highlightedModelIdx, setHighlightedModelIdx] = useState(-1);
 	const modelTriggerRef = useRef<HTMLButtonElement>(null);
 	const effortTriggerRef = useRef<HTMLButtonElement>(null);
-	const modelFilterInputRef = useRef<HTMLInputElement>(null);
-	const modelListRef = useRef<HTMLDivElement>(null);
 	const effortListRef = useRef<HTMLDivElement>(null);
 	// Reported models describe past execution, never the selection sent to the provider.
 	const studio = useSettingsStore(selectStudioEnabled);
 
 	useEffect(() => {
-		if (!modelMenuOpen) {
-			setTypedModel('');
-			setHighlightedModelIdx(-1);
-			return;
-		}
-		setHighlightedModelIdx(-1);
-		const frame = requestAnimationFrame(() => {
-			modelFilterInputRef.current?.focus();
-			modelListRef.current
-				?.querySelector('[aria-checked="true"]')
-				?.scrollIntoView({ block: 'nearest' });
-		});
-		return () => cancelAnimationFrame(frame);
+		if (!modelMenuOpen) setTypedModel('');
 	}, [modelMenuOpen]);
 
 	useEffect(() => {
@@ -209,7 +335,9 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 			return currentModel && !allModelOptions.includes(currentModel)
 				? [currentModel, ...allModelOptions]
 				: allModelOptions;
-		return allModelOptions.filter((m) => (m || '(default)').toLowerCase().includes(q));
+		return allModelOptions.filter((m) =>
+			(m ? `${m} ${modelChoiceLabel(m)}` : '(default)').toLowerCase().includes(q)
+		);
 	}, [allModelOptions, currentModel, typedModel]);
 	const MODEL_ROW_CAP = 60;
 	const displayedModels = useMemo(() => {
@@ -221,58 +349,92 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 		return head;
 	}, [filteredModels, currentModel]);
 
-	useEffect(() => {
-		setHighlightedModelIdx(-1);
-	}, [typedModel]);
-
-	useEffect(() => {
-		if (highlightedModelIdx < 0) return;
-		const item = modelListRef.current?.querySelector<HTMLElement>(
-			`[data-model-option-idx="${highlightedModelIdx}"]`
-		);
-		item?.scrollIntoView({ block: 'nearest' });
-	}, [highlightedModelIdx]);
-
 	if (!isVisible) {
 		return null;
 	}
 
 	const displayedModel = currentModel || lastReportedModel;
-	const modelLabel = studio
-		? displayedModel
-			? formatModelDisplayName(displayedModel)
-			: providerShownBeside
-				? 'Default model'
-				: provider
-					? `${getAgentDisplayName(provider)} default`
-					: 'Provider default'
-		: currentModel || 'default';
+	const modelLabel =
+		runOn ??
+		(studio
+			? displayedModel
+				? isAutoModel(displayedModel)
+					? modelChoiceLabel(displayedModel)
+					: formatModelDisplayName(displayedModel)
+				: providerShownBeside
+					? 'Default model'
+					: provider
+						? `${getAgentDisplayName(provider)} default`
+						: 'Provider default'
+			: currentModel
+				? modelChoiceLabel(currentModel)
+				: 'default');
 	// Keep short version or variant suffixes intact at split-screen widths.
 	const suffixLength =
 		studio && modelLabel.length > 15
 			? (modelLabel.match(/[-_:]([a-z0-9.]{3,8})$/i)?.[1].length ?? 6)
 			: 0;
 
+	const closeModelMenu = () => {
+		setTypedModel('');
+		setModelMenuOpen(false);
+		modelTriggerRef.current?.focus();
+	};
+	// A provider model (listed, typed or the default) runs the tab on its
+	// provider again: picking it must not leave a source in force that hides it.
+	const chooseProviderModel = (model: string) => {
+		onModelChange?.(model);
+		if (modelSources?.value.type === 'source') modelSources.onChange({ type: 'provider' });
+		closeModelMenu();
+	};
+	// Source pills say where the model runs; with no way to change it here, the
+	// tooltip and the menu point at Edit Agent.
+	const sourceFixedHere = runOn && !modelSources;
+	const menuProps: ModelMenuProps = {
+		theme,
+		studio,
+		models: displayedModels,
+		filteredCount: filteredModels.length,
+		totalCount: allModelOptions.length,
+		typedModel,
+		onType: setTypedModel,
+		onClose: closeModelMenu,
+		currentModel,
+		autoModelTitle,
+		daybreak,
+		onProviderModel: chooseProviderModel,
+	};
+	const modelTitle = sourceFixedHere
+		? `Model source: ${runOn}. This source overrides named provider models. Change the model source in Edit Agent > Models.`
+		: runOn
+			? `Model source: ${runOn}. Click to change${shortcutSuffix(shortcutKeys)}`
+			: isAutoModel(currentModel) && autoModelTitle
+				? `${autoModelTitle} Click to change${shortcutSuffix(shortcutKeys)}`
+				: `${modelPillTitle}${studio && displayedModel ? `: ${displayedModel}` : ''}${shortcutSuffix(shortcutKeys)}`;
+
 	return (
 		<>
-			{onModelChange && (availableModels.length > 0 || showModelPillWhenEmpty) && (
-				<div className="relative" ref={modelMenuRef} data-tour="model-selector">
+			{(runOn ||
+				(onModelChange &&
+					(availableModels.length > 0 || modelSources || showModelPillWhenEmpty))) && (
+				<div className="relative min-w-0 max-w-full" ref={modelMenuRef} data-tour="model-selector">
 					<button
 						ref={modelTriggerRef}
 						type="button"
 						onClick={() => {
+							if (!onModelChange) return;
 							setModelMenuOpen(!modelMenuOpen);
 							setEffortMenuOpen(false);
 						}}
 						aria-haspopup="menu"
 						aria-expanded={modelMenuOpen}
-						className="flex items-center gap-1 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all opacity-60 hover:opacity-100"
+						className="flex max-w-full items-center gap-1 whitespace-nowrap text-2xs px-2 py-1 rounded-full cursor-pointer transition-all opacity-60 hover:opacity-100"
 						style={{
 							backgroundColor: `${theme.colors.accent}10`,
 							color: theme.colors.accent,
 							border: `1px solid ${theme.colors.accent}25`,
 						}}
-						title={`${modelPillTitle}${studio && displayedModel ? `: ${displayedModel}` : ''}${shortcutSuffix(shortcutKeys)}`}
+						title={modelTitle}
 					>
 						<Sparkles className="w-3 h-3 shrink-0" />
 						{suffixLength ? (
@@ -284,16 +446,26 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							<span className="max-w-[140px] truncate">{modelLabel}</span>
 						)}
 					</button>
-					{modelMenuOpen && (
+					{modelMenuOpen && onModelChange && (
 						<AnchoredDropdownPortal
 							theme={theme}
 							anchorRef={modelTriggerRef}
+							alignOverride={menuAlign}
 							contentKey={displayedModels.length}
 							ariaLabel="Choose model"
 							portalAttr="model"
 							placement={menuPlacement}
+							// A resize grows the menu away from its pill and pins the edge
+							// beside it, which only works for a menu that opens above.
+							resizableDefaultSize={
+								menuPlacement === 'above' ? { width: studio ? 404 : 340, height: 320 } : undefined
+							}
 							className={
-								studio ? 'w-[min(404px,calc(100vw-24px))]' : 'w-[min(340px,calc(100vw-24px))]'
+								menuPlacement === 'above'
+									? undefined
+									: studio
+										? 'w-[min(404px,calc(100vw-24px))]'
+										: 'w-[min(340px,calc(100vw-24px))]'
 							}
 						>
 							<ShortcutHint
@@ -319,6 +491,12 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 									)
 								}
 							/>
+							{sourceFixedHere && (
+								<p className="px-3 py-2 text-xs" style={{ color: theme.colors.textDim }}>
+									Model source: {runOn}. This source overrides named provider models. Change the
+									model source in Edit Agent &gt; Models.
+								</p>
+							)}
 							{daybreak && (
 								<DaybreakSwitchRow
 									theme={theme}
@@ -328,142 +506,11 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 									className="border-b px-3 py-2"
 								/>
 							)}
-							<div
-								className="border-b px-2.5 py-1.5 flex items-center gap-1.5"
-								style={{ borderColor: theme.colors.border }}
-							>
-								<Search
-									className="w-3 h-3 shrink-0 opacity-50"
-									style={{ color: theme.colors.textDim }}
-								/>
-								<input
-									ref={modelFilterInputRef}
-									type="text"
-									value={typedModel}
-									onChange={(e) => setTypedModel(e.target.value)}
-									onKeyDown={(e) => {
-										e.stopPropagation();
-										if (e.key === 'Escape') {
-											setTypedModel('');
-											setModelMenuOpen(false);
-											modelTriggerRef.current?.focus();
-											return;
-										}
-										if (e.key === 'ArrowDown') {
-											if (displayedModels.length === 0) return;
-											e.preventDefault();
-											setHighlightedModelIdx((prev) =>
-												prev < displayedModels.length - 1 ? prev + 1 : 0
-											);
-											return;
-										}
-										if (e.key === 'ArrowUp') {
-											if (displayedModels.length === 0) return;
-											e.preventDefault();
-											setHighlightedModelIdx((prev) =>
-												prev > 0 ? prev - 1 : displayedModels.length - 1
-											);
-											return;
-										}
-										if (e.key !== 'Enter') return;
-										if (isImeComposing(e)) return;
-										if (highlightedModelIdx >= 0 && highlightedModelIdx < displayedModels.length) {
-											e.preventDefault();
-											onModelChange(displayedModels[highlightedModelIdx]);
-											setTypedModel('');
-											setModelMenuOpen(false);
-											modelTriggerRef.current?.focus();
-											return;
-										}
-										const next = typedModel.trim();
-										if (!next) return;
-										// If filter narrowed to an exact or single match, pick it; otherwise apply typed ID.
-										const target =
-											filteredModels.length === 1 && filteredModels[0] !== ''
-												? filteredModels[0]
-												: next;
-										onModelChange(target);
-										setTypedModel('');
-										setModelMenuOpen(false);
-										modelTriggerRef.current?.focus();
-									}}
-									placeholder={
-										allModelOptions.length > 15
-											? `Filter ${allModelOptions.length} models or type ID...`
-											: 'Filter or type a model ID...'
-									}
-									aria-label="Filter models or enter a custom model ID"
-									className="w-full bg-transparent text-xs font-mono outline-none placeholder:opacity-70"
-									style={{ color: theme.colors.textMain }}
-								/>
-							</div>
-							<div
-								ref={modelListRef}
-								className="max-h-60 overflow-y-auto scrollbar-thin flex flex-col"
-							>
-								{displayedModels.map((model, idx) => {
-									const isSelected = model === (currentModel || '');
-									const isHighlighted = idx === highlightedModelIdx;
-									return (
-										<button
-											key={model || '__default__'}
-											type="button"
-											role="menuitemradio"
-											aria-checked={isSelected}
-											data-model-option-idx={idx}
-											onMouseEnter={() => setHighlightedModelIdx(idx)}
-											onClick={() => {
-												onModelChange(model);
-												setModelMenuOpen(false);
-											}}
-											className="w-full flex items-center gap-2 text-left px-3 py-1.5 text-xs font-mono hover:bg-[var(--bg-hover-wash)] transition-colors"
-											style={{
-												color: isSelected ? theme.colors.accent : theme.colors.textMain,
-												backgroundColor:
-													isSelected || isHighlighted
-														? 'var(--studio-active, var(--bg-hover-wash))'
-														: undefined,
-											}}
-											title={model || '(default)'}
-										>
-											<span className="w-3.5 shrink-0 flex items-center justify-center">
-												{isSelected && <Check className="w-3 h-3" aria-hidden="true" />}
-											</span>
-											<span
-												className={
-													studio && isSelected
-														? 'min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]'
-														: 'truncate flex-1'
-												}
-												style={{ opacity: daybreakNameOpacity(daybreak, model) }}
-											>
-												{model || '(default)'}
-											</span>
-											<DaybreakModelMark theme={theme} control={daybreak} model={model} />
-										</button>
-									);
-								})}
-								{filteredModels.length > displayedModels.length && (
-									<div className="px-3 py-1.5 text-2xs" style={{ color: theme.colors.textDim }}>
-										Showing {displayedModels.length} of {filteredModels.length} models. Type to
-										filter.
-									</div>
-								)}
-								{filteredModels.length === 0 && typedModel.trim() && (
-									<button
-										type="button"
-										onClick={() => {
-											onModelChange(typedModel.trim());
-											setTypedModel('');
-											setModelMenuOpen(false);
-										}}
-										className="w-full text-left px-3 py-2 text-xs font-mono hover:bg-[var(--bg-hover-wash)] transition-colors"
-										style={{ color: theme.colors.accent }}
-									>
-										Use custom ID: {typedModel.trim()}
-									</button>
-								)}
-							</div>
+							{modelSources ? (
+								<ModelMenuWithSources {...menuProps} binding={modelSources} />
+							) : (
+								<ModelMenu {...menuProps} />
+							)}
 							{hiddenModelsNote && (
 								<p
 									className="border-t px-3 py-1.5 text-2xs"
@@ -478,7 +525,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 				</div>
 			)}
 			{onEffortChange && availableEfforts.some((e) => e !== '') && (
-				<div className="relative" ref={effortMenuRef} data-tour="effort-selector">
+				<div className="relative shrink-0" ref={effortMenuRef} data-tour="effort-selector">
 					<button
 						ref={effortTriggerRef}
 						type="button"
@@ -488,7 +535,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 						}}
 						aria-haspopup="menu"
 						aria-expanded={effortMenuOpen}
-						className="flex items-center gap-1 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all opacity-60 hover:opacity-100"
+						className="flex items-center gap-1 whitespace-nowrap text-2xs px-2 py-1 rounded-full cursor-pointer transition-all opacity-60 hover:opacity-100"
 						style={{
 							backgroundColor: `${theme.colors.warning}10`,
 							color: theme.colors.warning,
@@ -506,6 +553,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							contentKey={availableEfforts.length}
 							ariaLabel="Choose effort level"
 							portalAttr="effort"
+							alignOverride={menuAlign}
 							placement={menuPlacement}
 							className={studio ? 'w-[244px]' : 'w-[196px]'}
 						>
@@ -591,3 +639,261 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 		</>
 	);
 });
+
+interface ModelMenuProps {
+	theme: Theme;
+	studio: boolean;
+	/** The provider's models left after the filter and the row cap, `''` for the agent default. */
+	models: readonly string[];
+	/** How many provider models the filter matched before the row cap. */
+	filteredCount: number;
+	/** How many provider models there are to filter. */
+	totalCount: number;
+	typedModel: string;
+	onType: (text: string) => void;
+	/** Close the menu and give the focus back to its pill. */
+	onClose: () => void;
+	currentModel?: string;
+	autoModelTitle?: string;
+	/** Codex: which provider rows carry a Daybreak mark. */
+	daybreak?: CodexDaybreakControl | null;
+	onProviderModel: (model: string) => void;
+	/** The source models under the provider's, when the menu lists them. */
+	sourceMenu?: ModelSourceMenu & { providerLabel: string };
+}
+
+/**
+ * The open model menu: the filter, the provider's models, then each source's
+ * under its name. The provider's are headed by the provider's name only while a
+ * source group follows them, the way the Model field in Edit Agent draws them.
+ * The arrow keys and Enter in the filter reach every row, whichever kind it is.
+ */
+function ModelMenu({
+	theme,
+	studio,
+	models,
+	filteredCount,
+	totalCount,
+	typedModel,
+	onType,
+	onClose,
+	currentModel,
+	autoModelTitle,
+	daybreak,
+	onProviderModel,
+	sourceMenu,
+}: ModelMenuProps) {
+	const filterRef = useRef<HTMLInputElement>(null);
+	const listRef = useRef<HTMLDivElement>(null);
+	const selectedSpec = sourceMenu?.selectedSpec ?? null;
+	const groups = sourceMenu?.groups ?? [];
+	const entries = buildModelWheelEntries(models, groups, (model) =>
+		model ? modelChoiceLabel(model) : '(default)'
+	);
+	// Held by id, so a source that answers late never moves the highlight.
+	const [highlightedId, setHighlightedId] = useState<string | null>(null);
+
+	useEffect(() => {
+		const frame = requestAnimationFrame(() => {
+			filterRef.current?.focus();
+			listRef.current?.querySelector('[aria-checked="true"]')?.scrollIntoView({ block: 'nearest' });
+		});
+		return () => cancelAnimationFrame(frame);
+	}, []);
+
+	useEffect(() => {
+		setHighlightedId(null);
+	}, [typedModel]);
+
+	const pick = (id: string) => {
+		const target = parseModelWheelEntryId(id);
+		if (target.kind === 'model') {
+			onProviderModel(target.model);
+			return;
+		}
+		sourceMenu?.onSelect(target.spec);
+		onClose();
+	};
+
+	const highlightedIdx = entries.findIndex((entry) => entry.id === highlightedId);
+	const moveHighlight = (step: 1 | -1) => {
+		if (entries.length === 0) return;
+		const from = highlightedIdx === -1 && step === -1 ? 0 : highlightedIdx;
+		const next = (from + step + entries.length) % entries.length;
+		setHighlightedId(entries[next].id);
+		listRef.current
+			?.querySelectorAll('[data-model-option]')
+			[next]?.scrollIntoView({ block: 'nearest' });
+	};
+
+	const onFilterKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+		e.stopPropagation();
+		if (e.key === 'Escape') {
+			onClose();
+			return;
+		}
+		if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+			e.preventDefault();
+			moveHighlight(e.key === 'ArrowDown' ? 1 : -1);
+			return;
+		}
+		if (e.key !== 'Enter' || isImeComposing(e)) return;
+		if (highlightedIdx !== -1) {
+			e.preventDefault();
+			pick(entries[highlightedIdx].id);
+			return;
+		}
+		const typed = typedModel.trim();
+		if (!typed) return;
+		// A source has not listed its models yet, so what was typed may be one of them.
+		if (entries.length === 0 && sourceMenu?.loading) return;
+		pick(typedModelTarget(typed, entries));
+	};
+
+	const header = (label: string) => (
+		<div
+			className="px-3 pt-2 pb-1 text-2xs font-bold uppercase tracking-wide"
+			style={{ color: theme.colors.textDim }}
+		>
+			{label}
+		</div>
+	);
+	const row = (
+		id: string,
+		label: string,
+		chosen: boolean,
+		extra?: {
+			title?: string;
+			testId?: string;
+			value?: string;
+			wrap?: boolean;
+			opacity?: number;
+			trailing?: ReactNode;
+		}
+	) => (
+		<button
+			key={id}
+			type="button"
+			role="menuitemradio"
+			aria-checked={chosen}
+			data-model-option=""
+			data-highlighted={id === highlightedId || undefined}
+			data-testid={extra?.testId}
+			data-value={extra?.value}
+			onMouseEnter={() => setHighlightedId(id)}
+			onClick={() => pick(id)}
+			className="w-full flex items-center gap-2 text-left px-3 py-1.5 text-xs font-mono hover:bg-[var(--bg-hover-wash)] transition-colors"
+			style={{
+				color: chosen ? theme.colors.accent : theme.colors.textMain,
+				backgroundColor:
+					chosen || id === highlightedId ? 'var(--studio-active, var(--bg-hover-wash))' : undefined,
+			}}
+			title={extra?.title ?? label}
+		>
+			<span className="w-3.5 shrink-0 flex items-center justify-center">
+				{chosen && <Check className="w-3 h-3" aria-hidden="true" />}
+			</span>
+			<span
+				className={
+					extra?.wrap
+						? 'min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]'
+						: 'truncate flex-1'
+				}
+				style={{ opacity: extra?.opacity }}
+			>
+				{label}
+			</span>
+			{extra?.trailing}
+		</button>
+	);
+	return (
+		<>
+			<div
+				className="border-b px-2.5 py-1.5 flex items-center gap-1.5"
+				style={{ borderColor: theme.colors.border }}
+			>
+				<Search className="w-3 h-3 shrink-0 opacity-50" style={{ color: theme.colors.textDim }} />
+				<input
+					ref={filterRef}
+					type="text"
+					value={typedModel}
+					onChange={(e) => onType(e.target.value)}
+					onKeyDown={onFilterKeyDown}
+					placeholder={
+						totalCount > 15
+							? `Filter ${totalCount} models or type ID...`
+							: 'Filter or type a model ID...'
+					}
+					aria-label="Filter models or enter a custom model ID"
+					className="w-full bg-transparent text-xs font-mono outline-none placeholder:opacity-70"
+					style={{ color: theme.colors.textMain }}
+				/>
+			</div>
+			<div ref={listRef} className="flex-1 min-h-0 overflow-y-auto scrollbar-thin flex flex-col">
+				{sourceMenu && groups.length > 0 && models.length > 0 && header(sourceMenu.providerLabel)}
+				{models.map((model) => {
+					const chosen = model === (currentModel || '') && !selectedSpec;
+					return row(
+						providerWheelEntryId(model),
+						model ? modelChoiceLabel(model) : '(default)',
+						chosen,
+						{
+							title: isAutoModel(model) ? autoModelTitle : model || '(default)',
+							wrap: studio && chosen,
+							opacity: daybreakNameOpacity(daybreak, model),
+							trailing: <DaybreakModelMark theme={theme} control={daybreak} model={model} />,
+						}
+					);
+				})}
+				{filteredCount > models.length && (
+					<div className="px-3 py-1.5 text-2xs" style={{ color: theme.colors.textDim }}>
+						Showing {models.length} of {filteredCount} models. Type to filter.
+					</div>
+				)}
+				{groups.map((group) => (
+					<div key={group.label} data-testid="model-source-group">
+						{header(group.label)}
+						{group.options.map((option) =>
+							row(sourceWheelEntryId(option.value), option.label, option.value === selectedSpec, {
+								testId: 'model-source-option',
+								value: option.value,
+							})
+						)}
+					</div>
+				))}
+				{sourceMenu?.loading && (
+					<div className="px-3 py-2 text-xs" style={{ color: theme.colors.textDim }}>
+						Listing model sources...
+					</div>
+				)}
+				{filteredCount === 0 && groups.length === 0 && typedModel.trim() && (
+					<button
+						type="button"
+						onClick={() => onProviderModel(typedModel.trim())}
+						className="w-full text-left px-3 py-2 text-xs font-mono hover:bg-[var(--bg-hover-wash)] transition-colors"
+						style={{ color: theme.colors.accent }}
+					>
+						Use custom ID: {typedModel.trim()}
+					</button>
+				)}
+			</div>
+		</>
+	);
+}
+
+/**
+ * {@link ModelMenu} with the agent's source models. Its own component so the
+ * sources are asked for their models only while the menu is open.
+ */
+function ModelMenuWithSources({
+	binding,
+	...props
+}: Omit<ModelMenuProps, 'sourceMenu'> & { binding: ModelSourceMenuBinding }) {
+	const menu = useModelSourceMenu(binding, props.typedModel);
+	return (
+		<ModelMenu
+			{...props}
+			sourceMenu={{ ...menu, providerLabel: getAgentDisplayName(binding.toolType) }}
+		/>
+	);
+}

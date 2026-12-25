@@ -1,13 +1,6 @@
 import { lazy, memo } from 'react';
 import { LazyBoundary } from '../LazyBoundary';
-import type {
-	AdditionalDirectory,
-	AITab,
-	ModalSaveOutcome,
-	Theme,
-	Session,
-	ToolType,
-} from '../../types';
+import type { AdditionalDirectory, AITab, ModalSaveOutcome, Theme, Session } from '../../types';
 
 // Lazy-loaded Session Management Modal Components (never open at cold start)
 const NewInstanceModal = lazy(() =>
@@ -38,7 +31,11 @@ import { useModalStore, selectModalOpen, selectModalData } from '../../stores/mo
 import { useTabStore } from '../../stores/tabStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import type { CodexTransport } from '../../../shared/codexTransport';
+import type { RunOnSourceTarget } from '../../../shared/local-models/run-on';
+import type { PeerGrants } from '../../../shared/peerAgents';
+import type { GroupDefaultsCreateExtras } from '../../../shared/groupAgentDefaults';
 import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
+import type { AutoDriveSettings } from '../../../shared/autoDrive';
 import type { CodexCyberAccessProgram } from '../../../shared/codexCyberAccess';
 
 /** Shared callback signature for creating a new agent session. */
@@ -71,55 +68,26 @@ export type CreateSessionHandler = (
 	codexAutoResetOnExhaustion?: boolean,
 	/** Codex only: which transport chat turns use. `undefined` means `exec`. */
 	codexTransport?: CodexTransport,
+	/** Local Models gateway URL, already validated; `undefined` sets none. */
+	gatewayUrl?: string,
+	/** model source, already validated; `undefined` means the provider's model. */
+	runOn?: RunOnSourceTarget,
+	/** Peer Agents: the explicit rows and the two grants. An absent field means that source is off. */
+	peerGrants?: PeerGrants,
+	/** Group defaults the create form has no control for; stamped onto the new agent. */
+	seedExtras?: GroupDefaultsCreateExtras,
 	harnessControlMode?: HarnessControlMode,
 	/** Permission mode for the fresh initial tab; omitted for ordinary new agents. */
 	permissionMode?: AITab['permissionMode'],
 	/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
-	cyberAccessProgram?: CodexCyberAccessProgram
+	cyberAccessProgram?: CodexCyberAccessProgram,
+	/** What Auto Drive answers when a turn ends. `undefined` is off. */
+	autoDrive?: AutoDriveSettings
 ) => void;
 
 /** Shared callback signature for saving edits to an existing agent session. */
-export type SaveEditAgentHandler = (
-	sessionId: string,
-	name: string,
-	toolType?: ToolType,
-	nudgeMessage?: string,
-	newSessionMessage?: string,
-	customPath?: string,
-	customArgs?: string,
-	customEnvVars?: Record<string, string>,
-	customModel?: string,
-	customEffort?: string,
-	customContextWindow?: number,
-	sessionSshRemoteConfig?: {
-		enabled: boolean;
-		remoteId: string | null;
-		workingDirOverride?: string;
-	},
-	enableMaestroP?: boolean,
-	maestroPPath?: string,
-	maestroPMode?: 'interactive' | 'dynamic',
-	retryOnAvailabilityErrors?: boolean,
-	retryOnTokenExhaustion?: boolean,
-	additionalDirectories?: AdditionalDirectory[],
-	/** Provenance of `customContextWindow` (finding AD1). */
-	contextWindowSource?: 'user-edited',
-	/** Env vars parked with the eye button: kept, but never handed to a spawn. */
-	customEnvVarsDisabled?: Record<string, string>,
-	workingDirectory?: string,
-	/** Codex only: spend a reset credit automatically on quota exhaustion. Defaults off. */
-	codexAutoResetOnExhaustion?: boolean,
-	/** Codex only: which transport chat turns use. `undefined` means `exec`. */
-	codexTransport?: CodexTransport,
-	harnessControlMode?: HarnessControlMode,
-	acceptTranslationLimitations?: boolean,
-	selectedUserResources?: string[],
-	migrationPlanId?: string,
-	/** On a provider change: convert memory and session history (opt-in) or switch plainly. */
-	convertProviderHistory?: boolean,
-	/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
-	cyberAccessProgram?: CodexCyberAccessProgram
-) => void | Promise<void>;
+export type SaveEditAgentHandler =
+	import('../NewInstanceModal/types').EditAgentModalProps['onSave'];
 
 /** Shared callback signature for saving a renamed tab. */
 export type RenameTabHandler = (newName: string) => Promise<ModalSaveOutcome>;

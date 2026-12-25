@@ -1,6 +1,9 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { usePersistedPanelWidth } from '../../../../renderer/hooks/ui/usePersistedPanelWidth';
+import {
+	livePanelMaxWidth,
+	usePersistedPanelWidth,
+} from '../../../../renderer/hooks/ui/usePersistedPanelWidth';
 
 const KEY = 'maestro:test:panelWidth';
 const BOUNDS = { defaultWidth: 300, minWidth: 200, maxWidth: 500 } as const;
@@ -42,5 +45,23 @@ describe('usePersistedPanelWidth', () => {
 		expect(result.current.width).toBe(300);
 		expect(result.current.isCustomized).toBe(false);
 		expect(localStorage.getItem(KEY)).toBeNull();
+	});
+});
+
+describe('livePanelMaxWidth', () => {
+	const LIVE = { minWidth: 300, maxWidth: 700, reserve: 320 };
+
+	it('leaves the reserve to the rest of the surface', () => {
+		expect(livePanelMaxWidth(900, LIVE)).toBe(900 - 320);
+	});
+
+	it('never goes below the minimum or above the stored bound', () => {
+		expect(livePanelMaxWidth(400, LIVE)).toBe(300);
+		expect(livePanelMaxWidth(4000, LIVE)).toBe(700);
+	});
+
+	it('keeps the stored bound until the container is measured', () => {
+		expect(livePanelMaxWidth(0, LIVE)).toBe(700);
+		expect(livePanelMaxWidth(Number.NaN, LIVE)).toBe(700);
 	});
 });

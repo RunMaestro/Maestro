@@ -279,6 +279,7 @@ function NotificationCenterPopover({ theme, anchorRef, onClose }: NotificationCe
 			}}
 			role="dialog"
 			aria-label="Notifications"
+			data-modal-id="notification-center"
 			data-testid="notification-center"
 		>
 			{/* Title, filter, close: the 1fr side columns keep the filter centered

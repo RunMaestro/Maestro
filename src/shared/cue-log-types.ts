@@ -66,6 +66,70 @@ export type CueLogPayload =
 			pipelineId?: string;
 	  }
 	| {
+			/**
+			 * A subscription's `gate` skipped an event: nothing was spawned, and
+			 * a `gated` row was recorded with the reason. Not a `runFinished`,
+			 * because no run started, so it must not count as one.
+			 */
+			type: 'runGated';
+			runId: string;
+			sessionId: string;
+			subscriptionName: string;
+			reason: string;
+	  }
+	| {
+			/**
+			 * A subscription's `gate` could not be checked (the `cue-gate` task
+			 * is off, its model is not installed, its server is down). `ran`
+			 * says which way the subscription's `gate_on_unavailable` policy
+			 * went. Raised to the user as a sticky notice even with the Cue
+			 * modal closed: an unchecked gate is either spending turns the gate
+			 * was meant to save, or skipping events the user expects handled.
+			 */
+			type: 'gateUnavailable';
+			sessionId: string;
+			subscriptionName: string;
+			message: string;
+			ran: boolean;
+	  }
+	| {
+			/**
+			 * The prompt-injection screen refused a dispatch: nothing was
+			 * spawned, and a `blocked-injection` row was recorded. Raised to
+			 * the user as a notice they have to dismiss. The event is in
+			 * quarantine (Safety > Needs a decision) until they allow it once or
+			 * dismiss it.
+			 */
+			type: 'injectionBlocked';
+			runId: string;
+			sessionId: string;
+			/** The owning agent's name, for the notice's header strip. */
+			sessionName: string;
+			subscriptionName: string;
+			pipelineName?: string;
+			reason: string;
+			/** The screen could not score it, so it waits. False: it scored as an injection. */
+			held: boolean;
+			/** The user already knows about this exact text: refresh, do not notify. */
+			repeat?: true;
+			variable?: string;
+			score?: number;
+	  }
+	/** The user allowed or dismissed a quarantined event (app or CLI): refresh the lists. */
+	| { type: 'quarantineChanged' }
+	| {
+			/**
+			 * A subscription asked for the prompt-injection screen and it could
+			 * not run, and the run started anyway (an agent prompt fails open).
+			 * Raised as a sticky notice: text the user wanted screened is
+			 * reaching an agent unscreened.
+			 */
+			type: 'injectionScreenUnavailable';
+			sessionId: string;
+			subscriptionName: string;
+			message: string;
+	  }
+	| {
 			type: 'queueOverflow';
 			/** Absent on older activity payloads, which described oldest-entry eviction. */
 			outcome?: 'incoming-rejected' | 'oldest-evicted';

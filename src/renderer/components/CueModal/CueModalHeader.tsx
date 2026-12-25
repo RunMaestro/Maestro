@@ -22,6 +22,7 @@ import type {
 	CuePendingEscalationSummary,
 	CueWaiverRecord,
 } from '../../../shared/cue/policy-contracts';
+import type { CueScreenStatus } from '../../../shared/cue/screen-status';
 import type { Theme } from '../../types';
 import { ToggleSwitchTrack } from '../ui/ToggleSwitch';
 import { EscCloseButton } from '../ui/EscCloseButton';
@@ -76,6 +77,7 @@ export interface CueModalHeaderProps {
 	safetyEscalations?: CuePendingEscalationSummary[];
 	safetyNowMs?: number;
 	susFactorFailOpen?: boolean;
+	screenStatus?: CueScreenStatus | null;
 	onOpenEscalations?: () => void;
 	/** Open safety items, shown as a count on the Safety tab. 0 or omitted hides it. */
 	safetyAttentionCount?: number;
@@ -97,6 +99,7 @@ function CueModalHeaderInner({
 	safetyEscalations,
 	safetyNowMs,
 	susFactorFailOpen,
+	screenStatus,
 	onOpenEscalations,
 	safetyAttentionCount = 0,
 	safetyAttentionCritical = false,
@@ -142,6 +145,7 @@ function CueModalHeaderInner({
 							escalations={safetyEscalations ?? []}
 							nowMs={safetyNowMs ?? Date.now()}
 							susFactorFailOpen={susFactorFailOpen}
+							screenStatus={screenStatus}
 							onOpenSafety={() => setActiveTab('safety')}
 							onOpenEscalations={onOpenEscalations ?? (() => setActiveTab('safety'))}
 						/>
@@ -177,6 +181,8 @@ function CueModalHeaderInner({
 
 			{/* Tab row */}
 			<div
+				role="tablist"
+				aria-label="Maestro Cue sections"
 				className="flex items-center gap-1 px-4 py-2 border-b"
 				style={{ borderColor: theme.colors.border }}
 			>
@@ -185,6 +191,8 @@ function CueModalHeaderInner({
 					return (
 						<button
 							key={id}
+							role="tab"
+							aria-selected={isActive}
 							onClick={() => setActiveTab(id)}
 							className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-sm transition-colors ${
 								isActive ? 'font-semibold' : ''

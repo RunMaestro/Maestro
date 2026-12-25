@@ -87,6 +87,8 @@ export function mirrorLogEntry(record: LogEntryRecord): LogEntry {
 	if (record.images?.length) entry.images = record.images;
 	if (record.delivered !== undefined) entry.delivered = record.delivered;
 	if (record.readOnly !== undefined) entry.readOnly = record.readOnly;
+	// A message the host's Auto Drive wrote wears the same header as a local one.
+	if (record.autoDrive === true) entry.autoDrive = true;
 	// Which computer sent it: everyone who shares the agent sees whose message it is.
 	const sentFrom = normalizeOriginHost(record.sentFrom);
 	if (sentFrom) entry.sentFrom = sentFrom;
@@ -257,6 +259,7 @@ export function mirrorQueuedItem(item: QueuedTurn): QueuedItem {
 		timestamp: item.queuedAt,
 		tabId: item.tabId,
 		...(item.paused ? { paused: true } : {}),
+		...(item.autoDrive ? { autoDrive: true } : {}),
 		...(item.turnSettings ? { turnSettings: item.turnSettings } : {}),
 		...(item.images?.length ? { images: [...item.images] } : {}),
 		...(item.originHost ? { originHost: item.originHost } : {}),

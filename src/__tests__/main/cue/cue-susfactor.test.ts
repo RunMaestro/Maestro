@@ -25,7 +25,6 @@ vi.mock('../../../main/cue/cue-db', () => ({
 import {
 	alignGitHubPayloadToSusFactorBudget,
 	chunkForScoring,
-	extractGitHubScorableText,
 	guardGitHubEvent,
 	guardGitHubEventDetailed,
 	MAX_SCORED_CHARS,
@@ -41,6 +40,7 @@ import {
 	CHUNK_SIZE,
 	CHUNK_OVERLAP,
 } from '../../../main/cue/cue-susfactor';
+import { extractGitHubScorableText } from '../../../shared/cue/outside-text';
 import { buildCueTemplateContext } from '../../../main/cue/cue-template-context-builder';
 
 const TOKEN_URL = 'https://0din.ai/api/v1/access_tokens';

@@ -102,14 +102,14 @@ export function getDelegationTotals(range: StatsTimeRange = 'all'): DelegationTo
  * Cue-heavy install. Group chat turns record no interval anywhere and are not
  * included.
  */
-export function getAgentActivityWeeks(
+export async function getAgentActivityWeeks(
 	weeks: number,
 	now: number = Date.now()
-): AgentActivityWeek[] {
+): Promise<AgentActivityWeek[]> {
 	const windowStart = addLocalIsoWeeks(startOfLocalIsoWeek(now), -(Math.max(1, weeks) - 1));
 	const intervals = [
 		...getStatsDB().getQueryBusyIntervals(windowStart),
-		...getCueRunIntervals(windowStart),
+		...(await getCueRunIntervals(windowStart, now)),
 	];
 	return summarizeAgentActivityWeeks(intervals, now, weeks);
 }
@@ -186,10 +186,10 @@ export async function getUsageDashboardCueStats(
 }
 
 // ============================================================================
-// Activity: Auto Run, wizard, resilience, shortcuts
+// Activity: Auto Run, wizard, resilience, Auto Drive, shortcuts
 // ============================================================================
 
-/** Daily counts and totals for the Auto Run, wizard, resilience and shortcut panels. */
+/** Daily counts and totals for the Auto Run, wizard, resilience, Auto Drive and shortcut panels. */
 export function getUsageActivityStats(
 	range: StatsTimeRange,
 	now: number = Date.now()
@@ -200,6 +200,7 @@ export function getUsageActivityStats(
 		autoRunSessions: db.getAutoRunSessions(range),
 		wizardRuns: db.getWizardRuns(range),
 		resilienceEvents: db.getResilienceEvents(range),
+		autoDriveEvents: db.getAutoDriveEvents(range),
 		shortcutUsageByDay: db.getShortcutUsageByDay(range),
 		shortcutTotal: db.getShortcutUsageTotal(range),
 		shortcutUsageByShortcut: db.getShortcutUsageByShortcut(range),

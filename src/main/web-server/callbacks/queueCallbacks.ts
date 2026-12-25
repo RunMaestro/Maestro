@@ -1,6 +1,7 @@
 import type { PianolaQueueControl } from '../../../shared/pianola/pianola-dispatch';
 import type { WebServer } from '../WebServer';
 import type { WebServerFactoryDependencies } from '../web-server-factory';
+import type { ConsultChain } from '../../../shared/consultBudget';
 import { createRendererBridge } from './remoteRequest';
 import {
 	parseQueueSteerResult,
@@ -70,13 +71,15 @@ export function registerQueueCallbacks(
 			images?: string[],
 			background?: boolean,
 			held?: boolean,
+			consultChain?: ConsultChain,
 			mentionRouting?: MentionRouting,
 			dispatchCallback?: boolean,
 			control?: PianolaQueueControl,
 			turnOverrides?: TurnOverrides,
 			agentText?: TurnAgentText,
 			entryId?: string,
-			originHost?: string
+			originHost?: string,
+			hostedTurn?: boolean
 		) =>
 			sessionBridge(sessionId).request<EnqueueCommandResult>(
 				'enqueueCommand',
@@ -113,16 +116,23 @@ export function registerQueueCallbacks(
 							images,
 							background,
 							held,
+							consultChain,
 							mentionRouting,
 							dispatchCallback,
 							// Positional: overrides follow `control`, agent-only text follows
-							// overrides, entry id follows agent-only text, and the sender's
-							// computer is last; a slot before a sent one is sent as undefined.
-							...(control || turnOverrides || agentText || entryId || originHost ? [control] : []),
-							...(turnOverrides || agentText || entryId || originHost ? [turnOverrides] : []),
-							...(agentText || entryId || originHost ? [agentText] : []),
-							...(entryId || originHost ? [entryId] : []),
-							...(originHost ? [originHost] : [])
+							// overrides, entry id follows agent-only text, then the sender's
+							// computer, and the hosted-turn mark is last; a slot before a sent
+							// one is sent as undefined.
+							...(control || turnOverrides || agentText || entryId || originHost || hostedTurn
+								? [control]
+								: []),
+							...(turnOverrides || agentText || entryId || originHost || hostedTurn
+								? [turnOverrides]
+								: []),
+							...(agentText || entryId || originHost || hostedTurn ? [agentText] : []),
+							...(entryId || originHost || hostedTurn ? [entryId] : []),
+							...(originHost || hostedTurn ? [originHost] : []),
+							...(hostedTurn ? [true] : [])
 						),
 				}
 			),

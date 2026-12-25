@@ -1,3 +1,4 @@
+import { parseAutoDriveSettings, type AutoDriveSettings } from './autoDrive';
 import { newEmptyTranscript } from './sessionTranscript';
 /**
  * The record a brand-new agent starts as: one idle AI tab and every empty
@@ -147,6 +148,7 @@ export interface DuplicateAgentSource {
 	isPianola?: boolean;
 	additionalDirectories?: AdditionalDirectory[];
 	nudgeMessage?: string;
+	autoDrive?: AutoDriveSettings;
 	newSessionMessage?: string;
 	customPath?: string;
 	customArgs?: string;
@@ -192,6 +194,7 @@ export interface DuplicateAgentInput {
 	groupId?: string;
 	additionalDirectories: AdditionalDirectory[];
 	nudgeMessage?: string;
+	autoDrive?: AutoDriveSettings;
 	newSessionMessage?: string;
 	customPath?: string;
 	customArgs?: string;
@@ -266,6 +269,7 @@ export function buildDuplicateAgentInput(
 		// Cloned, never aliased: the modal edits rows in place.
 		additionalDirectories: (source.additionalDirectories ?? []).map((d) => ({ ...d })),
 		nudgeMessage: trimmedOrUndefined(source.nudgeMessage),
+		autoDrive: parseAutoDriveSettings(source.autoDrive),
 		newSessionMessage: trimmedOrUndefined(source.newSessionMessage),
 		customPath: trimmedOrUndefined(source.customPath),
 		customArgs: trimmedOrUndefined(source.customArgs),

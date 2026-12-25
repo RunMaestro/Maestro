@@ -36,6 +36,10 @@ const ALLOWED = new Set(
 		// Plain Cmd+[ / ] (no Shift) between diff files; the Shift form is claimed
 		// through useBracketCycle like everywhere else.
 		'components/GitDiffViewer.tsx',
+		// Matches nothing: on Windows/Linux it REPLAYS Excalidraw's own
+		// Ctrl+Shift+[ / ] (send to back, bring to front) when the user presses
+		// Ctrl+Alt+[ / ], because the Shift form stays Maestro's tab cycling.
+		'components/SketchBook/sketchKeyboard.ts',
 	].map((p) => path.join(rendererDir, p))
 );
 

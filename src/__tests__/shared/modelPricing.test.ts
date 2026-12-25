@@ -320,6 +320,7 @@ describe('OpenAI (Codex) pricing', () => {
 			'gpt-6-astra',
 			'gpt-6.1-terra',
 			'gpt-6.2-sol',
+			'gpt-6.3-astra',
 			'gpt-daybreak-blue-latest',
 		]) {
 			expect(resolvePriceKey(slug)).toBe(slug);

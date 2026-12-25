@@ -148,6 +148,7 @@ function installConfig(): void {
 			timeout_on_fail: 'break',
 			max_concurrent: 1,
 			queue_size: 10,
+			susfactor_enabled: true,
 		},
 	};
 	configs.set('/p/a', config);

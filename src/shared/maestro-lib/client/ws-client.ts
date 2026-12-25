@@ -92,6 +92,15 @@ import {
 } from '../../projectTokenUsage';
 import { CREW_MIRROR_REQUEST_TYPE, CREW_MIRROR_RESULT_TYPE } from '../../crew/types';
 import {
+	POOL_CANCEL_REQUEST,
+	POOL_CANCEL_RESULT,
+	POOL_GENERATE_REQUEST,
+	POOL_GENERATE_RESULT,
+	POOL_OFFER_REQUEST,
+	POOL_OFFER_RESULT,
+	type PoolJob,
+} from '../../local-models/pool';
+import {
 	BridgeConnection,
 	CommandTimeoutError,
 	ConnectionClosedError,
@@ -301,6 +310,7 @@ export function parseQueuedTurns(raw: unknown): QueuedTurn[] {
 			...(typeof item.readOnly === 'boolean' ? { readOnly: item.readOnly } : {}),
 			...(item.readOnlyChoice === 'sender' ? { readOnlyChoice: 'sender' as const } : {}),
 			...(typeof item.saveToHistory === 'boolean' ? { saveToHistory: item.saveToHistory } : {}),
+			...(item.autoDrive === true ? { autoDrive: true as const } : {}),
 			...(originHost ? { originHost } : {}),
 		};
 	});
@@ -713,6 +723,20 @@ class WsMaestroClient implements MaestroClient {
 	readonly crewMirror = {
 		getSnapshot: (options?: { maxTasks?: number; includeRoster?: boolean; timeoutMs?: number }) =>
 			this.crewMirrorGetSnapshot(options),
+	};
+
+	readonly inference = {
+		offer: (options: { timeoutMs?: number } = {}) =>
+			this.send('inference.offer', { type: POOL_OFFER_REQUEST }, POOL_OFFER_RESULT, options),
+		generate: (job: PoolJob, options: { timeoutMs?: number } = {}) =>
+			this.send(
+				'inference.generate',
+				{ type: POOL_GENERATE_REQUEST, job },
+				POOL_GENERATE_RESULT,
+				options
+			),
+		cancel: (jobId: string) =>
+			this.send('inference.cancel', { type: POOL_CANCEL_REQUEST, jobId }, POOL_CANCEL_RESULT),
 	};
 
 	readonly settings = {
@@ -2440,6 +2464,22 @@ class WsMaestroClient implements MaestroClient {
 		if (originHost) message.originHost = originHost;
 		const turnOverrides = normalizeTurnOverrides(input.overrides);
 		if (turnOverrides) message.turnOverrides = turnOverrides;
+		if (turnOverrides?.autoDrive) {
+			// Unmarked, the message would read as the person's, and nothing would count how many Auto
+			// Drive sent in a row.
+			const capabilities = await this.hostCapabilities('turns.send');
+			if (!capabilities.ok) return capabilities;
+			if (!capabilities.value.includes('auto-drive-mark')) {
+				return this.fail(
+					'turns.send',
+					'unsupported',
+					'This host runs an older Maestro that cannot mark an Auto Drive message. Update Maestro there to use Auto Drive with its agents.'
+				);
+			}
+		}
+		// A message over the client protocol is a hosted agent's turn: a desktop host runs it with
+		// `MAESTRO_HOSTED_TURN`, as `maestro-cli host` runs every turn.
+		message.hostedTurn = true;
 		if (input.held === true) message.held = true;
 		if (input.agentContext || input.agentNotes) {
 			// A host too old to take the two fields would drop them, and the turn would answer
@@ -3073,6 +3113,7 @@ class WsMaestroClient implements MaestroClient {
 			prompt,
 			ignoreModelHints,
 			taskSelectionMode,
+			runOn,
 		} = checked.value;
 		return this.sendCheckedVoid(
 			method,
@@ -3092,6 +3133,7 @@ class WsMaestroClient implements MaestroClient {
 				// Under the names `maestro-cli auto-run` sends them and both hosts read them.
 				...(prompt ? { prompt } : {}),
 				...(ignoreModelHints ? { ignoreModelHints: true } : {}),
+				...(runOn ? { runOn } : {}),
 				...(taskSelectionMode ? { taskSelectionMode } : {}),
 				...autoResumeFields(checked.value),
 			},
@@ -3110,7 +3152,7 @@ class WsMaestroClient implements MaestroClient {
 		if (refused) return refused;
 		const checked = validateGoalRunLaunch(input);
 		if (!checked.ok) return this.fail(method, 'invalid', checked.reason);
-		const { goal, exitCriteria, maxIterations, persistHours, model, effort } = checked.value;
+		const { goal, exitCriteria, maxIterations, persistHours, model, effort, runOn } = checked.value;
 		return this.sendChecked(
 			method,
 			{
@@ -3122,6 +3164,7 @@ class WsMaestroClient implements MaestroClient {
 				...(typeof persistHours === 'number' ? { persistHours } : {}),
 				...(model ? { model } : {}),
 				...(effort ? { effort } : {}),
+				...(runOn ? { runOn } : {}),
 			},
 			'launch_goal_run_result',
 			(reply) => {
@@ -3379,6 +3422,7 @@ class WsMaestroClient implements MaestroClient {
 			method,
 			{
 				type: 'cross_agent_ask',
+				...(input.consultChain ? { consultChain: input.consultChain } : {}),
 				sessionId: input.targetAgentId,
 				question: input.question,
 				...(input.fromAgentId ? { fromSessionId: input.fromAgentId } : {}),

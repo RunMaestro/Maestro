@@ -1,5 +1,6 @@
-import type { TranslationReport } from '../../../shared/maestro-lib/translation/types';
+import type { TabConfigResult } from '../../../shared/desktopTabs';
 import { ipcRenderer } from 'electron';
+import type { GroupSeededCreateReport } from '../../../shared/groupAgentDefaults';
 import { errorText } from '../../../shared/serializeError';
 import { subscribeIpc } from '../ipc-helpers';
 
@@ -61,7 +62,7 @@ export function createSessionCrudRemoteApi() {
 		/** Send response for remote create session */
 		sendRemoteCreateSessionResponse: (
 			responseChannel: string,
-			result: { sessionId: string } | null
+			result: ({ sessionId: string } & Partial<GroupSeededCreateReport>) | null
 		): void => {
 			ipcRenderer.send(responseChannel, result);
 		},
@@ -122,7 +123,7 @@ export function createSessionCrudRemoteApi() {
 		/** Send response for remote update session config */
 		sendRemoteUpdateSessionConfigResponse: (
 			responseChannel: string,
-			result: TranslationReport
+			result: TabConfigResult
 		): void => {
 			ipcRenderer.send(responseChannel, result);
 		},

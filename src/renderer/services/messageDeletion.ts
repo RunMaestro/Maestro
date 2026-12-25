@@ -26,8 +26,13 @@ import {
 	updateSessionWith,
 	useSessionStore,
 } from '../stores/sessionStore';
-import type { AITab, Session } from '../types';
+import type { AITab, LogEntry, Session, ToolType } from '../types';
 import { logger } from '../utils/logger';
+import {
+	projectTabProvider,
+	resolveTabNativeProvider,
+	updateProviderSlot,
+} from '../utils/providerTabSessions';
 import { hostedTargetOf, isHostTab } from './hostedTurns';
 import { actOnMirroredAgentQuietly, callMirroredAgentAction } from './peerMirror';
 import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
@@ -53,52 +58,69 @@ function holdsGrokHistory(session: Session, tab: AITab): boolean {
 	);
 }
 
+/** What a provider session's edit did: why it was refused, or the provider whose session it emptied. */
+interface ProviderRemoval {
+	refused?: string;
+	emptied?: ToolType;
+}
+
 /**
  * Take the turn out of the tab's provider session on the machine the agent runs on (here, or its
- * SSH remote). Null when it left, or the provider says it never recorded it; else why not.
+ * SSH remote). A provider that never recorded the turn has nothing to refuse.
  */
 async function removeFromProviderSession(
 	session: Session,
 	tab: AITab,
-	messageId: string,
-	text: string
-): Promise<string | null> {
-	// `agentSessionId` always belongs to `session.toolType`; parked providers live in
-	// `providerSessions`.
-	const agentSessionId = tab.agentSessionId;
-	if (!agentSessionId) return null;
+	log: LogEntry,
+	options: DeleteTabMessageOptions
+): Promise<ProviderRemoval> {
+	const messageId = options.providerMessageId ?? log.id;
+	const text = log.text;
+	// The provider that ran this turn (a tab may have switched since), and its session for this
+	// tab. The message leaves the tab only once it has left the agent's context too, or the
+	// provider confirms it never recorded it (a turn that failed before the provider wrote
+	// anything).
+	const provider = log.turnProvider ?? resolveTabNativeProvider(tab, session);
+	const projected = projectTabProvider(session, tab, provider);
+	const agentSessionId = projected.tab?.agentSessionId;
+	if (!agentSessionId) return {};
 	try {
 		// A remote agent's transcript lives on its SSH remote, under the remote working directory
 		// rather than the local cwd. Passing the agent's id lets main resolve its own account dir.
-		const { projectPathForSessions, sshRemoteId } = resolveSessionProjectPath(session);
+		const { projectPathForSessions, sshRemoteId } = resolveSessionProjectPath(projected.agent);
 		const result = await window.maestro.agentSessions.deleteMessagePair(
-			session.toolType,
+			provider,
 			sshRemoteId ? (projectPathForSessions ?? session.cwd) : session.cwd,
 			agentSessionId,
 			messageId,
 			text,
 			sshRemoteId,
-			session.id
+			session.id,
+			...(options.newest ? [{ newest: true }] : [])
 		);
-		return result.success ? null : result.error || 'The provider refused deletion.';
+		if (!result.success) return { refused: result.error || 'The provider refused deletion.' };
+		return result.emptied ? { emptied: provider } : {};
 	} catch (error) {
 		logger.error('[deleteTabMessage] Provider deletion failed', undefined, error);
-		return error instanceof Error ? error.message : String(error);
+		return { refused: error instanceof Error ? error.message : String(error) };
 	}
 }
 
 /**
- * Drop `ids` from the tab and name them on it, and drop the message (`text`, when this machine
- * drew it) from up-arrow recall.
+ * Drop `ids` from the tab and name them on it, and drop the message from up-arrow recall
+ * (`recallText`; undefined keeps it, as when the message is resent or this machine never drew it).
+ * `emptied` names the provider whose session has no message left: the tab lets go of it, because a
+ * provider cannot resume a conversation with nothing in it.
  */
 function removeFromTab(
 	sessionId: string,
 	tabId: string,
 	ids: readonly string[],
-	text: string | undefined
+	recallText: string | undefined,
+	emptied?: ToolType
 ) {
 	const gone = new Set(ids);
-	const commandText = text?.trim();
+	const commandText = recallText?.trim();
 	// By id against the CURRENT tab: output may have streamed in while the delete was awaited, and
 	// a snapshot would drop it.
 	updateSessionWith(sessionId, (s) => ({
@@ -107,11 +129,23 @@ function removeFromTab(
 			? (s.aiCommandHistory || []).filter((cmd) => cmd !== commandText)
 			: s.aiCommandHistory,
 		aiTabs: mapSessionTab(s.aiTabs, tabId, (tab) => ({
-			...tab,
+			...(emptied ? updateProviderSlot(tab, s, emptied, { agentSessionId: null }) : tab),
 			logs: tab.logs.filter((entry) => !gone.has(entry.id)),
 			deletedEntryIds: withDeletedEntryIds(tab.deletedEntryIds, ids),
 		})),
 	}));
+}
+
+export interface DeleteTabMessageOptions {
+	/** The message's id in the provider's own session, when the caller knows it. */
+	providerMessageId?: string;
+	/**
+	 * The message is the newest one in the provider's session. That finds a message whose sent text
+	 * is more than the text on screen (agent context was wrapped around it).
+	 */
+	newest?: boolean;
+	/** Keep the text in up-arrow recall: the message is about to be sent again. */
+	keepRecall?: boolean;
 }
 
 /**
@@ -122,7 +156,8 @@ function removeFromTab(
 export async function deleteTabMessage(
 	sessionId: string,
 	tabId: string,
-	messageId: string
+	messageId: string,
+	options: DeleteTabMessageOptions = {}
 ): Promise<TabMessageDeleteOutcome> {
 	const session = selectSessionById(sessionId)(useSessionStore.getState());
 	if (!session)
@@ -225,13 +260,13 @@ export async function deleteTabMessage(
 		}
 		const hostIds = answer.result.kind === 'delete-message' ? answer.result.removedIds : [];
 		const removedIds = [...new Set([...hostIds, ...spanIds])];
-		removeFromTab(sessionId, tabId, removedIds, log?.text);
+		removeFromTab(sessionId, tabId, removedIds, options.keepRecall ? undefined : log?.text);
 		return { ok: true, removedIds };
 	}
 	if (!log)
 		return { ok: false, title: NOT_DELETED, color: 'red', message: `No message ${messageId}.` };
 
-	const refused = await removeFromProviderSession(session, tab, messageId, log.text);
+	const { refused, emptied } = await removeFromProviderSession(session, tab, log, options);
 	if (refused) {
 		return {
 			ok: false,
@@ -240,7 +275,7 @@ export async function deleteTabMessage(
 			message: `It remains in the agent's context. ${refused}`,
 		};
 	}
-	removeFromTab(sessionId, tabId, spanIds, log.text);
+	removeFromTab(sessionId, tabId, spanIds, options.keepRecall ? undefined : log.text, emptied);
 	// The tab record names the removed ids either way: a client that misses this drops them later.
 	announceTranscriptChanged({ sessionId, tabId });
 	return { ok: true, removedIds: spanIds };

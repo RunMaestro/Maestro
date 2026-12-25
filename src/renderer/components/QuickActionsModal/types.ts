@@ -20,6 +20,20 @@ export interface QuickAction {
 	label: string;
 	action: () => void | Promise<void>;
 	subtext?: string;
+	/**
+	 * Extra words this command should match, for when the label is not what a
+	 * user would type.
+	 *
+	 * Search is over the label, which is right for almost everything: the label
+	 * is the command's name. It breaks down when a feature's name and its verb
+	 * are different words - "Talk to Backend" is the clearest possible label for
+	 * starting a voice session, and it is invisible to someone typing "voice".
+	 *
+	 * Opt-in, so a command with no keywords matches exactly as it always did.
+	 * Keep them to words a user would actually type; this is a search hint, not a
+	 * place to stuff synonyms until everything matches everything.
+	 */
+	keywords?: string[];
 	shortcut?: Shortcut;
 	// Agents-mode only: marks an agent whose state is not 'idle' so we can
 	// bucket "active" agents at the top with a divider beneath them. Also true
@@ -85,7 +99,7 @@ export interface ActiveTabInfo {
 	 * noun the Command K palette uses: Context (ai) / Buffer (terminal) /
 	 * Content (browser) / none (file).
 	 */
-	activeTabType: 'ai' | 'file' | 'terminal' | 'browser' | null;
+	activeTabType: 'ai' | 'file' | 'terminal' | 'browser' | 'sketch' | null;
 }
 
 export interface QuickActionsModalProps {
@@ -102,6 +116,13 @@ export interface QuickActionsModalProps {
 	setGroups: React.Dispatch<React.SetStateAction<Group[]>>;
 	shortcuts: Record<ShortcutId, Shortcut>;
 	initialMode?: QuickActionMode;
+	/**
+	 * Render nothing and publish the main command list to
+	 * `paletteCommandRegistry`, so `maestro-cli nav run` and the voice Operator
+	 * run the palette's own commands without the palette on screen. A headless
+	 * instance never focuses, never registers a layer, and stays in main mode.
+	 */
+	headless?: boolean;
 	setQuickActionOpen: (open: boolean) => void;
 	setActiveSessionId: (id: string) => void;
 	setRenameInstanceModalOpen: (open: boolean) => void;

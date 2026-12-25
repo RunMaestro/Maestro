@@ -24,6 +24,7 @@
  */
 
 import { Check, Navigation } from 'lucide-react';
+import { BUBBLE_HEADER_HEIGHT, BubbleHeaderBar } from './ui/BubbleHeaderBar';
 import { Spinner } from './ui/Spinner';
 import type { Theme } from '../types';
 import type { SteerBubbleState } from '../../shared/chatSteering';
@@ -59,12 +60,10 @@ export function steerBubbleCopy(state: SteerBubbleState | undefined): SteerBubbl
 	return STEER_BUBBLE_COPY[state ?? 'unrecorded'];
 }
 
-/** Height of the header bar, in px. The connector's elbow lands on its middle. */
-const HEADER_HEIGHT = 28;
 /** The row's `py-2`: how far above the bubble the connector starts. */
 const ROW_PADDING = 8;
 /** From the top of the row to the header's middle, past the bubble's 1px border. */
-const ELBOW_HEIGHT = ROW_PADDING + 1 + HEADER_HEIGHT / 2;
+const ELBOW_HEIGHT = ROW_PADDING + 1 + BUBBLE_HEADER_HEIGHT / 2;
 
 export interface SteeredMessageHeaderProps {
 	state: SteerBubbleState | undefined;
@@ -91,25 +90,16 @@ export function SteeredMessageHeader({
 	const tint = state === 'queued' ? theme.colors.textDim : theme.colors.accent;
 
 	return (
-		<div
-			// Full-bleed bar: negative margins break out of the bubble's p-4 so the
-			// header sits flush against the (overflow-hidden, rounded) top edge.
-			className="-mx-4 -mt-4 mb-3 flex items-center gap-1.5 px-3 border-b select-none"
-			style={{
-				height: HEADER_HEIGHT,
-				backgroundColor: `color-mix(in srgb, ${tint} 14%, transparent)`,
-				borderColor: `color-mix(in srgb, ${tint} 30%, ${theme.colors.border})`,
-				color: tint,
-			}}
+		<BubbleHeaderBar
+			theme={theme}
+			// Same icon as the Steer button on a queued card.
+			icon={Navigation}
+			label={label}
 			title={title}
+			tint={tint}
 			data-testid="steered-message-header"
 			data-steer-state={state ?? 'unrecorded'}
 		>
-			{/* Same icon as the Steer button on a queued card. */}
-			<Navigation className="w-3 h-3 shrink-0" aria-hidden />
-			<span className="min-w-0 truncate text-2xs font-semibold uppercase tracking-wide">
-				{label}
-			</span>
 			{state === 'pending' && (
 				<Spinner size={11} color={tint} decorative testId="steered-message-spinner" />
 			)}
@@ -120,7 +110,7 @@ export function SteeredMessageHeader({
 					aria-hidden
 				/>
 			)}
-		</div>
+		</BubbleHeaderBar>
 	);
 }
 

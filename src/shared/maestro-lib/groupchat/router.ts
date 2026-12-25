@@ -60,7 +60,7 @@ import { resolveAgentBinary } from '../launch/agent-binary';
 import type { AgentConfig } from '../providers/definitions';
 import { calculateContextTokens } from '../parsers/usage-aggregator';
 import { logger, captureException } from '../host';
-import { appendToLog, readLog, saveImage } from './log';
+import { appendToLog, formatChatHistoryForPrompt, readLog, saveImage } from './log';
 import { createGroupChatWorkflows } from './workflow/controller';
 import type { WorkflowEditResult } from './workflow/actions';
 import type { GroupChatWorkflowRun } from '../../group-chat-workflow-types';
@@ -208,6 +208,24 @@ interface ModeratorRoutingRetry {
 	previousResponse: string;
 	participantNames: string[];
 	savedImageFilenames?: string[];
+}
+
+/**
+ * One line of the moderator's "Available Maestro Sessions" roster: the mention, the provider, and
+ * where the agent sits in the org structure (its group, and whether it leads it), so the moderator
+ * can pick the agent that owns the work rather than any agent with a matching name.
+ */
+export function formatAvailableSessionLine(
+	session: Pick<GroupChatSessionInfo, 'toolType' | 'groupName' | 'isGroupLead'>,
+	mentionName: string
+): string {
+	const details = [session.toolType];
+	if (session.groupName) {
+		details.push(
+			session.isGroupLead ? `lead of group "${session.groupName}"` : `group "${session.groupName}"`
+		);
+	}
+	return `- @${mentionName} (${details.join(', ')})`;
 }
 
 /**
@@ -1238,12 +1256,7 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 
 	/** Format the last 15 chat log entries for participant prompts. */
 	function formatParticipantHistoryContext(chatHistory: readonly GroupChatRoomMessage[]): string {
-		return chatHistory
-			.slice(-15)
-			.map(
-				(m) => `[${m.from}]: ${m.content.substring(0, 500)}${m.content.length > 500 ? '...' : ''}`
-			)
-			.join('\n');
+		return formatChatHistoryForPrompt(chatHistory, { last: 15, maxContentChars: 500 });
 	}
 
 	/** Substitute shared placeholders into a participant prompt template. */
@@ -1481,6 +1494,7 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 		const configOverrides = {
 			agentConfigValues,
 			sessionCustomModel: matchingSession?.customModel,
+			sessionCustomEffort: matchingSession?.customEffort,
 			sessionCustomArgs: matchingSession?.customArgs,
 			sessionCustomEnvVars: matchingSession?.customEnvVars,
 			sessionCyberAccessProgram: matchingSession?.cyberAccessProgram,
@@ -1511,6 +1525,7 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 				configResolution.effectiveCustomEnvVars ?? agents.providerEnvVars(participant.agentId),
 			agentConfigValues,
 			sshRemoteConfig: matchingSession?.sshRemoteConfig,
+			maestroAgentId: matchingSession?.id,
 			tokenMode: getClaudeTokenMode(matchingSession, {
 				sshEnabled: !!matchingSession?.sshRemoteConfig?.enabled,
 			}),
@@ -1683,25 +1698,28 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 				const sessions = agents.list();
 				const participantNames = new Set(participantNamesForMentions);
 				const linkedIds = new Set(chat.participants.map((p) => p.sourceSessionId));
+				// An agent in a hidden group is parked, not barred: it stays off the roster, and the
+				// user (or the moderator) can still add it by name.
 				const availableSessions = sessions.filter(
-					(s) => s.toolType !== 'terminal' && !participantNames.has(s.name) && !linkedIds.has(s.id)
+					(s) =>
+						s.toolType !== 'terminal' &&
+						!s.groupHidden &&
+						!participantNames.has(s.name) &&
+						!linkedIds.has(s.id)
 				);
 				if (availableSessions.length > 0) {
 					const availableSessionNamesForMentions = [
 						...participantNamesForMentions,
 						...availableSessions.map((s) => s.name),
 					];
-					availableSessionsContext = `\n\n## Available Maestro Sessions (can be added via @mention):\n${availableSessions.map((s) => `- @${getMentionNameForContext(s.name, availableSessionNamesForMentions)} (${s.toolType})`).join('\n')}`;
+					availableSessionsContext = `\n\n## Available Maestro Sessions (can be added via @mention):\n${availableSessions.map((s) => formatAvailableSessionLine(s, getMentionNameForContext(s.name, availableSessionNamesForMentions))).join('\n')}`;
 				}
 
 				const chatHistory = await readLog(chat.logPath);
 				const workflowRun = await workflows.get(groupChatId);
 				const historyContext =
 					workflows.projectHistory(workflowRun, chatHistory, 20) ??
-					chatHistory
-						.slice(-20)
-						.map((m) => `[${m.from}]: ${m.content}`)
-						.join('\n');
+					formatChatHistoryForPrompt(chatHistory, { last: 20 });
 
 				let imageContext = '';
 				if (savedImageFilenames && savedImageFilenames.length > 0) {
@@ -2874,10 +2892,7 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 		const workflowRun = await workflows.get(groupChatId);
 		const historyContext =
 			workflows.projectHistory(workflowRun, chatHistory, 30) ??
-			chatHistory
-				.slice(-30)
-				.map((m) => `[${m.from}]: ${m.content}`)
-				.join('\n');
+			formatChatHistoryForPrompt(chatHistory, { last: 30 });
 
 		const synthesisPrompt = `${renderModeratorBasePrompt()}
 

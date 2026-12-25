@@ -30,6 +30,7 @@ import type { HistoryEntry } from '../../../types';
 import { parseSynopsis } from '../../../synopsis';
 import { readHistory } from '../../store/read-history';
 import { sharedHistoryDir, sharedHistoryFilename } from '../../store/shared-history';
+import { AUTO_DRIVE_AGENT_NOTE } from '../../turns/prompt';
 import { runAgentTurn, type RunAgentTurnOptions } from '../../turns/run-agent-turn';
 import { discoverClaudeSkills } from '../../agents/claude-skills';
 import {
@@ -309,6 +310,49 @@ describe('runtime turns', () => {
 	});
 
 	describe('send', () => {
+		it('holds source-target turns when this host cannot prepare the endpoint', async () => {
+			const runtime = await start([
+				seedAgent({ runOn: { type: 'source', endpointId: 'local', model: 'qwen3' } }),
+			]);
+			const result = await runtime.turns.send('a1', 't1', { text: 'stay on the source' });
+			expect(errorOf(result).message).toContain('cannot prepare a Local Models source');
+			expect(argvFiles).toHaveLength(0);
+		});
+
+		it('never sends the Auto selection as a provider model when no router is installed', async () => {
+			const runtime = await start([seedAgent({ customModel: 'auto' })]);
+			const turn = watch(runtime);
+			value(await runtime.turns.send('a1', 't1', { text: 'use the default' }));
+			await turn.outcome();
+			const argv = JSON.parse(fs.readFileSync(argvFiles[0], 'utf8')) as string[];
+			expect(argv).not.toContain('auto');
+		});
+
+		it('launches a pinned tab provider and records its owner without changing the default', async () => {
+			const runtime = await start([
+				seedAgent({
+					toolType: 'opencode',
+					customModel: 'wrong-default',
+					aiTabs: [
+						{ id: 't1', tabProvider: 'claude-code', agentSessionId: null, name: null, logs: [] },
+					],
+					providerOverrides: { 'claude-code': { customModel: 'sonnet' } },
+				}),
+			]);
+			const turn = watch(runtime);
+			value(await runtime.turns.send('a1', 't1', { text: 'use the pinned harness' }));
+			await turn.outcome();
+			expect((await transcript(runtime)).find((entry) => entry.source === 'stdout')).toMatchObject({
+				turnProvider: 'claude-code',
+				turnModel: 'sonnet',
+			});
+			expect((await tabOf(runtime)).agentSessionId).toBe(CAPTURED_CLAUDE_CODE_SESSION_ID);
+			expect(sessions().sessions[0].toolType).toBe('opencode');
+			const argv = JSON.parse(fs.readFileSync(argvFiles[0], 'utf8')) as string[];
+			expect(argv).toContain('sonnet');
+			expect(argv).not.toContain('wrong-default');
+		});
+
 		it('runs a turn on an idle agent, streams it to the tab, and ends on the outcome', async () => {
 			const runtime = await start();
 			const turn = watch(runtime);
@@ -1298,6 +1342,27 @@ describe('runtime turns', () => {
 			expect(await historyWritten(runtime)).toHaveLength(1);
 		});
 
+		it("marks a message the sender's Auto Drive wrote, until a person edits it", async () => {
+			const runtime = await start([chipAgent({})]);
+			const turn = watch(runtime);
+			const overrides = { autoDrive: true as const };
+			value(await runtime.turns.send('a1', 't1', { text: 'Go ahead.', overrides }));
+			await turn.outcome();
+			const held = value(
+				await runtime.turns.send('a1', 't1', { text: 'Go on.', overrides, held: true })
+			);
+			if (held.status !== 'queued') throw new Error('expected queued');
+			expect(value(await runtime.turns.queue.list('a1'))[0]).toMatchObject({ autoDrive: true });
+			value(await runtime.turns.queue.edit('a1', held.itemId, { text: 'Wait.' }));
+			expect(value(await runtime.turns.queue.list('a1'))[0]).not.toHaveProperty('autoDrive');
+
+			const users = sessions().sessions[0].aiTabs[0].logs.filter(
+				(entry: { source: string }) => entry.source === 'user'
+			);
+			expect(users).toHaveLength(1);
+			expect(users[0]).toMatchObject({ text: 'Go ahead.', autoDrive: true });
+		});
+
 		it("lets a sender's read-only off stand in for the tab's chip, but not for read-only permissions", async () => {
 			const runtime = await start([chipAgent({ readOnlyMode: true })]);
 			const turn = watch(runtime);
@@ -1978,6 +2043,20 @@ describe('runtime turns', () => {
 				expect(JSON.stringify(entries)).not.toContain('REPLIES FROM BACKEND');
 			});
 
+			it('tells the agent that Auto Drive wrote the message, and records the message alone', async () => {
+				const runtime = await start();
+				const turn = watch(runtime);
+				value(
+					await runtime.turns.send('a1', 't1', {
+						text: 'Go ahead.',
+						overrides: { autoDrive: true },
+					})
+				);
+				await turn.outcome();
+				expect(sentPrompt(0)).toContain(`Go ahead.\n\n---\n\n${AUTO_DRIVE_AGENT_NOTE}`);
+				expect((await transcript(runtime))[0]).toMatchObject({ source: 'user', text: 'Go ahead.' });
+			});
+
 			it('keeps it on a message that waits, until the message runs', async () => {
 				const runtime = await start();
 				const turn = watch(runtime);
@@ -2219,6 +2298,22 @@ describe('runtime turns', () => {
 
 			value(await runtime.turns.interrupt('a1', 't1'));
 			await turn.outcome();
+		});
+
+		it("does not hand a Codex agent's transport to a tab pinned to another provider", async () => {
+			const runtime = await start([
+				seedAgent({
+					toolType: 'codex',
+					codexTransport: 'app-server',
+					aiTabs: [
+						{ id: 't1', tabProvider: 'claude-code', agentSessionId: null, name: null, logs: [] },
+					],
+				}),
+			]);
+			const turn = watch(runtime);
+			value(await runtime.turns.send('a1', 't1', { text: 'use the pinned harness' }));
+			await turn.outcome();
+			expect(turnOptions[0].codexTransport).toBeUndefined();
 		});
 
 		it('edits a waiting message in place, the way the queued card does', async () => {
@@ -2740,7 +2835,16 @@ describe('runtime turns', () => {
 
 	describe('swap and back', () => {
 		it('resumes each provider on the conversation it left, with every tab and transcript intact', async () => {
-			const runtime = await start();
+			// Existing native slots exercise parking, independently of context translation.
+			const runtime = await start([
+				seedAgent({
+					aiTabs: seedAgent().aiTabs.map((tab) => ({
+						...tab,
+						agentSessionId: CAPTURED_CLAUDE_CODE_SESSION_ID,
+						providerSessions: { opencode: { agentSessionId: CAPTURED_OPENCODE_SESSION_ID } },
+					})),
+				}),
+			]);
 			const turn = watch(runtime);
 
 			value(await runtime.turns.send('a1', 't1', { text: 'on claude' }));
@@ -2748,7 +2852,7 @@ describe('runtime turns', () => {
 			expect((await tabOf(runtime)).agentSessionId).toBe(CAPTURED_CLAUDE_CODE_SESSION_ID);
 
 			value(await runtime.agents.update('a1', { provider: 'opencode' }));
-			expect((await tabOf(runtime)).agentSessionId).toBeNull();
+			expect((await tabOf(runtime)).agentSessionId).toBe(CAPTURED_OPENCODE_SESSION_ID);
 
 			value(await runtime.turns.send('a1', 't1', { text: 'on opencode' }));
 			await turn.outcome(2);

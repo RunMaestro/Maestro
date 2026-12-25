@@ -5,7 +5,7 @@ import type { ToolType } from '../../shared/types';
 import { getAgentDefinition } from '../../shared/maestro-lib/providers/definitions';
 import { hostedAgentsEnabled, hostedPointer } from '../../shared/maestro-lib/agents/lift-pointer';
 import { buildShellCommand } from '../../shared/maestro-lib/launch/shell-escape';
-import { ExitCode } from '../exit-codes';
+import { ExitCode, exitWith } from '../exit-codes';
 import { formatError, formatInfo, formatRunEvent, type RunEvent } from '../output/formatter';
 import { emitError, type CompleteEvent } from '../output/jsonl';
 import { checkAgentBusy, waitForAgentAvailable } from './agent-busy';
@@ -20,14 +20,14 @@ export function failJsonl(
 	message: string,
 	code: string,
 	useJson?: boolean,
-	exitCode: number = ExitCode.GeneralError
+	exitCode: ExitCode = ExitCode.GeneralError
 ): never {
 	if (useJson) {
 		emitError(message, code);
 	} else {
 		console.error(formatError(message));
 	}
-	return process.exit(exitCode);
+	return exitWith(exitCode);
 }
 
 export interface RequireRunnableAgentOptions {
@@ -183,11 +183,11 @@ export async function streamHeadlessRun<T extends { type: string }>(
 				event.type === 'complete' &&
 				(event as unknown as CompleteEvent).stopped
 			) {
-				process.exitCode = 130;
+				process.exitCode = ExitCode.Interrupted;
 			}
 		}
 		if (exitOnAbort && interrupt.signal.aborted) {
-			process.exitCode = 130;
+			process.exitCode = ExitCode.Interrupted;
 		}
 	} finally {
 		interrupt.dispose();

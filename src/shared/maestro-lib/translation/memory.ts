@@ -1,5 +1,6 @@
 import { parseJsonWithBom } from '../../jsonUtils';
-import * as fs from 'node:fs/promises';
+import type { TranslationFs } from './fs-port';
+import { localTranslationFs } from './local-fs';
 import * as path from 'node:path';
 import { encodeClaudeProjectPath, expandTilde, realpathThroughAncestor } from '../../pathUtils';
 import { isPathAtOrUnderRoot } from '../../worktreePaths';
@@ -8,19 +9,23 @@ import { isPathAtOrUnderRoot } from '../../worktreePaths';
 export function resolveClaudeMemoryPath(
 	projectRoot: string,
 	accountRoot: string,
-	autoMemoryDirectory?: string
+	autoMemoryDirectory?: string,
+	remoteHome?: string
 ): string {
+	const paths = remoteHome ? path.posix : path;
 	return autoMemoryDirectory
-		? path.resolve(projectRoot, expandTilde(autoMemoryDirectory))
-		: path.join(accountRoot, 'projects', encodeClaudeProjectPath(projectRoot), 'memory');
+		? paths.resolve(projectRoot, expandTilde(autoMemoryDirectory, remoteHome))
+		: paths.join(accountRoot, 'projects', encodeClaudeProjectPath(projectRoot), 'memory');
 }
 
 export async function discoverClaudeMemoryPath(
 	projectRoot: string,
 	accountRoot: string,
-	memoryProjectRoot = projectRoot
+	memoryProjectRoot = projectRoot,
+	nativeFs: TranslationFs = localTranslationFs
 ): Promise<string> {
-	return (await discoverClaudeMemoryRoot(projectRoot, accountRoot, memoryProjectRoot)).path;
+	return (await discoverClaudeMemoryRoot(projectRoot, accountRoot, memoryProjectRoot, nativeFs))
+		.path;
 }
 
 /** A project-level `autoMemoryDirectory` that was not honored (see `discoverClaudeMemoryRoot()`). */
@@ -55,8 +60,20 @@ function toComparableRootPath(p: string): string {
 function checkProjectMemoryDirectory(
 	projectRoot: string,
 	accountRoot: string,
-	directory: string
+	directory: string,
+	remoteHome?: string
 ): { allowed: boolean; resolvedPath: string; approvedPath?: string } {
+	if (remoteHome) {
+		// The folders are on an SSH remote, where this machine cannot follow a symlink: the check is
+		// lexical, in POSIX paths, against the same two roots.
+		const remoteResolved = path.posix.resolve(projectRoot, expandTilde(directory, remoteHome));
+		const allowed = [projectRoot, accountRoot].some((root) =>
+			isPathAtOrUnderRoot(remoteResolved, path.posix.resolve(root))
+		);
+		return allowed
+			? { allowed, resolvedPath: remoteResolved, approvedPath: remoteResolved }
+			: { allowed, resolvedPath: remoteResolved };
+	}
 	const resolved = realpathThroughAncestor(path.resolve(projectRoot, expandTilde(directory)));
 	const comparableResolved = toComparableRootPath(resolved);
 	for (const root of [projectRoot, accountRoot]) {
@@ -90,25 +107,28 @@ function checkProjectMemoryDirectory(
 export async function discoverClaudeMemoryRoot(
 	projectRoot: string,
 	accountRoot: string,
-	memoryProjectRoot = projectRoot
+	memoryProjectRoot = projectRoot,
+	nativeFs: TranslationFs = localTranslationFs,
+	remoteHome?: string
 ): Promise<{
 	path: string;
 	source: 'default' | 'account' | 'project';
 	ignored: IgnoredMemoryDirectory[];
 }> {
+	const paths = remoteHome ? path.posix : path;
 	let directory: string | undefined;
 	let approvedProjectResolvedPath: string | undefined;
 	let source: 'default' | 'account' | 'project' = 'default';
 	const ignored: IgnoredMemoryDirectory[] = [];
-	const accountSettings = path.join(accountRoot, 'settings.json');
+	const accountSettings = paths.join(accountRoot, 'settings.json');
 	for (const settingsPath of [
 		accountSettings,
-		path.join(projectRoot, '.claude', 'settings.json'),
-		path.join(projectRoot, '.claude', 'settings.local.json'),
+		paths.join(projectRoot, '.claude', 'settings.json'),
+		paths.join(projectRoot, '.claude', 'settings.local.json'),
 	]) {
 		try {
 			const settings = parseJsonWithBom<Record<string, unknown>>(
-				await fs.readFile(settingsPath, 'utf8')
+				(await nativeFs.readFile(settingsPath)).toString('utf8')
 			);
 			if (typeof settings.autoMemoryDirectory === 'string' && settings.autoMemoryDirectory.trim()) {
 				const fromAccount = settingsPath === accountSettings;
@@ -116,7 +136,8 @@ export async function discoverClaudeMemoryRoot(
 					const check = checkProjectMemoryDirectory(
 						projectRoot,
 						accountRoot,
-						settings.autoMemoryDirectory
+						settings.autoMemoryDirectory,
+						remoteHome
 					);
 					if (!check.allowed) {
 						ignored.push({
@@ -144,7 +165,8 @@ export async function discoverClaudeMemoryRoot(
 				: resolveClaudeMemoryPath(
 						directory ? projectRoot : memoryProjectRoot,
 						accountRoot,
-						directory
+						directory,
+						remoteHome
 					),
 		source,
 		ignored,
@@ -203,10 +225,11 @@ export function analyzeMemoryLinks(contents: Map<string, string>): {
 /** Keep a worktree's native session cwd separate from Claude's repository memory identity. */
 export async function resolveMemoryRepositoryRoot(
 	projectRoot: string,
-	readCommonDirectory: (cwd: string) => Promise<string | undefined>
+	readCommonDirectory: (cwd: string) => Promise<string | undefined>,
+	paths: path.PlatformPath = path
 ): Promise<string> {
 	const common = await readCommonDirectory(projectRoot);
 	if (!common) return projectRoot;
-	const resolved = path.resolve(projectRoot, common.trim());
-	return path.basename(resolved) === '.git' ? path.dirname(resolved) : projectRoot;
+	const resolved = paths.resolve(projectRoot, common.trim());
+	return paths.basename(resolved) === '.git' ? paths.dirname(resolved) : projectRoot;
 }

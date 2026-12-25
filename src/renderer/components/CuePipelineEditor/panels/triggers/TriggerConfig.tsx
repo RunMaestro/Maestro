@@ -3,7 +3,9 @@
  *
  * Declarative `TriggerFieldSchema[]` handles standard text/number/select/note
  * fields across event types; specialized widgets handle schedules, GitHub
- * triggers, plugins, and webhooks.
+ * triggers, plugins, and webhooks. The Gate follows on every event type that
+ * can fire by itself, and the prompt-injection screen on the event types that
+ * carry untrusted text.
  */
 
 import {
@@ -25,9 +27,18 @@ import type {
 import { CUE_COLOR } from '../../../../../shared/cue-pipeline-types';
 import { DEFAULT_PRESENCE_AWAY_MINUTES } from '../../../../../shared/cue/contracts';
 import { normalizeWebhookPath } from '../../../../../shared/cue';
+import { DEFAULT_CUE_GATE_ON_UNAVAILABLE } from '../../../../../shared/cue/gate';
+import {
+	readCueInjectionScreenSetting,
+	writeCueInjectionScreenFields,
+	type CueInjectionScreenSetting,
+} from '../../../../../shared/cue/injection-screen';
+import { cueEventCarriesUntrustedText } from '../../../../../shared/templateVariables';
 import { CueStatusBanner, WeekdayPicker } from '../../../CueModal/shared';
 import { getInputStyle, getLabelStyle } from './triggerConfigStyles';
 import { CueSelect } from '../CueSelect';
+import { CueGateField, type CueGateFieldValue } from '../CueGateField';
+import { CueInjectionScreenField } from '../CueInjectionScreenField';
 import { hasWebhookTriggerConfig } from '../../utils/webhookTriggerConfig';
 import { useDebouncedNodeField } from '../useDebouncedNodeField';
 import {
@@ -223,6 +234,82 @@ export function TriggerConfig({ node, theme, sessions, onUpdateNode }: TriggerCo
 		commitConfig(next);
 	}, [localConfig, commitConfig]);
 
+	/**
+	 * Store the gate on the trigger config. A blank condition is no gate, so
+	 * both keys leave the config rather than being stored empty, and the
+	 * default policy is not stored at all: `triggerGroupKey` compares the keys
+	 * as written, so a spelled-out default would stop this trigger grouping
+	 * with a sibling that left it out.
+	 */
+	const updateGate = useCallback(
+		(next: CueGateFieldValue) => {
+			const updated = { ...localConfig };
+			if (next.condition.length === 0) {
+				delete updated.gate;
+				delete updated.gate_on_unavailable;
+			} else {
+				updated.gate = next.condition;
+				if (next.onUnavailable === DEFAULT_CUE_GATE_ON_UNAVAILABLE) {
+					delete updated.gate_on_unavailable;
+				} else {
+					updated.gate_on_unavailable = next.onUnavailable;
+				}
+			}
+			commitConfig(updated);
+		},
+		[localConfig, commitConfig]
+	);
+
+	/**
+	 * Store the screen on the trigger config, in the same shape every other
+	 * writer uses (`writeCueInjectionScreenFields`): the automatic mode and the
+	 * default threshold are no keys at all, for the reason given on `updateGate`.
+	 */
+	const updateInjectionScreen = useCallback(
+		(next: CueInjectionScreenSetting) => {
+			const updated = { ...localConfig };
+			writeCueInjectionScreenFields(updated as Record<string, unknown>, next);
+			commitConfig(updated);
+		},
+		[localConfig, commitConfig]
+	);
+
+	// Rendered under the event-specific fields of every trigger that can fire
+	// by itself (`wrapGated`, and the GitHub triggers' common fields).
+	// `cli.trigger` is left out: it only ever fires from a manual run, and a
+	// manual run is never gated, so a gate there could not apply. The
+	// injection screen joins it only where the event carries text someone else
+	// wrote; elsewhere there is nothing for it to score.
+	const gateField = (
+		<div
+			style={{
+				borderTop: `1px solid ${theme.colors.border}`,
+				paddingTop: 8,
+				marginTop: 4,
+				display: 'flex',
+				flexDirection: 'column',
+				gap: 12,
+			}}
+		>
+			<CueGateField
+				theme={theme}
+				value={{
+					condition: localConfig.gate ?? '',
+					onUnavailable: localConfig.gate_on_unavailable ?? DEFAULT_CUE_GATE_ON_UNAVAILABLE,
+				}}
+				onChange={updateGate}
+			/>
+			{cueEventCarriesUntrustedText(data.eventType) && (
+				<CueInjectionScreenField
+					theme={theme}
+					eventType={data.eventType}
+					value={readCueInjectionScreenSetting(localConfig)}
+					onChange={updateInjectionScreen}
+				/>
+			)}
+		</div>
+	);
+
 	const renderSchemaFields = (fields: TriggerFieldSchema[]) =>
 		fields.map((field, idx) => {
 			if (field.kind === 'text') {
@@ -318,6 +405,7 @@ export function TriggerConfig({ node, theme, sessions, onUpdateNode }: TriggerCo
 				},
 			])}
 			{extraAfterPoll}
+			{gateField}
 			<label
 				style={{
 					...themedLabelStyle,
@@ -388,12 +476,21 @@ export function TriggerConfig({ node, theme, sessions, onUpdateNode }: TriggerCo
 		</div>
 	);
 
+	/** `wrap` for an event type that can fire by itself: the Gate follows its fields. */
+	const wrapGated = (body: ReactNode) =>
+		wrap(
+			<>
+				{body}
+				{gateField}
+			</>
+		);
+
 	switch (data.eventType) {
 		case 'time.heartbeat': {
 			const intervalVal = localConfig.interval_minutes;
 			const isFastHeartbeat = typeof intervalVal === 'number' && intervalVal > 0 && intervalVal < 5;
 			const runsPerDay = isFastHeartbeat ? Math.round(1440 / intervalVal) : 0;
-			return wrap(
+			return wrapGated(
 				<>
 					{renderSchemaFields([
 						{
@@ -439,7 +536,7 @@ export function TriggerConfig({ node, theme, sessions, onUpdateNode }: TriggerCo
 			);
 		}
 		case 'time.scheduled':
-			return wrap(
+			return wrapGated(
 				<>
 					<label style={themedLabelStyle}>
 						Times (HH:MM, comma-separated)
@@ -473,7 +570,7 @@ export function TriggerConfig({ node, theme, sessions, onUpdateNode }: TriggerCo
 		case 'file.changed': {
 			const trimmedWatch = (localConfig.watch ?? '').trim();
 			const isBroadGlob = BROAD_WATCH_GLOBS.has(trimmedWatch);
-			return wrap(
+			return wrapGated(
 				<>
 					{renderSchemaFields([
 						{ kind: 'text', key: 'watch', label: 'Watch pattern', placeholder: '**/*.ts' },
@@ -511,7 +608,7 @@ export function TriggerConfig({ node, theme, sessions, onUpdateNode }: TriggerCo
 			);
 		}
 		case 'agent.completed':
-			return wrap(
+			return wrapGated(
 				renderSchemaFields([
 					{
 						kind: 'note',
@@ -625,7 +722,7 @@ export function TriggerConfig({ node, theme, sessions, onUpdateNode }: TriggerCo
 			);
 		}
 		case 'task.pending':
-			return wrap(
+			return wrapGated(
 				renderSchemaFields([
 					{ kind: 'text', key: 'watch', label: 'Scan pattern', placeholder: '**/*.md' },
 				])
@@ -665,7 +762,7 @@ export function TriggerConfig({ node, theme, sessions, onUpdateNode }: TriggerCo
 			);
 		}
 		case 'app.startup':
-			return wrap(
+			return wrapGated(
 				renderSchemaFields([
 					{
 						kind: 'note',
@@ -758,7 +855,7 @@ export function TriggerConfig({ node, theme, sessions, onUpdateNode }: TriggerCo
 			const resolvedPath = normalizeWebhookPath(
 				localConfig.webhook_path || data.customLabel || data.label || ''
 			);
-			return wrap(
+			return wrapGated(
 				<>
 					{renderSchemaFields([
 						{

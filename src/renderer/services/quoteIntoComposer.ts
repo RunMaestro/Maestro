@@ -9,7 +9,8 @@
  * goes to the same tab the same way, as a chip staged on it rather than text.
  */
 
-import { appendBlockToDraft, appendQuoteToDraft } from '../utils/quoteSelection';
+import { appendBlockToDraft, appendQuoteToDraft, appendTextToDraft } from '../utils/quoteSelection';
+import { clearLiveDraft, setLiveDraft } from '../utils/liveDraftStore';
 import { useComposerInputStore } from '../stores/composerInputStore';
 import {
 	getSessionById,
@@ -23,6 +24,7 @@ import { notifyToast } from '../stores/notificationStore';
 import { collectLeafTabRefs, findLeafByTabRef, focusPaneInSession } from '../utils/panelLayout';
 import { jumpToAgent } from './agentNavigation';
 import { visibleAiTabs } from '../utils/unifiedTabOrderUtils';
+import { getDraftText } from '../utils/tabHelpers';
 import type { AITab, Session, StagedDesignPick } from '../types';
 
 /**
@@ -143,8 +145,12 @@ function revealComposerTab(sessionId: string, tabId: string, inGroup: boolean): 
 
 /** How {@link insertIntoAgentComposer} adds its text and where it leaves the user. */
 export interface ComposerInsertOptions {
-	/** `quote` prefixes every line with `> `; `block` appends the text as-is. */
-	format: 'quote' | 'block';
+	/**
+	 * `quote` prefixes every line with `> `; `block` appends the text as-is on
+	 * its own lines; `text` continues the draft's last line, spaced as typed;
+	 * `exact` appends the text exactly as given, spacing and line breaks included.
+	 */
+	format: 'quote' | 'block' | 'text' | 'exact';
 	/** Images (data URLs) to stage on the same tab, deduped against what is staged. */
 	images?: string[];
 	/** False leaves the visible tab alone (CLI `--background`). Default true. */
@@ -177,30 +183,20 @@ export function insertIntoAgentComposer(
 	if (!target) return null;
 	const { tab, inGroup } = target;
 	const tabId = tab.id;
-	const append = options.format === 'quote' ? appendQuoteToDraft : appendBlockToDraft;
+	const append =
+		options.format === 'quote'
+			? appendQuoteToDraft
+			: options.format === 'text'
+				? appendTextToDraft
+				: options.format === 'exact'
+					? (draft: string, added: string) => draft + added
+					: appendBlockToDraft;
 	const reveal = options.reveal !== false;
 
-	const composer = useComposerInputStore.getState();
-	// Unowned live text belongs to the tab on screen, so a tab named by the caller
-	// takes it only when it IS that tab.
-	const ownsUnownedSlot =
-		!options.tabId || getSessionById(sessionId)?.activeTabId === options.tabId;
-	if (liveSlotHoldsTab(sessionId, tabId) && (composer.aiValueTabId === tabId || ownsUnownedSlot)) {
-		// The live slot holds this tab's draft (or unowned text it will adopt):
-		// append to what is on screen, which may be newer than tab.inputValue.
-		// A quote is prose for the agent, never a shell command line.
-		if (composer.aiCommandMode !== 'off') composer.setAiCommandMode('off');
-		composer.setAiValue((prev) => append(prev, text));
-		composer.adoptAiDraft(tabId);
-	} else {
-		// The live slot belongs to another tab; its text is flushed to that tab
-		// on its own timer. Build from this tab's saved draft and, when this
-		// agent is on screen, load the result into the composer stamped with
-		// this tab as owner.
-		const next = append(tab.inputValue ?? '', text);
-		updateAiTab(sessionId, tabId, { inputValue: next, commandMode: 'off' });
-		if (isActiveAgent(sessionId) && reveal) composer.loadAiDraft(tabId, next, 'off');
-	}
+	rewriteComposerDraft(sessionId, tab, (draft) => append(draft, text), {
+		reveal,
+		named: Boolean(options.tabId),
+	});
 
 	const images = options.images?.filter(Boolean) ?? [];
 	if (images.length > 0) {
@@ -213,6 +209,76 @@ export function insertIntoAgentComposer(
 
 	if (reveal) revealComposerTab(sessionId, tabId, inGroup);
 	return tabId;
+}
+
+/**
+ * Take `text` off the end of the draft {@link insertIntoAgentComposer} writes
+ * to, only when the draft still ends with exactly it, and land the user in
+ * that composer. The undo of an `exact` insert: what voice dictation's
+ * "scratch that" asks for.
+ *
+ * @returns the AI tab id it was taken from; `false` when the draft does not
+ *          end with `text` (nothing is written); null when the agent has no
+ *          AI tab.
+ */
+export function eraseFromAgentComposer(sessionId: string, text: string): string | false | null {
+	const target = resolveComposerTargetTab(sessionId);
+	if (!target) return null;
+	const { tab, inGroup } = target;
+	const erased = rewriteComposerDraft(
+		sessionId,
+		tab,
+		(draft) => (text && draft.endsWith(text) ? draft.slice(0, draft.length - text.length) : null),
+		{ reveal: true }
+	);
+	if (!erased) return false;
+	revealComposerTab(sessionId, tab.id, inGroup);
+	return tab.id;
+}
+
+/**
+ * Rewrite `tab`'s draft with `edit`, wherever its newest text lives, and leave
+ * it in prose mode (typed or quoted text is never a shell command line).
+ *
+ * @param edit The new draft from the current one, or null to write nothing.
+ * @param options.reveal False leaves a background agent's draft off the composer.
+ * @param options.named The caller named `tab` outright. Unowned live text belongs
+ *        to the tab on screen, so a named tab takes it only when it IS that tab.
+ * @returns false when `edit` declined.
+ */
+function rewriteComposerDraft(
+	sessionId: string,
+	tab: AITab,
+	edit: (draft: string) => string | null,
+	{ reveal, named = false }: { reveal: boolean; named?: boolean }
+): boolean {
+	const tabId = tab.id;
+	const composer = useComposerInputStore.getState();
+	const ownsUnownedSlot = !named || getSessionById(sessionId)?.activeTabId === tabId;
+	if (liveSlotHoldsTab(sessionId, tabId) && (composer.aiValueTabId === tabId || ownsUnownedSlot)) {
+		// The live slot holds this tab's draft (or unowned text it will adopt):
+		// edit what is on screen, which may be newer than tab.inputValue.
+		const next = edit(composer.aiValue);
+		if (next === null) return false;
+		if (composer.aiCommandMode !== 'off') composer.setAiCommandMode('off');
+		composer.setAiValue(next);
+		composer.adoptAiDraft(tabId);
+		// The live draft is what a send reads (`getDraftText`), so it is written
+		// in the same step rather than left to the composer's own subscription.
+		setLiveDraft(tabId, next);
+		return true;
+	}
+	// The live slot belongs to another tab; its text is flushed to that tab on
+	// its own timer. Build from this tab's newest text (a live-draft entry not
+	// yet flushed, else the saved draft) and, when this agent is on screen, load
+	// the result into the composer stamped with this tab as owner.
+	const next = edit(getDraftText(tab));
+	if (next === null) return false;
+	// The entry would now shadow the saved draft written here.
+	clearLiveDraft(tabId);
+	updateAiTab(sessionId, tabId, { inputValue: next, commandMode: 'off' });
+	if (isActiveAgent(sessionId) && reveal) composer.loadAiDraft(tabId, next, 'off');
+	return true;
 }
 
 /** Where {@link stageDesignPickOnAgent} leaves the user. */

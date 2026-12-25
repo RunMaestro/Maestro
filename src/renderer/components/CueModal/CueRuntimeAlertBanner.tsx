@@ -340,8 +340,7 @@ function CueRuntimeAlertBannerInner({
 								SusFactor Fail-Open Active:
 							</span>
 							<span style={{ color: theme.colors.textMain }}>
-								External triggers proceed unscreened when the prompt-injection detector gives no
-								verdict.
+								An external event runs without a SusFactor verdict when SusFactor cannot answer.
 							</span>
 						</div>
 						{onSwitchFailClosed && (

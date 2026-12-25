@@ -20,6 +20,7 @@ import type {
 	AutoRunSession,
 	AutoRunTask,
 	SessionLifecycleEvent,
+	AutoDriveEvent,
 	ResilienceEvent,
 	WizardRun,
 	StatsTimeRange,
@@ -32,6 +33,7 @@ import type { DelegationDay, DelegationTotals } from '../../../shared/delegation
 import type { AgentTypeTokenTotals } from '../../../shared/leaderboardActivity';
 import type { TokenUsageQuery } from '../../../shared/tokenUsage';
 import { getTokenUsageAggregate } from '../../stats/token-usage/token-usage-accessor';
+import { readModelUsage } from '../../local-models/model-usage';
 import {
 	STATS_INDEXING_CHANNEL,
 	getStatsIndexingState,
@@ -253,6 +255,14 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 	});
 
 	registerStatsWrite({
+		channel: 'stats:record-auto-drive',
+		op: 'recordAutoDrive',
+		table: 'auto_drive',
+		disabledLabel: 'Auto Drive event',
+		run: (db, event: AutoDriveEvent) => db.recordAutoDriveEvent(event),
+	});
+
+	registerStatsWrite({
 		channel: 'stats:record-wizard-run',
 		op: 'recordWizardRun',
 		table: 'wizard_runs',
@@ -301,6 +311,11 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 	);
 	registerStatsRead('stats:get-aggregation', 'getAggregation', (range: StatsTimeRange) =>
 		getStatsDB().getAggregatedStats(range)
+	);
+	// What every model other than a provider's own did in a range: the Models
+	// tab's one read, and the same record `maestro-cli stats models` prints.
+	registerStatsRead('stats:get-model-usage', 'getModelUsage', (range?: StatsTimeRange) =>
+		readModelUsage(range)
 	);
 	// Lifetime token totals per provider, over every recorded turn. The same
 	// rows the leaderboard submits; the share card's Total Tokens reads them.
@@ -353,6 +368,9 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 	);
 	registerStatsRead('stats:get-resilience', 'getResilience', (range: StatsTimeRange) =>
 		getStatsDB().getResilienceEvents(range)
+	);
+	registerStatsRead('stats:get-auto-drive', 'getAutoDrive', (range: StatsTimeRange) =>
+		getStatsDB().getAutoDriveEvents(range)
 	);
 	registerStatsRead('stats:get-wizard-runs', 'getWizardRuns', (range: StatsTimeRange) =>
 		getStatsDB().getWizardRuns(range)

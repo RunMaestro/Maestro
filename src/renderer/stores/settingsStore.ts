@@ -42,6 +42,36 @@ import type {
 } from '../types';
 import { FIXED_SHORTCUTS } from '../constants/shortcuts';
 import {
+	DEFAULT_DOWNLOAD_BASE,
+	resolveDownloadBase,
+} from '../../shared/local-models/download-base';
+import {
+	parseLocalModelEndpoints,
+	type LocalModelEndpoint,
+} from '../../shared/local-models/endpoints';
+import {
+	parseLocalModelAssignments,
+	type LocalModelAssignments,
+} from '../../shared/local-models/tasks';
+import {
+	DEFAULT_MODEL_MAP,
+	parseModelMap,
+	readModelMap,
+	type ModelMap,
+} from '../../shared/local-models/model-map';
+import {
+	asRefusalContextMode,
+	DEFAULT_REFUSAL_CONTEXT_MODE,
+	type RefusalContextMode,
+} from '../../shared/refusalSideStep';
+import { parseHarnessTierDefaults, type HarnessTierDefaults } from '../../shared/modelTiers';
+import { asTokenProxyMode, type TokenProxyMode } from '../../shared/local-models/token-proxy';
+import {
+	DEFAULT_MAX_CONSULTATIONS_PER_TURN,
+	MAX_CONSULTATIONS_PER_TURN_SETTING,
+	normalizeMaxConsultationsPerTurn,
+} from '../../shared/consultBudget';
+import {
 	QUICK_CHAT_SETTINGS_KEY,
 	resolveQuickChatSettings,
 	type QuickChatSettings,
@@ -51,6 +81,11 @@ import {
 	resolveThroughputGaugeSettings,
 	type ThroughputGaugeSettings,
 } from '../../shared/throughputGauge';
+import {
+	SKETCH_BOOK_SETTINGS_KEY,
+	normalizeSketchBookSettings,
+	type SketchBookSettings,
+} from '../../shared/sketch/cloud-consent';
 import {
 	OMP_WORKBENCH_SETTINGS_KEY,
 	resolveOmpWorkbenchSettings,
@@ -98,6 +133,11 @@ import type { AnnotatorState, AnnotatorActions } from './settingsAnnotatorSlice'
 import { createAnnotatorSlice, hydrateAnnotatorSettings } from './settingsAnnotatorSlice';
 import type { WakatimeState, WakatimeActions } from './settingsWakatimeSlice';
 import { createWakatimeSlice, hydrateWakatimeSettings } from './settingsWakatimeSlice';
+import type { DelegationGraphState, DelegationGraphActions } from './settingsDelegationGraphSlice';
+import {
+	createDelegationGraphSlice,
+	hydrateDelegationGraphSettings,
+} from './settingsDelegationGraphSlice';
 import type { FileExplorerState, FileExplorerActions } from './settingsFileExplorerSlice';
 import { createFileExplorerSlice, hydrateFileExplorerSettings } from './settingsFileExplorerSlice';
 import type { NotificationsState, NotificationsActions } from './settingsNotificationsSlice';
@@ -139,6 +179,7 @@ import {
 	AUTO_UPDATE_DEFAULT_MAX_WAIT_HOURS,
 	normalizeAutoUpdateMaxWaitHours,
 } from '../../shared/autoUpdatePolicy';
+import { commandLevelsOf, withBuiltInCommandLevels } from '../../shared/customCommandLevels';
 
 import { getPrompt, hasPrompt, setPrompt } from '../services/promptCache';
 import {
@@ -218,13 +259,13 @@ export async function loadSettingsStorePrompts(
 
 	// Finalize after migration so DEFAULT_AI_COMMANDS reflects the final prompt value
 	DEFAULT_AI_COMMANDS = [
-		{
+		withBuiltInCommandLevels({
 			id: 'commit',
 			command: '/commit',
 			description: 'Commit outstanding changes and push up',
 			prompt: commitPrompt,
 			isBuiltIn: true,
-		},
+		}),
 	];
 }
 
@@ -340,13 +381,13 @@ const DEFAULT_DIRECTOR_NOTES_SETTINGS: DirectorNotesSettings = {
 
 // Uses `let` so the binding updates after loadSettingsStorePrompts() populates the cache
 let DEFAULT_AI_COMMANDS: CustomAICommand[] = [
-	{
+	withBuiltInCommandLevels({
 		id: 'commit',
 		command: '/commit',
 		description: 'Commit outstanding changes and push up',
 		prompt: getCommitCommandPrompt(),
 		isBuiltIn: true,
-	},
+	}),
 ];
 
 // ============================================================================
@@ -446,6 +487,50 @@ const corePersistedSettings = createPersistedSettings({
 	shellEnvVars: persistedSetting<Record<string, string>>({}),
 	/** Variables switched off in the editor: kept for later, never spawned with. */
 	shellEnvVarsDisabled: persistedSetting<Record<string, string>>({}),
+	/**
+	 * Local Models endpoints the user runs (Ollama, LM Studio, OpenAI-compatible).
+	 * API keys are referenced by env-var name and resolved from `shellEnvVars`
+	 * at call time; see shared/local-models/endpoints.ts.
+	 */
+	localModelEndpoints: persistedSetting<LocalModelEndpoint[]>([], {
+		hydrate: parseLocalModelEndpoints,
+	}),
+	/**
+	 * Which source each Local Models task runs on. Sparse: a task with no entry
+	 * uses its registry default; read through `resolveLocalModelAssignment()`.
+	 * See shared/local-models/tasks.ts.
+	 */
+	localModelAssignments: persistedSetting<LocalModelAssignments>(
+		{},
+		{ hydrate: parseLocalModelAssignments }
+	),
+	/**
+	 * Where each harness launches a model tier for an agent that does not set
+	 * the tier itself. Sparse: an absent tier uses the built-in table. Read
+	 * through `resolveTierTarget()`; see shared/modelTiers.ts. Stored in the one
+	 * form every reader parses, so a harness left with no tier set is dropped
+	 * and the record stays sparse.
+	 */
+	harnessTierDefaults: persistedSetting<HarnessTierDefaults>(
+		{},
+		{ sanitize: parseHarnessTierDefaults, hydrate: parseHarnessTierDefaults }
+	),
+	/**
+	 * Where model files are downloaded from: Hugging Face, or a mirror of it for
+	 * networks that block it. Always a valid base (the default when unset); see
+	 * shared/local-models/download-base.ts.
+	 */
+	localModelsDownloadBase: persistedSetting(DEFAULT_DOWNLOAD_BASE, {
+		sanitize: resolveDownloadBase,
+		hydrate: resolveDownloadBase,
+	}),
+	/**
+	 * Include Cue runs in the semantic index. Off by default: Cue runs are most
+	 * of History by volume and mostly repeat. Read by the main-process indexer.
+	 */
+	semanticIndexCue: persistedSetting(false, { hydrate: (raw) => raw === true }),
+	/** Hold background local model work on battery. On unless the user turned it off. */
+	localModelsHoldOnBattery: persistedSetting(true, { hydrate: (raw) => raw !== false }),
 	ghPath: '',
 	/** Playback speed for audio/video in the file preview. Sticky across files. */
 	mediaPlaybackRate: persistedSetting(1, {
@@ -459,6 +544,16 @@ const corePersistedSettings = createPersistedSettings({
 	forcedParallelAlways: false,
 	sendButtonMenu: true,
 	crossAgentMentionsWritable: false,
+	/**
+	 * Peer consults and delegations one user message may spend, whole chain. See
+	 * shared/consultBudget.ts. 0 is a real value (peer consults off), so it is
+	 * normalized rather than `|| default`.
+	 */
+	maxConsultationsPerTurn: persistedSetting(DEFAULT_MAX_CONSULTATIONS_PER_TURN, {
+		key: MAX_CONSULTATIONS_PER_TURN_SETTING,
+		sanitize: normalizeMaxConsultationsPerTurn,
+		hydrate: normalizeMaxConsultationsPerTurn,
+	}),
 	crossAgentHandoffsWritable: true,
 	relayArchiveHours: persistedSetting(24, {
 		sanitize: (value) => (Number.isFinite(value) ? Math.max(0, Math.min(8760, value)) : 24),
@@ -611,8 +706,16 @@ const corePersistedSettings = createPersistedSettings({
 	applauseOnLevelUp: false,
 	suppressWindowsWarning: false,
 	userMessageAlignment: persistedSetting<'left' | 'right'>('right'),
-	utilityAgentId: persistedSetting<string | null>(null),
-	utilityModelId: persistedSetting<string | null>(null),
+	/** Ask the Refusal model when a chat model refuses (`shared/refusalSideStep.ts`). */
+	refusalSideStepEnabled: false,
+	/** How much of the conversation goes with it (`shared/refusalSideStep.ts`). */
+	refusalSideStepContext: persistedSetting<RefusalContextMode>(DEFAULT_REFUSAL_CONTEXT_MODE, {
+		sanitize: asRefusalContextMode,
+	}),
+	/** Model Map: the Agent and Housekeeping models System Two tasks point at, and the Refusal model. */
+	modelMap: persistedSetting<ModelMap>(DEFAULT_MODEL_MAP, {
+		sanitize: (value) => parseModelMap(value) ?? DEFAULT_MODEL_MAP,
+	}),
 	primaryAgentId: persistedSetting<string | null>(null),
 	encoreFeatures: persistedSetting<EncoreFeatureFlags>(DEFAULT_ENCORE_FEATURES, {
 		hydrate: resolveEncoreFeatures,
@@ -696,6 +799,7 @@ export interface SettingsStoreState
 	extends
 		AnnotatorState,
 		WakatimeState,
+		DelegationGraphState,
 		FileExplorerState,
 		NotificationsState,
 		LeftPanelDisplayState,
@@ -704,6 +808,8 @@ export interface SettingsStoreState
 		ThemeState,
 		PersistedState<typeof corePersistedSettings.specs> {
 	settingsLoaded: boolean;
+	/** Copied to new eligible agents unless their creation supplies explicit routing. */
+	defaultTokenProxyMode: TokenProxyMode;
 	mediaModelDirectory: string;
 	/** True when main found an installation id already on disk. Read-only from renderer. */
 	hasPriorInstallation: boolean;
@@ -721,6 +827,7 @@ export interface SettingsStoreState
 	preventSleepEnabled: boolean;
 	preventDisplaySleepEnabled: boolean;
 	throughputGaugeSettings: ThroughputGaugeSettings;
+	sketchBookSettings: SketchBookSettings;
 	ompWorkbenchSettings: OmpWorkbenchSettings;
 	filePreviewToolbarVisibility: FilePreviewToolbarVisibility;
 	pianolaAutoWatchNewAgents: boolean;
@@ -731,6 +838,7 @@ export interface SettingsStoreActions
 	extends
 		AnnotatorActions,
 		WakatimeActions,
+		DelegationGraphActions,
 		FileExplorerActions,
 		NotificationsActions,
 		LeftPanelDisplayActions,
@@ -738,6 +846,7 @@ export interface SettingsStoreActions
 		ShortcutsActions,
 		ThemeActions,
 		PersistedActions<typeof corePersistedSettings.specs> {
+	setDefaultTokenProxyMode: (value: TokenProxyMode) => Promise<void>;
 	setMediaModelDirectory: (value: string) => Promise<boolean>;
 	setModalSize: (key: ModalResizeKey, value: ModalSize) => void;
 	/** Forget ONE modal's remembered size, so it reopens at its declared default. */
@@ -751,6 +860,8 @@ export interface SettingsStoreActions
 	setPersistentWebLink: (value: boolean) => Promise<void>;
 	/** Resolves once the write lands on disk (`false` when it failed), for `maestro-cli throughput-gauge set`. */
 	setThroughputGaugeSettings: (value: ThroughputGaugeSettings) => Promise<boolean>;
+	/** Sketch Book settings; main follows a consent change (revoke) through the store's change event. */
+	setSketchBookSettings: (value: SketchBookSettings) => void;
 	setOmpWorkbenchSettings: (value: OmpWorkbenchSettings) => Promise<boolean>;
 	setFilePreviewToolbarButtonVisibility: (button: FilePreviewToolbarButton, value: boolean) => void;
 	setPianolaAutoFixEnabled: (value: boolean) => Promise<void>;
@@ -828,6 +939,11 @@ export type SettingsStore = SettingsStoreState & SettingsStoreActions;
 export const selectGroupsPlusEnabled = (state: SettingsStore) =>
 	state.encoreFeatures.groupsPlus === true;
 
+/** Shared renderer selector for every A Cappella surface (HUD, dev harness,
+ * Voice Setup). One owner so the voice gate cannot drift between them. */
+export const selectACappellaEnabled = (state: SettingsStore) =>
+	state.encoreFeatures.aCappella === true;
+
 /**
  * The one gate for every Studio surface that CSS alone cannot express (the
  * empty-session greeting, pill labels, the narrow-window panel rule). The
@@ -879,6 +995,7 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		...corePersistedSettings.buildSlice(set),
 		...createAnnotatorSlice(set, get, api),
 		...createWakatimeSlice(set, get, api),
+		...createDelegationGraphSlice(set, get, api),
 		...createFileExplorerSlice(set, get, api),
 		...createNotificationsSlice(set, get, api),
 		...createLeftPanelDisplaySlice(set, get, api),
@@ -891,6 +1008,7 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		// ============================================================================
 
 		settingsLoaded: false,
+		defaultTokenProxyMode: 'off',
 		mediaModelDirectory: '',
 		hasPriorInstallation: false,
 		modalSizes: {},
@@ -906,6 +1024,7 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		preventSleepEnabled: false,
 		preventDisplaySleepEnabled: false,
 		throughputGaugeSettings: resolveThroughputGaugeSettings(undefined),
+		sketchBookSettings: {},
 		ompWorkbenchSettings: resolveOmpWorkbenchSettings(undefined),
 		filePreviewToolbarVisibility: { ...DEFAULT_FILE_PREVIEW_TOOLBAR_VISIBILITY },
 		pianolaAutoWatchNewAgents: false,
@@ -914,6 +1033,12 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		// ============================================================================
 		// Custom Setters
 		// ============================================================================
+
+		setDefaultTokenProxyMode: async (value) => {
+			const mode = asTokenProxyMode(value) ?? 'off';
+			await window.maestro.settings.set('defaultTokenProxyMode', mode);
+			set({ defaultTokenProxyMode: mode });
+		},
 
 		setMediaModelDirectory: async (value) => {
 			if (!(await window.maestro.settings.set('mediaModelDirectory', value))) return false;
@@ -1079,6 +1204,11 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		setThroughputGaugeSettings: (value) => {
 			set({ throughputGaugeSettings: value });
 			return window.maestro.settings.set(THROUGHPUT_GAUGE_SETTINGS_KEY, value);
+		},
+
+		setSketchBookSettings: (value) => {
+			set({ sketchBookSettings: value });
+			window.maestro.settings.set(SKETCH_BOOK_SETTINGS_KEY, value);
 		},
 
 		setOmpWorkbenchSettings: (value) => {
@@ -1617,10 +1747,16 @@ export async function loadAllSettings(): Promise<void> {
 		hydrateShortcutsSettings(allSettings, patch);
 		hydrateBrowserTabsSettings(allSettings, patch);
 		hydrateWakatimeSettings(allSettings, patch);
+		hydrateDelegationGraphSettings(allSettings, patch);
 		hydrateLeftPanelDisplaySettings(allSettings, patch);
 		hydrateAnnotatorSettings(allSettings, patch);
 
 		// --- Custom / non-standard fields ---
+
+		patch.defaultTokenProxyMode = asTokenProxyMode(allSettings['defaultTokenProxyMode']) ?? 'off';
+
+		// Reads the old Utility source into the Housekeeping slot until a map is saved.
+		patch.modelMap = readModelMap((key) => allSettings[key]);
 
 		patch.mediaModelDirectory =
 			typeof allSettings['mediaModelDirectory'] === 'string'
@@ -1684,10 +1820,18 @@ export async function loadAllSettings(): Promise<void> {
 				if (cmd.command === '/synopsis' || cmd.id === 'synopsis') {
 					return;
 				}
-				// For built-in commands, merge to allow user edits but preserve isBuiltIn flag
+				// A hand-edited tier or effort that is not a level is dropped, so the
+				// command runs on the agent's own value rather than a misspelled one.
+				const { tier: _tier, effort: _effort, ...fields } = cmd;
+				cmd = { ...fields, ...commandLevelsOf(cmd) };
+				// For built-in commands, merge to allow user edits but preserve isBuiltIn flag.
+				// An axis the saved entry never set takes the built-in level.
 				if (commandsById.has(cmd.id)) {
 					const existing = commandsById.get(cmd.id)!;
-					commandsById.set(cmd.id, { ...cmd, isBuiltIn: existing.isBuiltIn });
+					commandsById.set(
+						cmd.id,
+						withBuiltInCommandLevels({ ...cmd, isBuiltIn: existing.isBuiltIn })
+					);
 				} else {
 					commandsById.set(cmd.id, cmd);
 				}
@@ -1857,6 +2001,11 @@ export async function loadAllSettings(): Promise<void> {
 			patch.throughputGaugeSettings = resolveThroughputGaugeSettings(
 				allSettings[THROUGHPUT_GAUGE_SETTINGS_KEY]
 			);
+		}
+
+		// Sketch Book settings (the cloud screening consent; malformed entries read as no consent)
+		if (allSettings[SKETCH_BOOK_SETTINGS_KEY] !== undefined) {
+			patch.sketchBookSettings = normalizeSketchBookSettings(allSettings[SKETCH_BOOK_SETTINGS_KEY]);
 		}
 
 		// OMP Workbench settings

@@ -63,6 +63,7 @@ import {
 	GroupsView,
 	AutoRunView,
 	DashboardTabPanel,
+	ModelsView,
 	OverviewView,
 	ProviderUsageView,
 	ShortcutsView,
@@ -287,6 +288,7 @@ export function UsageDashboardModal({
 								  viewMode === 'agent-overview' ||
 								  viewMode === 'shortcuts' ||
 								  viewMode === 'tokens' ||
+								  viewMode === 'models' ||
 								  viewMode === 'provider-usage'
 								? 'overview'
 								: viewMode
@@ -329,6 +331,20 @@ export function UsageDashboardModal({
 		if (viewMode === 'tokens') {
 			return (
 				<TokensView
+					key={viewMode}
+					timeRange={timeRange}
+					theme={theme}
+					colorBlindMode={colorBlindMode}
+				/>
+			);
+		}
+
+		// Model usage has its own record too (local model runs, System One, the
+		// token proxy), and a housekeeping task on a local model leaves no query
+		// event. Must stay above the `totalQueries === 0` empty-state gate below.
+		if (viewMode === 'models') {
+			return (
+				<ModelsView
 					key={viewMode}
 					timeRange={timeRange}
 					theme={theme}

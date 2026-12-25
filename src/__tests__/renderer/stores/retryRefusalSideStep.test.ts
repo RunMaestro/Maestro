@@ -1,0 +1,467 @@
+/**
+ * Automatic refusal side-stepping - the full recovery, against the real stores.
+ *
+ * The claim under test is the one a user cares about: a message the model refused
+ * leaves the conversation with its refusal, is asked again on the Refusal model,
+ * and the tab is still on its own model afterwards. When it cannot land, the
+ * refusal and the error that came with it stand as they would have.
+ *
+ * It drives the same call order the app does: the refusal listener schedules, the
+ * exit listener starts the work (`noteFailedTurnExited`), and the resend's own
+ * exit settles it (`clearRetryIfSettled`). Only the provider transcript edit is
+ * faked, at the IPC seam.
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+	cancelTurnRepair,
+	clearRetryIfSettled,
+	getRetryEntry,
+	hasPendingRetry,
+	noteDispatch,
+	noteFailedTurnExited,
+	noteRefusedTurnError,
+	registerAgentErrorSurfacer,
+	scheduleRefusalSideStep,
+	useRetryStore,
+} from '../../../renderer/stores/retryStore';
+import { useAgentStore, type ProcessQueuedItemDeps } from '../../../renderer/stores/agentStore';
+import { decideRefusalSideStep } from '../../../renderer/services/refusalSideStep';
+import { useNotificationStore } from '../../../renderer/stores/notificationStore';
+import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { DEFAULT_MODEL_MAP } from '../../../shared/local-models/model-map';
+import type { ModelRefusal } from '../../../shared/modelRefusal';
+import type { DeleteMessagePairResult } from '../../../main/agents/session-storage';
+import { createMockSession } from '../../helpers/mockSession';
+import { createMockAITab } from '../../helpers/mockTab';
+import { logger } from '../../../renderer/utils/logger';
+import { REFUSAL_LOG_CONTEXT } from '../../../shared/modelRefusal';
+import { __resetRefusalModelWindows } from '../../../renderer/services/refusalModelWindow';
+import type { AgentError, LogEntry, QueuedItem, Session } from '../../../renderer/types';
+
+const NOW = 1_700_000_000_000;
+const SESSION = 's-refusal';
+const TAB = 'tab-1';
+const PROVIDER_SESSION = 'claude-session-1';
+const REFUSAL: ModelRefusal = {
+	model: 'claude-opus-5-5',
+	category: 'cyber',
+	explanation: 'Flagged.',
+	userMessageId: 'provider-uuid',
+};
+const REFUSAL_ERROR = {
+	type: 'agent_crashed',
+	message: 'API Error: refused',
+	recoverable: true,
+	timestamp: NOW,
+	agentId: 'claude-code',
+} as AgentError;
+
+const deps = {} as unknown as ProcessQueuedItemDeps;
+
+const log = (id: string, source: LogEntry['source'], text: string, extra = {}): LogEntry => ({
+	id,
+	source,
+	text,
+	timestamp: NOW,
+	...extra,
+});
+
+function queuedItem(overrides: Partial<QueuedItem> = {}): QueuedItem {
+	return {
+		id: 'turn-1',
+		timestamp: NOW,
+		tabId: TAB,
+		type: 'message',
+		text: 'explain',
+		...overrides,
+	};
+}
+
+function session(): Session {
+	return useSessionStore.getState().sessions.find((s) => s.id === SESSION)!;
+}
+
+function tab() {
+	return session().aiTabs.find((t) => t.id === TAB)!;
+}
+
+function toasts() {
+	return useNotificationStore.getState().toasts.map((toast) => toast.message);
+}
+
+const deleteMessagePair = () => vi.mocked(window.maestro.agentSessions.deleteMessagePair);
+
+/** Lets the caller decide when the provider transcript edit answers. */
+function deferredDelete() {
+	let finish!: (result: DeleteMessagePairResult) => void;
+	deleteMessagePair().mockImplementation(
+		() =>
+			new Promise((resolve) => {
+				finish = resolve;
+			})
+	);
+	return (result: DeleteMessagePairResult) => finish(result);
+}
+
+let dispatched: QueuedItem[];
+let info: ReturnType<typeof vi.spyOn<typeof logger, 'info'>>;
+let warn: ReturnType<typeof vi.spyOn<typeof logger, 'warn'>>;
+
+/** The reason the System Log gives for leaving a refusal as written. */
+function leftStandingReasons(): unknown[] {
+	return info.mock.calls
+		.filter(
+			([message, context]) =>
+				message === 'Refusal left as written' && context === REFUSAL_LOG_CONTEXT
+		)
+		.map(([, , data]) => (data as { reason: string }).reason);
+}
+let surfaced: ReturnType<typeof vi.fn<(processSessionId: string, error: AgentError) => void>>;
+
+beforeEach(() => {
+	vi.useFakeTimers();
+	vi.setSystemTime(NOW);
+	useRetryStore.setState({ retries: {}, outages: {} });
+	useNotificationStore.setState({ toasts: [] });
+	useSettingsStore.setState({
+		refusalSideStepEnabled: true,
+		modelMap: {
+			...DEFAULT_MODEL_MAP,
+			refusal: { type: 'provider', agentId: 'claude-code', modelId: 'sonnet' },
+		},
+	});
+	useSessionStore.setState({
+		sessions: [
+			createMockSession({
+				id: SESSION,
+				toolType: 'claude-code',
+				aiTabs: [
+					createMockAITab({
+						id: TAB,
+						agentSessionId: PROVIDER_SESSION,
+						turnModel: 'opus',
+						logs: [
+							log('m0', 'user', 'hello'),
+							log('r0', 'ai', 'hi', { turnEnded: true }),
+							log('m1', 'user', 'explain', { queuedItemId: 'turn-1' }),
+							log('r1', 'stderr', 'Refused.'),
+						],
+					}),
+				],
+				activeTabId: TAB,
+				aiCommandHistory: ['hello', 'explain'],
+			}),
+		],
+	} as never);
+	deleteMessagePair().mockReset();
+	deleteMessagePair().mockResolvedValue({ success: true, linesRemoved: 2 });
+	dispatched = [];
+	useAgentStore.setState({
+		processQueuedItem: vi.fn(async (sessionId: string, item: QueuedItem) => {
+			dispatched.push(item);
+			noteDispatch(sessionId, item, deps);
+			return true;
+		}),
+	} as never);
+	surfaced = vi.fn<(processSessionId: string, error: AgentError) => void>();
+	registerAgentErrorSurfacer(surfaced);
+	info = vi.spyOn(logger, 'info');
+	warn = vi.spyOn(logger, 'warn');
+});
+
+afterEach(() => {
+	registerAgentErrorSurfacer(null);
+	info.mockRestore();
+	warn.mockRestore();
+	vi.clearAllTimers();
+	vi.useRealTimers();
+});
+
+/** The user's turn goes out and ends refused. */
+function refuse(item = queuedItem(), refusal = REFUSAL): boolean {
+	noteDispatch(SESSION, item, deps);
+	return scheduleRefusalSideStep(SESSION, TAB, refusal);
+}
+
+describe('automatic refusal side-stepping', () => {
+	it('deletes the exchange, asks the Refusal model, and leaves the tab on its own model', async () => {
+		expect(refuse()).toBe(true);
+		// The refused process still holds the provider session, so nothing moves yet.
+		expect(deleteMessagePair()).not.toHaveBeenCalled();
+		expect(session().executionQueue.map((item) => item.id)).toEqual(['turn-1']);
+
+		noteFailedTurnExited(SESSION, TAB);
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(deleteMessagePair()).toHaveBeenCalledTimes(1);
+		const [provider, , providerSession, messageId, text, , owner, options] =
+			deleteMessagePair().mock.calls[0];
+		expect([provider, providerSession, messageId, text, owner]).toEqual([
+			'claude-code',
+			PROVIDER_SESSION,
+			'provider-uuid',
+			'explain',
+			SESSION,
+		]);
+		expect(options).toEqual({ newest: true });
+
+		expect(dispatched).toHaveLength(1);
+		expect(dispatched[0]).toMatchObject({
+			id: 'turn-1',
+			text: 'explain',
+			refusalReask: true,
+			turnSettings: { provider: 'claude-code', model: 'sonnet' },
+		});
+		expect(session().executionQueue).toEqual([]);
+
+		// The refusal is gone; the message is back once, with the marker under it.
+		const logs = tab().logs;
+		expect(logs.map((entry) => entry.source)).toEqual(['user', 'ai', 'user', 'system']);
+		expect(logs[2]).toMatchObject({ text: 'explain', queuedItemId: 'turn-1' });
+		expect(logs[2].id).not.toBe('m1');
+		expect(logs[3].refusalSideStep).toMatchObject({ category: 'cyber', explanation: 'Flagged.' });
+		expect(tab().deletedEntryIds).toEqual(['m1', 'r1']);
+		// The message is on its way again, so up-arrow still recalls it.
+		expect(session().aiCommandHistory).toEqual(['hello', 'explain']);
+
+		// "Switch back" is nothing to do: the tab never left its model or its session.
+		expect(tab().agentSessionId).toBe(PROVIDER_SESSION);
+		expect(tab().customModel).toBeUndefined();
+		expect(useRetryStore.getState().outages).toEqual({});
+
+		clearRetryIfSettled(SESSION, TAB);
+		expect(hasPendingRetry(SESSION, TAB)).toBe(false);
+		expect(surfaced).not.toHaveBeenCalled();
+
+		// Every step is in the System Logs under one context.
+		const steps = info.mock.calls
+			.filter(([, context]) => context === REFUSAL_LOG_CONTEXT)
+			.map(([message]) => message);
+		expect(steps).toEqual([
+			'Asking with the whole conversation',
+			'Side-stepping a refusal once the turn ends',
+			'Refused exchange removed; asking the Refusal model',
+		]);
+	});
+
+	it('starts a fresh provider session when the refused message was the only one', async () => {
+		deleteMessagePair().mockResolvedValue({ success: true, linesRemoved: 2, emptied: true });
+		refuse();
+		noteFailedTurnExited(SESSION, TAB);
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(tab().agentSessionId).toBeNull();
+		expect(dispatched).toHaveLength(1);
+	});
+
+	it('asks once: a second refusal is left standing', () => {
+		expect(refuse(queuedItem({ refusalReask: true }))).toBe(false);
+		expect(hasPendingRetry(SESSION, TAB)).toBe(false);
+		expect(toasts()).toEqual([]);
+		expect(leftStandingReasons()).toEqual(['The Refusal model refused the message too']);
+	});
+
+	it('does nothing while the switch is off', () => {
+		useSettingsStore.setState({ refusalSideStepEnabled: false });
+		expect(refuse()).toBe(false);
+		expect(tab().logs).toHaveLength(4);
+		expect(toasts()).toEqual([]);
+		// Silent in the tab, but the System Logs say why.
+		expect(leftStandingReasons()).toEqual(['Side-step refusals is off']);
+	});
+
+	it('leaves the refusal, and says why, when no Refusal model is set', () => {
+		useSettingsStore.setState({ modelMap: DEFAULT_MODEL_MAP });
+		expect(refuse()).toBe(false);
+		expect(tab().logs).toHaveLength(4);
+		expect(toasts()).toEqual([expect.stringMatching(/No Refusal model is set/)]);
+		expect(warn).toHaveBeenCalledWith(
+			'Refusal could not be side-stepped',
+			REFUSAL_LOG_CONTEXT,
+			expect.objectContaining({ reason: expect.stringMatching(/No Refusal model is set/) })
+		);
+	});
+
+	it("never deletes a consulted agent's reply along with the refusal", () => {
+		useSessionStore.setState({
+			sessions: [
+				{
+					...session(),
+					aiTabs: [
+						{
+							...tab(),
+							logs: [
+								...tab().logs,
+								log('consult', 'ai', 'From the peer', { metadata: { crossAgent: {} } }),
+							],
+						},
+					],
+				},
+			],
+		} as never);
+		expect(refuse()).toBe(false);
+		expect(deleteMessagePair()).not.toHaveBeenCalled();
+		expect(toasts()).toEqual([expect.stringMatching(/Other messages arrived during the turn/)]);
+	});
+
+	it('masks the error of the refused turn, and hands it back when the delete fails', async () => {
+		deleteMessagePair().mockResolvedValue({ success: false, error: 'disk full' });
+		refuse();
+		expect(noteRefusedTurnError(SESSION, TAB, REFUSAL_ERROR)).toBe(true);
+		expect(surfaced).not.toHaveBeenCalled();
+		// The hand-back must not be masked a second time, or the error would vanish.
+		surfaced.mockImplementation(() => {
+			expect(noteRefusedTurnError(SESSION, TAB, REFUSAL_ERROR)).toBe(false);
+		});
+
+		noteFailedTurnExited(SESSION, TAB);
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(surfaced).toHaveBeenCalledTimes(1);
+		expect(surfaced.mock.calls[0].slice(0, 2)).toEqual([`${SESSION}-ai-${TAB}`, REFUSAL_ERROR]);
+		expect(dispatched).toEqual([]);
+		expect(
+			tab()
+				.logs.slice(0, 4)
+				.map((entry) => entry.id)
+		).toEqual(['m0', 'r0', 'm1', 'r1']);
+		expect(tab().state).toBe('idle');
+		expect(session().executionQueue).toEqual([]);
+		expect(hasPendingRetry(SESSION, TAB)).toBe(false);
+		expect(toasts()).toEqual([expect.stringMatching(/disk full/)]);
+	});
+
+	it('masks no error on a tab with no side-step under way', () => {
+		noteDispatch(SESSION, queuedItem(), deps);
+		expect(noteRefusedTurnError(SESSION, TAB, REFUSAL_ERROR)).toBe(false);
+	});
+
+	it('puts the message back and sends nothing when Stop lands during the delete', async () => {
+		const finish = deferredDelete();
+		refuse();
+		noteFailedTurnExited(SESSION, TAB);
+		expect(tab().state).toBe('busy');
+
+		expect(cancelTurnRepair(SESSION, TAB)).toBe(1);
+		finish({ success: true, linesRemoved: 2 });
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(dispatched).toEqual([]);
+		expect(session().executionQueue).toEqual([]);
+		expect(getRetryEntry(SESSION, TAB)).toBeUndefined();
+		const last = tab().logs.at(-1)!;
+		expect(last).toMatchObject({ source: 'user', text: 'explain' });
+		expect(last.queuedItemId).toBeUndefined();
+		expect(tab().logs.some((entry) => entry.refusalSideStep)).toBe(false);
+	});
+});
+
+describe('the Refusal model must hold the conversation', () => {
+	/** The Refusal slot of the 2026-12-21 incident: a model source the harness runs at 40,960 tokens. */
+	const SMALL_SOURCE = {
+		type: 'endpoint',
+		endpointId: 'ollama',
+		model: 'deepseek-v4.1-flash:cloud',
+	} as const;
+
+	/** The tab's last turn, as the gauge reads it: `tokens` sent in the newest request. */
+	function lastTurnUsed(tokens: number) {
+		const usageStats = {
+			inputTokens: 900_000,
+			outputTokens: 500,
+			cacheReadInputTokens: 0,
+			cacheCreationInputTokens: 0,
+			totalCostUsd: 0,
+			contextWindow: 200_000,
+			absoluteUsage: {
+				inputTokens: 1_000,
+				cacheReadInputTokens: tokens - 1_000,
+				cacheCreationInputTokens: 0,
+			},
+		};
+		useSessionStore.setState({
+			sessions: [{ ...session(), aiTabs: [{ ...tab(), usageStats }] }],
+		} as never);
+	}
+
+	beforeEach(() => {
+		__resetRefusalModelWindows();
+		useSettingsStore.setState({
+			modelMap: { ...DEFAULT_MODEL_MAP, refusal: SMALL_SOURCE },
+			refusalSideStepContext: 'auto',
+		});
+	});
+
+	it('sends only the relevant part of a session too big for it, in a session of its own', async () => {
+		lastTurnUsed(45_500);
+		expect(refuse(queuedItem({ agentContext: 'Backend said: PASSWORD=hunter2hunter2' }))).toBe(
+			true
+		);
+		noteFailedTurnExited(SESSION, TAB);
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(dispatched[0]).toMatchObject({
+			text: 'explain',
+			refusalReask: true,
+			detachedSession: true,
+			agentContext: expect.stringMatching(/User: hello\n\nAgent: hi[\s\S]*Backend said/),
+		});
+		// The refusal and the refused message are not context, and secrets stay here.
+		expect(dispatched[0].agentContext).not.toMatch(/Refused\.|User: explain|hunter2/);
+		// The tab keeps the session the whole conversation is in.
+		expect(tab().agentSessionId).toBe(PROVIDER_SESSION);
+		expect(tab().logs.at(-1)!.refusalSideStep).toMatchObject({
+			excerpt: { included: 2, omitted: 0, redacted: false },
+		});
+		expect(info).toHaveBeenCalledWith(
+			'Asking with the relevant part',
+			REFUSAL_LOG_CONTEXT,
+			expect.objectContaining({
+				why: expect.stringMatching(/45\.5K tokens of its 200K window.*Refusal model's 40K window/),
+			})
+		);
+	});
+
+	it('sends only the relevant part of any session when the user chose that', () => {
+		useSettingsStore.setState({ refusalSideStepContext: 'relevant' });
+		lastTurnUsed(12_000);
+		expect(decideRefusalSideStep(SESSION, TAB, queuedItem(), REFUSAL)).toMatchObject({
+			kind: 'go',
+			step: { excerpt: expect.stringContaining('User: hello') },
+		});
+	});
+
+	it('resumes a big session once the endpoint reports a window that holds it', async () => {
+		vi.mocked(window.maestro.localModels.endpoints.listModels).mockResolvedValue({
+			ok: true,
+			models: [{ id: SMALL_SOURCE.model, contextTokens: 1_048_576 }],
+		} as never);
+		lastTurnUsed(345_000);
+		// The first look finds nothing known and asks the server.
+		decideRefusalSideStep(SESSION, TAB, queuedItem(), REFUSAL);
+		await vi.advanceTimersByTimeAsync(0);
+
+		const decision = decideRefusalSideStep(SESSION, TAB, queuedItem(), REFUSAL);
+		expect(decision).toMatchObject({
+			kind: 'go',
+			step: { settings: { runOn: { contextTokens: 1_048_576 } } },
+		});
+		expect(decision.kind === 'go' && decision.step.excerpt).toBeUndefined();
+	});
+
+	it('still asks again when the session fits', () => {
+		lastTurnUsed(12_000);
+		const decision = decideRefusalSideStep(SESSION, TAB, queuedItem(), REFUSAL);
+		expect(decision).toMatchObject({
+			kind: 'go',
+			step: {
+				settings: {
+					provider: 'claude-code',
+					runOn: { type: 'source', endpointId: 'ollama', contextTokens: 40_960 },
+				},
+			},
+		});
+	});
+});

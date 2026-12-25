@@ -27,6 +27,7 @@ import type {
 } from '../../shared/cue/policy-contracts';
 import { PluginAuthorityError } from '../plugins/plugin-authority';
 import type { AuthIdentity, AuthorizationStore } from '../plugins/authorization-ledger';
+import { yieldToEventLoop } from '../utils/concurrency';
 import { ensureSqliteColumns, type SqliteColumnSpec } from '../utils/sqlite-schema';
 import { addLocalDays, parseLocalYmd, startOfLocalDay, toLocalYmd } from '../../shared/localDay';
 import {
@@ -175,6 +176,7 @@ const CUE_EVENTS_ADDITIVE_COLUMNS: readonly SqliteColumnSpec[] = [
 const CREATE_CUE_EVENTS_INDEXES_SQL = `
   CREATE INDEX IF NOT EXISTS idx_cue_events_created ON cue_events(created_at);
   CREATE INDEX IF NOT EXISTS idx_cue_events_run_totals ON cue_events(status, created_at, completed_at);
+  CREATE INDEX IF NOT EXISTS idx_cue_events_run_intervals ON cue_events(created_at, completed_at, session_id);
   CREATE INDEX IF NOT EXISTS idx_cue_events_session ON cue_events(session_id);
   CREATE INDEX IF NOT EXISTS idx_cue_events_pipeline ON cue_events(pipeline_id);
   CREATE INDEX IF NOT EXISTS idx_cue_events_chain_root ON cue_events(chain_root_id);
@@ -388,6 +390,9 @@ const CREATE_CUE_SUSFACTOR_BLOCKS_SQL = `
     dismissed INTEGER NOT NULL DEFAULT 0,
     dismissed_at INTEGER,
     dismissed_by TEXT,
+    detector TEXT NOT NULL DEFAULT 'susfactor',
+    outcome TEXT NOT NULL DEFAULT 'blocked',
+    reason TEXT,
     PRIMARY KEY (subscription_id, content_hash)
   )
 `;
@@ -399,6 +404,9 @@ const CUE_SUSFACTOR_BLOCKS_ADDITIVE_COLUMNS: readonly SqliteColumnSpec[] = [
 	{ name: 'dismissed', definition: 'INTEGER NOT NULL DEFAULT 0' },
 	{ name: 'dismissed_at', definition: 'INTEGER' },
 	{ name: 'dismissed_by', definition: 'TEXT' },
+	{ name: 'detector', definition: "TEXT NOT NULL DEFAULT 'susfactor'" },
+	{ name: 'outcome', definition: "TEXT NOT NULL DEFAULT 'blocked'" },
+	{ name: 'reason', definition: 'TEXT' },
 ];
 
 const CREATE_CUE_SUSFACTOR_BLOCKS_INDEX_SQL = `
@@ -1128,8 +1136,7 @@ function backfillOutputExcerpts(database: Database.Database): void {
  * Idempotent migration: upgrades legacy `cue_susfactor_blocks` tables (whose
  * primary key was global `content_hash`) to composite `PRIMARY KEY
  * (subscription_id, content_hash)` so an override on one subscription never
- * bleeds to another, and ensures all policy-receipt and dismissal columns
- * exist.
+ * bleeds to another, and ensures every column added since exists.
  */
 function migrateCueSusFactorBlocksTable(database: Database.Database): void {
 	const existing = database.pragma('table_info(cue_susfactor_blocks)') as
@@ -1205,7 +1212,6 @@ function migrateCueSusFactorBlocksTable(database: Database.Database): void {
 			database.prepare(`DROP TABLE cue_susfactor_blocks`).run();
 			database.prepare(`ALTER TABLE cue_susfactor_blocks_v2 RENAME TO cue_susfactor_blocks`).run();
 		})();
-		return;
 	}
 
 	ensureSqliteColumns(database, 'cue_susfactor_blocks', CUE_SUSFACTOR_BLOCKS_ADDITIVE_COLUMNS);
@@ -1486,10 +1492,20 @@ function rowToCueEventRecord(row: CueEventRow): CueEventRecord {
  * run produced no captured output". Thousands of those per week are exactly
  * what buried real entries in the JSONL files.
  *
+ * A `gated` row is not a run at all: the subscription's gate skipped the event
+ * before anything was spawned. Gated events are the bulk of what a gate sees,
+ * so they stay in the Cue activity list and out of History, and they are not
+ * failures.
+ *
+ * A `blocked-injection` row was not spawned either, but it is the opposite
+ * case: the prompt-injection screen refused it, which is rare and is exactly
+ * what a person needs to see. It is shown in History and counted as a failure
+ * (see `getCueEventGroupCounts`), so it is deliberately absent from both lists.
+ *
  * Exported so every reader of this table (History merge, activity-graph
  * buckets) filters on one predicate instead of three drifting copies.
  */
-export const CUE_EVENT_WORTH_SHOWING_SQL = `(output_excerpt IS NOT NULL OR status != 'completed')`;
+export const CUE_EVENT_WORTH_SHOWING_SQL = `(output_excerpt IS NOT NULL OR status NOT IN ('completed', 'gated'))`;
 
 /**
  * Cue runs for one agent inside a time window, filtered to the runs worth
@@ -1600,7 +1616,7 @@ export function getCueEventGroupCounts(options: {
 	const sql = `SELECT *,
 			COUNT(*) AS run_count,
 			MAX(created_at) AS last_run_at,
-			SUM(status != 'completed') AS failure_count
+			SUM(status NOT IN ('completed', 'gated')) AS failure_count
 		FROM cue_events
 		WHERE ${where}
 		GROUP BY pipeline_id, subscription_name
@@ -1760,6 +1776,9 @@ function rolledUpRunTotalsByDay(
 	return rows.map((row) => ({ date: row.day, count: row.count, durationMs: row.duration_ms }));
 }
 
+/** Start-time span one step of {@link getCueRunIntervals} reads. */
+const RUN_INTERVAL_SLICE_MS = 6 * 60 * 60 * 1000;
+
 /**
  * Every finished Cue run that overlaps `[sinceMs, now)`, as a busy interval on
  * the agent it ran on. Any terminal status counts: a run that failed or timed
@@ -1769,33 +1788,46 @@ function rolledUpRunTotalsByDay(
  * (`resolveCueHistoryRetentionDays()`, 14 days by default) and older weeks
  * read low; the leaderboard keeps the highest value it saw per week.
  *
+ * Read in slices of start time, with a yield after each: a busy install holds
+ * over 200k runs, and one query for all of them froze the app for more than a
+ * second.
+ *
  * Returns an empty list when the DB hasn't been initialized.
  */
-export function getCueRunIntervals(
-	sinceMs: number
-): Array<{ agentKey: string; startMs: number; endMs: number }> {
+export async function getCueRunIntervals(
+	sinceMs: number,
+	now: number = Date.now()
+): Promise<Array<{ agentKey: string; startMs: number; endMs: number }>> {
 	if (!db) return [];
-	const rows = db
-		.prepare(
-			`SELECT session_id, created_at, completed_at
-			 FROM cue_events
-			 WHERE created_at >= ?
-			   AND completed_at IS NOT NULL
-			   AND completed_at > created_at
-			   AND completed_at > ?`
-		)
-		// A day of slack lets the created_at index bound the scan while still
-		// finding a run that started before the window and ran into it.
-		.all(sinceMs - 24 * 60 * 60 * 1000, sinceMs) as Array<{
-		session_id: string;
-		created_at: number;
-		completed_at: number;
-	}>;
-	return rows.map((row) => ({
-		agentKey: row.session_id,
-		startMs: row.created_at,
-		endMs: row.completed_at,
-	}));
+	const statement = db.prepare(
+		`SELECT session_id, created_at, completed_at
+		 FROM cue_events
+		 WHERE created_at >= ?
+		   AND created_at < ?
+		   AND completed_at IS NOT NULL
+		   AND completed_at > created_at
+		   AND completed_at > ?`
+	);
+	const intervals: Array<{ agentKey: string; startMs: number; endMs: number }> = [];
+	// A day of slack lets the created_at index bound the scan while still
+	// finding a run that started before the window and ran into it.
+	for (let from = sinceMs - 24 * 60 * 60 * 1000; from < now; from += RUN_INTERVAL_SLICE_MS) {
+		const to = Math.min(from + RUN_INTERVAL_SLICE_MS, now);
+		const rows = statement.all(from, to, sinceMs) as Array<{
+			session_id: string;
+			created_at: number;
+			completed_at: number;
+		}>;
+		for (const row of rows) {
+			intervals.push({
+				agentKey: row.session_id,
+				startMs: row.created_at,
+				endMs: row.completed_at,
+			});
+		}
+		await yieldToEventLoop();
+	}
+	return intervals;
 }
 
 /**
@@ -3295,9 +3327,27 @@ export function countTelemetryEvents(): number {
 	return row?.c ?? 0;
 }
 
-// ─── SusFactor blocks ────────────────────────────────────────────────────────
+// ─── Quarantined events ──────────────────────────────────────────────────────
 
+/** What put an event in quarantine. */
+export type CueQuarantineDetector = 'susfactor' | 'injection-screen';
+
+/**
+ * `blocked`: the detector scored the text at or above its threshold.
+ * `held`: the detector could not score it, so the event waits for the user.
+ */
+export type CueQuarantineOutcome = 'blocked' | 'held';
+
+/**
+ * One quarantined event. Both detectors share the table (it is still named for
+ * SusFactor, which came first), so one list, one allow and one dismiss serve
+ * them, in the Safety tab and in `maestro-cli cue quarantine`.
+ */
 export interface CueSusFactorBlock {
+	detector: CueQuarantineDetector;
+	outcome: CueQuarantineOutcome;
+	/** Why, in the detector's words. Null for a SusFactor block: its score says it. */
+	reason: string | null;
 	contentHash: string;
 	subscriptionId: string;
 	sessionId: string;
@@ -3305,7 +3355,8 @@ export interface CueSusFactorBlock {
 	eventType: string;
 	itemRef: string;
 	url: string | null;
-	score: number;
+	/** Null for a held event: nothing scored it. */
+	score: number | null;
 	threshold: number;
 	eventJson: string;
 	blockedAt: number;
@@ -3341,10 +3392,17 @@ interface SusFactorBlockRow {
 	dismissed: number;
 	dismissed_at: number | null;
 	dismissed_by: string | null;
+	detector: string;
+	outcome: string;
+	reason: string | null;
 }
 
 function toSusFactorBlock(row: SusFactorBlockRow): CueSusFactorBlock {
+	const outcome: CueQuarantineOutcome = row.outcome === 'held' ? 'held' : 'blocked';
 	return {
+		detector: row.detector === 'injection-screen' ? 'injection-screen' : 'susfactor',
+		outcome,
+		reason: row.reason ?? null,
 		contentHash: row.content_hash,
 		subscriptionId: row.subscription_id,
 		sessionId: row.session_id,
@@ -3352,7 +3410,8 @@ function toSusFactorBlock(row: SusFactorBlockRow): CueSusFactorBlock {
 		eventType: row.event_type,
 		itemRef: row.item_ref,
 		url: row.url,
-		score: row.score,
+		// The column is NOT NULL, so a held row stores a 0 that means "no score".
+		score: outcome === 'held' ? null : row.score,
 		threshold: row.threshold,
 		eventJson: row.event_json,
 		blockedAt: row.blocked_at,
@@ -3385,6 +3444,9 @@ export function getSusFactorBlock(
 
 export type RecordSusFactorBlockInput = Omit<
 	CueSusFactorBlock,
+	| 'detector'
+	| 'outcome'
+	| 'reason'
 	| 'notified'
 	| 'allowed'
 	| 'allowedAt'
@@ -3398,6 +3460,9 @@ export type RecordSusFactorBlockInput = Omit<
 	Partial<
 		Pick<
 			CueSusFactorBlock,
+			| 'detector'
+			| 'outcome'
+			| 'reason'
 			| 'policyReceiptId'
 			| 'allowedBy'
 			| 'allowedReason'
@@ -3408,11 +3473,18 @@ export type RecordSusFactorBlockInput = Omit<
 	>;
 
 /**
- * Persist a block scoped to `(subscriptionId, contentHash)`. `INSERT OR IGNORE`
+ * Persist a block scoped to `(subscriptionId, contentHash)`. A conflict is ignored
  * so a concurrent re-poll cannot clobber `notified` / `allowed` / `dismissed`
  * flags on an existing row.
+ *
+ * `reopen` puts a row the user already allowed, or one still waiting, back in
+ * front of them with the new finding: its one run is spent, and the same text
+ * was stopped again. A dismissed row stays dismissed.
  */
-export function recordSusFactorBlock(block: RecordSusFactorBlockInput): void {
+export function recordSusFactorBlock(
+	block: RecordSusFactorBlockInput,
+	options: { reopen?: boolean } = {}
+): void {
 	if (!db) {
 		log(
 			'warn',
@@ -3420,13 +3492,23 @@ export function recordSusFactorBlock(block: RecordSusFactorBlockInput): void {
 		);
 		return;
 	}
+	const onConflict = options.reopen
+		? `DO UPDATE SET
+			   detector = excluded.detector, outcome = excluded.outcome, reason = excluded.reason,
+			   score = excluded.score, threshold = excluded.threshold,
+			   event_json = excluded.event_json, blocked_at = excluded.blocked_at,
+			   notified = 0, allowed = 0, allowed_at = NULL, allowed_by = NULL, allowed_reason = NULL
+			 WHERE dismissed = 0`
+		: 'DO NOTHING';
 	getDb()
 		.prepare(
-			`INSERT OR IGNORE INTO cue_susfactor_blocks
+			`INSERT INTO cue_susfactor_blocks
 			 (subscription_id, content_hash, session_id, subscription_name, event_type, item_ref, url,
 			  score, threshold, event_json, blocked_at, notified, allowed, allowed_at,
-			  policy_receipt_id, allowed_by, allowed_reason, dismissed, dismissed_at, dismissed_by)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, NULL, ?, ?, ?, ?, ?, ?)`
+			  policy_receipt_id, allowed_by, allowed_reason, dismissed, dismissed_at, dismissed_by,
+			  detector, outcome, reason)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 ON CONFLICT (subscription_id, content_hash) ${onConflict}`
 		)
 		.run(
 			block.subscriptionId,
@@ -3436,7 +3518,7 @@ export function recordSusFactorBlock(block: RecordSusFactorBlockInput): void {
 			block.eventType,
 			block.itemRef,
 			block.url,
-			block.score,
+			block.score ?? 0,
 			block.threshold,
 			block.eventJson,
 			block.blockedAt,
@@ -3445,7 +3527,10 @@ export function recordSusFactorBlock(block: RecordSusFactorBlockInput): void {
 			block.allowedReason ?? null,
 			block.dismissed ? 1 : 0,
 			block.dismissedAt ?? null,
-			block.dismissedBy ?? null
+			block.dismissedBy ?? null,
+			block.detector ?? 'susfactor',
+			block.outcome ?? 'blocked',
+			block.reason ?? null
 		);
 }
 
@@ -3631,6 +3716,8 @@ const NON_FIRING_EVENT_STATUSES = new Set([
 	'escalated',
 	'paused_policy',
 	'blocked_policy',
+	'gated',
+	'blocked-injection',
 ]);
 
 /**

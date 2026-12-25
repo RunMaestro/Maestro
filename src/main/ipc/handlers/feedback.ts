@@ -108,7 +108,7 @@ export function registerFeedbackHandlers(deps: FeedbackHandlerDependencies): voi
 		'feedback:subscribe-issue',
 		withIpcErrorLogging(
 			handlerOpts('subscribe-issue'),
-			async (payload: { issueNumber: number; comment?: string }) =>
+			async (payload: { issueNumber: number; comment?: string; allowSecrets?: boolean }) =>
 				(await loadFeedback()).subscribeFeedbackIssue(payload)
 		)
 	);

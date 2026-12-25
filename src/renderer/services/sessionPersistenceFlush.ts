@@ -40,6 +40,14 @@ export function registerSessionPersistenceFlush(fn: SessionPersistenceFlush | nu
 }
 
 /**
+ * Whether App's tracked persistence is wired. A caller whose change must be on disk before it
+ * answers (main reads the stored agent next) writes it some other way only when it is not.
+ */
+export function hasSessionPersistenceFlush(): boolean {
+	return flush !== null;
+}
+
+/**
  * Persist `latestSessions` (or whatever is pending) now and resolve with `true`
  * once the write reaches disk, or `false` if the write failed or could not run.
  * Resolves `true` when nothing is registered (tests, or before App's effect

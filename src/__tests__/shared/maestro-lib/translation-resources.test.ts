@@ -3,7 +3,12 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
-import { translationArtifact } from '../../../shared/maestro-lib/translation/identity';
+import {
+	translationArtifact,
+	translationHash,
+} from '../../../shared/maestro-lib/translation/identity';
+import { generateUUID } from '../../../shared/uuid';
+import { bindTranslationKnowledge } from '../../../shared/maestro-lib/translation/knowledge-binding';
 import {
 	projectResourceDefinition,
 	translationKnowledgePrompt,
@@ -20,6 +25,80 @@ vi.mock('node:fs/promises', async (importActual) => {
 });
 
 describe('project resource translation', () => {
+	it.each(['codex', 'claude-code', 'grok'] as const)(
+		'preserves distinct project entry points when translating to %s',
+		async (provider) => {
+			const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-entry-points-'));
+			try {
+				const bodies = {
+					'AGENTS.md': 'Read CLAUDE.md for detailed project guidance.',
+					'CLAUDE.md': 'Detailed project guidance for this repository.',
+				};
+				for (const [name, body] of Object.entries(bodies))
+					await fs.writeFile(path.join(root, name), body);
+				const identity = { provider, version: '2.1.296', accountRoot: root, projectRoot: root };
+				const collected = await collectTranslationResources(identity, {
+					projectKnowledge: true,
+					selectedUserResources: [],
+				});
+				expect(collected.limitations.filter((l) => l.severity === 'block')).toEqual([]);
+				for (const install of [false, true]) {
+					const projected = await planResourceProjections(
+						collected.artifacts,
+						identity,
+						undefined,
+						install
+					);
+					expect(projected.limitations.filter((l) => l.severity === 'block')).toEqual([]);
+					expect(projected.projections).toEqual([]);
+				}
+				for (const [name, body] of Object.entries(bodies)) {
+					expect(await fs.readFile(path.join(root, name), 'utf8')).toBe(body);
+					expect(collected.artifacts.find((a) => a.relativePath === name)?.bytesBase64).toBe(
+						Buffer.from(body).toString('base64')
+					);
+				}
+			} finally {
+				await fs.rm(root, { recursive: true, force: true });
+			}
+		}
+	);
+	it.each([
+		'outside',
+		'legacy',
+		'agent-link',
+		'operation-link',
+		'index-link',
+		'invalid-id',
+	] as const)('refuses a %s managed knowledge binding', async (variant) => {
+		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-binding-'));
+		try {
+			const knowledgeRoot = path.join(root, 'data/provider-knowledge');
+			const suffix = path.join(translationHash('agent'), generateUUID());
+			let directory = path.join(knowledgeRoot, suffix);
+			if (variant === 'outside') directory = path.join(root, 'other/provider-knowledge', suffix);
+			if (variant === 'legacy')
+				directory = path.join(root, 'project/.maestro/provider-knowledge', suffix);
+			if (variant === 'invalid-id')
+				directory = path.join(knowledgeRoot, translationHash('agent'), '-'.repeat(36));
+			await fs.mkdir(directory, { recursive: true });
+			if (variant === 'agent-link' || variant === 'operation-link') {
+				const link = variant === 'agent-link' ? path.dirname(directory) : directory;
+				const external = path.join(root, 'external');
+				await fs.rename(link, external);
+				await fs.symlink(external, link, 'dir');
+			}
+			const indexPath = path.join(directory, 'knowledge-index.md');
+			if (variant === 'index-link') {
+				const external = path.join(root, 'external.md');
+				await fs.writeFile(external, 'Unselected body');
+				await fs.symlink(external, indexPath);
+			} else await fs.writeFile(indexPath, 'Selected body');
+			expect(() => bindTranslationKnowledge('prompt', directory, knowledgeRoot)).toThrow();
+		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
+	});
 	it.each(['codex', 'claude-code'] as const)(
 		'preserves both authored entry points and binds their context when switching from %s',
 		async (provider) => {
@@ -307,21 +386,27 @@ describe('project resource translation', () => {
 			await fs.rm(root, { recursive: true, force: true });
 		}
 	});
-	it('finds newly authored managed memory topics without reading account-global knowledge', async () => {
+	it('finds newly authored app-local memory topics outside the project without reading account-global knowledge', async () => {
 		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'managed-memory-'));
 		try {
-			await fs.mkdir(path.join(root, 'memory'));
-			await fs.writeFile(path.join(root, 'memory/MEMORY.md'), '[new](new.md)');
-			await fs.writeFile(path.join(root, 'memory/new.md'), 'new synthetic fact');
+			const directory = path.join(
+				root,
+				'data/provider-knowledge',
+				translationHash('agent'),
+				generateUUID()
+			);
+			await fs.mkdir(path.join(directory, 'memory'), { recursive: true });
+			await fs.writeFile(path.join(directory, 'memory/MEMORY.md'), '[new](new.md)');
+			await fs.writeFile(path.join(directory, 'memory/new.md'), 'new synthetic fact');
 			const resources = await collectTranslationResources(
 				{
 					provider: 'codex',
 					version: '0.162.1',
 					accountRoot: '/unselected/provider-home',
-					projectRoot: '/project',
+					projectRoot: path.join(root, 'project'),
 				},
 				{ projectKnowledge: true, selectedUserResources: [] },
-				root
+				directory
 			);
 			expect(resources.artifacts.map((a) => a.relativePath)).toEqual([
 				'memory/MEMORY.md',
@@ -432,6 +517,9 @@ describe('project resource translation', () => {
 	});
 
 	it('resolves account and actual memory directory overrides', () => {
+		expect(
+			resolveClaudeMemoryPath('/project/worktree', '/remote/account', '~/memory', '/home/remote')
+		).toBe('/home/remote/memory');
 		expect(resolveClaudeMemoryPath('/project/worktree', '/selected/account')).toBe(
 			path.join('/selected/account', 'projects', '-project-worktree', 'memory')
 		);
@@ -475,6 +563,14 @@ describe('project resource translation', () => {
 		expect(prompt).toContain(path.join('/project/.maestro/knowledge', 'memory', 'MEMORY.md'));
 		expect(prompt).toContain(path.join('/project/.maestro/knowledge', 'memory', 'topic.md'));
 		expect(prompt).not.toContain('memory_summary.md');
+		const remotePrompt = translationKnowledgePrompt(
+			'/remote/home/.maestro/knowledge',
+			artifacts,
+			undefined,
+			path.posix
+		);
+		expect(remotePrompt).toContain('/remote/home/.maestro/knowledge/memory/MEMORY.md');
+		expect(remotePrompt).not.toContain('\\');
 	});
 	it('refuses TOML definitions without portable instructions', () => {
 		const artifact = translationArtifact(
@@ -652,7 +748,13 @@ describe('Grok project resource translation', () => {
 					'selected-user'
 				),
 			];
-			const { projections, limitations } = await planResourceProjections(resources, destination);
+			// Projection into the repository is opt-in.
+			const { projections, limitations } = await planResourceProjections(
+				resources,
+				destination,
+				undefined,
+				true
+			);
 			expect(
 				projections.map((p) => path.relative(projectRoot, p.path).replace(/\\/g, '/')).sort()
 			).toEqual(['.agents/skills/lint/SKILL.md', '.agents/skills/lint/run.sh', 'CLAUDE.md']);
@@ -672,11 +774,20 @@ describe('Grok project resource translation', () => {
 			// Planning writes nothing.
 			expect(await fs.readdir(projectRoot)).toEqual([]);
 
-			// An `.agents` link out of the project is refused before any write is planned.
+			// An `.agents` link out of the project is never written through: the resources under it
+			// are skipped with an advisory note, and the rest of the plan stands.
 			const outside = path.join(root, 'outside');
 			await fs.mkdir(outside);
 			await fs.symlink(outside, path.join(projectRoot, '.agents'), 'dir');
-			await expect(planResourceProjections(resources, destination)).rejects.toThrow('symlink');
+			const linked = await planResourceProjections(resources, destination, undefined, true);
+			expect(
+				linked.projections.map((p) => path.relative(projectRoot, p.path).replace(/\\/g, '/'))
+			).toEqual(['CLAUDE.md']);
+			expect(
+				linked.limitations
+					.filter((l) => l.code === 'resource-in-linked-folder')
+					.map((l) => l.severity)
+			).toEqual(['info', 'info']);
 			expect(await fs.readdir(outside)).toEqual([]);
 		} finally {
 			await fs.rm(root, { recursive: true, force: true });

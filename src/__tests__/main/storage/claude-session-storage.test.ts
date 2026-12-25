@@ -419,6 +419,27 @@ describe('ClaudeSessionStorage', () => {
 			expect(readPath).toMatch(/^~\/\.claude-work\/projects\/.*\/session-123\.jsonl$/);
 		});
 
+		it('finds the newest message by what it contains, and reports an emptied session', async () => {
+			vi.mocked(readFileRemote).mockResolvedValue({
+				success: true,
+				data: `${JSON.stringify({ type: 'user', uuid: 'u1', message: { content: 'Context.\n\nonly' } })}\n`,
+			});
+			vi.mocked(writeFileRemote).mockResolvedValue({ success: true });
+			vi.mocked(renameRemote).mockResolvedValue({ success: true });
+
+			const result = await storage.deleteMessagePair(
+				'/p',
+				's',
+				'maestro-log-id',
+				'only',
+				sshConfig,
+				undefined,
+				{ newest: true }
+			);
+
+			expect(result).toEqual({ success: true, linesRemoved: 1, emptied: true });
+		});
+
 		it('reports a remote read failure and writes nothing', async () => {
 			vi.mocked(readFileRemote).mockResolvedValue({ success: false, error: 'File not found: x' });
 

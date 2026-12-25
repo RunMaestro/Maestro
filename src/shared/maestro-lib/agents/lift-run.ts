@@ -46,7 +46,7 @@ import {
 	type TranscriptMatchOptions,
 	type TranscriptSide,
 } from './lift-return-record';
-import { liftFollowUpPatch } from './lift-settings-sync';
+import { buildLiftPeerIdMap, liftFollowUpPatch } from './lift-settings-sync';
 import { runSettingsIn, withoutRunSettings } from './run-settings';
 import type { AITabRecord } from '../store/records';
 import { sessionImageContentSha256 } from '../store/session-images';
@@ -705,8 +705,20 @@ export async function runLift(
 		// and the first settings sync finds nothing to ask about. A refusal or a timeout here does
 		// not undo the lift: the host has the agent on disk (`import-durable`), its moved messages may
 		// already run there, and the update may have landed without its answer. Taking the copy away
-		// would risk work to save a setting, which the settings sync shows and repairs.
-		const settings = liftFollowUpPatch({ ...agent, ...tokenSource }) ?? {};
+		// would risk work to save a setting, which the settings sync shows and repairs. Peer rows are
+		// rewritten to the host's ids: an agent lifted there earlier, or one the host holds. A row for
+		// an agent anywhere else stays on this machine, shown as not honored by the host.
+		// The host's agent list is read only for an agent with rows to rewrite.
+		const hostAgents =
+			Array.isArray(agent.peerAgents) && agent.peerAgents.length > 0
+				? await connection.client.agents.list()
+				: undefined;
+		const peerIds = buildLiftPeerIdMap(
+			deps.readAgents(),
+			connection.peer,
+			hostAgents?.ok ? hostAgents.value.map((hostAgent) => hostAgent.id) : []
+		);
+		const settings = liftFollowUpPatch({ ...agent, ...tokenSource }, peerIds) ?? {};
 		const followUp = hostTakesRunSettings ? settings : withoutRunSettings(settings);
 		if (Object.keys(followUp).length > 0) {
 			const updated = await connection.client.agents.update(hostAgentId, followUp);

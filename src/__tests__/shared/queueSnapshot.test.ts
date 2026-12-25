@@ -42,6 +42,18 @@ describe('toQueuedItemSnapshot', () => {
 		expect(toQueuedItemSnapshot(message('q2', 'hi', { images: [] }))).not.toHaveProperty('images');
 	});
 
+	it('says why a held message waits on a translation review (queue list)', () => {
+		const translationHold = { provider: 'codex', reason: 'Review context translation first.' };
+		expect(
+			toQueuedItemSnapshot(message('q1', 'hi', { paused: true, translationHold }))
+		).toMatchObject({ paused: true, translationHold });
+		expect(toQueuedItemSnapshot(message('q1', 'hi'))).not.toHaveProperty('translationHold');
+		const unsupported = { ...translationHold, unsupported: true as const };
+		expect(
+			toQueuedItemSnapshot(message('q1', 'hi', { translationHold: unsupported })).translationHold
+		).toEqual(unsupported);
+	});
+
 	it("carries the sender's own read-only choice, either way, and nothing when it made none (#2203)", () => {
 		expect(toQueuedItemSnapshot({ ...message('q1', 'hi'), turnReadOnly: false })).toMatchObject({
 			readOnly: false,

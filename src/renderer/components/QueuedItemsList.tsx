@@ -12,6 +12,7 @@ import {
 	Pencil,
 	ImageIcon,
 	Merge,
+	Languages,
 } from 'lucide-react';
 import type { Theme, QueuedItem, ModalSaveOutcome, QueuedItemEditPatch } from '../types';
 import type {
@@ -29,6 +30,7 @@ import {
 import { safeClipboardWrite } from '../utils/clipboard';
 import { copyTextWithFlash } from '../utils/inlineCodeCopy';
 import { displayImageSrc } from '../utils/sessionImageSrc';
+import { AUTO_DRIVE_LABEL, AUTO_DRIVE_QUEUED_TITLE } from '../../shared/autoDrive';
 import { formatNumber } from '../../shared/formatters';
 import { Modal, ModalFooter } from './ui/Modal';
 import { MarkdownRenderer } from './MarkdownRenderer';
@@ -38,6 +40,7 @@ import { QueuedMergeConfirmModal } from './QueuedMergeConfirmModal';
 import { ForcedParallelRequiredModal } from './ForcedParallelRequiredModal';
 import { TurnSettingPills } from './ui/TurnSettingPills';
 import { FITTING_PILL_GRID, FittingPillRow } from './ui/FittingPillRow';
+import { queuedTurnPills } from '../utils/providerTabSessions';
 import { MiniBadge } from './ui/MiniBadge';
 import { HoverTooltip } from './ui/HoverTooltip';
 import { HeldForRetryBadge } from './HeldForRetryBadge';
@@ -46,6 +49,7 @@ import { parseDispatchCallbackPrompt } from '../../shared/dispatchCallbackCard';
 import { useIsHeldRetryItem } from '../stores/retryStore';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { useEventListener } from '../hooks/utils/useEventListener';
+import { useOptionalContentFits } from '../hooks/ui/useOptionalLabelFits';
 import { useUIStore } from '../stores/uiStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import {
@@ -125,6 +129,9 @@ interface QueuedItemsListProps {
 	onOpenLightbox?: (image: string, contextImages?: string[], source?: 'staged' | 'history') => void;
 	// Why every item waits, shown under the separator (an agent still moved onto a host).
 	waitingNote?: React.ReactNode;
+	// Open the context translation review a held item waits on (`QueuedItem.translationHold`).
+	// The card's button is the toast-free way to it.
+	onReviewTranslation?: (item: QueuedItem) => void;
 }
 
 /**
@@ -157,6 +164,7 @@ export const QueuedItemsList = memo(
 		shortcutEnabled = true,
 		onOpenLightbox,
 		waitingNote,
+		onReviewTranslation,
 	}: QueuedItemsListProps) => {
 		// Filter to only show items for the active tab if activeTabId is provided
 		const filteredQueue = activeTabId
@@ -297,7 +305,6 @@ export const QueuedItemsList = memo(
 			}
 			for (let i = filteredQueue.length - 1; i >= 0; i--) {
 				const item = filteredQueue[i];
-				if (item.forceParallel) continue;
 				// Ask the shared helper, not the busy-tab shape of it. The old test
 				// skipped any item with an idle target and nothing else running -
 				// exactly the case where force send is ALWAYS allowed - so the
@@ -361,16 +368,17 @@ export const QueuedItemsList = memo(
 				<div className={`mx-6 ${QUEUE_PROSE_SCOPE}`}>
 					<style>{proseStyles}</style>
 					{filteredQueue.map((item, index) => {
-						// Ask for eligibility whenever a handler is wired and the item is
-						// not already flagged to run in parallel. `forcedParallelEnabled` is
-						// deliberately NOT a gate here: it is one of the inputs the shared
+						// Ask for eligibility whenever a handler is wired. `forcedParallelEnabled`
+						// is deliberately NOT a gate here: it is one of the inputs the shared
 						// helper weighs, and gating on it up front hid the button in every
 						// case where force send is allowed without it - jumping the queue
-						// order, or releasing a held item on an otherwise idle agent.
+						// order, or releasing a held item on an otherwise idle agent. Nor is
+						// `forceParallel`: that stamp says how the item runs once it is sent,
+						// not that it was sent. A forced message still waiting in the queue
+						// is exactly the one the user wants out, and the Execution Queue
+						// modal already offers it.
 						const forceSendContext =
-							onForceSendQueuedItem && getForceSendContext && !item.forceParallel
-								? getForceSendContext(item)
-								: null;
+							onForceSendQueuedItem && getForceSendContext ? getForceSendContext(item) : null;
 						// Same rule as the Execution Queue modal, deliberately - see
 						// shouldOfferForceSend for why a busy target tab hides the button
 						// rather than dimming it.
@@ -449,6 +457,11 @@ export const QueuedItemsList = memo(
 									}
 									onMergeUp={canMergeUp ? () => setMergeConfirmId(item.id) : undefined}
 									onRequestRemove={() => setQueueRemoveConfirmId(item.id)}
+									onReviewTranslation={
+										onReviewTranslation && item.translationHold
+											? () => onReviewTranslation(item)
+											: undefined
+									}
 								/>
 							</React.Fragment>
 						);
@@ -626,6 +639,8 @@ interface QueuedItemRowProps {
 	onMergeUp?: () => void;
 	onRequestRemove: () => void;
 	onOpenLightbox?: (image: string, contextImages?: string[], source?: 'staged' | 'history') => void;
+	/** Open the translation review this item is held on. Absent when it is not held on one. */
+	onReviewTranslation?: () => void;
 }
 
 function QueuedItemRow({
@@ -657,6 +672,7 @@ function QueuedItemRow({
 	onMergeUp,
 	onRequestRemove,
 	onOpenLightbox,
+	onReviewTranslation,
 }: QueuedItemRowProps) {
 	// Whether the inline thumbnail strip for attached images is expanded. Queued
 	// cards are compact, so images stay collapsed behind a click-to-expand toggle.
@@ -681,6 +697,8 @@ function QueuedItemRow({
 	const isWaitingForConnection = !!item.waitingForConnection;
 	const isAwaitingConsult = !!item.awaitingConsult;
 	const isHeldForRetry = useIsHeldRetryItem(item.id);
+	const translationHold = item.translationHold;
+
 	const displayText = isCommand ? (item.command ?? '') : (item.text ?? '');
 	// A dispatch callback that reached a busy tab waits here like any message, but
 	// it is the same `[Maestro dispatch callback]` text the transcript draws as a
@@ -703,6 +721,82 @@ function QueuedItemRow({
 	// markdown stack.
 	const showMarkdown = !isCommand && renderMarkdown;
 	const accent = isCommand ? theme.colors.success : theme.colors.accent;
+
+	// Review Translation, Force Send and Steer: the footer's left group, or a row
+	// of their own when they do not fit beside the icon cluster (see the footer).
+	const leadingControls = (
+		<>
+			{onReviewTranslation && (
+				<button
+					onClick={onReviewTranslation}
+					className="flex items-center gap-1 px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-80"
+					style={{
+						backgroundColor: theme.colors.warning + '33',
+						color: theme.colors.warning,
+					}}
+					title={`${translationHold?.reason ?? ''} ${
+						translationHold?.unsupported
+							? 'Opens the choice; your answer sends this message.'
+							: 'Opens the review; accepting it sends this message.'
+					}`.trim()}
+					data-testid="queued-review-translation"
+				>
+					<Languages className="w-3.5 h-3.5" />
+					{translationHold?.unsupported ? 'Choose How to Continue' : 'Review Translation'}
+				</button>
+			)}
+			{showForceSendButton && (
+				<button
+					onClick={onForceSend}
+					aria-disabled={!canForceSend}
+					className="flex items-center gap-1 px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-80"
+					style={{
+						backgroundColor: theme.colors.warning + (canForceSend ? '33' : '15'),
+						color: theme.colors.warning,
+						opacity: canForceSend ? 1 : 0.5,
+					}}
+					title={forceSendTitle}
+				>
+					<Hammer className="w-3.5 h-3.5" />
+					Force Send
+				</button>
+			)}
+			{showSteerButton && (
+				// A styled tooltip, not `title=`: a dimmed Steer button reads as broken
+				// unless its reason shows as soon as the pointer lands on it, and the
+				// native tooltip waits about a second and often never appears.
+				<HoverTooltip theme={theme} label={steerTitle} maxWidth={320}>
+					<button
+						onClick={canSteer ? onSteer : undefined}
+						aria-disabled={!canSteer}
+						aria-label={canSteer || !steerTitle ? 'Steer' : `Steer: ${steerTitle}`}
+						className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-opacity ${canSteer ? 'hover:opacity-80' : 'cursor-not-allowed'}`}
+						style={{
+							backgroundColor: theme.colors.accent + (canSteer ? '33' : '15'),
+							color: theme.colors.accent,
+							opacity: canSteer ? 1 : 0.5,
+						}}
+					>
+						<Navigation className="w-3.5 h-3.5" />
+						Steer
+					</button>
+				</HoverTooltip>
+			)}
+		</>
+	);
+	const footerRef = useRef<HTMLDivElement>(null);
+	const controlsFitOneRow = useOptionalContentFits(footerRef, {
+		contentKey: [
+			onReviewTranslation,
+			showForceSendButton,
+			showSteerButton,
+			onMergeUp,
+			onEdit,
+			onTogglePause,
+		]
+			.map((shown) => (shown ? 1 : 0))
+			.join(''),
+	});
 
 	return (
 		<div
@@ -733,11 +827,33 @@ function QueuedItemRow({
 				{/* Drag handle - only show when draggable */}
 				{canDrag && <QueueDragHandle theme={theme} visible={showDragReady || showGrabbed} />}
 
-				{(isPaused || sender || isWaitingForConnection || isAwaitingConsult || isHeldForRetry) && (
+				{(isPaused ||
+					sender ||
+					isWaitingForConnection ||
+					isAwaitingConsult ||
+					isHeldForRetry ||
+					item.autoDrive ||
+					translationHold) && (
 					<div className={`flex items-center gap-1.5 ${canDrag ? 'pl-4 mb-1.5' : 'mb-1.5'}`}>
+						{item.autoDrive && (
+							<MiniBadge
+								label={AUTO_DRIVE_LABEL}
+								theme={theme}
+								color={theme.colors.accent}
+								title={AUTO_DRIVE_QUEUED_TITLE}
+							/>
+						)}
 						{sender && <OriginHostPill hostname={sender} theme={theme} titlePrefix="Sent from" />}
 						{isHeldForRetry && <HeldForRetryBadge theme={theme} />}
 						{isPaused && <MiniBadge label="HELD" theme={theme} color={theme.colors.warning} />}
+						{translationHold && (
+							<MiniBadge
+								label="NEEDS TRANSLATION REVIEW"
+								theme={theme}
+								color={theme.colors.warning}
+								title={translationHold.reason}
+							/>
+						)}
 						{isWaitingForConnection && (
 							<MiniBadge
 								label="WAITING FOR CONNECTION"
@@ -754,6 +870,16 @@ function QueuedItemRow({
 								title="This turn finishes once the agent it consulted replies"
 							/>
 						)}
+					</div>
+				)}
+				{/* Why it is held, in words: with toasts off, this card is the only place it shows. */}
+				{translationHold && (
+					<div
+						className={`text-xs mb-1.5 select-text ${canDrag ? 'pl-4' : ''}`}
+						style={{ color: theme.colors.textDim }}
+						data-testid="queued-translation-hold-reason"
+					>
+						{translationHold.reason}
 					</div>
 				)}
 
@@ -875,53 +1001,33 @@ function QueuedItemRow({
 					</div>
 				)}
 
-				{/* Bottom footer: Force Send anchored bottom-left, control
-				    buttons anchored bottom-right (always visible), model/effort
-				    pills centered between them. mt-auto pushes the row to the
-				    bottom of the flex column. The three-column grid is what puts
-				    the pills on the card's true center line the way the finished
-				    turn's pills sit on the message's. When the card is too narrow
-				    for all three groups, the controls keep their width and the pills
-				    give way: off center first, then dropped (FittingPillRow). */}
-				<div className={`mt-auto pt-2 gap-2 ${FITTING_PILL_GRID} ${canDrag ? 'pl-4' : ''}`}>
+				{/* Bottom footer: the leading controls (Review Translation, Force Send,
+				    Steer) on the left, the icon cluster on the right, the turn's pills
+				    centered between them. mt-auto pushes the row to the bottom of the
+				    flex column. The three-column grid is what puts the pills on the
+				    card's true center line the way the finished turn's pills sit on
+				    the message's. When the card is too narrow for all three groups,
+				    the controls keep their width and the pills give way: off center
+				    first, then dropped (FittingPillRow).
+
+				    When even the controls do not fit one row (Review Translation
+				    beside Force Send or Steer on a narrow card), the leading controls
+				    move to a wrapping row of their own above the footer, so the icon
+				    cluster never leaves the card. Measured, not a breakpoint: which
+				    controls show varies per card and the font size is a setting. */}
+				{!controlsFitOneRow && (
+					<div
+						className={`mt-auto pt-2 flex flex-wrap items-center gap-2 ${canDrag ? 'pl-4' : ''}`}
+					>
+						{leadingControls}
+					</div>
+				)}
+				<div
+					ref={footerRef}
+					className={`${controlsFitOneRow ? 'mt-auto pt-2' : 'pt-1.5'} gap-2 ${FITTING_PILL_GRID} ${canDrag ? 'pl-4' : ''}`}
+				>
 					<div className="flex items-center gap-2 min-w-0">
-						{showForceSendButton && (
-							<button
-								onClick={onForceSend}
-								aria-disabled={!canForceSend}
-								className="flex items-center gap-1 px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-80"
-								style={{
-									backgroundColor: theme.colors.warning + (canForceSend ? '33' : '15'),
-									color: theme.colors.warning,
-									opacity: canForceSend ? 1 : 0.5,
-								}}
-								title={forceSendTitle}
-							>
-								<Hammer className="w-3.5 h-3.5" />
-								Force Send
-							</button>
-						)}
-						{showSteerButton && (
-							// A styled tooltip, not `title=`: a dimmed Steer button reads as broken
-							// unless its reason shows as soon as the pointer lands on it, and the
-							// native tooltip waits about a second and often never appears.
-							<HoverTooltip theme={theme} label={steerTitle} maxWidth={320}>
-								<button
-									onClick={canSteer ? onSteer : undefined}
-									aria-disabled={!canSteer}
-									aria-label={canSteer || !steerTitle ? 'Steer' : `Steer: ${steerTitle}`}
-									className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-opacity ${canSteer ? 'hover:opacity-80' : 'cursor-not-allowed'}`}
-									style={{
-										backgroundColor: theme.colors.accent + (canSteer ? '33' : '15'),
-										color: theme.colors.accent,
-										opacity: canSteer ? 1 : 0.5,
-									}}
-								>
-									<Navigation className="w-3.5 h-3.5" />
-									Steer
-								</button>
-							</HoverTooltip>
-						)}
+						{controlsFitOneRow && leadingControls}
 					</div>
 
 					{/* What this item will actually run under. The queue can sit through
@@ -929,11 +1035,7 @@ function QueuedItemRow({
 					    here is the only way the user can tell which pending message is
 					    on the big model. Same pills the finished turn gets. */}
 					<FittingPillRow>
-						<TurnSettingPills
-							theme={theme}
-							model={item.turnSettings?.model}
-							effort={item.turnSettings?.effort}
-						/>
+						<TurnSettingPills theme={theme} providerLast {...queuedTurnPills(item.turnSettings)} />
 					</FittingPillRow>
 
 					<div className="flex items-center justify-end gap-1">

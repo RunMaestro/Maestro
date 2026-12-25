@@ -785,6 +785,7 @@ function sameQueue(a: readonly QueuedItem[], b: readonly QueuedItem[]): boolean 
 			return (
 				item.id === other.id &&
 				item.paused === other.paused &&
+				item.autoDrive === other.autoDrive &&
 				item.type === other.type &&
 				item.text === other.text &&
 				item.command === other.command &&

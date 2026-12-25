@@ -58,6 +58,10 @@ subscriptions:
     fan_out: list # Optional. Target agent display names for fan-out
     fan_out_ids: list # Optional companion to fan_out - agent UUIDs (parallel array). Preferred at runtime; survives renames
     filter: object # Optional. Payload field conditions
+    gate: string # Optional. A condition in plain language a local model checks before a run starts
+    gate_on_unavailable: string # Optional. "run" (default) or "skip": what the gate does when its model cannot answer
+    screen_injection: boolean # Optional. Not set: GitHub and webhook events are screened. true: always. false: never
+    injection_threshold: number # Optional. Block at or above this score, above 0 and at most 1 (default 0.8)
     repo: string # Required for github.* (never detected; the trigger does not run without it)
     poll_minutes: number # Optional for github.*, task.pending
     gh_label_target: string # Optional for github.label. "pr" | "issue" | "both" (default "both")
@@ -97,7 +101,7 @@ settings:
   circuit_breaker_cooldown_minutes: number # Default: 15. How long that pause lasts (1-1440)
   max_cost_usd_per_day: number # Default: the preset's (none on Balanced, $10 on Strict). Cap on estimated API cost over a rolling 24 hours, in USD
   max_tokens_per_day: number # Default: the preset's (none on Balanced, 500000 on Strict). Token cap over a rolling 24 hours (1000 or more)
-  susfactor_enabled: boolean # Default: true. Screen GitHub and webhook text for prompt injection
+  susfactor_enabled: boolean # Default: false. Also check GitHub and webhook text with SusFactor, a hosted service
   susfactor_threshold: number # Default: 0.95. Score that blocks an item (above 0, at most 1)
   susfactor_fail_mode: string # Optional. 'closed', 'escalate', or 'open' when SusFactor gives no score
   susfactor_max_chars: number # Default: 20000. Characters scored and passed to the agent
@@ -175,6 +179,10 @@ Either `prompt` or `prompt_file` must be provided. If both are present, `prompt_
 | `fan_out`                  | list of strings   | -          | Target agent display names to fan out to                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `fan_out_ids`              | list of strings   | -          | Companion UUID array for `fan_out` (one entry per fan-out target). Preferred by the dispatcher at lookup time; falls back to `fan_out` names when absent. Set this alongside `fan_out` for rename stability                                                                                                                                                                                                                                                                                                                     |
 | `filter`                   | object            | -          | Payload conditions (see [Filtering](./maestro-cue-advanced#filtering))                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `gate`                     | string            | -          | A condition in plain language that the event must meet before a run starts. A local model answers it (see [Gating with a local model](./maestro-cue-advanced#gating-with-a-local-model))                                                                                                                                                                                                                                                                                                                                        |
+| `gate_on_unavailable`      | string            | `run`      | What a `gate` does when its model cannot answer: `run` starts the run and warns you, `skip` records a gated event instead                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `screen_injection`         | boolean           | see note   | Whether a local classifier scores the untrusted text this subscription uses before a run starts. Not set: every GitHub and webhook event is screened, and so is an `action: command` subscription that uses an untrusted variable (see [Screening for prompt injection](./maestro-cue-advanced#screening-for-prompt-injection))                                                                                                                                                                                                 |
+| `injection_threshold`      | number            | `0.8`      | The score, above 0 and at most 1, at or above which a screened value blocks the run                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `repo`                     | string            | -          | GitHub repo (`owner/repo`). Required for `github.*`: without it the trigger never runs (it is not detected from the git remote)                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `poll_minutes`             | number            | varies     | Poll interval for `github.*` (default 5) and `task.pending` (default 1)                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `gh_label_target`          | string            | `both`     | `github.label` only. Which kind of item to watch: `pr`, `issue`, or `both`                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
@@ -277,13 +285,13 @@ subscriptions:
 
 `tier` and `effort` use one vocabulary for every provider. Maestro maps each level to that provider's own models and effort ladder, using the same tables as Auto Run's `MAESTRO:MODEL` markers:
 
-| Provider      | `tier` low / medium / high            | `effort` low / medium / high |
-| ------------- | ------------------------------------- | ---------------------------- |
-| Claude Code   | haiku / sonnet / opus                 | low / high / max             |
-| Factory Droid | Claude Haiku / Sonnet / Opus model id | low / medium / high          |
-| Codex         | not mapped: use `model`               | low / medium / xhigh         |
-| Copilot-CLI   | not mapped: use `model`               | low / medium / xhigh         |
-| OpenCode      | not mapped: use `model`               | not supported                |
+| Provider      | `tier` low / medium / high             | `effort` low / medium / high |
+| ------------- | -------------------------------------- | ---------------------------- |
+| Claude Code   | haiku / sonnet / opus                  | low / high / max             |
+| Factory Droid | Claude Haiku / Sonnet / Opus model id  | low / medium / high          |
+| Codex         | gpt-6-luna / gpt-6.1-sol / gpt-6-astra | low / medium / xhigh         |
+| Copilot-CLI   | not mapped: use `model`                | low / medium / xhigh         |
+| OpenCode      | not mapped: use `model`                | not supported                |
 
 Rules:
 
@@ -496,7 +504,7 @@ These settings limit what unattended runs can do. They are optional: a setting y
 | `circuit_breaker_cooldown_minutes` | `15`        | 1-1440                       | How long a subscription stays paused after those failures                                                                   |
 | `max_cost_usd_per_day`             | none        | above 0                      | Spend over a rolling 24 hours, in USD, estimated at API list price                                                          |
 | `max_tokens_per_day`               | none        | 1000 or more                 | Tokens over a rolling 24 hours. The preset's cap counts only runs with no reported cost; a value you set counts every token |
-| `susfactor_enabled`                | `true`      | `true` / `false`             | Prompt-injection screening of GitHub and webhook text                                                                       |
+| `susfactor_enabled`                | `false`     | `true` / `false`             | A second, hosted check of GitHub and webhook text by 0DIN.ai                                                                |
 | `susfactor_threshold`              | `0.95`      | above 0, at most 1           | Score that blocks an item                                                                                                   |
 | `susfactor_fail_mode`              | from preset | `closed`, `escalate`, `open` | What happens when SusFactor gives no score                                                                                  |
 | `susfactor_max_chars`              | `20000`     | 1 or more                    | Characters scored and passed to the agent                                                                                   |
@@ -532,6 +540,11 @@ The engine validates your YAML on every load. Common validation errors:
 | `"queue_size" must be between 0 and 5000`   | Keep queue size within the allowed range                                                                                                                    |
 | `"failure_alert_threshold" must be 0-1000`  | Use a whole number of failed runs; `0` turns the alert off                                                                                                  |
 | `filter key must be string/number/bool`     | Filter values only accept primitive types                                                                                                                   |
+
+| `"gate" must be a non-empty string` | A gate is one sentence in plain language, at most 1000 characters |
+| `"gate_on_unavailable" must be one of` | Use `run` or `skip` |
+| `"screen_injection" must be true or false` | Use `true` or `false`, or remove the key for the default |
+| `"injection_threshold" must be a number` | Use a number above 0 and at most 1, such as `0.8` |
 
 The inline YAML editor in the Cue Modal shows validation errors in real-time as you type. A green **Valid YAML** indicator at the bottom confirms your config parses correctly.
 

@@ -21,6 +21,9 @@ const METHODS: Record<string, string> = {
 	agentModals: 'list respond',
 	app: 'getDiagnostics getHostName',
 	attachments: 'delete getPath list load save',
+	// Removing a queued Auto Drive message lets go of the callback that waits for it.
+	// The reply filter is read and rewritten from the browser's Edit Agent too.
+	autoDrive: 'getFilter release writeFilter',
 	autorun:
 		'countTasks createBackup createWorkingCopy deleteBackups deleteFolder deleteImage hasDocuments listDocs listImages readDoc replaceImage restoreBackup saveImage unwatchFolder unwatchStatus watchFolder watchStatus writeDoc',
 	bmad: 'getCommand getMetadata getPrompts refresh resetPrompt savePrompt',
@@ -30,8 +33,11 @@ const METHODS: Record<string, string> = {
 		'getCommands getProjectStats getSessionOrigins getSkills registerSessionOrigin updateSessionContextUsage updateSessionName updateSessionStarred usage:refresh-all',
 	cli: 'getActivity',
 	codex: 'usage:refresh-all',
+	// Builds the sandboxed Concerto document for a Codex `visualize` reference;
+	// the browser loads it from the web server's Concerto route.
+	codexVisualization: 'load',
 	'concerto-html': 'release restore',
-	context: 'cancelGrooming getStoredSession groomContext',
+	context: 'cancelGrooming getFootprint getStoredSession groomContext',
 	contextTimeline: 'clearCaptures getCaptures',
 	coworking: 'getInstallStatus removeSession',
 	// Safe Crew read/write channels for web-desktop. `set-visibility` stays desktop-only
@@ -40,14 +46,14 @@ const METHODS: Record<string, string> = {
 	// `setup-cancel`) stay desktop + CLI-only, and harness profile / FlashMob config writes
 	// (`model-profile-update`, `model-profile-reset`, `flashmob-config-set`) stay desktop-only.
 	crew: 'analytics-chemistry analytics-quadrant banter banter-history diagram-export diff-attribution dossier dossier-export draft-squad export-playbook export-review export-yearbook highlights meter-get model-efficacy pack-opt-in pack-opt-out packs-list posture-get posture-set pushback-list pushback-resolve refresh refresh-highlight resolve-workspace-hash roster roster-action settings-get settings-set setup-status setup-validate standup-digest status task-graph tasks trophies validate-repo-file-path watchdog-ack',
-	'cross-agent': 'cancel send',
+	'cross-agent': 'cancel consultBudget send',
 	'cue-stats': 'get-aggregation get-historical-conductor-credit',
 	// A browser client closes and raises the curtains with every other window.
 	curtains: 'getState setClosed toggle',
 	// setActive is absent on purpose: it is one host-wide visibility flag, and a
 	// browser reporting its own visibility paused the host's scanners on every
 	// phone lock.
-	cue: 'cancelScheduledTask createScheduledTask deleteYaml disable enable getActiveRuns getActivityLog getFanInHealth getFleetHourRuns getFleetSummary getGraphData getMetrics getQueueStatus getRunLiveOutput getSettings getStatus listScheduledTasks loadPipelineLayout notifyAutoRunCompleted readYaml refreshSession removeSession renamePipeline savePipelineLayout saveSettings stopAll stopRun triggerSubscription updateScheduledTask validateYaml writeYaml',
+	cue: 'cancelScheduledTask createScheduledTask deleteYaml disable enable getActiveRuns getActivityLog getFanInHealth getFleetHourRuns getFleetSummary getGraphData getMetrics getQueueStatus getRunLiveOutput getScreenStatus getSettings getStatus listScheduledTasks loadPipelineLayout notifyAutoRunCompleted readYaml refreshSession removeSession renamePipeline savePipelineLayout saveSettings stopAll stopRun triggerSubscription updateScheduledTask validateYaml writeYaml',
 	cueBackup: 'create delete getDiffStatus inspect list readFile readLive restoreAll restoreFile',
 	// Remote-safe read & low-risk policy controls only (PM-04). Tier 2/3 grants,
 	// batch grants, preset changes, escalation approvals, and revoke-all stay
@@ -82,6 +88,14 @@ const METHODS: Record<string, string> = {
 	// The browser records what its user opens and browses, and reads it back for the prompt.
 	journey: 'append path read',
 	leaderboard: 'get getInstallationId getLongestRuns getStanding',
+	// The Models settings tab, the tasks it assigns, and the surfaces that run them.
+	// Dictation records in the BROWSER and sends the clip (`dictation:transcribe`);
+	// `dictation:start` / `stop` would open the host's microphone and stay
+	// desktop-only, while `cancel` only aborts this client's own transcription.
+	// Credentials stay on the host: `server:key` reads the model server's key,
+	// `systemOne:setKey` / `clearKey` manage a stored engine key.
+	localModels:
+		'cancel dictation:cancel dictation:transcribe download draftPullRequest endpoints:detect endpoints:listModels endpoints:test footprint hardware hf:add hf:preview hf:remove list pause pool:report pool:settings proxy:block proxy:ensurePort proxy:report remove remove-all resume routeTurn runOn:test runTask runtimes:footprint runtimes:install runtimes:list runtimes:remove-all search semanticIndex:browse semanticIndex:clear semanticIndex:status semanticIndex:storage server:installEngine server:report server:set server:start server:stop spokenNotices:agentFinished spokenNotices:speak suggestTabCleanup systemOne:agentAccess systemOne:ledger systemOne:report systemOne:set systemOne:test systemOne:usage taskReadiness tiers:options userModels verify',
 	logger: 'getLogLevel log',
 	// Read-only: a browser-spawned agent needs it to build the same system prompt.
 	maestroRun: 'readyPath',
@@ -113,11 +127,11 @@ const METHODS: Record<string, string> = {
 	'ssh-remote':
 		'checkReachability deleteConfig getConfigs getDefaultId getReachability getSshConfigHosts saveConfig setDefaultId test',
 	stats:
-		'clear-initialization-result clear-old-data end-autorun export get-aggregation get-autorun-sessions get-autorun-tasks get-database-size get-delegation-by-day get-delegation-totals get-earliest-timestamp get-initialization-result get-resilience get-session-lifecycle get-shortcut-usage-by-day get-shortcut-usage-total get-stats get-token-usage get-wizard-runs record-image-annotation record-query record-resilience record-session-closed record-session-created record-shortcut-usage record-task record-wizard-run start-autorun',
+		'clear-initialization-result clear-old-data end-autorun export get-aggregation get-auto-drive get-autorun-sessions get-autorun-tasks get-database-size get-delegation-by-day get-delegation-totals get-earliest-timestamp get-initialization-result get-indexing-state get-model-usage get-resilience get-session-lifecycle get-shortcut-usage-by-day get-shortcut-usage-total get-stats get-token-usage get-wizard-runs record-auto-drive record-image-annotation record-query record-resilience record-session-closed record-session-created record-shortcut-usage record-task record-wizard-run start-autorun',
 	symphony:
 		'cancel checkPRStatuses clearCache cloneRepo complete createDraftPR fetchDocumentContent getActive getCompleted getIssueCounts getIssues getRegistry getState getStats manualCredit registerActive start startContribution syncContribution updateStatus',
 	tabNaming: 'generateTabName',
-	tabs: 'aiTabClosed',
+	tabs: 'aiTabClosed aiTabRetryState',
 	tempfile: 'delete read write',
 	// claimAutoRunStart / releaseAutoRunStartClaim serialize Auto Run starts across every
 	// client, so a browser must reach them to start a run (#1862). Reclaiming orphaned
@@ -150,6 +164,9 @@ const EVENTS: Record<string, string> = {
 	groupChat:
 		'autoRunBatchComplete autoRunTriggered historyEntry message moderatorSessionIdChanged moderatorUsage participantLiveOutput participantState participantsChanged queueState stateChange',
 	history: 'entryAdded externalChange',
+	// `dictation:interrupted` is absent: it goes to the one window recording.
+	localModels:
+		'pool:changed progress runtimes:progress semanticIndex:progress server:changed server:progress systemOne:changed userModels:changed',
 	logger: 'levelChanged',
 	marketplace: 'manifestChanged',
 	notification: 'commandCompleted historyChanged',
@@ -157,7 +174,7 @@ const EVENTS: Record<string, string> = {
 	parquet: 'fetchProgress',
 	plugins: 'changed groupings-changed',
 	process:
-		'call-usage claude-mode-resolved command-exit data exit harness-interaction-request harness-interaction-settled headlessActivity model-reported permission-request session-id slash-commands ssh-remote stderr thinking-chunk tool-execution usage user-input',
+		'call-usage claude-mode-resolved command-exit data exit harness-interaction-request harness-interaction-settled headlessActivity model-refusal model-reported permission-request served-model session-id slash-commands ssh-remote stderr thinking-chunk tool-execution usage user-input',
 	// Display-only remote pushes, not owner command/reply listeners. Movement
 	// is mirrored intentionally so host-created Concerto panels remain visible.
 	remote:
@@ -167,7 +184,7 @@ const EVENTS: Record<string, string> = {
 	// The SQLite viewer's Log refreshes when any client or the CLI writes.
 	sqlite: 'statementLogged',
 	'ssh-remote': 'reachability',
-	stats: 'updated',
+	stats: 'indexingUpdate updated',
 	symphony: 'contributionStarted prCreated updated',
 	worktree: 'discovered removed',
 };
@@ -199,6 +216,10 @@ export function remoteDeniedChannelError(channel: string): string {
 // Do not apply this to transcripts, file content or process output: this is an
 // owner-operator workload API, not an attempt at content-based data-loss prevention.
 export function isRemoteSecretField(key: string): boolean {
+	// The NAME of the variable a Local Models endpoint reads its key from, never
+	// the key. Stripping it would make a browser that saves the endpoint list
+	// write every endpoint back without it.
+	if (key === 'apiKeyEnvVar') return false;
 	return /^(?:.*(?:auth|access|refresh|client|session|webAuth|id)Token|token|.*secret.*|.*password.*|.*api.?key.*|.*credential.*|private.?key(?:Pem|Content)?|(?:custom|remote|shell)Env.*|env(?:Vars|Disabled)?)$/i.test(
 		key
 	);

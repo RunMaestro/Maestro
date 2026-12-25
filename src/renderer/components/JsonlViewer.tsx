@@ -602,12 +602,12 @@ export function JsonlViewer({
 
 	const viewModeOptions = useMemo(
 		(): SegmentedOption<ViewMode>[] => [
-			{ value: 'tree', label: 'Tree', title: 'Tree view', icon: <List className="w-3 h-3" /> },
+			{ value: 'tree', label: 'Tree', title: 'Tree view', icon: List },
 			{
 				value: 'table',
 				label: 'Table',
 				title: schema.isTabular ? 'Table view' : 'Table view (rows lack shared structure)',
-				icon: <Table2 className="w-3 h-3" />,
+				icon: Table2,
 				disabled: !schema.isTabular,
 			},
 		],

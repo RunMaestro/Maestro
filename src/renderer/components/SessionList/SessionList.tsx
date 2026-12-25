@@ -38,6 +38,8 @@ import { NowPlayingIndicator } from '../MediaPlayback/NowPlayingIndicator';
 import { ThroughputGaugeDockedPill } from '../ThroughputGauge/ThroughputGaugeDockedPill';
 import { isImeComposing } from '../../utils/ime';
 import { NotificationCenter } from '../NotificationCenter';
+import { CueDecisionIndicator } from './CueDecisionIndicator';
+import { useCueDecisionCount } from '../../hooks/cue/useCueDecisionCount';
 import {
 	subscribeSidebarReveal,
 	getSidebarRevealToken,
@@ -46,6 +48,7 @@ import {
 	takeLeftBarPointerInput,
 } from '../../utils/sidebarReveal';
 import { useMediaPlaybackStore, selectNowPlayingVisible } from '../../stores/mediaPlaybackStore';
+import { VoiceDock } from '../ACappella/VoiceDock';
 import {
 	selectThroughputGaugeDocked,
 	useThroughputGaugeStore,
@@ -85,7 +88,7 @@ import { buildSessionJumpSlotMap } from '../../utils/sessionJumpSlots';
 import { isPinnedSectionCollapsed } from '../../utils/pinnedGroup';
 import { filterSessionsVisibleInSidebar } from '../../utils/sessionVisibility';
 import { refuseStationAgentRemoval } from '../../services/localAgentRemoval';
-import { modalOpener, useModalStore } from '../../stores/modalStore';
+import { getModalActions, modalOpener, useModalStore } from '../../stores/modalStore';
 import { SessionContextMenu } from './SessionContextMenu';
 import {
 	buildGroupWindowMoveTargets,
@@ -212,6 +215,12 @@ const HEADER_BELL_WIDTH = 30;
  * band's gap. Charged like the bell, against the wordmark first.
  */
 const HEADER_GAUGE_WIDTH = 32;
+/**
+ * Room the shield takes while Cue holds something for the user: the icon, a
+ * count of up to two digits, and the band's gap. Charged like the bell, against
+ * the wordmark first.
+ */
+const HEADER_CUE_DECISION_WIDTH = 48;
 /**
  * Width the header's left cluster needs before the MAESTRO wordmark is drawn:
  * the wand, the wordmark itself, the hamburger, and the row's own padding.
@@ -488,10 +497,14 @@ function SessionListInner(props: SessionListProps) {
 	// is showing. Their boxes are rem-built, so they grow with the root size.
 	const gaugeDocked = useThroughputGaugeStore(selectThroughputGaugeDocked);
 	const gaugeEnabled = useSettingsStore((s) => s.encoreFeatures?.throughputGauge === true);
+	const cueDecisionCount = useCueDecisionCount(
+		useSettingsStore((s) => s.encoreFeatures?.maestroCue === true)
+	);
 	const headerBadgeWidth =
 		(hasAchievementBadge ? HEADER_BADGE_WIDTH : 0) * headerTextDelta.remScale +
 		(notificationCenterEnabled ? HEADER_BELL_WIDTH * headerTextDelta.remScale : 0) +
-		(gaugeEnabled && gaugeDocked ? HEADER_GAUGE_WIDTH * headerTextDelta.remScale : 0);
+		(gaugeEnabled && gaugeDocked ? HEADER_GAUGE_WIDTH * headerTextDelta.remScale : 0) +
+		(cueDecisionCount > 0 ? HEADER_CUE_DECISION_WIDTH * headerTextDelta.remScale : 0);
 	// Whether the now-playing pill is on screen, and in which form. Read from the
 	// store's own selector rather than re-derived here, so the reserve below
 	// cannot end up describing a header nobody is looking at.
@@ -2120,6 +2133,9 @@ function SessionListInner(props: SessionListProps) {
 						>
 							{/* Badge Level Indicator */}
 							<AchievementBadgeButton theme={theme} />
+							{/* Something Cue stopped waits for the user. Never behind a
+							    notification setting: with those off it is the only sign. */}
+							<CueDecisionIndicator theme={theme} count={cueDecisionCount} />
 							{/* Now playing - only while the floating player is hidden, so the
 							    user can always see that audio is coming from Maestro and get
 							    the widget back with one click. Sheds its label on a narrow
@@ -2260,7 +2276,9 @@ function SessionListInner(props: SessionListProps) {
 				) : (
 					// The collapsed rail carries no media pill and no docked gauge. The
 					// rail is an icon strip for agents; both are restored by expanding
-					// the Left Bar, where their pills live.
+					// the Left Bar, where their pills live. The voice glyph is not here
+					// either: it is the `VoiceDock` at the foot of the rail, which never
+					// hides.
 					<div className="w-full flex flex-col items-center gap-2 relative z-30" ref={menuRef}>
 						<GhostIconButton onClick={() => setMenuOpen(!menuOpen)} padding="p-2" title="Menu">
 							<BusyWand
@@ -2270,6 +2288,7 @@ function SessionListInner(props: SessionListProps) {
 								color={theme.colors.accent}
 							/>
 						</GhostIconButton>
+						<CueDecisionIndicator theme={theme} count={cueDecisionCount} />
 						{notificationCenterEnabled && <NotificationCenter theme={theme} />}
 						{/* Menu Overlay for Collapsed Sidebar */}
 						{menuOpen && (
@@ -3285,6 +3304,10 @@ function SessionListInner(props: SessionListProps) {
 			)}
 
 			<div data-sidebar-bottom className="contents">
+				{/* A Cappella's status row (expanded, live sessions only) and the rail's
+				    voice toggle. Its on/off switch in the expanded Left Bar is the
+				    footer microphone in `SidebarActions`. */}
+				<VoiceDock theme={theme} collapsed={!leftSidebarOpen} shortcuts={shortcuts} />
 				{studio && ompWorkbenchEnabled && !isSecondaryWindow && leftSidebarOpen && (
 					<Suspense fallback={null}>
 						<OmpStudioSidebarDock theme={theme} />
@@ -3451,6 +3474,10 @@ function SessionListInner(props: SessionListProps) {
 							color: groupContextMenuGroup.color,
 						});
 					}}
+					onGroupSettings={() => getModalActions().openGroupSettings(groupContextMenuGroup.id)}
+					onOpenDelegationGraph={() =>
+						getModalActions().openDelegationGraph(groupContextMenuGroup.id)
+					}
 					onNewAgent={() => {
 						// Expand the group so the new agent is visible when it lands here.
 						if (groupContextMenuGroup.collapsed) {

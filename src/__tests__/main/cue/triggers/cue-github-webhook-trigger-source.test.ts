@@ -65,8 +65,6 @@ vi.mock('../../../../main/cue/cue-susfactor', async (importOriginal) => {
 	return {
 		...actual,
 		guardGitHubEvent: vi.fn(async () => susFactorAllows),
-		extractGitHubScorableText: () => 'third-party text',
-		extractWebhookScorableText: vi.fn(),
 		guardWebhookEvent: vi.fn(),
 		// Scoring "would run", so every event goes through the async guard above.
 		wouldScoreText: () => true,

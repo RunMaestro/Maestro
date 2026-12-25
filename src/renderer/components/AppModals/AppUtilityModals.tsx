@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
 import { createRetryableLazy, LazyBoundary } from '../LazyBoundary';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import type React from 'react';
+import type { ToolType } from '../../types';
 import type {
 	Theme,
 	Session,
@@ -31,7 +32,9 @@ import {
 	type RenameInstanceModalData,
 } from '../../stores/modalStore';
 import { useUIStore } from '../../stores/uiStore';
+import { usePaletteCommandsWanted } from '../../services/paletteCommandRegistry';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { VoiceSetupModal } from '../Settings/ACappella/VoiceSetupModal';
 import { filterLiveAgents } from '../../../shared/agentVisibility';
 import type { GitLogModalData } from '../../stores/modalStore';
 
@@ -60,6 +63,10 @@ const OmpImportSessionsModal = createRetryableLazy(async () => ({
 }));
 import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { promptLinksAvailable } from '../../services/promptLinks';
+const SketchBooksModal = createRetryableLazy(async () => ({
+	default: (await import('../SketchBook/SketchBooksModal')).SketchBooksModal,
+}));
+import { canUseSketchBook } from '../../utils/sketchBookAvailability';
 import { snoozeTabWithMirror } from '../../services/snoozeActions';
 import { canReceiveReview } from '../../services/reviewDelivery';
 import { pathPickerRemoteId } from '../../services/pathPicker';
@@ -82,6 +89,12 @@ const ModelEffortModal = createRetryableLazy(async () => ({
 }));
 const SnoozedTabsModal = createRetryableLazy(async () => ({
 	default: (await import('../SnoozedTabsModal')).SnoozedTabsModal,
+}));
+const ContinuityPreviewModal = createRetryableLazy(async () => ({
+	default: (await import('../ContinuityPreviewModal')).ContinuityPreviewModal,
+}));
+const TabCleanupModal = createRetryableLazy(async () => ({
+	default: (await import('../TabCleanupModal')).TabCleanupModal,
 }));
 const PromptLinksModal = createRetryableLazy(async () => ({
 	default: (await import('../PromptLinks/PromptLinksModal')).PromptLinksModal,
@@ -175,7 +188,8 @@ export type NamedSessionSelectHandler = (
 	agentSessionId: string,
 	projectPath: string,
 	sessionName: string,
-	starred?: boolean
+	starred?: boolean,
+	provider?: ToolType
 ) => void;
 
 export type PromptOpenLightboxHandler = (
@@ -680,6 +694,18 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 	const snoozeTabOpen = useModalStore(selectModalOpen('snoozeTab'));
 	const snoozeTabData = useModalStore(selectModalData('snoozeTab'));
 	const snoozedTabsOpen = useModalStore(selectModalOpen('snoozedTabs'));
+	// Tab Cleanup Suggestions asks main for its list itself; it needs the theme.
+	const tabCleanupOpen = useModalStore(selectModalOpen('tabCleanup'));
+	const closeTabCleanup = useCallback(() => useModalStore.getState().closeModal('tabCleanup'), []);
+	// Sketch Books reads the sketch store itself; switching the Encore Feature
+	// off unmounts it, since every `sketch:*` call would be refused.
+	const sketchBooksOpen = useModalStore(selectModalOpen('sketchBooks'));
+	const sketchBooksData = useModalStore(selectModalData('sketchBooks'));
+	const sketchBookAvailable = useSettingsStore((state) => canUseSketchBook(state.encoreFeatures));
+	const closeSketchBooks = useCallback(
+		() => useModalStore.getState().closeModal('sketchBooks'),
+		[]
+	);
 	const accountSwitcherOpen = useModalStore(selectModalOpen('accountSwitcher'));
 	const accountSwitcherData = useModalStore(selectModalData('accountSwitcher'));
 	// Named agent when the opener passed one (a quota outage card names the agent
@@ -694,9 +720,26 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 	const closeAccountSwitcher = modalCloser('accountSwitcher');
 	// Model & effort picker (Opt+Cmd+.) - same deal: it resolves the tab, agent,
 	// and option lists itself, so all it needs from here is the theme.
+	// Voice Setup walkthrough. Same deal: it reads the model catalog itself, so
+	// all it needs from here is the theme and the Encore flag.
+	const voiceSetupOpen = useModalStore(selectModalOpen('voiceSetup'));
+	const closeVoiceSetup = useCallback(() => useModalStore.getState().closeModal('voiceSetup'), []);
+	// "More options" hands the user to the full Voice Setup panel. Closing this
+	// first, rather than stacking, because Settings renders above every modal.
+	const openACappellaSettings = useCallback(() => {
+		const store = useModalStore.getState();
+		store.closeModal('voiceSetup');
+		store.openModal('settings', { tab: 'encore' });
+	}, []);
+	const aCappellaEnabled = useSettingsStore((state) => state.encoreFeatures.aCappella === true);
 	const modelEffortOpen = useModalStore(selectModalOpen('modelEffort'));
 	const modelEffortData = useModalStore(selectModalData('modelEffort'));
 	const closeModelEffort = modalCloser('modelEffort');
+	// Continuity preview: it reads the tab it was opened for and draws it, so it
+	// needs only the theme and the target the opener put in the store.
+	const continuityPreviewOpen = useModalStore(selectModalOpen('continuityPreview'));
+	const continuityPreviewData = useModalStore(selectModalData('continuityPreview'));
+	const closeContinuityPreview = modalCloser('continuityPreview');
 	const closeSnoozeTab = modalCloser('snoozeTab');
 	// Prompt Links window. Rendered only while its Encore Feature is on, so
 	// turning the feature off with the window open also closes it.
@@ -814,6 +857,19 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 		};
 	}, [shouldPrefetchModals, prefetchQuickActions]);
 
+	// The palette the user sees, and a second one that renders nothing and only
+	// publishes its command list while a script or a voice is driving the app
+	// (`paletteCommandRegistry`). Two instances of one component, so the commands
+	// `maestro-cli nav run` reaches are built by the code that draws Cmd+K.
+	const paletteCommandsWanted = usePaletteCommandsWanted();
+	const quickActionInstances = useMemo(
+		() => [
+			...(quickActionOpen ? (['palette'] as const) : []),
+			...(paletteCommandsWanted ? (['headless'] as const) : []),
+		],
+		[quickActionOpen, paletteCommandsWanted]
+	);
+
 	return (
 		<>
 			{/* --- QUICK ACTIONS MODAL (Cmd+K) --- */}
@@ -824,8 +880,10 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						: null
 				}
 			>
-				{quickActionOpen && (
+				{quickActionInstances.map((instance) => (
 					<QuickActionsModal
+						key={instance}
+						headless={instance === 'headless'}
 						theme={theme}
 						sessions={sessions}
 						visibleSessions={visibleSessions}
@@ -834,7 +892,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						groups={groups}
 						setGroups={setGroups}
 						shortcuts={shortcuts}
-						initialMode={quickActionInitialMode}
+						initialMode={instance === 'headless' ? 'main' : quickActionInitialMode}
 						setQuickActionOpen={setQuickActionOpen}
 						setActiveSessionId={setActiveSessionId}
 						addNewSession={addNewSession}
@@ -940,7 +998,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						onNavBack={onNavBack}
 						onNavForward={onNavForward}
 					/>
-				)}
+				))}
 			</LazyBoundary>
 
 			{/* --- LIGHTBOX MODAL --- */}
@@ -1343,6 +1401,19 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 				)}
 			</LazyBoundary>
 
+			{/* --- CONTINUITY PREVIEW (read-only evidence digest of one tab) --- */}
+			{continuityPreviewOpen && continuityPreviewData && (
+				<LazyBoundary>
+					<ContinuityPreviewModal
+						key={`${continuityPreviewData.sessionId}:${continuityPreviewData.tabId}`}
+						theme={theme}
+						sessionId={continuityPreviewData.sessionId}
+						tabId={continuityPreviewData.tabId}
+						onClose={closeContinuityPreview}
+					/>
+				</LazyBoundary>
+			)}
+
 			{/* --- SNOOZED TABS (list across all agents) --- */}
 			<LazyBoundary
 				errorFallback={
@@ -1359,6 +1430,30 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 					/>
 				)}
 			</LazyBoundary>
+			{/* --- TAB CLEANUP SUGGESTIONS (Local Models, across all agents) --- */}
+			{tabCleanupOpen && (
+				<LazyBoundary>
+					<TabCleanupModal theme={theme} onClose={closeTabCleanup} />
+				</LazyBoundary>
+			)}
+			{/* --- SKETCH BOOKS (every sketch across all agents) --- */}
+			{sketchBooksOpen && sketchBookAvailable && (
+				<LazyBoundary>
+					<SketchBooksModal
+						theme={theme}
+						agentId={sketchBooksData?.agentId}
+						onClose={closeSketchBooks}
+					/>
+				</LazyBoundary>
+			)}
+			{voiceSetupOpen && (
+				<VoiceSetupModal
+					theme={theme}
+					enabled={aCappellaEnabled}
+					onClose={closeVoiceSetup}
+					onOpenSettings={openACappellaSettings}
+				/>
+			)}
 
 			{/* --- SWITCH ACCOUNT (provider account for one agent) --- */}
 			<LazyBoundary

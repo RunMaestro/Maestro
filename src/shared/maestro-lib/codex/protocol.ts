@@ -103,6 +103,8 @@ export interface CodexAppServerTurn {
 /** The `thread` object on the `thread/start` / `thread/resume` response and `thread/started`. */
 export interface CodexAppServerThread {
 	id: string;
+	/** The model the thread runs on. Also at the top of a `thread/start` / `thread/resume` result. */
+	model?: string;
 }
 
 /**

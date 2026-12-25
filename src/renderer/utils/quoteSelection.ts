@@ -9,6 +9,8 @@
  * several passages with a comment each.
  */
 
+import { padDictatedText } from './dictationTargets';
+
 /**
  * Render text as a Markdown block quote: every line gets a `> ` prefix, blank
  * lines inside the selection become a bare `>` so the quote does not split in
@@ -47,6 +49,16 @@ export function appendBlockToDraft(draft: string, block: string): string {
 	const trimmed = draft.replace(/\s+$/, '');
 	const prefix = trimmed ? `${trimmed}\n\n` : '';
 	return `${prefix}${body}\n\n`;
+}
+
+/**
+ * Append typed text (`maestro-cli nav type`, a voice "type ... into the input")
+ * to the end of a draft, spaced the way dictation spaces words dropped into a
+ * text box (`padDictatedText`): one space after a word, none after whitespace
+ * or an opening bracket. Returns the draft unchanged for blank text.
+ */
+export function appendTextToDraft(draft: string, text: string): string {
+	return draft + padDictatedText(draft, text, '');
 }
 
 /**

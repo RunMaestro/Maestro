@@ -25,17 +25,21 @@ import {
 	TabGroup,
 	UnifiedTabRef,
 } from '../types';
+import { clampSnoozeLabel, snoozedEntryLabel } from '../../shared/snooze';
 import type { SnoozedTabSummary } from '../../shared/snoozeCommands';
 import { generateId } from './ids';
 import {
 	closeTab,
+	focusAiTabInSession,
 	closeFileTab,
 	closeBrowserTab,
+	closeSketchTab,
 	getRepairedUnifiedTabOrder,
 	ensureInUnifiedTabOrder,
 	aiTabFocusFields,
 	fileTabFocusFields,
 	browserTabFocusFields,
+	sketchTabFocusFields,
 	terminalTabFocusFields,
 } from './tabHelpers';
 import { closeTerminalTab } from './terminalTabHelpers';
@@ -153,7 +157,7 @@ export function resolveSnoozeTarget(
 		const paneRefs = collectLeafTabRefs(group.layout);
 		return {
 			tabId: id,
-			tabLabel: clampLabel(group.name) || 'Tab group',
+			tabLabel: clampSnoozeLabel(group.name) || 'Tab group',
 			canRunWakePrompt: paneRefs.some((ref) => ref.type === 'ai'),
 		};
 	}
@@ -212,6 +216,8 @@ function focusFieldsForKind(kind: SnoozableTabKind, tabId: string): Partial<Sess
 			return fileTabFocusFields(tabId);
 		case 'browser':
 			return browserTabFocusFields(tabId);
+		case 'sketch':
+			return sketchTabFocusFields(tabId);
 		case 'terminal':
 			return terminalTabFocusFields(tabId);
 	}
@@ -223,7 +229,8 @@ function focusFieldsForKind(kind: SnoozableTabKind, tabId: string): Partial<Sess
  * Waking must not create a duplicate when the user reopened the same thing
  * while it slept, and "the same thing" means something different per kind:
  * an AI tab is identified by its provider session, a file by its path on a
- * given host, a browser tab by its URL, a terminal by its working directory.
+ * given host, a browser tab by its URL, a sketch tab by its sketch, a terminal by
+ * its working directory.
  * Falling back to tab id alone (the old behaviour) only catches the case where
  * the very same tab object came back.
  */
@@ -252,6 +259,13 @@ function isSameSnoozedTab(entry: SnoozedTabEntry, session: Session): { id: strin
 		case 'browser': {
 			const tabs = session.browserTabs || [];
 			return tabs.find((t) => t.id === entry.tab.id) ?? tabs.find((t) => t.url === entry.tab.url);
+		}
+		case 'sketch': {
+			const tabs = session.sketchTabs || [];
+			return (
+				tabs.find((t) => t.id === entry.tab.id) ??
+				tabs.find((t) => t.sketchId === entry.tab.sketchId)
+			);
 		}
 		case 'terminal': {
 			const tabs = session.terminalTabs || [];
@@ -372,6 +386,17 @@ export function snoozeTab(
 			if (!closed) return null;
 			closedSession = closed.session;
 			entry = { type: 'browser', tab, ...common };
+			break;
+		}
+		case 'sketch': {
+			// Only the tab parks: the drawing stays in the store and its live
+			// session keeps the room and the bot online while the tab sleeps.
+			const tab = session.sketchTabs?.find((t) => t.id === tabId);
+			if (!tab) return null;
+			const closed = closeSketchTab(session, tabId);
+			if (!closed) return null;
+			closedSession = closed.session;
+			entry = { type: 'sketch', tab, ...common };
 			break;
 		}
 		case 'terminal': {
@@ -554,6 +579,9 @@ export function wakeSnoozedTab(
 			break;
 		case 'browser':
 			tabsPatch = { browserTabs: insertAt(session.browserTabs || [], entry.tab) };
+			break;
+		case 'sketch':
+			tabsPatch = { sketchTabs: insertAt(session.sketchTabs || [], entry.tab) };
 			break;
 		case 'terminal':
 			// pid 0 / idle is what tells the terminal host to spawn a fresh shell at
@@ -740,45 +768,65 @@ export function buildSnoozeHistoryRecord(
 	};
 }
 
-/** Trim a label to something that fits a list row. */
-function clampLabel(text: string): string {
-	const firstLine = text.trim().split('\n')[0];
-	return firstLine.length > 60 ? `${firstLine.slice(0, 57)}...` : firstLine;
+/** What landing on a tab actually took. */
+export interface FocusAiTabOutcome {
+	session: Session;
+	/** The tab landed on, or null when nothing by that id could be found. */
+	tabId: string | null;
+	action: 'focused' | 'woke' | 'reopened' | 'missing';
 }
 
 /**
- * Display label for a snoozed tab.
+ * Land on an AI tab wherever it currently lives: open, snoozed, or closed.
  *
- * Each kind names itself differently, and the fallbacks matter because the list
- * is read weeks later: an AI tab falls back to its opening message, a browser
- * tab to its URL, a terminal to its working directory. "Untitled tab" is the
- * last resort, not the second one.
+ * `focusAiTabInSession` already reveals a hidden consult tab and restores one
+ * from the closed-tab history, but it cannot see a snooze - a snoozed tab is
+ * removed from `aiTabs` entirely, so to that function it simply does not exist,
+ * and a jump would silently land on "whatever is active" instead. This wraps it
+ * with the wake, which is the piece that lives on this side of the
+ * tabHelpers/snoozeHelpers boundary.
+ *
+ * Used by every deep jump that may target a put-away conversation, including
+ * A Cappella's spoken recall ("back to the auth thing"). The returned `action`
+ * is what lets a caller say something true about what happened rather than
+ * assuming it focused something.
+ */
+export function focusAiTabWithSnooze(session: Session, tabId: string): FocusAiTabOutcome {
+	if (session.aiTabs?.some((tab) => tab.id === tabId)) {
+		return { session: focusAiTabInSession(session, tabId), tabId, action: 'focused' };
+	}
+
+	const snooze = session.snoozedTabs?.find(
+		(entry) => entry.type === 'ai' && entry.tab.id === tabId
+	);
+	if (snooze) {
+		// 'unsnoozed' rather than 'woke': the user pulled it back early by asking
+		// for it, and the snooze history should read that way.
+		const woken = wakeSnoozedTab(session, snooze.id, 'unsnoozed');
+		if (woken) return { session: woken.session, tabId: woken.tabId, action: 'woke' };
+	}
+
+	const closed = session.unifiedClosedTabHistory?.some(
+		(entry) => entry.type === 'ai' && entry.tab.id === tabId
+	);
+	if (closed) {
+		return { session: focusAiTabInSession(session, tabId), tabId, action: 'reopened' };
+	}
+
+	return { session, tabId: null, action: 'missing' };
+}
+
+/**
+ * Display label for a snoozed tab. The rules live in `shared/snooze.ts`
+ * ({@link snoozedEntryLabel}) because the main process names parked tabs too.
  */
 export function getSnoozedTabLabel(entry: SnoozedTabEntry): string {
-	if (entry.type === 'group') return clampLabel(entry.group.name) || 'Tab group';
-	return getParkedTabLabel(entry);
+	return snoozedEntryLabel(entry);
 }
 
-/**
- * Display label for one tab held off the strip with its kind: a snoozed tab, a
- * snoozed group's pane, or a closed-tab entry (`ClosedTabEntry` has the same
- * `{ type, tab }` shape). Same fallbacks as {@link getSnoozedTabLabel}.
- */
+/** Label for a parked or closed tab, using the shared snooze fallbacks. */
 export function getParkedTabLabel(entry: SnoozedGroupMember): string {
-	switch (entry.type) {
-		case 'ai': {
-			if (entry.tab.name) return entry.tab.name;
-			const firstUserLog = entry.tab.logs?.find((log) => log.source === 'user' && log.text?.trim());
-			if (firstUserLog?.text) return clampLabel(firstUserLog.text);
-			return entry.tab.agentSessionId ? entry.tab.agentSessionId.slice(0, 8) : 'Untitled tab';
-		}
-		case 'file':
-			return clampLabel(`${entry.tab.name}${entry.tab.extension}`) || 'Untitled file';
-		case 'browser':
-			return clampLabel(entry.tab.customTitle || entry.tab.title || entry.tab.url) || 'Browser tab';
-		case 'terminal':
-			return entry.tab.name || clampLabel(entry.tab.cwd) || 'Terminal';
-	}
+	return snoozedEntryLabel(entry);
 }
 
 /**
@@ -861,6 +909,10 @@ function captureGroupMember(session: Session, ref: UnifiedTabRef): SnoozedGroupM
 			const tab = session.browserTabs?.find((t) => t.id === ref.id);
 			return tab ? { type: 'browser', tab } : null;
 		}
+		case 'sketch': {
+			const tab = session.sketchTabs?.find((t) => t.id === ref.id);
+			return tab ? { type: 'sketch', tab } : null;
+		}
 		case 'terminal': {
 			const tab = session.terminalTabs?.find((t) => t.id === ref.id);
 			// The PTY dies with the pane. Keep the shell's identity, drop the
@@ -894,6 +946,8 @@ function closeGroupMember(session: Session, ref: UnifiedTabRef): Session {
 			return closeFileTab(session, ref.id)?.session ?? session;
 		case 'browser':
 			return closeBrowserTab(session, ref.id)?.session ?? session;
+		case 'sketch':
+			return closeSketchTab(session, ref.id)?.session ?? session;
 		case 'terminal':
 			return closeTerminalTab(session, ref.id);
 		default:
@@ -1026,6 +1080,7 @@ export function wakeSnoozedTabGroup(
 		ai: [] as Session['aiTabs'],
 		file: [] as NonNullable<Session['filePreviewTabs']>,
 		browser: [] as NonNullable<Session['browserTabs']>,
+		sketch: [] as NonNullable<Session['sketchTabs']>,
 		terminal: [] as NonNullable<Session['terminalTabs']>,
 	};
 	for (const member of keep) {
@@ -1053,6 +1108,9 @@ export function wakeSnoozedTabGroup(
 			],
 			filePreviewTabs: [...(session.filePreviewTabs || []), ...restored.file],
 			browserTabs: [...(session.browserTabs || []), ...restored.browser],
+			...(restored.sketch.length > 0
+				? { sketchTabs: [...(session.sketchTabs || []), ...restored.sketch] }
+				: {}),
 			terminalTabs: [...(session.terminalTabs || []), ...restored.terminal],
 			tabGroups: [...(session.tabGroups || []), group],
 			unifiedTabOrder: nextOrder,

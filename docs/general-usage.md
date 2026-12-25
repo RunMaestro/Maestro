@@ -67,7 +67,7 @@ Each agent shows a color-coded status indicator:
 For agents whose working directory is a git repository, the same set of git actions is reachable three ways:
 
 - **Header branch pill** - hover the pill showing the current branch name (clicking works too).
-- **Left Bar right-click** - right-click the agent in the agent list.
+- **Left Bar right-click** - right-click the agent in the agent list and open **Repository**.
 - **Command palette** (`Cmd+K` / `Ctrl+K`) - search for the action by name, no mouse required.
 
 | Action                  | What it does                                                                                                  |
@@ -111,6 +111,7 @@ The **File Explorer** (Right Panel → Files tab) lets you browse project files.
 - **SQLite databases** with a row grid, schema view, read-only SQL, and optional editing - see **[SQLite Viewer](./sqlite-viewer)**
 - **Line numbers** for easy reference
 - **Search within file** (`Cmd+F` / `Ctrl+F`)
+- **Chat with the document** (`Cmd+Shift+\` / `Ctrl+Shift+\`, or the chat button in the bottom-left of the preview) - see below
 - **Built-in code editor** (`Cmd+E` / `Ctrl+E` on any text file): autocomplete, auto-closing brackets and tags, multiple cursors, find and replace, toggle comment and line moves, optional Vim keybindings, and right-click to quote a selection into your message - see **[Editing Files](./file-editor)**
 
 Several formats come with a filtering language built for that format rather than
@@ -149,6 +150,87 @@ way while you are typing: it does nothing in the find bar, in the markdown
 editor, or on a file with no headings. The same command is in the command
 palette (`Cmd+K` / `Ctrl+K`) as **Jump to Heading**, which appears only while a
 markdown file is open in preview.
+
+### Chatting with a Document
+
+The chat button in the **bottom-left** of the preview (`Cmd+Shift+\` /
+`Ctrl+Shift+\`) opens a small chat about the file you are reading, mirroring the
+Table of Contents on the other side. The command palette (`Cmd+K` / `Ctrl+K`)
+has the same action as **File: Chat with Document** while a file preview is the
+active tab. Ask a question and the agent answers in the panel: the agent that
+owns the preview, or the agent you are looking at. It is not limited to the
+file: it reads whatever else it needs and uses its tools normally. It just
+starts from your document rather than from nothing.
+
+The panel sits above the button, which stays visible while the chat is open.
+While the panel is closed, a dot on the button shows the chat has messages, and
+the dot pulses while the agent is working. The header names the file (hover for
+the full path). Press `Escape`, the shortcut again, or the button to close it.
+Clicking the document does not close it, so you can scroll and select text with
+the chat open. Drag the top or right edge to resize the panel; double-click an
+edge to reset it. Its size is remembered, and it grows with the conversation up
+to the size of the preview.
+
+Type into the box, or use the microphone beside Send:
+
+- **Type.** `Enter` sends, `Shift+Enter` breaks a line.
+- **With A Cappella off**, the microphone dictates into the box with the
+  browser's speech recognizer, so you can fix the words before sending. Nothing
+  is spoken back. A build with no speech recognizer shows no microphone.
+- **With [A Cappella](./voice-mode#talking-to-a-document) on**, the microphone
+  starts a voice session about this document and the reply is spoken back.
+
+The microphone works as a hold or as a tap: hold it for one sentence, or tap
+once to leave it running and tap again to stop. How long a press must last to
+count as a hold is **Tap vs hold** in A Cappella's
+[Voice Controls](./voice-mode#the-two-hotkeys) (300 ms by default). Releasing a
+hold sends the utterance and keeps the voice session. Closing the panel ends its
+document voice session.
+
+All inputs land in the **same conversation**, so you can ask something out loud,
+type the follow-up, and read both in the chat. The conversation is an ordinary
+AI tab that Maestro keeps out of your tab strip until you want it, which means:
+
+- **It survives a restart.** Come back to the file tomorrow, open the chat, and
+  the whole conversation is still there.
+- **Each agent has its own chat** about the same file.
+- **It writes no History entries.** Open the conversation in a tab to work with
+  it like any other.
+- **Open in tab** in the panel header reveals the conversation in the tab strip
+  and switches to it. It is available once the chat has started.
+- **Recent chats** lists every conversation about this file with this agent,
+  newest first, and restores the one you pick. Type to search the messages.
+  **New chat** keeps the current thread in that list and starts a fresh session
+  with your next message. Nothing is deleted.
+
+The first message hands the agent the file's path and asks it to read the file
+first. If the agent is busy, your message is queued and shows as queued in the
+chat until the agent takes it. The status line under the messages reads
+_Ready_, the elapsed time while the agent works, _Waiting for your answer_ or
+_Waiting for permission_ when the agent has asked you something, or
+_Queued · waiting for the agent_, plus a count of queued messages.
+
+Attach, paste, or drop images into the composer; images sent with no text ask
+_What can you tell me about these images?_ **Stop** interrupts this document's
+reply and withdraws its queued messages, and leaves the agent's other tabs
+alone. The text size control beside the box sets the chat's text size, which is
+remembered.
+
+With no agent open, a **No agent to chat with** notice says _Open an agent
+before chatting about_ the file, and your draft stays in the box.
+
+The button is offered on any file with text in it. Images (SVG included),
+audio and video, Parquet tables, archives, and compiled binaries give the agent
+nothing to read, so they do not offer it.
+
+Document chat works the same in the [web interface](./remote-control), except
+for voice: A Cappella stays in the desktop app.
+
+From the command line, `maestro-cli open-file <path>` opens the file preview,
+and `maestro-cli voice start --document <path> --agent <id>` starts a voice
+session about the file (see [Talking to a document](./voice-mode#talking-to-a-document)).
+There is no `maestro-cli` verb yet that opens the chat panel or sends a typed
+message to it.
 
 ### CSV and TSV Tables
 
@@ -464,9 +546,10 @@ That request travels with the command. When you ask for a follow-up, the model s
 **How the suggestion is made:**
 
 - **The model only names the command; it never runs anything.** The request is answered with tools disabled and in read-only mode, so a task-shaped request ("clean up the build output") comes back as a command to look at rather than as work already done.
-- **It is the tab's own provider**, billed and configured like any other turn on that tab. The mode strip shows the model and effort it will use.
+- **It is the tab's own provider by default**, billed and configured like any other turn on that tab. The mode strip shows the model and effort it will use.
+- **You can move it to a local model or your own endpoint.** Assign the **AI command mode** task under **Settings → Models → System Two** (see [Local Models](./local-models#the-tasks)), or run `maestro-cli models assign ai-command <source>`. The mode strip then names that model instead, and the proposal adds one line saying what the command does. If the assigned model cannot run, the request fails with the reason. It does not fall back to the tab's provider. **Off** switches AI Command Mode off: a request is refused and tells you where the setting is.
 - **The agent's conversation is untouched.** The request and the suggestion never enter the agent's context, the same as any other command-mode activity.
-- **The prompt is yours to change.** It is a core prompt (`ai-command`), editable under **Settings → Maestro Prompts → Commands**, like every other Maestro prompt. See [Prompt Customization](/prompt-customization).
+- **The prompt is yours to change.** It is a core prompt (`ai-command`, or the shorter `ai-command-local` when a local model or endpoint is assigned), editable under **Settings → Maestro Prompts → Commands**, like every other Maestro prompt. See [Prompt Customization](/prompt-customization).
 
 There is no rung above AI Command Mode, so a `!` typed here is an ordinary character - your request is prose, and prose contains bangs.
 
@@ -773,6 +856,11 @@ the message, flashes it, and opens the tab's Find bar on your query, so `Enter` 
 `Shift+Enter` continues from there. To search only the agent you're on, pick it
 in Search's **Agents** filter.
 
+When [Semantic search](./local-models#semantic-search) has a source that is ready,
+Search also shows a **Semantic** chip. With it on you describe what you are looking
+for instead of typing exact words, and the messages list by how close they are in
+meaning. See [Search by meaning](./search#search-by-meaning).
+
 ## Pinned Messages
 
 Pin a message to find it again without scrolling. Hover one of your messages or an
@@ -802,6 +890,21 @@ finds it again.
 
 Scripts use `maestro-cli tab pins` (`list`, `add`, `remove`, `rename`, `show`). See
 the [CLI docs](./cli#message-pins).
+
+## Deleting a Message
+
+Hover one of your messages and click the trash icon (**Delete message and response**)
+in its action bar. The icon turns into an inline **Delete?** with **Yes** and **No**.
+**Yes** removes your message and everything after it up to your next message, and
+removes the same exchange from the provider's session, so the agent no longer sees it.
+This works for agents on an SSH remote too: Maestro edits the session on the remote.
+
+If the provider refuses, nothing is removed and a toast says **Message was not
+deleted**: "It remains in the agent's context." followed by the reason. A tab with Grok
+history is never edited; the toast **Grok history deletion unavailable** tells you to
+manage that session in Grok CLI.
+
+There is no `maestro-cli` verb for deleting a message.
 
 ## Agent Task List
 
@@ -914,6 +1017,7 @@ Agents are the core of Maestro - each agent represents an AI coding assistant ru
 
 - **New Session Message** - A hidden message prefixed to the first message of every new provider session. Use this for initial context, setup instructions, or persona definitions that should apply at the start of every conversation. Not visible in chat. See [When Each Message Is Sent](#when-each-message-is-sent).
 - **Nudge Message** - A hidden message appended to every message you type to the agent. This is useful for persistent instructions or reminders that guide the agent's behavior across all conversations. It is not added to automation. See [When Each Message Is Sent](#when-each-message-is-sent).
+- **Auto Drive** - Your standing answers. When a turn ends, a model reads the reply against these instructions and may answer it for you. See [Auto Drive](#auto-drive).
 - **Custom Path** - Override the default executable path
 - **Custom Arguments** - Additional command-line arguments
 - **Environment Variables** - Custom environment variables for the agent process
@@ -942,17 +1046,96 @@ Auto Run and Cue start a new provider session for each task, iteration, or run, 
 
 If automation needs an instruction on every turn, put it in the New Session Message, in the Auto Run document, or in the Cue prompt. The Nudge Message will not reach it.
 
+### Auto Drive
+
+Many replies need only a "yes" or a small nudge. Auto Drive writes those for you. Turn on the **Auto Drive** switch, under **Nudge Message** in New Agent and Edit Agent, and write down how you would answer. It starts with an example that you can keep, change, or replace:
+
+> If you hit a simple error that looks recoverable, go ahead and try again. If the same error comes back, stop and ask me.
+
+Turn the switch off and the instructions and the model are grayed out but kept for the next time.
+
+When a turn ends, a model reads your last message and the agent's reply against those instructions. If they say what to answer, it sends that message to the same tab. If they do not cover the question, or the work is done, it sends nothing and the turn waits for you.
+
+Most turns end with a report and nothing to answer, so most replies never reach the model. A fast check reads the opening and the end of each reply first. It lets through:
+
+- **A question**, a choice, a request for approval, or an agent that says it is waiting for you.
+- **Work your instructions act on without a question**, such as "when you open a pull request, ask for a review".
+
+**The reply filter.** What your instructions cover is in the text, so the text decides the check. When you save instructions, the agent's own model reads them once and writes a filter: a short list of word patterns, with test replies that must be read and must be skipped.
+
+| Instructions                            | What the model reads                                                          |
+| --------------------------------------- | ----------------------------------------------------------------------------- |
+| "If it costs less than $5, go ahead."   | Questions that mention a cost. Other questions are skipped.                   |
+| "If it can be undone, go ahead."        | Every question.                                                               |
+| "If you hit a simple error, try again." | Replies that report an error, and questions about trying again.               |
+| "When you finish, run the tests."       | Every reply, because any of them may be finished work. This is the slow case. |
+
+- The filter belongs to the exact text. Change the instructions and the agent writes another. Agents with the same instructions share one.
+- Maestro checks it before use: every pattern must be fast on any text, must pass its own test replies, and must not catch many plain reports. If it fails three times, or the model is down, there is no filter.
+- With no filter, every question and every failure goes to the model. If your instructions look like they act on finished work, every reply does.
+- A reply in a language other than English goes to the model if the check cannot read it.
+- **Edit Agent > Auto Drive > Reply filter** shows the patterns and test replies. **Regenerate** has the agent write another. The current one stays in use until the new one passes.
+
+The System Logs show how each reply was sorted, and by which patterns, under the context `[AutoDrive]`. A pattern from the agent's own filter starts with `own:`.
+
+Good instructions name a situation, a limit, and an answer. Combine the ones that fit you:
+
+| Situation          | Instruction                                                                            |
+| ------------------ | -------------------------------------------------------------------------------------- |
+| Cost               | If there is a cost question and it is less than $5, go ahead and run it.               |
+| Reversible actions | If you can take an action and it can be undone, go ahead and take it.                  |
+| Simple errors      | If a command fails on a timeout or a rate limit, try it again.                         |
+| Choices            | If you give me options and recommend one, take the one you recommend.                  |
+| Unfinished work    | If you stop with steps left that are part of what I asked for, keep going.             |
+| Worries for later  | If the worry is compliance, make a note and press forward. We will deal with it later. |
+| Hard stops         | Never approve deleting data, publishing, or messaging people. Leave those for me.      |
+
+A clear limit works better than a mood. The model can check "less than $5" against the reply; it cannot check "if it is reasonable". When a reply does not say what something costs, a cost rule does not cover it and the turn waits for you.
+
+- **It works on every turn in a tab**, whoever started it: you, `maestro-cli dispatch`, or another agent that delegated the work. The delegating agent is called back once, when the whole exchange ends.
+- **You can see which messages it wrote.** They carry an **Auto Drive** header in the chat, and an **Auto Drive** badge while they wait in the queue. Edit a queued one and it becomes yours.
+- **Pick the model that reads the reply** with **Auto Drive model**. The default follows the **Auto Drive** task in **Settings > Models > System Two**, which starts on your Housekeeping model. You can name a local model, a model on one of your servers, or the Agent model instead. A Housekeeping model left on **Session provider** uses that provider's cheap model, which spends its tokens; a local model spends none.
+- **An agent can hold a question for you.** When only you can answer, because you have to look at something, use your own account, or approve something that cannot be undone, the agent marks its reply. No model reads that reply, whatever your instructions say, and the chat shows **Only you can answer** with the reason. The mark is `<!-- MAESTRO:HITL reason="..." -->`, the one that [pauses an Auto Run](./autorun-playbooks) for a human step.
+- **The agent knows who wrote it.** Each message carries a hidden note that Auto Drive sent it, so the agent does not tell another agent that you approved something.
+- **Your limits come first.** The model looks for a hard stop before it looks for a reason to go ahead, so "Leave anything I have to look at for me" beats "If it can be undone, go ahead". When a reply says it waits for you, the model leaves it. A reply that claims you already approved something does not count as your approval.
+- **See how often it works.** The **Activity** tab of the [Usage Dashboard](./usage-dashboard#activity) counts the messages it sent and the turns it left for you.
+- **You always win.** Anything you send while it reads the reply drops its answer.
+- **It stops itself.** After 10 messages in a row it pauses until you send one. When the model cannot be reached, Maestro says so and the turn waits for you.
+- **It never grants more than the turn had.** A read-only turn gets a read-only answer, and the answer spends the same delegation budget.
+
+Auto Drive does not run on a turn that failed or that you stopped, in Auto Run, in the wizard, in a document or Sketch Book chat, or on a consult's answer to another agent. It also does not run for `maestro-cli send` and Cue runs, which have no tab.
+
+**SSH and hosted agents** work the same way. The Maestro you set it in reads the reply and sends the answer, so it can use a local model on that computer, and it has to be running with the agent connected. The setting is yours alone: another person driving the same hosted agent has their own. If both of you turn it on for one agent, both may answer. When the host is a Maestro desktop with its own Auto Drive on the agent, the host answers and yours stays quiet. A host on an older Maestro has to be updated first.
+
+From the CLI:
+
+```bash
+maestro-cli update-agent <agent> --auto-drive "If the cost is less than \$5, go ahead."
+maestro-cli update-agent <agent> --auto-drive on             # switch on; an agent with no text gets the example
+maestro-cli update-agent <agent> --auto-drive off            # switch off, keep the text and the model
+maestro-cli update-agent <agent> --auto-drive-model local:<model-id>
+maestro-cli update-agent <agent> --auto-drive-model default  # follow the Auto Drive task
+maestro-cli update-agent <agent> --auto-drive ""             # remove it
+maestro-cli update-group-settings <group> --auto-drive "..." # default for new agents in a group
+maestro-cli models assign auto-drive local:<model-id>        # the task's model, for every agent
+maestro-cli show agent <agent> --json                        # read it back (autoDrive)
+maestro-cli auto-drive filter -a <agent>                     # the reply filter in use
+maestro-cli auto-drive filter -a <agent> --regenerate        # have the agent write another
+```
+
 ### Editing Agents
 
-Right-click any agent in the left panel and select **Edit Agent...** to modify its configuration. You can change the name, new session message, nudge message, custom paths, arguments, environment variables, additional directories, model, and effort. Model and effort set here apply as the default to new tabs; existing tabs that haven't been overridden also follow this default. To override on a single tab without changing the agent-wide default, use the model/effort pill in that tab's input bar.
+Right-click any agent in the left panel and select **Edit Agent...** to modify its configuration. The modal has five tabs: **General** (name, group, working directory, additional directories, new session message, nudge message, Auto Drive), **Harness** (the agent CLI: Claude Code, Codex, OpenCode and so on, plus its custom path, arguments and environment variables), **Models** (model source, tiers, gateway and token proxy, System One), **Peers** (which other agents this one may [consult or delegate to](./agent-delegation)), and **SSH** (remote execution). `Cmd+Shift+[` and `Cmd+Shift+]` (`Ctrl+Shift+[` and `Ctrl+Shift+]` on Windows and Linux) move between the tabs; in Edit Agent, `Cmd+[` and `Cmd+]` (`Ctrl+[` and `Ctrl+]`) do too. A tab shows a dot when it holds a field with an error, and the modal is resizable and remembers its size. The same tabs make up the New Agent dialog and [Group Settings](./features#groups). Model and effort set here apply as the default to new tabs; existing tabs that haven't been overridden also follow this default. To override on a single tab without changing the agent-wide default, use the model/effort pill in that tab's input bar. From the command line, `maestro-cli show agent <agent>` reads the same fields and `maestro-cli update-agent <agent>` writes them (see [Creating, Updating, and Removing Agents](./cli#creating-updating-and-removing-agents)).
 
-Changing the **Agent Provider** here is a plain switch by default. Tabs, transcripts, drafts, queued messages, and file previews are kept; each tab starts a new conversation on the new provider, and switching back resumes the old one. The provider's own settings (binary path, arguments, environment, model, effort) are parked per provider, so switching back restores them too.
+Changing the **Agent Harness** here is a plain switch by default. Tabs, transcripts, drafts, queued messages, and file previews are kept; each tab starts a new conversation on the new provider, and switching back resumes the old one. The provider's own settings (binary path, arguments, environment, model, effort) are parked per provider, so switching back restores them too.
 
-Where a converter exists (marked **Carry Over**), you can also check **Convert memory and session history** to carry conversations and project memory across. Conversion is opt-in: it opens a native translation preflight that lists any limits, and saving accepts them. Native resume and round-trip conversion remain unverified until live acceptance checks pass. A running turn defers the migration until its final native events are recorded. If the conversion is blocked or fails, a notice says so and saving switches providers without converting.
+Where a converter exists (marked **Carry Over**), you can also check **Convert memory and session history** to carry conversations and project memory across. Conversion is opt-in: it opens a native translation preflight that lists any limits. When the plan has warnings, check **Allow experimental carry-over** beside **Save Changes**; the button stays disabled until you do. Native resume and round-trip conversion remain unverified until live acceptance checks pass. A running turn defers the migration until its final native events are recorded. If the conversion is blocked or fails, a notice says so and saving switches providers without converting.
 
 ### Deleting Agents
 
 Right-click an agent and select **Remove Agent** to delete it. This removes the agent from Maestro but does not delete any files or AI session data.
+
+If the agent's group has an [Offboarding prompt](./group-lifecycle), Maestro runs it first and removes the agent when that turn ends or its time limit passes. A dialog shows the turn's progress; **Remove now, skip Offboarding** removes the agent at once.
 
 ### Agent Configuration via Quick Actions
 
@@ -1004,6 +1187,10 @@ Organize agents into groups for better project management:
 - Click the group header to collapse or expand
 - Groups remember their collapsed state
 
+**Defaults for new agents:**
+
+- Right-click the group header → **Group Settings...** (or `Cmd+K` / `Ctrl+K` → "Group Settings" while an agent in the group is active) to set what a new agent in the group starts with, the text of the group's pill label, and the [Onboarding and Offboarding](./group-lifecycle) prompts the group runs when an agent joins or leaves it. See [Groups](./features#groups).
+
 **Hiding a group:**
 
 Hiding sits between collapsing a group and deleting it. Right-click the group header and choose **Hide Group** to remove the group from the Left Bar. Its agents are not changed: search and the `Cmd+O` / `Ctrl+O` switcher still find them, in a separate tier below the live and idle agents.
@@ -1028,19 +1215,22 @@ Right-click any agent for quick actions. The menu is headed by the name of the a
 
 - **Rename** - Change the agent's display name
 - **Edit Agent...** - Open configuration modal
-- **Duplicate...** - Create a new agent with the same settings
-- **Export Agent...** - Save the agent to a bundle file: its settings, playbooks, Cue subscriptions and Claude Code assets. Tick **Exact copy** to restore it later on this machine exactly as it was (see [Sharing Pipelines and Agents](./maestro-cue-bundles#exact-copies))
+- **Agent Tools > Duplicate...** - Create a new agent with the same settings
+- **Agent Tools > Export Agent...** - Save the agent to a bundle file: its settings, playbooks, Cue subscriptions and Claude Code assets. Tick **Exact copy** to restore it later on this machine exactly as it was (see [Sharing Pipelines and Agents](./maestro-cue-bundles#exact-copies))
 - **Add/Remove Bookmark** - Toggle bookmark status
 - **Move to Group** - Organize into groups
 - **Move to Window** - Send the agent to another Maestro window
-- **View Git Log / View Git Diff / Git Pull / Git Push / Change Branch / Create Pull Request** - the full [git menu](#git-actions), for git repositories only
-- **Create Worktree** - Create a git worktree sub-agent (if configured)
-- **Configure Worktrees** - Set up worktree configuration
-- **Configure Maestro Cue** - Set up event-driven automation for this agent
-- **Copy Agent GUID to Clipboard** - Copy the agent's unique identifier
+- **Repository** - the full [git menu](#git-actions), for git repositories only
+- **Repository > Create Worktree** - Create a git worktree sub-agent (if configured)
+- **Repository > Configure Worktrees** - Set up worktree configuration
+- **Agent Tools > Configure Maestro Cue** - Set up event-driven automation for this agent
+- **Agent Tools > View Delegation Graph** - Open the agent's delegation graph when it has connections
+- **Agent Tools > Copy Agent GUID** - Copy the agent's unique identifier
 - **Remove Agent** - Delete the agent from Maestro
 
 The git actions here act on the agent you right-clicked, so you can pull or inspect the log of a background agent without switching to it first.
+
+Hover or click **Repository** or **Agent Tools** to open its submenu. With the category focused, **Right Arrow** enters it; **Left Arrow** or **Escape** returns to the category. Press **Escape** again to close the context menu. Running Git operations remain visible on the Repository row while its submenu is closed.
 
 ### Sidebar Width
 
@@ -1124,6 +1314,7 @@ Nothing is written until you press Enter, so browsing costs nothing.
 **Without a keyboard.** Click a model row or an effort stop to select it, and double-click to apply and close. Clicking outside the console cancels, the same as Escape.
 
 - Which models and effort levels appear depends on the agent. The caption under the wheel names the vendor of whichever model you are on, which is what tells Claude, OpenAI and Gemini entries apart on a multi-provider CLI like Copilot-CLI.
+- After the provider's own models, the wheel lists every model your [Local Models](./local-models) sources serve (Ollama, LM Studio, the Maestro model server), the same ones the model pill's dropdown lists. The caption names the source of the one you are on, and typing a source's name (`olla`) jumps to its models. Applying a source model runs this tab on that source; applying a provider model runs the tab on its provider again. Sources are offered only where the pill offers them: not for an agent on an SSH remote or a hosted agent.
 - `(default)` clears the tab's override and falls back to the agent's own setting.
 - Not every model honors effort. Agents that expose the knob pass it through, and a model that has no reasoning budget ignores it.
 - The effort bars under the stops rise with the level, so you can read where you are on the scale without reading the labels. `(default)` sits apart from the scale and has no bar - it means "let the agent decide" rather than naming a level.

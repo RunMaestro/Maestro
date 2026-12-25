@@ -103,7 +103,7 @@ describe('stats usage verbs', () => {
 			);
 			const text = output();
 			expect(text).toContain('Delegated:       67% of tracked time');
-			expect(text).toContain('Nov 13, 2026: 10 interactive / 2 Auto Run / 1 Cue');
+			expect(text).toContain('Nov 13, 2026: 10 interactive, 2 Auto Run/Drive, 1 Cue');
 			expect(text).not.toContain('Nov 8, 2026:');
 		});
 
@@ -111,13 +111,18 @@ describe('stats usage verbs', () => {
 			const send = replyWith({});
 			await expect(statsDelegation({ range: 'fortnight', json: true })).rejects.toThrow('exit');
 			expect(send).not.toHaveBeenCalled();
-			expect(String(spies.consoleErrorSpy.mock.calls[0][0])).toContain('Invalid range');
+			// failCommand: a --json failure is one JSON line on stdout.
+			expect(JSON.parse(output())).toMatchObject({
+				success: false,
+				error: expect.stringContaining('Invalid range'),
+			});
 		});
 
 		it('fails on an error frame instead of printing an empty result', async () => {
 			replyWith({ type: 'error', message: 'Database not initialized' });
 			await expect(statsDelegation({ json: true })).rejects.toThrow('exit');
-			expect(JSON.parse(String(spies.consoleErrorSpy.mock.calls[0][0]))).toEqual({
+			expect(JSON.parse(output())).toEqual({
+				success: false,
 				error: 'Database not initialized',
 			});
 		});
@@ -281,6 +286,18 @@ describe('stats usage verbs', () => {
 						resilienceEvents: 1,
 						resilienceRecovered: 1,
 						resilienceRetries: 4,
+						autoDrive: {
+							turns: 40,
+							sent: 12,
+							agentsAnswered: 3,
+							noQuestion: 10,
+							leftForUser: 17,
+							held: 2,
+							limited: 0,
+							unavailable: 1,
+							needed: 30,
+							answerRate: 40,
+						},
 						shortcutPresses: 42,
 					},
 					byShortcut: [{ shortcutId: 'toggleSidebar', count: 9 }],
@@ -292,6 +309,7 @@ describe('stats usage verbs', () => {
 							autoRunTasksCompleted: 8,
 							wizardRuns: 0,
 							resilienceEvents: 0,
+							autoDriveSent: 12,
 							shortcutPresses: 0,
 						},
 					],
@@ -305,6 +323,9 @@ describe('stats usage verbs', () => {
 			expect(text).toContain('Most used shortcuts: toggleSidebar 9');
 			expect(text).toContain('Agent turns by hour: 9 AM 5');
 			expect(text).toContain('Resilience:      1 outages (1 recovered), 4 retries');
+			expect(text).toContain(
+				'Auto Drive:      12 messages sent, 40% of 30 turns that may need an answer (17 left for you, 1 not checked)'
+			);
 			expect(text).toContain('Shortcuts:       42 presses');
 			expect(text).toContain('Nov 12, 2026: 3 Auto Runs');
 		});

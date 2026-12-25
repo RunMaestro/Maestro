@@ -209,20 +209,25 @@ describe('StatsDB class (mocked)', () => {
 			const db = new StatsDB();
 			db.initialize();
 
-			// Migrations v1-v16: initial schema, is_remote column, session_lifecycle
+			// Migrations v1-v26: initial schema, is_remote column, session_lifecycle
 			// table, compound indexes, is_worktree column, image_annotations table,
 			// shortcut_usage_daily table, multi_window_usage_daily table,
 			// query_events token/cost columns, resilience_events table,
 			// wizard_runs table, query_events user_name column, wizard_runs.active_ms,
 			// shortcut_usage_by_id table + idx_query_start_session (v14),
 			// auto_run_sessions kind column (v15), token_speed_hourly table (v16),
-			// activity_counters table (v17).
-			expect(db.getTargetVersion()).toBe(17);
+			// local_model_runs table, proxy_requests table, proxy_requests routed_to
+			// column, s1_decisions table, s1_decisions tab_id and cached columns, the
+			// local_model_runs rebuild with the query_events Run on and routed tier
+			// columns, the proxy_requests provider usage columns, the proxy_requests
+			// telemetry columns (effective mode, block counts, provider reportedness),
+			// the activity_counters table (v25), and the auto_drive_events table (v26).
+			expect(db.getTargetVersion()).toBe(26);
 		});
 
 		it('should return false from hasPendingMigrations() when up to date', async () => {
 			mockDb.pragma.mockImplementation((sql: string) => {
-				if (sql === 'user_version') return [{ user_version: 17 }];
+				if (sql === 'user_version') return [{ user_version: 26 }];
 				return undefined;
 			});
 
@@ -238,7 +243,7 @@ describe('StatsDB class (mocked)', () => {
 			// by checking current version < target version
 
 			// Simulate a database that's already at the target version
-			let currentVersion = 17;
+			let currentVersion = 26;
 			mockDb.pragma.mockImplementation((sql: string) => {
 				if (sql === 'user_version') return [{ user_version: currentVersion }];
 				// Handle version updates from migration
@@ -253,8 +258,8 @@ describe('StatsDB class (mocked)', () => {
 			db.initialize();
 
 			// At target version, no pending migrations
-			expect(db.getCurrentVersion()).toBe(17);
-			expect(db.getTargetVersion()).toBe(17);
+			expect(db.getCurrentVersion()).toBe(26);
+			expect(db.getTargetVersion()).toBe(26);
 			expect(db.hasPendingMigrations()).toBe(false);
 		});
 

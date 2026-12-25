@@ -1,6 +1,8 @@
 /**
  * @file FileSearchModal.test.ts
- * @description Tests for FileSearchModal's flattenPreviewableFiles helper
+ * @description Tests for the file list Fuzzy File Search works over
+ * (`flattenPreviewableFiles`) and its ranking (`rankFilesByQuery`), which the
+ * modal, `maestro-cli nav file` and the voice Operator all share.
  *
  * The search spans the whole tree - there is no expanded-folder scope any
  * more, so these cover:
@@ -12,6 +14,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { flattenPreviewableFiles } from '../../../renderer/components/FileSearchModal';
+import { rankFilesByQuery } from '../../../renderer/utils/fileSearch';
 import type { FileNode } from '../../../renderer/types/fileTree';
 
 // Reusable test tree:
@@ -107,5 +110,25 @@ describe('flattenPreviewableFiles', () => {
 		expect(rootFile?.depth).toBe(0);
 		expect(indexFile?.depth).toBe(1);
 		expect(appFile?.depth).toBe(2);
+	});
+});
+
+describe('rankFilesByQuery', () => {
+	const files = flattenPreviewableFiles(testTree);
+
+	it('puts the file whose name matches first, and drops what does not match', () => {
+		const ranked = rankFilesByQuery(files, 'modal').map((file) => file.fullPath);
+		expect(ranked[0]).toBe('src/components/Modal.tsx');
+		expect(ranked).not.toContain('package.json');
+	});
+
+	it('matches on the path as well as the name', () => {
+		expect(rankFilesByQuery(files, 'docs/read').map((file) => file.fullPath)).toEqual([
+			'docs/README.md',
+		]);
+	});
+
+	it('matches nothing for an empty query: the caller owns the unfiltered list', () => {
+		expect(rankFilesByQuery(files, '   ')).toEqual([]);
 	});
 });

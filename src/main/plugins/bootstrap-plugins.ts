@@ -98,7 +98,7 @@ import { broadcastSessionLifecycle } from '../ipc/handlers/persistence';
 import { generateTabName } from '../ipc/handlers/tabNaming';
 import { registerPluginsHandlers } from '../ipc/handlers/plugins';
 import { flushPendingSessionWrites } from '../stores/instances';
-import { getLiveSessions, getSessionsStore, getSshRemoteById } from '../stores';
+import { getGroupsStore, getLiveSessions, getSessionsStore, getSshRemoteById } from '../stores';
 import type {
 	MaestroSettings,
 	SessionsData,
@@ -122,6 +122,8 @@ import {
 import { DEMO_MODE } from '../constants';
 
 import { prepareMaestroSystemPromptCli } from '../../cli/services/system-prompt';
+import { localSystemOneAccess } from '../utils/maestro-system-prompt';
+import { noteAutoSessionLaunch, resolveAgentAutoTurn } from '../local-models/auto-turn';
 import {
 	transcriptMessagesToLogEntries,
 	stripSynopsisTurns,
@@ -848,6 +850,7 @@ export async function bootstrapPlugins(
 			activeTabId: tabId,
 			activeFileTabId: null,
 			activeBrowserTabId: null,
+			activeSketchTabId: null,
 			activeTerminalTabId: null,
 			inputMode: 'ai',
 			unifiedTabOrder: [
@@ -879,6 +882,7 @@ export async function bootstrapPlugins(
 		...(tabId ? { activeTabId: tabId } : {}),
 		activeFileTabId: null,
 		activeBrowserTabId: null,
+		activeSketchTabId: null,
 		activeTerminalTabId: null,
 		inputMode: 'ai',
 		activeGroupId: null,
@@ -924,6 +928,7 @@ export async function bootstrapPlugins(
 					activeTerminalTabId: tabId,
 					activeFileTabId: null,
 					activeBrowserTabId: null,
+					activeSketchTabId: null,
 					inputMode: 'terminal',
 				};
 			}
@@ -1172,7 +1177,16 @@ export async function bootstrapPlugins(
 			return mod.spawnAgent(...args);
 		},
 		recordRelayOrigin: markRelaySession,
-		prepareSystemPrompt: prepareMaestroSystemPromptCli,
+		// This builder runs in the main process here, so it asks the System One
+		// service directly instead of the WS bridge the CLI goes through, and it
+		// reads the agent list from the store instead of the sessions file.
+		prepareSystemPrompt: (agent, consultChain) =>
+			prepareMaestroSystemPromptCli(agent, {
+				readSystemOneAccess: localSystemOneAccess,
+				readAgents: () => sessionsStore.get('sessions', []) as SessionInfo[],
+				readGroups: () => getGroupsStore().get('groups', []),
+				consultChain,
+			}),
 		issueRunToken: (agentId, ttlMs, receiptToolId, unattended) =>
 			pluginToolRunIdentity.issue(agentId, ttlMs, receiptToolId, unattended),
 		getRunReceipts: (token) => pluginToolRunIdentity.getReceipts(token),
@@ -1185,6 +1199,8 @@ export async function bootstrapPlugins(
 				`agents.send -> agent ${agentId} providerSession=${resumed ? 'resume' : 'fresh'}`,
 				'[PluginAudit]'
 			),
+		resolveAutoTurn: resolveAgentAutoTurn,
+		noteAutoSessionLaunch,
 	});
 	const updateRelayAgent = (
 		agentId: string,
@@ -1577,7 +1593,7 @@ export async function bootstrapPlugins(
 						enableMaestroP: session.enableMaestroP,
 						maestroPMode: session.maestroPMode,
 						maestroPPath: session.maestroPPath,
-						useUtilityAgent: false,
+						useModelMap: false,
 					},
 					signal
 				);

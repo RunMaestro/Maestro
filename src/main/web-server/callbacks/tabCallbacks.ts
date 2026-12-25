@@ -8,6 +8,7 @@ import { createKeyedWriteQueue } from '../../utils/atomic-json-store';
 import { holdShellRunEnv } from '../../utils/shell-run-env';
 import { normalizeRenameTabResult, type OpenFileTabOptions, type RenameTabResult } from '../types';
 import { createRendererBridge } from './remoteRequest';
+import { requestCloseAiTab } from './tabSurfaceRequests';
 import { normalizeOpenSurfaceResult, type OpenSurfaceResult } from '../../../shared/uiSurfaces';
 import { normalizeStarTabResult, type StarTabResult } from '../../../shared/starTab';
 import { normalizeReorderTabResult, type ReorderTabResult } from '../../../shared/reorderTab';
@@ -59,6 +60,16 @@ import {
 	type MessagePinCommandRequest,
 	type MessagePinCommandResult,
 } from '../../../shared/messagePinCommands';
+import {
+	normalizeAutoDriveFilterCommandResult,
+	type AutoDriveFilterCommandRequest,
+	type AutoDriveFilterCommandResult,
+} from '../../../shared/autoDriveFilterCommand';
+import {
+	normalizeDeclinedStepCommandResult,
+	type DeclinedStepCommandRequest,
+	type DeclinedStepCommandResult,
+} from '../../../shared/declinedStepCommands';
 
 /**
  * How long main waits for the renderer to answer a `tab reopen`. Past the
@@ -137,12 +148,7 @@ export function registerTabCallbacks(
 				`[Web→Desktop] Close tab callback invoked: session=${sessionId}, tab=${tabId}`,
 				'WebServer'
 			);
-			return sessionBridge(sessionId).request<boolean>('closeTab', 'remote:closeTab', {
-				args: [sessionId, tabId],
-				fallback: false,
-				parse: (raw) => raw === true,
-				timeoutMs: 3000,
-			});
+			return requestCloseAiTab(sessionBridge(sessionId), sessionId, tabId);
 		},
 
 		reopenTab: (sessionId: string, tabId: string) =>
@@ -426,6 +432,34 @@ export function registerTabCallbacks(
 					unavailableFallback: { success: false, error: 'Maestro window is not available' },
 					parse: normalizeMessagePinCommandResult,
 					timeoutMs: 3000,
+				}
+			),
+
+		// `maestro-cli tab refusals`. Answered by the agent's owning window.
+		declinedStepCommand: (request: DeclinedStepCommandRequest) =>
+			sessionBridge(request.sessionId).request<DeclinedStepCommandResult>(
+				'declinedStepCommand',
+				'remote:declinedStepCommand',
+				{
+					args: [request],
+					fallback: { success: false, error: 'Maestro did not answer the declined-step request' },
+					unavailableFallback: { success: false, error: 'Maestro window is not available' },
+					parse: normalizeDeclinedStepCommandResult,
+					timeoutMs: 3000,
+				}
+			),
+
+		// `maestro-cli auto-drive filter`. The agent's window knows how it launches.
+		autoDriveFilterCommand: (request: AutoDriveFilterCommandRequest) =>
+			sessionBridge(request.sessionId).request<AutoDriveFilterCommandResult>(
+				'autoDriveFilterCommand',
+				'remote:autoDriveFilterCommand',
+				{
+					args: [request],
+					fallback: { success: false, error: 'Maestro did not answer the Auto Drive request' },
+					unavailableFallback: { success: false, error: 'Maestro window is not available' },
+					parse: normalizeAutoDriveFilterCommandResult,
+					timeoutMs: 5000,
 				}
 			),
 

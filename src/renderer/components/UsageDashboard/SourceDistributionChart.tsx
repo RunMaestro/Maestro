@@ -2,7 +2,7 @@
  * SourceDistributionChart ("Query Source")
  *
  * Donut showing where the range's AI work came from: Interactive (a prompt you
- * typed), Auto Run, and Cue (when the Cue Encore Feature is on).
+ * typed), Auto Run/Drive, and Cue (when the Cue Encore Feature is on).
  *
  * Queries and Time read the per-source split the main process merges from the
  * stats DB and the Cue DB (`DelegationTotals`), the same numbers the summary
@@ -15,7 +15,7 @@
 import { memo, useMemo } from 'react';
 import type { Theme } from '../../types';
 import type { StatsAggregation } from '../../hooks/stats/useStats';
-import type { DelegationTotals } from '../../../shared/delegation';
+import { AUTO_SLICE_LABEL, type DelegationTotals } from '../../../shared/delegation';
 import type { CueStatsSourceTotals } from '../../../shared/cue-stats-types';
 import {
 	MetricModeToggle,
@@ -114,7 +114,7 @@ export const SourceDistributionChart = memo(function SourceDistributionChart({
 		const v = values();
 		const result: DonutSliceDatum[] = [
 			{ key: 'interactive', label: 'Interactive', value: v.interactive, color: colors.interactive },
-			{ key: 'auto', label: 'Auto Run', value: v.auto, color: colors.autoRun },
+			{ key: 'auto', label: AUTO_SLICE_LABEL, value: v.auto, color: colors.autoRun },
 		];
 		if (includeCue) result.push({ key: 'cue', label: 'Cue', value: v.cue, color: colors.cue });
 		return result;
@@ -152,7 +152,9 @@ export const SourceDistributionChart = memo(function SourceDistributionChart({
 			}
 			role="figure"
 			ariaLabel={`Query source chart showing ${metricModeNoun(metricMode)} by source: ${
-				includeCue ? 'Interactive, Auto Run, and Cue' : 'Interactive and Auto Run'
+				includeCue
+					? `Interactive, ${AUTO_SLICE_LABEL}, and Cue`
+					: `Interactive and ${AUTO_SLICE_LABEL}`
 			}.`}
 			footer={
 				includeCue && cueStatsNote ? (

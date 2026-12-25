@@ -37,6 +37,8 @@ import {
 	allowWhileEncoreOff,
 	CREATE_AGENT_TYPES,
 	DEFAULT_TAIL_LINES,
+	LOGS_LEVEL_HELP,
+	LOGS_SOURCE_HELP,
 	encoreCommand,
 	readEncoreFlagsForHelp,
 	registerGitCommandsLazy,
@@ -56,7 +58,12 @@ import type * as HostChunk from './commands/chunks/host';
 import type * as DataviewChunk from './commands/chunks/dataview';
 import type * as PianolaChunk from './commands/chunks/pianola';
 import type * as RunnersChunk from './commands/chunks/runners';
+import type * as ModelsChunk from './commands/chunks/models';
 import { resolveEncoreFeatures } from '../shared/encoreFeatureDefaults';
+import { applyCommandExamples } from './command-examples';
+import { ExitCode, exitWith } from './exit-status';
+import { formatStdinPipeHint } from './services/stdin';
+import { registerSystemOneVerbs } from './commands/system-one-verbs';
 
 const EXIT_INVALID_USAGE = 2;
 
@@ -70,6 +77,7 @@ type ChunkMap = {
 	dataview: typeof DataviewChunk;
 	pianola: typeof PianolaChunk;
 	runners: typeof RunnersChunk;
+	models: typeof ModelsChunk;
 };
 
 // In the built CLI bundle, scripts/build-cli.mjs rewrites each `./commands/chunks/<name>`
@@ -86,6 +94,7 @@ const chunkLoaders: { [C in keyof ChunkMap]: () => Promise<ChunkMap[C]> } = {
 	dataview: () => import('./commands/chunks/dataview'),
 	pianola: () => import('./commands/chunks/pianola'),
 	runners: () => import('./commands/chunks/runners'),
+	models: () => import('./commands/chunks/models'),
 };
 
 let pendingVerbosity: { quiet?: boolean; verbose?: boolean } = {};
@@ -165,6 +174,31 @@ const accountSwitch = lazyFn('extra', 'accountSwitch');
 const windowCmd = lazyNs('core', 'windowCmd');
 const gaugeCmd = lazyNs('extra', 'gaugeCmd');
 const curtainsCmd = lazyNs('core', 'curtainsCmd');
+const sketchAudit = lazyFn('extra', 'sketchAudit');
+const sketchBotDecision = lazyFn('extra', 'sketchBotDecision');
+const sketchBotPolicy = lazyFn('extra', 'sketchBotPolicy');
+const sketchChat = lazyFn('extra', 'sketchChat');
+const sketchDelete = lazyFn('extra', 'sketchDelete');
+const sketchExport = lazyFn('extra', 'sketchExport');
+const sketchKick = lazyFn('extra', 'sketchKick');
+const sketchLink = lazyFn('extra', 'sketchLink');
+const sketchList = lazyFn('extra', 'sketchList');
+const sketchNew = lazyFn('extra', 'sketchNew');
+const sketchOpen = lazyFn('extra', 'sketchOpen');
+const sketchOwner = lazyFn('extra', 'sketchOwner');
+const sketchRead = lazyFn('extra', 'sketchRead');
+const sketchRename = lazyFn('extra', 'sketchRename');
+const sketchRequests = lazyFn('extra', 'sketchRequests');
+const sketchResetLink = lazyFn('extra', 'sketchResetLink');
+const sketchRevokeLink = lazyFn('extra', 'sketchRevokeLink');
+const sketchRotate = lazyFn('extra', 'sketchRotate');
+const sketchScreeningConsent = lazyFn('extra', 'sketchScreeningConsent');
+const sketchShare = lazyFn('extra', 'sketchShare');
+const sketchStats = lazyFn('extra', 'sketchStats');
+const sketchUnlock = lazyFn('extra', 'sketchUnlock');
+const sketchUnshare = lazyFn('extra', 'sketchUnshare');
+const sketchUnsuspend = lazyFn('extra', 'sketchUnsuspend');
+const navCmd = lazyNs('core', 'navCmd');
 const modalCmd = lazyNs('core', 'modalCmd');
 const sessionList = lazyFn('extra', 'sessionList');
 const sessionShow = lazyFn('extra', 'sessionShow');
@@ -203,7 +237,7 @@ const cueModel = lazyFn('cue', 'cueModel');
 const cuePipelineCmd = lazyNs('cue', 'cuePipelineCmd');
 const cueEngineCmd = lazyNs('cue', 'cueEngineCmd');
 const cuePolicyCmd = lazyNs('cue', 'cuePolicyCmd');
-const cueSusCmd = lazyNs('cue', 'cueSusCmd');
+const cueQuarantineCmd = lazyNs('cue', 'cueQuarantineCmd');
 const cueSettingsGet = lazyFn('cue', 'cueSettingsGet');
 const cueSettingsSet = lazyFn('cue', 'cueSettingsSet');
 const cueRunCmd = lazyNs('cue', 'cueRunCmd');
@@ -272,6 +306,7 @@ const renameGroup = lazyFn('extra', 'renameGroup');
 const updateGroup = lazyFn('extra', 'updateGroup');
 const autoRunCtrlCmd = lazyNs('extra', 'autoRunCtrlCmd');
 const steerAutoRunCmd = lazyNs('extra', 'steerAutoRunCmd');
+const autoDriveCmd = lazyNs('extra', 'autoDriveCmd');
 const autoRunProgramme = lazyFn('extra', 'autoRunProgramme');
 const achievementCard = lazyFn('extra', 'achievementCard');
 const reviewCmd = lazyNs('extra', 'reviewCmd');
@@ -308,6 +343,134 @@ const gitCommand = lazyFn('core', 'gitCommand');
 const runPlaybookLazy = lazyFn('runners', 'runPlaybookLazy');
 const goalRunLazy = lazyFn('runners', 'goalRunLazy');
 const runDocLazy = lazyFn('runners', 'runDocLazy');
+
+// The acappella branch's verbs: Local Models, System One and A Cappella in the
+// `models` chunk, the rest in `extra`.
+const logsClear = lazyFn('extra', 'logsClear');
+const notifySpeak = lazyFn('models', 'notifySpeak');
+const appStats = lazyFn('extra', 'appStats');
+const modelsEndpointsAdd = lazyFn('models', 'modelsEndpointsAdd');
+const modelsEndpointsDetect = lazyFn('models', 'modelsEndpointsDetect');
+const modelsEndpointsList = lazyFn('models', 'modelsEndpointsList');
+const modelsEndpointsModels = lazyFn('models', 'modelsEndpointsModels');
+const modelsEndpointsRemove = lazyFn('models', 'modelsEndpointsRemove');
+const modelsEndpointsTest = lazyFn('models', 'modelsEndpointsTest');
+const modelsEndpointsUpdate = lazyFn('models', 'modelsEndpointsUpdate');
+const modelsConfigSet = lazyFn('models', 'modelsConfigSet');
+const modelsConfigShow = lazyFn('models', 'modelsConfigShow');
+const modelsAssign = lazyFn('models', 'modelsAssign');
+const modelsMap = lazyFn('models', 'modelsMap');
+const modelsTasks = lazyFn('models', 'modelsTasks');
+const modelsAddHf = lazyFn('models', 'modelsAddHf');
+const modelsCancel = lazyFn('models', 'modelsCancel');
+const modelsInstall = lazyFn('models', 'modelsInstall');
+const modelsList = lazyFn('models', 'modelsList');
+const modelsRemoveHf = lazyFn('models', 'modelsRemoveHf');
+const modelsPause = lazyFn('models', 'modelsPause');
+const modelsRemove = lazyFn('models', 'modelsRemove');
+const modelsVerify = lazyFn('models', 'modelsVerify');
+const modelsRun = lazyFn('models', 'modelsRun');
+const modelsScreen = lazyFn('models', 'modelsScreen');
+const modelsRuntimesInstall = lazyFn('models', 'modelsRuntimesInstall');
+const modelsRuntimesList = lazyFn('models', 'modelsRuntimesList');
+const modelsIndex = lazyFn('models', 'modelsIndex');
+const modelsProxyBlock = lazyFn('models', 'modelsProxyBlock');
+const modelsProxyCache = lazyFn('models', 'modelsProxyCache');
+const modelsProxyStatus = lazyFn('models', 'modelsProxyStatus');
+const modelsTiersList = lazyFn('models', 'modelsTiersList');
+const modelsTiersOptions = lazyFn('models', 'modelsTiersOptions');
+const modelsTiersReset = lazyFn('models', 'modelsTiersReset');
+const modelsTiersSet = lazyFn('models', 'modelsTiersSet');
+const modelsTiersSuggest = lazyFn('models', 'modelsTiersSuggest');
+const modelsPoolAdd = lazyFn('models', 'modelsPoolAdd');
+const modelsPoolRemove = lazyFn('models', 'modelsPoolRemove');
+const modelsPoolSet = lazyFn('models', 'modelsPoolSet');
+const modelsPoolStatus = lazyFn('models', 'modelsPoolStatus');
+const modelsServerKey = lazyFn('models', 'modelsServerKey');
+const modelsServerSet = lazyFn('models', 'modelsServerSet');
+const modelsServerStart = lazyFn('models', 'modelsServerStart');
+const modelsServerStatus = lazyFn('models', 'modelsServerStatus');
+const modelsServerStop = lazyFn('models', 'modelsServerStop');
+const systemOneKeyClear = lazyFn('models', 'systemOneKeyClear');
+const systemOneKeySet = lazyFn('models', 'systemOneKeySet');
+const systemOneLedger = lazyFn('models', 'systemOneLedger');
+const systemOneSetAgents = lazyFn('models', 'systemOneSetAgents');
+const systemOneSetBudget = lazyFn('models', 'systemOneSetBudget');
+const systemOneSetEngine = lazyFn('models', 'systemOneSetEngine');
+const systemOneSetFailPolicy = lazyFn('models', 'systemOneSetFailPolicy');
+const systemOneSetKeepInputs = lazyFn('models', 'systemOneSetKeepInputs');
+const systemOneSetTimeout = lazyFn('models', 'systemOneSetTimeout');
+const systemOneStatus = lazyFn('models', 'systemOneStatus');
+const systemOneTest = lazyFn('models', 'systemOneTest');
+const systemOneRoute = lazyFn('models', 'systemOneRoute');
+const modelsStatus = lazyFn('models', 'modelsStatus');
+const voiceWakeAdd = lazyFn('models', 'voiceWakeAdd');
+const voiceWakeClearBackground = lazyFn('models', 'voiceWakeClearBackground');
+const voiceWakeList = lazyFn('models', 'voiceWakeList');
+const voiceWakeRecord = lazyFn('models', 'voiceWakeRecord');
+const voiceWakeRemove = lazyFn('models', 'voiceWakeRemove');
+const voiceWakeStatus = lazyFn('models', 'voiceWakeStatus');
+const voiceWakeStop = lazyFn('models', 'voiceWakeStop');
+const voiceWakeTrain = lazyFn('models', 'voiceWakeTrain');
+const voiceWakeUndo = lazyFn('models', 'voiceWakeUndo');
+const voiceInputList = lazyFn('models', 'voiceInputList');
+const voiceInputSet = lazyFn('models', 'voiceInputSet');
+const voiceLatency = lazyFn('models', 'voiceLatency');
+const voiceListen = lazyFn('models', 'voiceListen');
+const voiceListenMode = lazyFn('models', 'voiceListenMode');
+const voiceDictate = lazyFn('models', 'voiceDictate');
+const voiceMute = lazyFn('models', 'voiceMute');
+const voiceScope = lazyFn('models', 'voiceScope');
+const voiceSay = lazyFn('models', 'voiceSay');
+const voiceSelfTest = lazyFn('models', 'voiceSelfTest');
+const voiceSend = lazyFn('models', 'voiceSend');
+const voiceSetup = lazyFn('models', 'voiceSetup');
+const voiceStart = lazyFn('models', 'voiceStart');
+const voiceStatus = lazyFn('models', 'voiceStatus');
+const voiceStop = lazyFn('models', 'voiceStop');
+const voiceStopReply = lazyFn('models', 'voiceStopReply');
+const voiceUnmute = lazyFn('models', 'voiceUnmute');
+const voiceVolume = lazyFn('models', 'voiceVolume');
+const voiceWait = lazyFn('models', 'voiceWait');
+const voiceWakeTest = lazyFn('models', 'voiceWakeTest');
+const voiceCredentialsClear = lazyFn('models', 'voiceCredentialsClear');
+const voiceCredentialsList = lazyFn('models', 'voiceCredentialsList');
+const voiceCredentialsSet = lazyFn('models', 'voiceCredentialsSet');
+const voiceCredentialsTest = lazyFn('models', 'voiceCredentialsTest');
+const voiceProvidersList = lazyFn('models', 'voiceProvidersList');
+const voiceProvidersSet = lazyFn('models', 'voiceProvidersSet');
+const voiceVoicesList = lazyFn('models', 'voiceVoicesList');
+const voiceVoicesPreview = lazyFn('models', 'voiceVoicesPreview');
+const voiceVoicesSet = lazyFn('models', 'voiceVoicesSet');
+const voiceDefaultAgentClear = lazyFn('models', 'voiceDefaultAgentClear');
+const voiceDefaultAgentSet = lazyFn('models', 'voiceDefaultAgentSet');
+const voiceDefaultAgentShow = lazyFn('models', 'voiceDefaultAgentShow');
+const voiceWakePhraseClear = lazyFn('models', 'voiceWakePhraseClear');
+const voiceWakePhraseList = lazyFn('models', 'voiceWakePhraseList');
+const voiceWakePhraseSet = lazyFn('models', 'voiceWakePhraseSet');
+const voiceDevicesDisconnect = lazyFn('models', 'voiceDevicesDisconnect');
+const voiceDevicesDiscovery = lazyFn('models', 'voiceDevicesDiscovery');
+const voiceDevicesForget = lazyFn('models', 'voiceDevicesForget');
+const voiceDevicesList = lazyFn('models', 'voiceDevicesList');
+const voiceDevicesRename = lazyFn('models', 'voiceDevicesRename');
+const voiceDevicesRevoke = lazyFn('models', 'voiceDevicesRevoke');
+const voiceDevicesRevokeAll = lazyFn('models', 'voiceDevicesRevokeAll');
+const voiceDevicesTestConnection = lazyFn('models', 'voiceDevicesTestConnection');
+const voiceDevicesTurnCredentialClear = lazyFn('models', 'voiceDevicesTurnCredentialClear');
+const voiceDevicesTurnCredentialSet = lazyFn('models', 'voiceDevicesTurnCredentialSet');
+const voiceDevicesTurnCredentialStatus = lazyFn('models', 'voiceDevicesTurnCredentialStatus');
+const search = lazyFn('models', 'search');
+const tabSuggestCleanup = lazyFn('models', 'tabSuggestCleanup');
+const groupSettings = lazyFn('extra', 'groupSettings');
+const updateGroupSettings = lazyFn('extra', 'updateGroupSettings');
+const runGroupLifecycle = lazyFn('extra', 'runGroupLifecycle');
+const delegationGraph = lazyFn('extra', 'delegationGraph');
+const agentTestRunOn = lazyFn('models', 'agentTestRunOn');
+const agentFootprint = lazyFn('extra', 'agentFootprint');
+const loadUserLocalModels = lazyFn('models', 'loadUserLocalModels');
+const systemOneAskCmd = lazyNs('models', 'systemOneAskCmd');
+const systemOneSpendCmd = lazyNs('models', 'systemOneSpendCmd');
+const systemOneGuideCmd = lazyNs('models', 'systemOneGuideCmd');
 // Injected at build time by scripts/build-cli.mjs via esbuild `define`.
 // The typeof guard keeps non-esbuild execution paths (ts-node, plain tsc output) from
 // throwing a ReferenceError; in those paths the constant is never substituted.
@@ -436,14 +599,19 @@ registerGroup(
 	{
 		groups: ['List all session groups', undefined, listGroups, { json: JSON_DESC }],
 		agents: [
-			'List all agents',
+			"List all agents, with each one's group and what it is for",
 			{
 				'-g, --group <id>': 'Filter by group ID',
+				'-d, --descriptions': "Print each agent's peer description under it (JSON always has it)",
+				'--visible-only': 'Leave out agents in hidden groups',
+				'--hidden-only': 'Only agents in a hidden group',
+				'--reachable':
+					'Only the agents the caller may reach right now, with the access (Consult / Delegate)',
+				'--from <agent>':
+					"The caller for --reachable (default: this shell's agent, MAESTRO_CALLER_AGENT_ID)",
 				'--peer <name>': "List the agents on one Federation peer (an SSH remote's name)",
 				'--all-peers':
 					'List local agents, then the agents on every SSH remote that runs a Federation host',
-				'--visible-only': 'Only agents whose group is not hidden from the Left Bar',
-				'--hidden-only': 'Only agents in a hidden group',
 			},
 			listAgents,
 			{ json: JSON_DESC },
@@ -502,7 +670,11 @@ registerGroup(
 	'show',
 	'Show details of a resource',
 	{
-		'agent <id>': ['Show agent details including history and usage stats', showAgent],
+		'agent <id>': [
+			'Show agent details: settings, the environment it is spawned with, peers, history and usage stats',
+			{ '--show-secrets': 'Print secret environment values in full instead of masked' },
+			showAgent,
+		],
 		'playbook <id>': ['Show detailed information about a playbook', showPlaybook],
 	},
 	{ json: true }
@@ -550,6 +722,9 @@ registerSubcommands(program, {
 			'--visible': 'Run inside the Maestro desktop app (visible Auto Run) instead of headlessly',
 			'--wait': 'With --visible, wait for the agent to become available if busy',
 			...RUN_MODEL_OPTS,
+			'--model-source <target>':
+				'Where this run\'s model runs, overriding the agent\'s model source: <source id>:<model>, or "provider"',
+			'--model-source-context <tokens>': 'Context size for the model named by --model-source',
 		},
 		(agentId: string, goal: string, options: Record<string, unknown>) =>
 			goalRunLazy(agentId, goal, options),
@@ -587,7 +762,10 @@ registerGroup(
 	{ json: true }
 );
 
-// Send, dispatch, and ask commands
+// Send, dispatch, and ask commands. These always print JSON; `--json` is
+// accepted so every verb takes it.
+const ALWAYS_JSON_DESC =
+	'Output as JSON (this verb always does; accepted so every verb takes --json)';
 registerSubcommands(program, {
 	'send <agent-id> <message>': [
 		'Send a message to an agent and get a JSON response',
@@ -596,6 +774,8 @@ registerSubcommands(program, {
 				'Resume a PROVIDER session id (the sessionId a previous send returned, or one from `list sessions`), not a Maestro tab id. Runs headless beside the desktop; to deliver into a live tab use `dispatch --tab <tab-id> --queue`',
 			'-r, --read-only': 'Run in read-only/plan mode (agent cannot modify files)',
 			'-t, --tab': 'Open/focus the session tab in Maestro desktop',
+			'--model <model>':
+				'Run this one turn on a model other than the agent\'s own. "auto" asks the model router for the tier and effort this message needs (see: s1 route). On a peer:agent it is your own choice for this turn ("auto" is refused there)',
 			'--require-plugin-tools': 'Fail if a desktop-backed run with plugin tools is unavailable',
 			'--require-tool-receipt <tool-id>':
 				'Require a host-observed delivery receipt from this plugin tool ID',
@@ -604,8 +784,7 @@ registerSubcommands(program, {
 			'--no-history':
 				'Do not write a History entry for this turn (written by default, desktop app running or not)',
 			'--no-synopsis': 'Skip the synopsis turn; the History entry carries the response instead',
-			'--model <id>':
-				'peer:agent only: the model for this one turn, your own choice (the host tab and other conductors keep theirs)',
+			'--json': ALWAYS_JSON_DESC,
 			'--effort <level>': 'peer:agent only: the effort for this one turn, your own choice',
 			'--cyber-access-program <program>':
 				'peer:agent only, Codex: the Cyber Access Program for this one turn: standard (Daybreak off) | daybreak_blue | daybreak_red',
@@ -645,6 +824,7 @@ registerSubcommands(program, {
 				'Override the callback prompt body. {{DISPATCH_STATUS}}, {{DISPATCH_TAB_ID}}, {{DISPATCH_TARGET_ID}}, {{DISPATCH_OUTPUT}}, {{DISPATCH_DURATION}}, {{DISPATCH_TASKS_COMPLETED}}, {{DISPATCH_TASKS_TOTAL}}, {{DISPATCH_PROMPT}}, {{DISPATCH_STATUS_NOTE}} and {{DISPATCH_CALLBACK_ID}} are substituted.',
 			'--callback-timeout <seconds>':
 				'Give up and fire a timeout callback after this long (default 3600, max 86400). Inside an Auto Run task it also bounds how long the run waits for this dispatch',
+			'--json': ALWAYS_JSON_DESC,
 			'--shell':
 				"Run <message> as a shell command in the chat (command mode, the composer's `!`) instead of sending it to the agent. It runs now in the agent's working directory, even mid-turn; the agent never sees it. Returns a runId for `shell read`. Takes --tab, --run-id, --background and --focus only.",
 			'--run-id <id>':
@@ -681,14 +861,17 @@ const queue = registerGroup(
 			agentOpt('Only list items for this agent (default: every agent with queued items)'),
 			queueCmd.queueList,
 		],
-	}
+	},
+	{ json: ALWAYS_JSON_DESC }
 );
 registerSubcommands(
 	queue,
 	{
 		'remove <item-id>': [
 			'Remove a queued item by its id (from dispatch --queue output or queue list)',
+			undefined,
 			queueCmd.queueRemove,
+			{ json: ALWAYS_JSON_DESC },
 		],
 		'hold <item-id>': [
 			'Hold a queued item, like the Hold button on its queued card: it keeps its place but does not run until resumed',
@@ -725,7 +908,9 @@ registerSubcommands(
 		],
 		'steer <item-id>': [
 			'Steer a queued message into the turn already running on its tab, like the Steer button on the queued card (Claude agents on the interactive token source, or Codex agents on the app-server transport). The item leaves the queue once the agent has it and returns if the agent never takes it.',
+			undefined,
 			queueCmd.queueSteer,
+			{ json: ALWAYS_JSON_DESC },
 		],
 	},
 	{
@@ -940,6 +1125,116 @@ registerGroup(
 	{ json: 'Output the curtain state as JSON' }
 );
 
+// Navigation: the keyboard's walks, panels and palette, for scripts and the voice Operator
+registerGroup(
+	program,
+	'nav',
+	'Drive the interface like the keyboard: unread, agents, tabs, panels, files, and every command palette command',
+	{
+		where: [
+			'Read the agent and tab in front, the unread filters, which side panels are open, and the modal on top with its tabs',
+			undefined,
+			navCmd.navWhere,
+			{
+				json: 'Output as JSON (moved, location, filters, panels, modal: surface, label, tab, tabs, under; null when none is open)',
+			},
+		],
+		'unread [direction]': [
+			'Go to the next (or previous) unread tab, like Next Unread Tab',
+			navCmd.navUnread,
+		],
+		'agent [target]': [
+			'Go to the next (or previous) agent, like Cmd+], one by place (first | last | a number), or one by name',
+			navCmd.navAgent,
+		],
+		'tab [target]': [
+			'Go to the next (or previous) tab, like Cmd+Shift+], one by place (first | last | a number, like Cmd+1), or one by name',
+			navCmd.navTab,
+		],
+		'unread-filter <scope> <mode>': [
+			'Show only unread agents, tabs, or both: scope agents | tabs | both, mode on | off | toggle',
+			navCmd.navUnreadFilter,
+		],
+		'panel <side> [mode]': [
+			'Open, close or toggle a side panel: side left | right, mode open | close | toggle (default toggle)',
+			{
+				'-t, --tab <tab>': 'Turn the right panel to a tab and open it: files | history | autorun',
+			},
+			navCmd.navPanel,
+		],
+		commands: [
+			'List every command the command palette (Cmd+K) offers right now, by id and label',
+			{ '-s, --search <text>': 'Keep commands whose id, label or keywords contain this text' },
+			navCmd.navCommands,
+			{ json: 'Output as JSON (commands: id, label, keywords, shortcut)' },
+		],
+		'run <command-id>': [
+			'Run one command palette command by id (list ids with `nav commands`)',
+			navCmd.navRun,
+		],
+		'file <query...>': [
+			'Open the file Fuzzy File Search ranks first for a name, on the agent in front',
+			navCmd.navFile,
+		],
+		'browse <address...>': [
+			'Point the browser tab in front at a URL or a search (opens a browser tab when none is in front)',
+			navCmd.navBrowse,
+		],
+		dismiss: ['Close the modal on top, like Escape', navCmd.navDismiss],
+		'type <text...>': [
+			'Type into the box that has focus, or the composer of the tab in front when none has',
+			{
+				'--submit': "Then press that box's Enter (the composer's Send)",
+				'--exact': 'Type the text as given, with no spaces added around it',
+			},
+			navCmd.navType,
+		],
+		'erase <text...>': [
+			'Take text back off the end of the box `nav type` types into, only if it still ends with it',
+			navCmd.navErase,
+		],
+		'scroll <words...>': [
+			'Scroll one part of the window: [area] [direction] [amount] in any order, like `history down 10`, `chat up half`, `down 300px`, `tabs right 3`, `modal bottom`',
+			undefined,
+			navCmd.navScroll,
+			{
+				json: 'Output as JSON (moved, scroll: area, position, max, percent, atTop, atBottom, movedBy)',
+			},
+		],
+		'press [name...]': [
+			'Press what is on screen by the name it shows: an entry, a tab inside a modal, a button, a field, a choice of a dropdown',
+			{
+				'--in <area>':
+					'Look only in: left | main | right | files | history | autorun | tabs | modal (opens a shut panel)',
+				'--nth <n>':
+					'Which one, when several share the name; with no name, which entry (a number or last)',
+				'--open': 'Also open what one click only selects, like a file in the Files panel',
+				'--expand': 'Expand it, unless it is expanded already',
+				'--collapse': 'Collapse it, unless it is collapsed already',
+				'--focus': 'Look among the fields only, and put the caret in one for `nav type`',
+				'--confirm': 'Press a button that stops, deletes or publishes something',
+			},
+			navCmd.navPress,
+			{
+				json: 'Output as JSON (moved, pressed: name, kind, area, selected, expanded, focused; modal)',
+			},
+		],
+		'look [area...]': [
+			'Read what is on screen: where each part is scrolled to, and everything a press can name',
+			undefined,
+			navCmd.navLook,
+			{ json: 'Output as JSON (screen: modal, scrolls, targets)' },
+		],
+		stream: [
+			'Run gestures over one held-open connection: one per line on stdin (`scroll history down 10`, or a JSON request), one line of JSON out for each',
+			undefined,
+			() => navCmd.navStream(),
+			{ json: 'Always on: every answer is JSON' },
+		],
+	},
+	{ json: 'Output where the window landed as JSON' }
+);
+
 // Agent modals: a report or a form an agent builds, in a frame Maestro owns
 const modalContentOpts: OptionMap = {
 	'--body <json>': 'The content, as a JSON array of blocks',
@@ -1039,7 +1334,8 @@ const timelineCommand = applyOptions(
 		.command('timeline')
 		.description('Show what happened, oldest first: agent turns, user actions in Maestro, commits'),
 	{
-		'-a, --agent <id>': 'Agent ID or name (default: every agent)',
+		'-a, --agent <id>': 'Agent GUID or name (default: calling agent)',
+		'--global': 'Read every agent instead of the calling agent',
 		'--since <time>': 'Start: 30m, 2h, 1d, 1w, ISO-8601, or epoch (default 1d)',
 		'--until <time>': 'End (default now)',
 		'--sources <list>': 'Comma list of sources (default history,journey,git)',
@@ -1054,7 +1350,10 @@ registerSubcommands(
 	{
 		'show <entry>': [
 			'Show one agent turn in full (its reply, tab, and timing) by an [entry <id>] handle',
-			{ '-a, --agent <id>': 'Agent ID or name (default: search every agent)' },
+			{
+				'-a, --agent <id>': 'Agent GUID or name (default: calling agent)',
+				'--global': 'Search every agent instead of the calling agent',
+			},
 			// `timeline` declares --agent and --json too, so read both levels.
 			(entry: string, _options, command: Command) => timelineShow(entry, command.optsWithGlobals()),
 		],
@@ -1269,6 +1568,10 @@ registerSubcommands(
 			'Open a Maestro modal or dashboard (use --list to see every surface)',
 			{
 				'-t, --tab <tab>': 'Deep-link to a tab within the surface',
+				'--sub-tab <sub-tab>': 'Deep-link to a tab inside that tab (needs --tab)',
+				'-g, --group <id>':
+					'Open the surface on one agent group (Delegation Graph, Group Settings)',
+				'-a, --agent <id>': "Open one agent's surface for this agent (Edit Agent, Sketch Books)",
 				'--persona <id>': 'Deep-link to a persona dossier (crew surface only)',
 				'--list': 'List every openable surface, its tabs, and its shortcut',
 			},
@@ -1438,11 +1741,14 @@ registerSubcommands(
 				'--max-auto-resumes <n>': 'Auto-resume attempt ceiling',
 				...RUN_MODEL_OPTS,
 				...IGNORE_HINTS_OPT,
+				'--model-source <target>':
+					"Where this run's model runs, overriding the agent's model source: <source id>:<model> (a Local Models source), or \"provider\" for the provider's own models",
+				'--model-source-context <tokens>':
+					"Context size for the model named by --model-source (default: what the source reports, or the agent's own when it is the same source and model)",
 				'--queue':
 					'Launch now if the agent is idle, otherwise queue behind its current Auto Run (implies --launch; list with auto-run-queue)',
 			},
 			autoRun,
-			{ json: false },
 		],
 		'auto-run-queue': [
 			"List the Auto Runs queued behind an agent's current run, or remove, clear, or resume them",
@@ -1518,6 +1824,26 @@ registerGroup(program, 'autorun', 'Read finished Auto Runs', {
 		{ json: 'Output the programme as JSON' },
 	],
 });
+
+// The CLI half of the reply filter under Auto Drive in Edit Agent. The setting
+// itself is `update-agent --auto-drive`.
+registerGroup(
+	program,
+	'auto-drive',
+	'The reply filter an agent writes from its Auto Drive instructions',
+	{
+		filter: [
+			'Show the filter that picks which replies the Auto Drive model reads, or have the agent write it again',
+			{
+				...agentOpt('Agent whose filter to read', { required: true }),
+				'--regenerate':
+					'Have the agent write another; the current one stays in use until the new one passes its tests',
+			},
+			autoDriveCmd.autoDriveFilter,
+			{ json: 'Output the state, the patterns and their test replies as JSON' },
+		],
+	}
+);
 
 // Steering commands - the CLI half of the Thought Stream's Steer Auto Run bar.
 registerGroup(program, 'steer-auto-run', 'Course-correct a running Auto Run without stopping it', {
@@ -1658,7 +1984,11 @@ registerSubcommands(
 			{
 				'--regex': 'Treat the query as a regular expression',
 				'--case-sensitive': 'Match case exactly',
-				'+--agent <id>': 'Only this agent (id, name, or unique prefix; comma list or repeat)',
+				'--semantic':
+					'Match transcripts, History and notes by meaning, best first, on the Semantic search assignment',
+				'+--source <source>':
+					"Search past work in history, notes (Director's Notes), or transcripts instead; comma list or repeat",
+				'+-a, --agent <id>': 'Only this agent (id, name, or unique prefix; comma list or repeat)',
 				'+--filter <dimension=value>':
 					'Only hits with this facet, as the rail sets it: group, provider, host, speaker (you, agent, thinking, tool, error, other) or tab (open, closed, history); comma list or repeat',
 				'+--exclude <dimension=value>':
@@ -1667,9 +1997,15 @@ registerSubcommands(
 				'--since <time>':
 					'Only hits at or after this time: 30m, 2h, 7d, 1w, an ISO date, or epoch (the time strip)',
 				'--until <time>': 'Only hits at or before this time (same forms as --since)',
-				'--limit <n>': 'Most message hits, and most tab hits, to return (default 50, at most 500)',
+				'-l, --limit <n>':
+					'Most message hits, and most tab hits, to return (default 50, at most 500; with --semantic or --source, 20 and 100)',
 			},
-			(query: string[], options) => recallSearch(query, options),
+			// Past work (History, notes, transcripts) is another corpus with its own
+			// answer shape, so naming a source or asking by meaning picks it.
+			(query: string[], options) =>
+				options.semantic || options.source.length > 0
+					? search(query.join(' '), options)
+					: recallSearch(query, options),
 			// `maestro-cli search "<text>"` runs this without repeating the word.
 			{ commandOptions: { isDefault: true } },
 		],
@@ -1776,6 +2112,35 @@ registerSubcommands(
 			{ '-a, --agent <id>': 'Disambiguate a name several agents share' },
 			cueCtrlCmd.cueDisable,
 		],
+		// The pipeline editor's Gate field: a plain-language condition the Local
+		// Models `cue-gate` task checks before an event starts a run. With no flag
+		// it prints the gate, so a write can be read back.
+		'gate <subscription>': [
+			"Show, set, or remove a subscription's gate (a condition a local model checks before a run starts)",
+			{
+				'--set <condition>': 'Set the gate: a condition the event must meet, in plain language',
+				'--on-unavailable <policy>':
+					'When no model can answer: run (start the run and warn; default) or skip',
+				'--clear': 'Remove the gate',
+				'-a, --agent <id>': 'Disambiguate a name several agents share',
+			},
+			cueCtrlCmd.cueGate,
+			{ dataDir: false },
+		],
+		// The pipeline editor's injection screen field: whether the Local Models
+		// `injection-screen` task scores the untrusted text a subscription
+		// substitutes before a run starts. With no flag it prints the screen.
+		'screen <subscription>': [
+			"Show or set a subscription's prompt-injection screen (a local classifier scores untrusted text before a run starts)",
+			{
+				'--mode <mode>':
+					'on (always screen), off (never), or auto (screen GitHub and webhook events, and commands that use untrusted text; default)',
+				'--threshold <score>': 'Block at or above this score, above 0 and at most 1 (default 0.8)',
+				'-a, --agent <id>': 'Disambiguate a name several agents share',
+			},
+			cueCtrlCmd.cueScreen,
+			{ dataDir: false },
+		],
 		// Suspend / resume whole pipelines - the Pipeline List's Suspend and Resume
 		// buttons. Writes the agents' cue.yaml directly, so it works with the app closed.
 		pipelines: [
@@ -1851,6 +2216,10 @@ registerSubcommands(
 				'--max-loops <n>': 'With --auto-run: loop ceiling (implies --loop)',
 				'--per-document': 'With --auto-run: one agent turn per document instead of one per task',
 				'--ignore-model-hints': "With --auto-run: ignore the documents' MAESTRO:MODEL hints",
+				'--model-source <target>':
+					'With --auto-run: where the run\'s model runs, <source id>:<model> or "provider" (as auto-run --model-source)',
+				'--model-source-context <tokens>':
+					'With --auto-run: context size for the model named by --model-source',
 				'--no-auto-resume': 'With --auto-run: stay paused after an agent error',
 				'--auto-resume-after <minutes>': 'With --auto-run: minutes between auto-resume attempts',
 				'--max-auto-resumes <n>': 'With --auto-run: auto-resume attempt ceiling',
@@ -1880,6 +2249,10 @@ registerSubcommands(
 					'Effort for the prompt run: low, medium, high (mapped per provider). With --auto-run: reasoning effort for this run only',
 				'--keep-on-failure':
 					'Keep the subscription on a failed/timed-out run (default: self-destructs on both success and failure)',
+				'--gate <condition>':
+					'Only run when a local model says the fire meets this condition (edit later with `cue gate`)',
+				'--gate-on-unavailable <policy>':
+					'With --gate, when no model can answer: run (default) or skip',
 				'--data-dir <path>': 'Maestro data directory to use (overrides MAESTRO_USER_DATA)',
 				'--json': 'Output as JSON (for scripting)',
 			},
@@ -2125,35 +2498,42 @@ registerGroup(
 
 registerGroup(
 	cue,
-	'susfactor',
-	'Inspect, allow, and dismiss quarantined 0DIN SusFactor prompt-injection blocks',
+	'quarantine',
+	'The events a prompt-injection screen stopped (Safety > Needs a Decision): list, allow once, dismiss',
 	{
 		list: [
-			'List quarantined SusFactor blocks',
+			'List the events the local screen or SusFactor blocked, or held because it could not score them',
 			{
 				'--session <id>': 'Filter by session/agent ID',
 				'--subscription <name>': 'Filter by subscription name',
-				'--all': 'Include previously allowed blocks',
-				'-n, --limit <n>': 'Maximum blocks to return',
+				'--all': 'Include events already allowed or dismissed',
+				'-n, --limit <n>': 'Maximum events to return',
 			},
-			cueSusCmd.cueSusFactorList,
+			cueQuarantineCmd.cueQuarantineList,
 		],
 		'allow <subscription-id> <content-hash>': [
-			'Allow a quarantined SusFactor item (writes a Tier 2 policy receipt)',
+			'Allow one quarantined event to run once, pinned to its content hash (writes a Tier 2 policy receipt)',
 			{
 				'--reason <text>': 'Optional reason recorded in the policy receipt',
-				'--dispatch': 'Re-dispatch the quarantined item immediately if supported',
+				'--dispatch':
+					'Run the event now instead of when it next arrives (requires the desktop app)',
 			},
-			cueSusCmd.cueSusFactorAllow,
+			cueQuarantineCmd.cueQuarantineAllow,
 		],
 		'dismiss <subscription-id> <content-hash>': [
-			'Dismiss a quarantined SusFactor item without running it',
+			'Dismiss a quarantined event without running it',
 			{ '--reason <text>': 'Optional reason recorded in the audit trail' },
-			cueSusCmd.cueSusFactorDismiss,
+			cueQuarantineCmd.cueQuarantineDismiss,
+		],
+		status: [
+			'Which screen outside events (GitHub, webhook) go through now (requires the desktop app)',
+			{},
+			cueQuarantineCmd.cueQuarantineStatus,
+			{ dataDir: false },
 		],
 	},
 	{ dataDir: true, json: true }
-);
+).alias('susfactor');
 
 registerGroup(
 	cue,
@@ -2371,7 +2751,9 @@ registerSubcommands(
 registerSubcommands(program, {
 	status: [
 		'Check if the Maestro desktop app is running and reachable, and how long it has been up',
+		undefined,
 		status,
+		{ json: true },
 	],
 	version: [
 		"Show the running Maestro app's version, build commit hash, and uptime",
@@ -2746,18 +3128,27 @@ registerSubcommands(
 			{ json: false },
 		],
 		'create-agent <name>': [
-			'Create a new agent in the Maestro desktop app',
+			"Create a new agent in the Maestro desktop app. With --group, the agent starts from that group's defaults (see group-settings); flags you pass take precedence",
 			{
-				'!-d, --cwd <path>': 'Working directory for the agent',
+				'-d, --cwd <path>':
+					'Working directory for the agent (required, unless --group names a group whose defaults set one)',
 				'-t, --type <type>': [`Agent type (${CREATE_AGENT_TYPES.join(', ')})`, 'claude-code'],
 				'--kind <kind>': 'Session kind: agent (default) | conversation (Studio quick thread)',
-				'-g, --group <id>': 'Group ID to assign the agent to',
+				'-g, --group <id>':
+					"Group to assign the agent to. The agent starts from the group's defaults (provider, model, environment variables, peers, ...), and every flag below overrides one",
+				'--no-group-defaults':
+					"Create a bare agent in --group, ignoring the group's defaults (no effect without --group)",
 				'--nudge <message>': 'Nudge message appended to every user message',
+				'--auto-drive <instructions>':
+					'What a model answers for you when a turn ends; "on" starts from a default',
+				'--auto-drive-model <source>':
+					"Model that reads the reply for Auto Drive: a `models assign` source (default: the auto-drive task's own)",
 				'--new-session-message <message>': 'Message prefixed to first message in new sessions',
 				'--custom-path <path>': 'Custom binary path for the agent',
 				'--custom-args <args>': 'Custom CLI arguments for the agent',
 				'+--env <KEY=VALUE>': 'Environment variable (repeatable)',
-				'--model <model>': 'Model override (e.g., sonnet, opus)',
+				'--model <model>':
+					'Model override (e.g., sonnet, opus; "auto" lets the model router pick the tier and effort of each turn)',
 				'--effort <level>': 'Effort/reasoning level override',
 				'--cyber-access-program <program>':
 					'Codex Cyber Access Program every turn requests: default (follow config.toml) | standard (Daybreak off) | daybreak_blue | daybreak_red (Codex agents only; Daybreak needs account enrollment)',
@@ -2776,12 +3167,34 @@ registerSubcommands(
 					'Sync history entries to .maestro/history/ on the remote host (true/false; requires --ssh-remote)',
 				'--auto-run-folder <path>':
 					'Path to the agent Auto Run / playbooks folder (overrides the default <cwd>/.maestro/playbooks)',
+				'--gateway-url <url|none>':
+					"Local Models gateway: an HTTP proxy this agent's provider traffic goes through, set as its base-URL variable at launch. Set the Maestro token proxy mode afterwards with update-agent --proxy-mode",
+				'--model-source <target>':
+					"Where this agent's model runs: provider (the default), or <source id>:<model> for a model on a Local Models source (maestro-server for the Maestro model server; ids from models endpoints list). The agent keeps its provider's CLI",
+				'--model-source-context <tokens>':
+					"Context size the harness is told a --model-source source has (at least 40960; default: the model's catalog context on the Maestro model server, elsewhere the context the source reports for the model, else 40960)",
+				// The Peers tab of the New Agent dialog, spelled as on update-agent.
+				'+--peer <agent:access>':
+					'Set one explicit peer row (repeatable): <agent>:r (consult), :w (delegate), :rw, or :none (exclude the peer from a group, worktree or all-agents grant)',
+				'+--peer-note <agent:text>':
+					'Set the note on a peer row, the hint the agent reads for when to reach it (repeatable; needs a row)',
+				'--group-peers <r|w|rw|off>':
+					'Grant access to every other agent in the same group, resolved live',
+				'--worktree-peers <r|w|rw|off>':
+					"Grant access to the agent's worktree family, resolved live",
+				'--all-peers <r|w|rw|off>':
+					'Grant access to every other agent, including agents created later, resolved live',
 				...focusOpts(
 					'Create the agent without selecting it (Left Bar selection stays put)',
 					'Select the new agent after creating it (default)'
 				),
 			},
-			createAgent,
+			(name, options, command: Command) =>
+				createAgent(name, {
+					...options,
+					// `--type` carries a default, so only its source says whether it was typed.
+					typeExplicit: command.getOptionValueSource('type') !== 'default',
+				}),
 		],
 		'duplicate-agent <agent>': [
 			'Duplicate an agent with the same settings the Left Bar "Duplicate..." copies (read back with show agent <id>)',
@@ -2885,13 +3298,49 @@ registerSubcommands(
 				'--sync-history-to-remote <bool>':
 					'Sync history entries to .maestro/history/ on the remote host (true/false)',
 				'--nudge <message>': 'Nudge message appended to every message (empty string clears)',
+				'--auto-drive <instructions>':
+					'What a model answers for you when a turn ends, or "on" / "off" (empty string removes it)',
+				'--auto-drive-model <source>':
+					'Model that reads the reply for Auto Drive: a `models assign` source, or "default" for the auto-drive task\'s own',
+				'--peer-description <text>':
+					"This agent's specialty advertised to its peers (empty string clears)",
 				'--new-session-message <message>':
 					'Message prefixed to the first message of new sessions (empty string clears)',
 				'--custom-path <path>': 'Override the agent binary path (empty string clears)',
 				'--custom-args <args>': 'Custom CLI arguments for the agent (empty string clears)',
 				'+--env <KEY=VALUE>': 'Set an environment variable (repeatable; replaces the env map)',
 				'--clear-env': 'Clear all per-agent environment variables',
-				'--model <model>': 'Model override (e.g. sonnet, opus; empty string clears)',
+				'--gateway-url <url|none>':
+					'Local Models gateway: an HTTP proxy this agent\'s provider traffic goes through, set as its base-URL variable at launch ("none" clears)',
+				'--model-source <target>':
+					"Where this agent's model runs: provider (its provider's own model; clears a target), or <source id>:<model> for a model on a Local Models source (maestro-server for the Maestro model server; ids from models endpoints list). Check it with agent test-run-on",
+				'--model-source-context <tokens>':
+					"Context size the harness is told the model source has (at least 40960). Alone, it changes the context of the agent's current model source",
+				'--proxy-mode <mode>':
+					'Maestro token proxy for this agent: off | passthrough | compress | compress-early. Any mode but off points the gateway at the proxy; off clears it. compress shortens a tool result after the model has read it once; compress-early shortens it before, which is cheaper and means the model works from the shortened output (requires the desktop app)',
+				'--proxy-retrieval <on|off>':
+					'Whether the model of this agent may ask the Maestro token proxy for the original lines of a tool result it shortened (the retrieve_compressed_original tool). Only while the proxy mode is compress or compress-early; turned off with the proxy. Read it with show agent (requires the desktop app)',
+				'+--tier <tier=target>':
+					"Where a low, medium or high task of this agent launches (repeatable): low=<source id>:<model>, high=provider:<model>, medium=provider (the provider, on the agent's own model), or low=default to follow the harness default again. Read them with show agent",
+				'--background-requests <target>':
+					"Where the Maestro token proxy sends this agent's side requests (titles, summaries): <source id>:<model> for a model on a source that serves the Anthropic Messages route, or none. Claude Code agents on the token proxy only",
+				'--system-one <on|off>':
+					'Whether this agent may ask System One with maestro-cli s1: off switches it off for this agent only, on follows "Let agents use System One" (default on)',
+				// The Peers tab. An agent is named by id, unique id prefix, or display name.
+				'+--peer <agent:access>':
+					'Set one explicit peer row (repeatable): <agent>:r (consult), :w (delegate), :rw, or :none (exclude the peer from a group, worktree or all-agents grant)',
+				'+--peer-note <agent:text>':
+					'Set the note on a peer row, the hint the agent reads for when to reach it (repeatable; needs a row, empty text clears)',
+				'+--remove-peer <agent>':
+					'Delete a peer row (repeatable). Not the same as :none: a deleted row lets the group and worktree grants apply again',
+				'--group-peers <r|w|rw|off>':
+					'Grant access to every other agent in the same group, resolved live (off clears)',
+				'--worktree-peers <r|w|rw|off>':
+					"Grant access to the agent's worktree family: parent, sibling and child worktrees, resolved live (off clears)",
+				'--all-peers <r|w|rw|off>':
+					'Grant access to every other agent, including agents created later, resolved live (off clears)',
+				'--model <model>':
+					'Model override (e.g. sonnet, opus; "auto" lets the model router pick per turn; empty string clears)',
 				'--effort <level>': 'Effort/reasoning level override (empty string clears)',
 				'--cyber-access-program <program>':
 					'Codex Cyber Access Program every turn requests: default (clears; follow config.toml) | standard (Daybreak off) | daybreak_blue | daybreak_red (Codex agents only; Daybreak needs account enrollment)',
@@ -2904,6 +3353,21 @@ registerSubcommands(
 				'--control-mode <mode>':
 					"Control Mode: current (default) | native (the provider's native protocol; local only)",
 				'--bookmark <bool>': 'Bookmark the agent in the Left Bar (true/false)',
+				// Agent Resilience and the rest of the Edit Agent dialog.
+				'--retry-on-availability <bool>':
+					'Agent Resilience: resend a turn the provider refused as overloaded (true/false; "default" drops the choice, which is on)',
+				'--retry-on-token-exhaustion <bool>':
+					'Agent Resilience: resend a turn refused for a spent quota once it resets (true/false; "default" drops the choice, which is on)',
+				'--codex-auto-reset <bool>':
+					'Spend a Codex rate-limit reset credit when the quota is exhausted (true/false; "default" drops the choice; Codex only)',
+				'+--additional-dir <path[:access]>':
+					'A directory outside the working directory the agent may use (repeatable; replaces the list): <path> is read-only, <path>:rw adds write',
+				'--clear-additional-dirs': 'Remove every additional directory',
+				'+--env-park <KEY>':
+					'Switch an environment variable off without deleting it (repeatable): kept and editable, never spawned with',
+				'+--env-unpark <KEY>': 'Switch a parked environment variable back on (repeatable)',
+				'--share-history-to-project-dir <bool>':
+					"Mirror History entries into the local project's .maestro/history/ (true/false; for an agent another Maestro controls; agent must be stopped)",
 				'--kind <kind>':
 					'Session kind: agent | conversation (use "agent" to promote a thread to a long-lasting agent)',
 				'--archive': 'Archive a Studio thread (stops running work, keeps history restorable)',
@@ -2912,6 +3376,7 @@ registerSubcommands(
 					'Switch to another provider; tabs keep their transcripts and start fresh conversations there',
 				'--convert':
 					'With --provider: also convert owned conversations and selected project knowledge (opt-in; implied by the translation options below)',
+				'--project-resources': 'Install native project resources and add local git exclude entries',
 				'--force': 'Alias for --accept-translation-limitations',
 				'--dry-run': 'Plan provider migration without native writes (requires --provider)',
 				'--accept-translation-limitations':
@@ -2955,6 +3420,153 @@ registerSubcommands(
 			"Stop an agent's running turn (every busy tab, like the Stop pill), or one tab's with --tab",
 			{ '--tab <tab-id>': 'Stop only this tab (exact id, unique prefix, or "active")' },
 			(agentId, options) => interrupt(agentId, options),
+		],
+	},
+	{ json: true }
+);
+
+// Delegation commands - the fleet's peer relationships read as one graph, the
+// model the Delegation Graph draws. Read only: an edge is written with
+// `update-agent --peer` / `--remove-peer`, and `open delegation-graph` shows
+// the canvas.
+registerGroup(
+	program,
+	'delegation',
+	'Read which agents may consult or delegate to which (the Delegation Graph)',
+	{
+		graph: [
+			'Print the Delegation Graph: every agent, whom it may consult or delegate to, and who reaches it',
+			{
+				'-g, --group <id>':
+					'Only one agent group, and the agents outside it that an edge joins to it',
+			},
+			delegationGraph,
+			{ json: 'Output the graph model (nodes and edges) as JSON' },
+		],
+	}
+);
+
+// Group settings commands - the Group Settings dialog: the defaults a new agent
+// created in a group starts with (copy-at-create; never a runtime layer), and
+// the group's pill label. `group-settings` reads, `update-group-settings` writes.
+// `run-group-lifecycle` runs a group's Onboarding or Offboarding prompt now, on
+// one agent of the group: Group Settings > Lifecycle > "Run now on an agent...".
+// It writes nothing, and an Offboarding run removes nothing.
+registerSubcommands(
+	program,
+	{
+		'group-settings <group-id>': [
+			"Show a group's defaults (what a new agent in it starts with) and its Left Bar pill label",
+			(groupId, options) => groupSettings(groupId, options),
+		],
+		'update-group-settings <group-id>': [
+			"Set a group's defaults for new agents and its pill label (requires the desktop app). Existing agents change only with --publish",
+			{
+				'--provider <type>':
+					'Default provider for new agents (use "none" for no default; switching resets the profile\'s provider-bound values)',
+				'-d, --cwd <path>': 'Default working directory (empty string clears)',
+				'--nudge <message>': 'Nudge message appended to every message (empty string clears)',
+				'--auto-drive <instructions>':
+					'What a model answers for you when a turn ends, or "on" / "off" (empty string removes it)',
+				'--auto-drive-model <source>':
+					'Model that reads the reply for Auto Drive: a `models assign` source, or "default" for the auto-drive task\'s own',
+				'--new-session-message <message>':
+					'Message prefixed to the first message of new sessions (empty string clears)',
+				'--custom-path <path>': 'Override the agent binary path (empty string clears)',
+				'--custom-args <args>': 'Custom CLI arguments for the agent (empty string clears)',
+				'+--env <KEY=VALUE>': 'Set an environment variable (repeatable; replaces the env map)',
+				'--clear-env': 'Clear all environment variable defaults',
+				'--gateway-url <url|none>':
+					'Local Models gateway URL ("none" clears). Not combinable with --proxy-mode',
+				'--model-source <target>':
+					'Where new agents run their model: provider, or <source id>:<model> on a Local Models source',
+				'--model-source-context <tokens>':
+					'Context size the harness is told the model source has (at least 40960)',
+				'--proxy-mode <mode>':
+					'Maestro token proxy for new agents: off | passthrough | compress | compress-early',
+				'+--tier <tier=target>':
+					'Where a low, medium or high task launches (repeatable): low=<source id>:<model>, high=provider:<model>, medium=provider, or low=default',
+				'--background-requests <target>':
+					'Where the token proxy sends side requests: <source id>:<model>, or none',
+				'--system-one <on|off>':
+					'Whether new agents may ask System One: off switches it off for them',
+				'+--peer <agent:access>':
+					'Set one explicit peer row (repeatable): <agent>:r, :w, :rw, or :none',
+				'+--peer-note <agent:text>':
+					'Set the note on a peer row (repeatable; needs a row, empty text clears)',
+				'+--remove-peer <agent>': 'Delete a peer row (repeatable). Not the same as :none',
+				'--group-peers <r|w|rw|off>': 'Grant access to every other agent in the same group',
+				'--worktree-peers <r|w|rw|off>': "Grant access to the agent's worktree family",
+				'--all-peers <r|w|rw|off>': 'Grant access to every other agent',
+				'--model <model>': 'Default model ("auto" lets the model router pick; empty string clears)',
+				'--effort <level>': 'Default effort/reasoning level (empty string clears)',
+				'--context-window <size>': 'Default context window in tokens (0 or "none" clears)',
+				'--token-source <mode>':
+					'Claude token source: api | tui | dynamic (needs the Claude Code provider)',
+				'--maestro-p-path <path>': 'Override the maestro-p binary path (empty string clears)',
+				'--codex-transport <transport>':
+					'Codex transport: exec | app-server (needs the Codex provider)',
+				'--ssh-remote <id>':
+					'Default SSH remote for new agents, by id or name (use "none" for local execution)',
+				'--ssh-cwd <path>': 'Working directory override on the SSH remote',
+				'--sync-history-to-remote <bool>':
+					'Sync history entries to .maestro/history/ on the remote host (true/false)',
+				'--short-label <text>':
+					"Text for the pill drawn beside the group's bookmarked agents, at most 12 characters (empty string returns to the automatic abbreviation). Display only: never copied or published",
+				'--lead <agent|none>':
+					'Set the Group Lead: a member agent (id, id prefix or name), or "none" for no lead. A property of the group: never copied or published',
+				'--clear':
+					'Remove the defaults entirely. Does not touch --short-label, which is group display state and not an agent default. Cannot be combined with other defaults or --publish',
+				'--publish':
+					"Also write this call's changes into the agents already in the group (provider, working directory and SSH remote are never written; env vars merge by key, lists replace). Needs --yes unless you answer a prompt",
+				'--yes': 'Confirm a --publish without asking',
+				'--onboarding <on|off|clear>':
+					'Onboarding: the prompt the group runs when an agent joins it. on/off keeps the prompt; clear removes the hook',
+				'--onboarding-prompt <text|@file>':
+					'The Onboarding prompt ({{VARIABLES}} allowed). @path reads it from a file',
+				'--onboarding-events <list>':
+					'Which agents fire Onboarding, comma separated: agent, worktree',
+				'--onboarding-runs-in <self|agent>':
+					'The agent that runs the Onboarding prompt: self (the agent itself) or another agent by id or name',
+				'--onboarding-tab <name>': 'Tab name the Onboarding prompt runs in (empty string resets)',
+				'--onboarding-tier <default|low|medium|high>': 'Model tier the Onboarding turn runs at',
+				'--offboarding <on|off|clear>':
+					'Offboarding: the prompt the group runs when an agent leaves it. on/off keeps the prompt; clear removes the hook',
+				'--offboarding-prompt <text|@file>':
+					'The Offboarding prompt ({{VARIABLES}} allowed). @path reads it from a file',
+				'--offboarding-events <list>':
+					'Which agents fire Offboarding, comma separated: agent, worktree',
+				'--offboarding-runs-in <self|agent>':
+					'The agent that runs the Offboarding prompt: self (the agent itself) or another agent by id or name',
+				'--offboarding-tab <name>': 'Tab name the Offboarding prompt runs in (empty string resets)',
+				'--offboarding-tier <default|low|medium|high>': 'Model tier the Offboarding turn runs at',
+				'--offboarding-timeout <minutes>':
+					'Minutes removal waits for the Offboarding turn before it goes ahead (1-60, empty string resets to 5)',
+			},
+			(groupId, options) => updateGroupSettings(groupId, options),
+		],
+		'run-group-lifecycle <group-id> <stage>': [
+			"Run a group's Onboarding or Offboarding prompt now on one of its agents (requires the desktop app). Removes nothing",
+			{ '!-a, --agent <id>': 'The agent the prompt is about (it must be in the group)' },
+			(groupId, stage, options) => runGroupLifecycle(groupId, stage, options),
+		],
+	},
+	{ json: true }
+);
+
+// Agent verbs that act on one agent and are not a setting of it.
+registerGroup(
+	program,
+	'agent',
+	'Act on one agent',
+	{
+		'test-run-on <agent-id>': [
+			"Send one short read-only turn through the agent's harness on its model source and report the reply (requires the desktop app)",
+			(agentId, options) => agentTestRunOn(agentId, options),
+		],
+		'footprint [agent-id]': [
+			"Audit what could be adding to an agent's prompt: instruction files, memory, skills and MCP servers on disk (size estimates, activation unknown), and the text Maestro's settings add (sized as configured now, delivery unknown). Read only; counts nothing as savings. Defaults to the agent this runs under",
+			(agentId, options) => agentFootprint(agentId, options),
 		],
 	},
 	{ json: true }
@@ -3008,7 +3620,10 @@ registerGroup(
 );
 
 // Tab commands - manage an agent's AI tabs in the desktop app.
-const tab = program.command('tab').description("Manage an agent's tabs in the desktop app");
+const tab = program
+	.command('tab')
+	.alias('tabs')
+	.description("Manage an agent's tabs in the desktop app");
 const tabTargetOptions = (cmd: Command): Command =>
 	withJson(withAgentOption(cmd, 'Whose active tab, when <tab-id> is "active"'));
 
@@ -3017,7 +3632,7 @@ function tabBoolArg(value: string, label: string): boolean {
 		return parseCliBool(value, label);
 	} catch (error) {
 		console.error(error instanceof Error ? error.message : String(error));
-		return process.exit(1);
+		return exitWith(ExitCode.GeneralError);
 	}
 }
 
@@ -3080,7 +3695,7 @@ registerSubcommands(
 				const v = String(mode).trim().toLowerCase();
 				if (v !== 'cycle' && asThinkingMode(v) === undefined) {
 					console.error(`Invalid mode "${mode}". Use off, on, sticky, or cycle.`);
-					process.exit(1);
+					exitWith(ExitCode.GeneralError);
 				}
 				return tabCmd.tabThinking(tabId, v as ThinkingMode | 'cycle', options);
 			},
@@ -3090,9 +3705,18 @@ registerSubcommands(
 			(tabId, bool, options) => tabCmd.tabReadOnly(tabId, tabBoolArg(bool, 'read-only'), options),
 		],
 		'model <tab-id> <model>': [
-			'Override the model for this tab ("inherit" clears the override)',
+			'Override the model for this tab ("inherit" clears the override; "auto" lets the model router pick the tier and effort of each turn)',
 			(tabId, model, options) =>
 				tabCmd.tabModel(tabId, isInheritValue(model) ? null : model, options),
+		],
+		'model-source <tab-id> <source>': [
+			'Run this tab on a model source: <source id>:<model> (Ollama, LM Studio, the Maestro server), "provider" for its provider\'s own models, or "inherit" to follow the agent\'s model source',
+			{
+				'--context <tokens>':
+					'Context size for a source model (default: where the picker starts it)',
+			},
+			(tabId, source, options) =>
+				tabCmd.tabModelSource(tabId, isInheritValue(source) ? null : source, options),
 		],
 		'effort <tab-id> <level>': [
 			'Override the effort/reasoning level for this tab ("inherit" clears it)',
@@ -3127,6 +3751,19 @@ registerSubcommands(
 		],
 	},
 	{ beforeOptions: tabTargetOptions }
+);
+
+// Read-only: the CLI half of the Tab Cleanup Suggestions modal. It prints what
+// the Tab cleanup assignment suggests and the verb that applies each one.
+registerSubcommands(
+	tab,
+	{
+		'suggest-cleanup': [
+			'Suggest tabs to close, snooze, or wake across every agent (read-only; uses the Tab cleanup Local Models assignment)',
+			tabSuggestCleanup,
+		],
+	},
+	{ json: true }
 );
 
 // Refresh Session from Disk belongs to Native Workbench (Encore-gated).
@@ -3207,6 +3844,44 @@ registerGroup(
 	}
 );
 
+registerGroup(
+	tab,
+	'refusals',
+	'Steps the model declined in an AI tab, and the follow-up to the Refusal model (default: list them)',
+	{
+		list: [
+			"List a tab's declined steps, oldest first",
+			undefined,
+			(options) => tabCmd.tabRefusalsList(options),
+			{ commandOptions: { isDefault: true } },
+		],
+		'preview [step-id]': [
+			'Show what asking the Refusal model for a step would send, and send nothing (default: the newest open step)',
+			(stepId, options) => tabCmd.tabRefusalsPreview(stepId, options),
+		],
+		'ask [step-id]': [
+			'Ask the Refusal model for a declined step (default: the newest open step)',
+			(stepId, options) => tabCmd.tabRefusalsAsk(stepId, options),
+		],
+		'dismiss [step-id]': [
+			'Dismiss the offer for a declined step (default: the newest open step)',
+			(stepId, options) => tabCmd.tabRefusalsDismiss(stepId, options),
+		],
+	},
+	{
+		beforeOptions: (cmd) =>
+			withJson(
+				withAgentOption(
+					cmd.option(
+						'-t, --tab <tab-id>',
+						'The AI tab (exact, unique prefix, or "active"; default: active)'
+					),
+					'Whose active tab, when the tab is "active"'
+				)
+			),
+	}
+);
+
 registerSubcommands(
 	tab,
 	{
@@ -3217,6 +3892,24 @@ registerSubcommands(
 				'Switch to the compacted tab (default)'
 			),
 			(tabId, options) => tabCmd.tabCompact(tabId, options),
+		],
+		'continuity [tab-id]': [
+			'Preview what a continuation of a tab must keep (default: the active tab): its constraints, pending work, verified results and failures with sources, what is unknown, and signals (repeated calls, readiness). Read only: starts no turn and changes nothing',
+			(tabId, options) => tabCmd.tabContinuity(tabId, options),
+		],
+		'translate [tab-id]': [
+			"Review a tab's context translation (default: the active tab): why its sends are held, and the plan. --apply commits it and its held messages send, as Review Translation on a held queued card does",
+			{
+				'--apply': 'Commit the translation (default: plan only, nothing changes)',
+				'--accept-translation-limitations':
+					'With --apply: accept the warnings the plan lists (the review checkbox)',
+				'--migration-plan <id>': 'With --apply: the reviewed plan id the plan printed',
+				'--continue <transcript|fresh>':
+					'When nothing converts the conversation: carry its transcript as plain text ahead of the next message, or start fresh. Held messages then send',
+				'--provider <type>':
+					"Translate to this provider (default: what the held message runs on, else the tab's provider)",
+			},
+			(tabId, options) => tabCmd.tabTranslate(tabId, options),
 		],
 		'merge [tab-id]': [
 			"Context: Merge Into - send a tab's transcript, verbatim, into another agent's tab (default: the active tab)",
@@ -3318,17 +4011,6 @@ registerSubcommands(
 			{ '--check <remote-id>': 'Probe this remote now; exits 2 if it is still unreachable' },
 			sshRemoteStatus,
 		],
-		logs: [
-			"Show the running app's system log (the System Log Viewer), or clear it",
-			{
-				'--level <level>': 'Lowest level to show: debug, info, warn, or error',
-				'--context <context>': 'Only entries from this context (e.g. WebServer)',
-				'--since <time>': 'Only entries since then: 30m, 2h, ISO-8601, or epoch',
-				'--limit <n>': 'Keep the newest N matching entries',
-				'--clear': "Clear the log, as the viewer's Clear button does",
-			},
-			logs,
-		],
 		'claude-canary': [
 			'Show whether the installed Claude Code passed the TUI canary (one real maestro-p turn the app runs after every Claude Code update); --run runs it now',
 			{ '--run': 'Run the canary now; exits 2 if Claude Code fails it' },
@@ -3426,6 +4108,7 @@ const settings = registerGroup(program, 'settings', 'View and manage Maestro con
 	'reset <key>': ['Reset a setting to its default value', undefined, settingsReset, { json: true }],
 	'media-status': [
 		'Report media tools available to this CLI process and allowed models as JSON',
+		{ '--json': ALWAYS_JSON_DESC },
 		settingsMediaStatus,
 	],
 });
@@ -3579,7 +4262,7 @@ registerSubcommands(
 			(options) => chCmd.computerHistoryApps(options),
 		],
 		digests: [
-			'List 15-minute digests and 6-hour roll-ups (agent-written, untrusted content)',
+			'List 15-minute digests and 6-hour roll-ups (model-written, untrusted content)',
 			{
 				'--since <time>': 'Start: 30m, 2h, 1d, 1w, ISO-8601, or epoch (default 1d)',
 				'--until <time>': 'End (default now)',
@@ -3663,8 +4346,11 @@ registerSubcommands(
 				'--snapshots <on|off>': 'Record visible window text snapshots',
 				'--skip-private-windows <on|off>':
 					'Never record private / incognito browser windows (default on)',
-				'--digests <on|off>': 'Have an agent write 15-minute digests (off by default)',
-				'--digest-agent <id>': 'Agent that writes digests (empty string clears it)',
+				'--digests <on|off>': 'Write 15-minute digests (off by default)',
+				'--digest-source <local|agent>':
+					'Who writes digests: the model assigned to the history-digests task (models assign), or the digest agent',
+				'--digest-agent <id>':
+					'Agent that writes digests; also sets the source to agent (empty string clears it)',
 				'--digest-rollup <on|off>':
 					'Also write 6-hour roll-ups from the 15-minute digests (default on)',
 			},
@@ -3817,18 +4503,21 @@ registerGroup(
 	'Manage product programs',
 	{
 		apply: [
-			undefined,
+			'Apply a product program manifest',
 			{ '!--file <path>': 'YAML or JSON program manifest' },
 			(options) => pianolaPortCmd.pianolaProgramApply(options),
 		],
-		list: [undefined, (options) => pianolaPortCmd.pianolaProgramList(options)],
-		'show <id>': [undefined, (id, options) => pianolaPortCmd.pianolaProgramShow(id, options)],
+		list: ['List product programs', (options) => pianolaPortCmd.pianolaProgramList(options)],
+		'show <id>': [
+			'Show a product program',
+			(id, options) => pianolaPortCmd.pianolaProgramShow(id, options),
+		],
 		'pause <id>': [
-			undefined,
+			'Pause a product program',
 			(id, options) => pianolaPortCmd.pianolaProgramStatus(id, 'paused', options),
 		],
 		'resume <id>': [
-			undefined,
+			'Resume a product program',
 			(id, options) => pianolaPortCmd.pianolaProgramStatus(id, 'active', options),
 		],
 	},
@@ -3837,7 +4526,7 @@ registerGroup(
 
 registerSubcommands(pianola, {
 	escalate: [
-		undefined,
+		'Record a request for owner review',
 		{
 			'!--title <text>': undefined,
 			'!--detail <text>': undefined,
@@ -3852,16 +4541,20 @@ registerSubcommands(pianola, {
 		(options) => pianolaPortCmd.pianolaEscalate(options),
 	],
 	'needs-me': [
-		undefined,
+		'List open requests for owner review',
 		{ '--json': undefined },
 		(options) => pianolaPortCmd.pianolaNeedsMe(options),
 	],
 	'dismiss <askId>': [
-		undefined,
+		'Dismiss a request for owner review',
 		{ '--json': undefined },
 		(askId, options) => pianolaPortCmd.pianolaDismiss(askId, options),
 	],
-	brief: [undefined, { '--json': undefined }, (options) => pianolaPortCmd.pianolaBrief(options)],
+	brief: [
+		'Show the current product program brief',
+		{ '--json': undefined },
+		(options) => pianolaPortCmd.pianolaBrief(options),
+	],
 });
 
 registerGroup(
@@ -3912,7 +4605,7 @@ registerSubcommands(
 			(planId, taskId, options) => pianolaOrchCmd.pianolaValidate(planId, taskId, options),
 		],
 		'program-loop <programId>': [
-			undefined,
+			'Run the product program control loop',
 			{
 				'--interval <seconds>': 'Polling interval (default 120)',
 				'--once': 'Perform one tick and exit',
@@ -3966,7 +4659,7 @@ registerGroup(
 			(planId, options) => pianolaSupCmd.pianolaSuperviseOrchestrate(planId, options),
 		],
 		'program <programId>': [
-			undefined,
+			'Register a desktop-supervised product program loop',
 			{ '--interval <seconds>': 'Polling interval (default 120)' },
 			(programId, options) => pianolaSupCmd.pianolaSuperviseProgram(programId, options),
 			{ json: 'Output as JSON' },
@@ -4017,6 +4710,9 @@ registerGroup(program, 'gist', 'Publish session context to GitHub gists', {
 			'-p, --public': 'Create a public gist (default: private)',
 			'-s, --session <id>':
 				"Publish one provider session's transcript (from `send -s <id>`) instead of the agent's open desktop tabs",
+			'--allow-secrets':
+				'Publish even when the secret screen finds a possible credential (default: refuse and list them, masked)',
+			'--json': ALWAYS_JSON_DESC,
 		},
 		gistCreate,
 	],
@@ -4122,6 +4818,1087 @@ registerSubcommands(
 	},
 	{ json: true }
 );
+
+notify
+	.command('speak <text>')
+	.description(
+		'Say one line aloud on the computer running Maestro, with a local voice. Waits until it was spoken; queued behind other notices, and refused while a voice session is live'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(notifySpeak);
+
+// Voice (A Cappella). The Voice HUD and Settings > Voice, verb for verb: the
+// session and its controls, providers and voices, cloud keys, paired devices,
+// and wake phrase training.
+const voice = program
+	.command('voice')
+	.description(
+		'A Cappella voice: sessions, the HUD controls, providers, voices, cloud keys, paired devices and the wake word'
+	);
+
+voice
+	.command('status')
+	.description(
+		'Show whether voice is on, the live session, the send wait, and what blocks a session from starting (requires the desktop app)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceStatus);
+
+voice
+	.command('say <line>')
+	.description(
+		'Run one line through the voice Operator as if it were said in Conductor mode: plan it, then move the interface. No microphone or session needed, nothing is spoken, and no prompt is sent (requires the desktop app and A Cappella)'
+	)
+	.option('--dry-run', 'Show the plan and run nothing')
+	.option(
+		'-y, --yes',
+		'Answer yes: run a plan that asks first, submit a terminal run, send dictated words'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceSay);
+
+voice
+	.command('start')
+	.description(
+		'Start a voice session on the Conductor (the default), an agent, one tab, a document, or Quick Chat. Its HUD opens in the window you are looking at'
+	)
+	.option('-a, --agent <id>', 'Talk to this agent (id, id prefix, or exact name)')
+	.option('--tab <id>', 'Talk to this tab only ("active" for the selected tab)')
+	.option('--conductor', 'Talk to the Conductor, which routes each request to an agent')
+	.option('--document <path>', 'Talk about this document with the agent named by --agent')
+	.option(
+		'--quick-chat',
+		'Talk to Quick Chat: opens its window and locks the session to its chat (no "voice scope")'
+	)
+	.option(
+		'--paused',
+		'Open with the microphone shut (push-to-talk): nothing is heard until "voice listen on"'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceStart);
+
+voice
+	.command('stop')
+	.description('End the voice session and close the microphone. Works with voice switched off')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceStop);
+
+voice
+	.command('listen <state>')
+	.description(
+		'Open (on) or shut (off) the microphone and keep the session: the HUD talk button, and both ends of push-to-talk'
+	)
+	.option('--send', 'With "off": send what was said, as releasing push-to-talk does')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceListen);
+
+voice
+	.command('listen-mode <mode>')
+	.description(
+		'Open mic (open), wake word (wake-word), or push-to-talk: the HUD mode button. Stored for the next session too; a live one follows at once'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceListenMode);
+
+voice
+	.command('dictate <state>')
+	.description(
+		'Arm (on) or disarm (off) dictation mode, as saying "start dictating" or "stop dictating" does: what is said is typed into the box that has focus and nothing is sent to an agent'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceDictate);
+
+voice
+	.command('send')
+	.description('Send what was said now, without waiting out the pause: the HUD "Send now" button')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceSend);
+
+voice
+	.command('stop-reply')
+	.description('Cut off the spoken reply and keep the session open')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceStopReply);
+
+voice
+	.command('scope <mode>')
+	.description(
+		'Re-aim the live session: conductor, agent, or tab (the HUD Tab / Agent / Conductor switch). Refused for a Quick Chat session, which is locked'
+	)
+	.option('-a, --agent <id>', 'The agent, for agent and tab (default: the active agent)')
+	.option('--tab <id>', 'The tab, for tab (default: the selected tab)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceScope);
+
+voice
+	.command('wait [ms]')
+	.description(
+		'Show, or set for this conversation, how long a pause sends a request. "default" returns to the saved wait'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceWait);
+
+voice
+	.command('volume <level>')
+	.description(
+		'Set the volume of the spoken reply (0.1 to 1): saved, and applied to what is playing'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceVolume);
+
+voice
+	.command('mute')
+	.description('Silence the spoken reply for now. Not saved, like the HUD mute button')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceMute);
+
+voice
+	.command('unmute')
+	.description('Return the spoken reply to the saved volume')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceUnmute);
+
+voice
+	.command('latency')
+	.description('Show where the time went in the last finished voice turn, hop by hop')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceLatency);
+
+voice
+	.command('self-test')
+	.description(
+		'Load each native runtime voice runs on and read the microphone permission. Works with voice switched off'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceSelfTest);
+
+voice
+	.command('setup')
+	.description(
+		'Show the models local voice needs and which are on disk. Downloads nothing unless --download is passed'
+	)
+	.option('--download', 'Download what is missing, as the Voice Setup Download button does')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceSetup);
+
+const voiceInput = voice.command('input').description('The microphone voice listens on');
+
+voiceInput
+	.command('list')
+	.description('List the microphones the app has seen and the one selected')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceInputList);
+
+voiceInput
+	.command('set <device-id>')
+	.description(
+		'Choose the microphone, from the next capture on. "default" follows the system default'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceInputSet);
+
+const voiceProviders = voice
+	.command('providers')
+	.description('What transcribes speech, speaks replies, and routes a request');
+
+voiceProviders
+	.command('list')
+	.description('Show what each slot (stt, tts, brain) runs and what it could run')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceProvidersList);
+
+voiceProviders
+	.command('set <slot> <provider-id>')
+	.description(
+		'Pick what a slot runs (stt, tts, brain, realtime), or the pipeline (cascade, realtime), then tell the running app'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceProvidersSet);
+
+const voiceVoices = voice.command('voices').description('The voice replies are spoken in');
+
+voiceVoices
+	.command('list')
+	.description('List the voices the Text-to-Speech provider offers and the one selected')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceVoicesList);
+
+voiceVoices
+	.command('set <voice-id>')
+	.description('Pick the voice replies are spoken in')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceVoicesSet);
+
+voiceVoices
+	.command('preview [voice-id]')
+	.description(
+		'Speak one line in a voice (the selected one by default). Refused while a session is live'
+	)
+	.option('--text <text>', 'The line to speak (default: the Settings Preview line)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceVoicesPreview);
+
+const voiceCredentials = voice
+	.command('credentials')
+	.description(
+		'The cloud keys hosted voice providers use (openai, elevenlabs, anthropic), kept in the OS keychain'
+	);
+
+voiceCredentials
+	.command('list')
+	.description('Show which keys are stored. Never prints a key')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceCredentialsList);
+
+voiceCredentials
+	.command('set <service>')
+	.description(
+		'Store a key read from standard input (never an argument, so it stays out of shell history)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceCredentialsSet);
+
+voiceCredentials
+	.command('test <service>')
+	.description('Ask the service whether the stored key works')
+	.option('--stdin', 'Test a key read from standard input instead, before storing it')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceCredentialsTest);
+
+voiceCredentials
+	.command('clear <service>')
+	.description('Remove a stored key')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceCredentialsClear);
+
+const voiceDevices = voice
+	.command('devices')
+	.description(
+		'Devices paired to hold a voice session from elsewhere. Pairing itself is approved in the app'
+	);
+
+voiceDevices
+	.command('list')
+	.description('List every paired device, whether it is connected, and LAN discovery')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceDevicesList);
+
+voiceDevices
+	.command('rename <device> <name>')
+	.description('Rename a paired device (id, id prefix, or exact name)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceDevicesRename);
+
+voiceDevices
+	.command('revoke <device>')
+	.description('End a pairing now: the device is disconnected and must pair again')
+	.option('-y, --yes', 'Do not ask for confirmation')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceDevicesRevoke);
+
+voiceDevices
+	.command('forget <device>')
+	.description("Delete a device's record altogether")
+	.option('-y, --yes', 'Do not ask for confirmation')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceDevicesForget);
+
+voiceDevices
+	.command('revoke-all')
+	.description('End every pairing now')
+	.option('-y, --yes', 'Do not ask for confirmation')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceDevicesRevokeAll);
+
+voiceDevices
+	.command('disconnect')
+	.description('Drop every live device connection and keep the pairings')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceDevicesDisconnect);
+
+voiceDevices
+	.command('discovery <state>')
+	.description('Advertise this machine on the local network (on), or stop (off)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceDevicesDiscovery);
+
+voiceDevices
+	.command('test-connection')
+	.description(
+		'Probe which paths a device could reach this machine on: local network, STUN, TURN relay'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceDevicesTestConnection);
+
+const voiceDevicesTurnCredential = voiceDevices
+	.command('turn-credential')
+	.description('Manage the TURN relay credential in the OS keychain (never stored in settings)');
+
+voiceDevicesTurnCredential
+	.command('status')
+	.description('Show whether a TURN relay credential is stored (never prints the credential)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceDevicesTurnCredentialStatus);
+
+voiceDevicesTurnCredential
+	.command('set')
+	.description('Store the TURN relay credential in the OS keychain, read from standard input')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceDevicesTurnCredentialSet);
+
+voiceDevicesTurnCredential
+	.command('clear')
+	.description('Remove the stored TURN relay credential')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceDevicesTurnCredentialClear);
+
+const voiceWakePhrase = voice
+	.command('wake-phrase')
+	.description('A wake phrase of its own for one agent: saying it opens a session on that agent');
+
+voiceWakePhrase
+	.command('list')
+	.description('List every agent with a wake phrase of its own')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceWakePhraseList);
+
+voiceWakePhrase
+	.command('set <agent> <phrase>')
+	.description("Set one agent's wake phrase, leaving every other agent's as it is")
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceWakePhraseSet);
+
+voiceWakePhrase
+	.command('clear <agent>')
+	.description("Remove one agent's wake phrase")
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceWakePhraseClear);
+
+const voiceDefaultAgent = voice
+	.command('default-agent')
+	.description(
+		'The agent a Conductor request goes to when no agent is clearly meant (instead of the agent on screen)'
+	);
+
+voiceDefaultAgent
+	.command('show')
+	.description('Show the default agent, and whether it is still in use')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceDefaultAgentShow);
+
+voiceDefaultAgent
+	.command('set <agent>')
+	.description('Send voice requests no agent is clearly meant for to this agent')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceDefaultAgentSet);
+
+voiceDefaultAgent
+	.command('clear')
+	.description('Remove the default agent, so the agent on screen takes unclear requests again')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceDefaultAgentClear);
+
+const voiceWake = voice
+	.command('wake')
+	.description(
+		'Teach the wake word a phrase from your own recordings: record or add WAV files, then train (requires the desktop app)'
+	);
+
+voiceWake
+	.command('test [phrase]')
+	.description(
+		'Run the wake word alone for a few seconds and count how often it fired (default: the configured phrase)'
+	)
+	.option('--seconds <n>', 'How long to listen, 1 to 60 (default 10)')
+	.option('--sensitivity <n>', 'Try a sensitivity from 0 to 1 without saving it')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceWakeTest);
+
+voiceWake
+	.command('list')
+	.description('List every phrase with recordings, and whether each is trained')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceWakeList);
+
+voiceWake
+	.command('status [phrase]')
+	.description(
+		'Show what is recorded for a phrase and what its trained model measured (default: the configured wake phrase)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceWakeStatus);
+
+voiceWake
+	.command('record [phrase]')
+	.description(
+		'Open the microphone and keep each burst of speech as one recording of the phrase (default: the configured wake phrase), until "voice wake stop"'
+	)
+	.option(
+		'--other-speech',
+		'Record ordinary speech that is NOT the phrase instead (about 30 seconds)'
+	)
+	.addOption(new Option('--background').hideHelp())
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceWakeRecord);
+
+voiceWake
+	.command('stop')
+	.description('End the recording in progress and close the microphone')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceWakeStop);
+
+voiceWake
+	.command('add <phrase> <files...>')
+	.description(
+		'Add recordings from 16-bit PCM WAV files instead of the microphone, one recording of the phrase per file'
+	)
+	.option('--other-speech', 'The files are ordinary speech that is NOT the phrase')
+	.addOption(new Option('--background').hideHelp())
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceWakeAdd);
+
+voiceWake
+	.command('undo [phrase]')
+	.description('Remove the newest recording of the phrase (default: the configured wake phrase)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceWakeUndo);
+
+voiceWake
+	.command('clear-background [phrase]')
+	.description(
+		'Remove the ordinary speech recorded for a phrase, so it can be recorded again (default: the configured wake phrase)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceWakeClearBackground);
+
+voiceWake
+	.command('train [phrase]')
+	.description(
+		'Build the wake word model for a phrase from its recordings (default: the configured wake phrase); waits until training finishes'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceWakeTrain);
+
+voiceWake
+	.command('remove <phrase>')
+	.description('Delete the trained model and every recording of a phrase')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceWakeRemove);
+
+// Local Models commands - the model catalog, model servers the user runs
+// (Ollama, LM Studio, OpenAI-compatible), task assignments, and the task
+// router. Endpoint list/add/remove and assign edit settings directly; the
+// catalog verbs, test/detect, run, status, and readiness run in the desktop app.
+const models = program.command('models').description('Local Models: model sources Maestro can use');
+
+// The models the user added from Hugging Face join the catalog before any
+// `models` verb reads an id, so they resolve the way they do in the desktop.
+models.hook('preAction', () => loadUserLocalModels());
+
+models
+	.command('list')
+	.description(
+		'List the local model Library grouped by what each model is for, with install status, size, what it is good at, and what uses it (requires the desktop app)'
+	)
+	.option(
+		'-k, --kind <kind>',
+		'Only one kind: text-gen | embedding | classifier | stt | tts | wake-word'
+	)
+	.option(
+		'--fit',
+		'Say whether each model runs on this computer: Fits, Tight or Too large, with the reason'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsList);
+
+models
+	.command('add-hf <repo> <file>')
+	.description(
+		'Add a GGUF text model from Hugging Face to the Library by repo id and file name, pinned and labeled "Not verified by Maestro"; prints its license and downloads nothing (requires the desktop app)'
+	)
+	.option('--dry-run', 'Describe the model and its license without adding it')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsAddHf);
+
+models
+	.command('remove-hf <model-id>')
+	.description(
+		'Take a model added with add-hf out of the Library and delete its files. Refuses a model a task is assigned to unless --force (requires the desktop app)'
+	)
+	.option('-f, --force', 'Remove it even though assigned tasks become unavailable')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsRemoveHf);
+
+models
+	.command('install <model-id>')
+	.description(
+		'Download and verify a local model and the engine it runs on, resuming a paused download; waits until it finishes (requires the desktop app)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsInstall);
+
+const modelRuntimes = models
+	.command('runtimes')
+	.description('The native engines local models run on (ONNX Runtime, llama.cpp)');
+
+modelRuntimes
+	.command('list')
+	.description(
+		'List the engines with install state, size, and the models each runs (requires the desktop app)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsRuntimesList);
+
+modelRuntimes
+	.command('install <runtime-id>')
+	.description(
+		'Download, verify and install one engine (onnx | llama), or update a stale one; waits until it is usable (requires the desktop app)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsRuntimesInstall);
+
+models
+	.command('pause <model-id>')
+	.description(
+		'Pause a running download and keep what arrived; models install resumes it (requires the desktop app)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsPause);
+
+models
+	.command('cancel <model-id>')
+	.description(
+		'Cancel a download and delete its partial files; an installed model is not touched (requires the desktop app)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsCancel);
+
+models
+	.command('remove <model-id>')
+	.description(
+		'Delete a downloaded model. Refuses a model a task is assigned to unless --force (requires the desktop app)'
+	)
+	.option('-f, --force', 'Remove it even though assigned tasks become unavailable')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsRemove);
+
+models
+	.command('verify <model-id>')
+	.description(
+		'Re-hash a downloaded model against the catalog; never deletes or re-downloads (requires the desktop app)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsVerify);
+
+models
+	.command('assign <task-id> <assignment>')
+	.description(
+		'Choose what a task runs on: off | agent-model | housekeeping-model | system-one | local:<model-id> | endpoint:<endpoint>:<model>'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsAssign);
+
+models
+	.command('map [slot] [source]')
+	.description(
+		'Show the Model Map, or set a slot (agent | housekeeping | refusal) to: provider | provider:<agent-id>[:<model>] | local:<model-id> | endpoint:<endpoint>:<model>'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsMap);
+
+models
+	.command('tasks')
+	.description(
+		'List every task with its assignment, plus readiness when the desktop app is running'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsTasks);
+
+models
+	.command('run <task-id>')
+	.description(
+		'Run a text-generation task (or dictation, with --audio) through its assignment; prints the text, or why it did not run (requires the desktop app)'
+	)
+	.option('-i, --input <text>', 'The prompt to send (required, except with --cwd or --audio)')
+	.option(
+		'--cwd <path>',
+		'git-drafts only: draft a pull request title and body for the branch checked out in this repository'
+	)
+	.option('--base <branch>', 'git-drafts only: the target branch (default: main, then master)')
+	.option(
+		'--audio <file>',
+		'dictation only: transcribe this 16-bit PCM WAV file and print the transcript'
+	)
+	.option('-s, --system <text>', 'System prompt')
+	.option('--max-tokens <n>', 'Token budget for the reply (default 512)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsRun);
+
+models
+	.command('screen')
+	.description(
+		'Score a text for prompt injection with the classifiers installed on this computer; exits 0 clean, 1 flagged, 7 could not score, 8 none installed (requires the desktop app)'
+	)
+	.option('-i, --input <text>', 'The text to score')
+	.option(
+		'-f, --file <path>',
+		'Score a text file, or - for standard input (the default for a pipe)'
+	)
+	.option(
+		'-m, --model <id>',
+		'Score with this classifier only (repeatable; default: every installed one, highest score wins)',
+		collect,
+		[]
+	)
+	.option('-t, --threshold <n>', 'The score that flags the text (default 0.8)')
+	.option('--json', "Output as JSON, with each model's own score")
+	.action(modelsScreen);
+
+models
+	.command('status [task-id]')
+	.description(
+		'Whether each task (or one) would run on its assignment, and if not why and what to do (requires the desktop app)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsStatus);
+
+models
+	.command('index')
+	.description(
+		'What the semantic index is doing: its state, and how many sources are indexed (requires the desktop app)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsIndex);
+
+const modelProxy = models
+	.command('proxy')
+	.description('The Maestro token proxy: what it carried, saved, and shortened');
+
+modelProxy
+	.command('status')
+	.description(
+		'Whether the proxy is listening, the agents on it and their mode, and for the last 30 days the estimated tokens saved and added latency by agent, mode and provider route, what it did with the requests, the counts the provider reported by class, recent compressions, the originals read back since the app started, and the read opportunities it observed but did not apply (requires the desktop app)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsProxyStatus);
+
+modelProxy
+	.command('block <hash>')
+	.description(
+		'Show one compressed block from the cache: a diff of what the agent sent against what was sent in its place (requires the desktop app)'
+	)
+	.option('--original', 'Print only the text the agent sent')
+	.option('--compressed', 'Print only the text sent in its place')
+	.option(
+		'--lines <start:end>',
+		'Original lines, inclusive and 1-based, at most 1000 lines / 256 KiB (requires --original); exact text on stdout, range completeness on stderr or in JSON; EOF may return fewer lines'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsProxyBlock);
+
+const modelProxyCache = modelProxy
+	.command('cache')
+	.description(
+		'What the compression cache holds: entries, size, and the least recent use. The proxy prunes it daily while it listens (requires the desktop app)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options: { json?: boolean }) => modelsProxyCache(false, options));
+
+modelProxyCache
+	.command('prune')
+	.description(
+		'Prune the compression cache now: entries unused for 30 days (or --older-than), then the least recently used past 512 MB. Entries used in the last day are never removed (requires the desktop app)'
+	)
+	.option('--older-than <duration>', 'Idle limit, such as 7d or 2w (never below 1d)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options: { olderThan?: string; json?: boolean }) => modelsProxyCache(true, options));
+
+const modelServer = models
+	.command('server')
+	.description(
+		"The Maestro model server: llama.cpp's llama-server, serving downloaded models to agent harnesses over HTTP"
+	);
+
+modelServer
+	.command('status')
+	.description(
+		'State, address, engine build and accelerator, models served and loaded, key storage and log path (requires the desktop app)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsServerStatus);
+
+modelServer
+	.command('start')
+	.description('Start the model server and wait until it answers (requires the desktop app)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsServerStart);
+
+modelServer
+	.command('stop')
+	.description('Stop the model server and wait until it exits (requires the desktop app)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsServerStop);
+
+modelServer
+	.command('set')
+	.description(
+		'Change who can reach it, how many models stay loaded, the key, or the engine build; a running server restarts (requires the desktop app)'
+	)
+	.option('--bind <mode>', 'local (127.0.0.1, this machine) | network (0.0.0.0, needs the key)')
+	.option('--max-models <n>', 'Models loaded at the same time (1 to 16, default 1)')
+	.option('--rotate-key', 'Replace the API key; whatever used the old key needs the new one')
+	.option(
+		'--start-on-launch <on|off>',
+		'Whether it starts when Maestro starts (start turns this on, stop turns it off)'
+	)
+	.option(
+		'--build <choice>',
+		'Install this engine build: default | cpu | cuda | rocm (cuda and rocm on Windows and Linux x64 only)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsServerSet);
+
+modelServer
+	.command('key')
+	.description(
+		'Print the API key a harness sends to the model server, made on first use (requires the desktop app)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsServerKey);
+
+const modelPool = models
+	.command('pool')
+	.description(
+		'The Maestro Pool: your own computers running background text tasks for each other on the same local model'
+	);
+
+modelPool
+	.command('status')
+	.description(
+		'What each computer in the pool offers now, and every model the pool can run (requires the desktop app)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsPoolStatus);
+
+modelPool
+	.command('set')
+	.description('Share this computer with your others, or hold background model work on battery')
+	.option(
+		'--share <on|off>',
+		"Whether your other computers may use this one's models (default off; requires the desktop app)"
+	)
+	.option(
+		'--hold-on-battery <on|off>',
+		'Whether digests and semantic indexing wait for power (default on)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsPoolSet);
+
+modelPool
+	.command('add <ssh-remote>')
+	.description(
+		'Let this computer ask an SSH remote (name, ID or ID prefix) to run tasks (requires the desktop app)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsPoolAdd);
+
+modelPool
+	.command('remove <ssh-remote>')
+	.description('Stop asking an SSH remote to run tasks (requires the desktop app)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsPoolRemove);
+
+// System One: the engine that answers typed questions (yes or no, pick one,
+// rate on a rubric). Every verb runs in the desktop app.
+const systemOne = program
+	.command('s1')
+	.description(
+		'System One: ask typed questions about a text (yes, pick, rate, ask, rank, batch) and get calibrated judgments back; plus the engine that answers them (Jev, OpenJev, or a local judge), its key, a test, the decision ledger and the spend'
+	);
+
+systemOne
+	.command('status')
+	.description(
+		'The engine in force, its address, model and timeout, where each key comes from, the fail policies, and what agents may ask and spend (requires the desktop app)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(systemOneStatus);
+
+const systemOneSet = systemOne
+	.command('set')
+	.description(
+		'Change the System One engine, its timeout, a task fail policy, what the ledger keeps, or what agents may ask and spend'
+	);
+
+systemOneSet
+	.command('engine <engine>')
+	.description(
+		'Choose the engine: off | jev-cloud (sends task text to TypeSafe) | openjev (your server) | local-judge (a local model, not calibrated) (requires the desktop app)'
+	)
+	.option('--url <url>', 'The OpenJev server (openjev only)')
+	.option(
+		'--model <model>',
+		'jev-cloud, openjev: pin this model, or "default" to remove the pin. local-judge: the source it answers on, local:<model-id> or endpoint:<endpoint>:<model>'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(systemOneSetEngine);
+
+systemOneSet
+	.command('timeout <ms>')
+	.description(
+		'The request budget for Jev and OpenJev, in milliseconds (100 to 60000, default 1500) (requires the desktop app)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(systemOneSetTimeout);
+
+systemOneSet
+	.command('fail-policy <task> <policy>')
+	.description(
+		'What a task does when the engine gives no answer: open (the work goes ahead) | closed (it stops) | default (requires the desktop app)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(systemOneSetFailPolicy);
+
+systemOneSet
+	.command('keep-inputs <on|off>')
+	.description(
+		'Whether a decision record keeps the state and questions it was asked, with secrets redacted (default off) (requires the desktop app)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(systemOneSetKeepInputs);
+
+systemOneSet
+	.command('agents <on|off>')
+	.description(
+		"Let agents use System One: whether an agent's own s1 yes, pick, rate, ask, rank and batch are answered, and whether its system prompt says so (default on; one agent is switched off with update-agent --system-one off) (requires the desktop app)"
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(systemOneSetAgents);
+
+systemOneSet
+	.command('budget [usd]')
+	.description(
+		'What agents may spend on System One in a local day, in US dollars across all agents (0 to 1000, default 1; 0 refuses every agent request) (requires the desktop app)'
+	)
+	.option(
+		'--per-agent <usd|none>',
+		'The most one agent may spend in a day, or "none" for no cap of its own (default none)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(systemOneSetBudget);
+
+const systemOneKey = systemOne
+	.command('key')
+	.description('The API key Maestro stores, sealed, for Jev or OpenJev. No verb prints a key');
+
+systemOneKey
+	.command('set')
+	.description(
+		`Store a key read from standard input, never from an argument (requires the desktop app). For example: ${formatStdinPipeHint('s1 key set')}`
+	)
+	.option('--engine <engine>', 'jev-cloud | openjev (default: the engine in force)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(systemOneKeySet);
+
+systemOneKey
+	.command('clear')
+	.description('Forget the stored key (requires the desktop app)')
+	.option('--engine <engine>', 'jev-cloud | openjev (default: the engine in force)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(systemOneKeyClear);
+
+systemOne
+	.command('test')
+	.description(
+		'Ask the engine one fixed question and print the answer, the latency and the engine; exits non-zero with no answer (requires the desktop app)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(systemOneTest);
+
+systemOne
+	.command('ledger')
+	.description(
+		'The decision ledger: what each System One run decided, or what its fail policy did with no answer, newest first, kept 30 days (requires the desktop app)'
+	)
+	.option('--task <task>', 'Only this task (list them with: models tasks)')
+	.option(
+		'--outcome <outcome>',
+		'ok | failed-open | failed-closed | unavailable | cancelled | timeout'
+	)
+	.option(
+		'--text <text>',
+		'Only decisions whose row contains this text, case ignored: subject, question, answer, model, outcome, agent'
+	)
+	.option('--since <time>', 'Start: 30m, 2h, 1d, 1w, ISO-8601, or epoch (default: 30 days)')
+	.option('--limit <n>', 'At most this many decisions, 1 to 1000 (default 100)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(systemOneLedger);
+
+systemOne
+	.command('route <prompt>')
+	.description(
+		'A dry run of the model router: the tier and effort the model-routing task picks for a prompt, the router that decided and its latency, without sending anything. With --agent, also what a turn on the Auto model would launch on for that agent. Exits 6 when the router is off and 7 when it gave no decision (requires the desktop app)'
+	)
+	.option(
+		'--agent <id>',
+		'Resolve the decision for this agent: its tier targets, the harness defaults, and the model, effort and place a turn on Auto would launch on (supports partial IDs)'
+	)
+	.option(
+		'--correct <tier>',
+		'Record that this prompt needed low | medium | high instead of routing it. The embedding router votes with the correction from the next prompt'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(systemOneRoute);
+
+// The verbs an agent asks System One with: yes, pick, rate, ask, rank, batch,
+// and what they cost (usage, cost).
+registerSystemOneVerbs(systemOne, {
+	yes: systemOneAskCmd.systemOneYes,
+	pick: systemOneAskCmd.systemOnePick,
+	rate: systemOneAskCmd.systemOneRate,
+	ask: systemOneAskCmd.systemOneAsk,
+	rank: systemOneAskCmd.systemOneRank,
+	batch: systemOneAskCmd.systemOneBatch,
+	usage: systemOneSpendCmd.systemOneUsage,
+	cost: systemOneSpendCmd.systemOneCost,
+	guide: systemOneGuideCmd.systemOneGuide,
+	examples: systemOneGuideCmd.systemOneExamples,
+});
+
+const modelTiers = models
+	.command('tiers')
+	.description(
+		'Harness tier defaults: which model a low, medium or high task launches on, per harness'
+	);
+
+modelTiers
+	.command('list')
+	.description(
+		'Each tier of each harness with its value and where it came from: Harness default (set by you) or Built-in'
+	)
+	.option('--harness <id>', 'Only this harness (e.g. claude-code, codex, opencode)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsTiersList);
+
+modelTiers
+	.command('options <harness>')
+	.description(
+		'What a harness can launch a tier on: its own catalogue and the model sources, each in the spelling "tiers set" takes (requires the desktop app)'
+	)
+	.option('--refresh', "Ask the harness again instead of using the app's cached list")
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsTiersOptions);
+
+modelTiers
+	.command('suggest <harness>')
+	.description(
+		'A suggested model per tier with the reason, from what the harness lists; a guess says so, and a tier is blank only when nothing is listed (requires the desktop app)'
+	)
+	.option('--apply', 'Save the suggested tiers; a tier with no suggestion keeps its value')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsTiersSuggest);
+
+modelTiers
+	.command('set <harness> <tier> <target>')
+	.description(
+		"Set one tier (low | medium | high) of one harness. Target: default (clear it) | provider (the agent's own model) | provider:<model> | <source id>:<model>"
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsTiersSet);
+
+modelTiers
+	.command('reset <harness>')
+	.description('Put a harness back on the built-in tier table, or one tier with --tier')
+	.option('--tier <tier>', 'Only this tier: low | medium | high')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsTiersReset);
+
+const modelConfig = models
+	.command('config')
+	.description('Local Models configuration: where model files are downloaded from');
+
+modelConfig
+	.command('show')
+	.description('Show the download base in force (works with Maestro closed)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsConfigShow);
+
+modelConfig
+	.command('set <key> <value>')
+	.description(
+		'Set a Local Models option. Key: download-base, the host models and Hugging Face metadata are requested from (a mirror when your network blocks Hugging Face; "default" restores https://huggingface.co). Every download is still checked against its hash'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsConfigSet);
+
+const modelEndpoints = models
+	.command('endpoints')
+	.description('Model servers you run: Ollama, LM Studio, or any OpenAI-compatible base URL');
+
+modelEndpoints
+	.command('list')
+	.description('List configured endpoints (flags an API key variable that is not set)')
+	.option('--json', 'Output as JSON lines (for scripting)')
+	.action(modelsEndpointsList);
+
+modelEndpoints
+	.command('add')
+	.description('Add an endpoint. Ollama and LM Studio default to their standard local port')
+	.requiredOption('--kind <kind>', 'ollama | lmstudio | openai-compatible')
+	.option('--url <url>', 'Base URL (http/https, no credentials); required for openai-compatible')
+	.option('--name <name>', 'Display name (default: the kind, e.g. "Ollama")')
+	.option(
+		'--api-key-env <name>',
+		'NAME of the Settings -> Environment variable holding the API key (the key itself is never stored)'
+	)
+	.option('--disabled', 'Add it switched off')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsEndpointsAdd);
+
+modelEndpoints
+	.command('update <endpoint>')
+	.description('Edit an endpoint, named by id, id prefix, or name; only the fields you pass change')
+	.option('--name <name>', 'Display name')
+	.option('--url <url>', 'Base URL (http/https, no credentials)')
+	.option('--kind <kind>', 'ollama | lmstudio | openai-compatible')
+	.option(
+		'--api-key-env <name>',
+		'NAME of the Settings -> Environment variable holding the API key (the key itself is never stored)'
+	)
+	.option('--clear-api-key-env', 'Stop sending an API key')
+	.option('--enable', 'Switch the endpoint on')
+	.option('--disable', 'Switch the endpoint off; tasks assigned to it become unavailable')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsEndpointsUpdate);
+
+modelEndpoints
+	.command('remove <endpoint>')
+	.description('Remove an endpoint, named by id, id prefix, or name')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsEndpointsRemove);
+
+modelEndpoints
+	.command('models <endpoint>')
+	.description(
+		'List the models an endpoint serves now, for models assign endpoint:<endpoint>:<model> (requires the desktop app)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsEndpointsModels);
+
+modelEndpoints
+	.command('test <endpoint>')
+	.description('Send a one-token chat and report latency (requires the desktop app)')
+	.option('-m, --model <model>', 'Model to test (default: the first one the server lists)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsEndpointsTest);
+
+modelEndpoints
+	.command('detect')
+	.description(
+		'Probe this machine for Ollama, LM Studio and Colibri not yet configured; adds nothing (requires the desktop app)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsEndpointsDetect);
 
 registerGroup(
 	program,
@@ -4422,6 +6199,243 @@ registerGroup(
 	{ json: true }
 );
 
+// Sketch Book commands - the verbs that need no room (spec section 9). Each
+// rides `sketch_command` to the SketchService the Sketch tab uses.
+const sketchCmd = encoreCommand(program, 'sketch', 'sketchBook', encoreFlags).description(
+	'Sketch Book: create, list, open, rename, delete, read, export and share Excalidraw whiteboards owned by an agent, answer @bot requests, run the shared room (stats, kick, unlock, unsuspend, audit), and manage cloud screening consent'
+);
+
+sketchCmd
+	.command('new')
+	.description('Create a sketch owned by a local agent and open it in a background tab there')
+	.requiredOption('--agent <id>', 'Agent that owns the sketch (local agents only)')
+	.option('--name <name>', 'Sketch name (default: "Untitled Sketch")')
+	.option('--background', 'Open the tab without moving the view (the default)')
+	.option('--focus', 'Show the new sketch: switch to its agent and tab')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => sketchNew(options));
+
+sketchCmd
+	.command('list')
+	.description('List every sketch, or the sketches one agent owns')
+	.option('--agent <id>', 'Only the sketches this agent owns')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => sketchList(options));
+
+sketchCmd
+	.command('open <sketchId>')
+	.description('Show a sketch in a tab on the agent that owns it')
+	.option('--background', 'Add the tab without moving the view')
+	.option('--focus', 'Switch to the agent and tab (the default)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, options) => sketchOpen(sketchId, options));
+
+sketchCmd
+	.command('rename <sketchId> <name>')
+	.description('Rename a sketch (its tabs keep their own labels)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, name, options) => sketchRename(sketchId, name, options));
+
+sketchCmd
+	.command('delete <sketchId>')
+	.description(
+		'Delete a sketch and close its tabs. Refused while it is shared. An agent caller gets a desktop confirmation'
+	)
+	.option('--yes', 'Delete without the terminal prompt')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, options) => sketchDelete(sketchId, options));
+
+sketchCmd
+	.command('read <sketchId>')
+	.description('Print the saved board: a summary of shapes and connections, or its elements')
+	.option('--format <format>', 'summary or elements', 'summary')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, options) => sketchRead(sketchId, options));
+
+sketchCmd
+	.command('export <sketchId>')
+	.description('Write the saved board to a file as PNG, SVG or Excalidraw JSON')
+	.requiredOption('--format <format>', 'png, svg or json')
+	.requiredOption('--output <path>', 'File to write (relative paths resolve against the cwd)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, options) => sketchExport(sketchId, options));
+
+sketchCmd
+	.command('screening-consent <op>')
+	.description(
+		'grant, revoke or show your consent to screen guest text on a cloud engine (Jev, OpenJev). An agent caller gets a desktop confirmation'
+	)
+	.option('--engine <engine>', 'jev or openjev (grant and revoke)')
+	.option('--yes', 'Grant without the terminal prompt (you have read what it sends)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((op, options) => sketchScreeningConsent(op, options));
+
+sketchCmd
+	.command('share <sketchId>')
+	.description(
+		'Share a sketch on RunMaestro.ai and print a new link (the room on the first share). An agent caller gets a desktop confirmation'
+	)
+	.option('--role <role>', 'rw (view and edit, the default) or ro (view only)')
+	.option('--expires-days <days>', 'Days until the link expires (default 7 for rw, 30 for ro)')
+	.option('--label <label>', 'A name for the link, shown in the Collaborate panel')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, options) => sketchShare(sketchId, options));
+
+sketchCmd
+	.command('unshare <sketchId>')
+	.description(
+		'Stop sharing: delete the room on RunMaestro.ai (the sketch stays). An agent caller gets a desktop confirmation'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, options) => sketchUnshare(sketchId, options));
+
+sketchCmd
+	.command('revoke-link <sketchId> <capId>')
+	.description(
+		'Revoke one share link (its id is in sketch share and sketch list --json). An agent caller gets a desktop confirmation'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, capId, options) => sketchRevokeLink(sketchId, capId, options));
+
+sketchCmd
+	.command('link <sketchId> <capId>')
+	.description(
+		"Print a live share link again (the Collaborate panel's Copy link). An agent caller gets a desktop confirmation"
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, capId, options) => sketchLink(sketchId, capId, options));
+
+sketchCmd
+	.command('reset-link <sketchId> <capId>')
+	.description(
+		'Revoke one share link and print its replacement with the same access. An agent caller gets a desktop confirmation'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, capId, options) => sketchResetLink(sketchId, capId, options));
+
+sketchCmd
+	.command('rotate <sketchId>')
+	.description(
+		'Reset all access: revoke every link, clear the room, re-upload under a new key. An agent caller gets a desktop confirmation'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, options) => sketchRotate(sketchId, options));
+
+sketchCmd
+	.command('owner <op>')
+	.description("status, register or sign-out: this device's RunMaestro.ai sign-in for sharing")
+	.option('--email <address>', 'The address to confirm (register)')
+	.option('--wait', 'Wait for the confirmation link to be clicked (register, up to 15 minutes)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((op, options) => sketchOwner(op, options));
+
+sketchCmd
+	.command('chat <sketchId> [message...]')
+	.description(
+		"Read a sketch's chat, or post a message as you first. A message that starts with @bot asks the agent; anything else goes to the room. An agent caller's post gets a desktop confirmation, and an agent caller never reads a guest's text"
+	)
+	.option('--last <n>', 'How many of the newest messages to print (default 20)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, message, options) => sketchChat(sketchId, message ?? [], options));
+
+sketchCmd
+	.command('requests')
+	.description(
+		'List open @bot requests: approvals, running turns, held replies, and your messages that can run with full access'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => sketchRequests(options));
+
+sketchCmd
+	.command('approve <replyTo>')
+	.description(
+		'Run a guest @bot request (the approval chip): restricted posture. An agent caller gets a desktop confirmation'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((replyTo, options) => sketchBotDecision('approve', replyTo, options));
+
+sketchCmd
+	.command('deny <replyTo>')
+	.description('Deny a guest @bot request (the approval chip); it counts toward their lockout')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((replyTo, options) => sketchBotDecision('deny', replyTo, options));
+
+sketchCmd
+	.command('escalate <replyTo>')
+	.description(
+		'Run with full access: run your own @bot message again once, after a guest edit made it restricted. An agent caller gets a desktop confirmation'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((replyTo, options) => sketchBotDecision('escalate', replyTo, options));
+
+sketchCmd
+	.command('publish <replyTo>')
+	.description(
+		'Publish anyway: post a bot reply the outbound screen held. An agent caller gets a desktop confirmation'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((replyTo, options) => sketchBotDecision('publish', replyTo, options));
+
+sketchCmd
+	.command('discard <replyTo>')
+	.description('Discard a held bot reply: the request ends as failed')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((replyTo, options) => sketchBotDecision('discard', replyTo, options));
+
+sketchCmd
+	.command('bot-policy <sketchId> [policy]')
+	.description(
+		'Who may ask the agent: conductor (only you) or writers (read-write guests too, each request needs your approval). No policy prints it. An agent setting writers gets a desktop confirmation'
+	)
+	.option(
+		'--yes',
+		'Turn writers on without the terminal confirmation (after reading what it allows)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, policy, options) => sketchBotPolicy(sketchId, policy, options));
+
+sketchCmd
+	.command('stats <sketchId>')
+	.description(
+		"Print the shared sketch's room (the Collaborate panel): screening, members with their counters and lock state, links with expiry and @bot suspension"
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, options) => sketchStats(sketchId, options));
+
+sketchCmd
+	.command('kick <sketchId> <actorId>')
+	.description(
+		'Disconnect a guest and block that device for a while (60 minutes by default). Temporary: revoke the link to keep someone out'
+	)
+	.option('--minutes <minutes>', 'How long the device stays blocked, 1 to 1440 (default 60)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, actorId, options) => sketchKick(sketchId, actorId, options));
+
+sketchCmd
+	.command('unlock <sketchId> <actorId>')
+	.description(
+		"Clear a guest's lockout (3 rejected @bot requests in a row) so they may ask the agent again. An agent caller gets a desktop confirmation"
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, actorId, options) => sketchUnlock(sketchId, actorId, options));
+
+sketchCmd
+	.command('unsuspend <sketchId> <capId>')
+	.description(
+		'Give a link back its @bot access after the server suspended it (5 rejected requests). An agent caller gets a desktop confirmation'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, capId, options) => sketchUnsuspend(sketchId, capId, options));
+
+sketchCmd
+	.command('audit <sketchId>')
+	.description(
+		"Print the guardrail's audit log for a sketch: every screening decision (never the text), and the elements withheld as flagged"
+	)
+	.option('--flagged', 'Only the elements whose newest decision is flagged')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((sketchId, options) => sketchAudit(sketchId, options));
+
 // Quick Chat commands - the hotkey-summoned floating chat window
 const qcSimple = (
 	verb: 'show' | 'hide' | 'return' | 'toggle' | 'status' | 'new' | 'history' | 'stop',
@@ -4655,6 +6669,45 @@ registerSubcommands(
 	{ json: true }
 );
 
+registerSubcommands(
+	program,
+	{
+		'app-stats': [
+			'Show what Maestro costs this computer, as Debug: View Application Stats does: memory, CPU and processes for Electron, agent trees and the model server, resident local models, and Local Models disk',
+			appStats,
+		],
+	},
+	{ json: true }
+);
+
+// The System Log Viewer: read (its pills, search and Export) and Clear.
+registerGroup(
+	program,
+	'logs',
+	"Read or clear the System Log Viewer's logs: Maestro's own log and the model server's, interleaved newest first (default: show)",
+	{
+		show: [
+			'Print the logs the viewer shows, in its Export format',
+			{
+				'--source <ids>': `Sources to read, comma-separated (default: all): ${LOGS_SOURCE_HELP}`,
+				'--level <levels>': `Levels to keep, comma-separated (default: all): ${LOGS_LEVEL_HELP}`,
+				'--context <context>': 'Only entries from this context (e.g. WebServer)',
+				'--since <time>': 'Only entries since then: 30m, 2h, ISO-8601, or epoch',
+				'--search <text>': 'Keep entries whose message, context or data contain this text',
+				'--limit <n>': 'Keep only the newest n matching entries',
+				'-o, --output <file>': 'Write the entries to a file instead, as Export does',
+			},
+			(options) => logs(options),
+			{ commandOptions: { isDefault: true } },
+		],
+		clear: [
+			"Clear Maestro's own log, as the viewer's Clear button does (file logs are kept)",
+			(options) => logsClear(options),
+		],
+	},
+	{ json: true }
+);
+
 // Support package and feedback commands
 registerSubcommands(
 	program,
@@ -4669,6 +6722,8 @@ registerSubcommands(
 				'--no-sessions': 'Leave out agent/session metadata',
 				'--no-group-chats': 'Leave out group chat metadata',
 				'--no-batch-state': 'Leave out Auto Run state',
+				'--allow-secrets':
+					'Write the package even when the secret screen finds a possible credential (default: refuse and list them, masked)',
 			},
 			supportPackage,
 		],
@@ -4722,12 +6777,18 @@ registerGroup(
 				'--support-package':
 					'Generate a sanitized support package and link it from the issue (the modal checkbox)',
 				'--force': 'File even when possible duplicates exist',
+				'--allow-secrets':
+					'File even when the secret screen finds a possible credential (default: refuse and list them, masked)',
 			},
 			feedbackCmd.feedbackSubmit,
 		],
 		'subscribe <issue>': [
 			'Add a +1 to an existing issue instead of filing a duplicate',
-			{ '--comment <text>': 'Also post this comment on the issue' },
+			{
+				'--comment <text>': 'Also post this comment on the issue',
+				'--allow-secrets':
+					'Post the comment even when the secret screen finds a possible credential in it',
+			},
 			feedbackCmd.feedbackSubscribe,
 		],
 	},
@@ -4735,7 +6796,7 @@ registerGroup(
 );
 
 // Stats commands - introspect the Usage Dashboard's SQLite store
-withJson(
+const statsCommand = withJson(
 	withRangeOption(
 		encoreCommand(program, 'stats', 'usageStats', encoreFlags).description(
 			'Show aggregated Usage Dashboard metrics for a time range'
@@ -4743,6 +6804,20 @@ withJson(
 	),
 	'Output the full aggregation object as JSON'
 ).action(statsCmd.stats);
+
+// `stats` owns `--range` and `--json` too, and Commander hands a flag to the
+// first command that knows it, so the flags written after `models` land on the
+// parent. `optsWithGlobals()` reads them from wherever they landed.
+withJson(
+	withRangeOption(
+		statsCommand
+			.command('models')
+			.description(
+				"Show what every model other than a provider's own did: sources, tasks, agents on a model source, System One and the token proxy (the Usage Dashboard's Models tab)"
+			)
+	),
+	'Output the full model usage record as JSON'
+).action((_options: unknown, command: Command) => statsCmd.statsModels(command.optsWithGlobals()));
 
 withJson(
 	withRangeOption(
@@ -4843,7 +6918,7 @@ const statsCommands: SubcommandMap = {
 		{ json: 'Output the daily series as JSON' },
 	],
 	'stats-activity': [
-		'Show Auto Run runs, wizard runs, resilience outages, and shortcut presses for a range and per day',
+		'Show Auto Run runs, wizard runs, resilience outages, Auto Drive answers, and shortcut presses for a range and per day',
 		rangeOpt(),
 		statsCmd.statsActivity,
 		{ json: 'Output totals and the daily counts as JSON' },
@@ -4924,9 +6999,17 @@ registerGroup(program, 'mcp', 'Model Context Protocol bridge for Maestro plugin 
 	],
 });
 
+// Every command shows its examples in `--help` and in `reference`.
+applyCommandExamples(program);
+
+// The tree walk in src/__tests__/cli/command-tree.test.ts imports this module for
+// `program`; it must not parse the test runner's argv.
+export { program };
 // Commander auto-switches to from: 'electron' when process.versions.electron is
 // set, which is still true under ELECTRON_RUN_AS_NODE=1. In that mode Commander
 // only strips argv[0] and treats the script path as the first user command.
 // Force node-style argv parsing so the shim that spawns us via Electron-as-Node
 // (see MaestroCliManager.writeUnixShim / writeWindowsShim) works correctly.
-program.parse(process.argv, { from: 'node' });
+if (!process.env.VITEST) {
+	program.parse(process.argv, { from: 'node' });
+}

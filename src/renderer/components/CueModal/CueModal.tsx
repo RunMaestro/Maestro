@@ -23,6 +23,7 @@ import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useCue } from '../../hooks/useCue';
 import type { CueSessionStatus } from '../../hooks/useCue';
 import { useCuePolicy } from '../../hooks/cue/useCuePolicy';
+import { isSusFactorFailOpen } from '../../../shared/cue/screen-status';
 import { CueEscalationDrawer } from './policy';
 import { CueHelpModal } from '../CueHelpModal';
 import { CuePipelineEditor } from '../CuePipelineEditor';
@@ -528,7 +529,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 		[handleSetActiveTab]
 	);
 
-	const susFactorFailOpen = cuePolicy.presetState?.config.susfactor_fail_mode_desktop === 'open';
+	const susFactorFailOpen = isSusFactorFailOpen(cuePolicy.screenStatus);
 
 	// What the safety surfaces warn about, and what this window already waved
 	// off. The banner hides once every open item is acknowledged; the Safety tab
@@ -634,6 +635,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 							safetyEscalations={cuePolicy.escalations}
 							safetyNowMs={cuePolicy.nowMs}
 							susFactorFailOpen={safetyAttention.failOpen}
+							screenStatus={cuePolicy.screenStatus}
 							onOpenEscalations={() => handleOpenEscalationDrawer()}
 							safetyAttentionCount={safetyAttention.count}
 							safetyAttentionCritical={safetyAttention.critical}
@@ -723,6 +725,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 							<CueSafetyTab
 								theme={theme}
 								presetState={cuePolicy.presetState}
+								screenStatus={cuePolicy.screenStatus}
 								waivers={cuePolicy.waivers}
 								escalations={cuePolicy.escalations}
 								susFactorBlocks={cuePolicy.susFactorBlocks}

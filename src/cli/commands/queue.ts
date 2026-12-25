@@ -17,7 +17,7 @@ import {
 	type QueueSteerResult,
 } from '../../shared/chatSteering';
 import type { MentionRouting } from '../../shared/crossAgentContext';
-import { ExitCode } from '../exit-codes';
+import { ExitCode, exitCodeForError } from '../exit-codes';
 import {
 	PeerResolveError,
 	hostCallError,
@@ -101,7 +101,9 @@ export interface QueueSendNowOptions {
  */
 function failQueueError(error: unknown, checkNotRunning = true): never {
 	if (checkNotRunning) exitIfMaestroNotRunning(error, { json: true, indent: 2 });
-	return emitCodedError(`Command failed: ${errorText(error)}`, 'COMMAND_FAILED');
+	return emitCodedError(`Command failed: ${errorText(error)}`, 'COMMAND_FAILED', {
+		exitCode: exitCodeForError(error),
+	});
 }
 
 function resolveQueueAgent(agent: string): string | undefined {
@@ -516,11 +518,12 @@ export async function queueMove(itemId: string, options: QueueMoveOptions): Prom
  * `maestro-cli queue send-now <item-id> --agent <id>` - run a queued item now instead of in its
  * turn, like the Force Send button on its queued card. Never over a turn on its own tab; beside
  * another tab's turn it runs in parallel only when Forced Parallel Execution is on, as the button
- * does. A hosted agent's item runs on its host.
+ * does. A message held for a context translation review is refused, as the card offers no Force
+ * Send for it: `tab translate` is its way out. A hosted agent's item runs on its host.
  */
 export async function queueSendNow(itemId: string, options: QueueSendNowOptions): Promise<void> {
 	const refused = (agentRef: string) => ({
-		message: `Queued item ${itemId} for agent ${agentRef} did not start: it is gone, its tab is mid-turn, or another tab is busy and Forced Parallel Execution is off`,
+		message: `Queued item ${itemId} for agent ${agentRef} did not start: it is gone, its tab is mid-turn, another tab is busy and Forced Parallel Execution is off, or it waits on a context translation review (\`maestro-cli tab translate\` reviews and sends it)`,
 		code: 'NOT_SENT',
 	});
 	return runQueueItemCommand<{ success?: boolean; sent?: boolean; error?: string }>({

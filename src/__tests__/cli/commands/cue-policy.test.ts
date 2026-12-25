@@ -32,10 +32,10 @@ import {
 	cuePolicyWaivers,
 } from '../../../cli/commands/cue-policy';
 import {
-	cueSusFactorAllow,
-	cueSusFactorDismiss,
-	cueSusFactorList,
-} from '../../../cli/commands/cue-susfactor';
+	cueQuarantineAllow,
+	cueQuarantineDismiss,
+	cueQuarantineList,
+} from '../../../cli/commands/cue-quarantine';
 import { bundleImport } from '../../../cli/commands/bundle';
 import { cueEngineStart } from '../../../cli/commands/cue-engine';
 import { cueSchedule } from '../../../cli/commands/cue-schedule';
@@ -396,7 +396,7 @@ describe('maestro-cli cue policy commands', () => {
 });
 
 describe('maestro-cli cue susfactor commands', () => {
-	it('lists, allows (with policy receipt), and dismisses quarantined SusFactor blocks', async () => {
+	it('lists, allows (with policy receipt), and dismisses quarantined events', async () => {
 		initCueDb(undefined, path.join(dataDir, 'cue.db'));
 		recordSusFactorBlock({
 			contentHash: 'deadbeef12345678',
@@ -412,7 +412,7 @@ describe('maestro-cli cue susfactor commands', () => {
 			blockedAt: Date.now(),
 		});
 
-		await cueSusFactorList({ dataDir, json: true });
+		await cueQuarantineList({ dataDir, json: true });
 		const listed = stdoutJson<{
 			ok: boolean;
 			count: number;
@@ -423,7 +423,7 @@ describe('maestro-cli cue susfactor commands', () => {
 		expect(listed.blocks[0].contentHash).toBe('deadbeef12345678');
 
 		spies.consoleSpy.mockClear();
-		await cueSusFactorAllow('sub-pr', 'deadbeef12345678', {
+		await cueQuarantineAllow('sub-pr', 'deadbeef12345678', {
 			reason: 'False positive in code snippet',
 			dataDir,
 			json: true,
@@ -433,7 +433,7 @@ describe('maestro-cli cue susfactor commands', () => {
 		expect(allowed.policyReceiptId).toMatch(/^wr_/);
 
 		spies.consoleSpy.mockClear();
-		await cueSusFactorDismiss('sub-pr', 'deadbeef12345678', { dataDir, json: true });
+		await cueQuarantineDismiss('sub-pr', 'deadbeef12345678', { dataDir, json: true });
 		expect(stdoutJson<{ ok: boolean }>().ok).toBe(true);
 	});
 });

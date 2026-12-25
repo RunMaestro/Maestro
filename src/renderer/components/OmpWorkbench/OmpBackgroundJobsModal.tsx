@@ -199,9 +199,11 @@ export function OmpBackgroundJobsModal({
 			<div className="select-none flex flex-col gap-3 flex-1 min-h-0">
 				{/* Top bar: tabs + scope toggle */}
 				<div data-jobs-controls className="flex items-center justify-between gap-2">
-					<div className="flex items-center gap-1.5">
+					<div className="flex items-center gap-1.5" role="tablist" aria-label="Background work">
 						<button
 							type="button"
+							role="tab"
+							aria-selected={activeTab === 'jobs'}
 							onClick={() => setActiveTab('jobs')}
 							className="px-2.5 py-1 rounded text-xs font-medium transition-colors"
 							style={{
@@ -214,6 +216,8 @@ export function OmpBackgroundJobsModal({
 						</button>
 						<button
 							type="button"
+							role="tab"
+							aria-selected={activeTab === 'subagents'}
 							onClick={() => setActiveTab('subagents')}
 							className="px-2.5 py-1 rounded text-xs font-medium transition-colors flex items-center gap-1.5"
 							style={{

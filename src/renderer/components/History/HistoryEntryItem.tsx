@@ -70,6 +70,7 @@ export const HistoryEntryItem = memo(function HistoryEntryItem({
 
 	return (
 		<div
+			data-history-entry={entry.id}
 			onClick={() => onOpenDetailModal(entry, index)}
 			className="p-3 rounded border transition-colors cursor-pointer hover:bg-white/5"
 			style={{
@@ -129,6 +130,7 @@ export const HistoryEntryItem = memo(function HistoryEntryItem({
 										nativeSessionBinding: entry.nativeSessionBinding
 											? structuredClone(entry.nativeSessionBinding)
 											: undefined,
+										...(entry.provider ? { provider: entry.provider } : {}),
 									}
 								);
 							}}

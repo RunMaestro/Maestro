@@ -12,6 +12,7 @@ import type {
 } from '../../types';
 import type { FileNode } from '../../types/fileTree';
 import type Convert from 'ansi-to-html';
+import type { RefusalSideStepRow } from './utils/refusalSideStepRows';
 
 /** Structured result from summarizeToolInput for richer rendering */
 export interface ToolSummary {
@@ -109,6 +110,8 @@ export interface LogItemProps {
 	 * including on every user message.
 	 */
 	responseDurationMs?: number;
+	/** First attributed response, or a change from the preceding response's owner. */
+	showTurnProvider?: boolean;
 	/**
 	 * The entry right below this one is a steered message stitched to the same
 	 * turn (`steerJoinsRunningTurn`), so a stitched steer draws its connector on
@@ -117,6 +120,12 @@ export interface LogItemProps {
 	steerRunContinues?: boolean;
 	/** Name the sending computer on user messages: several computers write to this conversation. */
 	showSender?: boolean;
+	/**
+	 * This row's part in a side-stepped refusal (`refusalSideStepRows`): the
+	 * message asked again, an entry of the Refusal model's answer, or the pill
+	 * the question's header draws instead.
+	 */
+	refusalSideStepRow?: RefusalSideStepRow;
 	/**
 	 * Draw Codex's assistant directives (`:codex-followup[...]{...}`) as chips
 	 * on this entry's markdown body. True only for a Codex agent: the syntax is

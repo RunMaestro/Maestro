@@ -16,6 +16,11 @@
  * keeps working while this machine sleeps), where "federation" names the mechanism and stays in
  * code. The card stays short: what the mode means, then the one next step (the switch to turn on,
  * or Move to Host, which sets a host up first when the remote has none).
+ *
+ * An SSH agent whose remote is down (the main process confirmed it with a probe) keeps the same
+ * chip in the same place, in the error color with the label struck through. That is the whole
+ * signal: the chip never opens a dialog or raises a toast, so a fleet with many remotes down stays
+ * quiet until the user goes to one of those agents.
  */
 
 import { memo } from 'react';
@@ -25,6 +30,16 @@ import { MiniBadge } from '../ui/MiniBadge';
 import { agentModePillLabel } from '../../utils/agentModeLabels';
 import type { AutoFederationAgentState } from '../../../shared/federationAuto';
 import type { PeerMirrorConnection } from '../../../shared/maestro-lib/client/peer-mirror';
+import { formatTimestamp } from '../../../shared/formatters';
+
+/** An SSH agent's remote that the reachability probe says is down (`SshReachabilityEvent`). */
+export interface FederationBadgeUnreachable {
+	remoteName: string;
+	/** Epoch ms the remote went down. */
+	since: number;
+	/** Why, from `describeSshUnreachable()`. */
+	message?: string;
+}
 
 /** What automatic Federation says about an SSH agent (`AutoFederationAgentStatus`). */
 export interface FederationBadgeAuto {
@@ -45,6 +60,7 @@ export type FederationBadgeMode =
 			/** The app-wide hosted agents switch (`federationHostedAgents`). Off: no remote is probed. */
 			hostingOn?: boolean;
 			auto?: FederationBadgeAuto;
+			unreachable?: FederationBadgeUnreachable;
 	  }
 	| {
 			kind: 'hosted';
@@ -73,6 +89,8 @@ export function federationBadgeCopy(mode: FederationBadgeMode): {
 	lines: string[];
 	/** Automatic Federation could not move the agent: the reason and what to do. */
 	blocked?: { reason?: string; fix?: string };
+	/** The remote is down: the line the card shows in the error color. */
+	unreachable?: string;
 } {
 	if (mode.kind === 'local') {
 		return {
@@ -125,7 +143,14 @@ export function federationBadgeCopy(mode: FederationBadgeMode): {
 			next,
 		],
 		...(auto?.state === 'blocked' ? { blocked: { reason: auto.reason, fix: auto.fix } } : {}),
+		...(mode.unreachable ? { unreachable: unreachableLine(mode.unreachable) } : {}),
 	};
+}
+
+function unreachableLine({ remoteName, since, message }: FederationBadgeUnreachable): string {
+	const line = `Can't reach "${remoteName}" over SSH since ${formatTimestamp(since)}.`;
+	const reason = message?.trim();
+	return reason ? `${line} ${reason}` : line;
 }
 
 export const FederationBadge = memo(function FederationBadge({
@@ -146,7 +171,7 @@ export const FederationBadge = memo(function FederationBadge({
 					: tone === 'pending'
 						? theme.colors.warning
 						: theme.colors.error
-				: copy.blocked || (mode.kind === 'ssh' && mode.connectionFailed)
+				: copy.blocked || copy.unreachable || (mode.kind === 'ssh' && mode.connectionFailed)
 					? theme.colors.error
 					: theme.colors.warning;
 	return (
@@ -156,6 +181,15 @@ export const FederationBadge = memo(function FederationBadge({
 			label={
 				<span className="block text-left" data-testid="federation-badge-card">
 					<span className="block font-semibold mb-1">{copy.title}</span>
+					{copy.unreachable && (
+						<span
+							className="block mb-1"
+							style={{ color: theme.colors.error }}
+							data-testid="federation-badge-unreachable"
+						>
+							{copy.unreachable}
+						</span>
+					)}
 					{copy.lines.map((line) => (
 						<span key={line} className="block mt-0.5">
 							{line}
@@ -178,6 +212,7 @@ export const FederationBadge = memo(function FederationBadge({
 				label={copy.label}
 				theme={theme}
 				color={color}
+				style={copy.unreachable ? { textDecoration: 'line-through' } : undefined}
 				testId={`federation-badge-${mode.kind}`}
 			/>
 		</HoverTooltip>

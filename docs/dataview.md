@@ -90,7 +90,7 @@ Agents on an [SSH remote](./ssh-remote-execution) work too. Their vault is index
 
 ## Tasks browser
 
-The **Tasks** window lists every task in the active agent's vault, so you can review and tick off work without writing a query. Open it with <kbd>Opt</kbd>+<kbd>Cmd</kbd>+<kbd>K</kbd>, from the command palette (**Tasks**), or from the hamburger menu (**Tasks**). It is part of the Dataview feature and appears only while Dataview is on.
+The **Tasks** window lists every task in the active agent's vault, so you can review and tick off work without writing a query. Open it from the command palette (**Tasks**) or the hamburger menu (**Tasks**). It has no default shortcut; bind one in **Settings > Shortcuts**. It is part of the Dataview feature and appears only while Dataview is on.
 
 - **Status** chips: **Open** (the default), **Done**, or **All**.
 - **Due**: any time, overdue, due today, due this week, due later, or no due date.

@@ -470,9 +470,9 @@ const RAW_POLICY_RULES = [
 	{
 		policyId: 'cue.risk.susfactor-bypass',
 		tier: 2,
-		title: 'SusFactor Prompt-Injection Guard Override',
+		title: 'Prompt-Injection Quarantine Override',
 		summary:
-			'Require explicit scoped approval to allow a quarantined SusFactor item (pinned to subscription and content hash) or weaken SusFactor protection.',
+			'Require explicit scoped approval to allow an event the prompt-injection screen quarantined (pinned to subscription and content hash) or weaken SusFactor protection.',
 		overridable: true,
 		chokePoints: ['config-save', 'trigger-admit', 'escalation-resolve'],
 		allowedScopes: ['once', 'subscription'],
@@ -669,7 +669,7 @@ export const CUE_BOUNDARY_PRESET_CONFIGS: Readonly<
 		preset: 'strict',
 		label: 'Strict',
 		summary:
-			'Tight concurrency, chain, rate, and daily spend caps; read-only external triggers and fail-closed when a connected SusFactor gives no verdict.',
+			'Tight concurrency, chain, rate, and daily spend caps; read-only external triggers and fail-closed when SusFactor is on and gives no verdict.',
 		max_concurrent: 1,
 		max_global_concurrent: 3,
 		max_chain_depth: 5,
@@ -687,7 +687,7 @@ export const CUE_BOUNDARY_PRESET_CONFIGS: Readonly<
 		preset: 'balanced',
 		label: 'Balanced',
 		summary:
-			'Recommended default: sensible runaway caps (concurrency, chain, hourly rate, circuit breaker), standard external trigger permissions, escalation on desktop when a connected SusFactor gives no verdict (fail-closed headless). No daily spend cap: set settings.max_cost_usd_per_day if you pay per token.',
+			'Recommended default: sensible runaway caps (concurrency, chain, hourly rate, circuit breaker), standard external trigger permissions, escalation on desktop when SusFactor is on and gives no verdict (fail-closed headless). No daily spend cap: set settings.max_cost_usd_per_day if you pay per token.',
 		max_concurrent: 2,
 		max_concurrent_soft_warn: 4,
 		max_global_concurrent: 6,
@@ -706,7 +706,7 @@ export const CUE_BOUNDARY_PRESET_CONFIGS: Readonly<
 		preset: 'power-user',
 		label: 'Power User',
 		summary:
-			'Higher concurrency, chain, and rate caps with fail-open SusFactor banner and no daily spend cap; external triggers remain standard unless Tier 3 waived.',
+			'Higher concurrency, chain, and rate caps and no daily spend cap; when SusFactor is on and gives no verdict, the event runs; external triggers remain standard unless Tier 3 waived.',
 		max_concurrent: 4,
 		max_concurrent_soft_warn: 8,
 		max_global_concurrent: 12,

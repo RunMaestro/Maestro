@@ -13,7 +13,12 @@
 import { memo } from 'react';
 import type { Theme } from '../../types';
 import type { DelegationTotals } from '../../../shared/delegation';
-import { delegatedMs, interactiveMs, trackedMs } from '../../../shared/delegation';
+import {
+	AUTO_SLICE_LABEL,
+	delegatedMs,
+	interactiveMs,
+	trackedMs,
+} from '../../../shared/delegation';
 import { formatDurationHuman } from '../../../shared/formatters';
 import { delegationColors } from './delegationColors';
 
@@ -60,7 +65,12 @@ export const DelegationSplitBar = memo(function DelegationSplitBar({
 					ms: interactiveMs(totals),
 					color: colors.interactive,
 				},
-				{ key: 'autoRun', label: 'Auto Run', ms: totals.autoRun.durationMs, color: colors.autoRun },
+				{
+					key: 'autoRun',
+					label: AUTO_SLICE_LABEL,
+					ms: totals.autoRun.durationMs,
+					color: colors.autoRun,
+				},
 				{ key: 'cue', label: 'Cue', ms: totals.cue.durationMs, color: colors.cue },
 			];
 

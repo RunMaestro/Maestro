@@ -15,13 +15,11 @@ import { ShieldCheck, Clock, RefreshCw, Percent } from 'lucide-react';
 import type { Theme } from '../../types';
 import type { StatsTimeRange, ResilienceEvent } from '../../../shared/stats-types';
 import { formatDurationHuman, formatNumber } from '../../../shared/formatters';
-import { toLocalYmd } from '../../../shared/localDay';
-import { localDaysBetween } from '../../../shared/daySeries';
-import { usageReadWindow } from '../../../shared/usageDashboardReads';
 import { StatCardGrid } from '../widgets';
 import type { StatCardDatum } from '../widgets';
 import { DashboardPanelState } from './DashboardPanelState';
 import { DayBarTimeline, type DayBarEntry } from './DayBarTimeline';
+import { buildDayBars } from './dayBars';
 import { useDashboardResource } from './useDashboardResource';
 
 interface ResilienceStatsProps {
@@ -69,27 +67,19 @@ export function buildResilienceDays(
 	colors: { recovered: string; stopped: string },
 	now: number = Date.now()
 ): Array<DayBarEntry & { recovered: number; stopped: number }> {
-	if (events.length === 0) return [];
-	const earliest = toLocalYmd(Math.min(...events.map((e) => e.startedAt)));
-	const window = usageReadWindow(timeRange, earliest, now);
-	const byDay = new Map<string, { recovered: number; stopped: number }>();
-	for (const event of events) {
-		const key = toLocalYmd(event.startedAt);
-		const day = byDay.get(key) ?? { recovered: 0, stopped: 0 };
-		if (event.outcome === 'recovered') day.recovered++;
-		else day.stopped++;
-		byDay.set(key, day);
-	}
-	return localDaysBetween(window.startYmd, window.endYmd).map((date) => {
-		const day = byDay.get(date) ?? { recovered: 0, stopped: 0 };
-		return {
-			date,
-			...day,
-			segments: [
-				{ value: day.recovered, color: colors.recovered },
-				{ value: day.stopped, color: colors.stopped },
-			],
-		};
+	return buildDayBars(events, {
+		timeRange,
+		at: (event) => event.startedAt,
+		emptyDay: () => ({ recovered: 0, stopped: 0 }),
+		add: (day, event) => {
+			if (event.outcome === 'recovered') day.recovered++;
+			else day.stopped++;
+		},
+		segments: (day) => [
+			{ value: day.recovered, color: colors.recovered },
+			{ value: day.stopped, color: colors.stopped },
+		],
+		now,
 	});
 }
 

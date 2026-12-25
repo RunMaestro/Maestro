@@ -28,6 +28,14 @@ declare module '*.webp' {
 	export default src;
 }
 
+// Vite emits the referenced module as its own self-contained chunk and resolves
+// the import to that chunk's URL. Used for AudioWorklet modules, which have to
+// be fetched by URL rather than linked into the renderer bundle.
+declare module '*?worker&url' {
+	const src: string;
+	export default src;
+}
+
 declare module '*.mp3' {
 	const src: string;
 	export default src;

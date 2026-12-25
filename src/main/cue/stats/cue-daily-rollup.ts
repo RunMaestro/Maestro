@@ -20,6 +20,7 @@
  * Pure: `cue-db.ts` owns the SQL and calls in here.
  */
 
+import { isCueRunSkipped } from '../../../shared/cue/contracts';
 import { parseLocalYmd } from '../../../shared/localDay';
 import type { CueSlowRun } from '../../../shared/cue-stats-types';
 import type { CueStatsEventRecord } from '../cue-db';
@@ -178,11 +179,16 @@ function addHour(hours: Map<number, CueHourStats>, hour: number, stats: CueHourS
 	current.outputTokens += stats.outputTokens;
 }
 
-/** Collapse ONE local day of runs. The caller guarantees `events` share a day. */
+/**
+ * Collapse ONE local day of runs. The caller guarantees `events` share a day.
+ * An event a gate or the injection screen skipped is not a run, so no total
+ * counts it, exactly as the live statistics leave it out.
+ */
 export function buildCueDailyRollup(
-	events: CueStatsEventRecord[],
+	dayEvents: CueStatsEventRecord[],
 	resolved: CueRunAttribution
 ): { stats: CueDailyStats[]; profiles: CueDailyProfile[] } {
+	const events = dayEvents.filter((event) => !isCueRunSkipped(event.status));
 	const attribution = attributeCueEvents(events, resolved);
 	const stats = new Map<string, CueDailyStats>();
 	const eventsByType = new Map<string, CueStatsEventRecord[]>();

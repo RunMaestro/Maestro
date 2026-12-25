@@ -6,10 +6,13 @@
  * Bridges remote/web/CLI commands to renderer state and actions.
  */
 
+import { parseAutoDriveEdit } from '../../../shared/autoDrive';
 import React, { useEffect, useRef } from 'react';
 import {
 	requestProviderTranslation,
+	continueWithoutTranslation,
 	switchProviderWithoutConversion,
+	translationReviewDestination,
 } from '../../services/providerTranslation';
 import { generateId } from '../../utils/ids';
 import { withFileTreeRoot } from '../../utils/fileTreeRoot';
@@ -32,9 +35,35 @@ import {
 	isSessionRemote,
 	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
 } from '../../utils/sessionHelpers';
+import { isTranslationFallback } from '../../../shared/maestro-lib/translation/types';
 import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../../shared/newAgentRecord';
 import { isEnvKeepList, withKeptEnvVars } from '../../../shared/agentEnvironment';
 import { asThinkingMode } from '../../../shared/types';
+import { parseTierTargetsEdit } from '../../../shared/modelTiers';
+import {
+	applyPeerAgentEdits,
+	parsePeerAgentEdits,
+	parsePeerAgentRows,
+	parsePeerGrantValue,
+	PEER_GRANT_FIELDS,
+	peerAgentEditsProblem,
+} from '../../../shared/peerAgents';
+import { applyAgentConfigExtras } from '../../../shared/agentConfigExtras';
+import { AUTO_MODEL, isAutoModel } from '../../../shared/autoModel';
+import { autoModelProblem } from '../../../shared/autoTurn';
+import { parseBackgroundRequests } from '../../../shared/local-models/background-requests';
+import { parseGatewayUrlEdit } from '../../../shared/local-models/gateway';
+import { parseSystemOneOptOutEdit } from '../../../shared/local-models/system-one-agent';
+import {
+	asTokenProxyMode,
+	TOKEN_PROXY_MODES,
+	TOKEN_PROXY_RETRIEVAL_NEEDS_COMPRESSION,
+} from '../../../shared/local-models/token-proxy';
+import {
+	parseRunOnEdit,
+	runOnGatewayEditProblem,
+	type RunOnSourceTarget,
+} from '../../../shared/local-models/run-on';
 import { resolveAutoRunDocumentNames } from '../../../shared/autoRunDocumentPaths';
 import {
 	getRemoteMediaKind,
@@ -61,11 +90,17 @@ import {
 	withWorkingDirectory,
 	workingDirectoryChangeBlocker,
 } from '../../utils/agentWorkingDirectory';
+import { startGroupOnboarding, offboardBeforeRemoval } from '../../services/groupLifecycle';
 import { spawnPtyForTab } from '../../services/terminalSpawn';
+import { applySeededTokenProxy } from '../../services/groupDefaultsPublish';
+import { applyDefaultAgentTokenProxy } from '../../services/agentGateway';
+import { seedableGroup, seedRemoteCreate } from '../../services/groupSeededCreate';
+import type { GroupDefaultsCreateFields } from '../../../shared/groupAgentDefaults';
 import { stationTerminalRefusal } from '../../services/stationTerminal';
 import { flushSessionPersistenceNow } from '../../services/sessionPersistenceFlush';
-import { flushGroupsToDisk } from '../../services/groupPersistence';
 import { readPathForOpen, revealPathInFileTree } from '../../services/fileTreeReveal';
+import { requestDocumentChatPanel } from '../../services/documentChatPanel';
+import { useTabStore } from '../../stores/tabStore';
 import {
 	createTabPidChangeHandler,
 	createTabStateChangeHandler,
@@ -73,6 +108,12 @@ import {
 import { captureException, captureMessage } from '../../utils/sentry';
 import { DEFAULT_BATCH_PROMPT } from '../batch/batchUtils';
 import { gitService } from '../../services/git';
+import {
+	OFF_TOKEN_PROXY_FIELDS,
+	setAgentBackgroundRequests,
+	setAgentTokenProxyMode,
+	setAgentTokenProxyRetrieval,
+} from '../../services/agentGateway';
 import { spawnWorktreeAgentAndDispatch } from '../../utils/worktreeSpawn';
 import { resolveAutoRunDispatchTarget } from '../../services/autoRunDispatchTarget';
 import { refuseStationAgentRemoval } from '../../services/localAgentRemoval';
@@ -93,6 +134,8 @@ import {
 	type GroupUpdateRequest,
 } from '../../../shared/groupAppearance';
 import { isCodexTransport } from '../../../shared/codexTransport';
+import { flushGroupsToDisk } from '../../services/groupPersistence';
+import { applyRemoteGroupSettings } from '../../services/groupSettingsRemote';
 import { isCodexCyberAccessProgram } from '../../../shared/codexCyberAccess';
 import { isHarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
 import {
@@ -318,10 +361,34 @@ function pickCreateSessionExtras(
 // Allowlist of editable per-session config keys for `maestro:remoteUpdateSessionConfig`
 const EDITABLE_SESSION_CONFIG_KEYS: ReadonlySet<string> = new Set([
 	'nudgeMessage',
+	'autoDrive',
 	'newSessionMessage',
 	'customPath',
 	'customArgs',
 	'customEnvVars',
+	// Local Models gateway. Validated below, never written as given.
+	'gatewayUrl',
+	// Model source (`update-agent --model-source`). Validated below as well.
+	'runOn',
+	// Tier targets (`update-agent --tier`): a PATCH, one target per tier
+	// named, merged onto the agent's own below.
+	'tierTargets',
+	// Where the token proxy sends background requests
+	// (`update-agent --background-requests`). Written by its service below.
+	'backgroundRequests',
+	// Retrieval (`update-agent --proxy-retrieval`). Written by its service below.
+	'tokenProxyRetrieval',
+	// System One opt-out (`update-agent --system-one`). Validated below.
+	'systemOneOptOut',
+	// The derived peer grants (`update-agent --group-peers`,
+	// `--worktree-peers` and `--all-peers`). Validated below. The explicit
+	// rows are not a key here: `peerAgentEdits` is a patch, applied below.
+	...PEER_GRANT_FIELDS,
+	// A Federation host taking a hosted agent's Peers tab: the rows replaced whole
+	// (validated below) and the advertised specialty. `peerAgentEdits` stays the
+	// CLI's row-by-row patch.
+	'peerAgents',
+	'peerDescription',
 	'customModel',
 	'customEffort',
 	'customContextWindow',
@@ -516,6 +583,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			switchToAgent,
 			mediaMode,
 			line,
+			documentChat,
 		}: {
 			sessionId: string;
 			filePath: string;
@@ -523,6 +591,8 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			switchToAgent?: boolean;
 			mediaMode?: MediaOpenMode;
 			line?: number;
+			/** Open the document's embedded chat after the preview is ready. */
+			documentChat?: 'voice';
 		}) => {
 			const session = findSession(sessionId);
 			if (!session) {
@@ -578,6 +648,9 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 						},
 						{ targetSessionId: sessionId, activate: !background, mediaMode }
 					);
+					if (documentChat === 'voice' && !background) {
+						requestDocumentChatPanel({ path: filePath, sessionId, voice: true });
+					}
 				}
 			} catch (error) {
 				logger.error('[Remote] Failed to open file tab:', undefined, error);
@@ -1042,6 +1115,8 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 						maxLoops: config.maxLoops,
 						...(config.model && { model: config.model }),
 						...(config.effort && { effort: config.effort }),
+						// Checked by main (`parseRunOnTarget`) before it is sent here.
+						...(config.runOn && { runOn: config.runOn }),
 						...(config.ignoreModelHints && { ignoreModelHints: true }),
 						...(config.taskSelectionMode === 'document' && {
 							taskSelectionMode: 'document' as const,
@@ -1159,6 +1234,8 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					},
 					...(config.model && { model: config.model }),
 					...(config.effort && { effort: config.effort }),
+					// Checked by main (`parseRunOnTarget`) before it is sent here.
+					...(config.runOn && { runOn: config.runOn }),
 				};
 
 				const runPromise = startBatchRun(sessionId, batchConfig, session.autoRunFolderPath || '');
@@ -1463,15 +1540,105 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					return;
 				}
 
+				// The CLI already checked the gateway; checked again here, the way the
+				// config patch is, so a direct WebSocket caller cannot store one the
+				// launch would refuse. A refused gateway refuses the create: dropping it
+				// would make an agent the caller did not ask for.
+				let gatewayUrl: string | undefined;
+				if (config?.gatewayUrl !== undefined) {
+					const edit =
+						typeof config.gatewayUrl === 'string'
+							? parseGatewayUrlEdit(toolType, config.gatewayUrl)
+							: ({ ok: false, error: 'gatewayUrl must be a URL.' } as const);
+					if (!edit.ok) {
+						logger.error(`[Remote] Refused create-agent gateway: ${edit.error}`);
+						window.maestro.process.sendRemoteCreateSessionResponse(responseChannel, null);
+						return;
+					}
+					gatewayUrl = edit.gatewayUrl ?? undefined;
+				}
+
+				// The model source (`create-agent --model-source`), checked the same way and
+				// for the same reason: against this provider and the saved sources, so
+				// the agent's first launch is not refused for a target nobody could
+				// have picked. A gateway beside a source target is refused as the
+				// dialog's disabled field refuses it.
+				let runOn: RunOnSourceTarget | undefined;
+				if (config?.runOn !== undefined) {
+					const edit = parseRunOnEdit(
+						toolType,
+						config.runOn,
+						useSettingsStore.getState().localModelEndpoints ?? []
+					);
+					const problem = edit.ok
+						? runOnGatewayEditProblem(edit.target, { gatewayUrl })
+						: edit.error;
+					if (!edit.ok || problem) {
+						logger.error(`[Remote] Refused create-agent model source: ${problem}`);
+						window.maestro.process.sendRemoteCreateSessionResponse(responseChannel, null);
+						return;
+					}
+					runOn = edit.target;
+				}
+
+				// The group's defaults, when the agent is created in a group that holds
+				// some (`--no-group-defaults` turns that off). What the caller set on
+				// purpose is laid over them, field by field, so a flag always wins.
+				// Auto Drive is a patch over the group's own: `off` must beat a group that is on.
+				const autoDriveEdit = parseAutoDriveEdit(
+					config?.autoDrive ?? null,
+					config?.seedFromGroup === false
+						? undefined
+						: seedableGroup(groupId, useSessionStore.getState().groups)?.defaults?.autoDrive
+				);
+				if (!autoDriveEdit.ok) {
+					logger.error(`[Remote] Refused create-agent Auto Drive: ${autoDriveEdit.error}`);
+					window.maestro.process.sendRemoteCreateSessionResponse(responseChannel, null);
+					return;
+				}
+				const { autoDrive } = autoDriveEdit;
+				const explicitFields: GroupDefaultsCreateFields = {
+					...(config?.nudgeMessage && { nudgeMessage: config.nudgeMessage as string }),
+					...(autoDrive && { autoDrive }),
+					...(config?.newSessionMessage && {
+						newSessionMessage: config.newSessionMessage as string,
+					}),
+					...(config?.customPath && { customPath: config.customPath as string }),
+					...(config?.customArgs && { customArgs: config.customArgs as string }),
+					...(config?.customEnvVars && {
+						customEnvVars: config.customEnvVars as Record<string, string>,
+					}),
+					...(config?.customModel && { customModel: config.customModel as string }),
+					...(config?.customEffort && { customEffort: config.customEffort as string }),
+					...(config?.customContextWindow && {
+						customContextWindow: config.customContextWindow as number,
+					}),
+					...(config?.sessionSshRemoteConfig && {
+						sessionSshRemoteConfig:
+							config.sessionSshRemoteConfig as GroupDefaultsCreateFields['sessionSshRemoteConfig'],
+					}),
+					...(gatewayUrl && { gatewayUrl }),
+					...(runOn && { runOn }),
+				};
+				const seeded = await seedRemoteCreate({
+					groupId: groupId || undefined,
+					toolType: toolType as ToolType,
+					explicit: explicitFields,
+					seed: config?.seedFromGroup !== false,
+				});
+				if (seeded.skipped.length > 0) {
+					logger.warn(`[Remote] Group defaults not applied: ${seeded.skipped.join('; ')}`);
+				}
+
 				const currentDefaults = useSettingsStore.getState();
+				// The host names the agent before it asks (`sessionCrudCallbacks.ts`), so a
+				// reply it never receives can still say which agent to look for.
 				const newId =
 					typeof config?.newAgentId === 'string' && config.newAgentId
 						? config.newAgentId
 						: generateId();
 
-				const sshConfig = config?.sessionSshRemoteConfig as
-					| { enabled?: boolean; remoteId?: string | null }
-					| undefined;
+				const sshConfig = seeded.fields.sessionSshRemoteConfig;
 				const isRemoteSession = !!(sshConfig?.enabled && sshConfig.remoteId);
 				let isGitRepo = false;
 				let gitBranches: string[] | undefined;
@@ -1508,6 +1675,16 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					...(gitTags !== undefined && { gitTags }),
 					...(gitRefsCacheTime !== undefined && { gitRefsCacheTime }),
 					...pickCreateSessionExtras(config, toolType),
+					// The seed under the caller's explicit fields (see `seedRemoteCreate`),
+					// laid over the raw config fields above so the seeded values win.
+					...(seeded.fields as Partial<Session>),
+					// Defaults the create has no field for. The token proxy is applied
+					// below, through the writers that work out its address.
+					...(seeded.extras.customEnvVarsDisabled && {
+						customEnvVarsDisabled: seeded.extras.customEnvVarsDisabled,
+					}),
+					...(seeded.extras.tierTargets && { tierTargets: seeded.extras.tierTargets }),
+					...(seeded.extras.systemOneOptOut && { systemOneOptOut: true }),
 					claudeInteractive: newAgentClaudeInteractive(toolType),
 				};
 
@@ -1519,6 +1696,12 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				setSessions((prev: Session[]) =>
 					prev.some((session) => session.id === newId) ? prev : [...prev, newSession]
 				);
+				// Finish routing before the CLI can send the new agent its first turn.
+				if (seeded.extras.tokenProxyMode) {
+					await applySeededTokenProxy(newId, seeded.extras);
+				} else {
+					await applyDefaultAgentTokenProxy(newId);
+				}
 				if (!background) switchActiveSession(newId, 'create-agent');
 				(window as any).maestro.stats.recordSessionCreated({
 					sessionId: newId,
@@ -1527,8 +1710,23 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					createdAt: Date.now(),
 					isRemote: false,
 				});
+
+				// The agent is saved; the routing above may have changed its record since.
+				// Save that row too, so a CLI caller that sends its first turn at once
+				// reads the routed agent. `setMany` is incremental and idempotent.
+				const routedSession = findSession(newId);
+				if (routedSession && routedSession !== newSession) {
+					await persistSessionBestEffort(routedSession, 'new CLI-created session');
+				}
+
+				// The group's Onboarding prompt, when it has one, as for an agent the
+				// New Agent form creates.
+				startGroupOnboarding(newId);
+
 				window.maestro.process.sendRemoteCreateSessionResponse(responseChannel, {
 					sessionId: newId,
+					seededFromGroup: seeded.seededFromGroup,
+					skipped: seeded.skipped,
 				});
 			} catch (error) {
 				captureException(error, { extra: { event: 'maestro:remoteCreateSession' } });
@@ -1538,8 +1736,13 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 		},
 
 		'maestro:remoteDeleteSession': async ({ sessionId }: { sessionId: string }) => {
+			const known = findSession(sessionId);
+			if (!known || refuseStationAgentRemoval(known)) return;
+
+			// The group's Offboarding prompt runs first, and removal waits for it.
+			await offboardBeforeRemoval(sessionId);
 			const session = findSession(sessionId);
-			if (!session || refuseStationAgentRemoval(session)) return;
+			if (!session) return;
 
 			const ignoreKill = (op: Promise<unknown>) => op.catch(() => {});
 			await ignoreKill(killAgentAiProcesses(sessionId));
@@ -1638,6 +1841,12 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			}
 
 			const patchObj = configPatch as Record<string, unknown>;
+			if ('tabProviderSelection' in patchObj) {
+				reply.fail(
+					'Per-tab provider switching has been removed. Change the provider in Edit Agent.'
+				);
+				return;
+			}
 			const requestedToolType =
 				typeof patchObj.toolType === 'string' ? (patchObj.toolType as ToolType) : undefined;
 			const migrationAction =
@@ -1667,18 +1876,51 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				}
 				return;
 			}
+			// One tab goes on without a conversion: the choice the card's review offers.
+			if (migrationAction === 'continue') {
+				try {
+					const tabId = typeof patchObj.tabId === 'string' ? patchObj.tabId : undefined;
+					if (!tabId || !isTranslationFallback(patchObj.translationFallback))
+						throw new Error('Continuing without a conversion requires a tab and a choice');
+					continueWithoutTranslation(
+						sessionId,
+						tabId,
+						requestedToolType ?? translationReviewDestination(session, tabId),
+						patchObj.translationFallback
+					);
+					reply.ok();
+				} catch (error) {
+					reply.fail(errorMessage(error));
+				}
+				return;
+			}
 			if (requestedToolType || migrationAction) {
 				const action = migrationAction ?? 'apply';
 				if (!VALID_MIGRATION_ACTIONS.has(action)) {
 					reply.fail('Invalid migration action');
 					return;
 				}
+				const tabId = typeof patchObj.tabId === 'string' ? patchObj.tabId : undefined;
+				// One tab's review (`maestro-cli tab translate`) targets what its held message runs on,
+				// as the card's Review Translation button does; an agent-wide one, the agent's move.
+				let destination: ToolType;
+				try {
+					destination =
+						requestedToolType ??
+						(tabId
+							? translationReviewDestination(session, tabId)
+							: (session.providerMigration?.destination ?? session.toolType));
+				} catch (error) {
+					reply.fail(errorMessage(error));
+					return;
+				}
 				const report = await requestProviderTranslation({
 					agentId: sessionId,
-					destination:
-						requestedToolType ?? session.providerMigration?.destination ?? session.toolType,
+					tabId,
+					destination,
 					action: action as 'plan' | 'apply' | 'status' | 'recover' | 'rollback',
 					acceptLimitations: patchObj.acceptTranslationLimitations === true,
+					projectResourcesIntoRepo: patchObj.projectResourcesIntoRepo === true,
 					planId:
 						typeof patchObj.migrationPlanId === 'string' ? patchObj.migrationPlanId : undefined,
 					selectedUserResources: Array.isArray(patchObj.selectedUserResources)
@@ -1791,6 +2033,14 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			// 5. Per-AI-tab config patch
 			const targetTabId = typeof patchObj.tabId === 'string' ? patchObj.tabId : undefined;
 			if (targetTabId !== undefined) {
+				if (
+					'tabProvider' in patchObj ||
+					'providerSessions' in patchObj ||
+					'pendingTranslation' in patchObj
+				) {
+					reply.fail('Use tab provider to select a provider through the parking operation.');
+					return;
+				}
 				const tabPatch: Record<string, unknown> = {};
 				for (const key of Object.keys(patchObj)) {
 					const kind = TAB_EDITABLE_KEYS[key];
@@ -1816,13 +2066,40 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					}
 					tabPatch[key] = value;
 				}
-				if (Object.keys(tabPatch).length === 0) {
+				// A tab's own model source (`maestro-cli tab model-source`, the composer's quick
+				// picker): not a plain field, so it is not in the allowlist above. It goes
+				// through the validated `setTabSettings()` below with the model and effort.
+				// `null` drops it so the tab follows the agent's target again.
+				const tabRunOn = 'runOn' in patchObj ? patchObj.runOn : undefined;
+				const setsTabRunOn = 'runOn' in patchObj;
+				if (Object.keys(tabPatch).length === 0 && !setsTabRunOn) {
 					reply.fail('No editable tab fields in patch');
 					return;
 				}
 				if (!session.aiTabs?.some((t) => t.id === targetTabId)) {
 					reply.fail('Tab not found');
 					return;
+				}
+
+				if ('customModel' in tabPatch || 'customEffort' in tabPatch || setsTabRunOn) {
+					try {
+						await useTabStore.getState().setTabSettings(sessionId, targetTabId, {
+							...(setsTabRunOn ? { runOn: tabRunOn ?? null } : {}),
+							...('customModel' in tabPatch
+								? { model: (tabPatch.customModel as string | undefined) ?? null }
+								: {}),
+							...('customEffort' in tabPatch
+								? { effort: (tabPatch.customEffort as string | undefined) ?? null }
+								: {}),
+						});
+						// The validated action already wrote these into the captured slot.
+						// Reapplying them after the await could overwrite a newly selected provider.
+						delete tabPatch.customModel;
+						delete tabPatch.customEffort;
+					} catch (error) {
+						reply.fail(errorMessage(error));
+						return;
+					}
 				}
 
 				const thinking =
@@ -1853,8 +2130,17 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					updateHostedTab(session, targetTabId, { agentSessionId: tabPatch.agentSessionId });
 				}
 
-				const stored = selectSessionById(sessionId)(useSessionStore.getState());
-				await persistSessionBestEffort(stored ?? applyTabPatch(session), 'tab config');
+				try {
+					// The store's record holds the settings and thinking writes above; the patch goes on
+					// top of it (a no-op once it was applied), and on the captured record when the store
+					// has none.
+					const stored = selectSessionById(sessionId)(useSessionStore.getState());
+					await window.maestro.sessions.setMany([applyTabPatch(stored ?? session) as any], []);
+				} catch (persistErr) {
+					logger.error('[Remote] Failed to persist tab config:', undefined, persistErr);
+					reply.fail('Failed to persist tab config');
+					return;
+				}
 				reply.ok();
 				return;
 			}
@@ -1902,6 +2188,270 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				}
 				(updated as Record<string, unknown>)[key] = value === null ? undefined : value;
 			}
+
+			const patch = patchObj;
+			// A gateway is validated against THIS agent's provider before it is stored,
+			// with the same function the Edit Agent field uses: the launch refuses a
+			// gateway it cannot use, so storing one would leave the agent unable to
+			// start. `null` (the CLI's `none`) clears it.
+			if ('gatewayUrl' in patch && patch.gatewayUrl !== null) {
+				const edit =
+					typeof patch.gatewayUrl === 'string'
+						? parseGatewayUrlEdit(session.toolType, patch.gatewayUrl)
+						: ({ ok: false, error: 'gatewayUrl must be a URL or null.' } as const);
+				if (!edit.ok) {
+					reply.fail(edit.error);
+					return;
+				}
+				updated.gatewayUrl = edit.gatewayUrl ?? undefined;
+			}
+			// A proxy mode belongs to the gateway it was chosen for: a different
+			// gateway starts from the default, the same rule `setAgentGatewayUrl` has.
+			if ('gatewayUrl' in patch && (updated.gatewayUrl ?? undefined) !== session.gatewayUrl) {
+				Object.assign(updated, OFF_TOKEN_PROXY_FIELDS);
+			}
+
+			// A model source goes through the check the Edit Agent dialog saves with,
+			// plus the saved sources, since this caller typed the source's id: a target
+			// for a provider with no recipe, or for a source that does not exist, would
+			// refuse every launch. `null` (the CLI's `provider`) clears it. The write
+			// below flushes to main, which is where the launch reads the target.
+			if ('runOn' in patch) {
+				const edit = parseRunOnEdit(
+					session.toolType,
+					patch.runOn,
+					useSettingsStore.getState().localModelEndpoints ?? []
+				);
+				if (!edit.ok) {
+					reply.fail(edit.error);
+					return;
+				}
+				updated.runOn = edit.target;
+			}
+
+			// Tier targets arrive as a patch: each tier named is checked with the
+			// function the Edit Agent dialog saves with (plus the saved sources, since
+			// this caller typed the source's id) and merged onto the agent's own. A
+			// `null` tier clears it back to the harness default; `null` for the whole
+			// field clears every tier.
+			if ('tierTargets' in patch) {
+				const edit = parseTierTargetsEdit(session.toolType, patch.tierTargets, {
+					base: session.tierTargets,
+					endpoints: useSettingsStore.getState().localModelEndpoints ?? [],
+				});
+				if (!edit.ok) {
+					reply.fail(edit.error);
+					return;
+				}
+				updated.tierTargets = edit.tierTargets;
+			}
+
+			// `auto` as the model is stored as the word, and only for an agent Auto
+			// can act on, judged against the tiers and the model source this same
+			// patch leaves it with. An Auto that would change nothing is refused by
+			// name, the way no picker offers it.
+			if (isAutoModel(updated.customModel)) {
+				const problem = autoModelProblem(
+					{
+						toolType: session.toolType,
+						tierTargets: 'tierTargets' in updated ? updated.tierTargets : session.tierTargets,
+						runOn: 'runOn' in patch ? patch.runOn : session.runOn,
+					},
+					useSettingsStore.getState().harnessTierDefaults
+				);
+				if (problem) {
+					reply.fail(problem);
+					return;
+				}
+				updated.customModel = AUTO_MODEL;
+			}
+
+			// A background requests target needs the proxy. Taking the agent off the
+			// proxy (mode off, or a gateway of the caller's own) and naming a target in
+			// one patch is refused before either is acted on, so the caller is not
+			// left with half of what it asked for.
+			if (
+				'backgroundRequests' in patch &&
+				(patch.tokenProxyMode === 'off' || 'gatewayUrl' in patch)
+			) {
+				const wanted = parseBackgroundRequests(patch.backgroundRequests);
+				if (!wanted.ok || wanted.backgroundRequests) {
+					reply.fail(
+						'Background requests are routed by the token proxy, so a target cannot be set in the change that turns the proxy off or sets another gateway.'
+					);
+					return;
+				}
+			}
+
+			// A gateway is not applied to an agent on a source, and the dialog disables
+			// both gateway controls for one. Refused before the proxy mode below is
+			// acted on, so the token proxy is never started for an agent that will not
+			// use it. Clearing a gateway stays allowed.
+			const gatewayProblem = runOnGatewayEditProblem(
+				'runOn' in patch ? updated.runOn : session.runOn,
+				{
+					gatewayUrl: 'gatewayUrl' in patch ? updated.gatewayUrl : undefined,
+					tokenProxyMode: patch.tokenProxyMode,
+				}
+			);
+			if (gatewayProblem) {
+				reply.fail(gatewayProblem);
+				return;
+			}
+
+			// The Maestro token proxy mode (`update-agent --proxy-mode`). It is not a
+			// plain field: turning the proxy on points the gateway at it, and turning
+			// it off clears that gateway, so it goes through the same service the
+			// Gateway section's mode control calls. The result is folded into this
+			// patch so the write below carries it rather than undoing it.
+			if ('tokenProxyMode' in patch) {
+				const mode = asTokenProxyMode(patch.tokenProxyMode);
+				const modeResult =
+					mode === undefined
+						? ({
+								ok: false,
+								error: `tokenProxyMode must be one of: ${TOKEN_PROXY_MODES.join(', ')}.`,
+							} as const)
+						: 'gatewayUrl' in patch
+							? ({
+									ok: false,
+									error:
+										'Set the gateway URL or the proxy mode, not both: the proxy mode chooses the gateway URL.',
+								} as const)
+							: await setAgentTokenProxyMode(sessionId, mode);
+				if (!modeResult.ok) {
+					reply.fail(modeResult.error);
+					return;
+				}
+				updated.gatewayUrl = modeResult.gatewayUrl;
+				updated.tokenProxyMode = modeResult.mode === 'off' ? undefined : modeResult.mode;
+				// Off took the background requests target and retrieval with it; the
+				// write below starts from the record as it was before, so it is told as well.
+				if (modeResult.mode === 'off') Object.assign(updated, OFF_TOKEN_PROXY_FIELDS);
+			}
+
+			// Where the token proxy sends this agent's background requests. Like the
+			// mode it is a proxy setting, so it goes through the service the Models
+			// tab's picker calls: checked against the provider and the saved sources,
+			// refused for an agent that is not on the proxy, and flushed to main. It
+			// runs after the mode above, so one patch can turn the proxy on and name
+			// the target. `null` (the CLI's `none`) turns it off.
+			if ('backgroundRequests' in patch) {
+				const result = await setAgentBackgroundRequests(sessionId, patch.backgroundRequests);
+				if (!result.ok) {
+					reply.fail(result.error);
+					return;
+				}
+				updated.backgroundRequests = result.backgroundRequests;
+			}
+
+			// Retrieval (the `retrieve_compressed_original` tool) is a proxy setting
+			// too, so it goes through the service the Models tab switch calls: turning
+			// it on is refused unless the proxy compresses for the agent. It runs after
+			// the mode above, so one patch can choose a compress mode and turn it on;
+			// a patch that turns the proxy off, or sets a gateway of the caller's own,
+			// cannot also turn it on.
+			if ('tokenProxyRetrieval' in patch) {
+				const result =
+					patch.tokenProxyRetrieval === true &&
+					(patch.tokenProxyMode === 'off' || 'gatewayUrl' in patch)
+						? ({ ok: false, error: TOKEN_PROXY_RETRIEVAL_NEEDS_COMPRESSION } as const)
+						: await setAgentTokenProxyRetrieval(sessionId, patch.tokenProxyRetrieval);
+				if (!result.ok) {
+					reply.fail(result.error);
+					return;
+				}
+				updated.tokenProxyRetrieval = result.retrieval || undefined;
+			}
+
+			// The System One opt-out goes through the validator the Models tab switch
+			// uses. On is the absence of the field, so `false` and `null` both clear
+			// it. The write below flushes to main, which is where a `maestro-cli s1`
+			// request and the system prompt builder read it.
+			if ('autoDrive' in patch) {
+				const edit = parseAutoDriveEdit(patch.autoDrive, session.autoDrive);
+				if (!edit.ok) {
+					reply.fail(edit.error);
+					return;
+				}
+				updated.autoDrive = edit.autoDrive;
+			}
+			if ('systemOneOptOut' in patch) {
+				const edit = parseSystemOneOptOutEdit(patch.systemOneOptOut);
+				if (!edit.ok) {
+					reply.fail(edit.error);
+					return;
+				}
+				updated.systemOneOptOut = edit.optOut;
+			}
+
+			// Peer grants (`update-agent --group-peers`, `--worktree-peers`, `--all-peers`)
+			// are `null` (off) or a pair with a bit set, never an arbitrary object.
+			for (const key of PEER_GRANT_FIELDS) {
+				if (!(key in patch)) continue;
+				const grant = parsePeerGrantValue(patch[key]);
+				if (!grant.ok) {
+					reply.fail(`${key}: ${grant.error}`);
+					return;
+				}
+				updated[key] = grant.access ?? undefined;
+			}
+
+			// The whole list of explicit rows, as a Federation conductor sends it: read the way
+			// the Peers tab saves it, or the patch fails. Sent with `peerAgentEdits` too, the
+			// edits apply to the list this patch leaves.
+			if ('peerAgents' in patch) {
+				const rows = parsePeerAgentRows(patch.peerAgents);
+				if (!rows.ok) {
+					reply.fail(rows.error);
+					return;
+				}
+				updated.peerAgents = rows.peerAgents ?? undefined;
+			}
+			// The advertised specialty (`peerDescription`) is read by
+			// `applyAgentConfigExtras()` below, the one function that owns it.
+
+			// Explicit peer rows (`update-agent --peer`, `--peer-note`, `--remove-peer`)
+			// arrive as a patch and are applied to the rows this agent holds, with the
+			// function the CLI used to check it, so a note on a peer with no row is
+			// refused here as well. A peer must be a live agent other than this one:
+			// a row for a name that matches nothing is inert, and the caller should
+			// hear that instead.
+			if ('peerAgentEdits' in patch) {
+				const parsed = parsePeerAgentEdits(patch.peerAgentEdits);
+				if (!parsed.ok) {
+					reply.fail(parsed.error);
+					return;
+				}
+				const problem = peerAgentEditsProblem(
+					parsed.edits,
+					new Set(sessionsRef.current.map((s) => s.id)),
+					sessionId
+				);
+				if (problem) {
+					reply.fail(problem);
+					return;
+				}
+				const applied = applyPeerAgentEdits(
+					'peerAgents' in updated ? updated.peerAgents : session.peerAgents,
+					parsed.edits
+				);
+				if (!applied.ok) {
+					reply.fail(applied.error);
+					return;
+				}
+				updated.peerAgents = applied.peerAgents;
+			}
+
+			// The Agent Resilience switches, the Codex auto reset, the Additional
+			// Directories list and parking an environment variable. Checked and
+			// worked out by the shared function, against this agent's own records.
+			const extras = applyAgentConfigExtras(session, patch);
+			if (!extras.ok) {
+				reply.fail(extras.error);
+				return;
+			}
+			Object.assign(updated, extras.updated);
 
 			if (patchObj.customContextWindow === null) {
 				updated.contextWindowSource = undefined;
@@ -2119,6 +2669,25 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			);
 			setGroups(() => nextGroups);
 			respond(await flushGroupsToDisk());
+		},
+
+		// A remote write to a group's Group Settings profile and pill label
+		// (`maestro-cli update-group-settings`). The service folds the typed patch
+		// into the form the dialog would hold and builds the profile with the
+		// dialog's own validator, so a flag and a click store the same thing; the
+		// group list is flushed before answering, so the caller's readback is
+		// deterministic.
+		'maestro:remoteUpdateGroupSettings': async ({
+			groupId,
+			request,
+			responseChannel,
+		}: {
+			groupId: string;
+			request: unknown;
+			responseChannel: string;
+		}) => {
+			const result = await applyRemoteGroupSettings(groupId, request);
+			window.maestro.process.sendRemoteUpdateGroupSettingsResponse(responseChannel, result);
 		},
 
 		'maestro:remoteDeleteGroup': ({ groupId }: { groupId: string }) => {

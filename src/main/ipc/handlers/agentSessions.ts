@@ -26,6 +26,7 @@ import {
 	getSessionStorage,
 	hasSessionStorage,
 	getAllSessionStorages,
+	type DeleteMessagePairOptions,
 	type DeleteMessagePairResult,
 } from '../../agents';
 import {
@@ -755,7 +756,8 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 				userMessageUuid: string,
 				fallbackContent?: string,
 				sshRemoteId?: string,
-				ownerAgentId?: string
+				ownerAgentId?: string,
+				options?: DeleteMessagePairOptions
 			): Promise<DeleteMessagePairResult> => {
 				if (agentId === 'grok') {
 					// This legacy mutation request has no account/host ownership or
@@ -784,7 +786,8 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 						userMessageUuid,
 						fallbackContent,
 						sshConfig,
-						configDir
+						configDir,
+						...(options ? [options] : [])
 					);
 				}
 

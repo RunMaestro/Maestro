@@ -40,6 +40,7 @@ import {
 	messageStartsWithAgentMention,
 	type MentionRouting,
 } from '../../shared/crossAgentContext';
+import type { ConsultChain } from '../../shared/consultBudget';
 import { sendCrossAgentRequest } from '../hooks/agent/useCrossAgentDispatch';
 import {
 	consultPendingNoteText,
@@ -216,6 +217,14 @@ export function queuedMentionFields(
  * - `handoff`: consult nobody yet; arm a hand-off that forwards the source
  *   turn's answer when it ends (see `crossAgentHandoff`).
  *
+ * `options.consultChain` is the place in a consult chain of the turn `message`
+ * starts, and only a message another agent sent has one (`maestro-cli
+ * dispatch`; see `QueuedItem.consultChain`). It goes with everything the mention
+ * sets off: each consult and hand-off, so main spends one from that chain for
+ * it, and the hold, so the turn it releases into stays in the chain. A message
+ * the user typed has none: its mentions are the user's own asking, which main
+ * lets through without spending (see `CrossAgentRequest.sourceConsultChain`).
+ *
  * Returns what the caller must tell the local turn: the parallel consult
  * targets (pending note) and the hand-off targets (hand-off note).
  *
@@ -233,30 +242,41 @@ export function dispatchCrossAgentMentions(
 	options: {
 		managedQueue?: { dispatchId: string; generation: string; starts: Promise<void>[] };
 		settings?: ConsultHoldSettings;
+		/**
+		 * The sending turn's place in a consult chain, when another agent's `maestro-cli dispatch`
+		 * started it, so the hold's release does not root a fresh chain with a fresh budget.
+		 */
+		consultChain?: ConsultChain;
 	} = {}
 ): CrossAgentMentionDispatch {
-	const { managedQueue, settings } = options;
+	const { managedQueue, settings, consultChain: sourceConsultChain } = options;
 	const targets = resolveConsultTargets(plan.targetSessionIds);
 	if (plan.routing === 'handoff') {
-		if (!managedQueue) armMentionHandoff(sourceSession.id, sourceTabId, { targets, message });
+		if (!managedQueue)
+			armMentionHandoff(sourceSession.id, sourceTabId, {
+				targets,
+				message,
+				...(sourceConsultChain && { sourceConsultChain }),
+			});
 		return { consultTargets: [], handoffTargets: targets };
 	}
 
 	// Hold BEFORE sending, so a consult that settles almost at once (a target
 	// that no longer exists) still finds the hold waiting to record it.
 	if (!managedQueue && plan.routing === 'parallel') {
-		holdTurnForConsults(sourceSession.id, sourceTabId, targets, undefined, settings);
+		holdTurnForConsults(sourceSession.id, sourceTabId, targets, {
+			consultChain: sourceConsultChain,
+			settings,
+		});
 	} else if (!managedQueue && plan.routing === 'consult-first') {
-		holdTurnForConsults(
-			sourceSession.id,
-			sourceTabId,
-			targets,
-			{
+		holdTurnForConsults(sourceSession.id, sourceTabId, targets, {
+			deferred: {
 				message,
 				...(images && images.length > 0 && { images: [...images] }),
 			},
-			settings
-		);
+			consultChain: sourceConsultChain,
+			settings,
+		});
 	}
 
 	const sourceTab = sourceSession.aiTabs.find((t) => t.id === sourceTabId);
@@ -275,6 +295,7 @@ export function dispatchCrossAgentMentions(
 			// The source agent's working directory: the consulted agent is told it
 			// may READ files here to answer (see cross-agent-router prompt).
 			sourceCwd: sourceSession.cwd,
+			...(sourceConsultChain && { sourceConsultChain }),
 		});
 		if (managedQueue) managedQueue.starts.push(started);
 	}
@@ -305,12 +326,15 @@ export function dispatchCrossAgentMentionsForMessage(
 		routingOverride?: MentionRouting;
 		planText?: string;
 		settings?: ConsultHoldSettings;
+		/** The sending turn's place in a consult chain (`dispatchCrossAgentMentions()`). */
+		consultChain?: ConsultChain;
 	} = {}
 ): CrossAgentMentionDispatch {
-	const { routingOverride, planText = message, settings } = options;
+	const { routingOverride, planText = message, settings, consultChain } = options;
 	const plan = planCrossAgentMentions(planText, sourceSession.id, routingOverride);
 	if (!plan) return NO_MENTION_DISPATCH;
 	return dispatchCrossAgentMentions(plan, message, sourceSession, sourceTabId, images, {
 		settings,
+		consultChain,
 	});
 }

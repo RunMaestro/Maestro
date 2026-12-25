@@ -30,6 +30,8 @@ import type {
 	ClosedTabCommandCallback,
 	RecallCommandCallback,
 	MessagePinCommandCallback,
+	DeclinedStepCommandCallback,
+	AutoDriveFilterCommandCallback,
 	MessageDeleteCallback,
 	SessionRefreshCallback,
 	DraftCommandCallback,
@@ -41,6 +43,7 @@ import type {
 	DiffReviewCommandCallback,
 	WindowCommandCallback,
 	ThroughputGaugeCommandCallback,
+	NavigateCommandCallback,
 	ReorderTabCallback,
 	ToggleBookmarkCallback,
 	OpenFileTabCallback,
@@ -95,6 +98,7 @@ import type {
 	CreateGroupCallback,
 	RenameGroupCallback,
 	UpdateGroupCallback,
+	UpdateGroupSettingsCallback,
 	DeleteGroupCallback,
 	MoveSessionToGroupCallback,
 	CreateSessionCallback,
@@ -125,6 +129,8 @@ import type {
 	GetCueStatusCallback,
 	GetCueSubscriptionsCallback,
 	ToggleCueSubscriptionCallback,
+	SetCueSubscriptionGateCallback,
+	SetCueSubscriptionInjectionScreenCallback,
 	GetCueActivityCallback,
 	GetCueFleetCallback,
 	TriggerCueSubscriptionCallback,
@@ -200,6 +206,8 @@ export interface WebServerCallbacks {
 	closedTabCommand: ClosedTabCommandCallback | null;
 	recallCommand: RecallCommandCallback | null;
 	messagePinCommand: MessagePinCommandCallback | null;
+	declinedStepCommand: DeclinedStepCommandCallback | null;
+	autoDriveFilterCommand: AutoDriveFilterCommandCallback | null;
 	deleteMessage: MessageDeleteCallback | null;
 	refreshSession: SessionRefreshCallback | null;
 	draftCommand: DraftCommandCallback | null;
@@ -211,6 +219,7 @@ export interface WebServerCallbacks {
 	diffReviewCommand: DiffReviewCommandCallback | null;
 	windowCommand: WindowCommandCallback | null;
 	throughputGaugeCommand: ThroughputGaugeCommandCallback | null;
+	navigateCommand: NavigateCommandCallback | null;
 	reorderTab: ReorderTabCallback | null;
 	toggleBookmark: ToggleBookmarkCallback | null;
 	openFileTab: OpenFileTabCallback | null;
@@ -266,6 +275,7 @@ export interface WebServerCallbacks {
 	createGroup: CreateGroupCallback | null;
 	renameGroup: RenameGroupCallback | null;
 	updateGroup: UpdateGroupCallback | null;
+	updateGroupSettings: UpdateGroupSettingsCallback | null;
 	deleteGroup: DeleteGroupCallback | null;
 	moveSessionToGroup: MoveSessionToGroupCallback | null;
 	createSession: CreateSessionCallback | null;
@@ -295,6 +305,8 @@ export interface WebServerCallbacks {
 	getCueStatus: GetCueStatusCallback | null;
 	getCueSubscriptions: GetCueSubscriptionsCallback | null;
 	toggleCueSubscription: ToggleCueSubscriptionCallback | null;
+	setCueSubscriptionGate: SetCueSubscriptionGateCallback | null;
+	setCueSubscriptionInjectionScreen: SetCueSubscriptionInjectionScreenCallback | null;
 	getCueActivity: GetCueActivityCallback | null;
 	getCueFleet: GetCueFleetCallback | null;
 	triggerCueSubscription: TriggerCueSubscriptionCallback | null;
@@ -445,6 +457,8 @@ const ASYNC_CALLBACK_FALLBACKS: {
 	closedTabCommand: () => notConfigured('Reopening closed tabs is not configured'),
 	recallCommand: () => notConfigured('Recall is not configured'),
 	messagePinCommand: () => notConfigured('Message pins are not configured'),
+	declinedStepCommand: () => notConfigured('Declined steps are not configured'),
+	autoDriveFilterCommand: () => notConfigured('Auto Drive filters are not configured'),
 	draftCommand: () => notConfigured('Drafts are not configured'),
 	chatShellCommand: () => notConfigured('Chat shell commands are not configured'),
 	deleteMessage: () => notConfigured('Deleting messages is not configured'),
@@ -455,6 +469,7 @@ const ASYNC_CALLBACK_FALLBACKS: {
 	diffReviewCommand: () => notConfigured('Diff review is not configured'),
 	windowCommand: () => notConfigured('Window commands are not configured'),
 	throughputGaugeCommand: () => notConfigured('Throughput Gauge commands are not configured'),
+	navigateCommand: () => notConfigured('Navigation is not configured'),
 	reorderTab: () => notConfigured('Tab reordering is not configured'),
 	toggleBookmark: () => false,
 	openFileTab: () => false,
@@ -507,6 +522,10 @@ const ASYNC_CALLBACK_FALLBACKS: {
 	createGroup: () => null,
 	renameGroup: () => false,
 	updateGroup: () => false,
+	updateGroupSettings: () => ({
+		success: false,
+		error: 'Group settings updates not configured',
+	}),
 	deleteGroup: () => false,
 	moveSessionToGroup: () => false,
 	createSession: () => null,
@@ -542,6 +561,11 @@ const ASYNC_CALLBACK_FALLBACKS: {
 	getCueStatus: () => ({ enabled: false, leaseBlockedReason: null }),
 	getCueSubscriptions: () => [],
 	toggleCueSubscription: () => false,
+	setCueSubscriptionGate: () => ({ ok: false, error: 'Cue gate editing is not available.' }),
+	setCueSubscriptionInjectionScreen: () => ({
+		ok: false,
+		error: 'Cue injection screen editing is not available.',
+	}),
 	getCueActivity: () => [],
 	getCueFleet: () => null,
 	triggerCueSubscription: () => false,
@@ -641,7 +665,8 @@ export class CallbackRegistry {
 		force?: boolean,
 		images?: string[],
 		background?: boolean,
-		mentionRouting?: Parameters<ExecuteCommandCallback>[7],
+		consultChain?: Parameters<ExecuteCommandCallback>[7],
+		mentionRouting?: Parameters<ExecuteCommandCallback>[8],
 		requireDeliveryReceipt?: boolean,
 		pianolaDispatchId?: string,
 		ifLastMessageId?: string
@@ -655,6 +680,7 @@ export class CallbackRegistry {
 			force,
 			images,
 			background,
+			consultChain,
 			mentionRouting,
 			...((ifLastMessageId !== undefined
 				? [requireDeliveryReceipt, pianolaDispatchId, ifLastMessageId]
@@ -697,13 +723,15 @@ export class CallbackRegistry {
 		images?: string[],
 		background?: boolean,
 		held?: boolean,
-		mentionRouting?: Parameters<EnqueueCommandCallback>[7],
+		consultChain?: Parameters<EnqueueCommandCallback>[7],
+		mentionRouting?: Parameters<EnqueueCommandCallback>[8],
 		dispatchCallback?: boolean,
-		control?: Parameters<EnqueueCommandCallback>[9],
-		turnOverrides?: Parameters<EnqueueCommandCallback>[10],
-		agentText?: Parameters<EnqueueCommandCallback>[11],
+		control?: Parameters<EnqueueCommandCallback>[10],
+		turnOverrides?: Parameters<EnqueueCommandCallback>[11],
+		agentText?: Parameters<EnqueueCommandCallback>[12],
 		entryId?: string,
-		originHost?: string
+		originHost?: string,
+		hostedTurn?: boolean
 	): Promise<EnqueueCommandResult> {
 		if (!this.callbacks.enqueueCommand) return notConfigured('not configured');
 		const args: Parameters<EnqueueCommandCallback> = [
@@ -714,14 +742,16 @@ export class CallbackRegistry {
 			images,
 			background,
 			held,
+			consultChain,
 			mentionRouting,
 			dispatchCallback,
 			control,
 		];
-		if (turnOverrides || agentText || entryId || originHost) args.push(turnOverrides);
-		if (agentText || entryId || originHost) args.push(agentText);
-		if (entryId || originHost) args.push(entryId);
-		if (originHost) args.push(originHost);
+		if (turnOverrides || agentText || entryId || originHost || hostedTurn) args.push(turnOverrides);
+		if (agentText || entryId || originHost || hostedTurn) args.push(agentText);
+		if (entryId || originHost || hostedTurn) args.push(entryId);
+		if (originHost || hostedTurn) args.push(originHost);
+		if (hostedTurn) args.push(true);
 		return this.callbacks.enqueueCommand(...args);
 	}
 

@@ -50,6 +50,7 @@ import {
 } from '../autorun/launch';
 import { asThinkingMode, type TaskSelectionMode, type UsageStats } from '../../types';
 import { isHarnessControlMode } from '../providers/native-control';
+import { parsePeerAgentRows, parsePeerGrantValue } from '../../peerAgents';
 import type { AgentRecord } from '../store/records';
 import { agentRunAskerTabId, type AgentRunRequest, type ShellRunResult } from './agent-run';
 import type {
@@ -1019,6 +1020,11 @@ const AGENT_PATCH_CHECKS: Partial<Record<keyof AgentPatch, FieldCheck>> = {
 	maestroPPath: orNull(isString),
 	codexTransport: orNull(isCodexTransport),
 	harnessControlMode: orNull(isHarnessControlMode),
+	peerAgents: (value) => parsePeerAgentRows(value).ok,
+	groupPeerAccess: (value) => parsePeerGrantValue(value).ok,
+	worktreePeerAccess: (value) => parsePeerGrantValue(value).ok,
+	allPeerAccess: (value) => parsePeerGrantValue(value).ok,
+	peerDescription: orNull(isString),
 	...Object.fromEntries(
 		AGENT_RUN_SETTINGS.map((key) => [key, (value: unknown) => isRunSettingValue(key, value)])
 	),
@@ -1043,6 +1049,7 @@ const TURN_OVERRIDE_CHECKS: Record<keyof TurnOverrides, FieldCheck> = {
 	cyberAccessProgram: isCodexCyberAccessProgram,
 	readOnly: isBoolean,
 	saveToHistory: isBoolean,
+	autoDrive: (value) => value === true,
 };
 
 /** Keep the known fields of a patch, each checked for its type; an unknown or bad field throws. */

@@ -141,6 +141,8 @@ export interface GroupChatSessionInfo {
 	customArgs?: string;
 	customEnvVars?: Record<string, string>;
 	customModel?: string;
+	/** The agent's own effort override (`Session.customEffort`); unset uses the provider's. */
+	customEffort?: string;
 	/** Codex Cyber access program (Daybreak); unset is Off. */
 	cyberAccessProgram?: string;
 	/** Claude token-source opt-in (Claude Code participants only). See getClaudeTokenMode. */
@@ -166,6 +168,15 @@ export interface GroupChatSessionInfo {
 	 * "only engage idle agents" on hold the delegation until this reads false.
 	 */
 	isBusy?: boolean;
+	/** The name of the agent's group, for the moderator's roster. Absent when it has none. */
+	groupName?: string;
+	/**
+	 * True when the agent's group (or its parent) is parked out of the Left Bar. The moderator's
+	 * roster leaves such an agent out; it stays reachable by name, as hiding never restricts access.
+	 */
+	groupHidden?: boolean;
+	/** True when the agent is its group's lead (`src/shared/groupLead.ts`). */
+	isGroupLead?: boolean;
 }
 
 /**
@@ -200,6 +211,8 @@ export type GroupChatPromptId =
  * desktop or the run layer headless).
  */
 export interface GroupChatSpawn {
+	/** Stored agent whose per-agent routing applies to this turn. */
+	maestroAgentId?: string;
 	/** Process id; the shapes are in `session-ids.ts`. */
 	processId: string;
 	providerId: string;

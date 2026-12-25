@@ -27,6 +27,8 @@ import {
 } from '../../../../shared/agentMetadata';
 import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
 import { shortcutSuffix } from '../../ui/ShortcutHint';
+import { DictationButton } from '../../ui/DictationButton';
+import type { DictationTarget } from '../../../utils/dictationTargets';
 import { SkeletonBox } from '../../ui/SkeletonBox';
 import { isCoarsePointer } from '../../../utils/touch';
 import { useOptionalContentFits, useViewportBreakpoint } from '../../../hooks/ui';
@@ -39,6 +41,7 @@ import {
 	type PermissionMode,
 } from './ComposerOptionsSheet';
 import { ModelEffortPills } from './ModelEffortPills';
+import type { ModelSourceMenuBinding } from '../../shared/ModelSourceDetails';
 import { ProviderPickerPill } from './ProviderPickerPill';
 import { useSessionProviderOptions } from './useSessionProviderOptions';
 import { StudioComposerMenu } from './StudioComposerMenu';
@@ -66,8 +69,8 @@ export interface ToolbarControlsProps {
 	session?: Session;
 	onUploadFiles?: (files: File[]) => void;
 	/**
-	 * Surface-specific controls, drawn in the toggle group just before the
-	 * Enter-to-send toggle. Not drawn on a phone; see `sheetExtras`.
+	 * Surface-specific controls, drawn after the toggle pills and just before
+	 * the Enter-to-send toggle. Not drawn on a phone; see `sheetExtras`.
 	 */
 	toolbarExtras?: ReactNode;
 	/**
@@ -109,6 +112,20 @@ export interface ToolbarControlsProps {
 	isVoiceListening?: boolean;
 	/** Toggle voice dictation on/off. Stable identity (see InputArea). */
 	onToggleVoiceInput?: () => void;
+	/**
+	 * A Cappella owns the composer's microphone, so this row must not draw the
+	 * Web Speech one. The A Cappella button lives under Send in the send column,
+	 * where it is visible on every pointer type; on a phone, where that column is
+	 * gone, this row draws it instead. Without this flag a touch device with the
+	 * Encore Feature on would show two microphones wired to the same toggle.
+	 */
+	voiceHandledElsewhere?: boolean;
+	/**
+	 * Where a dictated transcript lands in this composer. Dictation is not a
+	 * voice session: it types into the draft and nothing is sent or routed. The
+	 * button draws itself only when the `dictation` Local Models task is on.
+	 */
+	dictationTarget?: DictationTarget;
 	onOpenPromptComposer?: () => void;
 	shortcuts?: Record<string, Shortcut>;
 	showFlashNotification?: (message: string) => void;
@@ -117,6 +134,12 @@ export interface ToolbarControlsProps {
 	tabShowThinking?: ThinkingMode;
 	onToggleTabShowThinking?: () => void;
 	currentModel?: string;
+	/** Where the model runs when the agent has a model source: the model pill shows it instead. */
+	runOn?: string;
+	/** The tab's model source, when the model menu may list and pick source models. */
+	modelSources?: ModelSourceMenuBinding;
+	/** Tooltip for the Auto model choice, when `availableModels` offers it. */
+	autoModelTitle?: string;
 	currentEffort?: string;
 	lastReportedModel?: string;
 	availableModels?: string[];
@@ -173,6 +196,8 @@ export const ToolbarControls = memo(function ToolbarControls({
 	voiceSupported,
 	isVoiceListening,
 	onToggleVoiceInput,
+	voiceHandledElsewhere = false,
+	dictationTarget,
 	onOpenPromptComposer,
 	shortcuts,
 	showFlashNotification,
@@ -181,6 +206,9 @@ export const ToolbarControls = memo(function ToolbarControls({
 	tabShowThinking = 'off',
 	onToggleTabShowThinking,
 	currentModel,
+	runOn,
+	modelSources,
+	autoModelTitle,
 	currentEffort,
 	lastReportedModel,
 	availableModels = NO_OPTIONS,
@@ -249,7 +277,20 @@ export const ToolbarControls = memo(function ToolbarControls({
 	// supported AND the primary pointer is coarse (touch), so mouse/keyboard
 	// desktop users never see it.
 	const showVoiceButton =
-		capabilities.voice && !!voiceSupported && !!onToggleVoiceInput && isCoarsePointer();
+		capabilities.voice &&
+		!!voiceSupported &&
+		!!onToggleVoiceInput &&
+		!voiceHandledElsewhere &&
+		isCoarsePointer();
+
+	// A Cappella owns the microphone through the send column, and that whole
+	// column is dropped on a phone (see the phone branch below), so this row is
+	// the only place left to draw one there. Web Speech support is beside the
+	// point for it: the voice session runs in the main process, not in the
+	// browser's recognizer. Without this the one layout with no keyboard is also
+	// the one layout with no microphone.
+	const showACappellaVoiceButton =
+		phone && capabilities.voice && !!onToggleVoiceInput && voiceHandledElsewhere;
 
 	// Hide `standard` for agents without a working relay: if a stale tab is
 	// somehow in `standard`, display it as `full` so we never surface a
@@ -468,7 +509,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 						</button>
 					)}
 					{fileUploadControl}
-					{showVoiceButton && (
+					{(showVoiceButton || showACappellaVoiceButton) && (
 						<button
 							type="button"
 							onClick={onToggleVoiceInput}
@@ -574,6 +615,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 				</div>
 				{sheetHasContent && (
 					<ComposerOptionsSheet
+						key={agentId}
 						open={optionsSheetOpen}
 						onClose={() => setOptionsSheetOpen(false)}
 						theme={theme}
@@ -603,7 +645,10 @@ export const ToolbarControls = memo(function ToolbarControls({
 						tabShowThinking={tabShowThinking}
 						onThinkingModeChange={onToggleTabShowThinking ? onThinkingModeChange : undefined}
 						currentModel={currentModel}
+						runOn={runOn}
+						modelSources={capabilities.modelEffort ? modelSources : undefined}
 						availableModels={availableModels}
+						autoModelTitle={autoModelTitle}
 						daybreak={daybreak}
 						onDaybreakChange={onDaybreakChange}
 						onModelChange={capabilities.modelEffort ? onModelChange : undefined}
@@ -617,8 +662,12 @@ export const ToolbarControls = memo(function ToolbarControls({
 		);
 	}
 
+	// mt-auto pins the row to the bottom of the composer box. The A Cappella
+	// microphone makes the Send column taller than the textarea, and the box
+	// stretches to match it - without this the pills float in the middle with
+	// dead space under them.
 	return (
-		<div className="flex min-w-0 flex-wrap items-center gap-1 px-2 pb-2 pt-1">
+		<div className="mt-auto flex min-w-0 flex-wrap items-center gap-1 px-2 pb-2 pt-1">
 			{/* The pills must not shrink below their labels: with `min-w-0` here they
 			    overflowed under the toggle group, which painted "default" through
 			    "History" on a narrow main panel. The toggle group beside it takes
@@ -696,6 +745,13 @@ export const ToolbarControls = memo(function ToolbarControls({
 						<Mic className="w-4 h-4" />
 					</button>
 				)}
+				{dictationTarget && (
+					<DictationButton
+						theme={theme}
+						target={dictationTarget}
+						testId="composer-dictation-button"
+					/>
+				)}
 				{imageFileInput}
 				<div data-composer-pickers className="contents">
 					{showProviderPicker && (
@@ -716,10 +772,13 @@ export const ToolbarControls = memo(function ToolbarControls({
 						</div>
 					)}
 					<ModelEffortPills
+						key={agentId}
 						isVisible={capabilities.modelEffort}
 						theme={theme}
 						shortcutKeys={modelEffortKeys}
 						currentModel={currentModel}
+						runOn={runOn}
+						modelSources={modelSources}
 						currentEffort={currentEffort}
 						provider={session?.toolType ?? agentId}
 						providerShownBeside={showProviderPicker}
@@ -728,6 +787,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 						daybreak={daybreak}
 						onDaybreakChange={onDaybreakChange}
 						availableEfforts={availableEfforts}
+						autoModelTitle={autoModelTitle}
 						onModelChange={onModelChange}
 						onEffortChange={onEffortChange}
 						onRefreshModels={onRefreshModels}
@@ -889,16 +949,22 @@ export const ToolbarControls = memo(function ToolbarControls({
 
 			{/* Surface extras and the Enter toggle sit outside the collapsing pill
 			    group: they have no icon-only form, so they must never be clipped. */}
-			{showToggleGroup && toolbarExtras}
-			<button
-				onClick={() => setEnterToSend(!enterToSend)}
-				data-composer-toggle="enter"
-				className={`flex shrink-0 items-center gap-1 text-2xs opacity-50 hover:opacity-100 px-2 py-1 rounded hover:bg-white/5 whitespace-nowrap ${showToggleGroup ? '' : 'hidden'}`}
-				title={formatEnterToSendTooltip(enterToSend)}
-			>
-				<Keyboard className="w-3 h-3" />
-				{formatEnterToSend(enterToSend)}
-			</button>
+			{(toolbarExtras || capabilities.enterToSendToggle) && (
+				<div className={`flex shrink-0 items-center gap-1 ${showToggleGroup ? '' : 'hidden'}`}>
+					{toolbarExtras}
+					{capabilities.enterToSendToggle && (
+						<button
+							onClick={() => setEnterToSend(!enterToSend)}
+							data-composer-toggle="enter"
+							className="flex items-center gap-1 text-2xs opacity-50 hover:opacity-100 px-2 py-1 rounded hover:bg-white/5 whitespace-nowrap"
+							title={formatEnterToSendTooltip(enterToSend)}
+						>
+							<Keyboard className="w-3 h-3" />
+							{formatEnterToSend(enterToSend)}
+						</button>
+					)}
+				</div>
+			)}
 		</div>
 	);
 });

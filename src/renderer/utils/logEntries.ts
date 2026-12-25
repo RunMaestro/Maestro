@@ -49,8 +49,16 @@ export function isSelfContainedCard(entry: LogEntry): boolean {
 		entry.snoozeReturn ||
 		// Agent-to-agent hand-off pill - owned by services/agentDelegation.ts
 		entry.delegation ||
+		// Closing summary of those hand-offs - owned by services/delegationSummary.ts
+		entry.delegationSummary ||
 		// Automatic context compaction pill - owned by services/contextCompaction.ts
 		entry.contextCompaction ||
+		// Refused message asked again on another model - owned by services/refusalSideStep.ts
+		entry.refusalSideStep ||
+		// Step the model declined in prose, with an offer - owned by services/declinedStep.ts
+		entry.declinedStep ||
+		// Committed provider translation marker - never a stream or assistant response.
+		entry.contextTranslation ||
 		// Tool call card / hidden-progress placeholder
 		entry.metadata?.hiddenProgress ||
 		entry.metadata?.toolState ||
@@ -73,6 +81,15 @@ export function isSelfContainedCard(entry: LogEntry): boolean {
 		// *discussing* limits (which Maestro's own agents do constantly) carries
 		// surrounding prose and does not match.
 		isClaudeLimitNotice(entry.text)
+	);
+}
+
+/** Assistant output that can carry a turn's answer (cards own their own text). */
+export function isAnswerEntry(entry: LogEntry): boolean {
+	return (
+		(entry.source === 'ai' || entry.source === 'stdout') &&
+		!isSelfContainedCard(entry) &&
+		!!entry.text?.trim()
 	);
 }
 

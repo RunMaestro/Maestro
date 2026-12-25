@@ -26,7 +26,13 @@ interface ScoredAction {
 function scoreAction(action: QuickAction, query: string): ScoredAction | null {
 	const label = fuzzyMatchWithScore(action.label, query);
 	const subtext = fuzzyMatchWithScore(action.subtext ?? '', query);
-	if (!label.matches && !subtext.matches) return null;
+	// Keywords are opt-in and almost nothing declares them, so this is a second
+	// chance for the handful of commands whose name is not the word a user would
+	// search for - not a broadening of the match rule.
+	const inKeywords = !!action.keywords?.some((keyword) =>
+		keyword.toLowerCase().includes(query.toLowerCase())
+	);
+	if (!label.matches && !subtext.matches && !inKeywords) return null;
 	return {
 		action,
 		inLabel: action.label.toLowerCase().includes(query.toLowerCase()),
@@ -35,7 +41,7 @@ function scoreAction(action: QuickAction, query: string): ScoredAction | null {
 }
 
 /**
- * Filter by a fuzzy match on label and subtext, best match first. An empty query
+ * Filter by a fuzzy match on label and subtext, or a keyword, best match first. An empty query
  * scores every action the same, so the order is then alphabetical.
  */
 export function filterAndSortQuickActions(

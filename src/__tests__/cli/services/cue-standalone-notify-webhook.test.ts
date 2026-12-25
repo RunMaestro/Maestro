@@ -36,6 +36,9 @@ vi.mock('../../../cli/services/storage', () => ({
 	readAgentConfig: () => ({}),
 	readSettings: () => ({}),
 }));
+vi.mock('../../../cli/services/local-model-settings', () => ({
+	readHarnessTierDefaults: () => ({}),
+}));
 
 import { buildStandaloneCueEngineDeps } from '../../../cli/services/cue-standalone-engine';
 import {

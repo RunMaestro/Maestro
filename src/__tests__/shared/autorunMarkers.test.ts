@@ -7,6 +7,7 @@
 import { describe, it, expect } from 'vitest';
 import {
 	scanMaestroMarkers,
+	findHeldQuestion,
 	findPendingHitlGate,
 	acknowledgeHitlGate,
 	detectHaltMarker,
@@ -244,6 +245,27 @@ describe('relocated engine helpers still behave', () => {
 		const doc = ['```', '<!-- maestro:halt: documented, not requested -->', '```'].join('\n');
 		expect(detectHaltMarker(doc).halted).toBe(false);
 		expect(scanMaestroMarkers(doc)).toEqual([]);
+	});
+});
+
+describe('findHeldQuestion', () => {
+	it('holds a reply with no task below the marker, and reads what the user needs', () => {
+		const reply =
+			'The new cut is ready.\n\n<!-- MAESTRO:HITL reason="Watch the clip" artifact="out/cut.mp4" -->';
+		expect(findHeldQuestion(reply)).toEqual({
+			reason: 'Watch the clip',
+			artifact: 'out/cut.mp4',
+			line: 2,
+		});
+	});
+
+	it.each([
+		['a plain question', 'Shall I merge it?'],
+		['words that only ask to be left alone', 'Auto Drive should not answer this one.'],
+		['a marker in backticks', 'Write `<!-- MAESTRO:HITL reason="x" -->` to hold it.'],
+		['a fenced marker', '```\n<!-- MAESTRO:HITL reason="x" -->\n```'],
+	])('does not hold %s', (_name, reply) => {
+		expect(findHeldQuestion(reply)).toBeNull();
 	});
 });
 

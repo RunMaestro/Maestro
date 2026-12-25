@@ -7,9 +7,10 @@
  * - Groups (maestro:remoteCreateGroup / remoteUpdateGroup / remoteMoveSessionToGroup)
  * - Session config allowlist (maestro:remoteUpdateSessionConfig)
  * - Session CWD relocation (maestro:remoteUpdateSessionCwd)
+ * - create-agent routing and group defaults (gateway, model source, group seeding)
  */
 import { waitFor } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
 import { createMockSession, pairedStationFields } from '../../../helpers/mockSession';
 import { createMockAITab } from '../../../helpers/mockTab';
 import type { Group } from '../../../../shared/types';
@@ -32,9 +33,13 @@ let mockGeneratedId = 'new-tab-id';
 let mockSelectSessionByIdImpl: (id: string) => (state: any) => any = (id) => (state) =>
 	state?.sessions?.find((s: { id: string }) => s.id === id);
 
-const { setTabThinkingMode } = vi.hoisted(() => ({ setTabThinkingMode: vi.fn() }));
+const { setTabThinkingMode, selectTabProvider } = vi.hoisted(() => ({
+	setTabThinkingMode: vi.fn(),
+	selectTabProvider: vi.fn(),
+}));
 
 vi.mock('../../../../renderer/services/providerTranslation', () => ({
+	continueWithoutTranslation: vi.fn(),
 	requestProviderTranslation: vi.fn(),
 }));
 vi.mock('../../../../renderer/stores/sessionStore', async (importOriginal) => {
@@ -56,6 +61,11 @@ vi.mock('../../../../renderer/stores/sessionStore', async (importOriginal) => {
 		},
 	};
 });
+vi.mock('../../../../renderer/stores/tabStore', () => ({
+	useTabStore: {
+		getState: vi.fn(() => ({ setTabSettings: selectTabProvider })),
+	},
+}));
 vi.mock('../../../../renderer/services/tabThinkingMode', () => ({
 	setTabThinkingMode: (...args: unknown[]) => setTabThinkingMode(...args),
 }));
@@ -64,6 +74,10 @@ vi.mock('../../../../renderer/stores/settingsStore', () => ({
 }));
 vi.mock('../../../../renderer/hooks/batch/batchUtils', () => ({
 	DEFAULT_BATCH_PROMPT: 'default prompt',
+}));
+vi.mock('../../../../renderer/services/agentGateway', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../../renderer/services/agentGateway')>()),
+	applyDefaultAgentTokenProxy: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock('../../../../renderer/services/git', () => ({
 	gitService: { isRepo: vi.fn(async () => false) },
@@ -89,7 +103,10 @@ vi.mock('../../../../renderer/utils/sentry', () => ({
 	captureMessage: vi.fn(),
 }));
 
-import { requestProviderTranslation } from '../../../../renderer/services/providerTranslation';
+import {
+	continueWithoutTranslation,
+	requestProviderTranslation,
+} from '../../../../renderer/services/providerTranslation';
 import { selectSessionById, useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { spawnPtyForTab } from '../../../../renderer/services/terminalSpawn';
 import { notifyToast } from '../../../../renderer/stores/notificationStore';
@@ -97,6 +114,9 @@ import { getRetryEntry, useRetryStore } from '../../../../renderer/stores/retryS
 import { resolveAutoRunDispatchTarget } from '../../../../renderer/services/autoRunDispatchTarget';
 import { spawnWorktreeAgentAndDispatch } from '../../../../renderer/utils/worktreeSpawn';
 import { registerSessionPersistenceFlush } from '../../../../renderer/services/sessionPersistenceFlush';
+import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
+import { useTabStore } from '../../../../renderer/stores/tabStore';
+import { applyDefaultAgentTokenProxy } from '../../../../renderer/services/agentGateway';
 
 beforeEach(() => {
 	vi.clearAllMocks();
@@ -664,12 +684,19 @@ describe('useAppRemoteEventListeners - Session and worktree creation', () => {
 			responseChannel: 'ch',
 			background: true,
 		});
-		await waitFor(() => expect(ack).toHaveBeenCalledWith('ch', { sessionId: 'new-id' }));
+		await waitFor(() =>
+			expect(ack).toHaveBeenCalledWith('ch', expect.objectContaining({ sessionId: 'new-id' }))
+		);
 		return applyUpdate(setSessions, [])[0];
 	};
 
 	beforeEach(() => {
 		mockGeneratedId = 'new-id';
+		// The real store always holds `sessions`: a create ends by asking the group's
+		// Onboarding (`startGroupOnboarding`), which looks the new agent up there.
+		vi.mocked(useSessionStore.getState).mockImplementation(
+			() => ({ ...storeState, sessions: [] }) as never
+		);
 		(window as any).maestro = {
 			agents: { get: vi.fn(async (id: string) => ({ id })) },
 			stats: { recordSessionCreated: vi.fn() },
@@ -851,7 +878,7 @@ describe('useAppRemoteEventListeners - Session and worktree creation', () => {
 		it('creates the agent under the id the host chose', async () => {
 			const { setSessions } = await createWorker({ newAgentId: 'host-chosen' });
 
-			expect(ack).toHaveBeenCalledWith('ch', { sessionId: 'host-chosen' });
+			expect(ack).toHaveBeenCalledWith('ch', expect.objectContaining({ sessionId: 'host-chosen' }));
 			expect(window.maestro.sessions.setMany).toHaveBeenCalledWith(
 				[expect.objectContaining({ id: 'host-chosen' })],
 				[]
@@ -864,7 +891,7 @@ describe('useAppRemoteEventListeners - Session and worktree creation', () => {
 			'makes its own id when the host sent %j',
 			async (newAgentId) => {
 				await createWorker({ newAgentId });
-				expect(ack).toHaveBeenCalledWith('ch', { sessionId: 'new-id' });
+				expect(ack).toHaveBeenCalledWith('ch', expect.objectContaining({ sessionId: 'new-id' }));
 			}
 		);
 
@@ -1307,6 +1334,7 @@ describe('useAppRemoteEventListeners - Session config allowlist', () => {
 	const ack = vi.fn();
 	const setMany = vi.fn().mockResolvedValue(undefined);
 	const setup = (sessions: Session[]) => {
+		vi.mocked(useSessionStore.getState).mockReturnValue({ ...storeState, sessions } as never);
 		const res = mountRemoteEventListeners(sessions);
 		activeSessionsRef = res.sessionsRef;
 		activeSetSessions = res.setSessions;
@@ -1318,10 +1346,22 @@ describe('useAppRemoteEventListeners - Session config allowlist', () => {
 			configPatch,
 			responseChannel: 'ch',
 		});
+	/** An agent whose second tab is the one under test. */
+	function twoTabSession() {
+		const session = createMockSession({ id: 'session-1' });
+		session.aiTabs = [
+			{ ...session.aiTabs[0], id: 'tab-1', hasUnread: false, saveToHistory: true },
+			{ ...session.aiTabs[0], id: 'tab-2', hasUnread: false, saveToHistory: true },
+		];
+		return session;
+	}
 
 	beforeEach(() => {
 		mockGeneratedId = 'new-tab-id';
 		setMany.mockResolvedValue(undefined);
+		selectTabProvider.mockResolvedValue(undefined);
+		vi.mocked(useTabStore.getState).mockReturnValue({ setTabSettings: selectTabProvider } as never);
+		vi.mocked(useSettingsStore.getState).mockReturnValue({} as never);
 		(window as any).maestro = {
 			process: {
 				sendRemoteUpdateSessionConfigResponse: ack,
@@ -1332,6 +1372,84 @@ describe('useAppRemoteEventListeners - Session config allowlist', () => {
 	});
 
 	describe('maestro:remoteUpdateSessionConfig', () => {
+		it.each(['Builds labs', '', null])(
+			'persists an advertised specialty before acking: %s',
+			async (peerDescription) => {
+				const sessions = [createMockSession({ id: 'session-1', peerDescription: 'Old specialty' })];
+				const { setSessions } = setup(sessions);
+				dispatchPatch('session-1', { peerDescription });
+				await flush();
+				const expected = peerDescription || undefined;
+				expect(applyUpdate(setSessions, sessions)[0].peerDescription).toBe(expected);
+				expect(setMany).toHaveBeenCalledWith(
+					[expect.objectContaining({ id: 'session-1', peerDescription: expected })],
+					[]
+				);
+				expect(ack).toHaveBeenCalledWith('ch', { success: true });
+			}
+		);
+
+		it('rejects a malformed specialty without changing or persisting the agent', async () => {
+			const { setSessions } = setup([createMockSession({ id: 'session-1' })]);
+			dispatchPatch('session-1', { peerDescription: 42 });
+			await flush();
+			expect(setSessions).not.toHaveBeenCalled();
+			expect(setMany).not.toHaveBeenCalled();
+			expect(ack).toHaveBeenCalledWith('ch', {
+				success: false,
+				error: 'peerDescription must be text or null.',
+			});
+		});
+
+		it('forwards a tab-scoped translation to the shared client', async () => {
+			setup([createMockSession({ id: 'session-1' })]);
+			vi.mocked(requestProviderTranslation).mockResolvedValue({ success: true });
+			dispatchPatch('session-1', {
+				toolType: 'codex',
+				tabId: 'selected-tab',
+				migrationAction: 'plan',
+			});
+			await flush();
+			expect(requestProviderTranslation).toHaveBeenCalledWith(
+				expect.objectContaining({
+					agentId: 'session-1',
+					tabId: 'selected-tab',
+					destination: 'codex',
+					action: 'plan',
+				})
+			);
+			expect(ack).toHaveBeenCalledWith('ch', { success: true });
+		});
+
+		it('continues one tab without a conversion, and reports why it cannot', async () => {
+			setup([createMockSession({ id: 'session-1' })]);
+			const patch = {
+				toolType: 'antigravity',
+				tabId: 'selected-tab',
+				migrationAction: 'continue',
+				translationFallback: 'fresh',
+			};
+			dispatchPatch('session-1', patch);
+			await flush();
+			expect(continueWithoutTranslation).toHaveBeenCalledWith(
+				'session-1',
+				'selected-tab',
+				'antigravity',
+				'fresh'
+			);
+			expect(ack).toHaveBeenCalledWith('ch', { success: true });
+
+			vi.mocked(continueWithoutTranslation).mockImplementationOnce(() => {
+				throw new Error('The tab is mid-turn.');
+			});
+			dispatchPatch('session-1', patch);
+			await flush();
+			expect(ack).toHaveBeenLastCalledWith('ch', {
+				success: false,
+				error: 'The tab is mid-turn.',
+			});
+		});
+
 		it('writes the bookmark flag so the CLI can pin an agent in the Left Bar', async () => {
 			const sessions = [createMockSession({ id: 'session-1', bookmarked: false })];
 			const { setSessions } = setup(sessions);
@@ -1539,16 +1657,6 @@ describe('useAppRemoteEventListeners - Session config allowlist', () => {
 	});
 
 	describe('maestro:remoteUpdateSessionConfig with a tabId', () => {
-		/** An agent whose second tab is the one under test. */
-		function twoTabSession() {
-			const session = createMockSession({ id: 'session-1' });
-			session.aiTabs = [
-				{ ...session.aiTabs[0], id: 'tab-1', hasUnread: false, saveToHistory: true },
-				{ ...session.aiTabs[0], id: 'tab-2', hasUnread: false, saveToHistory: true },
-			];
-			return session;
-		}
-
 		it('patches only the targeted tab', async () => {
 			const sessions = [twoTabSession()];
 			const { setSessions } = setup(sessions);
@@ -1633,8 +1741,11 @@ describe('useAppRemoteEventListeners - Session config allowlist', () => {
 			// Thinking takes the one Thinking write, which also tells a hosted agent's host (T6).
 			expect(setTabThinkingMode).toHaveBeenCalledWith('session-1', 'tab-2', 'sticky');
 			expect(updated.aiTabs[1].readOnlyMode).toBe(true);
-			expect(updated.aiTabs[1].customModel).toBe('opus');
-			expect(updated.aiTabs[1].customEffort).toBe('high');
+			expect(selectTabProvider).toHaveBeenCalledWith('session-1', 'tab-2', {
+				model: 'opus',
+				effort: 'high',
+			});
+			expect(updated.aiTabs[1].customModel).toBe(sessions[0].aiTabs[1].customModel);
 			expect(updated.aiTabs[1].enterToSend).toBe(false);
 			expect(ack).toHaveBeenCalledWith('ch', { success: true });
 		});
@@ -1648,8 +1759,53 @@ describe('useAppRemoteEventListeners - Session config allowlist', () => {
 			await flush();
 
 			const [updated] = applyUpdate(setSessions, sessions);
-			expect(updated.aiTabs[1].customModel).toBeUndefined();
+			expect(selectTabProvider).toHaveBeenCalledWith('session-1', 'tab-2', {
+				model: null,
+			});
+			expect(updated.aiTabs[1].customModel).toBe('opus');
 			expect(updated.aiTabs[1].enterToSend).toBeUndefined();
+		});
+
+		it("sets a tab's own model source through the validated tab write", async () => {
+			const sessions = [twoTabSession()];
+			setup(sessions);
+			const target = { type: 'source', endpointId: 'ollama', model: 'qwen3:latest' };
+
+			dispatchPatch('session-1', { tabId: 'tab-2', runOn: target });
+			await flush();
+
+			expect(selectTabProvider).toHaveBeenCalledWith('session-1', 'tab-2', { runOn: target });
+			expect(setMany).toHaveBeenCalled();
+			expect(ack).toHaveBeenCalledWith('ch', { success: true });
+		});
+
+		it("drops a tab's model source on null, so it follows the agent again", async () => {
+			setup([twoTabSession()]);
+
+			dispatchPatch('session-1', { tabId: 'tab-2', runOn: null });
+			await flush();
+
+			expect(selectTabProvider).toHaveBeenCalledWith('session-1', 'tab-2', { runOn: null });
+			expect(ack).toHaveBeenCalledWith('ch', { success: true });
+		});
+
+		it('answers a refused tab model source by name, storing nothing', async () => {
+			const { setSessions } = setup([twoTabSession()]);
+			selectTabProvider.mockRejectedValueOnce(
+				new Error('Model sources are not available for SSH tabs.')
+			);
+
+			dispatchPatch('session-1', {
+				tabId: 'tab-2',
+				runOn: { type: 'source', endpointId: 'ollama', model: 'x' },
+			});
+			await flush();
+
+			expect(setSessions).not.toHaveBeenCalled();
+			expect(ack).toHaveBeenCalledWith('ch', {
+				success: false,
+				error: 'Model sources are not available for SSH tabs.',
+			});
 		});
 
 		it('rejects a wrongly-typed tab value instead of persisting it', async () => {
@@ -1694,23 +1850,77 @@ describe('useAppRemoteEventListeners - Session config allowlist', () => {
 	});
 
 	describe('provider migration parity', () => {
-		it('passes the library report through and never resets tabs or kills source work', async () => {
-			const session = createMockSession({ id: 'agent', toolType: 'claude-code' });
-			const { setSessions } = setup([session]);
-			const report = {
-				success: false,
-				error: 'unverified native resume',
-				plan: { id: 'plan', status: 'ready' },
-			} as any;
-			vi.mocked(requestProviderTranslation).mockResolvedValue(report);
-			dispatchPatch(session.id, { toolType: 'codex', migrationAction: 'plan' });
+		it.each([undefined, true])(
+			'passes resource consent and the library report through without resetting source work (%s)',
+			async (projectResourcesIntoRepo) => {
+				const session = createMockSession({ id: 'agent', toolType: 'claude-code' });
+				const { setSessions } = setup([session]);
+				const report = {
+					success: false,
+					error: 'unverified native resume',
+					plan: { id: 'plan', status: 'ready' },
+				} as any;
+				vi.mocked(requestProviderTranslation).mockResolvedValue(report);
+				dispatchPatch(session.id, {
+					toolType: 'codex',
+					migrationAction: 'plan',
+					projectResourcesIntoRepo,
+				});
+				await flush();
+				expect(requestProviderTranslation).toHaveBeenCalledWith(
+					expect.objectContaining({
+						action: 'plan',
+						agentId: session.id,
+						destination: 'codex',
+						projectResourcesIntoRepo: projectResourcesIntoRepo === true,
+					})
+				);
+				expect(ack).toHaveBeenCalledWith('ch', report);
+				expect(setSessions).not.toHaveBeenCalled();
+				expect(setMany).not.toHaveBeenCalled();
+			}
+		);
+
+		it('rejects retired provider selection without invoking settings or persistence', async () => {
+			const { setSessions } = setup([twoTabSession()]);
+			dispatchPatch('session-1', { tabId: 'tab-2', tabProviderSelection: { provider: 'codex' } });
 			await flush();
-			expect(requestProviderTranslation).toHaveBeenCalledWith(
-				expect.objectContaining({ action: 'plan', agentId: session.id, destination: 'codex' })
-			);
-			expect(ack).toHaveBeenCalledWith('ch', report);
+			expect(selectTabProvider).not.toHaveBeenCalled();
 			expect(setSessions).not.toHaveBeenCalled();
-			expect(setMany).not.toHaveBeenCalled();
+			expect(ack).toHaveBeenCalledWith(
+				'ch',
+				expect.objectContaining({
+					success: false,
+					error: expect.stringContaining('has been removed'),
+				})
+			);
+		});
+
+		it('rejects a raw pin even when another editable field accompanies it', async () => {
+			const { setSessions } = setup([twoTabSession()]);
+			dispatchPatch('session-1', { tabId: 'tab-2', tabProvider: 'codex', customModel: 'gpt-x' });
+			await flush();
+			expect(setSessions).not.toHaveBeenCalled();
+			expect(ack).toHaveBeenCalledWith(
+				'ch',
+				expect.objectContaining({
+					success: false,
+					error: expect.stringContaining('parking operation'),
+				})
+			);
+		});
+
+		it('refuses retired provider reads', async () => {
+			setup([twoTabSession()]);
+			dispatchPatch('session-1', { tabId: 'tab-2', tabProviderSelection: {} });
+			await flush();
+			expect(ack).toHaveBeenCalledWith(
+				'ch',
+				expect.objectContaining({
+					success: false,
+					error: expect.stringContaining('has been removed'),
+				})
+			);
 		});
 	});
 
@@ -2093,6 +2303,343 @@ describe('useAppRemoteEventListeners - Session CWD relocation', () => {
 				success: false,
 				error: 'Stop the agent before changing its working directory.',
 			});
+		});
+	});
+});
+
+describe('useAppRemoteEventListeners - create-agent routing and group defaults', () => {
+	const respond = vi.fn();
+	const setMany = vi.fn();
+
+	/**
+	 * Mount the hook. The store mock tracks what `setSessions` writes, and
+	 * `sessionsRef` reads the store the way App's does, so a later read sees it.
+	 */
+	function setup() {
+		const initial = useSessionStore.getState() as { sessions?: Session[] };
+		let sessions = initial.sessions ?? [];
+		const setSessions = vi.fn((update: Session[] | ((prev: Session[]) => Session[])) => {
+			sessions = typeof update === 'function' ? update(sessions) : update;
+		});
+		vi.mocked(useSessionStore.getState).mockImplementation(
+			() => ({ ...initial, sessions, setSessions }) as never
+		);
+		mountRemoteEventListeners([], {
+			sessionsRef: {
+				get current() {
+					return sessions;
+				},
+			},
+			setSessions,
+		});
+		return { setSessions };
+	}
+
+	/** The agent the handler added, from the updater it handed setSessions. */
+	const createdSession = (setSessions: Mock): Session => applyUpdate(setSessions, [])[0];
+
+	function dispatchCreate(toolType: string, config?: Record<string, unknown>, groupId?: string) {
+		dispatchRemoteEvent('maestro:remoteCreateSession', {
+			name: 'CLI Agent',
+			toolType,
+			cwd: '/tmp/project',
+			groupId,
+			config,
+			responseChannel: 'ch',
+			background: true,
+		});
+	}
+
+	beforeEach(() => {
+		setMany.mockReset().mockResolvedValue(undefined);
+		respond.mockReset();
+		vi.mocked(useSessionStore.getState).mockReturnValue({ sessions: [], groups: [] } as never);
+		(window as any).maestro = {
+			agents: { get: vi.fn(async (id: string) => ({ id })) },
+			process: { sendRemoteCreateSessionResponse: respond },
+			sessions: { setMany },
+			stats: { recordSessionCreated: vi.fn() },
+		};
+	});
+
+	describe('maestro:remoteCreateSession gateway', () => {
+		it('persists the routed record before replying, without overwriting it with the create snapshot', async () => {
+			setup();
+			vi.mocked(applyDefaultAgentTokenProxy).mockImplementationOnce(async (id) => {
+				const store = useSessionStore.getState();
+				store.setSessions((sessions) =>
+					sessions.map((session) =>
+						session.id === id
+							? {
+									...session,
+									gatewayUrl: 'http://127.0.0.1:48123/anthropic',
+									tokenProxyMode: 'compress',
+								}
+							: session
+					)
+				);
+			});
+			dispatchCreate('claude-code');
+			await flush();
+			expect(setMany).toHaveBeenLastCalledWith(
+				[
+					expect.objectContaining({
+						gatewayUrl: 'http://127.0.0.1:48123/anthropic',
+						tokenProxyMode: 'compress',
+					}),
+				],
+				[]
+			);
+			expect(respond).toHaveBeenCalledWith(
+				'ch',
+				expect.objectContaining({ sessionId: expect.any(String) })
+			);
+			expect(setMany.mock.invocationCallOrder[0]).toBeLessThan(respond.mock.invocationCallOrder[0]);
+		});
+		it('stores the normalized gateway on the new agent, with no proxy mode', async () => {
+			const { setSessions } = setup();
+
+			dispatchCreate('claude-code', { gatewayUrl: 'http://127.0.0.1:8787/' });
+			await flush();
+
+			const session = createdSession(setSessions);
+			expect(session.gatewayUrl).toBe('http://127.0.0.1:8787');
+			expect(session.tokenProxyMode).toBeUndefined();
+			expect(respond).toHaveBeenCalledWith('ch', {
+				sessionId: session.id,
+				seededFromGroup: null,
+				skipped: [],
+			});
+		});
+
+		it('creates the agent with no gateway when none was sent', async () => {
+			const { setSessions } = setup();
+
+			dispatchCreate('codex');
+			await flush();
+
+			expect(createdSession(setSessions).gatewayUrl).toBeUndefined();
+		});
+
+		it('refuses the create when the provider cannot use a gateway', async () => {
+			const { setSessions } = setup();
+
+			dispatchCreate('copilot-cli', { gatewayUrl: 'http://127.0.0.1:8787' });
+			await flush();
+
+			expect(setSessions).not.toHaveBeenCalled();
+			expect(setMany).not.toHaveBeenCalled();
+			expect(respond).toHaveBeenCalledWith('ch', null);
+		});
+
+		it('refuses the create when the gateway is not a string', async () => {
+			const { setSessions } = setup();
+
+			dispatchCreate('claude-code', { gatewayUrl: 8787 });
+			await flush();
+
+			expect(setSessions).not.toHaveBeenCalled();
+			expect(respond).toHaveBeenCalledWith('ch', null);
+		});
+	});
+
+	describe('maestro:remoteCreateSession Run on', () => {
+		const OLLAMA = {
+			id: 'ep-ollama',
+			name: 'Ollama',
+			kind: 'ollama',
+			baseUrl: 'http://127.0.0.1:11434',
+			enabled: true,
+		};
+		const QWEN = {
+			type: 'source',
+			endpointId: OLLAMA.id,
+			model: 'qwen3:latest',
+			contextTokens: 65_536,
+		};
+
+		beforeEach(() => {
+			vi.mocked(useSettingsStore.getState).mockReturnValue({
+				localModelEndpoints: [OLLAMA],
+			} as never);
+		});
+		afterEach(() => {
+			vi.mocked(useSettingsStore.getState).mockReturnValue({} as never);
+		});
+
+		it('stores the target on the new agent and flushes it to main', async () => {
+			const { setSessions } = setup();
+
+			dispatchCreate('claude-code', { runOn: QWEN });
+			await flush();
+
+			const session = createdSession(setSessions);
+			expect(session.runOn).toEqual(QWEN);
+			// The launch reads the target from main's store.
+			expect(setMany).toHaveBeenCalledWith([expect.objectContaining({ runOn: QWEN })], []);
+			expect(respond).toHaveBeenCalledWith('ch', {
+				sessionId: session.id,
+				seededFromGroup: null,
+				skipped: [],
+			});
+		});
+
+		it.each([[undefined], [{ type: 'provider' }]])(
+			'creates the agent on its provider for %j: no target is stored',
+			async (runOn) => {
+				const { setSessions } = setup();
+
+				dispatchCreate('claude-code', runOn ? { runOn } : undefined);
+				await flush();
+
+				expect(createdSession(setSessions)).not.toHaveProperty('runOn');
+			}
+		);
+
+		it.each([
+			['a provider with no recipe', 'gemini-cli', { runOn: QWEN }],
+			[
+				'a source id that names nothing',
+				'claude-code',
+				{ runOn: { ...QWEN, endpointId: 'ep-typo' } },
+			],
+			[
+				'a target with no model',
+				'claude-code',
+				{ runOn: { type: 'source', endpointId: OLLAMA.id } },
+			],
+			[
+				'a context under the agent minimum',
+				'claude-code',
+				{ runOn: { ...QWEN, contextTokens: 8192 } },
+			],
+			['a target that is not an object', 'claude-code', { runOn: 'ep-ollama:qwen3' }],
+			[
+				'a gateway beside a source target',
+				'claude-code',
+				{ runOn: QWEN, gatewayUrl: 'http://127.0.0.1:8787' },
+			],
+		])('refuses the create for %s: no agent is made', async (_name, toolType, config) => {
+			const { setSessions } = setup();
+
+			dispatchCreate(toolType, config);
+			await flush();
+
+			expect(setSessions).not.toHaveBeenCalled();
+			expect(setMany).not.toHaveBeenCalled();
+			expect(respond).toHaveBeenCalledWith('ch', null);
+		});
+	});
+
+	describe('maestro:remoteCreateSession group defaults', () => {
+		const GROUP = {
+			id: 'group-1',
+			name: 'Work',
+			emoji: '💼',
+			collapsed: false,
+			defaults: {
+				toolType: 'claude-code',
+				customModel: 'opus',
+				nudgeMessage: 'Be brief.',
+				customEnvVars: { CLAUDE_CONFIG_DIR: '~/.work', SHARED: 'group' },
+				customEnvVarsDisabled: { DEBUG: '1' },
+				systemOneOptOut: true,
+				peerAgents: [{ agentId: 'peer-1', canConsult: true }],
+			},
+		};
+
+		beforeEach(() => {
+			vi.mocked(useSessionStore.getState).mockReturnValue({
+				groups: [GROUP],
+				sessions: [],
+			} as never);
+		});
+		afterEach(() => {
+			vi.mocked(useSessionStore.getState).mockReturnValue({} as never);
+		});
+
+		it('starts the agent from the group, and reports the group', async () => {
+			const { setSessions } = setup();
+
+			dispatchCreate('claude-code', undefined, 'group-1');
+			await flush();
+
+			const session = createdSession(setSessions);
+			expect(session).toMatchObject({
+				groupId: 'group-1',
+				customModel: 'opus',
+				nudgeMessage: 'Be brief.',
+				customEnvVars: { CLAUDE_CONFIG_DIR: '~/.work', SHARED: 'group' },
+				customEnvVarsDisabled: { DEBUG: '1' },
+				systemOneOptOut: true,
+				peerAgents: [{ agentId: 'peer-1', canConsult: true }],
+			});
+			expect(respond).toHaveBeenCalledWith('ch', {
+				sessionId: session.id,
+				seededFromGroup: 'group-1',
+				skipped: [],
+			});
+		});
+
+		it('lets a flag beat the group, key by key for environment variables', async () => {
+			const { setSessions } = setup();
+
+			dispatchCreate(
+				'claude-code',
+				{ customModel: 'sonnet', customEnvVars: { SHARED: 'flag' } },
+				'group-1'
+			);
+			await flush();
+
+			const session = createdSession(setSessions);
+			expect(session.customModel).toBe('sonnet');
+			expect(session.customEnvVars).toEqual({ CLAUDE_CONFIG_DIR: '~/.work', SHARED: 'flag' });
+			expect(session.nudgeMessage).toBe('Be brief.');
+		});
+
+		it('does not hand a provider-bound default to another provider', async () => {
+			const { setSessions } = setup();
+
+			dispatchCreate('codex', undefined, 'group-1');
+			await flush();
+
+			const session = createdSession(setSessions);
+			expect(session).not.toHaveProperty('customModel');
+			expect(session.nudgeMessage).toBe('Be brief.');
+		});
+
+		it('creates a bare agent in the group for seedFromGroup: false', async () => {
+			const { setSessions } = setup();
+
+			dispatchCreate('claude-code', { seedFromGroup: false }, 'group-1');
+			await flush();
+
+			const session = createdSession(setSessions);
+			expect(session.groupId).toBe('group-1');
+			expect(session).not.toHaveProperty('customModel');
+			expect(session).not.toHaveProperty('peerAgents');
+			expect(respond).toHaveBeenCalledWith('ch', {
+				sessionId: session.id,
+				seededFromGroup: null,
+				skipped: [],
+			});
+		});
+
+		it('seeds nothing from a group that holds no defaults', async () => {
+			vi.mocked(useSessionStore.getState).mockReturnValue({
+				groups: [{ ...GROUP, defaults: undefined }],
+				sessions: [],
+			} as never);
+			const { setSessions } = setup();
+
+			dispatchCreate('claude-code', undefined, 'group-1');
+			await flush();
+
+			expect(createdSession(setSessions)).not.toHaveProperty('customModel');
+			expect(respond).toHaveBeenCalledWith(
+				'ch',
+				expect.objectContaining({ seededFromGroup: null })
+			);
 		});
 	});
 });

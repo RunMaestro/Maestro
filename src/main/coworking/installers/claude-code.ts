@@ -1,5 +1,5 @@
 /**
- * Claude Code installer - writes the `maestro-coworking` MCP entry into the
+ * Claude Code installer - writes a Maestro MCP server entry (default `maestro-coworking`) into the
  * user-level `~/.claude.json`. Uses `comment-json` so existing user comments
  * round-trip unchanged.
  */

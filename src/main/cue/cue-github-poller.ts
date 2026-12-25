@@ -319,7 +319,7 @@ export interface CueGitHubPollerConfig {
 	 * trigger source does not pass it. Defaults to always-active when omitted.
 	 */
 	isActive?: () => boolean;
-	/** Whether SusFactor truncation alignment is active (defaults to true). */
+	/** Whether SusFactor truncation alignment is active (defaults to false). */
 	susfactorEnabled?: boolean;
 	/** Max cumulative characters scored/injected when SusFactor is active (defaults to 20,000). */
 	susfactorMaxChars?: number;
@@ -517,7 +517,7 @@ export function createCueGitHubPoller(config: CueGitHubPollerConfig): () => void
 					url: c.url ?? '',
 				}))
 				.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
-			if (config.susfactorEnabled === false) {
+			if (config.susfactorEnabled !== true) {
 				return {
 					comments: mapped,
 					omitted: false,

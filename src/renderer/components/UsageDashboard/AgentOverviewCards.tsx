@@ -196,7 +196,7 @@ const AgentCard = memo(function AgentCard({
 					title:
 						autoPercent === null
 							? 'No recorded queries'
-							: `${autoPercent}% of queries from Auto Run`,
+							: `${autoPercent}% of queries from Auto Run or Auto Drive`,
 				},
 			]}
 			sparkline={sparklineData}

@@ -2,8 +2,10 @@ import type { IpcProcessConfig as ProcessConfig } from '../../shared/processConf
 import type {
 	ProviderMigrationState,
 	HistoryTranslationMapping,
+	ContextTranslationRecord,
 } from '../../shared/maestro-lib/translation/types';
 import type { BrowserTab } from '../../shared/browserPage';
+import type { SketchTab } from '../../shared/sketch/types';
 import type { SymphonySessionMetadata } from '../../shared/symphony-types';
 import type { LogEntrySource } from '../../shared/maestro-lib/store/transcript';
 import type {
@@ -24,14 +26,23 @@ import type {
 	UsageStats,
 } from '../../shared/types';
 import type { AgentDelegationKind } from '../../shared/agentDelegation';
+import type { DelegationSummaryRecord } from '../../shared/delegationSummary';
 import type { MentionRouting } from '../../shared/crossAgentContext';
 import type { CodexTransport } from '../../shared/codexTransport';
+import type { DirectorNotesSynopsisSource } from '../../shared/directorNotesProvider';
 import type { CodexCyberAccessProgram } from '../../shared/codexCyberAccess';
 import type { HarnessControlMode } from '../../shared/maestro-lib/providers/native-control';
 import type { LiftedToPointer } from '../../shared/maestro-lib/agents/lift-pointer';
 import type { HostCopyLeft } from '../../shared/maestro-lib/agents/lift-return-record';
 import type { DesignPickKind } from '../../shared/designPickCommands';
-import type { QueuedTurnSettingsWire as QueuedTurnSettings } from '../../shared/maestro-lib/client/types';
+import type { QueuedTurnSettingsWire } from '../../shared/maestro-lib/client/types';
+import type { AutoRouteStamp, AutoTurnStamp } from '../../shared/autoTurn';
+import type { ConsultChain } from '../../shared/consultBudget';
+import type { AutoDriveSettings } from '../../shared/autoDrive';
+import type { BackgroundRequests } from '../../shared/local-models/background-requests';
+import type { RunOnSourceTarget, RunOnTarget } from '../../shared/local-models/run-on';
+import type { TierRouting, TierTargets } from '../../shared/modelTiers';
+import type { CommandLevels } from '../../shared/customCommandLevels';
 import type { AgentRecordState as SessionState } from '../../shared/maestro-lib/store/records';
 import type { EncoreFeatureDefaults } from '../../shared/encoreFeatureDefaults';
 import type { ComposerCommandMode } from '../utils/shellCommandInput';
@@ -42,7 +53,7 @@ export * from './contextMerge';
 
 // Re-export canonical types from shared modules
 export type { ProcessConfig, ProviderAgentOverrides, ProviderTabSession, SymphonySessionMetadata };
-export type { QueuedTurnSettings, SessionState, SessionWorktreeConfig };
+export type { SessionState, SessionWorktreeConfig };
 export type {
 	LeaderboardRankingInfo,
 	LeaderboardSubmitResponse,
@@ -65,10 +76,13 @@ export type {
 	AgentConfigOption,
 	DirectoryEntry,
 	HistoryEntryType,
+	PeerAccess,
+	PeerAgent,
 	ShellInfo,
 	UpdateStatus,
 	ToolType,
 	Group,
+	GroupAgentDefaults,
 	UsageStats,
 	BatchDocumentEntry,
 	PlaybookDocumentEntry,
@@ -102,26 +116,34 @@ export type UsageDashboardViewMode =
 	| 'groups'
 	| 'agent-overview'
 	| 'tokens'
+	| 'models'
 	| 'activity'
 	| 'autorun'
 	| 'provider-usage'
 	| 'cue'
 	| 'shortcuts';
+/**
+ * Every tab the Settings modal can open on.
+ *
+ * Kept in step with `SettingsTabId` in `SettingsModal.tsx`, which renders them.
+ * This list used to be a stale subset that could not name half the tabs that
+ * existed, so a caller asking to deep-link into Plugins, SSH, or Display simply
+ * would not compile - and the workaround was to open Settings with no tab and
+ * let the user go hunting.
+ */
 export type SettingsTab =
-	| 'environment'
+	| 'about'
 	| 'general'
-	// SettingsModal has always rendered a Display tab and accepted it as an
-	// `initialTab`; it was simply missing from this union, so nothing could
-	// deep-link there through openSettings().
 	| 'display'
 	| 'shortcuts'
 	| 'theme'
 	| 'notifications'
 	| 'aicommands'
-	// Same story as Display: rendered and accepted by SettingsModal, missing
-	// here, so Director's Notes could not deep-link to its own settings.
+	| 'ssh'
+	| 'environment'
 	| 'encore'
-	| 'prompts';
+	| 'prompts'
+	| 'models';
 // Note: ScratchPadMode was removed as part of the Scratchpad → Auto Run migration
 export type FocusArea = 'sidebar' | 'main' | 'right';
 
@@ -320,6 +342,8 @@ export interface LogEntry {
 	saveToHistory?: boolean;
 	// For user messages - tracks if message was sent via forced parallel execution
 	forceParallel?: boolean;
+	// For user messages - Auto Drive wrote this one, not the user (shared/autoDrive.ts)
+	autoDrive?: boolean;
 	// For user messages - tracks if message was steered into a turn that was
 	// already running, rather than starting a turn of its own (see chatSteering.ts)
 	steered?: boolean;
@@ -396,7 +420,18 @@ export interface LogEntry {
 	// response. Undefined means the agent's own default was in force, and the
 	// footer pill is omitted rather than guessed at.
 	turnModel?: string;
+	turnProvider?: ToolType;
+	/** A committed native import, rendered as a standalone transcript marker. */
+	contextTranslation?: ContextTranslationRecord;
 	turnEffort?: string;
+	// Where this turn ran when the agent's model source was a source, copied
+	// from `AITab.turnRunOn`. Shown in place of the model pill.
+	turnRunOn?: string;
+	// Set when this turn was sent on the Auto model, copied from
+	// `AITab.turnAuto`: what the router answered and what the turn did with it.
+	// The footer draws it as one pill (`Auto → medium · sonnet`) in the model
+	// pill's place.
+	turnAuto?: AutoTurnStamp;
 	// For session_not_found system entries - payload for the inline "Create new
 	// session from prior context" action. The button on the entry opens
 	// SessionRecoveryModal which re-spawns the agent in place on `tabId`,
@@ -482,11 +517,18 @@ export interface LogEntry {
 		newTab?: boolean;
 		/** The dispatch joined the target's execution queue. */
 		queued?: boolean;
+		/** The result comes back to this tab as a turn (`--notify-on-complete`). */
+		reportsBack?: boolean;
 		/** Ask only: `pending` until the answer lands, then how it ended. */
 		status?: 'pending' | 'done' | 'error' | 'canceled';
 		/** Ask only: why no answer came back. */
 		error?: string;
 	};
+	// Closes the hand-offs above it: which agents were involved, what each got
+	// done, and what still needs the user. Written once by
+	// services/delegationSummary.ts when the last result is in. See
+	// components/DelegationSummaryCard.tsx.
+	delegationSummary?: DelegationSummaryRecord;
 	// Marks where Maestro compacted this conversation on its own because the
 	// turn above it no longer fit the model's context window. The failed prompt
 	// is resent once the compaction lands, so this pill is all the user sees of
@@ -498,13 +540,68 @@ export interface LogEntry {
 		/** Why the compaction did not land. */
 		error?: string;
 	};
+	// Marks where a model refused the message above and Maestro asked the Refusal
+	// model instead. The refused exchange is gone, so this pill is the record of
+	// it. Written by services/refusalSideStep.ts, driven by retryStore. See
+	// components/RefusalSideStepCard.tsx.
+	refusalSideStep?: {
+		/** The model that refused, when it is known. */
+		fromModel?: string;
+		/** What the message was asked again on, in words. */
+		toModel: string;
+		/** The provider's refusal category and explanation, when it sent them. */
+		category?: string;
+		explanation?: string;
+		/**
+		 * Set when only part of the conversation went with the message
+		 * (`shared/relevantContext.ts`), in a session of its own. Counts of messages.
+		 */
+		excerpt?: { included: number; omitted: number; redacted: boolean };
+	};
+	// A step the model above declined in prose, inside a turn that ended normally,
+	// with an offer to ask the Refusal model for that step alone. Nothing is sent
+	// until the user has seen what goes. Written by services/declinedStep.ts. See
+	// components/DeclinedStepCard.tsx.
+	declinedStep?: {
+		/** The step, as a short instruction. */
+		step: string;
+		/** The reply's own words that declined it. */
+		quote: string;
+		status: 'offered' | 'sent' | 'dismissed';
+		/** The model that declined, and once sent, the one asked instead. In words. */
+		fromModel?: string;
+		toModel?: string;
+		/** The declining turn was read-only, so the follow-up is too. */
+		readOnly?: boolean;
+	};
 }
 
 // Queued item for the session-level execution queue
 // Supports both messages and slash commands, processed sequentially
 export type QueuedItemType = 'message' | 'command';
 
-// QueuedTurnSettings is re-exported from shared/maestro-lib/client/types above
+/**
+ * The settings a queued item was queued WITH: the wire's model and effort
+ * (shared/maestro-lib/client/types), plus what this window also codifies at send.
+ */
+export interface QueuedTurnSettings extends QueuedTurnSettingsWire {
+	runOn?: RunOnTarget;
+	routing?: TierRouting;
+	provider?: ToolType;
+	/**
+	 * Model in force when the item was queued, or undefined for the default.
+	 * `auto` (`AUTO_MODEL`) is a value like any other: the item was queued on the
+	 * Auto model, and stays on it whatever the agent is set to when it drains.
+	 */
+	model?: string;
+	/**
+	 * What the model router answered for this item, when `model` is Auto. A
+	 * queued message is routed when it is queued and never again, so the answer
+	 * rides with it. Absent on an Auto item the router has not answered yet: the
+	 * dispatch asks then (`settleAutoTurn`).
+	 */
+	route?: AutoRouteStamp;
+}
 
 /**
  * What an edit to a queued message writes back.
@@ -560,6 +657,13 @@ export interface MentionHandoff {
 	/** The user's message, verbatim, relayed alongside the answer. */
 	message: string;
 	/**
+	 * The turn's own place in a consult chain, when another agent's
+	 * `maestro-cli dispatch` started it. The hand-off is then a delegation that
+	 * agent set off, so it spends from that chain when it goes out. Absent when
+	 * the user typed the message.
+	 */
+	sourceConsultChain?: ConsultChain;
+	/**
 	 * A hosted agent's turn runs on its host, so no local exit releases the hand-off: the host's
 	 * tab state does (`followHostedHandoffs()`). `sent` once the host took the turn (`queueItemId`
 	 * when it waits in the host's queue; `afterEntryId` the tab's last entry then), `running` once
@@ -589,6 +693,16 @@ export interface MentionHandoff {
 		/** How many images the message carried (absent: none): an image-only message is matched by it. */
 		imageCount?: number;
 	};
+}
+
+/** A queued message waiting on a context translation review (`QueuedItem.translationHold`). */
+export interface QueuedTranslationHold {
+	/** The provider the message runs on, which the tab's context must be translated to. */
+	provider: ToolType;
+	/** The refusal `prepareTabForSend` gave, shown on the card and printed by the CLI. */
+	reason: string;
+	/** Nothing converts the context: the user picks a fallback (`continueWithoutTranslation()`). */
+	unsupported?: true;
 }
 
 export interface QueuedItem {
@@ -623,15 +737,28 @@ export interface QueuedItem {
 	tabName?: string;
 	// Read-only mode tracking (for parallel execution bypass)
 	readOnlyMode?: boolean; // True if queued from a read-only tab
+	/** A Sketch Book restricted turn: runs read-only with the provider's sketch recipe (restricted-posture.ts). */
+	sketchRestricted?: boolean;
 	// A sender's own chips for this one message (Federation `TurnOverrides`): when set, they
 	// replace the tab's read-only and save to History settings. See `withQueuedTurnOverrides`.
 	turnReadOnly?: boolean;
 	turnSaveToHistory?: boolean;
+	// The message arrived over the Federation client protocol: the turn is a hosted agent's and
+	// runs with `MAESTRO_HOSTED_TURN`, so its `ask` and `dispatch` stay on this host.
+	hostedTurn?: boolean;
 	// Force parallel: dispatches immediately when this tab finishes, skipping cross-tab wait
 	forceParallel?: boolean;
 	// Held/paused: kept in the queue (preserving order) but skipped by every
 	// dispatch path until the user resumes it. See utils/executionQueue.ts.
 	paused?: boolean;
+	/**
+	 * Why this item is held: its tab's context must be translated to `provider` and that
+	 * translation needs the user's review first (`prepareTabForSend`). The card draws a Review
+	 * Translation button and `maestro-cli queue list` reports it, so the hold never depends on a
+	 * toast. Set and cleared only by `applyQueuedItemDispatchFailure`; a committed translation for
+	 * the tab releases it (`releaseTranslationHolds`).
+	 */
+	translationHold?: QueuedTranslationHold;
 	/**
 	 * Waits in a hosted agent's HOST queue (`projectHostedSession()`): drawn as a queued card here,
 	 * never run here. Remove and Hold / Resume act on the host.
@@ -723,6 +850,26 @@ export interface QueuedItem {
 	// with - the configuration it was queued with, not whatever is selected by
 	// the time the queue drains. Undefined only on items queued by older builds.
 	turnSettings?: QueuedTurnSettings;
+	// This item is a refused message being asked again on the Model Map's Refusal
+	// model (services/refusalSideStep.ts). `turnSettings` then names that model and
+	// stays as it is through any retry, and a second refusal is shown, not
+	// side-stepped again.
+	refusalReask?: boolean;
+	// Run this turn in a provider session of its own, and leave the tab's session
+	// as it is: the turn carries what it needs in `agentContext`, for a model that
+	// cannot hold (or should not be sent) the whole conversation. The answer is
+	// handed to the tab's own model with its next message (services/detachedTurn.ts).
+	detachedSession?: boolean;
+	// The place in a consult chain the turn this item starts takes, set when
+	// another agent's `maestro-cli dispatch` put the item here. It rides the item
+	// to the spawn, however long the item waits and whichever tab it drains in,
+	// so the delegated turn's own consults spend the chain it descends from
+	// (shared/consultBudget.ts). Absent on everything the user queued.
+	consultChain?: ConsultChain;
+	// Auto Drive wrote this message when the tab's last turn ended
+	// (services/autoDrive.ts). Its transcript entry and its card say so. Editing
+	// the message, or merging one of the user's into it, makes it the user's own.
+	autoDrive?: boolean;
 }
 
 export interface WorkLogItem {
@@ -927,6 +1074,8 @@ export interface StagedDesignPick {
 // AI Tab for multi-tab support within a Maestro session
 // Each tab represents a separate AI agent conversation (Claude Code, OpenCode, etc.)
 export interface AITab {
+	/** Transient native translation progress, shown in the existing busy pill. */
+	translatingFrom?: ToolType;
 	relayConversation?: import('../../shared/relayConversation').RelayConversationState;
 	/** Durable conversation provenance, independent of whether a turn is running. */
 	origin?: 'user' | 'auto' | 'relay';
@@ -1016,6 +1165,37 @@ export interface AITab {
 		sourceTabId: string;
 	};
 	/**
+	 * When set, this tab holds the persistent chat about one document: the
+	 * conversation behind the File Preview's chat bubble.
+	 *
+	 * It is the continuity key, the same way `consultOrigin` is. There is at most
+	 * one chat per (agent, path), so reopening a document - after a tab switch,
+	 * after a restart - finds this tab and shows its history rather than starting
+	 * over. The binding lives on the tab so it is persisted, migrated and
+	 * discarded with the conversation it describes, instead of being a side table
+	 * of ids pointing at tabs that may no longer exist.
+	 *
+	 * A document chat is created `hidden` and stays that way until the user pops
+	 * it out (`revealAiTab`), so chatting about a file does not put a chip in the
+	 * strip nobody asked for. Resetting the chat archives this binding: the fresh
+	 * chat gets a new tab, and the old transcript remains in document history.
+	 */
+	documentOrigin?: {
+		/** Absolute path of the document, as the owning agent sees it. */
+		path: string;
+		/** Retained in document history; excluded from active text and voice routing. */
+		archived?: boolean;
+	};
+	/**
+	 * When set, this tab is the "Sketch: <name>" tab a Sketch Book's `@bot`
+	 * turns run in (spec section 5). It is the continuity key, like
+	 * `documentOrigin`: one tab per sketch, found again after a restart, on the
+	 * sketch's own provider session (Q3), never the tab that created the sketch.
+	 */
+	sketchOrigin?: {
+		sketchId: string;
+	};
+	/**
 	 * When true, the tab exists as a data container but is NOT surfaced in the tab
 	 * strip or reachable by tab-cycling shortcuts. Set on consult tabs created by an
 	 * inbound `@mention`: the consulted agent's workspace belongs to the user, and a
@@ -1078,11 +1258,22 @@ export interface AITab {
 	/**
 	 * Parked per-provider state for every provider this tab is NOT currently
 	 * using. The live provider's values stay in `agentSessionId` / `nativeSessionBinding` /
-	 * `usageStats` / `customModel` / `customEffort`, so this map never holds
-	 * an entry for `session.toolType`. Changing the agent's provider swaps the
+	 * `usageStats` / `customModel` / `customEffort` / `runOn`, so this map never holds
+	 * an entry for `resolveTabProvider(tab, session)`. Changing the provider swaps the
 	 * live values with this map's entry rather than clearing them.
 	 */
 	providerSessions?: Partial<Record<ToolType, ProviderTabSession>>;
+	/** Absent inherits the agent's provider; a named provider explicitly pins this tab. */
+	tabProvider?: ToolType;
+	/** Per-provider model source choice; absent inherits the matching harness default. */
+	runOn?: RunOnTarget;
+	/** Latest native owner awaiting lazy translation, even if the destination has an older slot. */
+	pendingTranslation?: ToolType;
+	/**
+	 * The provider the user chose to continue this tab on without a conversion, because nothing
+	 * converts its context (`continueWithoutTranslation()`). A provider switch clears it.
+	 */
+	translationDeclinedFor?: ToolType;
 	/**
 	 * The provider that owns the turn most recently sent from this tab, captured
 	 * at send time. Settings are codified when the user hits send, so a provider
@@ -1094,6 +1285,17 @@ export interface AITab {
 	 * written into another's slot. Undefined on a tab that has never sent.
 	 */
 	turnProvider?: ToolType;
+	turnSessionId?: string;
+	/**
+	 * The latest turn runs, or ran, in a provider session of its own
+	 * (`QueuedItem.detachedSession`), named once the provider reports it. Its id,
+	 * usage and context reading are that session's and never become the tab's.
+	 */
+	turnDetached?: { agentSessionId?: string };
+	/** Actual running Codex transport from main, including per-turn exec fallbacks. */
+	turnCodexTransport?: CodexTransport;
+	turnRunOnTarget?: RunOnTarget;
+	turnRouting?: import('../../shared/modelTiers').TierRouting;
 	/**
 	 * The model and effort the most recent turn from this tab was sent with,
 	 * captured at send time next to `turnProvider` and for the same reason:
@@ -1105,6 +1307,30 @@ export interface AITab {
 	 */
 	turnModel?: string;
 	turnEffort?: string;
+	/**
+	 * Where the most recent turn ran when the agent's model source was a source
+	 * (`qwen3:latest · Ollama`), captured with the fields above. A label only:
+	 * the launch reads the target itself from the agent record. Undefined for a
+	 * turn on the provider's own model.
+	 */
+	turnRunOn?: string;
+	/**
+	 * The source behind `turnRunOn`, frozen with it: the agent's model source as
+	 * it stood at send, or the place Auto chose. It is what the turn's stats row
+	 * names (`query_events.run_on_endpoint` / `run_on_model`), so a target edited
+	 * while the turn is in flight does not refile it. Undefined for a turn on the
+	 * provider's own model.
+	 */
+	turnRunOnSource?: RunOnSourceTarget;
+	/**
+	 * Set when the most recent turn was sent on the Auto model: what the router
+	 * answered and what the turn did with it (`shared/autoTurn.ts`). `pending`
+	 * from the moment the turn takes the tab until the router answers, which is
+	 * when `turnModel`, `turnEffort` and `turnRunOn` above become final. Its
+	 * `runOn` is the place the launch uses, and what the NEXT turn's rule 1 reads
+	 * as where this session ran. Undefined for a turn on a named model.
+	 */
+	turnAuto?: AutoTurnStamp;
 	/** Codex Cyber Access Program the most recent turn was sent with; see `turnModel`. */
 	turnCyberAccessProgram?: CodexCyberAccessProgram;
 }
@@ -1117,8 +1343,17 @@ export interface AITab {
  */
 export type ThinkingItemAgent = Pick<
 	Session,
-	'id' | 'name' | 'state' | 'agentSessionId' | 'thinkingStartTime' | 'currentCycleTokens'
->;
+	| 'id'
+	| 'name'
+	| 'state'
+	| 'agentSessionId'
+	| 'thinkingStartTime'
+	| 'currentCycleTokens'
+	// The pill names and stops a tab's turn on the tab's own provider (projectTabProvider).
+	| 'toolType'
+	| 'providerOverrides'
+> &
+	Partial<Pick<Session, 'customModel' | 'customEffort'>>;
 
 export interface ThinkingItem<S extends ThinkingItemAgent = ThinkingItemAgent> {
 	session: S;
@@ -1252,7 +1487,10 @@ export interface TerminalTab {
  * `Session.tabGroups`; the group's own layout still references the underlying
  * tabs by leaf. See PanelLayoutNode below.
  */
-export type UnifiedTabRef = { type: 'ai' | 'file' | 'terminal' | 'browser' | 'group'; id: string };
+export type UnifiedTabRef = {
+	type: 'ai' | 'file' | 'terminal' | 'browser' | 'sketch' | 'group';
+	id: string;
+};
 
 /**
  * Unified tab entry for rendering in TabBar.
@@ -1264,6 +1502,7 @@ export type UnifiedTab =
 	| { type: 'file'; id: string; data: FilePreviewTab }
 	| { type: 'terminal'; id: string; data: TerminalTab }
 	| { type: 'browser'; id: string; data: BrowserTab }
+	| { type: 'sketch'; id: string; data: SketchTab }
 	| { type: 'group'; id: string; data: TabGroup };
 
 /**
@@ -1369,7 +1608,8 @@ export type ClosedTabEntry =
 	| ({ type: 'ai'; tab: AITab } & ClosedTabEntryBase)
 	| ({ type: 'file'; tab: FilePreviewTab } & ClosedTabEntryBase)
 	| ({ type: 'terminal'; tab: TerminalTab } & ClosedTabEntryBase)
-	| ({ type: 'browser'; tab: BrowserTab } & ClosedTabEntryBase);
+	| ({ type: 'browser'; tab: BrowserTab } & ClosedTabEntryBase)
+	| ({ type: 'sketch'; tab: SketchTab } & ClosedTabEntryBase);
 
 /**
  * A snoozed AI tab, held out of the tab bar until `wakeAt`.
@@ -1468,6 +1708,7 @@ export type SnoozedTabEntry =
 	| ({ type: 'file'; tab: FilePreviewTab } & SnoozedTabEntryBase)
 	| ({ type: 'terminal'; tab: TerminalTab } & SnoozedTabEntryBase)
 	| ({ type: 'browser'; tab: BrowserTab } & SnoozedTabEntryBase)
+	| ({ type: 'sketch'; tab: SketchTab } & SnoozedTabEntryBase)
 	| (SnoozedGroupPayload & SnoozedTabEntryBase);
 
 /**
@@ -1479,7 +1720,8 @@ export type SnoozedGroupMember =
 	| { type: 'ai'; tab: AITab }
 	| { type: 'file'; tab: FilePreviewTab }
 	| { type: 'terminal'; tab: TerminalTab }
-	| { type: 'browser'; tab: BrowserTab };
+	| { type: 'browser'; tab: BrowserTab }
+	| { type: 'sketch'; tab: SketchTab };
 
 /**
  * A parked tiled group.
@@ -1508,6 +1750,8 @@ export type SnoozedGroupEntry = SnoozedGroupPayload & SnoozedTabEntryBase;
 
 /** A delivered chat steer awaiting its transcript verdict (see Session.pendingSteers). */
 export interface PendingSteer {
+	/** Captured running owner; legacy records fall back to the queued item/tab. */
+	provider?: ToolType;
 	/** The steer id the socket answered with; verdicts carry the same id. */
 	steerId: string;
 	/** `{sessionId}-ai-{tabId}`, the process the text was typed into. */
@@ -1520,16 +1764,20 @@ export interface PendingSteer {
 }
 
 export interface Session {
-	/** Named exclusions override the group and worktree grants. */
-	peerAgents?: PeerAgent[];
-	groupPeerAccess?: PeerAccess;
-	worktreePeerAccess?: PeerAccess;
 	providerMigration?: ProviderMigrationState;
 	providerTranslationQueuedOrigins?: Record<string, ToolType>;
 	providerTranslationHistoryMappings?: HistoryTranslationMapping[];
 	providerTranslationKnowledgeDirectory?: string;
 	providerTranslationTabInventory?: Array<
-		Pick<AITab, 'id' | 'agentSessionId' | 'nativeSessionBinding' | 'providerSessions'>
+		Pick<
+			AITab,
+			| 'id'
+			| 'agentSessionId'
+			| 'nativeSessionBinding'
+			| 'providerSessions'
+			| 'pendingTranslation'
+			| 'tabProvider'
+		>
 	>;
 	id: string;
 	/**
@@ -1554,6 +1802,26 @@ export interface Session {
 	// working directory. Prompt-level grants: rendered into the Maestro system
 	// prompt as {{ADDITIONAL_DIRECTORIES}}, not enforced by a sandbox.
 	additionalDirectories?: AdditionalDirectory[];
+	// Peer agents this agent may reach on its own, without an @mention. The three
+	// fields below are the stored SOURCES only. The roster the agent sees is
+	// resolved from them at prompt-build time (group and worktree membership are
+	// read live), so moving, renaming, or deleting an agent reshapes it with no
+	// further configuration.
+	//
+	// Explicit rows. A row replaces any derived grant for that peer, so a row with
+	// neither bit set is a deliberate exclusion.
+	peerAgents?: PeerAgent[];
+	// This agent's specialty, advertised in other agents' peer rosters.
+	peerDescription?: string;
+	// "Peers in my group": every other agent sharing this agent's groupId is a
+	// peer at this access. Absent means the checkbox is off.
+	groupPeerAccess?: PeerAccess;
+	// "Worktree family": the agent's worktree parent and sibling worktree children
+	// are peers at this access. Absent means the checkbox is off.
+	worktreePeerAccess?: PeerAccess;
+	// "All agents": every other agent in the fleet is a peer at this access,
+	// including agents created later. Absent means the checkbox is off.
+	allPeerAccess?: PeerAccess;
 	/**
 	 * The Additional Directory the Files panel is browsing, or undefined for the
 	 * working directory. View state only: the agent still runs in `cwd`. Honored
@@ -1661,6 +1929,8 @@ export interface Session {
 	// Active time tracking - cumulative milliseconds of active use
 	activeTimeMs: number;
 	// Agent slash commands available for this session (fetched per session based on cwd)
+	/** Discovery scope for agentCommands; an unscoped legacy list must be refreshed. */
+	agentCommandsScope?: string;
 	agentCommands?: { command: string; description: string; prompt?: string }[];
 	/** Whether the full agent CLI slash-command probe has completed for this session. */
 	agentCommandsProbed?: boolean;
@@ -1716,6 +1986,13 @@ export interface Session {
 	// Currently active browser tab ID (null if an AI, file, or terminal tab is active)
 	activeBrowserTabId: string | null;
 
+	// Sketch Book tabs (Encore `sketchBook`). Each points at a sketch in the main
+	// store; the drawing itself is never held here. Absent on agents that never
+	// opened one, so a switched-off feature leaves no trace on the record.
+	sketchTabs?: SketchTab[];
+	// Currently active sketch tab ID (null or absent when another tab type is active)
+	activeSketchTabId?: string | null;
+
 	// Terminal tab management - each tab has its own PTY session with xterm.js rendering
 	terminalTabs: TerminalTab[];
 	// Currently active terminal tab ID (null if an AI or file tab is active)
@@ -1768,6 +2045,10 @@ export interface Session {
 	// Not visible in UI, but sent to the agent with each message
 	nudgeMessage?: string;
 
+	// Auto Drive - what a model answers on the user's behalf when a turn ends, and
+	// which model does it. Absent means off. See shared/autoDrive.ts
+	autoDrive?: AutoDriveSettings;
+
 	// New session message - prefixed to the first message when creating a new session/tab
 	// Not visible in UI, but sent to the agent with the initial message only
 	newSessionMessage?: string;
@@ -1819,6 +2100,35 @@ export interface Session {
 	customEnvVars?: Record<string, string>; // Custom environment variables (overrides agent-level)
 	// Env vars switched off in the editor: parked, never spawned with. See shared/types.ts.
 	customEnvVarsDisabled?: Record<string, string>;
+	// Local Models gateway: an HTTP proxy this agent's provider traffic goes
+	// through. Applied at launch as the provider's base-URL variable unless the
+	// agent's own env vars already set it. See shared/local-models/gateway.ts.
+	gatewayUrl?: string;
+	// How the Maestro token proxy carries this agent's requests when gatewayUrl
+	// points at it. Absent means passthrough. See shared/local-models/token-proxy.ts.
+	tokenProxyMode?: 'passthrough' | 'compress' | 'compress-early';
+	// Retrieval: true gives this agent's model the retrieve_compressed_original
+	// tool for the lines a compressed tool result left out. Absent means off. Has
+	// effect only in compress or compress-early, and is cleared with the mode. See
+	// OFF_TOKEN_PROXY_FIELDS in shared/local-models/token-proxy.ts.
+	tokenProxyRetrieval?: boolean;
+	// Model source: where this agent's model runs. Absent (or provider) is the
+	// provider's own model; a source target points the same harness at a model on
+	// a Local Models source at launch. See shared/local-models/run-on.ts.
+	runOn?: RunOnTarget;
+	// Tier targets: where a turn that asks for a model tier launches for this
+	// agent (a provider model or a model source). An absent tier follows the
+	// harness default, then the built-in table. See resolveTierTarget in
+	// shared/modelTiers.ts.
+	tierTargets?: TierTargets;
+	// Background requests: where the Maestro token proxy sends this agent's side
+	// requests (its CLI's small-model requests) when gatewayUrl points at the
+	// proxy. Absent means the provider. See shared/local-models/background-requests.ts.
+	backgroundRequests?: BackgroundRequests;
+	// System One opt-out: true switches `maestro-cli s1` off for this agent while
+	// it stays on for the others. Absent means the agent follows "Let agents use
+	// System One". See isSystemOneOptedOut in shared/local-models/system-one-agent.ts.
+	systemOneOptOut?: boolean;
 	// Secret NAMES from bundle import, resolved by the CLI and Cue at launch. Carried, never read here. See shared/types.ts.
 	requiredSecrets?: string[];
 	customModel?: string; // Custom model ID (overrides agent-level)
@@ -1938,7 +2248,7 @@ export interface Session {
 // DirectoryEntry and ShellInfo re-exported from shared/types above
 
 // Custom AI command definition for user-configurable slash commands
-export interface CustomAICommand {
+export interface CustomAICommand extends CommandLevels {
 	id: string;
 	command: string; // The slash command (e.g., '/commit')
 	description: string; // Short description shown in autocomplete
@@ -2026,6 +2336,15 @@ export interface EncoreFeatureFlags
 
 // Director's Notes settings for synopsis generation
 export interface DirectorNotesSettings {
+	/**
+	 * Who writes the synopsis. `agent` (the default; undefined counts as agent):
+	 * a provider agent, picked by `autoSelectProvider` / `provider`, that reads
+	 * the history files with its own tools. `local`: the model assigned to the
+	 * `directors-notes` Local Models task (a catalog model, Maestro's model
+	 * server, Ollama, LM Studio or another OpenAI-compatible server), handed the
+	 * history inline.
+	 */
+	source?: DirectorNotesSynopsisSource;
 	/**
 	 * Agent type to use for synopsis generation when `autoSelectProvider` is off.
 	 * Kept even while auto is on so toggling auto off restores the conductor's

@@ -14,6 +14,8 @@ import { openWaitingAgentModal } from '../services/agentModals';
 import { openLastAutoRunProgramme } from '../services/autoRunProgramme';
 import type { CueModalData, ModalId } from '../stores/modalStore';
 import { useModalStore } from '../stores/modalStore';
+import { canUseSketchBook } from './sketchBookAvailability';
+import { selectSessionById, useSessionStore } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useUIStore } from '../stores/uiStore';
 import { useFeedbackDraftStore } from '../stores/feedbackDraftStore';
@@ -21,7 +23,16 @@ import { useThroughputGaugeStore } from '../stores/throughputGaugeStore';
 import { useCrewStore, type CrewModalTab } from '../stores/crewStore';
 import { useOmpWorkbenchStore } from '../stores/ompWorkbenchStore';
 import { notifyToast, useNotificationStore } from '../stores/notificationStore';
-import { resolveUiSurface, resolveUiSurfaceTab, uiSurfaceRefusal } from '../../shared/uiSurfaces';
+import { openAgentSettings } from '../services/agentNavigation';
+import {
+	resolveUiSurface,
+	resolveUiSurfaceTab,
+	resolveUiSurfaceTarget,
+	uiSurfaceRefusal,
+	type OpenUiSurfaceRequest,
+} from '../../shared/uiSurfaces';
+import type { AgentSettingsTabId, GroupSettingsTabId } from '../../shared/agentSettingsTabs';
+import { isLogSourceId } from '../../shared/logSources';
 import { isWebDesktop } from './runtimeContext';
 import { openLayerIds } from '../services/layerPresence';
 import {
@@ -38,7 +49,9 @@ export interface OpenUiSurfaceResult {
 }
 
 /**
- * Open `surfaceId`, optionally deep-linking to `tabId`.
+ * Open the surface a request names, optionally deep-linking to its `tab` and,
+ * inside it, `subTab`, on the agent group `group` for a surface that takes
+ * one, or for the agent `agent` when the surface is one agent's.
  *
  * Refuses when the surface (or the requested tab) is behind an Encore Feature
  * the user has turned off. The refusal goes back to the caller only - no toast:
@@ -47,18 +60,19 @@ export interface OpenUiSurfaceResult {
  * a setting the user never touched. (`maestro-cli open` gets the same refusal
  * from the main process, which checks before the renderer is asked.)
  */
-export function openUiSurface(
-	surfaceId: string,
-	tabId?: string,
-	params?: Record<string, string>
-): OpenUiSurfaceResult {
-	const surface = resolveUiSurface(surfaceId);
-	if (!surface) return { ok: false, error: `Unknown surface "${surfaceId}"` };
+export function openUiSurface(request: OpenUiSurfaceRequest): OpenUiSurfaceResult {
+	const surface = resolveUiSurface(request.surface);
+	if (!surface) return { ok: false, error: `Unknown surface "${request.surface}"` };
 
-	const tab = tabId ? resolveUiSurfaceTab(surface, tabId) : null;
-	if (tabId && !tab) return { ok: false, error: `Unknown tab "${tabId}" for ${surface.label}` };
+	const target = resolveUiSurfaceTarget(surface, request);
+	if ('error' in target) return { ok: false, error: target.error };
+	const { tab, subTab } = target;
 
-	const refusal = uiSurfaceRefusal(surface, tab, useSettingsStore.getState().encoreFeatures);
+	const refusal = uiSurfaceRefusal(
+		surface,
+		subTab ?? tab,
+		useSettingsStore.getState().encoreFeatures
+	);
 	if (refusal) return { ok: false, error: refusal };
 
 	const { openModal } = useModalStore.getState();
@@ -89,11 +103,14 @@ export function openUiSurface(
 			return { ok: true };
 		}
 		case 'settings':
-			openModal('settings', { tab: tab ? (tab.id as SettingsTab) : undefined });
+			openModal('settings', {
+				tab: tab ? (tab.id as SettingsTab) : undefined,
+				subTab: subTab?.id,
+			});
 			return { ok: true };
 		case 'crew': {
 			const crewStore = useCrewStore.getState();
-			const rawPersona = params?.persona;
+			const rawPersona = request.params?.persona;
 			const persona =
 				typeof rawPersona === 'string' && rawPersona.trim().length > 0
 					? rawPersona.trim().toLowerCase()
@@ -156,6 +173,11 @@ export function openUiSurface(
 			// never moves focus, so the user keeps typing where they were.
 			useThroughputGaugeStore.getState().show();
 			return { ok: true };
+		case 'add-hosted-agent':
+			useModalStore
+				.getState()
+				.openModal('newInstance', { duplicatingSessionId: null, presetSource: 'host' });
+			return { ok: true };
 		case 'omp-background-jobs':
 			useOmpWorkbenchStore.getState().setBgJobsOpen(true);
 			return { ok: true };
@@ -183,6 +205,10 @@ export function openUiSurface(
 		case 'quick-actions':
 			openModal('quickAction', { initialMode: 'main' });
 			return { ok: true };
+		case 'agent-switcher':
+			// Cmd+O: the palette's modal, opened on its agent list.
+			openModal('quickAction', { initialMode: 'agents' });
+			return { ok: true };
 		case 'feedback': {
 			// Same as the Feedback button: a parked draft is restored, not replaced
 			// by a fresh modal that would throw the conversation away.
@@ -191,6 +217,47 @@ export function openUiSurface(
 			else useModalStore.getState().openModal('feedback');
 			return { ok: true };
 		}
+		case 'group-settings':
+			// The registry refuses this surface without a group, so one is here.
+			if (!target.group) return { ok: false, error: `${surface.label} opens on one group.` };
+			openModal('groupSettings', {
+				groupId: target.group,
+				...(tab ? { tab: tab.id as GroupSettingsTabId } : {}),
+			});
+			return { ok: true };
+		case 'agent-settings': {
+			// The registry refuses this surface without an agent, so one is here.
+			const session = target.agent
+				? selectSessionById(target.agent)(useSessionStore.getState())
+				: undefined;
+			if (!session) return { ok: false, error: `Agent not found: ${target.agent ?? ''}` };
+			// The same opener the Delegation Graph uses to land on the Peers tab.
+			openAgentSettings(session, tab ? { tab: tab.id as AgentSettingsTabId } : {});
+			return { ok: true };
+		}
+		case 'logs':
+			openModal('logViewer', tab && isLogSourceId(tab.id) ? { source: tab.id } : {});
+			return { ok: true };
+		case 'delegation-graph':
+			// A group that is gone by now is not refused here: the graph falls
+			// back to every agent, the same as a scope whose group is deleted
+			// while it is open.
+			openModal(
+				'delegationGraph',
+				target.group ? { scope: { kind: 'group', groupId: target.group } } : undefined
+			);
+			return { ok: true };
+		case 'sketch-books':
+			// The Encore check above passes in the browser build too, but the
+			// `sketch:*` channels are desktop only, so the list would mount empty.
+			if (!canUseSketchBook(useSettingsStore.getState().encoreFeatures)) {
+				return { ok: false, error: 'Sketch Books are available in the desktop app only.' };
+			}
+			// `--agent` lists that agent's sketches, as the tab bar search menu does.
+			useModalStore
+				.getState()
+				.openModal('sketchBooks', target.agent ? { agentId: target.agent } : undefined);
+			return { ok: true };
 		default:
 			// Surfaces with no data payload open generically - one line here beats
 			// a switch arm per modal that would drift as the registry grows.
@@ -231,20 +298,18 @@ function setSurfaceClosed(modal: string): void {
  * when it mounts, so a new layer is the evidence.
  */
 export async function openUiSurfaceAndConfirm(
-	surfaceId: string,
-	tabId?: string,
-	params?: Record<string, string>
+	request: OpenUiSurfaceRequest
 ): Promise<OpenUiSurfaceResult> {
-	const surface = resolveUiSurface(surfaceId);
+	const surface = resolveUiSurface(request.surface);
 	const before = openLayerIds() ?? [];
 	const wasMarkedOpen = !!surface && isSurfaceMarkedOpen(surface.modal);
 
-	if (surface?.id === 'usage-dashboard' && tabId) {
-		const tab = resolveUiSurfaceTab(surface, tabId);
+	if (surface?.id === 'usage-dashboard' && request.tab) {
+		const tab = resolveUiSurfaceTab(surface, request.tab);
 		if (tab) await loadUsageDashboardTabData(tab.id as UsageDashboardViewMode);
 	}
 
-	const result = openUiSurface(surfaceId, tabId, params);
+	const result = openUiSurface(request);
 	if (!surface || !result.ok || (wasMarkedOpen && before.length > 0)) return result;
 
 	const deadline = Date.now() + SURFACE_MOUNT_TIMEOUT_MS;

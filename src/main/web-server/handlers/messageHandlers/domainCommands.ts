@@ -11,10 +11,12 @@ import { parseAccountCommandRequest } from '../../../../shared/agentAccountComma
 import { parseSteeringCommandRequest } from '../../../../shared/autoRunSteeringCommands';
 import { parseProgrammeCommandRequest } from '../../../../shared/autoRunProgrammeCommands';
 import { parseAchievementCardCommandRequest } from '../../../../shared/achievementCardCommands';
+import { parseAutoDriveFilterCommandRequest } from '../../../../shared/autoDriveFilterCommand';
 import { parseClosedTabCommandRequest } from '../../../../shared/closedTabCommands';
 import { parseDiffReviewCommandRequest } from '../../../../shared/diffReviewCommands';
 import { parseDraftCommandRequest } from '../../../../shared/draftCommands';
 import { parseChatShellCommandRequest } from '../../../../shared/chatShellCommands';
+import { parseDeclinedStepCommandRequest } from '../../../../shared/declinedStepCommands';
 import { parseMessagePinCommandRequest } from '../../../../shared/messagePinCommands';
 import {
 	MESSAGE_DELETE_COMMAND,
@@ -30,6 +32,12 @@ import {
 import { parseSnoozeCommandRequest } from '../../../../shared/snoozeCommands';
 import { parseThroughputGaugeCommandRequest } from '../../../../shared/throughputGaugeCommands';
 import { parseWindowCommandRequest } from '../../../../shared/windowCommands';
+import {
+	NAVIGATE_COMMAND,
+	NAVIGATE_CLI_ONLY_ACTIONS,
+	NAVIGATE_COMMAND_RESULT,
+	parseNavigateRequest,
+} from '../../../../shared/interfaceNavigation';
 import { createDomainCommandHandler, type MessageHandlerFn } from './shared';
 
 export const DOMAIN_COMMAND_HANDLERS: Record<string, MessageHandlerFn> = {
@@ -77,6 +85,28 @@ export const DOMAIN_COMMAND_HANDLERS: Record<string, MessageHandlerFn> = {
 		getSessionId: (request) => request.sessionId,
 		logLine: (request) =>
 			`[Web] Received message_pin_command: action=${request.action}, session=${request.sessionId}, tab=${request.tabId}`,
+	}),
+
+	auto_drive_filter_command: createDomainCommandHandler({
+		resultType: 'auto_drive_filter_command_result',
+		parse: parseAutoDriveFilterCommandRequest,
+		callbackKey: 'autoDriveFilterCommand',
+		notConfiguredError: 'Auto Drive filters are not configured',
+		errorLabel: 'Auto Drive filter',
+		getSessionId: (request) => request.sessionId,
+		logLine: (request) =>
+			`[Web] Received auto_drive_filter_command: action=${request.action}, session=${request.sessionId}`,
+	}),
+
+	declined_step_command: createDomainCommandHandler({
+		resultType: 'declined_step_command_result',
+		parse: parseDeclinedStepCommandRequest,
+		callbackKey: 'declinedStepCommand',
+		notConfiguredError: 'Declined steps are not configured',
+		errorLabel: 'Declined step',
+		getSessionId: (request) => request.sessionId,
+		logLine: (request) =>
+			`[Web] Received declined_step_command: action=${request.action}, session=${request.sessionId}, tab=${request.tabId}`,
 	}),
 
 	[MESSAGE_DELETE_COMMAND]: createDomainCommandHandler({
@@ -189,6 +219,16 @@ export const DOMAIN_COMMAND_HANDLERS: Record<string, MessageHandlerFn> = {
 		errorLabel: 'Window',
 		logLine: (request) =>
 			`[Web] Received window_command: action=${request.action}, target=${request.targetId ?? '-'}, to=${request.to ?? '-'}`,
+	}),
+
+	[NAVIGATE_COMMAND]: createDomainCommandHandler({
+		resultType: NAVIGATE_COMMAND_RESULT,
+		parse: parseNavigateRequest,
+		cliOnlyActions: NAVIGATE_CLI_ONLY_ACTIONS,
+		callbackKey: 'navigateCommand',
+		notConfiguredError: 'Navigation is not configured',
+		errorLabel: 'Navigate',
+		logLine: (request) => `[Web] Received ${NAVIGATE_COMMAND}: action=${request.action}`,
 	}),
 
 	throughput_gauge_command: createDomainCommandHandler({

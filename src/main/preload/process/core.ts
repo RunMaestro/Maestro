@@ -5,6 +5,8 @@ import { subscribeIpc } from '../ipc-helpers';
 import type { CallUsage, UsageStats } from '../../../shared/types';
 import type { ParsedQuestion } from '../../permission-relay/types';
 import type { SteeringResultFrame, SteeringUnavailableReason } from '../../../shared/chatSteering';
+import type { CodexTransport } from '../../../shared/codexTransport';
+import type { ModelRefusal } from '../../../shared/modelRefusal';
 import type {
 	HarnessInteractionRequest,
 	HarnessInteractionResolveResult,
@@ -68,6 +70,8 @@ export interface ActiveProcess {
 	cwd: string;
 	isTerminal: boolean;
 	isBatchMode: boolean;
+	/** Actual transport of this running Codex turn, including exec fallbacks. */
+	codexTransport?: CodexTransport;
 	startTime: number;
 	command?: string;
 	args?: string[];
@@ -474,20 +478,48 @@ export function createProcessCoreApi() {
 		): (() => void) => subscribeIpc('process:slash-commands', callback),
 
 		/**
+		 * Subscribe to the model the provider reported a turn runs on
+		 */
+		onServedModel: (callback: (sessionId: string, model: string) => void): (() => void) => {
+			const handler = (_: unknown, sessionId: string, model: string) => callback(sessionId, model);
+			ipcRenderer.on('process:served-model', handler);
+			return () => ipcRenderer.removeListener('process:served-model', handler);
+		},
+
+		/**
+		 * Subscribe to turns that ended with the model refusing them. Arrives before
+		 * the turn's agent error (when it has one) and its exit.
+		 */
+		onModelRefusal: (callback: (sessionId: string, refusal: ModelRefusal) => void): (() => void) =>
+			subscribeIpc('process:model-refusal', callback),
+
+		/**
 		 * Subscribe to the transcript-observed outcome of a steer (absorbed, queued,
 		 * dropped). Arrives after `steer()` resolved `delivered`; see SteeringVerdict.
 		 */
 		onSteeringVerdict: (
 			callback: (sessionId: string, verdict: SteeringResultFrame) => void
 		): (() => void) => subscribeIpc('process:steering-verdict', callback),
+		/** Actual Codex transport, reported at spawn and after an exec fallback. */
+		onCodexTransport: (
+			callback: (sessionId: string, transport: CodexTransport) => void
+		): (() => void) => subscribeIpc('process:codex-transport', callback),
 
 		/**
 		 * Subscribe to thinking/streaming content chunks from AI agents
 		 * Emitted when agents produce partial text events (isPartial: true)
 		 * Renderer decides whether to display based on tab's showThinking setting
+		 * `answer`: the chunk is also answer text. `retryNotice`: the provider CLI
+		 * says it is reconnecting, which is not model output.
 		 */
-		onThinkingChunk: (callback: (sessionId: string, content: string) => void): (() => void) =>
-			subscribeIpc('process:thinking-chunk', callback),
+		onThinkingChunk: (
+			callback: (
+				sessionId: string,
+				content: string,
+				answer?: boolean,
+				retryNotice?: boolean
+			) => void
+		): (() => void) => subscribeIpc('process:thinking-chunk', callback),
 
 		/**
 		 * Subscribe to tool execution events

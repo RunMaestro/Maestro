@@ -14,10 +14,11 @@
  */
 
 import { normalizeWebhookPath } from '../../../shared/cue';
+import { extractGitHubScorableText } from '../../../shared/cue/outside-text';
 import { DEFAULT_MAX_NOTIFICATIONS } from '../cue-github-items';
 import { createCueGitHubPoller } from '../cue-github-poller';
 import { GITHUB_SIGNATURE_HEADER, handleGitHubWebhookDelivery } from '../cue-github-webhook';
-import { extractGitHubScorableText, guardGitHubEvent } from '../cue-susfactor';
+import { guardGitHubEvent } from '../cue-susfactor';
 import type { CueEvent } from '../cue-types';
 import {
 	buildCueWebhookUrl,
@@ -179,7 +180,7 @@ export function createCueGitHubPollerTriggerSource(
 				watchLabels: ctx.subscription.gh_labels,
 				retriggerOnComments: ctx.subscription.retrigger_on_comments === true,
 				maxNotifications: ctx.subscription.max_notifications,
-				susfactorEnabled: settings?.susfactor_enabled !== false,
+				susfactorEnabled: settings?.susfactor_enabled === true,
 				susfactorMaxChars: settings?.susfactor_max_chars,
 				onLog: (level, message) => ctx.onLog(level as Parameters<typeof ctx.onLog>[0], message),
 				onEvent: dispatch,

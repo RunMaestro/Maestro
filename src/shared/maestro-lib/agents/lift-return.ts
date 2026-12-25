@@ -485,6 +485,7 @@ export async function runReturnFromHost(
 					...(item.readOnly !== undefined ? { readOnly: item.readOnly } : {}),
 					...(item.readOnlyChoice ? { readOnlyChoice: item.readOnlyChoice } : {}),
 					...(item.saveToHistory !== undefined ? { saveToHistory: item.saveToHistory } : {}),
+					...(item.autoDrive ? { autoDrive: true as const } : {}),
 					...(item.originHost ? { originHost: item.originHost } : {}),
 					...(item.kind === 'command' ? { kind: item.kind } : {}),
 					...(item.images && item.images.length > 0 ? { images: item.images } : {}),

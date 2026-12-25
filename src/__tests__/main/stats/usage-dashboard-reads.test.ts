@@ -11,6 +11,7 @@ const mockDb = {
 	getAutoRunSessions: vi.fn(() => []),
 	getWizardRuns: vi.fn(() => []),
 	getResilienceEvents: vi.fn(() => []),
+	getAutoDriveEvents: vi.fn(() => []),
 	getShortcutUsageByDay: vi.fn(() => []),
 	getShortcutUsageTotal: vi.fn(() => 0),
 	getShortcutUsageByShortcut: vi.fn(() => []),
@@ -22,7 +23,7 @@ vi.mock('../../../main/stats/singleton', () => ({ getStatsDB: () => mockDb }));
 
 const mockGetCueRunTotals = vi.fn();
 const mockGetCueRunTotalsByDay = vi.fn();
-const mockGetCueRunIntervals = vi.fn((): unknown[] => []);
+const mockGetCueRunIntervals = vi.fn(async (): Promise<unknown[]> => []);
 vi.mock('../../../main/cue/cue-db', () => ({
 	getCueRunTotals: (...args: unknown[]) => mockGetCueRunTotals(...args),
 	getCueRunTotalsByDay: (...args: unknown[]) => mockGetCueRunTotalsByDay(...args),
@@ -271,23 +272,23 @@ describe('getPlanUsageReport for Antigravity', () => {
 });
 
 describe('getAgentActivityWeeks', () => {
-	it('puts turns and Cue runs on one timeline, so an agent busy in both counts once', () => {
+	it('puts turns and Cue runs on one timeline, so an agent busy in both counts once', async () => {
 		const HOUR = 60 * 60 * 1000;
 		const start = new Date(2026, 10, 12, 9, 0).getTime();
 		mockDb.getQueryBusyIntervals.mockReturnValueOnce([
 			{ agentKey: 'agent-1', startMs: start, endMs: start + 2 * HOUR },
 		]);
-		mockGetCueRunIntervals.mockReturnValueOnce([
+		mockGetCueRunIntervals.mockResolvedValueOnce([
 			{ agentKey: 'agent-1', startMs: start + HOUR, endMs: start + 3 * HOUR },
 			{ agentKey: 'agent-2', startMs: start + HOUR, endMs: start + 2 * HOUR },
 		]);
 
-		const weeks = getAgentActivityWeeks(8, NOW);
+		const weeks = await getAgentActivityWeeks(8, NOW);
 
 		// The window opens on the local Monday seven weeks before NOW's week.
 		const windowStart = new Date(2026, 8, 21).getTime();
 		expect(mockDb.getQueryBusyIntervals).toHaveBeenCalledWith(windowStart);
-		expect(mockGetCueRunIntervals).toHaveBeenCalledWith(windowStart);
+		expect(mockGetCueRunIntervals).toHaveBeenCalledWith(windowStart, NOW);
 		expect(weeks).toEqual([
 			{ week: '2026-W46', busyMs: 3 * HOUR, agentBusyMs: 4 * HOUR, peakConcurrentAgents: 2 },
 		]);

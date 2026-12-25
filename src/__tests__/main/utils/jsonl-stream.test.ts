@@ -14,7 +14,7 @@ import {
 	supportsZstdTranscripts,
 	transcriptFileStem,
 	uniqueTranscriptFiles,
-} from '../../../main/utils/jsonl-stream';
+} from '../../../shared/maestro-lib/storage/jsonl-stream';
 
 describe('forEachJsonlLine', () => {
 	let dir: string;

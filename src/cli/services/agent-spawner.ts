@@ -68,9 +68,12 @@ import { replaceUsageStats } from '../../shared/maestro-lib/streaming/usage-tota
 import type { TurnOutcome } from '../../shared/maestro-lib/streaming/turn-outcome';
 import { resolveCliTurnResult, interruptedResult, spawnFailureResult } from './turn-result';
 import { getAgentCustomPath, readAgentConfig, readSshRemotes } from './storage';
+import { prepareCliRunOn } from './run-on';
+import { runOnHarnessMode, type ResolvedRunOn } from '../../shared/local-models/run-on';
 import { resolveAgentBinary } from '../../shared/maestro-lib/launch/agent-binary';
 import { generateUUID } from '../../shared/uuid';
 import type { QuerySource } from '../../shared/querySource';
+import { buildConsultChainEnv, type ConsultChain } from '../../shared/consultBudget';
 import { isWindows } from '../../shared/platformDetection';
 import { embedSystemPromptInPrompt } from '../../shared/embeddedSystemPrompt';
 import {
@@ -188,6 +191,8 @@ type SpawnOverrides = Pick<
 	| 'cyberAccessProgram'
 	| 'customArgs'
 	| 'customEnvVars'
+	| 'gatewayUrl'
+	| 'runOn'
 	| 'requiredSecrets'
 	| 'globalEnvVars'
 	| 'agentConfigValues'
@@ -196,6 +201,7 @@ type SpawnOverrides = Pick<
 	| 'appendSystemPrompt'
 	| 'additionalDirectories'
 	| 'querySource'
+	| 'consultChain'
 	| 'signal'
 	| 'pluginRunProofFile'
 	| 'mcpCliScriptPath'
@@ -622,7 +628,10 @@ function planCliLaunch(
 		sessionCustomEnvVars?: Record<string, string>;
 		isResuming: boolean;
 		querySource?: SpawnOverrides['querySource'];
+		consultChain?: SpawnOverrides['consultChain'];
 		sshRemoteConfig?: AgentSshRemoteConfig;
+		gatewayUrl?: string;
+		runOn?: ResolvedRunOn;
 		requiredSecrets?: string[];
 	}
 ): AgentLaunchPlanResult {
@@ -648,6 +657,11 @@ function planCliLaunch(
 		batchMode: true,
 		isResuming: input.isResuming,
 		querySource: input.querySource,
+		// Stated over the inherited environment, and carried to an SSH remote,
+		// which inherits nothing from this process.
+		maestroEnvVars: input.consultChain ? buildConsultChainEnv(input.consultChain) : undefined,
+		gateway: { toolType, url: input.gatewayUrl },
+		runOn: input.runOn,
 		sshRemoteConfig: input.sshRemoteConfig,
 		sshStore: { getSshRemotes: () => readSshRemotes() },
 		requiredSecrets: input.requiredSecrets,
@@ -836,6 +850,11 @@ export interface AgentResult {
 	response?: string;
 	agentSessionId?: string;
 	usageStats?: UsageStats;
+	/**
+	 * The model the provider reported the turn ran on (`ParsedEvent.servedModel`).
+	 * `maestro-cli send --model auto` reads it back as what the turn ran on.
+	 */
+	servedModel?: string;
 	error?: string;
 	/**
 	 * The classified provider failure (auth, rate limit, quota, context, model,
@@ -1042,7 +1061,11 @@ async function runSupervisedCliTurn(config: {
 		state: { stopped: boolean; observe: (e: ParsedEvent) => void }
 	) => void;
 	formatSpawnError: (error: Error) => string;
-	getStopSnapshot: () => { agentSessionId?: string; usageStats?: UsageStats };
+	getStopSnapshot: () => {
+		agentSessionId?: string;
+		usageStats?: UsageStats;
+		servedModel?: string;
+	};
 	finalize: (exit: TurnExit) => AgentResult;
 }): Promise<AgentResult> {
 	const { overrides, hasPromptArtifact } = config;
@@ -1125,6 +1148,7 @@ async function runSupervisedCliTurn(config: {
 			error: stopReason,
 			agentSessionId: snap.agentSessionId,
 			usageStats: snap.usageStats,
+			...(snap.servedModel ? { servedModel: snap.servedModel } : {}),
 		};
 	}
 	if (!exit) return interruptedResult();
@@ -1205,6 +1229,19 @@ async function prepareCliLaunch(input: {
 		? getAgentCommand(toolType)
 		: (overrides.agentCommand ?? (await resolveLocalAgentCommand(toolType)));
 
+	// The agent's model source, with its source looked up (see prepareCliRunOn).
+	// One that cannot run fails the turn by name; it never runs on the
+	// provider's own model instead.
+	const preparedRunOn = await prepareCliRunOn({
+		toolType,
+		target: overrides.runOn,
+		userEnvVars: userCustomEnvVars,
+		sshRemoteConfig,
+	});
+	if (preparedRunOn.kind === 'refused') {
+		return { ok: false, result: spawnFailureResult(preparedRunOn.message) };
+	}
+
 	let promptFileDestination: PromptFileDestination | undefined;
 	if (def?.promptFile && sshEnabled && sshRemoteConfig?.remoteId) {
 		const { newRemotePromptFileDestination } =
@@ -1228,7 +1265,10 @@ async function prepareCliLaunch(input: {
 		sessionCustomEnvVars: overrides.customEnvVars,
 		isResuming: isResume,
 		querySource: overrides.querySource,
+		consultChain: overrides.consultChain,
 		sshRemoteConfig,
+		gatewayUrl: overrides.gatewayUrl,
+		runOn: preparedRunOn.kind === 'ready' ? preparedRunOn.runOn : undefined,
 		requiredSecrets: overrides.requiredSecrets,
 	});
 	if (!planResult.ok) return { ok: false, result: spawnFailureResult(planResult.error) };
@@ -1297,10 +1337,16 @@ async function spawnClaudeAgent(
 	const sshEnabled = !!sshRemoteConfig?.enabled;
 
 	const agentCustomPath = overrides.sessionCustomPath ?? getAgentCustomPath('claude-code');
-	const tokenMode = getClaudeTokenMode({
-		enableMaestroP: tokenSource.enableMaestroP,
-		maestroPMode: tokenSource.maestroPMode,
-	});
+	// An agent that runs on a source keeps to `claude --print`, the mode its
+	// recipe was measured in, whatever it selected.
+	const tokenMode = runOnHarnessMode(
+		overrides.runOn,
+		getClaudeTokenMode({
+			enableMaestroP: tokenSource.enableMaestroP,
+			maestroPMode: tokenSource.maestroPMode,
+		}),
+		'api'
+	);
 	const spawnDecision = resolveClaudeSpawnModeCore(
 		{
 			agent: def
@@ -1779,7 +1825,11 @@ async function spawnJsonLineAgent(
 				artifact
 					? 'Could not start the private prompt-file turn.'
 					: `Failed to spawn ${def?.name || toolType}: ${error.message}`,
-			getStopSnapshot: () => ({ agentSessionId: capture.sessionId, usageStats: capture.usage }),
+			getStopSnapshot: () => ({
+				agentSessionId: capture.sessionId,
+				usageStats: capture.usage,
+				servedModel: capture.servedModel,
+			}),
 			finalize: (exit) => {
 				const result = resolveCliTurnResult({
 					toolType,
@@ -1801,6 +1851,7 @@ async function spawnJsonLineAgent(
 					resultMessageSeen: capture.resultMessageSeen,
 					agentSessionId: capture.sessionId,
 					usageStats: capture.usage,
+					servedModel: capture.servedModel,
 					strictEmptyAnswer: toolType === 'codex' || overrides.timeoutMs !== undefined,
 					answerOutranksBareExit: !grok || capture.resultMessageSeen,
 					droppedOutputBytes: exit.droppedOutputBytes,
@@ -1914,6 +1965,19 @@ export interface SpawnAgentOptions {
 	agentConfigValues?: Record<string, unknown>;
 	agentCommand?: string;
 	/**
+	 * The agent's Local Models gateway URL. The launch plan sets the provider's
+	 * base-URL variable from it unless `customEnvVars` already sets that variable,
+	 * and fails the spawn when the gateway cannot be used.
+	 */
+	gatewayUrl?: string;
+	/**
+	 * The agent's stored model source, as data (the launch validates it). One
+	 * that names a source replaces `customModel` and the gateway: the launch plan
+	 * points the harness at the source, and fails the spawn by name when the
+	 * source cannot serve the model. It never falls back to the provider's model.
+	 */
+	runOn?: unknown;
+	/**
 	 * The agent's OWN custom binary (`SessionInfo.customPath`). Wins over the
 	 * provider-level path, the same order a desktop tab spawn and a Cue run use
 	 * (`resolveAgentBinary`). Local runs only: an invalid path warns and falls
@@ -1973,6 +2037,15 @@ export interface SpawnAgentOptions {
 	 * the processes are otherwise identical. Defaults to 'user'.
 	 */
 	querySource?: QuerySource;
+	/**
+	 * The spawned agent's place in a consult chain (see shared/consultBudget.ts),
+	 * stated in its environment as MAESTRO_CONSULT_CHAIN / MAESTRO_CONSULT_DEPTH
+	 * so the consults and delegations it makes spend that chain's one budget.
+	 * Set by a spawn that IS a consult or delegation (`maestro-cli send`), with
+	 * the place `admitConsult()` returned. Left unset everywhere else: the agent
+	 * then keeps whatever chain this process is in.
+	 */
+	consultChain?: ConsultChain;
 	/**
 	 * Abort the turn. The shared stop ladder terminates the process tree and
 	 * the result comes back with `outcome: 'interrupted'` - a user
@@ -2131,6 +2204,8 @@ async function spawnAgentOnce(
 		cyberAccessProgram: options?.cyberAccessProgram,
 		customArgs: options?.customArgs,
 		customEnvVars: options?.customEnvVars,
+		gatewayUrl: options?.gatewayUrl,
+		runOn: options?.runOn,
 		requiredSecrets: options?.requiredSecrets,
 		globalEnvVars: options?.globalEnvVars,
 		agentConfigValues: options?.agentConfigValues,
@@ -2139,6 +2214,7 @@ async function spawnAgentOnce(
 		appendSystemPrompt: options?.appendSystemPrompt,
 		additionalDirectories: options?.additionalDirectories,
 		querySource: options?.querySource,
+		consultChain: options?.consultChain,
 		permissionMode: options?.permissionMode,
 		maestroPMaxWaitSeconds: options?.maestroPMaxWaitSeconds,
 		images: options?.images,

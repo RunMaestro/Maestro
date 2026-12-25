@@ -81,6 +81,8 @@ export interface QueuedTurnOverrideFields {
 	 * dispatch writes, where the exit synopsis reads it in place of the tab's own chip.
 	 */
 	turnSaveToHistory?: boolean;
+	/** The sender's Auto Drive wrote the message (`TurnOverrides.autoDrive`). */
+	autoDrive?: boolean;
 }
 
 /**
@@ -113,6 +115,7 @@ export function withQueuedTurnOverrides<T extends QueuedTurnOverrideFields>(
 		next.readOnlyMode = overrides.readOnly;
 	}
 	if (overrides.saveToHistory !== undefined) next.turnSaveToHistory = overrides.saveToHistory;
+	if (overrides.autoDrive) next.autoDrive = true;
 	return next;
 }
 
@@ -142,7 +145,7 @@ export function queuedItemRunsReadOnly(
 export function queuedTurnOverrides(
 	item: Pick<
 		QueuedTurnOverrideFields,
-		'turnSettings' | 'readOnlyMode' | 'turnReadOnly' | 'turnSaveToHistory'
+		'turnSettings' | 'readOnlyMode' | 'turnReadOnly' | 'turnSaveToHistory' | 'autoDrive'
 	>
 ): TurnOverrides | undefined {
 	// A sender's own choice either way, or read-only frozen at queue time. `readOnlyMode: false` is
@@ -159,6 +162,7 @@ export function queuedTurnOverrides(
 		...(typeof item.turnSaveToHistory === 'boolean'
 			? { saveToHistory: item.turnSaveToHistory }
 			: {}),
+		...(item.autoDrive ? { autoDrive: true as const } : {}),
 	};
 	return Object.keys(overrides).length > 0 ? overrides : undefined;
 }

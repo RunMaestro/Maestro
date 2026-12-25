@@ -24,6 +24,7 @@ import { createFederationApi } from './federation';
 import { createMaestroRunApi } from './maestroRun';
 import { createHarnessRulesApi } from './harnessRules';
 import { createDataviewApi } from './dataview';
+import { createSketchApi } from './sketch';
 import { createCrewApi } from './crew';
 import { createPromptLinksApi } from './promptLinks';
 import { createAgentModalsApi } from './agentModals';
@@ -66,6 +67,9 @@ import { createTabNamingApi } from './tabNaming';
 import { createTabsApi } from './tabs';
 import { createJourneyApi } from './journey';
 import { createAiCommandApi } from './aiCommand';
+import { createAutoDriveApi } from './autoDrive';
+import { createRefusalCheckApi } from './refusalCheck';
+import { createDelegationSummaryApi } from './delegationSummary';
 import { createSideQuestionApi } from './sideQuestion';
 import { createDirectorNotesApi } from './directorNotes';
 import { createCueApi } from './cue';
@@ -84,6 +88,9 @@ import { createCoworkingApi } from './coworking';
 import { createBrowserSessionApi } from './browserSession';
 import { createWindowsApi } from './windows';
 import { createImagesApi } from './images';
+import { createVoiceApi } from './acappella';
+import { createVoiceAudioHostApi } from './acappellaAudio';
+import { createLocalModelsApi } from './localModels';
 import { createCotExportApi } from './cotExport';
 import { createQuickChatApi } from './quickChat';
 import { createFloatingWidgetsApi } from './floatingWidgets';
@@ -160,6 +167,9 @@ export function createMaestroApi() {
 
 		// Dataview API (DQL queries, index status and rebuild, change push)
 		dataview: createDataviewApi(),
+
+		// Sketch Book API (sketch store; desktop-only, gated on the sketchBook Encore Feature)
+		sketch: createSketchApi(),
 
 		// Maestro Crew API (first-party Encore plugin: live UML, dossiers, highlights, banter, setup)
 		crew: createCrewApi(),
@@ -291,6 +301,13 @@ export function createMaestroApi() {
 		journey: createJourneyApi(),
 		// AI Command API (plain-English request -> one shell command line)
 		aiCommand: createAiCommandApi(),
+
+		// Auto Drive API - what to do about a turn that just ended
+		autoDrive: createAutoDriveApi(),
+		// Refusal check API - whether a finished turn declined a step
+		refusalCheck: createRefusalCheckApi(),
+		// Delegation summary API - the card that closes a chat's hand-offs
+		delegationSummary: createDelegationSummaryApi(),
 		// Side question API (`/btw`: ask about a tab without writing to it)
 		sideQuestion: createSideQuestionApi(),
 
@@ -340,6 +357,15 @@ export function createMaestroApi() {
 		// Session Images API (resolve maestro-image:// refs back to data URLs)
 		images: createImagesApi(),
 
+		// A Cappella Voice API (headless voice session in main; this is one client)
+		voice: createVoiceApi(),
+
+		// A Cappella audio host control link (only the hidden audio window uses it)
+		voiceAudioHost: createVoiceAudioHostApi(),
+
+		// Local Models API (core model + native runtime manager; ungated, voice is one consumer)
+		localModels: createLocalModelsApi(),
+
 		// Chain of thought export (desktop-only; the handlers refuse every other sender)
 		cotExport: createCotExportApi(),
 		// Quick Chat API (hotkey-summoned floating chat window + its engine)
@@ -382,6 +408,8 @@ export {
 	createHarnessRulesApi,
 	// Dataview
 	createDataviewApi,
+	// Sketch Book
+	createSketchApi,
 	// Maestro Crew
 	createCrewApi,
 	// Prompt Links
@@ -487,6 +515,11 @@ export {
 	createWindowsApi,
 	// Session Images
 	createImagesApi,
+	// A Cappella Voice
+	createVoiceApi,
+	createVoiceAudioHostApi,
+	// Local Models
+	createLocalModelsApi,
 	// Chain of thought export
 	createCotExportApi,
 	// Quick Chat
@@ -719,6 +752,21 @@ export type {
 	AiCommandSuggestResult,
 } from './aiCommand';
 export type {
+	// From autoDrive
+	AutoDriveApi,
+	AutoDriveEvaluateRequest,
+} from './autoDrive';
+export type {
+	// From refusalCheck
+	RefusalCheckApi,
+	RefusalCheckEvaluateRequest,
+} from './refusalCheck';
+export type {
+	// From delegationSummary
+	DelegationSummaryApi,
+	DelegationSummaryWriteRequest,
+} from './delegationSummary';
+export type {
 	// From sideQuestion
 	SideQuestionApi,
 	SideQuestionRequest,
@@ -805,6 +853,18 @@ export type {
 	// From images
 	ImagesApi,
 } from './images';
+export type {
+	// From acappella
+	VoiceApi,
+} from './acappella';
+export type {
+	// From acappellaAudio
+	VoiceAudioHostApi,
+} from './acappellaAudio';
+export type {
+	// From localModels
+	LocalModelsApi,
+} from './localModels';
 export type {
 	// From cotExport
 	CotExportApi,

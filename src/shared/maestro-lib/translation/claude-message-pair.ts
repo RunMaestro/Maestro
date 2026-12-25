@@ -9,11 +9,18 @@
  * The pair ends at the next REAL user turn. Claude records each tool result as
  * a `type: "user"` line, so stopping at the first `user` line cut the pair off
  * after the first tool call and left the rest of the reply in the transcript.
+ * Neither do the notes Claude Code writes for the same prompt end it: after a
+ * refusal it adds "Your response above was stopped by a safety classifier ...
+ * Do not produce that content again", and leaving that behind tells the model
+ * asked next to refuse too.
  */
 
 interface ClaudeTranscriptEntry {
 	type?: string;
 	uuid?: string;
+	isMeta?: boolean;
+	/** The prompt a `user` line belongs to; Claude Code's own notes carry their prompt's. */
+	promptId?: string;
 	message?: { content?: unknown };
 }
 
@@ -23,8 +30,24 @@ interface ParsedLine {
 }
 
 export type RemoveClaudeMessagePairResult =
-	| { found: true; content: string; linesRemoved: number; deletedToolUseIds: string[] }
+	| {
+			found: true;
+			content: string;
+			linesRemoved: number;
+			deletedToolUseIds: string[];
+			/** No message the person sent is left, so there is no conversation to resume. */
+			emptied: boolean;
+	  }
 	| { found: false };
+
+export interface RemoveClaudeMessagePairOptions {
+	/**
+	 * The caller knows the message is the newest one in the session. When no message matches it
+	 * exactly, the newest one is taken if it CONTAINS the text: what was sent can hold more than
+	 * the person typed (a New Session Message, a consult's replies).
+	 */
+	newest?: boolean;
+}
 
 function parseLines(content: string): ParsedLine[] {
 	return content
@@ -63,42 +86,62 @@ function isUserTurn(entry: ClaudeTranscriptEntry | null): boolean {
 	return entry?.type === 'user' && !isToolResultOnly(entry);
 }
 
+/** A line Claude Code wrote itself while answering `prompt`, not a new turn. */
+function isNoteOfPrompt(
+	entry: ClaudeTranscriptEntry | null,
+	prompt: ClaudeTranscriptEntry | null
+): boolean {
+	return entry?.isMeta === true && !!entry.promptId && entry.promptId === prompt?.promptId;
+}
+
 function findUserMessageIndex(
 	lines: ParsedLine[],
 	userMessageUuid: string,
-	fallbackContent: string | undefined
+	fallbackContent: string | undefined,
+	newest: boolean
 ): number {
 	// The LAST uuid match wins, as it always has.
 	let index = -1;
 	lines.forEach(({ entry }, i) => {
 		if (entry?.type === 'user' && entry.uuid === userMessageUuid) index = i;
 	});
-	if (index !== -1 || !fallbackContent) return index;
+	if (index !== -1 || (!fallbackContent && !newest)) return index;
 
 	// Maestro's log ids are its own, so a uuid miss is the normal case: fall back
 	// to the newest user turn whose text matches.
-	const wanted = fallbackContent.trim();
+	const wanted = fallbackContent?.trim() ?? '';
+	let newestTurn = -1;
 	for (let i = lines.length - 1; i >= 0; i--) {
 		const entry = lines[i].entry;
-		if (isUserTurn(entry) && userMessageText(entry!).trim() === wanted) return i;
+		if (!isUserTurn(entry)) continue;
+		if (wanted && userMessageText(entry!).trim() === wanted) return i;
+		if (newestTurn === -1 && entry!.isMeta !== true) newestTurn = i;
 	}
-	return -1;
+	return newest && newestTurn !== -1 && userMessageText(lines[newestTurn].entry!).includes(wanted)
+		? newestTurn
+		: -1;
 }
 
 export function removeClaudeMessagePair(
 	content: string,
 	userMessageUuid: string,
-	fallbackContent?: string
+	fallbackContent?: string,
+	options: RemoveClaudeMessagePairOptions = {}
 ): RemoveClaudeMessagePairResult {
 	const lines = parseLines(content);
-	const start = findUserMessageIndex(lines, userMessageUuid, fallbackContent);
+	const start = findUserMessageIndex(
+		lines,
+		userMessageUuid,
+		fallbackContent,
+		options.newest === true
+	);
 	if (start === -1) return { found: false };
 
 	let end = lines.length;
 	const deletedToolUseIds = new Set<string>();
 	for (let i = start + 1; i < lines.length; i++) {
 		const entry = lines[i].entry;
-		if (isUserTurn(entry)) {
+		if (isUserTurn(entry) && !isNoteOfPrompt(entry, lines[start].entry)) {
 			end = i;
 			break;
 		}
@@ -111,7 +154,8 @@ export function removeClaudeMessagePair(
 	}
 
 	const kept: string[] = [];
-	for (const item of [...lines.slice(0, start), ...lines.slice(end)]) {
+	const remaining = [...lines.slice(0, start), ...lines.slice(end)];
+	for (const item of remaining) {
 		const blocks = item.entry?.type === 'user' ? item.entry.message?.content : undefined;
 		if (deletedToolUseIds.size === 0 || !Array.isArray(blocks)) {
 			kept.push(item.line);
@@ -140,5 +184,6 @@ export function removeClaudeMessagePair(
 		content: kept.join('\n') + '\n',
 		linesRemoved: end - start,
 		deletedToolUseIds: [...deletedToolUseIds],
+		emptied: !remaining.some(({ entry }) => isUserTurn(entry) && entry!.isMeta !== true),
 	};
 }

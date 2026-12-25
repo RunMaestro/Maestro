@@ -31,6 +31,7 @@ import {
 	createDefaultSusFactorAdapter,
 	createSettingsFilePresetStore,
 	getCuePolicyService,
+	setCueQuarantineChangeListener,
 	setCueSusFactorDispatchHandler,
 	setDesktopCuePolicyService,
 } from '../../../main/cue/policy/cue-policy-runtime';
@@ -91,6 +92,7 @@ afterEach(() => {
 	clearSettingsFilePresetCache();
 	setInstalledCueEnterprisePolicyProvider(null);
 	setCueSusFactorDispatchHandler(null);
+	setCueQuarantineChangeListener(null);
 	setDesktopCuePolicyService(null);
 	cueDb.closeCueDb();
 	fs.rmSync(dir, { recursive: true, force: true });
@@ -1252,6 +1254,41 @@ describe('PR #2252 policy-core security & correctness regressions', () => {
 		expect(noHandlerRes.ok).toBe(false);
 		expect(noHandlerRes.dispatched).toBe(false);
 		expect(noHandlerRes.error).toMatch(/dispatcher/i);
+	});
+
+	it('reports an allowed or dismissed quarantined event, and nothing for one it does not have', async () => {
+		for (const hash of ['1', '2']) {
+			cueDb.recordSusFactorBlock({
+				contentHash: hash.repeat(64),
+				subscriptionId: 'sess-A:sub-a',
+				sessionId: 'sess-A',
+				subscriptionName: 'sub-a',
+				eventType: 'github.issue',
+				itemRef: 'o/r#1',
+				url: null,
+				score: 0.99,
+				threshold: 0.8,
+				eventJson: '{}',
+				blockedAt: Date.now(),
+			});
+		}
+		const { service } = await initService();
+		const adapter = createDefaultSusFactorAdapter(async () => service);
+		const changed = vi.fn();
+		setCueQuarantineChangeListener(changed);
+		const item = (hash: string) => ({
+			subscriptionId: 'sess-A:sub-a',
+			contentHash: hash.repeat(64),
+			actorSurface: 'desktop-ui' as const,
+			reason: 'Read it',
+		});
+
+		await adapter.dismissBlock(item('9'));
+		expect(changed).not.toHaveBeenCalled();
+		await adapter.dismissBlock(item('1'));
+		expect(changed).toHaveBeenCalledTimes(1);
+		await adapter.allowBlock(item('2'));
+		expect(changed).toHaveBeenCalledTimes(2);
 	});
 
 	it('matches session-bound editor waivers in evaluateConfig when sessionId matches and rejects mismatched or omitted sessionId', async () => {

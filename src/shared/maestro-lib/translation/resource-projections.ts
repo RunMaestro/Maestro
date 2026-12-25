@@ -1,4 +1,5 @@
-import * as fs from 'node:fs/promises';
+import type { TranslationFs } from './fs-port';
+import { localTranslationFs } from './local-fs';
 import * as path from 'node:path';
 import yaml from 'js-yaml';
 import { canonicalJson } from '../../canonicalJson';
@@ -14,65 +15,136 @@ import type {
 } from './types';
 
 /** Refuse symlink escapes before creating native files. This is also used by rollback/readback. */
-export async function assertTranslationTarget(file: string, root: string): Promise<void> {
-	const relative = path.relative(path.resolve(root), path.resolve(file));
+export async function assertTranslationTarget(
+	file: string,
+	root: string,
+	nativeFs: TranslationFs = localTranslationFs
+): Promise<void> {
+	const paths = nativeFs?.paths ?? path;
+	const relative = paths.relative(paths.resolve(root), paths.resolve(file));
 	if (
 		!relative ||
 		relative === '..' ||
-		relative.startsWith('..' + path.sep) ||
-		path.isAbsolute(relative)
+		relative.startsWith('..' + paths.sep) ||
+		paths.isAbsolute(relative)
 	)
 		throw new Error('Unsafe translation target');
 	try {
-		if ((await fs.lstat(file)).isSymbolicLink()) {
-			const real = await fs.realpath(file);
-			const realRoot = await fs.realpath(root);
-			if (!isPathAtOrUnderRoot(real.replace(/\\/g, '/'), realRoot.replace(/\\/g, '/')))
+		if ((await nativeFs.lstat(file)).isSymbolicLink()) {
+			const real = await nativeFs.realpath(file);
+			const realRoot = await nativeFs.realpath(root);
+			if (
+				!isPathAtOrUnderRoot(real.split(paths.sep).join('/'), realRoot.split(paths.sep).join('/'))
+			)
 				throw new Error('Translation target escapes its selected root through a symlink');
 		}
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
 	}
-	let ancestor = path.dirname(file);
-	while (ancestor !== path.dirname(ancestor)) {
+	const slashed = (p: string) => p.split(paths.sep).join('/');
+	const lexicalRoot = slashed(paths.resolve(root));
+	let ancestor = paths.dirname(file);
+	while (ancestor !== paths.dirname(ancestor)) {
+		// The nearest folder that exists sits at or above the root: nothing inside the root exists
+		// yet, so there is no link in it to escape through. Comparing that folder's realpath with
+		// the root's unresolved path refused every root not created yet (and any root under a
+		// linked parent, such as macOS `/tmp` -> `/private/tmp`), with no link involved at all.
+		if (!isPathAtOrUnderRoot(slashed(paths.resolve(ancestor)), lexicalRoot)) return;
+		let real: string;
 		try {
-			const real = await fs.realpath(ancestor);
-			let realRoot: string;
-			try {
-				realRoot = await fs.realpath(root);
-			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-				realRoot = path.resolve(root);
-			}
-			if (
-				!isPathAtOrUnderRoot(real.replace(/\\/g, '/'), realRoot.replace(/\\/g, '/')) &&
-				ancestor !== path.dirname(root)
-			)
-				throw new Error('Translation target escapes its selected root through a symlink');
-			return;
+			real = await nativeFs.realpath(ancestor);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-			ancestor = path.dirname(ancestor);
+			ancestor = paths.dirname(ancestor);
+			continue;
 		}
+		// The ancestor exists inside the root, so the root resolves too.
+		if (!isPathAtOrUnderRoot(slashed(real), slashed(await nativeFs.realpath(root))))
+			throw new Error('Translation target escapes its selected root through a symlink');
+		return;
 	}
+}
+
+/**
+ * The topmost folder between `root` and `file` that is a link resolving outside `root`, or
+ * undefined. A user links a folder in from elsewhere on purpose (a skill installed by a package
+ * manager into `.claude/skills/<name>`): Maestro never writes through it, and never refuses the
+ * whole migration over it either. A dangling link counts, since where it leads cannot be proven.
+ */
+export async function linkedFolderOutsideRoot(
+	file: string,
+	root: string,
+	nativeFs: TranslationFs = localTranslationFs
+): Promise<string | undefined> {
+	const paths = nativeFs?.paths ?? path;
+	const slashed = (p: string) => p.split(paths.sep).join('/');
+	const lexicalRoot = slashed(paths.resolve(root));
+	let realRoot: string;
+	try {
+		realRoot = slashed(await nativeFs.realpath(root));
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+		throw error;
+	}
+	let found: string | undefined;
+	for (
+		let folder = paths.dirname(paths.resolve(file));
+		slashed(folder) !== lexicalRoot && isPathAtOrUnderRoot(slashed(folder), lexicalRoot);
+		folder = paths.dirname(folder)
+	) {
+		try {
+			if (!(await nativeFs.lstat(folder)).isSymbolicLink()) continue;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+			throw error;
+		}
+		const real = await nativeFs.realpath(folder).catch((error: NodeJS.ErrnoException) => {
+			if (error.code === 'ENOENT') return undefined;
+			throw error;
+		});
+		if (!real || !isPathAtOrUnderRoot(slashed(real), realRoot)) found = folder;
+	}
+	return found;
 }
 
 /** Project supported metadata to native discovery paths; no different-format symlinks. */
 export async function planResourceProjections(
 	resources: TranslationArtifact[],
 	destination: TranslationIdentity,
-	checkpoint?: TranslationCheckpoint
+	checkpoint?: TranslationCheckpoint,
+	projectResourcesIntoRepo = false,
+	nativeFs: TranslationFs = localTranslationFs
 ): Promise<{ projections: ResourceProjection[]; limitations: TranslationLimitation[] }> {
+	const paths = nativeFs?.paths ?? path;
 	const projections: ResourceProjection[] = [];
 	const limitations: TranslationLimitation[] = [];
+	const omitted = new Set<string>();
 	const grok = destination.provider === 'grok';
 	const instructions = resources.filter((a) => a.kind === 'instruction' && a.scope === 'project');
 	if (new Set(instructions.map((a) => a.sha256)).size > 1)
 		limitations.push({
 			code: 'instruction-semantics-unverified',
 			severity: 'warning',
-			message: `Distinct project instructions are retained at their authored paths: ${instructions.map((a) => path.join(destination.projectRoot, a.relativePath)).join(', ')}. The destination receives these paths through the launch knowledge binding. Translation reconciles bytes, not natural-language rules: it cannot prove compatibility, interpret conditional references or resolve contradictory instructions. Review the applicable rules before accepting this limitation. No instruction body is merged and no precedence is assigned.`,
+			message: `Distinct project instructions are retained at their authored paths: ${instructions.map((a) => paths.join(destination.projectRoot, a.relativePath)).join(', ')}. The destination receives these paths through the launch knowledge binding. Translation reconciles bytes, not natural-language rules: it cannot prove compatibility, interpret conditional references or resolve contradictory instructions. Review the applicable rules if they may conflict. No instruction body is merged and no precedence is assigned.`,
 		});
+	/**
+	 * A destination inside a folder the user linked in from outside the project is not written:
+	 * the projection is skipped with an advisory note, and the migration goes on. Any other
+	 * escape (the file itself a link out) still refuses through assertTranslationTarget.
+	 */
+	const skipLinkedDestination = async (file: string, artifactId?: string): Promise<boolean> => {
+		const link = await linkedFolderOutsideRoot(file, destination.projectRoot, nativeFs);
+		if (!link) return false;
+		const relative = (p: string) =>
+			paths.relative(destination.projectRoot, p).split(paths.sep).join('/');
+		limitations.push({
+			code: 'resource-in-linked-folder',
+			severity: 'info',
+			...(artifactId && { artifactId }),
+			message: `${relative(file)} was not installed: ${relative(link)} links to a folder outside the project, and Maestro never writes through it. That folder is left as it is, and the original stays in managed knowledge.`,
+		});
+		return true;
+	};
 	const incompatibleSkills = new Set(
 		resources
 			.filter(
@@ -108,19 +180,19 @@ export async function planResourceProjections(
 		) {
 			// Authored entry points are separate resources. Never collapse two
 			// bodies onto one native filename; the launch binding names both.
-			file = path.join(destination.projectRoot, artifact.relativePath);
+			file = paths.join(destination.projectRoot, artifact.relativePath);
 			format = 'markdown';
 		} else if (artifact.kind === 'instruction' && artifact.scope === 'project') {
-			file = path.join(
+			file = paths.join(
 				destination.projectRoot,
 				destination.provider === 'codex' ? 'AGENTS.md' : 'CLAUDE.md'
 			);
 			format = 'markdown';
-			const sibling = path.join(destination.projectRoot, artifact.relativePath);
+			const sibling = paths.join(destination.projectRoot, artifact.relativePath);
 			if (sibling !== file) {
 				try {
-					if (translationHash(await fs.readFile(sibling)) === artifact.sha256)
-						symlinkTarget = path.basename(sibling);
+					if (translationHash(await nativeFs.readFile(sibling)) === artifact.sha256)
+						symlinkTarget = paths.basename(sibling);
 				} catch (error) {
 					if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
 				}
@@ -138,7 +210,7 @@ export async function planResourceProjections(
 			}
 			// `.agents/skills` is the always-on skill root Grok shares with Codex
 			// (pinned compat.rs `skill_config_dirs`); `.claude/skills` is gated.
-			file = path.join(
+			file = paths.join(
 				destination.projectRoot,
 				destination.provider === 'codex' || grok ? '.agents' : '.claude',
 				'skills',
@@ -178,7 +250,7 @@ export async function planResourceProjections(
 			const name =
 				typeof definition.metadata.name === 'string'
 					? definition.metadata.name
-					: path.basename(artifact.relativePath, path.extname(artifact.relativePath));
+					: paths.basename(artifact.relativePath, paths.extname(artifact.relativePath));
 			if (!/^[a-zA-Z0-9_-]+$/.test(name)) {
 				limitations.push({
 					code: 'unsafe-subagent-name',
@@ -188,7 +260,7 @@ export async function planResourceProjections(
 				});
 				continue;
 			}
-			file = path.join(
+			file = paths.join(
 				destination.projectRoot,
 				destination.provider === 'codex' ? '.codex' : '.claude',
 				'agents',
@@ -204,11 +276,16 @@ export async function planResourceProjections(
 			)
 				bytes = Buffer.from(artifact.bytesBase64, 'base64');
 		} else continue;
-		await assertTranslationTarget(file, destination.projectRoot);
+		if (!projectResourcesIntoRepo) {
+			omitted.add(paths.relative(destination.projectRoot, file).split(paths.sep).join('/'));
+			continue;
+		}
+		if (await skipLinkedDestination(file, artifact.id)) continue;
+		await assertTranslationTarget(file, destination.projectRoot, nativeFs);
 		const hash = translationHash(bytes);
 		let existing: Buffer | undefined;
 		try {
-			existing = await fs.readFile(file);
+			existing = await nativeFs.readFile(file);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
 		}
@@ -224,7 +301,7 @@ export async function planResourceProjections(
 		}
 		if (existing && !checkpoint?.ownedResources?.[file]) {
 			// Preserve equivalent user-native definitions without rewriting their formatting.
-			const candidate = translationArtifact(artifact.kind, file, path.basename(file), existing);
+			const candidate = translationArtifact(artifact.kind, file, paths.basename(file), existing);
 			const candidateDefinition = projectResourceDefinition(candidate, destination.provider);
 			const incomingDefinition = projectResourceDefinition(artifact, destination.provider);
 			if (
@@ -244,7 +321,7 @@ export async function planResourceProjections(
 		const backup = existing
 			? translationArtifact(artifact.kind, file, artifact.relativePath, existing)
 			: undefined;
-		if (backup) backup.mode = (await fs.stat(file)).mode & 0o777;
+		if (backup) backup.mode = (await nativeFs.stat(file)).mode & 0o777;
 		const duplicate = projections.find((p) => p.path === file);
 		if (duplicate) {
 			if (duplicate.sha256 !== hash)
@@ -269,17 +346,27 @@ export async function planResourceProjections(
 			...(backup && { backup }),
 		});
 	}
+	if (!projectResourcesIntoRepo) {
+		if (omitted.size)
+			limitations.push({
+				code: 'resource-not-projected',
+				severity: 'info',
+				message: `Native project resources were not installed: ${[...omitted].join(', ')}. Enable project resource installation for this switch to make them natively discoverable. Their original bytes remain in managed knowledge.`,
+			});
+		return { projections, limitations };
+	}
 	const selected = new Set(resources.map((a) => a.relativePath));
 	for (const [file, owned] of Object.entries(checkpoint?.ownedResources ?? {})) {
 		if (selected.has(owned.resourceKey)) continue;
 		const nativeRoots =
 			destination.provider === 'codex' ? ['.agents', '.codex'] : grok ? ['.agents'] : ['.claude'];
-		const relative = path.relative(destination.projectRoot, file).replace(/\\/g, '/');
+		const relative = paths.relative(destination.projectRoot, file).split(paths.sep).join('/');
 		if (!nativeRoots.some((prefix) => relative.startsWith(prefix + '/'))) continue;
-		await assertTranslationTarget(file, destination.projectRoot);
+		if (await skipLinkedDestination(file)) continue;
+		await assertTranslationTarget(file, destination.projectRoot, nativeFs);
 		let existing: Buffer;
 		try {
-			existing = await fs.readFile(file);
+			existing = await nativeFs.readFile(file);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
 			throw error;

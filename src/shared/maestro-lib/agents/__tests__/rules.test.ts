@@ -790,6 +790,38 @@ describe('agent config and location', () => {
 		}
 	});
 
+	it('writes the Peers tab fields a Federation conductor sends, read the way the tab saves them', () => {
+		const result = applyAgentConfigPatch(agent(), {
+			peerAgents: [{ sessionId: 'p1', read: true, write: false, description: ' api ' }],
+			groupPeerAccess: { read: true, write: true },
+			peerDescription: '  Owns the docs  ',
+		});
+		expect(result.ok && result.value).toMatchObject({
+			peerAgents: [{ sessionId: 'p1', read: true, write: false, description: 'api' }],
+			groupPeerAccess: { read: true, write: true },
+			peerDescription: 'Owns the docs',
+		});
+		const cleared = result.ok
+			? applyAgentConfigPatch(result.value, {
+					peerAgents: null,
+					groupPeerAccess: null,
+					peerDescription: '   ',
+				})
+			: result;
+		expect(cleared.ok && cleared.value).not.toHaveProperty('peerAgents');
+		expect(cleared.ok && cleared.value).not.toHaveProperty('groupPeerAccess');
+		expect(cleared.ok && cleared.value).not.toHaveProperty('peerDescription');
+	});
+
+	it('refuses a malformed peer row or grant before applying anything', () => {
+		expect(
+			applyAgentConfigPatch(agent(), { peerAgents: [{ sessionId: 'p1' }], customModel: 'm' })
+		).toMatchObject({ ok: false });
+		expect(
+			applyAgentConfigPatch(agent(), { worktreePeerAccess: { read: false, write: false } })
+		).toMatchObject({ ok: false });
+	});
+
 	it('keeps keys it was not asked about (DD-5)', () => {
 		const source = agent({ rcOnlyField: { deep: [1, 2] } });
 		const result = applyAgentConfigPatch(source, { bookmarked: true });
@@ -1052,6 +1084,15 @@ describe('beginTurnRecord', () => {
 		expect(kept.pendingMergedContext).toBe('from another tab');
 	});
 
+	it('clears a provider handoff the prompt carried, and keeps one it did not', () => {
+		const pending = tab('t1', { pendingProviderHandoff: { context: 'earlier turns' } });
+		const begin = { userEntry, provider: 'codex' as const, consumedMergedContext: false };
+		expect(
+			beginTurnRecord(pending, { ...begin, consumedProviderHandoff: true })
+		).not.toHaveProperty('pendingProviderHandoff');
+		expect(beginTurnRecord(pending, begin)).toHaveProperty('pendingProviderHandoff');
+	});
+
 	it('starts a transcript without retaining an old attempt when turnId is omitted', () => {
 		const after = beginTurnRecord(
 			{ id: 't1', runtimeTurnId: 'old-attempt' },
@@ -1312,6 +1353,16 @@ describe('consult tab records', () => {
 		// The live slot belongs to codex now; the old provider's token is parked.
 		expect(after.agentSessionId).toBeNull();
 		expect(JSON.stringify(after.providerSessions)).toContain('sess-claude');
+	});
+});
+
+describe('Ensemble raw pin protection', () => {
+	it('refuses a provider pin through the generic tab patch before changing a model', () => {
+		const tab = { id: 'tab', agentSessionId: 'native', customModel: 'old' };
+		expect(applyTabPatch(tab as never, { tabProvider: 'codex', customModel: 'new' })).toMatchObject(
+			{ ok: false, message: expect.stringContaining('parking operation') }
+		);
+		expect(tab.customModel).toBe('old');
 	});
 });
 

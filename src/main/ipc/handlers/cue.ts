@@ -39,6 +39,7 @@ import type {
 	CueSettings,
 } from '../../cue/cue-types';
 import type { ClearableCueSettingKey, CueSaveSettingsResult } from '../../../shared/cue/contracts';
+import type { CueScreenStatus } from '../../../shared/cue/screen-status';
 import type { CueFleetRunGroup, CueFleetSummary } from '../../../shared/cue/fleet-summary';
 import type { PipelineLayoutState } from '../../../shared/cue-pipeline-types';
 import type {
@@ -140,6 +141,16 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 		'cue:getSettings',
 		withIpcErrorLogging(handlerOpts('getSettings'), async (): Promise<CueSettings> => {
 			return requireEngine().getSettings();
+		})
+	);
+
+	// Which check screens outside text now (the Safety tab, and
+	// `maestro-cli cue quarantine status` through the same reader).
+	ipcMain.handle(
+		'cue:getScreenStatus',
+		withIpcErrorLogging(handlerOpts('getScreenStatus'), async (): Promise<CueScreenStatus> => {
+			const { readCueScreenStatus } = await import('../../cue/cue-screen-status');
+			return readCueScreenStatus(getCueEngine());
 		})
 	);
 

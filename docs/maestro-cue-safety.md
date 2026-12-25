@@ -20,13 +20,13 @@ The **Safety** tab of the Cue modal is the one place to see and change Cue's saf
 | Cue modal       | The **Safety** tab, or the safety pill in the modal header                            |
 | CLI             | `maestro-cli open cue --tab safety` opens it; `maestro-cli cue policy` reads and acts |
 
-The header pill shows the state at a glance: the preset name when all is calm, an amber count with the shortest time left when overrides are active, and a red pill when a run waits for you or SusFactor runs fail-open and you have not accepted that risk. The Safety tab label carries a count of open items.
+The header pill shows the state at a glance: the preset name when all is calm, an amber count with the shortest time left when overrides are active, and a red pill when a run or an event waits for you. If you use SusFactor and it runs fail-open, and you have not accepted that risk, the pill is red too. The Safety tab label carries a count of open items.
 
 The tab has four parts, in this order:
 
-1. **Needs a decision.** Every paused run, every quarantined delivery, and every warning about your settings. Each item says what happened, why, and what you can do.
+1. **Needs a decision.** Every paused run, every event the prompt-injection screen stopped, and every warning about your settings. Each item says what happened, why, and what you can do.
 2. **Overrides in effect.** The rules you chose to waive, with the time left and a **Revoke** button. **Revert All** revokes them all.
-3. **Limits.** The preset picker and the numbers the preset sets.
+3. **Limits.** The preset picker, the numbers the preset sets, and which screen GitHub and webhook events go through now.
 4. **History.** The audit trail of every decision, folded away. Search it by text or receipt ID.
 
 When something needs you, a banner also shows below the Cue modal header on every tab. Click its close button to hide it. The items stay on the Safety tab, and the tab count keeps them in view. When the Cue modal is closed, a toast tells you instead. Click the toast to open the Safety tab at the paused run. The toast also stays in the Notification Center.
@@ -169,7 +169,7 @@ Revoke an override on the Safety tab (**Revoke**, or **Revert All**), from the C
 ## Who can approve
 
 - **Desktop app and `maestro-cli` on the same computer:** every action.
-- **Browser session (web interface):** can stop a paused run, flex a guardrail, and revoke one override. It cannot approve a risk or a critical rule, change the preset, revoke all, or allow or dismiss a SusFactor item. Those buttons show **Copy CLI** with the command to run on the computer.
+- **Browser session (web interface):** can stop a paused run, flex a guardrail, and revoke one override. It cannot approve a risk or a critical rule, change the preset, revoke all, or allow or dismiss a stopped event. Those buttons show **Copy CLI** with the command to run on the computer.
 
 ## Permission mode for external events
 
@@ -184,30 +184,42 @@ Each prompt run has a permission mode, set with `permission_mode` on the subscri
 - **Internal triggers** (files, timers, schedules, tasks, agent completions, startup, presence, `cli.trigger`) use `permission_mode` when you set it, and `full` when you do not.
 - **External triggers** (`github.*`, `webhook.received`, plugin events) carry text that someone else wrote. They use the preset's mode when you do not set one: `readonly` on Strict, `standard` on Balanced and Power User. `full` on an external trigger needs a critical override for that subscription. Without one, the run pauses on the desktop and is blocked on a server.
 
+## Stopped events
+
+The [prompt-injection screen](./maestro-cue-advanced#screening-for-prompt-injection) scores GitHub and webhook text before an agent sees it. An event it stops waits under **Needs a decision**:
+
+- **Quarantined:** the text scored at or above the threshold.
+- **Held:** nothing could score the text, for example because a model did not load.
+
+While anything waits here, a shield with a count shows in the Left Bar header. It stays until you decide on each item, and no notification setting turns it off. Click it to open this list. A stopped event also raises a toast, if you have toasts on.
+
+**Read the text** shows everything the screen read. **Allow once** runs the event one time, for that subscription and that exact text. If one character changes, the text is screened again. **Dismiss** keeps it from running. From the CLI:
+
+```bash
+maestro-cli cue quarantine list
+maestro-cli cue quarantine allow <subscription-id> <content-hash> --reason "Reviewed by hand" --dispatch
+maestro-cli cue quarantine dismiss <subscription-id> <content-hash>
+maestro-cli cue quarantine status   # which screen is in force now
+```
+
+The **External events** card under **Limits** says which of these applies now: **Screened**, **Held for you**, or **Not screened** (no classifier is installed).
+
 ## SusFactor screening
 
-SusFactor, from 0DIN.ai, scores text from outside (GitHub issue and pull request bodies, comments and reviews, and `webhook.received` bodies) for prompt injection before an agent sees it.
+SusFactor, from 0DIN.ai, is a second, hosted check of the same text. It is off by default. Turn it on with `settings.susfactor_enabled: true` in a project's `cue.yaml`, or with `maestro-cli cue settings set --susfactor-enabled true`. The local screen still runs after it.
 
-**Connect it.** Set `ODIN_API_TOKEN` in the environment. The desktop app also reads the token from the OS credential store (service `ODIN_API_TOKEN`, account = your OS user name). Screening sends the scored text, private repositories included, to `defense.0din.ai`.
+**Connect it.** Set `ODIN_API_TOKEN` in the environment. The desktop app also reads the token from the OS credential store (service `ODIN_API_TOKEN`, account = your OS user name). SusFactor sends the scored text, private repositories included, to `defense.0din.ai`.
 
-**What it does:**
+**What it does when it is on:**
 
 - A score at or above `settings.susfactor_threshold` (default `0.95`) blocks the item. The item goes to quarantine and you get a notice. This always applies, whatever the fail mode.
 - Text longer than `settings.susfactor_max_chars` (default 20,000) is cut before it is scored, and the agent gets only the scored part.
-- When SusFactor is not connected (no token, 0DIN refuses the token, or the service cannot be reached), the event runs unscreened. The log says so, and the run's event data carries `susfactorUnscreened` with the reason. A managed policy that requires the scan blocks the event instead.
+- When SusFactor is not connected (no token, 0DIN refuses the token, or the service cannot be reached), the event goes on without a SusFactor verdict. The log says so, and the run's event data carries `susfactorUnscreened` with the reason. A managed policy that requires the scan blocks the event instead.
 - When SusFactor is connected but gives no usable score, `settings.susfactor_fail_mode` decides: `closed` blocks the item, `escalate` pauses it for you (a server blocks it), and `open` lets it run with a loud warning. The default comes from the preset.
 
-When the fail mode is `open`, the Safety tab shows a warning with **Switch to Balanced** and an option to accept the risk. After you accept it, a **Warn me again** link stays under **Limits**.
+When SusFactor is on and its fail mode is `open`, the Safety tab shows a warning with **Switch to Balanced** and an option to accept the risk. After you accept it, a **Warn me again** link stays under **Limits**.
 
-**Quarantined items.** The Safety tab lists each one with its score and the flagged text. **Allow once** runs it one time for that subscription and that exact text. **Dismiss** keeps it blocked. From the CLI:
-
-```bash
-maestro-cli cue susfactor list
-maestro-cli cue susfactor allow <subscription-id> <content-hash> --reason "Reviewed by hand" --dispatch
-maestro-cli cue susfactor dismiss <subscription-id> <content-hash>
-```
-
-Set `settings.susfactor_enabled: false` to turn screening off for a project. Lowering `susfactor_threshold` below about 0.9 starts to block ordinary security text.
+Lowering `susfactor_threshold` below about 0.9 starts to block ordinary security text.
 
 ## Bundles
 
@@ -271,7 +283,7 @@ With the desktop app running, these commands go through the app. With the app cl
 | A consent dialog opens on Save                    | The file has a risk or a critical rule                                                         | Approve with a scope, or apply the safe fix                                                 |
 | A run shows as paused                             | It crossed a limit at run time                                                                 | Approve or keep it blocked from the banner or the Safety tab within 15 minutes              |
 | A subscription stops running after failures       | The failure limit paused it for 15 minutes                                                     | Fix the cause, then use **Run Now**; a successful run resets it                             |
-| A GitHub or webhook event never reaches the agent | SusFactor quarantined it                                                                       | Check the Safety tab or `cue susfactor list`; allow once or dismiss                         |
+| A GitHub or webhook event never reaches the agent | The prompt-injection screen (or SusFactor) stopped it                                          | Check the Safety tab or `cue quarantine list`; allow once or dismiss                        |
 | A server run is blocked, never paused             | Headless hosts block instead of asking                                                         | Grant the override first with `cue policy waive --data-dir <dir>`                           |
 | A CLI command exits `6`                           | A safety rule refused it                                                                       | Read the rule in the output; add `--acknowledge-risk` or `--override`, or change the config |
 | An approval stopped working                       | The subscription changed, the override expired, or a new managed policy revision was installed | Approve the new version                                                                     |

@@ -87,7 +87,7 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 	);
 
 	const susFactorFailClosedEnforced = cueState.presetState?.requireSusFactorFailClosed === true;
-	const requestedSusFactorEnabled = cueState.cueSettings.susfactor_enabled !== false;
+	const requestedSusFactorEnabled = cueState.cueSettings.susfactor_enabled === true;
 	const effectiveSusFactorEnabled = susFactorFailClosedEnforced ? true : requestedSusFactorEnabled;
 	const selectedFailMode: CueSusFactorFailMode | 'preset' =
 		cueState.cueSettings.susfactor_fail_mode ?? 'preset';
@@ -279,8 +279,8 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 						<div className="pt-3 border-t space-y-3" style={{ borderColor: theme.colors.border }}>
 							<ToggleSettingRow
 								theme={theme}
-								title="Screen external triggers with SusFactor"
-								ariaLabel="Screen external triggers with SusFactor"
+								title="Also check external triggers with SusFactor"
+								ariaLabel="Also check external triggers with SusFactor"
 								description={
 									susFactorFailClosedEnforced
 										? requestedSusFactorEnabled
@@ -288,7 +288,7 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 											: 'Enforced by organization policy: screening stays on even though your saved config disables it.'
 										: effectiveSusFactorEnabled
 											? 'GitHub issue and PR bodies and comments are checked for prompt injection before an agent sees them.'
-											: 'External trigger content is not screened by SusFactor.'
+											: 'Off. The local prompt-injection screen is the check in force.'
 								}
 								checked={effectiveSusFactorEnabled}
 								disabled={susFactorFailClosedEnforced}
@@ -326,7 +326,10 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 											style={{ color: theme.colors.warning }}
 										>
 											<AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
-											<span>External triggers will run unscreened while SusFactor is offline.</span>
+											<span>
+												External triggers run without a SusFactor verdict while SusFactor is
+												offline.
+											</span>
 										</div>
 									)}
 									<ToggleButtonGroup<CueSusFactorFailMode | 'preset'>

@@ -58,6 +58,14 @@ The rail on the left groups the results by **Groups**, **Agents**, **Provider**,
 
 Click a row to show only that value. Click it again to exclude it, and a third time to clear it. Choices in one group add up (Alpha or Beta), and groups narrow each other (Alpha, and only your own messages). **Clear all filters** resets the rail.
 
+## Search by meaning
+
+When [Semantic search](./local-models#semantic-search) has a source that is ready, a **Semantic** chip shows beside the search box. Turn it on and describe what you are looking for: Search then finds messages by meaning, even when they share no word with your query.
+
+Results list best match first, each with how close it is (a percentage) and the passage that matched. The time strip, the filters, the preview and the actions work the same way. Match case and regular expressions are off in this mode, and tab names are searched as text only, so they do not show. `Enter` jumps to the message and leaves the tab's Find bar as it was, because the message need not contain your words.
+
+A search by meaning never falls back to matching text. When it cannot run, the line above the results says why.
+
 ## Results and actions
 
 Results list newest first, with the agent, the tab, who said it and when. The pane on the right shows the whole message, rendered as markdown the way the chat shows it, with every match marked.
@@ -86,8 +94,12 @@ maestro-cli search "deploy failed" --json
 maestro-cli search "timeout|ETIMEDOUT" --regex --agent Backend --limit 20
 maestro-cli search "migration" --filter group=Work --since 7d --exclude speaker=tool
 maestro-cli search "release" --in tabs --filter tab=history
+maestro-cli search "how we handled rate limits" --semantic
+maestro-cli search "retry backoff" --source history,notes
 maestro-cli search open <agentId> <tabId> <messageId> --query "deploy failed"
 maestro-cli search open <agentId> <tabId-or-sessionId>
 ```
 
 `maestro-cli search "<text>"` is short for `maestro-cli search search "<text>"`, and `maestro-cli recall` is an alias of `maestro-cli search`. A search prints matching tabs first, then messages, one line each with the ids `search open` takes. `--in all|messages|tabs` matches the chips. `--since` and `--until` set the time window: each takes `30m`, `2h`, `7d`, `1w`, an ISO date or an epoch time. `--filter` and `--exclude` set the rail from the command line: each takes `dimension=value`, where the dimension is `group`, `provider`, `host`, `speaker` or `tab`, and the value is a name the rail shows or its id (case does not matter). `--agent` covers the Agents group. `--regex` and `--case-sensitive` match the window's toggles, and `--limit` sets the most message hits, and the most tab hits, to print (default 50, at most 500). `search open` moves the desktop view to that message, the same as pressing `Enter` in the window. Without a message id it opens the tab: give a tab id, or for a History tab the session id the search printed.
+
+`--semantic` searches by meaning, and `--source history|notes|transcripts` searches [past work](./cli#searching-past-work-search) as exact text. Both read History entries, Director's Notes and tab transcripts, take one `--agent`, and refuse the filter, scope, time and pattern flags above.

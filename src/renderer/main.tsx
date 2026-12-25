@@ -7,6 +7,7 @@ import { isExpectedBridgeError } from '../shared/bridgeError';
 import { sentryUserForInstallation } from '../shared/sentryContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { logger } from './utils/logger';
+import { startUserLocalModelsSync } from './services/userLocalModels';
 import { installMotionPause } from './utils/motionPause';
 import { installTextFieldMultiSelection } from './services/textFieldMultiSelection';
 import { isWebDesktop } from './utils/runtimeContext';
@@ -27,7 +28,15 @@ const isQuickChat = searchParams.has('quickChat');
 // the media player), loaded with `?floatingWidget=<id>`. Renders only that
 // widget's card; FloatingWidgetRoot refuses an id it does not know.
 const isFloatingWidget = searchParams.has(FLOATING_WIDGET_QUERY_PARAM);
+// Audio host mode: A Cappella's hidden window (src/main/acappella/audio-host-window.ts)
+// loads this bundle with `?acappellaAudio` purely to own an AudioContext, the
+// mic capture graph, and TTS playback. It renders nothing and must never mount
+// the app - a second full renderer would duplicate every store and listener.
+const isAcappellaAudioHost = searchParams.has('acappellaAudio');
 
+const AudioHostRoot = lazy(() =>
+	import('./acappella-audio').then((m) => ({ default: m.AudioHostRoot }))
+);
 const MainAppRoot = lazy(() => import('./MainAppRoot').then((m) => ({ default: m.MainAppRoot })));
 const CadenzaHudRoot = lazy(() =>
 	import('./cadenzaHud').then((m) => ({ default: m.CadenzaHudRoot }))
@@ -149,7 +158,21 @@ window.addEventListener('unhandledrejection', (event: PromiseRejectionEvent) => 
 	event.preventDefault();
 });
 
-if (isFloatingWidget) {
+if (isAcappellaAudioHost) {
+	// The window is never painted, but drop the static splash anyway so anything
+	// that does force it visible (devtools, a stray show()) shows an empty page.
+	document.getElementById('initial-splash')?.remove();
+	// Renders null and owns the mic/AudioContext; no chrome, no providers.
+	ReactDOM.createRoot(document.getElementById('root')!).render(
+		<React.StrictMode>
+			<ErrorBoundary>
+				<Suspense fallback={null}>
+					<AudioHostRoot />
+				</Suspense>
+			</ErrorBoundary>
+		</React.StrictMode>
+	);
+} else if (isFloatingWidget) {
 	document.documentElement.classList.add('floating-widget-window');
 	document.body.classList.add('floating-widget-window');
 	document.getElementById('initial-splash')?.remove();
@@ -191,6 +214,8 @@ if (isFloatingWidget) {
 		</React.StrictMode>
 	);
 } else {
+	// The models the user added from Hugging Face join this window's catalog.
+	startUserLocalModelsSync();
 	// App windows only: floating widgets are meant to be watched unfocused.
 	installMotionPause(window);
 	// Cmd+D / Cmd+Shift+D in every text field. Installed before React mounts so

@@ -87,6 +87,7 @@ export {
 	type SessionReadOptions,
 	type SessionOriginInfo,
 	type AgentSessionStorage,
+	type DeleteMessagePairOptions,
 	type DeleteMessagePairResult,
 	MESSAGE_NOT_IN_TRANSCRIPT,
 	registerSessionStorage,

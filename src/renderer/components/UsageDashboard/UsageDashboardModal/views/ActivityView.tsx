@@ -1,4 +1,5 @@
 import { ActivityHeatmap } from '../../ActivityHeatmap';
+import { AutoDriveStats } from '../../AutoDriveStats';
 import { DelegationTrendChart } from '../../DelegationTrendChart';
 import { DurationTrendsChart } from '../../DurationTrendsChart';
 import { PromptCadenceStats } from '../../PromptCadenceStats';
@@ -8,6 +9,7 @@ import type { ActivityViewProps } from './types';
 
 export function ActivityView({
 	data,
+	timeRange,
 	theme,
 	colorBlindMode,
 	delegationByDay,
@@ -35,6 +37,14 @@ export function ActivityView({
 					theme={theme}
 					colorBlindMode={colorBlindMode}
 				/>
+			</DashboardSection>
+
+			<DashboardSection
+				sectionId="auto-drive"
+				chartName="Auto Drive"
+				style={{ animationDelay: '0ms' }}
+			>
+				<AutoDriveStats timeRange={timeRange} theme={theme} />
 			</DashboardSection>
 
 			<DashboardSection

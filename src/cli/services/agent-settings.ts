@@ -6,6 +6,7 @@
 // store and are not read here.
 
 import type { SessionInfo } from '../../shared/types';
+import { parseAutoDriveSettings } from '../../shared/autoDrive';
 import { getClaudeTokenMode } from '../../shared/claudeTokenMode';
 import { resolveCodexTransport } from '../../shared/codexTransport';
 import { hostedAgentsEnabled, turnsRunOverSsh } from '../../shared/maestro-lib/agents/lift-pointer';
@@ -29,6 +30,8 @@ export function readAgentSessionSettings(agent: SessionInfo) {
 		// `unbookmark`, or `update-agent --bookmark`).
 		bookmarked: !!agent.bookmarked,
 		nudgeMessage: agent.nudgeMessage ?? null,
+		// `{ enabled, instructions, model? }`; an absent model follows the `auto-drive` task.
+		autoDrive: parseAutoDriveSettings(agent.autoDrive) ?? null,
 		newSessionMessage: agent.newSessionMessage ?? null,
 		customPath: agent.customPath ?? null,
 		customArgs: agent.customArgs ?? null,
@@ -71,6 +74,11 @@ export const AGENT_SESSION_SETTING_METADATA: Record<
 	nudgeMessage: {
 		description: 'Appended to every message sent to the agent (not shown in chat).',
 		type: 'string',
+	},
+	autoDrive: {
+		description:
+			'What a model answers when a turn ends ({ enabled, instructions, model }); null = never set up. An absent model follows the auto-drive task.',
+		type: 'object',
 	},
 	newSessionMessage: {
 		description: 'Prefixed to the first message of every new session (not shown in chat).',

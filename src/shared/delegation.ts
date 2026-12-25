@@ -3,7 +3,7 @@
  *
  * Maestro tracks AI work in two places that never meet: `query_events` in the
  * stats DB (one row per turn, tagged `user` for a prompt you typed and `auto`
- * for an Auto Run task) and `cue_events` in the Cue DB (one row per unattended
+ * for an Auto Run task or a message Auto Drive sent) and `cue_events` in the Cue DB (one row per unattended
  * Cue run). Neither half answers "how much of my AI work runs without me", so
  * the main process merges them into a `DelegationTotals` and every delegation
  * surface reads that one shape.
@@ -11,8 +11,8 @@
  * The vocabulary, fixed here so the dashboard can't drift:
  *
  *   - INTERACTIVE - a turn you typed and waited on (`source: 'user'`).
- *   - DELEGATED   - Auto Run tasks plus Cue runs. Work that happened whether or
- *                   not you were at the keyboard.
+ *   - DELEGATED   - Auto Run tasks, turns Auto Drive started, and Cue runs. Work
+ *                   that happened whether or not you were at the keyboard.
  *
  * The score is a share of TIME, not of turn count, because those answer
  * different questions: an Auto Run batch is a handful of long turns while an
@@ -23,7 +23,7 @@
  * enough to invert the number if it is ignored:
  *
  *   - `query_events` is never pruned: the stats DB has no retention, so
- *     interactive and Auto Run rows go back to the install.
+ *     interactive and automated rows go back to the install.
  *   - Cue totals go back to the first day Cue statistics cover
  *     (`getCueStatsSince()`). `cue_events` itself is pruned to the user's Cue
  *     history retention, but each pruned day is first rolled up into
@@ -42,7 +42,7 @@
 /**
  * One contributor to the delegation split.
  *
- * `count` is turns for the interactive and Auto Run slices and whole runs for
+ * `count` is turns for the interactive and automated slices and whole runs for
  * the Cue slice - the two systems count different units, which is exactly why
  * the score is computed from `durationMs`.
  */
@@ -51,7 +51,13 @@ export interface DelegationSlice {
 	durationMs: number;
 }
 
-/** Interactive / Auto Run / Cue totals for a window (or for all retained history). */
+/**
+ * What every surface calls the `autoRun` slice. `query_events.source` files both
+ * kinds of automated turn as `auto`, so the slice holds both.
+ */
+export const AUTO_SLICE_LABEL = 'Auto Run/Drive';
+
+/** Interactive / automated (`autoRun`) / Cue totals for a window (or for all retained history). */
 export interface DelegationTotals {
 	interactive: DelegationSlice;
 	autoRun: DelegationSlice;

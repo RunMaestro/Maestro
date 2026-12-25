@@ -51,6 +51,13 @@ vi.mock('../../../renderer/services/chatSteering', async (importOriginal) => {
 	};
 });
 
+// A send queued only for its context translation is dispatched through the queue at once;
+// assert the hand-off, not the dispatch it starts (queuedPrompt's own suite covers that).
+vi.mock('../../../renderer/services/queuedPrompt', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../../../renderer/services/queuedPrompt')>();
+	return { ...actual, sendQueuedItemNow: vi.fn(() => true) };
+});
+
 vi.mock('../../../renderer/services/aiCommand', () => ({
 	requestAiCommand: vi.fn().mockResolvedValue(undefined),
 	acceptAiCommand: vi.fn(),
@@ -64,6 +71,7 @@ vi.mock('../../../renderer/services/sideQuestion', () => ({
 
 import { useInputProcessing } from '../../../renderer/hooks/input/useInputProcessing';
 import { askSideQuestion } from '../../../renderer/services/sideQuestion';
+import { sendQueuedItemNow } from '../../../renderer/services/queuedPrompt';
 import { dispatchShellCommand } from '../../../renderer/services/shellCommand';
 import { sendHostedTurn } from '../../../renderer/services/hostedTurns';
 import { keepTurnForHost } from '../../../renderer/services/hostedQueuedTurn';
@@ -298,6 +306,90 @@ describe('useInputProcessing', () => {
 		isTerminal: false,
 		isBatchMode: true,
 		startTime: 1700000000000,
+	});
+
+	it('keeps a deferred recovery send on its captured provider while a different harness is selected', async () => {
+		const session = createMockSession({
+			toolType: 'claude-code',
+			aiTabs: [
+				createMockTab({ id: 'recover-tab', tabProvider: 'claude-code', agentSessionId: null }),
+			],
+			activeTabId: 'recover-tab',
+		});
+		const deps = createDeps({
+			activeSession: session,
+			inputValue: 'continue',
+			sessionsRef: { current: [session] },
+		});
+		vi.mocked(window.maestro.agents.get).mockResolvedValue({
+			command: 'codex',
+			path: '/bin/codex',
+			args: ['exec'],
+		} as any);
+		const { result } = renderHook(() => useInputProcessing(deps));
+		await act(async () => {
+			await result.current.processInput('continue', {
+				sessionId: session.id,
+				tabId: 'recover-tab',
+				turnSettings: { provider: 'codex', model: 'gpt-work' },
+			});
+		});
+		await vi.waitFor(() =>
+			expect(window.maestro.process.spawn).toHaveBeenCalledWith(
+				expect.objectContaining({ toolType: 'codex', sessionCustomModel: 'gpt-work' })
+			)
+		);
+	});
+
+	it('does not retarget a deferred send when its pinned tab has closed', async () => {
+		const deps = createDeps({ inputValue: 'continue' });
+		const { result } = renderHook(() => useInputProcessing(deps));
+		await act(async () => {
+			await result.current.processInput('continue', {
+				tabId: 'closed-tab',
+				turnSettings: { provider: 'codex' },
+			});
+		});
+		expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+	});
+
+	it('launches the pinned tab harness with its model and native id', async () => {
+		const session = createMockSession({
+			customModel: 'opus',
+			providerOverrides: { codex: { customPath: '/bin/codex', customModel: 'gpt-selected' } },
+		});
+		const tab = session.aiTabs[0];
+		tab.tabProvider = 'codex';
+		tab.agentSessionId = 'codex-native';
+		vi.mocked(window.maestro.agents.get).mockResolvedValue({
+			id: 'codex',
+			command: 'codex',
+			path: '/bin/codex',
+			args: ['exec'],
+		} as any);
+		const { result } = renderHook(() =>
+			useInputProcessing(
+				createDeps({
+					activeSession: session,
+					inputValue: 'use this harness',
+					sessionsRef: { current: [session] },
+				})
+			)
+		);
+		await act(async () => {
+			await result.current.processInput();
+		});
+		await vi.waitFor(() =>
+			expect(window.maestro.process.spawn).toHaveBeenCalledWith(
+				expect.objectContaining({
+					toolType: 'codex',
+					agentSessionId: 'codex-native',
+					sessionCustomModel: 'gpt-selected',
+					runOnOverride: { type: 'provider' },
+				})
+			)
+		);
+		expect(useSessionStore.getState().sessions[0].toolType).toBe('claude-code');
 	});
 
 	describe('hook initialization', () => {
@@ -3052,6 +3144,37 @@ describe('useInputProcessing', () => {
 	});
 
 	describe('Queue Held (hold option)', () => {
+		it('queues an idle pending tab before consuming its native context', async () => {
+			const session = createMockSession({
+				state: 'idle',
+				customModel: 'opus',
+				customEffort: 'high',
+				aiTabs: [
+					createMockTab({
+						agentSessionId: null,
+						providerSessions: { codex: { agentSessionId: 'source' } },
+					}),
+				],
+			});
+			const { result } = renderHook(() =>
+				useInputProcessing(createDeps({ activeSession: session, inputValue: 'keep context' }))
+			);
+			await act(async () => {
+				await result.current.processInput();
+			});
+			expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+			const [updated] = mockSetSessions.mock.calls[0][0]([session]);
+			expect(updated.executionQueue[0]).toMatchObject({
+				text: 'keep context',
+				turnSettings: expect.objectContaining({
+					provider: 'claude-code',
+					model: 'opus',
+					effort: 'high',
+					runOn: { type: 'provider' },
+				}),
+			});
+		});
+
 		it('queues a message paused even when the agent is idle', async () => {
 			const session = createMockSession({ state: 'idle' });
 			await runInput({ activeSession: session, inputValue: 'later please' }, undefined, {
@@ -3234,6 +3357,67 @@ describe('useInputProcessing', () => {
 				}
 			);
 			expect(window.maestro.process.spawn).toHaveBeenCalled();
+		});
+
+		describe('a tab whose context must be translated first', () => {
+			// The tab's conversation lives on Claude; the agent now runs Codex. Only the
+			// queue's dispatch runs the translation gate, so the send is queued either way.
+			const makeTranslationSession = () =>
+				createMockSession({
+					toolType: 'codex',
+					state: 'busy',
+					aiTabs: [
+						createMockTab({
+							id: 'tab-1',
+							state: 'idle',
+							agentSessionId: null,
+							providerSessions: { 'claude-code': { agentSessionId: 'claude-native' } },
+						} as Partial<AITab>),
+						createMockTab({ id: 'tab-2', state: 'busy' }),
+					],
+					activeTabId: 'tab-1',
+				});
+
+			it('a Force Send is queued and dispatched at once, ahead of earlier queued work', async () => {
+				useSettingsStore.setState({ forcedParallelExecution: true } as any);
+				const session = makeTranslationSession();
+				// The tab already holds a waiting message, as in the reported incident.
+				const earlier = {
+					id: 'earlier',
+					timestamp: 1,
+					tabId: 'tab-1',
+					type: 'message' as const,
+					text: 'queued first',
+				};
+				session.executionQueue = [earlier];
+
+				await runInput({ activeSession: session, inputValue: 'forced message' }, undefined, {
+					forceParallel: true,
+				});
+
+				const updated = getFirstUpdatedSession(session);
+				const forced = updated.executionQueue.find((item) => item.text === 'forced message');
+				expect(forced?.forceParallel).toBe(true);
+				expect(sendQueuedItemNow).toHaveBeenCalledWith(session.id, forced!.id);
+				expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+			});
+
+			it('an ordinary send still waits behind the other tab', async () => {
+				await runInput({ activeSession: makeTranslationSession(), inputValue: 'plain message' });
+
+				expect(sendQueuedItemNow).not.toHaveBeenCalled();
+				expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+			});
+
+			it('a held send stays held', async () => {
+				useSettingsStore.setState({ forcedParallelExecution: true } as any);
+				await runInput({ activeSession: makeTranslationSession(), inputValue: 'held' }, undefined, {
+					forceParallel: true,
+					hold: true,
+				});
+
+				expect(sendQueuedItemNow).not.toHaveBeenCalled();
+			});
 		});
 
 		it('sends immediately when forceParallel and AutoRun is active but tab is idle', async () => {
@@ -3560,6 +3744,7 @@ describe('useInputProcessing', () => {
 				userMessage: 'Help me implement a new feature',
 				agentType: 'claude-code',
 				cwd: '/test/project',
+				sessionId: session.id,
 				sessionSshRemoteConfig: undefined,
 				// The agent the name is for, so main's hosted-launch check knows whose launch it is.
 				ownerAgentId: 'session-1',
@@ -4266,6 +4451,225 @@ describe('useInputProcessing', () => {
 			);
 
 			cancelRetry(session.id, tab.id);
+		});
+	});
+
+	// A message sent on the Auto model: the tab takes the turn at once, the
+	// model router is asked without holding the send, and the spawn launches on
+	// what it answers. A message that has to queue is routed when it is queued.
+	describe('a turn on the Auto model', () => {
+		const routeTurn = () => vi.mocked(window.maestro.localModels.routeTurn);
+		const ROUTED = {
+			tier: 'medium' as const,
+			effort: 'low' as const,
+			engine: { id: 'embedding-router' as const, label: 'Embedding router', calibrated: false },
+			latencyMs: 22,
+		};
+		const STAMP = { tier: 'medium', effort: 'low', engine: 'Embedding router', calibrated: false };
+		const liveSession = () => useSessionStore.getState().sessions[0];
+
+		beforeEach(() => {
+			routeTurn().mockResolvedValue(ROUTED);
+		});
+
+		afterEach(() => {
+			routeTurn().mockResolvedValue({
+				skipped: 'off',
+				detail: 'Model routing is off.',
+				latencyMs: 0,
+			});
+		});
+
+		const autoSession = (overrides: Partial<Session> = {}, tabOverrides = {}) => {
+			const tab = createMockTab({ id: 'tab-auto', state: 'idle', ...tabOverrides });
+			return createMockSession({
+				state: 'idle',
+				customModel: 'auto',
+				customEffort: 'high',
+				aiTabs: [tab],
+				activeTabId: tab.id,
+				...overrides,
+			});
+		};
+
+		it('spawns on the tier and effort the router chose, never on the word auto', async () => {
+			const session = autoSession({ nudgeMessage: 'Always run the linter.' });
+			const deps = createDeps({
+				activeSession: session,
+				sessionsRef: { current: [session] },
+				inputValue: 'rename formatDate to formatDay',
+			});
+			const { result } = renderHook(() => useInputProcessing(deps));
+
+			await act(async () => {
+				await result.current.processInput();
+			});
+			await vi.waitFor(() => expect(window.maestro.process.spawn).toHaveBeenCalledTimes(1));
+
+			const spawned = vi.mocked(window.maestro.process.spawn).mock.calls[0][0];
+			expect(spawned.sessionCustomModel).toBe('sonnet');
+			expect(spawned.sessionCustomEffort).toBe('low');
+			expect(spawned.runOnOverride).toEqual({ type: 'provider' });
+			// The router judged what the user typed, not the nudge appended for the agent.
+			expect(routeTurn()).toHaveBeenCalledTimes(1);
+			expect(routeTurn().mock.calls[0][0]).toMatchObject({
+				prompt: 'rename formatDate to formatDay',
+				agentId: session.id,
+				tabId: 'tab-auto',
+			});
+			expect(liveSession().aiTabs[0]).toMatchObject({
+				turnModel: 'sonnet',
+				turnEffort: 'low',
+				turnAuto: { status: 'routed', route: STAMP },
+			});
+		});
+
+		it('marks the tab busy with the user message before the router has answered', async () => {
+			let answer: (value: typeof ROUTED) => void = () => {};
+			routeTurn().mockReturnValue(new Promise((resolve) => (answer = resolve)));
+			const session = autoSession();
+			const deps = createDeps({
+				activeSession: session,
+				sessionsRef: { current: [session] },
+				inputValue: 'rename formatDate',
+			});
+			const { result } = renderHook(() => useInputProcessing(deps));
+
+			await act(async () => {
+				await result.current.processInput();
+			});
+
+			// The send did not wait: the bubble is in, the tab is busy, the stamp is pending.
+			const tab = liveSession().aiTabs[0];
+			expect(tab.state).toBe('busy');
+			expect(tab.logs.at(-1)).toMatchObject({ source: 'user', text: 'rename formatDate' });
+			expect(tab.turnAuto).toEqual({ status: 'pending' });
+			expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+
+			await act(async () => {
+				answer(ROUTED);
+			});
+			await vi.waitFor(() => expect(window.maestro.process.spawn).toHaveBeenCalledTimes(1));
+		});
+
+		it('rule 1: a warm session keeps its model and takes only the effort', async () => {
+			const session = autoSession(
+				{},
+				{
+					agentSessionId: 'claude-abc',
+					turnProvider: 'claude-code',
+					turnModel: 'haiku',
+					logs: [{ id: 'l1', timestamp: Date.now() - 15_000, source: 'stdout', text: 'done' }],
+				}
+			);
+			routeTurn().mockResolvedValue({ ...ROUTED, tier: 'high' });
+			const deps = createDeps({
+				activeSession: session,
+				sessionsRef: { current: [session] },
+				inputValue: 'now design the migration',
+			});
+			const { result } = renderHook(() => useInputProcessing(deps));
+
+			await act(async () => {
+				await result.current.processInput();
+			});
+			await vi.waitFor(() => expect(window.maestro.process.spawn).toHaveBeenCalledTimes(1));
+
+			expect(vi.mocked(window.maestro.process.spawn).mock.calls[0][0]).toMatchObject({
+				sessionCustomModel: 'haiku',
+				sessionCustomEffort: 'low',
+			});
+			// The exchange before the prompt goes along, so a short prompt can be judged.
+			expect(routeTurn().mock.calls[0][0].recent).toEqual({ assistant: 'done' });
+		});
+
+		it('rule 2: with the router off the turn runs on the agent default', async () => {
+			routeTurn().mockResolvedValue({ skipped: 'off', detail: 'Off.', latencyMs: 0 });
+			const session = autoSession();
+			const deps = createDeps({
+				activeSession: session,
+				sessionsRef: { current: [session] },
+				inputValue: 'rename formatDate',
+			});
+			const { result } = renderHook(() => useInputProcessing(deps));
+
+			await act(async () => {
+				await result.current.processInput();
+			});
+			await vi.waitFor(() => expect(window.maestro.process.spawn).toHaveBeenCalledTimes(1));
+
+			const spawned = vi.mocked(window.maestro.process.spawn).mock.calls[0][0];
+			expect(spawned.sessionCustomModel).toBeUndefined();
+			expect(spawned.sessionCustomEffort).toBe('high');
+			expect(liveSession().aiTabs[0].turnAuto?.status).toBe('router-off');
+		});
+
+		it('does not launch when the routed tier names a target that cannot be used', async () => {
+			const session = autoSession({
+				toolType: 'factory-droid',
+				tierTargets: { medium: { type: 'source', endpointId: 'ep-x', model: 'qwen3' } },
+			});
+			const deps = createDeps({
+				activeSession: session,
+				sessionsRef: { current: [session] },
+				inputValue: 'rename formatDate',
+			});
+			const { result } = renderHook(() => useInputProcessing(deps));
+
+			await act(async () => {
+				await result.current.processInput();
+			});
+			await vi.waitFor(() => expect(liveSession().aiTabs[0].state).toBe('idle'));
+
+			expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+			expect(liveSession().aiTabs[0].logs.at(-1)?.text).toMatch(/"medium" tier target/);
+		});
+
+		it('routes a message when it is QUEUED behind a busy agent, and freezes the answer on it', async () => {
+			const session = autoSession({ state: 'busy' }, { state: 'busy' });
+			const deps = createDeps({
+				activeSession: session,
+				sessionsRef: { current: [session] },
+				inputValue: 'then rename formatDate',
+			});
+			const { result } = renderHook(() => useInputProcessing(deps));
+
+			await act(async () => {
+				await result.current.processInput();
+			});
+
+			expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+			expect(routeTurn()).toHaveBeenCalledTimes(1);
+			expect(routeTurn().mock.calls[0][0]).toMatchObject({ prompt: 'then rename formatDate' });
+			await vi.waitFor(() =>
+				expect(liveSession().executionQueue[0].turnSettings).toMatchObject({
+					provider: 'claude-code',
+					model: 'auto',
+					effort: 'high',
+					route: STAMP,
+				})
+			);
+		});
+
+		it('asks the router nothing for an agent on a named model', async () => {
+			const session = autoSession({ customModel: 'opus' });
+			const deps = createDeps({
+				activeSession: session,
+				sessionsRef: { current: [session] },
+				inputValue: 'rename formatDate',
+			});
+			const { result } = renderHook(() => useInputProcessing(deps));
+
+			await act(async () => {
+				await result.current.processInput();
+			});
+			await vi.waitFor(() => expect(window.maestro.process.spawn).toHaveBeenCalledTimes(1));
+
+			expect(routeTurn()).not.toHaveBeenCalled();
+			expect(vi.mocked(window.maestro.process.spawn).mock.calls[0][0]).toMatchObject({
+				sessionCustomModel: 'opus',
+				sessionCustomEffort: 'high',
+			});
 		});
 	});
 

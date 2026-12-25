@@ -1,7 +1,7 @@
 import { vi } from 'vitest';
 
 type FsPromises = typeof import('fs/promises');
-type JsonlStream = typeof import('../../main/utils/jsonl-stream');
+type JsonlStream = typeof import('../../shared/maestro-lib/storage/jsonl-stream');
 
 /**
  * The suite's `fs/promises` mock, imported once. Two reads that start in the
@@ -43,7 +43,11 @@ async function nonBlankLines(filePath: string): Promise<string[]> {
  * ones, and `readTranscriptText` reads the stub too.
  */
 export async function jsonlStreamFromReadFileMock() {
-	const actual = await vi.importActual<JsonlStream>('../../main/utils/jsonl-stream');
+	// The implementation module, never the main re-export: a suite that mocks the
+	// shared module would otherwise get its own mock back as "actual".
+	const actual = await vi.importActual<JsonlStream>(
+		'../../shared/maestro-lib/storage/jsonl-stream'
+	);
 	return {
 		...actual,
 		readTranscriptText: (filePath: string): Promise<string> => stubbedContent(filePath),

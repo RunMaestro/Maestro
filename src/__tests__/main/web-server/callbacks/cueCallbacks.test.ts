@@ -89,6 +89,10 @@ describe('registerCueCallbacks security & parity regressions', () => {
 		fs.writeFileSync(path.join(outsideDir, 'secret.txt'), 'SECRET_HOST_CONTENT\n', 'utf-8');
 
 		const serverStub = {
+			// The gate and injection-screen setters stay stubbed in case the source
+			// still registers them one by one beside registerCallbacks().
+			setSetCueSubscriptionGateCallback: vi.fn(),
+			setSetCueSubscriptionInjectionScreenCallback: vi.fn(),
 			registerCallbacks: vi.fn((partial: { cueParityAction?: CueParityActionCallback }) => {
 				if (partial.cueParityAction) parityHandler = partial.cueParityAction;
 			}),

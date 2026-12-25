@@ -25,6 +25,14 @@ export {
 } from './mockSession';
 export type { AgentMode } from './mockSession';
 export { installLocalStorageMock, installSessionStorageMock } from './mockLocalStorage';
+export {
+	createFakeAudioBuffer,
+	createFakeAudioContext,
+	createFakeGainNode,
+	createFakeMediaStream,
+	installAudioWorkletNodeMock,
+	installMediaDevicesMock,
+} from './mockWebAudio';
 export { ALL_RENDERER_STORES, resetAllStores, resetStore, resetStores } from './resetStores';
 
 export { markdownEditorModuleMock } from './mockMarkdownEditor';

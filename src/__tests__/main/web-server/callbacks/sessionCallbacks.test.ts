@@ -159,6 +159,33 @@ describe('session history callback', () => {
 
 		expect((await getHistory('tab-1'))?.messages.map((m) => m.content)).toEqual(['from browser']);
 	});
+	it('reports the tab owner separately from the default and captured turn', async () => {
+		const getHistory = setup([
+			{
+				id: 'agent',
+				toolType: 'claude-code',
+				customModel: 'opus',
+				aiTabs: [
+					{
+						id: 'tab',
+						agentSessionId: 'codex-native',
+						tabProvider: 'codex',
+						turnProvider: 'claude-code',
+						customModel: 'auto',
+						logs: [],
+					},
+				],
+			},
+		]);
+		expect(await getHistory('tab')).toMatchObject({
+			agentSessionId: 'codex-native',
+			provider: 'codex',
+			agentProvider: 'claude-code',
+			tabProvider: 'codex',
+			turnProvider: 'claude-code',
+			effectiveModel: 'auto',
+		});
+	});
 });
 
 // Grok's native id arrives on `end` and belongs to one tab; every read names the
@@ -237,6 +264,17 @@ describe('Grok agents through the session callbacks', () => {
 			['tab-b', 'grok', 'grok-native-b', null, null, 'idle'],
 			['tab-fresh', 'grok', null, null, null, 'busy'],
 		]);
+	});
+
+	it('answers a wait for an unlisted tab with an empty, incomplete snapshot', () => {
+		const callbacks = setupAll([grokAgent()]);
+		expect(callbacks.listDesktopSessions({ awaitTabId: 'tab-new' })).toMatchObject({
+			complete: false,
+			owners: [],
+			sessions: [],
+			tabs: [],
+		});
+		expect(callbacks.listDesktopSessions({ awaitTabId: 'tab-b' }).sessions).toHaveLength(3);
 	});
 
 	it("answers a Grok tab history with that tab's id, never the agent-level sibling id", async () => {

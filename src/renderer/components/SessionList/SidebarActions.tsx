@@ -8,6 +8,7 @@ import { useUIStore } from '../../stores/uiStore';
 import { useFittingStep } from '../../hooks/ui/useOptionalLabelFits';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
 import { CornerDot } from '../ui/CornerDot';
+import { VoiceDockButton } from '../ACappella/VoiceDock';
 
 const LazyCrewSidebarFooterSlot = lazy(() =>
 	import('../Crew/CrewWatchdogBadge').then((m) => ({ default: m.CrewSidebarFooterSlot }))
@@ -153,6 +154,10 @@ export const SidebarActions = memo(function SidebarActions({
 				)}
 			</button>
 
+			{/* A Cappella's on/off switch, shaped like the bell on the far side so the
+			    footer balances. Renders nothing while voice is off. */}
+			{leftSidebarOpen && <VoiceDockButton theme={theme} shortcuts={shortcuts} />}
+
 			{leftSidebarOpen && (
 				<SidebarPrimaryActions
 					theme={theme}
@@ -178,10 +183,10 @@ export const SidebarActions = memo(function SidebarActions({
 					type="button"
 					onClick={toggleShowUnreadAgentsOnly}
 					className="relative flex items-center justify-center p-2 rounded transition-colors w-8 h-8 shrink-0 hover:bg-white/5"
-					style={{
-						color: showUnreadAgentsOnly ? theme.colors.accentForeground : undefined,
-						backgroundColor: showUnreadAgentsOnly ? theme.colors.accent : undefined,
-					}}
+					// An outline like every other footer icon: the filter shows by the
+					// accent stroke, not a filled box.
+					style={{ color: showUnreadAgentsOnly ? theme.colors.accent : undefined }}
+					aria-pressed={showUnreadAgentsOnly}
 					title={
 						showUnreadAgentsOnly
 							? `Showing unread agents only${filterUnreadAgentsShortcutLabel}`

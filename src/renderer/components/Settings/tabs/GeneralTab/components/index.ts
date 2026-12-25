@@ -1,5 +1,6 @@
 export { BrowserSection } from './BrowserSection';
 export { ConductorProfileSection } from './ConductorProfileSection';
+export { ConsultationBudgetSection } from './ConsultationBudgetSection';
 export { GitHubCliSection } from './GitHubCliSection';
 export { GlobalHotkeySection } from './GlobalHotkeySection';
 export { HistorySection } from './HistorySection';
@@ -11,4 +12,3 @@ export { QuitConfirmationSection } from './QuitConfirmationSection';
 export { ShellSettingsSection } from './ShellSettingsSection';
 export { StorageLocationSection } from './StorageLocationSection';
 export { UpdatesSection } from './UpdatesSection';
-export { UtilityAgentSection } from './UtilityAgentSection';

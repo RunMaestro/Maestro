@@ -23,12 +23,20 @@ export interface QueuedItemSnapshot {
 	commandArgs?: string;
 	tabName?: string;
 	paused?: boolean;
+	/**
+	 * Held until the tab's context translation to `provider` is reviewed: `reason` is why. Review
+	 * it with `maestro-cli tab translate <tab-id>` (or the card's Review Translation button).
+	 * `unsupported`: nothing converts it, so `tab translate <tab-id> --continue` picks a fallback.
+	 */
+	translationHold?: { provider: string; reason: string; unsupported?: true };
 	/** Whether the item runs read-only when it is dispatched (`queuedItemRunsReadOnly()`). */
 	readOnly?: boolean;
 	/** `'sender'`: `readOnly` is the sender's own choice (`turnReadOnly`), not the tab's. */
 	readOnlyChoice?: 'sender';
 	/** The sender's save to History choice for this one message (`turnSaveToHistory`). */
 	saveToHistory?: boolean;
+	/** Auto Drive wrote it, not the user (`shared/autoDrive.ts`). */
+	autoDrive?: boolean;
 	/**
 	 * Always false from a desktop: its queue starts a tab's next message in the moment the turn
 	 * before ends, so no message waits for its tab alone (`QueuedTurn.handOver`, U6).
@@ -66,10 +74,20 @@ export function toQueuedItemSnapshot(item: QueuedItemSource): QueuedItemSnapshot
 		...(item.commandArgs !== undefined ? { commandArgs: item.commandArgs } : {}),
 		...(item.tabName !== undefined ? { tabName: item.tabName } : {}),
 		...(item.paused !== undefined ? { paused: item.paused } : {}),
+		...(item.translationHold
+			? {
+					translationHold: {
+						provider: item.translationHold.provider,
+						reason: item.translationHold.reason,
+						...(item.translationHold.unsupported ? { unsupported: true as const } : {}),
+					},
+				}
+			: {}),
 		// The sender's own choice, either way: it stands over the tab's read-only after a Move Back.
 		...(typeof item.turnReadOnly === 'boolean'
 			? { readOnly: item.turnReadOnly, readOnlyChoice: 'sender' as const }
 			: {}),
+		...(item.autoDrive ? { autoDrive: true } : {}),
 		handOver: false,
 		...(item.mentionRouting ? { mentionRouting: item.mentionRouting } : {}),
 		// A client's hosted queued card draws the model and effort it runs with.

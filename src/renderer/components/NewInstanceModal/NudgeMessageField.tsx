@@ -21,24 +21,33 @@ export const NudgeMessageField = React.memo(function NudgeMessageField({
 	),
 	placeholder = 'Instructions appended to every message you send...',
 	sizeKey = 'nudge-message',
+	disabled = false,
+	labelAction,
 }: NudgeMessageFieldProps) {
 	const resize = useResizableTextarea({ sizeKey, minHeight: 80 });
 
 	return (
 		<div>
-			<div
-				className="block text-xs font-bold opacity-70 uppercase mb-2"
-				style={{ color: theme.colors.textMain }}
-			>
-				{label} <span className="font-normal opacity-50">{labelSuffix}</span>
+			<div className="flex items-center justify-between gap-2 mb-2">
+				<div
+					className="text-xs font-bold opacity-70 uppercase"
+					style={{ color: theme.colors.textMain }}
+				>
+					{label} <span className="font-normal opacity-50">{labelSuffix}</span>
+				</div>
+				{labelAction}
 			</div>
 			<p className="text-xs opacity-50 mb-2">{description}</p>
 			<textarea
+				aria-label={label}
 				ref={resize.textareaRef}
 				value={value}
 				onChange={(e) => onChange(e.target.value.slice(0, maxLength))}
 				placeholder={placeholder}
-				className="w-full p-3 rounded border bg-transparent outline-none resize-y text-sm"
+				disabled={disabled}
+				className={`w-full p-3 rounded border bg-transparent outline-none resize-y text-sm ${
+					disabled ? 'opacity-50 cursor-not-allowed' : ''
+				}`}
 				style={{
 					borderColor: theme.colors.border,
 					color: theme.colors.textMain,

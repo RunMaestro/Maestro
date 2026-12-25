@@ -24,6 +24,8 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'reac
 import { Brain, Eye, Gauge, History, Search, Sparkles, Terminal } from 'lucide-react';
 import type { Theme, ThinkingMode, ToolType } from '../../../types';
 import { getAgentDisplayName, getPermissionModeLabel } from '../../../../shared/agentMetadata';
+import { isAutoModel } from '../../../../shared/autoModel';
+import { modelChoiceLabel } from '../../../../shared/autoTurn';
 import { THINKING_MODES } from '../../../../shared/types';
 import { PhoneBottomSheet } from '../../ui/PhoneBottomSheet';
 import {
@@ -31,6 +33,7 @@ import {
 	PhoneSheetSection,
 	PhoneSheetSwitchRow,
 } from '../../ui/PhoneSheetRows';
+import { useModelSourceMenu, type ModelSourceMenuBinding } from '../../shared/ModelSourceDetails';
 import {
 	DaybreakModelMark,
 	DaybreakSwitchRow,
@@ -73,7 +76,13 @@ interface ComposerOptionsSheetProps {
 	tabShowThinking: ThinkingMode;
 	onThinkingModeChange?: (mode: ThinkingMode) => void;
 	currentModel?: string;
+	/** Effective model source (model and source), when they override the provider model. */
+	runOn?: string;
+	/** The tab's model source, when the Model section lists and picks source models. */
+	modelSources?: ModelSourceMenuBinding;
 	availableModels: string[];
+	/** What the Auto row says for this agent. Auto itself is in `availableModels`. */
+	autoModelTitle?: string;
 	onModelChange?: (model: string) => void;
 	/** Codex: the tab's Daybreak switch and per-model support, or null to draw neither. */
 	daybreak?: CodexDaybreakControl | null;
@@ -112,7 +121,10 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 	tabShowThinking,
 	onThinkingModeChange,
 	currentModel,
+	runOn,
+	modelSources,
 	availableModels,
+	autoModelTitle,
 	onModelChange,
 	daybreak,
 	onDaybreakChange,
@@ -191,6 +203,12 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 						: expanded === 'effort'
 							? 'Effort Level'
 							: 'Composer Options';
+	const onSource = modelSources?.value.type === 'source';
+	// A provider model runs the tab on its provider again, so no source hides it.
+	const chooseProviderModel = (model: string) => {
+		onModelChange?.(model);
+		if (onSource) modelSources?.onChange({ type: 'provider' });
+	};
 
 	return (
 		<PhoneBottomSheet
@@ -361,7 +379,7 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 				</div>
 			)}
 
-			{onModelChange && availableModels.length > 0 && (
+			{(runOn || (onModelChange && (availableModels.length > 0 || modelSources))) && (
 				<div
 					ref={(el) => {
 						sectionRefs.current.model = el;
@@ -370,13 +388,19 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 					<PhoneSheetSection
 						icon={Sparkles}
 						label="Model"
-						value={currentModel || 'default'}
+						value={runOn ?? (currentModel ? modelChoiceLabel(currentModel) : 'default')}
 						accent={theme.colors.accent}
 						expanded={expanded === 'model'}
 						onToggle={() => toggle('model')}
 						theme={theme}
 						testId="composer-options-model"
 					>
+						{runOn && !modelSources && (
+							<p className="px-4 py-2 text-xs" style={{ color: theme.colors.textDim }}>
+								Model source: {runOn}. This source overrides named provider models. Change the model
+								source in Edit Agent &gt; Models.
+							</p>
+						)}
 						{daybreak && (
 							<DaybreakSwitchRow
 								theme={theme}
@@ -386,7 +410,7 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 								className="py-3 pl-11 pr-4"
 							/>
 						)}
-						{modelOptions.length > 15 && (
+						{onModelChange && modelOptions.length > 15 && (
 							<div className="px-4 pb-2">
 								<div
 									className="flex items-center gap-2 px-3 py-1.5 rounded-lg border"
@@ -412,31 +436,36 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 								</div>
 							</div>
 						)}
-						{displayedModels.map((model) => (
-							<PhoneSheetOptionRow
-								key={model || '__default__'}
-								label={model || '(default)'}
-								selected={model === currentModel}
-								accent={theme.colors.accent}
-								onSelect={() => {
-									onModelChange(model);
-									onClose();
-								}}
-								theme={theme}
-								trailing={<DaybreakModelMark theme={theme} control={daybreak} model={model} />}
-								labelOpacity={daybreakNameOpacity(daybreak, model)}
-							/>
-						))}
-						{filteredModels.length > displayedModels.length && (
+						{onModelChange &&
+							displayedModels.map((model) => (
+								<PhoneSheetOptionRow
+									key={model || '__default__'}
+									label={model ? modelChoiceLabel(model) : '(default)'}
+									description={isAutoModel(model) ? autoModelTitle : undefined}
+									selected={model === currentModel && !onSource}
+									accent={theme.colors.accent}
+									onSelect={() => {
+										chooseProviderModel(model);
+										onClose();
+									}}
+									theme={theme}
+									trailing={<DaybreakModelMark theme={theme} control={daybreak} model={model} />}
+									labelOpacity={daybreakNameOpacity(daybreak, model)}
+								/>
+							))}
+						{onModelChange && filteredModels.length > displayedModels.length && (
 							<div className="px-11 py-2 text-2xs" style={{ color: theme.colors.textDim }}>
 								Showing {displayedModels.length} of {filteredModels.length} models. Type above to
 								filter.
 							</div>
 						)}
-						{filteredModels.length === 0 && (
+						{onModelChange && filteredModels.length === 0 && (
 							<div className="px-11 py-2 text-xs" style={{ color: theme.colors.textDim }}>
 								No models match "{modelFilter.trim()}"
 							</div>
+						)}
+						{onModelChange && modelSources && expanded === 'model' && (
+							<SheetSourceModelRows theme={theme} binding={modelSources} />
 						)}
 					</PhoneSheetSection>
 				</div>
@@ -446,3 +475,48 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 		</PhoneBottomSheet>
 	);
 });
+
+/**
+ * The agent's source models under the provider's, each source under its name.
+ * Its own component so the sources are asked for their models only while the
+ * Model section is open.
+ */
+function SheetSourceModelRows({
+	theme,
+	binding,
+}: {
+	theme: Theme;
+	binding: ModelSourceMenuBinding;
+}) {
+	const { groups, selectedSpec, onSelect, loading } = useModelSourceMenu(binding, '');
+	return (
+		<>
+			{groups.map((group) => (
+				<div key={group.label} data-testid="model-source-group">
+					<p
+						className="pl-11 pr-4 pt-3 pb-1 text-2xs font-bold uppercase tracking-wide"
+						style={{ color: theme.colors.textDim }}
+					>
+						{group.label}
+					</p>
+					{group.options.map((option) => (
+						<PhoneSheetOptionRow
+							key={option.value}
+							label={option.label}
+							selected={option.value === selectedSpec}
+							accent={theme.colors.accent}
+							onSelect={() => onSelect(option.value)}
+							theme={theme}
+							testId="model-source-option"
+						/>
+					))}
+				</div>
+			))}
+			{loading && (
+				<p className="pl-11 pr-4 py-2 text-xs" style={{ color: theme.colors.textDim }}>
+					Listing model sources...
+				</p>
+			)}
+		</>
+	);
+}

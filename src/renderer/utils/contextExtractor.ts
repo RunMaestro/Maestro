@@ -15,9 +15,12 @@ import type { SessionMessagesResult, SessionReadOptions } from '../../main/agent
 import { canonicalJson } from '../../shared/canonicalJson';
 import { redactSecrets } from '../../shared/redactSecrets';
 import { matchesNativeSessionBinding } from '../../shared/maestro-lib/agents/providerSwap';
+import { getContextWindowForAgent } from '../../shared/agentConstants';
+import { resolveContextWindow } from './contextWindowPrecedence';
 import { countTokens, estimateTokens } from './tokenCounter';
 import { calculateContextTokens } from './contextUsage';
 import { logger } from './logger';
+import { projectTabProvider, resolveTabNativeProvider } from './providerTabSessions';
 
 // Marks a text projection so shared formatters keep its provenance and tool
 // evidence. It conveys no native ownership or permission to resume/migrate.
@@ -43,20 +46,21 @@ export function extractTabContext(
 	sessionName: string,
 	session: Session
 ): ContextSource {
+	const native = projectTabProvider(session, tab, resolveTabNativeProvider(tab, session));
 	// Build a display name that includes both session and tab info
-	const tabDisplayName = tab.name || (tab.agentSessionId?.slice(0, 8) ?? 'New Tab');
+	const tabDisplayName = tab.name || (native.tab?.agentSessionId?.slice(0, 8) ?? 'New Tab');
 	const displayName = `${sessionName} / ${tabDisplayName}`;
 
 	return {
 		type: 'tab',
 		sessionId: session.id,
 		tabId: tab.id,
-		agentSessionId: tab.agentSessionId ?? undefined,
+		agentSessionId: native.tab?.agentSessionId ?? undefined,
 		projectRoot: session.projectRoot,
 		name: displayName,
 		logs: [...tab.logs], // Shallow copy to prevent mutations
-		usageStats: tab.usageStats ? { ...tab.usageStats } : undefined,
-		agentType: session.toolType,
+		usageStats: native.tab?.usageStats ? { ...native.tab.usageStats } : undefined,
+		agentType: native.agent.toolType,
 	};
 }
 
@@ -214,6 +218,7 @@ export async function extractStoredSessionContext(
 			timestamp: new Date(msg.timestamp).getTime(),
 			source: mapRoleToSource(msg.role || msg.type),
 			text: msg.content,
+			turnProvider: agentId,
 		}));
 
 		// Build display name from first user message or session ID
@@ -924,6 +929,82 @@ export function formatLogsForContextInjection(
 		omittedImages,
 		estimatedTokens: estimateTokens(text),
 	};
+}
+
+/**
+ * Maximum recommended context tokens before warning the user, and the bound for
+ * context injected into a target whose window is unknown (safe for most models).
+ */
+export const MAX_CONTEXT_TOKENS_WARNING = 100000;
+
+/**
+ * Share of the target's context window injected context may take, leaving
+ * room for the target's own conversation and the reply.
+ */
+const INJECTED_CONTEXT_WINDOW_SHARE = 0.5;
+
+/**
+ * Token budget for context injected into a target tab. Uses the same window
+ * ranking as the header gauge (model marker, user-edited, provider-reported,
+ * stored, agent default). A provider with no known window (Grok until its
+ * selected model reports one) gets the conservative fixed bound, never a
+ * figure derived from cumulative usage totals.
+ */
+function resolveInjectionBudget(
+	targetAgent: Session,
+	targetTab: AITab | undefined,
+	provider?: ToolType
+): { maxTokens: number; windowKnown: boolean } {
+	if (!targetTab) return { maxTokens: MAX_CONTEXT_TOKENS_WARNING, windowKnown: false };
+	// The tab's own provider decides the window, not the agent's default one.
+	const { agent, tab = targetTab } = projectTabProvider(targetAgent, targetTab, provider);
+	const { window } = resolveContextWindow({
+		customModel: tab.customModel ?? agent.customModel,
+		customContextWindow: agent.customContextWindow,
+		contextWindowSource: agent.contextWindowSource,
+		reportedWindow: tab.usageStats?.contextWindow,
+		reportedResolved: tab.usageStats?.contextWindowResolved,
+		configuredWindow: getContextWindowForAgent(agent.toolType),
+	});
+	if (window > 0)
+		return { maxTokens: Math.floor(window * INJECTED_CONTEXT_WINDOW_SHARE), windowKnown: true };
+	return { maxTokens: MAX_CONTEXT_TOKENS_WARNING, windowKnown: false };
+}
+
+/**
+ * A conversation as plain-text context for another tab or provider's next prompt: `header`, a
+ * line for anything left out, then the transcript, bounded to the target's context window.
+ * Undefined when the logs hold no conversation. Merge Into and a tab that continues on a
+ * provider with no converter both build their context here.
+ */
+export function buildInjectedContext(
+	logs: LogEntry[],
+	options: {
+		header: string;
+		/** Provider that produced the logs; Grok text is redacted like its export. */
+		sourceAgentType?: ToolType;
+		target: Session;
+		targetTab: AITab | undefined;
+		/** The provider the target tab runs on, when it is not the tab's own. */
+		targetProvider?: ToolType;
+	}
+): string | undefined {
+	const budget = resolveInjectionBudget(options.target, options.targetTab, options.targetProvider);
+	const injected = formatLogsForContextInjection(logs, {
+		sourceAgentType: options.sourceAgentType,
+		maxTokens: budget.maxTokens,
+	});
+	if (!injected.text) return undefined;
+	const disclosures: string[] = [];
+	if (injected.omittedForBudget > 0)
+		disclosures.push(
+			budget.windowKnown
+				? `Earlier entries were left out to fit this agent's context window.`
+				: `Earlier entries were left out to fit a conservative bound; this agent's context window is unknown.`
+		);
+	if (injected.omittedImages > 0)
+		disclosures.push(`${injected.omittedImages} image attachment(s) were not carried over.`);
+	return [options.header, ...disclosures, injected.text].join('\n\n');
 }
 
 export interface FormatLogsOptions {

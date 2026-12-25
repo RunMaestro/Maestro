@@ -119,6 +119,24 @@ describe('buildCueDailyRollup', () => {
 		]);
 	});
 
+	it('leaves out the events a gate or the injection screen stopped, which are not runs', () => {
+		const { stats, profiles } = buildCueDailyRollup(
+			[
+				makeEvent({ id: 'ran' }),
+				makeEvent({ id: 'gated', status: 'gated' }),
+				makeEvent({ id: 'blocked', status: 'blocked-injection' }),
+			],
+			noAttribution
+		);
+		expect(stats).toHaveLength(1);
+		expect(stats[0].totals.occurrences).toBe(1);
+		expect(profiles).toHaveLength(1);
+		expect(buildCueDailyRollup([makeEvent({ status: 'gated' })], noAttribution)).toEqual({
+			stats: [],
+			profiles: [],
+		});
+	});
+
 	it('keeps the shortest and longest duration exact and buckets the rest', () => {
 		const durations = [1_234, 45_678, 45_712, 98_765];
 		const [profile] = buildCueDailyRollup(

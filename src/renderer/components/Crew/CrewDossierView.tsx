@@ -741,12 +741,12 @@ export function CrewDossierView({
 							{
 								value: 'current',
 								label: 'This Project',
-								icon: <FolderKanban className="w-3 h-3" aria-hidden="true" />,
+								icon: FolderKanban,
 							},
 							{
 								value: 'all',
 								label: 'All Projects',
-								icon: <Globe className="w-3 h-3" aria-hidden="true" />,
+								icon: Globe,
 							},
 						]}
 					/>

@@ -43,7 +43,12 @@ import {
 import { filterYoloArgs } from '../../utils/agentArgs';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
 import { generateId } from '../../utils/ids';
-import { captureQueuedTurnSettings } from '../../utils/providerTabSessions';
+import {
+	captureQueuedTurnSettings,
+	codifyTurnSettings,
+	projectTabProvider,
+	resolveTabNativeProvider,
+} from '../../utils/providerTabSessions';
 import { prepareMaestroSystemPrompt } from '../../utils/spawnHelpers';
 import { hostedTargetOf, startHostedConversation } from '../../services/hostedTurns';
 
@@ -443,11 +448,11 @@ export function useMergeTransferHandlers(
 			const pendingBuffer = placement.terminalBuffer ?? null;
 
 			// Store source and target agents for progress modal display
-			setTransferSourceAgent(sourceSession.toolType);
 			setTransferTargetAgent(targetSession.toolType);
 
 			// Get source tab context
 			const sourceTab = sourceSession.aiTabs.find((t) => t.id === sourceTabId);
+			setTransferSourceAgent(resolveTabNativeProvider(sourceTab, sourceSession));
 			if (!pendingBuffer && !sourceTab) {
 				setTransferSourceAgent(null);
 				setTransferTargetAgent(null);
@@ -474,7 +479,7 @@ export function useMergeTransferHandlers(
 			const sourceName = pendingBuffer
 				? pendingBuffer.sourceName
 				: sourceSession.name || sourceSession.projectRoot.split('/').pop() || 'Unknown';
-			const sourceAgentName = sourceSession.toolType;
+			const sourceAgentName = resolveTabNativeProvider(sourceTab, sourceSession);
 
 			// Create the context message to be sent directly to the agent
 			const contextMessage = pendingBuffer
@@ -658,6 +663,9 @@ You are taking over this conversation. Based on the context above, provide a bri
 				...permissionModeFields(transferPermissionMode),
 			};
 
+			Object.assign(newTab, codifyTurnSettings(newTab, targetSession));
+			const launchSession = projectTabProvider(targetSession, newTab).agent;
+
 			// Add the new tab to the target session and set it as active
 			setSessions((prev) =>
 				prev.map((s) => {
@@ -699,20 +707,20 @@ You are taking over this conversation. Based on the context above, provide a bri
 			(async () => {
 				try {
 					// Get agent configuration
-					const agent = await window.maestro.agents.get(targetSession.toolType);
-					if (!agent) throw new Error(`${targetSession.toolType} agent not found`);
+					const agent = await window.maestro.agents.get(launchSession.toolType);
+					if (!agent) throw new Error(`${launchSession.toolType} agent not found`);
 
 					const isReadOnly = transferPermissionMode === 'readonly';
 					const baseArgs = agent.args ?? [];
 					const commandToUse = agent.path || agent.command;
 					if (!commandToUse) {
-						throw new Error(`${targetSession.toolType} agent has no command configured`);
+						throw new Error(`${launchSession.toolType} agent has no command configured`);
 					}
 
 					const effectivePrompt = contextMessage;
 
 					const appendSystemPrompt = await prepareMaestroSystemPrompt({
-						session: targetSession,
+						session: launchSession,
 						activeTabId: newTabId,
 					});
 
@@ -720,7 +728,7 @@ You are taking over this conversation. Based on the context above, provide a bri
 					const spawnSessionId = `${targetSessionId}-ai-${newTabId}`;
 					await window.maestro.process.spawn({
 						sessionId: spawnSessionId,
-						toolType: targetSession.toolType,
+						toolType: launchSession.toolType,
 						cwd: targetSession.cwd,
 						command: commandToUse,
 						args: isReadOnly ? filterYoloArgs(baseArgs, agent) : [...baseArgs],
@@ -729,13 +737,14 @@ You are taking over this conversation. Based on the context above, provide a bri
 						readOnlyMode: isReadOnly,
 						permissionMode: transferPermissionMode,
 						// Per-session config overrides (if set)
-						sessionCustomPath: targetSession.customPath,
-						sessionCustomArgs: targetSession.customArgs,
+						sessionCustomPath: launchSession.customPath,
+						sessionCustomArgs: launchSession.customArgs,
 						sessionAdditionalDirectories: targetSession.additionalDirectories,
-						sessionCustomEnvVars: targetSession.customEnvVars,
-						sessionCustomModel: targetSession.customModel,
-						sessionCyberAccessProgram: targetSession.cyberAccessProgram,
-						sessionCustomContextWindow: targetSession.customContextWindow,
+						sessionCustomEnvVars: launchSession.customEnvVars,
+						sessionCustomModel: launchSession.customModel,
+						sessionCustomEffort: launchSession.customEffort,
+						sessionCyberAccessProgram: launchSession.cyberAccessProgram,
+						sessionCustomContextWindow: launchSession.customContextWindow,
 						sessionSshRemoteConfig: targetSession.sessionSshRemoteConfig,
 						// Windows stdin handling - context transfer prompts contain the
 						// full conversation history and can easily exceed shell limits
@@ -744,7 +753,7 @@ You are taking over this conversation. Based on the context above, provide a bri
 					captureException(error, {
 						extra: {
 							targetSessionId,
-							toolType: targetSession.toolType,
+							toolType: launchSession.toolType,
 							newTabId,
 							operation: 'context-transfer-spawn',
 						},

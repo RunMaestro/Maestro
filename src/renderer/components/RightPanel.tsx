@@ -59,6 +59,7 @@ import { useWindowOwnsSession } from '../contexts/WindowContext';
 import { notifyToast } from '../stores/notificationStore';
 import { isAutoRunDocumentLocked, reconcileDiskContent } from '../utils/autoRunDraft';
 import type { FileNode } from '../types/fileTree';
+import { PanelResizeHandle } from './ui/PanelResizeHandle';
 import { workingDirectoryFileTree } from '../utils/fileTreeRoot';
 import { workingDirectoryOf } from '../../shared/fileTreeRoot';
 import type { FileClickOptions } from '../hooks/ui/useAppHandlers';
@@ -296,6 +297,7 @@ export const RightPanel = memo(
 		const autoRunRef = useRef<AutoRunHandle | null>(null);
 		const {
 			panelRef,
+			isResizing: isRightPanelResizing,
 			onResizeStart: onRightPanelResizeStart,
 			transitionClass: rightPanelTransitionClass,
 		} = useResizablePanel({
@@ -706,9 +708,12 @@ export const RightPanel = memo(
 			>
 				{/* Resize Handle */}
 				{rightPanelOpen && (
-					<div
-						className="resize-handle absolute top-0 left-0 w-3 h-full cursor-col-resize border-l-4 border-transparent hover:border-blue-500 transition-colors z-20"
-						onPointerDown={onRightPanelResizeStart}
+					<PanelResizeHandle
+						theme={theme}
+						edge="left"
+						isResizing={isRightPanelResizing}
+						onResizeStart={onRightPanelResizeStart}
+						label="Resize the Right Bar"
 					/>
 				)}
 

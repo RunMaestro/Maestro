@@ -554,7 +554,7 @@ async function captureTheme(theme) {
 				await cdp.escape();
 				if (shot.surface) {
 					const res = await bridge.send(
-						{ type: 'open_modal', surface: shot.surface, tab: shot.tab },
+						{ type: 'open_modal', surface: shot.surface, tab: shot.tab, group: shot.group },
 						'open_modal_result'
 					);
 					// The handler answers with success:false for a surface behind a

@@ -42,7 +42,7 @@ import { addLocalDays, parseLocalYmd, toLocalYmd } from '../../../shared/localDa
 import { computeWeightedPercentiles } from '../../../shared/percentiles';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { buildCueRunSummary, parseSubscriptionName } from '../../../shared/cue/cue-summary';
-import type { CueEventType } from '../../../shared/cue/contracts';
+import { isCueRunSkipped, type CueEventType } from '../../../shared/cue/contracts';
 import type { CueHistoryGroup, HistoryEntry } from '../../../shared/types';
 import { getAgentTypesForSessions, type SessionTokenSummary } from './cue-token-accessor';
 import { resolveCueEventAttribution } from './cue-run-attribution';
@@ -560,7 +560,15 @@ export async function getCueStatsAggregation(
 
 	// All reads happen before the first await: the prune moves whole days from
 	// one source to the other, and must not do so between them.
-	const allEvents = getCueEventsForStats(windowStartMs, ORPHANED_RUN_MESSAGE);
+	// A `gated` row is an event a subscription's gate skipped, not a run: it
+	// spent no agent time and no tokens. Counting it as an occurrence would
+	// bury the real runs under the events the gate exists to filter out. A
+	// run the injection screen blocked spent none either, and its duration is
+	// the classifier's, so it stays out of these run statistics too. The daily
+	// rollup leaves both out the same way (`buildCueDailyRollup()`).
+	const allEvents = getCueEventsForStats(windowStartMs, ORPHANED_RUN_MESSAGE).filter(
+		(event) => !isCueRunSkipped(event.status)
+	);
 	const allRolledUp = getCueDailyStats(windowStartMs);
 	const allProfiles = getCueDailyProfiles(windowStartMs);
 	const statsSince = getCueStatsSince();
@@ -692,7 +700,10 @@ export async function getCueStatsSourceTotals(
 	timeRange: CueStatsTimeRange
 ): Promise<CueStatsSourceTotals> {
 	const windowStartMs = getTimeRangeStart(timeRange);
-	const events = getCueEventsForStats(windowStartMs, ORPHANED_RUN_MESSAGE);
+	// Skipped events are not runs, exactly as in the full aggregation.
+	const events = getCueEventsForStats(windowStartMs, ORPHANED_RUN_MESSAGE).filter(
+		(event) => !isCueRunSkipped(event.status)
+	);
 	const rolledUp = getCueDailyStats(windowStartMs);
 	const statsSince = getCueStatsSince();
 	const { tokensByEvent } = await resolveCueEventAttribution(events, { sinceMs: windowStartMs });

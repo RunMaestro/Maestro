@@ -52,6 +52,11 @@ vi.mock('../../../../main/stats/token-usage/token-usage-accessor', () => ({
 	getTokenUsageAggregate: (...args: unknown[]) => mockGetTokenUsageAggregate(...args),
 }));
 
+const mockReadModelUsage = vi.fn();
+vi.mock('../../../../main/local-models/model-usage', () => ({
+	readModelUsage: (...args: unknown[]) => mockReadModelUsage(...args),
+}));
+
 // Mock the stats-db module
 vi.mock('../../../../main/stats', () => ({
 	getStatsDB: vi.fn(),
@@ -144,6 +149,7 @@ describe('stats IPC handlers', () => {
 			getInitializationResult: vi.fn().mockReturnValue(null),
 			clearInitializationResult: vi.fn(),
 			recordResilienceEvent: vi.fn().mockReturnValue('resilience-id'),
+			recordAutoDriveEvent: vi.fn().mockReturnValue('auto-drive-id'),
 			recordWizardRun: vi.fn().mockReturnValue('wizard-run-id'),
 			getDatabaseSize: vi.fn().mockReturnValue({ sizeBytes: 1024, sizeFormatted: '1 KB' }),
 			recordSessionCreated: vi.fn().mockReturnValue('session-lifecycle-id'),
@@ -189,6 +195,7 @@ describe('stats IPC handlers', () => {
 				'stats:get-autorun-turns-by-hour',
 				'stats:get-shortcut-usage-by-shortcut',
 				'stats:get-aggregation',
+				'stats:get-model-usage',
 				'stats:export',
 				'stats:get-database-size',
 				'stats:record-session-created',
@@ -667,6 +674,27 @@ describe('stats IPC handlers', () => {
 			});
 		});
 
+		describe('stats:get-model-usage', () => {
+			it('answers with the named model usage record for the range, and broadcasts nothing', async () => {
+				const usage = { range: 'month', sources: [] };
+				mockReadModelUsage.mockResolvedValue(usage);
+				const handler = handlers.get('stats:get-model-usage');
+
+				const result = await handler!({} as any, 'month');
+
+				expect(mockReadModelUsage).toHaveBeenCalledWith('month');
+				expect(result).toBe(usage);
+				expect(mockMainWindow.webContents.send).not.toHaveBeenCalled();
+			});
+
+			it('rejects with the reason for a range the service refuses', async () => {
+				mockReadModelUsage.mockRejectedValue(new Error('Invalid range.'));
+				const handler = handlers.get('stats:get-model-usage');
+
+				await expect(handler!({} as any, 'fortnight')).rejects.toThrow('Invalid range.');
+			});
+		});
+
 		describe('delegation reads', () => {
 			it('forward the range to the shared delegation reads', async () => {
 				mockGetDelegationTotals.mockReturnValue({ totals: true });
@@ -946,6 +974,19 @@ describe('stats IPC handlers', () => {
 
 			expect(result).toBe('resilience-id');
 			expect(mockMainWindow.webContents.send).toHaveBeenCalledWith('stats:updated', 'resilience');
+		});
+
+		it('broadcasts the Auto Drive table after a turn is counted', async () => {
+			const result = await handlers.get('stats:record-auto-drive')!({} as any, {
+				id: 'event-1',
+				sessionId: 'session-1',
+				agentType: 'claude-code',
+				outcome: 'sent',
+				decidedAt: 1,
+			});
+
+			expect(result).toBe('auto-drive-id');
+			expect(mockMainWindow.webContents.send).toHaveBeenCalledWith('stats:updated', 'auto_drive');
 		});
 
 		it('broadcasts the wizard table after a wizard milestone', async () => {

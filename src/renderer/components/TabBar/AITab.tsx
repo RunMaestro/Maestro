@@ -12,6 +12,7 @@ import { activeStatusHalo, getConnectingColor } from '../../utils/theme';
 import { AITabOverlayMenu } from './AITabOverlayMenu';
 import { TabChipShell } from './TabChipShell';
 import { WizardIndicator } from '../SessionList/WizardIndicator';
+import { TabVoiceIndicator } from './TabVoiceIndicator';
 import { useTabHasActiveOutage } from '../../stores/retryStore';
 import { useComposerInputStore } from '../../stores/composerInputStore';
 import { useSessionStore } from '../../stores/sessionStore';
@@ -59,6 +60,8 @@ export interface AITabProps {
 	onStar?: (tabId: string, starred: boolean) => void;
 	/** Stable callback - receives tabId */
 	onMarkUnread?: (tabId: string) => void;
+	/** Stable callback - receives tabId */
+	onPreviewContinuity?: (tabId: string) => void;
 	/** Stable callback - receives tabId */
 	onMergeWith?: (tabId: string) => void;
 	/** Stable callback - receives tabId */
@@ -124,6 +127,7 @@ export const AITab = memo(function AITab({
 	onRename,
 	onStar,
 	onMarkUnread,
+	onPreviewContinuity,
 	onMergeWith,
 	onSendToAgent,
 	onSummarizeAndContinue,
@@ -281,6 +285,11 @@ export const AITab = memo(function AITab({
 
 			<WizardIndicator active={isWizard} generatingDocs={!!tab.wizardState?.isGeneratingDocs} />
 
+			{/* A Cappella - this is the tab voice-dispatched prompts are landing in.
+			    Reads the voice store itself and renders null when the Encore Feature
+			    is off, so nothing needs threading through the tab bar. */}
+			<TabVoiceIndicator tabId={tabId} theme={theme} />
+
 			{tab.isGeneratingName && (
 				<span title="Generating tab name...">
 					<Spinner size={12} color={theme.colors.textDim} decorative />
@@ -350,6 +359,7 @@ export const AITab = memo(function AITab({
 					onMergeWith={onMergeWith}
 					onSendToAgent={onSendToAgent}
 					onSummarizeAndContinue={onSummarizeAndContinue}
+					onPreviewContinuity={onPreviewContinuity}
 					onCopyContext={onCopyContext}
 					onExportHtml={onExportHtml}
 					onSnooze={onSnooze}

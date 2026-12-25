@@ -111,6 +111,21 @@ describe('useAgentSessionIdListener', () => {
 		expect(updated.agentSessionId).toBe('agent-uuid-1');
 	});
 
+	it("notes a detached turn's id on the turn, and keeps the session the tab resumes", async () => {
+		const tab = createMockAITab({ id: 'tab-1', agentSessionId: 'own-id', turnDetached: {} });
+		useSessionStore.setState({
+			sessions: [createMockSession({ id: 'sess-1', aiTabs: [tab], activeTabId: 'tab-1' })],
+		} as any);
+
+		renderHook(() => useAgentSessionIdListener({ batchedUpdater: makeBatched() }));
+		await handler!('sess-1-ai-tab-1', 'side-id');
+
+		expect(useSessionStore.getState().sessions[0].aiTabs[0]).toMatchObject({
+			agentSessionId: 'own-id',
+			turnDetached: { agentSessionId: 'side-id' },
+		});
+	});
+
 	it('skips session-level id for claude-code (treats fork ids as throwaway)', async () => {
 		const tab = createMockAITab({ id: 'tab-1', awaitingSessionId: true });
 		const session = createMockSession({
@@ -477,7 +492,10 @@ describe('useAgentSessionIdListener', () => {
 			});
 			expect(useSessionStore.getState().sessions[0]).toEqual({
 				...captured,
-				aiTabs: [{ ...captured.aiTabs[0], awaitingSessionId: false }],
+				// The turn's codified session id follows the observed one.
+				aiTabs: [
+					{ ...captured.aiTabs[0], awaitingSessionId: false, turnSessionId: 'native-observed' },
+				],
 			});
 			expect(window.maestro.agentSessions.registerSessionOrigin).not.toHaveBeenCalled();
 			expect(batched.updateContextUsage).not.toHaveBeenCalled();
@@ -523,6 +541,10 @@ describe('useAgentSessionIdListener', () => {
 					aiTabs: [
 						{
 							...captured.aiTabs[0],
+							// A parked slot that gains a conversation marks the tab for
+							// translation, and the turn's codified session id follows it.
+							pendingTranslation: 'grok',
+							turnSessionId: 'native-observed',
 							providerSessions: {
 								grok: {
 									agentSessionId: 'native-observed',
@@ -838,6 +860,8 @@ describe('useAgentSessionIdListener', () => {
 				...parked,
 				aiTabs: parked.aiTabs.map((tab, i) => ({
 					...tab,
+					pendingTranslation: 'grok',
+					turnSessionId: 'native-observed',
 					providerSessions: {
 						grok: {
 							...tab.providerSessions!.grok,
@@ -851,4 +875,29 @@ describe('useAgentSessionIdListener', () => {
 			expect(useNotificationStore.getState().toasts).toEqual([]);
 		});
 	});
+});
+
+it('writes a pinned Codex identity to its live tab without changing the Claude agent identity', async () => {
+	const tab = createMockAITab({
+		id: 'tab-1',
+		tabProvider: 'codex',
+		turnProvider: 'codex',
+		awaitingSessionId: true,
+	});
+	useSessionStore.setState({
+		sessions: [
+			createMockSession({
+				id: 'sess-1',
+				toolType: 'claude-code',
+				agentSessionId: 'claude-default',
+				aiTabs: [tab],
+				activeTabId: tab.id,
+			}),
+		],
+	});
+	renderHook(() => useAgentSessionIdListener({ batchedUpdater: makeBatched() }));
+	await handler!('sess-1-ai-tab-1', 'codex-native');
+	const session = useSessionStore.getState().sessions[0];
+	expect(session.aiTabs[0].agentSessionId).toBe('codex-native');
+	expect(session.agentSessionId).toBe('claude-default');
 });

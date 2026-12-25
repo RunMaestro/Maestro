@@ -35,6 +35,7 @@ export const TOKENS_SECTIONS = ['token-stats', 'resilience'] as const;
 export const ACTIVITY_SECTIONS = [
 	'prompt-cadence',
 	'delegation-trend',
+	'auto-drive',
 	'activity-heatmap',
 	'duration-trends',
 ] as const;
@@ -71,6 +72,7 @@ const SECTION_LABELS: Record<SectionId, string> = {
 	'delegation-score': 'Delegation Score',
 	'prompt-cadence': 'Prompts',
 	'delegation-trend': 'Interactive vs Delegated Trend',
+	'auto-drive': 'Auto Drive',
 	'query-percentiles': 'Query Duration Percentiles',
 	'autorun-task-percentiles': 'Auto Run Agent Turn Duration Percentiles',
 	'agent-overview-cards': 'Agent Cards',
@@ -128,10 +130,14 @@ export function getSectionsForViewMode(
 			return AUTORUN_SECTIONS;
 		case 'provider-usage':
 			return PROVIDER_USAGE_SECTIONS;
+		// Panels that load for themselves have no fixed section list to walk:
+		// what they draw comes and goes with their own data.
 		case 'cue':
 			return CUE_SECTIONS;
 		case 'shortcuts':
 			return SHORTCUTS_SECTIONS;
+		case 'models':
+			return [];
 		default:
 			return OVERVIEW_SECTIONS;
 	}

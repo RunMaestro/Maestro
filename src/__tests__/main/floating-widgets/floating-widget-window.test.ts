@@ -69,6 +69,7 @@ type MockWindow = EventEmitter & {
 
 const GAUGE = FLOATING_WIDGET_SPECS['throughput-gauge'];
 const MEDIA = FLOATING_WIDGET_SPECS['media-player'];
+const VOICE = FLOATING_WIDGET_SPECS['acappella-voice'];
 
 /** An in-memory bounds store and registry, standing in for the real ones. */
 function makeDeps(initial?: FloatingWidgetBounds, overrides: { isDevelopment?: boolean } = {}) {
@@ -162,6 +163,32 @@ describe('floating widget window lifecycle', () => {
 			visibleOnFullScreen: false,
 			skipTransformProcessType: true,
 		});
+	});
+
+	it('the voice HUD enters a full-screen space only for the show itself, each time it is summoned', () => {
+		const { deps } = makeDeps();
+		const widget = createFloatingWidgetWindow(VOICE, deps);
+		widget.show();
+		const win = lastWindow();
+		paint(win);
+
+		// Hidden, then summoned again (a new voice session): it joins the current space.
+		widget.hide();
+		widget.show();
+		expect(win.showInactive).toHaveBeenCalledTimes(2);
+
+		const { calls, invocationCallOrder } = win.setVisibleOnAllWorkspaces.mock;
+		for (const showOrder of win.showInactive.mock.invocationCallOrder) {
+			const before = calls.filter((_, i) => invocationCallOrder[i] < showOrder).at(-1);
+			const after = calls.find((_, i) => invocationCallOrder[i] > showOrder);
+			expect(before?.[1]).toEqual({ visibleOnFullScreen: true, skipTransformProcessType: true });
+			expect(after?.[1]).toEqual({ visibleOnFullScreen: false, skipTransformProcessType: true });
+		}
+		expect(win.setVisibleOnAllWorkspaces).toHaveBeenLastCalledWith(true, {
+			visibleOnFullScreen: false,
+			skipTransformProcessType: true,
+		});
+		expect(win.focus).not.toHaveBeenCalled();
 	});
 
 	it('loads the renderer with the widget id in the URL', () => {

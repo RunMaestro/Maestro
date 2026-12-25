@@ -31,6 +31,7 @@ import {
 	Terminal,
 	Layers,
 	PencilLine,
+	PenTool,
 	ListChecks,
 	type LucideIcon,
 } from 'lucide-react';
@@ -47,6 +48,8 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { useWindowContextOptional } from '../../contexts/WindowContext';
 import { buildMaestroUrl } from '../../utils/buildMaestroUrl';
 import { openUiSurface } from '../../utils/openUiSurface';
+import { canUseSketchBook } from '../../utils/sketchBookAvailability';
+import { newSketchBookInActiveAgent } from '../../services/sketchTabs';
 import { openUrl } from '../../utils/openUrl';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { scopeSessionsToOwningWindow } from '../../utils/windowTargets';
@@ -337,6 +340,24 @@ export function HamburgerMenuContent({
 			}
 		);
 	}
+	if (canUseSketchBook(encoreFeatures)) {
+		features.push(
+			{
+				icon: PenTool,
+				label: 'New Sketch Book',
+				description: 'Excalidraw canvas for the active agent',
+				onSelect: select(() => void newSketchBookInActiveAgent()),
+				shortcut: shortcuts.newSketchBook?.keys,
+			},
+			{
+				icon: BookOpen,
+				label: 'Sketch Books',
+				description: 'Search, reopen, rename, or delete every sketch',
+				onSelect: select(() => openModal('sketchBooks')),
+				shortcut: shortcuts.showSketchBooks?.keys,
+			}
+		);
+	}
 	if (encoreFeatures.dataview) {
 		features.push({
 			icon: ListChecks,
@@ -403,7 +424,7 @@ export function HamburgerMenuContent({
 					icon={Bell}
 					label="Notification Center"
 					description="Unread notifications and history"
-					onSelect={select(() => openUiSurface('notification-center'))}
+					onSelect={select(() => openUiSurface({ surface: 'notification-center' }))}
 					shortcut={shortcuts.openNotificationCenter?.keys}
 				/>
 			)}
@@ -413,7 +434,7 @@ export function HamburgerMenuContent({
 					icon={Bot}
 					label="Agent Modals"
 					description="Reports and forms from your agents"
-					onSelect={select(() => openUiSurface('agent-modals'))}
+					onSelect={select(() => openUiSurface({ surface: 'agent-modals' }))}
 					shortcut={shortcuts.agentModals?.keys}
 					iconBadge={
 						<CornerCountBadge
@@ -431,7 +452,7 @@ export function HamburgerMenuContent({
 					icon={PencilLine}
 					label="Draft Messages"
 					description="Review and send unsent drafts"
-					onSelect={select(() => openUiSurface('draft-messages'))}
+					onSelect={select(() => openUiSurface({ surface: 'draft-messages' }))}
 					shortcut={shortcuts.sendAllDrafts?.keys}
 					iconBadge={
 						<CornerCountBadge
@@ -523,7 +544,7 @@ export function HamburgerMenuContent({
 				icon={Lightbulb}
 				label="Did You Know?"
 				description="Discover a Maestro feature"
-				onSelect={select(() => openUiSurface('did-you-know'))}
+				onSelect={select(() => openUiSurface({ surface: 'did-you-know' }))}
 				shortcut={shortcuts.didYouKnow?.keys}
 			/>
 			{startTour && !phone && (

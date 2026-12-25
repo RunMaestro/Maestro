@@ -141,6 +141,7 @@ export const InputTextarea = memo(function InputTextarea({
 			theme={theme}
 			value={inputValue}
 			inputRef={inputRef}
+			aiComposer={!isTerminalMode}
 			placeholder={
 				isTerminalMode
 					? 'Run shell command...'

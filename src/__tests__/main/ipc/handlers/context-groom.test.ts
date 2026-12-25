@@ -20,9 +20,20 @@ vi.mock('../../../../main/utils/context-groomer', () => ({
 
 vi.mock('../../../../main/stores', () => ({ getSettingsStore: vi.fn() }));
 vi.mock('../../../../main/agents', () => ({ getSessionStorage: vi.fn() }));
+vi.mock('../../../../main/context-footprint-service', () => ({
+	auditStoredAgentContextFootprint: vi.fn(),
+}));
+// A summary asks the `tab-summary` Local Models task first; `use-provider`
+// hands it back to the agent spawn these tests inspect.
+vi.mock('../../../../main/local-models/task-router', () => ({
+	MAX_TASK_MAX_TOKENS: 8192,
+	runLocalTask: vi.fn(async () => ({ status: 'use-provider' })),
+}));
 
 import { registerContextHandlers } from '../../../../main/ipc/handlers/context';
 import { getSessionStorage } from '../../../../main/agents';
+import { auditStoredAgentContextFootprint } from '../../../../main/context-footprint-service';
+import { auditContextFootprint } from '../../../../shared/contextFootprint';
 import { installHostedLaunchGuard } from '../../../../main/utils/hosted-launch-guard';
 import { agentModeFields } from '../../../helpers/mockSession';
 
@@ -51,6 +62,31 @@ beforeEach(() => {
 	groomContext
 		.mockReset()
 		.mockResolvedValue({ response: '2', durationMs: 1, completionReason: '' });
+});
+
+describe('context:getFootprint', () => {
+	it('forwards only the selected stored identity, ignoring path and environment extras', async () => {
+		const audit = auditContextFootprint({
+			subject: { agentId: 'selected', toolType: 'codex', projectRoot: '/fixture' },
+			components: [],
+			configured: [],
+			notes: [],
+		});
+		vi.mocked(auditStoredAgentContextFootprint).mockResolvedValueOnce(audit);
+		const handler = register({}, 'context:getFootprint');
+		await expect(handler({}, 'selected', { projectRoot: '/elsewhere', env: {} })).resolves.toBe(
+			audit
+		);
+		expect(auditStoredAgentContextFootprint).toHaveBeenLastCalledWith('selected');
+		expect(groomContext).not.toHaveBeenCalled();
+	});
+	it('preserves service errors for the caller', async () => {
+		vi.mocked(auditStoredAgentContextFootprint).mockRejectedValueOnce(
+			new Error('agent unavailable')
+		);
+		const handler = register({}, 'context:getFootprint');
+		await expect(handler({}, 'missing')).rejects.toThrow('agent unavailable');
+	});
 });
 
 describe('context:getStoredSession', () => {
@@ -161,7 +197,7 @@ describe('context:groomContext', () => {
 		const modelOf = () => groomContext.mock.calls[0][0].sessionCustomModel;
 
 		it('summarizes on it when the provider has no cheap model', async () => {
-			await register()({}, '/project', 'codex', 'summarize', {
+			await register()({}, '/project', 'opencode', 'summarize', {
 				cheapTurn: true,
 				customModel: 'gpt-6-luna',
 			});
@@ -194,38 +230,49 @@ describe('context:groomContext', () => {
 			expect(modelOf()).toBeUndefined();
 		});
 
-		it('leaves a chosen utility model in charge', async () => {
-			await register({ utilityAgentId: 'codex', utilityModelId: 'gpt-5.5-mini' })(
-				{},
-				'/project',
-				'codex',
-				'groom',
-				{ customModel: 'gpt-6-luna' }
-			);
+		it('leaves the Model Map model in charge', async () => {
+			await register({
+				modelMap: {
+					housekeeping: { type: 'provider', agentId: 'codex', modelId: 'gpt-5.5-mini' },
+				},
+			})({}, '/project', 'codex', 'groom', { customModel: 'gpt-6-luna' });
 			// Sent once, as the session model: `modelId` would add a second model flag.
 			expect(groomContext.mock.calls[0][0].modelId).toBeUndefined();
 			expect(modelOf()).toBe('gpt-5.5-mini');
 		});
 	});
 
+	// Summaries follow the Model Map's Agent model, so these map that slot.
 	describe('the cheap tier of a summary', () => {
 		const optionsOf = () => groomContext.mock.calls[0][0];
 
-		it('comes from the utility agent that runs it, not the calling agent', async () => {
-			await register({ utilityAgentId: 'opencode' })({}, '/project', 'claude-code', 'summarize', {
-				cheapTurn: true,
-			});
+		it('comes from the mapped provider that runs it, not the calling agent', async () => {
+			await register({ modelMap: { agent: { type: 'provider', agentId: 'opencode' } } })(
+				{},
+				'/project',
+				'claude-code',
+				'summarize',
+				{
+					cheapTurn: true,
+				}
+			);
 			expect(optionsOf()).toMatchObject({ agentType: 'opencode' });
 			// Claude's `haiku` and `low` mean nothing to OpenCode, which has no cheap tier.
 			expect(optionsOf().sessionCustomModel).toBeUndefined();
 			expect(optionsOf().sessionCustomEffort).toBeUndefined();
 		});
 
-		it('gives a Claude Code utility agent its own cheap model when the agent runs Codex', async () => {
-			await register({ utilityAgentId: 'claude-code' })({}, '/project', 'codex', 'summarize', {
-				cheapTurn: true,
-				customModel: 'gpt-6-luna',
-			});
+		it('gives a mapped Claude Code its own cheap model when the agent runs Codex', async () => {
+			await register({ modelMap: { agent: { type: 'provider', agentId: 'claude-code' } } })(
+				{},
+				'/project',
+				'codex',
+				'summarize',
+				{
+					cheapTurn: true,
+					customModel: 'gpt-6-luna',
+				}
+			);
 			expect(optionsOf()).toMatchObject({
 				agentType: 'claude-code',
 				sessionCustomModel: 'haiku',
@@ -237,15 +284,11 @@ describe('context:groomContext', () => {
 			['another provider', 'codex'],
 			['the same provider', 'claude-code'],
 		])(
-			'never replaces a utility model the user chose, for an agent on %s',
+			'never replaces a Model Map model the user chose, for an agent on %s',
 			async (_label, agentType) => {
-				await register({ utilityAgentId: 'claude-code', utilityModelId: 'sonnet' })(
-					{},
-					'/project',
-					agentType,
-					'summarize',
-					{ cheapTurn: true, customModel: 'gpt-6-luna' }
-				);
+				await register({
+					modelMap: { agent: { type: 'provider', agentId: 'claude-code', modelId: 'sonnet' } },
+				})({}, '/project', agentType, 'summarize', { cheapTurn: true, customModel: 'gpt-6-luna' });
 				expect(optionsOf()).toMatchObject({
 					agentType: 'claude-code',
 					sessionCustomModel: 'sonnet',

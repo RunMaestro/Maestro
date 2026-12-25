@@ -17,11 +17,13 @@ import {
 	UnsupportedCommandError,
 	CommandTimeoutError,
 } from '../services/maestro-client';
-import { ExitCode } from '../exit-codes';
 import { shellEscape } from '../../shared/maestro-lib/launch/shell-escape';
 import { MaestroNotRunningError } from '../services/maestro-not-running';
 import { CallerRunUnavailableError } from '../services/caller-run-unavailable';
 import type { GoalRunConfig } from '../../shared/goalDriven/types';
+import { ExitCode } from '../exit-codes';
+import { readRunOnFlags, reportedRunOnFlagContext } from '../services/run-on';
+import type { RunOnTarget } from '../../shared/local-models/run-on';
 import {
 	formatGoalPersistHours,
 	goalPersistHoursProblem,
@@ -43,6 +45,9 @@ interface GoalRunOptions {
 	 */
 	model?: string;
 	effort?: string;
+	/** This run's model source (`<source id>:<model>` or `provider`), and its context. */
+	modelSource?: string;
+	modelSourceContext?: string;
 	/**
 	 * Hand the run to the running desktop app instead of executing it in this
 	 * process. The run then behaves exactly like one started from the Auto Run
@@ -154,6 +159,7 @@ function goalRunDeepLink(agentId: string, tabId?: string): string {
  */
 async function runVisibleGoalRun(
 	agent: { id: string; name: string },
+	runOn: RunOnTarget | undefined,
 	goalConfig: GoalRunConfig,
 	options: GoalRunOptions
 ): Promise<void> {
@@ -197,6 +203,7 @@ async function runVisibleGoalRun(
 					}),
 					...(options.model?.trim() && { model: options.model.trim() }),
 					...(options.effort?.trim() && { effort: options.effort.trim() }),
+					...(runOn && { runOn }),
 				},
 				'launch_goal_run_result',
 				// The desktop waits for the run to actually reach a running state
@@ -305,8 +312,23 @@ export async function goalRun(
 		// provider (and honors SSH remotes), so a CLI-side `detectAgent` here would
 		// reject a perfectly runnable agent just because this machine lacks the
 		// binary. Everything after this point is the headless path.
+		// The run's model source, by the rules `update-agent --model-source` follows.
+		let runOn: RunOnTarget | undefined;
+		if (options.modelSource !== undefined || options.modelSourceContext !== undefined) {
+			const edit = readRunOnFlags(options, agent, await reportedRunOnFlagContext(options));
+			if (edit.kind === 'refused') {
+				failJsonl(edit.error, 'BAD_RUN_ON', useJson);
+			}
+			if (edit.kind === 'set') runOn = edit.target ?? { type: 'provider' };
+		}
+
 		if (options.visible) {
-			await runVisibleGoalRun(agent, buildGoalConfig(trimmedGoal, options, useJson), options);
+			await runVisibleGoalRun(
+				agent,
+				runOn,
+				buildGoalConfig(trimmedGoal, options, useJson),
+				options
+			);
 			return;
 		}
 
@@ -338,6 +360,7 @@ export async function goalRun(
 					verbose: options.verbose,
 					model: options.model?.trim() || undefined,
 					effort: options.effort?.trim() || undefined,
+					...(runOn ? { runOn } : {}),
 					signal,
 				}),
 			{ useJson, debug: false, exitOnAbort: true }

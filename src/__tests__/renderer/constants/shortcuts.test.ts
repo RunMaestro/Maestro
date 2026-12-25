@@ -212,8 +212,14 @@ describe('keyboard shortcut registry wiring', () => {
 		).toEqual([]);
 	});
 
-	it('keeps the Concerto and Throughput Gauge toggles on a modifier pair that produces no text', () => {
-		for (const id of ['toggleConcerto', 'toggleCadenzas', 'toggleThroughputGauge'] as const) {
+	it('keeps the Concerto, Throughput Gauge and Sketch Book chords on a modifier pair that produces no text', () => {
+		for (const id of [
+			'toggleConcerto',
+			'toggleCadenzas',
+			'toggleThroughputGauge',
+			'newSketchBook',
+			'showSketchBooks',
+		] as const) {
 			const keys = DEFAULT_SHORTCUTS[id].keys.map((k) => k.toLowerCase());
 			expect(keys, `${id} must hold Alt`).toContain('alt');
 			expect(keys, `${id} must pair Alt with Meta so it cannot type a character`).toContain('meta');
@@ -387,6 +393,8 @@ describe('DEFAULT_SHORTCUTS / TAB_SHORTCUTS / FIXED_SHORTCUTS duplicate bindings
 describe('every registered action has a handler', () => {
 	const UNBOUND_IDS = [
 		'showSnoozeList',
+		'tabCleanupSuggestions',
+		'openDelegationGraph',
 		'openMediaPlayer',
 		'mediaPlayPause',
 		'mediaNext',
@@ -396,6 +404,7 @@ describe('every registered action has a handler', () => {
 		'clearAllNotifications',
 		'toggleInAppToasts',
 		'openThemeSettings',
+		'dictate',
 		'toggleChatRawText',
 		'curtains',
 		'agentModals',

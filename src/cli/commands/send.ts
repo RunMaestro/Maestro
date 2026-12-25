@@ -10,6 +10,7 @@ import {
 	addHistoryEntry,
 	readStoredAiTabs,
 } from '../services/storage';
+import { readHarnessTierDefaults } from '../services/local-model-settings';
 import {
 	emitCodedError,
 	exitIfCallerRunUnavailable,
@@ -20,6 +21,11 @@ import { errorText } from '../../shared/serializeError';
 import { parseCodexCyberAccessInput } from '../../shared/codexCyberAccess';
 import { prepareMaestroSystemPromptCli } from '../services/system-prompt';
 import { requestCliSynopsis } from '../services/synopsis';
+import { admitCliConsult } from '../services/consult-budget-guard';
+import { resolveCliAutoTurn } from '../services/auto-turn';
+import { isAutoModel, isTurnModelName } from '../../shared/autoModel';
+import { autoModelProblem, autoTurnReport, type AutoTurnReport } from '../../shared/autoTurn';
+import { turnRunOnTarget } from '../../shared/autorunTurnSettings';
 import { estimateContextUsage } from '../../shared/maestro-lib/parsers/usage-aggregator';
 import { getAgentDefinition } from '../../shared/maestro-lib/providers/definitions';
 import type { TurnOutcome } from '../../shared/maestro-lib/streaming/turn-outcome';
@@ -66,12 +72,19 @@ import {
 	runPeerAgentAction,
 	type PeerAgentActionResult,
 } from '../../shared/maestro-lib/client/peer-actions';
-import { ExitCode } from '../exit-codes';
+import { ExitCode, exitWith } from '../exit-codes';
 
 interface SendOptions {
 	session?: string;
 	readOnly?: boolean;
 	tab?: boolean;
+	/**
+	 * `--model <model>`: this one turn's model, in place of the agent's own.
+	 * `auto` asks the desktop's model router for the tier and effort the message
+	 * needs, as a turn of an agent set to Auto does. On a peer's agent it is the
+	 * sender's own choice (`TurnOverrides`); `auto` is refused there.
+	 */
+	model?: string;
 	/** Fail closed when the desktop cannot start a run with plugin tools. */
 	requirePluginTools?: boolean;
 	/** Require an actual successful call to this namespaced plugin tool ID. */
@@ -89,8 +102,6 @@ interface SendOptions {
 	// `--no-synopsis` -> `synopsis: false`. Skips the extra summarization turn;
 	// the History entry then carries the response itself.
 	synopsis?: boolean;
-	/** Peer targets only: this turn's model, a sender's own tab choice (`TurnOverrides`). */
-	model?: string;
 	/** Peer targets only: this turn's effort. */
 	effort?: string;
 	/** Peer targets only: this turn's Codex Cyber Access Program. */
@@ -233,6 +244,8 @@ interface SendResponse {
 	toolReceipts?: PluginToolReceipt[];
 	/** How the turn ended: `completed`, `completed-with-warning`, `interrupted` or `crashed`. */
 	outcome?: TurnOutcome;
+	/** Set for a turn on the Auto model: how its pill reads, and what the router did. */
+	auto?: AutoTurnReport;
 	usage: {
 		inputTokens: number;
 		outputTokens: number;
@@ -252,9 +265,10 @@ interface DesktopSendAgentReply {
 	error?: string;
 	usageStats?: AgentResult['usageStats'];
 	toolReceipts?: PluginToolReceipt[];
+	auto?: AutoTurnReport;
 }
 
-type SendAgentResult = AgentResult & { toolReceipts?: PluginToolReceipt[] };
+type SendAgentResult = AgentResult & { toolReceipts?: PluginToolReceipt[]; auto?: AutoTurnReport };
 
 function buildResponse(
 	agentId: string,
@@ -288,6 +302,7 @@ function buildResponse(
 		...(result.success ? {} : { error: result.error }),
 		...(result.toolReceipts !== undefined ? { toolReceipts: result.toolReceipts } : {}),
 		...(result.outcome ? { outcome: result.outcome } : {}),
+		...(result.auto ? { auto: result.auto } : {}),
 		usage,
 	};
 }
@@ -392,17 +407,15 @@ export async function send(
 	}
 	if (hostRoute) return sendToPeer(hostRoute, message, options);
 
-	// Past this point the turn runs from this machine. These flags apply to one turn
-	// on a host (a `peer:agent` target, or a hosted agent's own id above); a local agent has no
-	// per-turn override here.
+	// Past this point the turn runs from this machine. `--model` applies to this one turn here
+	// too; these flags apply to one turn only on a host (a `peer:agent` target, or a hosted
+	// agent's own id above). For a local agent, set them with update-agent.
 	const hostOnlyFlag =
-		options.model !== undefined
-			? '--model'
-			: options.effort !== undefined
-				? '--effort'
-				: options.cyberAccessProgram !== undefined
-					? '--cyber-access-program'
-					: undefined;
+		options.effort !== undefined
+			? '--effort'
+			: options.cyberAccessProgram !== undefined
+				? '--cyber-access-program'
+				: undefined;
 	if (hostOnlyFlag) {
 		return emitCodedError(
 			`${hostOnlyFlag} is for an agent that runs on a host (peer:agent, or a hosted agent's own id), where it applies to this one turn. For a local agent, set it with update-agent.`,
@@ -426,6 +439,27 @@ export async function send(
 		const errorCode = `${agent.toolType.toUpperCase().replace(/-/g, '_')}_NOT_FOUND`;
 		return emitCodedError(`${def.name} CLI not found. Please install ${def.name}.`, errorCode);
 	}
+
+	// `--model`: this one turn's model. Checked before anything is started: a
+	// value that cannot be a model name, and an `auto` that would change nothing
+	// for this agent (the pickers do not offer it; the CLI refuses it by name).
+	const turnModel = options.model;
+	if (turnModel !== undefined) {
+		if (!isTurnModelName(turnModel)) {
+			return emitCodedError(
+				'--model takes a model name, or "auto" to let the model router decide.',
+				'INVALID_MODEL'
+			);
+		}
+		const autoProblem = isAutoModel(turnModel)
+			? autoModelProblem(agent, readHarnessTierDefaults())
+			: null;
+		if (autoProblem) {
+			return emitCodedError(`--model auto: ${autoProblem}`, 'AUTO_MODEL_UNAVAILABLE');
+		}
+	}
+	// What the turn runs on when nothing routes it: `--model`, else the agent's own.
+	const sendModel = turnModel ?? agent.customModel;
 
 	// Only resume a session when explicitly requested via --session flag.
 	// Without -s, always create a fresh session to prevent session leakage
@@ -495,6 +529,21 @@ export async function send(
 		);
 	}
 
+	// The consult budget, checked last so a send that was never going to start
+	// spends nothing. A send from an agent's shell is a consult made while
+	// working on some user message: it spends one from that message's chain, and
+	// when the chain is out it is refused here, loudly, because a silent no-op
+	// would read to the calling agent as a peer with nothing to say. A send the
+	// user runs is their own message and always passes. Either way the target is
+	// handed its place in the chain, on both routes below, so what IT sends and
+	// asks is counted against the same budget (see admitConsult).
+	const admission = admitCliConsult();
+	if (!admission.allowed) {
+		desktop?.disconnect();
+		return emitCodedError(admission.message, admission.code);
+	}
+	const consultChain = admission.chain;
+
 	// Spawn agent - spawnAgent handles --resume vs fresh session internally.
 	// Wrapped in captureCliRun so the send lands in the agent-run ledger.
 	// Ctrl+C stops the agent and reports `outcome: 'interrupted'`
@@ -533,6 +582,8 @@ export async function send(
 								prompt: agentPrompt,
 								providerSessionId: agentSessionId || undefined,
 								...(requiredToolId ? { requiredToolId } : {}),
+								...(turnModel !== undefined ? { model: turnModel } : {}),
+								consultChain,
 							},
 							'plugins_send_agent_result',
 							HEADLESS_RUN_COMPLETION_TIMEOUT_MS
@@ -582,6 +633,7 @@ export async function send(
 									: 'Required plugin tool returned no delivery receipt'),
 							usageStats: reply.usageStats,
 							...(requiredToolId ? { toolReceipts: reply.toolReceipts ?? [] } : {}),
+							...(reply.auto ? { auto: reply.auto } : {}),
 						};
 					}
 					if (requirePluginHost) {
@@ -591,24 +643,47 @@ export async function send(
 						};
 					}
 				}
+				// A turn on the Auto model (the agent's own setting, or `--model
+				// auto` for this one send) has no model of its own to pass:
+				// the desktop's model router decides this turn's model and effort,
+				// and the place when the tier names one. With no desktop to ask (or
+				// no decision) the turn runs on the agent's default. A tier target
+				// that cannot be used fails the send by name. (A send the desktop
+				// runs, above, is routed there, by the same resolver.)
+				const autoTurn = isAutoModel(sendModel)
+					? await resolveCliAutoTurn({
+							agent,
+							prompt: message,
+							agentEffort: agent.customEffort,
+							client: desktop,
+						})
+					: undefined;
+				if (autoTurn?.refusal) return { success: false, error: autoTurn.refusal.message };
+				for (const warning of autoTurn?.warnings ?? []) console.error(`Warning: ${warning}`);
 				const nativeControl = agent.harnessControlMode === 'native';
 				const appendSystemPrompt =
-					options.systemPrompt !== false ? await prepareMaestroSystemPromptCli(agent) : undefined;
-				return spawnAgent(agent.toolType, agent.cwd, agentPrompt, agentSessionId, {
+					options.systemPrompt !== false
+						? await prepareMaestroSystemPromptCli(agent, { consultChain })
+						: undefined;
+				const spawned = await spawnAgent(agent.toolType, agent.cwd, agentPrompt, agentSessionId, {
 					signal: interrupt.signal,
 					readOnlyMode: options.readOnly,
 					appendSystemPrompt,
 					// A send Cue started is still Cue's turn on this agent. Left
 					// unset otherwise, so the turn keeps the default origin.
 					...(origin.kind === 'cue' ? { querySource: 'cue' as const } : {}),
-					customModel: agent.customModel,
-					customEffort: agent.customEffort,
+					consultChain,
+					customModel: autoTurn ? autoTurn.model : sendModel,
+					customEffort: autoTurn ? autoTurn.effort : agent.customEffort,
 					cyberAccessProgram: agent.cyberAccessProgram,
 					customArgs: agent.customArgs,
 					// The agent's own binary, as a desktop tab spawn uses it.
 					sessionCustomPath: agent.customPath,
 					additionalDirectories: agent.additionalDirectories,
 					customEnvVars: agent.customEnvVars,
+					gatewayUrl: agent.gatewayUrl,
+					// The tier's target when Auto decided the place, else the agent's own.
+					runOn: turnRunOnTarget(autoTurn ?? {}, agent.runOn),
 					requiredSecrets: agent.requiredSecrets,
 					sshRemoteConfig: agent.sessionSshRemoteConfig,
 					// Honor the agent's Claude token source for every CLI transport.
@@ -619,6 +694,9 @@ export async function send(
 						? { harnessControlMode: 'native' as const, nativeSessionId: agent.id }
 						: {}),
 				});
+				return autoTurn
+					? { ...spawned, auto: autoTurnReport(autoTurn, { servedModel: spawned.servedModel }) }
+					: spawned;
 			},
 			settlementFromAgentResult
 		);
@@ -653,7 +731,7 @@ export async function send(
 		// would otherwise see a silent non-zero exit.
 		console.error(`maestro-cli send failed: ${result.error ?? 'unknown error'}`);
 		// 130 is the shell convention for an interrupt; 1 stays for real failures.
-		process.exit(result.outcome === 'interrupted' ? 130 : 1);
+		exitWith(result.outcome === 'interrupted' ? ExitCode.Interrupted : ExitCode.GeneralError);
 	}
 
 	// If --tab flag is set, focus the session tab in Maestro desktop
@@ -684,6 +762,8 @@ export async function send(
  * so the flag is refused rather than silently dropped.
  */
 function peerUnsupportedSendFlag(options: SendOptions): string | undefined {
+	// Auto routing runs on this desktop's model router; the host has its own.
+	if (options.model !== undefined && isAutoModel(options.model)) return '--model auto';
 	if (options.tab) return '--tab';
 	if (options.requirePluginTools) return '--require-plugin-tools';
 	if (options.requireToolReceipt !== undefined) return '--require-tool-receipt';

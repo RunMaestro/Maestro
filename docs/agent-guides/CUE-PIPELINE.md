@@ -250,6 +250,98 @@ Supports:
 - Dot-notation nested key access (`source.status`)
 - All conditions are AND'd
 
+### Gate (`gate` / `gate_on_unavailable`)
+
+A subscription's `gate` is a condition in plain language that a local model (the `cue-gate` Local
+Models task) answers against the event payload before a run starts. It is applied in
+`cue-dispatch-service.ts`, after the filter and before the run manager:
+
+- `src/shared/cue/gate.ts` holds everything pure: the reply schema, the event caps, the failure
+  policy (`resolveCueGateDecision`), and the record stamped on the event payload under `gate`.
+- The evaluator is injected (`CueEngineDeps.evaluateGate`); the engine never imports the model
+  stack. Desktop: `evaluateCueGate` in `src/main/local-models/cue-gate.ts`. Standalone runner: none,
+  which means "unavailable", not "no gate".
+- A "no" calls `onGated`: the run manager's `recordSkippedRun()` writes one `cue_events` row with
+  status `gated`, and the engine pushes it to the activity log. No slot, no completion, no chain.
+- Unavailable gate: fail OPEN with a `gateUnavailable` warning, unless `gate_on_unavailable: skip`.
+- Manual triggers (`payload.manual`) are never gated.
+- Both fields are in `triggerGroupKey()` and round-trip through the editor on the trigger node
+  (`TriggerNodeData.config.gate`). A gate hand-written on an `agent.completed` chain sub is honored
+  by the engine but is not carried by the editor's chain emission, the same as `filter` there.
+- Authoring: `<CueGateField>` (`CuePipelineEditor/panels/CueGateField.tsx`) is the one field, drawn by
+  `TriggerConfig` under every trigger that fires by itself (not `cli.trigger`, which is manual only)
+  and by `ScheduledTaskForm`. It shows the `cue-gate` task's readiness, because a condition with no
+  model checks nothing. `TriggerConfig` stores a blank gate as NO keys and never stores the default
+  policy; `triggerGroupKey` compares both keys as written.
+- CLI: `maestro-cli cue gate <sub>` (`set_cue_subscription_gate` -> `CueEngine.setSubscriptionGate()`,
+  which writes every member of the trigger group, see `isSameTriggerGroup`) and
+  `cue schedule --gate`. Every patch goes through `writeCueGateFields()`.
+
+Full design: [docs/architecture/local-models.md](../architecture/local-models.md#the-cue-gate-evaluatecuegate).
+
+### Injection screen (`screen_injection` / `injection_threshold`)
+
+Text other people wrote (a GitHub item, a webhook payload, a watched task file) is scored by the
+installed local classifiers (the `injection-screen` Local Models task) before a run starts. It is
+applied in `cue-dispatch-service.ts`, after the gate and before the run manager:
+
+- `src/shared/cue/injection-screen.ts` holds everything pure: when a subscription is screened
+  (`resolveCueInjectionScreen`), what is scored (`collectCueInjectionTargets`), the failure policy
+  (`resolveCueInjectionDecision`), the stored shape (`writeCueInjectionScreenFields`), and the record
+  stamped on the event payload under `injectionScreen`.
+- `src/shared/cue/outside-text.ts` says which events come from outside (`isCueOutsideEventType`) and
+  cuts a GitHub item into the texts to score (`collectGitHubOutsideTexts`).
+- The untrusted variables are one list: `CUE_UNTRUSTED_TEMPLATE_VARIABLES` in
+  `src/shared/templateVariables.ts`.
+- The scorer is injected (`CueEngineDeps.scoreInjection`). Desktop: `scoreCueInjectionText` in
+  `src/main/local-models/cue-injection-screen.ts`, which asks every installed classifier while the
+  task is off. Standalone runner: none, which means `off`.
+- Default: every outside event is screened, and so is an `action: command` subscription that
+  substitutes an untrusted variable. `screen_injection: true | false` overrides it.
+- A stop calls `onInjectionBlocked`: `recordSkippedRun()` writes one `cue_events` row with status
+  `blocked-injection` and the reason, and the engine pushes it to the activity log and emits
+  `injectionBlocked` (the red toast). No slot, no completion, no chain.
+- The toast is not the notice of record: with toasts, OS notifications and the Notification Center
+  off it reaches nobody. `useCueDecisionCount()` drives the shield in the Left Bar header from the
+  stored records, so it shows whatever the settings are and after a restart. An allow or a dismiss
+  (app or CLI) emits `quarantineChanged`, which clears it.
+- A stopped event is quarantined by content hash (`src/main/cue/cue-injection-quarantine.ts`) and
+  shown under Safety > Needs a decision. `cue quarantine allow --dispatch` and the Allow Once button
+  reach the same function.
+- Both fields are in `triggerGroupKey()` and round-trip through the editor on the trigger node
+  (`TriggerNodeData.config`).
+- Authoring: `<CueInjectionScreenField>` (`CuePipelineEditor/panels/`), drawn by `TriggerConfig`
+  only under triggers that carry untrusted text (`cueEventCarriesUntrustedText`).
+- CLI: `maestro-cli cue screen <sub>` (`set_cue_subscription_injection_screen` ->
+  `CueEngine.setSubscriptionInjectionScreen()`, which writes every member of the trigger group).
+
+#### Injection screen measurements
+
+Why the threshold is 0.8 and why the text is cut as it is. Measured 2026-12-22 with both catalog
+classifiers, highest score wins, on 160 real GitHub texts and 107 public attack texts. The attacks
+are public and the samples are small, so read these as a direction, not a rate:
+
+| Threshold | Real texts flagged | Review-bot comments flagged | Attacks caught |
+| --------- | ------------------ | --------------------------- | -------------- |
+| 0.5       | 6%                 | 100%                        | 58%            |
+| 0.7       | 4%                 | 20%                         | 56%            |
+| 0.8       | 4%                 | 20%                         | 55%            |
+| 0.95      | 3%                 | 20%                         | 54%            |
+
+- **0.8 for every model.** Above 0.5 the catch rate hardly moves, and 0.5 stops every review-bot
+  comment.
+- **Both models.** Llama Prompt Guard 2 alone caught 22% of the attacks at 0.5. DeBERTa carries the
+  rest.
+- **Title, branch and body are one text.** Scored one by one, short titles and branch names raise
+  false alarms.
+- **Each HTML comment in the body is also scored alone.** An instruction hidden in one, inside a long
+  issue, was caught 0 of 13 times in the whole text, and 10 of 20 times alone. Past
+  `MAX_HIDDEN_COMMENTS` the event is held, so padding cannot dilute one. Comment threads and reviews
+  are left out of this: 44% of the hidden comments that bots leave there were flagged, and `gh` does
+  not say which comments a bot wrote. An instruction hidden in a long comment is a known miss.
+
+Rules and reasoning: [CLAUDE-CUE.md](../../CLAUDE-CUE.md#prompt-injection-screen).
+
 ### cue-activity-log.ts (~40 lines)
 
 Simple in-memory ring buffer of completed run results (max 500). Used by the Cue Modal dashboard.
@@ -282,7 +374,7 @@ SQLite persistence using `better-sqlite3` with WAL mode.
 - `cue_heartbeat` - Single-row table (`id=1`, `last_seen`) for sleep detection.
 - `cue_github_seen` - Tracks seen GitHub items per subscription (`subscription_id`, `item_key`, `seen_at`). 30-day retention.
 - `cue_telemetry_outbox` - Pending Cue telemetry outbox events.
-- `cue_susfactor_blocks` - Quarantined 0DIN SusFactor prompt-injection blocks keyed by `(subscription_id, content_hash)` with `policy_receipt_id`, `allowed`, and `dismissed` tracking.
+- `cue_susfactor_blocks` - Events a prompt-injection screen stopped, keyed by `(subscription_id, content_hash)`: the local screen or SusFactor (`detector`), blocked or held (`outcome`), with `reason`, `policy_receipt_id`, `allowed`, and `dismissed` tracking.
 - `cue_fan_in_state` - Durable partial fan-in progress (standalone engine).
 - `cue_webhook_deliveries` - Per-subscriber webhook delivery deduplication (24-hour retention).
 - `cue_webhook_pending_scores` - Durable async webhook SusFactor scoring queue written before `202 Accepted` when scoring exceeds 4s.
@@ -366,9 +458,9 @@ Desktop/CLI-only mutating channels are marked desktop-only and guard synchronous
 | `cuePolicy:setPreset`          | Desktop/CLI only   | Change host boundary preset                           |
 | `cuePolicy:escalationOpened`   | Push (display)     | Main -> Renderer notification on parked escalation    |
 | `cuePolicy:escalationResolved` | Push (display)     | Main -> Renderer notification on resolved escalation  |
-| `cueSusFactor:listBlocks`      | Allowed            | List quarantined SusFactor blocks                     |
+| `cueSusFactor:listBlocks`      | Allowed            | List quarantined events                               |
 | `cueSusFactor:allowBlock`      | Desktop/CLI only   | Allow `(subscriptionId, contentHash)` with receipt    |
-| `cueSusFactor:dismissBlock`    | Desktop/CLI only   | Dismiss quarantined SusFactor block with audit        |
+| `cueSusFactor:dismissBlock`    | Desktop/CLI only   | Dismiss a quarantined event with audit                |
 
 ### Backups (`src/main/ipc/handlers/cue-backup.ts`, `registerCueBackupHandlers()`)
 
@@ -724,3 +816,11 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Which pipelines belong to an agent:** `pipelinesForSession()`, `pipelineInvolvesSession()`, `pipelineNamesDeclaredBySession()` in `src/renderer/components/CuePipelineEditor/utils/pipelineMembership.ts`
 - **Where a pipeline is drawn (its one home agent):** `resolvePipelineHomes()` in `src/renderer/components/CuePipelineEditor/utils/pipelineMembership.ts`, over `resolvePipelineOwners()` in `src/shared/cue/pipeline-suspension.ts`; cluster box geometry `agentClusterBounds()` in `nodeFootprint.ts`
 - **Suspending / resuming whole Cue pipelines (by name, owning agent, Left Bar group):** `summarizePipelineSuspension()`, `selectCuePipelines()` in `src/shared/cue/pipeline-suspension.ts`; disk write `setCuePipelinesEnabled()` in `src/main/cue/cue-pipeline-suspend.ts`
+
+#### Markdown, text, and fonts
+
+- **Setting a Cue gate from any surface:** `<CueGateField>` in `src/renderer/components/CuePipelineEditor/panels/CueGateField.tsx`; `writeCueGateFields()`, `readCueGateSetting()`, `cueGateConditionProblem()`, `parseCueGateOnUnavailable()` in `src/shared/cue/gate.ts`
+- **Which text of an outside event (GitHub, webhook) is scored or shown:** `isCueOutsideEventType()`, `isCueGitHubEventType()`, `collectGitHubOutsideTexts()`, `extractGitHubScorableText()`, `extractWebhookScorableText()` in `src/shared/cue/outside-text.ts`
+- **Events a prompt-injection screen stopped (allow once, dismiss):** `createCueInjectionQuarantine()`, `hashInjectionTargets()` in `src/main/cue/cue-injection-quarantine.ts`
+- **Saying which prompt-injection screen is in force:** `readCueScreenStatus()` in `src/main/cue/cue-screen-status.ts`; `summarizeCueScreen()`, `describeCueScreenGap()`, `isSusFactorFailOpen()` in `src/shared/cue/screen-status.ts`; `useCueScreenStatus()` in `src/renderer/hooks/cue/useCueScreenStatus.ts`
+- **Screening Cue text for prompt injection (`screen_injection`):** `CUE_UNTRUSTED_TEMPLATE_VARIABLES`, `findCueUntrustedTemplateVariables()`, `cueEventCarriesUntrustedText()` in `src/shared/templateVariables.ts`; `resolveCueInjectionScreen()`, `resolveCueInjectionDecision()`, `writeCueInjectionScreenFields()`

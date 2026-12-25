@@ -92,6 +92,12 @@ export interface LeaderboardSubmitData {
 	// Delta mode for multi-device aggregation
 	deltaMs?: number;
 	deltaRuns?: number;
+	/**
+	 * Identifies one delta across resends: the server adds a delta with a given
+	 * id once, so a retry of a request that landed before it failed adds nothing.
+	 * Kept with the delta in the outbox (`PendingLeaderboardDelta.id`).
+	 */
+	deltaId?: string;
 	// Installation tracking for multi-device differentiation
 	installationId?: string;
 	clientTotalTimeMs?: number;

@@ -3,7 +3,7 @@
  *
  * Stacked bars, one per day (or per equal group of days on a long range),
  * splitting each day's AI work into interactive time and delegated time
- * (Auto Run + Cue). Toggles between Time and Queries; Time leads, because the
+ * (Auto Run, Auto Drive, Cue). Toggles between Time and Queries; Time leads, because the
  * delegation story is about hours that ran without you, not turn counts.
  *
  * Stacked rather than side-by-side on purpose: the question is what SHARE of a
@@ -14,7 +14,7 @@
 
 import { memo, useMemo } from 'react';
 import type { Theme } from '../../types';
-import type { DelegationDay } from '../../../shared/delegation';
+import { AUTO_SLICE_LABEL, type DelegationDay } from '../../../shared/delegation';
 import { formatDurationHuman, formatNumber } from '../../../shared/formatters';
 import { parseLocalYmd } from '../../../shared/localDay';
 import { cueStatsStartNote } from '../../../shared/cue/stats-since';
@@ -193,7 +193,7 @@ export const DelegationTrendChart = memo(function DelegationTrendChart({
 											Interactive {formatValue(mode, bucketInteractiveValue(hoveredBucket, mode))}
 										</span>
 										<span>
-											Auto Run{' '}
+											{AUTO_SLICE_LABEL}{' '}
 											{formatValue(
 												mode,
 												mode === 'duration'
@@ -227,7 +227,7 @@ export const DelegationTrendChart = memo(function DelegationTrendChart({
 								style={{ backgroundColor: colors.delegated }}
 								aria-hidden="true"
 							/>
-							Delegated (Auto Run + Cue)
+							Delegated ({AUTO_SLICE_LABEL} + Cue)
 						</span>
 						<span className="flex items-center gap-1.5">
 							<span
@@ -245,8 +245,8 @@ export const DelegationTrendChart = memo(function DelegationTrendChart({
 							style={{ color: theme.colors.textDim }}
 							data-testid="delegation-trend-cue-notice"
 						>
-							{cueStatsNote}, so days before then show Auto Run only. The Delegation Score still
-							counts your full Cue time.
+							{cueStatsNote}, so days before then show
+							{` ${AUTO_SLICE_LABEL} `}only. The Delegation Score still counts your full Cue time.
 						</div>
 					)}
 				</div>

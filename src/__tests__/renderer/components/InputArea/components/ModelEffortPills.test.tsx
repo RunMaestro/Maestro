@@ -1,0 +1,223 @@
+/**
+ * The composer's model menu opens above its pill and is resizable by drag.
+ * It keeps the edges beside its pill fixed while it resizes, and remembers its
+ * size under the `composer-model-picker` key, for both `menuAlign` directions.
+ * Its filter picks source models from the keyboard like the provider's own.
+ */
+import { createRef } from 'react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ModelEffortPills } from '../../../../../renderer/components/InputArea/components/ModelEffortPills';
+import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
+import { resetStore } from '../../../../helpers/resetStores';
+import { mockTheme } from '../../../../helpers/mockTheme';
+
+const RESIZE_KEY = 'composer-model-picker';
+const ANCHOR = { top: 600, bottom: 620, left: 100, right: 900 };
+
+function rect(left: number, top: number, width: number, height: number): DOMRect {
+	return {
+		left,
+		top,
+		width,
+		height,
+		right: left + width,
+		bottom: top + height,
+		x: left,
+		y: top,
+		toJSON: () => ({}),
+	} as DOMRect;
+}
+
+beforeEach(() => {
+	resetStore(useSettingsStore);
+	// jsdom lays nothing out: the pill sits at ANCHOR and the menu is as big as
+	// its inline size says.
+	vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+		this: HTMLElement
+	) {
+		if (this.getAttribute('aria-haspopup') === 'menu') {
+			return rect(ANCHOR.left, ANCHOR.top, ANCHOR.right - ANCHOR.left, ANCHOR.bottom - ANCHOR.top);
+		}
+		if (this.hasAttribute('data-model-menu-portal')) {
+			return rect(0, 0, parseFloat(this.style.width) || 0, parseFloat(this.style.height) || 0);
+		}
+		return rect(0, 0, 0, 0);
+	});
+});
+
+afterEach(() => {
+	vi.restoreAllMocks();
+});
+
+function renderModelMenu(menuAlign: 'start' | 'end', menuPlacement?: 'above' | 'below') {
+	render(
+		<ModelEffortPills
+			isVisible
+			theme={mockTheme}
+			currentModel="opus"
+			availableModels={['opus', 'sonnet']}
+			availableEfforts={[]}
+			onModelChange={vi.fn()}
+			modelMenuOpen
+			setModelMenuOpen={vi.fn()}
+			modelMenuRef={createRef<HTMLDivElement>()}
+			effortMenuOpen={false}
+			setEffortMenuOpen={vi.fn()}
+			effortMenuRef={createRef<HTMLDivElement>()}
+			menuAlign={menuAlign}
+			menuPlacement={menuPlacement}
+		/>
+	);
+	return screen.getByRole('menu', { name: 'Choose model' });
+}
+
+function dragHandle(direction: string, dx: number, dy: number) {
+	const handle = screen.getByTestId(`model-menu-resize-${direction}`);
+	fireEvent.mouseDown(handle, { clientX: 500, clientY: 300 });
+	fireEvent.mouseMove(document, { clientX: 500 + dx, clientY: 300 + dy });
+	fireEvent.mouseUp(document);
+}
+
+describe('ModelEffortPills model menu resize', () => {
+	it('opens at its remembered size', () => {
+		act(() =>
+			useSettingsStore.setState({ modalSizes: { [RESIZE_KEY]: { width: 300, height: 250 } } })
+		);
+		const menu = renderModelMenu('start');
+		expect(menu.style.width).toBe('300px');
+		expect(menu.style.height).toBe('250px');
+	});
+
+	it('a menu that opens below its pill is not resizable (the drag pins the edge above)', () => {
+		const menu = renderModelMenu('start', 'below');
+		expect(screen.queryByTestId('model-menu-resize-n')).toBeNull();
+		expect(screen.queryByTestId('model-menu-resize-e')).toBeNull();
+		expect(menu.className).toContain('w-[min(340px,calc(100vw-24px))]');
+	});
+
+	it('menuAlign start: grows up and right from the pill, bottom and left fixed', () => {
+		const menu = renderModelMenu('start');
+		expect(screen.getByTestId('model-menu-resize-n')).toBeTruthy();
+		expect(screen.getByTestId('model-menu-resize-e')).toBeTruthy();
+		expect(screen.getByTestId('model-menu-resize-ne')).toBeTruthy();
+		expect(screen.queryByTestId('model-menu-resize-w')).toBeNull();
+		// The bottom sits the 6px gap above the pill; the left lines up with it.
+		const bottom = `${window.innerHeight - ANCHOR.top + 6}px`;
+		expect(menu.style.bottom).toBe(bottom);
+		expect(menu.style.left).toBe(`${ANCHOR.left}px`);
+		expect(menu.style.top).toBe('');
+		const startHeight = parseFloat(menu.style.height);
+		const startWidth = parseFloat(menu.style.width);
+
+		dragHandle('ne', 30, -40);
+
+		expect(menu.style.height).toBe(`${startHeight + 40}px`);
+		expect(menu.style.width).toBe(`${startWidth + 30}px`);
+		expect(menu.style.bottom).toBe(bottom);
+		expect(menu.style.left).toBe(`${ANCHOR.left}px`);
+		expect(useSettingsStore.getState().modalSizes[RESIZE_KEY]).toEqual({
+			width: startWidth + 30,
+			height: startHeight + 40,
+		});
+	});
+
+	it('menuAlign end: grows up and left from the pill, bottom and right fixed', () => {
+		const menu = renderModelMenu('end');
+		expect(screen.getByTestId('model-menu-resize-n')).toBeTruthy();
+		expect(screen.getByTestId('model-menu-resize-w')).toBeTruthy();
+		expect(screen.getByTestId('model-menu-resize-nw')).toBeTruthy();
+		expect(screen.queryByTestId('model-menu-resize-e')).toBeNull();
+		const bottom = `${window.innerHeight - ANCHOR.top + 6}px`;
+		const right = `${window.innerWidth - ANCHOR.right}px`;
+		expect(menu.style.bottom).toBe(bottom);
+		expect(menu.style.right).toBe(right);
+		expect(menu.style.left).toBe('');
+		const startHeight = parseFloat(menu.style.height);
+		const startWidth = parseFloat(menu.style.width);
+
+		dragHandle('nw', -30, -40);
+
+		expect(menu.style.height).toBe(`${startHeight + 40}px`);
+		expect(menu.style.width).toBe(`${startWidth + 30}px`);
+		expect(menu.style.bottom).toBe(bottom);
+		expect(menu.style.right).toBe(right);
+	});
+
+	it('never grows past the room above the pill', () => {
+		const menu = renderModelMenu('start');
+		dragHandle('n', 0, -5000);
+		// 600px above the pill, less the 6px gap and the 8px window padding.
+		expect(menu.style.height).toBe(`${ANCHOR.top - 6 - 8}px`);
+	});
+});
+
+describe('ModelEffortPills model menu keyboard', () => {
+	const DEEPSEEK = 'deepseek-v4.1-flash:cloud';
+
+	async function openWithSource() {
+		useSettingsStore.setState({
+			localModelEndpoints: [
+				{
+					id: 'ep-ollama',
+					name: 'Ollama',
+					kind: 'ollama',
+					baseUrl: 'http://127.0.0.1:11434',
+					enabled: true,
+				},
+			],
+		});
+		vi.mocked(window.maestro.localModels.endpoints.listModels).mockImplementation(
+			async (endpoint) => ({
+				ok: true,
+				models: typeof endpoint === 'string' ? [] : [{ id: DEEPSEEK }],
+			})
+		);
+		const onModelChange = vi.fn();
+		const onSourceChange = vi.fn();
+		render(
+			<ModelEffortPills
+				isVisible
+				theme={mockTheme}
+				currentModel="opus"
+				availableModels={['opus', 'sonnet']}
+				availableEfforts={[]}
+				onModelChange={onModelChange}
+				modelSources={{
+					toolType: 'claude-code',
+					value: { type: 'provider' },
+					onChange: onSourceChange,
+				}}
+				modelMenuOpen
+				setModelMenuOpen={vi.fn()}
+				modelMenuRef={createRef<HTMLDivElement>()}
+				effortMenuOpen={false}
+				setEffortMenuOpen={vi.fn()}
+				effortMenuRef={createRef<HTMLDivElement>()}
+			/>
+		);
+		await waitFor(() => expect(screen.getByTestId('model-source-option')).toBeTruthy());
+		return { onModelChange, onSourceChange, filter: screen.getByRole('textbox') };
+	}
+
+	const deepseekPicked = expect.objectContaining({ type: 'source', model: DEEPSEEK });
+
+	it('Enter picks the source model the filter left, not a provider model of that name', async () => {
+		const { onModelChange, onSourceChange, filter } = await openWithSource();
+
+		fireEvent.change(filter, { target: { value: 'deep' } });
+		fireEvent.keyDown(filter, { key: 'Enter' });
+
+		expect(onSourceChange).toHaveBeenCalledWith(deepseekPicked);
+		expect(onModelChange).not.toHaveBeenCalled();
+	});
+
+	it('the arrow keys reach the source models past the provider rows', async () => {
+		const { onSourceChange, filter } = await openWithSource();
+
+		fireEvent.keyDown(filter, { key: 'ArrowUp' });
+		fireEvent.keyDown(filter, { key: 'Enter' });
+
+		expect(onSourceChange).toHaveBeenCalledWith(deepseekPicked);
+	});
+});

@@ -1,5 +1,5 @@
 /**
- * Factory Droid installer - writes the `maestro-coworking` MCP entry into
+ * Factory Droid installer - writes a Maestro MCP server entry (default `maestro-coworking`) into
  * `~/.factory/mcp.json`. Droid's stdio MCP shape uses `type: "stdio"` plus
  * the standard `command / args / env` triple.
  */
