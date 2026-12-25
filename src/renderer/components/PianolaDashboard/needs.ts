@@ -49,6 +49,13 @@ export interface OpenQuestion {
 	reply: 'tracked' | 'message' | 'chat';
 	/** Epoch ms the question was recorded. */
 	since: number;
+	/**
+	 * Whether the chat still ends on this question. A question whose chat went on is
+	 * not listed at all, so false only means its text could not be read here.
+	 */
+	stillAsks: boolean;
+	/** The agent is busy in another chat, so a reply goes out when that turn ends. */
+	busyElsewhere: boolean;
 }
 
 export interface Choice {
@@ -63,6 +70,8 @@ export interface EarlierReply {
 	from: 'rule' | 'judge' | 'you';
 	/** Refused never reached the agent, so it may go again. Uncertain may have. */
 	fate: 'refused' | 'uncertain';
+	/** Why it did not arrive, when that was recorded. */
+	cause?: string;
 }
 
 /** A chat that waits on the user without Pianola having recorded its question. */
@@ -151,6 +160,7 @@ export function choicesFor(text: string, offered: readonly string[], highRisk: b
 function earlierReply({
 	decision,
 	dispatched,
+	error,
 	lifecycle: life,
 }: PianolaDecisionRecord): Pick<OpenQuestion, 'earlierReply'> {
 	if (decision.action !== 'auto_answer' || !decision.answer) return {};
@@ -162,6 +172,7 @@ function earlierReply({
 			text: decision.answer,
 			from,
 			fate: !life || life.delivery === 'rejected' ? 'refused' : 'uncertain',
+			...(error ? { cause: error } : {}),
 		},
 	};
 }
@@ -295,10 +306,15 @@ export function deriveNeeds(
 			...earlierReply(record),
 			reply: replyRoute(record, untrackedTabIds.has(tab.id)),
 			since: Date.parse(record.timestamp),
+			stillAsks: !!withText(session, tab),
+			busyElsewhere: session.state === 'busy' && tab.state !== 'busy',
 		});
 	}
 
-	const questions = [...open.values()].sort((a, b) => a.since - b.since);
+	// What can do harm comes first, then whoever has waited longest.
+	const questions = [...open.values()].sort(
+		(a, b) => Number(b.highRisk) - Number(a.highRisk) || a.since - b.since
+	);
 	const askingTabs = new Set(questions.map((question) => question.tabId));
 	// A question held by a running process also puts its agent in `waiting_input`.
 	const holding = new Set(

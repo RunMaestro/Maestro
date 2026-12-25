@@ -42,7 +42,7 @@ The line at the top says whether Pianola really watches your agents, and how man
 
 A question leaves the list once the chat moves on, whether you answered here or there. High-risk questions are marked, and no rule can answer them. When a high-risk question comes from an agent that is still running and holding for the reply, answer it in its chat. A reply to a high-risk question leaves only with the Send button, never with Enter.
 
-If a rule's answer did not reach the agent, the question comes back here as **Not delivered** with **Send again**. If nobody can tell whether an answer arrived, the card says so and offers no second send. Read the chat first.
+If a rule's answer did not reach the agent, the question comes back here as **Not delivered** with the known cause, **Send again** and **Dismiss**. If nobody can tell whether an answer arrived, the card says so and offers no second send. Read the chat first.
 
 An agent that cannot go on also shows here, for example when its CLI is signed out. The card names the agent and offers the sign-in. Agents behind the same sign-in share one card. If the agent that judges for Pianola is signed out, your rules still answer and every other question comes to you.
 
@@ -379,9 +379,9 @@ The API returns `NeedsConfiguration` with a concrete reason if the manager, poli
 
 ## When a file is damaged
 
-If Pianola cannot read one of its own files, it names the file and its folder, says what stops working, and offers **Open folder**. **Set it aside** renames the file and leaves it in the same folder, so nothing is lost and you can still repair it by hand. Pianola then starts that file anew. It never does this on its own.
+If Pianola cannot read one of its own files, it names the file and its folder, and offers **Open folder**. The line at the top says what stops working. **Back up and start fresh** renames the file and leaves it in the same folder, so nothing is lost and you can still repair it by hand. Pianola then starts that file anew. It never does this on its own.
 
-Setting the history (`pianola-decisions.jsonl`) aside also pauses watching. That file is the proof of which questions were already answered, so nothing may be answered until you resume, and questions from before are not picked up again.
+Starting the history (`pianola-decisions.jsonl`) fresh also pauses watching. That file is the proof of which questions were already answered, so nothing may be answered until you resume, and questions from before are not picked up again.
 
 ## Turning it off
 

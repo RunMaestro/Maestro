@@ -68,7 +68,9 @@ function LogEntry({
 	const { record, rule } = row;
 	const { classification } = record;
 	const question = classification.questionText ?? classification.topic;
-	const { label, tone } = OUTCOMES[row.outcome];
+	const { label, tone } = row.unaccounted
+		? ({ label: 'Check this one', tone: 'warn' } as const)
+		: OUTCOMES[row.outcome];
 	const highRisk = classification.risk === 'high';
 	if (row.loop)
 		return (
@@ -91,7 +93,13 @@ function LogEntry({
 						<span className="block pnl-truncate">
 							{stripMarkdown(classification.topic || question)}
 						</span>
-						{row.reply && <span className="block pnl-soft pnl-truncate">{row.reply}</span>}
+						{row.reply && (
+							<span className="block pnl-soft pnl-truncate">
+								{row.unaccounted
+									? 'High risk, and no answer is on record. Open the chat to see what happened.'
+									: row.reply}
+							</span>
+						)}
 						<span className="pnl-meta">{row.agentName}</span>
 					</span>
 					<span className="pnl-log-when pnl-meta" title={new Date(row.at).toLocaleString()}>

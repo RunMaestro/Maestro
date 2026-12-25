@@ -4,6 +4,7 @@ import { useState, type ReactNode } from 'react';
 import type { Theme } from '../../types';
 import { ConfirmDialog, Dot, Notice, PnlButton, Section, type Tone } from './controls';
 import type { NeedsData } from './needs';
+import type { StuckTaskRow } from './programs';
 import type { PianolaSupervisorState, WatchedAgentRow } from './usePianolaSupervisor';
 import {
 	chatIsWatched,
@@ -13,14 +14,23 @@ import {
 } from './watch';
 
 /** What the user has to do with an agent outranks whatever else it is doing. */
-function describeAgent(agent: WatchedAgent, needs: NeedsData): { tone: Tone; label: string } {
+function describeAgent(
+	agent: WatchedAgent,
+	needs: NeedsData,
+	tasks: readonly StuckTaskRow[]
+): { tone: Tone; label: string } {
 	const { agentId } = agent;
-	const waits = [...needs.questions, ...needs.prompts, ...needs.earlier];
+	const waits = [...needs.questions, ...needs.prompts, ...needs.earlier, ...tasks].filter(
+		(entry) => entry.agentId === agentId
+	).length;
 	if (needs.stopped.some(({ chats }) => chats.some((c) => c.agentId === agentId && c.signedOut)))
 		return { tone: 'bad', label: 'Signed out' };
 	if (needs.stopped.some(({ chats }) => chats.some((chat) => chat.agentId === agentId)))
 		return { tone: 'bad', label: 'Stopped on an error' };
-	if (waits.some((entry) => entry.agentId === agentId)) return { tone: 'warn', label: 'Needs you' };
+	// The Left Bar shows it working, so this list does too, and adds what waits.
+	if (waits > 0 && agent.state === 'working')
+		return { tone: 'busy', label: `Working, ${waits} waiting for you` };
+	if (waits > 0) return { tone: 'warn', label: 'Needs you' };
 	if (agent.state === 'problem') return { tone: 'bad', label: 'Chat could not be read' };
 	if (needs.queuedAgentIds.has(agentId))
 		return { tone: 'busy', label: 'Working, your reply is queued' };
@@ -33,15 +43,19 @@ function describeAgent(agent: WatchedAgent, needs: NeedsData): { tone: Tone; lab
 function AgentRow({
 	agent,
 	needs,
+	tasks,
 	known,
 	onOpen,
 }: {
 	agent: WatchedAgent;
 	needs: NeedsData;
+	tasks: readonly StuckTaskRow[];
 	known: boolean;
 	onOpen: (agentId: string) => void;
 }) {
-	const { tone, label } = describeAgent(agent, needs);
+	const { tone, label }: { tone: Tone; label: string } = known
+		? describeAgent(agent, needs, tasks)
+		: { tone: 'off', label: 'Unknown' };
 	return (
 		<li>
 			<button
@@ -127,6 +141,7 @@ export function WatchList({
 	overview,
 	known,
 	needs,
+	tasks,
 	supervisor,
 	onOpen,
 	onEdit,
@@ -136,6 +151,8 @@ export function WatchList({
 	/** The registry could be read. Otherwise nobody knows who is watched. */
 	known: boolean;
 	needs: NeedsData;
+	/** Tasks that wait for the user, by the agent that ran them. */
+	tasks: readonly StuckTaskRow[];
 	supervisor: PianolaSupervisorState;
 	onOpen: (agentId: string, tabId?: string) => void;
 	onEdit: (list: WatchListData) => void;
@@ -207,6 +224,7 @@ export function WatchList({
 									key={agent.agentId}
 									agent={agent}
 									needs={needs}
+									tasks={tasks}
 									known={known}
 									onOpen={onOpen}
 								/>

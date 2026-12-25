@@ -32,6 +32,8 @@ export interface HistoryRow extends PianolaDecisionExplanation {
 	at: number;
 	/** The reply as a person reads it: who said what, or that nobody did. */
 	reply?: string;
+	/** High risk, and neither the log nor the chat shows an answer. */
+	unaccounted: boolean;
 	/** The chat went on without it, so sending it now would answer something else. */
 	movedOn: boolean;
 	/** Set for a program-loop tick, which is not about a question. */
@@ -171,6 +173,7 @@ export function deriveHistory(
 			...explained,
 			outcome,
 			...(loop ? {} : { reply: describeReply(outcome, explained, rule, typed) }),
+			unaccounted: outcome === 'moved-on' && !typed && record.classification.risk === 'high',
 			movedOn: !open && (outcome === 'moved-on' || outcome === 'failed'),
 			...(loop ? { loop } : {}),
 		});

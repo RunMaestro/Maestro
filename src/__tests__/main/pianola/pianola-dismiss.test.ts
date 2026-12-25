@@ -5,6 +5,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { resolvePianolaDecision } from '../../../main/pianola/pianola-decisions';
+import { explainDecision } from '../../../shared/pianola/decision-explain';
 import { isAwaitingHuman } from '../../../shared/pianola/pianola-decision-lifecycle';
 import type {
 	PianolaDecisionLifecycle,
@@ -69,6 +70,23 @@ describe('dismissing an ask', () => {
 		expect(isAwaitingHuman(records[0], Date.now())).toBe(false);
 		expect(executeCommand).not.toHaveBeenCalled();
 		await expect(dismiss()).rejects.toThrow('no longer pending');
+	});
+
+	it('closes a single-chat question whose rule answer never went out, and keeps it closed', async () => {
+		const { records, executeCommand, dismiss } = setup();
+		delete records[0].lifecycle;
+		records[0].dispatched = false;
+		records[0].classification = { topic: 'Go on?' } as never;
+		records[0].decision = {
+			action: 'auto_answer',
+			answer: 'Yes.',
+			matchedRuleId: 'rule',
+			reason: 'matched auto-answer rule',
+		};
+		await expect(dismiss()).resolves.toEqual({ status: 'accepted' });
+		expect(explainDecision(records[0]).outcome).toBe('dismissed');
+		expect(executeCommand).not.toHaveBeenCalled();
+		await expect(dismiss()).rejects.toThrow();
 	});
 
 	it('is refused to the manager agent, and while an answer may still arrive', async () => {

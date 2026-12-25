@@ -209,12 +209,17 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 		activity.ignored > 0 ? `${activity.ignored} left alone by a rule` : '',
 	].filter(Boolean);
 
-	const primary: ReactNode = only && state.kind === 'stopped' && only.restartable && (
-		<PnlButton kind="primary" onClick={() => void restartList(supervisor, only)}>
-			<RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
-			Restart
-		</PnlButton>
-	);
+	// Starting again would fail the same way until the file is repaired.
+	const unreadable = damaged.files.some((file) => file.id === 'decisions');
+	const primary: ReactNode = only &&
+		state.kind === 'stopped' &&
+		only.restartable &&
+		!unreadable && (
+			<PnlButton kind="primary" onClick={() => void restartList(supervisor, only)}>
+				<RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
+				Restart
+			</PnlButton>
+		);
 	const resume: ReactNode = only && state.kind === 'paused' && (
 		<PnlButton kind="primary" onClick={() => void supervisor.setEnabled(only.target.id, true)}>
 			<Play className="w-3.5 h-3.5" aria-hidden="true" />
@@ -244,6 +249,7 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 			focusId={focusId}
 			onOpen={onJumpToAgent}
 			onMakeRule={makeRule}
+			onEditRule={editRule}
 		/>
 	);
 
@@ -284,6 +290,7 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 								onClick={() => setToolsOpen((open) => !open)}
 							>
 								<MoreHorizontal className="w-4 h-4" aria-hidden="true" />
+								Options
 							</PnlButton>
 							<div
 								id="pnl-tools"
@@ -369,7 +376,8 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 							<WatchList
 								theme={theme}
 								overview={overview}
-								known={state.kind !== 'unknown'}
+								known={state.kind !== 'unknown' && !readError}
+								tasks={portfolio.stuckTasks}
 								needs={needs}
 								supervisor={supervisor}
 								onOpen={onJumpToAgent}

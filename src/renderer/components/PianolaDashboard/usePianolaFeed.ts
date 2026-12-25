@@ -10,6 +10,7 @@
 
 import { useEffect, useMemo } from 'react';
 import { create } from 'zustand';
+import type { PianolaDamagedFile } from '../../../main/pianola/pianola-files';
 import type { PianolaSupervisorSnapshot } from '../../../main/ipc/handlers/pianola';
 import { judgeInUse } from '../../../shared/pianola/judge-answers';
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
@@ -39,6 +40,8 @@ interface PianolaFeedState {
 	portfolio: PortfolioSnapshot;
 	/** The watch registry with live health, or null until it was read. */
 	watching: PianolaSupervisorSnapshot | null;
+	/** Pianola's own files that cannot be read. The open workspace checks for them. */
+	damaged: readonly PianolaDamagedFile[];
 	/** The last read of the registry failed; `watching` is the last good one. */
 	watchError: string | null;
 	/** Browser only: text of background chats that had to be fetched, by tab id. */
@@ -51,6 +54,7 @@ const EMPTY: PianolaFeedState = {
 	decisions: [],
 	portfolio: { brief: null, asks: [], programs: [] },
 	watching: null,
+	damaged: [],
 	watchError: null,
 	transcripts: new Map(),
 	loaded: false,
@@ -236,6 +240,7 @@ export function usePianolaStatus(): PianolaStatus {
 	const needs = usePianolaNeeds();
 	const watching = usePianolaFeedStore((state) => state.watching);
 	const watchError = usePianolaFeedStore((state) => state.watchError);
+	const damaged = usePianolaFeedStore((state) => state.damaged);
 	const snapshot = usePianolaFeedStore((state) => state.portfolio);
 	const sessions = useSessionStore((state) => state.sessions);
 	const transcripts = usePianolaFeedStore((state) => state.transcripts);
@@ -266,6 +271,11 @@ export function usePianolaStatus(): PianolaStatus {
 				error: watchError,
 				overview,
 				judgeDown,
+				signedOut: needs.stopped
+					.flatMap(({ chats }) => chats)
+					.filter((chat) => chat.signedOut && !chat.judges),
+				unreadable: damaged.map((file) => file.id),
+				judging: !!watching && judgeInUse(watching.judge),
 			}),
 			count:
 				countNeeds(needs) +
@@ -273,5 +283,5 @@ export function usePianolaStatus(): PianolaStatus {
 				portfolio.stuckTasks.length +
 				(tasksHeld.length > 0 ? 1 : 0),
 		};
-	}, [needs, watching, watchError, portfolio, sessions]);
+	}, [needs, watching, watchError, damaged, portfolio, sessions]);
 }

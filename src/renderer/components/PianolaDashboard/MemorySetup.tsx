@@ -42,12 +42,43 @@ function missingStep(
 	return null;
 }
 
+const lastFolder = (path: string): string => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+/** A whole project path packed into one folder name, the way CLIs file their chats. */
+const isPackedPath = (name: string): boolean => /^-|--/.test(name);
+/** Folder names every install of a CLI shares, which tell two histories apart no better than its own name. */
+const PLAIN_FOLDER = /^(?:\..*|projects|sessions|history|storage|agent|brain|data)$/i;
+
+/**
+ * A title for each history: its project, so four of one CLI can be told apart. Packed
+ * names share the way to the projects folder, and that part is dropped.
+ */
+export function historyTitles(
+	roots: readonly MemoryRoot[],
+	projectsOf: (root: MemoryRoot) => readonly string[]
+): string[] {
+	const packed = roots.map((root) => lastFolder(root.path)).filter(isPackedPath);
+	let shared = packed[0] ?? '';
+	for (const name of packed) while (!name.startsWith(shared)) shared = shared.slice(0, -1);
+	shared = packed.length > 1 ? shared.slice(0, shared.lastIndexOf('-') + 1) : '';
+	return roots.map((root) => {
+		const projects = [...new Set(projectsOf(root))];
+		if (projects.length === 1) return lastFolder(projects[0]);
+		const name = lastFolder(root.path);
+		if (isPackedPath(name))
+			return name.slice(shared.length) || name.split('-').filter(Boolean).slice(-2).join('-');
+		return PLAIN_FOLDER.test(name) ? historyProviderName(root.provider) : name;
+	});
+}
+
 function HistoryRow({
+	title,
 	contents,
 	root,
 	mine,
 	onChange,
 }: {
+	/** The project, or the CLI when it holds everything. */
+	title: string;
 	/** What was found in it; empty before the first read. */
 	contents: string;
 	root: MemoryRoot;
@@ -71,8 +102,17 @@ function HistoryRow({
 					}
 				/>
 				<span className="min-w-0">
-					<span className="block">{historyProviderName(root.provider)}</span>
-					{contents && <span className="block pnl-meta">{contents}</span>}
+					<span className="block">{title}</span>
+					<span className="block pnl-meta">
+						{[
+							title === historyProviderName(root.provider)
+								? ''
+								: historyProviderName(root.provider),
+							contents,
+						]
+							.filter(Boolean)
+							.join(', ')}
+					</span>
 					<span className="block pnl-meta pnl-truncate" title={root.path}>
 						{truncatePath(root.path, 46)}
 					</span>
@@ -81,7 +121,7 @@ function HistoryRow({
 			{mine && (
 				<select
 					className="pnl-field !w-auto"
-					aria-label={`Who wrote the prompts in ${historyProviderName(root.provider)}`}
+					aria-label={`Who wrote the prompts in ${title}`}
 					value={root.authorship}
 					onChange={(event) =>
 						onChange({ authorship: event.target.value as MemoryRoot['authorship'] }, true)
@@ -184,9 +224,13 @@ export function MemorySetup({
 	}));
 	const found = rows.filter(({ root, mine }) => mine || existing.has(root.path));
 	const missingRoots = rows.filter((row) => !found.includes(row));
+	const titles = historyTitles(config.roots, (root) =>
+		sources.filter((source) => source.root === root.path).map((source) => source.projectPath)
+	);
 	const renderRow = ({ root, index, mine }: (typeof rows)[number]) => (
 		<HistoryRow
 			key={root.provider + root.path}
+			title={titles[index]}
 			contents={
 				config.enabled && mine
 					? historyContents(sources.filter((source) => source.root === root.path))

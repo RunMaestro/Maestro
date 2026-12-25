@@ -134,6 +134,26 @@ describe('deriveSupervisorState', () => {
 		);
 	});
 
+	it('gives one account of where questions go while files are damaged', () => {
+		const lists = [{ agents: ['a'], worker: { state: 'backing-off' } }];
+		const both = stateOf(lists, { unreadable: ['rules', 'decisions'], judging: true });
+		// It cannot come back on its own, and no rule or judge runs meanwhile.
+		expect(both).toMatchObject({ kind: 'stopped', headline: 'Not watching' });
+		expect(both.detail).toContain('no new question reaches this page');
+		expect(both.detail).not.toMatch(/judge|comes? to you/);
+		const rules = stateOf([{ agents: ['a'] }], { unreadable: ['rules'] });
+		expect(rules).toMatchObject({ tone: 'warn', headline: 'Watching 1 agent, rules are off' });
+		expect(rules.detail).toContain('Every question comes to you');
+	});
+
+	it('is not green while a watched agent is signed out', () => {
+		const agent = { ...judge, agentName: 'Infra scripts', judges: false };
+		expect(stateOf([{ agents: ['a', 'b'] }], { signedOut: [agent] })).toMatchObject({
+			tone: 'warn',
+			headline: 'Watching 2 agents, 1 signed out',
+		});
+	});
+
 	it('stays amber while the judge is signed out, and says the rules still answer', () => {
 		const state = stateOf([{ agents: ['a'] }], { judgeDown: judge });
 		expect(state).toMatchObject({ kind: 'signed-out', tone: 'warn' });

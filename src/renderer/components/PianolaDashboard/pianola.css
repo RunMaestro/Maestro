@@ -476,6 +476,21 @@ textarea.pnl-field {
 	flex: none;
 }
 
+.pnl-halted {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem 0.75rem;
+	margin-top: 0.75rem;
+	padding: 0.5rem 0.75rem;
+	border-left: 3px solid var(--warning);
+	background: color-mix(in srgb, var(--warning) 9%, transparent);
+}
+
+.pnl-halted > span {
+	flex: 1 1 14rem;
+}
+
 /* What an agent handed in, set apart from what Pianola says about it. */
 .pnl-result {
 	margin-top: 0.5rem;
@@ -517,6 +532,11 @@ textarea.pnl-field {
 
 .pnl-changes ins {
 	border-color: var(--success);
+}
+
+/* Only switched on or off: nothing was added. */
+.pnl-changes ins[data-switched] {
+	border-color: var(--warning);
 }
 
 .pnl-changes del {
