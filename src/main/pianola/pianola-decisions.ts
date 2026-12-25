@@ -14,6 +14,7 @@ import {
 	type PianolaScopeDeliveryResult,
 } from '../../shared/pianola/pianola-scope-cycle';
 import {
+	PIANOLA_DISMISSED_ACTION,
 	updatePianolaDecision,
 	type PianolaDecisionActor,
 } from '../../shared/pianola/pianola-decision-lifecycle';
@@ -165,8 +166,10 @@ async function sendClaimedDecision(
 							current.lifecycle.status === 'done' ||
 							current.lifecycle.status === 'paused' ||
 							current.lifecycle.phase !== phase ||
-							(current.lifecycle.delivery !== 'intent' &&
-								current.lifecycle.delivery !== 'accepted') ||
+							// The scope worker wakes on this very claim and may already have
+							// marked it `unknown`. That is an observation of our send in flight,
+							// not a revocation: the claim itself is checked by source and status.
+							!['intent', 'accepted', 'unknown'].includes(current.lifecycle.delivery) ||
 							current.deliveryStatus !== 'admitted' ||
 							canonicalJson(current.lifecycle.source) !== canonicalJson(record.lifecycle!.source)
 						)
@@ -350,6 +353,44 @@ export async function deliverPianolaScopeDecision(
 	return sendClaimedDecision(callbacks, record, command, destination, store);
 }
 
+/**
+ * The human closes an ask without replying. Nothing is sent, so no census or
+ * cursor check applies; an answer whose delivery is uncertain cannot be closed
+ * this way, because the recipient may still act on it.
+ */
+async function dismissPianolaDecision(
+	request: Record<string, unknown>,
+	actor: PianolaDecisionActor,
+	store: DecisionStore
+): Promise<PianolaScopeDeliveryResult> {
+	if (actor.kind !== 'human') throw new Error('Only the human may dismiss an ask');
+	if (request.answer !== undefined || request.escalation !== undefined)
+		throw new Error('A dismissed ask carries no answer');
+	const record = store.readDecisions().find((candidate) => candidate.id === request.decisionId);
+	const life = record?.lifecycle;
+	if (!record || !life || record.dryRun || life.status === 'done' || life.acknowledgedAt)
+		throw new Error('Decision is no longer pending');
+	if (
+		!['waiting_human', 'paused'].includes(life.status) ||
+		(life.phase === 'answer' && life.delivery !== 'rejected')
+	)
+		throw new Error('An answer to this ask is already on its way');
+	const now = new Date().toISOString();
+	await (store.appendDecisionAsync ?? store.appendDecision)(
+		updatePianolaDecision(
+			record,
+			{
+				status: 'done',
+				nextActor: 'none',
+				nextAction: PIANOLA_DISMISSED_ACTION,
+				source: { kind: 'human', actorId: actor.actorId, timestamp: now },
+			},
+			now
+		)
+	);
+	return { status: 'accepted' };
+}
+
 /** The actor is supplied by the native transport, never by an answer's text. */
 export async function resolvePianolaDecision(
 	callbacks: NativeCallbacks,
@@ -360,6 +401,7 @@ export async function resolvePianolaDecision(
 	if (!raw || typeof raw !== 'object' || Array.isArray(raw))
 		throw new Error('Invalid decision resolution');
 	const request = raw as Record<string, unknown>;
+	if (request.dismiss === true) return dismissPianolaDecision(request, actor, store);
 	if (
 		typeof request.decisionId !== 'string' ||
 		(typeof request.answer === 'string') === (typeof request.escalation === 'string')

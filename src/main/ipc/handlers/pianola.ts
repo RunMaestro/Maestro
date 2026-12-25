@@ -60,6 +60,8 @@ interface PianolaHandlerModules {
 	synthesis: typeof import('../../../shared/pianola/pianola-synthesis');
 	transcriptMining: typeof import('../../../shared/pianola/transcript-mining');
 	ownerIdentity: typeof import('../../../shared/pianola/owner-identity');
+	lifecycle: typeof import('../../../shared/pianola/pianola-decision-lifecycle');
+	scopeCheckpoint: typeof import('../../../shared/pianola/pianola-scope-checkpoint');
 }
 
 let pianolaModulesPromise: Promise<PianolaHandlerModules> | null = null;
@@ -78,6 +80,8 @@ function loadPianolaModules(): Promise<PianolaHandlerModules> {
 			import('../../../shared/pianola/pianola-synthesis'),
 			import('../../../shared/pianola/transcript-mining'),
 			import('../../../shared/pianola/owner-identity'),
+			import('../../../shared/pianola/pianola-decision-lifecycle'),
+			import('../../../shared/pianola/pianola-scope-checkpoint'),
 		])
 			.then(
 				([
@@ -93,6 +97,8 @@ function loadPianolaModules(): Promise<PianolaHandlerModules> {
 					synthesis,
 					transcriptMining,
 					ownerIdentity,
+					lifecycle,
+					scopeCheckpoint,
 				]) => ({
 					legacyMigration,
 					store,
@@ -106,6 +112,8 @@ function loadPianolaModules(): Promise<PianolaHandlerModules> {
 					synthesis,
 					transcriptMining,
 					ownerIdentity,
+					lifecycle,
+					scopeCheckpoint,
 				})
 			)
 			.catch((err) => {
@@ -284,6 +292,10 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 								? nextAction
 								: (observation?.nextAction ?? 'Obtain a fresh native census'),
 							...(observation?.status === 'blocked' ? { error: observation.reason } : {}),
+							...(observation?.reason === mods.scopeCheckpoint.PIANOLA_CURSOR_UNAVAILABLE &&
+							!tab.unresolvedIntent
+								? { awaitingTurn: true as const }
+								: {}),
 						};
 					});
 					if (
@@ -332,8 +344,15 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 	);
 	const wrappedGetDecisions = withIpcErrorLogging(
 		handlerOpts('getDecisions'),
-		async (limit?: number): Promise<PianolaDecisionRecord[]> =>
-			(await loadPianolaModules()).store.readDecisions(limit)
+		// The recent tail, plus every older ask that still waits on the human: a
+		// busy fleet must never push an unanswered question out of the window.
+		async (limit?: number): Promise<PianolaDecisionRecord[]> => {
+			const { store, lifecycle } = await loadPianolaModules();
+			const all = store.readDecisions();
+			if (limit === undefined || limit < 0 || all.length <= limit) return all;
+			const cut = all.length - limit;
+			return [...all.slice(0, cut).filter(lifecycle.isAwaitingHuman), ...all.slice(cut)];
+		}
 	);
 	const wrappedGetSuggestions = withIpcErrorLogging(
 		handlerOpts('getSuggestions'),

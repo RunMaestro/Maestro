@@ -421,3 +421,30 @@ describe('RF03 bounded optional question text', () => {
 		}
 	);
 });
+
+describe('classifyMessages - sign-offs', () => {
+	it.each([
+		'The guide is finished. Let me know if you want anything else.',
+		'All green. Let me know if you have any questions!',
+		"Shipped the fix. Let me know if there's anything to change.",
+	])('does not read a finished turn as a question: %s', (text) => {
+		expect(classifyMessages([msg('assistant', text)]).kind).toBe('none');
+	});
+
+	it.each([
+		'Let me know if you want me to remove the old module.',
+		'Let me know how to proceed.',
+		'Should I also update the docs? Let me know if you need anything else.',
+	])('still reads a real invitation to decide as a question: %s', (text) => {
+		expect(classifyMessages([msg('assistant', text)]).kind).toBe('question');
+	});
+
+	it('keeps a sign-off after high-risk intent in front of the human', () => {
+		const c = classifyMessages([
+			msg('assistant', 'I will run DROP DATABASE shop next.'),
+			msg('assistant', 'Let me know if you want anything changed.'),
+		]);
+		expect(decide(c, []).action).toBe('escalate');
+		expect(c.risk).toBe('high');
+	});
+});

@@ -45,6 +45,15 @@ const QUESTION_PHRASES = [
 	'are you sure',
 ];
 
+/**
+ * A sign-off that ends finished work ("Let me know if you need anything else.").
+ * It invites, it does not ask, so it must not turn every completed turn into an
+ * escalation. Only the generic object is matched: "let me know if you want me to
+ * delete it" and "let me know how to proceed" still read as questions.
+ */
+const COURTESY_CLOSER_RE =
+	/\blet me know if (?:you(?:'d| would)? (?:need|want|have|like)|there(?:'s| is)) (?:any|anything|something)\b[^.?!\n]*[.!]?/g;
+
 /** Phrases that suggest the agent is blocked / cannot proceed without the user. */
 const BLOCKED_PHRASES = [
 	'i need',
@@ -146,13 +155,18 @@ function classifyFromStructured(
 	};
 }
 
-function classifyHeuristic(message: PianolaMessage): PianolaClassification {
+function classifyHeuristic(message: PianolaMessage, turnRisk: PianolaRisk): PianolaClassification {
 	const content = message.content ?? '';
 	const lower = content.toLowerCase();
 	// "trailing question mark only" means the message ends with '?', not that it
 	// contains one somewhere (diagnostic text often contains stray '?').
 	const endsWithQuestion = content.trimEnd().endsWith('?');
-	const hasQuestionPhrase = containsAny(lower, QUESTION_PHRASES);
+	// A high-risk turn keeps every cue: a sign-off after "I'll drop the table"
+	// still has to reach the human.
+	const hasQuestionPhrase = containsAny(
+		turnRisk === 'high' ? lower : lower.replace(COURTESY_CLOSER_RE, ''),
+		QUESTION_PHRASES
+	);
 	const hasBlockedPhrase = containsAny(lower, BLOCKED_PHRASES);
 	const choiceMarker = hasChoiceMarker(content);
 
@@ -238,9 +252,10 @@ export function classifyMessages(
 		return noneClassification('user has replied since the last assistant turn');
 	}
 
+	const turnRisk = maxRisk(observedRisk, currentTurnMaxRisk(messages));
 	const classification = assistant.awaitingInput
 		? classifyFromStructured(assistant, assistant.awaitingInput)
-		: classifyHeuristic(assistant);
+		: classifyHeuristic(assistant, turnRisk);
 
 	// Nothing actionable - leave the (low) risk untouched; decide() ignores it.
 	if (classification.kind === 'none') return classification;
@@ -258,6 +273,6 @@ export function classifyMessages(
 		...(questionBytes !== null && questionBytes <= PIANOLA_DECISION_RECORD_MAX_BYTES / 8
 			? { questionText: assistant.content }
 			: {}),
-		risk: maxRisk(observedRisk, maxRisk(classification.risk, currentTurnMaxRisk(messages))),
+		risk: maxRisk(classification.risk, turnRisk),
 	};
 }

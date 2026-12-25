@@ -122,26 +122,28 @@ export function pianolaEnabledNow(): boolean {
 	return isEncoreEnabled('pianola');
 }
 
-/** Build the desktop toast for a blocking ask the user must see. */
+/**
+ * Build the desktop toast for a blocking ask the user must see. It carries no
+ * `sourceAgent`, so the desktop labels it with the agent that is waiting.
+ */
 export function buildNotifyToastCommand(event: PianolaNotifyEvent): Record<string, unknown> {
-	const topic = event.classification.topic || 'a decision';
-	const prefix =
+	const topic = event.classification.topic || 'It is waiting for a decision.';
+	const title =
 		event.kind === 'handoff_failed'
-			? "Couldn't reach Pianola; an agent needs you"
+			? 'Pianola could not answer. This needs you'
 			: event.kind === 'handoff_timeout'
-				? "Pianola didn't respond; an agent needs you"
-				: 'An agent needs your input';
+				? 'Pianola did not decide in time. This needs you'
+				: 'Waiting for your answer';
 	return {
 		type: 'notify_toast',
-		title: 'Pianola',
-		message: `${prefix}: ${topic}`,
+		title,
+		message: topic,
 		// High-risk asks are red and sticky (must be acknowledged); others are
 		// orange and auto-dismiss.
 		color: event.highRisk ? 'red' : 'orange',
 		dismissible: event.highRisk,
 		sessionId: event.target.agentId,
 		tabId: event.target.tabId,
-		sourceAgent: 'Pianola',
 		clickAction: {
 			kind: 'jump-session',
 			sessionId: event.target.agentId,

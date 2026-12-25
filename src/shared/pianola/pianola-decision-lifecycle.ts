@@ -14,6 +14,24 @@ export interface PianolaDecisionResolution {
 	answer?: string;
 	/** A concrete recommendation/question for the human, rather than a second send. */
 	escalation?: string;
+	/** The human closes the ask without replying. Mutually exclusive with the above. */
+	dismiss?: true;
+}
+
+/** `nextAction` of an ask the human closed without replying. */
+export const PIANOLA_DISMISSED_ACTION = 'Dismissed by the human without a reply';
+
+/**
+ * Whether a tracked decision needs the human now: an open question, or an answer
+ * whose arrival nobody can confirm. The status is authoritative; the recorded
+ * reason keeps saying "handed off" after a manager let the deadline pass.
+ */
+export function isAwaitingHuman(record: PianolaDecisionRecord): boolean {
+	const life = record.lifecycle;
+	if (!life || record.dryRun) return false;
+	return (
+		life.status === 'waiting_human' || (life.status === 'blocked' && life.delivery === 'unknown')
+	);
 }
 
 export function startPianolaDecision(

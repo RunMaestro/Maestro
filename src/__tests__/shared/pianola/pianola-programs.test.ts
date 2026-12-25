@@ -206,4 +206,52 @@ describe('portfolio derivation', () => {
 			verifiedLast7d: 1,
 		});
 	});
+
+	it('follows the lifecycle of a tracked ask, not the reason it was recorded with', () => {
+		const now = '2026-10-20T00:00:00.000Z';
+		const tracked = (
+			id: string,
+			lifecycle: Partial<NonNullable<PianolaDecisionRecord['lifecycle']>>,
+			reason = 'no matching rule; escalating by default'
+		): PianolaDecisionRecord => ({
+			...decision,
+			id,
+			decision: { action: 'escalate', matchedRuleId: null, reason },
+			lifecycle: {
+				status: 'waiting_human',
+				phase: 'none',
+				delivery: 'not_sent',
+				...lifecycle,
+			} as PianolaDecisionRecord['lifecycle'],
+		});
+		const brief = derivePianolaBrief(
+			[],
+			[],
+			[],
+			[
+				tracked('old-but-open', {}),
+				tracked(
+					'manager-let-it-lapse',
+					{ phase: 'judgment', delivery: 'accepted' },
+					'handed off to Pianola for profile-based judgment'
+				),
+				tracked('delivery-unconfirmed', {
+					status: 'blocked',
+					phase: 'answer',
+					delivery: 'unknown',
+				}),
+				tracked('manager-deciding', { status: 'mira_processing', phase: 'judgment' }),
+				tracked('answered-in-chat', { status: 'agent_running' }),
+				tracked('settled', { status: 'done' }),
+				{ ...tracked('dry-run', {}), dryRun: true },
+			],
+			{},
+			now
+		);
+		expect(brief.needsMe.map((item) => item.id)).toEqual([
+			'old-but-open',
+			'manager-let-it-lapse',
+			'delivery-unconfirmed',
+		]);
+	});
 });

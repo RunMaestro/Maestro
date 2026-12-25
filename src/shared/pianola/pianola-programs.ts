@@ -4,6 +4,7 @@ import type { PianolaSupervisedTarget } from './storage';
 import type { ProgramLoopMemo } from './pianola-program-loop';
 import type { AgentRun } from '../agent-run/types';
 import { isRecord } from '../typeGuards';
+import { isAwaitingHuman } from './pianola-decision-lifecycle';
 
 export type PianolaProgramStatus = 'active' | 'paused';
 export interface PianolaProgramRole {
@@ -317,9 +318,11 @@ export function derivePianolaBrief(
 		}
 	for (const decision of decisions)
 		if (
-			decision.decision.action === 'escalate' &&
-			!/handed off/i.test(decision.decision.reason) &&
-			Date.parse(decision.timestamp) >= since
+			decision.lifecycle
+				? isAwaitingHuman(decision)
+				: decision.decision.action === 'escalate' &&
+					!/handed off/i.test(decision.decision.reason) &&
+					Date.parse(decision.timestamp) >= since
 		)
 			needsMe.push({
 				kind: 'escalation',

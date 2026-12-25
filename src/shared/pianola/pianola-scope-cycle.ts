@@ -23,6 +23,7 @@ import {
 	type PianolaScopeTab,
 } from './pianola-scope';
 import {
+	PIANOLA_CURSOR_UNAVAILABLE,
 	validatePianolaScopeCheckpoint,
 	isPianolaScopeCursor,
 	type PianolaScopeCheckpoint,
@@ -740,7 +741,7 @@ export async function runPianolaScopeCycle(
 				observedAt: snapshot.capturedAt,
 				status: tab.paused ? 'paused' : 'blocked',
 				ownerScopeId: scopeId,
-				reason: 'Transcript cursor unavailable',
+				reason: PIANOLA_CURSOR_UNAVAILABLE,
 				nextActor: tab.paused ? 'none' : 'operator',
 				nextAction: tab.paused
 					? 'Resume the tab to enroll it'

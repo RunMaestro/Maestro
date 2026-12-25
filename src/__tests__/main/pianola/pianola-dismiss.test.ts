@@ -1,0 +1,75 @@
+/**
+ * @file pianola-dismiss.test.ts
+ * @description Dismissing an ask closes it in the audit log and sends nothing.
+ */
+
+import { describe, expect, it, vi } from 'vitest';
+import { resolvePianolaDecision } from '../../../main/pianola/pianola-decisions';
+import { isAwaitingHuman } from '../../../shared/pianola/pianola-decision-lifecycle';
+import type {
+	PianolaDecisionLifecycle,
+	PianolaDecisionRecord,
+} from '../../../shared/pianola/storage';
+
+const human = { kind: 'human', actorId: 'desktop', principal: 'owner' } as const;
+
+function setup(life: Partial<PianolaDecisionLifecycle> = {}) {
+	const records = [
+		{
+			id: 'ask',
+			agentId: 'agent',
+			tabId: 'tab',
+			dryRun: false,
+			lifecycle: {
+				status: 'waiting_human',
+				nextActor: 'human',
+				phase: 'none',
+				delivery: 'not_sent',
+				source: { kind: 'unknown' },
+				...life,
+			},
+		} as PianolaDecisionRecord,
+	];
+	const store = {
+		readDecisions: () => records,
+		appendDecision: (record: PianolaDecisionRecord) => void (records[0] = record),
+	} as never;
+	const executeCommand = vi.fn();
+	const dismiss = (actor: Parameters<typeof resolvePianolaDecision>[2] = human, extra = {}) =>
+		resolvePianolaDecision(
+			{ executeCommand } as never,
+			{ decisionId: 'ask', dismiss: true, ...extra },
+			actor,
+			store
+		);
+	return { records, executeCommand, dismiss };
+}
+
+describe('dismissing an ask', () => {
+	it.each([
+		['an open ask', {}],
+		['an ask whose answer the chat refused', { phase: 'answer', delivery: 'rejected' }],
+		['an ask from a paused watch', { status: 'paused' }],
+	] as const)('closes %s as the human and sends nothing', async (_name, life) => {
+		const { records, executeCommand, dismiss } = setup(life);
+		await expect(dismiss()).resolves.toEqual({ status: 'accepted' });
+		expect(records[0].lifecycle).toMatchObject({
+			status: 'done',
+			source: { kind: 'human', actorId: 'desktop' },
+		});
+		expect(isAwaitingHuman(records[0])).toBe(false);
+		expect(executeCommand).not.toHaveBeenCalled();
+		await expect(dismiss()).rejects.toThrow('no longer pending');
+	});
+
+	it('is refused to the manager agent, and while an answer may still arrive', async () => {
+		const open = setup();
+		await expect(
+			open.dismiss({ kind: 'manager', agentId: 'manager', tabId: 'tab' })
+		).rejects.toThrow('Only the human');
+		await expect(open.dismiss(human, { answer: 'Yes' })).rejects.toThrow('no answer');
+		const sent = setup({ status: 'blocked', phase: 'answer', delivery: 'unknown' });
+		await expect(sent.dismiss()).rejects.toThrow('already on its way');
+		expect(isAwaitingHuman(sent.records[0])).toBe(true);
+	});
+});

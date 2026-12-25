@@ -249,6 +249,8 @@ export interface MemoryState {
 	cliProviders?: MemoryCliProviderInfo[];
 	/** Credential presence only; secret values never leave the desktop environment. */
 	apiCredentials?: Record<string, boolean>;
+	/** Which configured history folders exist on this device, by path. */
+	existingRoots?: string[];
 }
 
 const HOST_CONTEXT =

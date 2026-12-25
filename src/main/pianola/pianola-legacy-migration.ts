@@ -8,6 +8,7 @@ import type { PianolaFsStore } from '../../shared/pianola/fs-store';
 import type { PianolaSupervisedTarget } from '../../shared/pianola/storage';
 import { canonicalJson } from '../../shared/canonicalJson';
 import { resolvePianolaScopeOwnership } from '../../shared/pianola/pianola-scope';
+import { PIANOLA_CURSOR_UNAVAILABLE } from '../../shared/pianola/pianola-scope-checkpoint';
 import {
 	pianolaScopeBindingFingerprint,
 	pianolaScopeConfigurationFingerprint,
@@ -405,8 +406,36 @@ export async function migratePianolaLegacyWatches(
 					continue;
 				const handover = !tab.cursorAvailable && !tab.busy ? tab.historicalHandover : undefined;
 				if (!tab.cursorAvailable && !handover) {
-					result.reason = `Migration cursor unavailable: ${tab.agentId}/${tab.tabId}`;
-					return current;
+					// A running legacy watcher owns this chat; it cannot be retired
+					// without a proven boundary between its work and the new owner's.
+					if (takenOver) {
+						result.reason = `Migration cursor unavailable: ${tab.agentId}/${tab.tabId}`;
+						return current;
+					}
+					// An unused or not yet verified chat must not veto the rest of the
+					// selection. Enroll it inert, as the worker does: it can act only
+					// after a genuine turn gives it a baseline.
+					const pending = {
+						agentId: tab.agentId,
+						tabId: tab.tabId,
+						baseline: null,
+						lastSeen: null,
+						state: initialWatchState(),
+						status: 'suspended' as const,
+						unresolvedIntent: saved?.unresolvedIntent ?? null,
+						handover: undefined,
+						coverage: {
+							observedAt: snapshot.capturedAt,
+							status: tab.paused ? ('paused' as const) : ('blocked' as const),
+							ownerScopeId: scope.id,
+							reason: PIANOLA_CURSOR_UNAVAILABLE,
+							nextActor: tab.paused ? ('none' as const) : ('operator' as const),
+							nextAction: 'The next census after a genuine turn baselines this tab',
+						},
+					};
+					if (saved) Object.assign(saved, pending);
+					else checkpoint.tabs.push(pending);
+					continue;
 				}
 				const baseline = {
 					agentId: tab.agentId,
