@@ -508,10 +508,18 @@ export const RightPanel = memo(
 		// chunk has not finished mounting by the time the focus animation frame runs.
 		const pendingHistoryFocusRef = useRef(false);
 		const pendingAutoRunFocusRef = useRef(false);
+		// True while bare keys walk the tab strip: the panel a tab opens must not take the
+		// focus, or the next arrow never reaches the strip.
+		const walkingTabStripRef = useRef(false);
 
 		// Focus the history panel when switching to history tab
 		useEffect(() => {
-			if (activeRightTab === 'history' && rightPanelOpen && activeFocus === 'right') {
+			if (
+				activeRightTab === 'history' &&
+				rightPanelOpen &&
+				activeFocus === 'right' &&
+				!walkingTabStripRef.current
+			) {
 				pendingHistoryFocusRef.current = true;
 				// Small delay to ensure the panel is rendered
 				const rafId = requestAnimationFrame(() => {
@@ -530,7 +538,12 @@ export const RightPanel = memo(
 
 		// Focus the auto run panel when switching to autorun tab
 		useEffect(() => {
-			if (activeRightTab === 'autorun' && rightPanelOpen && activeFocus === 'right') {
+			if (
+				activeRightTab === 'autorun' &&
+				rightPanelOpen &&
+				activeFocus === 'right' &&
+				!walkingTabStripRef.current
+			) {
 				pendingAutoRunFocusRef.current = true;
 				// Small delay to ensure the panel is rendered
 				const rafId = requestAnimationFrame(() => {
@@ -724,7 +737,17 @@ export const RightPanel = memo(
 						role="tablist"
 						aria-label="Right panel views"
 						className="flex flex-1 min-w-0"
-						onKeyDown={handleTablistKeyDown}
+						onKeyDown={(e) => {
+							// A chord that jumps to a panel still hands that panel the focus.
+							walkingTabStripRef.current = !(e.metaKey || e.ctrlKey || e.altKey);
+							handleTablistKeyDown(e);
+						}}
+						onMouseDown={() => {
+							walkingTabStripRef.current = false;
+						}}
+						onBlur={(e) => {
+							if (!e.currentTarget.contains(e.relatedTarget)) walkingTabStripRef.current = false;
+						}}
 					>
 						{(['files', 'history', ...(autoRunDisabled ? [] : ['autorun'])] as const).map((tab) => {
 							const label =

@@ -408,17 +408,14 @@ export function AppShell({
 			    backdrop at all. A `display: contents` wrapper adds no box, but React
 			    events from inside the panel still bubble through it. The gesture
 			    only acts on a HORIZONTAL swipe that nothing under the finger would
-			    scroll, so vertical scrolling inside a panel is untouched. */}
+			    scroll, so vertical scrolling inside a panel is untouched. It sits
+			    outside the error boundary, so a panel that failed can still be closed. */}
 			{!isMobileLandscape && hasSessions && (
-				<SidePanelErrorBoundary side="left">
-					<div
-						className="contents"
-						data-testid="left-drawer-swipe-host"
-						{...drawerSwipes.leftPanel}
-					>
+				<div className="contents" data-testid="left-drawer-swipe-host" {...drawerSwipes.leftPanel}>
+					<SidePanelErrorBoundary side="left">
 						<SessionList {...sessionListProps} />
-					</div>
-				</SidePanelErrorBoundary>
+					</SidePanelErrorBoundary>
+				</div>
 			)}
 
 			<PluginPanelSlot
@@ -475,15 +472,15 @@ export function AppShell({
 			/>
 
 			{!isMobileLandscape && hasSessions && !activeGroupChatId && !logViewerOpen && (
-				<SidePanelErrorBoundary side="right">
-					<div
-						className="contents"
-						data-testid="right-drawer-swipe-host"
-						{...drawerSwipes.rightPanel}
-					>
+				<div
+					className="contents"
+					data-testid="right-drawer-swipe-host"
+					{...drawerSwipes.rightPanel}
+				>
+					<SidePanelErrorBoundary side="right">
 						<RightPanel ref={rightPanelRef} {...rightPanelProps} />
-					</div>
-				</SidePanelErrorBoundary>
+					</SidePanelErrorBoundary>
+				</div>
 			)}
 
 			<PluginPanelSlot theme={theme} placement="right" />

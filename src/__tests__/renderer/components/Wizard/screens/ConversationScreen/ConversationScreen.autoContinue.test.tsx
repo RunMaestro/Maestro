@@ -42,8 +42,11 @@ function reply(message: string) {
 
 function ScreenAtConversation({
 	existingDocsContinue = false,
+	visit = 1,
 }: {
 	existingDocsContinue?: boolean;
+	/** A new number leaves the screen and comes back to it. */
+	visit?: number;
 }) {
 	const { goToStep, setSelectedAgent, setDirectoryPath, setExistingDocsChoice } = useWizard();
 	const [showThinking, setShowThinking] = React.useState(false);
@@ -57,6 +60,7 @@ function ScreenAtConversation({
 	}, [goToStep, setSelectedAgent, setDirectoryPath, setExistingDocsChoice, existingDocsContinue]);
 	return (
 		<ConversationScreen
+			key={visit}
 			theme={mockTheme}
 			showThinking={showThinking}
 			setShowThinking={setShowThinking}
@@ -138,6 +142,55 @@ describe('ConversationScreen automatic continuation', () => {
 		const [firstCall, retryCall] = conversationMocks.sendMessage.mock.calls;
 		expect(retryCall[0]).toBe(firstCall[0]);
 		expect(retryCall[1]).toEqual([]);
+	});
+
+	it('still offers to resend a failed opening after the screen was left and entered again', async () => {
+		conversationMocks.sendMessage.mockReset();
+		conversationMocks.sendMessage.mockResolvedValue({ success: false, error: 'Network timeout' });
+		const screenAt = (visit: number) => (
+			<LayerStackProvider>
+				<WizardProvider>
+					<ScreenAtConversation existingDocsContinue visit={visit} />
+				</WizardProvider>
+			</LayerStackProvider>
+		);
+		const { rerender } = render(screenAt(1));
+		await screen.findByRole('button', { name: 'Retry' });
+
+		rerender(screenAt(2));
+		const retry = await screen.findByRole('button', { name: 'Retry' });
+		// Coming back sends nothing by itself.
+		expect(conversationMocks.sendMessage).toHaveBeenCalledTimes(1);
+		fireEvent.click(retry);
+		await waitFor(() => expect(conversationMocks.sendMessage).toHaveBeenCalledTimes(2));
+	});
+
+	it('does not offer to resend an opening that failed for a reason a retry cannot fix', async () => {
+		conversationMocks.sendMessage.mockReset();
+		conversationMocks.sendMessage.mockImplementation(async (_message, _history, callbacks) => {
+			callbacks.onError?.('Please log in');
+			return {
+				success: false,
+				error: 'Please log in',
+				detectedError: {
+					type: 'auth_expired',
+					title: 'Authentication Required',
+					message: 'Please log in',
+					recoveryHint: 'Log in to the agent.',
+					canRetry: false,
+				},
+			};
+		});
+		render(
+			<LayerStackProvider>
+				<WizardProvider>
+					<ScreenAtConversation existingDocsContinue />
+				</WizardProvider>
+			</LayerStackProvider>
+		);
+
+		expect(await screen.findByRole('button', { name: 'Dismiss' })).toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
 	});
 
 	it('does not offer to resend the opening once a message of the user has failed after it', async () => {

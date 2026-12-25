@@ -366,6 +366,35 @@ describe('Design review UI/UX fixes', () => {
 		});
 	});
 
+	it('moves focus to Continue once a folder picked with Browse has been validated', async () => {
+		vi.useFakeTimers();
+		vi.mocked(window.maestro.fs.homeDir).mockResolvedValue('/Users/test');
+		vi.mocked(window.maestro.autorun.listDocs).mockResolvedValue({
+			success: true,
+			files: ['a.md'],
+		});
+		vi.mocked(window.maestro.dialog.selectFolder).mockResolvedValue('/picked/docs');
+		render(
+			<LayerStackProvider>
+				<AutoRunSetupModal theme={mockTheme} onClose={vi.fn()} onFolderSelected={vi.fn()} />
+			</LayerStackProvider>
+		);
+		const settle = () => act(async () => void (await vi.advanceTimersByTimeAsync(350)));
+		const input = screen.getByPlaceholderText('Select Auto Run folder');
+
+		fireEvent.click(screen.getByRole('button', { name: 'Browse folders' }));
+		await settle();
+		expect(input).toHaveValue('/picked/docs');
+		await settle();
+		expect(screen.getByRole('button', { name: 'Continue' })).toHaveFocus();
+
+		// Typing keeps the caret where the user types
+		input.focus();
+		fireEvent.change(input, { target: { value: '/typed/docs' } });
+		await settle();
+		expect(input).toHaveFocus();
+	});
+
 	describe('Keyboard and ARIA semantics', () => {
 		it.each([
 			['horizontal', 'ArrowRight', 'ArrowLeft', 'ArrowDown'],

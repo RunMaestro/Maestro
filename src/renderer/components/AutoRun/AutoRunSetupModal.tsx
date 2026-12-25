@@ -50,6 +50,7 @@ export function AutoRunSetupModal({
 		error?: string;
 	}>({ checking: false, valid: false, docCount: 0 });
 	const continueButtonRef = useRef<HTMLButtonElement>(null);
+	const focusContinueRef = useRef(false);
 
 	// Fetch home directory on mount for tilde expansion. A remote folder keeps its `~`: the
 	// remote's shell expands it (this machine's home is the wrong one there).
@@ -160,11 +161,11 @@ export function AutoRunSetupModal({
 			startPath: selectedFolder.trim() || currentFolder,
 		});
 		if (folder) {
+			// Focus continue button after folder picker selection (not on typing). A new
+			// folder is validated first, and a disabled button cannot take focus.
+			focusContinueRef.current = folder !== selectedFolder;
 			setSelectedFolder(folder);
-			// Focus continue button after folder picker selection (not on typing)
-			requestAnimationFrame(() => {
-				continueButtonRef.current?.focus();
-			});
+			if (folder === selectedFolder) continueButtonRef.current?.focus();
 		}
 	};
 
@@ -174,6 +175,12 @@ export function AutoRunSetupModal({
 		folderValidation.valid &&
 		sshRemoteId !== null &&
 		!isPairedStation;
+
+	useEffect(() => {
+		if (!canContinue || !focusContinueRef.current) return;
+		focusContinueRef.current = false;
+		continueButtonRef.current?.focus();
+	}, [canContinue]);
 
 	const handleContinue = () => {
 		// An agent whose SSH remote is not resolved or targets a paired Zero-SSH station has no
@@ -290,7 +297,10 @@ export function AutoRunSetupModal({
 					theme={theme}
 					label="Auto Run Folder"
 					value={selectedFolder}
-					onChange={setSelectedFolder}
+					onChange={(value) => {
+						focusContinueRef.current = false;
+						setSelectedFolder(value);
+					}}
 					placeholder={
 						sessionName ? `Select Auto Run folder for ${sessionName}` : 'Select Auto Run folder'
 					}

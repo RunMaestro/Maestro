@@ -40,15 +40,17 @@ const OPENING_MESSAGES: Record<WizardOpeningKind, string> = {
 };
 
 /**
- * Whether the history ends with this opening and no reply: the last send was the
- * opening, and it failed (or is still running).
+ * The opening the history ends with and holds no reply to, or null: the last send was
+ * that opening, and it failed (or is still running). Read from the history, so it
+ * survives a remount of the screen.
  */
-export function endsWithOpening(
-	history: WizardConversationState['conversationHistory'],
-	kind: WizardOpeningKind
-): boolean {
+export function unansweredOpening(
+	history: WizardConversationState['conversationHistory']
+): WizardOpeningKind | null {
 	const last = history[history.length - 1];
-	return last?.role === 'user' && last.content === OPENING_MESSAGES[kind];
+	if (last?.role !== 'user') return null;
+	const kinds = Object.keys(OPENING_MESSAGES) as WizardOpeningKind[];
+	return kinds.find((kind) => OPENING_MESSAGES[kind] === last.content) ?? null;
 }
 
 interface WizardConversationSendParams {
@@ -248,15 +250,17 @@ function applySendFailure(
 	setters: SendStateSetters,
 	alreadyHandled: boolean
 ): void {
+	// The onError callback carries only the text. What the error is, and whether a retry
+	// can help, comes with the result.
+	if (!result.success && result.detectedError) {
+		setters.setDetectedError(result.detectedError);
+	}
 	if (alreadyHandled) {
 		return;
 	}
 
 	if (!result.success && result.error) {
 		setConversationError(result.error);
-		if (result.detectedError) {
-			setters.setDetectedError(result.detectedError);
-		}
 		setters.setErrorRetryCount((prev) => prev + 1);
 	}
 }
@@ -521,7 +525,7 @@ export function useWizardConversationSend({
 			const continueMessage = OPENING_MESSAGES[kind];
 			// A retry reuses the bubble already on screen. The prompt carries the message
 			// itself, so the history sent with it must not hold the same one.
-			const isRetry = endsWithOpening(state.conversationHistory, kind);
+			const isRetry = unansweredOpening(state.conversationHistory) === kind;
 			const priorHistory = isRetry
 				? state.conversationHistory.slice(0, -1)
 				: state.conversationHistory;

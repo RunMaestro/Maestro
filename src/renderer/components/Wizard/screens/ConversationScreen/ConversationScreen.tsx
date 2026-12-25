@@ -30,7 +30,7 @@ import {
 	useConversationAutoContinue,
 	useConversationBootstrap,
 	useConversationScrollFocus,
-	endsWithOpening,
+	unansweredOpening,
 	useWizardConversationSend,
 	useWizardOpeningKind,
 } from './hooks';
@@ -229,19 +229,18 @@ export function ConversationScreen({
 
 	// Only when the opening is the send that failed. After a message of the user's own
 	// fails, Retry must not send the opening again behind it.
-	const canRetryOpening = Boolean(
-		openingKind && endsWithOpening(state.conversationHistory, openingKind)
-	);
+	const retryableOpening =
+		!detectedError || detectedError.canRetry ? unansweredOpening(state.conversationHistory) : null;
 
 	const handleRetry = useCallback(() => {
 		setConversationError(null);
 		setDetectedError(null);
-		if (canRetryOpening && openingKind && (!detectedError || detectedError.canRetry)) {
-			void sendOpeningMessage(openingKind);
+		if (retryableOpening) {
+			void sendOpeningMessage(retryableOpening);
 			return;
 		}
 		inputRef.current?.focus();
-	}, [setConversationError, canRetryOpening, openingKind, detectedError, sendOpeningMessage]);
+	}, [setConversationError, retryableOpening, sendOpeningMessage]);
 
 	const handleDownloadDebugLogs = useCallback(() => {
 		wizardDebugLogger.downloadLogs();
@@ -400,7 +399,7 @@ export function ConversationScreen({
 						detectedError={detectedError}
 						errorRetryCount={errorRetryCount}
 						onRetry={handleRetry}
-						retryLabel={canRetryOpening ? 'Retry' : undefined}
+						retryLabel={retryableOpening ? 'Retry' : undefined}
 						onGoBack={previousStep}
 						onDownloadDebugLogs={handleDownloadDebugLogs}
 					/>
