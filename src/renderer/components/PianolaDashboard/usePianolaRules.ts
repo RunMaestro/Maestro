@@ -14,6 +14,7 @@ import type {
 import type { PianolaRule } from '../../../shared/pianola/types';
 import { notifyToast } from '../../stores/notificationStore';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
+import { describeFailure } from './failure';
 import { captureException } from '../../utils/sentry';
 
 export interface PianolaRulesState {
@@ -97,7 +98,11 @@ export function usePianolaRules(): PianolaRulesState {
 				return true;
 			} catch (cause) {
 				const message = ipcErrorMessage(cause);
-				notifyToast({ color: 'red', title: failure, message });
+				notifyToast({
+					color: 'red',
+					title: failure,
+					message: describeFailure('Nothing was changed', message).message,
+				});
 				if (!message.includes('PianolaDisabled'))
 					void captureException(cause, { tags: { feature: 'pianola' } });
 				await refresh();
@@ -111,8 +116,7 @@ export function usePianolaRules(): PianolaRulesState {
 		(update: (current: PianolaRule[]) => PianolaRule[]) =>
 			attempt(async () => {
 				const file = await window.maestro.pianola.getRules();
-				if (file.malformed)
-					throw new Error('The rules file cannot be read, so nothing was changed.');
+				if (file.malformed) throw new Error('The rules file cannot be read.');
 				setRules(inRuleOrder(await window.maestro.pianola.saveRules(update(file.rules))));
 				setMalformed(false);
 			}, 'Rule not saved'),

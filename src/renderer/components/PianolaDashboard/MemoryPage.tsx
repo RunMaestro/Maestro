@@ -12,7 +12,7 @@ import { usePagination } from '../../hooks/ui/usePagination';
 import type { Theme } from '../../types';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
 import { Pager } from '../ui/Pager';
-import { Dot, Notice, PnlButton } from './controls';
+import { Dot, FailureNotice, PnlButton } from './controls';
 import { MemoryBank } from './MemoryBank';
 import { historyProviderName } from './MemoryAdvanced';
 import { MemorySetup } from './MemorySetup';
@@ -133,7 +133,15 @@ export function MemoryPage({ theme }: { theme: Theme }) {
 	};
 
 	if (!state)
-		return error ? <Notice tone="error">{error}</Notice> : <p className="pnl-soft">Loading</p>;
+		return error ? (
+			<FailureNotice
+				what="Memory could not be opened"
+				error={error}
+				action={<PnlButton onClick={() => void run(async () => undefined)}>Try again</PnlButton>}
+			/>
+		) : (
+			<p className="pnl-soft">Loading</p>
+		);
 
 	const { progress } = state;
 	const config = draft ?? state.config;
@@ -164,7 +172,7 @@ export function MemoryPage({ theme }: { theme: Theme }) {
 				)}
 				{error && (
 					<div className="mb-4">
-						<Notice tone="error">{error}</Notice>
+						<FailureNotice what="That did not work" error={error} />
 					</div>
 				)}
 				<MemorySetup
@@ -225,8 +233,9 @@ export function MemoryPage({ theme }: { theme: Theme }) {
 			</div>
 			{(error ?? failure) && (
 				<div className="mb-4">
-					<Notice
-						tone="error"
+					<FailureNotice
+						what={error ? 'That did not work' : 'Some history was not read'}
+						error={error ?? failure!}
 						action={
 							!error && (
 								<PnlButton
@@ -238,9 +247,7 @@ export function MemoryPage({ theme }: { theme: Theme }) {
 								</PnlButton>
 							)
 						}
-					>
-						{error ?? failure}
-					</Notice>
+					/>
 				</div>
 			)}
 			{/* A change of scope makes everything on screen stale, so the bank starts over. */}

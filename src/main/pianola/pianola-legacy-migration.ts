@@ -2,11 +2,11 @@
  * Checkpoints precede publication: an interrupted preparation grants no new owner.
  * Observation consent is supplied by the owner adapter; answer rules are untouched.
  */
-import { createHash } from 'node:crypto';
 import type { RulesLoadResult } from '../../shared/pianola/storage';
 import type { PianolaFsStore } from '../../shared/pianola/fs-store';
 import type { PianolaSupervisedTarget } from '../../shared/pianola/storage';
 import { canonicalJson } from '../../shared/canonicalJson';
+import { pianolaRuleSetRevision } from './rule-set-revision';
 import { resolvePianolaScopeOwnership } from '../../shared/pianola/pianola-scope';
 import { PIANOLA_CURSOR_UNAVAILABLE } from '../../shared/pianola/pianola-scope-checkpoint';
 import {
@@ -413,8 +413,8 @@ export async function migratePianolaLegacyWatches(
 						return current;
 					}
 					// An unused or not yet verified chat must not veto the rest of the
-					// selection. Enroll it inert, as the worker does: it can act only
-					// after a genuine turn gives it a baseline.
+					// selection. Enroll it inert, as the worker does. The barrier lets a
+					// run that starts after this moment count from its first question.
 					const pending = {
 						agentId: tab.agentId,
 						tabId: tab.tabId,
@@ -423,7 +423,8 @@ export async function migratePianolaLegacyWatches(
 						state: initialWatchState(),
 						status: 'suspended' as const,
 						unresolvedIntent: saved?.unresolvedIntent ?? null,
-						handover: undefined,
+						bindingFingerprint: pianolaScopeBindingFingerprint(scope, tab.agentId, snapshot.owners),
+						handover: replacement.enabled && !tab.paused && !tab.busy ? tab.turnBarrier : undefined,
 						coverage: {
 							observedAt: snapshot.capturedAt,
 							status: tab.paused ? ('paused' as const) : ('blocked' as const),
@@ -580,7 +581,7 @@ export async function configurePianolaScope(
 			const rules = deps.readRules();
 			if (rules.malformed)
 				return 'Pianola rules unavailable; repair the host rules before configuration';
-			const ruleSetRevision = createHash('sha256').update(canonicalJson(rules.rules)).digest('hex');
+			const ruleSetRevision = pianolaRuleSetRevision(rules.rules);
 			if (!ownerAuthorized && existing?.delegationPolicy?.ruleSetRevision !== ruleSetRevision)
 				return 'Owner approval required for changed Pianola rules; save this scope in the native owner UI or request owner approval';
 			// Renewal changes admission authority, not answer rules or enrollment.

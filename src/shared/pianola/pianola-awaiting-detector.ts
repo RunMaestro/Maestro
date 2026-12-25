@@ -42,7 +42,7 @@ const CHOICE_CONTEXT_RE = /\b(choose|choice|which|option|options|prefer|proceed|
 /** True if the text reads like it is asking the user to decide. */
 export function looksLikeAsking(content: string): boolean {
 	return (
-		content.trim().endsWith('?') ||
+		endsWithQuestionMark(content) ||
 		QUESTION_INTENT_RE.test(content) ||
 		CHOICE_CONTEXT_RE.test(content)
 	);
@@ -83,28 +83,54 @@ export function extractOptions(content: string): string[] {
 	return [];
 }
 
+/** Whether the text ends on a question mark, bold or italic closing marks aside. */
+export function endsWithQuestionMark(content: string): boolean {
+	return /\?[*_~\s]*$/.test(content);
+}
+
+/** The last sentence that ends in a question mark, or ''. "README.md" does not end a sentence. */
+export function lastQuestion(content: string): string {
+	const text = content.trim();
+	const end = text.lastIndexOf('?');
+	if (end < 0) return '';
+	return text
+		.slice(0, end + 1 + (/^[*_~]+/.exec(text.slice(end + 1))?.[0].length ?? 0))
+		.split(/\n|(?<=[.?!])\s+/)
+		.at(-1)!
+		.trim();
+}
+
 /** A short prompt string: the last question sentence, else the first line. */
 function extractPrompt(content: string): string | undefined {
 	const trimmed = content.trim();
 	if (!trimmed) return undefined;
-	const questionEnd = trimmed.lastIndexOf('?');
-	const questionStart =
-		questionEnd <= 0
-			? -1
-			: Math.max(
-					trimmed.lastIndexOf('.', questionEnd - 1),
-					trimmed.lastIndexOf('?', questionEnd - 1),
-					trimmed.lastIndexOf('!', questionEnd - 1),
-					trimmed.lastIndexOf('\n', questionEnd - 1)
-				);
-	const lastQuestion =
-		questionEnd < 0 ? '' : trimmed.slice(questionStart + 1, questionEnd + 1).trim();
 	const firstLine = trimmed
 		.split('\n')
 		.map((l) => l.trim())
 		.find(Boolean);
-	const prompt = lastQuestion || firstLine || trimmed;
+	const prompt = lastQuestion(trimmed) || firstLine || trimmed;
 	return prompt.length > 200 ? `${prompt.slice(0, 197)}...` : prompt;
+}
+
+/** Wording that asks to pick from a list, as opposed to approving what the list describes. */
+const PICK_RE = /\b(which|prefer|choose|pick|select|either|options?|\d\s*(?:or|,|\/)\s*\d)\b/i;
+
+/**
+ * Replies worth offering as buttons. A numbered list counts only when the
+ * question asks to pick from it: the steps of a plan are not answers to "Should I
+ * go ahead?".
+ */
+export function offeredAnswers(content: string): string[] {
+	const lists: string[][] = [];
+	for (const line of content.split('\n')) {
+		const item = /^\s*(\d+)[.)]\s+(.+)$/.exec(line);
+		if (!item) continue;
+		if (item[1] === '1') lists.push([]);
+		lists.at(-1)?.push(item[2].trim());
+	}
+	if (lists.length === 0) return extractOptions(content);
+	const list = lists.at(-1)!;
+	return list.length > 1 && list.length <= 6 && PICK_RE.test(lastQuestion(content)) ? list : [];
 }
 
 /** Bounded question cores for native enrollment, never a general text revision.
@@ -173,7 +199,7 @@ export function detectAwaitingInput(content: string): AwaitingInputSignal | null
 	}
 	// A question intent only becomes a structured signal when the text is
 	// actually a question; weaker phrasing is left to the classifier heuristics.
-	if (QUESTION_INTENT_RE.test(content) && content.trim().endsWith('?')) {
+	if (QUESTION_INTENT_RE.test(content) && endsWithQuestionMark(content)) {
 		return { kind: 'question', prompt };
 	}
 

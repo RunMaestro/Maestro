@@ -5,6 +5,7 @@
 
 import { useMemo } from 'react';
 import { ArrowDown, ArrowUp, Pencil, Plus, Trash2 } from 'lucide-react';
+import { stripMarkdown } from '../../../shared/markdown';
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import type { PianolaRule } from '../../../shared/pianola/types';
 import { formatRelativeTime } from '../../../shared/formatters';
@@ -12,7 +13,7 @@ import { openConfirmModal } from '../../stores/modalStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import type { Theme } from '../../types';
 import { ToggleSwitch } from '../ui/ToggleSwitch';
-import { Notice, PnlButton, Section } from './controls';
+import { FailureNotice, Notice, PnlButton, Section } from './controls';
 import {
 	newRule,
 	repeatedAsks,
@@ -67,12 +68,11 @@ export function RulesPage({
 	return (
 		<>
 			{state.error && (
-				<Notice
-					tone="error"
+				<FailureNotice
+					what="The rules could not be loaded"
+					error={state.error}
 					action={<PnlButton onClick={() => void state.refresh()}>Try again</PnlButton>}
-				>
-					Rules could not be loaded: {state.error}
-				</Notice>
+				/>
 			)}
 			{malformed && (
 				<Notice
@@ -101,7 +101,9 @@ export function RulesPage({
 						{repeated.map(({ record, count, lastAnswer }) => (
 							<li key={record.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2">
 								<span className="min-w-0 flex-1 basis-64">
-									<span className="block break-words">{record.classification.topic}</span>
+									<span className="block break-words">
+										{stripMarkdown(record.classification.topic)}
+									</span>
 									<span className="pnl-meta">
 										{count} times{lastAnswer ? `, last answered "${lastAnswer}"` : ''}
 									</span>

@@ -364,15 +364,16 @@ describe('usePianolaSupervisor', () => {
 				migration: {
 					status: 'NeedsConfiguration',
 					scopeId: 's',
-					watchIds: [],
+					watchIds: ['cli-watch'],
 					reason: 'Native census unavailable; legacy ownership is unchanged',
 				},
 			});
 		const { result } = renderHook(() => usePianolaSupervisor());
 		await act(async () => {
-			await expect(result.current.saveScope({ kind: 'watch-scope' })).resolves.toContain(
-				'census unavailable'
-			);
+			await expect(result.current.saveScope({ kind: 'watch-scope' })).resolves.toMatchObject({
+				reason: expect.stringContaining('census unavailable'),
+				blockedBy: ['cli-watch'],
+			});
 		});
 		expect(notifyToast).not.toHaveBeenCalled();
 	});

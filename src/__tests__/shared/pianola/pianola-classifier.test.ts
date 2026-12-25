@@ -112,6 +112,17 @@ describe('classifyMessages - heuristics', () => {
 		expect(c.confidence).toBe('low');
 	});
 
+	it.each([
+		'I changed nothing.\n\nShould quoted commas be supported?',
+		'It is ready.\n\nDo tabs or spaces fit your editor?',
+		'**Is the `README.md` heading fine as it is?**',
+	])('is sure about a closing sentence built as a question: %s', (text) => {
+		const c = classifyMessages([msg('assistant', text)]);
+		expect(c).toMatchObject({ kind: 'question', confidence: 'medium' });
+		// The topic is the question, not whatever the message opened with.
+		expect(c.topic).toMatch(/\?\**$/);
+	});
+
 	it('returns none for a plain statement', () => {
 		const c = classifyMessages([msg('assistant', 'I finished updating the README.')]);
 		expect(c.kind).toBe('none');

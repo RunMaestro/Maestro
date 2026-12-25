@@ -40,6 +40,7 @@ import type {
 import type { PianolaSupervisor, PianolaSupervisorHealth } from '../../pianola/pianola-supervisor';
 import { generateUUID } from '../../../shared/uuid';
 import { getActingUser } from '../../web-server/auth/acting-user';
+import { getWebUserStore } from '../../web-server/auth/web-user-store';
 import type { WebServer } from '../../web-server/WebServer';
 import { canonicalJson } from '../../../shared/canonicalJson';
 import { captureException } from '../../utils/sentry';
@@ -62,6 +63,7 @@ interface PianolaHandlerModules {
 	ownerIdentity: typeof import('../../../shared/pianola/owner-identity');
 	lifecycle: typeof import('../../../shared/pianola/pianola-decision-lifecycle');
 	scopeCheckpoint: typeof import('../../../shared/pianola/pianola-scope-checkpoint');
+	ruleSet: typeof import('../../pianola/rule-set-revision');
 }
 
 let pianolaModulesPromise: Promise<PianolaHandlerModules> | null = null;
@@ -82,6 +84,7 @@ function loadPianolaModules(): Promise<PianolaHandlerModules> {
 			import('../../../shared/pianola/owner-identity'),
 			import('../../../shared/pianola/pianola-decision-lifecycle'),
 			import('../../../shared/pianola/pianola-scope-checkpoint'),
+			import('../../pianola/rule-set-revision'),
 		])
 			.then(
 				([
@@ -99,6 +102,7 @@ function loadPianolaModules(): Promise<PianolaHandlerModules> {
 					ownerIdentity,
 					lifecycle,
 					scopeCheckpoint,
+					ruleSet,
 				]) => ({
 					legacyMigration,
 					store,
@@ -114,6 +118,7 @@ function loadPianolaModules(): Promise<PianolaHandlerModules> {
 					ownerIdentity,
 					lifecycle,
 					scopeCheckpoint,
+					ruleSet,
 				})
 			)
 			.catch((err) => {
@@ -135,6 +140,10 @@ export interface PianolaSupervisorSnapshot {
 		error?: string;
 		coverage?: PianolaScopeCoverage;
 	}>;
+	/** The caller is the owner, so the host accepts its choice of agents. */
+	canConfigure: boolean;
+	/** Lists whose approval predates the current rules. Their tasks wait for a new one. */
+	rulesChangedFor: string[];
 }
 
 const handlerOpts = createHandlerOpts(LOG_CONTEXT);
@@ -185,6 +194,29 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 			);
 		});
 	};
+	/** The desktop owner, or the web account the desktop named as its owner. Read at each use. */
+	const isOwnerCaller = (event: unknown, mods: PianolaHandlerModules): boolean => {
+		const identity = mods.ownerIdentity.readPianolaOwnerIdentity(
+			settingsStore.get('pianolaLearningIdentity')
+		);
+		const user = getActingUser();
+		return (
+			(isNativeOwnerTransport(event) && identity.desktopIsOwner) ||
+			(isRecord(event) &&
+				event.type === 'bridge' &&
+				event.cli !== true &&
+				!!user &&
+				!!identity.ownerWebUserId &&
+				user.id === identity.ownerWebUserId)
+		);
+	};
+	const forCaller = async (
+		event: unknown,
+		read: Promise<PianolaSupervisorSnapshot>
+	): Promise<PianolaSupervisorSnapshot> => {
+		const mods = await loadPianolaModules();
+		return { ...(await read), canConfigure: isOwnerCaller(event, mods) };
+	};
 	ipcMain.handle('pianola:memory', async (_event, request: MemoryRequest) => {
 		if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
 		const { memoryHost } = await loadPianolaModules();
@@ -197,9 +229,18 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 		const health = supervisor.getHealth();
 		const now = Date.now();
 		const registryFingerprint = mods.scopeCycle.pianolaCoverageRegistryFingerprint(targets);
+		const rules = mods.store.readRulesResult();
+		const revision = rules.malformed ? null : mods.ruleSet.pianolaRuleSetRevision(rules.rules);
 		return {
 			targets,
 			health,
+			canConfigure: false,
+			rulesChangedFor: targets
+				.filter(
+					({ delegationPolicy }) =>
+						revision !== null && delegationPolicy && delegationPolicy.ruleSetRevision !== revision
+				)
+				.map((target) => target.id),
 			checkpoints: targets
 				.filter((target) => target.kind === 'watch-scope')
 				.map((target) => {
@@ -670,6 +711,35 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 		if (!settingsStore.set) throw new Error('DesktopOwnerSetupUnavailable');
 		settingsStore.set('pianolaLearningIdentity', { desktopIsOwner: true });
 	});
+	ipcMain.handle('pianola:get-web-owner', async (): Promise<string | null> => {
+		if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
+		const { ownerIdentity } = await loadPianolaModules();
+		return (
+			ownerIdentity.readPianolaOwnerIdentity(settingsStore.get('pianolaLearningIdentity'))
+				.ownerWebUserId ?? null
+		);
+	});
+	// Only this window may name the account. A browser can never promote itself.
+	ipcMain.handle('pianola:set-web-owner', async (event, userId: unknown): Promise<void> => {
+		if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
+		const { ownerIdentity } = await loadPianolaModules();
+		const identity = ownerIdentity.readPianolaOwnerIdentity(
+			settingsStore.get('pianolaLearningIdentity')
+		);
+		if (!isNativeOwnerTransport(event) || !identity.desktopIsOwner || !settingsStore.set)
+			throw new Error('Only the desktop app can choose the owner account');
+		if (
+			userId !== null &&
+			!getWebUserStore()
+				.listUsers()
+				.some((user) => user.id === userId)
+		)
+			throw new Error('That web account no longer exists');
+		settingsStore.set('pianolaLearningIdentity', {
+			desktopIsOwner: true,
+			...(typeof userId === 'string' ? { ownerWebUserId: userId } : {}),
+		});
+	});
 	ipcMain.handle('pianola:review-suggestion', async (event, payload: unknown) => {
 		if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
 		return wrappedReviewSuggestion(event, event, payload);
@@ -708,7 +778,7 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 
 	ipcMain.handle('pianola:supervisor-list', async (event): Promise<PianolaSupervisorSnapshot> => {
 		if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
-		return wrappedSupervisorList(event);
+		return forCaller(event, wrappedSupervisorList(event));
 	});
 
 	ipcMain.handle(
@@ -717,25 +787,13 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 			if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
 			const mods = await loadPianolaModules();
 			const transport: unknown = event;
-			/** Recheck the current desktop or authenticated web owner at each authorization boundary. */
-			const ownerAuthorized = (): boolean => {
-				const identity = mods.ownerIdentity.readPianolaOwnerIdentity(
-					settingsStore.get('pianolaLearningIdentity')
-				);
-				const user = getActingUser();
-				return (
-					(isNativeOwnerTransport(event) && identity.desktopIsOwner) ||
-					(isRecord(transport) &&
-						transport.type === 'bridge' &&
-						transport.cli !== true &&
-						!!user &&
-						!!identity.ownerWebUserId &&
-						user.id === identity.ownerWebUserId)
-				);
-			};
 			// Ordinary delegation and exact standing reconciliation never open a dialog.
 			const requested = isRecord(options) && options.requestOwnerApproval === true;
-			if (!requested) return wrappedSupervisorAdd(event, target, ownerAuthorized);
+			if (!requested)
+				return forCaller(
+					event,
+					wrappedSupervisorAdd(event, target, () => isOwnerCaller(event, mods))
+				);
 			const denied = (status: 'Denied' | 'Unknown', reason: string): PianolaSupervisorSnapshot => ({
 				...snapshot(mods),
 				migration: {
@@ -891,7 +949,7 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 		'pianola:supervisor-set-enabled',
 		async (event, id: unknown, enabled: unknown): Promise<PianolaSupervisorSnapshot> => {
 			if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
-			return wrappedSupervisorSetEnabled(event, id, enabled);
+			return forCaller(event, wrappedSupervisorSetEnabled(event, id, enabled));
 		}
 	);
 
@@ -899,7 +957,7 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 		'pianola:supervisor-remove',
 		async (event, id: unknown): Promise<PianolaSupervisorSnapshot> => {
 			if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
-			return wrappedSupervisorRemove(event, id);
+			return forCaller(event, wrappedSupervisorRemove(event, id));
 		}
 	);
 	ipcMain.handle('pianola:supervise-program', async (_event, programId: unknown): Promise<void> => {

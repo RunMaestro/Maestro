@@ -379,6 +379,15 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'encore-pianola-web-owner',
+		tab: 'encore',
+		tabLabel: 'Plugins',
+		label: 'Your web account',
+		description: 'The Web Login account that may choose which agents Pianola watches.',
+		keywords: ['pianola', 'web login', 'browser', 'phone', 'owner', 'account', 'watch'],
+		requiresEncore: 'pianola',
+	},
+	{
 		id: 'encore-pianola-auto-fix',
 		tab: 'encore',
 		tabLabel: 'Plugins',

@@ -4,6 +4,7 @@
  */
 
 import { useMemo, useState } from 'react';
+import { stripMarkdown } from '../../../shared/markdown';
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import { matchHasNarrowingPredicate } from '../../../shared/pianola/pianola-policy';
 import type { PianolaRule, PianolaSignalKind } from '../../../shared/pianola/types';
@@ -47,7 +48,9 @@ function PreviewList({
 				{rows.slice(0, PREVIEW_ROWS).map((row) => (
 					<li key={row.record.id} className="flex items-baseline gap-2 py-1.5">
 						<Dot tone={tone} />
-						<span className="min-w-0 flex-1 break-words">{row.record.classification.topic}</span>
+						<span className="min-w-0 flex-1 break-words">
+							{stripMarkdown(row.record.classification.topic)}
+						</span>
 						<span className="pnl-meta shrink-0">
 							{[row.note, row.count > 1 ? `${row.count} times` : ''].filter(Boolean).join(', ')}
 						</span>

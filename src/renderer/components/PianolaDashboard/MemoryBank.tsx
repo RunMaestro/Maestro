@@ -14,7 +14,7 @@ import type { Theme } from '../../types';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { FilterInput } from '../ui/FilterInput';
-import { Notice, PnlButton, Section } from './controls';
+import { FailureNotice, PnlButton, Section } from './controls';
 
 type RecallMode = MemoryRecallIntent['mode'] | 'infer';
 
@@ -133,7 +133,7 @@ export function MemoryBank({
 
 	return (
 		<>
-			{error && <Notice tone="error">{error}</Notice>}
+			{error && <FailureNotice what="That did not work" error={error} />}
 			<form
 				className="pnl-reply !mt-0"
 				onSubmit={(event) => {

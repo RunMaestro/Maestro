@@ -2,6 +2,7 @@
 
 import type { ButtonHTMLAttributes, CSSProperties, ReactNode } from 'react';
 import { AlertTriangle, Info } from 'lucide-react';
+import { describeFailure } from './failure';
 
 export type Tone = 'on' | 'warn' | 'bad' | 'busy' | 'off' | 'none';
 
@@ -40,6 +41,31 @@ export function Notice({
 			<div>{children}</div>
 			{action}
 		</div>
+	);
+}
+
+/** An error in words the user can act on. The raw message waits behind a disclosure. */
+export function FailureNotice({
+	what,
+	error,
+	action,
+}: {
+	/** What did not happen, as a short clause: "The rules could not be loaded". */
+	what: string;
+	error: string;
+	action?: ReactNode;
+}) {
+	const { message, detail } = describeFailure(what, error);
+	return (
+		<Notice tone="error" action={action}>
+			{message}
+			{detail && (
+				<details className="pnl-more mt-1">
+					<summary>Details</summary>
+					<code className="pnl-detail">{detail}</code>
+				</details>
+			)}
+		</Notice>
 	);
 }
 

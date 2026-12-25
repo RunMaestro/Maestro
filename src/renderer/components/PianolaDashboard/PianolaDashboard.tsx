@@ -12,9 +12,11 @@ import type { PianolaRule } from '../../../shared/pianola/types';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useUIStore, type PianolaPage } from '../../stores/uiStore';
 import type { Theme } from '../../types';
-import { Dot, Notice, PnlButton, type Tone } from './controls';
+import { notifyToast } from '../../stores/notificationStore';
+import { Dot, FailureNotice, Notice, PnlButton, type Tone } from './controls';
 import { HistoryPage } from './HistoryPage';
 import { MemoryPage } from './MemoryPage';
+import { countNeeds } from './needs';
 import { NeedsYou } from './NeedsYou';
 import { derivePortfolio } from './programs';
 import { ProgramsPage } from './ProgramsPage';
@@ -29,7 +31,12 @@ import {
 } from './usePianolaFeed';
 import { usePianolaRules } from './usePianolaRules';
 import { usePianolaSupervisor } from './usePianolaSupervisor';
-import { deriveWatchOverview, type WatchList as WatchListData, type WatchOverview } from './watch';
+import {
+	deriveWatchOverview,
+	explainWatchRefusal,
+	type WatchList as WatchListData,
+	type WatchOverview,
+} from './watch';
 import { WatchList } from './WatchList';
 import { WatchPicker, WatchPickerDialog } from './WatchPicker';
 import './pianola.css';
@@ -86,14 +93,6 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 		() => deriveWatchOverview(sessions, { targets, health, checkpoints, watched }),
 		[sessions, targets, health, checkpoints, watched]
 	);
-	const watchedAgentIds = useMemo(
-		() =>
-			new Set([
-				...overview.lists.flatMap((list) => list.agents.map((agent) => agent.agentId)),
-				...overview.chats.map((row) => row.agentId),
-			]),
-		[overview]
-	);
 	const untrackedTabIds = useMemo(
 		() =>
 			new Set(
@@ -104,22 +103,20 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 			),
 		[checkpoints]
 	);
-	const needs = usePianolaNeeds(watchedAgentIds, untrackedTabIds);
+	const needs = usePianolaNeeds(untrackedTabIds);
 	const waitingAgentIds = useMemo(
 		() =>
 			new Set(
-				[...needs.questions, ...needs.prompts, ...needs.earlier].map((entry) => entry.agentId)
+				[...needs.questions, ...needs.prompts, ...needs.stopped, ...needs.earlier].map(
+					(entry) => entry.agentId
+				)
 			),
 		[needs]
 	);
 
 	const openIds = useMemo(() => new Set(needs.questions.map((question) => question.id)), [needs]);
 
-	const waitingCount =
-		needs.questions.length +
-		needs.prompts.length +
-		portfolio.asks.length +
-		portfolio.stuckTasks.length;
+	const waitingCount = countNeeds(needs) + portfolio.asks.length + portfolio.stuckTasks.length;
 	const hasPrograms =
 		portfolio.programs.length + portfolio.running.length + portfolio.results.length > 0;
 	const suggestionCount = rules.suggestions?.candidates?.length ?? 0;
@@ -142,6 +139,19 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 		[]
 	);
 
+	const approveRulesForTasks = async (ids: readonly string[]): Promise<void> => {
+		for (const id of ids) {
+			const list = targets.find((target) => target.id === id);
+			const refused = list && (await supervisor.saveScope(list));
+			if (refused)
+				notifyToast({
+					color: 'red',
+					title: 'Rules not approved for tasks',
+					message: explainWatchRefusal(refused.reason),
+				});
+		}
+	};
+
 	const onTabKey = (event: KeyboardEvent): void => {
 		const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
 		if (!step) return;
@@ -154,6 +164,18 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 
 	const ready = loaded && supervisor.loaded;
 	const readError = error ?? supervisor.error;
+	const unwatched = overview.status === 'none' && !supervisor.error;
+	const needing = `${waitingCount} ${waitingCount === 1 ? 'thing needs' : 'things need'} you`;
+	// Asks from programs can arrive before any agent is watched, and they come first.
+	const [heading, headTone]: [string, Tone] = !ready
+		? ['Loading Pianola', 'busy']
+		: supervisor.error && overview.status === 'none'
+			? ['Watching status unknown', 'bad']
+			: unwatched && waitingCount > 0
+				? [needing, 'warn']
+				: [statusLine(overview), STATUS_TONE[overview.status]];
+	const tasksHeld =
+		hasPrograms || portfolio.stuckTasks.length > 0 ? supervisor.rulesChangedFor : [];
 	const firstRun = ready && !readError && overview.status === 'none';
 	// One list is "the" watch, so its switch belongs next to the status.
 	const only =
@@ -177,24 +199,22 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 				<header className="pnl-status">
 					<div className="pnl-status-text">
 						<h2>
-							<Dot tone={ready ? STATUS_TONE[overview.status] : 'busy'} />
-							{!ready
-								? 'Loading Pianola'
-								: supervisor.error && overview.status === 'none'
-									? 'What is being watched is unknown'
-									: statusLine(overview)}
+							<Dot tone={headTone} />
+							{heading}
 						</h2>
-						{ready && !firstRun && (
+						{ready && (!firstRun || waitingCount > 0) && (
 							<p className="pnl-soft" role="status">
-								{waitingCount > 0
-									? `${waitingCount} ${waitingCount === 1 ? 'thing needs' : 'things need'} you.`
-									: readError
-										? 'Some of it could not be read, so questions may be missing here.'
-										: overview.status === 'paused'
-											? 'New questions stay in their chats until you resume.'
-											: needs.earlier.length > 0
-												? 'Nothing new needs you.'
-												: 'Nothing needs you right now.'}
+								{unwatched
+									? 'No agent is being watched yet.'
+									: waitingCount > 0
+										? `${needing}.`
+										: readError
+											? 'Some of it could not be read, so questions may be missing here.'
+											: overview.status === 'paused'
+												? 'New questions stay in their chats until you resume.'
+												: needs.earlier.length > 0
+													? 'Nothing new needs you.'
+													: 'Nothing needs you right now.'}
 							</p>
 						)}
 					</div>
@@ -247,8 +267,9 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 				<div id="pnl-panel" role="tabpanel" aria-labelledby={`pnl-tab-${current}`}>
 					{readError && (
 						<div className="mb-4">
-							<Notice
-								tone="error"
+							<FailureNotice
+								what="Some of Pianola's data could not be read, so this may be out of date"
+								error={readError}
 								action={
 									<PnlButton
 										onClick={() => {
@@ -259,8 +280,24 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 										Try again
 									</PnlButton>
 								}
+							/>
+						</div>
+					)}
+					{tasksHeld.length > 0 && current !== 'history' && current !== 'memory' && (
+						<div className="mb-4">
+							<Notice
+								tone="warning"
+								action={
+									supervisor.canConfigure && (
+										<PnlButton onClick={() => void approveRulesForTasks(tasksHeld)}>
+											Approve for tasks
+										</PnlButton>
+									)
+								}
 							>
-								Pianola's data could not be read, so this may be out of date: {readError}
+								Your rules changed. Questions already follow the new ones, but planned tasks wait
+								until you approve them for tasks too.
+								{!supervisor.canConfigure && ' Approve them in the desktop app.'}
 							</Notice>
 						</div>
 					)}

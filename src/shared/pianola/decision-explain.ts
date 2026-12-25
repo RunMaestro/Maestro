@@ -94,9 +94,11 @@ export function explainDecision(
 				why:
 					life.delivery === 'rejected' && life.source.kind === 'human'
 						? 'Your last answer did not reach the agent. Nothing was sent, so you can try again.'
-						: life.phase === 'judgment'
-							? 'No rule covers this ask, and Pianola did not decide in time.'
-							: why,
+						: life.source.kind === 'manager'
+							? `No rule covers this ask. Pianola looked at it and left it to you: ${decision.reason}`
+							: life.phase === 'judgment'
+								? 'No rule covers this ask, and Pianola did not decide in time.'
+								: why,
 			};
 		if (answered) {
 			const sent = decision.answer;

@@ -6,13 +6,49 @@
  */
 
 import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../shared/newAgentRecord';
-import { useSessionStore } from '../stores/sessionStore';
+import { joinPath } from '../../shared/formatters';
+import { findBrowsableDirectory } from '../../shared/fileTreeRoot';
+import { isSameDirectory } from '../../shared/sameDirectory';
+import { updateSessionWith, useSessionStore } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useUIStore, type PianolaPage } from '../stores/uiStore';
 import type { Session } from '../types';
+import { withFileTreeRoot } from '../utils/fileTreeRoot';
 import { getHomeDirAsync } from '../utils/homeDir';
 import { generateId } from '../utils/ids';
+import { isWebDesktop } from '../utils/runtimeContext';
 import { jumpToAgent } from './agentNavigation';
+
+/** Pianola's own folder, inside Maestro's data folder. */
+async function ownFolder(): Promise<string> {
+	const folder = joinPath(await window.maestro.sync.getDefaultPath(), 'pianola');
+	await window.maestro.fs.mkdir(folder);
+	return folder;
+}
+
+/**
+ * Older Pianola agents run in the home folder, and their chats can only resume
+ * there. Leave that alone and point the Files panel at Pianola's own folder, so
+ * it does not list everything the user has.
+ */
+async function showOwnFolder(pianola: Session): Promise<void> {
+	if (isWebDesktop() || !isSameDirectory(pianola.cwd, (await getHomeDirAsync()) ?? '~')) return;
+	const folder = await ownFolder();
+	// Offered once. Whoever switches the panel back afterwards meant it.
+	if (findBrowsableDirectory(pianola.additionalDirectories, folder)) return;
+	updateSessionWith(pianola.id, (session) =>
+		withFileTreeRoot(
+			{
+				...session,
+				additionalDirectories: [
+					...(session.additionalDirectories ?? []),
+					{ path: folder, read: true, write: true, description: 'Pianola' },
+				],
+			},
+			folder
+		)
+	);
+}
 
 /**
  * Create the pinned Pianola agent unless one exists. It is an ordinary
@@ -20,9 +56,9 @@ import { jumpToAgent } from './agentNavigation';
  * Never selects it: enabling Pianola must not steal the user's place.
  */
 export async function ensurePianolaAgent(): Promise<void> {
-	if (useSessionStore.getState().sessions.some((session) => session.isPianola)) return;
-	// The main process expands a tilde when the home lookup fails.
-	const cwd = await (getHomeDirAsync() ?? Promise.resolve('~')).catch(() => '~');
+	const existing = useSessionStore.getState().sessions.find((session) => session.isPianola);
+	if (existing) return showOwnFolder(existing);
+	const cwd = await ownFolder();
 	const { defaultSaveToHistory, defaultShowThinking } = useSettingsStore.getState();
 	const pianola: Session = {
 		...buildNewAgentRecord(

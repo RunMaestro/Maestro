@@ -14,8 +14,8 @@ import { isSessionRemote } from '../../utils/sessionHelpers';
 import { FilterInput } from '../ui/FilterInput';
 import { Modal } from '../ui/Modal';
 import { isWebDesktop } from '../../utils/runtimeContext';
-import { Notice, PnlButton } from './controls';
-import type { PianolaSupervisorState } from './usePianolaSupervisor';
+import { FailureNotice, Notice, PnlButton } from './controls';
+import type { PianolaSupervisorState, SaveRefusal } from './usePianolaSupervisor';
 import {
 	explainWatchRefusal,
 	isAgentSelected,
@@ -23,7 +23,6 @@ import {
 	selectionOf,
 	toggleAgent,
 	toggleGroup,
-	WATCH_ON_DESKTOP_ONLY,
 } from './watch';
 
 /** Below this the whole list is visible at once and a filter is noise. */
@@ -85,10 +84,7 @@ export function WatchPicker({
 	const [manager, setManager] = useState(target?.managerAgentId ?? pianolaId);
 	const [filter, setFilter] = useState('');
 	const [saving, setSaving] = useState(false);
-	const [refusal, setRefusal] = useState<string | null>(null);
-	// The host takes watch changes from its own window only.
-	const viewOnly = isWebDesktop();
-	const locked = saving || viewOnly;
+	const [refusal, setRefusal] = useState<SaveRefusal | null>(null);
 
 	const needle = filter.trim().toLowerCase();
 	const shown = needle
@@ -107,7 +103,7 @@ export function WatchPicker({
 		setSaving(true);
 		setRefusal(null);
 		// A selection may name agents that were deleted since; they cover nothing.
-		const reason = await supervisor.saveScope({
+		const refused = await supervisor.saveScope({
 			...target,
 			kind: 'watch-scope',
 			enabled: target?.enabled ?? true,
@@ -115,9 +111,37 @@ export function WatchPicker({
 			selection,
 		});
 		setSaving(false);
-		if (reason) setRefusal(explainWatchRefusal(reason));
+		if (refused) setRefusal(refused);
 		else onSaved();
 	};
+	const blocking = supervisor.watched.filter((row) => refusal?.blockedBy.includes(row.targetId));
+	const stopBlockingAndSave = async (): Promise<void> => {
+		setSaving(true);
+		for (const row of blocking) await supervisor.unwatch(row.targetId);
+		await save();
+	};
+
+	if (!supervisor.canConfigure)
+		return (
+			<div className="pnl-form">
+				<Notice tone="accent-color">
+					{isWebDesktop() ? (
+						<>
+							Agents are chosen in the desktop app. To choose them from this browser too, sign in
+							here with your own Web Login account, then pick that account in the desktop app under
+							Settings, Plugins, Pianola.
+						</>
+					) : (
+						'This Maestro belongs to a different owner account, so it cannot change which agents are watched.'
+					)}
+				</Notice>
+				{onCancel && (
+					<div className="pnl-actions">
+						<PnlButton onClick={onCancel}>Close</PnlButton>
+					</div>
+				)}
+			</div>
+		);
 
 	if (agents.length === 0)
 		return (
@@ -134,7 +158,6 @@ export function WatchPicker({
 				if (!empty && !saving) void save();
 			}}
 		>
-			{viewOnly && <Notice tone="accent-color">{WATCH_ON_DESKTOP_ONLY}</Notice>}
 			<div>
 				{agents.length >= FILTER_FROM && (
 					<div className="mb-2">
@@ -156,7 +179,7 @@ export function WatchPicker({
 									<input
 										type="checkbox"
 										checked={whole}
-										disabled={locked}
+										disabled={saving}
 										ref={(node) => {
 											if (node)
 												node.indeterminate =
@@ -179,7 +202,7 @@ export function WatchPicker({
 											key={agent.id}
 											agent={agent}
 											selection={selection}
-											disabled={locked}
+											disabled={saving}
 											onToggle={() => setSelection((current) => toggleAgent(current, agent))}
 										/>
 									))}
@@ -194,7 +217,7 @@ export function WatchPicker({
 									key={agent.id}
 									agent={agent}
 									selection={selection}
-									disabled={locked}
+									disabled={saving}
 									onToggle={() => setSelection((current) => toggleAgent(current, agent))}
 								/>
 							))}
@@ -208,7 +231,7 @@ export function WatchPicker({
 				<input
 					type="checkbox"
 					checked={selection.futureLocalAgents === true}
-					disabled={locked}
+					disabled={saving}
 					onChange={(event) =>
 						setSelection(({ futureAgentBaselineIds: _stamp, futureLocalAgents: _on, ...rest }) =>
 							event.target.checked ? { ...rest, futureLocalAgents: true } : rest
@@ -229,7 +252,7 @@ export function WatchPicker({
 						<select
 							className="pnl-field"
 							value={manager}
-							disabled={locked}
+							disabled={saving}
 							onChange={(event) => setManager(event.target.value)}
 						>
 							{sessions
@@ -250,7 +273,7 @@ export function WatchPicker({
 						<input
 							className="pnl-field"
 							value={selection.label}
-							disabled={locked}
+							disabled={saving}
 							onChange={(event) =>
 								setSelection((current) => ({ ...current, label: event.target.value }))
 							}
@@ -259,29 +282,41 @@ export function WatchPicker({
 				</div>
 			</details>
 
-			{refusal && <Notice tone="error">{refusal}</Notice>}
+			{refusal && blocking.length > 0 && (
+				<Notice
+					tone="warning"
+					action={
+						<PnlButton disabled={saving} onClick={() => void stopBlockingAndSave()}>
+							{blocking.length === 1 ? 'Stop it and continue' : 'Stop them and continue'}
+						</PnlButton>
+					}
+				>
+					{`${blocking.length === 1 ? 'One chat' : `${blocking.length} chats`} of ${[...new Set(blocking.map((row) => row.agentName))].join(', ')} ${explainWatchRefusal(refusal.reason)}`}
+				</Notice>
+			)}
+			{refusal && blocking.length === 0 && (
+				<FailureNotice what="Not saved" error={explainWatchRefusal(refusal.reason)} />
+			)}
 
 			<div className="pnl-actions">
-				{!viewOnly && (
-					<PnlButton
-						type="submit"
-						kind="primary"
-						disabled={empty || saving || !selection.label.trim()}
-					>
-						{saving
-							? 'Saving'
-							: target
-								? 'Save'
-								: picked > 0
-									? `Start watching ${picked} ${picked === 1 ? 'agent' : 'agents'}`
-									: 'Start watching'}
-					</PnlButton>
-				)}
-				{onCancel && <PnlButton onClick={onCancel}>{viewOnly ? 'Close' : 'Cancel'}</PnlButton>}
-				{target && !viewOnly && (
+				<PnlButton
+					type="submit"
+					kind="primary"
+					disabled={empty || saving || !selection.label.trim()}
+				>
+					{saving
+						? 'Saving'
+						: target
+							? 'Save'
+							: picked > 0
+								? `Start watching ${picked} ${picked === 1 ? 'agent' : 'agents'}`
+								: 'Start watching'}
+				</PnlButton>
+				{onCancel && <PnlButton onClick={onCancel}>Cancel</PnlButton>}
+				{target && (
 					<PnlButton
 						kind="danger"
-						disabled={locked}
+						disabled={saving}
 						className="ml-auto"
 						onClick={() =>
 							openConfirmModal(

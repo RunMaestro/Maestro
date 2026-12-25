@@ -354,6 +354,13 @@ textarea.pnl-field {
 	user-select: text;
 }
 
+.pnl-ask {
+	margin-bottom: 0.375rem;
+	font-weight: 600;
+	overflow-wrap: anywhere;
+	user-select: text;
+}
+
 .pnl-quote[data-clamped] {
 	max-height: 13.5rem;
 	overflow: hidden;
@@ -421,6 +428,14 @@ textarea.pnl-field {
 	border: 1px solid color-mix(in srgb, var(--pnl-tone) 45%, var(--border));
 	border-radius: 0.5rem;
 	background: color-mix(in srgb, var(--pnl-tone) 9%, var(--bg-main));
+}
+
+.pnl-detail {
+	display: block;
+	margin-top: 0.25rem;
+	font-size: 0.8125rem;
+	overflow-wrap: anywhere;
+	user-select: text;
 }
 
 .pnl-notice + *,

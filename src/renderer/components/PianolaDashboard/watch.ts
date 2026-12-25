@@ -15,7 +15,11 @@ import {
 import type { PianolaSupervisedTarget } from '../../../shared/pianola/storage';
 import type { Session } from '../../types';
 import { isSessionRemote } from '../../utils/sessionHelpers';
-import type { PianolaSupervisorState, WatchedAgentRow } from './usePianolaSupervisor';
+import {
+	deriveWatchState,
+	type PianolaSupervisorState,
+	type WatchedAgentRow,
+} from './usePianolaSupervisor';
 
 export type WatchedAgentState = 'working' | 'idle' | 'joining' | 'problem' | 'paused';
 
@@ -120,12 +124,8 @@ export function toggleGroup(
 		: { ...next, groupIds: [...next.groupIds, groupId] };
 }
 
-export const WATCH_ON_DESKTOP_ONLY =
-	'Only the desktop app can change which agents are watched. Open Pianola there.';
-
 /** Host refusals, in words that say what to do. Unknown ones pass through. */
 export function explainWatchRefusal(reason: string): string {
-	if (/native owner UI|Owner approval/i.test(reason)) return WATCH_ON_DESKTOP_ONLY;
 	if (/configuration changed/i.test(reason))
 		return 'The watch list was changed somewhere else meanwhile. Close this and try again.';
 	if (/census unavailable/i.test(reason))
@@ -137,7 +137,7 @@ export function explainWatchRefusal(reason: string): string {
 	if (/requires acknowledgment|unresolved delivery|manager handoff/i.test(reason))
 		return 'An earlier answer to one of these agents is still settling. Open its chat, make sure it moved on, then try again.';
 	if (/send fence/i.test(reason))
-		return 'One chat of these agents is already watched from the command line. Stop that watch first, under Watched chats.';
+		return 'is already watched from the command line. That watch has to stop before this list can cover it. Your rules keep working.';
 	if (/overlapping|without the selected scope/i.test(reason))
 		return 'One of these agents is already on another watch list. Remove it there first.';
 	return reason;
@@ -281,5 +281,30 @@ export function deriveWatchOverview(
 			...active.flatMap((entry) => entry.agents.map((agent) => agent.agentId)),
 			...chatsOn.map((row) => row.agentId),
 		]).size,
+	};
+}
+
+/** Agents whose chats matter right now, straight from the registry. */
+export function watchedAgents(
+	sessions: readonly Session[],
+	targets: readonly PianolaSupervisedTarget[]
+): { watchedAgentIds: Set<string>; judgeIds: Set<string> } {
+	const { watched } = deriveWatchState(sessions, targets, []);
+	const { lists, chats } = deriveWatchOverview(sessions, {
+		targets: [...targets],
+		health: [],
+		checkpoints: [],
+		watched,
+	});
+	return {
+		watchedAgentIds: new Set([
+			...lists.flatMap((list) => list.agents.map((agent) => agent.agentId)),
+			...chats.map((row) => row.agentId),
+		]),
+		judgeIds: new Set(
+			lists.flatMap(({ target }) =>
+				target.enabled && target.managerAgentId ? [target.managerAgentId] : []
+			)
+		),
 	};
 }

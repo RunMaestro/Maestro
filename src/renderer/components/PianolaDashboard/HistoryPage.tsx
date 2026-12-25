@@ -1,6 +1,7 @@
 /** Every decision Pianola made: what was asked, what came of it, and why. */
 
 import { useMemo, useState } from 'react';
+import { stripMarkdown } from '../../../shared/markdown';
 import type { PianolaOutcome } from '../../../shared/pianola/decision-explain';
 import { highRiskEvidence } from '../../../shared/pianola/pianola-risk';
 import type { PianolaProgram } from '../../../shared/pianola/pianola-programs';
@@ -67,7 +68,9 @@ function LogEntry({
 						{label}
 					</span>
 					<span className="pnl-log-ask">
-						<span className="block pnl-truncate">{classification.topic || question}</span>
+						<span className="block pnl-truncate">
+							{stripMarkdown(classification.topic || question)}
+						</span>
 						<span className="pnl-meta">{row.agentName}</span>
 					</span>
 					<span className="pnl-meta" title={new Date(row.at).toLocaleString()}>
@@ -82,7 +85,7 @@ function LogEntry({
 					{question !== classification.topic && (
 						<div>
 							<div className="pnl-meta">What {row.agentName} said</div>
-							<div className="pnl-quote">{question}</div>
+							<div className="pnl-quote">{stripMarkdown(question)}</div>
 						</div>
 					)}
 					{row.sent && (
@@ -91,7 +94,12 @@ function LogEntry({
 							<div className="pnl-quote">{row.sent}</div>
 						</div>
 					)}
-					{record.error && <p className="pnl-meta">Delivery error: {record.error}</p>}
+					{record.error && (
+						<details className="pnl-more">
+							<summary>Technical details</summary>
+							<code className="pnl-detail">{record.error}</code>
+						</details>
+					)}
 					<div className="pnl-actions -ml-2">
 						{row.canOpen && (
 							<PnlButton kind="quiet" onClick={() => onOpen(record.agentId, record.tabId)}>

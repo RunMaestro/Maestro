@@ -3,7 +3,7 @@
 import { useId, useState } from 'react';
 import { formatRelativeTime } from '../../../shared/formatters';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
-import { Notice, PnlButton } from './controls';
+import { FailureNotice, PnlButton } from './controls';
 import type { AskRow, StuckTaskRow } from './programs';
 import { refreshPianolaFeed } from './usePianolaFeed';
 
@@ -97,7 +97,7 @@ export function AskCard({ ask }: { ask: AskRow }) {
 			</form>
 			{error && (
 				<div className="mt-3">
-					<Notice tone="error">{error}</Notice>
+					<FailureNotice what="That did not work" error={error} />
 				</div>
 			)}
 		</article>
@@ -186,7 +186,7 @@ export function StuckTaskCard({ task }: { task: StuckTaskRow }) {
 			)}
 			{error && (
 				<div className="mt-3">
-					<Notice tone="error">{error}</Notice>
+					<FailureNotice what="That did not work" error={error} />
 				</div>
 			)}
 		</article>

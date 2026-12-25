@@ -10,11 +10,15 @@
 
 import { useEffect, useMemo } from 'react';
 import { create } from 'zustand';
-import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
+import type {
+	PianolaDecisionRecord,
+	PianolaSupervisedTarget,
+} from '../../../shared/pianola/storage';
+import { watchedAgents } from './watch';
 import type { LogEntry } from '../../types';
 import { useSessionStore } from '../../stores/sessionStore';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
-import { deriveNeeds, type NeedsData, type UnreadChat } from './needs';
+import { countNeeds, deriveNeeds, type NeedsData, type UnreadChat } from './needs';
 import { derivePortfolio, type PortfolioSnapshot } from './programs';
 
 const OPEN_POLL_MS = 4000;
@@ -25,6 +29,7 @@ const DECISION_LIMIT = 500;
 interface PianolaFeedState {
 	decisions: PianolaDecisionRecord[];
 	portfolio: PortfolioSnapshot;
+	targets: PianolaSupervisedTarget[];
 	/** Browser only: text of background chats that had to be fetched, by tab id. */
 	transcripts: ReadonlyMap<string, LogEntry[]>;
 	loaded: boolean;
@@ -34,6 +39,7 @@ interface PianolaFeedState {
 const EMPTY: PianolaFeedState = {
 	decisions: [],
 	portfolio: { brief: null, asks: [], programs: [] },
+	targets: [],
 	transcripts: new Map(),
 	loaded: false,
 	error: null,
@@ -48,15 +54,17 @@ function readFeed(): Promise<void> {
 	inFlight ??= (async () => {
 		const { pianola } = window.maestro;
 		try {
-			const [decisions, brief, asks, programs] = await Promise.all([
+			const [decisions, brief, asks, programs, watching] = await Promise.all([
 				pianola.getDecisions(DECISION_LIMIT),
 				pianola.getBrief(),
 				pianola.getAsks('open'),
 				pianola.getPrograms(),
+				pianola.supervisor.list(),
 			]);
 			usePianolaFeedStore.setState({
 				decisions,
 				portfolio: { brief, asks, programs },
+				targets: watching.targets,
 				loaded: true,
 				error: null,
 			});
@@ -130,16 +138,19 @@ async function fetchTranscripts(chats: readonly UnreadChat[]): Promise<void> {
 }
 
 /** Everything waiting on the user, from the log and the chats themselves. */
-export function usePianolaNeeds(
-	watchedAgentIds?: ReadonlySet<string>,
-	untrackedTabIds?: ReadonlySet<string>
-): NeedsData {
+export function usePianolaNeeds(untrackedTabIds?: ReadonlySet<string>): NeedsData {
+	const targets = usePianolaFeedStore((state) => state.targets);
 	const decisions = usePianolaFeedStore((state) => state.decisions);
 	const transcripts = usePianolaFeedStore((state) => state.transcripts);
 	const sessions = useSessionStore((state) => state.sessions);
 	const needs = useMemo(
-		() => deriveNeeds(sessions, decisions, { watchedAgentIds, untrackedTabIds, transcripts }),
-		[sessions, decisions, watchedAgentIds, untrackedTabIds, transcripts]
+		() =>
+			deriveNeeds(sessions, decisions, {
+				...watchedAgents(sessions, targets),
+				untrackedTabIds,
+				transcripts,
+			}),
+		[sessions, decisions, targets, untrackedTabIds, transcripts]
 	);
 	useEffect(() => {
 		if (needs.unread.length > 0) void fetchTranscripts(needs.unread);
@@ -159,11 +170,11 @@ export function usePianolaNeeds(
 
 /** How many things wait on the user, for the badge on Pianola's row and tab. */
 export function usePianolaNeedsCount(): number {
-	const { questions, prompts } = usePianolaNeeds();
+	const needs = usePianolaNeeds();
 	const portfolio = usePianolaFeedStore((state) => state.portfolio);
 	const sessions = useSessionStore((state) => state.sessions);
 	return useMemo(() => {
 		const { asks, stuckTasks } = derivePortfolio(portfolio, sessions);
-		return questions.length + prompts.length + asks.length + stuckTasks.length;
-	}, [questions, prompts, portfolio, sessions]);
+		return countNeeds(needs) + asks.length + stuckTasks.length;
+	}, [needs, portfolio, sessions]);
 }

@@ -14,13 +14,23 @@ import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { enqueuePromptForTab } from '../../services/queuedPrompt';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
 import { Notice, PnlButton, Section } from './controls';
-import type { NeedsData, OpenQuestion, WaitingChat } from './needs';
+import {
+	countNeeds,
+	type NeedsData,
+	type OpenQuestion,
+	type StoppedChat,
+	type WaitingChat,
+} from './needs';
 import type { AskRow, StuckTaskRow } from './programs';
 import { AskCard, StuckTaskCard } from './ProgramItems';
+import { startManualReauth } from '../../stores/authOutageStore';
+import { useModalStore } from '../../stores/modalStore';
+import { isWebDesktop } from '../../utils/runtimeContext';
+import { describeFailure } from './failure';
 import { refreshPianolaFeed } from './usePianolaFeed';
 
 /** Past this the message is folded; most asks are a few lines. */
-const LONG_TEXT = 700;
+const LONG_TEXT = 420;
 
 /** Delivery refusals, in words that say what to do next. */
 function explainRefusal(error: string): string {
@@ -28,7 +38,7 @@ function explainRefusal(error: string): string {
 		return 'This question was already settled. Open the chat to see where it stands.';
 	if (/changed|no longer matches|not eligible|selection|Scope/i.test(error))
 		return 'The chat has moved on since this question. Open it to answer there.';
-	return `Not sent: ${error}`;
+	return describeFailure('Not sent', error).message;
 }
 
 function QuestionCard({
@@ -100,7 +110,16 @@ function QuestionCard({
 				{question.chatName && <span className="pnl-meta pnl-truncate">{question.chatName}</span>}
 				<span className="pnl-meta">{formatRelativeTime(question.since)}</span>
 			</div>
-			<div id={textId} className="pnl-quote" data-clamped={(long && !expanded) || undefined}>
+			{long && question.ask && (
+				<p id={textId} className="pnl-ask">
+					{question.ask}
+				</p>
+			)}
+			<div
+				id={long && question.ask ? undefined : textId}
+				className="pnl-quote"
+				data-clamped={(long && !expanded) || undefined}
+			>
 				{question.text}
 			</div>
 			{long && (
@@ -203,6 +222,47 @@ function QuestionCard({
 	);
 }
 
+/** An agent whose last turn failed: what stopped it, and the way back. */
+function StoppedCard({
+	chat,
+	onOpen,
+}: {
+	chat: StoppedChat;
+	onOpen: (agentId: string, tabId?: string) => void;
+}) {
+	const textId = useId();
+	return (
+		<article className="pnl-card" aria-labelledby={textId}>
+			<div className="pnl-card-head">
+				<strong>{chat.agentName}</strong>
+				<span className="pnl-meta">{chat.signedOut ? 'Signed out' : 'Stopped on an error'}</span>
+				<span className="pnl-meta">{formatRelativeTime(chat.since)}</span>
+			</div>
+			<div id={textId} className="pnl-quote">
+				{chat.signedOut
+					? `${chat.provider} is signed out, so this agent cannot work. Sign in again, then repeat your last message.`
+					: chat.text}
+				{chat.judges && ' Until then, questions it would judge come to you.'}
+			</div>
+			<div className="pnl-card-foot">
+				{chat.signedOut && !isWebDesktop() && (
+					<PnlButton
+						onClick={() => {
+							const { providerKey } = startManualReauth(chat.agentId);
+							if (providerKey) useModalStore.getState().openModal('reauth', { providerKey });
+						}}
+					>
+						Sign in to {chat.provider}
+					</PnlButton>
+				)}
+				<PnlButton kind="quiet" onClick={() => onOpen(chat.agentId, chat.tabId)}>
+					Open chat
+				</PnlButton>
+			</div>
+		</article>
+	);
+}
+
 function ChatRow({
 	chat,
 	onOpen,
@@ -248,8 +308,8 @@ export function NeedsYou({
 	onOpen: (agentId: string, tabId?: string) => void;
 	onMakeRule: (record: PianolaDecisionRecord, answer: string) => void;
 }) {
-	const { questions, prompts, earlier } = needs;
-	const open = questions.length + prompts.length + asks.length + stuckTasks.length;
+	const { questions, prompts, stopped, earlier } = needs;
+	const open = countNeeds(needs) + asks.length + stuckTasks.length;
 	return (
 		<div>
 			<Section title="Needs you">
@@ -261,6 +321,9 @@ export function NeedsYou({
 					</p>
 				) : (
 					<div className="pnl-stack">
+						{stopped.map((chat) => (
+							<StoppedCard key={chat.agentId} chat={chat} onOpen={onOpen} />
+						))}
 						{asks.map((ask) => (
 							<AskCard key={ask.id} ask={ask} />
 						))}

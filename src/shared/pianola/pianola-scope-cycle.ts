@@ -59,6 +59,8 @@ export interface PianolaScopeSnapshotTab extends PianolaScopeTab {
 	enrollment?: CurrentTurnRead['cursor'];
 	/** Persisted history plus a bound incomplete native turn may establish a handover fence. */
 	historicalHandover?: CurrentTurnRead['cursor'];
+	/** Where the host stood when it looked at an idle chat it cannot read yet. */
+	turnBarrier?: CurrentTurnRead['cursor'];
 	runStartedRevision?: number;
 	cursorAvailable: boolean;
 	cursor: PianolaScopeCursor | null;
@@ -317,6 +319,18 @@ export function pianolaScopeSnapshotFromDesktop(raw: unknown): PianolaScopeSnaps
 			isPianolaScopeCursor(info.cursor)
 				? native.cursor
 				: undefined;
+		// Nothing readable yet, but the host's revision still says when it looked. A
+		// run that starts later is new, whatever the chat held before.
+		const turnBarrier =
+			(native?.status === 'incomplete' || native?.status === 'unknown') &&
+			!native.enrollment &&
+			isCurrentTurnCursor(native.cursor) &&
+			native.cursor.agentId === tab.agentId &&
+			native.cursor.tabId === tab.tabId &&
+			native.cursor.createdAt === tab.createdAt &&
+			info.cursorAvailable === true
+				? native.cursor
+				: undefined;
 		return {
 			agentId: tab.agentId,
 			tabId: tab.tabId,
@@ -329,6 +343,7 @@ export function pianolaScopeSnapshotFromDesktop(raw: unknown): PianolaScopeSnaps
 			ephemeral: info.ephemeral,
 			enrollment: native?.enrollment,
 			historicalHandover,
+			turnBarrier,
 			runStartedRevision: native?.runStartedRevision,
 			cursorAvailable: info.currentTurn
 				? info.currentTurn.status === 'empty-enrollment' ||
@@ -737,6 +752,11 @@ export async function runPianolaScopeCycle(
 				savedByKey.set(key, saved);
 			}
 			if (!atHandover) saved.status = 'suspended';
+			if (!saved.handover && !tab.busy && !tab.paused && tab.turnBarrier) {
+				// The first turn started after this census is tracked from its first word.
+				saved.handover = tab.turnBarrier;
+				saved.bindingFingerprint = binding;
+			}
 			saved.coverage = {
 				observedAt: snapshot.capturedAt,
 				status: tab.paused ? 'paused' : 'blocked',

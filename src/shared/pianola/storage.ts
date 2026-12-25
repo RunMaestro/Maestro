@@ -857,9 +857,9 @@ function validateSuggestionCandidate(raw: unknown): PianolaSuggestionCandidate |
 		rule.id !== raw.id ||
 		!['agent', 'group'].includes(rule.scope) ||
 		rule.action !== 'auto_answer' ||
-		rule.match.maxRisk !== 'low' ||
+		!['low', 'medium'].includes(rule.match.maxRisk ?? '') ||
 		rule.match.kinds?.length !== 1 ||
-		rule.match.kinds[0] !== 'question' ||
+		!['question', 'blocked'].includes(rule.match.kinds[0]) ||
 		rule.match.groupId === undefined ||
 		typeof raw.action !== 'string' ||
 		learnableDecisionAction(rule.match.exactQuestion ?? '') !== raw.action ||

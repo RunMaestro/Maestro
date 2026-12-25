@@ -87,7 +87,7 @@ function currentAsk(callbacks: NativeCallbacks, record: PianolaDecisionRecord) {
 		(request && classification.questionText !== record.classification.questionText)
 	)
 		throw new Error('The requesting agent is no longer awaiting this answer');
-	return classification;
+	return { classification, messages: history.messages };
 }
 
 /**
@@ -126,7 +126,7 @@ async function sendClaimedDecision(
 				canonicalJson(current.lifecycle.source) !== canonicalJson(record.lifecycle!.source)
 			)
 				throw new Error('Native question authority changed');
-			const classification = currentAsk(callbacks, current);
+			const { classification } = currentAsk(callbacks, current);
 			if (classification.risk === 'high' || rateRisk(command) === 'high')
 				throw new Error('Sensitive native question requires the human relay');
 			sent = true;
@@ -323,7 +323,7 @@ export async function deliverPianolaScopeDecision(
 	let record = checked.record;
 	if (!record.lifecycle || (!checked.guard.nativeQuestion && !callbacks.executeCommand))
 		throw new Error('Native decision lifecycle unavailable');
-	const classification = currentAsk(callbacks, record);
+	const { classification } = currentAsk(callbacks, record);
 	if (classification.risk === 'high')
 		throw new Error('High-risk decisions require an explicit human answer');
 	let destination = { agentId: record.agentId, tabId: record.tabId };
@@ -466,7 +466,7 @@ export async function resolvePianolaDecision(
 		)
 			throw new Error('Assigned manager tab is no longer eligible');
 	}
-	const classification = currentAsk(callbacks, record);
+	const { classification, messages } = currentAsk(callbacks, record);
 	if (
 		actor.kind === 'manager' &&
 		(classification.risk === 'high' || rateRisk(text) === 'high') &&
@@ -507,8 +507,8 @@ export async function resolvePianolaDecision(
 	}
 	if (!life.guard.nativeQuestion && !callbacks.executeCommand)
 		throw new Error('Native send callback unavailable');
-	const history = callbacks.getStoredSessionHistory?.(record.tabId);
-	const question = history?.messages.find((message) => message.id === life.guard.messageId);
+	// The turn just verified, not the saved chat: saving trails a fast answer by seconds.
+	const question = messages.find((message) => message.id === life.guard.messageId);
 	const owner = snapshot.owners.find((candidate) => candidate.id === record.agentId);
 	const humanEvidence =
 		actor.kind === 'human' &&

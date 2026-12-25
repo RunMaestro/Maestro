@@ -21,6 +21,7 @@ import type { PianolaSupervisorSnapshot } from '../../../main/ipc/handlers/piano
 import { notifyToast } from '../../stores/notificationStore';
 import { captureException } from '../../utils/sentry';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
+import { describeFailure } from './failure';
 
 /** A currently-watched agent, with live daemon health when a child is running. */
 export interface WatchedAgentRow {
@@ -77,6 +78,12 @@ export function deriveWatchState(
 
 const POLL_MS = 4000;
 
+export interface SaveRefusal {
+	reason: string;
+	/** Watches that stand in the way and would have to stop first. */
+	blockedBy: string[];
+}
+
 export interface PianolaSupervisorState {
 	/** False until the registry has been read once, so "nothing watched" is never a guess. */
 	loaded: boolean;
@@ -85,8 +92,12 @@ export interface PianolaSupervisorState {
 	targets: PianolaSupervisedTarget[];
 	health: PianolaSupervisorHealth[];
 	checkpoints: PianolaSupervisorSnapshot['checkpoints'];
-	/** Resolves to null when saved, else to the reason it was refused. */
-	saveScope: (target: Partial<PianolaSupervisedTarget>) => Promise<string | null>;
+	/** The host accepts this window's choice of agents. */
+	canConfigure: boolean;
+	/** Lists approved before the current rules; their planned tasks wait for a new approval. */
+	rulesChangedFor: string[];
+	/** Resolves to null when saved. */
+	saveScope: (target: Partial<PianolaSupervisedTarget>) => Promise<SaveRefusal | null>;
 	watched: WatchedAgentRow[];
 	autoWatchNewAgents: boolean;
 	setAutoWatchNewAgents: (enabled: boolean) => Promise<void>;
@@ -95,6 +106,14 @@ export interface PianolaSupervisorState {
 	setEnabled: (targetId: string, enabled: boolean) => Promise<void>;
 	refresh: () => void;
 }
+
+const NOTHING_WATCHED: PianolaSupervisorSnapshot = {
+	targets: [],
+	health: [],
+	checkpoints: [],
+	canConfigure: false,
+	rulesChangedFor: [],
+};
 
 /** True when an IPC rejection is the gated 'PianolaDisabled' error (feature off). */
 function isPianolaDisabled(err: unknown): boolean {
@@ -112,9 +131,8 @@ export function usePianolaSupervisor(): PianolaSupervisorState {
 	const sessions = useSessionStore((s) => s.sessions);
 	const [loaded, setLoaded] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const [targets, setTargets] = useState<PianolaSupervisedTarget[]>([]);
-	const [health, setHealth] = useState<PianolaSupervisorHealth[]>([]);
-	const [checkpoints, setCheckpoints] = useState<PianolaSupervisorSnapshot['checkpoints']>([]);
+	const [snapshot, setSnapshot] = useState<PianolaSupervisorSnapshot>(NOTHING_WATCHED);
+	const { targets, health, checkpoints, canConfigure, rulesChangedFor } = snapshot;
 	const autoWatchNewAgents = useSettingsStore((s) => s.pianolaAutoWatchNewAgents);
 	const saveAutoWatchNewAgents = useSettingsStore((s) => s.setPianolaAutoWatchNewAgents);
 	const setAutoWatchNewAgents = useCallback(
@@ -156,11 +174,7 @@ export function usePianolaSupervisor(): PianolaSupervisorState {
 			if (mountedRef.current) {
 				setLoaded(true);
 				setError(null);
-				if (mutationEpochRef.current === epoch) {
-					setTargets(snap.targets);
-					setHealth(snap.health);
-					setCheckpoints(snap.checkpoints ?? []);
-				}
+				if (mutationEpochRef.current === epoch) setSnapshot(snap);
 			}
 		} catch (err) {
 			if (!mountedRef.current) return;
@@ -169,11 +183,7 @@ export function usePianolaSupervisor(): PianolaSupervisorState {
 			// Pianola is disabled). A transient IPC error keeps the last snapshot so
 			// the list does not flicker; a mutation during the poll wins (epoch moved).
 			if (!isPianolaDisabled(err)) setError(ipcErrorMessage(err));
-			else if (mutationEpochRef.current === epoch) {
-				setTargets([]);
-				setHealth([]);
-				setCheckpoints([]);
-			}
+			else if (mutationEpochRef.current === epoch) setSnapshot(NOTHING_WATCHED);
 		}
 	}, []);
 
@@ -183,27 +193,23 @@ export function usePianolaSupervisor(): PianolaSupervisorState {
 		return () => clearInterval(id);
 	}, [load]);
 
-	/** Resolves to null on success, else to what went wrong. */
+	/** Resolves to null on success. */
 	const mutate = useCallback(
 		async (
 			op: Promise<PianolaSupervisorSnapshot>,
 			action: string,
 			silent = false
-		): Promise<string | null> => {
+		): Promise<SaveRefusal | null> => {
 			mutationEpochRef.current += 1; // invalidate polls issued before this mutation
 			try {
 				const snap = await op;
 				mutationEpochRef.current += 1; // invalidate polls issued during this mutation
-				if (mountedRef.current) {
-					setTargets(snap.targets);
-					setHealth(snap.health);
-					setCheckpoints(snap.checkpoints ?? []);
-				}
+				if (mountedRef.current) setSnapshot(snap);
 				if (snap.migration?.status !== 'NeedsConfiguration') return null;
 				const reason = snap.migration.reason ?? 'The selection was not saved.';
 				if (!silent)
 					notifyToast({ color: 'red', title: 'Pianola needs configuration', message: reason });
-				return reason;
+				return { reason, blockedBy: snap.migration.watchIds };
 			} catch (err) {
 				mutationEpochRef.current += 1;
 				const failure = err instanceof Error ? err : new Error(String(err));
@@ -214,11 +220,11 @@ export function usePianolaSupervisor(): PianolaSupervisorState {
 					notifyToast({
 						color: 'red',
 						title: 'Pianola watch action failed',
-						message: `Could not ${action}: ${ipcErrorMessage(failure)}`,
+						message: describeFailure(`Could not ${action}`, ipcErrorMessage(failure)).message,
 					});
 				if (!isPianolaDisabled(failure))
 					captureException(failure, { tags: { feature: 'pianola' }, extra: { action } });
-				return ipcErrorMessage(failure);
+				return { reason: ipcErrorMessage(failure), blockedBy: [] };
 			}
 		},
 		[]
@@ -269,6 +275,8 @@ export function usePianolaSupervisor(): PianolaSupervisorState {
 		targets,
 		health,
 		checkpoints,
+		canConfigure,
+		rulesChangedFor,
 		saveScope,
 		watched,
 		autoWatchNewAgents,

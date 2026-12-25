@@ -77,6 +77,10 @@ export function createPianolaApi() {
 			ipcRenderer.invoke('pianola:get-suggestions'),
 
 		confirmDesktopOwner: (): Promise<void> => ipcRenderer.invoke('pianola:confirm-desktop-owner'),
+		/** The Web Login account that may choose watched agents from a browser. Set on the desktop only. */
+		getWebOwner: (): Promise<string | null> => ipcRenderer.invoke('pianola:get-web-owner'),
+		setWebOwner: (userId: string | null): Promise<void> =>
+			ipcRenderer.invoke('pianola:set-web-owner', userId),
 
 		/** Explicit owner accept/edit/reject with optimistic source-evidence validation. */
 		reviewSuggestion: (

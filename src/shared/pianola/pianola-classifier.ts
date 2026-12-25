@@ -19,7 +19,12 @@ import type {
 	PianolaSignalKind,
 } from './types';
 import { maxRisk, rateRisk } from './pianola-risk';
-import { extractOptions, looksLikeAsking } from './pianola-awaiting-detector';
+import {
+	endsWithQuestionMark,
+	extractOptions,
+	lastQuestion,
+	looksLikeAsking,
+} from './pianola-awaiting-detector';
 import { serializedJsonByteLength } from '../jsonUtils';
 import { PIANOLA_DECISION_RECORD_MAX_BYTES } from './storage';
 
@@ -44,6 +49,10 @@ const QUESTION_PHRASES = [
 	'can you confirm',
 	'are you sure',
 ];
+
+/** A closing sentence built as a question, unlike a statement with "right?" after it. */
+const DIRECT_QUESTION_RE =
+	/^[\s*_`>\-\d.)]*(?:so|and|or|but|also|then|before i (?:start|begin|continue|proceed),?)?\s*(?:should|shall|do|does|did|is|are|was|were|can|could|would|will|has|have|which|what|how|where|when|who|why)\b/i;
 
 /**
  * The whole last sentence of a message, when it is one of a few stock sign-offs
@@ -170,7 +179,7 @@ function classifyHeuristic(message: PianolaMessage, turnRisk: PianolaRisk): Pian
 	const lower = content.toLowerCase();
 	// "trailing question mark only" means the message ends with '?', not that it
 	// contains one somewhere (diagnostic text often contains stray '?').
-	const endsWithQuestion = content.trimEnd().endsWith('?');
+	const endsWithQuestion = endsWithQuestionMark(content);
 	// A high-risk turn keeps every cue: a sign-off after "I'll drop the table"
 	// still has to reach the human.
 	const hasQuestionPhrase = containsAny(
@@ -179,6 +188,8 @@ function classifyHeuristic(message: PianolaMessage, turnRisk: PianolaRisk): Pian
 	);
 	const hasBlockedPhrase = containsAny(lower, BLOCKED_PHRASES);
 	const choiceMarker = hasChoiceMarker(content);
+
+	const question = endsWithQuestion ? lastQuestion(content) : '';
 
 	let kind: PianolaSignalKind = 'none';
 	let confidence: PianolaClassification['confidence'] = 'low';
@@ -192,6 +203,10 @@ function classifyHeuristic(message: PianolaMessage, turnRisk: PianolaRisk): Pian
 		kind = 'blocked';
 		confidence = 'medium';
 		reason = 'blocked phrase in text';
+	} else if (DIRECT_QUESTION_RE.test(question)) {
+		kind = 'question';
+		confidence = 'medium';
+		reason = 'direct question at the end';
 	} else if (endsWithQuestion) {
 		kind = 'question';
 		confidence = 'low';
@@ -201,7 +216,7 @@ function classifyHeuristic(message: PianolaMessage, turnRisk: PianolaRisk): Pian
 	return {
 		kind,
 		risk: kind === 'none' ? 'low' : messageRisk(message),
-		topic: kind === 'none' ? '' : summarizeTopic(content),
+		topic: kind === 'none' ? '' : summarizeTopic(question || content),
 		confidence,
 		evidence: { messageId: kind === 'none' ? null : message.id, reason, structured: false },
 	};

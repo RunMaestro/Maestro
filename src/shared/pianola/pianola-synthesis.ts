@@ -16,7 +16,8 @@
  * conflicting evidence yield no candidate. Full-turn risk guards still apply.
  */
 
-import type { PianolaRule } from './types';
+import type { PianolaClassification, PianolaRisk, PianolaRule } from './types';
+import { maxRisk, riskAtMost } from './pianola-risk';
 import { learnableDecisionAction } from './pianola-policy';
 import { canonicalJson } from '../canonicalJson';
 import type { DecisionAggregates, DecisionPair } from './transcript-mining';
@@ -93,6 +94,23 @@ function renderProfile(aggregates: DecisionAggregates): string {
 }
 
 /**
+ * Whether the policy lets a rule answer this ask at all, and this rule in
+ * particular. High risk never qualifies; the risk rating itself is taken as is.
+ */
+function ruleMayAnswer(
+	{ kind, risk, confidence }: PianolaClassification,
+	rule?: PianolaRule
+): boolean {
+	return (
+		(kind === 'question' || kind === 'blocked') &&
+		risk !== 'high' &&
+		confidence !== 'low' &&
+		(!rule ||
+			((rule.match.kinds?.includes(kind) ?? true) && riskAtMost(risk, rule.match.maxRisk ?? 'low')))
+	);
+}
+
+/**
  * Synthesize approvable suggestions from a mined corpus. Pure: deterministic in
  * its inputs (pass `now` for stable proposal timestamps in tests).
  */
@@ -133,13 +151,16 @@ export function synthesizeSuggestions(input: SynthesisInput): SynthesisResult {
 						canonicalJson(pair.evidence!.conditions) !== canonicalJson([pair.ask])) ||
 					pair.polarity !== 'affirmative' ||
 					pair.reply !== first.reply ||
-					pair.classification.risk !== 'low' ||
-					pair.classification.kind !== 'question' ||
-					pair.classification.confidence === 'low'
+					pair.classification.kind !== first.classification.kind ||
+					!ruleMayAnswer(pair.classification)
 			)
 		)
 			continue;
 		const evidence = first.evidence!;
+		const risk = cluster.reduce<PianolaRisk>(
+			(most, pair) => maxRisk(most, pair.classification.risk),
+			'low'
+		);
 		const scope = input.learningScope ?? 'agent';
 		const scopeId = scope === 'agent' ? evidence.agentId : evidence.groupId!;
 		if (
@@ -160,8 +181,8 @@ export function synthesizeSuggestions(input: SynthesisInput): SynthesisResult {
 			scope,
 			scopeId,
 			match: {
-				kinds: ['question'],
-				maxRisk: 'low',
+				kinds: [first.classification.kind],
+				maxRisk: risk,
 				exactQuestion: evidence.question,
 				groupId: evidence.groupId,
 			},
@@ -178,7 +199,7 @@ export function synthesizeSuggestions(input: SynthesisInput): SynthesisResult {
 			action: learnableDecisionAction(evidence.question)!,
 			conditions: [evidence.question],
 			exclusions: [
-				'medium/high risk',
+				risk === 'low' ? 'medium/high risk' : 'high risk',
 				'low confidence',
 				'different question',
 				'outside native scope/group',
@@ -267,9 +288,7 @@ export function reconcileSuggestionEvidence(
 				if (
 					canonicalJson(original) === canonicalJson(evidence) &&
 					!pair.conflictingEvidence &&
-					pair.classification.kind === 'question' &&
-					pair.classification.risk === 'low' &&
-					pair.classification.confidence !== 'low'
+					ruleMayAnswer(pair.classification, rule)
 				)
 					continue;
 				reason = 'source_corrected';
@@ -286,9 +305,7 @@ export function reconcileSuggestionEvidence(
 					continue;
 				if (
 					evidence.answer === rule.answer &&
-					pair.classification.kind === 'question' &&
-					pair.classification.risk === 'low' &&
-					pair.classification.confidence !== 'low' &&
+					ruleMayAnswer(pair.classification, rule) &&
 					!pair.conflictingEvidence
 				)
 					continue;

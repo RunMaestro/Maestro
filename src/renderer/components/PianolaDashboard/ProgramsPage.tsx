@@ -2,7 +2,7 @@
 
 import type { PianolaBriefProgram } from '../../../shared/pianola/pianola-programs';
 import { formatRelativeTime } from '../../../shared/formatters';
-import { Dot, Notice, PnlButton, Section } from './controls';
+import { Dot, FailureNotice, PnlButton, Section } from './controls';
 import { usePianolaAction } from './ProgramItems';
 import type { PortfolioData, ProgramGroup } from './programs';
 
@@ -58,7 +58,7 @@ function ProgramRow({ program }: { program: PianolaBriefProgram }) {
 					</PnlButton>
 				</div>
 			</div>
-			{error && <Notice tone="error">{error}</Notice>}
+			{error && <FailureNotice what="That did not work" error={error} />}
 		</li>
 	);
 }

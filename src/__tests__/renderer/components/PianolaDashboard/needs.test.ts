@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { deriveNeeds } from '../../../../renderer/components/PianolaDashboard/needs';
+import { countNeeds, deriveNeeds } from '../../../../renderer/components/PianolaDashboard/needs';
 import type { LogEntry } from '../../../../renderer/types';
 import type { PianolaDecisionRecord } from '../../../../shared/pianola/storage';
 import { createMockAITab } from '../../../helpers/mockTab';
@@ -201,6 +201,47 @@ describe('deriveNeeds', () => {
 		});
 		expect(needs([ask])).toMatchObject({ questions: [{ id: record.id }], unread: [] });
 		expect(needs([ask, reply])).toMatchObject({ questions: [], unread: [] });
+	});
+
+	it('names a watched agent, or the judge, that cannot sign in', () => {
+		const failed = (over: object = {}) =>
+			createMockAITab({
+				id: 'failed',
+				state: 'idle',
+				logs: [
+					{ ...reply, text: 'Go on' },
+					{
+						id: 'error',
+						timestamp: at(4),
+						source: 'error',
+						text: 'Authentication failed.',
+						agentError: { type: 'auth_expired', message: 'Authentication failed.' } as never,
+						...over,
+					},
+				],
+			});
+		const sessions = [
+			session({ id: 'lead', name: 'Parser', toolType: 'claude-code', aiTabs: [failed()] }),
+			session({ id: 'judge', toolType: 'claude-code', isPianola: true, aiTabs: [failed()] }),
+			session({ id: 'stranger', toolType: 'claude-code', aiTabs: [failed()] }),
+		];
+		const options = { watchedAgentIds: new Set(['lead']), judgeIds: new Set(['judge']) };
+		const needs = deriveNeeds(sessions, [], options);
+		expect(needs.stopped).toEqual([
+			expect.objectContaining({
+				agentName: 'Parser',
+				provider: 'Claude Code',
+				signedOut: true,
+				judges: false,
+			}),
+			expect.objectContaining({ agentId: 'judge', judges: true }),
+		]);
+		expect(countNeeds(needs)).toBe(2);
+		// The next good turn is all it takes.
+		const recovered = { ...failed(), logs: [...failed().logs, { ...ask, timestamp: at(5) }] };
+		expect(
+			deriveNeeds([session({ id: 'lead', aiTabs: [recovered] })], [], options).stopped
+		).toEqual([]);
 	});
 
 	it('separates questions asked before watching began, for watched agents only', () => {

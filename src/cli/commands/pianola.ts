@@ -33,6 +33,7 @@ import {
 } from '../services/session-command';
 import { readCallerIdentity, callerMessageFields } from '../../shared/agentDelegation';
 import { generateUUID } from '../../shared/uuid';
+import { stripMarkdown } from '../../shared/markdown';
 import {
 	runWatchIteration,
 	initialWatchState,
@@ -127,7 +128,7 @@ export function pianolaEnabledNow(): boolean {
  * `sourceAgent`, so the desktop labels it with the agent that is waiting.
  */
 export function buildNotifyToastCommand(event: PianolaNotifyEvent): Record<string, unknown> {
-	const topic = event.classification.topic || 'It is waiting for a decision.';
+	const topic = stripMarkdown(event.classification.topic) || 'It is waiting for a decision.';
 	const title =
 		event.kind === 'handoff_failed'
 			? 'Pianola could not answer. This needs you'

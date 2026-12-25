@@ -9,11 +9,15 @@
 import {
 	detectAwaitingInput,
 	enrichWithAwaitingInput,
+	lastQuestion,
+	offeredAnswers,
 } from '../../../shared/pianola/pianola-awaiting-detector';
 import { classifyMessages } from '../../../shared/pianola/pianola-classifier';
 import { isAwaitingHuman, isParkedAsk } from '../../../shared/pianola/pianola-decision-lifecycle';
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import type { AITab, LogEntry, Session } from '../../types';
+import { getAgentDisplayName } from '../../../shared/agentMetadata';
+import { stripMarkdown } from '../../../shared/markdown';
 import { mergeDeferredLogs } from '../../../shared/deferredSessionContent';
 import { visibleAiTabs } from '../../utils/unifiedTabOrderUtils';
 
@@ -28,6 +32,8 @@ export interface OpenQuestion {
 	chatName?: string;
 	/** Everything the agent said in the message that asks. */
 	text: string;
+	/** The question itself, when the message says more than that. */
+	ask?: string;
 	options: string[];
 	highRisk: boolean;
 	/**
@@ -53,10 +59,26 @@ export interface NeedsData {
 	questions: OpenQuestion[];
 	/** Agents stopped on a prompt only their chat can answer. */
 	prompts: WaitingChat[];
+	/** Agents that cannot go on by themselves, a signed-out CLI above all. */
+	stopped: StoppedChat[];
 	/** Watched chats that were already asking when watching began. */
 	earlier: WaitingChat[];
 	/** Browser only: chats whose text must be fetched before they can be judged. */
 	unread: UnreadChat[];
+}
+
+/** A watched agent, or the one that judges for Pianola, whose last turn ended in an error. */
+export interface StoppedChat {
+	agentId: string;
+	tabId: string;
+	agentName: string;
+	/** Display name of the CLI behind it. */
+	provider: string;
+	signedOut: boolean;
+	text: string;
+	/** It judges questions, so the user gets those instead until it works again. */
+	judges: boolean;
+	since: number;
 }
 
 export interface UnreadChat {
@@ -111,17 +133,24 @@ function lastReply(tab: AITab): LogEntry | null {
 	return null;
 }
 
+/** What the badge counts. Questions from before watching began are listed but not counted. */
+export const countNeeds = ({ questions, prompts, stopped }: NeedsData): number =>
+	questions.length + prompts.length + stopped.length;
+
 export function deriveNeeds(
 	sessions: readonly Session[],
 	decisions: readonly PianolaDecisionRecord[],
 	{
 		watchedAgentIds = new Set(),
+		judgeIds = new Set(),
 		untrackedTabIds = new Set(),
 		transcripts = new Map(),
 		now = Date.now(),
 	}: {
 		/** Agents whose unrecorded questions are worth listing. */
 		watchedAgentIds?: ReadonlySet<string>;
+		/** Agents that judge questions no rule covers. */
+		judgeIds?: ReadonlySet<string>;
 		/** Chats whose current turn Pianola can no longer verify. */
 		untrackedTabIds?: ReadonlySet<string>;
 		/** Fetched chat text by tab id. A browser keeps background chats empty. */
@@ -161,6 +190,8 @@ export function deriveNeeds(
 		if (!needsHuman(record, tab, now, () => withText(session, tab))) continue;
 		const { classification, lifecycle } = record;
 		const text = classification.questionText ?? classification.topic;
+		const plain = stripMarkdown(text);
+		const ask = stripMarkdown(lastQuestion(text));
 		open.set(record.id, {
 			id: record.id,
 			record,
@@ -168,8 +199,11 @@ export function deriveNeeds(
 			tabId: tab.id,
 			agentName: session.name,
 			...(visibleAiTabs(session.aiTabs).length > 1 && tab.name ? { chatName: tab.name } : {}),
-			text,
-			options: lifecycle?.guard.nativeQuestion?.options ?? detectAwaitingInput(text)?.options ?? [],
+			text: plain,
+			...(ask && ask !== plain ? { ask } : {}),
+			options: (lifecycle?.guard.nativeQuestion?.options ?? offeredAnswers(text)).map((option) =>
+				stripMarkdown(option)
+			),
 			highRisk: classification.risk === 'high',
 			reply: replyRoute(record, untrackedTabIds.has(tab.id)),
 			since: Date.parse(record.timestamp),
@@ -185,8 +219,15 @@ export function deriveNeeds(
 			.map((question) => question.agentId)
 	);
 	const prompts: WaitingChat[] = [];
+	const stopped: StoppedChat[] = [];
 	const earlier: WaitingChat[] = [];
 	for (const session of sessions) {
+		const watched = watchedAgentIds.has(session.parentSessionId ?? session.id);
+		const judges = judgeIds.has(session.id);
+		if (watched || judges) {
+			const chat = stoppedChat(session, judges, withText);
+			if (chat) stopped.push(chat);
+		}
 		if (session.isPianola) continue;
 		if (session.state === 'waiting_input' && !holding.has(session.id)) {
 			prompts.push({
@@ -195,7 +236,7 @@ export function deriveNeeds(
 				text: 'Waiting for a permission or an answer in its chat.',
 			});
 		}
-		if (!watchedAgentIds.has(session.parentSessionId ?? session.id)) continue;
+		if (!watched) continue;
 		for (const tab of visibleAiTabs(session.aiTabs ?? [])) {
 			if (tab.state !== 'idle' || askingTabs.has(tab.id)) continue;
 			const read = withText(session, tab);
@@ -209,7 +250,35 @@ export function deriveNeeds(
 			});
 		}
 	}
-	return { questions, prompts, earlier, unread: [...unread.values()] };
+	return { questions, prompts, stopped, earlier, unread: [...unread.values()] };
+}
+
+/** The agent's newest entry, when that is an error nobody has moved past. */
+function stoppedChat(
+	session: Session,
+	judges: boolean,
+	withText: (session: Session, tab: AITab) => AITab | null
+): StoppedChat | null {
+	if (session.state === 'busy') return null;
+	let newest: { tabId: string; log: LogEntry } | null = null;
+	for (const tab of visibleAiTabs(session.aiTabs ?? [])) {
+		const log = withText(session, tab)
+			?.logs.filter((entry) => entry.source !== 'system')
+			.at(-1);
+		if (log && (!newest || log.timestamp > newest.log.timestamp)) newest = { tabId: tab.id, log };
+	}
+	if (newest?.log.source !== 'error') return null;
+	const { agentError, text, timestamp } = newest.log;
+	return {
+		agentId: session.id,
+		tabId: newest.tabId,
+		agentName: session.name,
+		provider: getAgentDisplayName(session.toolType),
+		signedOut: agentError?.type === 'auth_expired',
+		text: agentError?.message ?? text,
+		judges,
+		since: timestamp,
+	};
 }
 
 function replyRoute(record: PianolaDecisionRecord, untracked: boolean): OpenQuestion['reply'] {
