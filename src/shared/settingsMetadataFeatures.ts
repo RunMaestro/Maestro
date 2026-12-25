@@ -163,13 +163,6 @@ export const FEATURES_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: true,
 		category: 'integrations',
 	},
-	localModelsPool: {
-		description:
-			"Maestro Pool: { share, members }. share lets your other desktops run background text tasks on this computer's models while it is on power (off by default). members lists the SSH remote ids this computer may ask. Set it with maestro-cli models pool. It belongs to this computer and is never synced.",
-		type: 'object',
-		default: { share: false, members: [] },
-		category: 'integrations',
-	},
 	directorNotesSettings: {
 		description:
 			"Director's Notes settings: provider (or auto-select), lookback window, default reading mode, optional ideal end state.",

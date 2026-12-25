@@ -14,7 +14,7 @@
  * it. Detection probes loopback only, and only on `detect()`.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type {
 	DetectedEndpoint,
@@ -32,6 +32,8 @@ import {
 import { POOL_ENDPOINT_ID } from '../../../shared/local-models/pool';
 import { ipcErrorMessage } from '../../../shared/serializeError';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { revalidateCachedResource, useCachedResource } from '../utils/useCachedResource';
+import { usePoolSettings } from './usePoolSettings';
 
 /**
  * An IPC call that rejected instead of answering `{ ok: false }`: the handler
@@ -89,6 +91,21 @@ function failureFrom(error: unknown): EndpointCallFailure {
 	};
 }
 
+const POOL_MODELS_KEY = 'modelPool:models';
+
+async function listPoolModels(): Promise<EndpointModelsResult | EndpointCallFailure> {
+	try {
+		return await window.maestro.localModels.endpoints.listModels(POOL_ENDPOINT_ID);
+	} catch (error) {
+		return failureFrom(error);
+	}
+}
+
+/** List the Maestro Pool's models again, for every surface that offers them. */
+export function refreshPoolModels(): Promise<void> {
+	return revalidateCachedResource(POOL_MODELS_KEY, listPoolModels);
+}
+
 export function useLocalModelEndpoints(): LocalModelEndpointsState {
 	const endpoints = useSettingsStore((s) => s.localModelEndpoints);
 	const setLocalModelEndpoints = useSettingsStore((s) => s.setLocalModelEndpoints);
@@ -130,34 +147,25 @@ export function useLocalModelEndpoints(): LocalModelEndpointsState {
 
 	// The Maestro Pool is built in, so no saved list carries it. It is listed only
 	// once the user added a machine: before that there is nothing to choose it for.
-	const poolMembers = useSettingsStore((s) => s.localModelsPool.members);
+	const poolMembers = usePoolSettings().members.join();
+	const { data: poolModels } = useCachedResource(
+		poolMembers ? POOL_MODELS_KEY : null,
+		listPoolModels,
+		{ enabled: false }
+	);
 	useEffect(() => {
-		if (poolMembers.length === 0) {
-			setModels((prev) => {
-				if (!(POOL_ENDPOINT_ID in prev)) return prev;
-				const { [POOL_ENDPOINT_ID]: _pool, ...rest } = prev;
-				return rest;
-			});
-			return;
-		}
-		let current = true;
-		window.maestro.localModels.endpoints.listModels(POOL_ENDPOINT_ID).then(
-			(result) => {
-				if (current) setModels((prev) => ({ ...prev, [POOL_ENDPOINT_ID]: result }));
-			},
-			(error: unknown) => {
-				if (current) setModels((prev) => ({ ...prev, [POOL_ENDPOINT_ID]: failureFrom(error) }));
-			}
-		);
-		return () => {
-			current = false;
-		};
+		if (poolMembers) void refreshPoolModels();
 	}, [poolMembers]);
+	const allModels = useMemo(
+		() => (poolModels ? { ...models, [POOL_ENDPOINT_ID]: poolModels } : models),
+		[models, poolModels]
+	);
 
 	const refreshModels = useCallback(
 		async (id: string) => {
 			const endpoint = endpoints.find((candidate) => candidate.id === id);
-			if (endpoint) await fetchModels(endpoint);
+			if (id === POOL_ENDPOINT_ID) await refreshPoolModels();
+			else if (endpoint) await fetchModels(endpoint);
 		},
 		[endpoints, fetchModels]
 	);
@@ -260,7 +268,7 @@ export function useLocalModelEndpoints(): LocalModelEndpointsState {
 
 	return {
 		endpoints,
-		models,
+		models: allModels,
 		tests,
 		detected,
 		detecting,

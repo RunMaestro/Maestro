@@ -794,6 +794,9 @@ export function createMockMaestro() {
 				block: vi.fn().mockResolvedValue(null),
 			},
 			pool: {
+				settings: vi.fn().mockResolvedValue({ share: false, members: [] }),
+				set: vi.fn().mockResolvedValue({ share: false, members: [] }),
+				onChanged: vi.fn().mockReturnValue(() => {}),
 				report: vi.fn().mockResolvedValue({
 					share: false,
 					onBattery: false,

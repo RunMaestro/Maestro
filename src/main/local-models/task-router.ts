@@ -287,6 +287,7 @@ export async function runLocalTask(
 				...(input.jsonSchema ? { jsonSchema: input.jsonSchema } : {}),
 				...(input.signal ? { signal: input.signal } : {}),
 				...(input.contextTokens !== undefined ? { contextTokens: input.contextTokens } : {}),
+				...(input.background === true ? { background: true } : {}),
 			}),
 		{
 			agentId: input.agentId,
@@ -885,7 +886,10 @@ async function runThroughAssignment<T>(
 			return { status: 'cancelled', source };
 		}
 		if (isLocalModelError(error)) {
-			record(durationMs, 'error', { errorCode: error.code });
+			// Held work never ran, so it is not a failed run.
+			if (error.code !== 'held-on-battery') {
+				record(durationMs, 'error', { errorCode: error.code });
+			}
 			return {
 				status: 'unavailable',
 				source,

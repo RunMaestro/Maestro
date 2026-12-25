@@ -1073,11 +1073,11 @@ The card is on **Models -> Sources**, below the model server. Sharing is off unt
 2. On the computer that asks, add the first one as an SSH host, then turn it on under **Computers this one may ask**. (`maestro-cli models pool add <ssh-host>`)
 3. On the computer that asks, assign a task to a model in the **Maestro Pool** group of its picker. (`maestro-cli models assign git-drafts endpoint:maestro-pool:<model-id>`)
 
-Maestro must be running on both computers. Setting this up works in one direction; do it again from the other side to share both ways. Set it on the desktop app or with the CLI: a browser shows these switches but cannot change them.
+Maestro must be running on both computers. Setting this up works in one direction; do it again from the other side to share both ways. Each computer keeps its own choices, even when your Maestros share a Storage Location. Set them on the desktop app, or with the CLI while the app runs: a browser shows these switches but cannot change them.
 
 - **Which tasks.** Tab naming, Summaries, Git drafts, Computer History digests, Director's Notes and Delegation summaries. Screens, gates, judgments, embeddings, speech and agents never use the pool. Neither does a Model Map slot.
 - **The same model, always.** You choose one Library text model, and only a computer with the same file runs it. If no computer can, the task fails with the reason. Maestro never tries another model or a cloud service instead.
-- **Which computer runs it.** This one, while it is plugged in and has the model. Otherwise a plugged-in computer in the pool, one with the model already loaded first. If none can, this computer runs it, on battery or not.
+- **Which computer runs it.** This one, while it is plugged in and has the model. Otherwise a plugged-in computer in the pool, one with the model already loaded first. If none can, this computer runs it, on battery or not. Digests wait for power instead (see below).
 - **A shared computer comes first for its owner.** It takes no new job while a task its owner started is running, and at most two at a time. It takes no job on battery. A job already running when the plug is pulled finishes.
 - **Who may ask.** Only a Maestro that can sign in to the computer over SSH. A paired phone or a browser cannot use the pool.
 - **What leaves this computer.** The text of the task, over your own SSH connection, to the computer that runs it.

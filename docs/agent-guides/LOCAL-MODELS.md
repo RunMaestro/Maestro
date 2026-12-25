@@ -23,7 +23,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 #### Main process: stores, persistence, platform
 
 - **Running and reaching the Maestro model server (`llama-server`):** `startModelServer()`, `stopModelServer()`, `getModelServerStatus()`, `ensureModelServerFor(modelId)` in `src/main/local-models/server/supervisor.ts`; `getModelServerReport()`, `installModelServerEngine()` in `server/service.ts`
-- **Running a text task on another of the user's computers (Maestro Pool):** `runOnPool()`, `getPoolReport()`, `poolMemberCanRun()` in `src/main/local-models/pool/pool-router.ts`; `parsePoolSettings()`, `withPoolMember()` in `src/shared/local-models/pool.ts`
+- **Running a text task on another of the user's computers (Maestro Pool):** `runOnPool()`, `getPoolReport()`, `poolMemberCanRun()` in `src/main/local-models/pool/pool-router.ts`; `readPoolSettings()`, `changePoolSettings()` in `pool/pool-settings.ts`
 - **Whether this computer is on battery, and waiting for power:** `isOnBattery()`, `whenPowerMayHaveChanged()` in `src/main/power-source.ts`; `isHeldOnBattery()`, `BATTERY_HOLD_REASON` in `src/main/local-models/battery-hold.ts`
 - **Which `llama-server` build a platform gets:** `selectServerBuild(platform, arch, choice)`, `availableServerBuildChoices()`, `LLAMA_SERVER_RELEASE` in `src/shared/local-models/server-engine.ts` (never a second platform table)
 - **What the model server keeps between launches (port, bind, key):** `readModelServerConfig()`, `ensureModelServerPort()`, `writeModelServerSettings()`, `ensureModelServerKey()`, `rotateModelServerKey()` in `src/main/local-models/server/config-store.ts`

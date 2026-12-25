@@ -5503,7 +5503,7 @@ modelPool
 	.description('Share this computer with your others, or hold background model work on battery')
 	.option(
 		'--share <on|off>',
-		"Whether your other computers may use this one's models (default off)"
+		"Whether your other computers may use this one's models (default off; requires the desktop app)"
 	)
 	.option(
 		'--hold-on-battery <on|off>',
@@ -5514,13 +5514,15 @@ modelPool
 
 modelPool
 	.command('add <ssh-remote>')
-	.description('Let this computer ask an SSH remote (name, ID or ID prefix) to run tasks')
+	.description(
+		'Let this computer ask an SSH remote (name, ID or ID prefix) to run tasks (requires the desktop app)'
+	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(modelsPoolAdd);
 
 modelPool
 	.command('remove <ssh-remote>')
-	.description('Stop asking an SSH remote to run tasks')
+	.description('Stop asking an SSH remote to run tasks (requires the desktop app)')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(modelsPoolRemove);
 

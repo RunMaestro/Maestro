@@ -92,6 +92,7 @@ const READ_ONLY_CHANNELS = new Set([
 	'localModels:semanticIndex:storage',
 	'localModels:server:report',
 	'localModels:pool:report',
+	'localModels:pool:settings',
 	'localModels:suggestTabCleanup',
 	'localModels:systemOne:agentAccess',
 	'localModels:systemOne:ledger',

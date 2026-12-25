@@ -258,6 +258,22 @@ describe('createHistoryDigestWriter: the verdicts', () => {
 		});
 	});
 
+	it('says a digest is held, not failed, when it would have run here on battery', async () => {
+		const { write } = createHistoryDigestWriter({
+			runTask: async () => ({
+				status: 'unavailable',
+				source: SOURCE,
+				reason: 'Waiting for power.',
+				code: 'held-on-battery',
+			}),
+		});
+		await expect(write(request())).resolves.toEqual({
+			success: false,
+			held: true,
+			error: 'Waiting for power.',
+		});
+	});
+
 	it('an unclassified engine failure is reported to Sentry and rethrown', async () => {
 		const boom = new Error('engine exploded');
 		const { write } = createHistoryDigestWriter({

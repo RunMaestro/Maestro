@@ -12,7 +12,6 @@ import type { LocalModelEndpoint } from '../../shared/local-models/endpoints';
 import type { TokenProxyMode } from '../../shared/local-models/token-proxy';
 import type { LocalModelAssignments } from '../../shared/local-models/tasks';
 import type { ModelMap } from '../../shared/local-models/model-map';
-import type { PoolSettings } from '../../shared/local-models/pool';
 import type { RefusalContextMode } from '../../shared/refusalSideStep';
 import type { HarnessTierDefaults } from '../../shared/modelTiers';
 import type { SpokenNoticeMode } from '../../shared/spokenNotices';
@@ -237,9 +236,6 @@ export interface MaestroSettings {
 	semanticIndexCue: boolean;
 	// Hold background local model work while on battery (local-models/battery-hold.ts).
 	localModelsHoldOnBattery: boolean;
-	// Maestro Pool: whether this computer shares its models, and the SSH remote
-	// ids it may ask. See shared/local-models/pool.ts.
-	localModelsPool: PoolSettings;
 	// When a finished turn is spoken about (off, unfocused, always). Declared
 	// explicitly because the main process reads it (local-models/spoken-notices.ts).
 	spokenNotices: SpokenNoticeMode;

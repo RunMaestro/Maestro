@@ -10,16 +10,17 @@
  * under concurrent dials), and closes after five quiet minutes. With no member
  * asked, nothing runs, and the SSH and WebSocket client code is not even loaded.
  *
- * A connection never outlives the user's word for it: each use checks the SSH
- * remote again, and a remote that is edited, switched off or removed closes its
- * connection at once, with whatever job is on it.
+ * No job outlives the user's word for its machine. Each use compares the SSH
+ * remote with what the forward dialed, since an edited remote keeps its running
+ * forward until the next start. A remote that points elsewhere, or is switched
+ * off or removed, fails the job on it and closes the pool's connection at once.
  */
 
 import type { PeerClient } from '../../../shared/maestro-lib/client/peer-connection';
 import type { MaestroClient } from '../../../shared/maestro-lib/client/types';
 import { isFederationRemote } from '../../../shared/federationRemote';
-import { canonicalJson } from '../../../shared/canonicalJson';
 import { createKeyedWriteQueue } from '../../../shared/keyedWriteQueue';
+import { sameSshTarget } from '../../../shared/sshConnection';
 import type { SshRemoteConfig } from '../../../shared/types';
 import { getPeerMirrorService } from '../../federation/auto-state';
 import { getSettingsStore, getSshRemoteById } from '../../stores/getters';
@@ -33,7 +34,7 @@ const DIAL_QUEUE = 'dial';
 interface PoolConnection {
 	client: MaestroClient;
 	/** The SSH remote as it was dialed, to tell when the user changed it. */
-	dialed: string;
+	dialed: SshRemoteConfig;
 	/** Jobs using it now. A connection in use never closes for being idle. */
 	users: number;
 	idleTimer?: ReturnType<typeof setTimeout>;
@@ -61,16 +62,55 @@ function allowedRemote(remoteId: string): SshRemoteConfig {
 	return remote;
 }
 
-/** Whether a connection still goes where the user's SSH remote says. */
-function isCurrent(remoteId: string, connection: PoolConnection): boolean {
+/** Whether a connection dialed with `dialed` still goes where the user's SSH remote says. */
+function isCurrent(remoteId: string, dialed: SshRemoteConfig): boolean {
 	const remote = getSshRemoteById(remoteId);
-	return remote !== undefined && canonicalJson(remote) === connection.dialed;
+	return (
+		remote !== undefined &&
+		remote.enabled !== false &&
+		isFederationRemote(remote) &&
+		sameSshTarget(remote, dialed)
+	);
 }
+
+/** Calls `listener` once the member's SSH remote no longer matches `dialed`. */
+function whenMoved(remoteId: string, dialed: SshRemoteConfig, listener: () => void): () => void {
+	return getSettingsStore().onDidChange('sshRemotes', () => {
+		if (!isCurrent(remoteId, dialed)) listener();
+	});
+}
+
+/** Run `work` on a connection, failing it at once when its SSH remote changes under it. */
+async function whileCurrent<T>(
+	remoteId: string,
+	dialed: SshRemoteConfig | undefined,
+	work: () => Promise<T>
+): Promise<T> {
+	if (!dialed || !isCurrent(remoteId, dialed)) {
+		throw new Error(
+			'Maestro still holds a connection to its previous address. Try again once it reconnects.'
+		);
+	}
+	let unwatch = () => {};
+	const moved = new Promise<never>((_resolve, reject) => {
+		unwatch = whenMoved(remoteId, dialed, () =>
+			reject(new Error('Its SSH remote changed while the job ran.'))
+		);
+	});
+	try {
+		return await Promise.race([work(), moved]);
+	} finally {
+		unwatch();
+	}
+}
+
+const loadForwards = async () =>
+	(await import('../../../shared/maestro-lib/client/ssh-forward')).getSshForwardManager();
 
 /** The open connection to a member, closing it instead when its SSH remote changed. */
 function heldConnection(remoteId: string): PoolConnection | undefined {
 	const held = connections.get(remoteId);
-	if (!held || isCurrent(remoteId, held)) return held;
+	if (!held || isCurrent(remoteId, held.dialed)) return held;
 	held.close();
 	return undefined;
 }
@@ -83,15 +123,15 @@ function armIdleClose(connection: PoolConnection): void {
 }
 
 function keep(
-	remote: SshRemoteConfig,
+	remoteId: string,
+	dialed: SshRemoteConfig,
 	opened: PeerClient,
 	watch: (opened: PeerClient, onLost: () => void) => () => void
 ): PoolConnection {
-	const remoteId = remote.id;
 	let closed = false;
 	const connection: PoolConnection = {
 		client: opened.client,
-		dialed: canonicalJson(remote),
+		dialed,
 		users: 0,
 		close: () => {
 			if (closed) return;
@@ -106,9 +146,7 @@ function keep(
 		},
 	};
 	const unwatch = watch(opened, () => connection.close());
-	const unwatchRemotes = getSettingsStore().onDidChange('sshRemotes', () => {
-		if (!isCurrent(remoteId, connection)) connection.close();
-	});
+	const unwatchRemotes = whenMoved(remoteId, dialed, () => connection.close());
 	connections.set(remoteId, connection);
 	armIdleClose(connection);
 	return connection;
@@ -118,22 +156,17 @@ async function open(remoteId: string): Promise<PoolConnection> {
 	const held = heldConnection(remoteId);
 	if (held) return held;
 	const remote = allowedRemote(remoteId);
-	const [{ connectPeerClient, watchPeerConnection }, { getSshForwardManager }, ws] =
-		await Promise.all([
-			import('../../../shared/maestro-lib/client/peer-connection'),
-			import('../../../shared/maestro-lib/client/ssh-forward'),
-			import('../../../shared/maestro-lib/client/ws-client'),
-		]);
+	const [{ connectPeerClient, watchPeerConnection }, forwards, ws] = await Promise.all([
+		import('../../../shared/maestro-lib/client/peer-connection'),
+		loadForwards(),
+		import('../../../shared/maestro-lib/client/ws-client'),
+	]);
 	const opened = await connectPeerClient(remote.name || remote.host, remote, {
-		acquireForward: (target) => getSshForwardManager().acquire(target),
+		acquireForward: (target) => forwards.acquire(target),
 		createClient: (endpoint) => ws.createWsMaestroClient({ endpoint }),
 	});
-	const connection = keep(remote, opened, watchPeerConnection);
-	if (!isCurrent(remoteId, connection)) {
-		connection.close();
-		throw new Error('Its SSH remote changed while Maestro was connecting.');
-	}
-	return connection;
+	// The forward is shared: when Federation already held it, it may still run to an old address.
+	return keep(remoteId, forwards.dialedRemote(remoteId) ?? remote, opened, watchPeerConnection);
 }
 
 /**
@@ -147,12 +180,15 @@ export async function withPoolClient<T>(
 	const held = heldConnection(remoteId);
 	allowedRemote(remoteId);
 	const mirrored = mirroredClient(remoteId);
-	if (mirrored) return work(mirrored);
+	if (mirrored) {
+		const dialed = (await loadForwards()).dialedRemote(remoteId);
+		return whileCurrent(remoteId, dialed, () => work(mirrored));
+	}
 	const connection = held ?? (await dials.enqueue(DIAL_QUEUE, () => open(remoteId)));
 	connection.users += 1;
 	clearTimeout(connection.idleTimer);
 	try {
-		return await work(connection.client);
+		return await whileCurrent(remoteId, connection.dialed, () => work(connection.client));
 	} finally {
 		connection.users -= 1;
 		if (connections.get(remoteId) === connection) armIdleClose(connection);

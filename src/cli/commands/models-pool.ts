@@ -7,17 +7,18 @@
 //   add      let this computer ask an SSH remote
 //   remove   stop asking it
 //
-// The writes go to the settings file through the same parser and helpers the
-// Maestro Pool card uses, so they work with the desktop app closed.
+// Who shares with whom belongs to this machine alone, so it is changed through the
+// desktop app, by the function the Maestro Pool card calls. Only
+// --hold-on-battery is an ordinary setting that works with the app closed.
 
 import { ExitCode } from '../exit-codes';
 import { formatPoolReport, formatSuccess } from '../output/formatter';
 import { withMaestroClient } from '../services/maestro-client';
 import { failCommand, failFromError } from '../services/session-command';
-import { readPoolSettings, writePoolSettings } from '../services/local-model-settings';
+import { readPoolSettings } from '../services/local-model-settings';
 import { readSshRemotes, resolveSshRemoteId, writeSettingValue } from '../services/storage';
 import { parseCliBool } from '../utils/parse';
-import { POOL_NAME, withPoolMember, type PoolReport } from '../../shared/local-models/pool';
+import type { PoolReport, PoolSettings, PoolSettingsChange } from '../../shared/local-models/pool';
 
 /** A member that has to be dialed first can take a minute, one after another. */
 const STATUS_TIMEOUT_MS = 5 * 60_000;
@@ -59,7 +60,26 @@ interface SetOptions extends JsonOption {
 	holdOnBattery?: string;
 }
 
-export function modelsPoolSet(options: SetOptions): void {
+/** Change this computer's part in the pool through the desktop app, and answer it as saved. */
+async function changeSettings(
+	change: PoolSettingsChange,
+	json: boolean | undefined
+): Promise<PoolSettings> {
+	let reply: { success: boolean; error?: string; settings?: PoolSettings };
+	try {
+		reply = await withMaestroClient((client) =>
+			client.sendCommand({ type: 'local_models_pool_set', change }, 'local_models_pool_set_result')
+		);
+	} catch (error) {
+		failFromError(error, json);
+	}
+	if (!reply.success || !reply.settings) {
+		failCommand(reply.error || 'The desktop app did not save the change.', json);
+	}
+	return reply.settings;
+}
+
+export async function modelsPoolSet(options: SetOptions): Promise<void> {
 	const { json } = options;
 	if (options.share === undefined && options.holdOnBattery === undefined) {
 		failCommand(
@@ -77,8 +97,9 @@ export function modelsPoolSet(options: SetOptions): void {
 			: readSwitch(options.holdOnBattery, '--hold-on-battery', json);
 
 	const done: string[] = [];
+	let settings: PoolSettings | undefined;
 	if (share !== undefined) {
-		writePoolSettings({ ...readPoolSettings(), share });
+		settings = await changeSettings({ share }, json);
 		done.push(
 			share ? 'This computer shares its models' : 'This computer does not share its models'
 		);
@@ -95,7 +116,7 @@ export function modelsPoolSet(options: SetOptions): void {
 		console.log(
 			JSON.stringify({
 				success: true,
-				...readPoolSettings(),
+				...(settings ?? readPoolSettings()),
 				...(holdOnBattery !== undefined ? { holdOnBattery } : {}),
 			})
 		);
@@ -104,10 +125,9 @@ export function modelsPoolSet(options: SetOptions): void {
 	for (const line of done) console.log(formatSuccess(line));
 }
 
-function changeMember(ref: string, included: boolean, options: JsonOption): void {
-	const settings = readPoolSettings();
+async function changeMember(ref: string, included: boolean, options: JsonOption): Promise<void> {
 	let remoteId: string;
-	if (!included && settings.members.includes(ref)) {
+	if (!included && readPoolSettings().members.includes(ref)) {
 		// A member whose SSH remote was deleted still has to be removable by its id.
 		remoteId = ref;
 	} else {
@@ -117,15 +137,7 @@ function changeMember(ref: string, included: boolean, options: JsonOption): void
 			failCommand((error as Error).message, options.json, ExitCode.InvalidUsage);
 		}
 	}
-	const next = withPoolMember(settings, remoteId, included);
-	if (included && !next.members.includes(remoteId)) {
-		failCommand(
-			`A paired device cannot join the ${POOL_NAME}: only an SSH remote can.`,
-			options.json,
-			ExitCode.InvalidUsage
-		);
-	}
-	writePoolSettings(next);
+	const next = await changeSettings({ member: { remoteId, included } }, options.json);
 	const name = readSshRemotes().find((remote) => remote.id === remoteId)?.name ?? remoteId;
 	if (options.json) {
 		console.log(JSON.stringify({ success: true, remoteId, name, ...next }));
@@ -140,10 +152,10 @@ function changeMember(ref: string, included: boolean, options: JsonOption): void
 	);
 }
 
-export function modelsPoolAdd(remote: string, options: JsonOption): void {
-	changeMember(remote, true, options);
+export async function modelsPoolAdd(remote: string, options: JsonOption): Promise<void> {
+	await changeMember(remote, true, options);
 }
 
-export function modelsPoolRemove(remote: string, options: JsonOption): void {
-	changeMember(remote, false, options);
+export async function modelsPoolRemove(remote: string, options: JsonOption): Promise<void> {
+	await changeMember(remote, false, options);
 }

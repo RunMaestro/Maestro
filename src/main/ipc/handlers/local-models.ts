@@ -168,9 +168,14 @@ import {
 import type { HardwareProfile } from '../../../shared/local-models/model-fit';
 import type { LocalModelEntry } from '../../../shared/local-models/types';
 import type { UserModelResult } from '../../../shared/local-models/user-models';
-import type { PoolReport } from '../../../shared/local-models/pool';
+import type { PoolReport, PoolSettings } from '../../../shared/local-models/pool';
 import { runningPoolJobs } from '../../local-models/pool/pool-host';
 import { getPoolReport } from '../../local-models/pool/pool-router';
+import {
+	changePoolSettings,
+	onPoolSettingsChanged,
+	readPoolSettings,
+} from '../../local-models/pool/pool-settings';
 import { withIpcErrorLogging, type CreateHandlerOptions } from '../../utils/ipcHandler';
 import type { SafeSendFn } from '../../utils/safe-send';
 
@@ -187,6 +192,9 @@ export const SEMANTIC_INDEX_PROGRESS_CHANNEL = 'localModels:semanticIndex:progre
 
 /** The push channel the model server's state changes go out on. */
 export const MODEL_SERVER_CHANGED_CHANNEL = 'localModels:server:changed';
+
+/** The push channel this computer's Maestro Pool settings go out on, after every change. */
+export const MODEL_POOL_CHANGED_CHANNEL = 'localModels:pool:changed';
 
 /** The push channel the model server engine's install progress goes out on. */
 export const MODEL_SERVER_PROGRESS_CHANNEL = 'localModels:server:progress';
@@ -291,6 +299,9 @@ export function registerLocalModelsHandlers(deps: LocalModelsHandlerDependencies
 	const releaseServerState = onModelServerStateChange((state: ModelServerState) => {
 		safeSend(MODEL_SERVER_CHANGED_CHANNEL, state);
 	});
+	const releasePoolSettings = onPoolSettingsChanged((settings) => {
+		safeSend(MODEL_POOL_CHANGED_CHANNEL, settings);
+	});
 	const releaseServerProgress = onModelServerEngineProgress(
 		(progress: ModelServerEngineProgress) => {
 			safeSend(MODEL_SERVER_PROGRESS_CHANNEL, progress);
@@ -306,6 +317,7 @@ export function registerLocalModelsHandlers(deps: LocalModelsHandlerDependencies
 		releaseIndex();
 		releaseDictation();
 		releaseServerState();
+		releasePoolSettings();
 		releaseServerProgress();
 	};
 
@@ -537,7 +549,22 @@ export function registerLocalModelsHandlers(deps: LocalModelsHandlerDependencies
 		)
 	);
 
-	// The Maestro Pool as it is now. Asks every member; changes nothing.
+	// The Maestro Pool: this computer's choices, and what the members offer now.
+	// `report` asks every member; `set` writes the machine-local settings.
+	ipcMain.handle(
+		'localModels:pool:settings',
+		withIpcErrorLogging(
+			handlerOpts('pool:settings'),
+			async (): Promise<PoolSettings> => readPoolSettings()
+		)
+	);
+	ipcMain.handle(
+		'localModels:pool:set',
+		withIpcErrorLogging(
+			handlerOpts('pool:set'),
+			async (change: unknown): Promise<PoolSettings> => changePoolSettings(change)
+		)
+	);
 	ipcMain.handle(
 		'localModels:pool:report',
 		withIpcErrorLogging(

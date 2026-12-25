@@ -2,7 +2,7 @@
  * The lending side of the Maestro Pool: what this computer offers the user's
  * other machines, and the jobs it runs for them.
  *
- * Off by default (`localModelsPool.share`). When it is on, a job still runs only
+ * Off by default (`pool-settings.ts`). When it is on, a job still runs only
  * for a caller the WebSocket route admitted with the per-boot secret, while this
  * computer is on mains power, with the exact model file asked for, and while
  * nobody here is waiting on a model. The person at this keyboard comes first.
@@ -13,16 +13,13 @@
 
 import {
 	parsePoolJob,
-	parsePoolSettings,
 	POOL_JOB_TIMEOUT_MS,
 	POOL_MAX_JOBS,
 	type PoolJobReply,
 	type PoolOffer,
 	type PoolRefusal,
-	type PoolSettings,
 } from '../../../shared/local-models/pool';
 import { isOnBattery } from '../../power-source';
-import { getSettingsStore } from '../../stores/getters';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
 import { isLocalModelCancelled, isLocalModelEndpointError, isLocalModelError } from '../errors';
@@ -31,6 +28,7 @@ import { loadedModelServerTarget } from '../server/server-endpoint';
 import { isInteractiveLocalTaskRunning } from '../task-router';
 import { generateText, getLocalTextEngine } from '../text-gen';
 import { installedPoolModels, poolModel } from './pool-models';
+import { readPoolSettings } from './pool-settings';
 
 const LOG_CONTEXT = '[MaestroPool]';
 
@@ -40,10 +38,6 @@ const jobs = new Map<string, AbortController>();
 /** Two callers may pick the same job id; a caller can only cancel its own. */
 function jobKey(callerId: string, jobId: string): string {
 	return `${callerId}:${jobId}`;
-}
-
-export function readPoolSettings(): PoolSettings {
-	return parsePoolSettings(getSettingsStore().get('localModelsPool'));
 }
 
 export function runningPoolJobs(): number {
@@ -56,7 +50,7 @@ function isBusy(): boolean {
 
 /** What this computer can do for the others now. Not sharing says nothing else about itself. */
 export async function getPoolOffer(): Promise<PoolOffer> {
-	if (!readPoolSettings().share) {
+	if (!(await readPoolSettings()).share) {
 		return { sharing: false, onBattery: false, busy: false, models: [] };
 	}
 	const resident = getLocalTextEngine().loadedModelId;
@@ -83,7 +77,9 @@ export async function runPoolJob(
 	request: unknown,
 	callerGone: AbortSignal
 ): Promise<PoolJobReply> {
-	if (!readPoolSettings().share) return refuse('not-sharing', 'It does not share its models.');
+	if (!(await readPoolSettings()).share) {
+		return refuse('not-sharing', 'It does not share its models.');
+	}
 	const job = parsePoolJob(request);
 	if (!job) return refuse('invalid', 'It could not read the request.');
 	const key = jobKey(callerId, job.jobId);

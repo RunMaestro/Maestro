@@ -8,7 +8,7 @@
  *    has it loaded first). A member that refuses or drops out sends the job to
  *    the next one.
  * 3. With no member left, this computer runs it if it has the model, on battery
- *    or not. Work that can wait was already held (`battery-hold.ts`).
+ *    or not. Work that can wait is held instead (`runLocal` in `text-gen.ts`).
  * 4. Otherwise the job fails and says why. No other model and no cloud is tried.
  *
  * Members are reached through `pool-connections.ts`. `endpoint-service` calls
@@ -23,7 +23,6 @@ import {
 	POOL_ENDPOINT_ID,
 	POOL_JOB_TIMEOUT_MS,
 	POOL_NAME,
-	parsePoolSettings,
 	poolMemberState,
 	rankPoolMembers,
 	type PoolJob,
@@ -32,7 +31,6 @@ import {
 	type PoolMemberReport,
 	type PoolModelReport,
 	type PoolReport,
-	type PoolSettings,
 } from '../../../shared/local-models/pool';
 import { formatNameList } from '../../../shared/formatters';
 import type { MaestroClient } from '../../../shared/maestro-lib/client/types';
@@ -51,6 +49,7 @@ import {
 import { isInstalled } from '../model-store';
 import { closePoolConnections, withPoolClient } from './pool-connections';
 import { installedPoolModels, poolModel, type PoolModel } from './pool-models';
+import { readPoolSettings } from './pool-settings';
 
 const LOG_CONTEXT = '[MaestroPool]';
 const CONSUMER_ID = 'local-models:pool';
@@ -79,10 +78,6 @@ export interface PoolText {
 	tokensOut?: number;
 }
 
-function readSettings(): PoolSettings {
-	return parsePoolSettings(getSettingsStore().get('localModelsPool'));
-}
-
 /** One member's offer. Never rejects: a member that cannot be reached is offline. */
 async function askOffer(remoteId: string): Promise<PoolMemberAnswer> {
 	try {
@@ -104,7 +99,7 @@ async function askOffer(remoteId: string): Promise<PoolMemberAnswer> {
 
 /** Every member the user added, with what it says it can do. */
 async function readMembers({ fresh = false } = {}): Promise<PoolMember[]> {
-	const { members } = readSettings();
+	const { members } = await readPoolSettings();
 	// A machine taken out of the pool gives its connection back at the next look.
 	closePoolConnections(members);
 	if (fresh) offers.clear();
@@ -336,8 +331,11 @@ function memberReport({ remoteId, name, answer }: PoolMember): PoolMemberReport 
 
 /** The pool as the Settings card and `maestro-cli models pool status` show it. Asks every member again. */
 export async function getPoolReport(jobs: number): Promise<PoolReport> {
-	const settings = readSettings();
-	const [here, members] = await Promise.all([installedPoolModels(), readMembers({ fresh: true })]);
+	const [settings, here, members] = await Promise.all([
+		readPoolSettings(),
+		installedPoolModels(),
+		readMembers({ fresh: true }),
+	]);
 	return {
 		share: settings.share,
 		onBattery: isOnBattery(),

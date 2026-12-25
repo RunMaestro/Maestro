@@ -1,10 +1,10 @@
 /**
- * The Maestro Pool card: it writes the pool setting the CLI also writes, shows
+ * The Maestro Pool card: it changes this computer's pool settings, shows
  * what each machine answered, and asks no machine while the pool is not in use.
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 
 const runtime = vi.hoisted(() => ({ web: false }));
 vi.mock('../../../../../renderer/utils/runtimeContext', async (importOriginal) => ({
@@ -18,7 +18,12 @@ import {
 	LocalModelsPoolSection,
 	poolMemberLine,
 } from '../../../../../renderer/components/Settings/tabs/LocalModelsTab/LocalModelsPoolSection';
-import type { ModelPoolHookState } from '../../../../../renderer/hooks/localModels';
+import {
+	useLocalModelEndpoints,
+	type ModelPoolHookState,
+} from '../../../../../renderer/hooks/localModels';
+import { clearCachedResources } from '../../../../../renderer/hooks/utils/useCachedResource';
+import type { PoolSettings, PoolSettingsChange } from '../../../../../shared/local-models/pool';
 import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
 
 const theme = {
@@ -43,13 +48,29 @@ const REMOTES = new Map([
 	['r2', 'attic'],
 ]);
 
+/** What the desktop keeps. */
+let desktop: PoolSettings;
+
 beforeEach(() => {
 	runtime.web = false;
 	useSettingsStore.setState({
-		localModelsPool: { share: false, members: [] },
 		localModelsHoldOnBattery: true,
 	});
-	vi.mocked(window.maestro.localModels.pool.report).mockClear();
+	clearCachedResources();
+	desktop = { share: false, members: [] };
+	const { pool: api } = window.maestro.localModels;
+	const listeners = new Set<(settings: PoolSettings) => void>();
+	vi.mocked(api.report).mockClear();
+	vi.mocked(api.settings).mockImplementation(async () => desktop);
+	vi.mocked(api.onChanged).mockImplementation((listener) => {
+		listeners.add(listener);
+		return () => listeners.delete(listener);
+	});
+	vi.mocked(api.set).mockImplementation(async (change: PoolSettingsChange) => {
+		desktop = { ...desktop, share: change.share ?? desktop.share };
+		for (const listener of listeners) listener(desktop);
+		return desktop;
+	});
 });
 
 describe('poolMemberLine', () => {
@@ -92,12 +113,32 @@ describe('LocalModelsPoolCard', () => {
 
 describe('LocalModelsPoolSection', () => {
 	it('asks no machine until the pool is in use, then reads the report', async () => {
-		render(<LocalModelsPoolSection theme={theme} />);
+		await act(async () => {
+			render(<LocalModelsPoolSection theme={theme} />);
+		});
 		expect(window.maestro.localModels.pool.report).not.toHaveBeenCalled();
 		await act(async () => {
 			fireEvent.click(screen.getByLabelText("Share this computer's models"));
 		});
-		expect(useSettingsStore.getState().localModelsPool.share).toBe(true);
+		expect(desktop.share).toBe(true);
 		await waitFor(() => expect(window.maestro.localModels.pool.report).toHaveBeenCalled());
+	});
+
+	it('gives the pickers the new model list on Check again', async () => {
+		desktop = { share: false, members: ['r1'] };
+		const listModels = vi.mocked(window.maestro.localModels.endpoints.listModels);
+		listModels.mockResolvedValue({ ok: true, models: [] });
+		const picker = renderHook(() => useLocalModelEndpoints());
+		render(<LocalModelsPoolSection theme={theme} />);
+		await waitFor(() => expect(screen.getByTestId('model-pool-refresh')).toBeEnabled());
+
+		listModels.mockResolvedValue({ ok: true, models: [{ id: 'qwen' }] });
+		fireEvent.click(screen.getByTestId('model-pool-refresh'));
+		await waitFor(() =>
+			expect(picker.result.current.models['maestro-pool']).toEqual({
+				ok: true,
+				models: [{ id: 'qwen' }],
+			})
+		);
 	});
 });

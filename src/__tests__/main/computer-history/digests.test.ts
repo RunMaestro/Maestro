@@ -142,6 +142,24 @@ describe('DigestScheduler', () => {
 		expect(s.status().heldOnBattery).toBe(false);
 	});
 
+	it('keeps a digest the writer had to hold after all, and writes it later', async () => {
+		config.digests = { enabled: true, source: 'local', agentId: null, rollup: false };
+		const local = vi
+			.fn()
+			.mockResolvedValueOnce({ success: false, held: true, error: 'Waiting for power.' })
+			.mockResolvedValue({ success: true, answer: '# digest', writtenBy: 'local model `m`' });
+		const s = scheduler(vi.fn(), local);
+		s.onSegmentClosed(entry, T0);
+		await vi.waitFor(() => expect(s.status().heldOnBattery).toBe(true), { interval: 5 });
+		expect(s.status()).toMatchObject({ pending: 1, lastError: null });
+
+		s.onSegmentClosed(entry, T0);
+		await vi.waitFor(() => expect(s.status().pending).toBe(0), { interval: 5 });
+		await vi.waitFor(() => expect(fs.existsSync(path.join(dir, 'digests'))).toBe(true), {
+			interval: 5,
+		});
+	});
+
 	it('never holds a digest an agent writes', async () => {
 		config.digests = { enabled: true, source: 'agent', agentId: 'agent-1', rollup: false };
 		held = true;

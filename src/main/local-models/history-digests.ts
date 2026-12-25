@@ -181,7 +181,12 @@ export type HistoryDigestResult =
 			/** What a person calls the model that wrote it. */
 			writtenBy: string;
 	  }
-	| { success: false; error: string };
+	| {
+			success: false;
+			error: string;
+			/** Nothing failed: the digest waits for power. Ask again later. */
+			held?: true;
+	  };
 
 export interface HistoryDigestWriterOptions {
 	/** Broadcast channel for the one-time "skipped" notice. */
@@ -211,6 +216,9 @@ interface DigestReply {
 
 /** A call that did not produce text, as the failure the scheduler records. */
 class DigestCallFailed extends Error {}
+
+/** The model would have run here, on battery. The digest waits instead. */
+class DigestHeld extends Error {}
 
 /**
  * The previous digest's summary, or '' when there is none. A previous digest
@@ -271,6 +279,7 @@ export function createHistoryDigestWriter(
 			case 'cancelled':
 				throw new DigestCallFailed('The assigned model took too long to write the digest.');
 			case 'unavailable':
+				if (verdict.code === 'held-on-battery') throw new DigestHeld(verdict.reason);
 				reportLocalTaskUnavailable({ safeSend: options.safeSend, taskId: TASK_ID, verdict });
 				throw new DigestCallFailed(verdict.reason);
 			case 'ok': {
@@ -371,6 +380,9 @@ export function createHistoryDigestWriter(
 				reply.source.type;
 			return { success: true, answer: reply.text, writtenBy: `local model \`${model}\`` };
 		} catch (error) {
+			if (error instanceof DigestHeld) {
+				return { success: false, held: true, error: error.message };
+			}
 			if (error instanceof DigestCallFailed) return { success: false, error: error.message };
 			// A file that went away (clear, retention) is an ordinary skip.
 			if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {

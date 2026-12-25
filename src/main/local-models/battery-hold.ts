@@ -17,6 +17,7 @@ import { POOL_ENDPOINT_ID } from '../../shared/local-models/pool';
 import { isOnBattery } from '../power-source';
 import { getSettingsStore } from '../stores/getters';
 import { getConfiguredLocalModelEndpoints } from './endpoint-service';
+import { LocalModelError } from './errors';
 import { poolMemberCanRun } from './pool/pool-router';
 import type { LocalModelSource } from './sources';
 
@@ -38,6 +39,16 @@ function drainsThisMachine(source: LocalModelSource): boolean {
 /** Whether background work on `source` waits now. The pool needs {@link isHeldOnBattery}. */
 export function isLocalWorkHeldOnBattery(source: LocalModelSource): boolean {
 	return isOnBattery() && holdsBackgroundWorkOnBattery() && drainsThisMachine(source);
+}
+
+/** Throws when background work on `source` waits now, for a caller that already started it. */
+export function throwIfHeldOnBattery(source: LocalModelSource, consumerId: string): void {
+	if (!isLocalWorkHeldOnBattery(source)) return;
+	throw new LocalModelError(BATTERY_HOLD_REASON, {
+		code: 'held-on-battery',
+		recovery: 'It runs once this computer has power.',
+		consumerId,
+	});
 }
 
 /** Whether background work on `source` waits now, asking the pool members when it is on the pool. */

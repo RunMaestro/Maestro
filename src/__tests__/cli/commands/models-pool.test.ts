@@ -1,4 +1,4 @@
-/** `maestro-cli models pool`: the status read, and the two settings it writes. */
+/** `maestro-cli models pool`: the status read, and what each write sends the desktop. */
 
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
@@ -13,9 +13,6 @@ vi.mock('../../../cli/services/maestro-client', async (importOriginal) => ({
 }));
 vi.mock('../../../cli/services/local-model-settings', () => ({
 	readPoolSettings: () => state.pool,
-	writePoolSettings: (next: typeof state.pool) => {
-		state.pool = next;
-	},
 }));
 vi.mock('../../../cli/services/storage', () => ({
 	readSshRemotes: () => [{ id: 'r1', name: 'studio' }],
@@ -34,7 +31,7 @@ import {
 } from '../../../cli/commands/models-pool';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 import { ExitCode } from '../../../cli/exit-codes';
-import type { PoolReport } from '../../../shared/local-models/pool';
+import type { PoolReport, PoolSettings } from '../../../shared/local-models/pool';
 
 const REPORT: PoolReport = {
 	share: true,
@@ -100,38 +97,65 @@ describe('models pool status', () => {
 	});
 });
 
+const SHARED: PoolSettings = { share: true, members: ['r1'] };
+const sent = (change: object) => [
+	{ type: 'local_models_pool_set', change },
+	'local_models_pool_set_result',
+];
+
 describe('models pool set', () => {
-	it('writes each setting it is given', () => {
-		modelsPoolSet({ share: 'on', holdOnBattery: 'off' });
-		expect(state.pool.share).toBe(true);
+	it('shares through the desktop, and writes the battery hold as a setting', async () => {
+		const sendCommand = reply({ success: true, settings: SHARED });
+		await modelsPoolSet({ share: 'on', holdOnBattery: 'off', json: true });
+		expect(sendCommand).toHaveBeenCalledWith(...sent({ share: true }));
 		expect(state.writeSettingValue).toHaveBeenCalledWith('localModelsHoldOnBattery', false);
+		expect(JSON.parse(printed())).toEqual({ success: true, ...SHARED, holdOnBattery: false });
 	});
 
-	it('changes nothing when a value is not a switch, or none is given', () => {
-		expect(() => modelsPoolSet({ share: 'on', holdOnBattery: 'maybe' })).toThrow('exit');
-		expect(() => modelsPoolSet({})).toThrow('exit');
+	it('sets the battery hold with the desktop closed', async () => {
+		const sendCommand = reply({ success: false });
+		await modelsPoolSet({ holdOnBattery: 'on' });
+		expect(sendCommand).not.toHaveBeenCalled();
+		expect(state.writeSettingValue).toHaveBeenCalledWith('localModelsHoldOnBattery', true);
+	});
+
+	it('changes nothing when a value is not a switch, or none is given', async () => {
+		const sendCommand = reply({ success: true, settings: SHARED });
+		await expect(modelsPoolSet({ share: 'on', holdOnBattery: 'maybe' })).rejects.toThrow('exit');
+		await expect(modelsPoolSet({})).rejects.toThrow('exit');
 		expect(exit).toHaveBeenCalledWith(ExitCode.InvalidUsage);
-		expect(state.pool.share).toBe(false);
+		expect(sendCommand).not.toHaveBeenCalled();
 		expect(state.writeSettingValue).not.toHaveBeenCalled();
 	});
 });
 
 describe('models pool add and remove', () => {
-	it('adds an SSH remote by name, and removes it', () => {
-		modelsPoolAdd('studio', { json: true });
+	it('adds an SSH remote by name, and removes it', async () => {
+		const sendCommand = reply({ success: true, settings: SHARED });
+		await modelsPoolAdd('studio', { json: true });
+		expect(sendCommand).toHaveBeenLastCalledWith(
+			...sent({ member: { remoteId: 'r1', included: true } })
+		);
 		expect(JSON.parse(printed())).toMatchObject({ remoteId: 'r1', members: ['r1'] });
-		modelsPoolRemove('studio', {});
-		expect(state.pool.members).toEqual([]);
+		await modelsPoolRemove('studio', {});
+		expect(sendCommand).toHaveBeenLastCalledWith(
+			...sent({ member: { remoteId: 'r1', included: false } })
+		);
 	});
 
-	it('removes a member whose SSH remote was deleted, by its id', () => {
+	it('removes a member whose SSH remote was deleted, by its id', async () => {
 		state.pool.members = ['deleted-id'];
-		modelsPoolRemove('deleted-id', {});
-		expect(state.pool.members).toEqual([]);
+		const sendCommand = reply({ success: true, settings: { share: false, members: [] } });
+		await modelsPoolRemove('deleted-id', {});
+		expect(sendCommand).toHaveBeenCalledWith(
+			...sent({ member: { remoteId: 'deleted-id', included: false } })
+		);
 	});
 
-	it('refuses a remote it does not know', () => {
-		expect(() => modelsPoolAdd('nowhere', {})).toThrow('exit');
-		expect(state.pool.members).toEqual([]);
+	it('fails on a remote it does not know, and on a change the desktop refused', async () => {
+		const sendCommand = reply({ success: false, error: 'A paired device cannot join.' });
+		await expect(modelsPoolAdd('nowhere', {})).rejects.toThrow('exit');
+		expect(sendCommand).not.toHaveBeenCalled();
+		await expect(modelsPoolAdd('studio', {})).rejects.toThrow('exit');
 	});
 });

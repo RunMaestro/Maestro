@@ -67,11 +67,6 @@ import {
 import { parseHarnessTierDefaults, type HarnessTierDefaults } from '../../shared/modelTiers';
 import { asTokenProxyMode, type TokenProxyMode } from '../../shared/local-models/token-proxy';
 import {
-	DEFAULT_POOL_SETTINGS,
-	parsePoolSettings,
-	type PoolSettings,
-} from '../../shared/local-models/pool';
-import {
 	DEFAULT_MAX_CONSULTATIONS_PER_TURN,
 	MAX_CONSULTATIONS_PER_TURN_SETTING,
 	normalizeMaxConsultationsPerTurn,
@@ -536,11 +531,6 @@ const corePersistedSettings = createPersistedSettings({
 	semanticIndexCue: persistedSetting(false, { hydrate: (raw) => raw === true }),
 	/** Hold background local model work on battery. On unless the user turned it off. */
 	localModelsHoldOnBattery: persistedSetting(true, { hydrate: (raw) => raw !== false }),
-	/** Maestro Pool: whether this computer shares its models, and which machines it may ask. */
-	localModelsPool: persistedSetting<PoolSettings>(
-		{ ...DEFAULT_POOL_SETTINGS },
-		{ sanitize: parsePoolSettings, hydrate: parsePoolSettings }
-	),
 	ghPath: '',
 	/** Playback speed for audio/video in the file preview. Sticky across files. */
 	mediaPlaybackRate: persistedSetting(1, {

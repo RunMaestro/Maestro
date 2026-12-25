@@ -11,7 +11,6 @@ import { MAESTRO_FONT_STACK } from '../../shared/fontStack';
 import { ENCORE_FEATURE_DEFAULTS } from '../../shared/encoreFeatureDefaults';
 import { DEFAULT_CUE_HISTORY_RETENTION_DAYS } from '../../shared/cue/retention';
 import { DEFAULT_DOWNLOAD_BASE } from '../../shared/local-models/download-base';
-import { DEFAULT_POOL_SETTINGS } from '../../shared/local-models/pool';
 import { DEFAULT_SPOKEN_NOTICE_MODE } from '../../shared/spokenNotices';
 import { DEFAULT_QUICK_CHAT_SETTINGS } from '../../shared/quickChat';
 import { DEFAULT_MAX_CONSULTATIONS_PER_TURN } from '../../shared/consultBudget';
@@ -226,8 +225,6 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	semanticIndexCue: false,
 	// Hold background local model work while on battery (local-models/battery-hold.ts).
 	localModelsHoldOnBattery: true,
-	// Maestro Pool: not sharing, asking nobody. See shared/local-models/pool.ts.
-	localModelsPool: { ...DEFAULT_POOL_SETTINGS },
 	// When a finished turn is spoken about. Off: speaking aloud is opt-in. Read
 	// by main (local-models/spoken-notices.ts). See shared/spokenNotices.ts.
 	spokenNotices: DEFAULT_SPOKEN_NOTICE_MODE,

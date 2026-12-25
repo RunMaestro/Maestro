@@ -4479,14 +4479,20 @@ Rules the code keeps:
   `parsePoolSettings()` drops a paired station from the members.
 - **No substitution.** `runOnPool()` throws when no machine can run the model. It has no path to
   another model or to a cloud provider.
+- **Sharing is per machine.** `PoolSettings` live in `local-models-pool.json` in the data folder
+  (`pool-settings.ts`), never in the settings file: that file can sit in a Storage Location several
+  desktops share. The card and the CLI both change it through `changePoolSettings()`.
 - **`runsOnPool` is per task** in `LOCAL_MODEL_TASKS`. `localModelAssignmentProblem()` refuses the
   rest, and the task router refuses them again for a hand-edited setting.
 - **Its own connections.** The pool borrows Federation's client when a remote is connected. It opens
   its own otherwise, so it works with hosted agents off. Dials run one at a time, a quiet connection
-  closes after five minutes, and the SSH and WebSocket code loads on the first dial. Every use checks the SSH
-  remote again, and a remote that is edited, switched off or removed closes its connection at once.
-- **A browser reads the pool, never changes it.** `localModelsPool` is in the web bridge's write deny
-  list, so a signed-in browser cannot start sharing or add a member.
+  closes after five minutes, and the SSH and WebSocket code loads on the first dial. Every use compares
+  the SSH remote with what its forward dialed (`dialedRemote()`), because an edited remote keeps its
+  running forward until the next start. A remote that points elsewhere, or is switched off or
+  removed, fails the job on it.
+- **A browser reads the pool, never changes it.** The web bridge allows
+  `localModels:pool:report` and `pool:settings`, and refuses `pool:set`, so a signed-in browser cannot
+  start sharing or add a member.
 
 An older build or a headless host does not know the messages, and the client reads that as
 `unsupported`.
@@ -4494,7 +4500,9 @@ An older build or a headless host does not know the messages, and the client rea
 Agents do not run on the pool, and one request never spreads over two machines.
 
 The battery hold covers Computer History digests and the semantic index. A held digest stays in the
-scheduler's queue, whose cap of 24 is six hours of them. Director's Notes is not held: a person waits
+scheduler's queue, whose cap of 24 is six hours of them. That includes one a member offered to take
+and then refused: background pool work that comes home on battery fails as `held-on-battery`
+(`text-gen.ts`), and the scheduler puts it back. Director's Notes is not held: a person waits
 for it.
 
 ## Curated text models and load checks

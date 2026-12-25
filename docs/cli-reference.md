@@ -7897,11 +7897,11 @@ maestro-cli models pool status --json
 
 Share this computer with your others, or hold background model work on battery
 
-| Option                        | Description                                                          | Default |
-| ----------------------------- | -------------------------------------------------------------------- | ------- |
-| `--share <on\|off>`           | Whether your other computers may use this one's models (default off) | -       |
-| `--hold-on-battery <on\|off>` | Whether digests and semantic indexing wait for power (default on)    | -       |
-| `--json`                      | Output as JSON (for scripting)                                       | -       |
+| Option                        | Description                                                                                    | Default |
+| ----------------------------- | ---------------------------------------------------------------------------------------------- | ------- |
+| `--share <on\|off>`           | Whether your other computers may use this one's models (default off; requires the desktop app) | -       |
+| `--hold-on-battery <on\|off>` | Whether digests and semantic indexing wait for power (default on)                              | -       |
+| `--json`                      | Output as JSON (for scripting)                                                                 | -       |
 
 ```bash
 maestro-cli models pool set --share on
@@ -7910,7 +7910,7 @@ maestro-cli models pool set --hold-on-battery off
 
 ## `maestro-cli models pool add <ssh-remote>`
 
-Let this computer ask an SSH remote (name, ID or ID prefix) to run tasks
+Let this computer ask an SSH remote (name, ID or ID prefix) to run tasks (requires the desktop app)
 
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |
@@ -7922,7 +7922,7 @@ maestro-cli models pool add studio
 
 ## `maestro-cli models pool remove <ssh-remote>`
 
-Stop asking an SSH remote to run tasks
+Stop asking an SSH remote to run tasks (requires the desktop app)
 
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |

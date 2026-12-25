@@ -35,7 +35,10 @@ export function isPoolEndpointRef(ref: unknown): boolean {
 // Settings
 // ---------------------------------------------------------------------------
 
-/** The `localModelsPool` setting. Machine scope: it never syncs to another desktop. */
+/** Where {@link PoolSettings} are kept, in Maestro's data folder on each machine. */
+export const POOL_SETTINGS_FILE = 'local-models-pool.json';
+
+/** This machine's part in the pool. Kept beside its models, never in the synced settings file. */
 export interface PoolSettings {
 	/** Whether this computer answers for the user's other machines. */
 	share: boolean;
@@ -76,6 +79,27 @@ export function withPoolMember(
 		...settings,
 		members: included ? [...others, remoteId] : others,
 	});
+}
+
+/** One change to {@link PoolSettings}, as the card and the CLI send it. */
+export interface PoolSettingsChange {
+	share?: boolean;
+	member?: { remoteId: string; included: boolean };
+}
+
+/** Read a change that crossed a process boundary. Null when it changes nothing. */
+export function parsePoolSettingsChange(value: unknown): PoolSettingsChange | null {
+	const raw = asRecord(value);
+	const member = asRecord(raw?.member);
+	const change: PoolSettingsChange = {
+		...(typeof raw?.share === 'boolean' ? { share: raw.share } : {}),
+		...(typeof member?.remoteId === 'string' &&
+		member.remoteId.trim() !== '' &&
+		typeof member.included === 'boolean'
+			? { member: { remoteId: member.remoteId, included: member.included } }
+			: {}),
+	};
+	return Object.keys(change).length > 0 ? change : null;
 }
 
 // ---------------------------------------------------------------------------

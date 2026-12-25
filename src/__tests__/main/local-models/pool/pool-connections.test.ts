@@ -12,6 +12,8 @@ const state = vi.hoisted(() => ({
 	release: vi.fn(async () => {}),
 	lost: undefined as (() => void) | undefined,
 	remotesChanged: new Set<() => void>(),
+	/** What a forward Federation already held was dialed with; else the remote as it is. */
+	oldForward: undefined as Record<string, unknown> | undefined,
 }));
 
 vi.mock('../../../../main/stores/getters', () => ({
@@ -37,7 +39,10 @@ vi.mock('../../../../shared/maestro-lib/client/peer-connection', () => ({
 	},
 }));
 vi.mock('../../../../shared/maestro-lib/client/ssh-forward', () => ({
-	getSshForwardManager: () => ({ acquire: vi.fn() }),
+	getSshForwardManager: () => ({
+		acquire: vi.fn(),
+		dialedRemote: () => state.oldForward ?? state.remote,
+	}),
 }));
 vi.mock('../../../../shared/maestro-lib/client/ws-client', () => ({
 	createWsMaestroClient: vi.fn(),
@@ -55,6 +60,7 @@ beforeEach(() => {
 	vi.useFakeTimers();
 	state.remote = { id: 'r1', name: 'studio', host: 'studio.local', enabled: true };
 	state.mirror = null;
+	state.oldForward = undefined;
 	state.connect.mockReset().mockImplementation(async () => ({
 		client: CLIENT,
 		release: state.release,
@@ -132,15 +138,49 @@ describe('withPoolClient', () => {
 	it('cuts off a running job when its remote changes, and ignores other edits', async () => {
 		let finish = () => {};
 		const job = withPoolClient('r1', () => new Promise<void>((resolve) => (finish = resolve)));
-		await vi.waitFor(() => expect(state.remotesChanged.size).toBe(1), { interval: 5 });
+		const failed = expect(job).rejects.toThrow(/changed while the job ran/);
+		// The connection watches the remote, and so does the job on it.
+		await vi.waitFor(() => expect(state.remotesChanged.size).toBe(2), { interval: 5 });
+		state.remote = { ...state.remote, name: 'renamed' };
 		for (const changed of [...state.remotesChanged]) changed();
 		expect(state.release).not.toHaveBeenCalled();
 		state.remote = undefined;
 		for (const changed of [...state.remotesChanged]) changed();
 		expect(state.release).toHaveBeenCalledOnce();
+		await failed;
 		expect(state.remotesChanged.size).toBe(0);
 		finish();
-		await job;
+	});
+
+	it('sends nothing over a Federation connection that still goes to the old address', async () => {
+		state.mirror = { isRemoteConnected: () => true, hostClient: () => ({ client: {} }) };
+		state.oldForward = state.remote;
+		state.remote = { ...state.remote, host: 'other.local' };
+		const work = vi.fn();
+		await expect(withPoolClient('r1', work)).rejects.toThrow(/previous address/);
+		expect(work).not.toHaveBeenCalled();
+	});
+
+	it('sends nothing when its own dial rides a forward that still goes to the old address', async () => {
+		state.oldForward = { ...state.remote, host: 'old.local' };
+		const work = vi.fn();
+		await expect(withPoolClient('r1', work)).rejects.toThrow(/previous address/);
+		expect(work).not.toHaveBeenCalled();
+		// Once the forward starts again, the next job dials afresh and runs.
+		state.oldForward = undefined;
+		await expect(use()).resolves.toBe(CLIENT);
+		expect(state.connect).toHaveBeenCalledTimes(2);
+	});
+
+	it('cuts off a job on a borrowed connection when its remote changes', async () => {
+		state.mirror = { isRemoteConnected: () => true, hostClient: () => ({ client: {} }) };
+		const failed = expect(withPoolClient('r1', () => new Promise(() => {}))).rejects.toThrow(
+			/changed while the job ran/
+		);
+		await vi.waitFor(() => expect(state.remotesChanged.size).toBe(1), { interval: 5 });
+		state.remote = { ...state.remote, username: 'someone-else' };
+		for (const changed of [...state.remotesChanged]) changed();
+		await failed;
 	});
 
 	it('does not borrow a Federation connection to a remote that is switched off', async () => {

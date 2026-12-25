@@ -1,5 +1,5 @@
 /**
- * useModelPool - the Maestro Pool for a surface: the two settings it owns and a
+ * useModelPool - the Maestro Pool for a surface: this computer's part in it and a
  * report of what each member offers now.
  *
  * Reading the report asks every member, which can open a connection to it, so it
@@ -8,29 +8,30 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import {
-	withPoolMember,
-	type PoolReport,
-	type PoolSettings,
+import type {
+	PoolReport,
+	PoolSettings,
+	PoolSettingsChange,
 } from '../../../shared/local-models/pool';
 import { ipcErrorMessage } from '../../../shared/serializeError';
-import { useSettingsStore } from '../../stores/settingsStore';
+import { refreshPoolModels } from './useLocalModelEndpoints';
+import { usePoolSettings } from './usePoolSettings';
 
 export interface ModelPoolHookState {
 	settings: PoolSettings;
 	/** Null until the first read answers, and while the pool is not in use. */
 	report: PoolReport | null;
 	loading: boolean;
-	/** Why the last read failed, or null. */
+	/** Why the last read or change failed, or null. */
 	error: string | null;
+	/** Ask every member again. */
 	refresh: () => Promise<void>;
 	setShare: (share: boolean) => void;
 	setMember: (remoteId: string, included: boolean) => void;
 }
 
 export function useModelPool(): ModelPoolHookState {
-	const settings = useSettingsStore((s) => s.localModelsPool);
-	const setSettings = useSettingsStore((s) => s.setLocalModelsPool);
+	const settings = usePoolSettings();
 	const [report, setReport] = useState<PoolReport | null>(null);
 	const [loading, setLoading] = useState(false);
 	const [error, setError] = useState<string | null>(null);
@@ -45,6 +46,8 @@ export function useModelPool(): ModelPoolHookState {
 			if (request !== latest.current) return;
 			setReport(next);
 			setError(null);
+			// The report asked every member, so what the pickers offer may have changed too.
+			void refreshPoolModels();
 		} catch (err) {
 			if (request === latest.current) setError(ipcErrorMessage(err));
 		} finally {
@@ -52,7 +55,16 @@ export function useModelPool(): ModelPoolHookState {
 		}
 	}, []);
 
+	const change = useCallback((next: PoolSettingsChange) => {
+		window.maestro.localModels.pool
+			.set(next)
+			.then(() => setError(null))
+			.catch((err: unknown) => setError(ipcErrorMessage(err)));
+	}, []);
+
 	const inUse = settings.share || settings.members.length > 0;
+	// By value: a re-read of unchanged settings must not ask every member again.
+	const settingsKey = JSON.stringify(settings);
 	useEffect(() => {
 		if (inUse) void refresh();
 		else setReport(null);
@@ -61,7 +73,7 @@ export function useModelPool(): ModelPoolHookState {
 			latest.current += 1;
 			setLoading(false);
 		};
-	}, [inUse, settings, refresh]);
+	}, [inUse, settingsKey, refresh]);
 
 	return {
 		settings,
@@ -69,10 +81,10 @@ export function useModelPool(): ModelPoolHookState {
 		loading,
 		error,
 		refresh,
-		setShare: useCallback((share) => setSettings({ ...settings, share }), [settings, setSettings]),
+		setShare: useCallback((share) => change({ share }), [change]),
 		setMember: useCallback(
-			(remoteId, included) => setSettings(withPoolMember(settings, remoteId, included)),
-			[settings, setSettings]
+			(remoteId, included) => change({ member: { remoteId, included } }),
+			[change]
 		),
 	};
 }

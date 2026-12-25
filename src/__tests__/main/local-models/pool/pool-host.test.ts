@@ -16,8 +16,8 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../../main/power-source', () => ({ isOnBattery: () => state.battery }));
-vi.mock('../../../../main/stores/getters', () => ({
-	getSettingsStore: () => ({ get: () => ({ share: state.share, members: [] }) }),
+vi.mock('../../../../main/local-models/pool/pool-settings', () => ({
+	readPoolSettings: async () => ({ share: state.share, members: [] }),
 }));
 vi.mock('../../../../main/utils/logger', () => ({
 	logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },

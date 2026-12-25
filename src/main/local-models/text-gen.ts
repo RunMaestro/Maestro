@@ -45,6 +45,7 @@ import { modelsSettingsLocation } from '../../shared/local-models/settings-locat
 import { extractJsonObject } from '../../shared/jsonUtils';
 import { createKeyedWriteQueue } from '../../shared/keyedWriteQueue';
 import { beginSleepAwareSpan, sleepAwareElapsedMs } from '../utils/sleep-tracker';
+import { throwIfHeldOnBattery } from './battery-hold';
 import { chatWithLocalModelEndpoint } from './endpoint-service';
 import { runOnPool } from './pool/pool-router';
 import { POOL_ENDPOINT_ID } from '../../shared/local-models/pool';
@@ -104,6 +105,8 @@ export interface GenerateTextRequest {
 	 * model server and other servers run at the context they were started with.
 	 */
 	contextTokens?: number;
+	/** Nobody is waiting: on the Maestro Pool it waits for power rather than run here on battery. */
+	background?: boolean;
 }
 
 export interface GenerateTextResult {
@@ -181,10 +184,13 @@ export async function generateText(request: GenerateTextRequest): Promise<Genera
 		}
 	} else if (source.endpointId === POOL_ENDPOINT_ID) {
 		// Here or on another of the user's machines, always on this exact model.
-		const { source: _pool, ...work } = request;
-		reply = await runOnPool({ ...work, temperature, model: source.model }, () =>
-			generateText({ ...work, source: { type: 'local', modelId: source.model } })
-		);
+		const { source: _pool, background, ...work } = request;
+		const here = { type: 'local', modelId: source.model } as const;
+		reply = await runOnPool({ ...work, temperature, model: source.model }, async () => {
+			// A member offered to take it and then did not. Work nobody waits for still holds.
+			if (background) throwIfHeldOnBattery(here, CONSUMER_ID);
+			return generateText({ ...work, source: here });
+		});
 	} else {
 		reply = chatReply(
 			await chatWithLocalModelEndpoint(source.endpointId, { ...chatRequest, model: source.model })

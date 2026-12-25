@@ -98,7 +98,7 @@ import type {
 	HuggingFaceModelPreview,
 	UserLocalModelRemoved,
 } from '../local-models/user-models';
-import type { PoolReport } from '../../shared/local-models/pool';
+import type { PoolReport, PoolSettings, PoolSettingsChange } from '../../shared/local-models/pool';
 
 /** Subscribe to one broadcast channel; returns the unsubscribe. */
 function subscribe<T>(channel: string, handler: (payload: T) => void): () => void {
@@ -551,8 +551,13 @@ export function createLocalModelsApi() {
 
 		server: createModelServerApi(),
 
-		/** The Maestro Pool. Asks every member what it offers; the settings hold the choices. */
+		/** The Maestro Pool. `report` asks every member; the settings belong to this computer alone. */
 		pool: {
+			settings: (): Promise<PoolSettings> => ipcRenderer.invoke('localModels:pool:settings'),
+			set: (change: PoolSettingsChange): Promise<PoolSettings> =>
+				ipcRenderer.invoke('localModels:pool:set', change),
+			onChanged: (handler: (settings: PoolSettings) => void): (() => void) =>
+				subscribe('localModels:pool:changed', handler),
 			report: (): Promise<PoolReport> => ipcRenderer.invoke('localModels:pool:report'),
 		},
 

@@ -8,21 +8,21 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
 	battery: false,
-	settings: new Map<string, unknown>(),
+	members: [] as string[],
 	installed: new Set<string>(),
 	clients: new Map<string, unknown>(),
 }));
 
 vi.mock('../../../../main/power-source', () => ({ isOnBattery: () => state.battery }));
 vi.mock('../../../../main/stores/getters', () => ({
-	getSettingsStore: () => ({
-		get: (key: string, fallback?: unknown) =>
-			state.settings.has(key) ? state.settings.get(key) : fallback,
-	}),
+	getSettingsStore: () => ({ get: (_key: string, fallback?: unknown) => fallback }),
 	getSshRemoteById: (id: string) => ({ id, name: id.toUpperCase() }),
 }));
 vi.mock('../../../../main/utils/logger', () => ({
 	logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+}));
+vi.mock('../../../../main/local-models/pool/pool-settings', () => ({
+	readPoolSettings: async () => ({ share: false, members: state.members }),
 }));
 vi.mock('../../../../main/local-models/model-store', () => ({
 	isInstalled: async (id: string) => state.installed.has(id),
@@ -76,14 +76,14 @@ function member(
 }
 
 function pool(...members: string[]): void {
-	state.settings.set('localModelsPool', { share: false, members });
+	state.members = members;
 }
 
 const runLocal = vi.fn(async () => ({ text: 'from here' }));
 
 beforeEach(() => {
 	state.battery = false;
-	state.settings.clear();
+	state.members = [];
 	state.installed.clear();
 	state.clients.clear();
 	runLocal.mockClear();

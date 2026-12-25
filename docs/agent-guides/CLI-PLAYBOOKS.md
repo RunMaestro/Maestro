@@ -540,7 +540,7 @@ maestro-cli models pool remove <ssh-remote> [--json]
 ```
 
 - `status` asks every member through the desktop (`getPoolReport()`), which can dial them first, so it can take minutes with several members asleep.
-- `set`, `add` and `remove` write the settings file through `parsePoolSettings()` and `withPoolMember()`, which the card also uses, so they work with Maestro closed. `remove` also takes the id of an SSH remote that was deleted.
+- `set --share`, `add` and `remove` go through the desktop (`local_models_pool_set`, `changePoolSettings()`, which the card also calls), because the choice belongs to this machine and not to the settings file. `set --hold-on-battery` writes the settings file, so it works with Maestro closed. `remove` also takes the id of an SSH remote that was deleted.
 
 ### `models tiers list|options|suggest|set|reset`
 
