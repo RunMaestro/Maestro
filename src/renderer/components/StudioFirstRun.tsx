@@ -1,20 +1,37 @@
 import { useState } from 'react';
 import { FolderOpen } from 'lucide-react';
 import type { Theme } from '../types';
+import { getPermissionModeLabel, hasStandardApprovalChannel } from '../../shared/agentMetadata';
 import { pickDirectory } from '../services/pathPicker';
 import { createQuickConversation } from '../services/studioProviderSwitch';
+import { useAgentStore } from '../stores/agentStore';
+import { useStudioThreadsStore } from '../stores/studioThreadsStore';
+import { resolveDefaultConversationProvider } from '../utils/studioThreads';
+import type { PermissionMode } from './InputArea/components/ComposerOptionsSheet';
+import { ACCESS_EXPLANATIONS } from './InputArea/components/StudioAccessMenu';
 import { Spinner } from './ui/Spinner';
 
 /** Nothing exists yet: one step to a working thread, and the way to a full agent. */
 export function StudioFirstRun({ theme, onNewAgent }: { theme: Theme; onNewAgent: () => void }) {
 	const [starting, setStarting] = useState(false);
+	const [access, setAccess] = useState<PermissionMode>('full');
+	const availableAgents = useAgentStore((s) => s.availableAgents);
+	const agentsDetected = useAgentStore((s) => s.agentsDetected);
+	const defaultCli = useStudioThreadsStore((s) => s.defaultCli);
+	const provider = resolveDefaultConversationProvider(defaultCli, availableAgents, agentsDetected);
+	const canAsk =
+		provider !== null &&
+		availableAgents.find((agent) => agent.id === provider)?.capabilities
+			?.supportsStandardPermissionMode === true &&
+		hasStandardApprovalChannel({ toolType: provider });
+	const modes: PermissionMode[] = canAsk ? ['full', 'standard', 'readonly'] : ['full', 'readonly'];
 
 	const openFolder = async () => {
 		const folder = await pickDirectory({ title: 'Open Project Folder' });
 		if (!folder) return;
 		setStarting(true);
 		try {
-			await createQuickConversation({ workingDir: folder });
+			await createQuickConversation({ workingDir: folder, permissionMode: access });
 		} finally {
 			setStarting(false);
 		}
@@ -24,9 +41,29 @@ export function StudioFirstRun({ theme, onNewAgent }: { theme: Theme; onNewAgent
 		<div data-studio-first-run>
 			<h1 style={{ color: theme.colors.textMain }}>What should we work on?</h1>
 			<p style={{ color: theme.colors.textDim }}>
-				Open a project folder to start a thread. Maestro runs the coding CLI you already use, with
-				its own login, settings and tools.
+				Open a project folder to start a thread: one conversation about that project. Maestro runs
+				the coding CLI you already use, with its own login, settings and tools.
 			</p>
+			<fieldset>
+				<legend style={{ color: theme.colors.textMain }}>What may it do?</legend>
+				{modes.map((mode) => (
+					<label key={mode} style={{ color: theme.colors.textMain }}>
+						<input
+							type="radio"
+							name="studio-first-access"
+							checked={access === mode}
+							onChange={() => setAccess(mode)}
+							style={{ accentColor: theme.colors.accent }}
+						/>
+						<span>
+							<span className="block">{getPermissionModeLabel(mode, provider ?? undefined)}</span>
+							<span className="block" style={{ color: theme.colors.textDim }}>
+								{ACCESS_EXPLANATIONS[mode]}
+							</span>
+						</span>
+					</label>
+				))}
+			</fieldset>
 			<div>
 				<button
 					type="button"
@@ -44,8 +81,8 @@ export function StudioFirstRun({ theme, onNewAgent }: { theme: Theme; onNewAgent
 				</button>
 			</div>
 			<p style={{ color: theme.colors.textDim }}>
-				A thread starts with full access, so the agent edits files and runs commands without asking.
-				Change that under the message box at any time.
+				An agent is a lasting setup you come back to, with its own name, settings and tabs. You can
+				change what a thread may do under its message box at any time.
 			</p>
 		</div>
 	);

@@ -5,6 +5,8 @@ import { getAgentDisplayName } from '../../../../shared/agentMetadata';
 import { getBasename } from '../../../../shared/formatters';
 import { pickDirectory } from '../../../services/pathPicker';
 import { changeConversationFolder } from '../../../services/studioProviderSwitch';
+import { useSessionStore } from '../../../stores/sessionStore';
+import { StudioWorktreeChoice } from './StudioWorktreeChoice';
 
 interface StudioEmptyStateProps {
 	theme: Theme;
@@ -36,7 +38,9 @@ export const StudioEmptyState = memo(function StudioEmptyState({
 	toolType,
 	cwd,
 }: StudioEmptyStateProps) {
-	const folder = getBasename(cwd);
+	// A thread in its own worktree still belongs to the project it was made from.
+	const worktreeOf = useSessionStore((s) => s.sessions.find((x) => x.id === sessionId)?.worktreeOf);
+	const folder = getBasename(worktreeOf ?? cwd);
 
 	const handleChangeFolder = useCallback(async () => {
 		if (!sessionId) return;
@@ -58,7 +62,7 @@ export const StudioEmptyState = memo(function StudioEmptyState({
 			{isConversation && canChangeFolder && sessionId ? (
 				<div
 					data-studio-empty-subtitle
-					className="flex items-center gap-3 max-w-full"
+					className="flex flex-wrap items-center gap-3 max-w-full"
 					style={{ color: theme.colors.textDim }}
 				>
 					<button
@@ -76,6 +80,7 @@ export const StudioEmptyState = memo(function StudioEmptyState({
 						<span className="truncate">{folder || cwd}</span>
 						<ChevronDown size={14} className="shrink-0" aria-hidden="true" />
 					</button>
+					<StudioWorktreeChoice key={sessionId} theme={theme} sessionId={sessionId} />
 				</div>
 			) : (
 				<p

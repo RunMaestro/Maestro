@@ -33,6 +33,11 @@ import { generateId } from '../utils/ids';
 import { logger } from '../utils/logger';
 import { isSessionRemote } from '../utils/sessionHelpers';
 import { getTerminalSessionId } from '../utils/terminalTabHelpers';
+import { permissionModeFields } from '../utils/tabHelpers/focusFields';
+import { ipcErrorMessage } from '../utils/ipcErrorMessage';
+import { markWorktreePathAsRecentlyCreated } from '../utils/worktreeDedup';
+import { runWorktreeSetupScript } from '../utils/worktreeSetupScript';
+import { sanitizeGitBranchName } from '../../shared/gitUtils';
 import {
 	buildProviderHandoffContext,
 	findReusableEmptyThread,
@@ -410,6 +415,8 @@ export interface CreateQuickConversationOptions {
 	registerNewSession?: (sessionId: string) => void;
 	/** Returns true when an existing session belongs to the calling window (for reuse). */
 	isOwnedHere?: (sessionId: string) => boolean;
+	/** What the agent may do on the new thread. Left out, the usual default. */
+	permissionMode?: 'full' | 'standard' | 'readonly';
 }
 
 /**
@@ -427,6 +434,7 @@ export async function createQuickConversation({
 	onFocusComposer,
 	registerNewSession,
 	isOwnedHere,
+	permissionMode,
 }: CreateQuickConversationOptions): Promise<Session | null> {
 	const trimmedDir = workingDir.trim();
 	if (!trimmedDir) return null;
@@ -539,6 +547,12 @@ export async function createQuickConversation({
 				}
 			: {}),
 	};
+	if (permissionMode) {
+		newSession.aiTabs = newSession.aiTabs.map((tab) => ({
+			...tab,
+			...permissionModeFields(permissionMode),
+		}));
+	}
 
 	useGroupChatStore.getState().setActiveGroupChatId(null);
 	sessionStore.setSessions((prev) => [...prev, newSession]);
@@ -681,7 +695,7 @@ export function archiveConversationBlocker(
 		return 'Only single-conversation threads can be archived';
 	}
 	if (sessions.some((s) => s.parentSessionId === session.id)) {
-		return "Remove this thread's worktrees before archiving it";
+		return 'It still has a worktree. Remove that first.';
 	}
 	return null;
 }
@@ -746,10 +760,21 @@ export async function archiveConversation(
 	const blocker = archiveConversationBlocker(session, store.sessions);
 	if (blocker || !session) {
 		if (!options?.silent && blocker) {
+			const worktree = store.sessions.find((s) => s.parentSessionId === sessionId);
 			notifyToast({
 				type: 'warning',
-				title: 'Cannot archive thread',
+				title: session ? `"${session.name}" was not archived` : 'Thread not archived',
 				message: blocker,
+				...(worktree
+					? {
+							actions: [
+								{
+									label: `Open ${worktree.name}`,
+									action: { kind: 'jump-session' as const, sessionId: worktree.id },
+								},
+							],
+						}
+					: {}),
 			});
 		}
 		return { archived: false, blockedReason: blocker ?? 'Thread not found' };
@@ -1001,7 +1026,9 @@ export async function deleteConversationRecord(sessionId: string): Promise<boole
  */
 export async function changeConversationFolder(
 	sessionId: string,
-	nextWorkingDir: string
+	nextWorkingDir: string,
+	/** Set when the new folder is a worktree made from the thread's old one. */
+	worktree?: { checkout: string; branch: string }
 ): Promise<boolean> {
 	const trimmed = nextWorkingDir.trim();
 	if (!trimmed) return false;
@@ -1033,11 +1060,16 @@ export async function changeConversationFolder(
 		const relocated = withWorkingDirectory(s, trimmed);
 		if (relocated === s) return s;
 		moved = true;
-		return { ...relocated, isGitRepo: false };
+		return {
+			...relocated,
+			isGitRepo: false,
+			worktreeOf: worktree?.checkout,
+			worktreeBranch: worktree?.branch,
+		};
 	});
 	if (!moved) return false;
 
-	if (!isSessionRemote(current)) {
+	if (!isSessionRemote(current) && !worktree) {
 		useStudioThreadsStore.getState().addProjectFolder(trimmed);
 	}
 	void flushSessionPersistenceNow(useSessionStore.getState().sessions).catch((error) => {
@@ -1079,4 +1111,50 @@ export async function changeConversationFolder(
 	}
 
 	return true;
+}
+
+/**
+ * Give an unstarted thread its own copy of the repository on a new branch, next
+ * to the checkout it came from. The thread stays listed under that project.
+ */
+export async function moveConversationToWorktree(
+	sessionId: string,
+	branchInput: string
+): Promise<boolean> {
+	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+	if (!session) return false;
+	const branch = sanitizeGitBranchName(branchInput);
+	const fail = (message: string) => {
+		notifyToast({ color: 'red', title: 'Worktree not created', message });
+		return false;
+	};
+	if (!branch) return fail(`"${branchInput}" cannot be a branch name.`);
+	const checkout = session.cwd;
+	const sshRemoteId = session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+	const requestedPath = `${checkout.replace(/[\\/][^\\/]+[\\/]?$/, '')}/worktrees/${branch}`;
+	// The worktree watcher must not adopt this folder as a new agent.
+	markWorktreePathAsRecentlyCreated(requestedPath, 60_000);
+	try {
+		const result = await window.maestro.git.worktreeSetup(
+			checkout,
+			requestedPath,
+			branch,
+			sshRemoteId
+		);
+		if (!result.success) return fail(result.error || 'Git could not create the worktree.');
+		const worktreePath = result.existingPath ?? requestedPath;
+		markWorktreePathAsRecentlyCreated(worktreePath, 60_000);
+		if (result.created) {
+			await runWorktreeSetupScript({
+				parentSession: session,
+				mainRepoPath: checkout,
+				worktreePath,
+				branchName: branch,
+				sshRemoteId,
+			});
+		}
+		return await changeConversationFolder(sessionId, worktreePath, { checkout, branch });
+	} catch (error) {
+		return fail(ipcErrorMessage(error));
+	}
 }

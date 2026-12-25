@@ -5,7 +5,7 @@ import type { PermissionMode } from './ComposerOptionsSheet';
 import { getPermissionModeLabel } from '../../../../shared/agentMetadata';
 import { AnchoredMenuPopover } from '../../ui/AnchoredMenuPopover';
 
-const EXPLANATIONS: Record<PermissionMode, string> = {
+export const ACCESS_EXPLANATIONS: Record<PermissionMode, string> = {
 	full: 'Edits files and runs commands without asking',
 	standard: 'Asks you before it edits files or runs commands',
 	readonly: 'Reads and plans, and changes nothing',
@@ -64,7 +64,7 @@ export function StudioAccessMenu({
 					<span>
 						<span className="block">{getPermissionModeLabel(mode, agentId)}</span>
 						<span className="block" style={{ color: theme.colors.textDim }}>
-							{EXPLANATIONS[mode]}
+							{ACCESS_EXPLANATIONS[mode]}
 						</span>
 					</span>
 				</button>

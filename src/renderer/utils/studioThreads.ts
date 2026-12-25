@@ -285,7 +285,7 @@ export function collectProjectFolders(
 		if (session.sessionSshRemoteConfig?.enabled || session.sshRemoteId || session.liftedTo) {
 			continue;
 		}
-		const root = session.projectRoot || session.cwd;
+		const root = session.worktreeOf || session.projectRoot || session.cwd;
 		if (!root) continue;
 		const entry = ensureEntry(root, false);
 		if (!entry) continue;
@@ -335,7 +335,7 @@ export function groupConversationsByProject(
 
 	for (const thread of conversations) {
 		if (isArchivedConversation(thread)) continue;
-		const rawPath = thread.projectRoot || thread.cwd || '';
+		const rawPath = thread.worktreeOf || thread.projectRoot || thread.cwd || '';
 		const baseKey = projectFolderKey(rawPath) || '__workspace__';
 		const hostedHostId = thread.liftedTo?.peer;
 		const sshRemoteId =
