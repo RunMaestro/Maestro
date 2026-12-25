@@ -6,7 +6,7 @@ import {
 	type Toast as ToastType,
 	type ToastColor,
 } from '../stores/notificationStore';
-import { useSettingsStore } from '../stores/settingsStore';
+import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
 import { hasNotificationLink, openNotificationLink } from '../services/notificationInbox';
 import { dispatchToastClickAction, runToastClick } from '../services/toastClickActions';
 import { formatDurationParts as formatDuration, formatTimestamp } from '../../shared/formatters';
@@ -452,6 +452,13 @@ export const ToastContainer = memo(function ToastContainer({
 	// drags the side bar on the toast's side; ignored by the fixed presets.
 	const leftSidebarWidth = useSettingsStore((s) => s.leftSidebarWidth);
 	const rightPanelWidth = useSettingsStore((s) => s.rightPanelWidth);
+	const studio = useSettingsStore(selectStudioEnabled);
+	// Studio draws its Right Bar narrower than the saved width in tight windows,
+	// so its toasts take the drawn width and stay off the conversation's controls.
+	const drawnPanelWidth =
+		studio && toasts.length > 0
+			? (document.querySelector('[data-panel="right"]')?.getBoundingClientRect().width ?? 0)
+			: 0;
 	// Phone: every width preset is wider than the screen (small starts at 320px
 	// plus the gutter, on a 390px viewport), so the stack spans the width
 	// instead and each toast fills it. A phone stack stays pinned to the bottom
@@ -465,10 +472,15 @@ export const ToastContainer = memo(function ToastContainer({
 	const stackAtLeft = isLeft && !phone;
 	const widthDimensions = phone
 		? null
-		: getToastWidthDimensions(
-				toastWidth,
-				toastSidePanel(toastPosition, { leftSidebarWidth, rightPanelWidth }).width
-			);
+		: drawnPanelWidth > 0 && !stackAtLeft
+			? {
+					minWidth: drawnPanelWidth - 2 * TOAST_VIEWPORT_GUTTER,
+					maxWidth: drawnPanelWidth - 2 * TOAST_VIEWPORT_GUTTER,
+				}
+			: getToastWidthDimensions(
+					toastWidth,
+					toastSidePanel(toastPosition, { leftSidebarWidth, rightPanelWidth }).width
+				);
 
 	// In a bottom corner, lift the stack above the composer when it would cover
 	// it (side bar closed or narrower than the toast). Width falls back to the
@@ -539,11 +551,13 @@ export const ToastContainer = memo(function ToastContainer({
 	// window edge rather than at the toast. The cap is a border-box height that
 	// includes that padding, so the toasts themselves never rise into the
 	// clearance band (bottom stack) or run past the bottom offset (top stack).
-	const maxHeight = studioMobileTopToast
+	const roomHeight = studioMobileTopToast
 		? '42dvh'
 		: stackAtTop
 			? `calc(100vh - ${topOffset - TOAST_STACK_GAP}px)`
 			: `calc(100vh - ${bottomOffset + topOffset - 2 * TOAST_STACK_GAP}px)`;
+	// A burst of toasts scrolls inside a short stack instead of filling the panel.
+	const maxHeight = studio && !phone ? `min(${roomHeight}, 20rem)` : roomHeight;
 
 	// A bottom stack puts the newest toast last, so once it overflows, scroll
 	// to the end to keep that toast in view. A top stack renders reversed, so
