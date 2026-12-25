@@ -21,7 +21,7 @@ import {
 	type WatchedAgentRow,
 } from './usePianolaSupervisor';
 
-export type WatchedAgentState = 'working' | 'idle' | 'problem' | 'paused';
+export type WatchedAgentState = 'working' | 'idle' | 'problem' | 'paused' | 'unwatched';
 
 export interface WatchedAgent {
 	agentId: string;
@@ -216,6 +216,8 @@ export function deriveWatchOverview(
 		.map((target): WatchList => {
 			const { health, problem } = listHealth(target, supervisor);
 			const selection = target.selection;
+			const worker = supervisor.health.find((entry) => entry.id === target.id);
+			const down = health === 'problem' && !!worker && worker.state !== 'running';
 			const tabs =
 				supervisor.checkpoints.find((entry) => entry.scopeId === target.id)?.coverage?.tabs ?? [];
 			const agents =
@@ -235,6 +237,7 @@ export function deriveWatchOverview(
 								const failed = own.find((tab) => tab.error && !tab.awaitingTurn);
 								let state: WatchedAgentState = 'idle';
 								if (health === 'paused') state = 'paused';
+								else if (down) state = 'unwatched';
 								else if (failed) state = 'problem';
 								else if (
 									session.state === 'busy' ||

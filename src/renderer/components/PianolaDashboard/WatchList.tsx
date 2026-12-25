@@ -16,6 +16,7 @@ const AGENT_STATE: Record<WatchedAgentState, { tone: Tone; label: string }> = {
 	idle: { tone: 'on', label: 'Idle' },
 	problem: { tone: 'bad', label: 'Problem' },
 	paused: { tone: 'off', label: 'Paused' },
+	unwatched: { tone: 'off', label: 'Not watched right now' },
 };
 
 function AgentRow({

@@ -127,7 +127,10 @@ describe('deriveWatchOverview', () => {
 		],
 		['it was just saved', { status: 'stale', ageMs: null, tabs: [] }, undefined, 'starting'],
 	] as const)('does not claim to be on when %s', (_why, coverage, health, status) => {
-		expect(overview(coverage, health).status).toBe(status);
+		const result = overview(coverage, health);
+		expect(result.status).toBe(status);
+		// Nor may an agent look fine while nobody is watching it.
+		if (health) expect(result.lists[0].agents[0].state).toBe('unwatched');
 	});
 
 	it('is paused, not off, when its only list is paused', () => {

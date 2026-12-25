@@ -276,7 +276,7 @@ textarea.pnl-field {
 
 .pnl-check:has(:disabled) {
 	cursor: default;
-	opacity: 0.6;
+	color: var(--pnl-soft);
 }
 
 .pnl-more > summary {

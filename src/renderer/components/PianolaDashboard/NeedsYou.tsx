@@ -253,6 +253,7 @@ function StoppedCard({
 	onOpen: (agentId: string, tabId?: string) => void;
 }) {
 	const textId = useId();
+	const where = isWebDesktop() ? ' in the desktop app' : '';
 	return (
 		<article className="pnl-card" aria-labelledby={textId}>
 			<div className="pnl-card-head">
@@ -264,8 +265,8 @@ function StoppedCard({
 				{!chat.signedOut
 					? chat.text
 					: chat.judges
-						? `${chat.provider} is signed out, so ${chat.agentName} cannot judge questions. They come to you until you sign in again.`
-						: `${chat.provider} is signed out, so this agent cannot work. Sign in again, then repeat your last message.`}
+						? `${chat.provider} is signed out, so ${chat.agentName} cannot judge questions. They come to you until you sign in again${where}.`
+						: `${chat.provider} is signed out, so this agent cannot work. Sign in again${where}, then repeat your last message.`}
 				{!chat.signedOut && chat.judges && ' Questions it would judge come to you.'}
 			</div>
 			<div className="pnl-card-foot">
