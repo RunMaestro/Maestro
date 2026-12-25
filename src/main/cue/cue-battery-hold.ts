@@ -286,7 +286,9 @@ export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
 				remove(row);
 				continue;
 			}
-			// At boot the agents arrive after the engine starts.
+			// At boot the agents arrive after the engine starts. One that turns out to
+			// have no cue.yaml is cleared then (`onConfigMissing` in the engine), so what
+			// stays is a project folder that is away or a cue.yaml that does not parse.
 			if (!deps.isSessionLoaded(row.sessionId)) continue;
 			const sub = currentSubscription(row);
 			const event = parseHeldEvent(row);

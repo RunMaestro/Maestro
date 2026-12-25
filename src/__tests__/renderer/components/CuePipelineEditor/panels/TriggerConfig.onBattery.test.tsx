@@ -33,7 +33,7 @@ afterEach(() => __resetPendingEditsRegistryForTests());
 
 describe('TriggerConfig - On battery', () => {
 	it('is offered on an event that can wait', () => {
-		for (const event of ['time.heartbeat', 'presence.return'] as const) {
+		for (const event of ['time.heartbeat', 'presence.return', 'presence.leave'] as const) {
 			const { unmount } = renderTrigger(event);
 			expect(screen.getByLabelText('On battery')).toBeTruthy();
 			unmount();
