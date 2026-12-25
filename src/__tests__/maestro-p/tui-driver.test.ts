@@ -79,7 +79,6 @@ import {
 	type PermissionPromptAnswer,
 	type PermissionPromptView,
 	chunkPromptForPty,
-	DIALOG_ANSWER_TAP_QUIET_MS,
 	INJECT_ECHO_SETTLE_MS,
 	CLAUDE_PASTE_THRESHOLD_CHARS,
 	composerCommandWord,
@@ -102,12 +101,9 @@ import {
 	PROMPT_TAB_SPACES,
 	QUIT_GRACE_MS,
 	QUIT_TERM_GRACE_MS,
-	READY_MAX_TAPS,
-	READY_TAP_INTERVAL_MS,
+	READY_CHECK_MAX_WAIT_MS,
+	READY_CHECK_QUIET_MS,
 	READY_TIMEOUT_MS,
-	RESUME_READY_MAX_WAIT_MS,
-	RESUME_READY_QUIET_MS,
-	resumesConversation,
 	selectedRefusalOption,
 	SEND_ENTER_DELAY_MS,
 	SLASH_RETRY_QUIET_MS,
@@ -117,6 +113,7 @@ import {
 	TRUST_MAX_DOWNS,
 	TRUST_REPAINT_WAIT_MS,
 	TuiDriver,
+	UNKNOWN_DIALOG_WAIT_MS,
 } from '../../maestro-p/tui-driver';
 import {
 	BUILT_IN_HARNESS_RULES,
@@ -202,10 +199,29 @@ function inkRepaint(rowsUp: number, rows: string[]): string {
 }
 
 // The input editor box as claude draws it: full-width rules around the prompt.
-// A resumed run's `ready` waits for this box (steering-screen.ts reads a rule
-// only at 40+ cells, so a short rule is not an editor).
+// `ready` waits for this box, and every Enter needs it on screen
+// (steering-screen.ts reads a rule only at 40+ cells, so a short rule is not an
+// editor).
 const EDITOR_RULE = '─'.repeat(80);
 const EDITOR = `\r\n${EDITOR_RULE}\r\n❯ \r\n${EDITOR_RULE}\r\n`;
+
+/** Draw the input editor and let the `ready` check run (fake timers). */
+function feedEditor(): void {
+	feed(EDITOR);
+	vi.advanceTimersByTime(READY_CHECK_QUIET_MS);
+}
+
+// A dialog no rule knows, whose default is destructive: an Enter confirms it.
+const UNKNOWN_DIALOG = [
+	'  A dialog no rule knows',
+	'',
+	'  ❯ 1. Replace the conversation (recommended)',
+	'    2. Keep it',
+	'',
+	'  enter to confirm · esc to cancel',
+];
+const UNKNOWN_DIALOG_OVER_EDITOR = inkRepaint(3, UNKNOWN_DIALOG);
+const EDITOR_OVER_UNKNOWN_DIALOG = `\x1b[${UNKNOWN_DIALOG.length}A\r\x1b[J${inkFrame([EDITOR_RULE, '❯ ', EDITOR_RULE])}`;
 
 // claude 2.1.351's LSP plugin recommendation as it draws it, heading to options.
 const LSP_DIALOG_ROWS = [
@@ -320,41 +336,50 @@ describe('TuiDriver', () => {
 	});
 
 	describe("'ready' event (b, d)", () => {
-		it('fires exactly once when ❯ first appears, even on subsequent prompt redraws', async () => {
+		useFakeTimersLifecycle();
+
+		it('fires exactly once when the input editor paints, even on subsequent redraws', async () => {
 			const driver = await makeDriver();
 			const readyHandler = onEvent(driver, 'ready');
-			feed('starting up\n');
+			feed('starting up\r\n');
+			vi.advanceTimersByTime(READY_CHECK_MAX_WAIT_MS);
 			expect(readyHandler).not.toHaveBeenCalled();
-			feed('❯ \n');
+			feedEditor();
 			expect(readyHandler).toHaveBeenCalledTimes(1);
-			feed('❯ \n');
-			feed('redraw ❯ \n');
+			feedEditor();
 			expect(readyHandler).toHaveBeenCalledTimes(1);
 		});
 
 		it('matches the alternate `›` indicator', async () => {
 			const driver = await makeDriver();
 			const readyHandler = onEvent(driver, 'ready');
-			feed('› hello\n');
+			feed(EDITOR.replace('❯', '›'));
+			vi.advanceTimersByTime(READY_CHECK_QUIET_MS);
 			expect(readyHandler).toHaveBeenCalledTimes(1);
 		});
 
-		it('matches the indicator even when the line begins with a \\r cursor return (d)', async () => {
+		it('reads an editor split across chunks, even inside an escape sequence', async () => {
 			const driver = await makeDriver();
 			const readyHandler = onEvent(driver, 'ready');
-			// Real captures arrive with \r prepended by the PTY before the indicator -
-			// a ^-anchored regex would miss this. The unanchored regex catches it.
-			feed('\r❯ \n');
-			expect(readyHandler).toHaveBeenCalledTimes(1);
-		});
-
-		it('matches across chunk boundaries via the rolling buffer', async () => {
-			const driver = await makeDriver();
-			const readyHandler = onEvent(driver, 'ready');
-			feed('\r❯');
+			feed(`${EDITOR_RULE}\r\n\x1b[38;5;1`);
+			feed('53m❯\x1b[39m');
+			vi.advanceTimersByTime(READY_CHECK_MAX_WAIT_MS);
 			expect(readyHandler).not.toHaveBeenCalled();
-			feed(' \n');
+			feed(` \r\n${EDITOR_RULE}\r\n`);
+			vi.advanceTimersByTime(READY_CHECK_QUIET_MS);
 			expect(readyHandler).toHaveBeenCalledTimes(1);
+		});
+
+		it('never fires on a `❯` outside the editor box, on a fresh run too', async () => {
+			// A fresh run used to take any `❯ ` as the prompt, a dialog's selector
+			// included, and the submit Enter then confirmed that dialog.
+			const driver = await makeDriver();
+			const readyHandler = onEvent(driver, 'ready');
+			feed('❯ \r\n');
+			feed(inkFrame(UNKNOWN_DIALOG));
+			vi.advanceTimersByTime(READY_TIMEOUT_MS);
+			expect(readyHandler).not.toHaveBeenCalled();
+			expect(writes()).toEqual([]);
 		});
 	});
 
@@ -434,7 +459,7 @@ describe('TuiDriver', () => {
 			expect(trustHandler).toHaveBeenCalledTimes(1);
 			// The dialog's own `❯` did not count as the input prompt.
 			expect(readyHandler).not.toHaveBeenCalled();
-			feed('\r❯ Try "edit <filepath>"\n');
+			feedEditor();
 			expect(readyHandler).toHaveBeenCalledTimes(1);
 		});
 	});
@@ -459,12 +484,11 @@ describe('TuiDriver', () => {
 		it("does NOT prematurely fire ready on the dialog's own ❯ selector glyph", async () => {
 			const driver = await makeDriver();
 			const readyHandler = onEvent(driver, 'ready');
-			// The dialog renders `❯ 1. No, exit`, whose `❯ ` would satisfy
-			// READY_REGEX; the handler clears the rolling buffer so it can't.
 			feed('Bypass Permissions mode\n❯ 1. No, exit\n2. Yes, I accept\n');
+			vi.advanceTimersByTime(READY_CHECK_MAX_WAIT_MS);
 			expect(readyHandler).not.toHaveBeenCalled();
 			// Real editor prompt re-paints after acceptance -> ready fires now.
-			feed('\r❯ Try "edit <filepath>"\n');
+			feedEditor();
 			expect(readyHandler).toHaveBeenCalledTimes(1);
 		});
 
@@ -484,6 +508,37 @@ describe('TuiDriver', () => {
 			feed('Checking file permissions...\n');
 			feed('Accepted the changes.\n');
 			expect(bypassHandler).not.toHaveBeenCalled();
+		});
+
+		it('leaves another dialog alone when it only shares the "Yes, I accept" option', async () => {
+			// Down then Enter would confirm whatever that dialog lists second.
+			const driver = await makeDriver();
+			const bypassHandler = onEvent(driver, 'bypass-accepted');
+			feed(
+				inkFrame([
+					'New terms for this account',
+					'',
+					'❯ 1. Yes, I accept',
+					'  2. Delete my data',
+					'',
+					'Enter to confirm · Esc to cancel',
+				])
+			);
+			vi.advanceTimersByTime(READY_TIMEOUT_MS);
+			expect(bypassHandler).not.toHaveBeenCalled();
+			expect(writes()).toEqual([]);
+		});
+
+		it('ignores the gate quoted in a reply once the editor has been seen', async () => {
+			const driver = await makeDriver();
+			const bypassHandler = onEvent(driver, 'bypass-accepted');
+			feedEditor();
+			feed(
+				inkFrame(['Bypass Permissions mode', '', '❯ 1. No, exit', '  2. Yes, I accept', '', ''])
+			);
+			vi.advanceTimersByTime(READY_TIMEOUT_MS);
+			expect(bypassHandler).not.toHaveBeenCalled();
+			expect(writes()).toEqual([]);
 		});
 	});
 
@@ -547,14 +602,12 @@ describe('TuiDriver', () => {
 			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r']);
 		});
 
-		it('never presses Enter while the selector stays on "No", blind taps included', async () => {
+		it('never presses Enter while the selector stays on "No"', async () => {
 			await makeDriver();
 			feed(PROMPT_ON_NO);
 			// No repaint ever arrives: Downs retry up to the cap, and nothing confirms.
 			vi.advanceTimersByTime(
-				ADD_DIR_SETTLE_MS +
-					TRUST_REPAINT_WAIT_MS * (TRUST_MAX_DOWNS + 1) +
-					READY_TAP_INTERVAL_MS * READY_MAX_TAPS
+				ADD_DIR_SETTLE_MS + TRUST_REPAINT_WAIT_MS * (TRUST_MAX_DOWNS + 1) + READY_TIMEOUT_MS
 			);
 			expect(writes()).not.toContain('\r');
 			expect(writes().filter((key) => key === '\x1b[B')).toHaveLength(TRUST_MAX_DOWNS);
@@ -570,7 +623,7 @@ describe('TuiDriver', () => {
 			expect(readyHandler).not.toHaveBeenCalled();
 
 			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
-			feed('\r❯ Try "edit <filepath>"\n');
+			feedEditor();
 			expect(readyHandler).toHaveBeenCalledTimes(1);
 		});
 
@@ -753,20 +806,19 @@ describe('TuiDriver', () => {
 	describe("'startup-dialog-blocked' event (an unknown dialog that defaults to quitting)", () => {
 		useFakeTimersLifecycle();
 
-		it('stops at the blind tap instead of pressing Enter on it', async () => {
-			// ANSI-stripped paints often lose the space after `❯`, so READY never
-			// matches and the blind tap is the first to meet the dialog.
+		it('leaves a dialog whose selector lost its space to ready-timeout, unanswered', async () => {
+			// ANSI-stripped paints often lose the space after `❯`, so READY_REGEX never
+			// matches and no ready check reads the dialog.
 			const driver = await makeDriver();
-			const blocked = onEvent(driver, 'startup-dialog-blocked');
+			const readyHandler = onEvent(driver, 'ready');
 			const readyTimeout = onEvent(driver, 'ready-timeout');
 
 			feed('A gate claude added in a future release\r\n\r\n❯No, exit\r\n  Yes, go on\r\n');
 			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS * 2);
 
-			expect(blocked).toHaveBeenCalledTimes(1);
-			expect(blocked).toHaveBeenCalledWith('No, exit');
-			expect(readyTimeout).not.toHaveBeenCalled();
-			expect(writes()).not.toContain('\r');
+			expect(readyTimeout).toHaveBeenCalledTimes(1);
+			expect(readyHandler).not.toHaveBeenCalled();
+			expect(writes()).toEqual([]);
 		});
 
 		it("does not read the dialog's own `❯ ` as the input prompt", async () => {
@@ -777,28 +829,26 @@ describe('TuiDriver', () => {
 			feed(
 				'A gate claude added in a future release\r\n\r\n❯ No, exit\r\n  Yes, go on\r\n\r\nEnter to confirm · Esc to cancel\r\n'
 			);
+			vi.advanceTimersByTime(READY_CHECK_QUIET_MS);
 
 			expect(blocked).toHaveBeenCalledWith('No, exit');
 			expect(readyHandler).not.toHaveBeenCalled();
 		});
 
-		it('fires ready on an old "❯ No, ..." line when no dialog footer is drawn', async () => {
+		it('reads an old "❯ No, ..." line as neither a dialog nor the input prompt', async () => {
 			// A resumed conversation can show a past message starting with "No".
 			const driver = await makeDriver();
 			const blocked = onEvent(driver, 'startup-dialog-blocked');
 			const readyHandler = onEvent(driver, 'ready');
 
 			feed('❯ No, use the other branch\r\n');
+			vi.advanceTimersByTime(READY_CHECK_MAX_WAIT_MS);
+			expect(blocked).not.toHaveBeenCalled();
+			expect(readyHandler).not.toHaveBeenCalled();
 
+			feedEditor();
 			expect(blocked).not.toHaveBeenCalled();
 			expect(readyHandler).toHaveBeenCalledTimes(1);
-		});
-
-		it('still taps an unknown dialog whose default moves forward', async () => {
-			await makeDriver();
-			feed('A gate claude added in a future release\r\n\r\n❯Continue\r\n  Exit\r\n');
-			vi.advanceTimersByTime(READY_TAP_INTERVAL_MS);
-			expect(writes()).toEqual(['\r']);
 		});
 	});
 
@@ -840,7 +890,7 @@ describe('TuiDriver', () => {
 
 			// The dialogs' own `❯` never read as the input prompt.
 			expect(readyHandler).not.toHaveBeenCalled();
-			feed('\r\n❯ Try "edit <filepath>"\r\n');
+			feedEditor();
 			expect(readyHandler).toHaveBeenCalledTimes(1);
 		});
 
@@ -939,11 +989,11 @@ describe('TuiDriver', () => {
 			expect(screen).toContain("This session hasn't worked here before.");
 		});
 
-		it('holds the blind taps while the path is still painting', async () => {
+		it('answers nothing while the path is still painting', async () => {
 			await makeAddDirDriver(['--add-dir', '/work/a']);
 			feed('Adding a new directory:\r\n\r\n/work/a');
-			vi.advanceTimersByTime(READY_TAP_INTERVAL_MS * READY_MAX_TAPS);
-			// A blind Enter here would confirm the "No, exit" default.
+			vi.advanceTimersByTime(READY_TIMEOUT_MS / 2);
+			// An Enter here would confirm the "No, exit" default.
 			expect(writes()).toEqual([]);
 
 			feed("\r\n\r\nThis session hasn't worked here before.\r\n❯ No, exit\r\n  Yes, add it\r\n");
@@ -1012,7 +1062,7 @@ describe('TuiDriver', () => {
 			const blocked = onEvent(driver, 'startup-dialog-blocked');
 
 			feed(dialog('someone@example.com'));
-			// No blind Enter while the dialog waits: it would confirm "Exit Claude Code".
+			// No Enter while the dialog waits: it would confirm "Exit Claude Code".
 			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS - 1);
 			expect(writes()).toEqual([]);
 			vi.advanceTimersByTime(1);
@@ -1038,7 +1088,7 @@ describe('TuiDriver', () => {
 			// The dialog's own `❯` never read as the input prompt.
 			expect(readyHandler).not.toHaveBeenCalled();
 			feed(EDITOR);
-			vi.advanceTimersByTime(RESUME_READY_QUIET_MS);
+			vi.advanceTimersByTime(READY_CHECK_QUIET_MS);
 			expect(readyHandler).toHaveBeenCalledTimes(1);
 		});
 
@@ -1080,10 +1130,10 @@ describe('TuiDriver', () => {
 			expect(accepted).toHaveBeenCalledTimes(1);
 		});
 
-		it('holds the blind taps while the options are still painting', async () => {
+		it('answers nothing while the options are still painting', async () => {
 			await makeResumeDriver();
 			feed('This session belongs to another account\r\n\r\nStarted as    another account\r\n');
-			vi.advanceTimersByTime(READY_TAP_INTERVAL_MS * READY_MAX_TAPS);
+			vi.advanceTimersByTime(READY_TIMEOUT_MS / 2);
 			expect(writes()).toEqual([]);
 
 			feed(
@@ -1145,15 +1195,6 @@ describe('TuiDriver', () => {
 			return driver;
 		}
 
-		it('reads --resume, --resume=<id>, -r, --continue and -c as a resumed run', () => {
-			expect(resumesConversation(['--resume', 'abc'])).toBe(true);
-			expect(resumesConversation(['--resume=abc'])).toBe(true);
-			expect(resumesConversation(['-r', 'abc'])).toBe(true);
-			expect(resumesConversation(['--continue'])).toBe(true);
-			expect(resumesConversation(['-c'])).toBe(true);
-			expect(resumesConversation(['--add-dir', '/work/a', '--model', 'opus'])).toBe(false);
-		});
-
 		it('answers the account-switch dialog painted under a past "❯ old prompt" message', async () => {
 			const driver = await makeResumeDriver();
 			const accepted = onEvent(driver, 'account-switch-accepted');
@@ -1161,7 +1202,7 @@ describe('TuiDriver', () => {
 			const blocked = onEvent(driver, 'startup-dialog-blocked');
 
 			feed(CONVERSATION);
-			vi.advanceTimersByTime(RESUME_READY_MAX_WAIT_MS);
+			vi.advanceTimersByTime(READY_CHECK_MAX_WAIT_MS);
 			// The old message's `❯ ` is not the input prompt.
 			expect(readyHandler).not.toHaveBeenCalled();
 
@@ -1194,7 +1235,7 @@ describe('TuiDriver', () => {
 			expect(readyHandler).not.toHaveBeenCalled();
 
 			feed(EDITOR);
-			vi.advanceTimersByTime(RESUME_READY_QUIET_MS);
+			vi.advanceTimersByTime(READY_CHECK_QUIET_MS);
 			expect(readyHandler).toHaveBeenCalledTimes(1);
 		});
 
@@ -1204,7 +1245,7 @@ describe('TuiDriver', () => {
 			const readyHandler = onEvent(driver, 'ready');
 
 			feed(CONVERSATION);
-			vi.advanceTimersByTime(RESUME_READY_MAX_WAIT_MS);
+			vi.advanceTimersByTime(READY_CHECK_MAX_WAIT_MS);
 			expect(readyHandler).not.toHaveBeenCalled();
 
 			const options = (onYes: boolean) => [
@@ -1233,7 +1274,7 @@ describe('TuiDriver', () => {
 			expect(readyHandler).not.toHaveBeenCalled();
 
 			feed(EDITOR);
-			vi.advanceTimersByTime(RESUME_READY_QUIET_MS);
+			vi.advanceTimersByTime(READY_CHECK_QUIET_MS);
 			expect(readyHandler).toHaveBeenCalledTimes(1);
 		});
 
@@ -1243,7 +1284,7 @@ describe('TuiDriver', () => {
 			const readyHandler = onEvent(driver, 'ready');
 
 			feed(CONVERSATION);
-			vi.advanceTimersByTime(RESUME_READY_MAX_WAIT_MS);
+			vi.advanceTimersByTime(READY_CHECK_MAX_WAIT_MS);
 			expect(readyHandler).not.toHaveBeenCalled();
 
 			const options = (onYes: boolean) => [
@@ -1268,7 +1309,7 @@ describe('TuiDriver', () => {
 			expect(readyHandler).not.toHaveBeenCalled();
 
 			feed(EDITOR);
-			vi.advanceTimersByTime(RESUME_READY_QUIET_MS);
+			vi.advanceTimersByTime(READY_CHECK_QUIET_MS);
 			expect(readyHandler).toHaveBeenCalledTimes(1);
 		});
 
@@ -1278,22 +1319,22 @@ describe('TuiDriver', () => {
 
 			feed(CONVERSATION);
 			feed(EDITOR);
-			vi.advanceTimersByTime(RESUME_READY_QUIET_MS - 1);
+			vi.advanceTimersByTime(READY_CHECK_QUIET_MS - 1);
 			expect(readyHandler).not.toHaveBeenCalled();
 			vi.advanceTimersByTime(1);
 			expect(readyHandler).toHaveBeenCalledTimes(1);
 			expect(writes()).toEqual([]);
 		});
 
-		it('checks at least every RESUME_READY_MAX_WAIT_MS while output never pauses', async () => {
+		it('checks at least every READY_CHECK_MAX_WAIT_MS while output never pauses', async () => {
 			const driver = await makeResumeDriver();
 			const readyHandler = onEvent(driver, 'ready');
 
 			feed(CONVERSATION);
 			feed(EDITOR);
 			// A row claude repaints in place, faster than the quiet window.
-			const step = RESUME_READY_QUIET_MS / 2;
-			for (let elapsed = 0; elapsed < RESUME_READY_MAX_WAIT_MS; elapsed += step) {
+			const step = READY_CHECK_QUIET_MS / 2;
+			for (let elapsed = 0; elapsed < READY_CHECK_MAX_WAIT_MS; elapsed += step) {
 				feed('\x1b[s\x1b[1;1H\x1b[2K⏺ Earlier reply from the assistant.\x1b[u');
 				vi.advanceTimersByTime(step);
 			}
@@ -1306,7 +1347,7 @@ describe('TuiDriver', () => {
 
 			feed(CONVERSATION);
 			feed('\r\n────────\r\n❯ \r\n────────\r\n');
-			vi.advanceTimersByTime(RESUME_READY_MAX_WAIT_MS * 2);
+			vi.advanceTimersByTime(READY_CHECK_MAX_WAIT_MS * 2);
 			expect(readyHandler).not.toHaveBeenCalled();
 		});
 	});
@@ -1394,7 +1435,7 @@ describe('TuiDriver', () => {
 			expect(legacy).toHaveBeenCalledTimes(1);
 		});
 
-		it('carries a resumed session to another account through both dialogs, with no blind Enter (A2b)', async () => {
+		it('carries a resumed session to another account through both dialogs, with no stray Enter (A2b)', async () => {
 			// claude 2.1.341, as the publisher cycle's cross-account resume met it: the
 			// account-switch dialog, then a copy confirmation whose selector starts on
 			// "Go Back", then the editor with the conversation title written into its
@@ -1467,11 +1508,9 @@ describe('TuiDriver', () => {
 			expect(answered).toHaveBeenLastCalledWith('account-switch-copy');
 			expect(readyHandler).not.toHaveBeenCalled();
 
-			// The tap interval fires before claude paints the editor (the capture had
-			// a blind Enter 79 ms after "Continue"): nothing may be written.
-			vi.advanceTimersByTime(
-				READY_TAP_INTERVAL_MS - 2 * (ADD_DIR_SETTLE_MS + TRUST_CONFIRM_QUIET_MS) + 50
-			);
+			// Time passes before claude paints the editor (the capture had a blind
+			// Enter 79 ms after "Continue"): nothing may be written.
+			vi.advanceTimersByTime(READY_TIMEOUT_MS / 2);
 			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r', '\x1b[A', '\r']);
 
 			const width = 120;
@@ -1491,9 +1530,9 @@ describe('TuiDriver', () => {
 					'',
 				])
 			);
-			vi.advanceTimersByTime(RESUME_READY_QUIET_MS);
+			vi.advanceTimersByTime(READY_CHECK_QUIET_MS);
 			expect(readyHandler).toHaveBeenCalledTimes(1);
-			vi.advanceTimersByTime(READY_TAP_INTERVAL_MS * READY_MAX_TAPS);
+			vi.advanceTimersByTime(READY_TIMEOUT_MS);
 			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r', '\x1b[A', '\r']);
 			expect(blocked).not.toHaveBeenCalled();
 		});
@@ -1501,8 +1540,8 @@ describe('TuiDriver', () => {
 		it('answers the account, copy and LSP plugin dialogs of a resume with the built-ins alone', async () => {
 			// Rows captured from claude 2.1.348 and 2.1.351 resuming a conversation
 			// another account started. The LSP plugin recommendation follows "Copied
-			// to ..." and parked every resumed turn until ready-timeout, since a
-			// resumed run never taps blind. It is drawn in the main area, with the
+			// to ..." and parked every resumed turn until ready-timeout, since
+			// nothing but a rule answers a dialog. It is drawn in the main area, with the
 			// file-changes pane to its right.
 			const driver = await makeRulesDriver(BUILT_IN_HARNESS_RULES, ['--resume', 'abc']);
 			const answered = vi.fn();
@@ -1572,9 +1611,45 @@ describe('TuiDriver', () => {
 			feed(
 				`\x1b[18A\r\x1b[J${inkFrame(['─'.repeat(width), '❯ ', '─'.repeat(width), '  ⏵⏵ bypass permissions on'])}`
 			);
-			vi.advanceTimersByTime(RESUME_READY_QUIET_MS);
+			vi.advanceTimersByTime(READY_CHECK_QUIET_MS);
 			expect(readyHandler).toHaveBeenCalledTimes(1);
 			expect(writes()).toHaveLength(4);
+		});
+
+		it('resumes a large idle conversation whole, never from its summary', async () => {
+			// Rows as claude 2.1.358 draws them. Its default option runs /compact on
+			// the user's conversation.
+			const driver = await makeRulesDriver(BUILT_IN_HARNESS_RULES, ['--resume', 'abc']);
+			const answered = onEvent(driver, 'dialog-answered');
+			const readyHandler = onEvent(driver, 'ready');
+			const dialog = (selected: number) => [
+				EDITOR_RULE,
+				'  This session is 2h 40m old and 340.9k tokens.',
+				'',
+				'  Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.',
+				'',
+				...[
+					'1. Resume from summary (instant, recommended)',
+					'2. Resume full session as-is',
+					"3. Don't ask again",
+				].map((option, i) => `  ${i === selected ? '❯' : ' '} ${option}`),
+				'',
+				'  enter to confirm · esc to cancel',
+			];
+
+			feed(inkFrame(dialog(0)));
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b[B']);
+			feed(inkRepaint(10, dialog(1)));
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\x1b[B', '\r']);
+			expect(answered).toHaveBeenCalledWith('resume-full-session');
+			expect(readyHandler).not.toHaveBeenCalled();
+
+			feed(`\x1b[10A\r\x1b[J${EDITOR}`);
+			vi.advanceTimersByTime(READY_CHECK_QUIET_MS);
+			expect(readyHandler).toHaveBeenCalledTimes(1);
+			expect(writes()).toEqual(['\x1b[B', '\r']);
 		});
 
 		it('emits dialog-answered with the built-in id when a built-in answers', async () => {
@@ -1599,37 +1674,33 @@ describe('TuiDriver', () => {
 		});
 	});
 
-	describe('blind-tap fallback + ready-timeout (g)', () => {
+	describe('a startup that never reaches the input editor (g)', () => {
 		useFakeTimersLifecycle();
 
-		it('sends Enter every READY_TAP_INTERVAL_MS until ready fires or budget is exhausted', async () => {
+		it('presses nothing while the screen stays empty', async () => {
 			await makeDriver();
-			expect(mockPtyProcess.write).not.toHaveBeenCalled();
-			// First tap at +1500ms.
-			await vi.advanceTimersByTimeAsync(READY_TAP_INTERVAL_MS);
-			expect(mockPtyProcess.write).toHaveBeenCalledTimes(1);
-			expect(mockPtyProcess.write).toHaveBeenLastCalledWith('\r');
-			// Second tap at +3000ms.
-			await vi.advanceTimersByTimeAsync(READY_TAP_INTERVAL_MS);
-			expect(mockPtyProcess.write).toHaveBeenCalledTimes(2);
-			// Third (and final) tap at +4500ms.
-			await vi.advanceTimersByTimeAsync(READY_TAP_INTERVAL_MS);
-			expect(mockPtyProcess.write).toHaveBeenCalledTimes(READY_MAX_TAPS);
-			// Budget exhausted - no further taps even though ready never matched.
-			await vi.advanceTimersByTimeAsync(READY_TAP_INTERVAL_MS * 5);
-			expect(mockPtyProcess.write).toHaveBeenCalledTimes(READY_MAX_TAPS);
+			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS * 2);
+			expect(writes()).toEqual([]);
 		});
 
-		it('stops tapping the instant READY_REGEX matches', async () => {
-			const driver = await makeDriver();
-			await vi.advanceTimersByTimeAsync(READY_TAP_INTERVAL_MS);
-			expect(mockPtyProcess.write).toHaveBeenCalledTimes(1);
-			// Real input prompt arrives between tap 1 and tap 2.
-			feed('\r❯ Try "edit <filepath>"\n');
-			// No more taps even though we advance far past the next interval.
-			await vi.advanceTimersByTimeAsync(READY_TAP_INTERVAL_MS * 5);
-			expect(mockPtyProcess.write).toHaveBeenCalledTimes(1);
-			expect(driver).toBeDefined();
+		it.each([
+			['a fresh run', []],
+			['a resumed run', ['--resume', 'abc']],
+		])('leaves an unknown dialog unanswered on %s, and ends as ready-timeout', async (_, args) => {
+			const driver = new TuiDriver({ binPath: 'claude', args, cwd: '/work', env: {} });
+			await driver.start();
+			const readyHandler = onEvent(driver, 'ready');
+			const timeoutHandler = onEvent(driver, 'ready-timeout');
+			feed(inkFrame(UNKNOWN_DIALOG));
+			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS);
+			expect(timeoutHandler).toHaveBeenCalledTimes(1);
+			expect(readyHandler).not.toHaveBeenCalled();
+			expect(driver.getFailureScreen()).toContain('A dialog no rule knows');
+
+			const quitting = driver.quit({ discardTypedInput: true });
+			triggerExit(0);
+			await quitting;
+			expect(writes()).toEqual([]);
 		});
 
 		it("emits 'ready-timeout' after READY_TIMEOUT_MS if ready never matches", async () => {
@@ -1660,7 +1731,7 @@ describe('TuiDriver', () => {
 		it("does NOT emit 'ready-timeout' if ready fires first", async () => {
 			const driver = await makeDriver();
 			const timeoutHandler = onEvent(driver, 'ready-timeout');
-			feed('\r❯ Try\n');
+			feed(EDITOR);
 			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS * 2);
 			expect(timeoutHandler).not.toHaveBeenCalled();
 		});
@@ -1673,42 +1744,7 @@ describe('TuiDriver', () => {
 			expect(timeoutHandler).not.toHaveBeenCalled();
 		});
 
-		it('stops the tap interval on exit so no Enters leak past PTY teardown', async () => {
-			await makeDriver();
-			await vi.advanceTimersByTimeAsync(READY_TAP_INTERVAL_MS);
-			expect(mockPtyProcess.write).toHaveBeenCalledTimes(1);
-			triggerExit(0);
-			await vi.advanceTimersByTimeAsync(READY_TAP_INTERVAL_MS * 5);
-			expect(mockPtyProcess.write).toHaveBeenCalledTimes(1);
-		});
-
-		it('never taps blind on a resumed run: an unknown dialog ends as ready-timeout', async () => {
-			const driver = new TuiDriver({
-				binPath: 'claude',
-				args: ['--resume', 'abc'],
-				cwd: '/work',
-				env: {},
-			});
-			await driver.start();
-			const timeoutHandler = onEvent(driver, 'ready-timeout');
-			// A dialog no rule knows whose default does not refuse: on a fresh run the
-			// fallback would confirm it; on a resume it stays for the pack re-check.
-			feed(
-				inkFrame([
-					'Something new from Claude',
-					'',
-					'❯ 1. Proceed',
-					'  2. Later',
-					'',
-					'Enter to confirm · Esc to cancel',
-				])
-			);
-			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS);
-			expect(mockPtyProcess.write).not.toHaveBeenCalled();
-			expect(timeoutHandler).toHaveBeenCalledTimes(1);
-		});
-
-		it('holds the tap for DIALOG_ANSWER_TAP_QUIET_MS after a dialog answer on a fresh run', async () => {
+		it('presses nothing after a rule dismissed its dialog and the editor stays away', async () => {
 			const notice = parseHarnessRule(
 				{
 					id: 'release-notice',
@@ -1727,26 +1763,15 @@ describe('TuiDriver', () => {
 				dialogRules: [...BUILT_IN_HARNESS_RULES, notice.rule],
 			});
 			await driver.start();
+			const timeoutHandler = onEvent(driver, 'ready-timeout');
 
-			await vi.advanceTimersByTimeAsync(READY_TAP_INTERVAL_MS - ADD_DIR_SETTLE_MS - 50);
 			feed(inkFrame(['A new release notice', '', '❯ Got it', '  Show me', '', 'Esc to exit']));
 			await vi.advanceTimersByTimeAsync(ADD_DIR_SETTLE_MS);
 			expect(writes()).toEqual(['\x1b']);
 			feed(inkRepaint(6, ['', '', '', '', '', '']));
-			// The first tick lands 50 ms after the answer: silent.
-			await vi.advanceTimersByTimeAsync(50);
+			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS);
 			expect(writes()).toEqual(['\x1b']);
-			// The next tick is past the quiet window, and ready still has not fired.
-			expect(READY_TAP_INTERVAL_MS + 50).toBeGreaterThanOrEqual(DIALOG_ANSWER_TAP_QUIET_MS);
-			await vi.advanceTimersByTimeAsync(READY_TAP_INTERVAL_MS);
-			expect(writes()).toEqual(['\x1b', '\r']);
-			expect(driver).toBeDefined();
-		});
-
-		it('keeps the tap window inside the ready-timeout (all taps fire before timeout)', async () => {
-			// Documents the timing contract: by the time 'ready-timeout' fires,
-			// the runner knows every blind tap got its chance.
-			expect(READY_MAX_TAPS * READY_TAP_INTERVAL_MS).toBeLessThan(READY_TIMEOUT_MS);
+			expect(timeoutHandler).toHaveBeenCalledTimes(1);
 		});
 	});
 
@@ -2151,7 +2176,7 @@ describe('TuiDriver', () => {
 
 		it('closes the emoji picker with one Escape, then waits before the first Enter', async () => {
 			const driver = await makeDriver();
-			feed('❯ \n');
+			feed(EDITOR);
 			mockPtyProcess.write.mockClear();
 			const sending = driver.send('Reply OK then :smile');
 			await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_QUIET_MS);
@@ -2169,7 +2194,7 @@ describe('TuiDriver', () => {
 			// Measured live (claude 2.1.353): Enter right after `\` is the editor's
 			// line-break key, so the run failed as prompt_truncated minus its `\`.
 			const driver = await makeDriver();
-			feed('❯ \n');
+			feed(EDITOR);
 			mockPtyProcess.write.mockClear();
 			const sending = driver.send('the path is C:\\temp\\');
 			await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_QUIET_MS);
@@ -2187,7 +2212,7 @@ describe('TuiDriver', () => {
 
 		it('never types a raw tab, which claude would read as the Tab key', async () => {
 			const driver = await makeDriver();
-			feed('❯ \n');
+			feed(EDITOR);
 			mockPtyProcess.write.mockClear();
 			const sending = driver.send('a\tb');
 			await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_QUIET_MS);
@@ -2200,11 +2225,7 @@ describe('TuiDriver', () => {
 
 		it('writes text first, then \\r at SEND_ENTER_DELAY_MS, then retry taps', async () => {
 			const driver = await makeDriver();
-			// Reach 'ready' first so the blind-tap ready loop is cleared; otherwise
-			// advancing fake time past READY_TAP_INTERVAL_MS below would inject
-			// unrelated taps and pollute the write count. Feeding the ❯ indicator
-			// emits ready without writing.
-			feed('❯ \n');
+			feed(EDITOR);
 			mockPtyProcess.write.mockClear();
 			const sending = driver.send('hello world');
 			// Nothing is typed until the screen has been quiet for the settle window.
@@ -2245,7 +2266,7 @@ describe('TuiDriver', () => {
 
 		it('types a long prompt in paced chunks, each well under the PTY input queue', async () => {
 			const driver = await makeDriver();
-			feed('❯ \n');
+			feed(EDITOR);
 			mockPtyProcess.write.mockClear();
 			// 1,300 bytes: one write would overfill a macOS PTY's 1,022-byte input
 			// queue, so any input flush while claude reads it loses a full queue.
@@ -2283,7 +2304,7 @@ describe('TuiDriver', () => {
 			// The steer gate opens on the first transcript entry, about a second in,
 			// while the taps run to ~3s; a stray one would submit half a steer.
 			const driver = await makeDriver();
-			feed('❯ \n');
+			feed(EDITOR);
 			mockPtyProcess.write.mockClear();
 			const sending = driver.send('hello world');
 			await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_QUIET_MS);
@@ -2300,7 +2321,7 @@ describe('TuiDriver', () => {
 
 		it('holds the next chunk until claude paints, however long that takes', async () => {
 			const driver = await makeDriver();
-			feed('❯ \n');
+			feed(EDITOR);
 			mockPtyProcess.write.mockClear();
 			const sending = driver.send('z'.repeat(PROMPT_CHUNK_MAX_BYTES * 2));
 			await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_QUIET_MS);
@@ -2319,7 +2340,7 @@ describe('TuiDriver', () => {
 		// we keep typing, which is no worse than the fixed interval it replaced.
 		it('types on anyway once the drain ceiling passes with no paint', async () => {
 			const driver = await makeDriver();
-			feed('❯ \n');
+			feed(EDITOR);
 			mockPtyProcess.write.mockClear();
 			const sending = driver.send('q'.repeat(PROMPT_CHUNK_MAX_BYTES * 2));
 			await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_QUIET_MS);
@@ -2344,7 +2365,7 @@ describe('TuiDriver', () => {
 		// once. Past the undrained limit only a paint releases the next chunk.
 		it('stops typing into a stalled claude once the undrained limit is reached', async () => {
 			const driver = await makeDriver();
-			feed('❯ \n');
+			feed(EDITOR);
 			mockPtyProcess.write.mockClear();
 			const sending = driver.send('s'.repeat(PROMPT_CHUNK_MAX_BYTES * 4));
 			await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_QUIET_MS);
@@ -2371,7 +2392,7 @@ describe('TuiDriver', () => {
 		// the whole cost, then typing carries on at the short ceiling.
 		it('pays the long stall wait once, then types on at the short ceiling', async () => {
 			const driver = await makeDriver();
-			feed('❯ \n');
+			feed(EDITOR);
 			mockPtyProcess.write.mockClear();
 			const chunkCount = PROMPT_MAX_UNDRAINED_CHUNKS + 3;
 			const sending = driver.send('n'.repeat(PROMPT_CHUNK_MAX_BYTES * chunkCount));
@@ -2394,7 +2415,7 @@ describe('TuiDriver', () => {
 		// release it rather than leave the caller waiting out the ceiling.
 		it('unwinds immediately when the PTY exits while waiting for a paint', async () => {
 			const driver = await makeDriver();
-			feed('❯ \n');
+			feed(EDITOR);
 			mockPtyProcess.write.mockClear();
 			const sending = driver.send('w'.repeat(PROMPT_CHUNK_MAX_BYTES * 2));
 			await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_QUIET_MS);
@@ -2407,7 +2428,7 @@ describe('TuiDriver', () => {
 
 		it('stops typing and never presses Enter if the PTY exits mid-prompt', async () => {
 			const driver = await makeDriver();
-			feed('❯ \n');
+			feed(EDITOR);
 			mockPtyProcess.write.mockClear();
 			const sending = driver.send('y'.repeat(PROMPT_CHUNK_MAX_BYTES * 3));
 			await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_QUIET_MS);
@@ -2420,7 +2441,7 @@ describe('TuiDriver', () => {
 
 		it('waits until the screen has been quiet for the settle window before typing', async () => {
 			const driver = await makeDriver();
-			feed('❯ \n');
+			feed(EDITOR);
 			mockPtyProcess.write.mockClear();
 			const sending = driver.send('hello');
 			await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_QUIET_MS - 100);
@@ -2436,7 +2457,7 @@ describe('TuiDriver', () => {
 
 		it('types anyway at PROMPT_SETTLE_MAX_MS when the screen never goes quiet', async () => {
 			const driver = await makeDriver();
-			feed('❯ \n');
+			feed(EDITOR);
 			mockPtyProcess.write.mockClear();
 			const sending = driver.send('hello');
 			let elapsed = 0;
@@ -2452,7 +2473,7 @@ describe('TuiDriver', () => {
 
 		it('never types if the PTY exits while waiting for the screen to settle', async () => {
 			const driver = await makeDriver();
-			feed('❯ \n');
+			feed(EDITOR);
 			mockPtyProcess.write.mockClear();
 			const sending = driver.send('hello');
 			triggerExit(1);
@@ -2511,7 +2532,7 @@ describe('TuiDriver', () => {
 			await driver.start();
 			const readyHandler = onEvent(driver, 'ready');
 			feed(EDITOR);
-			await vi.advanceTimersByTimeAsync(RESUME_READY_QUIET_MS);
+			await vi.advanceTimersByTimeAsync(READY_CHECK_QUIET_MS);
 			expect(readyHandler).toHaveBeenCalledTimes(1);
 			mockPtyProcess.write.mockClear();
 			return driver;
@@ -2584,10 +2605,141 @@ describe('TuiDriver', () => {
 		});
 	});
 
+	describe('a dialog no rule knows, after ready', () => {
+		useFakeTimersLifecycle();
+
+		const first = 'a'.repeat(PROMPT_CHUNK_MAX_BYTES);
+		const prompt = `${first}${'b'.repeat(PROMPT_CHUNK_MAX_BYTES)}`;
+
+		async function readyDriver() {
+			const driver = await makeDriver();
+			const readyHandler = onEvent(driver, 'ready');
+			feedEditor();
+			expect(readyHandler).toHaveBeenCalledTimes(1);
+			return { driver, blocked: onEvent(driver, 'startup-dialog-blocked') };
+		}
+
+		it('stops typing into it and ends the run by name', async () => {
+			const { driver, blocked } = await readyDriver();
+			const sending = driver.send(prompt);
+			await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_QUIET_MS);
+			expect(writes()).toEqual([first]);
+
+			feed(UNKNOWN_DIALOG_OVER_EDITOR);
+			await vi.advanceTimersByTimeAsync(UNKNOWN_DIALOG_WAIT_MS + PROMPT_CHUNK_DRAIN_TIMEOUT_MS * 2);
+			await sending;
+			expect(blocked).toHaveBeenCalledTimes(1);
+			expect(blocked).toHaveBeenCalledWith(null);
+
+			await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_MAX_MS);
+			expect(writes()).toEqual([first]);
+		});
+
+		it('types the prompt again when the dialog closes itself in time', async () => {
+			const { driver, blocked } = await readyDriver();
+			const sending = driver.send(prompt);
+			await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_QUIET_MS);
+			feed(UNKNOWN_DIALOG_OVER_EDITOR);
+			await vi.advanceTimersByTimeAsync(UNKNOWN_DIALOG_WAIT_MS / 2);
+			feed(EDITOR_OVER_UNKNOWN_DIALOG);
+			await vi.advanceTimersByTimeAsync(
+				PROMPT_SETTLE_QUIET_MS + PROMPT_CHUNK_DRAIN_TIMEOUT_MS + INJECT_ECHO_SETTLE_MS
+			);
+			expect(writes()).toEqual([first, '\u0015\u0015', first]);
+			feed('redraw');
+			await vi.advanceTimersByTimeAsync(PROMPT_CHUNK_INTERVAL_MS + SEND_ENTER_DELAY_MS);
+			await sending;
+			expect(writes().slice(2).join('')).toBe(`${prompt}\r`);
+			expect(blocked).not.toHaveBeenCalled();
+		});
+
+		it('holds every submit tap, then ends the run by name', async () => {
+			const { driver, blocked } = await readyDriver();
+			const sending = driver.send('hello');
+			await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_QUIET_MS);
+			await sending;
+			feed(UNKNOWN_DIALOG_OVER_EDITOR);
+			await vi.advanceTimersByTimeAsync(SEND_ENTER_DELAY_MS);
+			// An early tap only waits: the dialog may close itself.
+			expect(blocked).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(SUBMIT_ENTER_RETRIES * SUBMIT_ENTER_RETRY_INTERVAL_MS);
+			expect(blocked).toHaveBeenCalledWith(null);
+			expect(writes()).toEqual(['hello']);
+		});
+
+		it('refuses the resubmit Enter and ends the run by name', async () => {
+			const { driver, blocked } = await readyDriver();
+			feed(UNKNOWN_DIALOG_OVER_EDITOR);
+			driver.resubmit();
+			expect(blocked).toHaveBeenCalledWith(null);
+			expect(writes()).toEqual([]);
+		});
+
+		it('refuses the resubmit Enter on a screen it cannot read, without ending the run', async () => {
+			const { driver, blocked } = await readyDriver();
+			feed(inkRepaint(3, ['  Something half painted', '', '']));
+			driver.resubmit();
+			expect(blocked).not.toHaveBeenCalled();
+			expect(writes()).toEqual([]);
+		});
+
+		it('is terminated at the end of a turn, never sent /quit', async () => {
+			// The timeout path: a turn parked on a dialog that opened mid-turn. The
+			// Enter in `/quit\r` used to confirm it.
+			const { driver, blocked } = await readyDriver();
+			driver.noteTurnStarted();
+			feed(UNKNOWN_DIALOG_OVER_EDITOR);
+			await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_MAX_MS);
+			const quitting = driver.quit();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(mockPtyProcess.kill).toHaveBeenCalledWith('SIGTERM');
+			triggerExit(0);
+			await quitting;
+			expect(blocked).not.toHaveBeenCalled();
+			expect(writes()).toEqual([]);
+		});
+	});
+
+	describe('prompts the gate must not hold back', () => {
+		useFakeTimersLifecycle();
+
+		// Rows as claude 2.1.358 draws a prompt inside its editor box.
+		it.each([
+			[
+				'a prompt taller than the pane (fullscreen: scrolled top border)',
+				[
+					`─── ↑ 70 more ${'─'.repeat(66)}`,
+					...Array.from({ length: 24 }, (_, i) => `  line ${i}`),
+					EDITOR_RULE,
+				],
+			],
+			[
+				'a prompt that quotes a whole dialog',
+				[EDITOR_RULE, '❯ what is this?', ...UNKNOWN_DIALOG, EDITOR_RULE],
+			],
+		])('submits %s, and quits with /quit', async (_, rows) => {
+			const driver = await makeDriver();
+			feedEditor();
+			const sending = driver.send('hello');
+			await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_QUIET_MS);
+			await sending;
+			feed(inkRepaint(3, rows));
+			await vi.advanceTimersByTimeAsync(SEND_ENTER_DELAY_MS);
+			expect(writes()).toEqual(['hello', '\r']);
+
+			driver.noteTurnStarted();
+			const quitting = driver.quit();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(writes().at(-1)).toBe('/quit\r');
+			triggerExit(0);
+			await quitting;
+		});
+	});
+
 	describe('resubmit()', () => {
 		it('writes a bare \\r so a parked prompt gets re-submitted', async () => {
 			const driver = await makeDriver();
-			feed('❯ \n');
+			feed(EDITOR);
 			mockPtyProcess.write.mockClear();
 			driver.resubmit();
 			expect(mockPtyProcess.write).toHaveBeenCalledTimes(1);
@@ -2596,7 +2748,7 @@ describe('TuiDriver', () => {
 
 		it('never re-types the prompt body (avoids a double prompt)', async () => {
 			const driver = await makeDriver();
-			feed('❯ \n');
+			feed(EDITOR);
 			mockPtyProcess.write.mockClear();
 			driver.resubmit();
 			driver.resubmit();
@@ -2656,6 +2808,7 @@ describe('TuiDriver', () => {
 
 		it('writes /quit\\r and resolves on natural exit within 2s', async () => {
 			const driver = await makeDriver();
+			feedEditor();
 			const promise = driver.quit();
 			expect(mockPtyProcess.write).toHaveBeenCalledWith('/quit\r');
 			triggerExit(0);
@@ -2665,6 +2818,7 @@ describe('TuiDriver', () => {
 
 		it('falls through to SIGTERM after 2s if exit never fires', async () => {
 			const driver = await makeDriver();
+			feedEditor();
 			const promise = driver.quit();
 			expect(mockPtyProcess.write).toHaveBeenCalledWith('/quit\r');
 			await vi.advanceTimersByTimeAsync(QUIT_GRACE_MS);
@@ -2676,6 +2830,7 @@ describe('TuiDriver', () => {
 
 		it('waits for the exit SIGTERM causes, so claude finishes writing its transcript', async () => {
 			const driver = await makeDriver();
+			feedEditor();
 			let resolved = false;
 			const promise = driver.quit().then(() => {
 				resolved = true;
@@ -2693,7 +2848,7 @@ describe('TuiDriver', () => {
 
 		it('terminates instead of typing /quit onto a prompt that was never submitted', async () => {
 			const driver = await makeDriver();
-			feed('❯ \n');
+			feedEditor();
 			const sending = driver.send('summarize the session');
 			await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_QUIET_MS);
 			await sending;
@@ -2708,12 +2863,70 @@ describe('TuiDriver', () => {
 
 		it('still types /quit when nothing was typed, even if asked to discard', async () => {
 			const driver = await makeDriver();
+			feedEditor();
 			const promise = driver.quit({ discardTypedInput: true });
 			await vi.advanceTimersByTimeAsync(0);
 			expect(mockPtyProcess.write).toHaveBeenCalledWith('/quit\r');
 			triggerExit(0);
 			await promise;
 			expect(mockPtyProcess.kill).not.toHaveBeenCalled();
+		});
+
+		it('terminates at once, typing nothing, when claude never reached ready', async () => {
+			// No rule knows this dialog, and its default is destructive: the Enter in
+			// `/quit\r` would confirm it.
+			const driver = new TuiDriver({
+				binPath: 'claude',
+				args: ['--resume', 'abc'],
+				cwd: '/work',
+				env: {},
+			});
+			await driver.start();
+			feed(inkFrame(UNKNOWN_DIALOG));
+			const timedOut = onEvent(driver, 'ready-timeout');
+			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS);
+			expect(timedOut).toHaveBeenCalledTimes(1);
+
+			const promise = driver.quit({ discardTypedInput: true });
+			await vi.advanceTimersByTimeAsync(0);
+			expect(mockPtyProcess.kill).toHaveBeenCalledWith('SIGTERM');
+			triggerExit(0);
+			await promise;
+			expect(writes()).toEqual([]);
+		});
+
+		it('stops the dialog answers when stopped during the boot', async () => {
+			const driver = await makeDriver();
+			feed(
+				inkFrame([
+					'  This session is 2h 40m old and 340.9k tokens.',
+					'',
+					'    1. Resume from summary (instant, recommended)',
+					'  ❯ 2. Resume full session as-is',
+					"    3. Don't ask again",
+					'',
+					'  enter to confirm · esc to cancel',
+				])
+			);
+			await vi.advanceTimersByTimeAsync(ADD_DIR_SETTLE_MS);
+			const promise = driver.quit();
+			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS);
+			await promise;
+			expect(writes()).toEqual([]);
+			expect(mockPtyProcess.kill).toHaveBeenCalledWith('SIGTERM');
+		});
+
+		it('terminates at once when neither the editor nor a dialog can be read', async () => {
+			// The `/usage` panel replaces the editor and has no option list.
+			const driver = await makeDriver();
+			feedEditor();
+			feed(inkRepaint(3, ['  Current session', '  23% used', '  Esc to close']));
+			const promise = driver.quit();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(mockPtyProcess.kill).toHaveBeenCalledWith('SIGTERM');
+			triggerExit(0);
+			await promise;
+			expect(writes()).toEqual([]);
 		});
 
 		it('is a no-op when called before start()', async () => {
@@ -3071,7 +3284,9 @@ describe('TuiDriver', () => {
 			mockPtyProcess.write.mockImplementation((chunk: string) => {
 				if (chunk === '\r') return;
 				typed += chunk;
-				feed(`\u001b[2J\u001b[H${RULE}\r\n\u276f ${typed}\r\n${RULE}\r\n`);
+				// claude indents every continuation row of the composer by two cells.
+				const drawn = typed.replaceAll('\n', '\r\n  ');
+				feed(`\u001b[2J\u001b[H${RULE}\r\n\u276f ${drawn}\r\n${RULE}\r\n`);
 			});
 		}
 
@@ -3081,9 +3296,17 @@ describe('TuiDriver', () => {
 				args: [],
 				cwd: '/tmp',
 				env: { HOME: '/home/test' },
-				captureScreen: true,
 			});
 			await driver.start();
+			return driver;
+		}
+
+		/** quit() types `/quit` only once `ready` has fired. Real timers here. */
+		async function makeReadySteerableDriver(): Promise<TuiDriver> {
+			const driver = await makeSteerableDriver();
+			const readyHandler = onEvent(driver, 'ready');
+			feed(EDITOR_FRAME);
+			await vi.waitFor(() => expect(readyHandler).toHaveBeenCalled());
 			return driver;
 		}
 
@@ -3242,17 +3465,16 @@ describe('TuiDriver', () => {
 			expect(mockPtyProcess.write).not.toHaveBeenCalled();
 		});
 
-		it('refuses without captureScreen rather than typing blind', async () => {
-			const driver = new TuiDriver({ binPath: 'claude', args: [], cwd: '/tmp', env: {} });
-			await driver.start();
+		it('stops typing a long steer into a dialog that opened mid-type', async () => {
+			const driver = await makeSteerableDriver();
 			feed(EDITOR_FRAME);
 			mockPtyProcess.write.mockClear();
+			mockPtyProcess.write.mockImplementation(() => feed(DIALOG_FRAME));
 
-			const outcome = await driver.inject('go left');
+			const outcome = await driver.inject('d'.repeat(PROMPT_CHUNK_MAX_BYTES * 3));
 
-			expect(outcome.submitted).toBe(false);
-			expect(outcome.refusal).toBe('editor-unavailable');
-			expect(mockPtyProcess.write).not.toHaveBeenCalled();
+			expect(outcome).toMatchObject({ submitted: false, refusal: 'blocking-dialog' });
+			expect(writes()).toEqual(['d'.repeat(PROMPT_CHUNK_MAX_BYTES)]);
 		});
 
 		it('refuses after the PTY has exited', async () => {
@@ -3419,8 +3641,7 @@ describe('TuiDriver', () => {
 		it('quit() stops an in-flight steer before its Enter and clears it before typing /quit', async () => {
 			// Without this, `/quit\r` is appended to the half-typed steer and claude
 			// receives "<steer>/quit" as one message.
-			const driver = await makeSteerableDriver();
-			feed(EDITOR_FRAME);
+			const driver = await makeReadySteerableDriver();
 			mockPtyProcess.write.mockClear();
 			let typed = '';
 			mockPtyProcess.write.mockImplementation((chunk: string) => {
@@ -3447,8 +3668,7 @@ describe('TuiDriver', () => {
 		});
 
 		it('quit() terminates instead of typing /quit when an unsent steer will not clear', async () => {
-			const driver = await makeSteerableDriver();
-			feed(EDITOR_FRAME);
+			const driver = await makeReadySteerableDriver();
 			mockPtyProcess.write.mockClear();
 			// An editor that ignores Ctrl+U: the steer stays on screen.
 			let typed = '';

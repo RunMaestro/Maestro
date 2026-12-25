@@ -418,6 +418,13 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 		encoreFlag: 'maestroRun',
 	},
 	{
+		id: '_agent-modals',
+		filename: '_agent-modals.md',
+		description:
+			'Agent modals (maestro-cli modal): when to open one, block and HTML vocabulary, style guide',
+		category: 'includes',
+	},
+	{
 		id: '_desktop-instrumentation',
 		filename: '_desktop-instrumentation.md',
 		description:

@@ -1,0 +1,57 @@
+---
+title: Agent Modals
+description: Reports and forms your agents build and put on your screen, in one frame that always says an agent made them.
+icon: window-maximize
+---
+
+An agent can show you more than text. With `maestro-cli modal` it builds a window for the moment: a report with charts and tables, or a form with choices, sliders, and a live preview. You read it or answer it, and it is gone. Nothing is saved to disk.
+
+Ask for one in plain words: "show me that as a report", "give me a form for the options", "let me tune it with sliders".
+
+## You always know an agent made it
+
+Maestro draws the frame, and the agent cannot change it. Every agent modal has:
+
+- A thick accent border and a striped banner that reads **AGENT-MADE** and names the agent that built it.
+- **Set aside**, which hides the modal and keeps what you entered.
+- An `ESC` pill. `Escape` closes the modal. If you entered something, it asks before it throws your answers away.
+
+<Warning>
+An agent modal is not a Maestro screen. Do not enter passwords or keys in one.
+</Warning>
+
+## When it comes up
+
+A modal never covers another modal, and it never comes up while you type or dictate. If one has to wait, or you set it aside, a notice stays on screen until you open it. You can also open the oldest one waiting from:
+
+- Quick Actions (`Cmd+K` / `Ctrl+K`): **Open Waiting Agent Modal**
+- The hamburger menu: **Agent Modals**, with a count
+- A shortcut: **Open Waiting Agent Modal** is unassigned by default. Bind it in **Settings** -> **Shortcuts**.
+- `maestro-cli open agent-modals`
+
+`Cmd+Enter` / `Ctrl+Enter` sends a form. Your answer goes back to the tab that asked, as a message, unless the agent is waiting for it.
+
+## Two kinds of content
+
+|          | Blocks                                                        | HTML                                                              |
+| -------- | ------------------------------------------------------------- | ----------------------------------------------------------------- |
+| What     | A JSON list of stats, charts, tables, steps, tabs, and fields | A page the agent writes, for something that reacts as you use it  |
+| Drawn by | Maestro, in your theme                                        | A sandboxed frame with your theme's colors and a small script API |
+| Limits   | Fixed vocabulary                                              | No network, no storage, and no access to Maestro                  |
+
+## From the command line
+
+```bash
+maestro-cli modal open release-check --title "Release check" --body-file ./report.json
+maestro-cli modal open pick-db --title "Pick a database" --body-file ./form.json --wait --timeout 300
+maestro-cli modal open tuner --title "Tune it" --html-file ./tuner.html --data '{"base": 2}' --size lg
+maestro-cli modal update tuner --data '{"base": 5}'    # changes in place
+maestro-cli modal result pick-db --json                # kept for an hour
+maestro-cli modal inspect tuner --output ./tuner.png   # a picture, and what the page logged
+maestro-cli modal list
+maestro-cli modal close tuner
+```
+
+With `--wait` the command prints the answer and exits `0`. It exits `1` when the modal was dismissed or closed, and `5` when `--timeout` passed. Only you can answer a modal: there is no command for it.
+
+The full vocabulary and the style guide agents follow are in one prompt. Read it with `maestro-cli prompts get _agent-modals`, or change it in **Settings** -> **Maestro Prompts**.

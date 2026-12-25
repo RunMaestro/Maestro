@@ -19,6 +19,7 @@ import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import type { Theme } from '../../../types';
 import type { StatsTimeRange } from '../../../../shared/stats-types';
 import type { CueStatsAggregation } from '../../../../shared/cue-stats-types';
+import { cueAggregationStartNote } from '../../../../shared/cue/stats-since';
 import { ChartErrorBoundary } from '../ChartErrorBoundary';
 import { DashboardPanelState } from '../DashboardPanelState';
 import { EmptyState } from '../EmptyState';
@@ -31,7 +32,6 @@ import { DisabledNote } from './DisabledNote';
 import { GroupTable } from './GroupTable';
 import { HourOfDayChart } from './HourOfDayChart';
 import { ProviderTokensChart } from './ProviderTokensChart';
-import { RetentionNote } from './RetentionNote';
 import { SlowestRunsTable } from './SlowestRunsTable';
 import { SummaryCardsRow } from './SummaryCardsRow';
 import { TimeSeriesChart } from './TimeSeriesChart';
@@ -122,27 +122,26 @@ export const CueStats = memo(function CueStats({
 
 	// Published above the loading / error / empty returns below: a hook cannot
 	// sit behind an early return, and a tab that just went empty is exactly the
-	// one that must clear its stale footer line.
-	usePublishFooterSummary(
-		'cue',
-		aggregation
+	// one that must clear its stale footer line. A range that starts before Cue
+	// statistics do says that instead: the totals would read as the whole range.
+	const startNote = aggregation ? cueAggregationStartNote(aggregation) : null;
+	const summary =
+		startNote ??
+		(aggregation
 			? buildCueSummary({
 					runs: aggregation.totals.occurrences,
 					failures: aggregation.totals.failureCount,
 					pipelines: aggregation.byPipeline.length,
 				})
-			: null
-	);
+			: null);
+	usePublishFooterSummary('cue', summary, startNote ? 'warning' : 'default');
 
 	if (loading) return <CueStatsSkeleton theme={theme} />;
 	if (data?.disabled) return <DisabledNote theme={theme} />;
 
-	const retention = <RetentionNote timeRange={timeRange} theme={theme} />;
-
 	if (!aggregation) {
 		return (
 			<div className="space-y-6" data-testid="cue-stats">
-				{retention}
 				<DashboardPanelState
 					theme={theme}
 					error={error}
@@ -173,7 +172,6 @@ export const CueStats = memo(function CueStats({
 	if (aggregation.totals.occurrences === 0) {
 		return (
 			<div className="space-y-6" data-testid="cue-stats">
-				{retention}
 				{triggerFilter}
 				<EmptyState
 					theme={theme}
@@ -196,7 +194,6 @@ export const CueStats = memo(function CueStats({
 
 	return (
 		<div className="space-y-6" data-testid="cue-stats">
-			{retention}
 			{/* A failed refresh keeps the last result on screen, labelled stale. */}
 			<DashboardPanelState
 				theme={theme}

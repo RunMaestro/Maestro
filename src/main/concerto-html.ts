@@ -274,18 +274,15 @@ const CONCERTO_DESIGNER_BOOTSTRAP = `<script>
 })();
 </script>`;
 
+/** Put `snippet` first in the document's head, or as early as a fragment allows. */
+export function insertIntoHtmlHead(html: string, snippet: string): string {
+	const anchor = /<head(?:\s[^>]*)?>/i.exec(html) ?? /<!doctype[^>]*>/i.exec(html);
+	const at = anchor ? anchor.index + anchor[0].length : 0;
+	return `${html.slice(0, at)}${snippet}${html.slice(at)}`;
+}
+
 export function injectConcertoDesignerBootstrap(html: string): string {
-	const head = /<head(?:\s[^>]*)?>/i.exec(html);
-	if (head?.index !== undefined) {
-		const insertionPoint = head.index + head[0].length;
-		return `${html.slice(0, insertionPoint)}${CONCERTO_DESIGNER_BOOTSTRAP}${html.slice(insertionPoint)}`;
-	}
-	const doctype = /<!doctype[^>]*>/i.exec(html);
-	if (doctype?.index !== undefined) {
-		const insertionPoint = doctype.index + doctype[0].length;
-		return `${html.slice(0, insertionPoint)}${CONCERTO_DESIGNER_BOOTSTRAP}${html.slice(insertionPoint)}`;
-	}
-	return `${CONCERTO_DESIGNER_BOOTSTRAP}${html}`;
+	return insertIntoHtmlHead(html, CONCERTO_DESIGNER_BOOTSTRAP);
 }
 
 function documentKey(surface: ConcertoHtmlSurface, id: string): string {

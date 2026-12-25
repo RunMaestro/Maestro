@@ -44,27 +44,7 @@ import { getTokenSourcePill } from '../../../../shared/claudeTokenModeLabel';
 import { stripBlankLineEdges } from '../../../../shared/stringUtils';
 import { TurnSettingPills } from '../../ui/TurnSettingPills';
 import { elementOverlapsAny } from '../../../utils/rectOverlap';
-
-// Only enable `content-visibility: auto` on transcript rows when the browser
-// supports CSS Scroll Anchoring (`overflow-anchor: auto`). WebKit / iOS Safari
-// supports `content-visibility: auto` without `overflow-anchor`, so offscreen
-// rows expanding from their `contain-intrinsic-size` placeholder above the
-// viewport would shove the reading position downward by hundreds of pixels on
-// every scroll-up tick.
-const SUPPORTS_OVERFLOW_ANCHOR =
-	typeof CSS !== 'undefined' &&
-	typeof CSS.supports === 'function' &&
-	CSS.supports('overflow-anchor', 'auto');
-
-const LOG_ROW_CV_120: React.CSSProperties | undefined = SUPPORTS_OVERFLOW_ANCHOR
-	? { contentVisibility: 'auto', containIntrinsicSize: 'auto 120px' }
-	: undefined;
-const LOG_ROW_CV_80: React.CSSProperties | undefined = SUPPORTS_OVERFLOW_ANCHOR
-	? { contentVisibility: 'auto', containIntrinsicSize: 'auto 80px' }
-	: undefined;
-const LOG_ROW_CV_36: React.CSSProperties | undefined = SUPPORTS_OVERFLOW_ANCHOR
-	? { contentVisibility: 'auto', containIntrinsicSize: 'auto 36px' }
-	: undefined;
+import { isWebKitEngine } from '../../../utils/platformUtils';
 import { CrossAgentResponseHeader } from '../../CrossAgentResponseHeader';
 import { SteeredMessageHeader, SteerTurnConnector } from '../../SteeredMessageHeader';
 import { steerJoinsRunningTurn } from '../../../utils/logEntries';
@@ -74,6 +54,24 @@ import { StudioThinkingFold } from './StudioThinkingFold';
 import { ToolBadge } from './ToolBadge';
 import { codexDirectivesLiveForSource } from '../../../services/codexFollowup';
 import { OriginHostPill } from '../../ui/OriginHostPill';
+
+/**
+ * `content-visibility: auto` for a transcript row, or nothing on WebKit.
+ *
+ * A row above the viewport that grows from its estimate to its real height pushes
+ * everything under it down. Chromium corrects `scrollTop` for that. WebKit does
+ * not, so every scroll-up on an iPhone or in Safari threw the reader further back
+ * in the history, and a jump to the bottom landed short of it. Test the engine,
+ * not `CSS.supports('overflow-anchor', 'auto')`: Safari 27 answers true and still
+ * jumps.
+ */
+export const offscreenRowStyle = (estimatedHeight: number): React.CSSProperties | undefined =>
+	isWebKitEngine()
+		? undefined
+		: { contentVisibility: 'auto', containIntrinsicSize: `auto ${estimatedHeight}px` };
+const OFFSCREEN_ROW_120 = offscreenRowStyle(120);
+const OFFSCREEN_ROW_80 = offscreenRowStyle(80);
+const OFFSCREEN_ROW_36 = offscreenRowStyle(36);
 
 /**
  * Shallow content comparison for the nested subagent tool entries. Identity is
@@ -550,7 +548,7 @@ const LogItemInner = memo(
 					rowRef={logItemRef}
 					index={index}
 					logId={log.id}
-					contentVisibility={LOG_ROW_CV_120}
+					contentVisibility={OFFSCREEN_ROW_120}
 				>
 					<ShellCommandCard
 						log={log}
@@ -574,7 +572,7 @@ const LogItemInner = memo(
 					rowRef={logItemRef}
 					index={index}
 					logId={log.id}
-					contentVisibility={LOG_ROW_CV_80}
+					contentVisibility={OFFSCREEN_ROW_80}
 				>
 					<SnoozeReturnCard log={log} theme={theme} />
 				</LogCardRow>
@@ -590,7 +588,7 @@ const LogItemInner = memo(
 					index={index}
 					logId={log.id}
 					compact
-					contentVisibility={LOG_ROW_CV_36}
+					contentVisibility={OFFSCREEN_ROW_36}
 					timestamp={log.timestamp}
 					timestampTestId="agent-delegation-timestamp"
 					fontFamily={fontFamily}
@@ -615,7 +613,7 @@ const LogItemInner = memo(
 					index={index}
 					logId={log.id}
 					compact
-					contentVisibility={LOG_ROW_CV_36}
+					contentVisibility={OFFSCREEN_ROW_36}
 					timestamp={log.timestamp}
 					fontFamily={fontFamily}
 					textDim={theme.colors.textDim}
@@ -634,7 +632,7 @@ const LogItemInner = memo(
 					index={index}
 					logId={log.id}
 					compact
-					contentVisibility={LOG_ROW_CV_36}
+					contentVisibility={OFFSCREEN_ROW_36}
 				>
 					<ContextCompactionCard log={log} theme={theme} />
 				</LogCardRow>
@@ -649,7 +647,7 @@ const LogItemInner = memo(
 					rowRef={logItemRef}
 					index={index}
 					logId={log.id}
-					contentVisibility={LOG_ROW_CV_120}
+					contentVisibility={OFFSCREEN_ROW_120}
 				>
 					<RetryStatusCard outageId={log.retryOutageId} theme={theme} fallbackText={log.text} />
 				</LogCardRow>
@@ -703,7 +701,7 @@ const LogItemInner = memo(
 				// reserves height so the scrollbar stays stable; `auto` makes the browser
 				// remember each row's real rendered size after it's been shown once. No DOM,
 				// React, or behavior change - purely a rendering hint.
-				style={LOG_ROW_CV_120}
+				style={OFFSCREEN_ROW_120}
 			>
 				<div
 					className={`shrink-0 text-2xs sm:w-20 sm:pt-2 flex gap-1 sm:block ${isReversed ? 'text-right justify-end' : 'text-left'}`}

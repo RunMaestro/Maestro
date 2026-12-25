@@ -165,6 +165,7 @@ Maestro Crew (`encoreFeatures.crew`, documented in [docs/crew.md](../crew.md)) k
 - A hosted chat turn's `agent.completed` and its Usage Dashboard query belong to the computer that sent the message (`createHostedTurnEndFeed()`). A turn whose events were lost (`gap`) produces neither. A host too old to name the sender makes Cue fire on every connected computer and records no query.
 - The mirror composer's model picker lists this machine's models; the mirror's Edit Agent uses the host's (it presents the agent as running over SSH on its remote).
 - The Federation Settings Conflicts modal has no hotkey on purpose: it is reached from the conflicts toast, the command palette, and the menu, and only while conflicts exist.
+- Agent modals (`maestro-cli modal`) are machine-local: a modal shows on the desktop the agent's CLI is connected to. An agent on a headless host cannot open one on a client.
 - A secret env var on a desktop host cannot be compared or sent by the settings sync, because the host gives only its name. `maestro-cli update-agent <peer:agent> --env` still sets it.
 
 ## Verifying a change
@@ -250,6 +251,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 - **Drawing a tab its host wrote outside a turn (`/skills`, `/history`):** `TRANSCRIPT_CHANGED_CHANNEL`, `transcriptChangedArgs()`, `parseTranscriptChangedFrame()` in `src/shared/maestro-lib/client/bridge-frames.ts`; `announceTranscriptChanged()` in `src/renderer/services/transcriptAnnounce.ts`
 - **A hosted agent's `!command` on its host (one run, followed by reads):** `runHostedShellCommand()`, `stopHostedShellCommand()`, `startHostedShellFollowing()` in `src/renderer/services/hostedShellCommand.ts`; `createRuntimeShellCommands()` in `src/shared/maestro-lib/runtime/shell-commands.ts`
+- **A queued message the host did not take in a Move to Host:** `queueAfterLift()` in `src/shared/maestro-lib/agents/lift-pointer.ts`; `AgentImportReceipt.refusedQueue` in `src/shared/maestro-lib/client/types.ts`
 - **The settings a queued message carries to a host:** `queuedTurnOverrides()`, `withQueuedTurnOverrides()`, `queuedItemRunsReadOnly()` in `src/shared/queuedTurnSettings.ts`; `normalizeTurnOverrides()` in `src/shared/maestro-lib/client/types.ts`
 
 #### Cross-agent consults

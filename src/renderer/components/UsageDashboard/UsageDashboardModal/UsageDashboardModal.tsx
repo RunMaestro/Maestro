@@ -436,6 +436,7 @@ export function UsageDashboardModal({
 						theme={theme}
 						colorBlindMode={colorBlindMode}
 						delegationByDay={delegationByDay}
+						cueStatsSince={cueSourceTotals?.statsSince ?? null}
 					/>
 				);
 			default:

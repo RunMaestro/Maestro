@@ -482,7 +482,7 @@ describe('setLiftPointerInWindow', () => {
 
 	it('asks the window over remote:updateSessionConfig with the pointer and moved items', async () => {
 		requestFromRenderer.mockResolvedValue({ success: true });
-		await setLiftPointerInWindow(win, 'agent-1', pointer, ['q1'], () => NOW);
+		await setLiftPointerInWindow(win, 'agent-1', pointer, ['q1'], [], () => NOW);
 		expect(requestFromRenderer).toHaveBeenCalledWith(
 			win,
 			'remote:updateSessionConfig',

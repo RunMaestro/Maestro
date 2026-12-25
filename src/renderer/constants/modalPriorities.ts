@@ -346,6 +346,11 @@ export const MODAL_PRIORITIES = {
 	 * so it yields to deliberately opened higher-priority surfaces. */
 	DID_YOU_KNOW: 625,
 
+	/** A report or form an agent opened (`maestro-cli modal`). It comes up only over a clear screen. */
+	AGENT_MODAL: 617,
+	/** A select menu inside an agent modal, so Escape closes the menu first. */
+	AGENT_MODAL_MENU: 618,
+
 	/** Auto Run programme: opened deliberately, from a notice, History, or the palette. */
 	AUTO_RUN_PROGRAMME: 627,
 

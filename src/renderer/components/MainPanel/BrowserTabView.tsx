@@ -48,6 +48,7 @@ import { createHostBrowserPageView } from '../../utils/browserPageView';
 import { handBrowserTabBackToDesktop } from '../../services/browserTabHandBack';
 import { sanitizeJourneyUrl } from '../../../shared/userJourney';
 import { recordJourney } from '../../services/userJourney';
+import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import {
 	buildGuestFindPositionsScript,
 	buildGuestScrollToFractionScript,
@@ -1430,7 +1431,7 @@ const NativeBrowserTabView = React.memo(
 							disabled={!tab.canGoBack}
 							className="flex items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
 							style={{ color: theme.colors.textMain }}
-							title="Back"
+							title={`Back (${formatShortcutKeys(['Meta', 'ArrowLeft'])})`}
 						>
 							<ArrowLeft className="w-4 h-4" />
 						</button>
@@ -1440,7 +1441,7 @@ const NativeBrowserTabView = React.memo(
 							disabled={!tab.canGoForward}
 							className="flex items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
 							style={{ color: theme.colors.textMain }}
-							title="Forward"
+							title={`Forward (${formatShortcutKeys(['Meta', 'ArrowRight'])})`}
 						>
 							<ArrowRight className="w-4 h-4" />
 						</button>

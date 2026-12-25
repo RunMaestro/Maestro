@@ -2186,6 +2186,15 @@ app
 				getUsageStatsEnabled: () => isEncoreFeatureEnabled(readOnlyStore, 'usageStats'),
 				getCueHistoryRetentionDays: () =>
 					store.get('cueHistoryRetentionDays', DEFAULT_CUE_HISTORY_RETENTION_DAYS),
+				// Runs find their provider through the stats DB. Without it every token
+				// figure would be rolled up as zero for good, so refuse instead: the
+				// prune then waits for the next engine start.
+				resolveRunAttribution: async (runs) => {
+					const { getStatsDB } = await import('./stats');
+					if (!getStatsDB().isReady()) throw new Error('Stats database is not ready');
+					const { resolveCueRunAttribution } = await import('./cue/stats/cue-run-attribution');
+					return resolveCueRunAttribution(runs);
+				},
 				engineLease: createCueEngineLease({
 					lockPath: cueEngineLeasePath(app.getPath('userData')),
 					version: app.getVersion(),

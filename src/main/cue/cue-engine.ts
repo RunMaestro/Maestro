@@ -150,6 +150,7 @@ import {
 import { getCueFleetHourRuns, getCueFleetSummary, type CueFleetSources } from './cue-fleet-summary';
 import type { CueFleetRunGroup, CueFleetSummary } from '../../shared/cue/fleet-summary';
 import { resolveCueHistoryRetentionDays } from '../../shared/cue/retention';
+import type { ResolveCueRunAttribution } from './stats/cue-run-attribution';
 import { readCueConfigFile, writeCueConfigFile } from './config/cue-config-repository';
 import { normalizeSettings } from './config/cue-config-normalizer';
 import { validateSettings } from './config/cue-config-validator';
@@ -271,6 +272,8 @@ export interface CueEngineDeps {
 	 * an app restart. Omit (tests) to prune with the default window.
 	 */
 	getCueHistoryRetentionDays?: () => unknown;
+	/** Forwarded to the recovery service: tokens and provider of the runs the prune rolls up. */
+	resolveRunAttribution?: ResolveCueRunAttribution;
 	/**
 	 * Which kind of process this engine instance runs in - `'desktop'`
 	 * (default, every existing caller) or `'standalone'` (the headless
@@ -1032,6 +1035,7 @@ export class CueEngine {
 			},
 			firedRecord: this.registry,
 			getCueHistoryRetentionDays: deps.getCueHistoryRetentionDays,
+			resolveRunAttribution: deps.resolveRunAttribution,
 		});
 	}
 
@@ -1096,7 +1100,7 @@ export class CueEngine {
 
 		// Rehydrate the activity log from sqlite so the Cue Modal shows recent
 		// runs after an app restart instead of starting blank. Must run after
-		// recoveryService.init() (which opens the DB and prunes 7-day-old rows)
+		// recoveryService.init() (which opens the DB and starts the history prune)
 		// and before live runs start pushing to the in-memory log.
 		this.hydrateActivityLogFromDb();
 		// Reload rolling 24h spending and 1h rate windows from persisted

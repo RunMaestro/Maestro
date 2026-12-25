@@ -1,3 +1,4 @@
+import { HOST_DID_NOT_TAKE_IT } from '../../../shared/federationCommands';
 import { prepareSessionForPersistence } from '../utils/useDebouncedPersistence';
 import type { PianolaNewTabControl } from '../../../shared/pianola/pianola-dispatch';
 import { dispatchToastClickAction } from '../../services/toastClickActions';
@@ -1242,11 +1243,16 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 							noteDesktopAiTabSelection(sessionId, hostTabId);
 						}
 						const live = selectSessionById(sessionId)(useSessionStore.getState()) ?? targetSession;
-						const receipt = await sendHostedTurn(live, hostTabId, prompt, []);
+						let refusal: string | undefined;
+						const receipt = await sendHostedTurn(live, hostTabId, prompt, [], {
+							onRefused: (message) => {
+								refusal = message;
+							},
+						});
 						ack(
 							receipt
 								? { success: true, tabId: hostTabId, queued: receipt.status === 'queued' }
-								: { success: false, tabId: hostTabId, error: 'The host did not take the prompt' }
+								: { success: false, tabId: hostTabId, error: refusal ?? HOST_DID_NOT_TAKE_IT }
 						);
 						return;
 					}
@@ -2043,8 +2049,12 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 						return;
 					}
 					if (hostedTargetOf(session)) {
+						let refusal: string | undefined;
 						const receipt = await sendHostedTurn(session, resolvedTabId, command, images ?? [], {
 							held,
+							onRefused: (message) => {
+								refusal = message;
+							},
 							overrides: turnOverrides,
 							...(entryId ? { entryId } : {}),
 							...(agentText?.agentContext ? { agentContext: agentText.agentContext } : {}),
@@ -2052,7 +2062,11 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 							...(originHost ? { originHost } : {}),
 						});
 						if (!receipt) {
-							reply({ success: false, tabId: resolvedTabId, error: 'The host did not take it' });
+							reply({
+								success: false,
+								tabId: resolvedTabId,
+								error: refusal ?? HOST_DID_NOT_TAKE_IT,
+							});
 						} else if (receipt.status === 'queued') {
 							reply({
 								success: true,

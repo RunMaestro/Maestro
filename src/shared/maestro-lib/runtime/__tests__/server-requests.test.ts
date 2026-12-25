@@ -422,7 +422,12 @@ describe('import_agent queued messages', () => {
 			agents: {
 				import: async (input: unknown) => {
 					received = input;
-					return ok({ agentId: 'host-1', queued: 1, notices: ['one was not queued'] });
+					return ok({
+						agentId: 'host-1',
+						queued: 1,
+						notices: ['one was not queued'],
+						refusedQueue: [1],
+					});
 				},
 			},
 		} as unknown as MaestroClient;
@@ -441,6 +446,7 @@ describe('import_agent queued messages', () => {
 			sessionId: 'host-1',
 			queued: 1,
 			notices: ['one was not queued'],
+			refusedQueue: [1],
 		});
 		expect(received).toMatchObject({
 			agent: { name: 'A', provider: 'codex', cwd: '/w' },

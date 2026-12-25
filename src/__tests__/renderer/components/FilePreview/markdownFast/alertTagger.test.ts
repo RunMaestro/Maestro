@@ -65,6 +65,30 @@ describe('Fast tier alert callouts', () => {
 		expect(out).toContain('<p>Body.</p>');
 	});
 
+	it('renders any label, with the note style when it has none of its own', () => {
+		const out = html('> [!money]\n> Body.\n');
+
+		expect(out).toContain('markdown-alert-note');
+		expect(out).toContain('<span>Money</span>');
+		expect(html('> [!example]\n> Body.\n')).toContain('markdown-alert-example');
+	});
+
+	it('escapes HTML in a label', () => {
+		expect(html('> [!a & b]\n> Body.\n')).toContain('<span>A &amp; b</span>');
+	});
+
+	it('tags a callout nested in a callout', () => {
+		const out = html('> [!question] Outer\n> > [!todo] Inner\n');
+
+		expect(out).toContain('markdown-alert-question');
+		expect(out).toContain('markdown-alert-todo');
+		expect(out).toContain('<span>Inner</span>');
+	});
+
+	it('leaves an image link in a quote alone', () => {
+		expect(html('> [![badge](a.png)](https://b.co)\n')).not.toContain('markdown-alert');
+	});
+
 	it('leaves an ordinary blockquote alone', () => {
 		const out = html('> Just a quote.\n');
 

@@ -66,10 +66,10 @@ vi.mock('../../../main/utils/sentry', () => ({
 
 import {
 	getSessionTokenSummaries,
-	sessionTokenLookupKey,
 	getAgentTypesForSessions,
 	_resetCueTokenAccessorCache,
 } from '../../../main/cue/stats/cue-token-accessor';
+import { sessionTokenLookupKey } from '../../../main/cue/stats/cue-run-totals';
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 

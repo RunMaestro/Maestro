@@ -78,6 +78,53 @@ describe('crossProcessLock', () => {
 			expect(fs.readdirSync(dir)).toEqual(['occupied']);
 			expect(fs.readdirSync(target)).toEqual(['keep']);
 		});
+
+		// Windows refuses the rename while another process has the target open.
+		describe('when the rename is refused', () => {
+			/** Refuses the first `times` renames, as Windows does while a reader has the file open. */
+			function refuseRenames(times: number) {
+				const rename = fs.renameSync;
+				let calls = 0;
+				return vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+					if (++calls <= times) {
+						throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+					}
+					rename(from, to);
+				});
+			}
+
+			beforeEach(() => {
+				vi.spyOn(Math, 'random').mockReturnValue(0);
+			});
+
+			it('gives up after a few quick retries by default', () => {
+				const target = path.join(dir, 'file.json');
+				fs.writeFileSync(target, 'old');
+				const rename = refuseRenames(Infinity);
+
+				expect(() => atomicWriteFileSync(target, 'new')).toThrow(/EPERM/);
+				expect(rename).toHaveBeenCalledTimes(5);
+				expect(fs.readFileSync(target, 'utf-8')).toBe('old');
+				expect(fs.readdirSync(dir)).toEqual(['file.json']);
+			});
+
+			it('outlasts a busy reader within its rename budget', () => {
+				const target = path.join(dir, 'file.json');
+				fs.writeFileSync(target, 'old');
+				refuseRenames(12);
+
+				atomicWriteFileSync(target, 'new', { renameBudgetMs: 10_000 });
+				expect(fs.readFileSync(target, 'utf-8')).toBe('new');
+			});
+
+			it('gives up once the budget is spent', () => {
+				const target = path.join(dir, 'file.json');
+				refuseRenames(Infinity);
+
+				expect(() => atomicWriteFileSync(target, 'new', { renameBudgetMs: 30 })).toThrow(/EPERM/);
+				expect(fs.readdirSync(dir)).toEqual([]);
+			});
+		});
 	});
 
 	describe('backoffDelayMs', () => {

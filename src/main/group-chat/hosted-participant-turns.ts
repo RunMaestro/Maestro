@@ -11,9 +11,11 @@ import {
 	PARTICIPANT_MAX_DURATION_MS,
 	type GroupChatEngine,
 } from '../../shared/maestro-lib/groupchat/router';
+import { groupChatTurnAgent } from '../../shared/maestro-lib/groupchat/spawn';
 import type { GroupChatLauncher, GroupChatSpawn } from '../../shared/maestro-lib/groupchat/types';
 import { hostedTurnRunner } from '../utils/hosted-launch-guard';
 import { captureException } from '../utils/sentry';
+import { beginGroupChatTurn } from './group-chat-turn-metrics';
 
 const ACTIVITY_INTERVAL_MS = 60_000;
 
@@ -43,6 +45,8 @@ export function startHostedParticipantTurn(
 
 	const controller = new AbortController();
 	running.set(processId, controller);
+	// This turn never reaches the spawn choke point, so its clock and ledger start here.
+	beginGroupChatTurn(processId, groupChatTurnAgent(spawn));
 	const alive = setInterval(() => engine().noteActivity(processId), ACTIVITY_INTERVAL_MS);
 
 	const follow = async (): Promise<void> => {
