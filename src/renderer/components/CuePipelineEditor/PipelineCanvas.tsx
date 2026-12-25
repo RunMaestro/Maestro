@@ -414,6 +414,9 @@ export const PipelineCanvas = React.memo(function PipelineCanvas({
 				connectionLineType={ConnectionLineType.Step}
 				connectionLineStyle={connectionLineStyle}
 				connectionLineComponent={PipelineConnectionLine}
+				// A board with hundreds of cards is mostly off screen at any readable
+				// zoom. Mount only what the viewport shows.
+				onlyRenderVisibleElements
 				minZoom={0.1}
 				maxZoom={2}
 				// All Pipelines view is read-only. These ReactFlow props are the

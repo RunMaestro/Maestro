@@ -46,7 +46,6 @@ export const AgentNode = memo(function AgentNode({
 				height: 80,
 				width: 'max-content',
 				borderRadius: 8,
-				willChange: 'transform',
 				backgroundColor: theme?.colors.bgMain ?? '#1e1e2e',
 				border: `2px solid ${selected || isRunning ? accentColor : (theme?.colors.border ?? '#333')}`,
 				boxShadow: selected

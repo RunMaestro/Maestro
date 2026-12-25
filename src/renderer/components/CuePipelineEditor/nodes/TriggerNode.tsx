@@ -49,7 +49,6 @@ export const TriggerNode = memo(function TriggerNode({
 				height: 60,
 				width: 'max-content',
 				borderRadius: 9999,
-				willChange: 'transform',
 				backgroundColor: `${color}18`,
 				border: `2px solid ${selected ? color : `${color}60`}`,
 				boxShadow: selected ? `0 0 12px ${color}40` : undefined,
