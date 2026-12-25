@@ -290,7 +290,7 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 								className="pnl-actions pnl-tools"
 								data-open={toolsOpen || undefined}
 							>
-								{only?.target.enabled && (
+								{only?.target.enabled && state.kind !== 'stopped' && (
 									<PnlButton onClick={() => void supervisor.setEnabled(only.target.id, false)}>
 										<Pause className="w-3.5 h-3.5" aria-hidden="true" />
 										Pause
@@ -330,24 +330,21 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 				</div>
 
 				<div id="pnl-panel" role="tabpanel" aria-labelledby={`pnl-tab-${current}`}>
-					{current !== 'memory' && (damaged.files.length > 0 || readError) && (
+					{current !== 'memory' && (
+						<DamagedFiles
+							theme={theme}
+							files={damaged.files}
+							canRepair={supervisor.canConfigure || !!supervisor.error}
+							onChanged={refreshAll}
+						/>
+					)}
+					{current !== 'memory' && readError && damaged.files.length === 0 && (
 						<div className="mb-5">
-							{damaged.files.length > 0 ? (
-								<DamagedFiles
-									theme={theme}
-									files={damaged.files}
-									canRepair={supervisor.canConfigure || !!supervisor.error}
-									onChanged={refreshAll}
-								/>
-							) : (
-								readError && (
-									<FailureNotice
-										what="Some of Pianola's data could not be read, so this may be out of date"
-										error={readError}
-										action={<PnlButton onClick={refreshAll}>Try again</PnlButton>}
-									/>
-								)
-							)}
+							<FailureNotice
+								what="Some of Pianola's data could not be read, so this may be out of date"
+								error={readError}
+								action={<PnlButton onClick={refreshAll}>Try again</PnlButton>}
+							/>
 						</div>
 					)}
 					{!ready && current !== 'memory' && <Loading onRetry={refreshAll} />}
@@ -372,6 +369,7 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 							<WatchList
 								theme={theme}
 								overview={overview}
+								known={state.kind !== 'unknown'}
 								needs={needs}
 								supervisor={supervisor}
 								onOpen={onJumpToAgent}
