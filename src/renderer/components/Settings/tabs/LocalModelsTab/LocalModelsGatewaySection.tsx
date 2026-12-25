@@ -33,7 +33,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Power, Router, X } from 'lucide-react';
 
-import { resolveAgentEnvironment } from '../../../../../shared/agentEnvironment';
+import {
+	hostEnvironmentNote,
+	resolveAgentEnvironment,
+	resolveHostedAgentEnvironment,
+} from '../../../../../shared/agentEnvironment';
+import { turnHostPointer } from '../../../../../shared/executionTarget';
 import { getAgentDisplayName } from '../../../../../shared/agentMetadata';
 import { ipcErrorMessage } from '../../../../../shared/serializeError';
 import { gatewayEnvVarsFor } from '../../../../../shared/local-models/gateway';
@@ -352,10 +357,17 @@ function GatewayRow({
 		() => effectiveAgentCustomEnvVars(agent.customEnvVars, providerEnvVars),
 		[agent.customEnvVars, providerEnvVars]
 	);
+	// A hosted agent's turns get its host's layers and no gateway of this machine.
+	const hostingOn = useSettingsStore((s) => s.federationHostedAgents === true);
+	const hostPeer = turnHostPointer(agent, hostingOn)?.peer;
+	const hostedEnv = useMemo(
+		() => (hostPeer ? resolveHostedAgentEnvironment(agent.customEnvVars) : undefined),
+		[hostPeer, agent.customEnvVars]
+	);
 	// Built only while open: the merge is cheap, but most rows never show it.
-	const effectiveEnv = useMemo(
+	const localEnv = useMemo(
 		() =>
-			envOpen
+			envOpen && !hostPeer
 				? resolveAgentEnvironment({
 						global: globalEnvVars,
 						agent: providerEnvVars,
@@ -363,7 +375,7 @@ function GatewayRow({
 						gateway: gatewayEnvVarsFor(agent.toolType, stored),
 					})
 				: [],
-		[envOpen, globalEnvVars, providerEnvVars, agent.customEnvVars, agent.toolType, stored]
+		[envOpen, hostPeer, globalEnvVars, providerEnvVars, agent.customEnvVars, agent.toolType, stored]
 	);
 
 	// The stored value can change under the row (Edit Agent, the CLI, another
@@ -447,7 +459,16 @@ function GatewayRow({
 						</button>
 						{envOpen && (
 							<div className="mt-1.5">
-								<EnvVarList theme={theme} vars={effectiveEnv} testId={`gateway-env-${agent.id}`} />
+								<EnvVarList
+									theme={theme}
+									vars={hostedEnv?.vars ?? localEnv}
+									note={
+										hostPeer && hostedEnv
+											? hostEnvironmentNote(hostPeer, hostedEnv.hostLayers)
+											: undefined
+									}
+									testId={`gateway-env-${agent.id}`}
+								/>
 							</div>
 						)}
 					</div>

@@ -100,7 +100,11 @@ beforeEach(() => {
 	vi.mocked(proxy.ensurePort).mockResolvedValue(PROXY_PORT);
 	vi.mocked(proxy.block).mockReset();
 	vi.mocked(proxy.block).mockResolvedValue(null);
-	useSettingsStore.setState({ shellEnvVars: {}, defaultTokenProxyMode: 'off' });
+	useSettingsStore.setState({
+		shellEnvVars: {},
+		defaultTokenProxyMode: 'off',
+		federationHostedAgents: false,
+	});
 	// An install that has synced before: the agents follow Off.
 	settingsFile = new Map<string, unknown>([[TOKEN_PROXY_DEFAULT_APPLIED_SETTING, 'off']]);
 	vi.mocked(window.maestro.settings.get).mockReset();
@@ -556,6 +560,29 @@ describe('LocalModelsGatewaySection', () => {
 		expect(envRow).toHaveTextContent('https://mine.example.com');
 		expect(envRow).toHaveTextContent('This agent');
 		expect(within(row('a')).getByTestId('gateway-url-a-status')).toHaveTextContent('Not applied');
+	});
+
+	it("shows a hosted agent's own variables and says its host adds the rest", () => {
+		useSettingsStore.setState({
+			shellEnvVars: { EDITOR: 'vim' },
+			federationHostedAgents: true,
+		} as never);
+		seed(
+			agent({
+				id: 'a',
+				name: 'Alpha',
+				gatewayUrl: 'http://127.0.0.1:8787',
+				customEnvVars: { OWN: 'x' },
+				liftedTo: { peer: 'box', agentId: 'h1', at: 1 },
+			} as Partial<Session>)
+		);
+		render(<LocalModelsGatewaySection theme={theme} />);
+
+		fireEvent.click(screen.getByTestId('gateway-env-toggle-a'));
+
+		const rows = within(screen.getByTestId('gateway-env-a')).getAllByTestId('gateway-env-a-row');
+		expect(rows.map((el) => el.getAttribute('data-env-key'))).toEqual(['OWN']);
+		expect(screen.getByTestId('gateway-env-a-note')).toHaveTextContent('Runs on box');
 	});
 
 	it('offers no environment view for an agent with no gateway', () => {

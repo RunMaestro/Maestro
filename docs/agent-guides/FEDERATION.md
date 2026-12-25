@@ -195,6 +195,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 #### Spawning and stopping agents (process, SSH, env, prompts)
 
+- **The environment and account of an agent whose turns a host runs:** `turnHostPointer()` in `src/shared/executionTarget.ts`; `resolveHostedAgentEnvironment()`, `hostEnvironmentNote()` in `src/shared/agentEnvironment.ts`; `hostedAgentAccountEnv()` in `src/shared/providerProfiles.ts`
 - **Finding the `maestro-cli host` on an SSH remote (Federation):** `discoverRemoteHost()`, `startRemoteHost()`, `buildRemoteMaestroCliScript()`, `buildRemoteScriptArgs()` in `src/shared/maestro-lib/client/remote-discovery.ts`
 - **Forwarding a Federation remote's host to the laptop:** `getSshForwardManager().acquire(remote)`, `SshForwardLease.setBackoffCeiling()`, `buildSshForwardMasterArgs()`, `buildSshMuxArgs()`, `buildSshForwardArgs()` in `src/shared/maestro-lib/client/ssh-forward.ts`
 - **A login or install for an agent on a paired station:** `usePairedStation()` in `src/renderer/hooks/federation/usePairedStation.ts`, `<HostCommand>` in `src/renderer/components/ui/HostCommand.tsx`, `pairedStationRemoteIdOf()`, `agentShellPrefix()`, `isProcessOfAgent()` in `src/shared/executionTarget.ts`

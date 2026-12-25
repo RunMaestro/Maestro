@@ -24,9 +24,11 @@ import {
 } from '../services/storage';
 import { readHarnessTierDefaults, readLocalModelEndpoints } from '../services/local-model-settings';
 import {
+	hostEnvironmentNote,
 	isSecretEnvKey,
 	maskEnvValue,
 	resolveAgentEnvironment,
+	resolveHostedAgentEnvironment,
 } from '../../shared/agentEnvironment';
 import { gatewayEnvVarsFor } from '../../shared/local-models/gateway';
 import { formatAgentDetail, formatError, formatWarning } from '../output/formatter';
@@ -57,6 +59,7 @@ import {
 } from '../services/peer-resolver';
 import { ExitCode } from '../exit-codes';
 import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
+import { hostEnvUnknown } from '../../shared/maestro-lib/agents/lift-settings-sync';
 import { readAgentFederation, type AgentFederationReport } from '../services/federation-fields';
 import { listCodexModelDaybreakSupport } from '../../shared/codexCyberAccess';
 import { describeAgentCodexModelIssue, readAgentCodexAccess } from '../services/codex-access';
@@ -93,6 +96,14 @@ function maskSecrets(
 			isSecretEnvKey(key) ? maskEnvValue(value) : value,
 		])
 	);
+}
+
+/** What the host of an agent that moved answered. */
+interface HostAnswer {
+	hostAgentId: string;
+	entries: HistoryEntry[];
+	/** The agent's own variables on the host; absent when the host does not report them. */
+	env?: { vars?: Record<string, string>; withheld: string[] };
 }
 
 /** The History entry fields the stats and the recent rows read. */
@@ -167,7 +178,18 @@ export function showAgent(agentId: string, options: ShowAgentOptions): void | Pr
 		readFromHost(agent, async ({ client, agent: hostAgent, peer }) => {
 			const listed = await client.history.list(hostAgent.id);
 			if (!listed.ok) throw hostCallError(peer, listed.error);
-			return { hostAgentId: hostAgent.id, entries: listed.value };
+			return {
+				hostAgentId: hostAgent.id,
+				entries: listed.value,
+				...(hostEnvUnknown(client.connection.host()?.kind, hostAgent)
+					? {}
+					: {
+							env: {
+								vars: asEnvRecord(hostAgent.customEnvVars),
+								withheld: hostAgent.customEnvVarsWithheld ?? [],
+							},
+						}),
+			};
 		});
 	if (hosted) return hosted.then((host) => showLocalAgent(agentId, options, host));
 	return showLocalAgent(agentId, options);
@@ -177,7 +199,7 @@ export function showAgent(agentId: string, options: ShowAgentOptions): void | Pr
 function showLocalAgent(
 	agentId: string,
 	options: ShowAgentOptions,
-	host?: HostedRead<{ hostAgentId: string; entries: HistoryEntry[] }>
+	host?: HostedRead<HostAnswer>
 ): void | Promise<void> {
 	try {
 		const agent = getSessionById(agentId);
@@ -241,13 +263,22 @@ function showLocalAgent(
 
 		// What the agent is spawned with, and the layer each value came from: the
 		// Edit Agent dialog's "Show environment" table, from the same resolver.
-		// The agent's own variables REPLACE the provider-level set.
-		const effectiveEnv = resolveAgentEnvironment({
-			global: asEnvRecord(readSettingValue('shellEnvVars')),
-			agent: asEnvRecord(readAgentConfigValue(agent.toolType, 'customEnvVars')),
-			session: agent.customEnvVars,
-			gateway: gatewayEnvVarsFor(agent.toolType, agent.gatewayUrl),
-		}).map((entry) => ({
+		// The agent's own variables REPLACE the provider-level set. A host runs a
+		// hosted agent's turns with its own layers, so only the agent's own record
+		// is listed: the host's copy of it, or the copy here when the host did not say.
+		const hostEnv = host && 'value' in host ? host.value.env : undefined;
+		const hostedEnv = host
+			? resolveHostedAgentEnvironment(hostEnv ? hostEnv.vars : agent.customEnvVars)
+			: undefined;
+		const effectiveEnv = (
+			hostedEnv?.vars ??
+			resolveAgentEnvironment({
+				global: asEnvRecord(readSettingValue('shellEnvVars')),
+				agent: asEnvRecord(readAgentConfigValue(agent.toolType, 'customEnvVars')),
+				session: agent.customEnvVars,
+				gateway: gatewayEnvVarsFor(agent.toolType, agent.gatewayUrl),
+			})
+		).map((entry) => ({
 			...entry,
 			value:
 				options.showSecrets || !isSecretEnvKey(entry.key) ? entry.value : maskEnvValue(entry.value),
@@ -289,6 +320,18 @@ function showLocalAgent(
 			// set it (global, agent, session, gateway) and `shadowedBy` the layers
 			// it overrode.
 			effectiveEnv,
+			// Null when `effectiveEnv` is complete. For a hosted agent: the layers its
+			// host adds from its own settings (`hostLayers`), which are not in the list,
+			// and the secret names the host holds without their values (`withheld`).
+			effectiveEnvPartial:
+				host && hostedEnv
+					? {
+							host: host.peer,
+							hostLayers: hostedEnv.hostLayers,
+							withheld: hostEnv?.withheld ?? [],
+							note: hostEnvironmentNote(host.peer, hostedEnv.hostLayers),
+						}
+					: null,
 			// Local Models gateway (settable with `update-agent --gateway-url`).
 			gatewayUrl: agent.gatewayUrl ?? null,
 			// How the Maestro token proxy carries this agent's requests when the

@@ -8,7 +8,11 @@
  * never silently fall through to hub-local execution.
  */
 
-import { readLiftedTo } from './maestro-lib/agents/lift-pointer';
+import {
+	hostedPointer,
+	readLiftedTo,
+	type LiftedToPointer,
+} from './maestro-lib/agents/lift-pointer';
 
 export const PAIRED_STATION_REMOTE_PREFIX = 'paired:';
 
@@ -50,6 +54,19 @@ export function isPairedStationSession(
 	session: ExecutionTargetSessionLike | null | undefined
 ): boolean {
 	return pairedStationRemoteIdOf(session) !== undefined;
+}
+
+/**
+ * The host that runs this agent's turns, with its own environment and accounts, or undefined when
+ * they run from here (locally or over SSH). `hostedPointer()`, plus every paired station row: it
+ * has no SSH config to fall back to, so it never runs from here, whatever the setting says.
+ */
+export function turnHostPointer(
+	session: ExecutionTargetSessionLike,
+	/** The `federationHostedAgents` setting. */
+	hostedEnabled: boolean
+): LiftedToPointer | undefined {
+	return hostedPointer(session, hostedEnabled || isPairedStationSession(session));
 }
 
 /** Why a dialog runs a shell for an agent: a provider login, or the install of its CLI. */

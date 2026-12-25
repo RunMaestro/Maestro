@@ -235,7 +235,7 @@ Show detailed agent information including history and usage stats, the environme
 maestro-cli show agent <id> [--show-secrets] [--json]
 ```
 
-- `effectiveEnv` is `resolveAgentEnvironment()` (`src/shared/agentEnvironment.ts`) over the global, agent (or tab session) and gateway layers: every variable the agent is spawned with, the layer that won (`source`), and the layers it overrode (`shadowedBy`). `parkedEnvVars` are the variables switched off with `update-agent --env-park`.
+- `effectiveEnv` is `resolveAgentEnvironment()` (`src/shared/agentEnvironment.ts`) over the global, agent (or tab session) and gateway layers: every variable the agent is spawned with, the layer that won (`source`), and the layers it overrode (`shadowedBy`). For a hosted agent it is `resolveHostedAgentEnvironment()`: only the agent's own layer, read from the host when it reports env, with the layers the host fills named in `effectiveEnvPartial`. `parkedEnvVars` are the variables switched off with `update-agent --env-park`.
 - Values whose key `isSecretEnvKey()` flags (and the same keys in `customEnvVars`) are masked with `maskEnvValue()` unless `--show-secrets` is passed, as `settings list` does.
 - Reads the stored agent. It also prints the resolved peer roster (`peers`), the model source (`runOn`, `runOnSpec`) and each tier with where it came from.
 

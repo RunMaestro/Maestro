@@ -1158,6 +1158,17 @@ describe('formatter', () => {
 			expect(result).toContain('tierTargets');
 		});
 
+		it('says whose variables are missing from the environment of a hosted agent', () => {
+			const result = formatAgentDetail({
+				...baseAgent,
+				effectiveEnv: [],
+				effectiveEnvPartial: { withheld: ['API_TOKEN'], note: 'Runs on box, which adds its own.' },
+			});
+			expect(result).toContain('ENVIRONMENT');
+			expect(result).toContain('Runs on box, which adds its own.');
+			expect(result).toMatch(/value not sent.*API_TOKEN/);
+		});
+
 		it('says when the desktop could not report what waits', () => {
 			const result = formatAgentDetail({
 				...baseAgent,

@@ -720,6 +720,8 @@ export interface AgentDetailDisplay {
 	parkedEnvVars?: Record<string, string> | null;
 	/** What the agent is spawned with, layer by layer. Secrets arrive masked. */
 	effectiveEnv?: Array<{ key: string; value: string; source: string; shadowedBy: string[] }>;
+	/** Set for a hosted agent: what its host adds that `effectiveEnv` does not list. */
+	effectiveEnvPartial?: { withheld: string[]; note: string } | null;
 	gatewayUrl?: string | null;
 	tokenProxyMode?: string | null;
 	/** Whether the model may ask the token proxy for a compressed result's original. */
@@ -942,24 +944,27 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 	// The environment the agent is spawned with: every variable, the layer its
 	// value came from, and the layers it overrode. The Edit Agent dialog's "Show
 	// environment" table. Secret values were masked by the caller.
-	if (agent.effectiveEnv && agent.effectiveEnv.length > 0) {
+	const envRows = (agent.effectiveEnv ?? []).map((entry) => {
+		const overrode = entry.shadowedBy.length ? `, overrides ${entry.shadowedBy.join(', ')}` : '';
+		return `  ${entry.key}=${entry.value}  ${dim(`[${entry.source}${overrode}]`)}`;
+	});
+	if (agent.effectiveEnvPartial) {
+		const { withheld, note } = agent.effectiveEnvPartial;
+		if (withheld.length > 0) {
+			envRows.push(`  ${c('white', 'Set on the host, value not sent:')} ${withheld.join(', ')}`);
+		}
+		envRows.push(`  ${c('yellow', note)}`);
+	}
+	if (agent.parkedEnvVars && Object.keys(agent.parkedEnvVars).length > 0) {
+		envRows.push(
+			`  ${c('white', 'Parked (not spawned with):')} ${Object.keys(agent.parkedEnvVars).join(', ')}`
+		);
+	}
+	if (envRows.length > 0) {
 		lines.push('');
 		lines.push(bold(c('cyan', 'ENVIRONMENT')));
 		lines.push('');
-		for (const entry of agent.effectiveEnv) {
-			const overrode = entry.shadowedBy.length ? `, overrides ${entry.shadowedBy.join(', ')}` : '';
-			lines.push(`  ${entry.key}=${entry.value}  ${dim(`[${entry.source}${overrode}]`)}`);
-		}
-	}
-	if (agent.parkedEnvVars && Object.keys(agent.parkedEnvVars).length > 0) {
-		if (!agent.effectiveEnv?.length) {
-			lines.push('');
-			lines.push(bold(c('cyan', 'ENVIRONMENT')));
-			lines.push('');
-		}
-		lines.push(
-			`  ${c('white', 'Parked (not spawned with):')} ${Object.keys(agent.parkedEnvVars).join(', ')}`
-		);
+		lines.push(...envRows);
 	}
 
 	// Peers: the stored rows and grants, then who they resolve to. The two are

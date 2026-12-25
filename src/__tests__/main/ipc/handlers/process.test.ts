@@ -4793,6 +4793,31 @@ describe('process IPC handlers', () => {
 			);
 		});
 
+		// A login on a hosted agent's host once ran with this machine's CLAUDE_CONFIG_DIR, so it
+		// signed in an account the host's turns never use.
+		it("keeps this machine's global and agent-level env out with ownEnvOnly", async () => {
+			mockProcessManager.spawnTerminalTab.mockReturnValue({ pid: 5011, success: true });
+			mockAgentConfigsStore.get.mockReturnValue({
+				'claude-code': { customEnvVars: { CLAUDE_CONFIG_DIR: '/here/.claude-a' } },
+			});
+			mockSettingsStore.get.mockImplementation((key: string, defaultValue: unknown) =>
+				key === 'shellEnvVars' ? { GLOBAL_VAR: 'from-global' } : defaultValue
+			);
+
+			await handlers.get('process:spawnTerminalTab')!({} as any, {
+				sessionId: 'reauth-1-terminal-1',
+				cwd: '',
+				toolType: 'claude-code',
+				sessionCustomEnvVars: { OWN: 'x' },
+				ownEnvOnly: true,
+			});
+
+			const { shellEnvVars } = mockProcessManager.spawnTerminalTab.mock.calls[0][0];
+			expect(shellEnvVars).toMatchObject({ OWN: 'x' });
+			expect(shellEnvVars).not.toHaveProperty('CLAUDE_CONFIG_DIR');
+			expect(shellEnvVars).not.toHaveProperty('GLOBAL_VAR');
+		});
+
 		const spawnSshTerminal = async (
 			overrides: Record<string, unknown> = {},
 			settings: Record<string, unknown> = { sshRemotes: [mockSshRemoteForTerminal] }

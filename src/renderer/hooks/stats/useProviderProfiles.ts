@@ -18,6 +18,9 @@
  * Global env vars are deliberately not consulted, matching
  * `useQuotaAccounts` - a machine-wide `CLAUDE_CONFIG_DIR` would move every
  * agent at once, which is not a per-agent attribution anyone is asking about.
+ *
+ * A hosted agent runs with its host's provider-level set, never this computer's:
+ * it is attributed from its own record, and withheld when that names no account.
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -25,11 +28,14 @@ import type { Session } from '../../types';
 import {
 	effectiveAgentCustomEnvVars,
 	getProviderProfileConfig,
+	hostedAgentAccountEnv,
 	REMOTE_ACCOUNT_HOME_DIR,
 	resolveAgentAccountKey,
 	resolveAgentProfile,
 	type AgentBillingCredential,
 } from '../../../shared/providerProfiles';
+import { pairedStationRemoteIdOf, turnHostPointer } from '../../../shared/executionTarget';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { getHomeDir, getHomeDirAsync } from '../../utils/homeDir';
 import { ipcCache } from '../../services/ipcWrapper';
 
@@ -184,6 +190,8 @@ export function useProviderProfiles(sessions: Session[]): ProviderProfileIndex {
 	);
 	const remoteNames = useSshRemoteNames(hasRemoteAgents);
 
+	const hostingOn = useSettingsStore((s) => s.federationHostedAgents === true);
+
 	const [homeDir, setHomeDir] = useState<string | undefined>(getHomeDir);
 	useEffect(() => {
 		if (!homeDir) {
@@ -198,12 +206,19 @@ export function useProviderProfiles(sessions: Session[]): ProviderProfileIndex {
 
 		for (const session of sessions) {
 			if (session.toolType === 'terminal') continue;
-			const env = effectiveAgentCustomEnvVars(
-				session.customEnvVars as Record<string, string> | undefined,
-				agentLevelEnvVars[session.toolType]
-			);
+			const ownEnv = session.customEnvVars as Record<string, string> | undefined;
+			const hosted = turnHostPointer(session, hostingOn);
+			const env = hosted
+				? hostedAgentAccountEnv(session.toolType, ownEnv)
+				: effectiveAgentCustomEnvVars(ownEnv, agentLevelEnvVars[session.toolType]);
+			// Only the host knows this account: withheld, and nothing here will settle it.
+			if (!env) continue;
 			const sshConfig = session.sessionSshRemoteConfig;
-			const remoteId = sshConfig?.enabled ? (sshConfig.remoteId ?? 'default') : null;
+			const remoteId = sshConfig?.enabled
+				? (sshConfig.remoteId ?? 'default')
+				: hosted
+					? (pairedStationRemoteIdOf(session) ?? hosted.peer)
+					: null;
 			// A remote agent's default account lives under the REMOTE's home,
 			// which this machine does not know: name it `~/<subdir>` as the main
 			// process does, never under this machine's $HOME.
@@ -212,7 +227,7 @@ export function useProviderProfiles(sessions: Session[]): ProviderProfileIndex {
 				session.toolType,
 				env,
 				accountHomeDir,
-				remoteId ? { id: remoteId, name: remoteNames[remoteId] } : null
+				remoteId ? { id: remoteId, name: remoteNames[remoteId] ?? hosted?.peer } : null
 			);
 			if (!profile) {
 				// A missing root still needs $HOME, but a known root with withheld
@@ -241,5 +256,5 @@ export function useProviderProfiles(sessions: Session[]): ProviderProfileIndex {
 		const labelByKey: Record<string, string> = {};
 		for (const profile of profiles) labelByKey[profile.key] = profile.label;
 		return { profiles, profileKeyBySessionId, labelByKey, ready };
-	}, [sessions, agentLevelEnvVars, envSettled, remoteNames, homeDir]);
+	}, [sessions, agentLevelEnvVars, envSettled, remoteNames, hostingOn, homeDir]);
 }

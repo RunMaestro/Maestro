@@ -261,6 +261,35 @@ export function resolveAgentEnvironment(layers: AgentEnvironmentLayers): Resolve
 	return [...resolved.values()].sort((a, b) => a.key.localeCompare(b.key));
 }
 
+/** What this computer can say about the environment of an agent whose turns a Federation host runs. */
+export interface HostedAgentEnvironment {
+	/** The agent's own variables: the one layer the host and this computer share. */
+	vars: ResolvedEnvVar[];
+	/** The layers the host fills from its own settings, which are not known here. */
+	hostLayers: EnvVarSource[];
+}
+
+/**
+ * The environment of a hosted agent (`hostedPointer()`), as far as it is known here. The host
+ * merges its OWN global and provider-level layers, and a Local Models gateway belongs to the
+ * machine it was set on, so this computer's layers name an account the turn never runs as. A
+ * provider-level set reaches no agent that has a record of its own, on the host as here.
+ */
+export function resolveHostedAgentEnvironment(
+	session: Record<string, string> | undefined
+): HostedAgentEnvironment {
+	return {
+		vars: resolveAgentEnvironment({ session }),
+		hostLayers: session === undefined ? ['global', 'agent'] : ['global'],
+	};
+}
+
+/** The line shown beside a {@link HostedAgentEnvironment}: whose layers are missing from it. */
+export function hostEnvironmentNote(host: string, hostLayers: readonly EnvVarSource[]): string {
+	const layers = hostLayers.map(envSourceLabel).join(' and ');
+	return `Runs on ${host}, which adds its own ${layers} variables. They are not known here.`;
+}
+
 /** Human label for a layer, for UI that explains where a value was set. */
 export function envSourceLabel(source: EnvVarSource): string {
 	switch (source) {

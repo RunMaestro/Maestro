@@ -68,7 +68,7 @@ beforeEach(() => {
 	mockKill.mockResolvedValue(true);
 	mockGetCustomEnvVars.mockResolvedValue({});
 	mockCheckCodexSignIn.mockResolvedValue({ authState: 'unauthenticated' });
-	useSettingsStore.setState({ shellEnvVars: {} } as never);
+	useSettingsStore.setState({ shellEnvVars: {}, federationHostedAgents: false } as never);
 
 	const maestro = (window as any).maestro;
 	maestro.process.spawnTerminalTab = mockSpawnTerminalTab;
@@ -136,6 +136,29 @@ describe('ReauthModal PTY lifecycle and SSH routing safety', () => {
 			remoteId: 'remote-1',
 			workingDirOverride: '/srv/project',
 		});
+	});
+
+	// Hosted over SSH: the host runs the turns with its own provider-level account.
+	it("keeps this computer's account out of a login for a hosted agent", async () => {
+		useSettingsStore.setState({
+			shellEnvVars: { GLOBAL: '1' },
+			federationHostedAgents: true,
+		} as never);
+		mockGetCustomEnvVars.mockResolvedValue({ CLAUDE_CONFIG_DIR: '/here/.claude-a' });
+		const session = createMockSession({
+			id: 'sess-1',
+			sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+			liftedTo: { peer: 'box', agentId: 'h1', at: 1 },
+		} as any);
+		render(
+			<ReauthModal theme={mockTheme} outage={createOutage()} session={session} onClose={vi.fn()} />
+		);
+		await flushSpawn();
+
+		expect(screen.queryByTestId('reauth-profile-pill')).toBeNull();
+		expect(screen.getByTestId('reauth-host-env-note').textContent).toContain('Runs on box');
+		expect(mockSpawnTerminalTab.mock.calls[0][0]).toMatchObject({ ownEnvOnly: true });
+		expect(mockSpawnTerminalTab.mock.calls[0][0].shellEnvVars).toBeUndefined();
 	});
 });
 

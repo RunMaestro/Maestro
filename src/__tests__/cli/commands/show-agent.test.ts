@@ -963,6 +963,7 @@ describe('show-agent command', () => {
 					peer,
 					agent: { id: 'host-1', customModel: 'other' },
 					client: {
+						connection: { host: () => ({ kind: 'headless' }) },
 						history: {
 							list: async () => ({
 								ok: true,
@@ -1341,6 +1342,85 @@ describe('show-agent: the environment an agent is spawned with', () => {
 	it('reports no variables as null and an empty list, not as an error', () => {
 		vi.mocked(getSessionById).mockReturnValue(agent());
 		showAgent('agent-123', { json: true });
-		expect(shown()).toMatchObject({ customEnvVars: null, parkedEnvVars: null, effectiveEnv: [] });
+		expect(shown()).toMatchObject({
+			customEnvVars: null,
+			parkedEnvVars: null,
+			effectiveEnv: [],
+			effectiveEnvPartial: null,
+		});
+	});
+
+	// The host runs a hosted agent's turns with its own layers. This computer's
+	// CLAUDE_CONFIG_DIR was once reported here while the turn ran as another account.
+	describe('of a hosted agent', () => {
+		const hostAnswers = (hostAgent: Record<string, unknown>, kind = 'headless') =>
+			hostClient.read.mockImplementation(async (peer, read) => ({
+				peer,
+				value: await read({
+					peer,
+					agent: { id: 'host-1', ...hostAgent },
+					client: {
+						connection: { host: () => ({ kind }) },
+						history: { list: async () => ({ ok: true, value: [] }) },
+					},
+				}),
+			}));
+
+		beforeEach(() => {
+			vi.mocked(readSettingValue).mockImplementation((key: string) =>
+				key === 'shellEnvVars' ? { EDITOR: 'vim' } : undefined
+			);
+			vi.mocked(readAgentConfigValue).mockReturnValue({ CLAUDE_CONFIG_DIR: '/here/.claude-a' });
+		});
+
+		const hosted = (overrides: Partial<SessionInfo> = {}) =>
+			vi.mocked(getSessionById).mockReturnValue(
+				agent({
+					gatewayUrl: 'http://127.0.0.1:8787',
+					liftedTo: { peer: 'box', agentId: 'host-1', at: 1 },
+					...overrides,
+				} as Partial<SessionInfo>)
+			);
+
+		it("lists none of this computer's layers and names the ones the host fills", async () => {
+			hosted();
+			hostAnswers({});
+			await showAgent('agent-123', { json: true });
+			expect(shown().effectiveEnv).toEqual([]);
+			expect(shown().effectiveEnvPartial).toMatchObject({
+				host: 'box',
+				hostLayers: ['global', 'agent'],
+				withheld: [],
+			});
+		});
+
+		it("reads the agent's own variables from the host, not a secret that stayed here", async () => {
+			hosted({
+				customEnvVars: { OWN: 'x', ANTHROPIC_API_KEY: 'sk-ant-0123456789abcdef' },
+			} as never);
+			hostAnswers({ customEnvVars: { OWN: 'x' } });
+			await showAgent('agent-123', { json: true });
+			expect(shown().effectiveEnv.map((entry: { key: string }) => entry.key)).toEqual(['OWN']);
+			// Its own record replaces the provider-level set on the host too.
+			expect(shown().effectiveEnvPartial.hostLayers).toEqual(['global']);
+		});
+
+		it('names a secret a desktop host holds without its value', async () => {
+			hosted();
+			hostAnswers({ customEnvVars: {}, customEnvVarsWithheld: ['API_TOKEN'] }, 'desktop');
+			await showAgent('agent-123', { json: true });
+			expect(shown().effectiveEnvPartial.withheld).toEqual(['API_TOKEN']);
+		});
+
+		it.each([
+			['cannot be read', () => hostClient.read.mockResolvedValue({ peer: 'box', error: 'down' })],
+			['does not report env', () => hostAnswers({}, 'desktop')],
+		])("falls back to the agent's own variables here when the host %s", async (_label, answer) => {
+			hosted({ customEnvVars: { OWN: 'x' } } as never);
+			answer();
+			await showAgent('agent-123', { json: true });
+			expect(shown().effectiveEnv).toMatchObject([{ key: 'OWN', source: 'session' }]);
+			expect(shown().effectiveEnvPartial.host).toBe('box');
+		});
 	});
 });

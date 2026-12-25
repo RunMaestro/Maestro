@@ -66,6 +66,7 @@ import {
 	formatConversationDuration,
 } from '../../../shared/tabConversationStats';
 import { useProviderProfiles } from '../../hooks/stats/useProviderProfiles';
+import { turnHostPointer } from '../../../shared/executionTarget';
 import { projectTabProvider } from '../../utils/providerTabSessions';
 import {
 	isImplicitDefaultProfile,
@@ -267,7 +268,10 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 	);
 	const resolvedConfigDirKey = useResolvedClaudeConfigDirKey(providerSession);
 	const batchUsageSnapshot = useClaudeUsageSnapshot(resolvedConfigDirKey);
-	const showBatchUsage = providerSession.toolType === 'claude-code';
+	// A hosted agent spends its host's account; the samples here are this computer's.
+	const hostingOn = useSettingsStore((s) => s.federationHostedAgents === true);
+	const showBatchUsage =
+		providerSession.toolType === 'claude-code' && !turnHostPointer(providerSession, hostingOn);
 
 	// Provider profile for the tab in view - the same attribution the Usage
 	// Dashboard files this agent under, so the account named here and the

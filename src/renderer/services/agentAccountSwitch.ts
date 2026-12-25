@@ -24,6 +24,7 @@ import { collectSnoozedAiTabs, isSnoozedGroup } from '../utils/snoozeHelpers';
 import { isWebDesktop } from '../utils/runtimeContext';
 import { prepareSessionForPersistence } from '../hooks/utils/useDebouncedPersistence';
 import { resolveAgentEnvironment } from '../../shared/agentEnvironment';
+import { turnHostPointer } from '../../shared/executionTarget';
 import {
 	getAccountKeyHelpers,
 	getProviderProfileConfig,
@@ -77,7 +78,10 @@ function blockerFor(session: Session, providerEnv: Record<string, string>): stri
 		toolType: session.toolType,
 		env,
 		agentName: session.name,
-		remote: Boolean(session.sessionSshRemoteConfig?.enabled),
+		remote:
+			Boolean(session.sessionSshRemoteConfig?.enabled) ||
+			turnHostPointer(session, useSettingsStore.getState().federationHostedAgents === true) !==
+				undefined,
 	});
 }
 

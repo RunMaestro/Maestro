@@ -78,6 +78,8 @@ export interface LoginTerminalSpawn {
 	cwd?: string;
 	toolType?: string;
 	customEnvVars?: Record<string, string>;
+	/** A hosted agent's login: this computer's global and provider-level env stay out of it. */
+	ownEnvOnly?: boolean;
 }
 
 export interface LoginTerminalProps {
@@ -283,6 +285,7 @@ export function LoginTerminal({
 				shellEnvVars: inputs.shellEnvVars,
 				toolType: inputs.toolType,
 				sessionCustomEnvVars: inputs.customEnvVars,
+				...(inputs.ownEnvOnly ? { ownEnvOnly: true } : {}),
 				sessionSshRemoteConfig: inputs.sshConfig,
 			})
 			.then((result) => {

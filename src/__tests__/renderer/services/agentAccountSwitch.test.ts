@@ -18,6 +18,7 @@ import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useRetryStore, type RetryEntry } from '../../../renderer/stores/retryStore';
 import { resolveAgentAccountDir } from '../../../shared/agentAccountDir';
 import { createMockAITab, createMockSession } from '../../helpers';
+import { pairedStationFields } from '../../helpers/mockSession';
 import type { Session } from '../../../renderer/types';
 
 const HOME = '/home/testuser';
@@ -204,6 +205,12 @@ describe('loadAgentAccountContext', () => {
 		});
 		const context = await loadAgentAccountContext(session);
 		expect(context.blocker).toMatch(/SSH/);
+		expect(window.maestro.agents.getProviderAccounts).not.toHaveBeenCalled();
+	});
+
+	it("does not offer this computer's accounts to an agent on a paired station", async () => {
+		const context = await loadAgentAccountContext(seed(pairedStationFields()));
+		expect(context.blocker).toMatch(/another machine/);
 		expect(window.maestro.agents.getProviderAccounts).not.toHaveBeenCalled();
 	});
 });
