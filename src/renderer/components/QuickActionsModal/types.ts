@@ -54,6 +54,8 @@ export interface QuickAction {
 	inHiddenGroup?: boolean;
 	/** Studio thread rows only: when it last had activity, which orders them. */
 	recentAt?: number;
+	/** Studio's main list only: the heading this row sits under, set by the sort. */
+	section?: string;
 }
 
 /**

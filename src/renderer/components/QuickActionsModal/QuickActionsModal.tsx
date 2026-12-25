@@ -60,6 +60,7 @@ import { outputSearchKeyFor } from '../../utils/outputSearch';
 import { logger } from '../../utils/logger';
 import { createDebugPackage } from '../../services/debugPackage';
 import { createQuickConversation } from '../../services/studioProviderSwitch';
+import { isUntouchedThread } from '../../utils/studioThreads';
 import { getActiveTabInfo } from './utils/activeTabInfo';
 import {
 	filterAndSortQuickActions,
@@ -708,7 +709,9 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				? buildSessionJumpCommands({
 						// Studio opens on somewhere else to go, so the open thread is left out.
 						sessions: studio
-							? switchableSessions.filter((s) => s.id !== activeSession?.id && !s.archivedAt)
+							? switchableSessions.filter(
+									(s) => s.id !== activeSession?.id && !s.archivedAt && !isUntouchedThread(s)
+								)
 							: switchableSessions,
 						setActiveSessionId,
 						revealJumpTarget,
@@ -1694,7 +1697,8 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				filterAndSortQuickActions(actions, search, mode, studio),
 				search,
 				mode,
-				(query) => useModalStore.getState().openModal('recall', { query })
+				(query) => useModalStore.getState().openModal('recall', { query }),
+				studio
 			),
 		[actions, search, mode, studio]
 	);

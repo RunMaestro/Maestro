@@ -108,12 +108,21 @@ export function filterAndSortQuickActions(
 			: []
 	);
 	const placeOf = (action: QuickAction) => {
-		if (query) return action.recentAt !== undefined ? 0 : 1;
+		if (query) return action.recentAt !== undefined ? 0 : isDestructiveAction(action) ? 2 : 1;
 		if (recentThreads.has(action.id)) return 0;
 		if (isDestructiveAction(action)) return 4;
 		const likely = LIKELY_ACTIONS.indexOf(action.id);
 		if (likely >= 0) return 1 + likely / LIKELY_ACTIONS.length;
 		return action.recentAt !== undefined ? 2 : 3;
+	};
+	/** The heading for each place above, so threads and commands never run together. */
+	const sectionOf = ({ action, inLabel }: ScoredAction) => {
+		if (query && !inLabel) return 'Other matches';
+		const place = placeOf(action);
+		if (query) return place === 0 ? 'Threads and agents' : 'Commands';
+		if (place === 0) return 'Recent';
+		if (place < 2) return 'Suggested';
+		return place === 2 ? 'More threads and agents' : 'All commands';
 	};
 
 	return scored
@@ -131,7 +140,8 @@ export function filterAndSortQuickActions(
 			}
 			if (left.inLabel !== right.inLabel) return left.inLabel ? -1 : 1;
 			if (studio && mode === 'main') {
-				const byPlace = placeOf(a) - placeOf(b);
+				// Loose matches share one section, so there the score alone decides.
+				const byPlace = query && !left.inLabel ? 0 : placeOf(a) - placeOf(b);
 				if (byPlace !== 0) return byPlace;
 				if (!query) {
 					const byTime = (b.recentAt ?? 0) - (a.recentAt ?? 0);
@@ -152,7 +162,7 @@ export function filterAndSortQuickActions(
 			}
 			return a.label.localeCompare(b.label);
 		})
-		.map((s) => s.action);
+		.map((s) => (studio && mode === 'main' ? { ...s.action, section: sectionOf(s) } : s.action));
 }
 
 /**
@@ -183,7 +193,8 @@ export function withSearchForQueryAction(
 	filtered: QuickAction[],
 	search: string,
 	mode: QuickActionMode,
-	openSearch: (query: string) => void
+	openSearch: (query: string) => void,
+	studio = false
 ): QuickAction[] {
 	const query = search.trim();
 	if (mode !== 'main' || !query) return filtered;
@@ -192,7 +203,8 @@ export function withSearchForQueryAction(
 		{
 			id: SEARCH_FOR_QUERY_ACTION_ID,
 			label: `Search for "${query}"`,
-			subtext: "Search every agent's conversations",
+			subtext: studio ? 'Search every thread and agent' : "Search every agent's conversations",
+			...(studio ? { section: 'Messages' } : {}),
 			action: () => openSearch(query),
 		},
 	];

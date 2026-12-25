@@ -2537,6 +2537,7 @@ function MaestroConsoleInner() {
 			sessionsRef,
 			setSessions,
 			activeSessionId,
+			mentionOpen: atMentionOpen,
 			// PERF: Omit activeSession - hook self-sources fileTree. Chrome equality
 			// deliberately excludes fileTree; passing that slice would stale the panel.
 			rightPanelRef,

@@ -1,6 +1,6 @@
 import React, { memo } from 'react';
 import type { MutableRefObject } from 'react';
-import { File, Folder, Users } from 'lucide-react';
+import { Bot, File, Folder, MessageSquare, Users } from 'lucide-react';
 import type { Theme } from '../../../types';
 import {
 	buildMentionAccept,
@@ -12,6 +12,9 @@ import { getAgentIcon } from '../../../constants/agentIcons';
 import { getAgentDisplayName } from '../../../../shared/agentMetadata';
 import { AgentModePill } from '../../SessionList/AgentModePill';
 import { selectSessionById, useSessionStore } from '../../../stores/sessionStore';
+import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
+import { isConversationSession } from '../../../utils/studioThreads';
+import { isSessionRemote } from '../../../utils/sessionHelpers';
 import { ComposerPopoverFrame, ComposerPopoverRow } from './ComposerPopoverFrame';
 
 interface AtMentionPopoverProps {
@@ -83,6 +86,32 @@ const MentionAgentModePill = memo(function MentionAgentModePill({
 	return session ? <AgentModePill theme={theme} session={session} /> : null;
 });
 
+/** Studio: a thread and an agent look and read here as they do in the Left Bar. */
+const StudioMentionKind = memo(function StudioMentionKind({
+	theme,
+	sessionId,
+	part,
+}: {
+	theme: Theme;
+	sessionId: string | undefined;
+	part: 'icon' | 'word';
+}) {
+	const session = useSessionStore((s) => (sessionId ? selectSessionById(sessionId)(s) : undefined));
+	const thread = isConversationSession(session);
+	if (part === 'icon') {
+		const Icon = thread ? MessageSquare : Bot;
+		return <Icon className="w-3.5 h-3.5 flex-shrink-0" style={{ color: theme.colors.textDim }} />;
+	}
+	return (
+		<>
+			{session && isSessionRemote(session) && <AgentModePill theme={theme} session={session} />}
+			<span className="text-2xs flex-shrink-0" style={{ color: theme.colors.textDim }}>
+				{thread ? 'thread' : 'agent'}
+			</span>
+		</>
+	);
+});
+
 const ZERO_COUNTS: Record<MentionCategory, number> = {
 	all: 0,
 	files: 0,
@@ -111,6 +140,7 @@ export const AtMentionPopover = memo(function AtMentionPopover({
 	inputRef,
 	showCategoryBar = true,
 }: AtMentionPopoverProps) {
+	const studio = useSettingsStore(selectStudioEnabled);
 	// The picker stays mounted while open (even with zero rows) so the category
 	// bar and empty-state row remain visible - it never silently collapses.
 	if (!isOpen || isTerminalMode) {
@@ -150,8 +180,13 @@ export const AtMentionPopover = memo(function AtMentionPopover({
 
 	// Distinguish "no other agents exist" (empty filter + zero rows -> actionable
 	// guidance) from a plain filter miss.
-	const emptyLabel =
-		category === 'agents' && !filter ? NO_OTHER_AGENTS_LABEL : EMPTY_LABELS[category];
+	const emptyLabel = studio
+		? filter
+			? `Nothing matches "${filter}"`
+			: 'Nothing here yet'
+		: category === 'agents' && !filter
+			? NO_OTHER_AGENTS_LABEL
+			: EMPTY_LABELS[category];
 
 	return (
 		<ComposerPopoverFrame
@@ -181,7 +216,9 @@ export const AtMentionPopover = memo(function AtMentionPopover({
 											: '2px solid transparent',
 									}}
 								>
-									<span>{CATEGORY_LABELS[cat]}</span>
+									<span>
+										{studio && cat === 'agents' ? 'Threads and agents' : CATEGORY_LABELS[cat]}
+									</span>
 									<span
 										className="text-2xs px-1 rounded"
 										style={{
@@ -205,7 +242,7 @@ export const AtMentionPopover = memo(function AtMentionPopover({
 					style={{ color: theme.colors.textDim }}
 				>
 					{emptyLabel}
-					{filter && <span className="opacity-70"> matching &quot;{filter}&quot;</span>}
+					{filter && !studio && <span className="opacity-70"> matching &quot;{filter}&quot;</span>}
 				</div>
 			) : (
 				items.map((item, idx) => {
@@ -230,16 +267,18 @@ export const AtMentionPopover = memo(function AtMentionPopover({
 										className="w-3.5 h-3.5 flex-shrink-0"
 										style={{ color: theme.colors.accent }}
 									/>
+								) : studio ? (
+									<StudioMentionKind theme={theme} sessionId={item.targetSessionId} part="icon" />
 								) : (
 									<span className="w-4 flex-shrink-0 text-center leading-none">
 										{getAgentIcon(item.toolType ?? '')}
 									</span>
 								)}
 								<span className="flex-1 truncate font-medium">{item.displayText}</span>
-								{!isGroup && item.targetSessionId && (
+								{!isGroup && !studio && item.targetSessionId && (
 									<MentionAgentModePill theme={theme} sessionId={item.targetSessionId} />
 								)}
-								{!isGroup && item.toolType && (
+								{!isGroup && !studio && item.toolType && (
 									<span className="text-2xs opacity-50 flex-shrink-0">
 										{getAgentDisplayName(item.toolType)}
 									</span>
@@ -252,17 +291,21 @@ export const AtMentionPopover = memo(function AtMentionPopover({
 										{item.memberSessionIds?.length === 1 ? 'agent' : 'agents'}
 									</span>
 								)}
-								<span
-									className="text-3xs px-1 py-0.5 rounded flex-shrink-0 uppercase tracking-wide"
-									style={{
-										backgroundColor: isGroup
-											? `${theme.colors.accent}30`
-											: `${theme.colors.textDim}25`,
-										color: isGroup ? theme.colors.accent : theme.colors.textDim,
-									}}
-								>
-									{isGroup ? 'group' : 'agent'}
-								</span>
+								{studio && !isGroup ? (
+									<StudioMentionKind theme={theme} sessionId={item.targetSessionId} part="word" />
+								) : (
+									<span
+										className="text-3xs px-1 py-0.5 rounded flex-shrink-0 uppercase tracking-wide"
+										style={{
+											backgroundColor: isGroup
+												? `${theme.colors.accent}30`
+												: `${theme.colors.textDim}25`,
+											color: isGroup ? theme.colors.accent : theme.colors.textDim,
+										}}
+									>
+										{isGroup ? 'group' : 'agent'}
+									</span>
+								)}
 							</ComposerPopoverRow>
 						);
 					}
