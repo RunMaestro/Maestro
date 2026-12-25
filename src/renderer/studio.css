@@ -6626,3 +6626,86 @@ html[data-studio][data-phone='true'] [data-testid='phone-composer-handle'] {
 		inset: -26px 0 0;
 	}
 }
+
+/* ---------------------------------------------------------------------------
+   PERMISSION
+   The question, the thing itself, then answers in order of reach.
+   --------------------------------------------------------------------------- */
+html[data-studio] [data-studio-permission] {
+	display: grid;
+	gap: 12px;
+	font: 400 max(14px, 0.95rem)/1.5 var(--studio-ui);
+
+	& h2 {
+		font-size: max(17px, 1.15rem);
+		font-weight: 600;
+		line-height: 1.3;
+	}
+
+	& h2 + p {
+		margin-top: -8px;
+	}
+
+	& p {
+		font-size: max(13px, 0.875rem);
+	}
+
+	& pre {
+		max-height: 14rem;
+		overflow: auto;
+		padding: 10px 12px;
+		border: 1px solid var(--studio-line);
+		border-radius: var(--studio-radius);
+		background-color: var(--bg-main);
+		font: 400 max(13px, 0.875rem)/1.55 var(--maestro-font-mono, monospace);
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+
+	& [data-studio-permission-change] {
+		max-height: 18rem;
+		overflow: auto;
+	}
+
+	& input {
+		min-height: 38px;
+		padding-inline: 12px;
+		border: 1px solid var(--studio-line-strong);
+		border-radius: var(--studio-radius);
+		background: transparent;
+		font: inherit;
+	}
+
+	& [data-studio-permission-actions] {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: flex-end;
+		gap: 8px;
+	}
+
+	& button {
+		min-height: 36px;
+		padding-inline: 14px;
+		border: 1px solid var(--studio-line-strong);
+		border-radius: var(--studio-radius);
+		font-weight: 500;
+	}
+
+	& button:first-child {
+		margin-right: auto;
+	}
+
+	& button[data-primary] {
+		border-color: transparent;
+		font-weight: 600;
+	}
+
+	& button:not([data-primary]):hover {
+		background-color: var(--studio-hover);
+	}
+
+	& :is(button, input):focus-visible {
+		outline: 2px solid var(--accent-color);
+		outline-offset: 2px;
+	}
+}

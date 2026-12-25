@@ -410,6 +410,7 @@ export function createProcessCoreApi() {
 				// permission requests omit both fields (unchanged shape).
 				kind?: 'question';
 				questions?: ParsedQuestion[];
+				turnScoped?: true;
 			}) => void
 		): (() => void) => subscribeIpc('process:permission-request', callback),
 
@@ -419,7 +420,7 @@ export function createProcessCoreApi() {
 		respondPermission: (
 			requestId: string,
 			decision:
-				| { behavior: 'allow'; updatedInput?: Record<string, unknown> }
+				| { behavior: 'allow'; updatedInput?: Record<string, unknown>; forTurn?: true }
 				| { behavior: 'deny'; message: string }
 		): Promise<boolean> => ipcRenderer.invoke('permission:respond', requestId, decision),
 

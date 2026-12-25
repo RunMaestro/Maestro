@@ -27,7 +27,9 @@ import {
 	type PermissionRequestUI,
 } from '../../stores/permissionRequestStore';
 import { QuestionPrompt } from './QuestionPrompt';
+import { StudioPermissionBody } from './StudioPermissionBody';
 import { useSessionStore } from '../../stores/sessionStore';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { getBaseSessionId } from '../../utils/sessionIdParser';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 
@@ -67,6 +69,10 @@ function PermissionPromptInner({ theme }: PermissionPromptProps) {
 		return s.sessions.find((agent) => agent.id === baseId)?.toolType;
 	});
 	const agentName = agentToolType ? getAgentDisplayName(agentToolType) : 'The agent';
+	const studio = useSettingsStore(selectStudioEnabled);
+	const threadId = studio && requestSessionId ? getBaseSessionId(requestSessionId) : undefined;
+	const threadName = useSessionStore((s) => s.sessions.find((t) => t.id === threadId)?.name);
+	const folder = useSessionStore((s) => s.sessions.find((t) => t.id === threadId)?.cwd);
 
 	// Wire the IPC listeners once.
 	useEffect(() => {
@@ -185,60 +191,102 @@ function PermissionPromptInner({ theme }: PermissionPromptProps) {
 					color: theme.colors.textMain,
 				}}
 			>
-				<div className="flex items-center gap-2 mb-3">
-					<ShieldQuestion className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<h2 className="text-sm font-semibold">Permission required</h2>
-				</div>
-				<p className="text-xs mb-2" style={{ color: theme.colors.textDim }}>
-					{agentName} wants to use{' '}
-					<span className="font-semibold" style={{ color: theme.colors.textMain }}>
-						{request.toolName}
-					</span>
-					.
-				</p>
-				<pre
-					className="text-xs rounded-md p-3 mb-4 overflow-auto max-h-48 select-text whitespace-pre-wrap break-words"
-					style={{
-						backgroundColor: theme.colors.bgMain,
-						color: theme.colors.textMain,
-						border: `1px solid ${theme.colors.border}`,
-					}}
-				>
-					{action}
-				</pre>
-				<div className="flex justify-end gap-2">
-					{/* Deny is the default-focused action: this is a fail-safe prompt, so a
-					    stray Enter/Space must NOT approve a potentially destructive tool
-					    call. Matches the Escape-denies behavior above. */}
-					<button
-						onClick={onDeny}
-						autoFocus
-						className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-md cursor-pointer transition-colors"
-						style={{
-							backgroundColor: 'transparent',
-							color: theme.colors.error,
-							border: `1px solid ${theme.colors.error}60`,
-						}}
-					>
-						<X className="w-3.5 h-3.5" />
-						Deny
-					</button>
-					<button
-						onClick={onAllow}
-						className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-md cursor-pointer transition-colors"
-						style={{
-							backgroundColor: theme.colors.accent,
-							color: theme.colors.accentForeground,
-							border: `1px solid ${theme.colors.accent}`,
-						}}
-					>
-						<Check className="w-3.5 h-3.5" />
-						Allow
-					</button>
-				</div>
+				{studio ? (
+					<StudioPermissionBody
+						key={request.requestId}
+						theme={theme}
+						request={request}
+						agentName={agentName}
+						threadName={threadName}
+						folder={folder}
+						action={action}
+						onDecide={(decision) => respond(request.requestId, decision)}
+					/>
+				) : (
+					<ClassicPermissionBody
+						theme={theme}
+						request={request}
+						agentName={agentName}
+						action={action}
+						onDeny={onDeny}
+						onAllow={onAllow}
+					/>
+				)}
 			</div>
 		</div>,
 		document.body
+	);
+}
+
+function ClassicPermissionBody({
+	theme,
+	request,
+	agentName,
+	action,
+	onDeny,
+	onAllow,
+}: {
+	theme: Theme;
+	request: PermissionRequestUI;
+	agentName: string;
+	action: string;
+	onDeny: () => void;
+	onAllow: () => void;
+}) {
+	return (
+		<>
+			<div className="flex items-center gap-2 mb-3">
+				<ShieldQuestion className="w-5 h-5" style={{ color: theme.colors.accent }} />
+				<h2 className="text-sm font-semibold">Permission required</h2>
+			</div>
+			<p className="text-xs mb-2" style={{ color: theme.colors.textDim }}>
+				{agentName} wants to use{' '}
+				<span className="font-semibold" style={{ color: theme.colors.textMain }}>
+					{request.toolName}
+				</span>
+				.
+			</p>
+			<pre
+				className="text-xs rounded-md p-3 mb-4 overflow-auto max-h-48 select-text whitespace-pre-wrap break-words"
+				style={{
+					backgroundColor: theme.colors.bgMain,
+					color: theme.colors.textMain,
+					border: `1px solid ${theme.colors.border}`,
+				}}
+			>
+				{action}
+			</pre>
+			<div className="flex justify-end gap-2">
+				{/* Deny is the default-focused action: this is a fail-safe prompt, so a
+					    stray Enter/Space must NOT approve a potentially destructive tool
+					    call. Matches the Escape-denies behavior above. */}
+				<button
+					onClick={onDeny}
+					autoFocus
+					className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-md cursor-pointer transition-colors"
+					style={{
+						backgroundColor: 'transparent',
+						color: theme.colors.error,
+						border: `1px solid ${theme.colors.error}60`,
+					}}
+				>
+					<X className="w-3.5 h-3.5" />
+					Deny
+				</button>
+				<button
+					onClick={onAllow}
+					className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-md cursor-pointer transition-colors"
+					style={{
+						backgroundColor: theme.colors.accent,
+						color: theme.colors.accentForeground,
+						border: `1px solid ${theme.colors.accent}`,
+					}}
+				>
+					<Check className="w-3.5 h-3.5" />
+					Allow
+				</button>
+			</div>
+		</>
 	);
 }
 

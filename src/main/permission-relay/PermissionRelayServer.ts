@@ -299,6 +299,7 @@ export class PermissionRelayServer {
 		// AskUserQuestion is surfaced as a question picker, not an allow/deny
 		// prompt. Ordinary tools return null here and stay byte-for-byte unchanged.
 		const questionFields = parseQuestionRequest(toolName, input);
+		if (!questionFields && binding.turnGrants?.has(toolName)) return { behavior: 'allow' };
 		const request: PermissionRequest = {
 			requestId,
 			token,
@@ -308,6 +309,8 @@ export class PermissionRelayServer {
 			input,
 			createdAt: Date.now(),
 			...(questionFields ?? {}),
+			// Only the bridge belongs to a process that ends with its turn.
+			...(socket && !questionFields ? { turnScoped: true as const } : {}),
 		};
 
 		const cancelled: PermissionDecision = {
@@ -370,7 +373,10 @@ export class PermissionRelayServer {
 			socket?.removeListener('close', onClose);
 		}
 
-		return decision;
+		if (decision.behavior !== 'allow' || !decision.forTurn) return decision;
+		const { forTurn: _forTurn, ...once } = decision;
+		if (request.turnScoped) (binding.turnGrants ??= new Set()).add(toolName);
+		return once;
 	}
 
 	private send(socket: net.Socket, msg: ServerToBridgeMessage): void {

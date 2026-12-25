@@ -14,12 +14,14 @@
  */
 
 /**
- * The decision returned to Claude Code for a single tool-permission request.
- * Mirrors the Claude Code permission-prompt-tool contract: the tool result's
- * text content must be a JSON string of exactly this shape.
+ * The person's answer to a single tool-permission request. Without `forTurn`
+ * it mirrors the Claude Code permission-prompt-tool contract: the tool result's
+ * text content must be a JSON string of exactly this shape. `forTurn` is
+ * Maestro's own: it also answers this turn's later requests for the same tool,
+ * and never reaches the provider.
  */
 export type PermissionDecision =
-	| { behavior: 'allow'; updatedInput?: Record<string, unknown> }
+	| { behavior: 'allow'; updatedInput?: Record<string, unknown>; forTurn?: true }
 	| { behavior: 'deny'; message: string };
 
 /**
@@ -62,12 +64,19 @@ export interface PermissionRequest {
 	kind?: 'question';
 	/** Parsed AskUserQuestion questions; present only when `kind === 'question'`. */
 	questions?: ParsedQuestion[];
+	/** The asking process lives for one turn, so "for this turn" can be offered. */
+	turnScoped?: true;
 }
 
 /** Identifies which session/tab a spawn's relay token belongs to. */
 export interface RelaySpawnBinding {
 	sessionId: string;
 	tabId?: string;
+	/**
+	 * Tools the person allowed for the rest of this spawn's turn. Held only here,
+	 * so the grant ends when the process does and is never written anywhere.
+	 */
+	turnGrants?: Set<string>;
 }
 
 // --- Wire protocol: bridge (client) <-> Maestro (server) over the UDS. ---
