@@ -214,6 +214,18 @@ describe('who may choose the watched agents', () => {
 		expect(set).not.toHaveBeenCalled();
 	});
 
+	it('lets anybody stop the judge, but only the owner allow it again', async () => {
+		const set = register();
+		const change = handlers.get('pianola:set-judge-answers')!;
+		await change({ type: 'bridge' }, false);
+		expect(set).toHaveBeenCalledWith('pianolaJudgeAnswers', false);
+		set.mockClear();
+		await expect(change({ type: 'bridge' }, true)).rejects.toThrow('Only the owner');
+		expect(set).not.toHaveBeenCalled();
+		await change(ownerEvent, true);
+		expect(set).toHaveBeenCalledWith('pianolaJudgeAnswers', true);
+	});
+
 	it('names the lists whose task approval predates the current rules', async () => {
 		register();
 		const list = (id: string, ruleSetRevision: string) =>
@@ -695,6 +707,37 @@ import { synthesizeSuggestions } from '../../../shared/pianola/pianola-synthesis
 import { settledDecisionPairs } from '../../../shared/pianola/transcript-mining';
 import { handleBridgeInvoke } from '../../../main/web-server/handlers/bridgeHandlers';
 import { setBridgeGuardContextProvider } from '../../../main/web-server/handlers/bridgePathGuard';
+
+describe('approving a reviewed task', () => {
+	const plan = (over: object): PianolaPlan => ({
+		id: 'plan-1',
+		title: 'Launch',
+		createdAt: 1,
+		tasks: [
+			{
+				id: 'copy',
+				title: 'Copy',
+				prompt: 'Write it',
+				dependsOn: [],
+				status: 'needs_review',
+				...over,
+			},
+			{ id: 'send', title: 'Send', prompt: 'Send it', dependsOn: ['copy'], status: 'pending' },
+		],
+	});
+
+	it('releases the next task, but never stands in for checks that still have to pass', async () => {
+		registerPianolaHandlers({ settingsStore: settingsStore(true), supervisor });
+		const approve = () =>
+			handlers.get('pianola:approve-plan-task')!({}, 'plan-1', 'copy') as Promise<PianolaPlan>;
+		store.readPlans.mockReturnValue([plan({})]);
+		expect((await approve()).tasks.map((task) => task.status)).toEqual(['done', 'pending']);
+		store.readPlans.mockReturnValue([plan({ holdReason: 'acceptance' })]);
+		await expect(approve()).rejects.toThrow('has to pass its checks');
+		store.readPlans.mockReturnValue([plan({ status: 'failed' })]);
+		await expect(approve()).rejects.toThrow('not waiting for a review');
+	});
+});
 
 describe('OW owner review', () => {
 	const event = { sender: native.sender, senderFrame: native.sender.mainFrame };

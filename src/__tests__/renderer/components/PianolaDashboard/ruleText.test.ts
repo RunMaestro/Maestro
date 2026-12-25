@@ -5,9 +5,11 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+	describeUsage,
 	previewRule,
 	repeatedAsks,
 	ruleFromAsk,
+	ruleUsage,
 	ruleWhen,
 } from '../../../../renderer/components/PianolaDashboard/ruleText';
 import {
@@ -35,6 +37,24 @@ const rule = (over: Partial<PianolaRule> = {}): PianolaRule => ({
 	createdAt: 1,
 	updatedAt: 1,
 	...over,
+});
+
+describe('ruleUsage', () => {
+	it('never counts a reply that did not arrive as an answer', () => {
+		const used = (dispatched: boolean) =>
+			decision('a', 'Run the tests?', {
+				decision: {
+					action: 'auto_answer',
+					answer: 'Yes.',
+					matchedRuleId: 'draft',
+					reason: 'matched auto-answer rule',
+				},
+				dispatched,
+			});
+		const usage = ruleUsage([used(true), used(true), used(false)]).get('draft');
+		expect(usage).toMatchObject({ answered: 2, undelivered: 1 });
+		expect(describeUsage(usage)).toMatch(/^Answered 2 times, 1 not delivered, last /);
+	});
 });
 
 describe('previewRule', () => {

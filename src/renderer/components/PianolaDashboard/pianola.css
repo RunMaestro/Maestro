@@ -308,6 +308,12 @@ html[data-studio] .pnl-dot[data-tone='idle'] {
 	text-underline-offset: 0.2em;
 }
 
+@container pnl (min-width: 38rem) {
+	.pnl-aside {
+		margin-left: 0.5rem;
+	}
+}
+
 .pnl-link:hover {
 	text-decoration-thickness: 2px;
 }
@@ -331,15 +337,8 @@ html[data-studio] .pnl-dot[data-tone='idle'] {
 }
 
 /* An off switch is nearly the page color in light themes, so its track gets an edge. */
-:is(.pnl, .pnl-dialog) [role='switch'][aria-checked='false'] {
-	border-radius: 999px;
-	outline: 1px solid var(--pnl-edge);
-	outline-offset: 0;
-}
-
-:is(.pnl, .pnl-dialog) [role='switch'][aria-checked='false']:focus-visible {
-	outline: 2px solid var(--accent-color);
-	outline-offset: 2px;
+:is(.pnl, .pnl-dialog) [role='switch'][aria-checked='false'] > span:first-child {
+	box-shadow: 0 0 0 1px var(--pnl-edge);
 }
 
 .pnl-field option {
@@ -1060,7 +1059,7 @@ html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true']) {
 
 	/* The room for the finger overlaps the lines around it instead of pushing them away. */
 	.pnl-link {
-		margin-block: -12px;
+		margin-block: -10px;
 		padding-block: 12px;
 	}
 
