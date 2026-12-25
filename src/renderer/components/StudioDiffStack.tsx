@@ -447,7 +447,7 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 											aria-label={`Viewed ${path}`}
 											style={{ accentColor: theme.colors.accent }}
 										/>
-										Viewed
+										<span>Viewed</span>
 									</label>
 									{(onRefresh || (onOpenFile && !file.isDeletedFile)) && (
 										<StudioDiffMenu

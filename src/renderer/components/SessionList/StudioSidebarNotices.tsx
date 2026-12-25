@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import type { Theme } from '../../types';
 import { unarchiveConversation } from '../../services/studioProviderSwitch';
+import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { useArchiveUndoStore } from '../../stores/archiveUndoStore';
 
 const UNDO_MS = 10_000;
@@ -11,6 +12,7 @@ const UNDO_MS = 10_000;
  */
 export function StudioSidebarNotices({ theme }: { theme: Theme }) {
 	const archived = useArchiveUndoStore((s) => s.thread);
+	const phone = usePhoneLayout();
 	const clear = useArchiveUndoStore((s) => s.clear);
 	useEffect(() => {
 		if (!archived) return;
@@ -18,6 +20,8 @@ export function StudioSidebarNotices({ theme }: { theme: Theme }) {
 		return () => clearTimeout(timer);
 	}, [archived, clear]);
 
+	// A phone shows its notices at the top of the screen: this drawer is usually closed.
+	if (phone) return null;
 	return (
 		<div data-studio-notices>
 			{archived && (

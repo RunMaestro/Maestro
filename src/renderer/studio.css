@@ -7851,9 +7851,11 @@ html[data-studio][data-phone='true'] [data-studio-diff-stack] {
 	& [data-studio-diff-viewed] {
 		width: 44px;
 		padding: 0;
-		overflow: hidden;
-		font-size: 0;
 		justify-content: center;
+
+		& > span {
+			display: none;
+		}
 	}
 
 	& [data-studio-diff-expand] {
