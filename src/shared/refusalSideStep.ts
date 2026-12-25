@@ -32,6 +32,7 @@ import {
 	runOnDefaultContextTokens,
 	type RunOnTarget,
 } from './local-models/run-on';
+import { normalizeModelId, sameModel } from './modelPricing';
 
 /** The setting behind the toggle at the top of System Two. Off by default. */
 export const REFUSAL_SIDE_STEP_SETTING_KEY = 'refusalSideStepEnabled';
@@ -65,7 +66,10 @@ export const CLAUDE_DISABLE_REFUSAL_FALLBACK_ENV = 'CLAUDE_CODE_DISABLE_REFUSAL_
 /** What the refused turn ran on. */
 export interface RefusedTurn {
 	provider: string;
+	/** The model the turn was sent with. Absent when it ran on the provider's default. */
 	model?: string;
+	/** The model that answered, as the provider named it. Known only once it has. */
+	reportedModel?: string;
 	runOn?: RunOnTarget;
 }
 
@@ -83,11 +87,42 @@ export type RefusalSideStepPlan =
 
 const PROVIDER: RunOnTarget = Object.freeze({ type: 'provider' });
 
-function targetKey(target: { provider: string; model?: string; runOn?: RunOnTarget }): string {
-	const runOn = target.runOn ?? PROVIDER;
+/** Whether `id` names the model an alias points at: `opus` and `claude-opus-5-6`. */
+function isAliasOf(alias: string, id: string): boolean {
+	return normalizeModelId(id)
+		.split(/[^a-z0-9]+/)
+		.includes(normalizeModelId(alias));
+}
+
+/**
+ * Why asking `target` could reach the model that refused, or null when it cannot.
+ *
+ * A provider's default model has no name here: the plan, the account or the CLI's
+ * own config decides it. So a slot that names the turn's own provider and no model
+ * is turned down, whatever the turn ran on. The other way round is known once the
+ * provider has named the model that answered.
+ */
+function sameModelProblem(target: RefusalTurnTarget, turn: RefusedTurn): string | null {
+	const same = 'The Refusal model is the model that refused. Pick a different one.';
+	const runOn = turn.runOn ?? PROVIDER;
+	if (target.provider !== turn.provider) return null;
+	if (formatRunOnSpec(target.runOn) !== formatRunOnSpec(runOn)) return null;
 	// A source names its model itself; whatever the harness was set to is not used.
-	const model = runOn.type === 'source' ? '' : (target.model ?? '').trim().toLowerCase();
-	return [target.provider, formatRunOnSpec(runOn), model].join('|');
+	if (runOn.type === 'source') return same;
+
+	const asked = target.model?.trim();
+	const sent = turn.model?.trim();
+	const answered = turn.reportedModel?.trim();
+	if (!asked) {
+		if (!sent) return same;
+		return (
+			`The Refusal model is ${getAgentDisplayName(target.provider)}'s default model, which can be ` +
+			'the one that refused. Pick one of its models in Settings > Models > System Two.'
+		);
+	}
+	if ([sent, answered].some((model) => model && sameModel(asked, model))) return same;
+	// The default is the newest of its line, which is what an alias names too.
+	return !sent && answered && isAliasOf(asked, answered) ? same : null;
 }
 
 function slotTarget(
@@ -159,14 +194,8 @@ export function planRefusalSideStep(
 		};
 	}
 	const plan = slotTarget(slot, turn, reportedContextTokens);
-	if (plan.ok && targetKey(plan.target) === targetKey(turn)) {
-		return {
-			ok: false,
-			reason: 'same-model',
-			message: 'The Refusal model is the model that refused. Pick a different one.',
-		};
-	}
-	return plan;
+	const problem = plan.ok ? sameModelProblem(plan.target, turn) : null;
+	return problem ? { ok: false, reason: 'same-model', message: problem } : plan;
 }
 
 /**
@@ -174,6 +203,8 @@ export function planRefusalSideStep(
  * any settings reader. `runOn` is the launch's stored target, read here; a
  * malformed one answers false, because that launch is refused anyway. The
  * re-asked turn itself also answers false: it already runs on the Refusal model.
+ * The model of a turn on the provider's default is not known before it answers, so
+ * the renderer can still turn that one down.
  */
 export function wouldSideStepRefusal(
 	read: (key: string) => unknown,

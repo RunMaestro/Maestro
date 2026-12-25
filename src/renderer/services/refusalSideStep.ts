@@ -87,13 +87,20 @@ export type RefusalReaskPlan =
 	  }
 	| { ok: false; reason: 'not-set' | 'same-model' | 'unsupported'; message: string };
 
-/** What the tab's latest turn is asked again on, with the window its endpoint reports. */
-export function planTabReask(session: Session, tab: AITab): RefusalReaskPlan {
+/**
+ * What the tab's latest turn is asked again on, with the window its endpoint reports.
+ * `reportedModel` is the model that answered, when the caller was told it.
+ */
+export function planTabReask(
+	session: Session,
+	tab: AITab,
+	reportedModel = tab.lastReportedModel
+): RefusalReaskPlan {
 	const { modelMap, localModelEndpoints } = useSettingsStore.getState();
 	const provider = resolveTurnProvider(tab, session);
 	const plan = planRefusalSideStep(
 		modelMap,
-		{ provider, model: tab.turnModel, runOn: tab.turnRunOnTarget },
+		{ provider, model: tab.turnModel, reportedModel, runOn: tab.turnRunOnTarget },
 		refusalModelWindow(modelMap.refusal)
 	);
 	if (!plan.ok) return plan;
@@ -225,7 +232,7 @@ export function decideRefusalSideStep(
 		};
 	}
 
-	const plan = planTabReask(session, tab);
+	const plan = planTabReask(session, tab, refusal.model);
 	if (!plan.ok) return { kind: 'blocked', message: plan.message };
 
 	// A resumed session too large for the window compacts on every request and never answers.

@@ -300,6 +300,24 @@ describe('automatic refusal side-stepping', () => {
 		);
 	});
 
+	it('leaves the refusal when the Refusal model is the default that refused', () => {
+		useSettingsStore.setState({
+			modelMap: {
+				...DEFAULT_MODEL_MAP,
+				refusal: { type: 'provider', agentId: 'claude-code', modelId: 'opus' },
+			},
+		});
+		const only = session();
+		useSessionStore.setState({
+			sessions: [{ ...only, aiTabs: [{ ...tab(), turnModel: undefined }] }],
+		});
+		noteDispatch(SESSION, queuedItem(), deps);
+
+		expect(scheduleRefusalSideStep(SESSION, TAB, REFUSAL)).toBe(false);
+		expect(toasts()).toEqual([expect.stringMatching(/is the model that refused/)]);
+		expect(deleteMessagePair()).not.toHaveBeenCalled();
+	});
+
 	it("never deletes a consulted agent's reply along with the refusal", () => {
 		useSessionStore.setState({
 			sessions: [

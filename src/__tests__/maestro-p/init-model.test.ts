@@ -13,7 +13,6 @@ import {
 	initModelFromEntry,
 	lastModelAttachment,
 	resolveInitModel,
-	sameModel,
 } from '../../maestro-p/init-model';
 
 // Shape captured from a real TUI transcript (claude 2.1.296).
@@ -90,14 +89,6 @@ describe('resolveInitModel', () => {
 	it('falls back to the recorded id when the trigger named none', () => {
 		expect(resolveInitModel(null, 'claude-opus-5-5[1m]')).toBe('claude-opus-5-5[1m]');
 		expect(resolveInitModel(null, null)).toBe(null);
-	});
-});
-
-describe('sameModel', () => {
-	it('ignores the window marker and a date suffix', () => {
-		expect(sameModel('claude-opus-5-5[1m]', 'claude-opus-5-5')).toBe(true);
-		expect(sameModel('claude-haiku-4-5-20251001', 'claude-haiku-4-5')).toBe(true);
-		expect(sameModel('claude-opus-5-5', 'claude-sonnet-5-5')).toBe(false);
 	});
 });
 
