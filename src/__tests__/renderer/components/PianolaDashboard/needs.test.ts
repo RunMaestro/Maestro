@@ -5,7 +5,11 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { countNeeds, deriveNeeds } from '../../../../renderer/components/PianolaDashboard/needs';
+import {
+	choicesFor,
+	countNeeds,
+	deriveNeeds,
+} from '../../../../renderer/components/PianolaDashboard/needs';
 import type { LogEntry } from '../../../../renderer/types';
 import type { PianolaDecisionRecord } from '../../../../shared/pianola/storage';
 import { createMockAITab } from '../../../helpers/mockTab';
@@ -88,7 +92,7 @@ describe('deriveNeeds', () => {
 			}),
 		});
 		expect(questions(native, { ...origin, state: 'busy' })[0]).toMatchObject({
-			options: ['Stripe', 'Adyen'],
+			choices: [{ text: 'Stripe' }, { text: 'Adyen' }],
 			reply: 'tracked',
 		});
 	});
@@ -108,10 +112,6 @@ describe('deriveNeeds', () => {
 	});
 
 	it.each([
-		[
-			'a rule answer the chat refused',
-			{ status: 'blocked', phase: 'answer', delivery: 'rejected' },
-		],
 		[
 			'a handoff nobody settled',
 			{ status: 'mira_processing', phase: 'judgment', delivery: 'accepted' },
@@ -227,28 +227,74 @@ describe('deriveNeeds', () => {
 		];
 		const options = { watchedAgentIds: new Set(['lead']), judgeIds: new Set(['judge']) };
 		const needs = deriveNeeds(sessions, [], options);
-		expect(needs.stopped).toEqual([
-			expect.objectContaining({
-				agentName: 'Parser',
-				provider: 'Claude Code',
-				signedOut: true,
-				judges: false,
-			}),
-			expect.objectContaining({ agentId: 'judge', judges: true }),
+		// One sign-in to fix is one thing to do, however many agents share it.
+		expect(needs.stopped.map(({ chats }) => chats)).toEqual([
+			[
+				expect.objectContaining({
+					agentName: 'Parser',
+					provider: 'Claude Code',
+					signedOut: true,
+					judges: false,
+				}),
+				expect.objectContaining({ agentId: 'judge', judges: true }),
+			],
 		]);
-		expect(countNeeds(needs)).toBe(2);
+		expect(countNeeds(needs)).toBe(1);
 		// The next good turn is all it takes, unless the CLI only printed its refusal late.
 		const later = { ...failed(), logs: [...failed().logs, { ...ask, timestamp: at(5) }] };
 		const stopped = (over: object) =>
 			deriveNeeds([session({ id: 'lead', toolType: 'claude-code', aiTabs: [later] })], [], {
 				...options,
 				...over,
-			}).stopped;
+			}).stopped.flatMap(({ chats }) => chats);
 		expect(stopped({})).toEqual([]);
 		expect(stopped({ signedOutTabIds: new Set(['failed']) })).toMatchObject([{ signedOut: true }]);
 		// Printed milliseconds after the error, it is the same failure.
 		later.logs[later.logs.length - 1].timestamp = at(4) + 8;
 		expect(stopped({})).toMatchObject([{ signedOut: true }]);
+	});
+
+	it('brings back a rule reply that was refused, but never offers one that may have arrived', () => {
+		const answered = (delivery: 'rejected' | 'unknown') =>
+			recorded({
+				decision: {
+					action: 'auto_answer',
+					answer: 'Stripe',
+					matchedRuleId: 'r',
+					reason: 'matched auto-answer rule',
+				},
+				lifecycle: lifecycle({
+					status: 'blocked',
+					phase: 'answer',
+					delivery,
+					source: { kind: 'rule' } as never,
+				}),
+			});
+		expect(questions(answered('rejected'))).toMatchObject([
+			{ reply: 'tracked', earlierReply: { text: 'Stripe', from: 'rule', fate: 'refused' } },
+		]);
+		expect(questions(answered('unknown'))).toMatchObject([
+			{ reply: 'chat', earlierReply: { fate: 'uncertain' } },
+		]);
+	});
+
+	it.each([
+		['Should I run `git push --force`?', true, ['No, do not do that', 'Yes, go ahead']],
+		[
+			'Six typos found. Do you want me to fix them?',
+			false,
+			['Yes, go ahead', 'No, do not do that'],
+		],
+		['Is the staging key still valid?', false, ['Yes', 'No']],
+		['Should I use Postgres or Redis?', false, []],
+		['Can you confirm the tax rate for Quebec?', false, []],
+		['Which one should I keep?', false, []],
+		['Should I start? And which branch?', false, []],
+	])('offers yes and no only where they answer %s', (text, highRisk, replies) => {
+		const choices = choicesFor(text, [], highRisk);
+		expect(choices.map((choice) => choice.text)).toEqual(replies);
+		// Letting a high-risk step go ahead is marked, and never comes first.
+		expect(choices.findIndex((choice) => choice.risky)).toBe(highRisk ? 1 : -1);
 	});
 
 	it('separates questions asked before watching began, for watched agents only', () => {

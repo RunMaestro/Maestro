@@ -2,59 +2,78 @@
 
 import type { PianolaBriefProgram } from '../../../shared/pianola/pianola-programs';
 import { formatRelativeTime } from '../../../shared/formatters';
-import { Dot, FailureNotice, PnlButton, Section } from './controls';
+import { Dot, FailureNotice, PnlButton, Section, type Tone } from './controls';
 import { usePianolaAction } from './ProgramItems';
-import type { PortfolioData, ProgramGroup } from './programs';
+import { programNeeds, type PortfolioData, type ProgramGroup } from './programs';
 
-function ProgramRow({ program }: { program: PianolaBriefProgram }) {
+const tasks = (n: number): string => (n === 1 ? '1 task' : `${n} tasks`);
+
+/** One state, what it means for the work already under way, and the one button that fits. */
+function describeProgram({ id, status, loop, running }: PianolaBriefProgram): {
+	tone: Tone;
+	state: string;
+	action: { label: string; run: () => Promise<void> };
+} {
+	const { pianola } = window.maestro;
+	const finishing = running > 0 ? ` ${tasks(running)} already started and may still finish.` : '';
+	if (status !== 'active')
+		return {
+			tone: 'off',
+			state: `Paused. Pianola starts no new task.${finishing}`,
+			action: { label: 'Resume', run: () => pianola.setProgramStatus(id, 'active') },
+		};
+	if (!loop.supervised)
+		return {
+			tone: 'off',
+			state: `Stopped. Pianola is not moving it along.${finishing}`,
+			action: { label: 'Start', run: () => pianola.superviseProgram(id) },
+		};
+	return {
+		tone: 'on',
+		state: `Running.${running > 0 ? ` ${tasks(running)} under way.` : ' No task is under way.'}${loop.lastWakeAt ? ` It last gave its lead agent something to do ${formatRelativeTime(loop.lastWakeAt)}.` : ''}`,
+		action: { label: 'Pause', run: () => pianola.setProgramStatus(id, 'paused') },
+	};
+}
+
+function ProgramRow({
+	program,
+	needing,
+	onShowNeeds,
+}: {
+	program: PianolaBriefProgram;
+	/** Its cards under "Needs you". */
+	needing: number;
+	onShowNeeds: () => void;
+}) {
 	const { busy, error, run } = usePianolaAction();
-	const active = program.status === 'active';
 	const plan = program.activePlanTitle ?? program.activePlanId;
-	const { loop } = program;
-	const facts = [
-		plan ? `Plan: ${plan}` : 'No active plan',
-		program.running > 0 ? `${program.running} running` : '',
-		program.openAsks > 0 ? `${program.openAsks} waiting for you` : '',
-		program.verifiedLast7d > 0 ? `${program.verifiedLast7d} verified this week` : '',
-	].filter(Boolean);
+	const { tone, state, action } = describeProgram(program);
 	return (
 		<li className="py-3" data-testid={`pianola-program-${program.id}`}>
 			<div className="pnl-rule">
 				<div className="pnl-rule-text">
 					<div className="flex items-center gap-2 font-medium">
-						<Dot tone={!active ? 'off' : loop.supervised ? 'on' : 'warn'} />
+						<Dot tone={tone} />
 						{program.title}
 					</div>
-					<div className="pnl-soft">{facts.join(', ')}</div>
+					<div>{state}</div>
 					<div className="pnl-meta">
-						{!active
-							? 'Paused'
-							: loop.supervised
-								? loop.lastWakeAt
-									? `Running, last woke its lead ${formatRelativeTime(loop.lastWakeAt)}${loop.lastWakeReason ? ` (${loop.lastWakeReason.replace(/-/g, ' ')})` : ''}`
-									: 'Running'
-								: 'Not running. Its lead is not woken for new work.'}
+						{[
+							plan ? `Plan: ${plan}` : 'No active plan',
+							program.verifiedLast7d > 0 ? `${program.verifiedLast7d} verified this week` : '',
+						]
+							.filter(Boolean)
+							.join(', ')}
 					</div>
+					{needing > 0 && (
+						<button type="button" className="pnl-link" onClick={onShowNeeds}>
+							{needing} {needing === 1 ? 'thing needs' : 'things need'} you
+						</button>
+					)}
 				</div>
 				<div className="pnl-actions">
-					{active && !loop.supervised && (
-						<PnlButton
-							disabled={busy}
-							onClick={() => void run(() => window.maestro.pianola.superviseProgram(program.id))}
-						>
-							Run it
-						</PnlButton>
-					)}
-					<PnlButton
-						kind="quiet"
-						disabled={busy}
-						onClick={() =>
-							void run(() =>
-								window.maestro.pianola.setProgramStatus(program.id, active ? 'paused' : 'active')
-							)
-						}
-					>
-						{active ? 'Pause' : 'Resume'}
+					<PnlButton disabled={busy} onClick={() => void run(action.run)}>
+						{action.label}
 					</PnlButton>
 				</div>
 			</div>
@@ -88,9 +107,11 @@ function Groups<T extends { key: string }>({
 
 export function ProgramsPage({
 	portfolio,
+	onShowNeeds,
 	onOpen,
 }: {
 	portfolio: PortfolioData;
+	onShowNeeds: () => void;
 	onOpen: (agentId: string, tabId?: string) => void;
 }) {
 	return (
@@ -99,14 +120,19 @@ export function ProgramsPage({
 				<Section title="Programs">
 					<ul className="pnl-rows">
 						{portfolio.programs.map((program) => (
-							<ProgramRow key={program.id} program={program} />
+							<ProgramRow
+								key={program.id}
+								program={program}
+								needing={programNeeds(portfolio, program.id)}
+								onShowNeeds={onShowNeeds}
+							/>
 						))}
 					</ul>
 				</Section>
 			)}
 			<Section title="Tasks in progress">
 				{portfolio.running.length === 0 ? (
-					<p className="pnl-soft">No task is running.</p>
+					<p className="pnl-soft">No task is under way.</p>
 				) : (
 					<Groups groups={portfolio.running}>
 						{(task) => {

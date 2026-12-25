@@ -188,27 +188,33 @@ export function Suggestions({
 /** A refreshed summary of how the user decides, offered when it changed. */
 export function ProfileSuggestion({
 	suggestions,
+	judging,
 	onApply,
 }: {
 	suggestions: PianolaSuggestionsFile | null;
+	/** Judge answers are switched on, so saving a profile puts it to use. */
+	judging: boolean;
 	onApply: (text: string) => Promise<boolean>;
 }) {
 	const profile = suggestions?.proposedProfile?.trim() ?? '';
 	if (!profile || profile === suggestions?.previousProfile?.trim()) return null;
 	return (
 		<Section
-			title="Decision profile"
+			title={suggestions?.previousProfile ? 'New decision profile' : 'Suggested decision profile'}
 			action={
 				<PnlButton onClick={() => void onApply(suggestions?.proposedProfile ?? '')}>
-					Use the new version
+					Use this profile
 				</PnlButton>
 			}
 		>
 			<p className="pnl-soft">
-				A summary of how you tend to answer. Pianola reads it when it judges an ask no rule covers.
+				A summary of how you tend to answer.{' '}
+				{judging
+					? 'Once you use it, low and medium risk questions no rule fits may be answered from it without asking you.'
+					: 'Judge answers are switched off above, so using it changes nothing for now.'}
 			</p>
 			<details className="pnl-more mt-1">
-				<summary>Read the new version</summary>
+				<summary>Read it first</summary>
 				<pre className="mt-2 whitespace-pre-wrap font-[inherit] select-text">{profile}</pre>
 			</details>
 		</Section>

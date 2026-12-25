@@ -10,17 +10,18 @@
 
 import { useEffect, useMemo } from 'react';
 import { create } from 'zustand';
-import type {
-	PianolaDecisionRecord,
-	PianolaSupervisedTarget,
-} from '../../../shared/pianola/storage';
-import { watchedAgents } from './watch';
+import type { PianolaSupervisorSnapshot } from '../../../main/ipc/handlers/pianola';
+import { judgeInUse } from '../../../shared/pianola/judge-answers';
+import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
+import { deriveSupervisorState, type SupervisorState } from './supervisorState';
+import { deriveWatchState } from './usePianolaSupervisor';
+import { deriveWatchOverview, watchedAgents, type WatchOverview } from './watch';
 import type { LogEntry } from '../../types';
 import { useAuthOutageStore } from '../../stores/authOutageStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
 import { countNeeds, deriveNeeds, type NeedsData, type UnreadChat } from './needs';
-import { derivePortfolio, type PortfolioSnapshot } from './programs';
+import { derivePortfolio, type PortfolioData, type PortfolioSnapshot } from './programs';
 
 const OPEN_POLL_MS = 4000;
 const BADGE_POLL_MS = 12_000;
@@ -30,7 +31,10 @@ const DECISION_LIMIT = 500;
 interface PianolaFeedState {
 	decisions: PianolaDecisionRecord[];
 	portfolio: PortfolioSnapshot;
-	targets: PianolaSupervisedTarget[];
+	/** The watch registry with live health, or null until it was read. */
+	watching: PianolaSupervisorSnapshot | null;
+	/** The last read of the registry failed; `watching` is the last good one. */
+	watchError: string | null;
 	/** Browser only: text of background chats that had to be fetched, by tab id. */
 	transcripts: ReadonlyMap<string, LogEntry[]>;
 	loaded: boolean;
@@ -40,13 +44,32 @@ interface PianolaFeedState {
 const EMPTY: PianolaFeedState = {
 	decisions: [],
 	portfolio: { brief: null, asks: [], programs: [] },
-	targets: [],
+	watching: null,
+	watchError: null,
 	transcripts: new Map(),
 	loaded: false,
 	error: null,
 };
 
 export const usePianolaFeedStore = create<PianolaFeedState>(() => EMPTY);
+
+/** Every reader of the registry reports here, so all surfaces show the same state. */
+export function publishWatching(result: PianolaSupervisorSnapshot | { error: string }): void {
+	usePianolaFeedStore.setState(
+		'error' in result ? { watchError: result.error } : { watching: result, watchError: null }
+	);
+}
+
+/** The Left Bar and the tab have no registry reader of their own; the workspace has. */
+async function readWatching(): Promise<void> {
+	if (readers.open > 0) return;
+	try {
+		publishWatching(await window.maestro.pianola.supervisor.list());
+	} catch (error) {
+		const message = ipcErrorMessage(error);
+		if (!message.includes('PianolaDisabled')) publishWatching({ error: message });
+	}
+}
 
 let inFlight: Promise<void> | null = null;
 
@@ -55,17 +78,16 @@ function readFeed(): Promise<void> {
 	inFlight ??= (async () => {
 		const { pianola } = window.maestro;
 		try {
-			const [decisions, brief, asks, programs, watching] = await Promise.all([
+			const watching = readWatching();
+			const [decisions, brief, asks, programs] = await Promise.all([
 				pianola.getDecisions(DECISION_LIMIT),
 				pianola.getBrief(),
 				pianola.getAsks('open'),
 				pianola.getPrograms(),
-				pianola.supervisor.list(),
-			]);
+			]).finally(() => watching);
 			usePianolaFeedStore.setState({
 				decisions,
 				portfolio: { brief, asks, programs },
-				targets: watching.targets,
 				loaded: true,
 				error: null,
 			});
@@ -138,9 +160,18 @@ async function fetchTranscripts(chats: readonly UnreadChat[]): Promise<void> {
 	}
 }
 
+/** Chats whose turn began before Pianola could follow it, so no reply can be proven there. */
+const untrackedTabs = (watching: PianolaSupervisorSnapshot): ReadonlySet<string> =>
+	new Set(
+		watching.checkpoints.flatMap(
+			({ coverage }) =>
+				coverage?.tabs.filter((tab) => tab.awaitingTurn).map((tab) => tab.tabId) ?? []
+		)
+	);
+
 /** Everything waiting on the user, from the log and the chats themselves. */
-export function usePianolaNeeds(untrackedTabIds?: ReadonlySet<string>): NeedsData {
-	const targets = usePianolaFeedStore((state) => state.targets);
+function usePianolaNeeds(): NeedsData {
+	const watching = usePianolaFeedStore((state) => state.watching);
 	const decisions = usePianolaFeedStore((state) => state.decisions);
 	const transcripts = usePianolaFeedStore((state) => state.transcripts);
 	const sessions = useSessionStore((state) => state.sessions);
@@ -148,14 +179,20 @@ export function usePianolaNeeds(untrackedTabIds?: ReadonlySet<string>): NeedsDat
 	const needs = useMemo(
 		() =>
 			deriveNeeds(sessions, decisions, {
-				...watchedAgents(sessions, targets),
+				...(watching && {
+					watchedAgentIds: watchedAgents(sessions, watching.targets).watchedAgentIds,
+					// An agent nobody asks to judge is not missed when it is signed out.
+					judgeIds: judgeInUse(watching.judge)
+						? watchedAgents(sessions, watching.targets).judgeIds
+						: new Set<string>(),
+					untrackedTabIds: untrackedTabs(watching),
+				}),
 				signedOutTabIds: new Set(
 					Object.values(outages).flatMap(({ blocked }) => blocked.flatMap(({ tabIds }) => tabIds))
 				),
-				untrackedTabIds,
 				transcripts,
 			}),
-		[sessions, decisions, targets, outages, untrackedTabIds, transcripts]
+		[sessions, decisions, watching, outages, transcripts]
 	);
 	useEffect(() => {
 		if (needs.unread.length > 0) void fetchTranscripts(needs.unread);
@@ -173,13 +210,58 @@ export function usePianolaNeeds(untrackedTabIds?: ReadonlySet<string>): NeedsDat
 	return needs;
 }
 
-/** How many things wait on the user, for the badge on Pianola's row and tab. */
-export function usePianolaNeedsCount(): number {
+const NOTHING: WatchOverview = { lists: [], chats: [], agentCount: 0, watchedCount: 0 };
+
+export interface PianolaStatus {
+	state: SupervisorState;
+	overview: WatchOverview;
+	needs: NeedsData;
+	portfolio: PortfolioData;
+	/** Lists whose planned tasks wait for a new approval. Empty while no task waits. */
+	tasksHeld: readonly string[];
+	/** How many things wait on the user. The same number everywhere. */
+	count: number;
+}
+
+/** What Pianola is doing and what it needs, for every surface that says so. */
+export function usePianolaStatus(): PianolaStatus {
 	const needs = usePianolaNeeds();
-	const portfolio = usePianolaFeedStore((state) => state.portfolio);
+	const watching = usePianolaFeedStore((state) => state.watching);
+	const watchError = usePianolaFeedStore((state) => state.watchError);
+	const snapshot = usePianolaFeedStore((state) => state.portfolio);
 	const sessions = useSessionStore((state) => state.sessions);
+	const transcripts = usePianolaFeedStore((state) => state.transcripts);
+	const portfolio = useMemo(
+		() => derivePortfolio(snapshot, sessions, transcripts),
+		[snapshot, sessions, transcripts]
+	);
+	useEffect(() => {
+		if (portfolio.unread.length > 0) void fetchTranscripts(portfolio.unread);
+	}, [portfolio]);
 	return useMemo(() => {
-		const { asks, stuckTasks } = derivePortfolio(portfolio, sessions);
-		return countNeeds(needs) + asks.length + stuckTasks.length;
-	}, [needs, portfolio, sessions]);
+		const overview = watching
+			? deriveWatchOverview(sessions, {
+					...watching,
+					watched: deriveWatchState(sessions, watching.targets, watching.health).watched,
+				})
+			: NOTHING;
+		const tasksHeld = portfolio.waiting.length > 0 ? (watching?.rulesChangedFor ?? []) : [];
+		return {
+			needs,
+			portfolio,
+			overview,
+			tasksHeld,
+			state: deriveSupervisorState({
+				loaded: !!watching || !!watchError,
+				error: watchError,
+				overview,
+				judgeDown: needs.stopped.flatMap(({ chats }) => chats).find((chat) => chat.judges),
+			}),
+			count:
+				countNeeds(needs) +
+				portfolio.asks.length +
+				portfolio.stuckTasks.length +
+				(tasksHeld.length > 0 ? 1 : 0),
+		};
+	}, [needs, watching, watchError, portfolio, sessions]);
 }

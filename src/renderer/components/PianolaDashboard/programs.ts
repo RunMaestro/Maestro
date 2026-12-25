@@ -11,9 +11,12 @@ import type {
 	PianolaBriefItem,
 	PianolaBriefProgram,
 	PianolaBriefVerified,
+	PianolaBriefWaiting,
 	PianolaProgram,
 } from '../../../shared/pianola/pianola-programs';
-import type { Session } from '../../types';
+import { stripMarkdown } from '../../../shared/markdown';
+import type { LogEntry, Session } from '../../types';
+import { isReply, type UnreadChat } from './needs';
 
 export interface PortfolioSnapshot {
 	brief: PianolaBrief | null;
@@ -28,7 +31,11 @@ export interface AskRow {
 	detail: string;
 	severity: PianolaAskSeverity;
 	requestedAction?: string;
+	programId?: string;
 	programTitle?: string;
+	/** Who asked, while that agent still exists. */
+	agentId?: string;
+	tabId?: string;
 	/** Epoch ms the ask was opened. */
 	since: number;
 }
@@ -38,7 +45,19 @@ export interface StuckTaskRow {
 	key: string;
 	kind: 'needs_review' | 'failed';
 	title: string;
+	/** Why it stopped. */
 	detail?: string;
+	/** The agent's last word on it, as plain text. */
+	result?: string;
+	/** Named checks that still have to pass. While set, nobody can accept it by hand. */
+	awaitingChecks?: string[];
+	/** The instructions it ran with. */
+	prompt?: string;
+	/** Set while the agent still exists. */
+	agentId?: string;
+	tabId?: string;
+	agentName?: string;
+	programId?: string;
 	programTitle?: string;
 	planId?: string;
 	taskId?: string;
@@ -79,6 +98,10 @@ export interface PortfolioData {
 	/** Open founder asks, most severe first, then oldest first. */
 	asks: AskRow[];
 	stuckTasks: StuckTaskRow[];
+	/** Planned tasks that have not started. */
+	waiting: PianolaBriefWaiting[];
+	/** Browser only: chats of stopped tasks whose text must be fetched first. */
+	unread: UnreadChat[];
 	running: ProgramGroup<RunningTaskRow>[];
 	results: ProgramGroup<ResultRow>[];
 }
@@ -154,11 +177,32 @@ export function deriveResults(
 	return groupByProgram(rows, titleById);
 }
 
+/** How many of a program's cards wait on the user, counted the way "Needs you" lists them. */
+export const programNeeds = (
+	{ asks, stuckTasks }: Pick<PortfolioData, 'asks' | 'stuckTasks'>,
+	programId: string
+): number => [...asks, ...stuckTasks].filter((row) => row.programId === programId).length;
+
 export function derivePortfolio(
 	snapshot: PortfolioSnapshot,
-	sessions: readonly Session[]
+	sessions: readonly Session[],
+	transcripts: ReadonlyMap<string, LogEntry[]> = new Map()
 ): PortfolioData {
 	const { brief } = snapshot;
+	const unread: UnreadChat[] = [];
+	const lastWord = (agentId?: string, tabId?: string): string | undefined => {
+		const session = sessions.find((entry) => entry.id === agentId);
+		const tab = session?.aiTabs?.find((entry) => entry.id === tabId);
+		if (!session || !tab) return undefined;
+		const deferred = session.deferredContent?.tabIds.includes(tab.id);
+		const stored = deferred ? transcripts.get(tab.id) : [];
+		if (!stored) {
+			unread.push({ agentId: session.id, tabId: tab.id });
+			return undefined;
+		}
+		const text = [...stored, ...tab.logs].filter(isReply).at(-1)?.text;
+		return text ? stripMarkdown(text).trim() : undefined;
+	};
 	const titleById = new Map<string, string>();
 	for (const program of brief?.programs ?? []) titleById.set(program.id, program.title);
 	for (const program of snapshot.programs) titleById.set(program.id, program.title);
@@ -172,6 +216,10 @@ export function derivePortfolio(
 			detail: ask.detail,
 			severity: ask.severity,
 			requestedAction: ask.requestedAction,
+			programId: ask.programId,
+			...(ask.agentId && nameById.has(ask.agentId)
+				? { agentId: ask.agentId, tabId: ask.tabId }
+				: {}),
 			programTitle: ask.programId ? (titleById.get(ask.programId) ?? ask.programId) : undefined,
 			since: Date.parse(ask.createdAt),
 		}))
@@ -189,6 +237,13 @@ export function derivePortfolio(
 			detail: item.detail,
 			planId: item.planId,
 			taskId: item.taskId,
+			prompt: item.prompt,
+			awaitingChecks: item.awaitingChecks,
+			result: lastWord(item.agentId, item.tabId),
+			...(item.agentId && nameById.has(item.agentId)
+				? { agentId: item.agentId, tabId: item.tabId, agentName: nameById.get(item.agentId) }
+				: {}),
+			programId: item.programId,
 			programTitle: item.programId
 				? (titleById.get(item.programId) ?? item.programTitle ?? item.programId)
 				: undefined,
@@ -215,6 +270,8 @@ export function derivePortfolio(
 		programs: brief?.programs ?? [],
 		asks,
 		stuckTasks,
+		waiting: brief?.waiting ?? [],
+		unread,
 		running: groupByProgram(running, titleById),
 		results: deriveResults(brief?.verified ?? [], titleById),
 	};
