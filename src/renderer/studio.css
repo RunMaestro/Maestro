@@ -135,6 +135,11 @@ html[data-studio] [data-studio-slash-footer] {
 	color: var(--studio-muted);
 }
 
+html[data-studio] [data-model-menu-portal] button[aria-label='Refresh model list'] {
+	color: var(--studio-muted) !important;
+	opacity: 1;
+}
+
 /* The "Default" row says what it stands for, or who decides. */
 html[data-studio] [data-studio-default-note] {
 	flex: none;
@@ -4669,6 +4674,18 @@ html[data-studio][data-phone='true'] :is([data-row-active], [data-thread-active]
 	scroll-margin-block: 72px;
 }
 
+/* On a pale canvas the amber and red of the state words need more ink. */
+html[data-studio][data-theme-mode='light'] {
+	& [data-studio-status-word='waiting'],
+	& [data-studio-status-word='retrying'] {
+		color: color-mix(in srgb, var(--warning) 65%, var(--text-main)) !important;
+	}
+
+	& [data-studio-status-word='failed'] {
+		color: color-mix(in srgb, var(--error) 65%, var(--text-main)) !important;
+	}
+}
+
 /* A closed project counts its threads, and says under its name which of them
    need something. The count and the state never share a line. */
 html[data-studio] [data-studio-project-header] button[aria-expanded] {
@@ -4704,6 +4721,17 @@ html[data-studio] [data-studio-project-header]:has([data-studio-status-summary])
 	& > button:not([aria-expanded]) {
 		margin-top: 5px;
 	}
+}
+
+html[data-studio][data-phone='true']
+	[data-studio-project-header]:has([data-studio-status-summary])
+	> button:not([aria-expanded]) {
+	margin-top: -7px;
+}
+
+html[data-studio] [data-studio-status-summary] svg {
+	width: 12px !important;
+	height: 12px !important;
 }
 
 html[data-studio] [data-studio-project-header] [data-studio-status-summary] {
@@ -5701,6 +5729,14 @@ html[data-studio][data-phone='true']
 	margin: -44px auto 0;
 }
 
+/* Another turn's card fills the space the handle's touch area reaches into, so
+   there the handle itself is as tall as a finger needs. */
+html[data-studio][data-phone='true']
+	.status-pill-container
+	+ [data-studio-composer-collapse-handle] {
+	min-height: 44px;
+}
+
 html[data-studio][data-phone='true'] [data-studio-composer-collapse-handle] > span[aria-hidden] {
 	background-color: var(--studio-muted) !important;
 	height: 4px;
@@ -5756,12 +5792,21 @@ html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='tr
 html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
 	[data-studio-mobile-status-row] {
 	gap: 6px !important;
-	padding: 4px 10px 2px !important;
+	padding: 4px 10px !important;
+
+	& > button::after {
+		content: '';
+		position: absolute;
+		inset: -4px 0;
+	}
 }
 
 html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
 	[data-studio-mobile-status-row]
 	> button {
+	position: relative;
+	/* The chip's touch area reaches past its edge; its label truncates itself. */
+	overflow: visible;
 	min-height: 36px !important;
 	padding: 0 10px !important;
 	font-size: 12px !important;
@@ -6445,7 +6490,6 @@ html[data-studio][data-phone='true']
 html[data-studio][data-phone='true']
 	:is(
 		[data-studio-archived-toggle],
-		[data-testid='starred-copy-link'],
 		[data-testid='code-copy-button'],
 		[data-testid='code-fence'] > div > button,
 		.prose code[role='button']
@@ -6471,15 +6515,19 @@ html[data-studio][data-phone='true'] [data-group-body] [data-nav-key^='starred:'
 }
 
 /* The composer's settings sheet reads as words, not as colored code. */
-html[data-studio][data-phone='true'] [data-testid='composer-options-sheet'] button[aria-expanded] {
+html[data-studio][data-phone='true'] [data-testid='composer-options-sheet'] button {
 	& > .font-mono {
-		font-family: var(--studio-ui);
-		font-size: var(--studio-label);
+		font-family: var(--studio-ui) !important;
+		font-size: var(--studio-label) !important;
 		color: var(--studio-muted) !important;
 	}
 
 	& > svg:first-child {
 		color: var(--studio-muted) !important;
+	}
+
+	&[aria-pressed='true'] {
+		color: var(--text-main) !important;
 	}
 }
 

@@ -11,6 +11,8 @@ interface SessionTooltipContentProps {
 	gitFileCount?: number;
 	groupName?: string;
 	isInBatch?: boolean;
+	/** Studio names the state above this card, so the line keeps to the provider. */
+	provider?: string;
 	contextWarningYellowThreshold?: number;
 	contextWarningRedThreshold?: number;
 }
@@ -21,6 +23,7 @@ export const SessionTooltipContent = memo(function SessionTooltipContent({
 	gitFileCount,
 	groupName,
 	isInBatch = false,
+	provider,
 	contextWarningYellowThreshold = 60,
 	contextWarningRedThreshold = 80,
 }: SessionTooltipContentProps) {
@@ -68,8 +71,11 @@ export const SessionTooltipContent = memo(function SessionTooltipContent({
 					</span>
 				)}
 			</div>
-			<div className="text-2xs capitalize mb-2" style={{ color: theme.colors.textDim }}>
-				{hasHeadlessActivity ? 'busy' : session.state} • {session.toolType}
+			<div
+				className={provider ? 'text-2xs mb-2' : 'text-2xs capitalize mb-2'}
+				style={{ color: theme.colors.textDim }}
+			>
+				{provider ?? `${hasHeadlessActivity ? 'busy' : session.state} • ${session.toolType}`}
 			</div>
 
 			<div
