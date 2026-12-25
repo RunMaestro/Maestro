@@ -59,7 +59,7 @@ function AgentCheck({
 }
 
 /** A browser that may not choose agents: what is done, and what is left to do where. */
-function WebOwnerSteps({ onCheck, onClose }: { onCheck: () => void; onClose?: () => void }) {
+export function WebOwnerSteps({ onCheck, onClose }: { onCheck: () => void; onClose?: () => void }) {
 	const webLogin = useSettingsStore((state) => state.encoreFeatures.webLogin === true);
 	const user = webLogin ? currentWebLoginUser() : null;
 	const steps: { done: boolean; text: string }[] = [
@@ -109,6 +109,7 @@ export function WatchPicker({
 	theme,
 	supervisor,
 	target,
+	drive,
 	onSaved,
 	onCancel,
 }: {
@@ -116,6 +117,8 @@ export function WatchPicker({
 	supervisor: PianolaSupervisorState;
 	/** The list being edited; absent when nothing is watched yet. */
 	target?: PianolaSupervisedTarget;
+	/** A new list is kept moving, not only watched. */
+	drive?: boolean;
 	onSaved: () => void;
 	onCancel?: () => void;
 }) {
@@ -155,6 +158,7 @@ export function WatchPicker({
 			kind: 'watch-scope',
 			enabled: target?.enabled ?? true,
 			managerAgentId: manager || pianolaId,
+			...(drive ? { drive: true as const } : {}),
 			selection,
 		});
 		setSaving(false);
@@ -362,8 +366,10 @@ export function WatchPicker({
 						: target
 							? 'Save'
 							: picked > 0
-								? `Start watching ${picked} ${picked === 1 ? 'agent' : 'agents'}`
-								: 'Start watching'}
+								? `${drive ? 'Keep' : 'Start watching'} ${picked} ${picked === 1 ? 'agent' : 'agents'}${drive ? ' moving' : ''}`
+								: drive
+									? 'Keep them moving'
+									: 'Start watching'}
 				</PnlButton>
 				{onCancel && <PnlButton onClick={onCancel}>Cancel</PnlButton>}
 				{target && (

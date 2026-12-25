@@ -60,6 +60,7 @@ import {
 import {
 	LAST_MESSAGE_CHANGED_REASON,
 	lastSessionMessageId,
+	PERSON_WRITING_REASON,
 } from '../../../shared/sessionHistoryMessages';
 import { noteDirectDispatch } from '../../stores/retryStore';
 import { requestTabAutoNameForMessage } from '../../services/tabAutoNaming';
@@ -72,6 +73,8 @@ import {
 import { parseMaestroBuiltinCommand } from '../../../shared/maestroBuiltinCommands';
 import { logger } from '../../utils/logger';
 import { sentFromFields } from '../../services/thisComputer';
+import { useComposerInputStore } from '../../stores/composerInputStore';
+import { userInputHold } from '../../utils/userInputActivity';
 
 // ============================================================================
 // Dependencies interface
@@ -114,6 +117,19 @@ function managedDispatchTargetAvailable(
 		!session.agentErrorPaused &&
 		!isAwaitingComeHome(session) &&
 		!!session.aiTabs?.some((tab) => tab.id === tabId && tab.state !== 'busy' && !tab.agentError)
+	);
+}
+
+/** A draft that was touched this recently is a message about to be sent. */
+const WRITING_WITHIN_MS = 10 * 60_000;
+
+/** Whether the person has a draft in this chat's message box and is still at it. */
+function isPersonWritingIn(tabId: string | undefined): boolean {
+	const { aiValue, aiValueTabId } = useComposerInputStore.getState();
+	return (
+		aiValueTabId === tabId &&
+		aiValue.trim().length > 0 &&
+		userInputHold({ quietMs: WRITING_WITHIN_MS, activeElement: null }) !== null
 	);
 }
 
@@ -868,6 +884,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					source: 'user',
 					text: promptToSend,
 					...sentFromFields(),
+					...(pianolaDispatchId && { byPianola: pianolaDispatchId }),
 					...(remoteImages && { images: remoteImages }),
 				};
 
@@ -880,6 +897,11 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 							!managedDispatchTargetAvailable(s, requestedTabId, webInputMode || s.inputMode))
 					) {
 						refusal = 'DispatchTargetUnavailable';
+						return s;
+					}
+					// The person always comes first, also in the middle of a sentence.
+					if (pianolaDispatchId && isPersonWritingIn(requestedTabId)) {
+						refusal = PERSON_WRITING_REASON;
 						return s;
 					}
 

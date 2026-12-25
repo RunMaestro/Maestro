@@ -18,6 +18,7 @@ import type {
 	PianolaSupervisedState,
 } from '../../../main/pianola/pianola-supervisor';
 import type { PianolaSupervisorSnapshot } from '../../../main/ipc/handlers/pianola';
+import type { PianolaReaderSetting } from '../../../main/pianola/pianola-turn-reader';
 import type { PianolaJudgeState } from '../../../shared/pianola/judge-answers';
 import { notifyToast } from '../../stores/notificationStore';
 import { captureException } from '../../utils/sentry';
@@ -103,6 +104,9 @@ export interface PianolaSupervisorState {
 	/** Whether questions no rule fits may be judged. */
 	judge: PianolaJudgeState;
 	setJudgeAnswers: (allowed: boolean) => Promise<void>;
+	/** The model that reads finished turns, by name. */
+	reader: PianolaSupervisorSnapshot['reader'];
+	setReader: (setting: PianolaReaderSetting) => Promise<void>;
 	/** Resolves to null when saved. */
 	saveScope: (target: Partial<PianolaSupervisedTarget>) => Promise<SaveRefusal | null>;
 	watched: WatchedAgentRow[];
@@ -111,6 +115,9 @@ export interface PianolaSupervisorState {
 	watch: (agentId: string, tabId: string) => Promise<void>;
 	unwatch: (targetId: string) => Promise<void>;
 	setEnabled: (targetId: string, enabled: boolean) => Promise<void>;
+	/** Keep the watched agents going, or only watch them. */
+	setDrive: (drive: boolean) => Promise<void>;
+	leaveOut: (subject: { agentId: string } | { groupId: string }, out: boolean) => Promise<void>;
 	refresh: () => void;
 }
 
@@ -122,6 +129,7 @@ const NOTHING_WATCHED: PianolaSupervisorSnapshot = {
 	rulesChangedFor: [],
 	approvedRules: {},
 	judge: { allowed: true, everywhere: false, projects: [] },
+	reader: { name: null, setting: { mode: 'small' } },
 };
 
 /** True when an IPC rejection is the gated 'PianolaDisabled' error (feature off). */
@@ -141,8 +149,16 @@ export function usePianolaSupervisor(): PianolaSupervisorState {
 	const [loaded, setLoaded] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [snapshot, setSnapshot] = useState<PianolaSupervisorSnapshot>(NOTHING_WATCHED);
-	const { targets, health, checkpoints, canConfigure, rulesChangedFor, approvedRules, judge } =
-		snapshot;
+	const {
+		targets,
+		health,
+		checkpoints,
+		canConfigure,
+		rulesChangedFor,
+		approvedRules,
+		judge,
+		reader,
+	} = snapshot;
 	const autoWatchNewAgents = useSettingsStore((s) => s.pianolaAutoWatchNewAgents);
 	const saveAutoWatchNewAgents = useSettingsStore((s) => s.setPianolaAutoWatchNewAgents);
 	const setAutoWatchNewAgents = useCallback(
@@ -279,6 +295,30 @@ export function usePianolaSupervisor(): PianolaSupervisorState {
 		},
 		[mutate]
 	);
+	const setDrive = useCallback(
+		async (drive: boolean) => {
+			await mutate(
+				window.maestro.pianola.setDrive(drive),
+				drive ? 'keep your agents moving' : 'switch to only watching'
+			);
+		},
+		[mutate]
+	);
+	const setReader = useCallback(
+		async (setting: PianolaReaderSetting) => {
+			await mutate(window.maestro.pianola.setReader(setting), 'choose the model');
+		},
+		[mutate]
+	);
+	const leaveOut = useCallback(
+		async (subject: { agentId: string } | { groupId: string }, out: boolean) => {
+			await mutate(
+				window.maestro.pianola.leaveOut(subject, out),
+				out ? 'leave it out' : 'include it again'
+			);
+		},
+		[mutate]
+	);
 	// The picker shows the refusal beside the choice that caused it, so a scope
 	// save reports its reason instead of raising a toast.
 	const saveScope = useCallback(
@@ -304,6 +344,8 @@ export function usePianolaSupervisor(): PianolaSupervisorState {
 		rulesChangedFor,
 		approvedRules,
 		judge,
+		reader,
+		setReader,
 		setJudgeAnswers,
 		saveScope,
 		watched,
@@ -312,6 +354,8 @@ export function usePianolaSupervisor(): PianolaSupervisorState {
 		watch,
 		unwatch,
 		setEnabled,
+		setDrive,
+		leaveOut,
 		refresh,
 	};
 }

@@ -37,6 +37,7 @@ import {
 	Undo2,
 	Zap,
 	type LucideIcon,
+	Wand2,
 } from 'lucide-react';
 import { ContextMenu, ContextMenuDivider, ContextMenuFlyout } from '../ui/ContextMenu';
 import { PhoneBottomSheet } from '../ui/PhoneBottomSheet';
@@ -44,6 +45,7 @@ import { GitChangeCounts } from '../ui/GitChangeCounts';
 import { GitRunningBadge, PR_RUNNING_TITLE } from '../ui/GitRunningBadge';
 import { ShortcutKeys } from '../ui/ShortcutHint';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
+import { pianolaMenuEntry } from '../../services/pianolaDriving';
 import { useGitAgentActions } from '../../hooks/git/useGitAgentActions';
 import { useAgentFederationStatus, useMoveBackTarget } from '../../hooks/federation/useAgentLift';
 import { useStudioSessionTools } from '../../hooks/session/useStudioSessionTools';
@@ -339,6 +341,14 @@ export function StudioSessionMenu({
 			onSelect: onToggleBookmark,
 		});
 	}
+	const pianola = pianolaMenuEntry(session);
+	if (pianola)
+		identity.push({
+			id: 'pianola',
+			label: pianola.label,
+			icon: Wand2,
+			onSelect: pianola.run,
+		});
 	identity.push({
 		id: 'edit',
 		label: `Edit ${noun}...`,

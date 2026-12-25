@@ -112,6 +112,17 @@ function describeReply(
 	}
 }
 
+/** The same for a turn Pianola decided while it keeps the agents moving. */
+function describeDriven(
+	{ drive, decision }: PianolaDecisionRecord,
+	outcome: PianolaOutcome
+): string | undefined {
+	if (outcome === 'finished') return drive?.proof?.replace(/`/g, '') ?? drive?.reason;
+	return drive && outcome === 'answered-by-pianola' && decision.action === 'auto_answer'
+		? `Told it: ${decision.answer}`
+		: undefined;
+}
+
 /** Newest first. Consecutive identical ticks of one program loop fold into the newest. */
 export function deriveHistory(
 	decisions: readonly PianolaDecisionRecord[],
@@ -173,7 +184,12 @@ export function deriveHistory(
 			at,
 			...explained,
 			outcome,
-			...(loop ? {} : { reply: describeReply(outcome, explained, rule, typed) }),
+			...(loop
+				? {}
+				: {
+						reply:
+							describeDriven(record, outcome) ?? describeReply(outcome, explained, rule, typed),
+					}),
 			unaccounted: outcome === 'moved-on' && !typed && logLeavesOpen(record),
 			movedOn: !open && (outcome === 'moved-on' || outcome === 'failed'),
 			...(loop ? { loop } : {}),

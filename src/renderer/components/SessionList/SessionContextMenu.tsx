@@ -26,6 +26,7 @@ import {
 	PackageOpen,
 	ServerCog,
 	Undo2,
+	Wand2,
 } from 'lucide-react';
 import type { Group, Session, Theme } from '../../types';
 import {
@@ -35,6 +36,7 @@ import {
 	useFlyoutSubmenu,
 } from '../ui/ContextMenu';
 import { compareNamesIgnoringEmojis } from '../../../shared/emojiUtils';
+import { pianolaMenuEntry } from '../../services/pianolaDriving';
 import { useGitAgentActions } from '../../hooks/git/useGitAgentActions';
 import { GitChangeCounts } from '../ui/GitChangeCounts';
 import { GitRunningBadge, PR_RUNNING_TITLE } from '../ui/GitRunningBadge';
@@ -136,6 +138,7 @@ export function SessionContextMenu({
 	const federationStatus = useAgentFederationStatus(session);
 	// Move Back is offered for every moved agent, whatever the hosted-agents setting says.
 	const hosted = useMoveBackTarget(session);
+	const pianola = pianolaMenuEntry(session);
 
 	// Inline window-rename state. While a row is being renamed, the Move to Window
 	// flyout must NOT auto-close on mouse-leave (it would unmount the input
@@ -293,6 +296,21 @@ export function SessionContextMenu({
 				>
 					<Undo2 className="w-3.5 h-3.5" />
 					Move Back from Host ({hosted.peerName})...
+				</button>
+			)}
+
+			{pianola && (
+				<button
+					type="button"
+					onClick={() => {
+						pianola.run();
+						onDismiss();
+					}}
+					className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
+					style={{ color: theme.colors.textMain }}
+				>
+					<Wand2 className="w-3.5 h-3.5" />
+					{pianola.label}
 				</button>
 			)}
 

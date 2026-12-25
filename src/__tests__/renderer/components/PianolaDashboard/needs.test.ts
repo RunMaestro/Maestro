@@ -355,6 +355,7 @@ describe('deriveNeeds', () => {
 		];
 		const { questions: open, earlier } = deriveNeeds(sessions, [], {
 			watchedAgentIds: new Set(['watched']),
+			now: origin.logs.at(-1)!.timestamp + 1000,
 		});
 		expect(open).toEqual([]);
 		expect(earlier.map((chat) => chat.agentId)).toEqual(['watched']);

@@ -58,6 +58,8 @@ export function deriveSupervisorState({
 	signedOut = [],
 	unreadable = [],
 	judging = false,
+	driving = false,
+	everything = false,
 }: {
 	/** The watch registry has been read at least once. */
 	loaded: boolean;
@@ -72,6 +74,10 @@ export function deriveSupervisorState({
 	unreadable?: readonly PianolaFileId[];
 	/** Questions no rule fits may be judged. */
 	judging?: boolean;
+	/** It answers and continues the agents. */
+	driving?: boolean;
+	/** All of Maestro is covered, not a list. */
+	everything?: boolean;
 }): SupervisorState {
 	if (!loaded) return { kind: 'loading', tone: 'busy', headline: 'Loading Pianola' };
 	if (error)
@@ -145,7 +151,13 @@ export function deriveSupervisorState({
 	}
 
 	const watching =
-		agentCount === 0 ? 'Watching for new agents' : `Watching ${count(agentCount, 'agent')}`;
+		agentCount === 0
+			? 'Watching for new agents'
+			: driving
+				? `Keeping ${count(agentCount, 'agent')} moving`
+				: everything
+					? 'Watching all of Maestro'
+					: `Watching ${count(agentCount, 'agent')}`;
 	if (limits)
 		return {
 			kind: 'signed-out',

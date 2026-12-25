@@ -1,0 +1,44 @@
+/* Pianola's Left Bar row has a second line. The row belongs to the Left Bar, so the
+   line wraps itself below the name instead of changing how rows are built. */
+[data-pianola-line] {
+	flex: 1 0 100%;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 0.75rem;
+	line-height: 1.35;
+	color: color-mix(in srgb, var(--pianola-line) 74%, transparent);
+}
+
+[data-pianola-line][data-waits] {
+	color: var(--pianola-line);
+}
+
+.row-title:has([data-pianola-line]) {
+	flex-wrap: wrap;
+}
+
+/* The line says more than the provider's name, and the row keeps its height. */
+.row-main:has([data-pianola-line]) .row-meta {
+	display: none;
+}
+
+[data-studio-row]:has([data-pianola-line]) {
+	flex-wrap: wrap;
+	height: auto;
+	padding-bottom: 0.25rem;
+}
+
+[data-studio-row] > [data-pianola-line] {
+	order: 9;
+	padding: 0 0.5rem 0 1.8125rem;
+	margin-top: -0.25rem;
+}
+
+/* Studio's tabs are quiet. Only what needs the user is loud there. */
+html[data-studio] [data-testid='pianola-tab-dashboard'][aria-pressed='true'] {
+	border-color: transparent !important;
+	background-color: var(--bg-hover) !important;
+	color: var(--text-main) !important;
+}

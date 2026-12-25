@@ -313,6 +313,8 @@ export interface LogEntry {
 	// For user messages - the hostname of the computer it was sent from (`sentFromFields()`), so a
 	// conversation several computers write to names who sent what. Absent on older entries.
 	sentFrom?: string;
+	// For user messages - Pianola sent it: the decision or dispatch id, which leads to the reason
+	byPianola?: string;
 	// For user messages - tracks if message was sent in read-only mode
 	readOnly?: boolean;
 	// For user messages - the sender's own save to History choice for this turn (Federation

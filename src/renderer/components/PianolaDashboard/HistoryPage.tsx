@@ -13,6 +13,7 @@ import type { Theme } from '../../types';
 import { FilterInput } from '../ui/FilterInput';
 import { Pager } from '../ui/Pager';
 import { SegmentedControl } from '../ui/SegmentedControl';
+import { ChangeAnswer } from './ChangeAnswer';
 import { Dot, PnlButton, type Tone } from './controls';
 import { deriveHistory, filterHistory, type HistoryFilter, type HistoryRow } from './history';
 import { explainHighRisk } from './riskText';
@@ -26,7 +27,8 @@ const OUTCOMES: Record<PianolaOutcome, { label: string; tone: Tone }> = {
 	deciding: { label: 'Being judged', tone: 'busy' },
 	'answered-by-rule': { label: 'Rule answered', tone: 'on' },
 	'answered-by-you': { label: 'You answered', tone: 'on' },
-	'answered-by-pianola': { label: 'Judge answered', tone: 'on' },
+	'answered-by-pianola': { label: 'Pianola answered', tone: 'on' },
+	finished: { label: 'Finished', tone: 'on' },
 	'moved-on': { label: 'Brought to you', tone: 'off' },
 	failed: { label: 'Not delivered', tone: 'bad' },
 	dismissed: { label: 'Dismissed', tone: 'off' },
@@ -71,7 +73,8 @@ function LogEntry({
 	const { label, tone } = row.unaccounted
 		? ({ label: 'Check this one', tone: 'warn' } as const)
 		: OUTCOMES[row.outcome];
-	const highRisk = classification.risk === 'high';
+	const highRisk = classification.risk === 'high' && !record.drive;
+	const [changing, setChanging] = useState(false);
 	if (row.loop)
 		return (
 			<li className="flex items-baseline gap-3 px-1 py-2">
@@ -130,6 +133,19 @@ function LogEntry({
 							<div className="pnl-quote">{row.sent}</div>
 						</div>
 					)}
+					{record.drive?.changed && (
+						<div>
+							<div className="pnl-meta">What you want instead, from now on</div>
+							<div className="pnl-quote">{record.drive.changed}</div>
+						</div>
+					)}
+					{changing && (
+						<ChangeAnswer
+							id={record.id}
+							question={record.drive?.decided ?? question}
+							onClose={() => setChanging(false)}
+						/>
+					)}
 					{record.error && (
 						<details className="pnl-more">
 							<summary>Technical details</summary>
@@ -147,11 +163,17 @@ function LogEntry({
 								Open chat
 							</PnlButton>
 						)}
+						{record.drive?.outcome === 'send' && !record.drive.changed && !changing && (
+							<PnlButton kind="quiet" onClick={() => setChanging(true)}>
+								Answer differently next time
+							</PnlButton>
+						)}
 						{rule ? (
 							<PnlButton kind="quiet" title={ruleTitle(rule)} onClick={() => onEditRule(rule)}>
 								Open the rule
 							</PnlButton>
 						) : (
+							!record.drive &&
 							classification.risk !== 'high' &&
 							classification.kind !== 'none' && (
 								<PnlButton kind="quiet" onClick={() => onMakeRule(record, row.sent ?? '')}>

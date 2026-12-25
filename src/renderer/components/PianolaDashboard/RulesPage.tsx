@@ -37,6 +37,7 @@ export function RulesPage({
 	supervisor,
 	judgeName,
 	judgeDown,
+	driving,
 	explained,
 	decisions,
 	onEdit,
@@ -49,6 +50,8 @@ export function RulesPage({
 	supervisor: PianolaSupervisorState;
 	judgeName: string;
 	judgeDown?: StoppedChat;
+	/** The instructions above decide. Rules are the exception then, and nobody judges. */
+	driving: boolean;
 	/** A notice above already names what keeps the rules from loading. */
 	explained: boolean;
 	decisions: readonly PianolaDecisionRecord[];
@@ -95,7 +98,7 @@ export function RulesPage({
 				/>
 			)}
 
-			{repeated.length > 0 && !malformed && (
+			{repeated.length > 0 && !malformed && !driving && (
 				<Section title="You keep getting these">
 					<ul className="pnl-rows">
 						{repeated.map(({ record, count, lastAnswer }) => (
@@ -119,10 +122,10 @@ export function RulesPage({
 
 			{!(state.error && rules.length === 0) && (
 				<Section
-					title="Rules"
+					title={driving ? 'Exact rules' : 'Rules'}
 					action={
 						<PnlButton
-							kind={rules.length === 0 ? 'primary' : undefined}
+							kind={rules.length === 0 && !driving ? 'primary' : undefined}
 							disabled={malformed || !state.loaded}
 							onClick={() => onEdit(newRule(rules), true)}
 						>
@@ -133,13 +136,15 @@ export function RulesPage({
 					<p className="pnl-soft mb-3">
 						{malformed
 							? 'They are not shown, because their file cannot be read.'
-							: rules.length === 0
-								? 'You have none yet. Write one when you notice you keep giving the same answer.'
-								: 'Tried from the top. The first rule that fits decides.'}{' '}
-						High-risk questions, like deploying, pushing or deleting data, skip all of this and
-						always come to you.
+							: driving
+								? 'The same answer to the same question, before the instructions are read. Most people need none.'
+								: rules.length === 0
+									? 'You have none yet. Write one when you notice you keep giving the same answer.'
+									: 'Tried from the top. The first rule that fits decides.'}{' '}
+						{!driving &&
+							'High-risk questions, like deploying, pushing or deleting data, skip all of this and always come to you.'}
 					</p>
-					<ol className="pnl-chain">
+					<ol className="pnl-chain" hidden={driving && rules.length === 0}>
 						{rules.map((rule, index) => {
 							const used = usage.get(rule.id);
 							const title = ruleTitle(rule);
@@ -221,15 +226,23 @@ export function RulesPage({
 								</li>
 							);
 						})}
-						<JudgeStep
-							theme={theme}
-							supervisor={supervisor}
-							judgeName={judgeName}
-							down={judgeDown}
-						/>
-						<li data-does="you">
-							<div className="font-medium">Everything else comes to you</div>
-						</li>
+						{driving ? (
+							<li data-does="auto_answer">
+								<div className="font-medium">Everything else goes by your instructions</div>
+							</li>
+						) : (
+							<>
+								<JudgeStep
+									theme={theme}
+									supervisor={supervisor}
+									judgeName={judgeName}
+									down={judgeDown}
+								/>
+								<li data-does="you">
+									<div className="font-medium">Everything else comes to you</div>
+								</li>
+							</>
+						)}
 					</ol>
 				</Section>
 			)}

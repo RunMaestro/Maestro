@@ -2299,6 +2299,14 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				}),
 				logRpcFailure('onRemoteRemoveQueueItem failed:', { removed: false })
 			),
+			// `maestro-cli pianola briefing`. Loaded on demand: nobody asks while Pianola is off.
+			bindRemoteRpc(
+				window.maestro.pianola?.onBriefingRequest,
+				window.maestro.pianola?.sendBriefing,
+				async () =>
+					(await import('../../components/PianolaDashboard/usePianolaFeed')).readPianolaBriefing(),
+				() => null
+			),
 			bindRemoteRpc(
 				proc.onRemoteSetQueueItemPaused,
 				proc.sendRemoteSetQueueItemPausedResponse,

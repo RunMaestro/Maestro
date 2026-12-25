@@ -7,7 +7,6 @@
  */
 
 import {
-	detectAwaitingInput,
 	enrichWithAwaitingInput,
 	lastQuestion,
 	offeredAnswers,
@@ -19,6 +18,7 @@ import {
 	isParkedAsk,
 } from '../../../shared/pianola/pianola-decision-lifecycle';
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
+import type { PianolaClassification } from '../../../shared/pianola/types';
 import type { AITab, LogEntry, Session } from '../../types';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { stripMarkdown } from '../../../shared/markdown';
@@ -60,6 +60,8 @@ export interface OpenQuestion {
 	stillAsks: boolean;
 	/** The agent is busy in another chat, so a reply goes out when that turn ends. */
 	busyElsewhere: boolean;
+	/** Read from the chat itself. The log has no record of it, so nothing there can close it. */
+	unrecorded?: true;
 }
 
 export interface Choice {
@@ -98,8 +100,8 @@ export interface NeedsData {
 	queuedAgentIds: ReadonlySet<string>;
 	/** Agents still waiting for a reply although Pianola closed the question. */
 	unansweredAgentIds: ReadonlySet<string>;
-	/** Watched chats that were already asking when watching began. */
-	earlier: WaitingChat[];
+	/** Questions Pianola did not record, because it was not watching when they came. */
+	earlier: OpenQuestion[];
 	/** Browser only: chats whose text must be fetched before they can be judged. */
 	unread: UnreadChat[];
 }
@@ -225,33 +227,50 @@ function movedOn(tab: AITab, since: number): boolean {
 	return tab.logs.some((log) => (log.source === 'user' || isReply(log)) && log.timestamp > since);
 }
 
-/** Whether the agent's last turn ends on an ask, judged the way the watcher judges it. */
-function endsOnAsk(tab: AITab): boolean {
-	const turn = tab.logs.slice(tab.logs.map((log) => log.source).lastIndexOf('user') + 1);
-	return (
-		classifyMessages(
-			enrichWithAwaitingInput(
-				turn.map((log) => ({
-					id: log.id,
-					role: isReply(log) ? 'assistant' : 'system',
-					source: log.source,
-					content: log.text,
-					timestamp: new Date(log.timestamp).toISOString(),
-				}))
-			)
-		).kind !== 'none'
+/** Everything after the user's last message. */
+export function lastTurn(logs: readonly LogEntry[]): readonly LogEntry[] {
+	let from = logs.length;
+	while (from > 0 && logs[from - 1].source !== 'user') from -= 1;
+	return logs.slice(from);
+}
+
+/**
+ * Reading a turn is the dear part, and a chat at rest keeps its log array. So each
+ * chat is read once after it changes, however often everything is looked at.
+ */
+const turnAsks = new WeakMap<readonly LogEntry[], PianolaClassification>();
+
+/** What the agent's last turn asks, judged the way the watcher judges it. */
+export function turnAsk(logs: readonly LogEntry[]): PianolaClassification {
+	const known = turnAsks.get(logs);
+	if (known) return known;
+	const ask = classifyMessages(
+		enrichWithAwaitingInput(
+			lastTurn(logs).map((log) => ({
+				id: log.id,
+				role: isReply(log) ? 'assistant' : 'system',
+				source: log.source,
+				content: log.text,
+				timestamp: new Date(log.timestamp).toISOString(),
+			}))
+		)
 	);
+	turnAsks.set(logs, ask);
+	return ask;
 }
 
 /** The agent's last word, unless the user has written since. */
-function lastReply(tab: AITab): LogEntry | null {
-	for (let i = tab.logs.length - 1; i >= 0; i -= 1) {
-		const log = tab.logs[i];
+export function lastReply(logs: readonly LogEntry[]): LogEntry | null {
+	for (let i = logs.length - 1; i >= 0; i -= 1) {
+		const log = logs[i];
 		if (log.source === 'user') return null;
 		if (isReply(log)) return log;
 	}
 	return null;
 }
+
+/** A question that came while Pianola was not watching is raised this long, or while unread. */
+const EARLIER_DAYS = 3;
 
 /** What the badge counts. Questions from before watching began are listed but not counted. */
 export const countNeeds = ({ questions, prompts, stopped, unaccounted }: NeedsData): number =>
@@ -266,6 +285,8 @@ export function deriveNeeds(
 		signedOutTabIds = new Set(),
 		untrackedTabIds = new Set(),
 		transcripts = new Map(),
+		leftOutIds = new Set(),
+		unrecordedAfterMs = 0,
 		now = Date.now(),
 	}: {
 		/** Agents whose unrecorded questions are worth listing. */
@@ -278,10 +299,18 @@ export function deriveNeeds(
 		untrackedTabIds?: ReadonlySet<string>;
 		/** Fetched chat text by tab id. A browser keeps background chats empty. */
 		transcripts?: ReadonlyMap<string, LogEntry[]>;
+		/** Agents the user left out. Nothing about them is raised. */
+		leftOutIds?: ReadonlySet<string>;
+		/**
+		 * How long a question may be missing from the log before it counts as unrecorded.
+		 * While a watch runs, the next moment brings the record, or a rule's answer.
+		 */
+		unrecordedAfterMs?: number;
 		now?: number;
 	} = {}
 ): NeedsData {
-	const byId = new Map(sessions.map((session) => [session.id, session]));
+	const inView = sessions.filter((session) => !leftOutIds.has(session.id));
+	const byId = new Map(inView.map((session) => [session.id, session]));
 	const open = new Map<string, OpenQuestion>();
 	const recordedMessages = new Set<string>();
 	const queuedAgentIds = new Set<string>();
@@ -317,32 +346,11 @@ export function deriveNeeds(
 			queuedAgentIds.add(session.parentSessionId ?? session.id);
 			continue;
 		}
-		const { classification, lifecycle } = record;
-		const text = classification.questionText ?? classification.topic;
-		const plain = stripMarkdown(text);
-		const ask = stripMarkdown(lastQuestion(text));
 		open.set(record.id, {
-			id: record.id,
-			record,
-			agentId: session.id,
-			tabId: tab.id,
-			agentName: session.name,
-			...(visibleAiTabs(session.aiTabs).length > 1 && tab.name ? { chatName: tab.name } : {}),
-			text: plain,
-			...(ask && ask !== plain ? { ask } : {}),
-			choices: choicesFor(
-				text,
-				(lifecycle?.guard.nativeQuestion?.options ?? offeredAnswers(text)).map((option) =>
-					stripMarkdown(option)
-				),
-				classification.risk === 'high'
-			),
-			highRisk: classification.risk === 'high',
+			...questionFrom(record, session, tab),
 			...earlierReply(record),
 			reply: replyRoute(record, untrackedTabIds.has(tab.id)),
-			since: Date.parse(record.timestamp),
 			stillAsks: !!withText(session, tab),
-			busyElsewhere: session.state === 'busy' && tab.state !== 'busy',
 		});
 	}
 
@@ -382,8 +390,8 @@ export function deriveNeeds(
 	const prompts: WaitingChat[] = [];
 	const stopped = new Map<string, Stoppage>();
 	const unansweredAgentIds = new Set<string>();
-	const earlier: WaitingChat[] = [];
-	for (const session of sessions) {
+	const earlier: OpenQuestion[] = [];
+	for (const session of inView) {
 		const watched = watchedAgentIds.has(session.parentSessionId ?? session.id);
 		const judges = judgeIds.has(session.id);
 		if (watched || judges) {
@@ -407,17 +415,37 @@ export function deriveNeeds(
 		for (const tab of visibleAiTabs(session.aiTabs ?? [])) {
 			if (tab.state !== 'idle' || askingTabs.has(tab.id)) continue;
 			const read = withText(session, tab);
-			const last = read && lastReply(read);
-			if (!last || !endsOnAsk(read)) continue;
+			const last = read && lastReply(read.logs);
+			if (!last) continue;
+			const classification = turnAsk(read.logs);
+			if (classification.kind === 'none') continue;
 			if (recordedMessages.has(last.id)) {
 				unansweredAgentIds.add(session.parentSessionId ?? session.id);
 				continue;
 			}
+			// An old chat that once ended on a question is history, not a request.
+			if (!tab.hasUnread && now - last.timestamp > EARLIER_DAYS * 86_400_000) continue;
+			if (now - last.timestamp < unrecordedAfterMs) continue;
+			if (session.executionQueue?.some((item) => item.tabId === tab.id)) continue;
 			earlier.push({
-				agentId: session.id,
-				tabId: tab.id,
-				agentName: session.name,
-				text: detectAwaitingInput(last.text)?.prompt ?? last.text,
+				...questionFrom(
+					{
+						id: `chat:${tab.id}:${last.id}`,
+						timestamp: new Date(last.timestamp).toISOString(),
+						tabId: tab.id,
+						agentId: session.id,
+						projectPath: session.cwd,
+						classification,
+						decision: { action: 'escalate', matchedRuleId: null, reason: UNRECORDED_REASON },
+						dispatched: false,
+						dryRun: false,
+					},
+					session,
+					tab
+				),
+				reply: 'message',
+				stillAsks: true,
+				unrecorded: true,
 			});
 		}
 	}
@@ -430,6 +458,41 @@ export function deriveNeeds(
 		unansweredAgentIds,
 		earlier,
 		unread: [...unread.values()],
+	};
+}
+
+const UNRECORDED_REASON = 'asked while Pianola was not watching';
+
+/** What a card says about a question, whichever way Pianola came to know it. */
+function questionFrom(
+	record: PianolaDecisionRecord,
+	session: Session,
+	tab: AITab
+): Omit<OpenQuestion, 'reply' | 'stillAsks'> {
+	const { classification, lifecycle } = record;
+	const text = classification.questionText ?? classification.topic;
+	const plain = stripMarkdown(text);
+	const ask = stripMarkdown(lastQuestion(text));
+	const highRisk = classification.risk === 'high';
+	return {
+		id: record.id,
+		record,
+		agentId: session.id,
+		tabId: tab.id,
+		agentName: session.name,
+		...(visibleAiTabs(session.aiTabs).length > 1 && tab.name ? { chatName: tab.name } : {}),
+		text: plain,
+		...(ask && ask !== plain ? { ask } : {}),
+		choices: choicesFor(
+			text,
+			(lifecycle?.guard.nativeQuestion?.options ?? offeredAnswers(text)).map((option) =>
+				stripMarkdown(option)
+			),
+			highRisk
+		),
+		highRisk,
+		since: Date.parse(record.timestamp),
+		busyElsewhere: session.state === 'busy' && tab.state !== 'busy',
 	};
 }
 

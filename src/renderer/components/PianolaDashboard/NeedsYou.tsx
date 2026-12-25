@@ -22,22 +22,21 @@ import { enqueuePromptForTab } from '../../services/queuedPrompt';
 import { isImeComposing } from '../../utils/ime';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
 import { ConfirmRow, FailureNotice, Kind, Notice, PnlButton, Section } from './controls';
+import type { BriefingEntry } from './briefing';
 import type {
 	EarlierReply,
-	NeedsData,
 	OpenQuestion,
 	Stoppage,
 	UnaccountedQuestion,
 	WaitingChat,
 } from './needs';
-import type { AskRow, StuckTaskRow } from './programs';
 import { AskCard, StuckTaskCard, usePianolaAction } from './ProgramItems';
 import { explainHighRisk } from './riskText';
 import { startManualReauth } from '../../stores/authOutageStore';
 import { useModalStore } from '../../stores/modalStore';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { describeFailure } from './failure';
-import { refreshPianolaFeed } from './usePianolaFeed';
+import { changePianolaAttention, refreshPianolaFeed } from './usePianolaFeed';
 
 const LIST_MARKER = /^\s*(?:[-*•]|\(?[\dA-Za-z][.)])\s+/;
 /** Past this the message is folded; most questions are a few lines. */
@@ -164,7 +163,10 @@ function QuestionCard({
 		} else setError('Not sent: that chat is closed.');
 	};
 
-	const { why } = explainDecision(question.record, rule && ruleTitle(rule));
+	const why = question.unrecorded
+		? 'It asked before Pianola could follow this chat. After your answer Pianola takes over.'
+		: (question.record.drive?.reason ??
+			explainDecision(question.record, rule && ruleTitle(rule)).why);
 	// An option that is a button below does not need its list line as well.
 	const body =
 		question.reply === 'chat'
@@ -248,7 +250,7 @@ function QuestionCard({
 				<div className="pnl-why" data-tone={highRisk ? 'bad' : 'warn'}>
 					{!highRisk && <ShieldQuestion className="w-3.5 h-3.5" aria-hidden="true" />}
 					<span>
-						{highRisk ? explainHighRisk(question.text) : why}
+						{highRisk && !question.record.drive ? explainHighRisk(question.text) : why}
 						{timesAsked > 1 && ` Asked ${timesAsked} times so far.`}
 					</span>
 				</div>
@@ -330,7 +332,11 @@ function QuestionCard({
 					confirm="Dismiss it"
 					cancel="Keep it here"
 					busy={busy}
-					onConfirm={() => void resolve({ dismiss: true }, 'Question dismissed. Nothing was sent.')}
+					onConfirm={() =>
+						question.unrecorded
+							? void changePianolaAttention({ dismiss: question.id })
+							: void resolve({ dismiss: true }, 'Question dismissed. Nothing was sent.')
+					}
 					onCancel={() => setDismissing(false)}
 				>
 					Nothing is sent. {question.agentName} keeps waiting for an answer.
@@ -357,7 +363,7 @@ function QuestionCard({
 							Make a rule
 						</PnlButton>
 					)}
-					{isDismissible(question.record) && (
+					{(question.unrecorded || isDismissible(question.record)) && (
 						<PnlButton
 							kind="quiet"
 							title="Close this without a reply. The agent keeps waiting."
@@ -491,37 +497,38 @@ function UnaccountedCard({
 	);
 }
 
-function ChatRow({
-	chat,
+/** A permission or a question that only the agent's own chat can take. */
+function PromptCard({
+	prompt,
 	onOpen,
 }: {
-	chat: WaitingChat;
+	prompt: WaitingChat;
 	onOpen: (agentId: string, tabId?: string) => void;
 }) {
 	return (
-		<li>
-			<button
-				type="button"
-				className="pnl-agent card-button"
-				onClick={() => onOpen(chat.agentId, chat.tabId)}
-			>
-				<span className="pnl-dot" data-tone="warn" aria-hidden="true" />
-				<span className="min-w-0">
-					<span className="block font-medium pnl-truncate">{chat.agentName}</span>
-					<span className="block pnl-meta pnl-truncate">{chat.text}</span>
-				</span>
-				<span className="pnl-meta">Open chat</span>
-			</button>
-		</li>
+		<article className="pnl-card">
+			<div className="pnl-card-head">
+				<Kind tone="warn" icon={HelpCircle}>
+					In its chat
+				</Kind>
+				<strong>{prompt.agentName}</strong>
+			</div>
+			<div className="pnl-quote">{prompt.text}</div>
+			<div className="pnl-actions mt-3">
+				<PnlButton kind="primary" onClick={() => onOpen(prompt.agentId, prompt.tabId)}>
+					Open chat
+				</PnlButton>
+			</div>
+		</article>
 	);
 }
 
+/**
+ * What only the person can do. The first one is open, the others are a line each, so
+ * the whole list fits the eye.
+ */
 export function NeedsYou({
-	needs,
-	count,
-	idleText,
-	asks,
-	stuckTasks,
+	entries,
 	approval,
 	decisions,
 	rules,
@@ -530,15 +537,9 @@ export function NeedsYou({
 	onMakeRule,
 	onEditRule,
 }: {
-	needs: NeedsData;
-	/** How many cards there are, the number every other surface shows. */
-	count: number;
-	/** What an empty list means in the present state. */
-	idleText: string;
-	asks: AskRow[];
-	stuckTasks: StuckTaskRow[];
+	entries: readonly BriefingEntry[];
 	/** The card that asks for a new approval of changed rules. */
-	approval?: ReactNode;
+	approval: ReactNode;
 	decisions: readonly PianolaDecisionRecord[];
 	rules: readonly PianolaRule[];
 	/** The question the user came here to answer. */
@@ -547,68 +548,63 @@ export function NeedsYou({
 	onMakeRule: (record: PianolaDecisionRecord, answer: string) => void;
 	onEditRule: (rule: PianolaRule) => void;
 }) {
-	const { questions, unaccounted, prompts, stopped, earlier } = needs;
-	const card = (question: OpenQuestion): ReactNode => (
-		<QuestionCard
-			key={question.id}
-			question={question}
-			focused={question.id === focusId}
-			rule={rules.find((rule) => rule.id === question.record.decision.matchedRuleId)}
-			timesAsked={
-				decisions.filter(
-					(record) =>
-						!record.dryRun && record.classification.topic === question.record.classification.topic
-				).length
+	const [chosen, setChosen] = useState<string>();
+	const wanted = chosen ?? focusId;
+	const open = entries.some((entry) => entry.key === wanted) ? wanted : entries[0]?.key;
+	const card = (entry: BriefingEntry): ReactNode => {
+		switch (entry.type) {
+			case 'question': {
+				const { question } = entry;
+				const { topic } = question.record.classification;
+				return (
+					<QuestionCard
+						question={question}
+						focused={question.id === focusId}
+						rule={rules.find((rule) => rule.id === question.record.decision.matchedRuleId)}
+						timesAsked={
+							decisions.filter((record) => !record.dryRun && record.classification.topic === topic)
+								.length
+						}
+						onOpen={onOpen}
+						onMakeRule={onMakeRule}
+						onEditRule={onEditRule}
+					/>
+				);
 			}
-			onOpen={onOpen}
-			onMakeRule={onMakeRule}
-			onEditRule={onEditRule}
-		/>
-	);
+			case 'unaccounted':
+				return <UnaccountedCard question={entry.question} onOpen={onOpen} />;
+			case 'stopped':
+				return <StoppedCard stoppage={entry.stoppage} onOpen={onOpen} />;
+			case 'ask':
+				return <AskCard ask={entry.ask} onOpen={onOpen} />;
+			case 'task':
+				return <StuckTaskCard task={entry.task} onOpen={onOpen} />;
+			case 'prompt':
+				return <PromptCard prompt={entry.prompt} onOpen={onOpen} />;
+			case 'approval':
+				return approval;
+		}
+	};
+	if (entries.length === 0) return null;
 	return (
-		<div>
-			<Section title="Needs you">
-				{count === 0 ? (
-					<p className="pnl-soft">{idleText}</p>
-				) : (
-					<div className="pnl-stack">
-						{questions.filter((question) => question.highRisk).map(card)}
-						{unaccounted.map((question) => (
-							<UnaccountedCard key={question.id} question={question} onOpen={onOpen} />
-						))}
-						{stopped.map((stoppage) => (
-							<StoppedCard key={stoppage.key} stoppage={stoppage} onOpen={onOpen} />
-						))}
-						{asks.map((ask) => (
-							<AskCard key={ask.id} ask={ask} onOpen={onOpen} />
-						))}
-						{questions.filter((question) => !question.highRisk).map(card)}
-						{approval}
-						{stuckTasks.map((task) => (
-							<StuckTaskCard key={task.key} task={task} onOpen={onOpen} />
-						))}
-						{prompts.length > 0 && (
-							<ul className="pnl-rows">
-								{prompts.map((chat) => (
-									<ChatRow key={chat.agentId} chat={chat} onOpen={onOpen} />
-								))}
-							</ul>
+		<Section title="Only you">
+			<ul className="pnl-only">
+				{entries.map((entry) => (
+					<li key={entry.key}>
+						{entry.key === open ? (
+							card(entry)
+						) : (
+							<button type="button" className="pnl-line" onClick={() => setChosen(entry.key)}>
+								<strong>{entry.name}</strong>
+								<span>{entry.line}</span>
+								{entry.since > 0 && (
+									<span className="pnl-meta">{formatRelativeTime(entry.since)}</span>
+								)}
+							</button>
 						)}
-					</div>
-				)}
-			</Section>
-			{earlier.length > 0 && (
-				<Section title="Asked while Pianola was not watching">
-					<p className="pnl-soft mb-1">
-						Pianola does not pick up old questions. Answer these in their chats.
-					</p>
-					<ul className="pnl-rows">
-						{earlier.map((chat) => (
-							<ChatRow key={`${chat.agentId}:${chat.tabId}`} chat={chat} onOpen={onOpen} />
-						))}
-					</ul>
-				</Section>
-			)}
-		</div>
+					</li>
+				))}
+			</ul>
+		</Section>
 	);
 }

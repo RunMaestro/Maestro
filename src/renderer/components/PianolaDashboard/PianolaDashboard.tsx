@@ -14,7 +14,7 @@ import {
 	type KeyboardEvent,
 	type ReactNode,
 } from 'react';
-import { MoreHorizontal, Pause, Play, RotateCw } from 'lucide-react';
+import { ChevronRight, MoreHorizontal, Pause, Play, RotateCw } from 'lucide-react';
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import type { PianolaRule } from '../../../shared/pianola/types';
 import { formatRelativeTime } from '../../../shared/formatters';
@@ -26,13 +26,16 @@ import { DamagedFiles, useDamagedFiles } from './DamagedFiles';
 import { deriveHistory, recentActivity, type HistoryFilter } from './history';
 import { HistoryPage } from './HistoryPage';
 import { MemoryPage } from './MemoryPage';
+import { Instructions, useInstructions } from './Instructions';
 import { NeedsYou } from './NeedsYou';
+import { StartPage } from './StartPage';
+import { Away, Finished, Moving, OutcomeBox } from './Work';
+import { Reader, ReaderProblem } from './Reader';
 import { ProgramsPage } from './ProgramsPage';
 import { RuleEditor } from './RuleEditor';
 import { RulesApproval } from './RulesApproval';
 import { ruleFromAsk } from './ruleText';
 import { RulesPage } from './RulesPage';
-import type { SupervisorKind } from './supervisorState';
 import {
 	refreshPianolaFeed,
 	usePianolaFeedPolling,
@@ -43,7 +46,7 @@ import { usePianolaRules } from './usePianolaRules';
 import { usePianolaSupervisor } from './usePianolaSupervisor';
 import type { WatchList as WatchListData } from './watch';
 import { restartList, WatchList } from './WatchList';
-import { WatchPicker, WatchPickerDialog } from './WatchPicker';
+import { WatchPickerDialog } from './WatchPicker';
 import './pianola.css';
 
 interface PianolaDashboardProps {
@@ -54,23 +57,6 @@ interface PianolaDashboardProps {
 const DAY_MS = 86_400_000;
 /** After this, waiting quietly is no longer an answer. */
 const SLOW_LOAD_MS = 5000;
-
-/** What an empty "Needs you" means. Only a working watch may call it good news. */
-function describeNothing(kind: SupervisorKind, unread: boolean): string {
-	if (unread || kind === 'unknown')
-		return 'Pianola cannot tell whether an agent is waiting. Check your chats until this is fixed.';
-	switch (kind) {
-		case 'stopped':
-		case 'restarting':
-			return 'Nothing was waiting when watching stopped. Check your chats for newer questions.';
-		case 'paused':
-			return 'Nothing was waiting when you paused. Newer questions wait in their chats.';
-		case 'starting':
-			return 'No question found so far. Pianola is still starting.';
-		default:
-			return 'Nothing is waiting. When a watched agent stops to ask you something, the question shows up here and you can answer it in place.';
-	}
-}
 
 /** Shapes of what is coming, and no number or name that could be wrong. */
 function Loading({ onRetry }: { onRetry: () => void }) {
@@ -107,7 +93,14 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 	const { decisions, portfolio: snapshot, loaded, error } = usePianolaFeedStore();
 	const sessions = useSessionStore((state) => state.sessions);
 	const supervisor = usePianolaSupervisor();
-	const { state, overview, judgeDown, needs, portfolio, tasksHeld, count } = usePianolaStatus();
+	const status = usePianolaStatus();
+	const { state, overview, coverage, driving, judgeDown, needs, portfolio, tasksHeld } = status;
+	const { entries, chats, away } = status;
+	const instructions = useInstructions();
+	const [offering, setOffering] = useState(false);
+	useEffect(() => {
+		if (driving) setOffering(false);
+	}, [driving]);
 	const rules = usePianolaRules();
 	const page = useUIStore((store) => store.pianolaPage);
 	const setPage = useUIStore((store) => store.setPianolaPage);
@@ -151,8 +144,8 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 		portfolio.programs.length + portfolio.running.length + portfolio.results.length > 0;
 	const suggestionCount = rules.suggestions?.candidates?.length ?? 0;
 	const pages: { id: PianolaPage; label: string; count?: number }[] = [
-		{ id: 'now', label: 'Now', count },
-		{ id: 'rules', label: 'Rules', count: suggestionCount },
+		{ id: 'now', label: 'Now' },
+		{ id: 'rules', label: 'Instructions', count: suggestionCount },
 		{ id: 'history', label: 'History' },
 		{ id: 'memory', label: 'Memory' },
 		...(hasPrograms ? [{ id: 'programs' as const, label: 'Programs' }] : []),
@@ -227,43 +220,30 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 		</PnlButton>
 	);
 
-	const needsYou = (
-		<NeedsYou
-			needs={needs}
-			count={count}
-			idleText={describeNothing(state.kind, !!readError)}
-			asks={portfolio.asks}
-			stuckTasks={portfolio.stuckTasks}
-			approval={
-				tasksHeld.length > 0 && (
-					<RulesApproval
-						supervisor={supervisor}
-						held={tasksHeld}
-						rules={rules.rules}
-						waiting={portfolio.waiting}
-					/>
-				)
-			}
-			decisions={decisions}
-			rules={rules.rules}
-			focusId={focusId}
-			onOpen={onJumpToAgent}
-			onMakeRule={makeRule}
-			onEditRule={editRule}
-		/>
-	);
+	const nothing = readError
+		? 'Pianola cannot tell whether an agent waits. Check your chats until this is fixed.'
+		: state.kind === 'paused' || state.kind === 'stopped' || state.kind === 'restarting'
+			? ''
+			: 'Nothing needs you.';
+	const included = [
+		`${overview.agentCount} ${overview.agentCount === 1 ? 'agent' : 'agents'} included`,
+		...(coverage.leftOut.length > 0 ? [`${coverage.leftOut.length} left out`] : []),
+		...(coverage.mode === 'everything' && coverage.seenOnly.length > 0
+			? [`${coverage.seenOnly.length} on another machine`]
+			: []),
+	].join(', ');
 
 	return (
-		<div data-pianola-dashboard className="pnl flex-1 min-h-0 overflow-y-auto scrollbar-thin">
-			<div className="pnl-page">
-				<header className="pnl-status" data-state={state.kind}>
+		<div data-pianola-dashboard className="pnl flex-1 min-h-0">
+			<div className="pnl-page pnl-scroll scrollbar-thin">
+				<header className="pnl-status" data-state={state.kind} hidden={unwatched}>
 					<div className="pnl-status-text">
 						<h2 role="status">
 							<Dot tone={ready ? state.tone : 'busy'} />
 							{ready ? state.headline : 'Loading Pianola'}
 						</h2>
 						{ready && state.detail && <p className="pnl-soft">{state.detail}</p>}
-						{ready && isWatching && !error && (
+						{ready && isWatching && !driving && !error && (
 							<p className="pnl-meta">
 								{checked.length > 0 &&
 									`Checked ${formatRelativeTime(Math.min(...checked), { includeSeconds: true })}. `}
@@ -300,12 +280,19 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 								{only?.target.enabled && state.kind !== 'stopped' && (
 									<PnlButton onClick={() => void supervisor.setEnabled(only.target.id, false)}>
 										<Pause className="w-3.5 h-3.5" aria-hidden="true" />
-										Pause
+										{driving ? 'Pause everything' : 'Pause'}
 									</PnlButton>
 								)}
-								<PnlButton onClick={() => setPicking({ list: only ?? undefined })}>
-									{only || overview.lists.length === 0 ? 'Choose agents' : 'Add a list'}
-								</PnlButton>
+								{driving && (
+									<PnlButton kind="quiet" onClick={() => void supervisor.setDrive(false)}>
+										Only watch
+									</PnlButton>
+								)}
+								{coverage.mode !== 'everything' && (
+									<PnlButton onClick={() => setPicking({ list: only ?? undefined })}>
+										{only || overview.lists.length === 0 ? 'Choose agents' : 'Add a list'}
+									</PnlButton>
+								)}
 							</div>
 						</>
 					)}
@@ -355,35 +342,80 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 						</div>
 					)}
 					{!ready && current !== 'memory' && <Loading onRetry={refreshAll} />}
-					{current === 'now' && unwatched && (
-						<div className="max-w-xl">
-							{count > 0 && <div className="mb-8">{needsYou}</div>}
-							<p>
-								Pianola keeps an eye on the agents you choose. When one stops to ask you something,
-								the question shows up here and you answer it in place.
-							</p>
-							<p className="pnl-soft mt-2 mb-5">
-								It replies by itself only where you allowed it: when a rule of yours fits, or from a
-								decision profile once you have one. High-risk questions always come to you.
-							</p>
-							{supervisor.canConfigure && <h3 className="mb-1">Which agents should it watch?</h3>}
-							<WatchPicker theme={theme} supervisor={supervisor} onSaved={() => undefined} />
+					{current === 'now' && ready && (unwatched || offering) && (
+						<StartPage
+							key={instructions.saved ? 'ready' : 'loading'}
+							theme={theme}
+							status={status}
+							supervisor={supervisor}
+							instructions={instructions}
+							onOpen={onJumpToAgent}
+						/>
+					)}
+					{current === 'now' && ready && !unwatched && !offering && (
+						<div className="pnl-now">
+							{away && <Away away={away} onOpen={onJumpToAgent} />}
+							{driving && <ReaderProblem reader={supervisor.reader} />}
+							{!driving && supervisor.canConfigure && !readError && (
+								<div className="pnl-offer">
+									<p>
+										Pianola only watches. It can also answer your agents and keep them going until
+										the work is done.
+									</p>
+									<PnlButton onClick={() => setOffering(true)}>Keep my agents moving</PnlButton>
+								</div>
+							)}
+							{entries.length > 0 ? (
+								<NeedsYou
+									entries={entries}
+									approval={
+										<RulesApproval
+											supervisor={supervisor}
+											held={tasksHeld}
+											rules={rules.rules}
+											waiting={portfolio.waiting}
+										/>
+									}
+									decisions={decisions}
+									rules={rules.rules}
+									focusId={focusId}
+									onOpen={onJumpToAgent}
+									onMakeRule={makeRule}
+									onEditRule={editRule}
+								/>
+							) : (
+								nothing && <p className="pnl-calm">{nothing}</p>
+							)}
+							<Moving chats={chats} onOpen={onJumpToAgent} />
+							<Finished chats={chats} onOpen={onJumpToAgent} />
+							<details className="pnl-who">
+								<summary>
+									<ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+									{included}
+								</summary>
+								<WatchList
+									theme={theme}
+									overview={overview}
+									coverage={coverage}
+									known={state.kind !== 'unknown' && !readError}
+									tasks={portfolio.stuckTasks}
+									needs={needs}
+									supervisor={supervisor}
+									onOpen={onJumpToAgent}
+									onEdit={(list) => setPicking({ list })}
+								/>
+							</details>
 						</div>
 					)}
-					{current === 'now' && ready && !unwatched && (
-						<div className="pnl-now">
-							{needsYou}
-							<WatchList
-								theme={theme}
-								overview={overview}
-								known={state.kind !== 'unknown' && !readError}
-								tasks={portfolio.stuckTasks}
-								needs={needs}
-								supervisor={supervisor}
-								onOpen={onJumpToAgent}
-								onEdit={(list) => setPicking({ list })}
+					{current === 'rules' && ready && (
+						<>
+							<Instructions
+								state={instructions}
+								decisions={decisions}
+								canEdit={supervisor.canConfigure}
 							/>
-						</div>
+							{driving && <Reader supervisor={supervisor} decisions={decisions} />}
+						</>
 					)}
 					{current === 'rules' && ready && (
 						<RulesPage
@@ -392,6 +424,7 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 							supervisor={supervisor}
 							judgeName={judgeName}
 							judgeDown={judgeDown}
+							driving={driving}
 							explained={damaged.files.length > 0 || !!readError}
 							decisions={decisions}
 							onEdit={editRule}
@@ -429,6 +462,12 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 					)}
 				</div>
 			</div>
+
+			{current === 'now' && ready && driving && !offering && (
+				<div className="pnl-composer scrollbar-thin">
+					<OutcomeBox />
+				</div>
+			)}
 
 			{picking && (
 				<WatchPickerDialog

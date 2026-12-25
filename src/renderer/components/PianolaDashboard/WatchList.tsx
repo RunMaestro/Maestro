@@ -8,6 +8,8 @@ import type { StuckTaskRow } from './programs';
 import type { PianolaSupervisorState, WatchedAgentRow } from './usePianolaSupervisor';
 import {
 	chatIsWatched,
+	type NamedSubject,
+	type PianolaCoverage,
 	type WatchedAgent,
 	type WatchList as WatchListData,
 	type WatchOverview,
@@ -50,18 +52,21 @@ function AgentRow({
 	tasks,
 	known,
 	onOpen,
+	onLeaveOut,
 }: {
 	agent: WatchedAgent;
 	needs: NeedsData;
 	tasks: readonly StuckTaskRow[];
 	known: boolean;
 	onOpen: (agentId: string) => void;
+	/** Set while all of Maestro is covered and this one can be taken out. */
+	onLeaveOut?: () => void;
 }) {
 	const { tone, label }: { tone: Tone; label: string } = known
 		? describeAgent(agent, needs, tasks)
 		: { tone: 'off', label: 'Unknown' };
 	return (
-		<li>
+		<li className="pnl-agent-row">
 			<button
 				type="button"
 				className="pnl-agent card-button"
@@ -79,6 +84,11 @@ function AgentRow({
 					</span>
 				</span>
 			</button>
+			{onLeaveOut && (
+				<PnlButton kind="quiet" aria-label={`Leave ${agent.name} out`} onClick={onLeaveOut}>
+					Leave out
+				</PnlButton>
+			)}
 		</li>
 	);
 }
@@ -140,9 +150,72 @@ export const restartList = (
 ): Promise<void> =>
 	supervisor.setEnabled(target.id, false).then(() => supervisor.setEnabled(target.id, true));
 
+/** Agents that are not driven, each with the reason in a line. */
+function NotDriven({
+	coverage,
+	canConfigure,
+	onTakeBack,
+}: {
+	coverage: PianolaCoverage;
+	canConfigure: boolean;
+	onTakeBack: (subject: NamedSubject['subject']) => void;
+}) {
+	const { leftOut, seenOnly, judges } = coverage;
+	if (leftOut.length + seenOnly.length + judges.length === 0) return null;
+	return (
+		<Section title="Not included">
+			<ul className="pnl-rows">
+				{leftOut.map(({ subject, name }) => (
+					<li key={JSON.stringify(subject)} className="pnl-agent-row">
+						<span className="pnl-agent">
+							<Dot tone="off" />
+							<span className="min-w-0">
+								<span className="block pnl-agent-name">{name}</span>
+								<span className="block pnl-meta">
+									{'groupId' in subject ? 'You left this group out' : 'You left it out'}
+								</span>
+							</span>
+						</span>
+						{canConfigure && (
+							<PnlButton
+								kind="quiet"
+								aria-label={`Include ${name} again`}
+								onClick={() => onTakeBack(subject)}
+							>
+								Include
+							</PnlButton>
+						)}
+					</li>
+				))}
+				{seenOnly.map(({ agentId, name, reason }) => (
+					<li key={agentId} className="pnl-agent">
+						<Dot tone="off" />
+						<span className="min-w-0">
+							<span className="block pnl-agent-name">{name}</span>
+							<span className="block pnl-meta">{reason}</span>
+						</span>
+					</li>
+				))}
+				{judges.map(({ agentId, name }) => (
+					<li key={agentId} className="pnl-agent">
+						<Dot tone="off" />
+						<span className="min-w-0">
+							<span className="block pnl-agent-name">{name}</span>
+							<span className="block pnl-meta">
+								It decides for Pianola, which does not watch its own work.
+							</span>
+						</span>
+					</li>
+				))}
+			</ul>
+		</Section>
+	);
+}
+
 export function WatchList({
 	theme,
 	overview,
+	coverage,
 	known,
 	needs,
 	tasks,
@@ -152,6 +225,7 @@ export function WatchList({
 }: {
 	theme: Theme;
 	overview: WatchOverview;
+	coverage: PianolaCoverage;
 	/** The registry could be read. Otherwise nobody knows who is watched. */
 	known: boolean;
 	needs: NeedsData;
@@ -192,7 +266,7 @@ export function WatchList({
 						lists.length > 1
 							? (list.target.selection?.label ?? 'Agents')
 							: known && (list.agents.some((agent) => agent.watched) || list.agents.length === 0)
-								? 'Watching'
+								? 'Included'
 								: 'Chosen agents'
 					}
 					action={listTools(list)}
@@ -231,6 +305,9 @@ export function WatchList({
 									tasks={tasks}
 									known={known}
 									onOpen={onOpen}
+									{...(coverage.mode === 'everything' && {
+										onLeaveOut: () => void supervisor.leaveOut({ agentId: agent.agentId }, true),
+									})}
 								/>
 							))}
 						</ul>
@@ -240,6 +317,13 @@ export function WatchList({
 					)}
 				</Section>
 			))}
+			{coverage.mode === 'everything' && (
+				<NotDriven
+					coverage={coverage}
+					canConfigure={supervisor.canConfigure}
+					onTakeBack={(subject) => void supervisor.leaveOut(subject, false)}
+				/>
+			)}
 			{chats.length > 0 && (
 				<Section title="Watched chats">
 					<ul className="pnl-rows">

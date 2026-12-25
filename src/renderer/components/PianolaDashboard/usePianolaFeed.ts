@@ -8,16 +8,35 @@
  * wrong.
  */
 
-import { useEffect, useMemo } from 'react';
+import { useEffect } from 'react';
 import { create } from 'zustand';
 import type { PianolaDamagedFile } from '../../../main/pianola/pianola-files';
 import type { PianolaSupervisorSnapshot } from '../../../main/ipc/handlers/pianola';
 import { judgeInUse } from '../../../shared/pianola/judge-answers';
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
+import { awaySentences, AWAY_AFTER_MS, deriveAway, type AwaySummary } from './away';
+import { composeBriefing, briefingHeadline, briefingReport, type BriefingEntry } from './briefing';
+import { deriveDriving, type DrivingData } from './driving';
 import { deriveSupervisorState, type SupervisorState } from './supervisorState';
 import { deriveWatchState } from './usePianolaSupervisor';
-import { deriveWatchOverview, watchedAgents, type WatchOverview } from './watch';
+import {
+	deriveCoverage,
+	deriveWatchOverview,
+	watchedAgents,
+	type PianolaCoverage,
+	type WatchOverview,
+} from './watch';
+import type { PianolaBriefingReport } from '../../../shared/pianola/pianola-briefing';
+import {
+	NO_ATTENTION,
+	type PianolaAttention,
+	type PianolaAttentionChange,
+} from '../../../shared/pianola/pianola-attention';
 import type { LogEntry } from '../../types';
+import { useSettingsStore } from '../../stores/settingsStore';
+import { subscribeToActivity } from '../../utils/activityBus';
+import { captureException } from '../../utils/sentry';
+import { NO_REACH, notePianolaReach } from '../../services/pianolaDriving';
 import { useAuthOutageStore } from '../../stores/authOutageStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
@@ -44,6 +63,8 @@ interface PianolaFeedState {
 	damaged: readonly PianolaDamagedFile[];
 	/** The last read of the registry failed; `watching` is the last good one. */
 	watchError: string | null;
+	/** What the person closed, and when they were last here. */
+	attention: PianolaAttention;
 	/** Browser only: text of background chats that had to be fetched, by tab id. */
 	transcripts: ReadonlyMap<string, LogEntry[]>;
 	loaded: boolean;
@@ -56,6 +77,7 @@ const EMPTY: PianolaFeedState = {
 	watching: null,
 	damaged: [],
 	watchError: null,
+	attention: NO_ATTENTION,
 	transcripts: new Map(),
 	loaded: false,
 	error: null,
@@ -89,15 +111,17 @@ function readFeed(): Promise<void> {
 		const { pianola } = window.maestro;
 		try {
 			const watching = readWatching();
-			const [decisions, brief, asks, programs] = await Promise.all([
+			const [decisions, brief, asks, programs, attention] = await Promise.all([
 				pianola.getDecisions(DECISION_LIMIT),
 				pianola.getBrief(),
 				pianola.getAsks('open'),
 				pianola.getPrograms(),
+				pianola.getAttention(),
 			]).finally(() => watching);
 			usePianolaFeedStore.setState({
 				decisions,
 				portfolio: { brief, asks, programs },
+				attention,
 				loaded: true,
 				error: null,
 			});
@@ -143,9 +167,11 @@ export function usePianolaFeedPolling(kind: 'open' | 'badge'): void {
 		readers[kind] += 1;
 		void refreshPianolaFeed();
 		reschedule();
+		if (readers.open + readers.badge === 1) startFacts();
 		return () => {
 			readers[kind] -= 1;
 			reschedule();
+			if (readers.open + readers.badge === 0) stopFacts();
 		};
 	}, [kind]);
 }
@@ -179,109 +205,223 @@ const untrackedTabs = (watching: PianolaSupervisorSnapshot): ReadonlySet<string>
 		)
 	);
 
-/** Everything waiting on the user, from the log and the chats themselves. */
-function usePianolaNeeds(): NeedsData {
-	const watching = usePianolaFeedStore((state) => state.watching);
-	const decisions = usePianolaFeedStore((state) => state.decisions);
-	const transcripts = usePianolaFeedStore((state) => state.transcripts);
-	const sessions = useSessionStore((state) => state.sessions);
-	const outages = useAuthOutageStore((state) => state.outages);
-	const needs = useMemo(
-		() =>
-			deriveNeeds(sessions, decisions, {
-				...(watching && {
-					watchedAgentIds: watchedAgents(sessions, watching.targets).watchedAgentIds,
-					// An agent nobody asks to judge is not missed when it is signed out.
-					judgeIds: judgeInUse(watching.judge)
-						? watchedAgents(sessions, watching.targets).judgeIds
-						: new Set<string>(),
-					untrackedTabIds: untrackedTabs(watching),
-				}),
-				signedOutTabIds: new Set(
-					Object.values(outages).flatMap(({ blocked }) => blocked.flatMap(({ tabIds }) => tabIds))
-				),
-				transcripts,
-			}),
-		[sessions, decisions, watching, outages, transcripts]
-	);
-	useEffect(() => {
-		if (needs.unread.length > 0) void fetchTranscripts(needs.unread);
-	}, [needs]);
-	useEffect(() => {
-		// A chat the user opened keeps its own text current; the copy would go stale.
-		const stale = [...transcripts.keys()].filter(
-			(tabId) => !sessions.some((session) => session.deferredContent?.tabIds.includes(tabId))
-		);
-		if (stale.length === 0) return;
-		const kept = new Map(transcripts);
-		for (const tabId of stale) kept.delete(tabId);
-		usePianolaFeedStore.setState({ transcripts: kept });
-	}, [sessions, transcripts]);
-	return needs;
-}
+/** The last stretch without the person, and when they were last seen in this window. */
+let lastAbsence: { from: number; to: number } | null = null;
+let lastActive: number | null = null;
+/** Coming back is worth a summary for a while, not for the rest of the day. */
+const AWAY_SHOWN_MS = 2 * 3_600_000;
 
 const NOTHING: WatchOverview = { lists: [], chats: [], agentCount: 0, watchedCount: 0 };
+/** While a watch runs, a question is either recorded within this time or was never seen. */
+const RECORDED_WITHIN_MS = 25_000;
 
 export interface PianolaStatus {
 	state: SupervisorState;
 	overview: WatchOverview;
+	coverage: PianolaCoverage;
+	/** Pianola answers and continues the agents, as opposed to only watching them. */
+	driving: boolean;
 	/** The agent that judges, while it is in use and cannot work. */
 	judgeDown?: StoppedChat;
 	needs: NeedsData;
 	portfolio: PortfolioData;
 	/** Lists whose planned tasks wait for a new approval. Empty while no task waits. */
 	tasksHeld: readonly string[];
+	/** What only the person can do, most important first. */
+	entries: readonly BriefingEntry[];
+	/** Chats being worked in, and what got finished. */
+	chats: DrivingData;
+	away: AwaySummary | null;
+	/** The one thing worth saying in the Left Bar. */
+	headline: string | null;
 	/** How many things wait on the user. The same number everywhere. */
 	count: number;
 }
 
-/** What Pianola is doing and what it needs, for every surface that says so. */
-export function usePianolaStatus(): PianolaStatus {
-	const needs = usePianolaNeeds();
-	const watching = usePianolaFeedStore((state) => state.watching);
-	const watchError = usePianolaFeedStore((state) => state.watchError);
-	const damaged = usePianolaFeedStore((state) => state.damaged);
-	const snapshot = usePianolaFeedStore((state) => state.portfolio);
-	const sessions = useSessionStore((state) => state.sessions);
-	const transcripts = usePianolaFeedStore((state) => state.transcripts);
-	const portfolio = useMemo(
-		() => derivePortfolio(snapshot, sessions, transcripts),
-		[snapshot, sessions, transcripts]
+/**
+ * Everything Pianola says anywhere, worked out in one place from what is known now.
+ * The page, the Left Bar, the tab and the command line all read this.
+ */
+export function readPianolaStatus(now = Date.now()): PianolaStatus {
+	const {
+		decisions,
+		portfolio: snapshot,
+		watching,
+		watchError,
+		damaged,
+		transcripts,
+		attention,
+	} = usePianolaFeedStore.getState();
+	const { sessions, groups } = useSessionStore.getState();
+	const targets = watching?.targets ?? [];
+	const coverage = deriveCoverage(
+		sessions,
+		groups,
+		targets,
+		useSettingsStore.getState().federationHostedAgents === true
 	);
-	useEffect(() => {
-		if (portfolio.unread.length > 0) void fetchTranscripts(portfolio.unread);
-	}, [portfolio]);
-	return useMemo(() => {
-		const overview = watching
-			? deriveWatchOverview(sessions, {
-					...watching,
-					watched: deriveWatchState(sessions, watching.targets, watching.health).watched,
-				})
-			: NOTHING;
-		const judgeDown = needs.stopped.flatMap(({ chats }) => chats).find((chat) => chat.judges);
-		const tasksHeld = portfolio.waiting.length > 0 ? (watching?.rulesChangedFor ?? []) : [];
-		return {
-			needs,
-			portfolio,
+	const watched = watching ? watchedAgents(sessions, targets) : null;
+	const outages = Object.values(useAuthOutageStore.getState().outages);
+	const found = deriveNeeds(sessions, decisions, {
+		...(watching && {
+			// An agent nobody asks to judge is not missed when it is signed out.
+			judgeIds: judgeInUse(watching.judge) ? watched!.judgeIds : new Set<string>(),
+			untrackedTabIds: untrackedTabs(watching),
+		}),
+		watchedAgentIds: new Set([...coverage.seen, ...(watched?.watchedAgentIds ?? [])]),
+		leftOutIds: coverage.leftOutIds,
+		unrecordedAfterMs: coverage.mode === 'none' ? 0 : RECORDED_WITHIN_MS,
+		signedOutTabIds: new Set(
+			outages.flatMap(({ blocked }) => blocked.flatMap(({ tabIds }) => tabIds))
+		),
+		transcripts,
+		now,
+	});
+	const needs: NeedsData = {
+		...found,
+		earlier: found.earlier.filter((question) => !attention.dismissed[question.id]),
+	};
+	const portfolio = derivePortfolio(snapshot, sessions, transcripts);
+	const overview = watching
+		? deriveWatchOverview(sessions, {
+				...watching,
+				watched: deriveWatchState(sessions, targets, watching.health).watched,
+			})
+		: NOTHING;
+	const driving = targets.some((target) => target.enabled && target.drive === true);
+	const judgeDown = needs.stopped.flatMap(({ chats }) => chats).find((chat) => chat.judges);
+	const tasksHeld = portfolio.waiting.length > 0 ? (watching?.rulesChangedFor ?? []) : [];
+	const seen = sessions.filter((session) => coverage.seen.has(session.id));
+	const chats = deriveDriving(seen, decisions, now);
+	const entries = composeBriefing({ needs, portfolio, approvalFor: tasksHeld });
+	const absence = lastAbsence && now - lastAbsence.to < AWAY_SHOWN_MS ? lastAbsence : null;
+	const away = absence ? deriveAway(absence, { sessions: seen, decisions }) : null;
+	return {
+		needs,
+		portfolio,
+		overview,
+		coverage,
+		driving,
+		judgeDown,
+		tasksHeld,
+		entries,
+		chats,
+		away: away && awaySentences(away).length > 0 ? away : null,
+		headline: briefingHeadline(entries, chats, driving),
+		state: deriveSupervisorState({
+			loaded: !!watching || !!watchError,
+			error: watchError,
 			overview,
 			judgeDown,
-			tasksHeld,
-			state: deriveSupervisorState({
-				loaded: !!watching || !!watchError,
-				error: watchError,
-				overview,
-				judgeDown,
-				signedOut: needs.stopped
-					.flatMap(({ chats }) => chats)
-					.filter((chat) => chat.signedOut && !chat.judges),
-				unreadable: damaged.map((file) => file.id),
-				judging: !!watching && judgeInUse(watching.judge),
-			}),
-			count:
-				countNeeds(needs) +
-				portfolio.asks.length +
-				portfolio.stuckTasks.length +
-				(tasksHeld.length > 0 ? 1 : 0),
-		};
-	}, [needs, watching, watchError, damaged, portfolio, sessions]);
+			signedOut: needs.stopped
+				.flatMap(({ chats: stopped }) => stopped)
+				.filter((chat) => chat.signedOut && !chat.judges),
+			unreadable: damaged.map((file) => file.id),
+			judging: !!watching && judgeInUse(watching.judge),
+			driving,
+			everything: coverage.mode === 'everything',
+		}),
+		count: entries.length,
+	};
 }
+
+/** The briefing for the command line, from the very facts the page shows. */
+export async function readPianolaBriefing(): Promise<PianolaBriefingReport> {
+	await refreshPianolaFeed();
+	const status = readPianolaStatus();
+	return briefingReport({
+		state: status.state,
+		driving: status.driving,
+		coverage: status.coverage,
+		away: status.away,
+		entries: status.entries,
+		chats: status.chats,
+	});
+}
+
+const useStatusStore = create<PianolaStatus>(() => readPianolaStatus());
+
+/** A streaming agent changes the stores many times a second. Nobody reads that fast. */
+const STATUS_EVERY_MS = 400;
+let statusTimer: ReturnType<typeof setTimeout> | undefined;
+
+function publishStatus(): void {
+	statusTimer = undefined;
+	const status = readPianolaStatus();
+	useStatusStore.setState(status, true);
+	const { mode, seen, seenOnly, leftOut } = status.coverage;
+	const elsewhere = new Set(seenOnly.map(({ agentId }) => agentId));
+	notePianolaReach({
+		driven: new Set(status.driving ? [...seen].filter((id) => !elsewhere.has(id)) : []),
+		covered: mode === 'everything' ? seen : null,
+		leftOut: new Set(
+			leftOut.flatMap(({ subject }) => ('agentId' in subject ? [subject.agentId] : []))
+		),
+	});
+	const { transcripts } = usePianolaFeedStore.getState();
+	const { sessions } = useSessionStore.getState();
+	// A chat the user opened keeps its own text current; the copy would go stale.
+	const deferred = new Set(sessions.flatMap((session) => session.deferredContent?.tabIds ?? []));
+	const kept = [...transcripts].filter(([tabId]) => deferred.has(tabId));
+	if (kept.length < transcripts.size) usePianolaFeedStore.setState({ transcripts: new Map(kept) });
+	const unread = [...status.needs.unread, ...status.portfolio.unread];
+	if (unread.length > 0) void fetchTranscripts(unread);
+}
+
+const scheduleStatus = (): void => {
+	statusTimer ??= setTimeout(publishStatus, STATUS_EVERY_MS);
+};
+
+/** Often enough to know tomorrow when the person left today. */
+const SEEN_EVERY_MS = 60_000;
+
+function noteActivity(): void {
+	const now = Date.now();
+	const before = lastActive ?? usePianolaFeedStore.getState().attention.seenAt;
+	if (before && now - before >= AWAY_AFTER_MS) {
+		lastAbsence = { from: before, to: now };
+		scheduleStatus();
+	}
+	if (!lastActive || now - (usePianolaFeedStore.getState().attention.seenAt ?? 0) > SEEN_EVERY_MS)
+		void changePianolaAttention({ seenAt: now });
+	lastActive = now;
+}
+
+/** Put the summary away before its time. */
+export function clearAway(): void {
+	lastAbsence = null;
+	scheduleStatus();
+}
+
+export async function changePianolaAttention(change: PianolaAttentionChange): Promise<void> {
+	try {
+		const attention = await window.maestro.pianola.noteAttention(change);
+		usePianolaFeedStore.setState({ attention });
+	} catch (error) {
+		if (!ipcErrorMessage(error).includes('PianolaDisabled'))
+			void captureException(error, { tags: { feature: 'pianola' } });
+	}
+}
+
+let stops: (() => void)[] = [];
+
+function startFacts(): void {
+	stops = [
+		useSessionStore.subscribe(scheduleStatus),
+		usePianolaFeedStore.subscribe(scheduleStatus),
+		useAuthOutageStore.subscribe(scheduleStatus),
+		subscribeToActivity(noteActivity),
+	];
+	scheduleStatus();
+}
+
+function stopFacts(): void {
+	for (const stop of stops) stop();
+	stops = [];
+	clearTimeout(statusTimer);
+	statusTimer = undefined;
+	notePianolaReach(NO_REACH);
+}
+
+/** What Pianola is doing and what it needs, for every surface that says so. */
+export const usePianolaStatus = (): PianolaStatus => useStatusStore();

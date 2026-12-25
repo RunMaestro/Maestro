@@ -1,4 +1,4 @@
-import React, { useRef, useCallback, useLayoutEffect, useState, memo } from 'react';
+import React, { lazy, Suspense, useRef, useCallback, useLayoutEffect, useState, memo } from 'react';
 import {
 	ChevronDown,
 	ChevronUp,
@@ -73,6 +73,11 @@ export const offscreenRowStyle = (estimatedHeight: number): React.CSSProperties 
 const OFFSCREEN_ROW_120 = offscreenRowStyle(120);
 const OFFSCREEN_ROW_80 = offscreenRowStyle(80);
 const OFFSCREEN_ROW_36 = offscreenRowStyle(36);
+
+/** Only a chat that Pianola writes in ever needs it. */
+const PianolaMark = lazy(() =>
+	import('../../PianolaDashboard/PianolaMark').then((m) => ({ default: m.PianolaMark }))
+);
 
 /**
  * Shallow content comparison for the nested subagent tool entries. Identity is
@@ -831,6 +836,11 @@ const LogItemInner = memo(
 							<OriginHostPill hostname={log.sentFrom} theme={theme} titlePrefix="Sent from" />
 						</div>
 					)}
+					{log.byPianola && isUserMessage && (
+						<Suspense fallback={null}>
+							<PianolaMark decisionId={log.byPianola} theme={theme} />
+						</Suspense>
+					)}
 					{isSteered && <SteeredMessageHeader state={log.steerState} theme={theme} />}
 					{/* Local filter icon for system output only */}
 					{log.source !== 'user' && isTerminal && (
@@ -1551,6 +1561,7 @@ const LogItemInner = memo(
 			prevProps.awaitsApproval === nextProps.awaitsApproval &&
 			prevProps.showSender === nextProps.showSender &&
 			prevProps.log.sentFrom === nextProps.log.sentFrom &&
+			prevProps.log.byPianola === nextProps.log.byPianola &&
 			prevProps.log.renderStyle === nextProps.log.renderStyle &&
 			prevProps.log.metadata?.hiddenProgress === nextProps.log.metadata?.hiddenProgress &&
 			prevProps.log.metadata?.toolState?.status === nextProps.log.metadata?.toolState?.status &&

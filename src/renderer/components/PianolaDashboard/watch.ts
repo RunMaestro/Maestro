@@ -7,13 +7,17 @@
  * agents.
  */
 
+import { isPairedStationSession, runsOverSsh } from '../../../shared/executionTarget';
+import { hostedPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
+import { everythingTarget } from '../../../shared/pianola/pianola-everything';
 import {
+	isPianolaWatchSelection,
 	pianolaOwnerSelectionState,
 	type PianolaAgentGroupSelection,
 	type PianolaScopeOwner,
 } from '../../../shared/pianola/pianola-scope';
 import type { PianolaSupervisedTarget } from '../../../shared/pianola/storage';
-import type { Session } from '../../types';
+import type { Group, Session } from '../../types';
 import { isSessionRemote } from '../../utils/sessionHelpers';
 import {
 	deriveWatchState,
@@ -93,7 +97,7 @@ export function pickableAgents(sessions: readonly Session[]): Session[] {
  * answers from the host that runs it, so an agent on another host is out of reach.
  */
 export const watchRefusal = (agent: Session): string | null =>
-	isSessionRemote(agent) ? 'Runs on another host, so it cannot be watched.' : null;
+	isSessionRemote(agent) ? 'Runs on another host, so Pianola cannot answer it.' : null;
 
 /** Whether a selection covers an agent, by any of its three routes. */
 export function isAgentSelected(selection: PianolaAgentGroupSelection, agent: Session): boolean {
@@ -191,7 +195,7 @@ function listHealth(
 	supervisor: Pick<PianolaSupervisorState, 'health' | 'checkpoints'>
 ): Pick<WatchList, 'health' | 'problem' | 'detail' | 'since' | 'restartable'> {
 	if (!target.enabled) return { health: 'paused', restartable: true };
-	if (target.selection?.mode !== 'agents-and-groups')
+	if (!isPianolaWatchSelection(target.selection))
 		return {
 			health: 'stopped',
 			problem: 'This list was set up by folder in an older version. Choose its agents again.',
@@ -254,12 +258,9 @@ function listHealth(
 /** Whether a list in this condition sees its agents. */
 const seesAgents = (health: WatchHealth): boolean => health === 'on' || health === 'partly';
 
-/** Project the registry onto agents. */
-export function deriveWatchOverview(
-	sessions: readonly Session[],
-	supervisor: Pick<PianolaSupervisorState, 'targets' | 'health' | 'checkpoints' | 'watched'>
-): WatchOverview {
-	const owners = new Map<string, PianolaScopeOwner>(
+/** The agents as the host's census has them. */
+export function ownersOf(sessions: readonly Session[]): Map<string, PianolaScopeOwner> {
+	return new Map(
 		sessions.map((session) => [
 			session.id,
 			{
@@ -268,10 +269,124 @@ export function deriveWatchOverview(
 				groupId: session.groupId ?? null,
 				parentSessionId: session.parentSessionId ?? null,
 				isPianola: session.isPianola === true,
-				remote: isSessionRemote(session),
+				remote: isSessionRemote(session) || isPairedStationSession(session),
+				...(runsOverSsh(session) ? { ssh: true as const } : {}),
 			},
 		])
 	);
+}
+
+/** An agent or group by name, for a line that says why it is not simply watched. */
+export interface NamedSubject {
+	subject: { agentId: string } | { groupId: string };
+	name: string;
+}
+
+export interface PianolaCoverage {
+	/** All of Maestro, a chosen few, or nobody yet. */
+	mode: 'everything' | 'chosen' | 'none';
+	/** Agents Pianola may speak about, their worktrees included. Empty while it is paused. */
+	seen: ReadonlySet<string>;
+	/** Everything about these stays out of sight. */
+	leftOutIds: ReadonlySet<string>;
+	/** What the user left out, as they did it. */
+	leftOut: NamedSubject[];
+	/** Seen here, but their machine is not this one, so Pianola never answers them. */
+	seenOnly: { agentId: string; name: string; reason: string }[];
+	/** Agents that judge for Pianola. It does not watch its own work. */
+	judges: { agentId: string; name: string }[];
+}
+
+/**
+ * Whom Pianola sees, whom it only sees, and who is out. With nothing chosen yet it
+ * looks at what this window shows anyway, which is what it has to offer on first run.
+ */
+export function deriveCoverage(
+	sessions: readonly Session[],
+	groups: readonly Group[],
+	targets: readonly PianolaSupervisedTarget[],
+	hostingOn: boolean
+): PianolaCoverage {
+	const all = everythingTarget(targets);
+	const everything = all?.selection?.mode === 'everything' ? all.selection : undefined;
+	const lists = targets.filter((target) => isPianolaWatchSelection(target.selection));
+	const chosen = targets.some((target) => target.kind === 'watch' && !target.migratedToScopeId);
+	const byId = new Map(sessions.map((session) => [session.id, session]));
+	const judgeIds = new Set(lists.flatMap((target) => target.managerAgentId ?? []));
+	const lineage = (session: Session): Session[] => {
+		const chain = [session];
+		for (let at = session; at.parentSessionId && chain.length < 100; ) {
+			const parent = byId.get(at.parentSessionId);
+			if (!parent) break;
+			chain.push(parent);
+			at = parent;
+		}
+		return chain;
+	};
+	const excludedAgents = new Set(
+		everything?.excludedAgentIds ??
+			lists.flatMap(({ selection }) => (selection as PianolaAgentGroupSelection).excludedAgentIds)
+	);
+	const excludedGroups = new Set(everything?.excludedGroupIds);
+	const agents = sessions.filter((s) => !s.isPianola && s.toolType !== 'terminal');
+	const isOut = (session: Session): boolean =>
+		lineage(session).some(
+			({ id, groupId }) => excludedAgents.has(id) || (!!groupId && excludedGroups.has(groupId))
+		);
+	const leftOutIds = new Set(agents.filter(isOut).map(({ id }) => id));
+	const judging = (session: Session): boolean =>
+		lineage(session).some(({ id }) => judgeIds.has(id));
+
+	const mode = everything ? 'everything' : lists.length > 0 || chosen ? 'chosen' : 'none';
+	const owners = ownersOf(sessions);
+	const isSeen = (session: Session): boolean => {
+		if (leftOutIds.has(session.id) || (mode !== 'none' && judging(session))) return false;
+		if (mode === 'none') return true;
+		if (everything) return all?.enabled === true;
+		return targets.some(
+			({ enabled, selection, kind, agentId }) =>
+				enabled &&
+				(isPianolaWatchSelection(selection)
+					? pianolaOwnerSelectionState(selection, owners.get(session.id)!, owners) === 'selected'
+					: kind === 'watch' && agentId === session.id)
+		);
+	};
+	return {
+		mode,
+		seen: new Set(agents.filter(isSeen).map(({ id }) => id)),
+		leftOutIds,
+		leftOut: [
+			...groups
+				.filter(({ id }) => excludedGroups.has(id))
+				.map(({ id, name }) => ({ subject: { groupId: id }, name })),
+			...agents
+				.filter(({ id }) => excludedAgents.has(id))
+				.map(({ id, name }) => ({ subject: { agentId: id }, name })),
+		],
+		seenOnly: agents
+			.filter(
+				(s) =>
+					(isPairedStationSession(s) || !!hostedPointer(s, hostingOn)) &&
+					!leftOutIds.has(s.id) &&
+					!judging(s)
+			)
+			.map((session) => ({
+				agentId: session.id,
+				name: session.name,
+				reason: 'It runs on another Maestro. Pianola sees what it says here, and you answer it.',
+			})),
+		judges: agents
+			.filter(({ id }) => judgeIds.has(id))
+			.map(({ id, name }) => ({ agentId: id, name })),
+	};
+}
+
+/** Project the registry onto agents. */
+export function deriveWatchOverview(
+	sessions: readonly Session[],
+	supervisor: Pick<PianolaSupervisorState, 'targets' | 'health' | 'checkpoints' | 'watched'>
+): WatchOverview {
+	const owners = ownersOf(sessions);
 	const childrenOf = (id: string): Session[] =>
 		sessions.filter((session) => session.parentSessionId === id);
 
@@ -282,41 +397,41 @@ export function deriveWatchOverview(
 			const selection = target.selection;
 			const tabs =
 				supervisor.checkpoints.find((entry) => entry.scopeId === target.id)?.coverage?.tabs ?? [];
-			const agents =
-				selection?.mode !== 'agents-and-groups'
-					? []
-					: pickableAgents(sessions)
-							.filter(
-								(session) =>
-									pianolaOwnerSelectionState(selection, owners.get(session.id)!, owners) ===
-									'selected'
-							)
-							.map((session): WatchedAgent => {
-								const children = childrenOf(session.id);
-								const own = tabs.filter(
-									(tab) => tab.agentId === session.id && tab.status !== 'closed'
-								);
-								const failed =
-									condition.health === 'partly'
-										? own.find((tab) => tab.error && !tab.awaitingTurn)
-										: undefined;
-								const busy =
-									session.state === 'busy' || children.some((child) => child.state === 'busy');
-								return {
-									agentId: session.id,
-									name: session.name,
-									state: failed ? 'problem' : busy ? 'working' : 'idle',
-									watched: seesAgents(condition.health) && !failed,
-									...(failed ? { problem: failed.error } : {}),
-									worktrees: children.length,
-								};
-							});
+			const agents = !isPianolaWatchSelection(selection)
+				? []
+				: pickableAgents(sessions)
+						.filter(
+							(session) =>
+								pianolaOwnerSelectionState(selection, owners.get(session.id)!, owners) ===
+								'selected'
+						)
+						.map((session): WatchedAgent => {
+							const children = childrenOf(session.id);
+							const own = tabs.filter(
+								(tab) => tab.agentId === session.id && tab.status !== 'closed'
+							);
+							const failed =
+								condition.health === 'partly'
+									? own.find((tab) => tab.error && !tab.awaitingTurn)
+									: undefined;
+							const busy =
+								session.state === 'busy' || children.some((child) => child.state === 'busy');
+							return {
+								agentId: session.id,
+								name: session.name,
+								state: failed ? 'problem' : busy ? 'working' : 'idle',
+								watched: seesAgents(condition.health) && !failed,
+								...(failed ? { problem: failed.error } : {}),
+								worktrees: children.length,
+							};
+						});
 			return {
 				target,
 				...condition,
 				agents,
 				includesNewAgents:
-					selection?.mode === 'agents-and-groups' && selection.futureLocalAgents === true,
+					selection?.mode === 'everything' ||
+					(selection?.mode === 'agents-and-groups' && selection.futureLocalAgents === true),
 			};
 		});
 

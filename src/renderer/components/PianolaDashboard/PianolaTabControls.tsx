@@ -4,12 +4,14 @@
  * user, and both say when Pianola is not doing its job, in the header's own words.
  */
 
+import type { CSSProperties } from 'react';
 import { AlertTriangle, LayoutDashboard, PauseCircle } from 'lucide-react';
 import { getStatusForeground } from '../../../shared/colorContrast';
 import type { Theme } from '../../types';
 import { CountBadge } from '../ui/CountBadge';
 import { needsMark, type SupervisorState } from './supervisorState';
 import { usePianolaFeedPolling, usePianolaStatus } from './usePianolaFeed';
+import './pianolaRow.css';
 
 function NeedsCount({ theme, count }: { theme: Theme; count: number }) {
 	return (
@@ -59,14 +61,27 @@ function StateMark({
 	);
 }
 
-/** The marks on Pianola's Left Bar row. Mounting them keeps the feed fresh. */
+/**
+ * The marks on Pianola's Left Bar row, and the one thing that matters now. Mounting
+ * them keeps the feed fresh.
+ */
 export function PianolaNeedsBadge({ theme }: { theme: Theme }) {
 	usePianolaFeedPolling('badge');
-	const { count, state } = usePianolaStatus();
+	const { count, state, headline } = usePianolaStatus();
 	return (
 		<>
 			<StateMark theme={theme} state={state} />
 			{count > 0 && <NeedsCount theme={theme} count={count} />}
+			{headline && (
+				<span
+					data-pianola-line
+					data-waits={count > 0 || undefined}
+					title={headline}
+					style={{ '--pianola-line': theme.colors.textMain } as CSSProperties}
+				>
+					{headline}
+				</span>
+			)}
 		</>
 	);
 }
@@ -105,7 +120,7 @@ export function PianolaDashboardTab({
 			<LayoutDashboard className="w-3.5 h-3.5 shrink-0" />
 			<span>Dashboard</span>
 			<StateMark theme={theme} state={state} color={active ? color : undefined} />
-			{count > 0 && <NeedsCount theme={theme} count={count} />}
+			{count > 0 && !active && <NeedsCount theme={theme} count={count} />}
 		</button>
 	);
 }

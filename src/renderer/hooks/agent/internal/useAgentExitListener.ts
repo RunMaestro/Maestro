@@ -81,6 +81,7 @@ import type {
 	UsageStats,
 } from '../../../types';
 import type { UseAgentListenersDeps, ToolProgressState } from './types';
+import { isDrivenByPianola } from '../../../services/pianolaDriving';
 import { sentFromFields } from '../../../services/thisComputer';
 
 export interface UseAgentExitListenerDeps {
@@ -927,7 +928,8 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 						// Notification Center, but nothing pops and no cue plays.
 						const isQuietReply =
 							isQuietCompletionTab(completedAiTab) ||
-							!!toastData!.prompt?.startsWith(JUDGE_HANDOFF_OPENING);
+							!!toastData!.prompt?.startsWith(JUDGE_HANDOFF_OPENING) ||
+							isDrivenByPianola(actualSessionId);
 						const isViewingCompletedTab =
 							isQuickChatReply ||
 							(currentActiveSession?.id === actualSessionId &&
