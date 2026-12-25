@@ -151,7 +151,7 @@ const InputAreaThinkingStrip = React.memo(function InputAreaThinkingStrip({
 	onInterrupt: () => void;
 }) {
 	const ownsSession = useWindowContextOptional()?.ownsSession;
-	const thinkingItems = useThinkingItems(ownsSession);
+	const thinkingItems = useThinkingItems(ownsSession, studio);
 	const hasConcertoTracks = useConcertoCreationActivityStore((s) => s.tracks.length > 0);
 	const pillItems = useMemo(
 		() =>

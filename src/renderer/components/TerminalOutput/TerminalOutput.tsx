@@ -757,6 +757,11 @@ export const TerminalOutput = memo(
 		// no reasoning at all. One switch, one meaning.
 		const toolsVisible = useSettingsStore((s) => s.showToolCalls);
 		const studio = useSettingsStore(selectStudioEnabled);
+		// The agent is asking for permission or an answer. The state is the whole
+		// agent's, so it only speaks for this tab while no other tab is running.
+		const waitingForAnswer =
+			session.state === 'waiting_input' &&
+			!session.aiTabs?.some((tab) => tab.id !== activeTab?.id && tab.state === 'busy');
 		const showProviderModePill = useSettingsStore((s) => s.showProviderModePill);
 
 		// Resolve transcript collapse, turn durations, tool filtering, and subagent
@@ -1801,7 +1806,16 @@ export const TerminalOutput = memo(
 						{studio && session.inputMode === 'ai' && activeTab?.state === 'busy' && (
 							<StudioWorkingLine
 								theme={theme}
-								label={session.busySource === 'terminal' ? 'Running command' : 'Working'}
+								label={
+									waitingForAnswer
+										? isWebDesktop()
+											? 'Waiting for your answer in the Maestro app'
+											: 'Waiting for your answer'
+										: session.busySource === 'terminal'
+											? 'Running command'
+											: 'Working'
+								}
+								waiting={waitingForAnswer}
 								startTime={activeTab.thinkingStartTime || session.thinkingStartTime}
 							/>
 						)}

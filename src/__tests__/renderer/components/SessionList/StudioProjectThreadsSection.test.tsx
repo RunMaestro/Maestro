@@ -43,6 +43,16 @@ describe('StudioProjectThreadsSection', () => {
 		expect(within(row).queryByText('Unread')).not.toBeInTheDocument();
 	});
 
+	it('says a thread is waiting on the user while its turn is still open', () => {
+		renderSection([
+			thread('Rebase', {
+				state: 'waiting_input',
+				aiTabs: [createMockAITab({ id: 'rebase-tab', state: 'busy' })],
+			}),
+		]);
+		expect(screen.getByRole('button', { name: /^Waiting for you ?Rebase/ })).toBeInTheDocument();
+	});
+
 	it('keeps the most urgent hidden state on a collapsed project', () => {
 		renderSection([
 			thread('Export', {}),

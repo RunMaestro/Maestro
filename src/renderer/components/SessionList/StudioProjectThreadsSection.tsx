@@ -71,11 +71,11 @@ type ThreadStatus = 'working' | 'failed' | 'waiting' | 'unread';
 
 /** What a row's one mark says. The order of the checks is the priority. */
 function threadStatus(thread: Session, isActive: boolean): ThreadStatus | null {
+	if (thread.state === 'waiting_input') return 'waiting';
 	if (thread.state === 'busy' || thread.aiTabs.some((tab) => tab.state === 'busy')) {
 		return 'working';
 	}
 	if (thread.state === 'error' || thread.agentError) return 'failed';
-	if (thread.state === 'waiting_input') return 'waiting';
 	if (!isActive && hasUnreadVisibleTab(thread.aiTabs)) return 'unread';
 	return null;
 }

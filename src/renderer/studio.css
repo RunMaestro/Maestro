@@ -3433,7 +3433,7 @@ html[data-studio] [data-studio-spinner] {
 	}
 }
 
-html[data-studio] [data-studio-working-label] {
+html[data-studio] [data-studio-spinner] + [data-studio-working-label] {
 	font-weight: 500;
 	background: linear-gradient(
 			90deg,
@@ -3450,8 +3450,12 @@ html[data-studio] [data-studio-working-label] {
 	animation: studio-sheen 2.2s linear infinite;
 }
 
+html[data-studio] [data-studio-waiting-dot] + [data-studio-working-label] {
+	font-weight: 500;
+}
+
 @media (prefers-reduced-motion: reduce) {
-	html[data-studio] [data-studio-working-label] {
+	html[data-studio] [data-studio-spinner] + [data-studio-working-label] {
 		animation: none;
 	}
 }
@@ -3772,6 +3776,25 @@ html[data-studio] [data-log-source='tool'] [data-log-activity] > div:first-child
 html[data-studio] [data-studio-working] [data-studio-spinner] {
 	position: relative;
 	left: 0.125rem;
+}
+
+/* Waiting on the user: a still dot, so it does not read as progress. */
+html[data-studio] [data-studio-waiting-dot] {
+	flex: none;
+	width: 8px;
+	height: 8px;
+	margin-inline: 0.125rem;
+	border-radius: 50%;
+}
+
+html[data-studio] [data-studio-archived-label] > button {
+	padding: 2px 10px;
+	border: 1px solid var(--studio-line-strong);
+	border-radius: 999px;
+
+	&:hover {
+		background-color: var(--studio-active);
+	}
 }
 
 /* Diff rows: a changed line carries a solid edge in its +/- color at the code's

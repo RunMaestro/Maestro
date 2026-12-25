@@ -82,12 +82,19 @@ function thinkingSessionsEquality(a: Session[], b: Session[]): boolean {
  * Flat list of busy/orphan thinking items for the status pill.
  *
  * @param ownsSession Optional multi-window ownership predicate (from WindowContext).
+ * @param includeWaiting Also list turns stopped on a question for the user.
  */
-export function useThinkingItems(ownsSession?: (sessionId: string) => boolean): ThinkingItem[] {
+export function useThinkingItems(
+	ownsSession?: (sessionId: string) => boolean,
+	includeWaiting?: boolean
+): ThinkingItem[] {
 	const sessions = useStoreWithEqualityFn(
 		useSessionStore,
 		(s) => s.sessions,
 		thinkingSessionsEquality
 	);
-	return useMemo(() => buildThinkingItems(sessions, ownsSession), [sessions, ownsSession]);
+	return useMemo(
+		() => buildThinkingItems(sessions, ownsSession, includeWaiting),
+		[sessions, ownsSession, includeWaiting]
+	);
 }
