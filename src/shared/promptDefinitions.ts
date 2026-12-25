@@ -171,6 +171,13 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 		category: 'pianola',
 		encoreFlag: 'pianola',
 	},
+	{
+		id: 'pianola-turn',
+		filename: 'pianola-turn.md',
+		description: 'How Pianola reads a finished turn: done, go on, or leave it to you',
+		category: 'pianola',
+		encoreFlag: 'pianola',
+	},
 	// Computer History (first-party plugin system-prompt section)
 	{
 		id: 'computer-history-system',
@@ -506,6 +513,7 @@ export const PROMPT_IDS = {
 	SSH_REMOTE_SYSTEM: 'ssh-remote-system',
 	// Pianola
 	PIANOLA_SYSTEM: 'pianola-system',
+	PIANOLA_TURN: 'pianola-turn',
 	// Computer History
 	COMPUTER_HISTORY_SYSTEM: 'computer-history-system',
 	// Maestro Cue

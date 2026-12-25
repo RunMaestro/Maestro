@@ -256,6 +256,28 @@ export function noneClassification(reason: string): PianolaClassification {
 }
 
 /**
+ * A finished turn as a decision record names it, whether it asks something or not.
+ * Null while there is nothing to decide: no reply yet, or the person wrote since.
+ */
+export function classifyTurnEnd(
+	messages: readonly PianolaMessage[],
+	observedRisk: PianolaRisk = 'low'
+): PianolaClassification | null {
+	const asked = classifyMessages(messages, observedRisk);
+	if (asked.kind !== 'none') return asked;
+	const assistant = lastAssistantMessage(messages);
+	if (!assistant?.content?.trim() || userHasRepliedSince(messages, assistant)) return null;
+	return {
+		kind: 'none',
+		// Said as it is. What comes next is rated on its own when the turn is decided.
+		risk: maxRisk(observedRisk, currentTurnMaxRisk(messages)),
+		topic: summarizeTopic(assistant.content),
+		confidence: 'high',
+		evidence: { messageId: assistant.id, reason: 'the turn ended', structured: false },
+	};
+}
+
+/**
  * Classify the tail of a transcript. Messages must be in chronological order
  * (oldest first), matching `maestro-cli session show --json`.
  */
