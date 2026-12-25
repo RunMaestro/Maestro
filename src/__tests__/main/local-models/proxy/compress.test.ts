@@ -2241,7 +2241,7 @@ describe('compressRequestBody: determinism', () => {
 			const hash = contentHash(LOG);
 			const prefix = path.join(tempRoot.dir, hash.slice(0, 2), hash);
 			const text = 'old compressor output\r\n{"id":9007199254740993,"label":"東京"}\n';
-			const record = ` {"version":1,"hash":"${hash}","outcome":"${outcome}","originalTokens":${LOG_TOKENS},"createdAt":1760000000000${outcome === 'compressed' ? ',"compressedTokens":20,"compressors":["model"]' : ''}}\n`;
+			const record = ` {"version":1,"hash":"${hash}","outcome":"${outcome}","originalTokens":${LOG_TOKENS},"createdAt":1760000000000${outcome === 'compressed' ? ',"compressedTokens":20,"compressors":["logs"]' : ''}}\n`;
 			const files = [
 				['.json', record],
 				...(outcome === 'compressed'

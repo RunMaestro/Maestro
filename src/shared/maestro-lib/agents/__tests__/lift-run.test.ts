@@ -565,6 +565,7 @@ describe('runLift follow-up settings', () => {
 		await runLift('agent-1', {}, deps);
 		expect(list).toHaveBeenCalledTimes(1);
 		expect(update).toHaveBeenCalledWith('host-1', {
+			enableMaestroP: false,
 			peerAgents: [
 				{ sessionId: 'host-builder', read: true, write: false },
 				{ sessionId: 'host-only', read: false, write: true },

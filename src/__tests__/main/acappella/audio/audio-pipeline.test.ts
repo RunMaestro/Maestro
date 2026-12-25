@@ -928,7 +928,8 @@ describe('sound with no words in it', () => {
 
 	it('ends an utterance that stopped gaining words, and not before', async () => {
 		const { h, onSpeechEnd, soundOn } = hearing(['open the', 'open the panel', 'open the panel']);
-		await soundOn(2);
+		// The utterance opens a few frames in, so the first read comes in the second round.
+		await soundOn(3);
 		h.push(tone(), 10);
 		expect(onSpeechEnd).not.toHaveBeenCalled();
 

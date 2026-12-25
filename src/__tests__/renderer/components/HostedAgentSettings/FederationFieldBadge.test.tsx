@@ -69,13 +69,10 @@ describe('FederationFieldBadge', () => {
 		expect(screen.getByTestId('federation-scope-model')).toHaveTextContent('From host');
 		renderBadge('ssh');
 		expect(screen.getByTestId('federation-scope-ssh')).toHaveTextContent('This machine');
-		renderBadge('additionalDirectories');
-		const notSynced = screen.getByTestId('federation-scope-additionalDirectories');
+		renderBadge('tierTargets');
+		const notSynced = screen.getByTestId('federation-scope-tierTargets');
 		expect(notSynced).toHaveTextContent('Not synced yet');
-		expect(notSynced).toHaveAttribute(
-			'title',
-			HOSTED_SETTINGS_NOT_YET_SYNCED.additionalDirectories
-		);
+		expect(notSynced).toHaveAttribute('title', HOSTED_SETTINGS_NOT_YET_SYNCED.tierTargets);
 	});
 
 	it('adds Pending with the host name for an edit the host has not taken', () => {

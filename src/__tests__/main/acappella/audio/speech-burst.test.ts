@@ -30,6 +30,9 @@ function segment(
 
 const quiet = (ms: number) => ({ hz: 0, ms });
 const tone = (ms: number) => ({ hz: TONES.mid, ms });
+/** Speech long enough to be judged dips between syllables. A level that never does is a noise. */
+const talk = (syllables: number) =>
+	Array.from({ length: syllables }, () => [tone(190), quiet(60)]).flat();
 
 describe('SpeechBurstSegmenter', () => {
 	it('hands over one burst per stretch of speech, with its length', () => {
@@ -67,7 +70,7 @@ describe('SpeechBurstSegmenter', () => {
 
 	it('is ready for the next burst after one that was cut', () => {
 		const { bursts } = segment(
-			melody([quiet(400), tone(2000), quiet(1000), tone(400), quiet(1000)]),
+			melody([quiet(400), ...talk(8), quiet(1000), tone(400), quiet(1000)]),
 			{ maxBurstMs: 1000 }
 		);
 

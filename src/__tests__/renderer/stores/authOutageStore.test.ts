@@ -309,7 +309,9 @@ describe('resolveAuthOutage', () => {
 		resolveAuthOutage('claude-code');
 		vi.runAllTimers();
 
-		expect(clearAgentError).toHaveBeenCalledWith('a');
+		// The new turn owns tab-1's error now, so only the replayed tab is cleared.
+		expect(clearAgentError).toHaveBeenCalledTimes(1);
+		expect(clearAgentError).toHaveBeenCalledWith('a', 'tab-2');
 		expect(replayAfterAuth).toHaveBeenCalledWith('a', ['tab-2']);
 	});
 

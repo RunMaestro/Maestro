@@ -1660,6 +1660,8 @@ describe('process IPC handlers', () => {
 		});
 
 		describe('Sketch Book restricted turn', () => {
+			// A real directory: a grant for one that is not on this machine is dropped.
+			const elsewhere = os.tmpdir();
 			const spawnTurn = async (overrides: Record<string, unknown>) => {
 				mockAgentDetector.getAgent.mockResolvedValue({ id: 'claude-code', requiresPty: false });
 				mockProcessManager.spawn.mockReturnValue({ pid: 4100, success: true });
@@ -1672,7 +1674,7 @@ describe('process IPC handlers', () => {
 					args: ['--print'],
 					permissionMode: 'readonly',
 					sessionCustomArgs: '--add-dir /',
-					sessionAdditionalDirectories: [{ path: '/elsewhere', read: true, write: false }],
+					sessionAdditionalDirectories: [{ path: elsewhere, read: true, write: false }],
 					...overrides,
 				});
 			};
@@ -1700,7 +1702,7 @@ describe('process IPC handlers', () => {
 				const buildOptions = vi.mocked(buildAgentArgs).mock.calls.at(-1)![1];
 				expect(buildOptions.readOnlyArgsOverride).toBeUndefined();
 				expect(buildOptions.additionalDirectories).toEqual([
-					{ path: '/elsewhere', read: true, write: false },
+					{ path: elsewhere, read: true, write: false },
 				]);
 				expect(vi.mocked(applyAgentConfigOverrides).mock.calls.at(-1)![2].omitCustomArgs).toBe(
 					false
