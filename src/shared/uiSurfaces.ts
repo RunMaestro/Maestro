@@ -131,6 +131,11 @@ export interface UiSurface {
 	agentOptional?: boolean;
 	/** Encore Feature that gates the surface. */
 	encore?: UiSurfaceEncoreFlag;
+	/**
+	 * Of the clients of the desktop's socket, only `maestro-cli` may open it: a
+	 * browser client is refused, as it is by the surface's own commands.
+	 */
+	cliOnly?: boolean;
 }
 
 /**
@@ -573,6 +578,7 @@ export const UI_SURFACES: UiSurface[] = [
 		description:
 			'Which SSH hosts each provider account is signed in on, with one login after another for the rest.',
 		shortcutId: 'signInEverywhere',
+		cliOnly: true,
 		commandPalette: 'Sign in Everywhere',
 		click: 'Main menu > Sign in Everywhere',
 	},

@@ -1456,6 +1456,12 @@ export function handleOpenModal(
 		return;
 	}
 
+	// The renderer cannot tell who asked, so the check is made here.
+	if (surface.cliOnly && !client.cli) {
+		sendResult(false, `${surface.label} cannot be opened over the web interface`);
+		return;
+	}
+
 	const target = resolveUiSurfaceTarget(surface, {
 		tab: tabName,
 		subTab: subTabName,

@@ -54,6 +54,26 @@ describe('open_modal handler', () => {
 		handler.setCallbacks({ openModal } as never);
 	});
 
+	it('opens a CLI-only surface for the CLI and for no browser client', async () => {
+		for (const surface of ['sign-in-everywhere', 'host-sign-in']) {
+			for (const params of [undefined, { start: 'true' }]) {
+				handler.handleMessage(client, { type: 'open_modal', surface, params });
+				await flush();
+				expect(lastResponse(client).success).toBe(false);
+			}
+		}
+		expect(openModal).not.toHaveBeenCalled();
+
+		handler.handleMessage(
+			{ ...client, cli: true },
+			{ type: 'open_modal', surface: 'sign-in-everywhere', params: { start: 'true' } }
+		);
+		await flush();
+		expect(openModal).toHaveBeenCalledWith(
+			expect.objectContaining({ surface: 'sign-in-everywhere', params: { start: 'true' } })
+		);
+	});
+
 	it('opens a surface with no tab and no group', async () => {
 		handler.handleMessage(client, {
 			type: 'open_modal',
