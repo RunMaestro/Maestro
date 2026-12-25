@@ -107,7 +107,7 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 	const { decisions, portfolio: snapshot, loaded, error } = usePianolaFeedStore();
 	const sessions = useSessionStore((state) => state.sessions);
 	const supervisor = usePianolaSupervisor();
-	const { state, overview, needs, portfolio, tasksHeld, count } = usePianolaStatus();
+	const { state, overview, judgeDown, needs, portfolio, tasksHeld, count } = usePianolaStatus();
 	const rules = usePianolaRules();
 	const page = useUIStore((store) => store.pianolaPage);
 	const setPage = useUIStore((store) => store.setPianolaPage);
@@ -385,6 +385,7 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 							state={rules}
 							supervisor={supervisor}
 							judgeName={judgeName}
+							judgeDown={judgeDown}
 							explained={damaged.files.length > 0 || !!readError}
 							decisions={decisions}
 							onEdit={editRule}

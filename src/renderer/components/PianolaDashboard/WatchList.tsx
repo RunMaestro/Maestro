@@ -22,6 +22,8 @@ function describeAgent(agent: WatchedAgent, needs: NeedsData): { tone: Tone; lab
 		return { tone: 'bad', label: 'Stopped on an error' };
 	if (waits.some((entry) => entry.agentId === agentId)) return { tone: 'warn', label: 'Needs you' };
 	if (agent.state === 'problem') return { tone: 'bad', label: 'Chat could not be read' };
+	if (needs.queuedAgentIds.has(agentId))
+		return { tone: 'busy', label: 'Working, your reply is queued' };
 	if (agent.state === 'working') return { tone: 'busy', label: 'Working' };
 	if (needs.unansweredAgentIds.has(agentId))
 		return { tone: 'warn', label: 'Still waits for a reply' };

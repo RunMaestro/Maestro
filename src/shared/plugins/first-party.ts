@@ -280,7 +280,7 @@ export const PIANOLA_FIRST_PARTY_PLUGIN_USAGE: FirstPartyUsageGuide = {
 	],
 	notes: [
 		'High-risk questions always come to you. No rule can answer or silence one, because the chat it is reading is not trusted input.',
-		'When no rule fits, the question comes to you. The one exception is a decision profile you saved: then low and medium risk questions may be answered from it. The Rules page shows this step and has the switch to turn it off.',
+		'When no rule fits, the question escalates to you. The one exception is a decision profile you saved: then low and medium risk questions may be answered from it. The Rules page shows this step and has the switch to turn it off.',
 		'Only the agents you choose are touched. Agents on another host cannot be watched.',
 		'Turning Pianola off stops all watching at once. Your choices, rules, history and the Pianola agent are kept for when you turn it back on.',
 	],

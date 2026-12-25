@@ -13,7 +13,7 @@ import { explainWatchRefusal } from './watch';
 const TASKS_SHOWN = 5;
 
 const sentence = (rule: PianolaRule, names: RuleNames): string =>
-	`${rule.enabled ? '' : 'Off: '}When ${ruleWhere(rule, names)} ${ruleWhen(rule)}, ${ruleThen(rule)}`;
+	`${rule.enabled ? '' : 'Switched off: '}When ${ruleWhere(rule, names)} ${ruleWhen(rule)}, ${ruleThen(rule)}`;
 
 export function RulesApproval({
 	supervisor,
@@ -70,20 +70,28 @@ export function RulesApproval({
 					)}
 					<ul className="pnl-changes">
 						{changes
-							? changes.map(({ kind, rule, before }) => (
-									<li key={rule.id}>
-										{kind === 'changed' &&
-										before &&
-										sentence(before, names) === sentence(rule, names) ? (
-											<>{sentence(rule, names)} (moved or renamed)</>
-										) : (
-											<>
-												{kind !== 'added' && <del>{sentence(before ?? rule, names)}</del>}
-												{kind !== 'removed' && <ins>{sentence(rule, names)}</ins>}
-											</>
-										)}
-									</li>
-								))
+							? changes.map(({ kind, rule, before }) => {
+									const switched =
+										!!before &&
+										before.enabled !== rule.enabled &&
+										sentence({ ...before, enabled: rule.enabled }, names) === sentence(rule, names);
+									return (
+										<li key={rule.id}>
+											{kind === 'changed' &&
+											before &&
+											sentence(before, names) === sentence(rule, names) ? (
+												<>{sentence(rule, names)} (moved or renamed)</>
+											) : (
+												<>
+													{kind !== 'added' && !switched && (
+														<del>{sentence(before ?? rule, names)}</del>
+													)}
+													{kind !== 'removed' && <ins>{sentence(rule, names)}</ins>}
+												</>
+											)}
+										</li>
+									);
+								})
 							: rules.map((rule) => <li key={rule.id}>{sentence(rule, names)}</li>)}
 						{!changes && rules.length === 0 && <li>None. Every question comes to you.</li>}
 					</ul>

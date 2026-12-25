@@ -91,7 +91,9 @@ function describeReply(
 		case 'answered-by-pianola':
 			return `Judged from your decision profile. Answered: ${sent}`;
 		case 'failed':
-			return `${by} tried to answer: ${unsent}`;
+			return typed
+				? `Not delivered: ${unsent}. Answered in the chat later: ${typed}`
+				: `${by} tried to answer: ${unsent}`;
 		case 'unconfirmed':
 			return sent ? `Sent, but nobody knows whether it arrived: ${sent}` : undefined;
 		case 'dismissed':
@@ -154,7 +156,7 @@ export function deriveHistory(
 		const at = Date.parse(record.timestamp);
 		// The log does not see a reply typed in the chat, but the chat does.
 		const typed =
-			outcome === 'moved-on'
+			outcome === 'moved-on' || outcome === 'failed'
 				? session?.aiTabs
 						?.find((tab) => tab.id === record.tabId)
 						?.logs.find((log) => log.source === 'user' && log.timestamp >= at)?.text

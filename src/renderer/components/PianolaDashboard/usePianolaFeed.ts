@@ -20,7 +20,13 @@ import type { LogEntry } from '../../types';
 import { useAuthOutageStore } from '../../stores/authOutageStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
-import { countNeeds, deriveNeeds, type NeedsData, type UnreadChat } from './needs';
+import {
+	countNeeds,
+	deriveNeeds,
+	type NeedsData,
+	type StoppedChat,
+	type UnreadChat,
+} from './needs';
 import { derivePortfolio, type PortfolioData, type PortfolioSnapshot } from './programs';
 
 const OPEN_POLL_MS = 4000;
@@ -215,6 +221,8 @@ const NOTHING: WatchOverview = { lists: [], chats: [], agentCount: 0, watchedCou
 export interface PianolaStatus {
 	state: SupervisorState;
 	overview: WatchOverview;
+	/** The agent that judges, while it is in use and cannot work. */
+	judgeDown?: StoppedChat;
 	needs: NeedsData;
 	portfolio: PortfolioData;
 	/** Lists whose planned tasks wait for a new approval. Empty while no task waits. */
@@ -245,17 +253,19 @@ export function usePianolaStatus(): PianolaStatus {
 					watched: deriveWatchState(sessions, watching.targets, watching.health).watched,
 				})
 			: NOTHING;
+		const judgeDown = needs.stopped.flatMap(({ chats }) => chats).find((chat) => chat.judges);
 		const tasksHeld = portfolio.waiting.length > 0 ? (watching?.rulesChangedFor ?? []) : [];
 		return {
 			needs,
 			portfolio,
 			overview,
+			judgeDown,
 			tasksHeld,
 			state: deriveSupervisorState({
 				loaded: !!watching || !!watchError,
 				error: watchError,
 				overview,
-				judgeDown: needs.stopped.flatMap(({ chats }) => chats).find((chat) => chat.judges),
+				judgeDown,
 			}),
 			count:
 				countNeeds(needs) +

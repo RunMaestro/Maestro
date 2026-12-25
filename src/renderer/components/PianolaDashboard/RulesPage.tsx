@@ -25,6 +25,7 @@ import {
 	ruleWhere,
 } from './ruleText';
 import { ProfileSuggestion, Suggestions } from './Suggestions';
+import type { StoppedChat } from './needs';
 import type { PianolaRulesState } from './usePianolaRules';
 import type { PianolaSupervisorState } from './usePianolaSupervisor';
 
@@ -35,6 +36,7 @@ export function RulesPage({
 	state,
 	supervisor,
 	judgeName,
+	judgeDown,
 	explained,
 	decisions,
 	onEdit,
@@ -46,6 +48,7 @@ export function RulesPage({
 	state: PianolaRulesState;
 	supervisor: PianolaSupervisorState;
 	judgeName: string;
+	judgeDown?: StoppedChat;
 	/** A notice above already names what keeps the rules from loading. */
 	explained: boolean;
 	decisions: readonly PianolaDecisionRecord[];
@@ -158,7 +161,11 @@ export function RulesPage({
 												{!rule.enabled && 'Off. '}
 												{describeUsage(used)}
 												{!!used?.undelivered && (
-													<button type="button" className="pnl-link ml-2" onClick={onUndelivered}>
+													<button
+														type="button"
+														className="pnl-link pnl-aside"
+														onClick={onUndelivered}
+													>
 														See what was not delivered
 													</button>
 												)}
@@ -214,7 +221,12 @@ export function RulesPage({
 								</li>
 							);
 						})}
-						<JudgeStep theme={theme} supervisor={supervisor} judgeName={judgeName} />
+						<JudgeStep
+							theme={theme}
+							supervisor={supervisor}
+							judgeName={judgeName}
+							down={judgeDown}
+						/>
 						<li data-does="you">
 							<div className="font-medium">Everything else comes to you</div>
 						</li>

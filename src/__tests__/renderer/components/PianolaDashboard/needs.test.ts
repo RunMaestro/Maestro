@@ -278,6 +278,16 @@ describe('deriveNeeds', () => {
 		]);
 	});
 
+	it('does not offer a question again whose reply waits for the agent to be free', () => {
+		const sessions = (queue: object[]) => [
+			session({ id: 'lead', aiTabs: [origin], executionQueue: queue as never }),
+		];
+		const open = (queue: object[]) =>
+			deriveNeeds(sessions(queue), [recorded()], { now: at(4) }).questions.length;
+		expect(open([{ id: 'q', type: 'message', tabId: 'origin', text: 'Stripe' }])).toBe(0);
+		expect(open([{ id: 'q', type: 'message', tabId: 'another', text: 'Go on' }])).toBe(1);
+	});
+
 	it.each([
 		['Should I run `git push --force`?', true, ['No, do not do that', 'Yes, go ahead']],
 		[

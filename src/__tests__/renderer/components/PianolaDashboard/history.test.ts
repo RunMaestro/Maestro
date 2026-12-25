@@ -111,6 +111,23 @@ describe('deriveHistory', () => {
 		expect(outcome(new Set())).toBe('moved-on');
 	});
 
+	it('says how a question ended, from the chat when the log does not know', () => {
+		const record = decision('a', 'Fix the typos?');
+		const reply = (logs: object[]) =>
+			deriveHistory(
+				[record],
+				[session({ id: 'a', aiTabs: [{ id: record.tabId, logs }] as never })]
+			)[0].reply;
+		const at = Date.parse(record.timestamp);
+		expect(reply([{ source: 'user', timestamp: at + 1, text: 'Only the first two.' }])).toBe(
+			'Answered in the chat: Only the first two.'
+		);
+		// An older message of the user is not an answer to this question.
+		expect(reply([{ source: 'user', timestamp: at - 1, text: 'Proofread it.' }])).toContain(
+			'No answer on record'
+		);
+	});
+
 	it('says "waiting" for a handoff once it is back with the user', () => {
 		const record = decision('a', 'Fix the typos?', {
 			lifecycle: lifecycle({ status: 'mira_processing', phase: 'judgment' }),

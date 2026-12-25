@@ -79,6 +79,8 @@ export interface NeedsData {
 	prompts: WaitingChat[];
 	/** Agents that cannot go on by themselves, one entry per thing to fix. */
 	stopped: Stoppage[];
+	/** Agents whose reply is written and goes out when their current turn ends. */
+	queuedAgentIds: ReadonlySet<string>;
 	/** Agents still waiting for a reply although Pianola closed the question. */
 	unansweredAgentIds: ReadonlySet<string>;
 	/** Watched chats that were already asking when watching began. */
@@ -236,6 +238,7 @@ export function deriveNeeds(
 	const byId = new Map(sessions.map((session) => [session.id, session]));
 	const open = new Map<string, OpenQuestion>();
 	const recordedMessages = new Set<string>();
+	const queuedAgentIds = new Set<string>();
 	const unread = new Map<string, UnreadChat>();
 	const withText = (session: Session, tab: AITab): AITab | null => {
 		if (!session.deferredContent?.tabIds.includes(tab.id)) return tab;
@@ -263,6 +266,11 @@ export function deriveNeeds(
 			)
 				open.delete(id);
 		if (!needsHuman(record, tab, now, () => withText(session, tab))) continue;
+		// Answered, but the agent is busy in another chat. Offering it again would send it twice.
+		if (session.executionQueue?.some((item) => item.tabId === tab.id)) {
+			queuedAgentIds.add(session.parentSessionId ?? session.id);
+			continue;
+		}
 		const { classification, lifecycle } = record;
 		const text = classification.questionText ?? classification.topic;
 		const plain = stripMarkdown(text);
@@ -344,6 +352,7 @@ export function deriveNeeds(
 		questions,
 		prompts,
 		stopped: [...stopped.values()],
+		queuedAgentIds,
 		unansweredAgentIds,
 		earlier,
 		unread: [...unread.values()],
