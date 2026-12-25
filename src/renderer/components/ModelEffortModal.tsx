@@ -84,6 +84,7 @@ import { pickTabModel } from '../services/codexDaybreak';
 import { DaybreakModelMark, DaybreakSwitchRow } from './shared/CodexDaybreak';
 import { Keycap } from './ui/Keycap';
 import { ShortcutKeys } from './ui/ShortcutKeys';
+import { EscCloseButton } from './ui/EscCloseButton';
 
 export interface ModelEffortModalProps {
 	theme: Theme;
@@ -651,7 +652,7 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 
 				{/* What's being retuned */}
 				<div
-					className="relative flex items-center gap-2 text-2xs uppercase tracking-[0.18em] min-w-0"
+					className="relative w-full flex items-center justify-center gap-2 text-2xs uppercase tracking-[0.18em] min-w-0 px-12"
 					style={{ color: theme.colors.textDim }}
 				>
 					<span className="truncate">
@@ -659,10 +660,16 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 					</span>
 					{agentId && (
 						<>
-							<span className="opacity-40">&middot;</span>
-							<span className="shrink-0 opacity-70">{getAgentDisplayName(agentId)}</span>
+							<span className="opacity-60">&middot;</span>
+							<span className="shrink-0">{getAgentDisplayName(agentId)}</span>
 						</>
 					)}
+					<div
+						className="absolute right-0 top-1/2 -translate-y-1/2"
+						onMouseDown={(e) => e.preventDefault()}
+					>
+						<EscCloseButton theme={theme} onClose={onClose} label="Close (Esc)" />
+					</div>
 				</div>
 
 				{manualGrokOptions ? (

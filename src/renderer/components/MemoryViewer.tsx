@@ -1137,6 +1137,7 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 					priority={MODAL_PRIORITIES.MEMORY_CREATE}
 					onClose={closeCreateModal}
 					width={420}
+					portal
 					initialFocusRef={createInputRef as React.RefObject<HTMLElement>}
 					footer={
 						<ModalFooter

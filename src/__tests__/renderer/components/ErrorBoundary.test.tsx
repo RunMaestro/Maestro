@@ -764,12 +764,11 @@ describe('ErrorBoundary', () => {
 				</ErrorBoundary>
 			);
 
-			// Icon should be inside the icon container (red background)
-			const iconContainer = document.querySelector('.bg-red-500\\/10');
+			const iconContainer = screen.getByTestId('error-boundary-icon');
 			expect(iconContainer).toBeInTheDocument();
 
 			// SVG icon should be present
-			const svg = iconContainer?.querySelector('svg');
+			const svg = iconContainer.querySelector('svg');
 			expect(svg).toBeInTheDocument();
 		});
 
@@ -795,6 +794,22 @@ describe('ErrorBoundary', () => {
 			const reloadButton = screen.getByRole('button', { name: /Reload App/i });
 			const svg = reloadButton.querySelector('svg');
 			expect(svg).toBeInTheDocument();
+		});
+	});
+
+	describe('compact sidebar layout', () => {
+		it('bounds fallback to its container instead of min-h-screen when compact is true', () => {
+			const { container } = render(
+				<ErrorBoundary compact>
+					<ThrowingComponent />
+				</ErrorBoundary>
+			);
+
+			const wrapper = container.firstElementChild as HTMLElement;
+			expect(wrapper).toHaveAttribute('data-error-boundary-layout', 'compact');
+			expect(wrapper.className).toContain('h-full');
+			expect(wrapper.className).not.toContain('min-h-screen');
+			expect(wrapper.style.backgroundColor).toContain('var(--bg-main');
 		});
 	});
 });

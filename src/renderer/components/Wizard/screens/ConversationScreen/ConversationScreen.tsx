@@ -226,11 +226,19 @@ export function ConversationScreen({
 		void sendOpeningMessage(openingKind);
 	}, [conversationStarted, openingKind, state.conversationHistory.length, sendOpeningMessage]);
 
+	const canRetryOpening = Boolean(
+		openingKind && !state.conversationHistory.some((m) => m.role === 'assistant')
+	);
+
 	const handleRetry = useCallback(() => {
 		setConversationError(null);
 		setDetectedError(null);
+		if (canRetryOpening && openingKind && (!detectedError || detectedError.canRetry)) {
+			void sendOpeningMessage(openingKind);
+			return;
+		}
 		inputRef.current?.focus();
-	}, [setConversationError]);
+	}, [setConversationError, canRetryOpening, openingKind, detectedError, sendOpeningMessage]);
 
 	const handleDownloadDebugLogs = useCallback(() => {
 		wizardDebugLogger.downloadLogs();
@@ -389,6 +397,7 @@ export function ConversationScreen({
 						detectedError={detectedError}
 						errorRetryCount={errorRetryCount}
 						onRetry={handleRetry}
+						retryLabel={canRetryOpening ? 'Retry' : undefined}
 						onGoBack={previousStep}
 						onDownloadDebugLogs={handleDownloadDebugLogs}
 					/>

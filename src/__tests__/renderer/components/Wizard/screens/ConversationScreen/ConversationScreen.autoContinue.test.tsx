@@ -40,14 +40,21 @@ function reply(message: string) {
 	};
 }
 
-function ScreenAtConversation() {
-	const { goToStep, setSelectedAgent, setDirectoryPath } = useWizard();
+function ScreenAtConversation({
+	existingDocsContinue = false,
+}: {
+	existingDocsContinue?: boolean;
+}) {
+	const { goToStep, setSelectedAgent, setDirectoryPath, setExistingDocsChoice } = useWizard();
 	const [showThinking, setShowThinking] = React.useState(false);
 	React.useEffect(() => {
 		setSelectedAgent('claude-code');
 		setDirectoryPath('/valid/path');
+		if (existingDocsContinue) {
+			setExistingDocsChoice('continue');
+		}
 		goToStep('conversation');
-	}, [goToStep, setSelectedAgent, setDirectoryPath]);
+	}, [goToStep, setSelectedAgent, setDirectoryPath, setExistingDocsChoice, existingDocsContinue]);
 	return (
 		<ConversationScreen
 			theme={mockTheme}
@@ -59,6 +66,7 @@ function ScreenAtConversation() {
 
 describe('ConversationScreen automatic continuation', () => {
 	it('sends the continuation itself after a deferred reply, leaving the composer empty', async () => {
+		conversationMocks.sendMessage.mockReset();
 		conversationMocks.sendMessage.mockImplementation(async (message, _history, callbacks) => {
 			const response =
 				message === AUTO_CONTINUE_MESSAGE
@@ -95,5 +103,36 @@ describe('ConversationScreen automatic continuation', () => {
 			conversationMocks.sendMessage.mock.calls.filter(([m]) => m === AUTO_CONTINUE_MESSAGE)
 		).toHaveLength(1);
 		await waitFor(() => expect(textarea.value).toBe(''));
+	});
+
+	it('re-triggers the opening turn when clicking Retry after an initial opening failure', async () => {
+		conversationMocks.sendMessage.mockReset();
+		let attempt = 0;
+		conversationMocks.sendMessage.mockImplementation(async (_message, _history, callbacks) => {
+			attempt += 1;
+			if (attempt === 1) {
+				callbacks.onError?.('Network timeout');
+				return { success: false, error: 'Network timeout' };
+			}
+			const response = reply('Found your existing docs.');
+			callbacks.onComplete?.({ success: true, response });
+			return { success: true, response };
+		});
+
+		render(
+			<LayerStackProvider>
+				<WizardProvider>
+					<ScreenAtConversation existingDocsContinue />
+				</WizardProvider>
+			</LayerStackProvider>
+		);
+
+		const retryButton = await screen.findByRole('button', { name: /Retry/i });
+		expect(attempt).toBe(1);
+
+		fireEvent.click(retryButton);
+
+		expect(await screen.findByText('Found your existing docs.')).toBeInTheDocument();
+		expect(attempt).toBe(2);
 	});
 });

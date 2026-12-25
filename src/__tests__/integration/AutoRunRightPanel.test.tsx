@@ -189,7 +189,7 @@ function renderPanel({
 const findEditor = () => screen.findByRole<HTMLTextAreaElement>('textbox');
 const editor = () => screen.getByRole<HTMLTextAreaElement>('textbox');
 const openTab = (name: 'Files' | 'History' | 'Auto Run') =>
-	fireEvent.click(screen.getByRole('button', { name }));
+	fireEvent.click(screen.getByRole('tab', { name }));
 const type = (value: string) => fireEvent.change(editor(), { target: { value } });
 const saveButton = () => screen.queryByRole('button', { name: /save/i });
 /** The preview is on screen, and the mode button offers the way back to the editor. */

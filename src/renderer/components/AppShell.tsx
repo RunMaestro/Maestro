@@ -364,20 +364,14 @@ export function AppShell({
 					}
 				>
 					{activeGroupChatId ? (
-						<span
-							className="text-xs select-none opacity-50"
-							style={{ color: theme.colors.textDim }}
-						>
+						<span className="text-xs select-none" style={{ color: theme.colors.textDim }}>
 							Maestro Group Chat:{' '}
 							{groupChats.find((c) => c.id === activeGroupChatId)?.name || 'Unknown'}
 						</span>
 					) : (
 						hasTitleSession &&
 						titleSessionName && (
-							<span
-								className="text-xs select-none opacity-50"
-								style={{ color: theme.colors.textDim }}
-							>
+							<span className="text-xs select-none" style={{ color: theme.colors.textDim }}>
 								{(() => {
 									const parts: string[] = [];
 									const group = groups.find((g) => g.id === titleGroupId);
@@ -415,7 +409,7 @@ export function AppShell({
 			    only acts on a HORIZONTAL swipe that nothing under the finger would
 			    scroll, so vertical scrolling inside a panel is untouched. */}
 			{!isMobileLandscape && hasSessions && (
-				<ErrorBoundary>
+				<ErrorBoundary compact>
 					<div
 						className="contents"
 						data-testid="left-drawer-swipe-host"
@@ -480,7 +474,7 @@ export function AppShell({
 			/>
 
 			{!isMobileLandscape && hasSessions && !activeGroupChatId && !logViewerOpen && (
-				<ErrorBoundary>
+				<ErrorBoundary compact>
 					<div
 						className="contents"
 						data-testid="right-drawer-swipe-host"

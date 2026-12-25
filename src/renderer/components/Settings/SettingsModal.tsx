@@ -107,6 +107,9 @@ function SettingsTabButton({
 	const inactiveEdge = '2px solid transparent';
 	return (
 		<button
+			type="button"
+			role="tab"
+			aria-selected={isActive}
 			{...revealActiveProps(isActive)}
 			onClick={onClick}
 			className={`flex items-center gap-2.5 px-4 py-2 text-sm text-left transition-colors cursor-pointer ${orientation === 'vertical' ? 'w-full' : 'flex-shrink-0'} ${isActive ? 'font-bold' : 'opacity-70 hover:opacity-100'}`}
@@ -518,7 +521,13 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 							onClear={search.clear}
 						/>
 					</div>
-					<button onClick={onClose} className="cursor-pointer pl-4 pr-6">
+					<button
+						type="button"
+						onClick={onClose}
+						aria-label="Close settings"
+						title="Close settings (Esc)"
+						className="cursor-pointer pl-4 pr-6"
+					>
 						<X className="w-5 h-5 opacity-50 hover:opacity-100" />
 					</button>
 				</div>
@@ -545,6 +554,8 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 						/* Horizontal tab strip above content (xs/sm) */
 						<nav
 							ref={tabNavRef}
+							role="tablist"
+							aria-orientation="horizontal"
 							className="flex-shrink-0 flex border-b overflow-x-auto scrollbar-thin"
 							style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
 							aria-label="Settings tabs"
@@ -564,6 +575,8 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 						/* Left Sidebar Tabs (md and up) */
 						<nav
 							ref={tabNavRef}
+							role="tablist"
+							aria-orientation="vertical"
 							className="w-[196px] lg:w-[248px] flex-shrink-0 border-r py-2 overflow-y-auto scrollbar-thin"
 							style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
 							aria-label="Settings tabs"

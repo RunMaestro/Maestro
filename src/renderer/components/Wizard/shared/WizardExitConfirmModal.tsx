@@ -75,6 +75,7 @@ export function WizardExitConfirmModal(props: WizardExitConfirmModalProps): JSX.
 			onClose={onCancel}
 			width={isInline ? 400 : 480}
 			zIndex={10000}
+			portal={isInline}
 			showCloseButton={false}
 			initialFocusRef={initialFocusRef}
 			ariaDescribedBy="wizard-exit-description"

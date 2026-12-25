@@ -719,48 +719,53 @@ export const RightPanel = memo(
 					style={{ borderColor: theme.colors.border }}
 					data-panel-header
 				>
-					{(['files', 'history', ...(autoRunDisabled ? [] : ['autorun'])] as const).map((tab) => {
-						const label =
-							tab === 'autorun' ? 'Auto Run' : tab.charAt(0).toUpperCase() + tab.slice(1);
-						// Each of these three tabs has its own chord. Surfacing it on the
-						// header the user is already clicking is the cheapest place to
-						// teach it.
-						const jumpShortcut =
-							tab === 'files'
-								? shortcuts.goToFiles
-								: tab === 'history'
-									? shortcuts.goToHistory
-									: shortcuts.goToAutoRun;
-						return (
-							<HoverTooltip
-								key={tab}
-								theme={theme}
-								label={label}
-								shortcut={jumpShortcut?.keys}
-								triggerClassName="flex flex-1"
-								closeOnClick
-							>
-								<button
-									onClick={() => setActiveRightTab(tab as RightPanelTab)}
-									// This is the panel's HEADING - it names which of three views
-									// you are looking at - so it is the largest thing in the Right
-									// Bar header, not the smallest. Deliberately a different
-									// constant from the filter pills below it: a heading sits above
-									// its content, a control that labels rows sits below them.
-									className="flex-1 font-bold border-b-2 transition-colors"
-									style={{
-										fontSize: RIGHT_PANEL_TAB_FONT_SIZE,
-										lineHeight: RIGHT_PANEL_TAB_LINE_HEIGHT,
-										borderColor: activeRightTab === tab ? theme.colors.accent : 'transparent',
-										color: activeRightTab === tab ? theme.colors.textMain : theme.colors.textDim,
-									}}
-									data-tour={`${tab}-tab`}
+					<div role="tablist" aria-label="Right panel views" className="flex flex-1 min-w-0">
+						{(['files', 'history', ...(autoRunDisabled ? [] : ['autorun'])] as const).map((tab) => {
+							const label =
+								tab === 'autorun' ? 'Auto Run' : tab.charAt(0).toUpperCase() + tab.slice(1);
+							// Each of these three tabs has its own chord. Surfacing it on the
+							// header the user is already clicking is the cheapest place to
+							// teach it.
+							const jumpShortcut =
+								tab === 'files'
+									? shortcuts.goToFiles
+									: tab === 'history'
+										? shortcuts.goToHistory
+										: shortcuts.goToAutoRun;
+							return (
+								<HoverTooltip
+									key={tab}
+									theme={theme}
+									label={label}
+									shortcut={jumpShortcut?.keys}
+									triggerClassName="flex flex-1"
+									closeOnClick
 								>
-									{label}
-								</button>
-							</HoverTooltip>
-						);
-					})}
+									<button
+										type="button"
+										role="tab"
+										aria-selected={activeRightTab === tab}
+										onClick={() => setActiveRightTab(tab as RightPanelTab)}
+										// This is the panel's HEADING - it names which of three views
+										// you are looking at - so it is the largest thing in the Right
+										// Bar header, not the smallest. Deliberately a different
+										// constant from the filter pills below it: a heading sits above
+										// its content, a control that labels rows sits below them.
+										className="flex-1 font-bold border-b-2 transition-colors"
+										style={{
+											fontSize: RIGHT_PANEL_TAB_FONT_SIZE,
+											lineHeight: RIGHT_PANEL_TAB_LINE_HEIGHT,
+											borderColor: activeRightTab === tab ? theme.colors.accent : 'transparent',
+											color: activeRightTab === tab ? theme.colors.textMain : theme.colors.textDim,
+										}}
+										data-tour={`${tab}-tab`}
+									>
+										{label}
+									</button>
+								</HoverTooltip>
+							);
+						})}
+					</div>
 
 					<PluginUiItemsSlot surface="rightPanelTab" className="px-1 shrink-0" />
 
@@ -773,8 +778,9 @@ export const RightPanel = memo(
 							closeOnClick
 						>
 							<button
+								type="button"
 								onClick={() => setRightPanelOpen(!rightPanelOpen)}
-								className="flex items-center justify-center p-2 rounded hover:bg-white/5 transition-colors w-11 h-11 shrink-0"
+								className="flex items-center justify-center p-2 rounded hover:bg-[var(--bg-hover-wash)] transition-colors w-11 h-11 shrink-0"
 								aria-label={toggleLabel}
 							>
 								{studio && isPhone ? (

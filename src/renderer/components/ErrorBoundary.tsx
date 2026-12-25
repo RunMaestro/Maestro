@@ -13,6 +13,8 @@ interface Props {
 	children: ReactNode;
 	fallbackComponent?: ReactNode;
 	onReset?: () => void;
+	/** Render a sidebar-bounded fallback instead of a full-viewport screen. */
+	compact?: boolean;
 }
 
 interface State {
@@ -151,16 +153,55 @@ export class ErrorBoundary extends Component<Props, State> {
 			}
 
 			// Default error UI
+			const compact = Boolean(this.props.compact);
 			return (
-				<div className="flex items-center justify-center min-h-screen bg-gray-900 text-gray-100 p-6">
-					<div className="max-w-2xl w-full bg-gray-800 rounded-lg shadow-xl p-8">
-						<div className="flex items-start gap-4 mb-6">
-							<div className="flex-shrink-0 bg-red-500/10 p-3 rounded-lg">
-								<AlertTriangle className="w-8 h-8 text-red-500" />
+				<div
+					data-error-boundary-layout={compact ? 'compact' : 'full'}
+					className={
+						compact
+							? 'flex items-center justify-center h-full w-full min-w-0 p-4 overflow-auto'
+							: 'flex items-center justify-center min-h-screen p-6'
+					}
+					style={{
+						backgroundColor: 'var(--bg-main, #111827)',
+						color: 'var(--text-main, #f3f4f6)',
+					}}
+				>
+					<div
+						className={
+							compact
+								? 'w-full max-w-full rounded-lg border shadow-lg p-4'
+								: 'max-w-2xl w-full rounded-lg border shadow-xl p-8'
+						}
+						style={{
+							backgroundColor: 'var(--bg-sidebar, #1f2937)',
+							borderColor: 'var(--border, #374151)',
+						}}
+					>
+						<div className={`flex items-start ${compact ? 'gap-3 mb-4' : 'gap-4 mb-6'}`}>
+							<div
+								data-testid="error-boundary-icon"
+								className={`flex-shrink-0 rounded-lg ${compact ? 'p-2' : 'p-3'}`}
+								style={{
+									backgroundColor: 'color-mix(in srgb, var(--error, #ef4444) 14%, transparent)',
+								}}
+							>
+								<AlertTriangle
+									className={compact ? 'w-5 h-5' : 'w-8 h-8'}
+									style={{ color: 'var(--error, #ef4444)' }}
+								/>
 							</div>
-							<div className="flex-1">
-								<h1 className="text-2xl font-bold mb-2 text-red-400">Something went wrong</h1>
-								<p className="text-gray-300">
+							<div className="flex-1 min-w-0">
+								<h1
+									className={compact ? 'text-base font-bold mb-1' : 'text-2xl font-bold mb-2'}
+									style={{ color: 'var(--error, #ef4444)' }}
+								>
+									Something went wrong
+								</h1>
+								<p
+									className={compact ? 'text-xs' : 'text-sm'}
+									style={{ color: 'var(--text-dim, #9ca3af)' }}
+								>
 									An unexpected error occurred in the application. You can try to recover or reload
 									the app.
 								</p>
@@ -168,10 +209,24 @@ export class ErrorBoundary extends Component<Props, State> {
 						</div>
 
 						{this.state.error && (
-							<div className="mb-6">
-								<h2 className="text-sm font-semibold text-gray-400 mb-2">Error Details:</h2>
-								<div className="bg-gray-900 rounded p-4 overflow-auto max-h-40">
-									<pre className="text-xs text-red-300 font-mono whitespace-pre-wrap">
+							<div className={compact ? 'mb-4' : 'mb-6'}>
+								<h2
+									className="text-sm font-semibold mb-2"
+									style={{ color: 'var(--text-dim, #9ca3af)' }}
+								>
+									Error Details:
+								</h2>
+								<div
+									className="rounded border p-3 overflow-auto max-h-40"
+									style={{
+										backgroundColor: 'var(--bg-main, #111827)',
+										borderColor: 'var(--border, #374151)',
+									}}
+								>
+									<pre
+										className="text-xs font-mono whitespace-pre-wrap break-words"
+										style={{ color: 'var(--error, #ef4444)' }}
+									>
 										{isBridgeRecoverableReadError(this.state.error)
 											? formatUserFacingBridgeError(this.state.error, 'Connection interrupted.')
 											: this.state.error.toString()}
@@ -181,29 +236,52 @@ export class ErrorBoundary extends Component<Props, State> {
 						)}
 
 						{this.state.errorInfo && (
-							<details className="mb-6">
-								<summary className="text-sm font-semibold text-gray-400 cursor-pointer hover:text-gray-300">
+							<details className={compact ? 'mb-4' : 'mb-6'}>
+								<summary
+									className="text-sm font-semibold cursor-pointer hover:opacity-100 opacity-80"
+									style={{ color: 'var(--text-dim, #9ca3af)' }}
+								>
 									Component Stack Trace
 								</summary>
-								<div className="bg-gray-900 rounded p-4 overflow-auto max-h-60 mt-2">
-									<pre className="text-xs text-gray-400 font-mono whitespace-pre-wrap">
+								<div
+									className="rounded border p-3 overflow-auto max-h-60 mt-2"
+									style={{
+										backgroundColor: 'var(--bg-main, #111827)',
+										borderColor: 'var(--border, #374151)',
+									}}
+								>
+									<pre
+										className="text-xs font-mono whitespace-pre-wrap break-words"
+										style={{ color: 'var(--text-dim, #9ca3af)' }}
+									>
 										{this.state.errorInfo.componentStack}
 									</pre>
 								</div>
 							</details>
 						)}
 
-						<div className="flex gap-3">
+						<div className={`flex flex-wrap ${compact ? 'gap-2' : 'gap-3'}`}>
 							<button
+								type="button"
 								onClick={this.handleReset}
-								className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors"
+								className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-opacity hover:opacity-90"
+								style={{
+									backgroundColor: 'var(--accent-color, #2563eb)',
+									color: 'var(--accent-fg, #ffffff)',
+								}}
 							>
 								<RefreshCw className="w-4 h-4" />
 								Try Again
 							</button>
 							<button
+								type="button"
 								onClick={this.handleReload}
-								className="flex items-center gap-2 px-4 py-2 bg-gray-700 hover:bg-gray-600 text-white rounded-lg transition-colors"
+								className="flex items-center gap-2 px-4 py-2 rounded-lg border text-sm font-medium transition-colors hover:bg-[var(--bg-hover-wash)]"
+								style={{
+									backgroundColor: 'var(--bg-activity, #374151)',
+									borderColor: 'var(--border, #4b5563)',
+									color: 'var(--text-main, #f3f4f6)',
+								}}
 							>
 								<Home className="w-4 h-4" />
 								Reload App

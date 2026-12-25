@@ -3280,6 +3280,14 @@ html[data-studio] [data-tab-busy] {
 	animation: studio-spin 0.9s linear infinite !important;
 }
 
+@media (prefers-reduced-motion: reduce) {
+	html[data-studio] [data-status-busy],
+	html[data-studio] [data-studio-spinner],
+	html[data-studio] [data-tab-busy] {
+		animation: none !important;
+	}
+}
+
 html[data-studio] [data-tour='tab-bar'] [role='tab'] svg.fill-current {
 	color: var(--accent-color) !important;
 }

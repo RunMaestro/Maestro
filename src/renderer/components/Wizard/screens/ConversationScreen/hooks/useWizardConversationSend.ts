@@ -507,7 +507,10 @@ export function useWizardConversationSend({
 			refs.initialQuestionAddedRef.current = true;
 
 			const continueMessage = OPENING_MESSAGES[kind];
-			addMessage(createUserMessage(continueMessage));
+			const lastMessage = state.conversationHistory[state.conversationHistory.length - 1];
+			if (!(lastMessage?.role === 'user' && lastMessage.content === continueMessage)) {
+				addMessage(createUserMessage(continueMessage));
+			}
 			setConversationLoading(true);
 			announce(
 				kind === 'existing-docs' ? 'Analyzing existing documents...' : 'Reading your project...'
