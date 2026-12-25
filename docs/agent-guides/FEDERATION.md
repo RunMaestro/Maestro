@@ -251,6 +251,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 - **Drawing a tab its host wrote outside a turn (`/skills`, `/history`):** `TRANSCRIPT_CHANGED_CHANNEL`, `transcriptChangedArgs()`, `parseTranscriptChangedFrame()` in `src/shared/maestro-lib/client/bridge-frames.ts`; `announceTranscriptChanged()` in `src/renderer/services/transcriptAnnounce.ts`
 - **A hosted agent's `!command` on its host (one run, followed by reads):** `runHostedShellCommand()`, `stopHostedShellCommand()`, `startHostedShellFollowing()` in `src/renderer/services/hostedShellCommand.ts`; `createRuntimeShellCommands()` in `src/shared/maestro-lib/runtime/shell-commands.ts`
+- **A queued message the host did not take in a Move to Host:** `queueAfterLift()` in `src/shared/maestro-lib/agents/lift-pointer.ts`; `AgentImportReceipt.refusedQueue` in `src/shared/maestro-lib/client/types.ts`
 - **The settings a queued message carries to a host:** `queuedTurnOverrides()`, `withQueuedTurnOverrides()`, `queuedItemRunsReadOnly()` in `src/shared/queuedTurnSettings.ts`; `normalizeTurnOverrides()` in `src/shared/maestro-lib/client/types.ts`
 
 #### Cross-agent consults

@@ -28,7 +28,7 @@ import {
 	runLift,
 	type LiftRunDeps,
 } from '../../shared/maestro-lib/agents/lift-run';
-import type { LiftedToPointer } from '../../shared/maestro-lib/agents/lift-pointer';
+import { queueAfterLift, type LiftedToPointer } from '../../shared/maestro-lib/agents/lift-pointer';
 import { isPidAlive, readCliServerInfo } from '../../shared/maestro-lib/client/discovery';
 import type { AgentRecord } from '../../shared/maestro-lib/store/records';
 import type { SshRemoteConfig } from '../../shared/types';
@@ -95,24 +95,26 @@ export interface LiftDeps {
 	setPointerInDesktop(
 		agentId: string,
 		pointer: LiftedToPointer,
-		movedQueueItemIds: string[]
+		movedQueueItemIds: string[],
+		keptQueueItemIds?: string[]
 	): Promise<SimpleResult>;
 	/** Set the pointer in the store file. Only while nothing else owns the store. */
 	setPointerOnDisk(
 		agentId: string,
 		pointer: LiftedToPointer,
-		movedQueueItemIds: string[]
+		movedQueueItemIds: string[],
+		keptQueueItemIds?: string[]
 	): Promise<void>;
 	now(): number;
 }
 
-/** The agent record with the pointer set and the moved queue items taken off its queue. */
+/** The agent record with the pointer set and its queue as {@link queueAfterLift} leaves it. */
 export function withLiftPointer(
 	record: Record<string, unknown>,
 	pointer: LiftedToPointer,
-	movedQueueItemIds: readonly string[]
+	movedQueueItemIds: readonly string[],
+	keptQueueItemIds: readonly string[] = []
 ): Record<string, unknown> {
-	const moved = new Set(movedQueueItemIds);
 	const queue = Array.isArray(record.executionQueue) ? record.executionQueue : undefined;
 	const { hostedOptOut: _hostedOptOut, ...rest } = record;
 	return {
@@ -120,12 +122,7 @@ export function withLiftPointer(
 		...pointer.tokenSource,
 		liftedTo: pointer,
 		...(queue
-			? {
-					executionQueue: queue.filter(
-						(item) =>
-							!(item && typeof item === 'object' && moved.has((item as { id?: string }).id ?? ''))
-					),
-				}
+			? { executionQueue: queueAfterLift(queue, movedQueueItemIds, keptQueueItemIds) }
 			: {}),
 	};
 }
@@ -150,7 +147,7 @@ const defaultDeps: LiftDeps = {
 	cliBusy: (agentId) => checkAgentBusy(agentId),
 	localStoreOwner,
 	connect: (peerRef) => connectPeer(peerRef),
-	setPointerInDesktop: (agentId, pointer, movedQueueItemIds) =>
+	setPointerInDesktop: (agentId, pointer, movedQueueItemIds, keptQueueItemIds) =>
 		sendSimpleCommand(
 			{
 				type: 'update_session_config',
@@ -158,12 +155,13 @@ const defaultDeps: LiftDeps = {
 				configPatch: {
 					liftedTo: pointer,
 					liftedQueueItemIds: movedQueueItemIds,
+					...(keptQueueItemIds ? { keptQueueItemIds } : {}),
 					liftBy: Date.now() + DESKTOP_WINDOW_DEADLINE_MS,
 				},
 			},
 			'update_session_config_result'
 		),
-	setPointerOnDisk: async (agentId, pointer, movedQueueItemIds) => {
+	setPointerOnDisk: async (agentId, pointer, movedQueueItemIds, keptQueueItemIds) => {
 		const dir = getSyncDir();
 		const { data, sessions } = readSessionsStoreFile(dir);
 		if (!sessions.some((session) => session.id === agentId)) {
@@ -174,7 +172,8 @@ const defaultDeps: LiftDeps = {
 				? (withLiftPointer(
 						session as unknown as Record<string, unknown>,
 						pointer,
-						movedQueueItemIds
+						movedQueueItemIds,
+						keptQueueItemIds
 					) as unknown as typeof session)
 				: session
 		);
@@ -192,12 +191,12 @@ async function setPointer(
 	owner: LocalStoreOwner,
 	agentId: string,
 	pointer: LiftedToPointer,
-	moved: string[]
+	...queueItems: [moved: string[], kept?: string[]]
 ): Promise<void> {
 	if (owner === 'desktop') {
 		let result: SimpleResult | undefined;
 		try {
-			result = await deps.setPointerInDesktop(agentId, pointer, moved);
+			result = await deps.setPointerInDesktop(agentId, pointer, ...queueItems);
 		} catch (error) {
 			// The desktop quit since the check: nothing owns the store now, so the file is ours.
 			if (!(error instanceof MaestroNotRunningError)) {
@@ -212,7 +211,7 @@ async function setPointer(
 			);
 		}
 	}
-	await deps.setPointerOnDisk(agentId, pointer, moved);
+	await deps.setPointerOnDisk(agentId, pointer, ...queueItems);
 }
 
 /** The CLI's world as the shared runner's deps. */
@@ -239,7 +238,8 @@ function sharedDeps(deps: LiftDeps): LiftRunDeps {
 		},
 		connect: (remote) => deps.connect(remote.id),
 		hostCallError,
-		setPointer: (agentId, pointer, moved) => setPointer(deps, owner, agentId, pointer, moved),
+		setPointer: (agentId, pointer, ...queueItems) =>
+			setPointer(deps, owner, agentId, pointer, ...queueItems),
 		now: deps.now,
 	};
 }
