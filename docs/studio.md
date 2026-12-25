@@ -49,7 +49,7 @@ Creating a worktree from a thread keeps the conversation in **Threads**. Expand 
 
 With the Left Bar focused, the arrow keys stop on each project's header and its **+** as well as on every thread. Left on a thread collapses its project, and Right or Left on the header opens or closes it. Press the menu key or Shift+F10 on a row to open its menu, then use the arrow keys and Enter. Right opens a second level such as **Git** or **More**, and Left or Escape steps back.
 
-When an agent needs permission or has a question, its row shows an amber dot and the request appears at the end of its thread in the Maestro app: the exact command or change, the project folder, and a warning when the action can be hard to undo or reaches outside the project. **Allow once** covers that one request. **Deny** can carry a note on what to do instead when the agent runs on Claude Code. A request you don't answer counts as Deny at the time it shows. Press Shift+Tab in the message box to reach the request, and Escape to go back.
+When an agent needs permission or has a question, its row shows an amber dot and the request appears above the message box of its thread in the Maestro app: the exact command or change, the project folder, and a warning when the action can be hard to undo or reaches outside the project. **Allow once** covers that one request. **Deny** can carry a note on what to do instead when the agent runs on Claude Code. A request you don't answer counts as Deny at the time it shows. Press Shift+Tab in the message box to reach the request, and Escape to go back.
 
 When that thread isn't open, a notification and an amber **needs you** link above the message box take you to it. A request that no open thread can show, such as one from an Auto Run task, opens in a dialog. A browser or phone can't answer requests and tells you to answer in the Maestro app.
 
@@ -57,7 +57,7 @@ When a turn fails, the bar above the thread says why and offers the fix: **Try A
 
 An archived thread you open says **Archived** in the header, with **Restore** beside it on desktop. Sending it a message also restores it. A thread that still has worktrees can't be archived until you remove them.
 
-The **running elsewhere** count above the message box lists work in other tabs and agents. Threads that wait for you are named before it and are not counted as running. Open it to switch to a turn, or press Escape to return to the composer controls. The red Stop button beside the message box stops only the current turn. **Jobs** counts background jobs and workers separately.
+The **running elsewhere** count above the message box lists work in other tabs and agents. Threads that wait for you are named before it and are not counted as running. Open it to switch to a turn, or press Escape to return to the composer controls. The red Stop button beside the message box stops only the current turn and puts the messages queued behind it on hold. **Resume** above them lets them run, and **Stop and send** on one of them stops the turn and sends that message next. **Jobs** counts background jobs and workers separately.
 
 When you type during a turn, **Queue** appears beside **Stop**. Use it to leave a message for the next turn or, if you enabled the Send Button Menu, to choose how to send it. On a touch screen, a tap on **Queue** always queues; long-press it for the menu.
 

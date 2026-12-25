@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { PermissionPrompt } from '../../../../renderer/components/PermissionPrompt/PermissionPrompt';
-import { StudioRequestSlot } from '../../../../renderer/components/PermissionPrompt/StudioRequest';
+import { StudioRequestDock } from '../../../../renderer/components/PermissionPrompt/StudioRequest';
 import { LayerStackProvider } from '../../../../renderer/contexts/LayerStackContext';
 import { useNotificationStore } from '../../../../renderer/stores/notificationStore';
 import {
@@ -34,11 +34,7 @@ const show = (threadOpen: boolean) =>
 	render(
 		<LayerStackProvider>
 			<PermissionPrompt theme={mockTheme} />
-			{threadOpen && (
-				<StudioRequestSlot theme={mockTheme} session={session} tabId="tab">
-					Working
-				</StudioRequestSlot>
-			)}
+			{threadOpen && <StudioRequestDock theme={mockTheme} session={session} tabId="tab" />}
 		</LayerStackProvider>
 	);
 const ask = (...requests: PermissionRequestUI[]) =>

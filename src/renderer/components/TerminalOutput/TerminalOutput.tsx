@@ -458,7 +458,8 @@ import { isConversationSession } from '../../utils/studioThreads';
 import { StudioTurnActivityFold } from './components/StudioTurnActivityFold';
 import { StudioWorkingLine } from './components/StudioWorkingLine';
 import { stopTurnAndSendQueued } from '../../services/sendQueuedNow';
-import { StudioRequestSlot } from '../PermissionPrompt/StudioRequest';
+import { resumeQueue } from '../../services/queueHold';
+import { useThreadRequestId } from '../PermissionPrompt/StudioRequest';
 import { StudioChangesCard } from './components/StudioChangesCard';
 import { useLogItemUiState } from './hooks/useLogItemUiState';
 import { useTerminalOutputSearch } from './hooks/useTerminalOutputSearch';
@@ -475,6 +476,8 @@ import { requestWebBridgeReconcile } from '../../services/webBridgeReconcile';
 import { pathPickerRemoteId } from '../../services/pathPicker';
 import { externalSyncTabKey, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { useThisComputerName } from '../../services/thisComputer';
+import { ASK_USER_QUESTION_TOOL } from '../../../shared/askUserQuestion';
+import { isArchivedConversation } from '../../utils/studioThreads';
 import { studioWaitingLabel } from '../../utils/studioWaiting';
 
 /**
@@ -768,6 +771,15 @@ export const TerminalOutput = memo(
 			session.state === 'waiting_input' &&
 			!session.aiTabs?.some((tab) => tab.id !== activeTab?.id && tab.state === 'busy');
 		const showProviderModePill = useSettingsStore((s) => s.showProviderModePill);
+		const requestId = useThreadRequestId(session.id, activeTab?.id);
+		// The one call held back for the person's approval. With several open, any may be the one.
+		const heldCallId = useMemo(() => {
+			if (!studio || !waitingForAnswer) return undefined;
+			const open = (activeTab?.logs ?? []).filter(
+				(log) => log.source === 'tool' && log.metadata?.toolState?.status === 'running'
+			);
+			return open.length === 1 && open[0].text !== ASK_USER_QUESTION_TOOL ? open[0].id : undefined;
+		}, [studio, waitingForAnswer, activeTab?.logs]);
 
 		// Resolve transcript collapse, turn durations, tool filtering, and subagent
 		// grouping through the bounded module-level LRU cache keyed by
@@ -1272,6 +1284,11 @@ export const TerminalOutput = memo(
 			onNearTop: handleNearTop,
 		});
 
+		// The request docks above the composer; the step it belongs to is the transcript's last.
+		useEffect(() => {
+			if (studio && requestId) scrollToBottomAndResume();
+		}, [studio, requestId, scrollToBottomAndResume]);
+
 		useEffect(() => {
 			if (!pendingLogJump) return;
 			if (pendingLogJump.sessionId !== session.id) return;
@@ -1718,6 +1735,7 @@ export const TerminalOutput = memo(
 											// Studio's bar above the thread already opens the failure it is showing.
 											onShowErrorDetails={
 												studio &&
+												!isArchivedConversation(session) &&
 												log.agentError &&
 												log.agentError.timestamp === activeTab?.agentError?.timestamp
 													? undefined
@@ -1734,6 +1752,7 @@ export const TerminalOutput = memo(
 											responseDurationMs={responseDurationByLogId.get(log.id)}
 											showSender={showSender}
 											steerRunContinues={steerJoinsRunningTurn(visibleLogs[visibleIndex + 1])}
+											awaitsApproval={log.id === heldCallId}
 											// Codex's assistant directives are Codex's own emitting
 											// convention, so the same string from another provider is a
 											// message about the format. The tab comes from the resolved
@@ -1814,10 +1833,10 @@ export const TerminalOutput = memo(
 
 						{/* Studio: the active tab's progress, inline at the end of the
 						    transcript (the busy tab above the composer then only shows
-						    work elsewhere), or the request it stopped on. */}
+						    work elsewhere). A request is docked there instead (StudioRequestDock). */}
 						{studio && session.inputMode === 'ai' && (
-							<StudioRequestSlot theme={theme} session={session} tabId={activeTab?.id}>
-								{activeTab?.state === 'busy' && (
+							<>
+								{activeTab?.state === 'busy' && !requestId && (
 									<StudioWorkingLine
 										theme={theme}
 										label={
@@ -1834,7 +1853,7 @@ export const TerminalOutput = memo(
 										startTime={activeTab.thinkingStartTime || session.thinkingStartTime}
 									/>
 								)}
-							</StudioRequestSlot>
+							</>
 						)}
 						{studio &&
 							onReviewChanges &&
@@ -1867,6 +1886,11 @@ export const TerminalOutput = memo(
 								onStopAndSendQueuedItem={
 									studio && activeTab?.state === 'busy'
 										? (itemId) => void stopTurnAndSendQueued(session.id, itemId)
+										: undefined
+								}
+								onResumeQueue={
+									studio && activeTab && activeTab.state !== 'busy'
+										? () => resumeQueue(session.id, activeTab.id)
 										: undefined
 								}
 								shortcutEnabled={forceSendShortcutEnabled}

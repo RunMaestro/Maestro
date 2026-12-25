@@ -13,6 +13,7 @@ import { CrossAgentResponseIndicator } from '../CrossAgentResponseIndicator';
 import { getActiveTab } from '../../utils/tabHelpers';
 import { MergeProgressOverlay } from '../MergeProgressOverlay';
 import { ExecutionQueueIndicator } from '../ExecutionQueueIndicator';
+import { StudioRequestDock } from '../PermissionPrompt/StudioRequest';
 import { AgentTaskListBar } from '../AgentTaskListBar';
 import { ContextWarningSash } from '../ContextWarningSash';
 import { SummarizeProgressOverlay } from '../SummarizeProgressOverlay';
@@ -1057,6 +1058,10 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 							tabKey={`${session.id}:${activeTab?.id ?? 'default'}`}
 							onSteerTodoEdits={handleSteerTodoEdits}
 						/>
+					)}
+
+					{studio && session.inputMode === 'ai' && (
+						<StudioRequestDock theme={theme} session={session} tabId={activeTab?.id} />
 					)}
 
 					{/* Mid-thread CLI handoff notice - docked cleanly above the composer until sent or cleared. */}

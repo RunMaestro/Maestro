@@ -113,6 +113,8 @@ interface QueuedItemsListProps {
 	onSteerQueuedItem?: (itemId: string) => void;
 	/** Studio: the tab is mid-turn and this stops it to send the message next. */
 	onStopAndSendQueuedItem?: (itemId: string) => void;
+	/** Studio: the tab is idle; lets its held messages run again. */
+	onResumeQueue?: () => void;
 	// Lookup for tab state/name used by the Force Send button + confirm modal.
 	// Returns the tab's current busy state, the other tabs currently busy in the
 	// same agent, and the item's own target tab display name.
@@ -157,6 +159,7 @@ export const QueuedItemsList = memo(
 		getSteerContext,
 		onSteerQueuedItem,
 		onStopAndSendQueuedItem,
+		onResumeQueue,
 		getForceSendContext,
 		shortcutEnabled = true,
 		onOpenLightbox,
@@ -338,6 +341,9 @@ export const QueuedItemsList = memo(
 		const mergeConfirmTarget =
 			mergeConfirmItem != null ? findQueuedMergeTarget(executionQueue, mergeConfirmItem.id) : null;
 
+		// One line above the list says it for all of them.
+		const heldTogether = !!onResumeQueue && filteredQueue.every((item) => item.paused);
+
 		return (
 			<>
 				{/* QUEUED separator */}
@@ -351,6 +357,14 @@ export const QueuedItemsList = memo(
 					</span>
 					<div className="flex-1 h-px" style={{ backgroundColor: theme.colors.border }} />
 				</div>
+				{onResumeQueue && filteredQueue.some((item) => item.paused) && (
+					<div data-studio-queue-held role="status" style={{ color: theme.colors.textMain }}>
+						<span>On hold. Nothing here is sent until you resume.</span>
+						<button type="button" onClick={onResumeQueue}>
+							Resume
+						</button>
+					</div>
+				)}
 				{waitingNote && (
 					<div
 						className="mx-6 mb-2 text-xs select-text"
@@ -416,6 +430,7 @@ export const QueuedItemsList = memo(
 								/>
 								<QueuedItemRow
 									item={item}
+									heldTogether={heldTogether}
 									index={index}
 									theme={theme}
 									canDrag={canDrag}
@@ -620,6 +635,8 @@ interface QueuedItemRowProps {
 	/** Why it can or cannot be forced. Shown as the button's tooltip. */
 	forceSendTitle?: string;
 	onForceSend: () => void;
+	/** Every message here is held, and the list says so once. */
+	heldTogether: boolean;
 	/** Stop the running turn of this message's tab and send it next. */
 	onStopAndSend?: () => void;
 	/** Chat steering: offer to inject this message into the turn already running. */
@@ -655,6 +672,7 @@ function QueuedItemRow({
 	renderMarkdown,
 	onEdit,
 	showForceSendButton,
+	heldTogether,
 	canForceSend,
 	forceSendTitle,
 	onForceSend,
@@ -759,11 +777,17 @@ function QueuedItemRow({
 				{/* Drag handle - only show when draggable */}
 				{canDrag && <QueueDragHandle theme={theme} visible={showDragReady || showGrabbed} />}
 
-				{(isPaused || sender || isWaitingForConnection || isAwaitingConsult || isHeldForRetry) && (
+				{((isPaused && !heldTogether) ||
+					sender ||
+					isWaitingForConnection ||
+					isAwaitingConsult ||
+					isHeldForRetry) && (
 					<div className={`flex items-center gap-1.5 ${canDrag ? 'pl-4 mb-1.5' : 'mb-1.5'}`}>
 						{sender && <OriginHostPill hostname={sender} theme={theme} titlePrefix="Sent from" />}
 						{isHeldForRetry && <HeldForRetryBadge theme={theme} />}
-						{isPaused && <MiniBadge label="HELD" theme={theme} color={theme.colors.warning} />}
+						{isPaused && !heldTogether && (
+							<MiniBadge label="HELD" theme={theme} color={theme.colors.warning} />
+						)}
 						{isWaitingForConnection && (
 							<MiniBadge
 								label="WAITING FOR CONNECTION"

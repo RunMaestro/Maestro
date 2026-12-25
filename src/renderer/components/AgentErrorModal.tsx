@@ -32,6 +32,8 @@ import { formatAgentErrorReport } from '../utils/agentErrorReport';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
 import { StudioFailureDetails } from './StudioFailureDetails';
+import { retryFailedMessageNow } from '../services/failedMessageRetry';
+import { useModalStore } from '../stores/modalStore';
 
 /**
  * Props for recovery action buttons
@@ -113,7 +115,23 @@ export function AgentErrorModal({
 	const errorTitle =
 		studio && error.type === 'agent_crashed'
 			? `${getAgentDisplayName(error.agentId)} stopped`
-			: getErrorTitleForType(error.type);
+			: studio && error.type === 'auth_expired'
+				? `Sign in to ${getAgentDisplayName(error.agentId)}`
+				: getErrorTitleForType(error.type);
+	// The same recovery the bar above the thread offers, under the same names.
+	const studioActions = [...recoveryActions].reverse().map((action) => {
+		if (action.id === 'authenticate') return { ...action, label: 'Sign in' };
+		if (action.id !== 'restart-agent' && action.id !== 'retry') return action;
+		return {
+			...action,
+			label: 'Try Again',
+			description: 'Send the message that failed again',
+			onClick: () => {
+				useModalStore.getState().closeModal('agentError');
+				retryFailedMessageNow();
+			},
+		};
+	});
 	const copyReport = () => formatAgentErrorReport(error, { agentName, sessionName });
 
 	return (
@@ -135,10 +153,10 @@ export function AgentErrorModal({
 								Dismiss
 							</button>
 						)}
-						{[...recoveryActions].reverse().map((action) => (
+						{studioActions.map((action) => (
 							<button
 								key={action.id}
-								ref={action === primaryAction ? primaryButtonRef : undefined}
+								ref={action.primary ? primaryButtonRef : undefined}
 								type="button"
 								data-dialog-action={action.primary ? 'primary' : undefined}
 								title={action.description}

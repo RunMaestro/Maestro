@@ -1,4 +1,5 @@
 import React, {
+	useEffect,
 	useRef,
 	useCallback,
 	useMemo,
@@ -24,6 +25,8 @@ import type { BrowserTabViewHandle } from './BrowserTabView';
 import { gitService } from '../../services/git';
 import { jumpToAgent } from '../../services/agentNavigation';
 import { signInAfterError } from '../../services/signInPrompt';
+import { registerFailedMessageRetry } from '../../services/failedMessageRetry';
+import { isArchivedConversation } from '../../utils/studioThreads';
 import { useAgentCapabilities } from '../../hooks/agent/useAgentCapabilities';
 import {
 	useAgentModelEffortOptions,
@@ -462,6 +465,11 @@ export const MainPanel = React.memo(
 			onClearAgentError?.();
 			onReplayMessage?.(failed.text, failed.images);
 		}, [activeTab?.logs, onClearAgentError, onReplayMessage]);
+
+		useEffect(() => {
+			registerFailedMessageRetry(retryFailedMessage);
+			return () => registerFailedMessageRetry(null);
+		}, [retryFailedMessage]);
 
 		// Whether the agent has any tab at all. An agent is allowed to have zero AI
 		// tabs as long as some other tab kind is still open, so the tab strip has to
@@ -1548,7 +1556,8 @@ export const MainPanel = React.memo(
 						) : (
 							<>
 								{/* Agent Error Banner */}
-								{activeTabError && (
+								{/* An archived thread is at rest: its error stays in the transcript. */}
+								{activeTabError && !(studio && isArchivedConversation(activeSession)) && (
 									<AgentErrorBanner
 										error={activeTabError}
 										theme={theme}
