@@ -26,6 +26,8 @@ export interface SessionHistoryMessage {
 	timestamp: string;
 	/** A user message: the hostname of the computer it was sent from, when known. */
 	sentFrom?: string;
+	/** A user message that Pianola sent, by the decision it came from. */
+	byPianola?: string;
 }
 
 export interface GetSessionHistoryOptions {
@@ -42,6 +44,7 @@ export interface HistoryLog {
 	text?: unknown;
 	timestamp?: unknown;
 	sentFrom?: unknown;
+	byPianola?: unknown;
 }
 
 /** `stdout` is `assistant`: legacy and non-AI flows store replies under it. */
@@ -88,6 +91,7 @@ export function toSessionHistoryMessages(
 			content: typeof log.text === 'string' ? log.text : '',
 			timestamp: new Date(logTimestamp(log)).toISOString(),
 			...(typeof log.sentFrom === 'string' && log.sentFrom ? { sentFrom: log.sentFrom } : {}),
+			...(typeof log.byPianola === 'string' && log.byPianola ? { byPianola: log.byPianola } : {}),
 		};
 	});
 }
@@ -100,6 +104,9 @@ export function lastSessionMessageId(tabId: string, logs: readonly HistoryLog[])
 
 /** Receipt reason when `dispatch --if-last-message` finds the tab has moved on. */
 export const LAST_MESSAGE_CHANGED_REASON = 'last-message-changed';
+
+/** Pianola was about to answer, and the person was writing in that very chat. */
+export const PERSON_WRITING_REASON = 'person-is-writing';
 
 /** When the newest row was written, for choosing the fresher of two copies. */
 export function lastLogTimestamp(logs: readonly HistoryLog[]): number {

@@ -7,13 +7,17 @@ import type { PianolaFsStore } from '../../shared/pianola/fs-store';
 import type { PianolaSupervisedTarget } from '../../shared/pianola/storage';
 import { canonicalJson } from '../../shared/canonicalJson';
 import { pianolaRuleSetRevision } from './rule-set-revision';
-import { resolvePianolaScopeOwnership } from '../../shared/pianola/pianola-scope';
+import {
+	isPianolaWatchSelection,
+	resolvePianolaScopeOwnership,
+} from '../../shared/pianola/pianola-scope';
 import { PIANOLA_CURSOR_UNAVAILABLE } from '../../shared/pianola/pianola-scope-checkpoint';
 import {
 	pianolaScopeBindingFingerprint,
 	pianolaScopeConfigurationFingerprint,
 	type PianolaScopeSnapshot,
 } from '../../shared/pianola/pianola-scope-cycle';
+import { everythingTarget, foldIntoEverything } from '../../shared/pianola/pianola-everything';
 import { initialWatchState } from '../../shared/pianola/pianola-watcher';
 
 export type PianolaLegacyMigrationResult = {
@@ -51,6 +55,8 @@ export async function migratePianolaLegacyWatches(
 		/** True only for a host-owned child whose proof is checked on every native send. */
 		canFence: (watchId: string) => boolean;
 		featureEnabled: () => boolean;
+		/** Close what waits in a chat because driving takes the same question from here. */
+		takeOverQuestions?: (agentId: string, tabId: string) => void;
 		/** Host configuration adapter, evaluated under the same registry lock. */
 		prepare?: (
 			current: PianolaSupervisedTarget[],
@@ -66,7 +72,7 @@ export async function migratePianolaLegacyWatches(
 	};
 	if (
 		target.kind !== 'watch-scope' ||
-		target.selection?.mode !== 'agents-and-groups' ||
+		!isPianolaWatchSelection(target.selection) ||
 		!target.managerAgentId
 	)
 		return result;
@@ -85,12 +91,12 @@ export async function migratePianolaLegacyWatches(
 	 * owners, and leave the registry unchanged on refusal.
 	 */
 	const migrateLocked = (
-		current: PianolaSupervisedTarget[],
+		stored: PianolaSupervisedTarget[],
 		write: PianolaFsStore['writeScopeCheckpoint']
 	) => {
 		if (!deps.featureEnabled()) {
 			result.reason = 'Pianola is disabled';
-			return current;
+			return stored;
 		}
 		const snapshot = deps.snapshot();
 		if (
@@ -98,20 +104,20 @@ export async function migratePianolaLegacyWatches(
 			!Number.isSafeInteger(snapshot.capturedAt) ||
 			snapshot.capturedAt < 0 ||
 			new Set(snapshot.owners.map((owner) => owner.id)).size !== snapshot.owners.length ||
-			new Set(current.map((entry) => entry.id)).size !== current.length
+			new Set(stored.map((entry) => entry.id)).size !== stored.length
 		) {
 			result.reason = 'Native census unavailable; legacy ownership is unchanged';
-			return current;
+			return stored;
 		}
 		if (deps.prepare) {
-			const prepared = deps.prepare(current, snapshot);
+			const prepared = deps.prepare(stored, snapshot);
 			if (typeof prepared === 'string') {
 				result.reason = prepared;
-				return current;
+				return stored;
 			}
-			if (prepared.selection?.mode !== 'agents-and-groups' || !prepared.managerAgentId) {
+			if (!isPianolaWatchSelection(prepared.selection) || !prepared.managerAgentId) {
 				result.reason = 'Select native agents/groups and a manager';
-				return current;
+				return stored;
 			}
 			scope = {
 				...prepared,
@@ -122,7 +128,12 @@ export async function migratePianolaLegacyWatches(
 		}
 		// Automation can propose a different ID for an existing standing scope.
 		// Resolve that host identity without mutating, then reacquire its own lock.
-		if (scope.id !== lockedScopeId) return current;
+		if (scope.id !== lockedScopeId) return stored;
+		// One watch covers all of Maestro, so the lists it replaces go in the same commit.
+		const current =
+			scope.selection.mode === 'everything'
+				? stored.filter((entry) => entry.kind !== 'watch-scope' || entry.id === scope.id)
+				: stored;
 		const matches = (tab: PianolaScopeSnapshot['tabs'][number]) =>
 			resolvePianolaScopeOwnership(
 				{ ...tab, paused: false },
@@ -160,7 +171,7 @@ export async function migratePianolaLegacyWatches(
 					}) !== pianolaScopeConfigurationFingerprint(scope)))
 		) {
 			result.reason = 'Scope configuration changed; reconcile the existing selection first';
-			return current;
+			return stored;
 		}
 		const selectionChanged =
 			!!existing?.selection &&
@@ -201,7 +212,7 @@ export async function migratePianolaLegacyWatches(
 			) {
 				result.reason =
 					'Legacy takeover requires a unique native manager and an owner-authorized standing policy';
-				return current;
+				return stored;
 			}
 			// Old manager prompts contained an unguarded dispatch command, with no
 			// recipient-bound receipt/lifecycle. Killing the watcher cannot revoke
@@ -218,7 +229,7 @@ export async function migratePianolaLegacyWatches(
 				);
 			if (unboundHandoff) {
 				result.reason = `Legacy manager handoff ${unboundHandoff.id} has no revocable answer binding; reconcile it before takeover`;
-				return current;
+				return stored;
 			}
 			const pendingDelivery = deps.store
 				.readDecisions()
@@ -236,14 +247,14 @@ export async function migratePianolaLegacyWatches(
 				);
 			if (pendingDelivery) {
 				result.reason = `Legacy delivery ${pendingDelivery.id} requires acknowledgment or outcome reconciliation before takeover`;
-				return current;
+				return stored;
 			}
 			const unfenced = active.filter((watch) => !deps.canFence(watch.id));
 			if (unfenced.length) {
 				result.watchIds = unfenced.map((watch) => watch.id);
 				result.reason =
 					'Legacy owner lacks a host-verified send fence; restart its supervised worker before takeover';
-				return current;
+				return stored;
 			}
 		}
 		if (existing && !active.length && canonicalJson(existing) === canonicalJson(scope)) {
@@ -252,12 +263,14 @@ export async function migratePianolaLegacyWatches(
 				scopeId: existing.id,
 				watchIds: existing.legacyMigration?.watchIds ?? [],
 			};
-			return current;
+			return stored;
 		}
+		const startsDriving = scope.drive === true && existing?.drive !== true;
 		if (
 			existing?.legacyMigration &&
 			!active.length &&
 			!selectionChanged &&
+			!startsDriving &&
 			canonicalJson(existing.delegationPolicy ?? null) ===
 				canonicalJson(scope.delegationPolicy ?? null)
 		) {
@@ -303,6 +316,7 @@ export async function migratePianolaLegacyWatches(
 		if (!existing) next.push(replacement);
 		if (
 			selectionChanged ||
+			startsDriving ||
 			active.length ||
 			!existing ||
 			(!!deps.prepare && !existing.delegationPolicy)
@@ -341,7 +355,7 @@ export async function migratePianolaLegacyWatches(
 				);
 				if (owner.kind === 'scope' && owner.scopeId !== scope.id) {
 					result.reason = `Legacy takeover would assign ${tab.agentId}/${tab.tabId} to scope ${owner.scopeId} without a handover baseline; reconcile overlapping scopes first`;
-					return current;
+					return stored;
 				}
 				if (active.some((watch) => watch.tabId === tab.tabId && watch.agentId === tab.agentId)) {
 					const effective = resolvePianolaScopeOwnership(
@@ -352,13 +366,14 @@ export async function migratePianolaLegacyWatches(
 					);
 					if (effective.kind !== 'scope' || effective.scopeId !== scope.id) {
 						result.reason = `Legacy takeover would leave ${tab.agentId}/${tab.tabId} without the selected scope; reconcile paused or overlapping targets first`;
-						return current;
+						return stored;
 					}
 				}
 			}
 		}
 		if (
 			selectionChanged ||
+			startsDriving ||
 			active.length ||
 			!existing ||
 			(!!deps.prepare && !existing.delegationPolicy)
@@ -371,9 +386,13 @@ export async function migratePianolaLegacyWatches(
 				status: 'armed' as const,
 				tabs: [],
 			};
-			if (!selectionChanged && checkpoint.tabs.some((tab) => tab.unresolvedIntent)) {
+			if (
+				!selectionChanged &&
+				!startsDriving &&
+				checkpoint.tabs.some((tab) => tab.unresolvedIntent)
+			) {
 				result.reason = 'Scope has an unresolved delivery; reconcile its outcome before takeover';
-				return current;
+				return stored;
 			}
 			if (snapshot.capturedAt < (checkpoint.lastSnapshotAt ?? checkpoint.activatedAt))
 				throw new Error('Migration clock precedes scope checkpoint');
@@ -397,9 +416,21 @@ export async function migratePianolaLegacyWatches(
 				const takenOver = active.some(
 					(watch) => watch.agentId === tab.agentId && watch.tabId === tab.tabId
 				);
+				// The person asked for exactly this: a chat that stands still at a turn the host
+				// can prove is taken from there, not from its next one.
+				const goesOn =
+					startsDriving &&
+					replacement.enabled &&
+					tab.cursorAvailable &&
+					!!tab.cursor?.native &&
+					!tab.busy &&
+					!tab.paused &&
+					!saved?.unresolvedIntent;
+				if (goesOn) deps.takeOverQuestions?.(tab.agentId, tab.tabId);
 				if (
 					saved &&
 					!takenOver &&
+					!goesOn &&
 					(!selectionChanged ||
 						(previouslySelected(tab) && existing?.managerAgentId === scope.managerAgentId))
 				)
@@ -410,7 +441,7 @@ export async function migratePianolaLegacyWatches(
 					// without a proven boundary between its work and the new owner's.
 					if (takenOver) {
 						result.reason = `Migration cursor unavailable: ${tab.agentId}/${tab.tabId}`;
-						return current;
+						return stored;
 					}
 					// An unused or not yet verified chat must not veto the rest of the
 					// selection. Enroll it inert, as the worker does. The barrier lets a
@@ -444,11 +475,14 @@ export async function migratePianolaLegacyWatches(
 					bindingFingerprint: pianolaScopeBindingFingerprint(scope, tab.agentId, snapshot.owners),
 					emptyEnrollment: handover ? undefined : tab.enrollment,
 					handover: replacement.enabled && !tab.paused ? handover : undefined,
-					baseline: tab.cursor,
+					baseline: goesOn ? null : tab.cursor,
 					baselineBusy: false,
 					nativeStreamingBaseline: false,
-					historicalNativeQuestions: !!tab.cursor?.native,
-					lastSeen: tab.cursor,
+					historicalNativeQuestions: !goesOn && !!tab.cursor?.native,
+					// The same chat, not looked at yet: the next cycle reads this very turn.
+					lastSeen: goesOn
+						? { ...tab.cursor!, native: { ...tab.cursor!.native!, revision: 0 } }
+						: tab.cursor,
 					state: initialWatchState(),
 					status: tab.paused ? ('suspended' as const) : ('active' as const),
 					unresolvedIntent: saved?.unresolvedIntent ?? null,
@@ -492,6 +526,8 @@ export async function configurePianolaScope(
 		readRules: () => RulesLoadResult;
 		/** One-use host consent precondition, checked inside the registry lock. */
 		approvalValid?: (current: PianolaSupervisedTarget[]) => boolean;
+		/** The caller may narrow the watch, but this is not an approval of the current rules. */
+		keepPolicy?: boolean;
 	}
 ): Promise<PianolaLegacyMigrationResult> {
 	return migratePianolaLegacyWatches(target, {
@@ -505,6 +541,17 @@ export async function configurePianolaScope(
 			if (deps.approvalValid && !deps.approvalValid(current))
 				return 'Owner approval expired or configuration changed';
 			const ownerAuthorized = deps.ownerAuthorized();
+			if (ownerAuthorized && target.selection?.mode === 'everything') {
+				const already = everythingTarget(current);
+				// Asking again for what is already so changes nothing about who is left out.
+				if (already && already.id !== target.id)
+					target = {
+						...already,
+						managerAgentId: target.managerAgentId,
+						...(target.drive ? { drive: true as const } : {}),
+					};
+				else if (!already) target = foldIntoEverything(target, current, snapshot.owners);
+			}
 			if (
 				ownerAuthorized &&
 				target.selection?.mode === 'agents-and-groups' &&
@@ -592,7 +639,7 @@ export async function configurePianolaScope(
 			const policy = existing?.delegationPolicy
 				? {
 						...existing.delegationPolicy,
-						...(ownerAuthorized && policyChanged
+						...(ownerAuthorized && policyChanged && !deps.keepPolicy
 							? {
 									managerAgentId: target.managerAgentId!,
 									ruleSetRevision,
@@ -614,6 +661,8 @@ export async function configurePianolaScope(
 				? {
 						...existing,
 						selection: ownerAuthorized ? target.selection! : existing.selection,
+						// The button turns driving on. It is turned off on its own, by anybody.
+						...(ownerAuthorized && target.drive ? { drive: true as const } : {}),
 						managerAgentId: ownerAuthorized ? target.managerAgentId : existing.managerAgentId,
 						delegationPolicy: policy,
 					}

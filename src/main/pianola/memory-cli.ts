@@ -25,6 +25,8 @@ export interface MemoryCliResult {
 	content: string;
 	inputTokens: number;
 	outputTokens: number;
+	/** What the provider says it billed, when it does. */
+	costUsd?: number;
 }
 
 type Builder = (config: MemoryConfig, input: MemoryCliInput) => MemoryCliInvocation;
@@ -260,6 +262,7 @@ function parseClaude(stdout: string, input: MemoryCliInput): MemoryCliResult {
 				number(usage.cache_creation_input_tokens, 0) +
 				number(usage.cache_read_input_tokens, 0) || input.tokens,
 		outputTokens: number(usage.output_tokens, input.output),
+		...(typeof envelope.total_cost_usd === 'number' ? { costUsd: envelope.total_cost_usd } : {}),
 	};
 }
 
@@ -287,6 +290,9 @@ function parseOmp(stdout: string, input: MemoryCliInput): MemoryCliResult {
 			number(usage.input, 0) + number(usage.cacheRead, 0) + number(usage.cacheWrite, 0) ||
 			input.tokens,
 		outputTokens: number(usage.output, input.output),
+		...(record(usage.cost) && typeof usage.cost.total === 'number'
+			? { costUsd: usage.cost.total }
+			: {}),
 	};
 }
 

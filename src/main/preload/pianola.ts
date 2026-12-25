@@ -9,6 +9,7 @@
 
 import type { MemoryRequest } from '../../shared/pianola/memory';
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from './ipc-helpers';
 import type { PianolaRule } from '../../shared/pianola/types';
 import type {
 	PianolaDecisionRecord,
@@ -22,6 +23,13 @@ import type {
 import type { PianolaDamagedFile, PianolaFileId } from '../pianola/pianola-files';
 import type { PianolaSupervisorSnapshot } from '../ipc/handlers/pianola';
 import type { PianolaDecisionResolution } from '../../shared/pianola/pianola-decision-lifecycle';
+import type {
+	PianolaAttention,
+	PianolaAttentionChange,
+} from '../../shared/pianola/pianola-attention';
+import type { PianolaReaderSetting } from '../pianola/pianola-turn-reader';
+import type { PianolaBriefingReport } from '../../shared/pianola/pianola-briefing';
+import type { PianolaInstructions } from '../../shared/pianola/turn/instructions';
 import type { PianolaScopeDeliveryResult } from '../../shared/pianola/pianola-scope-cycle';
 import type {
 	PianolaProgram,
@@ -84,6 +92,37 @@ export function createPianolaApi() {
 		/** Whether the judge may answer questions no rule fits. Returns the fresh watch state. */
 		setJudgeAnswers: (allowed: boolean): Promise<PianolaSupervisorSnapshot> =>
 			ipcRenderer.invoke('pianola:set-judge-answers', allowed),
+		/** Let Pianola keep the watched agents going, or only watch them. */
+		setDrive: (drive: boolean): Promise<PianolaSupervisorSnapshot> =>
+			ipcRenderer.invoke('pianola:set-drive', drive),
+		/** The person's plain-word instructions, for everything or one agent or group. */
+		getInstructions: (): Promise<PianolaInstructions> =>
+			ipcRenderer.invoke('pianola:get-instructions'),
+		setInstructions: (
+			subject: 'everything' | { agentId: string } | { groupId: string },
+			text: string
+		): Promise<PianolaInstructions> =>
+			ipcRenderer.invoke('pianola:set-instructions', subject, text),
+		/** Leave one agent or group out of the watch, or take it back in. */
+		leaveOut: (
+			subject: { agentId: string } | { groupId: string },
+			out: boolean
+		): Promise<PianolaSupervisorSnapshot> => ipcRenderer.invoke('pianola:leave-out', subject, out),
+		/** Say what the person wants instead of an answer Pianola gave. It learns from it. */
+		changeDecided: (decisionId: string, answer: string): Promise<void> =>
+			ipcRenderer.invoke('pianola:change-decided', decisionId, answer),
+		/** Choose the model that reads finished turns. */
+		setReader: (setting: PianolaReaderSetting): Promise<PianolaSupervisorSnapshot> =>
+			ipcRenderer.invoke('pianola:set-reader', setting),
+		/** What the person dismissed, and when they were last here. */
+		getAttention: (): Promise<PianolaAttention> => ipcRenderer.invoke('pianola:get-attention'),
+		noteAttention: (change: PianolaAttentionChange): Promise<PianolaAttention> =>
+			ipcRenderer.invoke('pianola:note-attention', change),
+		/** The command line asks for the page's briefing; answer on the given channel. */
+		onBriefingRequest: (callback: (responseChannel: string) => void): (() => void) =>
+			subscribeIpc('remote:pianolaBriefing', callback),
+		sendBriefing: (responseChannel: string, report: PianolaBriefingReport | null): void =>
+			ipcRenderer.send(responseChannel, report),
 		/** The approved decision profiles the judge reads. */
 		getProfiles: (): Promise<PianolaProfiles> => ipcRenderer.invoke('pianola:get-profiles'),
 		/** Pianola's own files that cannot be read right now. */

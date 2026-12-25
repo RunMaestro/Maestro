@@ -45,6 +45,7 @@ import {
 	requireJudgeAnswers,
 	resolvePianolaDecision,
 } from '../../../pianola/pianola-decisions';
+import { driveHandedTurn } from '../../../pianola/pianola-driver-host';
 import { updatePianolaDecision } from '../../../../shared/pianola/pianola-decision-lifecycle';
 import { readCallerMessageFields } from '../../../../shared/agentDelegation';
 import { dispatchSupervision } from './dispatchSupervision';
@@ -68,13 +69,19 @@ export async function handlePianolaScopeReply(
 		const raw = message.guard as Record<string, unknown> | undefined;
 		if (!raw || raw.agentId !== message.sessionId || raw.tabId !== message.tabId)
 			throw new Error('Scope recipient mismatch');
-		if (message.judgment === true) requireJudgeAnswers();
 		result = await deliverPianolaScopeDecision(
 			ctx.callbacks,
 			raw,
 			message.answer,
 			message.judgment === true
 		);
+		const { decisionId } = raw;
+		if (
+			result.status === 'accepted' &&
+			typeof decisionId === 'string' &&
+			pianolaStore.readDecisions().some((record) => record.id === decisionId && !!record.drive)
+		)
+			driveHandedTurn(ctx.callbacks, decisionId);
 	} catch (error) {
 		result = {
 			status: 'rejected',

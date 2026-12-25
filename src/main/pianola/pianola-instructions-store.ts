@@ -1,0 +1,46 @@
+/** Where the person's plain-word instructions are kept. */
+
+import * as fs from 'fs';
+import * as path from 'path';
+import {
+	MAX_INSTRUCTION_CHARS,
+	readPianolaInstructions,
+	type PianolaInstructions,
+} from '../../shared/pianola/turn/instructions';
+import { atomicWriteJsonSync } from '../utils/atomic-json-store';
+
+const FILENAME = 'maestro-pianola-instructions.json';
+
+/** Throws when the file is there but cannot be read: nothing may be decided without the limits in it. */
+export function readInstructions(dir: string): PianolaInstructions {
+	let raw: string;
+	try {
+		raw = fs.readFileSync(path.join(dir, FILENAME), 'utf-8');
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return readPianolaInstructions(null);
+		throw error;
+	}
+	return readPianolaInstructions(JSON.parse(raw));
+}
+
+/** Save one text. An empty one for an agent or group clears it; for everywhere it stays empty. */
+export function writeInstructions(
+	dir: string,
+	subject: 'everywhere' | { agentId: string } | { groupId: string },
+	text: string
+): PianolaInstructions {
+	const clean = text.trim().slice(0, MAX_INSTRUCTION_CHARS);
+	const current = readInstructions(dir);
+	const put = (texts: Record<string, string>, id: string): Record<string, string> => {
+		const { [id]: _was, ...rest } = texts;
+		return clean ? { ...rest, [id]: clean } : rest;
+	};
+	const next: PianolaInstructions =
+		subject === 'everywhere'
+			? { ...current, everywhere: clean }
+			: 'agentId' in subject
+				? { ...current, agents: put(current.agents, subject.agentId) }
+				: { ...current, groups: put(current.groups, subject.groupId) };
+	atomicWriteJsonSync(path.join(dir, FILENAME), next);
+	return next;
+}
