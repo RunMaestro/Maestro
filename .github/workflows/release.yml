@@ -509,6 +509,9 @@ jobs:
         run: |
           .github/scripts/rebuild-and-verify-native.sh x64
           npx electron-builder --mac --x64 --publish never --config.extraMetadata.version="$BUILD_VERSION"
+          # Keep this arch's updater manifest; the arm64 build overwrites
+          # release/latest-mac.yml, so both are merged after it finishes (#2437).
+          cp release/latest-mac.yml "$RUNNER_TEMP/latest-mac-x64.yml"
 
       - name: Package for macOS arm64
         if: matrix.platform == 'mac'
@@ -527,6 +530,12 @@ jobs:
         run: |
           .github/scripts/rebuild-and-verify-native.sh arm64
           npx electron-builder --mac --arm64 --publish never --config.extraMetadata.version="$BUILD_VERSION"
+          # Publish one manifest listing both x64 and arm64 files so Intel Macs
+          # can update from the same latest-mac.yml (#2437).
+          node scripts/merge-mac-updater-manifest.mjs \
+            "$RUNNER_TEMP/latest-mac-x64.yml" \
+            release/latest-mac.yml \
+            release/latest-mac.yml
 
       # Prove a release build is Developer ID signed and carries a stapled
       # notarization ticket. Without this a release whose signing secrets went
