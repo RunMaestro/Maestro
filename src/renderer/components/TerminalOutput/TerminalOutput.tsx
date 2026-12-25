@@ -427,7 +427,7 @@ export function __getTranscriptDerivationCacheStatsForTests(): {
 /**
  * Equality comparator for TerminalOutput's narrow subscription to the live
  * active AITab in `useSessionStore`. Re-renders TerminalOutput when logs,
- * pins, busy state, thinkingStartTime, or agentSessionId change, while
+ * pins, busy state, thinkingStartTime, agentError, or agentSessionId change, while
  * ignoring scrollTop/isAtBottom commits and unrelated tab metadata churn.
  */
 function terminalOutputTabEquality(a: AITab | undefined, b: AITab | undefined): boolean {
@@ -439,6 +439,7 @@ function terminalOutputTabEquality(a: AITab | undefined, b: AITab | undefined): 
 		a.pinnedMessages === b.pinnedMessages &&
 		a.state === b.state &&
 		a.thinkingStartTime === b.thinkingStartTime &&
+		a.agentError === b.agentError &&
 		a.agentSessionId === b.agentSessionId
 	);
 }
