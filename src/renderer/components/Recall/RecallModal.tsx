@@ -884,14 +884,18 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 												theme={theme}
 												className="truncate text-xs"
 											/>
-											<MiniBadge
-												theme={theme}
-												label={RECALL_TAB_STATE_LABELS[tab.tabState]}
-												title={RECALL_TAB_STATE_TITLES[tab.tabState]}
-											/>
-											<span className="truncate" style={{ color: theme.colors.textDim }}>
-												{tab.agentName}
-											</span>
+											{(!studio || tab.tabState !== 'open') && (
+												<MiniBadge
+													theme={theme}
+													label={RECALL_TAB_STATE_LABELS[tab.tabState]}
+													title={RECALL_TAB_STATE_TITLES[tab.tabState]}
+												/>
+											)}
+											{(!studio || tab.agentName !== tab.tabName) && (
+												<span className="truncate" style={{ color: theme.colors.textDim }}>
+													{tab.agentName}
+												</span>
+											)}
 											<span className="ml-auto shrink-0" style={{ color: theme.colors.textDim }}>
 												{tab.timestamp > 0 ? formatRelativeTime(tab.timestamp) : ''}
 											</span>

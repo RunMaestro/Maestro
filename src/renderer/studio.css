@@ -5910,7 +5910,7 @@ html[data-studio][data-phone='true'] [data-studio-empty] {
 	padding: 16px 20px;
 }
 
-html[data-studio][data-phone='true'] [data-studio-empty-folder-picker] {
+html[data-studio][data-phone='true'] [data-studio-empty-subtitle] > button {
 	min-height: 44px;
 }
 
@@ -7199,4 +7199,19 @@ html[data-studio][data-phone='true'] {
 		min-height: 46px;
 		padding-left: 15px;
 	}
+}
+
+/* The way to a folder that is not listed stays in reach however long the list. */
+html[data-studio] [data-studio-choose-folder] {
+	position: sticky;
+	bottom: 0;
+	background-color: var(--studio-card) !important;
+
+	&:hover {
+		background-color: color-mix(in srgb, var(--text-main) 7%, var(--studio-card)) !important;
+	}
+}
+
+html[data-studio][data-phone='true'] [data-studio-choose-folder] {
+	min-height: 48px;
 }
