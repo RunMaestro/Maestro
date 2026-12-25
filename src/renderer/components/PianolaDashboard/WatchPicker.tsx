@@ -11,7 +11,6 @@ import { currentWebLoginUser } from '../../services/webLoginSession';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import type { Session, Theme } from '../../types';
-import { isSessionRemote } from '../../utils/sessionHelpers';
 import { FilterInput } from '../ui/FilterInput';
 import { Modal } from '../ui/Modal';
 import { isWebDesktop } from '../../utils/runtimeContext';
@@ -25,6 +24,7 @@ import {
 	setGroupJoins,
 	setMembers,
 	toggleAgent,
+	watchRefusal,
 } from './watch';
 
 /** Below this the whole list is visible at once and a filter is noise. */
@@ -41,20 +41,18 @@ function AgentCheck({
 	disabled: boolean;
 	onToggle: () => void;
 }) {
-	const remote = isSessionRemote(agent);
+	const refusal = watchRefusal(agent);
 	return (
 		<label className="pnl-check">
 			<input
 				type="checkbox"
-				checked={!remote && isAgentSelected(selection, agent)}
-				disabled={disabled || remote}
+				checked={!refusal && isAgentSelected(selection, agent)}
+				disabled={disabled || !!refusal}
 				onChange={onToggle}
 			/>
 			<span className="min-w-0">
 				<span className="block pnl-truncate">{agent.name}</span>
-				{remote && (
-					<span className="block pnl-meta">Runs on another host, so it cannot be watched.</span>
-				)}
+				{refusal && <span className="block pnl-meta">{refusal}</span>}
 			</span>
 		</label>
 	);
@@ -144,9 +142,8 @@ export function WatchPicker({
 		.map((group) => ({ group, members: shown.filter((agent) => agent.groupId === group.id) }))
 		.filter((entry) => entry.members.length > 0);
 	const loose = shown.filter((agent) => !groups.some((group) => group.id === agent.groupId));
-	const picked = agents.filter(
-		(agent) => !isSessionRemote(agent) && isAgentSelected(selection, agent)
-	).length;
+	const watchable = agents.filter((agent) => !watchRefusal(agent));
+	const picked = watchable.filter((agent) => isAgentSelected(selection, agent)).length;
 	const empty = picked === 0 && !selection.groupIds.length && !selection.futureLocalAgents;
 
 	const save = async (): Promise<void> => {
@@ -219,9 +216,7 @@ export function WatchPicker({
 				)}
 				<div role="group" aria-label="Agents to watch">
 					{grouped.map(({ group, members }) => {
-						const everyone = agents.filter(
-							(agent) => agent.groupId === group.id && !isSessionRemote(agent)
-						);
+						const everyone = watchable.filter((agent) => agent.groupId === group.id);
 						const ticked = everyone.filter((agent) => isAgentSelected(selection, agent)).length;
 						const whole = everyone.length > 0 && ticked === everyone.length;
 						return (
@@ -312,10 +307,12 @@ export function WatchPicker({
 							onChange={(event) => setManager(event.target.value)}
 						>
 							{sessions
-								.filter((session) => !session.parentSessionId && !isSessionRemote(session))
+								.filter((session) => !session.parentSessionId)
 								.map((session) => (
-									<option key={session.id} value={session.id}>
-										{session.name}
+									<option key={session.id} value={session.id} disabled={!!watchRefusal(session)}>
+										{watchRefusal(session)
+											? `${session.name} (runs on another host, so it cannot judge)`
+											: session.name}
 									</option>
 								))}
 						</select>

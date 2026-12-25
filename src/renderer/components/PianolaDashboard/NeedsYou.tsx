@@ -19,6 +19,7 @@ import { useAutosizeTextarea } from '../../hooks/ui/useAutosizeTextarea';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { enqueuePromptForTab } from '../../services/queuedPrompt';
+import { isImeComposing } from '../../utils/ime';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
 import { ConfirmRow, Kind, Notice, PnlButton, Section } from './controls';
 import type { EarlierReply, NeedsData, OpenQuestion, Stoppage, WaitingChat } from './needs';
@@ -263,7 +264,7 @@ function QuestionCard({
 									event.key === 'Enter' &&
 									!highRisk &&
 									!event.shiftKey &&
-									!event.nativeEvent.isComposing
+									!isImeComposing(event)
 								) {
 									event.preventDefault();
 									send(answer);

@@ -6,9 +6,10 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+	pickableAgents,
+	watchRefusal,
 	deriveWatchOverview,
 	isAgentSelected,
-	pickableAgents,
 	setGroupJoins,
 	setMembers,
 	toggleAgent,
@@ -150,4 +151,15 @@ describe('deriveWatchOverview', () => {
 		expect(result).toMatchObject({ agentCount: 2, watchedCount: 0, lists: [{ health: 'paused' }] });
 		expect(result.lists[0].agents[1]).toMatchObject({ state: 'working', watched: false });
 	});
+});
+
+it('lists an agent on another host with the reason it cannot be watched', () => {
+	const far = session({
+		id: 'far',
+		sessionSshRemoteConfig: { enabled: true, remoteId: 'studio-mac' },
+	});
+	const near = session({ id: 'near' });
+	expect(pickableAgents([far, near]).map(({ id }) => id)).toEqual(['far', 'near']);
+	expect(watchRefusal(far)).toContain('another host');
+	expect(watchRefusal(near)).toBeNull();
 });

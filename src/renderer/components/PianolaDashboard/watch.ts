@@ -88,6 +88,13 @@ export function pickableAgents(sessions: readonly Session[]): Session[] {
 	return sessions.filter((session) => !session.isPianola && !session.parentSessionId);
 }
 
+/**
+ * Why this agent cannot be watched, or null. Pianola reads a chat and proves its
+ * answers from the host that runs it, so an agent on another host is out of reach.
+ */
+export const watchRefusal = (agent: Session): string | null =>
+	isSessionRemote(agent) ? 'Runs on another host, so it cannot be watched.' : null;
+
 /** Whether a selection covers an agent, by any of its three routes. */
 export function isAgentSelected(selection: PianolaAgentGroupSelection, agent: Session): boolean {
 	return !selection.excludedAgentIds.includes(agent.id) && reachesAgent(selection, agent);
