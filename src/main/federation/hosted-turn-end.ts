@@ -73,9 +73,11 @@ export function lastSenderIn(entries: readonly LogEntryRecord[] | undefined): st
 
 interface TabTurn {
 	/** The open turn, from its `started` to its `outcome`. */
-	open?: { startedAt: number; sender?: string; answered: boolean };
+	open?: { startedAt: number; sender?: string; sawUser: boolean; answered: boolean };
 	/** The sender of a message whose turn has not started yet. */
 	nextSender?: string;
+	/** True when a `user` event arrived for the next turn (even if `sentFrom` was absent). */
+	nextSawUser?: boolean;
 	/** The sender of the last turn: a retry the host starts itself carries no new message. */
 	lastSender?: string;
 }
@@ -104,14 +106,25 @@ export function createHostedTurnEndFeed(deps: HostedTurnEndDeps): HostedTurnEndF
 					const sender = normalizeOriginHost(event.entry.sentFrom);
 					// A send from here opens the turn before the host echoes its message. A later message
 					// inside the turn is a steer, and does not change whose turn it is.
-					if (!tab.open) tab.nextSender = sender;
-					else tab.open.sender ??= sender;
+					if (!tab.open) {
+						tab.nextSender = sender;
+						tab.nextSawUser = true;
+					} else if (!tab.open.sawUser) {
+						tab.open.sender = sender;
+						tab.open.sawUser = true;
+					}
 					return;
 				}
 				case 'started':
 					drainTurnUsage(processId);
-					tab.open = { startedAt: event.at, sender: tab.nextSender, answered: false };
+					tab.open = {
+						startedAt: event.at,
+						sender: tab.nextSender,
+						sawUser: tab.nextSawUser === true,
+						answered: false,
+					};
 					tab.nextSender = undefined;
+					tab.nextSawUser = undefined;
 					return;
 				case 'text':
 					if (tab.open) tab.open.answered = true;
@@ -137,8 +150,10 @@ export function createHostedTurnEndFeed(deps: HostedTurnEndDeps): HostedTurnEndF
 			tab.open = undefined;
 			// Taken before any wait: the tab's next turn may start while the host is asked.
 			const usage = drainTurnUsage(processId);
-			let sender = turn.sender ?? tab.lastSender;
-			if (!sender) {
+			// Reuse `tab.lastSender` only when no `user` event arrived (a host-initiated retry or
+			// a turn already running on reconnect), never when a new `user` event arrived unnamed.
+			let sender = turn.sawUser ? turn.sender : (turn.sender ?? tab.lastSender);
+			if (!sender && !turn.sawUser) {
 				const address = remoteId ? { remoteId } : push.peerId;
 				// A host that cannot be read names nobody, as an older host does.
 				sender = normalizeOriginHost(

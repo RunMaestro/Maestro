@@ -1,4 +1,5 @@
 import { EventEmitter } from 'events';
+import os from 'os';
 import type {
 	CanUseTool,
 	Query,
@@ -12,6 +13,7 @@ import { harnessInteractionBroker } from '../../harness-control/integration';
 import type { HarnessControlCapabilities } from '../../../shared/harness-control/types';
 import type { SteeringResultFrame } from '../../../shared/chatSteering';
 import { parseQuestionRequest } from '../../permission-relay/question-request';
+import { readClaudeTurnBaseline } from '../../../shared/claudeCostTracker';
 import { encodeQuestionAnswer } from '../../../shared/questionAnswer';
 import { isClaudeReadOnlyTool } from '../../../shared/maestro-lib/providers/claude-permissions';
 import { logger } from '../../utils/logger';
@@ -184,6 +186,28 @@ class ClaudeTurn extends NativeTurnBase {
 			}
 			return { behavior: 'deny', message: 'Denied by user.' };
 		};
+		const env = buildChildProcessEnv(
+			config.customEnvVars,
+			!!config.agentSessionId,
+			config.shellEnvVars,
+			config.extraPathDirs,
+			config.querySource
+		);
+		// Claude reports its cost and per-model usage as running session totals.
+		// Prime the parser with the resumed transcript's baseline so the first
+		// resumed SDK turn bills only its own delta (mirrors ChildProcessSpawner).
+		if (config.agentSessionId && this.managedProcess.outputParser?.primeResumedSession) {
+			this.managedProcess.outputParser.primeResumedSession(
+				config.agentSessionId,
+				readClaudeTurnBaseline({
+					resumeSessionId: config.agentSessionId,
+					cwd: config.cwd,
+					env,
+					homeDir: os.homedir(),
+					remote: !!config.sshRemoteId,
+				})
+			);
+		}
 		const { query } = await import('@anthropic-ai/claude-agent-sdk');
 		this.query = query({
 			prompt: this.inputMessages(),
@@ -205,13 +229,7 @@ class ClaudeTurn extends NativeTurnBase {
 				systemPrompt: config.appendSystemPrompt
 					? { type: 'preset', preset: 'claude_code', append: config.appendSystemPrompt }
 					: undefined,
-				env: buildChildProcessEnv(
-					config.customEnvVars,
-					!!config.agentSessionId,
-					config.shellEnvVars,
-					config.extraPathDirs,
-					config.querySource
-				),
+				env,
 			},
 		});
 		for await (const message of this.query) {
