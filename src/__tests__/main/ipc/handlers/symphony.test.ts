@@ -821,6 +821,29 @@ describe('Symphony IPC handlers', () => {
 			expect(result.fromCache).toBe(false);
 		});
 
+		it('leaves out the pull requests GitHub lists among the issues', async () => {
+			vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
+			const listed = (number: number, extra = {}) => ({
+				number,
+				title: `Item ${number}`,
+				body: '',
+				url: `https://api.github.com/repos/owner/repo/issues/${number}`,
+				html_url: `https://github.com/owner/repo/issues/${number}`,
+				user: { login: 'user' },
+				created_at: '2024-01-01',
+				updated_at: '2024-01-01',
+				...extra,
+			});
+			mockFetch
+				.mockResolvedValueOnce(
+					mockGitHubJson([listed(1), listed(2, { pull_request: { url: 'x' } })])
+				)
+				.mockResolvedValueOnce(mockGitHubJson([]));
+
+			const result = await ipc.invoke('symphony:getIssues', 'owner/repo', false);
+			expect(result.issues.map((issue: { number: number }) => issue.number)).toEqual([1]);
+		});
+
 		it('should update cache after fresh fetch', async () => {
 			vi.mocked(fs.readFile).mockRejectedValue(fileMissingError());
 
@@ -5040,6 +5063,98 @@ This is a Symphony task document.
 				color: 'e4e669',
 			});
 			expect(result.issues.find((i: any) => i.number === 2).labels).toHaveLength(0);
+		});
+	});
+
+	describe('getSymphonyGitHubHeaders', () => {
+		it('includes Bearer authorization when GH_TOKEN is set and falls back when absent', async () => {
+			const { getSymphonyGitHubHeaders, resetSymphonyGhTokenCache } =
+				await import('../../../../main/ipc/handlers/symphony/shared');
+			const prevGh = process.env.GH_TOKEN;
+			const prevGithub = process.env.GITHUB_TOKEN;
+			try {
+				resetSymphonyGhTokenCache();
+				process.env.GH_TOKEN = 'gho_test_token_123';
+				const authed = await getSymphonyGitHubHeaders();
+				expect(authed.Authorization).toBe('Bearer gho_test_token_123');
+				expect(authed['User-Agent']).toBe('Maestro-Symphony');
+
+				delete process.env.GH_TOKEN;
+				delete process.env.GITHUB_TOKEN;
+				resetSymphonyGhTokenCache();
+				vi.mocked(execFileNoThrow).mockResolvedValueOnce({
+					stdout: '',
+					stderr: 'not logged in',
+					exitCode: 1,
+				});
+				const unauthed = await getSymphonyGitHubHeaders();
+				expect(unauthed.Authorization).toBeUndefined();
+			} finally {
+				if (prevGh === undefined) delete process.env.GH_TOKEN;
+				else process.env.GH_TOKEN = prevGh;
+				if (prevGithub === undefined) delete process.env.GITHUB_TOKEN;
+				else process.env.GITHUB_TOKEN = prevGithub;
+				resetSymphonyGhTokenCache();
+			}
+		});
+
+		it('asks gh for the github.com token, whatever host GH_HOST names', async () => {
+			const { getSymphonyGitHubHeaders, resetSymphonyGhTokenCache } =
+				await import('../../../../main/ipc/handlers/symphony/shared');
+			vi.stubEnv('GH_TOKEN', '');
+			vi.stubEnv('GITHUB_TOKEN', '');
+			try {
+				resetSymphonyGhTokenCache();
+				vi.mocked(execFileNoThrow).mockClear();
+				vi.mocked(execFileNoThrow).mockResolvedValueOnce({
+					stdout: 'gho_public\n',
+					stderr: '',
+					exitCode: 0,
+				});
+				expect((await getSymphonyGitHubHeaders()).Authorization).toBe('Bearer gho_public');
+				expect(vi.mocked(execFileNoThrow).mock.calls[0][1]).toEqual([
+					'auth',
+					'token',
+					'--hostname',
+					'github.com',
+				]);
+			} finally {
+				vi.unstubAllEnvs();
+				resetSymphonyGhTokenCache();
+			}
+		});
+	});
+
+	describe('fetchSymphonyGitHubApi', () => {
+		it('repeats a public read without a token GitHub rejects, then leaves that token out', async () => {
+			const { fetchSymphonyGitHubApi, resetSymphonyGhTokenCache } =
+				await import('../../../../main/ipc/handlers/symphony/shared');
+			vi.stubEnv('GH_TOKEN', 'gho_expired');
+			vi.stubEnv('GITHUB_TOKEN', '');
+			try {
+				resetSymphonyGhTokenCache();
+				vi.mocked(execFileNoThrow).mockResolvedValueOnce({
+					stdout: '',
+					stderr: 'not logged in',
+					exitCode: 1,
+				});
+				const sent: Array<string | undefined> = [];
+				mockFetch.mockReset();
+				mockFetch.mockImplementation(async (_url: string, init: RequestInit) => {
+					const auth = (init.headers as Record<string, string>).Authorization;
+					sent.push(auth);
+					return { ok: !auth, status: auth ? 401 : 200 };
+				});
+
+				const url = 'https://api.github.com/repos/owner/repo';
+				expect((await fetchSymphonyGitHubApi(url)).status).toBe(200);
+				expect((await fetchSymphonyGitHubApi(url)).status).toBe(200);
+				expect(sent).toEqual(['Bearer gho_expired', undefined, undefined]);
+			} finally {
+				mockFetch.mockReset();
+				vi.unstubAllEnvs();
+				resetSymphonyGhTokenCache();
+			}
 		});
 	});
 });

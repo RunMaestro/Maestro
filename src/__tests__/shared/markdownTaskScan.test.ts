@@ -59,3 +59,10 @@ describe('firstMarkdownHeading', () => {
 		expect(firstMarkdownHeading('- [ ] just a task\n#hashtag')).toBeUndefined();
 	});
 });
+
+describe('forEachMarkdownLine', () => {
+	it('closes a fence only on a line with nothing but the marker and trailing whitespace', () => {
+		const doc = ['~~~text', '~~~literal', '- [ ] Example', '~~~ \t', '- [ ] Ship'].join('\n');
+		expect(listUncheckedTaskTexts(doc)).toEqual(['Ship']);
+	});
+});

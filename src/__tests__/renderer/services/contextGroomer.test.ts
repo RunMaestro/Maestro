@@ -479,4 +479,17 @@ describe('buildContextTransferPrompt', () => {
 		expect(prompt).toContain('Claude Code');
 		expect(prompt).toContain('"/clear"');
 	});
+
+	it('does not scrub generic LLM names for multi-model providers and defines target notes for newer providers', () => {
+		for (const provider of ['opencode', 'kilo', 'factory-droid'] as ToolType[]) {
+			const artifacts = AGENT_ARTIFACTS[provider] ?? [];
+			expect(artifacts).not.toContain('Claude');
+			expect(artifacts).not.toContain('GPT');
+			expect(artifacts).not.toContain('Gemini');
+		}
+		for (const provider of ['copilot-cli', 'qwen3-coder', 'hermes', 'pi', 'omp'] as ToolType[]) {
+			expect(AGENT_ARTIFACTS[provider]?.length).toBeGreaterThan(0);
+			expect(AGENT_TARGET_NOTES[provider]?.trim().length).toBeGreaterThan(0);
+		}
+	});
 });
