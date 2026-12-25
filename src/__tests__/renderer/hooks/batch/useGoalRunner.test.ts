@@ -1185,7 +1185,18 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 		);
 	});
 
-	it('waits for the scheduled auto-resume of an ordinary error, then retries the same iteration', async () => {
+	it.each([
+		['before its auto-resume fires', 0],
+		['after its auto-resume has fired', 300],
+	])('retries the same iteration when the failed turn settles %s', async (_when, settleAfterMs) => {
+		const usage = (inputTokens: number) => ({
+			inputTokens,
+			outputTokens: 0,
+			cacheReadInputTokens: 0,
+			cacheCreationInputTokens: 0,
+			totalCostUsd: 0,
+			contextWindow: 0,
+		});
 		let pause: ((err: AgentError) => void) | undefined;
 		let spawnCalls = 0;
 		mockOnSpawnAgent.mockImplementation(async () => {
@@ -1198,12 +1209,14 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 					agentId: 'claude-code',
 					timestamp: Date.now(),
 				});
-				return { success: false, error: 'boom' };
+				await new Promise((resolve) => setTimeout(resolve, settleAfterMs));
+				return { success: false, error: 'boom', usageStats: usage(5) };
 			}
 			return {
 				success: true,
 				agentSessionId: 'goal-agent',
 				response: progressResponse(100, 'done'),
+				usageStats: usage(7),
 			};
 		});
 
@@ -1232,6 +1245,8 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 		expect(mockOnComplete).toHaveBeenCalledWith(
 			expect.objectContaining({ completedTasks: 100, wasStopped: false, failed: false })
 		);
+		// The attempt that failed was paid for too.
+		expect(mockOnComplete.mock.calls[0][0]).toMatchObject({ inputTokens: 12 });
 	});
 
 	it('does not report failed for a run whose error pause was resumed', async () => {

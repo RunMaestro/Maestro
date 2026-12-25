@@ -366,9 +366,10 @@ async function fetchIssueCounts(repoSlugs: string[]): Promise<Record<string, num
 
 	logger.info(`Fetching issue counts for ${repoSlugs.length} repos via Search API`, LOG_CONTEXT);
 
-	// Build query: label:runmaestro.ai state:open repo:A repo:B repo:C ...
+	// Build query: is:issue label:runmaestro.ai state:open repo:A repo:B repo:C ...
+	// GitHub refuses a search with a GitHub App user token (422) unless it says is:issue.
 	const repoQualifiers = repoSlugs.map((s) => `repo:${s}`).join('+');
-	const query = `label:${encodeURIComponent(SYMPHONY_ISSUE_LABEL)}+state:open+${repoQualifiers}`;
+	const query = `is:issue+label:${encodeURIComponent(SYMPHONY_ISSUE_LABEL)}+state:open+${repoQualifiers}`;
 	// Initialize all slugs to 0, then count from paginated results
 	const counts: Record<string, number> = {};
 	for (const slug of repoSlugs) {

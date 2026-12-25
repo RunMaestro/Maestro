@@ -656,6 +656,7 @@ export function useGoalRunner({
 				}
 
 				const iterationStart = Date.now();
+				const resumesBefore = useAutoRunResumeStore.getState().entries[sessionId]?.attempts ?? 0;
 				// The programme's pass time comes off the run's own clock, as its running
 				// time does, so machine sleep in the pass never outgrows the run.
 				const passClockStartMs = timeTracking.getElapsedTime(sessionId);
@@ -686,6 +687,12 @@ export function useGoalRunner({
 					});
 					break;
 				}
+
+				const countUsage = () => {
+					totalInputTokens += result.usageStats?.inputTokens || 0;
+					totalOutputTokens += result.usageStats?.outputTokens || 0;
+					totalCost += result.usageStats?.totalCostUsd || 0;
+				};
 
 				// Error pause: if this iteration's spawn hit a token/API/credit or rate
 				// limit, or an ordinary error that auto-resume has scheduled a retry for,
@@ -723,6 +730,18 @@ export function useGoalRunner({
 						await new Promise((resolve) => setTimeout(resolve, 10));
 						pausedError = readPausingError();
 					}
+					// The turn can settle after its auto-resume already fired (it waits for a
+					// manual queue to drain). The pause and its promise are gone by then; the
+					// attempt the resume counted is what is left of it.
+					const resumeEntry = useAutoRunResumeStore.getState().entries[sessionId];
+					const batchNow = useBatchStore.getState().batchRunStates[sessionId];
+					const alreadyResumed =
+						!pausedError &&
+						!!resumeEntry &&
+						resumeEntry.attempts > resumesBefore &&
+						!resumeEntry.exhausted &&
+						!batchNow?.errorPaused &&
+						!batchNow?.isStopping;
 					if (pausedError) {
 						// Ensure an unblock promise exists. The agent-error listener usually
 						// creates it via pauseBatchOnError (the goal batch is "running"), but
@@ -756,7 +775,11 @@ export function useGoalRunner({
 							});
 							break;
 						}
-
+					}
+					if (pausedError || alreadyResumed) {
+						// A limit-paused attempt is left out of the totals, an ordinary failed one
+						// is not: it did its work before it failed.
+						if (!pausedError || !isLimitError(pausedError)) countUsage();
 						// Resume: retry the SAME iteration. Revert the counter so the limited
 						// attempt is not counted, then loop back to re-spawn the same prompt.
 						iteration--;
@@ -775,11 +798,7 @@ export function useGoalRunner({
 							logger.error('[GoalRunner] Failed to register session origin:', undefined, err)
 						);
 				}
-				if (result.usageStats) {
-					totalInputTokens += result.usageStats.inputTokens || 0;
-					totalOutputTokens += result.usageStats.outputTokens || 0;
-					totalCost += result.usageStats.totalCostUsd || 0;
-				}
+				countUsage();
 
 				// A failed or cancelled Grok turn finished nothing: whatever it streamed
 				// before the failure is a preamble, not a report. Its markers must not

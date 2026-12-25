@@ -315,6 +315,35 @@ describe('rename and staleness (review feedback)', () => {
 		});
 	});
 
+	it('finds both sections of a path that was removed from the index and is still on disk', () => {
+		const sections = parseGitDiff(
+			[
+				'diff --git a/replaced.ts b/replaced.ts',
+				'deleted file mode 100644',
+				'--- a/replaced.ts',
+				'+++ /dev/null',
+				'@@ -1,2 +0,0 @@',
+				'-const old = 1;',
+				'-const gone = 2;',
+				'diff --git a/replaced.ts b/replaced.ts',
+				'new file mode 100644',
+				'--- /dev/null',
+				'+++ b/replaced.ts',
+				'@@ -0,0 +1,1 @@',
+				'+const fresh = 1;',
+				'',
+			].join('\n'),
+			true
+		);
+		const pins = (['old', 'new'] as const).map((side) => {
+			const result = anchorForLines(sections, 'replaced.ts', side, 1, 1);
+			if (!result.ok) throw new Error(`${side}: ${result.error}`);
+			return { ...result.anchor, id: side, body: 'Check this.' };
+		});
+		expect(pins.map((p) => p.lineContents)).toEqual([['const old = 1;'], ['const fresh = 1;']]);
+		expect(findOutdatedComments(pins, sections).size).toBe(0);
+	});
+
 	it('anchorForLines explains what it cannot resolve', () => {
 		const err = (r: ReturnType<typeof anchorForLines>) => (r.ok ? '' : r.error);
 		expect(err(anchorForLines(files, 'nope.ts', 'new', 1, 1))).toBe('nope.ts is not in the diff');
