@@ -3635,43 +3635,9 @@ html[data-studio] [data-panel-footer] .grid:has([data-new-agent-button]) {
 	}
 }
 
-/* Container-responsive Pianola Command Center grids (adapt to pane width, not viewport). */
 [data-pianola-dashboard] {
 	container-type: inline-size;
 	container-name: pianola;
-}
-
-[data-testid='pianola-program-strip'] {
-	display: grid !important;
-	grid-template-columns: minmax(0, 1fr);
-	gap: 0.625rem;
-}
-
-@container pianola (min-width: 540px) {
-	[data-testid='pianola-program-strip'] {
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-	}
-}
-
-@container pianola (min-width: 640px) {
-	[data-pianola-kpis] {
-		grid-template-columns: repeat(4, minmax(0, 1fr));
-	}
-}
-
-@container pianola (min-width: 860px) {
-	[data-pianola-main-grid] {
-		grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr);
-	}
-	[data-testid='pianola-program-strip'] {
-		grid-template-columns: repeat(3, minmax(0, 1fr));
-	}
-}
-
-@container pianola (min-width: 1120px) {
-	[data-testid='pianola-program-strip'] {
-		grid-template-columns: repeat(4, minmax(0, 1fr));
-	}
 }
 
 /* Studio File Preview heading alignment: calm single-color headings matching Studio prose. */
@@ -3691,14 +3657,6 @@ html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='tr
 	[data-pianola-dashboard]
 	button {
 	min-height: 36px;
-}
-
-html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
-	[data-pianola-needs-scroll],
-html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
-	[data-pianola-working-scroll] {
-	max-height: none !important;
-	overflow-y: visible !important;
 }
 
 /* Tablet / coarse-pointer touch targets (independent of xs so iPads are tappable). */
@@ -8073,4 +8031,88 @@ html[data-studio][data-phone='true'] [data-studio-queue-held] {
 /* A failure's verb stays red and readable on the tinted card it opens into. */
 html[data-studio] [data-studio-tool-verb][style] {
 	color: color-mix(in srgb, var(--error) 80%, var(--text-main)) !important;
+}
+
+/* ---------------------------------------------------------------------------
+   Settings window
+   The window is Classic's own. In Studio its small print reaches 11px, its dim
+   text stays readable in every theme, and a finger can hit what a pointer can.
+   --------------------------------------------------------------------------- */
+
+html[data-studio] [role='dialog'][aria-label='Settings'] {
+	:is(.text-xs, .text-xs-plus, .text-2xs, .text-3xs) {
+		font-size: max(0.786rem, 11px);
+	}
+
+	/* Dim text takes its color inline from the theme. */
+	[data-testid='extensions-view'] > p,
+	[data-testid='extensions-view'] :has(+ [data-testid='extensions-enable-subsystem']),
+	[data-testid='extensions-view'] :has(> [data-testid='extension-details-release-date']),
+	[role='tab'][aria-selected='false'] {
+		color: var(--studio-muted) !important;
+	}
+
+	:is([data-testid='extension-details-badge'], [data-testid='extension-details-state']) {
+		color: var(--text-main) !important;
+	}
+
+	/* A switch that is off must still look like a switch. */
+	[role='switch'].rounded-full[aria-checked='false'] {
+		box-shadow: 0 0 0 1px var(--studio-muted);
+	}
+}
+
+html[data-studio][data-phone='true'] [role='dialog'][aria-label='Settings'] {
+	:is(button, input:not([type='checkbox'], [type='radio'])) {
+		min-height: 44px;
+		min-width: 44px;
+	}
+
+	/* A switch keeps its size; the area around it takes the tap. */
+	[role='switch'].rounded-full {
+		position: relative;
+		min-height: 0;
+		min-width: 0;
+	}
+
+	[role='switch'].rounded-full::after {
+		content: '';
+		position: absolute;
+		inset: -14px -6px;
+	}
+}
+
+/* What waits in the queue, while the queue is scrolled out of view. It sits beside the
+   way back to the latest message, clear of the text that starts each line. */
+html[data-studio] [data-studio-queue-jump] {
+	position: absolute;
+	right: calc(max(1.25rem, calc((100% - var(--studio-column)) / 2 + 0.5rem)) + 42px);
+	bottom: 1.15rem;
+	z-index: 20;
+	min-height: 32px;
+	padding-inline: 12px;
+	border: 1px solid var(--studio-line-strong);
+	border-radius: var(--studio-radius);
+	font: 600 var(--studio-label)/1.4 var(--studio-ui);
+	box-shadow: var(--studio-shadow);
+
+	&:hover {
+		border-color: var(--studio-muted);
+	}
+
+	&:focus-visible {
+		outline: 2px solid var(--accent-color);
+		outline-offset: 2px;
+	}
+}
+
+html[data-studio][data-phone='true'] [data-studio-queue-jump] {
+	right: calc(var(--studio-gutter) + 52px);
+	min-height: 44px;
+}
+
+/* A hint a person has to read is text: the shared faded one falls to about 1.8:1. */
+html[data-studio] :is(input, textarea)::placeholder {
+	color: var(--studio-muted) !important;
+	opacity: 1 !important;
 }
