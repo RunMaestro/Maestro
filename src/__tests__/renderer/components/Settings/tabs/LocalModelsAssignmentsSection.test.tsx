@@ -207,7 +207,8 @@ describe('LocalModelsAssignmentsSection', () => {
 		// The endpoint slot is untouched by the other slot's change.
 		expect(useSettingsStore.getState().modelMap.housekeeping.type).toBe('endpoint');
 
-		fireEvent.change(screen.getByLabelText('Agent model model override'), {
+		// Codex lists no models here, so its model id is typed.
+		fireEvent.change(screen.getByLabelText('Agent model on Codex'), {
 			target: { value: 'gpt-4o-mini' },
 		});
 		expect(useSettingsStore.getState().modelMap.agent).toEqual({
@@ -215,9 +216,39 @@ describe('LocalModelsAssignmentsSection', () => {
 			agentId: 'codex',
 			modelId: 'gpt-4o-mini',
 		});
-		// The override does not move the select off the provider's option.
+		// The model does not move the select off the provider's option.
 		expect(screen.getByLabelText('Agent model')).toHaveValue('provider:codex');
-		expect(screen.queryByLabelText('Housekeeping model model override')).toBeNull();
+		expect(screen.queryByLabelText(/^Housekeeping model on/)).toBeNull();
+	});
+
+	it("lists the picked provider's models, and asks no other provider for its list", async () => {
+		vi.mocked(window.maestro.agents.detect).mockResolvedValue([
+			{ id: 'codex', name: 'Codex', available: true },
+			{ id: 'opencode', name: 'OpenCode', available: true },
+		] as never);
+		vi.mocked(window.maestro.agents.getModels).mockResolvedValueOnce(['gpt-a', 'gpt-b'] as never);
+		render(<Section />);
+		await waitFor(() => expect(optionLabels('Refusal model')).toContain('Codex'));
+		expect(window.maestro.agents.getModels).not.toHaveBeenCalled();
+
+		fireEvent.change(screen.getByLabelText('Refusal model'), {
+			target: { value: 'provider:codex' },
+		});
+		await screen.findByText('2 models available');
+		expect(window.maestro.agents.getModels).toHaveBeenCalledTimes(1);
+		fireEvent.focus(screen.getByLabelText('Refusal model on Codex'));
+		fireEvent.click(screen.getByRole('button', { name: 'gpt-b' }));
+		expect(useSettingsStore.getState().modelMap.refusal).toEqual({
+			type: 'provider',
+			agentId: 'codex',
+			modelId: 'gpt-b',
+		});
+
+		fireEvent.click(screen.getByLabelText('Clear refusal model on codex override'));
+		expect(useSettingsStore.getState().modelMap.refusal).toEqual({
+			type: 'provider',
+			agentId: 'codex',
+		});
 	});
 
 	it('names the tasks that follow each slot, Summaries and Git drafts on the Agent model by default', () => {

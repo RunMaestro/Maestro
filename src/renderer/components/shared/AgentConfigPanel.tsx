@@ -143,7 +143,7 @@ const NO_SOURCE_GROUPS: ModelSourceChoices['groups'] = [];
 
 // Separate component for text input with optional discovered options
 // This avoids the browser's native datalist styling issues
-interface ModelTextInputProps {
+export interface ModelTextInputProps {
 	theme: Theme;
 	option: { key: string; label: string; default?: string };
 	disabled?: boolean;
@@ -167,7 +167,7 @@ interface ModelTextInputProps {
 	daybreak?: CodexDaybreakControl | null;
 }
 
-function ModelTextInput({
+export function ModelTextInput({
 	theme,
 	option,
 	disabled = false,

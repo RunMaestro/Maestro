@@ -290,7 +290,7 @@ A task set to **Agent model** or **Housekeeping model** follows that slot, so ch
 Each slot's picker offers:
 
 - **Session provider (same as the tab)**: each task uses the provider of the agent it works for. This is the default for the Agent and Housekeeping models. The Refusal model shows **Not set** here instead.
-- A provider under **Providers**: every task on the slot runs on that provider. A **Model override** field takes a model name for it (leave it empty for the provider's default model).
+- A provider under **Providers**: every task on the slot runs on that provider. A model field then appears under the picker and lists that provider's models. Pick one, type a name, or leave it empty for the provider's default model.
 - An installed text model. The models the [Library](#models) recommends for the slot come first, under **Agent-ready models** (Agent and Refusal models) or **Housekeeping models**, then **Other local models**.
 - A model on an enabled endpoint.
 

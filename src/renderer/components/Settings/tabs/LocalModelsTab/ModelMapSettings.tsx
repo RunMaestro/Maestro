@@ -15,9 +15,12 @@ import {
 	type ModelMapRole,
 	type ModelMapSlot,
 } from '../../../../../shared/local-models/model-map';
+import { getAgentDisplayName } from '../../../../../shared/agentMetadata';
+import { useAgentModelEffortOptions } from '../../../../hooks/agent/useAgentModelEffortOptions';
 import type { LocalModelEndpointsState, LocalModelsState } from '../../../../hooks/localModels';
 import { useSettingsStore } from '../../../../stores/settingsStore';
 import type { Theme } from '../../../../types';
+import { ModelTextInput } from '../../../shared/AgentConfigPanel';
 import { SettingsSectionHeading } from '../../SettingsSectionHeading';
 import { SectionCard } from '../DisplayTab/components/SectionCard';
 import { AssignmentOptionElements } from './AssignmentOptionElements';
@@ -131,6 +134,48 @@ export function ModelMapSettings({ theme, models, endpoints }: ModelMapSettingsP
 	);
 }
 
+interface ProviderModelFieldProps {
+	theme: Theme;
+	slotLabel: string;
+	agentId: string;
+	modelId: string | undefined;
+	/** Undefined hands the choice back to the provider's default model. */
+	onChange: (modelId: string | undefined) => void;
+}
+
+/**
+ * Which of a provider's models a slot runs on. Only the picked provider is asked
+ * for its list: discovery can start that provider's CLI. A typed model id is
+ * accepted too, for a provider that lists none.
+ */
+function ProviderModelField({
+	theme,
+	slotLabel,
+	agentId,
+	modelId,
+	onChange,
+}: ProviderModelFieldProps) {
+	const { models, defaultModel, loaded, refreshModels, refreshingModels } =
+		useAgentModelEffortOptions(agentId);
+	return (
+		<ModelTextInput
+			theme={theme}
+			option={{
+				key: 'model',
+				label: `${slotLabel} on ${getAgentDisplayName(agentId)}`,
+				default: defaultModel ? `Default model (${defaultModel})` : 'Default model',
+			}}
+			value={modelId ?? ''}
+			onChange={(value) => onChange(value.trim() || undefined)}
+			// Every change is saved as it is made.
+			onBlur={() => {}}
+			availableOptions={models}
+			loadingOptions={!loaded || refreshingModels}
+			onRefreshModels={() => void refreshModels()}
+		/>
+	);
+}
+
 interface ModelMapSlotFieldProps {
 	theme: Theme;
 	role: ModelMapRole;
@@ -221,7 +266,7 @@ function ModelMapSlotField({
 						<option value={formatModelMapSlotSpec(SESSION_PROVIDER_SLOT)}>
 							{isTaskSlot ? 'Session provider (same as the tab)' : 'Not set'}
 						</option>
-						<optgroup label="Providers">
+						<optgroup label="Providers (pick one, then its model)">
 							{providers.agents.map((agent) => (
 								<option key={agent.id} value={`provider:${agent.id}`}>
 									{agent.name}
@@ -236,21 +281,15 @@ function ModelMapSlotField({
 						<AssignmentOptionElements groups={groups} />
 					</select>
 					{slot.type === 'provider' && agentId && (
-						<input
-							aria-label={`${label} model override`}
-							type="text"
-							value={slot.modelId ?? ''}
-							onChange={(e) =>
-								onChange({
-									type: 'provider',
-									agentId,
-									...(e.target.value.trim() ? { modelId: e.target.value } : {}),
-								})
+						<ProviderModelField
+							key={agentId}
+							theme={theme}
+							slotLabel={label}
+							agentId={agentId}
+							modelId={slot.modelId}
+							onChange={(modelId) =>
+								onChange({ type: 'provider', agentId, ...(modelId ? { modelId } : {}) })
 							}
-							placeholder="Model override (optional)"
-							title="A model of this agent to use instead of its default, such as haiku or gpt-4o-mini."
-							className="w-full px-2 py-1.5 rounded border bg-transparent outline-none text-xs"
-							style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 						/>
 					)}
 				</div>
