@@ -34,6 +34,7 @@ export const rendererJsdomTs: string[] = [
 	'src/__tests__/renderer/components/ImageAnnotator/useAnnotatorState.shapeFill.test.ts',
 	'src/__tests__/renderer/components/InputArea/hooks/useAiTabToolbarBinding.test.ts',
 	'src/__tests__/renderer/components/Markdown/renderedCopy.test.ts',
+	'src/__tests__/renderer/components/PianolaDashboard/usePianolaRules.test.ts',
 	'src/__tests__/renderer/components/PianolaDashboard/usePianolaSupervisor.test.ts',
 	'src/__tests__/renderer/components/Settings/settingsSearchView.test.ts',
 	'src/__tests__/renderer/components/Wizard/services/phaseGenerator.test.ts',

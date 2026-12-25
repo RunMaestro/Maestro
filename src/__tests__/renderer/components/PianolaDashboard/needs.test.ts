@@ -1,0 +1,137 @@
+/**
+ * @file needs.test.ts
+ * @description What counts as "needs you": it must never hide a stuck agent,
+ * and never keep listing a question somebody already answered.
+ */
+
+import { describe, expect, it } from 'vitest';
+import { deriveNeeds } from '../../../../renderer/components/PianolaDashboard/needs';
+import type { LogEntry } from '../../../../renderer/types';
+import type { PianolaDecisionRecord } from '../../../../shared/pianola/storage';
+import { createMockAITab } from '../../../helpers/mockTab';
+import { decision, lifecycle, session } from './fixtures';
+
+const at = (minute: number): number => Date.UTC(2026, 0, 1, 0, minute);
+const ask: LogEntry = {
+	id: 'question',
+	timestamp: at(1),
+	source: 'ai',
+	text: 'Which option should I choose?',
+};
+const reply: LogEntry = { id: 'answer', timestamp: at(3), source: 'user', text: 'Stripe' };
+const origin = createMockAITab({ id: 'origin', state: 'idle', logs: [ask] });
+
+const recorded = (over: Partial<PianolaDecisionRecord> = {}): PianolaDecisionRecord => ({
+	...decision('lead', 'Choose provider', over),
+	tabId: 'origin',
+	timestamp: new Date(at(2)).toISOString(),
+});
+const questions = (record: PianolaDecisionRecord, tab = origin, sessionId = 'lead') =>
+	deriveNeeds([session({ id: sessionId, activeTabId: 'other', aiTabs: [tab] })], [record], {
+		now: at(4),
+	}).questions;
+
+describe('deriveNeeds', () => {
+	it.each(['ai', 'stdout'] as const)('lists a question whose reply is stored as %s', (source) => {
+		const tab = { ...origin, logs: [{ ...ask, source }] };
+		expect(questions(recorded(), tab)).toEqual([
+			expect.objectContaining({ agentId: 'lead', tabId: 'origin', reply: 'message' }),
+		]);
+	});
+
+	it.each([
+		['the user replied', { ...origin, logs: [ask, reply] }],
+		['the chat finished', { ...origin, logs: [{ ...ask, text: 'Checkout is complete.' }] }],
+		[
+			'it asks something newer',
+			{ ...origin, logs: [ask, reply, { ...ask, id: 'next', timestamp: at(4) }] },
+		],
+		['a turn is running', { ...origin, state: 'busy' as const }],
+		['the chat is closed', { ...origin, id: 'another' }],
+	])('drops an untracked question once %s', (_why, tab) => {
+		expect(questions(recorded(), tab)).toEqual([]);
+	});
+
+	it('answers a tracked question through Pianola, and by plain message once that proof is gone', () => {
+		const record = recorded({ lifecycle: lifecycle() });
+		expect(questions(record)[0].reply).toBe('tracked');
+		const sessions = [session({ id: 'lead', aiTabs: [origin] })];
+		const untracked = deriveNeeds(sessions, [record], {
+			now: at(4),
+			untrackedTabIds: new Set(['origin']),
+		});
+		expect(untracked.questions[0].reply).toBe('message');
+		expect(questions(recorded({ lifecycle: lifecycle({ status: 'paused' }) }))[0].reply).toBe(
+			'message'
+		);
+	});
+
+	it('keeps a question whose manager never decided, and one from a process still waiting', () => {
+		const lapsed = recorded({
+			decision: {
+				action: 'escalate',
+				matchedRuleId: null,
+				reason: 'handed off to Pianola for profile-based judgment',
+			},
+			lifecycle: lifecycle({ phase: 'judgment', delivery: 'accepted' }),
+		});
+		expect(questions(lapsed)).toHaveLength(1);
+		const native = recorded({
+			lifecycle: lifecycle({
+				guard: { nativeQuestion: { options: ['Stripe', 'Adyen'] } } as never,
+			}),
+		});
+		expect(questions(native, { ...origin, state: 'busy' })[0]).toMatchObject({
+			options: ['Stripe', 'Adyen'],
+			reply: 'tracked',
+		});
+	});
+
+	it('warns about an unconfirmed answer only once its receipt is overdue, and offers no second send', () => {
+		const sent = (updatedAt: number) =>
+			recorded({
+				lifecycle: lifecycle({
+					status: 'blocked',
+					phase: 'answer',
+					delivery: 'unknown',
+					updatedAt: new Date(updatedAt).toISOString(),
+				}),
+			});
+		expect(questions(sent(at(4) - 1000))).toEqual([]);
+		expect(questions(sent(at(3)))[0].reply).toBe('chat');
+	});
+
+	it('asks for a background chat it has no text for, then judges it by that text', () => {
+		const record = recorded({ lifecycle: lifecycle({ status: 'paused' }) });
+		const sessions = [
+			session({
+				id: 'lead',
+				aiTabs: [{ ...origin, logs: [] }],
+				deferredContent: { tabIds: ['origin'] },
+			}),
+		];
+		const needs = (logs?: LogEntry[]) =>
+			deriveNeeds(sessions, [record], {
+				now: at(4),
+				transcripts: new Map(logs ? [['origin', logs]] : []),
+			});
+		expect(needs()).toMatchObject({
+			questions: [],
+			unread: [{ agentId: 'lead', tabId: 'origin' }],
+		});
+		expect(needs([ask])).toMatchObject({ questions: [{ id: record.id }], unread: [] });
+		expect(needs([ask, reply])).toMatchObject({ questions: [], unread: [] });
+	});
+
+	it('separates questions asked before watching began, for watched agents only', () => {
+		const sessions = [
+			session({ id: 'watched', aiTabs: [origin] }),
+			session({ id: 'other', aiTabs: [{ ...origin, id: 'other-tab' }] }),
+		];
+		const { questions: open, earlier } = deriveNeeds(sessions, [], {
+			watchedAgentIds: new Set(['watched']),
+		});
+		expect(open).toEqual([]);
+		expect(earlier.map((chat) => chat.agentId)).toEqual(['watched']);
+	});
+});

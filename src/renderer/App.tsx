@@ -211,6 +211,7 @@ import {
 	activeSessionChromeEquality,
 } from './stores/sessionEquality';
 import { usePianolaAgent } from './hooks/session/usePianolaAgent';
+import { openPianola } from './services/pianolaNavigation';
 // useAgentStore moved to useQueueProcessing hook
 import { InlineWizardProvider, useInlineWizardContext } from './contexts/InlineWizardContext';
 import { useQuitWhenIdle } from './hooks/useQuitWhenIdle';
@@ -635,7 +636,7 @@ function MaestroConsoleInner() {
 			[encoreFeatures.maestroCue, ['cueModal', 'cueYamlEditor']],
 			// The AgentRun Dashboard is Pianola's ledger view: its cancel / retry /
 			// merge actions are refused by main without this flag.
-			[encoreFeatures.pianola, ['pianolaModal', 'agentRunDashboard']],
+			[encoreFeatures.pianola, ['agentRunDashboard']],
 			[encoreFeatures.directorNotes, ['directorNotes']],
 			[encoreFeatures.computerHistory, ['computerHistory']],
 			[encoreFeatures.concerto, ['concertoStage']],
@@ -3693,7 +3694,7 @@ function MaestroConsoleInner() {
 							encoreFeatures.directorNotes ? modalOpener('directorNotes') : undefined
 						}
 						onOpenMaestroCue={encoreFeatures.maestroCue ? modalOpener('cueModal') : undefined}
-						onOpenPianola={encoreFeatures.pianola ? modalOpener('pianolaModal') : undefined}
+						onOpenPianola={encoreFeatures.pianola ? openPianola : undefined}
 						onConfigureCue={encoreFeatures.maestroCue ? handleConfigureCue : undefined}
 						onCloseTabSwitcher={modalCloser('tabSwitcher')}
 						onTabSelect={handleUtilityTabSelect}

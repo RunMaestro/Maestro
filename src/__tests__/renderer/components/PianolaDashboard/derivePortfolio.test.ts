@@ -1,21 +1,18 @@
 /**
  * @file derivePortfolio.test.ts
  * @description Tests for the pure portfolio derivation: founder-ask ordering,
- * grouping Working / Results rows by program, and Results reading only the
+ * grouping running and verified tasks by program, and results reading only the
  * brief's verified list.
  */
 
 import { describe, it, expect } from 'vitest';
 import {
-	deriveDashboard,
 	derivePortfolio,
 	deriveResults,
 	type PortfolioSnapshot,
-} from '../../../../renderer/components/PianolaDashboard/usePianolaDashboardData';
-import type { Session, SessionState } from '../../../../renderer/types';
-import { createMockAITab } from '../../../helpers/mockTab';
-import type { PianolaDecisionRecord } from '../../../../shared/pianola/storage';
-import { derivePianolaBrief } from '../../../../shared/pianola/pianola-programs';
+} from '../../../../renderer/components/PianolaDashboard/programs';
+import type { Session } from '../../../../renderer/types';
+import { session } from './fixtures';
 import type {
 	PianolaAsk,
 	PianolaAskSeverity,
@@ -23,10 +20,6 @@ import type {
 	PianolaBriefVerified,
 	PianolaProgram,
 } from '../../../../shared/pianola/pianola-programs';
-
-function session(overrides: Partial<Session> & { id: string; state: SessionState }): Session {
-	return { cwd: '', name: overrides.id, aiTabs: [], ...overrides } as Session;
-}
 
 const at = (minute: number): string => new Date(Date.UTC(2026, 0, 1, 0, minute)).toISOString();
 
@@ -81,81 +74,10 @@ function verified(taskId: string, minute: number, programId?: string): PianolaBr
 
 function portfolio(snapshot: Partial<PortfolioSnapshot>, sessions: Session[] = []) {
 	const full: PortfolioSnapshot = { brief: null, asks: [], programs: [], ...snapshot };
-	return derivePortfolio(deriveDashboard(sessions, []), full, sessions);
+	return derivePortfolio(full, sessions);
 }
 
 describe('derivePortfolio', () => {
-	it('reconciles watcher escalations with the original live conversation without deleting audit decisions', () => {
-		const decision = {
-			id: 'decision',
-			timestamp: at(2),
-			agentId: 'lead',
-			tabId: 'origin',
-			classification: {
-				kind: 'question',
-				risk: 'low',
-				topic: 'Choose provider',
-				confidence: 'high',
-			},
-			decision: { action: 'escalate', matchedRuleId: null, reason: 'No matching rule' },
-			dispatched: false,
-			dryRun: false,
-		} as PianolaDecisionRecord;
-		const logs = [
-			{
-				id: 'question',
-				timestamp: Date.parse(at(1)),
-				source: 'ai' as const,
-				text: 'Which option should I choose?',
-			},
-		];
-		const origin = createMockAITab({ id: 'origin', state: 'idle', logs });
-		const other = createMockAITab({ id: 'other', state: 'idle', logs: [] });
-		const snapshot = {
-			brief: derivePianolaBrief([], [], [], [decision], {}, at(3)),
-			asks: [],
-			programs: [],
-		};
-		expect(snapshot.brief.needsMe).toEqual([
-			expect.objectContaining({ kind: 'escalation', agentId: 'lead', tabId: 'origin' }),
-		]);
-		const derive = (sessions: Session[]) => {
-			const dashboard = deriveDashboard(sessions, [decision]);
-			expect(dashboard.activity).toHaveLength(1);
-			expect(dashboard.activity[0]).toMatchObject({ action: 'escalate', topic: 'Choose provider' });
-			return derivePortfolio(dashboard, snapshot, sessions).escalations;
-		};
-		// The active tab is unrelated: the origin itself is still asking.
-		expect(
-			derive([
-				session({ id: 'lead', state: 'idle', activeTabId: 'other', aiTabs: [origin, other] }),
-			])
-		).toEqual([
-			expect.objectContaining({ sessionId: 'lead', tabId: 'origin', title: 'Choose provider' }),
-		]);
-		const replied = {
-			...origin,
-			logs: [
-				...logs,
-				{ id: 'answer', timestamp: Date.parse(at(3)), source: 'user' as const, text: 'Stripe' },
-			],
-		};
-		const done = { ...origin, logs: [{ ...logs[0], text: 'Checkout is complete.' }] };
-		const newQuestion = {
-			...replied,
-			logs: [...replied.logs, { ...logs[0], id: 'next', timestamp: Date.parse(at(4)) }],
-		};
-		for (const tab of [replied, done, newQuestion, { ...origin, state: 'busy' as const }]) {
-			expect(
-				derive([session({ id: 'lead', state: 'waiting_input', aiTabs: [tab, { ...other, logs }] })])
-			).toEqual([]);
-		}
-		expect(
-			derive([session({ id: 'lead', state: 'waiting_input', aiTabs: [{ ...other, logs }] })])
-		).toEqual([]);
-		expect(derive([])).toEqual([]);
-	});
-
 	it('orders open asks by severity, then oldest first, and drops settled ones', () => {
 		const { asks } = portfolio({
 			asks: [
@@ -177,51 +99,39 @@ describe('derivePortfolio', () => {
 		expect(asks[0].programTitle).toBe('Checkout');
 	});
 
-	it('groups Working by program, puts a task on its agent, and leaves loose agents last', () => {
-		const sessions = [
-			session({ id: 'lead', state: 'busy', name: 'Lead' }),
-			session({ id: 'dev', state: 'busy', name: 'Dev' }),
-			session({ id: 'solo', state: 'busy', name: 'Solo' }),
-		];
-		const { working } = portfolio(
+	it('groups running tasks by program and links one to its agent only while that agent exists', () => {
+		const task = {
+			planId: 'plan',
+			planTitle: 'Plan A',
+			taskTitle: 'Build form',
+			status: 'fixing' as const,
+			tabId: 'dev-tab',
+		};
+		const { running } = portfolio(
 			{
-				programs: [
-					program('p-b', 'Beta program', { leadAgentId: 'lead' }),
-					program('p-a', 'Alpha program', { roles: { dev: { name: 'dev', agentId: 'dev' } } }),
-				],
+				programs: [program('p-b', 'Beta program'), program('p-a', 'Alpha program')],
 				brief: brief({
 					inFlight: [
-						{
-							programId: 'p-a',
-							planId: 'plan',
-							planTitle: 'Plan A',
-							taskId: 't1',
-							taskTitle: 'Build form',
-							status: 'fixing',
-							agentId: 'dev',
-							tabId: 'dev-tab',
-						},
+						{ ...task, programId: 'p-b', taskId: 't1', agentId: 'gone' },
+						{ ...task, programId: 'p-a', taskId: 't2', agentId: 'dev' },
+						{ ...task, taskId: 't3' },
 					],
 				}),
 			},
-			sessions
+			[session({ id: 'dev', name: 'Dev' })]
 		);
-
-		expect(working.map((g) => g.programTitle)).toEqual([
+		expect(running.map((group) => group.programTitle)).toEqual([
 			'Alpha program',
 			'Beta program',
 			undefined,
 		]);
-		// The in-flight task replaces Dev's plain session row rather than doubling it.
-		expect(working[0].rows).toHaveLength(1);
-		expect(working[0].rows[0]).toMatchObject({
-			sessionId: 'dev',
+		expect(running[0].rows[0]).toMatchObject({
+			agentId: 'dev',
 			agentName: 'Dev',
 			tabId: 'dev-tab',
-			description: 'Build form · Plan A · fixing',
+			fixing: true,
 		});
-		expect(working[1].rows.map((r) => r.sessionId)).toEqual(['lead']);
-		expect(working[2].rows.map((r) => r.sessionId)).toEqual(['solo']);
+		expect(running[1].rows[0].agentId).toBeUndefined();
 	});
 
 	it('takes Results only from the brief verified list, never from in-flight or needs items', () => {

@@ -17,6 +17,7 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
+	ArrowRight,
 	HelpCircle,
 	Settings as SettingsIcon,
 	Trash2,
@@ -46,6 +47,7 @@ import { FIRST_PARTY_PLUGINS } from '../../../../shared/plugins/first-party';
 import { pluginSettingsId } from '../../../../shared/plugins/panel-host';
 import { useModalStore } from '../../../stores/modalStore';
 import { useSettingsStore } from '../../../stores/settingsStore';
+import { openPianola } from '../../../services/pianolaNavigation';
 import { launchFromSettings } from '../../../utils/launchFromSettings';
 import type { EncoreTileRequest } from '../tabs/EncoreTab/types';
 
@@ -62,7 +64,7 @@ interface ExtensionDetailsProps {
 	getGrants: (id: string) => Promise<PluginGrantsSnapshot>;
 	/** First-party feature config body rendered in the Settings sub-tab (from
 	 * the Plugins tab). Absent for plugins and for features with no inline
-	 * config (e.g. Pianola, whose config is its own modal). */
+	 * config. */
 	settingsBody?: ReactNode;
 	/** A deep link into this tile's settings. Each new request shows the
 	 * Settings sub-tab, even when the pane was already open on Help. */
@@ -251,7 +253,7 @@ export function ExtensionDetails({
 	const canConfigurePlugin = isPlugin && ext.state === 'enabled' && pluginSettings.length > 0;
 
 	// The Settings sub-tab exists when there's something to configure: a
-	// first-party config body, a configurable plugin, or Pianola's modal entry.
+	// first-party config body, a configurable plugin, or Pianola's workspace link.
 	const hasSettingsTab =
 		Boolean(settingsBody) ||
 		canConfigurePlugin ||
@@ -883,14 +885,14 @@ export function ExtensionDetails({
 			)}
 
 			{/* Settings sub-tab: first-party config body, plugin config editor, or
-			    Pianola's modal entry - whichever applies to this extension. */}
+			    Pianola's workspace link - whichever applies to this extension. */}
 			{activeSubTab === 'settings' && (
 				<div className="mt-5" data-testid="extension-settings-panel">
 					{/* First-party feature with an inline config body */}
 					{!isPlugin && settingsBody ? (
 						ext.state === 'enabled' ? (
 							settingsBody
-						) : (
+						) : isPianola ? null : (
 							<div
 								data-testid="extension-settings-disabled-hint"
 								className="text-xs rounded-lg border p-3"
@@ -945,20 +947,18 @@ export function ExtensionDetails({
 							</div>
 						))}
 
-					{/* Pianola: config lives in its dedicated modal, which renders below
-					    Settings - so the launch closes Settings first. */}
+					{/* Pianola: everything but the permission above lives in its workspace,
+					    behind Settings - so the launch closes Settings first. */}
 					{isPianola &&
 						(ext.state === 'enabled' ? (
 							<button
 								type="button"
 								data-testid="extension-open-pianola"
-								onClick={() =>
-									launchFromSettings(() => useModalStore.getState().openModal('pianolaModal'))
-								}
+								onClick={() => launchFromSettings(() => void openPianola())}
 								className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-sm transition-colors hover:bg-white/5"
 								style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 							>
-								<SettingsIcon className="w-4 h-4" /> Open Pianola
+								<ArrowRight className="w-4 h-4" /> Open Pianola
 							</button>
 						) : (
 							<div
@@ -966,7 +966,7 @@ export function ExtensionDetails({
 								className="text-xs rounded-lg border p-3"
 								style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
 							>
-								Enable Pianola to open its manager and rules.
+								Turn Pianola on to choose which agents it watches.
 							</div>
 						))}
 

@@ -23,12 +23,12 @@ describe('launchFromSettings', () => {
 
 		launchFromSettings(() => {
 			openedWhileSettingsClosed();
-			useModalStore.getState().openModal('pianolaModal');
+			useModalStore.getState().openModal('cueModal');
 		});
 
 		expect(openedWhileSettingsClosed).toHaveReturnedWith(false);
 		expect(useModalStore.getState().isOpen('settings')).toBe(false);
-		expect(useModalStore.getState().isOpen('pianolaModal')).toBe(true);
+		expect(useModalStore.getState().isOpen('cueModal')).toBe(true);
 	});
 
 	it('still runs the launcher when settings was never open', () => {

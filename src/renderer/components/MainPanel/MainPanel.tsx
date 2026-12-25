@@ -84,7 +84,9 @@ import { AgentErrorBanner } from './AgentErrorBanner';
 const PianolaDashboard = lazy(() =>
 	import('../PianolaDashboard').then((m) => ({ default: m.PianolaDashboard }))
 );
-import { PianolaDashboardTab } from '../PianolaDashboard/PianolaTabControls';
+const PianolaDashboardTab = lazy(() =>
+	import('../PianolaDashboard/PianolaTabControls').then((m) => ({ default: m.PianolaDashboardTab }))
+);
 import { CoworkingApprovalHost } from '../coworking/CoworkingApprovalHost';
 import { CoworkingBackgroundBrowsers } from '../coworking/CoworkingBackgroundBrowsers';
 import { useHostBrowserRelayResponder } from '../../hooks/browser/useHostBrowserRelayResponder';
@@ -263,8 +265,7 @@ export const MainPanel = React.memo(
 		);
 		const showUnreadOnly = useUIStore((s) => s.showUnreadOnly);
 
-		// Pianola workspace: the pinned Chat/Dashboard view toggle and a live count
-		// of agents waiting on the user (badged on the Dashboard tab).
+		// Pianola workspace: the pinned Chat/Dashboard view toggle.
 		const pianolaView = useUIStore((s) => s.pianolaView);
 		const setPianolaView = useUIStore((s) => s.setPianolaView);
 		// Pianola's manager chrome is Encore-gated, and RENDER has to ask the same
@@ -279,26 +280,6 @@ export const MainPanel = React.memo(
 		const pianolaEnabled = useSettingsStore((s) => s.encoreFeatures?.pianola);
 		const ompWorkbenchEnabled = useSettingsStore((s) => Boolean(s.encoreFeatures?.ompWorkbench));
 		const showPianolaWorkspace = Boolean(activeSession?.isPianola) && Boolean(pianolaEnabled);
-		const pianolaNeedsInputCount = useSessionStore(
-			useCallback(
-				(s) => {
-					if (!showPianolaWorkspace) return 0;
-					let count = 0;
-					for (let i = 0; i < s.sessions.length; i++) {
-						const session = s.sessions[i];
-						if (
-							!session.isPianola &&
-							!session.parentSessionId &&
-							session.state === 'waiting_input'
-						) {
-							count++;
-						}
-					}
-					return count;
-				},
-				[showPianolaWorkspace]
-			)
-		);
 
 		// isCurrentSessionAutoMode: THIS session has active batch run (for all UI indicators)
 		const isCurrentSessionAutoMode = currentSessionBatchState?.isRunning || false;
@@ -1356,12 +1337,13 @@ export const MainPanel = React.memo(
 						colorBlindMode={colorBlindMode}
 						sshRemoteId={filePreviewSshRemoteId}
 						leadingSlot={
-							<PianolaDashboardTab
-								theme={theme}
-								active={pianolaView === 'dashboard'}
-								needsInputCount={pianolaNeedsInputCount}
-								onClick={() => setPianolaView('dashboard')}
-							/>
+							<Suspense fallback={null}>
+								<PianolaDashboardTab
+									theme={theme}
+									active={pianolaView === 'dashboard'}
+									onClick={() => setPianolaView('dashboard')}
+								/>
+							</Suspense>
 						}
 					/>
 				) : null
@@ -1521,10 +1503,7 @@ export const MainPanel = React.memo(
 								<Suspense fallback={null}>
 									<PianolaDashboard
 										theme={theme}
-										onJumpToAgent={(sessionId, tabId) => {
-											if (tabId) jumpToAgent(sessionId, { tabId });
-											else setActiveSessionId(sessionId);
-										}}
+										onJumpToAgent={(sessionId, tabId) => jumpToAgent(sessionId, { tabId })}
 									/>
 								</Suspense>
 							</ErrorBoundary>

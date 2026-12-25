@@ -541,8 +541,6 @@ export type ModalId =
 	// Maestro Cue
 	| 'cueModal'
 	| 'cueYamlEditor'
-	// Pianola (autonomous manager)
-	| 'pianolaModal'
 	// Computer History viewer
 	| 'computerHistory'
 	// Concerto (agent-composed views)
