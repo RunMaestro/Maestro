@@ -9,14 +9,15 @@ import {
 	useState,
 } from 'react';
 import {
+	Bell,
 	Bot,
 	Check,
 	ChevronDown,
 	Folder,
 	FolderPlus,
 	GitBranch,
-	MessageSquarePlus,
 	Search,
+	PenSquare,
 	Terminal,
 } from 'lucide-react';
 import type { Theme, ToolType } from '../../types';
@@ -35,6 +36,7 @@ import {
 } from '../../utils/studioThreads';
 import { logger } from '../../utils/logger';
 import { isImeComposing } from '../../utils/ime';
+import { shortcutSuffix } from '../ui/ShortcutHint';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import { revealActiveProps, useRevealActiveItem } from '../../hooks/ui/useRevealActiveItem';
 
@@ -44,6 +46,12 @@ interface StudioSidebarTopActionsProps {
 	onNewAgent: () => void;
 	/** Opens the Left Bar's agent/thread filter. */
 	onSearch: () => void;
+	/** The list shows only what is unread, working or failed. */
+	showUnreadOnly: boolean;
+	/** Something is unread, working or failed. */
+	hasNews: boolean;
+	onToggleUnreadOnly: () => void;
+	unreadOnlyKeys?: string[];
 }
 
 function focusComposerTextarea() {
@@ -62,6 +70,10 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 	theme,
 	onNewAgent,
 	onSearch,
+	showUnreadOnly,
+	hasNews,
+	onToggleUnreadOnly,
+	unreadOnlyKeys,
 }: StudioSidebarTopActionsProps) {
 	const [pickerOpen, setPickerOpen] = useState(false);
 	const [cliMenuOpen, setCliMenuOpen] = useState(false);
@@ -236,7 +248,7 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 	);
 
 	return (
-		<div className="relative flex flex-col mb-2" ref={containerRef} data-studio-sidebar-actions>
+		<div ref={containerRef} data-studio-sidebar-actions>
 			<button
 				ref={newThreadBtnRef}
 				type="button"
@@ -245,33 +257,40 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 				aria-expanded={pickerOpen}
 				data-studio-new-thread-button
 				data-studio-sidebar-action
-				className="mx-3 px-3 py-1.5 rounded flex items-center gap-2 text-sm text-left transition-colors"
-				style={{
-					color: theme.colors.textMain,
-					backgroundColor: pickerOpen ? `${theme.colors.textMain}12` : undefined,
-				}}
 			>
-				<MessageSquarePlus className="w-4 h-4 shrink-0" style={{ color: theme.colors.textDim }} />
-				<span className="flex-1 truncate">New thread</span>
-				<ChevronDown
-					className={`w-3.5 h-3.5 shrink-0 opacity-50 transition-transform ${
-						pickerOpen ? 'rotate-180' : ''
-					}`}
-				/>
+				<PenSquare size={16} aria-hidden="true" />
+				<span>New thread</span>
 			</button>
-
-			<button
-				type="button"
-				onClick={onSearch}
-				title="Search threads and agents"
-				aria-label="Search threads and agents"
-				data-studio-sidebar-action
-				className="mx-3 px-3 py-1.5 rounded flex items-center gap-2 text-sm text-left transition-colors"
-				style={{ color: theme.colors.textMain }}
-			>
-				<Search className="w-4 h-4 shrink-0" style={{ color: theme.colors.textDim }} />
-				<span>Search threads and agents</span>
-			</button>
+			<div>
+				<button
+					type="button"
+					onClick={onSearch}
+					title="Search threads and agents"
+					aria-label="Search threads and agents"
+					data-studio-sidebar-action
+				>
+					<Search size={16} aria-hidden="true" />
+					<span>Search</span>
+				</button>
+				<button
+					type="button"
+					data-studio-unread-filter
+					aria-pressed={showUnreadOnly}
+					onClick={onToggleUnreadOnly}
+					title={`${
+						showUnreadOnly
+							? 'Show every row'
+							: hasNews
+								? 'There is news. Show only what is unread, working or failed'
+								: 'Show only what is unread, working or failed'
+					}${shortcutSuffix(unreadOnlyKeys)}`}
+					aria-label={`Only unread, working or failed${hasNews ? ', there is news' : ''}`}
+				>
+					<Bell size={15} aria-hidden="true" />
+					{hasNews && !showUnreadOnly && <i aria-hidden="true" />}
+					{showUnreadOnly && <span>Unread only</span>}
+				</button>
+			</div>
 
 			{pickerOpen && (
 				<div

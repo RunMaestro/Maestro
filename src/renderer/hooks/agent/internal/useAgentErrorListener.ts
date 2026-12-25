@@ -27,7 +27,8 @@ import { updateAiTab, updateSessionWith, useSessionStore } from '../../../stores
 import { useModalStore } from '../../../stores/modalStore';
 import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
 import { useGroupChatStore } from '../../../stores/groupChatStore';
-import { notifyToast } from '../../../stores/notificationStore';
+import { notifyToast, useNotificationStore } from '../../../stores/notificationStore';
+import { studioBarSpeaks } from '../../ui/useStudioBarSpeaks';
 import {
 	parseSessionId,
 	parseGroupChatSessionId,
@@ -672,7 +673,7 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 							if (selectStudioEnabled(useSettingsStore.getState())) return;
 							openModal('agentError', { sessionId: actualSessionId });
 						} else if (erroredSession) {
-							notifyToast({
+							const toastId = notifyToast({
 								type: 'error',
 								title: getErrorTitleForType(agentError.type),
 								message: inlineErrorText(agentError.message),
@@ -680,6 +681,9 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 								tabId: tabIdFromSession,
 								skipCustomNotification: !ownsSideEffects,
 							});
+							// The sound, system notification and history entry have gone out. Studio's
+							// open Left Bar names the failure itself, so the popup is not needed too.
+							if (studioBarSpeaks()) useNotificationStore.getState().removeToast(toastId);
 						}
 					};
 					if (isSshTransportError(agentError)) {

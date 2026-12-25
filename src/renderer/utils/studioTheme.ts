@@ -21,7 +21,7 @@ export function studioReadableTheme(theme: Theme): Theme {
 			...c,
 			// Secondary text is the main text turned down, never a hue of its own: a
 			// theme's blue reads as a link. It also sits in menus, on a chosen row.
-			textDim: readableTextOn(blendColors(c.bgMain, c.textMain, 0.68), [
+			textDim: readableTextOn(blendColors(c.bgMain, c.textMain, 0.6), [
 				...pages,
 				c.bgActivity,
 				menu,

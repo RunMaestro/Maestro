@@ -124,6 +124,25 @@ export const SidebarActions = memo(function SidebarActions({
 		? ` (${formatShortcutKeys(shortcuts.filterUnreadAgents.keys)})`
 		: '';
 
+	// Studio folds the bar from its header, filters beside Search and keeps Feedback
+	// in the menu. What is left here is what a plugin or Crew adds, if anything.
+	if (studio && leftSidebarOpen) {
+		return (
+			<div data-studio-sidebar-extras>
+				<PluginUiItemsSlot surface="sidebar" />
+				{crewEnabled && (
+					<Suspense fallback={null}>
+						<LazyCrewSidebarFooterSlot
+							theme={theme}
+							colorBlindMode={colorBlindMode}
+							shortcuts={shortcuts}
+						/>
+					</Suspense>
+				)}
+			</div>
+		);
+	}
+
 	return (
 		<div
 			className="p-2 border-t flex gap-2 items-center shrink-0"
@@ -186,9 +205,7 @@ export const SidebarActions = memo(function SidebarActions({
 					title={
 						showUnreadAgentsOnly
 							? `Showing unread agents only${filterUnreadAgentsShortcutLabel}`
-							: studio && hasUnreadAgents
-								? `Some rows are unread, working or failed. Show only those${filterUnreadAgentsShortcutLabel}`
-								: `Filter unread agents${filterUnreadAgentsShortcutLabel}`
+							: `Filter unread agents${filterUnreadAgentsShortcutLabel}`
 					}
 				>
 					<Bell className="w-4 h-4" />

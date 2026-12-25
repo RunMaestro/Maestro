@@ -10,6 +10,7 @@ import {
 } from '../../../../renderer/stores/permissionRequestStore';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
+import { useUIStore } from '../../../../renderer/stores/uiStore';
 import { createMockSession } from '../../../helpers/mockSession';
 import { createMockAITab } from '../../../helpers/mockTab';
 import { mockTheme } from '../../../helpers/mockTheme';
@@ -54,6 +55,7 @@ afterEach(() => {
 	vi.clearAllMocks();
 	usePermissionRequestStore.setState({ queue: [], inline: new Set(), focusRequestId: null });
 	useNotificationStore.setState({ toasts: [] });
+	useUIStore.setState({ leftSidebarOpen: true });
 	useSettingsStore.setState((s) => ({
 		encoreFeatures: { ...s.encoreFeatures, studio: false },
 	}));
@@ -94,6 +96,7 @@ it('sends the note with a refusal', () => {
 });
 
 it('announces a request whose thread is not open once, and drops the notice when it is answered', () => {
+	useUIStore.setState({ leftSidebarOpen: false });
 	show(false);
 	ask(request('a', 'npm test'));
 	expect(screen.queryByRole('dialog')).toBeNull();
@@ -101,6 +104,18 @@ it('announces a request whose thread is not open once, and drops the notice when
 		'Fix invoices needs you',
 	]);
 	act(() => usePermissionRequestStore.getState().retainPending([]));
+	expect(useNotificationStore.getState().toasts).toEqual([]);
+});
+
+it('leaves the popup to the open Left Bar, and raises it when the bar is folded away', () => {
+	show(false);
+	ask(request('a', 'npm test'));
+	expect(useNotificationStore.getState().toasts).toEqual([]);
+	act(() => useUIStore.setState({ leftSidebarOpen: false }));
+	expect(useNotificationStore.getState().toasts.map((t) => t.title)).toEqual([
+		'Fix invoices needs you',
+	]);
+	act(() => useUIStore.setState({ leftSidebarOpen: true }));
 	expect(useNotificationStore.getState().toasts).toEqual([]);
 });
 
