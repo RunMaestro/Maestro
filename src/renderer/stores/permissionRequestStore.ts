@@ -38,12 +38,10 @@ export interface PermissionRequestUI {
 	kind?: 'question';
 	/** Parsed questions; present only when `kind === 'question'`. */
 	questions?: ParsedQuestionUI[];
-	/** The asking process ends with this turn, so "for this turn" can be offered. */
-	turnScoped?: true;
 }
 
 export type PermissionDecision =
-	| { behavior: 'allow'; updatedInput?: Record<string, unknown>; forTurn?: true }
+	| { behavior: 'allow'; updatedInput?: Record<string, unknown> }
 	| { behavior: 'deny'; message: string };
 
 interface PermissionRequestState {
