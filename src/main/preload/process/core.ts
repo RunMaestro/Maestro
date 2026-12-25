@@ -385,9 +385,16 @@ export function createProcessCoreApi() {
 		 * Subscribe to process exit events.
 		 * `signal` is present only when the process was killed by a signal.
 		 * `neverStarted` is true only for an SSH terminal whose remote shell never started.
+		 * `canceled` is true when a person stopped the turn.
 		 */
 		onExit: (
-			callback: (sessionId: string, code: number, signal?: number, neverStarted?: boolean) => void
+			callback: (
+				sessionId: string,
+				code: number,
+				signal?: number,
+				neverStarted?: boolean,
+				canceled?: boolean
+			) => void
 		): (() => void) => subscribeIpc('process:exit', callback),
 
 		/**

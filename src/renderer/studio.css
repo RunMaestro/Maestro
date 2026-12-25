@@ -3305,23 +3305,13 @@ html[data-studio]
 
 /* The web interface toggle says what it is: "Web" while off, "Live" while on. */
 html[data-studio] [data-tour='remote-control'] > button {
-	font-size: 0;
 	gap: 0.3125rem;
-}
-
-html[data-studio]
-	[data-tour='remote-control']
-	> button[title='Click to enable web interface']::after {
-	content: 'Web';
 	font-size: var(--studio-label);
 	font-weight: 500;
-	color: var(--studio-muted);
 }
 
-html[data-studio] [data-tour='remote-control'] > button[title^='Web interface active']::after {
-	content: 'Live';
-	font-size: var(--studio-label);
-	font-weight: 600;
+html[data-studio] [data-tour='remote-control'] > button[title='Click to enable web interface'] {
+	color: color-mix(in srgb, var(--text-main) 75%, var(--bg-main));
 }
 
 html[data-studio][data-theme-mode='light']
@@ -5481,6 +5471,10 @@ html[data-studio][data-phone='true'] [data-log-role='agent'] > [data-log-bubble]
 
 html[data-studio][data-phone='true'] [data-studio-mobile-tab-switcher] {
 	padding: 4px 10px;
+}
+
+html[data-studio][data-phone='true'] [data-testid='studio-mobile-tab-trigger'] {
+	min-height: 44px;
 }
 
 html[data-studio][data-phone='true'] [data-studio-mobile-tab-switcher] button > span:first-child {

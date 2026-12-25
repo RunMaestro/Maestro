@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { resetStore } from '../../../../helpers/resetStores';
 import { renderHook, act } from '@testing-library/react';
+import { noteStopRunHere } from '../../../../../renderer/services/turnInterrupt';
 import { useAgentExitListener } from '../../../../../renderer/hooks/agent/internal/useAgentExitListener';
 import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
 import {
@@ -119,6 +120,41 @@ describe('useAgentExitListener', () => {
 		const updated = useSessionStore.getState().sessions[0];
 		expect(updated.aiTabs[0].state).toBe('idle');
 		expect(updated.state).toBe('idle');
+	});
+
+	it('writes the canceled line for a Stop pressed in a browser, and not for its own', async () => {
+		const ask = { id: 'ask', timestamp: 1, source: 'user' as const, text: 'go' };
+		const seed = () =>
+			useSessionStore.setState({
+				sessions: [
+					createMockSession({
+						id: 'sess-1',
+						aiTabs: [createMockAITab({ id: 'tab-1', state: 'busy', logs: [ask] })],
+						activeTabId: 'tab-1',
+						state: 'busy',
+					}),
+				],
+			} as any);
+		const lines = () =>
+			useSessionStore.getState().sessions[0].aiTabs[0].logs.map((log) => [log.id, log.text]);
+		renderHook(() => useAgentExitListener(makeDeps()));
+		const exitCanceled = () =>
+			act(async () => {
+				await (handler as any)('sess-1-ai-tab-1', 0, undefined, false, true);
+			});
+
+		seed();
+		await exitCanceled();
+		// The browser wrote its own copy under the same id, so the two sync into one row.
+		expect(lines()).toEqual([
+			['ask', 'go'],
+			['turn-canceled-ask', 'Canceled by user'],
+		]);
+
+		seed();
+		noteStopRunHere('sess-1-ai-tab-1');
+		await exitCanceled();
+		expect(lines()).toEqual([['ask', 'go']]);
 	});
 
 	// 2026-10-12: a `--print` turn emits its whole reply on the final result, an
