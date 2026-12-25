@@ -1540,12 +1540,21 @@ html[data-studio]:not([data-phone])
 	color: var(--studio-muted);
 }
 
+/* A thought has no icon, so its label starts where its neighbours' labels do. */
+html[data-studio]:not([data-phone]) [data-studio-timeline] [data-thinking-toggle] {
+	padding-left: 22px;
+}
+
 html[data-studio]:not([data-phone])
 	:is([data-studio-turn-activity-toggle], [data-studio-tool-toggle])
 	> span,
 html[data-studio] [data-studio-tool-card] :is(.text-xs, pre) {
 	font-size: max(13px, 0.85rem);
 	line-height: 1.5;
+}
+
+html[data-studio] [data-studio-tool-card] .text-3xs {
+	font-size: var(--studio-label);
 }
 
 html[data-studio]:not([data-phone]) [data-thinking-body] {
@@ -2384,8 +2393,8 @@ html[data-studio][data-phone='true'] {
 	}
 
 	& [data-queued-footer] > :last-child button {
-		width: 40px;
-		height: 40px;
+		width: 44px;
+		height: 44px;
 	}
 
 	/* Stop and the queue tab are separate targets. */
@@ -4182,7 +4191,7 @@ html[data-studio] [data-studio-diff-actions] button {
 html[data-studio][data-phone='true'] [data-studio-diff-stack] {
 	& [data-studio-diff-actions] button,
 	& [data-studio-diff-header] > button {
-		min-height: 40px;
+		min-height: 44px;
 	}
 
 	& [data-studio-diff-actions] button {
@@ -4190,7 +4199,7 @@ html[data-studio][data-phone='true'] [data-studio-diff-stack] {
 	}
 
 	& [data-studio-diff-header] > button:not([aria-expanded]) {
-		min-width: 40px;
+		min-width: 44px;
 		display: grid;
 		place-items: center;
 	}
@@ -4295,7 +4304,7 @@ html[data-studio] [data-thread-branches] {
 	flex: none;
 	width: 24px;
 	height: 100%;
-	margin-inline: -6px;
+	margin-inline: -6px -2px;
 	color: var(--studio-muted);
 	border-radius: 6px;
 }
@@ -4483,8 +4492,37 @@ html[data-studio] [data-studio-archived-thread] {
 	}
 }
 
-html[data-studio] [data-studio-archived-thread] [data-studio-thread-actions] {
-	background: linear-gradient(90deg, transparent, var(--bg-sidebar) 18%);
+/* The actions take the project name's place, so they never cover letters. */
+html[data-studio] [data-studio-archived-thread] {
+	& > button {
+		gap: 10px;
+	}
+
+	& > [data-studio-thread-actions] button {
+		display: grid;
+		place-items: center;
+		width: 28px;
+		height: 28px;
+	}
+
+	&:is(:hover, :focus-within) > button {
+		padding-right: 58px;
+
+		& > span:last-child {
+			display: none;
+		}
+	}
+}
+
+html[data-studio][data-phone='true'] [data-studio-archived-thread] {
+	& > [data-studio-thread-actions] button {
+		width: 40px;
+		height: 44px;
+	}
+
+	&:is(:hover, :focus-within) > button {
+		padding-right: 82px;
+	}
 }
 
 html[data-studio][data-phone='true'] [data-studio-archived-thread] {

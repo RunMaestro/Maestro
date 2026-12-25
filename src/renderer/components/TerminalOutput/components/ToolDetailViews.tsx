@@ -341,7 +341,7 @@ const EditDiffTable = React.memo(
 								style={{ color: theme.colors.textMain }}
 								title={`Open ${filePath}`}
 							>
-								<span className="truncate">{filePath}</span>
+								<span className="truncate">{compactDisplayPath(filePath)}</span>
 								<ExternalLink
 									className="w-3 h-3 shrink-0"
 									style={{ color: theme.colors.textDim }}
@@ -349,7 +349,7 @@ const EditDiffTable = React.memo(
 							</button>
 						) : (
 							<span className="font-mono text-xs truncate" style={{ color: theme.colors.textMain }}>
-								{filePath || 'Patch'}
+								{filePath ? compactDisplayPath(filePath) : 'Patch'}
 							</span>
 						)}
 						{((added ?? 0) > 0 || (removed ?? 0) > 0) && (
@@ -613,7 +613,7 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 								style={{ color: theme.colors.textMain }}
 								title={`Open ${filePath}`}
 							>
-								<span className="truncate">{filePath}</span>
+								<span className="truncate">{compactDisplayPath(filePath)}</span>
 								<ExternalLink
 									className="w-3 h-3 shrink-0"
 									style={{ color: theme.colors.textDim }}
@@ -621,7 +621,7 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 							</button>
 						) : (
 							<span className="font-mono text-xs truncate" style={{ color: theme.colors.textMain }}>
-								{filePath || 'File'}
+								{filePath ? compactDisplayPath(filePath) : 'File'}
 							</span>
 						)}
 						{parsed.rangeLabel && (
@@ -713,7 +713,7 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 								style={{ color: theme.colors.textMain }}
 								title={`Open ${diff.filePath}`}
 							>
-								<span className="truncate">{diff.filePath}</span>
+								<span className="truncate">{compactDisplayPath(diff.filePath)}</span>
 								<ExternalLink
 									className="w-3 h-3 shrink-0"
 									style={{ color: theme.colors.textDim }}
@@ -721,7 +721,7 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 							</button>
 						) : (
 							<span className="font-mono text-xs truncate" style={{ color: theme.colors.textMain }}>
-								{diff.filePath || 'Patch'}
+								{diff.filePath ? compactDisplayPath(diff.filePath) : 'Patch'}
 							</span>
 						)}
 						{(diff.added > 0 || diff.removed > 0) && (
@@ -825,8 +825,9 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 								onClick={() => onFileClick(filePath)}
 								className="flex items-center gap-1 font-mono text-xs truncate hover:underline cursor-pointer"
 								style={{ color: theme.colors.textMain }}
+								title={`Open ${filePath}`}
 							>
-								<span className="truncate">{filePath}</span>
+								<span className="truncate">{compactDisplayPath(filePath)}</span>
 								<ExternalLink
 									className="w-3 h-3 shrink-0"
 									style={{ color: theme.colors.textDim }}
@@ -834,7 +835,7 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 							</button>
 						) : (
 							<span className="font-mono text-xs truncate" style={{ color: theme.colors.textMain }}>
-								{filePath || 'New file'}
+								{filePath ? compactDisplayPath(filePath) : 'New file'}
 							</span>
 						)}
 						{lines.length > 0 && (
