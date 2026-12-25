@@ -4,8 +4,8 @@
  * Declarative `TriggerFieldSchema[]` handles standard text/number/select/note
  * fields across event types; specialized widgets handle schedules, GitHub
  * triggers, plugins, and webhooks. The Gate follows on every event type that
- * can fire by itself, and the prompt-injection screen on the event types that
- * carry untrusted text.
+ * can fire by itself, the prompt-injection screen on the event types that carry
+ * untrusted text, and the battery choice on the event types that can wait.
  */
 
 import {
@@ -27,6 +27,11 @@ import type {
 import { CUE_COLOR } from '../../../../../shared/cue-pipeline-types';
 import { DEFAULT_PRESENCE_AWAY_MINUTES } from '../../../../../shared/cue/contracts';
 import { normalizeWebhookPath } from '../../../../../shared/cue';
+import {
+	cueEventCanHoldOnBattery,
+	writeCueOnBatteryField,
+	type CueOnBattery,
+} from '../../../../../shared/cue/battery-hold';
 import { DEFAULT_CUE_GATE_ON_UNAVAILABLE } from '../../../../../shared/cue/gate';
 import {
 	readCueInjectionScreenSetting,
@@ -39,6 +44,7 @@ import { getInputStyle, getLabelStyle } from './triggerConfigStyles';
 import { CueSelect } from '../CueSelect';
 import { CueGateField, type CueGateFieldValue } from '../CueGateField';
 import { CueInjectionScreenField } from '../CueInjectionScreenField';
+import { CueOnBatteryField } from '../CueOnBatteryField';
 import { hasWebhookTriggerConfig } from '../../utils/webhookTriggerConfig';
 import { useDebouncedNodeField } from '../useDebouncedNodeField';
 import {
@@ -274,6 +280,16 @@ export function TriggerConfig({ node, theme, sessions, onUpdateNode }: TriggerCo
 		[localConfig, commitConfig]
 	);
 
+	/** Store the battery choice; following the setting is no key at all. */
+	const updateOnBattery = useCallback(
+		(next: CueOnBattery | null) => {
+			const updated = { ...localConfig };
+			writeCueOnBatteryField(updated as Record<string, unknown>, next);
+			commitConfig(updated);
+		},
+		[localConfig, commitConfig]
+	);
+
 	// Rendered under the event-specific fields of every trigger that can fire
 	// by itself (`wrapGated`, and the GitHub triggers' common fields).
 	// `cli.trigger` is left out: it only ever fires from a manual run, and a
@@ -305,6 +321,13 @@ export function TriggerConfig({ node, theme, sessions, onUpdateNode }: TriggerCo
 					eventType={data.eventType}
 					value={readCueInjectionScreenSetting(localConfig)}
 					onChange={updateInjectionScreen}
+				/>
+			)}
+			{cueEventCanHoldOnBattery(data.eventType) && (
+				<CueOnBatteryField
+					theme={theme}
+					value={localConfig.on_battery ?? null}
+					onChange={updateOnBattery}
 				/>
 			)}
 		</div>

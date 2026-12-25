@@ -19,6 +19,7 @@ import { createCueQueryService } from '../../main/cue/cue-query-service';
 import { loadCueConfigDetailed } from '../../main/cue/cue-yaml-loader';
 import { toCueSubscriptionInfos } from '../../main/cue/cue-subscription-entries';
 import type { CueSubscriptionInfo } from '../../main/web-server/types';
+import { describeCueBatteryHeld } from '../../shared/cue/battery-hold';
 import { describeFailureStreak, type CueSubscriptionHealth } from '../../shared/cue/failure-streak';
 import type { CliJsonOption } from '../types';
 
@@ -113,7 +114,9 @@ export async function cueList(options: CueListOptions): Promise<void> {
 				const triggered = sub.lastTriggered
 					? `last: ${formatTimeAgo(sub.lastTriggered)}`
 					: 'never triggered';
-				lines.push(`  ${status}  ${sub.name}${failing ? '  [FAILING]' : ''}`);
+				lines.push(
+					`  ${status}  ${sub.name}${failing ? '  [FAILING]' : ''}${sub.batteryHeld ? '  [HELD]' : ''}`
+				);
 				lines.push(`     event: ${sub.eventType}  |  agent: ${sub.sessionName}  |  ${triggered}`);
 				if (sub.failureStreak) {
 					lines.push(
@@ -132,6 +135,14 @@ export async function cueList(options: CueListOptions): Promise<void> {
 				// Only a screen someone set is listed; the default is silent.
 				if (sub.screenInjection !== undefined) {
 					lines.push(`     injection screen: ${sub.screenInjection ? 'on' : 'off'}`);
+				}
+				if (sub.onBattery) {
+					lines.push(`     on battery: ${sub.onBattery}`);
+				}
+				if (sub.batteryHeld) {
+					lines.push(
+						`     held: ${describeCueBatteryHeld(sub.batteryHeld)}. ${sub.batteryHeld.reason}`
+					);
 				}
 				const modelNote = formatCueTurnSettings(sub);
 				if (modelNote) {

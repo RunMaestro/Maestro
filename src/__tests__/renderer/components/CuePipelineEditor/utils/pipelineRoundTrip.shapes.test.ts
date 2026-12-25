@@ -556,6 +556,17 @@ describe('round-trip: trigger event configs survive serialization', () => {
 		expect((triggerNodes[0].data as TriggerNodeData).config.gate).toBe('the comment reports a bug');
 	});
 
+	it('preserves on_battery, and leaves it out when the trigger follows the setting', () => {
+		const held = getReconstructedTriggerConfig('time.heartbeat', {
+			interval_minutes: 30,
+			on_battery: 'hold',
+		});
+		expect(held.config.on_battery).toBe('hold');
+		const plain = getReconstructedTriggerConfig('time.heartbeat', { interval_minutes: 30 });
+		expect(plain.config).not.toHaveProperty('on_battery', 'hold');
+		expect(plain.config.on_battery).toBeUndefined();
+	});
+
 	it('preserves screen_injection and injection_threshold', () => {
 		const on = getReconstructedTriggerConfig('github.issue', {
 			repo: 'org/repo',

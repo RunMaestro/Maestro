@@ -580,6 +580,9 @@ export function buildCueDbModuleMock(getDb: () => InMemoryCueDb) {
 		// Phase 12A queue persistence
 		persistQueuedEvent: (record: InMemoryCueQueueRow) => getDb().persistQueuedEvent(record),
 		removeQueuedEvent: (id: string) => getDb().removeQueuedEvent(id),
+		getBatteryHolds: vi.fn(() => []),
+		safePersistBatteryHold: vi.fn(),
+		safeRemoveBatteryHold: vi.fn(),
 		getQueuedEvents: (sessionId?: string) => getDb().getQueuedEvents(sessionId),
 		clearPersistedQueue: (sessionId?: string) => getDb().clearPersistedQueue(sessionId),
 		safePersistQueuedEvent: (record: InMemoryCueQueueRow) => getDb().safePersistQueuedEvent(record),

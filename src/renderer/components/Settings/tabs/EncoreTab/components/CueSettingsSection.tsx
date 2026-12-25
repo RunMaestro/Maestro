@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
 	AlertTriangle,
+	BatteryCharging,
 	ChevronDown,
 	ChevronRight,
 	ExternalLink,
@@ -67,6 +68,8 @@ function failModeLabel(mode: CueSusFactorFailMode): string {
 export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 	const maestroCueEnabled = useSettingsStore((s) => s.encoreFeatures.maestroCue);
 	const cueState = useCueSettingsState({ isOpen, maestroCueEnabled });
+	const saveBattery = useSettingsStore((s) => s.cueSaveBattery);
+	const setSaveBattery = useSettingsStore((s) => s.setCueSaveBattery);
 	const webDesktop = isWebDesktop();
 	const effectivePreset: CueBoundaryPreset = cueState.presetState?.preset ?? 'balanced';
 	const presetConfig =
@@ -642,6 +645,32 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 							</div>
 						</>
 					)}
+				</SectionCard>
+			</div>
+
+			{/* Section 3: Power. This computer's setting, never written to cue.yaml. */}
+			<div data-setting-id="encore-cue-save-battery">
+				<SettingsSectionHeading
+					icon={BatteryCharging}
+					description="What Maestro Cue does while this computer runs on battery."
+				>
+					Power
+				</SettingsSectionHeading>
+
+				<SectionCard theme={theme}>
+					<ToggleSettingRow
+						theme={theme}
+						title="Save battery"
+						description="Heartbeat, scheduled and GitHub agent work waits until power returns. Shell commands, notices, one-time tasks, file and webhook triggers, chains, and anything you start yourself still run."
+						checked={saveBattery}
+						onChange={setSaveBattery}
+						ariaLabel="Save battery"
+						clickableRow
+					/>
+					<p className="text-xs opacity-70">
+						A subscription can choose for itself: set On battery on its trigger in the pipeline
+						editor.
+					</p>
 				</SectionCard>
 			</div>
 		</div>

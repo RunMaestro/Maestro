@@ -17,6 +17,8 @@ import type { Theme } from '../../types';
 import { FormInput } from '../ui/FormInput';
 import { ToggleSwitch } from '../ui/ToggleSwitch';
 import { CueGateField, type CueGateFieldValue } from '../CuePipelineEditor/panels/CueGateField';
+import { CueOnBatteryField } from '../CuePipelineEditor/panels/CueOnBatteryField';
+import type { CueOnBattery } from '../../../shared/cue/battery-hold';
 import type { CueScheduleDay } from '../../../shared/cue/contracts';
 import { DEFAULT_CUE_GATE_ON_UNAVAILABLE, cueGateConditionProblem } from '../../../shared/cue/gate';
 import {
@@ -112,6 +114,8 @@ export function ScheduledTaskForm({
 		condition: task?.gate ?? '',
 		onUnavailable: task?.gateOnUnavailable ?? DEFAULT_CUE_GATE_ON_UNAVAILABLE,
 	}));
+	// `null` follows the Save battery setting.
+	const [onBattery, setOnBattery] = useState<CueOnBattery | null>(() => task?.onBattery ?? null);
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 
@@ -210,6 +214,7 @@ export function ScheduledTaskForm({
 				} else if (task.gate) {
 					patch.gate = null;
 				}
+				if (onBattery !== (task.onBattery ?? null)) patch.onBattery = onBattery;
 				const ok = await onUpdate(task, patch);
 				if (ok) onCancel();
 				return;
@@ -227,6 +232,8 @@ export function ScheduledTaskForm({
 				label: label.trim() || undefined,
 				pipelineName: pipeline.trim() || undefined,
 				...(gateCondition ? { gate: gateCondition, gateOnUnavailable: gate.onUnavailable } : {}),
+				// A one-shot has a set time and never waits for power.
+				...(onBattery && kind !== 'once' ? { onBattery } : {}),
 				// The model choice belongs to the prompt run; a notify-only task has none.
 				...(prompt.trim() ? cueTurnSettingsOf(turnSettings) : undefined),
 			};
@@ -455,6 +462,10 @@ export function ScheduledTaskForm({
 			</div>
 
 			<CueGateField theme={theme} value={gate} onChange={setGate} variant="form" />
+
+			{kind !== 'once' && (
+				<CueOnBatteryField theme={theme} value={onBattery} onChange={setOnBattery} variant="form" />
+			)}
 
 			{(error || validationError) && (
 				<div className="text-xs" style={{ color: theme.colors.error }}>

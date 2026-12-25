@@ -9,6 +9,9 @@
  * running offline or with `--data-dir`. Every write is CP1 policy-gated via
  * `enforceConfigPolicyWithInlineFlags()` and exits with `ExitCode.PolicyBlocked`
  * (6) when blocked.
+ *
+ * `--save-battery` is the exception: it belongs to this computer, not to a
+ * project, so it is an app setting and never touches a cue.yaml.
  */
 
 import * as yaml from 'js-yaml';
@@ -17,6 +20,7 @@ import {
 	withoutPerRootCueSettings,
 	type CueSettings,
 } from '../../shared/cue/contracts';
+import { DEFAULT_CUE_SAVE_BATTERY } from '../../shared/cue/battery-hold';
 import type { CueSusFactorFailMode } from '../../shared/cue/policy-contracts';
 import { readCueConfigFile, writeCueConfigFile } from '../../main/cue/config/cue-config-repository';
 import { validateSettings } from '../../main/cue/config/cue-config-validator';
@@ -24,7 +28,7 @@ import { withCueYamlLocks } from '../../main/cue/config/cue-yaml-lock';
 import { loadCueConfigDetailed } from '../../main/cue/cue-yaml-loader';
 import { formatTextTable } from '../output/formatter';
 import { applyDataDirOption, requireDataDirOrExit } from '../services/data-dir-option';
-import { readLiveSessions } from '../services/storage';
+import { readLiveSessions, readSettingValue, writeSettingValue } from '../services/storage';
 import {
 	callCueBridge,
 	callCueBridgeOrOffline,
@@ -63,6 +67,8 @@ export interface CueSettingsSetOptions extends InlineCuePolicyOptions {
 	susfactorThreshold?: string;
 	susfactorFailMode?: string;
 	susfactorMaxChars?: string;
+	/** This computer's Save battery switch (app setting, not cue.yaml). */
+	saveBattery?: string;
 }
 
 function parseFiniteNumberOption(
@@ -241,10 +247,26 @@ function parseSettingsPatch(options: CueSettingsSetOptions): Partial<CueSettings
 	return patch as Partial<CueSettings>;
 }
 
-function formatSettingsTable(settings: CueSettings): string {
+const SAVE_BATTERY_SETTING = 'cueSaveBattery';
+
+function readSaveBattery(): boolean {
+	const stored = readSettingValue(SAVE_BATTERY_SETTING);
+	return typeof stored === 'boolean' ? stored : DEFAULT_CUE_SAVE_BATTERY;
+}
+
+function describeSaveBattery(on: boolean): string {
+	return on
+		? 'Save battery is on: heartbeat, scheduled and GitHub agent work waits for power on battery'
+		: 'Save battery is off: Cue runs the same on battery';
+}
+
+function formatSettingsTable(settings: CueSettings, saveBattery?: boolean): string {
 	const entries = Object.entries(settings)
 		.filter(([, value]) => value !== undefined)
 		.map(([key, value]) => [key, String(value)]);
+	if (saveBattery !== undefined) {
+		entries.push(['save_battery (this computer)', String(saveBattery)]);
+	}
 	return formatTextTable(['SETTING', 'VALUE'], entries);
 }
 
@@ -263,8 +285,8 @@ export async function cueSettingsGet(options: CueSettingsGetOptions): Promise<vo
 				fallbackError: 'Cue settings action "cue_settings_get" failed',
 			}),
 		{
-			json: (settings, via) => ({ ok: true, via, settings }),
-			text: (settings) => console.log(formatSettingsTable(settings)),
+			json: (settings, via) => ({ ok: true, via, settings, saveBattery: readSaveBattery() }),
+			text: (settings) => console.log(formatSettingsTable(settings, readSaveBattery())),
 		}
 	);
 }
@@ -276,9 +298,31 @@ export async function cueSettingsSet(options: CueSettingsSetOptions): Promise<vo
 		requireDataDirOrExit({ json: options.json });
 	}
 	const patch = parseSettingsPatch(options);
-	if (Object.keys(patch).length === 0) {
+	const saveBattery =
+		options.saveBattery === undefined
+			? undefined
+			: parseBooleanOption('--save-battery', options.saveBattery, { json: options.json });
+	const changesYaml = Object.keys(patch).length > 0;
+	// Refused rather than half applied: the cue.yaml write below can still be
+	// blocked by policy, and by then the switch would have moved.
+	if (saveBattery !== undefined && changesYaml) {
 		failUsage(
-			'Pass at least one setting flag (e.g. --max-concurrent, --max-global-concurrent, --max-chain-runs, --timeout-minutes, --queue-size)',
+			"--save-battery is this computer's setting and is saved apart from the cue.yaml settings. Set it in its own command",
+			options
+		);
+	}
+	if (saveBattery !== undefined) {
+		writeSettingValue(SAVE_BATTERY_SETTING, saveBattery);
+		console.log(
+			options.json
+				? JSON.stringify({ ok: true, saveBattery })
+				: `${describeSaveBattery(saveBattery)}.`
+		);
+		return;
+	}
+	if (!changesYaml) {
+		failUsage(
+			'Pass at least one setting flag (e.g. --max-concurrent, --max-global-concurrent, --max-chain-runs, --timeout-minutes, --queue-size, --save-battery)',
 			options
 		);
 	}

@@ -489,6 +489,12 @@ describe('normalizer - injection screen field passthrough', () => {
 		repo: 'RunMaestro/Maestro',
 	};
 
+	it('keeps on_battery, and drops a value nothing reads', () => {
+		expect(normalizeSub({ ...base, on_battery: 'hold' }).on_battery).toBe('hold');
+		expect(normalizeSub(base).on_battery).toBeUndefined();
+		expect(normalizeSub({ ...base, on_battery: 'auto' }).on_battery).toBeUndefined();
+	});
+
 	it('keeps screen_injection and injection_threshold for the dispatch service', () => {
 		const on = normalizeSub({ ...base, screen_injection: true, injection_threshold: 0.6 });
 		expect(on.screen_injection).toBe(true);

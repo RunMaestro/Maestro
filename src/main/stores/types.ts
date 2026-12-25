@@ -213,6 +213,8 @@ export interface MaestroSettings {
 	// prune pass at startup; declared explicitly (rather than left to the index
 	// signature) so main-process readers get `number` instead of `any`.
 	cueHistoryRetentionDays: number;
+	// Hold Cue agent work on battery. Read by the engine on every event.
+	cueSaveBattery: boolean;
 	// Collapse repeated Cue runs in the History panel into one row per trigger.
 	// Declared explicitly for the same reason as the retention days above.
 	groupCueEntries: boolean;

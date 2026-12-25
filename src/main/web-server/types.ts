@@ -131,6 +131,12 @@ import type {
 	CueGateWriteResult,
 } from '../../shared/cue/gate';
 import type {
+	CueBatteryHeldSubscription,
+	CueBatteryStatus,
+	CueOnBattery,
+	CueOnBatteryWriteResult,
+} from '../../shared/cue/battery-hold';
+import type {
 	CueInjectionScreenSetting,
 	CueInjectionScreenWriteResult,
 } from '../../shared/cue/injection-screen';
@@ -1950,6 +1956,11 @@ export interface CueSubscriptionInfo {
 	screenInjection?: boolean;
 	/** `injection_threshold` as written. Absent means 0.8. */
 	injectionThreshold?: number;
+	/** `on_battery` as written: `run` or `hold`. Absent follows the Save battery
+	 *  setting. Set with `set_cue_subscription_on_battery`. */
+	onBattery?: CueOnBattery;
+	/** Present while this subscription has work waiting for power. */
+	batteryHeld?: Pick<CueBatteryHeldSubscription, 'heldSince' | 'fires' | 'runs' | 'reason'>;
 	lastTriggered?: number;
 	triggerCount: number;
 	/** The run's model choice, when the subscription sets one. */
@@ -1998,6 +2009,8 @@ export interface CueActivityEntry {
 export interface CueEngineStatusInfo {
 	enabled: boolean;
 	leaseBlockedReason: string | null;
+	/** Whether Cue holds work for power. Null when no engine is running. */
+	battery: CueBatteryStatus | null;
 }
 
 export type GetCueStatusCallback = () => Promise<CueEngineStatusInfo>;
@@ -2016,6 +2029,11 @@ export type SetCueSubscriptionInjectionScreenCallback = (
 	subscriptionId: string,
 	setting: CueInjectionScreenSetting
 ) => Promise<CueInjectionScreenWriteResult>;
+/** Set or remove (`null`) a subscription's `on_battery`. */
+export type SetCueSubscriptionOnBatteryCallback = (
+	subscriptionId: string,
+	onBattery: CueOnBattery | null
+) => Promise<CueOnBatteryWriteResult>;
 export type GetCueFleetCallback = (request: CueFleetRequest) => Promise<CueFleetResponse | null>;
 export type GetCueActivityCallback = (
 	sessionId?: string,

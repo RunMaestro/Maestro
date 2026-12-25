@@ -101,6 +101,19 @@ import type {
 import { createCueDispatchService } from './cue-dispatch-service';
 import { createCueInjectionQuarantine } from './cue-injection-quarantine';
 import type { CueDispatchService } from './cue-dispatch-service';
+import {
+	createCueBatteryHold,
+	type CueBatteryHold,
+	type CueWiredSubscription,
+} from './cue-battery-hold';
+import { fanOutTargetIds } from '../../shared/cue/fan-out-targets';
+import {
+	cueEventCanHoldOnBattery,
+	writeCueOnBatteryField,
+	type CueBatteryStatus,
+	type CueOnBattery,
+	type CueOnBatteryWriteResult,
+} from '../../shared/cue/battery-hold';
 import { createCueCompletionService } from './cue-completion-service';
 import type { CueCompletionService } from './cue-completion-service';
 import { createCueQueryService } from './cue-query-service';
@@ -287,6 +300,13 @@ export interface CueEngineDeps {
 	 * an app restart. Omit (tests) to prune with the default window.
 	 */
 	getCueHistoryRetentionDays?: () => unknown;
+	/**
+	 * The user's `cueSaveBattery` setting: hold agent work that starts by itself
+	 * while this computer runs on battery. Read on every event, so a change takes
+	 * effect at once. Omitted means off; a subscription's own `on_battery: hold`
+	 * still applies.
+	 */
+	isSaveBatteryOn?: () => boolean;
 	/** Forwarded to the recovery service: tokens and provider of the runs the prune rolls up. */
 	resolveRunAttribution?: ResolveCueRunAttribution;
 	/**
@@ -478,6 +498,7 @@ export class CueEngine {
 	private runManager!: CueRunManager;
 	private heartbeat: CueHeartbeat;
 	private dispatchService: CueDispatchService;
+	private batteryHold: CueBatteryHold;
 	private completionService: CueCompletionService;
 	private queryService: CueQueryService;
 	private sessionRuntimeService: CueSessionRuntimeService;
@@ -873,7 +894,36 @@ export class CueEngine {
 			getSessions: deps.getSessions,
 			dispatchSubscription: (...args) => this.dispatchService.dispatchSubscription(...args),
 		});
+		this.batteryHold = createCueBatteryHold({
+			isSaveBatteryOn: () => deps.isSaveBatteryOn?.() === true,
+			getWiredSubscriptions: () => this.wiredSubscriptions(),
+			isSessionLoaded: (sessionId) => this.registry.has(sessionId),
+			getSessionName: (sessionId) => deps.getSessions().find((s) => s.id === sessionId)?.name,
+			hasQueueRoom: (sessionId, sub) => {
+				const queued = this.runManager.getQueueStatus();
+				const targets = sub.fan_out?.length
+					? fanOutTargetIds(sub, deps.getSessions())
+					: [sessionId];
+				return targets.every((id) => !queued.get(id));
+			},
+			dispatch: (held) => {
+				this.dispatchService.dispatchSubscription(
+					held.sessionId,
+					held.subscription,
+					held.event,
+					held.sourceSessionName,
+					held.chainDepth,
+					held.promptOverride,
+					held.chainRootId,
+					held.parentEventId,
+					undefined, // approval
+					true
+				);
+			},
+			onLog: meteredOnLog,
+		});
 		this.dispatchService = createCueDispatchService({
+			holdOnBattery: (dispatch) => this.batteryHold.hold(dispatch),
 			getSessions: deps.getSessions,
 			getSessionSettings: (sessionId) => this.registry.get(sessionId)?.config.settings,
 			executeRun: (
@@ -1060,6 +1110,7 @@ export class CueEngine {
 			getSessionStates: () => this.registry.snapshot(),
 			getActiveRunCount: (sessionId) => this.runManager.getActiveRunCount(sessionId),
 			getFailureStreaks: (sessionId) => this.failureStreaks.list(sessionId),
+			getBatteryHeld: () => this.batteryHold.getStatus().held,
 			// Use the partitioned/detailed loader so an inactive session's
 			// dashboard view matches what the runtime will see when the engine
 			// initializes that session. The legacy `loadCueConfig` skips
@@ -1209,6 +1260,8 @@ export class CueEngine {
 
 		this.startReason = reason === 'system-boot' ? 'system-boot' : null;
 		this.enabled = true;
+		// Before any session initializes: a heartbeat fires as its agent loads.
+		this.batteryHold.start();
 		const startGen = ++this.startGeneration;
 		setCueSusFactorDispatchHandler((block, policyService) =>
 			this.dispatchApprovedSusFactorBlock(block, policyService)
@@ -1642,6 +1695,8 @@ export class CueEngine {
 		this.overflowCoalescer.flush();
 		this.dispatchService.holdUnansweredScreens();
 		this.enabled = false;
+		// What waits for power stays in the database, whichever way Cue goes down.
+		this.batteryHold.stop();
 		setCueSusFactorDispatchHandler(null);
 		this.inFlightPendingWebhookReplayKeys.clear();
 		this.webhookScoreReplayQueued = false;
@@ -1846,7 +1901,8 @@ export class CueEngine {
 			undefined,
 			block.detector === 'injection-screen'
 				? { injectionContentHash: block.contentHash }
-				: undefined
+				: undefined,
+			true // a person released it
 		);
 		return dispatched > 0;
 	}
@@ -2108,6 +2164,7 @@ export class CueEngine {
 			this.schedulePendingWebhookScoreReplay();
 		} else if (result.configRemoved) {
 			this.confirmedRemovedCueOwners.add(sessionId);
+			this.batteryHold.clearSession(sessionId);
 		}
 		this.retryPendingPluginEvents();
 		cueDebugLog('engine:refreshSession:result', {
@@ -2146,6 +2203,7 @@ export class CueEngine {
 		if (this.deps.hasStoredSession?.(sessionId) === false) {
 			this.confirmedRemovedCueOwners.add(sessionId);
 			this.queuePersistence.clearSession(sessionId, { includeDurable: true });
+			this.batteryHold.clearSession(sessionId);
 		} else this.confirmedRemovedCueOwners.delete(sessionId);
 		this.retryPendingPluginEvents();
 		this.failureStreaks.clearSession(sessionId);
@@ -2157,6 +2215,30 @@ export class CueEngine {
 	 */
 	getFailureStreaks(): CueFailureStreak[] {
 		return this.failureStreaks.list();
+	}
+
+	/** Whether Cue holds work for power, and what is waiting. */
+	getBatteryStatus(): CueBatteryStatus {
+		return this.batteryHold.getStatus();
+	}
+
+	/**
+	 * Every enabled subscription, once per agent that runs its trigger, by the
+	 * rule the runtime arms sources with: the agent it names, or, when it names
+	 * none, the owner of its cue.yaml.
+	 */
+	private wiredSubscriptions(): CueWiredSubscription[] {
+		const wired: CueWiredSubscription[] = [];
+		for (const [sessionId, state] of this.registry.snapshot()) {
+			for (const subscription of state.config.subscriptions) {
+				if (subscription.enabled === false) continue;
+				if (subscription.agent_id ? subscription.agent_id !== sessionId : state.ownershipWarning) {
+					continue;
+				}
+				wired.push({ sessionId, subscription });
+			}
+		}
+		return wired;
 	}
 
 	/** Returns status of all sessions with Cue configs */
@@ -2428,10 +2510,52 @@ export class CueEngine {
 	}
 
 	/**
+	 * Set or remove `on_battery` on a subscription in its owning session's
+	 * cue.yaml (`null` removes it: follow the Save battery setting), then refresh
+	 * that session. The `maestro-cli cue battery` half of the On battery field on
+	 * a trigger node; like {@link setSubscriptionGate} it lands on every
+	 * subscription of the named trigger.
+	 */
+	async setSubscriptionOnBattery(
+		subscriptionId: string,
+		onBattery: CueOnBattery | null
+	): Promise<CueOnBatteryWriteResult> {
+		const parsedId = parseCueSubscriptionId(subscriptionId);
+		if (!parsedId) return { ok: false, error: `"${subscriptionId}" is not a subscription id.` };
+		const { sessionId, pipeline: targetPipeline, name: subName } = parsedId;
+
+		const session = this.deps.getSessions().find((s) => s.id === sessionId);
+		const projectRoot = session?.projectRoot;
+		if (!projectRoot) return { ok: false, error: `No agent owns subscription "${subName}".` };
+
+		const sub = this.registry
+			.get(sessionId)
+			?.config.subscriptions.find(
+				(s) => s.name === subName && pipelineKeyForSubscription(s) === targetPipeline
+			);
+		// The validator refuses the key on these events, so writing it would make
+		// the subscription stop loading.
+		if (onBattery && sub && !cueEventCanHoldOnBattery(sub.event)) {
+			return { ok: false, error: `"${subName}" never waits for power: ${sub.event} always runs.` };
+		}
+
+		return await this.patchTriggerGroup(
+			sessionId,
+			projectRoot,
+			'setSubscriptionOnBattery',
+			subName,
+			targetPipeline,
+			'battery choice',
+			(record) => writeCueOnBatteryField(record, onBattery)
+		);
+	}
+
+	/**
 	 * Apply `mutate` to every subscription of the named trigger (see
 	 * {@link triggerGroupNames}) under the shared cue.yaml lock, re-running on
-	 * a stale read like {@link setSubscriptionEnabled}. The gate and the
-	 * injection screen are both trigger-node settings, so both land here.
+	 * a stale read like {@link setSubscriptionEnabled}. The gate, the
+	 * injection screen and the battery choice are all trigger-node settings, so
+	 * all three land here.
 	 */
 	private async patchTriggerGroup(
 		sessionId: string,
@@ -2439,7 +2563,7 @@ export class CueEngine {
 		operation: string,
 		subName: string,
 		targetPipeline: string,
-		what: 'gate' | 'screen',
+		what: 'gate' | 'screen' | 'battery choice',
 		mutate: (record: Record<string, unknown>) => void
 	): Promise<{ ok: true; updated: string[] } | { ok: false; error: string }> {
 		let updated: string[];

@@ -664,6 +664,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 									graphError={graphError}
 									leaseBlockedReason={leaseBlockedReason}
 									onRetry={handleRetry}
+									sessions={sessions}
 									activeRuns={activeRuns}
 									queueStatus={queueStatus}
 									dashboardPipelines={dashboardPipelines}

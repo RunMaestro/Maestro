@@ -1,0 +1,393 @@
+/**
+ * Holding Cue work while this computer runs on battery.
+ *
+ * Which subscriptions wait is decided in `src/shared/cue/battery-hold.ts`. This
+ * service owns the rest: when the computer counts as on battery, what is
+ * waiting, and how it starts again. Nothing here ever writes cue.yaml.
+ *
+ * Three behaviors are deliberate:
+ *
+ * - **A change must last.** The power source has to stay changed for
+ *   {@link CUE_BATTERY_SETTLE_MS} before a hold starts or ends, so a bumped
+ *   cable does nothing. The computer's state at engine start needs no wait: it
+ *   did not just change.
+ * - **What is waiting is saved.** Each held event is a row in `cue.db`, so it
+ *   survives a quit, a crash, and Cue being switched off, however long the
+ *   computer stays on battery. A row goes away when its run is dispatched, when
+ *   its subscription is gone or paused, or when its agent is removed.
+ * - **Power does not start everything at once.** Held runs start one at a time,
+ *   oldest first, {@link CUE_BATTERY_RELEASE_STAGGER_MS} apart, and one waits
+ *   while its agent still has work queued. They then pass the usual checks and
+ *   concurrency limits like any other event.
+ */
+
+import type { MainLogLevel } from '../../shared/logger-types';
+import type { CueLogPayload } from '../../shared/cue-log-types';
+import type { CueEvent, CueSubscription } from './cue-types';
+import {
+	CUE_BATTERY_HOLD_REASON,
+	CUE_BATTERY_RELEASE_REASON,
+	cueBatteryHoldItemKey,
+	cueWaitsForPower,
+	type CueBatteryHeldSubscription,
+	type CueBatteryStatus,
+} from '../../shared/cue/battery-hold';
+import { formatCountNoun } from '../../shared/formatters';
+import { errorText } from '../../shared/serializeError';
+import { isOnBattery, whenPowerMayHaveChanged } from '../power-source';
+import {
+	getBatteryHolds,
+	safePersistBatteryHold,
+	safeRemoveBatteryHold,
+	type CueBatteryHoldRecord,
+} from './cue-db';
+
+/** How long the power source must stay changed before it counts. */
+export const CUE_BATTERY_SETTLE_MS = 2 * 60_000;
+
+/** The gap between two held runs starting once power is back. */
+export const CUE_BATTERY_RELEASE_STAGGER_MS = 15_000;
+
+/** One event on its way to a run: the arguments `dispatchSubscription` was called with. */
+export interface CueHoldableDispatch {
+	sessionId: string;
+	subscription: CueSubscription;
+	event: CueEvent;
+	sourceSessionName: string;
+	chainDepth?: number;
+	promptOverride?: string;
+	chainRootId?: string;
+	parentEventId?: string;
+}
+
+/** A subscription some agent runs now. */
+export interface CueWiredSubscription {
+	sessionId: string;
+	subscription: CueSubscription;
+}
+
+export interface CueBatteryHoldDeps {
+	/** The `cueSaveBattery` setting, read live. */
+	isSaveBatteryOn: () => boolean;
+	/** Every enabled subscription, once per agent that runs its trigger. */
+	getWiredSubscriptions: () => CueWiredSubscription[];
+	/** Whether the agent's cue.yaml is loaded. False at boot until it arrives. */
+	isSessionLoaded: (sessionId: string) => boolean;
+	getSessionName: (sessionId: string) => string | undefined;
+	/** Whether every agent the subscription runs on has an empty queue. */
+	hasQueueRoom: (sessionId: string, sub: CueSubscription) => boolean;
+	/** Start a held event. Must not come back to {@link CueBatteryHold.hold}. */
+	dispatch: (held: CueHoldableDispatch) => void;
+	onLog: (level: MainLogLevel, message: string, data?: unknown) => void;
+}
+
+export interface CueBatteryHold {
+	/** Load what an earlier run left waiting and start watching the power source. */
+	start(): void;
+	/** Stop watching. What is waiting stays in the database. */
+	stop(): void;
+	/**
+	 * Keep this event for later when its subscription waits for power now.
+	 * Returns whether it was kept; when false the caller dispatches it.
+	 */
+	hold(dispatch: CueHoldableDispatch): boolean;
+	/** Drop what an agent has waiting: it, or its cue.yaml, is gone. */
+	clearSession(sessionId: string): void;
+	getStatus(): CueBatteryStatus;
+}
+
+function holdKey(row: Pick<CueBatteryHoldRecord, 'sessionId' | 'subscriptionName' | 'itemKey'>) {
+	return `${row.sessionId}\u0000${row.subscriptionName}\u0000${row.itemKey}`;
+}
+
+export function createCueBatteryHold(deps: CueBatteryHoldDeps): CueBatteryHold {
+	const held = new Map<string, CueBatteryHoldRecord>();
+	let watching: AbortController | null = null;
+	/** The power source that counts: the live one once it has lasted. */
+	let onBattery = false;
+	/** When the live source began to differ from {@link onBattery}. */
+	let changedAt: number | null = null;
+	let lastLookAt = 0;
+	/** Whether the user was told a hold is on, and not yet that it ended. */
+	let announced = false;
+	let settleTimer: NodeJS.Timeout | null = null;
+	let releaseTimer: NodeJS.Timeout | null = null;
+
+	/** Read the live power source and move {@link onBattery} once a change has lasted. */
+	function settle(): void {
+		const now = Date.now();
+		const live = isOnBattery();
+		if (live === onBattery) {
+			changedAt = null;
+		} else {
+			// A gap this long between two looks means the computer slept through
+			// it. The change is then older than this look, and overdue work is
+			// about to fire: waiting again would let all of it start on battery.
+			changedAt ??= now - lastLookAt >= CUE_BATTERY_SETTLE_MS ? lastLookAt : now;
+			if (now - changedAt >= CUE_BATTERY_SETTLE_MS) {
+				onBattery = live;
+				changedAt = null;
+			}
+		}
+		lastLookAt = now;
+	}
+
+	function waits(sub: CueSubscription): boolean {
+		return onBattery && cueWaitsForPower(sub, deps.isSaveBatteryOn());
+	}
+
+	/** Tell the user once when a hold starts and once when it ends. */
+	function announce(): void {
+		const waiting = onBattery
+			? deps.getWiredSubscriptions().filter(({ subscription }) => waits(subscription))
+			: [];
+		if (waiting.length > 0 && !announced) {
+			announced = true;
+			const message = `${formatCountNoun(waiting.length, 'subscription')} will wait for power. What they miss starts when this computer is plugged in again.`;
+			deps.onLog('cue', `[CUE] On battery: ${message}`, {
+				type: 'batteryHoldStarted',
+				sessionId: waiting[0].sessionId,
+				message,
+			} satisfies CueLogPayload);
+		} else if (waiting.length === 0 && announced) {
+			// An agent whose config has not loaded yet says nothing about whether
+			// the hold is over, so on battery only a loaded one can end it.
+			if (onBattery && [...held.values()].some((row) => !deps.isSessionLoaded(row.sessionId))) {
+				return;
+			}
+			announced = false;
+			const count = held.size;
+			const message =
+				count === 0
+					? 'Nothing was held.'
+					: `${formatCountNoun(count, 'held run')} will start, spread out.`;
+			const sessionId =
+				held.values().next().value?.sessionId ?? deps.getWiredSubscriptions()[0]?.sessionId ?? '';
+			deps.onLog('cue', `[CUE] Battery hold ended: ${message}`, {
+				type: 'batteryHoldEnded',
+				sessionId,
+				message,
+			} satisfies CueLogPayload);
+		}
+	}
+
+	function remove(row: CueBatteryHoldRecord): void {
+		held.delete(holdKey(row));
+		safeRemoveBatteryHold(row);
+		deps.onLog('cue', `[CUE] "${row.subscriptionName}" is no longer waiting for power`, {
+			type: 'batteryHeldChanged',
+			sessionId: row.sessionId,
+			subscriptionName: row.subscriptionName,
+		} satisfies CueLogPayload);
+	}
+
+	/** The subscription a row belongs to, as it is configured now. */
+	function currentSubscription(row: CueBatteryHoldRecord): CueSubscription | undefined {
+		return deps
+			.getWiredSubscriptions()
+			.find(
+				(wired) =>
+					wired.sessionId === row.sessionId && wired.subscription.name === row.subscriptionName
+			)?.subscription;
+	}
+
+	/** Start the oldest held run that may start. Returns whether any row is still to start. */
+	function releaseNext(): boolean {
+		let more = false;
+		let started = false;
+		const rows = [...held.values()].sort((a, b) => a.heldSince - b.heldSince);
+		for (const row of rows) {
+			// At boot the agents arrive after the engine starts.
+			if (!deps.isSessionLoaded(row.sessionId)) continue;
+			const sub = currentSubscription(row);
+			const event = parseHeldEvent(row);
+			if (!sub || !event || sub.event !== event.type) {
+				deps.onLog(
+					'cue',
+					`[CUE] "${row.subscriptionName}" changed, was paused or was removed while it waited for power - its held run is dropped`
+				);
+				remove(row);
+				continue;
+			}
+			if (waits(sub)) continue;
+			if (started || !deps.hasQueueRoom(row.sessionId, sub)) {
+				more = true;
+				continue;
+			}
+			started = true;
+			deps.onLog(
+				'cue',
+				`[CUE] Starting "${row.subscriptionName}", held on battery (${formatCountNoun(row.fires, 'fire')} as one run)`
+			);
+			// Dispatched before the row goes: a crash in between runs it twice,
+			// where the other order would lose it.
+			deps.dispatch({
+				sessionId: row.sessionId,
+				subscription: sub,
+				event: {
+					...event,
+					payload: { ...event.payload, heldOnBattery: { since: row.heldSince, fires: row.fires } },
+				},
+				sourceSessionName: row.sourceSessionName,
+				chainDepth: row.chainDepth,
+				promptOverride: row.promptOverride,
+				chainRootId: row.chainRootId,
+				parentEventId: row.parentEventId,
+			});
+			remove(row);
+		}
+		return more;
+	}
+
+	function look(): void {
+		if (!watching) return;
+		settle();
+		announce();
+		scheduleSettle();
+		// Unplugged again, though not for long enough to count: start nothing
+		// more until it is known which way this goes.
+		if (releaseTimer || held.size === 0 || (isOnBattery() && !onBattery)) return;
+		if (releaseNext()) {
+			releaseTimer = setTimeout(() => {
+				releaseTimer = null;
+				look();
+			}, CUE_BATTERY_RELEASE_STAGGER_MS);
+			releaseTimer.unref?.();
+		}
+	}
+
+	/** Look again the moment a pending change has lasted long enough. */
+	function scheduleSettle(): void {
+		if (settleTimer) clearTimeout(settleTimer);
+		settleTimer = null;
+		if (changedAt === null) return;
+		settleTimer = setTimeout(look, Math.max(0, changedAt + CUE_BATTERY_SETTLE_MS - Date.now()));
+		settleTimer.unref?.();
+	}
+
+	async function watch(signal: AbortSignal): Promise<void> {
+		while (!signal.aborted) {
+			await whenPowerMayHaveChanged(signal);
+			if (!signal.aborted) look();
+		}
+	}
+
+	return {
+		start(): void {
+			if (watching) return;
+			held.clear();
+			try {
+				for (const row of getBatteryHolds()) held.set(holdKey(row), row);
+			} catch (err) {
+				deps.onLog('warn', `[CUE] Could not read the work held on battery: ${errorText(err)}`);
+			}
+			onBattery = isOnBattery();
+			changedAt = null;
+			lastLookAt = Date.now();
+			// With work already waiting, the user was told before the restart.
+			announced = held.size > 0;
+			watching = new AbortController();
+			void watch(watching.signal);
+		},
+
+		stop(): void {
+			watching?.abort();
+			watching = null;
+			if (settleTimer) clearTimeout(settleTimer);
+			if (releaseTimer) clearTimeout(releaseTimer);
+			settleTimer = null;
+			releaseTimer = null;
+			held.clear();
+			announced = false;
+		},
+
+		hold(dispatch: CueHoldableDispatch): boolean {
+			if (!watching) return false;
+			settle();
+			const { sessionId, subscription, event } = dispatch;
+			const key = {
+				sessionId,
+				subscriptionName: subscription.name,
+				itemKey: cueBatteryHoldItemKey(event),
+			};
+			const prior = held.get(holdKey(key));
+			if (!waits(subscription)) {
+				// This run does the waiting one's work, so that one is not needed.
+				if (prior) remove(prior);
+				return false;
+			}
+			const row: CueBatteryHoldRecord = {
+				...key,
+				eventJson: JSON.stringify(event),
+				sourceSessionName: dispatch.sourceSessionName,
+				promptOverride: dispatch.promptOverride,
+				chainDepth: dispatch.chainDepth,
+				chainRootId: dispatch.chainRootId,
+				parentEventId: dispatch.parentEventId,
+				heldSince: prior?.heldSince ?? Date.now(),
+				fires: (prior?.fires ?? 0) + 1,
+			};
+			held.set(holdKey(row), row);
+			safePersistBatteryHold(row);
+			// One line per held run, not one per missed fire: a five-minute
+			// heartbeat would otherwise write twelve an hour that say nothing new.
+			if (!prior) {
+				deps.onLog('cue', `[CUE] "${subscription.name}" held: ${CUE_BATTERY_HOLD_REASON}`, {
+					type: 'batteryHeldChanged',
+					sessionId,
+					subscriptionName: subscription.name,
+				} satisfies CueLogPayload);
+			}
+			announce();
+			return true;
+		},
+
+		clearSession(sessionId: string): void {
+			for (const row of [...held.values()]) {
+				if (row.sessionId === sessionId) remove(row);
+			}
+		},
+
+		getStatus(): CueBatteryStatus {
+			const bySubscription = new Map<string, CueBatteryHeldSubscription>();
+			for (const row of held.values()) {
+				const key = holdKey({ ...row, itemKey: '' });
+				const entry = bySubscription.get(key);
+				if (entry) {
+					entry.fires += row.fires;
+					entry.runs += 1;
+					entry.heldSince = Math.min(entry.heldSince, row.heldSince);
+					continue;
+				}
+				const sub = currentSubscription(row);
+				const waiting = sub ? waits(sub) : onBattery;
+				bySubscription.set(key, {
+					sessionId: row.sessionId,
+					sessionName: deps.getSessionName(row.sessionId) ?? row.sessionId,
+					subscriptionName: row.subscriptionName,
+					heldSince: row.heldSince,
+					fires: row.fires,
+					runs: 1,
+					reason: waiting ? CUE_BATTERY_HOLD_REASON : CUE_BATTERY_RELEASE_REASON,
+				});
+			}
+			return {
+				saveBattery: deps.isSaveBatteryOn(),
+				onBattery,
+				held: [...bySubscription.values()].sort((a, b) => a.heldSince - b.heldSince),
+			};
+		},
+	};
+}
+
+/** The event of a row, or null when it does not read back as one. */
+function parseHeldEvent(row: CueBatteryHoldRecord): CueEvent | null {
+	try {
+		const parsed = JSON.parse(row.eventJson) as Partial<CueEvent> | null;
+		return parsed && typeof parsed.type === 'string' && typeof parsed.payload === 'object'
+			? (parsed as CueEvent)
+			: null;
+	} catch {
+		return null;
+	}
+}

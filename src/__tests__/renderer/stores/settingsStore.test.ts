@@ -449,6 +449,7 @@ describe('settingsStore', () => {
 			['setDocumentGraphShowExternalLinks', 'documentGraphShowExternalLinks', true],
 			['setDocumentGraphLayoutType', 'documentGraphLayoutType', 'radial'],
 			['setCueHistoryRetentionDays', 'cueHistoryRetentionDays', 30],
+			['setCueSaveBattery', 'cueSaveBattery', true],
 			['setGroupCueEntries', 'groupCueEntries', false],
 			['setStatsCollectionEnabled', 'statsCollectionEnabled', false],
 			['setDefaultStatsTimeRange', 'defaultStatsTimeRange', 'month'],

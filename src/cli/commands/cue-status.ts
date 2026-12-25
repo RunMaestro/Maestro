@@ -1,8 +1,11 @@
 // Cue status command - report whether the Cue engine is running, blocked by a
-// lease, or failed to start (its database would not open)
+// lease, or failed to start (its database would not open), and what it keeps
+// waiting for power
 
 import { withMaestroClient } from '../services/maestro-client';
 import { exitIfMaestroNotRunning } from '../services/session-command';
+import { describeCueBatteryHeld, type CueBatteryStatus } from '../../shared/cue/battery-hold';
+import { formatCountNoun } from '../../shared/formatters';
 import { isCueStartFailureReason } from '../../shared/cue/lease-reason';
 
 interface CueStatusOptions {
@@ -13,6 +16,21 @@ interface CueStatusResponse {
 	type: string;
 	enabled: boolean;
 	leaseBlockedReason: string | null;
+	/** Absent from a build that predates the battery hold; null with no engine. */
+	battery?: CueBatteryStatus | null;
+}
+
+function printBattery(battery: CueBatteryStatus): void {
+	console.log(
+		`Save battery: ${battery.saveBattery ? 'on' : 'off'} (this computer is ${battery.onBattery ? 'on battery' : 'plugged in'})`
+	);
+	if (battery.held.length === 0) return;
+	console.log(`Held: ${formatCountNoun(battery.held.length, 'subscription')}`);
+	for (const held of battery.held) {
+		console.log(
+			`  ${held.subscriptionName} (${held.sessionName}): ${describeCueBatteryHeld(held)}. ${held.reason}`
+		);
+	}
 }
 
 export async function cueStatus(options: CueStatusOptions): Promise<void> {
@@ -28,11 +46,13 @@ export async function cueStatus(options: CueStatusOptions): Promise<void> {
 
 		const enabled = Boolean(result.enabled);
 		const leaseBlockedReason = result.leaseBlockedReason ?? null;
+		const battery = result.battery ?? null;
 
 		if (options.json) {
-			console.log(JSON.stringify({ enabled, leaseBlockedReason }, null, 2));
+			console.log(JSON.stringify({ enabled, leaseBlockedReason, battery }, null, 2));
 		} else if (enabled) {
 			console.log('Cue engine: running');
+			if (battery) printBattery(battery);
 		} else if (leaseBlockedReason && isCueStartFailureReason(leaseBlockedReason)) {
 			console.log(`Cue engine: failed to start. ${leaseBlockedReason}.`);
 		} else if (leaseBlockedReason) {

@@ -55,6 +55,37 @@ function makeSub(overrides: Partial<CueSubscription> = {}): CueSubscription {
 }
 
 describe('createCueDispatchService', () => {
+	describe('battery hold', () => {
+		it('starts nothing for a held event, and loads no gate model for it', () => {
+			const { deps, executeRun } = makeDeps();
+			const evaluateGate = vi.fn<CueGateEvaluator>();
+			const holdOnBattery = vi.fn(() => true);
+			const svc = createCueDispatchService({ ...deps, evaluateGate, holdOnBattery });
+			const sub = makeSub({ gate: 'there is new mail' });
+			const event = createCueEvent('time.heartbeat', 'my-sub');
+
+			expect(svc.dispatchSubscription('owner', sub, event, 'src')).toBe(1);
+
+			expect(holdOnBattery).toHaveBeenCalledWith(
+				expect.objectContaining({ sessionId: 'owner', subscription: sub, event })
+			);
+			expect(executeRun).not.toHaveBeenCalled();
+			expect(evaluateGate).not.toHaveBeenCalled();
+		});
+
+		it('never holds a manual run', () => {
+			const { deps, executeRun } = makeDeps();
+			const holdOnBattery = vi.fn(() => true);
+			const svc = createCueDispatchService({ ...deps, holdOnBattery });
+			const event = createCueEvent('time.heartbeat', 'my-sub', { manual: true });
+
+			svc.dispatchSubscription('owner', makeSub(), event, 'src');
+
+			expect(holdOnBattery).not.toHaveBeenCalled();
+			expect(executeRun).toHaveBeenCalledTimes(1);
+		});
+	});
+
 	describe('single-target', () => {
 		it('returns 1 and dispatches when sub has a prompt', () => {
 			const { deps, executeRun } = makeDeps();

@@ -18,6 +18,11 @@ import type { DebugPackageDependencies } from '../debug-package';
 import type { CueGraphSession, CueRunResult } from '../../shared/cue/contracts';
 import type { CueGateSetting, CueGateWriteResult } from '../../shared/cue/gate';
 import type {
+	CueBatteryStatus,
+	CueOnBattery,
+	CueOnBatteryWriteResult,
+} from '../../shared/cue/battery-hold';
+import type {
 	CueInjectionScreenSetting,
 	CueInjectionScreenWriteResult,
 } from '../../shared/cue/injection-screen';
@@ -100,8 +105,12 @@ export interface WebServerFactoryDependencies {
 		prompt?: string,
 		sourceAgentId?: string
 	) => boolean;
-	/** Direct CUE engine status (enabled + leaseBlockedReason) - bypasses renderer IPC round-trip. */
-	getCueStatus?: () => { enabled: boolean; leaseBlockedReason: string | null };
+	/** Direct CUE engine status (enabled, leaseBlockedReason, battery hold) - bypasses renderer IPC round-trip. */
+	getCueStatus?: () => {
+		enabled: boolean;
+		leaseBlockedReason: string | null;
+		battery: CueBatteryStatus | null;
+	};
 	/** Direct CUE graph-data snapshot - bypasses renderer IPC round-trip.
 	 *  Required by `setGetCueSubscriptionsCallback` to answer the CLI's
 	 *  `get_cue_subscriptions` message in-process instead of forwarding it
@@ -127,6 +136,11 @@ export interface WebServerFactoryDependencies {
 		subscriptionId: string,
 		setting: CueInjectionScreenSetting
 	) => Promise<CueInjectionScreenWriteResult>;
+	/** Set or remove whether a Cue subscription waits for power. */
+	setCueSubscriptionOnBattery?: (
+		subscriptionId: string,
+		onBattery: CueOnBattery | null
+	) => Promise<CueOnBatteryWriteResult>;
 	/** Direct CUE activity-log snapshot - bypasses renderer IPC round-trip.
 	 *  Used by `setGetCueActivityCallback` (web UI's activity dashboard).
 	 *  Same dead-bridge fix as `getCueGraphData`. */

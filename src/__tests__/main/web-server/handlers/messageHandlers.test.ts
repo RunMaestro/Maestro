@@ -755,6 +755,7 @@ function createMockCallbacks(): MessageHandlerCallbacks {
 		getCueSubscriptions: vi.fn().mockResolvedValue([]),
 		toggleCueSubscription: vi.fn().mockResolvedValue(true),
 		setCueSubscriptionGate: vi.fn().mockResolvedValue({ ok: true, updated: ['Triage'] }),
+		setCueSubscriptionOnBattery: vi.fn().mockResolvedValue({ ok: true, updated: ['Triage'] }),
 		setCueSubscriptionInjectionScreen: vi.fn().mockResolvedValue({ ok: true, updated: ['Triage'] }),
 		getCueActivity: vi.fn().mockResolvedValue([]),
 		triggerCueSubscription: vi.fn().mockResolvedValue(true),
@@ -9049,6 +9050,46 @@ describe('WebSocketMessageHandler', () => {
 				message: expect.stringContaining('Missing subscriptionId'),
 			});
 			expect(callbacks.setCueSubscriptionGate).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('Cue battery choice (maestro-cli cue battery)', () => {
+		const lastFrame = () =>
+			JSON.parse((client.socket.send as any).mock.calls.at(-1)[0]) as Record<string, unknown>;
+		const send = (frame: Record<string, unknown>) =>
+			handler.handleMessage(client, { type: 'set_cue_subscription_on_battery', ...frame });
+
+		it('sets a choice, and removes it with null', async () => {
+			for (const onBattery of ['hold', null]) {
+				send({ subscriptionId: 'a1::Triage::Triage', onBattery });
+				await vi.waitFor(() =>
+					expect(callbacks.setCueSubscriptionOnBattery).toHaveBeenLastCalledWith(
+						'a1::Triage::Triage',
+						onBattery
+					)
+				);
+				await vi.waitFor(() =>
+					expect(lastFrame()).toMatchObject({
+						type: 'set_cue_subscription_on_battery_result',
+						success: true,
+						updated: ['Triage'],
+						onBattery,
+					})
+				);
+			}
+		});
+
+		it('refuses a dropped or unknown choice instead of reading it as a removal', () => {
+			send({ subscriptionId: 'a1::T::T' });
+			expect(lastFrame()).toMatchObject({
+				type: 'error',
+				message: expect.stringContaining('Invalid onBattery'),
+			});
+			send({ subscriptionId: 'a1::T::T', onBattery: 'auto' });
+			expect(lastFrame().type).toBe('error');
+			send({ onBattery: 'run' });
+			expect(lastFrame().type).toBe('error');
+			expect(callbacks.setCueSubscriptionOnBattery).not.toHaveBeenCalled();
 		});
 	});
 

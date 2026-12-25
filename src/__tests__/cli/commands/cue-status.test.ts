@@ -29,6 +29,41 @@ describe('cueStatus command', () => {
 		expect(spies.consoleSpy).toHaveBeenCalledWith('Cue engine: running');
 	});
 
+	it('prints what waits for power, and why', async () => {
+		vi.mocked(withMaestroClient).mockImplementation(async (fn) =>
+			fn({
+				sendCommand: vi.fn().mockResolvedValue({
+					type: 'cue_status',
+					enabled: true,
+					leaseBlockedReason: null,
+					battery: {
+						saveBattery: true,
+						onBattery: true,
+						held: [
+							{
+								sessionId: 'a1',
+								sessionName: 'Demo',
+								subscriptionName: 'Beat',
+								heldSince: 1,
+								fires: 3,
+								runs: 1,
+								reason: 'Waiting for power.',
+							},
+						],
+					},
+				}),
+			} as any)
+		);
+
+		await cueStatus({});
+		expect(spies.consoleSpy.mock.calls.map((call) => call[0])).toEqual([
+			'Cue engine: running',
+			'Save battery: on (this computer is on battery)',
+			'Held: 1 subscription',
+			'  Beat (Demo): 3 fires held, 1 run on power. Waiting for power.',
+		]);
+	});
+
 	it('prints blocked and the reason when the lease is held or unreadable', async () => {
 		vi.mocked(withMaestroClient).mockImplementation(async (fn) =>
 			fn({
@@ -94,6 +129,7 @@ describe('cueStatus command', () => {
 		expect(spies.getJsonOutput()).toEqual({
 			enabled: false,
 			leaseBlockedReason: 'Cue engine lease is held by another Maestro process (pid 123)',
+			battery: null,
 		});
 	});
 

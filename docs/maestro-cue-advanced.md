@@ -591,6 +591,49 @@ settings:
 
 Cue also limits failures in a row, runs per chain, chain depth, runs per hour, runs across all agents, and daily spend. See [What Cue enforces at run time](./maestro-cue-safety#what-cue-enforces-at-run-time).
 
+## Saving battery
+
+Cue can hold agent work while your computer runs on battery and start it when power returns. It is off by default. Turn on **Save battery** in Settings > Plugins > Maestro Cue, or run:
+
+```bash
+maestro-cli cue settings set --save-battery true
+```
+
+The setting belongs to this computer. Cue never writes `cue.yaml` to hold or release work.
+
+| Waits for power                                                                    | Still runs                                                                                                                                                    |
+| ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Agent prompts and Auto Runs from `time.heartbeat`, `time.scheduled` and `github.*` | `command` and `notify` actions, `time.once`, `cli.trigger`, webhooks, `agent.completed` chains, file and task triggers, presence events, and every manual run |
+
+**One subscription can choose for itself** with `on_battery`:
+
+```yaml
+- name: Deadline check
+  event: time.scheduled
+  schedule_times: ['16:00']
+  prompt: Check what is due today
+  on_battery: run # never waits
+
+- name: Rebuild the index
+  event: time.heartbeat
+  interval_minutes: 60
+  action: command
+  command: { mode: shell, shell: npm run index }
+  on_battery: hold # always waits, also while Save battery is off
+```
+
+In the pipeline editor this is the **On battery** field on the trigger. From the CLI it is `maestro-cli cue battery <sub> --mode run|hold|auto`.
+
+Things to know:
+
+- **A bumped cable does nothing.** The power source must stay changed for 2 minutes before Cue holds or releases anything. A change that happened while the computer slept counts at once.
+- **A run in progress finishes**, and so does work already in the queue.
+- **Missed fires become one run.** Eight missed heartbeats start one run on power. GitHub items are the exception: each pull request or issue is kept, because the poller reports it only once.
+- **Held runs start spread out**, oldest first, 15 seconds apart, and only when the agent has nothing queued.
+- **Held work survives a restart.** It is in the Cue database, so it also survives a crash or Cue being switched off, and it does not expire. If you pause or delete the subscription, its held work is dropped on release.
+- **You can see what waits.** The Dashboard, `maestro-cli cue list` and `maestro-cli cue status` name each held subscription and the reason. Maestro shows one notice when the hold starts and one when it ends.
+- **The standalone engine never holds.** `maestro-cli cue engine` cannot read the power source, so it treats the computer as plugged in.
+
 ## Sleep/Wake Reconciliation
 
 Cue handles system sleep gracefully:

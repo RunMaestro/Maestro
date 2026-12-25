@@ -102,6 +102,7 @@ import type { GroupSeededCreateReport } from '../../../../shared/groupAgentDefau
 import type { OpenUiSurfaceRequest } from '../../../../shared/uiSurfaces';
 import type { CreateGistResult } from '../../../../shared/gitUtils';
 import type { CueGateSetting, CueGateWriteResult } from '../../../../shared/cue/gate';
+import type { CueOnBattery, CueOnBatteryWriteResult } from '../../../../shared/cue/battery-hold';
 import type {
 	CueInjectionScreenSetting,
 	CueInjectionScreenWriteResult,
@@ -533,6 +534,10 @@ export interface MessageHandlerCallbacks {
 		subscriptionId: string,
 		setting: CueInjectionScreenSetting
 	) => Promise<CueInjectionScreenWriteResult>;
+	setCueSubscriptionOnBattery: (
+		subscriptionId: string,
+		onBattery: CueOnBattery | null
+	) => Promise<CueOnBatteryWriteResult>;
 	getCueActivity: (sessionId?: string, limit?: number) => Promise<CueActivityEntry[]>;
 	getCueFleet?: (request: CueFleetRequest) => Promise<CueFleetResponse | null>;
 	triggerCueSubscription: (

@@ -3,7 +3,7 @@
  *
  * Handles: get_cue_status, get_cue_subscriptions, toggle_cue_subscription,
  * set_cue_subscription_gate, set_cue_subscription_injection_screen,
- * get_cue_activity, get_cue_fleet, trigger_cue_subscription, cue_pipeline_*, cue_bundle_*,
+ * set_cue_subscription_on_battery, get_cue_activity, get_cue_fleet, trigger_cue_subscription, cue_pipeline_*, cue_bundle_*,
  * cue_policy_*, cue_susfactor_*, and Cue CLI parity messages.
  */
 
@@ -21,6 +21,7 @@ import {
 	parseCueInjectionScreenMode,
 	type CueInjectionScreenSetting,
 } from '../../../../shared/cue/injection-screen';
+import { CUE_ON_BATTERY, parseCueOnBattery } from '../../../../shared/cue/battery-hold';
 
 export function handleGetCueStatus(
 	ctx: MessageHandlerContext,
@@ -38,6 +39,7 @@ export function handleGetCueStatus(
 		formatReply: (status) => ({
 			enabled: status.enabled,
 			leaseBlockedReason: status.leaseBlockedReason,
+			battery: status.battery,
 			timestamp: Date.now(),
 		}),
 		errorPrefix: 'Failed to get Cue status',
@@ -240,6 +242,52 @@ export function handleSetCueSubscriptionInjectionScreen(
 				requestId: message.requestId,
 			});
 		});
+}
+
+/**
+ * Handle set_cue_subscription_on_battery message - set or remove whether a
+ * subscription waits for power: `onBattery` is `run`, `hold`, or `null` to
+ * follow the Save battery setting. A frame without the field is refused, not
+ * read as a removal.
+ */
+export function handleSetCueSubscriptionOnBattery(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): void {
+	const reply = { requestId: message.requestId };
+	const { subscriptionId } = message;
+	if (typeof subscriptionId !== 'string' || subscriptionId.length === 0) {
+		ctx.sendError(client, 'Missing subscriptionId', reply);
+		return;
+	}
+	const onBattery = parseCueOnBattery(message.onBattery);
+	if (!onBattery && message.onBattery !== null) {
+		ctx.sendError(
+			client,
+			`Invalid onBattery: must be one of ${CUE_ON_BATTERY.join(', ')}, or null to follow the setting`,
+			reply
+		);
+		return;
+	}
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'setCueSubscriptionOnBattery',
+		notConfigured: 'Cue battery editing is not available',
+		replyType: 'set_cue_subscription_on_battery_result',
+		invoke: (cb) => cb(subscriptionId, onBattery),
+		formatReply: (result) => ({
+			success: result.ok,
+			subscriptionId,
+			...(result.ok ? { updated: result.updated } : { error: result.error }),
+			onBattery,
+			timestamp: Date.now(),
+		}),
+		errorPrefix: 'Failed to set the Cue battery choice',
+		errorExtra: reply,
+	});
 }
 
 /**
@@ -652,6 +700,7 @@ export const CUE_HANDLERS: Record<string, MessageHandlerFn> = {
 	toggle_cue_subscription: handleToggleCueSubscription,
 	set_cue_subscription_gate: handleSetCueSubscriptionGate,
 	set_cue_subscription_injection_screen: handleSetCueSubscriptionInjectionScreen,
+	set_cue_subscription_on_battery: handleSetCueSubscriptionOnBattery,
 	get_cue_activity: handleGetCueActivity,
 	get_cue_fleet: handleGetCueFleet,
 	trigger_cue_subscription: handleTriggerCueSubscription,

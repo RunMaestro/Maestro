@@ -47,6 +47,7 @@ export function registerCueCallbacks(
 		| 'setCueSubscriptionEnabled'
 		| 'setCueSubscriptionGate'
 		| 'setCueSubscriptionInjectionScreen'
+		| 'setCueSubscriptionOnBattery'
 		| 'getCueActivityLog'
 		| 'triggerCueSubscription'
 		| 'getCueSubscriptionTriggerStats'
@@ -57,7 +58,7 @@ export function registerCueCallbacks(
 	server.registerCallbacks({
 		getCueStatus: async () => {
 			if (!deps.getCueStatus) {
-				return { enabled: false, leaseBlockedReason: null };
+				return { enabled: false, leaseBlockedReason: null, battery: null };
 			}
 			return deps.getCueStatus();
 		},
@@ -72,7 +73,8 @@ export function registerCueCallbacks(
 				deps.getCueGraphData(),
 				sessionId,
 				deps.getCueSubscriptionTriggerStats?.() ?? [],
-				deps.getCueFailureStreaks?.() ?? []
+				deps.getCueFailureStreaks?.() ?? [],
+				deps.getCueStatus?.().battery?.held ?? []
 			);
 		},
 
@@ -104,6 +106,15 @@ export function registerCueCallbacks(
 				return { ok: false, error: 'Cue injection screen editing is not available.' };
 			}
 			return deps.setCueSubscriptionInjectionScreen(subscriptionId, setting);
+		},
+
+		// Set whether a subscription waits for power, through the same writer.
+		setCueSubscriptionOnBattery: async (subscriptionId, onBattery) => {
+			if (!deps.setCueSubscriptionOnBattery) {
+				logger.warn('setCueSubscriptionOnBattery dependency not available', 'WebServer');
+				return { ok: false, error: 'Cue battery editing is not available.' };
+			}
+			return deps.setCueSubscriptionOnBattery(subscriptionId, onBattery);
 		},
 
 		// Get Cue activity log - calls engine directly in the main process.

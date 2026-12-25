@@ -17,10 +17,11 @@ import { useMemo } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import type { Theme } from '../../types';
 import type { CuePipeline } from '../../../shared/cue-pipeline-types';
-import type { CueRunResult } from '../../../shared/cue/contracts';
+import type { CueRunResult, CueSessionStatus } from '../../../shared/cue/contracts';
 import type { CueFleetSummary } from '../../../shared/cue/fleet-summary';
 import { isCueStartFailureReason, isUnreadableLeaseReason } from '../../../shared/cue/lease-reason';
 import { ActiveRunsList } from './ActiveRunsList';
+import { CueBatteryBanner } from './CueBatteryBanner';
 import { CueErrorBanner } from './CueErrorBanner';
 import { FleetStatStrip } from './fleet/FleetStatStrip';
 import { WhenItRunsPanel } from './fleet/WhenItRunsPanel';
@@ -35,6 +36,8 @@ export interface CueDashboardProps {
 	/** Set while another Maestro process holds the engine lease. */
 	leaseBlockedReason: string | null;
 	onRetry: () => void;
+	/** Every agent's status: names what waits for power. */
+	sessions: readonly CueSessionStatus[];
 	activeRuns: CueRunResult[];
 	queueStatus: Record<string, number>;
 	dashboardPipelines: CuePipeline[];
@@ -59,6 +62,7 @@ export function CueDashboard({
 	graphError,
 	leaseBlockedReason,
 	onRetry,
+	sessions,
 	activeRuns,
 	queueStatus,
 	dashboardPipelines,
@@ -115,6 +119,8 @@ export function CueDashboard({
 							: `${leaseBlockedReason}. This window will take over automatically when that process stops.`}
 				</CueStatusBanner>
 			)}
+
+			<CueBatteryBanner theme={theme} sessions={sessions} />
 
 			<FleetStatStrip
 				theme={theme}

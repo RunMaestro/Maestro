@@ -897,6 +897,7 @@ const webServerFactoryDeps: WebServerFactoryDependencies = {
 	getCueStatus: () => ({
 		enabled: cueEngine?.isEnabled() ?? false,
 		leaseBlockedReason: cueEngine?.getLeaseBlockedReason() ?? null,
+		battery: cueEngine?.isEnabled() ? cueEngine.getBatteryStatus() : null,
 	}),
 	getCueGraphData: () => {
 		if (!cueEngine) return [];
@@ -914,6 +915,10 @@ const webServerFactoryDeps: WebServerFactoryDependencies = {
 	setCueSubscriptionInjectionScreen: async (subscriptionId, setting) => {
 		if (!cueEngine) return { ok: false, error: 'The Cue engine is not running.' };
 		return cueEngine.setSubscriptionInjectionScreen(subscriptionId, setting);
+	},
+	setCueSubscriptionOnBattery: async (subscriptionId, onBattery) => {
+		if (!cueEngine) return { ok: false, error: 'The Cue engine is not running.' };
+		return cueEngine.setSubscriptionOnBattery(subscriptionId, onBattery);
 	},
 	getCueActivityLog: () => {
 		if (!cueEngine) return [];
@@ -2029,6 +2034,8 @@ app
 				require('./local-models/cue-injection-screen') as typeof import('./local-models/cue-injection-screen');
 			const { hostVisibleProjectRoot } =
 				require('../shared/hostVisibleProjectRoot') as typeof import('../shared/hostVisibleProjectRoot');
+			const { DEFAULT_CUE_SAVE_BATTERY } =
+				require('../shared/cue/battery-hold') as typeof import('../shared/cue/battery-hold');
 			const { DEFAULT_CUE_HISTORY_RETENTION_DAYS } =
 				require('../shared/cue/retention') as typeof import('../shared/cue/retention');
 			const { createSshRemoteStoreAdapter } =
@@ -2340,6 +2347,17 @@ app
 							if (delivered) cueBlockToastAt.set(key, Date.now());
 						}
 					}
+					if (payload?.type === 'batteryHoldStarted' || payload?.type === 'batteryHoldEnded') {
+						emitCueNotifyToast(mainWindow, {
+							agentId: payload.sessionId,
+							title:
+								payload.type === 'batteryHoldStarted'
+									? 'Cue is saving battery'
+									: 'Cue stopped saving battery',
+							message: payload.message,
+							clickAction: { kind: 'open-surface', surface: 'cue' },
+						});
+					}
 					const streakToast = failureStreakToast(payload);
 					if (streakToast) emitCueNotifyToast(mainWindow, streakToast);
 					if (data) {
@@ -2363,6 +2381,7 @@ app
 				// Untrusted text a subscription substitutes is scored by the
 				// `injection-screen` Local Models task, injected the same way.
 				scoreInjection: scoreCueInjectionText,
+				isSaveBatteryOn: () => store.get('cueSaveBattery', DEFAULT_CUE_SAVE_BATTERY) === true,
 				getCueHistoryRetentionDays: () =>
 					store.get('cueHistoryRetentionDays', DEFAULT_CUE_HISTORY_RETENTION_DAYS),
 				// Runs find their provider through the stats DB. Without it every token

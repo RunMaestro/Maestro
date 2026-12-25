@@ -91,6 +91,7 @@ import {
 	resolveOmpWorkbenchSettings,
 	type OmpWorkbenchSettings,
 } from '../../shared/ompWorkbench';
+import { DEFAULT_CUE_SAVE_BATTERY } from '../../shared/cue/battery-hold';
 import {
 	DEFAULT_CUE_HISTORY_RETENTION_DAYS,
 	resolveCueHistoryRetentionDays,
@@ -748,6 +749,7 @@ const corePersistedSettings = createPersistedSettings({
 	cueHistoryRetentionDays: persistedSetting(DEFAULT_CUE_HISTORY_RETENTION_DAYS, {
 		hydrate: resolveCueHistoryRetentionDays,
 	}),
+	cueSaveBattery: persistedSetting(DEFAULT_CUE_SAVE_BATTERY, { hydrate: asBoolean }),
 	groupCueEntries: true,
 	useNativeTitleBar: isWindowsPlatform(),
 	autoHideMenuBar: false,

@@ -1,0 +1,280 @@
+/**
+ * The battery hold: when it starts and ends, one run per held subscription, the
+ * spread on release, and what survives a restart. The power source is the real
+ * module over a fake monitor.
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CueBatteryHoldRecord } from '../../../main/cue/cue-db';
+
+const rows = new Map<string, CueBatteryHoldRecord>();
+const rowKey = (r: Pick<CueBatteryHoldRecord, 'sessionId' | 'subscriptionName' | 'itemKey'>) =>
+	[r.sessionId, r.subscriptionName, r.itemKey].join('|');
+vi.mock('../../../main/cue/cue-db', () => ({
+	getBatteryHolds: () => [...rows.values()],
+	safePersistBatteryHold: (row: CueBatteryHoldRecord) => rows.set(rowKey(row), row),
+	safeRemoveBatteryHold: (row: CueBatteryHoldRecord) => rows.delete(rowKey(row)),
+}));
+
+import {
+	CUE_BATTERY_RELEASE_STAGGER_MS,
+	CUE_BATTERY_SETTLE_MS,
+	createCueBatteryHold,
+	type CueBatteryHold,
+	type CueHoldableDispatch,
+	type CueWiredSubscription,
+} from '../../../main/cue/cue-battery-hold';
+import { installPowerSource, resetPowerSourceForTests } from '../../../main/power-source';
+import type { CueSubscription } from '../../../shared/cue';
+import { createEvent, makeSub } from './cue-test-helpers';
+
+let battery = false;
+let fire: Record<string, () => void> = {};
+let saveBattery = true;
+let wired: CueWiredSubscription[] = [];
+let loaded = true;
+let queueRoom = true;
+let dispatched: CueHoldableDispatch[] = [];
+let logs: Array<{ type?: string }> = [];
+let service: CueBatteryHold;
+
+function make(): CueBatteryHold {
+	return createCueBatteryHold({
+		isSaveBatteryOn: () => saveBattery,
+		getWiredSubscriptions: () => wired,
+		isSessionLoaded: () => loaded,
+		getSessionName: () => 'Demo agent',
+		hasQueueRoom: () => queueRoom,
+		dispatch: (held) => dispatched.push(held),
+		onLog: (_level, _message, data) => logs.push((data ?? {}) as { type?: string }),
+	});
+}
+
+function heartbeat(name: string, overrides: Partial<CueSubscription> = {}): CueSubscription {
+	const subscription = makeSub({ name, event: 'time.heartbeat', ...overrides });
+	wired.push({ sessionId: 'session-1', subscription });
+	return subscription;
+}
+
+function send(subscription: CueSubscription, payload: Record<string, unknown> = {}): boolean {
+	return service.hold({
+		sessionId: 'session-1',
+		subscription,
+		event: createEvent({ id: `evt-${Math.random()}`, type: subscription.event, payload }),
+		sourceSessionName: 'Demo agent',
+	});
+}
+
+async function setPower(onBattery: boolean): Promise<void> {
+	battery = onBattery;
+	fire[onBattery ? 'on-battery' : 'on-ac']();
+	await vi.advanceTimersByTimeAsync(0);
+}
+
+const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+const notices = () =>
+	logs.map((l) => l.type).filter((t) => t === 'batteryHoldStarted' || t === 'batteryHoldEnded');
+
+beforeEach(() => {
+	vi.useFakeTimers();
+	rows.clear();
+	battery = false;
+	fire = {};
+	saveBattery = true;
+	wired = [];
+	loaded = true;
+	queueRoom = true;
+	dispatched = [];
+	logs = [];
+	resetPowerSourceForTests();
+	installPowerSource({
+		isOnBatteryPower: () => battery,
+		on: (event, listener) => (fire[event] = listener),
+	});
+	service = make();
+	service.start();
+});
+
+afterEach(() => {
+	service.stop();
+	resetPowerSourceForTests();
+	vi.useRealTimers();
+});
+
+describe('settling on battery', () => {
+	it('holds nothing for a cable that is back within the settle time', async () => {
+		const sub = heartbeat('beat');
+		await setPower(true);
+		await pass(CUE_BATTERY_SETTLE_MS - 1_000);
+		expect(send(sub)).toBe(false);
+		await setPower(false);
+		await pass(CUE_BATTERY_SETTLE_MS * 2);
+		expect(send(sub)).toBe(false);
+		expect(notices()).toEqual([]);
+	});
+
+	it('holds once battery has lasted, and says so once', async () => {
+		const sub = heartbeat('beat');
+		heartbeat('other');
+		await setPower(true);
+		await pass(CUE_BATTERY_SETTLE_MS);
+		expect(send(sub)).toBe(true);
+		await pass(10 * 60_000);
+		expect(notices()).toEqual(['batteryHoldStarted']);
+	});
+
+	it('counts a change that happened during sleep as already settled', async () => {
+		const sub = heartbeat('beat');
+		battery = true;
+		vi.setSystemTime(Date.now() + 60 * 60_000);
+		expect(send(sub)).toBe(true);
+	});
+
+	it('does nothing on a computer with no battery', async () => {
+		service.stop();
+		resetPowerSourceForTests();
+		service = make();
+		service.start();
+		const sub = heartbeat('beat', { on_battery: 'hold' });
+		await pass(CUE_BATTERY_SETTLE_MS * 3);
+		expect(send(sub)).toBe(false);
+		expect(service.getStatus()).toMatchObject({ onBattery: false, held: [] });
+		expect(notices()).toEqual([]);
+	});
+});
+
+describe('release', () => {
+	async function onSettledBattery(): Promise<void> {
+		await setPower(true);
+		await pass(CUE_BATTERY_SETTLE_MS);
+	}
+
+	it('runs a subscription once however many fires it missed', async () => {
+		const sub = heartbeat('beat');
+		await onSettledBattery();
+		for (let i = 0; i < 8; i++) expect(send(sub)).toBe(true);
+		expect(service.getStatus().held).toMatchObject([{ fires: 8, runs: 1 }]);
+
+		await setPower(false);
+		await pass(CUE_BATTERY_SETTLE_MS - 1_000);
+		expect(dispatched).toHaveLength(0);
+		await pass(10 * 60_000);
+		expect(dispatched).toHaveLength(1);
+		expect(dispatched[0].event.payload.heldOnBattery).toMatchObject({ fires: 8 });
+		expect(service.getStatus().held).toEqual([]);
+		expect(rows.size).toBe(0);
+		expect(notices()).toEqual(['batteryHoldStarted', 'batteryHoldEnded']);
+	});
+
+	it('keeps every pull request, because the poller reports each only once', async () => {
+		const sub = heartbeat('prs', { event: 'github.pull_request' });
+		await onSettledBattery();
+		send(sub, { repo: 'octo/demo', number: 1 });
+		send(sub, { repo: 'octo/demo', number: 2 });
+		expect(service.getStatus().held).toMatchObject([{ fires: 2, runs: 2 }]);
+		await setPower(false);
+		await pass(10 * 60_000);
+		expect(dispatched.map((d) => d.event.payload.number)).toEqual([1, 2]);
+	});
+
+	it('spreads the runs, oldest first, and waits for a full queue', async () => {
+		const names = ['a', 'b', 'c'];
+		const subs = names.map((name) => heartbeat(name));
+		await onSettledBattery();
+		for (const sub of subs) {
+			send(sub);
+			await pass(1_000);
+		}
+		await setPower(false);
+		await pass(CUE_BATTERY_SETTLE_MS);
+		expect(dispatched.map((d) => d.subscription.name)).toEqual(['a']);
+		await pass(CUE_BATTERY_RELEASE_STAGGER_MS);
+		expect(dispatched.map((d) => d.subscription.name)).toEqual(['a', 'b']);
+		queueRoom = false;
+		await pass(CUE_BATTERY_RELEASE_STAGGER_MS * 4);
+		expect(dispatched).toHaveLength(2);
+		queueRoom = true;
+		await pass(60_000);
+		expect(dispatched.map((d) => d.subscription.name)).toEqual(names);
+	});
+
+	it('starts nothing more when the cable comes out again', async () => {
+		const subs = ['a', 'b'].map((name) => heartbeat(name));
+		await onSettledBattery();
+		subs.forEach((sub) => send(sub));
+		await setPower(false);
+		await pass(CUE_BATTERY_SETTLE_MS);
+		expect(dispatched).toHaveLength(1);
+		await setPower(true);
+		await pass(10 * 60_000);
+		expect(dispatched).toHaveLength(1);
+		expect(service.getStatus().held).toHaveLength(1);
+	});
+
+	it('releases on battery when the setting is switched off', async () => {
+		const sub = heartbeat('beat');
+		await onSettledBattery();
+		send(sub);
+		saveBattery = false;
+		await pass(2 * 60_000);
+		expect(dispatched).toHaveLength(1);
+	});
+
+	it('drops held work whose subscription is gone', async () => {
+		const sub = heartbeat('beat');
+		await onSettledBattery();
+		send(sub);
+		wired = [];
+		await setPower(false);
+		await pass(10 * 60_000);
+		expect(dispatched).toHaveLength(0);
+		expect(rows.size).toBe(0);
+	});
+
+	it('lets a live fire on power do the work of the held run', async () => {
+		const sub = heartbeat('beat');
+		await onSettledBattery();
+		send(sub);
+		loaded = false;
+		await setPower(false);
+		await pass(CUE_BATTERY_SETTLE_MS);
+		expect(send(sub)).toBe(false);
+		loaded = true;
+		await pass(10 * 60_000);
+		expect(dispatched).toHaveLength(0);
+	});
+});
+
+describe('restart', () => {
+	it('keeps held work, does not announce it twice, and runs it on power', async () => {
+		const sub = heartbeat('beat');
+		await setPower(true);
+		await pass(CUE_BATTERY_SETTLE_MS);
+		send(sub);
+		service.stop();
+
+		loaded = false;
+		service = make();
+		service.start();
+		await pass(5 * 60_000);
+		loaded = true;
+		expect(service.getStatus().held).toMatchObject([{ subscriptionName: 'beat', fires: 1 }]);
+		await pass(5 * 60_000);
+		expect(notices()).toEqual(['batteryHoldStarted']);
+		expect(dispatched).toHaveLength(0);
+
+		await setPower(false);
+		await pass(10 * 60_000);
+		expect(dispatched).toHaveLength(1);
+	});
+
+	it('forgets an agent that is removed', async () => {
+		const sub = heartbeat('beat');
+		await setPower(true);
+		await pass(CUE_BATTERY_SETTLE_MS);
+		send(sub);
+		service.clearSession('session-1');
+		expect(rows.size).toBe(0);
+		expect(service.getStatus().held).toEqual([]);
+	});
+});

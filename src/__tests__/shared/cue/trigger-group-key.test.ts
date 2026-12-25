@@ -36,6 +36,10 @@ describe('triggerGroupKey', () => {
 		expect(triggerGroupKey(sub())).not.toBe(triggerGroupKey(sub({ event: 'github.issue' })));
 	});
 
+	it('separates triggers whose battery choice differs', () => {
+		expect(triggerGroupKey(sub())).not.toBe(triggerGroupKey(sub({ on_battery: 'run' })));
+	});
+
 	it('ignores filter key order', () => {
 		const a = sub({ filter: { author: 'alice', draft: false } });
 		const b = sub({ filter: { draft: false, author: 'alice' } });

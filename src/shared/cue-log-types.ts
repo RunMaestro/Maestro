@@ -209,6 +209,26 @@ export type CueLogPayload =
 			/** Length of the streak that just ended. */
 			consecutiveFailures: number;
 	  }
+	| {
+			/**
+			 * The computer settled on battery and Cue started holding work, or
+			 * the hold ended. One of each per hold, not one per subscription:
+			 * these are what the desktop turns into its two notices.
+			 */
+			type: 'batteryHoldStarted' | 'batteryHoldEnded';
+			/** An agent the hold covers, for the notice's jump target. */
+			sessionId: string;
+			message: string;
+	  }
+	| {
+			/**
+			 * A subscription started waiting for power, or stopped waiting.
+			 * Refreshes the held state in open views; raises no notice.
+			 */
+			type: 'batteryHeldChanged';
+			sessionId: string;
+			subscriptionName: string;
+	  }
 	| { type: 'zombieProcess'; pid: number; runId: string }
 	| {
 			type: 'pathTraversalBlocked';

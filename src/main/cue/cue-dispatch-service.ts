@@ -39,6 +39,7 @@ import { buildCueTemplateContext } from './cue-template-context-builder';
 import { resolveSourceOutputMaxChars } from './cue-output-filter';
 import type { CueDispatchPolicyContext } from './cue-queue-persistence';
 import { resolveFanOutTargets } from '../../shared/cue/fan-out-targets';
+import type { CueHoldableDispatch } from './cue-battery-hold';
 
 export type { CueDispatchPolicyContext };
 
@@ -161,6 +162,13 @@ export interface CueDispatchServiceDeps {
 	 */
 	injectionQuarantine?: CueInjectionQuarantine;
 	/**
+	 * Keep an event for later when its subscription waits for power (see
+	 * `cue-battery-hold.ts`). Returns whether it was kept. Asked before the gate
+	 * and the screen, so a held event loads no model on battery, and once: a
+	 * released event comes back with `skipBatteryHold`.
+	 */
+	holdOnBattery?: (dispatch: CueHoldableDispatch) => boolean;
+	/**
 	 * Whether the engine is still running. A check is awaited, and the engine
 	 * can stop while one is in flight; the dispatch is dropped then rather
 	 * than starting a run on a stopped engine.
@@ -206,7 +214,9 @@ export interface CueDispatchService {
 		promptOverride?: string,
 		chainRootId?: string,
 		parentEventId?: string,
-		approval?: CueDispatchApproval
+		approval?: CueDispatchApproval,
+		/** The event has waited already, or a person asked for this run. */
+		skipBatteryHold?: boolean
 	): number;
 	/**
 	 * Quarantine every outside event whose screen has not answered, because
@@ -546,11 +556,31 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 			promptOverride?: string,
 			chainRootId?: string,
 			parentEventId?: string,
-			approval?: CueDispatchApproval
+			approval?: CueDispatchApproval,
+			skipBatteryHold?: boolean
 		): number {
 			if (!authorizePluginCueEvent(event, ownerSessionId, sub.name, false)) return 0;
 			// Durable fan-out has no atomic admission contract in this API version.
 			if (isDurableCueEvent(event) && sub.fan_out?.length) return 0;
+			// A held event counts as accepted: its source may record it as
+			// handled, and it runs (and is counted below) when power is back.
+			if (
+				!skipBatteryHold &&
+				!approval &&
+				event.payload.manual !== true &&
+				deps.holdOnBattery?.({
+					sessionId: ownerSessionId,
+					subscription: sub,
+					event,
+					sourceSessionName,
+					chainDepth,
+					promptOverride,
+					chainRootId,
+					parentEventId,
+				})
+			) {
+				return 1;
+			}
 			// Telemetry: one `trigger_fired` per subscription dispatch (not per
 			// fan-out target). Best-effort and gated on Encore flags inside the
 			// telemetry module - never throws into the dispatch path.
