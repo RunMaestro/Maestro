@@ -52,6 +52,7 @@ import {
 	warmAcpSessionManager,
 } from '../../process-manager/spawners/WarmAcpSessionManager';
 import { logger } from '../../utils/logger';
+import { foldPathCase } from '../../utils/real-path-containment';
 import { resolveAgentAccountDir } from '../../agents/provider-account-dirs';
 import { readOwnedAgentSessionMessages } from './agentSessions';
 import { createSafeSend } from '../../utils/safe-send';
@@ -126,7 +127,7 @@ export function evaluateHostDeletePathSafety(
 	// `ompWorkbench && deletePathGuards`.
 	const enforceWorktreeOnly = enabled && wbSettings.deletePathGuards;
 	const absTarget = path.resolve(request.targetPath);
-	const normTarget = absTarget.replace(/\\/g, '/').toLowerCase();
+	const normTarget = foldPathCase(absTarget.replace(/\\/g, '/'));
 	const sessions = (sessionsStore?.get('sessions', []) ?? []) as Array<{
 		id?: string;
 		cwd?: string;
@@ -135,7 +136,7 @@ export function evaluateHostDeletePathSafety(
 	}>;
 	const matchingSessions = sessions.filter((s) => {
 		if (!s) return false;
-		const otherCwd = (s.cwd ?? s.projectRoot ?? '').replace(/\\/g, '/').toLowerCase();
+		const otherCwd = foldPathCase((s.cwd ?? s.projectRoot ?? '').replace(/\\/g, '/'));
 		if (!otherCwd) return false;
 		return otherCwd === normTarget || otherCwd.startsWith(`${normTarget}/`);
 	});

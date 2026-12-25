@@ -5074,5 +5074,64 @@ This is a Symphony task document.
 				resetSymphonyGhTokenCache();
 			}
 		});
+
+		it('asks gh for the github.com token, whatever host GH_HOST names', async () => {
+			const { getSymphonyGitHubHeaders, resetSymphonyGhTokenCache } =
+				await import('../../../../main/ipc/handlers/symphony/shared');
+			vi.stubEnv('GH_TOKEN', '');
+			vi.stubEnv('GITHUB_TOKEN', '');
+			try {
+				resetSymphonyGhTokenCache();
+				vi.mocked(execFileNoThrow).mockClear();
+				vi.mocked(execFileNoThrow).mockResolvedValueOnce({
+					stdout: 'gho_public\n',
+					stderr: '',
+					exitCode: 0,
+				});
+				expect((await getSymphonyGitHubHeaders()).Authorization).toBe('Bearer gho_public');
+				expect(vi.mocked(execFileNoThrow).mock.calls[0][1]).toEqual([
+					'auth',
+					'token',
+					'--hostname',
+					'github.com',
+				]);
+			} finally {
+				vi.unstubAllEnvs();
+				resetSymphonyGhTokenCache();
+			}
+		});
+	});
+
+	describe('fetchSymphonyGitHubApi', () => {
+		it('repeats a public read without a token GitHub rejects, then leaves that token out', async () => {
+			const { fetchSymphonyGitHubApi, resetSymphonyGhTokenCache } =
+				await import('../../../../main/ipc/handlers/symphony/shared');
+			vi.stubEnv('GH_TOKEN', 'gho_expired');
+			vi.stubEnv('GITHUB_TOKEN', '');
+			try {
+				resetSymphonyGhTokenCache();
+				vi.mocked(execFileNoThrow).mockResolvedValueOnce({
+					stdout: '',
+					stderr: 'not logged in',
+					exitCode: 1,
+				});
+				const sent: Array<string | undefined> = [];
+				mockFetch.mockReset();
+				mockFetch.mockImplementation(async (_url: string, init: RequestInit) => {
+					const auth = (init.headers as Record<string, string>).Authorization;
+					sent.push(auth);
+					return { ok: !auth, status: auth ? 401 : 200 };
+				});
+
+				const url = 'https://api.github.com/repos/owner/repo';
+				expect((await fetchSymphonyGitHubApi(url)).status).toBe(200);
+				expect((await fetchSymphonyGitHubApi(url)).status).toBe(200);
+				expect(sent).toEqual(['Bearer gho_expired', undefined, undefined]);
+			} finally {
+				mockFetch.mockReset();
+				vi.unstubAllEnvs();
+				resetSymphonyGhTokenCache();
+			}
+		});
 	});
 });

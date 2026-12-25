@@ -130,12 +130,15 @@ export async function runRemoteDiffReviewCommand(
 			resultMeta: { cwd: repo.cwd },
 			getStore: () => useDiffReviewStore.getState(),
 			loadSnapshot: async () => {
-				const { diff } =
+				const studio =
 					selectStudioEnabled(useSettingsStore.getState()) &&
-					typeof gitService.getReviewDiff === 'function'
-						? await gitService.getReviewDiff(repo.cwd, repo.sshRemoteId)
-						: await gitService.getDiff(repo.cwd, undefined, repo.sshRemoteId);
-				return { ok: true, snapshot: parseGitDiff(diff) };
+					typeof gitService.getReviewDiff === 'function';
+				const { diff } = studio
+					? await gitService.getReviewDiff(repo.cwd, repo.sshRemoteId)
+					: await gitService.getDiff(repo.cwd, undefined, repo.sshRemoteId);
+				// Read the paths the way the viewer that draws this diff does, or a
+				// quoted name (`é.ts`) is not found and its comments read as outdated.
+				return { ok: true, snapshot: parseGitDiff(diff, studio) };
 			},
 			createComment: (files) => {
 				const resolved = anchorForLines(

@@ -4,7 +4,6 @@ import path from 'path';
 import { logger } from '../../../utils/logger';
 import { createSafeSend } from '../../../utils/safe-send';
 import { createIpcHandler } from '../../../utils/ipcHandler';
-import { fetchWithTimeout } from '../../../utils/fetchWithTimeout';
 import { GITHUB_API_BASE } from '../../../../shared/symphony-constants';
 import type {
 	ActiveContribution,
@@ -20,8 +19,7 @@ import {
 	broadcastSymphonyUpdate,
 	getSymphonyDir,
 	SymphonyHandlerDependencies,
-	SYMPHONY_GITHUB_API_TIMEOUT_MS,
-	getSymphonyGitHubHeaders,
+	fetchSymphonyGitHubApi,
 } from './shared';
 
 /**
@@ -41,9 +39,8 @@ async function discoverPRByBranch(
 		const [owner] = repoSlug.split('/');
 		const headRef = `${headOwner || owner}:${branchName}`;
 		const apiUrl = `${GITHUB_API_BASE}/repos/${repoSlug}/pulls?head=${encodeURIComponent(headRef)}&state=all&per_page=1`;
-		const headers = await getSymphonyGitHubHeaders();
 
-		const response = await fetchWithTimeout(apiUrl, { headers }, SYMPHONY_GITHUB_API_TIMEOUT_MS);
+		const response = await fetchSymphonyGitHubApi(apiUrl);
 
 		if (!response.ok) {
 			logger.warn('Failed to query GitHub for PRs by branch', LOG_CONTEXT, {
@@ -185,12 +182,7 @@ export function registerSyncHandlers({ app, getMainWindow }: SymphonyHandlerDepe
 					try {
 						// Fetch PR status from GitHub API
 						const prUrl = `${GITHUB_API_BASE}/repos/${completed.repoSlug}/pulls/${completed.prNumber}`;
-						const headers = await getSymphonyGitHubHeaders();
-						const response = await fetchWithTimeout(
-							prUrl,
-							{ headers },
-							SYMPHONY_GITHUB_API_TIMEOUT_MS
-						);
+						const response = await fetchSymphonyGitHubApi(prUrl);
 
 						if (!response.ok) {
 							results.errors.push(`Failed to check PR #${completed.prNumber}: ${response.status}`);
@@ -316,12 +308,7 @@ export function registerSyncHandlers({ app, getMainWindow }: SymphonyHandlerDepe
 
 					try {
 						const prUrl = `${GITHUB_API_BASE}/repos/${contribution.repoSlug}/pulls/${contribution.draftPrNumber}`;
-						const headers = await getSymphonyGitHubHeaders();
-						const response = await fetchWithTimeout(
-							prUrl,
-							{ headers },
-							SYMPHONY_GITHUB_API_TIMEOUT_MS
-						);
+						const response = await fetchSymphonyGitHubApi(prUrl);
 
 						if (!response.ok) {
 							results.errors.push(
@@ -521,12 +508,7 @@ export function registerSyncHandlers({ app, getMainWindow }: SymphonyHandlerDepe
 					// Step 4: If we have a PR, check its status
 					if (contribution.draftPrNumber) {
 						const prUrl = `${GITHUB_API_BASE}/repos/${contribution.repoSlug}/pulls/${contribution.draftPrNumber}`;
-						const headers = await getSymphonyGitHubHeaders();
-						const response = await fetchWithTimeout(
-							prUrl,
-							{ headers },
-							SYMPHONY_GITHUB_API_TIMEOUT_MS
-						);
+						const response = await fetchSymphonyGitHubApi(prUrl);
 
 						if (response.ok) {
 							const pr = (await response.json()) as {

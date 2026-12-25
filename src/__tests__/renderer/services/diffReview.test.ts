@@ -510,7 +510,7 @@ describe('runRemoteDiffReviewCommand (maestro-cli diff-review)', () => {
 		useSettingsStore.setState({ encoreFeatures: { ...prevEncore, studio: true } });
 		seed();
 		const untrackedDiff = [
-			'diff --git a/dev/null b/src/new-file.ts',
+			'diff --git a/src/new-file.ts b/src/new-file.ts',
 			'new file mode 100644',
 			'--- /dev/null',
 			'+++ b/src/new-file.ts',
@@ -530,6 +530,38 @@ describe('runRemoteDiffReviewCommand (maestro-cli diff-review)', () => {
 			});
 			expect(result.success).toBe(true);
 			expect(mockGetReviewDiff).toHaveBeenCalledWith(target().cwd, undefined);
+		} finally {
+			mockGetReviewDiff.mockReset();
+			useSettingsStore.setState({ encoreFeatures: prevEncore });
+		}
+	});
+
+	it('finds a file whose name git quotes, as the Studio viewer does', async () => {
+		const { useSettingsStore } = await import('../../../renderer/stores/settingsStore');
+		const prevEncore = useSettingsStore.getState().encoreFeatures;
+		useSettingsStore.setState({ encoreFeatures: { ...prevEncore, studio: true } });
+		seed();
+		const quoted = '\\303\\251.ts';
+		mockGetReviewDiff.mockImplementation(async () => ({
+			diff: [
+				`diff --git "a/${quoted}" "b/${quoted}"`,
+				'new file mode 100644',
+				'--- /dev/null',
+				`+++ "b/${quoted}"`,
+				'@@ -0,0 +1 @@',
+				'+export const added = true;',
+			].join('\n'),
+		}));
+		try {
+			const result = await runRemoteDiffReviewCommand({
+				action: 'add',
+				sessionId: 'agent-1',
+				path: 'é.ts',
+				startLine: 1,
+				side: 'new',
+				body: 'Review it',
+			});
+			expect(result).toMatchObject({ success: true });
 		} finally {
 			mockGetReviewDiff.mockReset();
 			useSettingsStore.setState({ encoreFeatures: prevEncore });

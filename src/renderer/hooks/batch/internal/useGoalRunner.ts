@@ -45,7 +45,7 @@ import { logger } from '../../../utils/logger';
 import { notifyToast } from '../../../stores/notificationStore';
 import { useSessionStore, selectSessionById } from '../../../stores/sessionStore';
 import { takeAutoRunEndedOnAgentError, useBatchStore } from '../../../stores/batchStore';
-import { clearAutoResume } from '../../../stores/autoRunResumeStore';
+import { clearAutoResume, useAutoRunResumeStore } from '../../../stores/autoRunResumeStore';
 import { resolveAutoResumePolicy } from '../../../../shared/autorunAutoResume';
 import {
 	noteAutoRunStatsId,
@@ -687,34 +687,41 @@ export function useGoalRunner({
 					break;
 				}
 
-				// Limit pause: if this iteration's spawn hit a token/API/credit or rate
-				// limit, do NOT consume the iteration. The agent-error listener has
-				// already parked the batch on the error (`batchRunStates[id].error`; a
-				// `-batch-` failure is kept off the session's own `agentError` so it
-				// cannot block the chat tab); here we mirror the spec-driven runner by awaiting an
-				// unblock signal on the shared errorResolution promise. On resume we retry
-				// the SAME iteration with the same prompt. Restart durability is out of
-				// scope (Phase 4): the loop is still alive in memory, it just parks here.
+				// Error pause: if this iteration's spawn hit a token/API/credit or rate
+				// limit, or an ordinary error that auto-resume has scheduled a retry for,
+				// do NOT consume the iteration. An ordinary error nothing will resume (the
+				// run opted out, or its attempts are used up) is a failed iteration.
+				//
+				// The agent-error listener has already parked the batch on the error
+				// (`batchRunStates[id].error`; a `-batch-` failure is kept off the
+				// session's own `agentError` so it cannot block the chat tab); here we
+				// mirror the spec-driven runner by awaiting an unblock signal on the shared
+				// errorResolution promise. On resume we retry the SAME iteration with the
+				// same prompt. Restart durability is out of scope (Phase 4): the loop is
+				// still alive in memory, it just parks here.
 				if (!result.success) {
-					// The limit error arrives via a separate IPC event (agent-error) that
+					// The error arrives via a separate IPC event (agent-error) that
 					// the listener commits to the store. That event and this spawn's invoke
 					// reply race; if the reply settled first, the store isn't stamped yet.
-					// Re-read across a few short ticks before concluding this wasn't a limit
+					// Re-read across a few short ticks before concluding this wasn't an error
 					// pause, so detection is order-independent. Guard on the timestamp so a
 					// stale agentError from an earlier iteration can't be mistaken for this
-					// spawn's failure. Bounded so a genuine non-limit failure still falls
+					// spawn's failure. Bounded so a failure with no pause still falls
 					// through quickly to regular failure handling.
-					const readLimitError = () => {
+					const readPausingError = () => {
+						const resumeScheduled =
+							useAutoRunResumeStore.getState().entries[sessionId]?.nextResumeAt != null;
 						const batchErr = useBatchStore.getState().batchRunStates[sessionId]?.error;
 						const sessionErr = selectSessionById(sessionId)(useSessionStore.getState())?.agentError;
 						return [batchErr, sessionErr].find(
-							(err) => err && isLimitError(err) && err.timestamp >= iterationStart
+							(err) =>
+								err && err.timestamp >= iterationStart && (isLimitError(err) || resumeScheduled)
 						);
 					};
-					let pausedError = readLimitError();
+					let pausedError = readPausingError();
 					for (let attempt = 0; !pausedError && attempt < 5; attempt++) {
 						await new Promise((resolve) => setTimeout(resolve, 10));
-						pausedError = readLimitError();
+						pausedError = readPausingError();
 					}
 					if (pausedError) {
 						// Ensure an unblock promise exists. The agent-error listener usually

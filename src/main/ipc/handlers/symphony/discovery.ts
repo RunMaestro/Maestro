@@ -31,9 +31,8 @@ import {
 	getCachePath,
 	writeCache,
 	SymphonyHandlerDependencies,
-	SYMPHONY_GITHUB_API_TIMEOUT_MS,
 	SYMPHONY_DOCUMENT_FETCH_TIMEOUT_MS,
-	getSymphonyGitHubHeaders,
+	fetchSymphonyGitHubApi,
 } from './shared';
 
 /**
@@ -216,17 +215,12 @@ async function fetchRegistries(customUrls: string[]): Promise<SymphonyRegistry> 
 async function fetchStarCounts(repoSlugs: string[]): Promise<Record<string, number>> {
 	const CONCURRENCY = 5;
 	const counts: Record<string, number> = {};
-	const headers = await getSymphonyGitHubHeaders();
 
 	for (let i = 0; i < repoSlugs.length; i += CONCURRENCY) {
 		const batch = repoSlugs.slice(i, i + CONCURRENCY);
 		const results = await Promise.allSettled(
 			batch.map(async (slug) => {
-				const response = await fetchWithTimeout(
-					`${GITHUB_API_BASE}/repos/${slug}`,
-					{ headers },
-					SYMPHONY_GITHUB_API_TIMEOUT_MS
-				);
+				const response = await fetchSymphonyGitHubApi(`${GITHUB_API_BASE}/repos/${slug}`);
 				if (!response.ok) return { slug, stars: 0 };
 				const data = (await response.json()) as { stargazers_count?: number };
 				return { slug, stars: data.stargazers_count ?? 0 };
@@ -252,8 +246,7 @@ async function enrichIssuesWithPRStatus(repoSlug: string, issues: SymphonyIssue[
 	try {
 		// Fetch open PRs for the repository
 		const prsUrl = `${GITHUB_API_BASE}/repos/${repoSlug}/pulls?state=open&per_page=100`;
-		const headers = await getSymphonyGitHubHeaders();
-		const response = await fetchWithTimeout(prsUrl, { headers }, SYMPHONY_GITHUB_API_TIMEOUT_MS);
+		const response = await fetchSymphonyGitHubApi(prsUrl);
 
 		if (!response.ok) {
 			logger.warn(`Failed to fetch PRs for issue status: ${response.status}`, LOG_CONTEXT);
@@ -312,8 +305,7 @@ async function fetchIssues(repoSlug: string): Promise<SymphonyIssue[]> {
 
 	try {
 		const url = `${GITHUB_API_BASE}/repos/${repoSlug}/issues?labels=${encodeURIComponent(SYMPHONY_ISSUE_LABEL)}&state=open`;
-		const headers = await getSymphonyGitHubHeaders();
-		const response = await fetchWithTimeout(url, { headers }, SYMPHONY_GITHUB_API_TIMEOUT_MS);
+		const response = await fetchSymphonyGitHubApi(url);
 
 		if (!response.ok) {
 			throw new SymphonyError(`Failed to fetch issues: ${response.status}`, 'github_api');
@@ -384,10 +376,9 @@ async function fetchIssueCounts(repoSlugs: string[]): Promise<Record<string, num
 	}
 
 	let page = 1;
-	const headers = await getSymphonyGitHubHeaders();
 	while (true) {
 		const url = `${GITHUB_API_BASE}/search/issues?q=${query}&per_page=100&page=${page}`;
-		const response = await fetchWithTimeout(url, { headers }, SYMPHONY_GITHUB_API_TIMEOUT_MS);
+		const response = await fetchSymphonyGitHubApi(url);
 
 		if (!response.ok) {
 			throw new SymphonyError(`Search API failed: ${response.status}`, 'github_api');

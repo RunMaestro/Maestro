@@ -404,6 +404,8 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 	// handled by the lazy useState init above, not here.
 	useEffect(() => {
 		if (isOpen && initialTab && !initialSettingId?.startsWith('plugin-settings:')) {
+			// An active search hides the tab body, so the tab asked for would stay unseen.
+			setQueryRef.current('');
 			setActiveTab(initialTab);
 		}
 	}, [isOpen, initialTab, initialSettingId, initialNavigationRequest]);

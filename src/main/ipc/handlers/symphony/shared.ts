@@ -7,6 +7,7 @@ import { SafeSendFn } from '../../../utils/safe-send';
 import type { SessionsData, MaestroSettings } from '../../../stores/types';
 import { createHandlerOpts } from '../../../utils/ipcHandler';
 import { execFileNoThrow } from '../../../utils/execFile';
+import { fetchWithTimeout } from '../../../utils/fetchWithTimeout';
 import { getExpandedEnv } from '../../../agents/path-prober';
 import { resolveGhPath } from '../../../utils/cliDetection';
 import { atomicWriteJson, createKeyedWriteQueue } from '../../../utils/atomic-json-store';
@@ -616,29 +617,49 @@ const SYMPHONY_GH_TOKEN_TTL_MS = 5 * 60 * 1000;
 const SYMPHONY_GH_TOKEN_TIMEOUT_MS = 3_000;
 
 let cachedGhToken: { value: string | null; expiresAt: number } | null = null;
+/** The `gh` lookup now running, shared by requests that start together. */
+let ghTokenLookup: Promise<string | null> | null = null;
+/** Tokens GitHub answered 401 to, and until when they are left out of requests. */
+const rejectedGhTokens = new Map<string, number>();
 
 /** Reset cached GitHub token (for tests). */
 export function resetSymphonyGhTokenCache(): void {
 	cachedGhToken = null;
+	ghTokenLookup = null;
+	rejectedGhTokens.clear();
+}
+
+function isRejectedGhToken(token: string): boolean {
+	return (rejectedGhTokens.get(token) ?? 0) > Date.now();
 }
 
 async function resolveSymphonyGhToken(): Promise<string | null> {
 	const envToken = (process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '').trim();
-	if (envToken) return envToken;
+	if (envToken && !isRejectedGhToken(envToken)) return envToken;
 
-	const now = Date.now();
-	if (cachedGhToken && cachedGhToken.expiresAt > now) {
+	if (cachedGhToken && cachedGhToken.expiresAt > Date.now()) {
 		return cachedGhToken.value;
 	}
+	ghTokenLookup ??= lookUpGhToken().finally(() => {
+		ghTokenLookup = null;
+	});
+	return ghTokenLookup;
+}
 
+async function lookUpGhToken(): Promise<string | null> {
+	const now = Date.now();
 	try {
 		const ghPath = await resolveGhPath();
-		const result = await execFileNoThrow(ghPath, ['auth', 'token'], undefined, {
-			env: getExpandedEnv(),
-			timeout: SYMPHONY_GH_TOKEN_TIMEOUT_MS,
-		});
+		// The API base is always github.com; without the flag, `GH_HOST` picks an
+		// Enterprise host and its token goes to the wrong server.
+		const result = await execFileNoThrow(
+			ghPath,
+			['auth', 'token', '--hostname', 'github.com'],
+			undefined,
+			{ env: getExpandedEnv(), timeout: SYMPHONY_GH_TOKEN_TIMEOUT_MS }
+		);
 		const token = result.exitCode === 0 ? result.stdout.trim() : '';
-		const value = token.length > 0 ? token : null;
+		const value = token.length > 0 && !isRejectedGhToken(token) ? token : null;
 		cachedGhToken = { value, expiresAt: now + SYMPHONY_GH_TOKEN_TTL_MS };
 		return value;
 	} catch {
@@ -662,6 +683,26 @@ export async function getSymphonyGitHubHeaders(): Promise<Record<string, string>
 		headers.Authorization = `Bearer ${token}`;
 	}
 	return headers;
+}
+
+/**
+ * GET a public GitHub API resource for Symphony. Everything read this way is
+ * public, so a token GitHub rejects (expired, revoked) must not cost the read:
+ * the request is repeated once without it, and the token is left out for a while.
+ */
+export async function fetchSymphonyGitHubApi(url: string): Promise<Response> {
+	const headers = await getSymphonyGitHubHeaders();
+	const response = await fetchWithTimeout(url, { headers }, SYMPHONY_GITHUB_API_TIMEOUT_MS);
+	const { Authorization: authorization, ...publicHeaders } = headers;
+	if (response.status !== 401 || !authorization) return response;
+
+	rejectedGhTokens.set(
+		authorization.replace(/^Bearer /, ''),
+		Date.now() + SYMPHONY_GH_TOKEN_TTL_MS
+	);
+	cachedGhToken = null;
+	logger.warn('GitHub rejected the token; repeating the request without it', LOG_CONTEXT);
+	return fetchWithTimeout(url, { headers: publicHeaders }, SYMPHONY_GITHUB_API_TIMEOUT_MS);
 }
 
 /**

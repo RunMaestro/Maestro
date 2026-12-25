@@ -334,4 +334,35 @@ describe('evaluateHostDeletePathSafety core enforcement', () => {
 			}).allowed
 		).toBe(false);
 	});
+
+	it.each([
+		['linux', true],
+		['darwin', false],
+	] as const)(
+		'compares agent directories the way a %s file system does',
+		async (platform, allowed) => {
+			const { evaluateHostDeletePathSafety } =
+				await import('../../../../main/ipc/handlers/ompWorkbench');
+			const os = await import('os');
+			const path = await import('path');
+			const settingsStore = createMemoryStore({
+				encoreFeatures: { ompWorkbench: false },
+			} as unknown as Record<string, unknown>) as unknown as Store<MaestroSettings>;
+			const cwd = path.join(os.tmpdir(), 'maestro-case', 'Repo');
+			const sessionsStore = createMemoryStore({
+				sessions: [{ id: 'agent-a', cwd }],
+			} as unknown as Record<string, unknown>) as unknown as Store<SessionsData>;
+			const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+			try {
+				expect(
+					evaluateHostDeletePathSafety(settingsStore, sessionsStore, {
+						targetPath: path.join(os.tmpdir(), 'maestro-case', 'repo'),
+						sessionId: 'agent-b',
+					}).allowed
+				).toBe(allowed);
+			} finally {
+				platformSpy.mockRestore();
+			}
+		}
+	);
 });
