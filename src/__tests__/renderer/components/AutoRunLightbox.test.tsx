@@ -50,6 +50,9 @@ vi.mock('lucide-react', () => ({
 	AlertTriangle: ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
 		<svg data-testid="alert-triangle-icon" className={className} style={style} />
 	),
+	ZoomIn: () => <svg data-testid="zoom-in-icon" />,
+	ZoomOut: () => <svg data-testid="zoom-out-icon" />,
+	Maximize: () => <svg data-testid="maximize-icon" />,
 }));
 
 // Mock navigator.clipboard at module level

@@ -23,6 +23,9 @@ vi.mock('lucide-react', () => ({
 	Trash2: () => <svg data-testid="trash-icon" />,
 	AlertTriangle: () => <svg data-testid="alert-triangle-icon" />,
 	X: () => <svg data-testid="x-icon" />,
+	ZoomIn: () => <svg data-testid="zoom-in-icon" />,
+	ZoomOut: () => <svg data-testid="zoom-out-icon" />,
+	Maximize: () => <svg data-testid="maximize-icon" />,
 }));
 
 // Mock navigator.clipboard

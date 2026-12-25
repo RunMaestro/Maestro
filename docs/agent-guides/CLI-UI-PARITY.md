@@ -390,7 +390,7 @@ a design constraint; they are simply not built yet.
    legacy `${sessionId}-ai` process id, which misses per-tab processes
    (`${sessionId}-ai-${tabId}`). Fix the renderer handler to take a tab id,
    then add `interrupt <agent> [--tab]`.
-9. **Expand a diagram or image to the pan/zoom viewer.** The viewer opens on
+9. **Expand a diagram or image to the pan/zoom viewer, or zoom inside an image lightbox.** The viewer opens on
    an element already rendered in a transcript or document
    (`openZoomViewer(element)`), and a transcript element has no address the
    CLI can name. The capability is still reachable: `open-file <image>` opens
