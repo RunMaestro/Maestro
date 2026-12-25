@@ -69,6 +69,18 @@ describe('LightboxImage click handling', () => {
 		expect(onClose).not.toHaveBeenCalled();
 	});
 
+	it('keeps the pan through a secondary-button press and release', () => {
+		const { stage, zoomIn, root, onClose } = renderLightbox();
+		zoomInOnce(zoomIn);
+		fireEvent.mouseDown(stage, { button: 0, clientX: 100, clientY: 100 });
+		fireEvent.mouseMove(window, { clientX: 160, clientY: 100 });
+		fireEvent.mouseDown(stage, { button: 2, clientX: 160, clientY: 100 });
+		fireEvent.mouseUp(window, { button: 2, clientX: 160, clientY: 100 });
+		fireEvent.mouseUp(window, { button: 0, clientX: 160, clientY: 100 });
+		fireEvent.click(root, { clientX: 160, clientY: 100 });
+		expect(onClose).not.toHaveBeenCalled();
+	});
+
 	it('drops the suppression when no click follows the release', async () => {
 		vi.useFakeTimers();
 		try {

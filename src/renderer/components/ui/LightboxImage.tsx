@@ -56,6 +56,9 @@ export function LightboxImage({ src, alt, layerPriority }: LightboxImageProps) {
 	);
 
 	const handlePress = (e: React.MouseEvent) => {
+		// Only the primary button pans. Another button pressed during a pan must not
+		// restart the press, or the pan's own click would close the lightbox.
+		if (e.button !== 0) return;
 		pressRef.current = {
 			x: e.clientX,
 			y: e.clientY,
@@ -77,7 +80,8 @@ export function LightboxImage({ src, alt, layerPriority }: LightboxImageProps) {
 		if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > DRAG_THRESHOLD) press.moved = true;
 	});
 
-	useEventListener('mouseup', () => {
+	useEventListener('mouseup', (event) => {
+		if ((event as MouseEvent).button !== 0) return;
 		const press = pressRef.current;
 		if (!press.pressing) return;
 		press.pressing = false;
