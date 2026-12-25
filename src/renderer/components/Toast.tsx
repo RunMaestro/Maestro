@@ -6,6 +6,7 @@ import {
 	type Toast as ToastType,
 	type ToastColor,
 } from '../stores/notificationStore';
+import { useSessionStore } from '../stores/sessionStore';
 import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
 import { hasNotificationLink, openNotificationLink } from '../services/notificationInbox';
 import { dispatchToastClickAction, runToastClick } from '../services/toastClickActions';
@@ -443,17 +444,46 @@ const TOAST_PHONE_GUTTER = 12;
  * and any failure bar. A review that covers the window has its buttons at the
  * top, so there the lane is its lower left corner instead.
  */
-function conversationLane(): { left: number; top: number | null } {
+interface ConversationLane {
+	left: number;
+	top: number | null;
+}
+
+function transcriptScroller(): Element | null {
+	let element = document.querySelector('[data-transcript-rows]')?.parentElement ?? null;
+	while (element && !/auto|scroll/.test(getComputedStyle(element).overflowY)) {
+		element = element.parentElement;
+	}
+	return element;
+}
+
+function conversationLane(): ConversationLane {
 	const sidebar = document.querySelector('[data-panel="left"]')?.getBoundingClientRect().right ?? 0;
 	const review = document
 		.querySelector('[data-modal-resize-key="git-diff"]')
 		?.getBoundingClientRect().left;
 	if (review !== undefined && review < sidebar) return { left: review, top: null };
-	let scroller = document.querySelector('[data-transcript-rows]')?.parentElement;
-	while (scroller && !/auto|scroll/.test(getComputedStyle(scroller).overflowY)) {
-		scroller = scroller.parentElement;
-	}
-	return { left: sidebar, top: scroller?.getBoundingClientRect().top ?? 48 };
+	return { left: sidebar, top: transcriptScroller()?.getBoundingClientRect().top ?? 48 };
+}
+
+/** The lane once laid out, kept current while tabs or a failure bar come and go. */
+function useConversationLane(enabled: boolean): ConversationLane | null {
+	const [lane, setLane] = useState<ConversationLane | null>(null);
+	const activeSessionId = useSessionStore((s) => (enabled ? s.activeSessionId : null));
+	useLayoutEffect(() => {
+		if (!enabled) return;
+		const measure = () =>
+			setLane((current) => {
+				const next = conversationLane();
+				return current?.left === next.left && current.top === next.top ? current : next;
+			});
+		measure();
+		const observer = new ResizeObserver(measure);
+		const scroller = transcriptScroller();
+		if (scroller) observer.observe(scroller);
+		return () => observer.disconnect();
+	}, [enabled, activeSessionId]);
+	return enabled ? lane : null;
 }
 
 export const ToastContainer = memo(function ToastContainer({
@@ -484,10 +514,9 @@ export const ToastContainer = memo(function ToastContainer({
 	// end of a conversation is what is being read, so its toasts stand at the top
 	// left of the transcript, over the oldest text on screen. A corner the user
 	// picked is kept.
-	const studioLane =
+	const studioLane = useConversationLane(
 		studio && !phone && toastPosition === 'bottom-right' && toasts.length > 0
-			? conversationLane()
-			: null;
+	);
 	const studioLeft = studioLane ? studioLane.left : null;
 	const stackAtTop =
 		studioMobileTopToast || (studioLane ? studioLane.top !== null : isTop && !phone);
